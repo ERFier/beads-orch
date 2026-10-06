@@ -1,0 +1,99 @@
+"""Workspace configuration: discovery of orch.toml, derived paths, prompt lookup.
+
+The configuration file lives in the system repo of a workspace. Its directory is
+the dispatcher's home: runtime data goes to <home>/.orchestra/.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+import tomllib
+from importlib import resources
+from pathlib import Path
+
+CONFIG_NAME = "orch.toml"
+
+
+class Config:
+    """Loaded once per process by `load()`; all modules read it through `C`."""
+
+    loaded = False
+
+    def load(self, path: Path) -> Config:
+        path = Path(path).resolve()
+        data = tomllib.loads(path.read_text())
+        self.path, self.home, self.raw = path, path.parent, data
+        self.general = data.get("general", {})
+        self.workspace = data["workspace"]
+        self.repos = data["repos"]
+        self.roles = data["roles"]
+        self.tools = data.get("tools", {})
+        self.notify = data.get("notify", {})
+        self.plugins = data.get("plugins", {})
+        self.system = self.workspace["system_repo"]
+        ws = self.workspace
+        self.root = (self.home / ws.get("root", "..")).resolve()
+        self.wt_root = self.root / ws.get("worktree_root", ".orch-worktrees")
+        self.snap = self.root / ws.get("snapshot_root", ".orch-snapshot")
+        self.data = self.home / ws.get("data_dir", ".orchestra")
+        self.qdir = self.data / "questions"
+        self.logs = self.data / "logs"
+        self.pending = self.data / "decisions"
+        self.state_file = self.data / "state.json"
+        self.prompts_dir = self.home / ws["prompts_dir"] if ws.get("prompts_dir") else None
+        # Agents call back with the same interpreter, so a pipx install works without PATH tricks.
+        self.orch_cmd = f"{sys.executable} -m beads_orch"
+        self.loaded = True
+        return self
+
+    def prompt_text(self, name: str) -> str:
+        """A prompt from the workspace's prompts_dir if present, else the bundled default."""
+        if self.prompts_dir and (self.prompts_dir / name).exists():
+            return (self.prompts_dir / name).read_text()
+        return resources.files("beads_orch").joinpath("prompts", name).read_text()
+
+
+C = Config()
+
+
+def find_config(explicit: str | None = None) -> Path:
+    """--config, then $ORCH_CONFIG, then orch.toml in the working directory or a parent."""
+    if explicit:
+        return Path(explicit)
+    if os.environ.get("ORCH_CONFIG"):
+        return Path(os.environ["ORCH_CONFIG"])
+    for d in [Path.cwd(), *Path.cwd().parents]:
+        if (d / CONFIG_NAME).is_file():
+            return d / CONFIG_NAME
+    raise SystemExit(
+        f"No {CONFIG_NAME} found. Run `orch init` in your system repo or pass --config."
+    )
+
+
+# ------------------------------------------------------------------ repo helpers
+
+
+def repo_path(db: str) -> Path:
+    return (C.root / C.repos[db]["path"]).resolve()
+
+
+def base_of(db: str) -> str:
+    return C.repos[db].get("base_branch", "main")
+
+
+def level_of(db: str) -> str:
+    return C.repos[db].get("level", "repo")
+
+
+def all_dbs() -> list[str]:
+    return [C.system] + [d for d in C.repos if d != C.system]
+
+
+def root_of(tid: str) -> str | None:
+    """Hierarchical Beads IDs: the epic of `x-1a2b.3.1` is `x-1a2b`."""
+    return tid.split(".")[0] if "." in tid else None
+
+
+def key(db: str, tid: str) -> str:
+    return f"{db}:{tid}"

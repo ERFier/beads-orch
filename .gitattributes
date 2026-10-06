@@ -1,0 +1,6 @@
+# Normalise to LF in the repository and the working tree: the test fakes are
+# shebang scripts and must not get CRLF endings on any platform.
+* text=auto eol=lf
+
+*.png binary
+*.jpg binary

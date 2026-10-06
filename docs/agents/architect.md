@@ -1,0 +1,8 @@
+# Architect — beads-orch
+
+- Read `docs/architecture.md` and `docs/extending.md` first. Keep the module dependency direction; a new module needs a row in the architecture table.
+- New configuration keys, result-file fields, events, kinds or prompt placeholders are contract changes: write an ADR, list the affected workspaces' migration steps, and plan the matching updates to `docs/extending.md`, the template `orch.toml` and `tests/fakes/agent`.
+- Prefer configuration (a new role) over a new kind, and a hook over a change to the loop.
+- Standard library only. A runtime dependency is a decision against ADR-0001 and needs a superseding ADR.
+- Every implementation ticket names the test that proves it. Behaviour of the loop is tested end to end in `tests/test_flow.py` with the fakes, not by mocking internals.
+- Mark tickets `security-sensitive` if they run subprocesses, change git operations, parse agent output, touch the gate, or change plugin loading.

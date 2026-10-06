@@ -1,0 +1,58 @@
+# beads-orch
+
+`orch` is a dispatcher for multi-repo development with coding agents. It reads tickets from [Beads](https://github.com/steveyegge/beads) databases — one per repo — and routes each ticket by its `role:` label to an agent: Claude Opus or Sonnet, a local model through opencode, or Codex.
+
+It works on two levels:
+- **System level.** A system planner, system architect and system security architect plan across repos and hand each repo a work package.
+- **Repo level.** A repo architect refines the work package. Implementers, a tester, reviewers and a security reviewer do the work. Every ticket gets its own git worktree and branch.
+
+Finished work is merged only after `orch approve`, and `orch` never pushes.
+
+Python ≥ 3.11, standard library only.
+
+## Install
+
+The package is not on PyPI, and the names `orch` and `orchestra` there belong to unrelated projects. Install from the git tag:
+
+```bash
+pipx install "beads-orch @ git+ssh://git@github.com/<owner>/beads-orch.git@v0.1.0"
+orch --version
+```
+
+Install the dispatcher you *run* from a tag, not editable from a checkout you let `orch` work on. Otherwise every merge changes the running dispatcher.
+
+## Set up a workspace
+
+```bash
+cd workspace/csaf-system        # your system repo
+orch init                       # writes orch.toml, adds .orchestra/ to .gitignore
+$EDITOR orch.toml               # repos, base branches, gates, tools, coauthor trailers
+for r in . ../csaf-toolkit ../csaf-pipeline; do (cd $r && bd init); done
+```
+
+`orch` finds its configuration via `--config`, then `$ORCH_CONFIG`, then `orch.toml` in the working directory or a parent. Runtime data (state, questions, logs) goes to `.orchestra/` next to `orch.toml`.
+
+You need a Dolt-based Beads release (`bd dolt …` exists), so ticket data never lands in your code branches.
+
+## Use
+
+```bash
+orch plan "Users can delete their account"     # system-level plan
+orch plan --repo csaf-toolkit "Fix ..."         # repo-only plan
+orch plan --repo csaf-toolkit --change add-json-export # plan an OpenSpec change
+orch plan --repo csaf-toolkit --spec specs/003-export   # plan a Spec Kit feature folder
+orch run                                        # loop; --once stops when nothing is ready
+orch questions / orch answer <id> A [--note ...] [--general]
+orch pending / orch approve <id> [<id> ...]
+orch status
+orch prompts [--copy <name>|all]                # list or customise the bundled role prompts
+```
+
+Agents call back with `orch ask` (a question that blocks their ticket) and `orch backlog` (an out-of-scope finding, linked with `discovered-from`).
+
+## Documentation
+
+- [docs/architecture.md](docs/architecture.md): how it works (flow, modules, state, security model)
+- [docs/specs.md](docs/specs.md): OpenSpec or Spec Kit for specification and design, orch for everything after (including delta plans and archiving)
+- [docs/extending.md](docs/extending.md): new roles, custom prompts, plugin kinds and hooks, and developing `orch` with `orch`
+- [AGENTS.md](AGENTS.md) and [CONTRIBUTING.md](CONTRIBUTING.md): rules for changing this repo

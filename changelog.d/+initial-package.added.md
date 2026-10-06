@@ -1,0 +1,1 @@
+First standalone release of the dispatcher as the installable package `beads-orch` with the command `orch`: workspace discovery via `orch.toml`, bundled role prompts with per-workspace overrides, and plugins for custom ticket kinds and event hooks.

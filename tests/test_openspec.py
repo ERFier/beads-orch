@@ -1,0 +1,151 @@
+"""OpenSpec changes: planning, deterministic archiving, and delta plans for revised folders."""
+
+from __future__ import annotations
+
+import subprocess
+
+from beads_orch import openspec, speckit
+
+LIVING = "# export\n\n### Requirement: CSV export\nThe system SHALL export cases as CSV.\n"
+PROPOSAL = "# Proposal: Add JSON export\n\n## Why\nConsumers need JSON.\n\n## Out of scope\nXML.\n"
+DELTA = (
+    "## ADDED Requirements\n\n### Requirement: JSON export\nThe system SHALL export cases "
+    "as JSON.\n\n#### Scenario: export one case\n- WHEN a case is exported with --format json\n"
+    "- THEN the output is valid JSON\n"
+)
+TASKS = """# Tasks
+
+## 1. Writer
+- [ ] 1.1 Add a JSON writer
+- [ ] 1.2 Register the --format option
+
+## 2. Tests
+- [ ] 2.1 Add scenario tests for JSON export
+"""
+CHANGE = "openspec/changes/add-json-export"
+
+
+def git(ws, repo, *args):
+    return subprocess.run(
+        ["git", *args], cwd=ws.root / repo, capture_output=True, text=True, check=True
+    ).stdout
+
+
+def add_change(ws, repo="csaf-toolkit"):
+    d = ws.root / repo
+    (d / "openspec/specs/export").mkdir(parents=True)
+    (d / "openspec/specs/export/spec.md").write_text(LIVING)
+    c = d / CHANGE
+    (c / "specs/export").mkdir(parents=True)
+    (c / "proposal.md").write_text(PROPOSAL)
+    (c / "design.md").write_text("# Design\nReuse the CSV writer's structure.\n")
+    (c / "tasks.md").write_text(TASKS)
+    (c / "specs/export/spec.md").write_text(DELTA)
+    git(ws, repo, "add", ".")
+    git(ws, repo, "commit", "-qm", "Propose JSON export")
+
+
+def change_tickets(ws, repo="csaf-toolkit"):
+    return {
+        x["title"]: x
+        for x in ws.issues(repo).values()
+        if x["title"].startswith(("Implement spec task", "Implement revised spec task"))
+    }
+
+
+def test_change_is_planned_built_and_archived(workspace):
+    ws = workspace()
+    add_change(ws)
+    tid = ws.orch("plan", "--repo", "csaf-toolkit", "--change", "add-json-export").strip()
+    plan = ws.issues("csaf-toolkit")[tid]
+    assert plan["title"] == "Plan: Add JSON export" and "spec:openspec" in plan["labels"]
+
+    ws.cycle(6)
+    assert sorted(change_tickets(ws)) == [f"Implement spec task {t}" for t in ("1.1", "1.2", "2.1")]
+    archive = [x for x in ws.issues("csaf-toolkit").values() if x["title"].startswith("Archive")]
+    assert len(archive) == 1 and archive[0]["status"] == "closed"
+    assert ws.open_ids("csaf-toolkit") == []
+
+    tree = git(ws, "csaf-toolkit", "ls-tree", "-r", "--name-only", "develop")
+    assert f"{CHANGE}/proposal.md" not in tree
+    assert "-add-json-export/proposal.md" in tree  # moved to openspec/changes/archive/
+    living = git(ws, "csaf-toolkit", "show", "develop:openspec/specs/export/spec.md")
+    assert "Requirement: CSV export" in living and "Requirement: JSON export" in living
+    subjects = git(ws, "csaf-toolkit", "log", "--no-merges", "--format=%s", "develop")
+    assert "Archive OpenSpec change add-json-export" in subjects
+
+
+def test_archive_that_drops_the_delta_specs_is_refused(workspace, monkeypatch):
+    monkeypatch.setenv("FAKE_OPENSPEC_DROP", "1")  # reproduces the reported OpenSpec bug
+    ws = workspace()
+    add_change(ws)
+    ws.orch("plan", "--repo", "csaf-toolkit", "--change", "add-json-export")
+    ws.cycle(6)
+    archive = next(
+        x for x in ws.issues("csaf-toolkit").values() if x["title"].startswith("Archive")
+    )
+    assert "needs-human" in archive["labels"]
+    tree = git(ws, "csaf-toolkit", "ls-tree", "-r", "--name-only", "develop")
+    assert f"{CHANGE}/proposal.md" in tree  # nothing was archived on develop
+
+
+def test_revised_change_is_planned_as_a_delta(workspace):
+    ws = workspace()
+    add_change(ws)
+    ws.orch("plan", "--repo", "csaf-toolkit", "--change", "add-json-export")
+    ws.orch("run", "--max", "1")  # plan only; the three tickets stay open
+    first = change_tickets(ws)
+    assert sorted(first) == [f"Implement spec task {t}" for t in ("1.1", "1.2", "2.1")]
+
+    out = ws.orch("plan", "--repo", "csaf-toolkit", "--change", "add-json-export", check=False)
+    assert "has not changed since it was planned" in out
+
+    revised = (
+        TASKS.replace("- [ ] 1.1 Add a JSON writer\n", "")
+        .replace("Register the --format option", "Register the --format and --pretty options")
+        .replace(
+            "- [ ] 2.1 Add scenario tests for JSON export\n",
+            "- [ ] 2.1 Add scenario tests for JSON export\n- [ ] 2.2 Document JSON export\n",
+        )
+    )
+    (ws.root / "csaf-toolkit" / CHANGE / "tasks.md").write_text(revised)
+    git(ws, "csaf-toolkit", "commit", "-qam", "Revise the JSON export change")
+
+    tid = ws.orch("plan", "--repo", "csaf-toolkit", "--change", "add-json-export").strip()
+    replan = ws.issues("csaf-toolkit")[tid]
+    assert replan["title"] == "Replan: Add JSON export" and "spec-delta" in replan["labels"]
+    out = ws.orch("plan", "--repo", "csaf-toolkit", "--change", "add-json-export", check=False)
+    assert "already has an open planning ticket" in out
+
+    ws.orch("run", "--max", "1")
+    assert ws.issues("csaf-toolkit")[tid]["status"] == "closed"
+    now = change_tickets(ws)
+    assert now["Implement spec task 1.1"]["status"] == "closed"  # withdrawn
+    assert now["Implement spec task 1.2"]["status"] == "closed"  # superseded
+    assert now["Implement spec task 2.1"]["status"] == "open"  # unchanged, untouched
+    assert {"Implement revised spec task 1.2", "Implement revised spec task 2.2"} <= set(now)
+    assert sum(t.startswith("Implement spec task 2.1") for t in now) == 1  # nothing duplicated
+
+
+def test_unknown_folder_is_refused(workspace):
+    ws = workspace()
+    out = ws.orch("plan", "--repo", "csaf-toolkit", "--spec", "docs", check=False)
+    assert "has no proposal.md or spec.md" in out
+    assert ws.issues("csaf-toolkit") == {}
+
+
+def test_task_parsing_ignores_the_checkbox_state(tmp_path):
+    (tmp_path / "tasks.md").write_text("- [x] 1.1 Done thing\n- [ ] 1.2. Open thing\n## 2. X\n")
+    assert openspec.tasks(tmp_path) == {"1.1": "Done thing", "1.2": "Open thing"}
+    (tmp_path / "tasks.md").write_text("- [X] T001 [P] Setup\n- [ ] T002 Core\nT003 not a task\n")
+    assert speckit.tasks(tmp_path) == {"T001": "[P] Setup", "T002": "Core"}
+
+
+def test_change_names_are_safe_for_the_command_line():
+    assert openspec.change_name("openspec/changes/add-json-export") == "add-json-export"
+    for bad in ("openspec/changes/x;rm -rf", "openspec/changes/-flag", "openspec/changes/Ü"):
+        try:
+            openspec.change_name(bad)
+        except ValueError:
+            continue
+        raise AssertionError(bad)

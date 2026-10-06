@@ -1,0 +1,125 @@
+#!/usr/bin/env python3
+"""Fake coding agent for the tests: recognises the role by the prompt's first line."""
+import sys, re, json, subprocess, os
+p = sys.argv[sys.argv.index("-p") + 1]
+tid = os.environ["ORCH_TICKET"]; db = os.environ["ORCH_DB"]
+m = re.search(r"(\S+ -m beads_orch)", p)
+orch = m.group(1).split() if m else []
+cur = re.search(r"# Ticket (\S+): (.*)", p); ctid, title = (cur.group(1), cur.group(2)) if cur else ("", "")
+def res(x): json.dump(x, open(".orch-result.json", "w"))
+def bd(*x): return json.loads(subprocess.run(["bd", *x, "--json"], capture_output=True, text=True).stdout or "null")
+def w(path, text):
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True); open(path, "a").write(text)
+def spec_info():
+    """(folder, ref, task ids, format) from a Spec Kit or OpenSpec input section, or None."""
+    if "## Spec Kit input" in p:
+        folder = re.search(r"feature folder: `([^`]+)`", p).group(1)
+        marker, fmt = "spec.md", "speckit"
+        ids = re.findall(r"T\d{3}", re.search(r"Task IDs in tasks.md: (.*)", p).group(1))
+    elif "## OpenSpec input" in p:
+        folder = re.search(r"OpenSpec change: `([^`]+)`", p).group(1)
+        marker, fmt = "proposal.md", "openspec"
+        ids = re.findall(r"\d+\.\d+", re.search(r"Task numbers in tasks.md: (.*)", p).group(1))
+    else:
+        return None
+    assert os.path.exists(os.path.join(folder, marker)), f"spec folder missing: {folder}"
+    ref = re.search(r"`Spec: ([^`]+)`", p).group(1)
+    return folder, ref, ids, fmt
+def listed(label):
+    m = re.search(rf"^{label}: (.*)$", p, re.MULTILINE)
+    return [] if not m or m.group(1).strip() == "none" else [x.strip() for x in m.group(1).split(",")]
+first = p.splitlines()[0]
+spec = spec_info()
+retry = "Findings you must address" in p
+if spec and "**system planner**" in first:
+    folder, ref, ids, fmt = spec
+    wp = bd("create", "Deliver the export feature in csaf-toolkit", "-t", "feature", "-l", "role:delegate,repo:csaf-toolkit",
+            "-d", f"Goal: export\nSpec: {ref}\nSpec tasks: {', '.join(ids)}")
+    res({"status": "done", "created": [wp["id"]], "spec_tasks_covered": ids}); sys.exit(0)
+if spec and "**repo architect**" in first and "refining" in first and "## Changes since the last plan" in p:
+    folder, ref, ids, fmt = spec
+    added, changed, removed = listed("Added tasks"), listed("Changed tasks"), listed("Removed tasks")
+    for line in re.findall(r"^- (\S+) \[(\w+)\] .* — tasks: (.*)$", p, re.MULTILINE):
+        old, status, tasks = line
+        if status != "closed" and set(x.strip() for x in tasks.split(",")) & set(changed + removed):
+            subprocess.run(["bd", "close", old, "--reason", "Superseded: task changed or removed"], check=True)
+    E = tid.split(".")[0] if "." in tid else bd("create", "Spec delta", "-t", "epic", "-d", "x")["id"]
+    created = [bd("create", f"Implement revised spec task {t}", "-t", "task", "-l", "role:impl-simple", "--parent", E,
+                  "-d", f"Spec: {ref}\nSpec tasks: {t}\nTEST: true")["id"] for t in added + changed]
+    res({"status": "done", "created": created, "spec_tasks_covered": added + changed,
+         "spec_tasks_withdrawn": removed}); sys.exit(0)
+if spec and "**repo architect**" in first and "refining" in first:
+    folder, ref, ids, fmt = spec
+    E = tid.split(".")[0] if "." in tid else bd("create", "Spec feature", "-t", "epic", "-d", "x")["id"]
+    own = ref.startswith(db + ":")
+    forget = fmt == "speckit" and own and not retry  # the Spec Kit test checks the coverage gap
+    todo = ids[:-1] if forget else ids
+    if retry:
+        todo = re.search(r"tasks of tasks.md: ([^.]*)\.", p).group(1).replace(" ", "").split(",")
+    created = []
+    for t in todo:
+        created.append(bd("create", f"Implement spec task {t}", "-t", "task", "-l", "role:impl-simple", "--parent", E,
+                          "-d", f"Spec: {ref}\nSpec tasks: {t}\nTEST: true")["id"])
+    covered = ids if retry else todo
+    res({"status": "done", "created": created, "spec_tasks_covered": covered}); sys.exit(0)
+if "**system planner**" in first:
+    if "Plan security measures" in title:
+        res({"status": "done", "created": []})
+    elif "Plan work packages" in title:
+        t = bd("create", "Provide account deletion in csaf-toolkit", "-t", "feature", "-l", "role:delegate,repo:csaf-toolkit", "-d", "Goal: x")
+        r = bd("create", "Release csaf-toolkit with account deletion", "-t", "chore", "-l", "human-task,repo:csaf-toolkit", "-d", "x")
+        pl = bd("create", "Use account deletion in csaf-pipeline", "-t", "feature", "-l", "role:delegate,repo:csaf-pipeline", "-d", "Goal: y")
+        subprocess.run(["bd", "dep", "add", r["id"], t["id"]]); subprocess.run(["bd", "dep", "add", pl["id"], r["id"]])
+        res({"status": "done", "created": [t["id"], r["id"], pl["id"]]})
+    else:
+        a = bd("create", "Decide account deletion interface", "-t", "task", "-l", "role:system-arch", "-d", "x")
+        s = bd("create", "Model account deletion flows", "-t", "task", "-l", "role:system-security-arch", "-d", "x")
+        f = bd("create", "Plan work packages for account deletion", "-t", "task", "-l", "role:system-plan", "-d", "x")
+        subprocess.run(["bd", "dep", "add", s["id"], a["id"]])
+        for x in (a, s): subprocess.run(["bd", "dep", "add", f["id"], x["id"]])
+        res({"status": "done", "created": [a["id"], s["id"], f["id"]]})
+elif "**system architect**" in first:
+    w("adr/0001-account-deletion.md", "# ADR-0001\n"); w("contracts.md", "| deletion-api | csaf-toolkit |\n")
+    w("decisions.md", "- [ADR-0001] deletion API owned by csaf-toolkit\n"); res({"status": "done", "summary": "ADR-0001"})
+elif "**system security architect**" in first:
+    for n in ["dfd.md", "threat-model.md", "risk-register.md", "security-requirements.md"]: w("security/" + n, f"# {n} {tid}\n")
+    res({"status": "done", "summary": "system model", "new_mitigations": [] if "Update threat model" in title else [{"id": "SREQ-001", "repo": "csaf-toolkit", "measure": "authz on delete"}]})
+elif "**repo architect**" in first and "Update readme" in title:
+    open("README","w").write("from ticket\n"); res({"status":"done","summary":"readme"})
+elif "**repo architect**" in first and "Update readme" in title:
+    open("README", "w").write("from ticket\n"); res({"status": "done", "summary": "readme"})
+elif "**repo architect**" in first and "refining" in first:
+    epic = re.search(r"--parent (\S+)`", p) or re.search(r"--parent ([\w.-]+)", p)
+    E = tid.split(".")[0]
+    if db == "csaf-toolkit":
+        i = bd("create", "Add account deletion command", "-t", "feature", "-l", "role:impl-simple,security-sensitive", "--parent", E, "-d", "Goal: delete\nTEST: test -f delete.py")
+        t = bd("create", "Test account deletion security cases", "-t", "task", "-l", "role:test", "--parent", E, "-d", "TEST: true")
+        subprocess.run(["bd", "dep", "add", t["id"], i["id"]])
+        res({"status": "done", "created": [i["id"], t["id"]]})
+    else:
+        res({"status": "done", "created": []})
+elif "**implementer**" in first:
+    if "Add account deletion" in title and "Answered questions" not in p:
+        subprocess.run(orch + ["ask", "--blocks", ctid, "--question", "Soft or hard delete per contract?", "--option", "A=soft", "--option", "B=hard", "--suggest", "A", "--answerer", "system"], check=True)
+        sys.exit(0)
+    if "Add account deletion" in title:
+        w("delete.py", "x\n"); frag = re.search(r"file `(changelog\.d/\+[^`]+)\.<type>\.md`", p).group(1)
+        w(frag + ".added.md", "Accounts can be deleted.\n")
+        subprocess.run(orch + ["backlog", "--from", ctid, "--title", "Refactor CLI error output", "--details", "noticed while implementing"], check=True)
+    if "Fix defect" in title: w("fix.py", "fixed\n")
+    if title.startswith("Implement spec task"): w(title.split()[-1] + ".py", "x\n")
+    if "Update readme" in title: open("README", "w").write("from ticket\n")
+    res({"status": "done", "summary": f"implemented {title}"})
+elif "**tester**" in first:
+    if not os.path.exists("fix.py"):
+        w("tests_new.py", "def test(): pass\n"); res({"status": "defect", "summary": "bug", "defects": ["delete.py:1 — expected 403"]})
+    else:
+        w("tests_new.py", "# more\n"); res({"status": "done", "summary": "security cases"})
+elif "**security reviewer**" in first:
+    res({"status": "approved", "findings": [], "new_threats": [{"threat": "DF-x: deletion event to pipeline, I", "system": True}]})
+elif "**code reviewer**" in first:
+    res({"status": "approved", "findings": []})
+elif "You answer a question" in first:
+    res({"option": "A", "answer": "per ADR-0001", "general": True, "escalate": False})
+else:
+    print("UNHANDLED:", first); sys.exit(1)

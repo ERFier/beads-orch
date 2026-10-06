@@ -1,0 +1,26 @@
+
+## Spec Kit input
+
+This ticket comes with a Spec Kit feature folder: `$SPEC` (read-only).
+Present: $SPEC_FILES
+Task IDs in tasks.md: $SPEC_TASKS
+
+Use it like this:
+
+1. **spec.md is the requirement**: user stories with priorities, acceptance scenarios, functional requirements (FR-*), success criteria. An unresolved `[NEEDS CLARIFICATION]` marker is an open question: ask it (`--answerer human`) and stop. Never plan around it.
+2. **plan.md, research.md, data-model.md and quickstart.md are this feature's design.** Anything that must still hold after the feature ships — a module boundary, a dependency, a data format, a security decision — needs an ADR. Create an `arch` or `security-arch` ticket for it, unless an existing ADR already covers it.
+3. **contracts/ are drafts.** The authoritative interfaces are the repo's schemas ($SCHEMAS_DIR) and the system contract registry. A new or changed contract needs an `arch` ticket that writes the real schema with tested examples.
+4. **tasks.md is a checklist of what must be covered, not the ticket list.** Build tickets in the mandatory format and size them for the roles; one task may become several tickets, several small tasks one ticket. Every ticket description gets two extra lines:
+   `Spec: $SPEC_REF`
+   `Spec tasks: T001, T004`
+   - `[P]` tasks do not depend on each other; phases (setup → tests → core → integration → polish) become dependencies; user stories follow their priority (P1 first).
+   - Acceptance scenarios and FRs become the ticket's test cases.
+5. **Do not change the spec folder.** tasks.md is frozen once planned; progress is tracked only in Beads.
+6. **At the system level**, put `Spec: $SPEC_REF` and the relevant `Spec tasks:` and FR lines into every work package description, so each repo architect gets the same input.
+
+In the result file, account for every task ID listed above:
+```json
+"spec_tasks_covered": ["T001", "T002"],
+"spec_tasks_skipped": [{"id": "T009", "reason": "already implemented in ..."}]
+```
+The dispatcher checks this against tasks.md and sends the plan back if a task is missing.

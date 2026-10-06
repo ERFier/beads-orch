@@ -1,0 +1,280 @@
+"""Spec folders as planning input: Spec Kit features and OpenSpec changes.
+
+A ticket points to a folder with one description line:
+    Spec: specs/003-account-deletion                 (Spec Kit, in the ticket's own repo)
+    Spec: openspec/changes/add-json-export           (OpenSpec change)
+    Spec: csaf-system:openspec/changes/add-export    (a folder in another repo)
+
+What was planned is recorded per folder (task texts, the base commit, which tickets cover
+which tasks). Planning the same folder again is a *delta plan*: the planner gets the
+existing tickets and the diff since the last plan, and only plans what changed.
+"""
+
+from __future__ import annotations
+
+import re
+from collections import Counter
+from pathlib import Path, PurePosixPath
+from string import Template
+from typing import NamedTuple
+
+from . import openspec, speckit
+from .beads import bd_close, bd_create, issue
+from .config import C, base_of, level_of, repo_path, root_of
+from .util import git, log
+
+SPEC_LINE = re.compile(r"^Spec:\s*(?:(?P<repo>[\w.-]+):)?(?P<path>[^\s:]+)\s*$", re.MULTILINE)
+TASKS_LINE = re.compile(r"^Spec tasks:\s*(?P<ids>.+)$", re.MULTILINE)
+FORMATS = {"openspec": openspec, "speckit": speckit}  # checked in this order
+
+
+class Ref(NamedTuple):
+    repo: str
+    path: str
+
+    @property
+    def key(self) -> str:
+        return f"{self.repo}:{self.path}"
+
+
+# ------------------------------------------------------------------ references
+
+
+def check_path(path: str) -> str:
+    """Normalise a folder path; it must stay inside its repo."""
+    p = PurePosixPath(path.strip().rstrip("/"))
+    if p.is_absolute() or ".." in p.parts or not p.parts:
+        raise ValueError(f"spec folder must be a relative path inside the repo: {path!r}")
+    return str(p)
+
+
+def spec_ref(i, db) -> Ref | None:
+    m = SPEC_LINE.search(i.get("description") or "")
+    if not m:
+        return None
+    repo = m.group("repo") or db
+    if repo not in C.repos:
+        return None
+    try:
+        return Ref(repo, check_path(m.group("path")))
+    except ValueError:
+        return None
+
+
+def snapshot_dir(ref: Ref) -> Path:
+    return C.snap / ref.repo / ref.path
+
+
+def format_of_folder(folder: Path) -> str | None:
+    for name, mod in FORMATS.items():
+        if (folder / mod.MARKER).exists():
+            return name
+    return None
+
+
+def format_on_base(ref: Ref) -> str | None:
+    rp, base = repo_path(ref.repo), base_of(ref.repo)
+    for name, mod in FORMATS.items():
+        if (
+            git("cat-file", "-e", f"{base}:{ref.path}/{mod.MARKER}", cwd=rp, check=False).returncode
+            == 0
+        ):
+            return name
+    return None
+
+
+def on_base(ref: Ref) -> str | None:
+    """None if the folder is a known format on the repo's base branch, else the reason."""
+    if format_on_base(ref):
+        return None
+    markers = " or ".join(m.MARKER for m in FORMATS.values())
+    return (
+        f"{ref.path} has no {markers} on {ref.repo}/{base_of(ref.repo)}. Spec tools write on "
+        f"their own branch: merge it into {base_of(ref.repo)} first (planners read the base "
+        "branch)."
+    )
+
+
+def title_of(ref: Ref) -> str:
+    fmt = FORMATS[format_on_base(ref)]
+    text = git(
+        "show", f"{base_of(ref.repo)}:{ref.path}/{fmt.MARKER}", cwd=repo_path(ref.repo), check=False
+    ).stdout
+    return fmt.title(text) or PurePosixPath(ref.path).name
+
+
+def base_commit(repo: str) -> str:
+    return git("rev-parse", base_of(repo), cwd=repo_path(repo)).stdout.strip()
+
+
+def tasks_of(folder: Path) -> dict[str, str]:
+    fmt = format_of_folder(folder)
+    return FORMATS[fmt].tasks(folder) if fmt else {}
+
+
+# ------------------------------------------------------------------ delta
+
+
+def record(s, ref: Ref):
+    """The record of the last completed plan of this folder, or None if never planned."""
+    rec = s.setdefault("specs", {}).get(ref.key)
+    return rec if rec and rec.get("commit") else None
+
+
+def changed_since(ref: Ref, rec) -> str:
+    """The git diff of the folder since the last plan (empty if unchanged)."""
+    return git(
+        "diff",
+        f"{rec['commit']}..{base_of(ref.repo)}",
+        "--",
+        ref.path,
+        cwd=repo_path(ref.repo),
+        check=False,
+    ).stdout
+
+
+def delta(ref: Ref, rec):
+    now = tasks_of(snapshot_dir(ref))
+    before = rec.get("tasks", {})
+    added = [t for t in now if t not in before]
+    removed = [t for t in before if t not in now]
+    changed = [t for t in now if t in before and now[t] != before[t]]
+    return added, changed, removed
+
+
+def _delta_section(ref: Ref, rec) -> str:
+    added, changed, removed = delta(ref, rec)
+    rows = []
+    for tid, tasks in sorted(rec.get("tickets", {}).items()):
+        i = issue(ref.repo, tid)
+        rows.append(
+            f"- {tid} [{i.get('status', '?')}] {i.get('title', '')} — tasks: "
+            f"{', '.join(tasks) or '-'}"
+        )
+    diff = changed_since(ref, rec)
+    if len(diff) > 12000:
+        diff = diff[:12000] + "\n… (diff truncated; read the folder for the rest)"
+    return Template(C.prompt_text("spec-delta.md")).safe_substitute(
+        ADDED=", ".join(added) or "none",
+        CHANGED=", ".join(changed) or "none",
+        REMOVED=", ".join(removed) or "none",
+        TICKETS="\n".join(rows) or "- (none)",
+        DIFF=diff or "(no textual changes in the folder)",
+        COMMIT=rec["commit"][:12],
+    )
+
+
+def prompt_section(ref: Ref, s, db) -> str:
+    """The format's input section; plus the delta if `db` owns the folder and planned it before.
+
+    A repo architect refining a work package from another repo's folder never gets the delta:
+    the owner's planner already planned that delta into work packages.
+    """
+    folder = snapshot_dir(ref)
+    fmt = format_of_folder(folder)
+    if not fmt:
+        return f"\n## Spec input\n\nThe folder `{folder}` is missing or of an unknown format.\n"
+    text = FORMATS[fmt].prompt_section(ref, folder)
+    rec = record(s, ref) if ref.repo == db else None
+    if rec:
+        text += "\n" + _delta_section(ref, rec)
+    return text
+
+
+# ------------------------------------------------------------------ coverage and recording
+
+
+def _ids(res, key):
+    out = set()
+    for x in res.get(key) or []:
+        out.add(x.get("id") if isinstance(x, dict) else x)
+    return out
+
+
+def coverage_gaps(ref: Ref, db, res, s) -> list[str]:
+    """Task IDs the plan must account for but does not. Only the folder's owner is checked."""
+    if ref.repo != db:
+        return []
+    accounted = _ids(res, "spec_tasks_covered") | _ids(res, "spec_tasks_skipped")
+    rec = record(s, ref)
+    if not rec:
+        return [t for t in tasks_of(snapshot_dir(ref)) if t not in accounted]
+    added, changed, removed = delta(ref, rec)
+    gaps = [t for t in added + changed if t not in accounted]
+    gaps += [t for t in removed if t not in accounted | _ids(res, "spec_tasks_withdrawn")]
+    return gaps
+
+
+def ticket_tasks(db, tid) -> list[str]:
+    m = TASKS_LINE.search(issue(db, tid).get("description") or "")
+    return [t.strip() for t in re.split(r"[,\s]+", m.group("ids")) if t.strip()] if m else []
+
+
+def record_plan(s, ref: Ref, db, plan_tid, created):
+    """Remember what was planned, so the next plan of this folder is a delta."""
+    if ref.repo != db:
+        return
+    rec = s.setdefault("specs", {}).setdefault(ref.key, {"tickets": {}})
+    rec.setdefault("tickets", {})
+    rec.pop("done", None)  # a revised, already finished folder is open again
+    rec["format"] = format_of_folder(snapshot_dir(ref))
+    rec["tasks"] = tasks_of(snapshot_dir(ref))
+    rec["commit"] = base_commit(ref.repo)
+    for tid in created:
+        tasks = ticket_tasks(db, tid)
+        if tasks:
+            rec["tickets"][tid] = tasks
+    roots = Counter(root_of(t) for t in rec["tickets"] if root_of(t))
+    if roots:
+        rec["epic"] = roots.most_common(1)[0][0]
+    if rec.get("open_plan") == plan_tid:
+        rec.pop("open_plan")
+
+
+# ------------------------------------------------------------------ finishing a folder
+
+
+def _closed(repo, tid):
+    return issue(repo, tid).get("status") == "closed"
+
+
+def _finish(repo, k, rec, why):
+    epic = rec.get("epic")
+    if epic and not _closed(repo, epic):
+        bd_close(repo, epic, why)
+    rec["done"] = True
+    log(f"{k}: {why}")
+
+
+def sync_specs(s):
+    """Finish planned folders whose work is merged.
+
+    Spec Kit: when every ticket is closed, close the epic. OpenSpec: first create the archive
+    ticket once; when that is closed too, close the epic.
+    """
+    for k, rec in (s.get("specs") or {}).items():
+        if rec.get("done") or rec.get("open_plan") or not rec.get("tickets"):
+            continue
+        repo, path = k.split(":", 1)
+        if not all(_closed(repo, t) for t in rec["tickets"]):
+            continue
+        if rec.get("format") != "openspec":
+            _finish(repo, k, rec, "All tickets of the spec folder are merged")
+            continue
+        if rec.get("archive_ticket"):
+            if _closed(repo, rec["archive_ticket"]):
+                _finish(repo, k, rec, "Change archived; living specs updated")
+            continue
+        role = "system-spec-archive" if level_of(repo) == "system" else "spec-archive"
+        aid = bd_create(
+            repo,
+            f"Archive OpenSpec change {PurePosixPath(path).name}",
+            "All tickets of this change are merged. Archive it with the OpenSpec CLI, "
+            f"so its delta specs become part of the living specs.\n\nSpec: {path}",
+            [f"role:{role}", "branch:docs"],
+            3,
+            rec.get("epic"),
+            "chore",
+        )
+        rec["archive_ticket"] = aid
+        log(f"{k}: all tickets done → archive ticket {aid}")

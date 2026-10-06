@@ -1,0 +1,32 @@
+
+## OpenSpec input
+
+This ticket comes with an OpenSpec change: `$SPEC` (read-only).
+Present: $SPEC_FILES
+Task numbers in tasks.md: $SPEC_TASKS
+
+Living specs of the capabilities this change touches — the **current behaviour** (read-only):
+$LIVING
+
+Use it like this:
+
+1. **proposal.md is the why and the scope**, including what is out of scope. Stay inside it.
+2. **The delta specs (`specs/<capability>/spec.md`) are the requirement changes.**
+   - Every ADDED or MODIFIED requirement and each of its scenarios becomes test cases.
+   - Every REMOVED requirement needs a ticket that removes the behaviour and its tests.
+   - Read the living spec next to each delta: it says what exists today. MODIFIED means "change this existing behaviour", not "add something new".
+   - An open question in the proposal or the deltas is a question for the human (`--answerer human`), then stop. Never plan around it.
+3. **design.md is this change's technical design.** Anything that must still hold after the change ships (a module boundary, a dependency, a data format, a security decision) needs an ADR: create an `arch` or `security-arch` ticket for it, unless an existing ADR already covers it. A new or changed interchange format needs an `arch` ticket that writes the real schema in $SCHEMAS_DIR with tested examples.
+4. **tasks.md is a checklist of what must be covered, not the ticket list.** Build tickets in the mandatory format and size them for the roles; one task may become several tickets, several small tasks one ticket. Every ticket description gets two extra lines:
+   `Spec: $SPEC_REF`
+   `Spec tasks: 1.1, 1.2`
+   Task groups (1., 2., …) become dependencies where the later group builds on the earlier one.
+5. **Do not change the change folder or the living specs**, and do not run `/opsx:apply`, `/opsx:sync` or `/opsx:archive`. The dispatcher archives the change with the OpenSpec CLI once every ticket is merged, which updates the living specs through a reviewed branch.
+6. **At the system level**, put `Spec: $SPEC_REF` and the relevant `Spec tasks:` lines into every work package description.
+
+In the result file, account for every task number listed above:
+```json
+"spec_tasks_covered": ["1.1", "1.2"],
+"spec_tasks_skipped": [{"id": "2.3", "reason": "already implemented in ..."}]
+```
+The dispatcher checks this against tasks.md and sends the plan back if a task is missing.

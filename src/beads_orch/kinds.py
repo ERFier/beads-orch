@@ -1,0 +1,371 @@
+"""Built-in ticket kinds: work, review, answer, plan, replan, delegate.
+
+Each processor is registered with @kind and called as fn(db, issue, role, rc, state).
+Plugins add kinds the same way (docs/extending.md).
+"""
+
+from __future__ import annotations
+
+from . import specs
+from .agents import render, run_agent, ticket_context
+from .beads import (
+    bd_close,
+    bd_create,
+    dep_add,
+    issue,
+    label_add,
+    label_rm,
+    label_value,
+    labels,
+    role_of,
+    set_role,
+    set_status,
+)
+from .config import C, all_dbs, base_of, key, root_of
+from .gitops import (
+    commit_all,
+    commit_body,
+    commit_subject,
+    merge_or_hold,
+    reference_dirs,
+    refresh_snapshot,
+    remove_worktree,
+    run_gate,
+    sync_with_base,
+    worktree,
+)
+from .hooks import emit, kind
+from .notify import notify
+from .state import q_by_ticket, q_format, q_open_for, q_save, record_answer, tstate
+from .util import git, log
+
+# ------------------------------------------------------------------ escalation
+
+
+def needs_human(db, tid, why):
+    label_add(db, tid, "needs-human")
+    notify(f"{tid} ({db}): {why}", "Ticket needs you")
+    log(f"{tid}: needs human — {why}")
+    emit("needs_human", db=db, tid=tid, why=why)
+
+
+def escalate(db, tid, role, rc, st, why):
+    nxt = rc.get("escalate_to", "")
+    if nxt:
+        set_role(db, tid, role, nxt)
+        st.update(attempts=0, review_rounds=0)
+        log(f"{tid}: escalated {role} → {nxt} ({why})")
+    else:
+        needs_human(db, tid, why)
+
+
+def fail(db, i, role, rc, s, reason):
+    tid, st = i["id"], tstate(s, db, i["id"])
+    st["attempts"] += 1
+    st["history"].append(f"Attempt with {role}: {reason[-1500:]}")
+    log(f"{tid}: failed attempt {st['attempts']} ({role})")
+    if st["attempts"] >= C.general.get("max_attempts", 2):
+        escalate(db, tid, role, rc, st, "too many failed attempts")
+    set_status(db, tid, "open")
+
+
+# ------------------------------------------------------------------ work
+
+
+@kind("work")
+def process_work(db, i, role, rc, s):
+    tid, st = i["id"], tstate(s, db, i["id"])
+    set_status(db, tid, "in_progress")
+    path, branch = worktree(db, i, st)
+    if not sync_with_base(db, path):
+        st["findings"] = (st.get("findings") or "") + (
+            f"\nMerging {base_of(db)} into your branch conflicts: "
+            f"run `git merge {base_of(db)}` and resolve."
+        )
+    refs = reference_dirs(rc, db)
+    prompt = render(rc, db, refs, TICKET=tid, BRANCH=branch) + "\n\n" + ticket_context(db, i, st)
+    ok, res = run_agent(db, rc["tool"], prompt, path, tid, refs)
+
+    if q_open_for(db, tid):
+        set_status(db, tid, "open")
+        log(f"{tid}: waiting for an answer")
+        return
+
+    res = res or {}
+    if res.get("status") == "defect":  # the tester found a bug in production code
+        commit_all(path, commit_subject(db, path, i, st), commit_body(tid, res, rc["tool"]))
+        fix = bd_create(
+            db,
+            f"Fix defect found by {tid}"[:72],
+            "The tester found defects. Make the new tests pass without weakening them."
+            "\n\n"
+            + "\n".join(f"- {d}" for d in res.get("defects", []))
+            + f"\n\nTests are on branch {branch}.",
+            ["role:impl-complex"],
+            i.get("priority", 2),
+            root_of(tid),
+            "bug",
+        )
+        dep_add(db, tid, fix)
+        st["had_defect"] = True
+        set_status(db, tid, "open")
+        log(f"{tid}: defects reported → {fix}")
+        return
+    if not ok or res.get("status") != "done":
+        return fail(db, i, role, rc, s, res.get("summary", "agent run failed"))
+
+    if rc.get("run_tests", True):
+        ok, why = run_gate(db, i, path)
+        if not ok:
+            return fail(db, i, role, rc, s, why)
+
+    reason = "Complete tests after defect fix" if role == "test" and st.get("had_defect") else None
+    commit_all(path, commit_subject(db, path, i, st, reason), commit_body(tid, res, rc["tool"]))
+    st["findings"] = None
+    emit("ticket_done", db=db, ticket=i, role=role, result=res)
+
+    _plan_mitigations(db, i, res)
+
+    review_role = rc.get("review_role", "")
+    if review_role and "security-sensitive" in labels(i):
+        review_role = C.general.get("security_review_role", "security-review")
+    if review_role:
+        rid = bd_create(
+            db,
+            f"Review {i.get('title', '')}"[:72],
+            f"Review of {tid} on branch {branch}.\n\nImplementer ({role}): "
+            f"{res.get('summary', '-')}",
+            [f"role:{review_role}", "review"],
+            i.get("priority", 2),
+            root_of(tid),
+        )
+        s["reviews"][key(db, rid)] = tid
+        s["index"][rid] = db
+        label_add(db, tid, "awaiting-review")
+        log(f"{tid}: done, review {rid} ({review_role})")
+    else:
+        merge_or_hold(db, i, s)
+
+
+def _plan_mitigations(db, i, res):
+    mitigations = res.get("new_mitigations") or []
+    if not mitigations:
+        return
+    tid = i["id"]
+    plan_role = "system-plan" if db == C.system else "plan"
+    lines = "\n".join(
+        f"- {m.get('id', '?')} ({m.get('repo', db)}): {m.get('measure', '')}"
+        if isinstance(m, dict)
+        else f"- {m}"
+        for m in mitigations
+    )
+    pid = bd_create(
+        db,
+        f"Plan security measures from {tid}",
+        "Turn these security requirements/measures into tickets "
+        f"(security-sensitive, with their IDs):\n\n{lines}",
+        [f"role:{plan_role}"],
+        i.get("priority", 2),
+        root_of(tid),
+    )
+    dep_add(db, pid, tid)
+    log(f"{tid}: {len(mitigations)} measure(s) → planning ticket {pid}")
+
+
+# ------------------------------------------------------------------ review
+
+
+@kind("review")
+def process_review(db, i, role, rc, s):
+    rid = i["id"]
+    tid = s["reviews"].get(key(db, rid))
+    if not tid:
+        return needs_human(db, rid, "review without a known ticket")
+    impl, st_impl = issue(db, tid), tstate(s, db, tid)
+    path, branch = worktree(db, impl, st_impl)
+    refs = reference_dirs(rc, db)
+    set_status(db, rid, "in_progress")
+    prompt = (
+        render(rc, db, refs, TICKET=tid, REVIEW=rid, BRANCH=branch)
+        + "\n\n"
+        + ticket_context(db, impl, {})
+    )
+    ok, res = run_agent(db, rc["tool"], prompt, path, rid, refs)
+    git("reset", "--hard", cwd=path, check=False)  # reviewers never change code
+    git("clean", "-fd", cwd=path, check=False)
+
+    if not ok or not res or res.get("status") not in ("approved", "changes_requested"):
+        rst = tstate(s, db, rid)
+        rst["attempts"] += 1
+        if rst["attempts"] >= C.general.get("max_attempts", 2):
+            needs_human(db, rid, f"review of {tid} keeps failing")
+        set_status(db, rid, "open")
+        return
+
+    _file_new_threats(db, rid, tid, impl, res)
+    s["reviews"].pop(key(db, rid), None)
+    label_rm(db, tid, "awaiting-review")
+    if res["status"] == "approved":
+        bd_close(db, rid, "Approved")
+        return merge_or_hold(db, impl, s)
+
+    findings = "\n".join(
+        f"- {f}"
+        if isinstance(f, str)
+        else f"- {f.get('file', '')}: {f.get('issue', '')} → {f.get('fix', '')}"
+        for f in res.get("findings", [])
+    )
+    bd_close(db, rid, "Changes requested")
+    st_impl["findings"] = findings
+    st_impl["review_rounds"] += 1
+    impl_role = role_of(impl)
+    log(f"{tid}: review requests changes (round {st_impl['review_rounds']})")
+    if st_impl["review_rounds"] > C.general.get("max_review_rounds", 2) and impl_role:
+        escalate(db, tid, impl_role, C.roles[impl_role], st_impl, "too many review rounds")
+    set_status(db, tid, "open")
+
+
+def _file_new_threats(db, rid, tid, impl, res):
+    for t in res.get("new_threats") or []:
+        system = isinstance(t, dict) and t.get("system")
+        text = t.get("threat", str(t)) if isinstance(t, dict) else str(t)
+        target, trole = (C.system, "system-security-arch") if system else (db, "security-arch")
+        nid = bd_create(
+            target,
+            f"Update threat model: {text[:50]}",
+            f"Found in security review {rid} of {tid} ({db}):\n\n{text}\n\n"
+            "Check and update the DFD, the STRIDE threat model, the requirements and "
+            "the risk register.",
+            [f"role:{trole}", "branch:docs"],
+            impl.get("priority", 2),
+            itype="chore",
+        )
+        log(f"{rid}: new threat → {target}/{nid}")
+
+
+# ------------------------------------------------------------------ answer
+
+
+@kind("answer")
+def process_answer(db, i, role, rc, s):
+    q = q_by_ticket(db, i["id"])
+    if not q:
+        return needs_human(db, i["id"], "question file missing")
+    set_status(db, i["id"], "in_progress")
+    refresh_snapshot(all_dbs())
+    blocked = issue(q["db"], q["blocks"])
+    prompt = (
+        render(rc, db)
+        + "\n\n## Question\n"
+        + q_format(q)
+        + f"\n\n## Ticket it blocks ({q['db']})\n"
+        + ticket_context(q["db"], blocked, {})
+    )
+    ok, res = run_agent(db, rc["tool"], prompt, C.snap, i["id"])
+    if not ok or not res or res.get("escalate"):
+        label_rm(db, i["id"], f"role:{role}")
+        label_add(db, i["id"], "answer:human")
+        q.update(answerer="human", opus_note=(res or {}).get("reason") or (res or {}).get("answer"))
+        q_save(q)
+        set_status(db, i["id"], "open")
+        notify(q_format(q), "New question for you")
+        return
+    opt, ans = res.get("option"), res.get("answer", "")
+    by = "system architect" if db == C.system else "architect"
+    record_answer(q, opt or ans, by, note=ans if opt else None, general=bool(res.get("general")))
+
+
+# ------------------------------------------------------------------ plan / replan
+
+
+def _process_meta(db, i, role, rc, s, kind_name):
+    tid, st = i["id"], tstate(s, db, i["id"])
+    set_status(db, tid, "in_progress")
+    refresh_snapshot(all_dbs())
+    ref = specs.spec_ref(i, db)
+    prompt = render(rc, db, TICKET=tid, DB=db)
+    if ref:
+        prompt += "\n" + specs.prompt_section(ref, s, db)
+    prompt += "\n\n" + ticket_context(db, i, st)
+    ok, res = run_agent(db, rc["tool"], prompt, C.snap, tid)
+
+    if q_open_for(db, tid):
+        set_status(db, tid, "open")
+        log(f"{tid}: {kind_name} waiting for an answer")
+        return
+    res = res or {}
+    if not ok or res.get("status") != "done":
+        set_status(db, tid, "open")
+        return needs_human(db, tid, f"{kind_name} failed: {res.get('summary', '-')}")
+    missing = specs.coverage_gaps(ref, db, res, s) if ref and kind_name == "plan" else []
+    if missing:
+        return _spec_gap(db, i, role, rc, s, res, missing)
+    if kind_name == "plan":
+        created = st.pop("created", []) + res.get("created", [])
+        if ref:
+            specs.record_plan(s, ref, db, tid, created)
+        bd_close(db, tid, f"Planned: {', '.join(created)}")
+    else:
+        remove_worktree(db, tid, st.get("branch"))
+        st.update(attempts=0, review_rounds=0, findings=None, branch=None)
+        if role_of(issue(db, tid)) == "replan":
+            set_role(db, tid, "replan", "impl-complex")
+        set_status(db, tid, "open")
+    log(f"{tid}: {kind_name} done, created {res.get('created', [])}")
+
+
+def _spec_gap(db, i, role, rc, s, res, missing):
+    """Send a plan back that does not account for every task of its feature folder."""
+    tid, st = i["id"], tstate(s, db, i["id"])
+    st["attempts"] += 1
+    created = ", ".join(st.setdefault("created", []) + res.get("created", [])) or "none"
+    st["created"] = created.split(", ") if created != "none" else []
+    st["findings"] = (
+        f"Your plan does not account for these tasks of tasks.md: {', '.join(missing)}. "
+        "Create tickets for them, list them under spec_tasks_skipped with a reason, or — for "
+        "tasks removed since the last plan — under spec_tasks_withdrawn. "
+        f"Tickets you already created (do not create them again): {created}. "
+        "Report all task IDs again in the result, including those covered before."
+    )
+    log(f"{tid}: plan misses spec tasks {', '.join(missing)} (attempt {st['attempts']})")
+    if st["attempts"] >= C.general.get("max_attempts", 2):
+        set_status(db, tid, "open")
+        return needs_human(db, tid, f"plan keeps missing spec tasks {', '.join(missing)}")
+    set_status(db, tid, "open")
+
+
+@kind("plan")
+def process_plan(db, i, role, rc, s):
+    _process_meta(db, i, role, rc, s, "plan")
+
+
+@kind("replan")
+def process_replan(db, i, role, rc, s):
+    _process_meta(db, i, role, rc, s, "replan")
+
+
+# ------------------------------------------------------------------ delegate
+
+
+@kind("delegate")
+def process_delegate(db, i, role, rc, s):
+    tid, target = i["id"], label_value(i, "repo:")
+    if target not in C.repos or target == C.system:
+        return needs_human(db, tid, f"work package without a valid repo: label ({target})")
+    sysr = C.repos[C.system]
+    desc = (
+        f"Work package {tid} from {C.system}.\n\n{i.get('description', '')}\n\n"
+        f"System references: {C.system} ({sysr.get('adr_dir')}, "
+        f"{sysr.get('contracts_file')}, {sysr.get('security_dir')})."
+    )
+    epic = bd_create(
+        target, i.get("title", tid), desc, [f"upstream:{tid}"], i.get("priority", 2), itype="epic"
+    )
+    plan = bd_create(
+        target, f"Refine work package {tid}", desc, ["role:plan"], i.get("priority", 2), epic
+    )
+    s["wps"][tid] = {"db": target, "epic": epic}
+    label_add(db, tid, "awaiting-repo")
+    set_status(db, tid, "in_progress")
+    log(f"{tid}: delegated to {target} as epic {epic} (planning {plan})")
+    emit("delegated", db=db, ticket=i, target=target, epic=epic)

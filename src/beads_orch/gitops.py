@@ -1,0 +1,207 @@
+"""Git: one worktree per ticket, the read-only snapshot, commits, gate and merge."""
+
+from __future__ import annotations
+
+import re
+import subprocess
+
+from .beads import bd_close, issue, label_add, label_rm, label_value, role_of, set_role, set_status
+from .config import C, all_dbs, base_of, repo_path
+from .hooks import emit
+from .notify import notify
+from .state import tstate
+from .util import git, log, sh
+
+RESULT_NAME = ".orch-result.json"  # always in the agent's working directory
+
+
+def ensure_excludes():
+    """Keep the agents' result file out of every repo (info/exclude covers all worktrees)."""
+    for db in C.repos:
+        common = git("rev-parse", "--git-common-dir", cwd=repo_path(db)).stdout.strip()
+        exc = (repo_path(db) / common).resolve() / "info" / "exclude"
+        exc.parent.mkdir(parents=True, exist_ok=True)
+        text = exc.read_text() if exc.exists() else ""
+        if RESULT_NAME not in text.split():
+            sep = "\n" if text and not text.endswith("\n") else ""
+            exc.write_text(text + sep + RESULT_NAME + "\n")
+
+
+def slug(text):
+    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[:40].rstrip("-")
+
+
+def branch_name(i):
+    prefix = label_value(i, "branch:") or C.general.get("branch_prefixes", {}).get(
+        i.get("issue_type") or i.get("type") or "task", "feature"
+    )
+    return f"{prefix}/{i['id']}-{slug(i.get('title', ''))}"
+
+
+def wt_path(db, tid):
+    return C.wt_root / db / tid
+
+
+def worktree(db, i, st):
+    tid, rp = i["id"], repo_path(db)
+    st["branch"] = st.get("branch") or branch_name(i)
+    path, branch = wt_path(db, tid), st["branch"]
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        git("worktree", "prune", cwd=rp, check=False)  # folder deleted by hand
+        if git("rev-parse", "--verify", "--quiet", branch, cwd=rp, check=False).returncode == 0:
+            git("worktree", "add", str(path), branch, cwd=rp)
+        else:
+            git("worktree", "add", "-b", branch, str(path), base_of(db), cwd=rp)
+    return path, branch
+
+
+def is_clean(path):
+    return not git("status", "--porcelain", cwd=path).stdout.strip()
+
+
+def sync_with_base(db, path):
+    """Merge the base branch into a clean feature branch."""
+    if not is_clean(path):
+        return True
+    if git("merge", "--no-edit", base_of(db), cwd=path, check=False).returncode:
+        git("merge", "--abort", cwd=path, check=False)
+        return False
+    return True
+
+
+def remove_worktree(db, tid, branch):
+    rp = repo_path(db)
+    git("worktree", "remove", "--force", str(wt_path(db, tid)), cwd=rp, check=False)
+    if branch:
+        git("branch", "-D", branch, cwd=rp, check=False)
+
+
+def refresh_snapshot(dbs):
+    C.snap.mkdir(parents=True, exist_ok=True)
+    for db in dbs:
+        path, rp = C.snap / db, repo_path(db)
+        if not path.exists():
+            git("worktree", "prune", cwd=rp, check=False)
+            git("worktree", "add", "--detach", str(path), base_of(db), cwd=rp)
+        else:
+            git("checkout", "-f", "--detach", base_of(db), cwd=path)
+            git("clean", "-fd", cwd=path)
+    return [C.snap / d for d in dbs]
+
+
+def reference_dirs(rc, db):
+    ref = rc.get("reference", "system")
+    if ref == "all":
+        return refresh_snapshot(all_dbs())
+    if ref == "system" and db != C.system:
+        return refresh_snapshot([C.system])
+    return []
+
+
+# ------------------------------------------------------------------ commits
+
+
+def commit_subject(db, path, i, st, reason=None):
+    """First commit on a branch: the ticket title. Later commits say why they exist."""
+    ahead = git("rev-list", "--count", f"{base_of(db)}..HEAD", cwd=path, check=False).stdout.strip()
+    if ahead in ("", "0"):
+        return i.get("title", i["id"])
+    if reason:
+        return reason
+    if st.get("findings"):
+        return f"Address review findings for {i['id']}"
+    return f"Continue work on {i['id']}"
+
+
+def commit_body(tid, res, tool):
+    parts = [res.get("summary") or ""]
+    if res.get("origin"):
+        parts.append(f"Origin: {res['origin']}")
+    parts.append(f"Ticket: {tid}")
+    trailer = C.tools.get(tool, {}).get("coauthor")
+    if trailer:
+        parts.append(f"Co-Authored-By: {trailer}")
+    return "\n\n".join(p for p in parts if p)
+
+
+def commit_all(path, subject, body):
+    git("add", "-A", cwd=path)
+    if git("diff", "--cached", "--quiet", cwd=path, check=False).returncode:
+        git("commit", "-m", subject[:72], "-m", body, cwd=path)
+
+
+# ------------------------------------------------------------------ gate and merge
+
+
+def test_cmd(i, db):
+    for line in (i.get("description") or "").splitlines():
+        if line.strip().upper().startswith("TEST:"):
+            return line.split(":", 1)[1].strip().strip("`")
+    return C.repos[db].get("test_command", "")
+
+
+def run_gate(db, i, path):
+    cmd = test_cmd(i, db)
+    if not cmd:
+        return True, ""
+    try:
+        timeout = C.general.get("timeout_s", 3600)
+        r = sh(["bash", "-lc", cmd], cwd=path, check=False, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return False, f"Acceptance gate timed out ({cmd})"
+    if r.returncode:
+        return False, f"Acceptance gate failed ({cmd}):\n{(r.stdout + r.stderr)[-2500:]}"
+    return True, ""
+
+
+def do_merge(db, tid, s):
+    """Bring the branch up to date, re-run the gate, merge --no-ff into the base branch."""
+    i, st = issue(db, tid), tstate(s, db, tid)
+    path, branch = worktree(db, i, st)
+    base = base_of(db)
+    if not sync_with_base(db, path):
+        return False, f"Merging {base} into {branch} conflicts. Merge it and resolve the conflicts."
+    ok, why = run_gate(db, i, path)
+    if not ok:
+        return False, f"After merging {base}: {why}"
+    rp = repo_path(db)
+    head = git("rev-parse", "--abbrev-ref", "HEAD", cwd=rp).stdout.strip()
+    if head != base:
+        return False, f"The main checkout of {db} is on {head}, not {base}."
+    if git("status", "--porcelain", "--untracked-files=no", cwd=rp).stdout.strip():
+        return False, f"The main checkout of {db} has uncommitted changes."
+    r = git("merge", "--no-ff", "--no-edit", branch, cwd=rp, check=False)
+    if r.returncode:
+        git("merge", "--abort", cwd=rp, check=False)
+        return False, f"Merge of {branch} into {base} failed: {r.stderr[-500:]}"
+    label_rm(db, tid, "ready-to-merge")
+    bd_close(db, tid, f"Merged into {base}")
+    remove_worktree(db, tid, branch)
+    log(f"{tid}: merged into {db}/{base}")
+    emit("merged", db=db, ticket=i, branch=branch)
+    return True, ""
+
+
+def merge_or_hold(db, i, s):
+    tid = i["id"]
+    if C.repos[db].get("require_approval", True):
+        label_add(db, tid, "ready-to-merge")
+        notify(f"{tid} ({db}): {i.get('title', '')}\n→ orch approve {tid}", "Ready to merge")
+        log(f"{tid}: ready to merge, waiting for approval")
+        return
+    ok, why = do_merge(db, tid, s)
+    if not ok:
+        reopen_after_merge_failure(db, i, s, why)
+
+
+def reopen_after_merge_failure(db, i, s, why):
+    tid, st = i["id"], tstate(s, db, i["id"])
+    label_rm(db, tid, "ready-to-merge")
+    role = role_of(i)
+    if role and role.startswith("impl-") and role != "impl-complex":
+        set_role(db, tid, role, "impl-complex")
+    st["findings"] = why
+    set_status(db, tid, "open")
+    notify(f"{tid} ({db}) sent back: {why[:300]}", "Merge blocked")
+    log(f"{tid}: sent back — {why.splitlines()[0]}")

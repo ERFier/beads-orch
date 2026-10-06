@@ -1,0 +1,75 @@
+"""Extension points: ticket kinds and event hooks, plus plugin loading.
+
+A plugin is a Python module or file listed in orch.toml under [plugins]. It
+registers behaviour with the decorators below; see docs/extending.md.
+"""
+
+from __future__ import annotations
+
+import importlib
+import importlib.util
+from collections.abc import Callable
+from pathlib import Path
+
+from .config import C
+from .util import log
+
+KINDS: dict[str, Callable] = {}
+HOOKS: dict[str, list[Callable]] = {}
+EVENTS = {"merged", "answered", "needs_human", "delegated", "notify", "ticket_done"}
+_loaded = False
+
+
+def kind(name: str):
+    """Register a processor for roles with `kind = "<name>"`.
+
+    The processor is called as fn(db, issue, role, role_config, state).
+    """
+
+    def deco(fn):
+        KINDS[name] = fn
+        return fn
+
+    return deco
+
+
+def on(event: str):
+    """Register a hook. Events and their keyword arguments are listed in docs/extending.md."""
+    if event not in EVENTS:
+        raise ValueError(f"unknown event {event!r}; known: {sorted(EVENTS)}")
+
+    def deco(fn):
+        HOOKS.setdefault(event, []).append(fn)
+        return fn
+
+    return deco
+
+
+def emit(event: str, **kw) -> list:
+    """Call all hooks of an event. A failing hook is logged and never stops the dispatcher."""
+    results = []
+    for fn in HOOKS.get(event, []):
+        try:
+            results.append(fn(**kw))
+        except Exception as e:  # noqa: BLE001 - plugins must not break the loop
+            log(f"hook {fn.__name__} for {event} failed: {e!r}")
+    return results
+
+
+def load_plugins() -> None:
+    """Import the modules and files from [plugins] once per process."""
+    global _loaded
+    if _loaded:
+        return
+    _loaded = True
+    for name in C.plugins.get("modules", []):
+        importlib.import_module(name)
+        log(f"plugin module {name} loaded")
+    for f in C.plugins.get("files", []):
+        path = (C.home / f).resolve()
+        spec = importlib.util.spec_from_file_location(f"orch_plugin_{Path(f).stem}", path)
+        if not spec or not spec.loader:
+            raise SystemExit(f"cannot load plugin file {path}")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        log(f"plugin file {f} loaded")

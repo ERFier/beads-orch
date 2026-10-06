@@ -1,0 +1,40 @@
+#!/usr/bin/env python3
+import sys, json, os
+bdir = os.environ["BEADS_DIR"]; os.makedirs(bdir, exist_ok=True)
+prefix = os.path.basename(os.path.dirname(bdir.rstrip("/")))
+dbf = os.path.join(bdir, "db.json")
+d = json.load(open(dbf)) if os.path.exists(dbf) else {"n": 0, "i": {}, "kids": {}}
+a = [x for x in sys.argv[1:] if x != "--json"]; c = a[0]
+def save(): json.dump(d, open(dbf, "w"), indent=1)
+def opt(f, default=None): return a[a.index(f)+1] if f in a else default
+def out(x): print(json.dumps(x))
+if c == "create":
+    parent = opt("--parent")
+    if parent:
+        d["kids"][parent] = d["kids"].get(parent, 0) + 1; i = f"{parent}.{d['kids'][parent]}"
+    else:
+        d["n"] += 1; i = f"{prefix}-{d['n']:03x}"
+    d["i"][i] = {"id": i, "title": a[1], "description": opt("-d", ""), "priority": int(opt("-p", 2)),
+                 "issue_type": opt("-t", "task"), "status": "open",
+                 "labels": [l for l in opt("-l", "").split(",") if l], "deps": []}
+    save(); out(d["i"][i])
+elif c == "show":
+    if a[1] not in d["i"]: sys.exit(1)
+    out([d["i"][a[1]]])
+elif c == "update": d["i"][a[1]]["status"] = opt("--status"); save()
+elif c == "close": d["i"][a[1]]["status"] = "closed"; save()
+elif c == "label":
+    L = d["i"][a[2]]["labels"]
+    if a[1] == "add" and a[3] not in L: L.append(a[3])
+    if a[1] == "remove" and a[3] in L: L.remove(a[3])
+    save()
+elif c == "dep":
+    t = opt("--type", "blocks")
+    (d["i"][a[2]]["deps"] if t == "blocks" else d["i"][a[2]].setdefault("links", [])).append([a[3], t] if t != "blocks" else a[3]); save()
+elif c == "memories": out(d.get("mem", {}))
+elif c == "remember": d.setdefault("mem", {})[opt("--key")] = a[1]; save()
+elif c == "ready":
+    out(sorted([i for i in d["i"].values() if i["status"] == "open" and i["issue_type"] != "epic"
+                and all(d["i"][x]["status"] == "closed" for x in i["deps"])], key=lambda i: i["priority"]))
+elif c == "list": out([i for i in d["i"].values() if i["status"] != "closed"])
+else: print("ok")

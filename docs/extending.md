@@ -1,0 +1,111 @@
+# Extending orch
+
+There are four levels, from configuration only to code. Pick the lowest that does the job.
+
+## 1. New roles (configuration only)
+
+A role is a `[roles.<name>]` table in `orch.toml` with these keys:
+- `level` (`system`/`repo`)
+- `kind` (a processor)
+- `tool`
+- `prompt`
+- optional: `reference` (`system`, `all`, `none`), `notes`, `review_role`, `escalate_to`, `run_tests`
+
+A docs-writer role, for example, is a `work` kind with its own prompt:
+
+```toml
+[roles.docs-writer]
+level = "repo"
+kind = "work"
+tool = "claude-sonnet"
+prompt = "docs-writer.md"
+notes = "docs-writer"
+review_role = "review"
+```
+
+Planners only create tickets for roles they know about, so mention the new role in your copy of `planner.md` (level 2).
+
+## 2. Custom prompts
+
+Set `[workspace] prompts_dir = "orch-prompts"`, then run `orch prompts --copy worker.md` (or `all`) and edit the copies. A prompt in `prompts_dir` overrides the bundled one of the same name; new names are simply new prompts.
+
+Prompts are `string.Template` texts. Placeholders:
+
+| Placeholder | Value |
+|---|---|
+| `$TICKET`, `$EPIC`, `$BRANCH`, `$REVIEW` | the ticket, its epic, the worktree branch, the review ticket |
+| `$REPO`, `$BASE`, `$LEVEL` | the ticket's database, its base branch, `system`/`repo` |
+| `$ORCH` | the command agents use to call back (`<python> -m beads_orch`) |
+| `$RESULT_FILE` | the result file name (in the working directory) |
+| `$ADR_DIR`, `$SECURITY_DIR`, `$SCHEMAS_DIR`, `$DECISIONS`, `$CHANGELOG` | repo paths from `orch.toml`; `$CHANGELOG` is this ticket's fragment path |
+| `$SYSTEM_REPO`, `$SYSTEM_DIR`, `$SYS_ADR`, `$SYS_SECURITY`, `$SYS_CONTRACTS`, `$SYS_DECISIONS` | system repo name, snapshot path and paths |
+| `$REFERENCE`, `$REPOS`, `$SNAPSHOT` | read-only directories, the repo overview, the snapshot root |
+
+Some bundled prompts are fragments rather than role prompts:
+- `openspec-input.md` and `spec-kit-input.md` are appended to planner prompts when a ticket's `Spec:` line points to a folder of that format. Placeholders: `$SPEC`, `$SPEC_REF`, `$SPEC_FILES`, `$SPEC_TASKS`, `$SCHEMAS_DIR`, and for OpenSpec also `$LIVING`.
+- `spec-delta.md` is added when the folder was planned before. Placeholders: `$ADDED`, `$CHANGED`, `$REMOVED`, `$TICKETS`, `$DIFF`, `$COMMIT`.
+- `constitution.md` is the template for `orch spec-constitution`.
+
+All of them can be overridden like any other prompt (docs/specs.md). A new spec format is an adapter module with `MARKER`, `title()`, `tasks()` and `prompt_section()`, registered in `specs.FORMATS`.
+
+Project-specific rules belong in the project repo (`role_notes_dir`, e.g. `docs/agents/<notes>.md`). They are appended to the prompt and reviewed with the project.
+
+## 3. Plugins: new kinds and hooks
+
+List plugins in `orch.toml`:
+
+```toml
+[plugins]
+modules = ["mycompany.orch_ext"]     # importable modules
+files   = ["orch-plugins/ci.py"]     # files relative to orch.toml
+```
+
+### A new kind
+
+A kind is a processor for every role with `kind = "<name>"`:
+
+```python
+from beads_orch.beads import bd_close
+from beads_orch.hooks import kind
+
+
+@kind("echo")
+def echo(db, issue, role, rc, state):
+    """rc is the role's table from orch.toml; state is the dispatcher state (saved after you return)."""
+    print(issue["title"])
+    bd_close(db, issue["id"], "echoed")
+```
+
+A processor must leave the ticket in a state where it is not picked up again forever. Close it, set it back to `open` with a dependency or hold label, or call `beads_orch.kinds.needs_human`. For agent work, reuse the helpers in `beads_orch.gitops`, `beads_orch.agents` and `beads_orch.kinds` (`worktree`, `render`, `run_agent`, `fail`, `merge_or_hold`) instead of re-implementing them.
+
+### Hooks
+
+```python
+from beads_orch.hooks import on
+
+
+@on("merged")
+def trigger_ci(db, ticket, branch): ...
+```
+
+| Event | Keyword arguments | When |
+|---|---|---|
+| `merged` | `db`, `ticket`, `branch` | after a `--no-ff` merge into the base branch |
+| `ticket_done` | `db`, `ticket`, `role`, `result` | a work ticket passed its gate and was committed |
+| `answered` | `question`, `by` | a question was answered (human or agent) |
+| `needs_human` | `db`, `tid`, `why` | a ticket got `needs-human` |
+| `delegated` | `db`, `ticket`, `target`, `epic` | a work package became an epic in a repo |
+| `notify` | `text`, `title` | replaces ntfy when at least one hook is registered |
+
+Hooks run in the dispatcher process with the operator's rights. An exception in a hook is logged and ignored, so the loop keeps going.
+
+## 4. Changing orch itself — with orch
+
+beads-orch is developed with its own workflow. Add it to your workspace like any project repo; the template `orch.toml` contains a commented `[repos.beads-orch]` block. Then:
+
+1. `bd init` in your beads-orch checkout (on `develop`).
+2. `orch plan --repo beads-orch "Add a hook for …"`. The repo architect reads [AGENTS.md](../AGENTS.md), [docs/agents/](agents/) and this file, and cuts tickets.
+3. Agents work in worktrees; the gate is `ruff check . && ruff format --check . && pytest`. The tests run the whole flow with fake `bd` and fake agents, so a change that breaks the dispatcher fails its own gate.
+4. After `orch approve`, release a new tag and update the installed dispatcher (`pipx install --force …@vX.Y.Z`).
+
+**Keep the running dispatcher separate from the checkout it works on.** It must be installed from a tag, not editable. Otherwise a merge would replace the code of the dispatcher while it runs.

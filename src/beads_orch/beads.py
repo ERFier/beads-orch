@@ -1,0 +1,108 @@
+"""Thin wrapper around the `bd` CLI; every repo has its own database."""
+
+from __future__ import annotations
+
+import json
+
+from .config import all_dbs, repo_path
+from .util import sh
+
+
+def bd_env(db: str) -> dict[str, str]:
+    return {"BEADS_DIR": str(repo_path(db) / ".beads")}
+
+
+def bd(db, *args, js=False, check=True):
+    r = sh(
+        ["bd", *args] + (["--json"] if js else []),
+        cwd=repo_path(db),
+        check=check,
+        extra_env=bd_env(db),
+    )
+    if not js:
+        return r.stdout
+    out = r.stdout.strip()
+    if r.returncode or not out:
+        return None
+    return json.loads(out)
+
+
+def one(d):
+    return (d[0] if d else {}) if isinstance(d, list) else (d or {})
+
+
+def issue(db, tid):
+    return one(bd(db, "show", tid, js=True))
+
+
+def labels(i):
+    return i.get("labels") or []
+
+
+def label_value(i, prefix):
+    return next((lb[len(prefix) :] for lb in labels(i) if lb.startswith(prefix)), None)
+
+
+def role_of(i):
+    return label_value(i, "role:")
+
+
+def bd_create(db, title, desc, lbls, prio=2, parent=None, itype="task"):
+    args = ["create", title, "-t", itype, "-d", desc, "-p", str(prio)]
+    if lbls:
+        args += ["-l", ",".join(lbls)]
+    if parent:
+        args += ["--parent", parent]
+    return one(bd(db, *args, js=True))["id"]
+
+
+def set_status(db, tid, s):
+    bd(db, "update", tid, "--status", s)
+
+
+def label_add(db, tid, lb):
+    bd(db, "label", "add", tid, lb)
+
+
+def label_rm(db, tid, lb):
+    bd(db, "label", "remove", tid, lb, check=False)
+
+
+def bd_close(db, tid, reason):
+    bd(db, "close", tid, "--reason", reason)
+
+
+def dep_add(db, blocked, blocker, dep_type=None):
+    extra = ["--type", dep_type] if dep_type else []
+    bd(db, "dep", "add", blocked, blocker, *extra, check=dep_type is None)
+
+
+def set_role(db, tid, old, new):
+    if old:
+        label_rm(db, tid, f"role:{old}")
+    label_add(db, tid, f"role:{new}")
+
+
+def open_issues(db):
+    d = bd(db, "list", js=True) or []
+    if isinstance(d, dict):
+        d = d.get("issues", [])
+    return [i for i in d if i.get("status") != "closed"]
+
+
+def ready(db):
+    d = bd(db, "ready", js=True) or []
+    return d.get("issues", []) if isinstance(d, dict) else d
+
+
+def has_label(db, x, lb):
+    return lb in (x.get("labels") or labels(issue(db, x["id"])))
+
+
+def find_db(tid, state=None):
+    if state and tid in state.get("index", {}):
+        return state["index"][tid]
+    for db in all_dbs():
+        if one(bd(db, "show", tid, js=True, check=False)).get("id") == tid:
+            return db
+    return None

@@ -1,0 +1,329 @@
+"""Command line: `orch <command>`."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import signal
+import sys
+import time
+from importlib import resources
+from pathlib import Path
+
+from . import __version__, speckit, specs
+from .beads import bd_create, dep_add, find_db, has_label, issue, labels, open_issues
+from .config import CONFIG_NAME, C, all_dbs, base_of, find_config, root_of
+from .gitops import do_merge, reopen_after_merge_failure
+from .hooks import load_plugins
+from .notify import notify
+from .state import load_state, q_all, q_by_any_id, q_format, q_save, record_answer, save_state
+
+
+def agent_db(a):
+    db = getattr(a, "db", None) or os.environ.get("ORCH_DB")
+    if not db and getattr(a, "blocks", None):
+        db = find_db(a.blocks)
+    if not db and getattr(a, "from_", None):
+        db = find_db(a.from_)
+    if db not in C.repos:
+        sys.exit("Unknown database. Pass --db <repo> (set automatically in dispatcher runs).")
+    return db
+
+
+def cmd_init(a):
+    target = Path.cwd() / CONFIG_NAME
+    if target.exists() and not a.force:
+        sys.exit(f"{target} exists; use --force to overwrite.")
+    target.write_text(resources.files("beads_orch").joinpath("templates", "orch.toml").read_text())
+    gi = Path.cwd() / ".gitignore"
+    lines = gi.read_text().splitlines() if gi.exists() else []
+    if ".orchestra/" not in lines:
+        gi.write_text("\n".join([*lines, ".orchestra/"]) + "\n")
+    print(f"Wrote {target}. Edit [workspace] and [repos], then run `bd init` in every repo.")
+
+
+def cmd_run(a):
+    from .loop import run
+
+    run(once=a.once, max_tickets=a.max)
+
+
+def cmd_plan(a):
+    text = Path(a.file).read_text() if a.file else a.text
+    db = a.repo or C.system
+    if db not in C.repos:
+        sys.exit(f"Unknown repo {db!r}.")
+    role = "system-plan" if db == C.system else "plan"
+    folder = a.spec or (f"openspec/changes/{a.change}" if a.change else None)
+    if not folder:
+        if not text.strip():
+            sys.exit("Give a description, --file, --spec or --change.")
+        print(
+            bd_create(db, f"Plan: {text.strip().splitlines()[0][:66]}", text, [f"role:{role}"], 1)
+        )
+        return
+    try:
+        ref = specs.Ref(db, specs.check_path(folder))
+    except ValueError as e:
+        sys.exit(str(e))
+    why = specs.on_base(ref)
+    if why:
+        sys.exit(why)
+    st = load_state()
+    title, fmt = specs.title_of(ref), specs.format_on_base(ref)
+    entry = st.setdefault("specs", {}).setdefault(ref.key, {"tickets": {}, "format": fmt})
+    if entry.get("open_plan"):
+        sys.exit(f"{ref.path} already has an open planning ticket: {entry['open_plan']}.")
+    rec = specs.record(st, ref)
+    lbls, parent = [f"role:{role}", "spec", f"spec:{fmt}"], None
+    if rec:
+        if not specs.changed_since(ref, rec).strip():
+            sys.exit(
+                f"{ref.path} has not changed since it was planned "
+                f"(base commit {rec['commit'][:12]})."
+            )
+        verb, lbls = "Replan", [*lbls, "spec-delta"]
+        epic = rec.get("epic")
+        parent = epic if epic and issue(db, epic).get("status") not in (None, "closed") else None
+    else:
+        verb = "Plan"
+    intro = text.strip() + "\n\n" if text.strip() else ""
+    body = f"{intro}{verb} the {fmt} folder {title}.\n\nSpec: {ref.path}"
+    tid = bd_create(db, f"{verb}: {title[:64]}", body, lbls, 1, parent)
+    entry["open_plan"] = tid
+    save_state(st)
+    print(tid)
+
+
+def cmd_spec_constitution(a):
+    print(speckit.constitution(a.repo or C.system), end="")
+
+
+def cmd_ask(a):
+    db = agent_db(a)
+    blocked = issue(db, a.blocks)
+    options = dict(o.split("=", 1) for o in a.option)
+    q = {
+        "id": None,
+        "db": db,
+        "blocks": a.blocks,
+        "question": a.question,
+        "context": a.context,
+        "options": {k.strip().upper(): v.strip() for k, v in options.items()},
+        "suggest": a.suggest,
+        "answerer": a.answerer,
+        "asked_at": time.strftime("%Y-%m-%d %H:%M"),
+        "answer": None,
+        "mirror": None,
+    }
+    answerer = "opus" if a.answerer == "system" and db == C.system else a.answerer
+    lbl = {
+        "opus": "role:answer-system" if db == C.system else "role:answer-opus",
+        "human": "answer:human",
+        "system": "answer:system",
+    }[answerer]
+    desc = q_format({**q, "id": "new"})
+    q["id"] = bd_create(
+        db,
+        f"Question: {a.question[:60]}",
+        desc,
+        ["question", lbl],
+        blocked.get("priority", 2),
+        root_of(a.blocks),
+    )
+    dep_add(db, a.blocks, q["id"])
+    if answerer == "system":
+        mid = bd_create(
+            C.system,
+            f"Question from {db}: {a.question[:50]}",
+            desc,
+            ["question", "role:answer-system"],
+            blocked.get("priority", 2),
+        )
+        q["mirror"] = {"db": C.system, "id": mid}
+    q_save(q)
+    if answerer == "human":
+        notify(q_format(q), "New question for you")
+    print(f"Question {q['id']} created. Stop working now.")
+
+
+def cmd_backlog(a):
+    db = agent_db(a)
+    desc = a.details + (f"\n\nFound while working on {a.from_}." if a.from_ else "")
+    nid = bd_create(db, a.title[:72], desc, ["backlog"], 4, itype=a.type)
+    if a.from_:  # non-blocking link: "found this while working on X"
+        dep_add(db, nid, a.from_, "discovered-from")
+    print(nid)
+
+
+def cmd_questions(a):
+    qs = [q for q in q_all() if not q.get("answer") and (a.all or q.get("answerer") == "human")]
+    print("\n\n".join(q_format(q) for q in qs) or "No open questions.")
+
+
+def cmd_answer(a):
+    q = q_by_any_id(a.qid)
+    if not q:
+        sys.exit(f"No question {a.qid}.")
+    if q.get("answer"):
+        sys.exit(f"{a.qid} is already answered: {q['answer']}")
+    record_answer(q, a.answer, "human", note=a.note, general=a.general)
+
+
+def cmd_pending(a):
+    rows = [
+        f"{x['id']} ({db}): {x.get('title', '')}"
+        for db in all_dbs()
+        for x in open_issues(db)
+        if has_label(db, x, "ready-to-merge")
+    ]
+    print("\n".join(rows) or "Nothing waiting for approval.")
+
+
+def cmd_approve(a):
+    s = load_state()
+    for tid in a.ids:
+        db = find_db(tid, s)
+        i = issue(db, tid) if db else {}
+        if "ready-to-merge" not in labels(i):
+            print(f"{tid}: not ready to merge, skipped.")
+            continue
+        ok, why = do_merge(db, tid, s)
+        if ok:
+            print(f"{tid}: merged into {db}/{base_of(db)}. Push when you are ready.")
+        else:
+            reopen_after_merge_failure(db, i, s, why)
+            print(f"{tid}: not merged, sent back to the implementer:\n{why}")
+    save_state(s)
+
+
+def cmd_notify(a):
+    qs = [q for q in q_all() if not q.get("answer") and q.get("answerer") == "human"]
+    if qs:
+        notify("\n\n".join(q_format(q) for q in qs), f"{len(qs)} open question(s)")
+
+
+def cmd_status(a):
+    for db in all_dbs():
+        items = open_issues(db)
+
+        def has(lb, items=items, db=db):
+            return [x for x in items if has_label(db, x, lb)]
+
+        print(
+            f"== {db}: {len(items)} open, {len(has('ready-to-merge'))} ready to merge, "
+            f"{len(has('needs-human'))} need you, {len(has('human-task'))} human tasks, "
+            f"{len(has('backlog'))} backlog"
+        )
+        for x in has("needs-human") + has("human-task"):
+            print(f"   {x['id']}: {x.get('title', '')}")
+    open_h = [q for q in q_all() if not q.get("answer") and q.get("answerer") == "human"]
+    print(f"Open questions for you: {len(open_h)}")
+
+
+def cmd_prompts(a):
+    """List bundled prompts, or copy them into the workspace's prompts_dir to customise."""
+    names = sorted(
+        p.name
+        for p in resources.files("beads_orch").joinpath("prompts").iterdir()
+        if p.name.endswith(".md")
+    )
+    if not a.copy:
+        print("\n".join(names))
+        return
+    if not C.prompts_dir:
+        sys.exit("Set [workspace] prompts_dir in orch.toml first.")
+    C.prompts_dir.mkdir(parents=True, exist_ok=True)
+    for n in a.copy if a.copy != ["all"] else names:
+        dst = C.prompts_dir / n
+        if dst.exists():
+            print(f"{dst} exists, kept.")
+            continue
+        dst.write_text(resources.files("beads_orch").joinpath("prompts", n).read_text())
+        print(f"copied {n}")
+
+
+def build_parser():
+    p = argparse.ArgumentParser(prog="orch", description="Two-level Beads dispatcher")
+    p.add_argument(
+        "--config", help=f"path to {CONFIG_NAME} (default: $ORCH_CONFIG or search upward)"
+    )
+    p.add_argument("--version", action="version", version=f"orch {__version__}")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    x = sub.add_parser("init", help=f"write a template {CONFIG_NAME} here")
+    x.add_argument("--force", action="store_true")
+    x.set_defaults(f=cmd_init, needs_config=False)
+
+    x = sub.add_parser("plan")
+    x.add_argument("text", nargs="?", default="")
+    x.add_argument("--file")
+    x.add_argument("--repo")
+    x.add_argument(
+        "--spec",
+        help="spec folder in the repo: a Spec Kit feature (specs/003-name) "
+        "or an OpenSpec change (openspec/changes/name)",
+    )
+    x.add_argument("--change", help="OpenSpec change name; short for --spec openspec/changes/NAME")
+    x.set_defaults(f=cmd_plan)
+
+    x = sub.add_parser(
+        "spec-constitution", help="print a Spec Kit constitution that points to AGENTS.md and ADRs"
+    )
+    x.add_argument("--repo")
+    x.set_defaults(f=cmd_spec_constitution)
+
+    x = sub.add_parser("run")
+    x.add_argument("--once", action="store_true")
+    x.add_argument("--max", type=int)
+    x.set_defaults(f=cmd_run)
+
+    x = sub.add_parser("ask")
+    x.add_argument("--blocks", required=True)
+    x.add_argument("--question", required=True)
+    x.add_argument("--context", default="")
+    x.add_argument("--option", action="append", default=[])
+    x.add_argument("--suggest", default="")
+    x.add_argument("--answerer", choices=["opus", "human", "system"], default="opus")
+    x.add_argument("--db")
+    x.set_defaults(f=cmd_ask)
+
+    x = sub.add_parser("backlog")
+    x.add_argument("--title", required=True)
+    x.add_argument("--details", default="")
+    x.add_argument("--from", dest="from_")
+    x.add_argument("--type", default="task", choices=["task", "bug", "feature", "chore"])
+    x.add_argument("--db")
+    x.set_defaults(f=cmd_backlog)
+
+    x = sub.add_parser("questions")
+    x.add_argument("--all", action="store_true")
+    x.set_defaults(f=cmd_questions)
+
+    x = sub.add_parser("answer")
+    x.add_argument("qid")
+    x.add_argument("answer")
+    x.add_argument("--note")
+    x.add_argument("--general", action="store_true")
+    x.set_defaults(f=cmd_answer)
+
+    sub.add_parser("pending").set_defaults(f=cmd_pending)
+    x = sub.add_parser("approve")
+    x.add_argument("ids", nargs="+")
+    x.set_defaults(f=cmd_approve)
+    sub.add_parser("notify").set_defaults(f=cmd_notify)
+    sub.add_parser("status").set_defaults(f=cmd_status)
+    x = sub.add_parser("prompts", help="list bundled prompts or copy them for customisation")
+    x.add_argument("--copy", nargs="+", metavar="NAME|all")
+    x.set_defaults(f=cmd_prompts)
+    return p
+
+
+def main(argv=None):
+    if hasattr(signal, "SIGPIPE"):  # `orch status | head` must not print a traceback
+        signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+    a = build_parser().parse_args(argv)
+    if getattr(a, "needs_config", True):
+        C.load(find_config(a.config))
+        load_plugins()  # hooks also fire for answer and approve
+    a.f(a)
