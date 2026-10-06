@@ -28,7 +28,9 @@ def tasks(folder: Path) -> dict[str, str]:
     f = folder / "tasks.md"
     if not f.exists():
         return {}
-    return {m.group("id"): m.group("text").strip() for m in TASK.finditer(f.read_text())}
+    return {
+        m.group("id"): m.group("text").strip() for m in TASK.finditer(f.read_text(encoding="utf-8"))
+    }
 
 
 def change_name(path: str) -> str:

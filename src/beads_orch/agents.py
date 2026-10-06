@@ -33,7 +33,7 @@ def role_notes(db, rc):
     f = repo_path(db) / d / f"{n}.md"
     if not f.exists():
         return ""
-    return f"\n\n## Project-specific rules for this role ({db})\n\n{f.read_text()}"
+    return f"\n\n## Project-specific rules for this role ({db})\n\n{f.read_text(encoding='utf-8')}"
 
 
 def render(rc, db, refs=(), **kw):
@@ -111,13 +111,13 @@ def run_agent(db, tool, prompt, cwd, tid, add_dirs=()):
     env = bd_env(db) | {"ORCH_DB": db, "ORCH_TICKET": tid, "ORCH_CONFIG": str(C.path)}
     try:
         r = sh(cmd, cwd=cwd, check=False, timeout=C.general.get("timeout_s", 3600), extra_env=env)
-        logf.write_text(r.stdout + "\n--- stderr ---\n" + r.stderr)
+        logf.write_text(r.stdout + "\n--- stderr ---\n" + r.stderr, encoding="utf-8")
         ok = r.returncode == 0
     except subprocess.TimeoutExpired as e:
-        logf.write_text(f"TIMEOUT\n{e.stdout or ''}")
+        logf.write_text(f"TIMEOUT\n{e.stdout or ''}", encoding="utf-8")
         ok = False
     try:
-        res = json.loads(rf.read_text())
+        res = json.loads(rf.read_text(encoding="utf-8"))
         if not isinstance(res, dict):
             res = None
     except (FileNotFoundError, json.JSONDecodeError):

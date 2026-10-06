@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-import shutil
+import os
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+from distlib.scripts import ScriptMaker
 
 FAKES = Path(__file__).parent / "fakes"
 
@@ -134,6 +135,20 @@ def roles_toml(extra_roles=""):
     return "\n".join(out) + extra_roles
 
 
+def install_fakes(bin_dir: Path) -> None:
+    """Put the fakes on PATH as commands that run with this interpreter.
+
+    The code under test starts `bd`, `openspec` and the agent by name without a shell. On
+    POSIX the fakes are copied with their shebang pointed at sys.executable; on Windows,
+    which cannot start an extensionless script, each one is wrapped in an .exe launcher.
+    """
+    maker = ScriptMaker(str(FAKES), str(bin_dir), add_launchers=True)
+    maker.executable = sys.executable
+    maker.variants = {""}
+    for f in FAKES.iterdir():
+        maker.make(f.name)
+
+
 def git(*args, cwd):
     subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True)
 
@@ -149,6 +164,7 @@ class Workspace:
             cwd=self.sys,
             capture_output=True,
             text=True,
+            encoding="utf-8",
         )
         if check and r.returncode:
             raise AssertionError(f"orch {args} failed:\n{r.stdout}\n{r.stderr}")
@@ -160,7 +176,12 @@ class Workspace:
 
         env = os.environ | {"BEADS_DIR": str(self.root / repo / ".beads")}
         r = subprocess.run(
-            ["bd", *args, "--json"], capture_output=True, text=True, env=env, check=True
+            ["bd", *args, "--json"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            env=env,
+            check=True,
         )
         return json.loads(r.stdout) if r.stdout.strip().startswith(("[", "{")) else r.stdout
 
@@ -168,7 +189,7 @@ class Workspace:
         import json
 
         f = self.root / repo / ".beads" / "db.json"
-        return json.loads(f.read_text())["i"] if f.exists() else {}
+        return json.loads(f.read_text(encoding="utf-8"))["i"] if f.exists() else {}
 
     def open_ids(self, repo):
         return [i for i, x in self.issues(repo).items() if x["status"] != "closed"]
@@ -192,10 +213,8 @@ def workspace(tmp_path, monkeypatch):
     def make(plugin_files=(), extra_roles=""):
         bin_dir = tmp_path / "bin"
         bin_dir.mkdir()
-        for f in FAKES.iterdir():
-            shutil.copy(f, bin_dir / f.name)
-            (bin_dir / f.name).chmod(0o755)
-        monkeypatch.setenv("PATH", f"{bin_dir}:{__import__('os').environ['PATH']}")
+        install_fakes(bin_dir)
+        monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
         monkeypatch.delenv("ORCH_CONFIG", raising=False)
         ws = tmp_path / "ws"
         for name, base in [

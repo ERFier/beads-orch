@@ -7,7 +7,12 @@ import subprocess
 
 def log(ws, repo, *args):
     return subprocess.run(
-        ["git", *args], cwd=ws.root / repo, capture_output=True, text=True, check=True
+        ["git", *args],
+        cwd=ws.root / repo,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
     ).stdout
 
 

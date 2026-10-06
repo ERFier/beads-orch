@@ -16,7 +16,7 @@ from .util import log
 
 def load_state():
     try:
-        s = json.loads(C.state_file.read_text())
+        s = json.loads(C.state_file.read_text(encoding="utf-8"))
     except FileNotFoundError:
         s = {}
     for k in ("tickets", "reviews", "wps", "index"):
@@ -27,7 +27,7 @@ def load_state():
 
 def save_state(s):
     C.data.mkdir(parents=True, exist_ok=True)
-    C.state_file.write_text(json.dumps(s, indent=2, ensure_ascii=False))
+    C.state_file.write_text(json.dumps(s, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
 def tstate(s, db, tid):
@@ -47,13 +47,15 @@ def q_file(db, qid):
 
 def q_save(q):
     C.qdir.mkdir(parents=True, exist_ok=True)
-    q_file(q["db"], q["id"]).write_text(json.dumps(q, indent=2, ensure_ascii=False))
+    q_file(q["db"], q["id"]).write_text(
+        json.dumps(q, indent=2, ensure_ascii=False), encoding="utf-8"
+    )
 
 
 def q_all():
     if not C.qdir.exists():
         return []
-    return [json.loads(p.read_text()) for p in sorted(C.qdir.glob("*.json"))]
+    return [json.loads(p.read_text(encoding="utf-8")) for p in sorted(C.qdir.glob("*.json"))]
 
 
 def q_open_for(db, tid):
@@ -125,7 +127,7 @@ def add_pending_decision(q, text):
         itype="chore",
     )
     C.pending.mkdir(parents=True, exist_ok=True)
-    with (C.pending / f"{target}.jsonl").open("a") as f:
+    with (C.pending / f"{target}.jsonl").open("a", encoding="utf-8") as f:
         f.write(json.dumps({"doc_ticket": doc, "text": entry}, ensure_ascii=False) + "\n")
 
 
@@ -135,10 +137,10 @@ def pending_decisions(db):
         return []
     keep = [
         e
-        for e in map(json.loads, p.read_text().splitlines())
+        for e in map(json.loads, p.read_text(encoding="utf-8").splitlines())
         if issue(db, e["doc_ticket"]).get("status") != "closed"
     ]
-    p.write_text("".join(json.dumps(e, ensure_ascii=False) + "\n" for e in keep))
+    p.write_text("".join(json.dumps(e, ensure_ascii=False) + "\n" for e in keep), encoding="utf-8")
     return [e["text"] for e in keep]
 
 
@@ -153,7 +155,7 @@ def decisions_text(db):
         path = repo_path(d) / f if f else None
         label = "System decisions" if d == C.system else f"Decisions in {d}"
         if path and path.exists():
-            parts.append(f"### {label}\n{path.read_text()[-5000:]}")
+            parts.append(f"### {label}\n{path.read_text(encoding='utf-8')[-5000:]}")
         pend = pending_decisions(d)
         if pend:
             parts.append(
