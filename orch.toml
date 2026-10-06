@@ -1,0 +1,222 @@
+# orch.toml — beads-orch developing itself: one repo that is its own workspace.
+#
+# orch 0.3.0 still assumes a separate system repo. This file works around that by
+# redefining the system roles as repo-level roles (see "Single-repo overrides" below),
+# so every path ends at a normal repo role. Remove the overrides once single-repo mode
+# is built into orch.
+
+[workspace]
+root          = ".."                 # the folder that contains this repo
+system_repo   = "beads-orch"         # this repo is the whole workspace
+worktree_root = ".orch-worktrees"    # → ../.orch-worktrees/beads-orch/<ticket>
+snapshot_root = ".orch-snapshot"     # → ../.orch-snapshot/beads-orch
+
+[plugins]
+modules = []
+files   = []
+
+[general]
+max_attempts         = 2
+max_review_rounds    = 2
+timeout_s            = 3600
+poll_s               = 30
+security_review_role = "security-review"
+
+[general.branch_prefixes]
+feature = "feature"
+task    = "feature"
+bug     = "fix"
+chore   = "chore"
+docs    = "docs"
+
+[notify]
+ntfy_url = ""   # optional: "https://ntfy.sh/<secret-topic>"
+
+# ---------------------------------------------------------------- the repo
+
+[repos.beads-orch]
+path             = "beads-orch"      # must match the folder name of this repo
+level            = "repo"
+base_branch      = "develop"
+require_approval = true
+# The gate tests the worktree's code: dev tools only in this venv, the code via PYTHONPATH.
+test_command     = ". ~/.venvs/beads-orch-gate/bin/activate && ruff check . && ruff format --check . && PYTHONPATH=src python -m pytest -q"
+adr_dir          = "docs/adr"
+security_dir     = "docs/security"
+schemas_dir      = ""
+decisions_file   = "docs/decisions.md"
+contracts_file   = ""
+changelog_dir    = "changelog.d"
+role_notes_dir   = "docs/agents"
+# Check these against `openspec archive --help` / `openspec validate --help`:
+openspec_archive  = "openspec archive {name} --yes"
+openspec_validate = "openspec validate --all"
+notes = "The dispatcher itself: a stdlib-only Python package. The running dispatcher is installed from a tag, never editable from this checkout."
+
+# ---------------------------------------------------------------- tools
+# Uses your logins (subscriptions). Make sure ANTHROPIC_API_KEY is not set.
+
+[tools.claude-opus]
+cmd = ["claude", "-p", "{prompt}", "--model", "opus",
+       "--permission-mode", "acceptEdits", "--allowedTools", "Bash,Read,Edit,Write,Glob,Grep"]
+add_dir_flag = "--add-dir"
+coauthor = "Claude Opus <noreply@anthropic.com>"
+
+[tools.claude-opus-readonly]
+cmd = ["claude", "-p", "{prompt}", "--model", "opus",
+       "--permission-mode", "acceptEdits", "--allowedTools", "Read,Glob,Grep,Write"]
+add_dir_flag = "--add-dir"
+coauthor = "Claude Opus <noreply@anthropic.com>"
+
+[tools.claude-sonnet]
+cmd = ["claude", "-p", "{prompt}", "--model", "sonnet",
+       "--permission-mode", "acceptEdits", "--allowedTools", "Bash,Read,Edit,Write,Glob,Grep"]
+add_dir_flag = "--add-dir"
+coauthor = "Claude Sonnet <noreply@anthropic.com>"
+
+[tools.qwen]
+cmd = ["opencode", "run", "-m", "ollama/qwen3.8:27b", "{prompt}"]
+coauthor = "Qwen3.8 27B <noreply@localhost>"
+
+[tools.codex]
+cmd = ["codex", "exec", "--full-auto", "{prompt}"]
+coauthor = "OpenAI Codex <noreply@openai.com>"
+
+# ---------------------------------------------------------------- repo roles
+
+[roles.plan]
+level = "repo"
+kind = "plan"
+tool = "claude-opus"
+prompt = "planner.md"
+notes = "architect"
+
+[roles.replan]
+level = "repo"
+kind = "replan"
+tool = "claude-opus"
+prompt = "replanner.md"
+notes = "architect"
+
+[roles.arch]
+level = "repo"
+kind = "work"
+tool = "claude-opus"
+prompt = "architect.md"
+reference = "none"
+notes = "architect"
+review_role = ""
+
+[roles.security-arch]
+level = "repo"
+kind = "work"
+tool = "claude-opus"
+prompt = "security-architect.md"
+reference = "none"
+notes = "security-architect"
+review_role = ""
+
+[roles.impl-simple]
+level = "repo"
+kind = "work"
+tool = "claude-sonnet"                 # for a first run with fewer moving parts: "claude-sonnet"
+prompt = "worker.md"
+notes = "implementer"
+review_role = "review"
+escalate_to = "impl-complex"
+
+[roles.impl-codex]
+level = "repo"
+kind = "work"
+tool = "codex"
+prompt = "worker.md"
+notes = "implementer"
+review_role = "review"
+escalate_to = "impl-complex"
+
+[roles.impl-complex]
+level = "repo"
+kind = "work"
+tool = "claude-sonnet"
+prompt = "worker.md"
+notes = "implementer"
+review_role = "review-opus"
+escalate_to = "replan"
+
+[roles.test]
+level = "repo"
+kind = "work"
+tool = "claude-sonnet"
+prompt = "tester.md"
+notes = "tester"
+review_role = "review-opus"
+escalate_to = ""
+
+[roles.review]
+level = "repo"
+kind = "review"
+tool = "claude-sonnet"
+prompt = "reviewer.md"
+notes = "reviewer"
+
+[roles.review-opus]
+level = "repo"
+kind = "review"
+tool = "claude-opus"
+prompt = "reviewer.md"
+notes = "reviewer"
+
+[roles.security-review]
+level = "repo"
+kind = "review"
+tool = "claude-opus"
+prompt = "security-review.md"
+notes = "security-reviewer"
+
+[roles.answer-opus]
+level = "repo"
+kind = "answer"
+tool = "claude-opus-readonly"
+prompt = "answerer.md"
+notes = "architect"
+
+[roles.spec-archive]
+level = "repo"
+kind = "openspec-archive"
+
+# ---------------------------------------------------------------- single-repo overrides
+# orch 0.3.0 routes some tickets to these system roles whenever the ticket lives in the
+# system repo — which here is the only repo. Defining them at the repo level with repo
+# prompts makes those tickets land at the normal repo roles.
+
+[roles.system-plan]           # `orch plan` without --repo, security measures
+level = "repo"
+kind = "plan"
+tool = "claude-opus"
+prompt = "planner.md"
+notes = "architect"
+
+[roles.system-arch]           # documentation tickets for general answers
+level = "repo"
+kind = "work"
+tool = "claude-opus"
+prompt = "architect.md"
+reference = "none"
+notes = "architect"
+review_role = ""
+
+[roles.system-security-arch]  # new threats a security review marks as system-wide
+level = "repo"
+kind = "work"
+tool = "claude-opus"
+prompt = "security-architect.md"
+reference = "none"
+notes = "security-architect"
+review_role = ""
+
+[roles.answer-system]         # questions agents ask with --answerer opus or system
+level = "repo"
+kind = "answer"
+tool = "claude-opus-readonly"
+prompt = "answerer.md"
+notes = "architect"
