@@ -1,0 +1,1 @@
+orch no longer crashes on Windows with a `UnicodeEncodeError` when its output is redirected: it reads and writes all files, its own output and subprocess output as UTF-8 instead of the locale encoding.

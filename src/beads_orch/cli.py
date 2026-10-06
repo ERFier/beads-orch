@@ -34,11 +34,16 @@ def cmd_init(a):
     target = Path.cwd() / CONFIG_NAME
     if target.exists() and not a.force:
         sys.exit(f"{target} exists; use --force to overwrite.")
-    target.write_text(resources.files("beads_orch").joinpath("templates", "orch.toml").read_text())
+    target.write_text(
+        resources.files("beads_orch")
+        .joinpath("templates", "orch.toml")
+        .read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
     gi = Path.cwd() / ".gitignore"
-    lines = gi.read_text().splitlines() if gi.exists() else []
+    lines = gi.read_text(encoding="utf-8").splitlines() if gi.exists() else []
     if ".orchestra/" not in lines:
-        gi.write_text("\n".join([*lines, ".orchestra/"]) + "\n")
+        gi.write_text("\n".join([*lines, ".orchestra/"]) + "\n", encoding="utf-8")
     print(f"Wrote {target}. Edit [workspace] and [repos], then run `bd init` in every repo.")
 
 
@@ -49,7 +54,7 @@ def cmd_run(a):
 
 
 def cmd_plan(a):
-    text = Path(a.file).read_text() if a.file else a.text
+    text = Path(a.file).read_text(encoding="utf-8") if a.file else a.text
     db = a.repo or C.system
     if db not in C.repos:
         sys.exit(f"Unknown repo {db!r}.")
@@ -239,7 +244,10 @@ def cmd_prompts(a):
         if dst.exists():
             print(f"{dst} exists, kept.")
             continue
-        dst.write_text(resources.files("beads_orch").joinpath("prompts", n).read_text())
+        dst.write_text(
+            resources.files("beads_orch").joinpath("prompts", n).read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
         print(f"copied {n}")
 
 
@@ -322,6 +330,9 @@ def build_parser():
 def main(argv=None):
     if hasattr(signal, "SIGPIPE"):  # `orch status | head` must not print a traceback
         signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+    for stream in (sys.stdout, sys.stderr):  # a redirected Windows stream defaults to cp1252
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
     a = build_parser().parse_args(argv)
     if getattr(a, "needs_config", True):
         C.load(find_config(a.config))

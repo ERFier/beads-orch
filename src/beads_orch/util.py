@@ -15,7 +15,15 @@ def sh(cmd, cwd, check=True, timeout=None, extra_env=None):
     env = os.environ.copy()
     env.update(extra_env or {})
     return subprocess.run(
-        cmd, cwd=cwd, env=env, capture_output=True, text=True, check=check, timeout=timeout
+        cmd,
+        cwd=cwd,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=check,
+        timeout=timeout,
     )
 
 

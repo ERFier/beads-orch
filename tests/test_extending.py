@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from beads_orch.config import Config, find_config
@@ -28,7 +30,8 @@ def test_plugin_adds_a_kind_and_a_merge_hook(workspace, tmp_path):
     marker = tmp_path / "echo.txt"
     ws = workspace(
         plugin_files=["plugins/demo.py"],
-        extra_roles=f'\n[roles.echo]\nlevel = "repo"\nkind = "echo"\nmarker = "{marker}"\n',
+        # a TOML literal string, so backslashes in Windows paths are not escapes
+        extra_roles=f'\n[roles.echo]\nlevel = "repo"\nkind = "echo"\nmarker = \'{marker}\'\n',
     )
     (ws.sys / "plugins").mkdir()
     (ws.sys / "plugins" / "demo.py").write_text(PLUGIN)
@@ -49,9 +52,9 @@ def test_plugin_adds_a_kind_and_a_merge_hook(workspace, tmp_path):
         "1",
     )
     ws.orch("run", "--once")
-    assert marker.read_text() == "Say hello"
+    assert marker.read_text(encoding="utf-8") == "Say hello"
     assert ws.issues("csaf-toolkit")[tid]["status"] == "closed"
-    merged = (ws.sys / "plugins" / "merged.log").read_text()
+    merged = (ws.sys / "plugins" / "merged.log").read_text(encoding="utf-8")
     assert merged.startswith("sys sys-001 feature/sys-001-decide-something")
 
 
@@ -97,5 +100,5 @@ def test_config_is_found_by_upward_search(tmp_path, monkeypatch):
     monkeypatch.delenv("ORCH_CONFIG", raising=False)
     assert find_config() == tmp_path / "orch.toml"
     monkeypatch.setenv("ORCH_CONFIG", "/elsewhere/orch.toml")
-    assert str(find_config()) == "/elsewhere/orch.toml"
-    assert str(find_config("/explicit.toml")) == "/explicit.toml"
+    assert find_config() == Path("/elsewhere/orch.toml")
+    assert find_config("/explicit.toml") == Path("/explicit.toml")
