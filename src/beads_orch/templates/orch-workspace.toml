@@ -1,0 +1,280 @@
+# orch.toml — workspace configuration for beads-orch (`orch`).
+# Lives in the system repo; its directory is the dispatcher's home (runtime data in .orchestra/).
+#
+# Layout:
+#   workspace/
+#     my-system/      ← system repo: orch.toml, .beads/, system ADRs, contract registry, system security model
+#     my-app/         ← project repo with its own .beads/
+#     my-lib/         ← library repo with its own .beads/
+#     .orch-worktrees/  ← <repo>/<ticket>: one worktree + branch per ticket
+#     .orch-snapshot/   ← read-only state of all repos for planning and answering roles
+
+[workspace]
+root          = ".."              # relative to the system repo
+system_repo   = "my-system"      # key in [repos] below
+worktree_root = ".orch-worktrees"
+snapshot_root = ".orch-snapshot"
+# prompts_dir = "orch-prompts"   # optional overrides; `orch prompts --copy <name>` copies a bundled one there
+
+[plugins]
+# Extensions: Python modules on the import path and/or files relative to this file.
+# They register ticket kinds and event hooks — see beads-orch docs/extending.md.
+modules = []
+files   = []
+
+[general]
+max_attempts         = 2
+max_review_rounds    = 2
+timeout_s            = 3600
+poll_s               = 30
+security_review_role = "security-review"   # replaces the review role for tickets labeled security-sensitive
+
+# Branch prefix by Beads issue type; a label branch:<prefix> overrides it.
+[general.branch_prefixes]
+feature = "feature"
+task    = "feature"
+bug     = "fix"
+chore   = "chore"
+docs    = "docs"
+
+[notify]
+ntfy_url = ""   # e.g. "https://ntfy.sh/<secret-topic>"; empty = console only
+
+# ---------------------------------------------------------------- Repos
+# level:            "system" for the system repo, "repo" for project repos
+# require_approval: true = stop at ready-to-merge until `orch approve`; false = merge after review
+# *_dir / *_file:   paths inside the repo, used in the prompts
+# role_notes_dir:   project-specific rules per role (<dir>/<notes>.md), appended to the prompt
+# test_command:     acceptance gate when a ticket has no TEST: line; empty = no gate
+
+[repos.my-system]
+path             = "my-system"
+level            = "system"
+base_branch      = "main"
+require_approval = false
+test_command     = ""
+adr_dir          = "adr"
+security_dir     = "security"
+contracts_file   = "contracts.md"
+decisions_file   = "decisions.md"
+changelog_dir    = ""
+role_notes_dir   = ""
+notes = "System repo: system ADRs, contract registry, system DFD/threat model/requirements/risk register."
+
+[repos.my-app]
+path             = "my-app"
+level            = "repo"
+base_branch      = "develop"
+require_approval = true
+test_command     = "pytest"
+adr_dir          = "docs/adr"
+security_dir     = "docs/security"
+schemas_dir      = ""
+decisions_file   = "docs/decisions.md"
+changelog_dir    = "changelog.d"
+role_notes_dir   = "docs/agents"
+notes = "Application repo; consumes my-lib."
+
+[repos.my-lib]
+path             = "my-lib"
+level            = "repo"
+base_branch      = "develop"
+require_approval = true
+test_command     = "pytest"
+adr_dir          = "docs/adr"
+security_dir     = "docs/security"
+schemas_dir      = ""
+decisions_file   = "docs/decisions.md"
+changelog_dir    = "changelog.d"
+role_notes_dir   = "docs/agents"
+notes = "Library consumed by my-app."
+
+# orch can manage its own development like any other repo:
+# [repos.beads-orch]
+# path             = "beads-orch"
+# level            = "repo"
+# base_branch      = "develop"
+# require_approval = true
+# test_command     = "ruff check . && ruff format --check . && pytest"
+# adr_dir          = "docs/adr"
+# security_dir     = "docs/security"
+# decisions_file   = "docs/decisions.md"
+# changelog_dir    = "changelog.d"
+# role_notes_dir   = "docs/agents"
+# notes = "The dispatcher itself (stdlib-only Python package). Install the running dispatcher from a tag, never editable from this checkout."
+
+# ---------------------------------------------------------------- Tools
+# {prompt} is replaced by the prompt. add_dir_flag is appended once per reference directory.
+# coauthor: the Co-Authored-By trailer for commits of work done with this tool (adjust names/emails).
+
+[tools.claude-opus]
+cmd = ["claude", "-p", "{prompt}", "--model", "opus",
+       "--permission-mode", "acceptEdits", "--allowedTools", "Bash,Read,Edit,Write,Glob,Grep"]
+add_dir_flag = "--add-dir"
+coauthor = "Claude Opus <noreply@anthropic.com>"
+
+[tools.claude-opus-readonly]
+cmd = ["claude", "-p", "{prompt}", "--model", "opus",
+       "--permission-mode", "acceptEdits", "--allowedTools", "Read,Glob,Grep,Write"]
+add_dir_flag = "--add-dir"
+coauthor = "Claude Opus <noreply@anthropic.com>"
+
+[tools.claude-sonnet]
+cmd = ["claude", "-p", "{prompt}", "--model", "sonnet",
+       "--permission-mode", "acceptEdits", "--allowedTools", "Bash,Read,Edit,Write,Glob,Grep"]
+add_dir_flag = "--add-dir"
+coauthor = "Claude Sonnet <noreply@anthropic.com>"
+
+[tools.qwen]
+cmd = ["opencode", "run", "-m", "ollama/qwen3.8:27b", "{prompt}"]
+coauthor = "Qwen3.8 27B <noreply@localhost>"
+
+[tools.codex]
+cmd = ["codex", "exec", "--full-auto", "{prompt}"]
+coauthor = "OpenAI Codex <noreply@openai.com>"
+
+# ---------------------------------------------------------------- Roles
+# level:     "system" (tickets in the system DB) or "repo" (tickets in a project DB)
+# kind:      plan | replan | work | review | answer | delegate
+# reference: "system" = system repo read-only, "all" = all repos read-only, "none"
+# notes:     file name in the repo's role_notes_dir with project-specific rules
+
+# --- system level
+[roles.system-plan]
+level = "system"
+kind = "plan"
+tool = "claude-opus"
+prompt = "system-planner.md"
+
+[roles.system-arch]
+level = "system"
+kind = "work"
+tool = "claude-opus"
+prompt = "system-architect.md"
+reference = "all"
+run_tests = false
+review_role = ""
+
+[roles.system-security-arch]
+level = "system"
+kind = "work"
+tool = "claude-opus"
+prompt = "system-security-architect.md"
+reference = "all"
+run_tests = false
+review_role = ""
+
+[roles.delegate]
+level = "system"
+kind = "delegate"
+
+[roles.system-spec-archive]
+level = "system"
+kind = "openspec-archive"   # no agent: runs the OpenSpec CLI, see below
+
+[roles.answer-system]
+level = "system"
+kind = "answer"
+tool = "claude-opus-readonly"
+prompt = "answerer.md"
+
+# --- repo level
+[roles.plan]
+level = "repo"
+kind = "plan"
+tool = "claude-opus"
+prompt = "planner.md"
+notes = "architect"
+
+[roles.replan]
+level = "repo"
+kind = "replan"
+tool = "claude-opus"
+prompt = "replanner.md"
+notes = "architect"
+
+[roles.arch]
+level = "repo"
+kind = "work"
+tool = "claude-opus"
+prompt = "architect.md"
+reference = "all"
+notes = "architect"
+review_role = ""
+
+[roles.security-arch]
+level = "repo"
+kind = "work"
+tool = "claude-opus"
+prompt = "security-architect.md"
+reference = "all"
+notes = "security-architect"
+review_role = ""
+
+[roles.impl-simple]
+level = "repo"
+kind = "work"
+tool = "qwen"
+prompt = "worker.md"
+notes = "implementer"
+review_role = "review"
+escalate_to = "impl-complex"
+
+[roles.impl-codex]
+level = "repo"
+kind = "work"
+tool = "codex"
+prompt = "worker.md"
+notes = "implementer"
+review_role = "review"
+escalate_to = "impl-complex"
+
+[roles.impl-complex]
+level = "repo"
+kind = "work"
+tool = "claude-sonnet"
+prompt = "worker.md"
+notes = "implementer"
+review_role = "review-opus"   # never reviewed by the model that wrote it
+escalate_to = "replan"
+
+[roles.test]
+level = "repo"
+kind = "work"
+tool = "claude-sonnet"
+prompt = "tester.md"
+notes = "tester"
+review_role = "review-opus"
+escalate_to = ""
+
+[roles.review]
+level = "repo"
+kind = "review"
+tool = "claude-sonnet"
+prompt = "reviewer.md"
+notes = "reviewer"
+
+[roles.review-opus]
+level = "repo"
+kind = "review"
+tool = "claude-opus"
+prompt = "reviewer.md"
+notes = "reviewer"
+
+[roles.security-review]
+level = "repo"
+kind = "review"
+tool = "claude-opus"
+prompt = "security-review.md"
+notes = "security-reviewer"
+
+[roles.spec-archive]
+level = "repo"
+kind = "openspec-archive"   # archives a finished OpenSpec change with the CLI
+
+[roles.answer-opus]
+level = "repo"
+kind = "answer"
+tool = "claude-opus-readonly"
+prompt = "answerer.md"
+notes = "architect"

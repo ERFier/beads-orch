@@ -34,17 +34,22 @@ def cmd_init(a):
     target = Path.cwd() / CONFIG_NAME
     if target.exists() and not a.force:
         sys.exit(f"{target} exists; use --force to overwrite.")
+    template = "orch-workspace.toml" if getattr(a, "workspace", False) else "orch.toml"
     target.write_text(
-        resources.files("beads_orch")
-        .joinpath("templates", "orch.toml")
-        .read_text(encoding="utf-8"),
+        resources.files("beads_orch").joinpath("templates", template).read_text(encoding="utf-8"),
         encoding="utf-8",
     )
     gi = Path.cwd() / ".gitignore"
     lines = gi.read_text(encoding="utf-8").splitlines() if gi.exists() else []
     if ".orchestra/" not in lines:
         gi.write_text("\n".join([*lines, ".orchestra/"]) + "\n", encoding="utf-8")
-    print(f"Wrote {target}. Edit [workspace] and [repos], then run `bd init` in every repo.")
+    if getattr(a, "workspace", False):
+        print(
+            f"Wrote {target} (multi-repo workspace template)."
+            " Edit [workspace] and [repos], then run `bd init` in every repo."
+        )
+    else:
+        print(f"Wrote {target}. Edit [workspace] and [repos], then run `bd init` in every repo.")
 
 
 def cmd_run(a):
@@ -261,6 +266,7 @@ def build_parser():
 
     x = sub.add_parser("init", help=f"write a template {CONFIG_NAME} here")
     x.add_argument("--force", action="store_true")
+    x.add_argument("--workspace", action="store_true")
     x.set_defaults(f=cmd_init, needs_config=False)
 
     x = sub.add_parser("plan")
