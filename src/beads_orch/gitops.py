@@ -21,10 +21,10 @@ def ensure_excludes():
         common = git("rev-parse", "--git-common-dir", cwd=repo_path(db)).stdout.strip()
         exc = (repo_path(db) / common).resolve() / "info" / "exclude"
         exc.parent.mkdir(parents=True, exist_ok=True)
-        text = exc.read_text() if exc.exists() else ""
+        text = exc.read_text(encoding="utf-8") if exc.exists() else ""
         if RESULT_NAME not in text.split():
             sep = "\n" if text and not text.endswith("\n") else ""
-            exc.write_text(text + sep + RESULT_NAME + "\n")
+            exc.write_text(text + sep + RESULT_NAME + "\n", encoding="utf-8")
 
 
 def slug(text):

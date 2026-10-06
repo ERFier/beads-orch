@@ -22,7 +22,7 @@ class Config:
 
     def load(self, path: Path) -> Config:
         path = Path(path).resolve()
-        data = tomllib.loads(path.read_text())
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
         self.path, self.home, self.raw = path, path.parent, data
         self.general = data.get("general", {})
         self.workspace = data["workspace"]
@@ -50,8 +50,8 @@ class Config:
     def prompt_text(self, name: str) -> str:
         """A prompt from the workspace's prompts_dir if present, else the bundled default."""
         if self.prompts_dir and (self.prompts_dir / name).exists():
-            return (self.prompts_dir / name).read_text()
-        return resources.files("beads_orch").joinpath("prompts", name).read_text()
+            return (self.prompts_dir / name).read_text(encoding="utf-8")
+        return resources.files("beads_orch").joinpath("prompts", name).read_text(encoding="utf-8")
 
 
 C = Config()
