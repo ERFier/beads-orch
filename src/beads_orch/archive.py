@@ -26,7 +26,7 @@ DEFAULT_VALIDATE = "openspec validate --all"
 
 def _run(cmd, cwd):
     try:
-        r = sh(cmd, cwd=cwd, check=False, timeout=C.general.get("timeout_s", 3600))
+        r = sh(cmd, cwd=cwd, check=False, timeout=C.general.get("timeout_s", 3600), group=True)
     except (subprocess.TimeoutExpired, FileNotFoundError) as e:
         return False, repr(e)
     return r.returncode == 0, (r.stdout + r.stderr)[-2000:]
