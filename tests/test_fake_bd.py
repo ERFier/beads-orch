@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import platform
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -214,3 +215,75 @@ class TestFakeBdParity:
             list_ids = [i["id"] for i in json.loads(list_r.stdout)]
             assert ready_ids == expected, f"{label} ready order: {ready_ids!r}"
             assert list_ids == expected, f"{label} list order: {list_ids!r}"
+
+
+# ── fixture selection tests ───────────────────────────────────────────────────
+
+
+class TestWorkspaceFixtureSelection:
+    """Prove the workspace fixture selects the native fake on PATH and falls back to Python.
+
+    Design Decision 4: if tests/fakes/bin/<goos>-<goarch>/ has the binary and ORCH_TEST_FAKE_BD
+    is not 'python', PATH is <per-test launcher dir> : <native bin dir> : <original PATH>.
+    Otherwise the Python bd launcher is installed in the per-test launcher dir.
+    """
+
+    def test_native_bd_resolves_into_bin_dir(self, workspace, tmp_path):
+        """On a supported platform, which("bd") resolves into tests/fakes/bin/ and bd create runs.
+
+        Skipped when no committed binary exists for this platform, or when ORCH_TEST_FAKE_BD=python
+        forces the fallback (the user opted out of native behaviour for this run).
+        """
+        if _native_bd_exe() is None or os.environ.get("ORCH_TEST_FAKE_BD") == "python":
+            pytest.skip(
+                "no native bd binary for this platform or ORCH_TEST_FAKE_BD forces fallback"
+            )
+        workspace()
+
+        resolved = shutil.which("bd")
+        assert resolved is not None, "bd not found on PATH after workspace setup"
+        assert Path(resolved).resolve().is_relative_to(_BIN.resolve()), (
+            f"expected bd under {_BIN}, got {resolved!r}"
+        )
+
+        # Verify the binary actually runs (covers "Binary shared across tests" scenario).
+        beads_dir = tmp_path / "nd" / "proj" / ".beads"
+        beads_dir.mkdir(parents=True)
+        r = subprocess.run(
+            ["bd", "create", "Test", "-p", "2"],
+            env=os.environ | {"BEADS_DIR": str(beads_dir)},
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        assert r.returncode == 0, f"native bd create failed: {r.stderr}"
+
+    def test_forced_fallback_resolves_to_launcher_dir(self, workspace, monkeypatch, tmp_path):
+        """With ORCH_TEST_FAKE_BD=python, which("bd") resolves to the per-test launcher dir.
+
+        The Python launcher must not be inside tests/fakes/bin/, and bd create must succeed,
+        proving both the resolution and the runnable Python fallback (spec scenario: Forced fallback).
+        """
+        monkeypatch.setenv("ORCH_TEST_FAKE_BD", "python")
+        workspace()
+
+        resolved = shutil.which("bd")
+        assert resolved is not None, "bd not found on PATH with ORCH_TEST_FAKE_BD=python"
+        resolved_path = Path(resolved).resolve()
+        assert resolved_path.is_relative_to(tmp_path.resolve()), (
+            f"expected bd under {tmp_path}, got {resolved!r}"
+        )
+        assert not resolved_path.is_relative_to(_BIN.resolve()), (
+            f"bd resolved into {_BIN!r} despite ORCH_TEST_FAKE_BD=python"
+        )
+
+        beads_dir = tmp_path / "fb" / "proj" / ".beads"
+        beads_dir.mkdir(parents=True)
+        r = subprocess.run(
+            ["bd", "create", "Test", "-p", "2"],
+            env=os.environ | {"BEADS_DIR": str(beads_dir)},
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        assert r.returncode == 0, f"Python fallback bd create failed: {r.stderr}"
