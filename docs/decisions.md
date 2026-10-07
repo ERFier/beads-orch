@@ -1,1 +1,2 @@
 - 2026-10-07 [ADR-0005] The first CI workflow reproducibly rebuilds the committed fake-bd binaries and byte-compares them (one git diff over tests/fakes/bin/) to catch a source-preserving swap automatically (REQ-3).
+- 2026-10-07 [ADR-0006] Loop safeguards bound replans (`[general] max_replans`, default 1), classify environment/tool faults apart from agent failures in one `failures.py`, add a `preflight.py` start-of-run check, and make `orch run` single-instance and crash-recoverable with a merging, locked state save (interim until state-in-beads).

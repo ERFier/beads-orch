@@ -39,7 +39,7 @@ def toml_str(value: str) -> str:
     Returns the value including its surrounding double quotes.
     """
     for c in value:
-        if ord(c) < 0x20:
+        if ord(c) < 0x20 or ord(c) == 0x7F:
             raise ValueError(f"Control character in value: {value!r}")
     escaped = value.replace("\\", "\\\\").replace('"', '\\"')
     return '"' + escaped + '"'
