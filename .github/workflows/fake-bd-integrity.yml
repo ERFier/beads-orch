@@ -1,0 +1,30 @@
+name: fake-bd-integrity
+on:
+  pull_request:
+    branches: [develop, main]
+  push:
+    branches: [develop, main]
+  workflow_dispatch:
+jobs:
+  rebuild-and-compare:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+        with:
+          go-version-file: tests/fakes/bd-go/go.mod
+      - name: Assert resolved Go version matches committed manifest
+        run: |
+          manifest_go=$(grep '^go_version ' tests/fakes/bin/SOURCE.sha256 | awk '{print $2}')
+          installed_go=$(go version | awk '{print $3}')
+          if [ "$manifest_go" != "$installed_go" ]; then
+            echo "Go version mismatch: manifest has '$manifest_go' but installed is '$installed_go'"
+            exit 1
+          fi
+      - name: Rebuild committed fake-bd binaries
+        run: python tests/fakes/bd-go/build.py
+      - name: Byte-compare rebuilt binaries and manifest against the tree
+        run: git diff --exit-code -- tests/fakes/bin/
+      - name: On drift, print how to reproduce
+        if: failure()
+        run: echo "fake-bd binaries differ from a reproducible rebuild. Run: python tests/fakes/bd-go/build.py and commit tests/fakes/bin/"
