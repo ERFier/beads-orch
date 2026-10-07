@@ -53,7 +53,9 @@ def detect_base_branch(cwd: Path) -> tuple[str, bool]:
             return (name, True)
     r = git("symbolic-ref", "--short", "-q", "HEAD", cwd=cwd, check=False)
     if r.returncode == 0 and r.stdout.strip():
-        return (r.stdout.strip(), True)
+        rh = git("rev-parse", "--verify", "HEAD", cwd=cwd, check=False)
+        if rh.returncode == 0:
+            return (r.stdout.strip(), True)
     return ("main", False)
 
 
