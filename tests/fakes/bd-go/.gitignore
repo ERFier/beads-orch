@@ -1,0 +1,3 @@
+# Build artifacts from go build ./...
+fakebd
+fakebd.exe
