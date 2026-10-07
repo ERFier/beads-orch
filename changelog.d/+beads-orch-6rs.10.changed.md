@@ -1,0 +1,1 @@
+`orch init` now writes a single-repo `orch.toml` derived from the current repo (name, base branch, and gate are detected automatically); the multi-repo template has moved to `orch init --workspace`; bundled templates and prompts no longer contain project-specific names.

@@ -101,7 +101,7 @@ Hooks run in the dispatcher process with the operator's rights. An exception in 
 
 ## 4. Changing orch itself — with orch
 
-beads-orch is developed with its own workflow. Add it to your workspace like any project repo; the template `orch.toml` contains a commented `[repos.beads-orch]` block. Then:
+beads-orch is developed with its own workflow. Add it to your workspace like any project repo; run `orch init --workspace` in the system repo and the generated skeleton's `orch.toml` contains a commented `[repos.beads-orch]` block. For a single-repo setup, run `orch init` inside the beads-orch checkout to get a single-repo config. Then:
 
 1. `bd init` in your beads-orch checkout (on `develop`).
 2. `orch plan --repo beads-orch "Add a hook for …"`. The repo architect reads [AGENTS.md](../AGENTS.md), [docs/agents/](agents/) and this file, and cuts tickets.
