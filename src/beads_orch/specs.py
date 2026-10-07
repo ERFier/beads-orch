@@ -3,7 +3,7 @@
 A ticket points to a folder with one description line:
     Spec: specs/003-account-deletion                 (Spec Kit, in the ticket's own repo)
     Spec: openspec/changes/add-json-export           (OpenSpec change)
-    Spec: csaf-system:openspec/changes/add-export    (a folder in another repo)
+    Spec: my-system:openspec/changes/add-export       (a folder in another repo)
 
 What was planned is recorded per folder (task texts, the base commit, which tickets cover
 which tasks). Planning the same folder again is a *delta plan*: the planner gets the

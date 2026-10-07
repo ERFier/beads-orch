@@ -57,6 +57,50 @@ def _assert_fresh(computed: str, recorded: str) -> None:
     )
 
 
+def _check_binary_hashes(bin_dir: Path, manifest_text: str) -> None:
+    """Verify each `binary` line's SHA-256 against the file on disk."""
+    for line in manifest_text.splitlines():
+        if not line.startswith("binary "):
+            continue
+        parts = line.split()
+        rel_path, expected_hex = parts[1], parts[2]
+        bin_file = bin_dir / Path(rel_path)
+        if not bin_file.exists():
+            raise AssertionError(f"Binary file missing: {rel_path}\nRun: {_BUILD_COMMAND}")
+        actual_hex = hashlib.sha256(bin_file.read_bytes()).hexdigest()
+        assert actual_hex == expected_hex, (
+            f"Binary hash mismatch for {rel_path}.\n"
+            f"  recorded: {expected_hex}\n"
+            f"  computed: {actual_hex}\n"
+            f"Run: {_BUILD_COMMAND}"
+        )
+
+
+def _check_go_version(manifest_text: str, go_mod_text: str) -> None:
+    """Assert the manifest's recorded Go version equals go.mod's toolchain version."""
+    manifest_version = None
+    for line in manifest_text.splitlines():
+        if line.startswith("go_version "):
+            manifest_version = line.split()[1]
+            break
+    if manifest_version is None:
+        raise ValueError("No 'go_version' line found in manifest")
+
+    toolchain_version = None
+    for line in go_mod_text.splitlines():
+        if line.startswith("toolchain "):
+            toolchain_version = line.split()[1]
+            break
+    if toolchain_version is None:
+        raise ValueError("No 'toolchain' line found in go.mod")
+
+    assert manifest_version == toolchain_version, (
+        f"Go version mismatch: manifest says {manifest_version!r}"
+        f" but go.mod toolchain says {toolchain_version!r}.\n"
+        f"Run: {_BUILD_COMMAND}"
+    )
+
+
 def test_source_hash_matches_manifest() -> None:
     """The committed binaries match the current Go source."""
     _assert_fresh(_source_hash(), _manifest_source_hash())
@@ -67,6 +111,64 @@ def test_stale_manifest_message_names_build_command() -> None:
     with pytest.raises(AssertionError) as exc_info:
         _assert_fresh("a" * 64, "b" * 64)
     assert _BUILD_COMMAND in str(exc_info.value)
+
+
+def test_binary_hashes_match_manifest() -> None:
+    """Every committed binary matches the per-binary SHA-256 in SOURCE.sha256."""
+    _check_binary_hashes(_BIN, _MANIFEST.read_text(encoding="utf-8"))
+
+
+def test_go_version_matches_go_mod() -> None:
+    """The manifest's go_version equals the toolchain line in tests/fakes/bd-go/go.mod."""
+    _check_go_version(
+        _MANIFEST.read_text(encoding="utf-8"),
+        (_BD_GO / "go.mod").read_text(encoding="utf-8"),
+    )
+
+
+def test_binary_hash_mismatch_names_build_command(tmp_path: Path) -> None:
+    """A flipped byte in a binary triggers a failure that names the build command."""
+    rel_path = "linux-amd64/bd"
+    dst = tmp_path / rel_path
+    dst.parent.mkdir(parents=True)
+    original = (_BIN / rel_path).read_bytes()
+    dst.write_bytes(bytes([original[0] ^ 0xFF]) + original[1:])
+
+    # Use only the single manifest line for this binary so the check hits it.
+    manifest_text = _MANIFEST.read_text(encoding="utf-8")
+    single_line = next(
+        line for line in manifest_text.splitlines() if line.startswith(f"binary {rel_path} ")
+    )
+    with pytest.raises(AssertionError) as exc_info:
+        _check_binary_hashes(tmp_path, single_line)
+    assert _BUILD_COMMAND in str(exc_info.value)
+
+
+def test_binary_missing_names_build_command(tmp_path: Path) -> None:
+    """A binary line whose file is absent fails clearly and names the build command."""
+    manifest_text = f"binary linux-amd64/bd {'a' * 64}\n"
+    with pytest.raises(AssertionError) as exc_info:
+        _check_binary_hashes(tmp_path, manifest_text)
+    assert _BUILD_COMMAND in str(exc_info.value)
+
+
+def test_go_version_mismatch_names_build_command() -> None:
+    """A go_version mismatch between manifest and go.mod fails naming the build command."""
+    with pytest.raises(AssertionError) as exc_info:
+        _check_go_version("go_version go1.99.0\n", "toolchain go1.27.1\n")
+    assert _BUILD_COMMAND in str(exc_info.value)
+
+
+def test_go_version_missing_in_manifest_raises() -> None:
+    """A manifest with no go_version line raises ValueError."""
+    with pytest.raises(ValueError, match="go_version"):
+        _check_go_version("source aabbcc\n", "toolchain go1.27.1\n")
+
+
+def test_toolchain_missing_in_go_mod_raises() -> None:
+    """A go.mod with no toolchain line raises ValueError."""
+    with pytest.raises(ValueError, match="toolchain"):
+        _check_go_version("go_version go1.27.1\n", "go 1.27\n")
 
 
 # ── parity helpers ────────────────────────────────────────────────────────────
