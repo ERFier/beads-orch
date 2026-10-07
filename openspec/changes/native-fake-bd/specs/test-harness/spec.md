@@ -7,11 +7,12 @@ Defines the offline environment of orch's own test suite: the fakes that stand i
 ## ADDED Requirements
 
 ### Requirement: Tests run offline with fakes on PATH
-The test suite SHALL start `bd`, the coding agent and `openspec` by name through PATH, as orch does in production. The suite SHALL NOT need a real model, a real Beads database, network access or a Go toolchain.
+The test suite SHALL start `bd`, the coding agent and `openspec` by name through PATH, as orch does in production. The suite SHALL NOT need a real model, a real Beads database, network access or a Go toolchain. Only tests of the Go build script itself MAY require Go and SHALL skip with a stated reason when it is missing.
 
 #### Scenario: Fresh checkout without Go
 - **WHEN** a developer runs `pip install -e ".[dev]"` and `pytest` on a supported platform without Go installed
-- **THEN** every test runs with the fakes and none is skipped for a missing toolchain
+- **THEN** every test of orch's behaviour runs with the fakes and none of them is skipped
+- **AND** only the build script's own tests are skipped, with the reason "Go toolchain not installed"
 
 ### Requirement: Native fake bd on supported platforms
 On `windows/amd64`, `linux/amd64`, `linux/arm64` and `darwin/arm64`, the fake `bd` that tests and orch start SHALL be a committed native binary. It SHALL be started as a single process, without an interpreter or launcher.
