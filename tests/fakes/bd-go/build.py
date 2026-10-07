@@ -9,11 +9,12 @@ Manifest format (UTF-8, LF-terminated lines):
     binary <path> <hex>    path relative to tests/fakes/bin/, SHA-256 of binary
 
 Run from any directory:
-    python tests/fakes/bd-go/build.py
+    python tests/fakes/bd-go/build.py [--output <dir>]
 """
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import os
 import subprocess
@@ -58,9 +59,9 @@ def _source_hash() -> str:
     return h.hexdigest()
 
 
-def _build_target(goos: str, goarch: str, binary_name: str) -> Path:
+def _build_target(goos: str, goarch: str, binary_name: str, out_root: Path) -> Path:
     """Build one cross-compile target; return the path to the resulting binary."""
-    out_dir = _BIN / f"{goos}-{goarch}"
+    out_dir = out_root / f"{goos}-{goarch}"
     out_dir.mkdir(parents=True, exist_ok=True)
     out_path = out_dir / binary_name
     env = {**os.environ, "CGO_ENABLED": "0", "GOOS": goos, "GOARCH": goarch}
@@ -86,15 +87,31 @@ def _file_hash(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def _write_manifest(src_hash: str, go_ver: str, binaries: list[tuple[str, str]]) -> None:
-    _BIN.mkdir(parents=True, exist_ok=True)
+def _write_manifest(
+    src_hash: str, go_ver: str, binaries: list[tuple[str, str]], out_root: Path
+) -> None:
+    out_root.mkdir(parents=True, exist_ok=True)
     lines = [f"source {src_hash}\n", f"go_version {go_ver}\n"]
     for rel_path, bin_hash in binaries:
         lines.append(f"binary {rel_path} {bin_hash}\n")
-    (_BIN / "SOURCE.sha256").write_text("".join(lines), encoding="utf-8")
+    (out_root / "SOURCE.sha256").write_text("".join(lines), encoding="utf-8")
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(
+        description="Build fake-bd binaries for all four target platforms."
+    )
+    parser.add_argument(
+        "--output",
+        "-o",
+        type=Path,
+        default=_BIN,
+        metavar="DIR",
+        help="Directory to write binaries into (default: tests/fakes/bin)",
+    )
+    args = parser.parse_args(argv)
+    out_root: Path = args.output
+
     go_ver = _check_go_and_get_version()
     src_hash = _source_hash()
     print(f"source hash: {src_hash}")
@@ -102,12 +119,12 @@ def main() -> None:
     binaries: list[tuple[str, str]] = []
     for goos, goarch, binary_name in _TARGETS:
         print(f"building {goos}-{goarch}/{binary_name} ...", flush=True)
-        out_path = _build_target(goos, goarch, binary_name)
+        out_path = _build_target(goos, goarch, binary_name, out_root)
         bin_hash = _file_hash(out_path)
         binaries.append((f"{goos}-{goarch}/{binary_name}", bin_hash))
         print(f"  {bin_hash}")
-    _write_manifest(src_hash, go_ver, binaries)
-    print(f"wrote {_BIN / 'SOURCE.sha256'}")
+    _write_manifest(src_hash, go_ver, binaries, out_root)
+    print(f"wrote {out_root / 'SOURCE.sha256'}")
 
 
 if __name__ == "__main__":

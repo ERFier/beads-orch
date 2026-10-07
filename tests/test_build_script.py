@@ -54,23 +54,24 @@ def test_missing_go_exits_nonzero(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(not _GO_AVAILABLE, reason="Go toolchain not installed")
-def test_build_is_reproducible() -> None:
+def test_build_is_reproducible(tmp_path: Path) -> None:
     """Two consecutive build.py runs produce byte-identical binaries and SOURCE.sha256."""
 
-    def _run() -> None:
+    def _run(out_dir: Path) -> None:
         subprocess.run(
-            [sys.executable, str(BUILD_PY)],
+            [sys.executable, str(BUILD_PY), "--output", str(out_dir)],
             check=True,
             capture_output=True,
         )
 
-    _run()
-    manifest1 = (BIN / "SOURCE.sha256").read_text(encoding="utf-8")
-    snapshots: dict[str, bytes] = {rel: (BIN / rel).read_bytes() for rel in _BINARY_RELPATHS}
+    dir1 = tmp_path / "build1"
+    dir2 = tmp_path / "build2"
+    _run(dir1)
+    _run(dir2)
 
-    _run()
-    manifest2 = (BIN / "SOURCE.sha256").read_text(encoding="utf-8")
+    manifest1 = (dir1 / "SOURCE.sha256").read_text(encoding="utf-8")
+    manifest2 = (dir2 / "SOURCE.sha256").read_text(encoding="utf-8")
     assert manifest1 == manifest2, "SOURCE.sha256 differs between runs"
 
-    for rel, content1 in snapshots.items():
-        assert (BIN / rel).read_bytes() == content1, f"{rel} differs between runs"
+    for rel in _BINARY_RELPATHS:
+        assert (dir1 / rel).read_bytes() == (dir2 / rel).read_bytes(), f"{rel} differs between runs"
