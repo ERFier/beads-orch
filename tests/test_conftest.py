@@ -8,6 +8,7 @@ import shutil
 from pathlib import Path
 
 import pytest
+from conftest import _manifest_binary_hashes, _verify_native_bd
 
 FAKES_BIN = Path(__file__).parent / "fakes" / "bin"
 
@@ -23,6 +24,20 @@ def _platform_native_dir() -> Path | None:
         if candidate.is_dir() and os.environ.get("ORCH_TEST_FAKE_BD") != "python":
             return candidate
     return None
+
+
+def _platform_native_binary() -> tuple[Path, str] | None:
+    """Return (binary_path, rel_name) for this platform, or None if no binary is committed."""
+    goos = _SYS_MAP.get(platform.system())
+    goarch = _ARCH_MAP.get(platform.machine())
+    if not (goos and goarch):
+        return None
+    rel = f"{goos}-{goarch}"
+    ext = ".exe" if goos == "windows" else ""
+    binary = FAKES_BIN / rel / f"bd{ext}"
+    if not binary.exists():
+        return None
+    return binary, f"{rel}/bd{ext}"
 
 
 def test_native_bd_resolves_into_fakes_bin(workspace):
@@ -46,3 +61,60 @@ def test_python_fallback_bd_resolves_outside_fakes_bin(workspace, monkeypatch):
     assert not Path(bd_path).resolve().is_relative_to(FAKES_BIN.resolve()), (
         f"Expected bd NOT in {FAKES_BIN} on Python fallback, got {bd_path}"
     )
+
+
+def test_manifest_binary_hashes_nonexistent(tmp_path):
+    """_manifest_binary_hashes returns None when the manifest file does not exist."""
+    assert _manifest_binary_hashes(tmp_path / "nonexistent.sha256") is None
+
+
+def test_manifest_binary_hashes_valid(tmp_path):
+    """_manifest_binary_hashes returns a dict mapping each rel path to its sha256."""
+    manifest = tmp_path / "SOURCE.sha256"
+    manifest.write_text(
+        "source abc123\n"
+        "go_version go1.27.1\n"
+        "binary windows-amd64/bd.exe aaa111\n"
+        "binary linux-amd64/bd bbb222\n",
+        encoding="utf-8",
+    )
+    assert _manifest_binary_hashes(manifest) == {
+        "windows-amd64/bd.exe": "aaa111",
+        "linux-amd64/bd": "bbb222",
+    }
+
+
+def test_verify_native_bd_happy_path():
+    """_verify_native_bd returns True for the committed binary and real SOURCE.sha256."""
+    info = _platform_native_binary()
+    if info is None:
+        pytest.skip("No native bd binary committed for this platform")
+    binary, rel_name = info
+    assert _verify_native_bd(binary, rel_name, FAKES_BIN / "SOURCE.sha256")
+
+
+def test_verify_native_bd_altered_bytes(tmp_path):
+    """_verify_native_bd returns False when the binary has been altered."""
+    info = _platform_native_binary()
+    if info is None:
+        pytest.skip("No native bd binary committed for this platform")
+    binary, rel_name = info
+    altered = tmp_path / binary.name
+    altered.write_bytes(binary.read_bytes() + b"\x00")
+    assert not _verify_native_bd(altered, rel_name, FAKES_BIN / "SOURCE.sha256")
+
+
+def test_verify_native_bd_missing_entry(tmp_path):
+    """_verify_native_bd returns False when the manifest has no entry for rel_name."""
+    dummy = tmp_path / "bd"
+    dummy.write_bytes(b"fake binary content")
+    manifest = tmp_path / "SOURCE.sha256"
+    manifest.write_text("binary other-goos/bd somesha256value\n", encoding="utf-8")
+    assert not _verify_native_bd(dummy, "missing-goos-goarch/bd", manifest)
+
+
+def test_verify_native_bd_unreadable_manifest(tmp_path):
+    """_verify_native_bd returns False when the manifest path does not exist."""
+    dummy = tmp_path / "bd"
+    dummy.write_bytes(b"fake binary content")
+    assert not _verify_native_bd(dummy, "any-goos-goarch/bd", tmp_path / "nonexistent.sha256")

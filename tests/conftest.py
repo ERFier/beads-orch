@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import platform
 import subprocess
@@ -13,6 +14,36 @@ from distlib.scripts import ScriptMaker
 
 FAKES = Path(__file__).parent / "fakes"
 FAKES_BIN = FAKES / "bin"
+
+
+def _manifest_binary_hashes(manifest: Path) -> dict[str, str] | None:
+    """Return {relpath: sha256} from the 'binary <relpath> <sha256>' lines of SOURCE.sha256, or None if the manifest is unreadable."""
+    try:
+        text = manifest.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    result = {}
+    for line in text.splitlines():
+        tokens = line.split()
+        if len(tokens) == 3 and tokens[0] == "binary":
+            result[tokens[1]] = tokens[2]
+    return result
+
+
+def _verify_native_bd(binary: Path, rel_name: str, manifest: Path) -> bool:
+    """True iff `binary`'s SHA-256 equals the per-binary hash recorded for `rel_name` in `manifest`. Fails closed (returns False) on an unreadable manifest, a missing entry for `rel_name`, or a hash mismatch."""
+    hashes = _manifest_binary_hashes(manifest)
+    if hashes is None:
+        return False
+    recorded = hashes.get(rel_name)
+    if recorded is None:
+        return False
+    try:
+        digest = hashlib.sha256(binary.read_bytes()).hexdigest()
+    except OSError:
+        return False
+    return digest == recorded
+
 
 CONFIG = """
 [workspace]
@@ -144,8 +175,16 @@ def _native_bd_dir() -> Path | None:
     goos = sys_map.get(platform.system())
     goarch = arch_map.get(platform.machine())
     if goos and goarch:
-        candidate = FAKES_BIN / f"{goos}-{goarch}"
-        if candidate.is_dir() and os.environ.get("ORCH_TEST_FAKE_BD") != "python":
+        rel = f"{goos}-{goarch}"
+        candidate = FAKES_BIN / rel
+        ext = ".exe" if goos == "windows" else ""
+        rel_name = f"{rel}/bd{ext}"
+        binary = candidate / f"bd{ext}"
+        if (
+            candidate.is_dir()
+            and os.environ.get("ORCH_TEST_FAKE_BD") != "python"
+            and _verify_native_bd(binary, rel_name, FAKES_BIN / "SOURCE.sha256")
+        ):
             return candidate
     return None
 
