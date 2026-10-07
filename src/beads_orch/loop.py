@@ -29,9 +29,12 @@ def _pid_alive(pid: int) -> bool:
 
         PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
         STILL_ACTIVE = 259
+        ERROR_INVALID_PARAMETER = 87
         handle = ctypes.windll.kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
         if not handle:
-            return False
+            # ERROR_ACCESS_DENIED (5): process exists but we can't query it → alive
+            # ERROR_INVALID_PARAMETER (87): PID does not exist → dead
+            return ctypes.windll.kernel32.GetLastError() != ERROR_INVALID_PARAMETER
         code = ctypes.c_ulong()
         ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(code))
         ctypes.windll.kernel32.CloseHandle(handle)
@@ -85,11 +88,26 @@ def _acquire_lock(path):
             if _pid_alive(lock_pid):
                 log(f"orch already running on {lock_host}: PID {lock_pid}, started {lock_start}")
                 raise SystemExit(2) from None
-            log(f"stale lock from dead PID {lock_pid} (started {lock_start}); taking over")
+            # Atomic takeover: os.replace serialises concurrent stale-lock races.
+            # Only the process that wins the replace moves forward; the loser loops
+            # and finds a fresh (live) lock, then exits 2 correctly.
+            claim_path = path.parent / f"orch.lock.{this_pid}.tmp"
             try:
-                path.unlink()
-            except FileNotFoundError:
-                pass
+                os.replace(str(path), str(claim_path))
+            except (FileNotFoundError, OSError):
+                continue
+            try:
+                try:
+                    claimed = json.loads(claim_path.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    claimed = {}
+                if claimed.get("pid") == lock_pid and claimed.get("host") == lock_host:
+                    log(f"stale lock from dead PID {lock_pid} (started {lock_start}); taking over")
+            finally:
+                try:
+                    claim_path.unlink()
+                except FileNotFoundError:
+                    pass
             continue
         else:
             atexit.register(_release)

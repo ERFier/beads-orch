@@ -75,3 +75,68 @@ def test_lock_removed_on_exit(workspace):
     r = _orch(ws, "run", "--once")
     assert r.returncode == 0
     assert not _lock_path(ws).exists()
+
+
+def test_concurrent_stale_takeover(tmp_path):
+    """Exactly one winner when two processes race to take over the same stale lock.
+
+    Each process has a distinct PID → distinct claim_path.  The atomic os.replace
+    serialises the race: only the process that renames the stale lock proceeds;
+    the loser finds the source gone (FileNotFoundError) and loops to discover the
+    winner's live lock, then exits 2.
+    """
+    lock_path = tmp_path / "orch.lock"
+    proc = subprocess.Popen([sys.executable, "-c", ""])
+    proc.wait()
+    dead_pid = proc.pid
+    lock_path.write_text(
+        json.dumps({"pid": dead_pid, "host": socket.gethostname(), "start": "2026-01-01T00:00:00"}),
+        encoding="utf-8",
+    )
+
+    # Each subprocess acquires the lock, writes its outcome to stdout, then waits
+    # for a "release" line on stdin before exiting.  This keeps the winner alive
+    # so the loser definitely sees a live lock rather than an empty slot.
+    hold_script = """
+import sys
+from pathlib import Path
+from beads_orch.loop import _acquire_lock
+
+try:
+    release = _acquire_lock(Path(sys.argv[1]))
+    sys.stdout.write("acquired\\n")
+    sys.stdout.flush()
+    sys.stdin.readline()
+    release()
+    sys.exit(0)
+except SystemExit as e:
+    sys.stdout.write("rejected:" + str(e.code) + "\\n")
+    sys.stdout.flush()
+    sys.exit(e.code if isinstance(e.code, int) else 2)
+"""
+
+    env = dict(os.environ)
+    env["PYTHONPATH"] = _SRC + os.pathsep + env.get("PYTHONPATH", "")
+    procs = [
+        subprocess.Popen(
+            [sys.executable, "-c", hold_script, str(lock_path)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            encoding="utf-8",
+            env=env,
+        )
+        for _ in range(2)
+    ]
+
+    results = [p.stdout.readline().strip() for p in procs]
+
+    for p in procs:
+        p.stdin.write("release\n")
+        p.stdin.close()
+    for p in procs:
+        p.wait()
+
+    acquired_count = sum(1 for r in results if r == "acquired")
+    assert acquired_count == 1, f"Expected exactly 1 winner, got results: {results}"
