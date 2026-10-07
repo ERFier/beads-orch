@@ -8,7 +8,7 @@ It works on two levels:
 
 Finished work is merged only after `orch approve`, and `orch` never pushes.
 
-Python ≥ 3.11, standard library only.
+Python ≥ 3.11; the `beads_orch` package has no runtime dependencies (standard library only; see ADR-0004).
 
 ## Install
 
