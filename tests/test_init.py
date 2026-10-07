@@ -289,6 +289,24 @@ def test_toml_str_rejects_boundary_control_chars(char):
         toml_str(f"value{char}end")
 
 
+def test_toml_str_del_character_rejected():
+    """DEL (U+007F) is a TOML control character and must be rejected with ValueError.
+
+    The TOML spec forbids U+007F unescaped in a basic string.  The guard
+    `ord(c) < 0x20` misses 0x7F; without rejection the output is invalid TOML
+    (tomllib raises TOMLDecodeError on it).
+    """
+    with pytest.raises(ValueError):
+        toml_str("value\x7fend")
+
+
+def test_toml_str_space_allowed():
+    """Space (U+0020) is not a control character and must not raise."""
+    result = toml_str("hello world")
+    doc = tomllib.loads(f"key = {result}\n")
+    assert doc["key"] == "hello world"
+
+
 # ---------------------------------------------------------------- base-branch precedence / robustness
 
 
