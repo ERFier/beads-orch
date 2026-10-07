@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import os
 import signal
+import string
 import sys
 import time
 from importlib import resources
@@ -76,11 +77,23 @@ def cmd_init(a):
     target = Path.cwd() / CONFIG_NAME
     if target.exists() and not a.force:
         sys.exit(f"{target} exists; use --force to overwrite.")
-    template = "orch-workspace.toml" if getattr(a, "workspace", False) else "orch.toml"
-    target.write_text(
-        resources.files("beads_orch").joinpath("templates", template).read_text(encoding="utf-8"),
-        encoding="utf-8",
-    )
+
+    def _read_template(name: str) -> str:
+        return resources.files("beads_orch").joinpath("templates", name).read_text(encoding="utf-8")
+
+    if getattr(a, "workspace", False):
+        target.write_text(_read_template("orch-workspace.toml"), encoding="utf-8")
+    else:
+        name = Path.cwd().name
+        base, base_ok = detect_base_branch(Path.cwd())
+        gate, gate_ok = detect_gate(Path.cwd())
+        tmpl = string.Template(_read_template("orch.toml"))
+        target.write_text(
+            tmpl.substitute(
+                repo=toml_str(name), base_branch=toml_str(base), test_command=toml_str(gate)
+            ),
+            encoding="utf-8",
+        )
     gi = Path.cwd() / ".gitignore"
     lines = gi.read_text(encoding="utf-8").splitlines() if gi.exists() else []
     if ".orchestra/" not in lines:
@@ -91,7 +104,14 @@ def cmd_init(a):
             " Edit [workspace] and [repos], then run `bd init` in every repo."
         )
     else:
-        print(f"Wrote {target}. Edit [workspace] and [repos], then run `bd init` in every repo.")
+        print(f"Initialised {name!r} as a single-repo workspace.")
+        print(f"  base_branch:  {base}")
+        print(f"  test_command: {gate or '(not detected)'}")
+        if not base_ok:
+            print(f"Warning: could not detect the base branch, using {base!r}.")
+        if not gate_ok:
+            print("Hint: set test_command in orch.toml.")
+        print("Tip: for a multi-repo workspace, use `orch init --workspace`.")
 
 
 def cmd_run(a):
