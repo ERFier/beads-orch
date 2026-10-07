@@ -8,7 +8,7 @@ import types
 
 import pytest
 
-from beads_orch.cli import cmd_init, detect_base_branch, toml_str
+from beads_orch.cli import cmd_init, detect_base_branch, detect_gate, toml_str
 from beads_orch.config import Config
 
 
@@ -114,6 +114,41 @@ def test_detect_base_branch_current_branch_fallback(tmp_path):
 
 def test_detect_base_branch_not_a_repo(tmp_path):
     assert detect_base_branch(tmp_path) == ("main", False)
+
+
+@pytest.mark.parametrize(
+    "files,expected",
+    [
+        (
+            {"pyproject.toml": "[tool.ruff]\nline-length = 100\n"},
+            ("ruff check . && ruff format --check . && pytest", True),
+        ),
+        (
+            {".pre-commit-config.yaml": "repos: []\n", "package.json": "{}"},
+            ("pre-commit run --all-files", True),
+        ),
+        (
+            {"package.json": "{}"},
+            ("npm test", True),
+        ),
+        (
+            {"go.mod": "module example\n"},
+            ("go test ./...", True),
+        ),
+        (
+            {"pyproject.toml": "[tool.pytest.ini_options]\n"},
+            ("pytest", True),
+        ),
+        (
+            {},
+            ("", False),
+        ),
+    ],
+)
+def test_detect_gate(tmp_path, files, expected):
+    for name, content in files.items():
+        (tmp_path / name).write_text(content, encoding="utf-8")
+    assert detect_gate(tmp_path) == expected
 
 
 def test_toml_str_plain():

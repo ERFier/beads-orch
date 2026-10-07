@@ -56,6 +56,22 @@ def detect_base_branch(cwd: Path) -> tuple[str, bool]:
     return ("main", False)
 
 
+def detect_gate(cwd: Path) -> tuple[str, bool]:
+    """Return (test_command, detected). detected=False means no marker matched."""
+    pyproject = cwd / "pyproject.toml"
+    if pyproject.exists() and "ruff" in pyproject.read_text(encoding="utf-8"):
+        return ("ruff check . && ruff format --check . && pytest", True)
+    if (cwd / ".pre-commit-config.yaml").exists():
+        return ("pre-commit run --all-files", True)
+    if (cwd / "package.json").exists():
+        return ("npm test", True)
+    if (cwd / "go.mod").exists():
+        return ("go test ./...", True)
+    if pyproject.exists():
+        return ("pytest", True)
+    return ("", False)
+
+
 def cmd_init(a):
     target = Path.cwd() / CONFIG_NAME
     if target.exists() and not a.force:
