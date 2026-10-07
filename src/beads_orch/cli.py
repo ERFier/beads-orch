@@ -17,6 +17,7 @@ from .gitops import do_merge, reopen_after_merge_failure
 from .hooks import load_plugins
 from .notify import notify
 from .state import load_state, q_all, q_by_any_id, q_format, q_save, record_answer, save_state
+from .util import git
 
 
 def agent_db(a):
@@ -41,6 +42,18 @@ def toml_str(value: str) -> str:
             raise ValueError(f"Control character in value: {value!r}")
     escaped = value.replace("\\", "\\\\").replace('"', '\\"')
     return '"' + escaped + '"'
+
+
+def detect_base_branch(cwd: Path) -> tuple[str, bool]:
+    """Return (branch, detected). detected=False means the main fallback was used."""
+    for name in ("develop", "main", "master"):
+        r = git("rev-parse", "--verify", "--quiet", f"refs/heads/{name}", cwd=cwd, check=False)
+        if r.returncode == 0:
+            return (name, True)
+    r = git("symbolic-ref", "--short", "-q", "HEAD", cwd=cwd, check=False)
+    if r.returncode == 0 and r.stdout.strip():
+        return (r.stdout.strip(), True)
+    return ("main", False)
 
 
 def cmd_init(a):
