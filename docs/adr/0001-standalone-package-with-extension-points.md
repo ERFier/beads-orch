@@ -1,6 +1,7 @@
 # ADR-0001: Standalone package with configuration discovery and extension points
 
 Status: Accepted · Date: 2026-10-05
+Clarified by ADR-0004 (stdlib-only scope applies to the runtime package).
 
 ## Context
 

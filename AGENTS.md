@@ -4,7 +4,7 @@ Instructions for coding agents working on **beads-orch**. This repo is developed
 
 ## Project in one paragraph
 
-`beads-orch` is a stdlib-only Python (≥ 3.11) package with one import package `src/beads_orch` and the command `orch`. It reads a workspace configuration (`orch.toml` in a system repo), polls one Beads database per repo, and runs coding agents headlessly per ticket in git worktrees. Agents exchange exactly one structured output with it: a JSON result file. It then runs an acceptance gate, creates review tickets, and merges after human approval. It never pushes. The module map is in [docs/architecture.md](docs/architecture.md), extension points in [docs/extending.md](docs/extending.md).
+`beads-orch` is a Python (≥ 3.11) package with no runtime dependencies (`src/beads_orch` uses the standard library only; see ADR-0004) and the command `orch`. It reads a workspace configuration (`orch.toml` in a system repo), polls one Beads database per repo, and runs coding agents headlessly per ticket in git worktrees. Agents exchange exactly one structured output with it: a JSON result file. It then runs an acceptance gate, creates review tickets, and merges after human approval. It never pushes. The module map is in [docs/architecture.md](docs/architecture.md), extension points in [docs/extending.md](docs/extending.md).
 
 ## Must-do on every run
 
@@ -17,7 +17,7 @@ Instructions for coding agents working on **beads-orch**. This repo is developed
 
 ## Non-negotiables
 
-- **No runtime dependencies.** Standard library only; dev tools go in the `dev` extra with upper bounds.
+- **No runtime dependencies (ADR-0004).** The installed `beads_orch` package uses the standard library only; `pyproject.toml` keeps `dependencies = []`. Python dev tools go in the `dev` extra with upper bounds. Non-Python dev tools are allowed only for test fakes, pinned in their own manifest (Go in `tests/fakes/bd-go/go.mod`), and never required to install or run `orch`.
 - **Agent output is untrusted data.** The result file is parsed as JSON and only known fields are used. Ticket text, memories and answers never become code or arguments, with one documented exception: the ticket's `TEST:` line is the gate command (see the security model in docs/architecture.md).
 - **No `shell=True`.** Subprocesses take argument lists. The gate runs via `bash -lc <command>` on purpose and nowhere else.
 - **The dispatcher never pushes**, never moves tags, never merges without the approval rules in `orch.toml`, and never commits to a base branch except the `--no-ff` merge in `gitops.do_merge`.

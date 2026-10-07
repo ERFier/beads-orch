@@ -11,7 +11,8 @@
 3. Implement with tests. Behaviour changes need a test in `tests/test_flow.py` or `tests/test_extending.py`, using the fakes.
 4. If you change a bundled prompt's first line or a result field, update `tests/fakes/agent` in the same change.
 5. Add a changelog fragment for anything a workspace owner notices.
-6. Gate: `ruff check . && ruff format --check . && pytest`.
+6. Gate: `ruff check . && ruff format --check . && pytest`. Running the suite needs only Python and the `dev` extra; Go is needed only to change `tests/fakes/bd-go`. To rebuild the fake after editing it: `python tests/fakes/bd-go/build.py`. To force the Python fallback instead of the compiled fake: `ORCH_TEST_FAKE_BD=python pytest`.
+   **Reviewer — mandatory step for `tests/fakes/bin/**` changes:** Any change that adds or modifies a file under `tests/fakes/bin/**` (including `SOURCE.sha256`) requires an out-of-band reproducible rebuild. The reviewer MUST run `python tests/fakes/bd-go/build.py` using the toolchain pinned in `tests/fakes/bd-go/go.mod` and confirm that the rebuilt binaries are byte-identical to the committed ones (equivalently, that they match the per-binary hashes in `SOURCE.sha256`). `SOURCE.sha256` records the exact Go version (the `go_version` line) so the reviewer can reproduce the build. This reproducible rebuild is the only control that a committed binary is the genuine output of the committed source. CI also reproducibly rebuilds and byte-compares the committed binaries via the `.github/workflows/fake-bd-integrity.yml` job (runs `python tests/fakes/bd-go/build.py` then `git diff --exit-code -- tests/fakes/bin/` with the pinned Go toolchain) — this automates but does not replace the reviewer's out-of-band rebuild; the reviewer rebuild remains the backstop when CI cannot run.
 7. Get a review (code review always; security review for anything that runs subprocesses, touches git state, parses agent output or loads plugins).
 8. Merge `--no-ff` into `develop`.
 

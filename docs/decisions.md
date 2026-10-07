@@ -1,0 +1,1 @@
+- 2026-10-07 [ADR-0005] The first CI workflow reproducibly rebuilds the committed fake-bd binaries and byte-compares them (one git diff over tests/fakes/bin/) to catch a source-preserving swap automatically (REQ-3).
