@@ -11,7 +11,7 @@
 3. Implement with tests. Behaviour changes need a test in `tests/test_flow.py` or `tests/test_extending.py`, using the fakes.
 4. If you change a bundled prompt's first line or a result field, update `tests/fakes/agent` in the same change.
 5. Add a changelog fragment for anything a workspace owner notices.
-6. Gate: `ruff check . && ruff format --check . && pytest`.
+6. Gate: `ruff check . && ruff format --check . && pytest`. Running the suite needs only Python and the `dev` extra; Go is needed only to change `tests/fakes/bd-go`. To rebuild the fake after editing it: `python tests/fakes/bd-go/build.py`. To force the Python fallback instead of the compiled fake: `ORCH_TEST_FAKE_BD=python pytest`.
 7. Get a review (code review always; security review for anything that runs subprocesses, touches git state, parses agent output or loads plugins).
 8. Merge `--no-ff` into `develop`.
 
