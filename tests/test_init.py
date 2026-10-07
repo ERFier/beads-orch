@@ -254,3 +254,129 @@ def test_single_repo_no_marker(tmp_path, monkeypatch, capsys):
     assert data["repos"][name]["test_command"] == ""
     out = capsys.readouterr().out
     assert "set test_command" in out
+
+
+# ---------------------------------------------------------------- toml_str injection / values-as-data
+
+
+def test_toml_str_injection_value_is_data():
+    """A value crafted to inject TOML structure is written as data, not structure.
+
+    The newline-injection vector (close the string on one line, add a key on the
+    next) is stopped by the control-character check.  The quote-only vector is
+    stopped by escaping; tomllib confirms no extra key is created.
+    """
+    with pytest.raises(ValueError):
+        toml_str('"}\nmalicious = "injected"')
+
+    value = '"end"'
+    doc = tomllib.loads(f"path = {toml_str(value)}\n")
+    assert doc["path"] == value
+    assert "malicious" not in doc
+
+
+def test_toml_str_backslash_only_roundtrip():
+    """A value that is purely a Windows-style path (backslashes) round-trips exactly."""
+    value = r"C:\Users\test\repo"
+    doc = tomllib.loads(f"path = {toml_str(value)}\n")
+    assert doc["path"] == value
+
+
+@pytest.mark.parametrize("char", ["\x00", "\x1f"])
+def test_toml_str_rejects_boundary_control_chars(char):
+    """Control characters at the boundary of the rejected range (U+0000 and U+001F) raise."""
+    with pytest.raises(ValueError):
+        toml_str(f"value{char}end")
+
+
+# ---------------------------------------------------------------- base-branch precedence / robustness
+
+
+def test_detect_base_branch_all_three_present(tmp_path):
+    """With develop, main, and master all present, develop wins (full precedence check)."""
+    _make_repo(tmp_path, initial_branch="main")
+    subprocess.run(
+        ["git", "-C", str(tmp_path), "branch", "develop"], check=True, capture_output=True
+    )
+    subprocess.run(
+        ["git", "-C", str(tmp_path), "branch", "master"], check=True, capture_output=True
+    )
+    assert detect_base_branch(tmp_path) == ("develop", True)
+
+
+def test_detect_base_branch_main_beats_master(tmp_path):
+    """With main and master present (no develop), main wins."""
+    _make_repo(tmp_path, initial_branch="master")
+    subprocess.run(["git", "-C", str(tmp_path), "branch", "main"], check=True, capture_output=True)
+    assert detect_base_branch(tmp_path) == ("main", True)
+
+
+def _make_empty_repo(path, initial_branch="main"):
+    """git init with no commits; HEAD points to the given unborn branch."""
+    subprocess.run(["git", "init", str(path)], check=True, capture_output=True)
+    subprocess.run(
+        ["git", "-C", str(path), "symbolic-ref", "HEAD", f"refs/heads/{initial_branch}"],
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(path), "config", "user.email", "test@example.com"],
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(path), "config", "user.name", "Test"],
+        check=True,
+        capture_output=True,
+    )
+
+
+def test_detect_base_branch_no_commits(tmp_path):
+    """A repo with no commits returns ('main', False) without raising.
+
+    An unborn branch (HEAD exists, no commits, no refs) is not a reliable signal
+    of the intended base branch, so detected must be False.
+    """
+    _make_empty_repo(tmp_path, initial_branch="main")
+    result = detect_base_branch(tmp_path)
+    assert result == ("main", False)
+
+
+def test_cmd_init_non_repo_prints_warning(tmp_path, monkeypatch, capsys):
+    """cmd_init in a non-git directory prints a base-branch warning."""
+    _run_init(monkeypatch, tmp_path)
+    out = capsys.readouterr().out
+    assert "Warning" in out
+    assert "base branch" in out
+
+
+# ---------------------------------------------------------------- gate edge cases
+
+
+def test_detect_gate_ruff_in_dependency_string(tmp_path):
+    """pyproject.toml mentioning ruff only in a dependency string still triggers the ruff gate.
+
+    The rule is substring-based, so any occurrence of 'ruff' in pyproject.toml matches,
+    including entries like dependencies = ["ruff==0.6"] with no [tool.ruff] section.
+    """
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\ndependencies = ["ruff==0.6"]\n',
+        encoding="utf-8",
+    )
+    assert detect_gate(tmp_path) == ("ruff check . && ruff format --check . && pytest", True)
+
+
+# ---------------------------------------------------------------- regression: template substitution
+
+
+def test_single_repo_no_unsubstituted_placeholders(tmp_path, monkeypatch):
+    """The generated orch.toml contains no literal string.Template placeholders.
+
+    Confirms that string.Template.substitute() was called (not skipped or partially applied).
+    """
+    _make_single_repo(tmp_path)
+    _run_init(monkeypatch, tmp_path)
+    text = (tmp_path / "orch.toml").read_text(encoding="utf-8")
+    assert "$repo" not in text
+    assert "$base_branch" not in text
+    assert "$test_command" not in text
