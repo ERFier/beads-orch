@@ -146,3 +146,15 @@ def test_go_version_mismatch_names_build_command() -> None:
     with pytest.raises(AssertionError) as exc_info:
         _check_go_version("go_version go1.99.0\n", "toolchain go1.27.1\n")
     assert _BUILD_COMMAND in str(exc_info.value)
+
+
+def test_go_version_missing_in_manifest_raises() -> None:
+    """A manifest with no go_version line raises ValueError."""
+    with pytest.raises(ValueError, match="go_version"):
+        _check_go_version("source aabbcc\n", "toolchain go1.27.1\n")
+
+
+def test_toolchain_missing_in_go_mod_raises() -> None:
+    """A go.mod with no toolchain line raises ValueError."""
+    with pytest.raises(ValueError, match="toolchain"):
+        _check_go_version("go_version go1.27.1\n", "go 1.27\n")
