@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import subprocess
 import tomllib
 import types
 
 import pytest
 
-from beads_orch.cli import cmd_init, toml_str
+from beads_orch.cli import cmd_init, detect_base_branch, toml_str
 from beads_orch.config import Config
 
 
@@ -66,6 +67,53 @@ def test_workspace_flag_false_does_not_write_workspace_template(tmp_path, monkey
     _run_init(monkeypatch, tmp_path, workspace=False)
     text = (tmp_path / "orch.toml").read_text(encoding="utf-8")
     assert "my-system" not in text
+
+
+def _make_repo(path, initial_branch="main"):
+    """Initialize a git repo with one commit on the given branch."""
+    subprocess.run(["git", "init", str(path)], check=True, capture_output=True)
+    subprocess.run(
+        ["git", "-C", str(path), "symbolic-ref", "HEAD", f"refs/heads/{initial_branch}"],
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(path), "config", "user.email", "test@example.com"],
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(path), "config", "user.name", "Test"],
+        check=True,
+        capture_output=True,
+    )
+    (path / "f.txt").write_text("x")
+    subprocess.run(["git", "-C", str(path), "add", "."], check=True, capture_output=True)
+    subprocess.run(
+        ["git", "-C", str(path), "commit", "-m", "init"], check=True, capture_output=True
+    )
+
+
+def test_detect_base_branch_prefers_develop(tmp_path):
+    _make_repo(tmp_path, initial_branch="main")
+    subprocess.run(
+        ["git", "-C", str(tmp_path), "branch", "develop"], check=True, capture_output=True
+    )
+    assert detect_base_branch(tmp_path) == ("develop", True)
+
+
+def test_detect_base_branch_only_main(tmp_path):
+    _make_repo(tmp_path, initial_branch="main")
+    assert detect_base_branch(tmp_path) == ("main", True)
+
+
+def test_detect_base_branch_current_branch_fallback(tmp_path):
+    _make_repo(tmp_path, initial_branch="trunk")
+    assert detect_base_branch(tmp_path) == ("trunk", True)
+
+
+def test_detect_base_branch_not_a_repo(tmp_path):
+    assert detect_base_branch(tmp_path) == ("main", False)
 
 
 def test_toml_str_plain():
