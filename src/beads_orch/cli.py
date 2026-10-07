@@ -30,6 +30,19 @@ def agent_db(a):
     return db
 
 
+def toml_str(value: str) -> str:
+    """Render value as a quoted TOML basic string.
+
+    Escapes backslash and double-quote; rejects control characters.
+    Returns the value including its surrounding double quotes.
+    """
+    for c in value:
+        if ord(c) < 0x20:
+            raise ValueError(f"Control character in value: {value!r}")
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+    return '"' + escaped + '"'
+
+
 def cmd_init(a):
     target = Path.cwd() / CONFIG_NAME
     if target.exists() and not a.force:
