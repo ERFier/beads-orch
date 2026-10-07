@@ -5,7 +5,9 @@ from __future__ import annotations
 import tomllib
 import types
 
-from beads_orch.cli import cmd_init
+import pytest
+
+from beads_orch.cli import cmd_init, toml_str
 from beads_orch.config import Config
 
 
@@ -64,3 +66,19 @@ def test_workspace_flag_false_does_not_write_workspace_template(tmp_path, monkey
     _run_init(monkeypatch, tmp_path, workspace=False)
     text = (tmp_path / "orch.toml").read_text(encoding="utf-8")
     assert "my-system" not in text
+
+
+def test_toml_str_plain():
+    assert toml_str("widget") == '"widget"'
+
+
+def test_toml_str_round_trip():
+    name = r'odd"name\x'
+    quoted = toml_str(name)
+    doc = tomllib.loads(f"path = {quoted}")
+    assert doc["path"] == name
+
+
+def test_toml_str_rejects_control_characters():
+    with pytest.raises(ValueError):
+        toml_str("bad\x01name")
