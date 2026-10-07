@@ -51,8 +51,10 @@ contracts_file   = ""
 changelog_dir    = "changelog.d"
 role_notes_dir   = "docs/agents"
 # Check these against `openspec archive --help` / `openspec validate --help`:
-openspec_archive  = "openspec archive {name} --yes"
-openspec_validate = "openspec validate --all"
+# Windows: npm installs openspec as openspec.cmd, which a process started without a shell
+# only finds with the extension (orch does not resolve PATHEXT yet).
+openspec_archive  = "openspec.cmd archive {name} --yes"
+openspec_validate = "openspec.cmd validate --all"
 notes = "The dispatcher itself: a stdlib-only Python package. The running dispatcher is installed from a tag, never editable from this checkout."
 
 # ---------------------------------------------------------------- tools
