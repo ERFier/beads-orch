@@ -42,7 +42,7 @@ require_approval = true
 # The gate tests the worktree's code: dev tools only in this venv, the code via PYTHONPATH.
 # PYTHONPATH must be absolute: the flow tests start orch from a temp dir, where a relative
 # "src" does not exist and Python would fall back to the venv's editable install (main checkout).
-test_command     = '. ~/.venvs/beads-orch-gate/Scripts/activate && ruff check . && ruff format --check . && PYTHONPATH="$PWD/src" python -m pytest -q'
+test_command     = '. ~/.venvs/beads-orch-gate/bin/activate && ruff check . && ruff format --check . && PYTHONPATH="$PWD/src" python -m pytest -q'
 adr_dir          = "docs/adr"
 security_dir     = "docs/security"
 schemas_dir      = ""
