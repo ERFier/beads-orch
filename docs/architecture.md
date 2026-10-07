@@ -25,7 +25,8 @@ flowchart LR
 | Module | Responsibility |
 |---|---|
 | `config.py` | find and load `orch.toml`, derived paths, repo helpers, prompt lookup (workspace override → bundled) |
-| `util.py` | logging, `sh`, `git` |
+| `util.py` | logging, `sh`, `git`, program resolution (`resolve`) |
+| `failures.py` | the single failure classifier: `classify_gate` (env/code), `classify_agent` (tool/agent) and the `do_merge` failure `kind`; stdlib only, used by `gitops`, `agents`, `kinds` |
 | `beads.py` | the only caller of `bd`; one database per repo via `BEADS_DIR` |
 | `state.py` | dispatcher state, questions (with system mirrors), pending decisions, memories |
 | `gitops.py` | worktrees, snapshot, commit conventions, acceptance gate, merge |
@@ -36,10 +37,11 @@ flowchart LR
 | `specs.py` | spec folders: `Spec:` lines, format detection, coverage, per-folder records, delta plans, finishing folders |
 | `openspec.py`, `speckit.py` | format adapters: task parsing, titles, the planner's input section (Spec Kit: also the constitution) |
 | `archive.py` | the `openspec-archive` kind: archive a finished OpenSpec change with the CLI, without an agent |
+| `preflight.py` | start-of-run checks (program resolution, gate-shell working directory) run by `cmd_run`; its shell check is reused by `cmd_approve`; depends on `config`/`util` |
 | `loop.py` | the main loop |
 | `cli.py` | `orch` commands |
 
-Dependency direction: `config`/`util` ← `beads` ← `state` ← `gitops` ← `agents` ← `kinds` ← `loop` ← `cli`. `hooks` and `notify` sit beside `state`.
+Dependency direction: `config`/`util` ← `beads` ← `state` ← `gitops` ← `agents` ← `kinds` ← `loop` ← `cli`. `hooks` and `notify` sit beside `state`. `failures` sits beside `config`/`util` (stdlib only) and is used by `gitops`, `agents` and `kinds`. `preflight` depends on `config`/`util` and is used by `cli` (`cmd_run` and the `cmd_approve` shell check).
 
 ## State
 
