@@ -146,7 +146,8 @@ def install_fakes(bin_dir: Path) -> None:
     maker.executable = sys.executable
     maker.variants = {""}
     for f in FAKES.iterdir():
-        maker.make(f.name)
+        if f.is_file():  # tests/fakes/ also holds the Go fake's source directory
+            maker.make(f.name)
 
 
 def git(*args, cwd):
