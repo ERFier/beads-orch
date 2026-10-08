@@ -307,6 +307,7 @@ def _process_meta(db, i, role, rc, s, kind_name):
         bd_close(db, tid, f"Planned: {', '.join(created)}")
     else:
         remove_worktree(db, tid, st.get("branch"))
+        st["replans"] = st.get("replans", 0) + 1
         st.update(attempts=0, review_rounds=0, findings=None, branch=None)
         if role_of(issue(db, tid)) == "replan":
             set_role(db, tid, "replan", "impl-complex")

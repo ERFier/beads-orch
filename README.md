@@ -23,11 +23,21 @@ Install the dispatcher you *run* from a tag, not editable from a checkout you le
 
 ## Set up a workspace
 
+**Single repo** — run inside your repo's checkout:
+
 ```bash
-cd workspace/csaf-system        # your system repo
-orch init                       # writes orch.toml, adds .orchestra/ to .gitignore
-$EDITOR orch.toml               # repos, base branches, gates, tools, coauthor trailers
-for r in . ../csaf-toolkit ../csaf-pipeline; do (cd $r && bd init); done
+orch init                       # writes orch.toml for this repo, adds .orchestra/ to .gitignore
+$EDITOR orch.toml               # gate, tool, coauthor trailers
+bd init
+```
+
+**Multi-repo workspace** — run inside the system repo:
+
+```bash
+cd workspace/my-system
+orch init --workspace           # writes a multi-repo skeleton (my-app, my-lib placeholders)
+$EDITOR orch.toml               # fill in repo paths, base branches, gates, tools, coauthor trailers
+for r in . ../my-app ../my-lib; do (cd $r && bd init); done
 ```
 
 `orch` finds its configuration via `--config`, then `$ORCH_CONFIG`, then `orch.toml` in the working directory or a parent. Runtime data (state, questions, logs) goes to `.orchestra/` next to `orch.toml`.
@@ -38,9 +48,9 @@ You need a Dolt-based Beads release (`bd dolt …` exists), so ticket data never
 
 ```bash
 orch plan "Users can delete their account"     # system-level plan
-orch plan --repo csaf-toolkit "Fix ..."         # repo-only plan
-orch plan --repo csaf-toolkit --change add-json-export # plan an OpenSpec change
-orch plan --repo csaf-toolkit --spec specs/003-export   # plan a Spec Kit feature folder
+orch plan --repo my-app "Fix ..."               # repo-only plan
+orch plan --repo my-app --change add-json-export # plan an OpenSpec change
+orch plan --repo my-app --spec specs/003-export  # plan a Spec Kit feature folder
 orch run                                        # loop; --once stops when nothing is ready
 orch questions / orch answer <id> A [--note ...] [--general]
 orch pending / orch approve <id> [<id> ...]
