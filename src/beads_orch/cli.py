@@ -229,7 +229,11 @@ def cmd_backlog(a):
     for x in open_issues(db):
         if x.get("title") == title and "backlog" in (x.get("labels") or []):
             xdesc = x.get("description", "") or ""
-            if (marker is None) or (marker in xdesc):
+            if marker is None:
+                match = "Found while working on " not in xdesc
+            else:
+                match = marker in xdesc
+            if match:
                 print(x["id"])  # idempotent: the finding already exists
                 return
     nid = bd_create(db, title, desc, ["backlog"], 4, itype=a.type)

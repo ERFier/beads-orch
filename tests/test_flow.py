@@ -211,6 +211,24 @@ def test_backlog_idempotent(workspace):
     ]
     assert len(open_backlog2) == 2
 
+    # Same title but WITHOUT --from must NOT match the WITH-from finding (no over-dedup).
+    fourth = ws.orch(
+        "backlog",
+        "--db",
+        "csaf-toolkit",
+        "--title",
+        "Refactor widget",
+        "--details",
+        "no from this time",
+    ).strip()
+    assert fourth != first
+    open_backlog3 = [
+        i
+        for i in ws.issues("csaf-toolkit").values()
+        if i["status"] != "closed" and "backlog" in (i.get("labels") or [])
+    ]
+    assert len(open_backlog3) == 3
+
 
 def test_backlog_links_with_discovered_from(workspace):
     ws = workspace()
