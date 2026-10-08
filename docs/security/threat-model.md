@@ -2,6 +2,27 @@
 
 Status: Draft · to be completed by the security architect as DFD, STRIDE table, requirements and risk register. The sections below are complete for the **committed test-fake binaries** (`tests/fakes/bin/**`); the rest of the model is still a control summary.
 
+## Scope and risk acceptance (binding, interim rules of 2026-10-08)
+
+These rules apply to every threat-model update and every security review from now on. A proper threat-modelling process (attacker profiles, rating scale, acceptance authority, re-rating of the existing register) is tracked as the candidate `beads-orch` "threat-model-scope"; until it lands, these rules decide.
+
+**Who we defend against**
+
+- **In scope:** an attacker who only reaches orch through untrusted channels:
+  - agent output (result files, ticket text, memories, answers);
+  - agent input (project code and data the agents read);
+  - repository content that arrives through review (pull requests, merged branches);
+  - anything that comes over the network.
+- **Out of scope:** a **local, authenticated actor running with the operator's privileges or higher**. That covers other processes of the same user, an administrator or root, and malware on the machine. Such an actor can already change `orch.toml`, the installed dispatcher, PATH, the working copy and the Beads database directly, so no control in orch can stop it. Do not record threats, requirements or measures whose attacker is such an actor. Examples: PATH hijacking by the operator's own environment, local tampering with the working copy outside of review, or a racing process started by the operator with intent.
+
+**Rating and treatment**
+
+- Rate every threat with a **likelihood** (1 = rare, 2 = unlikely, 3 = possible, 4 = likely) and an **impact** (1 = negligible, 2 = minor, 3 = serious, 4 = severe).
+- **Likelihood ≤ 2 and impact ≤ 2: accept.** Record it in the risk register with treatment **Accepted** and a one-line reason. Create no requirement, measure, `new_mitigations` entry or ticket for it.
+- **Everything else:** propose a treatment (mitigate, transfer or accept). Prefer the cheapest measure that brings it to the accepted band. When a measure would need new tickets, say so in the summary, so a human can decide whether the work is worth it. Do not chain follow-ups: a review of a mitigation must not reopen the same risk unless the mitigation is clearly broken.
+
+**Correctness is not a threat category.** Real concurrency and correctness bugs are fixed whoever triggers them, because they will happen eventually without an attacker. Examples: races that let two dispatchers run, lost state updates, double dispatch or double merge. Report them as defects of the change under review (review findings or a bug ticket), not as threat-model updates.
+
 ### Implementation status of the test-fake controls (as of beads-orch-e2i)
 
 The `native-fake-bd` change is **partly landed**, so the model below distinguishes *designed* controls from *present* ones:
