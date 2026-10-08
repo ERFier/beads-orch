@@ -368,6 +368,35 @@ def test_cmd_init_non_repo_prints_warning(tmp_path, monkeypatch, capsys):
     assert "base branch" in out
 
 
+def test_detect_base_branch_empty_repo_on_develop(tmp_path):
+    """An empty repo whose HEAD points to 'develop' still returns ('main', False).
+
+    An unborn branch is not a reliable signal: no commit means no ref yet,
+    so the loop over (develop, main, master) finds nothing and the HEAD fallback
+    also fails at rev-parse --verify HEAD, giving ('main', False).
+    """
+    _make_empty_repo(tmp_path, initial_branch="develop")
+    assert detect_base_branch(tmp_path) == ("main", False)
+
+
+def test_cmd_init_empty_repo_writes_valid_toml(tmp_path, monkeypatch):
+    """cmd_init in a repo with no commits writes valid, parseable TOML without raising."""
+    _make_empty_repo(tmp_path)
+    _run_init(monkeypatch, tmp_path)
+    data = tomllib.loads((tmp_path / "orch.toml").read_text(encoding="utf-8"))
+    assert "repos" in data
+
+
+def test_cmd_init_empty_repo_both_warnings(tmp_path, monkeypatch, capsys):
+    """An empty repo with no marker files triggers both the base-branch and gate warnings."""
+    _make_empty_repo(tmp_path)
+    _run_init(monkeypatch, tmp_path)
+    out = capsys.readouterr().out
+    assert "Warning" in out
+    assert "base branch" in out
+    assert "set test_command" in out
+
+
 # ---------------------------------------------------------------- gate edge cases
 
 
@@ -381,6 +410,19 @@ def test_detect_gate_ruff_in_dependency_string(tmp_path):
         '[project]\ndependencies = ["ruff==0.6"]\n',
         encoding="utf-8",
     )
+    assert detect_gate(tmp_path) == ("ruff check . && ruff format --check . && pytest", True)
+
+
+def test_detect_gate_pre_commit_only(tmp_path):
+    """pre-commit-config.yaml alone (without package.json) selects the pre-commit gate."""
+    (tmp_path / ".pre-commit-config.yaml").write_text("repos: []\n", encoding="utf-8")
+    assert detect_gate(tmp_path) == ("pre-commit run --all-files", True)
+
+
+def test_detect_gate_ruff_beats_pre_commit(tmp_path):
+    """When ruff (in pyproject.toml) and pre-commit are both present, ruff wins."""
+    (tmp_path / "pyproject.toml").write_text("[tool.ruff]\nline-length = 100\n", encoding="utf-8")
+    (tmp_path / ".pre-commit-config.yaml").write_text("repos: []\n", encoding="utf-8")
     assert detect_gate(tmp_path) == ("ruff check . && ruff format --check . && pytest", True)
 
 
