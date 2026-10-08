@@ -117,8 +117,10 @@ def cmd_init(a):
 
 
 def cmd_run(a):
+    from . import preflight
     from .loop import run
 
+    preflight.check(C)
     run(once=a.once, max_tickets=a.max)
 
 
@@ -267,6 +269,9 @@ def cmd_pending(a):
 
 
 def cmd_approve(a):
+    from . import preflight
+
+    preflight.shell_check(C)
     s = load_state()
     for tid in a.ids:
         db = find_db(tid, s)
