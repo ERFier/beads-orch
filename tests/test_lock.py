@@ -140,3 +140,117 @@ except SystemExit as e:
 
     acquired_count = sum(1 for r in results if r == "acquired")
     assert acquired_count == 1, f"Expected exactly 1 winner, got results: {results}"
+
+
+# --- REQ-7 edge cases: malformed input, field validation, and output content ---
+
+
+def test_lock_file_records_pid_host_start(tmp_path):
+    """REQ-7: the created lock MUST record pid (int), host (this hostname), start (ISO datetime str)."""
+    import re
+
+    lock_path = tmp_path / "orch.lock"
+    # Subprocess acquires the lock, emits JSON with the lock contents and its own
+    # PID so we can verify all three required fields, then waits for a release signal.
+    read_and_hold = """
+import json, os, sys
+from pathlib import Path
+from beads_orch.loop import _acquire_lock
+
+lock_path = Path(sys.argv[1])
+release = _acquire_lock(lock_path)
+try:
+    content = lock_path.read_text(encoding="utf-8")
+    sys.stdout.write(json.dumps({"lock": json.loads(content), "our_pid": os.getpid()}) + "\\n")
+    sys.stdout.flush()
+    sys.stdin.readline()
+finally:
+    release()
+"""
+    env = dict(os.environ)
+    env["PYTHONPATH"] = _SRC + os.pathsep + env.get("PYTHONPATH", "")
+    proc = subprocess.Popen(
+        [sys.executable, "-c", read_and_hold, str(lock_path)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+        encoding="utf-8",
+        env=env,
+    )
+    line = proc.stdout.readline().strip()
+    proc.stdin.write("release\n")
+    proc.stdin.close()
+    proc.wait()
+
+    report = json.loads(line)
+    data = report["lock"]
+    assert isinstance(data["pid"], int)
+    assert data["pid"] == report["our_pid"]
+    assert data["host"] == socket.gethostname()
+    assert isinstance(data["start"], str)
+    assert re.match(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$", data["start"])
+
+
+def test_malformed_lock_exits_2(workspace):
+    """REQ-7: a corrupt (non-JSON) lock file is treated as a running instance — exit 2, fail-safe."""
+    ws = workspace()
+    p = _lock_path(ws)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("not valid json", encoding="utf-8")
+    r = _orch(ws, "run", "--once")
+    assert r.returncode == 2
+
+
+def test_empty_lock_file_exits_2(workspace):
+    """REQ-7: an empty lock file (e.g. crashed mid-write) is treated as a running instance — exit 2."""
+    ws = workspace()
+    p = _lock_path(ws)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("", encoding="utf-8")
+    r = _orch(ws, "run", "--once")
+    assert r.returncode == 2
+
+
+def test_lock_with_string_pid_exits_2(workspace):
+    """REQ-7: a lock whose pid field is not an int exits 2 unconditionally (guards non-int pid check)."""
+    ws = workspace()
+    p = _lock_path(ws)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(
+        json.dumps(
+            {"pid": "not-a-number", "host": socket.gethostname(), "start": "2026-01-01T00:00:00"}
+        ),
+        encoding="utf-8",
+    )
+    r = _orch(ws, "run", "--once")
+    assert r.returncode == 2
+
+
+def test_live_pid_lock_output_names_host_and_start(workspace):
+    """REQ-7: exit-2 output MUST name PID, host name AND start time (all three required fields)."""
+    ws = workspace()
+    start = "2026-01-01T00:00:00"
+    _write_lock(ws, os.getpid(), socket.gethostname(), start)
+    r = _orch(ws, "run", "--once")
+    assert r.returncode == 2
+    combined = r.stdout + r.stderr
+    assert str(os.getpid()) in combined
+    assert socket.gethostname() in combined
+    assert start in combined
+
+
+def test_other_host_lock_output_names_host_and_start(workspace):
+    """REQ-7: the cross-host exit-2 output MUST name the foreign host name AND start time."""
+    ws = workspace()
+    foreign_host = "some-other-host.example.invalid"
+    start = "2025-12-31T23:59:59"
+    proc = subprocess.Popen([sys.executable, "-c", ""])
+    proc.wait()
+    dead_pid = proc.pid
+    _write_lock(ws, dead_pid, foreign_host, start)
+    r = _orch(ws, "run", "--once")
+    assert r.returncode == 2
+    combined = r.stdout + r.stderr
+    assert foreign_host in combined
+    assert start in combined
