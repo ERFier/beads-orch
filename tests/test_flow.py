@@ -154,6 +154,82 @@ def test_merge_conflict_on_approve_sends_ticket_back(workspace):
     assert i["status"] == "open" and "ready-to-merge" not in i["labels"]
 
 
+def test_backlog_idempotent(workspace):
+    ws = workspace()
+    tid = ws.bd("csaf-toolkit", "create", "Add widget", "-t", "task", "-d", "x", "-p", "1")["id"]
+
+    first = ws.orch(
+        "backlog",
+        "--db",
+        "csaf-toolkit",
+        "--from",
+        tid,
+        "--title",
+        "Refactor widget",
+        "--details",
+        "noticed",
+    ).strip()
+
+    # Second call with same (from, title): must return the existing id, not create a duplicate.
+    second = ws.orch(
+        "backlog",
+        "--db",
+        "csaf-toolkit",
+        "--from",
+        tid,
+        "--title",
+        "Refactor widget",
+        "--details",
+        "noticed again",
+    ).strip()
+
+    assert first == second
+    open_backlog = [
+        i
+        for i in ws.issues("csaf-toolkit").values()
+        if i["status"] != "closed" and "backlog" in (i.get("labels") or [])
+    ]
+    assert len(open_backlog) == 1
+
+    # A different title with the same --from must still create a separate finding.
+    third = ws.orch(
+        "backlog",
+        "--db",
+        "csaf-toolkit",
+        "--from",
+        tid,
+        "--title",
+        "Refactor something else",
+        "--details",
+        "also noticed",
+    ).strip()
+    assert third != first
+    open_backlog2 = [
+        i
+        for i in ws.issues("csaf-toolkit").values()
+        if i["status"] != "closed" and "backlog" in (i.get("labels") or [])
+    ]
+    assert len(open_backlog2) == 2
+
+    # Same title but WITHOUT --from must NOT match the WITH-from finding (no over-dedup).
+    fourth = ws.orch(
+        "backlog",
+        "--db",
+        "csaf-toolkit",
+        "--title",
+        "Refactor widget",
+        "--details",
+        "no from this time",
+    ).strip()
+    assert fourth != first
+    open_backlog3 = [
+        i
+        for i in ws.issues("csaf-toolkit").values()
+        if i["status"] != "closed" and "backlog" in (i.get("labels") or [])
+    ]
+    assert len(open_backlog3) == 3
+
+
 def test_backlog_links_with_discovered_from(workspace):
     ws = workspace()
     tid = ws.bd("csaf-toolkit", "create", "Add widget", "-t", "task", "-d", "x", "-p", "1")["id"]

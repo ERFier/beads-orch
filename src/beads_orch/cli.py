@@ -224,7 +224,19 @@ def cmd_ask(a):
 def cmd_backlog(a):
     db = agent_db(a)
     desc = a.details + (f"\n\nFound while working on {a.from_}." if a.from_ else "")
-    nid = bd_create(db, a.title[:72], desc, ["backlog"], 4, itype=a.type)
+    title = a.title[:72]
+    marker = f"Found while working on {a.from_}." if a.from_ else None
+    for x in open_issues(db):
+        if x.get("title") == title and "backlog" in (x.get("labels") or []):
+            xdesc = x.get("description", "") or ""
+            if marker is None:
+                match = "Found while working on " not in xdesc
+            else:
+                match = marker in xdesc
+            if match:
+                print(x["id"])  # idempotent: the finding already exists
+                return
+    nid = bd_create(db, title, desc, ["backlog"], 4, itype=a.type)
     if a.from_:  # non-blocking link: "found this while working on X"
         dep_add(db, nid, a.from_, "discovered-from")
     print(nid)
