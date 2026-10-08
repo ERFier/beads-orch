@@ -88,9 +88,11 @@ def _acquire_lock(path):
             if _pid_alive(lock_pid):
                 log(f"orch already running on {lock_host}: PID {lock_pid}, started {lock_start}")
                 raise SystemExit(2) from None
-            # Atomic takeover: os.replace serialises concurrent stale-lock races.
-            # Only the process that wins the replace moves forward; the loser loops
-            # and finds a fresh (live) lock, then exits 2 correctly.
+            # Single-winner stale takeover (REQ-7).  The atomic rename is our claim;
+            # then GATE the takeover on the moved file being the exact stale lock we
+            # observed (same dead PID, host and start).  A concurrent winner may have
+            # recreated a live lock in its place, so our os.replace would have moved
+            # the winner's live lock aside -- restore it and exit 2, never clobber.
             claim_path = path.parent / f"orch.lock.{this_pid}.tmp"
             try:
                 os.replace(str(path), str(claim_path))
@@ -101,8 +103,35 @@ def _acquire_lock(path):
                     claimed = json.loads(claim_path.read_text(encoding="utf-8"))
                 except (OSError, ValueError):
                     claimed = {}
-                if claimed.get("pid") == lock_pid and claimed.get("host") == lock_host:
-                    log(f"stale lock from dead PID {lock_pid} (started {lock_start}); taking over")
+                if (
+                    claimed.get("pid") == lock_pid
+                    and claimed.get("host") == lock_host
+                    and claimed.get("start") == lock_start
+                ):
+                    # Diagnostic: emit to stderr so the caller's stdout is not
+                    # polluted before it can signal a successful acquisition.
+                    print(
+                        f"[orch {time.strftime('%H:%M:%S')}] stale lock from dead PID"
+                        f" {lock_pid} (started {lock_start}); taking over",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                else:
+                    # A concurrent winner already wrote a live lock; put it back and exit 2.
+                    try:
+                        os.replace(str(claim_path), str(path))
+                    except OSError:
+                        try:
+                            claim_path.unlink()
+                        except FileNotFoundError:
+                            pass
+                    live_host = claimed.get("host", "")
+                    live_pid = claimed.get("pid")
+                    live_start = claimed.get("start", "?")
+                    log(
+                        f"orch already running on {live_host}: PID {live_pid}, started {live_start}"
+                    )
+                    raise SystemExit(2) from None
             finally:
                 try:
                     claim_path.unlink()
