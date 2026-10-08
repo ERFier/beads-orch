@@ -97,18 +97,24 @@ def _acquire_lock(path):
             except (FileNotFoundError, OSError):
                 continue
             try:
-                try:
-                    claimed = json.loads(claim_path.read_text(encoding="utf-8"))
-                except (OSError, ValueError):
-                    claimed = {}
-                if claimed.get("pid") == lock_pid and claimed.get("host") == lock_host:
-                    log(f"stale lock from dead PID {lock_pid} (started {lock_start}); taking over")
-            finally:
+                claimed = json.loads(claim_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                claimed = {}
+            if claimed.get("pid") == lock_pid and claimed.get("host") == lock_host:
+                log(f"stale lock from dead PID {lock_pid} (started {lock_start}); taking over")
                 try:
                     claim_path.unlink()
                 except FileNotFoundError:
                     pass
-            continue
+                continue
+            # Content mismatch: a racer acquired a fresh lock between our read and replace.
+            # The file we moved to claim_path is a live lock — put it back so the winner
+            # can clean up, then exit.
+            try:
+                os.replace(str(claim_path), str(path))
+            except OSError:
+                pass
+            raise SystemExit(2) from None
         else:
             atexit.register(_release)
             try:
