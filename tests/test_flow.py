@@ -4,6 +4,45 @@ from __future__ import annotations
 
 import subprocess
 
+from beads_orch.state import tstate  # noqa: E402
+
+# ------------------------------------------------------------------ replans counter unit tests
+
+
+def _empty_state():
+    return {"tickets": {}, "index": {}, "reviews": {}, "wps": {}, "notified": []}
+
+
+def test_tstate_default_includes_replans_zero():
+    """tstate initialises a new ticket entry with replans=0."""
+    st = tstate(_empty_state(), "mydb", "mydb-001")
+    assert st["replans"] == 0
+
+
+def test_replans_counter_increments_to_two_after_two_replans():
+    """After two simulated completed replans the counter equals 2; update() does not reset it."""
+    s = _empty_state()
+    st = tstate(s, "mydb", "mydb-001")
+    st.update(attempts=3, review_rounds=1, findings="some", branch="feat/x")
+
+    # simulate first replan completion (the code added in kinds.py)
+    st["replans"] = st.get("replans", 0) + 1
+    st.update(attempts=0, review_rounds=0, findings=None, branch=None)
+
+    # simulate second replan completion
+    st["replans"] = st.get("replans", 0) + 1
+    st.update(attempts=0, review_rounds=0, findings=None, branch=None)
+
+    assert st["replans"] == 2
+
+
+def test_replans_counter_treats_missing_key_as_zero():
+    """A state dict without 'replans' (older state.json) is treated as 0; first replan leaves 1."""
+    st = {"attempts": 0, "review_rounds": 0, "history": [], "findings": None, "branch": None}
+    assert "replans" not in st
+    st["replans"] = st.get("replans", 0) + 1
+    assert st["replans"] == 1
+
 
 def log(ws, repo, *args):
     return subprocess.run(
