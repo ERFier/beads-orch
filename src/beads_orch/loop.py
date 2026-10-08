@@ -88,33 +88,65 @@ def _acquire_lock(path):
             if _pid_alive(lock_pid):
                 log(f"orch already running on {lock_host}: PID {lock_pid}, started {lock_start}")
                 raise SystemExit(2) from None
-            # Atomic takeover: os.replace serialises concurrent stale-lock races.
-            # Only the process that wins the replace moves forward; the loser loops
-            # and finds a fresh (live) lock, then exits 2 correctly.
+            # Single-winner stale takeover (REQ-7).  The atomic rename is our claim;
+            # then GATE the takeover on the moved file being the exact stale lock we
+            # observed (same dead PID, host and start).  A concurrent winner may have
+            # recreated a live lock in its place, so our os.replace would have moved
+            # the winner's live lock aside -- restore it and exit 2, never clobber.
             claim_path = path.parent / f"orch.lock.{this_pid}.tmp"
             try:
                 os.replace(str(path), str(claim_path))
             except (FileNotFoundError, OSError):
                 continue
             try:
-                claimed = json.loads(claim_path.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                claimed = {}
-            if claimed.get("pid") == lock_pid and claimed.get("host") == lock_host:
-                log(f"stale lock from dead PID {lock_pid} (started {lock_start}); taking over")
+                try:
+                    claimed = json.loads(claim_path.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    claimed = {}
+                if (
+                    claimed.get("pid") == lock_pid
+                    and claimed.get("host") == lock_host
+                    and claimed.get("start") == lock_start
+                ):
+                    # Diagnostic: emit to stderr so the caller's stdout is not
+                    # polluted before it can signal a successful acquisition.
+                    print(
+                        f"[orch {time.strftime('%H:%M:%S')}] stale lock from dead PID"
+                        f" {lock_pid} (started {lock_start}); taking over",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                else:
+                    # A concurrent winner's live lock was moved aside by our rename, so
+                    # orch.lock is transiently empty.  Restore it FAIL-CLOSED: put the
+                    # moved-aside lock back only into an EMPTY slot (O_CREAT|O_EXCL),
+                    # never an unconditional os.replace.  If a fresh cold-started lock
+                    # already occupies the slot, discard our moved-aside copy and exit 2
+                    # against that live lock -- never clobber it (REQ-7, R-7).
+                    try:
+                        rfd = os.open(str(path), flags)
+                    except FileExistsError:
+                        pass  # a fresh cold starter won the empty slot; do not clobber
+                    else:
+                        try:
+                            os.write(rfd, claim_path.read_bytes())
+                        finally:
+                            os.close(rfd)
+                    try:
+                        live = json.loads(path.read_text(encoding="utf-8"))
+                    except (OSError, ValueError):
+                        live = claimed
+                    log(
+                        f"orch already running on {live.get('host', '')}:"
+                        f" PID {live.get('pid')}, started {live.get('start', '?')}"
+                    )
+                    raise SystemExit(2) from None
+            finally:
                 try:
                     claim_path.unlink()
                 except FileNotFoundError:
                     pass
-                continue
-            # Content mismatch: a racer acquired a fresh lock between our read and replace.
-            # The file we moved to claim_path is a live lock — put it back so the winner
-            # can clean up, then exit.
-            try:
-                os.replace(str(claim_path), str(path))
-            except OSError:
-                pass
-            raise SystemExit(2) from None
+            continue
         else:
             atexit.register(_release)
             try:

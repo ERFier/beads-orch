@@ -1,0 +1,1 @@
+Security: The instance-lock (orch.lock) stale takeover now restores a moved-aside live lock fail-closed and exits 2 instead of overwriting a concurrently cold-started lock, preventing two orch processes from running against one workspace.

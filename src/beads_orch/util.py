@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
+import sys
 import time
 
 
@@ -11,20 +13,93 @@ def log(msg: str) -> None:
     print(f"[orch {time.strftime('%H:%M:%S')}] {msg}", flush=True)
 
 
-def sh(cmd, cwd, check=True, timeout=None, extra_env=None):
+def resolve(cmd: list[str]) -> list[str]:
+    """Replace a bare program name with its full PATH-resolved path.
+
+    If cmd[0] already contains a path separator it is returned unchanged.
+    Raises FileNotFoundError when the name is not found on PATH.
+    """
+    name = cmd[0]
+    if os.sep in name or (os.altsep and os.altsep in name):
+        return cmd
+    p = shutil.which(name)
+    if p is None:
+        raise FileNotFoundError(f"{name} not found on PATH")
+    return [p, *cmd[1:]]
+
+
+def _kill_tree(p: subprocess.Popen) -> None:
+    """Kill p's process group/tree: SIGTERM then SIGKILL after 5 s on POSIX, taskkill on Windows."""
+    if sys.platform == "win32":
+        subprocess.run(
+            ["taskkill", "/T", "/F", "/PID", str(p.pid)],
+            capture_output=True,
+        )
+    else:
+        import signal
+
+        try:
+            pgid = os.getpgid(p.pid)
+        except ProcessLookupError:
+            return
+        try:
+            os.killpg(pgid, signal.SIGTERM)
+        except ProcessLookupError:
+            return
+        try:
+            p.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(pgid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+
+def sh(cmd, cwd, check=True, timeout=None, extra_env=None, group=False):
+    cmd = resolve(cmd)
     env = os.environ.copy()
     env.update(extra_env or {})
-    return subprocess.run(
-        cmd,
-        cwd=cwd,
-        env=env,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        check=check,
-        timeout=timeout,
-    )
+    if not group:
+        return subprocess.run(
+            cmd,
+            cwd=cwd,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=check,
+            timeout=timeout,
+        )
+    popen_kwargs = {
+        "cwd": cwd,
+        "env": env,
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "encoding": "utf-8",
+        "errors": "replace",
+    }
+    if sys.platform == "win32":
+        popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+    else:
+        popen_kwargs["start_new_session"] = True
+    p = subprocess.Popen(cmd, **popen_kwargs)
+    try:
+        stdout, stderr = p.communicate(timeout=timeout)
+    except (subprocess.TimeoutExpired, KeyboardInterrupt) as exc:
+        _kill_tree(p)
+        try:
+            stdout, stderr = p.communicate(timeout=5)
+        except (subprocess.TimeoutExpired, OSError):
+            stdout, stderr = "", ""
+        if isinstance(exc, subprocess.TimeoutExpired):
+            exc.stdout = stdout
+            exc.stderr = stderr
+        raise
+    result = subprocess.CompletedProcess(cmd, p.returncode, stdout, stderr)
+    if check and p.returncode:
+        raise subprocess.CalledProcessError(p.returncode, cmd, stdout, stderr)
+    return result
 
 
 def git(*args, cwd, check=True):

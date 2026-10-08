@@ -147,7 +147,7 @@ def run_gate(db, i, path):
         return True, ""
     try:
         timeout = C.general.get("timeout_s", 3600)
-        r = sh(["bash", "-lc", cmd], cwd=path, check=False, timeout=timeout)
+        r = sh(["bash", "-lc", cmd], cwd=path, check=False, timeout=timeout, group=True)
     except subprocess.TimeoutExpired:
         return False, f"Acceptance gate timed out ({cmd})"
     if r.returncode:

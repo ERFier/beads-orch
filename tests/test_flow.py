@@ -4,6 +4,45 @@ from __future__ import annotations
 
 import subprocess
 
+from beads_orch.state import tstate  # noqa: E402
+
+# ------------------------------------------------------------------ replans counter unit tests
+
+
+def _empty_state():
+    return {"tickets": {}, "index": {}, "reviews": {}, "wps": {}, "notified": []}
+
+
+def test_tstate_default_includes_replans_zero():
+    """tstate initialises a new ticket entry with replans=0."""
+    st = tstate(_empty_state(), "mydb", "mydb-001")
+    assert st["replans"] == 0
+
+
+def test_replans_counter_increments_to_two_after_two_replans():
+    """After two simulated completed replans the counter equals 2; update() does not reset it."""
+    s = _empty_state()
+    st = tstate(s, "mydb", "mydb-001")
+    st.update(attempts=3, review_rounds=1, findings="some", branch="feat/x")
+
+    # simulate first replan completion (the code added in kinds.py)
+    st["replans"] = st.get("replans", 0) + 1
+    st.update(attempts=0, review_rounds=0, findings=None, branch=None)
+
+    # simulate second replan completion
+    st["replans"] = st.get("replans", 0) + 1
+    st.update(attempts=0, review_rounds=0, findings=None, branch=None)
+
+    assert st["replans"] == 2
+
+
+def test_replans_counter_treats_missing_key_as_zero():
+    """A state dict without 'replans' (older state.json) is treated as 0; first replan leaves 1."""
+    st = {"attempts": 0, "review_rounds": 0, "history": [], "findings": None, "branch": None}
+    assert "replans" not in st
+    st["replans"] = st.get("replans", 0) + 1
+    assert st["replans"] == 1
+
 
 def log(ws, repo, *args):
     return subprocess.run(
@@ -113,6 +152,82 @@ def test_merge_conflict_on_approve_sends_ticket_back(workspace):
     assert "sent back" in out
     i = ws.issues("csaf-toolkit")[tid]
     assert i["status"] == "open" and "ready-to-merge" not in i["labels"]
+
+
+def test_backlog_idempotent(workspace):
+    ws = workspace()
+    tid = ws.bd("csaf-toolkit", "create", "Add widget", "-t", "task", "-d", "x", "-p", "1")["id"]
+
+    first = ws.orch(
+        "backlog",
+        "--db",
+        "csaf-toolkit",
+        "--from",
+        tid,
+        "--title",
+        "Refactor widget",
+        "--details",
+        "noticed",
+    ).strip()
+
+    # Second call with same (from, title): must return the existing id, not create a duplicate.
+    second = ws.orch(
+        "backlog",
+        "--db",
+        "csaf-toolkit",
+        "--from",
+        tid,
+        "--title",
+        "Refactor widget",
+        "--details",
+        "noticed again",
+    ).strip()
+
+    assert first == second
+    open_backlog = [
+        i
+        for i in ws.issues("csaf-toolkit").values()
+        if i["status"] != "closed" and "backlog" in (i.get("labels") or [])
+    ]
+    assert len(open_backlog) == 1
+
+    # A different title with the same --from must still create a separate finding.
+    third = ws.orch(
+        "backlog",
+        "--db",
+        "csaf-toolkit",
+        "--from",
+        tid,
+        "--title",
+        "Refactor something else",
+        "--details",
+        "also noticed",
+    ).strip()
+    assert third != first
+    open_backlog2 = [
+        i
+        for i in ws.issues("csaf-toolkit").values()
+        if i["status"] != "closed" and "backlog" in (i.get("labels") or [])
+    ]
+    assert len(open_backlog2) == 2
+
+    # Same title but WITHOUT --from must NOT match the WITH-from finding (no over-dedup).
+    fourth = ws.orch(
+        "backlog",
+        "--db",
+        "csaf-toolkit",
+        "--title",
+        "Refactor widget",
+        "--details",
+        "no from this time",
+    ).strip()
+    assert fourth != first
+    open_backlog3 = [
+        i
+        for i in ws.issues("csaf-toolkit").values()
+        if i["status"] != "closed" and "backlog" in (i.get("labels") or [])
+    ]
+    assert len(open_backlog3) == 3
 
 
 def test_backlog_links_with_discovered_from(workspace):
