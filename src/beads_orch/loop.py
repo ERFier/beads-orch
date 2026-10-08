@@ -117,19 +117,28 @@ def _acquire_lock(path):
                         flush=True,
                     )
                 else:
-                    # A concurrent winner already wrote a live lock; put it back and exit 2.
+                    # A concurrent winner's live lock was moved aside by our rename, so
+                    # orch.lock is transiently empty.  Restore it FAIL-CLOSED: put the
+                    # moved-aside lock back only into an EMPTY slot (O_CREAT|O_EXCL),
+                    # never an unconditional os.replace.  If a fresh cold-started lock
+                    # already occupies the slot, discard our moved-aside copy and exit 2
+                    # against that live lock -- never clobber it (REQ-7, R-7).
                     try:
-                        os.replace(str(claim_path), str(path))
-                    except OSError:
+                        rfd = os.open(str(path), flags)
+                    except FileExistsError:
+                        pass  # a fresh cold starter won the empty slot; do not clobber
+                    else:
                         try:
-                            claim_path.unlink()
-                        except FileNotFoundError:
-                            pass
-                    live_host = claimed.get("host", "")
-                    live_pid = claimed.get("pid")
-                    live_start = claimed.get("start", "?")
+                            os.write(rfd, claim_path.read_bytes())
+                        finally:
+                            os.close(rfd)
+                    try:
+                        live = json.loads(path.read_text(encoding="utf-8"))
+                    except (OSError, ValueError):
+                        live = claimed
                     log(
-                        f"orch already running on {live_host}: PID {live_pid}, started {live_start}"
+                        f"orch already running on {live.get('host', '')}:"
+                        f" PID {live.get('pid')}, started {live.get('start', '?')}"
                     )
                     raise SystemExit(2) from None
             finally:
