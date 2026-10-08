@@ -13,6 +13,34 @@ from pathlib import Path
 # install that may point to a different worktree.
 _SRC = str(Path(__file__).parent.parent / "src")
 
+# Shared hold-script: acquires the lock, signals stdout, waits for stdin "release".
+# Used by test_concurrent_stale_takeover and test_concurrent_cold_acquisition.
+#
+# Stdout is redirected to stderr during _acquire_lock so that log() calls
+# (which use print() → sys.stdout) do not pollute the pipe the parent reads
+# for the "acquired" / "rejected:N" markers.
+_HOLD_SCRIPT = """
+import sys
+from pathlib import Path
+from beads_orch.loop import _acquire_lock
+
+_orig_stdout = sys.stdout
+sys.stdout = sys.stderr
+try:
+    release = _acquire_lock(Path(sys.argv[1]))
+    sys.stdout = _orig_stdout
+    sys.stdout.write("acquired\\n")
+    sys.stdout.flush()
+    sys.stdin.readline()
+    release()
+    sys.exit(0)
+except SystemExit as e:
+    sys.stdout = _orig_stdout
+    sys.stdout.write("rejected:" + str(e.code) + "\\n")
+    sys.stdout.flush()
+    sys.exit(e.code if isinstance(e.code, int) else 2)
+"""
+
 
 def _orch(ws, *args):
     env = dict(os.environ)
@@ -97,29 +125,11 @@ def test_concurrent_stale_takeover(tmp_path):
     # Each subprocess acquires the lock, writes its outcome to stdout, then waits
     # for a "release" line on stdin before exiting.  This keeps the winner alive
     # so the loser definitely sees a live lock rather than an empty slot.
-    hold_script = """
-import sys
-from pathlib import Path
-from beads_orch.loop import _acquire_lock
-
-try:
-    release = _acquire_lock(Path(sys.argv[1]))
-    sys.stdout.write("acquired\\n")
-    sys.stdout.flush()
-    sys.stdin.readline()
-    release()
-    sys.exit(0)
-except SystemExit as e:
-    sys.stdout.write("rejected:" + str(e.code) + "\\n")
-    sys.stdout.flush()
-    sys.exit(e.code if isinstance(e.code, int) else 2)
-"""
-
     env = dict(os.environ)
     env["PYTHONPATH"] = _SRC + os.pathsep + env.get("PYTHONPATH", "")
     procs = [
         subprocess.Popen(
-            [sys.executable, "-c", hold_script, str(lock_path)],
+            [sys.executable, "-c", _HOLD_SCRIPT, str(lock_path)],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
@@ -140,6 +150,54 @@ except SystemExit as e:
 
     acquired_count = sum(1 for r in results if r == "acquired")
     assert acquired_count == 1, f"Expected exactly 1 winner, got results: {results}"
+    # REQ-7 case (e): the loser MUST exit 2, not merely fail to acquire.
+    rejected = [r for r in results if r != "acquired"]
+    assert rejected == ["rejected:2"], f"Loser must report rejected:2, got results: {results}"
+    exit_codes = [p.returncode for p in procs]
+    assert sorted(exit_codes) == [0, 2], f"Expected exit codes 0 and 2, got {exit_codes}"
+
+
+def test_concurrent_cold_acquisition(tmp_path):
+    """Exactly one winner when two processes race to create a fresh lock on a free data dir.
+
+    No lock file exists at start. The first process to O_CREAT|O_EXCL-open the
+    file wins; the other finds the file already present, reads a live lock, and
+    exits 2.  REQ-7 case (e): free data dir, two concurrent cold acquisitions ->
+    exactly one wins and the other exits 2.
+    """
+    lock_path = tmp_path / "orch.lock"
+    # No lock file written — this is the cold / free-data-dir case.
+
+    env = dict(os.environ)
+    env["PYTHONPATH"] = _SRC + os.pathsep + env.get("PYTHONPATH", "")
+    procs = [
+        subprocess.Popen(
+            [sys.executable, "-c", _HOLD_SCRIPT, str(lock_path)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            encoding="utf-8",
+            env=env,
+        )
+        for _ in range(2)
+    ]
+
+    results = [p.stdout.readline().strip() for p in procs]
+
+    for p in procs:
+        p.stdin.write("release\n")
+        p.stdin.close()
+    for p in procs:
+        p.wait()
+
+    acquired_count = sum(1 for r in results if r == "acquired")
+    assert acquired_count == 1, f"Expected exactly 1 winner, got results: {results}"
+    # REQ-7 case (e): the loser MUST exit 2, not merely fail to acquire.
+    rejected = [r for r in results if r != "acquired"]
+    assert rejected == ["rejected:2"], f"Loser must report rejected:2, got results: {results}"
+    exit_codes = [p.returncode for p in procs]
+    assert sorted(exit_codes) == [0, 2], f"Expected exit codes 0 and 2, got {exit_codes}"
 
 
 # --- REQ-7 edge cases: malformed input, field validation, and output content ---
