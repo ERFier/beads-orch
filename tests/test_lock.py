@@ -260,3 +260,136 @@ def test_other_host_lock_output_names_host_and_start(workspace):
     combined = r.stdout + r.stderr
     assert foreign_host in combined
     assert start in combined
+
+
+# --- REQ-7: deterministic branch coverage of the fail-closed mismatch restore ---
+
+
+def test_mismatch_restore_empty_slot(tmp_path, monkeypatch):
+    """REQ-7 branch: mismatch → empty slot → O_CREAT|O_EXCL write restores L_winner.
+
+    Deterministic in-process interleaving via monkeypatch (no threads, no sleeps):
+    - orch.lock = L_stale (provably-dead PID)
+    - patched os.replace: before the rename, overwrites orch.lock with L_winner so the
+      claim file ends up holding L_winner ≠ L_stale → triggers the mismatch branch
+    - the slot is left empty → _acquire_lock's O_CREAT|O_EXCL restore write succeeds
+    Expected: SystemExit(2), orch.lock restored to L_winner, no claim tmp left.
+    """
+    import beads_orch.loop as loop_module
+
+    host = socket.gethostname()
+    stale_start = "2026-01-01T00:00:00"
+    winner_start = "2026-06-01T10:00:00"
+
+    proc = subprocess.Popen([sys.executable, "-c", ""])
+    proc.wait()
+    stale_pid = proc.pid
+
+    winner_pid = os.getpid()  # any pid != stale_pid; mocked alive
+
+    lock_path = tmp_path / "orch.lock"
+    lock_path.write_bytes(
+        json.dumps({"pid": stale_pid, "host": host, "start": stale_start}).encode("utf-8")
+    )
+    l_winner = json.dumps({"pid": winner_pid, "host": host, "start": winner_start}).encode("utf-8")
+
+    monkeypatch.setattr(loop_module, "_pid_alive", lambda pid: pid != stale_pid)
+
+    real_replace = loop_module.os.replace
+    calls = [0]
+
+    def patched_replace(src, dst):
+        calls[0] += 1
+        if calls[0] == 1:
+            # Overwrite orch.lock with L_winner before the rename so the claim file
+            # contains L_winner ≠ L_stale and the mismatch branch is triggered.
+            # The slot is left empty after the rename (no recreation here).
+            Path(src).write_bytes(l_winner)
+        real_replace(src, dst)
+
+    monkeypatch.setattr(loop_module.os, "replace", patched_replace)
+
+    with pytest.raises(SystemExit) as exc_info:
+        loop_module._acquire_lock(lock_path)
+
+    assert exc_info.value.code == 2
+    assert lock_path.exists(), "orch.lock must be restored to L_winner"
+    restored = json.loads(lock_path.read_text(encoding="utf-8"))
+    assert restored["pid"] == winner_pid, f"expected L_winner pid={winner_pid}, got {restored}"
+    assert restored["host"] == host
+    assert restored["start"] == winner_start
+    assert not list(tmp_path.glob("orch.lock.*.tmp")), "claim tmp file must be removed"
+
+
+def test_mismatch_restore_slot_reoccupied(tmp_path, monkeypatch):
+    """REQ-7 case (g): mismatch → slot reoccupied by L_cold → no clobber, exit 2.
+
+    Deterministic in-process interleaving via monkeypatch (no threads, no sleeps):
+    - orch.lock = L_stale (provably-dead PID)
+    - patched os.replace: overwrites orch.lock with L_winner (mismatch), renames it to
+      the claim path, then immediately writes L_cold via O_CREAT|O_EXCL to reoccupy
+      the empty slot — simulating a fresh cold starter winning between the rename and
+      the restore attempt
+    - _acquire_lock's restore O_CREAT|O_EXCL open raises FileExistsError → no write
+    Expected: SystemExit(2), orch.lock still holds L_cold (NOT L_winner), no claim tmp.
+    A blind os.replace(claim→orch.lock) restore would clobber L_cold and fail the
+    pid assertion below (REQ-7, R-7).
+    """
+    import beads_orch.loop as loop_module
+
+    host = socket.gethostname()
+    stale_start = "2026-01-01T00:00:00"
+    winner_start = "2026-06-01T10:00:00"
+    cold_start = "2026-06-01T11:00:00"
+
+    proc = subprocess.Popen([sys.executable, "-c", ""])
+    proc.wait()
+    stale_pid = proc.pid
+
+    winner_pid = os.getpid()  # any pid != stale_pid; mocked alive
+    cold_pid = os.getpid() + 1  # distinct third PID; mocked alive
+
+    lock_path = tmp_path / "orch.lock"
+    lock_path.write_bytes(
+        json.dumps({"pid": stale_pid, "host": host, "start": stale_start}).encode("utf-8")
+    )
+    l_winner = json.dumps({"pid": winner_pid, "host": host, "start": winner_start}).encode("utf-8")
+    l_cold = json.dumps({"pid": cold_pid, "host": host, "start": cold_start}).encode("utf-8")
+
+    monkeypatch.setattr(loop_module, "_pid_alive", lambda pid: pid != stale_pid)
+
+    real_replace = loop_module.os.replace
+    calls = [0]
+    excl_flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+    if hasattr(os, "O_BINARY"):
+        excl_flags |= os.O_BINARY
+
+    def patched_replace(src, dst):
+        calls[0] += 1
+        if calls[0] == 1:
+            Path(src).write_bytes(l_winner)  # force mismatch: claim will hold L_winner
+            real_replace(src, dst)  # moves L_winner → claim_path; slot now empty
+            # Reoccupy the empty slot with L_cold before _acquire_lock's restore attempt
+            rfd = os.open(src, excl_flags)
+            try:
+                os.write(rfd, l_cold)
+            finally:
+                os.close(rfd)
+        else:
+            real_replace(src, dst)
+
+    monkeypatch.setattr(loop_module.os, "replace", patched_replace)
+
+    with pytest.raises(SystemExit) as exc_info:
+        loop_module._acquire_lock(lock_path)
+
+    assert exc_info.value.code == 2
+    assert lock_path.exists(), "orch.lock must still exist (L_cold not evicted)"
+    current = json.loads(lock_path.read_text(encoding="utf-8"))
+    assert current["pid"] == cold_pid, (
+        f"orch.lock must hold L_cold (pid={cold_pid}), got pid={current['pid']} "
+        f"(pid={winner_pid} would indicate a clobber regression)"
+    )
+    assert current["host"] == host
+    assert current["start"] == cold_start
+    assert not list(tmp_path.glob("orch.lock.*.tmp")), "claim tmp file must be removed"
