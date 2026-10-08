@@ -110,7 +110,14 @@ def run_agent(db, tool, prompt, cwd, tid, add_dirs=()):
     log(f"{tid} ({db}): starting {tool}")
     env = bd_env(db) | {"ORCH_DB": db, "ORCH_TICKET": tid, "ORCH_CONFIG": str(C.path)}
     try:
-        r = sh(cmd, cwd=cwd, check=False, timeout=C.general.get("timeout_s", 3600), extra_env=env)
+        r = sh(
+            cmd,
+            cwd=cwd,
+            check=False,
+            timeout=C.general.get("timeout_s", 3600),
+            extra_env=env,
+            group=True,
+        )
         logf.write_text(r.stdout + "\n--- stderr ---\n" + r.stderr, encoding="utf-8")
         ok = r.returncode == 0
     except subprocess.TimeoutExpired as e:
