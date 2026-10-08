@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import subprocess
 import tomllib
 import types
@@ -11,6 +12,16 @@ import pytest
 
 from beads_orch.cli import cmd_init, detect_base_branch, detect_gate, toml_str
 from beads_orch.config import Config
+
+DENYLIST = ("csaf", "kunbus", "apt-inventory", "package_finder", "keycloak")
+
+
+def _scan_for_denylist(text: str) -> str | None:
+    """Return the first DENYLIST term found (case-insensitive), or None."""
+    for term in DENYLIST:
+        if re.search(term, text, re.IGNORECASE):
+            return term
+    return None
 
 
 def _run_init(monkeypatch, tmp_path, workspace=False, force=False):
@@ -440,3 +451,42 @@ def test_single_repo_no_unsubstituted_placeholders(tmp_path, monkeypatch):
     assert "$repo" not in text
     assert "$base_branch" not in text
     assert "$test_command" not in text
+
+
+# ---------------------------------------------------------------- denylist guard
+
+
+def test_bundled_content_no_project_names(tmp_path, monkeypatch):
+    """No bundled prompt, template, or init output contains a project-specific name."""
+    pkg = resources.files("beads_orch")
+    texts: dict[str, str] = {}
+
+    for subdir in ("prompts", "templates"):
+        for item in pkg.joinpath(subdir).iterdir():
+            if item.is_file():
+                texts[f"{subdir}/{item.name}"] = item.read_text(encoding="utf-8")
+
+    widget_path = tmp_path / "widget"
+    widget_path.mkdir()
+    _make_single_repo(widget_path)
+    _run_init(monkeypatch, widget_path)
+    texts["init output"] = (widget_path / "orch.toml").read_text(encoding="utf-8")
+
+    ws_path = tmp_path / "ws"
+    ws_path.mkdir()
+    _run_init(monkeypatch, ws_path, workspace=True)
+    texts["init --workspace output"] = (ws_path / "orch.toml").read_text(encoding="utf-8")
+
+    failures = [
+        f"{name!r}: found denylist term {hit!r}"
+        for name, text in texts.items()
+        if (hit := _scan_for_denylist(text)) is not None
+    ]
+    assert not failures, "Project-specific names in shipped content:\n" + "\n".join(failures)
+
+
+def test_denylist_matcher_catches_poison():
+    """The matcher flags a string that contains a denylist term."""
+    assert _scan_for_denylist("this prompt is tailored for csaf workflows") == "csaf"
+    assert _scan_for_denylist("CSAF integration") == "csaf"
+    assert _scan_for_denylist("no project names here") is None
