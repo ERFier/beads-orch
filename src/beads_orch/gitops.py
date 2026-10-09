@@ -172,7 +172,8 @@ def do_merge(db, tid, s):
     path, branch = worktree(db, i, st)
     base = base_of(db)
     if not sync_with_base(db, path):
-        return False, f"Merging {base} into {branch} conflicts. Merge it and resolve the conflicts.", "conflict"
+        why = f"Merging {base} into {branch} conflicts. Merge it and resolve the conflicts."
+        return False, why, "conflict"
     ok, why, gate_kind = run_gate(db, i, path)
     if not ok:
         kind = "env" if gate_kind == "env" else "gate"
