@@ -142,25 +142,25 @@ def test_cmd(i, db):
     return C.repos[db].get("test_command", "")
 
 
-def _run_gate_result(db, i, path):
-    """Run the gate; return (ok, why, returncode, output) for failure classification."""
+def run_gate(db, i, path):
+    """Run the acceptance gate. Returns (ok, why, gate_kind).
+
+    gate_kind is "env" for environment/infra failures or "code" for test failures.
+    Callers use gate_kind to route env failures to needs_human without counting an attempt.
+    """
     cmd = test_cmd(i, db)
     if not cmd:
-        return True, "", 0, ""
+        return True, "", "code"
     try:
         timeout = C.general.get("timeout_s", 3600)
         r = sh(["bash", "-lc", cmd], cwd=path, check=False, timeout=timeout, group=True)
     except subprocess.TimeoutExpired:
-        return False, f"Acceptance gate timed out ({cmd})", -1, ""
-    output = r.stdout + r.stderr
+        return False, f"Acceptance gate timed out ({cmd})", "code"
     if r.returncode:
-        return False, f"Acceptance gate failed ({cmd}):\n{output[-2500:]}", r.returncode, output
-    return True, "", 0, ""
-
-
-def run_gate(db, i, path):
-    ok, why, _, _ = _run_gate_result(db, i, path)
-    return ok, why
+        output = r.stdout + r.stderr
+        gate_kind = classify_gate(r.returncode, output)
+        return False, f"Acceptance gate failed ({cmd}):\n{output[-2500:]}", gate_kind
+    return True, "", "code"
 
 
 def do_merge(db, tid, s):
@@ -172,12 +172,11 @@ def do_merge(db, tid, s):
     path, branch = worktree(db, i, st)
     base = base_of(db)
     if not sync_with_base(db, path):
-        why = f"Merging {base} into {branch} conflicts. Merge it and resolve the conflicts."
-        return False, why, "conflict"
-    ok, why, rc, output = _run_gate_result(db, i, path)
+        return False, f"Merging {base} into {branch} conflicts. Merge it and resolve the conflicts.", "conflict"
+    ok, why, gate_kind = run_gate(db, i, path)
     if not ok:
-        gate_kind = "env" if classify_gate(rc, output) == "env" else "gate"
-        return False, f"After merging {base}: {why}", gate_kind
+        kind = "env" if gate_kind == "env" else "gate"
+        return False, f"After merging {base}: {why}", kind
     rp = repo_path(db)
     head = git("rev-parse", "--abbrev-ref", "HEAD", cwd=rp).stdout.strip()
     if head != base:
