@@ -17,20 +17,29 @@ from .util import log
 
 _DICT_SECTIONS = ("tickets", "reviews", "wps", "index", "specs")
 
-# load_state stores a deep copy here (keyed by id(s)) so save_state can compute
-# per-entry deltas.  The entry is refreshed after every successful save.
-_BASE: dict[int, dict] = {}
+
+class _State(dict):
+    """dict subclass returned by load_state; carries its own merge base as ._base.
+
+    Behaves as a plain dict in every context (json.dumps, iteration, subscript).
+    The ._base attribute is a deep copy of the state at load time (refreshed after
+    each successful save) so save_state can compute per-entry deltas without a
+    module-level registry that would grow without bound.
+    """
+
+    _base: dict
 
 
-def load_state():
+def load_state() -> _State:
     try:
-        s = json.loads(C.state_file.read_text(encoding="utf-8"))
+        raw: dict = json.loads(C.state_file.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        s = {}
+        raw = {}
+    s = _State(raw)
     for k in ("tickets", "reviews", "wps", "index"):
         s.setdefault(k, {})
     s.setdefault("notified", [])
-    _BASE[id(s)] = copy.deepcopy(s)
+    s._base = copy.deepcopy(dict(s))
     return s
 
 
@@ -47,11 +56,19 @@ def _acquire_lock(lock_path):
             except FileNotFoundError:
                 continue
             if age > 30.0:
-                log(f"state: stealing stale lock ({age:.0f}s old)")
+                # Atomic steal: os.rename gives exactly one concurrent caller ownership.
+                # The loser gets OSError and falls through to retry normally, preventing
+                # the check-remove-open race where two callers could both acquire the lock.
+                steal_tmp = str(lock_path) + f".stealing.{os.getpid()}"
                 try:
-                    os.remove(lock_path)
+                    os.rename(lock_path, steal_tmp)
+                except OSError:
+                    continue
+                try:
+                    os.remove(steal_tmp)
                 except FileNotFoundError:
                     pass
+                log(f"state: stealing stale lock ({age:.0f}s old)")
                 continue
             if time.monotonic() >= deadline:
                 raise TimeoutError(f"Could not acquire {lock_path} within 10 s") from None
@@ -79,7 +96,7 @@ def save_state(s):
         except FileNotFoundError:
             disk = {}
 
-        base = _BASE.get(id(s), {})
+        base = getattr(s, "_base", {})
         merged = copy.deepcopy(disk)
 
         # Per-entry merge for dict sections.
@@ -133,8 +150,9 @@ def save_state(s):
     finally:
         _release_lock(lock_path, fd)
 
-    # Update the base so the next save sees only deltas made after this one.
-    _BASE[id(s)] = copy.deepcopy(merged)
+    # Refresh the base so the next save sees only deltas made after this one.
+    if hasattr(s, "_base"):
+        s._base = copy.deepcopy(merged)
 
 
 def tstate(s, db, tid):
