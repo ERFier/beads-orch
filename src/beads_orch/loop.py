@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 
 from . import archive, kinds, specs  # noqa: F401 - register the built-in kinds
-from .beads import bd_close, issue, label_rm, labels, open_issues, ready, role_of
+from .beads import bd_close, issue, label_rm, labels, open_issues, ready, role_of, set_status
 from .config import C, all_dbs, key, level_of
 from .gitops import ensure_excludes
 from .hooks import KINDS, load_plugins
@@ -173,6 +175,25 @@ def run(once=False, max_tickets=None):
     from . import preflight
     from .kinds import needs_human
 
+    # Graceful shutdown on SIGINT / SIGBREAK (REQ-9, ADR-0006 Decision 5).
+    # First interrupt: set stop_requested, wake the idle sleep, log, finish current ticket.
+    # Second interrupt: raise KeyboardInterrupt so the ticket is aborted and orch exits 130.
+    stop_requested = [False]
+    _current_tid: list = [None]
+    _wake = threading.Event()
+
+    def _on_interrupt(signum, frame):
+        if stop_requested[0]:
+            raise KeyboardInterrupt
+        stop_requested[0] = True
+        _wake.set()
+        tid = _current_tid[0]
+        log(f"stopping after {tid}" if tid else "stopping")
+
+    signal.signal(signal.SIGINT, _on_interrupt)
+    if sys.platform == "win32":
+        signal.signal(signal.SIGBREAK, _on_interrupt)
+
     release = _acquire_lock(C.data / "orch.lock")
     try:
         preflight.check(C)
@@ -187,21 +208,33 @@ def run(once=False, max_tickets=None):
             save_state(s)
             db, i, role = next_ticket()
             if not i:
-                if once:
+                if once or stop_requested[0]:
                     break
-                time.sleep(C.general.get("poll_s", 30))
+                _wake.clear()
+                _wake.wait(C.general.get("poll_s", 30))
                 continue
+            if stop_requested[0]:
+                break
             rc = C.roles[role]
             proc = KINDS.get(rc.get("kind", ""))
+            _current_tid[0] = i["id"]
             try:
                 if not proc:
                     needs_human(db, i["id"], f"no processor for kind {rc.get('kind')!r}")
                 else:
                     proc(db, i, role, rc, s)
+            except KeyboardInterrupt:
+                set_status(db, i["id"], "open")
+                save_state(s)
+                raise SystemExit(130) from None
             except subprocess.CalledProcessError as e:
                 log(f"{i['id']}: error in {e.cmd}: {e.stderr}")
                 needs_human(db, i["id"], "dispatcher error, see log")
+            finally:
+                _current_tid[0] = None
             save_state(s)
             done += 1
+            if stop_requested[0]:
+                break
     finally:
         release()
