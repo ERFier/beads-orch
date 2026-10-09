@@ -2,6 +2,25 @@
 
 There are four levels, from configuration only to code. Pick the lowest that does the job.
 
+## Global configuration (`[general]`)
+
+`orch.toml` has a `[general]` section with workspace-wide settings. The keys most
+commonly tuned are shown below.
+
+| Key | Default | Description |
+|---|---|---|
+| `max_attempts` | `2` | Agent attempts before a ticket is escalated or closed |
+| `max_review_rounds` | `2` | Review iterations before a ticket is sent to needs-human |
+| `timeout_s` | `3600` | Per-agent subprocess timeout, in seconds |
+| `poll_s` | `30` | Polling interval between dispatcher loop iterations, in seconds |
+| `security_review_role` | `"security-review"` | Role used for security reviews |
+| `max_replans` | `1` | Completed replans allowed per ticket before the next replan escalation goes to `needs-human` instead of spawning another replan |
+
+`max_replans` is optional. At the default of 1, a ticket gets one replan; if the
+replan also fails and a second replan escalation would fire, it becomes
+`needs-human` instead. Set a higher value to allow more automated recovery cycles.
+This key is backwards compatible: workspaces without it behave as if `max_replans = 1`.
+
 ## 1. New roles (configuration only)
 
 A role is a `[roles.<name>]` table in `orch.toml` with these keys:
@@ -101,7 +120,7 @@ Hooks run in the dispatcher process with the operator's rights. An exception in 
 
 ## 4. Changing orch itself — with orch
 
-beads-orch is developed with its own workflow. Add it to your workspace like any project repo; the template `orch.toml` contains a commented `[repos.beads-orch]` block. Then:
+beads-orch is developed with its own workflow. Add it to your workspace like any project repo; run `orch init --workspace` in the system repo and the generated skeleton's `orch.toml` contains a commented `[repos.beads-orch]` block. For a single-repo setup, run `orch init` inside the beads-orch checkout to get a single-repo config. Then:
 
 1. `bd init` in your beads-orch checkout (on `develop`).
 2. `orch plan --repo beads-orch "Add a hook for …"`. The repo architect reads [AGENTS.md](../AGENTS.md), [docs/agents/](agents/) and this file, and cuts tickets.

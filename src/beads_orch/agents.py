@@ -10,6 +10,7 @@ from string import Template
 
 from .beads import bd_env
 from .config import C, base_of, level_of, repo_path, root_of
+from .failures import classify_agent
 from .gitops import RESULT_NAME
 from .state import decisions_text, memories_text, q_all
 from .util import log, sh
@@ -98,7 +99,11 @@ def ticket_context(db, i, st):
 
 
 def run_agent(db, tool, prompt, cwd, tid, add_dirs=()):
-    """Run one headless agent. Its only structured output is the result file, read as data."""
+    """Run one headless agent. Its only structured output is the result file, read as data.
+
+    Returns (ok, res, meta) where meta["kind"] is "agent", "tool", or "env"
+    (from classify_agent); callers route env/tool failures to needs_human.
+    """
     t = C.tools[tool]
     cmd = [c.replace("{prompt}", prompt) for c in t["cmd"]]
     for d in add_dirs if t.get("add_dir_flag") else ():
@@ -109,18 +114,38 @@ def run_agent(db, tool, prompt, cwd, tid, add_dirs=()):
     logf = C.logs / f"{db}__{tid}__{tool}__{int(time.time())}.log"
     log(f"{tid} ({db}): starting {tool}")
     env = bd_env(db) | {"ORCH_DB": db, "ORCH_TICKET": tid, "ORCH_CONFIG": str(C.path)}
+    exc = None
+    returncode = -1
+    stderr = ""
+    t0 = time.time()
     try:
-        r = sh(cmd, cwd=cwd, check=False, timeout=C.general.get("timeout_s", 3600), extra_env=env)
+        r = sh(
+            cmd,
+            cwd=cwd,
+            check=False,
+            timeout=C.general.get("timeout_s", 3600),
+            extra_env=env,
+            group=True,
+        )
         logf.write_text(r.stdout + "\n--- stderr ---\n" + r.stderr, encoding="utf-8")
         ok = r.returncode == 0
+        returncode = r.returncode
+        stderr = r.stderr
     except subprocess.TimeoutExpired as e:
         logf.write_text(f"TIMEOUT\n{e.stdout or ''}", encoding="utf-8")
         ok = False
+    except OSError as e:
+        logf.write_text(f"TOOL ERROR\n{e}", encoding="utf-8")
+        ok = False
+        exc = e
+    seconds = time.time() - t0
     try:
         res = json.loads(rf.read_text(encoding="utf-8"))
         if not isinstance(res, dict):
             res = None
     except (FileNotFoundError, json.JSONDecodeError):
         res = None
+    has_result = res is not None
     rf.unlink(missing_ok=True)
-    return ok, res
+    meta = {"kind": classify_agent(exc, returncode, has_result, stderr, seconds)}
+    return ok, res, meta

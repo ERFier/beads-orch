@@ -2,7 +2,47 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
+
+from beads_orch.state import tstate  # noqa: E402
+
+# ------------------------------------------------------------------ replans counter unit tests
+
+
+def _empty_state():
+    return {"tickets": {}, "index": {}, "reviews": {}, "wps": {}, "notified": []}
+
+
+def test_tstate_default_includes_replans_zero():
+    """tstate initialises a new ticket entry with replans=0."""
+    st = tstate(_empty_state(), "mydb", "mydb-001")
+    assert st["replans"] == 0
+
+
+def test_replans_counter_increments_to_two_after_two_replans():
+    """After two simulated completed replans the counter equals 2; update() does not reset it."""
+    s = _empty_state()
+    st = tstate(s, "mydb", "mydb-001")
+    st.update(attempts=3, review_rounds=1, findings="some", branch="feat/x")
+
+    # simulate first replan completion (the code added in kinds.py)
+    st["replans"] = st.get("replans", 0) + 1
+    st.update(attempts=0, review_rounds=0, findings=None, branch=None)
+
+    # simulate second replan completion
+    st["replans"] = st.get("replans", 0) + 1
+    st.update(attempts=0, review_rounds=0, findings=None, branch=None)
+
+    assert st["replans"] == 2
+
+
+def test_replans_counter_treats_missing_key_as_zero():
+    """A state dict without 'replans' (older state.json) is treated as 0; first replan leaves 1."""
+    st = {"attempts": 0, "review_rounds": 0, "history": [], "findings": None, "branch": None}
+    assert "replans" not in st
+    st["replans"] = st.get("replans", 0) + 1
+    assert st["replans"] == 1
 
 
 def log(ws, repo, *args):
@@ -70,6 +110,63 @@ def test_question_escalated_to_system_level_is_answered_there(workspace):
     assert any(x["title"].startswith("Document decision") for x in ws.issues("sys").values())
 
 
+def test_replan_limit_sends_needs_human(workspace):
+    """At max_replans=0, the first replan escalation is blocked; role/attempts/review_rounds unchanged."""
+    ws = workspace()
+    config_path = ws.root / "sys" / "orch.toml"
+    config_path.write_text(
+        config_path.read_text(encoding="utf-8").replace(
+            "[general]\n", "[general]\nmax_replans = 0\n"
+        ),
+        encoding="utf-8",
+    )
+    tid = ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Fail ticket",
+        "-t",
+        "task",
+        "-l",
+        "role:impl-simple",
+        "-d",
+        "TEST: false",
+        "-p",
+        "1",
+    )["id"]
+    # 2 impl-simple fails → escalate to impl-complex (kind=work, no replan check)
+    # 2 impl-complex fails → escalate to replan: blocked (replans=0 >= max_replans=0) → needs-human
+    out = ws.orch("run", "--max", "4")
+    i = ws.issues("csaf-toolkit")[tid]
+    assert "needs-human" in i["labels"]
+    assert "role:impl-complex" in i["labels"]  # role unchanged by the intercepted escalate
+    assert "role:replan" not in i["labels"]
+    assert "needs human — replan limit reached" in out
+    assert "escalated impl-simple → impl-complex" in out
+
+
+def test_orch_toml_without_max_replans_allows_first_replan(workspace):
+    """orch.toml without max_replans defaults to 1, so the first escalation to replan is not blocked."""
+    ws = workspace()
+    # CONFIG in conftest does not set max_replans — verify escalation to replan is allowed
+    ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Fail ticket",
+        "-t",
+        "task",
+        "-l",
+        "role:impl-simple",
+        "-d",
+        "TEST: false",
+        "-p",
+        "1",
+    )
+    # 4 dispatches: 2 impl-simple + 2 impl-complex → escalate to replan (replans=0 < 1)
+    out = ws.orch("run", "--max", "4")
+    assert "escalated impl-complex → replan" in out
+    assert "needs human — replan limit reached" not in out
+
+
 def test_red_gate_escalates_simple_to_complex_to_replan(workspace):
     ws = workspace()
     ws.bd(
@@ -115,6 +212,147 @@ def test_merge_conflict_on_approve_sends_ticket_back(workspace):
     assert i["status"] == "open" and "ready-to-merge" not in i["labels"]
 
 
+def test_approve_while_main_on_wrong_branch_holds_ticket(workspace):
+    ws = workspace()
+    tid = ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Update readme",
+        "-t",
+        "docs",
+        "-l",
+        "role:arch",
+        "-d",
+        "TEST: true",
+        "-p",
+        "0",
+    )["id"]
+    ws.orch("run", "--max", "1")
+    i_before = ws.issues("csaf-toolkit")[tid]
+    assert "ready-to-merge" in i_before["labels"]
+
+    toolkit = ws.root / "csaf-toolkit"
+    subprocess.run(["git", "checkout", "-b", "other-branch"], cwd=toolkit, check=True)
+
+    out = ws.orch("approve", tid)
+    assert "checkout" in out
+
+    i = ws.issues("csaf-toolkit")[tid]
+    assert "ready-to-merge" in i["labels"]
+    assert "needs-human" in i["labels"]
+    assert "role:arch" in i["labels"]
+    assert i["status"] not in ("open", "closed")  # not reopened, not merged
+
+
+def test_approve_after_fixing_branch_merges_and_removes_needs_human(workspace):
+    ws = workspace()
+    tid = ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Update readme",
+        "-t",
+        "docs",
+        "-l",
+        "role:arch",
+        "-d",
+        "TEST: true",
+        "-p",
+        "0",
+    )["id"]
+    ws.orch("run", "--max", "1")
+    toolkit = ws.root / "csaf-toolkit"
+    subprocess.run(["git", "checkout", "-b", "other-branch"], cwd=toolkit, check=True)
+    ws.orch("approve", tid)
+    i_mid = ws.issues("csaf-toolkit")[tid]
+    assert "needs-human" in i_mid["labels"]
+    assert "ready-to-merge" in i_mid["labels"]
+
+    subprocess.run(["git", "checkout", "develop"], cwd=toolkit, check=True)
+    out = ws.orch("approve", tid)
+    assert "merged" in out.lower()
+
+    i = ws.issues("csaf-toolkit")[tid]
+    assert i["status"] == "closed"
+    assert "needs-human" not in (i.get("labels") or [])
+    assert "ready-to-merge" not in (i.get("labels") or [])
+
+
+def test_backlog_idempotent(workspace):
+    ws = workspace()
+    tid = ws.bd("csaf-toolkit", "create", "Add widget", "-t", "task", "-d", "x", "-p", "1")["id"]
+
+    first = ws.orch(
+        "backlog",
+        "--db",
+        "csaf-toolkit",
+        "--from",
+        tid,
+        "--title",
+        "Refactor widget",
+        "--details",
+        "noticed",
+    ).strip()
+
+    # Second call with same (from, title): must return the existing id, not create a duplicate.
+    second = ws.orch(
+        "backlog",
+        "--db",
+        "csaf-toolkit",
+        "--from",
+        tid,
+        "--title",
+        "Refactor widget",
+        "--details",
+        "noticed again",
+    ).strip()
+
+    assert first == second
+    open_backlog = [
+        i
+        for i in ws.issues("csaf-toolkit").values()
+        if i["status"] != "closed" and "backlog" in (i.get("labels") or [])
+    ]
+    assert len(open_backlog) == 1
+
+    # A different title with the same --from must still create a separate finding.
+    third = ws.orch(
+        "backlog",
+        "--db",
+        "csaf-toolkit",
+        "--from",
+        tid,
+        "--title",
+        "Refactor something else",
+        "--details",
+        "also noticed",
+    ).strip()
+    assert third != first
+    open_backlog2 = [
+        i
+        for i in ws.issues("csaf-toolkit").values()
+        if i["status"] != "closed" and "backlog" in (i.get("labels") or [])
+    ]
+    assert len(open_backlog2) == 2
+
+    # Same title but WITHOUT --from must NOT match the WITH-from finding (no over-dedup).
+    fourth = ws.orch(
+        "backlog",
+        "--db",
+        "csaf-toolkit",
+        "--title",
+        "Refactor widget",
+        "--details",
+        "no from this time",
+    ).strip()
+    assert fourth != first
+    open_backlog3 = [
+        i
+        for i in ws.issues("csaf-toolkit").values()
+        if i["status"] != "closed" and "backlog" in (i.get("labels") or [])
+    ]
+    assert len(open_backlog3) == 3
+
+
 def test_backlog_links_with_discovered_from(workspace):
     ws = workspace()
     tid = ws.bd("csaf-toolkit", "create", "Add widget", "-t", "task", "-d", "x", "-p", "1")["id"]
@@ -134,3 +372,249 @@ def test_backlog_links_with_discovered_from(workspace):
     i = ws.issues("csaf-toolkit")[new]
     assert i["labels"] == ["backlog"] and i["priority"] == 4 and i["issue_type"] == "bug"
     assert i["links"] == [[tid, "discovered-from"]] and i["deps"] == []
+
+
+# Custom tools/roles for env/tool failure tests
+_FAILURE_ROLES = """
+[tools.bad-invocation]
+cmd = ["python", "-c", "import sys; sys.stderr.write('error: unexpected argument'); sys.exit(2)"]
+
+[roles.bad-invocation-role]
+level = "repo"
+kind = "work"
+tool = "bad-invocation"
+prompt = "worker.md"
+run_tests = false
+review_role = ""
+
+[tools.ghost-tool]
+cmd = ["_orch_nonexistent_program_xyz_"]
+
+[roles.ghost-tool-role]
+level = "repo"
+kind = "work"
+tool = "ghost-tool"
+prompt = "worker.md"
+run_tests = false
+review_role = ""
+
+[tools.bad-exit-tool]
+cmd = ["python", "-c", "import sys; sys.stderr.write('fatal internal error'); sys.exit(2)"]
+
+[roles.bad-exit-role]
+level = "repo"
+kind = "work"
+tool = "bad-exit-tool"
+prompt = "worker.md"
+run_tests = false
+review_role = ""
+"""
+
+
+def _state_ticket(ws, db, tid):
+    """Return the dispatcher state dict for a ticket, or None if the state file is absent."""
+    f = ws.sys / ".orchestra" / "state.json"
+    if not f.exists():
+        return None
+    return json.loads(f.read_text()).get("tickets", {}).get(f"{db}:{tid}")
+
+
+def test_env_gate_failure_goes_to_needs_human(workspace):
+    """A gate command that exits 127 (command not found) → needs-human, attempts unchanged."""
+    ws = workspace()
+    tid = ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Update readme",
+        "-t",
+        "docs",
+        "-l",
+        "role:arch",
+        "-d",
+        "TEST: _orch_nonexistent_gate_command_xyz_",
+        "-p",
+        "1",
+    )["id"]
+    ws.orch("run", "--max", "1")
+    i = ws.issues("csaf-toolkit")[tid]
+    assert "needs-human" in i["labels"]
+    st = _state_ticket(ws, "csaf-toolkit", tid)
+    assert st is not None and st["attempts"] == 0
+
+
+def test_tool_usage_error_goes_to_needs_human(workspace):
+    """A tool that exits with a usage-error stderr → needs-human, no escalation, attempts=0."""
+    ws = workspace(extra_roles=_FAILURE_ROLES)
+    tid = ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Some task",
+        "-t",
+        "task",
+        "-l",
+        "role:bad-invocation-role",
+        "-d",
+        "x",
+        "-p",
+        "1",
+    )["id"]
+    ws.orch("run", "--max", "1")
+    i = ws.issues("csaf-toolkit")[tid]
+    assert "needs-human" in i["labels"]
+    st = _state_ticket(ws, "csaf-toolkit", tid)
+    assert st is not None and st["attempts"] == 0
+    # role must be unchanged (no escalation)
+    assert "role:bad-invocation-role" in i["labels"]
+
+
+def test_missing_tool_program_does_not_crash_loop(workspace):
+    """A role whose tool binary is absent → needs-human; the loop continues to the next ticket."""
+    ws = workspace(extra_roles=_FAILURE_ROLES)
+    ghost = ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Ghost task",
+        "-t",
+        "task",
+        "-l",
+        "role:ghost-tool-role",
+        "-d",
+        "x",
+        "-p",
+        "0",
+    )["id"]
+    normal = ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Update readme",
+        "-t",
+        "docs",
+        "-l",
+        "role:arch",
+        "-d",
+        "TEST: true",
+        "-p",
+        "1",
+    )["id"]
+    # run handles both tickets without crashing
+    ws.orch("run", "--max", "2")
+    assert "needs-human" in ws.issues("csaf-toolkit")[ghost]["labels"]
+    st = _state_ticket(ws, "csaf-toolkit", ghost)
+    assert st is not None and st["attempts"] == 0
+    # the normal ticket was also processed (ready-to-merge or already closed)
+    normal_issue = ws.issues("csaf-toolkit")[normal]
+    assert normal_issue["status"] != "open" or "ready-to-merge" in normal_issue["labels"]
+
+
+def test_bash_env_error_on_second_gate_line_counts_as_code(workspace):
+    """REQ-6 case (a): bash env pattern on the SECOND gate-output line is NOT treated as env.
+
+    The classifier inspects only the first non-empty output line; the attempt is counted.
+    A wrong implementation that scanned all output would misclassify this as env (attempts=0).
+    """
+    ws = workspace()
+    # gate: first output line is a test-failure message; second line matches the bash env pattern.
+    gate = (
+        "echo 'FAILED test_foo'"
+        " && echo 'bash: line 1: /x/activate: No such file or directory'"
+        " && false"
+    )
+    tid = ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Some task",
+        "-t",
+        "docs",
+        "-l",
+        "role:arch",
+        "-d",
+        f"TEST: {gate}",
+        "-p",
+        "1",
+    )["id"]
+    ws.orch("run", "--max", "1")
+    i = ws.issues("csaf-toolkit")[tid]
+    # env path sets attempts=0 and adds needs-human — neither must happen here
+    assert "needs-human" not in i["labels"]
+    st = _state_ticket(ws, "csaf-toolkit", tid)
+    assert st is not None and st["attempts"] == 1
+
+
+def test_empty_gate_output_counts_as_code(workspace):
+    """REQ-6 case (d): gate that fails with empty/ambiguous output is classified as code.
+
+    The attempt is counted; the ticket is NOT sent to needs-human.
+    """
+    ws = workspace()
+    tid = ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Some task",
+        "-t",
+        "docs",
+        "-l",
+        "role:arch",
+        "-d",
+        "TEST: false",
+        "-p",
+        "1",
+    )["id"]
+    ws.orch("run", "--max", "1")
+    i = ws.issues("csaf-toolkit")[tid]
+    assert "needs-human" not in i["labels"]
+    st = _state_ticket(ws, "csaf-toolkit", tid)
+    assert st is not None and st["attempts"] == 1
+
+
+def test_tool_needs_human_names_the_tool(workspace):
+    """REQ-6 case (c): the needs-human message names the tool so an operator knows what to fix.
+
+    A wrong implementation that omitted the tool name would log a generic message only.
+    """
+    ws = workspace(extra_roles=_FAILURE_ROLES)
+    tid = ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Some task",
+        "-t",
+        "task",
+        "-l",
+        "role:bad-invocation-role",
+        "-d",
+        "x",
+        "-p",
+        "1",
+    )["id"]
+    out = ws.orch("run", "--max", "1")
+    assert "needs-human" in ws.issues("csaf-toolkit")[tid]["labels"]
+    # the tool name must appear in the log so the operator knows which tool to fix
+    assert "bad-invocation" in out
+
+
+def test_agent_classified_failure_counts_attempt(workspace):
+    """REQ-6 case (c): a tool exit with non-usage-error stderr is classified as 'agent', not 'tool'.
+
+    The same applies when the tool exits slowly (>=60 s with usage-error text); this test
+    exercises the agent-counted path without waiting for real wall-clock time by using stderr
+    that does not match any usage-error pattern.
+    """
+    ws = workspace(extra_roles=_FAILURE_ROLES)
+    tid = ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Some task",
+        "-t",
+        "task",
+        "-l",
+        "role:bad-exit-role",
+        "-d",
+        "x",
+        "-p",
+        "1",
+    )["id"]
+    ws.orch("run", "--max", "1")
+    i = ws.issues("csaf-toolkit")[tid]
+    # agent-classified failures are NOT routed to needs-human; they count as attempts
+    assert "needs-human" not in i["labels"]
+    st = _state_ticket(ws, "csaf-toolkit", tid)
+    assert st is not None and st["attempts"] == 1

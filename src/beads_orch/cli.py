@@ -14,7 +14,7 @@ from pathlib import Path
 from . import __version__, speckit, specs
 from .beads import bd_create, dep_add, find_db, has_label, issue, labels, open_issues
 from .config import CONFIG_NAME, C, all_dbs, base_of, find_config, root_of
-from .gitops import do_merge, reopen_after_merge_failure
+from .gitops import do_merge, hold_after_env_fault, reopen_after_merge_failure
 from .hooks import load_plugins
 from .notify import notify
 from .state import load_state, q_all, q_by_any_id, q_format, q_save, record_answer, save_state
@@ -224,7 +224,19 @@ def cmd_ask(a):
 def cmd_backlog(a):
     db = agent_db(a)
     desc = a.details + (f"\n\nFound while working on {a.from_}." if a.from_ else "")
-    nid = bd_create(db, a.title[:72], desc, ["backlog"], 4, itype=a.type)
+    title = a.title[:72]
+    marker = f"Found while working on {a.from_}." if a.from_ else None
+    for x in open_issues(db):
+        if x.get("title") == title and "backlog" in (x.get("labels") or []):
+            xdesc = x.get("description", "") or ""
+            if marker is None:
+                match = "Found while working on " not in xdesc
+            else:
+                match = marker in xdesc
+            if match:
+                print(x["id"])  # idempotent: the finding already exists
+                return
+    nid = bd_create(db, title, desc, ["backlog"], 4, itype=a.type)
     if a.from_:  # non-blocking link: "found this while working on X"
         dep_add(db, nid, a.from_, "discovered-from")
     print(nid)
@@ -262,9 +274,12 @@ def cmd_approve(a):
         if "ready-to-merge" not in labels(i):
             print(f"{tid}: not ready to merge, skipped.")
             continue
-        ok, why = do_merge(db, tid, s)
+        ok, why, kind = do_merge(db, tid, s)
         if ok:
             print(f"{tid}: merged into {db}/{base_of(db)}. Push when you are ready.")
+        elif kind in ("env", "checkout"):
+            hold_after_env_fault(db, tid, why, kind)
+            print(f"{tid}: merge blocked ({kind}), held for human:\n{why}")
         else:
             reopen_after_merge_failure(db, i, s, why)
             print(f"{tid}: not merged, sent back to the implementer:\n{why}")

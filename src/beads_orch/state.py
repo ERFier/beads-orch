@@ -141,7 +141,14 @@ def tstate(s, db, tid):
     s["index"][tid] = db
     return s["tickets"].setdefault(
         key(db, tid),
-        {"attempts": 0, "review_rounds": 0, "history": [], "findings": None, "branch": None},
+        {
+            "attempts": 0,
+            "review_rounds": 0,
+            "replans": 0,
+            "history": [],
+            "findings": None,
+            "branch": None,
+        },
     )
 
 
