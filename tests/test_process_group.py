@@ -32,6 +32,38 @@ def _pid_alive(pid: int) -> bool:
         return True
 
 
+def test_group_large_output_no_deadlock(tmp_path):
+    """A child producing > 1 MB of output does not deadlock; drain threads prevent pipe saturation."""
+    script = (
+        "import sys\n"
+        "line = 'x' * 1000\n"
+        "for _ in range(1100):\n"
+        "    print(line)\n"
+        "sys.stdout.flush()\n"
+    )
+    result = sh([sys.executable, "-c", script], cwd=str(tmp_path), group=True)
+    assert result.returncode == 0
+    assert len(result.stdout) > 1_000_000
+
+
+def test_group_timeout_carries_output(tmp_path):
+    """TimeoutExpired carries captured stdout and stderr from the timed-out child."""
+    script = (
+        "import sys, time\n"
+        "print('before_timeout', flush=True)\n"
+        "sys.stderr.write('err_before\\n')\n"
+        "sys.stderr.flush()\n"
+        "time.sleep(60)\n"
+    )
+    with pytest.raises(subprocess.TimeoutExpired) as exc_info:
+        sh([sys.executable, "-c", script], cwd=str(tmp_path), timeout=2, group=True)
+    exc = exc_info.value
+    assert exc.stdout is not None, "TimeoutExpired.stdout must be set"
+    assert "before_timeout" in exc.stdout
+    assert exc.stderr is not None, "TimeoutExpired.stderr must be set"
+    assert "err_before" in exc.stderr
+
+
 def test_group_kills_grandchild_on_timeout(tmp_path):
     """Child + grandchild sleeping 60 s are both gone after a 1 s timeout."""
     pid_file = tmp_path / "gc.pid"
