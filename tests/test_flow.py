@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 
 from beads_orch.state import tstate  # noqa: E402
 
@@ -374,8 +375,8 @@ def test_backlog_links_with_discovered_from(workspace):
     assert i["links"] == [[tid, "discovered-from"]] and i["deps"] == []
 
 
-# Custom tools/roles for env/tool failure tests
-_FAILURE_ROLES = """
+# Custom tools/roles for env/tool failure tests (programs that exist but behave badly)
+_TOOL_ERROR_ROLES = """
 [tools.bad-invocation]
 cmd = ["python", "-c", "import sys; sys.stderr.write('error: unexpected argument'); sys.exit(2)"]
 
@@ -387,17 +388,6 @@ prompt = "worker.md"
 run_tests = false
 review_role = ""
 
-[tools.ghost-tool]
-cmd = ["_orch_nonexistent_program_xyz_"]
-
-[roles.ghost-tool-role]
-level = "repo"
-kind = "work"
-tool = "ghost-tool"
-prompt = "worker.md"
-run_tests = false
-review_role = ""
-
 [tools.bad-exit-tool]
 cmd = ["python", "-c", "import sys; sys.stderr.write('fatal internal error'); sys.exit(2)"]
 
@@ -405,6 +395,21 @@ cmd = ["python", "-c", "import sys; sys.stderr.write('fatal internal error'); sy
 level = "repo"
 kind = "work"
 tool = "bad-exit-tool"
+prompt = "worker.md"
+run_tests = false
+review_role = ""
+"""
+
+# A role whose tool binary is absent (program does not exist on PATH).
+# Preflight (ADR-0006 REQ-5) rejects a workspace with this role configured.
+_GHOST_ROLES = """
+[tools.ghost-tool]
+cmd = ["_orch_nonexistent_program_xyz_"]
+
+[roles.ghost-tool-role]
+level = "repo"
+kind = "work"
+tool = "ghost-tool"
 prompt = "worker.md"
 run_tests = false
 review_role = ""
@@ -444,7 +449,7 @@ def test_env_gate_failure_goes_to_needs_human(workspace):
 
 def test_tool_usage_error_goes_to_needs_human(workspace):
     """A tool that exits with a usage-error stderr → needs-human, no escalation, attempts=0."""
-    ws = workspace(extra_roles=_FAILURE_ROLES)
+    ws = workspace(extra_roles=_TOOL_ERROR_ROLES)
     tid = ws.bd(
         "csaf-toolkit",
         "create",
@@ -468,8 +473,8 @@ def test_tool_usage_error_goes_to_needs_human(workspace):
 
 
 def test_missing_tool_program_does_not_crash_loop(workspace):
-    """A role whose tool binary is absent → needs-human; the loop continues to the next ticket."""
-    ws = workspace(extra_roles=_FAILURE_ROLES)
+    """A role whose tool binary is absent → preflight exits 2; no ticket is dispatched."""
+    ws = workspace(extra_roles=_GHOST_ROLES)
     ghost = ws.bd(
         "csaf-toolkit",
         "create",
@@ -496,14 +501,21 @@ def test_missing_tool_program_does_not_crash_loop(workspace):
         "-p",
         "1",
     )["id"]
-    # run handles both tickets without crashing
-    ws.orch("run", "--max", "2")
-    assert "needs-human" in ws.issues("csaf-toolkit")[ghost]["labels"]
-    st = _state_ticket(ws, "csaf-toolkit", ghost)
-    assert st is not None and st["attempts"] == 0
-    # the normal ticket was also processed (ready-to-merge or already closed)
-    normal_issue = ws.issues("csaf-toolkit")[normal]
-    assert normal_issue["status"] != "open" or "ready-to-merge" in normal_issue["labels"]
+    # preflight rejects the workspace; orch exits 2 before touching any ticket
+    r = subprocess.run(
+        [sys.executable, "-m", "beads_orch", "run", "--max", "2"],
+        cwd=ws.sys,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    assert r.returncode == 2
+    combined = r.stdout + r.stderr
+    assert "_orch_nonexistent_program_xyz_" in combined
+    assert "ghost-tool-role" in combined
+    # neither ticket was dispatched
+    assert ws.issues("csaf-toolkit")[ghost]["status"] == "open"
+    assert ws.issues("csaf-toolkit")[normal]["status"] == "open"
 
 
 def test_bash_env_error_on_second_gate_line_counts_as_code(workspace):
@@ -571,7 +583,7 @@ def test_tool_needs_human_names_the_tool(workspace):
 
     A wrong implementation that omitted the tool name would log a generic message only.
     """
-    ws = workspace(extra_roles=_FAILURE_ROLES)
+    ws = workspace(extra_roles=_TOOL_ERROR_ROLES)
     tid = ws.bd(
         "csaf-toolkit",
         "create",
@@ -598,7 +610,7 @@ def test_agent_classified_failure_counts_attempt(workspace):
     exercises the agent-counted path without waiting for real wall-clock time by using stderr
     that does not match any usage-error pattern.
     """
-    ws = workspace(extra_roles=_FAILURE_ROLES)
+    ws = workspace(extra_roles=_TOOL_ERROR_ROLES)
     tid = ws.bd(
         "csaf-toolkit",
         "create",

@@ -117,10 +117,8 @@ def cmd_init(a):
 
 
 def cmd_run(a):
-    from . import preflight
     from .loop import run
 
-    preflight.check(C)
     run(once=a.once, max_tickets=a.max)
 
 
