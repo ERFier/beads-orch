@@ -12,9 +12,19 @@ import threading
 import time
 
 from . import archive, kinds, specs  # noqa: F401 - register the built-in kinds
-from .beads import bd_close, issue, label_rm, labels, open_issues, ready, role_of, set_status
+from .beads import (
+    bd_close,
+    has_label,
+    issue,
+    label_rm,
+    labels,
+    open_issues,
+    ready,
+    role_of,
+    set_status,
+)
 from .config import C, all_dbs, key, level_of
-from .gitops import ensure_excludes
+from .gitops import do_merge, ensure_excludes, hold_after_env_fault, reopen_after_merge_failure
 from .hooks import KINDS, load_plugins
 from .notify import notify
 from .state import load_state, save_state
@@ -171,6 +181,26 @@ def next_ticket():
     return None, None, None
 
 
+def _merge_pending_ready(s):
+    """Merge ready-to-merge tickets in repos with require_approval = false."""
+    for db in all_dbs():
+        if C.repos[db].get("require_approval", True):
+            continue
+        for x in open_issues(db):
+            if not has_label(db, x, "ready-to-merge"):
+                continue
+            tid = x["id"]
+            i = issue(db, tid)
+            if "needs-human" in labels(i):
+                continue
+            ok, why, kind = do_merge(db, tid, s)
+            if not ok:
+                if kind in ("env", "checkout"):
+                    hold_after_env_fault(db, tid, why, kind)
+                else:
+                    reopen_after_merge_failure(db, i, s, why)
+
+
 def run(once=False, max_tickets=None):
     from . import preflight
     from .kinds import needs_human
@@ -201,10 +231,13 @@ def run(once=False, max_tickets=None):
         ensure_excludes()
         done = 0
         while max_tickets is None or done < max_tickets:
+            C.reload_if_changed()
             s = load_state()
             sync_work_packages(s)
             specs.sync_specs(s)
             notify_human_tasks(s)
+            save_state(s)
+            _merge_pending_ready(s)
             save_state(s)
             db, i, role = next_ticket()
             if not i:
