@@ -955,6 +955,66 @@ def test_sigint_two_aborts_ticket_exits_130(workspace):
     assert st is not None and st["attempts"] == 0
 
 
+def test_config_reload_merges_pending_ready_to_merge(workspace):
+    """Flipping require_approval to false while orch polls merges a ready-to-merge ticket.
+
+    The log must show 'config reloaded' and the ticket must be closed within the next pass.
+    """
+    ws = workspace()
+    tid = ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Update readme",
+        "-t",
+        "docs",
+        "-l",
+        "role:arch",
+        "-d",
+        "TEST: true",
+        "-p",
+        "0",
+    )["id"]
+    ws.orch("run", "--max", "1")
+    assert "ready-to-merge" in ws.issues("csaf-toolkit")[tid]["labels"]
+
+    p = _start_orch_bg(ws, "run")
+    time.sleep(1.5)  # let orch start and complete at least one idle pass
+
+    config_path = ws.root / "sys" / "orch.toml"
+    config_path.write_text(
+        config_path.read_text(encoding="utf-8").replace(
+            'path = "csaf-toolkit"\nbase_branch = "develop"\nrequire_approval = true\n',
+            'path = "csaf-toolkit"\nbase_branch = "develop"\nrequire_approval = false\n',
+        ),
+        encoding="utf-8",
+    )
+
+    time.sleep(2.5)  # wait for orch to reload and merge (poll_s=1)
+    _send_interrupt(p)
+    stdout, stderr = p.communicate(timeout=15)
+    assert p.returncode == 0, f"orch exited {p.returncode}:\n{stdout}\n{stderr}"
+    combined = stdout + stderr
+    assert "config reloaded" in combined
+    assert ws.issues("csaf-toolkit")[tid]["status"] == "closed"
+
+
+def test_invalid_toml_logs_error_and_loop_continues(workspace):
+    """Writing invalid TOML logs an error and the loop keeps running with the previous config."""
+    ws = workspace()
+
+    p = _start_orch_bg(ws, "run")
+    time.sleep(1.5)  # let orch start and complete at least one idle pass
+
+    config_path = ws.root / "sys" / "orch.toml"
+    config_path.write_text("this is [invalid toml", encoding="utf-8")
+
+    time.sleep(2.5)  # wait for orch to detect and log the parse error (poll_s=1)
+    _send_interrupt(p)
+    stdout, stderr = p.communicate(timeout=15)
+    assert p.returncode == 0, f"orch exited {p.returncode}:\n{stdout}\n{stderr}"
+    assert "config reload failed" in stdout + stderr
+
+
 def test_review_rounds_after_replan_sends_needs_human(workspace):
     """Scenario: Review rounds after a replan.
 
