@@ -59,6 +59,32 @@ Dependency direction: `config`/`util` ← `beads` ← `state` ← `gitops` ← `
 
 `state.json` can be rebuilt by hand from Beads in an emergency. Losing it loses the attempt counters and the review → ticket mapping, not the work.
 
+## Dispatcher lifecycle
+
+### Start
+
+1. `orch run` acquires the **instance lock** (`<data>/orch.lock`, OS advisory byte-range lock: `msvcrt.locking` on Windows, `fcntl.flock` on POSIX).  If another instance holds the lock the command prints the holder's PID, hostname and start time then exits 2.  The file is never deleted; a leftover file with no OS lock never blocks a start.
+2. **Preflight** (`preflight.check`) verifies that every program referenced by configured roles (`bd`, `git`, `bash`, and each role's agent tool) is on `PATH`, and that `bash` honours the subprocess working directory.  All failures are printed together before exiting 2.
+3. Plugins are loaded and git `info/exclude` entries are ensured.
+4. **Crash recovery**: the `running` key in `state.json` is inspected.  If it names a ticket whose recorded PID is no longer alive, the ticket is reset to `open` and the marker is removed.  Any other `in_progress` ticket that carries a `role:` label but no hold label is logged as *possibly orphaned* (the recoverable ticket is excluded from this list).
+
+### Graceful shutdown (two-step Ctrl+C, REQ-9)
+
+| Signal | Effect |
+|---|---|
+| **First** Ctrl+C (SIGINT; also SIGBREAK on Windows) | Sets `stop_requested`, wakes the idle-poll sleep, and logs "stopping after \<ticket\>".  The ticket currently being dispatched runs to completion; its result is saved normally.  `orch` then exits **0**. |
+| **Second** Ctrl+C (while a ticket is in progress) | Raises `KeyboardInterrupt` inside the running processor, resets the ticket to `open`, and exits **130**. |
+
+Between tickets the first Ctrl+C takes effect immediately (no ticket is in flight) and `orch` exits 0.
+
+### Crash recovery
+
+If `orch` is killed or crashes mid-ticket, the OS releases the advisory lock automatically (no cleanup required).  The next `orch run` reads the `running` marker from `state.json`, confirms the recorded PID is no longer alive, resets the ticket to `open`, and removes the marker before starting the loop.
+
+### Possibly-orphaned tickets
+
+On start (and via `orch status`) any `in_progress` ticket with a `role:` label and no hold label — other than the ticket just recovered — is reported as *possibly orphaned*.  This can occur when a worktree is deleted by hand or a dispatcher is killed before saving its result.  Inspect them manually; `bd update <id> --status open` returns a ticket to the queue.
+
 ## Agent contract
 
 The dispatcher gives an agent:
