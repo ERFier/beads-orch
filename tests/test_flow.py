@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import json
+import signal
 import subprocess
 import sys
+import time
+
+import pytest
 
 from beads_orch.state import tstate  # noqa: E402
 
@@ -760,6 +764,111 @@ def test_higher_replan_limit_allows_two_replans(workspace):
     assert "needs-human" in i["labels"]
     assert "needs human — replan limit reached" in out
     assert out.count("escalated impl-complex → replan") == 2, "exactly two replans before the limit"
+
+
+def _start_orch_bg(ws, *args):
+    """Start orch in a background process in its own process group. Returns Popen."""
+    kwargs = {
+        "cwd": ws.sys,
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "text": True,
+        "encoding": "utf-8",
+    }
+    if sys.platform == "win32":
+        kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+    else:
+        kwargs["start_new_session"] = True
+    return subprocess.Popen([sys.executable, "-m", "beads_orch", *args], **kwargs)
+
+
+def _send_interrupt(p):
+    """Send one interrupt to p: CTRL_BREAK_EVENT on Windows, SIGINT on POSIX."""
+    if sys.platform == "win32":
+        p.send_signal(signal.CTRL_BREAK_EVENT)
+    else:
+        p.send_signal(signal.SIGINT)
+
+
+def test_sigint_one_finishes_ticket_exits_0(workspace):
+    """First interrupt: the sleeping ticket finishes, orch exits 0, the next ticket is not started."""
+    ws = workspace()
+    sleeping = ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Sleep task",
+        "-t",
+        "task",
+        "-l",
+        "role:impl-simple",
+        "-d",
+        "TEST: true\nFAKE_SLEEP: 5",
+        "-p",
+        "0",
+    )["id"]
+    next_tid = ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Next task",
+        "-t",
+        "task",
+        "-l",
+        "role:impl-simple",
+        "-d",
+        "TEST: true",
+        "-p",
+        "1",
+    )["id"]
+
+    p = _start_orch_bg(ws, "run")
+    time.sleep(2)  # let orch dispatch and the fake agent begin sleeping
+    _send_interrupt(p)
+
+    stdout, stderr = p.communicate(timeout=15)
+    assert p.returncode == 0, f"orch exited {p.returncode}:\n{stdout}\n{stderr}"
+    # sleeping ticket was processed (awaiting-review label means the agent succeeded)
+    assert "awaiting-review" in ws.issues("csaf-toolkit")[sleeping].get("labels", [])
+    # next ticket was never dispatched
+    assert ws.issues("csaf-toolkit")[next_tid]["status"] == "open"
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason=(
+        "On Windows, Python signals are not delivered during communicate() — "
+        "thread.join() blocks in SleepConditionVariableCS and multiple "
+        "CTRL_BREAK_EVENTs are coalesced; the abort path requires POSIX signal semantics."
+    ),
+)
+def test_sigint_two_aborts_ticket_exits_130(workspace):
+    """Second interrupt: agent killed, ticket stays open with attempts==0, orch exits 130."""
+    ws = workspace()
+    tid = ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Sleep task",
+        "-t",
+        "task",
+        "-l",
+        "role:impl-simple",
+        "-d",
+        "TEST: true\nFAKE_SLEEP: 10",
+        "-p",
+        "0",
+    )["id"]
+
+    p = _start_orch_bg(ws, "run")
+    time.sleep(2)  # let orch dispatch and the fake agent begin sleeping
+    _send_interrupt(p)  # first: stop_requested = True
+    time.sleep(0.5)
+    _send_interrupt(p)  # second: KeyboardInterrupt → exit 130
+
+    stdout, stderr = p.communicate(timeout=15)
+    assert p.returncode == 130, f"orch exited {p.returncode}:\n{stdout}\n{stderr}"
+    i = ws.issues("csaf-toolkit")[tid]
+    assert i["status"] == "open"
+    st = _state_ticket(ws, "csaf-toolkit", tid)
+    assert st is not None and st["attempts"] == 0
 
 
 def test_review_rounds_after_replan_sends_needs_human(workspace):
