@@ -1,0 +1,1 @@
+Spec archiving no longer deadlocks when the planner writes a `Spec tasks:` line on the epic: `record_plan` now skips root tickets, and `sync_specs` excludes the epic from the all-tickets-closed check (old state files with the epic already recorded are handled too).

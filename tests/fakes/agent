@@ -50,7 +50,8 @@ if spec and "**repo architect**" in first and "refining" in first and "## Change
          "spec_tasks_withdrawn": removed}); sys.exit(0)
 if spec and "**repo architect**" in first and "refining" in first:
     folder, ref, ids, fmt = spec
-    E = tid.split(".")[0] if "." in tid else bd("create", "Spec feature", "-t", "epic", "-d", "x")["id"]
+    epic_desc = f"Spec feature\nSpec tasks: {', '.join(ids)}" if os.environ.get("FAKE_EPIC_SPEC_TASKS") else "x"
+    E = tid.split(".")[0] if "." in tid else bd("create", "Spec feature", "-t", "epic", "-d", epic_desc)["id"]
     own = ref.startswith(db + ":")
     forget = fmt == "speckit" and own and not retry  # the Spec Kit test checks the coverage gap
     todo = ids[:-1] if forget else ids
@@ -60,6 +61,8 @@ if spec and "**repo architect**" in first and "refining" in first:
     for t in todo:
         created.append(bd("create", f"Implement spec task {t}", "-t", "task", "-l", "role:impl-simple", "--parent", E,
                           "-d", f"Spec: {ref}\nSpec tasks: {t}\nTEST: true")["id"])
+    if os.environ.get("FAKE_EPIC_SPEC_TASKS") and "." not in E:
+        created.insert(0, E)  # simulate a planner that includes the epic in the created list
     covered = ids if retry else todo
     res({"status": "done", "created": created, "spec_tasks_covered": covered}); sys.exit(0)
 if "**system planner**" in first:
