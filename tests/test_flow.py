@@ -110,6 +110,63 @@ def test_question_escalated_to_system_level_is_answered_there(workspace):
     assert any(x["title"].startswith("Document decision") for x in ws.issues("sys").values())
 
 
+def test_replan_limit_sends_needs_human(workspace):
+    """At max_replans=0, the first replan escalation is blocked; role/attempts/review_rounds unchanged."""
+    ws = workspace()
+    config_path = ws.root / "sys" / "orch.toml"
+    config_path.write_text(
+        config_path.read_text(encoding="utf-8").replace(
+            "[general]\n", "[general]\nmax_replans = 0\n"
+        ),
+        encoding="utf-8",
+    )
+    tid = ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Fail ticket",
+        "-t",
+        "task",
+        "-l",
+        "role:impl-simple",
+        "-d",
+        "TEST: false",
+        "-p",
+        "1",
+    )["id"]
+    # 2 impl-simple fails → escalate to impl-complex (kind=work, no replan check)
+    # 2 impl-complex fails → escalate to replan: blocked (replans=0 >= max_replans=0) → needs-human
+    out = ws.orch("run", "--max", "4")
+    i = ws.issues("csaf-toolkit")[tid]
+    assert "needs-human" in i["labels"]
+    assert "role:impl-complex" in i["labels"]  # role unchanged by the intercepted escalate
+    assert "role:replan" not in i["labels"]
+    assert "needs human — replan limit reached" in out
+    assert "escalated impl-simple → impl-complex" in out
+
+
+def test_orch_toml_without_max_replans_allows_first_replan(workspace):
+    """orch.toml without max_replans defaults to 1, so the first escalation to replan is not blocked."""
+    ws = workspace()
+    # CONFIG in conftest does not set max_replans — verify escalation to replan is allowed
+    ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Fail ticket",
+        "-t",
+        "task",
+        "-l",
+        "role:impl-simple",
+        "-d",
+        "TEST: false",
+        "-p",
+        "1",
+    )
+    # 4 dispatches: 2 impl-simple + 2 impl-complex → escalate to replan (replans=0 < 1)
+    out = ws.orch("run", "--max", "4")
+    assert "escalated impl-complex → replan" in out
+    assert "needs human — replan limit reached" not in out
+
+
 def test_red_gate_escalates_simple_to_complex_to_replan(workspace):
     ws = workspace()
     ws.bd(

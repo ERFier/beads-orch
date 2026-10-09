@@ -52,6 +52,10 @@ def needs_human(db, tid, why):
 def escalate(db, tid, role, rc, st, why):
     nxt = rc.get("escalate_to", "")
     if nxt:
+        if C.roles.get(nxt, {}).get("kind") == "replan" and st.get("replans", 0) >= C.general.get(
+            "max_replans", 1
+        ):
+            return needs_human(db, tid, "replan limit reached")
         set_role(db, tid, role, nxt)
         st.update(attempts=0, review_rounds=0)
         log(f"{tid}: escalated {role} → {nxt} ({why})")
