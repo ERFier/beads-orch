@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import pathlib
 import shutil
 import stat
 import sys
@@ -104,3 +105,32 @@ def test_sh_missing_program_raises_file_not_found(tmp_path):
     missing = "orch_no_such_program_xyz_abc_123"
     with pytest.raises(FileNotFoundError, match=missing):
         util.sh([missing], cwd=str(tmp_path))
+
+
+# ---------------------------------------------------------------------------
+# resolve() — altsep (forward slash) treated as a path separator (REQ-5)
+# ---------------------------------------------------------------------------
+
+
+def test_resolve_forward_slash_kept_unchanged():
+    """A forward-slash in cmd[0] is always treated as a separator (REQ-5, os.altsep branch)."""
+    cmd = ["some/dir/mytool", "arg"]
+    result = util.resolve(cmd)
+    assert result[0] == cmd[0]
+
+
+# ---------------------------------------------------------------------------
+# Static security check: shell=True must not appear in production code (REQ-5)
+# ---------------------------------------------------------------------------
+
+
+def test_no_shell_true_in_production_source():
+    """Every subprocess call in beads_orch must use an argument list, never shell=True (REQ-5)."""
+    src = pathlib.Path(__file__).parent.parent / "src" / "beads_orch"
+    violations = []
+    for py in sorted(src.rglob("*.py")):
+        for lineno, line in enumerate(py.read_text(encoding="utf-8").splitlines(), 1):
+            stripped = line.lstrip()
+            if "shell=True" in line and not stripped.startswith("#"):
+                violations.append(f"{py.relative_to(src.parent.parent)}:{lineno}: {line.rstrip()}")
+    assert not violations, "shell=True found in production code:\n" + "\n".join(violations)

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import atexit
 import json
 import os
 import socket
@@ -21,139 +20,114 @@ from .util import log
 
 HOLD_LABELS = {"awaiting-review", "needs-human", "ready-to-merge", "awaiting-repo"}
 
-
-def _pid_alive(pid: int) -> bool:
-    """Return True if the process is still running."""
-    if sys.platform == "win32":
-        import ctypes
-
-        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-        STILL_ACTIVE = 259
-        ERROR_INVALID_PARAMETER = 87
-        handle = ctypes.windll.kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
-        if not handle:
-            # ERROR_ACCESS_DENIED (5): process exists but we can't query it → alive
-            # ERROR_INVALID_PARAMETER (87): PID does not exist → dead
-            return ctypes.windll.kernel32.GetLastError() != ERROR_INVALID_PARAMETER
-        code = ctypes.c_ulong()
-        ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(code))
-        ctypes.windll.kernel32.CloseHandle(handle)
-        return code.value == STILL_ACTIVE
-    try:
-        os.kill(pid, 0)
-        return True
-    except ProcessLookupError:
-        return False
-    except OSError:
-        return True  # EPERM: process exists but we cannot signal it
+# Windows: lock a byte far beyond the JSON content so the payload at offset 0 is readable.
+_LOCK_OFFSET = 1 << 20
 
 
 def _acquire_lock(path):
-    """Acquire the instance lock file at *path*; return a release callable.
+    """Acquire a non-blocking OS file lock at *path*; return an idempotent release callable.
 
-    On success the lock is registered with atexit so it is removed even on
-    abnormal exit.  Raises SystemExit(2) when another instance is running or
-    the existing lock names a different host.
+    The file descriptor stays open for the life of the run (msvcrt on Windows, flock on
+    POSIX). Raises SystemExit(2) when another instance holds the lock. The release callable
+    never unlinks the file.
     """
-    this_pid = os.getpid()
-    this_host = socket.gethostname()
-    payload = json.dumps(
-        {"pid": this_pid, "host": this_host, "start": time.strftime("%Y-%m-%dT%H:%M:%S")}
-    ).encode()
-    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+    path.parent.mkdir(parents=True, exist_ok=True)
+    flags = os.O_RDWR | os.O_CREAT
     if hasattr(os, "O_BINARY"):
         flags |= os.O_BINARY
-    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(str(path), flags, 0o644)
 
-    def _release():
+    # Read any existing content before locking (leftover-holder detection on success only).
+    try:
+        os.lseek(fd, 0, 0)
+        prev = json.loads(os.read(fd, 4096).decode())
+    except (OSError, ValueError):
+        prev = {}
+
+    # Acquire the lock non-blocking; on failure log the holder and exit 2.
+    if sys.platform == "win32":
+        import errno
+        import msvcrt
+
+        os.lseek(fd, _LOCK_OFFSET, 0)
         try:
-            path.unlink()
-        except FileNotFoundError:
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        except OSError as exc:
+            if exc.errno in (errno.EACCES, errno.EDEADLK):
+                try:
+                    os.lseek(fd, 0, 0)
+                    held = json.loads(os.read(fd, 4096).decode())
+                except (OSError, ValueError):
+                    held = {}
+                log(
+                    f"orch already running: PID {held.get('pid', 'unknown')},"
+                    f" host {held.get('host', 'unknown')},"
+                    f" started {held.get('start', 'unknown')}"
+                )
+                os.close(fd)
+                raise SystemExit(2) from None
+            os.close(fd)
+            raise
+    else:
+        import fcntl
+
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            try:
+                os.lseek(fd, 0, 0)
+                held = json.loads(os.read(fd, 4096).decode())
+            except (OSError, ValueError):
+                held = {}
+            log(
+                f"orch already running: PID {held.get('pid', 'unknown')},"
+                f" host {held.get('host', 'unknown')},"
+                f" started {held.get('start', 'unknown')}"
+            )
+            os.close(fd)
+            raise SystemExit(2) from None
+
+    # Log a leftover previous holder if the file named a different PID.
+    if isinstance(prev.get("pid"), int) and prev["pid"] != os.getpid():
+        log(
+            f"previous run (PID {prev['pid']}, started {prev.get('start', '?')})"
+            " ended without cleanup"
+        )
+
+    # Truncate, seek to 0, and write {pid, host, start}.
+    os.ftruncate(fd, 0)
+    os.lseek(fd, 0, 0)
+    os.write(
+        fd,
+        json.dumps(
+            {
+                "pid": os.getpid(),
+                "host": socket.gethostname(),
+                "start": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            }
+        ).encode(),
+    )
+
+    released = [False]
+
+    def _release() -> None:
+        if released[0]:
+            return
+        released[0] = True
+        if sys.platform == "win32":
+            import msvcrt as _msvcrt
+
+            try:
+                os.lseek(fd, _LOCK_OFFSET, 0)
+                _msvcrt.locking(fd, _msvcrt.LK_UNLCK, 1)
+            except OSError:
+                pass
+        try:
+            os.close(fd)
+        except OSError:
             pass
 
-    while True:
-        try:
-            fd = os.open(str(path), flags)
-        except FileExistsError:
-            try:
-                lock = json.loads(path.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                raise SystemExit(2) from None
-            lock_pid = lock.get("pid")
-            lock_host = lock.get("host", "")
-            lock_start = lock.get("start", "?")
-            if lock_host != this_host or not isinstance(lock_pid, int):
-                log(f"orch already running on {lock_host}: PID {lock_pid}, started {lock_start}")
-                raise SystemExit(2) from None
-            if _pid_alive(lock_pid):
-                log(f"orch already running on {lock_host}: PID {lock_pid}, started {lock_start}")
-                raise SystemExit(2) from None
-            # Single-winner stale takeover (REQ-7).  The atomic rename is our claim;
-            # then GATE the takeover on the moved file being the exact stale lock we
-            # observed (same dead PID, host and start).  A concurrent winner may have
-            # recreated a live lock in its place, so our os.replace would have moved
-            # the winner's live lock aside -- restore it and exit 2, never clobber.
-            claim_path = path.parent / f"orch.lock.{this_pid}.tmp"
-            try:
-                os.replace(str(path), str(claim_path))
-            except (FileNotFoundError, OSError):
-                continue
-            try:
-                try:
-                    claimed = json.loads(claim_path.read_text(encoding="utf-8"))
-                except (OSError, ValueError):
-                    claimed = {}
-                if (
-                    claimed.get("pid") == lock_pid
-                    and claimed.get("host") == lock_host
-                    and claimed.get("start") == lock_start
-                ):
-                    # Diagnostic: emit to stderr so the caller's stdout is not
-                    # polluted before it can signal a successful acquisition.
-                    print(
-                        f"[orch {time.strftime('%H:%M:%S')}] stale lock from dead PID"
-                        f" {lock_pid} (started {lock_start}); taking over",
-                        file=sys.stderr,
-                        flush=True,
-                    )
-                else:
-                    # A concurrent winner's live lock was moved aside by our rename, so
-                    # orch.lock is transiently empty.  Restore it FAIL-CLOSED: put the
-                    # moved-aside lock back only into an EMPTY slot (O_CREAT|O_EXCL),
-                    # never an unconditional os.replace.  If a fresh cold-started lock
-                    # already occupies the slot, discard our moved-aside copy and exit 2
-                    # against that live lock -- never clobber it (REQ-7, R-7).
-                    try:
-                        rfd = os.open(str(path), flags)
-                    except FileExistsError:
-                        pass  # a fresh cold starter won the empty slot; do not clobber
-                    else:
-                        try:
-                            os.write(rfd, claim_path.read_bytes())
-                        finally:
-                            os.close(rfd)
-                    try:
-                        live = json.loads(path.read_text(encoding="utf-8"))
-                    except (OSError, ValueError):
-                        live = claimed
-                    log(
-                        f"orch already running on {live.get('host', '')}:"
-                        f" PID {live.get('pid')}, started {live.get('start', '?')}"
-                    )
-                    raise SystemExit(2) from None
-            finally:
-                try:
-                    claim_path.unlink()
-                except FileNotFoundError:
-                    pass
-            continue
-        else:
-            atexit.register(_release)
-            try:
-                os.write(fd, payload)
-            finally:
-                os.close(fd)
-            return _release
+    return _release
 
 
 def sync_work_packages(s):

@@ -164,31 +164,46 @@ def run_gate(db, i, path):
 
 
 def do_merge(db, tid, s):
-    """Bring the branch up to date, re-run the gate, merge --no-ff into the base branch."""
+    """Bring the branch up to date, re-run the gate, merge --no-ff into the base branch.
+
+    Returns (ok, why, kind) with kind in {conflict, gate, env, checkout, merge, ""}.
+    """
     i, st = issue(db, tid), tstate(s, db, tid)
     path, branch = worktree(db, i, st)
     base = base_of(db)
     if not sync_with_base(db, path):
-        return False, f"Merging {base} into {branch} conflicts. Merge it and resolve the conflicts."
-    ok, why, _ = run_gate(db, i, path)
+        why = f"Merging {base} into {branch} conflicts. Merge it and resolve the conflicts."
+        return False, why, "conflict"
+    ok, why, gate_kind = run_gate(db, i, path)
     if not ok:
-        return False, f"After merging {base}: {why}"
+        kind = "env" if gate_kind == "env" else "gate"
+        return False, f"After merging {base}: {why}", kind
     rp = repo_path(db)
     head = git("rev-parse", "--abbrev-ref", "HEAD", cwd=rp).stdout.strip()
     if head != base:
-        return False, f"The main checkout of {db} is on {head}, not {base}."
+        return False, f"The main checkout of {db} is on {head}, not {base}.", "checkout"
     if git("status", "--porcelain", "--untracked-files=no", cwd=rp).stdout.strip():
-        return False, f"The main checkout of {db} has uncommitted changes."
+        return False, f"The main checkout of {db} has uncommitted changes.", "checkout"
     r = git("merge", "--no-ff", "--no-edit", branch, cwd=rp, check=False)
     if r.returncode:
         git("merge", "--abort", cwd=rp, check=False)
-        return False, f"Merge of {branch} into {base} failed: {r.stderr[-500:]}"
+        return False, f"Merge of {branch} into {base} failed: {r.stderr[-500:]}", "merge"
     label_rm(db, tid, "ready-to-merge")
+    label_rm(db, tid, "needs-human")
     bd_close(db, tid, f"Merged into {base}")
     remove_worktree(db, tid, branch)
     log(f"{tid}: merged into {db}/{base}")
     emit("merged", db=db, ticket=i, branch=branch)
-    return True, ""
+    return True, "", ""
+
+
+def hold_after_env_fault(db, tid, why, kind):
+    """Keep ready-to-merge and add needs-human for an env/checkout merge fault."""
+    label_add(db, tid, "ready-to-merge")
+    label_add(db, tid, "needs-human")
+    head = f"{tid} ({db}) merge blocked ({kind}): re-run `orch approve {tid}`."
+    notify(f"{head}\n{why[:300]}", "Merge blocked (env)")
+    log(f"{tid}: merge blocked ({kind}), held for human — {why.splitlines()[0]}")
 
 
 def merge_or_hold(db, i, s):
@@ -198,9 +213,12 @@ def merge_or_hold(db, i, s):
         notify(f"{tid} ({db}): {i.get('title', '')}\n→ orch approve {tid}", "Ready to merge")
         log(f"{tid}: ready to merge, waiting for approval")
         return
-    ok, why = do_merge(db, tid, s)
+    ok, why, kind = do_merge(db, tid, s)
     if not ok:
-        reopen_after_merge_failure(db, i, s, why)
+        if kind in ("env", "checkout"):
+            hold_after_env_fault(db, tid, why, kind)
+        else:
+            reopen_after_merge_failure(db, i, s, why)
 
 
 def reopen_after_merge_failure(db, i, s, why):
