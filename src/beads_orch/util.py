@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 
 
@@ -55,6 +56,18 @@ def _kill_tree(p: subprocess.Popen) -> None:
                 pass
 
 
+def _drain(stream, buf: list) -> None:
+    """Read *stream* into *buf* in 4096-char chunks until EOF or pipe error."""
+    try:
+        while True:
+            chunk = stream.read(4096)
+            if not chunk:
+                break
+            buf.append(chunk)
+    except OSError:
+        pass
+
+
 def sh(cmd, cwd, check=True, timeout=None, extra_env=None, group=False):
     cmd = resolve(cmd)
     env = os.environ.copy()
@@ -84,18 +97,54 @@ def sh(cmd, cwd, check=True, timeout=None, extra_env=None, group=False):
     else:
         popen_kwargs["start_new_session"] = True
     p = subprocess.Popen(cmd, **popen_kwargs)
+
+    out_buf: list[str] = []
+    err_buf: list[str] = []
+    out_t = threading.Thread(target=_drain, args=(p.stdout, out_buf), daemon=True)
+    err_t = threading.Thread(target=_drain, args=(p.stderr, err_buf), daemon=True)
+    out_t.start()
+    err_t.start()
+
+    deadline = None if timeout is None else time.monotonic() + timeout
     try:
-        stdout, stderr = p.communicate(timeout=timeout)
+        while True:
+            if deadline is None:
+                slice_t = 0.1
+            else:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired(cmd, timeout)
+                slice_t = min(0.1, remaining)
+            try:
+                p.wait(timeout=slice_t)
+                break
+            except subprocess.TimeoutExpired:
+                if deadline is not None and time.monotonic() >= deadline:
+                    raise subprocess.TimeoutExpired(cmd, timeout) from None
     except (subprocess.TimeoutExpired, KeyboardInterrupt) as exc:
         _kill_tree(p)
-        try:
-            stdout, stderr = p.communicate(timeout=5)
-        except (subprocess.TimeoutExpired, OSError):
-            stdout, stderr = "", ""
+        out_t.join(timeout=5)
+        err_t.join(timeout=5)
+        stdout = "".join(out_buf)
+        stderr = "".join(err_buf)
         if isinstance(exc, subprocess.TimeoutExpired):
             exc.stdout = stdout
             exc.stderr = stderr
         raise
+
+    out_t.join(timeout=5)
+    err_t.join(timeout=5)
+    if out_t.is_alive() or err_t.is_alive():
+        _kill_tree(p)
+        stdout = "".join(out_buf)
+        stderr = "".join(err_buf)
+        exc = subprocess.TimeoutExpired(cmd, timeout)
+        exc.stdout = stdout
+        exc.stderr = stderr
+        raise exc
+
+    stdout = "".join(out_buf)
+    stderr = "".join(err_buf)
     result = subprocess.CompletedProcess(cmd, p.returncode, stdout, stderr)
     if check and p.returncode:
         raise subprocess.CalledProcessError(p.returncode, cmd, stdout, stderr)
