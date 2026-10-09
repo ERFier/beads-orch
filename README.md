@@ -58,6 +58,8 @@ orch status
 orch prompts [--copy <name>|all]                # list or customise the bundled role prompts
 ```
 
+`orch run` is single-instance per workspace: a second start while the first is running exits immediately.  Ctrl+C is two-step: the **first** Ctrl+C lets the current ticket finish and then exits 0; the **second** Ctrl+C (sent while a ticket is in progress) aborts the agent, reopens the ticket, and exits 130.  If `orch` crashes, the next run recovers the interrupted ticket automatically.
+
 Agents call back with `orch ask` (a question that blocks their ticket) and `orch backlog` (an out-of-scope finding, linked with `discovered-from`).
 
 ## Documentation
