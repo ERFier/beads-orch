@@ -36,6 +36,47 @@ HOLD_LABELS = {"awaiting-review", "needs-human", "ready-to-merge", "awaiting-rep
 _LOCK_OFFSET = 1 << 20
 
 
+def _pid_alive(pid: int) -> bool:
+    """Return True if a process with *pid* is still running."""
+    if sys.platform == "win32":
+        import ctypes
+
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        handle = ctypes.windll.kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not handle:
+            return False
+        exit_code = ctypes.c_ulong()
+        ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code))
+        ctypes.windll.kernel32.CloseHandle(handle)
+        return exit_code.value == 259  # STILL_ACTIVE
+    else:
+        try:
+            os.kill(pid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True  # process exists but we lack permission to signal it
+
+
+def _orphaned_in_progress(skip_tid=None):
+    """Return (db, tid) pairs for in_progress tickets with a role: label and no hold label."""
+    result = []
+    for db in all_dbs():
+        for i in open_issues(db):
+            if i.get("status") != "in_progress":
+                continue
+            i_labels = set(labels(i))
+            if not any(lb.startswith("role:") for lb in i_labels):
+                continue
+            if HOLD_LABELS & i_labels:
+                continue
+            if i["id"] == skip_tid:
+                continue
+            result.append((db, i["id"]))
+    return result
+
+
 def _acquire_lock(path):
     """Acquire a non-blocking OS file lock at *path*; return an idempotent release callable.
 
@@ -229,6 +270,24 @@ def run(once=False, max_tickets=None):
         preflight.check(C)
         load_plugins()
         ensure_excludes()
+
+        # Startup: recover a ticket left by a dead run; list other possibly-orphaned tickets.
+        s = load_state()
+        running = s.get("running")
+        marker_tid = running.get("tid") if isinstance(running, dict) else None
+        if isinstance(running, dict) and isinstance(running.get("pid"), int):
+            if not _pid_alive(running["pid"]):
+                rdb = running.get("db")
+                if marker_tid and rdb:
+                    mi = issue(rdb, marker_tid)
+                    if mi.get("status") != "closed" and not (HOLD_LABELS & set(labels(mi))):
+                        set_status(rdb, marker_tid, "open")
+                        log(f"recovered interrupted run: {marker_tid}")
+                s.pop("running", None)
+                save_state(s)
+        for odb, otid in _orphaned_in_progress(skip_tid=marker_tid):
+            log(f"possibly orphaned in_progress: {otid} ({odb})")
+
         done = 0
         while max_tickets is None or done < max_tickets:
             C.reload_if_changed()
@@ -250,6 +309,13 @@ def run(once=False, max_tickets=None):
                 break
             rc = C.roles[role]
             proc = KINDS.get(rc.get("kind", ""))
+            s["running"] = {
+                "db": db,
+                "tid": i["id"],
+                "pid": os.getpid(),
+                "started": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            }
+            save_state(s)
             _current_tid[0] = i["id"]
             try:
                 if not proc:
@@ -265,7 +331,8 @@ def run(once=False, max_tickets=None):
                 needs_human(db, i["id"], "dispatcher error, see log")
             finally:
                 _current_tid[0] = None
-            save_state(s)
+                s.pop("running", None)
+                save_state(s)
             done += 1
             if stop_requested[0]:
                 break

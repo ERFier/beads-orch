@@ -8,6 +8,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 _SRC = str(Path(__file__).parent.parent / "src")
 
 
@@ -86,3 +88,32 @@ def test_normal_workspace_logs_bash_once(workspace):
         line for line in combined.splitlines() if "preflight" in line and "bash" in line
     ]
     assert len(bash_log_lines) == 1
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="cmd/bat shims only exist on Windows")
+def test_cmd_shim_on_agent_tool_warns(workspace, tmp_path):
+    """A .cmd agent tool triggers a preflight warning on Windows; the run is not aborted."""
+    shim_bin = tmp_path / "cmd-shim-bin"
+    shim_bin.mkdir()
+    (shim_bin / "xcmdtool.cmd").write_text("@echo off\nexit /b 0\n")
+
+    extra = """
+[tools.cmd-tool]
+cmd = ["xcmdtool"]
+coauthor = "Test <test@example.invalid>"
+
+[roles.cmd-role]
+level = "repo"
+kind = "work"
+tool = "cmd-tool"
+prompt = "worker.md"
+"""
+    ws = workspace(extra_roles=extra)
+    patched_path = str(shim_bin) + os.pathsep + os.environ.get("PATH", "")
+    r = _orch(ws, "run", "--once", extra_env={"PATH": patched_path})
+    combined = r.stdout + r.stderr
+    assert r.returncode == 0, f"preflight aborted on .cmd tool (should warn, not fail):\n{combined}"
+    assert ".cmd" in combined.lower(), f"expected .cmd mention in preflight output:\n{combined}"
+    assert "cmd.exe" in combined or "batch" in combined, (
+        f"expected cmd.exe/batch-argument reason in preflight output:\n{combined}"
+    )

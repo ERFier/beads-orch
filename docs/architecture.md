@@ -116,3 +116,11 @@ See [security/threat-model.md](security/threat-model.md). In short:
 - **Trusted:** `orch.toml` and plugins (the operator's).
 - **Partly trusted:** prompts and role notes, which are reviewed in their repos.
 - **Untrusted:** agent output, ticket text written by agents, memories, and everything agents read.
+
+**Agent tools as `.cmd`/`.bat` shims (Windows):** When an agent tool's `cmd[0]` resolves via
+`shutil.which` to a `.cmd` or `.bat` file, the untrusted prompt text reaches the shim through
+cmd.exe batch-argument rules, enabling argument injection. `preflight.check` logs a warning when
+this is detected (not a failure); the recommended mitigation is to configure a native executable
+instead. Residual protection: Python 3.11.9+/3.12.3+ rejects unsafe arguments to batch files
+(`subprocess` raises `ValueError`). See R-3 in
+[security/threat-model.md](security/threat-model.md).
