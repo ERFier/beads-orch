@@ -118,7 +118,12 @@ elif "**tester**" in first:
 elif "**security reviewer**" in first:
     res({"status": "approved", "findings": [], "new_threats": [{"threat": "DF-x: deletion event to pipeline, I", "system": True}]})
 elif "**code reviewer**" in first:
-    res({"status": "approved", "findings": []})
+    if "REVIEW: changes_requested" in p:
+        res({"status": "changes_requested", "findings": ["needs improvement"]})
+    else:
+        res({"status": "approved", "findings": []})
+elif "failed repeatedly" in first:
+    res({"status": "done", "created": []})
 elif "You answer a question" in first:
     res({"option": "A", "answer": "per ADR-0001", "general": True, "escalate": False})
 else:
