@@ -267,6 +267,9 @@ def cmd_pending(a):
 
 
 def cmd_approve(a):
+    from . import preflight
+
+    preflight.shell_check(C)
     s = load_state()
     for tid in a.ids:
         db = find_db(tid, s)

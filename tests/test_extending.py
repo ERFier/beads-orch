@@ -121,3 +121,19 @@ def test_loop_safeguards_replans_fragment_listed_by_towncrier(tmp_path, monkeypa
     )
     assert result.returncode == 0, result.stderr
     assert "max_replans" in result.stdout
+
+
+def test_loop_safeguards_env_failures_fragment_listed_by_towncrier(tmp_path, monkeypatch):
+    """towncrier --draft lists the loop-safeguards-env-failures fragment."""
+    import subprocess
+    import sys
+
+    root = Path(__file__).parent.parent
+    result = subprocess.run(
+        [sys.executable, "-m", "towncrier", "build", "--draft", "--version", "0.0.0"],
+        capture_output=True,
+        text=True,
+        cwd=root,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "needs-human" in result.stdout

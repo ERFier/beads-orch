@@ -170,10 +170,12 @@ def next_ticket():
 
 
 def run(once=False, max_tickets=None):
+    from . import preflight
     from .kinds import needs_human
 
     release = _acquire_lock(C.data / "orch.lock")
     try:
+        preflight.check(C)
         load_plugins()
         ensure_excludes()
         done = 0

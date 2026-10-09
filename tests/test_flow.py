@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 
 from beads_orch.state import tstate  # noqa: E402
 
@@ -374,8 +375,8 @@ def test_backlog_links_with_discovered_from(workspace):
     assert i["links"] == [[tid, "discovered-from"]] and i["deps"] == []
 
 
-# Custom tools/roles for env/tool failure tests
-_FAILURE_ROLES = """
+# Custom tools/roles for env/tool failure tests (programs that exist but behave badly)
+_TOOL_ERROR_ROLES = """
 [tools.bad-invocation]
 cmd = ["python", "-c", "import sys; sys.stderr.write('error: unexpected argument'); sys.exit(2)"]
 
@@ -387,17 +388,6 @@ prompt = "worker.md"
 run_tests = false
 review_role = ""
 
-[tools.ghost-tool]
-cmd = ["_orch_nonexistent_program_xyz_"]
-
-[roles.ghost-tool-role]
-level = "repo"
-kind = "work"
-tool = "ghost-tool"
-prompt = "worker.md"
-run_tests = false
-review_role = ""
-
 [tools.bad-exit-tool]
 cmd = ["python", "-c", "import sys; sys.stderr.write('fatal internal error'); sys.exit(2)"]
 
@@ -405,6 +395,21 @@ cmd = ["python", "-c", "import sys; sys.stderr.write('fatal internal error'); sy
 level = "repo"
 kind = "work"
 tool = "bad-exit-tool"
+prompt = "worker.md"
+run_tests = false
+review_role = ""
+"""
+
+# A role whose tool binary is absent (program does not exist on PATH).
+# Preflight (ADR-0006 REQ-5) rejects a workspace with this role configured.
+_GHOST_ROLES = """
+[tools.ghost-tool]
+cmd = ["_orch_nonexistent_program_xyz_"]
+
+[roles.ghost-tool-role]
+level = "repo"
+kind = "work"
+tool = "ghost-tool"
 prompt = "worker.md"
 run_tests = false
 review_role = ""
@@ -444,7 +449,7 @@ def test_env_gate_failure_goes_to_needs_human(workspace):
 
 def test_tool_usage_error_goes_to_needs_human(workspace):
     """A tool that exits with a usage-error stderr → needs-human, no escalation, attempts=0."""
-    ws = workspace(extra_roles=_FAILURE_ROLES)
+    ws = workspace(extra_roles=_TOOL_ERROR_ROLES)
     tid = ws.bd(
         "csaf-toolkit",
         "create",
@@ -468,8 +473,8 @@ def test_tool_usage_error_goes_to_needs_human(workspace):
 
 
 def test_missing_tool_program_does_not_crash_loop(workspace):
-    """A role whose tool binary is absent → needs-human; the loop continues to the next ticket."""
-    ws = workspace(extra_roles=_FAILURE_ROLES)
+    """A role whose tool binary is absent → preflight exits 2; no ticket is dispatched."""
+    ws = workspace(extra_roles=_GHOST_ROLES)
     ghost = ws.bd(
         "csaf-toolkit",
         "create",
@@ -496,14 +501,21 @@ def test_missing_tool_program_does_not_crash_loop(workspace):
         "-p",
         "1",
     )["id"]
-    # run handles both tickets without crashing
-    ws.orch("run", "--max", "2")
-    assert "needs-human" in ws.issues("csaf-toolkit")[ghost]["labels"]
-    st = _state_ticket(ws, "csaf-toolkit", ghost)
-    assert st is not None and st["attempts"] == 0
-    # the normal ticket was also processed (ready-to-merge or already closed)
-    normal_issue = ws.issues("csaf-toolkit")[normal]
-    assert normal_issue["status"] != "open" or "ready-to-merge" in normal_issue["labels"]
+    # preflight rejects the workspace; orch exits 2 before touching any ticket
+    r = subprocess.run(
+        [sys.executable, "-m", "beads_orch", "run", "--max", "2"],
+        cwd=ws.sys,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    assert r.returncode == 2
+    combined = r.stdout + r.stderr
+    assert "_orch_nonexistent_program_xyz_" in combined
+    assert "ghost-tool-role" in combined
+    # neither ticket was dispatched
+    assert ws.issues("csaf-toolkit")[ghost]["status"] == "open"
+    assert ws.issues("csaf-toolkit")[normal]["status"] == "open"
 
 
 def test_bash_env_error_on_second_gate_line_counts_as_code(workspace):
@@ -571,7 +583,7 @@ def test_tool_needs_human_names_the_tool(workspace):
 
     A wrong implementation that omitted the tool name would log a generic message only.
     """
-    ws = workspace(extra_roles=_FAILURE_ROLES)
+    ws = workspace(extra_roles=_TOOL_ERROR_ROLES)
     tid = ws.bd(
         "csaf-toolkit",
         "create",
@@ -598,7 +610,7 @@ def test_agent_classified_failure_counts_attempt(workspace):
     exercises the agent-counted path without waiting for real wall-clock time by using stderr
     that does not match any usage-error pattern.
     """
-    ws = workspace(extra_roles=_FAILURE_ROLES)
+    ws = workspace(extra_roles=_TOOL_ERROR_ROLES)
     tid = ws.bd(
         "csaf-toolkit",
         "create",
@@ -618,3 +630,184 @@ def test_agent_classified_failure_counts_attempt(workspace):
     assert "needs-human" not in i["labels"]
     st = _state_ticket(ws, "csaf-toolkit", tid)
     assert st is not None and st["attempts"] == 1
+
+
+# ------------------------------------------------------------------ escalation scenarios (beads-orch-782.8)
+
+
+def test_red_gate_escalates_simple_to_complex(workspace):
+    """Scenario: Red gate escalates simple to complex.
+
+    impl-simple exhausts max_attempts (always-red gate) → relabeled impl-complex,
+    attempt count reset to zero.
+    """
+    ws = workspace()
+    tid = ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Fail simple ticket",
+        "-t",
+        "task",
+        "-l",
+        "role:impl-simple",
+        "-d",
+        "TEST: false",
+        "-p",
+        "1",
+    )["id"]
+    # 2 dispatches exhaust max_attempts=2 for impl-simple → escalation
+    out = ws.orch("run", "--max", "2")
+    i = ws.issues("csaf-toolkit")[tid]
+    assert "role:impl-complex" in i["labels"]
+    assert "role:impl-simple" not in i["labels"]
+    assert "escalated impl-simple → impl-complex" in out
+    state = json.loads((ws.root / "sys" / ".orchestra" / "state.json").read_text(encoding="utf-8"))
+    ts = state["tickets"][f"csaf-toolkit:{tid}"]
+    assert ts["attempts"] == 0, "attempt count must restart at zero after escalation"
+
+
+def test_last_role_in_chain_sends_needs_human_keeping_role(workspace):
+    """Scenario: Last role in the chain.
+
+    A role without escalate_to exhausts max_attempts → needs-human label added, role unchanged.
+    """
+    ws = workspace(
+        extra_roles='\n[roles.dead-end-impl]\nlevel = "repo"\nkind = "work"\n'
+        'tool = "fake"\nprompt = "worker.md"\nreview_role = ""\n'
+    )
+    tid = ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Fail dead-end ticket",
+        "-t",
+        "task",
+        "-l",
+        "role:dead-end-impl",
+        "-d",
+        "TEST: false",
+        "-p",
+        "1",
+    )["id"]
+    out = ws.orch("run", "--max", "2")
+    i = ws.issues("csaf-toolkit")[tid]
+    assert "needs-human" in i["labels"]
+    assert "role:dead-end-impl" in i["labels"], "role must be kept when there is no escalate_to"
+    assert "needs human — too many failed attempts" in out
+
+
+def test_default_replan_limit_needs_human_after_one_replan(workspace):
+    """Scenario: Replans limited (default limits).
+
+    Always-red gate: escalated impl-simple → impl-complex → replan (once, allowed) →
+    impl-complex again → blocked (replan limit 1 reached) → needs-human.
+    No further agent run starts after needs-human.
+    """
+    ws = workspace()  # no max_replans in config → default 1
+    tid = ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Fail ticket",
+        "-t",
+        "task",
+        "-l",
+        "role:impl-simple",
+        "-d",
+        "TEST: false",
+        "-p",
+        "1",
+    )["id"]
+    # 2 impl-simple + 2 impl-complex + 1 replan + 2 impl-complex = 7 dispatches
+    out = ws.orch("run", "--max", "7")
+    i = ws.issues("csaf-toolkit")[tid]
+    assert "needs-human" in i["labels"]
+    assert "needs human — replan limit reached" in out
+    # exactly one replan was allowed before the limit blocked the second
+    assert out.count("escalated impl-complex → replan") == 1
+    # no further dispatch should touch this ticket (needs-human is in HOLD_LABELS)
+    extra = ws.orch("run", "--once")
+    assert "needs human — replan limit reached" not in extra
+
+
+def test_higher_replan_limit_allows_two_replans(workspace):
+    """Scenario: Higher limit.
+
+    max_replans = 2 → ticket is replanned twice before going to needs-human.
+    """
+    ws = workspace()
+    config_path = ws.root / "sys" / "orch.toml"
+    config_path.write_text(
+        config_path.read_text(encoding="utf-8").replace(
+            "[general]\n", "[general]\nmax_replans = 2\n"
+        ),
+        encoding="utf-8",
+    )
+    tid = ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Fail ticket",
+        "-t",
+        "task",
+        "-l",
+        "role:impl-simple",
+        "-d",
+        "TEST: false",
+        "-p",
+        "1",
+    )["id"]
+    # 2 simple + 2 complex + replan + 2 complex + replan + 2 complex = 10 dispatches
+    out = ws.orch("run", "--max", "10")
+    i = ws.issues("csaf-toolkit")[tid]
+    assert "needs-human" in i["labels"]
+    assert "needs human — replan limit reached" in out
+    assert out.count("escalated impl-complex → replan") == 2, "exactly two replans before the limit"
+
+
+def test_review_rounds_after_replan_sends_needs_human(workspace):
+    """Scenario: Review rounds after a replan.
+
+    A ticket already replanned once keeps getting changes_requested beyond max_review_rounds
+    (default 2) → needs-human instead of being replanned again.
+    """
+    ws = workspace()
+    tid = ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Review-rounds ticket",
+        "-t",
+        "task",
+        "-l",
+        "role:impl-complex",
+        "-d",
+        "TEST: true\nREVIEW: changes_requested",
+        "-p",
+        "1",
+    )["id"]
+    # Pre-seed state as if one replan already happened (replans=1)
+    state_dir = ws.root / "sys" / ".orchestra"
+    state_dir.mkdir(exist_ok=True)
+    (state_dir / "state.json").write_text(
+        json.dumps(
+            {
+                "tickets": {
+                    f"csaf-toolkit:{tid}": {
+                        "attempts": 0,
+                        "review_rounds": 0,
+                        "replans": 1,
+                        "history": [],
+                        "findings": None,
+                        "branch": None,
+                    }
+                },
+                "index": {tid: "csaf-toolkit"},
+                "reviews": {},
+                "wps": {},
+                "notified": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    # 3 impl-complex + 3 reviews; 3rd review triggers escalation blocked by replan limit
+    out = ws.orch("run", "--max", "6")
+    i = ws.issues("csaf-toolkit")[tid]
+    assert "needs-human" in i["labels"]
+    assert "needs human — replan limit reached" in out
