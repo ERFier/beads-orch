@@ -7,6 +7,7 @@ import subprocess
 
 from .beads import bd_close, issue, label_add, label_rm, label_value, role_of, set_role, set_status
 from .config import C, all_dbs, base_of, repo_path
+from .failures import classify_gate
 from .hooks import emit
 from .notify import notify
 from .state import tstate
@@ -142,17 +143,24 @@ def test_cmd(i, db):
 
 
 def run_gate(db, i, path):
+    """Run the acceptance gate. Returns (ok, why, gate_kind).
+
+    gate_kind is "env" for environment/infra failures or "code" for test failures.
+    Callers use gate_kind to route env failures to needs_human without counting an attempt.
+    """
     cmd = test_cmd(i, db)
     if not cmd:
-        return True, ""
+        return True, "", "code"
     try:
         timeout = C.general.get("timeout_s", 3600)
         r = sh(["bash", "-lc", cmd], cwd=path, check=False, timeout=timeout, group=True)
     except subprocess.TimeoutExpired:
-        return False, f"Acceptance gate timed out ({cmd})"
+        return False, f"Acceptance gate timed out ({cmd})", "code"
     if r.returncode:
-        return False, f"Acceptance gate failed ({cmd}):\n{(r.stdout + r.stderr)[-2500:]}"
-    return True, ""
+        output = r.stdout + r.stderr
+        gate_kind = classify_gate(r.returncode, output)
+        return False, f"Acceptance gate failed ({cmd}):\n{output[-2500:]}", gate_kind
+    return True, "", "code"
 
 
 def do_merge(db, tid, s):
@@ -162,7 +170,7 @@ def do_merge(db, tid, s):
     base = base_of(db)
     if not sync_with_base(db, path):
         return False, f"Merging {base} into {branch} conflicts. Merge it and resolve the conflicts."
-    ok, why = run_gate(db, i, path)
+    ok, why, _ = run_gate(db, i, path)
     if not ok:
         return False, f"After merging {base}: {why}"
     rp = repo_path(db)
