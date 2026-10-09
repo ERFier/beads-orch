@@ -397,6 +397,17 @@ tool = "ghost-tool"
 prompt = "worker.md"
 run_tests = false
 review_role = ""
+
+[tools.bad-exit-tool]
+cmd = ["python", "-c", "import sys; sys.stderr.write('fatal internal error'); sys.exit(2)"]
+
+[roles.bad-exit-role]
+level = "repo"
+kind = "work"
+tool = "bad-exit-tool"
+prompt = "worker.md"
+run_tests = false
+review_role = ""
 """
 
 
@@ -493,3 +504,117 @@ def test_missing_tool_program_does_not_crash_loop(workspace):
     # the normal ticket was also processed (ready-to-merge or already closed)
     normal_issue = ws.issues("csaf-toolkit")[normal]
     assert normal_issue["status"] != "open" or "ready-to-merge" in normal_issue["labels"]
+
+
+def test_bash_env_error_on_second_gate_line_counts_as_code(workspace):
+    """REQ-6 case (a): bash env pattern on the SECOND gate-output line is NOT treated as env.
+
+    The classifier inspects only the first non-empty output line; the attempt is counted.
+    A wrong implementation that scanned all output would misclassify this as env (attempts=0).
+    """
+    ws = workspace()
+    # gate: first output line is a test-failure message; second line matches the bash env pattern.
+    gate = (
+        "echo 'FAILED test_foo'"
+        " && echo 'bash: line 1: /x/activate: No such file or directory'"
+        " && false"
+    )
+    tid = ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Some task",
+        "-t",
+        "docs",
+        "-l",
+        "role:arch",
+        "-d",
+        f"TEST: {gate}",
+        "-p",
+        "1",
+    )["id"]
+    ws.orch("run", "--max", "1")
+    i = ws.issues("csaf-toolkit")[tid]
+    # env path sets attempts=0 and adds needs-human — neither must happen here
+    assert "needs-human" not in i["labels"]
+    st = _state_ticket(ws, "csaf-toolkit", tid)
+    assert st is not None and st["attempts"] == 1
+
+
+def test_empty_gate_output_counts_as_code(workspace):
+    """REQ-6 case (d): gate that fails with empty/ambiguous output is classified as code.
+
+    The attempt is counted; the ticket is NOT sent to needs-human.
+    """
+    ws = workspace()
+    tid = ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Some task",
+        "-t",
+        "docs",
+        "-l",
+        "role:arch",
+        "-d",
+        "TEST: false",
+        "-p",
+        "1",
+    )["id"]
+    ws.orch("run", "--max", "1")
+    i = ws.issues("csaf-toolkit")[tid]
+    assert "needs-human" not in i["labels"]
+    st = _state_ticket(ws, "csaf-toolkit", tid)
+    assert st is not None and st["attempts"] == 1
+
+
+def test_tool_needs_human_names_the_tool(workspace):
+    """REQ-6 case (c): the needs-human message names the tool so an operator knows what to fix.
+
+    A wrong implementation that omitted the tool name would log a generic message only.
+    """
+    ws = workspace(extra_roles=_FAILURE_ROLES)
+    tid = ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Some task",
+        "-t",
+        "task",
+        "-l",
+        "role:bad-invocation-role",
+        "-d",
+        "x",
+        "-p",
+        "1",
+    )["id"]
+    out = ws.orch("run", "--max", "1")
+    assert "needs-human" in ws.issues("csaf-toolkit")[tid]["labels"]
+    # the tool name must appear in the log so the operator knows which tool to fix
+    assert "bad-invocation" in out
+
+
+def test_agent_classified_failure_counts_attempt(workspace):
+    """REQ-6 case (c): a tool exit with non-usage-error stderr is classified as 'agent', not 'tool'.
+
+    The same applies when the tool exits slowly (>=60 s with usage-error text); this test
+    exercises the agent-counted path without waiting for real wall-clock time by using stderr
+    that does not match any usage-error pattern.
+    """
+    ws = workspace(extra_roles=_FAILURE_ROLES)
+    tid = ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Some task",
+        "-t",
+        "task",
+        "-l",
+        "role:bad-exit-role",
+        "-d",
+        "x",
+        "-p",
+        "1",
+    )["id"]
+    ws.orch("run", "--max", "1")
+    i = ws.issues("csaf-toolkit")[tid]
+    # agent-classified failures are NOT routed to needs-human; they count as attempts
+    assert "needs-human" not in i["labels"]
+    st = _state_ticket(ws, "csaf-toolkit", tid)
+    assert st is not None and st["attempts"] == 1
