@@ -1,0 +1,68 @@
+{
+  "name": "beads-orch",
+  "build": {
+    "dockerfile": "Dockerfile"
+  },
+  "features": {
+    // Must match the toolchain in tests/fakes/bd-go/go.mod: build.py records
+    // `go version` in tests/fakes/bin/SOURCE.sha256 and CI compares it.
+    "ghcr.io/devcontainers/features/go:1": {
+      "version": "1.27.1"
+    },
+    // For openspec, Codex and opencode (installed in post-create.sh) and Claude Code.
+    "ghcr.io/devcontainers/features/node:1": {
+      "version": "22"
+    },
+    "ghcr.io/anthropics/devcontainer-features/claude-code:1": {},
+    // git's credential helper for HTTPS, once logged in (see CONTRIBUTING.md).
+    "ghcr.io/devcontainers/features/github-cli:1": {}
+  },
+
+  // The source lives in a named volume, not on the host drive: git objects,
+  // worktrees (orch puts them in ../.orch-worktrees, i.e. /workspaces), the
+  // Beads database and pytest's temp repos never touch the Windows file system.
+  "workspaceMount": "source=beads-orch-workspace,target=/workspaces,type=volume",
+  "workspaceFolder": "/workspaces/beads-orch",
+
+  "mounts": [
+    // Logins, settings and sessions of gh and the agents survive a rebuild.
+    "source=beads-orch-gh,target=/home/vscode/.config/gh,type=volume",
+    "source=beads-orch-claude,target=/home/vscode/.claude,type=volume",
+    "source=beads-orch-codex,target=/home/vscode/.codex,type=volume",
+    "source=beads-orch-opencode-config,target=/home/vscode/.config/opencode,type=volume",
+    "source=beads-orch-opencode-data,target=/home/vscode/.local/share/opencode,type=volume"
+  ],
+
+  "remoteEnv": {
+    // Keep ~/.claude.json (the login) inside the persisted directory as well.
+    "CLAUDE_CONFIG_DIR": "/home/vscode/.claude",
+    // post-create.sh clones this into the workspace volume on the first start.
+    "BEADS_ORCH_REPO": "${localEnv:BEADS_ORCH_REPO:https://github.com/tommylehmann/beads-orch.git}",
+    // Release tag for the pipx-installed orch; empty means the newest v* tag.
+    "ORCH_VERSION": "${localEnv:ORCH_VERSION}",
+    // Dev tools only (ruff, pytest, towncrier); the gate venv from orch.toml.
+    "VIRTUAL_ENV": "/home/vscode/.venvs/beads-orch-gate",
+    "PATH": "/home/vscode/.venvs/beads-orch-gate/bin:${containerEnv:PATH}"
+  },
+  "remoteUser": "vscode",
+  "postCreateCommand": "beads-orch-post-create",
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "ms-python.python",
+        "charliermarsh.ruff",
+        "golang.go",
+        "tamasfe.even-better-toml",
+        "EditorConfig.EditorConfig"
+      ],
+      "settings": {
+        "python.defaultInterpreterPath": "/home/vscode/.venvs/beads-orch-gate/bin/python",
+        "python.envFile": "${containerWorkspaceFolder}/.devcontainer/python.env",
+        "python.testing.pytestEnabled": true,
+        "[python]": {
+          "editor.defaultFormatter": "charliermarsh.ruff"
+        }
+      }
+    }
+  }
+}
