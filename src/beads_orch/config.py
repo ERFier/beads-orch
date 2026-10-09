@@ -12,6 +12,8 @@ import tomllib
 from importlib import resources
 from pathlib import Path
 
+from .util import log
+
 CONFIG_NAME = "orch.toml"
 
 
@@ -22,6 +24,7 @@ class Config:
 
     def load(self, path: Path) -> Config:
         path = Path(path).resolve()
+        self._mtime_ns = path.stat().st_mtime_ns
         data = tomllib.loads(path.read_text(encoding="utf-8"))
         self.path, self.home, self.raw = path, path.parent, data
         self.general = data.get("general", {})
@@ -46,6 +49,24 @@ class Config:
         self.orch_cmd = f"{sys.executable} -m beads_orch"
         self.loaded = True
         return self
+
+    def reload_if_changed(self) -> None:
+        """Re-read orch.toml when its mtime changes. Plugins are not reloaded (startup-only)."""
+        try:
+            new_mtime = self.path.stat().st_mtime_ns
+        except OSError:
+            return
+        if new_mtime == self._mtime_ns:
+            return
+        try:
+            fresh = Config().load(self.path)
+        except Exception as exc:  # noqa: BLE001
+            log(f"config reload failed: {exc}")
+            return
+        old_plugins = self.plugins
+        self.__dict__.update(fresh.__dict__)
+        self.plugins = old_plugins  # not reloaded; restart orch to pick up plugin changes
+        log("config reloaded")
 
     def prompt_text(self, name: str) -> str:
         """A prompt from the workspace's prompts_dir if present, else the bundled default."""
