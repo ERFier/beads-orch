@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import copy
 import json
+import os
 import subprocess
 import time
 
@@ -13,21 +15,144 @@ from .util import log
 
 # ------------------------------------------------------------------ state
 
+_DICT_SECTIONS = ("tickets", "reviews", "wps", "index", "specs")
 
-def load_state():
+
+class _State(dict):
+    """dict subclass returned by load_state; carries its own merge base as ._base.
+
+    Behaves as a plain dict in every context (json.dumps, iteration, subscript).
+    The ._base attribute is a deep copy of the state at load time (refreshed after
+    each successful save) so save_state can compute per-entry deltas without a
+    module-level registry that would grow without bound.
+    """
+
+    _base: dict
+
+
+def load_state() -> _State:
     try:
-        s = json.loads(C.state_file.read_text(encoding="utf-8"))
+        raw: dict = json.loads(C.state_file.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        s = {}
+        raw = {}
+    s = _State(raw)
     for k in ("tickets", "reviews", "wps", "index"):
         s.setdefault(k, {})
     s.setdefault("notified", [])
+    s._base = copy.deepcopy(dict(s))
     return s
+
+
+def _acquire_lock(lock_path):
+    """Open lock_path with O_CREAT|O_EXCL; retry ≤ 10 s; steal when mtime > 30 s."""
+    deadline = time.monotonic() + 10.0
+    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+    while True:
+        try:
+            return os.open(lock_path, flags, 0o600)
+        except FileExistsError:
+            try:
+                age = time.time() - os.stat(lock_path).st_mtime
+            except FileNotFoundError:
+                continue
+            if age > 30.0:
+                # Atomic steal: os.rename gives exactly one concurrent caller ownership.
+                # The loser gets OSError and falls through to retry normally, preventing
+                # the check-remove-open race where two callers could both acquire the lock.
+                steal_tmp = str(lock_path) + f".stealing.{os.getpid()}"
+                try:
+                    os.rename(lock_path, steal_tmp)
+                except OSError:
+                    continue
+                try:
+                    os.remove(steal_tmp)
+                except FileNotFoundError:
+                    pass
+                log(f"state: stealing stale lock ({age:.0f}s old)")
+                continue
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"Could not acquire {lock_path} within 10 s") from None
+            time.sleep(0.05)
+
+
+def _release_lock(lock_path, fd):
+    try:
+        os.close(fd)
+    except OSError:
+        pass
+    try:
+        os.remove(lock_path)
+    except FileNotFoundError:
+        pass
 
 
 def save_state(s):
     C.data.mkdir(parents=True, exist_ok=True)
-    C.state_file.write_text(json.dumps(s, indent=2, ensure_ascii=False), encoding="utf-8")
+    lock_path = C.data / "state.lock"
+    fd = _acquire_lock(lock_path)
+    try:
+        try:
+            disk = json.loads(C.state_file.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            disk = {}
+
+        base = getattr(s, "_base", {})
+        merged = copy.deepcopy(disk)
+
+        # Per-entry merge for dict sections.
+        for section in _DICT_SECTIONS:
+            base_sec = base.get(section) or {}
+            s_sec = s.get(section) or {}
+            disk_sec = disk.get(section) or {}
+            merged_sec = merged.setdefault(section, {})
+            for k in set(base_sec) | set(s_sec) | set(disk_sec):
+                in_base = k in base_sec
+                in_s = k in s_sec
+                in_disk = k in disk_sec
+                s_changed = in_s != in_base or (in_s and in_base and s_sec[k] != base_sec[k])
+                disk_changed = in_disk != in_base or (
+                    in_disk and in_base and disk_sec[k] != base_sec[k]
+                )
+                if not s_changed:
+                    continue
+                if disk_changed:
+                    log(f"state: concurrent change to {section}[{k!r}]; s wins")
+                if in_s:
+                    merged_sec[k] = s_sec[k]
+                else:
+                    merged_sec.pop(k, None)
+
+        # notified: set union of disk and s.
+        merged["notified"] = list(set(disk.get("notified") or []) | set(s.get("notified") or []))
+
+        # Top-level scalars (including running): apply s's changes over disk.
+        skip = set(_DICT_SECTIONS) | {"notified"}
+        for k in set(base) | set(s) | set(disk):
+            if k in skip:
+                continue
+            in_base = k in base
+            in_s = k in s
+            in_disk = k in disk
+            s_changed = in_s != in_base or (in_s and in_base and s[k] != base[k])
+            disk_changed = in_disk != in_base or (in_disk and in_base and disk[k] != base[k])
+            if not s_changed:
+                continue
+            if disk_changed:
+                log(f"state: concurrent change to {k!r}; s wins")
+            if in_s:
+                merged[k] = s[k]
+            else:
+                merged.pop(k, None)
+
+        tmp = C.state_file.with_name("state.json.tmp")
+        tmp.write_text(json.dumps(merged, indent=2, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, C.state_file)
+    finally:
+        _release_lock(lock_path, fd)
+
+    # Refresh the base so the next save sees only deltas made after this one.
+    if hasattr(s, "_base"):
+        s._base = copy.deepcopy(merged)
 
 
 def tstate(s, db, tid):
