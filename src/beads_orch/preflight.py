@@ -94,8 +94,16 @@ def check(cfg) -> None:
         resolved = _resolve_one(prog)
         if resolved is None:
             failures.append(f"{prog}: not found on PATH ({label})")
-        elif prog == "bash":
-            bash_path = resolved
+        else:
+            if prog == "bash":
+                bash_path = resolved
+            if label.startswith("tool:") and Path(resolved).suffix.lower() in (".cmd", ".bat"):
+                log(
+                    f"preflight: warning: {label} resolves to {resolved!r},"
+                    " a .cmd/.bat shim; the untrusted prompt reaches it through"
+                    " cmd.exe batch-argument rules"
+                    " (mitigated by Python 3.11.9+/3.12.3+ unsafe-argument rejection)"
+                )
 
     if bash_path:
         log(f"preflight: bash is {bash_path}")

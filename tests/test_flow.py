@@ -282,6 +282,90 @@ def test_approve_after_fixing_branch_merges_and_removes_needs_human(workspace):
     assert "ready-to-merge" not in (i.get("labels") or [])
 
 
+def test_approve_while_main_dirty_holds_ticket(workspace):
+    """REQ-10 edge case: uncommitted tracked changes on main → checkout fault → held, not sent back."""
+    ws = workspace()
+    tid = ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Update readme",
+        "-t",
+        "docs",
+        "-l",
+        "role:arch",
+        "-d",
+        "TEST: true",
+        "-p",
+        "0",
+    )["id"]
+    ws.orch("run", "--max", "1")
+    i_before = ws.issues("csaf-toolkit")[tid]
+    assert "ready-to-merge" in i_before["labels"]
+
+    toolkit = ws.root / "csaf-toolkit"
+    # Modify a tracked file without committing → dirty main checkout
+    (toolkit / "README").write_text("modified but not committed\n")
+
+    out = ws.orch("approve", tid)
+    assert "checkout" in out
+
+    i_mid = ws.issues("csaf-toolkit")[tid]
+    assert "ready-to-merge" in i_mid["labels"]
+    assert "needs-human" in i_mid["labels"]
+    assert "role:arch" in i_mid["labels"]
+    assert i_mid["status"] not in ("open", "closed")  # not sent back, not merged
+
+    # Discard the dirty change → clean main checkout → approve should succeed
+    subprocess.run(["git", "checkout", "--", "README"], cwd=toolkit, check=True)
+    out = ws.orch("approve", tid)
+    assert "merged" in out.lower()
+
+    i = ws.issues("csaf-toolkit")[tid]
+    assert i["status"] == "closed"
+    assert "needs-human" not in (i.get("labels") or [])
+    assert "ready-to-merge" not in (i.get("labels") or [])
+
+
+def test_loop_checkout_fault_holds_when_auto_merge_enabled(workspace):
+    """REQ-10: merge_or_hold path — checkout fault in the loop (require_approval=false) holds the ticket."""
+    ws = workspace()
+    config_path = ws.root / "sys" / "orch.toml"
+    # Switch csaf-toolkit to auto-merge so the loop calls do_merge directly
+    config_path.write_text(
+        config_path.read_text(encoding="utf-8").replace(
+            'require_approval = true\ntest_command = "true"',
+            'require_approval = false\ntest_command = "true"',
+        ),
+        encoding="utf-8",
+    )
+    tid = ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Update readme",
+        "-t",
+        "docs",
+        "-l",
+        "role:arch",
+        "-d",
+        "TEST: true",
+        "-p",
+        "0",
+    )["id"]
+
+    toolkit = ws.root / "csaf-toolkit"
+    # Switch main away so do_merge detects the checkout fault when the loop tries to merge
+    subprocess.run(["git", "checkout", "-b", "other-branch"], cwd=toolkit, check=True)
+
+    out = ws.orch("run", "--max", "1")
+    assert "checkout" in out
+
+    i = ws.issues("csaf-toolkit")[tid]
+    assert "ready-to-merge" in i["labels"]
+    assert "needs-human" in i["labels"]
+    assert "role:arch" in i["labels"]  # role unchanged
+    assert i["status"] not in ("open", "closed")  # not sent back, not merged
+
+
 def test_backlog_idempotent(workspace):
     ws = workspace()
     tid = ws.bd("csaf-toolkit", "create", "Add widget", "-t", "task", "-d", "x", "-p", "1")["id"]
