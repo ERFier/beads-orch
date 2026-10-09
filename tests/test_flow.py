@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 
 from beads_orch.state import tstate  # noqa: E402
@@ -306,3 +307,124 @@ def test_backlog_links_with_discovered_from(workspace):
     i = ws.issues("csaf-toolkit")[new]
     assert i["labels"] == ["backlog"] and i["priority"] == 4 and i["issue_type"] == "bug"
     assert i["links"] == [[tid, "discovered-from"]] and i["deps"] == []
+
+
+# Custom tools/roles for env/tool failure tests
+_FAILURE_ROLES = """
+[tools.bad-invocation]
+cmd = ["python", "-c", "import sys; sys.stderr.write('error: unexpected argument'); sys.exit(2)"]
+
+[roles.bad-invocation-role]
+level = "repo"
+kind = "work"
+tool = "bad-invocation"
+prompt = "worker.md"
+run_tests = false
+review_role = ""
+
+[tools.ghost-tool]
+cmd = ["_orch_nonexistent_program_xyz_"]
+
+[roles.ghost-tool-role]
+level = "repo"
+kind = "work"
+tool = "ghost-tool"
+prompt = "worker.md"
+run_tests = false
+review_role = ""
+"""
+
+
+def _state_ticket(ws, db, tid):
+    """Return the dispatcher state dict for a ticket, or None if the state file is absent."""
+    f = ws.sys / ".orchestra" / "state.json"
+    if not f.exists():
+        return None
+    return json.loads(f.read_text()).get("tickets", {}).get(f"{db}:{tid}")
+
+
+def test_env_gate_failure_goes_to_needs_human(workspace):
+    """A gate command that exits 127 (command not found) → needs-human, attempts unchanged."""
+    ws = workspace()
+    tid = ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Update readme",
+        "-t",
+        "docs",
+        "-l",
+        "role:arch",
+        "-d",
+        "TEST: _orch_nonexistent_gate_command_xyz_",
+        "-p",
+        "1",
+    )["id"]
+    ws.orch("run", "--max", "1")
+    i = ws.issues("csaf-toolkit")[tid]
+    assert "needs-human" in i["labels"]
+    st = _state_ticket(ws, "csaf-toolkit", tid)
+    assert st is not None and st["attempts"] == 0
+
+
+def test_tool_usage_error_goes_to_needs_human(workspace):
+    """A tool that exits with a usage-error stderr → needs-human, no escalation, attempts=0."""
+    ws = workspace(extra_roles=_FAILURE_ROLES)
+    tid = ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Some task",
+        "-t",
+        "task",
+        "-l",
+        "role:bad-invocation-role",
+        "-d",
+        "x",
+        "-p",
+        "1",
+    )["id"]
+    ws.orch("run", "--max", "1")
+    i = ws.issues("csaf-toolkit")[tid]
+    assert "needs-human" in i["labels"]
+    st = _state_ticket(ws, "csaf-toolkit", tid)
+    assert st is not None and st["attempts"] == 0
+    # role must be unchanged (no escalation)
+    assert "role:bad-invocation-role" in i["labels"]
+
+
+def test_missing_tool_program_does_not_crash_loop(workspace):
+    """A role whose tool binary is absent → needs-human; the loop continues to the next ticket."""
+    ws = workspace(extra_roles=_FAILURE_ROLES)
+    ghost = ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Ghost task",
+        "-t",
+        "task",
+        "-l",
+        "role:ghost-tool-role",
+        "-d",
+        "x",
+        "-p",
+        "0",
+    )["id"]
+    normal = ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Update readme",
+        "-t",
+        "docs",
+        "-l",
+        "role:arch",
+        "-d",
+        "TEST: true",
+        "-p",
+        "1",
+    )["id"]
+    # run handles both tickets without crashing
+    ws.orch("run", "--max", "2")
+    assert "needs-human" in ws.issues("csaf-toolkit")[ghost]["labels"]
+    st = _state_ticket(ws, "csaf-toolkit", ghost)
+    assert st is not None and st["attempts"] == 0
+    # the normal ticket was also processed (ready-to-merge or already closed)
+    normal_issue = ws.issues("csaf-toolkit")[normal]
+    assert normal_issue["status"] != "open" or "ready-to-merge" in normal_issue["labels"]
