@@ -74,6 +74,42 @@ The agent answers with `.orch-result.json` in its working directory. Known field
 
 Anything else is ignored. A missing or unparsable file counts as a failed run.
 
+## Failure classification
+
+Every failure is classified by `failures.py` — the single point of truth — into a *kind* that determines the recovery path.
+
+### Gate failures (`classify_gate`)
+
+The acceptance gate produces two kinds:
+
+| Kind | Trigger | Treatment |
+|---|---|---|
+| `env` | Exit code 126/127; or a `bash: …: No such file or directory / command not found / Permission denied` first output line | `needs-human` added; status kept `open`; **no attempt counted** |
+| `code` | Any other non-zero exit | Counted as an attempt; normal replan/escalation path |
+
+### Agent failures (`classify_agent`)
+
+| Kind | Trigger | Treatment |
+|---|---|---|
+| `tool` | `OSError` launching the agent (command missing), or fast exit (< 60 s) with a usage-error message in stderr | `needs-human` added; status kept `open`; **no attempt counted** |
+| `agent` | Any other failure, missing result file, or timeout | Counted as an attempt; normal replan/escalation path |
+
+### Merge failures (`do_merge`)
+
+`orch approve` merges the base branch into the feature branch, re-runs the gate, then merges into the base branch.  Failures have five kinds:
+
+| Kind | Trigger | Treatment |
+|---|---|---|
+| `conflict` | Merging the base branch into the feature branch produces a conflict | Ticket sent back to `open` for rework |
+| `gate` | Gate fails after base merge (`code` failure) | Ticket sent back to `open` for rework |
+| `env` | Gate fails after base merge (`env` failure) | `ready-to-merge` kept; `needs-human` added |
+| `checkout` | Main worktree is on the wrong branch or has uncommitted changes | `ready-to-merge` kept; `needs-human` added |
+| `merge` | `git merge --no-ff` itself fails | Ticket sent back to `open` for rework |
+
+### Human retry
+
+For `env` and `checkout` merge faults the ticket stays `ready-to-merge` so no agent work is lost.  The dispatcher adds `needs-human` and sends a notification.  A human fixes the environment or resolves the checkout state, **removes `needs-human`**, and re-runs `orch approve <ticket-id>` to retry the merge.
+
 ## Security model
 
 See [security/threat-model.md](security/threat-model.md). In short:
