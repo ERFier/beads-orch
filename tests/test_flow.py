@@ -1004,3 +1004,125 @@ def test_review_rounds_after_replan_sends_needs_human(workspace):
     i = ws.issues("csaf-toolkit")[tid]
     assert "needs-human" in i["labels"]
     assert "needs human — replan limit reached" in out
+
+
+# ------------------------------------------------------------------ running marker / recovery (beads-orch-782.22)
+
+
+def test_interrupted_run_recovered_and_orphan_listed(workspace):
+    """REQ-9: A dead-run marker recovers the interrupted ticket; other in_progress role
+    tickets are listed as possibly orphaned without being changed.
+
+    T1 (role:arch, in_progress, blocked dep, dead PID in running marker) → recovered to open,
+    attempts unchanged.  T2 (role:impl-simple, in_progress, no hold) → listed, not changed.
+    """
+    ws = workspace()
+
+    # T1: the "interrupted" ticket. Give it a blocking dep so it won't be dispatched again
+    # after recovery (the loop would find it in ready() otherwise and process it).
+    blocker = ws.bd("csaf-toolkit", "create", "Blocker", "-t", "task", "-d", "x", "-p", "2")["id"]
+    t1 = ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Interrupted task",
+        "-t",
+        "task",
+        "-l",
+        "role:arch",
+        "-d",
+        "TEST: true",
+        "-p",
+        "1",
+    )["id"]
+    ws.bd("csaf-toolkit", "dep", "add", t1, blocker)
+    ws.bd("csaf-toolkit", "update", t1, "--status", "in_progress")
+
+    # T2: another in_progress role ticket — must be listed as orphaned, not changed.
+    t2 = ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Orphaned task",
+        "-t",
+        "task",
+        "-l",
+        "role:impl-simple",
+        "-d",
+        "x",
+        "-p",
+        "2",
+    )["id"]
+    ws.bd("csaf-toolkit", "update", t2, "--status", "in_progress")
+
+    # Obtain a dead PID.
+    dead_proc = subprocess.Popen([sys.executable, "-c", ""])
+    dead_proc.wait(timeout=5)
+    dead_pid = dead_proc.pid
+
+    # Pre-seed state.json: running marker (T1, dead PID) + ticket record with attempts=3.
+    state_dir = ws.root / "sys" / ".orchestra"
+    state_dir.mkdir(exist_ok=True)
+    (state_dir / "state.json").write_text(
+        json.dumps(
+            {
+                "running": {
+                    "db": "csaf-toolkit",
+                    "tid": t1,
+                    "pid": dead_pid,
+                    "started": "2026-01-01T00:00:00",
+                },
+                "tickets": {
+                    f"csaf-toolkit:{t1}": {
+                        "attempts": 3,
+                        "review_rounds": 0,
+                        "replans": 0,
+                        "history": [],
+                        "findings": None,
+                        "branch": None,
+                    }
+                },
+                "index": {t1: "csaf-toolkit"},
+                "reviews": {},
+                "wps": {},
+                "notified": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    out = ws.orch("run", "--once")
+
+    # T1 must be recovered to "open" with attempts unchanged.
+    assert ws.issues("csaf-toolkit")[t1]["status"] == "open"
+    st = _state_ticket(ws, "csaf-toolkit", t1)
+    assert st is not None and st["attempts"] == 3, "recovery must not reset attempts"
+    assert "recovered interrupted run" in out
+    assert t1 in out
+
+    # T2 must be listed as possibly orphaned but not changed.
+    assert ws.issues("csaf-toolkit")[t2]["status"] == "in_progress"
+    assert "possibly orphaned" in out
+    assert t2 in out
+
+
+def test_orphaned_in_progress_shown_in_orch_status(workspace):
+    """orch status lists in_progress tickets with a role label as possibly orphaned."""
+    ws = workspace()
+    tid = ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Orphaned task",
+        "-t",
+        "task",
+        "-l",
+        "role:impl-simple",
+        "-d",
+        "x",
+        "-p",
+        "1",
+    )["id"]
+    ws.bd("csaf-toolkit", "update", tid, "--status", "in_progress")
+
+    out = ws.orch("status")
+
+    assert "Possibly orphaned" in out
+    assert tid in out

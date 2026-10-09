@@ -296,6 +296,8 @@ def cmd_notify(a):
 
 
 def cmd_status(a):
+    from .loop import _orphaned_in_progress
+
     for db in all_dbs():
         items = open_issues(db)
 
@@ -311,6 +313,11 @@ def cmd_status(a):
             print(f"   {x['id']}: {x.get('title', '')}")
     open_h = [q for q in q_all() if not q.get("answer") and q.get("answerer") == "human"]
     print(f"Open questions for you: {len(open_h)}")
+    orphans = _orphaned_in_progress()
+    if orphans:
+        print("Possibly orphaned in_progress:")
+        for odb, otid in orphans:
+            print(f"   {otid} ({odb})")
 
 
 def cmd_prompts(a):
