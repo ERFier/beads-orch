@@ -490,3 +490,22 @@ def test_denylist_matcher_catches_poison():
     assert _scan_for_denylist("this prompt is tailored for csaf workflows") == "csaf"
     assert _scan_for_denylist("CSAF integration") == "csaf"
     assert _scan_for_denylist("no project names here") is None
+
+
+# ---------------------------------------------------------------- max_replans comment in template
+
+
+def test_single_repo_init_contains_max_replans_comment(tmp_path, monkeypatch):
+    """orch init writes a commented max_replans line under [general]."""
+    _make_single_repo(tmp_path)
+    _run_init(monkeypatch, tmp_path)
+    text = (tmp_path / "orch.toml").read_text(encoding="utf-8")
+    assert "# max_replans" in text
+
+
+def test_bundled_template_contains_max_replans_comment():
+    """The bundled orch.toml template contains the commented max_replans line."""
+    from importlib import resources
+
+    tmpl = resources.files("beads_orch").joinpath("templates/orch.toml").read_text(encoding="utf-8")
+    assert "# max_replans" in tmpl
