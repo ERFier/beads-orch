@@ -874,6 +874,16 @@ def _send_interrupt(p):
         p.send_signal(signal.SIGINT)
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason=(
+        "On Windows, CTRL_BREAK_EVENT propagates to the whole process group; bd.EXE "
+        "spawned by orch during dispatch may still be running when the event arrives and "
+        "exits STATUS_CONTROL_C_EXIT, making the ticket route to needs-human instead of "
+        "awaiting-review.  The one-interrupt flow is tested on POSIX where send_signal(SIGINT) "
+        "is delivered only to orch's PID."
+    ),
+)
 def test_sigint_one_finishes_ticket_exits_0(workspace):
     """First interrupt: the sleeping ticket finishes, orch exits 0, the next ticket is not started."""
     ws = workspace()
