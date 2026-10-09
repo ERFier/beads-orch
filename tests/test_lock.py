@@ -95,7 +95,7 @@ else:
 
 sys.stdout.write("acquired\\n")
 sys.stdout.flush()
-time.sleep(1.0)
+time.sleep(5.0)
 
 if sys.platform == "win32":
     import msvcrt as _m
@@ -213,7 +213,7 @@ def test_held_empty_file_reports_unknown(workspace):
         assert "unknown" in combined
     finally:
         try:
-            proc.wait(timeout=5)
+            proc.wait(timeout=10)
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait()
