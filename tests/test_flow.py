@@ -212,6 +212,71 @@ def test_merge_conflict_on_approve_sends_ticket_back(workspace):
     assert i["status"] == "open" and "ready-to-merge" not in i["labels"]
 
 
+def test_approve_while_main_on_wrong_branch_holds_ticket(workspace):
+    ws = workspace()
+    tid = ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Update readme",
+        "-t",
+        "docs",
+        "-l",
+        "role:arch",
+        "-d",
+        "TEST: true",
+        "-p",
+        "0",
+    )["id"]
+    ws.orch("run", "--max", "1")
+    i_before = ws.issues("csaf-toolkit")[tid]
+    assert "ready-to-merge" in i_before["labels"]
+
+    toolkit = ws.root / "csaf-toolkit"
+    subprocess.run(["git", "checkout", "-b", "other-branch"], cwd=toolkit, check=True)
+
+    out = ws.orch("approve", tid)
+    assert "checkout" in out
+
+    i = ws.issues("csaf-toolkit")[tid]
+    assert "ready-to-merge" in i["labels"]
+    assert "needs-human" in i["labels"]
+    assert "role:arch" in i["labels"]
+    assert i["status"] not in ("open", "closed")  # not reopened, not merged
+
+
+def test_approve_after_fixing_branch_merges_and_removes_needs_human(workspace):
+    ws = workspace()
+    tid = ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Update readme",
+        "-t",
+        "docs",
+        "-l",
+        "role:arch",
+        "-d",
+        "TEST: true",
+        "-p",
+        "0",
+    )["id"]
+    ws.orch("run", "--max", "1")
+    toolkit = ws.root / "csaf-toolkit"
+    subprocess.run(["git", "checkout", "-b", "other-branch"], cwd=toolkit, check=True)
+    ws.orch("approve", tid)
+    i_mid = ws.issues("csaf-toolkit")[tid]
+    assert "needs-human" in i_mid["labels"]
+    assert "ready-to-merge" in i_mid["labels"]
+
+    subprocess.run(["git", "checkout", "develop"], cwd=toolkit, check=True)
+    out = ws.orch("approve", tid)
+    assert "merged" in out.lower()
+
+    i = ws.issues("csaf-toolkit")[tid]
+    assert i["status"] == "closed"
+    assert "needs-human" not in (i.get("labels") or [])
+    assert "ready-to-merge" not in (i.get("labels") or [])
+
+
 def test_backlog_idempotent(workspace):
     ws = workspace()
     tid = ws.bd("csaf-toolkit", "create", "Add widget", "-t", "task", "-d", "x", "-p", "1")["id"]
