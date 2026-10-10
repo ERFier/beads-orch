@@ -507,3 +507,24 @@ def test_orch_commands_still_require_free_text(monkeypatch, capsys, sub, flag):
         cli.main(args)
     assert e.value.code == 2
     assert flag in capsys.readouterr().err
+
+
+def test_replayed_ask_files_question_once(workspace, tmp_path, monkeypatch):
+    ws = workspace()
+    tid = ws.bd("csaf-toolkit", "create", "Worker task")["id"]
+    config, log, qdir = stdin_env(ws, tmp_path, monkeypatch)
+    log.unlink(missing_ok=True)
+    obj = {"question": "Which one?", "context": "c", "option": ["A=x", "B=y"], "suggest": "A"}
+    args = ("ask", "--blocks", tid, "--answerer", "opus")
+    first = run_agentcli(tmp_path, *args, data=json.dumps(obj).encode(), config=config)
+    second = run_agentcli(tmp_path, *args, data=json.dumps(obj).encode(), config=config)
+    argv = ["--question", "Which one?", "--context", "c", "--option", "A=x"]
+    argv += ["--option", "B=y", "--suggest", "A"]
+    third = run_agentcli(tmp_path, *args, *argv, config=config)
+    assert first.returncode == second.returncode == third.returncode == 0
+    assert first.stdout == second.stdout == third.stdout
+    assert len(creates(log)) == 1
+    assert len(list(qdir.glob("*.json"))) == 1
+    other = dict(obj, suggest="B")
+    run_agentcli(tmp_path, *args, data=json.dumps(other).encode(), config=config)
+    assert len(creates(log)) == 2
