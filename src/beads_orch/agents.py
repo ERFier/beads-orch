@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.metadata
 import json
 import os
+import stat
 import subprocess
 import sys
 import tempfile
@@ -238,7 +239,7 @@ def _package_files(pkg_dir: Path) -> tuple[tuple[str, int, int], ...]:
                 st = path.stat()
             except OSError:
                 continue
-            if not os.path.isfile(path):
+            if not stat.S_ISREG(st.st_mode):
                 continue
             rows.append((path.relative_to(pkg_dir).as_posix(), st.st_size, st.st_mtime_ns))
     return tuple(sorted(rows))

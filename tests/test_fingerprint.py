@@ -99,9 +99,15 @@ def test_files_are_relative_posix_sorted(pkg):
     assert files[0][1] == len("x = 1\n")
 
 
-def test_vanished_file_and_non_regular_skipped(pkg, monkeypatch):
+def test_broken_and_directory_symlinks_skipped(pkg):
     (pkg / "link").symlink_to(pkg / "missing")
     (pkg / "dirlink").symlink_to(pkg / "sub")
+    assert [f[0] for f in agents._package_files(pkg)] == ["a.py", "sub/b.txt"]
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs mkfifo")
+def test_non_regular_file_skipped(pkg):
+    os.mkfifo(pkg / "fifo")
     assert [f[0] for f in agents._package_files(pkg)] == ["a.py", "sub/b.txt"]
 
 
