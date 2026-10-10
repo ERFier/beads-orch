@@ -135,7 +135,7 @@ escalate_to = "impl-complex"
 [roles.impl-codex]
 level = "repo"
 kind = "work"
-tool = "codex"
+tool = "claude-sonnet"   # Codex disabled for now (beads-orch-h5y): codex-cli 0.162 dropped --full-auto
 prompt = "worker.md"
 notes = "implementer"
 review_role = "review"
