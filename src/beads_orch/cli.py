@@ -26,7 +26,16 @@ from .config import CONFIG_NAME, C, all_dbs, base_of, find_config, root_of
 from .gitops import do_merge, hold_after_env_fault, reopen_after_merge_failure
 from .hooks import load_plugins
 from .notify import notify
-from .state import load_state, q_all, q_by_any_id, q_format, q_save, record_answer, save_state
+from .state import (
+    load_state,
+    q_all,
+    q_by_any_id,
+    q_format,
+    q_open_for,
+    q_save,
+    record_answer,
+    save_state,
+)
 from .util import git
 
 
@@ -199,6 +208,11 @@ def cmd_ask(a):
         "answer": None,
         "mirror": None,
     }
+    same = ("db", "blocks", "question", "context", "options", "suggest", "answerer")
+    for old in q_open_for(db, a.blocks):
+        if all(old.get(k) == q[k] for k in same):
+            print(f"Question {old['id']} created. Stop working now.")  # idempotent replay
+            return
     answerer = "opus" if a.answerer == "system" and db == C.system else a.answerer
     lbl = {
         "opus": "role:answer-system" if db == C.system else "role:answer-opus",
