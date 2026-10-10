@@ -91,7 +91,7 @@ On start (and via `orch status`) any `in_progress` ticket with a `role:` label a
 The dispatcher gives an agent:
 - a prompt (role prompt + project role notes + ticket context),
 - a working directory,
-- the environment variables `ORCH_DB`, `ORCH_TICKET`, `ORCH_CONFIG` and `BEADS_DIR`.
+- the environment variables `ORCH_DB`, `ORCH_TICKET`, `BEADS_DIR`, `ORCH_AGENT_CONFIG` and `ORCH_RUN_ID`, with `<data_dir>/bin` (the `orch-agent` wrapper) first on `PATH`. `ORCH_CONFIG` is not passed (see "Agent environment" in [extending.md](extending.md)).
 
 The agent answers with `.orch-result.json` in its working directory. Known fields:
 - `status`: `done`, `failed`, `defect`, `approved` or `changes_requested`
@@ -143,6 +143,8 @@ See [security/threat-model.md](security/threat-model.md). In short:
 - **Trusted:** `orch.toml` and plugins (the operator's).
 - **Partly trusted:** prompts and role notes, which are reviewed in their repos.
 - **Untrusted:** agent output, ticket text written by agents, memories, and everything agents read.
+- **Scrubbed agent environment (ADR-0007):** agents run without `ORCH_CONFIG`, `VIRTUAL_ENV`, `PYTHONHOME`, `PYTHONPATH` and orch's scripts directory on `PATH`; they call back only through the `orch-agent` wrapper.
+- **Refusal guard (ADR-0007):** inside an agent run, the dispatcher commands `run`, `plan`, `approve`, `answer`, `notify` and `spec` refuse to act when the resolved config path is the run's own `orch.toml`.
 
 **Agent tools as `.cmd`/`.bat` shims (Windows):** When an agent tool's `cmd[0]` resolves via
 `shutil.which` to a `.cmd` or `.bat` file, the untrusted prompt text reaches the shim through
