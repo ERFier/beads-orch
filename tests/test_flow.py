@@ -536,6 +536,36 @@ def test_env_gate_failure_goes_to_needs_human(workspace):
     assert st is not None and st["attempts"] == 0
 
 
+def test_missing_venv_activation_reports_shells_message(workspace):
+    """environment-failures spec, 'Venv activation missing': labeled needs-human WITH the shell's message.
+
+    The gate sources a file that does not exist; attempts stay 0, and the shell's own message
+    ("No such file or directory") must reach the log and the ticket's history, not only the
+    header line of the gate failure.
+    """
+    ws = workspace()
+    missing = ws.root / "no-such-venv" / "bin" / "activate"
+    tid = ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Update readme",
+        "-t",
+        "docs",
+        "-l",
+        "role:arch",
+        "-d",
+        f"TEST: . {missing} && true",
+        "-p",
+        "1",
+    )["id"]
+    out = ws.orch("run", "--once")
+    assert "needs-human" in ws.issues("csaf-toolkit")[tid]["labels"]
+    st = _state_ticket(ws, "csaf-toolkit", tid)
+    assert st is not None and st["attempts"] == 0
+    assert "No such file or directory" in out, out
+    assert any("No such file or directory" in h for h in st["history"]), st["history"]
+
+
 def test_tool_usage_error_goes_to_needs_human(workspace):
     """A tool that exits with a usage-error stderr → needs-human, no escalation, attempts=0."""
     ws = workspace(extra_roles=_TOOL_ERROR_ROLES)
