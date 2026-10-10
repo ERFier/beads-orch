@@ -151,3 +151,73 @@ def test_sh_starts_children_in_their_own_process_group(monkeypatch, tmp_path):
         assert seen.get("creationflags", 0) & subprocess.CREATE_NEW_PROCESS_GROUP
     else:
         assert seen.get("start_new_session") is True
+
+
+def _venv_sub() -> str:
+    return "Scripts" if sys.platform == "win32" else "bin"
+
+
+def test_scrub_env_removes_vars_and_orch_paths(tmp_path):
+    import sysconfig
+
+    sep = os.pathsep
+    venv = str(tmp_path / ".venv")
+    scripts = sysconfig.get_path("scripts")
+    env = {
+        "VIRTUAL_ENV": venv,
+        "PATH": sep.join([os.path.join(venv, _venv_sub()), scripts, "/usr/bin", "/opt/x"]),
+        "ORCH_CONFIG": "c",
+        "PYTHONPATH": "p",
+        "PYTHONHOME": "h",
+        "FOO": "1",
+    }
+    before = dict(env)
+    out = util.scrub_env(env, pathlib.Path("/d/bin"))
+    for name in util.SCRUBBED_VARS:
+        assert name not in out
+    assert out["PATH"] == sep.join([str(pathlib.Path("/d/bin")), "/usr/bin", "/opt/x"])
+    assert out["FOO"] == "1"
+    assert env == before
+
+
+def test_scrub_env_without_venv_keeps_other_entries_in_order():
+    sep = os.pathsep
+    env = {"PATH": sep.join(["/a", "/b", "/c"])}
+    out = util.scrub_env(env, pathlib.Path("/d/bin"))
+    assert out["PATH"] == sep.join([str(pathlib.Path("/d/bin")), "/a", "/b", "/c"])
+
+
+def test_scrub_env_drops_symlink_to_scripts_dir(tmp_path):
+    import sysconfig
+
+    link = tmp_path / "link"
+    try:
+        link.symlink_to(sysconfig.get_path("scripts"), target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks unavailable")
+    env = {"PATH": os.pathsep.join(["/a", str(link), "/b"])}
+    out = util.scrub_env(env, tmp_path / "bin")
+    assert out["PATH"] == os.pathsep.join([str(tmp_path / "bin"), "/a", "/b"])
+
+
+def test_scrub_env_empty_entries_and_missing_path(tmp_path):
+    sep = os.pathsep
+    out = util.scrub_env({"PATH": sep.join(["/a", "", "/b"])}, tmp_path)
+    assert out["PATH"] == sep.join([str(tmp_path), "/a", "", "/b"])
+    assert util.scrub_env({}, tmp_path)["PATH"] == str(tmp_path)
+
+
+def test_sh_scrub_changes_child_environment(monkeypatch, tmp_path):
+    monkeypatch.setenv("VIRTUAL_ENV", str(tmp_path / "venv"))
+    monkeypatch.setenv("ORCH_CONFIG", "c")
+    cmd = [sys.executable, "-c", "import os,json;print(json.dumps(dict(os.environ)))"]
+    import json
+
+    plain = json.loads(util.sh(cmd, cwd=tmp_path).stdout)
+    assert plain["VIRTUAL_ENV"] and plain["ORCH_CONFIG"] == "c"
+    scrubbed = json.loads(
+        util.sh(cmd, cwd=tmp_path, scrub=tmp_path / "bin", extra_env={"ORCH_DB": "x"}).stdout
+    )
+    assert "VIRTUAL_ENV" not in scrubbed and "ORCH_CONFIG" not in scrubbed
+    assert scrubbed["ORCH_DB"] == "x"
+    assert scrubbed["PATH"].startswith(str(tmp_path / "bin"))

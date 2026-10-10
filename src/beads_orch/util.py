@@ -6,8 +6,12 @@ import os
 import shutil
 import subprocess
 import sys
+import sysconfig
 import threading
 import time
+from pathlib import Path
+
+SCRUBBED_VARS = ("ORCH_CONFIG", "VIRTUAL_ENV", "PYTHONHOME", "PYTHONPATH")
 
 
 def log(msg: str) -> None:
@@ -79,9 +83,37 @@ def own_group() -> dict:
     return {"start_new_session": True}
 
 
-def sh(cmd, cwd, check=True, timeout=None, extra_env=None, group=False):
+def _norm(path: str) -> str:
+    return os.path.normcase(os.path.realpath(path))
+
+
+def scrub_env(env: dict[str, str], bin_dir: Path) -> dict[str, str]:
+    """Return a copy of env without orch's Python environment (ADR-0007 Decision 3).
+
+    Removes SCRUBBED_VARS, drops PATH entries that resolve to the running interpreter's scripts
+    directory or to the virtualenv's bin/Scripts directory, and prepends bin_dir.
+    """
+    out = {k: v for k, v in env.items() if k not in SCRUBBED_VARS}
+    drop = {_norm(sysconfig.get_path("scripts"))}
+    venv = env.get("VIRTUAL_ENV")
+    if venv:
+        drop.add(_norm(os.path.join(venv, "Scripts" if sys.platform == "win32" else "bin")))
+    entries = env.get("PATH", "").split(os.pathsep) if env.get("PATH") else []
+    kept = [e for e in entries if not e or _norm(e) not in drop]
+    out["PATH"] = os.pathsep.join([str(bin_dir), *kept])
+    return out
+
+
+def sh(cmd, cwd, check=True, timeout=None, extra_env=None, group=False, scrub=None):
+    """Run cmd and capture its output.
+
+    scrub: Path of <data_dir>/bin for agent runs (ADR-0007 Decision 3); only agents.run_agent
+    passes it.
+    """
     cmd = resolve(cmd)
     env = os.environ.copy()
+    if scrub is not None:
+        env = scrub_env(env, scrub)
     env.update(extra_env or {})
     if not group:
         return subprocess.run(
