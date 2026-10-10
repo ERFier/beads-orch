@@ -83,7 +83,7 @@ Agents run in a scrubbed environment and call orch back through a generated wrap
 
 **The wrapper:** `<data_dir>/bin/orch-agent` is rewritten at every `orch run` start. It pins the package import path (`PYTHONPATH`) for its own process only, so the agent environment itself keeps no `PYTHONPATH`. It offers `ask`, `backlog` and `result`. Outside an agent run, `orch-agent` exits with a message pointing to `orch ask` and `orch backlog`. `ask` and `backlog` are idempotent: a replayed call with identical values reuses the existing open question or finding.
 
-**Refused commands:** inside an agent run against the same `orch.toml`, the dispatcher commands `run`, `plan`, `approve`, `answer`, `notify` and `spec` refuse to act.
+**Refused commands:** inside an agent run against the same `orch.toml`, the dispatcher commands `run`, `plan`, `approve`, `answer` and `notify` refuse to act.
 
 **Migration:** agents no longer get `ORCH_CONFIG`. Custom prompt lines such as `$ORCH ask ...` and `$ORCH backlog ...` keep working. Prompts that hard-code `python -m beads_orch` still work but reveal the install; use `$ORCH` instead.
 

@@ -468,7 +468,7 @@ def build_parser():
     return p
 
 
-REFUSED_IN_AGENT_RUN = frozenset({"run", "plan", "approve", "answer", "notify", "spec"})
+REFUSED_IN_AGENT_RUN = frozenset({"run", "plan", "approve", "answer", "notify"})
 AGENT_RUN_REFUSAL = "dispatcher commands are not available inside an agent run"
 
 

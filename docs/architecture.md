@@ -157,7 +157,7 @@ See [security/threat-model.md](security/threat-model.md). In short:
 - **Untrusted:** agent output, ticket text written by agents, memories, and everything agents read.
 - **Accepted risk and deployment assumption:** a ticket's `TEST:` line runs via `bash -lc` in the ticket's worktree with the dispatcher's rights, and the dispatcher is assumed to run in a container or VM with only the workspace mounted. Workspace owners find both, plus "keep `[workspace] root` relative" and "local filesystem only", in the README section [Security assumptions](../README.md#security-assumptions).
 - **Scrubbed agent environment (ADR-0007):** agents run without `ORCH_CONFIG`, `VIRTUAL_ENV`, `PYTHONHOME`, `PYTHONPATH` and orch's scripts directory on `PATH`; they call back only through the `orch-agent` wrapper.
-- **Refusal guard (ADR-0007):** inside an agent run, the dispatcher commands `run`, `plan`, `approve`, `answer`, `notify` and `spec` refuse to act when the resolved config path is the run's own `orch.toml`.
+- **Refusal guard (ADR-0007):** inside an agent run, the dispatcher commands `run`, `plan`, `approve`, `answer` and `notify` refuse to act when the resolved config path is the run's own `orch.toml`.
 
 **Agent tools as `.cmd`/`.bat` shims (Windows):** When an agent tool's `cmd[0]` resolves via
 `shutil.which` to a `.cmd` or `.bat` file, the untrusted prompt text reaches the shim through
