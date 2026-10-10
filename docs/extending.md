@@ -87,6 +87,28 @@ Agents run in a scrubbed environment and call orch back through a generated wrap
 
 **Migration:** agents no longer get `ORCH_CONFIG`. Custom prompt lines such as `$ORCH ask ...` and `$ORCH backlog ...` keep working. Prompts that hard-code `python -m beads_orch` still work but reveal the install; use `$ORCH` instead.
 
+### orch-agent result
+
+Agents write their result file with `orch-agent result`. There are two forms. With a JSON object on stdin (used when stdin is not a terminal and `--status` is absent):
+
+```sh
+orch-agent result <<'EOF'
+{"status": "done", "summary": "Added the parser and two tests"}
+EOF
+```
+
+or with options, for a status and an optional summary only:
+
+```sh
+orch-agent result --status done --summary "Added the parser and two tests"
+```
+
+- **Where:** `.orch-result.json` at the git top level of the current directory, or in the current directory outside a git work tree.
+- **Validation:** the input must be one JSON object with a string `status`. Invalid input exits non-zero (exit code 2) with the line, column and an excerpt of the error, and writes nothing.
+- **Replace, not append:** every call atomically replaces the file, so repeating it (a replayed run) gives the same result.
+- **Hand-written files:** custom prompts may still write `$RESULT_FILE` by hand. If orch cannot read such a file, it logs `result file invalid: …` with the reason instead of a generic "agent run failed".
+- **Fields:** the other result fields (for example the answerer's `option`, `answer`, `general`, `escalate`, `reason`) are described by each role's prompt; the answerer result carries `"status": "done"`.
+
 ## 3. Plugins: new kinds and hooks
 
 List plugins in `orch.toml`:
