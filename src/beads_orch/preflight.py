@@ -6,7 +6,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from .util import log, resolve
+from .util import log, own_group, resolve
 
 
 def _resolve_one(prog: str) -> str | None:
@@ -25,6 +25,7 @@ def _shell_probe(bash_path: str) -> list[str]:
             [bash_path, "-lc", "test -f .orch-preflight"],
             cwd=tmp,
             capture_output=True,
+            **own_group(),
         )
         if r.returncode != 0:
             return [f"bash: ignores working directory (probe dir: {tmpdir!r})"]

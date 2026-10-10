@@ -68,6 +68,17 @@ def _drain(stream, buf: list) -> None:
         pass
 
 
+def own_group() -> dict:
+    """Popen kwargs that start a child in its own process group (Windows) or session (POSIX).
+
+    The console interrupt (Ctrl+C, Ctrl+Break) then reaches only orch, whose handler decides
+    how to stop; a bd or git call that happens to run at that moment is not killed with it.
+    """
+    if sys.platform == "win32":
+        return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+    return {"start_new_session": True}
+
+
 def sh(cmd, cwd, check=True, timeout=None, extra_env=None, group=False):
     cmd = resolve(cmd)
     env = os.environ.copy()
@@ -83,6 +94,7 @@ def sh(cmd, cwd, check=True, timeout=None, extra_env=None, group=False):
             errors="replace",
             check=check,
             timeout=timeout,
+            **own_group(),
         )
     popen_kwargs = {
         "cwd": cwd,
@@ -91,11 +103,8 @@ def sh(cmd, cwd, check=True, timeout=None, extra_env=None, group=False):
         "stderr": subprocess.PIPE,
         "encoding": "utf-8",
         "errors": "replace",
+        **own_group(),
     }
-    if sys.platform == "win32":
-        popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
-    else:
-        popen_kwargs["start_new_session"] = True
     p = subprocess.Popen(cmd, **popen_kwargs)
 
     out_buf: list[str] = []
