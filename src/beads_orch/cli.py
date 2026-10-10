@@ -345,19 +345,22 @@ def cmd_prompts(a):
         print(f"copied {n}")
 
 
-def add_ask_args(x: argparse.ArgumentParser) -> None:
+def add_ask_args(x: argparse.ArgumentParser, *, free_text_required: bool = True) -> None:
+    # free_text_required=False (orch-agent) leaves the free-text options unset (None) so that
+    # agentcli can tell "absent" from "empty" before it reads them from stdin (ADR-0008).
+    text_default = "" if free_text_required else None
     x.add_argument("--blocks", required=True)
-    x.add_argument("--question", required=True)
-    x.add_argument("--context", default="")
-    x.add_argument("--option", action="append", default=[])
-    x.add_argument("--suggest", default="")
+    x.add_argument("--question", required=free_text_required)
+    x.add_argument("--context", default=text_default)
+    x.add_argument("--option", action="append", default=[] if free_text_required else None)
+    x.add_argument("--suggest", default=text_default)
     x.add_argument("--answerer", choices=["opus", "human", "system"], default="opus")
     x.add_argument("--db")
 
 
-def add_backlog_args(x: argparse.ArgumentParser) -> None:
-    x.add_argument("--title", required=True)
-    x.add_argument("--details", default="")
+def add_backlog_args(x: argparse.ArgumentParser, *, free_text_required: bool = True) -> None:
+    x.add_argument("--title", required=free_text_required)
+    x.add_argument("--details", default="" if free_text_required else None)
     x.add_argument("--from", dest="from_")
     x.add_argument("--type", default="task", choices=["task", "bug", "feature", "chore"])
     x.add_argument("--db")
