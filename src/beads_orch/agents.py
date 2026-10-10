@@ -16,7 +16,7 @@ from string import Template
 
 import beads_orch
 
-from .beads import bd_env
+from .beads import HOLD_LABELS, bd, bd_env, issue, label_add, labels, set_status
 from .config import C, base_of, level_of, repo_path, root_of
 from .failures import classify_agent
 from .gitops import RESULT_NAME
@@ -115,7 +115,71 @@ class InstallChanged(Exception):
         self.detail = detail
 
 
-def run_agent(db, tool, prompt, cwd, tid, add_dirs=()):
+def guarded_state(i: dict, keep_role_labels: bool) -> tuple[str, str, frozenset[str]]:
+    """(status, assignee, orch-owned labels) of a ticket: what an agent run must not change."""
+    owned = frozenset(
+        lb
+        for lb in labels(i)
+        if lb in HOLD_LABELS or (not keep_role_labels and lb.startswith("role:"))
+    )
+    return i.get("status") or "", i.get("assignee") or "", owned
+
+
+def _cut(v) -> str:
+    return repr(v)[:80]
+
+
+def restore_ticket(db: str, tid: str, before: tuple, keep_role_labels: bool) -> str | None:
+    """Undo what the agent changed on the run's ticket; only snapshot values reach `bd`.
+
+    Returns one line describing the restore, or None when nothing differed. A failing `bd`
+    call is logged and never raised.
+    """
+    try:
+        now = guarded_state(issue(db, tid), keep_role_labels)
+    except (subprocess.CalledProcessError, OSError, ValueError) as e:
+        log(f"{tid}: restoring failed: could not read the ticket ({type(e).__name__})")
+        return None
+    old_status, old_assignee, old_labels = before
+    status, assignee, cur_labels = now
+    changes = []
+    failed = []
+
+    def attempt(field, *calls):
+        for call in calls:
+            try:
+                call()
+            except (subprocess.CalledProcessError, OSError) as e:
+                code = getattr(e, "returncode", type(e).__name__)
+                log(f"{tid}: restoring {field} failed: {code}")
+                if field not in failed:
+                    failed.append(field)
+                return
+
+    if status != old_status:
+        changes.append(f"status from {_cut(old_status)} to {_cut(status)}")
+        steps = [lambda: set_status(db, tid, old_status)]
+        if status == "closed":
+            steps.insert(0, lambda: bd(db, "reopen", tid))
+        attempt("status", *steps)
+    if assignee != old_assignee:
+        changes.append(f"assignee from {_cut(old_assignee)} to {_cut(assignee)}")
+        attempt("assignee", lambda: bd(db, "update", tid, f"--assignee={old_assignee}"))
+    for lb in sorted(old_labels - cur_labels):
+        changes.append(f"removed label {_cut(lb)}")
+        attempt("label", lambda lb=lb: label_add(db, tid, lb))
+    for lb in sorted(cur_labels - old_labels):
+        changes.append(f"added label {_cut(lb)}")
+        attempt("label", lambda lb=lb: bd(db, "label", "remove", tid, lb))
+    if not changes:
+        return None
+    done = "orch restored them"
+    if failed:
+        done += " except " + ", ".join(failed)
+    return "Agent changed " + ", ".join(changes) + "; " + done
+
+
+def run_agent(db, tool, prompt, cwd, tid, add_dirs=(), *, keep_role_labels=False):
     """Run one headless agent. Its only structured output is the result file, read as data.
 
     Returns (ok, res, meta) where meta["kind"] is "agent", "tool", or "env"
@@ -127,6 +191,11 @@ def run_agent(db, tool, prompt, cwd, tid, add_dirs=()):
         cmd += [t["add_dir_flag"], str(d)]
     rf = Path(cwd) / RESULT_NAME
     rf.unlink(missing_ok=True)
+    try:
+        snapshot = guarded_state(issue(db, tid), keep_role_labels)
+    except (subprocess.CalledProcessError, OSError, ValueError):
+        snapshot = None
+        log(f"{tid}: could not snapshot the ticket; it will not be restored")
     try:
         before = install_fingerprint()
     except Exception as e:
@@ -171,7 +240,17 @@ def run_agent(db, tool, prompt, cwd, tid, add_dirs=()):
         logf.write_text(f"TOOL ERROR\n{e}", encoding="utf-8")
         ok = False
         exc = e
+    except KeyboardInterrupt:
+        # REQ-21 also covers an interrupt: sh has ended the leftovers; restore, then re-raise.
+        note = restore_ticket(db, tid, snapshot, keep_role_labels) if snapshot else None
+        if note:
+            log(f"{tid}: {note}")
+        raise
     seconds = time.time() - t0
+    # REQ-21: end leftovers (sh above), restore the ticket, check the install, then read the result.
+    restored = restore_ticket(db, tid, snapshot, keep_role_labels) if snapshot else None
+    if restored:
+        log(f"{tid}: {restored}")
     _check_install(tid, before, rf)
     res = None
     result_error = None  # built from the parser's message and position, never file content
@@ -198,6 +277,8 @@ def run_agent(db, tool, prompt, cwd, tid, add_dirs=()):
         meta["leftovers"] = (
             f"Ended {len(leftovers)} leftover process(es) of the agent run: {shown}{more}"
         )
+    if restored:
+        meta["restored"] = restored
     return ok, res, meta
 
 
