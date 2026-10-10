@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """Fake coding agent for the tests: recognises the role by the prompt's first line."""
-import sys, re, json, subprocess, os, time
+import sys, re, json, subprocess, os, time, shutil, runpy
 p = sys.argv[sys.argv.index("-p") + 1]
 tid = os.environ["ORCH_TICKET"]; db = os.environ["ORCH_DB"]
-m = re.search(r"(\S+ -m beads_orch)", p)
-orch = m.group(1).split() if m else []
+orch = [shutil.which("orch-agent") or "orch-agent"]
 cur = re.search(r"# Ticket (\S+): (.*)", p); ctid, title = (cur.group(1), cur.group(2)) if cur else ("", "")
 def res(x):
     m = re.search(r"FAKE_SLEEP:\s*(\d+(?:\.\d+)?)", p)
@@ -32,6 +31,11 @@ def spec_info():
 def listed(label):
     m = re.search(rf"^{label}: (.*)$", p, re.MULTILINE)
     return [] if not m or m.group(1).strip() == "none" else [x.strip() for x in m.group(1).split(",")]
+hook = re.search(r"FAKE_HOOK:\s*(\S+)", p)
+if hook:  # scripted behaviour for tests; a global EXIT skips the role handling
+    g = runpy.run_path(hook.group(1), init_globals={"p": p, "tid": tid, "db": db, "orch": orch})
+    if "EXIT" in g:
+        sys.exit(g["EXIT"])
 first = p.splitlines()[0]
 spec = spec_info()
 retry = "Findings you must address" in p
