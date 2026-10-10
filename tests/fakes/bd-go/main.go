@@ -21,6 +21,7 @@ type Issue struct {
 	Priority  int        `json:"priority"`
 	IssueType string     `json:"issue_type"`
 	Status    string     `json:"status"`
+	Assignee  string     `json:"assignee"`
 	Labels    []string   `json:"labels"`
 	Deps      []string   `json:"deps"`
 	Links     [][]string `json:"links,omitempty"`
@@ -60,6 +61,28 @@ func optMaybe(args []string, flag string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// hasFlag reports whether flag appears anywhere in args.
+func hasFlag(args []string, flag string) bool {
+	for _, a := range args {
+		if a == flag {
+			return true
+		}
+	}
+	return false
+}
+
+// hasAnyLabel reports whether have contains at least one of want.
+func hasAnyLabel(have, want []string) bool {
+	for _, h := range have {
+		for _, w := range want {
+			if h == w {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // jsonNoHTML encodes v to compact JSON with HTML escaping disabled.
@@ -416,6 +439,24 @@ func main() {
 			os.Exit(1)
 		}
 		issue.Status = opt(args, "--status", issue.Status)
+		issue.Assignee = opt(args, "--assignee", issue.Assignee)
+		if hasFlag(args, "--claim") {
+			issue.Assignee = "fake"
+			issue.Status = "in_progress"
+		}
+		saveDB(db, dbf)
+
+	case "reopen":
+		if len(args) < 2 {
+			fmt.Fprintln(os.Stderr, "reopen: id required")
+			os.Exit(1)
+		}
+		issue, ok := db.I.get(args[1])
+		if !ok {
+			fmt.Fprintf(os.Stderr, "issue not found: %s\n", args[1])
+			os.Exit(1)
+		}
+		issue.Status = "open"
 		saveDB(db, dbf)
 
 	case "close":
@@ -527,10 +568,21 @@ func main() {
 	case "list":
 		all := db.I.values()
 		result := make([]*Issue, 0)
-		for _, issue := range all {
-			if issue.Status != "closed" {
-				result = append(result, issue)
+		want := []string{}
+		for _, l := range strings.Split(opt(args, "--label-any", ""), ",") {
+			if l != "" {
+				want = append(want, l)
 			}
+		}
+		showAll := hasFlag(args, "--all")
+		for _, issue := range all {
+			if !showAll && issue.Status == "closed" {
+				continue
+			}
+			if len(want) > 0 && !hasAnyLabel(issue.Labels, want) {
+				continue
+			}
+			result = append(result, issue)
 		}
 		out(result)
 

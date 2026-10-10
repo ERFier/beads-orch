@@ -192,7 +192,8 @@ def _run_sequence(bd_cmd: list, beads_dir: Path) -> list[tuple[int, Any]]:
 
     The sequence covers: create (with/without --parent), equal priorities, a non-ASCII title,
     update --status, close, label add/remove, dep add (with/without --type), remember,
-    memories, ready, list, and show of a missing id.
+    memories, ready, list, assignee/claim/reopen, list --all/--label-any, and show of a
+    missing id.
     """
     env = os.environ | {"BEADS_DIR": str(beads_dir)}
     p = _PARITY_PREFIX
@@ -212,6 +213,18 @@ def _run_sequence(bd_cmd: list, beads_dir: Path) -> list[tuple[int, Any]]:
         ["memories"],
         ["ready"],
         ["list"],
+        ["update", f"{p}-001", "--assignee", "alice"],
+        ["update", f"{p}-001", "--assignee", ""],
+        ["update", f"{p}-001", "--claim"],
+        ["update", f"{p}-001"],  # no --status: status stays unchanged
+        ["show", f"{p}-001"],
+        ["reopen", f"{p}-002"],  # closed above
+        ["reopen", f"{p}-999"],  # missing id
+        ["close", f"{p}-002"],
+        ["label", "add", f"{p}-004", "urgent"],
+        ["list", "--all"],
+        ["list", "--label-any", "urgent,other"],
+        ["list", "--all", "--label-any", "urgent"],
         ["show", f"{p}-999"],  # missing id
     ]
     results = []
@@ -296,6 +309,17 @@ class TestFakeBdParity:
             r = subprocess.run([*cmd, "show", f"{p}-999"], env=env, capture_output=True)
             assert r.returncode == 1, f"{label}: expected exit 1, got {r.returncode}"
 
+    def test_reopen_missing_exits_1(self, fakes, tmp_path):
+        """bd reopen <missing-id> exits 1 on both fakes."""
+        py_cmd, go_cmd = fakes
+        p = _PARITY_PREFIX
+        for label, cmd in [("py", py_cmd), ("go", go_cmd)]:
+            bd_dir = tmp_path / label / p / ".beads"
+            bd_dir.mkdir(parents=True)
+            env = os.environ | {"BEADS_DIR": str(bd_dir)}
+            r = subprocess.run([*cmd, "reopen", f"{p}-999"], env=env, capture_output=True)
+            assert r.returncode == 1, f"{label}: expected exit 1, got {r.returncode}"
+
     def test_equal_priority_insertion_order(self, fakes, tmp_path):
         """A, B, C with equal priority -> ready and list return A, B, C on both fakes."""
         py_cmd, go_cmd = fakes
@@ -317,6 +341,78 @@ class TestFakeBdParity:
             list_ids = [i["id"] for i in json.loads(list_r.stdout)]
             assert ready_ids == expected, f"{label} ready order: {ready_ids!r}"
             assert list_ids == expected, f"{label} list order: {list_ids!r}"
+
+
+# ── python fake functional tests ──────────────────────────────────────────────
+
+
+class TestPythonFakeLifecycle:
+    """assignee, claim, reopen, list --all and --label-any on the Python fake alone."""
+
+    @pytest.fixture
+    def bd(self, tmp_path):
+        beads_dir = tmp_path / _PARITY_PREFIX / ".beads"
+        beads_dir.mkdir(parents=True)
+        env = os.environ | {"BEADS_DIR": str(beads_dir)}
+
+        def run(*args: str) -> Any:
+            r = subprocess.run(
+                [sys.executable, str(_FAKES / "bd"), *args],
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+            )
+            return json.loads(r.stdout) if r.stdout.strip().startswith(("[", "{")) else r
+
+        return run
+
+    def test_new_issue_has_empty_assignee(self, bd):
+        bd("create", "A")
+        shown = bd("show", f"{_PARITY_PREFIX}-001")
+        assert shown[0]["assignee"] == ""
+
+    def test_claim_sets_assignee_and_status(self, bd):
+        i = f"{_PARITY_PREFIX}-001"
+        bd("create", "A")
+        bd("update", i, "--claim")
+        issue = bd("show", i)[0]
+        assert (issue["assignee"], issue["status"]) == ("fake", "in_progress")
+
+    def test_assignee_set_and_clear_keep_status(self, bd):
+        i = f"{_PARITY_PREFIX}-001"
+        bd("create", "A")
+        bd("update", i, "--assignee", "alice", "--status", "blocked")
+        issue = bd("show", i)[0]
+        assert (issue["assignee"], issue["status"]) == ("alice", "blocked")
+        bd("update", i, "--assignee", "")
+        issue = bd("show", i)[0]
+        assert (issue["assignee"], issue["status"]) == ("", "blocked")
+        bd("update", i)
+        assert bd("show", i)[0]["status"] == "blocked"
+
+    def test_reopen_closed_issue(self, bd):
+        i = f"{_PARITY_PREFIX}-001"
+        bd("create", "A")
+        bd("close", i)
+        bd("reopen", i)
+        assert bd("show", i)[0]["status"] == "open"
+
+    def test_reopen_missing_exits_1(self, bd):
+        assert bd("reopen", f"{_PARITY_PREFIX}-999").returncode == 1
+
+    def test_list_all_and_label_any(self, bd):
+        p = _PARITY_PREFIX
+        bd("create", "A", "-l", "urgent")
+        bd("create", "B", "-l", "other")
+        bd("create", "C")
+        bd("close", f"{p}-001")
+        ids = lambda *args: [x["id"] for x in bd("list", *args)]  # noqa: E731
+        assert ids() == [f"{p}-002", f"{p}-003"]
+        assert ids("--all") == [f"{p}-001", f"{p}-002", f"{p}-003"]
+        assert ids("--label-any", "urgent,other") == [f"{p}-002"]
+        assert ids("--all", "--label-any", "urgent,other") == [f"{p}-001", f"{p}-002"]
+        assert ids("--label-any", "nomatch") == []
 
 
 # ── fixture selection tests ───────────────────────────────────────────────────
