@@ -9,6 +9,7 @@ Running orch on its own repo showed that agents can step outside the contract be
 - **Agents closed their own tickets.** Beads workflow text (the `bd prime` session hook and the Beads block in `AGENTS.md`) tells agents to `bd update --claim` and `bd close`. The agent of `beads-orch-7gh.21` closed its ticket at the end of its run. orch then gated and committed the work, but `orch pending` lists only open tickets, so the commit was never merged. The early close also unblocked dependent tickets too early.
 - **Valid work was lost to an invalid result file.** Two runs of `beads-orch-6rs.6` finished green but wrote `\x00` inside the summary. orch logged "agent run failed", counted two attempts and handed the ticket to a human with its work uncommitted.
 - **Runs ended while tests still ran.** The agent of `beads-orch-782.23` started the test suite as a background command and ended its turn to "wait for the notification". A headless run exits at the end of its turn, so no result file was written. The attempt was counted and the ticket escalated to a replan although the work was nearly done.
+- **An agent left a dispatcher running.** The agent of `beads-orch-782.33` started `python -m beads_orch run` in a temp workspace while exercising the loop by hand. The process ran in its own session, so it survived the end of the run and kept polling for about an hour until a human found and killed it. Today orch kills an agent's process group only on timeout or interrupt, and never looks for processes that left the group.
 
 Each of these turns finished work into lost attempts or human cleanup. Every later change is built by this loop, so these fixes come first.
 
@@ -22,6 +23,7 @@ Each of these turns finished work into lost attempts or human cleanup. Every lat
 - **Invalid result files are named.** When a result file exists but does not parse, orch logs `result file invalid: <parser error>` instead of `agent run failed`. It records the same text in the ticket's history so the next attempt sees it. How such a run is retried belongs to the planned agent-strategies change (`beads-orch-w0w`).
 - **Ticket lifecycle guard.** orch records the worked ticket's status, assignee and orch-owned labels before an agent run. If the agent changed them, orch restores them afterwards, logs the change and records it in the ticket's history. Labels a role's prompt tells the agent to change are exempt: the replanner swaps its role label.
 - **Orphans become visible.** `orch pending` and `orch status` also list closed tickets that still carry `ready-to-merge` or `awaiting-review`. Previously, closed tickets disappeared from both.
+- **orch ends processes an agent run leaves behind.** After every agent run, orch terminates the processes the run started that are still running, including detached ones on Linux, and logs each one.
 - **Prompt rules.** Every bundled agent prompt tells the agent:
   - never claim, close, reopen or relabel the ticket it works on;
   - never install or change packages, venvs or tools outside its worktree;
@@ -29,7 +31,7 @@ Each of these turns finished work into lost attempts or human cleanup. Every lat
   - end the run only after `$ORCH result` succeeded.
 - **Fake agent.** It calls `orch-agent` from `PATH` instead of parsing an interpreter out of the prompt, and it writes its result through `orch-agent result`.
 
-Out of scope: classifying and retrying failed runs (protocol, unfinished, quota), which belongs to agent-strategies (`beads-orch-w0w`). Also out of scope: OS-level sandboxing of agent CLIs and running agents in containers (`beads-orch-yjj`), and the gate's environment (`beads-orch-edl`).
+Out of scope: classifying and retrying failed runs (protocol, unfinished, quota), which belongs to agent-strategies (`beads-orch-w0w`). Also out of scope: OS-level sandboxing of agent CLIs and running agents in containers (`beads-orch-yjj`), and the gate's environment (`beads-orch-edl`). Ending leftover processes on macOS and Windows beyond the agent's process tree is also left to `beads-orch-yjj`.
 
 ## Capabilities
 
@@ -48,7 +50,7 @@ None. The test harness requirements stay as they are; only the fake agent's inte
 - **Code:**
   - `config.py`: `orch_cmd`, plus how the agent command finds its workspace.
   - `agents.py`: the run environment, the install fingerprint around runs, reading the result file.
-  - `util.py`: environment scrubbing.
+  - `util.py`: environment scrubbing, and ending leftover processes after a run.
   - `cli.py`: the refusal guard, and `pending`/`status` listing orphans.
   - New module `agentcli.py`: the `orch-agent` subcommands.
   - `kinds.py`/`loop.py`: lifecycle guard hooks, stopping the loop on a changed install.
@@ -61,6 +63,6 @@ None. The test harness requirements stay as they are; only the fake agent's inte
   - The `$ORCH` placeholder's value changes, documented in `docs/extending.md`.
   - Agents no longer receive `ORCH_CONFIG`, a documented environment change.
   - One ADR records the agent-facing command and the agent environment contract.
-  - Changelog fragments: `changed` for `$ORCH`/the environment, `fixed` for the lost-work bugs, `security` for confinement.
+  - Changelog fragments: `changed` for `$ORCH`/the environment, `fixed` for the lost-work bugs and leftover processes, `security` for confinement.
 - **Docs:** `docs/architecture.md` (security model, agent run), `docs/extending.md` (placeholders, environment), `docs/security/threat-model.md`.
 - **Dependencies:** none. The command is stdlib-only and ships inside `beads_orch` (ADR-0004).

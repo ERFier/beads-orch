@@ -75,3 +75,25 @@ Before each agent run, orch SHALL record a fingerprint of its own installed dist
 #### Scenario: Install untouched
 - **WHEN** an agent run leaves orch's distribution unchanged
 - **THEN** orch continues with the next step of the ticket
+
+### Requirement: orch ends processes an agent run leaves behind
+When an agent run ends (normal exit, timeout or interrupt), orch SHALL terminate every process started during that run that is still running, including processes in their own process group or session. It SHALL send a termination signal first and kill what still runs after 5 s. Processes not started by the run SHALL NOT be touched. On Linux this SHALL include detached processes; on macOS and Windows at least the agent's process tree.
+
+#### Scenario: Background dispatcher left behind
+- **WHEN** an agent starts `python -m beads_orch run` in its own session and ends its run
+- **THEN** the process is terminated before orch runs the gate
+
+#### Scenario: Unrelated process
+- **WHEN** an `orch run` started by the human outside any agent run is running during an agent run
+- **THEN** it is still running after the agent run ends
+
+### Requirement: Ended leftover processes are reported
+For every leftover process orch terminates, it SHALL log one line naming the ticket, the PID and the command line (truncated). It SHALL add a summary to the ticket's history. When no process was left, orch SHALL log nothing about leftovers.
+
+#### Scenario: One leftover
+- **WHEN** orch terminates a leftover `python -m beads_orch run` of ticket T
+- **THEN** the log has one line with T, the PID and the command, and T's history mentions it
+
+#### Scenario: Nothing left
+- **WHEN** all processes of the agent run have exited
+- **THEN** orch logs nothing about leftover processes

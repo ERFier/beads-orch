@@ -13,7 +13,7 @@
 ## Goals / Non-Goals
 
 **Goals:**
-- Prevent the observed incidents: reinstalling orch, a second dispatcher, a closed ticket, an invalid result, a background wait. Where an incident cannot be prevented, detect it right after the run.
+- Prevent the observed incidents: reinstalling orch, a second dispatcher, a closed ticket, an invalid result, a background wait, a process left running after the run. Where an incident cannot be prevented, detect it right after the run.
 - Keep custom prompts, `orch.toml` and the result-file fields working without edits.
 
 **Non-Goals:**
@@ -111,12 +111,32 @@ Every bundled prompt that writes a result replaces its "Write `$RESULT_FILE` …
 
 The fake agent recognises roles by first lines and headings, which stay unchanged.
 
+### 10. Leftover processes found by a run marker
+
+`run_agent` passes `ORCH_RUN_ID=<uuid4>` in the agent's environment. Descendants inherit it, including across `setsid` and `nohup`. After every run, whether it exited, timed out or was interrupted, `util.end_leftovers(p, run_id)` does two things:
+
+- It kills the agent's process group, as `_kill_tree` already does on timeout, but now always.
+- On Linux it also scans `/proc/*/environ` of the user's own processes for `ORCH_RUN_ID=<run_id>`.
+
+Every match gets SIGTERM, then SIGKILL after 5 s. Each one is logged with its PID and the first 200 characters of its `/proc/<pid>/cmdline`, and the list goes into `meta["leftovers"]` for the ticket's history. On macOS and Windows only the group or tree kill applies (`taskkill /T`). The docs state this limit.
+
+The order after a run is: end leftovers, restore the ticket (Decision 6), check the install (Decision 5). That way a leftover process cannot change the ticket or the install after the checks.
+
+**Why a marker in the environment:** the orphan of `beads-orch-782.33` had left the agent's session (its parent was PID 1), so neither a process-group kill nor `taskkill /T` finds such a process.
+
+**Alternatives rejected:**
+- cgroups: they need systemd or privileges.
+- `PR_SET_CHILD_SUBREAPER`: needs ctypes, works only on Linux, and orch would still have to find the processes.
+- Matching command lines such as `beads_orch run`: it can hit the human's own dispatcher.
+
 ## Risks / Trade-offs
 
 - [Restoring a closed ticket needs `bd reopen`, which emits a Reopened event in the real Beads history] → Acceptable and even useful as an audit trail. The log line explains it.
 - [`bd update --assignee` may refuse to overwrite another actor's live claim] → The agent claims with the operator's own identity, so the claim is not foreign. If `bd` still refuses, orch logs the failure and continues; it never uses `--force`.
 - [The fingerprint misses an agent that edits an editable install's source tree in place] → Agents work in worktrees, not in the main checkout. The containers change removes the remaining path.
 - [An agent in a self-hosted repo runs `orch run` in its worktree, against the worktree's copy of `orch.toml`] → Not refused, because it is a different file. Its relative paths point inside `.orch-worktrees` and its data directory is separate. The run either fails at config load or acts on a copy. No real repo or state file is reached, except through `BEADS_DIR`, which the inner orch overrides with its own repo paths.
+- [A process started with a cleared environment (`env -i`, or a daemon that resets its environment) carries no marker and escapes the Linux scan] → Accepted: the accidental case inherits the environment. Full containment is `beads-orch-yjj`.
+- [Reading `/proc/*/environ` of many processes after every run costs time] → Only the user's own processes are read, which is a few hundred files. Processes that vanish or deny access are skipped.
 - [The generated wrapper becomes stale when orch is reinstalled while running] → orch rewrites it at every `orch run` start. The install check stops the loop after a reinstall anyway.
 - [Custom prompts that hard-code `python -m beads_orch ask`] → They keep working against the same workspace, because `ask` and `backlog` are not refused. They just do not benefit from the hiding. This is called out in the changelog.
 
