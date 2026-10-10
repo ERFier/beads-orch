@@ -62,6 +62,15 @@ orch prompts [--copy <name>|all]                # list or customise the bundled 
 
 Agents call back with `orch ask` (a question that blocks their ticket) and `orch backlog` (an out-of-scope finding, linked with `discovered-from`).
 
+## Security assumptions
+
+Read this before you run `orch` on a workspace. The full threat model is in [docs/security/threat-model.md](docs/security/threat-model.md).
+
+- **A ticket's `TEST:` line runs as a shell command.** The acceptance gate runs it with `bash -lc` in the ticket's worktree, with your user's rights and the dispatcher's environment. Planner agents write these lines, so an agent-written ticket can run any command. This is an **accepted risk**: the gate is a shell command by design. Use the strongest model for planning and read the `TEST:` lines of new tickets.
+- **Run the dispatcher in a container or VM with only the workspace mounted.** Agents run headless with their Bash tool and can do anything your user can. `orch` keeps them out of the dispatcher (scrubbed environment, `orch-agent` wrapper), but it is not a sandbox. The container or VM is what limits the damage from a bad `TEST:` line, a manipulated agent or a tampered test fake. Do not mount your home directory, SSH keys or push credentials into it.
+- **Keep `[workspace] root` relative** (the default `".."`). An agent in a worktree of the system repo sees a copy of `orch.toml`. With a relative `root`, that copy resolves inside `.orch-worktrees/` and cannot reach your real repos. An absolute `root` would let it reach them (R-14 in the threat model).
+- **Keep the workspace on a local filesystem.** The single-instance lock in `.orchestra/` uses OS file locks, and these are not reliable on network shares such as NFS or SMB (R-4).
+
 ## Documentation
 
 - [docs/architecture.md](docs/architecture.md): how it works (flow, modules, state, security model)
