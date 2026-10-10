@@ -95,6 +95,21 @@ def test_archive_that_drops_the_delta_specs_is_refused(workspace, monkeypatch):
     assert f"{CHANGE}/proposal.md" in tree  # nothing was archived on develop
 
 
+def test_archive_that_leaves_its_lock_behind_is_refused(workspace, monkeypatch):
+    monkeypatch.setenv("FAKE_OPENSPEC_LOCK", "1")
+    ws = workspace()
+    add_change(ws)
+    ws.orch("plan", "--repo", "csaf-toolkit", "--change", "add-json-export")
+    ws.cycle(6)
+    archive = next(
+        x for x in ws.issues("csaf-toolkit").values() if x["title"].startswith("Archive")
+    )
+    assert "needs-human" in archive["labels"]
+    tree = git(ws, "csaf-toolkit", "ls-tree", "-r", "--name-only", "develop")
+    assert ".openspec-archive.lock" not in tree
+    assert f"{CHANGE}/proposal.md" in tree  # nothing was archived on develop
+
+
 def test_revised_change_is_planned_as_a_delta(workspace):
     ws = workspace()
     add_change(ws)
