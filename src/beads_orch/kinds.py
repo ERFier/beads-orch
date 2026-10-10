@@ -130,7 +130,9 @@ def process_work(db, i, role, rc, s):
         log(f"{tid}: defects reported → {fix}")
         return
     if not ok or res.get("status") != "done":
-        return fail(db, i, role, rc, s, res.get("summary", "agent run failed"))
+        return fail(
+            db, i, role, rc, s, res.get("summary") or meta.get("result_error") or "agent run failed"
+        )
 
     if rc.get("run_tests", True):
         ok, why, gate_kind = run_gate(db, i, path)
@@ -228,6 +230,8 @@ def process_review(db, i, role, rc, s):
 
     if not ok or not res or res.get("status") not in ("approved", "changes_requested"):
         rst = tstate(s, db, rid)
+        if meta.get("result_error"):
+            rst["history"].append(f"Attempt with {role}: {meta['result_error']}")
         rst["attempts"] += 1
         if rst["attempts"] >= C.general.get("max_attempts", 2):
             needs_human(db, rid, f"review of {tid} keeps failing")
@@ -337,7 +341,10 @@ def _process_meta(db, i, role, rc, s, kind_name):
     res = res or {}
     if not ok or res.get("status") != "done":
         set_status(db, tid, "open")
-        return needs_human(db, tid, f"{kind_name} failed: {res.get('summary', '-')}")
+        if meta.get("result_error"):
+            st["history"].append(meta["result_error"])
+        why = res.get("summary") or meta.get("result_error") or "-"
+        return needs_human(db, tid, f"{kind_name} failed: {why}")
     missing = specs.coverage_gaps(ref, db, res, s) if ref and kind_name == "plan" else []
     if missing:
         return _spec_gap(db, i, role, rc, s, res, missing)

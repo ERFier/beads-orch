@@ -2003,3 +2003,109 @@ def test_untouched_install_continues_normally(workspace, monkeypatch):
     assert "installation changed" not in out
     assert f"{first}: done, review" in out
     assert any(x["title"].startswith("Review") for x in ws.issues("csaf-toolkit").values())
+
+
+# ------------------------------------------------------------------ invalid result files (REQ-18)
+
+
+def _result_hook(tmp_path, body, only=None):
+    """A FAKE_HOOK that writes the result file by hand; `only` limits it to one role's prompt."""
+    hook = tmp_path / "hook.py"
+    guard = f"if {only!r} in p.splitlines()[0]:\n    " if only else ""
+    code = f"open('.orch-result.json', 'wb').write({body!r})\nEXIT = 0\n"
+    hook.write_text(guard + code.replace("\n", "\n    ", 1 if only else 0).rstrip(" "))
+    return hook
+
+
+def _hook_ticket(ws, hook, role="impl-simple"):
+    return ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Hand-written result",
+        "-t",
+        "task",
+        "-l",
+        f"role:{role}",
+        "-d",
+        f"TEST: true\nFAKE_HOOK: {hook}",
+        "-p",
+        "1",
+    )["id"]
+
+
+def test_invalid_json_result_is_named_in_log_and_history(workspace, tmp_path):
+    ws = workspace()
+    hook = _result_hook(tmp_path, b'{"status": "done", "summary": "a\x1fb"}')
+    tid = _hook_ticket(ws, hook)
+    out = ws.orch("run", "--once")
+    msg = "result file invalid: Invalid control character at (line 1 column 33)"
+    assert f"{tid}: {msg}" in out, out
+    assert "agent run failed" not in out
+    st = _state_ticket(ws, "csaf-toolkit", tid)
+    assert any(msg in h for h in st["history"]), st["history"]
+    assert not any("agent run failed" in h for h in st["history"])
+
+
+def test_non_object_result_is_named(workspace, tmp_path):
+    ws = workspace()
+    tid = _hook_ticket(ws, _result_hook(tmp_path, b"[1]"))
+    out = ws.orch("run", "--once")
+    assert f"{tid}: result file invalid: not a JSON object" in out, out
+    st = _state_ticket(ws, "csaf-toolkit", tid)
+    assert any("result file invalid: not a JSON object" in h for h in st["history"])
+
+
+def test_non_utf8_result_is_named_without_content(workspace, tmp_path):
+    ws = workspace()
+    tid = _hook_ticket(ws, _result_hook(tmp_path, b'{"summary": "\xff SECRET"}'))
+    out = ws.orch("run", "--once")
+    assert f"{tid}: result file invalid: not valid UTF-8 (byte 13)" in out, out
+    assert "SECRET" not in out
+    st = _state_ticket(ws, "csaf-toolkit", tid)
+    assert not any("SECRET" in h for h in st["history"])
+
+
+def test_hand_written_valid_result_is_processed_as_done(workspace, tmp_path):
+    ws = workspace()
+    tid = _hook_ticket(ws, _result_hook(tmp_path, b'{"status": "done", "summary": "x"}'))
+    out = ws.orch("run", "--once")
+    assert "result file invalid" not in out
+    assert f"{tid}: done, review" in out, out
+
+
+def test_missing_result_keeps_agent_run_failed(workspace, tmp_path):
+    ws = workspace()
+    hook = tmp_path / "hook.py"
+    hook.write_text("EXIT = 0\n")
+    tid = _hook_ticket(ws, hook)
+    out = ws.orch("run", "--once")
+    assert "result file invalid" not in out
+    st = _state_ticket(ws, "csaf-toolkit", tid)
+    assert any("agent run failed" in h for h in st["history"]), st["history"]
+
+
+def test_invalid_review_result_is_named_in_review_history(workspace, tmp_path):
+    ws = workspace()
+    hook = _result_hook(tmp_path, b"{not json", only="code reviewer")
+    _hook_ticket(ws, hook)
+    out = ws.orch("run", "--once")
+    msg = "result file invalid: Expecting property name enclosed in double quotes (line 1 column 2)"
+    assert msg in out, out
+    review = next(
+        k for k, v in ws.issues("csaf-toolkit").items() if v["title"].startswith("Review")
+    )
+    st = _state_ticket(ws, "csaf-toolkit", review)
+    assert any(h.endswith(msg) for h in st["history"]), st["history"]
+    assert st["attempts"] >= 1
+
+
+def test_invalid_plan_result_is_named_in_needs_human(workspace, tmp_path):
+    ws = workspace()
+    hook = _result_hook(tmp_path, b"")
+    tid = _hook_ticket(ws, hook, role="plan")
+    out = ws.orch("run", "--once")
+    msg = "result file invalid: Expecting value (line 1 column 1)"
+    assert f"{tid}: {msg}" in out, out
+    assert "needs-human" in ws.issues("csaf-toolkit")[tid]["labels"]
+    st = _state_ticket(ws, "csaf-toolkit", tid)
+    assert msg in st["history"]
