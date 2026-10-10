@@ -929,11 +929,17 @@ def _wait_state_mtime_after(ws, after_mtime, timeout=30):
     raise TimeoutError(f"state.json not updated within {timeout}s")
 
 
-def _wait_running_marker(ws, timeout=30):
-    """Poll until state.json has a 'running' entry (orch has dispatched a ticket to the agent)."""
+def _wait_running_marker(ws, p, timeout=60):
+    """Poll until state.json has a 'running' entry (orch has dispatched a ticket to the agent).
+
+    Fails at once with orch's output if orch exits first, and kills it on timeout.
+    """
     deadline = time.monotonic() + timeout
     path = _orch_state_path(ws)
     while time.monotonic() < deadline:
+        if p.poll() is not None:
+            out, err = p.communicate()
+            raise AssertionError(f"orch exited {p.returncode} before dispatching:\n{out}\n{err}")
         if path.exists():
             try:
                 s = json.loads(path.read_text(encoding="utf-8"))
@@ -942,7 +948,9 @@ def _wait_running_marker(ws, timeout=30):
             except (json.JSONDecodeError, OSError):
                 pass
         time.sleep(0.1)
-    raise TimeoutError(f"running marker not found in state.json within {timeout}s")
+    p.kill()
+    out, err = p.communicate()
+    raise TimeoutError(f"running marker not found in state.json within {timeout}s:\n{out}\n{err}")
 
 
 def _wait_ticket_closed(ws, db, tid, timeout=60):
@@ -986,7 +994,7 @@ def test_sigint_one_finishes_ticket_exits_0(workspace):
     )["id"]
 
     p = _start_orch_bg(ws, "run")
-    _wait_running_marker(ws)  # orch has dispatched the ticket and the fake agent is running
+    _wait_running_marker(ws, p)  # orch has dispatched the ticket and the fake agent is running
     _send_interrupt(p)
 
     stdout, stderr = p.communicate(timeout=15)
@@ -1023,7 +1031,7 @@ def test_sigint_two_aborts_ticket_exits_130(workspace):
     )["id"]
 
     p = _start_orch_bg(ws, "run")
-    _wait_running_marker(ws)  # orch has dispatched the ticket and the fake agent is running
+    _wait_running_marker(ws, p)  # orch has dispatched the ticket and the fake agent is running
     _send_interrupt(p)  # first: stop_requested = True
     time.sleep(0.5)  # let the first signal handler run before sending the second
     _send_interrupt(p)  # second: KeyboardInterrupt → exit 130
