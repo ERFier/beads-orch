@@ -6,6 +6,7 @@ import os
 import pathlib
 import shutil
 import stat
+import subprocess
 import sys
 
 import pytest
@@ -134,3 +135,19 @@ def test_no_shell_true_in_production_source():
             if "shell=True" in line and not stripped.startswith("#"):
                 violations.append(f"{py.relative_to(src.parent.parent)}:{lineno}: {line.rstrip()}")
     assert not violations, "shell=True found in production code:\n" + "\n".join(violations)
+
+
+def test_sh_starts_children_in_their_own_process_group(monkeypatch, tmp_path):
+    """bd and git calls must not share orch's console group, or Ctrl+C kills them mid-call."""
+    seen = {}
+
+    def fake_run(cmd, **kw):
+        seen.update(kw)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    util.sh(["git", "status"], cwd=tmp_path)
+    if sys.platform == "win32":
+        assert seen.get("creationflags", 0) & subprocess.CREATE_NEW_PROCESS_GROUP
+    else:
+        assert seen.get("start_new_session") is True

@@ -6,6 +6,7 @@ import json
 import signal
 import subprocess
 import sys
+import threading
 import time
 
 import pytest
@@ -874,6 +875,94 @@ def _send_interrupt(p):
         p.send_signal(signal.SIGINT)
 
 
+class _OutputWatcher:
+    """Collect a background orch's stdout while it runs, so a test can wait for a log line."""
+
+    def __init__(self, p):
+        self.lines = []
+        self._t = threading.Thread(target=self._read, args=(p.stdout,), daemon=True)
+        self._t.start()
+
+    def _read(self, stream):
+        for line in stream:
+            self.lines.append(line)
+
+    def wait_for(self, text, timeout=60):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if any(text in line for line in list(self.lines)):
+                return
+            time.sleep(0.1)
+        raise TimeoutError(f"{text!r} not logged within {timeout}s:\n{self.text()}")
+
+    def text(self):
+        self._t.join(timeout=5)
+        return "".join(self.lines)
+
+
+def _orch_state_path(ws):
+    return ws.sys / ".orchestra" / "state.json"
+
+
+def _wait_state_exists(ws, timeout=30):
+    """Poll until state.json exists (orch has completed its first loop iteration)."""
+    deadline = time.monotonic() + timeout
+    path = _orch_state_path(ws)
+    while time.monotonic() < deadline:
+        if path.exists():
+            return
+        time.sleep(0.1)
+    raise TimeoutError(f"state.json not created within {timeout}s")
+
+
+def _wait_state_mtime_after(ws, after_mtime, timeout=30):
+    """Poll until state.json mtime > after_mtime (a new loop iteration has completed)."""
+    deadline = time.monotonic() + timeout
+    path = _orch_state_path(ws)
+    while time.monotonic() < deadline:
+        try:
+            if path.stat().st_mtime > after_mtime:
+                return
+        except OSError:
+            pass
+        time.sleep(0.1)
+    raise TimeoutError(f"state.json not updated within {timeout}s")
+
+
+def _wait_running_marker(ws, p, timeout=60):
+    """Poll until state.json has a 'running' entry (orch has dispatched a ticket to the agent).
+
+    Fails at once with orch's output if orch exits first, and kills it on timeout.
+    """
+    deadline = time.monotonic() + timeout
+    path = _orch_state_path(ws)
+    while time.monotonic() < deadline:
+        if p.poll() is not None:
+            out, err = p.communicate()
+            raise AssertionError(f"orch exited {p.returncode} before dispatching:\n{out}\n{err}")
+        if path.exists():
+            try:
+                s = json.loads(path.read_text(encoding="utf-8"))
+                if s.get("running"):
+                    return
+            except (json.JSONDecodeError, OSError):
+                pass
+        time.sleep(0.1)
+    p.kill()
+    out, err = p.communicate()
+    raise TimeoutError(f"running marker not found in state.json within {timeout}s:\n{out}\n{err}")
+
+
+def _wait_ticket_closed(ws, db, tid, timeout=60):
+    """Poll until the ticket status is 'closed' in db.json."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if ws.issues(db).get(tid, {}).get("status") == "closed":
+            return
+        time.sleep(0.25)
+    raise TimeoutError(f"{db}:{tid} not closed within {timeout}s")
+
+
 def test_sigint_one_finishes_ticket_exits_0(workspace):
     """First interrupt: the sleeping ticket finishes, orch exits 0, the next ticket is not started."""
     ws = workspace()
@@ -905,7 +994,7 @@ def test_sigint_one_finishes_ticket_exits_0(workspace):
     )["id"]
 
     p = _start_orch_bg(ws, "run")
-    time.sleep(2)  # let orch dispatch and the fake agent begin sleeping
+    _wait_running_marker(ws, p)  # orch has dispatched the ticket and the fake agent is running
     _send_interrupt(p)
 
     stdout, stderr = p.communicate(timeout=15)
@@ -942,9 +1031,9 @@ def test_sigint_two_aborts_ticket_exits_130(workspace):
     )["id"]
 
     p = _start_orch_bg(ws, "run")
-    time.sleep(2)  # let orch dispatch and the fake agent begin sleeping
+    _wait_running_marker(ws, p)  # orch has dispatched the ticket and the fake agent is running
     _send_interrupt(p)  # first: stop_requested = True
-    time.sleep(0.5)
+    time.sleep(0.5)  # let the first signal handler run before sending the second
     _send_interrupt(p)  # second: KeyboardInterrupt → exit 130
 
     stdout, stderr = p.communicate(timeout=15)
@@ -977,8 +1066,16 @@ def test_config_reload_merges_pending_ready_to_merge(workspace):
     ws.orch("run", "--max", "1")
     assert "ready-to-merge" in ws.issues("csaf-toolkit")[tid]["labels"]
 
+    # Record state.json mtime before starting background orch; state.json may already exist
+    # from the --max 1 run above, so we can't just poll for existence — we need a new write.
+    state_path = _orch_state_path(ws)
+    pre_start_mtime = state_path.stat().st_mtime if state_path.exists() else 0.0
+
     p = _start_orch_bg(ws, "run")
-    time.sleep(1.5)  # let orch start and complete at least one idle pass
+    # Wait until background orch has completed its first idle pass (state.json updated).
+    # This guarantees background orch has already loaded its initial config, so the upcoming
+    # config write will be detected as a change by reload_if_changed() in the next pass.
+    _wait_state_mtime_after(ws, pre_start_mtime)
 
     config_path = ws.root / "sys" / "orch.toml"
     config_path.write_text(
@@ -989,7 +1086,7 @@ def test_config_reload_merges_pending_ready_to_merge(workspace):
         encoding="utf-8",
     )
 
-    time.sleep(2.5)  # wait for orch to reload and merge (poll_s=1)
+    _wait_ticket_closed(ws, "csaf-toolkit", tid)  # orch reloaded config and merged
     _send_interrupt(p)
     stdout, stderr = p.communicate(timeout=15)
     assert p.returncode == 0, f"orch exited {p.returncode}:\n{stdout}\n{stderr}"
@@ -1003,16 +1100,20 @@ def test_invalid_toml_logs_error_and_loop_continues(workspace):
     ws = workspace()
 
     p = _start_orch_bg(ws, "run")
-    time.sleep(1.5)  # let orch start and complete at least one idle pass
+    out = _OutputWatcher(p)
+    _wait_state_exists(ws)  # orch has loaded its config and completed a loop pass
 
     config_path = ws.root / "sys" / "orch.toml"
     config_path.write_text("this is [invalid toml", encoding="utf-8")
 
-    time.sleep(2.5)  # wait for orch to detect and log the parse error (poll_s=1)
+    # Wait for the log line itself, not for a state write: a state write can come from a
+    # pass that read the config before it was broken.
+    out.wait_for("config reload failed")
     _send_interrupt(p)
-    stdout, stderr = p.communicate(timeout=15)
-    assert p.returncode == 0, f"orch exited {p.returncode}:\n{stdout}\n{stderr}"
-    assert "config reload failed" in stdout + stderr
+    p.wait(timeout=15)
+    text = out.text() + p.stderr.read()
+    assert p.returncode == 0, f"orch exited {p.returncode}:\n{text}"
+    assert "config reload failed" in text
 
 
 def test_review_rounds_after_replan_sends_needs_human(workspace):
