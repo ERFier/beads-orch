@@ -101,6 +101,12 @@ The agent answers with `.orch-result.json` in its working directory. Known field
 
 Anything else is ignored. A missing or unparsable file counts as a failed run.
 
+### After the run
+
+After every run (exit, timeout or interrupt) orch ends the agent's process group (POSIX) or process tree (Windows). On Linux it also ends processes that detached from the group, for example a background dispatcher: it scans `/proc/<pid>/environ` of the user's own processes for the exact entry `ORCH_RUN_ID=<run id>`. Each match gets SIGTERM, and SIGKILL after 5 s if it is still alive. Every process is logged with the ticket, PID and the first 200 characters of its command line, and the ticket's history gets a summary.
+
+Limits: on macOS and Windows only the agent's process group/tree is ended, because there is no environment scan. On Linux, a process started with a cleared environment escapes the scan. OS-level isolation is tracked in beads-orch-yjj.
+
 ## Failure classification
 
 Every failure is classified by `failures.py` — the single point of truth — into a *kind* that determines the recovery path.
