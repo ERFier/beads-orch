@@ -165,13 +165,13 @@ def run_agent(db, tool, prompt, cwd, tid, add_dirs=()):
     return ok, res, meta
 
 
-# ---------------------------------------------------------------- orch-agent wrapper (ADR-0009)
+# ---------------------------------------- orch-agent wrapper (ADR-0009, ADR-0010)
 
 WRAPPER_NAMES = ("orch-agent", "orch-agent.cmd")
-POSIX_WRAPPER = "#!/bin/sh\nPYTHONPATH='{d}' exec '{py}' -m beads_orch.agentcli \"$@\"\n"
+POSIX_WRAPPER = "#!/bin/sh\nPYTHONPATH='{d}' exec '{py}' -P -m beads_orch.agentcli \"$@\"\n"
 CMD_WRAPPER = (
     '@setlocal DisableDelayedExpansion\r\n@set "PYTHONPATH={d}"\r\n'
-    '@"{py}" -m beads_orch.agentcli %*\r\n'
+    '@"{py}" -P -m beads_orch.agentcli %*\r\n'
 )
 
 
