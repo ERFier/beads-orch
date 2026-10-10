@@ -108,7 +108,7 @@ def test_config_is_found_by_upward_search(tmp_path, monkeypatch):
 
 
 def test_loop_safeguards_replans_fragment_listed_by_towncrier(tmp_path, monkeypatch):
-    """towncrier --draft lists the loop-safeguards-replans fragment."""
+    """The loop-safeguards-replans entry is pending in the draft or released in CHANGELOG.md."""
     import subprocess
     import sys
 
@@ -120,11 +120,13 @@ def test_loop_safeguards_replans_fragment_listed_by_towncrier(tmp_path, monkeypa
         cwd=root,
     )
     assert result.returncode == 0, result.stderr
-    assert "max_replans" in result.stdout
+    # After a release the fragment lives in CHANGELOG.md instead of the draft.
+    released = (root / "CHANGELOG.md").read_text(encoding="utf-8")
+    assert "max_replans" in result.stdout + released
 
 
 def test_loop_safeguards_env_failures_fragment_listed_by_towncrier(tmp_path, monkeypatch):
-    """towncrier --draft lists the loop-safeguards-env-failures fragment."""
+    """The loop-safeguards-env-failures entry is pending in the draft or released in CHANGELOG.md."""
     import subprocess
     import sys
 
@@ -136,4 +138,6 @@ def test_loop_safeguards_env_failures_fragment_listed_by_towncrier(tmp_path, mon
         cwd=root,
     )
     assert result.returncode == 0, result.stderr
-    assert "needs-human" in result.stdout
+    # After a release the fragment lives in CHANGELOG.md instead of the draft.
+    released = (root / "CHANGELOG.md").read_text(encoding="utf-8")
+    assert "needs-human" in result.stdout + released
