@@ -2284,3 +2284,56 @@ def test_interrupted_run_still_restores_the_ticket(workspace, tmp_path):
     assert p.returncode == 130, f"orch exited {p.returncode}:\n{stdout}\n{stderr}"
     i = ws.issues("csaf-toolkit")[tid]
     assert i["status"] == "open" and "ready-to-merge" not in i["labels"]
+
+
+# ------------------------------------------------------------------ closed tickets with unmerged work (beads-orch-kda.28)
+
+
+def _closed_ticket(ws, title, label):
+    tid = ws.bd("csaf-toolkit", "create", title, "-t", "task", "-d", "x", "-p", "1")["id"]
+    ws.bd("csaf-toolkit", "label", "add", tid, label)
+    ws.bd("csaf-toolkit", "close", tid)
+    return tid
+
+
+def _snapshot(ws):
+    paths = [ws.root / "csaf-toolkit" / ".beads" / "db.json"]
+    paths.append(ws.root / "sys" / ".orchestra" / "state.json")
+    return [p.read_bytes() if p.exists() else None for p in paths]
+
+
+def test_closed_ready_to_merge_ticket_is_listed_without_writes(workspace, tmp_path, monkeypatch):
+    ws = workspace()
+    tid = _closed_ticket(ws, "Stranded", "ready-to-merge")
+    before = _snapshot(ws)
+    calls = tmp_path / "calls.jsonl"
+    monkeypatch.setenv("FAKE_BD_LOG", str(calls))
+    pending = ws.orch("pending")
+    status = ws.orch("status")
+    assert (
+        f"{tid} (csaf-toolkit): Stranded (closed — merge with `orch approve` after reopening)"
+        in pending
+    )
+    assert "   Closed with unmerged work:\n" in status
+    assert f"     {tid}: Stranded" in status
+    assert {a[0] for a in _calls(calls)} <= {"list", "show"}
+    assert _snapshot(ws) == before
+
+
+def test_closed_awaiting_review_ticket_is_listed_in_status_only(workspace):
+    ws = workspace()
+    tid = _closed_ticket(ws, "Awaiting", "awaiting-review")
+    assert tid not in ws.orch("pending")
+    assert "Nothing waiting for approval." in ws.orch("pending")
+    assert f"     {tid}: Awaiting" in ws.orch("status")
+
+
+def test_without_stranded_tickets_output_is_unchanged(workspace):
+    ws = workspace()
+    ws.bd("csaf-toolkit", "create", "Open", "-t", "task", "-d", "x", "-p", "1")
+    assert ws.orch("pending") == "Nothing waiting for approval.\n"
+    status = ws.orch("status")
+    assert "Closed with unmerged work" not in status
+    assert "closed" not in ws.orch("pending")
+    assert status.splitlines()[-1] == "Open questions for you: 0"
+    assert all(not ln.startswith("     ") for ln in status.splitlines())
