@@ -2260,3 +2260,27 @@ def test_restore_happens_after_leftovers_and_before_the_result(workspace, tmp_pa
     time.sleep(3)  # a surviving process would have closed the ticket by now
     assert ws.issues("csaf-toolkit")[tid]["status"] != "closed"
     assert restored == -1 and leftover < done
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs POSIX signal semantics")
+def test_interrupted_run_still_restores_the_ticket(workspace, tmp_path):
+    ws = workspace()
+    tid = _guard_ticket(
+        ws,
+        tmp_path,
+        "bd('label', 'add', tid, 'ready-to-merge')\nbd('close', tid)\nimport time\ntime.sleep(10)",
+    )
+    p = _start_orch_bg(ws, "run")
+    deadline = time.time() + 15
+    while time.time() < deadline:
+        i = ws.issues("csaf-toolkit")[tid]
+        if i["status"] == "closed":
+            break
+        time.sleep(0.1)
+    _send_interrupt(p)
+    time.sleep(0.5)
+    _send_interrupt(p)
+    stdout, stderr = p.communicate(timeout=15)
+    assert p.returncode == 130, f"orch exited {p.returncode}:\n{stdout}\n{stderr}"
+    i = ws.issues("csaf-toolkit")[tid]
+    assert i["status"] == "open" and "ready-to-merge" not in i["labels"]

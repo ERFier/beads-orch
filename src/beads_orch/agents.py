@@ -16,7 +16,7 @@ from string import Template
 
 import beads_orch
 
-from .beads import HOLD_LABELS, bd, bd_env, issue, label_add, label_rm, labels, set_status
+from .beads import HOLD_LABELS, bd, bd_env, issue, label_add, labels, set_status
 from .config import C, base_of, level_of, repo_path, root_of
 from .failures import classify_agent
 from .gitops import RESULT_NAME
@@ -143,6 +143,7 @@ def restore_ticket(db: str, tid: str, before: tuple, keep_role_labels: bool) -> 
     old_status, old_assignee, old_labels = before
     status, assignee, cur_labels = now
     changes = []
+    failed = []
 
     def attempt(field, *calls):
         for call in calls:
@@ -151,6 +152,8 @@ def restore_ticket(db: str, tid: str, before: tuple, keep_role_labels: bool) -> 
             except (subprocess.CalledProcessError, OSError) as e:
                 code = getattr(e, "returncode", type(e).__name__)
                 log(f"{tid}: restoring {field} failed: {code}")
+                if field not in failed:
+                    failed.append(field)
                 return
 
     if status != old_status:
@@ -167,10 +170,13 @@ def restore_ticket(db: str, tid: str, before: tuple, keep_role_labels: bool) -> 
         attempt("label", lambda lb=lb: label_add(db, tid, lb))
     for lb in sorted(cur_labels - old_labels):
         changes.append(f"added label {_cut(lb)}")
-        attempt("label", lambda lb=lb: label_rm(db, tid, lb))
+        attempt("label", lambda lb=lb: bd(db, "label", "remove", tid, lb))
     if not changes:
         return None
-    return "Agent changed " + ", ".join(changes) + "; orch restored them"
+    done = "orch restored them"
+    if failed:
+        done += " except " + ", ".join(failed)
+    return "Agent changed " + ", ".join(changes) + "; " + done
 
 
 def run_agent(db, tool, prompt, cwd, tid, add_dirs=(), *, keep_role_labels=False):
@@ -234,6 +240,12 @@ def run_agent(db, tool, prompt, cwd, tid, add_dirs=(), *, keep_role_labels=False
         logf.write_text(f"TOOL ERROR\n{e}", encoding="utf-8")
         ok = False
         exc = e
+    except KeyboardInterrupt:
+        # REQ-21 also covers an interrupt: sh has ended the leftovers; restore, then re-raise.
+        note = restore_ticket(db, tid, snapshot, keep_role_labels) if snapshot else None
+        if note:
+            log(f"{tid}: {note}")
+        raise
     seconds = time.time() - t0
     # REQ-21: end leftovers (sh above), restore the ticket, check the install, then read the result.
     restored = restore_ticket(db, tid, snapshot, keep_role_labels) if snapshot else None
