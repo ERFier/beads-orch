@@ -50,7 +50,7 @@ orch SHALL start agent processes without `ORCH_CONFIG`, `VIRTUAL_ENV`, `PYTHONHO
 - **THEN** the agent's `PATH` equals orch's `PATH` apart from the directory that provides `orch-agent`
 
 ### Requirement: Dispatcher commands refuse to act on their own run's workspace
-Inside an agent run, `orch run`, `plan`, `approve`, `answer`, `notify` and `spec` SHALL exit non-zero without side effects when the configuration they resolve belongs to the workspace of that run. These commands SHALL work normally against any other workspace. Read-only commands and `ask`/`backlog` SHALL work in all cases.
+Inside an agent run, `orch run`, `plan`, `approve`, `answer` and `notify` SHALL exit non-zero without side effects when the configuration they resolve belongs to the workspace of that run. These commands SHALL work normally against any other workspace. Read-only commands and `ask`/`backlog` SHALL work in all cases.
 
 #### Scenario: Agent starts a dispatcher on the real workspace
 - **WHEN** an agent of workspace W runs `orch run --once --config <W's orch.toml>`

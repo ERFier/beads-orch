@@ -76,16 +76,16 @@ Rejected: *an allowlist environment* (start from an empty environment and copy k
 
 ### 4. Refusal guard keyed on the resolved config path
 
-In `cli.main`, after `C.load(find_config(a.config))`, the commands `run`, `plan`, `approve`, `answer`, `notify` and `spec` exit with status `2` and a fixed message ("dispatcher commands are not available inside an agent run") — before `load_plugins()` and before any side effect — when:
+In `cli.main`, after `C.load(find_config(a.config))`, the commands `run`, `plan`, `approve`, `answer` and `notify` exit with status `2` and a fixed message ("dispatcher commands are not available inside an agent run") — before `load_plugins()` and before any side effect — when:
 
 - `ORCH_AGENT_CONFIG` is set, and
 - `os.path.samefile(os.environ["ORCH_AGENT_CONFIG"], C.path)` is true. An `OSError` from `samefile` (for example the variable names a missing file) means "not the same file": the command is not refused.
 
 All other commands (`init`, the read-only `status`, `pending`, `questions`, `prompts`, `spec-constitution`, and `ask`/`backlog`) and every command against another workspace's config work unchanged. The message is a constant; it never contains environment or ticket text.
 
-The refused set is a fixed set of subcommand names, `{"run", "plan", "approve", "answer", "notify", "spec"}`. Today's `cli` has no `spec` subcommand (spec input goes through `plan --spec`/`--change`); the name is kept in the set so a later workspace-acting `spec` command is refused without another decision. The read-only `spec-constitution` is not in the set.
+The refused set is a fixed set of subcommand names, `{"run", "plan", "approve", "answer", "notify"}`. There is no `spec` subcommand (spec input goes through `plan --spec`/`--change`), so none is listed; a later workspace-acting command must be added to the set when it is introduced. The read-only `spec-constitution` is not in the set.
 
-Relation to the instance lock (ADR-0006 Decision 5, as amended by `os-instance-lock`): the lock already prevents a second `orch run` on the same data directory, but only for `run`. The guard additionally covers `plan`, `approve`, `answer`, `notify` and `spec`, which the lock does not cover, and it gives a clear message instead of a lock error. Both stay; neither replaces the other.
+Relation to the instance lock (ADR-0006 Decision 5, as amended by `os-instance-lock`): the lock already prevents a second `orch run` on the same data directory, but only for `run`. The guard additionally covers `plan`, `approve`, `answer` and `notify`, which the lock does not cover, and it gives a clear message instead of a lock error. Both stay; neither replaces the other.
 
 Rejected: *refusing every dispatcher command inside an agent run* (any `orch` with `ORCH_AGENT_CONFIG` set). This repo's own tests start `python -m beads_orch run` in temp workspaces from inside agent runs; refusing those would break every self-hosted agent's test run.
 
