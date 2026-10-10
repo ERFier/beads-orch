@@ -345,6 +345,24 @@ def cmd_prompts(a):
         print(f"copied {n}")
 
 
+def add_ask_args(x: argparse.ArgumentParser) -> None:
+    x.add_argument("--blocks", required=True)
+    x.add_argument("--question", required=True)
+    x.add_argument("--context", default="")
+    x.add_argument("--option", action="append", default=[])
+    x.add_argument("--suggest", default="")
+    x.add_argument("--answerer", choices=["opus", "human", "system"], default="opus")
+    x.add_argument("--db")
+
+
+def add_backlog_args(x: argparse.ArgumentParser) -> None:
+    x.add_argument("--title", required=True)
+    x.add_argument("--details", default="")
+    x.add_argument("--from", dest="from_")
+    x.add_argument("--type", default="task", choices=["task", "bug", "feature", "chore"])
+    x.add_argument("--db")
+
+
 def build_parser():
     p = argparse.ArgumentParser(prog="orch", description="Two-level Beads dispatcher")
     p.add_argument(
@@ -382,21 +400,11 @@ def build_parser():
     x.set_defaults(f=cmd_run)
 
     x = sub.add_parser("ask")
-    x.add_argument("--blocks", required=True)
-    x.add_argument("--question", required=True)
-    x.add_argument("--context", default="")
-    x.add_argument("--option", action="append", default=[])
-    x.add_argument("--suggest", default="")
-    x.add_argument("--answerer", choices=["opus", "human", "system"], default="opus")
-    x.add_argument("--db")
+    add_ask_args(x)
     x.set_defaults(f=cmd_ask)
 
     x = sub.add_parser("backlog")
-    x.add_argument("--title", required=True)
-    x.add_argument("--details", default="")
-    x.add_argument("--from", dest="from_")
-    x.add_argument("--type", default="task", choices=["task", "bug", "feature", "chore"])
-    x.add_argument("--db")
+    add_backlog_args(x)
     x.set_defaults(f=cmd_backlog)
 
     x = sub.add_parser("questions")
