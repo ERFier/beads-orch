@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import os
 import signal
+import string
 import sys
 import time
 from importlib import resources
@@ -13,10 +14,11 @@ from pathlib import Path
 from . import __version__, speckit, specs
 from .beads import bd_create, dep_add, find_db, has_label, issue, labels, open_issues
 from .config import CONFIG_NAME, C, all_dbs, base_of, find_config, root_of
-from .gitops import do_merge, reopen_after_merge_failure
+from .gitops import do_merge, hold_after_env_fault, reopen_after_merge_failure
 from .hooks import load_plugins
 from .notify import notify
 from .state import load_state, q_all, q_by_any_id, q_format, q_save, record_answer, save_state
+from .util import git
 
 
 def agent_db(a):
@@ -30,21 +32,88 @@ def agent_db(a):
     return db
 
 
+def toml_str(value: str) -> str:
+    """Render value as a quoted TOML basic string.
+
+    Escapes backslash and double-quote; rejects control characters.
+    Returns the value including its surrounding double quotes.
+    """
+    for c in value:
+        if ord(c) < 0x20 or ord(c) == 0x7F:
+            raise ValueError(f"Control character in value: {value!r}")
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+    return '"' + escaped + '"'
+
+
+def detect_base_branch(cwd: Path) -> tuple[str, bool]:
+    """Return (branch, detected). detected=False means the main fallback was used."""
+    for name in ("develop", "main", "master"):
+        r = git("rev-parse", "--verify", "--quiet", f"refs/heads/{name}", cwd=cwd, check=False)
+        if r.returncode == 0:
+            return (name, True)
+    r = git("symbolic-ref", "--short", "-q", "HEAD", cwd=cwd, check=False)
+    if r.returncode == 0 and r.stdout.strip():
+        rh = git("rev-parse", "--verify", "HEAD", cwd=cwd, check=False)
+        if rh.returncode == 0:
+            return (r.stdout.strip(), True)
+    return ("main", False)
+
+
+def detect_gate(cwd: Path) -> tuple[str, bool]:
+    """Return (test_command, detected). detected=False means no marker matched."""
+    pyproject = cwd / "pyproject.toml"
+    if pyproject.exists() and "ruff" in pyproject.read_text(encoding="utf-8"):
+        return ("ruff check . && ruff format --check . && pytest", True)
+    if (cwd / ".pre-commit-config.yaml").exists():
+        return ("pre-commit run --all-files", True)
+    if (cwd / "package.json").exists():
+        return ("npm test", True)
+    if (cwd / "go.mod").exists():
+        return ("go test ./...", True)
+    if pyproject.exists():
+        return ("pytest", True)
+    return ("", False)
+
+
 def cmd_init(a):
     target = Path.cwd() / CONFIG_NAME
     if target.exists() and not a.force:
         sys.exit(f"{target} exists; use --force to overwrite.")
-    target.write_text(
-        resources.files("beads_orch")
-        .joinpath("templates", "orch.toml")
-        .read_text(encoding="utf-8"),
-        encoding="utf-8",
-    )
+
+    def _read_template(name: str) -> str:
+        return resources.files("beads_orch").joinpath("templates", name).read_text(encoding="utf-8")
+
+    if getattr(a, "workspace", False):
+        target.write_text(_read_template("orch-workspace.toml"), encoding="utf-8")
+    else:
+        name = Path.cwd().name
+        base, base_ok = detect_base_branch(Path.cwd())
+        gate, gate_ok = detect_gate(Path.cwd())
+        tmpl = string.Template(_read_template("orch.toml"))
+        target.write_text(
+            tmpl.substitute(
+                repo=toml_str(name), base_branch=toml_str(base), test_command=toml_str(gate)
+            ),
+            encoding="utf-8",
+        )
     gi = Path.cwd() / ".gitignore"
     lines = gi.read_text(encoding="utf-8").splitlines() if gi.exists() else []
     if ".orchestra/" not in lines:
         gi.write_text("\n".join([*lines, ".orchestra/"]) + "\n", encoding="utf-8")
-    print(f"Wrote {target}. Edit [workspace] and [repos], then run `bd init` in every repo.")
+    if getattr(a, "workspace", False):
+        print(
+            f"Wrote {target} (multi-repo workspace template)."
+            " Edit [workspace] and [repos], then run `bd init` in every repo."
+        )
+    else:
+        print(f"Initialised {name!r} as a single-repo workspace.")
+        print(f"  base_branch:  {base}")
+        print(f"  test_command: {gate or '(not detected)'}")
+        if not base_ok:
+            print(f"Warning: could not detect the base branch, using {base!r}.")
+        if not gate_ok:
+            print("Hint: set test_command in orch.toml.")
+        print("Tip: for a multi-repo workspace, use `orch init --workspace`.")
 
 
 def cmd_run(a):
@@ -155,7 +224,19 @@ def cmd_ask(a):
 def cmd_backlog(a):
     db = agent_db(a)
     desc = a.details + (f"\n\nFound while working on {a.from_}." if a.from_ else "")
-    nid = bd_create(db, a.title[:72], desc, ["backlog"], 4, itype=a.type)
+    title = a.title[:72]
+    marker = f"Found while working on {a.from_}." if a.from_ else None
+    for x in open_issues(db):
+        if x.get("title") == title and "backlog" in (x.get("labels") or []):
+            xdesc = x.get("description", "") or ""
+            if marker is None:
+                match = "Found while working on " not in xdesc
+            else:
+                match = marker in xdesc
+            if match:
+                print(x["id"])  # idempotent: the finding already exists
+                return
+    nid = bd_create(db, title, desc, ["backlog"], 4, itype=a.type)
     if a.from_:  # non-blocking link: "found this while working on X"
         dep_add(db, nid, a.from_, "discovered-from")
     print(nid)
@@ -186,6 +267,9 @@ def cmd_pending(a):
 
 
 def cmd_approve(a):
+    from . import preflight
+
+    preflight.shell_check(C)
     s = load_state()
     for tid in a.ids:
         db = find_db(tid, s)
@@ -193,9 +277,12 @@ def cmd_approve(a):
         if "ready-to-merge" not in labels(i):
             print(f"{tid}: not ready to merge, skipped.")
             continue
-        ok, why = do_merge(db, tid, s)
+        ok, why, kind = do_merge(db, tid, s)
         if ok:
             print(f"{tid}: merged into {db}/{base_of(db)}. Push when you are ready.")
+        elif kind in ("env", "checkout"):
+            hold_after_env_fault(db, tid, why, kind)
+            print(f"{tid}: merge blocked ({kind}), held for human:\n{why}")
         else:
             reopen_after_merge_failure(db, i, s, why)
             print(f"{tid}: not merged, sent back to the implementer:\n{why}")
@@ -209,6 +296,8 @@ def cmd_notify(a):
 
 
 def cmd_status(a):
+    from .loop import _orphaned_in_progress
+
     for db in all_dbs():
         items = open_issues(db)
 
@@ -224,6 +313,11 @@ def cmd_status(a):
             print(f"   {x['id']}: {x.get('title', '')}")
     open_h = [q for q in q_all() if not q.get("answer") and q.get("answerer") == "human"]
     print(f"Open questions for you: {len(open_h)}")
+    orphans = _orphaned_in_progress()
+    if orphans:
+        print("Possibly orphaned in_progress:")
+        for odb, otid in orphans:
+            print(f"   {otid} ({odb})")
 
 
 def cmd_prompts(a):
@@ -261,6 +355,7 @@ def build_parser():
 
     x = sub.add_parser("init", help=f"write a template {CONFIG_NAME} here")
     x.add_argument("--force", action="store_true")
+    x.add_argument("--workspace", action="store_true")
     x.set_defaults(f=cmd_init, needs_config=False)
 
     x = sub.add_parser("plan")

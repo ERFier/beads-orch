@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 
 from beads_orch import openspec, speckit
@@ -144,6 +145,46 @@ def test_task_parsing_ignores_the_checkbox_state(tmp_path):
     assert openspec.tasks(tmp_path) == {"1.1": "Done thing", "1.2": "Open thing"}
     (tmp_path / "tasks.md").write_text("- [X] T001 [P] Setup\n- [ ] T002 Core\nT003 not a task\n")
     assert speckit.tasks(tmp_path) == {"T001": "[P] Setup", "T002": "Core"}
+
+
+def test_openspec_epic_spec_tasks_line_does_not_deadlock(workspace, monkeypatch):
+    """Epic that carries a 'Spec tasks:' line and is returned in created must not deadlock.
+
+    record_plan must skip root (epic) tickets so they are never tracked as work tickets;
+    sync_specs must not wait for the epic before creating the archive ticket.
+    """
+    monkeypatch.setenv("FAKE_EPIC_SPEC_TASKS", "1")
+    ws = workspace()
+    add_change(ws)
+    ws.orch("plan", "--repo", "csaf-toolkit", "--change", "add-json-export")
+    ws.cycle(6)
+    archive = [x for x in ws.issues("csaf-toolkit").values() if x["title"].startswith("Archive")]
+    assert len(archive) == 1 and archive[0]["status"] == "closed"
+    assert ws.open_ids("csaf-toolkit") == []
+
+
+def test_openspec_epic_in_state_tickets_backwards_compat(workspace):
+    """Old state.json that lists the epic under rec['tickets'] does not deadlock.
+
+    sync_specs must exclude rec['epic'] from the closed check even when it appears in
+    rec['tickets'] (written by an older dispatcher that did not have the record_plan fix).
+    """
+    ws = workspace()
+    add_change(ws)
+    ws.orch("plan", "--repo", "csaf-toolkit", "--change", "add-json-export")
+    ws.orch("run", "--max", "1")  # dispatch planning ticket; work tickets are now in Beads
+
+    # inject the epic into rec["tickets"] to simulate an old state.json
+    state_file = ws.root / "sys" / ".orchestra" / "state.json"
+    state = json.loads(state_file.read_text(encoding="utf-8"))
+    rec = state["specs"]["csaf-toolkit:openspec/changes/add-json-export"]
+    rec["tickets"][rec["epic"]] = ["1.1"]  # any non-empty task list triggers the old bug
+    state_file.write_text(json.dumps(state), encoding="utf-8")
+
+    ws.cycle(6)  # work tickets run + merged; archive created + closed; epic closed
+    archive = [x for x in ws.issues("csaf-toolkit").values() if x["title"].startswith("Archive")]
+    assert len(archive) == 1 and archive[0]["status"] == "closed"
+    assert ws.open_ids("csaf-toolkit") == []
 
 
 def test_change_names_are_safe_for_the_command_line():

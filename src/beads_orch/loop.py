@@ -2,19 +2,185 @@
 
 from __future__ import annotations
 
+import json
+import os
+import signal
+import socket
 import subprocess
+import sys
+import threading
 import time
 
 from . import archive, kinds, specs  # noqa: F401 - register the built-in kinds
-from .beads import bd_close, issue, label_rm, labels, open_issues, ready, role_of
+from .beads import (
+    bd_close,
+    has_label,
+    issue,
+    label_rm,
+    labels,
+    open_issues,
+    ready,
+    role_of,
+    set_status,
+)
 from .config import C, all_dbs, key, level_of
-from .gitops import ensure_excludes
+from .gitops import do_merge, ensure_excludes, hold_after_env_fault, reopen_after_merge_failure
 from .hooks import KINDS, load_plugins
 from .notify import notify
 from .state import load_state, save_state
 from .util import log
 
 HOLD_LABELS = {"awaiting-review", "needs-human", "ready-to-merge", "awaiting-repo"}
+
+# Windows: lock a byte far beyond the JSON content so the payload at offset 0 is readable.
+_LOCK_OFFSET = 1 << 20
+
+
+def _pid_alive(pid: int) -> bool:
+    """Return True if a process with *pid* is still running."""
+    if sys.platform == "win32":
+        import ctypes
+
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        handle = ctypes.windll.kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not handle:
+            return False
+        exit_code = ctypes.c_ulong()
+        ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code))
+        ctypes.windll.kernel32.CloseHandle(handle)
+        return exit_code.value == 259  # STILL_ACTIVE
+    else:
+        try:
+            os.kill(pid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True  # process exists but we lack permission to signal it
+
+
+def _orphaned_in_progress(skip_tid=None):
+    """Return (db, tid) pairs for in_progress tickets with a role: label and no hold label."""
+    result = []
+    for db in all_dbs():
+        for i in open_issues(db):
+            if i.get("status") != "in_progress":
+                continue
+            i_labels = set(labels(i))
+            if not any(lb.startswith("role:") for lb in i_labels):
+                continue
+            if HOLD_LABELS & i_labels:
+                continue
+            if i["id"] == skip_tid:
+                continue
+            result.append((db, i["id"]))
+    return result
+
+
+def _acquire_lock(path):
+    """Acquire a non-blocking OS file lock at *path*; return an idempotent release callable.
+
+    The file descriptor stays open for the life of the run (msvcrt on Windows, flock on
+    POSIX). Raises SystemExit(2) when another instance holds the lock. The release callable
+    never unlinks the file.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    flags = os.O_RDWR | os.O_CREAT
+    if hasattr(os, "O_BINARY"):
+        flags |= os.O_BINARY
+    fd = os.open(str(path), flags, 0o644)
+
+    # Read any existing content before locking (leftover-holder detection on success only).
+    try:
+        os.lseek(fd, 0, 0)
+        prev = json.loads(os.read(fd, 4096).decode())
+    except (OSError, ValueError):
+        prev = {}
+
+    # Acquire the lock non-blocking; on failure log the holder and exit 2.
+    if sys.platform == "win32":
+        import errno
+        import msvcrt
+
+        os.lseek(fd, _LOCK_OFFSET, 0)
+        try:
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        except OSError as exc:
+            if exc.errno in (errno.EACCES, errno.EDEADLK):
+                try:
+                    os.lseek(fd, 0, 0)
+                    held = json.loads(os.read(fd, 4096).decode())
+                except (OSError, ValueError):
+                    held = {}
+                log(
+                    f"orch already running: PID {held.get('pid', 'unknown')},"
+                    f" host {held.get('host', 'unknown')},"
+                    f" started {held.get('start', 'unknown')}"
+                )
+                os.close(fd)
+                raise SystemExit(2) from None
+            os.close(fd)
+            raise
+    else:
+        import fcntl
+
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            try:
+                os.lseek(fd, 0, 0)
+                held = json.loads(os.read(fd, 4096).decode())
+            except (OSError, ValueError):
+                held = {}
+            log(
+                f"orch already running: PID {held.get('pid', 'unknown')},"
+                f" host {held.get('host', 'unknown')},"
+                f" started {held.get('start', 'unknown')}"
+            )
+            os.close(fd)
+            raise SystemExit(2) from None
+
+    # Log a leftover previous holder if the file named a different PID.
+    if isinstance(prev.get("pid"), int) and prev["pid"] != os.getpid():
+        log(
+            f"previous run (PID {prev['pid']}, started {prev.get('start', '?')})"
+            " ended without cleanup"
+        )
+
+    # Truncate, seek to 0, and write {pid, host, start}.
+    os.ftruncate(fd, 0)
+    os.lseek(fd, 0, 0)
+    os.write(
+        fd,
+        json.dumps(
+            {
+                "pid": os.getpid(),
+                "host": socket.gethostname(),
+                "start": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            }
+        ).encode(),
+    )
+
+    released = [False]
+
+    def _release() -> None:
+        if released[0]:
+            return
+        released[0] = True
+        if sys.platform == "win32":
+            import msvcrt as _msvcrt
+
+            try:
+                os.lseek(fd, _LOCK_OFFSET, 0)
+                _msvcrt.locking(fd, _msvcrt.LK_UNLCK, 1)
+            except OSError:
+                pass
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+    return _release
 
 
 def sync_work_packages(s):
@@ -56,33 +222,119 @@ def next_ticket():
     return None, None, None
 
 
+def _merge_pending_ready(s):
+    """Merge ready-to-merge tickets in repos with require_approval = false."""
+    for db in all_dbs():
+        if C.repos[db].get("require_approval", True):
+            continue
+        for x in open_issues(db):
+            if not has_label(db, x, "ready-to-merge"):
+                continue
+            tid = x["id"]
+            i = issue(db, tid)
+            if "needs-human" in labels(i):
+                continue
+            ok, why, kind = do_merge(db, tid, s)
+            if not ok:
+                if kind in ("env", "checkout"):
+                    hold_after_env_fault(db, tid, why, kind)
+                else:
+                    reopen_after_merge_failure(db, i, s, why)
+
+
 def run(once=False, max_tickets=None):
+    from . import preflight
     from .kinds import needs_human
 
-    load_plugins()
-    ensure_excludes()
-    done = 0
-    while max_tickets is None or done < max_tickets:
+    # Graceful shutdown on SIGINT / SIGBREAK (REQ-9, ADR-0006 Decision 5).
+    # First interrupt: set stop_requested, wake the idle sleep, log, finish current ticket.
+    # Second interrupt: raise KeyboardInterrupt so the ticket is aborted and orch exits 130.
+    stop_requested = [False]
+    _current_tid: list = [None]
+    _wake = threading.Event()
+
+    def _on_interrupt(signum, frame):
+        if stop_requested[0]:
+            raise KeyboardInterrupt
+        stop_requested[0] = True
+        _wake.set()
+        tid = _current_tid[0]
+        log(f"stopping after {tid}" if tid else "stopping")
+
+    signal.signal(signal.SIGINT, _on_interrupt)
+    if sys.platform == "win32":
+        signal.signal(signal.SIGBREAK, _on_interrupt)
+
+    release = _acquire_lock(C.data / "orch.lock")
+    try:
+        preflight.check(C)
+        load_plugins()
+        ensure_excludes()
+
+        # Startup: recover a ticket left by a dead run; list other possibly-orphaned tickets.
         s = load_state()
-        sync_work_packages(s)
-        specs.sync_specs(s)
-        notify_human_tasks(s)
-        save_state(s)
-        db, i, role = next_ticket()
-        if not i:
-            if once:
+        running = s.get("running")
+        marker_tid = running.get("tid") if isinstance(running, dict) else None
+        if isinstance(running, dict) and isinstance(running.get("pid"), int):
+            if not _pid_alive(running["pid"]):
+                rdb = running.get("db")
+                if marker_tid and rdb:
+                    mi = issue(rdb, marker_tid)
+                    if mi.get("status") != "closed" and not (HOLD_LABELS & set(labels(mi))):
+                        set_status(rdb, marker_tid, "open")
+                        log(f"recovered interrupted run: {marker_tid}")
+                s.pop("running", None)
+                save_state(s)
+        for odb, otid in _orphaned_in_progress(skip_tid=marker_tid):
+            log(f"possibly orphaned in_progress: {otid} ({odb})")
+
+        done = 0
+        while max_tickets is None or done < max_tickets:
+            C.reload_if_changed()
+            s = load_state()
+            sync_work_packages(s)
+            specs.sync_specs(s)
+            notify_human_tasks(s)
+            save_state(s)
+            _merge_pending_ready(s)
+            save_state(s)
+            db, i, role = next_ticket()
+            if not i:
+                if once or stop_requested[0]:
+                    break
+                _wake.clear()
+                _wake.wait(C.general.get("poll_s", 30))
+                continue
+            if stop_requested[0]:
                 break
-            time.sleep(C.general.get("poll_s", 30))
-            continue
-        rc = C.roles[role]
-        proc = KINDS.get(rc.get("kind", ""))
-        try:
-            if not proc:
-                needs_human(db, i["id"], f"no processor for kind {rc.get('kind')!r}")
-            else:
-                proc(db, i, role, rc, s)
-        except subprocess.CalledProcessError as e:
-            log(f"{i['id']}: error in {e.cmd}: {e.stderr}")
-            needs_human(db, i["id"], "dispatcher error, see log")
-        save_state(s)
-        done += 1
+            rc = C.roles[role]
+            proc = KINDS.get(rc.get("kind", ""))
+            s["running"] = {
+                "db": db,
+                "tid": i["id"],
+                "pid": os.getpid(),
+                "started": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            }
+            save_state(s)
+            _current_tid[0] = i["id"]
+            try:
+                if not proc:
+                    needs_human(db, i["id"], f"no processor for kind {rc.get('kind')!r}")
+                else:
+                    proc(db, i, role, rc, s)
+            except KeyboardInterrupt:
+                set_status(db, i["id"], "open")
+                save_state(s)
+                raise SystemExit(130) from None
+            except subprocess.CalledProcessError as e:
+                log(f"{i['id']}: error in {e.cmd}: {e.stderr}")
+                needs_human(db, i["id"], "dispatcher error, see log")
+            finally:
+                _current_tid[0] = None
+                s.pop("running", None)
+                save_state(s)
+            done += 1
+            if stop_requested[0]:
+                break
+    finally:
+        release()

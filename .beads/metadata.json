@@ -1,0 +1,7 @@
+{
+  "database": "dolt",
+  "backend": "dolt",
+  "dolt_mode": "embedded",
+  "dolt_database": "beads_orch",
+  "project_id": "0b6e4ce2-cefb-4ff3-a51b-528b32e3e4cb"
+}

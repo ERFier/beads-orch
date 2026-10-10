@@ -7,6 +7,7 @@ import subprocess
 
 from .beads import bd_close, issue, label_add, label_rm, label_value, role_of, set_role, set_status
 from .config import C, all_dbs, base_of, repo_path
+from .failures import classify_gate
 from .hooks import emit
 from .notify import notify
 from .state import tstate
@@ -142,45 +143,67 @@ def test_cmd(i, db):
 
 
 def run_gate(db, i, path):
+    """Run the acceptance gate. Returns (ok, why, gate_kind).
+
+    gate_kind is "env" for environment/infra failures or "code" for test failures.
+    Callers use gate_kind to route env failures to needs_human without counting an attempt.
+    """
     cmd = test_cmd(i, db)
     if not cmd:
-        return True, ""
+        return True, "", "code"
     try:
         timeout = C.general.get("timeout_s", 3600)
-        r = sh(["bash", "-lc", cmd], cwd=path, check=False, timeout=timeout)
+        r = sh(["bash", "-lc", cmd], cwd=path, check=False, timeout=timeout, group=True)
     except subprocess.TimeoutExpired:
-        return False, f"Acceptance gate timed out ({cmd})"
+        return False, f"Acceptance gate timed out ({cmd})", "code"
     if r.returncode:
-        return False, f"Acceptance gate failed ({cmd}):\n{(r.stdout + r.stderr)[-2500:]}"
-    return True, ""
+        output = r.stdout + r.stderr
+        gate_kind = classify_gate(r.returncode, output)
+        return False, f"Acceptance gate failed ({cmd}):\n{output[-2500:]}", gate_kind
+    return True, "", "code"
 
 
 def do_merge(db, tid, s):
-    """Bring the branch up to date, re-run the gate, merge --no-ff into the base branch."""
+    """Bring the branch up to date, re-run the gate, merge --no-ff into the base branch.
+
+    Returns (ok, why, kind) with kind in {conflict, gate, env, checkout, merge, ""}.
+    """
     i, st = issue(db, tid), tstate(s, db, tid)
     path, branch = worktree(db, i, st)
     base = base_of(db)
     if not sync_with_base(db, path):
-        return False, f"Merging {base} into {branch} conflicts. Merge it and resolve the conflicts."
-    ok, why = run_gate(db, i, path)
+        why = f"Merging {base} into {branch} conflicts. Merge it and resolve the conflicts."
+        return False, why, "conflict"
+    ok, why, gate_kind = run_gate(db, i, path)
     if not ok:
-        return False, f"After merging {base}: {why}"
+        kind = "env" if gate_kind == "env" else "gate"
+        return False, f"After merging {base}: {why}", kind
     rp = repo_path(db)
     head = git("rev-parse", "--abbrev-ref", "HEAD", cwd=rp).stdout.strip()
     if head != base:
-        return False, f"The main checkout of {db} is on {head}, not {base}."
+        return False, f"The main checkout of {db} is on {head}, not {base}.", "checkout"
     if git("status", "--porcelain", "--untracked-files=no", cwd=rp).stdout.strip():
-        return False, f"The main checkout of {db} has uncommitted changes."
+        return False, f"The main checkout of {db} has uncommitted changes.", "checkout"
     r = git("merge", "--no-ff", "--no-edit", branch, cwd=rp, check=False)
     if r.returncode:
         git("merge", "--abort", cwd=rp, check=False)
-        return False, f"Merge of {branch} into {base} failed: {r.stderr[-500:]}"
+        return False, f"Merge of {branch} into {base} failed: {r.stderr[-500:]}", "merge"
     label_rm(db, tid, "ready-to-merge")
+    label_rm(db, tid, "needs-human")
     bd_close(db, tid, f"Merged into {base}")
     remove_worktree(db, tid, branch)
     log(f"{tid}: merged into {db}/{base}")
     emit("merged", db=db, ticket=i, branch=branch)
-    return True, ""
+    return True, "", ""
+
+
+def hold_after_env_fault(db, tid, why, kind):
+    """Keep ready-to-merge and add needs-human for an env/checkout merge fault."""
+    label_add(db, tid, "ready-to-merge")
+    label_add(db, tid, "needs-human")
+    head = f"{tid} ({db}) merge blocked ({kind}): re-run `orch approve {tid}`."
+    notify(f"{head}\n{why[-300:]}", "Merge blocked (env)")
+    log(f"{tid}: merge blocked ({kind}), held for human — {why[-300:]}")
 
 
 def merge_or_hold(db, i, s):
@@ -190,9 +213,12 @@ def merge_or_hold(db, i, s):
         notify(f"{tid} ({db}): {i.get('title', '')}\n→ orch approve {tid}", "Ready to merge")
         log(f"{tid}: ready to merge, waiting for approval")
         return
-    ok, why = do_merge(db, tid, s)
+    ok, why, kind = do_merge(db, tid, s)
     if not ok:
-        reopen_after_merge_failure(db, i, s, why)
+        if kind in ("env", "checkout"):
+            hold_after_env_fault(db, tid, why, kind)
+        else:
+            reopen_after_merge_failure(db, i, s, why)
 
 
 def reopen_after_merge_failure(db, i, s, why):

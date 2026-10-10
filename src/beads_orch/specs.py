@@ -3,7 +3,7 @@
 A ticket points to a folder with one description line:
     Spec: specs/003-account-deletion                 (Spec Kit, in the ticket's own repo)
     Spec: openspec/changes/add-json-export           (OpenSpec change)
-    Spec: csaf-system:openspec/changes/add-export    (a folder in another repo)
+    Spec: my-system:openspec/changes/add-export       (a folder in another repo)
 
 What was planned is recorded per folder (task texts, the base commit, which tickets cover
 which tasks). Planning the same folder again is a *delta plan*: the planner gets the
@@ -221,6 +221,8 @@ def record_plan(s, ref: Ref, db, plan_tid, created):
     rec["tasks"] = tasks_of(snapshot_dir(ref))
     rec["commit"] = base_commit(ref.repo)
     for tid in created:
+        if root_of(tid) is None:
+            continue  # epics are closed by _finish; recording them here causes a deadlock
         tasks = ticket_tasks(db, tid)
         if tasks:
             rec["tickets"][tid] = tasks
@@ -256,7 +258,8 @@ def sync_specs(s):
         if rec.get("done") or rec.get("open_plan") or not rec.get("tickets"):
             continue
         repo, path = k.split(":", 1)
-        if not all(_closed(repo, t) for t in rec["tickets"]):
+        epic = rec.get("epic")
+        if not all(_closed(repo, t) for t in rec["tickets"] if t != epic):
             continue
         if rec.get("format") != "openspec":
             _finish(repo, k, rec, "All tickets of the spec folder are merged")

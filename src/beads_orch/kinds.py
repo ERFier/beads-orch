@@ -52,6 +52,10 @@ def needs_human(db, tid, why):
 def escalate(db, tid, role, rc, st, why):
     nxt = rc.get("escalate_to", "")
     if nxt:
+        if C.roles.get(nxt, {}).get("kind") == "replan" and st.get("replans", 0) >= C.general.get(
+            "max_replans", 1
+        ):
+            return needs_human(db, tid, "replan limit reached")
         set_role(db, tid, role, nxt)
         st.update(attempts=0, review_rounds=0)
         log(f"{tid}: escalated {role} → {nxt} ({why})")
@@ -84,11 +88,18 @@ def process_work(db, i, role, rc, s):
         )
     refs = reference_dirs(rc, db)
     prompt = render(rc, db, refs, TICKET=tid, BRANCH=branch) + "\n\n" + ticket_context(db, i, st)
-    ok, res = run_agent(db, rc["tool"], prompt, path, tid, refs)
+    ok, res, meta = run_agent(db, rc["tool"], prompt, path, tid, refs)
 
     if q_open_for(db, tid):
         set_status(db, tid, "open")
         log(f"{tid}: waiting for an answer")
+        return
+
+    if meta["kind"] in ("env", "tool"):
+        cause = f"environment/tool failure in {rc['tool']}"
+        st["history"].append(f"Env/tool failure ({rc['tool']}): agent run")
+        needs_human(db, tid, cause)
+        set_status(db, tid, "open")
         return
 
     res = res or {}
@@ -115,8 +126,14 @@ def process_work(db, i, role, rc, s):
         return fail(db, i, role, rc, s, res.get("summary", "agent run failed"))
 
     if rc.get("run_tests", True):
-        ok, why = run_gate(db, i, path)
+        ok, why, gate_kind = run_gate(db, i, path)
         if not ok:
+            if gate_kind == "env":
+                cause = why
+                st["history"].append(f"Environment failure in gate: {cause[-1500:]}")
+                needs_human(db, tid, cause)
+                set_status(db, tid, "open")
+                return
             return fail(db, i, role, rc, s, why)
 
     reason = "Complete tests after defect fix" if role == "test" and st.get("had_defect") else None
@@ -190,9 +207,16 @@ def process_review(db, i, role, rc, s):
         + "\n\n"
         + ticket_context(db, impl, {})
     )
-    ok, res = run_agent(db, rc["tool"], prompt, path, rid, refs)
+    ok, res, meta = run_agent(db, rc["tool"], prompt, path, rid, refs)
     git("reset", "--hard", cwd=path, check=False)  # reviewers never change code
     git("clean", "-fd", cwd=path, check=False)
+
+    if meta["kind"] in ("env", "tool"):
+        rst = tstate(s, db, rid)
+        rst["history"].append(f"Env/tool failure ({rc['tool']}): reviewing {tid}")
+        needs_human(db, rid, f"environment/tool failure in {rc['tool']}")
+        set_status(db, rid, "open")
+        return
 
     if not ok or not res or res.get("status") not in ("approved", "changes_requested"):
         rst = tstate(s, db, rid)
@@ -261,7 +285,7 @@ def process_answer(db, i, role, rc, s):
         + f"\n\n## Ticket it blocks ({q['db']})\n"
         + ticket_context(q["db"], blocked, {})
     )
-    ok, res = run_agent(db, rc["tool"], prompt, C.snap, i["id"])
+    ok, res, _ = run_agent(db, rc["tool"], prompt, C.snap, i["id"])
     if not ok or not res or res.get("escalate"):
         label_rm(db, i["id"], f"role:{role}")
         label_add(db, i["id"], "answer:human")
@@ -287,12 +311,20 @@ def _process_meta(db, i, role, rc, s, kind_name):
     if ref:
         prompt += "\n" + specs.prompt_section(ref, s, db)
     prompt += "\n\n" + ticket_context(db, i, st)
-    ok, res = run_agent(db, rc["tool"], prompt, C.snap, tid)
+    ok, res, meta = run_agent(db, rc["tool"], prompt, C.snap, tid)
 
     if q_open_for(db, tid):
         set_status(db, tid, "open")
         log(f"{tid}: {kind_name} waiting for an answer")
         return
+
+    if meta["kind"] in ("env", "tool"):
+        cause = f"environment/tool failure in {rc['tool']}"
+        st["history"].append(f"Env/tool failure ({rc['tool']}): {kind_name}")
+        needs_human(db, tid, cause)
+        set_status(db, tid, "open")
+        return
+
     res = res or {}
     if not ok or res.get("status") != "done":
         set_status(db, tid, "open")
@@ -307,6 +339,7 @@ def _process_meta(db, i, role, rc, s, kind_name):
         bd_close(db, tid, f"Planned: {', '.join(created)}")
     else:
         remove_worktree(db, tid, st.get("branch"))
+        st["replans"] = st.get("replans", 0) + 1
         st.update(attempts=0, review_rounds=0, findings=None, branch=None)
         if role_of(issue(db, tid)) == "replan":
             set_role(db, tid, "replan", "impl-complex")

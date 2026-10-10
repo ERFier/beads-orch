@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
+import platform
 import subprocess
 import sys
 from pathlib import Path
@@ -11,6 +13,37 @@ import pytest
 from distlib.scripts import ScriptMaker
 
 FAKES = Path(__file__).parent / "fakes"
+FAKES_BIN = FAKES / "bin"
+
+
+def _manifest_binary_hashes(manifest: Path) -> dict[str, str] | None:
+    """Return {relpath: sha256} from the 'binary <relpath> <sha256>' lines of SOURCE.sha256, or None if the manifest is unreadable."""
+    try:
+        text = manifest.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    result = {}
+    for line in text.splitlines():
+        tokens = line.split()
+        if len(tokens) == 3 and tokens[0] == "binary":
+            result[tokens[1]] = tokens[2]
+    return result
+
+
+def _verify_native_bd(binary: Path, rel_name: str, manifest: Path) -> bool:
+    """True iff `binary`'s SHA-256 equals the per-binary hash recorded for `rel_name` in `manifest`. Fails closed (returns False) on an unreadable manifest, a missing entry for `rel_name`, or a hash mismatch."""
+    hashes = _manifest_binary_hashes(manifest)
+    if hashes is None:
+        return False
+    recorded = hashes.get(rel_name)
+    if recorded is None:
+        return False
+    try:
+        digest = hashlib.sha256(binary.read_bytes()).hexdigest()
+    except OSError:
+        return False
+    return digest == recorded
+
 
 CONFIG = """
 [workspace]
@@ -135,17 +168,37 @@ def roles_toml(extra_roles=""):
     return "\n".join(out) + extra_roles
 
 
-def install_fakes(bin_dir: Path) -> None:
-    """Put the fakes on PATH as commands that run with this interpreter.
+def _native_bd_dir() -> Path | None:
+    """Return the native-binary dir for this platform, or None when the Python fallback applies."""
+    sys_map = {"Windows": "windows", "Linux": "linux", "Darwin": "darwin"}
+    arch_map = {"AMD64": "amd64", "x86_64": "amd64", "arm64": "arm64", "aarch64": "arm64"}
+    goos = sys_map.get(platform.system())
+    goarch = arch_map.get(platform.machine())
+    if goos and goarch:
+        rel = f"{goos}-{goarch}"
+        candidate = FAKES_BIN / rel
+        ext = ".exe" if goos == "windows" else ""
+        rel_name = f"{rel}/bd{ext}"
+        binary = candidate / f"bd{ext}"
+        if (
+            candidate.is_dir()
+            and os.environ.get("ORCH_TEST_FAKE_BD") != "python"
+            and _verify_native_bd(binary, rel_name, FAKES_BIN / "SOURCE.sha256")
+        ):
+            return candidate
+    return None
 
-    The code under test starts `bd`, `openspec` and the agent by name without a shell. On
-    POSIX the fakes are copied with their shebang pointed at sys.executable; on Windows,
-    which cannot start an extensionless script, each one is wrapped in an .exe launcher.
-    """
+
+def install_fakes(bin_dir: Path, *, fallback: bool) -> None:
+    """Wrap agent and openspec (always) and bd (fallback only) as runnable scripts in bin_dir."""
     maker = ScriptMaker(str(FAKES), str(bin_dir), add_launchers=True)
     maker.executable = sys.executable
     maker.variants = {""}
     for f in FAKES.iterdir():
+        if not f.is_file():
+            continue
+        if f.name == "bd" and not fallback:
+            continue
         maker.make(f.name)
 
 
@@ -211,10 +264,15 @@ class Workspace:
 @pytest.fixture
 def workspace(tmp_path, monkeypatch):
     def make(plugin_files=(), extra_roles=""):
+        native_bd = _native_bd_dir()
         bin_dir = tmp_path / "bin"
         bin_dir.mkdir()
-        install_fakes(bin_dir)
-        monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+        install_fakes(bin_dir, fallback=native_bd is None)
+        if native_bd is not None:
+            path = f"{bin_dir}{os.pathsep}{native_bd}{os.pathsep}{os.environ['PATH']}"
+        else:
+            path = f"{bin_dir}{os.pathsep}{os.environ['PATH']}"
+        monkeypatch.setenv("PATH", path)
         monkeypatch.delenv("ORCH_CONFIG", raising=False)
         ws = tmp_path / "ws"
         for name, base in [

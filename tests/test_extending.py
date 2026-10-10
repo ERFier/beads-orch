@@ -102,3 +102,42 @@ def test_config_is_found_by_upward_search(tmp_path, monkeypatch):
     monkeypatch.setenv("ORCH_CONFIG", "/elsewhere/orch.toml")
     assert find_config() == Path("/elsewhere/orch.toml")
     assert find_config("/explicit.toml") == Path("/explicit.toml")
+
+
+# ---------------------------------------------------------------- changelog fragment
+
+
+def test_loop_safeguards_replans_fragment_listed_by_towncrier(tmp_path, monkeypatch):
+    """The loop-safeguards-replans entry is pending in the draft or released in CHANGELOG.md."""
+    import subprocess
+    import sys
+
+    root = Path(__file__).parent.parent
+    result = subprocess.run(
+        [sys.executable, "-m", "towncrier", "build", "--draft", "--version", "0.0.0"],
+        capture_output=True,
+        text=True,
+        cwd=root,
+    )
+    assert result.returncode == 0, result.stderr
+    # After a release the fragment lives in CHANGELOG.md instead of the draft.
+    released = (root / "CHANGELOG.md").read_text(encoding="utf-8")
+    assert "max_replans" in result.stdout + released
+
+
+def test_loop_safeguards_env_failures_fragment_listed_by_towncrier(tmp_path, monkeypatch):
+    """The loop-safeguards-env-failures entry is pending in the draft or released in CHANGELOG.md."""
+    import subprocess
+    import sys
+
+    root = Path(__file__).parent.parent
+    result = subprocess.run(
+        [sys.executable, "-m", "towncrier", "build", "--draft", "--version", "0.0.0"],
+        capture_output=True,
+        text=True,
+        cwd=root,
+    )
+    assert result.returncode == 0, result.stderr
+    # After a release the fragment lives in CHANGELOG.md instead of the draft.
+    released = (root / "CHANGELOG.md").read_text(encoding="utf-8")
+    assert "needs-human" in result.stdout + released

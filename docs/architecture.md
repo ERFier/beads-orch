@@ -25,7 +25,8 @@ flowchart LR
 | Module | Responsibility |
 |---|---|
 | `config.py` | find and load `orch.toml`, derived paths, repo helpers, prompt lookup (workspace override → bundled) |
-| `util.py` | logging, `sh`, `git` |
+| `util.py` | logging, `sh`, `git`, program resolution (`resolve`) |
+| `failures.py` | the single failure classifier: `classify_gate` (env/code), `classify_agent` (tool/agent) and the `do_merge` failure `kind`; stdlib only, used by `gitops`, `agents`, `kinds` |
 | `beads.py` | the only caller of `bd`; one database per repo via `BEADS_DIR` |
 | `state.py` | dispatcher state, questions (with system mirrors), pending decisions, memories |
 | `gitops.py` | worktrees, snapshot, commit conventions, acceptance gate, merge |
@@ -36,10 +37,11 @@ flowchart LR
 | `specs.py` | spec folders: `Spec:` lines, format detection, coverage, per-folder records, delta plans, finishing folders |
 | `openspec.py`, `speckit.py` | format adapters: task parsing, titles, the planner's input section (Spec Kit: also the constitution) |
 | `archive.py` | the `openspec-archive` kind: archive a finished OpenSpec change with the CLI, without an agent |
+| `preflight.py` | start-of-run checks (program resolution, gate-shell working directory) run by `cmd_run`; its shell check is reused by `cmd_approve`; depends on `config`/`util` |
 | `loop.py` | the main loop |
 | `cli.py` | `orch` commands |
 
-Dependency direction: `config`/`util` ← `beads` ← `state` ← `gitops` ← `agents` ← `kinds` ← `loop` ← `cli`. `hooks` and `notify` sit beside `state`.
+Dependency direction: `config`/`util` ← `beads` ← `state` ← `gitops` ← `agents` ← `kinds` ← `loop` ← `cli`. `hooks` and `notify` sit beside `state`. `failures` sits beside `config`/`util` (stdlib only) and is used by `gitops`, `agents` and `kinds`. `preflight` depends on `config`/`util` and is used by `cli` (`cmd_run` and the `cmd_approve` shell check).
 
 ## State
 
@@ -51,8 +53,37 @@ Dependency direction: `config`/`util` ← `beads` ← `state` ← `gitops` ← `
 | General answers not yet documented | `.orchestra/decisions/<db>.jsonl` |
 | Planned spec folders (tasks, base commit, task → ticket) | `specs` in `.orchestra/state.json` |
 | Agent logs | `.orchestra/logs/` |
+| Per-workspace instance lock | `.orchestra/orch.lock` |
+
+`.orchestra/orch.lock` is an **OS file lock** (`msvcrt.locking` on Windows, `fcntl.flock` on POSIX), held by `orch run` for the whole run and released by the OS on exit (crash or kill); it is never deleted, and a leftover file never blocks a start. The data directory must therefore be on a **local filesystem** — advisory file locks on network shares (NFS, SMB) are not reliable. See ADR-0006 Decision 5 (amended by OpenSpec `os-instance-lock`).
 
 `state.json` can be rebuilt by hand from Beads in an emergency. Losing it loses the attempt counters and the review → ticket mapping, not the work.
+
+## Dispatcher lifecycle
+
+### Start
+
+1. `orch run` acquires the **instance lock** (`<data>/orch.lock`, OS advisory byte-range lock: `msvcrt.locking` on Windows, `fcntl.flock` on POSIX).  If another instance holds the lock the command prints the holder's PID, hostname and start time then exits 2.  The file is never deleted; a leftover file with no OS lock never blocks a start.
+2. **Preflight** (`preflight.check`) verifies that every program referenced by configured roles (`bd`, `git`, `bash`, and each role's agent tool) is on `PATH`, and that `bash` honours the subprocess working directory.  All failures are printed together before exiting 2.
+3. Plugins are loaded and git `info/exclude` entries are ensured.
+4. **Crash recovery**: the `running` key in `state.json` is inspected.  If it names a ticket whose recorded PID is no longer alive, the ticket is reset to `open` and the marker is removed.  Any other `in_progress` ticket that carries a `role:` label but no hold label is logged as *possibly orphaned* (the recoverable ticket is excluded from this list).
+
+### Graceful shutdown (two-step Ctrl+C, REQ-9)
+
+| Signal | Effect |
+|---|---|
+| **First** Ctrl+C (SIGINT; also SIGBREAK on Windows) | Sets `stop_requested`, wakes the idle-poll sleep, and logs "stopping after \<ticket\>".  The ticket currently being dispatched runs to completion; its result is saved normally.  `orch` then exits **0**. |
+| **Second** Ctrl+C (while a ticket is in progress) | Raises `KeyboardInterrupt` inside the running processor, resets the ticket to `open`, and exits **130**. |
+
+Between tickets the first Ctrl+C takes effect immediately (no ticket is in flight) and `orch` exits 0.
+
+### Crash recovery
+
+If `orch` is killed or crashes mid-ticket, the OS releases the advisory lock automatically (no cleanup required).  The next `orch run` reads the `running` marker from `state.json`, confirms the recorded PID is no longer alive, resets the ticket to `open`, and removes the marker before starting the loop.
+
+### Possibly-orphaned tickets
+
+On start (and via `orch status`) any `in_progress` ticket with a `role:` label and no hold label — other than the ticket just recovered — is reported as *possibly orphaned*.  This can occur when a worktree is deleted by hand or a dispatcher is killed before saving its result.  Inspect them manually; `bd update <id> --status open` returns a ticket to the queue.
 
 ## Agent contract
 
@@ -69,9 +100,53 @@ The agent answers with `.orch-result.json` in its working directory. Known field
 
 Anything else is ignored. A missing or unparsable file counts as a failed run.
 
+## Failure classification
+
+Every failure is classified by `failures.py` — the single point of truth — into a *kind* that determines the recovery path.
+
+### Gate failures (`classify_gate`)
+
+The acceptance gate produces two kinds:
+
+| Kind | Trigger | Treatment |
+|---|---|---|
+| `env` | Exit code 126/127; or a `bash: …: No such file or directory / command not found / Permission denied` first output line | `needs-human` added; status kept `open`; **no attempt counted** |
+| `code` | Any other non-zero exit | Counted as an attempt; normal replan/escalation path |
+
+### Agent failures (`classify_agent`)
+
+| Kind | Trigger | Treatment |
+|---|---|---|
+| `tool` | `OSError` launching the agent (command missing), or fast exit (< 60 s) with a usage-error message in stderr | `needs-human` added; status kept `open`; **no attempt counted** |
+| `agent` | Any other failure, missing result file, or timeout | Counted as an attempt; normal replan/escalation path |
+
+### Merge failures (`do_merge`)
+
+`orch approve` merges the base branch into the feature branch, re-runs the gate, then merges into the base branch.  Failures have five kinds:
+
+| Kind | Trigger | Treatment |
+|---|---|---|
+| `conflict` | Merging the base branch into the feature branch produces a conflict | Ticket sent back to `open` for rework |
+| `gate` | Gate fails after base merge (`code` failure) | Ticket sent back to `open` for rework |
+| `env` | Gate fails after base merge (`env` failure) | `ready-to-merge` kept; `needs-human` added |
+| `checkout` | Main worktree is on the wrong branch or has uncommitted changes | `ready-to-merge` kept; `needs-human` added |
+| `merge` | `git merge --no-ff` itself fails | Ticket sent back to `open` for rework |
+
+### Human retry
+
+For `env` and `checkout` merge faults the ticket stays `ready-to-merge` so no agent work is lost.  The dispatcher adds `needs-human` and sends a notification.  A human fixes the environment or resolves the checkout state, **removes `needs-human`**, and re-runs `orch approve <ticket-id>` to retry the merge.
+
 ## Security model
 
 See [security/threat-model.md](security/threat-model.md). In short:
 - **Trusted:** `orch.toml` and plugins (the operator's).
 - **Partly trusted:** prompts and role notes, which are reviewed in their repos.
 - **Untrusted:** agent output, ticket text written by agents, memories, and everything agents read.
+
+**Agent tools as `.cmd`/`.bat` shims (Windows):** When an agent tool's `cmd[0]` resolves via
+`shutil.which` to a `.cmd` or `.bat` file, the untrusted prompt text reaches the shim through
+cmd.exe batch-argument rules, enabling argument injection. `preflight.check` logs a warning when
+this is detected (not a failure); the recommended mitigation is to configure a native executable
+instead. Residual protection: Python 3.11.9+/3.12.3+ rejects unsafe arguments to batch files
+(`subprocess` raises `ValueError`). See R-3 in
+[security/threat-model.md](security/threat-model.md).

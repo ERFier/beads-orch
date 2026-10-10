@@ -1,0 +1,540 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+)
+
+// Issue fields are declared in the same order Python writes them so that
+// encoding/json (which respects declaration order) produces the right output.
+type Issue struct {
+	ID        string     `json:"id"`
+	Title     string     `json:"title"`
+	Desc      string     `json:"description"`
+	Priority  int        `json:"priority"`
+	IssueType string     `json:"issue_type"`
+	Status    string     `json:"status"`
+	Labels    []string   `json:"labels"`
+	Deps      []string   `json:"deps"`
+	Links     [][]string `json:"links,omitempty"`
+}
+
+// OrderedIssues preserves insertion order, which Go maps do not guarantee.
+type OrderedIssues struct {
+	keys []string
+	byID map[string]*Issue
+}
+
+type DB struct {
+	N    int
+	I    *OrderedIssues
+	Kids map[string]int
+	Mem  map[string]string
+}
+
+// ── helpers ───────────────────────────────────────────────────────────────────
+
+// opt returns the value immediately after the first exact match of flag in
+// args, or def if flag is absent. Matches the Python fake's opt().
+func opt(args []string, flag, def string) string {
+	for i, a := range args {
+		if a == flag && i+1 < len(args) {
+			return args[i+1]
+		}
+	}
+	return def
+}
+
+// optMaybe is like opt but reports whether the flag was found.
+func optMaybe(args []string, flag string) (string, bool) {
+	for i, a := range args {
+		if a == flag && i+1 < len(args) {
+			return args[i+1], true
+		}
+	}
+	return "", false
+}
+
+// jsonNoHTML encodes v to compact JSON with HTML escaping disabled.
+// Go's default encoder escapes <, >, & as \uXXXX; Python's json does not.
+func jsonNoHTML(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	b := buf.Bytes()
+	// Encode always appends a trailing newline.
+	if len(b) > 0 && b[len(b)-1] == '\n' {
+		b = b[:len(b)-1]
+	}
+	return b, nil
+}
+
+// ensureASCII walks JSON bytes and escapes any non-ASCII code point inside a
+// JSON string as \uXXXX (or a surrogate pair), matching Python ensure_ascii.
+// It only touches string contents; keys and structure are left as-is.
+func ensureASCII(data []byte) []byte {
+	out := make([]byte, 0, len(data))
+	inStr := false
+	i := 0
+	for i < len(data) {
+		c := data[i]
+		if inStr {
+			switch {
+			case c == '\\':
+				// Copy the escape leader and the next byte verbatim.
+				out = append(out, c)
+				i++
+				if i < len(data) {
+					out = append(out, data[i])
+					i++
+				}
+			case c == '"':
+				inStr = false
+				out = append(out, c)
+				i++
+			case c >= 0x80:
+				// Multi-byte UTF-8 sequence: decode and emit \uXXXX.
+				r, size := utf8.DecodeRune(data[i:])
+				i += size
+				if r <= 0xFFFF {
+					out = fmt.Appendf(out, "\\u%04x", r)
+				} else {
+					// Supplementary plane: emit a surrogate pair.
+					r -= 0x10000
+					high := 0xD800 + (r >> 10)
+					low := 0xDC00 + (r & 0x3FF)
+					out = fmt.Appendf(out, "\\u%04x\\u%04x", high, low)
+				}
+			default:
+				out = append(out, c)
+				i++
+			}
+		} else {
+			if c == '"' {
+				inStr = true
+			}
+			out = append(out, c)
+			i++
+		}
+	}
+	return out
+}
+
+// ── OrderedIssues ─────────────────────────────────────────────────────────────
+
+func newOrderedIssues() *OrderedIssues {
+	return &OrderedIssues{byID: make(map[string]*Issue)}
+}
+
+func (oi *OrderedIssues) set(id string, issue *Issue) {
+	if _, ok := oi.byID[id]; !ok {
+		oi.keys = append(oi.keys, id)
+	}
+	oi.byID[id] = issue
+}
+
+func (oi *OrderedIssues) get(id string) (*Issue, bool) {
+	issue, ok := oi.byID[id]
+	return issue, ok
+}
+
+// values returns all issues in insertion order.
+func (oi *OrderedIssues) values() []*Issue {
+	out := make([]*Issue, len(oi.keys))
+	for i, k := range oi.keys {
+		out[i] = oi.byID[k]
+	}
+	return out
+}
+
+// UnmarshalJSON parses the "i" object while preserving key order.
+func (oi *OrderedIssues) UnmarshalJSON(data []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	if tok != json.Delim('{') {
+		return fmt.Errorf("expected {, got %v", tok)
+	}
+	oi.byID = make(map[string]*Issue)
+	for dec.More() {
+		tok, err = dec.Token()
+		if err != nil {
+			return err
+		}
+		key, ok := tok.(string)
+		if !ok {
+			return fmt.Errorf("expected string key")
+		}
+		var issue Issue
+		if err = dec.Decode(&issue); err != nil {
+			return err
+		}
+		oi.keys = append(oi.keys, key)
+		oi.byID[key] = &issue
+	}
+	_, err = dec.Token() // closing }
+	return err
+}
+
+// MarshalJSON writes the issue map in insertion order.
+func (oi *OrderedIssues) MarshalJSON() ([]byte, error) {
+	var buf bytes.Buffer
+	buf.WriteByte('{')
+	for i, key := range oi.keys {
+		if i > 0 {
+			buf.WriteByte(',')
+		}
+		kb, err := jsonNoHTML(key)
+		if err != nil {
+			return nil, err
+		}
+		buf.Write(kb)
+		buf.WriteByte(':')
+		vb, err := jsonNoHTML(oi.byID[key])
+		if err != nil {
+			return nil, err
+		}
+		buf.Write(vb)
+	}
+	buf.WriteByte('}')
+	return buf.Bytes(), nil
+}
+
+// ── DB ────────────────────────────────────────────────────────────────────────
+
+func newDB() *DB {
+	return &DB{
+		I:    newOrderedIssues(),
+		Kids: make(map[string]int),
+	}
+}
+
+func (db *DB) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		N    int               `json:"n"`
+		I    *OrderedIssues    `json:"i"`
+		Kids map[string]int    `json:"kids"`
+		Mem  map[string]string `json:"mem"`
+	}
+	// Pre-initialise so the token decoder has a receiver for UnmarshalJSON.
+	raw.I = newOrderedIssues()
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	db.N = raw.N
+	db.I = raw.I
+	if db.I == nil {
+		db.I = newOrderedIssues()
+	}
+	db.Kids = raw.Kids
+	if db.Kids == nil {
+		db.Kids = make(map[string]int)
+	}
+	db.Mem = raw.Mem
+	return nil
+}
+
+// MarshalJSON writes n, i, kids in that order, then mem only when present.
+func (db *DB) MarshalJSON() ([]byte, error) {
+	ib, err := db.I.MarshalJSON()
+	if err != nil {
+		return nil, err
+	}
+	kb, err := jsonNoHTML(db.Kids)
+	if err != nil {
+		return nil, err
+	}
+
+	var buf bytes.Buffer
+	fmt.Fprintf(&buf, `{"n":%d,"i":`, db.N)
+	buf.Write(ib)
+	buf.WriteString(`,"kids":`)
+	buf.Write(kb)
+
+	if db.Mem != nil {
+		mb, err := jsonNoHTML(db.Mem)
+		if err != nil {
+			return nil, err
+		}
+		buf.WriteString(`,"mem":`)
+		buf.Write(mb)
+	}
+	buf.WriteByte('}')
+	return buf.Bytes(), nil
+}
+
+// ── I/O ───────────────────────────────────────────────────────────────────────
+
+// out marshals v to JSON (no HTML escaping, ensure_ascii) and prints it.
+func out(v any) {
+	data, err := jsonNoHTML(v)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	fmt.Println(string(ensureASCII(data)))
+}
+
+func loadDB(path string) *DB {
+	db := newDB()
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return db
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	if err = json.Unmarshal(data, db); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	return db
+}
+
+func saveDB(db *DB, path string) {
+	compact, err := db.MarshalJSON()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	compact = ensureASCII(compact)
+	var indented bytes.Buffer
+	if err = json.Indent(&indented, compact, "", " "); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	if err = os.WriteFile(path, indented.Bytes(), 0o644); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+// ── main ──────────────────────────────────────────────────────────────────────
+
+func main() {
+	bdir := os.Getenv("BEADS_DIR")
+	if bdir == "" {
+		fmt.Fprintln(os.Stderr, "BEADS_DIR not set")
+		os.Exit(1)
+	}
+	if err := os.MkdirAll(bdir, 0o755); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+
+	// prefix = basename of BEADS_DIR's parent (trailing separators stripped).
+	stripped := strings.TrimRight(bdir, "/\\")
+	prefix := filepath.Base(filepath.Dir(stripped))
+
+	dbf := filepath.Join(bdir, "db.json")
+	db := loadDB(dbf)
+
+	// Filter --json from argv, matching the Python fake exactly.
+	args := make([]string, 0, len(os.Args)-1)
+	for _, a := range os.Args[1:] {
+		if a != "--json" {
+			args = append(args, a)
+		}
+	}
+
+	if len(args) == 0 {
+		fmt.Println("ok")
+		return
+	}
+	cmd := args[0]
+
+	switch cmd {
+
+	case "create":
+		if len(args) < 2 {
+			fmt.Fprintln(os.Stderr, "create: title required")
+			os.Exit(1)
+		}
+		var id string
+		if parentVal, ok := optMaybe(args, "--parent"); ok && parentVal != "" {
+			db.Kids[parentVal]++
+			id = fmt.Sprintf("%s.%d", parentVal, db.Kids[parentVal])
+		} else {
+			db.N++
+			id = fmt.Sprintf("%s-%03x", prefix, db.N)
+		}
+		labels := []string{}
+		if lStr := opt(args, "-l", ""); lStr != "" {
+			for _, l := range strings.Split(lStr, ",") {
+				if l != "" {
+					labels = append(labels, l)
+				}
+			}
+		}
+		prio, _ := strconv.Atoi(opt(args, "-p", "2"))
+		issue := &Issue{
+			ID:        id,
+			Title:     args[1],
+			Desc:      opt(args, "-d", ""),
+			Priority:  prio,
+			IssueType: opt(args, "-t", "task"),
+			Status:    "open",
+			Labels:    labels,
+			Deps:      []string{},
+		}
+		db.I.set(id, issue)
+		saveDB(db, dbf)
+		out(issue)
+
+	case "show":
+		if len(args) < 2 {
+			fmt.Fprintln(os.Stderr, "show: id required")
+			os.Exit(1)
+		}
+		issue, ok := db.I.get(args[1])
+		if !ok {
+			os.Exit(1)
+		}
+		out([]*Issue{issue})
+
+	case "update":
+		if len(args) < 2 {
+			fmt.Fprintln(os.Stderr, "update: id required")
+			os.Exit(1)
+		}
+		issue, ok := db.I.get(args[1])
+		if !ok {
+			fmt.Fprintf(os.Stderr, "issue not found: %s\n", args[1])
+			os.Exit(1)
+		}
+		issue.Status = opt(args, "--status", issue.Status)
+		saveDB(db, dbf)
+
+	case "close":
+		if len(args) < 2 {
+			fmt.Fprintln(os.Stderr, "close: id required")
+			os.Exit(1)
+		}
+		issue, ok := db.I.get(args[1])
+		if !ok {
+			fmt.Fprintf(os.Stderr, "issue not found: %s\n", args[1])
+			os.Exit(1)
+		}
+		issue.Status = "closed"
+		saveDB(db, dbf)
+
+	case "label":
+		if len(args) < 4 {
+			fmt.Fprintln(os.Stderr, "label: add|remove <id> <label> required")
+			os.Exit(1)
+		}
+		issue, ok := db.I.get(args[2])
+		if !ok {
+			fmt.Fprintf(os.Stderr, "issue not found: %s\n", args[2])
+			os.Exit(1)
+		}
+		label := args[3]
+		switch args[1] {
+		case "add":
+			found := false
+			for _, l := range issue.Labels {
+				if l == label {
+					found = true
+					break
+				}
+			}
+			if !found {
+				issue.Labels = append(issue.Labels, label)
+			}
+		case "remove":
+			for i, l := range issue.Labels {
+				if l == label {
+					issue.Labels = append(issue.Labels[:i], issue.Labels[i+1:]...)
+					break
+				}
+			}
+		}
+		saveDB(db, dbf)
+
+	case "dep":
+		if len(args) < 4 {
+			fmt.Fprintln(os.Stderr, "dep: <verb> <id> <dep> required")
+			os.Exit(1)
+		}
+		depType := opt(args, "--type", "blocks")
+		issue, ok := db.I.get(args[2])
+		if !ok {
+			fmt.Fprintf(os.Stderr, "issue not found: %s\n", args[2])
+			os.Exit(1)
+		}
+		if depType == "blocks" {
+			issue.Deps = append(issue.Deps, args[3])
+		} else {
+			issue.Links = append(issue.Links, []string{args[3], depType})
+		}
+		saveDB(db, dbf)
+
+	case "memories":
+		if db.Mem == nil {
+			out(map[string]string{})
+		} else {
+			out(db.Mem)
+		}
+
+	case "remember":
+		if len(args) < 2 {
+			fmt.Fprintln(os.Stderr, "remember: value required")
+			os.Exit(1)
+		}
+		if db.Mem == nil {
+			db.Mem = make(map[string]string)
+		}
+		db.Mem[opt(args, "--key", "")] = args[1]
+		saveDB(db, dbf)
+
+	case "ready":
+		all := db.I.values()
+		ready := make([]*Issue, 0)
+		for _, issue := range all {
+			if issue.Status != "open" || issue.IssueType == "epic" {
+				continue
+			}
+			depsOK := true
+			for _, depID := range issue.Deps {
+				dep, ok := db.I.get(depID)
+				if !ok || dep.Status != "closed" {
+					depsOK = false
+					break
+				}
+			}
+			if depsOK {
+				ready = append(ready, issue)
+			}
+		}
+		sort.SliceStable(ready, func(i, j int) bool {
+			return ready[i].Priority < ready[j].Priority
+		})
+		out(ready)
+
+	case "list":
+		all := db.I.values()
+		result := make([]*Issue, 0)
+		for _, issue := range all {
+			if issue.Status != "closed" {
+				result = append(result, issue)
+			}
+		}
+		out(result)
+
+	default:
+		fmt.Println("ok")
+	}
+}
