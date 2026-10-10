@@ -353,6 +353,33 @@ func main() {
 		fmt.Fprintln(os.Stderr, "BEADS_DIR not set")
 		os.Exit(1)
 	}
+	// Filter --json from argv, matching the Python fake exactly.
+	args := make([]string, 0, len(os.Args)-1)
+	for _, a := range os.Args[1:] {
+		if a != "--json" {
+			args = append(args, a)
+		}
+	}
+	if logPath := os.Getenv("FAKE_BD_LOG"); logPath != "" {
+		log, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		err = json.NewEncoder(log).Encode(struct {
+			Argv     []string `json:"argv"`
+			BeadsDir string   `json:"beads_dir"`
+		}{args, bdir})
+		log.Close()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	}
+	if fail := os.Getenv("FAKE_BD_FAIL"); fail != "" && strings.Contains(strings.Join(args, " "), fail) {
+		fmt.Fprintln(os.Stderr, "fake bd: forced failure")
+		os.Exit(1)
+	}
 	if err := os.MkdirAll(bdir, 0o755); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
@@ -361,17 +388,8 @@ func main() {
 	// prefix = basename of BEADS_DIR's parent (trailing separators stripped).
 	stripped := strings.TrimRight(bdir, "/\\")
 	prefix := filepath.Base(filepath.Dir(stripped))
-
 	dbf := filepath.Join(bdir, "db.json")
 	db := loadDB(dbf)
-
-	// Filter --json from argv, matching the Python fake exactly.
-	args := make([]string, 0, len(os.Args)-1)
-	for _, a := range os.Args[1:] {
-		if a != "--json" {
-			args = append(args, a)
-		}
-	}
 
 	if len(args) == 0 {
 		fmt.Println("ok")
@@ -440,6 +458,11 @@ func main() {
 		}
 		issue.Status = opt(args, "--status", issue.Status)
 		issue.Assignee = opt(args, "--assignee", issue.Assignee)
+		for _, arg := range args {
+			if strings.HasPrefix(arg, "--assignee=") {
+				issue.Assignee = strings.SplitN(arg, "=", 2)[1]
+			}
+		}
 		if hasFlag(args, "--claim") {
 			issue.Assignee = "fake"
 			issue.Status = "in_progress"
