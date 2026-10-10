@@ -1,0 +1,1 @@
+Agents now write their result with `orch-agent result`, which rejects invalid JSON before writing (the answerer result now carries `"status": "done"`), and orch names an unreadable result file instead of reporting "agent run failed".
