@@ -343,6 +343,127 @@ class TestFakeBdParity:
             assert list_ids == expected, f"{label} list order: {list_ids!r}"
 
 
+class TestFakeBdCallControls:
+    """Both fakes accept literal assignees and expose calls before running them."""
+
+    @pytest.fixture(params=["python", "native"])
+    def fake(self, request, tmp_path):
+        if request.param == "python":
+            cmd = [sys.executable, str(_FAKES / "bd")]
+        else:
+            native = _native_bd_exe()
+            if native is None:
+                pytest.skip("no native bd binary for this platform")
+            cmd = [str(native)]
+        beads_dir = tmp_path / _PARITY_PREFIX / ".beads"
+        env = dict(os.environ)
+        env.pop("FAKE_BD_LOG", None)
+        env.pop("FAKE_BD_FAIL", None)
+        env["BEADS_DIR"] = str(beads_dir)
+
+        def run(*args):
+            return subprocess.run(
+                [*cmd, *args], env=env, capture_output=True, text=True, encoding="utf-8"
+            )
+
+        return run, env, beads_dir
+
+    @pytest.mark.parametrize("assignee", ["--force", "--claim", "alice=bob", ""])
+    def test_single_token_assignee_is_literal(self, fake, assignee):
+        run, _, _ = fake
+        issue_id = json.loads(run("create", "A").stdout)["id"]
+        assert run("update", issue_id, "--assignee", "bob", "--status", "blocked").returncode == 0
+        assert run("update", issue_id, f"--assignee={assignee}").returncode == 0
+        issue = json.loads(run("show", issue_id).stdout)[0]
+        assert (issue["assignee"], issue["status"]) == (assignee, "blocked")
+        assert run("update", issue_id, "--assignee", "bob").returncode == 0
+        issue = json.loads(run("show", issue_id).stdout)[0]
+        assert (issue["assignee"], issue["status"]) == ("bob", "blocked")
+
+    def test_call_log_appends_filtered_arguments_in_order(self, fake, tmp_path):
+        run, env, beads_dir = fake
+        log = tmp_path / "calls.jsonl"
+        env["FAKE_BD_LOG"] = str(log)
+        create = ["create", "Café = A"]
+        issue_id = json.loads(run("--json", *create, "--json").stdout)["id"]
+        show = ["show", issue_id]
+        update = ["update", issue_id, "--assignee=--force"]
+        assert run(*show, "--json").returncode == 0
+        assert run(*update, "--json").returncode == 0
+        assert [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()] == [
+            {"argv": args, "beads_dir": str(beads_dir)} for args in [create, show, update]
+        ]
+        db = json.loads((beads_dir / "db.json").read_text(encoding="utf-8"))
+        assert db["i"][issue_id]["assignee"] == "--force"
+        assert db["i"][issue_id]["status"] == "open"
+
+    def test_forced_failure_is_logged_and_preserves_database(self, fake, tmp_path):
+        run, env, beads_dir = fake
+        issue_id = json.loads(run("create", "A").stdout)["id"]
+        db_file = beads_dir / "db.json"
+        before = db_file.read_bytes()
+        log = tmp_path / "calls.jsonl"
+        env["FAKE_BD_LOG"] = str(log)
+        env["FAKE_BD_FAIL"] = f"update {issue_id} --assignee="
+        args = ["update", issue_id, "--assignee=--force", "--status", "closed"]
+        failed = run(*args, "--json")
+        assert failed.returncode == 1
+        assert failed.stderr == "fake bd: forced failure\n"
+        assert failed.stdout == ""
+        assert db_file.read_bytes() == before
+        assert json.loads(log.read_text(encoding="utf-8")) == {
+            "argv": args,
+            "beads_dir": str(beads_dir),
+        }
+        assert run("show", issue_id).returncode == 0
+        assert run("update", issue_id, "--assignee", "bob").returncode == 0
+        assert json.loads(run("show", issue_id).stdout)[0]["assignee"] == "bob"
+
+    def test_forced_failure_without_log_creates_nothing(self, fake):
+        run, env, beads_dir = fake
+        env["FAKE_BD_FAIL"] = "create"
+        failed = run("create", "A")
+        assert failed.returncode == 1
+        assert failed.stderr == "fake bd: forced failure\n"
+        assert not beads_dir.exists()
+
+    @pytest.mark.parametrize("corrupt_db", [False, True])
+    def test_log_written_before_ordinary_failure(self, fake, tmp_path, corrupt_db):
+        run, env, beads_dir = fake
+        if corrupt_db:
+            beads_dir.mkdir(parents=True)
+            (beads_dir / "db.json").write_text("invalid JSON", encoding="utf-8")
+        log = tmp_path / "calls.jsonl"
+        env["FAKE_BD_LOG"] = str(log)
+        args = ["show", "missing"]
+        assert run(*args, "--json").returncode == 1
+        assert json.loads(log.read_text(encoding="utf-8")) == {
+            "argv": args,
+            "beads_dir": str(beads_dir),
+        }
+
+    @pytest.mark.parametrize("log_target", ["directory", "full"])
+    def test_log_io_failure_does_not_run_command(self, fake, tmp_path, log_target):
+        run, env, beads_dir = fake
+        if log_target == "full":
+            log = Path("/dev/full")
+            if not log.exists():
+                pytest.skip("write-failure device unavailable on this platform")
+        else:
+            log = tmp_path
+        env["FAKE_BD_LOG"] = str(log)
+        failed = run("create", "A")
+        assert failed.returncode == 1
+        assert failed.stderr
+        assert not beads_dir.exists()
+
+    def test_empty_controls_are_disabled(self, fake):
+        run, env, _ = fake
+        env["FAKE_BD_LOG"] = ""
+        env["FAKE_BD_FAIL"] = ""
+        assert run("create", "A").returncode == 0
+
+
 # ── python fake functional tests ──────────────────────────────────────────────
 
 
