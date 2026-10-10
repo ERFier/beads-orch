@@ -5,7 +5,7 @@
 # For a multi-repo workspace, run `orch init --workspace` instead.
 
 [workspace]
-root          = ".."              # relative to this repo's directory
+root          = ".."              # relative to this repo's directory; keep it relative (README, Security assumptions)
 system_repo   = $repo            # this repo is the whole workspace
 worktree_root = ".orch-worktrees"
 snapshot_root = ".orch-snapshot"
