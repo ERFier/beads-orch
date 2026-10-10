@@ -13,3 +13,6 @@ dist/
 .beads-credential-key
 .beads/proxieddb/
 *.gate.lock*
+
+# OpenSpec CLI lock, left behind by an interrupted archive
+.openspec-archive.lock
