@@ -12,6 +12,7 @@ import threading
 import time
 
 from . import archive, kinds, specs  # noqa: F401 - register the built-in kinds
+from .agents import write_agent_wrapper
 from .beads import (
     bd_close,
     has_label,
@@ -268,6 +269,11 @@ def run(once=False, max_tickets=None):
     release = _acquire_lock(C.data / "orch.lock")
     try:
         preflight.check(C)
+        try:
+            write_agent_wrapper(C.data / "bin")
+        except ValueError as e:
+            print(f"orch run: {e}")
+            raise SystemExit(2) from None
         load_plugins()
         ensure_excludes()
 
