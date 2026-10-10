@@ -12,7 +12,16 @@ from importlib import resources
 from pathlib import Path
 
 from . import __version__, speckit, specs
-from .beads import bd_create, dep_add, find_db, has_label, issue, labels, open_issues
+from .beads import (
+    bd_create,
+    closed_with_labels,
+    dep_add,
+    find_db,
+    has_label,
+    issue,
+    labels,
+    open_issues,
+)
 from .config import CONFIG_NAME, C, all_dbs, base_of, find_config, root_of
 from .gitops import do_merge, hold_after_env_fault, reopen_after_merge_failure
 from .hooks import load_plugins
@@ -263,6 +272,13 @@ def cmd_pending(a):
         for x in open_issues(db)
         if has_label(db, x, "ready-to-merge")
     ]
+    for db in all_dbs():
+        rows += [
+            f"{x['id']} ({db}): {x.get('title', '')} "
+            "(closed — merge with `orch approve` after reopening)"
+            for x in closed_with_labels(db)
+            if has_label(db, x, "ready-to-merge")
+        ]
     print("\n".join(rows) or "Nothing waiting for approval.")
 
 
@@ -311,6 +327,11 @@ def cmd_status(a):
         )
         for x in has("needs-human") + has("human-task"):
             print(f"   {x['id']}: {x.get('title', '')}")
+        stranded = closed_with_labels(db)
+        if stranded:
+            print("   Closed with unmerged work:")
+            for x in stranded:
+                print(f"     {x['id']}: {x.get('title', '')}")
     open_h = [q for q in q_all() if not q.get("answer") and q.get("answerer") == "human"]
     print(f"Open questions for you: {len(open_h)}")
     orphans = _orphaned_in_progress()
