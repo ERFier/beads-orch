@@ -9,7 +9,7 @@ def res(x):
     m = re.search(r"FAKE_SLEEP:\s*(\d+(?:\.\d+)?)", p)
     if m:
         time.sleep(float(m.group(1)))
-    json.dump(x, open(".orch-result.json", "w"))
+    subprocess.run(orch + ["result"], input=json.dumps(x), text=True, check=True)
 def bd(*x): return json.loads(subprocess.run(["bd", *x, "--json"], capture_output=True, text=True).stdout or "null")
 def w(path, text):
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True); open(path, "a").write(text)
@@ -136,6 +136,6 @@ elif "**code reviewer**" in first:
 elif "failed repeatedly" in first:
     res({"status": "done", "created": []})
 elif "You answer a question" in first:
-    res({"option": "A", "answer": "per ADR-0001", "general": True, "escalate": False})
+    res({"status": "done", "option": "A", "answer": "per ADR-0001", "general": True, "escalate": False})
 else:
     print("UNHANDLED:", first); sys.exit(1)

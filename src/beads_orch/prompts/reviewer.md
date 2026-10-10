@@ -12,10 +12,19 @@ $REFERENCE
 
 Run the repo's gate yourself; a red gate is a blocking finding. Only blocking problems lead to `changes_requested`; nits go into `notes`. Write findings so a small model can apply them without asking: file:line, problem, why it matters, the fix.
 
+## Run rules
+- Run tests and the gate in the foreground, never as a background command, and do not end your turn while waiting for background work.
+- Finish only after `$ORCH result` succeeded.
+- Never claim, close, reopen or relabel $TICKET unless this prompt tells you to.
+- Never install into or change packages, venvs or tools outside your worktree.
+
 ## Finish
-Write `$RESULT_FILE` in your working directory:
-```json
+As the last step, write your result with:
+```bash
+$ORCH result <<'EOF'
 {"status": "approved" | "changes_requested",
  "findings": [{"file": "path:line", "issue": "...", "fix": "..."}],
  "notes": "..."}
+EOF
 ```
+If the command fails, fix the JSON and run it again; finish only after it succeeded.

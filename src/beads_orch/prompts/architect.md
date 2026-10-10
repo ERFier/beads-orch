@@ -16,8 +16,17 @@ Guidance must be concrete enough that a planner can cut tickets for a small mode
 `$ORCH ask --blocks $TICKET --question "..." --context "..." --option "A=..." --option "B=..." --suggest A --answerer human|system`
 Then stop.
 
+## Run rules
+- Run tests and the gate in the foreground, never as a background command, and do not end your turn while waiting for background work.
+- Finish only after `$ORCH result` succeeded.
+- Never claim, close, reopen or relabel $TICKET unless this prompt tells you to.
+- Never install into or change packages, venvs or tools outside your worktree.
+
 ## Finish
-Do not commit; the dispatcher commits. The acceptance gate runs afterwards, so docs must pass the hooks. Write `$RESULT_FILE` in your working directory:
-```json
+Do not commit; the dispatcher commits. The acceptance gate runs afterwards, so docs must pass the hooks. As the last step, write your result with:
+```bash
+$ORCH result <<'EOF'
 {"status": "done", "summary": "ADR-NNNN: <decision>; schemas: <paths or none>"}
+EOF
 ```
+If the command fails, fix the JSON and run it again; finish only after it succeeded.

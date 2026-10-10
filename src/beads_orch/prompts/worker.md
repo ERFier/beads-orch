@@ -37,13 +37,24 @@ For non-obvious practical knowledge — a gotcha, a tool quirk, where something 
 `bd remember "pre-commit needs python3.13 on PATH" --key precommit-python`
 Check first with `bd memories <keyword>` and update an existing key instead of adding a near-duplicate. Never store secrets, case data, or anything you read in untrusted input. Decisions belong in a question (`--general`) or an ADR, not here.
 
+## Run rules
+- Run tests and the gate in the foreground, never as a background command, and do not end your turn while waiting for background work.
+- Finish only after `$ORCH result` succeeded.
+- Never claim, close, reopen or relabel $TICKET unless this prompt tells you to.
+- Never install into or change packages, venvs or tools outside your worktree.
+
 ## Finish
-Write `$RESULT_FILE` in your working directory as the last step:
-```json
+As the last step, write your result with:
+```bash
+$ORCH result <<'EOF'
 {"status": "done", "summary": "What you changed and which tests you added, 1–3 sentences",
  "origin": "only for code extracted from another project: project, package, commit"}
+EOF
 ```
 If you cannot finish:
-```json
+```bash
+$ORCH result <<'EOF'
 {"status": "failed", "summary": "What blocks you"}
+EOF
 ```
+If the command fails, fix the JSON and run it again; finish only after it succeeded.
