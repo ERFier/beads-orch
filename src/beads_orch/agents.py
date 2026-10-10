@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
+import sys
+import tempfile
 import time
 from pathlib import Path
 from string import Template
+
+import beads_orch
 
 from .beads import bd_env
 from .config import C, base_of, level_of, repo_path, root_of
@@ -149,3 +154,60 @@ def run_agent(db, tool, prompt, cwd, tid, add_dirs=()):
     rf.unlink(missing_ok=True)
     meta = {"kind": classify_agent(exc, returncode, has_result, stderr, seconds)}
     return ok, res, meta
+
+
+# ---------------------------------------------------------------- orch-agent wrapper (ADR-0009)
+
+WRAPPER_NAMES = ("orch-agent", "orch-agent.cmd")
+POSIX_WRAPPER = "#!/bin/sh\nPYTHONPATH='{d}' exec '{py}' -m beads_orch.agentcli \"$@\"\n"
+CMD_WRAPPER = (
+    '@setlocal DisableDelayedExpansion\r\n@set "PYTHONPATH={d}"\r\n'
+    '@"{py}" -m beads_orch.agentcli %*\r\n'
+)
+
+
+def _check_wrapper_part(part: str, value: str, bad: str) -> None:
+    for ch in value:
+        if ch in bad:
+            raise ValueError(f'cannot write the orch-agent wrapper: the {part} contains "{ch}"')
+
+
+def agent_wrapper_files(python: str, import_dir: str, windows: bool) -> dict[str, str]:
+    """{filename: exact content} of the wrapper files (ADR-0009 Decisions 2 and 3)."""
+    py_part = "interpreter path (sys.executable)"
+    dir_part = "package directory (beads_orch import path)"
+    _check_wrapper_part(py_part, python, "'\"%" if windows else "'")
+    _check_wrapper_part(dir_part, import_dir, "'\"%;" if windows else "':")
+    files = {"orch-agent": POSIX_WRAPPER.format(py=python, d=import_dir)}
+    if windows:
+        files["orch-agent.cmd"] = CMD_WRAPPER.format(py=python, d=import_dir)
+    return files
+
+
+def write_agent_wrapper(
+    bin_dir: Path, python: str | None = None, import_dir: str | None = None
+) -> None:
+    """Write the wrapper files into bin_dir via temp file + os.replace (REQ-15, REQ-16)."""
+    python = sys.executable if python is None else python
+    if import_dir is None:
+        import_dir = str(Path(beads_orch.__file__).parent.parent)
+    files = agent_wrapper_files(python, import_dir, os.name == "nt")
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    foreign = sorted(e.name for e in bin_dir.iterdir() if e.name not in WRAPPER_NAMES)
+    if foreign:
+        raise ValueError(
+            f"{bin_dir} holds entries other than the orch-agent wrapper: {', '.join(foreign)}"
+        )
+    for name, content in files.items():
+        fd, tmp = tempfile.mkstemp(dir=bin_dir, prefix=".orch-agent.", suffix=".tmp")
+        replaced = False
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(content.encode("utf-8"))
+            if name == "orch-agent":
+                os.chmod(tmp, 0o755)  # noqa: S103 - the agent must execute it
+            os.replace(tmp, bin_dir / name)
+            replaced = True
+        finally:
+            if not replaced:
+                Path(tmp).unlink(missing_ok=True)

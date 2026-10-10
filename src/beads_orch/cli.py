@@ -433,6 +433,21 @@ def build_parser():
     return p
 
 
+REFUSED_IN_AGENT_RUN = frozenset({"run", "plan", "approve", "answer", "notify", "spec"})
+AGENT_RUN_REFUSAL = "dispatcher commands are not available inside an agent run"
+
+
+def own_agent_workspace(path: Path) -> bool:
+    """True when ORCH_AGENT_CONFIG names this very orch.toml (ADR-0007 Decision 4)."""
+    agent_config = os.environ.get("ORCH_AGENT_CONFIG")
+    if not agent_config:
+        return False
+    try:
+        return os.path.samefile(agent_config, path)
+    except OSError:
+        return False
+
+
 def main(argv=None):
     if hasattr(signal, "SIGPIPE"):  # `orch status | head` must not print a traceback
         signal.signal(signal.SIGPIPE, signal.SIG_DFL)
@@ -442,5 +457,8 @@ def main(argv=None):
     a = build_parser().parse_args(argv)
     if getattr(a, "needs_config", True):
         C.load(find_config(a.config))
+        if a.cmd in REFUSED_IN_AGENT_RUN and own_agent_workspace(C.path):
+            print(f"orch {a.cmd}: {AGENT_RUN_REFUSAL}", file=sys.stderr)
+            raise SystemExit(2)
         load_plugins()  # hooks also fire for answer and approve
     a.f(a)

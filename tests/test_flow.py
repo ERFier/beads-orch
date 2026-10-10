@@ -1661,3 +1661,98 @@ def test_archive_ticket_created_once_when_approve_saves_concurrently(workspace):
     state = json.loads(_orch_state_path(ws).read_text(encoding="utf-8"))
     rec = state["specs"][f"csaf-toolkit:{CHANGE}"]
     assert rec["archive_ticket"] in ws.issues("csaf-toolkit")
+
+
+def _run_orch(ws, *args):
+    return subprocess.run(
+        [sys.executable, "-m", "beads_orch", *args],
+        cwd=ws.sys,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+
+
+def _agent_ws_with_ticket(workspace, monkeypatch, config=None):
+    ws = workspace()
+    ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Guarded task",
+        "-t",
+        "task",
+        "-l",
+        "role:impl-simple",
+        "-d",
+        "TEST: true",
+    )
+    monkeypatch.setenv("ORCH_AGENT_CONFIG", str(config or ws.sys / "orch.toml"))
+    return ws
+
+
+def _assert_refused(ws, r, before):
+    assert r.returncode == 2, f"{r.stdout}\n{r.stderr}"
+    assert "dispatcher commands are not available inside an agent run" in r.stderr
+    assert ws.issues("csaf-toolkit") == before
+    orchestra = ws.sys / ".orchestra"
+    assert not (orchestra / "state.json").exists()
+    assert not list(orchestra.glob("**/orch.lock")) if orchestra.exists() else True
+
+
+def test_agent_run_refuses_run_and_approve_on_own_workspace(workspace, monkeypatch):
+    ws = _agent_ws_with_ticket(workspace, monkeypatch)
+    before = ws.issues("csaf-toolkit")
+    _assert_refused(ws, _run_orch(ws, "approve", "x"), before)
+    cfg = str(ws.sys / "orch.toml")
+    _assert_refused(ws, _run_orch(ws, "--config", cfg, "run", "--once"), before)
+
+
+@pytest.mark.parametrize("args", [("plan", "text"), ("answer", "q1", "yes"), ("notify",)])
+def test_agent_run_refuses_plan_answer_notify(workspace, monkeypatch, args):
+    ws = _agent_ws_with_ticket(workspace, monkeypatch)
+    _assert_refused(ws, _run_orch(ws, *args), ws.issues("csaf-toolkit"))
+
+
+def test_agent_run_refuses_via_symlinked_config(workspace, monkeypatch, tmp_path):
+    ws = workspace()
+    link = tmp_path / "link.toml"
+    try:
+        link.symlink_to(ws.sys / "orch.toml")
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not available (Windows without symlink rights)")
+    monkeypatch.setenv("ORCH_AGENT_CONFIG", str(link))
+    _assert_refused(ws, _run_orch(ws, "run", "--once"), ws.issues("csaf-toolkit"))
+
+
+def test_agent_run_other_workspace_config_does_not_refuse(workspace, monkeypatch, tmp_path):
+    ws = workspace()
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "orch.toml").write_text((ws.sys / "orch.toml").read_text(encoding="utf-8"))
+    monkeypatch.setenv("ORCH_AGENT_CONFIG", str(other / "orch.toml"))
+    r = _run_orch(ws, "run", "--once")
+    assert r.returncode == 0, f"{r.stdout}\n{r.stderr}"
+    assert "not available inside an agent run" not in r.stderr
+
+
+def test_agent_run_status_still_works_on_own_workspace(workspace, monkeypatch):
+    ws = workspace()
+    expected = ws.orch("status")
+    monkeypatch.setenv("ORCH_AGENT_CONFIG", str(ws.sys / "orch.toml"))
+    r = _run_orch(ws, "status")
+    assert r.returncode == 0, f"{r.stdout}\n{r.stderr}"
+    assert r.stdout + r.stderr == expected
+
+
+def test_agent_run_missing_config_file_does_not_refuse(workspace, monkeypatch, tmp_path):
+    ws = workspace()
+    monkeypatch.setenv("ORCH_AGENT_CONFIG", str(tmp_path / "missing.toml"))
+    r = _run_orch(ws, "run", "--once")
+    assert r.returncode == 0, f"{r.stdout}\n{r.stderr}"
+
+
+def test_agent_run_empty_config_variable_does_not_refuse(workspace, monkeypatch):
+    ws = workspace()
+    monkeypatch.setenv("ORCH_AGENT_CONFIG", "")
+    r = _run_orch(ws, "run", "--once")
+    assert r.returncode == 0, f"{r.stdout}\n{r.stderr}"
