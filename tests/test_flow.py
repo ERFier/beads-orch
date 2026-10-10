@@ -1164,6 +1164,77 @@ def test_interrupted_run_recovered_and_orphan_listed(workspace):
     assert t2 in out
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason=(
+        "On Windows, CTRL_BREAK_EVENT propagates to the whole process group; bd.EXE "
+        "spawned by orch after the event can receive it and exit STATUS_CONTROL_C_EXIT, "
+        "making orch crash instead of exiting 0.  The idle-poll interrupt is tested on POSIX "
+        "where send_signal(SIGINT) is delivered only to orch's PID."
+    ),
+)
+def test_sigint_during_idle_exits_0(workspace):
+    """SIGINT while orch is idle-polling (no ready ticket) → orch exits 0.
+
+    REQ-9 edge case: the first interrupt wakes the poll-wait and breaks the loop cleanly
+    even when no ticket is in progress.
+    """
+    ws = workspace()
+    # No ready tickets — orch enters the poll-wait immediately.
+    p = _start_orch_bg(ws, "run")
+    time.sleep(2)  # let orch start and enter its idle wait
+    _send_interrupt(p)
+    stdout, stderr = p.communicate(timeout=10)
+    assert p.returncode == 0, f"orch exited {p.returncode}:\n{stdout}\n{stderr}"
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason=(
+        "On Windows, Python signals are not delivered during communicate() — "
+        "thread.join() blocks in SleepConditionVariableCS and multiple "
+        "CTRL_BREAK_EVENTs are coalesced; the abort path requires POSIX signal semantics."
+    ),
+)
+def test_sigint_two_clears_running_marker(workspace):
+    """After exit-130 abort the 'running' key is absent from state.json.
+
+    REQ-9 edge case: the finally block must clear the running marker so a subsequent
+    orch start does not log a spurious 'recovered interrupted run' for the already-open ticket.
+    """
+    ws = workspace()
+    ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Sleep task",
+        "-t",
+        "task",
+        "-l",
+        "role:impl-simple",
+        "-d",
+        "TEST: true\nFAKE_SLEEP: 10",
+        "-p",
+        "0",
+    )
+
+    p = _start_orch_bg(ws, "run")
+    time.sleep(2)  # let orch dispatch and the fake agent begin sleeping
+    _send_interrupt(p)  # first: stop_requested = True
+    time.sleep(0.5)
+    _send_interrupt(p)  # second: KeyboardInterrupt → exit 130
+
+    stdout, stderr = p.communicate(timeout=15)
+    assert p.returncode == 130, f"orch exited {p.returncode}:\n{stdout}\n{stderr}"
+
+    state_file = ws.sys / ".orchestra" / "state.json"
+    assert state_file.exists(), "state.json must exist after abort"
+    state = json.loads(state_file.read_text(encoding="utf-8"))
+    assert "running" not in state, (
+        "'running' marker must be cleared from state.json after exit-130 abort; "
+        "a stale marker would cause a spurious recovery log on the next start"
+    )
+
+
 def test_orphaned_in_progress_shown_in_orch_status(workspace):
     """orch status lists in_progress tickets with a role label as possibly orphaned."""
     ws = workspace()

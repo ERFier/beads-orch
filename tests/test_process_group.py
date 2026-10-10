@@ -12,6 +12,23 @@ import pytest
 from beads_orch.util import sh
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="os.getpgid is POSIX only")
+def test_group_child_in_own_process_group(tmp_path):
+    """sh(group=True) starts the child in a different process group than the caller (POSIX).
+
+    REQ-9: agents and gates must start in their own process group/session so a console
+    Ctrl+C does not reach them directly.  This unit test proves the isolation at the
+    util.sh level: the child's PGID must differ from the test process's PGID.
+    """
+    parent_pgid = os.getpgid(0)
+    script = "import os; print(os.getpgid(0))"
+    result = sh([sys.executable, "-c", script], cwd=str(tmp_path), group=True)
+    child_pgid = int(result.stdout.strip())
+    assert child_pgid != parent_pgid, (
+        f"child process group {child_pgid} must differ from parent {parent_pgid}"
+    )
+
+
 def _pid_alive(pid: int) -> bool:
     """Return True if the process is still running (best-effort, cross-platform)."""
     if sys.platform == "win32":
