@@ -1,6 +1,14 @@
 # Development image for beads-orch. Dev tooling only: nothing here is a
 # runtime dependency of the beads_orch package (ADR-0004).
-FROM mcr.microsoft.com/devcontainers/python:1-3.11-bookworm
+# Python 3.11: the oldest version beads-orch supports. "3-" is the image's
+# current major version; older majors no longer get updates.
+FROM mcr.microsoft.com/devcontainers/python:3-3.11-trixie
+
+# tmux keeps a long-running `orch run` alive and reattachable when the VS Code
+# window that started it closes.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends tmux \
+    && rm -rf /var/lib/apt/lists/*
 
 # Real Beads CLI, for working with this repo's own tickets. The tests never
 # use it; they use the fakes in tests/fakes/. Bump version and checksums

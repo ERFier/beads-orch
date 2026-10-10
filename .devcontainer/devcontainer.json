@@ -6,15 +6,18 @@
   "features": {
     // Must match the toolchain in tests/fakes/bd-go/go.mod: build.py records
     // `go version` in tests/fakes/bin/SOURCE.sha256 and CI compares it.
+    // Only the compiler: the default also builds gopls, staticcheck, dlv & co.
+    // from source, which needs several GB of RAM and is not needed here.
     "ghcr.io/devcontainers/features/go:1": {
-      "version": "1.27.1"
+      "version": "1.27.1",
+      "installGoTools": false
     },
     // For openspec, Codex and opencode (installed in post-create.sh) and Claude Code.
     "ghcr.io/devcontainers/features/node:1": {
       "version": "22"
     },
     "ghcr.io/anthropics/devcontainer-features/claude-code:1": {},
-    // git's credential helper for HTTPS, once logged in (see CONTRIBUTING.md).
+    // git's credential helper for HTTPS, once logged in (see docs/development.md).
     "ghcr.io/devcontainers/features/github-cli:1": {}
   },
 
@@ -36,8 +39,9 @@
   "remoteEnv": {
     // Keep ~/.claude.json (the login) inside the persisted directory as well.
     "CLAUDE_CONFIG_DIR": "/home/vscode/.claude",
-    // post-create.sh clones this into the workspace volume on the first start.
-    "BEADS_ORCH_REPO": "${localEnv:BEADS_ORCH_REPO:https://github.com/tommylehmann/beads-orch.git}",
+    // Repo URL to clone on the first start; empty means the default in
+    // post-create.sh (a URL can't be a ${localEnv} default: it splits at ':').
+    "BEADS_ORCH_REPO": "${localEnv:BEADS_ORCH_REPO}",
     // Release tag for the pipx-installed orch; empty means the newest v* tag.
     "ORCH_VERSION": "${localEnv:ORCH_VERSION}",
     // Dev tools only (ruff, pytest, towncrier); the gate venv from orch.toml.
@@ -45,6 +49,8 @@
     "PATH": "/home/vscode/.venvs/beads-orch-gate/bin:${containerEnv:PATH}"
   },
   "remoteUser": "vscode",
+  // Closing the VS Code window must not stop the container (and orch with it).
+  "shutdownAction": "none",
   "postCreateCommand": "beads-orch-post-create",
   "customizations": {
     "vscode": {
