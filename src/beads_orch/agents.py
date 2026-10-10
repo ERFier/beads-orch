@@ -106,6 +106,15 @@ def ticket_context(db, i, st):
     return "\n\n".join(parts)
 
 
+class InstallChanged(Exception):
+    """orch's own installation changed (or could not be checked) during an agent run."""
+
+    def __init__(self, tid: str, detail: str):
+        super().__init__(f"installation changed during run of {tid}: {detail}")
+        self.tid = tid
+        self.detail = detail
+
+
 def run_agent(db, tool, prompt, cwd, tid, add_dirs=()):
     """Run one headless agent. Its only structured output is the result file, read as data.
 
@@ -118,6 +127,10 @@ def run_agent(db, tool, prompt, cwd, tid, add_dirs=()):
         cmd += [t["add_dir_flag"], str(d)]
     rf = Path(cwd) / RESULT_NAME
     rf.unlink(missing_ok=True)
+    try:
+        before = install_fingerprint()
+    except Exception as e:
+        raise InstallChanged(tid, f"fingerprint failed before the run: {type(e).__name__}") from e
     C.logs.mkdir(parents=True, exist_ok=True)
     logf = C.logs / f"{db}__{tid}__{tool}__{int(time.time())}.log"
     log(f"{tid} ({db}): starting {tool}")
@@ -159,6 +172,7 @@ def run_agent(db, tool, prompt, cwd, tid, add_dirs=()):
         ok = False
         exc = e
     seconds = time.time() - t0
+    _check_install(tid, before, rf)
     try:
         res = json.loads(rf.read_text(encoding="utf-8"))
         if not isinstance(res, dict):
@@ -175,6 +189,22 @@ def run_agent(db, tool, prompt, cwd, tid, add_dirs=()):
             f"Ended {len(leftovers)} leftover process(es) of the agent run: {shown}{more}"
         )
     return ok, res, meta
+
+
+def _check_install(tid, before, rf):
+    """Raise InstallChanged if the install differs from `before` or cannot be read again."""
+    try:
+        after = install_fingerprint()
+    except Exception as e:
+        rf.unlink(missing_ok=True)
+        raise InstallChanged(tid, f"fingerprint failed after the run: {type(e).__name__}") from e
+    if after != before:
+        rf.unlink(missing_ok=True)
+        names = sorted(
+            {k for k, v in dict(before).items() if dict(after).get(k) != v}
+            | (set(dict(after)) ^ set(dict(before)))
+        )
+        raise InstallChanged(tid, "changed: " + ", ".join(names))
 
 
 # ---------------------------------------- orch-agent wrapper (ADR-0009, ADR-0010)
