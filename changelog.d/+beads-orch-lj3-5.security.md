@@ -1,1 +1,0 @@
-Security: CI now reproducibly rebuilds the committed fake-`bd` binaries and byte-compares them against the tree on every PR to `develop`/`main`, automatically catching a source-preserving binary swap (REQ-3) that previously relied only on a manual reviewer rebuild.

@@ -1,1 +1,0 @@
-The environment-failure message for a failing acceptance gate now includes the shell output (for example "No such file or directory") in the log, notification and history instead of only the header line.

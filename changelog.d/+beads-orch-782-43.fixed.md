@@ -1,1 +1,0 @@
-Fixed a race in `_acquire_lock` where a delayed process could grab a live lock during stale-takeover, delete it, and acquire the lock a second time; the content-match check now gates the takeover and restores mismatched locks before exiting with code 2.

@@ -1,1 +1,0 @@
-orch now tells environment and tool faults (a gate or tool that cannot start, a missing command, a rejected command line) from agent failures: they go straight to needs-human without counting an attempt, and at merge they keep the ticket ready-to-merge.
