@@ -1109,6 +1109,30 @@ def test_invalid_toml_logs_error_and_loop_continues(workspace):
     # Wait for the log line itself, not for a state write: a state write can come from a
     # pass that read the config before it was broken.
     out.wait_for("config reload failed")
+
+    # The loop must keep working with the previous config: a new ticket still reaches
+    # ready-to-merge, which needs the repo/role mapping and require_approval=true that the
+    # unparseable file no longer provides.
+    tid = ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Update readme",
+        "-t",
+        "docs",
+        "-l",
+        "role:arch",
+        "-d",
+        "TEST: true",
+        "-p",
+        "0",
+    )["id"]
+    deadline = time.monotonic() + 60
+    while "ready-to-merge" not in ws.issues("csaf-toolkit")[tid]["labels"]:
+        if time.monotonic() > deadline:
+            raise TimeoutError(f"ticket {tid} never became ready-to-merge:\n{out.text()}")
+        time.sleep(0.1)
+
+    assert p.poll() is None, "orch exited after the broken config edit"
     _send_interrupt(p)
     p.wait(timeout=15)
     text = out.text() + p.stderr.read()
