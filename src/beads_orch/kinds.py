@@ -73,6 +73,12 @@ def fail(db, i, role, rc, s, reason):
     set_status(db, tid, "open")
 
 
+def note_run(st, meta):
+    """Record what an agent run reported besides its result in the ticket's history."""
+    if meta.get("leftovers"):
+        st["history"].append(meta["leftovers"])
+
+
 # ------------------------------------------------------------------ work
 
 
@@ -89,6 +95,7 @@ def process_work(db, i, role, rc, s):
     refs = reference_dirs(rc, db)
     prompt = render(rc, db, refs, TICKET=tid, BRANCH=branch) + "\n\n" + ticket_context(db, i, st)
     ok, res, meta = run_agent(db, rc["tool"], prompt, path, tid, refs)
+    note_run(st, meta)
 
     if q_open_for(db, tid):
         set_status(db, tid, "open")
@@ -208,6 +215,7 @@ def process_review(db, i, role, rc, s):
         + ticket_context(db, impl, {})
     )
     ok, res, meta = run_agent(db, rc["tool"], prompt, path, rid, refs)
+    note_run(tstate(s, db, rid), meta)
     git("reset", "--hard", cwd=path, check=False)  # reviewers never change code
     git("clean", "-fd", cwd=path, check=False)
 
@@ -312,6 +320,7 @@ def _process_meta(db, i, role, rc, s, kind_name):
         prompt += "\n" + specs.prompt_section(ref, s, db)
     prompt += "\n\n" + ticket_context(db, i, st)
     ok, res, meta = run_agent(db, rc["tool"], prompt, C.snap, tid)
+    note_run(st, meta)
 
     if q_open_for(db, tid):
         set_status(db, tid, "open")

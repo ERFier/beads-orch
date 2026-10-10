@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import signal
 import subprocess
 import sys
@@ -1811,3 +1812,105 @@ def test_agent_runs_in_scrubbed_environment(workspace, tmp_path, monkeypatch):
         assert env["ORCH_AGENT_CONFIG"] == str((ws.sys / "orch.toml").resolve())
         assert uuid.UUID(env["ORCH_RUN_ID"]).version == 4
     assert first["ORCH_RUN_ID"] != second["ORCH_RUN_ID"]
+
+
+# ------------------------------------------------------------------ end leftovers (REQ-22)
+
+
+def _alive(pid):
+    """True while pid runs; a zombie (not yet reaped by init) counts as gone."""
+    if not sys.platform.startswith("linux"):
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            return False
+        return True
+    try:
+        state = open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[0]
+    except OSError:
+        return False
+    return state != "Z"
+
+
+def _wait_gone(pid, timeout=10):
+    end = time.monotonic() + timeout
+    while _alive(pid) and time.monotonic() < end:
+        time.sleep(0.05)
+    return not _alive(pid)
+
+
+def _leftover_run(ws, tmp_path, hook_code):
+    pidfile = tmp_path / "pid"
+    hook = tmp_path / "hook.py"
+    hook.write_text(
+        "import os, subprocess, sys\nif os.path.exists(PIDFILE):  # the review run replays the hook\n"
+        "    raise SystemExit\n".replace("PIDFILE", repr(str(pidfile)))
+        + hook_code.replace("PIDFILE", repr(str(pidfile)))
+        + "\n"
+    )
+    tid = _hooked_ticket(ws, hook)
+    out = ws.orch("run", "--once")
+    return tid, out, int(pidfile.read_text())
+
+
+_SPAWN = (
+    "q = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(600)'], {kw}, stdout=subprocess.DEVNULL,"
+    " stderr=subprocess.DEVNULL)\nopen(PIDFILE, 'w').write(str(q.pid))"
+)
+
+
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="detached processes are found through /proc"
+)
+def test_detached_leftover_is_ended_and_reported(workspace, tmp_path):
+    ws = workspace()
+    tid, out, pid = _leftover_run(ws, tmp_path, _SPAWN.format(kw="start_new_session=True"))
+    assert _wait_gone(pid)
+    line = f"{tid}: ended leftover process {pid}: {sys.executable} -c import time; time.sleep(600)"
+    assert line in out, out
+    assert out.index(line) < out.index(f"{tid}: done, review"), out
+    st = _state_ticket(ws, "csaf-toolkit", tid)
+    assert any("Ended 1 leftover process(es)" in h and f"{pid} " in h for h in st["history"])
+
+
+def test_leftover_in_the_agents_own_group_is_ended(workspace, tmp_path):
+    ws = workspace()
+    _, _, pid = _leftover_run(ws, tmp_path, _SPAWN.format(kw="start_new_session=False"))
+    assert _wait_gone(pid)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="SIGTERM and process groups are POSIX")
+def test_group_member_ignoring_sigterm_is_killed(workspace, tmp_path):
+    ws = workspace()
+    code = (
+        "q = subprocess.Popen(['env', '-u', 'ORCH_RUN_ID', 'sh', '-c',"
+        " 'trap \"\" TERM; exec sleep 600'], stdout=subprocess.DEVNULL,"
+        " stderr=subprocess.DEVNULL)\nopen(PIDFILE, 'w').write(str(q.pid))"
+    )
+    _, _, pid = _leftover_run(ws, tmp_path, code)
+    assert _wait_gone(pid)
+
+
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="detached processes are found through /proc"
+)
+def test_unrelated_processes_survive_and_clean_run_logs_nothing(workspace, tmp_path):
+    import uuid
+
+    ws = workspace()
+    env = os.environ | {"ORCH_RUN_ID": str(uuid.uuid4())}
+    plain = subprocess.Popen(["sleep", "600"])
+    lookalike = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(600)", "-m", "beads_orch", "run"], env=env
+    )
+    try:
+        _hooked_ticket(ws, tmp_path / "hook.py")
+        (tmp_path / "hook.py").write_text("pass\n")
+        out = ws.orch("run", "--once")
+        assert "leftover" not in out, out
+        assert plain.poll() is None and lookalike.poll() is None
+    finally:
+        plain.kill()
+        lookalike.kill()
+        plain.wait()
+        lookalike.wait()
