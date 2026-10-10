@@ -119,13 +119,15 @@ def run_agent(db, tool, prompt, cwd, tid, add_dirs=()):
     C.logs.mkdir(parents=True, exist_ok=True)
     logf = C.logs / f"{db}__{tid}__{tool}__{int(time.time())}.log"
     log(f"{tid} ({db}): starting {tool}")
+    run_id = str(uuid.uuid4())
     env = bd_env(db) | {
         "ORCH_DB": db,
         "ORCH_TICKET": tid,
         "ORCH_AGENT_CONFIG": str(C.path),
-        "ORCH_RUN_ID": str(uuid.uuid4()),
+        "ORCH_RUN_ID": run_id,
     }
     exc = None
+    leftovers = []
     returncode = -1
     stderr = ""
     t0 = time.time()
@@ -138,12 +140,16 @@ def run_agent(db, tool, prompt, cwd, tid, add_dirs=()):
             extra_env=env,
             group=True,
             scrub=C.data / "bin",
+            run_id=run_id,
+            label=tid,
         )
         logf.write_text(r.stdout + "\n--- stderr ---\n" + r.stderr, encoding="utf-8")
         ok = r.returncode == 0
         returncode = r.returncode
         stderr = r.stderr
+        leftovers = r.leftovers
     except subprocess.TimeoutExpired as e:
+        leftovers = getattr(e, "leftovers", [])
         logf.write_text(f"TIMEOUT\n{e.stdout or ''}", encoding="utf-8")
         ok = False
     except OSError as e:
@@ -160,6 +166,12 @@ def run_agent(db, tool, prompt, cwd, tid, add_dirs=()):
     has_result = res is not None
     rf.unlink(missing_ok=True)
     meta = {"kind": classify_agent(exc, returncode, has_result, stderr, seconds)}
+    if leftovers:
+        shown = "; ".join(f"{pid} {cmd}" for pid, cmd in leftovers[:20])
+        more = f"; and {len(leftovers) - 20} more" if len(leftovers) > 20 else ""
+        meta["leftovers"] = (
+            f"Ended {len(leftovers)} leftover process(es) of the agent run: {shown}{more}"
+        )
     return ok, res, meta
 
 
