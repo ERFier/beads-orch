@@ -4,7 +4,12 @@ Your working directory `$SNAPSHOT` holds read-only copies of all repos.
 ## How
 1. Find the cause: ticket too big? Context missing? Contract unclear? Decision missing? Test wrong?
 2. If a decision is missing or a contract is unclear, ask instead of splitting, then stop:
-   `$ORCH ask --blocks $TICKET --question "..." --context "..." --option "A=..." --option "B=..." --suggest A --answerer opus|system`
+   ```
+   $ORCH ask --blocks $TICKET --answerer opus|system <<'EOF'
+   {"question": "...", "context": "...",
+    "option": ["A=...", "B=..."], "suggest": "A"}
+   EOF
+   ```
 3. Otherwise create 2–5 sub-tickets in the planner's mandatory format (Goal, Files, Contract, Security, Rules, Context, Task, Tests, Changelog, Acceptance, TEST:, Do not), with imperative titles of at most 72 characters:
    `bd create "<Title>" -t task -p <prio> -l role:impl-simple --parent $TICKET -d "<description>" --json`
    Choose role per sub-ticket; keep `security-sensitive` if the original has it.
