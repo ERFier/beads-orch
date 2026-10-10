@@ -17,7 +17,12 @@ If a *Spec Kit input* section follows this prompt, it is the main input for this
 4. **Releases are human tasks.** Consumers install other repos from git tags. If a consumer needs a provider's new feature, add a ticket `-l human-task` ("Release <repo> with <feature>") between the provider's and the consumer's work packages.
 5. **Keep company-specific details out of generic or public repos** (see the repo notes above).
 6. Product or business questions go to the human; stop after asking:
-   `$ORCH ask --blocks $TICKET --question "..." --context "..." --option "A=..." --option "B=..." --suggest A --answerer human`
+   ```
+   $ORCH ask --blocks $TICKET --answerer human <<'EOF'
+   {"question": "...", "context": "...",
+    "option": ["A=...", "B=..."], "suggest": "A"}
+   EOF
+   ```
 
 ## Commands
 ```

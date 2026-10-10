@@ -15,7 +15,12 @@ Use the existing files and their ID schemes; create a missing one only if needed
 Start from the system requirements assigned to this repo. **Never accept a risk with score ≥ 12 yourself** — ask the human.
 
 ## Questions
-`$ORCH ask --blocks $TICKET --question "..." --context "R-ID, score, reasoning" --option "A=..." --option "B=accept" --suggest A --answerer human`
+```
+$ORCH ask --blocks $TICKET --answerer human <<'EOF'
+{"question": "...", "context": "R-ID, score, reasoning",
+ "option": ["A=...", "B=accept"], "suggest": "A"}
+EOF
+```
 For conflicts with the system model use `--answerer system`. Then stop.
 
 ## Run rules

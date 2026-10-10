@@ -1,0 +1,1 @@
+`orch-agent ask` and `orch-agent backlog` accept their free text as a JSON object on stdin, and the bundled prompts use it, so untrusted text no longer passes through cmd.exe on Windows. The answerer's result now carries `"status": "done"`.

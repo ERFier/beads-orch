@@ -111,11 +111,13 @@ elif "**repo architect**" in first and "refining" in first:
         res({"status": "done", "created": []})
 elif "**implementer**" in first:
     if "Add account deletion" in title and "Answered questions" not in p:
-        subprocess.run(orch + ["ask", "--blocks", ctid, "--question", "Soft or hard delete per contract?", "--option", "A=soft", "--option", "B=hard", "--suggest", "A", "--answerer", "system"], check=True)
+        q = {"question": "Soft or hard delete per contract?", "option": ["A=soft", "B=hard"], "suggest": "A"}
+        subprocess.run(orch + ["ask", "--blocks", ctid, "--answerer", "system"], input=json.dumps(q), text=True, check=True)
         sys.exit(0)
     if "Add account deletion" in title:
         w("delete.py", "x\n"); frag = re.search(r"file `(changelog\.d/\+[^`]+)\.<type>\.md`", p).group(1)
         w(frag + ".added.md", "Accounts can be deleted.\n")
+        # argument form on purpose: covers the ADR-0008 compatibility path
         subprocess.run(orch + ["backlog", "--from", ctid, "--title", "Refactor CLI error output", "--details", "noticed while implementing"], check=True)
     if "Fix defect" in title: w("fix.py", "fixed\n")
     if title.startswith("Implement spec task"): w(title.split()[-1] + ".py", "x\n")

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import re
 from pathlib import Path
 
 import pytest
@@ -120,3 +122,33 @@ def test_the_answerer_result_carries_status_done(workspace):
     rendered = render({"prompt": "answerer.md"}, "csaf-toolkit", TICKET="x-1")
     assert '{"status": "done",' in rendered
     assert 'status` is always "done"' in rendered
+
+
+FREE_TEXT_OPTIONS = ("--question", "--context", "--option", "--suggest", "--title", "--details")
+STDIN_KEYS = {"ask": {"question", "context", "option", "suggest"}, "backlog": {"title", "details"}}
+CALL = re.compile(r"orch-agent (ask|backlog)\b(.*)")
+
+
+@pytest.mark.parametrize("prompt", PROMPTS, ids=lambda p: p.name)
+def test_prompts_free_text_on_stdin(workspace, prompt):
+    _load(workspace())
+    rendered = render({"prompt": prompt.name}, "csaf-toolkit", TICKET="x-1")
+    lines = rendered.splitlines()
+    calls = 0
+    for n, line in enumerate(lines):
+        m = CALL.search(line)
+        if not m:
+            continue
+        calls += 1
+        for opt in FREE_TEXT_OPTIONS:
+            assert opt not in line[m.start() :], (prompt.name, opt)
+        assert line.rstrip().endswith("<<'EOF'"), (prompt.name, line)
+        body = []
+        for nxt in lines[n + 1 :]:
+            if nxt.strip() == "EOF":
+                break
+            body.append(nxt.strip())
+        obj = json.loads("\n".join(body))
+        assert set(obj) <= STDIN_KEYS[m.group(1)], (prompt.name, obj)
+    if calls:
+        assert "<<'EOF'" in rendered
