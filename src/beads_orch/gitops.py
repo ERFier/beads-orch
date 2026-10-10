@@ -202,8 +202,8 @@ def hold_after_env_fault(db, tid, why, kind):
     label_add(db, tid, "ready-to-merge")
     label_add(db, tid, "needs-human")
     head = f"{tid} ({db}) merge blocked ({kind}): re-run `orch approve {tid}`."
-    notify(f"{head}\n{why[:300]}", "Merge blocked (env)")
-    log(f"{tid}: merge blocked ({kind}), held for human — {why.splitlines()[0]}")
+    notify(f"{head}\n{why[-300:]}", "Merge blocked (env)")
+    log(f"{tid}: merge blocked ({kind}), held for human — {why[-300:]}")
 
 
 def merge_or_hold(db, i, s):

@@ -129,7 +129,7 @@ def process_work(db, i, role, rc, s):
         ok, why, gate_kind = run_gate(db, i, path)
         if not ok:
             if gate_kind == "env":
-                cause = why.split("\n")[0]
+                cause = why
                 st["history"].append(f"Environment failure in gate: {cause[-1500:]}")
                 needs_human(db, tid, cause)
                 set_status(db, tid, "open")
