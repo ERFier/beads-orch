@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.metadata
 import json
 import os
 import subprocess
@@ -218,3 +219,58 @@ def write_agent_wrapper(
         finally:
             if not replaced:
                 Path(tmp).unlink(missing_ok=True)
+
+
+def _package_files(pkg_dir: Path) -> tuple[tuple[str, int, int], ...]:
+    """Sorted `(relative posix path, size, mtime_ns)` of the package's regular files.
+
+    Stat only, never opens a file. `__pycache__` and `*.pyc` are skipped because imports
+    write them during a run.
+    """
+    rows = []
+    for dirpath, dirnames, filenames in os.walk(pkg_dir):
+        dirnames[:] = [d for d in dirnames if d != "__pycache__"]
+        for name in filenames:
+            if name.endswith(".pyc"):
+                continue
+            path = Path(dirpath, name)
+            try:
+                st = path.stat()
+            except OSError:
+                continue
+            if not os.path.isfile(path):
+                continue
+            rows.append((path.relative_to(pkg_dir).as_posix(), st.st_size, st.st_mtime_ns))
+    return tuple(sorted(rows))
+
+
+def install_fingerprint(dist=None, pkg_dir: Path | None = None) -> tuple:
+    """Hashable summary of orch's own install, as `(part name, value)` pairs.
+
+    Parts: `version`, `location` and `direct_url` (the content of `direct_url.json`) of the
+    `beads-orch` distribution, plus `files` (`_package_files`) unless the install is editable
+    (PEP 610 `dir_info.editable`). Without a distribution (run from `PYTHONPATH`) only `files`.
+    Reads stat data and distribution metadata only, never file content.
+    """
+    pkg_dir = Path(__file__).parent if pkg_dir is None else pkg_dir
+    if dist is None:
+        try:
+            dist = importlib.metadata.distribution("beads-orch")
+        except importlib.metadata.PackageNotFoundError:
+            dist = None
+    if dist is None:
+        return (("files", _package_files(pkg_dir)),)
+    direct_url = dist.read_text("direct_url.json") or ""
+    parts = [
+        ("version", dist.version),
+        ("location", str(dist.locate_file(""))),
+        ("direct_url", direct_url),
+    ]
+    editable = False
+    try:
+        editable = json.loads(direct_url)["dir_info"]["editable"] is True
+    except (ValueError, KeyError, TypeError):
+        pass
+    if not editable:
+        parts.append(("files", _package_files(pkg_dir)))
+    return tuple(parts)
