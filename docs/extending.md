@@ -109,6 +109,36 @@ orch-agent result --status done --summary "Added the parser and two tests"
 - **Hand-written files:** custom prompts may still write `$RESULT_FILE` by hand. If orch cannot read such a file, it logs `result file invalid: …` with the reason instead of a generic "agent run failed".
 - **Fields:** the other result fields (for example the answerer's `option`, `answer`, `general`, `escalate`, `reason`) are described by each role's prompt; the answerer result carries `"status": "done"`.
 
+### orch-agent ask and backlog
+
+Agents ask a question or record an out-of-scope finding with `orch-agent ask` and `orch-agent backlog`. The free text goes on stdin as one JSON object (ADR-0008); the bundled prompts use this form:
+
+```sh
+orch-agent ask --blocks $TICKET --answerer opus <<'EOF'
+{"question": "One concrete question in one sentence",
+ "context": "File/function and why it is unclear",
+ "option": ["A=first possibility", "B=second possibility"],
+ "suggest": "A"}
+EOF
+
+orch-agent backlog --from $TICKET <<'EOF'
+{"title": "Short imperative title", "details": "What you noticed and where"}
+EOF
+```
+
+- **Allowed keys:** `ask`: `question`, `context`, `option` (a list of strings), `suggest`. `backlog`: `title`, `details`. Any other key is an error.
+- **Stay arguments:** `--blocks`, `--answerer` and `--db` for `ask`; `--from`, `--type` and `--db` for `backlog`.
+- **When stdin is read:** only when stdin is not a terminal and `--question` (`ask`) or `--title` (`backlog`) is absent. Mixing stdin with free-text options ("not both") is an error.
+- **Invalid input:** exits with code 2 and files nothing.
+- **The argument form stays** (`--question "..." --option "A=..."`, `--title "..." --details "..."`) and is not deprecated.
+- **Windows:** with an agent shell of cmd.exe or PowerShell, prefer stdin. Argument text passes through cmd.exe, which interprets metacharacters; stdin does not. The heredoc is a POSIX shell feature; in PowerShell pipe the JSON instead: `'{"title": "...", "details": "..."}' | orch-agent backlog --from $env:ORCH_TICKET`, and `'<json>' | orch-agent ask --blocks … --answerer …`. On PowerShell 5.1 write non-ASCII characters as `\uXXXX` escapes (or use PowerShell 7). With bash (Git Bash, MSYS2) the heredoc form works as on POSIX.
+- **Migrating custom prompts** (copied with `orch prompts --copy` or hand-written; mainly Windows workspaces whose agents run under cmd.exe or PowerShell):
+  1. find every `$ORCH ask` and `$ORCH backlog` line (and hard-coded `orch-agent ask`/`backlog` lines);
+  2. move `--question`, `--context`, each `--option`, `--suggest`, `--title` and `--details` into one JSON object on stdin with a quoted `<<'EOF'` heredoc, and keep `--blocks`, `--answerer`, `--from`, `--type` and `--db` as arguments;
+  3. or re-copy the bundled prompts with `orch prompts --copy` and merge your own edits.
+
+  Prompts that are not migrated keep working.
+
 ## 3. Plugins: new kinds and hooks
 
 List plugins in `orch.toml`:

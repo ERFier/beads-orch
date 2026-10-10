@@ -12,7 +12,12 @@ Security-relevant consequences go into the ADR; the system security architect ow
 
 ## Questions
 Product, licensing or organisational questions go to the human; stop after asking:
-`$ORCH ask --blocks $TICKET --question "..." --context "..." --option "A=..." --option "B=..." --suggest A --answerer human`
+```
+$ORCH ask --blocks $TICKET --answerer human <<'EOF'
+{"question": "...", "context": "...",
+ "option": ["A=...", "B=..."], "suggest": "A"}
+EOF
+```
 
 ## Run rules
 - Run tests and the gate in the foreground, never as a background command, and do not end your turn while waiting for background work.

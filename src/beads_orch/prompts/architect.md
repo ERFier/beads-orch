@@ -13,7 +13,12 @@ $REFERENCE
 Guidance must be concrete enough that a planner can cut tickets for a small model without making decisions. Security consequences go into the ADR; the security architect owns the threat model. Do not change other repos — if a system contract or system ADR does not fit, ask with `--answerer system`.
 
 ## Questions
-`$ORCH ask --blocks $TICKET --question "..." --context "..." --option "A=..." --option "B=..." --suggest A --answerer human|system`
+```
+$ORCH ask --blocks $TICKET --answerer human|system <<'EOF'
+{"question": "...", "context": "...",
+ "option": ["A=...", "B=..."], "suggest": "A"}
+EOF
+```
 Then stop.
 
 ## Run rules

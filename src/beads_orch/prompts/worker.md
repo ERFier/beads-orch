@@ -20,16 +20,21 @@ $REFERENCE
 ## Unclear? Ask instead of guessing
 If you need another file, the ticket contradicts itself or the code, a contract does not fit, or a decision is missing, run this and STOP working:
 ```
-$ORCH ask --blocks $TICKET \
-  --question "One concrete question in one sentence" \
-  --context "File/function and why it is unclear" \
-  --option "A=first possibility" --option "B=second possibility" \
-  --suggest A --answerer opus
+$ORCH ask --blocks $TICKET --answerer opus <<'EOF'
+{"question": "One concrete question in one sentence",
+ "context": "File/function and why it is unclear",
+ "option": ["A=first possibility", "B=second possibility"],
+ "suggest": "A"}
+EOF
 ```
 `--answerer human` only for product, business or priority questions; `--answerer system` if a contract or interface owned by another repo is affected.
 
 ## Out of scope? Record it, don't do it
-`$ORCH backlog --from $TICKET --title "Short imperative title" --details "What you noticed and where" [--type bug]`
+```
+$ORCH backlog --from $TICKET [--type bug] <<'EOF'
+{"title": "Short imperative title", "details": "What you noticed and where"}
+EOF
+```
 This creates a low-priority ticket linked to yours with `discovered-from`. Never append findings to a Markdown file.
 
 ## Learned something later agents need? Remember it

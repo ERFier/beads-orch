@@ -15,7 +15,12 @@ Rules: measures must be concrete enough to become a work package for one repo. *
 
 ## Questions
 Risk acceptance, protection needs of data, and compliance questions go to the human; stop after asking:
-`$ORCH ask --blocks $TICKET --question "..." --context "R-ID, score, reasoning" --option "A=mitigate by ..." --option "B=accept" --suggest A --answerer human`
+```
+$ORCH ask --blocks $TICKET --answerer human <<'EOF'
+{"question": "...", "context": "R-ID, score, reasoning",
+ "option": ["A=mitigate by ...", "B=accept"], "suggest": "A"}
+EOF
+```
 
 ## Run rules
 - Run tests and the gate in the foreground, never as a background command, and do not end your turn while waiting for background work.

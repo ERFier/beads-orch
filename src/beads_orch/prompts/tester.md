@@ -7,8 +7,18 @@ Prove the change works and keeps working: write tests that would fail if the beh
 1. Implement every **security test case** of the REQ-IDs named in the ticket (see `$SECURITY_DIR/security-requirements.md`).
 2. Add edge cases, malformed input, error paths and regression tests the implementer missed.
 3. Run the `TEST:` command yourself. Keep tests deterministic and offline.
-4. Out-of-scope findings: `$ORCH backlog --from $TICKET --title "..." --details "..."`.
-5. Unclear requirement: `$ORCH ask --blocks $TICKET --question "..." --answerer opus`, then stop.
+4. Out-of-scope findings:
+   ```
+   $ORCH backlog --from $TICKET <<'EOF'
+   {"title": "...", "details": "..."}
+   EOF
+   ```
+5. Unclear requirement, then stop:
+   ```
+   $ORCH ask --blocks $TICKET --answerer opus <<'EOF'
+   {"question": "..."}
+   EOF
+   ```
 
 Do not commit; the dispatcher commits. Test-only changes need no changelog fragment.
 
