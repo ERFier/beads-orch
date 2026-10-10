@@ -1,1 +1,0 @@
-Fix: `orch backlog` is now idempotent -- a repeated call with the same source ticket (--from) and title returns the existing finding's id instead of creating a duplicate, so an agent that times out after reporting a backlog item no longer duplicates it on retry. (No orch.toml / result-field change; changelog-only, no ADR.)

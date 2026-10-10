@@ -1,1 +1,0 @@
-Security: orch.lock stale-lock takeover is now single-winner — a racer that observes a live lock where it expected the stale one restores it and exits 2 instead of clobbering the running instance, closing a same-host double-acquisition race (REQ-7, R-7).
