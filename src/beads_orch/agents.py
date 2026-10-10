@@ -173,15 +173,25 @@ def run_agent(db, tool, prompt, cwd, tid, add_dirs=()):
         exc = e
     seconds = time.time() - t0
     _check_install(tid, before, rf)
+    res = None
+    result_error = None  # built from the parser's message and position, never file content
     try:
         res = json.loads(rf.read_text(encoding="utf-8"))
         if not isinstance(res, dict):
             res = None
-    except (FileNotFoundError, json.JSONDecodeError):
-        res = None
+            result_error = "result file invalid: not a JSON object"
+    except FileNotFoundError:
+        pass
+    except UnicodeDecodeError as e:
+        result_error = f"result file invalid: not valid UTF-8 (byte {e.start})"
+    except json.JSONDecodeError as e:
+        result_error = f"result file invalid: {e.msg} (line {e.lineno} column {e.colno})"
     has_result = res is not None
     rf.unlink(missing_ok=True)
     meta = {"kind": classify_agent(exc, returncode, has_result, stderr, seconds)}
+    if result_error:
+        meta["result_error"] = result_error
+        log(f"{tid}: {result_error}")
     if leftovers:
         shown = "; ".join(f"{pid} {cmd}" for pid, cmd in leftovers[:20])
         more = f"; and {len(leftovers) - 20} more" if len(leftovers) > 20 else ""
