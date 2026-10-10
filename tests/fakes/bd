@@ -15,13 +15,19 @@ if c == "create":
     else:
         d["n"] += 1; i = f"{prefix}-{d['n']:03x}"
     d["i"][i] = {"id": i, "title": a[1], "description": opt("-d", ""), "priority": int(opt("-p", 2)),
-                 "issue_type": opt("-t", "task"), "status": "open",
+                 "issue_type": opt("-t", "task"), "status": "open", "assignee": "",
                  "labels": [l for l in opt("-l", "").split(",") if l], "deps": []}
     save(); out(d["i"][i])
 elif c == "show":
     if a[1] not in d["i"]: sys.exit(1)
     out([d["i"][a[1]]])
-elif c == "update": d["i"][a[1]]["status"] = opt("--status"); save()
+elif c == "update":
+    t = d["i"][a[1]]
+    if "--status" in a: t["status"] = opt("--status")
+    if "--assignee" in a: t["assignee"] = opt("--assignee")
+    if "--claim" in a: t["assignee"] = "fake"; t["status"] = "in_progress"
+    save()
+elif c == "reopen": d["i"][a[1]]["status"] = "open"; save()
 elif c == "close": d["i"][a[1]]["status"] = "closed"; save()
 elif c == "label":
     L = d["i"][a[2]]["labels"]
@@ -36,5 +42,8 @@ elif c == "remember": d.setdefault("mem", {})[opt("--key")] = a[1]; save()
 elif c == "ready":
     out(sorted([i for i in d["i"].values() if i["status"] == "open" and i["issue_type"] != "epic"
                 and all(d["i"][x]["status"] == "closed" for x in i["deps"])], key=lambda i: i["priority"]))
-elif c == "list": out([i for i in d["i"].values() if i["status"] != "closed"])
+elif c == "list":
+    want = [l for l in opt("--label-any", "").split(",") if l]
+    out([i for i in d["i"].values() if ("--all" in a or i["status"] != "closed")
+         and (not want or any(l in i["labels"] for l in want))])
 else: print("ok")
