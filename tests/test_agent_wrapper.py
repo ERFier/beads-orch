@@ -52,14 +52,16 @@ def _ticket(ws):
 def test_templates_exact_bytes():
     assert agent_wrapper_files("/v/bin/python", "/s/src", windows=False) == {
         "orch-agent": "#!/bin/sh\nPYTHONPATH='/s/src' exec '/v/bin/python' "
-        '-m beads_orch.agentcli "$@"\n'
+        '-P -m beads_orch.agentcli "$@"\n'
     }
     files = agent_wrapper_files(r"C:\v\python.exe", r"C:\s\src", windows=True)
     assert files["orch-agent.cmd"] == (
         '@setlocal DisableDelayedExpansion\r\n@set "PYTHONPATH=C:\\s\\src"\r\n'
-        '@"C:\\v\\python.exe" -m beads_orch.agentcli %*\r\n'
+        '@"C:\\v\\python.exe" -P -m beads_orch.agentcli %*\r\n'
     )
     assert set(files) == {"orch-agent", "orch-agent.cmd"}
+    for text in files.values():
+        assert " -I " not in text and " -E " not in text
 
 
 @pytest.mark.parametrize(
