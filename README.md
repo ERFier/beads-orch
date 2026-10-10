@@ -67,4 +67,5 @@ Agents call back with `orch ask` (a question that blocks their ticket) and `orch
 - [docs/architecture.md](docs/architecture.md): how it works (flow, modules, state, security model)
 - [docs/specs.md](docs/specs.md): OpenSpec or Spec Kit for specification and design, orch for everything after (including delta plans and archiving)
 - [docs/extending.md](docs/extending.md): new roles, custom prompts, plugin kinds and hooks, and developing `orch` with `orch`
+- [docs/development.md](docs/development.md): an optional dev container for working on beads-orch (the maintainer's setup)
 - [AGENTS.md](AGENTS.md) and [CONTRIBUTING.md](CONTRIBUTING.md): rules for changing this repo

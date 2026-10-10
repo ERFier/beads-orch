@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# Runs after the dev container is created, in the workspace folder (a named
+# volume). Safe to rerun, e.g. after setting up GitHub credentials or to move
+# orch to a newer tag: it only clones and bootstraps when nothing is there yet.
+set -euo pipefail
+
+ws="$PWD"
+repo="${BEADS_ORCH_REPO:-https://github.com/tommylehmann/beads-orch.git}"
+git config --global --add safe.directory "$ws"
+# Without a gh login there is nothing to clone with: stop right away with
+# instructions instead of installing for minutes first. The container is still
+# usable; rerunning this script after the login does the rest.
+if ! gh auth status --hostname github.com >/dev/null 2>&1; then
+  cat >&2 <<EOF
+
+gh is not logged in, so the repository cannot be cloned yet. Create a
+fine-grained token (see docs/development.md), then in this container:
+  gh auth login --with-token    # paste the token, then Ctrl-D
+  beads-orch-post-create
+
+EOF
+  exit 0
+fi
+# git asks gh for github.com credentials; the login lives in a volume.
+gh auth setup-git --hostname github.com
+# The container has no SSH key, but SSH URLs to GitHub are committed (the Beads
+# sync.remote in .beads/config.yaml): send them over HTTPS, where gh answers.
+git config --global --unset-all url."https://github.com/".insteadOf || true
+git config --global --add url."https://github.com/".insteadOf "ssh://git@github.com/"
+git config --global --add url."https://github.com/".insteadOf "git@github.com:"
+
+# openspec is pinned to the version this repo's openspec/ directory was written
+# with. The agent CLIs are not pinned: they update themselves.
+npm install -g @fission-ai/openspec@1.14.1 @openai/codex opencode-ai
+
+if [ ! -e "$ws/.git" ]; then
+  echo "Cloning $repo"
+  GIT_TERMINAL_PROMPT=0 git clone "$repo" "$ws"
+  git -C "$ws" switch develop
+fi
+# Repo-local config is not cloned. bd warns without a role; this container is
+# the maintainer's setup (docs/development.md), so default to that.
+git -C "$ws" config beads.role >/dev/null || git -C "$ws" config beads.role maintainer
+
+# The Beads database is not in git (only its config, metadata.json included)
+# but in refs/dolt/data on the remote. Bootstrap never deletes data, so run it
+# whenever there is something to clone or validate; without the ref and a local
+# database it would silently create an empty one.
+if [ -d "$ws/.beads/embeddeddolt" ] \
+    || git -C "$ws" ls-remote --exit-code origin refs/dolt/data >/dev/null; then
+  (cd "$ws" && bd bootstrap --yes)
+  chmod 700 "$ws/.beads"
+else
+  echo "origin has no refs/dolt/data: run 'bd dolt push' on the host, then rerun beads-orch-post-create" >&2
+fi
+
+# One venv with the dev tools only, as test_command in orch.toml expects. The
+# code under test comes from the checkout via PYTHONPATH, never from the venv.
+[ -x "$VIRTUAL_ENV/bin/python" ] || python -m venv "$VIRTUAL_ENV"
+"$VIRTUAL_ENV/bin/pip" install --upgrade pip
+python - <<'PY' | xargs "$VIRTUAL_ENV/bin/pip" install
+import tomllib
+print("\n".join(tomllib.load(open("pyproject.toml", "rb"))["project"]["optional-dependencies"]["dev"]))
+PY
+
+# The dispatcher itself comes from a release tag, as on the host, so work in
+# progress never changes the orch that runs it. ORCH_VERSION picks a tag.
+tag="${ORCH_VERSION:-$(git -C "$ws" tag --list 'v*' --sort=-v:refname | head -n 1)}"
+if [ -n "$tag" ]; then
+  pipx install --force "beads-orch @ git+file://$ws@$tag"
+else
+  echo "No release tag found; orch is not installed" >&2
+fi
+
+ruff --version
+go version
+bd version
+openspec --version
+claude --version
+codex --version
+opencode --version
+orch --version || true
