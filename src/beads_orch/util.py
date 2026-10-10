@@ -100,6 +100,9 @@ def _has_marker(entry: Path, run_id: str) -> bool:
     return b"ORCH_RUN_ID=" + run_id.encode() in environ.split(b"\0")
 
 
+_UNSAFE = ("Cc", "Cf", "Zl", "Zp")
+
+
 def cmdline_of(pid: int, proc_root: Path = Path("/proc")) -> str:
     """First 200 characters of a process's command line for logs; "" when unreadable."""
     try:
@@ -107,7 +110,7 @@ def cmdline_of(pid: int, proc_root: Path = Path("/proc")) -> str:
     except OSError:
         return ""
     text = raw.decode("utf-8", errors="replace")[:200].replace("\0", " ")
-    return "".join("?" if unicodedata.category(c) == "Cc" else c for c in text).strip()
+    return "".join("?" if unicodedata.category(c) in _UNSAFE else c for c in text).strip()
 
 
 def _signal(target: int, sig: int, group: bool = False) -> None:
@@ -117,40 +120,53 @@ def _signal(target: int, sig: int, group: bool = False) -> None:
         pass
 
 
+def _group_alive(pgid: int) -> bool:
+    """True while a process group of ours with this id exists (a live group pins its id)."""
+    try:
+        os.killpg(pgid, 0)
+    except OSError:  # ProcessLookupError: empty; PermissionError: reused by someone else's
+        return False
+    return True
+
+
 def end_leftovers(
     p: subprocess.Popen, run_id: str, label: str, proc_root: Path = Path("/proc")
 ) -> list[tuple[int, str]]:
-    """End what an agent run left behind; return [(pid, cmdline)] of the processes ended.
+    """End what an agent run left behind; return [(pid, cmdline)] of the marked processes ended.
 
-    Kills p's process group/tree. On Linux it also ends every own process carrying the run's
-    ORCH_RUN_ID marker (SIGTERM, then SIGKILL after 5 s), re-checking the marker before each
-    signal. macOS and Windows only get the group/tree kill.
+    Kills p's process group/tree (SIGTERM, then SIGKILL after 5 s). On Linux it also ends every
+    own process carrying the run's ORCH_RUN_ID marker the same way, re-checking the marker
+    before each signal. macOS and Windows only get the group/tree kill. The group is signalled
+    only while it still exists, so a reaped leader's reused PID is never hit.
     """
     if sys.platform == "win32":
         subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True)
         return []
     import signal
 
-    _signal(p.pid, signal.SIGTERM, group=True)
-    if not (sys.platform.startswith("linux") and proc_root.exists()):
-        return []
+    group = _group_alive(p.pid)
+    if group:
+        _signal(p.pid, signal.SIGTERM, group=True)
     ended: list[tuple[int, str]] = []
     targets = []
-    for pid in find_marked(run_id, proc_root):
-        entry = proc_root / str(pid)
-        if _has_marker(entry, run_id):
-            ended.append((pid, cmdline_of(pid, proc_root)))
-            targets.append(entry)
-            _signal(pid, signal.SIGTERM)
-    if not targets:
-        return []
-    deadline = time.monotonic() + 5
-    while time.monotonic() < deadline and any(_has_marker(e, run_id) for e in targets):
-        time.sleep(0.05)
-    for entry in targets:
-        if _has_marker(entry, run_id):
-            _signal(int(entry.name), signal.SIGKILL)
-    _signal(p.pid, signal.SIGKILL, group=True)
+    if sys.platform.startswith("linux") and proc_root.exists():
+        for pid in find_marked(run_id, proc_root):
+            entry = proc_root / str(pid)
+            if _has_marker(entry, run_id):
+                ended.append((pid, cmdline_of(pid, proc_root)))
+                targets.append(entry)
+                _signal(pid, signal.SIGTERM)
+    if group or targets:
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and (
+            _group_alive(p.pid) or any(_has_marker(e, run_id) for e in targets)
+        ):
+            time.sleep(0.05)
+        for entry in targets:
+            if _has_marker(entry, run_id):
+                _signal(int(entry.name), signal.SIGKILL)
+        if _group_alive(p.pid):
+            _signal(p.pid, signal.SIGKILL, group=True)
     for pid, cmd in ended:
         log(f"{label}: ended leftover process {pid}: {cmd}")
     return ended
