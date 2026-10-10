@@ -14,6 +14,7 @@ import time
 from . import archive, kinds, specs  # noqa: F401 - register the built-in kinds
 from .agents import InstallChanged, write_agent_wrapper
 from .beads import (
+    HOLD_LABELS,
     bd_close,
     has_label,
     issue,
@@ -30,8 +31,6 @@ from .hooks import KINDS, load_plugins
 from .notify import notify
 from .state import load_state, save_state
 from .util import log
-
-HOLD_LABELS = {"awaiting-review", "needs-human", "ready-to-merge", "awaiting-repo"}
 
 # Windows: lock a byte far beyond the JSON content so the payload at offset 0 is readable.
 _LOCK_OFFSET = 1 << 20

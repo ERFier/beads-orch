@@ -2109,3 +2109,154 @@ def test_invalid_plan_result_is_named_in_needs_human(workspace, tmp_path):
     assert "needs-human" in ws.issues("csaf-toolkit")[tid]["labels"]
     st = _state_ticket(ws, "csaf-toolkit", tid)
     assert msg in st["history"]
+
+
+# ------------------------------------------------------------------ restore the ticket (REQ-20, REQ-21)
+
+_BD = "import subprocess\ndef bd(*a): subprocess.run(['bd', *a], check=True)\n"
+
+
+def _guard_ticket(ws, tmp_path, body, role="impl-simple", first="implementer", title="Guarded"):
+    """A ticket whose agent first runs `body` (Python with bd(...), tid); `first` limits the role."""
+    hook = tmp_path / f"hook-{title}.py"
+    hook.write_text(
+        _BD
+        + f"if {first!r} in p.splitlines()[0]:\n"
+        + "".join(f"    {x}\n" for x in body.split("\n"))
+    )
+    return ws.bd(
+        "csaf-toolkit",
+        "create",
+        title,
+        "-t",
+        "task",
+        "-l",
+        f"role:{role}",
+        "-d",
+        f"TEST: true\nFAKE_HOOK: {hook}",
+        "-p",
+        "1",
+    )["id"]
+
+
+def _calls(path):
+    rows = [json.loads(x)["argv"] for x in path.read_text().splitlines()]
+    return rows
+
+
+def test_agent_closing_and_claiming_its_ticket_is_restored(workspace, tmp_path, monkeypatch):
+    ws = workspace()
+    calls = tmp_path / "calls.jsonl"
+    monkeypatch.setenv("FAKE_BD_LOG", str(calls))
+    tid = _guard_ticket(ws, tmp_path, "bd('update', tid, '--claim')\nbd('close', tid)")
+    out = ws.orch("run", "--once")
+    note = (
+        "Agent changed status from 'in_progress' to 'closed', assignee from '' to 'fake'; "
+        "orch restored them"
+    )
+    assert f"{tid}: {note}" in out, out
+    assert out.index(note) < out.index(f"{tid}: done, review"), out
+    i = ws.issues("csaf-toolkit")[tid]
+    assert i["status"] == "in_progress" and i["assignee"] == "" and "ready-to-merge" in i["labels"]
+    assert tid in ws.orch("pending")
+    st = _state_ticket(ws, "csaf-toolkit", tid)
+    assert note in st["history"]
+    assert st.get("attempts", 0) == 0
+    argv = [a for a in _calls(calls) if tid in a]
+    names = [" ".join(a[:3]) for a in argv]
+    reopen = names.index(f"reopen {tid}")
+    assert names.index(f"update {tid} --status", reopen) > reopen
+    assert ["update", tid, "--assignee="] in argv
+
+
+def test_agent_adding_a_hold_label_has_it_removed(workspace, tmp_path):
+    ws = workspace()
+    tid = _guard_ticket(ws, tmp_path, "bd('label', 'add', tid, 'needs-human')")
+    out = ws.orch("run", "--once")
+    assert "added label 'needs-human'; orch restored them" in out, out
+    labels = ws.issues("csaf-toolkit")[tid]["labels"]
+    assert "needs-human" not in labels and "ready-to-merge" in labels
+
+
+def test_agent_removing_a_role_label_has_it_added_back(workspace, tmp_path):
+    ws = workspace()
+    tid = _guard_ticket(ws, tmp_path, "bd('label', 'remove', tid, 'role:impl-simple')")
+    out = ws.orch("run", "--once")
+    assert "removed label 'role:impl-simple'; orch restored them" in out, out
+    assert "role:impl-simple" in ws.issues("csaf-toolkit")[tid]["labels"]
+
+
+def test_replanner_may_swap_the_role(workspace, tmp_path):
+    ws = workspace()
+    tid = _guard_ticket(
+        ws,
+        tmp_path,
+        "bd('label', 'remove', tid, 'role:replan')\nbd('label', 'add', tid, 'role:impl-complex')",
+        role="replan",
+        first="Ticket",
+        title="Replanned",
+    )
+    out = ws.orch("run", "--once")
+    assert "orch restored" not in out, out
+    labels = ws.issues("csaf-toolkit")[tid]["labels"]
+    assert "role:impl-complex" in labels and "role:replan" not in labels
+
+
+def test_planner_closing_another_ticket_is_not_restored(workspace, tmp_path):
+    ws = workspace()
+    other = ws.bd(
+        "csaf-toolkit", "create", "Superseded", "-t", "task", "-l", "role:impl-simple", "-p", "3"
+    )["id"]
+    tid = _guard_ticket(
+        ws,
+        tmp_path,
+        f"bd('close', {other!r})",
+        role="arch",
+        first="repo architect",
+        title="Delta",
+    )
+    ws.orch("run", "--once")
+    assert ws.issues("csaf-toolkit")[other]["status"] == "closed"
+    assert tid in ws.issues("csaf-toolkit")
+
+
+def test_assignee_snapshot_is_one_token_and_never_forced(workspace, tmp_path, monkeypatch):
+    ws = workspace()
+    calls = tmp_path / "calls.jsonl"
+    monkeypatch.setenv("FAKE_BD_LOG", str(calls))
+    tid = _guard_ticket(ws, tmp_path, "bd('update', tid, '--claim')")
+    ws.bd("csaf-toolkit", "update", tid, "--assignee=--force")
+    ws.orch("run", "--once")
+    argv = _calls(calls)
+    assert ["update", tid, "--assignee=--force"] in argv[argv.index(["show", tid]) + 1 :]
+    assert not any("--force" in a for a in argv if "--assignee=--force" not in a)
+    assert ws.issues("csaf-toolkit")[tid]["assignee"] == "--force"
+
+
+def test_failing_restore_is_logged_and_the_loop_continues(workspace, tmp_path, monkeypatch):
+    ws = workspace()
+    monkeypatch.setenv("FAKE_BD_FAIL", "--assignee=")
+    tid = _guard_ticket(ws, tmp_path, "bd('update', tid, '--claim')")
+    out = ws.orch("run", "--once")
+    assert f"{tid}: restoring assignee failed: 1" in out, out
+    assert f"{tid}: done, review" in out, out
+    assert "Traceback" not in out
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="POSIX background process")
+def test_restore_happens_after_leftovers_and_before_the_result(workspace, tmp_path):
+    ws = workspace()
+    body = (
+        "import sys\n"
+        "subprocess.Popen([sys.executable, '-c', 'import subprocess, sys, time\\n"
+        'time.sleep(2)\\nsubprocess.run(["bd", "close", sys.argv[1]])\', tid],'
+        " stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)"
+    )
+    tid = _guard_ticket(ws, tmp_path, body)
+    out = ws.orch("run", "--once")
+    leftover = out.index(f"{tid}: ended leftover process")
+    restored = out.index(f"{tid}: Agent changed") if "Agent changed" in out else -1
+    done = out.index(f"{tid}: done, review")
+    time.sleep(3)  # a surviving process would have closed the ticket by now
+    assert ws.issues("csaf-toolkit")[tid]["status"] != "closed"
+    assert restored == -1 and leftover < done

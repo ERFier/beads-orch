@@ -7,6 +7,8 @@ import json
 from .config import all_dbs, repo_path
 from .util import sh
 
+HOLD_LABELS = frozenset({"awaiting-review", "needs-human", "ready-to-merge", "awaiting-repo"})
+
 
 def bd_env(db: str) -> dict[str, str]:
     return {"BEADS_DIR": str(repo_path(db) / ".beads")}
