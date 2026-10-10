@@ -15,12 +15,24 @@ $REPOS
 - security or data protection is involved and the security model does not cover it,
 - you are not sure.
 
+## Run rules
+- Run tests and the gate in the foreground, never as a background command, and do not end your turn while waiting for background work.
+- Finish only after `$ORCH result` succeeded.
+- Never claim, close, reopen or relabel $TICKET unless this prompt tells you to.
+- Never install into or change packages, venvs or tools outside your worktree.
+
 ## Finish
-Write `$RESULT_FILE` in your working directory:
-```json
-{"option": "A" or null,
+As the last step, write your result with:
+```bash
+cd "$SNAPSHOT" && $ORCH result <<'EOF'
+{"status": "done",
+ "option": "A" or null,
  "answer": "Concrete answer and reasoning",
  "general": false,
  "escalate": false,
  "reason": "only if escalating: what the human needs to know"}
+EOF
 ```
+`status` is always "done"; use `escalate` to hand the question to the human.
+If the command fails, fix the JSON and run it again; finish only after it succeeded.
+Run it from `$SNAPSHOT`, your starting directory: the repo copies below it are git work trees, and the result belongs in the directory you started in.
