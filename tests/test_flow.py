@@ -1914,3 +1914,92 @@ def test_unrelated_processes_survive_and_clean_run_logs_nothing(workspace, tmp_p
         lookalike.kill()
         plain.wait()
         lookalike.wait()
+
+
+# ------------------------------------------------------------------ install changed (REQ-19)
+
+FINGERPRINT_PLUGIN = """
+import os
+from beads_orch import agents
+
+_real = agents.install_fingerprint
+_calls = [0]
+
+
+def _wrapped(*a, **kw):
+    _calls[0] += 1
+    fp = _real(*a, **kw)
+    mode = os.environ["FP_MODE"]
+    if _calls[0] % 2 == 0 and mode == "change":
+        return (*fp, ("version", "changed"))
+    if _calls[0] % 2 == 0 and mode == "raise":
+        raise FileNotFoundError("gone")
+    if _calls[0] % 2 == 1 and mode == "raise-before":
+        raise PermissionError("denied")
+    return fp
+
+
+agents.install_fingerprint = _wrapped
+"""
+
+
+def _fingerprint_ws(workspace, monkeypatch, mode):
+    monkeypatch.setenv("FP_MODE", mode)
+    ws = workspace(plugin_files=["plugins/fp.py"])
+    (ws.sys / "plugins").mkdir()
+    (ws.sys / "plugins" / "fp.py").write_text(FINGERPRINT_PLUGIN)
+    tids = [
+        ws.bd(
+            "csaf-toolkit",
+            "create",
+            title,
+            "-t",
+            "task",
+            "-l",
+            "role:impl-simple",
+            "-d",
+            "TEST: true",
+            "-p",
+            prio,
+        )["id"]
+        for title, prio in (("First", "1"), ("Second", "2"))
+    ]
+    return ws, tids
+
+
+@pytest.mark.parametrize(
+    ("mode", "detail"),
+    [
+        ("change", "changed: version"),
+        ("raise", "fingerprint failed after the run: FileNotFoundError"),
+        ("raise-before", "fingerprint failed before the run: PermissionError"),
+    ],
+)
+def test_install_change_stops_loop_and_keeps_ticket(workspace, monkeypatch, mode, detail):
+    ws, (first, second) = _fingerprint_ws(workspace, monkeypatch, mode)
+    r = _run_orch(ws, "run")
+    out = r.stdout + r.stderr
+    assert r.returncode == 0, out
+    assert "Traceback" not in out
+    assert f"installation changed during run of {first}: {detail}" in out
+    issues = ws.issues("csaf-toolkit")
+    assert issues[first]["status"] == "open"
+    assert "needs-human" in issues[first]["labels"]
+    assert issues[second]["status"] == "open"
+    assert "needs-human" not in issues[second]["labels"]
+    assert f"{second} (csaf-toolkit): starting" not in out
+    if mode != "raise-before":
+        assert f"{first} (csaf-toolkit): starting" in out
+    assert not any(x["title"].startswith("Review") for x in issues.values())
+    st = _state_ticket(ws, "csaf-toolkit", first)
+    assert st is None or st["attempts"] == 0
+
+
+def test_untouched_install_continues_normally(workspace, monkeypatch):
+    ws, (first, second) = _fingerprint_ws(workspace, monkeypatch, "same")
+    r = _run_orch(ws, "run", "--once")
+    out = r.stdout + r.stderr
+    assert r.returncode == 0, out
+    assert "installation changed" not in out
+    assert f"{first}: done, review" in out
+    assert any(x["title"].startswith("Review") for x in ws.issues("csaf-toolkit").values())
