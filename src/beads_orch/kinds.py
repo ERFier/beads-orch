@@ -77,6 +77,8 @@ def note_run(st, meta):
     """Record what an agent run reported besides its result in the ticket's history."""
     if meta.get("leftovers"):
         st["history"].append(meta["leftovers"])
+    if meta.get("restored"):
+        st["history"].append(meta["restored"])
 
 
 # ------------------------------------------------------------------ work
@@ -323,7 +325,9 @@ def _process_meta(db, i, role, rc, s, kind_name):
     if ref:
         prompt += "\n" + specs.prompt_section(ref, s, db)
     prompt += "\n\n" + ticket_context(db, i, st)
-    ok, res, meta = run_agent(db, rc["tool"], prompt, C.snap, tid)
+    ok, res, meta = run_agent(
+        db, rc["tool"], prompt, C.snap, tid, keep_role_labels=(kind_name == "replan")
+    )
     note_run(st, meta)
 
     if q_open_for(db, tid):
