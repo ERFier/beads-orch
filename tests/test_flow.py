@@ -1508,3 +1508,102 @@ def test_orphaned_detection_ignores_tickets_with_hold_labels(workspace):
     out = ws.orch("status")
 
     assert "Possibly orphaned" not in out
+
+
+def _create_doc_ticket(ws, title, desc="TEST: true", role="role:arch", prio="0"):
+    return ws.bd(
+        "csaf-toolkit",
+        "create",
+        title,
+        "-t",
+        "docs",
+        "-l",
+        role,
+        "-d",
+        desc,
+        "-p",
+        prio,
+    )["id"]
+
+
+def test_approve_during_run_keeps_both_state_changes(workspace):
+    """REQ-8: `orch approve` merging A while `orch run` processes B loses neither result."""
+    ws = workspace()
+    a = _create_doc_ticket(ws, "Update readme", "TEST: sleep 6")  # slow gate: approve outlasts run
+    ws.orch("run", "--max", "1")
+    assert "ready-to-merge" in ws.issues("csaf-toolkit")[a]["labels"]
+    b = ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Sleep task",
+        "-t",
+        "task",
+        "-l",
+        "role:impl-simple",
+        "-d",
+        "TEST: true\nFAKE_SLEEP: 2",
+        "-p",
+        "0",
+    )["id"]
+
+    p = _start_orch_bg(ws, "run", "--max", "1")
+    _wait_running_marker(ws, p)  # run loaded its state and is busy with B
+    # approve loads state now and saves it after run has saved B's result (its gate takes 6 s)
+    approve = _start_orch_bg(ws, "approve", a)
+    stdout, stderr = p.communicate(timeout=60)
+    assert p.returncode == 0, f"orch exited {p.returncode}:\n{stdout}\n{stderr}"
+    out, err = approve.communicate(timeout=60)
+    assert approve.returncode == 0 and "merged into" in out, f"approve:\n{out}\n{err}"
+    assert "awaiting-review" in ws.issues("csaf-toolkit")[b]["labels"]
+
+    issues = ws.issues("csaf-toolkit")
+    assert issues[a]["status"] == "closed"  # A's merge happened
+    assert "awaiting-review" in issues[b]["labels"]  # B's processing result happened
+
+    state = json.loads(_orch_state_path(ws).read_text(encoding="utf-8"))
+    assert f"csaf-toolkit:{a}" in state["tickets"], "A's record was lost by run's save"
+    assert f"csaf-toolkit:{b}" in state["tickets"], "B's record was lost"
+    assert state["index"][a] == "csaf-toolkit" and state["index"][b] == "csaf-toolkit"
+    assert not state.get("running"), state.get("running")
+    toolkit = ws.root / "csaf-toolkit"
+    subjects = subprocess.run(
+        ["git", "log", "--merges", "--format=%s", "develop"],
+        cwd=toolkit,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    ).stdout
+    assert a in subjects
+
+
+def test_archive_ticket_created_once_when_approve_saves_concurrently(workspace):
+    """REQ-8: the archive ticket is recorded once, even if approve saves state mid-run."""
+    from test_openspec import CHANGE, add_change
+
+    ws = workspace()
+    add_change(ws)
+    ws.orch("plan", "--repo", "csaf-toolkit", "--change", "add-json-export")
+    p = _start_orch_bg(ws, "run")
+    try:
+        deadline = time.monotonic() + 90
+        while time.monotonic() < deadline:
+            ws.approve_all()  # every approve saves state while run saves its own
+            archives = [
+                x for x in ws.issues("csaf-toolkit").values() if x["title"].startswith("Archive")
+            ]
+            if archives and all(x["status"] == "closed" for x in archives):
+                break
+            time.sleep(0.2)
+        else:
+            raise TimeoutError("change was not archived within 90s")
+        time.sleep(3)  # let further passes run; they must not create a second archive ticket
+    finally:
+        _send_interrupt(p)
+        p.communicate(timeout=60)
+
+    archive = [x for x in ws.issues("csaf-toolkit").values() if x["title"].startswith("Archive")]
+    assert len(archive) == 1, [x["title"] for x in archive]
+    state = json.loads(_orch_state_path(ws).read_text(encoding="utf-8"))
+    rec = state["specs"][f"csaf-toolkit:{CHANGE}"]
+    assert rec["archive_ticket"] in ws.issues("csaf-toolkit")
