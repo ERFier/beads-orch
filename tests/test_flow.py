@@ -1756,3 +1756,58 @@ def test_agent_run_empty_config_variable_does_not_refuse(workspace, monkeypatch)
     monkeypatch.setenv("ORCH_AGENT_CONFIG", "")
     r = _run_orch(ws, "run", "--once")
     assert r.returncode == 0, f"{r.stdout}\n{r.stderr}"
+
+
+def _hooked_ticket(ws, hook):
+    return ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Env dump",
+        "-t",
+        "task",
+        "-l",
+        "role:impl-simple",
+        "-d",
+        f"TEST: true\nFAKE_HOOK: {hook}",
+        "-p",
+        "1",
+    )["id"]
+
+
+def test_agent_runs_in_scrubbed_environment(workspace, tmp_path, monkeypatch):
+    import os
+    import sysconfig
+    import uuid
+
+    ws = workspace()
+    venv_bin = tmp_path / ".venv" / "bin"
+    venv_bin.mkdir(parents=True)
+    scripts = sysconfig.get_path("scripts")
+    monkeypatch.setenv("VIRTUAL_ENV", str(tmp_path / ".venv"))
+    monkeypatch.setenv("ORCH_CONFIG", str(ws.sys / "orch.toml"))
+    others = os.environ["PATH"].split(os.pathsep)
+    monkeypatch.setenv("PATH", os.pathsep.join([scripts, str(venv_bin), *others]))
+    dump = tmp_path / "env.json"
+    hook = tmp_path / "hook.py"
+    hook.write_text(f"import json, os\njson.dump(dict(os.environ), open({str(dump)!r}, 'w'))\n")
+    _hooked_ticket(ws, hook)
+    ws.orch("run", "--max", "1")
+    first = json.loads(dump.read_text())
+    dump.unlink()
+    # a second run of a new ticket gets a fresh run id
+    _hooked_ticket(ws, hook)
+    ws.orch("run", "--max", "1")
+    second = json.loads(dump.read_text())
+
+    for env in (first, second):
+        for gone in ("VIRTUAL_ENV", "ORCH_CONFIG", "PYTHONPATH", "PYTHONHOME"):
+            assert gone not in env
+        entries = env["PATH"].split(os.pathsep)
+        assert entries[0] == str(ws.sys / ".orchestra" / "bin")
+        assert scripts not in entries and str(venv_bin) not in entries
+        assert entries[1:] == [
+            e for e in others if os.path.realpath(e) != os.path.realpath(scripts)
+        ]
+        assert env["ORCH_AGENT_CONFIG"] == str((ws.sys / "orch.toml").resolve())
+        assert uuid.UUID(env["ORCH_RUN_ID"]).version == 4
+    assert first["ORCH_RUN_ID"] != second["ORCH_RUN_ID"]

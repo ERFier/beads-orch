@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from pathlib import Path
 from string import Template
 
@@ -118,7 +119,12 @@ def run_agent(db, tool, prompt, cwd, tid, add_dirs=()):
     C.logs.mkdir(parents=True, exist_ok=True)
     logf = C.logs / f"{db}__{tid}__{tool}__{int(time.time())}.log"
     log(f"{tid} ({db}): starting {tool}")
-    env = bd_env(db) | {"ORCH_DB": db, "ORCH_TICKET": tid, "ORCH_CONFIG": str(C.path)}
+    env = bd_env(db) | {
+        "ORCH_DB": db,
+        "ORCH_TICKET": tid,
+        "ORCH_AGENT_CONFIG": str(C.path),
+        "ORCH_RUN_ID": str(uuid.uuid4()),
+    }
     exc = None
     returncode = -1
     stderr = ""
@@ -131,6 +137,7 @@ def run_agent(db, tool, prompt, cwd, tid, add_dirs=()):
             timeout=C.general.get("timeout_s", 3600),
             extra_env=env,
             group=True,
+            scrub=C.data / "bin",
         )
         logf.write_text(r.stdout + "\n--- stderr ---\n" + r.stderr, encoding="utf-8")
         ok = r.returncode == 0

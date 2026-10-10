@@ -18,6 +18,8 @@ OUTSIDE_RUN = (
     "orch-agent is only available inside agent runs started by orch; "
     "humans use `orch ask` or `orch backlog`."
 )
+ASK_TEXT_KEYS: dict[str, type] = {"question": str, "context": str, "option": list, "suggest": str}
+BACKLOG_TEXT_KEYS: dict[str, type] = {"title": str, "details": str}
 
 
 class InputError(Exception):
@@ -57,11 +59,72 @@ def read_stdin_object(sub: str, required_flag: str) -> dict[str, object]:
     return obj
 
 
+def check_encodable(key: str, s: str) -> None:
+    try:
+        s.encode("utf-8")
+    except UnicodeEncodeError:
+        raise InputError(f'"{key}" contains a character that cannot be passed on') from None
+    if "\x00" in s:
+        raise InputError(f'"{key}" contains a character that cannot be passed on')
+
+
+def free_text_from_stdin(sub: str, a: argparse.Namespace) -> None:
+    """Fill the free-text attributes of ask/backlog from stdin or defaults (ADR-0008)."""
+    keys, req = (ASK_TEXT_KEYS, "question") if sub == "ask" else (BACKLOG_TEXT_KEYS, "title")
+    flag = "--" + req
+
+    def default(k: str) -> object:
+        return [] if keys[k] is list else ""
+
+    if getattr(a, req) is not None:
+        for k in keys:
+            if getattr(a, k) is None:
+                setattr(a, k, default(k))
+        return
+    if sys.stdin is None or sys.stdin.isatty():
+        raise InputError(f"{flag} is required, or pipe a JSON object on stdin")
+    given = [f"--{k}" for k in keys if k != req and getattr(a, k) is not None]
+    if given:
+        raise InputError(
+            "free text must come either from stdin or from options, not both: " + ", ".join(given)
+        )
+    obj = read_stdin_object(sub, flag)
+    unknown = sorted(set(obj) - set(keys))
+    if unknown:
+        raise InputError(
+            "unknown key(s) on stdin: "
+            + ", ".join(repr(k)[:40] for k in unknown)
+            + "; allowed: "
+            + ", ".join(keys)
+        )
+    if req in obj and not isinstance(obj[req], str):
+        raise InputError(f'"{req}" must be a string')
+    if not obj.get(req, "").strip():  # type: ignore[union-attr]
+        raise InputError(f'stdin needs a non-empty "{req}"')
+    for k, kind in keys.items():
+        if k not in obj:
+            continue
+        v = obj[k]
+        if kind is list:
+            if not isinstance(v, list) or not all(isinstance(o, str) for o in v):
+                raise InputError(f'"{k}" must be an array of strings')
+            for n, o in enumerate(v, 1):
+                if "=" not in o:
+                    raise InputError(f'"{k}" element {n} must look like "K=text"')
+                check_encodable(k, o)
+        else:
+            if not isinstance(v, str):
+                raise InputError(f'"{k}" must be a string')
+            check_encodable(k, v)
+    for k in keys:
+        setattr(a, k, obj[k] if k in obj else default(k))
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="orch-agent")
     sub = p.add_subparsers(dest="cmd", required=True)
-    cli.add_ask_args(sub.add_parser("ask"))
-    cli.add_backlog_args(sub.add_parser("backlog"))
+    cli.add_ask_args(sub.add_parser("ask"), free_text_required=False)
+    cli.add_backlog_args(sub.add_parser("backlog"), free_text_required=False)
     x = sub.add_parser("result")
     x.add_argument("--status")
     x.add_argument("--summary")
@@ -121,6 +184,7 @@ def main(argv: list[str] | None = None) -> None:
         if a.cmd == "result":
             cmd_result(a)
         else:
+            free_text_from_stdin(a.cmd, a)
             C.load(Path(os.environ["ORCH_AGENT_CONFIG"]))
             hooks.load_plugins()
             if a.cmd == "ask":

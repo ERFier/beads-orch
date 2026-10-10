@@ -54,7 +54,7 @@ Prompts are `string.Template` texts. Placeholders:
 |---|---|
 | `$TICKET`, `$EPIC`, `$BRANCH`, `$REVIEW` | the ticket, its epic, the worktree branch, the review ticket |
 | `$REPO`, `$BASE`, `$LEVEL` | the ticket's database, its base branch, `system`/`repo` |
-| `$ORCH` | the command agents use to call back (`<python> -m beads_orch`) |
+| `$ORCH` | `orch-agent`, the command agents use to call back (`ask`, `backlog`, `result`); see Agent environment |
 | `$RESULT_FILE` | the result file name (in the working directory) |
 | `$ADR_DIR`, `$SECURITY_DIR`, `$SCHEMAS_DIR`, `$DECISIONS`, `$CHANGELOG` | repo paths from `orch.toml`; `$CHANGELOG` is this ticket's fragment path |
 | `$SYSTEM_REPO`, `$SYSTEM_DIR`, `$SYS_ADR`, `$SYS_SECURITY`, `$SYS_CONTRACTS`, `$SYS_DECISIONS` | system repo name, snapshot path and paths |
@@ -68,6 +68,24 @@ Some bundled prompts are fragments rather than role prompts:
 All of them can be overridden like any other prompt (docs/specs.md). A new spec format is an adapter module with `MARKER`, `title()`, `tasks()` and `prompt_section()`, registered in `specs.FORMATS`.
 
 Project-specific rules belong in the project repo (`role_notes_dir`, e.g. `docs/agents/<notes>.md`). They are appended to the prompt and reviewed with the project.
+
+## Agent environment
+
+Agents run in a scrubbed environment and call orch back through a generated wrapper, `orch-agent` (ADR-0007).
+
+**Variables orch sets:**
+- `ORCH_DB`, `ORCH_TICKET` and `BEADS_DIR`: the ticket's database, the ticket and the Beads directory.
+- `ORCH_AGENT_CONFIG`: how `orch-agent` finds its run.
+- `ORCH_RUN_ID`: identifies the run.
+- `PATH`, with `<data_dir>/bin` first.
+
+**Variables orch scrubs:** `ORCH_CONFIG`, `VIRTUAL_ENV`, `PYTHONHOME` and `PYTHONPATH` are removed. The interpreter's scripts directory (and the active venv's `bin`) is removed from `PATH`. An agent therefore neither sees the `orch.toml` path nor gets orch's Python environment.
+
+**The wrapper:** `<data_dir>/bin/orch-agent` is rewritten at every `orch run` start. It pins the package import path (`PYTHONPATH`) for its own process only, so the agent environment itself keeps no `PYTHONPATH`. It offers `ask`, `backlog` and `result`. Outside an agent run, `orch-agent` exits with a message pointing to `orch ask` and `orch backlog`.
+
+**Refused commands:** inside an agent run against the same `orch.toml`, the dispatcher commands `run`, `plan`, `approve`, `answer`, `notify` and `spec` refuse to act.
+
+**Migration:** agents no longer get `ORCH_CONFIG`. Custom prompt lines such as `$ORCH ask ...` and `$ORCH backlog ...` keep working. Prompts that hard-code `python -m beads_orch` still work but reveal the install; use `$ORCH` instead.
 
 ## 3. Plugins: new kinds and hooks
 

@@ -278,3 +278,232 @@ def test_json_error_excerpt_is_bounded():
     assert agentcli.json_error(exc.value) == (
         "Expecting value (line 1 column 101): " + repr(doc[80:120])
     )
+
+
+# ---- ADR-0008: free text on stdin -------------------------------------------------------------
+
+
+def stdin_env(ws, tmp_path, monkeypatch):
+    log = tmp_path / "bd.log"
+    monkeypatch.setenv("FAKE_BD_LOG", str(log))
+    return ws.sys / "orch.toml", log, ws.sys / ".orchestra" / "questions"
+
+
+def creates(log):
+    if not log.exists():
+        return []
+    calls = [json.loads(x)["argv"] for x in log.read_text(encoding="utf-8").splitlines()]
+    return [c for c in calls if c[0] == "create"]
+
+
+def test_ask_stdin_values_pass_unchanged(workspace, tmp_path, monkeypatch):
+    ws = workspace()
+    tid = ws.bd("csaf-toolkit", "create", "Worker task")["id"]
+    config, log, qdir = stdin_env(ws, tmp_path, monkeypatch)
+    log.unlink(missing_ok=True)
+    obj = {
+        "question": 'q "&calc&" %PATH%',
+        "context": "c",
+        "option": ["A=x", "B=y"],
+        "suggest": "A",
+    }
+    data = json.dumps(obj).encode()
+    r = run_agentcli(
+        tmp_path, "ask", "--blocks", tid, "--answerer", "opus", data=data, config=config
+    )
+    assert r.returncode == 0, r.stderr
+    (rec,) = [json.loads(f.read_text(encoding="utf-8")) for f in qdir.glob("*.json")]
+    assert (rec["question"], rec["context"], rec["suggest"]) == (obj["question"], "c", "A")
+    assert rec["options"] == {"A": "x", "B": "y"}
+    assert [c[1] for c in creates(log)] == ["Question: " + obj["question"][:60]]
+
+
+def test_backlog_stdin_and_argument_forms_share_finding(workspace, tmp_path, monkeypatch):
+    ws = workspace()
+    tid = ws.bd("csaf-toolkit", "create", "Worker task")["id"]
+    config, _, _ = stdin_env(ws, tmp_path, monkeypatch)
+    data = b'{"title": "t", "details": "d"}'
+    first = run_agentcli(tmp_path, "backlog", "--from", tid, data=data, config=config)
+    second = run_agentcli(
+        tmp_path, "backlog", "--from", tid, "--title", "t", "--details", "d", config=config
+    )
+    assert first.returncode == second.returncode == 0, first.stderr + second.stderr
+    findings = [x for x in ws.issues("csaf-toolkit").values() if "backlog" in x["labels"]]
+    assert len(findings) == 1
+
+
+ASK_ERRORS = [
+    (b"", "stdin is empty; expected a JSON object or --question"),
+    (b" \n\t", "stdin is empty; expected a JSON object or --question"),
+    (b"\xff", "stdin is not valid UTF-8 (byte 0)"),
+    (b"{nope", "stdin is not valid JSON: "),
+    (b"[1]", "stdin must be a JSON object, got array"),
+    (b'"q"', "stdin must be a JSON object, got string"),
+    (b'{"question": "q", "blocks": "X"}', "unknown key(s) on stdin: 'blocks'; allowed: question,"),
+    (b'{"question": 1}', '"question" must be a string'),
+    (b'{"question": null}', '"question" must be a string'),
+    (b'{"question": " "}', 'stdin needs a non-empty "question"'),
+    (b"{}", 'stdin needs a non-empty "question"'),
+    (b'{"question": "q", "context": null}', '"context" must be a string'),
+    (b'{"question": "q", "option": "A=x"}', '"option" must be an array of strings'),
+    (b'{"question": "q", "option": [1]}', '"option" must be an array of strings'),
+    (b'{"question": "q", "option": ["A=x", "Ax"]}', '"option" element 2 must look like "K=text"'),
+    (b'{"question": "a\\u0000b"}', '"question" contains a character that cannot be passed on'),
+    (b'{"question": "\\ud800"}', '"question" contains a character that cannot be passed on'),
+    (
+        b'{"question": "q", "option": ["A=\\u0000"]}',
+        '"option" contains a character that cannot be passed on',
+    ),
+]
+
+
+@pytest.mark.parametrize(("data", "problem"), ASK_ERRORS)
+def test_ask_stdin_errors(workspace, tmp_path, monkeypatch, data, problem):
+    ws = workspace()
+    config, log, qdir = stdin_env(ws, tmp_path, monkeypatch)
+    r = run_agentcli(tmp_path, "ask", "--blocks", "x", data=data, config=config)
+    err = r.stderr.decode()
+    assert r.returncode == 2
+    assert len(err.splitlines()) == 1
+    assert err.startswith("orch-agent ask: ")
+    assert problem in err
+    assert creates(log) == []
+    assert not qdir.exists()
+
+
+def test_stdin_with_free_text_option_is_refused(workspace, tmp_path, monkeypatch):
+    ws = workspace()
+    config, log, qdir = stdin_env(ws, tmp_path, monkeypatch)
+    r = run_agentcli(
+        tmp_path,
+        "ask",
+        "--blocks",
+        "x",
+        "--context",
+        "c",
+        "--option",
+        "A=x",
+        data=b'{"question": "q"}',
+        config=config,
+    )
+    assert r.returncode == 2
+    assert r.stderr.decode().strip() == (
+        "orch-agent ask: free text must come either from stdin or from options, not both: "
+        "--context, --option"
+    )
+    assert creates(log) == [] and not qdir.exists()
+
+
+BACKLOG_ERRORS = [
+    (b"", "stdin is empty; expected a JSON object or --title"),
+    (b'{"title": 1}', '"title" must be a string'),
+    (b'{"title": "t", "type": "bug"}', "unknown key(s) on stdin: 'type'; allowed: title, details"),
+    (b'{"title": "t", "details": 1}', '"details" must be a string'),
+    (b'{"title": ""}', 'stdin needs a non-empty "title"'),
+]
+
+
+@pytest.mark.parametrize(("data", "problem"), BACKLOG_ERRORS)
+def test_backlog_stdin_errors(workspace, tmp_path, monkeypatch, data, problem):
+    ws = workspace()
+    config, log, _ = stdin_env(ws, tmp_path, monkeypatch)
+    r = run_agentcli(tmp_path, "backlog", data=data, config=config)
+    err = r.stderr.decode()
+    assert r.returncode == 2
+    assert len(err.splitlines()) == 1
+    assert err.startswith("orch-agent backlog: ")
+    assert problem in err
+    assert creates(log) == []
+
+
+def test_backlog_stdin_with_details_option_is_refused(workspace, tmp_path, monkeypatch):
+    ws = workspace()
+    config, log, _ = stdin_env(ws, tmp_path, monkeypatch)
+    r = run_agentcli(tmp_path, "backlog", "--details", "d", data=b'{"title": "t"}', config=config)
+    assert r.returncode == 2
+    assert r.stderr.decode().strip().endswith("not both: --details")
+    assert creates(log) == []
+
+
+def test_unknown_keys_are_sorted_and_cut(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("ORCH_AGENT_CONFIG", "unused")
+    big = "k" * 100
+    data = json.dumps({"question": "q", big: 1, "a": 2}).encode()
+    monkeypatch.setattr(
+        sys, "stdin", SimpleNamespace(isatty=lambda: False, buffer=io.BytesIO(data))
+    )
+    with pytest.raises(SystemExit):
+        agentcli.main(["ask", "--blocks", "x"])
+    err = capsys.readouterr().err
+    assert f"unknown key(s) on stdin: 'a', {repr(big)[:40]}; allowed:" in err
+    assert big not in err
+
+
+@pytest.mark.parametrize("sub", [["ask", "--blocks", "x"], ["backlog"]])
+def test_tty_without_required_option(tmp_path, monkeypatch, capsys, sub):
+    monkeypatch.setenv("ORCH_AGENT_CONFIG", "unused")
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: True))
+    with pytest.raises(SystemExit) as e:
+        agentcli.main(sub)
+    flag = "--question" if sub[0] == "ask" else "--title"
+    assert e.value.code == 2
+    assert capsys.readouterr().err.strip() == (
+        f"orch-agent {sub[0]}: {flag} is required, or pipe a JSON object on stdin"
+    )
+
+
+def test_missing_stdin_is_refused(monkeypatch, capsys):
+    monkeypatch.setenv("ORCH_AGENT_CONFIG", "unused")
+    monkeypatch.setattr(sys, "stdin", None)
+    with pytest.raises(SystemExit) as e:
+        agentcli.main(["backlog"])
+    assert e.value.code == 2
+    assert "--title is required" in capsys.readouterr().err
+
+
+def test_argument_form_never_reads_stdin(workspace, tmp_path, monkeypatch):
+    ws = workspace()
+    tid = ws.bd("csaf-toolkit", "create", "Worker task")["id"]
+    config = ws.sys / "orch.toml"
+    env = os.environ | {
+        "PYTHONPATH": SRC,
+        "ORCH_DB": "csaf-toolkit",
+        "ORCH_AGENT_CONFIG": str(config),
+    }
+    p = subprocess.Popen(
+        [sys.executable, "-m", "beads_orch.agentcli", "ask", "--blocks", tid, "--question", "q"],
+        cwd=tmp_path,
+        env=env,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    try:
+        assert p.wait(timeout=10) == 0
+    finally:
+        p.kill()
+        for f in (p.stdin, p.stdout, p.stderr):
+            f.close()
+    assert any("question" in x["labels"] for x in ws.issues("csaf-toolkit").values())
+
+
+def test_stdin_bom_is_accepted(workspace, tmp_path, monkeypatch):
+    ws = workspace()
+    config, _, _ = stdin_env(ws, tmp_path, monkeypatch)
+    r = run_agentcli(tmp_path, "backlog", data=b'\xef\xbb\xbf{"title": "bom"}', config=config)
+    assert r.returncode == 0, r.stderr
+    assert any(x["title"] == "bom" for x in ws.issues("csaf-toolkit").values())
+
+
+@pytest.mark.parametrize(("sub", "flag"), [("ask", "--question"), ("backlog", "--title")])
+def test_orch_commands_still_require_free_text(monkeypatch, capsys, sub, flag):
+    class Boom:
+        def isatty(self):
+            raise AssertionError("stdin touched")
+
+    monkeypatch.setattr(sys, "stdin", Boom())
+    args = [sub, "--blocks", "x"] if sub == "ask" else [sub]
+    with pytest.raises(SystemExit) as e:
+        cli.main(args)
+    assert e.value.code == 2
+    assert flag in capsys.readouterr().err
