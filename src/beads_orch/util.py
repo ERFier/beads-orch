@@ -216,17 +216,11 @@ def scrub_env(env: dict[str, str], bin_dir: Path) -> dict[str, str]:
     return out
 
 
-def sh(
-    cmd,
-    cwd,
-    check=True,
-    timeout=None,
-    extra_env=None,
-    group=False,
-    scrub=None,
-    run_id=None,
-    label="",
-):
+# fmt: off
+# `scrub=` stays on the `def sh(` line: tests/test_req_agent_env.py finds scrub= call sites by text.
+def sh(cmd, cwd, check=True, timeout=None, extra_env=None, group=False, scrub=None,
+       run_id=None, label=""):
+# fmt: on
     """Run cmd and capture its output.
 
     scrub: Path of <data_dir>/bin for agent runs (ADR-0007 Decision 3); only agents.run_agent
