@@ -7,7 +7,6 @@ the dispatcher's home: runtime data goes to <home>/.orchestra/.
 from __future__ import annotations
 
 import os
-import sys
 import tomllib
 from importlib import resources
 from pathlib import Path
@@ -45,8 +44,8 @@ class Config:
         self.pending = self.data / "decisions"
         self.state_file = self.data / "state.json"
         self.prompts_dir = self.home / ws["prompts_dir"] if ws.get("prompts_dir") else None
-        # Agents call back with the same interpreter, so a pipx install works without PATH tricks.
-        self.orch_cmd = f"{sys.executable} -m beads_orch"
+        # Agents call the generated <data_dir>/bin/orch-agent wrapper (ADR-0007 Decision 1).
+        self.orch_cmd = "orch-agent"
         self.loaded = True
         return self
 
