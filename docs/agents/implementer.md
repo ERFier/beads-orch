@@ -6,3 +6,4 @@
 - Keep processors in `kinds.py` idempotent with respect to Beads: after a processor returns, the ticket must not be picked again unless something changed.
 - If you change a bundled prompt's first line or the meaning of a result field, update `tests/fakes/agent` and `docs/extending.md` in the same change.
 - Gate: `ruff check . && ruff format --check . && pytest`.
+- Never claim, close, reopen or relabel the ticket you work on; orch restores such changes after the run.

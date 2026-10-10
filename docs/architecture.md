@@ -107,6 +107,12 @@ After every run (exit, timeout or interrupt) orch ends the agent's process group
 
 Limits: on macOS and Windows only the agent's process group/tree is ended, because there is no environment scan. On Linux, a process started with a cleared environment escapes the scan. OS-level isolation is tracked in beads-orch-yjj.
 
+The order after every run is: end leftover processes, restore the ticket, check the install, then read the result file.
+
+**Ticket lifecycle guard.** Before the run orch snapshots the run's ticket. Afterwards it compares the guarded fields with the snapshot and restores any change: `status`, `assignee` and the orch-owned labels `role:*`, `awaiting-review`, `ready-to-merge`, `needs-human` and `awaiting-repo`. Other labels are not guarded. Replan runs are the exception: they keep their `role:*` changes, because a replan legitimately re-routes the ticket. Only the run's own ticket is guarded; other tickets are not. A reopen leaves a `Reopened` event in Beads, which stays there after the restore. Every restore is logged and recorded in the ticket's history. Agents that claim or close their ticket usually do so because of the Beads session hook (`bd prime`) or the Beads block in `AGENTS.md`, which tell them to claim and close work.
+
+`orch pending` and `orch status` also list closed tickets that still carry `ready-to-merge` or `awaiting-review`, i.e. closed tickets with unmerged work.
+
 ## Failure classification
 
 Every failure is classified by `failures.py` — the single point of truth — into a *kind* that determines the recovery path.
