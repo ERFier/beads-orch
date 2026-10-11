@@ -61,7 +61,24 @@ elif c == "update":
     if "--claim" in a: t["assignee"] = "fake"; t["status"] = "in_progress"
     save()
 elif c == "reopen": d["i"][a[1]]["status"] = "open"; save()
-elif c == "close": d["i"][a[1]]["status"] = "closed"; save()
+elif c in ("close", "supersede"):
+    replacement = None
+    if c == "supersede":
+        if "--with" not in a or a.index("--with") + 1 == len(a):
+            print("supersede: --with required", file=sys.stderr); sys.exit(1)
+        replacement = opt("--with")
+    if len(a) < 2:
+        print(f"{c}: id required", file=sys.stderr); sys.exit(1)
+    for i in ([a[1], replacement] if c == "supersede" else [a[1]]):
+        if i not in d["i"]:
+            print(f"issue not found: {i}", file=sys.stderr); sys.exit(1)
+    if any(i["id"].startswith(a[1] + ".") and i["status"] != "closed"
+           for i in d["i"].values()):
+        print("cannot close: open child issues", file=sys.stderr); sys.exit(1)
+    d["i"][a[1]]["status"] = "closed"
+    if c == "supersede":
+        d["i"][a[1]].setdefault("links", []).append([replacement, "supersedes"])
+    save()
 elif c == "label":
     L = d["i"][a[2]]["labels"]
     if a[1] == "add" and a[3] not in L: L.append(a[3])
@@ -77,6 +94,8 @@ elif c == "ready":
                 and all(d["i"][x]["status"] == "closed" for x in i["deps"])], key=lambda i: i["priority"]))
 elif c == "list":
     want = [l for l in opt("--label-any", "").split(",") if l]
+    label = opt("--label")
     out([i for i in d["i"].values() if ("--all" in a or i["status"] != "closed")
+         and (label is None or label in i["labels"])
          and (not want or any(l in i["labels"] for l in want))])
 else: print("ok")

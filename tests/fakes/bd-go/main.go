@@ -530,9 +530,18 @@ func main() {
 		issue.Status = "open"
 		saveDB(db, dbf)
 
-	case "close":
+	case "close", "supersede":
+		var replacement string
+		if cmd == "supersede" {
+			var ok bool
+			replacement, ok = optMaybe(args, "--with")
+			if !ok {
+				fmt.Fprintln(os.Stderr, "supersede: --with required")
+				exit(1)
+			}
+		}
 		if len(args) < 2 {
-			fmt.Fprintln(os.Stderr, "close: id required")
+			fmt.Fprintf(os.Stderr, "%s: id required\n", cmd)
 			exit(1)
 		}
 		issue, ok := db.I.get(args[1])
@@ -540,7 +549,22 @@ func main() {
 			fmt.Fprintf(os.Stderr, "issue not found: %s\n", args[1])
 			exit(1)
 		}
+		if cmd == "supersede" {
+			if _, ok := db.I.get(replacement); !ok {
+				fmt.Fprintf(os.Stderr, "issue not found: %s\n", replacement)
+				exit(1)
+			}
+		}
+		for _, child := range db.I.values() {
+			if strings.HasPrefix(child.ID, args[1]+".") && child.Status != "closed" {
+				fmt.Fprintln(os.Stderr, "cannot close: open child issues")
+				exit(1)
+			}
+		}
 		issue.Status = "closed"
+		if cmd == "supersede" {
+			issue.Links = append(issue.Links, []string{replacement, "supersedes"})
+		}
 		saveDB(db, dbf)
 
 	case "label":
@@ -646,11 +670,15 @@ func main() {
 			}
 		}
 		showAll := hasFlag(args, "--all")
+		label, filterLabel := optMaybe(args, "--label")
 		for _, issue := range all {
 			if !showAll && issue.Status == "closed" {
 				continue
 			}
 			if len(want) > 0 && !hasAnyLabel(issue.Labels, want) {
+				continue
+			}
+			if filterLabel && !hasAnyLabel(issue.Labels, []string{label}) {
 				continue
 			}
 			result = append(result, issue)
