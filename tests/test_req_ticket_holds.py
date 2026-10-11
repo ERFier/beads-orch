@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import subprocess
 
 import pytest
@@ -237,14 +236,10 @@ def test_req42_d_list_failure_during_approve_does_not_merge(workspace, tmp_path,
     tid, marker = _ready_ticket(ws, tmp_path)
     head = _develop(ws)
     monkeypatch.setenv("FAKE_BD_FAIL", "list")
-    r = subprocess.run(
-        ["python", "-m", "beads_orch", "approve", tid],
-        cwd=ws.sys,
-        capture_output=True,
-        text=True,
-    )
-    assert "merged into" not in r.stdout
+    out = ws.orch("approve", tid, check=False)
+    assert "No module named" not in out
+    assert "CalledProcessError" in out and "'list', '--limit'" in out
+    assert "merged into" not in out
     assert _develop(ws) == head
     assert not marker.exists()
-    i = json.loads((ws.root / DB / ".beads" / "db.json").read_text(encoding="utf-8"))["i"][tid]
-    assert i["status"] != "closed"
+    assert ws.issues(DB)[tid]["status"] != "closed"
