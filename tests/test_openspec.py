@@ -162,20 +162,57 @@ def test_task_parsing_ignores_the_checkbox_state(tmp_path):
     assert speckit.tasks(tmp_path) == {"T001": "[P] Setup", "T002": "Core"}
 
 
-def test_openspec_epic_spec_tasks_line_does_not_deadlock(workspace, monkeypatch):
-    """Epic that carries a 'Spec tasks:' line and is returned in created must not deadlock.
+def plan_state(ws, tid):
+    state = json.loads((ws.root / "sys" / ".orchestra" / "state.json").read_text(encoding="utf-8"))
+    return state["tickets"][f"csaf-toolkit:{tid}"], state["specs"]
 
-    record_plan must skip root (epic) tickets so they are never tracked as work tickets;
-    sync_specs must not wait for the epic before creating the archive ticket.
-    """
+
+def test_openspec_epic_spec_tasks_line_sends_the_plan_back(workspace, monkeypatch):
+    """A Spec tasks line on an epic is invalid: the plan is sent back, nothing is recorded."""
     monkeypatch.setenv("FAKE_EPIC_SPEC_TASKS", "1")
     ws = workspace()
     add_change(ws)
-    ws.orch("plan", "--repo", "csaf-toolkit", "--change", "add-json-export")
-    ws.cycle(6)
-    archive = [x for x in ws.issues("csaf-toolkit").values() if x["title"].startswith("Archive")]
-    assert len(archive) == 1 and archive[0]["status"] == "closed"
-    assert ws.open_ids("csaf-toolkit") == []
+    tid = ws.orch("plan", "--repo", "csaf-toolkit", "--change", "add-json-export").strip()
+    ws.orch("run", "--max", "1")
+    assert ws.issues("csaf-toolkit")[tid]["status"] == "open"
+    st, specs_state = plan_state(ws, tid)
+    epic = next(x for x in ws.issues("csaf-toolkit").values() if x["title"] == "Spec feature")
+    assert (
+        epic["id"] in st["findings"]
+        and "(an epic gets no Spec tasks line)" not in ""
+        and "1.1, 1.2, 2.1" in st["findings"]
+    )
+    assert "an epic gets no Spec tasks line" in st["findings"]
+    assert not specs_state.get(f"csaf-toolkit:{CHANGE}", {}).get("commit")
+
+
+def test_claim_without_a_ticket_is_sent_back_and_fixed_on_retry(workspace, monkeypatch):
+    monkeypatch.setenv("FAKE_PLAN_CLAIM_ONLY", "2.1")
+    ws = workspace()
+    add_change(ws)
+    tid = ws.orch("plan", "--repo", "csaf-toolkit", "--change", "add-json-export").strip()
+    ws.orch("run", "--max", "1")
+    st, _ = plan_state(ws, tid)
+    assert ws.issues("csaf-toolkit")[tid]["status"] == "open" and st["attempts"] == 1
+    assert "tasks of tasks.md: 2.1." in st["findings"]
+    assert "lists 2.1 as covered, but no ticket names it" in st["findings"]
+    ws.orch("run", "--max", "1")
+    assert ws.issues("csaf-toolkit")[tid]["status"] == "closed"
+    assert sorted(change_tickets(ws)) == [f"Implement spec task {t}" for t in ("1.1", "1.2", "2.1")]
+
+
+def test_followup_ticket_with_a_spec_tasks_line_covers_its_tasks(workspace, monkeypatch):
+    monkeypatch.setenv("FAKE_PLAN_FOLLOWUP", "1")
+    ws = workspace()
+    add_change(ws)
+    tid = ws.orch("plan", "--repo", "csaf-toolkit", "--change", "add-json-export").strip()
+    ws.orch("run", "--max", "1")
+    assert ws.issues("csaf-toolkit")[tid]["status"] == "closed"
+    _, specs_state = plan_state(ws, tid)
+    followup = next(
+        x for x in ws.issues("csaf-toolkit").values() if x["title"] == "Follow-up spec tasks"
+    )
+    assert specs_state[f"csaf-toolkit:{CHANGE}"]["tickets"][followup["id"]] == ["2.1"]
 
 
 def test_openspec_epic_in_state_tickets_backwards_compat(workspace):

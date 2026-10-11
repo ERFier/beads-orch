@@ -158,8 +158,6 @@ def test_req27_c_status_file_removed(monkeypatch, tmp_path, setup, command, time
 
 def test_req27_d_no_setup_no_file_no_env(monkeypatch, tmp_path):
     _gate_env(monkeypatch, "")
-    # An outer orch gate with gate_setup (this repo's own) exports ORCH_GATE_STATUS.
-    monkeypatch.delenv("ORCH_GATE_STATUS", raising=False)
     spied = []
     monkeypatch.setattr(gitops.tempfile, "mkstemp", lambda *a, **k: spied.append(1))
     ok, _, kind = gitops.run_gate("r", _issue('test -z "${ORCH_GATE_STATUS+x}"'), tmp_path)
