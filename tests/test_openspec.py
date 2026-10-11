@@ -64,7 +64,10 @@ def test_change_is_planned_built_and_archived(workspace):
     add_change(ws)
     tid = ws.orch("plan", "--repo", "csaf-toolkit", "--change", "add-json-export").strip()
     plan = ws.issues("csaf-toolkit")[tid]
-    assert plan["title"] == "Plan: Add JSON export" and "spec:openspec" in plan["labels"]
+    assert (
+        plan["title"] == "Plan: add-json-export: Add JSON export"
+        and "spec:openspec" in plan["labels"]
+    )
 
     ws.cycle(6)
     assert sorted(change_tickets(ws)) == [f"Implement spec task {t}" for t in ("1.1", "1.2", "2.1")]
@@ -134,7 +137,10 @@ def test_revised_change_is_planned_as_a_delta(workspace):
 
     tid = ws.orch("plan", "--repo", "csaf-toolkit", "--change", "add-json-export").strip()
     replan = ws.issues("csaf-toolkit")[tid]
-    assert replan["title"] == "Replan: Add JSON export" and "spec-delta" in replan["labels"]
+    assert (
+        replan["title"] == "Replan: add-json-export: Add JSON export"
+        and "spec-delta" in replan["labels"]
+    )
     out = ws.orch("plan", "--repo", "csaf-toolkit", "--change", "add-json-export", check=False)
     assert "already has an open planning ticket" in out
 
@@ -254,6 +260,19 @@ def test_change_names_are_safe_for_the_command_line():
         except ValueError:
             continue
         raise AssertionError(bad)
+
+
+def test_template_heading_plan_is_named_after_folder(workspace):
+    ws = workspace()
+    add_change(ws)
+    c = ws.root / "csaf-toolkit/openspec/changes/plan-integrity"
+    (c / "specs").mkdir(parents=True)
+    (c / "proposal.md").write_text("# Proposal\n\n## Why\nIntegrity.\n")
+    (c / "tasks.md").write_text(TASKS)
+    git(ws, "csaf-toolkit", "add", ".")
+    git(ws, "csaf-toolkit", "commit", "-qm", "Propose plan-integrity")
+    tid = ws.orch("plan", "--repo", "csaf-toolkit", "--change", "plan-integrity").strip()
+    assert ws.issues("csaf-toolkit")[tid]["title"] == "Plan: plan-integrity"
 
 
 def planned_epic(ws):
