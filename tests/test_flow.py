@@ -17,6 +17,8 @@ import pytest
 from beads_orch import specs as specs_mod  # noqa: E402
 from beads_orch.state import tstate  # noqa: E402
 
+pytestmark = pytest.mark.e2e
+
 # ------------------------------------------------------------------ replans counter unit tests
 
 

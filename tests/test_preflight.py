@@ -14,6 +14,8 @@ import pytest
 
 from beads_orch import preflight
 
+pytestmark = pytest.mark.e2e
+
 _SRC = str(Path(__file__).parent.parent / "src")
 
 

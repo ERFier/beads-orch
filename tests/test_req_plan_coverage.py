@@ -15,6 +15,8 @@ from test_openspec import CHANGE, TASKS, add_change, git, plan_state
 
 from beads_orch import specs
 
+pytestmark = pytest.mark.e2e
+
 KEY = f"csaf-toolkit:{CHANGE}"
 KNOWN = {"1.1": "a", "1.2": "b", "2.1": "c", "2.3": "d"}
 SPECKIT = {"T012": "a", "T013": "b"}

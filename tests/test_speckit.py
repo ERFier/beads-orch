@@ -8,6 +8,8 @@ import pytest
 
 from beads_orch.specs import SPEC_LINE, check_path
 
+pytestmark = pytest.mark.e2e
+
 SPEC = "# Feature Specification: Export advisories\n\n## User Scenarios\n- P1: export as JSON\n"
 TASKS = """# Tasks: Export advisories
 

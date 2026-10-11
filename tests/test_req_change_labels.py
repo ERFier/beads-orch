@@ -10,6 +10,8 @@ from test_openspec import TASKS, add_change, archives, change_tickets, git
 
 from beads_orch import specs
 
+pytestmark = pytest.mark.e2e
+
 DB = "csaf-toolkit"
 NAME = "add-json-export"
 LABEL = f"change:{NAME}"

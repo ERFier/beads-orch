@@ -45,3 +45,7 @@ A container restart (rebuild, `podman machine stop`, a host reboot) stops `orch`
 Logins and sessions of Claude Code, Codex and opencode live in the volumes `beads-orch-claude`, `beads-orch-codex`, `beads-orch-opencode-config` and `beads-orch-opencode-data`, so they survive a rebuild. Removing the volumes (`docker volume rm …`) resets the container completely; uncommitted or unpushed work in `beads-orch-workspace` is lost with it.
 
 `scripts/orch_stats.py` reads orch's run logs, the agents' transcripts and the Beads database and prints statistics per epic, day, model and run kind (duration, retries, tokens, cost, test time). Snapshots and what changed between them are kept in [run-statistics.md](run-statistics.md).
+
+## Running tests
+
+`pytest` runs everything, including the end-to-end flow. `pytest -m "not e2e"` leaves out the tests that start orch against a temp workspace and run loop passes, which is the fast selection while you iterate. A module whose tests drive `Workspace.cycle`, call `orch run` or start concurrent orch processes sets `pytestmark = pytest.mark.e2e` at module level, so every test in it is covered; new modules of that kind do the same. `--strict-markers` is on, so a misspelt marker fails collection.

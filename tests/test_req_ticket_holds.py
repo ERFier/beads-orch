@@ -10,6 +10,8 @@ from test_flow import _next_ticket_in_process, _parent_with_children, _state_tic
 from beads_orch.agents import render
 from beads_orch.config import C
 
+pytestmark = pytest.mark.e2e
+
 DB = "csaf-toolkit"
 
 
