@@ -75,9 +75,16 @@ def bd_close(db, tid, reason):
     bd(db, "close", tid, "--reason", reason)
 
 
-def dep_add(db, blocked, blocker, dep_type=None):
+def dep_add(db, blocked, blocker, dep_type=None) -> bool:
+    """Add the dependency; a typed one never raises and returns whether `bd` accepted it."""
     extra = ["--type", dep_type] if dep_type else []
-    bd(db, "dep", "add", blocked, blocker, *extra, check=dep_type is None)
+    r = sh(
+        ["bd", "dep", "add", blocked, blocker, *extra],
+        cwd=repo_path(db),
+        check=dep_type is None,
+        extra_env=bd_env(db),
+    )
+    return r.returncode == 0
 
 
 def set_role(db, tid, old, new):
