@@ -2337,3 +2337,57 @@ def test_without_stranded_tickets_output_is_unchanged(workspace):
     assert "closed" not in ws.orch("pending")
     assert status.splitlines()[-1] == "Open questions for you: 0"
     assert all(not ln.startswith("     ") for ln in status.splitlines())
+
+
+def _set_gate_setup(ws, setup):
+    config_path = ws.root / "sys" / "orch.toml"
+    config_path.write_text(
+        config_path.read_text(encoding="utf-8").replace(
+            'require_approval = true\ntest_command = "true"',
+            f'require_approval = true\ntest_command = "true"\ngate_setup = "{setup}"',
+        ),
+        encoding="utf-8",
+    )
+
+
+def _readme_ticket(ws, test):
+    return ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Update readme",
+        "-t",
+        "docs",
+        "-l",
+        "role:arch",
+        "-d",
+        f"TEST: {test}",
+        "-p",
+        "1",
+    )["id"]
+
+
+def test_gate_setup_failure_holds_needs_human_without_attempt(workspace, monkeypatch, tmp_path):
+    ws = workspace()
+    tmpdir = tmp_path / "tmp"
+    tmpdir.mkdir()
+    monkeypatch.setenv("TMPDIR", str(tmpdir))
+    _set_gate_setup(ws, "false")
+    tid = _readme_ticket(ws, "true")
+    out = ws.orch("run", "--once")
+    assert "gate setup failed (exit 1)" in out
+    assert "needs-human" in ws.issues("csaf-toolkit")[tid]["labels"]
+    assert _state_ticket(ws, "csaf-toolkit", tid)["attempts"] == 0
+    assert not list(tmpdir.glob("orch-gate-status-*"))
+
+
+def test_gate_command_failure_after_setup_counts_attempt(workspace, monkeypatch, tmp_path):
+    ws = workspace()
+    tmpdir = tmp_path / "tmp"
+    tmpdir.mkdir()
+    monkeypatch.setenv("TMPDIR", str(tmpdir))
+    _set_gate_setup(ws, "true")
+    tid = _readme_ticket(ws, "false")
+    ws.orch("run", "--max", "1")
+    assert "needs-human" not in ws.issues("csaf-toolkit")[tid]["labels"]
+    assert _state_ticket(ws, "csaf-toolkit", tid)["attempts"] >= 1
+    assert not list(tmpdir.glob("orch-gate-status-*"))

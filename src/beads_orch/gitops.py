@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import os
 import re
+import stat
 import subprocess
+import tempfile
+from pathlib import Path
 
 from .beads import bd_close, issue, label_add, label_rm, label_value, role_of, set_role, set_status
 from .config import C, all_dbs, base_of, repo_path
@@ -150,25 +154,69 @@ def gate_script(setup: str, command: str) -> str:
     return f"{{ {setup}\n{fail}\n{command}"
 
 
+def _remove_status(status: str) -> None:
+    """Remove the gate status file; a failed removal is logged, never raised."""
+    try:
+        Path(status).unlink(missing_ok=True)
+    except OSError as e:
+        log(f"gate status file not removed: {e}")
+
+
+def _setup_failed(status: str) -> bool:
+    """True when the status file holds exactly `setup`; any problem means False."""
+    try:
+        fd = os.open(status, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return False
+            return os.read(fd, 64).decode("utf-8", errors="replace").strip() == "setup"
+        finally:
+            os.close(fd)
+    except OSError:
+        return False
+
+
 def run_gate(db, i, path):
     """Run the acceptance gate. Returns (ok, why, gate_kind).
 
     gate_kind is "env" for environment/infra failures or "code" for test failures.
     Callers use gate_kind to route env failures to needs_human without counting an attempt.
+    A failing `gate_setup` is reported through a temp ORCH_GATE_STATUS file and is "env".
     """
     cmd = test_cmd(i, db)
     if not cmd:
         return True, "", "code"
+    setup = C.repos[db].get("gate_setup", "")
+    timeout = C.general.get("timeout_s", 3600)
+    status = ""
     try:
-        timeout = C.general.get("timeout_s", 3600)
-        r = sh(["bash", "-lc", cmd], cwd=path, check=False, timeout=timeout, group=True)
+        if setup:
+            fd, status = tempfile.mkstemp(prefix="orch-gate-status-")
+            os.close(fd)
+            r = sh(
+                ["bash", "-lc", gate_script(setup, cmd)],
+                cwd=path,
+                check=False,
+                timeout=timeout,
+                group=True,
+                extra_env={"ORCH_GATE_STATUS": status},
+            )
+        else:
+            r = sh(["bash", "-lc", cmd], cwd=path, check=False, timeout=timeout, group=True)
+        if r.returncode:
+            setup_failed = bool(setup) and _setup_failed(status)
+        else:
+            return True, "", "code"
     except subprocess.TimeoutExpired:
         return False, f"Acceptance gate timed out ({cmd})", "code"
-    if r.returncode:
-        output = r.stdout + r.stderr
-        gate_kind = classify_gate(r.returncode, output)
-        return False, f"Acceptance gate failed ({cmd}):\n{output[-2500:]}", gate_kind
-    return True, "", "code"
+    finally:
+        if status:
+            _remove_status(status)
+    output = r.stdout + r.stderr
+    gate_kind = classify_gate(r.returncode, output, setup_failed=setup_failed)
+    if setup_failed:
+        return False, f"gate setup failed (exit {r.returncode})\n{output[-2500:]}", gate_kind
+    return False, f"Acceptance gate failed ({cmd}):\n{output[-2500:]}", gate_kind
 
 
 def do_merge(db, tid, s):
