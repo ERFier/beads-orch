@@ -151,6 +151,7 @@ def test_replan_limit_sends_needs_human(workspace):
     assert "role:impl-complex" in i["labels"]  # role unchanged by the intercepted escalate
     assert "role:replan" not in i["labels"]
     assert "needs human — replan limit reached" in out
+    print(out)
     assert "escalated impl-simple → impl-complex" in out
 
 
@@ -193,6 +194,7 @@ def test_red_gate_escalates_simple_to_complex_to_replan(workspace):
         "1",
     )
     out = ws.orch("run", "--max", "4")
+    print(out)
     assert "escalated impl-simple → impl-complex" in out
     assert "escalated impl-complex → replan" in out
 
@@ -857,6 +859,7 @@ def test_red_gate_escalates_simple_to_complex(workspace):
     i = ws.issues("csaf-toolkit")[tid]
     assert "role:impl-complex" in i["labels"]
     assert "role:impl-simple" not in i["labels"]
+    print(out)
     assert "escalated impl-simple → impl-complex" in out
     state = json.loads((ws.root / "sys" / ".orchestra" / "state.json").read_text(encoding="utf-8"))
     ts = state["tickets"][f"csaf-toolkit:{tid}"]
@@ -2925,3 +2928,80 @@ def test_replan_labels_only_accepted_descendants(monkeypatch):
     issues["t"] = {"id": "t", "labels": ["change:x"]}
     kinds._label_replan("db", "t", {"created": "t.1"})
     assert added == [("t.1", "change:x")]
+
+
+def test_plan_integrity_end_to_end(workspace, monkeypatch):
+    from tests.test_openspec import TASKS, add_change, git
+
+    repo = "csaf-toolkit"
+    ws = workspace()
+    add_change(ws)
+    c = ws.root / repo / "openspec/changes/plan-integrity"
+    (c / "specs").mkdir(parents=True)
+    (c / "proposal.md").write_text("# Proposal\n\n## Why\nIntegrity.\n", encoding="utf-8")
+    (c / "tasks.md").write_text(TASKS, encoding="utf-8")
+    git(ws, repo, "add", ".")
+    git(ws, repo, "commit", "-qm", "Propose plan-integrity")
+    label = "change:plan-integrity"
+
+    def labelled():
+        return {x["id"]: x for x in ws.bd(repo, "list", "--all", "--label", label)}
+
+    def by_title(prefix):
+        return [x for x in ws.issues(repo).values() if x["title"].startswith(prefix)]
+
+    monkeypatch.setenv("FAKE_PLAN_LIST_EPIC", "1")  # the planner reports the epic as created
+    plan_id = ws.orch("plan", "--repo", repo, "--change", "plan-integrity").strip()
+    assert ws.issues(repo)[plan_id]["title"] == "Plan: plan-integrity"
+    ws.orch("run", "--max", "1")  # the plan run
+    tickets = {x["title"]: x["id"] for x in by_title("Implement spec task")}
+    epic = next(i for i, x in ws.issues(repo).items() if x["title"] == "Spec feature")
+    assert {plan_id, epic, *tickets.values()} <= set(labelled())
+
+    late = ws.bd(repo, "create", "Late", "-t", "task", "--parent", epic, "-d", "x")["id"]
+    assert late not in labelled()
+
+    def set_test_line(tid, line):  # the fake bd has no description update
+        db = ws.root / repo / ".beads" / "db.json"
+        data = json.loads(db.read_text(encoding="utf-8"))
+        data["i"][tid]["description"] = f"Spec tasks: 1.1\n{line}"
+        db.write_text(json.dumps(data), encoding="utf-8")
+
+    broken = tickets["Implement spec task 1.1"]
+    set_test_line(broken, "TEST: false")
+    monkeypatch.setenv("FAKE_REPLAN_SPLIT", "1")
+    out = ""
+    for _ in range(6):  # the broken ticket escalates to a replan, which splits it
+        out += ws.orch("run", "--once")
+        if any(x["title"].startswith("Sub 1 of") for x in ws.issues(repo).values()):
+            break
+    assert "escalated impl-simple → impl-complex" in out
+    assert "escalated impl-complex → replan" in out
+    subs = sorted(i for i, x in ws.issues(repo).items() if x["title"].startswith("Sub "))
+    assert len(subs) == 2 and set(subs) <= set(labelled())
+    assert f"{broken}: held by open sub-tickets" in out
+    set_test_line(broken, "TEST: true")  # the split is what fixes it
+
+    starting = f"{broken} (csaf-toolkit): starting"
+    ws.orch("approve", subs[0])
+    held = ws.orch("run", "--once")  # one sub-ticket merged, the other still waits
+    assert starting not in held
+    assert ws.issues(repo)[subs[0]]["status"] == "closed"
+    assert ws.issues(repo)[subs[1]]["status"] != "closed"
+    ws.orch("approve", subs[1])
+    freed = ws.orch("run", "--once")
+    assert starting + " fake" in freed and "role:impl-complex" in ws.issues(repo)[broken]["labels"]
+
+    ws.cycle(8)  # everything else merges; the late ticket keeps the archive away
+    assert ws.issues(repo)[broken]["status"] == "closed"
+    assert all(x["status"] == "closed" for x in by_title("Implement spec task"))
+    assert by_title("Archive") == []
+    assert ws.issues(repo)[late]["status"] != "closed"
+
+    ws.bd(repo, "close", late, "--reason", "done")
+    ws.cycle(6)
+    archive = by_title("Archive")
+    assert len(archive) == 1 and archive[0]["status"] == "closed"
+    assert archive[0]["id"] in labelled()
+    assert ws.issues(repo)[epic]["status"] == "closed"
+    assert ws.open_ids(repo) == []
