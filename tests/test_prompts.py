@@ -108,6 +108,12 @@ def test_every_result_writing_role_is_covered():
     assert SNAPSHOT_ROOT <= writers
 
 
+def test_the_delta_prompt_supersedes_changed_tickets():
+    raw = _raw(PROMPTS[0].parent / "spec-delta.md")
+    assert "bd supersede <old id> --with <new id>" in raw
+    assert 'bd close <id> --reason "Withdrawn:' in raw
+
+
 @pytest.mark.parametrize("prompt", PROMPTS, ids=lambda p: p.name)
 def test_first_lines_and_spec_headings_are_unchanged(prompt):
     raw = _raw(prompt)

@@ -47,13 +47,20 @@ if spec and "**system planner**" in first:
 if spec and "**repo architect**" in first and "refining" in first and "## Changes since the last plan" in p:
     folder, ref, ids, fmt = spec
     added, changed, removed = listed("Added tasks"), listed("Changed tasks"), listed("Removed tasks")
+    E = tid.split(".")[0] if "." in tid else bd("create", "Spec delta", "-t", "epic", "-d", "x")["id"]
+    new_for = {t: bd("create", f"Implement revised spec task {t}", "-t", "task", "-l", "role:impl-simple", "--parent", E,
+                     "-d", f"Spec: {ref}\nSpec tasks: {t}\nTEST: true")["id"] for t in added + changed}
+    created = list(new_for.values())
     for line in re.findall(r"^- (\S+) \[(\w+)\] .* — tasks: (.*)$", p, re.MULTILINE):
         old, status, tasks = line
-        if status != "closed" and set(x.strip() for x in tasks.split(",")) & set(changed + removed):
-            subprocess.run(["bd", "close", old, "--reason", "Superseded: task changed or removed"], check=True)
-    E = tid.split(".")[0] if "." in tid else bd("create", "Spec delta", "-t", "epic", "-d", "x")["id"]
-    created = [bd("create", f"Implement revised spec task {t}", "-t", "task", "-l", "role:impl-simple", "--parent", E,
-                  "-d", f"Spec: {ref}\nSpec tasks: {t}\nTEST: true")["id"] for t in added + changed]
+        covered = set(x.strip() for x in tasks.split(","))
+        if status == "closed":
+            continue
+        if covered & set(changed):
+            t = sorted(covered & set(changed))[0]
+            subprocess.run(["bd", "supersede", old, "--with", new_for[t]], check=True)
+        elif covered & set(removed):
+            subprocess.run(["bd", "close", old, "--reason", "Withdrawn: task removed from the spec"], check=True)
     res({"status": "done", "created": created, "spec_tasks_covered": added + changed,
          "spec_tasks_withdrawn": removed}); sys.exit(0)
 if spec and "**repo architect**" in first and "refining" in first:
