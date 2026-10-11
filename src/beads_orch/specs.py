@@ -20,7 +20,16 @@ from string import Template
 from typing import NamedTuple
 
 from . import openspec, speckit
-from .beads import bd_close, bd_create, is_epic, issue, labels, role_of
+from .beads import (
+    bd_close,
+    bd_create,
+    is_epic,
+    issue,
+    labels,
+    open_descendants,
+    open_issues,
+    role_of,
+)
 from .config import C, base_of, level_of, repo_path, root_of
 from .util import git, log
 
@@ -384,12 +393,24 @@ def _finish(repo, k, rec, why):
     log(f"{k}: {why}")
 
 
+def _late_children(repo: str, rec: dict, cache: dict[str, list[dict]]) -> list[str]:
+    """Open descendants of rec["epic"] except rec.get("archive_ticket"); [] without an epic."""
+    epic = rec.get("epic")
+    if not epic:
+        return []
+    if repo not in cache:
+        cache[repo] = open_issues(repo)
+    return [t for t in open_descendants(epic, cache[repo]) if t != rec.get("archive_ticket")]
+
+
 def sync_specs(s):
     """Finish planned folders whose work is merged.
 
     Spec Kit: when every ticket is closed, close the epic. OpenSpec: first create the archive
-    ticket once; when that is closed too, close the epic.
+    ticket once; when that is closed too, close the epic. A folder with an epic additionally
+    waits while the epic has an open descendant other than its archive ticket.
     """
+    cache: dict[str, list[dict]] = {}
     for k, rec in (s.get("specs") or {}).items():
         if rec.get("done") or rec.get("open_plan") or not rec.get("tickets"):
             continue
@@ -397,6 +418,13 @@ def sync_specs(s):
         epic = rec.get("epic")
         if not all(_closed(repo, t) for t in rec["tickets"] if t != epic):
             continue
+        late = _late_children(repo, rec, cache)
+        if late:
+            if rec.get("waiting_for") != late:
+                log(f"{k}: waiting for open tickets below {rec['epic']}: {', '.join(late)}")
+                rec["waiting_for"] = late
+            continue
+        rec.pop("waiting_for", None)
         if rec.get("format") != "openspec":
             _finish(repo, k, rec, "All tickets of the spec folder are merged")
             continue

@@ -108,3 +108,30 @@ def test_constitution_points_to_the_binding_rules(workspace):
     out = ws.orch("spec-constitution", "--repo", "csaf-toolkit")
     assert "# csaf-toolkit Constitution" in out
     assert "`AGENTS.md`" in out and "`docs/adr/`" in out and "`true`" in out
+
+
+def test_folder_with_a_late_child_is_not_finished_until_it_closes(workspace):
+    import json
+
+    ws = workspace()
+    add_spec(ws, "csaf-toolkit")
+    ws.orch("plan", "--repo", "csaf-toolkit", "--spec", "specs/001-export")
+    ws.orch("run", "--max", "1")
+    ws.orch("run", "--max", "1")
+    state_file = ws.root / "sys" / ".orchestra" / "state.json"
+
+    def rec():
+        return json.loads(state_file.read_text(encoding="utf-8"))["specs"][
+            "csaf-toolkit:specs/001-export"
+        ]
+
+    epic = rec()["epic"]
+    late = ws.bd("csaf-toolkit", "create", "Late", "-t", "task", "--parent", epic, "-d", "x")["id"]
+    ws.cycle(8)
+    assert all(x["status"] == "closed" for x in spec_tickets(ws, "csaf-toolkit"))
+    assert not rec().get("done") and ws.issues("csaf-toolkit")[epic]["status"] != "closed"
+    assert rec()["waiting_for"] == [late]
+
+    ws.bd("csaf-toolkit", "close", late, "--reason", "x")
+    ws.orch("run", "--once")
+    assert rec()["done"] and ws.issues("csaf-toolkit")[epic]["status"] == "closed"
