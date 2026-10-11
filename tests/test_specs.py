@@ -126,6 +126,10 @@ def test_accepted_issues_accepts(monkeypatch):
         ({"id": "long-abc", "status": "open"}, "resolves to long-abc"),
         ({"id": "a", "status": "closed"}, "closed"),
         ({"id": "a", "status": "open", "labels": ["change:other"]}, "labelled change:other"),
+        (
+            {"id": "a", "status": "open", "labels": ["change:mine", "change:other"]},
+            "labelled change:other",
+        ),
     ],
 )
 def test_accepted_issues_rejects_issue(monkeypatch, i, reason):
@@ -135,7 +139,9 @@ def test_accepted_issues_rejects_issue(monkeypatch, i, reason):
 
 
 @pytest.mark.parametrize(
-    "rec", [{"tickets": {"a": ["1.1"]}}, {"epic": "a"}], ids=["ticket", "epic"]
+    "rec",
+    [{"tickets": {"a": ["1.1"]}}, {"epic": "a"}, {"archive_ticket": "a"}],
+    ids=["ticket", "epic", "archive"],
 )
 def test_accepted_issues_rejects_other_folder(monkeypatch, rec):
     logs, _ = _stub(monkeypatch, {"a": {"id": "a", "status": "open"}})

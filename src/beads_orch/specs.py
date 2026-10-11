@@ -20,7 +20,7 @@ from string import Template
 from typing import NamedTuple
 
 from . import openspec, speckit
-from .beads import bd_close, bd_create, issue, label_value
+from .beads import bd_close, bd_create, issue, labels
 from .config import C, base_of, level_of, repo_path, root_of
 from .util import git, log
 
@@ -278,11 +278,14 @@ def _rejection(s, ref: Ref, i: dict, tid: str) -> str | None:
     if i.get("status") == "closed":
         return "closed"
     for key, rec in (s.get("specs") or {}).items():
-        if key != ref.key and (tid in (rec.get("tickets") or {}) or rec.get("epic") == tid):
+        if key != ref.key and (
+            tid in (rec.get("tickets") or {}) or tid in (rec.get("epic"), rec.get("archive_ticket"))
+        ):
             return f"recorded for {key}"
-    value = label_value(i, "change:")
-    if value is not None and value != PurePosixPath(ref.path).name:
-        return f"labelled change:{value}"
+    name = PurePosixPath(ref.path).name
+    for lb in labels(i):
+        if lb.startswith("change:") and lb[len("change:") :] != name:
+            return f"labelled {lb}"
     return None
 
 
@@ -292,7 +295,7 @@ def accepted_issues(s, ref: Ref, db: str, ids: Iterable[str]) -> dict[str, dict]
     for tid in clean_ids(ids):
         try:
             i = issue(db, tid)
-        except Exception:
+        except Exception:  # noqa: BLE001 - REQ-38: a failing show rejects the id
             reason = "show failed"
         else:
             reason = _rejection(s, ref, i, tid)
