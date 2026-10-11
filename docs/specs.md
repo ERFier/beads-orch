@@ -36,11 +36,22 @@ Without `--repo`, the folder is planned at the system level (cross-repo work): t
 
 ## What orch does with the folder
 
-1. **`orch plan`** checks that the folder is on the repo's base branch, recognises its format, and creates a planning ticket with a `Spec:` line.
+1. **`orch plan`** checks that the folder is on the repo's base branch, recognises its format, and creates a planning ticket with a `Spec:` line. The ticket is titled `Plan: <folder name>` (`Replan:` for a delta plan), with `: <heading>` appended only when the folder's first heading is not a template heading (`Proposal`, `Change`, `Feature Specification`).
 2. **The planner** gets the format's input section (`openspec-input.md` or `spec-kit-input.md`, both overridable). For OpenSpec this includes the living specs of the touched capabilities, so the planner knows the current behaviour.
-3. **Each ticket** carries `Spec:` and `Spec tasks:` lines, so you can trace it back to the tasks it covers.
-4. **Coverage check.** The plan must account for every task: covered, or skipped with a reason. Otherwise it is sent back with the gap and the tickets already created.
+3. **Each ticket** carries `Spec:` and `Spec tasks:` lines. The `Spec tasks:` line holds only task ids of tasks.md separated by commas (`Spec tasks: 1.1, 1.2`), or `none (<reason>)` for a ticket that covers no task; any other text is invalid. A task a human must do becomes a ticket labelled `human-task`. The epic gets no `Spec tasks:` line, and orch adds the `change:` label itself.
+4. **Coverage check.** orch reads the `Spec tasks:` lines of the tickets the planner created and checks them against tasks.md. A task counts as covered only when a ticket with a role or `human-task` label (not the epic) names it, or the planner skips it with a reason in `spec_tasks_skipped`. `spec_tasks_covered` in the result alone no longer counts. If a task is missing, or a line is invalid (on an epic, or with free text), the plan is sent back with the finding, which names the offending ticket and line, and the tickets already created.
 5. **orch records** the task texts, the base commit, and which ticket covers which task.
+
+## Finding a change's tickets
+
+orch labels the plan ticket, every ticket a plan or replan of the folder reports as created, a labelled ticket's replan sub-tickets and the archive ticket with `change:<folder name>`. `bd list --label change:<name>` then shows the whole change. Each created epic also gets a `related` link to the plan ticket. A failure to label or link is logged and does not fail the plan.
+
+Caveats:
+
+- Two folders with the same last path component in one repo share a label.
+- A folder name with commas, whitespace or control characters gets no label.
+- Changes planned before this release are not backfilled; add the label by hand with `bd label add <id> change:<name>` if you want it.
+- orch assumes Beads' hierarchical ids (`x.3.1` below `x.3`). Without them, holds on open sub-tickets and the completion wait are simply absent.
 
 ## Revising a folder: delta plans
 
@@ -61,7 +72,7 @@ Ticking a checkbox is not a change; task texts are compared without their checkb
 
 ## Archiving OpenSpec changes
 
-When every ticket of a change is closed, orch creates one ticket for the `spec-archive` role. It runs **without an agent**:
+When every recorded ticket of a change is closed and no other ticket below the change's epic is open (for example one added later, or a replan's sub-ticket), orch creates one ticket for the `spec-archive` role. It runs **without an agent**:
 
 1. In the ticket's worktree, run `openspec archive <name> --yes` (configurable as `openspec_archive` per repo).
 2. If the change has delta specs, check that the archive actually changed `openspec/specs/`. A reported OpenSpec bug could archive without merging the deltas; orch refuses that and hands the ticket to you.
@@ -69,7 +80,7 @@ When every ticket of a change is closed, orch creates one ticket for the `spec-a
 4. Run `openspec validate --all` (configurable as `openspec_validate`).
 5. Commit as *Archive OpenSpec change \<name\>*, then merge through the normal approval.
 
-The living specs are therefore only updated after review, like code. When the archive ticket is merged, the change's epic is closed. For Spec Kit, the epic closes when all tickets are merged.
+The living specs are therefore only updated after review, like code. The change's epic is closed after the archive ticket is merged and nothing else below the epic is open. For Spec Kit, the epic closes when all tickets are merged and nothing below it is open. While orch waits, it logs which tickets it waits for. Folders without an epic, and Beads configurations without hierarchical ids (where no id matches the epic's prefix), keep the old rule: only the recorded tickets count.
 
 ## Branches
 

@@ -193,7 +193,7 @@ def _run_sequence(bd_cmd: list, beads_dir: Path) -> list[tuple[int, Any]]:
     The sequence covers: create (with/without --parent), equal priorities, a non-ASCII title,
     update --status, close, label add/remove, dep add (with/without --type), remember,
     memories, ready, list, assignee/claim/reopen, list --all/--label-any, and show of a
-    missing id.
+    missing id, close with open children, supersede, and list --label.
     """
     env = os.environ | {"BEADS_DIR": str(beads_dir)}
     p = _PARITY_PREFIX
@@ -203,6 +203,9 @@ def _run_sequence(bd_cmd: list, beads_dir: Path) -> list[tuple[int, Any]]:
         ["create", "Gamma", "-p", "2"],
         ["create", "Café ☕", "-p", "1"],  # non-ASCII title, priority 1
         ["create", "Child", "--parent", f"{p}-001"],  # child of Alpha
+        ["close", f"{p}-001"],  # refused while child is open
+        ["close", f"{p}-001.1"],
+        ["close", f"{p}-001"],
         ["update", f"{p}-001", "--status", "in_progress"],
         ["close", f"{p}-002"],
         ["label", "add", f"{p}-003", "urgent"],
@@ -225,6 +228,13 @@ def _run_sequence(bd_cmd: list, beads_dir: Path) -> list[tuple[int, Any]]:
         ["list", "--all"],
         ["list", "--label-any", "urgent,other"],
         ["list", "--all", "--label-any", "urgent"],
+        ["list", "--label", "urgent"],
+        ["list", "--all", "--label", "urgent", "--label-any", "urgent,other"],
+        ["supersede", f"{p}-003", "--with", f"{p}-004"],
+        ["show", f"{p}-003"],
+        ["supersede", f"{p}-999", "--with", f"{p}-004"],
+        ["supersede", f"{p}-004", "--with", f"{p}-999"],
+        ["supersede", f"{p}-004"],
         ["show", f"{p}-999"],  # missing id
     ]
     results = []
@@ -344,7 +354,7 @@ class TestFakeBdParity:
 
 
 class TestFakeBdCallControls:
-    """Both fakes accept literal assignees and expose calls before running them."""
+    """Both fakes implement lifecycle rules and expose calls before running them."""
 
     @pytest.fixture(params=["python", "native"])
     def fake(self, request, tmp_path):
@@ -367,6 +377,111 @@ class TestFakeBdCallControls:
             )
 
         return run, env, beads_dir
+
+    @pytest.mark.parametrize("command", ["close", "supersede"])
+    @pytest.mark.parametrize("status", ["open", "in_progress", "blocked"])
+    @pytest.mark.parametrize("grandchild", [False, True])
+    def test_open_descendants_refuse_close_or_supersede(self, fake, command, status, grandchild):
+        run, _, beads_dir = fake
+        parent = json.loads(run("create", "Parent").stdout)["id"]
+        replacement = json.loads(run("create", "Replacement").stdout)["id"]
+        child = json.loads(run("create", "Child", "--parent", parent).stdout)["id"]
+        if grandchild:
+            descendant = json.loads(run("create", "Grandchild", "--parent", child).stdout)["id"]
+            assert run("update", child, "--status", "closed").returncode == 0
+        else:
+            descendant = child
+        assert run("update", descendant, "--status", status).returncode == 0
+        args = [command, parent]
+        if command == "supersede":
+            args += ["--with", replacement]
+        db_file = beads_dir / "db.json"
+        before = db_file.read_bytes()
+        refused = run(*args)
+        assert refused.returncode == 1
+        assert refused.stderr == "cannot close: open child issues\n"
+        assert refused.stdout == ""
+        assert db_file.read_bytes() == before
+        assert json.loads(run("show", parent).stdout)[0]["status"] == "open"
+        assert run("close", descendant).returncode == 0
+        assert run(*args).returncode == 0
+        shown = json.loads(run("show", parent).stdout)[0]
+        assert shown["status"] == "closed"
+        if command == "supersede":
+            assert shown["links"] == [[replacement, "supersedes"]]
+
+    @pytest.mark.parametrize("command", ["close", "supersede"])
+    def test_id_prefix_without_dot_does_not_block(self, fake, command):
+        run, _, beads_dir = fake
+        parent = json.loads(run("create", "Parent").stdout)["id"]
+        unrelated = json.loads(run("create", "Unrelated").stdout)["id"]
+        db_file = beads_dir / "db.json"
+        db = json.loads(db_file.read_text(encoding="utf-8"))
+        issue = db["i"].pop(unrelated)
+        issue["id"] = parent + "0"
+        db["i"][issue["id"]] = issue
+        db_file.write_text(json.dumps(db), encoding="utf-8")
+        args = [command, parent]
+        if command == "supersede":
+            args += ["--with", issue["id"]]
+        assert run(*args).returncode == 0
+        assert json.loads(run("show", parent).stdout)[0]["status"] == "closed"
+        assert json.loads(run("show", issue["id"]).stdout)[0]["status"] == "open"
+
+    def test_supersede_appends_link(self, fake):
+        run, _, _ = fake
+        old = json.loads(run("create", "Old").stdout)["id"]
+        new = json.loads(run("create", "New").stdout)["id"]
+        assert run("dep", "add", old, new, "--type", "related").returncode == 0
+        assert run("supersede", old, "--with", new).returncode == 0
+        shown = json.loads(run("show", old).stdout)[0]
+        assert shown["status"] == "closed"
+        assert shown["links"] == [[new, "related"], [new, "supersedes"]]
+        assert json.loads(run("show", new).stdout)[0]["status"] == "open"
+
+    @pytest.mark.parametrize(
+        ("args", "error"),
+        [
+            (["close", "missing"], "issue not found: missing"),
+            (["close"], "close: id required"),
+            (["supersede", "missing", "--with", "proj-001"], "issue not found: missing"),
+            (["supersede", "proj-001", "--with", "missing"], "issue not found: missing"),
+            (["supersede", "proj-001"], "supersede: --with required"),
+            (["supersede", "proj-001", "--with"], "supersede: --with required"),
+            (["supersede"], "supersede: --with required"),
+        ],
+    )
+    def test_invalid_close_or_supersede_preserves_database(self, fake, args, error):
+        run, _, beads_dir = fake
+        assert run("create", "Existing").returncode == 0
+        db_file = beads_dir / "db.json"
+        before = db_file.read_bytes()
+        failed = run(*args)
+        assert failed.returncode == 1
+        assert failed.stderr == error + "\n"
+        assert failed.stdout == ""
+        assert db_file.read_bytes() == before
+
+    def test_list_label_combines_all_filters(self, fake):
+        run, _, _ = fake
+        ids = [
+            json.loads(run("create", title, "-l", labels).stdout)["id"]
+            for title, labels in [("Closed", "a,b"), ("A", "a"), ("AB", "a,b"), ("B", "b")]
+        ]
+        assert run("close", ids[0]).returncode == 0
+
+        def listed(*args):
+            result = run("list", *args)
+            assert result.returncode == 0
+            return [issue["id"] for issue in json.loads(result.stdout)]
+
+        assert listed("--label", "a") == ids[1:3]
+        assert listed("--all", "--label", "a") == ids[:3]
+        assert listed("--label", "a", "--label-any", "b,c") == [ids[2]]
+        assert listed("--all", "--label", "a", "--label-any", "b,c") == [ids[0], ids[2]]
+        assert listed("--all", "--label", "a", "--label-any", "c") == []
+        assert listed("--all", "--label", "missing") == []
+        assert listed("--all", "--label", "") == []
 
     @pytest.mark.parametrize("assignee", ["--force", "--claim", "alice=bob", ""])
     def test_single_token_assignee_is_literal(self, fake, assignee):

@@ -14,12 +14,24 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from collections.abc import Collection, Iterable
 from pathlib import Path, PurePosixPath
 from string import Template
 from typing import NamedTuple
 
 from . import openspec, speckit
-from .beads import bd_close, bd_create, issue
+from .beads import (
+    bd_close,
+    bd_create,
+    dep_add,
+    is_epic,
+    issue,
+    label_add,
+    labels,
+    open_descendants,
+    open_issues,
+    role_of,
+)
 from .config import C, base_of, level_of, repo_path, root_of
 from .util import git, log
 
@@ -100,7 +112,11 @@ def title_of(ref: Ref) -> str:
     text = git(
         "show", f"{base_of(ref.repo)}:{ref.path}/{fmt.MARKER}", cwd=repo_path(ref.repo), check=False
     ).stdout
-    return fmt.title(text) or PurePosixPath(ref.path).name
+    name = PurePosixPath(ref.path).name
+    heading = fmt.title(text)
+    if not heading or heading.lower() in fmt.TEMPLATE_HEADINGS:
+        return name
+    return f"{name}: {heading}"
 
 
 def base_commit(repo: str) -> str:
@@ -145,7 +161,7 @@ def delta(ref: Ref, rec):
 def _delta_section(ref: Ref, rec) -> str:
     added, changed, removed = delta(ref, rec)
     rows = []
-    for tid, tasks in sorted(rec.get("tickets", {}).items()):
+    for tid, tasks in sorted(recorded_tasks(rec, known_ids(ref, rec)).items()):
         i = issue(ref.repo, tid)
         rows.append(
             f"- {tid} [{i.get('status', '?')}] {i.get('title', '')} — tasks: "
@@ -191,26 +207,182 @@ def _ids(res, key):
     return out
 
 
-def coverage_gaps(ref: Ref, db, res, s) -> list[str]:
-    """Task IDs the plan must account for but does not. Only the folder's owner is checked."""
+class Gap(NamedTuple):
+    """What a plan leaves open: uncovered tasks, unbacked claims, invalid `Spec tasks:` lines."""
+
+    missing: list[str]
+    claims: list[str]
+    bad: list[tuple[str, str, str]]  # ticket id, quoted line, reason
+
+    def __bool__(self) -> bool:
+        return bool(self.missing or self.bad)
+
+
+def coverage(ref: Ref, db: str, res: dict, s: dict, acc: dict[str, dict]) -> Gap:
+    """The gaps of a plan, derived from the `Spec tasks:` lines of its accepted, worked tickets."""
     if ref.repo != db:
-        return []
-    accounted = _ids(res, "spec_tasks_covered") | _ids(res, "spec_tasks_skipped")
+        return Gap([], [], [])
+    now = tasks_of(snapshot_dir(ref))
+    covered: set[str] = set()
+    bad: list[tuple[str, str, str]] = []
+    for tid, i in acc.items():
+        line = tasks_line(i.get("description") or "")
+        if line is None:
+            continue
+        if is_epic(i):
+            bad.append((tid, quote_line(line), "an epic gets no Spec tasks line"))
+            continue
+        try:
+            ids = parse_tasks_line(line, now)
+        except TasksLineError as e:
+            bad.append((tid, quote_line(line), str(e)))
+            continue
+        if role_of(i) or "human-task" in labels(i):
+            covered.update(ids)
     rec = record(s, ref)
     if not rec:
-        return [t for t in tasks_of(snapshot_dir(ref)) if t not in accounted]
-    added, changed, removed = delta(ref, rec)
-    gaps = [t for t in added + changed if t not in accounted]
-    gaps += [t for t in removed if t not in accounted | _ids(res, "spec_tasks_withdrawn")]
-    return gaps
+        missing = [t for t in now if t not in covered | _ids(res, "spec_tasks_skipped")]
+    else:
+        added, changed, removed = delta(ref, rec)
+        for tasks in recorded_tasks(rec, now).values():
+            covered.update(t for t in tasks if t not in changed)
+        accounted = covered | _ids(res, "spec_tasks_skipped")
+        missing = [t for t in added + changed if t not in accounted]
+        missing += [t for t in removed if t not in accounted | _ids(res, "spec_tasks_withdrawn")]
+    claimed = _ids(res, "spec_tasks_covered")
+    return Gap(missing, [t for t in missing if t in claimed], bad)
 
 
-def ticket_tasks(db, tid) -> list[str]:
+class TasksLineError(ValueError):
+    """A `Spec tasks:` value that is not a list of task ids or `none`; the message is the reason."""
+
+
+def quote_line(text: str, limit: int = 200) -> str:
+    """`text` cut to `limit` characters, with every non-printable character replaced by `?`."""
+    return "".join(c if c.isprintable() else "?" for c in text[:limit])
+
+
+def tasks_line(description: str) -> str | None:
+    """The text after `Spec tasks:` of the first such line, stripped, or None."""
+    m = TASKS_LINE.search(description)
+    return m.group("ids").strip() if m else None
+
+
+def parse_tasks_line(value: str, known: Collection[str]) -> list[str]:
+    """Task ids of a strict `Spec tasks:` value; `none[ (reason)]` yields no id."""
+    v = value.strip()
+    if re.fullmatch(r"none(?: \(.*\))?", v, re.DOTALL):
+        return []
+    out: list[str] = []
+    for p in (p.strip() for p in v.split(",")):
+        if not p:
+            raise TasksLineError("not a list of task ids")
+        if p not in known:
+            raise TasksLineError(f"unknown task id {quote_line(p, 40)!r}")
+        if p not in out:
+            out.append(p)
+    return out
+
+
+def recorded_tasks(rec: dict, known: Collection[str]) -> dict[str, list[str]]:
+    """The task ids recorded per ticket, keeping only keys of `known`."""
+    return {tid: [t for t in tasks if t in known] for tid, tasks in rec.get("tickets", {}).items()}
+
+
+def known_ids(ref: Ref, rec: dict | None) -> set[str]:
+    """Task ids of the current tasks.md plus those of the last plan (removed tasks stay)."""
+    return set(tasks_of(snapshot_dir(ref))) | set((rec or {}).get("tasks", {}))
+
+
+def ticket_tasks(db, tid, known: Collection[str]) -> list[str]:
     m = TASKS_LINE.search(issue(db, tid).get("description") or "")
-    return [t.strip() for t in re.split(r"[,\s]+", m.group("ids")) if t.strip()] if m else []
+    if not m:
+        return []
+    return [t for t in re.split(r"[,\s]+", m.group("ids")) if t in known]
 
 
-def record_plan(s, ref: Ref, db, plan_tid, created):
+def clean_ids(created: Iterable[object]) -> list[str]:
+    """The entries of a result's `created` that can be ticket ids, in order, without duplicates."""
+    out: list[str] = []
+    for x in created:
+        if (
+            isinstance(x, str)
+            and x
+            and not x.startswith("-")
+            and "," not in x
+            and not any(ch.isspace() for ch in x)
+        ):
+            if x not in out:
+                out.append(x)
+        else:
+            log(f"created entry {x!r} ignored: not a ticket id")
+    return out
+
+
+def _rejection(s, ref: Ref, i: dict, tid: str) -> str | None:
+    if i.get("id") != tid:
+        return f"resolves to {i.get('id')}"
+    if i.get("status") == "closed":
+        return "closed"
+    for key, rec in (s.get("specs") or {}).items():
+        if key != ref.key and (
+            tid in (rec.get("tickets") or {}) or tid in (rec.get("epic"), rec.get("archive_ticket"))
+        ):
+            return f"recorded for {key}"
+    name = PurePosixPath(ref.path).name
+    for lb in labels(i):
+        if lb.startswith("change:") and lb[len("change:") :] != name:
+            return f"labelled {lb}"
+    return None
+
+
+def accepted_issues(s, ref: Ref, db: str, ids: Iterable[str]) -> dict[str, dict]:
+    """The issues of `ids` that may be labelled, linked and recorded for this folder (REQ-38)."""
+    out: dict[str, dict] = {}
+    for tid in clean_ids(ids):
+        try:
+            i = issue(db, tid)
+        except Exception:  # noqa: BLE001 - REQ-38: a failing show rejects the id
+            reason = "show failed"
+        else:
+            reason = _rejection(s, ref, i, tid)
+        if reason:
+            log(f"{ref.key}: created id {tid!r} not accepted: {reason}")
+        else:
+            out[tid] = i
+    return out
+
+
+def change_value_ok(v: str) -> bool:
+    """Whether `v` can be the value of a change label (REQ-39)."""
+    return bool(v) and "," not in v and all(c.isprintable() and not c.isspace() for c in v)
+
+
+def change_label(ref: Ref) -> str | None:
+    """`change:<last path component>`; None for an empty name or one with a comma or whitespace."""
+    name = PurePosixPath(ref.path).name
+    return f"change:{name}" if change_value_ok(name) else None
+
+
+def label_change(db: str, label: str, issues: dict[str, dict], plan_tid: str | None = None) -> None:
+    """Add `label` to each accepted issue; link accepted epics to `plan_tid` as `related`.
+
+    Every bd failure is logged and never raised (REQ-40).
+    """
+    for tid, i in issues.items():
+        try:
+            label_add(db, tid, label)
+        except Exception as e:  # noqa: BLE001 - labelling must never stop the loop
+            log(f"{tid}: could not add label {label}: {e}")
+        if plan_tid and tid != plan_tid and is_epic(i):
+            try:
+                if dep_add(db, tid, plan_tid, "related") is False:
+                    log(f"{tid}: could not add related link to {plan_tid}")
+            except Exception as e:  # noqa: BLE001
+                log(f"{tid}: could not add related link to {plan_tid}: {e}")
+
+
+def record_plan(s, ref: Ref, db, plan_tid, acc: dict[str, dict]):
     """Remember what was planned, so the next plan of this folder is a delta."""
     if ref.repo != db:
         return
@@ -220,10 +392,15 @@ def record_plan(s, ref: Ref, db, plan_tid, created):
     rec["format"] = format_of_folder(snapshot_dir(ref))
     rec["tasks"] = tasks_of(snapshot_dir(ref))
     rec["commit"] = base_commit(ref.repo)
-    for tid in created:
-        if root_of(tid) is None:
+    rec["tickets"] = recorded_tasks(rec, rec["tasks"])  # REQ-37: only task keys are kept
+    for tid, i in acc.items():
+        if is_epic(i) or root_of(tid) is None:
             continue  # epics are closed by _finish; recording them here causes a deadlock
-        tasks = ticket_tasks(db, tid)
+        line = tasks_line(i.get("description") or "")
+        try:
+            tasks = parse_tasks_line(line, rec["tasks"]) if line is not None else []
+        except TasksLineError:
+            continue
         if tasks:
             rec["tickets"][tid] = tasks
     roots = Counter(root_of(t) for t in rec["tickets"] if root_of(t))
@@ -248,12 +425,24 @@ def _finish(repo, k, rec, why):
     log(f"{k}: {why}")
 
 
+def _late_children(repo: str, rec: dict, cache: dict[str, list[dict]]) -> list[str]:
+    """Open descendants of rec["epic"] except rec.get("archive_ticket"); [] without an epic."""
+    epic = rec.get("epic")
+    if not epic:
+        return []
+    if repo not in cache:
+        cache[repo] = open_issues(repo)
+    return [t for t in open_descendants(epic, cache[repo]) if t != rec.get("archive_ticket")]
+
+
 def sync_specs(s):
     """Finish planned folders whose work is merged.
 
     Spec Kit: when every ticket is closed, close the epic. OpenSpec: first create the archive
-    ticket once; when that is closed too, close the epic.
+    ticket once; when that is closed too, close the epic. A folder with an epic additionally
+    waits while the epic has an open descendant other than its archive ticket.
     """
+    cache: dict[str, list[dict]] = {}
     for k, rec in (s.get("specs") or {}).items():
         if rec.get("done") or rec.get("open_plan") or not rec.get("tickets"):
             continue
@@ -261,6 +450,13 @@ def sync_specs(s):
         epic = rec.get("epic")
         if not all(_closed(repo, t) for t in rec["tickets"] if t != epic):
             continue
+        late = _late_children(repo, rec, cache)
+        if late:
+            if rec.get("waiting_for") != late:
+                log(f"{k}: waiting for open tickets below {rec['epic']}: {', '.join(late)}")
+                rec["waiting_for"] = late
+            continue
+        rec.pop("waiting_for", None)
         if rec.get("format") != "openspec":
             _finish(repo, k, rec, "All tickets of the spec folder are merged")
             continue
@@ -274,7 +470,11 @@ def sync_specs(s):
             f"Archive OpenSpec change {PurePosixPath(path).name}",
             "All tickets of this change are merged. Archive it with the OpenSpec CLI, "
             f"so its delta specs become part of the living specs.\n\nSpec: {path}",
-            [f"role:{role}", "branch:docs"],
+            [
+                f"role:{role}",
+                "branch:docs",
+                *([lbl] if (lbl := change_label(Ref(repo, path))) else []),
+            ],
             3,
             rec.get("epic"),
             "chore",

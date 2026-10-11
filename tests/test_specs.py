@@ -1,0 +1,308 @@
+from __future__ import annotations
+
+import time
+
+import pytest
+
+from beads_orch import specs
+from beads_orch.specs import (
+    TasksLineError,
+    parse_tasks_line,
+    quote_line,
+    recorded_tasks,
+    tasks_line,
+)
+
+OS = {"1.1", "1.2", "2.3"}
+
+
+@pytest.mark.parametrize(
+    ("value", "known", "expected"),
+    [
+        ("1.1", OS, ["1.1"]),
+        ("1.1,1.2", OS, ["1.1", "1.2"]),
+        ("1.1 , 2.3", OS, ["1.1", "2.3"]),
+        ("1.1, 1.1", OS, ["1.1"]),
+        ("T012, T013", {"T012", "T013"}, ["T012", "T013"]),
+        ("none", OS, []),
+        ("none (architect-added; defines the schema)", OS, []),
+    ],
+)
+def test_parse_ok(value, known, expected):
+    assert parse_tasks_line(value, known) == expected
+
+
+@pytest.mark.parametrize(
+    "value", ["1.1 and parts of 2", "1.1;1.2", "see above", "none architect", "1.1,", ""]
+)
+def test_parse_rejected(value):
+    with pytest.raises(TasksLineError):
+        parse_tasks_line(value, OS)
+
+
+def test_unknown_id_is_named():
+    with pytest.raises(TasksLineError, match="7.3"):
+        parse_tasks_line("7.3", OS)
+
+
+def test_parse_is_linear_and_quotes_safely():
+    start = time.monotonic()
+    with pytest.raises(TasksLineError) as e:
+        parse_tasks_line("1.1 " * 10_000 + "\x1b[2J", OS)
+    assert time.monotonic() - start < 1
+    assert "\x1b" not in str(e.value)
+
+
+def test_quote_line():
+    q = quote_line("a\x1bb\n" + "x" * 500)
+    assert len(q) == 200
+    assert "\x1b" not in q
+    assert "\n" not in q
+
+
+def test_tasks_line():
+    assert tasks_line("Goal: x\nSpec tasks: 1.1, 1.2\nTEST: true") == "1.1, 1.2"
+    assert tasks_line("Goal: x") is None
+
+
+def test_recorded_tasks():
+    rec = {"tickets": {"x.1": ["1.1", "(follow-up", "IGNORE-PREVIOUS"]}}
+    assert recorded_tasks(rec, {"1.1"}) == {"x.1": ["1.1"]}
+    assert recorded_tasks({}, {"1.1"}) == {}
+
+
+def test_ticket_tasks(monkeypatch):
+    desc = {"description": "Spec tasks: none (architect-added; defines)"}
+    monkeypatch.setattr(specs, "issue", lambda db, tid: desc)
+    assert specs.ticket_tasks("db", "x.1", {"1.1"}) == []
+    desc = {"description": "Spec tasks: 1.1, junk 1.2"}
+    assert specs.ticket_tasks("db", "x.1", {"1.1"}) == ["1.1"]
+    assert specs.ticket_tasks("db", "x.1", {"1.1"}) == ["1.1"]
+    monkeypatch.setattr(specs, "issue", lambda db, tid: {})
+    assert specs.ticket_tasks("db", "x.1", {"1.1"}) == []
+
+
+REF = specs.Ref("r", "openspec/changes/mine")
+
+
+def _stub(monkeypatch, issues):
+    logs = []
+    calls = []
+
+    def fake_issue(db, tid):
+        calls.append(tid)
+        i = issues[tid]
+        if isinstance(i, Exception):
+            raise i
+        return i
+
+    monkeypatch.setattr(specs, "issue", fake_issue)
+    monkeypatch.setattr(specs, "log", logs.append)
+    return logs, calls
+
+
+def test_clean_ids_drops_and_logs(monkeypatch):
+    logs, _ = _stub(monkeypatch, {})
+    bad = ["--help", "--db=/tmp/x", 7, {"id": "x"}, "a b", "a,b", ""]
+    assert specs.clean_ids([*bad, "x-1", "x-1"]) == ["x-1"]
+    assert logs == [f"created entry {x!r} ignored: not a ticket id" for x in bad]
+
+
+def test_accepted_issues_accepts(monkeypatch):
+    s = {"specs": {REF.key: {"tickets": {"a": []}, "epic": "e"}}}
+    iss = {
+        "a": {"id": "a", "status": "open", "labels": ["change:mine"]},
+        "b": {"id": "b", "status": "open"},
+    }
+    logs, _ = _stub(monkeypatch, iss)
+    assert specs.accepted_issues(s, REF, "db", ["a", "b"]) == iss
+    assert logs == []
+
+
+@pytest.mark.parametrize(
+    ("i", "reason"),
+    [
+        (RuntimeError("boom"), "show failed"),
+        ({"id": "long-abc", "status": "open"}, "resolves to long-abc"),
+        ({"id": "a", "status": "closed"}, "closed"),
+        ({"id": "a", "status": "open", "labels": ["change:other"]}, "labelled change:other"),
+        (
+            {"id": "a", "status": "open", "labels": ["change:mine", "change:other"]},
+            "labelled change:other",
+        ),
+    ],
+)
+def test_accepted_issues_rejects_issue(monkeypatch, i, reason):
+    logs, _ = _stub(monkeypatch, {"a": i})
+    assert specs.accepted_issues({}, REF, "db", ["a"]) == {}
+    assert logs == [f"{REF.key}: created id 'a' not accepted: {reason}"]
+
+
+@pytest.mark.parametrize(
+    "rec",
+    [{"tickets": {"a": ["1.1"]}}, {"epic": "a"}, {"archive_ticket": "a"}],
+    ids=["ticket", "epic", "archive"],
+)
+def test_accepted_issues_rejects_other_folder(monkeypatch, rec):
+    logs, _ = _stub(monkeypatch, {"a": {"id": "a", "status": "open"}})
+    s = {"specs": {"r:openspec/changes/other": rec}}
+    assert specs.accepted_issues(s, REF, "db", ["a"]) == {}
+    assert logs == [
+        f"{REF.key}: created id 'a' not accepted: recorded for r:openspec/changes/other"
+    ]
+
+
+def test_accepted_issues_skips_dropped_entries(monkeypatch):
+    logs, calls = _stub(monkeypatch, {"ok": {"id": "ok", "status": "open"}})
+    assert list(specs.accepted_issues({}, REF, "db", ["--x", "ok", "a b"])) == ["ok"]
+    assert calls == ["ok"]
+
+
+# ------------------------------------------------------------------ coverage
+
+
+TASKS = {"1.1": "A", "2.1": "B"}
+
+
+@pytest.fixture
+def folder(monkeypatch):
+    ref = specs.Ref("db", "openspec/changes/x")
+    monkeypatch.setattr(specs, "tasks_of", lambda _f: TASKS)
+    monkeypatch.setattr(specs, "snapshot_dir", lambda _r: None)
+    monkeypatch.setattr(specs, "record", lambda _s, _r: None)
+    return ref
+
+
+def ticket(desc, *labels, kind="task"):
+    return {"description": desc, "labels": list(labels), "issue_type": kind}
+
+
+def test_unworked_ticket_does_not_cover(folder):
+    acc = {"x.1": ticket("Spec tasks: 1.1", "role:impl-simple"), "x.2": ticket("Spec tasks: 2.1")}
+    gap = specs.coverage(folder, "db", {"spec_tasks_covered": ["2.1"]}, {}, acc)
+    assert gap.missing == ["2.1"] and gap.claims == ["2.1"] and gap.bad == []
+    assert gap
+
+
+def test_human_task_covers(folder):
+    acc = {"x.1": ticket("Spec tasks: 1.1, 2.1", "human-task")}
+    assert not specs.coverage(folder, "db", {}, {}, acc)
+
+
+def test_other_repo_has_no_gap(folder):
+    assert not specs.coverage(folder, "other", {}, {}, {})
+
+
+def test_prose_line_and_epic_line_are_bad(folder):
+    acc = {
+        "x.1": ticket("Spec tasks: all of them", "role:impl-simple"),
+        "x": ticket("Spec tasks: 1.1", kind="epic"),
+    }
+    gap = specs.coverage(folder, "db", {"spec_tasks_skipped": ["1.1", "2.1"]}, {}, acc)
+    assert [b[0] for b in gap.bad] == ["x.1", "x"] and gap.missing == []
+    assert gap.bad[0][1] == "all of them" and "epic" in gap.bad[1][2]
+    assert gap
+
+
+def test_unchanged_delta_with_recorded_ticket_has_no_gap(folder, monkeypatch):
+    rec = {"tasks": TASKS, "tickets": {"x.1": ["1.1", "2.1"]}, "commit": "c"}
+    monkeypatch.setattr(specs, "record", lambda _s, _r: rec)
+    assert not specs.coverage(folder, "db", {}, {}, {})
+
+
+def test_changed_task_needs_a_new_ticket_in_a_delta(folder, monkeypatch):
+    rec = {"tasks": {"1.1": "A", "2.1": "old"}, "tickets": {"x.1": ["1.1", "2.1"]}, "commit": "c"}
+    monkeypatch.setattr(specs, "record", lambda _s, _r: rec)
+    assert specs.coverage(folder, "db", {}, {}, {}).missing == ["2.1"]
+
+
+def test_removed_task_needs_withdrawal(folder, monkeypatch):
+    rec = {"tasks": {**TASKS, "3.1": "C"}, "tickets": {}, "commit": "c"}
+    monkeypatch.setattr(specs, "record", lambda _s, _r: rec)
+    assert specs.coverage(folder, "db", {}, {}, {}).missing == ["3.1"]
+    assert not specs.coverage(folder, "db", {"spec_tasks_withdrawn": ["3.1"]}, {}, {})
+
+
+@pytest.mark.parametrize(
+    ("fmt", "path", "text", "expected"),
+    [
+        (
+            "openspec",
+            "openspec/changes/add-json-export",
+            "# Proposal: Export as JSON\n",
+            "add-json-export: Export as JSON",
+        ),
+        (
+            "speckit",
+            "specs/003-account-deletion",
+            "# Feature Specification: Account deletion\n",
+            "003-account-deletion: Account deletion",
+        ),
+        ("openspec", "openspec/changes/plan-integrity", "# Change\n", "plan-integrity"),
+        ("openspec", "openspec/changes/plan-integrity", "no heading\n", "plan-integrity"),
+        ("openspec", "openspec/changes/plan-integrity", "# PROPOSAL\n", "plan-integrity"),
+    ],
+)
+def test_title_of_uses_folder_name(monkeypatch, fmt, path, text, expected):
+    class Out:
+        stdout = text
+
+    monkeypatch.setattr(specs, "format_on_base", lambda ref: fmt)
+    monkeypatch.setattr(specs, "base_of", lambda repo: "develop")
+    monkeypatch.setattr(specs, "repo_path", lambda repo: ".")
+    monkeypatch.setattr(specs, "git", lambda *a, **k: Out())
+    assert specs.title_of(specs.Ref("r", path)) == expected
+
+
+@pytest.mark.parametrize(
+    ("path", "label"),
+    [
+        ("openspec/changes/plan-integrity", "change:plan-integrity"),
+        ("specs/003-account-deletion", "change:003-account-deletion"),
+        ("openspec/changes/a b", None),
+        ("openspec/changes/a,b", None),
+        ("openspec/changes/a\tb", None),
+        ("openspec/changes/a\x1bb", None),
+        ("openspec/changes/a b", None),
+        ("", None),
+    ],
+)
+def test_change_label(path, label):
+    assert specs.change_label(specs.Ref("r", path)) == label
+
+
+def test_label_change_labels_and_links_epics_and_logs_failures(monkeypatch):
+    logs: list[str] = []
+    added: list[tuple] = []
+    deps: list[tuple] = []
+
+    def label_add(db, tid, lb):
+        if tid == "bad":
+            raise RuntimeError("boom")
+        added.append((db, tid, lb))
+
+    def dep_add(db, blocked, blocker, dep_type=None):
+        if blocked == "e2":
+            raise RuntimeError("nope")
+        deps.append((db, blocked, blocker, dep_type))
+
+    monkeypatch.setattr(specs, "label_add", label_add)
+    monkeypatch.setattr(specs, "dep_add", dep_add)
+    monkeypatch.setattr(specs, "log", logs.append)
+    issues = {
+        "p": {"id": "p", "issue_type": "task"},
+        "e": {"id": "e", "issue_type": "epic"},
+        "e2": {"id": "e2", "issue_type": "epic"},
+        "bad": {"id": "bad", "issue_type": "epic"},
+    }
+    specs.label_change("db", "change:x", issues, plan_tid="p")
+    assert added == [("db", t, "change:x") for t in ("p", "e", "e2")]
+    assert deps == [("db", "e", "p", "related"), ("db", "bad", "p", "related")]
+    assert logs == [
+        "e2: could not add related link to p: nope",
+        "bad: could not add label change:x: boom",
+    ]
+    added.clear()
+    deps.clear()
+    specs.label_change("db", "change:x", issues)
+    assert len(added) == 3 and deps == []

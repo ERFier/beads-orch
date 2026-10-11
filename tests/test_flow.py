@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from beads_orch import specs as specs_mod  # noqa: E402
 from beads_orch.state import tstate  # noqa: E402
 
 # ------------------------------------------------------------------ replans counter unit tests
@@ -367,6 +368,80 @@ def test_loop_checkout_fault_holds_when_auto_merge_enabled(workspace):
     assert "ready-to-merge" in i["labels"]
     assert "needs-human" in i["labels"]
     assert "role:arch" in i["labels"]  # role unchanged
+    assert i["status"] not in ("open", "closed")  # not sent back, not merged
+
+
+def _ready_ticket_with_open_child(ws):
+    tid = ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Update readme",
+        "-t",
+        "docs",
+        "-l",
+        "role:arch",
+        "-d",
+        "TEST: true",
+        "-p",
+        "0",
+    )["id"]
+    ws.orch("run", "--max", "1")
+    assert "ready-to-merge" in ws.issues("csaf-toolkit")[tid]["labels"]
+    child = ws.bd("csaf-toolkit", "create", "Child", "-t", "task", "--parent", tid, "-d", "x")["id"]
+    return tid, child
+
+
+def _head(path):
+    return subprocess.run(
+        ["git", "rev-parse", "develop"], cwd=path, check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+def test_approve_with_open_child_holds_then_merges_after_close(workspace):
+    ws = workspace()
+    tid, child = _ready_ticket_with_open_child(ws)
+    toolkit = ws.root / "csaf-toolkit"
+    head = _head(toolkit)
+    attempts = (_state_ticket(ws, "csaf-toolkit", tid) or {}).get("attempts")
+
+    out = ws.orch("approve", tid)
+    assert child in out
+    assert "children" in out
+    assert _head(toolkit) == head
+    i = ws.issues("csaf-toolkit")[tid]
+    assert "ready-to-merge" in i["labels"]
+    assert "needs-human" in i["labels"]
+    assert i["status"] not in ("open", "closed")
+    assert (_state_ticket(ws, "csaf-toolkit", tid) or {}).get("attempts") == attempts
+
+    ws.bd("csaf-toolkit", "close", child)
+    ws.bd("csaf-toolkit", "label", "remove", tid, "needs-human")
+    out = ws.orch("approve", tid)
+    assert "merged" in out.lower()
+    assert ws.issues("csaf-toolkit")[tid]["status"] == "closed"
+
+
+def test_loop_merge_with_open_child_holds_when_auto_merge_enabled(workspace):
+    ws = workspace()
+    tid, child = _ready_ticket_with_open_child(ws)
+    config_path = ws.root / "sys" / "orch.toml"
+    config_path.write_text(
+        config_path.read_text(encoding="utf-8").replace(
+            'require_approval = true\ntest_command = "true"',
+            'require_approval = false\ntest_command = "true"',
+        ),
+        encoding="utf-8",
+    )
+    toolkit = ws.root / "csaf-toolkit"
+    head = _head(toolkit)
+
+    out = ws.orch("run", "--once")
+    assert child in out
+    assert _head(toolkit) == head
+    i = ws.issues("csaf-toolkit")[tid]
+    assert "ready-to-merge" in i["labels"]
+    assert "needs-human" in i["labels"]
+    assert "role:arch" in i["labels"]
     assert i["status"] not in ("open", "closed")  # not sent back, not merged
 
 
@@ -2641,3 +2716,289 @@ def test_gate_setup_venv_and_absolute_gate_shell(workspace, tmp_path):
     merged = ws.issues("csaf-toolkit")[good]
     assert merged["status"] == "closed"
     assert "ready-to-merge" not in (merged.get("labels") or [])
+
+
+def test_ticket_with_open_sub_tickets_is_held_until_they_close(workspace, monkeypatch):
+    """Scenario: Replan with sub-tickets (the original waits, then runs as impl-complex)."""
+    monkeypatch.setenv("FAKE_REPLAN_SPLIT", "1")
+    ws = workspace()
+    tid = ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Add broken thing",
+        "-t",
+        "task",
+        "-l",
+        "role:impl-simple",
+        "-d",
+        "TEST: false",
+        "-p",
+        "1",
+    )["id"]
+    out = ws.orch("run", "--max", "5")
+    assert "escalated impl-complex → replan" in out
+    kids = [f"{tid}.1", f"{tid}.2"]
+    assert all(k in ws.issues("csaf-toolkit") for k in kids)
+    state_file = ws.sys / ".orchestra" / "state.json"
+    before = json.loads(state_file.read_text(encoding="utf-8"))["tickets"][f"csaf-toolkit:{tid}"]
+    held = ws.orch("run", "--once")
+    lines = [x for x in held.splitlines() if f"{tid}: held by open sub-tickets" in x]
+    assert f"{tid}: held by open sub-tickets: {kids[0]}, {kids[1]}" in lines[0]
+    texts = [x.split("] ", 1)[1] for x in lines]
+    assert all(a != b for a, b in zip(texts, texts[1:], strict=False)), "hold repeated"
+    assert ws.issues("csaf-toolkit")[tid]["status"] == "open"
+    after = json.loads(state_file.read_text(encoding="utf-8"))["tickets"][f"csaf-toolkit:{tid}"]
+    assert after == before
+    for k, v in ws.issues("csaf-toolkit").items():
+        if k.startswith(f"{tid}.") and v.get("status") != "closed":
+            ws.bd("csaf-toolkit", "close", k)
+    ws.orch("run", "--once")
+    assert "role:impl-complex" in ws.issues("csaf-toolkit")[tid]["labels"]
+    state = json.loads(state_file.read_text(encoding="utf-8"))["tickets"][f"csaf-toolkit:{tid}"]
+    assert state != before
+
+
+def test_sibling_id_with_the_same_digits_does_not_hold_a_ticket():
+    from beads_orch.beads import open_descendants
+
+    issues = [{"id": "x.20", "status": "open"}, {"id": "x.2.1", "status": "closed"}]
+    assert open_descendants("x.2", issues) == []
+    assert open_descendants("x.2", [*issues, {"id": "x.2.2", "status": "open"}]) == ["x.2.2"]
+
+
+def test_epic_with_open_child_is_not_held(workspace, monkeypatch):
+    from beads_orch import loop
+    from beads_orch.config import C
+
+    ws = workspace()
+    C.__init__()
+    C.load(ws.sys / "orch.toml")
+    monkeypatch.chdir(ws.sys)
+    monkeypatch.setenv("BEADS_DIR", str(ws.root / "csaf-toolkit" / ".beads"))
+    monkeypatch.setattr(loop, "all_dbs", lambda: ["csaf-toolkit"])
+    epic = {"id": "e-1", "issue_type": "epic", "status": "open", "labels": ["role:arch"]}
+    monkeypatch.setattr(loop, "ready", lambda db: [epic])
+    monkeypatch.setattr(loop, "issue", lambda db, t: epic)
+    monkeypatch.setattr(loop, "role_of", lambda i: "arch")
+    monkeypatch.setattr(loop, "level_of", lambda db: "repo")
+    monkeypatch.setitem(C.roles, "arch", {"level": "repo"})
+
+    def boom(db):
+        raise AssertionError("open_issues must not be read for an epic")
+
+    monkeypatch.setattr(loop, "open_issues", boom)
+    assert loop.next_ticket()[1] is epic
+
+
+def _next_ticket_in_process(ws, monkeypatch):
+    from beads_orch import loop
+    from beads_orch.config import C
+
+    C.__init__()
+    C.load(ws.sys / "orch.toml")
+    monkeypatch.chdir(ws.sys)
+    monkeypatch.setattr(loop, "all_dbs", lambda: ["csaf-toolkit"])
+    monkeypatch.setattr(loop, "_HELD", {})
+    return loop
+
+
+def _parent_with_children(ws, n):
+    tid = ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Parent",
+        "-t",
+        "task",
+        "-l",
+        "role:impl-simple",
+        "-d",
+        "TEST: true",
+    )["id"]
+    for k in range(n):
+        ws.bd(
+            "csaf-toolkit", "create", f"Kid {k}", "-t", "task", "--parent", tid, "-d", "TEST: true"
+        )
+    return tid
+
+
+def test_hold_is_logged_once_per_descendant_set_across_passes(workspace, monkeypatch, capsys):
+    ws = workspace()
+    loop = _next_ticket_in_process(ws, monkeypatch)
+    tid = _parent_with_children(ws, 2)
+    for _ in range(3):
+        assert loop.next_ticket()[1] is None
+    out = capsys.readouterr().out
+    assert out.count(f"{tid}: held by open sub-tickets: {tid}.1, {tid}.2") == 1
+    ws.bd("csaf-toolkit", "create", "Kid 3", "-t", "task", "--parent", tid, "-d", "TEST: true")
+    assert loop.next_ticket()[1] is None
+    assert loop.next_ticket()[1] is None
+    out = capsys.readouterr().out
+    assert out.count(f"{tid}: held by open sub-tickets: {tid}.1, {tid}.2, {tid}.3") == 1
+    for k in (1, 2, 3):
+        ws.bd("csaf-toolkit", "close", f"{tid}.{k}")
+    assert loop.next_ticket()[1]["id"] == tid
+
+
+def test_hold_sees_children_beyond_the_default_list_limit(workspace, monkeypatch):
+    ws = workspace()
+    loop = _next_ticket_in_process(ws, monkeypatch)
+    tid = _parent_with_children(ws, 1)
+    db = ws.root / "csaf-toolkit" / ".beads" / "db.json"
+    data = json.loads(db.read_text(encoding="utf-8"))
+    kid = f"{tid}.1"
+    for n in range(60):
+        data["i"][f"filler-{n:02d}"] = {**data["i"][kid], "id": f"filler-{n:02d}", "labels": []}
+    db.write_text(json.dumps(data), encoding="utf-8")
+    assert loop.next_ticket()[1] is None
+
+
+def test_list_failure_does_not_dispatch_a_candidate(workspace, monkeypatch):
+    import subprocess
+
+    ws = workspace()
+    loop = _next_ticket_in_process(ws, monkeypatch)
+    tid = _parent_with_children(ws, 1)
+    monkeypatch.setenv("FAKE_BD_FAIL", "list --limit 0")
+    with pytest.raises(subprocess.CalledProcessError):
+        loop.next_ticket()
+    assert ws.issues("csaf-toolkit")[tid]["status"] == "open"
+
+
+def test_replan_labels_the_sub_tickets_of_a_labelled_ticket(workspace, monkeypatch):
+    monkeypatch.setenv("FAKE_REPLAN_SPLIT", "1")
+    ws = workspace()
+    tid = ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Add broken thing",
+        "-t",
+        "task",
+        "-l",
+        "role:impl-simple,change:x",
+        "-d",
+        "TEST: false",
+        "-p",
+        "1",
+    )["id"]
+    out = ws.orch("run", "--max", "5")
+    assert "escalated impl-complex → replan" in out
+    for k in (f"{tid}.1", f"{tid}.2"):
+        assert "change:x" in ws.issues("csaf-toolkit")[k]["labels"]
+
+
+def test_replan_labels_only_accepted_descendants(monkeypatch):
+    from beads_orch import kinds
+
+    logs: list[str] = []
+    added: list[tuple] = []
+    issues = {
+        "t": {"id": "t", "labels": ["change:x"]},
+        "t.1": {"id": "t.1", "status": "open"},
+        "t.2": {"id": "t.2", "status": "closed"},
+        "t.3": {"id": "t.3x", "status": "open"},
+        "t.4": RuntimeError("gone"),
+        "o.1": {"id": "o.1", "status": "open"},
+    }
+
+    def fake_issue(db, tid):
+        i = issues[tid]
+        if isinstance(i, Exception):
+            raise i
+        return i
+
+    monkeypatch.setattr(kinds, "issue", fake_issue)
+    monkeypatch.setattr(kinds, "log", logs.append)
+    monkeypatch.setattr(specs_mod, "log", logs.append)
+    monkeypatch.setattr(specs_mod, "label_add", lambda db, tid, lb: added.append((tid, lb)))
+    kinds._label_replan(
+        "db", "t", {"created": ["--help", "t.1", "t.2", "t.3", "t.4", "o.1", "t.1"]}
+    )
+    assert added == [("t.1", "change:x")]
+    assert len(logs) == 5 and all("not labelled" in x or "ignored" in x for x in logs)
+    # a label value that is not allowed, or none at all, labels nothing
+    issues["t"] = {"id": "t", "labels": ["change:a b"]}
+    kinds._label_replan("db", "t", {"created": ["t.1"]})
+    issues["t"] = {"id": "t", "labels": []}
+    kinds._label_replan("db", "t", {"created": ["t.1"]})
+    assert added == [("t.1", "change:x")]
+    # a malformed created field is ignored
+    issues["t"] = {"id": "t", "labels": ["change:x"]}
+    kinds._label_replan("db", "t", {"created": "t.1"})
+    assert added == [("t.1", "change:x")]
+
+
+def test_plan_integrity_end_to_end(workspace, monkeypatch):
+    from tests.test_openspec import TASKS, add_change, git
+
+    repo = "csaf-toolkit"
+    ws = workspace()
+    add_change(ws)
+    c = ws.root / repo / "openspec/changes/plan-integrity"
+    (c / "specs").mkdir(parents=True)
+    (c / "proposal.md").write_text("# Proposal\n\n## Why\nIntegrity.\n", encoding="utf-8")
+    (c / "tasks.md").write_text(TASKS, encoding="utf-8")
+    git(ws, repo, "add", ".")
+    git(ws, repo, "commit", "-qm", "Propose plan-integrity")
+    label = "change:plan-integrity"
+
+    def labelled():
+        return {x["id"]: x for x in ws.bd(repo, "list", "--all", "--label", label)}
+
+    def by_title(prefix):
+        return [x for x in ws.issues(repo).values() if x["title"].startswith(prefix)]
+
+    monkeypatch.setenv("FAKE_PLAN_LIST_EPIC", "1")  # the planner reports the epic as created
+    plan_id = ws.orch("plan", "--repo", repo, "--change", "plan-integrity").strip()
+    assert ws.issues(repo)[plan_id]["title"] == "Plan: plan-integrity"
+    ws.orch("run", "--max", "1")  # the plan run
+    tickets = {x["title"]: x["id"] for x in by_title("Implement spec task")}
+    epic = next(i for i, x in ws.issues(repo).items() if x["title"] == "Spec feature")
+    assert {plan_id, epic, *tickets.values()} <= set(labelled())
+
+    late = ws.bd(repo, "create", "Late", "-t", "task", "--parent", epic, "-d", "x")["id"]
+    assert late not in labelled()
+
+    def set_test_line(tid, line):  # the fake bd has no description update
+        db = ws.root / repo / ".beads" / "db.json"
+        data = json.loads(db.read_text(encoding="utf-8"))
+        data["i"][tid]["description"] = f"Spec tasks: 1.1\n{line}"
+        db.write_text(json.dumps(data), encoding="utf-8")
+
+    broken = tickets["Implement spec task 1.1"]
+    set_test_line(broken, "TEST: false")
+    monkeypatch.setenv("FAKE_REPLAN_SPLIT", "1")
+    out = ""
+    for _ in range(6):  # the broken ticket escalates to a replan, which splits it
+        out += ws.orch("run", "--once")
+        if any(x["title"].startswith("Sub 1 of") for x in ws.issues(repo).values()):
+            break
+    assert "escalated impl-simple → impl-complex" in out
+    assert "escalated impl-complex → replan" in out
+    subs = sorted(i for i, x in ws.issues(repo).items() if x["title"].startswith("Sub "))
+    assert len(subs) == 2 and set(subs) <= set(labelled())
+    assert f"{broken}: held by open sub-tickets" in out
+    set_test_line(broken, "TEST: true")  # the split is what fixes it
+
+    starting = f"{broken} (csaf-toolkit): starting"
+    ws.orch("approve", subs[0])
+    held = ws.orch("run", "--once")  # one sub-ticket merged, the other still waits
+    assert starting not in held
+    assert ws.issues(repo)[subs[0]]["status"] == "closed"
+    assert ws.issues(repo)[subs[1]]["status"] != "closed"
+    ws.orch("approve", subs[1])
+    freed = ws.orch("run", "--once")
+    assert starting + " fake" in freed and "role:impl-complex" in ws.issues(repo)[broken]["labels"]
+
+    ws.cycle(8)  # everything else merges; the late ticket keeps the archive away
+    assert ws.issues(repo)[broken]["status"] == "closed"
+    assert all(x["status"] == "closed" for x in by_title("Implement spec task"))
+    assert by_title("Archive") == []
+    assert ws.issues(repo)[late]["status"] != "closed"
+
+    ws.bd(repo, "close", late, "--reason", "done")
+    ws.cycle(6)
+    archive = by_title("Archive")
+    assert len(archive) == 1 and archive[0]["status"] == "closed"
+    assert archive[0]["id"] in labelled()
+    assert ws.issues(repo)[epic]["status"] == "closed"
+    assert ws.open_ids(repo) == []

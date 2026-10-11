@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
 
 from .config import all_dbs, repo_path
 from .util import sh
@@ -74,9 +75,16 @@ def bd_close(db, tid, reason):
     bd(db, "close", tid, "--reason", reason)
 
 
-def dep_add(db, blocked, blocker, dep_type=None):
+def dep_add(db, blocked, blocker, dep_type=None) -> bool:
+    """Add the dependency; a typed one never raises and returns whether `bd` accepted it."""
     extra = ["--type", dep_type] if dep_type else []
-    bd(db, "dep", "add", blocked, blocker, *extra, check=dep_type is None)
+    r = sh(
+        ["bd", "dep", "add", blocked, blocker, *extra],
+        cwd=repo_path(db),
+        check=dep_type is None,
+        extra_env=bd_env(db),
+    )
+    return r.returncode == 0
 
 
 def set_role(db, tid, old, new):
@@ -86,10 +94,25 @@ def set_role(db, tid, old, new):
 
 
 def open_issues(db):
-    d = bd(db, "list", js=True) or []
+    d = bd(db, "list", "--limit", "0", js=True)
+    if d is None:
+        raise RuntimeError(f"bd list in {db} returned no output")
     if isinstance(d, dict):
         d = d.get("issues", [])
     return [i for i in d if i.get("status") != "closed"]
+
+
+def open_descendants(tid: str, issues: Iterable[dict]) -> list[str]:
+    """Sorted ids of issues below `tid` (id prefix `tid + "."`) that are not closed (ADR-0012)."""
+    return sorted(
+        i["id"]
+        for i in issues
+        if str(i.get("id", "")).startswith(tid + ".") and i.get("status") != "closed"
+    )
+
+
+def is_epic(i: dict) -> bool:
+    return (i.get("issue_type") or i.get("type")) == "epic"
 
 
 UNMERGED_LABELS = ("awaiting-review", "ready-to-merge")

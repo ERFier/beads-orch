@@ -47,13 +47,20 @@ if spec and "**system planner**" in first:
 if spec and "**repo architect**" in first and "refining" in first and "## Changes since the last plan" in p:
     folder, ref, ids, fmt = spec
     added, changed, removed = listed("Added tasks"), listed("Changed tasks"), listed("Removed tasks")
+    E = tid.split(".")[0] if "." in tid else bd("create", "Spec delta", "-t", "epic", "-d", "x")["id"]
+    new_for = {t: bd("create", f"Implement revised spec task {t}", "-t", "task", "-l", "role:impl-simple", "--parent", E,
+                     "-d", f"Spec: {ref}\nSpec tasks: {t}\nTEST: true")["id"] for t in added + changed}
+    created = list(new_for.values())
     for line in re.findall(r"^- (\S+) \[(\w+)\] .* — tasks: (.*)$", p, re.MULTILINE):
         old, status, tasks = line
-        if status != "closed" and set(x.strip() for x in tasks.split(",")) & set(changed + removed):
-            subprocess.run(["bd", "close", old, "--reason", "Superseded: task changed or removed"], check=True)
-    E = tid.split(".")[0] if "." in tid else bd("create", "Spec delta", "-t", "epic", "-d", "x")["id"]
-    created = [bd("create", f"Implement revised spec task {t}", "-t", "task", "-l", "role:impl-simple", "--parent", E,
-                  "-d", f"Spec: {ref}\nSpec tasks: {t}\nTEST: true")["id"] for t in added + changed]
+        covered = set(x.strip() for x in tasks.split(","))
+        if status == "closed":
+            continue
+        if covered & set(changed):
+            t = sorted(covered & set(changed))[0]
+            subprocess.run(["bd", "supersede", old, "--with", new_for[t]], check=True)
+        elif covered & set(removed):
+            subprocess.run(["bd", "close", old, "--reason", "Withdrawn: task removed from the spec"], check=True)
     res({"status": "done", "created": created, "spec_tasks_covered": added + changed,
          "spec_tasks_withdrawn": removed}); sys.exit(0)
 if spec and "**repo architect**" in first and "refining" in first:
@@ -63,15 +70,29 @@ if spec and "**repo architect**" in first and "refining" in first:
     own = ref.startswith(db + ":")
     forget = fmt == "speckit" and own and not retry  # the Spec Kit test checks the coverage gap
     todo = ids[:-1] if forget else ids
+    claim = os.environ.get("FAKE_PLAN_CLAIM_ONLY")
+    if claim and not retry:
+        todo = [t for t in todo if t != claim]  # still listed as covered below
+    followup = os.environ.get("FAKE_PLAN_FOLLOWUP") and not retry
+    if followup:
+        todo = [t for t in ids if int(t.split(".")[0]) < 2]
     if retry:
-        todo = re.search(r"tasks of tasks.md: ([^.]*)\.", p).group(1).replace(" ", "").split(",")
+        m = re.search(r"tasks of tasks.md: (.*?)\. Create tickets", p)
+        todo = m.group(1).replace(" ", "").split(",") if m else []
     created = []
     for t in todo:
         created.append(bd("create", f"Implement spec task {t}", "-t", "task", "-l", "role:impl-simple", "--parent", E,
                           "-d", f"Spec: {ref}\nSpec tasks: {t}\nTEST: true")["id"])
+    if followup:
+        later = [t for t in ids if t not in todo]
+        if later:
+            created.append(bd("create", "Follow-up spec tasks", "-t", "task", "-l", "role:plan", "--parent", E,
+                              "-d", f"Spec: {ref}\nSpec tasks: {', '.join(later)}")["id"])
     if os.environ.get("FAKE_EPIC_SPEC_TASKS") and "." not in E:
         created.insert(0, E)  # simulate a planner that includes the epic in the created list
-    covered = ids if retry else todo
+    if os.environ.get("FAKE_PLAN_LIST_EPIC") and "." not in E:
+        created.insert(0, E)  # the epic is listed as created, without a Spec tasks line
+    covered = ids if retry or followup else (todo + ([claim] if claim else []))
     res({"status": "done", "created": created, "spec_tasks_covered": covered}); sys.exit(0)
 if "**system planner**" in first:
     if "Plan security measures" in title:
@@ -136,7 +157,13 @@ elif "**code reviewer**" in first:
     else:
         res({"status": "approved", "findings": []})
 elif "failed repeatedly" in first:
-    res({"status": "done", "created": []})
+    kids = []
+    if os.environ.get("FAKE_REPLAN_SPLIT"):
+        for n in (1, 2):
+            kid = bd("create", f"Sub {n} of {ctid or tid}", "-t", "task", "-l", "role:impl-simple",
+                     "--parent", ctid or tid, "-d", "TEST: true")
+            kids.append(kid["id"])
+    res({"status": "done", "created": kids})
 elif "You answer a question" in first:
     res({"status": "done", "option": "A", "answer": "per ADR-0001", "general": True, "escalate": False})
 else:

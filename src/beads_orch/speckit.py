@@ -21,6 +21,8 @@ KNOWN = [
     "tasks.md",
 ]
 
+TEMPLATE_HEADINGS = frozenset({"feature specification"})
+
 
 def title(marker_text: str) -> str:
     for line in marker_text.splitlines():

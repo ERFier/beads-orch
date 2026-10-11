@@ -9,7 +9,18 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from .beads import bd_close, issue, label_add, label_rm, label_value, role_of, set_role, set_status
+from .beads import (
+    bd_close,
+    issue,
+    label_add,
+    label_rm,
+    label_value,
+    open_descendants,
+    open_issues,
+    role_of,
+    set_role,
+    set_status,
+)
 from .config import C, all_dbs, base_of, repo_path
 from .failures import classify_gate
 from .hooks import emit
@@ -224,11 +235,18 @@ def run_gate(db, i, path, merge=False):
     return False, f"Acceptance gate failed ({cmd}):\n{output[-2500:]}", gate_kind
 
 
+MERGE_HOLD_KINDS = frozenset({"env", "checkout", "children"})
+
+
 def do_merge(db, tid, s):
     """Bring the branch up to date, re-run the gate, merge --no-ff into the base branch.
 
-    Returns (ok, why, kind) with kind in {conflict, gate, env, checkout, merge, ""}.
+    Returns (ok, why, kind) with kind in
+    {conflict, gate, env, checkout, children, merge, ""}. Open sub-tickets are checked first.
     """
+    kids = open_descendants(tid, open_issues(db))
+    if kids:
+        return False, f"Open sub-tickets: {', '.join(kids)}. Close them before merging.", "children"
     i, st = issue(db, tid), tstate(s, db, tid)
     path, branch = worktree(db, i, st)
     base = base_of(db)
@@ -276,7 +294,7 @@ def merge_or_hold(db, i, s):
         return
     ok, why, kind = do_merge(db, tid, s)
     if not ok:
-        if kind in ("env", "checkout"):
+        if kind in MERGE_HOLD_KINDS:
             hold_after_env_fault(db, tid, why, kind)
         else:
             reopen_after_merge_failure(db, i, s, why)

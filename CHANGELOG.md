@@ -6,6 +6,24 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.5.0] - 2026-10-11
+
+### Added
+
+- Plan tickets are named after the spec folder, and every ticket of a change carries a `change:<folder name>` label.
+
+### Changed
+
+- Delta plans replace a changed task's open ticket with `bd supersede`, which links it to its replacement.
+- Plans of spec folders are now checked against the `Spec tasks:` lines of the tickets they create: a task only the result claims, a line on an epic or a line with free text sends the plan back (BREAKING behaviour).
+
+### Fixed
+
+- A change is no longer archived, and its epic no longer closed, while a ticket below its epic is still open.
+- A delta plan of a spec folder no longer keeps stored words that are not task ids in the plan record.
+- A replanned ticket is no longer dispatched or merged while its sub-tickets are open: it waits for them and is held with `needs-human` instead of being merged.
+
+
 ## [0.4.0] - 2026-10-11
 
 ### Added

@@ -23,7 +23,7 @@ from .beads import (
     open_issues,
 )
 from .config import CONFIG_NAME, C, ConfigError, all_dbs, base_of, find_config, root_of
-from .gitops import do_merge, hold_after_env_fault, reopen_after_merge_failure
+from .gitops import MERGE_HOLD_KINDS, do_merge, hold_after_env_fault, reopen_after_merge_failure
 from .hooks import load_plugins
 from .notify import notify
 from .state import (
@@ -310,7 +310,7 @@ def cmd_approve(a):
         ok, why, kind = do_merge(db, tid, s)
         if ok:
             print(f"{tid}: merged into {db}/{base_of(db)}. Push when you are ready.")
-        elif kind in ("env", "checkout"):
+        elif kind in MERGE_HOLD_KINDS:
             hold_after_env_fault(db, tid, why, kind)
             print(f"{tid}: merge blocked ({kind}), held for human:\n{why}")
         else:

@@ -6,6 +6,8 @@ Plugins add kinds the same way (docs/extending.md).
 
 from __future__ import annotations
 
+from pathlib import PurePosixPath
+
 from . import specs
 from .agents import render, run_agent, ticket_context
 from .beads import (
@@ -349,13 +351,28 @@ def _process_meta(db, i, role, rc, s, kind_name):
             st["history"].append(meta["result_error"])
         why = res.get("summary") or meta.get("result_error") or "-"
         return needs_human(db, tid, f"{kind_name} failed: {why}")
-    missing = specs.coverage_gaps(ref, db, res, s) if ref and kind_name == "plan" else []
-    if missing:
-        return _spec_gap(db, i, role, rc, s, res, missing)
+    created: list[str] = []
+    acc: dict[str, dict] = {}
     if kind_name == "plan":
-        created = st.pop("created", []) + res.get("created", [])
+        listed = res.get("created")
+        created = specs.clean_ids(
+            [*st.get("created", []), *(listed if isinstance(listed, list) else [])]
+        )
+        if ref and ref.repo == db:
+            acc = specs.accepted_issues(s, ref, db, created)
+    gap = specs.coverage(ref, db, res, s, acc) if ref and kind_name == "plan" else None
+    if gap:
+        return _spec_gap(db, i, role, rc, s, res, gap, created)
+    if kind_name == "plan":
+        st.pop("created", None)
+        if ref and ref.repo == db:
+            lbl = specs.change_label(ref)
+            if lbl:
+                specs.label_change(db, lbl, {tid: issue(db, tid), **acc}, plan_tid=tid)
+            else:
+                log(f"{ref.key}: no change label for folder name {PurePosixPath(ref.path).name!r}")
         if ref:
-            specs.record_plan(s, ref, db, tid, created)
+            specs.record_plan(s, ref, db, tid, acc)
         bd_close(db, tid, f"Planned: {', '.join(created)}")
     else:
         remove_worktree(db, tid, st.get("branch"))
@@ -364,26 +381,80 @@ def _process_meta(db, i, role, rc, s, kind_name):
         if role_of(issue(db, tid)) == "replan":
             set_role(db, tid, "replan", "impl-complex")
         set_status(db, tid, "open")
+        _label_replan(db, tid, res)
     log(f"{tid}: {kind_name} done, created {res.get('created', [])}")
 
 
-def _spec_gap(db, i, role, rc, s, res, missing):
+def _label_replan(db, tid, res):
+    """Give a labelled ticket's replan sub-tickets its change label (REQ-40)."""
+    v = label_value(issue(db, tid), "change:")
+    if v is None or not specs.change_value_ok(v):
+        return
+    listed = res.get("created")
+    accepted: dict[str, dict] = {}
+    for x in specs.clean_ids(listed if isinstance(listed, list) else []):
+        if not x.startswith(tid + "."):
+            reason = "not a descendant"
+        else:
+            try:
+                i = issue(db, x)
+            except Exception as e:  # noqa: BLE001
+                reason, i = f"show failed: {e}", None
+            else:
+                reason = (
+                    f"resolves to {i.get('id')}"
+                    if i.get("id") != x
+                    else "closed"
+                    if i.get("status") == "closed"
+                    else ""
+                )
+        if reason:
+            log(f"{tid}: replan created id {x!r} not labelled: {reason}")
+        else:
+            accepted[x] = i
+    specs.label_change(db, f"change:{v}", accepted)
+
+
+def _spec_gap(db, i, role, rc, s, res, gap, created):
     """Send a plan back that does not account for every task of its feature folder."""
     tid, st = i["id"], tstate(s, db, i["id"])
     st["attempts"] += 1
-    created = ", ".join(st.setdefault("created", []) + res.get("created", [])) or "none"
-    st["created"] = created.split(", ") if created != "none" else []
-    st["findings"] = (
-        f"Your plan does not account for these tasks of tasks.md: {', '.join(missing)}. "
-        "Create tickets for them, list them under spec_tasks_skipped with a reason, or — for "
-        "tasks removed since the last plan — under spec_tasks_withdrawn. "
-        f"Tickets you already created (do not create them again): {created}. "
+    st["created"] = created
+    parts = []
+    if gap.missing:
+        parts.append(
+            f"Your plan does not account for these tasks of tasks.md: {', '.join(gap.missing)}. "
+            "Create tickets for them, list them under spec_tasks_skipped with a reason, or — for "
+            "tasks removed since the last plan — under spec_tasks_withdrawn."
+        )
+    parts += [f"Your result lists {t} as covered, but no ticket names it." for t in gap.claims]
+    if gap.bad:
+        lines = "; ".join(f'{b}: "{q}" ({reason})' for b, q, reason in gap.bad)
+        parts.append(
+            "These Spec tasks: lines are invalid (a line holds task ids of tasks.md separated by "
+            f"commas, or none (reason); an epic gets no line): {lines}."
+        )
+    parts.append(
+        f"Tickets you already created (do not create them again): {', '.join(created) or 'none'}. "
         "Report all task IDs again in the result, including those covered before."
     )
-    log(f"{tid}: plan misses spec tasks {', '.join(missing)} (attempt {st['attempts']})")
+    st["findings"] = " ".join(parts)
+    what = ", ".join(gap.missing)
+    if gap.missing:
+        log(f"{tid}: plan misses spec tasks {what} (attempt {st['attempts']})")
+    if gap.bad:
+        log(
+            f"{tid}: plan has invalid Spec tasks lines on {', '.join(b[0] for b in gap.bad)} "
+            f"(attempt {st['attempts']})"
+        )
+    why = (
+        f"plan keeps missing spec tasks {what}"
+        if gap.missing
+        else f"plan keeps invalid Spec tasks lines on {', '.join(b[0] for b in gap.bad)}"
+    )
     if st["attempts"] >= C.general.get("max_attempts", 2):
         set_status(db, tid, "open")
-        return needs_human(db, tid, f"plan keeps missing spec tasks {', '.join(missing)}")
+        return needs_human(db, tid, why)
     set_status(db, tid, "open")
 
 
