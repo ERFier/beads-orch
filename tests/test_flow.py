@@ -2391,3 +2391,98 @@ def test_gate_command_failure_after_setup_counts_attempt(workspace, monkeypatch,
     assert "needs-human" not in ws.issues("csaf-toolkit")[tid]["labels"]
     assert _state_ticket(ws, "csaf-toolkit", tid)["attempts"] >= 1
     assert not list(tmpdir.glob("orch-gate-status-*"))
+
+
+def _set_toolkit_keys(ws, keys):
+    """Replace csaf-toolkit's `test_command = "true"` line with the given config lines."""
+    config_path = ws.root / "sys" / "orch.toml"
+    config_path.write_text(
+        config_path.read_text(encoding="utf-8").replace(
+            'require_approval = true\ntest_command = "true"',
+            "require_approval = true\n" + keys,
+        ),
+        encoding="utf-8",
+    )
+
+
+def _toolkit_head(ws):
+    toolkit = ws.root / "csaf-toolkit"
+    return subprocess.run(
+        ["git", "rev-parse", "develop"], cwd=toolkit, check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+def _docs_ticket(ws, test_line):
+    description = f"TEST: {test_line}" if test_line else "x"
+    return ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Update readme",
+        "-t",
+        "docs",
+        "-l",
+        "role:arch",
+        "-d",
+        description,
+        "-p",
+        "1",
+    )["id"]
+
+
+def test_merge_gate_runs_test_command_not_test_line(workspace):
+    """REQ-31: a passing TEST: line reaches ready-to-merge; the failing test_command blocks merge."""
+    ws = workspace()
+    _set_toolkit_keys(ws, 'test_command = "false"')
+    tid = _docs_ticket(ws, "true")
+    ws.orch("run", "--once")
+    assert "ready-to-merge" in ws.issues("csaf-toolkit")[tid]["labels"]
+    before = _toolkit_head(ws)
+    out = ws.orch("approve", tid)
+    assert "merged into" not in out, out
+    i = ws.issues("csaf-toolkit")[tid]
+    assert i["status"] == "open" and "ready-to-merge" not in i["labels"]
+    assert _toolkit_head(ws) == before
+
+
+def test_merge_gate_falls_back_to_test_line(workspace):
+    """With an empty test_command the TEST: line is the merge gate and runs in the worktree."""
+    ws = workspace()
+    _set_toolkit_keys(ws, 'test_command = ""')
+    tid = _docs_ticket(ws, "touch merge-marker")
+    ws.orch("run", "--once")
+    assert "ready-to-merge" in ws.issues("csaf-toolkit")[tid]["labels"]
+    markers = list(ws.root.rglob("merge-marker"))
+    for m in markers:
+        m.unlink()
+    before = _toolkit_head(ws)
+    out = ws.orch("approve", tid)
+    assert "merged into" in out, out
+    assert list(ws.root.rglob("merge-marker")), "merge gate did not run the TEST: line"
+    assert _toolkit_head(ws) != before
+    assert ws.issues("csaf-toolkit")[tid]["status"] == "closed"
+
+
+def test_merge_without_any_gate_merges(workspace):
+    ws = workspace()
+    _set_toolkit_keys(ws, 'test_command = ""')
+    tid = _docs_ticket(ws, "")
+    ws.orch("run", "--once")
+    before = _toolkit_head(ws)
+    out = ws.orch("approve", tid)
+    assert "merged into" in out, out
+    assert _toolkit_head(ws) != before
+
+
+def test_merge_gate_setup_failure_keeps_ready_to_merge(workspace):
+    """REQ-30 (c): gate_setup failing at merge holds the ticket with needs-human."""
+    ws = workspace()
+    tid = _docs_ticket(ws, "true")
+    ws.orch("run", "--once")
+    assert "ready-to-merge" in ws.issues("csaf-toolkit")[tid]["labels"]
+    _set_toolkit_keys(ws, 'test_command = "true"\ngate_setup = "false"')
+    before = _toolkit_head(ws)
+    ws.orch("approve", tid)
+    i = ws.issues("csaf-toolkit")[tid]
+    assert "ready-to-merge" in i["labels"] and "needs-human" in i["labels"]
+    assert i["status"] not in ("open", "closed")
+    assert _toolkit_head(ws) == before

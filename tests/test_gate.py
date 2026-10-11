@@ -196,3 +196,20 @@ def test_remove_status_symlink_keeps_target(tmp_path):
     gitops._remove_status(str(link))
     assert not link.exists() and not link.is_symlink()
     assert target.read_text() == "keep"
+
+
+def test_test_cmd_merge_prefers_test_command(monkeypatch):
+    from beads_orch import gitops
+
+    monkeypatch.setattr(gitops.C, "repos", {"r": {"test_command": "full"}}, raising=False)
+    i = {"description": "x\nTEST: narrow"}
+    assert gitops.test_cmd(i, "r", merge=True) == "full"
+    assert gitops.test_cmd(i, "r") == "narrow"
+    assert gitops.test_cmd({"description": "x"}, "r") == "full"
+
+
+def test_test_cmd_merge_falls_back_to_test_line(monkeypatch):
+    from beads_orch import gitops
+
+    monkeypatch.setattr(gitops.C, "repos", {"r": {"test_command": ""}}, raising=False)
+    assert gitops.test_cmd({"description": "TEST: `narrow`"}, "r", merge=True) == "narrow"

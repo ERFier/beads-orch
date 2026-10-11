@@ -139,7 +139,10 @@ def commit_all(path, subject, body):
 # ------------------------------------------------------------------ gate and merge
 
 
-def test_cmd(i, db):
+def test_cmd(i, db, merge=False):
+    """The gate command: the repo's test_command at merge (ADR-0011), else the TEST: line first."""
+    if merge and C.repos[db].get("test_command"):
+        return C.repos[db]["test_command"]
     for line in (i.get("description") or "").splitlines():
         if line.strip().upper().startswith("TEST:"):
             return line.split(":", 1)[1].strip().strip("`")
@@ -176,14 +179,14 @@ def _setup_failed(status: str) -> bool:
         return False
 
 
-def run_gate(db, i, path):
+def run_gate(db, i, path, merge=False):
     """Run the acceptance gate. Returns (ok, why, gate_kind).
 
     gate_kind is "env" for environment/infra failures or "code" for test failures.
     Callers use gate_kind to route env failures to needs_human without counting an attempt.
     A failing `gate_setup` is reported through a temp ORCH_GATE_STATUS file and is "env".
     """
-    cmd = test_cmd(i, db)
+    cmd = test_cmd(i, db, merge=merge)
     if not cmd:
         return True, "", "code"
     setup = C.repos[db].get("gate_setup", "")
@@ -230,7 +233,7 @@ def do_merge(db, tid, s):
     if not sync_with_base(db, path):
         why = f"Merging {base} into {branch} conflicts. Merge it and resolve the conflicts."
         return False, why, "conflict"
-    ok, why, gate_kind = run_gate(db, i, path)
+    ok, why, gate_kind = run_gate(db, i, path, merge=True)
     if not ok:
         kind = "env" if gate_kind == "env" else "gate"
         return False, f"After merging {base}: {why}", kind
