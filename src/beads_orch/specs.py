@@ -23,8 +23,10 @@ from . import openspec, speckit
 from .beads import (
     bd_close,
     bd_create,
+    dep_add,
     is_epic,
     issue,
+    label_add,
     labels,
     open_descendants,
     open_issues,
@@ -351,6 +353,34 @@ def accepted_issues(s, ref: Ref, db: str, ids: Iterable[str]) -> dict[str, dict]
     return out
 
 
+def change_value_ok(v: str) -> bool:
+    """Whether `v` can be the value of a change label (REQ-39)."""
+    return bool(v) and "," not in v and all(c.isprintable() and not c.isspace() for c in v)
+
+
+def change_label(ref: Ref) -> str | None:
+    """`change:<last path component>`; None for an empty name or one with a comma or whitespace."""
+    name = PurePosixPath(ref.path).name
+    return f"change:{name}" if change_value_ok(name) else None
+
+
+def label_change(db: str, label: str, issues: dict[str, dict], plan_tid: str | None = None) -> None:
+    """Add `label` to each accepted issue; link accepted epics to `plan_tid` as `related`.
+
+    Every bd failure is logged and never raised (REQ-40).
+    """
+    for tid, i in issues.items():
+        try:
+            label_add(db, tid, label)
+        except Exception as e:  # noqa: BLE001 - labelling must never stop the loop
+            log(f"{tid}: could not add label {label}: {e}")
+        if plan_tid and tid != plan_tid and is_epic(i):
+            try:
+                dep_add(db, tid, plan_tid, "related")
+            except Exception as e:  # noqa: BLE001
+                log(f"{tid}: could not add related link to {plan_tid}: {e}")
+
+
 def record_plan(s, ref: Ref, db, plan_tid, acc: dict[str, dict]):
     """Remember what was planned, so the next plan of this folder is a delta."""
     if ref.repo != db:
@@ -439,7 +469,11 @@ def sync_specs(s):
             f"Archive OpenSpec change {PurePosixPath(path).name}",
             "All tickets of this change are merged. Archive it with the OpenSpec CLI, "
             f"so its delta specs become part of the living specs.\n\nSpec: {path}",
-            [f"role:{role}", "branch:docs"],
+            [
+                f"role:{role}",
+                "branch:docs",
+                *([lbl] if (lbl := change_label(Ref(repo, path))) else []),
+            ],
             3,
             rec.get("epic"),
             "chore",

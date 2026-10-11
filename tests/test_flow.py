@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from beads_orch import specs as specs_mod  # noqa: E402
 from beads_orch.state import tstate  # noqa: E402
 
 # ------------------------------------------------------------------ replans counter unit tests
@@ -2861,3 +2862,66 @@ def test_list_failure_does_not_dispatch_a_candidate(workspace, monkeypatch):
     with pytest.raises(subprocess.CalledProcessError):
         loop.next_ticket()
     assert ws.issues("csaf-toolkit")[tid]["status"] == "open"
+
+
+def test_replan_labels_the_sub_tickets_of_a_labelled_ticket(workspace, monkeypatch):
+    monkeypatch.setenv("FAKE_REPLAN_SPLIT", "1")
+    ws = workspace()
+    tid = ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Add broken thing",
+        "-t",
+        "task",
+        "-l",
+        "role:impl-simple,change:x",
+        "-d",
+        "TEST: false",
+        "-p",
+        "1",
+    )["id"]
+    out = ws.orch("run", "--max", "5")
+    assert "escalated impl-complex → replan" in out
+    for k in (f"{tid}.1", f"{tid}.2"):
+        assert "change:x" in ws.issues("csaf-toolkit")[k]["labels"]
+
+
+def test_replan_labels_only_accepted_descendants(monkeypatch):
+    from beads_orch import kinds
+
+    logs: list[str] = []
+    added: list[tuple] = []
+    issues = {
+        "t": {"id": "t", "labels": ["change:x"]},
+        "t.1": {"id": "t.1", "status": "open"},
+        "t.2": {"id": "t.2", "status": "closed"},
+        "t.3": {"id": "t.3x", "status": "open"},
+        "t.4": RuntimeError("gone"),
+        "o.1": {"id": "o.1", "status": "open"},
+    }
+
+    def fake_issue(db, tid):
+        i = issues[tid]
+        if isinstance(i, Exception):
+            raise i
+        return i
+
+    monkeypatch.setattr(kinds, "issue", fake_issue)
+    monkeypatch.setattr(kinds, "log", logs.append)
+    monkeypatch.setattr(specs_mod, "log", logs.append)
+    monkeypatch.setattr(specs_mod, "label_add", lambda db, tid, lb: added.append((tid, lb)))
+    kinds._label_replan(
+        "db", "t", {"created": ["--help", "t.1", "t.2", "t.3", "t.4", "o.1", "t.1"]}
+    )
+    assert added == [("t.1", "change:x")]
+    assert len(logs) == 5 and all("not labelled" in x or "ignored" in x for x in logs)
+    # a label value that is not allowed, or none at all, labels nothing
+    issues["t"] = {"id": "t", "labels": ["change:a b"]}
+    kinds._label_replan("db", "t", {"created": ["t.1"]})
+    issues["t"] = {"id": "t", "labels": []}
+    kinds._label_replan("db", "t", {"created": ["t.1"]})
+    assert added == [("t.1", "change:x")]
+    # a malformed created field is ignored
+    issues["t"] = {"id": "t", "labels": ["change:x"]}
+    kinds._label_replan("db", "t", {"created": "t.1"})
+    assert added == [("t.1", "change:x")]

@@ -252,3 +252,57 @@ def test_title_of_uses_folder_name(monkeypatch, fmt, path, text, expected):
     monkeypatch.setattr(specs, "repo_path", lambda repo: ".")
     monkeypatch.setattr(specs, "git", lambda *a, **k: Out())
     assert specs.title_of(specs.Ref("r", path)) == expected
+
+
+@pytest.mark.parametrize(
+    ("path", "label"),
+    [
+        ("openspec/changes/plan-integrity", "change:plan-integrity"),
+        ("specs/003-account-deletion", "change:003-account-deletion"),
+        ("openspec/changes/a b", None),
+        ("openspec/changes/a,b", None),
+        ("openspec/changes/a\tb", None),
+        ("openspec/changes/a\x1bb", None),
+        ("openspec/changes/a b", None),
+        ("", None),
+    ],
+)
+def test_change_label(path, label):
+    assert specs.change_label(specs.Ref("r", path)) == label
+
+
+def test_label_change_labels_and_links_epics_and_logs_failures(monkeypatch):
+    logs: list[str] = []
+    added: list[tuple] = []
+    deps: list[tuple] = []
+
+    def label_add(db, tid, lb):
+        if tid == "bad":
+            raise RuntimeError("boom")
+        added.append((db, tid, lb))
+
+    def dep_add(db, blocked, blocker, dep_type=None):
+        if blocked == "e2":
+            raise RuntimeError("nope")
+        deps.append((db, blocked, blocker, dep_type))
+
+    monkeypatch.setattr(specs, "label_add", label_add)
+    monkeypatch.setattr(specs, "dep_add", dep_add)
+    monkeypatch.setattr(specs, "log", logs.append)
+    issues = {
+        "p": {"id": "p", "issue_type": "task"},
+        "e": {"id": "e", "issue_type": "epic"},
+        "e2": {"id": "e2", "issue_type": "epic"},
+        "bad": {"id": "bad", "issue_type": "epic"},
+    }
+    specs.label_change("db", "change:x", issues, plan_tid="p")
+    assert added == [("db", t, "change:x") for t in ("p", "e", "e2")]
+    assert deps == [("db", "e", "p", "related"), ("db", "bad", "p", "related")]
+    assert logs == [
+        "e2: could not add related link to p: nope",
+        "bad: could not add label change:x: boom",
+    ]
+    added.clear()
+    deps.clear()
+    specs.label_change("db", "change:x", issues)
+    assert len(added) == 3 and deps == []
