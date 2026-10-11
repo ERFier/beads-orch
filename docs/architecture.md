@@ -17,7 +17,7 @@ flowchart LR
 **One loop iteration** (`loop.run`):
 1. Close work packages whose repo epic has no open children.
 2. Announce newly ready `human-task` tickets.
-3. Pick the first ready ticket (system DB first) whose role belongs to that DB's level and that carries no hold label.
+3. Pick the first ready ticket (system DB first) whose role belongs to that DB's level and that carries no hold label.  A ticket that is not an epic and has an open descendant (an open issue whose id starts with `<id>.`) is skipped and logged once, so a replanned original waits for its sub-tickets.
 4. Call the processor registered for the role's `kind`.
 
 ## Modules
@@ -144,10 +144,11 @@ The acceptance gate produces two kinds:
 
 ### Merge failures (`do_merge`)
 
-`orch approve` merges the base branch into the feature branch, runs the repo's full gate (see above), then merges into the base branch.  Failures have five kinds:
+`orch approve` merges the base branch into the feature branch, runs the repo's full gate (see above), then merges into the base branch.  Failures have six kinds:
 
 | Kind | Trigger | Treatment |
 |---|---|---|
+| `children` | The ticket has open sub-tickets (checked first, before the worktree, base sync and gate) | `ready-to-merge` kept; `needs-human` added; **no attempt counted** |
 | `conflict` | Merging the base branch into the feature branch produces a conflict | Ticket sent back to `open` for rework |
 | `gate` | Gate fails after base merge (`code` failure) | Ticket sent back to `open` for rework |
 | `env` | Gate fails after base merge (`env` failure) | `ready-to-merge` kept; `needs-human` added |
@@ -156,7 +157,7 @@ The acceptance gate produces two kinds:
 
 ### Human retry
 
-For `env` and `checkout` merge faults the ticket stays `ready-to-merge` so no agent work is lost.  The dispatcher adds `needs-human` and sends a notification.  A human fixes the environment or resolves the checkout state, **removes `needs-human`**, and re-runs `orch approve <ticket-id>` to retry the merge.
+For `env`, `checkout` and `children` merge faults the ticket stays `ready-to-merge` so no agent work is lost.  The dispatcher adds `needs-human` and sends a notification.  A human fixes the environment, resolves the checkout state or closes the open sub-tickets, **removes `needs-human`**, and re-runs `orch approve <ticket-id>` to retry the merge.
 
 ## Security model
 
