@@ -14,13 +14,13 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Collection
+from collections.abc import Collection, Iterable
 from pathlib import Path, PurePosixPath
 from string import Template
 from typing import NamedTuple
 
 from . import openspec, speckit
-from .beads import bd_close, bd_create, issue
+from .beads import bd_close, bd_create, issue, label_value
 from .config import C, base_of, level_of, repo_path, root_of
 from .util import git, log
 
@@ -252,6 +252,55 @@ def ticket_tasks(db, tid, known: Collection[str]) -> list[str]:
     if not m:
         return []
     return [t for t in re.split(r"[,\s]+", m.group("ids")) if t in known]
+
+
+def clean_ids(created: Iterable[object]) -> list[str]:
+    """The entries of a result's `created` that can be ticket ids, in order, without duplicates."""
+    out: list[str] = []
+    for x in created:
+        if (
+            isinstance(x, str)
+            and x
+            and not x.startswith("-")
+            and "," not in x
+            and not any(ch.isspace() for ch in x)
+        ):
+            if x not in out:
+                out.append(x)
+        else:
+            log(f"created entry {x!r} ignored: not a ticket id")
+    return out
+
+
+def _rejection(s, ref: Ref, i: dict, tid: str) -> str | None:
+    if i.get("id") != tid:
+        return f"resolves to {i.get('id')}"
+    if i.get("status") == "closed":
+        return "closed"
+    for key, rec in (s.get("specs") or {}).items():
+        if key != ref.key and (tid in (rec.get("tickets") or {}) or rec.get("epic") == tid):
+            return f"recorded for {key}"
+    value = label_value(i, "change:")
+    if value is not None and value != PurePosixPath(ref.path).name:
+        return f"labelled change:{value}"
+    return None
+
+
+def accepted_issues(s, ref: Ref, db: str, ids: Iterable[str]) -> dict[str, dict]:
+    """The issues of `ids` that may be labelled, linked and recorded for this folder (REQ-38)."""
+    out: dict[str, dict] = {}
+    for tid in clean_ids(ids):
+        try:
+            i = issue(db, tid)
+        except Exception:
+            reason = "show failed"
+        else:
+            reason = _rejection(s, ref, i, tid)
+        if reason:
+            log(f"{ref.key}: created id {tid!r} not accepted: {reason}")
+        else:
+            out[tid] = i
+    return out
 
 
 def record_plan(s, ref: Ref, db, plan_tid, created):
