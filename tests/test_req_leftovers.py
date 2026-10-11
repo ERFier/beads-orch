@@ -79,7 +79,6 @@ def _ticket(ws, hook: Path) -> str:
 
 def _run_hooked(ws, tmp_path, body: str, monkeypatch) -> tuple[str, str]:
     """Run one agent whose hook starts a process and records its PID; return (pid, orch output)."""
-    monkeypatch.delenv("ORCH_RUN_ID", raising=False)
     pidfile = tmp_path / "pid.txt"
     hook = tmp_path / "hook.py"
     hook.write_text(
