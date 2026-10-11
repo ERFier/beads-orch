@@ -151,12 +151,18 @@ def commit_all(path, subject, body):
 
 
 def test_cmd(i, db, merge=False):
-    """The gate command: the repo's test_command at merge (ADR-0011), else the TEST: line first."""
+    """Merge: test_command, else TEST: line.
+
+    Attempt: TEST: line, attempt_test_command, test_command.
+    """
     if merge and C.repos[db].get("test_command"):
         return C.repos[db]["test_command"]
     for line in (i.get("description") or "").splitlines():
         if line.strip().upper().startswith("TEST:"):
             return line.split(":", 1)[1].strip().strip("`")
+    attempt = C.repos[db].get("attempt_test_command")
+    if not merge and isinstance(attempt, str) and attempt:
+        return attempt
     return C.repos[db].get("test_command", "")
 
 
