@@ -32,11 +32,13 @@ For this repo the value is `ruff check . && ruff format --check . && python -m p
 **Record.** Per ticket, `st["gate_ok"]` holds the last gate that passed **without** a rerun:
 
 ```python
-{"tree": str,          # git tree id of the checked code
- "fingerprint": str,   # sha256 hex of what orch passes to the shell
- "command": str,       # the gate command (log line, $GATE_RESULT)
- "commit": str,        # full sha: HEAD after commit_all (attempt) or worktree HEAD (merge)
- "rerun": False}       # always False for a written record; kept for readers of state.json
+{
+    "tree": str,  # git tree id of the checked code
+    "fingerprint": str,  # sha256 hex of what orch passes to the shell
+    "command": str,  # the gate command (log line, $GATE_RESULT)
+    "commit": str,  # full sha: HEAD after commit_all (attempt) or worktree HEAD (merge)
+    "rerun": False,  # always False for a written record; kept for readers of state.json
+}
 ```
 
 **Tree.** Before anything runs, `run_gate` computes `git add -A` then `git write-tree` in the worktree. At an attempt this stages exactly what `commit_all` commits right afterwards. At merge, after `sync_with_base`, the worktree is clean, so the tree is the tree of the merged `HEAD`.
@@ -110,10 +112,12 @@ When a gate passes only through its rerun, `run_gate`, before returning, does al
 **State.** `process_work` writes `st["last_gate"]` on **every** attempt-gate outcome, including a skip, a rerun pass and a role with `run_tests = false`:
 
 ```python
-{"command": str,   # "" when no gate ran (run_tests false or no command)
- "commit": str,    # full sha after commit_all; "" when the gate failed
- "passed": bool,
- "rerun": bool}
+{
+    "command": str,  # "" when no gate ran (run_tests false or no command)
+    "commit": str,  # full sha after commit_all; "" when the gate failed
+    "passed": bool,
+    "rerun": bool,
+}
 ```
 
 **Rendering.** `kinds.process_review` passes `GATE_RESULT=gitops.gate_result(st_impl)` to `render`. Exactly three wordings, built only from `last_gate` (config and git output):
@@ -178,8 +182,9 @@ def gate_fingerprint(setup: str, command: str) -> str:
     """sha256 hex of json.dumps([*C.gate_shell, setup, command])."""
 
 
-def run_gate(db: str, i: dict, path: str, merge: bool = False,
-             st: dict | None = None) -> tuple[bool, str, str]:
+def run_gate(
+    db: str, i: dict, path: str, merge: bool = False, st: dict | None = None
+) -> tuple[bool, str, str]:
     """(ok, why, gate_kind) as before; with st: skip on a matching st["gate_ok"],
     write it after a green run without rerun, and at an attempt write st["last_gate"]."""
 
@@ -197,8 +202,9 @@ Flow tests in `tests/test_flow.py` (the fake gate appends a line to a counter fi
 **5.2 — rerun** (`gitops.run_gate`): factor the existing single run into
 
 ```python
-def _gate_once(db: str, path: str, setup: str, command: str,
-               timeout: int) -> tuple[int | None, str, bool]:
+def _gate_once(
+    db: str, path: str, setup: str, command: str, timeout: int
+) -> tuple[int | None, str, bool]:
     """(returncode or None on timeout, stdout+stderr, setup_failed); temp status file created and removed."""
 ```
 
