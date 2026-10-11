@@ -1,0 +1,1 @@
+The merge gate now runs the repo's `test_command` (after `gate_setup`) instead of the ticket's `TEST:` line, so narrowed `TEST:` lines no longer narrow the last check before merging; the `TEST:` line is used at merge only when `test_command` is empty.

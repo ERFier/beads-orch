@@ -197,7 +197,7 @@ def run_gate(db, i, path, merge=False):
             fd, status = tempfile.mkstemp(prefix="orch-gate-status-")
             os.close(fd)
             r = sh(
-                ["bash", "-lc", gate_script(setup, cmd)],
+                [*C.gate_shell, gate_script(setup, cmd)],
                 cwd=path,
                 check=False,
                 timeout=timeout,
@@ -205,7 +205,7 @@ def run_gate(db, i, path, merge=False):
                 extra_env={"ORCH_GATE_STATUS": status},
             )
         else:
-            r = sh(["bash", "-lc", cmd], cwd=path, check=False, timeout=timeout, group=True)
+            r = sh([*C.gate_shell, cmd], cwd=path, check=False, timeout=timeout, group=True)
         if r.returncode:
             setup_failed = bool(setup) and _setup_failed(status)
         else:
@@ -216,7 +216,9 @@ def run_gate(db, i, path, merge=False):
         if status:
             _remove_status(status)
     output = r.stdout + r.stderr
-    gate_kind = classify_gate(r.returncode, output, setup_failed=setup_failed)
+    gate_kind = classify_gate(
+        r.returncode, output, shell=C.gate_shell[0], setup_failed=setup_failed
+    )
     if setup_failed:
         return False, f"gate setup failed (exit {r.returncode})\n{output[-2500:]}", gate_kind
     return False, f"Acceptance gate failed ({cmd}):\n{output[-2500:]}", gate_kind
