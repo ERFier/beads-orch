@@ -1,1 +1,0 @@
-Plans of spec folders are now checked against the `Spec tasks:` lines of the tickets they create: a task only the result claims, a line on an epic or a line with free text sends the plan back (BREAKING behaviour).
