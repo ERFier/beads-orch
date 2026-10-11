@@ -6,6 +6,8 @@ Plugins add kinds the same way (docs/extending.md).
 
 from __future__ import annotations
 
+from pathlib import PurePosixPath
+
 from . import specs
 from .agents import render, run_agent, ticket_context
 from .beads import (
@@ -363,6 +365,12 @@ def _process_meta(db, i, role, rc, s, kind_name):
         return _spec_gap(db, i, role, rc, s, res, gap, created)
     if kind_name == "plan":
         st.pop("created", None)
+        if ref and ref.repo == db:
+            lbl = specs.change_label(ref)
+            if lbl:
+                specs.label_change(db, lbl, {tid: issue(db, tid), **acc}, plan_tid=tid)
+            else:
+                log(f"{ref.key}: no change label for folder name {PurePosixPath(ref.path).name!r}")
         if ref:
             specs.record_plan(s, ref, db, tid, acc)
         bd_close(db, tid, f"Planned: {', '.join(created)}")
@@ -373,7 +381,38 @@ def _process_meta(db, i, role, rc, s, kind_name):
         if role_of(issue(db, tid)) == "replan":
             set_role(db, tid, "replan", "impl-complex")
         set_status(db, tid, "open")
+        _label_replan(db, tid, res)
     log(f"{tid}: {kind_name} done, created {res.get('created', [])}")
+
+
+def _label_replan(db, tid, res):
+    """Give a labelled ticket's replan sub-tickets its change label (REQ-40)."""
+    v = label_value(issue(db, tid), "change:")
+    if v is None or not specs.change_value_ok(v):
+        return
+    listed = res.get("created")
+    accepted: dict[str, dict] = {}
+    for x in specs.clean_ids(listed if isinstance(listed, list) else []):
+        if not x.startswith(tid + "."):
+            reason = "not a descendant"
+        else:
+            try:
+                i = issue(db, x)
+            except Exception as e:  # noqa: BLE001
+                reason, i = f"show failed: {e}", None
+            else:
+                reason = (
+                    f"resolves to {i.get('id')}"
+                    if i.get("id") != x
+                    else "closed"
+                    if i.get("status") == "closed"
+                    else ""
+                )
+        if reason:
+            log(f"{tid}: replan created id {x!r} not labelled: {reason}")
+        else:
+            accepted[x] = i
+    specs.label_change(db, f"change:{v}", accepted)
 
 
 def _spec_gap(db, i, role, rc, s, res, gap, created):

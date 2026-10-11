@@ -353,3 +353,27 @@ def test_wait_is_logged_once_per_descendant_set(workspace):
         out += ws.orch("run", "--once")
         ws.approve_all()
     assert out.count("waiting for open tickets below") == 1
+
+
+def test_plan_labels_its_tickets_and_the_archive_ticket(workspace):
+    ws = workspace()
+    add_change(ws)
+    tid = ws.orch("plan", "--repo", "csaf-toolkit", "--change", "add-json-export").strip()
+    ws.cycle(6)
+    labelled = ws.bd("csaf-toolkit", "list", "--all", "--label", "change:add-json-export")
+    ids = {x["id"] for x in labelled}
+    assert tid in ids
+    assert {x["id"] for x in change_tickets(ws).values()} <= ids
+    assert all(x["id"] in ids for x in archives(ws))
+    assert len(archives(ws)) == 1
+
+
+def test_failing_label_add_is_logged_and_the_plan_still_closes(workspace, monkeypatch):
+    ws = workspace()
+    add_change(ws)
+    tid = ws.orch("plan", "--repo", "csaf-toolkit", "--change", "add-json-export").strip()
+    monkeypatch.setenv("FAKE_BD_FAIL", f"label add {tid} change:add-json-export")
+    out = ws.orch("run", "--max", "1")
+    assert f"{tid}: could not add label change:add-json-export" in out, out
+    assert ws.issues("csaf-toolkit")[tid]["status"] == "closed"
+    assert "Traceback" not in out
