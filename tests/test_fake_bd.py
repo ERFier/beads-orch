@@ -193,7 +193,8 @@ def _run_sequence(bd_cmd: list, beads_dir: Path) -> list[tuple[int, Any]]:
     The sequence covers: create (with/without --parent), equal priorities, a non-ASCII title,
     update --status, close, label add/remove, dep add (with/without --type), remember,
     memories, ready, list, assignee/claim/reopen, list --all/--label-any, and show of a
-    missing id, close with open children, supersede, and list --label.
+    missing id, close with open children, supersede, list --label, and two notes
+    appends followed by an empty append (a no-op) and show.
     """
     env = os.environ | {"BEADS_DIR": str(beads_dir)}
     p = _PARITY_PREFIX
@@ -236,6 +237,10 @@ def _run_sequence(bd_cmd: list, beads_dir: Path) -> list[tuple[int, Any]]:
         ["supersede", f"{p}-004", "--with", f"{p}-999"],
         ["supersede", f"{p}-004"],
         ["show", f"{p}-999"],  # missing id
+        ["update", f"{p}-001", "--append-notes", "first"],
+        ["update", f"{p}-001", "--append-notes", "second line"],
+        ["update", f"{p}-001", "--append-notes", ""],  # no-op
+        ["show", f"{p}-001"],
     ]
     results = []
     for args in commands:
@@ -293,6 +298,10 @@ class TestFakeBdParity:
 
         py_results = _run_sequence(py_cmd, py_dir)
         go_results = _run_sequence(go_cmd, go_dir)
+
+        for results in (py_results, go_results):
+            assert results[-1][0] == 0
+            assert results[-1][1][0]["notes"] == "first\nsecond line"
 
         for step, (py_step, go_step) in enumerate(zip(py_results, go_results, strict=True)):
             assert py_step[0] == go_step[0], (
@@ -377,6 +386,50 @@ class TestFakeBdCallControls:
             )
 
         return run, env, beads_dir
+
+    @pytest.mark.parametrize("initial_notes", [None, "", "existing"])
+    def test_append_notes_with_status(self, fake, initial_notes):
+        """Append to absent, empty or populated notes while also updating status."""
+        run, _, beads_dir = fake
+        created = run("create", "Notes")
+        assert created.returncode == 0
+        issue_id = json.loads(created.stdout)["id"]
+        if initial_notes is not None:
+            db_file = beads_dir / "db.json"
+            db = json.loads(db_file.read_text(encoding="utf-8"))
+            db["i"][issue_id]["notes"] = initial_notes
+            db_file.write_text(json.dumps(db), encoding="utf-8")
+        updated = run("update", issue_id, "--append-notes", "first", "--status", "in_progress")
+        assert updated.returncode == 0
+        shown = run("show", issue_id)
+        assert shown.returncode == 0
+        issue = json.loads(shown.stdout)[0]
+        assert issue["notes"] == ("existing\nfirst" if initial_notes else "first")
+        assert issue["status"] == "in_progress"
+
+    @pytest.mark.parametrize("append_args", [[], ["--append-notes", ""], ["--append-notes"]])
+    @pytest.mark.parametrize("initial_notes", [None, "existing"])
+    def test_append_notes_noop(self, fake, append_args, initial_notes):
+        """Absent, empty and missing-value appends preserve notes and omit unused keys."""
+        run, _, beads_dir = fake
+        created = run("create", "Notes")
+        assert created.returncode == 0
+        issue_id = json.loads(created.stdout)["id"]
+        assert "notes" not in json.loads(created.stdout)
+        if initial_notes is not None:
+            assert run("update", issue_id, "--append-notes", initial_notes).returncode == 0
+        db_file = beads_dir / "db.json"
+        before = json.loads(db_file.read_text(encoding="utf-8"))
+        assert run("update", issue_id, *append_args).returncode == 0
+        assert json.loads(db_file.read_text(encoding="utf-8")) == before
+        for args in [("show", issue_id), ("list",)]:
+            result = run(*args)
+            assert result.returncode == 0
+            issue = json.loads(result.stdout)[0]
+            if initial_notes is None:
+                assert "notes" not in issue
+            else:
+                assert issue["notes"] == initial_notes
 
     @pytest.mark.parametrize("command", ["close", "supersede"])
     @pytest.mark.parametrize("status", ["open", "in_progress", "blocked"])
