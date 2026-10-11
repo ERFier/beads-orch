@@ -277,6 +277,16 @@ class Workspace:
                 break
 
 
+@pytest.fixture(autouse=True)
+def _scrub_orch_env(monkeypatch):
+    """Drop inherited ORCH_* variables, so a run under an orch gate or agent changes no result.
+
+    ORCH_TEST_* are the suite's own switches (e.g. ORCH_TEST_FAKE_BD) and stay.
+    """
+    for name in [k for k in os.environ if k.startswith("ORCH_") and not k.startswith("ORCH_TEST_")]:
+        monkeypatch.delenv(name)
+
+
 @pytest.fixture
 def workspace(tmp_path, monkeypatch):
     def make(plugin_files=(), extra_roles=""):
@@ -289,7 +299,6 @@ def workspace(tmp_path, monkeypatch):
         else:
             path = f"{bin_dir}{os.pathsep}{os.environ['PATH']}"
         monkeypatch.setenv("PATH", path)
-        monkeypatch.delenv("ORCH_CONFIG", raising=False)
         ws = tmp_path / "ws"
         for name, base in [
             ("sys", "main"),
