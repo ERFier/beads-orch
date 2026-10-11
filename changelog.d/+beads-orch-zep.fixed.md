@@ -1,0 +1,1 @@
+The fake `bd` used by the test suite (Python and Go) now serialises concurrent invocations with a lock and writes its store atomically, which fixes a flaky `test_archive_ticket_created_once_when_approve_saves_concurrently`.
