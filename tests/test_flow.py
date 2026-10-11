@@ -151,7 +151,6 @@ def test_replan_limit_sends_needs_human(workspace):
     assert "role:impl-complex" in i["labels"]  # role unchanged by the intercepted escalate
     assert "role:replan" not in i["labels"]
     assert "needs human — replan limit reached" in out
-    print(out)
     assert "escalated impl-simple → impl-complex" in out
 
 
@@ -194,7 +193,6 @@ def test_red_gate_escalates_simple_to_complex_to_replan(workspace):
         "1",
     )
     out = ws.orch("run", "--max", "4")
-    print(out)
     assert "escalated impl-simple → impl-complex" in out
     assert "escalated impl-complex → replan" in out
 
@@ -859,7 +857,6 @@ def test_red_gate_escalates_simple_to_complex(workspace):
     i = ws.issues("csaf-toolkit")[tid]
     assert "role:impl-complex" in i["labels"]
     assert "role:impl-simple" not in i["labels"]
-    print(out)
     assert "escalated impl-simple → impl-complex" in out
     state = json.loads((ws.root / "sys" / ".orchestra" / "state.json").read_text(encoding="utf-8"))
     ts = state["tickets"][f"csaf-toolkit:{tid}"]
