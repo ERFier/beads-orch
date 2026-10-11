@@ -2641,3 +2641,75 @@ def test_gate_setup_venv_and_absolute_gate_shell(workspace, tmp_path):
     merged = ws.issues("csaf-toolkit")[good]
     assert merged["status"] == "closed"
     assert "ready-to-merge" not in (merged.get("labels") or [])
+
+
+def test_ticket_with_open_sub_tickets_is_held_until_they_close(workspace, monkeypatch):
+    """Scenario: Replan with sub-tickets (the original waits, then runs as impl-complex)."""
+    monkeypatch.setenv("FAKE_REPLAN_SPLIT", "1")
+    ws = workspace()
+    tid = ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Add broken thing",
+        "-t",
+        "task",
+        "-l",
+        "role:impl-simple",
+        "-d",
+        "TEST: false",
+        "-p",
+        "1",
+    )["id"]
+    out = ws.orch("run", "--max", "5")
+    assert "escalated impl-complex → replan" in out
+    kids = [f"{tid}.1", f"{tid}.2"]
+    assert all(k in ws.issues("csaf-toolkit") for k in kids)
+    state_file = ws.sys / ".orchestra" / "state.json"
+    before = json.loads(state_file.read_text(encoding="utf-8"))["tickets"][f"csaf-toolkit:{tid}"]
+    held = ws.orch("run", "--once")
+    lines = [x for x in held.splitlines() if f"{tid}: held by open sub-tickets" in x]
+    assert f"{tid}: held by open sub-tickets: {kids[0]}, {kids[1]}" in lines[0]
+    texts = [x.split("] ", 1)[1] for x in lines]
+    assert all(a != b for a, b in zip(texts, texts[1:], strict=False)), "hold repeated"
+    assert ws.issues("csaf-toolkit")[tid]["status"] == "open"
+    after = json.loads(state_file.read_text(encoding="utf-8"))["tickets"][f"csaf-toolkit:{tid}"]
+    assert after == before
+    for k, v in ws.issues("csaf-toolkit").items():
+        if k.startswith(f"{tid}.") and v.get("status") != "closed":
+            ws.bd("csaf-toolkit", "close", k)
+    ws.orch("run", "--once")
+    assert "role:impl-complex" in ws.issues("csaf-toolkit")[tid]["labels"]
+    state = json.loads(state_file.read_text(encoding="utf-8"))["tickets"][f"csaf-toolkit:{tid}"]
+    assert state != before
+
+
+def test_sibling_id_with_the_same_digits_does_not_hold_a_ticket():
+    from beads_orch.beads import open_descendants
+
+    issues = [{"id": "x.20", "status": "open"}, {"id": "x.2.1", "status": "closed"}]
+    assert open_descendants("x.2", issues) == []
+    assert open_descendants("x.2", [*issues, {"id": "x.2.2", "status": "open"}]) == ["x.2.2"]
+
+
+def test_epic_with_open_child_is_not_held(workspace, monkeypatch):
+    from beads_orch import loop
+    from beads_orch.config import C
+
+    ws = workspace()
+    C.__init__()
+    C.load(ws.sys / "orch.toml")
+    monkeypatch.chdir(ws.sys)
+    monkeypatch.setenv("BEADS_DIR", str(ws.root / "csaf-toolkit" / ".beads"))
+    monkeypatch.setattr(loop, "all_dbs", lambda: ["csaf-toolkit"])
+    epic = {"id": "e-1", "issue_type": "epic", "status": "open", "labels": ["role:arch"]}
+    monkeypatch.setattr(loop, "ready", lambda db: [epic])
+    monkeypatch.setattr(loop, "issue", lambda db, t: epic)
+    monkeypatch.setattr(loop, "role_of", lambda i: "arch")
+    monkeypatch.setattr(loop, "level_of", lambda db: "repo")
+    monkeypatch.setitem(C.roles, "arch", {"level": "repo"})
+
+    def boom(db):
+        raise AssertionError("open_issues must not be read for an epic")
+
+    monkeypatch.setattr(loop, "open_issues", boom)
+    assert loop.next_ticket()[1] is epic
