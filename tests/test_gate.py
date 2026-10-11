@@ -70,6 +70,7 @@ from beads_orch import gitops  # noqa: E402
 def _gate_env(monkeypatch, setup):
     monkeypatch.setattr(gitops.C, "repos", {"r": {"gate_setup": setup}}, raising=False)
     monkeypatch.setattr(gitops.C, "general", {}, raising=False)
+    monkeypatch.setattr(gitops.C, "gate_shell", ["bash", "-lc"], raising=False)
 
 
 def _issue(cmd):
@@ -90,7 +91,7 @@ def test_run_gate_without_setup_argv_exact(monkeypatch, tmp_path):
     monkeypatch.setattr(gitops, "sh", fake_sh)
     monkeypatch.setattr(gitops.tempfile, "mkstemp", no_mkstemp)
     assert gitops.run_gate("r", _issue("pytest"), tmp_path) == (True, "", "code")
-    assert calls[0][0] == ["bash", "-lc", "pytest"]
+    assert calls[0][0] == [*gitops.C.gate_shell, "pytest"]
     assert calls[0][1].get("extra_env") is None
 
 
@@ -213,3 +214,55 @@ def test_test_cmd_merge_falls_back_to_test_line(monkeypatch):
 
     monkeypatch.setattr(gitops.C, "repos", {"r": {"test_command": ""}}, raising=False)
     assert gitops.test_cmd({"description": "TEST: `narrow`"}, "r", merge=True) == "narrow"
+
+
+# --- gate shell ---
+
+import shutil  # noqa: E402
+
+
+def test_run_gate_uses_configured_gate_shell(monkeypatch, tmp_path):
+    _gate_env(monkeypatch, "export A=1")
+    bash = shutil.which("bash")
+    monkeypatch.setattr(gitops.C, "gate_shell", [bash, "-lc"], raising=False)
+    seen = []
+    real = gitops.sh
+
+    def spy(argv, **kw):
+        seen.append(argv)
+        return real(argv, **kw)
+
+    monkeypatch.setattr(gitops, "sh", spy)
+    assert gitops.run_gate("r", _issue('test "$A" = 1'), tmp_path) == (True, "", "code")
+    assert seen == [[bash, "-lc", gate_script("export A=1", 'test "$A" = 1')]]
+
+
+def test_run_gate_default_shell_is_bash_lc(monkeypatch, tmp_path):
+    _gate_env(monkeypatch, "export A=1")
+    seen = []
+
+    def spy(argv, **kw):
+        seen.append((argv, kw))
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(gitops, "sh", spy)
+    gitops.run_gate("r", _issue("pytest"), tmp_path)
+    assert seen[0][0] == ["bash", "-lc", gate_script("export A=1", "pytest")]
+
+
+def test_run_gate_passes_shell_to_classify_gate(monkeypatch, tmp_path):
+    _gate_env(monkeypatch, "")
+    monkeypatch.setattr(gitops.C, "gate_shell", ["mysh", "-c"], raising=False)
+    monkeypatch.setattr(
+        gitops, "sh", lambda argv, **kw: subprocess.CompletedProcess(argv, 3, "out", "err")
+    )
+    rec = []
+
+    def classify(rc, output, **kw):
+        rec.append((rc, output, kw))
+        return "code"
+
+    monkeypatch.setattr(gitops, "classify_gate", classify)
+    ok, _, kind = gitops.run_gate("r", _issue("x"), tmp_path)
+    assert (ok, kind) == (False, "code")
+    assert rec == [(3, "outerr", {"shell": "mysh", "setup_failed": False})]

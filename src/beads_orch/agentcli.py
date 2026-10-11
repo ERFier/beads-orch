@@ -10,7 +10,7 @@ import tempfile
 from pathlib import Path
 
 from . import cli, hooks, util
-from .config import C
+from .config import C, ConfigError
 from .gitops import RESULT_NAME
 
 SUBCOMMANDS = ("ask", "backlog", "result")
@@ -191,7 +191,7 @@ def main(argv: list[str] | None = None) -> None:
                 cli.cmd_ask(a)
             else:
                 cli.cmd_backlog(a)
-    except InputError as e:
+    except (InputError, ConfigError) as e:
         print(f"orch-agent {a.cmd}: {e}", file=sys.stderr)
         sys.exit(2)
 
