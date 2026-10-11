@@ -90,6 +90,8 @@ if spec and "**repo architect**" in first and "refining" in first:
                               "-d", f"Spec: {ref}\nSpec tasks: {', '.join(later)}")["id"])
     if os.environ.get("FAKE_EPIC_SPEC_TASKS") and "." not in E:
         created.insert(0, E)  # simulate a planner that includes the epic in the created list
+    if os.environ.get("FAKE_PLAN_LIST_EPIC") and "." not in E:
+        created.insert(0, E)  # the epic is listed as created, without a Spec tasks line
     covered = ids if retry or followup else (todo + ([claim] if claim else []))
     res({"status": "done", "created": created, "spec_tasks_covered": covered}); sys.exit(0)
 if "**system planner**" in first:
