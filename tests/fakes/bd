@@ -95,7 +95,9 @@ elif c == "ready":
 elif c == "list":
     want = [l for l in opt("--label-any", "").split(",") if l]
     label = opt("--label")
-    out([i for i in d["i"].values() if ("--all" in a or i["status"] != "closed")
-         and (label is None or label in i["labels"])
-         and (not want or any(l in i["labels"] for l in want))])
+    rows = [i for i in d["i"].values() if ("--all" in a or i["status"] != "closed")
+            and (label is None or label in i["labels"])
+            and (not want or any(l in i["labels"] for l in want))]
+    lim = int(opt("--limit", "50"))  # like the real bd: 50 by default, 0 = unlimited
+    out(rows[:lim] if lim else rows)
 else: print("ok")

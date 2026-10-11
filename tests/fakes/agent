@@ -136,7 +136,13 @@ elif "**code reviewer**" in first:
     else:
         res({"status": "approved", "findings": []})
 elif "failed repeatedly" in first:
-    res({"status": "done", "created": []})
+    kids = []
+    if os.environ.get("FAKE_REPLAN_SPLIT"):
+        for n in (1, 2):
+            kid = bd("create", f"Sub {n} of {ctid or tid}", "-t", "task", "-l", "role:impl-simple",
+                     "--parent", ctid or tid, "-d", "TEST: true")
+            kids.append(kid["id"])
+    res({"status": "done", "created": kids})
 elif "You answer a question" in first:
     res({"status": "done", "option": "A", "answer": "per ADR-0001", "general": True, "escalate": False})
 else:

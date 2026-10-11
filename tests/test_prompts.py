@@ -193,3 +193,10 @@ def test_planner_and_replanner_first_lines_are_hard_coded():
         "Split it so it succeeds. You write no production code; plain `bd` commands act on "
         "this repo's database."
     )
+
+
+def test_the_replanner_does_not_make_the_original_depend_on_its_sub_tickets(workspace):
+    _load(workspace())
+    rendered = render({"prompt": "replanner.md"}, "csaf-toolkit", TICKET="x-1")
+    assert "bd dep add x-1" not in rendered
+    assert "bd dep add <later> <earlier>" in rendered

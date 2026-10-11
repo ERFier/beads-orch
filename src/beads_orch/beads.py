@@ -87,7 +87,9 @@ def set_role(db, tid, old, new):
 
 
 def open_issues(db):
-    d = bd(db, "list", js=True) or []
+    d = bd(db, "list", "--limit", "0", js=True)
+    if d is None:
+        raise RuntimeError(f"bd list in {db} returned no output")
     if isinstance(d, dict):
         d = d.get("issues", [])
     return [i for i in d if i.get("status") != "closed"]
