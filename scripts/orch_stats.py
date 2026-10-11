@@ -12,8 +12,11 @@ Developer tool, not part of the package. Read-only sources:
 
 Test time is the wall time of `pytest`/`ruff` shell calls the agents made themselves; orch's
 own gate is not logged and therefore not included. Cost is Claude Code's list-price estimate.
+Runs whose transcripts live on another host (the same logs, collected there with `--out`) are
+filled in with `--import-runs <that runs.csv>`.
 
-Usage: python scripts/orch_stats.py [--repo .] [--data-dir .orchestra] [--out DIR] [--markdown]
+Usage: python scripts/orch_stats.py [--repo .] [--data-dir .orchestra] [--import-runs CSV]
+                                    [--out DIR] [--markdown]
 """
 
 from __future__ import annotations
@@ -29,6 +32,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 TEST_CMD = re.compile(r"\b(pytest|ruff)\b")
+NO_REPLY = "no-reply"  # Claude Code writes "<synthetic>" messages when the model never answered
 REVIEW_OF = re.compile(r"Review of (\S+) on branch")
 
 
@@ -151,12 +155,32 @@ def add_claude(runs: list[dict], projects: Path) -> None:
                 r["cache_read"] += cr
                 r["cache_write"] += cw
                 r["output"] += o
-            names = {*filter(None, r["model"].split("+")), *s["models"]}
-            r["model"] = "+".join(sorted(names))
+            r["model"] = model_names(r["model"], *s["models"])
             r["cost_usd"] += s["usd"]
             r["test_s"] += s["test_s"]
             r["test_calls"] += s["test_calls"]
             r["transcript"] = "claude"
+
+
+def model_names(*names: str) -> str:
+    real = {n for m in names for n in m.split("+")} - {"", "<synthetic>", NO_REPLY}
+    return "+".join(sorted(real)) or NO_REPLY
+
+
+def import_runs(runs: list[dict], path: Path) -> None:
+    """Fill runs that have no transcript here from a runs.csv written elsewhere (same logs)."""
+    key = lambda r: (r["db"], r["ticket"], r["tool"], str(r["start"]))  # noqa: E731
+    by_key = {key(r): r for r in runs}
+    with open(path, newline="", encoding="utf-8") as fh:
+        for row in csv.DictReader(fh):
+            r = by_key.get(key(row))
+            if r is None or r["transcript"] or not row["transcript"]:
+                continue
+            for f in ("input", "cache_read", "cache_write", "output", "test_calls"):
+                r[f] = int(row[f])
+            r["cost_usd"], r["test_s"] = float(row["cost_usd"]), float(row["test_s"])
+            r["model"] = model_names(row["model"])
+            r["transcript"] = row["transcript"]
 
 
 def add_codex(runs: list[dict], sessions: Path) -> None:
@@ -270,6 +294,7 @@ def summary(tickets: list[dict], runs: list[dict]) -> dict:
     work = [t for t in tickets if t["kind"] in ("impl", "arch")]
     with_tok = [r for r in runs if r["transcript"]]
     minutes = [t["agent_min"] for t in work]
+    costed = [r for r in runs if r["cost_usd"]]
     tested = sum(r["test_s"] for r in with_tok) / max(1, sum(r["minutes"] * 60 for r in with_tok))
     first_time = sum(1 for t in work if t["runs"] == 1 and t["review_runs"] <= 1)
     return dict(
@@ -284,7 +309,8 @@ def summary(tickets: list[dict], runs: list[dict]) -> dict:
         agent_h=round(sum(r["minutes"] for r in runs) / 60, 1),
         median_min_per_ticket=round(statistics.median(minutes), 1) if minutes else "",
         test_share=f"{100 * tested:.0f}%" if with_tok else "",
-        cost_usd=round(sum(r["cost_usd"] for r in runs), 2) if with_tok else "",
+        no_reply=sum(1 for r in runs if r["model"] == NO_REPLY),
+        cost_usd=round(sum(r["cost_usd"] for r in costed), 2) if costed else "",
         output_mtok=round(sum(r["output"] for r in runs) / 1e6, 2),
         token_coverage=f"{len(with_tok)}/{len(runs)}",
     )
@@ -353,7 +379,9 @@ def kinds_of(runs: list[dict]) -> list[dict]:
                     runs=len(rr),
                     avg_min=round(statistics.mean(r["minutes"] for r in rr), 1),
                     test_min_per_run=round(statistics.mean(r["test_s"] for r in rr) / 60, 1),
-                    cost_per_run=round(statistics.mean(r["cost_usd"] for r in rr), 2),
+                    cost_per_run=round(statistics.mean(r["cost_usd"] for r in costed), 2)
+                    if (costed := [r for r in rr if r["cost_usd"]])
+                    else "",
                 )
             )
     return rows
@@ -385,12 +413,21 @@ def main() -> None:
     ap.add_argument("--data-dir", type=Path, help="orch data dir (default: <repo>/.orchestra)")
     ap.add_argument("--out", type=Path, help="write runs/tickets/epics/days/models CSV files here")
     ap.add_argument("--markdown", action="store_true", help="print the tables as Markdown")
+    ap.add_argument(
+        "--import-runs",
+        type=Path,
+        action="append",
+        default=[],
+        help="runs.csv from another host; fills runs whose transcript is only there",
+    )
     ap.add_argument("--min-tickets", type=int, default=2, help="epics listed in Markdown")
     a = ap.parse_args()
 
     runs = read_runs((a.data_dir or a.repo / ".orchestra") / "logs")
     add_claude(runs, Path.home() / ".claude" / "projects")
     add_codex(runs, Path.home() / ".codex" / "sessions")
+    for path in a.import_runs:
+        import_runs(runs, path)
     issues = read_issues(a.repo)
     tickets = tickets_of(runs, issues)
     epics, days = epics_of(tickets, runs, issues), days_of(tickets, runs)

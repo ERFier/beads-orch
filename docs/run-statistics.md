@@ -9,6 +9,15 @@ python scripts/orch_stats.py --repo . --markdown            # tables as Markdown
 python scripts/orch_stats.py --repo . --out /tmp/orch-stats # CSV: runs, tickets, epics, days, models, kinds
 ```
 
+The runs of 2026-10-06 to 2026-10-10 ran on a Windows host; their transcripts are only there. They were collected there with `--out` and are kept in [run-statistics/runs-windows-2026-10-06..10.csv](run-statistics/runs-windows-2026-10-06..10.csv). Pass that file on every update so those runs keep their tokens and test time:
+
+```bash
+python scripts/orch_stats.py --repo . --markdown \
+    --import-runs docs/run-statistics/runs-windows-2026-10-06..10.csv
+```
+
+On Windows, run the script with `PYTHONUTF8=1` so ticket titles print on any console code page.
+
 Add a new dated section with the tables and what changed; keep the older ones.
 
 ## What the numbers mean
@@ -19,54 +28,61 @@ Add a new dated section with the tables and what changed; keep the older ones.
 - **First time right:** work tickets done with one run and at most one review run.
 - **Median min per ticket:** agent minutes of the ticket's own runs plus its review runs.
 - **Test share:** time of the `pytest`/`ruff` shell calls agents made themselves, as a share of the agent time of runs with a transcript. orch's own gate after each run and the merge gate are **not** included: they are not logged.
-- **Cost:** Claude Code's list-price estimate from the transcript's last `cost-state` row. This workspace runs on subscriptions, so read it as a relative measure. Codex runs have tokens but no cost.
-- **Token coverage:** runs whose transcript was found. The local transcript store starts on 2026-10-10 01:16 UTC (every project, interactive sessions included), so older epics have durations and retries but no tokens.
+- **No reply:** runs in which the model never answered (Claude Code wrote only `<synthetic>` messages, model `no-reply`); they last a few seconds and count as runs and retries like any other.
+- **Cost:** Claude Code's list-price estimate from the transcript's last `cost-state` row. This workspace runs on subscriptions, so read it as a relative measure. The Windows transcripts (before 2026-10-10) and Codex runs have no cost row, so cost covers only the runs since then; an epic that spans both shows only the later part.
+- **Token coverage:** runs whose transcript was found, here or in the imported Windows file.
 
-## Snapshot 2026-10-11 (orch 0.4.0)
+## Snapshot 2026-10-11 (orch 0.4.0, Windows transcripts merged)
 
 ### By epic
 
-| epic | title | start | wall_h | work_tickets | runs | retries | first_time_right | runs_per_ticket | reviews_per_ticket | agent_h | median_min_per_ticket | test_share | cost_usd | output_mtok | token_coverage |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| beads-orch-6rs | Make orch init project-neutral and single-repo by defau | 2026-10-06 | 43.5 | 13 | 72 | 48 | 11/13 | 4.69 | 0.85 | 8.1 | 8.5 |  |  | 0.0 | 0/72 |
-| beads-orch-7gh | Replace fake bd with native Go binary in tests | 2026-10-06 | 20.0 | 14 | 39 | 9 | 10/14 | 1.64 | 1.14 | 2.5 | 9.1 |  |  | 0.0 | 0/39 |
-| beads-orch-lj3 | Add CI integrity job for committed fake-bd binaries | 2026-10-07 | 2.7 | 4 | 10 | 2 | 3/4 | 1.5 | 0.75 | 0.4 | 4.4 |  |  | 0.0 | 0/10 |
-| beads-orch-msa | Verify committed fake-bd integrity at execution time (R | 2026-10-07 | 1.6 | 2 | 4 | 0 | 2/2 | 1.0 | 1.0 | 0.3 | 9.7 |  |  | 0.0 | 0/4 |
-| beads-orch-782 | Add loop safeguards for escalation, environment, lifecy | 2026-10-07 | 53.8 | 37 | 153 | 43 | 18/37 | 2.16 | 1.92 | 18.2 | 21.7 | 51% | 4.3 | 0.07 | 13/153 |
-| beads-orch-xgb | Make orch.lock stale-takeover single-winner (REQ-7) | 2026-10-08 | 17.9 | 6 | 28 | 18 | 2/6 | 4.0 | 0.67 | 7.5 | 11.4 |  |  | 0.0 | 0/28 |
-| beads-orch-dwb | Replace the orch.lock presence lock with an OS file loc | 2026-10-09 | 2.9 | 4 | 9 | 3 | 2/4 | 1.75 | 0.5 | 1.5 | 23.2 |  |  | 0.0 | 0/9 |
-| beads-orch-kda | Harden the agent contract against confinement and lifec | 2026-10-10 | 16.8 | 43 | 93 | 7 | 37/43 | 1.16 | 0.91 | 6.0 | 4.9 | 44% | 41.48 | 0.68 | 92/93 |
-| beads-orch-wej | Make the acceptance gate test the right code | 2026-10-11 | 5.8 | 20 | 42 | 2 | 18/20 | 1.1 | 0.95 | 4.0 | 10.2 | 77% | 16.39 | 0.27 | 42/42 |
-| beads-orch-0xl | Make plans complete, traceable and finished only when d | 2026-10-11 | 1.9 | 7 | 17 | 3 | 4/7 | 1.43 | 0.86 | 1.4 | 10.4 | 58% | 10.41 | 0.18 | 17/17 |
+| epic | title | start | wall_h | work_tickets | runs | retries | first_time_right | runs_per_ticket | reviews_per_ticket | agent_h | median_min_per_ticket | test_share | no_reply | cost_usd | output_mtok | token_coverage |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| beads-orch-6rs | Make orch init project-neutral and single-repo by defau | 2026-10-06 | 43.5 | 13 | 72 | 48 | 11/13 | 4.69 | 0.85 | 8.1 | 8.5 | 59% | 0 |  | 0.57 | 70/72 |
+| beads-orch-7gh | Replace fake bd with native Go binary in tests | 2026-10-06 | 20.0 | 14 | 39 | 9 | 10/14 | 1.64 | 1.14 | 2.5 | 9.1 | 33% | 0 |  | 0.34 | 35/39 |
+| beads-orch-lj3 | Add CI integrity job for committed fake-bd binaries | 2026-10-07 | 2.7 | 4 | 10 | 2 | 3/4 | 1.5 | 0.75 | 0.4 | 4.4 | 27% | 0 |  | 0.06 | 8/10 |
+| beads-orch-msa | Verify committed fake-bd integrity at execution time (R | 2026-10-07 | 1.6 | 2 | 4 | 0 | 2/2 | 1.0 | 1.0 | 0.3 | 9.7 | 37% | 0 |  | 0.05 | 4/4 |
+| beads-orch-782 | Add loop safeguards for escalation, environment, lifecy | 2026-10-07 | 53.8 | 37 | 153 | 43 | 18/37 | 2.16 | 1.92 | 18.2 | 21.7 | 39% | 36 | 4.3 | 2.11 | 145/153 |
+| beads-orch-xgb | Make orch.lock stale-takeover single-winner (REQ-7) | 2026-10-08 | 17.9 | 6 | 28 | 18 | 2/6 | 4.0 | 0.67 | 7.5 | 11.4 | 37% | 4 |  | 0.84 | 28/28 |
+| beads-orch-dwb | Replace the orch.lock presence lock with an OS file loc | 2026-10-09 | 2.9 | 4 | 9 | 3 | 2/4 | 1.75 | 0.5 | 1.5 | 23.2 | 23% | 0 |  | 0.16 | 9/9 |
+| beads-orch-kda | Harden the agent contract against confinement and lifec | 2026-10-10 | 16.8 | 43 | 93 | 7 | 37/43 | 1.16 | 0.91 | 6.0 | 4.9 | 44% | 0 | 41.48 | 0.68 | 92/93 |
+| beads-orch-wej | Make the acceptance gate test the right code | 2026-10-11 | 5.8 | 20 | 42 | 2 | 18/20 | 1.1 | 0.95 | 4.0 | 10.2 | 77% | 0 | 16.39 | 0.27 | 42/42 |
+| beads-orch-0xl | Make plans complete, traceable and finished only when d | 2026-10-11 | 8.2 | 24 | 60 | 8 | 16/24 | 1.33 | 1.12 | 5.1 | 11.2 | 77% | 0 | 23.81 | 0.39 | 60/60 |
 
 ### By day of first run
 
-| day | work_tickets | runs | retries | first_time_right | runs_per_ticket | reviews_per_ticket | agent_h | median_min_per_ticket | test_share | cost_usd | output_mtok | token_coverage |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| 2026-10-06 | 3 | 52 | 46 | 1/3 | 16.33 | 0.33 | 6.7 | 10.5 |  |  | 0.0 | 0/52 |
-| 2026-10-07 | 41 | 100 | 22 | 32/41 | 1.54 | 0.98 | 8.3 | 8.4 |  |  | 0.0 | 0/100 |
-| 2026-10-08 | 21 | 80 | 52 | 7/21 | 3.48 | 2.0 | 13.1 | 15.0 |  |  | 0.0 | 0/80 |
-| 2026-10-09 | 20 | 96 | 7 | 12/20 | 1.35 | 1.15 | 13.2 | 25.2 |  |  | 0.0 | 0/96 |
-| 2026-10-10 | 56 | 126 | 10 | 47/56 | 1.18 | 0.91 | 8.7 | 5.0 | 48% | 53.5 | 0.84 | 123/126 |
-| 2026-10-11 | 29 | 65 | 5 | 24/29 | 1.17 | 0.93 | 6.3 | 10.5 | 70% | 30.0 | 0.49 | 65/65 |
+| day | work_tickets | runs | retries | first_time_right | runs_per_ticket | reviews_per_ticket | agent_h | median_min_per_ticket | test_share | no_reply | cost_usd | output_mtok | token_coverage |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 2026-10-06 | 3 | 52 | 46 | 1/3 | 16.33 | 0.33 | 6.7 | 10.5 | 58% | 0 |  | 0.49 | 52/52 |
+| 2026-10-07 | 41 | 100 | 22 | 32/41 | 1.54 | 0.98 | 8.3 | 8.4 | 38% | 0 |  | 1.21 | 84/100 |
+| 2026-10-08 | 21 | 80 | 52 | 7/21 | 3.48 | 2.0 | 13.1 | 15.0 | 31% | 25 |  | 1.63 | 80/80 |
+| 2026-10-09 | 20 | 96 | 7 | 12/20 | 1.35 | 1.15 | 13.2 | 25.2 | 41% | 19 |  | 1.45 | 96/96 |
+| 2026-10-10 | 56 | 126 | 10 | 47/56 | 1.18 | 0.91 | 8.7 | 5.0 | 46% | 0 | 53.5 | 0.87 | 125/126 |
+| 2026-10-11 | 47 | 110 | 10 | 37/47 | 1.21 | 1.04 | 10.3 | 11.2 | 76% | 0 | 43.81 | 0.71 | 110/110 |
 
 ### By tool and model
 
 | tool_model | runs | avg_min | cost_per_run | output_ktok_per_run | input_mtok_per_run | cache_hit | test_min_per_run |
 |---|---|---|---|---|---|---|---|
-| claude-opus (claude-opus-5-5) | 84 | 3.3 | 0.71 | 9.8 | 0.63 | 92% | 1.6 |
+| claude-opus (claude-opus-4-8) | 115 | 5.2 |  | 14.7 | 0.86 | 92% | 0.9 |
+| claude-opus (claude-opus-5-5) | 100 | 3.4 | 0.66 | 8.9 | 0.6 | 92% | 1.8 |
+| claude-opus (no-reply) | 29 | 0.1 |  | 0.0 | 0.0 | 0% | 0.0 |
+| claude-opus-readonly (claude-opus-4-8) | 2 | 1.9 |  | 7.7 | 0.25 | 87% | 0.0 |
 | claude-opus-readonly (claude-opus-5-5) | 1 | 0.8 | 0.39 | 4.4 | 0.3 | 89% | 0.0 |
-| claude-sonnet (claude-sonnet-5-5) | 100 | 5.7 | 0.23 | 4.9 | 0.51 | 93% | 3.7 |
+| claude-sonnet (claude-opus-4-8+claude-sonnet-4-6) | 1 | 29.2 |  | 135.9 | 10.99 | 95% | 45.2 |
+| claude-sonnet (claude-sonnet-4-6) | 152 | 12.0 |  | 19.5 | 1.45 | 96% | 5.4 |
+| claude-sonnet (claude-sonnet-5-5) | 129 | 5.8 | 0.24 | 4.9 | 0.53 | 94% | 4.0 |
+| claude-sonnet (no-reply) | 15 | 0.1 |  | 0.0 | 0.0 | 0% | 0.0 |
 | codex (gpt-6.1-sol) | 3 | 6.0 |  | 6.4 | 1.21 | 97% | 0.0 |
 
 ### By run kind
 
 | kind | runs | avg_min | test_min_per_run | cost_per_run |
 |---|---|---|---|---|
-| impl | 84 | 5.4 | 3.3 | 0.25 |
-| review | 78 | 3.5 | 2.4 | 0.35 |
-| plan | 10 | 5.3 | 0.1 | 1.88 |
-| arch | 16 | 5.1 | 2.4 | 1.02 |
+| impl | 289 | 8.7 | 4.3 | 0.26 |
+| review | 200 | 3.6 | 1.8 | 0.35 |
+| plan | 23 | 6.4 | 0.0 | 1.88 |
+| arch | 35 | 5.3 | 1.9 | 1.02 |
 
 ### Most runs per ticket
 
@@ -85,8 +101,12 @@ Add a new dated section with the tables and what changed; keep the older ones.
 
 ### Reading
 
-- **Retries collapsed.** Runs per work ticket went from 2.2–4.7 (`6rs`, `782`, `xgb`) to about 1.1 (`kda`, `wej`); first time right rose from about 50% to 86–90%. The long chains (`6rs.1` 46 runs, `xgb.2` 15, `782.23` 13 runs and 9 reviews) all date from before the loop safeguards and agent hardening; since 2026-10-10 no ticket needed more than two runs.
-- **Wall time per change dropped.** `782` (37 work tickets) took 54 h from first to last run, `wej` (20) took 5.8 h.
-- **Tests dominate agent time.** In `wej` 77% of agent time went to tests the agents ran themselves (the suite has grown to ~4 min, 916 tests, and agents run it several times); orch's attempt gate and merge gate come on top. This is the case for the gate-efficiency candidates (`beads-orch-1zt` per-attempt gate, `beads-orch-74p` e2e marker).
-- **Sonnet runs longer than Opus** (5.7 vs 3.3 min per run), mostly because it runs more tests (3.7 vs 1.6 min); Opus costs about 3× per run. Plans are the most expensive runs (about $1.9 each), but rare.
-- **Gaps:** orch's gate durations, the cause of a retry and token totals are not recorded by orch itself; `beads-orch-igz` (run journal) has a note on what to record so these numbers no longer depend on transcripts.
+The switch to the Linux devcontainer on 2026-10-10 also switched the models (last Opus 4.8 / Sonnet 4.6 run 00:32 UTC, first Opus 5.5 / Sonnet 5.5 run 01:42 UTC) and came with orch's loop safeguards (`782`) and agent hardening (`kda`). The before/after numbers below measure all three together; this data cannot separate them.
+
+- **Retries collapsed.** Runs per work ticket went from 2.2–4.7 (`6rs`, `782`, `xgb`) to about 1.1–1.3 (`kda`, `wej`, `0xl`); first time right rose from about 50% to 67–90%. The long chains (`6rs.1` 46 runs, `xgb.2` 15, `782.23` 13 runs and 9 reviews) all date from before; since 2026-10-10 no ticket needed more than two runs.
+- **No-reply runs inflated the old retries.** 44 runs between 2026-10-08 13:54 and 2026-10-09 01:14 UTC got no answer from the model and ended within seconds (`782` 36, `xgb` 4, `22l` 4); orch retried them every few seconds. 23 of them count as retries of work tickets (`782` 15 of its 43, `xgb` 4 of 18), the rest as review runs. None since then.
+- **Wall time per change dropped.** `782` (37 work tickets) took 54 h from first to last run, `wej` (20) 5.8 h, `0xl` (24) 8.2 h so far.
+- **Runs got shorter and leaner with the new models.** Sonnet: 12.0 → 5.8 min, 19.5 → 4.9 k output tokens and 1.45 → 0.53 M input tokens per run. Opus: 5.2 → 3.4 min and 14.7 → 8.9 k output tokens per run. Cache hit rates stayed at 92–96%.
+- **Tests take a growing share of agent time:** 31–59% per day before 2026-10-10, 46% on 2026-10-10 and 76–77% in `wej` and `0xl` (the suite has grown to ~4 min, 916 tests, and agents run it several times); orch's attempt gate and merge gate come on top. This is the case for the gate-efficiency candidates (`beads-orch-1zt` per-attempt gate, `beads-orch-74p` e2e marker).
+- **Sonnet runs longer than Opus** (5.8 vs 3.4 min per run on 5.5), mostly because it runs more tests (4.0 vs 1.8 min); Opus costs about 3× per run. Plans are the most expensive runs (about $1.9 each), but rare.
+- **Gaps:** orch's gate durations, the cause of a retry and token totals are not recorded by orch itself; `beads-orch-igz` (run journal) has a note on what to record so these numbers no longer depend on transcripts on whichever host ran the agent.
