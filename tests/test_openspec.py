@@ -148,7 +148,14 @@ def test_revised_change_is_planned_as_a_delta(workspace):
     assert ws.issues("csaf-toolkit")[tid]["status"] == "closed"
     now = change_tickets(ws)
     assert now["Implement spec task 1.1"]["status"] == "closed"  # withdrawn
-    assert now["Implement spec task 1.2"]["status"] == "closed"  # superseded
+    old = now["Implement spec task 1.2"]
+    assert old["status"] == "closed"  # superseded, and the lifecycle guard left it closed
+    new_id = next(
+        i
+        for i, x in ws.issues("csaf-toolkit").items()
+        if x["title"] == "Implement revised spec task 1.2"
+    )
+    assert [new_id, "supersedes"] in old["links"]
     assert now["Implement spec task 2.1"]["status"] == "open"  # unchanged, untouched
     assert {"Implement revised spec task 1.2", "Implement revised spec task 2.2"} <= set(now)
     assert sum(t.startswith("Implement spec task 2.1") for t in now) == 1  # nothing duplicated
