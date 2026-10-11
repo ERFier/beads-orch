@@ -110,7 +110,11 @@ def title_of(ref: Ref) -> str:
     text = git(
         "show", f"{base_of(ref.repo)}:{ref.path}/{fmt.MARKER}", cwd=repo_path(ref.repo), check=False
     ).stdout
-    return fmt.title(text) or PurePosixPath(ref.path).name
+    name = PurePosixPath(ref.path).name
+    heading = fmt.title(text)
+    if not heading or heading.lower() in fmt.TEMPLATE_HEADINGS:
+        return name
+    return f"{name}: {heading}"
 
 
 def base_commit(repo: str) -> str:
@@ -357,6 +361,7 @@ def record_plan(s, ref: Ref, db, plan_tid, acc: dict[str, dict]):
     rec["format"] = format_of_folder(snapshot_dir(ref))
     rec["tasks"] = tasks_of(snapshot_dir(ref))
     rec["commit"] = base_commit(ref.repo)
+    rec["tickets"] = recorded_tasks(rec, rec["tasks"])  # REQ-37: only task keys are kept
     for tid, i in acc.items():
         if is_epic(i) or root_of(tid) is None:
             continue  # epics are closed by _finish; recording them here causes a deadlock

@@ -221,3 +221,34 @@ def test_removed_task_needs_withdrawal(folder, monkeypatch):
     monkeypatch.setattr(specs, "record", lambda _s, _r: rec)
     assert specs.coverage(folder, "db", {}, {}, {}).missing == ["3.1"]
     assert not specs.coverage(folder, "db", {"spec_tasks_withdrawn": ["3.1"]}, {}, {})
+
+
+@pytest.mark.parametrize(
+    ("fmt", "path", "text", "expected"),
+    [
+        (
+            "openspec",
+            "openspec/changes/add-json-export",
+            "# Proposal: Export as JSON\n",
+            "add-json-export: Export as JSON",
+        ),
+        (
+            "speckit",
+            "specs/003-account-deletion",
+            "# Feature Specification: Account deletion\n",
+            "003-account-deletion: Account deletion",
+        ),
+        ("openspec", "openspec/changes/plan-integrity", "# Change\n", "plan-integrity"),
+        ("openspec", "openspec/changes/plan-integrity", "no heading\n", "plan-integrity"),
+        ("openspec", "openspec/changes/plan-integrity", "# PROPOSAL\n", "plan-integrity"),
+    ],
+)
+def test_title_of_uses_folder_name(monkeypatch, fmt, path, text, expected):
+    class Out:
+        stdout = text
+
+    monkeypatch.setattr(specs, "format_on_base", lambda ref: fmt)
+    monkeypatch.setattr(specs, "base_of", lambda repo: "develop")
+    monkeypatch.setattr(specs, "repo_path", lambda repo: ".")
+    monkeypatch.setattr(specs, "git", lambda *a, **k: Out())
+    assert specs.title_of(specs.Ref("r", path)) == expected
