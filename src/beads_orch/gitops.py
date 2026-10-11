@@ -142,6 +142,14 @@ def test_cmd(i, db):
     return C.repos[db].get("test_command", "")
 
 
+def gate_script(setup: str, command: str) -> str:
+    """The script for the gate shell (ADR-0011 Decision 1); `command` if setup is empty."""
+    if not setup:
+        return command
+    fail = '} || { s=$?; printf setup > "$ORCH_GATE_STATUS"; exit "$s"; }'
+    return f"{{ {setup}\n{fail}\n{command}"
+
+
 def run_gate(db, i, path):
     """Run the acceptance gate. Returns (ok, why, gate_kind).
 
