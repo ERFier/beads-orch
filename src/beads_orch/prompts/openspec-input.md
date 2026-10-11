@@ -20,6 +20,7 @@ Use it like this:
 4. **tasks.md is a checklist of what must be covered, not the ticket list.** Build tickets in the mandatory format and size them for the roles; one task may become several tickets, several small tasks one ticket. Every ticket description gets two extra lines:
    `Spec: $SPEC_REF`
    `Spec tasks: 1.1, 1.2`
+   The `Spec tasks:` line holds only task ids of tasks.md separated by commas, or `none (<reason>)` for a ticket that covers no task; no other text. The epic gets no `Spec tasks:` line. A task a human must do becomes a ticket labelled `human-task`. orch adds the `change:` label itself, so do not add it.
    Task groups (1., 2., …) become dependencies where the later group builds on the earlier one.
 5. **Do not change the change folder or the living specs**, and do not run `/opsx:apply`, `/opsx:sync` or `/opsx:archive`. The dispatcher archives the change with the OpenSpec CLI once every ticket is merged, which updates the living specs through a reviewed branch.
 6. **At the system level**, put `Spec: $SPEC_REF` and the relevant `Spec tasks:` lines into every work package description.
@@ -29,4 +30,4 @@ In the result file, account for every task number listed above:
 "spec_tasks_covered": ["1.1", "1.2"],
 "spec_tasks_skipped": [{"id": "2.3", "reason": "already implemented in ..."}]
 ```
-The dispatcher checks this against tasks.md and sends the plan back if a task is missing.
+orch reads the `Spec tasks:` lines of the tickets you created. A task counts as covered only when a ticket with a role or `human-task` label (not the epic) names it, and an invalid line sends the plan back.

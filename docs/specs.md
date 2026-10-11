@@ -38,8 +38,8 @@ Without `--repo`, the folder is planned at the system level (cross-repo work): t
 
 1. **`orch plan`** checks that the folder is on the repo's base branch, recognises its format, and creates a planning ticket with a `Spec:` line.
 2. **The planner** gets the format's input section (`openspec-input.md` or `spec-kit-input.md`, both overridable). For OpenSpec this includes the living specs of the touched capabilities, so the planner knows the current behaviour.
-3. **Each ticket** carries `Spec:` and `Spec tasks:` lines, so you can trace it back to the tasks it covers.
-4. **Coverage check.** The plan must account for every task: covered, or skipped with a reason. Otherwise it is sent back with the gap and the tickets already created.
+3. **Each ticket** carries `Spec:` and `Spec tasks:` lines. The `Spec tasks:` line holds only task ids of tasks.md separated by commas (`Spec tasks: 1.1, 1.2`), or `none (<reason>)` for a ticket that covers no task; any other text is invalid. A task a human must do becomes a ticket labelled `human-task`. The epic gets no `Spec tasks:` line, and orch adds the `change:` label itself.
+4. **Coverage check.** orch reads the `Spec tasks:` lines of the tickets the planner created and checks them against tasks.md. A task counts as covered only when a ticket with a role or `human-task` label (not the epic) names it, or the planner skips it with a reason in `spec_tasks_skipped`. `spec_tasks_covered` in the result alone no longer counts. If a task is missing, or a line is invalid (on an epic, or with free text), the plan is sent back with the finding, which names the offending ticket and line, and the tickets already created.
 5. **orch records** the task texts, the base commit, and which ticket covers which task.
 
 ## Revising a folder: delta plans
