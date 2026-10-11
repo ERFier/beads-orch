@@ -58,3 +58,141 @@ def test_trailing_backslash_setup(tmp_path):
     code, _ = run(tmp_path, "true \\", "touch marker")
     assert code != 0
     assert not (tmp_path / "marker").exists()
+
+
+# --- run_gate / status file ---
+
+import tempfile  # noqa: E402
+
+from beads_orch import gitops  # noqa: E402
+
+
+def _gate_env(monkeypatch, setup):
+    monkeypatch.setattr(gitops.C, "repos", {"r": {"gate_setup": setup}}, raising=False)
+    monkeypatch.setattr(gitops.C, "general", {}, raising=False)
+
+
+def _issue(cmd):
+    return {"description": f"TEST: {cmd}"}
+
+
+def test_run_gate_without_setup_argv_exact(monkeypatch, tmp_path):
+    _gate_env(monkeypatch, "")
+    calls = []
+
+    def fake_sh(argv, **kw):
+        calls.append((argv, kw))
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    def no_mkstemp(*a, **k):
+        raise AssertionError("mkstemp called")
+
+    monkeypatch.setattr(gitops, "sh", fake_sh)
+    monkeypatch.setattr(gitops.tempfile, "mkstemp", no_mkstemp)
+    assert gitops.run_gate("r", _issue("pytest"), tmp_path) == (True, "", "code")
+    assert calls[0][0] == ["bash", "-lc", "pytest"]
+    assert calls[0][1].get("extra_env") is None
+
+
+def test_run_gate_setup_composes_and_passes(monkeypatch, tmp_path):
+    _gate_env(monkeypatch, "export A=1")
+    seen = []
+    real = gitops.sh
+
+    def spy(argv, **kw):
+        seen.append(argv)
+        return real(argv, **kw)
+
+    monkeypatch.setattr(gitops, "sh", spy)
+    cmd = 'test "$A" = 1'
+    assert gitops.run_gate("r", _issue(cmd), tmp_path) == (True, "", "code")
+    assert seen[0][-1] == gate_script("export A=1", cmd)
+
+
+def test_run_gate_setup_failure_is_env_and_file_removed(monkeypatch, tmp_path):
+    _gate_env(monkeypatch, "false")
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    ok, why, kind = gitops.run_gate("r", _issue("true"), tmp_path)
+    assert (ok, kind) == (False, "env")
+    assert why.startswith("gate setup failed (exit 1)")
+    assert not list(tmp_path.glob("orch-gate-status-*"))
+
+
+def test_run_gate_command_failure_after_setup_is_code(monkeypatch, tmp_path):
+    _gate_env(monkeypatch, "true")
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    ok, why, kind = gitops.run_gate("r", _issue("false"), tmp_path)
+    assert (ok, kind) == (False, "code")
+    assert why.startswith("Acceptance gate failed")
+    assert not list(tmp_path.glob("orch-gate-status-*"))
+
+
+def test_run_gate_timeout_removes_file(monkeypatch, tmp_path):
+    _gate_env(monkeypatch, "true")
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+
+    def boom(argv, **kw):
+        raise subprocess.TimeoutExpired(argv, 1)
+
+    monkeypatch.setattr(gitops, "sh", boom)
+    ok, why, kind = gitops.run_gate("r", _issue("true"), tmp_path)
+    assert (ok, kind) == (False, "code") and "timed out" in why
+    assert not list(tmp_path.glob("orch-gate-status-*"))
+
+
+def test_run_gate_mkstemp_oserror_propagates(monkeypatch, tmp_path):
+    _gate_env(monkeypatch, "true")
+    called = []
+
+    def bad(*a, **k):
+        raise OSError("no space")
+
+    monkeypatch.setattr(gitops.tempfile, "mkstemp", bad)
+    monkeypatch.setattr(gitops, "sh", lambda *a, **k: called.append(1))
+    with pytest.raises(OSError):
+        gitops.run_gate("r", _issue("true"), tmp_path)
+    assert not called
+
+
+@pytest.mark.parametrize(
+    "content,expected",
+    [("SETUP", False), ("setupx", False), ("", False), ("setup", True), ("setup\n", True)],
+)
+def test_setup_failed_content(tmp_path, content, expected):
+    f = tmp_path / "s"
+    f.write_text(content)
+    assert gitops._setup_failed(str(f)) is expected
+
+
+def test_setup_failed_missing_and_directory(tmp_path):
+    assert gitops._setup_failed(str(tmp_path / "nope")) is False
+    assert gitops._setup_failed(str(tmp_path)) is False
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="POSIX only")
+def test_setup_failed_fifo_does_not_block(tmp_path):
+    fifo = tmp_path / "f"
+    os.mkfifo(fifo)
+    import time
+
+    t = time.monotonic()
+    assert gitops._setup_failed(str(fifo)) is False
+    assert time.monotonic() - t < 5
+
+
+def test_remove_status_directory_logs(tmp_path, capsys):
+    d = tmp_path / "d"
+    d.mkdir()
+    (d / "x").write_text("1")
+    gitops._remove_status(str(d))
+    assert "gate status file not removed" in capsys.readouterr().out
+
+
+def test_remove_status_symlink_keeps_target(tmp_path):
+    target = tmp_path / "t"
+    target.write_text("keep")
+    link = tmp_path / "l"
+    link.symlink_to(target)
+    gitops._remove_status(str(link))
+    assert not link.exists() and not link.is_symlink()
+    assert target.read_text() == "keep"
