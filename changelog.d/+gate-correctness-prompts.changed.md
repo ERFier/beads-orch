@@ -1,1 +1,0 @@
-The bundled planner and replanner prompts treat a ticket's `TEST:` line as a test selection that runs after the repo's `gate_setup` and show `gate_setup` in the repo overview; owners of custom prompts should adopt the same wording.
