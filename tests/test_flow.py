@@ -2713,3 +2713,77 @@ def test_epic_with_open_child_is_not_held(workspace, monkeypatch):
 
     monkeypatch.setattr(loop, "open_issues", boom)
     assert loop.next_ticket()[1] is epic
+
+
+def _next_ticket_in_process(ws, monkeypatch):
+    from beads_orch import loop
+    from beads_orch.config import C
+
+    C.__init__()
+    C.load(ws.sys / "orch.toml")
+    monkeypatch.chdir(ws.sys)
+    monkeypatch.setattr(loop, "all_dbs", lambda: ["csaf-toolkit"])
+    monkeypatch.setattr(loop, "_HELD", {})
+    return loop
+
+
+def _parent_with_children(ws, n):
+    tid = ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Parent",
+        "-t",
+        "task",
+        "-l",
+        "role:impl-simple",
+        "-d",
+        "TEST: true",
+    )["id"]
+    for k in range(n):
+        ws.bd(
+            "csaf-toolkit", "create", f"Kid {k}", "-t", "task", "--parent", tid, "-d", "TEST: true"
+        )
+    return tid
+
+
+def test_hold_is_logged_once_per_descendant_set_across_passes(workspace, monkeypatch, capsys):
+    ws = workspace()
+    loop = _next_ticket_in_process(ws, monkeypatch)
+    tid = _parent_with_children(ws, 2)
+    for _ in range(3):
+        assert loop.next_ticket()[1] is None
+    out = capsys.readouterr().out
+    assert out.count(f"{tid}: held by open sub-tickets: {tid}.1, {tid}.2") == 1
+    ws.bd("csaf-toolkit", "create", "Kid 3", "-t", "task", "--parent", tid, "-d", "TEST: true")
+    assert loop.next_ticket()[1] is None
+    assert loop.next_ticket()[1] is None
+    out = capsys.readouterr().out
+    assert out.count(f"{tid}: held by open sub-tickets: {tid}.1, {tid}.2, {tid}.3") == 1
+    for k in (1, 2, 3):
+        ws.bd("csaf-toolkit", "close", f"{tid}.{k}")
+    assert loop.next_ticket()[1]["id"] == tid
+
+
+def test_hold_sees_children_beyond_the_default_list_limit(workspace, monkeypatch):
+    ws = workspace()
+    loop = _next_ticket_in_process(ws, monkeypatch)
+    tid = _parent_with_children(ws, 1)
+    db = ws.root / "csaf-toolkit" / ".beads" / "db.json"
+    data = json.loads(db.read_text(encoding="utf-8"))
+    kid = f"{tid}.1"
+    for n in range(60):
+        data["i"][f"filler-{n:02d}"] = {**data["i"][kid], "id": f"filler-{n:02d}", "labels": []}
+    db.write_text(json.dumps(data), encoding="utf-8")
+    assert loop.next_ticket()[1] is None
+
+
+def test_list_failure_does_not_dispatch_a_candidate(workspace, monkeypatch):
+    import subprocess
+
+    ws = workspace()
+    loop = _next_ticket_in_process(ws, monkeypatch)
+    tid = _parent_with_children(ws, 1)
+    monkeypatch.setenv("FAKE_BD_FAIL", "list --limit 0")
+    with pytest.raises(subprocess.CalledProcessError):
+        loop.next_ticket()
+    assert ws.issues("csaf-toolkit")[tid]["status"] == "open"
