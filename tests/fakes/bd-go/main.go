@@ -26,6 +26,7 @@ type Issue struct {
 	Labels    []string   `json:"labels"`
 	Deps      []string   `json:"deps"`
 	Links     [][]string `json:"links,omitempty"`
+	Notes     string     `json:"notes,omitempty"`
 }
 
 // OrderedIssues preserves insertion order, which Go maps do not guarantee.
@@ -514,6 +515,13 @@ func main() {
 		if hasFlag(args, "--claim") {
 			issue.Assignee = "fake"
 			issue.Status = "in_progress"
+		}
+		if notes, ok := optMaybe(args, "--append-notes"); ok && notes != "" {
+			if issue.Notes == "" {
+				issue.Notes = notes
+			} else {
+				issue.Notes += "\n" + notes
+			}
 		}
 		saveDB(db, dbf)
 
