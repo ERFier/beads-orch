@@ -18,6 +18,8 @@ import pytest
 from beads_orch import gitops
 from beads_orch.gitops import gate_script
 
+pytestmark = pytest.mark.e2e
+
 POSIX = pytest.mark.skipif(sys.platform == "win32", reason="POSIX only")
 MARKER = "zz-status-marker-zz"
 

@@ -18,6 +18,8 @@ import pytest
 from beads_orch import preflight
 from beads_orch.failures import classify_gate
 
+pytestmark = pytest.mark.e2e
+
 POSIX = pytest.mark.skipif(sys.platform == "win32", reason="symlinked shell is POSIX only")
 SRC = str(Path(__file__).resolve().parents[1] / "src")
 

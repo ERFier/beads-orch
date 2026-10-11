@@ -17,6 +17,8 @@ import pytest
 from beads_orch import gitops, util
 from beads_orch.config import Config
 
+pytestmark = pytest.mark.e2e
+
 SRC = str(Path(__file__).resolve().parents[1] / "src")
 OLD = 'require_approval = true\ntest_command = "true"'
 READS = {"list", "show", "ready", "children", "memories", "search", "dep"}
