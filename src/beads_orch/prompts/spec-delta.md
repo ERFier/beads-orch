@@ -18,9 +18,9 @@ $DIFF
 How to plan the delta:
 
 - **Added task:** create a ticket as usual.
-- **Changed task, ticket still open:** close the old ticket (`bd close <id> --reason "Superseded by <new id>: task changed"`) and create a new one for the new wording.
+- **Changed task, ticket still open:** create the new ticket for the new wording first, then run `bd supersede <old id> --with <new id>` for the open ticket (this closes it and links it to its replacement). Do this only for the open tickets listed above.
 - **Changed task, ticket already closed** (work merged): create a follow-up ticket that changes the existing implementation. Name the closed ticket in its description.
-- **Removed task, ticket still open:** close it (`bd close <id> --reason "Withdrawn: task removed from the spec"`).
+- **Removed task, ticket still open:** close it (`bd close <id> --reason "Withdrawn: task removed from the spec"`), again only for the open tickets listed above.
 - **Removed task, already merged:** if the behaviour must go, create a ticket that removes it; if you are unsure whether to keep it, ask the human.
 - **Text changes without task changes** (requirements, scenarios, design): check whether open tickets still match; supersede those that don't. If merged work no longer matches, create follow-up tickets.
 
