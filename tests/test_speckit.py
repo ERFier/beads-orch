@@ -44,7 +44,7 @@ def test_repo_plan_must_account_for_every_task(workspace):
     add_spec(ws, "csaf-toolkit")
     tid = ws.orch("plan", "--repo", "csaf-toolkit", "--spec", "specs/001-export").strip()
     plan = ws.issues("csaf-toolkit")[tid]
-    assert plan["title"] == "Plan: Export advisories" and "spec" in plan["labels"]
+    assert plan["title"] == "Plan: 001-export: Export advisories" and "spec" in plan["labels"]
 
     out = ws.orch("run", "--max", "1")  # the fake planner forgets T003 on its first attempt
     assert "plan misses spec tasks T003" in out

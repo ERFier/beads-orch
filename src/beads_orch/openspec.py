@@ -15,6 +15,8 @@ MARKER = "proposal.md"
 TASK = re.compile(r"^\s*-\s*\[[ xX]\]\s*(?P<id>\d+(?:\.\d+)+)\.?\s+(?P<text>.*)$", re.MULTILINE)
 NAME = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 
+TEMPLATE_HEADINGS = frozenset({"proposal", "change"})
+
 
 def title(marker_text: str) -> str:
     for line in marker_text.splitlines():

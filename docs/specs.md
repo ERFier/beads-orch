@@ -61,7 +61,7 @@ Ticking a checkbox is not a change; task texts are compared without their checkb
 
 ## Archiving OpenSpec changes
 
-When every ticket of a change is closed, orch creates one ticket for the `spec-archive` role. It runs **without an agent**:
+When every recorded ticket of a change is closed and no other ticket below the change's epic is open (for example one added later, or a replan's sub-ticket), orch creates one ticket for the `spec-archive` role. It runs **without an agent**:
 
 1. In the ticket's worktree, run `openspec archive <name> --yes` (configurable as `openspec_archive` per repo).
 2. If the change has delta specs, check that the archive actually changed `openspec/specs/`. A reported OpenSpec bug could archive without merging the deltas; orch refuses that and hands the ticket to you.
@@ -69,7 +69,7 @@ When every ticket of a change is closed, orch creates one ticket for the `spec-a
 4. Run `openspec validate --all` (configurable as `openspec_validate`).
 5. Commit as *Archive OpenSpec change \<name\>*, then merge through the normal approval.
 
-The living specs are therefore only updated after review, like code. When the archive ticket is merged, the change's epic is closed. For Spec Kit, the epic closes when all tickets are merged.
+The living specs are therefore only updated after review, like code. The change's epic is closed after the archive ticket is merged and nothing else below the epic is open. For Spec Kit, the epic closes when all tickets are merged and nothing below it is open. While orch waits, it logs which tickets it waits for. Folders without an epic, and Beads configurations without hierarchical ids (where no id matches the epic's prefix), keep the old rule: only the recorded tickets count.
 
 ## Branches
 
