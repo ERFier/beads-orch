@@ -40,6 +40,7 @@ ntfy_url = ""   # optional: "https://ntfy.sh/<secret-topic>"
 # *_dir / *_file:   paths inside the repo, used in the prompts
 # role_notes_dir:   project-specific rules per role (<dir>/<role>.md), appended to the prompt
 # test_command:     acceptance gate when a ticket has no TEST: line; empty = no gate
+# gate_setup:       shell lines run before every gate command, in the same shell (venv activation, exports); POSIX shell; never call exit
 
 [repos.$repo]
 path             = $repo
@@ -48,6 +49,7 @@ base_branch      = $base_branch
 require_approval = true
 # set test_command to your acceptance gate (e.g. "pytest" or "ruff check . && pytest")
 test_command     = $test_command
+# gate_setup       = ". .venv/bin/activate"
 adr_dir          = "docs/adr"
 security_dir     = "docs/security"
 schemas_dir      = ""

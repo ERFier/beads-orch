@@ -21,6 +21,32 @@ replan also fails and a second replan escalation would fire, it becomes
 `needs-human` instead. Set a higher value to allow more automated recovery cycles.
 This key is backwards compatible: workspaces without it behave as if `max_replans = 1`.
 
+## Gate setup (`[repos.<db>] gate_setup`)
+
+`gate_setup` is an optional per-repo key: shell lines that run before every gate
+command of that repo, both the attempt gate and the merge gate. Setup and gate command
+run in the same shell, so a virtualenv activation or an `export` applies to the gate.
+
+```toml
+[repos.my-app]
+test_command = "pytest"
+gate_setup   = ". .venv/bin/activate"
+```
+
+- **A failing setup holds the ticket.** It goes to `needs-human` without counting an
+  attempt, with the cause `gate setup failed (exit N)`. Fix the environment, then
+  release the ticket.
+- **POSIX shell required.** `gate_setup` needs a POSIX-compatible gate shell (bash,
+  dash, sh, zsh).
+- **Do not call `exit` in the setup.** An `exit 0` would end the shell and pass the
+  gate without running the gate command.
+- **Do not use `ORCH_GATE_STATUS`.** orch sets it, only together with `gate_setup`, to
+  report a setup failure.
+
+Migration: upgrade orch first, then, optionally, move environment setup out of
+`test_command` into `gate_setup`. Older orch versions ignore the key, so do not move the
+setup before every machine that runs the workspace has upgraded.
+
 ## 1. New roles (configuration only)
 
 A role is a `[roles.<name>]` table in `orch.toml` with these keys:

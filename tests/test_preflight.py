@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import os
+import shutil
 import stat
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+
+from beads_orch import preflight
 
 _SRC = str(Path(__file__).parent.parent / "src")
 
@@ -202,3 +206,73 @@ prompt = "worker.md"
     assert "cmd.exe" in combined or "batch" in combined, (
         f"expected cmd.exe/batch-argument reason in preflight output:\n{combined}"
     )
+
+
+def _set_gate_shell(ws, argv):
+    toml = ws.root / "sys" / "orch.toml"
+    line = "gate_shell = [" + ", ".join(f'"{a}"' for a in argv) + "]"
+    toml.write_text(toml.read_text().replace("[general]\n", "[general]\n" + line + "\n", 1))
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX paths")
+def test_missing_gate_shell_path_exits_2(workspace, tmp_path):
+    ws = workspace()
+    missing = str(tmp_path / "missing-shell")
+    _set_gate_shell(ws, [missing, "-lc"])
+    for args in (("run", "--once"), ("approve", "X")):
+        r = _orch(ws, *args)
+        assert r.returncode == 2
+        assert f"gate shell {missing}: not found" in r.stdout + r.stderr
+
+
+def test_gate_shell_bare_name_not_on_path_exits_2(workspace):
+    ws = workspace()
+    _set_gate_shell(ws, ["orch-no-such-shell-xyz", "-lc"])
+    r = _orch(ws, "run", "--once")
+    assert r.returncode == 2
+    assert "gate shell orch-no-such-shell-xyz: not found" in r.stdout + r.stderr
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks and POSIX PATH")
+def test_gate_shell_path_is_probed_and_logged_without_bash_on_path(workspace, tmp_path):
+    ws = workspace()
+    mybash = tmp_path / "mybash"
+    mybash.symlink_to(shutil.which("bash"))
+    _set_gate_shell(ws, [str(mybash), "-lc"])
+    # PATH without any bash: only git, bd and the fakes.
+    only = tmp_path / "only-bin"
+    only.mkdir()
+    (only / "git").symlink_to(shutil.which("git"))
+    bd = shutil.which("bd")
+    dirs = [str(tmp_path / "bin"), str(only)]
+    if bd and Path(bd).parent != tmp_path / "bin":
+        (only / "bd").symlink_to(bd)
+    r = _orch(ws, "run", "--once", extra_env={"PATH": os.pathsep.join(dirs)})
+    combined = r.stdout + r.stderr
+    assert r.returncode == 0, combined
+    assert f"preflight: gate shell is {mybash}" in combined
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX executable bits")
+def test_resolve_gate_shell_rejects_directory_and_non_executable(tmp_path):
+    plain = tmp_path / "plain"
+    plain.write_text("x")
+    plain.chmod(0o644)
+    assert preflight.resolve_gate_shell([str(tmp_path), "-lc"]) is None
+    assert preflight.resolve_gate_shell([str(plain), "-lc"]) is None
+    plain.chmod(0o755)
+    assert preflight.resolve_gate_shell([str(plain), "-lc"]) == str(plain)
+
+
+def test_check_gate_shell_probes_with_configured_arguments(monkeypatch):
+    calls = []
+
+    def fake_run(argv, **kwargs):
+        calls.append(argv)
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(preflight.subprocess, "run", fake_run)
+    cfg = SimpleNamespace(gate_shell=["bash", "--norc", "-c"])
+    assert preflight._check_gate_shell(cfg) == []
+    resolved = preflight.resolve_gate_shell(["bash"])
+    assert calls == [[resolved, "--norc", "-c", "test -f .orch-preflight"]]
