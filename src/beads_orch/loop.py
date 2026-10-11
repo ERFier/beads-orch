@@ -28,7 +28,13 @@ from .beads import (
     set_status,
 )
 from .config import C, all_dbs, key, level_of
-from .gitops import do_merge, ensure_excludes, hold_after_env_fault, reopen_after_merge_failure
+from .gitops import (
+    MERGE_HOLD_KINDS,
+    do_merge,
+    ensure_excludes,
+    hold_after_env_fault,
+    reopen_after_merge_failure,
+)
 from .hooks import KINDS, load_plugins
 from .notify import notify
 from .state import load_state, save_state
@@ -255,7 +261,7 @@ def _merge_pending_ready(s):
                 continue
             ok, why, kind = do_merge(db, tid, s)
             if not ok:
-                if kind in ("env", "checkout"):
+                if kind in MERGE_HOLD_KINDS:
                     hold_after_env_fault(db, tid, why, kind)
                 else:
                     reopen_after_merge_failure(db, i, s, why)
