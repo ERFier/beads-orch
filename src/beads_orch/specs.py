@@ -348,6 +348,7 @@ def record_plan(s, ref: Ref, db, plan_tid, acc: dict[str, dict]):
     rec["format"] = format_of_folder(snapshot_dir(ref))
     rec["tasks"] = tasks_of(snapshot_dir(ref))
     rec["commit"] = base_commit(ref.repo)
+    rec["tickets"] = recorded_tasks(rec, rec["tasks"])  # REQ-37: only task keys are kept
     for tid, i in acc.items():
         if is_epic(i) or root_of(tid) is None:
             continue  # epics are closed by _finish; recording them here causes a deadlock
