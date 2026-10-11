@@ -72,9 +72,6 @@ def _prepare(ws, tmp_path, monkeypatch, n=1):
         "PYTHONPATH": str(SRC.parent),
         "FOO": "1",
     }
-    # pytest may itself run inside a dispatched agent run, which sets these
-    for k in ("ORCH_CONFIG", "ORCH_AGENT_CONFIG", "ORCH_DB", "ORCH_TICKET", "ORCH_RUN_ID"):
-        env.pop(k, None)
     return env, venv, scripts, out, gate_files, path
 
 

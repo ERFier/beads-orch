@@ -97,7 +97,6 @@ def test_config_is_found_by_upward_search(tmp_path, monkeypatch):
     (tmp_path / "orch.toml").write_text("")
     (tmp_path / "a" / "b").mkdir(parents=True)
     monkeypatch.chdir(tmp_path / "a" / "b")
-    monkeypatch.delenv("ORCH_CONFIG", raising=False)
     assert find_config() == tmp_path / "orch.toml"
     monkeypatch.setenv("ORCH_CONFIG", "/elsewhere/orch.toml")
     assert find_config() == Path("/elsewhere/orch.toml")

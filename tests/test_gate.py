@@ -266,3 +266,9 @@ def test_run_gate_passes_shell_to_classify_gate(monkeypatch, tmp_path):
     ok, _, kind = gitops.run_gate("r", _issue("x"), tmp_path)
     assert (ok, kind) == (False, "code")
     assert rec == [(3, "outerr", {"shell": "mysh", "setup_failed": False})]
+
+
+def test_no_orch_variable_is_inherited():
+    # The autouse scrub in conftest keeps outer orch variables out of every test.
+    leaked = [k for k in os.environ if k.startswith("ORCH_") and not k.startswith("ORCH_TEST_")]
+    assert leaked == []
