@@ -44,6 +44,13 @@ def test_workspace_config_loads(tmp_path, monkeypatch):
     Config().load(tmp_path / "orch.toml")
 
 
+def test_single_repo_template_mentions_gate_setup(tmp_path, monkeypatch):
+    _run_init(monkeypatch, tmp_path, workspace=False)
+    text = (tmp_path / "orch.toml").read_text(encoding="utf-8")
+    assert "# gate_setup" in text
+    Config().load(tmp_path / "orch.toml")
+
+
 def test_workspace_neutral_names(tmp_path, monkeypatch):
     _run_init(monkeypatch, tmp_path, workspace=True)
     text = (tmp_path / "orch.toml").read_text(encoding="utf-8")
