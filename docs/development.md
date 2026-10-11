@@ -43,3 +43,5 @@ tmux attach -t orch           # later, from VS Code or devcontainer exec
 A container restart (rebuild, `podman machine stop`, a host reboot) stops `orch`; start it again and it recovers interrupted tickets.
 
 Logins and sessions of Claude Code, Codex and opencode live in the volumes `beads-orch-claude`, `beads-orch-codex`, `beads-orch-opencode-config` and `beads-orch-opencode-data`, so they survive a rebuild. Removing the volumes (`docker volume rm …`) resets the container completely; uncommitted or unpushed work in `beads-orch-workspace` is lost with it.
+
+`scripts/orch_stats.py` reads orch's run logs, the agents' transcripts and the Beads database and prints statistics per epic, day, model and run kind (duration, retries, tokens, cost, test time). Snapshots and what changed between them are kept in [run-statistics.md](run-statistics.md).
