@@ -117,13 +117,22 @@ The order after every run is: end leftover processes, restore the ticket, check 
 
 Every failure is classified by `failures.py` — the single point of truth — into a *kind* that determines the recovery path.
 
+### Attempt gate and merge gate
+
+- The **attempt gate** runs after a work run (unless the role has `run_tests = false`). It runs the
+  ticket's `TEST:` line, else the repo's `test_command`.
+- The **merge gate** (`do_merge`) runs the repo's `test_command`. The `TEST:` line is used only
+  when `test_command` is empty; with both empty there is no gate.
+- The repo's `gate_setup`, if set, is composed before either command and runs in the same shell
+  (ADR-0011). Both gates run in the ticket's worktree.
+
 ### Gate failures (`classify_gate`)
 
 The acceptance gate produces two kinds:
 
 | Kind | Trigger | Treatment |
 |---|---|---|
-| `env` | Exit code 126/127; or a `bash: …: No such file or directory / command not found / Permission denied` first output line | `needs-human` added; status kept `open`; **no attempt counted** |
+| `env` | Exit code 126/127; or a `bash: …: No such file or directory / command not found / Permission denied` first output line; or a failing `gate_setup` (cause `gate setup failed (exit N)`) | `needs-human` added; status kept `open`; **no attempt counted** |
 | `code` | Any other non-zero exit | Counted as an attempt; normal replan/escalation path |
 
 ### Agent failures (`classify_agent`)
@@ -135,7 +144,7 @@ The acceptance gate produces two kinds:
 
 ### Merge failures (`do_merge`)
 
-`orch approve` merges the base branch into the feature branch, re-runs the gate, then merges into the base branch.  Failures have five kinds:
+`orch approve` merges the base branch into the feature branch, runs the repo's full gate (see above), then merges into the base branch.  Failures have five kinds:
 
 | Kind | Trigger | Treatment |
 |---|---|---|
