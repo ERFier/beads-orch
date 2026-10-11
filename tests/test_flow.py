@@ -370,6 +370,80 @@ def test_loop_checkout_fault_holds_when_auto_merge_enabled(workspace):
     assert i["status"] not in ("open", "closed")  # not sent back, not merged
 
 
+def _ready_ticket_with_open_child(ws):
+    tid = ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Update readme",
+        "-t",
+        "docs",
+        "-l",
+        "role:arch",
+        "-d",
+        "TEST: true",
+        "-p",
+        "0",
+    )["id"]
+    ws.orch("run", "--max", "1")
+    assert "ready-to-merge" in ws.issues("csaf-toolkit")[tid]["labels"]
+    child = ws.bd("csaf-toolkit", "create", "Child", "-t", "task", "--parent", tid, "-d", "x")["id"]
+    return tid, child
+
+
+def _head(path):
+    return subprocess.run(
+        ["git", "rev-parse", "develop"], cwd=path, check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+def test_approve_with_open_child_holds_then_merges_after_close(workspace):
+    ws = workspace()
+    tid, child = _ready_ticket_with_open_child(ws)
+    toolkit = ws.root / "csaf-toolkit"
+    head = _head(toolkit)
+    attempts = (_state_ticket(ws, "csaf-toolkit", tid) or {}).get("attempts")
+
+    out = ws.orch("approve", tid)
+    assert child in out
+    assert "children" in out
+    assert _head(toolkit) == head
+    i = ws.issues("csaf-toolkit")[tid]
+    assert "ready-to-merge" in i["labels"]
+    assert "needs-human" in i["labels"]
+    assert i["status"] not in ("open", "closed")
+    assert (_state_ticket(ws, "csaf-toolkit", tid) or {}).get("attempts") == attempts
+
+    ws.bd("csaf-toolkit", "close", child)
+    ws.bd("csaf-toolkit", "label", "remove", tid, "needs-human")
+    out = ws.orch("approve", tid)
+    assert "merged" in out.lower()
+    assert ws.issues("csaf-toolkit")[tid]["status"] == "closed"
+
+
+def test_loop_merge_with_open_child_holds_when_auto_merge_enabled(workspace):
+    ws = workspace()
+    tid, child = _ready_ticket_with_open_child(ws)
+    config_path = ws.root / "sys" / "orch.toml"
+    config_path.write_text(
+        config_path.read_text(encoding="utf-8").replace(
+            'require_approval = true\ntest_command = "true"',
+            'require_approval = false\ntest_command = "true"',
+        ),
+        encoding="utf-8",
+    )
+    toolkit = ws.root / "csaf-toolkit"
+    head = _head(toolkit)
+
+    out = ws.orch("run", "--once")
+    assert child in out
+    assert _head(toolkit) == head
+    i = ws.issues("csaf-toolkit")[tid]
+    assert "ready-to-merge" in i["labels"]
+    assert "needs-human" in i["labels"]
+    assert "role:arch" in i["labels"]
+    assert i["status"] not in ("open", "closed")  # not sent back, not merged
+
+
 def test_backlog_idempotent(workspace):
     ws = workspace()
     tid = ws.bd("csaf-toolkit", "create", "Add widget", "-t", "task", "-d", "x", "-p", "1")["id"]
