@@ -13,6 +13,7 @@ Use it like this:
 4. **tasks.md is a checklist of what must be covered, not the ticket list.** Build tickets in the mandatory format and size them for the roles; one task may become several tickets, several small tasks one ticket. Every ticket description gets two extra lines:
    `Spec: $SPEC_REF`
    `Spec tasks: T001, T004`
+   The `Spec tasks:` line holds only task ids of tasks.md separated by commas, or `none (<reason>)` for a ticket that covers no task; no other text. The epic gets no `Spec tasks:` line. A task a human must do becomes a ticket labelled `human-task`. orch adds the `change:` label itself, so do not add it.
    - `[P]` tasks do not depend on each other; phases (setup → tests → core → integration → polish) become dependencies; user stories follow their priority (P1 first).
    - Acceptance scenarios and FRs become the ticket's test cases.
 5. **Do not change the spec folder.** tasks.md is frozen once planned; progress is tracked only in Beads.
@@ -23,4 +24,4 @@ In the result file, account for every task ID listed above:
 "spec_tasks_covered": ["T001", "T002"],
 "spec_tasks_skipped": [{"id": "T009", "reason": "already implemented in ..."}]
 ```
-The dispatcher checks this against tasks.md and sends the plan back if a task is missing.
+orch reads the `Spec tasks:` lines of the tickets you created. A task counts as covered only when a ticket with a role or `human-task` label (not the epic) names it, and an invalid line sends the plan back.
