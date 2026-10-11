@@ -12,12 +12,30 @@ from importlib import resources
 from pathlib import Path
 
 from . import __version__, speckit, specs
-from .beads import bd_create, dep_add, find_db, has_label, issue, labels, open_issues
+from .beads import (
+    bd_create,
+    closed_with_labels,
+    dep_add,
+    find_db,
+    has_label,
+    issue,
+    labels,
+    open_issues,
+)
 from .config import CONFIG_NAME, C, all_dbs, base_of, find_config, root_of
 from .gitops import do_merge, hold_after_env_fault, reopen_after_merge_failure
 from .hooks import load_plugins
 from .notify import notify
-from .state import load_state, q_all, q_by_any_id, q_format, q_save, record_answer, save_state
+from .state import (
+    load_state,
+    q_all,
+    q_by_any_id,
+    q_format,
+    q_open_for,
+    q_save,
+    record_answer,
+    save_state,
+)
 from .util import git
 
 
@@ -190,6 +208,11 @@ def cmd_ask(a):
         "answer": None,
         "mirror": None,
     }
+    same = ("db", "blocks", "question", "context", "options", "suggest", "answerer")
+    for old in q_open_for(db, a.blocks):
+        if all(old.get(k) == q[k] for k in same):
+            print(f"Question {old['id']} created. Stop working now.")  # idempotent replay
+            return
     answerer = "opus" if a.answerer == "system" and db == C.system else a.answerer
     lbl = {
         "opus": "role:answer-system" if db == C.system else "role:answer-opus",
@@ -263,6 +286,13 @@ def cmd_pending(a):
         for x in open_issues(db)
         if has_label(db, x, "ready-to-merge")
     ]
+    for db in all_dbs():
+        rows += [
+            f"{x['id']} ({db}): {x.get('title', '')} "
+            "(closed — merge with `orch approve` after reopening)"
+            for x in closed_with_labels(db)
+            if has_label(db, x, "ready-to-merge")
+        ]
     print("\n".join(rows) or "Nothing waiting for approval.")
 
 
@@ -311,6 +341,11 @@ def cmd_status(a):
         )
         for x in has("needs-human") + has("human-task"):
             print(f"   {x['id']}: {x.get('title', '')}")
+        stranded = closed_with_labels(db)
+        if stranded:
+            print("   Closed with unmerged work:")
+            for x in stranded:
+                print(f"     {x['id']}: {x.get('title', '')}")
     open_h = [q for q in q_all() if not q.get("answer") and q.get("answerer") == "human"]
     print(f"Open questions for you: {len(open_h)}")
     orphans = _orphaned_in_progress()
@@ -343,6 +378,27 @@ def cmd_prompts(a):
             encoding="utf-8",
         )
         print(f"copied {n}")
+
+
+def add_ask_args(x: argparse.ArgumentParser, *, free_text_required: bool = True) -> None:
+    # free_text_required=False (orch-agent) leaves the free-text options unset (None) so that
+    # agentcli can tell "absent" from "empty" before it reads them from stdin (ADR-0008).
+    text_default = "" if free_text_required else None
+    x.add_argument("--blocks", required=True)
+    x.add_argument("--question", required=free_text_required)
+    x.add_argument("--context", default=text_default)
+    x.add_argument("--option", action="append", default=[] if free_text_required else None)
+    x.add_argument("--suggest", default=text_default)
+    x.add_argument("--answerer", choices=["opus", "human", "system"], default="opus")
+    x.add_argument("--db")
+
+
+def add_backlog_args(x: argparse.ArgumentParser, *, free_text_required: bool = True) -> None:
+    x.add_argument("--title", required=free_text_required)
+    x.add_argument("--details", default="" if free_text_required else None)
+    x.add_argument("--from", dest="from_")
+    x.add_argument("--type", default="task", choices=["task", "bug", "feature", "chore"])
+    x.add_argument("--db")
 
 
 def build_parser():
@@ -382,21 +438,11 @@ def build_parser():
     x.set_defaults(f=cmd_run)
 
     x = sub.add_parser("ask")
-    x.add_argument("--blocks", required=True)
-    x.add_argument("--question", required=True)
-    x.add_argument("--context", default="")
-    x.add_argument("--option", action="append", default=[])
-    x.add_argument("--suggest", default="")
-    x.add_argument("--answerer", choices=["opus", "human", "system"], default="opus")
-    x.add_argument("--db")
+    add_ask_args(x)
     x.set_defaults(f=cmd_ask)
 
     x = sub.add_parser("backlog")
-    x.add_argument("--title", required=True)
-    x.add_argument("--details", default="")
-    x.add_argument("--from", dest="from_")
-    x.add_argument("--type", default="task", choices=["task", "bug", "feature", "chore"])
-    x.add_argument("--db")
+    add_backlog_args(x)
     x.set_defaults(f=cmd_backlog)
 
     x = sub.add_parser("questions")
@@ -422,6 +468,21 @@ def build_parser():
     return p
 
 
+REFUSED_IN_AGENT_RUN = frozenset({"run", "plan", "approve", "answer", "notify"})
+AGENT_RUN_REFUSAL = "dispatcher commands are not available inside an agent run"
+
+
+def own_agent_workspace(path: Path) -> bool:
+    """True when ORCH_AGENT_CONFIG names this very orch.toml (ADR-0007 Decision 4)."""
+    agent_config = os.environ.get("ORCH_AGENT_CONFIG")
+    if not agent_config:
+        return False
+    try:
+        return os.path.samefile(agent_config, path)
+    except OSError:
+        return False
+
+
 def main(argv=None):
     if hasattr(signal, "SIGPIPE"):  # `orch status | head` must not print a traceback
         signal.signal(signal.SIGPIPE, signal.SIG_DFL)
@@ -431,5 +492,8 @@ def main(argv=None):
     a = build_parser().parse_args(argv)
     if getattr(a, "needs_config", True):
         C.load(find_config(a.config))
+        if a.cmd in REFUSED_IN_AGENT_RUN and own_agent_workspace(C.path):
+            print(f"orch {a.cmd}: {AGENT_RUN_REFUSAL}", file=sys.stderr)
+            raise SystemExit(2)
         load_plugins()  # hooks also fire for answer and approve
     a.f(a)

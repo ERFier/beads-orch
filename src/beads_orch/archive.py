@@ -22,6 +22,7 @@ from .util import git, log, sh
 
 DEFAULT_ARCHIVE = "openspec archive {name} --yes"
 DEFAULT_VALIDATE = "openspec validate --all"
+LOCK = "openspec/changes/archive/.openspec-archive.lock"
 
 
 def _run(cmd, cwd):
@@ -64,6 +65,9 @@ def process_archive(db, i, role, rc, s):
                 f"archive wrote nothing to openspec/specs although the change has "
                 f"delta specs for {', '.join(caps)}.\n{out}",
             )
+    if ok and (path / LOCK).exists():
+        # The CLI left its lock behind; committing it would block every later archive.
+        ok, out = False, f"the archive left {LOCK} behind; refusing to commit it.\n{out}"
     if ok:
         ok, out = _run(shlex.split(cfg.get("openspec_validate", DEFAULT_VALIDATE)), path)
     if not ok:

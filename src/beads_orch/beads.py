@@ -7,6 +7,8 @@ import json
 from .config import all_dbs, repo_path
 from .util import sh
 
+HOLD_LABELS = frozenset({"awaiting-review", "needs-human", "ready-to-merge", "awaiting-repo"})
+
 
 def bd_env(db: str) -> dict[str, str]:
     return {"BEADS_DIR": str(repo_path(db) / ".beads")}
@@ -88,6 +90,16 @@ def open_issues(db):
     if isinstance(d, dict):
         d = d.get("issues", [])
     return [i for i in d if i.get("status") != "closed"]
+
+
+UNMERGED_LABELS = ("awaiting-review", "ready-to-merge")
+
+
+def closed_with_labels(db: str, lbls=UNMERGED_LABELS) -> list[dict]:
+    d = bd(db, "list", "--all", "--label-any", ",".join(lbls), js=True) or []
+    if isinstance(d, dict):
+        d = d.get("issues", [])
+    return [i for i in d if i.get("status") == "closed"]
 
 
 def ready(db):

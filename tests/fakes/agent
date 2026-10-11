@@ -1,16 +1,15 @@
 #!/usr/bin/env python3
 """Fake coding agent for the tests: recognises the role by the prompt's first line."""
-import sys, re, json, subprocess, os, time
+import sys, re, json, subprocess, os, time, shutil, runpy
 p = sys.argv[sys.argv.index("-p") + 1]
 tid = os.environ["ORCH_TICKET"]; db = os.environ["ORCH_DB"]
-m = re.search(r"(\S+ -m beads_orch)", p)
-orch = m.group(1).split() if m else []
+orch = [shutil.which("orch-agent") or "orch-agent"]
 cur = re.search(r"# Ticket (\S+): (.*)", p); ctid, title = (cur.group(1), cur.group(2)) if cur else ("", "")
 def res(x):
     m = re.search(r"FAKE_SLEEP:\s*(\d+(?:\.\d+)?)", p)
     if m:
         time.sleep(float(m.group(1)))
-    json.dump(x, open(".orch-result.json", "w"))
+    subprocess.run(orch + ["result"], input=json.dumps(x), text=True, check=True)
 def bd(*x): return json.loads(subprocess.run(["bd", *x, "--json"], capture_output=True, text=True).stdout or "null")
 def w(path, text):
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True); open(path, "a").write(text)
@@ -32,6 +31,11 @@ def spec_info():
 def listed(label):
     m = re.search(rf"^{label}: (.*)$", p, re.MULTILINE)
     return [] if not m or m.group(1).strip() == "none" else [x.strip() for x in m.group(1).split(",")]
+hook = re.search(r"FAKE_HOOK:\s*(\S+)", p)
+if hook:  # scripted behaviour for tests; a global EXIT skips the role handling
+    g = runpy.run_path(hook.group(1), init_globals={"p": p, "tid": tid, "db": db, "orch": orch})
+    if "EXIT" in g:
+        sys.exit(g["EXIT"])
 first = p.splitlines()[0]
 spec = spec_info()
 retry = "Findings you must address" in p
@@ -107,11 +111,13 @@ elif "**repo architect**" in first and "refining" in first:
         res({"status": "done", "created": []})
 elif "**implementer**" in first:
     if "Add account deletion" in title and "Answered questions" not in p:
-        subprocess.run(orch + ["ask", "--blocks", ctid, "--question", "Soft or hard delete per contract?", "--option", "A=soft", "--option", "B=hard", "--suggest", "A", "--answerer", "system"], check=True)
+        q = {"question": "Soft or hard delete per contract?", "option": ["A=soft", "B=hard"], "suggest": "A"}
+        subprocess.run(orch + ["ask", "--blocks", ctid, "--answerer", "system"], input=json.dumps(q), text=True, check=True)
         sys.exit(0)
     if "Add account deletion" in title:
         w("delete.py", "x\n"); frag = re.search(r"file `(changelog\.d/\+[^`]+)\.<type>\.md`", p).group(1)
         w(frag + ".added.md", "Accounts can be deleted.\n")
+        # argument form on purpose: covers the ADR-0008 compatibility path
         subprocess.run(orch + ["backlog", "--from", ctid, "--title", "Refactor CLI error output", "--details", "noticed while implementing"], check=True)
     if "Fix defect" in title: w("fix.py", "fixed\n")
     if title.startswith("Implement spec task"): w(title.split()[-1] + ".py", "x\n")
@@ -132,6 +138,6 @@ elif "**code reviewer**" in first:
 elif "failed repeatedly" in first:
     res({"status": "done", "created": []})
 elif "You answer a question" in first:
-    res({"option": "A", "answer": "per ADR-0001", "general": True, "escalate": False})
+    res({"status": "done", "option": "A", "answer": "per ADR-0001", "general": True, "escalate": False})
 else:
     print("UNHANDLED:", first); sys.exit(1)

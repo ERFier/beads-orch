@@ -6,8 +6,13 @@ import os
 import shutil
 import subprocess
 import sys
+import sysconfig
 import threading
 import time
+import unicodedata
+from pathlib import Path
+
+SCRUBBED_VARS = ("ORCH_CONFIG", "VIRTUAL_ENV", "PYTHONHOME", "PYTHONPATH")
 
 
 def log(msg: str) -> None:
@@ -56,6 +61,117 @@ def _kill_tree(p: subprocess.Popen) -> None:
                 pass
 
 
+def find_marked(
+    run_id: str,
+    proc_root: Path = Path("/proc"),
+    uid: int | None = None,
+    self_pid: int | None = None,
+) -> list[int]:
+    """PIDs of own processes whose environment holds exactly ORCH_RUN_ID=<run_id> (REQ-22).
+
+    Selection is by the environment marker only, never by command line. Processes of other
+    users and orch itself are skipped, as is every entry that vanishes or denies access.
+    """
+    uid = os.getuid() if uid is None else uid
+    self_pid = os.getpid() if self_pid is None else self_pid
+    try:
+        entries = list(proc_root.iterdir())
+    except OSError:
+        return []
+    found = []
+    for entry in entries:
+        if not entry.name.isdigit() or int(entry.name) == self_pid:
+            continue
+        try:
+            if entry.stat().st_uid != uid:
+                continue
+        except OSError:
+            continue
+        if _has_marker(entry, run_id):
+            found.append(int(entry.name))
+    return found
+
+
+def _has_marker(entry: Path, run_id: str) -> bool:
+    try:
+        environ = (entry / "environ").read_bytes()
+    except OSError:
+        return False
+    return b"ORCH_RUN_ID=" + run_id.encode() in environ.split(b"\0")
+
+
+_UNSAFE = ("Cc", "Cf", "Zl", "Zp")
+
+
+def cmdline_of(pid: int, proc_root: Path = Path("/proc")) -> str:
+    """First 200 characters of a process's command line for logs; "" when unreadable."""
+    try:
+        raw = (proc_root / str(pid) / "cmdline").read_bytes()
+    except OSError:
+        return ""
+    text = raw.decode("utf-8", errors="replace")[:200].replace("\0", " ")
+    return "".join("?" if unicodedata.category(c) in _UNSAFE else c for c in text).strip()
+
+
+def _signal(target: int, sig: int, group: bool = False) -> None:
+    try:
+        (os.killpg if group else os.kill)(target, sig)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def _group_alive(pgid: int) -> bool:
+    """True while a process group of ours with this id exists (a live group pins its id)."""
+    try:
+        os.killpg(pgid, 0)
+    except OSError:  # ProcessLookupError: empty; PermissionError: reused by someone else's
+        return False
+    return True
+
+
+def end_leftovers(
+    p: subprocess.Popen, run_id: str, label: str, proc_root: Path = Path("/proc")
+) -> list[tuple[int, str]]:
+    """End what an agent run left behind; return [(pid, cmdline)] of the marked processes ended.
+
+    Kills p's process group/tree (SIGTERM, then SIGKILL after 5 s). On Linux it also ends every
+    own process carrying the run's ORCH_RUN_ID marker the same way, re-checking the marker
+    before each signal. macOS and Windows only get the group/tree kill. The group is signalled
+    only while it still exists, so a reaped leader's reused PID is never hit.
+    """
+    if sys.platform == "win32":
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True)
+        return []
+    import signal
+
+    group = _group_alive(p.pid)
+    if group:
+        _signal(p.pid, signal.SIGTERM, group=True)
+    ended: list[tuple[int, str]] = []
+    targets = []
+    if sys.platform.startswith("linux") and proc_root.exists():
+        for pid in find_marked(run_id, proc_root):
+            entry = proc_root / str(pid)
+            if _has_marker(entry, run_id):
+                ended.append((pid, cmdline_of(pid, proc_root)))
+                targets.append(entry)
+                _signal(pid, signal.SIGTERM)
+    if group or targets:
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and (
+            _group_alive(p.pid) or any(_has_marker(e, run_id) for e in targets)
+        ):
+            time.sleep(0.05)
+        for entry in targets:
+            if _has_marker(entry, run_id):
+                _signal(int(entry.name), signal.SIGKILL)
+        if _group_alive(p.pid):
+            _signal(p.pid, signal.SIGKILL, group=True)
+    for pid, cmd in ended:
+        log(f"{label}: ended leftover process {pid}: {cmd}")
+    return ended
+
+
 def _drain(stream, buf: list) -> None:
     """Read *stream* into *buf* in 4096-char chunks until EOF or pipe error."""
     try:
@@ -79,9 +195,43 @@ def own_group() -> dict:
     return {"start_new_session": True}
 
 
-def sh(cmd, cwd, check=True, timeout=None, extra_env=None, group=False):
+def _norm(path: str) -> str:
+    return os.path.normcase(os.path.realpath(path))
+
+
+def scrub_env(env: dict[str, str], bin_dir: Path) -> dict[str, str]:
+    """Return a copy of env without orch's Python environment (ADR-0007 Decision 3).
+
+    Removes SCRUBBED_VARS, drops PATH entries that resolve to the running interpreter's scripts
+    directory or to the virtualenv's bin/Scripts directory, and prepends bin_dir.
+    """
+    out = {k: v for k, v in env.items() if k not in SCRUBBED_VARS}
+    drop = {_norm(sysconfig.get_path("scripts"))}
+    venv = env.get("VIRTUAL_ENV")
+    if venv:
+        drop.add(_norm(os.path.join(venv, "Scripts" if sys.platform == "win32" else "bin")))
+    entries = env.get("PATH", "").split(os.pathsep) if env.get("PATH") else []
+    kept = [e for e in entries if not e or _norm(e) not in drop]
+    out["PATH"] = os.pathsep.join([str(bin_dir), *kept])
+    return out
+
+
+# fmt: off
+# `scrub=` stays on the `def sh(` line: tests/test_req_agent_env.py finds scrub= call sites by text.
+def sh(cmd, cwd, check=True, timeout=None, extra_env=None, group=False, scrub=None,
+       run_id=None, label=""):
+# fmt: on
+    """Run cmd and capture its output.
+
+    scrub: Path of <data_dir>/bin for agent runs (ADR-0007 Decision 3); only agents.run_agent
+    passes it.
+    run_id, label: (group=True) end the run's leftover processes after the child ended and
+    attach them as `leftovers` to the result or to a raised TimeoutExpired.
+    """
     cmd = resolve(cmd)
     env = os.environ.copy()
+    if scrub is not None:
+        env = scrub_env(env, scrub)
     env.update(extra_env or {})
     if not group:
         return subprocess.run(
@@ -132,6 +282,7 @@ def sh(cmd, cwd, check=True, timeout=None, extra_env=None, group=False):
                     raise subprocess.TimeoutExpired(cmd, timeout) from None
     except (subprocess.TimeoutExpired, KeyboardInterrupt) as exc:
         _kill_tree(p)
+        leftovers = end_leftovers(p, run_id, label) if run_id else []
         out_t.join(timeout=5)
         err_t.join(timeout=5)
         stdout = "".join(out_buf)
@@ -139,8 +290,10 @@ def sh(cmd, cwd, check=True, timeout=None, extra_env=None, group=False):
         if isinstance(exc, subprocess.TimeoutExpired):
             exc.stdout = stdout
             exc.stderr = stderr
+            exc.leftovers = leftovers
         raise
 
+    leftovers = end_leftovers(p, run_id, label) if run_id else []
     out_t.join(timeout=5)
     err_t.join(timeout=5)
     if out_t.is_alive() or err_t.is_alive():
@@ -150,11 +303,13 @@ def sh(cmd, cwd, check=True, timeout=None, extra_env=None, group=False):
         exc = subprocess.TimeoutExpired(cmd, timeout)
         exc.stdout = stdout
         exc.stderr = stderr
+        exc.leftovers = leftovers
         raise exc
 
     stdout = "".join(out_buf)
     stderr = "".join(err_buf)
     result = subprocess.CompletedProcess(cmd, p.returncode, stdout, stderr)
+    result.leftovers = leftovers
     if check and p.returncode:
         raise subprocess.CalledProcessError(p.returncode, cmd, stdout, stderr)
     return result

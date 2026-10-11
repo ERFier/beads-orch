@@ -3,6 +3,7 @@
 
 FAKE_OPENSPEC_DROP=1 reproduces the reported bug: the change is moved to the archive
 without merging its delta specs into openspec/specs/.
+FAKE_OPENSPEC_LOCK=1 leaves openspec/changes/archive/.openspec-archive.lock behind.
 """
 import os, shutil, sys, time
 from pathlib import Path
@@ -25,6 +26,8 @@ if args[:1] == ["archive"] and "--yes" in args:
     dest = root / "changes" / "archive" / f"{time.strftime('%Y-%m-%d')}-{name}"
     dest.parent.mkdir(parents=True, exist_ok=True)
     shutil.move(str(change), str(dest))
+    if os.environ.get("FAKE_OPENSPEC_LOCK") == "1":
+        (dest.parent / ".openspec-archive.lock").write_text("locked\n")
     print(f"Archived {name}")
     sys.exit(0)
 print("unsupported", args, file=sys.stderr); sys.exit(2)

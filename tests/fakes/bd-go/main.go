@@ -21,6 +21,7 @@ type Issue struct {
 	Priority  int        `json:"priority"`
 	IssueType string     `json:"issue_type"`
 	Status    string     `json:"status"`
+	Assignee  string     `json:"assignee"`
 	Labels    []string   `json:"labels"`
 	Deps      []string   `json:"deps"`
 	Links     [][]string `json:"links,omitempty"`
@@ -60,6 +61,28 @@ func optMaybe(args []string, flag string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// hasFlag reports whether flag appears anywhere in args.
+func hasFlag(args []string, flag string) bool {
+	for _, a := range args {
+		if a == flag {
+			return true
+		}
+	}
+	return false
+}
+
+// hasAnyLabel reports whether have contains at least one of want.
+func hasAnyLabel(have, want []string) bool {
+	for _, h := range have {
+		for _, w := range want {
+			if h == w {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // jsonNoHTML encodes v to compact JSON with HTML escaping disabled.
@@ -330,6 +353,33 @@ func main() {
 		fmt.Fprintln(os.Stderr, "BEADS_DIR not set")
 		os.Exit(1)
 	}
+	// Filter --json from argv, matching the Python fake exactly.
+	args := make([]string, 0, len(os.Args)-1)
+	for _, a := range os.Args[1:] {
+		if a != "--json" {
+			args = append(args, a)
+		}
+	}
+	if logPath := os.Getenv("FAKE_BD_LOG"); logPath != "" {
+		log, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		err = json.NewEncoder(log).Encode(struct {
+			Argv     []string `json:"argv"`
+			BeadsDir string   `json:"beads_dir"`
+		}{args, bdir})
+		log.Close()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	}
+	if fail := os.Getenv("FAKE_BD_FAIL"); fail != "" && strings.Contains(strings.Join(args, " "), fail) {
+		fmt.Fprintln(os.Stderr, "fake bd: forced failure")
+		os.Exit(1)
+	}
 	if err := os.MkdirAll(bdir, 0o755); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
@@ -338,17 +388,8 @@ func main() {
 	// prefix = basename of BEADS_DIR's parent (trailing separators stripped).
 	stripped := strings.TrimRight(bdir, "/\\")
 	prefix := filepath.Base(filepath.Dir(stripped))
-
 	dbf := filepath.Join(bdir, "db.json")
 	db := loadDB(dbf)
-
-	// Filter --json from argv, matching the Python fake exactly.
-	args := make([]string, 0, len(os.Args)-1)
-	for _, a := range os.Args[1:] {
-		if a != "--json" {
-			args = append(args, a)
-		}
-	}
 
 	if len(args) == 0 {
 		fmt.Println("ok")
@@ -416,6 +457,29 @@ func main() {
 			os.Exit(1)
 		}
 		issue.Status = opt(args, "--status", issue.Status)
+		issue.Assignee = opt(args, "--assignee", issue.Assignee)
+		for _, arg := range args {
+			if strings.HasPrefix(arg, "--assignee=") {
+				issue.Assignee = strings.SplitN(arg, "=", 2)[1]
+			}
+		}
+		if hasFlag(args, "--claim") {
+			issue.Assignee = "fake"
+			issue.Status = "in_progress"
+		}
+		saveDB(db, dbf)
+
+	case "reopen":
+		if len(args) < 2 {
+			fmt.Fprintln(os.Stderr, "reopen: id required")
+			os.Exit(1)
+		}
+		issue, ok := db.I.get(args[1])
+		if !ok {
+			fmt.Fprintf(os.Stderr, "issue not found: %s\n", args[1])
+			os.Exit(1)
+		}
+		issue.Status = "open"
 		saveDB(db, dbf)
 
 	case "close":
@@ -527,10 +591,21 @@ func main() {
 	case "list":
 		all := db.I.values()
 		result := make([]*Issue, 0)
-		for _, issue := range all {
-			if issue.Status != "closed" {
-				result = append(result, issue)
+		want := []string{}
+		for _, l := range strings.Split(opt(args, "--label-any", ""), ",") {
+			if l != "" {
+				want = append(want, l)
 			}
+		}
+		showAll := hasFlag(args, "--all")
+		for _, issue := range all {
+			if !showAll && issue.Status == "closed" {
+				continue
+			}
+			if len(want) > 0 && !hasAnyLabel(issue.Labels, want) {
+				continue
+			}
+			result = append(result, issue)
 		}
 		out(result)
 

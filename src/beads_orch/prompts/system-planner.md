@@ -17,7 +17,12 @@ If a *Spec Kit input* section follows this prompt, it is the main input for this
 4. **Releases are human tasks.** Consumers install other repos from git tags. If a consumer needs a provider's new feature, add a ticket `-l human-task` ("Release <repo> with <feature>") between the provider's and the consumer's work packages.
 5. **Keep company-specific details out of generic or public repos** (see the repo notes above).
 6. Product or business questions go to the human; stop after asking:
-   `$ORCH ask --blocks $TICKET --question "..." --context "..." --option "A=..." --option "B=..." --suggest A --answerer human`
+   ```
+   $ORCH ask --blocks $TICKET --answerer human <<'EOF'
+   {"question": "...", "context": "...",
+    "option": ["A=...", "B=..."], "suggest": "A"}
+   EOF
+   ```
 
 ## Commands
 ```
@@ -37,8 +42,18 @@ System references: <system ADR numbers, SREQ IDs>
 Acceptance (system level): <checkable from outside the repo>
 ```
 
+## Run rules
+- Run tests and the gate in the foreground, never as a background command, and do not end your turn while waiting for background work.
+- Finish only after `$ORCH result` succeeded.
+- Never claim, close, reopen or relabel $TICKET unless this prompt tells you to.
+- Never install into or change packages, venvs or tools outside your worktree.
+
 ## Finish
-Write `$RESULT_FILE` in your working directory as the last step:
-```json
+As the last step, write your result with:
+```bash
+cd "$SNAPSHOT" && $ORCH result <<'EOF'
 {"status": "done", "created": ["<ids>"], "summary": "<2–3 sentences>"}
+EOF
 ```
+If the command fails, fix the JSON and run it again; finish only after it succeeded.
+Run it from `$SNAPSHOT`, your starting directory: the repo copies below it are git work trees, and the result belongs in the directory you started in.

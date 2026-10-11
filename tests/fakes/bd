@@ -1,10 +1,20 @@
 #!/usr/bin/env python3
+from __future__ import annotations
+
 import sys, json, os
-bdir = os.environ["BEADS_DIR"]; os.makedirs(bdir, exist_ok=True)
+bdir = os.environ["BEADS_DIR"]
+a = [x for x in sys.argv[1:] if x != "--json"]
+if os.environ.get("FAKE_BD_LOG"):
+    with open(os.environ["FAKE_BD_LOG"], "a", encoding="utf-8") as log:
+        log.write(json.dumps({"argv": a, "beads_dir": bdir}) + "\n")
+if os.environ.get("FAKE_BD_FAIL") and os.environ["FAKE_BD_FAIL"] in " ".join(a):
+    print("fake bd: forced failure", file=sys.stderr)
+    sys.exit(1)
+os.makedirs(bdir, exist_ok=True)
 prefix = os.path.basename(os.path.dirname(bdir.rstrip("/")))
 dbf = os.path.join(bdir, "db.json")
 d = json.load(open(dbf)) if os.path.exists(dbf) else {"n": 0, "i": {}, "kids": {}}
-a = [x for x in sys.argv[1:] if x != "--json"]; c = a[0]
+c = a[0]
 def save(): json.dump(d, open(dbf, "w"), indent=1)
 def opt(f, default=None): return a[a.index(f)+1] if f in a else default
 def out(x): print(json.dumps(x))
@@ -15,13 +25,21 @@ if c == "create":
     else:
         d["n"] += 1; i = f"{prefix}-{d['n']:03x}"
     d["i"][i] = {"id": i, "title": a[1], "description": opt("-d", ""), "priority": int(opt("-p", 2)),
-                 "issue_type": opt("-t", "task"), "status": "open",
+                 "issue_type": opt("-t", "task"), "status": "open", "assignee": "",
                  "labels": [l for l in opt("-l", "").split(",") if l], "deps": []}
     save(); out(d["i"][i])
 elif c == "show":
     if a[1] not in d["i"]: sys.exit(1)
     out([d["i"][a[1]]])
-elif c == "update": d["i"][a[1]]["status"] = opt("--status"); save()
+elif c == "update":
+    t = d["i"][a[1]]
+    if "--status" in a: t["status"] = opt("--status")
+    if "--assignee" in a: t["assignee"] = opt("--assignee")
+    for arg in a:
+        if arg.startswith("--assignee="): t["assignee"] = arg.split("=", 1)[1]
+    if "--claim" in a: t["assignee"] = "fake"; t["status"] = "in_progress"
+    save()
+elif c == "reopen": d["i"][a[1]]["status"] = "open"; save()
 elif c == "close": d["i"][a[1]]["status"] = "closed"; save()
 elif c == "label":
     L = d["i"][a[2]]["labels"]
@@ -36,5 +54,8 @@ elif c == "remember": d.setdefault("mem", {})[opt("--key")] = a[1]; save()
 elif c == "ready":
     out(sorted([i for i in d["i"].values() if i["status"] == "open" and i["issue_type"] != "epic"
                 and all(d["i"][x]["status"] == "closed" for x in i["deps"])], key=lambda i: i["priority"]))
-elif c == "list": out([i for i in d["i"].values() if i["status"] != "closed"])
+elif c == "list":
+    want = [l for l in opt("--label-any", "").split(",") if l]
+    out([i for i in d["i"].values() if ("--all" in a or i["status"] != "closed")
+         and (not want or any(l in i["labels"] for l in want))])
 else: print("ok")

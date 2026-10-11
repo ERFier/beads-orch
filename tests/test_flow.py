@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import signal
 import subprocess
 import sys
@@ -1661,3 +1662,678 @@ def test_archive_ticket_created_once_when_approve_saves_concurrently(workspace):
     state = json.loads(_orch_state_path(ws).read_text(encoding="utf-8"))
     rec = state["specs"][f"csaf-toolkit:{CHANGE}"]
     assert rec["archive_ticket"] in ws.issues("csaf-toolkit")
+
+
+def _run_orch(ws, *args):
+    return subprocess.run(
+        [sys.executable, "-m", "beads_orch", *args],
+        cwd=ws.sys,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+
+
+def _agent_ws_with_ticket(workspace, monkeypatch, config=None):
+    ws = workspace()
+    ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Guarded task",
+        "-t",
+        "task",
+        "-l",
+        "role:impl-simple",
+        "-d",
+        "TEST: true",
+    )
+    monkeypatch.setenv("ORCH_AGENT_CONFIG", str(config or ws.sys / "orch.toml"))
+    return ws
+
+
+def _assert_refused(ws, r, before):
+    assert r.returncode == 2, f"{r.stdout}\n{r.stderr}"
+    assert "dispatcher commands are not available inside an agent run" in r.stderr
+    assert ws.issues("csaf-toolkit") == before
+    orchestra = ws.sys / ".orchestra"
+    assert not (orchestra / "state.json").exists()
+    assert not list(orchestra.glob("**/orch.lock")) if orchestra.exists() else True
+
+
+def test_agent_run_refuses_run_and_approve_on_own_workspace(workspace, monkeypatch):
+    ws = _agent_ws_with_ticket(workspace, monkeypatch)
+    before = ws.issues("csaf-toolkit")
+    _assert_refused(ws, _run_orch(ws, "approve", "x"), before)
+    cfg = str(ws.sys / "orch.toml")
+    _assert_refused(ws, _run_orch(ws, "--config", cfg, "run", "--once"), before)
+
+
+@pytest.mark.parametrize("args", [("plan", "text"), ("answer", "q1", "yes"), ("notify",)])
+def test_agent_run_refuses_plan_answer_notify(workspace, monkeypatch, args):
+    ws = _agent_ws_with_ticket(workspace, monkeypatch)
+    _assert_refused(ws, _run_orch(ws, *args), ws.issues("csaf-toolkit"))
+
+
+def test_agent_run_refuses_via_symlinked_config(workspace, monkeypatch, tmp_path):
+    ws = workspace()
+    link = tmp_path / "link.toml"
+    try:
+        link.symlink_to(ws.sys / "orch.toml")
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not available (Windows without symlink rights)")
+    monkeypatch.setenv("ORCH_AGENT_CONFIG", str(link))
+    _assert_refused(ws, _run_orch(ws, "run", "--once"), ws.issues("csaf-toolkit"))
+
+
+def test_agent_run_other_workspace_config_does_not_refuse(workspace, monkeypatch, tmp_path):
+    ws = workspace()
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "orch.toml").write_text((ws.sys / "orch.toml").read_text(encoding="utf-8"))
+    monkeypatch.setenv("ORCH_AGENT_CONFIG", str(other / "orch.toml"))
+    r = _run_orch(ws, "run", "--once")
+    assert r.returncode == 0, f"{r.stdout}\n{r.stderr}"
+    assert "not available inside an agent run" not in r.stderr
+
+
+def test_agent_run_status_still_works_on_own_workspace(workspace, monkeypatch):
+    ws = workspace()
+    expected = ws.orch("status")
+    monkeypatch.setenv("ORCH_AGENT_CONFIG", str(ws.sys / "orch.toml"))
+    r = _run_orch(ws, "status")
+    assert r.returncode == 0, f"{r.stdout}\n{r.stderr}"
+    assert r.stdout + r.stderr == expected
+
+
+def test_agent_run_missing_config_file_does_not_refuse(workspace, monkeypatch, tmp_path):
+    ws = workspace()
+    monkeypatch.setenv("ORCH_AGENT_CONFIG", str(tmp_path / "missing.toml"))
+    r = _run_orch(ws, "run", "--once")
+    assert r.returncode == 0, f"{r.stdout}\n{r.stderr}"
+
+
+def test_agent_run_empty_config_variable_does_not_refuse(workspace, monkeypatch):
+    ws = workspace()
+    monkeypatch.setenv("ORCH_AGENT_CONFIG", "")
+    r = _run_orch(ws, "run", "--once")
+    assert r.returncode == 0, f"{r.stdout}\n{r.stderr}"
+
+
+def _hooked_ticket(ws, hook):
+    return ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Env dump",
+        "-t",
+        "task",
+        "-l",
+        "role:impl-simple",
+        "-d",
+        f"TEST: true\nFAKE_HOOK: {hook}",
+        "-p",
+        "1",
+    )["id"]
+
+
+def test_agent_runs_in_scrubbed_environment(workspace, tmp_path, monkeypatch):
+    import os
+    import sysconfig
+    import uuid
+
+    ws = workspace()
+    venv_bin = tmp_path / ".venv" / "bin"
+    venv_bin.mkdir(parents=True)
+    scripts = sysconfig.get_path("scripts")
+    monkeypatch.setenv("VIRTUAL_ENV", str(tmp_path / ".venv"))
+    monkeypatch.setenv("ORCH_CONFIG", str(ws.sys / "orch.toml"))
+    others = os.environ["PATH"].split(os.pathsep)
+    monkeypatch.setenv("PATH", os.pathsep.join([scripts, str(venv_bin), *others]))
+    dump = tmp_path / "env.json"
+    hook = tmp_path / "hook.py"
+    hook.write_text(f"import json, os\njson.dump(dict(os.environ), open({str(dump)!r}, 'w'))\n")
+    _hooked_ticket(ws, hook)
+    ws.orch("run", "--max", "1")
+    first = json.loads(dump.read_text())
+    dump.unlink()
+    # a second run of a new ticket gets a fresh run id
+    _hooked_ticket(ws, hook)
+    ws.orch("run", "--max", "1")
+    second = json.loads(dump.read_text())
+
+    for env in (first, second):
+        for gone in ("VIRTUAL_ENV", "ORCH_CONFIG", "PYTHONPATH", "PYTHONHOME"):
+            assert gone not in env
+        entries = env["PATH"].split(os.pathsep)
+        assert entries[0] == str(ws.sys / ".orchestra" / "bin")
+        assert scripts not in entries and str(venv_bin) not in entries
+        assert entries[1:] == [
+            e for e in others if os.path.realpath(e) != os.path.realpath(scripts)
+        ]
+        assert env["ORCH_AGENT_CONFIG"] == str((ws.sys / "orch.toml").resolve())
+        assert uuid.UUID(env["ORCH_RUN_ID"]).version == 4
+    assert first["ORCH_RUN_ID"] != second["ORCH_RUN_ID"]
+
+
+# ------------------------------------------------------------------ end leftovers (REQ-22)
+
+
+def _alive(pid):
+    """True while pid runs; a zombie (not yet reaped by init) counts as gone."""
+    if not sys.platform.startswith("linux"):
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            return False
+        return True
+    try:
+        state = open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[0]
+    except OSError:
+        return False
+    return state != "Z"
+
+
+def _wait_gone(pid, timeout=10):
+    end = time.monotonic() + timeout
+    while _alive(pid) and time.monotonic() < end:
+        time.sleep(0.05)
+    return not _alive(pid)
+
+
+def _leftover_run(ws, tmp_path, hook_code):
+    pidfile = tmp_path / "pid"
+    hook = tmp_path / "hook.py"
+    hook.write_text(
+        "import os, subprocess, sys\nif os.path.exists(PIDFILE):  # the review run replays the hook\n"
+        "    raise SystemExit\n".replace("PIDFILE", repr(str(pidfile)))
+        + hook_code.replace("PIDFILE", repr(str(pidfile)))
+        + "\n"
+    )
+    tid = _hooked_ticket(ws, hook)
+    out = ws.orch("run", "--once")
+    return tid, out, int(pidfile.read_text())
+
+
+_SPAWN = (
+    "q = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(600)'], {kw}, stdout=subprocess.DEVNULL,"
+    " stderr=subprocess.DEVNULL)\nopen(PIDFILE, 'w').write(str(q.pid))"
+)
+
+
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="detached processes are found through /proc"
+)
+def test_detached_leftover_is_ended_and_reported(workspace, tmp_path):
+    ws = workspace()
+    tid, out, pid = _leftover_run(ws, tmp_path, _SPAWN.format(kw="start_new_session=True"))
+    assert _wait_gone(pid)
+    line = f"{tid}: ended leftover process {pid}: {sys.executable} -c import time; time.sleep(600)"
+    assert line in out, out
+    assert out.index(line) < out.index(f"{tid}: done, review"), out
+    st = _state_ticket(ws, "csaf-toolkit", tid)
+    assert any("Ended 1 leftover process(es)" in h and f"{pid} " in h for h in st["history"])
+
+
+def test_leftover_in_the_agents_own_group_is_ended(workspace, tmp_path):
+    ws = workspace()
+    _, _, pid = _leftover_run(ws, tmp_path, _SPAWN.format(kw="start_new_session=False"))
+    assert _wait_gone(pid)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="SIGTERM and process groups are POSIX")
+def test_group_member_ignoring_sigterm_is_killed(workspace, tmp_path):
+    ws = workspace()
+    code = (
+        "q = subprocess.Popen(['env', '-u', 'ORCH_RUN_ID', 'sh', '-c',"
+        " 'trap \"\" TERM; exec sleep 600'], stdout=subprocess.DEVNULL,"
+        " stderr=subprocess.DEVNULL)\nopen(PIDFILE, 'w').write(str(q.pid))"
+    )
+    _, _, pid = _leftover_run(ws, tmp_path, code)
+    assert _wait_gone(pid)
+
+
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="detached processes are found through /proc"
+)
+def test_unrelated_processes_survive_and_clean_run_logs_nothing(workspace, tmp_path):
+    import uuid
+
+    ws = workspace()
+    env = os.environ | {"ORCH_RUN_ID": str(uuid.uuid4())}
+    plain = subprocess.Popen(["sleep", "600"])
+    lookalike = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(600)", "-m", "beads_orch", "run"], env=env
+    )
+    try:
+        _hooked_ticket(ws, tmp_path / "hook.py")
+        (tmp_path / "hook.py").write_text("pass\n")
+        out = ws.orch("run", "--once")
+        assert "leftover" not in out, out
+        assert plain.poll() is None and lookalike.poll() is None
+    finally:
+        plain.kill()
+        lookalike.kill()
+        plain.wait()
+        lookalike.wait()
+
+
+# ------------------------------------------------------------------ install changed (REQ-19)
+
+FINGERPRINT_PLUGIN = """
+import os
+from beads_orch import agents
+
+_real = agents.install_fingerprint
+_calls = [0]
+
+
+def _wrapped(*a, **kw):
+    _calls[0] += 1
+    fp = _real(*a, **kw)
+    mode = os.environ["FP_MODE"]
+    if _calls[0] % 2 == 0 and mode == "change":
+        return (*fp, ("version", "changed"))
+    if _calls[0] % 2 == 0 and mode == "raise":
+        raise FileNotFoundError("gone")
+    if _calls[0] % 2 == 1 and mode == "raise-before":
+        raise PermissionError("denied")
+    return fp
+
+
+agents.install_fingerprint = _wrapped
+"""
+
+
+def _fingerprint_ws(workspace, monkeypatch, mode):
+    monkeypatch.setenv("FP_MODE", mode)
+    ws = workspace(plugin_files=["plugins/fp.py"])
+    (ws.sys / "plugins").mkdir()
+    (ws.sys / "plugins" / "fp.py").write_text(FINGERPRINT_PLUGIN)
+    tids = [
+        ws.bd(
+            "csaf-toolkit",
+            "create",
+            title,
+            "-t",
+            "task",
+            "-l",
+            "role:impl-simple",
+            "-d",
+            "TEST: true",
+            "-p",
+            prio,
+        )["id"]
+        for title, prio in (("First", "1"), ("Second", "2"))
+    ]
+    return ws, tids
+
+
+@pytest.mark.parametrize(
+    ("mode", "detail"),
+    [
+        ("change", "changed: version"),
+        ("raise", "fingerprint failed after the run: FileNotFoundError"),
+        ("raise-before", "fingerprint failed before the run: PermissionError"),
+    ],
+)
+def test_install_change_stops_loop_and_keeps_ticket(workspace, monkeypatch, mode, detail):
+    ws, (first, second) = _fingerprint_ws(workspace, monkeypatch, mode)
+    r = _run_orch(ws, "run")
+    out = r.stdout + r.stderr
+    assert r.returncode == 0, out
+    assert "Traceback" not in out
+    assert f"installation changed during run of {first}: {detail}" in out
+    issues = ws.issues("csaf-toolkit")
+    assert issues[first]["status"] == "open"
+    assert "needs-human" in issues[first]["labels"]
+    assert issues[second]["status"] == "open"
+    assert "needs-human" not in issues[second]["labels"]
+    assert f"{second} (csaf-toolkit): starting" not in out
+    if mode != "raise-before":
+        assert f"{first} (csaf-toolkit): starting" in out
+    assert not any(x["title"].startswith("Review") for x in issues.values())
+    st = _state_ticket(ws, "csaf-toolkit", first)
+    assert st is None or st["attempts"] == 0
+
+
+def test_untouched_install_continues_normally(workspace, monkeypatch):
+    ws, (first, second) = _fingerprint_ws(workspace, monkeypatch, "same")
+    r = _run_orch(ws, "run", "--once")
+    out = r.stdout + r.stderr
+    assert r.returncode == 0, out
+    assert "installation changed" not in out
+    assert f"{first}: done, review" in out
+    assert any(x["title"].startswith("Review") for x in ws.issues("csaf-toolkit").values())
+
+
+# ------------------------------------------------------------------ invalid result files (REQ-18)
+
+
+def _result_hook(tmp_path, body, only=None):
+    """A FAKE_HOOK that writes the result file by hand; `only` limits it to one role's prompt."""
+    hook = tmp_path / "hook.py"
+    guard = f"if {only!r} in p.splitlines()[0]:\n    " if only else ""
+    code = f"open('.orch-result.json', 'wb').write({body!r})\nEXIT = 0\n"
+    hook.write_text(guard + code.replace("\n", "\n    ", 1 if only else 0).rstrip(" "))
+    return hook
+
+
+def _hook_ticket(ws, hook, role="impl-simple"):
+    return ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Hand-written result",
+        "-t",
+        "task",
+        "-l",
+        f"role:{role}",
+        "-d",
+        f"TEST: true\nFAKE_HOOK: {hook}",
+        "-p",
+        "1",
+    )["id"]
+
+
+def test_invalid_json_result_is_named_in_log_and_history(workspace, tmp_path):
+    ws = workspace()
+    hook = _result_hook(tmp_path, b'{"status": "done", "summary": "a\x1fb"}')
+    tid = _hook_ticket(ws, hook)
+    out = ws.orch("run", "--once")
+    msg = "result file invalid: Invalid control character at (line 1 column 33)"
+    assert f"{tid}: {msg}" in out, out
+    assert "agent run failed" not in out
+    st = _state_ticket(ws, "csaf-toolkit", tid)
+    assert any(msg in h for h in st["history"]), st["history"]
+    assert not any("agent run failed" in h for h in st["history"])
+
+
+def test_non_object_result_is_named(workspace, tmp_path):
+    ws = workspace()
+    tid = _hook_ticket(ws, _result_hook(tmp_path, b"[1]"))
+    out = ws.orch("run", "--once")
+    assert f"{tid}: result file invalid: not a JSON object" in out, out
+    st = _state_ticket(ws, "csaf-toolkit", tid)
+    assert any("result file invalid: not a JSON object" in h for h in st["history"])
+
+
+def test_non_utf8_result_is_named_without_content(workspace, tmp_path):
+    ws = workspace()
+    tid = _hook_ticket(ws, _result_hook(tmp_path, b'{"summary": "\xff SECRET"}'))
+    out = ws.orch("run", "--once")
+    assert f"{tid}: result file invalid: not valid UTF-8 (byte 13)" in out, out
+    assert "SECRET" not in out
+    st = _state_ticket(ws, "csaf-toolkit", tid)
+    assert not any("SECRET" in h for h in st["history"])
+
+
+def test_hand_written_valid_result_is_processed_as_done(workspace, tmp_path):
+    ws = workspace()
+    tid = _hook_ticket(ws, _result_hook(tmp_path, b'{"status": "done", "summary": "x"}'))
+    out = ws.orch("run", "--once")
+    assert "result file invalid" not in out
+    assert f"{tid}: done, review" in out, out
+
+
+def test_missing_result_keeps_agent_run_failed(workspace, tmp_path):
+    ws = workspace()
+    hook = tmp_path / "hook.py"
+    hook.write_text("EXIT = 0\n")
+    tid = _hook_ticket(ws, hook)
+    out = ws.orch("run", "--once")
+    assert "result file invalid" not in out
+    st = _state_ticket(ws, "csaf-toolkit", tid)
+    assert any("agent run failed" in h for h in st["history"]), st["history"]
+
+
+def test_invalid_review_result_is_named_in_review_history(workspace, tmp_path):
+    ws = workspace()
+    hook = _result_hook(tmp_path, b"{not json", only="code reviewer")
+    _hook_ticket(ws, hook)
+    out = ws.orch("run", "--once")
+    msg = "result file invalid: Expecting property name enclosed in double quotes (line 1 column 2)"
+    assert msg in out, out
+    review = next(
+        k for k, v in ws.issues("csaf-toolkit").items() if v["title"].startswith("Review")
+    )
+    st = _state_ticket(ws, "csaf-toolkit", review)
+    assert any(h.endswith(msg) for h in st["history"]), st["history"]
+    assert st["attempts"] >= 1
+
+
+def test_invalid_plan_result_is_named_in_needs_human(workspace, tmp_path):
+    ws = workspace()
+    hook = _result_hook(tmp_path, b"")
+    tid = _hook_ticket(ws, hook, role="plan")
+    out = ws.orch("run", "--once")
+    msg = "result file invalid: Expecting value (line 1 column 1)"
+    assert f"{tid}: {msg}" in out, out
+    assert "needs-human" in ws.issues("csaf-toolkit")[tid]["labels"]
+    st = _state_ticket(ws, "csaf-toolkit", tid)
+    assert msg in st["history"]
+
+
+# ------------------------------------------------------------------ restore the ticket (REQ-20, REQ-21)
+
+_BD = "import subprocess\ndef bd(*a): subprocess.run(['bd', *a], check=True)\n"
+
+
+def _guard_ticket(ws, tmp_path, body, role="impl-simple", first="implementer", title="Guarded"):
+    """A ticket whose agent first runs `body` (Python with bd(...), tid); `first` limits the role."""
+    hook = tmp_path / f"hook-{title}.py"
+    hook.write_text(
+        _BD
+        + f"if {first!r} in p.splitlines()[0]:\n"
+        + "".join(f"    {x}\n" for x in body.split("\n"))
+    )
+    return ws.bd(
+        "csaf-toolkit",
+        "create",
+        title,
+        "-t",
+        "task",
+        "-l",
+        f"role:{role}",
+        "-d",
+        f"TEST: true\nFAKE_HOOK: {hook}",
+        "-p",
+        "1",
+    )["id"]
+
+
+def _calls(path):
+    rows = [json.loads(x)["argv"] for x in path.read_text().splitlines()]
+    return rows
+
+
+def test_agent_closing_and_claiming_its_ticket_is_restored(workspace, tmp_path, monkeypatch):
+    ws = workspace()
+    calls = tmp_path / "calls.jsonl"
+    monkeypatch.setenv("FAKE_BD_LOG", str(calls))
+    tid = _guard_ticket(ws, tmp_path, "bd('update', tid, '--claim')\nbd('close', tid)")
+    out = ws.orch("run", "--once")
+    note = (
+        "Agent changed status from 'in_progress' to 'closed', assignee from '' to 'fake'; "
+        "orch restored them"
+    )
+    assert f"{tid}: {note}" in out, out
+    assert out.index(note) < out.index(f"{tid}: done, review"), out
+    i = ws.issues("csaf-toolkit")[tid]
+    assert i["status"] == "in_progress" and i["assignee"] == "" and "ready-to-merge" in i["labels"]
+    assert tid in ws.orch("pending")
+    st = _state_ticket(ws, "csaf-toolkit", tid)
+    assert note in st["history"]
+    assert st.get("attempts", 0) == 0
+    argv = [a for a in _calls(calls) if tid in a]
+    names = [" ".join(a[:3]) for a in argv]
+    reopen = names.index(f"reopen {tid}")
+    assert names.index(f"update {tid} --status", reopen) > reopen
+    assert ["update", tid, "--assignee="] in argv
+
+
+def test_agent_adding_a_hold_label_has_it_removed(workspace, tmp_path):
+    ws = workspace()
+    tid = _guard_ticket(ws, tmp_path, "bd('label', 'add', tid, 'needs-human')")
+    out = ws.orch("run", "--once")
+    assert "added label 'needs-human'; orch restored them" in out, out
+    labels = ws.issues("csaf-toolkit")[tid]["labels"]
+    assert "needs-human" not in labels and "ready-to-merge" in labels
+
+
+def test_agent_removing_a_role_label_has_it_added_back(workspace, tmp_path):
+    ws = workspace()
+    tid = _guard_ticket(ws, tmp_path, "bd('label', 'remove', tid, 'role:impl-simple')")
+    out = ws.orch("run", "--once")
+    assert "removed label 'role:impl-simple'; orch restored them" in out, out
+    assert "role:impl-simple" in ws.issues("csaf-toolkit")[tid]["labels"]
+
+
+def test_replanner_may_swap_the_role(workspace, tmp_path):
+    ws = workspace()
+    tid = _guard_ticket(
+        ws,
+        tmp_path,
+        "bd('label', 'remove', tid, 'role:replan')\nbd('label', 'add', tid, 'role:impl-complex')",
+        role="replan",
+        first="Ticket",
+        title="Replanned",
+    )
+    out = ws.orch("run", "--once")
+    assert "orch restored" not in out, out
+    labels = ws.issues("csaf-toolkit")[tid]["labels"]
+    assert "role:impl-complex" in labels and "role:replan" not in labels
+
+
+def test_planner_closing_another_ticket_is_not_restored(workspace, tmp_path):
+    ws = workspace()
+    other = ws.bd(
+        "csaf-toolkit", "create", "Superseded", "-t", "task", "-l", "role:impl-simple", "-p", "3"
+    )["id"]
+    tid = _guard_ticket(
+        ws,
+        tmp_path,
+        f"bd('close', {other!r})",
+        role="arch",
+        first="repo architect",
+        title="Delta",
+    )
+    ws.orch("run", "--once")
+    assert ws.issues("csaf-toolkit")[other]["status"] == "closed"
+    assert tid in ws.issues("csaf-toolkit")
+
+
+def test_assignee_snapshot_is_one_token_and_never_forced(workspace, tmp_path, monkeypatch):
+    ws = workspace()
+    calls = tmp_path / "calls.jsonl"
+    monkeypatch.setenv("FAKE_BD_LOG", str(calls))
+    tid = _guard_ticket(ws, tmp_path, "bd('update', tid, '--claim')")
+    ws.bd("csaf-toolkit", "update", tid, "--assignee=--force")
+    ws.orch("run", "--once")
+    argv = _calls(calls)
+    assert ["update", tid, "--assignee=--force"] in argv[argv.index(["show", tid]) + 1 :]
+    assert not any("--force" in a for a in argv if "--assignee=--force" not in a)
+    assert ws.issues("csaf-toolkit")[tid]["assignee"] == "--force"
+
+
+def test_failing_restore_is_logged_and_the_loop_continues(workspace, tmp_path, monkeypatch):
+    ws = workspace()
+    monkeypatch.setenv("FAKE_BD_FAIL", "--assignee=")
+    tid = _guard_ticket(ws, tmp_path, "bd('update', tid, '--claim')")
+    out = ws.orch("run", "--once")
+    assert f"{tid}: restoring assignee failed: 1" in out, out
+    assert f"{tid}: done, review" in out, out
+    assert "Traceback" not in out
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="POSIX background process")
+def test_restore_happens_after_leftovers_and_before_the_result(workspace, tmp_path):
+    ws = workspace()
+    body = (
+        "import sys\n"
+        "subprocess.Popen([sys.executable, '-c', 'import subprocess, sys, time\\n"
+        'time.sleep(2)\\nsubprocess.run(["bd", "close", sys.argv[1]])\', tid],'
+        " stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)"
+    )
+    tid = _guard_ticket(ws, tmp_path, body)
+    out = ws.orch("run", "--once")
+    leftover = out.index(f"{tid}: ended leftover process")
+    restored = out.index(f"{tid}: Agent changed") if "Agent changed" in out else -1
+    done = out.index(f"{tid}: done, review")
+    time.sleep(3)  # a surviving process would have closed the ticket by now
+    assert ws.issues("csaf-toolkit")[tid]["status"] != "closed"
+    assert restored == -1 and leftover < done
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs POSIX signal semantics")
+def test_interrupted_run_still_restores_the_ticket(workspace, tmp_path):
+    ws = workspace()
+    tid = _guard_ticket(
+        ws,
+        tmp_path,
+        "bd('label', 'add', tid, 'ready-to-merge')\nbd('close', tid)\nimport time\ntime.sleep(10)",
+    )
+    p = _start_orch_bg(ws, "run")
+    deadline = time.time() + 15
+    while time.time() < deadline:
+        i = ws.issues("csaf-toolkit")[tid]
+        if i["status"] == "closed":
+            break
+        time.sleep(0.1)
+    _send_interrupt(p)
+    time.sleep(0.5)
+    _send_interrupt(p)
+    stdout, stderr = p.communicate(timeout=15)
+    assert p.returncode == 130, f"orch exited {p.returncode}:\n{stdout}\n{stderr}"
+    i = ws.issues("csaf-toolkit")[tid]
+    assert i["status"] == "open" and "ready-to-merge" not in i["labels"]
+
+
+# ------------------------------------------------------------------ closed tickets with unmerged work (beads-orch-kda.28)
+
+
+def _closed_ticket(ws, title, label):
+    tid = ws.bd("csaf-toolkit", "create", title, "-t", "task", "-d", "x", "-p", "1")["id"]
+    ws.bd("csaf-toolkit", "label", "add", tid, label)
+    ws.bd("csaf-toolkit", "close", tid)
+    return tid
+
+
+def _snapshot(ws):
+    paths = [ws.root / "csaf-toolkit" / ".beads" / "db.json"]
+    paths.append(ws.root / "sys" / ".orchestra" / "state.json")
+    return [p.read_bytes() if p.exists() else None for p in paths]
+
+
+def test_closed_ready_to_merge_ticket_is_listed_without_writes(workspace, tmp_path, monkeypatch):
+    ws = workspace()
+    tid = _closed_ticket(ws, "Stranded", "ready-to-merge")
+    before = _snapshot(ws)
+    calls = tmp_path / "calls.jsonl"
+    monkeypatch.setenv("FAKE_BD_LOG", str(calls))
+    pending = ws.orch("pending")
+    status = ws.orch("status")
+    assert (
+        f"{tid} (csaf-toolkit): Stranded (closed — merge with `orch approve` after reopening)"
+        in pending
+    )
+    assert "   Closed with unmerged work:\n" in status
+    assert f"     {tid}: Stranded" in status
+    assert {a[0] for a in _calls(calls)} <= {"list", "show"}
+    assert _snapshot(ws) == before
+
+
+def test_closed_awaiting_review_ticket_is_listed_in_status_only(workspace):
+    ws = workspace()
+    tid = _closed_ticket(ws, "Awaiting", "awaiting-review")
+    assert tid not in ws.orch("pending")
+    assert "Nothing waiting for approval." in ws.orch("pending")
+    assert f"     {tid}: Awaiting" in ws.orch("status")
+
+
+def test_without_stranded_tickets_output_is_unchanged(workspace):
+    ws = workspace()
+    ws.bd("csaf-toolkit", "create", "Open", "-t", "task", "-d", "x", "-p", "1")
+    assert ws.orch("pending") == "Nothing waiting for approval.\n"
+    status = ws.orch("status")
+    assert "Closed with unmerged work" not in status
+    assert "closed" not in ws.orch("pending")
+    assert status.splitlines()[-1] == "Open questions for you: 0"
+    assert all(not ln.startswith("     ") for ln in status.splitlines())

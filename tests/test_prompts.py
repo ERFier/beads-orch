@@ -1,0 +1,154 @@
+"""Bundled prompts: shared run rules, results through `orch-agent result`, fixed first lines."""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+import pytest
+
+import beads_orch
+from beads_orch.agents import render
+from beads_orch.config import C
+
+PROMPTS = sorted((Path(beads_orch.__file__).parent / "prompts").glob("*.md"))
+RULES = [
+    "Run tests and the gate in the foreground, never as a background command, and do not end "
+    "your turn while waiting for background work.",
+    "Finish only after `orch-agent result` succeeded.",
+    "Never claim, close, reopen or relabel x-1 unless this prompt tells you to.",
+    "Never install into or change packages, venvs or tools outside your worktree.",
+]
+SNAPSHOT_ROOT = {"planner.md", "system-planner.md", "replanner.md", "answerer.md"}
+HEADINGS = {
+    "openspec-input.md": "## OpenSpec input",
+    "spec-kit-input.md": "## Spec Kit input",
+    "spec-delta.md": "## Changes since the last plan",
+}
+FIRST_LINES = {
+    "answerer.md": "You answer a question an agent asked while working (level: $LEVEL, "
+    "database `$REPO`). The question and the ticket it blocks are below.",
+    "architect.md": "You are the **repo architect** of `$REPO` for ticket $TICKET. You work in "
+    "your own worktree of this repo on branch `$BRANCH`. Your output is decisions and "
+    "specifications that later become small tickets — not production code.",
+    "constitution.md": "# $REPO Constitution",
+    "openspec-input.md": "",
+    "planner.md": "You are the **repo architect** of `$REPO`, refining work into tickets for "
+    "this repo (ticket $TICKET). You write no production code here; plain `bd` commands act "
+    "on this repo's database.",
+    "replanner.md": "Ticket $TICKET in repo `$REPO` failed repeatedly; its history is below. "
+    "Split it so it succeeds. You write no production code; plain `bd` commands act on this "
+    "repo's database.",
+    "reviewer.md": "You are the **code reviewer** for ticket $TICKET in repo `$REPO`. Your "
+    "working directory is the worktree with the change, branch `$BRANCH`. You change NOTHING. "
+    "Use `git diff $BASE...HEAD` and `git log $BASE..HEAD`.",
+    "security-architect.md": "You are the **security architect** of `$REPO` for ticket $TICKET. "
+    "You work in your own worktree of this repo on branch `$BRANCH`. You keep this repo's "
+    "security model current. You write no production code.",
+    "security-review.md": "You are the **security reviewer** for ticket $TICKET in repo `$REPO`. "
+    "Your working directory is the worktree with the change, branch `$BRANCH`. You change "
+    "NOTHING. Use `git diff $BASE...HEAD` and read the surrounding code.",
+    "spec-delta.md": "",
+    "spec-kit-input.md": "",
+    "system-architect.md": "You are the **system architect** for ticket $TICKET. You work in "
+    "your own worktree of the system repo `$REPO`. You define how the repos fit together; you "
+    "do not change code in project repos.",
+    "system-planner.md": "You are the **system planner**. You plan work across all repos of the "
+    "project and hand each repo a work package. You do not plan inside a repo (the repo "
+    "architect refines work packages) and you write no code.",
+    "system-security-architect.md": "You are the **system security architect** for ticket "
+    "$TICKET. You work in your own worktree of the system repo `$REPO`. You own the security "
+    "model *between* components; each repo's own model lives in that repo and is kept by its "
+    "security architect.",
+    "tester.md": "You are the **tester** for ticket $TICKET in repo `$REPO`. You work in your own "
+    "worktree on branch `$BRANCH`. Follow this repo's `AGENTS.md`.",
+    "worker.md": "You are an **implementer**. You work on exactly ONE ticket: $TICKET in repo "
+    "`$REPO`, in your own worktree on branch `$BRANCH`. Follow this repo's `AGENTS.md`; the "
+    "ticket copies the rules that matter for this change.",
+}
+
+
+def _load(ws):
+    C.__init__()
+    C.load(ws.sys / "orch.toml")
+
+
+def _raw(p):
+    return p.read_text(encoding="utf-8")
+
+
+def test_the_recorded_prompts_are_the_bundled_ones():
+    assert {p.name for p in PROMPTS} == set(FIRST_LINES)
+
+
+@pytest.mark.parametrize("prompt", PROMPTS, ids=lambda p: p.name)
+def test_result_writing_prompts_carry_the_rules(workspace, prompt):
+    _load(workspace())
+    raw = _raw(prompt)
+    rendered = render({"prompt": prompt.name}, "csaf-toolkit", TICKET="x-1")
+    writes = "$RESULT_FILE" in raw or "$ORCH result" in raw
+    assert "$RESULT_FILE" not in raw
+    if not writes:
+        assert prompt.name not in SNAPSHOT_ROOT
+        return
+    assert "orch-agent result <<'EOF'" in rendered
+    assert rendered.count("## Run rules") == 1
+    for rule in RULES:
+        assert f"- {rule}\n" in rendered, (prompt.name, rule)
+    assert rendered.index("## Run rules") < rendered.index("orch-agent result <<'EOF'")
+    assert "fix the JSON and run it again; finish only after it succeeded." in rendered
+    snap = f'cd "{C.snap}" && orch-agent result'
+    assert (snap in rendered) == (prompt.name in SNAPSHOT_ROOT), prompt.name
+
+
+def test_every_result_writing_role_is_covered():
+    writers = {p.name for p in PROMPTS if "$ORCH result" in _raw(p)}
+    assert len(writers) == 12
+    assert SNAPSHOT_ROOT <= writers
+
+
+@pytest.mark.parametrize("prompt", PROMPTS, ids=lambda p: p.name)
+def test_first_lines_and_spec_headings_are_unchanged(prompt):
+    raw = _raw(prompt)
+    first = raw.splitlines()[0] if raw else ""
+    assert first == FIRST_LINES[prompt.name]
+    if prompt.name in HEADINGS:
+        assert HEADINGS[prompt.name] in raw
+
+
+def test_the_answerer_result_carries_status_done(workspace):
+    _load(workspace())
+    rendered = render({"prompt": "answerer.md"}, "csaf-toolkit", TICKET="x-1")
+    assert '{"status": "done",' in rendered
+    assert 'status` is always "done"' in rendered
+
+
+FREE_TEXT_OPTIONS = ("--question", "--context", "--option", "--suggest", "--title", "--details")
+STDIN_KEYS = {"ask": {"question", "context", "option", "suggest"}, "backlog": {"title", "details"}}
+CALL = re.compile(r"orch-agent (ask|backlog)\b(.*)")
+
+
+@pytest.mark.parametrize("prompt", PROMPTS, ids=lambda p: p.name)
+def test_prompts_free_text_on_stdin(workspace, prompt):
+    _load(workspace())
+    rendered = render({"prompt": prompt.name}, "csaf-toolkit", TICKET="x-1")
+    lines = rendered.splitlines()
+    calls = 0
+    for n, line in enumerate(lines):
+        m = CALL.search(line)
+        if not m:
+            continue
+        calls += 1
+        for opt in FREE_TEXT_OPTIONS:
+            assert opt not in line[m.start() :], (prompt.name, opt)
+        assert line.rstrip().endswith("<<'EOF'"), (prompt.name, line)
+        body = []
+        for nxt in lines[n + 1 :]:
+            if nxt.strip() == "EOF":
+                break
+            body.append(nxt.strip())
+        obj = json.loads("\n".join(body))
+        assert set(obj) <= STDIN_KEYS[m.group(1)], (prompt.name, obj)
+    if calls:
+        assert "<<'EOF'" in rendered

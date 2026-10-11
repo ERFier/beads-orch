@@ -73,6 +73,14 @@ def fail(db, i, role, rc, s, reason):
     set_status(db, tid, "open")
 
 
+def note_run(st, meta):
+    """Record what an agent run reported besides its result in the ticket's history."""
+    if meta.get("leftovers"):
+        st["history"].append(meta["leftovers"])
+    if meta.get("restored"):
+        st["history"].append(meta["restored"])
+
+
 # ------------------------------------------------------------------ work
 
 
@@ -89,6 +97,7 @@ def process_work(db, i, role, rc, s):
     refs = reference_dirs(rc, db)
     prompt = render(rc, db, refs, TICKET=tid, BRANCH=branch) + "\n\n" + ticket_context(db, i, st)
     ok, res, meta = run_agent(db, rc["tool"], prompt, path, tid, refs)
+    note_run(st, meta)
 
     if q_open_for(db, tid):
         set_status(db, tid, "open")
@@ -123,7 +132,9 @@ def process_work(db, i, role, rc, s):
         log(f"{tid}: defects reported → {fix}")
         return
     if not ok or res.get("status") != "done":
-        return fail(db, i, role, rc, s, res.get("summary", "agent run failed"))
+        return fail(
+            db, i, role, rc, s, res.get("summary") or meta.get("result_error") or "agent run failed"
+        )
 
     if rc.get("run_tests", True):
         ok, why, gate_kind = run_gate(db, i, path)
@@ -208,6 +219,7 @@ def process_review(db, i, role, rc, s):
         + ticket_context(db, impl, {})
     )
     ok, res, meta = run_agent(db, rc["tool"], prompt, path, rid, refs)
+    note_run(tstate(s, db, rid), meta)
     git("reset", "--hard", cwd=path, check=False)  # reviewers never change code
     git("clean", "-fd", cwd=path, check=False)
 
@@ -220,6 +232,8 @@ def process_review(db, i, role, rc, s):
 
     if not ok or not res or res.get("status") not in ("approved", "changes_requested"):
         rst = tstate(s, db, rid)
+        if meta.get("result_error"):
+            rst["history"].append(f"Attempt with {role}: {meta['result_error']}")
         rst["attempts"] += 1
         if rst["attempts"] >= C.general.get("max_attempts", 2):
             needs_human(db, rid, f"review of {tid} keeps failing")
@@ -311,7 +325,10 @@ def _process_meta(db, i, role, rc, s, kind_name):
     if ref:
         prompt += "\n" + specs.prompt_section(ref, s, db)
     prompt += "\n\n" + ticket_context(db, i, st)
-    ok, res, meta = run_agent(db, rc["tool"], prompt, C.snap, tid)
+    ok, res, meta = run_agent(
+        db, rc["tool"], prompt, C.snap, tid, keep_role_labels=(kind_name == "replan")
+    )
+    note_run(st, meta)
 
     if q_open_for(db, tid):
         set_status(db, tid, "open")
@@ -328,7 +345,10 @@ def _process_meta(db, i, role, rc, s, kind_name):
     res = res or {}
     if not ok or res.get("status") != "done":
         set_status(db, tid, "open")
-        return needs_human(db, tid, f"{kind_name} failed: {res.get('summary', '-')}")
+        if meta.get("result_error"):
+            st["history"].append(meta["result_error"])
+        why = res.get("summary") or meta.get("result_error") or "-"
+        return needs_human(db, tid, f"{kind_name} failed: {why}")
     missing = specs.coverage_gaps(ref, db, res, s) if ref and kind_name == "plan" else []
     if missing:
         return _spec_gap(db, i, role, rc, s, res, missing)

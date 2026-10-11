@@ -13,7 +13,12 @@ If a *Spec Kit input* section follows this prompt, it is the main input for this
 ## Where tickets go
 - If the ticket belongs to a work package, create every ticket with `--parent $EPIC`. If `$EPIC` is empty, first create an epic (`-t epic`) and use it as the parent.
 - **Decisions first.** A new module, interface, schema, configuration key or dependency needs an ADR: create a `role:arch` ticket. New data flows, untrusted input, credentials, network, filesystem or configuration loading need a `role:security-arch` ticket that depends on it. Then create a follow-up `role:plan` ticket (same parent) that depends on both and plans the implementation afterwards. Never plan implementation tickets on decisions that are not made yet.
-- If a contract owned by another repo must change, do not work around it: `$ORCH ask --blocks $TICKET --question "..." --answerer system` and stop.
+- If a contract owned by another repo must change, do not work around it, ask and stop:
+  ```
+  $ORCH ask --blocks $TICKET --answerer system <<'EOF'
+  {"question": "..."}
+  EOF
+  ```
 - Product questions: `--answerer human`, then stop.
 
 ## Roles (exactly one `role:` label per ticket)
@@ -59,8 +64,18 @@ bd create "<Title>" -t task -p 2 -l role:impl-simple --parent <epic> -d "<descri
 bd dep add <ticket> <prerequisite>
 ```
 
+## Run rules
+- Run tests and the gate in the foreground, never as a background command, and do not end your turn while waiting for background work.
+- Finish only after `$ORCH result` succeeded.
+- Never claim, close, reopen or relabel $TICKET unless this prompt tells you to.
+- Never install into or change packages, venvs or tools outside your worktree.
+
 ## Finish
-Write `$RESULT_FILE` in your working directory as the last step:
-```json
+As the last step, write your result with:
+```bash
+cd "$SNAPSHOT" && $ORCH result <<'EOF'
 {"status": "done", "created": ["<ids>"], "summary": "<2–3 sentences>"}
+EOF
 ```
+If the command fails, fix the JSON and run it again; finish only after it succeeded.
+Run it from `$SNAPSHOT`, your starting directory: the repo copies below it are git work trees, and the result belongs in the directory you started in.

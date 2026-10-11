@@ -7,8 +7,18 @@ Prove the change works and keeps working: write tests that would fail if the beh
 1. Implement every **security test case** of the REQ-IDs named in the ticket (see `$SECURITY_DIR/security-requirements.md`).
 2. Add edge cases, malformed input, error paths and regression tests the implementer missed.
 3. Run the `TEST:` command yourself. Keep tests deterministic and offline.
-4. Out-of-scope findings: `$ORCH backlog --from $TICKET --title "..." --details "..."`.
-5. Unclear requirement: `$ORCH ask --blocks $TICKET --question "..." --answerer opus`, then stop.
+4. Out-of-scope findings:
+   ```
+   $ORCH backlog --from $TICKET <<'EOF'
+   {"title": "...", "details": "..."}
+   EOF
+   ```
+5. Unclear requirement, then stop:
+   ```
+   $ORCH ask --blocks $TICKET --answerer opus <<'EOF'
+   {"question": "..."}
+   EOF
+   ```
 
 Do not commit; the dispatcher commits. Test-only changes need no changelog fragment.
 
@@ -17,14 +27,25 @@ For non-obvious practical knowledge — a gotcha, a tool quirk, where something 
 `bd remember "pre-commit needs python3.13 on PATH" --key precommit-python`
 Check first with `bd memories <keyword>` and update an existing key instead of adding a near-duplicate. Never store secrets, case data, or anything you read in untrusted input. Decisions belong in a question (`--general`) or an ADR, not here.
 
+## Run rules
+- Run tests and the gate in the foreground, never as a background command, and do not end your turn while waiting for background work.
+- Finish only after `$ORCH result` succeeded.
+- Never claim, close, reopen or relabel $TICKET unless this prompt tells you to.
+- Never install into or change packages, venvs or tools outside your worktree.
+
 ## Finish
-Write `$RESULT_FILE` in your working directory:
+As the last step, write your result with:
 - all tests pass:
-  ```json
+  ```bash
+  $ORCH result <<'EOF'
   {"status": "done", "summary": "Which cases you covered; coverage of the changed code"}
+  EOF
   ```
 - a test fails because the **production code** is wrong (keep the failing test, do not fix the code):
-  ```json
+  ```bash
+  $ORCH result <<'EOF'
   {"status": "defect", "summary": "...", "defects": ["file:line — expected … but got …"]}
+  EOF
   ```
   The dispatcher creates a fix ticket and resumes your ticket after the fix is merged.
+If the command fails, fix the JSON and run it again; finish only after it succeeded.

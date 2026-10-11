@@ -84,7 +84,9 @@ cmd = ["opencode", "run", "-m", "ollama/qwen3.8:27b", "{prompt}"]
 coauthor = "Qwen3.8 27B <noreply@localhost>"
 
 [tools.codex]
-cmd = ["codex", "exec", "--full-auto", "{prompt}"]
+# No Codex sandbox: like the Claude tools, the devcontainer is the boundary. The
+# workspace-write sandbox would block orch ask/backlog (.beads, .orchestra) and ~/.cache.
+cmd = ["codex", "exec", "--dangerously-bypass-approvals-and-sandbox", "{prompt}"]
 coauthor = "OpenAI Codex <noreply@openai.com>"
 
 # ---------------------------------------------------------------- repo roles

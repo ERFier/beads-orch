@@ -54,7 +54,7 @@ Prompts are `string.Template` texts. Placeholders:
 |---|---|
 | `$TICKET`, `$EPIC`, `$BRANCH`, `$REVIEW` | the ticket, its epic, the worktree branch, the review ticket |
 | `$REPO`, `$BASE`, `$LEVEL` | the ticket's database, its base branch, `system`/`repo` |
-| `$ORCH` | the command agents use to call back (`<python> -m beads_orch`) |
+| `$ORCH` | `orch-agent`, the command agents use to call back (`ask`, `backlog`, `result`); see Agent environment |
 | `$RESULT_FILE` | the result file name (in the working directory) |
 | `$ADR_DIR`, `$SECURITY_DIR`, `$SCHEMAS_DIR`, `$DECISIONS`, `$CHANGELOG` | repo paths from `orch.toml`; `$CHANGELOG` is this ticket's fragment path |
 | `$SYSTEM_REPO`, `$SYSTEM_DIR`, `$SYS_ADR`, `$SYS_SECURITY`, `$SYS_CONTRACTS`, `$SYS_DECISIONS` | system repo name, snapshot path and paths |
@@ -68,6 +68,76 @@ Some bundled prompts are fragments rather than role prompts:
 All of them can be overridden like any other prompt (docs/specs.md). A new spec format is an adapter module with `MARKER`, `title()`, `tasks()` and `prompt_section()`, registered in `specs.FORMATS`.
 
 Project-specific rules belong in the project repo (`role_notes_dir`, e.g. `docs/agents/<notes>.md`). They are appended to the prompt and reviewed with the project.
+
+## Agent environment
+
+Agents run in a scrubbed environment and call orch back through a generated wrapper, `orch-agent` (ADR-0007).
+
+**Variables orch sets:**
+- `ORCH_DB`, `ORCH_TICKET` and `BEADS_DIR`: the ticket's database, the ticket and the Beads directory.
+- `ORCH_AGENT_CONFIG`: how `orch-agent` finds its run.
+- `ORCH_RUN_ID`: identifies the run.
+- `PATH`, with `<data_dir>/bin` first.
+
+**Variables orch scrubs:** `ORCH_CONFIG`, `VIRTUAL_ENV`, `PYTHONHOME` and `PYTHONPATH` are removed. The interpreter's scripts directory (and the active venv's `bin`) is removed from `PATH`. An agent therefore neither sees the `orch.toml` path nor gets orch's Python environment.
+
+**The wrapper:** `<data_dir>/bin/orch-agent` is rewritten at every `orch run` start. It pins the package import path (`PYTHONPATH`) for its own process only, so the agent environment itself keeps no `PYTHONPATH`. It offers `ask`, `backlog` and `result`. Outside an agent run, `orch-agent` exits with a message pointing to `orch ask` and `orch backlog`. `ask` and `backlog` are idempotent: a replayed call with identical values reuses the existing open question or finding.
+
+**Refused commands:** inside an agent run against the same `orch.toml`, the dispatcher commands `run`, `plan`, `approve`, `answer` and `notify` refuse to act.
+
+**Migration:** agents no longer get `ORCH_CONFIG`. Custom prompt lines such as `$ORCH ask ...` and `$ORCH backlog ...` keep working. Prompts that hard-code `python -m beads_orch` still work but reveal the install; use `$ORCH` instead.
+
+### orch-agent result
+
+Agents write their result file with `orch-agent result`. There are two forms. With a JSON object on stdin (used when stdin is not a terminal and `--status` is absent):
+
+```sh
+orch-agent result <<'EOF'
+{"status": "done", "summary": "Added the parser and two tests"}
+EOF
+```
+
+or with options, for a status and an optional summary only:
+
+```sh
+orch-agent result --status done --summary "Added the parser and two tests"
+```
+
+- **Where:** `.orch-result.json` at the git top level of the current directory, or in the current directory outside a git work tree.
+- **Validation:** the input must be one JSON object with a string `status`. Invalid input exits non-zero (exit code 2) with the line, column and an excerpt of the error, and writes nothing.
+- **Replace, not append:** every call atomically replaces the file, so repeating it (a replayed run) gives the same result.
+- **Hand-written files:** custom prompts may still write `$RESULT_FILE` by hand. If orch cannot read such a file, it logs `result file invalid: …` with the reason instead of a generic "agent run failed".
+- **Fields:** the other result fields (for example the answerer's `option`, `answer`, `general`, `escalate`, `reason`) are described by each role's prompt; the answerer result carries `"status": "done"`.
+
+### orch-agent ask and backlog
+
+Agents ask a question or record an out-of-scope finding with `orch-agent ask` and `orch-agent backlog`. The free text goes on stdin as one JSON object (ADR-0008); the bundled prompts use this form:
+
+```sh
+orch-agent ask --blocks $TICKET --answerer opus <<'EOF'
+{"question": "One concrete question in one sentence",
+ "context": "File/function and why it is unclear",
+ "option": ["A=first possibility", "B=second possibility"],
+ "suggest": "A"}
+EOF
+
+orch-agent backlog --from $TICKET <<'EOF'
+{"title": "Short imperative title", "details": "What you noticed and where"}
+EOF
+```
+
+- **Allowed keys:** `ask`: `question`, `context`, `option` (a list of strings), `suggest`. `backlog`: `title`, `details`. Any other key is an error.
+- **Stay arguments:** `--blocks`, `--answerer` and `--db` for `ask`; `--from`, `--type` and `--db` for `backlog`.
+- **When stdin is read:** only when stdin is not a terminal and `--question` (`ask`) or `--title` (`backlog`) is absent. Mixing stdin with free-text options ("not both") is an error.
+- **Invalid input:** exits with code 2 and files nothing.
+- **The argument form stays** (`--question "..." --option "A=..."`, `--title "..." --details "..."`) and is not deprecated.
+- **Windows:** with an agent shell of cmd.exe or PowerShell, prefer stdin. Argument text passes through cmd.exe, which interprets metacharacters; stdin does not. The heredoc is a POSIX shell feature; in PowerShell pipe the JSON instead: `'{"title": "...", "details": "..."}' | orch-agent backlog --from $env:ORCH_TICKET`, and `'<json>' | orch-agent ask --blocks … --answerer …`. On PowerShell 5.1 write non-ASCII characters as `\uXXXX` escapes (or use PowerShell 7). With bash (Git Bash, MSYS2) the heredoc form works as on POSIX.
+- **Migrating custom prompts** (copied with `orch prompts --copy` or hand-written; mainly Windows workspaces whose agents run under cmd.exe or PowerShell):
+  1. find every `$ORCH ask` and `$ORCH backlog` line (and hard-coded `orch-agent ask`/`backlog` lines);
+  2. move `--question`, `--context`, each `--option`, `--suggest`, `--title` and `--details` into one JSON object on stdin with a quoted `<<'EOF'` heredoc, and keep `--blocks`, `--answerer`, `--from`, `--type` and `--db` as arguments;
+  3. or re-copy the bundled prompts with `orch prompts --copy` and merge your own edits.
+
+  Prompts that are not migrated keep working.
 
 ## 3. Plugins: new kinds and hooks
 

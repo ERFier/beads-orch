@@ -2,13 +2,21 @@
 
 from __future__ import annotations
 
+import importlib.metadata
 import json
+import os
+import stat
 import subprocess
+import sys
+import tempfile
 import time
+import uuid
 from pathlib import Path
 from string import Template
 
-from .beads import bd_env
+import beads_orch
+
+from .beads import HOLD_LABELS, bd, bd_env, issue, label_add, labels, set_status
 from .config import C, base_of, level_of, repo_path, root_of
 from .failures import classify_agent
 from .gitops import RESULT_NAME
@@ -98,7 +106,80 @@ def ticket_context(db, i, st):
     return "\n\n".join(parts)
 
 
-def run_agent(db, tool, prompt, cwd, tid, add_dirs=()):
+class InstallChanged(Exception):
+    """orch's own installation changed (or could not be checked) during an agent run."""
+
+    def __init__(self, tid: str, detail: str):
+        super().__init__(f"installation changed during run of {tid}: {detail}")
+        self.tid = tid
+        self.detail = detail
+
+
+def guarded_state(i: dict, keep_role_labels: bool) -> tuple[str, str, frozenset[str]]:
+    """(status, assignee, orch-owned labels) of a ticket: what an agent run must not change."""
+    owned = frozenset(
+        lb
+        for lb in labels(i)
+        if lb in HOLD_LABELS or (not keep_role_labels and lb.startswith("role:"))
+    )
+    return i.get("status") or "", i.get("assignee") or "", owned
+
+
+def _cut(v) -> str:
+    return repr(v)[:80]
+
+
+def restore_ticket(db: str, tid: str, before: tuple, keep_role_labels: bool) -> str | None:
+    """Undo what the agent changed on the run's ticket; only snapshot values reach `bd`.
+
+    Returns one line describing the restore, or None when nothing differed. A failing `bd`
+    call is logged and never raised.
+    """
+    try:
+        now = guarded_state(issue(db, tid), keep_role_labels)
+    except (subprocess.CalledProcessError, OSError, ValueError) as e:
+        log(f"{tid}: restoring failed: could not read the ticket ({type(e).__name__})")
+        return None
+    old_status, old_assignee, old_labels = before
+    status, assignee, cur_labels = now
+    changes = []
+    failed = []
+
+    def attempt(field, *calls):
+        for call in calls:
+            try:
+                call()
+            except (subprocess.CalledProcessError, OSError) as e:
+                code = getattr(e, "returncode", type(e).__name__)
+                log(f"{tid}: restoring {field} failed: {code}")
+                if field not in failed:
+                    failed.append(field)
+                return
+
+    if status != old_status:
+        changes.append(f"status from {_cut(old_status)} to {_cut(status)}")
+        steps = [lambda: set_status(db, tid, old_status)]
+        if status == "closed":
+            steps.insert(0, lambda: bd(db, "reopen", tid))
+        attempt("status", *steps)
+    if assignee != old_assignee:
+        changes.append(f"assignee from {_cut(old_assignee)} to {_cut(assignee)}")
+        attempt("assignee", lambda: bd(db, "update", tid, f"--assignee={old_assignee}"))
+    for lb in sorted(old_labels - cur_labels):
+        changes.append(f"removed label {_cut(lb)}")
+        attempt("label", lambda lb=lb: label_add(db, tid, lb))
+    for lb in sorted(cur_labels - old_labels):
+        changes.append(f"added label {_cut(lb)}")
+        attempt("label", lambda lb=lb: bd(db, "label", "remove", tid, lb))
+    if not changes:
+        return None
+    done = "orch restored them"
+    if failed:
+        done += " except " + ", ".join(failed)
+    return "Agent changed " + ", ".join(changes) + "; " + done
+
+
+def run_agent(db, tool, prompt, cwd, tid, add_dirs=(), *, keep_role_labels=False):
     """Run one headless agent. Its only structured output is the result file, read as data.
 
     Returns (ok, res, meta) where meta["kind"] is "agent", "tool", or "env"
@@ -110,11 +191,27 @@ def run_agent(db, tool, prompt, cwd, tid, add_dirs=()):
         cmd += [t["add_dir_flag"], str(d)]
     rf = Path(cwd) / RESULT_NAME
     rf.unlink(missing_ok=True)
+    try:
+        snapshot = guarded_state(issue(db, tid), keep_role_labels)
+    except (subprocess.CalledProcessError, OSError, ValueError):
+        snapshot = None
+        log(f"{tid}: could not snapshot the ticket; it will not be restored")
+    try:
+        before = install_fingerprint()
+    except Exception as e:
+        raise InstallChanged(tid, f"fingerprint failed before the run: {type(e).__name__}") from e
     C.logs.mkdir(parents=True, exist_ok=True)
     logf = C.logs / f"{db}__{tid}__{tool}__{int(time.time())}.log"
     log(f"{tid} ({db}): starting {tool}")
-    env = bd_env(db) | {"ORCH_DB": db, "ORCH_TICKET": tid, "ORCH_CONFIG": str(C.path)}
+    run_id = str(uuid.uuid4())
+    env = bd_env(db) | {
+        "ORCH_DB": db,
+        "ORCH_TICKET": tid,
+        "ORCH_AGENT_CONFIG": str(C.path),
+        "ORCH_RUN_ID": run_id,
+    }
     exc = None
+    leftovers = []
     returncode = -1
     stderr = ""
     t0 = time.time()
@@ -126,26 +223,188 @@ def run_agent(db, tool, prompt, cwd, tid, add_dirs=()):
             timeout=C.general.get("timeout_s", 3600),
             extra_env=env,
             group=True,
+            scrub=C.data / "bin",
+            run_id=run_id,
+            label=tid,
         )
         logf.write_text(r.stdout + "\n--- stderr ---\n" + r.stderr, encoding="utf-8")
         ok = r.returncode == 0
         returncode = r.returncode
         stderr = r.stderr
+        leftovers = r.leftovers
     except subprocess.TimeoutExpired as e:
+        leftovers = getattr(e, "leftovers", [])
         logf.write_text(f"TIMEOUT\n{e.stdout or ''}", encoding="utf-8")
         ok = False
     except OSError as e:
         logf.write_text(f"TOOL ERROR\n{e}", encoding="utf-8")
         ok = False
         exc = e
+    except KeyboardInterrupt:
+        # REQ-21 also covers an interrupt: sh has ended the leftovers; restore, then re-raise.
+        note = restore_ticket(db, tid, snapshot, keep_role_labels) if snapshot else None
+        if note:
+            log(f"{tid}: {note}")
+        raise
     seconds = time.time() - t0
+    # REQ-21: end leftovers (sh above), restore the ticket, check the install, then read the result.
+    restored = restore_ticket(db, tid, snapshot, keep_role_labels) if snapshot else None
+    if restored:
+        log(f"{tid}: {restored}")
+    _check_install(tid, before, rf)
+    res = None
+    result_error = None  # built from the parser's message and position, never file content
     try:
         res = json.loads(rf.read_text(encoding="utf-8"))
         if not isinstance(res, dict):
             res = None
-    except (FileNotFoundError, json.JSONDecodeError):
-        res = None
+            result_error = "result file invalid: not a JSON object"
+    except FileNotFoundError:
+        pass
+    except UnicodeDecodeError as e:
+        result_error = f"result file invalid: not valid UTF-8 (byte {e.start})"
+    except json.JSONDecodeError as e:
+        result_error = f"result file invalid: {e.msg} (line {e.lineno} column {e.colno})"
     has_result = res is not None
     rf.unlink(missing_ok=True)
     meta = {"kind": classify_agent(exc, returncode, has_result, stderr, seconds)}
+    if result_error:
+        meta["result_error"] = result_error
+        log(f"{tid}: {result_error}")
+    if leftovers:
+        shown = "; ".join(f"{pid} {cmd}" for pid, cmd in leftovers[:20])
+        more = f"; and {len(leftovers) - 20} more" if len(leftovers) > 20 else ""
+        meta["leftovers"] = (
+            f"Ended {len(leftovers)} leftover process(es) of the agent run: {shown}{more}"
+        )
+    if restored:
+        meta["restored"] = restored
     return ok, res, meta
+
+
+def _check_install(tid, before, rf):
+    """Raise InstallChanged if the install differs from `before` or cannot be read again."""
+    try:
+        after = install_fingerprint()
+    except Exception as e:
+        rf.unlink(missing_ok=True)
+        raise InstallChanged(tid, f"fingerprint failed after the run: {type(e).__name__}") from e
+    if after != before:
+        rf.unlink(missing_ok=True)
+        names = sorted(
+            {k for k, v in dict(before).items() if dict(after).get(k) != v}
+            | (set(dict(after)) ^ set(dict(before)))
+        )
+        raise InstallChanged(tid, "changed: " + ", ".join(names))
+
+
+# ---------------------------------------- orch-agent wrapper (ADR-0009, ADR-0010)
+
+WRAPPER_NAMES = ("orch-agent", "orch-agent.cmd")
+POSIX_WRAPPER = "#!/bin/sh\nPYTHONPATH='{d}' exec '{py}' -P -m beads_orch.agentcli \"$@\"\n"
+CMD_WRAPPER = (
+    '@setlocal DisableDelayedExpansion\r\n@set "PYTHONPATH={d}"\r\n'
+    '@"{py}" -P -m beads_orch.agentcli %*\r\n'
+)
+
+
+def _check_wrapper_part(part: str, value: str, bad: str) -> None:
+    for ch in value:
+        if ch in bad:
+            raise ValueError(f'cannot write the orch-agent wrapper: the {part} contains "{ch}"')
+
+
+def agent_wrapper_files(python: str, import_dir: str, windows: bool) -> dict[str, str]:
+    """{filename: exact content} of the wrapper files (ADR-0009 Decisions 2 and 3)."""
+    py_part = "interpreter path (sys.executable)"
+    dir_part = "package directory (beads_orch import path)"
+    _check_wrapper_part(py_part, python, "'\"%" if windows else "'")
+    _check_wrapper_part(dir_part, import_dir, "'\"%;" if windows else "':")
+    files = {"orch-agent": POSIX_WRAPPER.format(py=python, d=import_dir)}
+    if windows:
+        files["orch-agent.cmd"] = CMD_WRAPPER.format(py=python, d=import_dir)
+    return files
+
+
+def write_agent_wrapper(
+    bin_dir: Path, python: str | None = None, import_dir: str | None = None
+) -> None:
+    """Write the wrapper files into bin_dir via temp file + os.replace (REQ-15, REQ-16)."""
+    python = sys.executable if python is None else python
+    if import_dir is None:
+        import_dir = str(Path(beads_orch.__file__).parent.parent)
+    files = agent_wrapper_files(python, import_dir, os.name == "nt")
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    foreign = sorted(e.name for e in bin_dir.iterdir() if e.name not in WRAPPER_NAMES)
+    if foreign:
+        raise ValueError(
+            f"{bin_dir} holds entries other than the orch-agent wrapper: {', '.join(foreign)}"
+        )
+    for name, content in files.items():
+        fd, tmp = tempfile.mkstemp(dir=bin_dir, prefix=".orch-agent.", suffix=".tmp")
+        replaced = False
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(content.encode("utf-8"))
+            if name == "orch-agent":
+                os.chmod(tmp, 0o755)  # noqa: S103 - the agent must execute it
+            os.replace(tmp, bin_dir / name)
+            replaced = True
+        finally:
+            if not replaced:
+                Path(tmp).unlink(missing_ok=True)
+
+
+def _package_files(pkg_dir: Path) -> tuple[tuple[str, int, int], ...]:
+    """Sorted `(relative posix path, size, mtime_ns)` of the package's regular files.
+
+    Stat only, never opens a file. `__pycache__` and `*.pyc` are skipped because imports
+    write them during a run.
+    """
+    rows = []
+    for dirpath, dirnames, filenames in os.walk(pkg_dir):
+        dirnames[:] = [d for d in dirnames if d != "__pycache__"]
+        for name in filenames:
+            if name.endswith(".pyc"):
+                continue
+            path = Path(dirpath, name)
+            try:
+                st = path.stat()
+            except OSError:
+                continue
+            if not stat.S_ISREG(st.st_mode):
+                continue
+            rows.append((path.relative_to(pkg_dir).as_posix(), st.st_size, st.st_mtime_ns))
+    return tuple(sorted(rows))
+
+
+def install_fingerprint(dist=None, pkg_dir: Path | None = None) -> tuple:
+    """Hashable summary of orch's own install, as `(part name, value)` pairs.
+
+    Parts: `version`, `location` and `direct_url` (the content of `direct_url.json`) of the
+    `beads-orch` distribution, plus `files` (`_package_files`) unless the install is editable
+    (PEP 610 `dir_info.editable`). Without a distribution (run from `PYTHONPATH`) only `files`.
+    Reads stat data and distribution metadata only, never file content.
+    """
+    pkg_dir = Path(__file__).parent if pkg_dir is None else pkg_dir
+    if dist is None:
+        try:
+            dist = importlib.metadata.distribution("beads-orch")
+        except importlib.metadata.PackageNotFoundError:
+            dist = None
+    if dist is None:
+        return (("files", _package_files(pkg_dir)),)
+    direct_url = dist.read_text("direct_url.json") or ""
+    parts = [
+        ("version", dist.version),
+        ("location", str(dist.locate_file(""))),
+        ("direct_url", direct_url),
+    ]
+    editable = False
+    try:
+        editable = json.loads(direct_url)["dir_info"]["editable"] is True
+    except (ValueError, KeyError, TypeError):
+        pass
+    if not editable:
+        parts.append(("files", _package_files(pkg_dir)))
+    return tuple(parts)

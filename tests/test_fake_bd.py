@@ -192,7 +192,8 @@ def _run_sequence(bd_cmd: list, beads_dir: Path) -> list[tuple[int, Any]]:
 
     The sequence covers: create (with/without --parent), equal priorities, a non-ASCII title,
     update --status, close, label add/remove, dep add (with/without --type), remember,
-    memories, ready, list, and show of a missing id.
+    memories, ready, list, assignee/claim/reopen, list --all/--label-any, and show of a
+    missing id.
     """
     env = os.environ | {"BEADS_DIR": str(beads_dir)}
     p = _PARITY_PREFIX
@@ -212,6 +213,18 @@ def _run_sequence(bd_cmd: list, beads_dir: Path) -> list[tuple[int, Any]]:
         ["memories"],
         ["ready"],
         ["list"],
+        ["update", f"{p}-001", "--assignee", "alice"],
+        ["update", f"{p}-001", "--assignee", ""],
+        ["update", f"{p}-001", "--claim"],
+        ["update", f"{p}-001"],  # no --status: status stays unchanged
+        ["show", f"{p}-001"],
+        ["reopen", f"{p}-002"],  # closed above
+        ["reopen", f"{p}-999"],  # missing id
+        ["close", f"{p}-002"],
+        ["label", "add", f"{p}-004", "urgent"],
+        ["list", "--all"],
+        ["list", "--label-any", "urgent,other"],
+        ["list", "--all", "--label-any", "urgent"],
         ["show", f"{p}-999"],  # missing id
     ]
     results = []
@@ -296,6 +309,17 @@ class TestFakeBdParity:
             r = subprocess.run([*cmd, "show", f"{p}-999"], env=env, capture_output=True)
             assert r.returncode == 1, f"{label}: expected exit 1, got {r.returncode}"
 
+    def test_reopen_missing_exits_1(self, fakes, tmp_path):
+        """bd reopen <missing-id> exits 1 on both fakes."""
+        py_cmd, go_cmd = fakes
+        p = _PARITY_PREFIX
+        for label, cmd in [("py", py_cmd), ("go", go_cmd)]:
+            bd_dir = tmp_path / label / p / ".beads"
+            bd_dir.mkdir(parents=True)
+            env = os.environ | {"BEADS_DIR": str(bd_dir)}
+            r = subprocess.run([*cmd, "reopen", f"{p}-999"], env=env, capture_output=True)
+            assert r.returncode == 1, f"{label}: expected exit 1, got {r.returncode}"
+
     def test_equal_priority_insertion_order(self, fakes, tmp_path):
         """A, B, C with equal priority -> ready and list return A, B, C on both fakes."""
         py_cmd, go_cmd = fakes
@@ -317,6 +341,199 @@ class TestFakeBdParity:
             list_ids = [i["id"] for i in json.loads(list_r.stdout)]
             assert ready_ids == expected, f"{label} ready order: {ready_ids!r}"
             assert list_ids == expected, f"{label} list order: {list_ids!r}"
+
+
+class TestFakeBdCallControls:
+    """Both fakes accept literal assignees and expose calls before running them."""
+
+    @pytest.fixture(params=["python", "native"])
+    def fake(self, request, tmp_path):
+        if request.param == "python":
+            cmd = [sys.executable, str(_FAKES / "bd")]
+        else:
+            native = _native_bd_exe()
+            if native is None:
+                pytest.skip("no native bd binary for this platform")
+            cmd = [str(native)]
+        beads_dir = tmp_path / _PARITY_PREFIX / ".beads"
+        env = dict(os.environ)
+        env.pop("FAKE_BD_LOG", None)
+        env.pop("FAKE_BD_FAIL", None)
+        env["BEADS_DIR"] = str(beads_dir)
+
+        def run(*args):
+            return subprocess.run(
+                [*cmd, *args], env=env, capture_output=True, text=True, encoding="utf-8"
+            )
+
+        return run, env, beads_dir
+
+    @pytest.mark.parametrize("assignee", ["--force", "--claim", "alice=bob", ""])
+    def test_single_token_assignee_is_literal(self, fake, assignee):
+        run, _, _ = fake
+        issue_id = json.loads(run("create", "A").stdout)["id"]
+        assert run("update", issue_id, "--assignee", "bob", "--status", "blocked").returncode == 0
+        assert run("update", issue_id, f"--assignee={assignee}").returncode == 0
+        issue = json.loads(run("show", issue_id).stdout)[0]
+        assert (issue["assignee"], issue["status"]) == (assignee, "blocked")
+        assert run("update", issue_id, "--assignee", "bob").returncode == 0
+        issue = json.loads(run("show", issue_id).stdout)[0]
+        assert (issue["assignee"], issue["status"]) == ("bob", "blocked")
+
+    def test_call_log_appends_filtered_arguments_in_order(self, fake, tmp_path):
+        run, env, beads_dir = fake
+        log = tmp_path / "calls.jsonl"
+        env["FAKE_BD_LOG"] = str(log)
+        create = ["create", "Café = A"]
+        issue_id = json.loads(run("--json", *create, "--json").stdout)["id"]
+        show = ["show", issue_id]
+        update = ["update", issue_id, "--assignee=--force"]
+        assert run(*show, "--json").returncode == 0
+        assert run(*update, "--json").returncode == 0
+        assert [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()] == [
+            {"argv": args, "beads_dir": str(beads_dir)} for args in [create, show, update]
+        ]
+        db = json.loads((beads_dir / "db.json").read_text(encoding="utf-8"))
+        assert db["i"][issue_id]["assignee"] == "--force"
+        assert db["i"][issue_id]["status"] == "open"
+
+    def test_forced_failure_is_logged_and_preserves_database(self, fake, tmp_path):
+        run, env, beads_dir = fake
+        issue_id = json.loads(run("create", "A").stdout)["id"]
+        db_file = beads_dir / "db.json"
+        before = db_file.read_bytes()
+        log = tmp_path / "calls.jsonl"
+        env["FAKE_BD_LOG"] = str(log)
+        env["FAKE_BD_FAIL"] = f"update {issue_id} --assignee="
+        args = ["update", issue_id, "--assignee=--force", "--status", "closed"]
+        failed = run(*args, "--json")
+        assert failed.returncode == 1
+        assert failed.stderr == "fake bd: forced failure\n"
+        assert failed.stdout == ""
+        assert db_file.read_bytes() == before
+        assert json.loads(log.read_text(encoding="utf-8")) == {
+            "argv": args,
+            "beads_dir": str(beads_dir),
+        }
+        assert run("show", issue_id).returncode == 0
+        assert run("update", issue_id, "--assignee", "bob").returncode == 0
+        assert json.loads(run("show", issue_id).stdout)[0]["assignee"] == "bob"
+
+    def test_forced_failure_without_log_creates_nothing(self, fake):
+        run, env, beads_dir = fake
+        env["FAKE_BD_FAIL"] = "create"
+        failed = run("create", "A")
+        assert failed.returncode == 1
+        assert failed.stderr == "fake bd: forced failure\n"
+        assert not beads_dir.exists()
+
+    @pytest.mark.parametrize("corrupt_db", [False, True])
+    def test_log_written_before_ordinary_failure(self, fake, tmp_path, corrupt_db):
+        run, env, beads_dir = fake
+        if corrupt_db:
+            beads_dir.mkdir(parents=True)
+            (beads_dir / "db.json").write_text("invalid JSON", encoding="utf-8")
+        log = tmp_path / "calls.jsonl"
+        env["FAKE_BD_LOG"] = str(log)
+        args = ["show", "missing"]
+        assert run(*args, "--json").returncode == 1
+        assert json.loads(log.read_text(encoding="utf-8")) == {
+            "argv": args,
+            "beads_dir": str(beads_dir),
+        }
+
+    @pytest.mark.parametrize("log_target", ["directory", "full"])
+    def test_log_io_failure_does_not_run_command(self, fake, tmp_path, log_target):
+        run, env, beads_dir = fake
+        if log_target == "full":
+            log = Path("/dev/full")
+            if not log.exists():
+                pytest.skip("write-failure device unavailable on this platform")
+        else:
+            log = tmp_path
+        env["FAKE_BD_LOG"] = str(log)
+        failed = run("create", "A")
+        assert failed.returncode == 1
+        assert failed.stderr
+        assert not beads_dir.exists()
+
+    def test_empty_controls_are_disabled(self, fake):
+        run, env, _ = fake
+        env["FAKE_BD_LOG"] = ""
+        env["FAKE_BD_FAIL"] = ""
+        assert run("create", "A").returncode == 0
+
+
+# ── python fake functional tests ──────────────────────────────────────────────
+
+
+class TestPythonFakeLifecycle:
+    """assignee, claim, reopen, list --all and --label-any on the Python fake alone."""
+
+    @pytest.fixture
+    def bd(self, tmp_path):
+        beads_dir = tmp_path / _PARITY_PREFIX / ".beads"
+        beads_dir.mkdir(parents=True)
+        env = os.environ | {"BEADS_DIR": str(beads_dir)}
+
+        def run(*args: str) -> Any:
+            r = subprocess.run(
+                [sys.executable, str(_FAKES / "bd"), *args],
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+            )
+            return json.loads(r.stdout) if r.stdout.strip().startswith(("[", "{")) else r
+
+        return run
+
+    def test_new_issue_has_empty_assignee(self, bd):
+        bd("create", "A")
+        shown = bd("show", f"{_PARITY_PREFIX}-001")
+        assert shown[0]["assignee"] == ""
+
+    def test_claim_sets_assignee_and_status(self, bd):
+        i = f"{_PARITY_PREFIX}-001"
+        bd("create", "A")
+        bd("update", i, "--claim")
+        issue = bd("show", i)[0]
+        assert (issue["assignee"], issue["status"]) == ("fake", "in_progress")
+
+    def test_assignee_set_and_clear_keep_status(self, bd):
+        i = f"{_PARITY_PREFIX}-001"
+        bd("create", "A")
+        bd("update", i, "--assignee", "alice", "--status", "blocked")
+        issue = bd("show", i)[0]
+        assert (issue["assignee"], issue["status"]) == ("alice", "blocked")
+        bd("update", i, "--assignee", "")
+        issue = bd("show", i)[0]
+        assert (issue["assignee"], issue["status"]) == ("", "blocked")
+        bd("update", i)
+        assert bd("show", i)[0]["status"] == "blocked"
+
+    def test_reopen_closed_issue(self, bd):
+        i = f"{_PARITY_PREFIX}-001"
+        bd("create", "A")
+        bd("close", i)
+        bd("reopen", i)
+        assert bd("show", i)[0]["status"] == "open"
+
+    def test_reopen_missing_exits_1(self, bd):
+        assert bd("reopen", f"{_PARITY_PREFIX}-999").returncode == 1
+
+    def test_list_all_and_label_any(self, bd):
+        p = _PARITY_PREFIX
+        bd("create", "A", "-l", "urgent")
+        bd("create", "B", "-l", "other")
+        bd("create", "C")
+        bd("close", f"{p}-001")
+        ids = lambda *args: [x["id"] for x in bd("list", *args)]  # noqa: E731
+        assert ids() == [f"{p}-002", f"{p}-003"]
+        assert ids("--all") == [f"{p}-001", f"{p}-002", f"{p}-003"]
+        assert ids("--label-any", "urgent,other") == [f"{p}-002"]
+        assert ids("--all", "--label-any", "urgent,other") == [f"{p}-001", f"{p}-002"]
+        assert ids("--label-any", "nomatch") == []
 
 
 # ── fixture selection tests ───────────────────────────────────────────────────

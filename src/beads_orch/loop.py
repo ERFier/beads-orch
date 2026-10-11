@@ -12,7 +12,9 @@ import threading
 import time
 
 from . import archive, kinds, specs  # noqa: F401 - register the built-in kinds
+from .agents import InstallChanged, write_agent_wrapper
 from .beads import (
+    HOLD_LABELS,
     bd_close,
     has_label,
     issue,
@@ -29,8 +31,6 @@ from .hooks import KINDS, load_plugins
 from .notify import notify
 from .state import load_state, save_state
 from .util import log
-
-HOLD_LABELS = {"awaiting-review", "needs-human", "ready-to-merge", "awaiting-repo"}
 
 # Windows: lock a byte far beyond the JSON content so the payload at offset 0 is readable.
 _LOCK_OFFSET = 1 << 20
@@ -268,6 +268,11 @@ def run(once=False, max_tickets=None):
     release = _acquire_lock(C.data / "orch.lock")
     try:
         preflight.check(C)
+        try:
+            write_agent_wrapper(C.data / "bin")
+        except ValueError as e:
+            print(f"orch run: {e}")
+            raise SystemExit(2) from None
         load_plugins()
         ensure_excludes()
 
@@ -326,6 +331,11 @@ def run(once=False, max_tickets=None):
                 set_status(db, i["id"], "open")
                 save_state(s)
                 raise SystemExit(130) from None
+            except InstallChanged as e:
+                set_status(db, i["id"], "open")
+                log(str(e))
+                needs_human(db, i["id"], str(e))
+                stop_requested[0] = True
             except subprocess.CalledProcessError as e:
                 log(f"{i['id']}: error in {e.cmd}: {e.stderr}")
                 needs_human(db, i["id"], "dispatcher error, see log")

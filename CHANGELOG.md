@@ -6,6 +6,31 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.3.0] - 2026-10-11
+
+### Changed
+
+- In prompts, `$ORCH` now renders as `orch-agent`, and agents no longer receive `ORCH_CONFIG`.
+- The `spec` entry is removed from the set of commands refused inside an agent run: there is no `spec` command, and `spec-constitution` stays available (read-only).
+
+### Fixed
+
+- Agents now write their result with `orch-agent result`, which rejects invalid JSON before writing (the answerer result now carries `"status": "done"`), and orch names an unreadable result file instead of reporting "agent run failed".
+- Processes an agent run leaves behind (for example a background dispatcher) are now ended and logged after the run.
+- Replaying `orch ask` (or `orch-agent ask`) with the same ticket, question, context, options, suggestion and answerer now reuses the open question instead of filing it again.
+- The `openspec-archive` kind now stops with a needs-human finding when the OpenSpec CLI leaves `openspec/changes/archive/.openspec-archive.lock` behind, instead of committing it and blocking later archives.
+- When an agent run changes orch's own installation, orch now stops cleanly after that ticket and asks the human instead of crashing later.
+- `orch init` now rejects a DEL character (U+007F) in values written to `orch.toml`, instead of producing invalid TOML.
+- orch now restores a ticket an agent closed, claimed or relabeled during its run, and lists closed tickets with unmerged work in `orch pending` and `orch status`.
+
+### Security
+
+- Agents now run without orch's Python environment, and dispatcher commands refuse to act on their own run's workspace.
+- The README has a new "Security assumptions" section: a ticket's `TEST:` line runs as a shell command (accepted risk), the dispatcher should run in a container or VM with only the workspace mounted, `[workspace] root` should stay relative, and the workspace belongs on a local filesystem.
+- The orch-agent wrapper runs Python with -P, so modules in the agent's working directory can no longer replace orch's own code.
+- `orch-agent ask` and `orch-agent backlog` accept their free text as a JSON object on stdin, and the bundled prompts use it, so untrusted text no longer passes through cmd.exe on Windows. The answerer's result now carries `"status": "done"`.
+
+
 ## [0.2.0] - 2026-10-10
 
 ### Added

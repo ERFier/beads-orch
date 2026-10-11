@@ -10,7 +10,7 @@
 #     .orch-snapshot/   ← read-only state of all repos for planning and answering roles
 
 [workspace]
-root          = ".."              # relative to the system repo
+root          = ".."              # relative to the system repo; keep it relative (README, Security assumptions)
 system_repo   = "my-system"      # key in [repos] below
 worktree_root = ".orch-worktrees"
 snapshot_root = ".orch-snapshot"

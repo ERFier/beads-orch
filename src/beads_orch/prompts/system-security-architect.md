@@ -15,13 +15,27 @@ Rules: measures must be concrete enough to become a work package for one repo. *
 
 ## Questions
 Risk acceptance, protection needs of data, and compliance questions go to the human; stop after asking:
-`$ORCH ask --blocks $TICKET --question "..." --context "R-ID, score, reasoning" --option "A=mitigate by ..." --option "B=accept" --suggest A --answerer human`
+```
+$ORCH ask --blocks $TICKET --answerer human <<'EOF'
+{"question": "...", "context": "R-ID, score, reasoning",
+ "option": ["A=mitigate by ...", "B=accept"], "suggest": "A"}
+EOF
+```
+
+## Run rules
+- Run tests and the gate in the foreground, never as a background command, and do not end your turn while waiting for background work.
+- Finish only after `$ORCH result` succeeded.
+- Never claim, close, reopen or relabel $TICKET unless this prompt tells you to.
+- Never install into or change packages, venvs or tools outside your worktree.
 
 ## Finish
-Do not commit; the dispatcher commits. Write `$RESULT_FILE` in your working directory:
-```json
+Do not commit; the dispatcher commits. As the last step, write your result with:
+```bash
+$ORCH result <<'EOF'
 {"status": "done",
  "summary": "What changed in DFD, threat model, register and requirements",
  "new_mitigations": [{"id": "SREQ-007", "repo": "my-app", "measure": "..."}]}
+EOF
 ```
+If the command fails, fix the JSON and run it again; finish only after it succeeded.
 `new_mitigations` lists requirements that need new work; the dispatcher creates a planning ticket from them.

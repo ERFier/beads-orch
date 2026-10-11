@@ -65,8 +65,9 @@ When every ticket of a change is closed, orch creates one ticket for the `spec-a
 
 1. In the ticket's worktree, run `openspec archive <name> --yes` (configurable as `openspec_archive` per repo).
 2. If the change has delta specs, check that the archive actually changed `openspec/specs/`. A reported OpenSpec bug could archive without merging the deltas; orch refuses that and hands the ticket to you.
-3. Run `openspec validate --all` (configurable as `openspec_validate`).
-4. Commit as *Archive OpenSpec change \<name\>*, then merge through the normal approval.
+3. Check that the CLI did not leave `openspec/changes/archive/.openspec-archive.lock` behind. Committing it would block every later archive, so orch refuses and hands the ticket to you.
+4. Run `openspec validate --all` (configurable as `openspec_validate`).
+5. Commit as *Archive OpenSpec change \<name\>*, then merge through the normal approval.
 
 The living specs are therefore only updated after review, like code. When the archive ticket is merged, the change's epic is closed. For Spec Kit, the epic closes when all tickets are merged.
 
