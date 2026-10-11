@@ -64,3 +64,35 @@ def test_reload_keeps_previous_config(tmp_path, capsys):
     cfg.reload_if_changed()
     assert cfg.gate_shell == ["/abs/bash", "-lc"]
     assert "config reload failed" in capsys.readouterr().out
+
+
+BAD_GATE_VALUES = [
+    ("attempt_test_command", '["pytest"]'),
+    ("gate_rerun", "1"),
+    ("reuse_gate_results", '"yes"'),
+]
+
+
+@pytest.mark.parametrize(("key", "value"), BAD_GATE_VALUES)
+def test_new_gate_keys_rejected_at_load(tmp_path, key, value):
+    p = write(tmp_path, repo=f"{key} = {value}")
+    with pytest.raises(ConfigError, match=rf"\[repos\.sys\] {key}"):
+        Config().load(p)
+
+
+def test_new_gate_keys_accepted(tmp_path):
+    for repo in ("reuse_gate_results = false", "reuse_gate_results = true", 'gate_rerun = ""'):
+        Config().load(write(tmp_path, repo=repo))
+
+
+@pytest.mark.parametrize(("key", "value"), BAD_GATE_VALUES)
+def test_new_gate_keys_rejected_on_reload(tmp_path, capsys, key, value):
+    p = write(tmp_path, repo='attempt_test_command = "a"\ngate_rerun = "r"')
+    cfg = Config().load(p)
+    old = os.stat(p).st_mtime_ns
+    write(tmp_path, repo=f"{key} = {value}")
+    os.utime(p, ns=(old + 10**9, old + 10**9))
+    cfg.reload_if_changed()
+    assert "config reload failed" in capsys.readouterr().out
+    assert cfg.repos["sys"]["attempt_test_command"] == "a"
+    assert cfg.repos["sys"]["gate_rerun"] == "r"

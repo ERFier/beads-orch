@@ -29,12 +29,18 @@ def _check_gate_keys(general: dict, repos: dict) -> None:
             f"got {shell!r}"
         )
     for db, repo in repos.items():
-        if isinstance(repo, dict) and "gate_setup" in repo:
-            setup = repo["gate_setup"]
-            if not isinstance(setup, str):
+        if not isinstance(repo, dict):
+            continue
+        for name in ("gate_setup", "attempt_test_command", "gate_rerun"):
+            if name in repo and not isinstance(repo[name], str):
                 raise ConfigError(
-                    f"orch.toml: [repos.{db}] gate_setup must be a string, got {setup!r}"
+                    f"orch.toml: [repos.{db}] {name} must be a string, got {repo[name]!r}"
                 )
+        if "reuse_gate_results" in repo and not isinstance(repo["reuse_gate_results"], bool):
+            raise ConfigError(
+                f"orch.toml: [repos.{db}] reuse_gate_results must be a boolean, "
+                f"got {repo['reuse_gate_results']!r}"
+            )
 
 
 class Config:
