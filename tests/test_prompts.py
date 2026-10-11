@@ -152,3 +152,44 @@ def test_prompts_free_text_on_stdin(workspace, prompt):
         assert set(obj) <= STDIN_KEYS[m.group(1)], (prompt.name, obj)
     if calls:
         assert "<<'EOF'" in rendered
+
+
+def _planner(ws, gate_setup):
+    _load(ws)
+    repo = C.repos["csaf-toolkit"]
+    repo["test_command"] = "pytest"
+    if gate_setup:
+        repo["gate_setup"] = gate_setup
+    else:
+        repo.pop("gate_setup", None)
+    return render({"prompt": "planner.md"}, "csaf-toolkit", TICKET="x-1")
+
+
+def test_the_overview_shows_setup_and_gate_separately(workspace):
+    ws = workspace()
+    assert "setup `. .venv/bin/activate`, gate `pytest`" in _planner(ws, ". .venv/bin/activate")
+    assert "setup `" not in _planner(ws, "")
+
+
+def test_the_planner_writes_test_lines_as_selections(workspace):
+    rendered = _planner(workspace(), "")
+    assert "TEST: <tests to run for this ticket, e.g. pytest tests/test_x.py;" in rendered
+    assert "such as `AGENTS.md`" in rendered
+    assert "A ticket that only changes documents has no `TEST:` line." in rendered
+    replanner = render({"prompt": "replanner.md"}, "csaf-toolkit", TICKET="x-1")
+    assert "documents-only tickets have none" in replanner
+
+
+def test_planner_and_replanner_first_lines_are_hard_coded():
+    planner = _raw(PROMPTS[0].parent / "planner.md").splitlines()[0]
+    replanner = _raw(PROMPTS[0].parent / "replanner.md").splitlines()[0]
+    assert planner == (
+        "You are the **repo architect** of `$REPO`, refining work into tickets for this repo "
+        "(ticket $TICKET). You write no production code here; plain `bd` commands act on this "
+        "repo's database."
+    )
+    assert replanner == (
+        "Ticket $TICKET in repo `$REPO` failed repeatedly; its history is below. "
+        "Split it so it succeeds. You write no production code; plain `bd` commands act on "
+        "this repo's database."
+    )
