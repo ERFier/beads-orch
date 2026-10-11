@@ -1,1 +1,0 @@
-The README has a new "Security assumptions" section: a ticket's `TEST:` line runs as a shell command (accepted risk), the dispatcher should run in a container or VM with only the workspace mounted, `[workspace] root` should stay relative, and the workspace belongs on a local filesystem.
