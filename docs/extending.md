@@ -15,11 +15,18 @@ commonly tuned are shown below.
 | `poll_s` | `30` | Polling interval between dispatcher loop iterations, in seconds |
 | `security_review_role` | `"security-review"` | Role used for security reviews |
 | `max_replans` | `1` | Completed replans allowed per ticket before the next replan escalation goes to `needs-human` instead of spawning another replan |
+| `gate_shell` | `["bash", "-lc"]` | Argument list that runs the acceptance gate; the gate script is appended as the last argument |
 
 `max_replans` is optional. At the default of 1, a ticket gets one replan; if the
 replan also fails and a second replan escalation would fire, it becomes
 `needs-human` instead. Set a higher value to allow more automated recovery cycles.
 This key is backwards compatible: workspaces without it behave as if `max_replans = 1`.
+
+`gate_shell` is optional. Its first element is a bare name (looked up on `PATH`) or an
+absolute path; a relative path with a directory part is not accepted. When `gate_setup`
+is used the shell must be POSIX-compatible. An invalid value stops every `orch` command
+with exit 2 (on reload the previous configuration is kept). Preflight resolves and probes
+the shell and logs `preflight: gate shell is <resolved>`.
 
 ## Gate setup (`[repos.<db>] gate_setup`)
 
