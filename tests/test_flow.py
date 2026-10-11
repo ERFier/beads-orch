@@ -9,6 +9,7 @@ import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -2486,3 +2487,80 @@ def test_merge_gate_setup_failure_keeps_ready_to_merge(workspace):
     assert "ready-to-merge" in i["labels"] and "needs-human" in i["labels"]
     assert i["status"] not in ("open", "closed")
     assert _toolkit_head(ws) == before
+
+
+def _break_gate_shell(ws, line):
+    p = ws.sys / "orch.toml"
+    text = p.read_text(encoding="utf-8")
+    p.write_text(text.replace("[general]\n", f"[general]\n{line}\n", 1), encoding="utf-8")
+
+
+def test_gate_shell_as_string_exits_2_before_any_bd_write(workspace, tmp_path, monkeypatch):
+    ws = workspace()
+    calls = tmp_path / "calls.jsonl"
+    monkeypatch.setenv("FAKE_BD_LOG", str(calls))
+    tid = ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Update readme",
+        "-t",
+        "docs",
+        "-l",
+        "role:arch",
+        "-d",
+        "TEST: true",
+    )["id"]
+    calls.unlink(missing_ok=True)
+    _break_gate_shell(ws, 'gate_shell = "bash -lc"')
+    for args in (("status",), ("run", "--once")):
+        r = subprocess.run(
+            [sys.executable, "-m", "beads_orch", *args],
+            cwd=ws.sys,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        assert r.returncode == 2, r.stdout + r.stderr
+        assert "gate_shell" in r.stderr
+    assert not calls.exists()
+    assert ws.issues("csaf-toolkit")[tid]["status"] != "in_progress"
+
+
+def test_flow_with_absolute_gate_shell(workspace):
+    import shutil
+
+    ws = workspace()
+    _break_gate_shell(ws, f'gate_shell = ["{shutil.which("bash")}", "-lc"]')
+    tid = ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Update readme",
+        "-t",
+        "docs",
+        "-l",
+        "role:arch",
+        "-d",
+        "TEST: true",
+    )["id"]
+    ws.orch("run", "--once")
+    assert "ready-to-merge" in ws.issues("csaf-toolkit")[tid]["labels"]
+
+
+def test_orch_agent_invalid_gate_shell_exits_2(workspace, tmp_path):
+    ws = workspace()
+    _break_gate_shell(ws, "gate_shell = []")
+    env = os.environ | {
+        "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src"),
+        "ORCH_DB": "csaf-toolkit",
+        "ORCH_AGENT_CONFIG": str(ws.sys / "orch.toml"),
+    }
+    r = subprocess.run(
+        [sys.executable, "-m", "beads_orch.agentcli", "backlog", "--from", "x", "--title", "t"],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    assert r.returncode == 2, r.stderr
+    assert r.stderr.startswith("orch-agent backlog:") and "gate_shell" in r.stderr
