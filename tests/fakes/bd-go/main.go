@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -305,7 +306,7 @@ func out(v any) {
 	data, err := jsonNoHTML(v)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+		exit(1)
 	}
 	fmt.Println(string(ensureASCII(data)))
 }
@@ -318,30 +319,75 @@ func loadDB(path string) *DB {
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+		exit(1)
 	}
 	if err = json.Unmarshal(data, db); err != nil {
 		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+		exit(1)
 	}
 	return db
+}
+
+// Concurrent orch processes share the store: whole invocations are serialised
+// with an O_EXCL lock file (portable, released by exit) and writes are atomic.
+var lockPath string
+
+func lock(path string) {
+	lockPath = path
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+		if err == nil {
+			f.Close()
+			return
+		}
+		if time.Now().After(deadline) { // stale lock from a killed process
+			os.Remove(path)
+			deadline = time.Now().Add(30 * time.Second)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func unlock() {
+	if lockPath != "" {
+		os.Remove(lockPath)
+		lockPath = ""
+	}
+}
+
+func exit(code int) {
+	unlock()
+	os.Exit(code)
+}
+
+func writeAtomic(path string, data []byte) error {
+	tmp := fmt.Sprintf("%s.%d.tmp", path, os.Getpid())
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 func saveDB(db *DB, path string) {
 	compact, err := db.MarshalJSON()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+		exit(1)
 	}
 	compact = ensureASCII(compact)
 	var indented bytes.Buffer
 	if err = json.Indent(&indented, compact, "", " "); err != nil {
 		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+		exit(1)
 	}
-	if err = os.WriteFile(path, indented.Bytes(), 0o644); err != nil {
+	if err = writeAtomic(path, indented.Bytes()); err != nil {
 		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+		exit(1)
 	}
 }
 
@@ -351,7 +397,7 @@ func main() {
 	bdir := os.Getenv("BEADS_DIR")
 	if bdir == "" {
 		fmt.Fprintln(os.Stderr, "BEADS_DIR not set")
-		os.Exit(1)
+		exit(1)
 	}
 	// Filter --json from argv, matching the Python fake exactly.
 	args := make([]string, 0, len(os.Args)-1)
@@ -364,7 +410,7 @@ func main() {
 		log, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
+			exit(1)
 		}
 		err = json.NewEncoder(log).Encode(struct {
 			Argv     []string `json:"argv"`
@@ -373,22 +419,24 @@ func main() {
 		log.Close()
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
+			exit(1)
 		}
 	}
 	if fail := os.Getenv("FAKE_BD_FAIL"); fail != "" && strings.Contains(strings.Join(args, " "), fail) {
 		fmt.Fprintln(os.Stderr, "fake bd: forced failure")
-		os.Exit(1)
+		exit(1)
 	}
 	if err := os.MkdirAll(bdir, 0o755); err != nil {
 		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+		exit(1)
 	}
 
 	// prefix = basename of BEADS_DIR's parent (trailing separators stripped).
 	stripped := strings.TrimRight(bdir, "/\\")
 	prefix := filepath.Base(filepath.Dir(stripped))
 	dbf := filepath.Join(bdir, "db.json")
+	lock(filepath.Join(bdir, "db.lock"))
+	defer unlock()
 	db := loadDB(dbf)
 
 	if len(args) == 0 {
@@ -402,7 +450,7 @@ func main() {
 	case "create":
 		if len(args) < 2 {
 			fmt.Fprintln(os.Stderr, "create: title required")
-			os.Exit(1)
+			exit(1)
 		}
 		var id string
 		if parentVal, ok := optMaybe(args, "--parent"); ok && parentVal != "" {
@@ -438,23 +486,23 @@ func main() {
 	case "show":
 		if len(args) < 2 {
 			fmt.Fprintln(os.Stderr, "show: id required")
-			os.Exit(1)
+			exit(1)
 		}
 		issue, ok := db.I.get(args[1])
 		if !ok {
-			os.Exit(1)
+			exit(1)
 		}
 		out([]*Issue{issue})
 
 	case "update":
 		if len(args) < 2 {
 			fmt.Fprintln(os.Stderr, "update: id required")
-			os.Exit(1)
+			exit(1)
 		}
 		issue, ok := db.I.get(args[1])
 		if !ok {
 			fmt.Fprintf(os.Stderr, "issue not found: %s\n", args[1])
-			os.Exit(1)
+			exit(1)
 		}
 		issue.Status = opt(args, "--status", issue.Status)
 		issue.Assignee = opt(args, "--assignee", issue.Assignee)
@@ -472,12 +520,12 @@ func main() {
 	case "reopen":
 		if len(args) < 2 {
 			fmt.Fprintln(os.Stderr, "reopen: id required")
-			os.Exit(1)
+			exit(1)
 		}
 		issue, ok := db.I.get(args[1])
 		if !ok {
 			fmt.Fprintf(os.Stderr, "issue not found: %s\n", args[1])
-			os.Exit(1)
+			exit(1)
 		}
 		issue.Status = "open"
 		saveDB(db, dbf)
@@ -485,12 +533,12 @@ func main() {
 	case "close":
 		if len(args) < 2 {
 			fmt.Fprintln(os.Stderr, "close: id required")
-			os.Exit(1)
+			exit(1)
 		}
 		issue, ok := db.I.get(args[1])
 		if !ok {
 			fmt.Fprintf(os.Stderr, "issue not found: %s\n", args[1])
-			os.Exit(1)
+			exit(1)
 		}
 		issue.Status = "closed"
 		saveDB(db, dbf)
@@ -498,12 +546,12 @@ func main() {
 	case "label":
 		if len(args) < 4 {
 			fmt.Fprintln(os.Stderr, "label: add|remove <id> <label> required")
-			os.Exit(1)
+			exit(1)
 		}
 		issue, ok := db.I.get(args[2])
 		if !ok {
 			fmt.Fprintf(os.Stderr, "issue not found: %s\n", args[2])
-			os.Exit(1)
+			exit(1)
 		}
 		label := args[3]
 		switch args[1] {
@@ -531,13 +579,13 @@ func main() {
 	case "dep":
 		if len(args) < 4 {
 			fmt.Fprintln(os.Stderr, "dep: <verb> <id> <dep> required")
-			os.Exit(1)
+			exit(1)
 		}
 		depType := opt(args, "--type", "blocks")
 		issue, ok := db.I.get(args[2])
 		if !ok {
 			fmt.Fprintf(os.Stderr, "issue not found: %s\n", args[2])
-			os.Exit(1)
+			exit(1)
 		}
 		if depType == "blocks" {
 			issue.Deps = append(issue.Deps, args[3])
@@ -556,7 +604,7 @@ func main() {
 	case "remember":
 		if len(args) < 2 {
 			fmt.Fprintln(os.Stderr, "remember: value required")
-			os.Exit(1)
+			exit(1)
 		}
 		if db.Mem == nil {
 			db.Mem = make(map[string]string)

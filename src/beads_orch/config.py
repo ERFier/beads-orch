@@ -14,6 +14,27 @@ from pathlib import Path
 from .util import log
 
 CONFIG_NAME = "orch.toml"
+DEFAULT_GATE_SHELL: list[str] = ["bash", "-lc"]
+
+
+class ConfigError(ValueError):
+    """orch.toml has a value of the wrong shape; the message names the key."""
+
+
+def _check_gate_keys(general: dict, repos: dict) -> None:
+    shell = general.get("gate_shell", DEFAULT_GATE_SHELL)
+    if not isinstance(shell, list) or not shell or not all(isinstance(x, str) and x for x in shell):
+        raise ConfigError(
+            "orch.toml: [general] gate_shell must be a non-empty list of non-empty strings, "
+            f"got {shell!r}"
+        )
+    for db, repo in repos.items():
+        if isinstance(repo, dict) and "gate_setup" in repo:
+            setup = repo["gate_setup"]
+            if not isinstance(setup, str):
+                raise ConfigError(
+                    f"orch.toml: [repos.{db}] gate_setup must be a string, got {setup!r}"
+                )
 
 
 class Config:
@@ -29,6 +50,8 @@ class Config:
         self.general = data.get("general", {})
         self.workspace = data["workspace"]
         self.repos = data["repos"]
+        _check_gate_keys(self.general, self.repos)
+        self.gate_shell = list(self.general.get("gate_shell", DEFAULT_GATE_SHELL))
         self.roles = data["roles"]
         self.tools = data.get("tools", {})
         self.notify = data.get("notify", {})

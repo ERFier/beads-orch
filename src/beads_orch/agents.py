@@ -27,9 +27,10 @@ from .util import log, sh
 def repos_overview():
     rows = []
     for d, r in C.repos.items():
+        setup = f"setup `{r['gate_setup']}`, " if r.get("gate_setup") else ""
         rows.append(
             f"- `{d}` ({r.get('level', 'repo')}, base `{r.get('base_branch', 'main')}`, "
-            f"read-only copy `{C.snap / d}`, gate `{r.get('test_command') or '–'}`): "
+            f"read-only copy `{C.snap / d}`, {setup}gate `{r.get('test_command') or '–'}`): "
             f"{r.get('notes', '')}"
         )
     return "\n".join(rows)

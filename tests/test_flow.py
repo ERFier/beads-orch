@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -2337,3 +2339,305 @@ def test_without_stranded_tickets_output_is_unchanged(workspace):
     assert "closed" not in ws.orch("pending")
     assert status.splitlines()[-1] == "Open questions for you: 0"
     assert all(not ln.startswith("     ") for ln in status.splitlines())
+
+
+def _set_gate_setup(ws, setup):
+    config_path = ws.root / "sys" / "orch.toml"
+    config_path.write_text(
+        config_path.read_text(encoding="utf-8").replace(
+            'require_approval = true\ntest_command = "true"',
+            f'require_approval = true\ntest_command = "true"\ngate_setup = "{setup}"',
+        ),
+        encoding="utf-8",
+    )
+
+
+def _readme_ticket(ws, test):
+    return ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Update readme",
+        "-t",
+        "docs",
+        "-l",
+        "role:arch",
+        "-d",
+        f"TEST: {test}",
+        "-p",
+        "1",
+    )["id"]
+
+
+def test_gate_setup_failure_holds_needs_human_without_attempt(workspace, monkeypatch, tmp_path):
+    ws = workspace()
+    tmpdir = tmp_path / "tmp"
+    tmpdir.mkdir()
+    monkeypatch.setenv("TMPDIR", str(tmpdir))
+    _set_gate_setup(ws, "false")
+    tid = _readme_ticket(ws, "true")
+    out = ws.orch("run", "--once")
+    assert "gate setup failed (exit 1)" in out
+    assert "needs-human" in ws.issues("csaf-toolkit")[tid]["labels"]
+    assert _state_ticket(ws, "csaf-toolkit", tid)["attempts"] == 0
+    assert not list(tmpdir.glob("orch-gate-status-*"))
+
+
+def test_gate_command_failure_after_setup_counts_attempt(workspace, monkeypatch, tmp_path):
+    ws = workspace()
+    tmpdir = tmp_path / "tmp"
+    tmpdir.mkdir()
+    monkeypatch.setenv("TMPDIR", str(tmpdir))
+    _set_gate_setup(ws, "true")
+    tid = _readme_ticket(ws, "false")
+    ws.orch("run", "--max", "1")
+    assert "needs-human" not in ws.issues("csaf-toolkit")[tid]["labels"]
+    assert _state_ticket(ws, "csaf-toolkit", tid)["attempts"] >= 1
+    assert not list(tmpdir.glob("orch-gate-status-*"))
+
+
+def _set_toolkit_keys(ws, keys):
+    """Replace csaf-toolkit's `test_command = "true"` line with the given config lines."""
+    config_path = ws.root / "sys" / "orch.toml"
+    config_path.write_text(
+        config_path.read_text(encoding="utf-8").replace(
+            'require_approval = true\ntest_command = "true"',
+            "require_approval = true\n" + keys,
+        ),
+        encoding="utf-8",
+    )
+
+
+def _toolkit_head(ws):
+    toolkit = ws.root / "csaf-toolkit"
+    return subprocess.run(
+        ["git", "rev-parse", "develop"], cwd=toolkit, check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+def _docs_ticket(ws, test_line):
+    description = f"TEST: {test_line}" if test_line else "x"
+    return ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Update readme",
+        "-t",
+        "docs",
+        "-l",
+        "role:arch",
+        "-d",
+        description,
+        "-p",
+        "1",
+    )["id"]
+
+
+def test_merge_gate_runs_test_command_not_test_line(workspace):
+    """REQ-31: a passing TEST: line reaches ready-to-merge; the failing test_command blocks merge."""
+    ws = workspace()
+    _set_toolkit_keys(ws, 'test_command = "false"')
+    tid = _docs_ticket(ws, "true")
+    ws.orch("run", "--once")
+    assert "ready-to-merge" in ws.issues("csaf-toolkit")[tid]["labels"]
+    before = _toolkit_head(ws)
+    out = ws.orch("approve", tid)
+    assert "merged into" not in out, out
+    i = ws.issues("csaf-toolkit")[tid]
+    assert i["status"] == "open" and "ready-to-merge" not in i["labels"]
+    assert _toolkit_head(ws) == before
+
+
+def test_merge_gate_falls_back_to_test_line(workspace):
+    """With an empty test_command the TEST: line is the merge gate and runs in the worktree."""
+    ws = workspace()
+    _set_toolkit_keys(ws, 'test_command = ""')
+    tid = _docs_ticket(ws, "touch merge-marker")
+    ws.orch("run", "--once")
+    assert "ready-to-merge" in ws.issues("csaf-toolkit")[tid]["labels"]
+    markers = list(ws.root.rglob("merge-marker"))
+    for m in markers:
+        m.unlink()
+    before = _toolkit_head(ws)
+    out = ws.orch("approve", tid)
+    assert "merged into" in out, out
+    assert list(ws.root.rglob("merge-marker")), "merge gate did not run the TEST: line"
+    assert _toolkit_head(ws) != before
+    assert ws.issues("csaf-toolkit")[tid]["status"] == "closed"
+
+
+def test_merge_without_any_gate_merges(workspace):
+    ws = workspace()
+    _set_toolkit_keys(ws, 'test_command = ""')
+    tid = _docs_ticket(ws, "")
+    ws.orch("run", "--once")
+    before = _toolkit_head(ws)
+    out = ws.orch("approve", tid)
+    assert "merged into" in out, out
+    assert _toolkit_head(ws) != before
+
+
+def test_merge_gate_setup_failure_keeps_ready_to_merge(workspace):
+    """REQ-30 (c): gate_setup failing at merge holds the ticket with needs-human."""
+    ws = workspace()
+    tid = _docs_ticket(ws, "true")
+    ws.orch("run", "--once")
+    assert "ready-to-merge" in ws.issues("csaf-toolkit")[tid]["labels"]
+    _set_toolkit_keys(ws, 'test_command = "true"\ngate_setup = "false"')
+    before = _toolkit_head(ws)
+    ws.orch("approve", tid)
+    i = ws.issues("csaf-toolkit")[tid]
+    assert "ready-to-merge" in i["labels"] and "needs-human" in i["labels"]
+    assert i["status"] not in ("open", "closed")
+    assert _toolkit_head(ws) == before
+
+
+def _break_gate_shell(ws, line):
+    p = ws.sys / "orch.toml"
+    text = p.read_text(encoding="utf-8")
+    p.write_text(text.replace("[general]\n", f"[general]\n{line}\n", 1), encoding="utf-8")
+
+
+def test_gate_shell_as_string_exits_2_before_any_bd_write(workspace, tmp_path, monkeypatch):
+    ws = workspace()
+    calls = tmp_path / "calls.jsonl"
+    monkeypatch.setenv("FAKE_BD_LOG", str(calls))
+    tid = ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Update readme",
+        "-t",
+        "docs",
+        "-l",
+        "role:arch",
+        "-d",
+        "TEST: true",
+    )["id"]
+    calls.unlink(missing_ok=True)
+    _break_gate_shell(ws, 'gate_shell = "bash -lc"')
+    for args in (("status",), ("run", "--once")):
+        r = subprocess.run(
+            [sys.executable, "-m", "beads_orch", *args],
+            cwd=ws.sys,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        assert r.returncode == 2, r.stdout + r.stderr
+        assert "gate_shell" in r.stderr
+    assert not calls.exists()
+    assert ws.issues("csaf-toolkit")[tid]["status"] != "in_progress"
+
+
+def test_flow_with_absolute_gate_shell(workspace):
+    import shutil
+
+    ws = workspace()
+    _break_gate_shell(ws, f'gate_shell = ["{shutil.which("bash")}", "-lc"]')
+    tid = ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Update readme",
+        "-t",
+        "docs",
+        "-l",
+        "role:arch",
+        "-d",
+        "TEST: true",
+    )["id"]
+    ws.orch("run", "--once")
+    assert "ready-to-merge" in ws.issues("csaf-toolkit")[tid]["labels"]
+
+
+def test_orch_agent_invalid_gate_shell_exits_2(workspace, tmp_path):
+    ws = workspace()
+    _break_gate_shell(ws, "gate_shell = []")
+    env = os.environ | {
+        "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src"),
+        "ORCH_DB": "csaf-toolkit",
+        "ORCH_AGENT_CONFIG": str(ws.sys / "orch.toml"),
+    }
+    r = subprocess.run(
+        [sys.executable, "-m", "beads_orch.agentcli", "backlog", "--from", "x", "--title", "t"],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    assert r.returncode == 2, r.stderr
+    assert r.stderr.startswith("orch-agent backlog:") and "gate_shell" in r.stderr
+
+
+@pytest.mark.skipif(os.name == "nt", reason="gate_setup sources a POSIX venv activate script")
+def test_gate_setup_venv_and_absolute_gate_shell(workspace, tmp_path):
+    """ADR-0011 end to end: gate_setup activates a venv, gate_shell is an absolute bash path.
+
+    A passing setup makes the TEST line see $VIRTUAL_ENV and the ticket merges after approve;
+    a failing setup in a second repo is an environment fault: needs-human, attempts stay 0.
+    """
+    bash = shutil.which("bash")
+    assert bash, "bash is required"
+    venv = tmp_path / "gate-venv"
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True)
+    missing = tmp_path / "missing"
+
+    ws = workspace()
+    config_path = ws.root / "sys" / "orch.toml"
+    text = config_path.read_text(encoding="utf-8")
+    block = 'require_approval = true\ntest_command = "true"'
+    assert text.count(block) == 2
+    toolkit_block, pipeline_block = (
+        f'{block}\ngate_setup = ". {venv}/bin/activate"',
+        f'{block}\ngate_setup = ". {missing}/bin/activate"',
+    )
+    text = text.replace(block, toolkit_block, 1)
+    head, sep, tail = text.partition("[repos.csaf-pipeline]")
+    tail = tail.replace(block, pipeline_block, 1)
+    text = head + sep + tail
+    text = text.replace("[general]\n", f'[general]\ngate_shell = ["{bash}", "-lc"]\n', 1)
+    config_path.write_text(text, encoding="utf-8")
+
+    good = ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Update readme",
+        "-t",
+        "docs",
+        "-l",
+        "role:arch",
+        "-d",
+        f'TEST: test "$VIRTUAL_ENV" = {venv}',
+        "-p",
+        "1",
+    )["id"]
+    bad = ws.bd(
+        "csaf-pipeline",
+        "create",
+        "Update readme",
+        "-t",
+        "docs",
+        "-l",
+        "role:arch",
+        "-d",
+        "TEST: true",
+        "-p",
+        "1",
+    )["id"]
+
+    out = ws.orch("run", "--once")
+    assert f"preflight: gate shell is {bash}" in out
+
+    good_issue = ws.issues("csaf-toolkit")[good]
+    assert "ready-to-merge" in good_issue["labels"]
+    assert "needs-human" not in good_issue["labels"]
+
+    bad_issue = ws.issues("csaf-pipeline")[bad]
+    assert "needs-human" in bad_issue["labels"]
+    assert "ready-to-merge" not in bad_issue["labels"]
+    st = _state_ticket(ws, "csaf-pipeline", bad)
+    assert st is not None and st["attempts"] == 0
+
+    out = ws.orch("approve", good)
+    assert "merged" in out.lower()
+    merged = ws.issues("csaf-toolkit")[good]
+    assert merged["status"] == "closed"
+    assert "ready-to-merge" not in (merged.get("labels") or [])

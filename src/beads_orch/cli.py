@@ -22,7 +22,7 @@ from .beads import (
     labels,
     open_issues,
 )
-from .config import CONFIG_NAME, C, all_dbs, base_of, find_config, root_of
+from .config import CONFIG_NAME, C, ConfigError, all_dbs, base_of, find_config, root_of
 from .gitops import do_merge, hold_after_env_fault, reopen_after_merge_failure
 from .hooks import load_plugins
 from .notify import notify
@@ -491,7 +491,11 @@ def main(argv=None):
             stream.reconfigure(encoding="utf-8")
     a = build_parser().parse_args(argv)
     if getattr(a, "needs_config", True):
-        C.load(find_config(a.config))
+        try:
+            C.load(find_config(a.config))
+        except ConfigError as e:
+            print(e, file=sys.stderr)
+            raise SystemExit(2) from e
         if a.cmd in REFUSED_IN_AGENT_RUN and own_agent_workspace(C.path):
             print(f"orch {a.cmd}: {AGENT_RUN_REFUSAL}", file=sys.stderr)
             raise SystemExit(2)

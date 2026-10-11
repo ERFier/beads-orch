@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
-import sys, json, os
+import sys, json, os, time, atexit
 bdir = os.environ["BEADS_DIR"]
 a = [x for x in sys.argv[1:] if x != "--json"]
 if os.environ.get("FAKE_BD_LOG"):
@@ -13,9 +13,30 @@ if os.environ.get("FAKE_BD_FAIL") and os.environ["FAKE_BD_FAIL"] in " ".join(a):
 os.makedirs(bdir, exist_ok=True)
 prefix = os.path.basename(os.path.dirname(bdir.rstrip("/")))
 dbf = os.path.join(bdir, "db.json")
+# Concurrent orch processes share this store: serialise whole invocations with an
+# O_EXCL lock file (portable, released at exit) and write the store atomically.
+lockf = os.path.join(bdir, "db.lock")
+deadline = time.time() + 30
+while True:
+    try:
+        os.close(os.open(lockf, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+        break
+    except FileExistsError:
+        if time.time() > deadline:  # stale lock from a killed process
+            try: os.unlink(lockf)
+            except FileNotFoundError: pass
+            deadline = time.time() + 30
+        time.sleep(0.005)
+def unlock():
+    try: os.unlink(lockf)
+    except FileNotFoundError: pass
+atexit.register(unlock)
 d = json.load(open(dbf)) if os.path.exists(dbf) else {"n": 0, "i": {}, "kids": {}}
 c = a[0]
-def save(): json.dump(d, open(dbf, "w"), indent=1)
+def save():
+    tmp = f"{dbf}.{os.getpid()}.tmp"
+    with open(tmp, "w") as f: json.dump(d, f, indent=1)
+    os.replace(tmp, dbf)
 def opt(f, default=None): return a[a.index(f)+1] if f in a else default
 def out(x): print(json.dumps(x))
 if c == "create":

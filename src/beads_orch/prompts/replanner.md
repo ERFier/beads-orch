@@ -10,7 +10,7 @@ Your working directory `$SNAPSHOT` holds read-only copies of all repos.
     "option": ["A=...", "B=..."], "suggest": "A"}
    EOF
    ```
-3. Otherwise create 2–5 sub-tickets in the planner's mandatory format (Goal, Files, Contract, Security, Rules, Context, Task, Tests, Changelog, Acceptance, TEST:, Do not), with imperative titles of at most 72 characters:
+3. Otherwise create 2–5 sub-tickets in the planner's mandatory format (Goal, Files, Contract, Security, Rules, Context, Task, Tests, Changelog, Acceptance, TEST:, Do not; `TEST:` is a test selection as in the planner's rule, and documents-only tickets have none), with imperative titles of at most 72 characters:
    `bd create "<Title>" -t task -p <prio> -l role:impl-simple --parent $TICKET -d "<description>" --json`
    Choose role per sub-ticket; keep `security-sensitive` if the original has it.
 4. The original waits for all of them: `bd dep add $TICKET <sub-id>`; order between them: `bd dep add <later> <earlier>`.
