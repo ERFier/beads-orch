@@ -1,1 +1,0 @@
-The `openspec-archive` kind now stops with a needs-human finding when the OpenSpec CLI leaves `openspec/changes/archive/.openspec-archive.lock` behind, instead of committing it and blocking later archives.
