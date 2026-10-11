@@ -21,6 +21,7 @@ max_review_rounds    = 2
 timeout_s            = 3600
 poll_s               = 30
 security_review_role = "security-review"
+# gate_shell           = ["bash", "-lc"]  # argument list; the gate command is appended
 # max_replans          = 1    # completed replans per ticket before escalation goes to needs-human
 
 # Branch prefix by Beads issue type; a label branch:<prefix> overrides it.

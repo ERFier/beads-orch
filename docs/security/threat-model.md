@@ -400,7 +400,7 @@ Categories per element type as usual (entity S, R; process S, T, R, I, D, E; sto
 Each REQ is proved by an offline test in the named task (fake `bd`, fake agent, temp git repos, a temp `tempfile.tempdir`; no real model, no real `bd`, no network, no `shell=True`, no push):
 
 - REQ-26 ↔ task 3.1 · REQ-27, REQ-28, REQ-29 ↔ 3.2 · REQ-30 ↔ 3.2 (attempt gate) + 4.1 (merge gate, case (c)) · REQ-31 ↔ 4.1 · REQ-32 ↔ 5.1 · REQ-33, REQ-34 ↔ 5.2
-- Task 5.3 changes the `TEST:` row of *Main threats* below to "the configured gate shell (default `bash -lc`)". The README's accepted-risk bullet ("runs it with `bash -lc`") needs the same wording, and its `grep` check covers only `AGENTS.md` and `docs/architecture.md`.
+- Task 5.3 (done) changed the `TEST:` row of *Main threats* below, the README's accepted-risk bullet, AGENTS.md and the architecture security model to "the configured gate shell (default `bash -lc`)". The `grep` check for the old wording covers only `AGENTS.md` and `docs/architecture.md`.
 
 ## Security requirements
 
@@ -499,7 +499,7 @@ REQ-1's **source-hash** half is merged (`tests/test_fake_bd.py`); its **per-bina
 | Threat | Control | Residual risk |
 |---|---|---|
 | A manipulated agent writes a result that makes the dispatcher do something harmful | the result file is JSON data, only known fields are used, values never become code or arguments | low |
-| A `TEST:` line in an agent-written ticket runs an arbitrary command in the dispatcher's context | **accepted**: the gate is a shell command by design. Mitigated by running the dispatcher in a container/VM, by planners being the strongest model, and by the gate running in the ticket's worktree | medium — accepted, documented in the README of every workspace |
+| A `TEST:` line in an agent-written ticket runs an arbitrary command, via the configured gate shell (default `bash -lc`), in the dispatcher's context | **accepted**: the gate is a shell command by design. Mitigated by running the dispatcher in a container/VM, by planners being the strongest model, and by the gate running in the ticket's worktree | medium — accepted, documented in the README of every workspace |
 | Prompt injection via memories or ticket text | memories are injected as labelled, subordinate notes; reviewers never change code (reset after review); merges need approval | medium |
 | Unreviewed code reaches a base branch | `--no-ff` merge only after review and, where configured, `orch approve`; the gate runs again after merging the base branch | low |
 | Something gets published | the dispatcher never pushes or tags; agents are told so in every prompt | low |

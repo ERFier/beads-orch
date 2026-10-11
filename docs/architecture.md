@@ -65,7 +65,7 @@ Dependency direction: `config`/`util` ← `beads` ← `state` ← `gitops` ← `
 ### Start
 
 1. `orch run` acquires the **instance lock** (`<data>/orch.lock`, OS advisory byte-range lock: `msvcrt.locking` on Windows, `fcntl.flock` on POSIX).  If another instance holds the lock the command prints the holder's PID, hostname and start time then exits 2.  The file is never deleted; a leftover file with no OS lock never blocks a start.
-2. **Preflight** (`preflight.check`) verifies that every program referenced by configured roles (`bd`, `git`, `bash`, and each role's agent tool) is on `PATH`, and that `bash` honours the subprocess working directory.  All failures are printed together before exiting 2.
+2. **Preflight** (`preflight.check`) verifies that every program referenced by configured roles (`bd`, `git`, and each role's agent tool) is on `PATH`, and that the configured gate shell (`[general] gate_shell`, default `bash -lc`) resolves, runs, and honours the subprocess working directory; the resolved shell is logged.  All failures are printed together before exiting 2.
 3. Plugins are loaded and git `info/exclude` entries are ensured.
 4. **Crash recovery**: the `running` key in `state.json` is inspected.  If it names a ticket whose recorded PID is no longer alive, the ticket is reset to `open` and the marker is removed.  Any other `in_progress` ticket that carries a `role:` label but no hold label is logged as *possibly orphaned* (the recoverable ticket is excluded from this list).
 
@@ -132,7 +132,7 @@ The acceptance gate produces two kinds:
 
 | Kind | Trigger | Treatment |
 |---|---|---|
-| `env` | Exit code 126/127; or a `bash: …: No such file or directory / command not found / Permission denied` first output line; or a failing `gate_setup` (cause `gate setup failed (exit N)`) | `needs-human` added; status kept `open`; **no attempt counted** |
+| `env` | Exit code 126/127; or a `<shell>: …: No such file or directory / command not found / Permission denied` first output line, where `<shell>` is the basename of the configured gate shell (default `bash`); or a failing `gate_setup` (cause `gate setup failed (exit N)`) | `needs-human` added; status kept `open`; **no attempt counted** |
 | `code` | Any other non-zero exit | Counted as an attempt; normal replan/escalation path |
 
 ### Agent failures (`classify_agent`)
@@ -164,7 +164,7 @@ See [security/threat-model.md](security/threat-model.md). In short:
 - **Trusted:** `orch.toml` and plugins (the operator's).
 - **Partly trusted:** prompts and role notes, which are reviewed in their repos.
 - **Untrusted:** agent output, ticket text written by agents, memories, and everything agents read.
-- **Accepted risk and deployment assumption:** a ticket's `TEST:` line runs via `bash -lc` in the ticket's worktree with the dispatcher's rights, and the dispatcher is assumed to run in a container or VM with only the workspace mounted. Workspace owners find both, plus "keep `[workspace] root` relative" and "local filesystem only", in the README section [Security assumptions](../README.md#security-assumptions).
+- **Accepted risk and deployment assumption:** a ticket's `TEST:` line runs via the configured gate shell (`[general] gate_shell`, default `bash -lc`) in the ticket's worktree with the dispatcher's rights, and the dispatcher is assumed to run in a container or VM with only the workspace mounted. Workspace owners find both, plus "keep `[workspace] root` relative" and "local filesystem only", in the README section [Security assumptions](../README.md#security-assumptions).
 - **Scrubbed agent environment (ADR-0007):** agents run without `ORCH_CONFIG`, `VIRTUAL_ENV`, `PYTHONHOME`, `PYTHONPATH` and orch's scripts directory on `PATH`; they call back only through the `orch-agent` wrapper.
 - **Refusal guard (ADR-0007):** inside an agent run, the dispatcher commands `run`, `plan`, `approve`, `answer` and `notify` refuse to act when the resolved config path is the run's own `orch.toml`.
 
