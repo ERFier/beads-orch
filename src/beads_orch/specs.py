@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from collections.abc import Collection
 from pathlib import Path, PurePosixPath
 from string import Template
 from typing import NamedTuple
@@ -145,7 +146,7 @@ def delta(ref: Ref, rec):
 def _delta_section(ref: Ref, rec) -> str:
     added, changed, removed = delta(ref, rec)
     rows = []
-    for tid, tasks in sorted(rec.get("tickets", {}).items()):
+    for tid, tasks in sorted(recorded_tasks(rec, known_ids(ref, rec)).items()):
         i = issue(ref.repo, tid)
         rows.append(
             f"- {tid} [{i.get('status', '?')}] {i.get('title', '')} — tasks: "
@@ -205,9 +206,52 @@ def coverage_gaps(ref: Ref, db, res, s) -> list[str]:
     return gaps
 
 
-def ticket_tasks(db, tid) -> list[str]:
+class TasksLineError(ValueError):
+    """A `Spec tasks:` value that is not a list of task ids or `none`; the message is the reason."""
+
+
+def quote_line(text: str, limit: int = 200) -> str:
+    """`text` cut to `limit` characters, with every non-printable character replaced by `?`."""
+    return "".join(c if c.isprintable() else "?" for c in text[:limit])
+
+
+def tasks_line(description: str) -> str | None:
+    """The text after `Spec tasks:` of the first such line, stripped, or None."""
+    m = TASKS_LINE.search(description)
+    return m.group("ids").strip() if m else None
+
+
+def parse_tasks_line(value: str, known: Collection[str]) -> list[str]:
+    """Task ids of a strict `Spec tasks:` value; `none[ (reason)]` yields no id."""
+    v = value.strip()
+    if re.fullmatch(r"none(?: \(.*\))?", v, re.DOTALL):
+        return []
+    out: list[str] = []
+    for p in (p.strip() for p in v.split(",")):
+        if not p:
+            raise TasksLineError("not a list of task ids")
+        if p not in known:
+            raise TasksLineError(f"unknown task id {quote_line(p, 40)!r}")
+        if p not in out:
+            out.append(p)
+    return out
+
+
+def recorded_tasks(rec: dict, known: Collection[str]) -> dict[str, list[str]]:
+    """The task ids recorded per ticket, keeping only keys of `known`."""
+    return {tid: [t for t in tasks if t in known] for tid, tasks in rec.get("tickets", {}).items()}
+
+
+def known_ids(ref: Ref, rec: dict | None) -> set[str]:
+    """Task ids of the current tasks.md plus those of the last plan (removed tasks stay)."""
+    return set(tasks_of(snapshot_dir(ref))) | set((rec or {}).get("tasks", {}))
+
+
+def ticket_tasks(db, tid, known: Collection[str]) -> list[str]:
     m = TASKS_LINE.search(issue(db, tid).get("description") or "")
-    return [t.strip() for t in re.split(r"[,\s]+", m.group("ids")) if t.strip()] if m else []
+    if not m:
+        return []
+    return [t for t in re.split(r"[,\s]+", m.group("ids")) if t in known]
 
 
 def record_plan(s, ref: Ref, db, plan_tid, created):
@@ -223,7 +267,7 @@ def record_plan(s, ref: Ref, db, plan_tid, created):
     for tid in created:
         if root_of(tid) is None:
             continue  # epics are closed by _finish; recording them here causes a deadlock
-        tasks = ticket_tasks(db, tid)
+        tasks = ticket_tasks(db, tid, rec["tasks"])
         if tasks:
             rec["tickets"][tid] = tasks
     roots = Counter(root_of(t) for t in rec["tickets"] if root_of(t))
