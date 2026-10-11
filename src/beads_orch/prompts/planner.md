@@ -54,9 +54,11 @@ Tests (written by the implementer, enough for full branch coverage of the new co
 Changelog: <Added|Changed|Deprecated|Removed|Fixed|Security: one user-facing sentence, or none>
 Acceptance:
 - <checkable criterion>
-TEST: <the repo's gate command, e.g. pre-commit run --all-files && pytest>
+TEST: <tests to run for this ticket, e.g. pytest tests/test_x.py; the repo's gate setup runs first; omit for documents-only tickets>
 Do not: <e.g. touch other files, add dependencies>
 ```
+
+`TEST:` selects the tests for this ticket; the repo's gate setup (`setup` in the repo overview) runs before it, and the merge gate always runs the repo's full gate. Never copy commands from project documents such as `AGENTS.md` or the README into it. A ticket that only changes documents has no `TEST:` line.
 
 ## Commands
 ```
