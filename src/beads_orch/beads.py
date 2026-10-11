@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
 
 from .config import all_dbs, repo_path
 from .util import sh
@@ -90,6 +91,19 @@ def open_issues(db):
     if isinstance(d, dict):
         d = d.get("issues", [])
     return [i for i in d if i.get("status") != "closed"]
+
+
+def open_descendants(tid: str, issues: Iterable[dict]) -> list[str]:
+    """Sorted ids of issues below `tid` (id prefix `tid + "."`) that are not closed (ADR-0012)."""
+    return sorted(
+        i["id"]
+        for i in issues
+        if str(i.get("id", "")).startswith(tid + ".") and i.get("status") != "closed"
+    )
+
+
+def is_epic(i: dict) -> bool:
+    return (i.get("issue_type") or i.get("type")) == "epic"
 
 
 UNMERGED_LABELS = ("awaiting-review", "ready-to-merge")
