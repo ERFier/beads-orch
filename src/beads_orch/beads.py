@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterable
+from datetime import date
 
 from .config import all_dbs, repo_path
 from .util import sh
@@ -100,6 +101,32 @@ def open_issues(db):
     if isinstance(d, dict):
         d = d.get("issues", [])
     return [i for i in d if i.get("status") != "closed"]
+
+
+def find_backlog(db: str, title: str) -> list[dict]:
+    """Open issues of db with exactly this title and the `backlog` label."""
+    return [
+        x
+        for x in open_issues(db)
+        if x.get("title") == title and "backlog" in (x.get("labels") or [])
+    ]
+
+
+FLAKY_DESC = (
+    "orch appends one entry per gate that failed and passed on its rerun (gate_rerun): date, "
+    "ticket, gate command and the first run's output tail. Fix or stabilise the tests named in "
+    "the notes; close this ticket when they are fixed."
+)
+
+
+def flaky_note(db: str, tid: str, cmd: str, tail: str) -> str:
+    """Create or reuse `Flaky tests in the <db> gate` (P3, bug, backlog); append an entry."""
+    title = f"Flaky tests in the {db} gate"
+    ids = sorted(x["id"] for x in find_backlog(db, title))
+    nid = ids[0] if ids else bd_create(db, title, FLAKY_DESC, ["backlog"], 3, itype="bug")
+    text = f"{date.today().isoformat()} {tid} {cmd}\n```\n{tail[-2000:]}\n```"
+    bd(db, "update", nid, "--append-notes", text)
+    return nid
 
 
 def open_descendants(tid: str, issues: Iterable[dict]) -> list[str]:
