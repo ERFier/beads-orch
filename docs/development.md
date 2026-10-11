@@ -31,7 +31,7 @@ beads-orch-post-create       # clones, bootstraps Beads, installs orch
 
 When the token expires, run `gh auth login --with-token` again. Log in before you push: while `gh` is logged out, VS Code forwards your host's git credentials into the container, and those reach every repository of your account.
 
-The installed `orch` never runs the code in progress; it is reinstalled from a tag by rerunning `beads-orch-post-create` after a release. Run the tests against the checkout as the gate does: `PYTHONPATH="$PWD/src" pytest`. VS Code's test explorer gets the same path from `.devcontainer/python.env`.
+The installed `orch` never runs the code in progress; it is reinstalled from a tag by rerunning `beads-orch-post-create` after a release. The suite puts this checkout's `src` first on `PYTHONPATH` for every subprocess it starts (`tests/conftest.py`), so plain `pytest` tests the checkout it runs from; the in-process imports still need `PYTHONPATH="$PWD/src"` or an editable install of this checkout. VS Code's test explorer gets the same path from `.devcontainer/python.env`.
 
 VS Code and the devcontainer CLI share the container when they open the same host folder: both find it by that folder's path. Always open the same folder; a second folder (another worktree, say) gets a second container on the same workspace volume. Closing VS Code leaves the container running (`shutdownAction` is `none`), but not the processes in its terminals, so run the dispatcher in tmux:
 

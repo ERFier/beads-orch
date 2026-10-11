@@ -14,6 +14,22 @@ from distlib.scripts import ScriptMaker
 
 FAKES = Path(__file__).parent / "fakes"
 FAKES_BIN = FAKES / "bin"
+SRC = Path(__file__).resolve().parents[1] / "src"
+
+
+def _pinned_pythonpath(existing: str | None, cwd: str) -> str:
+    """Return PYTHONPATH with this checkout's src first (test-harness spec, gate-correctness)."""
+    rest = [
+        os.path.abspath(os.path.join(cwd, entry))
+        for entry in (existing or "").split(os.pathsep)
+        if entry
+    ]
+    return os.pathsep.join([str(SRC), *rest])
+
+
+# Flow tests start `python -m beads_orch` from a temp workspace, where a relative PYTHONPATH
+# does not exist and an editable install of another checkout would win.
+os.environ["PYTHONPATH"] = _pinned_pythonpath(os.environ.get("PYTHONPATH"), os.getcwd())
 
 
 def _manifest_binary_hashes(manifest: Path) -> dict[str, str] | None:
