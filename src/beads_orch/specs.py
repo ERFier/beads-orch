@@ -376,7 +376,8 @@ def label_change(db: str, label: str, issues: dict[str, dict], plan_tid: str | N
             log(f"{tid}: could not add label {label}: {e}")
         if plan_tid and tid != plan_tid and is_epic(i):
             try:
-                dep_add(db, tid, plan_tid, "related")
+                if dep_add(db, tid, plan_tid, "related") is False:
+                    log(f"{tid}: could not add related link to {plan_tid}")
             except Exception as e:  # noqa: BLE001
                 log(f"{tid}: could not add related link to {plan_tid}: {e}")
 
