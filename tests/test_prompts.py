@@ -200,3 +200,16 @@ def test_the_replanner_does_not_make_the_original_depend_on_its_sub_tickets(work
     rendered = render({"prompt": "replanner.md"}, "csaf-toolkit", TICKET="x-1")
     assert "bd dep add x-1" not in rendered
     assert "bd dep add <later> <earlier>" in rendered
+
+
+@pytest.mark.parametrize("name", ["openspec-input.md", "spec-kit-input.md"])
+def test_input_prompts_state_the_spec_tasks_grammar(workspace, name):
+    _load(workspace())
+    rendered = render({"prompt": name}, "csaf-toolkit", TICKET="x-1")
+    assert "none (" in rendered
+    assert "human-task" in rendered
+
+
+def test_no_bundled_prompt_adds_the_change_label():
+    for p in PROMPTS:
+        assert "bd label add change:" not in p.read_text()
