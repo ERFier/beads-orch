@@ -13,7 +13,7 @@ Your working directory `$SNAPSHOT` holds read-only copies of all repos.
 3. Otherwise create 2–5 sub-tickets in the planner's mandatory format (Goal, Files, Contract, Security, Rules, Context, Task, Tests, Changelog, Acceptance, TEST:, Do not; `TEST:` is a test selection as in the planner's rule, and documents-only tickets have none), with imperative titles of at most 72 characters:
    `bd create "<Title>" -t task -p <prio> -l role:impl-simple --parent $TICKET -d "<description>" --json`
    Choose role per sub-ticket; keep `security-sensitive` if the original has it.
-4. The original waits for all of them: `bd dep add $TICKET <sub-id>`; order between them: `bd dep add <later> <earlier>`.
+4. Order between them: `bd dep add <later> <earlier>`. Do not add a dependency from $TICKET to its sub-tickets: orch holds $TICKET until all of them are closed.
 5. The original then only integrates and checks the acceptance criteria:
    `bd label remove $TICKET role:replan` and `bd label add $TICKET role:impl-complex`
 

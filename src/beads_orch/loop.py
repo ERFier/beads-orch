@@ -17,9 +17,11 @@ from .beads import (
     HOLD_LABELS,
     bd_close,
     has_label,
+    is_epic,
     issue,
     label_rm,
     labels,
+    open_descendants,
     open_issues,
     ready,
     role_of,
@@ -210,14 +212,31 @@ def notify_human_tasks(s):
                 s["notified"].append(key(db, r["id"]))
 
 
+_HELD: dict[tuple[str, str], tuple[str, ...]] = {}
+
+
 def next_ticket():
     for db in all_dbs():
+        opened: list[dict] | None = None
         for r in ready(db):
             i = issue(db, r["id"])
             if i.get("status", "open") != "open" or HOLD_LABELS & set(labels(i)):
                 continue
             role = role_of(i)
             if role in C.roles and C.roles[role].get("level", "repo") == level_of(db):
+                if not is_epic(i):
+                    if opened is None:
+                        opened = open_issues(db)
+                    kids = open_descendants(i["id"], opened)
+                    if kids:
+                        if _HELD.get((db, i["id"])) != tuple(kids):
+                            _HELD[(db, i["id"])] = tuple(kids)
+                            shown = ", ".join(kids[:20])
+                            if len(kids) > 20:
+                                shown += f" (+{len(kids) - 20} more)"
+                            log(f"{i['id']}: held by open sub-tickets: {shown}")
+                        continue
+                    _HELD.pop((db, i["id"]), None)
                 return db, i, role
     return None, None, None
 
