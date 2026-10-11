@@ -41,6 +41,29 @@ def test_classify_gate(returncode: int, output: str, expected: str) -> None:
 
 
 @pytest.mark.parametrize(
+    "shell,output,expected",
+    [
+        ("/usr/bin/zsh", "zsh: line 1: x: command not found", "env"),
+        ("/usr/bin/zsh", "ok\nzsh: line 1: x: command not found", "code"),
+        ("bash.exe", "bash.exe: x: No such file or directory", "env"),
+        ("bash.exe", "bash: x: No such file or directory", "env"),
+        ("C:\\Git\\bin\\bash.exe", "bash.exe: x: No such file or directory", "env"),
+        ("C:\\Git\\bin\\BASH.EXE", "BASH: x: Permission denied", "env"),
+        ("/opt/b.sh", "bxsh: x: command not found", "code"),
+        ("/opt/b.sh", "b.sh: x: command not found", "env"),
+        ("/opt/.*", "anything: x: command not found", "code"),
+    ],
+)
+def test_classify_gate_shell(shell: str, output: str, expected: str) -> None:
+    assert classify_gate(1, output, shell=shell) == expected
+
+
+@pytest.mark.parametrize("returncode", [0, 1])
+def test_classify_gate_setup_failed(returncode: int) -> None:
+    assert classify_gate(returncode, "", setup_failed=True) == "env"
+
+
+@pytest.mark.parametrize(
     "exc,returncode,has_result,stderr,seconds,expected",
     [
         # OSError (e.g. executable not on PATH) → tool regardless of other fields
