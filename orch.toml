@@ -1,6 +1,6 @@
 # orch.toml — beads-orch developing itself: one repo that is its own workspace.
 #
-# orch 0.4.0 still assumes a separate system repo. This file works around that by
+# orch 0.5.0 still assumes a separate system repo. This file works around that by
 # redefining the system roles as repo-level roles (see "Single-repo overrides" below),
 # so every path ends at a normal repo role. Remove the overrides once single-repo mode
 # is built into orch.
@@ -196,7 +196,7 @@ level = "repo"
 kind = "openspec-archive"
 
 # ---------------------------------------------------------------- single-repo overrides
-# orch 0.4.0 routes some tickets to these system roles whenever the ticket lives in the
+# orch 0.5.0 routes some tickets to these system roles whenever the ticket lives in the
 # system repo — which here is the only repo. Defining them at the repo level with repo
 # prompts makes those tickets land at the normal repo roles.
 
