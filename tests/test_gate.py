@@ -272,3 +272,37 @@ def test_no_orch_variable_is_inherited():
     # The autouse scrub in conftest keeps outer orch variables out of every test.
     leaked = [k for k in os.environ if k.startswith("ORCH_") and not k.startswith("ORCH_TEST_")]
     assert leaked == []
+
+
+def _tc(monkeypatch, repo):
+    from beads_orch import gitops
+
+    monkeypatch.setattr(gitops.C, "repos", {"r": repo}, raising=False)
+    return gitops
+
+
+def test_attempt_test_command_precedence(monkeypatch):
+    repo = {"attempt_test_command": 'pytest -m "not e2e"', "test_command": "pytest"}
+    g = _tc(monkeypatch, repo)
+    assert g.test_cmd({"description": "x\nTEST: pytest tests/test_a.py"}, "r") == (
+        "pytest tests/test_a.py"
+    )
+    assert g.test_cmd({"description": "x"}, "r") == 'pytest -m "not e2e"'
+    assert g.test_cmd({"description": "x"}, "r", merge=True) == "pytest"
+
+
+def test_attempt_test_command_fallbacks(monkeypatch):
+    i = {"description": "x"}
+    g = _tc(monkeypatch, {"attempt_test_command": "", "test_command": "pytest"})
+    assert g.test_cmd(i, "r") == "pytest"
+    g = _tc(monkeypatch, {"test_command": "pytest"})
+    assert g.test_cmd(i, "r") == "pytest"
+    g = _tc(monkeypatch, {"attempt_test_command": "quick"})
+    assert g.test_cmd(i, "r") == "quick"
+    g = _tc(monkeypatch, {})
+    assert g.test_cmd(i, "r") == ""
+
+
+def test_attempt_test_command_never_narrows_merge(monkeypatch):
+    g = _tc(monkeypatch, {"attempt_test_command": "quick", "test_command": ""})
+    assert g.test_cmd({"description": "x"}, "r", merge=True) == ""
