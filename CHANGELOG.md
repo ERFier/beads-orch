@@ -6,6 +6,25 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.4.0] - 2026-10-11
+
+### Added
+
+- An optional per-repo `gate_setup` in `orch.toml` runs before every gate command in the same shell, and its failure holds the ticket for a human instead of counting an attempt.
+- `[general] gate_shell` names the program and arguments that run the acceptance gate (default `["bash", "-lc"]`); preflight checks and logs that shell instead of PATH's `bash`.
+
+### Changed
+
+- The bundled planner and replanner prompts treat a ticket's `TEST:` line as a test selection that runs after the repo's `gate_setup` and show `gate_setup` in the repo overview; owners of custom prompts should adopt the same wording.
+- The merge gate now runs the repo's `test_command` (after `gate_setup`) instead of the ticket's `TEST:` line, so narrowed `TEST:` lines no longer narrow the last check before merging; the `TEST:` line is used at merge only when `test_command` is empty.
+
+### Fixed
+
+- The fake `bd` used by the test suite (Python and Go) now serialises concurrent invocations with a lock and writes its store atomically, which fixes a flaky `test_archive_ticket_created_once_when_approve_saves_concurrently`.
+- The test suite no longer fails when run from inside an orch agent run (inherited `ORCH_*` agent variables are cleared).
+- The test suite now always tests the checkout it runs from, even when the gate sets a relative `PYTHONPATH` or the interpreter has an editable install of another checkout.
+
+
 ## [0.3.0] - 2026-10-11
 
 ### Changed
