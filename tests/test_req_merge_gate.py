@@ -76,17 +76,21 @@ def test_req31_a_trivial_test_line_does_not_pass_merge_gate(workspace):
     assert "Acceptance gate failed (false)" in findings
 
 
-def test_req31_b_empty_test_command_falls_back_to_test_line(workspace):
+def test_req31_b_empty_test_command_falls_back_to_test_line(workspace, tmp_path):
     ws = workspace()
     _set_keys(ws, 'test_command = ""')
-    tid = _ticket(ws, "TEST: touch merge-marker")
+    # The counter lives outside every repo, so git content cannot fake a merge-gate run.
+    runs = tmp_path / "gate-runs"
+    tid = _ticket(ws, f"TEST: echo run >> {runs}")
     ws.orch("run", "--once")
     assert "ready-to-merge" in _labels(ws, tid)
-    _clear(ws, "merge-marker")
+    assert len(runs.read_text(encoding="utf-8").splitlines()) == 1
     before = _develop(ws)
     out = ws.orch("approve", tid)
     assert "merged into" in out
-    assert _markers(ws, "merge-marker"), "merge gate did not run the TEST: line"
+    assert len(runs.read_text(encoding="utf-8").splitlines()) == 2, (
+        "merge gate did not run the TEST: line"
+    )
     assert _develop(ws) != before
     assert ws.issues("csaf-toolkit")[tid]["status"] == "closed"
 
