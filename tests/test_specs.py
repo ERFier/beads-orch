@@ -156,3 +156,68 @@ def test_accepted_issues_skips_dropped_entries(monkeypatch):
     logs, calls = _stub(monkeypatch, {"ok": {"id": "ok", "status": "open"}})
     assert list(specs.accepted_issues({}, REF, "db", ["--x", "ok", "a b"])) == ["ok"]
     assert calls == ["ok"]
+
+
+# ------------------------------------------------------------------ coverage
+
+
+TASKS = {"1.1": "A", "2.1": "B"}
+
+
+@pytest.fixture
+def folder(monkeypatch):
+    ref = specs.Ref("db", "openspec/changes/x")
+    monkeypatch.setattr(specs, "tasks_of", lambda _f: TASKS)
+    monkeypatch.setattr(specs, "snapshot_dir", lambda _r: None)
+    monkeypatch.setattr(specs, "record", lambda _s, _r: None)
+    return ref
+
+
+def ticket(desc, *labels, kind="task"):
+    return {"description": desc, "labels": list(labels), "issue_type": kind}
+
+
+def test_unworked_ticket_does_not_cover(folder):
+    acc = {"x.1": ticket("Spec tasks: 1.1", "role:impl-simple"), "x.2": ticket("Spec tasks: 2.1")}
+    gap = specs.coverage(folder, "db", {"spec_tasks_covered": ["2.1"]}, {}, acc)
+    assert gap.missing == ["2.1"] and gap.claims == ["2.1"] and gap.bad == []
+    assert gap
+
+
+def test_human_task_covers(folder):
+    acc = {"x.1": ticket("Spec tasks: 1.1, 2.1", "human-task")}
+    assert not specs.coverage(folder, "db", {}, {}, acc)
+
+
+def test_other_repo_has_no_gap(folder):
+    assert not specs.coverage(folder, "other", {}, {}, {})
+
+
+def test_prose_line_and_epic_line_are_bad(folder):
+    acc = {
+        "x.1": ticket("Spec tasks: all of them", "role:impl-simple"),
+        "x": ticket("Spec tasks: 1.1", kind="epic"),
+    }
+    gap = specs.coverage(folder, "db", {"spec_tasks_skipped": ["1.1", "2.1"]}, {}, acc)
+    assert [b[0] for b in gap.bad] == ["x.1", "x"] and gap.missing == []
+    assert gap.bad[0][1] == "all of them" and "epic" in gap.bad[1][2]
+    assert gap
+
+
+def test_unchanged_delta_with_recorded_ticket_has_no_gap(folder, monkeypatch):
+    rec = {"tasks": TASKS, "tickets": {"x.1": ["1.1", "2.1"]}, "commit": "c"}
+    monkeypatch.setattr(specs, "record", lambda _s, _r: rec)
+    assert not specs.coverage(folder, "db", {}, {}, {})
+
+
+def test_changed_task_needs_a_new_ticket_in_a_delta(folder, monkeypatch):
+    rec = {"tasks": {"1.1": "A", "2.1": "old"}, "tickets": {"x.1": ["1.1", "2.1"]}, "commit": "c"}
+    monkeypatch.setattr(specs, "record", lambda _s, _r: rec)
+    assert specs.coverage(folder, "db", {}, {}, {}).missing == ["2.1"]
+
+
+def test_removed_task_needs_withdrawal(folder, monkeypatch):
+    rec = {"tasks": {**TASKS, "3.1": "C"}, "tickets": {}, "commit": "c"}
+    monkeypatch.setattr(specs, "record", lambda _s, _r: rec)
+    assert specs.coverage(folder, "db", {}, {}, {}).missing == ["3.1"]
+    assert not specs.coverage(folder, "db", {"spec_tasks_withdrawn": ["3.1"]}, {}, {})

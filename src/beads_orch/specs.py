@@ -20,7 +20,7 @@ from string import Template
 from typing import NamedTuple
 
 from . import openspec, speckit
-from .beads import bd_close, bd_create, issue, labels
+from .beads import bd_close, bd_create, is_epic, issue, labels, role_of
 from .config import C, base_of, level_of, repo_path, root_of
 from .util import git, log
 
@@ -192,18 +192,50 @@ def _ids(res, key):
     return out
 
 
-def coverage_gaps(ref: Ref, db, res, s) -> list[str]:
-    """Task IDs the plan must account for but does not. Only the folder's owner is checked."""
+class Gap(NamedTuple):
+    """What a plan leaves open: uncovered tasks, unbacked claims, invalid `Spec tasks:` lines."""
+
+    missing: list[str]
+    claims: list[str]
+    bad: list[tuple[str, str, str]]  # ticket id, quoted line, reason
+
+    def __bool__(self) -> bool:
+        return bool(self.missing or self.bad)
+
+
+def coverage(ref: Ref, db: str, res: dict, s: dict, acc: dict[str, dict]) -> Gap:
+    """The gaps of a plan, derived from the `Spec tasks:` lines of its accepted, worked tickets."""
     if ref.repo != db:
-        return []
-    accounted = _ids(res, "spec_tasks_covered") | _ids(res, "spec_tasks_skipped")
+        return Gap([], [], [])
+    now = tasks_of(snapshot_dir(ref))
+    covered: set[str] = set()
+    bad: list[tuple[str, str, str]] = []
+    for tid, i in acc.items():
+        line = tasks_line(i.get("description") or "")
+        if line is None:
+            continue
+        if is_epic(i):
+            bad.append((tid, quote_line(line), "an epic gets no Spec tasks line"))
+            continue
+        try:
+            ids = parse_tasks_line(line, now)
+        except TasksLineError as e:
+            bad.append((tid, quote_line(line), str(e)))
+            continue
+        if role_of(i) or "human-task" in labels(i):
+            covered.update(ids)
     rec = record(s, ref)
     if not rec:
-        return [t for t in tasks_of(snapshot_dir(ref)) if t not in accounted]
-    added, changed, removed = delta(ref, rec)
-    gaps = [t for t in added + changed if t not in accounted]
-    gaps += [t for t in removed if t not in accounted | _ids(res, "spec_tasks_withdrawn")]
-    return gaps
+        missing = [t for t in now if t not in covered | _ids(res, "spec_tasks_skipped")]
+    else:
+        added, changed, removed = delta(ref, rec)
+        for tasks in recorded_tasks(rec, now).values():
+            covered.update(t for t in tasks if t not in changed)
+        accounted = covered | _ids(res, "spec_tasks_skipped")
+        missing = [t for t in added + changed if t not in accounted]
+        missing += [t for t in removed if t not in accounted | _ids(res, "spec_tasks_withdrawn")]
+    claimed = _ids(res, "spec_tasks_covered")
+    return Gap(missing, [t for t in missing if t in claimed], bad)
 
 
 class TasksLineError(ValueError):
@@ -306,7 +338,7 @@ def accepted_issues(s, ref: Ref, db: str, ids: Iterable[str]) -> dict[str, dict]
     return out
 
 
-def record_plan(s, ref: Ref, db, plan_tid, created):
+def record_plan(s, ref: Ref, db, plan_tid, acc: dict[str, dict]):
     """Remember what was planned, so the next plan of this folder is a delta."""
     if ref.repo != db:
         return
@@ -316,10 +348,14 @@ def record_plan(s, ref: Ref, db, plan_tid, created):
     rec["format"] = format_of_folder(snapshot_dir(ref))
     rec["tasks"] = tasks_of(snapshot_dir(ref))
     rec["commit"] = base_commit(ref.repo)
-    for tid in created:
-        if root_of(tid) is None:
+    for tid, i in acc.items():
+        if is_epic(i) or root_of(tid) is None:
             continue  # epics are closed by _finish; recording them here causes a deadlock
-        tasks = ticket_tasks(db, tid, rec["tasks"])
+        line = tasks_line(i.get("description") or "")
+        try:
+            tasks = parse_tasks_line(line, rec["tasks"]) if line is not None else []
+        except TasksLineError:
+            continue
         if tasks:
             rec["tickets"][tid] = tasks
     roots = Counter(root_of(t) for t in rec["tickets"] if root_of(t))

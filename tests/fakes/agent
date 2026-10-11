@@ -63,15 +63,27 @@ if spec and "**repo architect**" in first and "refining" in first:
     own = ref.startswith(db + ":")
     forget = fmt == "speckit" and own and not retry  # the Spec Kit test checks the coverage gap
     todo = ids[:-1] if forget else ids
+    claim = os.environ.get("FAKE_PLAN_CLAIM_ONLY")
+    if claim and not retry:
+        todo = [t for t in todo if t != claim]  # still listed as covered below
+    followup = os.environ.get("FAKE_PLAN_FOLLOWUP") and not retry
+    if followup:
+        todo = [t for t in ids if int(t.split(".")[0]) < 2]
     if retry:
-        todo = re.search(r"tasks of tasks.md: ([^.]*)\.", p).group(1).replace(" ", "").split(",")
+        m = re.search(r"tasks of tasks.md: (.*?)\. Create tickets", p)
+        todo = m.group(1).replace(" ", "").split(",") if m else []
     created = []
     for t in todo:
         created.append(bd("create", f"Implement spec task {t}", "-t", "task", "-l", "role:impl-simple", "--parent", E,
                           "-d", f"Spec: {ref}\nSpec tasks: {t}\nTEST: true")["id"])
+    if followup:
+        later = [t for t in ids if t not in todo]
+        if later:
+            created.append(bd("create", "Follow-up spec tasks", "-t", "task", "-l", "role:plan", "--parent", E,
+                              "-d", f"Spec: {ref}\nSpec tasks: {', '.join(later)}")["id"])
     if os.environ.get("FAKE_EPIC_SPEC_TASKS") and "." not in E:
         created.insert(0, E)  # simulate a planner that includes the epic in the created list
-    covered = ids if retry else todo
+    covered = ids if retry or followup else (todo + ([claim] if claim else []))
     res({"status": "done", "created": created, "spec_tasks_covered": covered}); sys.exit(0)
 if "**system planner**" in first:
     if "Plan security measures" in title:
