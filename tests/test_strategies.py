@@ -212,3 +212,121 @@ def test_parse_reset_long_input_fast(when, limit):
     start = time.perf_counter()
     assert parse_reset(when, _utc(2026, 10, 12)) is None
     assert time.perf_counter() - start < limit
+
+
+SESSION = "You've hit your session limit · resets 4:20pm (Europe/Berlin)"
+WEEKLY = "You've hit your weekly limit · resets Oct 11, 12pm (Europe/Berlin)"
+REFUSED = "API Error: Unable to connect to API (ConnectionRefused)"
+SOCKET = (
+    "API Error: The socket connection was closed unexpectedly. For more information, "
+    "pass `verbose: true` in the second argument to fetch()"
+)
+LITERALS = [(SESSION, "quota"), (WEEKLY, "quota"), (REFUSED, "network"), (SOCKET, "network")]
+
+
+@pytest.fixture
+def cc(monkeypatch):
+    from beads_orch import strategies
+
+    monkeypatch.setattr(strategies, "now_utc", lambda: _utc(2026, 10, 12, 10, 0))
+    return strategies.ClaudeCode()
+
+
+@pytest.mark.parametrize(("line", "cls"), LITERALS)
+@pytest.mark.parametrize(
+    "shape",
+    ["{}", "{}\n", "{}\r\n", "\n  \n{}\r\n\t\r\n \n", "\r\n{}\r\n\r\n"],
+)
+def test_claude_code_sole_line(cc, line, cls, shape):
+    f = cc.classify(shape.format(line), "")
+    assert f is not None
+    assert f.cls == cls
+    assert f.detail == line
+
+
+def test_claude_code_quota_until(cc):
+    f = cc.classify(SESSION, "")
+    assert f.until == _utc(2026, 10, 12, 14, 20)
+    assert cc.classify(REFUSED, "").until is None
+
+
+def test_claude_code_unknown_zone(cc):
+    f = cc.classify("You've hit your session limit · resets 4:20pm (Mars/Olympus)", "")
+    assert f.cls == "quota"
+    assert f.until is None
+
+
+@pytest.mark.parametrize(("line", "cls"), LITERALS)
+def test_claude_code_not_sole_line(cc, line, cls):
+    assert cc.classify(f"other\n{line}", "") is None
+    assert cc.classify(f"{line}\nother", "") is None
+    assert cc.classify(f"a\n{line}\nb", "") is None
+    assert cc.classify("", line) is None
+    assert cc.classify("", "") is None
+    assert Generic().classify(line, "") is None
+    assert Generic().classify("", line) is None
+
+
+def test_claude_code_no_match(cc):
+    assert cc.classify("API Error: something else", "") is None
+    assert cc.classify(f"x {REFUSED}", "") is None
+
+
+def test_claude_code_detail_sanitised(cc):
+    tail = "\t\x1b[2J‮  \x85"
+    ok = "API Error: The socket connection was closed unexpectedly." + "x" * 100 + tail
+    f = cc.classify(ok, "")
+    assert f is not None
+    assert f.detail.isprintable()
+    assert len(f.detail) <= 300
+    assert f.detail.endswith(" [2J    ")
+    assert "·" in cc.classify(SESSION, "").detail
+
+
+def test_claude_code_detail_capped(cc):
+    line = "API Error: The socket connection was closed unexpectedly." + "a" * 200
+    assert len(cc.classify(line, "").detail) == len(line) <= 300
+    from beads_orch.strategies import sanitise
+
+    assert len(sanitise("a" * 5000 + "\t")) == 300
+    long = "API Error: The socket connection was closed unexpectedly." + "a" * 5000 + "\t\x85"
+    assert cc.classify(long, "") is None  # beyond the 200-character tail the line is no match
+    out = sanitise(long)
+    assert len(out) == 300 and out.isprintable()
+    assert sanitise("a\tb‮\x85") == "a b  "
+
+
+def _fast(cc, text, want):
+    t = time.monotonic()
+    f = cc.classify(text, "")
+    assert time.monotonic() - t < 1
+    assert (f.cls if f else None) == want
+
+
+def test_claude_code_req66_fast(cc):
+    n = 10**6
+    _fast(cc, "You've hit your session limit · resets " + "a" * n, None)
+    _fast(cc, "API Error: The socket connection was closed unexpectedly." + "a" * n, None)
+    _fast(cc, "\n".join([SESSION] * n), None)
+    _fast(cc, "\n".join([" "] * n + [SESSION]), "quota")
+
+
+def test_claude_code_command(cc):
+    cmd = ["claude", "-p", "{prompt}"]
+    assert cc.command(cmd, "hi", "S", False) == ["claude", "-p", "hi", "--session-id", "S"]
+    assert cc.command(cmd, "hi", "S", True) == ["claude", "-p", "hi", "--resume", "S"]
+    assert cmd == ["claude", "-p", "{prompt}"]
+
+
+def test_claude_code_env_and_registry(tmp_path, monkeypatch):
+    from beads_orch import config, strategies
+
+    c = strategies.ClaudeCode()
+    assert c.env() == {"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"}
+    assert c.env() is not c.env()
+    assert c.sessions is True
+    assert isinstance(hooks.STRATEGIES["claude-code"], strategies.ClaudeCode)
+    cfg = _cfg(tmp_path, 'cmd = ["agent"]')
+    cfg.tools["claude"] = {"cmd": ["claude", "-p"]}
+    monkeypatch.setattr(config, "C", cfg)
+    assert strategies.provider_of("claude") == "anthropic"
