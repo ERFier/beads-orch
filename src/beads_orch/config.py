@@ -149,6 +149,13 @@ def level_of(db: str) -> str:
     return C.repos[db].get("level", "repo")
 
 
+# Level decisions ("does this repo route to system roles?") use is_system_level(db).
+# Identity uses ("which repo coordinates?": all_dbs order, question mirrors, the
+# $SYSTEM_* placeholders, the default repo of `orch plan`) keep using C.system.
+def is_system_level(db: str) -> bool:
+    return level_of(db) == "system"
+
+
 def all_dbs() -> list[str]:
     return [C.system] + [d for d in C.repos if d != C.system]
 
