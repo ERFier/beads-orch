@@ -329,3 +329,16 @@ def test_sh_reports_leftovers_on_timeout_and_exit(tmp_path):
             label="t-1",
         )
     assert [c for _, c in ei.value.leftovers] == ["sleep 600"]
+
+
+def test_git_passes_timeout_through(monkeypatch, tmp_path):
+    seen = {}
+
+    def fake_sh(cmd, cwd, check=True, timeout=None, **kw):
+        seen.update(cmd=cmd, cwd=cwd, check=check, timeout=timeout)
+
+    monkeypatch.setattr(util, "sh", fake_sh)
+    util.git("status", cwd=tmp_path, check=False, timeout=7)
+    assert seen == {"cmd": ["git", "status"], "cwd": tmp_path, "check": False, "timeout": 7}
+    util.git("status", cwd=tmp_path)
+    assert seen["timeout"] is None and seen["check"] is True

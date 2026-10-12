@@ -315,5 +315,5 @@ def sh(cmd, cwd, check=True, timeout=None, extra_env=None, group=False, scrub=No
     return result
 
 
-def git(*args, cwd, check=True):
-    return sh(["git", *args], cwd=cwd, check=check)
+def git(*args, cwd, check=True, timeout=None):
+    return sh(["git", *args], cwd=cwd, check=check, timeout=timeout)

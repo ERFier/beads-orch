@@ -56,3 +56,78 @@ def test_custom_prompt_from_an_earlier_version_renders_as_orch_agent(cfg):
     (cfg.prompts_dir / "old.md").write_text('$ORCH backlog --from $TICKET --title "x"')
     out = agents.render({"prompt": "old.md"}, "r", TICKET="r-7")
     assert out.startswith('orch-agent backlog --from r-7 --title "x"')
+
+
+# --- worktree_changed (REQ-73) -------------------------------------------------------------
+
+
+def _repo(path):
+    import subprocess
+
+    path.mkdir()
+    subprocess.run(["git", "init", "-q", str(path)], check=True)
+    return path
+
+
+def test_worktree_changed_untracked_and_clean(tmp_path):
+    repo = _repo(tmp_path / "repo")
+    assert agents.worktree_changed(repo) is False
+    (repo / "f.txt").write_text("x")
+    assert agents.worktree_changed(repo) is True
+
+
+def test_worktree_changed_subdir_and_plain_dir_are_not_changed(tmp_path):
+    repo = _repo(tmp_path / "repo")
+    (repo / "sub").mkdir()
+    (repo / "sub" / "f.txt").write_text("x")
+    assert agents.worktree_changed(repo / "sub") is False
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    assert agents.worktree_changed(plain) is False
+
+
+def test_worktree_changed_fails_closed(tmp_path, monkeypatch):
+    import subprocess
+
+    def boom_os(*a, **k):
+        raise OSError("no git")
+
+    def boom_timeout(*a, **k):
+        raise subprocess.TimeoutExpired("git", 30)
+
+    def exit128(*a, **k):
+        return subprocess.CompletedProcess(a, 128, "", "fatal")
+
+    for fake in (boom_os, boom_timeout, exit128):
+        monkeypatch.setattr(agents, "git", fake)
+        assert agents.worktree_changed(tmp_path) is False
+
+
+def test_worktree_changed_status_failure_is_not_changed(tmp_path, monkeypatch):
+    import subprocess
+
+    def fake(*args, **k):
+        if args[0] == "rev-parse":
+            return subprocess.CompletedProcess(args, 0, f"{tmp_path}\n", "")
+        return subprocess.CompletedProcess(args, 1, "M x\n", "")
+
+    monkeypatch.setattr(agents, "git", fake)
+    assert agents.worktree_changed(tmp_path) is False
+
+
+def test_worktree_changed_calls_are_bounded(tmp_path, monkeypatch):
+    import subprocess
+
+    calls = []
+
+    def spy(*args, **k):
+        calls.append((args, k))
+        out = f"{tmp_path}\n" if args[0] == "rev-parse" else " M x\n"
+        return subprocess.CompletedProcess(args, 0, out, "")
+
+    monkeypatch.setattr(agents, "git", spy)
+    assert agents.worktree_changed(tmp_path) is True
+    assert [c[0][0] for c in calls] == ["rev-parse", "status"]
+    for _, k in calls:
+        assert k["cwd"] == tmp_path
+        assert k["timeout"] == agents.GIT_CHECK_TIMEOUT_S
