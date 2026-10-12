@@ -9,7 +9,7 @@ import subprocess
 import time
 
 from .beads import bd, bd_close, bd_create, issue
-from .config import C, key, repo_path
+from .config import C, is_system_level, key, repo_path
 from .hooks import emit
 from .util import log
 
@@ -246,7 +246,7 @@ def record_answer(q, answer, by, note=None, general=False):
 
 def add_pending_decision(q, text):
     target = C.system if q.get("mirror") or q["db"] == C.system else q["db"]
-    role = "system-arch" if target == C.system else "arch"
+    role = "system-arch" if is_system_level(target) else "arch"
     entry = f"{q['question']} → {text}"
     doc = bd_create(
         target,
