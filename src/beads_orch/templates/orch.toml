@@ -71,12 +71,17 @@ notes = ""
 # ---------------------------------------------------------------- tools
 # {prompt} is replaced by the prompt text. add_dir_flag is appended for each reference directory.
 # coauthor: the Co-Authored-By trailer for commits made with this tool.
+# Optional keys per tool (shown in the first tool below):
+#   agent    the agent strategy; default claude-code for a claude program, else generic
+#   provider tools of one provider pause together; default anthropic for claude-code, else the tool name
 
 [tools.claude-opus]
 cmd = ["claude", "-p", "{prompt}", "--model", "opus",
        "--permission-mode", "acceptEdits", "--allowedTools", "Bash,Read,Edit,Write,Glob,Grep"]
 add_dir_flag = "--add-dir"
 coauthor = "Claude Opus <noreply@anthropic.com>"
+# agent = "claude-code"  # strategy; default claude-code for a claude program, else generic
+# provider = "anthropic" # tools of one provider pause together
 
 [tools.claude-opus-readonly]
 cmd = ["claude", "-p", "{prompt}", "--model", "opus",
