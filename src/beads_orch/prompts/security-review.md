@@ -11,6 +11,8 @@ The repo's own model is in `$SECURITY_DIR/`.
 3. **The repo's rules** in the role notes below.
 4. **New threats**: does the change add a flow, store or interface that the DFD lacks, or a threat the STRIDE model lacks? List it under `new_threats`; set `"system": true` if it crosses repo or component boundaries. The dispatcher creates a ticket for the right security architect.
 
+$GATE_RESULT Do not run the full suite again. Run single tests only when you need evidence for a finding; a test you can make fail is a blocking finding.
+
 Rate each finding Critical / High / Medium / Low / Info. `changes_requested` for anything Medium or above.
 
 ## Run rules
