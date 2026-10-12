@@ -11,7 +11,7 @@ import time
 from importlib import resources
 from pathlib import Path
 
-from . import __version__, speckit, specs
+from . import __version__, speckit, specs, strategies
 from .beads import (
     bd_create,
     closed_with_labels,
@@ -509,4 +509,9 @@ def main(argv=None):
             print(f"orch {a.cmd}: {AGENT_RUN_REFUSAL}", file=sys.stderr)
             raise SystemExit(2)
         load_plugins()  # hooks also fire for answer and approve
+        try:
+            strategies.validate_strategies(C)
+        except ConfigError as e:
+            print(e, file=sys.stderr)
+            raise SystemExit(2) from e
     a.f(a)
