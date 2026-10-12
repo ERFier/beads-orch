@@ -140,3 +140,8 @@ def test_loop_safeguards_env_failures_fragment_listed_by_towncrier(tmp_path, mon
     # After a release the fragment lives in CHANGELOG.md instead of the draft.
     released = (root / "CHANGELOG.md").read_text(encoding="utf-8")
     assert "needs-human" in result.stdout + released
+
+
+@pytest.mark.parametrize("event", ["provider_paused", "provider_resumed"])
+def test_provider_events_register(event):
+    on(event)(lambda **kw: None)
