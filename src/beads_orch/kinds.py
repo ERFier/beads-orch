@@ -29,6 +29,7 @@ from .gitops import (
     commit_body,
     commit_subject,
     merge_or_hold,
+    note_gate_commit,
     reference_dirs,
     refresh_snapshot,
     remove_worktree,
@@ -139,7 +140,7 @@ def process_work(db, i, role, rc, s):
         )
 
     if rc.get("run_tests", True):
-        ok, why, gate_kind = run_gate(db, i, path)
+        ok, why, gate_kind = run_gate(db, i, path, st=st)
         if not ok:
             if gate_kind == "env":
                 cause = why
@@ -151,6 +152,7 @@ def process_work(db, i, role, rc, s):
 
     reason = "Complete tests after defect fix" if role == "test" and st.get("had_defect") else None
     commit_all(path, commit_subject(db, path, i, st, reason), commit_body(tid, res, rc["tool"]))
+    note_gate_commit(st, path)
     st["findings"] = None
     emit("ticket_done", db=db, ticket=i, role=role, result=res)
 
