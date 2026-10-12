@@ -1,1 +1,0 @@
-The bundled reviewer and security-review prompts show orch's acceptance-gate result (`$GATE_RESULT`) and no longer ask reviewers to run the full gate; owners of custom review prompts may add `$GATE_RESULT` and drop their own full-gate instruction.
