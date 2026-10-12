@@ -11,6 +11,8 @@ import sys
 import pytest
 from conftest import Workspace
 
+pytestmark = pytest.mark.e2e
+
 MESSAGE = "dispatcher commands are not available inside an agent run"
 WRITES = {"create", "update", "close", "label", "dep"}
 

@@ -9,7 +9,7 @@ Instructions for coding agents working on **beads-orch**. This repo is developed
 ## Must-do on every run
 
 1. **Track work only in Beads** (`bd ready`, `bd show <id>`). No Markdown plans, TODO or follow-up files.
-2. **Pass the gate:** `ruff check . && ruff format --check . && pytest`.
+2. **Pass the gate.** In a dispatcher run, run the ticket's `TEST:` line and `ruff check . && ruff format --check .`; orch runs the full suite before merging. Interactively, run the full gate `ruff check . && ruff format --check . && pytest`.
 3. **Write a changelog fragment** `changelog.d/+<ticket>.<type>.md` for user-visible changes, and update `docs/` and the bundled prompts in the same change.
 4. **Branch off `develop`**: `feature/`, `fix/`, `docs/`, `chore/`. Never commit to `main` or `develop` directly.
 5. **Stay in scope:** out-of-scope findings via `orch backlog --from <id> ...`.

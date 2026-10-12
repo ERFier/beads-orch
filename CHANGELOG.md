@@ -6,6 +6,23 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.6.0] - 2026-10-12
+
+### Added
+
+- Added `attempt_test_command`, an optional per-repo gate command that the attempt gate runs when a ticket has no `TEST:` line; the merge gate still runs `test_command`.
+- Added `gate_rerun`, an optional per-repo command that reruns a failed gate once; a pass is reported as flaky in the log, in the `gate_flaky` hook event and in one `Flaky tests in the <db> gate` backlog ticket.
+
+### Changed
+
+- A gate that already passed on the same tree and command is now skipped, at an attempt or at merge, and logged every time; set `reuse_gate_results = false` per repo to restore the old behaviour of running every gate.
+- The bundled reviewer and security-review prompts show orch's acceptance-gate result (`$GATE_RESULT`) and no longer ask reviewers to run the full gate; owners of custom review prompts may add `$GATE_RESULT` and drop their own full-gate instruction.
+
+### Fixed
+
+- Flaky-gate notes now keep the last 2000 characters of the first run's output instead of 1200.
+
+
 ## [0.5.0] - 2026-10-11
 
 ### Added

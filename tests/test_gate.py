@@ -272,3 +272,425 @@ def test_no_orch_variable_is_inherited():
     # The autouse scrub in conftest keeps outer orch variables out of every test.
     leaked = [k for k in os.environ if k.startswith("ORCH_") and not k.startswith("ORCH_TEST_")]
     assert leaked == []
+
+
+def _tc(monkeypatch, repo):
+    from beads_orch import gitops
+
+    monkeypatch.setattr(gitops.C, "repos", {"r": repo}, raising=False)
+    return gitops
+
+
+def test_attempt_test_command_precedence(monkeypatch):
+    repo = {"attempt_test_command": 'pytest -m "not e2e"', "test_command": "pytest"}
+    g = _tc(monkeypatch, repo)
+    assert g.test_cmd({"description": "x\nTEST: pytest tests/test_a.py"}, "r") == (
+        "pytest tests/test_a.py"
+    )
+    assert g.test_cmd({"description": "x"}, "r") == 'pytest -m "not e2e"'
+    assert g.test_cmd({"description": "x"}, "r", merge=True) == "pytest"
+
+
+def test_attempt_test_command_fallbacks(monkeypatch):
+    i = {"description": "x"}
+    g = _tc(monkeypatch, {"attempt_test_command": "", "test_command": "pytest"})
+    assert g.test_cmd(i, "r") == "pytest"
+    g = _tc(monkeypatch, {"test_command": "pytest"})
+    assert g.test_cmd(i, "r") == "pytest"
+    g = _tc(monkeypatch, {"attempt_test_command": "quick"})
+    assert g.test_cmd(i, "r") == "quick"
+    g = _tc(monkeypatch, {})
+    assert g.test_cmd(i, "r") == ""
+
+
+def test_attempt_test_command_never_narrows_merge(monkeypatch):
+    g = _tc(monkeypatch, {"attempt_test_command": "quick", "test_command": ""})
+    assert g.test_cmd({"description": "x"}, "r", merge=True) == ""
+
+
+# ---- gate reuse (ADR-0013 Decisions 2 and 6)
+
+from beads_orch.config import C  # noqa: E402
+
+
+def _git(path, *args):
+    return subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@e", *args],
+        cwd=path,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+
+@pytest.fixture
+def repo(tmp_path):
+    p = tmp_path / "wt"
+    p.mkdir()
+    _git(p, "init", "-q")
+    (p / "a.txt").write_text("a\n")
+    _git(p, "add", "a.txt")
+    _git(p, "commit", "-qm", "init")
+    return p
+
+
+@pytest.fixture
+def cfg(monkeypatch):
+    monkeypatch.setattr(C, "gate_shell", ["bash", "-lc"], raising=False)
+    monkeypatch.setattr(C, "general", {}, raising=False)
+    monkeypatch.setattr(C, "repos", {"db": {}}, raising=False)
+    return C.repos["db"]
+
+
+def test_gate_tree_matches_write_tree_and_keeps_index(repo):
+    (repo / "new.txt").write_text("n\n")
+    (repo / "a.txt").write_text("changed\n")
+    before = _git(repo, "diff", "--cached", "--name-only")
+    tree = gitops.gate_tree(str(repo))
+    assert _git(repo, "diff", "--cached", "--name-only") == before == ""
+    _git(repo, "add", "-A")
+    assert tree == _git(repo, "write-tree")
+
+
+def test_gate_tree_none_outside_git(tmp_path):
+    d = tmp_path / "plain"
+    d.mkdir()
+    assert gitops.gate_tree(str(d)) is None
+
+
+def test_gate_tree_none_when_add_fails(repo, monkeypatch):
+    real = gitops.sh
+
+    def fake(cmd, **kw):
+        if cmd[:2] == ["git", "add"]:
+            return subprocess.CompletedProcess(cmd, 1, "", "boom")
+        return real(cmd, **kw)
+
+    monkeypatch.setattr(gitops, "sh", fake)
+    assert gitops.gate_tree(str(repo)) is None
+
+
+def test_gate_tree_none_when_write_tree_fails(repo, monkeypatch):
+    real = gitops.sh
+
+    def fake(cmd, **kw):
+        if cmd[:2] == ["git", "write-tree"]:
+            return subprocess.CompletedProcess(cmd, 1, "", "boom")
+        return real(cmd, **kw)
+
+    monkeypatch.setattr(gitops, "sh", fake)
+    assert gitops.gate_tree(str(repo)) is None
+
+
+def test_fingerprint_depends_on_every_part(cfg, monkeypatch):
+    base = gitops.gate_fingerprint("s", "c")
+    assert base == gitops.gate_fingerprint("s", "c")
+    assert base != gitops.gate_fingerprint("s2", "c")
+    assert base != gitops.gate_fingerprint("s", "c2")
+    assert gitops.gate_fingerprint("a", "b c") != gitops.gate_fingerprint("a b", "c")
+    monkeypatch.setattr(C, "gate_shell", ["sh", "-c"])
+    assert base != gitops.gate_fingerprint("s", "c")
+    monkeypatch.setattr(C, "gate_shell", ["bash", "-lc"])
+    first = gitops.gate_fingerprint("", "x")
+    monkeypatch.setattr(C, "gate_shell", ["bash -lc"])
+    assert first != gitops.gate_fingerprint("", "x")
+
+
+def _gate_calls(monkeypatch):
+    """Spy on gate-shell runs only."""
+    calls = []
+    real = gitops.sh
+
+    def spy(cmd, **kw):
+        if cmd[0] == "bash":
+            calls.append(cmd)
+        return real(cmd, **kw)
+
+    monkeypatch.setattr(gitops, "sh", spy)
+    return calls
+
+
+def _issue(cmd="true"):
+    return {"id": "t-1", "description": f"TEST: {cmd}"}
+
+
+def test_green_run_writes_record_then_skips(repo, cfg, monkeypatch):
+    calls = _gate_calls(monkeypatch)
+    st: dict = {}
+    assert gitops.run_gate("db", _issue(), str(repo), st=st) == (True, "", "code")
+    assert len(calls) == 1
+    rec = st["gate_ok"]
+    assert rec["commit"] == "" and rec["rerun"] is False and rec["command"] == "true"
+    gitops.note_gate_commit(st, str(repo))
+    head = _git(repo, "rev-parse", "HEAD")
+    assert rec["commit"] == head
+    gitops.note_gate_commit(st, str(repo))  # a filled record is not rewritten
+    assert rec["commit"] == head
+    assert gitops.run_gate("db", _issue(), str(repo), st=st) == (True, "", "code")
+    assert len(calls) == 1
+
+
+def test_skip_logs_commit(repo, cfg, monkeypatch):
+    logged = []
+    monkeypatch.setattr(gitops, "log", logged.append)
+    st = {}
+    gitops.run_gate("db", _issue(), str(repo), st=st)
+    st["gate_ok"]["commit"] = "abc123"
+    gitops.run_gate("db", _issue(), str(repo), st=st)
+    assert logged == ["t-1: gate skipped, passed on abc123 with the same tree and command"]
+
+
+def test_without_st_neither_skips_nor_records(repo, cfg, monkeypatch):
+    calls = _gate_calls(monkeypatch)
+    gitops.run_gate("db", _issue(), str(repo))
+    gitops.run_gate("db", _issue(), str(repo))
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [None, "x", {"tree": "t"}, {"fingerprint": "f"}, {"tree": 7, "fingerprint": 7}],
+)
+def test_unusable_record_runs_gate(repo, cfg, monkeypatch, bad):
+    calls = _gate_calls(monkeypatch)
+    st = {} if bad is None else {"gate_ok": bad}
+    assert gitops.run_gate("db", _issue(), str(repo), st=st)[0] is True
+    assert len(calls) == 1
+    assert st["gate_ok"]["tree"]
+
+
+def test_switch_off_runs_but_records(repo, cfg, monkeypatch):
+    cfg["reuse_gate_results"] = False
+    calls = _gate_calls(monkeypatch)
+    st: dict = {}
+    gitops.run_gate("db", _issue(), str(repo), st=st)
+    gitops.run_gate("db", _issue(), str(repo), st=st)
+    assert len(calls) == 2 and st["gate_ok"]["tree"]
+
+
+def test_tree_failure_runs_gate_without_record(repo, cfg, monkeypatch):
+    monkeypatch.setattr(gitops, "gate_tree", lambda path: None)
+    calls = _gate_calls(monkeypatch)
+    st: dict = {}
+    assert gitops.run_gate("db", _issue(), str(repo), st=st)[0] is True
+    assert len(calls) == 1 and "gate_ok" not in st
+
+
+def test_failed_run_keeps_older_record(repo, cfg):
+    st: dict = {}
+    gitops.run_gate("db", _issue(), str(repo), st=st)
+    before = dict(st["gate_ok"])
+    (repo / "b.txt").write_text("b\n")
+    assert gitops.run_gate("db", _issue("false"), str(repo), st=st)[0] is False
+    assert st["gate_ok"] == before
+
+
+def test_gate_artefact_at_attempt_writes_no_record(repo, cfg):
+    st: dict = {}
+    assert gitops.run_gate("db", _issue("touch artefact.txt"), str(repo), st=st)[0] is True
+    assert "gate_ok" not in st
+
+
+def test_merge_requires_tree_equal_head_tree(repo, cfg, monkeypatch):
+    calls = _gate_calls(monkeypatch)
+    st: dict = {}
+    (repo / "dirty.txt").write_text("d\n")  # tree differs from HEAD^{tree}
+    assert gitops.run_gate("db", _issue(), str(repo), merge=True, st=st)[0] is True
+    assert "gate_ok" not in st
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "c")
+    assert gitops.run_gate("db", _issue(), str(repo), merge=True, st=st)[0] is True
+    assert st["gate_ok"]["commit"] == _git(repo, "rev-parse", "HEAD")
+    assert gitops.run_gate("db", _issue(), str(repo), merge=True, st=st)[0] is True
+    assert len(calls) == 2
+
+
+def test_head_empty_without_repo(tmp_path):
+    d = tmp_path / "plain"
+    d.mkdir()
+    st = {"gate_ok": {"commit": ""}}
+    gitops.note_gate_commit(st, str(d))
+    assert st["gate_ok"]["commit"] == ""
+    gitops.note_gate_commit({"gate_ok": "x"}, str(d))  # malformed: no exception
+
+
+# --- rerun (ADR-0013 Decision 3) ---
+
+import subprocess as _sp  # noqa: E402
+
+
+class _R:
+    def __init__(self, rc, out="", err=""):
+        self.returncode, self.stdout, self.stderr = rc, out, err
+
+
+def _setup_gate(monkeypatch, replies, setup="", rerun="RERUN", shell=("bash", "-lc")):
+    """Patch gitops.sh with a scripted sequence; returns the recorded calls."""
+    calls = []
+    it = iter(replies)
+    repo = {"gate_setup": setup, "gate_rerun": rerun, "test_command": "CMD"}
+    monkeypatch.setattr(gitops.C, "repos", {"r": repo}, raising=False)
+    monkeypatch.setattr(gitops.C, "general", {"timeout_s": 7}, raising=False)
+    monkeypatch.setattr(gitops.C, "gate_shell", list(shell), raising=False)
+
+    def fake(argv, **kw):
+        calls.append((argv, kw))
+        if argv[0] == "git":
+            return _R(0, "abc\n")
+        r = next(it)
+        if isinstance(r, BaseException):
+            raise r
+        if callable(r):
+            r = r(kw)
+        return r
+
+    monkeypatch.setattr(gitops, "sh", fake)
+    return calls
+
+
+def _go(st=None):
+    return gitops.run_gate("r", {"id": "t-1"}, "/nowhere", st=st)
+
+
+def _mark_setup(kw):
+    open(kw["extra_env"]["ORCH_GATE_STATUS"], "w").write("setup")
+    return _R(1, "", "boom")
+
+
+def test_no_gate_rerun_runs_once(monkeypatch):
+    calls = _setup_gate(monkeypatch, [_R(1, "bad")], rerun="")
+    assert _go() == (False, "Acceptance gate failed (CMD):\nbad", "code")
+    assert len(calls) == 1
+
+
+def test_rerun_passes(monkeypatch):
+    calls = _setup_gate(monkeypatch, [_R(1, "bad"), _R(0)])
+    st = {}
+    assert _go(st) == (True, "", "code")
+    assert "gate_ok" not in st
+    gate_calls = [c for c in calls if c[0][0] == "bash"]
+    assert [c[0] for c in gate_calls] == [["bash", "-lc", "CMD"], ["bash", "-lc", "RERUN"]]
+    assert gate_calls[1][1]["timeout"] == 7 and gate_calls[1][1]["group"] is True
+
+
+@pytest.mark.parametrize(
+    "first",
+    [_R(127, "", "bash: foo: command not found"), _R(1, "", "bash: foo: command not found")],
+)
+def test_env_failure_is_not_rerun(monkeypatch, first):
+    calls = _setup_gate(monkeypatch, [first])
+    ok, _, kind = _go()
+    assert not ok and kind == "env" and len(calls) == 1
+
+
+def test_setup_failure_is_not_rerun(monkeypatch):
+    calls = _setup_gate(monkeypatch, [_mark_setup], setup="S")
+    ok, why, kind = _go()
+    assert (ok, kind) == (False, "env") and why.startswith("gate setup failed (exit 1)")
+    assert len(calls) == 1
+
+
+def test_timeout_is_not_rerun(monkeypatch):
+    calls = _setup_gate(monkeypatch, [_sp.TimeoutExpired("x", 1)])
+    assert _go() == (False, "Acceptance gate timed out (CMD)", "code")
+    assert len(calls) == 1
+
+
+def test_rerun_exit_5_is_failure(monkeypatch):
+    _setup_gate(monkeypatch, [_R(1, "a"), _R(5, "no tests")])
+    ok, why, kind = _go()
+    assert (ok, kind) == (False, "code")
+    assert why == "Acceptance gate failed (CMD):\na\nRerun failed (RERUN):\nno tests"
+
+
+def test_rerun_setup_failure_is_env(monkeypatch):
+    _setup_gate(monkeypatch, [_R(1, "a"), _mark_setup], setup="S")
+    ok, why, kind = _go()
+    assert (ok, kind) == (False, "env") and why.startswith("gate setup failed (exit 1)")
+
+
+def test_rerun_env_failure_message(monkeypatch):
+    _setup_gate(monkeypatch, [_R(1, "a"), _R(127, "", "bash: foo: command not found")])
+    ok, why, kind = _go()
+    assert (ok, kind) == (False, "env")
+    assert why.startswith("Acceptance gate failed (RERUN):\n")
+
+
+def test_rerun_timeout(monkeypatch):
+    _setup_gate(monkeypatch, [_R(1, "a"), _sp.TimeoutExpired("x", 1)])
+    ok, why, kind = _go()
+    assert (ok, kind) == (False, "code")
+    assert why == "Acceptance gate failed (CMD):\na\nRerun timed out (RERUN)"
+
+
+def test_tails_are_capped(monkeypatch):
+    out1 = "S1" + "x" * 9996 + "E1"
+    out2 = "S2" + "y" * 9996 + "E2"
+    _setup_gate(monkeypatch, [_R(1, out1), _R(1, out2)])
+    _, why, _ = _go()
+    assert "E1" in why and "E2" in why and "S1" not in why and "S2" not in why
+    assert len(why) < 2600
+
+
+def test_rerun_argv_ignores_first_output(monkeypatch):
+    calls = _setup_gate(monkeypatch, [_R(1, "--deselect z $(touch pwned)"), _R(0)], setup="S")
+    assert _go() == (True, "", "code")
+    assert calls[1][0] == ["bash", "-lc", gate_script("S", "RERUN")]
+    assert (
+        calls[0][1]["extra_env"]["ORCH_GATE_STATUS"] != calls[1][1]["extra_env"]["ORCH_GATE_STATUS"]
+    )
+
+
+# --- flaky recording (ADR-0013 Decision 4, REQ-51) ---
+
+
+def _flaky_gate(monkeypatch):
+    calls = _setup_gate(monkeypatch, [_R(1, "x" * 2000), _R(0)])
+    logged, notes = [], []
+    monkeypatch.setattr(gitops, "log", logged.append)
+    monkeypatch.setattr(gitops, "flaky_note", lambda *a: notes.append(a) or "n-1")
+    return calls, logged, notes
+
+
+def test_flaky_pass_logs_emits_and_notes(monkeypatch):
+    from beads_orch import hooks
+
+    _, logged, notes = _flaky_gate(monkeypatch)
+    seen = []
+
+    def handler(**kw):
+        seen.append(kw)
+        return False  # a return value never changes the verdict
+
+    monkeypatch.setitem(hooks.HOOKS, "gate_flaky", [handler])
+    assert _go() == (True, "", "code")
+    assert logged == ["t-1: gate flaky — failed, passed on rerun (CMD)"]
+    assert seen == [{"db": "r", "ticket": {"id": "t-1"}, "command": "CMD", "output": "x" * 2000}]
+    assert notes == [("r", "t-1", "CMD", "x" * 2000)]
+
+
+def test_flaky_pass_with_st_does_not_record_gate_ok(monkeypatch):
+    _, _, notes = _flaky_gate(monkeypatch)
+    monkeypatch.setattr(gitops, "emit", lambda *a, **kw: None)
+    monkeypatch.setattr(gitops, "gate_tree", lambda path: "tree")
+    st = {}
+    assert _go(st) == (True, "", "code")
+    assert "gate_ok" not in st and len(notes) == 1
+
+
+def test_flaky_note_failure_is_logged_and_pass_kept(monkeypatch):
+    _, logged, _ = _flaky_gate(monkeypatch)
+    monkeypatch.setattr(gitops, "emit", lambda *a, **kw: None)
+
+    def boom(*a):
+        raise RuntimeError("bd down")
+
+    monkeypatch.setattr(gitops, "flaky_note", boom)
+    assert _go() == (True, "", "code")
+    assert "t-1: could not record flaky gate: bd down" in logged
+
+
+def test_gate_flaky_is_a_known_event():
+    from beads_orch.hooks import on
+
+    on("gate_flaky")(lambda **kw: None)

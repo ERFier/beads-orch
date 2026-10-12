@@ -27,6 +27,8 @@ packages = ["src/beads_orch"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = ["e2e: starts orch against a temp workspace and runs loop passes; deselect with -m 'not e2e'"]
+addopts = "--strict-markers"
 
 [tool.ruff]
 line-length = 100

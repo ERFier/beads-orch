@@ -17,6 +17,8 @@ import pytest
 from beads_orch import specs as specs_mod  # noqa: E402
 from beads_orch.state import tstate  # noqa: E402
 
+pytestmark = pytest.mark.e2e
+
 # ------------------------------------------------------------------ replans counter unit tests
 
 
@@ -3002,3 +3004,312 @@ def test_plan_integrity_end_to_end(workspace, monkeypatch):
     assert archive[0]["id"] in labelled()
     assert ws.issues(repo)[epic]["status"] == "closed"
     assert ws.open_ids(repo) == []
+
+
+def _reuse_setup(ws, tmp_path, extra=""):
+    """A ticket at ready-to-merge whose merge gate counts its runs (the attempt gate is `true`)."""
+    counter = tmp_path / "gate-count"
+    _set_toolkit_keys(ws, f'test_command = "echo run >> {counter}"\n{extra}')
+    tid = _docs_ticket(ws, "true")
+    ws.orch("run", "--once")
+    assert "ready-to-merge" in ws.issues("csaf-toolkit")[tid]["labels"]
+    return tid, counter
+
+
+def _gate_runs(counter):
+    return len(counter.read_text().splitlines()) if counter.exists() else 0
+
+
+def _dirty_then_approve(ws, tid):
+    """First approve is held by a dirty main checkout; the second runs after cleaning it."""
+    toolkit = ws.root / "csaf-toolkit"
+    (toolkit / "README").write_text("dirty\n")
+    assert "checkout" in ws.orch("approve", tid)
+    subprocess.run(["git", "checkout", "--", "README"], cwd=toolkit, check=True)
+
+
+def _ticket_worktree(ws, tid):
+    out = subprocess.run(
+        ["git", "worktree", "list", "--porcelain"],
+        cwd=ws.root / "csaf-toolkit",
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    paths = [
+        line.split(" ", 1)[1]
+        for line in out.splitlines()
+        if line.startswith("worktree ") and tid in line
+    ]
+    assert paths
+    return paths[0]
+
+
+def test_merge_gate_skipped_on_same_tree(workspace, tmp_path):
+    ws = workspace()
+    tid, counter = _reuse_setup(ws, tmp_path)
+    _dirty_then_approve(ws, tid)
+    assert _gate_runs(counter) == 1
+    assert "gate skipped, passed on" in ws.orch("approve", tid)
+    assert _gate_runs(counter) == 1
+    assert ws.issues("csaf-toolkit")[tid]["status"] == "closed"
+    rec = _state_ticket(ws, "csaf-toolkit", tid)["gate_ok"]
+    assert rec["rerun"] is False and len(rec["commit"]) == 40
+
+
+def test_merge_gate_reruns_after_base_commit(workspace, tmp_path):
+    ws = workspace()
+    tid, counter = _reuse_setup(ws, tmp_path)
+    _dirty_then_approve(ws, tid)
+    toolkit = ws.root / "csaf-toolkit"
+    (toolkit / "other.txt").write_text("new\n")
+    subprocess.run(["git", "add", "other.txt"], cwd=toolkit, check=True)
+    subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@e", "commit", "-qm", "base"],
+        cwd=toolkit,
+        check=True,
+    )
+    ws.orch("approve", tid)
+    assert _gate_runs(counter) == 2
+
+
+def test_merge_gate_reruns_after_gate_setup_change(workspace, tmp_path):
+    ws = workspace()
+    tid, counter = _reuse_setup(ws, tmp_path)
+    _dirty_then_approve(ws, tid)
+    cfg = ws.root / "sys" / "orch.toml"
+    cfg.write_text(
+        cfg.read_text(encoding="utf-8").replace(
+            "require_approval = true\n", 'require_approval = true\ngate_setup = "true"\n', 1
+        ),
+        encoding="utf-8",
+    )
+    ws.orch("approve", tid)
+    assert _gate_runs(counter) == 2
+
+
+def test_merge_gate_reuse_switched_off(workspace, tmp_path):
+    ws = workspace()
+    tid, counter = _reuse_setup(ws, tmp_path, "reuse_gate_results = false")
+    _dirty_then_approve(ws, tid)
+    ws.orch("approve", tid)
+    assert _gate_runs(counter) == 2
+    assert _state_ticket(ws, "csaf-toolkit", tid)["gate_ok"]["tree"]
+
+
+def test_state_without_gate_ok_runs_gate(workspace, tmp_path):
+    ws = workspace()
+    tid, counter = _reuse_setup(ws, tmp_path)
+    _dirty_then_approve(ws, tid)
+    f = ws.sys / ".orchestra" / "state.json"
+    data = json.loads(f.read_text())
+    del data["tickets"][f"csaf-toolkit:{tid}"]["gate_ok"]
+    f.write_text(json.dumps(data))
+    ws.orch("approve", tid)
+    assert _gate_runs(counter) == 2
+
+
+def test_untracked_file_forces_rerun_ignored_file_does_not(workspace, tmp_path):
+    ws = workspace()
+    tid, counter = _reuse_setup(ws, tmp_path)
+    _dirty_then_approve(ws, tid)
+    wt = _ticket_worktree(ws, tid)
+    exclude = subprocess.run(
+        ["git", "rev-parse", "--git-path", "info/exclude"],
+        cwd=ws.root / "csaf-toolkit",
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    exclude = os.path.join(ws.root / "csaf-toolkit", exclude)
+    with open(exclude, "a", encoding="utf-8") as fh:
+        fh.write("ignored.tmp\n")
+    (Path(wt) / "ignored.tmp").write_text("x\n")
+    # a held approve again, so the ticket stays at ready-to-merge for both checks
+    toolkit = ws.root / "csaf-toolkit"
+    (toolkit / "README").write_text("dirty\n")
+    assert "checkout" in ws.orch("approve", tid)
+    assert _gate_runs(counter) == 1  # ignored file: skipped
+    (Path(wt) / "new.txt").write_text("x\n")
+    assert "checkout" in ws.orch("approve", tid)
+    assert _gate_runs(counter) == 2  # untracked, not ignored: runs
+
+
+def _once_fail(tmp_path, name="once"):
+    return f"test -f {tmp_path}/{name} || {{ touch {tmp_path}/{name}; exit 1; }}"
+
+
+def test_attempt_gate_passing_on_rerun_counts_no_attempt(workspace, tmp_path):
+    ws = workspace()
+    _set_toolkit_keys(ws, 'test_command = "true"\ngate_rerun = "true"')
+    tid = _docs_ticket(ws, _once_fail(tmp_path))
+    ws.orch("run", "--once")
+    assert (tmp_path / "once").exists()
+    assert "ready-to-merge" in ws.issues("csaf-toolkit")[tid]["labels"]
+    st = _state_ticket(ws, "csaf-toolkit", tid)
+    assert st["attempts"] == 0
+    assert "gate_ok" not in st
+
+
+def test_merge_gate_passing_on_rerun_merges(workspace, tmp_path):
+    ws = workspace()
+    _set_toolkit_keys(ws, f'test_command = "{_once_fail(tmp_path)}"\ngate_rerun = "true"')
+    tid = _docs_ticket(ws, "true")
+    ws.orch("run", "--once")
+    assert not (tmp_path / "once").exists()
+    out = ws.orch("approve", tid)
+    assert (tmp_path / "once").exists()
+    assert "merged into" in out
+    assert ws.issues("csaf-toolkit")[tid]["status"] == "closed"
+
+
+def test_gate_failing_twice_reports_both_tails(workspace):
+    ws = workspace()
+    _set_toolkit_keys(ws, 'test_command = "true"\ngate_rerun = "echo second-run; false"')
+    tid = _docs_ticket(ws, "echo first-run; false")
+    ws.orch("run", "--once")
+    st = _state_ticket(ws, "csaf-toolkit", tid)
+    assert st["attempts"] >= 1
+    history = "\n".join(st["history"])
+    assert "first-run" in history
+    assert "Rerun failed (echo second-run; false):\nsecond-run" in history
+
+
+RAISING_FLAKY_PLUGIN = """
+from beads_orch.hooks import on
+
+@on("gate_flaky")
+def boom(db, ticket, command, output):
+    raise RuntimeError("flaky hook exploded")
+"""
+
+
+def test_flaky_gate_passes_share_one_backlog_ticket(workspace, tmp_path):
+    ws = workspace()
+    _set_toolkit_keys(ws, 'test_command = "true"\ngate_rerun = "true"')
+    tids = [_docs_ticket(ws, _once_fail(tmp_path, f"once{n}")) for n in (1, 2)]
+    out = ws.orch("run", "--once")
+    assert out.count("gate flaky — failed, passed on rerun") == 2
+    issues = ws.issues("csaf-toolkit")
+    flaky = [
+        i
+        for i in issues.values()
+        if i["title"] == "Flaky tests in the csaf-toolkit gate" and i["status"] != "closed"
+    ]
+    assert len(flaky) == 1 and "backlog" in flaky[0]["labels"]
+    assert all(tid in flaky[0]["notes"] for tid in tids)
+
+
+def test_raising_flaky_hook_changes_nothing(workspace, tmp_path):
+    ws = workspace(plugin_files=["plugins/flaky.py"])
+    (ws.sys / "plugins").mkdir()
+    (ws.sys / "plugins" / "flaky.py").write_text(RAISING_FLAKY_PLUGIN)
+    _set_toolkit_keys(ws, 'test_command = "true"\ngate_rerun = "true"')
+    tid = _docs_ticket(ws, _once_fail(tmp_path))
+    out = ws.orch("run", "--once")
+    assert "for gate_flaky failed" in out
+    assert "ready-to-merge" in ws.issues("csaf-toolkit")[tid]["labels"]
+    assert _state_ticket(ws, "csaf-toolkit", tid)["attempts"] == 0
+
+
+_NO_GATE_ROLE = """
+[roles.no-gate-role]
+level = "repo"
+kind = "work"
+tool = "fake"
+prompt = "worker.md"
+run_tests = false
+review_role = ""
+"""
+
+
+def _ticket_for_role(ws, role, desc):
+    tid = ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Update readme",
+        "-t",
+        "docs",
+        "-l",
+        f"role:{role}",
+        "-d",
+        desc,
+        "-p",
+        "0",
+    )["id"]
+    ws.orch("run", "--max", "1")
+    return tid
+
+
+def test_attempt_gate_records_last_gate_with_the_branch_head(workspace):
+    ws = workspace()
+    tid = _ticket_for_role(ws, "arch", "TEST: true")
+    assert "ready-to-merge" in ws.issues("csaf-toolkit")[tid]["labels"]
+    last = _state_ticket(ws, "csaf-toolkit", tid)["last_gate"]
+    assert last["command"] == "true" and last["passed"] is True and last["rerun"] is False
+    assert len(last["commit"]) == 40
+    names = log(ws, "csaf-toolkit", "branch", "--format=%(refname:short)").split()
+    (branch,) = [n for n in names if n not in ("develop", "main")]
+    head = log(ws, "csaf-toolkit", "rev-parse", branch).strip()
+    assert last["commit"] == head
+
+
+def test_role_without_tests_records_an_empty_last_gate(workspace):
+    ws = workspace(extra_roles=_NO_GATE_ROLE)
+    tid = _ticket_for_role(ws, "no-gate-role", "TEST: true")
+    last = _state_ticket(ws, "csaf-toolkit", tid)["last_gate"]
+    assert last["command"] == "" and last["passed"] is True and last["rerun"] is False
+
+
+def test_gate_efficiency_end_to_end(workspace, tmp_path):
+    """Attempt command, rerun, flaky ticket, gate result for the reviewer, held approve, reuse."""
+    ws = workspace()
+    attempt, once, rerun, merge = (tmp_path / n for n in ("attempt", "once", "rerun", "merge"))
+    captured = tmp_path / "review-prompt"
+    hook = tmp_path / "hook.py"
+    hook.write_text(
+        "if '**code reviewer**' in p.splitlines()[0]:\n"
+        f"    open({str(captured)!r}, 'w').write(p)\n",
+        encoding="utf-8",
+    )
+    _set_toolkit_keys(
+        ws,
+        f'attempt_test_command = "echo a >> {attempt}; test -f {once} || {{ touch {once}; exit 1; }}"\n'
+        f'gate_rerun = "echo r >> {rerun}"\n'
+        f'test_command = "echo m >> {merge}"',
+    )
+    tid = ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Update readme",
+        "-t",
+        "task",
+        "-l",
+        "role:impl-simple",
+        "-d",
+        f"FAKE_HOOK: {hook}",
+        "-p",
+        "1",
+    )["id"]
+    for _ in range(3):
+        ws.orch("run", "--once")
+    assert "ready-to-merge" in ws.issues("csaf-toolkit")[tid]["labels"]
+
+    assert _gate_runs(attempt) == 1 and _gate_runs(rerun) == 1
+    flaky = [
+        i
+        for i in ws.issues("csaf-toolkit").values()
+        if i["title"] == "Flaky tests in the csaf-toolkit gate" and i["status"] != "closed"
+    ]
+    assert len(flaky) == 1
+    prompt = captured.read_text(encoding="utf-8")
+    assert "Acceptance gate: `" in prompt and "passed on rerun after a failure on" in prompt
+    assert "(see the flaky-tests ticket)" in prompt
+    assert _gate_runs(merge) == 0
+
+    _dirty_then_approve(ws, tid)
+    assert _gate_runs(merge) == 1
+    out = ws.orch("approve", tid)
+    assert "gate skipped, passed on" in out
+    assert _gate_runs(merge) == 1
+    assert ws.issues("csaf-toolkit")[tid]["status"] == "closed"

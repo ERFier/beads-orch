@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import subprocess
 
+import pytest
 from test_flow import _state_ticket
+
+pytestmark = pytest.mark.e2e
 
 
 def _set_keys(ws, keys):
@@ -85,6 +88,15 @@ def test_req31_b_empty_test_command_falls_back_to_test_line(workspace, tmp_path)
     ws.orch("run", "--once")
     assert "ready-to-merge" in _labels(ws, tid)
     assert len(runs.read_text(encoding="utf-8").splitlines()) == 1
+    # The base branch moves, so the tree differs from the attempt gate's and the gate is not reused.
+    toolkit = ws.root / "csaf-toolkit"
+    (toolkit / "base-change.txt").write_text("x\n", encoding="utf-8")
+    subprocess.run(["git", "add", "base-change.txt"], cwd=toolkit, check=True)
+    subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@e", "commit", "-qm", "base"],
+        cwd=toolkit,
+        check=True,
+    )
     before = _develop(ws)
     out = ws.orch("approve", tid)
     assert "merged into" in out

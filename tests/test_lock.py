@@ -12,6 +12,8 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.e2e
+
 # Force the subprocess to use this worktree's source tree, not the editable
 # install that may point to a different worktree.
 _SRC = str(Path(__file__).parent.parent / "src")

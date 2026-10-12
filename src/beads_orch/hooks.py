@@ -16,7 +16,7 @@ from .util import log
 
 KINDS: dict[str, Callable] = {}
 HOOKS: dict[str, list[Callable]] = {}
-EVENTS = {"merged", "answered", "needs_human", "delegated", "notify", "ticket_done"}
+EVENTS = {"merged", "answered", "needs_human", "delegated", "notify", "ticket_done", "gate_flaky"}
 _loaded = False
 
 

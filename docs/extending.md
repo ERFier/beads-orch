@@ -54,6 +54,50 @@ Migration: upgrade orch first, then, optionally, move environment setup out of
 `test_command` into `gate_setup`. Older orch versions ignore the key, so do not move the
 setup before every machine that runs the workspace has upgraded.
 
+## Gate stages, reuse and reruns (`attempt_test_command`, `reuse_gate_results`, `gate_rerun`)
+
+Three optional per-repo keys make the acceptance gate cheaper without weakening it.
+
+```toml
+[repos.my-app]
+test_command         = "ruff check . && ruff format --check . && pytest"
+attempt_test_command = "pytest -m 'not e2e'"
+reuse_gate_results   = true
+gate_rerun           = "ruff check . && ruff format --check . && python -m pytest -q --lf --lfnf=none"
+```
+
+**`attempt_test_command`** (string, default `""`). The attempt gate runs the ticket's
+`TEST:` line, else `attempt_test_command`, else `test_command`. The merge gate never uses
+it: it runs `test_command` (the `TEST:` line only when `test_command` is empty). Use it
+for a faster subset of the suite at attempts.
+
+**`reuse_gate_results`** (boolean, default `true`). orch remembers the last green gate of
+each ticket. A gate whose worktree tree id (`git add -A` + `git write-tree`) and
+fingerprint (SHA-256 of `[*gate_shell, gate_setup, command]`) match that green gate, which
+passed without a rerun, is skipped, at an attempt or at merge. Each skip is logged as
+`<tid>: gate skipped, passed on <commit> with the same tree and command`. The tree id covers
+tracked and untracked, non-ignored files. It does not cover the venv, installed tools, the
+network or git-ignored files. Set `reuse_gate_results = false` where those change between
+two gates of one ticket; every gate then runs.
+
+**`gate_rerun`** (string, default `""`). After a failure that is a `code` failure, not a
+timeout and not a setup failure, orch runs `gate_setup` + `gate_rerun` once in the same
+worktree.
+
+- A pass counts as passed: no attempt is counted and nothing is sent back. orch logs
+  `<tid>: gate flaky — failed, passed on rerun (<command>)`, emits the `gate_flaky` hook
+  event and appends the failure to one open backlog ticket, `Flaky tests in the <db> gate`
+  (created when absent).
+- A failure reports both output tails.
+- Recommended value for pytest repos:
+  `ruff check . && ruff format --check . && python -m pytest -q --lf --lfnf=none`
+- **Do not use a bare `pytest --lf`.** When nothing was recorded it runs the whole suite
+  (default `--lfnf=all`) and skips the lint step, so a lint failure would "pass on rerun".
+  `--lfnf=none` selects nothing in that case, and pytest then exits 5, a failure.
+- `gate_rerun` follows every failing gate command: the `TEST:` line, `attempt_test_command`
+  and `test_command`. It must therefore repeat every non-test step those commands contain
+  (linters, scripts), or a failure in such a step could pass on rerun.
+
 ## 1. New roles (configuration only)
 
 A role is a `[roles.<name>]` table in `orch.toml` with these keys:
@@ -86,6 +130,7 @@ Prompts are `string.Template` texts. Placeholders:
 | Placeholder | Value |
 |---|---|
 | `$TICKET`, `$EPIC`, `$BRANCH`, `$REVIEW` | the ticket, its epic, the worktree branch, the review ticket |
+| `$GATE_RESULT` | review prompts only: orch's attempt-gate result for the reviewed ticket (command, short commit, passed directly or on rerun), or that no gate ran |
 | `$REPO`, `$BASE`, `$LEVEL` | the ticket's database, its base branch, `system`/`repo` |
 | `$ORCH` | `orch-agent`, the command agents use to call back (`ask`, `backlog`, `result`); see Agent environment |
 | `$RESULT_FILE` | the result file name (in the working directory) |
@@ -214,6 +259,7 @@ def trigger_ci(db, ticket, branch): ...
 |---|---|---|
 | `merged` | `db`, `ticket`, `branch` | after a `--no-ff` merge into the base branch |
 | `ticket_done` | `db`, `ticket`, `role`, `result` | a work ticket passed its gate and was committed |
+| `gate_flaky` | `db`, `ticket`, `command`, `output` | a gate failed and passed on its `gate_rerun`; `output` is the first run's output tail |
 | `answered` | `question`, `by` | a question was answered (human or agent) |
 | `needs_human` | `db`, `tid`, `why` | a ticket got `needs-human` |
 | `delegated` | `db`, `ticket`, `target`, `epic` | a work package became an epic in a repo |

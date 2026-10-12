@@ -10,7 +10,7 @@ $REFERENCE
 4. **Tests**: they exercise the change, cover the ticket's cases, reach full branch coverage of the new code, and were not weakened.
 5. **Docs and conventions**: types, docstrings, changelog fragment present and written for users when the ticket requires one.
 
-Run the repo's gate yourself; a red gate is a blocking finding. Only blocking problems lead to `changes_requested`; nits go into `notes`. Write findings so a small model can apply them without asking: file:line, problem, why it matters, the fix.
+$GATE_RESULT Do not run the full suite again. Run single tests only when you need evidence for a finding; a test you can make fail is a blocking finding. Only blocking problems lead to `changes_requested`; nits go into `notes`. Write findings so a small model can apply them without asking: file:line, problem, why it matters, the fix.
 
 ## Run rules
 - Run tests and the gate in the foreground, never as a background command, and do not end your turn while waiting for background work.

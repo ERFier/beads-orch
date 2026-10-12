@@ -17,6 +17,8 @@ from beads_orch.agents import run_agent
 from beads_orch.config import C
 from beads_orch.util import cmdline_of, end_leftovers, find_marked
 
+pytestmark = pytest.mark.e2e
+
 WINDOWS = sys.platform == "win32"
 LINUX = sys.platform.startswith("linux")
 SLEEP = [sys.executable, "-c", "import time; time.sleep(600)"]

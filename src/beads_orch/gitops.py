@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import re
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -11,6 +14,7 @@ from pathlib import Path
 
 from .beads import (
     bd_close,
+    flaky_note,
     issue,
     label_add,
     label_rm,
@@ -151,12 +155,18 @@ def commit_all(path, subject, body):
 
 
 def test_cmd(i, db, merge=False):
-    """The gate command: the repo's test_command at merge (ADR-0011), else the TEST: line first."""
+    """Merge: test_command, else TEST: line.
+
+    Attempt: TEST: line, attempt_test_command, test_command.
+    """
     if merge and C.repos[db].get("test_command"):
         return C.repos[db]["test_command"]
     for line in (i.get("description") or "").splitlines():
         if line.strip().upper().startswith("TEST:"):
             return line.split(":", 1)[1].strip().strip("`")
+    attempt = C.repos[db].get("attempt_test_command")
+    if not merge and isinstance(attempt, str) and attempt:
+        return attempt
     return C.repos[db].get("test_command", "")
 
 
@@ -190,25 +200,17 @@ def _setup_failed(status: str) -> bool:
         return False
 
 
-def run_gate(db, i, path, merge=False):
-    """Run the acceptance gate. Returns (ok, why, gate_kind).
-
-    gate_kind is "env" for environment/infra failures or "code" for test failures.
-    Callers use gate_kind to route env failures to needs_human without counting an attempt.
-    A failing `gate_setup` is reported through a temp ORCH_GATE_STATUS file and is "env".
-    """
-    cmd = test_cmd(i, db, merge=merge)
-    if not cmd:
-        return True, "", "code"
-    setup = C.repos[db].get("gate_setup", "")
-    timeout = C.general.get("timeout_s", 3600)
+def _gate_once(
+    db: str, path: str, setup: str, command: str, timeout: int
+) -> tuple[int | None, str, bool]:
+    """(returncode or None on timeout, stdout+stderr, setup_failed); temp status file removed."""
     status = ""
     try:
         if setup:
             fd, status = tempfile.mkstemp(prefix="orch-gate-status-")
             os.close(fd)
             r = sh(
-                [*C.gate_shell, gate_script(setup, cmd)],
+                [*C.gate_shell, gate_script(setup, command)],
                 cwd=path,
                 check=False,
                 timeout=timeout,
@@ -216,23 +218,202 @@ def run_gate(db, i, path, merge=False):
                 extra_env={"ORCH_GATE_STATUS": status},
             )
         else:
-            r = sh([*C.gate_shell, cmd], cwd=path, check=False, timeout=timeout, group=True)
-        if r.returncode:
-            setup_failed = bool(setup) and _setup_failed(status)
-        else:
-            return True, "", "code"
+            r = sh([*C.gate_shell, command], cwd=path, check=False, timeout=timeout, group=True)
+        setup_failed = bool(r.returncode) and bool(setup) and _setup_failed(status)
     except subprocess.TimeoutExpired:
-        return False, f"Acceptance gate timed out ({cmd})", "code"
+        return None, "", False
     finally:
         if status:
             _remove_status(status)
-    output = r.stdout + r.stderr
-    gate_kind = classify_gate(
-        r.returncode, output, shell=C.gate_shell[0], setup_failed=setup_failed
-    )
-    if setup_failed:
-        return False, f"gate setup failed (exit {r.returncode})\n{output[-2500:]}", gate_kind
-    return False, f"Acceptance gate failed ({cmd}):\n{output[-2500:]}", gate_kind
+    return r.returncode, r.stdout + r.stderr, setup_failed
+
+
+def _execute_gate(db, cmd, path):
+    """Run `cmd` through the gate shell, rerun once with `gate_rerun` (ADR-0013 Decision 3).
+
+    Returns (ok, why, gate_kind, flaky); flaky is the first run's output tail when only the rerun
+    passed, else None.
+    """
+    setup = C.repos[db].get("gate_setup", "")
+    timeout = C.general.get("timeout_s", 3600)
+    rc, out, setup_failed = _gate_once(db, path, setup, cmd, timeout)
+    if rc is None:
+        return False, f"Acceptance gate timed out ({cmd})", "code", None
+    if rc == 0:
+        return True, "", "code", None
+    gate_kind = classify_gate(rc, out, shell=C.gate_shell[0], setup_failed=setup_failed)
+    rerun_cmd = C.repos[db].get("gate_rerun", "")
+    if setup_failed or gate_kind != "code" or not isinstance(rerun_cmd, str) or not rerun_cmd:
+        if setup_failed:
+            return False, f"gate setup failed (exit {rc})\n{out[-2500:]}", gate_kind, None
+        return False, f"Acceptance gate failed ({cmd}):\n{out[-2500:]}", gate_kind, None
+    first = f"Acceptance gate failed ({cmd}):\n{out[-1200:]}"
+    rc2, out2, setup_failed2 = _gate_once(db, path, setup, rerun_cmd, timeout)
+    if rc2 is None:
+        return False, f"{first}\nRerun timed out ({rerun_cmd})", "code", None
+    if rc2 == 0:
+        return True, "", "code", out[-2000:]
+    kind2 = classify_gate(rc2, out2, shell=C.gate_shell[0], setup_failed=setup_failed2)
+    if setup_failed2:
+        return False, f"gate setup failed (exit {rc2})\n{out2[-2500:]}", kind2, None
+    if kind2 != "code":
+        return False, f"Acceptance gate failed ({rerun_cmd}):\n{out2[-2500:]}", kind2, None
+    return False, f"{first}\nRerun failed ({rerun_cmd}):\n{out2[-1200:]}", "code", None
+
+
+def gate_tree(path: str) -> str | None:
+    """`git add -A` + `git write-tree` in path on a temporary index; None when either fails.
+
+    The worktree's real index stays unchanged (ADR-0013 Decision 2).
+    """
+    tmp = ""
+    try:
+        r = sh(["git", "rev-parse", "--git-path", "index"], cwd=path, check=False)
+        idx = r.stdout.strip()
+        if r.returncode or not idx:
+            return None
+        fd, tmp = tempfile.mkstemp(prefix="orch-gate-index-")
+        os.close(fd)
+        src = os.path.join(path, idx)
+        if os.path.exists(src):
+            shutil.copyfile(src, tmp)
+        else:
+            os.unlink(tmp)  # no index yet: git creates the file itself
+        env = {"GIT_INDEX_FILE": tmp}
+        if sh(["git", "add", "-A"], cwd=path, check=False, extra_env=env).returncode:
+            return None
+        r = sh(["git", "write-tree"], cwd=path, check=False, extra_env=env)
+        tree = r.stdout.strip()
+        return tree if not r.returncode and tree else None
+    except (OSError, subprocess.SubprocessError):
+        return None
+    finally:
+        if tmp:
+            try:
+                Path(tmp).unlink(missing_ok=True)
+            except OSError as e:
+                log(f"gate index copy not removed: {e}")
+
+
+def gate_fingerprint(setup: str, command: str) -> str:
+    """SHA-256 hex of the JSON list [*gate_shell, setup, command] (REQ-46)."""
+    return hashlib.sha256(json.dumps([*C.gate_shell, setup, command]).encode()).hexdigest()
+
+
+def _head(path: str, rev: str = "HEAD") -> str:
+    """`git rev-parse <rev>` in path; "" on any failure."""
+    try:
+        r = sh(["git", "rev-parse", rev], cwd=path, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return r.stdout.strip() if not r.returncode else ""
+
+
+def note_gate_commit(st: dict, path: str) -> None:
+    """Fill the commit of a fresh gate_ok and a passed last_gate record from HEAD."""
+    head = None
+    rec = st.get("gate_ok")
+    if isinstance(rec, dict) and rec.get("commit") == "":
+        head = rec["commit"] = _head(path)
+    last = st.get("last_gate")
+    if isinstance(last, dict) and last.get("passed") is True and last.get("commit") == "":
+        last["commit"] = _head(path) if head is None else head
+
+
+def gate_result(st: dict) -> str:
+    """One of the three wordings of ADR-0013 Decision 5 from st.get("last_gate")."""
+    last = st.get("last_gate")
+    none = "No acceptance gate ran for this ticket (role without tests or repo without a gate)."
+    if not isinstance(last, dict):
+        return none
+    if not {"command", "commit", "passed", "rerun"} <= last.keys():
+        return none
+    cmd, commit, rerun = last["command"], last["commit"], last["rerun"]
+    if not isinstance(cmd, str) or not cmd or not isinstance(commit, str) or not commit:
+        return none
+    if last["passed"] is not True or not isinstance(rerun, bool):
+        return none
+    short = commit[:7]
+    if rerun is True:
+        return (
+            f"Acceptance gate: `{cmd}` passed on rerun after a failure on {short} "
+            "(see the flaky-tests ticket)."
+        )
+    return f"Acceptance gate: `{cmd}` passed on {short}."
+
+
+def _record_flaky(db, i, cmd, tail1):
+    """Log, emit `gate_flaky` and note a gate that passed only on its rerun (REQ-51).
+
+    Runs after the verdict is fixed; nothing here can change it.
+    """
+    tid = i.get("id")
+    log(f"{tid}: gate flaky — failed, passed on rerun ({cmd})")
+    emit("gate_flaky", db=db, ticket=i, command=cmd, output=tail1)
+    try:
+        flaky_note(db, i["id"], cmd, tail1)
+    except Exception as e:  # noqa: BLE001
+        log(f"{tid}: could not record flaky gate: {e}")
+
+
+def run_gate(db, i, path, merge=False, st=None):
+    """Run the acceptance gate. Returns (ok, why, gate_kind).
+
+    gate_kind is "env" for environment/infra failures or "code" for test failures.
+    Callers use gate_kind to route env failures to needs_human without counting an attempt.
+    A failing `gate_setup` is reported through a temp ORCH_GATE_STATUS file and is "env".
+    With `st`, a gate that passed on the same tree and command is skipped and a green run is
+    recorded in st["gate_ok"] (ADR-0013 Decisions 2 and 6).
+    """
+    cmd = test_cmd(i, db, merge=merge)
+    track = st is not None and not merge
+
+    def last(ok, rerun=False):
+        if track:
+            st["last_gate"] = {"command": cmd or "", "commit": "", "passed": ok, "rerun": rerun}
+
+    if not cmd:
+        last(True)
+        return True, "", "code"
+    if st is None:
+        *result, flaky = _execute_gate(db, cmd, path)
+        result = tuple(result)
+        if flaky is not None:
+            _record_flaky(db, i, cmd, flaky)
+        return result
+    tree = gate_tree(path)
+    head_tree = _head(path, "HEAD^{tree}") if merge and tree else ""
+    if merge and tree != head_tree:
+        tree = None
+    fp = gate_fingerprint(C.repos[db].get("gate_setup", ""), cmd)
+    rec = st.get("gate_ok")
+    if (
+        tree
+        and C.repos[db].get("reuse_gate_results", True) is not False
+        and isinstance(rec, dict)
+        and rec.get("tree") == tree
+        and rec.get("fingerprint") == fp
+    ):
+        log(
+            f"{i.get('id')}: gate skipped, passed on {rec.get('commit')} "
+            "with the same tree and command"
+        )
+        last(True)
+        return True, "", "code"
+    *result, flaky = _execute_gate(db, cmd, path)
+    result = tuple(result)
+    last(result[0], rerun=flaky is not None)
+    if flaky is not None:
+        _record_flaky(db, i, cmd, flaky)
+    elif result[0] and tree and (merge or gate_tree(path) == tree):
+        st["gate_ok"] = {
+            "tree": tree,
+            "fingerprint": fp,
+            "command": cmd,
+            "commit": _head(path) if merge else "",
+            "rerun": False,
+        }
+    return result
 
 
 MERGE_HOLD_KINDS = frozenset({"env", "checkout", "children"})
@@ -253,7 +434,7 @@ def do_merge(db, tid, s):
     if not sync_with_base(db, path):
         why = f"Merging {base} into {branch} conflicts. Merge it and resolve the conflicts."
         return False, why, "conflict"
-    ok, why, gate_kind = run_gate(db, i, path, merge=True)
+    ok, why, gate_kind = run_gate(db, i, path, merge=True, st=st)
     if not ok:
         kind = "env" if gate_kind == "env" else "gate"
         return False, f"After merging {base}: {why}", kind

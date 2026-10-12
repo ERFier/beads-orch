@@ -18,11 +18,17 @@ The workspace SHALL be in single-repo mode when the repo named by `[workspace] s
 - **THEN** the dispatcher runs in multi-repo mode with unchanged behavior
 
 ### Requirement: Single-repo mode requires exactly one repo
-If the system repo has `level = "repo"` and `[repos]` defines more than one repo, every `orch` command that loads the config SHALL exit with an error that names the system repo and explains the fix.
+If the system repo has `level = "repo"` and `[repos]` defines more than one repo, every `orch` command that loads the config SHALL exit with status 2 and an error that names the system repo and explains the fix, before any `bd` write. A running dispatcher that reloads such a config SHALL log `config reload failed` and keep its previous configuration.
 
 #### Scenario: Misconfigured workspace
 - **WHEN** `system_repo = "a"`, repo `a` has `level = "repo"`, and repo `b` also exists
-- **THEN** `orch status` exits non-zero with an error that names `a` and says to set `level = "system"` or remove the other repos
+- **THEN** `orch status` exits with status 2 and an error that names `a` and says to set `level = "system"` or remove the other repos
+- **AND** the fake `bd` call log has no write
+
+#### Scenario: Reload of a misconfigured workspace
+- **WHEN** a running dispatcher with a valid single-repo config reloads an `orch.toml` that adds a second repo while the system repo keeps `level = "repo"`
+- **THEN** the log contains `config reload failed`
+- **AND** the dispatcher keeps the previous configuration
 
 ### Requirement: System roles optional in single-repo mode
 In single-repo mode, a config SHALL NOT need to define the roles `system-plan`, `system-arch`, `system-security-arch`, `answer-system`, `system-spec-archive` or `delegate`. Planning, review, answers and security follow-ups SHALL work with the repo roles alone.
@@ -33,11 +39,3 @@ In single-repo mode, a config SHALL NOT need to define the roles `system-plan`, 
 - **AND** every spec task is implemented, reviewed and merged into the base branch
 - **AND** the archive ticket is labeled `role:spec-archive` and closed, and the living spec on the base branch contains the change's requirements
 - **AND** no ticket is left with a role label that no configured role matches
-
-### Requirement: Generated single-repo configuration defines no system roles
-The configuration `orch init` writes by default SHALL define no role named `system-plan`, `system-arch`, `system-security-arch`, `system-spec-archive`, `answer-system` or `delegate`, and SHALL still load in single-repo mode.
-
-#### Scenario: Init output
-- **WHEN** a user runs `orch init` in a repo
-- **THEN** the written `orch.toml` contains none of those role tables
-- **AND** it loads in single-repo mode

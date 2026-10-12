@@ -28,7 +28,9 @@ from .gitops import (
     commit_all,
     commit_body,
     commit_subject,
+    gate_result,
     merge_or_hold,
+    note_gate_commit,
     reference_dirs,
     refresh_snapshot,
     remove_worktree,
@@ -139,7 +141,7 @@ def process_work(db, i, role, rc, s):
         )
 
     if rc.get("run_tests", True):
-        ok, why, gate_kind = run_gate(db, i, path)
+        ok, why, gate_kind = run_gate(db, i, path, st=st)
         if not ok:
             if gate_kind == "env":
                 cause = why
@@ -148,9 +150,12 @@ def process_work(db, i, role, rc, s):
                 set_status(db, tid, "open")
                 return
             return fail(db, i, role, rc, s, why)
+    else:
+        st["last_gate"] = {"command": "", "commit": "", "passed": True, "rerun": False}
 
     reason = "Complete tests after defect fix" if role == "test" and st.get("had_defect") else None
     commit_all(path, commit_subject(db, path, i, st, reason), commit_body(tid, res, rc["tool"]))
+    note_gate_commit(st, path)
     st["findings"] = None
     emit("ticket_done", db=db, ticket=i, role=role, result=res)
 
@@ -216,7 +221,9 @@ def process_review(db, i, role, rc, s):
     refs = reference_dirs(rc, db)
     set_status(db, rid, "in_progress")
     prompt = (
-        render(rc, db, refs, TICKET=tid, REVIEW=rid, BRANCH=branch)
+        render(
+            rc, db, refs, TICKET=tid, REVIEW=rid, BRANCH=branch, GATE_RESULT=gate_result(st_impl)
+        )
         + "\n\n"
         + ticket_context(db, impl, {})
     )

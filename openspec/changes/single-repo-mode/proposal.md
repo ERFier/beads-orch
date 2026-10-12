@@ -2,7 +2,7 @@
 
 ## Why
 
-The dispatcher assumes the system repo is a separate coordination repo. Whenever a ticket lives in `C.system`, it routes to the system roles: `system-plan`, `system-arch`, `system-security-arch` and `answer-system`. A repo that manages itself has no such repo. Today it only works if `orch.toml` redefines those four system roles at repo level with repo prompts. This repo's own `orch.toml` does exactly that, with a comment "remove once single-repo mode is built in", and the `make-init-generic` change copies the same workaround into the generated template. This change builds that mode in so the workaround can go.
+The dispatcher assumes the system repo is a separate coordination repo. Whenever a ticket lives in `C.system`, it routes to the system roles: `system-plan`, `system-arch`, `system-security-arch` and `answer-system`. A repo that manages itself has no such repo. Today it only works if `orch.toml` redefines those four system roles at repo level with repo prompts. This repo's own `orch.toml` does exactly that, with a comment "remove once single-repo mode is built in". The single-repo template that `orch init` writes since `make-init-generic` (archived 2026-10-10) carries the same block, marked `TODO(single-repo-mode)` in `src/beads_orch/templates/orch.toml`. This change builds that mode in so the workaround can go.
 
 ## What Changes
 
@@ -16,14 +16,11 @@ The dispatcher assumes the system repo is a separate coordination repo. Whenever
   - the "answered by" attribution → "architect"
   - delegation: a work package is rejected if its target repo has `level = "system"`, instead of "if it is the system repo". Valid multi-repo configs behave the same.
   - reference directories: `reference = "system"` adds the system repo's snapshot only if the system repo has `level = "system"`. In single-repo mode it adds nothing.
-- **Config validation.** A system repo with `level = "repo"` is only valid when it is the only repo. Otherwise `orch` exits with a clear error at config load. Before, such a config silently stranded system tickets, because no role matched their level.
+- **Config validation.** A system repo with `level = "repo"` is only valid when it is the only repo. Otherwise loading raises `ConfigError`, like the gate keys do, so `orch` exits 2 with a clear message before any `bd` write or dispatch, and a running dispatcher that reloads such a config logs `config reload failed` and keeps the previous one. Before, such a config silently stranded system tickets, because no role matched their level.
 - **The system role definitions become optional in single-repo mode.** A config without `system-plan`, `system-arch`, `system-security-arch`, `answer-system`, `system-spec-archive` and `delegate` works. Existing overrides that redefine them at repo level stay harmless: they are simply never routed to, except for tickets that already carry those labels.
-- **This repo's `orch.toml`** has its override block removed. It is an untracked local file, so this is a manual step for the user and is not part of the commit.
-- **`orch init` writes a single-repo config by default, with no system-role overrides.** The single-repo template from `make-init-generic` loses its override block.
-- **Depends on: `make-init-generic`.** That change introduces the single-repo template and has to land first.
-- **Docs:**
-  - `docs/architecture.md` describes single-repo mode.
-  - `README.md` mentions that one repo can be its own workspace.
+- **This repo's `orch.toml`** has its override block removed, but not by this change's tickets. The file is tracked, and the running dispatcher rereads it from the main checkout: a dispatcher older than this change still needs the overrides. The block is removed on a `chore/` branch after the release that contains this change is installed.
+- **`orch init` writes a single-repo config by default, with no system-role overrides.** The single-repo template loses its override block and its `TODO(single-repo-mode)` comment.
+- **Docs:** `docs/architecture.md` describes single-repo mode. The README already describes a single-repo setup (`orch init` without `--workspace`) and needs no change.
 
 ## Capabilities
 
@@ -34,7 +31,7 @@ The dispatcher assumes the system repo is a separate coordination repo. Whenever
 
 ### Modified Capabilities
 
-None. There are no main specs yet. `make-init-generic` adds `workspace-init` as a change, not yet as a main spec. The requirement that `orch init` writes no system roles therefore lives in `workspace-config`.
+- `workspace-init`: the generated single-repo configuration defines no system roles and loads in single-repo mode (requirement "Generated single-repo configuration is complete").
 
 ## Impact
 
@@ -44,15 +41,15 @@ None. There are no main specs yet. `make-init-generic` adds `workspace-init` as 
   - `kinds.py`: `_plan_mitigations`, `_file_new_threats`, the answer attribution and `process_delegate`.
   - `state.py`: `add_pending_decision`.
   - `gitops.py`: `reference_dirs`.
-  - `templates/orch.toml` (from `make-init-generic`): the override block is removed.
+  - `templates/orch.toml`: the override block is removed.
 - Unchanged:
   - `loop.py`, which already matches roles by level.
   - `specs.py`, which already routes spec archiving by level.
   - Prompts: in single-repo mode the `$SYSTEM_REPO` and `$SYS_*` placeholders resolve to the repo itself, which is correct.
 - Tests:
   - a single-repo variant of the `workspace` fixture in `tests/conftest.py`
-  - a new `tests/test_single_repo.py`, including an end-to-end test of a one-repo workspace from `orch plan --change` to the archive
-  - `tests/test_init.py` (from `make-init-generic`): the generated config contains no system roles
+  - a new `tests/test_single_repo.py`, including an end-to-end test of a one-repo workspace from `orch plan --change` to the archive. It imports the OpenSpec helpers from `tests/test_openspec.py`, as `tests/test_flow.py` already does. Tests that start orch carry the `e2e` marker.
+  - `tests/test_init.py`: the generated config contains no system roles
   - the existing multi-repo tests must stay green unchanged
 - Compatibility: `orch.toml` gets no new keys and no key changes meaning. The result-file fields are untouched. The new validation error affects only configs that could not work before. One `added` changelog fragment and one `changed` fragment for the validation.
 - Out of scope: neutralising `$SYS_*` text in repo prompts, for example "system ADRs" wording that reads oddly in single-repo mode.

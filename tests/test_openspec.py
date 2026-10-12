@@ -5,7 +5,11 @@ from __future__ import annotations
 import json
 import subprocess
 
+import pytest
+
 from beads_orch import openspec, speckit
+
+pytestmark = pytest.mark.e2e
 
 LIVING = "# export\n\n### Requirement: CSV export\nThe system SHALL export cases as CSV.\n"
 PROPOSAL = "# Proposal: Add JSON export\n\n## Why\nConsumers need JSON.\n\n## Out of scope\nXML.\n"
