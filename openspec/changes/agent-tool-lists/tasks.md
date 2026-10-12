@@ -45,12 +45,13 @@
 
 ## 4. Codex
 
-- [ ] 4.1 Human task (the user runs it; it starts a real agent): run the spike of design Decision 6 in the devcontainer with the installed codex-cli. Record in the ticket's notes, per step, whether it worked and any error line:
+- [x] 4.1 Human task (the user runs it; it starts a real agent): run the spike of design Decision 6 in the devcontainer with the installed codex-cli. Record in the ticket's notes, per step, whether it worked and any error line:
   - the command `codex exec --dangerously-bypass-approvals-and-sandbox "<prompt>"` in a throwaway worktree;
   - with `ORCH_DB`, `ORCH_TICKET`, `ORCH_AGENT_CONFIG` and `BEADS_DIR` set;
   - a file edit, `bd list`, and `orch-agent ask --help` on `PATH`.
 
   Verify: the notes cover every step.
+  - Done 2026-10-12 by the user, codex-cli 0.162.1, model gpt-6.1-sol, in a detached throwaway worktree with the four variables set and `<data_dir>/bin` first on `PATH`. All four steps succeeded: the README edit, `bd list --limit 3` (read the real database, 4.5 s), `orch-agent ask --help`, and `git status --short` showing ` M README.md`. Results are in the notes of `beads-orch-32o`. No change to Decisions 4–5 needed.
 - [ ] 4.2 Add the `codex` strategy (provider `openai`, family `gpt`, no sessions, no patterns) and the default mapping of `codex` and `codex.exe` commands (design Decision 4). Depends on 4.1; adjust if the spike shows a problem.
   - Verify with unit and flow tests, covering the modified "Every tool has a strategy and a provider":
     - a `codex` command defaults to `codex` / `openai` / `gpt`;
