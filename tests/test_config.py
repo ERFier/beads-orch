@@ -6,7 +6,16 @@ import os
 
 import pytest
 
-from beads_orch.config import DEFAULT_GATE_SHELL, C, Config, ConfigError, is_system_level
+from beads_orch import config as config_mod
+from beads_orch.config import (
+    DEFAULT_GATE_SHELL,
+    C,
+    Config,
+    ConfigError,
+    is_system_level,
+    tool_provider,
+    tool_strategy,
+)
 
 BASE = """
 {general}
@@ -116,3 +125,104 @@ def test_is_system_level_false_for_repo_level(tmp_path):
 def test_is_system_level_false_without_level_key(tmp_path):
     _load_level(tmp_path, "")
     assert is_system_level("sys") is False
+
+
+# ---------------------------------------------------------------- tool keys
+
+
+def tools_cfg(tmp_path, body):
+    p = write(tmp_path)
+    p.write_text(p.read_text(encoding="utf-8") + body, encoding="utf-8")
+    return p
+
+
+@pytest.mark.parametrize(
+    "cmd, expected",
+    [
+        (["claude", "-p", "{prompt}", "--model", "opus"], "claude-code"),
+        (["/usr/local/bin/claude", "-p"], "claude-code"),
+        (["C:\\tools\\claude.exe", "-p"], "claude-code"),
+        (["claude.EXE"], "claude-code"),
+        (["opencode", "run", "{prompt}"], "generic"),
+        (["agent", "-p", "{prompt}"], "generic"),
+    ],
+)
+def test_tool_strategy_default(tmp_path, cmd, expected):
+    cfg = Config().load(tools_cfg(tmp_path, f"\n[tools.t]\ncmd = {cmd!r}\n".replace("'", '"')))
+    assert cfg.tools["t"]["cmd"] == cmd
+    assert tool_strategy("t", cfg) == expected
+
+
+def test_tool_strategy_explicit_and_global(tmp_path):
+    p = tools_cfg(tmp_path, '\n[tools.t]\ncmd = ["claude"]\nagent = "generic"\n')
+    cfg = Config().load(p)
+    assert tool_strategy("t", cfg) == "generic"
+    assert tool_provider("t", cfg) is None
+
+
+def test_tool_provider_value(tmp_path):
+    cfg = Config().load(tools_cfg(tmp_path, '\n[tools.t]\ncmd = ["x"]\nprovider = "acme"\n'))
+    assert tool_provider("t", cfg) == "acme"
+
+
+def test_tool_strategy_without_cmd(tmp_path):
+    cfg = Config().load(tools_cfg(tmp_path, "\n[tools.t]\n"))
+    assert tool_strategy("t", cfg) == "generic"
+
+
+def test_config_without_tools_loads(tmp_path):
+    assert Config().load(write(tmp_path)).tools == {}
+
+
+@pytest.mark.parametrize(
+    "flag", ["--session-id", "--resume", "-r", "--continue", "-c", "--session-id=x", "--resume=x"]
+)
+def test_session_flags_refused_for_claude_code(tmp_path, flag):
+    p = tools_cfg(tmp_path, f'\n[tools.cl]\ncmd = ["claude", "-p", "{flag}"]\n')
+    with pytest.raises(
+        ConfigError, match=r"\[tools\.cl\] cmd must not contain " + flag.split("=")[0]
+    ):
+        Config().load(p)
+    p = tools_cfg(tmp_path, f'\n[tools.cl]\ncmd = ["claude", "{flag}"]\nagent = "generic"\n')
+    Config().load(p)
+
+
+def test_non_string_cmd_elements_ignored(tmp_path):
+    Config().load(tools_cfg(tmp_path, '\n[tools.cl]\ncmd = ["claude", 1]\n'))
+
+
+@pytest.mark.parametrize(
+    "key, value", [("agent", "1"), ("agent", '""'), ("provider", "[]"), ("provider", '""')]
+)
+def test_bad_agent_provider_rejected(tmp_path, key, value):
+    p = tools_cfg(tmp_path, f'\n[tools.t]\ncmd = ["x"]\n{key} = {value}\n')
+    with pytest.raises(ConfigError, match=rf"\[tools\.t\] {key} must be a non-empty string"):
+        Config().load(p)
+
+
+def test_reload_runs_post_load_checks(tmp_path, capsys, monkeypatch):
+    p = write(tmp_path)
+    cfg = Config().load(p)
+
+    def check(c):
+        if "t" in c.tools:
+            raise ConfigError("nope")
+
+    monkeypatch.setattr(config_mod, "POST_LOAD_CHECKS", [check])
+    p.write_text(p.read_text(encoding="utf-8") + '\n[tools.t]\ncmd = ["x"]\n', encoding="utf-8")
+    os.utime(p, ns=(1, cfg._mtime_ns + 10**9))
+    cfg.reload_if_changed()
+    assert "config reload failed: nope" in capsys.readouterr().out
+    assert cfg.tools == {}
+
+
+def test_reload_rejects_invalid_agent(tmp_path, capsys):
+    p = write(tmp_path)
+    cfg = Config().load(p)
+    p.write_text(
+        p.read_text(encoding="utf-8") + '\n[tools.t]\ncmd = ["x"]\nagent = ""\n', encoding="utf-8"
+    )
+    os.utime(p, ns=(1, cfg._mtime_ns + 10**9))
+    cfg.reload_if_changed()
+    assert "config reload failed" in capsys.readouterr().out
+    assert cfg.tools == {}
