@@ -1,0 +1,1 @@
+A gate that already passed on the same tree and command is now skipped, at an attempt or at merge, and logged every time; set `reuse_gate_results = false` per repo to restore the old behaviour of running every gate.
