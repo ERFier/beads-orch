@@ -7,7 +7,9 @@ the dispatcher's home: runtime data goes to <home>/.orchestra/.
 from __future__ import annotations
 
 import os
+import re
 import tomllib
+from collections.abc import Callable
 from importlib import resources
 from pathlib import Path
 
@@ -73,6 +75,7 @@ class Config:
         self.gate_shell = list(self.general.get("gate_shell", DEFAULT_GATE_SHELL))
         self.roles = data["roles"]
         self.tools = data.get("tools", {})
+        _check_tool_keys(self.tools)
         self.notify = data.get("notify", {})
         self.plugins = data.get("plugins", {})
         self.system = self.workspace["system_repo"]
@@ -102,6 +105,8 @@ class Config:
             return
         try:
             fresh = Config().load(self.path)
+            for check in POST_LOAD_CHECKS:
+                check(fresh)
         except Exception as exc:  # noqa: BLE001
             log(f"config reload failed: {exc}")
             return
@@ -118,6 +123,51 @@ class Config:
 
 
 C = Config()
+
+# Checks run on a freshly loaded config before a reload replaces the current one;
+# `strategies` appends to it at import.
+POST_LOAD_CHECKS: list[Callable[[Config], None]] = []
+
+_SESSION_FLAGS = ("--session-id", "--resume", "-r", "--continue", "-c")
+
+
+def _strategy_name(t: dict) -> str:
+    """The tool's `agent` key, else `claude-code` for a claude program, else `generic`."""
+    if "agent" in t:
+        return t["agent"]
+    cmd = t.get("cmd") or [""]
+    prog = re.split(r"[/\\]", str(cmd[0]))[-1]
+    if prog == "claude" or (prog[:-4] == "claude" and prog[-4:].lower() == ".exe"):
+        return "claude-code"
+    return "generic"
+
+
+def _check_tool_keys(tools: dict) -> None:
+    for name, t in tools.items():
+        for key in ("agent", "provider"):
+            if key in t and not (isinstance(t[key], str) and t[key]):
+                raise ConfigError(
+                    f"orch.toml: [tools.{name}] {key} must be a non-empty string, got {t[key]!r}"
+                )
+        if _strategy_name(t) != "claude-code":
+            continue
+        for c in t.get("cmd") or []:
+            if isinstance(c, str) and (
+                c in _SESSION_FLAGS or c.startswith(("--session-id=", "--resume="))
+            ):
+                flag = c.split("=", 1)[0]
+                raise ConfigError(
+                    f"orch.toml: [tools.{name}] cmd must not contain {flag}: "
+                    "orch passes the session flags itself"
+                )
+
+
+def tool_strategy(tool: str, cfg: Config | None = None) -> str:
+    return _strategy_name((cfg or C).tools[tool])
+
+
+def tool_provider(tool: str, cfg: Config | None = None) -> str | None:
+    return (cfg or C).tools[tool].get("provider")
 
 
 def find_config(explicit: str | None = None) -> Path:
