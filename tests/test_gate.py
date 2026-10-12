@@ -512,3 +512,130 @@ def test_head_empty_without_repo(tmp_path):
     gitops.note_gate_commit(st, str(d))
     assert st["gate_ok"]["commit"] == ""
     gitops.note_gate_commit({"gate_ok": "x"}, str(d))  # malformed: no exception
+
+
+# --- rerun (ADR-0013 Decision 3) ---
+
+import subprocess as _sp  # noqa: E402
+
+
+class _R:
+    def __init__(self, rc, out="", err=""):
+        self.returncode, self.stdout, self.stderr = rc, out, err
+
+
+def _setup_gate(monkeypatch, replies, setup="", rerun="RERUN", shell=("bash", "-lc")):
+    """Patch gitops.sh with a scripted sequence; returns the recorded calls."""
+    calls = []
+    it = iter(replies)
+    repo = {"gate_setup": setup, "gate_rerun": rerun, "test_command": "CMD"}
+    monkeypatch.setattr(gitops.C, "repos", {"r": repo}, raising=False)
+    monkeypatch.setattr(gitops.C, "general", {"timeout_s": 7}, raising=False)
+    monkeypatch.setattr(gitops.C, "gate_shell", list(shell), raising=False)
+
+    def fake(argv, **kw):
+        calls.append((argv, kw))
+        if argv[0] == "git":
+            return _R(0, "abc\n")
+        r = next(it)
+        if isinstance(r, BaseException):
+            raise r
+        if callable(r):
+            r = r(kw)
+        return r
+
+    monkeypatch.setattr(gitops, "sh", fake)
+    return calls
+
+
+def _go(st=None):
+    return gitops.run_gate("r", {"id": "t-1"}, "/nowhere", st=st)
+
+
+def _mark_setup(kw):
+    open(kw["extra_env"]["ORCH_GATE_STATUS"], "w").write("setup")
+    return _R(1, "", "boom")
+
+
+def test_no_gate_rerun_runs_once(monkeypatch):
+    calls = _setup_gate(monkeypatch, [_R(1, "bad")], rerun="")
+    assert _go() == (False, "Acceptance gate failed (CMD):\nbad", "code")
+    assert len(calls) == 1
+
+
+def test_rerun_passes(monkeypatch):
+    calls = _setup_gate(monkeypatch, [_R(1, "bad"), _R(0)])
+    st = {}
+    assert _go(st) == (True, "", "code")
+    assert "gate_ok" not in st
+    gate_calls = [c for c in calls if c[0][0] == "bash"]
+    assert [c[0] for c in gate_calls] == [["bash", "-lc", "CMD"], ["bash", "-lc", "RERUN"]]
+    assert gate_calls[1][1]["timeout"] == 7 and gate_calls[1][1]["group"] is True
+
+
+@pytest.mark.parametrize(
+    "first",
+    [_R(127, "", "bash: foo: command not found"), _R(1, "", "bash: foo: command not found")],
+)
+def test_env_failure_is_not_rerun(monkeypatch, first):
+    calls = _setup_gate(monkeypatch, [first])
+    ok, _, kind = _go()
+    assert not ok and kind == "env" and len(calls) == 1
+
+
+def test_setup_failure_is_not_rerun(monkeypatch):
+    calls = _setup_gate(monkeypatch, [_mark_setup], setup="S")
+    ok, why, kind = _go()
+    assert (ok, kind) == (False, "env") and why.startswith("gate setup failed (exit 1)")
+    assert len(calls) == 1
+
+
+def test_timeout_is_not_rerun(monkeypatch):
+    calls = _setup_gate(monkeypatch, [_sp.TimeoutExpired("x", 1)])
+    assert _go() == (False, "Acceptance gate timed out (CMD)", "code")
+    assert len(calls) == 1
+
+
+def test_rerun_exit_5_is_failure(monkeypatch):
+    _setup_gate(monkeypatch, [_R(1, "a"), _R(5, "no tests")])
+    ok, why, kind = _go()
+    assert (ok, kind) == (False, "code")
+    assert why == "Acceptance gate failed (CMD):\na\nRerun failed (RERUN):\nno tests"
+
+
+def test_rerun_setup_failure_is_env(monkeypatch):
+    _setup_gate(monkeypatch, [_R(1, "a"), _mark_setup], setup="S")
+    ok, why, kind = _go()
+    assert (ok, kind) == (False, "env") and why.startswith("gate setup failed (exit 1)")
+
+
+def test_rerun_env_failure_message(monkeypatch):
+    _setup_gate(monkeypatch, [_R(1, "a"), _R(127, "", "bash: foo: command not found")])
+    ok, why, kind = _go()
+    assert (ok, kind) == (False, "env")
+    assert why.startswith("Acceptance gate failed (RERUN):\n")
+
+
+def test_rerun_timeout(monkeypatch):
+    _setup_gate(monkeypatch, [_R(1, "a"), _sp.TimeoutExpired("x", 1)])
+    ok, why, kind = _go()
+    assert (ok, kind) == (False, "code")
+    assert why == "Acceptance gate failed (CMD):\na\nRerun timed out (RERUN)"
+
+
+def test_tails_are_capped(monkeypatch):
+    out1 = "S1" + "x" * 9996 + "E1"
+    out2 = "S2" + "y" * 9996 + "E2"
+    _setup_gate(monkeypatch, [_R(1, out1), _R(1, out2)])
+    _, why, _ = _go()
+    assert "E1" in why and "E2" in why and "S1" not in why and "S2" not in why
+    assert len(why) < 2600
+
+
+def test_rerun_argv_ignores_first_output(monkeypatch):
+    calls = _setup_gate(monkeypatch, [_R(1, "--deselect z $(touch pwned)"), _R(0)], setup="S")
+    assert _go() == (True, "", "code")
+    assert calls[1][0] == ["bash", "-lc", gate_script("S", "RERUN")]
+    assert (
+        calls[0][1]["extra_env"]["ORCH_GATE_STATUS"] != calls[1][1]["extra_env"]["ORCH_GATE_STATUS"]
+    )

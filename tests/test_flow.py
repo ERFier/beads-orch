@@ -3133,3 +3133,43 @@ def test_untracked_file_forces_rerun_ignored_file_does_not(workspace, tmp_path):
     (Path(wt) / "new.txt").write_text("x\n")
     assert "checkout" in ws.orch("approve", tid)
     assert _gate_runs(counter) == 2  # untracked, not ignored: runs
+
+
+def _once_fail(tmp_path, name="once"):
+    return f"test -f {tmp_path}/{name} || {{ touch {tmp_path}/{name}; exit 1; }}"
+
+
+def test_attempt_gate_passing_on_rerun_counts_no_attempt(workspace, tmp_path):
+    ws = workspace()
+    _set_toolkit_keys(ws, 'test_command = "true"\ngate_rerun = "true"')
+    tid = _docs_ticket(ws, _once_fail(tmp_path))
+    ws.orch("run", "--once")
+    assert (tmp_path / "once").exists()
+    assert "ready-to-merge" in ws.issues("csaf-toolkit")[tid]["labels"]
+    st = _state_ticket(ws, "csaf-toolkit", tid)
+    assert st["attempts"] == 0
+    assert "gate_ok" not in st
+
+
+def test_merge_gate_passing_on_rerun_merges(workspace, tmp_path):
+    ws = workspace()
+    _set_toolkit_keys(ws, f'test_command = "{_once_fail(tmp_path)}"\ngate_rerun = "true"')
+    tid = _docs_ticket(ws, "true")
+    ws.orch("run", "--once")
+    assert not (tmp_path / "once").exists()
+    out = ws.orch("approve", tid)
+    assert (tmp_path / "once").exists()
+    assert "merged into" in out
+    assert ws.issues("csaf-toolkit")[tid]["status"] == "closed"
+
+
+def test_gate_failing_twice_reports_both_tails(workspace):
+    ws = workspace()
+    _set_toolkit_keys(ws, 'test_command = "true"\ngate_rerun = "echo second-run; false"')
+    tid = _docs_ticket(ws, "echo first-run; false")
+    ws.orch("run", "--once")
+    st = _state_ticket(ws, "csaf-toolkit", tid)
+    assert st["attempts"] >= 1
+    history = "\n".join(st["history"])
+    assert "first-run" in history
+    assert "Rerun failed (echo second-run; false):\nsecond-run" in history
