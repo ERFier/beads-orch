@@ -22,7 +22,25 @@ from .config import C, base_of, level_of, repo_path, root_of, tool_strategy
 from .failures import classify_agent
 from .gitops import RESULT_NAME
 from .state import decisions_text, memories_text, q_all
-from .util import log, sh
+from .util import git, log, sh
+
+GIT_CHECK_TIMEOUT_S = 30
+
+
+def worktree_changed(cwd) -> bool:
+    """Tell whether the run's own git working directory has uncommitted changes (REQ-73).
+
+    Fails closed: a failing, slow or missing git, or a top level other than `cwd`, is "not
+    changed". Only "status output empty or not" is used.
+    """
+    try:
+        top = git("rev-parse", "--show-toplevel", cwd=cwd, check=False, timeout=GIT_CHECK_TIMEOUT_S)
+        if top.returncode != 0 or Path(top.stdout.strip()).resolve() != Path(cwd).resolve():
+            return False
+        st = git("status", "--porcelain", cwd=cwd, check=False, timeout=GIT_CHECK_TIMEOUT_S)
+        return st.returncode == 0 and bool(st.stdout.strip())
+    except (OSError, subprocess.TimeoutExpired):
+        return False
 
 
 def repos_overview():
