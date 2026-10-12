@@ -83,6 +83,8 @@ def note_run(st, meta):
         st["history"].append(meta["leftovers"])
     if meta.get("restored"):
         st["history"].append(meta["restored"])
+    if meta.get("session"):
+        st["session"] = {"tool": meta.get("tool"), "id": meta["session"]}
 
 
 # ------------------------------------------------------------------ work

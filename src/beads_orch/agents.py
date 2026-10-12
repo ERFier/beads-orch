@@ -16,8 +16,9 @@ from string import Template
 
 import beads_orch
 
+from . import hooks, strategies
 from .beads import HOLD_LABELS, bd, bd_env, issue, label_add, labels, set_status
-from .config import C, base_of, level_of, repo_path, root_of
+from .config import C, base_of, level_of, repo_path, root_of, tool_strategy
 from .failures import classify_agent
 from .gitops import RESULT_NAME
 from .state import decisions_text, memories_text, q_all
@@ -180,6 +181,23 @@ def restore_ticket(db: str, tid: str, before: tuple, keep_role_labels: bool) -> 
     return "Agent changed " + ", ".join(changes) + "; " + done
 
 
+_REQ76_KEYS = {"PATH", "BEADS_DIR", "ORCH_CONFIG", "VIRTUAL_ENV", "PYTHONHOME", "PYTHONPATH"}
+_ignored_env_keys: set[tuple[str, str]] = set()
+
+
+def _strategy_env(strategy):
+    """The strategy's extra environment without the keys orch owns (REQ-76), logged once each."""
+    out = {}
+    for key, value in strategy.env().items():
+        if key in _REQ76_KEYS or key.startswith("ORCH_"):
+            if (strategy.name, key) not in _ignored_env_keys:
+                _ignored_env_keys.add((strategy.name, key))
+                log(f"strategy {strategy.name}: ignored environment key {key}")
+            continue
+        out[key] = value
+    return out
+
+
 def run_agent(db, tool, prompt, cwd, tid, add_dirs=(), *, keep_role_labels=False):
     """Run one headless agent. Its only structured output is the result file, read as data.
 
@@ -187,7 +205,15 @@ def run_agent(db, tool, prompt, cwd, tid, add_dirs=(), *, keep_role_labels=False
     (from classify_agent); callers route env/tool failures to needs_human.
     """
     t = C.tools[tool]
-    cmd = [c.replace("{prompt}", prompt) for c in t["cmd"]]
+    strategy = hooks.STRATEGIES[tool_strategy(tool)]
+    session = str(uuid.uuid4())
+    try:
+        cmd = strategy.command(t["cmd"], prompt, session, False)
+        senv = _strategy_env(strategy)
+    except Exception as e:  # noqa: BLE001 - a plugin strategy must not stop the loop
+        log(f"{tid}: strategy {strategy.name} failed: {type(e).__name__}")
+        meta = {"kind": "tool", "tool": tool, "provider": strategies.provider_of(tool)}
+        return False, None, meta | {"session": None}
     for d in add_dirs if t.get("add_dir_flag") else ():
         cmd += [t["add_dir_flag"], str(d)]
     rf = Path(cwd) / RESULT_NAME
@@ -203,14 +229,19 @@ def run_agent(db, tool, prompt, cwd, tid, add_dirs=(), *, keep_role_labels=False
         raise InstallChanged(tid, f"fingerprint failed before the run: {type(e).__name__}") from e
     C.logs.mkdir(parents=True, exist_ok=True)
     logf = C.logs / f"{db}__{tid}__{tool}__{int(time.time())}.log"
-    log(f"{tid} ({db}): starting {tool}")
+    starting = f"starting {tool} (session {session})" if strategy.sessions else f"starting {tool}"
+    log(f"{tid} ({db}): {starting}")
     run_id = str(uuid.uuid4())
-    env = bd_env(db) | {
-        "ORCH_DB": db,
-        "ORCH_TICKET": tid,
-        "ORCH_AGENT_CONFIG": str(C.path),
-        "ORCH_RUN_ID": run_id,
-    }
+    env = (
+        senv
+        | bd_env(db)
+        | {
+            "ORCH_DB": db,
+            "ORCH_TICKET": tid,
+            "ORCH_AGENT_CONFIG": str(C.path),
+            "ORCH_RUN_ID": run_id,
+        }
+    )
     exc = None
     leftovers = []
     returncode = -1
@@ -268,7 +299,12 @@ def run_agent(db, tool, prompt, cwd, tid, add_dirs=(), *, keep_role_labels=False
         result_error = f"result file invalid: {e.msg} (line {e.lineno} column {e.colno})"
     has_result = res is not None
     rf.unlink(missing_ok=True)
-    meta = {"kind": classify_agent(exc, returncode, has_result, stderr, seconds)}
+    meta = {
+        "kind": classify_agent(exc, returncode, has_result, stderr, seconds),
+        "tool": tool,
+        "provider": strategies.provider_of(tool),
+        "session": session if strategy.sessions else None,
+    }
     if result_error:
         meta["result_error"] = result_error
         log(f"{tid}: {result_error}")
