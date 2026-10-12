@@ -665,8 +665,8 @@ def test_flaky_pass_logs_emits_and_notes(monkeypatch):
     monkeypatch.setitem(hooks.HOOKS, "gate_flaky", [handler])
     assert _go() == (True, "", "code")
     assert logged == ["t-1: gate flaky — failed, passed on rerun (CMD)"]
-    assert seen == [{"db": "r", "ticket": {"id": "t-1"}, "command": "CMD", "output": "x" * 1200}]
-    assert notes == [("r", "t-1", "CMD", "x" * 1200)]
+    assert seen == [{"db": "r", "ticket": {"id": "t-1"}, "command": "CMD", "output": "x" * 2000}]
+    assert notes == [("r", "t-1", "CMD", "x" * 2000)]
 
 
 def test_flaky_pass_with_st_does_not_record_gate_ok(monkeypatch):
