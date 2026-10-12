@@ -23,7 +23,16 @@ from .beads import (
     labels,
     open_issues,
 )
-from .config import CONFIG_NAME, C, ConfigError, all_dbs, base_of, find_config, root_of
+from .config import (
+    CONFIG_NAME,
+    C,
+    ConfigError,
+    all_dbs,
+    base_of,
+    find_config,
+    is_system_level,
+    root_of,
+)
 from .gitops import MERGE_HOLD_KINDS, do_merge, hold_after_env_fault, reopen_after_merge_failure
 from .hooks import load_plugins
 from .notify import notify
@@ -146,7 +155,7 @@ def cmd_plan(a):
     db = a.repo or C.system
     if db not in C.repos:
         sys.exit(f"Unknown repo {db!r}.")
-    role = "system-plan" if db == C.system else "plan"
+    role = "system-plan" if is_system_level(db) else "plan"
     folder = a.spec or (f"openspec/changes/{a.change}" if a.change else None)
     if not folder:
         if not text.strip():
@@ -216,7 +225,7 @@ def cmd_ask(a):
             return
     answerer = "opus" if a.answerer == "system" and db == C.system else a.answerer
     lbl = {
-        "opus": "role:answer-system" if db == C.system else "role:answer-opus",
+        "opus": "role:answer-system" if is_system_level(db) else "role:answer-opus",
         "human": "answer:human",
         "system": "answer:system",
     }[answerer]
