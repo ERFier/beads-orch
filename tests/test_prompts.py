@@ -234,14 +234,19 @@ def test_gate_result_wordings():
     assert "passed on rerun after a failure on abc1234" in rerun
     assert "flaky-tests ticket" in rerun
     none = "No acceptance gate ran for this ticket"
+    no_rerun = {k: v for k, v in ok.items() if k != "rerun"}
+    no_passed = {k: v for k, v in ok.items() if k != "passed"}
     for st in (
         {},
         {"last_gate": "x"},
-        {"last_gate": {"command": "t", "commit": sha, "passed": True}},
+        {"last_gate": no_rerun},
+        {"last_gate": no_passed},
+        {"last_gate": ok | {"passed": False}},
+        {"last_gate": ok | {"passed": False, "commit": ""}},
+        {"last_gate": ok | {"commit": ""}},
+        {"last_gate": ok | {"rerun": "yes"}},
         {"last_gate": ok | {"command": ""}},
     ):
-        assert gate_result(st).startswith(none) or "rerun" not in gate_result(st)
-    for st in ({}, {"last_gate": "x"}, {"last_gate": ok | {"command": ""}}):
         assert gate_result(st).startswith(none)
 
 

@@ -326,8 +326,12 @@ def gate_result(st: dict) -> str:
     none = "No acceptance gate ran for this ticket (role without tests or repo without a gate)."
     if not isinstance(last, dict):
         return none
-    cmd, commit, rerun = last.get("command"), last.get("commit"), last.get("rerun")
-    if not isinstance(cmd, str) or not cmd or not isinstance(commit, str):
+    if not {"command", "commit", "passed", "rerun"} <= last.keys():
+        return none
+    cmd, commit, rerun = last["command"], last["commit"], last["rerun"]
+    if not isinstance(cmd, str) or not cmd or not isinstance(commit, str) or not commit:
+        return none
+    if last["passed"] is not True or not isinstance(rerun, bool):
         return none
     short = commit[:7]
     if rerun is True:
