@@ -76,7 +76,8 @@ Details and rationale: [ADR-0011](adr/0011-gate-setup-and-gate-shell.md) and [AD
 | `gitops.py` | worktrees, snapshot, commit conventions, acceptance gate, merge |
 | `agents.py` | prompt rendering, ticket context, headless agent runs, result file |
 | `kinds.py` | built-in processors: `work`, `review`, `answer`, `plan`, `replan`, `delegate` |
-| `hooks.py` | the kind registry, events (including `gate_flaky`), plugin loading |
+| `hooks.py` | the kind registry, the strategy registry, events (including `gate_flaky`), plugin loading |
+| `strategies.py` | the agent strategies `generic` and `claude-code`, `Failure`, `parse_reset`, `provider_of`, `validate_strategies`; registry in `hooks.STRATEGIES` |
 | `notify.py` | ntfy, or a `notify` hook |
 | `specs.py` | spec folders: `Spec:` lines, format detection, coverage, per-folder records, delta plans, finishing folders |
 | `openspec.py`, `speckit.py` | format adapters: task parsing, titles, the planner's input section (Spec Kit: also the constitution) |
@@ -86,7 +87,7 @@ Details and rationale: [ADR-0011](adr/0011-gate-setup-and-gate-shell.md) and [AD
 | `cli.py` | `orch` commands |
 | `agentcli.py` | the `orch-agent` subcommands `ask`, `backlog`, `result`; loads the run's config from `ORCH_AGENT_CONFIG`; delegates to `cli.cmd_ask`/`cmd_backlog` (ADR-0007); free text also from stdin (ADR-0008) |
 
-Dependency direction: `config`/`util` ← `beads` ← `state` ← `gitops` ← `agents` ← `kinds` ← `loop` ← `cli` ← `agentcli`. `hooks` and `notify` sit beside `state`. `failures` sits beside `config`/`util` (stdlib only) and is used by `gitops`, `agents` and `kinds`. `preflight` depends on `config`/`util` and is used by `cli` (`cmd_run` and the `cmd_approve` shell check). `agentcli` is the top of the order: it imports `cli` and `config`, and nothing imports it (it is reached only through the generated `<data_dir>/bin/orch-agent` wrapper as `python -P -m beads_orch.agentcli`, with the running package's import directory pinned as `PYTHONPATH` for that process only and the cwd kept off `sys.path`; ADR-0007, ADR-0009, ADR-0010).
+Dependency direction: `config`/`util` ← `beads` ← `state` ← `gitops` ← `agents` ← `kinds` ← `loop` ← `cli` ← `agentcli`. `hooks` and `notify` sit beside `state`. `strategies` sits beside `hooks` and is used by `agents`, `kinds`, `loop` and `cli`. `failures` sits beside `config`/`util` (stdlib only) and is used by `gitops`, `agents` and `kinds`. `preflight` depends on `config`/`util` and is used by `cli` (`cmd_run` and the `cmd_approve` shell check). `agentcli` is the top of the order: it imports `cli` and `config`, and nothing imports it (it is reached only through the generated `<data_dir>/bin/orch-agent` wrapper as `python -P -m beads_orch.agentcli`, with the running package's import directory pinned as `PYTHONPATH` for that process only and the cwd kept off `sys.path`; ADR-0007, ADR-0009, ADR-0010).
 
 ## State
 
@@ -136,6 +137,7 @@ The dispatcher gives an agent:
 - a prompt (role prompt + project role notes + ticket context),
 - a working directory,
 - the environment variables `ORCH_DB`, `ORCH_TICKET`, `BEADS_DIR`, `ORCH_AGENT_CONFIG` and `ORCH_RUN_ID`, with `<data_dir>/bin` (the `orch-agent` wrapper) first on `PATH`. `ORCH_CONFIG` is not passed (see "Agent environment" in [extending.md](extending.md)).
+- a session id: each run gets one. Tools with the `claude-code` strategy (the default for a `claude` program; `agent = "generic"` opts out) get `--session-id <uuid>` on the command and `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1` in the environment. Strategy variables cannot override `ORCH_*`, `BEADS_DIR`, `PATH` or the scrubbed names.
 
 The agent answers with `.orch-result.json` in its working directory. Known fields:
 - `status`: `done`, `failed`, `defect`, `approved` or `changes_requested`
@@ -263,6 +265,7 @@ See [security/threat-model.md](security/threat-model.md). In short:
 - **Partly trusted:** prompts and role notes, which are reviewed in their repos.
 - **Untrusted:** agent output, ticket text written by agents, memories, and everything agents read.
 - **Accepted risk and deployment assumption:** a ticket's `TEST:` line runs via the configured gate shell (`[general] gate_shell`, default `bash -lc`) in the ticket's worktree with the dispatcher's rights, and the dispatcher is assumed to run in a container or VM with only the workspace mounted. Workspace owners find both, plus "keep `[workspace] root` relative" and "local filesystem only", in the README section [Security assumptions](../README.md#security-assumptions).
+- **Strategy matching (ADR-0015):** agent output is matched only by built-in strategies, on fixed positions with anchored patterns of observed messages (`claude-code`: the sole non-empty stdout line). Matched text is data only: it is never executed or used as an argument.
 - **Scrubbed agent environment (ADR-0007):** agents run without `ORCH_CONFIG`, `VIRTUAL_ENV`, `PYTHONHOME`, `PYTHONPATH` and orch's scripts directory on `PATH`; they call back only through the `orch-agent` wrapper.
 - **Refusal guard (ADR-0007):** inside an agent run, the dispatcher commands `run`, `plan`, `approve`, `answer` and `notify` refuse to act when the resolved config path is the run's own `orch.toml`.
 
