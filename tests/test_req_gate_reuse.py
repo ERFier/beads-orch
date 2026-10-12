@@ -283,10 +283,10 @@ def test_req47_e_tree_failure_runs_gate_and_writes_no_record(repo, cfg, monkeypa
     monkeypatch.setattr(gitops, "sh", broken)
     assert gitops.gate_tree(str(repo)) is None
     st2 = {"gate_ok": dict(st["gate_ok"])}
-    before = json.dumps(st2, sort_keys=True)
+    before = json.dumps(st2["gate_ok"], sort_keys=True)
     assert gitops.run_gate("db", _issue(), str(repo), st=st2)[0] is True
     assert len(calls) == 2
-    assert json.dumps(st2, sort_keys=True) == before
+    assert json.dumps(st2["gate_ok"], sort_keys=True) == before  # last_gate is separate
     st3: dict = {}
     gitops.run_gate("db", _issue(), str(repo), st=st3)
     assert "gate_ok" not in st3
@@ -327,11 +327,12 @@ def test_req47_g_merge_with_untracked_file_runs_and_records_nothing(repo, cfg, m
 def test_req48_b_failing_run_on_other_tree_keeps_record_byte_identical(repo, cfg):
     st: dict = {}
     assert gitops.run_gate("db", _issue(), str(repo), st=st)[0] is True
-    before = json.dumps(st, sort_keys=True)
+    before = json.dumps(st["gate_ok"], sort_keys=True)
     assert st["gate_ok"]["tree"]
     (repo / "b.txt").write_text("b\n")
     assert gitops.run_gate("db", _issue("false"), str(repo), st=st)[0] is False
-    assert json.dumps(st, sort_keys=True) == before
+    assert json.dumps(st["gate_ok"], sort_keys=True) == before
+    assert st["last_gate"]["passed"] is False  # the attempt outcome is recorded separately
 
 
 def test_req48_c_timeout_writes_no_record(repo, cfg, monkeypatch):
