@@ -14,7 +14,10 @@ from beads_orch.strategies import ClaudeCode, Generic, parse_reset, sanitise
 SESSION = "You've hit your session limit · resets 4:20pm (Europe/Berlin)"
 WEEKLY = "You've hit your weekly limit · resets Oct 11, 12pm (Europe/Berlin)"
 REFUSED = "API Error: Unable to connect to API (ConnectionRefused)"
-SOCKET = "API Error: The socket connection was closed unexpectedly. (ECONNRESET)"
+SOCKET = (
+    "API Error: The socket connection was closed unexpectedly. "
+    "For more information, pass `verbose: true` in the second argument to fetch()"
+)
 LITERALS = [(SESSION, "quota"), (WEEKLY, "quota"), (REFUSED, "network"), (SOCKET, "network")]
 NOW = datetime(2026, 10, 9, 8, 0, tzinfo=UTC)
 
