@@ -7,6 +7,10 @@ inherited by the `orch` subprocess through the environment.
 
 REQ-52 (e), the `orch backlog` deduplication, needs no new test: the unchanged tests of
 `orch backlog` in tests/test_agentcli.py and tests/test_flow.py cover it.
+
+Defect beads-orch-ul6: in a flow the gate passes only a 1200-character tail to the flaky note, so
+REQ-52 (b) ("exactly the last 2000") holds for `flaky_note` but not end to end; the flow test is a
+strict xfail that turns red once the defect is fixed.
 """
 
 from __future__ import annotations
@@ -204,7 +208,7 @@ def test_req52_a_hostile_output_is_one_argv_element(workspace, tmp_path, monkeyp
     assert not list(tmp_path.rglob("pwned"))
 
 
-def test_req52_b_five_thousand_characters_keep_the_last_2000(workspace, tmp_path, monkeypatch):
+def test_req52_b_flaky_note_keeps_the_last_2000(workspace, tmp_path, monkeypatch):
     ws = workspace()
     C.__init__()
     C.load(ws.sys / "orch.toml")
@@ -217,6 +221,24 @@ def test_req52_b_five_thousand_characters_keep_the_last_2000(workspace, tmp_path
     assert call[3].endswith("\n```\n" + tail[-2000:] + "\n```")
     assert "a" not in call[3].split("```\n", 1)[1]
     assert ws.issues(DB)[nid]["notes"] == call[3]
+
+
+@POSIX
+@e2e
+@pytest.mark.xfail(strict=True, reason="beads-orch-ul6: flow passes a 1200-character tail")
+def test_req52_b_flow_five_thousand_characters_keep_the_last_2000(workspace, tmp_path, monkeypatch):
+    ws = _flaky_workspace(workspace)
+    long = tmp_path / "long.txt"
+    text = "a" * 3000 + "".join(str(n % 10) for n in range(2000))
+    long.write_text(text)
+    log = tmp_path / "bd.log"
+    monkeypatch.setenv("FAKE_BD_LOG", str(log))
+    tid = _docs_ticket(ws, _once_fail(tmp_path, prefix=f"cat {long}; "))
+    ws.orch("run", "--once")
+    assert _passed(ws, tid)
+    (call,) = _note_calls(log)
+    fenced = call[3].split("```\n", 1)[1].rsplit("\n```", 1)[0]
+    assert fenced == text[-2000:]
 
 
 @e2e
