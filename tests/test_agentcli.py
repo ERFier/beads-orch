@@ -17,8 +17,10 @@ from beads_orch import agentcli, cli
 SRC = str(Path(__file__).resolve().parents[1] / "src")
 
 
-def run_agentcli(cwd, *args, data=b"", config="unused.toml", db="csaf-toolkit"):
+def run_agentcli(cwd, *args, data=b"", config="unused.toml", db="csaf-toolkit", extra_env=None):
     env = os.environ | {"PYTHONPATH": SRC, "ORCH_DB": db}
+    env.pop("ORCH_RESULT_FILE", None)
+    env.update(extra_env or {})
     if config is None:
         env.pop("ORCH_AGENT_CONFIG", None)
     else:
@@ -208,6 +210,69 @@ def test_result_replaces_symlink(tmp_path):
     assert linked.read_bytes() == b"unchanged"
 
 
+@pytest.mark.parametrize(
+    "rel",
+    [
+        "rel/.orch-result.json",
+        "result.json",
+        ".orch-result.json.bak",
+        "missing/.orch-result.json",
+        "file-not-dir/.orch-result.json",
+    ],
+)
+def test_result_file_rejected(tmp_path, rel):
+    (tmp_path / "file-not-dir").write_bytes(b"x")
+    existing = tmp_path / ".orch-result.json"
+    existing.write_bytes(b"previous\n")
+    value = rel if rel.startswith("rel/") else str(tmp_path / rel)
+    before = set(tmp_path.iterdir())
+    r = run_agentcli(tmp_path, "result", "--status", "done", extra_env={"ORCH_RESULT_FILE": value})
+    assert r.returncode == 2
+    err = r.stderr.decode()
+    assert "ORCH_RESULT_FILE" in err
+    assert value not in err
+    assert existing.read_bytes() == b"previous\n"
+    assert set(tmp_path.iterdir()) == before
+
+
+def test_result_file_valid_from_other_cwd(workspace, tmp_path):
+    ws = workspace()
+    repo = ws.root / "csaf-toolkit"
+    target = tmp_path / ".orch-result.json"
+    r = run_agentcli(
+        repo, "result", "--status", "done", extra_env={"ORCH_RESULT_FILE": str(target)}
+    )
+    assert r.returncode == 0, r.stderr
+    assert json.loads(target.read_bytes()) == {"status": "done"}
+    assert not (repo / ".orch-result.json").exists()
+
+
+@pytest.mark.parametrize("value", [None, ""])
+def test_result_file_unset_or_empty_uses_git_top_level(workspace, value):
+    ws = workspace()
+    repo = ws.root / "csaf-toolkit"
+    subdir = repo / "src" / "x"
+    subdir.mkdir(parents=True)
+    extra = None if value is None else {"ORCH_RESULT_FILE": value}
+    r = run_agentcli(subdir, "result", "--status", "done", extra_env=extra)
+    assert r.returncode == 0, r.stderr
+    assert json.loads((repo / ".orch-result.json").read_bytes()) == {"status": "done"}
+
+
+def test_result_file_symlink_replaced(tmp_path):
+    linked = tmp_path / "t"
+    linked.write_bytes(b"unchanged")
+    target = tmp_path / ".orch-result.json"
+    target.symlink_to(linked)
+    r = run_agentcli(
+        tmp_path, "result", "--status", "done", extra_env={"ORCH_RESULT_FILE": str(target)}
+    )
+    assert r.returncode == 0, r.stderr
+    assert not target.is_symlink()
+    assert json.loads(target.read_bytes()) == {"status": "done"}
+    assert linked.read_bytes() == b"unchanged"
+
+
 @pytest.mark.parametrize("error", [FileNotFoundError("git"), OSError("unavailable")])
 def test_git_failure_falls_back_to_cwd(tmp_path, monkeypatch, error):
     def fail(*args, **kwargs):
@@ -216,7 +281,7 @@ def test_git_failure_falls_back_to_cwd(tmp_path, monkeypatch, error):
         raise error
 
     monkeypatch.setattr(agentcli.util, "git", fail)
-    assert agentcli.result_target(tmp_path) == tmp_path / ".orch-result.json"
+    assert agentcli.result_target(tmp_path, {}) == tmp_path / ".orch-result.json"
 
 
 @pytest.mark.parametrize("failure", ["serialize", "write", "replace"])
