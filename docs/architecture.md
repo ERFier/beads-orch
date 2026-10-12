@@ -20,6 +20,44 @@ flowchart LR
 3. Pick the first ready ticket (system DB first) whose role belongs to that DB's level and that carries no hold label.  A ticket that is not an epic and has an open descendant (an open issue whose id starts with `<id>.`) is skipped and logged once, so a replanned original waits for its sub-tickets.
 4. Call the processor registered for the role's `kind`.
 
+## A ticket's life
+
+The rule: **orch's deterministic Python runs every gate, decides pass or fail, commits and merges.** Agents (models) write code, tests and review verdicts. They run tests only because their prompts say so, and orch never relies on those runs: it re-runs the gate itself and reads only its exit status. The table follows one implementation ticket (kind `work`) from dispatch to merge.
+
+| Step | Who | What | Tests |
+|---|---|---|---|
+| 1. Dispatch | orch (Python): `loop.run`, `kinds.process_work` | Picks the ticket, sets it `in_progress`, creates or reuses its worktree and merges the base branch into the feature branch (a conflict goes to the agent as a finding) | none |
+| 2. Implement | agent (model): the role's `worker.md` or `tester.md` | Writes code and tests, answers with `.orch-result.json` ([Agent contract](#agent-contract)) | The prompt tells it to run the ticket's `TEST:` line and fix failures; the repo's `AGENTS.md` (must-do 2) asks for the full gate when run interactively. orch ignores these runs |
+| 3. Attempt gate | orch (Python): `gitops.run_gate` | Runs the gate in the worktree through the gate shell, `gate_setup` first | `TEST:` line, else `attempt_test_command`, else `test_command`; skipped when the tree and command already passed; one rerun with `gate_rerun`. A `code` failure counts an attempt and reopens the ticket; an `env` failure adds `needs-human`. See [Attempt gate and merge gate](#attempt-gate-and-merge-gate), [Gate reuse](#gate-reuse), [Gate rerun and flaky tests](#gate-rerun-and-flaky-tests) and [Failure classification](#failure-classification) |
+| 4. Commit and review ticket | orch (Python): `gitops.commit_all`, `kinds.process_work` | Commits with the project's commit conventions and creates the review ticket (`review_role`; `security_review_role` for `security-sensitive` tickets). Without a `review_role` it goes straight to step 6 | none |
+| 5. Review | agent (model): `reviewer.md` or `security-review.md` | Reviews the diff and answers `approved` or `changes_requested`. Afterwards orch resets the worktree (`git reset --hard`, `git clean -fd`): reviewers never change code | None required: the prompt hands the reviewer `$GATE_RESULT` (the outcome of step 3) and says not to rerun the full suite; single tests only as evidence for a finding |
+| 6. Approval | orch (Python): `gitops.merge_or_hold`, `cli.cmd_approve` | `approved`: with `require_approval = false` merges right away, else adds `ready-to-merge` and waits for the human's `orch approve`. Both paths call the same `do_merge` | none |
+| 7. Merge | orch (Python): `gitops.do_merge` | Checks for open sub-tickets, merges the base branch into the feature branch again, runs the merge gate, checks the main checkout, runs `git merge --no-ff`, closes the ticket and removes the worktree. Failure kinds and their treatment: [Merge failures](#merge-failures-do_merge) | Merge gate: `test_command`, else the `TEST:` line; skipped when the exact tree already passed |
+
+Notes:
+
+- **No tests, no review.** A role with `run_tests = false` skips step 3 (`$GATE_RESULT` then says no gate ran) and, when `review_role` is empty, step 5. Only the merge gate of step 7 runs.
+- **Tester `defect`.** When the tester's tests expose a bug in production code it answers `defect`. orch commits the tests, creates a `Fix defect found by <ticket>` ticket for `impl-complex` and makes the tester ticket depend on it. The tests stay and the fix must make them pass; the tester ticket then continues with a "Complete tests after defect fix" commit.
+- **`changes_requested`.** The findings go back to the implementer's ticket, which is reopened for another round of steps 2 to 5. After `max_review_rounds` the ticket escalates to the role's `escalate_to`, or to `needs-human` when there is none.
+- **No gate for other kinds.** `plan`, `replan`, `answer` and `delegate` tickets run no gate and no review; they create tickets or answers instead of code.
+- **Dispatch loop.** `orch run` repeats this for every ready ticket; see [Dispatcher lifecycle](#dispatcher-lifecycle).
+
+### How often the full suite runs
+
+For an implementation ticket without findings the full suite runs at most twice, both times by orch:
+
+1. the attempt gate (step 3), which runs the full suite only when no narrower `TEST:` line or `attempt_test_command` applies;
+2. the merge gate (step 7) with `test_command`, which is skipped when the worktree tree and the command match a passed gate.
+
+The agent's own runs in step 2 come on top of that, and reviewers run nothing in full. Every extra attempt or review round repeats step 3, and a merge after a changed base repeats step 7. What changes the count:
+
+- `attempt_test_command` (per repo): a cheaper attempt gate, so the full suite runs at the merge gate only. The merge gate is never narrowed.
+- `reuse_gate_results` (per repo, default `true`): `false` always runs the gate, even for an unchanged tree.
+- `gate_rerun` (per repo): reruns a failed gate once, with a command meant to rerun only what failed; empty means no rerun.
+- `$GATE_RESULT`: spares the reviewer a third full run.
+
+Details and rationale: [ADR-0011](adr/0011-gate-setup-and-gate-shell.md) and [ADR-0013](adr/0013-gate-stages-reuse-and-rerun.md).
+
 ## Modules
 
 | Module | Responsibility |

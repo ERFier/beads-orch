@@ -43,6 +43,19 @@ def _check_gate_keys(general: dict, repos: dict) -> None:
             )
 
 
+def _check_workspace_structure(system: str, repos: dict) -> None:
+    """A repo-level system repo means single-repo mode: no other repo allowed (ADR-0014)."""
+    entry = repos.get(system)
+    if not isinstance(entry, dict) or len(repos) <= 1:
+        return
+    if entry.get("level", "repo") == "repo":
+        raise ConfigError(
+            f"orch.toml: system_repo '{system}' has level \"repo\": that is single-repo mode "
+            f"and allows only one repo. Set level = \"system\" for '{system}' or remove the "
+            "other repos."
+        )
+
+
 class Config:
     """Loaded once per process by `load()`; all modules read it through `C`."""
 
@@ -63,6 +76,7 @@ class Config:
         self.notify = data.get("notify", {})
         self.plugins = data.get("plugins", {})
         self.system = self.workspace["system_repo"]
+        _check_workspace_structure(self.system, self.repos)
         ws = self.workspace
         self.root = (self.home / ws.get("root", "..")).resolve()
         self.wt_root = self.root / ws.get("worktree_root", ".orch-worktrees")
@@ -133,6 +147,13 @@ def base_of(db: str) -> str:
 
 def level_of(db: str) -> str:
     return C.repos[db].get("level", "repo")
+
+
+# Level decisions ("does this repo route to system roles?") use is_system_level(db).
+# Identity uses ("which repo coordinates?": all_dbs order, question mirrors, the
+# $SYSTEM_* placeholders, the default repo of `orch plan`) keep using C.system.
+def is_system_level(db: str) -> bool:
+    return level_of(db) == "system"
 
 
 def all_dbs() -> list[str]:

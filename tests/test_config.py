@@ -6,7 +6,7 @@ import os
 
 import pytest
 
-from beads_orch.config import DEFAULT_GATE_SHELL, Config, ConfigError
+from beads_orch.config import DEFAULT_GATE_SHELL, C, Config, ConfigError, is_system_level
 
 BASE = """
 {general}
@@ -96,3 +96,23 @@ def test_new_gate_keys_rejected_on_reload(tmp_path, capsys, key, value):
     assert "config reload failed" in capsys.readouterr().out
     assert cfg.repos["sys"]["attempt_test_command"] == "a"
     assert cfg.repos["sys"]["gate_rerun"] == "r"
+
+
+def _load_level(tmp_path, repo):
+    C.__init__()
+    C.load(write(tmp_path, repo=repo))
+
+
+def test_is_system_level_true_for_system_level(tmp_path):
+    _load_level(tmp_path, 'level = "system"')
+    assert is_system_level("sys") is True
+
+
+def test_is_system_level_false_for_repo_level(tmp_path):
+    _load_level(tmp_path, 'level = "repo"')
+    assert is_system_level("sys") is False
+
+
+def test_is_system_level_false_without_level_key(tmp_path):
+    _load_level(tmp_path, "")
+    assert is_system_level("sys") is False
