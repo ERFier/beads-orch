@@ -3313,3 +3313,146 @@ def test_gate_efficiency_end_to_end(workspace, tmp_path):
     assert "gate skipped, passed on" in out
     assert _gate_runs(merge) == 1
     assert ws.issues("csaf-toolkit")[tid]["status"] == "closed"
+
+
+# ------------------------------------------------------------------ strategy commands and env
+
+
+DUMP_HOOK = (
+    "import json, os, sys\n"
+    "with open({dump!r}, 'a') as f:\n"
+    "    f.write(json.dumps({{'argv': sys.argv, 'env': dict(os.environ)}}) + '\\n')\n"
+)
+
+LEAKY_PLUGIN = """
+from beads_orch import hooks
+from beads_orch.strategies import Strategy
+
+
+@hooks.strategy("leaky")
+class Leaky(Strategy):
+    name = "leaky"
+
+    def env(self):
+        return {
+            "ORCH_DB": "x", "BEADS_DIR": "/tmp", "PYTHONPATH": "/evil",
+            "ORCH_CONFIG": "/evil.toml", "PATH": "/x", "FOO": "1",
+        }
+
+
+@hooks.strategy("broken")
+class Broken(Strategy):
+    name = "broken"
+
+    def command(self, cmd, prompt, session, resume):
+        raise RuntimeError("boom")
+"""
+
+
+def _strategy_ws(workspace, tmp_path, agent, plugin=False):
+    ws = workspace(plugin_files=["plugins/s.py"] if plugin else ())
+    if plugin:
+        (ws.sys / "plugins").mkdir()
+        (ws.sys / "plugins" / "s.py").write_text(LEAKY_PLUGIN)
+    toml = ws.sys / "orch.toml"
+    text = toml.read_text(encoding="utf-8")
+    for tool in ("fake", "qwen"):  # impl-simple runs on qwen, its review on fake
+        text = text.replace(f"[tools.{tool}]\n", f'[tools.{tool}]\nagent = "{agent}"\n', 1)
+    toml.write_text(text, encoding="utf-8")
+    dump = tmp_path / "dump.jsonl"
+    hook = tmp_path / "hook.py"
+    hook.write_text(DUMP_HOOK.format(dump=str(dump)))
+    return ws, hook, dump
+
+
+def _dumps(dump):
+    if not dump.exists():
+        return []
+    return [json.loads(x) for x in dump.read_text().splitlines()]
+
+
+def _session_of(argv):
+    import uuid
+
+    i = argv.index("--session-id")
+    assert uuid.UUID(argv[i + 1]).version == 4
+    return argv[i + 1]
+
+
+def test_claude_code_strategy_builds_command_env_and_records_session(workspace, tmp_path):
+    ws, hook, dump = _strategy_ws(workspace, tmp_path, "claude-code")
+    tid = _hooked_ticket(ws, hook)
+    out = ws.orch("run", "--max", "1")
+    runs = _dumps(dump)
+    assert runs
+    sid = _session_of(runs[0]["argv"])
+    assert runs[0]["argv"][-2:] == ["--session-id", sid]
+    assert runs[0]["env"]["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"] == "1"
+    assert f"starting qwen (session {sid})" in out
+    state = json.loads((ws.sys / ".orchestra" / "state.json").read_text(encoding="utf-8"))
+    assert state["tickets"][f"csaf-toolkit:{tid}"]["session"] == {"tool": "qwen", "id": sid}
+
+
+def test_generic_strategy_has_no_session_flags_or_env(workspace, tmp_path):
+    ws, hook, dump = _strategy_ws(workspace, tmp_path, "generic")
+    tid = _hooked_ticket(ws, hook)
+    out = ws.orch("run", "--max", "1")
+    runs = _dumps(dump)
+    assert runs
+    for r in runs:
+        assert "--session-id" not in r["argv"] and "--resume" not in r["argv"]
+        assert "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS" not in r["env"]
+    assert "starting qwen\n" in out and "(session" not in out
+    state = json.loads((ws.sys / ".orchestra" / "state.json").read_text(encoding="utf-8"))
+    assert "session" not in state["tickets"][f"csaf-toolkit:{tid}"]
+
+
+def test_each_run_gets_a_fresh_session_id_and_stored_one_is_not_reused(workspace, tmp_path):
+    ws, hook, dump = _strategy_ws(workspace, tmp_path, "claude-code")
+    tid = _hooked_ticket(ws, hook)
+    u0 = "00000000-0000-4000-8000-000000000000"
+    state_file = ws.sys / ".orchestra" / "state.json"
+    state_file.parent.mkdir(exist_ok=True)
+    seeded = {"tickets": {}, "index": {}, "reviews": {}, "wps": {}, "notified": []}
+    seeded["tickets"][f"csaf-toolkit:{tid}"] = {
+        "attempts": 0,
+        "review_rounds": 0,
+        "replans": 0,
+        "history": [],
+        "findings": None,
+        "branch": None,
+        "session": {"tool": "fake", "id": u0},
+    }
+    seeded["index"][tid] = "csaf-toolkit"
+    state_file.write_text(json.dumps(seeded), encoding="utf-8")
+    ws.orch("run", "--max", "2")
+    runs = _dumps(dump)
+    assert len(runs) >= 2  # the ticket and its review
+    ids = [_session_of(r["argv"]) for r in runs]
+    assert len(set(ids)) == len(ids)
+    assert all(u0 not in r["argv"] for r in runs)
+
+
+def test_strategy_env_cannot_override_orch_variables(workspace, tmp_path):
+    ws, hook, dump = _strategy_ws(workspace, tmp_path, "leaky", plugin=True)
+    _hooked_ticket(ws, hook)
+    out = ws.orch("run", "--max", "2")
+    runs = _dumps(dump)
+    assert len(runs) >= 2
+    env = runs[0]["env"]
+    assert env["ORCH_DB"] == "csaf-toolkit"
+    assert env["BEADS_DIR"] == str(ws.root / "csaf-toolkit" / ".beads")
+    assert "PYTHONPATH" not in env and "ORCH_CONFIG" not in env
+    assert env["PATH"].startswith(str(ws.sys / ".orchestra" / "bin"))
+    assert env["FOO"] == "1"
+    for key in ("ORCH_DB", "BEADS_DIR", "PYTHONPATH", "ORCH_CONFIG", "PATH"):
+        assert out.count(f"strategy leaky: ignored environment key {key}") == 1
+
+
+def test_strategy_command_failure_fails_run_as_tool(workspace, tmp_path):
+    ws, hook, dump = _strategy_ws(workspace, tmp_path, "broken", plugin=True)
+    tid = _hooked_ticket(ws, hook)
+    out = ws.orch("run", "--max", "1")
+    assert "strategy broken failed: RuntimeError" in out
+    assert not _dumps(dump)
+    assert "needs-human" in ws.issues("csaf-toolkit")[tid]["labels"]
