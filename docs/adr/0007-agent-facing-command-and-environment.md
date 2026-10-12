@@ -44,6 +44,8 @@ Rejected:
 - **Outside an agent run** (`ORCH_AGENT_CONFIG` unset or empty) every subcommand exits non-zero with a fixed message that it is only available inside agent runs and that `orch ask`/`orch backlog` are the commands for humans. An unknown subcommand exits non-zero listing `ask`, `backlog` and `result` and changes nothing.
 - **`orch-agent result`** writes `.orch-result.json` into the git top level of the current working directory (`git rev-parse --show-toplevel`), where `run_agent` reads it; when the working directory is not inside a git work tree it writes into the working directory. So it works from any subdirectory of the worktree. Its input validation and atomic write are design Decision 7; this ADR fixes only where it writes. Writing replaces, never appends (decisions.md, 2026-10-10).
 
+Amended by ADR-0015 (Decision 5): `orch-agent result` writes to the path in `ORCH_RESULT_FILE`, which `run_agent` now passes and `agentcli` checks; the git top-level rule above applies only when the variable is unset.
+
 Rejected: *a per-run binding file* (for example `<data_dir>/runs/<id>.json` naming workspace, database and ticket). It adds state that must be cleaned up after crashes and gains nothing over the environment variables orch already sets per run.
 
 ### 3. Agent environment: scrub by name, keep everything else
@@ -86,6 +88,8 @@ All other commands (`init`, the read-only `status`, `pending`, `questions`, `pro
 The refused set is a fixed set of subcommand names, `{"run", "plan", "approve", "answer", "notify"}`. There is no `spec` subcommand (spec input goes through `plan --spec`/`--change`), so none is listed; a later workspace-acting command must be added to the set when it is introduced. The read-only `spec-constitution` is not in the set.
 
 Relation to the instance lock (ADR-0006 Decision 5, as amended by `os-instance-lock`): the lock already prevents a second `orch run` on the same data directory, but only for `run`. The guard additionally covers `plan`, `approve`, `answer` and `notify`, which the lock does not cover, and it gives a clear message instead of a lock error. Both stay; neither replaces the other.
+
+Amended by ADR-0015 (Decision 6): the new command `unpause` joins the refused set, which becomes `{"run", "plan", "approve", "answer", "notify", "unpause"}`.
 
 Rejected: *refusing every dispatcher command inside an agent run* (any `orch` with `ORCH_AGENT_CONFIG` set). This repo's own tests start `python -m beads_orch run` in temp workspaces from inside agent runs; refusing those would break every self-hosted agent's test run.
 
