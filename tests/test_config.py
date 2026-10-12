@@ -226,3 +226,18 @@ def test_reload_rejects_invalid_agent(tmp_path, capsys):
     cfg.reload_if_changed()
     assert "config reload failed" in capsys.readouterr().out
     assert cfg.tools == {}
+
+
+def test_reload_rejects_unknown_strategy(tmp_path, capsys):
+    from beads_orch import strategies  # noqa: F401  (registers the post-load check)
+
+    tool = '\n[tools.fake]\ncmd = ["agent"]\n'
+    p = write(tmp_path)
+    p.write_text(p.read_text(encoding="utf-8") + tool, encoding="utf-8")
+    cfg = Config().load(p)
+    old = os.stat(p).st_mtime_ns
+    p.write_text(p.read_text(encoding="utf-8") + 'agent = "cursor"\n', encoding="utf-8")
+    os.utime(p, ns=(old + 10**9, old + 10**9))
+    cfg.reload_if_changed()
+    assert "config reload failed" in capsys.readouterr().out
+    assert "agent" not in cfg.tools["fake"]
