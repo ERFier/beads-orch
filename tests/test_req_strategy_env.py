@@ -175,7 +175,8 @@ def test_req76_a_strategy_cannot_override_orch_keys(workspace, tmp_path):
 @pytest.mark.parametrize(
     ("agent", "want"), [("claude-code", "1"), ("generic", None)], ids=["claude-code", "generic"]
 )
-def test_req76_b_builtin_strategy_env(workspace, tmp_path, agent, want):
+def test_req76_b_builtin_strategy_env(workspace, tmp_path, agent, want, monkeypatch):
+    monkeypatch.delenv("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", raising=False)
     ws = workspace()
     out = _setup(ws, tmp_path, agent)
     _ticket(ws)
