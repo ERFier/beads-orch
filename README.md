@@ -51,7 +51,8 @@ orch plan "Users can delete their account"     # system-level plan
 orch plan --repo my-app "Fix ..."               # repo-only plan
 orch plan --repo my-app --change add-json-export # plan an OpenSpec change
 orch plan --repo my-app --spec specs/003-export  # plan a Spec Kit feature folder
-orch run                                        # loop; --once stops when nothing is ready
+orch run                                        # loop: polls every poll_s seconds when nothing is ready
+orch run --once                                 # one pass: stops instead of polling (tests, manual runs)
 orch questions / orch answer <id> A [--note ...] [--general]
 orch pending / orch approve <id> [<id> ...]
 orch status
@@ -59,6 +60,8 @@ orch prompts [--copy <name>|all]                # list or customise the bundled 
 ```
 
 `orch run` is single-instance per workspace: a second start while the first is running exits immediately.  Ctrl+C is two-step: the **first** Ctrl+C lets the current ticket finish and then exits 0; the **second** Ctrl+C (sent while a ticket is in progress) aborts the agent, reopens the ticket, and exits 130.  If `orch` crashes, the next run recovers the interrupted ticket automatically.
+
+`orch run` keeps polling every `poll_s` seconds (`[general]`) when no ticket is ready; `orch run --once` stops at that point instead, which the test suite and a single manual pass use.  The loop, not a model, runs the gates, commits and merges; see [A ticket's life](docs/architecture.md#a-tickets-life).
 
 Agents call back with `orch ask` (a question that blocks their ticket) and `orch backlog` (an out-of-scope finding, linked with `discovered-from`).
 
