@@ -119,6 +119,25 @@ cmd = ["agent", "-p", "{prompt}"]
 coauthor = "Qwen3.8 27B <noreply@localhost>"
 """
 
+SINGLE_CONFIG = (
+    CONFIG.split("[repos.sys]")[0].replace('system_repo = "sys"', 'system_repo = "app"')
+    + """[repos.app]
+path = "app"
+level = "repo"
+base_branch = "develop"
+require_approval = true
+test_command = "true"
+adr_dir = "docs/adr"
+security_dir = "docs/security"
+decisions_file = "docs/decisions.md"
+changelog_dir = "changelog.d"
+role_notes_dir = "docs/agents"
+
+"""
+    + "[tools.fake]"
+    + CONFIG.split("[tools.fake]")[1]
+)
+
 ROLES = {
     "system-plan": ("system", "plan", "system-planner.md", {}),
     "system-arch": (
@@ -166,11 +185,13 @@ ROLES = {
 }
 
 
-def roles_toml(extra_roles=""):
+def roles_toml(extra_roles="", level=None):
     out = []
-    for name, (level, kind, prompt, opts) in ROLES.items():
+    for name, (role_level, kind, prompt, opts) in ROLES.items():
+        if level is not None and role_level != level:
+            continue
         out.append(
-            f'[roles.{name}]\nlevel = "{level}"\nkind = "{kind}"\ntool = "{opts.get("tool", "fake")}"'
+            f'[roles.{name}]\nlevel = "{role_level}"\nkind = "{kind}"\ntool = "{opts.get("tool", "fake")}"'
         )
         if prompt:
             out.append(f'prompt = "{prompt}"')
@@ -223,9 +244,9 @@ def git(*args, cwd):
 
 
 class Workspace:
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, sys_repo: Path | None = None):
         self.root = root
-        self.sys = root / "sys"
+        self.sys = sys_repo or root / "sys"
 
     def orch(self, *args, check=True):
         r = subprocess.run(
@@ -289,7 +310,18 @@ def _scrub_orch_env(monkeypatch):
 
 @pytest.fixture
 def workspace(tmp_path, monkeypatch):
-    def make(plugin_files=(), extra_roles=""):
+    def init_repo(d, base):
+        d.mkdir(parents=True)
+        git("init", "-q", "-b", "main", cwd=d)
+        git("config", "user.email", "t@example.invalid", cwd=d)
+        git("config", "user.name", "Test", cwd=d)
+        (d / "README").write_text("init\n")
+        git("add", ".", cwd=d)
+        git("commit", "-qm", "Initial commit", cwd=d)
+        if base != "main":
+            git("switch", "-qc", base, cwd=d)
+
+    def make(plugin_files=(), extra_roles="", single=False):
         native_bd = _native_bd_dir()
         bin_dir = tmp_path / "bin"
         bin_dir.mkdir()
@@ -300,22 +332,23 @@ def workspace(tmp_path, monkeypatch):
             path = f"{bin_dir}{os.pathsep}{os.environ['PATH']}"
         monkeypatch.setenv("PATH", path)
         ws = tmp_path / "ws"
+        files = "[" + ", ".join(f'"{f}"' for f in plugin_files) + "]"
+        if single:
+            app = ws / "app"
+            init_repo(app, "develop")
+            (app / "orch.toml").write_text(
+                SINGLE_CONFIG.replace("{plugin_files}", files) + roles_toml(extra_roles, "repo")
+            )
+            (app / ".gitignore").write_text(".orchestra/\n.beads/\n")
+            git("add", ".", cwd=app)
+            git("commit", "-qm", "Add orch config", cwd=app)
+            return Workspace(ws, app)
         for name, base in [
             ("sys", "main"),
             ("csaf-toolkit", "develop"),
             ("csaf-pipeline", "develop"),
         ]:
-            d = ws / name
-            d.mkdir(parents=True)
-            git("init", "-q", "-b", "main", cwd=d)
-            git("config", "user.email", "t@example.invalid", cwd=d)
-            git("config", "user.name", "Test", cwd=d)
-            (d / "README").write_text("init\n")
-            git("add", ".", cwd=d)
-            git("commit", "-qm", "Initial commit", cwd=d)
-            if base != "main":
-                git("switch", "-qc", base, cwd=d)
-        files = "[" + ", ".join(f'"{f}"' for f in plugin_files) + "]"
+            init_repo(ws / name, base)
         (ws / "sys" / "orch.toml").write_text(
             CONFIG.replace("{plugin_files}", files) + roles_toml(extra_roles)
         )
