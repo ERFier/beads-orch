@@ -3004,3 +3004,132 @@ def test_plan_integrity_end_to_end(workspace, monkeypatch):
     assert archive[0]["id"] in labelled()
     assert ws.issues(repo)[epic]["status"] == "closed"
     assert ws.open_ids(repo) == []
+
+
+def _reuse_setup(ws, tmp_path, extra=""):
+    """A ticket at ready-to-merge whose merge gate counts its runs (the attempt gate is `true`)."""
+    counter = tmp_path / "gate-count"
+    _set_toolkit_keys(ws, f'test_command = "echo run >> {counter}"\n{extra}')
+    tid = _docs_ticket(ws, "true")
+    ws.orch("run", "--once")
+    assert "ready-to-merge" in ws.issues("csaf-toolkit")[tid]["labels"]
+    return tid, counter
+
+
+def _gate_runs(counter):
+    return len(counter.read_text().splitlines()) if counter.exists() else 0
+
+
+def _dirty_then_approve(ws, tid):
+    """First approve is held by a dirty main checkout; the second runs after cleaning it."""
+    toolkit = ws.root / "csaf-toolkit"
+    (toolkit / "README").write_text("dirty\n")
+    assert "checkout" in ws.orch("approve", tid)
+    subprocess.run(["git", "checkout", "--", "README"], cwd=toolkit, check=True)
+
+
+def _ticket_worktree(ws, tid):
+    out = subprocess.run(
+        ["git", "worktree", "list", "--porcelain"],
+        cwd=ws.root / "csaf-toolkit",
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    paths = [
+        line.split(" ", 1)[1]
+        for line in out.splitlines()
+        if line.startswith("worktree ") and tid in line
+    ]
+    assert paths
+    return paths[0]
+
+
+def test_merge_gate_skipped_on_same_tree(workspace, tmp_path):
+    ws = workspace()
+    tid, counter = _reuse_setup(ws, tmp_path)
+    _dirty_then_approve(ws, tid)
+    assert _gate_runs(counter) == 1
+    assert "gate skipped, passed on" in ws.orch("approve", tid)
+    assert _gate_runs(counter) == 1
+    assert ws.issues("csaf-toolkit")[tid]["status"] == "closed"
+    rec = _state_ticket(ws, "csaf-toolkit", tid)["gate_ok"]
+    assert rec["rerun"] is False and len(rec["commit"]) == 40
+
+
+def test_merge_gate_reruns_after_base_commit(workspace, tmp_path):
+    ws = workspace()
+    tid, counter = _reuse_setup(ws, tmp_path)
+    _dirty_then_approve(ws, tid)
+    toolkit = ws.root / "csaf-toolkit"
+    (toolkit / "other.txt").write_text("new\n")
+    subprocess.run(["git", "add", "other.txt"], cwd=toolkit, check=True)
+    subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@e", "commit", "-qm", "base"],
+        cwd=toolkit,
+        check=True,
+    )
+    ws.orch("approve", tid)
+    assert _gate_runs(counter) == 2
+
+
+def test_merge_gate_reruns_after_gate_setup_change(workspace, tmp_path):
+    ws = workspace()
+    tid, counter = _reuse_setup(ws, tmp_path)
+    _dirty_then_approve(ws, tid)
+    cfg = ws.root / "sys" / "orch.toml"
+    cfg.write_text(
+        cfg.read_text(encoding="utf-8").replace(
+            "require_approval = true\n", 'require_approval = true\ngate_setup = "true"\n', 1
+        ),
+        encoding="utf-8",
+    )
+    ws.orch("approve", tid)
+    assert _gate_runs(counter) == 2
+
+
+def test_merge_gate_reuse_switched_off(workspace, tmp_path):
+    ws = workspace()
+    tid, counter = _reuse_setup(ws, tmp_path, "reuse_gate_results = false")
+    _dirty_then_approve(ws, tid)
+    ws.orch("approve", tid)
+    assert _gate_runs(counter) == 2
+    assert _state_ticket(ws, "csaf-toolkit", tid)["gate_ok"]["tree"]
+
+
+def test_state_without_gate_ok_runs_gate(workspace, tmp_path):
+    ws = workspace()
+    tid, counter = _reuse_setup(ws, tmp_path)
+    _dirty_then_approve(ws, tid)
+    f = ws.sys / ".orchestra" / "state.json"
+    data = json.loads(f.read_text())
+    del data["tickets"][f"csaf-toolkit:{tid}"]["gate_ok"]
+    f.write_text(json.dumps(data))
+    ws.orch("approve", tid)
+    assert _gate_runs(counter) == 2
+
+
+def test_untracked_file_forces_rerun_ignored_file_does_not(workspace, tmp_path):
+    ws = workspace()
+    tid, counter = _reuse_setup(ws, tmp_path)
+    _dirty_then_approve(ws, tid)
+    wt = _ticket_worktree(ws, tid)
+    exclude = subprocess.run(
+        ["git", "rev-parse", "--git-path", "info/exclude"],
+        cwd=ws.root / "csaf-toolkit",
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    exclude = os.path.join(ws.root / "csaf-toolkit", exclude)
+    with open(exclude, "a", encoding="utf-8") as fh:
+        fh.write("ignored.tmp\n")
+    (Path(wt) / "ignored.tmp").write_text("x\n")
+    # a held approve again, so the ticket stays at ready-to-merge for both checks
+    toolkit = ws.root / "csaf-toolkit"
+    (toolkit / "README").write_text("dirty\n")
+    assert "checkout" in ws.orch("approve", tid)
+    assert _gate_runs(counter) == 1  # ignored file: skipped
+    (Path(wt) / "new.txt").write_text("x\n")
+    assert "checkout" in ws.orch("approve", tid)
+    assert _gate_runs(counter) == 2  # untracked, not ignored: runs
