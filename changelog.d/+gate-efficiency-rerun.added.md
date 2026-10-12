@@ -1,1 +1,0 @@
-Added `gate_rerun`, an optional per-repo command that reruns a failed gate once; a pass is reported as flaky in the log, in the `gate_flaky` hook event and in one `Flaky tests in the <db> gate` backlog ticket.
