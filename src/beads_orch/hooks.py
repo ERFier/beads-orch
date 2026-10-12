@@ -21,7 +21,17 @@ if TYPE_CHECKING:
 KINDS: dict[str, Callable] = {}
 STRATEGIES: dict[str, Strategy] = {}
 HOOKS: dict[str, list[Callable]] = {}
-EVENTS = {"merged", "answered", "needs_human", "delegated", "notify", "ticket_done", "gate_flaky"}
+EVENTS = {
+    "merged",
+    "answered",
+    "needs_human",
+    "delegated",
+    "notify",
+    "ticket_done",
+    "gate_flaky",
+    "provider_paused",
+    "provider_resumed",
+}
 _loaded = False
 
 
