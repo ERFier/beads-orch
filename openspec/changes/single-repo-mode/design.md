@@ -51,8 +51,9 @@ Only the level decisions change. The identity uses already behave correctly when
    - `process_delegate` rejects a target if `is_system_level(target)`. In a valid multi-repo config that is exactly the system repo, so behaviour is unchanged.
    - `reference_dirs` refreshes the system snapshot for `reference = "system"` only if `is_system_level(C.system)` and `db != C.system`. In single-repo mode it returns `[]` as before, but now because there is no system level, not by the accident of identity.
 
-3. **Validation in `Config.load`.** After `self.system` is set, if `level_of(self.system) == "repo"` and `len(self.repos) > 1`, it raises `SystemExit` with this message: `system_repo '<x>' has level "repo": that is single-repo mode and allows only one repo. Set level = "system" for '<x>' or remove the other repos.`
-   - `SystemExit` matches how `find_config` already reports config problems.
+3. **Validation in `Config.load`.** After `self.system` is set, if the system repo's level is `"repo"` and `len(self.repos) > 1`, it raises `ConfigError` with this message: `orch.toml: system_repo '<x>' has level "repo": that is single-repo mode and allows only one repo. Set level = "system" for '<x>' or remove the other repos.`
+   - `ConfigError` is how `Config.load` already rejects wrong gate keys (REQ-32): `cli.main` turns it into exit 2 before any `bd` write or dispatch, and `reload_if_changed` logs `config reload failed: …` and keeps the previous configuration. No new error path is needed.
+   - The level is read from the loaded `[repos]` table (`level` defaults to `"repo"`), since `level_of` reads the global `C`, which is not yet updated during `load`.
    - A missing `system_repo` key in `[repos]` is out of scope. It already raises a `KeyError` today.
 
 4. **`cmd_ask` in single-repo mode:**
@@ -62,19 +63,19 @@ Only the level decisions change. The identity uses already behave correctly when
 
    So the change in `cli.py` is to swap the label condition. The collapse condition stays.
 
-5. **Test fixture.** `workspace(single=True)` in `tests/conftest.py` does the following:
+5. **Test fixture.** The `workspace` fixture in `tests/conftest.py` is a factory, `make(plugin_files=(), extra_roles="")`. It gets a parameter `single=False`. `make(single=True)`:
    - creates one repo `app` with base branch `develop`
    - writes `orch.toml` into it with `system_repo = "app"`, `level = "repo"`, and only the repo-level entries of `ROLES`
-   - sets `Workspace.sys` to that repo, so `ws.orch(...)` runs there
+   - returns a `Workspace` whose `sys` is that repo, so `ws.orch(...)` runs there. `Workspace.__init__` gets an optional system-repo path, defaulting to today's `root / "sys"`.
 
    The multi-repo default path is untouched.
 
 6. **Legacy overrides.** No special code. A ticket labeled `role:system-plan` still dispatches if the config defines `system-plan` at `level = "repo"`, because `next_ticket` checks level equality only. One test pins this.
 
-7. **Ordering with `make-init-generic`.**
-   - `make-init-generic` lands first. It introduces the single-repo template, with the overrides as a temporary workaround.
-   - This change then deletes the override block and its "temporary" comment from `templates/orch.toml`. It narrows the role check in `tests/test_init.py` to the repo roles, and adds an assertion that no `[roles.system-*]`, `[roles.answer-system]` or `[roles.delegate]` is written.
-   - Considered: letting this change bring its own template without the overrides. That would mean two changes editing the same new file in parallel, and it was rejected.
+7. **The init template after `make-init-generic`.**
+   - `make-init-generic` has landed (archived 2026-10-10). Its single-repo template, `src/beads_orch/templates/orch.toml`, ends with a "single-repo overrides" block (`system-plan`, `system-arch`, `system-security-arch`, `answer-system` at `level = "repo"`) and the comment `TODO(single-repo-mode)`.
+   - This change deletes that block and its comment. `tests/test_init.py::test_single_repo_roles_all_repo_level` already checks the repo roles; it gets an assertion that no `system-*`, `answer-system` or `delegate` role is written and that the config loads in single-repo mode.
+   - This is a MODIFIED requirement of the living `workspace-init` spec ("Generated single-repo configuration is complete").
 
 ## Risks / Trade-offs
 
@@ -87,4 +88,4 @@ Only the level decisions change. The identity uses already behave correctly when
 
 1. Existing multi-repo workspaces need nothing.
 2. Single-repo workspaces with the override block keep working. They can delete the block at their own pace.
-3. For this repo, removing the block from the untracked `orch.toml` is a manual follow-up for the user, after they install the release that contains this change.
+3. For this repo, the override block stays in the tracked `orch.toml` until the release that contains this change is installed: the running dispatcher rereads `orch.toml` from the main checkout, and an older dispatcher still needs the overrides. After the install, the block and the header comment that explains it are removed on a `chore/` branch. This is a workflow follow-up, not a task of this change.
