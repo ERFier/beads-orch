@@ -199,17 +199,17 @@ def _setup_failed(status: str) -> bool:
         return False
 
 
-def _execute_gate(db, cmd, path):
-    """Run `cmd` through the gate shell. Returns (ok, why, gate_kind)."""
-    setup = C.repos[db].get("gate_setup", "")
-    timeout = C.general.get("timeout_s", 3600)
+def _gate_once(
+    db: str, path: str, setup: str, command: str, timeout: int
+) -> tuple[int | None, str, bool]:
+    """(returncode or None on timeout, stdout+stderr, setup_failed); temp status file removed."""
     status = ""
     try:
         if setup:
             fd, status = tempfile.mkstemp(prefix="orch-gate-status-")
             os.close(fd)
             r = sh(
-                [*C.gate_shell, gate_script(setup, cmd)],
+                [*C.gate_shell, gate_script(setup, command)],
                 cwd=path,
                 check=False,
                 timeout=timeout,
@@ -217,23 +217,46 @@ def _execute_gate(db, cmd, path):
                 extra_env={"ORCH_GATE_STATUS": status},
             )
         else:
-            r = sh([*C.gate_shell, cmd], cwd=path, check=False, timeout=timeout, group=True)
-        if r.returncode:
-            setup_failed = bool(setup) and _setup_failed(status)
-        else:
-            return True, "", "code"
+            r = sh([*C.gate_shell, command], cwd=path, check=False, timeout=timeout, group=True)
+        setup_failed = bool(r.returncode) and bool(setup) and _setup_failed(status)
     except subprocess.TimeoutExpired:
-        return False, f"Acceptance gate timed out ({cmd})", "code"
+        return None, "", False
     finally:
         if status:
             _remove_status(status)
-    output = r.stdout + r.stderr
-    gate_kind = classify_gate(
-        r.returncode, output, shell=C.gate_shell[0], setup_failed=setup_failed
-    )
-    if setup_failed:
-        return False, f"gate setup failed (exit {r.returncode})\n{output[-2500:]}", gate_kind
-    return False, f"Acceptance gate failed ({cmd}):\n{output[-2500:]}", gate_kind
+    return r.returncode, r.stdout + r.stderr, setup_failed
+
+
+def _execute_gate(db, cmd, path):
+    """Run `cmd` through the gate shell, rerun once with `gate_rerun` (ADR-0013 Decision 3).
+
+    Returns (ok, why, gate_kind, rerun); rerun is True when only the rerun passed.
+    """
+    setup = C.repos[db].get("gate_setup", "")
+    timeout = C.general.get("timeout_s", 3600)
+    rc, out, setup_failed = _gate_once(db, path, setup, cmd, timeout)
+    if rc is None:
+        return False, f"Acceptance gate timed out ({cmd})", "code", False
+    if rc == 0:
+        return True, "", "code", False
+    gate_kind = classify_gate(rc, out, shell=C.gate_shell[0], setup_failed=setup_failed)
+    rerun_cmd = C.repos[db].get("gate_rerun", "")
+    if setup_failed or gate_kind != "code" or not isinstance(rerun_cmd, str) or not rerun_cmd:
+        if setup_failed:
+            return False, f"gate setup failed (exit {rc})\n{out[-2500:]}", gate_kind, False
+        return False, f"Acceptance gate failed ({cmd}):\n{out[-2500:]}", gate_kind, False
+    first = f"Acceptance gate failed ({cmd}):\n{out[-1200:]}"
+    rc2, out2, setup_failed2 = _gate_once(db, path, setup, rerun_cmd, timeout)
+    if rc2 is None:
+        return False, f"{first}\nRerun timed out ({rerun_cmd})", "code", False
+    if rc2 == 0:
+        return True, "", "code", True
+    kind2 = classify_gate(rc2, out2, shell=C.gate_shell[0], setup_failed=setup_failed2)
+    if setup_failed2:
+        return False, f"gate setup failed (exit {rc2})\n{out2[-2500:]}", kind2, False
+    if kind2 != "code":
+        return False, f"Acceptance gate failed ({rerun_cmd}):\n{out2[-2500:]}", kind2, False
+    return False, f"{first}\nRerun failed ({rerun_cmd}):\n{out2[-1200:]}", "code", False
 
 
 def gate_tree(path: str) -> str | None:
@@ -304,7 +327,10 @@ def run_gate(db, i, path, merge=False, st=None):
     if not cmd:
         return True, "", "code"
     if st is None:
-        return _execute_gate(db, cmd, path)
+        *result, rerun = _execute_gate(db, cmd, path)
+        if rerun:
+            log(f"{i.get('id')}: gate passed on rerun ({C.repos[db].get('gate_rerun', '')})")
+        return tuple(result)
     tree = gate_tree(path)
     head_tree = _head(path, "HEAD^{tree}") if merge and tree else ""
     if merge and tree != head_tree:
@@ -323,8 +349,11 @@ def run_gate(db, i, path, merge=False, st=None):
             "with the same tree and command"
         )
         return True, "", "code"
-    result = _execute_gate(db, cmd, path)
-    if result[0] and tree and (merge or gate_tree(path) == tree):
+    *result, rerun = _execute_gate(db, cmd, path)
+    result = tuple(result)
+    if rerun:
+        log(f"{i.get('id')}: gate passed on rerun ({C.repos[db].get('gate_rerun', '')})")
+    elif result[0] and tree and (merge or gate_tree(path) == tree):
         st["gate_ok"] = {
             "tree": tree,
             "fingerprint": fp,
