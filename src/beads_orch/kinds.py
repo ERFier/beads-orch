@@ -485,7 +485,7 @@ def process_replan(db, i, role, rc, s):
 @kind("delegate")
 def process_delegate(db, i, role, rc, s):
     tid, target = i["id"], label_value(i, "repo:")
-    if target not in C.repos or target == C.system:
+    if target not in C.repos or is_system_level(target):
         return needs_human(db, tid, f"work package without a valid repo: label ({target})")
     sysr = C.repos[C.system]
     desc = (
