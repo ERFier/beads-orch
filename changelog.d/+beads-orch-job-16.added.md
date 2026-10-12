@@ -1,1 +1,0 @@
-Built-in single-repo mode: a workspace whose `system_repo` has `level = "repo"` routes planning, questions, security follow-ups and decision tickets to repo roles; the `system-*` and `answer-system` overrides in `orch.toml` are no longer needed (existing ones keep working).
