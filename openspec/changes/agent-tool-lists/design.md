@@ -80,7 +80,7 @@ class Codex(Strategy):
 
 Rejected:
 - *Resume with `codex exec resume --last`.* It picks the most recent session on the machine, which may be the human's interactive one.
-- *Resume via the thread id from `--json` output.* It changes stdout to JSONL for every run and needs an event parser. That is worth it only once continuations are observed to matter for codex.
+- *Resume via the session id in codex's output.* `codex exec` prints `session id: <uuid>` in its header (seen in the spike of 2026-10-12), and `--json` emits it as an event. Reading it is possible later, but it is not done now: it means parsing agent output for an identifier that is then passed as an argument, which needs its own REQ-6 rule. That is worth it only once continuations are observed to matter for codex.
 
 ### 5. Template and trust model
 

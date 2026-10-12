@@ -38,17 +38,22 @@ New module `strategies.py` with:
 ```python
 @dataclass(frozen=True)
 class Failure:
-    cls: str            # "quota" | "network"
-    detail: str         # matched line, sanitised and capped
-    until: datetime | None = None   # quota: parsed reset time (UTC), else None
+    cls: str  # "quota" | "network"
+    detail: str  # matched line, sanitised and capped
+    until: datetime | None = None  # quota: parsed reset time (UTC), else None
+
 
 class Strategy:
     name = "generic"
-    default_provider: str | None = None   # None: the tool's own name
-    sessions = False                      # passes a session id, can resume
-    def env(self) -> dict[str, str]: return {}
-    def command(self, cmd, prompt, session, resume): ...   # argv
-    def classify(self, stdout, stderr) -> Failure | None: return None
+    default_provider: str | None = None  # None: the tool's own name
+    sessions = False  # passes a session id, can resume
+
+    def env(self) -> dict[str, str]:
+        return {}
+
+    def command(self, cmd, prompt, session, resume): ...  # argv
+    def classify(self, stdout, stderr) -> Failure | None:
+        return None
 ```
 
 - **Registry:** `hooks.STRATEGIES`, filled by the decorator `@hooks.strategy(name)`, like `@hooks.kind`. Built-in: `generic` and `claude-code`.
