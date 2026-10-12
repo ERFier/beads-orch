@@ -82,6 +82,62 @@ class Generic(Strategy):
     name = "generic"
 
 
+DETAIL_MAX = 300
+_LIMIT_RE = re.compile(r"You've hit your (?:session|weekly) limit · resets (?P<when>.{1,60})")
+_NETWORK_RE = re.compile(
+    r"API Error: (?:Unable to connect to API \(ConnectionRefused\)"
+    r"|The socket connection was closed unexpectedly\..{0,200})"
+)
+
+
+def sanitise(line: str) -> str:
+    """The first DETAIL_MAX characters of line, non-printable ones replaced by a space."""
+    return "".join(c if c.isprintable() else " " for c in line[:DETAIL_MAX])
+
+
+def now_utc() -> datetime:
+    return datetime.now(UTC)
+
+
+def _sole_line(text: str) -> str | None:
+    """The only non-empty line of text, or None if there are none or several."""
+    found: str | None = None
+    for line in text.split("\n"):
+        if line.endswith("\r"):
+            line = line[:-1]
+        if not line.strip():
+            continue
+        if found is not None:
+            return None
+        found = line
+    return found
+
+
+@hooks.strategy("claude-code")
+class ClaudeCode(Strategy):
+    name = "claude-code"
+    default_provider = "anthropic"
+    sessions = True
+
+    def env(self) -> dict[str, str]:
+        return {"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"}
+
+    def command(self, cmd: list[str], prompt: str, session: str, resume: bool) -> list[str]:
+        flags = ["--resume", session] if resume else ["--session-id", session]
+        return super().command(cmd, prompt, session, resume) + flags
+
+    def classify(self, stdout: str, stderr: str) -> Failure | None:
+        line = _sole_line(stdout)
+        if line is None:
+            return None
+        m = _LIMIT_RE.fullmatch(line)
+        if m is not None:
+            return Failure("quota", sanitise(line), parse_reset(m["when"], now_utc()))
+        if _NETWORK_RE.fullmatch(line) is not None:
+            return Failure("network", sanitise(line))
+        return None
+
+
 def provider_of(tool: str) -> str:
     """The tool's `provider` key, else its strategy's default provider, else the tool's name."""
     p = config.tool_provider(tool)
