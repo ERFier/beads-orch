@@ -7,10 +7,6 @@ inherited by the `orch` subprocess through the environment.
 
 REQ-52 (e), the `orch backlog` deduplication, needs no new test: the unchanged tests of
 `orch backlog` in tests/test_agentcli.py and tests/test_flow.py cover it.
-
-Defect beads-orch-ul6: in a flow the gate passes only a 1200-character tail to the flaky note, so
-REQ-52 (b) ("exactly the last 2000") holds for `flaky_note` but not end to end; the flow test is a
-strict xfail that turns red once the defect is fixed.
 """
 
 from __future__ import annotations
@@ -225,7 +221,6 @@ def test_req52_b_flaky_note_keeps_the_last_2000(workspace, tmp_path, monkeypatch
 
 @POSIX
 @e2e
-@pytest.mark.xfail(strict=True, reason="beads-orch-ul6: flow passes a 1200-character tail")
 def test_req52_b_flow_five_thousand_characters_keep_the_last_2000(workspace, tmp_path, monkeypatch):
     ws = _flaky_workspace(workspace)
     long = tmp_path / "long.txt"
