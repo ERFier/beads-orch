@@ -14,14 +14,18 @@ Defines what `orch init` writes so that a new user gets a working, project-neutr
 - **AND** `[workspace] system_repo` is `widget`
 
 ### Requirement: Generated single-repo configuration is complete
-The single-repo `orch.toml` SHALL load without errors. It SHALL define the repo-level roles the dispatcher routes tickets to, every role it defines SHALL have `level = "repo"`, and every prompt it references SHALL be a bundled prompt.
+The single-repo `orch.toml` SHALL load without errors, in single-repo mode. It SHALL define the repo-level roles the dispatcher routes tickets to, every role it defines SHALL have `level = "repo"`, and every prompt it references SHALL be a bundled prompt. It SHALL define no role named `system-plan`, `system-arch`, `system-security-arch`, `system-spec-archive`, `answer-system` or `delegate`.
 
 #### Scenario: Config loads and routes
 - **WHEN** the generated `orch.toml` is loaded
-- **THEN** loading succeeds
+- **THEN** loading succeeds and the workspace is in single-repo mode
 - **AND** the roles `plan`, `replan`, `arch`, `security-arch`, `review`, `security-review`, `answer-opus` and `spec-archive` are present with `level = "repo"`
 - **AND** no role has `level = "system"`
 - **AND** each role's `prompt` names a bundled prompt
+
+#### Scenario: No system-role overrides
+- **WHEN** a user runs `orch init` in a repo
+- **THEN** the written `orch.toml` defines none of the roles `system-plan`, `system-arch`, `system-security-arch`, `system-spec-archive`, `answer-system` or `delegate`
 
 ### Requirement: Base branch detection
 `orch init` SHALL set `base_branch` to the first local branch that exists, checking in this order: `develop`, `main`, `master`. If none of them exists, it SHALL use the currently checked-out branch. Detection SHALL use only local git state and SHALL NOT contact a remote.
