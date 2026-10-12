@@ -6,6 +6,17 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.7.0] - 2026-10-12
+
+### Added
+
+- Built-in single-repo mode: a workspace whose `system_repo` has `level = "repo"` routes planning, questions, security follow-ups and decision tickets to repo roles; the `system-*` and `answer-system` overrides in `orch.toml` are no longer needed (existing ones keep working).
+
+### Changed
+
+- A `system_repo` with `level = "repo"` next to other repos is now rejected when `orch.toml` is loaded (exit 2); set `level = "system"` for it or remove the other repos.
+
+
 ## [0.6.0] - 2026-10-12
 
 ### Added

@@ -23,7 +23,7 @@ from .beads import (
     set_role,
     set_status,
 )
-from .config import C, all_dbs, base_of, key, root_of
+from .config import C, all_dbs, base_of, is_system_level, key, root_of
 from .gitops import (
     commit_all,
     commit_body,
@@ -187,7 +187,7 @@ def _plan_mitigations(db, i, res):
     if not mitigations:
         return
     tid = i["id"]
-    plan_role = "system-plan" if db == C.system else "plan"
+    plan_role = "system-plan" if is_system_level(db) else "plan"
     lines = "\n".join(
         f"- {m.get('id', '?')} ({m.get('repo', db)}): {m.get('measure', '')}"
         if isinstance(m, dict)
@@ -276,7 +276,11 @@ def _file_new_threats(db, rid, tid, impl, res):
     for t in res.get("new_threats") or []:
         system = isinstance(t, dict) and t.get("system")
         text = t.get("threat", str(t)) if isinstance(t, dict) else str(t)
-        target, trole = (C.system, "system-security-arch") if system else (db, "security-arch")
+        target, trole = (
+            (C.system, "system-security-arch")
+            if system and is_system_level(C.system)
+            else (db, "security-arch")
+        )
         nid = bd_create(
             target,
             f"Update threat model: {text[:50]}",
@@ -318,7 +322,7 @@ def process_answer(db, i, role, rc, s):
         notify(q_format(q), "New question for you")
         return
     opt, ans = res.get("option"), res.get("answer", "")
-    by = "system architect" if db == C.system else "architect"
+    by = "system architect" if is_system_level(db) else "architect"
     record_answer(q, opt or ans, by, note=ans if opt else None, general=bool(res.get("general")))
 
 
@@ -481,7 +485,7 @@ def process_replan(db, i, role, rc, s):
 @kind("delegate")
 def process_delegate(db, i, role, rc, s):
     tid, target = i["id"], label_value(i, "repo:")
-    if target not in C.repos or target == C.system:
+    if target not in C.repos or is_system_level(target):
         return needs_human(db, tid, f"work package without a valid repo: label ({target})")
     sysr = C.repos[C.system]
     desc = (

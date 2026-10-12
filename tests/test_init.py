@@ -226,6 +226,20 @@ def test_single_repo_roles_all_repo_level(tmp_path, monkeypatch):
     assert all(r["level"] == "repo" for r in roles.values() if "level" in r), (
         "found a non-repo level"
     )
+    assert (
+        not {
+            "system-plan",
+            "system-arch",
+            "system-security-arch",
+            "system-spec-archive",
+            "answer-system",
+            "delegate",
+        }
+        & roles.keys()
+    )
+    cfg = Config().load(tmp_path / "orch.toml")
+    assert len(cfg.repos) == 1
+    assert cfg.repos[cfg.system].get("level", "repo") == "repo"
 
 
 def test_single_repo_role_prompts_exist(tmp_path, monkeypatch):
