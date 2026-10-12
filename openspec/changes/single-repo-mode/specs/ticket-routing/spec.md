@@ -29,10 +29,10 @@ In single-repo mode, plans for new security measures SHALL be labeled `role:plan
 - **THEN** a "Plan security measures" ticket labeled `role:plan` is created
 
 ### Requirement: Questions in single-repo mode
-In single-repo mode, `orch ask` with `--answerer opus` or `--answerer system` SHALL create a question labeled `role:answer-opus` in the repo, and SHALL NOT create a mirror question.
+In single-repo mode, a question asked with `--answerer opus` or `--answerer system` (through `orch ask` or the agent-facing `orch-agent ask`) SHALL create a question labeled `role:answer-opus` in the repo, and SHALL NOT create a mirror question.
 
 #### Scenario: System answerer requested
-- **WHEN** an agent in a single-repo workspace runs `orch ask --answerer system ...`
+- **WHEN** an agent in a single-repo workspace runs `$ORCH ask --answerer system ...` (the `orch-agent ask` wrapper)
 - **THEN** one question ticket labeled `role:answer-opus` exists
 - **AND** the stored question has no mirror
 
