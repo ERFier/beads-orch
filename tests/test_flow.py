@@ -3210,3 +3210,52 @@ def test_raising_flaky_hook_changes_nothing(workspace, tmp_path):
     assert "for gate_flaky failed" in out
     assert "ready-to-merge" in ws.issues("csaf-toolkit")[tid]["labels"]
     assert _state_ticket(ws, "csaf-toolkit", tid)["attempts"] == 0
+
+
+_NO_GATE_ROLE = """
+[roles.no-gate-role]
+level = "repo"
+kind = "work"
+tool = "fake"
+prompt = "worker.md"
+run_tests = false
+review_role = ""
+"""
+
+
+def _ticket_for_role(ws, role, desc):
+    tid = ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Update readme",
+        "-t",
+        "docs",
+        "-l",
+        f"role:{role}",
+        "-d",
+        desc,
+        "-p",
+        "0",
+    )["id"]
+    ws.orch("run", "--max", "1")
+    return tid
+
+
+def test_attempt_gate_records_last_gate_with_the_branch_head(workspace):
+    ws = workspace()
+    tid = _ticket_for_role(ws, "arch", "TEST: true")
+    assert "ready-to-merge" in ws.issues("csaf-toolkit")[tid]["labels"]
+    last = _state_ticket(ws, "csaf-toolkit", tid)["last_gate"]
+    assert last["command"] == "true" and last["passed"] is True and last["rerun"] is False
+    assert len(last["commit"]) == 40
+    names = log(ws, "csaf-toolkit", "branch", "--format=%(refname:short)").split()
+    (branch,) = [n for n in names if n not in ("develop", "main")]
+    head = log(ws, "csaf-toolkit", "rev-parse", branch).strip()
+    assert last["commit"] == head
+
+
+def test_role_without_tests_records_an_empty_last_gate(workspace):
+    ws = workspace(extra_roles=_NO_GATE_ROLE)
+    tid = _ticket_for_role(ws, "no-gate-role", "TEST: true")
+    last = _state_ticket(ws, "csaf-toolkit", tid)["last_gate"]
+    assert last["command"] == "" and last["passed"] is True and last["rerun"] is False

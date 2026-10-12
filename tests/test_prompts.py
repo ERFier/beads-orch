@@ -219,3 +219,87 @@ def test_input_prompts_state_the_spec_tasks_grammar(workspace, name):
 def test_no_bundled_prompt_adds_the_change_label():
     for p in PROMPTS:
         assert "bd label add change:" not in p.read_text()
+
+
+def test_gate_result_wordings():
+    from beads_orch.gitops import gate_result
+
+    sha = "abc1234" + "d" * 33
+    ok = {"command": "pytest tests/test_a.py", "commit": sha, "passed": True, "rerun": False}
+    out = gate_result({"last_gate": ok})
+    assert "`pytest tests/test_a.py`" in out and "abc1234" in out and "passed" in out
+    assert "d" * 8 not in out
+    assert "rerun" not in out
+    rerun = gate_result({"last_gate": ok | {"rerun": True}})
+    assert "passed on rerun after a failure on abc1234" in rerun
+    assert "flaky-tests ticket" in rerun
+    none = "No acceptance gate ran for this ticket"
+    for st in (
+        {},
+        {"last_gate": "x"},
+        {"last_gate": {"command": "t", "commit": sha, "passed": True}},
+        {"last_gate": ok | {"command": ""}},
+    ):
+        assert gate_result(st).startswith(none) or "rerun" not in gate_result(st)
+    for st in ({}, {"last_gate": "x"}, {"last_gate": ok | {"command": ""}}):
+        assert gate_result(st).startswith(none)
+
+
+def test_note_gate_commit_fills_last_gate(tmp_path):
+    import subprocess
+
+    from beads_orch.gitops import note_gate_commit
+
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@x",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "m",
+        ],
+        cwd=tmp_path,
+        check=True,
+    )
+    st = {"last_gate": {"command": "c", "commit": "", "passed": True, "rerun": False}}
+    note_gate_commit(st, str(tmp_path))
+    assert len(st["last_gate"]["commit"]) == 40
+    failed = {"last_gate": {"command": "c", "commit": "", "passed": False, "rerun": False}}
+    note_gate_commit(failed, str(tmp_path))
+    assert failed["last_gate"]["commit"] == ""
+
+
+def test_gate_result_is_substituted_in_one_pass(workspace):
+    ws = workspace()
+    _load(ws)
+    from beads_orch.gitops import gate_result
+
+    last = {"command": "pytest $TICKET $ORCH", "commit": "a" * 40, "passed": True, "rerun": False}
+    out = render(
+        {"prompt": "reviewer.md"},
+        "csaf-toolkit",
+        TICKET="x-1",
+        GATE_RESULT=gate_result({"last_gate": last}),
+    )
+    assert "`pytest $TICKET $ORCH`" not in out  # reviewer prompt has no placeholder yet
+    C.prompts_override = None
+    custom = ws.sys / "custom.md"
+    custom.write_text("Gate: $GATE_RESULT / $TICKET", encoding="utf-8")
+    text = render(
+        {"prompt": str(custom)},
+        "csaf-toolkit",
+        TICKET="x-1",
+        GATE_RESULT=gate_result({"last_gate": last}),
+    )
+    assert "pytest $TICKET $ORCH" in text and text.endswith(" / x-1")
+    plain = ws.sys / "plain.md"
+    plain.write_text("No placeholder $TICKET", encoding="utf-8")
+    a = render({"prompt": str(plain)}, "csaf-toolkit", TICKET="x-1")
+    b = render({"prompt": str(plain)}, "csaf-toolkit", TICKET="x-1", GATE_RESULT="zzz")
+    assert a == b

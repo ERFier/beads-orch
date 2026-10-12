@@ -28,6 +28,7 @@ from .gitops import (
     commit_all,
     commit_body,
     commit_subject,
+    gate_result,
     merge_or_hold,
     note_gate_commit,
     reference_dirs,
@@ -149,6 +150,8 @@ def process_work(db, i, role, rc, s):
                 set_status(db, tid, "open")
                 return
             return fail(db, i, role, rc, s, why)
+    else:
+        st["last_gate"] = {"command": "", "commit": "", "passed": True, "rerun": False}
 
     reason = "Complete tests after defect fix" if role == "test" and st.get("had_defect") else None
     commit_all(path, commit_subject(db, path, i, st, reason), commit_body(tid, res, rc["tool"]))
@@ -218,7 +221,9 @@ def process_review(db, i, role, rc, s):
     refs = reference_dirs(rc, db)
     set_status(db, rid, "in_progress")
     prompt = (
-        render(rc, db, refs, TICKET=tid, REVIEW=rid, BRANCH=branch)
+        render(
+            rc, db, refs, TICKET=tid, REVIEW=rid, BRANCH=branch, GATE_RESULT=gate_result(st_impl)
+        )
         + "\n\n"
         + ticket_context(db, impl, {})
     )

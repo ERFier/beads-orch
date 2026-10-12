@@ -310,10 +310,32 @@ def _head(path: str, rev: str = "HEAD") -> str:
 
 
 def note_gate_commit(st: dict, path: str) -> None:
-    """Fill the commit of a fresh gate_ok record from `git rev-parse HEAD`."""
+    """Fill the commit of a fresh gate_ok and a passed last_gate record from HEAD."""
+    head = None
     rec = st.get("gate_ok")
     if isinstance(rec, dict) and rec.get("commit") == "":
-        rec["commit"] = _head(path)
+        head = rec["commit"] = _head(path)
+    last = st.get("last_gate")
+    if isinstance(last, dict) and last.get("passed") is True and last.get("commit") == "":
+        last["commit"] = _head(path) if head is None else head
+
+
+def gate_result(st: dict) -> str:
+    """One of the three wordings of ADR-0013 Decision 5 from st.get("last_gate")."""
+    last = st.get("last_gate")
+    none = "No acceptance gate ran for this ticket (role without tests or repo without a gate)."
+    if not isinstance(last, dict):
+        return none
+    cmd, commit, rerun = last.get("command"), last.get("commit"), last.get("rerun")
+    if not isinstance(cmd, str) or not cmd or not isinstance(commit, str):
+        return none
+    short = commit[:7]
+    if rerun is True:
+        return (
+            f"Acceptance gate: `{cmd}` passed on rerun after a failure on {short} "
+            "(see the flaky-tests ticket)."
+        )
+    return f"Acceptance gate: `{cmd}` passed on {short}."
 
 
 def _record_flaky(db, i, cmd, tail1):
@@ -340,7 +362,14 @@ def run_gate(db, i, path, merge=False, st=None):
     recorded in st["gate_ok"] (ADR-0013 Decisions 2 and 6).
     """
     cmd = test_cmd(i, db, merge=merge)
+    track = st is not None and not merge
+
+    def last(ok, rerun=False):
+        if track:
+            st["last_gate"] = {"command": cmd or "", "commit": "", "passed": ok, "rerun": rerun}
+
     if not cmd:
+        last(True)
         return True, "", "code"
     if st is None:
         *result, flaky = _execute_gate(db, cmd, path)
@@ -365,9 +394,11 @@ def run_gate(db, i, path, merge=False, st=None):
             f"{i.get('id')}: gate skipped, passed on {rec.get('commit')} "
             "with the same tree and command"
         )
+        last(True)
         return True, "", "code"
     *result, flaky = _execute_gate(db, cmd, path)
     result = tuple(result)
+    last(result[0], rerun=flaky is not None)
     if flaky is not None:
         _record_flaky(db, i, cmd, flaky)
     elif result[0] and tree and (merge or gate_tree(path) == tree):
