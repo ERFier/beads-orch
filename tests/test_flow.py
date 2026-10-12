@@ -3259,3 +3259,57 @@ def test_role_without_tests_records_an_empty_last_gate(workspace):
     tid = _ticket_for_role(ws, "no-gate-role", "TEST: true")
     last = _state_ticket(ws, "csaf-toolkit", tid)["last_gate"]
     assert last["command"] == "" and last["passed"] is True and last["rerun"] is False
+
+
+def test_gate_efficiency_end_to_end(workspace, tmp_path):
+    """Attempt command, rerun, flaky ticket, gate result for the reviewer, held approve, reuse."""
+    ws = workspace()
+    attempt, once, rerun, merge = (tmp_path / n for n in ("attempt", "once", "rerun", "merge"))
+    captured = tmp_path / "review-prompt"
+    hook = tmp_path / "hook.py"
+    hook.write_text(
+        "if '**code reviewer**' in p.splitlines()[0]:\n"
+        f"    open({str(captured)!r}, 'w').write(p)\n",
+        encoding="utf-8",
+    )
+    _set_toolkit_keys(
+        ws,
+        f'attempt_test_command = "echo a >> {attempt}; test -f {once} || {{ touch {once}; exit 1; }}"\n'
+        f'gate_rerun = "echo r >> {rerun}"\n'
+        f'test_command = "echo m >> {merge}"',
+    )
+    tid = ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Update readme",
+        "-t",
+        "task",
+        "-l",
+        "role:impl-simple",
+        "-d",
+        f"FAKE_HOOK: {hook}",
+        "-p",
+        "1",
+    )["id"]
+    for _ in range(3):
+        ws.orch("run", "--once")
+    assert "ready-to-merge" in ws.issues("csaf-toolkit")[tid]["labels"]
+
+    assert _gate_runs(attempt) == 1 and _gate_runs(rerun) == 1
+    flaky = [
+        i
+        for i in ws.issues("csaf-toolkit").values()
+        if i["title"] == "Flaky tests in the csaf-toolkit gate" and i["status"] != "closed"
+    ]
+    assert len(flaky) == 1
+    prompt = captured.read_text(encoding="utf-8")
+    assert "Acceptance gate: `" in prompt and "passed on rerun after a failure on" in prompt
+    assert "(see the flaky-tests ticket)" in prompt
+    assert _gate_runs(merge) == 0
+
+    _dirty_then_approve(ws, tid)
+    assert _gate_runs(merge) == 1
+    out = ws.orch("approve", tid)
+    assert "gate skipped, passed on" in out
+    assert _gate_runs(merge) == 1
+    assert ws.issues("csaf-toolkit")[tid]["status"] == "closed"
