@@ -3173,3 +3173,40 @@ def test_gate_failing_twice_reports_both_tails(workspace):
     history = "\n".join(st["history"])
     assert "first-run" in history
     assert "Rerun failed (echo second-run; false):\nsecond-run" in history
+
+
+RAISING_FLAKY_PLUGIN = """
+from beads_orch.hooks import on
+
+@on("gate_flaky")
+def boom(db, ticket, command, output):
+    raise RuntimeError("flaky hook exploded")
+"""
+
+
+def test_flaky_gate_passes_share_one_backlog_ticket(workspace, tmp_path):
+    ws = workspace()
+    _set_toolkit_keys(ws, 'test_command = "true"\ngate_rerun = "true"')
+    tids = [_docs_ticket(ws, _once_fail(tmp_path, f"once{n}")) for n in (1, 2)]
+    out = ws.orch("run", "--once")
+    assert out.count("gate flaky — failed, passed on rerun") == 2
+    issues = ws.issues("csaf-toolkit")
+    flaky = [
+        i
+        for i in issues.values()
+        if i["title"] == "Flaky tests in the csaf-toolkit gate" and i["status"] != "closed"
+    ]
+    assert len(flaky) == 1 and "backlog" in flaky[0]["labels"]
+    assert all(tid in flaky[0]["notes"] for tid in tids)
+
+
+def test_raising_flaky_hook_changes_nothing(workspace, tmp_path):
+    ws = workspace(plugin_files=["plugins/flaky.py"])
+    (ws.sys / "plugins").mkdir()
+    (ws.sys / "plugins" / "flaky.py").write_text(RAISING_FLAKY_PLUGIN)
+    _set_toolkit_keys(ws, 'test_command = "true"\ngate_rerun = "true"')
+    tid = _docs_ticket(ws, _once_fail(tmp_path))
+    out = ws.orch("run", "--once")
+    assert "for gate_flaky failed" in out
+    assert "ready-to-merge" in ws.issues("csaf-toolkit")[tid]["labels"]
+    assert _state_ticket(ws, "csaf-toolkit", tid)["attempts"] == 0

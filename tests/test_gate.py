@@ -639,3 +639,58 @@ def test_rerun_argv_ignores_first_output(monkeypatch):
     assert (
         calls[0][1]["extra_env"]["ORCH_GATE_STATUS"] != calls[1][1]["extra_env"]["ORCH_GATE_STATUS"]
     )
+
+
+# --- flaky recording (ADR-0013 Decision 4, REQ-51) ---
+
+
+def _flaky_gate(monkeypatch):
+    calls = _setup_gate(monkeypatch, [_R(1, "x" * 2000), _R(0)])
+    logged, notes = [], []
+    monkeypatch.setattr(gitops, "log", logged.append)
+    monkeypatch.setattr(gitops, "flaky_note", lambda *a: notes.append(a) or "n-1")
+    return calls, logged, notes
+
+
+def test_flaky_pass_logs_emits_and_notes(monkeypatch):
+    from beads_orch import hooks
+
+    _, logged, notes = _flaky_gate(monkeypatch)
+    seen = []
+
+    def handler(**kw):
+        seen.append(kw)
+        return False  # a return value never changes the verdict
+
+    monkeypatch.setitem(hooks.HOOKS, "gate_flaky", [handler])
+    assert _go() == (True, "", "code")
+    assert logged == ["t-1: gate flaky — failed, passed on rerun (CMD)"]
+    assert seen == [{"db": "r", "ticket": {"id": "t-1"}, "command": "CMD", "output": "x" * 1200}]
+    assert notes == [("r", "t-1", "CMD", "x" * 1200)]
+
+
+def test_flaky_pass_with_st_does_not_record_gate_ok(monkeypatch):
+    _, _, notes = _flaky_gate(monkeypatch)
+    monkeypatch.setattr(gitops, "emit", lambda *a, **kw: None)
+    monkeypatch.setattr(gitops, "gate_tree", lambda path: "tree")
+    st = {}
+    assert _go(st) == (True, "", "code")
+    assert "gate_ok" not in st and len(notes) == 1
+
+
+def test_flaky_note_failure_is_logged_and_pass_kept(monkeypatch):
+    _, logged, _ = _flaky_gate(monkeypatch)
+    monkeypatch.setattr(gitops, "emit", lambda *a, **kw: None)
+
+    def boom(*a):
+        raise RuntimeError("bd down")
+
+    monkeypatch.setattr(gitops, "flaky_note", boom)
+    assert _go() == (True, "", "code")
+    assert "t-1: could not record flaky gate: bd down" in logged
+
+
+def test_gate_flaky_is_a_known_event():
+    from beads_orch.hooks import on
+
+    on("gate_flaky")(lambda **kw: None)
