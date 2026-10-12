@@ -20,6 +20,12 @@ flowchart LR
 3. Pick the first ready ticket (system DB first) whose role belongs to that DB's level and that carries no hold label.  A ticket that is not an epic and has an open descendant (an open issue whose id starts with `<id>.`) is skipped and logged once, so a replanned original waits for its sub-tickets.
 4. Call the processor registered for the role's `kind`.
 
+**Single-repo mode** (ADR-0014). A workspace is in single-repo mode when the repo named by `[workspace] system_repo` has `level = "repo"` (the default); there is no extra key. Otherwise it is in multi-repo mode, and the flow diagram above (`system-plan`, work packages, `delegate`) and the system roles (`system-plan`, `system-arch`, `system-security-arch`, `answer-system`, `system-spec-archive`, `delegate`) apply to multi-repo mode only.
+- **Routing:** every level decision asks `config.is_system_level(db)`, never `db == C.system`. In single-repo mode `orch plan` and the plans for new security measures get `role:plan` instead of `role:system-plan`; a threat marked `"system": true` goes to the same repo with `role:security-arch`; a question with `--answerer system` or `opus` gets `role:answer-opus` and no mirror; a decision ticket gets `role:arch`. Delegation and the `reference = "system"` snapshot do not apply. The identity uses of the system repo stay: its DB comes first, its decisions are headed "System decisions", and the `$SYSTEM_*` / `$SYS_*` placeholders name it.
+- **Validation:** a system repo with `level = "repo"` next to other repos is a `ConfigError`: `orch` exits 2 at start, and a reload logs `config reload failed` and keeps the previous configuration.
+- **Legacy overrides:** repo-level overrides of the system roles (the former `orch init` workaround) keep working, and tickets already labelled with them still dispatch; the overrides can be removed.
+- **Switching modes:** before a running workspace changes between single- and multi-repo mode, drain open questions and delegated work packages, or restart orch.
+
 ## A ticket's life
 
 The rule: **orch's deterministic Python runs every gate, decides pass or fail, commits and merges.** Agents (models) write code, tests and review verdicts. They run tests only because their prompts say so, and orch never relies on those runs: it re-runs the gate itself and reads only its exit status. The table follows one implementation ticket (kind `work`) from dispatch to merge.
