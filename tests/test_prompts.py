@@ -292,7 +292,7 @@ def test_gate_result_is_substituted_in_one_pass(workspace):
         TICKET="x-1",
         GATE_RESULT=gate_result({"last_gate": last}),
     )
-    assert "`pytest $TICKET $ORCH`" not in out  # reviewer prompt has no placeholder yet
+    assert "`pytest $TICKET $ORCH`" in out  # the result text is not expanded again
     C.prompts_override = None
     custom = ws.sys / "custom.md"
     custom.write_text("Gate: $GATE_RESULT / $TICKET", encoding="utf-8")
@@ -308,3 +308,15 @@ def test_gate_result_is_substituted_in_one_pass(workspace):
     a = render({"prompt": str(plain)}, "csaf-toolkit", TICKET="x-1")
     b = render({"prompt": str(plain)}, "csaf-toolkit", TICKET="x-1", GATE_RESULT="zzz")
     assert a == b
+
+
+@pytest.mark.parametrize("name", ["reviewer.md", "security-review.md"])
+def test_review_prompts_show_the_gate_result_and_do_not_rerun_it(workspace, name):
+    ws = workspace()
+    _load(ws)
+    result = "Acceptance gate: `pytest` passed on abc1234."
+    out = render({"prompt": name}, "csaf-toolkit", TICKET="x-1", GATE_RESULT=result)
+    assert result in out
+    assert "Run the repo's gate yourself" not in out
+    assert "a test you can make fail is a blocking finding" in out
+    assert "Run single tests only when you need evidence" in out
