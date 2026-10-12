@@ -252,7 +252,7 @@ def _execute_gate(db, cmd, path):
     if rc2 is None:
         return False, f"{first}\nRerun timed out ({rerun_cmd})", "code", None
     if rc2 == 0:
-        return True, "", "code", out[-1200:]
+        return True, "", "code", out[-2000:]
     kind2 = classify_gate(rc2, out2, shell=C.gate_shell[0], setup_failed=setup_failed2)
     if setup_failed2:
         return False, f"gate setup failed (exit {rc2})\n{out2[-2500:]}", kind2, None

@@ -32,7 +32,7 @@ flowchart LR
 | `gitops.py` | worktrees, snapshot, commit conventions, acceptance gate, merge |
 | `agents.py` | prompt rendering, ticket context, headless agent runs, result file |
 | `kinds.py` | built-in processors: `work`, `review`, `answer`, `plan`, `replan`, `delegate` |
-| `hooks.py` | the kind registry, events, plugin loading |
+| `hooks.py` | the kind registry, events (including `gate_flaky`), plugin loading |
 | `notify.py` | ntfy, or a `notify` hook |
 | `specs.py` | spec folders: `Spec:` lines, format detection, coverage, per-folder records, delta plans, finishing folders |
 | `openspec.py`, `speckit.py` | format adapters: task parsing, titles, the planner's input section (Spec Kit: also the constitution) |
@@ -120,11 +120,64 @@ Every failure is classified by `failures.py` — the single point of truth — i
 ### Attempt gate and merge gate
 
 - The **attempt gate** runs after a work run (unless the role has `run_tests = false`). It runs the
-  ticket's `TEST:` line, else the repo's `test_command`.
+  ticket's `TEST:` line, else the repo's `attempt_test_command`, else the repo's `test_command`;
+  with all three empty there is no gate.
 - The **merge gate** (`do_merge`) runs the repo's `test_command`. The `TEST:` line is used only
-  when `test_command` is empty; with both empty there is no gate.
+  when `test_command` is empty; with both empty there is no gate. `attempt_test_command` never
+  narrows the merge gate.
 - The repo's `gate_setup`, if set, is composed before either command and runs in the same shell
   (ADR-0011). Both gates run in the ticket's worktree.
+- Either gate may be skipped by gate reuse (below). This amends ADR-0011 Decision 4; see
+  [ADR-0013](adr/0013-gate-stages-reuse-and-rerun.md).
+
+### Gate reuse
+
+Per ticket, `state.json` keeps two optional fields:
+
+- `gate_ok`, the last gate that passed **without** a rerun: `tree` (git tree id of the checked
+  code), `fingerprint` (SHA-256 of `[*gate_shell, gate_setup, command]`), `command`, `commit` and
+  `rerun` (always `false` in a written record). `run_gate` writes it after a green run without
+  rerun. At an attempt the commit is filled right after `commit_all`; at merge it is the
+  worktree `HEAD`.
+- `last_gate`, written on every attempt-gate outcome (also a skip, a rerun pass, and a role with
+  `run_tests = false`): `command` (empty when no gate ran), `commit` (empty when the gate failed),
+  `passed` and `rerun`.
+
+Before a gate runs, `run_gate` computes the worktree tree id (`git add -A`, then
+`git write-tree`). When the tree and the fingerprint equal those of `gate_ok`, the gate is skipped
+and logged as `<tid>: gate skipped, passed on <commit> with the same tree and command`; it counts
+as passed. This is how a merge retried after a `checkout` fault does not run the full suite again.
+A missing or malformed record, or a failing tree computation, means "no match": the gate runs. A
+failed gate leaves an older record in place. The per-repo switch `reuse_gate_results` (default
+`true`) turns the skip off; the record is still written.
+
+Why skipping is safe: the tree id covers every tracked and every untracked, non-ignored file the
+gate can read, and the fingerprint covers everything orch passes to the shell. What neither covers
+(venv, installed tools, network, git-ignored files) is environment, which the gate already treats
+as such. `state.json` lives in `.orchestra/` of the system repo and only orch writes it; agents
+have no orch command that writes ticket state.
+
+Reviewers get the outcome as `$GATE_RESULT` in the review prompt, built from `last_gate`
+(passed on `<commit[:7]>`, passed on rerun, or no gate ran), and no longer rerun the full gate.
+
+### Gate rerun and flaky tests
+
+A failed gate is rerun once when all of these hold: the first run exited non-zero, it did not time
+out, the gate setup did not fail, `classify_gate` says `code`, and the repo's `gate_rerun` is
+non-empty. The rerun runs `gate_rerun` (after `gate_setup`) in the same worktree with the same
+timeout. orch reads only exit statuses (REQ-6) and never parses test ids; the operator writes the
+command that reruns what failed.
+
+- **Rerun passes:** the gate counts as passed (no attempt counted, nothing sent back), but no
+  `gate_ok` is written, so the next gate on the same tree runs again. orch logs
+  `<tid>: gate flaky — failed, passed on rerun (<command>)`, emits the `gate_flaky` event
+  (`db`, `ticket`, `command`, `output`) and records the pass in the one open backlog ticket
+  `Flaky tests in the <db> gate` (P3, bug, label `backlog`): it is created when absent, and each
+  flaky pass appends an entry with `bd update --append-notes`. A failure to record is logged
+  (`could not record flaky gate`) and never changes the outcome.
+- **Rerun fails:** the reason holds both output tails and `Rerun failed (<gate_rerun>)`; a rerun
+  that times out says `Rerun timed out (<gate_rerun>)`; a rerun environment or setup failure is
+  `env`, as for a first run.
 
 ### Gate failures (`classify_gate`)
 
