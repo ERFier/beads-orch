@@ -25,7 +25,7 @@ from .beads import (
     set_role,
     set_status,
 )
-from .config import C, all_dbs, base_of, repo_path
+from .config import C, all_dbs, base_of, is_system_level, repo_path
 from .failures import classify_gate
 from .hooks import emit
 from .notify import notify
@@ -114,7 +114,7 @@ def reference_dirs(rc, db):
     ref = rc.get("reference", "system")
     if ref == "all":
         return refresh_snapshot(all_dbs())
-    if ref == "system" and db != C.system:
+    if ref == "system" and is_system_level(C.system) and db != C.system:
         return refresh_snapshot([C.system])
     return []
 
