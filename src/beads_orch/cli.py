@@ -8,6 +8,7 @@ import signal
 import string
 import sys
 import time
+from datetime import UTC, datetime
 from importlib import resources
 from pathlib import Path
 
@@ -38,6 +39,7 @@ from .hooks import load_plugins
 from .notify import notify
 from .state import (
     load_state,
+    pause_entries,
     q_all,
     q_by_any_id,
     q_format,
@@ -362,6 +364,29 @@ def cmd_status(a):
         print("Possibly orphaned in_progress:")
         for odb, otid in orphans:
             print(f"   {otid} ({odb})")
+    active = [
+        (p, e) for p, e in pause_entries(load_state(), datetime.now(UTC)).items() if e["active"]
+    ]
+    if active:
+        print("Paused providers:")
+        for p, e in active:
+            until = e["until"].astimezone().strftime("%Y-%m-%d %H:%M")
+            print(f"  {p}  {e['cls']}  until {until} (local)  {e['detail']}")
+
+
+def cmd_unpause(a) -> int:
+    s = load_state()
+    sec = s.get("paused")
+    if not isinstance(sec, dict):
+        sec = s["paused"] = {}
+    names = list(sec) if a.provider is None else [a.provider] if a.provider in sec else []
+    for p in names:
+        del sec[p]
+        print(f"unpaused {p}")
+    if not names:
+        print("nothing paused")
+    save_state(s)
+    return 0
 
 
 def cmd_prompts(a):
@@ -471,13 +496,16 @@ def build_parser():
     x.set_defaults(f=cmd_approve)
     sub.add_parser("notify").set_defaults(f=cmd_notify)
     sub.add_parser("status").set_defaults(f=cmd_status)
+    x = sub.add_parser("unpause", help="end a provider pause early")
+    x.add_argument("provider", nargs="?")
+    x.set_defaults(f=cmd_unpause)
     x = sub.add_parser("prompts", help="list bundled prompts or copy them for customisation")
     x.add_argument("--copy", nargs="+", metavar="NAME|all")
     x.set_defaults(f=cmd_prompts)
     return p
 
 
-REFUSED_IN_AGENT_RUN = frozenset({"run", "plan", "approve", "answer", "notify"})
+REFUSED_IN_AGENT_RUN = frozenset({"run", "plan", "approve", "answer", "notify", "unpause"})
 AGENT_RUN_REFUSAL = "dispatcher commands are not available inside an agent run"
 
 

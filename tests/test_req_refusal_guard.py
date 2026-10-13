@@ -156,3 +156,20 @@ def test_req13_refusal_is_not_applied_to_other_commands(workspace, monkeypatch):
     assert r.returncode == 0, r.stderr
     assert MESSAGE not in r.stderr
     assert os.environ["ORCH_AGENT_CONFIG"]
+
+
+@pytest.mark.parametrize("args", [["unpause"], ["unpause", "anthropic"]])
+def test_req79_unpause_refused_and_state_untouched(workspace, tmp_path, monkeypatch, args):
+    ws, marker, log = _guarded_workspace(workspace, tmp_path, monkeypatch)
+    state = ws.sys / ".orchestra" / "state.json"
+    state.parent.mkdir(exist_ok=True)
+    state.write_bytes(b'{"paused": {"anthropic": {"until": "2099-01-01T00:00:00+00:00"}}}')
+    before = state.read_bytes()
+    monkeypatch.setenv("ORCH_AGENT_CONFIG", str(ws.sys / "orch.toml"))
+    r = _orch(ws, *args)
+    assert r.returncode == 2, r.stderr
+    assert MESSAGE in r.stderr
+    assert r.stdout == ""
+    assert state.read_bytes() == before
+    st = _orch(ws, "status")
+    assert st.returncode == 0, st.stderr
