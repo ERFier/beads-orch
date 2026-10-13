@@ -255,6 +255,7 @@ def _run_once(db, tid, tool, cwd, cmd, senv, snapshot, keep_role_labels, suffix,
             "ORCH_TICKET": tid,
             "ORCH_AGENT_CONFIG": str(C.path),
             "ORCH_RUN_ID": run_id,
+            "ORCH_RESULT_FILE": str(Path(cwd).resolve() / RESULT_NAME),
         }
     )
     exc = None

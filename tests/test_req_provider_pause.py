@@ -256,3 +256,17 @@ def test_req80_d_handlers_receive_exactly_the_adr_kwargs(workspace, tmp_path):
         "ticket": tid,
     }
     assert datetime.fromisoformat(kw["until"]).utcoffset() is not None
+
+
+@pytest.mark.e2e
+def test_req67_b_status_lists_active_pauses_only(workspace, tmp_path):
+    ws, hook, _ = _setup(workspace, tmp_path)
+    _ticket(ws, hook, "FAKE_FAIL: quota\n")
+    ws.orch("run", "--max", "1")
+    status = ws.orch("status")
+    assert "Paused providers:" in status
+    assert "  anthropic  quota  until " in status
+    _expire(ws)
+    status = ws.orch("status")
+    assert "Paused providers:" not in status
+    assert "anthropic" not in status

@@ -174,6 +174,7 @@ Agents run in a scrubbed environment and call orch back through a generated wrap
 - `ORCH_DB`, `ORCH_TICKET` and `BEADS_DIR`: the ticket's database, the ticket and the Beads directory.
 - `ORCH_AGENT_CONFIG`: how `orch-agent` finds its run.
 - `ORCH_RUN_ID`: identifies the run.
+- `ORCH_RESULT_FILE`: the absolute path of the result file orch reads after the run (`<run directory>/.orch-result.json`). `orch-agent result` writes there from any working directory. orch never reads the variable back.
 - `PATH`, with `<data_dir>/bin` first.
 
 **Variables orch scrubs:** `ORCH_CONFIG`, `VIRTUAL_ENV`, `PYTHONHOME` and `PYTHONPATH` are removed. The interpreter's scripts directory (and the active venv's `bin`) is removed from `PATH`. An agent therefore neither sees the `orch.toml` path nor gets orch's Python environment.
