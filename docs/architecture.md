@@ -33,7 +33,7 @@ The rule: **orch's deterministic Python runs every gate, decides pass or fail, c
 | Step | Who | What | Tests |
 |---|---|---|---|
 | 1. Dispatch | orch (Python): `loop.run`, `kinds.process_work` | Picks the ticket, sets it `in_progress`, creates or reuses its worktree and merges the base branch into the feature branch (a conflict goes to the agent as a finding) | none |
-| 2. Implement | agent (model): the role's `worker.md` or `tester.md` | Writes code and tests, answers with `.orch-result.json` ([Agent contract](#agent-contract)) | The prompt tells it to run the ticket's `TEST:` line and fix failures; the repo's `AGENTS.md` (must-do 2) asks for the full gate when run interactively. orch ignores these runs |
+| 2. Implement | agent (model): the role's `worker.md` or `tester.md` | Writes code and tests, answers with `.orch-result.json` ([Agent contract](#agent-contract)). A run that ended too early or left an unreadable result is continued once before the attempt counts ([Agent failures](#agent-failures-classify_agent)) | The prompt tells it to run the ticket's `TEST:` line and fix failures; the repo's `AGENTS.md` (must-do 2) asks for the full gate when run interactively. orch ignores these runs |
 | 3. Attempt gate | orch (Python): `gitops.run_gate` | Runs the gate in the worktree through the gate shell, `gate_setup` first | `TEST:` line, else `attempt_test_command`, else `test_command`; skipped when the tree and command already passed; one rerun with `gate_rerun`. A `code` failure counts an attempt and reopens the ticket; an `env` failure adds `needs-human`. See [Attempt gate and merge gate](#attempt-gate-and-merge-gate), [Gate reuse](#gate-reuse), [Gate rerun and flaky tests](#gate-rerun-and-flaky-tests) and [Failure classification](#failure-classification) |
 | 4. Commit and review ticket | orch (Python): `gitops.commit_all`, `kinds.process_work` | Commits with the project's commit conventions and creates the review ticket (`review_role`; `security_review_role` for `security-sensitive` tickets). Without a `review_role` it goes straight to step 6 | none |
 | 5. Review | agent (model): `reviewer.md` or `security-review.md` | Reviews the diff and answers `approved` or `changes_requested`. Afterwards orch resets the worktree (`git reset --hard`, `git clean -fd`): reviewers never change code | None required: the prompt hands the reviewer `$GATE_RESULT` (the outcome of step 3) and says not to rerun the full suite; single tests only as evidence for a finding |
@@ -70,7 +70,7 @@ Details and rationale: [ADR-0011](adr/0011-gate-setup-and-gate-shell.md) and [AD
 |---|---|
 | `config.py` | find and load `orch.toml`, derived paths, repo helpers, prompt lookup (workspace override → bundled) |
 | `util.py` | logging, `sh`, `git`, program resolution (`resolve`) |
-| `failures.py` | the single failure classifier: `classify_gate` (env/code), `classify_agent` (tool/agent) and the `do_merge` failure `kind`; stdlib only, used by `gitops`, `agents`, `kinds` |
+| `failures.py` | the single failure classifier: `classify_gate` (env/code), `classify_agent` (protocol/quota/network/tool/unfinished/agent) and the `do_merge` failure `kind`; stdlib only, used by `gitops`, `agents`, `kinds` |
 | `beads.py` | the only caller of `bd`; one database per repo via `BEADS_DIR` |
 | `state.py` | dispatcher state, questions (with system mirrors), pending decisions, memories |
 | `gitops.py` | worktrees, snapshot, commit conventions, acceptance gate, merge |
@@ -236,10 +236,32 @@ The acceptance gate produces two kinds:
 
 ### Agent failures (`classify_agent`)
 
-| Kind | Trigger | Treatment |
+A run without a readable result file is classified in this order (ADR-0015 Decision 1); the first
+matching step wins:
+
+1. A readable result file: used as is, nothing is classified.
+2. An unreadable result file: `protocol`.
+3. The tool's strategy recognises a limit or connection message: `quota` or `network`.
+4. `OSError` launching the agent, or a usage error as before: `tool`.
+5. No result file and an open question for the ticket: `agent`; the question takes over.
+6. No result file and either exit 0, or a timeout with a changed worktree: `unfinished`.
+7. Otherwise: `agent`.
+
+| Class | Trigger | Treatment |
 |---|---|---|
+| `protocol` | The result file exists but cannot be read (not JSON, wrong shape) | One free rerun that asks the agent to write the result again (`REPAIR_MSG`); the second outcome counts |
+| `quota`, `network` | The `claude-code` strategy matches its limit or connection message on the only non-empty line of standard output | Pauses the provider, see Provider pauses; no attempt counted |
 | `tool` | `OSError` launching the agent (command missing), or fast exit (< 60 s) with a usage-error message in stderr | `needs-human` added; status kept `open`; **no attempt counted** |
+| `unfinished` | No result file, and the run exited 0, or timed out with uncommitted changes in the ticket worktree | One free rerun that asks the agent to finish (`CONTINUE_MSG`); the second outcome counts |
 | `agent` | Any other failure, missing result file, or timeout | Counted as an attempt; normal replan/escalation path |
+
+**Free rerun.** For `protocol` and `unfinished`, `run_agent` runs the agent once more at once, in
+the same call and the same worktree. A tool with a session-capable strategy (`claude-code`)
+resumes its session with the fixed message; a `generic` tool gets a fresh run with its original
+prompt plus a `## Previous run` section. There is one free rerun per call, and the second run's
+outcome counts whatever its class, so only a repeat is a failed attempt. `timeout_s` applies to
+each actual run, so one call may last up to `2 × timeout_s`. The rerun writes its own log file,
+`{db}__{tid}__{tool}__{ts}__rerun.log`.
 
 ### Merge failures (`do_merge`)
 

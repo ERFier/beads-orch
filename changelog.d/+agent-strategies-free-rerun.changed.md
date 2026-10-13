@@ -1,0 +1,1 @@
+An agent run that ends without a result file or writes an unreadable one now gets one free continuation or repair run, and only a repeat counts as a failed attempt; one agent call may therefore take up to twice `timeout_s`.
