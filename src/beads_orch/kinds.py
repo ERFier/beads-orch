@@ -6,6 +6,7 @@ Plugins add kinds the same way (docs/extending.md).
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from pathlib import PurePosixPath
 
 from . import specs
@@ -40,7 +41,15 @@ from .gitops import (
 )
 from .hooks import emit, kind
 from .notify import notify
-from .state import q_by_ticket, q_format, q_open_for, q_save, record_answer, tstate
+from .state import (
+    pause_entries,
+    q_by_ticket,
+    q_format,
+    q_open_for,
+    q_save,
+    record_answer,
+    tstate,
+)
 from .util import git, log
 
 # ------------------------------------------------------------------ escalation
@@ -87,6 +96,60 @@ def note_run(st, meta):
         st["session"] = {"tool": meta.get("tool"), "id": meta["session"]}
 
 
+NETWORK_STEPS = (1, 2, 5, 15)  # minutes
+
+
+def handle_unavailable(db, tid, rc, s, meta, *, has_result=False):
+    """Pause meta["provider"] on quota/network and reopen tid (True: caller returns);
+    clear the provider's entry after a run with a readable result; False otherwise."""
+    provider, cls = meta.get("provider"), meta.get("kind")
+    if not isinstance(provider, str) or not provider:
+        return False
+    if cls not in ("quota", "network"):
+        if has_result and isinstance(s.get("paused"), dict):
+            s["paused"].pop(provider, None)
+        return False
+    now = datetime.now(UTC)
+    old = pause_entries(s, now).get(provider)
+    detail = meta.get("detail") or ""
+    if cls == "quota":
+        until, step = meta.get("until"), 0
+        if not isinstance(until, datetime) or until.tzinfo is None or until <= now:
+            until = now + timedelta(hours=1)
+    else:
+        step = min(old["step"] + 1, 3) if old and old["cls"] == "network" else 0
+        until = now + timedelta(minutes=NETWORK_STEPS[step])
+    if not isinstance(s.get("paused"), dict):
+        s["paused"] = {}
+    s["paused"][provider] = {
+        "until": until.astimezone(UTC).isoformat(),
+        "cls": cls,
+        "detail": detail,
+        "step": step,
+        "notified": False,
+        "expired": False,
+    }
+    set_status(db, tid, "open")
+    shown = until.astimezone().strftime("%H:%M")
+    log(f"{tid}: {cls} {provider} until {shown} — {detail}")
+    if not (old and old["active"]):
+        s["paused"][provider]["notified"] = True
+        try:
+            notify(f"{provider} paused until {shown}: {detail}", "Provider paused")
+        except Exception as e:  # noqa: BLE001 - a notification must not undo the pause
+            log(f"notify for the {provider} pause failed: {e!r}")
+        emit(
+            "provider_paused",
+            provider=provider,
+            cls=cls,
+            until=s["paused"][provider]["until"],
+            detail=detail,
+            db=db,
+            ticket=tid,
+        )
+    return True
+
+
 # ------------------------------------------------------------------ work
 
 
@@ -104,6 +167,8 @@ def process_work(db, i, role, rc, s):
     prompt = render(rc, db, refs, TICKET=tid, BRANCH=branch) + "\n\n" + ticket_context(db, i, st)
     ok, res, meta = run_agent(db, rc["tool"], prompt, path, tid, refs)
     note_run(st, meta)
+    if handle_unavailable(db, tid, rc, s, meta, has_result=res is not None):
+        return
 
     if q_open_for(db, tid):
         set_status(db, tid, "open")
@@ -239,8 +304,11 @@ def process_review(db, i, role, rc, s):
     )
     ok, res, meta = run_agent(db, rc["tool"], prompt, path, rid, refs)
     note_run(tstate(s, db, rid), meta)
+    unavailable = handle_unavailable(db, rid, rc, s, meta, has_result=res is not None)
     git("reset", "--hard", cwd=path, check=False)  # reviewers never change code
     git("clean", "-fd", cwd=path, check=False)
+    if unavailable:
+        return
 
     if meta["kind"] in ("env", "tool"):
         rst = tstate(s, db, rid)
@@ -324,7 +392,9 @@ def process_answer(db, i, role, rc, s):
         + f"\n\n## Ticket it blocks ({q['db']})\n"
         + ticket_context(q["db"], blocked, {})
     )
-    ok, res, _ = run_agent(db, rc["tool"], prompt, C.snap, i["id"])
+    ok, res, meta = run_agent(db, rc["tool"], prompt, C.snap, i["id"])
+    if handle_unavailable(db, i["id"], rc, s, meta, has_result=res is not None):
+        return
     if not ok or not res or res.get("escalate"):
         label_rm(db, i["id"], f"role:{role}")
         label_add(db, i["id"], "answer:human")
@@ -354,6 +424,8 @@ def _process_meta(db, i, role, rc, s, kind_name):
         db, rc["tool"], prompt, C.snap, tid, keep_role_labels=(kind_name == "replan")
     )
     note_run(st, meta)
+    if handle_unavailable(db, tid, rc, s, meta, has_result=res is not None):
+        return
 
     if q_open_for(db, tid):
         set_status(db, tid, "open")
