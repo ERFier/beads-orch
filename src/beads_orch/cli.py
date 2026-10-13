@@ -357,11 +357,6 @@ def cmd_status(a):
             print("   Closed with unmerged work:")
             for x in stranded:
                 print(f"     {x['id']}: {x.get('title', '')}")
-    now = datetime.now(UTC)
-    for provider, e in sorted(pause_entries(load_state(), now).items()):
-        if e["active"]:
-            until = e["until"].astimezone().strftime("%H:%M")
-            print(f"Paused: {provider} until {until} ({e['cls']}) — {e['detail']}")
     open_h = [q for q in q_all() if not q.get("answer") and q.get("answerer") == "human"]
     print(f"Open questions for you: {len(open_h)}")
     orphans = _orphaned_in_progress()
@@ -369,6 +364,18 @@ def cmd_status(a):
         print("Possibly orphaned in_progress:")
         for odb, otid in orphans:
             print(f"   {otid} ({odb})")
+    active = [
+        (p, e)
+        for p, e in sorted(pause_entries(load_state(), datetime.now(UTC)).items())
+        if e["active"]
+    ]
+    if active:
+        print("Paused providers:")
+        for provider, e in active:
+            print(
+                f"  {provider}  {e['cls']}  until {e['until'].astimezone():%Y-%m-%d %H:%M} "
+                f"(local)  {e['detail']}"
+            )
 
 
 def cmd_prompts(a):
