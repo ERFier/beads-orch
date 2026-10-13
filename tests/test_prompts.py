@@ -98,8 +98,11 @@ def test_result_writing_prompts_carry_the_rules(workspace, prompt):
         assert f"- {rule}\n" in rendered, (prompt.name, rule)
     assert rendered.index("## Run rules") < rendered.index("orch-agent result <<'EOF'")
     assert "fix the JSON and run it again; finish only after it succeeded." in rendered
-    snap = f'cd "{C.snap}" && orch-agent result'
-    assert (snap in rendered) == (prompt.name in SNAPSHOT_ROOT), prompt.name
+    assert "cd " not in "".join(re.findall(r".*orch-agent result <<.*", rendered)), prompt.name
+
+
+def test_no_prompt_keeps_the_snapshot_cd_workaround():
+    assert not [p.name for p in PROMPTS if 'cd "$SNAPSHOT"' in _raw(p)]
 
 
 def test_every_result_writing_role_is_covered():

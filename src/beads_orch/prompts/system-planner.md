@@ -51,7 +51,7 @@ Acceptance (system level): <checkable from outside the repo>
 ## Finish
 As the last step, write your result with:
 ```bash
-cd "$SNAPSHOT" && $ORCH result <<'EOF'
+$ORCH result <<'EOF'
 {"status": "done", "created": ["<ids>"], "summary": "<2–3 sentences>"}
 EOF
 ```
