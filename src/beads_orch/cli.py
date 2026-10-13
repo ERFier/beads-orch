@@ -8,6 +8,7 @@ import signal
 import string
 import sys
 import time
+from datetime import UTC, datetime
 from importlib import resources
 from pathlib import Path
 
@@ -38,6 +39,7 @@ from .hooks import load_plugins
 from .notify import notify
 from .state import (
     load_state,
+    pause_entries,
     q_all,
     q_by_any_id,
     q_format,
@@ -355,6 +357,11 @@ def cmd_status(a):
             print("   Closed with unmerged work:")
             for x in stranded:
                 print(f"     {x['id']}: {x.get('title', '')}")
+    now = datetime.now(UTC)
+    for provider, e in sorted(pause_entries(load_state(), now).items()):
+        if e["active"]:
+            until = e["until"].astimezone().strftime("%H:%M")
+            print(f"Paused: {provider} until {until} ({e['cls']}) — {e['detail']}")
     open_h = [q for q in q_all() if not q.get("answer") and q.get("answerer") == "human"]
     print(f"Open questions for you: {len(open_h)}")
     orphans = _orphaned_in_progress()
