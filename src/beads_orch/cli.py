@@ -365,13 +365,17 @@ def cmd_status(a):
         for odb, otid in orphans:
             print(f"   {otid} ({odb})")
     active = [
-        (p, e) for p, e in pause_entries(load_state(), datetime.now(UTC)).items() if e["active"]
+        (p, e)
+        for p, e in sorted(pause_entries(load_state(), datetime.now(UTC)).items())
+        if e["active"]
     ]
     if active:
         print("Paused providers:")
-        for p, e in active:
-            until = e["until"].astimezone().strftime("%Y-%m-%d %H:%M")
-            print(f"  {p}  {e['cls']}  until {until} (local)  {e['detail']}")
+        for provider, e in active:
+            print(
+                f"  {provider}  {e['cls']}  until {e['until'].astimezone():%Y-%m-%d %H:%M} "
+                f"(local)  {e['detail']}"
+            )
 
 
 def cmd_unpause(a) -> int:
