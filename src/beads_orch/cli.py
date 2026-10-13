@@ -8,6 +8,7 @@ import signal
 import string
 import sys
 import time
+from datetime import UTC, datetime
 from importlib import resources
 from pathlib import Path
 
@@ -38,6 +39,7 @@ from .hooks import load_plugins
 from .notify import notify
 from .state import (
     load_state,
+    pause_entries,
     q_all,
     q_by_any_id,
     q_format,
@@ -362,6 +364,18 @@ def cmd_status(a):
         print("Possibly orphaned in_progress:")
         for odb, otid in orphans:
             print(f"   {otid} ({odb})")
+    active = [
+        (p, e)
+        for p, e in sorted(pause_entries(load_state(), datetime.now(UTC)).items())
+        if e["active"]
+    ]
+    if active:
+        print("Paused providers:")
+        for provider, e in active:
+            print(
+                f"  {provider}  {e['cls']}  until {e['until'].astimezone():%Y-%m-%d %H:%M} "
+                f"(local)  {e['detail']}"
+            )
 
 
 def cmd_prompts(a):
