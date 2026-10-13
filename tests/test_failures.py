@@ -85,7 +85,7 @@ def test_classify_gate_setup_failed(returncode: int) -> None:
         # returncode 0 → agent (no tool signal)
         (None, 0, True, "", 5.0, "agent"),
         # empty / ambiguous: no exc, rc 0, no result → agent
-        (None, 0, False, "", 0.0, "agent"),
+        (None, 0, False, "", 0.0, "unfinished"),
         # REQ-6 boundary: exactly 60 s is NOT < 60 → agent (verifies the strict < threshold)
         (None, 1, False, "error: unexpected argument '--foo'", 60.0, "agent"),
         # REQ-6: usage error on the *second* stderr line — first line is non-matching output.
@@ -104,3 +104,42 @@ def test_classify_agent(
     expected: str,
 ) -> None:
     assert classify_agent(exc, returncode, has_result, stderr, seconds) == expected
+
+
+class _Failure:
+    def __init__(self, cls: str) -> None:
+        self.cls = cls
+
+
+_QUOTA = _Failure("quota")
+_NETWORK = _Failure("network")
+_USAGE = "error: unknown option '--x'"
+
+
+@pytest.mark.parametrize(
+    "args,kwargs,expected",
+    [
+        # step 1: a readable result wins over a matched line; OSError stays tool
+        ((None, 0, True, "", 1.0), {"failure": _QUOTA}, "agent"),
+        ((OSError("x"), 1, True, "", 1.0), {"failure": _QUOTA}, "tool"),
+        # step 2: unreadable result file
+        ((None, 1, False, "", 1.0), {"result_error": "bad", "failure": _QUOTA}, "protocol"),
+        # step 3: strategy classes
+        ((None, 1, False, "", 1.0), {"failure": _QUOTA}, "quota"),
+        ((None, 1, False, "", 1.0), {"failure": _NETWORK}, "network"),
+        # step 4: tool
+        ((OSError("x"), 1, False, "", 1.0), {}, "tool"),
+        ((None, 2, False, _USAGE, 5.0), {}, "tool"),
+        ((None, 2, False, _USAGE, 120.0), {}, "agent"),
+        # step 5: open question
+        ((None, 0, False, "", 1.0), {"question_open": True}, "agent"),
+        # step 6: unfinished
+        ((None, 0, False, "", 1.0), {}, "unfinished"),
+        ((None, 1, False, "", 1.0), {"timed_out": True, "worktree_changed": True}, "unfinished"),
+        ((None, 0, False, "", 1.0), {"timed_out": True}, "agent"),
+        # step 7: otherwise agent
+        ((None, 1, False, "", 1.0), {}, "agent"),
+    ],
+)
+def test_classify_agent_order(args: tuple, kwargs: dict, expected: str) -> None:
+    assert classify_agent(*args, **kwargs) == expected
