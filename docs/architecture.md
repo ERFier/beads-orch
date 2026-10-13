@@ -136,7 +136,7 @@ On start (and via `orch status`) any `in_progress` ticket with a `role:` label a
 The dispatcher gives an agent:
 - a prompt (role prompt + project role notes + ticket context),
 - a working directory,
-- the environment variables `ORCH_DB`, `ORCH_TICKET`, `BEADS_DIR`, `ORCH_AGENT_CONFIG` and `ORCH_RUN_ID`, with `<data_dir>/bin` (the `orch-agent` wrapper) first on `PATH`. `ORCH_CONFIG` is not passed (see "Agent environment" in [extending.md](extending.md)).
+- the environment variables `ORCH_DB`, `ORCH_TICKET`, `BEADS_DIR`, `ORCH_AGENT_CONFIG`, `ORCH_RUN_ID` and `ORCH_RESULT_FILE` (the absolute path of the result file orch reads, where `orch-agent result` writes), with `<data_dir>/bin` (the `orch-agent` wrapper) first on `PATH`. `ORCH_CONFIG` is not passed (see "Agent environment" in [extending.md](extending.md)).
 - a session id: each run gets one. Tools with the `claude-code` strategy (the default for a `claude` program; `agent = "generic"` opts out) get `--session-id <uuid>` on the command and `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1` in the environment. Strategy variables cannot override `ORCH_*`, `BEADS_DIR`, `PATH` or the scrubbed names.
 
 The agent answers with `.orch-result.json` in its working directory. Known fields:
