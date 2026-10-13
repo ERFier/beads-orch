@@ -10,6 +10,7 @@ import subprocess
 import sys
 import threading
 import time
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -3746,3 +3747,231 @@ def test_rerun_has_its_own_log_file_and_run_id(workspace, tmp_path):
     names = [x.name for x in logs]
     assert sum(n.endswith("__rerun.log") for n in names) == 1, names
     assert sum(not n.endswith("__rerun.log") for n in names) == 1, names
+
+
+PAUSE_PLUGIN = """
+import json
+from beads_orch import hooks
+
+
+@hooks.on("provider_paused")
+def boom(**kw):
+    raise RuntimeError("handler boom")
+
+
+@hooks.on("provider_paused")
+def record(**kw):
+    with open({calls!r}, "a") as f:
+        f.write(json.dumps(kw) + "\\n")
+
+
+@hooks.on("notify")
+def bad_notify(text, title):
+    raise RuntimeError("notify boom")
+"""
+
+QUOTA_LINE = "You've hit your session limit \u00b7 resets 4:20pm (Europe/Berlin)"
+NETWORK_LINE = "API Error: Unable to connect to API (ConnectionRefused)"
+
+
+def _paused(ws):
+    f = ws.sys / ".orchestra" / "state.json"
+    return json.loads(f.read_text(encoding="utf-8")).get("paused", {})
+
+
+def _set_pause(ws, **changes):
+    f = ws.sys / ".orchestra" / "state.json"
+    state = json.loads(f.read_text(encoding="utf-8"))
+    state["paused"]["anthropic"].update(changes)
+    f.write_text(json.dumps(state), encoding="utf-8")
+
+
+def _expire_pause(ws):
+    past = datetime.now(UTC) - timedelta(minutes=5)
+    _set_pause(ws, until=past.isoformat())
+
+
+def _in_future(entry, lo, hi):
+    from_now = datetime.fromisoformat(entry["until"]) - datetime.now(UTC)
+    assert datetime.fromisoformat(entry["until"]).utcoffset() is not None
+    assert timedelta(seconds=lo) < from_now <= timedelta(seconds=hi), from_now
+
+
+def _role_hook(tmp_path, first_line_marker, line):
+    """A FAKE_HOOK that makes runs whose prompt starts with the marker print `line` and fail."""
+    hook = tmp_path / "limit-hook.py"
+    hook.write_text(
+        "import sys\n"
+        f"if {first_line_marker!r} in p.splitlines()[0]:\n"
+        f"    sys.stdout.buffer.write(({line!r} + '\\n').encode('utf-8'))\n"
+        "    EXIT = 1\n"
+    )
+    return hook
+
+
+def _assert_untouched(ws, tid, labels):
+    issue = ws.issues("csaf-toolkit")[tid]
+    assert issue["status"] == "open"
+    assert sorted(issue["labels"]) == sorted(labels)
+    st = _state_ticket(ws, "csaf-toolkit", tid) or {}
+    assert st.get("attempts", 0) == 0
+    assert not st.get("history")
+    assert "needs-human" not in issue["labels"]
+
+
+def _assert_quota_pause(ws):
+    entry = _paused(ws)["anthropic"]
+    assert entry["cls"] == "quota" and entry["detail"] == QUOTA_LINE
+    assert entry["step"] == 0 and entry["notified"] is True and entry["expired"] is False
+    _in_future(entry, 0, 8 * 24 * 3600)
+
+
+@pytest.mark.e2e
+@pytest.mark.parametrize("role", ["impl-simple", "plan", "replan"])
+def test_quota_pauses_the_provider_in_work_plan_and_replan(workspace, tmp_path, role):
+    ws, hook, dump = _rerun_ws(workspace, tmp_path, "claude-code")
+    tid = _rerun_ticket(ws, hook, "FAKE_FAIL: quota", role=role)
+    out = ws.orch("run", "--max", "1")
+    assert f"{tid}: quota anthropic until " in out and QUOTA_LINE in out
+    _assert_untouched(ws, tid, [f"role:{role}"])
+    _assert_quota_pause(ws)
+    assert len(_runs_of(dump, tid)) == 1
+
+
+@pytest.mark.e2e
+def test_quota_in_a_review_run_pauses_and_keeps_the_review_open(workspace, tmp_path):
+    ws, hook, dump = _rerun_ws(workspace, tmp_path, "claude-code")
+    marker = _role_hook(tmp_path, "**code reviewer**", QUOTA_LINE)
+    tid = _rerun_ticket(ws, marker)
+    ws.orch("run", "--max", "2")
+    review = next(
+        k for k, v in ws.issues("csaf-toolkit").items() if v["title"].startswith("Review")
+    )
+    _assert_untouched(ws, review, ["review", "role:review"])
+    _assert_quota_pause(ws)
+    assert tid in ws.issues("csaf-toolkit")
+    assert review in _state_reviews(ws)
+
+
+def _state_reviews(ws):
+    f = ws.sys / ".orchestra" / "state.json"
+    return [k.split(":", 1)[1] for k in json.loads(f.read_text(encoding="utf-8"))["reviews"]]
+
+
+@pytest.mark.e2e
+def test_quota_in_an_answer_run_keeps_the_answer_ticket_and_its_role(workspace, tmp_path):
+    ws, hook, dump = _rerun_ws(workspace, tmp_path, "claude-code")
+    hook.write_text(
+        "import sys, json, subprocess\n"
+        "if 'You answer a question' in p.splitlines()[0]:\n"
+        f"    sys.stdout.buffer.write(({QUOTA_LINE!r} + '\\n').encode('utf-8'))\n"
+        "    EXIT = 1\n"
+        "elif 'Answered questions' not in p:\n"
+        "    subprocess.run(orch + ['ask', '--blocks', tid, '--answerer', 'opus'],\n"
+        "                   input=json.dumps({'question': 'Which?'}), text=True, check=True)\n"
+        "    EXIT = 0\n"
+    )
+    tid = _rerun_ticket(ws, hook)
+    ws.orch("run", "--max", "1")
+    ws.orch("run", "--max", "1")
+    answer = next(
+        k for k, v in ws.issues("csaf-toolkit").items() if "role:answer-opus" in v["labels"]
+    )
+    issue = ws.issues("csaf-toolkit")[answer]
+    assert issue["status"] == "open"
+    assert "answer:human" not in issue["labels"] and "needs-human" not in issue["labels"]
+    _assert_quota_pause(ws)
+    assert tid in ws.issues("csaf-toolkit")
+
+
+@pytest.mark.e2e
+def test_network_failures_in_a_row_pause_one_then_two_minutes(workspace, tmp_path):
+    ws, hook, dump = _rerun_ws(workspace, tmp_path, "claude-code")
+    tid = _rerun_ticket(ws, hook, "FAKE_FAIL_ALWAYS: network")
+    ws.orch("run", "--max", "1")
+    first = _paused(ws)["anthropic"]
+    assert first["cls"] == "network" and first["detail"] == NETWORK_LINE and first["step"] == 0
+    _in_future(first, 15, 60)
+    _expire_pause(ws)
+    ws.orch("run", "--max", "1")
+    second = _paused(ws)["anthropic"]
+    assert second["step"] == 1 and second["notified"] is True
+    _in_future(second, 75, 120)
+    _assert_untouched(ws, tid, ["role:impl-simple"])
+
+
+@pytest.mark.e2e
+def test_network_pause_while_active_keeps_no_new_notification(workspace, tmp_path):
+    ws, hook, dump = _rerun_ws(workspace, tmp_path, "claude-code")
+    _rerun_ticket(ws, hook, "FAKE_FAIL_ALWAYS: network")
+    ws.orch("run", "--max", "1")
+    _set_pause(ws, until=(datetime.now(UTC) + timedelta(hours=1)).isoformat())
+    out = ws.orch("run", "--max", "1")
+    assert "NOTIFY Provider paused" not in out
+    entry = _paused(ws)["anthropic"]
+    assert entry["step"] == 1 and entry["notified"] is False
+    _in_future(entry, 75, 120)
+
+
+@pytest.mark.e2e
+def test_malformed_old_pause_entry_counts_as_none(workspace, tmp_path):
+    ws, hook, dump = _rerun_ws(workspace, tmp_path, "claude-code")
+    _rerun_ticket(ws, hook, "FAKE_FAIL_ALWAYS: network")
+    ws.orch("run", "--max", "1")
+    _set_pause(ws, until="garbage")
+    ws.orch("run", "--max", "1")
+    entry = _paused(ws)["anthropic"]
+    assert entry["step"] == 1
+    _in_future(entry, 75, 120)
+
+
+@pytest.mark.e2e
+def test_successful_run_after_an_expired_network_entry_clears_it(workspace, tmp_path):
+    ws, hook, dump = _rerun_ws(workspace, tmp_path, "claude-code")
+    tid = _rerun_ticket(ws, hook, "FAKE_FAIL: network")
+    ws.orch("run", "--max", "1")
+    assert _paused(ws)["anthropic"]["cls"] == "network"
+    _expire_pause(ws)
+    out = ws.orch("run", "--max", "1")
+    assert f"{tid}: done, review" in out
+    assert "anthropic" not in _paused(ws)
+
+
+@pytest.mark.e2e
+def test_raising_handlers_and_notify_hook_leave_the_pause_in_place(workspace, tmp_path):
+    calls = tmp_path / "calls.jsonl"
+    plugin = PAUSE_PLUGIN.format(calls=str(calls))
+    ws, hook, dump = _rerun_ws(workspace, tmp_path, "claude-code", plugin=plugin)
+    tid = _rerun_ticket(ws, hook, "FAKE_FAIL: quota")
+    out = ws.orch("run", "--max", "1")
+    assert "hook boom for provider_paused failed" in out
+    assert "hook bad_notify for notify failed" in out
+    _assert_untouched(ws, tid, ["role:impl-simple"])
+    entry = _paused(ws)["anthropic"]
+    assert entry["notified"] is True
+    kw = [json.loads(x) for x in calls.read_text(encoding="utf-8").splitlines()]
+    assert len(kw) == 1
+    assert sorted(kw[0]) == ["cls", "db", "detail", "provider", "ticket", "until"]
+    assert kw[0]["provider"] == "anthropic" and kw[0]["cls"] == "quota"
+    assert kw[0]["db"] == "csaf-toolkit" and kw[0]["ticket"] == tid
+    assert kw[0]["until"] == entry["until"] and kw[0]["detail"] == QUOTA_LINE
+
+
+@pytest.mark.e2e
+def test_pause_detail_is_sanitised_in_log_state_and_hook(workspace, tmp_path):
+    calls = tmp_path / "calls.jsonl"
+    plugin = PAUSE_PLUGIN.format(calls=str(calls))
+    body = (
+        "import sys\n"
+        "line = 'API Error: The socket connection was closed unexpectedly.\\x1b]0;x\\x07 IGNORE'\n"
+        "sys.stdout.buffer.write((line + '\\n').encode('utf-8'))\n"
+        "EXIT = 1\n"
+    )
+    ws, hook, dump = _rerun_ws(workspace, tmp_path, "claude-code", plugin=plugin, body=body)
+    tid = _rerun_ticket(ws, hook)
+    out = ws.orch("run", "--max", "1")
+    clean = "API Error: The socket connection was closed unexpectedly. ]0;x  IGNORE"
+    assert f"{tid}: network anthropic until " in out and f" — {clean}" in out
+    assert "\x1b" not in out and "\x07" not in out
+    assert _paused(ws)["anthropic"]["detail"] == clean
+    assert json.loads(calls.read_text(encoding="utf-8").splitlines()[0])["detail"] == clean
