@@ -1894,6 +1894,44 @@ def test_agent_runs_in_scrubbed_environment(workspace, tmp_path, monkeypatch):
     assert first["ORCH_RUN_ID"] != second["ORCH_RUN_ID"]
 
 
+@pytest.mark.e2e
+def test_agent_env_names_the_result_file(workspace, tmp_path):
+    ws = workspace()
+    dump = tmp_path / "env.json"
+    hook = tmp_path / "hook.py"
+    hook.write_text(
+        f"import json, os\njson.dump(dict(os.environ), open({str(dump)!r}, 'w'))\n"
+        f"json.dump(os.getcwd(), open({str(dump) + '.cwd'!r}, 'w'))\n"
+    )
+    _hooked_ticket(ws, hook)
+    ws.orch("run", "--max", "1")
+    env = json.loads(dump.read_text())
+    cwd = json.loads(Path(str(dump) + ".cwd").read_text())
+    assert env["ORCH_RESULT_FILE"] == str(Path(cwd).resolve() / ".orch-result.json")
+
+
+@pytest.mark.e2e
+def test_result_from_nested_repo_is_read_where_orch_looks(workspace, tmp_path):
+    ws = workspace()
+    hook = tmp_path / "hook.py"
+    hook.write_text(
+        "import os, subprocess\n"
+        "os.makedirs('nested', exist_ok=True)\n"
+        "subprocess.run(['git', 'init', '-q', 'nested'], check=True)\n"
+        "subprocess.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit',\n"
+        "                '-q', '--allow-empty', '-m', 'x'], cwd='nested', check=True)\n"
+        "subprocess.run(['orch-agent', 'result', '--status', 'done', '--summary', 'ok'],\n"
+        "               cwd='nested', check=True)\n"
+        "EXIT = 0\n"
+    )
+    tid = _hooked_ticket(ws, hook)
+    out = ws.orch("run", "--once")
+    assert "result file" not in out and "no result" not in out, out
+    assert "ready-to-merge" in ws.issues("csaf-toolkit")[tid]["labels"] or (
+        "review" in " ".join(ws.issues("csaf-toolkit")[tid]["labels"])
+    ), ws.issues("csaf-toolkit")[tid]["labels"]
+
+
 # ------------------------------------------------------------------ end leftovers (REQ-22)
 
 

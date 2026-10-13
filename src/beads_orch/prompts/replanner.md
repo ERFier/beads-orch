@@ -26,7 +26,7 @@ Your working directory `$SNAPSHOT` holds read-only copies of all repos.
 ## Finish
 As the last step, write your result with:
 ```bash
-cd "$SNAPSHOT" && $ORCH result <<'EOF'
+$ORCH result <<'EOF'
 {"status": "done", "created": ["<ids>"], "summary": "Cause and new split in 2–3 sentences"}
 EOF
 ```
