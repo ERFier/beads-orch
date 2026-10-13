@@ -10,6 +10,7 @@ import subprocess
 import sys
 import threading
 import time
+from datetime import UTC, datetime
 
 from . import archive, kinds, specs  # noqa: F401 - register the built-in kinds
 from .agents import InstallChanged, write_agent_wrapper
@@ -35,9 +36,10 @@ from .gitops import (
     hold_after_env_fault,
     reopen_after_merge_failure,
 )
-from .hooks import KINDS, load_plugins
+from .hooks import KINDS, emit, load_plugins
 from .notify import notify
-from .state import load_state, save_state
+from .state import load_state, pause_entries, save_state
+from .strategies import provider_of
 from .util import log
 
 # Windows: lock a byte far beyond the JSON content so the payload at offset 0 is readable.
@@ -221,7 +223,26 @@ def notify_human_tasks(s):
 _HELD: dict[tuple[str, str], tuple[str, ...]] = {}
 
 
-def next_ticket():
+_WAITING: dict[str, str] = {}
+AGENTLESS_KINDS = frozenset({"delegate", "openspec-archive"})
+
+
+def _expire_pauses(s, now) -> None:
+    """Mark pauses whose `until` has passed as expired (ADR-0015 Decision 4)."""
+    for p, e in pause_entries(s, now).items():
+        if e["expired"] or e["until"] is None or e["until"] > now:
+            continue
+        s["paused"][p]["expired"] = True
+        log(f"{p} available again")
+        _WAITING.pop(p, None)
+        emit("provider_resumed", provider=p, cls=e["cls"])
+
+
+def _until_text(until) -> str:
+    return until.astimezone().strftime("%H:%M")
+
+
+def next_ticket(paused: frozenset[str] = frozenset(), paused_until: dict | None = None):
     for db in all_dbs():
         opened: list[dict] | None = None
         for r in ready(db):
@@ -230,6 +251,18 @@ def next_ticket():
                 continue
             role = role_of(i)
             if role in C.roles and C.roles[role].get("level", "repo") == level_of(db):
+                rc = C.roles[role]
+                if (
+                    rc.get("kind") not in AGENTLESS_KINDS
+                    and rc.get("tool") in C.tools
+                    and provider_of(rc["tool"]) in paused
+                ):
+                    p = provider_of(rc["tool"])
+                    until = (paused_until or {}).get(p, "")
+                    if _WAITING.get(p) != until:
+                        _WAITING[p] = until
+                        log(f"waiting for {p} until {until}")
+                    continue
                 if not is_epic(i):
                     if opened is None:
                         opened = open_issues(db)
@@ -322,13 +355,17 @@ def run(once=False, max_tickets=None):
         while max_tickets is None or done < max_tickets:
             C.reload_if_changed()
             s = load_state()
+            now = datetime.now(UTC)
+            _expire_pauses(s, now)
+            active = {p: e for p, e in pause_entries(s, now).items() if e["active"]}
+            paused_until = {p: _until_text(e["until"]) for p, e in active.items()}
             sync_work_packages(s)
             specs.sync_specs(s)
             notify_human_tasks(s)
             save_state(s)
             _merge_pending_ready(s)
             save_state(s)
-            db, i, role = next_ticket()
+            db, i, role = next_ticket(frozenset(active), paused_until)
             if not i:
                 if once or stop_requested[0]:
                     break
