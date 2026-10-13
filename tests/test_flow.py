@@ -4102,3 +4102,7 @@ def test_unpause_between_two_saves_of_a_running_loop_is_kept(workspace, monkeypa
     s["notified"] = ["x"]
     save_state(s)
     assert "anthropic" not in load_state().get("paused", {})
+    s["notified"] = ["x", "y"]
+    save_state(s)
+    assert "anthropic" not in load_state().get("paused", {})
+    assert "anthropic" not in s["paused"]

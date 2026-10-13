@@ -170,6 +170,11 @@ def save_state(s):
                     in_disk and in_base and disk_sec[k] != base_sec[k]
                 )
                 if not s_changed:
+                    # Adopt the disk value so a later save of s does not undo it.
+                    if in_disk and disk_changed:
+                        s_sec[k] = copy.deepcopy(disk_sec[k])
+                    elif not in_disk and in_s:
+                        s_sec.pop(k, None)
                     continue
                 if disk_changed:
                     log(f"state: concurrent change to {section}[{k!r}]; s wins")
@@ -192,6 +197,10 @@ def save_state(s):
             s_changed = in_s != in_base or (in_s and in_base and s[k] != base[k])
             disk_changed = in_disk != in_base or (in_disk and in_base and disk[k] != base[k])
             if not s_changed:
+                if in_disk and disk_changed:
+                    s[k] = copy.deepcopy(disk[k])
+                elif not in_disk and in_s:
+                    s.pop(k, None)
                 continue
             if disk_changed:
                 log(f"state: concurrent change to {k!r}; s wins")
