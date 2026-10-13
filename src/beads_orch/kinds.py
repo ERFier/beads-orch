@@ -139,7 +139,15 @@ def process_work(db, i, role, rc, s):
         return
     if not ok or res.get("status") != "done":
         return fail(
-            db, i, role, rc, s, res.get("summary") or meta.get("result_error") or "agent run failed"
+            db,
+            i,
+            role,
+            rc,
+            s,
+            res.get("summary")
+            or meta.get("result_error")
+            or (meta.get("detail") if meta["kind"] == "unfinished" else None)
+            or "agent run failed",
         )
 
     if rc.get("run_tests", True):
@@ -245,6 +253,8 @@ def process_review(db, i, role, rc, s):
         rst = tstate(s, db, rid)
         if meta.get("result_error"):
             rst["history"].append(f"Attempt with {role}: {meta['result_error']}")
+        elif meta["kind"] == "unfinished" and meta.get("detail"):
+            rst["history"].append(f"Attempt with {role}: {meta['detail']}")
         rst["attempts"] += 1
         if rst["attempts"] >= C.general.get("max_attempts", 2):
             needs_human(db, rid, f"review of {tid} keeps failing")
@@ -362,7 +372,12 @@ def _process_meta(db, i, role, rc, s, kind_name):
         set_status(db, tid, "open")
         if meta.get("result_error"):
             st["history"].append(meta["result_error"])
-        why = res.get("summary") or meta.get("result_error") or "-"
+        why = (
+            res.get("summary")
+            or meta.get("result_error")
+            or (meta.get("detail") if meta["kind"] == "unfinished" else None)
+            or "-"
+        )
         return needs_human(db, tid, f"{kind_name} failed: {why}")
     created: list[str] = []
     acc: dict[str, dict] = {}

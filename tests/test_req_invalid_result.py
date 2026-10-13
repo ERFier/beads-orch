@@ -115,7 +115,17 @@ def test_req18_extra_non_object_and_empty_files(workspace, tmp_path, data, text)
 def test_req18_extra_missing_file_keeps_agent_run_failed(workspace, tmp_path):
     ws = workspace()
     hook = tmp_path / "hook.py"
-    hook.write_text("EXIT = 0\n", encoding="utf-8")
+    hook.write_text("EXIT = 1\n", encoding="utf-8")  # a failing exit gets no free rerun
     _, out, history = _run(ws, hook)
     assert "result file invalid" not in out
     assert any("agent run failed" in h for h in history), history
+
+
+def test_req18_extra_exit_zero_without_file_names_no_result_file(workspace, tmp_path):
+    ws = workspace()
+    hook = tmp_path / "hook.py"
+    hook.write_text("EXIT = 0\n", encoding="utf-8")
+    _, out, history = _run(ws, hook)
+    assert "result file invalid" not in out
+    assert any("no result file" in h for h in history), history
+    assert not any("agent run failed" in h for h in history)

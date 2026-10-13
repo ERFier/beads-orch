@@ -349,6 +349,7 @@ def test_req22_each_run_gets_a_fresh_run_id(workspace, tmp_path, monkeypatch):
 
     def fake_sh(cmd, **kw):
         ids.append(kw["run_id"])
+        (kw["cwd"] / ".orch-result.json").write_text('{"status": "done"}')  # no free rerun
         return SimpleNamespace(returncode=0, stdout="", stderr="", leftovers=[])
 
     monkeypatch.setattr("beads_orch.agents.sh", fake_sh)

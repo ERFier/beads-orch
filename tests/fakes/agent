@@ -51,6 +51,20 @@ if hook:  # scripted behaviour for tests; a global EXIT skips the role handling
     g = runpy.run_path(hook.group(1), init_globals={"p": p, "tid": tid, "db": db, "orch": orch})
     if "EXIT" in g:
         sys.exit(g["EXIT"])
+fail = re.search(r"FAKE_FAIL(_ALWAYS)?:\s*(unfinished|protocol)\b", p)
+if fail:  # a scripted failure on the first run of a ticket (or on every run with _ALWAYS)
+    import hashlib
+    key = hashlib.sha256((os.environ["ORCH_AGENT_CONFIG"] + db + tid).encode()).hexdigest()
+    os.makedirs(store, exist_ok=True)
+    marker = os.path.join(store, "first-" + key)
+    seen = os.path.exists(marker)
+    open(marker, "w").close()
+    if fail.group(1) or not seen:
+        if fail.group(2) == "unfinished":
+            print("I'll wait for the background task's completion notification.")
+        else:
+            open(".orch-result.json", "wb").write(b'{"status": "done", "summary": "a\x1fb"}')
+        sys.exit(0)
 first = p.splitlines()[0]
 spec = spec_info()
 retry = "Findings you must address" in p
