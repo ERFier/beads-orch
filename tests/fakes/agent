@@ -1,7 +1,22 @@
 #!/usr/bin/env python3
 """Fake coding agent for the tests: recognises the role by the prompt's first line."""
-import sys, re, json, subprocess, os, time, shutil, runpy
+import sys, re, json, subprocess, os, time, shutil, runpy, tempfile
 p = sys.argv[sys.argv.index("-p") + 1]
+store = os.path.join(tempfile.gettempdir(), "orch-fake-sessions")
+def flag(name):
+    i = sys.argv.index(name) + 1 if name in sys.argv else 0
+    return sys.argv[i] if i and i < len(sys.argv) else None
+resumed, resume_msg = False, None
+if flag("--resume"):  # session resume: behave as for the stored first prompt
+    sid = flag("--resume")
+    try:
+        stored = open(os.path.join(store, sid), encoding="utf-8").read()
+    except OSError:
+        print(f"fake agent: unknown session {sid}", file=sys.stderr); sys.exit(1)
+    resume_msg, p, resumed = p, stored, True
+elif flag("--session-id"):
+    os.makedirs(store, exist_ok=True)
+    open(os.path.join(store, flag("--session-id")), "w", encoding="utf-8").write(p)
 tid = os.environ["ORCH_TICKET"]; db = os.environ["ORCH_DB"]
 orch = [shutil.which("orch-agent") or "orch-agent"]
 cur = re.search(r"# Ticket (\S+): (.*)", p); ctid, title = (cur.group(1), cur.group(2)) if cur else ("", "")

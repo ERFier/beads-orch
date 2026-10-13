@@ -7,6 +7,7 @@ import json
 import os
 import sys
 import tempfile
+from collections.abc import Mapping
 from pathlib import Path
 
 from . import cli, hooks, util
@@ -131,7 +132,18 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
-def result_target(cwd: Path) -> Path:
+def result_target(cwd: Path, env: Mapping[str, str] = os.environ) -> Path:
+    """ORCH_RESULT_FILE when set (checked, ValueError naming it), else the git top-level rule."""
+    v = env.get("ORCH_RESULT_FILE")
+    if v:
+        p = Path(v)
+        if not p.is_absolute():
+            raise ValueError("ORCH_RESULT_FILE is not absolute")
+        if p.name != RESULT_NAME:
+            raise ValueError(f"ORCH_RESULT_FILE does not name {RESULT_NAME}")
+        if not p.parent.is_dir():
+            raise ValueError("ORCH_RESULT_FILE names a missing directory")
+        return p
     try:
         r = util.git("rev-parse", "--show-toplevel", cwd=cwd, check=False)
         if r.returncode == 0:
@@ -167,7 +179,10 @@ def cmd_result(a):
         raise InputError('"status" is required')
     if not isinstance(obj["status"], str):
         raise InputError('"status" must be a string')
-    target = result_target(Path.cwd())
+    try:
+        target = result_target(Path.cwd())
+    except ValueError as e:
+        raise InputError(str(e)) from None
     write_result(obj, target)
     print(f"result written to {target}")
 

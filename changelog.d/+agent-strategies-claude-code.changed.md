@@ -1,0 +1,1 @@
+Existing `claude` tools now use the `claude-code` strategy automatically: each run gets a session id (`--session-id <uuid>`) and `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`. Set `agent = "generic"` on the tool to restore the old behaviour. A tool command that already passes `--session-id`, `--resume`, `-r`, `--continue` or `-c` no longer loads.

@@ -98,6 +98,25 @@ worktree.
   and `test_command`. It must therefore repeat every non-test step those commands contain
   (linters, scripts), or a failure in such a step could pass on rerun.
 
+## Tool keys `agent` and `provider` (`[tools.<name>]`)
+
+Besides `cmd`, `add_dir_flag` and `coauthor`, a tool takes two optional keys (ADR-0015):
+
+- `agent`: a registered strategy name. Default: `claude-code` when the base name of `cmd[0]` is `claude` or `claude.exe`, else `generic`. The strategy builds the command line (session flags), fixes the environment and classifies runs without a readable result. Set `agent = "generic"` to opt a `claude` tool out of the `claude-code` behaviour.
+- `provider`: the name under which tools share a pause. When one tool hits a quota or network failure, all tools of the same provider pause together. Default: `anthropic` for `claude-code`, else the tool's name.
+
+```toml
+[tools.claude-sonnet]
+cmd = ["claude", "-p", "{prompt}", "--model", "sonnet"]
+agent = "claude-code"     # the default for a claude program
+provider = "anthropic"    # the default for claude-code
+```
+
+Load errors (exit code 2 at start; a reload keeps the previous configuration):
+- an unknown `agent` name (after plugins are loaded);
+- a non-string `agent` or `provider`;
+- a session flag (`--session-id`, `--resume`, `-r`, `--continue`, `-c`) in the `cmd` of a `claude-code` tool: orch passes these itself.
+
 ## 1. New roles (configuration only)
 
 A role is a `[roles.<name>]` table in `orch.toml` with these keys:
@@ -244,6 +263,35 @@ def echo(db, issue, role, rc, state):
 ```
 
 A processor must leave the ticket in a state where it is not picked up again forever. Close it, set it back to `open` with a dependency or hold label, or call `beads_orch.kinds.needs_human`. For agent work, reuse the helpers in `beads_orch.gitops`, `beads_orch.agents` and `beads_orch.kinds` (`worktree`, `render`, `run_agent`, `fail`, `merge_or_hold`) instead of re-implementing them.
+
+### Plugin strategies
+
+A strategy is the CLI-specific part of an agent run. Register a `Strategy` subclass under the name that tools use in `agent = "<name>"`:
+
+```python
+from beads_orch.hooks import strategy
+from beads_orch.strategies import Strategy
+
+
+@strategy("my-agent")
+class MyAgent(Strategy):
+    default_provider = "my-vendor"  # None: the tool's own name
+
+    def command(self, cmd, prompt, session, resume):
+        """The argv: cmd with {prompt} replaced; add session flags only if the CLI has them."""
+        return [c.replace("{prompt}", prompt) for c in cmd]
+
+    def env(self):
+        return {"MY_AGENT_NO_UPDATE_CHECK": "1"}
+
+    def classify(self, stdout, stderr):
+        """Return a strategies.Failure for a known quota or network message, else None."""
+        return None
+```
+
+- The registry is `hooks.STRATEGIES`; a second registration under the same name replaces the first. Unknown names in `agent` are a load error.
+- `env()` values are fixed by code: they are literals of the strategy, never taken from tickets, results or configuration.
+- `classify` must only match anchored patterns of messages you have observed (for example the complete line `^You've hit your limit · resets 3pm \(UTC\)$`), never a loose substring such as `"limit"` or `"429"`. Return `None` when unsure; an unclassified run counts as an attempt as usual.
 
 ### Hooks
 
