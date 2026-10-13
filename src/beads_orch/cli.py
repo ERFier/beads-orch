@@ -378,6 +378,21 @@ def cmd_status(a):
             )
 
 
+def cmd_unpause(a) -> int:
+    s = load_state()
+    sec = s.get("paused")
+    if not isinstance(sec, dict):
+        sec = s["paused"] = {}
+    names = list(sec) if a.provider is None else [a.provider] if a.provider in sec else []
+    for p in names:
+        del sec[p]
+        print(f"unpaused {p}")
+    if not names:
+        print("nothing paused")
+    save_state(s)
+    return 0
+
+
 def cmd_prompts(a):
     """List bundled prompts, or copy them into the workspace's prompts_dir to customise."""
     names = sorted(
@@ -485,13 +500,16 @@ def build_parser():
     x.set_defaults(f=cmd_approve)
     sub.add_parser("notify").set_defaults(f=cmd_notify)
     sub.add_parser("status").set_defaults(f=cmd_status)
+    x = sub.add_parser("unpause", help="end a provider pause early")
+    x.add_argument("provider", nargs="?")
+    x.set_defaults(f=cmd_unpause)
     x = sub.add_parser("prompts", help="list bundled prompts or copy them for customisation")
     x.add_argument("--copy", nargs="+", metavar="NAME|all")
     x.set_defaults(f=cmd_prompts)
     return p
 
 
-REFUSED_IN_AGENT_RUN = frozenset({"run", "plan", "approve", "answer", "notify"})
+REFUSED_IN_AGENT_RUN = frozenset({"run", "plan", "approve", "answer", "notify", "unpause"})
 AGENT_RUN_REFUSAL = "dispatcher commands are not available inside an agent run"
 
 

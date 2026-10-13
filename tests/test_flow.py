@@ -4013,3 +4013,96 @@ def test_pause_detail_is_sanitised_in_log_state_and_hook(workspace, tmp_path):
     assert "\x1b" not in out and "\x07" not in out
     assert _paused(ws)["anthropic"]["detail"] == clean
     assert json.loads(calls.read_text(encoding="utf-8").splitlines()[0])["detail"] == clean
+
+
+def _seed_paused(ws, paused):
+    d = ws.sys / ".orchestra"
+    d.mkdir(exist_ok=True)
+    (d / "state.json").write_text(json.dumps({"paused": paused}), encoding="utf-8")
+    return d / "state.json"
+
+
+def _pause(delta, **extra):
+    until = (datetime.now(UTC) + delta).isoformat()
+    return {"until": until, "cls": "quota", "detail": "limit hit", "step": 0, **extra}
+
+
+@pytest.mark.e2e
+def test_status_lists_active_pause(workspace):
+    ws = workspace()
+    until = datetime.now(UTC) + timedelta(hours=2)
+    _seed_paused(ws, {"anthropic": _pause(timedelta(hours=2), detail="You've hit your limit")})
+    out = ws.orch("status")
+    local = datetime.fromisoformat(until.isoformat()).astimezone().strftime("%Y-%m-%d %H:%M")
+    assert "Paused providers:" in out
+    line = [x for x in out.splitlines() if "anthropic" in x][0]
+    assert line.startswith("  anthropic  quota  until ")
+    assert "(local)  You've hit your limit" in line
+    assert local[:10] in line
+
+
+@pytest.mark.e2e
+def test_status_hides_expired_and_malformed_pauses(workspace):
+    ws = workspace()
+    _seed_paused(
+        ws,
+        {
+            "a": _pause(timedelta(hours=-1)),
+            "b": _pause(timedelta(hours=2), expired=True),
+            "c": "garbage",
+            "d": {"until": "nonsense"},
+        },
+    )
+    assert "Paused providers" not in ws.orch("status")
+
+
+@pytest.mark.e2e
+def test_unpause_named_all_nothing_and_unknown(workspace):
+    ws = workspace()
+    f = _seed_paused(
+        ws,
+        {
+            "anthropic": _pause(timedelta(hours=2)),
+            "other": _pause(timedelta(hours=-1)),
+            "bad": "x",
+        },
+    )
+    assert "unpause" in ws.orch("--help")
+    r = ws.orch("unpause", "nope")
+    assert r.strip() == "nothing paused"
+    assert set(json.loads(f.read_text(encoding="utf-8"))["paused"]) == {"anthropic", "other", "bad"}
+    assert ws.orch("unpause", "anthropic").strip() == "unpaused anthropic"
+    assert set(json.loads(f.read_text(encoding="utf-8"))["paused"]) == {"other", "bad"}
+    out = ws.orch("unpause")
+    assert "unpaused other" in out and "unpaused bad" in out
+    assert json.loads(f.read_text(encoding="utf-8"))["paused"] == {}
+    assert ws.orch("unpause").strip() == "nothing paused"
+
+
+@pytest.mark.e2e
+def test_unpause_replaces_non_dict_paused_section(workspace):
+    ws = workspace()
+    f = _seed_paused(ws, [])
+    assert ws.orch("unpause").strip() == "nothing paused"
+    assert json.loads(f.read_text(encoding="utf-8"))["paused"] == {}
+
+
+@pytest.mark.e2e
+def test_unpause_between_two_saves_of_a_running_loop_is_kept(workspace, monkeypatch):
+    from beads_orch.config import C
+    from beads_orch.state import load_state, save_state
+
+    ws = workspace()
+    _seed_paused(ws, {"anthropic": _pause(timedelta(hours=2))})
+    monkeypatch.chdir(ws.sys)
+    C.__init__()
+    C.load(ws.sys / "orch.toml")
+    s = load_state()
+    ws.orch("unpause", "anthropic")
+    s["notified"] = ["x"]
+    save_state(s)
+    assert "anthropic" not in load_state().get("paused", {})
+    s["notified"] = ["x", "y"]
+    save_state(s)
+    assert "anthropic" not in load_state().get("paused", {})
+    assert "anthropic" not in s["paused"]
