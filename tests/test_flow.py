@@ -2155,12 +2155,26 @@ def test_hand_written_valid_result_is_processed_as_done(workspace, tmp_path):
 def test_missing_result_keeps_agent_run_failed(workspace, tmp_path):
     ws = workspace()
     hook = tmp_path / "hook.py"
-    hook.write_text("EXIT = 0\n")
+    hook.write_text("EXIT = 1\n")  # a failing exit is not "unfinished": no rerun, as before
     tid = _hook_ticket(ws, hook)
-    out = ws.orch("run", "--once")
+    out = ws.orch("run", "--max", "1")
     assert "result file invalid" not in out
+    assert out.count("starting") == 1
     st = _state_ticket(ws, "csaf-toolkit", tid)
     assert any("agent run failed" in h for h in st["history"]), st["history"]
+
+
+def test_exit_zero_without_result_is_unfinished_after_the_free_rerun(workspace, tmp_path):
+    ws = workspace()
+    hook = tmp_path / "hook.py"
+    hook.write_text("EXIT = 0\n")
+    tid = _hook_ticket(ws, hook)
+    out = ws.orch("run", "--max", "1")
+    assert out.count(f"{tid} (csaf-toolkit): starting") == 2
+    st = _state_ticket(ws, "csaf-toolkit", tid)
+    assert st["attempts"] == 1
+    assert any("no result file" in h for h in st["history"]), st["history"]
+    assert not any("agent run failed" in h for h in st["history"])
 
 
 def test_invalid_review_result_is_named_in_review_history(workspace, tmp_path):
@@ -3456,3 +3470,279 @@ def test_strategy_command_failure_fails_run_as_tool(workspace, tmp_path):
     assert "strategy broken failed: RuntimeError" in out
     assert not _dumps(dump)
     assert "needs-human" in ws.issues("csaf-toolkit")[tid]["labels"]
+
+
+# ------------------------------------------------------------------ one free rerun (ADR-0015)
+
+REQ_DUMP = (
+    "import json, os, sys\n"
+    "with open({dump!r}, 'a') as f:\n"
+    "    f.write(json.dumps({{'argv': sys.argv, 'env': dict(os.environ)}}) + '\\n')\n"
+)
+CONTINUE = (
+    "Your previous run ended before writing its result. Do not start over. Finish the remaining "
+    "work, run tests in the foreground, then write the result with `orch-agent result` and end."
+)
+
+
+def _rerun_ws(workspace, tmp_path, agent, *, plugin=None, body="", timeout=None):
+    """A workspace whose tools use strategy `agent`; the hook records every run, then `body`."""
+    ws = workspace(plugin_files=["plugins/s.py"] if plugin else ())
+    if plugin:
+        (ws.sys / "plugins").mkdir()
+        (ws.sys / "plugins" / "s.py").write_text(plugin)
+    toml = ws.sys / "orch.toml"
+    text = toml.read_text(encoding="utf-8")
+    for tool in ("fake", "qwen"):
+        text = text.replace(f"[tools.{tool}]\n", f'[tools.{tool}]\nagent = "{agent}"\n', 1)
+    if timeout:
+        text = text.replace("timeout_s = 60", f"timeout_s = {timeout}")
+    toml.write_text(text, encoding="utf-8")
+    dump = tmp_path / "dump.jsonl"
+    hook = tmp_path / "hook.py"
+    hook.write_text(REQ_DUMP.format(dump=str(dump)) + body)
+    return ws, hook, dump
+
+
+def _rerun_ticket(ws, hook, extra="", role="impl-simple"):
+    return ws.bd(
+        "csaf-toolkit", "create", "Rerun", "-t", "task", "-l", f"role:{role}", "-d",
+        f"TEST: true\nFAKE_HOOK: {hook}\n{extra}", "-p", "1",
+    )["id"]  # fmt: skip
+
+
+def _runs_of(dump, tid):
+    return [r for r in _dumps(dump) if r["env"]["ORCH_TICKET"] == tid]
+
+
+def _prompt_of(argv):
+    return argv[argv.index("-p") + 1]
+
+
+@pytest.mark.e2e
+def test_unfinished_run_resumes_the_session_without_an_attempt(workspace, tmp_path):
+    ws, hook, dump = _rerun_ws(workspace, tmp_path, "claude-code")
+    tid = _rerun_ticket(ws, hook, "FAKE_FAIL: unfinished")
+    out = ws.orch("run", "--max", "1")
+    first, second = _runs_of(dump, tid)
+    sid = _session_of(first["argv"])
+    assert second["argv"][-2:] == ["--resume", sid]
+    assert "--session-id" not in second["argv"]
+    assert _prompt_of(second["argv"]) == CONTINUE
+    assert f"{tid}: unfinished — no result file" in out
+    assert f"{tid}: done, review" in out
+    assert _state_ticket(ws, "csaf-toolkit", tid)["attempts"] == 0
+
+
+@pytest.mark.e2e
+def test_unfinished_run_without_sessions_reruns_with_the_previous_run_note(workspace, tmp_path):
+    ws, hook, dump = _rerun_ws(workspace, tmp_path, "generic")
+    tid = _rerun_ticket(ws, hook, "FAKE_FAIL: unfinished")
+    out = ws.orch("run", "--max", "1")
+    first, second = _runs_of(dump, tid)
+    p1, p2 = _prompt_of(first["argv"]), _prompt_of(second["argv"])
+    assert p2.startswith(p1)
+    assert p2.endswith("\n\n## Previous run\n\n" + CONTINUE)
+    assert f"{tid}: done, review" in out
+    assert _state_ticket(ws, "csaf-toolkit", tid)["attempts"] == 0
+
+
+@pytest.mark.e2e
+def test_always_unfinished_is_one_attempt_after_two_starts(workspace, tmp_path):
+    ws, hook, dump = _rerun_ws(workspace, tmp_path, "generic")
+    tid = _rerun_ticket(ws, hook, "FAKE_FAIL_ALWAYS: unfinished")
+    ws.orch("run", "--max", "1")
+    assert len(_runs_of(dump, tid)) == 2
+    st = _state_ticket(ws, "csaf-toolkit", tid)
+    assert st["attempts"] == 1
+    assert any("no result file" in h for h in st["history"]), st["history"]
+    assert not any("agent run failed" in h for h in st["history"])
+
+
+@pytest.mark.e2e
+def test_run_that_asks_a_question_is_not_rerun(workspace, tmp_path):
+    body = "subprocess = __import__('subprocess')\nimport json\n" + (
+        "subprocess.run(orch + ['ask', '--blocks', tid, '--answerer', 'human'],"
+        " input=json.dumps({'question': 'Which one?'}), text=True, check=True)\nEXIT = 0\n"
+    )
+    ws, hook, dump = _rerun_ws(workspace, tmp_path, "generic", body=body)
+    tid = _rerun_ticket(ws, hook)
+    ws.orch("run", "--max", "1")
+    assert len(_runs_of(dump, tid)) == 1
+
+
+@pytest.mark.e2e
+def test_timeout_with_changed_worktree_is_unfinished_and_rerun_once(workspace, tmp_path):
+    body = "open('partial.txt', 'w').write('x')\n__import__('time').sleep(30)\n"
+    ws, hook, dump = _rerun_ws(workspace, tmp_path, "generic", body=body, timeout=2)
+    tid = _rerun_ticket(ws, hook)
+    out = ws.orch("run", "--max", "1")
+    assert len(_runs_of(dump, tid)) == 2
+    assert f"{tid}: unfinished — timeout after 2 s, worktree changed" in out
+    st = _state_ticket(ws, "csaf-toolkit", tid)
+    assert st["attempts"] == 1
+    assert any("timeout after 2 s, worktree changed" in h for h in st["history"])
+
+
+@pytest.mark.e2e
+def test_timeout_without_changes_is_agent_and_not_rerun(workspace, tmp_path):
+    body = "__import__('time').sleep(30)\n"
+    ws, hook, dump = _rerun_ws(workspace, tmp_path, "generic", body=body, timeout=2)
+    tid = _rerun_ticket(ws, hook)
+    out = ws.orch("run", "--max", "1")
+    assert len(_runs_of(dump, tid)) == 1
+    assert f"{tid}: agent — timeout after 2 s" in out
+    assert _state_ticket(ws, "csaf-toolkit", tid)["attempts"] == 1
+
+
+@pytest.mark.e2e
+def test_protocol_failure_is_repaired_by_the_rerun(workspace, tmp_path):
+    ws, hook, dump = _rerun_ws(workspace, tmp_path, "claude-code")
+    tid = _rerun_ticket(ws, hook, "FAKE_FAIL: protocol")
+    out = ws.orch("run", "--max", "1")
+    first, second = _runs_of(dump, tid)
+    assert "--resume" in second["argv"]
+    msg = "Invalid control character at (line 1 column 33)"
+    assert f"{tid}: protocol — result file invalid: {msg}" in _strip_ts(out)
+    assert f"Your result file could not be read: result file invalid: {msg}." in (
+        _prompt_of(second["argv"])
+    )
+    assert f"{tid}: done, review" in out
+    assert _state_ticket(ws, "csaf-toolkit", tid)["attempts"] == 0
+
+
+def _strip_ts(out):
+    return "\n".join(line.split("] ", 1)[-1] for line in out.splitlines())
+
+
+@pytest.mark.e2e
+def test_persistent_protocol_failure_counts_one_attempt_with_position(workspace, tmp_path):
+    ws, hook, dump = _rerun_ws(workspace, tmp_path, "generic")
+    tid = _rerun_ticket(ws, hook, "FAKE_FAIL_ALWAYS: protocol")
+    ws.orch("run", "--max", "1")
+    assert len(_runs_of(dump, tid)) == 2
+    st = _state_ticket(ws, "csaf-toolkit", tid)
+    assert st["attempts"] == 1
+    assert any("result file invalid:" in h and "line 1 column" in h for h in st["history"])
+    assert not any("agent run failed" in h for h in st["history"])
+
+
+@pytest.mark.e2e
+def test_unfinished_review_run_proceeds_after_the_rerun(workspace, tmp_path):
+    body = (
+        "m = os.path.join(os.path.dirname(__file__), 'rev-marker')\n"
+        "if '**code reviewer**' in p.splitlines()[0] and not os.path.exists(m):\n"
+        "    open(m, 'w').close()\n"
+        "    EXIT = 0\n"
+    )
+    ws, hook, dump = _rerun_ws(workspace, tmp_path, "generic", body="import os\n" + body)
+    tid = _rerun_ticket(ws, hook)
+    out = ws.orch("run", "--max", "2")
+    review = next(
+        k for k, v in ws.issues("csaf-toolkit").items() if v["title"].startswith("Review")
+    )
+    assert len(_runs_of(dump, review)) == 2
+    assert f"{review}: unfinished — no result file" in out
+    assert (_state_ticket(ws, "csaf-toolkit", review) or {}).get("attempts", 0) == 0
+    assert "needs-human" not in ws.issues("csaf-toolkit")[review]["labels"]
+    assert tid in ws.issues("csaf-toolkit")
+
+
+@pytest.mark.e2e
+def test_unfinished_plan_run_proceeds_after_the_rerun(workspace, tmp_path):
+    body = (
+        "import os\n"
+        "m = os.path.join(os.path.dirname(__file__), 'plan-marker')\n"
+        "if not os.path.exists(m):\n"
+        "    open(m, 'w').close()\n"
+        "    EXIT = 0\n"
+    )
+    ws, hook, dump = _rerun_ws(workspace, tmp_path, "generic", body=body)
+    tid = _rerun_ticket(ws, hook, role="plan")
+    out = ws.orch("run", "--max", "1")
+    assert len(_runs_of(dump, tid)) == 2
+    assert f"{tid}: unfinished — no result file" in out
+    assert "replan failed" not in out and "plan failed" not in out
+    assert f"{tid}.1" in ws.issues("csaf-toolkit")  # the rerun's plan was processed
+
+
+SPY_PLUGIN = """
+from beads_orch import hooks
+from beads_orch.strategies import Strategy
+
+
+@hooks.strategy("spy")
+class Spy(Strategy):
+    name = "spy"
+
+    def classify(self, stdout, stderr):
+        open({spy!r}, "a").write("called\\n")
+        return None
+
+
+@hooks.strategy("boomy")
+class Boomy(Strategy):
+    name = "boomy"
+
+    def classify(self, stdout, stderr):
+        raise RuntimeError("boom")
+
+
+@hooks.strategy("nores")
+class NoResume(Strategy):
+    name = "nores"
+    sessions = True
+
+    def command(self, cmd, prompt, session, resume):
+        if resume:
+            raise RuntimeError("no resume")
+        return super().command(cmd, prompt, session, resume)
+"""
+
+
+@pytest.mark.e2e
+def test_valid_result_beside_a_limit_line_is_done_and_not_classified(workspace, tmp_path):
+    spy = tmp_path / "spy.txt"
+    body = 'print("You\'ve hit your session limit \u00b7 resets 3pm")\n'
+    plugin = SPY_PLUGIN.format(spy=str(spy))
+    ws, hook, dump = _rerun_ws(workspace, tmp_path, "spy", plugin=plugin, body=body)
+    tid = _rerun_ticket(ws, hook)
+    out = ws.orch("run", "--max", "1")
+    assert f"{tid}: done, review" in out
+    assert len(_runs_of(dump, tid)) == 1
+    assert not spy.exists()
+
+
+@pytest.mark.e2e
+def test_failing_strategy_classify_is_logged_and_treated_as_none(workspace, tmp_path):
+    plugin = SPY_PLUGIN.format(spy=str(tmp_path / "spy.txt"))
+    ws, hook, dump = _rerun_ws(workspace, tmp_path, "boomy", plugin=plugin)
+    tid = _rerun_ticket(ws, hook, "FAKE_FAIL: unfinished")
+    out = ws.orch("run", "--max", "1")
+    assert f"{tid}: strategy boomy failed: RuntimeError" in out
+    assert len(_runs_of(dump, tid)) == 2
+    assert f"{tid}: done, review" in out
+
+
+@pytest.mark.e2e
+def test_failing_resume_command_skips_the_rerun(workspace, tmp_path):
+    plugin = SPY_PLUGIN.format(spy=str(tmp_path / "spy.txt"))
+    ws, hook, dump = _rerun_ws(workspace, tmp_path, "nores", plugin=plugin)
+    tid = _rerun_ticket(ws, hook, "FAKE_FAIL: unfinished")
+    out = ws.orch("run", "--max", "1")
+    assert f"{tid}: strategy nores failed: RuntimeError" in out
+    assert len(_runs_of(dump, tid)) == 1
+    assert _state_ticket(ws, "csaf-toolkit", tid)["attempts"] == 1
+
+
+@pytest.mark.e2e
+def test_rerun_has_its_own_log_file_and_run_id(workspace, tmp_path):
+    ws, hook, dump = _rerun_ws(workspace, tmp_path, "generic")
+    tid = _rerun_ticket(ws, hook, "FAKE_FAIL: unfinished")
+    ws.orch("run", "--max", "1")
+    first, second = _runs_of(dump, tid)
+    assert first["env"]["ORCH_RUN_ID"] != second["env"]["ORCH_RUN_ID"]
+    logs = sorted((ws.sys / ".orchestra" / "logs").glob(f"csaf-toolkit__{tid}__*.log"))
+    names = [x.name for x in logs]
+    assert sum(n.endswith("__rerun.log") for n in names) == 1, names
+    assert sum(not n.endswith("__rerun.log") for n in names) == 1, names

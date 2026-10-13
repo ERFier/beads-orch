@@ -21,7 +21,7 @@ from .beads import HOLD_LABELS, bd, bd_env, issue, label_add, labels, set_status
 from .config import C, base_of, level_of, repo_path, root_of, tool_strategy
 from .failures import classify_agent
 from .gitops import RESULT_NAME
-from .state import decisions_text, memories_text, q_all
+from .state import decisions_text, memories_text, q_all, q_open_for
 from .util import git, log, sh
 
 GIT_CHECK_TIMEOUT_S = 30
@@ -216,38 +216,35 @@ def _strategy_env(strategy):
     return out
 
 
-def run_agent(db, tool, prompt, cwd, tid, add_dirs=(), *, keep_role_labels=False):
-    """Run one headless agent. Its only structured output is the result file, read as data.
+CONTINUE_MSG = (
+    "Your previous run ended before writing its result. Do not start over. Finish the remaining "
+    "work, run tests in the foreground, then write the result with `$ORCH result` and end."
+)
+REPAIR_MSG = (
+    "Your result file could not be read: {error}. Write the result again with `$ORCH result`; "
+    "change nothing else."
+)
 
-    Returns (ok, res, meta) where meta["kind"] is "agent", "tool", or "env"
-    (from classify_agent); callers route env/tool failures to needs_human.
-    """
-    t = C.tools[tool]
-    strategy = hooks.STRATEGIES[tool_strategy(tool)]
-    session = str(uuid.uuid4())
+
+def _safe_classify(strategy, stdout, stderr, tid):
+    """The strategy's Failure for a run's output; a failing plugin strategy counts as None."""
     try:
-        cmd = strategy.command(t["cmd"], prompt, session, False)
-        senv = _strategy_env(strategy)
+        return strategy.classify(stdout, stderr)
     except Exception as e:  # noqa: BLE001 - a plugin strategy must not stop the loop
         log(f"{tid}: strategy {strategy.name} failed: {type(e).__name__}")
-        meta = {"kind": "tool", "tool": tool, "provider": strategies.provider_of(tool)}
-        return False, None, meta | {"session": None}
-    for d in add_dirs if t.get("add_dir_flag") else ():
-        cmd += [t["add_dir_flag"], str(d)]
+        return None
+
+
+def _run_once(db, tid, tool, cwd, cmd, senv, snapshot, keep_role_labels, suffix, starting):
+    """One actual agent run: result file, own run id and log, restore, install check, result."""
     rf = Path(cwd) / RESULT_NAME
     rf.unlink(missing_ok=True)
-    try:
-        snapshot = guarded_state(issue(db, tid), keep_role_labels)
-    except (subprocess.CalledProcessError, OSError, ValueError):
-        snapshot = None
-        log(f"{tid}: could not snapshot the ticket; it will not be restored")
     try:
         before = install_fingerprint()
     except Exception as e:
         raise InstallChanged(tid, f"fingerprint failed before the run: {type(e).__name__}") from e
     C.logs.mkdir(parents=True, exist_ok=True)
-    logf = C.logs / f"{db}__{tid}__{tool}__{int(time.time())}.log"
-    starting = f"starting {tool} (session {session})" if strategy.sessions else f"starting {tool}"
+    logf = C.logs / f"{db}__{tid}__{tool}__{int(time.time())}{suffix}.log"
     log(f"{tid} ({db}): {starting}")
     run_id = str(uuid.uuid4())
     env = (
@@ -263,7 +260,8 @@ def run_agent(db, tool, prompt, cwd, tid, add_dirs=(), *, keep_role_labels=False
     exc = None
     leftovers = []
     returncode = -1
-    stderr = ""
+    stdout = stderr = ""
+    timed_out = False
     t0 = time.time()
     try:
         r = sh(
@@ -280,12 +278,17 @@ def run_agent(db, tool, prompt, cwd, tid, add_dirs=(), *, keep_role_labels=False
         logf.write_text(r.stdout + "\n--- stderr ---\n" + r.stderr, encoding="utf-8")
         ok = r.returncode == 0
         returncode = r.returncode
+        stdout = r.stdout
         stderr = r.stderr
         leftovers = r.leftovers
     except subprocess.TimeoutExpired as e:
         leftovers = getattr(e, "leftovers", [])
-        logf.write_text(f"TIMEOUT\n{e.stdout or ''}", encoding="utf-8")
+        stdout = e.stdout or ""
+        if isinstance(stdout, bytes):
+            stdout = stdout.decode("utf-8", "replace")
+        logf.write_text(f"TIMEOUT\n{stdout}", encoding="utf-8")
         ok = False
+        timed_out = True
     except OSError as e:
         logf.write_text(f"TOOL ERROR\n{e}", encoding="utf-8")
         ok = False
@@ -315,26 +318,150 @@ def run_agent(db, tool, prompt, cwd, tid, add_dirs=(), *, keep_role_labels=False
         result_error = f"result file invalid: not valid UTF-8 (byte {e.start})"
     except json.JSONDecodeError as e:
         result_error = f"result file invalid: {e.msg} (line {e.lineno} column {e.colno})"
-    has_result = res is not None
     rf.unlink(missing_ok=True)
+    if result_error:
+        log(f"{tid}: {result_error}")
+    return {
+        "ok": ok,
+        "res": res,
+        "result_error": result_error,
+        "returncode": returncode,
+        "stdout": stdout,
+        "stderr": stderr,
+        "exc": exc,
+        "seconds": seconds,
+        "timed_out": timed_out,
+        "leftovers": leftovers,
+        "restored": restored,
+    }
+
+
+def _classify_run(db, tid, cwd, strategy, run):
+    """(class, Failure|None, detail|None) of one run; a readable result is "agent"/"tool"."""
+    res = run["res"]
+    failure = None
+    question_open = False
+    changed = False
+    if res is None:
+        failure = _safe_classify(strategy, run["stdout"], run["stderr"], tid)
+        question_open = bool(q_open_for(db, tid))
+        if run["timed_out"]:
+            changed = worktree_changed(cwd)
+    kind = classify_agent(
+        run["exc"],
+        run["returncode"],
+        res is not None,
+        run["stderr"],
+        run["seconds"],
+        result_error=run["result_error"],
+        failure=failure,
+        question_open=question_open,
+        timed_out=run["timed_out"],
+        worktree_changed=changed,
+    )
+    detail = None
+    if res is None:
+        n = C.general.get("timeout_s", 3600)
+        if kind in ("quota", "network"):
+            detail = failure.detail
+        elif kind == "protocol":
+            detail = run["result_error"]
+        elif kind == "unfinished":
+            detail = f"timeout after {n} s, worktree changed" if run["timed_out"] else None
+            detail = detail or "no result file"
+        elif kind == "agent":
+            detail = f"timeout after {n} s" if run["timed_out"] else "no result file"
+        if detail:
+            log(f"{tid}: {kind} — {detail}")
+    return kind, failure, detail
+
+
+def _leftover_text(leftovers):
+    shown = "; ".join(f"{pid} {cmd}" for pid, cmd in leftovers[:20])
+    more = f"; and {len(leftovers) - 20} more" if len(leftovers) > 20 else ""
+    return f"Ended {len(leftovers)} leftover process(es) of the agent run: {shown}{more}"
+
+
+def run_agent(db, tool, prompt, cwd, tid, add_dirs=(), *, keep_role_labels=False):
+    """Run one headless agent. Its only structured output is the result file, read as data.
+
+    Returns (ok, res, meta) where meta["kind"] is the class of the last run (see
+    failures.classify_agent); a "protocol" or "unfinished" first run gets one free rerun
+    (ADR-0015 Decision 3) and meta["continued"] names the first class. Callers route
+    env/tool failures to needs_human.
+    """
+    t = C.tools[tool]
+    strategy = hooks.STRATEGIES[tool_strategy(tool)]
+    session = str(uuid.uuid4())
+    try:
+        cmd = strategy.command(t["cmd"], prompt, session, False)
+        senv = _strategy_env(strategy)
+    except Exception as e:  # noqa: BLE001 - a plugin strategy must not stop the loop
+        log(f"{tid}: strategy {strategy.name} failed: {type(e).__name__}")
+        meta = {"kind": "tool", "tool": tool, "provider": strategies.provider_of(tool)}
+        return False, None, meta | {"session": None}
+    add_flags = []
+    for d in add_dirs if t.get("add_dir_flag") else ():
+        add_flags += [t["add_dir_flag"], str(d)]
+    Path(cwd, RESULT_NAME).unlink(missing_ok=True)
+    try:
+        snapshot = guarded_state(issue(db, tid), keep_role_labels)
+    except (subprocess.CalledProcessError, OSError, ValueError):
+        snapshot = None
+        log(f"{tid}: could not snapshot the ticket; it will not be restored")
+    starting = f"starting {tool} (session {session})" if strategy.sessions else f"starting {tool}"
+    run = _run_once(
+        db, tid, tool, cwd, cmd + add_flags, senv, snapshot, keep_role_labels, "", starting
+    )
+    kind, failure, detail = _classify_run(db, tid, cwd, strategy, run)
+    first = None
+    if kind in ("protocol", "unfinished"):
+        message = (
+            CONTINUE_MSG if kind == "unfinished" else REPAIR_MSG.format(error=run["result_error"])
+        ).replace("$ORCH", C.orch_cmd)
+        try:
+            if strategy.sessions:
+                cmd2 = strategy.command(t["cmd"], message, session, True)
+            else:
+                session = str(uuid.uuid4())
+                cmd2 = strategy.command(
+                    t["cmd"], prompt + "\n\n## Previous run\n\n" + message, session, False
+                )
+        except Exception as e:  # noqa: BLE001 - a plugin strategy must not stop the loop
+            log(f"{tid}: strategy {strategy.name} failed: {type(e).__name__}")
+            cmd2 = None
+        if cmd2 is not None:
+            starting = (
+                f"starting {tool} (session {session})" if strategy.sessions else f"starting {tool}"
+            )
+            first, run1 = kind, run
+            run = _run_once(
+                db, tid, tool, cwd, cmd2 + add_flags, senv, snapshot, keep_role_labels,
+                "__rerun", starting,
+            )  # fmt: skip
+            kind, failure, detail = _classify_run(db, tid, cwd, strategy, run)
     meta = {
-        "kind": classify_agent(exc, returncode, has_result, stderr, seconds),
+        "kind": kind,
         "tool": tool,
         "provider": strategies.provider_of(tool),
         "session": session if strategy.sessions else None,
     }
-    if result_error:
-        meta["result_error"] = result_error
-        log(f"{tid}: {result_error}")
+    if run["result_error"]:
+        meta["result_error"] = run["result_error"]
+    if detail:
+        meta["detail"] = detail
+    if kind == "quota" and failure.until is not None:
+        meta["until"] = failure.until
+    if first:
+        meta["continued"] = first
+    runs = [run1, run] if first else [run]
+    leftovers = [x for r in runs for x in r["leftovers"]]
     if leftovers:
-        shown = "; ".join(f"{pid} {cmd}" for pid, cmd in leftovers[:20])
-        more = f"; and {len(leftovers) - 20} more" if len(leftovers) > 20 else ""
-        meta["leftovers"] = (
-            f"Ended {len(leftovers)} leftover process(es) of the agent run: {shown}{more}"
-        )
+        meta["leftovers"] = _leftover_text(leftovers)
+    restored = [r["restored"] for r in runs if r["restored"]]
     if restored:
-        meta["restored"] = restored
-    return ok, res, meta
+        meta["restored"] = "; ".join(restored)
+    return run["ok"], run["res"], meta
 
 
 def _check_install(tid, before, rf):
