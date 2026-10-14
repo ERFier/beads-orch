@@ -160,7 +160,7 @@ def test_req68_c_matched_text_never_reaches_a_subprocess_or_a_file_name(workspac
             assert "hit your" not in arg and "Europe/Berlin" not in arg
             assert "session limit" not in arg
     # a later pass spawns further subprocesses (bd, git); they carry no matched text either
-    ws.orch("run", "--max", "1")
+    ws.orch("run", "--once")
     for cmd in _lines(argv):
         assert not any("hit your" in arg or "Europe/Berlin" in arg for arg in cmd)
     # no file or directory named after the zone or the detail appeared anywhere
