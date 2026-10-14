@@ -145,6 +145,12 @@ def tools_cfg(tmp_path, body):
         (["/usr/local/bin/claude", "-p"], "claude-code"),
         (["C:\\tools\\claude.exe", "-p"], "claude-code"),
         (["claude.EXE"], "claude-code"),
+        (["codex", "exec", "{prompt}"], "codex"),
+        (["/usr/bin/codex", "exec"], "codex"),
+        (["C:\\x\\codex.EXE", "exec"], "codex"),
+        (["C:\\x\\CODEX.EXE", "exec"], "generic"),
+        (["codex-wrapper"], "generic"),
+        (["codexx"], "generic"),
         (["opencode", "run", "{prompt}"], "generic"),
         (["agent", "-p", "{prompt}"], "generic"),
     ],
@@ -160,6 +166,11 @@ def test_tool_strategy_explicit_and_global(tmp_path):
     cfg = Config().load(p)
     assert tool_strategy("t", cfg) == "generic"
     assert tool_provider("t", cfg) is None
+
+
+def test_tool_strategy_explicit_generic_on_codex(tmp_path):
+    cfg = Config().load(tools_cfg(tmp_path, '\n[tools.t]\ncmd = ["codex"]\nagent = "generic"\n'))
+    assert tool_strategy("t", cfg) == "generic"
 
 
 def test_tool_provider_value(tmp_path):

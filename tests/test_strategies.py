@@ -97,6 +97,43 @@ def test_family_of_and_tool_model(tmp_path, monkeypatch):
     assert config.tool_family("claude") is None
 
 
+CODEX_CMD = ["codex", "exec", "--dangerously-bypass-approvals-and-sandbox", "{prompt}"]
+
+
+def test_codex_registered_and_inert():
+    c = hooks.STRATEGIES["codex"]
+    assert c.sessions is False
+    assert c.env() == {}
+    want = ["codex", "exec", "--dangerously-bypass-approvals-and-sandbox", "P"]
+    assert c.command(CODEX_CMD, "P", "U", True) == want
+    assert c.command(CODEX_CMD, "P", "U", False) == want
+
+
+@pytest.mark.parametrize(
+    "out",
+    [
+        "session id: 0f8c1a2b-0000-0000-0000-000000000000",
+        "Claude AI usage limit reached|1700000000",
+        "You've hit your limit · resets 3pm (UTC)",
+        "ERROR: You've hit your usage limit",
+    ],
+)
+def test_codex_classify_is_none(out):
+    assert hooks.STRATEGIES["codex"].classify(out, "") is None
+
+
+def test_codex_provider_and_family(tmp_path, monkeypatch):
+    from beads_orch import config, strategies
+
+    cfg = _cfg(tmp_path, 'cmd = ["agent"]')
+    cfg.tools["cx"] = {"cmd": ["codex", "exec", "{prompt}"]}
+    cfg.tools["cy"] = {"cmd": ["codex"], "provider": "x"}
+    monkeypatch.setattr(config, "C", cfg)
+    assert strategies.provider_of("cx") == "openai"
+    assert strategies.provider_of("cy") == "x"
+    assert strategies.family_of("cx") == "gpt"
+
+
 def test_validate_strategies(tmp_path):
     from beads_orch.config import ConfigError
     from beads_orch.strategies import validate_strategies
