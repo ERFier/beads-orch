@@ -195,3 +195,16 @@ def test_run_agent_start_line_shows_the_family_default(workspace):
     )["id"]  # fmt: skip
     out = ws.orch("run", "--max", "1")
     assert f"{tid} (csaf-toolkit): starting qwen [claude] (session " in out
+
+
+def test_continue_msg_names_both_ways_and_the_path():
+    msg = agents.CONTINUE_MSG.format(path="/w/.orch-result.json")
+    assert "`$ORCH result`" in msg
+    assert "file-writing tool to /w/.orch-result.json" in msg
+
+
+def test_repair_msg_names_both_ways_and_the_path():
+    msg = agents.REPAIR_MSG.format(error="E", path="/w/.orch-result.json")
+    assert "E." in msg and "`$ORCH result`" in msg
+    assert "replace the file /w/.orch-result.json" in msg
+    assert "read it first" in msg
