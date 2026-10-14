@@ -33,6 +33,8 @@ from .config import (
     find_config,
     is_system_level,
     root_of,
+    tool_model,
+    tool_strategy,
 )
 from .gitops import MERGE_HOLD_KINDS, do_merge, hold_after_env_fault, reopen_after_merge_failure
 from .hooks import load_plugins
@@ -369,6 +371,21 @@ def cmd_status(a):
         for p, e in sorted(pause_entries(load_state(), datetime.now(UTC)).items())
         if e["active"]
     ]
+    if C.tools:
+        paused = {p for p, _ in active}
+        print("Tools:")
+        for name in C.tools:
+            provider = strategies.provider_of(name)
+            cols = [
+                name,
+                tool_strategy(name),
+                provider,
+                strategies.family_of(name) or "-",
+                tool_model(name) or "-",
+            ]
+            if provider in paused:
+                cols.append("paused")
+            print("  " + "  ".join(cols))
     if active:
         print("Paused providers:")
         for provider, e in active:

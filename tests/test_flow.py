@@ -2467,7 +2467,8 @@ def test_without_stranded_tickets_output_is_unchanged(workspace):
     status = ws.orch("status")
     assert "Closed with unmerged work" not in status
     assert "closed" not in ws.orch("pending")
-    assert status.splitlines()[-1] == "Open questions for you: 0"
+    lines = status.splitlines()
+    assert lines[lines.index("Tools:") - 1] == "Open questions for you: 0"
     assert all(not ln.startswith("     ") for ln in status.splitlines())
 
 
