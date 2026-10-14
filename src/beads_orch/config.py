@@ -133,13 +133,16 @@ _SESSION_FLAGS = ("--session-id", "--resume", "-r", "--continue", "-c")
 
 
 def _strategy_name(t: dict) -> str:
-    """The tool's `agent` key, else `claude-code` for a claude program, else `generic`."""
+    """The tool's `agent` key, else `claude-code` for a claude program, `codex` for a codex
+    program, else `generic`."""
     if "agent" in t:
         return t["agent"]
     cmd = t.get("cmd") or [""]
     prog = re.split(r"[/\\]", str(cmd[0]))[-1]
     if prog == "claude" or (prog[:-4] == "claude" and prog[-4:].lower() == ".exe"):
         return "claude-code"
+    if prog == "codex" or (prog[:-4] == "codex" and prog[-4:].lower() == ".exe"):
+        return "codex"
     return "generic"
 
 
