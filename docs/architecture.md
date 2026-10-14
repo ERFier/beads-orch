@@ -77,7 +77,7 @@ Details and rationale: [ADR-0011](adr/0011-gate-setup-and-gate-shell.md) and [AD
 | `agents.py` | prompt rendering, ticket context, headless agent runs, result file |
 | `kinds.py` | built-in processors: `work`, `review`, `answer`, `plan`, `replan`, `delegate` |
 | `hooks.py` | the kind registry, the strategy registry, events (including `gate_flaky`), plugin loading |
-| `strategies.py` | the agent strategies `generic` and `claude-code`, `Failure`, `parse_reset`, `provider_of`, `validate_strategies`; registry in `hooks.STRATEGIES` |
+| `strategies.py` | the agent strategies `generic`, `claude-code` and `codex`, `Failure`, `parse_reset`, `provider_of`, `family_of`, `validate_strategies`; registry in `hooks.STRATEGIES` |
 | `notify.py` | ntfy, or a `notify` hook |
 | `specs.py` | spec folders: `Spec:` lines, format detection, coverage, per-folder records, delta plans, finishing folders |
 | `openspec.py`, `speckit.py` | format adapters: task parsing, titles, the planner's input section (Spec Kit: also the constitution) |
@@ -310,6 +310,7 @@ See [security/threat-model.md](security/threat-model.md). In short:
 - **Untrusted:** agent output, ticket text written by agents, memories, and everything agents read.
 - **Accepted risk and deployment assumption:** a ticket's `TEST:` line runs via the configured gate shell (`[general] gate_shell`, default `bash -lc`) in the ticket's worktree with the dispatcher's rights, and the dispatcher is assumed to run in a container or VM with only the workspace mounted. Workspace owners find both, plus "keep `[workspace] root` relative" and "local filesystem only", in the README section [Security assumptions](../README.md#security-assumptions).
 - **Strategy matching (ADR-0015):** agent output is matched only by built-in strategies, on fixed positions with anchored patterns of observed messages (`claude-code`: the sole non-empty stdout line). Matched text is data only: it is never executed or used as an argument.
+- **Codex tools (ADR-0016):** the template runs `codex exec --dangerously-bypass-approvals-and-sandbox`, so codex has no OS sandbox of its own and the same isolation as the Claude tools: the worktree, the scrubbed environment and the container or VM the dispatcher runs in.
 - **Scrubbed agent environment (ADR-0007):** agents run without `ORCH_CONFIG`, `VIRTUAL_ENV`, `PYTHONHOME`, `PYTHONPATH` and orch's scripts directory on `PATH`; they call back only through the `orch-agent` wrapper.
 - **Refusal guard (ADR-0007):** inside an agent run, the dispatcher commands `run`, `plan`, `approve`, `answer` and `notify` refuse to act when the resolved config path is the run's own `orch.toml`.
 
