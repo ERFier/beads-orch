@@ -32,7 +32,7 @@ The rule: **orch's deterministic Python runs every gate, decides pass or fail, c
 
 | Step | Who | What | Tests |
 |---|---|---|---|
-| 1. Dispatch | orch (Python): `loop.run`, `kinds.process_work` | Picks the ticket, sets it `in_progress`, creates or reuses its worktree and merges the base branch into the feature branch (a conflict goes to the agent as a finding) | none |
+| 1. Dispatch | orch (Python): `loop.run`, `kinds.process_work` | Picks the ticket, sets it `in_progress`, creates or reuses its worktree and merges the base branch into the feature branch (a conflict goes to the agent as a finding). `kinds.pick_tool` chooses the tool from the role's `tools`; a different tool than the ticket's last one is a switch: a fresh run in the same worktree, logged `<tid>: switching <old> → <new>`, no attempt counted | none |
 | 2. Implement | agent (model): the role's `worker.md` or `tester.md` | Writes code and tests, answers with `.orch-result.json` ([Agent contract](#agent-contract)). A run that ended too early or left an unreadable result is continued once before the attempt counts ([Agent failures](#agent-failures-classify_agent)) | The prompt tells it to run the ticket's `TEST:` line and fix failures; the repo's `AGENTS.md` (must-do 2) asks for the full gate when run interactively. orch ignores these runs |
 | 3. Attempt gate | orch (Python): `gitops.run_gate` | Runs the gate in the worktree through the gate shell, `gate_setup` first | `TEST:` line, else `attempt_test_command`, else `test_command`; skipped when the tree and command already passed; one rerun with `gate_rerun`. A `code` failure counts an attempt and reopens the ticket; an `env` failure adds `needs-human`. See [Attempt gate and merge gate](#attempt-gate-and-merge-gate), [Gate reuse](#gate-reuse), [Gate rerun and flaky tests](#gate-rerun-and-flaky-tests) and [Failure classification](#failure-classification) |
 | 4. Commit and review ticket | orch (Python): `gitops.commit_all`, `kinds.process_work` | Commits with the project's commit conventions and creates the review ticket (`review_role`; `security_review_role` for `security-sensitive` tickets). Without a `review_role` it goes straight to step 6 | none |
@@ -277,7 +277,9 @@ entry in `s["paused"]` keyed by provider, holding the class, the end time, a det
   last step repeats). A run with a readable result clears the provider's entry and so resets the
   steps.
 - **No attempt is counted.** The ticket stays `open` and is simply not picked while its provider is
-  paused; tickets of other providers, and merges, continue.
+  paused; tickets of other providers, and merges, continue. A role with several `tools` waits only
+  when every listed tool's provider is paused (otherwise `kinds.pick_tool` takes the first usable
+  tool); the loop then logs `waiting for <p1> until <HH:MM>, <p2> until <HH:MM>`.
 - **End:** the pause ends when it expires (the loop marks the entry expired and emits
   `provider_resumed`) or when the operator runs `orch unpause [<provider>]`. `orch status` lists
   active pauses under `Paused providers:`.
