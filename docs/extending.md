@@ -201,6 +201,7 @@ Prompts are `string.Template` texts. Placeholders:
 | `$REPO`, `$BASE`, `$LEVEL` | the ticket's database, its base branch, `system`/`repo` |
 | `$ORCH` | `orch-agent`, the command agents use to call back (`ask`, `backlog`, `result`); see Agent environment |
 | `$RESULT_FILE` | the result file name (in the working directory) |
+| `$RESULT_PATH` | the absolute path of the run's result file, the same value as `ORCH_RESULT_FILE`; chosen by orch from the run's working directory |
 | `$ADR_DIR`, `$SECURITY_DIR`, `$SCHEMAS_DIR`, `$DECISIONS`, `$CHANGELOG` | repo paths from `orch.toml`; `$CHANGELOG` is this ticket's fragment path |
 | `$SYSTEM_REPO`, `$SYSTEM_DIR`, `$SYS_ADR`, `$SYS_SECURITY`, `$SYS_CONTRACTS`, `$SYS_DECISIONS` | system repo name, snapshot path and paths |
 | `$REFERENCE`, `$REPOS`, `$SNAPSHOT` | read-only directories, the repo overview, the snapshot root |
@@ -252,7 +253,9 @@ orch-agent result --status done --summary "Added the parser and two tests"
 - **Where:** `.orch-result.json` at the git top level of the current directory, or in the current directory outside a git work tree.
 - **Validation:** the input must be one JSON object with a string `status`. Invalid input exits non-zero (exit code 2) with the line, column and an excerpt of the error, and writes nothing.
 - **Replace, not append:** every call atomically replaces the file, so repeating it (a replayed run) gives the same result.
-- **Hand-written files:** custom prompts may still write `$RESULT_FILE` by hand. If orch cannot read such a file, it logs `result file invalid: …` with the reason instead of a generic "agent run failed".
+- **Without a shell:** use `orch-agent result` first, because it checks the JSON. An agent that cannot run shell commands (for example the read-only tool the template gives the answerer) writes the same JSON object with its file-writing tool directly to `$RESULT_PATH`, in one write and without temporary copies. The bundled answerer prompt leads with the file tool for that reason; the other result-writing prompts name it as a fallback. orch reads either file the same way: as untrusted JSON, known fields only (REQ-18), and an unreadable file gets one repair run. The path is orch's own value (from the run's working directory), never taken from ticket text. The continuation and repair messages name both ways and the path.
+- **Hand-written files:** custom prompts may still write `$RESULT_FILE` or `$RESULT_PATH` by hand. If orch cannot read such a file, it logs `result file invalid: …` with the reason instead of a generic "agent run failed". `$RESULT_PATH` has no default: a custom prompt rendered by a custom call path keeps it literal.
+- **Migration:** additive. Custom prompts keep `$RESULT_FILE` and `$ORCH result`; users of `orch prompts --copy` can add the file-tool fallback sentence using `$RESULT_PATH`.
 - **Fields:** the other result fields (for example the answerer's `option`, `answer`, `general`, `escalate`, `reason`) are described by each role's prompt; the answerer result carries `"status": "done"`.
 
 ### orch-agent ask and backlog
