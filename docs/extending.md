@@ -124,6 +124,12 @@ family = "claude"         # the default for claude-code; informational
 model = "sonnet"          # informational
 ```
 
+### The `codex` strategy and its trust model (ADR-0016)
+
+The built-in `codex` strategy is the default for a tool whose `cmd[0]` has the base name `codex` or `codex.exe`. Its provider is `openai` and its family `gpt`. It has no sessions: a continuation is a fresh run with `## Previous run` in the prompt. It has no message patterns, so a codex quota or network limit counts as an `agent` failure until patterns are added. Set `agent = "generic"` (and `provider`) to keep the old behaviour (strategy `generic`, provider = the tool's name).
+
+The bundled templates run `cmd = ["codex", "exec", "--dangerously-bypass-approvals-and-sandbox", "{prompt}"]` and need **codex-cli 0.160 or later** (it removed `--full-auto`). Trust model: codex runs without its own OS sandbox and without approval prompts. Its isolation is the same as that of the Claude tools: the ticket's git worktree, the scrubbed agent environment and the refusal guard (ADR-0007), and the deployment assumption that the dispatcher runs in a container or VM with only the workspace mounted. Workspaces with the old command `codex exec --full-auto {prompt}` replace it with the command above.
+
 Load errors (exit code 2 at start; a reload keeps the previous configuration):
 - an unknown `agent` name (after plugins are loaded);
 - a non-string `agent` or `provider`;

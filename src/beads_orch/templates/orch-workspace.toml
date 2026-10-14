@@ -129,8 +129,11 @@ coauthor = "Claude Sonnet <noreply@anthropic.com>"
 cmd = ["opencode", "run", "-m", "ollama/qwen3.8:27b", "{prompt}"]
 coauthor = "Qwen3.8 27B <noreply@localhost>"
 
+# codex-cli 0.160 or later is required. codex runs without its own
+# sandbox and without approval prompts; its isolation is the ticket's worktree, the scrubbed
+# agent environment and the container or VM the dispatcher runs in (ADR-0016).
 [tools.codex]
-cmd = ["codex", "exec", "--full-auto", "{prompt}"]
+cmd = ["codex", "exec", "--dangerously-bypass-approvals-and-sandbox", "{prompt}"]
 coauthor = "OpenAI Codex <noreply@openai.com>"
 
 # ---------------------------------------------------------------- Roles
