@@ -12,7 +12,9 @@ from beads_orch.config import (
     C,
     Config,
     ConfigError,
+    _check_role_tools,
     is_system_level,
+    role_tools,
     tool_provider,
     tool_strategy,
 )
@@ -241,3 +243,69 @@ def test_reload_rejects_unknown_strategy(tmp_path, capsys):
     cfg.reload_if_changed()
     assert "config reload failed" in capsys.readouterr().out
     assert "agent" not in cfg.tools["fake"]
+
+
+# ---------------------------------------------------------------- role tools
+
+
+def test_role_tools_forms_and_copy():
+    rc = {"tools": ["a", "b"]}
+    out = role_tools(rc)
+    assert out == ["a", "b"]
+    out.append("c")
+    assert rc == {"tools": ["a", "b"]}
+    assert role_tools({"tool": "a"}) == ["a"]
+    assert role_tools({}) == []
+    assert role_tools({"tool": ""}) == []
+
+
+ROLE_TOOLS_BODY = '\n[tools.a]\ncmd = ["a"]\n[tools.b]\ncmd = ["b"]\n'
+
+BAD_ROLE_TOOLS = [
+    ('tool = "a"\ntools = ["b"]', "sets both tool and tools; use one"),
+    ("tools = []", "tools must be a non-empty list of tool names, got []"),
+    ('tools = "codex"', "tools must be a non-empty list of tool names, got 'codex'"),
+    ('tools = ["a", 1]', "tools must be a non-empty list of tool names, got ['a', 1]"),
+    ('tools = [""]', "tools must be a non-empty list of tool names, got ['']"),
+    ('tools = ["nope"]', "tools names an undefined tool 'nope'"),
+    ('tools = ["a", "b", "a"]', "tools lists 'a' twice"),
+]
+
+
+def _roles_cfg(tmp_path, role_body):
+    p = write(tmp_path)
+    p.write_text(
+        p.read_text(encoding="utf-8") + f"[roles.r1]\n{role_body}\n" + ROLE_TOOLS_BODY,
+        encoding="utf-8",
+    )
+    return p
+
+
+@pytest.mark.parametrize(("body", "message"), BAD_ROLE_TOOLS)
+def test_bad_role_tools_rejected_at_load(tmp_path, body, message):
+    with pytest.raises(ConfigError) as e:
+        Config().load(_roles_cfg(tmp_path, body))
+    assert f"orch.toml: [roles.r1] {message}" == str(e.value)
+
+
+def test_role_tools_valid_and_undefined_single_tool_loads(tmp_path):
+    cfg = Config().load(_roles_cfg(tmp_path, 'tools = ["a", "b"]'))
+    assert role_tools(cfg.roles["r1"]) == ["a", "b"]
+    cfg = Config().load(_roles_cfg(tmp_path, 'tool = "ghost"'))
+    assert role_tools(cfg.roles["r1"]) == ["ghost"]
+
+
+def test_check_role_tools_skips_non_dict_roles():
+    _check_role_tools({"x": "nope", "y": {"tool": "a"}}, {})
+
+
+def test_reload_rejects_bad_role_tools(tmp_path, capsys):
+    p = _roles_cfg(tmp_path, 'tools = ["a"]')
+    cfg = Config().load(p)
+    old_roles = cfg.roles
+    _roles_cfg(tmp_path, 'tools = ["nope"]')
+    os.utime(p, ns=(1, cfg._mtime_ns + 10**9))
+    cfg.reload_if_changed()
+    assert "config reload failed" in capsys.readouterr().out
+    assert cfg.roles is old_roles
+    assert cfg.roles["r1"]["tools"] == ["a"]
