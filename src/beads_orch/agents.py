@@ -222,12 +222,15 @@ def _strategy_env(strategy):
 
 
 CONTINUE_MSG = (
-    "Your previous run ended before writing its result. Do not start over. Finish the remaining "
-    "work, run tests in the foreground, then write the result with `$ORCH result` and end."
+    "Your previous run ended before writing its result. Do not start over. Finish the "
+    "remaining work, run tests in the foreground, then write the result with `$ORCH result`, or, "
+    "if shell commands are refused, write the JSON object with your file-writing tool to {path}, "
+    "and end."
 )
 REPAIR_MSG = (
-    "Your result file could not be read: {error}. Write the result again with `$ORCH result`; "
-    "change nothing else."
+    "Your result file could not be read: {error}. Write the result again with "
+    "`$ORCH result`, or replace the file {path} with your file-writing tool (read it first if "
+    "your tool requires that); change nothing else."
 )
 
 
@@ -432,7 +435,9 @@ def run_agent(db, tool, prompt, cwd, tid, add_dirs=(), *, keep_role_labels=False
     first = None
     if kind in ("protocol", "unfinished"):
         message = (
-            CONTINUE_MSG if kind == "unfinished" else REPAIR_MSG.format(error=run["result_error"])
+            CONTINUE_MSG.format(path=result_path(cwd))
+            if kind == "unfinished"
+            else REPAIR_MSG.format(error=run["result_error"], path=result_path(cwd))
         ).replace("$ORCH", C.orch_cmd)
         try:
             if strategy.sessions:

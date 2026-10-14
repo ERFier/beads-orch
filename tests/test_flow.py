@@ -3520,8 +3520,10 @@ REQ_DUMP = (
     "    f.write(json.dumps({{'argv': sys.argv, 'env': dict(os.environ)}}) + '\\n')\n"
 )
 CONTINUE = (
-    "Your previous run ended before writing its result. Do not start over. Finish the remaining "
-    "work, run tests in the foreground, then write the result with `orch-agent result` and end."
+    "Your previous run ended before writing its result. Do not start over. Finish the "
+    "remaining work, run tests in the foreground, then write the result with "
+    "`orch-agent result`, or, if shell commands are refused, write the JSON object with your "
+    "file-writing tool to {path}, and end."
 )
 
 
@@ -3568,7 +3570,7 @@ def test_unfinished_run_resumes_the_session_without_an_attempt(workspace, tmp_pa
     sid = _session_of(first["argv"])
     assert second["argv"][-2:] == ["--resume", sid]
     assert "--session-id" not in second["argv"]
-    assert _prompt_of(second["argv"]) == CONTINUE
+    assert _prompt_of(second["argv"]) == CONTINUE.format(path=first["env"]["ORCH_RESULT_FILE"])
     assert f"{tid}: unfinished — no result file" in out
     assert f"{tid}: done, review" in out
     assert _state_ticket(ws, "csaf-toolkit", tid)["attempts"] == 0
@@ -3582,7 +3584,9 @@ def test_unfinished_run_without_sessions_reruns_with_the_previous_run_note(works
     first, second = _runs_of(dump, tid)
     p1, p2 = _prompt_of(first["argv"]), _prompt_of(second["argv"])
     assert p2.startswith(p1)
-    assert p2.endswith("\n\n## Previous run\n\n" + CONTINUE)
+    assert p2.endswith(
+        "\n\n## Previous run\n\n" + CONTINUE.format(path=first["env"]["ORCH_RESULT_FILE"])
+    )
     assert f"{tid}: done, review" in out
     assert _state_ticket(ws, "csaf-toolkit", tid)["attempts"] == 0
 
