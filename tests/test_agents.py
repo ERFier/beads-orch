@@ -58,6 +58,32 @@ def test_custom_prompt_from_an_earlier_version_renders_as_orch_agent(cfg):
     assert out.startswith('orch-agent backlog --from r-7 --title "x"')
 
 
+# --- result_path and $RESULT_PATH (ADR-0017) -------------------------------------------------
+
+
+def test_result_path_is_absolute_and_resolved(tmp_path, monkeypatch):
+    assert agents.result_path(tmp_path) == tmp_path.resolve() / ".orch-result.json"
+    (tmp_path / "sub").mkdir()
+    monkeypatch.chdir(tmp_path)
+    assert agents.result_path("sub") == tmp_path.resolve() / "sub" / ".orch-result.json"
+
+
+def test_result_path_follows_a_symlinked_directory(tmp_path):
+    real = tmp_path / "real"
+    real.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(real, target_is_directory=True)
+    assert agents.result_path(link) == real.resolve() / ".orch-result.json"
+
+
+def test_render_result_path_has_no_default(cfg):
+    (cfg.prompts_dir / "rp.md").write_text("P=$RESULT_PATH F=$RESULT_FILE")
+    out = agents.render({"prompt": "rp.md"}, "r")
+    assert out.startswith("P=$RESULT_PATH F=.orch-result.json")
+    out = agents.render({"prompt": "rp.md"}, "r", RESULT_PATH="/x/.orch-result.json")
+    assert out.startswith("P=/x/.orch-result.json F=.orch-result.json")
+
+
 # --- worktree_changed (REQ-73) -------------------------------------------------------------
 
 
