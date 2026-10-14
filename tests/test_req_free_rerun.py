@@ -492,4 +492,4 @@ def test_req74_c_the_rerun_resumes_the_first_session_without_a_session_id(worksp
     assert second["argv"].count("--resume") == 1
     assert second["argv"][second["argv"].index("--resume") + 1] == sid
     assert "--session-id" not in second["argv"]
-    assert f"starting qwen (session {sid})" in out
+    assert f"starting qwen [claude] (session {sid})" in out
