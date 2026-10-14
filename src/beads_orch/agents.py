@@ -65,6 +65,11 @@ def role_notes(db, rc):
     return f"\n\n## Project-specific rules for this role ({db})\n\n{f.read_text(encoding='utf-8')}"
 
 
+def result_path(cwd: str | Path) -> Path:
+    """The absolute result file of a run in cwd: Path(cwd).resolve() / RESULT_NAME."""
+    return Path(cwd).resolve() / RESULT_NAME
+
+
 def render(rc, db, refs=(), **kw):
     """Fill a role prompt. Placeholders are documented in docs/extending.md."""
     r, sysr = C.repos[db], C.repos[C.system]
@@ -246,7 +251,7 @@ def _starting(tool: str, strategy, session: str) -> str:
 
 def _run_once(db, tid, tool, cwd, cmd, senv, snapshot, keep_role_labels, suffix, starting):
     """One actual agent run: result file, own run id and log, restore, install check, result."""
-    rf = Path(cwd) / RESULT_NAME
+    rf = result_path(cwd)
     rf.unlink(missing_ok=True)
     try:
         before = install_fingerprint()
@@ -264,7 +269,7 @@ def _run_once(db, tid, tool, cwd, cmd, senv, snapshot, keep_role_labels, suffix,
             "ORCH_TICKET": tid,
             "ORCH_AGENT_CONFIG": str(C.path),
             "ORCH_RUN_ID": run_id,
-            "ORCH_RESULT_FILE": str(Path(cwd).resolve() / RESULT_NAME),
+            "ORCH_RESULT_FILE": str(rf),
         }
     )
     exc = None
@@ -413,7 +418,7 @@ def run_agent(db, tool, prompt, cwd, tid, add_dirs=(), *, keep_role_labels=False
     add_flags = []
     for d in add_dirs if t.get("add_dir_flag") else ():
         add_flags += [t["add_dir_flag"], str(d)]
-    Path(cwd, RESULT_NAME).unlink(missing_ok=True)
+    result_path(cwd).unlink(missing_ok=True)
     try:
         snapshot = guarded_state(issue(db, tid), keep_role_labels)
     except (subprocess.CalledProcessError, OSError, ValueError):
