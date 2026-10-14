@@ -74,8 +74,11 @@ add_dir_flag = "--add-dir"
 coauthor = "Claude Opus <noreply@anthropic.com>"
 
 [tools.claude-opus-readonly]
+# Bash only for `orch-agent result`: without it answer runs cannot record their result
+# (beads-orch-4u2).
 cmd = ["claude", "-p", "{prompt}", "--model", "opus",
-       "--permission-mode", "acceptEdits", "--allowedTools", "Read,Glob,Grep,Write"]
+       "--permission-mode", "acceptEdits",
+       "--allowedTools", "Read,Glob,Grep,Write,Bash(orch-agent result:*)"]
 add_dir_flag = "--add-dir"
 coauthor = "Claude Opus <noreply@anthropic.com>"
 
