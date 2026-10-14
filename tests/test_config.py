@@ -148,7 +148,7 @@ def tools_cfg(tmp_path, body):
         (["codex", "exec", "{prompt}"], "codex"),
         (["/usr/bin/codex", "exec"], "codex"),
         (["C:\\x\\codex.EXE", "exec"], "codex"),
-        (["C:\\x\\CODEX.EXE", "exec"], "generic"),
+        (["C:\\x\\CODEX.EXE", "exec"], "codex"),
         (["codex-wrapper"], "generic"),
         (["codexx"], "generic"),
         (["opencode", "run", "{prompt}"], "generic"),
