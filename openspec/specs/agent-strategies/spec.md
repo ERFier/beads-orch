@@ -1,0 +1,87 @@
+# agent-strategies Specification
+
+## Purpose
+Describes how orch talks to each coding-agent CLI: which strategy and provider a tool has, how a run gets a session id and is resumed, which environment the strategy adds, and how agent output may be matched.
+
+## Requirements
+
+### Requirement: Every tool has a strategy and a provider
+Each tool SHALL have a strategy and a provider. The optional tool key `agent` SHALL name a registered strategy; it SHALL default to `claude-code` when the base name of the command's program is `claude` or `claude.exe`, and to `generic` otherwise. The optional tool key `provider` SHALL default to `anthropic` for `claude-code` and to the tool's own name otherwise.
+
+#### Scenario: Claude tool without new keys
+- **WHEN** a tool's command is `["claude", "-p", "{prompt}", "--model", "opus"]` and it sets neither `agent` nor `provider`
+- **THEN** orch uses the `claude-code` strategy and the provider `anthropic` for it
+
+#### Scenario: Other tool without new keys
+- **WHEN** a tool `qwen` has the command `["opencode", "run", "{prompt}"]` and no `agent` key
+- **THEN** orch uses the `generic` strategy and the provider `qwen`
+
+#### Scenario: Explicit generic
+- **WHEN** a `claude` tool sets `agent = "generic"`
+- **THEN** its runs get no session flags and no extra environment, as before this change
+
+### Requirement: Invalid tool keys stop the configuration from loading
+orch SHALL reject a configuration whose tool sets `agent` to an unknown strategy name, sets `agent` or `provider` to a non-string or empty value, or uses the `claude-code` strategy with a command that already contains `--session-id`, `--resume`, `-r`, `--continue` or `-c`. The error SHALL name the tool and the key; at start orch SHALL exit 2, and a reload SHALL keep the previous configuration.
+
+#### Scenario: Unknown strategy
+- **WHEN** a tool sets `agent = "cursor"`
+- **THEN** `orch run` exits 2 naming the tool and `agent`
+
+#### Scenario: Session flag in the command
+- **WHEN** a `claude-code` tool's command contains `--resume`
+- **THEN** `orch run` exits 2 naming the tool
+
+#### Scenario: Reload with an unknown strategy
+- **WHEN** `orch.toml` is edited to an unknown strategy while orch runs
+- **THEN** orch logs `config reload failed` and keeps dispatching with the previous configuration
+
+### Requirement: Plugins can register strategies
+A plugin SHALL be able to register a strategy under a new name. A registered name SHALL be usable as a tool's `agent` value. Registering a name twice SHALL replace the earlier strategy, as for run kinds.
+
+#### Scenario: Plugin strategy
+- **WHEN** a plugin registers a strategy `my-agent` and a tool sets `agent = "my-agent"`
+- **THEN** the configuration loads and runs of that tool use the plugin's strategy
+
+### Requirement: Each run gets a session id
+orch SHALL choose a new session id (a UUID) for every agent run. For a strategy that supports sessions, orch SHALL pass it to the agent; for `claude-code` as `--session-id <uuid>` appended to the command. orch SHALL log the session id with the run's start line and keep the last one per ticket in its state.
+
+#### Scenario: Claude run
+- **WHEN** orch starts a work run with a `claude-code` tool
+- **THEN** the command ends with `--session-id` and a UUID, and the log line `starting <tool>` names that UUID
+
+#### Scenario: Generic run
+- **WHEN** orch starts a run with a `generic` tool
+- **THEN** the command is the configured command with `{prompt}` filled in and no flag added
+
+### Requirement: A run can be resumed
+A strategy that supports resume SHALL continue the earlier run's session; for `claude-code` with `--resume <uuid>` and the continuation message as the prompt. The resumed run SHALL run in the same working directory with the same environment as the earlier run and SHALL get its own log file.
+
+#### Scenario: Claude continuation
+- **WHEN** orch continues a `claude-code` run with session id `S`
+- **THEN** the command contains `--resume S`, does not contain `--session-id`, and its prompt is orch's fixed continuation message, not the ticket text
+
+### Requirement: Strategies add a fixed environment
+A strategy MAY add environment variables to its runs; the values SHALL be fixed by the strategy, never taken from ticket text or agent output. The `claude-code` strategy SHALL set `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`. The variables SHALL be applied after the agent environment scrub and before orch's own `ORCH_*` variables, which they SHALL NOT override.
+
+#### Scenario: Background tasks off
+- **WHEN** a `claude-code` tool runs
+- **THEN** the agent's environment contains `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`
+
+### Requirement: Agent output is matched only in fixed places
+A strategy SHALL recognise failure messages only on the first and last non-empty line of the run's standard output and standard error, with anchored patterns of messages that were observed from that agent. orch SHALL NOT execute, evaluate or pass on matched text as an argument. A detail text derived from it SHALL be at most 300 characters with control characters replaced.
+
+#### Scenario: Message in the middle of the output
+- **WHEN** a run's output contains `You've hit your session limit` on a line that is neither the first nor the last non-empty line
+- **THEN** the run is not classified as `quota`
+
+#### Scenario: Claude message after other output
+- **WHEN** a `claude-code` run's standard output has several non-empty lines and the last one is `You've hit your session limit · resets 4:20pm (Europe/Berlin)`
+- **THEN** the run is not classified as `quota`, because the `claude-code` strategy accepts its limit and network messages only as the sole non-empty line of standard output, as observed
+
+#### Scenario: Message with a result file
+- **WHEN** a run prints a recognised limit message but leaves a valid result file
+- **THEN** orch processes the result and pauses nothing
+
+#### Scenario: Overlong line
+- **WHEN** the matched line is 5000 characters long and contains a tab
+- **THEN** the stored detail has at most 300 characters and no tab
