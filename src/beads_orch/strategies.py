@@ -141,6 +141,14 @@ class ClaudeCode(Strategy):
         return None
 
 
+@hooks.strategy("codex")
+class Codex(Strategy):
+    name = "codex"
+    default_provider = "openai"
+    default_family = "gpt"
+    sessions = False
+
+
 def provider_of(tool: str) -> str:
     """The tool's `provider` key, else its strategy's default provider, else the tool's name."""
     p = config.tool_provider(tool)
