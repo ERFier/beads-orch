@@ -13,9 +13,12 @@ from .util import log, own_group, resolve
 
 def _resolve_one(prog: str) -> str | None:
     try:
-        return resolve([prog])[0]
+        path = resolve([prog])[0]
     except FileNotFoundError:
         return None
+    if os.path.dirname(prog) and not (Path(path).is_file() and os.access(path, os.X_OK)):
+        return None
+    return path
 
 
 def resolve_gate_shell(gate_shell: list[str]) -> str | None:
