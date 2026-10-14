@@ -43,6 +43,10 @@ When the strategy recognises a connection message, orch SHALL classify the run a
 - **WHEN** a run prints `API Error: The socket connection was closed unexpectedly. For more information, pass `verbose: true` in the second argument to fetch()`
 - **THEN** the run is classified as `network`
 
+#### Scenario: Connection refused with ECONNREFUSED
+- **WHEN** a run prints `API Error: Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED)` as its only non-empty stdout line
+- **THEN** the run is classified as `network`
+
 ### Requirement: Tickets of a paused provider wait
 While a provider is paused, orch SHALL NOT start runs of a role whose tool uses that provider; those tickets SHALL stay `open` and SHALL NOT get `needs-human`. Roles of other providers and merges SHALL continue. When the pause ends, the tickets SHALL be dispatched again without manual action.
 

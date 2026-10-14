@@ -14,7 +14,7 @@ It decides from the exit code, the result file, the run time and the first stder
 The run logs in `.orchestra/logs` show what that costs (`openspec/changes/agent-strategies/proposal.md`, "Why"):
 
 - **Usage limits:** 46 runs ended with Claude Code's one-line message `You've hit your session limit · resets 4:20pm (Europe/Berlin)` (26) or `You've hit your weekly limit · resets Oct 11, 12pm (Europe/Berlin)` (20). Each was a failed attempt, so tickets escalated to `needs-human`; the escalations were undone by hand three times (`beads-orch-q5p`, `782.23`, `dwb.3`).
-- **Network:** 6 runs ended with `API Error: Unable to connect to API (ConnectionRefused)` or `API Error: The socket connection was closed unexpectedly…`, each counted as an attempt.
+- **Network:** 6 runs ended with `API Error: Unable to connect to API (ConnectionRefused)` or `API Error: The socket connection was closed unexpectedly…`, each counted as an attempt. Three more runs on 2026-10-14 (sonnet twice, opus once on `beads-orch-4ie.25`) ended with `API Error: Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED)` and also counted as attempts.
 - **Runs that ended too early:** `claude -p` ends its turn while a background `pytest` still runs ("I'll wait for the background task's completion notification", no result file: `6rs.1`, `7gh.2`, `782.23`, `782.77`). The worktree was often finished; the next attempt started from scratch. `782.23` also timed out 12 s before finishing with substantial changes in the worktree.
 - **Invalid result files:** reported precisely since `agent-hardening`, but one malformed JSON line still costs an attempt (`6rs.6`).
 - **Result file in the wrong place (`beads-orch-u2x`):** plan, replan and answer runs start in the snapshot root, which is not a git work tree, while each repo copy below it is. An agent that `cd`s into a copy writes the result there (ADR-0007 Decision 2: git top level of the working directory), where orch never reads it. The prompts work around it with `cd "$SNAPSHOT" && $ORCH result`.
@@ -76,7 +76,7 @@ class Strategy:
 **Patterns.** `ClaudeCode.classify(stdout, stderr)` returns a `Failure` only when standard output has **exactly one non-empty line** (lines split on `\n`, a trailing `\r` stripped, "empty" meaning only whitespace) and that line matches one of two anchored patterns; stderr is not read:
 
 - `^You've hit your (session|weekly) limit · resets (?P<when>.{1,60})$` → `quota`, `until = parse_reset(when, now)`
-- `^API Error: (Unable to connect to API \(ConnectionRefused\)|The socket connection was closed unexpectedly\..{0,200})$` → `network`, `until = None`
+- `^API Error: (Unable to connect to API \(ConnectionRefused\)|Connection refused — a firewall or proxy may be blocking it \(ECONNREFUSED\)|The socket connection was closed unexpectedly\..{0,200})$` → `network`, `until = None`
 
 **Detail.** The matched line with every character in Unicode category `Cc` replaced by a space, then cut to its first 300 characters.
 

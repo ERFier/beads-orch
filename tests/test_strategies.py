@@ -221,7 +221,16 @@ SOCKET = (
     "API Error: The socket connection was closed unexpectedly. For more information, "
     "pass `verbose: true` in the second argument to fetch()"
 )
-LITERALS = [(SESSION, "quota"), (WEEKLY, "quota"), (REFUSED, "network"), (SOCKET, "network")]
+ECONNREFUSED = (
+    "API Error: Connection refused \u2014 a firewall or proxy may be blocking it (ECONNREFUSED)"
+)
+LITERALS = [
+    (SESSION, "quota"),
+    (WEEKLY, "quota"),
+    (REFUSED, "network"),
+    (SOCKET, "network"),
+    (ECONNREFUSED, "network"),
+]
 
 
 @pytest.fixture
@@ -270,6 +279,18 @@ def test_claude_code_not_sole_line(cc, line, cls):
 def test_claude_code_no_match(cc):
     assert cc.classify("API Error: something else", "") is None
     assert cc.classify(f"x {REFUSED}", "") is None
+
+
+def test_claude_code_econnrefused_exact(cc):
+    assert cc.classify(ECONNREFUSED, "").until is None
+    for bad in (
+        ECONNREFUSED.replace("\u2014", "-"),
+        ECONNREFUSED.replace("\u2014", "\u2013"),
+        ECONNREFUSED + " extra",
+        ECONNREFUSED.replace("a firewall", "the firewall"),
+        f"prefix {ECONNREFUSED}",
+    ):
+        assert cc.classify(bad, "") is None
 
 
 def test_claude_code_detail_sanitised(cc):
