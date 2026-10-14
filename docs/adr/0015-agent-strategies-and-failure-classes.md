@@ -196,6 +196,8 @@ Called by `process_work`, `process_review`, `_process_meta` (plan, replan) and `
 
 - `loop.next_ticket(paused: frozenset[str] = frozenset())` skips a ready ticket whose role's tool (`C.roles[role]["tool"]`) has `provider_of(tool)` in `paused`. It logs `waiting for <provider> until <HH:MM local>` once per provider and pause, tracked in a module-level `_WAITING: dict[str, str]` (provider → `until`) like `_HELD`. Merges and roles of other providers continue. Roles of kinds without an agent (e.g. `openspec-archive`, `delegate`) are never skipped.
 - `loop.run` computes `paused` from `s["paused"]` (active entries) after `load_state()` and before `next_ticket`.
+
+Amended by ADR-0016 (Decision 1): a role may list several tools; a ticket waits only when every listed tool's provider is paused (`kinds.choose_tool(role_tools(rc), paused) is None`), and `_WAITING` logs once per provider set.
 - **Expiry at the start of each pass:** `_expire_pauses(s, now)` marks every non-expired entry whose `until <= now` as `expired: True` (keeping `step`), logs `<provider> available again`, emits `provider_resumed(provider=..., cls=...)`, and drops it from `_WAITING`. The idle sleep stays `poll_s`, so a pause ends at most one poll late.
 
 **`orch status`** prints, after its existing output and only when an active entry exists:
