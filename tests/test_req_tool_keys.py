@@ -1,4 +1,4 @@
-"""REQ-75 and REQ-81: session flags and tool keys fail closed at start and on reload (ADR-0015 D6).
+"""REQ-75, REQ-81 and REQ-91: session flags, tool keys and codex resume forms fail closed at start and on reload.
 
 Offline: the real `orch` runs against the fake `bd` (call log in FAKE_BD_LOG) and the fake agent;
 a FAKE_HOOK script records the argv the agent was started with.
@@ -227,6 +227,94 @@ def test_req75_c_reload_with_continue_keeps_old_cmd_and_next_run_has_no_flag(wor
     argvs = _argvs(argv_log)
     assert argvs, "the agent was not started"
     assert all("--continue" not in a for a in argvs)
+
+
+# ---------------------------------------------------------------- REQ-91
+
+RESUME_CMDS = [
+    pytest.param(
+        '["agent", "exec", "resume", "--last", "-p", "{prompt}"]', "resume", id="resume-last"
+    ),
+    pytest.param('["agent", "exec", "resume", "-p", "{prompt}"]', "resume", id="resume"),
+    pytest.param('["agent", "exec", "--last", "-p", "{prompt}"]', "--last", id="last-only"),
+]
+
+
+@pytest.mark.parametrize(("cmd", "needle"), RESUME_CMDS)
+def test_req91_a_codex_resume_form_refused_at_start_without_write(
+    workspace, tmp_path, monkeypatch, cmd, needle
+):
+    """REQ-91 (a): a codex tool with `resume`/`--last` exits 2 naming the tool, no bd write."""
+    ws = workspace()
+    _set_tool(ws, f'agent = "codex"\ncmd = {cmd}')
+    _assert_refused(ws, tmp_path, monkeypatch, "fake", needle)
+
+
+def test_req91_a_codex_resume_refused_for_a_codex_program_by_default(
+    workspace, tmp_path, monkeypatch
+):
+    """REQ-91 (a): no `agent` key, program `codex` defaults to the codex strategy."""
+    ws = workspace()
+    _set_tool(ws, 'cmd = ["codex", "exec", "resume", "--last", "{prompt}"]')
+    _assert_refused(ws, tmp_path, monkeypatch, "fake", "resume")
+
+
+@pytest.mark.parametrize(("cmd", "needle"), RESUME_CMDS)
+def test_req91_b_generic_agent_loads_with_the_same_command(workspace, cmd, needle):
+    """REQ-91 (b): the same command with `agent = "generic"` loads."""
+    ws = workspace()
+    _set_tool(ws, f'agent = "generic"\ncmd = {cmd}')
+    r = _orch(ws, "status")
+    assert r.returncode == 0, r.stderr
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        pytest.param('["agent", "resumed", "-p", "{prompt}"]', id="resumed"),
+        pytest.param('["agent", "--last=1", "-p", "{prompt}"]', id="last-eq"),
+        pytest.param('["agent", "-p", "please resume the --last task {prompt}"]', id="in-prompt"),
+        pytest.param('["agent", "Resume", "--LAST", "-p", "{prompt}"]', id="case"),
+    ],
+)
+def test_req91_b_only_whole_elements_count_for_codex(workspace, cmd):
+    """REQ-91 edge: substrings, `=` forms and prompt text are not resume forms."""
+    ws = workspace()
+    _set_tool(ws, f'agent = "codex"\ncmd = {cmd}')
+    r = _orch(ws, "status")
+    assert r.returncode == 0, r.stderr
+
+
+def test_req91_b_claude_code_tool_with_resume_element_loads(workspace):
+    """REQ-91 is codex-only: `resume` as an element of a claude-code cmd loads."""
+    ws = workspace(plugin_files=["plugins/claude.py"])
+    _plugin(ws, "claude.py", CLAUDE_PLUGIN)
+    _set_tool(ws, 'agent = "claude-code"\ncmd = ["agent", "resume", "-p", "{prompt}"]')
+    r = _orch(ws, "status")
+    assert r.returncode == 0, r.stderr
+
+
+def test_req91_c_reload_with_last_keeps_old_cmd_and_next_run_has_no_resume(workspace, tmp_path):
+    """REQ-91 (c): reload with `--last` -> `config reload failed`, old tools stay in force."""
+    ws = workspace()
+    _set_tool(ws, 'agent = "codex"\ncmd = ["agent", "-p", "{prompt}"]')
+    argv_log = tmp_path / "argv.log"
+    hook = tmp_path / "hook.py"
+    hook.write_text(ARGV_HOOK.format(log=str(argv_log)), encoding="utf-8")
+
+    p, out = _run_in_background(ws)
+    _set_tool(ws, 'agent = "codex"\ncmd = ["agent", "--last", "-p", "{prompt}"]')
+    out.wait_for("config reload failed")
+    tid = _ticket(ws, hook)
+    _wait_ready_to_merge(ws, tid, out)
+    text = _stop(p, out)
+
+    assert "config reload failed" in text
+    assert "--last" in text.split("config reload failed", 1)[1].splitlines()[0]
+    assert "config reloaded" not in text
+    argvs = _argvs(argv_log)
+    assert argvs, "the agent was not started"
+    assert all("--last" not in a and "resume" not in a for a in argvs)
 
 
 # ---------------------------------------------------------------- REQ-81 (a)
