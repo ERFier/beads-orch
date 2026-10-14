@@ -3441,7 +3441,7 @@ def test_claude_code_strategy_builds_command_env_and_records_session(workspace, 
     sid = _session_of(runs[0]["argv"])
     assert runs[0]["argv"][-2:] == ["--session-id", sid]
     assert runs[0]["env"]["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"] == "1"
-    assert f"starting qwen (session {sid})" in out
+    assert f"starting qwen [claude] (session {sid})" in out
     state = json.loads((ws.sys / ".orchestra" / "state.json").read_text(encoding="utf-8"))
     assert state["tickets"][f"csaf-toolkit:{tid}"]["session"] == {"tool": "qwen", "id": sid}
 

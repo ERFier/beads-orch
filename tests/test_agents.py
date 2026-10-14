@@ -131,3 +131,41 @@ def test_worktree_changed_calls_are_bounded(tmp_path, monkeypatch):
     for _, k in calls:
         assert k["cwd"] == tmp_path
         assert k["timeout"] == agents.GIT_CHECK_TIMEOUT_S
+
+
+class _S:
+    def __init__(self, sessions):
+        self.sessions = sessions
+
+
+@pytest.mark.parametrize("sessions", [True, False])
+@pytest.mark.parametrize(
+    ("family", "model", "label"),
+    [
+        ("claude", "opus", " [claude/opus]"),
+        ("claude", None, " [claude]"),
+        (None, "opus", " [/opus]"),
+        (None, None, ""),
+    ],
+)
+def test_starting_label_and_session(monkeypatch, family, model, label, sessions):
+    monkeypatch.setattr(agents.strategies, "family_of", lambda tool: family)
+    monkeypatch.setattr(agents, "tool_model", lambda tool: model)
+    out = agents._starting("t", _S(sessions), "sid")
+    assert out == f"starting t{label}" + (" (session sid)" if sessions else "")
+
+
+@pytest.mark.e2e
+def test_run_agent_start_line_shows_the_family_default(workspace):
+    ws = workspace()
+    toml = ws.sys / "orch.toml"
+    text = toml.read_text(encoding="utf-8")
+    for tool in ("fake", "qwen"):
+        text = text.replace(f"[tools.{tool}]\n", f'[tools.{tool}]\nagent = "claude-code"\n', 1)
+    toml.write_text(text, encoding="utf-8")
+    tid = ws.bd(
+        "csaf-toolkit", "create", "Start", "-t", "task", "-l", "role:impl-simple", "-d",
+        "TEST: true", "-p", "1",
+    )["id"]  # fmt: skip
+    out = ws.orch("run", "--max", "1")
+    assert f"{tid} (csaf-toolkit): starting qwen [claude] (session " in out
