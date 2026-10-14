@@ -37,7 +37,7 @@ Add a new dated section with the tables and what changed; keep the older ones.
 - **Between runs (h):** an epic's wall time in which none of its agent runs was active: orch's own work (attempt gate, merge gate, merges, archive), waiting for answers or approval, pauses and a stopped orch. orch does not log which.
 - **merges, gate_flaky, gate_skipped, sent_back, changes_requested, questions, defects_reported:** counts of orch's log lines per epic from `--orch-log` (`merged into`, `gate flaky`, `gate skipped`, `sent back`, `review requests changes`, `waiting for an answer`, `defects reported`). Empty without `--orch-log`; older epics show 0 when their lines are no longer in the saved copy.
 
-## Snapshot 2026-10-14 evening (orch 0.8.0, agent-strategies and agent-tool-lists built)
+## Snapshot 2026-10-14 night (orch 0.8.1; agent-strategies, agent-tool-lists and result-without-shell built)
 
 ### By epic
 
@@ -57,6 +57,7 @@ Add a new dated section with the tables and what changed; keep the older ones.
 | beads-orch-job | Build single-repo mode into the dispatcher | 2026-10-12 | 3.0 | 2.1 | 17 | 34 | 0 | 1 | 16/17 | 1.06 | 0.88 | 1.0 | 1.7 | 46% | 0 | 12.98 | 0.19 | 34/34 | 18 | 0 | 0 | 0 | 1 | 0 | 0 |
 | beads-orch-4ie | Add per-agent strategies and failure classes to the dis | 2026-10-12 | 35.4 | 28.1 | 35 | 121 | 0 | 29 | 26/35 | 1.83 | 1.51 | 7.4 | 2.4 | 49% | 2 | 48.51 | 0.72 | 121/121 | 36 | 2 | 10 | 17 | 4 | 4 | 1 |
 | beads-orch-79i | Let roles list several tools and add a codex strategy | 2026-10-14 | 6.4 | 4.7 | 23 | 66 | 2 | 10 | 15/23 | 1.43 | 1.17 | 1.7 | 2.6 | 42% | 0 | 23.88 | 0.36 | 66/66 | 24 | 10 | 0 | 3 | 3 | 2 | 2 |
+| beads-orch-8ws | Let agents without a shell write their result file | 2026-10-14 | 3.3 | 2.2 | 10 | 19 | 0 | 0 | 10/10 | 1.0 | 0.8 | 1.1 | 6.3 | 63% | 0 | 9.53 | 0.15 | 19/19 | 11 | 7 | 0 | 0 | 0 | 0 | 0 |
 
 ### By day of first run
 
@@ -70,20 +71,20 @@ Add a new dated section with the tables and what changed; keep the older ones.
 | 2026-10-11 | 55 | 127 | 0 | 12 | 43/55 | 1.22 | 1.0 | 11.8 | 11.2 | 72% | 0 | 56.6 | 0.92 | 127/127 |
 | 2026-10-12 | 50 | 118 | 0 | 12 | 41/50 | 1.24 | 1.02 | 5.6 | 3.0 | 62% | 0 | 48.82 | 0.74 | 118/118 |
 | 2026-10-13 | 12 | 59 | 0 | 23 | 8/12 | 2.92 | 2.42 | 3.4 | 7.3 | 68% | 0 | 22.1 | 0.31 | 59/59 |
-| 2026-10-14 | 29 | 89 | 2 | 10 | 21/29 | 1.34 | 1.1 | 4.4 | 2.3 | 35% | 2 | 32.85 | 0.48 | 89/89 |
+| 2026-10-14 | 39 | 109 | 2 | 10 | 31/39 | 1.26 | 1.05 | 5.6 | 3.3 | 43% | 2 | 41.95 | 0.62 | 109/109 |
 
 ### By tool and model
 
 | tool_model | runs | avg_min | cost_per_run | output_ktok_per_run | input_mtok_per_run | cache_hit | test_min_per_run |
 |---|---|---|---|---|---|---|---|
 | claude-opus (claude-opus-4-8) | 115 | 5.2 |  | 14.7 | 0.86 | 92% | 0.9 |
-| claude-opus (claude-opus-5-5) | 220 | 2.8 | 0.66 | 8.6 | 0.61 | 92% | 1.2 |
+| claude-opus (claude-opus-5-5) | 229 | 2.7 | 0.66 | 8.6 | 0.61 | 92% | 1.2 |
 | claude-opus (no-reply) | 30 | 1.1 |  | 0.0 | 0.0 | 0% | 0.0 |
 | claude-opus-readonly (claude-opus-4-8) | 2 | 1.9 |  | 7.7 | 0.25 | 87% | 0.0 |
 | claude-opus-readonly (claude-opus-5-5) | 9 | 1.1 | 0.4 | 6.2 | 0.41 | 94% | 0.0 |
 | claude-sonnet (claude-opus-4-8+claude-sonnet-4-6) | 1 | 29.2 |  | 135.9 | 10.99 | 95% | 45.2 |
 | claude-sonnet (claude-sonnet-4-6) | 152 | 12.0 |  | 19.5 | 1.45 | 96% | 5.4 |
-| claude-sonnet (claude-sonnet-5-5) | 281 | 4.6 | 0.23 | 4.7 | 0.5 | 93% | 3.3 |
+| claude-sonnet (claude-sonnet-5-5) | 292 | 4.6 | 0.23 | 4.7 | 0.5 | 93% | 3.3 |
 | claude-sonnet (no-reply) | 16 | 2.0 |  | 0.0 | 0.0 | 0% | 0.0 |
 | codex (gpt-6.1-sol) | 4 | 7.5 |  | 6.2 | 1.57 | 97% | 0.0 |
 
@@ -91,10 +92,10 @@ Add a new dated section with the tables and what changed; keep the older ones.
 
 | kind | runs | avg_min | test_min_per_run | cost_per_run |
 |---|---|---|---|---|
-| impl | 421 | 7.3 | 3.8 | 0.25 |
-| review | 318 | 2.8 | 1.5 | 0.36 |
-| plan | 34 | 5.9 | 0.1 | 1.83 |
-| arch | 49 | 5.0 | 1.6 | 1.16 |
+| impl | 430 | 7.3 | 3.9 | 0.25 |
+| review | 327 | 2.8 | 1.4 | 0.36 |
+| plan | 35 | 5.9 | 0.1 | 1.83 |
+| arch | 50 | 5.0 | 1.6 | 1.18 |
 
 ### Most runs per ticket
 
@@ -116,6 +117,8 @@ Add a new dated section with the tables and what changed; keep the older ones.
 `4ie` (agent-strategies, part 1) was built on orch 0.7.0. `79i` (agent-tool-lists, part 2) was the first change built on 0.8.0b1. It is also the first run with the new strategies active in the loop: session ids, `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`, `ORCH_RESULT_FILE`, provider pauses and the free continuation. Compare both with `job`, the 0.6.0 baseline of the previous snapshot.
 
 - **`79i` per ticket:** 23 work tickets, 1.43 runs per ticket, 15/23 first time right (`job` 1.06 and 16/17). The median was 2.6 agent minutes per ticket (`job` 1.7), at about $24. The retries were mainly tester-found defects (`79i.39`, `79i.49`) and three merges sent back after merging develop.
+- **`8ws` (result-without-shell, built on 0.8.0):** 10 work tickets in 19 runs, 10/10 first time right, no send-back, 1.1 agent hours and about $10, 3.3 h wall. The small change planned without separate security-test tickets, and every ticket got one review.
+- **Flaky gates found and fixed:** 7 of 11 merge gates of `8ws` were flaky, and on 2026-10-14 even an attempt gate without e2e tests (`8ws.10`). The flaky-tests backlog ticket `m0v` held the outputs. Every entry names one of two REQ-66 timing tests, `tests/test_strategies.py::test_claude_code_req66_fast` and `tests/test_req_output_matching.py::test_req66_c_many_lines_is_none`, with 10 mentions each. Both asserted under 1 s of wall time on a 1–60 MB input. `m0v` (merged 23:19) measures CPU time with a 5 s limit instead. Compare the `gate_flaky` column in the next snapshot.
 - **Why "first time right" fell** (`job` 16/17, `4ie` 26/35, `79i` 15/23): of the 16 tickets in `4ie` and `79i` that are not first time right (without `4ie.25`), only part are real rework.
   - 5 asked a question: the asking run ends without a result and the answered ticket runs again, which the metric counts as a retry.
   - 3 are tester tickets whose tests found a defect (`defects reported`): the fix ticket runs, then the test ticket again, by design.
