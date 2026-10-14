@@ -171,3 +171,37 @@ def test_a_delegate_ticket_dispatches_with_every_provider_paused(workspace):
     ws.orch("run", "--once")
     epics = [x for x in ws.issues(DB).values() if x["issue_type"] == "epic"]
     assert len(epics) == 1
+
+
+def _commit_bodies(ws):
+    """Bodies of all commits on any branch of the repo, merges excluded."""
+    import subprocess
+
+    return subprocess.run(
+        ["git", "log", "--all", "--no-merges", "--format=%B"],
+        cwd=ws.root / DB,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    ).stdout
+
+
+def test_the_commit_after_a_switch_carries_the_trailer_of_the_tool_that_ran(workspace):
+    ws = _ws(workspace)
+    tid = _ticket(ws, "FAKE_FAIL: quota", title="Update readme")
+    ws.orch("run", "--once")
+    assert _ran_tools(ws, tid) == ["t-claude", "t-codex"]
+    bodies = _commit_bodies(ws)
+    assert f"Ticket: {tid}" in bodies
+    assert "Co-Authored-By: Codex Test <codex@example.invalid>" in bodies
+    assert "Claude Test" not in bodies
+
+
+def test_a_single_tool_role_keeps_the_trailer_of_its_tool(workspace):
+    ws = workspace()
+    tid = _ticket(ws, title="Update readme")
+    ws.orch("run", "--once")
+    bodies = _commit_bodies(ws)
+    assert f"Ticket: {tid}" in bodies
+    assert "Co-Authored-By: Fake Model <fake@example.invalid>" in bodies
