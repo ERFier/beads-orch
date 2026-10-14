@@ -98,12 +98,51 @@ worktree.
   and `test_command`. It must therefore repeat every non-test step those commands contain
   (linters, scripts), or a failure in such a step could pass on rerun.
 
+## Tool keys `agent`, `provider`, `family` and `model` (`[tools.<name>]`)
+
+Besides `cmd`, `add_dir_flag` and `coauthor`, a tool takes four optional keys (ADR-0015, ADR-0016):
+
+- `agent`: a registered strategy name. Default: `claude-code` when the base name of `cmd[0]` is `claude` or `claude.exe`, else `generic`. The strategy builds the command line (session flags), fixes the environment and classifies runs without a readable result. Set `agent = "generic"` to opt a `claude` tool out of the `claude-code` behaviour.
+- `provider`: the name under which tools share a pause. When one tool hits a quota or network failure, all tools of the same provider pause together. Default: `anthropic` for `claude-code`, else the tool's name.
+- `family`: the model family, for example `claude`, `gpt` or `qwen`. Default: the strategy's `default_family` (`claude-code` → `claude`, `codex` → `gpt`), else unset.
+- `model`: the model name, for example `opus`. No default.
+
+`family` and `model` are informational only: no dispatch decision depends on them (tool choice, pauses, retries and merges ignore them). They appear in the start line `starting <tool> [<family>/<model>] (session <uuid>)` and in the `Tools:` block of `orch status`, one line per tool with the columns name, agent, provider, family, model (`-` when unset) and `paused` while its provider is paused:
+
+```
+Tools:
+  claude-opus  claude-code  anthropic  claude  opus  paused
+  codex  codex  openai  gpt  -
+```
+
+```toml
+[tools.claude-sonnet]
+cmd = ["claude", "-p", "{prompt}", "--model", "sonnet"]
+agent = "claude-code"     # the default for a claude program
+provider = "anthropic"    # the default for claude-code
+family = "claude"         # the default for claude-code; informational
+model = "sonnet"          # informational
+```
+
+### The `codex` strategy and its trust model (ADR-0016)
+
+The built-in `codex` strategy is the default for a tool whose `cmd[0]` has the base name `codex` or `codex.exe`. Its provider is `openai` and its family `gpt`. It has no sessions: a continuation is a fresh run with `## Previous run` in the prompt. It has no message patterns, so a codex quota or network limit counts as an `agent` failure until patterns are added. Set `agent = "generic"` (and `provider`) to keep the old behaviour (strategy `generic`, provider = the tool's name).
+
+The bundled templates run `cmd = ["codex", "exec", "--dangerously-bypass-approvals-and-sandbox", "{prompt}"]` and need **codex-cli 0.160 or later** (it removed `--full-auto`). Trust model: codex runs without its own OS sandbox and without approval prompts. Its isolation is the same as that of the Claude tools: the ticket's git worktree, the scrubbed agent environment and the refusal guard (ADR-0007), and the deployment assumption that the dispatcher runs in a container or VM with only the workspace mounted. Workspaces with the old command `codex exec --full-auto {prompt}` replace it with the command above.
+
+Load errors (exit code 2 at start; a reload keeps the previous configuration):
+- an unknown `agent` name (after plugins are loaded);
+- a non-string `agent` or `provider`;
+- a non-string or empty `family` or `model`;
+- a session flag (`--session-id`, `--resume`, `-r`, `--continue`, `-c`) in the `cmd` of a `claude-code` tool: orch passes these itself;
+- `resume` or `--last` as an element of the `cmd` of a `codex` tool: codex would resume the most recent session on the machine, possibly a human's.
+
 ## 1. New roles (configuration only)
 
 A role is a `[roles.<name>]` table in `orch.toml` with these keys:
 - `level` (`system`/`repo`)
 - `kind` (a processor)
-- `tool`
+- `tool` or `tools` (exclusive, see below)
 - `prompt`
 - optional: `reference` (`system`, `all`, `none`), `notes`, `review_role`, `escalate_to`, `run_tests`
 
@@ -120,6 +159,34 @@ review_role = "review"
 ```
 
 Planners only create tickets for roles they know about, so mention the new role in your copy of `planner.md` (level 2).
+
+### Tool lists (`tools`, ADR-0016)
+
+Instead of one `tool`, a role may list equivalent tools, preferred first. `tool = "x"` means `tools = ["x"]`.
+
+```toml
+[roles.impl-complex]
+level = "repo"
+kind = "work"
+tools = ["claude-opus", "codex"]   # alternatives on the same tier, preferred first
+prompt = "worker.md"
+```
+
+Load errors (exit code 2 at start; a reload keeps the previous configuration):
+- a role sets both `tool` and `tools`;
+- `tools` is not a list, is empty, or has an element that is not a non-empty string;
+- an element names a tool that is not defined in `[tools]`;
+- an element appears twice.
+
+**Selection rule.** Before each agent run orch picks the tool: the ticket's last tool if it is listed and its provider is not paused; otherwise the first listed tool whose provider is not paused; otherwise none, and the ticket waits. A ticket therefore stays on its tool until that tool's provider pauses.
+
+- **Switch:** when the chosen tool differs from the ticket's last one, orch logs `<tid>: switching <old> → <new>` and starts a fresh run (no session resume) in the same worktree. A switch counts no attempt.
+- **Waiting:** a ticket waits only when every listed tool's provider is paused. The log line is `waiting for <p1> until <HH:MM>, <p2> until <HH:MM>`; without any usable tool a run logs `<tid>: no available tool for role <role>` and reopens the ticket without an attempt.
+- **Trailer:** the commit's `Co-Authored-By` trailer comes from the tool that ran.
+- **Preflight** checks every listed tool.
+- **`escalate_to` stays role-level:** escalation moves to another role (tier); the list holds alternatives on the same tier.
+
+Security: list only tools with the same capabilities and data permissions; alternatives to a read-only tool must be read-only.
 
 ## 2. Custom prompts
 
@@ -155,6 +222,7 @@ Agents run in a scrubbed environment and call orch back through a generated wrap
 - `ORCH_DB`, `ORCH_TICKET` and `BEADS_DIR`: the ticket's database, the ticket and the Beads directory.
 - `ORCH_AGENT_CONFIG`: how `orch-agent` finds its run.
 - `ORCH_RUN_ID`: identifies the run.
+- `ORCH_RESULT_FILE`: the absolute path of the result file orch reads after the run (`<run directory>/.orch-result.json`). `orch-agent result` writes there from any working directory. orch never reads the variable back.
 - `PATH`, with `<data_dir>/bin` first.
 
 **Variables orch scrubs:** `ORCH_CONFIG`, `VIRTUAL_ENV`, `PYTHONHOME` and `PYTHONPATH` are removed. The interpreter's scripts directory (and the active venv's `bin`) is removed from `PATH`. An agent therefore neither sees the `orch.toml` path nor gets orch's Python environment.
@@ -245,6 +313,37 @@ def echo(db, issue, role, rc, state):
 
 A processor must leave the ticket in a state where it is not picked up again forever. Close it, set it back to `open` with a dependency or hold label, or call `beads_orch.kinds.needs_human`. For agent work, reuse the helpers in `beads_orch.gitops`, `beads_orch.agents` and `beads_orch.kinds` (`worktree`, `render`, `run_agent`, `fail`, `merge_or_hold`) instead of re-implementing them.
 
+### Plugin strategies
+
+A strategy is the CLI-specific part of an agent run. Register a `Strategy` subclass under the name that tools use in `agent = "<name>"`:
+
+```python
+from beads_orch.hooks import strategy
+from beads_orch.strategies import Strategy
+
+
+@strategy("my-agent")
+class MyAgent(Strategy):
+    default_provider = "my-vendor"  # None: the tool's own name
+    default_family = "qwen"  # None: unset; informational only
+
+    def command(self, cmd, prompt, session, resume):
+        """The argv: cmd with {prompt} replaced; add session flags only if the CLI has them."""
+        return [c.replace("{prompt}", prompt) for c in cmd]
+
+    def env(self):
+        return {"MY_AGENT_NO_UPDATE_CHECK": "1"}
+
+    def classify(self, stdout, stderr):
+        """Return a strategies.Failure for a known quota or network message, else None."""
+        return None
+```
+
+- `default_family` is the `family` of tools that do not set one; it is shown in the start line and `orch status` and decides nothing.
+- The registry is `hooks.STRATEGIES`; a second registration under the same name replaces the first. Unknown names in `agent` are a load error.
+- `env()` values are fixed by code: they are literals of the strategy, never taken from tickets, results or configuration.
+- `classify` must only match anchored patterns of messages you have observed (for example the complete line `^You've hit your limit · resets 3pm \(UTC\)$`), never a loose substring such as `"limit"` or `"429"`. Return `None` when unsure; an unclassified run counts as an attempt as usual.
+
 ### Hooks
 
 ```python
@@ -260,10 +359,14 @@ def trigger_ci(db, ticket, branch): ...
 | `merged` | `db`, `ticket`, `branch` | after a `--no-ff` merge into the base branch |
 | `ticket_done` | `db`, `ticket`, `role`, `result` | a work ticket passed its gate and was committed |
 | `gate_flaky` | `db`, `ticket`, `command`, `output` | a gate failed and passed on its `gate_rerun`; `output` is the first run's output tail |
+| `provider_paused` | `provider`, `cls`, `until`, `detail`, `db`, `ticket` | a `quota` or `network` failure paused a provider; `cls` is `quota` or `network`, `until` the end of the pause, `db`/`ticket` the run that failed |
+| `provider_resumed` | `provider`, `cls` | a pause ended by expiry (not by `orch unpause`) |
 | `answered` | `question`, `by` | a question was answered (human or agent) |
 | `needs_human` | `db`, `tid`, `why` | a ticket got `needs-human` |
 | `delegated` | `db`, `ticket`, `target`, `epic` | a work package became an epic in a repo |
 | `notify` | `text`, `title` | replaces ntfy when at least one hook is registered |
+
+**Pauses and `orch unpause`.** `orch unpause [<provider>]` removes the pause of one provider, or of all providers without a name, and prints `unpaused <provider>` (or `nothing paused`). Two limits apply to quota pauses: the reset time is capped at 8 days, and on Windows without the `tzdata` package `ZoneInfo` fails for every zone, so every quota pause is one hour. That is safe and keeps the package stdlib-only (ADR-0004); install `tzdata` yourself if you want exact reset times there.
 
 Hooks run in the dispatcher process with the operator's rights. An exception in a hook is logged and ignored, so the loop keeps going.
 

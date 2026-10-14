@@ -7,7 +7,9 @@ the dispatcher's home: runtime data goes to <home>/.orchestra/.
 from __future__ import annotations
 
 import os
+import re
 import tomllib
+from collections.abc import Callable
 from importlib import resources
 from pathlib import Path
 
@@ -73,6 +75,8 @@ class Config:
         self.gate_shell = list(self.general.get("gate_shell", DEFAULT_GATE_SHELL))
         self.roles = data["roles"]
         self.tools = data.get("tools", {})
+        _check_tool_keys(self.tools)
+        _check_role_tools(self.roles, self.tools)
         self.notify = data.get("notify", {})
         self.plugins = data.get("plugins", {})
         self.system = self.workspace["system_repo"]
@@ -102,6 +106,8 @@ class Config:
             return
         try:
             fresh = Config().load(self.path)
+            for check in POST_LOAD_CHECKS:
+                check(fresh)
         except Exception as exc:  # noqa: BLE001
             log(f"config reload failed: {exc}")
             return
@@ -118,6 +124,101 @@ class Config:
 
 
 C = Config()
+
+# Checks run on a freshly loaded config before a reload replaces the current one;
+# `strategies` appends to it at import.
+POST_LOAD_CHECKS: list[Callable[[Config], None]] = []
+
+_SESSION_FLAGS = ("--session-id", "--resume", "-r", "--continue", "-c")
+_CODEX_RESUME = ("resume", "--last")
+
+
+def _strategy_name(t: dict) -> str:
+    """The tool's `agent` key, else `claude-code` for a claude program, `codex` for a codex
+    program, else `generic`."""
+    if "agent" in t:
+        return t["agent"]
+    cmd = t.get("cmd") or [""]
+    prog = re.split(r"[/\\]", str(cmd[0]))[-1]
+    if prog == "claude" or (prog[:-4] == "claude" and prog[-4:].lower() == ".exe"):
+        return "claude-code"
+    if prog.lower() in ("codex", "codex.exe"):
+        return "codex"
+    return "generic"
+
+
+def _check_tool_keys(tools: dict) -> None:
+    for name, t in tools.items():
+        for key in ("agent", "provider", "family", "model"):
+            if key in t and not (isinstance(t[key], str) and t[key]):
+                raise ConfigError(
+                    f"orch.toml: [tools.{name}] {key} must be a non-empty string, got {t[key]!r}"
+                )
+        strategy = _strategy_name(t)
+        if strategy == "codex":
+            for c in t.get("cmd") or []:
+                if isinstance(c, str) and c in _CODEX_RESUME:
+                    raise ConfigError(
+                        f"orch.toml: [tools.{name}] cmd must not contain {c}: "
+                        "codex would resume the machine's most recent session"
+                    )
+        if strategy != "claude-code":
+            continue
+        for c in t.get("cmd") or []:
+            if isinstance(c, str) and (
+                c in _SESSION_FLAGS or c.startswith(("--session-id=", "--resume="))
+            ):
+                flag = c.split("=", 1)[0]
+                raise ConfigError(
+                    f"orch.toml: [tools.{name}] cmd must not contain {flag}: "
+                    "orch passes the session flags itself"
+                )
+
+
+def _check_role_tools(roles: dict, tools: dict) -> None:
+    """Fail closed on a bad role `tools` list (ADR-0016 Decision 3); `tool` is not checked."""
+    for name, rc in roles.items():
+        if not isinstance(rc, dict):
+            continue
+        if "tool" in rc and "tools" in rc:
+            raise ConfigError(f"orch.toml: [roles.{name}] sets both tool and tools; use one")
+        if "tools" not in rc:
+            continue
+        lst = rc["tools"]
+        if not isinstance(lst, list) or not lst or not all(isinstance(t, str) and t for t in lst):
+            raise ConfigError(
+                f"orch.toml: [roles.{name}] tools must be a non-empty list of tool names, "
+                f"got {lst!r}"
+            )
+        for t in lst:
+            if t not in tools:
+                raise ConfigError(f"orch.toml: [roles.{name}] tools names an undefined tool {t!r}")
+        for i, t in enumerate(lst):
+            if t in lst[:i]:
+                raise ConfigError(f"orch.toml: [roles.{name}] tools lists {t!r} twice")
+
+
+def role_tools(rc: dict) -> list[str]:
+    """rc["tools"] when set, else [rc["tool"]] when set, else [] (agentless kinds)."""
+    if "tools" in rc:
+        return list(rc["tools"])
+    return [rc["tool"]] if rc.get("tool") else []
+
+
+def tool_strategy(tool: str, cfg: Config | None = None) -> str:
+    return _strategy_name((cfg or C).tools[tool])
+
+
+def tool_provider(tool: str, cfg: Config | None = None) -> str | None:
+    return (cfg or C).tools[tool].get("provider")
+
+
+def tool_family(tool: str, cfg: Config | None = None) -> str | None:
+    return (cfg or C).tools[tool].get("family")
+
+
+def tool_model(tool: str, cfg: Config | None = None) -> str | None:
+    return (cfg or C).tools[tool].get("model")
 
 
 def find_config(explicit: str | None = None) -> Path:

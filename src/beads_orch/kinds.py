@@ -6,6 +6,7 @@ Plugins add kinds the same way (docs/extending.md).
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from pathlib import PurePosixPath
 
 from . import specs
@@ -23,7 +24,7 @@ from .beads import (
     set_role,
     set_status,
 )
-from .config import C, all_dbs, base_of, is_system_level, key, root_of
+from .config import C, all_dbs, base_of, is_system_level, key, role_tools, root_of
 from .gitops import (
     commit_all,
     commit_body,
@@ -40,7 +41,16 @@ from .gitops import (
 )
 from .hooks import emit, kind
 from .notify import notify
-from .state import q_by_ticket, q_format, q_open_for, q_save, record_answer, tstate
+from .state import (
+    pause_entries,
+    q_by_ticket,
+    q_format,
+    q_open_for,
+    q_save,
+    record_answer,
+    tstate,
+)
+from .strategies import provider_of
 from .util import git, log
 
 # ------------------------------------------------------------------ escalation
@@ -83,6 +93,109 @@ def note_run(st, meta):
         st["history"].append(meta["leftovers"])
     if meta.get("restored"):
         st["history"].append(meta["restored"])
+    if meta.get("tool"):
+        st["session"] = {"tool": meta["tool"], "id": meta.get("session")}
+
+
+def paused_providers(s: dict, now: datetime | None = None) -> frozenset[str]:
+    """Providers with an active entry in s["paused"]."""
+    return frozenset(
+        p for p, e in pause_entries(s, now or datetime.now(UTC)).items() if e["active"]
+    )
+
+
+def choose_tool(tools: list[str], paused: frozenset[str], last: str | None = None) -> str | None:
+    """The selection rule over a paused set (ADR-0016 Decision 1). A name not in C.tools
+    counts as not paused (its provider is unknown; the run fails as it does today)."""
+
+    def free(name: str) -> bool:
+        return name not in C.tools or provider_of(name) not in paused
+
+    if last is not None and last in tools and free(last):
+        return last
+    return next((t for t in tools if free(t)), None)
+
+
+def _session_tool(s: dict, db: str, tid: str) -> str | None:
+    """The tool of the ticket's stored session; None unless it is a str. Creates no entry."""
+    tickets = s.get("tickets")
+    st = tickets.get(key(db, tid)) if isinstance(tickets, dict) else None
+    sess = st.get("session") if isinstance(st, dict) else None
+    tool = sess.get("tool") if isinstance(sess, dict) else None
+    return tool if isinstance(tool, str) else None
+
+
+def pick_tool(s: dict, db: str, tid: str, rc: dict) -> str | None:
+    """choose_tool(role_tools(rc), paused_providers(s), last), last being the ticket's
+    stored session tool; never creates a ticket entry."""
+    return choose_tool(role_tools(rc), paused_providers(s), _session_tool(s, db, tid))
+
+
+def _select_tool(s, db, tid, role, rc):
+    """pick_tool plus the log lines; None (ticket set open) when every provider is paused."""
+    tool = pick_tool(s, db, tid, rc)
+    if tool is None:
+        set_status(db, tid, "open")
+        log(f"{tid}: no available tool for role {role}")
+        return None
+    old = _session_tool(s, db, tid)
+    if old is not None and old != tool:
+        log(f"{tid}: switching {old} → {tool}")
+    return tool
+
+
+NETWORK_STEPS = (1, 2, 5, 15)  # minutes
+
+
+def handle_unavailable(db, tid, rc, s, meta, *, has_result=False):
+    """Pause meta["provider"] on quota/network and reopen tid (True: caller returns);
+    clear the provider's entry after a run with a readable result; False otherwise."""
+    provider, cls = meta.get("provider"), meta.get("kind")
+    if not isinstance(provider, str) or not provider:
+        return False
+    if cls not in ("quota", "network"):
+        if has_result and isinstance(s.get("paused"), dict):
+            s["paused"].pop(provider, None)
+        return False
+    now = datetime.now(UTC)
+    old = pause_entries(s, now).get(provider)
+    detail = meta.get("detail") or ""
+    if cls == "quota":
+        until, step = meta.get("until"), 0
+        if not isinstance(until, datetime) or until.tzinfo is None or until <= now:
+            until = now + timedelta(hours=1)
+    else:
+        step = min(old["step"] + 1, 3) if old and old["cls"] == "network" else 0
+        until = now + timedelta(minutes=NETWORK_STEPS[step])
+    if not isinstance(s.get("paused"), dict):
+        s["paused"] = {}
+    s["paused"][provider] = {
+        "until": until.astimezone(UTC).isoformat(),
+        "cls": cls,
+        "detail": detail,
+        "step": step,
+        "notified": False,
+        "expired": False,
+    }
+    set_status(db, tid, "open")
+    shown = until.astimezone().strftime("%H:%M")
+    log(f"{tid}: {cls} {provider} until {shown} — {detail}")
+    if not (old and old["active"]):
+        s["paused"][provider]["notified"] = True
+        try:
+            notify(f"{provider} paused until {shown}: {detail}", "Provider paused")
+        except Exception as e:  # noqa: BLE001 - a notification must not undo the pause
+            log(f"notify for the {provider} pause failed: {e!r}")
+        emit(
+            "provider_paused",
+            provider=provider,
+            cls=cls,
+            until=s["paused"][provider]["until"],
+            detail=detail,
+            db=db,
+            ticket=tid,
+        )
+    return True
 
 
 # ------------------------------------------------------------------ work
@@ -91,6 +204,9 @@ def note_run(st, meta):
 @kind("work")
 def process_work(db, i, role, rc, s):
     tid, st = i["id"], tstate(s, db, i["id"])
+    tool = _select_tool(s, db, tid, role, rc)
+    if tool is None:
+        return
     set_status(db, tid, "in_progress")
     path, branch = worktree(db, i, st)
     if not sync_with_base(db, path):
@@ -100,8 +216,10 @@ def process_work(db, i, role, rc, s):
         )
     refs = reference_dirs(rc, db)
     prompt = render(rc, db, refs, TICKET=tid, BRANCH=branch) + "\n\n" + ticket_context(db, i, st)
-    ok, res, meta = run_agent(db, rc["tool"], prompt, path, tid, refs)
+    ok, res, meta = run_agent(db, tool, prompt, path, tid, refs)
     note_run(st, meta)
+    if handle_unavailable(db, tid, rc, s, meta, has_result=res is not None):
+        return
 
     if q_open_for(db, tid):
         set_status(db, tid, "open")
@@ -109,15 +227,15 @@ def process_work(db, i, role, rc, s):
         return
 
     if meta["kind"] in ("env", "tool"):
-        cause = f"environment/tool failure in {rc['tool']}"
-        st["history"].append(f"Env/tool failure ({rc['tool']}): agent run")
+        cause = f"environment/tool failure in {meta['tool']}"
+        st["history"].append(f"Env/tool failure ({meta['tool']}): agent run")
         needs_human(db, tid, cause)
         set_status(db, tid, "open")
         return
 
     res = res or {}
     if res.get("status") == "defect":  # the tester found a bug in production code
-        commit_all(path, commit_subject(db, path, i, st), commit_body(tid, res, rc["tool"]))
+        commit_all(path, commit_subject(db, path, i, st), commit_body(tid, res, meta["tool"]))
         fix = bd_create(
             db,
             f"Fix defect found by {tid}"[:72],
@@ -137,7 +255,15 @@ def process_work(db, i, role, rc, s):
         return
     if not ok or res.get("status") != "done":
         return fail(
-            db, i, role, rc, s, res.get("summary") or meta.get("result_error") or "agent run failed"
+            db,
+            i,
+            role,
+            rc,
+            s,
+            res.get("summary")
+            or meta.get("result_error")
+            or (meta.get("detail") if meta["kind"] == "unfinished" else None)
+            or "agent run failed",
         )
 
     if rc.get("run_tests", True):
@@ -154,7 +280,7 @@ def process_work(db, i, role, rc, s):
         st["last_gate"] = {"command": "", "commit": "", "passed": True, "rerun": False}
 
     reason = "Complete tests after defect fix" if role == "test" and st.get("had_defect") else None
-    commit_all(path, commit_subject(db, path, i, st, reason), commit_body(tid, res, rc["tool"]))
+    commit_all(path, commit_subject(db, path, i, st, reason), commit_body(tid, res, meta["tool"]))
     note_gate_commit(st, path)
     st["findings"] = None
     emit("ticket_done", db=db, ticket=i, role=role, result=res)
@@ -218,6 +344,9 @@ def process_review(db, i, role, rc, s):
         return needs_human(db, rid, "review without a known ticket")
     impl, st_impl = issue(db, tid), tstate(s, db, tid)
     path, branch = worktree(db, impl, st_impl)
+    tool = _select_tool(s, db, rid, role, rc)
+    if tool is None:
+        return
     refs = reference_dirs(rc, db)
     set_status(db, rid, "in_progress")
     prompt = (
@@ -227,15 +356,18 @@ def process_review(db, i, role, rc, s):
         + "\n\n"
         + ticket_context(db, impl, {})
     )
-    ok, res, meta = run_agent(db, rc["tool"], prompt, path, rid, refs)
+    ok, res, meta = run_agent(db, tool, prompt, path, rid, refs)
     note_run(tstate(s, db, rid), meta)
+    unavailable = handle_unavailable(db, rid, rc, s, meta, has_result=res is not None)
     git("reset", "--hard", cwd=path, check=False)  # reviewers never change code
     git("clean", "-fd", cwd=path, check=False)
+    if unavailable:
+        return
 
     if meta["kind"] in ("env", "tool"):
         rst = tstate(s, db, rid)
-        rst["history"].append(f"Env/tool failure ({rc['tool']}): reviewing {tid}")
-        needs_human(db, rid, f"environment/tool failure in {rc['tool']}")
+        rst["history"].append(f"Env/tool failure ({meta['tool']}): reviewing {tid}")
+        needs_human(db, rid, f"environment/tool failure in {meta['tool']}")
         set_status(db, rid, "open")
         return
 
@@ -243,6 +375,8 @@ def process_review(db, i, role, rc, s):
         rst = tstate(s, db, rid)
         if meta.get("result_error"):
             rst["history"].append(f"Attempt with {role}: {meta['result_error']}")
+        elif meta["kind"] == "unfinished" and meta.get("detail"):
+            rst["history"].append(f"Attempt with {role}: {meta['detail']}")
         rst["attempts"] += 1
         if rst["attempts"] >= C.general.get("max_attempts", 2):
             needs_human(db, rid, f"review of {tid} keeps failing")
@@ -302,6 +436,9 @@ def process_answer(db, i, role, rc, s):
     q = q_by_ticket(db, i["id"])
     if not q:
         return needs_human(db, i["id"], "question file missing")
+    tool = _select_tool(s, db, i["id"], role, rc)
+    if tool is None:
+        return
     set_status(db, i["id"], "in_progress")
     refresh_snapshot(all_dbs())
     blocked = issue(q["db"], q["blocks"])
@@ -312,7 +449,9 @@ def process_answer(db, i, role, rc, s):
         + f"\n\n## Ticket it blocks ({q['db']})\n"
         + ticket_context(q["db"], blocked, {})
     )
-    ok, res, _ = run_agent(db, rc["tool"], prompt, C.snap, i["id"])
+    ok, res, meta = run_agent(db, tool, prompt, C.snap, i["id"])
+    if handle_unavailable(db, i["id"], rc, s, meta, has_result=res is not None):
+        return
     if not ok or not res or res.get("escalate"):
         label_rm(db, i["id"], f"role:{role}")
         label_add(db, i["id"], "answer:human")
@@ -331,6 +470,9 @@ def process_answer(db, i, role, rc, s):
 
 def _process_meta(db, i, role, rc, s, kind_name):
     tid, st = i["id"], tstate(s, db, i["id"])
+    tool = _select_tool(s, db, tid, role, rc)
+    if tool is None:
+        return
     set_status(db, tid, "in_progress")
     refresh_snapshot(all_dbs())
     ref = specs.spec_ref(i, db)
@@ -339,9 +481,11 @@ def _process_meta(db, i, role, rc, s, kind_name):
         prompt += "\n" + specs.prompt_section(ref, s, db)
     prompt += "\n\n" + ticket_context(db, i, st)
     ok, res, meta = run_agent(
-        db, rc["tool"], prompt, C.snap, tid, keep_role_labels=(kind_name == "replan")
+        db, tool, prompt, C.snap, tid, keep_role_labels=(kind_name == "replan")
     )
     note_run(st, meta)
+    if handle_unavailable(db, tid, rc, s, meta, has_result=res is not None):
+        return
 
     if q_open_for(db, tid):
         set_status(db, tid, "open")
@@ -349,8 +493,8 @@ def _process_meta(db, i, role, rc, s, kind_name):
         return
 
     if meta["kind"] in ("env", "tool"):
-        cause = f"environment/tool failure in {rc['tool']}"
-        st["history"].append(f"Env/tool failure ({rc['tool']}): {kind_name}")
+        cause = f"environment/tool failure in {meta['tool']}"
+        st["history"].append(f"Env/tool failure ({meta['tool']}): {kind_name}")
         needs_human(db, tid, cause)
         set_status(db, tid, "open")
         return
@@ -360,7 +504,12 @@ def _process_meta(db, i, role, rc, s, kind_name):
         set_status(db, tid, "open")
         if meta.get("result_error"):
             st["history"].append(meta["result_error"])
-        why = res.get("summary") or meta.get("result_error") or "-"
+        why = (
+            res.get("summary")
+            or meta.get("result_error")
+            or (meta.get("detail") if meta["kind"] == "unfinished" else None)
+            or "-"
+        )
         return needs_human(db, tid, f"{kind_name} failed: {why}")
     created: list[str] = []
     acc: dict[str, dict] = {}

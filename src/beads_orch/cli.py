@@ -8,10 +8,11 @@ import signal
 import string
 import sys
 import time
+from datetime import UTC, datetime
 from importlib import resources
 from pathlib import Path
 
-from . import __version__, speckit, specs
+from . import __version__, speckit, specs, strategies
 from .beads import (
     bd_create,
     closed_with_labels,
@@ -32,12 +33,15 @@ from .config import (
     find_config,
     is_system_level,
     root_of,
+    tool_model,
+    tool_strategy,
 )
 from .gitops import MERGE_HOLD_KINDS, do_merge, hold_after_env_fault, reopen_after_merge_failure
 from .hooks import load_plugins
 from .notify import notify
 from .state import (
     load_state,
+    pause_entries,
     q_all,
     q_by_any_id,
     q_format,
@@ -362,6 +366,48 @@ def cmd_status(a):
         print("Possibly orphaned in_progress:")
         for odb, otid in orphans:
             print(f"   {otid} ({odb})")
+    active = [
+        (p, e)
+        for p, e in sorted(pause_entries(load_state(), datetime.now(UTC)).items())
+        if e["active"]
+    ]
+    if C.tools:
+        paused = {p for p, _ in active}
+        print("Tools:")
+        for name in C.tools:
+            provider = strategies.provider_of(name)
+            cols = [
+                name,
+                tool_strategy(name),
+                provider,
+                strategies.family_of(name) or "-",
+                tool_model(name) or "-",
+            ]
+            if provider in paused:
+                cols.append("paused")
+            print("  " + "  ".join(cols))
+    if active:
+        print("Paused providers:")
+        for provider, e in active:
+            print(
+                f"  {provider}  {e['cls']}  until {e['until'].astimezone():%Y-%m-%d %H:%M} "
+                f"(local)  {e['detail']}"
+            )
+
+
+def cmd_unpause(a) -> int:
+    s = load_state()
+    sec = s.get("paused")
+    if not isinstance(sec, dict):
+        sec = s["paused"] = {}
+    names = list(sec) if a.provider is None else [a.provider] if a.provider in sec else []
+    for p in names:
+        del sec[p]
+        print(f"unpaused {p}")
+    if not names:
+        print("nothing paused")
+    save_state(s)
+    return 0
 
 
 def cmd_prompts(a):
@@ -471,13 +517,16 @@ def build_parser():
     x.set_defaults(f=cmd_approve)
     sub.add_parser("notify").set_defaults(f=cmd_notify)
     sub.add_parser("status").set_defaults(f=cmd_status)
+    x = sub.add_parser("unpause", help="end a provider pause early")
+    x.add_argument("provider", nargs="?")
+    x.set_defaults(f=cmd_unpause)
     x = sub.add_parser("prompts", help="list bundled prompts or copy them for customisation")
     x.add_argument("--copy", nargs="+", metavar="NAME|all")
     x.set_defaults(f=cmd_prompts)
     return p
 
 
-REFUSED_IN_AGENT_RUN = frozenset({"run", "plan", "approve", "answer", "notify"})
+REFUSED_IN_AGENT_RUN = frozenset({"run", "plan", "approve", "answer", "notify", "unpause"})
 AGENT_RUN_REFUSAL = "dispatcher commands are not available inside an agent run"
 
 
@@ -509,4 +558,9 @@ def main(argv=None):
             print(f"orch {a.cmd}: {AGENT_RUN_REFUSAL}", file=sys.stderr)
             raise SystemExit(2)
         load_plugins()  # hooks also fire for answer and approve
+        try:
+            strategies.validate_strategies(C)
+        except ConfigError as e:
+            print(e, file=sys.stderr)
+            raise SystemExit(2) from e
     a.f(a)

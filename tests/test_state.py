@@ -154,3 +154,93 @@ def test_stale_lock_steal_is_atomic(st, monkeypatch):
     save_state(s)
     # rename was used for the steal (src is the lock path).
     assert any(str(lock) == str(src) for src, _ in rename_calls)
+
+
+# ------------------------------------------------------------------ paused section
+
+from datetime import UTC, datetime, timedelta  # noqa: E402
+
+_NOW = datetime(2026, 10, 12, 12, 0, tzinfo=UTC)
+
+
+def _future(**kw):
+    return {"until": (_NOW + timedelta(hours=1)).isoformat(), "cls": "quota", **kw}
+
+
+@pytest.mark.parametrize("paused", ["x", [], None, 5])
+def test_pause_entries_non_dict_section_is_empty(paused):
+    assert state_mod.pause_entries({"paused": paused}, _NOW) == {}
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        "x",
+        {"until": "garbage"},
+        {"until": 5},
+        {},
+        {"until": "2026-10-12T14:00:00"},
+        {"until": "9999-12-31T00:00:00+00:00"},
+    ],
+)
+def test_pause_entries_malformed_inactive_and_logged_once(entry, capsys):
+    state_mod._MALFORMED.clear()
+    s = {"paused": {"anthropic": entry}}
+    for _ in range(2):
+        e = state_mod.pause_entries(s, _NOW)["anthropic"]
+        assert e["expired"] is True and e["active"] is False
+    out = capsys.readouterr().out
+    assert out.count("malformed pause entry for anthropic; treated as expired") == 1
+
+
+@pytest.mark.parametrize("step", [7, -1, True, "2", None])
+def test_pause_entries_bad_step_is_zero(step):
+    s = {"paused": {"p": _future(step=step)}}
+    assert state_mod.pause_entries(s, _NOW)["p"]["step"] == 0
+
+
+def test_pause_entries_valid_and_normalised():
+    s = {"paused": {"p": _future(step=3, detail=5, notified=True)}}
+    e = state_mod.pause_entries(s, _NOW)["p"]
+    assert e["active"] is True and e["step"] == 3 and e["detail"] == ""
+    assert e["cls"] == "quota" and e["notified"] is True and e["expired"] is False
+
+
+def test_pause_entries_past_and_expired_inactive():
+    past = {"until": (_NOW - timedelta(seconds=1)).isoformat()}
+    s = {"paused": {"a": past, "b": _future(expired=True)}}
+    got = state_mod.pause_entries(s, _NOW)
+    assert got["a"]["active"] is False and got["a"]["expired"] is False
+    assert got["b"]["active"] is False and got["b"]["expired"] is True
+
+
+def test_save_state_non_dict_paused_on_disk(st):
+    (st / "state.json").write_text(json.dumps({"paused": "x"}), encoding="utf-8")
+    s = load_state()
+    s["paused"] = {"anthropic": _future()}
+    save_state(s)
+    result = json.loads((st / "state.json").read_text(encoding="utf-8"))
+    assert result["paused"] == {"anthropic": _future()}
+
+
+def test_save_state_non_dict_paused_in_s(st):
+    s = load_state()
+    s["paused"] = "x"
+    save_state(s)
+    assert json.loads((st / "state.json").read_text(encoding="utf-8"))["paused"] == {}
+
+
+def test_save_state_paused_merges_per_provider(st):
+    s1 = load_state()
+    s2 = load_state()
+    s1["paused"] = {"anthropic": _future()}
+    s2["paused"] = {"other": _future(cls="network")}
+    save_state(s1)
+    save_state(s2)
+    result = json.loads((st / "state.json").read_text(encoding="utf-8"))
+    assert set(result["paused"]) == {"anthropic", "other"}
+
+
+def test_old_state_without_paused_loads_unchanged(st):
+    (st / "state.json").write_text(json.dumps({"tickets": {"k": 1}}), encoding="utf-8")
+    assert "paused" not in load_state()

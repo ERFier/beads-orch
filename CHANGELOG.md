@@ -6,6 +6,33 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.8.0] - 2026-10-14
+
+### Added
+
+- Roles can list several equivalent tools (`tools = [...]`); orch uses the first one whose provider is not paused, so work continues while one provider waits.
+- Tools accept the informational keys `family` and `model`, shown in the start log line and in a new `Tools:` block of `orch status`.
+- Tools accept the optional keys `agent` and `provider`, and plugins can register agent strategies.
+- Usage limits and network failures of a coding agent pause its provider without counting an attempt; `orch status` lists pauses under `Paused providers:` and `orch unpause [<provider>]` ends them.
+
+### Changed
+
+- An agent run that ends without a result file or writes an unreadable one now gets one free continuation or repair run, and only a repeat counts as a failed attempt; one agent call may therefore take up to twice `timeout_s`.
+- Existing `claude` tools now use the `claude-code` strategy automatically: each run gets a session id (`--session-id <uuid>`) and `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`. Set `agent = "generic"` on the tool to restore the old behaviour. A tool command that already passes `--session-id`, `--resume`, `-r`, `--continue` or `-c` no longer loads.
+
+### Fixed
+
+- A `codex` tool whose program is written in capitals, such as `CODEX.EXE` on Windows, now gets the `codex` strategy instead of `generic`.
+- Preflight now reports a tool configured with a path to a missing or non-executable file, so `orch run` exits 2 instead of dispatching the ticket.
+- The bundled `[tools.codex]` command is now `codex exec --dangerously-bypass-approvals-and-sandbox {prompt}`, because codex-cli 0.160 removed `--full-auto`. Existing workspaces: replace the command in `orch.toml` with `["codex", "exec", "--dangerously-bypass-approvals-and-sandbox", "{prompt}"]` and install codex-cli 0.160 or later. Existing codex tools now use the `codex` strategy with provider `openai`; set `agent = "generic"` (and `provider`) to keep the old values. codex runs without its own sandbox; its isolation is the worktree, the scrubbed environment and the container or VM.
+- `orch status` now lists each paused provider with its reason and resume time.
+- `orch-agent result` now writes the result where orch reads it, from any working directory (beads-orch-u2x).
+
+### Security
+
+- orch refuses a codex tool whose command contains `resume` or `--last`, so a run can never continue another codex session on the machine.
+
+
 ## [0.7.0] - 2026-10-12
 
 ### Added

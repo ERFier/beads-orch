@@ -32,8 +32,8 @@ The rule: **orch's deterministic Python runs every gate, decides pass or fail, c
 
 | Step | Who | What | Tests |
 |---|---|---|---|
-| 1. Dispatch | orch (Python): `loop.run`, `kinds.process_work` | Picks the ticket, sets it `in_progress`, creates or reuses its worktree and merges the base branch into the feature branch (a conflict goes to the agent as a finding) | none |
-| 2. Implement | agent (model): the role's `worker.md` or `tester.md` | Writes code and tests, answers with `.orch-result.json` ([Agent contract](#agent-contract)) | The prompt tells it to run the ticket's `TEST:` line and fix failures; the repo's `AGENTS.md` (must-do 2) asks for the full gate when run interactively. orch ignores these runs |
+| 1. Dispatch | orch (Python): `loop.run`, `kinds.process_work` | Picks the ticket, sets it `in_progress`, creates or reuses its worktree and merges the base branch into the feature branch (a conflict goes to the agent as a finding). `kinds.pick_tool` chooses the tool from the role's `tools`; a different tool than the ticket's last one is a switch: a fresh run in the same worktree, logged `<tid>: switching <old> → <new>`, no attempt counted | none |
+| 2. Implement | agent (model): the role's `worker.md` or `tester.md` | Writes code and tests, answers with `.orch-result.json` ([Agent contract](#agent-contract)). A run that ended too early or left an unreadable result is continued once before the attempt counts ([Agent failures](#agent-failures-classify_agent)) | The prompt tells it to run the ticket's `TEST:` line and fix failures; the repo's `AGENTS.md` (must-do 2) asks for the full gate when run interactively. orch ignores these runs |
 | 3. Attempt gate | orch (Python): `gitops.run_gate` | Runs the gate in the worktree through the gate shell, `gate_setup` first | `TEST:` line, else `attempt_test_command`, else `test_command`; skipped when the tree and command already passed; one rerun with `gate_rerun`. A `code` failure counts an attempt and reopens the ticket; an `env` failure adds `needs-human`. See [Attempt gate and merge gate](#attempt-gate-and-merge-gate), [Gate reuse](#gate-reuse), [Gate rerun and flaky tests](#gate-rerun-and-flaky-tests) and [Failure classification](#failure-classification) |
 | 4. Commit and review ticket | orch (Python): `gitops.commit_all`, `kinds.process_work` | Commits with the project's commit conventions and creates the review ticket (`review_role`; `security_review_role` for `security-sensitive` tickets). Without a `review_role` it goes straight to step 6 | none |
 | 5. Review | agent (model): `reviewer.md` or `security-review.md` | Reviews the diff and answers `approved` or `changes_requested`. Afterwards orch resets the worktree (`git reset --hard`, `git clean -fd`): reviewers never change code | None required: the prompt hands the reviewer `$GATE_RESULT` (the outcome of step 3) and says not to rerun the full suite; single tests only as evidence for a finding |
@@ -70,13 +70,14 @@ Details and rationale: [ADR-0011](adr/0011-gate-setup-and-gate-shell.md) and [AD
 |---|---|
 | `config.py` | find and load `orch.toml`, derived paths, repo helpers, prompt lookup (workspace override → bundled) |
 | `util.py` | logging, `sh`, `git`, program resolution (`resolve`) |
-| `failures.py` | the single failure classifier: `classify_gate` (env/code), `classify_agent` (tool/agent) and the `do_merge` failure `kind`; stdlib only, used by `gitops`, `agents`, `kinds` |
+| `failures.py` | the single failure classifier: `classify_gate` (env/code), `classify_agent` (protocol/quota/network/tool/unfinished/agent) and the `do_merge` failure `kind`; stdlib only, used by `gitops`, `agents`, `kinds` |
 | `beads.py` | the only caller of `bd`; one database per repo via `BEADS_DIR` |
 | `state.py` | dispatcher state, questions (with system mirrors), pending decisions, memories |
 | `gitops.py` | worktrees, snapshot, commit conventions, acceptance gate, merge |
 | `agents.py` | prompt rendering, ticket context, headless agent runs, result file |
 | `kinds.py` | built-in processors: `work`, `review`, `answer`, `plan`, `replan`, `delegate` |
-| `hooks.py` | the kind registry, events (including `gate_flaky`), plugin loading |
+| `hooks.py` | the kind registry, the strategy registry, events (including `gate_flaky`), plugin loading |
+| `strategies.py` | the agent strategies `generic`, `claude-code` and `codex`, `Failure`, `parse_reset`, `provider_of`, `family_of`, `validate_strategies`; registry in `hooks.STRATEGIES` |
 | `notify.py` | ntfy, or a `notify` hook |
 | `specs.py` | spec folders: `Spec:` lines, format detection, coverage, per-folder records, delta plans, finishing folders |
 | `openspec.py`, `speckit.py` | format adapters: task parsing, titles, the planner's input section (Spec Kit: also the constitution) |
@@ -86,7 +87,7 @@ Details and rationale: [ADR-0011](adr/0011-gate-setup-and-gate-shell.md) and [AD
 | `cli.py` | `orch` commands |
 | `agentcli.py` | the `orch-agent` subcommands `ask`, `backlog`, `result`; loads the run's config from `ORCH_AGENT_CONFIG`; delegates to `cli.cmd_ask`/`cmd_backlog` (ADR-0007); free text also from stdin (ADR-0008) |
 
-Dependency direction: `config`/`util` ← `beads` ← `state` ← `gitops` ← `agents` ← `kinds` ← `loop` ← `cli` ← `agentcli`. `hooks` and `notify` sit beside `state`. `failures` sits beside `config`/`util` (stdlib only) and is used by `gitops`, `agents` and `kinds`. `preflight` depends on `config`/`util` and is used by `cli` (`cmd_run` and the `cmd_approve` shell check). `agentcli` is the top of the order: it imports `cli` and `config`, and nothing imports it (it is reached only through the generated `<data_dir>/bin/orch-agent` wrapper as `python -P -m beads_orch.agentcli`, with the running package's import directory pinned as `PYTHONPATH` for that process only and the cwd kept off `sys.path`; ADR-0007, ADR-0009, ADR-0010).
+Dependency direction: `config`/`util` ← `beads` ← `state` ← `gitops` ← `agents` ← `kinds` ← `loop` ← `cli` ← `agentcli`. `hooks` and `notify` sit beside `state`. `strategies` sits beside `hooks` and is used by `agents`, `kinds`, `loop` and `cli`. `failures` sits beside `config`/`util` (stdlib only) and is used by `gitops`, `agents` and `kinds`. `preflight` depends on `config`/`util` and is used by `cli` (`cmd_run` and the `cmd_approve` shell check). `agentcli` is the top of the order: it imports `cli` and `config`, and nothing imports it (it is reached only through the generated `<data_dir>/bin/orch-agent` wrapper as `python -P -m beads_orch.agentcli`, with the running package's import directory pinned as `PYTHONPATH` for that process only and the cwd kept off `sys.path`; ADR-0007, ADR-0009, ADR-0010).
 
 ## State
 
@@ -97,6 +98,7 @@ Dependency direction: `config`/`util` ← `beads` ← `state` ← `gitops` ← `
 | Questions and answers | `.orchestra/questions/<db>__<id>.json` |
 | General answers not yet documented | `.orchestra/decisions/<db>.jsonl` |
 | Planned spec folders (tasks, base commit, task → ticket) | `specs` in `.orchestra/state.json` |
+| Provider pauses (class, end time, detail, network step) | `s["paused"]` in `.orchestra/state.json` |
 | Agent logs | `.orchestra/logs/` |
 | Per-workspace instance lock | `.orchestra/orch.lock` |
 
@@ -135,7 +137,8 @@ On start (and via `orch status`) any `in_progress` ticket with a `role:` label a
 The dispatcher gives an agent:
 - a prompt (role prompt + project role notes + ticket context),
 - a working directory,
-- the environment variables `ORCH_DB`, `ORCH_TICKET`, `BEADS_DIR`, `ORCH_AGENT_CONFIG` and `ORCH_RUN_ID`, with `<data_dir>/bin` (the `orch-agent` wrapper) first on `PATH`. `ORCH_CONFIG` is not passed (see "Agent environment" in [extending.md](extending.md)).
+- the environment variables `ORCH_DB`, `ORCH_TICKET`, `BEADS_DIR`, `ORCH_AGENT_CONFIG`, `ORCH_RUN_ID` and `ORCH_RESULT_FILE` (the absolute path of the result file orch reads, where `orch-agent result` writes), with `<data_dir>/bin` (the `orch-agent` wrapper) first on `PATH`. `ORCH_CONFIG` is not passed (see "Agent environment" in [extending.md](extending.md)).
+- a session id: each run gets one. Tools with the `claude-code` strategy (the default for a `claude` program; `agent = "generic"` opts out) get `--session-id <uuid>` on the command and `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1` in the environment. Strategy variables cannot override `ORCH_*`, `BEADS_DIR`, `PATH` or the scrubbed names.
 
 The agent answers with `.orch-result.json` in its working directory. Known fields:
 - `status`: `done`, `failed`, `defect`, `approved` or `changes_requested`
@@ -234,10 +237,53 @@ The acceptance gate produces two kinds:
 
 ### Agent failures (`classify_agent`)
 
-| Kind | Trigger | Treatment |
+A run without a readable result file is classified in this order (ADR-0015 Decision 1); the first
+matching step wins:
+
+1. A readable result file: used as is, nothing is classified.
+2. An unreadable result file: `protocol`.
+3. The tool's strategy recognises a limit or connection message: `quota` or `network`.
+4. `OSError` launching the agent, or a usage error as before: `tool`.
+5. No result file and an open question for the ticket: `agent`; the question takes over.
+6. No result file and either exit 0, or a timeout with a changed worktree: `unfinished`.
+7. Otherwise: `agent`.
+
+| Class | Trigger | Treatment |
 |---|---|---|
+| `protocol` | The result file exists but cannot be read (not JSON, wrong shape) | One free rerun that asks the agent to write the result again (`REPAIR_MSG`); the second outcome counts |
+| `quota`, `network` | The `claude-code` strategy matches its limit or connection message on the only non-empty line of standard output | Pauses the provider, see Provider pauses; no attempt counted |
 | `tool` | `OSError` launching the agent (command missing), or fast exit (< 60 s) with a usage-error message in stderr | `needs-human` added; status kept `open`; **no attempt counted** |
+| `unfinished` | No result file, and the run exited 0, or timed out with uncommitted changes in the ticket worktree | One free rerun that asks the agent to finish (`CONTINUE_MSG`); the second outcome counts |
 | `agent` | Any other failure, missing result file, or timeout | Counted as an attempt; normal replan/escalation path |
+
+**Free rerun.** For `protocol` and `unfinished`, `run_agent` runs the agent once more at once, in
+the same call and the same worktree. A tool with a session-capable strategy (`claude-code`)
+resumes its session with the fixed message; a `generic` tool gets a fresh run with its original
+prompt plus a `## Previous run` section. There is one free rerun per call, and the second run's
+outcome counts whatever its class, so only a repeat is a failed attempt. `timeout_s` applies to
+each actual run, so one call may last up to `2 × timeout_s`. The rerun writes its own log file,
+`{db}__{tid}__{tool}__{ts}__rerun.log`.
+
+### Provider pauses
+
+A `quota` or `network` failure (ADR-0015 Decision 4) pauses the **provider** of the tool that
+failed, not just the ticket; every tool with the same `provider` pauses together. The pause is an
+entry in `s["paused"]` keyed by provider, holding the class, the end time, a detail line and, for
+`network`, the step.
+
+- **`quota`**: the pause lasts until the reset time the message names, capped at 8 days. If the
+  message has no usable reset time, or the zone cannot be resolved, the pause is 1 hour.
+- **`network`**: the pause steps up with each consecutive failure: 1, 2, 5, then 15 minutes (the
+  last step repeats). A run with a readable result clears the provider's entry and so resets the
+  steps.
+- **No attempt is counted.** The ticket stays `open` and is simply not picked while its provider is
+  paused; tickets of other providers, and merges, continue. A role with several `tools` waits only
+  when every listed tool's provider is paused (otherwise `kinds.pick_tool` takes the first usable
+  tool); the loop then logs `waiting for <p1> until <HH:MM>, <p2> until <HH:MM>`.
+- **End:** the pause ends when it expires (the loop marks the entry expired and emits
+  `provider_resumed`) or when the operator runs `orch unpause [<provider>]`. `orch status` lists
+  active pauses under `Paused providers:`.
+- **Hooks:** `provider_paused` and `provider_resumed`, see [extending](extending.md#hooks).
 
 ### Merge failures (`do_merge`)
 
@@ -263,6 +309,8 @@ See [security/threat-model.md](security/threat-model.md). In short:
 - **Partly trusted:** prompts and role notes, which are reviewed in their repos.
 - **Untrusted:** agent output, ticket text written by agents, memories, and everything agents read.
 - **Accepted risk and deployment assumption:** a ticket's `TEST:` line runs via the configured gate shell (`[general] gate_shell`, default `bash -lc`) in the ticket's worktree with the dispatcher's rights, and the dispatcher is assumed to run in a container or VM with only the workspace mounted. Workspace owners find both, plus "keep `[workspace] root` relative" and "local filesystem only", in the README section [Security assumptions](../README.md#security-assumptions).
+- **Strategy matching (ADR-0015):** agent output is matched only by built-in strategies, on fixed positions with anchored patterns of observed messages (`claude-code`: the sole non-empty stdout line). Matched text is data only: it is never executed or used as an argument.
+- **Codex tools (ADR-0016):** the template runs `codex exec --dangerously-bypass-approvals-and-sandbox`, so codex has no OS sandbox of its own and the same isolation as the Claude tools: the worktree, the scrubbed environment and the container or VM the dispatcher runs in.
 - **Scrubbed agent environment (ADR-0007):** agents run without `ORCH_CONFIG`, `VIRTUAL_ENV`, `PYTHONHOME`, `PYTHONPATH` and orch's scripts directory on `PATH`; they call back only through the `orch-agent` wrapper.
 - **Refusal guard (ADR-0007):** inside an agent run, the dispatcher commands `run`, `plan`, `approve`, `answer` and `notify` refuse to act when the resolved config path is the run's own `orch.toml`.
 

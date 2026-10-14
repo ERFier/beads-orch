@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import time
+from datetime import datetime, timedelta
 
 from .beads import bd, bd_close, bd_create, issue
 from .config import C, is_system_level, key, repo_path
@@ -15,7 +16,60 @@ from .util import log
 
 # ------------------------------------------------------------------ state
 
-_DICT_SECTIONS = ("tickets", "reviews", "wps", "index", "specs")
+_DICT_SECTIONS = ("tickets", "reviews", "wps", "index", "specs", "paused")
+
+PAUSE_STEPS_MAX = 3
+PAUSE_HORIZON = timedelta(days=8, hours=1)
+_MALFORMED: set[str] = set()
+
+
+def _section(d, name: str) -> dict:
+    """The dict section `name` of `d`, or {} when it is missing or not a dict."""
+    sec = d.get(name) if isinstance(d, dict) else None
+    return sec if isinstance(sec, dict) else {}
+
+
+def pause_entries(s, now: datetime) -> dict[str, dict]:
+    """Normalised copies of s["paused"]; never raises (REQ-78)."""
+    out: dict[str, dict] = {}
+    for provider, e in _section(s, "paused").items():
+        raw = e if isinstance(e, dict) else {}
+        until = None
+        try:
+            parsed = datetime.fromisoformat(raw.get("until"))
+            if parsed.tzinfo is not None and parsed.utcoffset() is not None:
+                until = parsed
+        except (TypeError, ValueError):
+            pass
+        try:
+            too_far = until is not None and until > now + PAUSE_HORIZON
+        except TypeError:
+            too_far = True
+        expired = raw.get("expired") is True
+        if until is None or too_far:
+            expired = True
+            if provider not in _MALFORMED:
+                _MALFORMED.add(provider)
+                log(f"state: malformed pause entry for {provider}; treated as expired")
+        step = raw.get("step")
+        if isinstance(step, bool) or not isinstance(step, int) or not 0 <= step <= PAUSE_STEPS_MAX:
+            step = 0
+        cls = raw.get("cls")
+        detail = raw.get("detail")
+        try:
+            active = not expired and until is not None and until > now
+        except TypeError:
+            active = False
+        out[provider] = {
+            "until": until,
+            "cls": cls if isinstance(cls, str) else "",
+            "detail": detail if isinstance(detail, str) else "",
+            "step": step,
+            "notified": raw.get("notified") is True,
+            "expired": expired,
+            "active": active,
+        }
+    return out
 
 
 class _State(dict):
@@ -101,10 +155,12 @@ def save_state(s):
 
         # Per-entry merge for dict sections.
         for section in _DICT_SECTIONS:
-            base_sec = base.get(section) or {}
-            s_sec = s.get(section) or {}
-            disk_sec = disk.get(section) or {}
-            merged_sec = merged.setdefault(section, {})
+            base_sec = _section(base, section)
+            s_sec = _section(s, section)
+            disk_sec = _section(disk, section)
+            if not isinstance(merged.get(section), dict):
+                merged[section] = {}
+            merged_sec = merged[section]
             for k in set(base_sec) | set(s_sec) | set(disk_sec):
                 in_base = k in base_sec
                 in_s = k in s_sec
@@ -114,6 +170,11 @@ def save_state(s):
                     in_disk and in_base and disk_sec[k] != base_sec[k]
                 )
                 if not s_changed:
+                    # Adopt the disk value so a later save of s does not undo it.
+                    if in_disk and disk_changed:
+                        s_sec[k] = copy.deepcopy(disk_sec[k])
+                    elif not in_disk and in_s:
+                        s_sec.pop(k, None)
                     continue
                 if disk_changed:
                     log(f"state: concurrent change to {section}[{k!r}]; s wins")
@@ -136,6 +197,10 @@ def save_state(s):
             s_changed = in_s != in_base or (in_s and in_base and s[k] != base[k])
             disk_changed = in_disk != in_base or (in_disk and in_base and disk[k] != base[k])
             if not s_changed:
+                if in_disk and disk_changed:
+                    s[k] = copy.deepcopy(disk[k])
+                elif not in_disk and in_s:
+                    s.pop(k, None)
                 continue
             if disk_changed:
                 log(f"state: concurrent change to {k!r}; s wins")

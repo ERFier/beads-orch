@@ -105,9 +105,7 @@ def test_req25_extra_heredocs_use_a_quoted_delimiter(prompt):
 
 
 @pytest.mark.parametrize("prompt", _writers(), ids=lambda p: p.name)
-def test_req25_extra_snapshot_roots_run_result_from_the_snapshot(workspace, prompt):
+def test_req25_extra_snapshot_roots_run_result_without_cd(workspace, prompt):
     rendered = _render(workspace, prompt.name)
-    from_snapshot = f'cd "{C.snap}" && orch-agent result <<'
-    assert (from_snapshot in rendered) == (prompt.name in SNAPSHOT_ROOT), prompt.name
-    if prompt.name not in SNAPSHOT_ROOT:
-        assert "cd " not in "".join(re.findall(r".*orch-agent result <<.*", rendered))
+    assert "orch-agent result <<'EOF'" in rendered
+    assert "cd " not in "".join(re.findall(r".*orch-agent result <<.*", rendered)), prompt.name

@@ -546,3 +546,65 @@ def test_single_repo_template_mentions_gate_stage_keys(tmp_path, monkeypatch):
     assert "# reuse_gate_results" in text
     assert "# gate_rerun" in text
     Config().load(tmp_path / "orch.toml")
+
+
+_CODEX_CMD = ["codex", "exec", "--dangerously-bypass-approvals-and-sandbox", "{prompt}"]
+
+
+def _template_texts(tmp_path, monkeypatch):
+    """The `orch init` output of both templates (the single-repo one is a string.Template)."""
+    out = {}
+    for name, workspace in (("orch.toml", False), ("orch-workspace.toml", True)):
+        d = tmp_path / name.removesuffix(".toml")
+        d.mkdir()
+        if not workspace:
+            _make_single_repo(d)
+        _run_init(monkeypatch, d, workspace=workspace)
+        out[name] = (d / "orch.toml").read_text(encoding="utf-8")
+    return out
+
+
+def test_templates_codex_cmd(tmp_path, monkeypatch):
+    for text in _template_texts(tmp_path, monkeypatch).values():
+        assert tomllib.loads(text)["tools"]["codex"]["cmd"] == _CODEX_CMD
+
+
+def test_templates_have_no_full_auto_resume_or_last(tmp_path, monkeypatch):
+    base = resources.files("beads_orch").joinpath("templates")
+    for f in base.iterdir():
+        if f.is_file():
+            assert "--full-auto" not in f.read_text(encoding="utf-8")
+    for text in _template_texts(tmp_path, monkeypatch).values():
+        for tool in tomllib.loads(text)["tools"].values():
+            assert "resume" not in tool["cmd"]
+            assert "--last" not in tool["cmd"]
+
+
+def test_templates_codex_comment_names_version_and_trust_model(tmp_path, monkeypatch):
+    for text in _template_texts(tmp_path, monkeypatch).values():
+        head = text.split("[tools.codex]")[0]
+        comment = "\n".join(head.splitlines()[-4:])
+        assert "0.160" in comment
+        assert "container" in comment
+        assert "sandbox" in comment
+
+
+@pytest.mark.parametrize("workspace", [True, False])
+def test_init_codex_tool_resolves_to_codex_strategy(tmp_path, monkeypatch, workspace):
+    from beads_orch import config, strategies
+
+    if not workspace:
+        _make_single_repo(tmp_path)
+    _run_init(monkeypatch, tmp_path, workspace=workspace)
+    cfg = Config().load(tmp_path / "orch.toml")
+    cfg = cfg if cfg is not None else config.C
+    monkeypatch.setattr(config, "C", cfg)
+    assert config.tool_strategy("codex", cfg) == "codex"
+    assert strategies.provider_of("codex") == "openai"
+
+
+def test_architecture_doc_states_codex_trust_model():
+    from pathlib import Path
+
+    doc = Path(__file__).resolve().parent.parent / "docs" / "architecture.md"
+    assert "--dangerously-bypass-approvals-and-sandbox" in doc.read_text(encoding="utf-8")

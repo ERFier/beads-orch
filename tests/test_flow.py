@@ -10,6 +10,7 @@ import subprocess
 import sys
 import threading
 import time
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -1893,6 +1894,44 @@ def test_agent_runs_in_scrubbed_environment(workspace, tmp_path, monkeypatch):
     assert first["ORCH_RUN_ID"] != second["ORCH_RUN_ID"]
 
 
+@pytest.mark.e2e
+def test_agent_env_names_the_result_file(workspace, tmp_path):
+    ws = workspace()
+    dump = tmp_path / "env.json"
+    hook = tmp_path / "hook.py"
+    hook.write_text(
+        f"import json, os\njson.dump(dict(os.environ), open({str(dump)!r}, 'w'))\n"
+        f"json.dump(os.getcwd(), open({str(dump) + '.cwd'!r}, 'w'))\n"
+    )
+    _hooked_ticket(ws, hook)
+    ws.orch("run", "--max", "1")
+    env = json.loads(dump.read_text())
+    cwd = json.loads(Path(str(dump) + ".cwd").read_text())
+    assert env["ORCH_RESULT_FILE"] == str(Path(cwd).resolve() / ".orch-result.json")
+
+
+@pytest.mark.e2e
+def test_result_from_nested_repo_is_read_where_orch_looks(workspace, tmp_path):
+    ws = workspace()
+    hook = tmp_path / "hook.py"
+    hook.write_text(
+        "import os, subprocess\n"
+        "os.makedirs('nested', exist_ok=True)\n"
+        "subprocess.run(['git', 'init', '-q', 'nested'], check=True)\n"
+        "subprocess.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit',\n"
+        "                '-q', '--allow-empty', '-m', 'x'], cwd='nested', check=True)\n"
+        "subprocess.run(['orch-agent', 'result', '--status', 'done', '--summary', 'ok'],\n"
+        "               cwd='nested', check=True)\n"
+        "EXIT = 0\n"
+    )
+    tid = _hooked_ticket(ws, hook)
+    out = ws.orch("run", "--once")
+    assert "result file" not in out and "no result" not in out, out
+    assert "ready-to-merge" in ws.issues("csaf-toolkit")[tid]["labels"] or (
+        "review" in " ".join(ws.issues("csaf-toolkit")[tid]["labels"])
+    ), ws.issues("csaf-toolkit")[tid]["labels"]
+
+
 # ------------------------------------------------------------------ end leftovers (REQ-22)
 
 
@@ -2155,12 +2194,26 @@ def test_hand_written_valid_result_is_processed_as_done(workspace, tmp_path):
 def test_missing_result_keeps_agent_run_failed(workspace, tmp_path):
     ws = workspace()
     hook = tmp_path / "hook.py"
-    hook.write_text("EXIT = 0\n")
+    hook.write_text("EXIT = 1\n")  # a failing exit is not "unfinished": no rerun, as before
     tid = _hook_ticket(ws, hook)
-    out = ws.orch("run", "--once")
+    out = ws.orch("run", "--max", "1")
     assert "result file invalid" not in out
+    assert out.count("starting") == 1
     st = _state_ticket(ws, "csaf-toolkit", tid)
     assert any("agent run failed" in h for h in st["history"]), st["history"]
+
+
+def test_exit_zero_without_result_is_unfinished_after_the_free_rerun(workspace, tmp_path):
+    ws = workspace()
+    hook = tmp_path / "hook.py"
+    hook.write_text("EXIT = 0\n")
+    tid = _hook_ticket(ws, hook)
+    out = ws.orch("run", "--max", "1")
+    assert out.count(f"{tid} (csaf-toolkit): starting") == 2
+    st = _state_ticket(ws, "csaf-toolkit", tid)
+    assert st["attempts"] == 1
+    assert any("no result file" in h for h in st["history"]), st["history"]
+    assert not any("agent run failed" in h for h in st["history"])
 
 
 def test_invalid_review_result_is_named_in_review_history(workspace, tmp_path):
@@ -2414,7 +2467,8 @@ def test_without_stranded_tickets_output_is_unchanged(workspace):
     status = ws.orch("status")
     assert "Closed with unmerged work" not in status
     assert "closed" not in ws.orch("pending")
-    assert status.splitlines()[-1] == "Open questions for you: 0"
+    lines = status.splitlines()
+    assert lines[lines.index("Tools:") - 1] == "Open questions for you: 0"
     assert all(not ln.startswith("     ") for ln in status.splitlines())
 
 
@@ -3313,3 +3367,908 @@ def test_gate_efficiency_end_to_end(workspace, tmp_path):
     assert "gate skipped, passed on" in out
     assert _gate_runs(merge) == 1
     assert ws.issues("csaf-toolkit")[tid]["status"] == "closed"
+
+
+# ------------------------------------------------------------------ strategy commands and env
+
+
+DUMP_HOOK = (
+    "import json, os, sys\n"
+    "with open({dump!r}, 'a') as f:\n"
+    "    f.write(json.dumps({{'argv': sys.argv, 'env': dict(os.environ)}}) + '\\n')\n"
+)
+
+LEAKY_PLUGIN = """
+from beads_orch import hooks
+from beads_orch.strategies import Strategy
+
+
+@hooks.strategy("leaky")
+class Leaky(Strategy):
+    name = "leaky"
+
+    def env(self):
+        return {
+            "ORCH_DB": "x", "BEADS_DIR": "/tmp", "PYTHONPATH": "/evil",
+            "ORCH_CONFIG": "/evil.toml", "PATH": "/x", "FOO": "1",
+        }
+
+
+@hooks.strategy("broken")
+class Broken(Strategy):
+    name = "broken"
+
+    def command(self, cmd, prompt, session, resume):
+        raise RuntimeError("boom")
+"""
+
+
+def _strategy_ws(workspace, tmp_path, agent, plugin=False):
+    ws = workspace(plugin_files=["plugins/s.py"] if plugin else ())
+    if plugin:
+        (ws.sys / "plugins").mkdir()
+        (ws.sys / "plugins" / "s.py").write_text(LEAKY_PLUGIN)
+    toml = ws.sys / "orch.toml"
+    text = toml.read_text(encoding="utf-8")
+    for tool in ("fake", "qwen"):  # impl-simple runs on qwen, its review on fake
+        text = text.replace(f"[tools.{tool}]\n", f'[tools.{tool}]\nagent = "{agent}"\n', 1)
+    toml.write_text(text, encoding="utf-8")
+    dump = tmp_path / "dump.jsonl"
+    hook = tmp_path / "hook.py"
+    hook.write_text(DUMP_HOOK.format(dump=str(dump)))
+    return ws, hook, dump
+
+
+def _dumps(dump):
+    if not dump.exists():
+        return []
+    return [json.loads(x) for x in dump.read_text().splitlines()]
+
+
+def _session_of(argv):
+    import uuid
+
+    i = argv.index("--session-id")
+    assert uuid.UUID(argv[i + 1]).version == 4
+    return argv[i + 1]
+
+
+def test_claude_code_strategy_builds_command_env_and_records_session(workspace, tmp_path):
+    ws, hook, dump = _strategy_ws(workspace, tmp_path, "claude-code")
+    tid = _hooked_ticket(ws, hook)
+    out = ws.orch("run", "--max", "1")
+    runs = _dumps(dump)
+    assert runs
+    sid = _session_of(runs[0]["argv"])
+    assert runs[0]["argv"][-2:] == ["--session-id", sid]
+    assert runs[0]["env"]["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"] == "1"
+    assert f"starting qwen [claude] (session {sid})" in out
+    state = json.loads((ws.sys / ".orchestra" / "state.json").read_text(encoding="utf-8"))
+    assert state["tickets"][f"csaf-toolkit:{tid}"]["session"] == {"tool": "qwen", "id": sid}
+
+
+def test_generic_strategy_has_no_session_flags_or_env(workspace, tmp_path):
+    ws, hook, dump = _strategy_ws(workspace, tmp_path, "generic")
+    tid = _hooked_ticket(ws, hook)
+    out = ws.orch("run", "--max", "1")
+    runs = _dumps(dump)
+    assert runs
+    for r in runs:
+        assert "--session-id" not in r["argv"] and "--resume" not in r["argv"]
+        assert "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS" not in r["env"]
+    assert "starting qwen\n" in out and "(session" not in out
+    state = json.loads((ws.sys / ".orchestra" / "state.json").read_text(encoding="utf-8"))
+    assert state["tickets"][f"csaf-toolkit:{tid}"]["session"] == {"tool": "qwen", "id": None}
+
+
+def test_each_run_gets_a_fresh_session_id_and_stored_one_is_not_reused(workspace, tmp_path):
+    ws, hook, dump = _strategy_ws(workspace, tmp_path, "claude-code")
+    tid = _hooked_ticket(ws, hook)
+    u0 = "00000000-0000-4000-8000-000000000000"
+    state_file = ws.sys / ".orchestra" / "state.json"
+    state_file.parent.mkdir(exist_ok=True)
+    seeded = {"tickets": {}, "index": {}, "reviews": {}, "wps": {}, "notified": []}
+    seeded["tickets"][f"csaf-toolkit:{tid}"] = {
+        "attempts": 0,
+        "review_rounds": 0,
+        "replans": 0,
+        "history": [],
+        "findings": None,
+        "branch": None,
+        "session": {"tool": "fake", "id": u0},
+    }
+    seeded["index"][tid] = "csaf-toolkit"
+    state_file.write_text(json.dumps(seeded), encoding="utf-8")
+    ws.orch("run", "--max", "2")
+    runs = _dumps(dump)
+    assert len(runs) >= 2  # the ticket and its review
+    ids = [_session_of(r["argv"]) for r in runs]
+    assert len(set(ids)) == len(ids)
+    assert all(u0 not in r["argv"] for r in runs)
+
+
+def test_strategy_env_cannot_override_orch_variables(workspace, tmp_path):
+    ws, hook, dump = _strategy_ws(workspace, tmp_path, "leaky", plugin=True)
+    _hooked_ticket(ws, hook)
+    out = ws.orch("run", "--max", "2")
+    runs = _dumps(dump)
+    assert len(runs) >= 2
+    env = runs[0]["env"]
+    assert env["ORCH_DB"] == "csaf-toolkit"
+    assert env["BEADS_DIR"] == str(ws.root / "csaf-toolkit" / ".beads")
+    assert "PYTHONPATH" not in env and "ORCH_CONFIG" not in env
+    assert env["PATH"].startswith(str(ws.sys / ".orchestra" / "bin"))
+    assert env["FOO"] == "1"
+    for key in ("ORCH_DB", "BEADS_DIR", "PYTHONPATH", "ORCH_CONFIG", "PATH"):
+        assert out.count(f"strategy leaky: ignored environment key {key}") == 1
+
+
+def test_strategy_command_failure_fails_run_as_tool(workspace, tmp_path):
+    ws, hook, dump = _strategy_ws(workspace, tmp_path, "broken", plugin=True)
+    tid = _hooked_ticket(ws, hook)
+    out = ws.orch("run", "--max", "1")
+    assert "strategy broken failed: RuntimeError" in out
+    assert not _dumps(dump)
+    assert "needs-human" in ws.issues("csaf-toolkit")[tid]["labels"]
+
+
+# ------------------------------------------------------------------ one free rerun (ADR-0015)
+
+REQ_DUMP = (
+    "import json, os, sys\n"
+    "with open({dump!r}, 'a') as f:\n"
+    "    f.write(json.dumps({{'argv': sys.argv, 'env': dict(os.environ)}}) + '\\n')\n"
+)
+CONTINUE = (
+    "Your previous run ended before writing its result. Do not start over. Finish the remaining "
+    "work, run tests in the foreground, then write the result with `orch-agent result` and end."
+)
+
+
+def _rerun_ws(workspace, tmp_path, agent, *, plugin=None, body="", timeout=None):
+    """A workspace whose tools use strategy `agent`; the hook records every run, then `body`."""
+    ws = workspace(plugin_files=["plugins/s.py"] if plugin else ())
+    if plugin:
+        (ws.sys / "plugins").mkdir()
+        (ws.sys / "plugins" / "s.py").write_text(plugin)
+    toml = ws.sys / "orch.toml"
+    text = toml.read_text(encoding="utf-8")
+    for tool in ("fake", "qwen"):
+        text = text.replace(f"[tools.{tool}]\n", f'[tools.{tool}]\nagent = "{agent}"\n', 1)
+    if timeout:
+        text = text.replace("timeout_s = 60", f"timeout_s = {timeout}")
+    toml.write_text(text, encoding="utf-8")
+    dump = tmp_path / "dump.jsonl"
+    hook = tmp_path / "hook.py"
+    hook.write_text(REQ_DUMP.format(dump=str(dump)) + body)
+    return ws, hook, dump
+
+
+def _rerun_ticket(ws, hook, extra="", role="impl-simple"):
+    return ws.bd(
+        "csaf-toolkit", "create", "Rerun", "-t", "task", "-l", f"role:{role}", "-d",
+        f"TEST: true\nFAKE_HOOK: {hook}\n{extra}", "-p", "1",
+    )["id"]  # fmt: skip
+
+
+def _runs_of(dump, tid):
+    return [r for r in _dumps(dump) if r["env"]["ORCH_TICKET"] == tid]
+
+
+def _prompt_of(argv):
+    return argv[argv.index("-p") + 1]
+
+
+@pytest.mark.e2e
+def test_unfinished_run_resumes_the_session_without_an_attempt(workspace, tmp_path):
+    ws, hook, dump = _rerun_ws(workspace, tmp_path, "claude-code")
+    tid = _rerun_ticket(ws, hook, "FAKE_FAIL: unfinished")
+    out = ws.orch("run", "--max", "1")
+    first, second = _runs_of(dump, tid)
+    sid = _session_of(first["argv"])
+    assert second["argv"][-2:] == ["--resume", sid]
+    assert "--session-id" not in second["argv"]
+    assert _prompt_of(second["argv"]) == CONTINUE
+    assert f"{tid}: unfinished — no result file" in out
+    assert f"{tid}: done, review" in out
+    assert _state_ticket(ws, "csaf-toolkit", tid)["attempts"] == 0
+
+
+@pytest.mark.e2e
+def test_unfinished_run_without_sessions_reruns_with_the_previous_run_note(workspace, tmp_path):
+    ws, hook, dump = _rerun_ws(workspace, tmp_path, "generic")
+    tid = _rerun_ticket(ws, hook, "FAKE_FAIL: unfinished")
+    out = ws.orch("run", "--max", "1")
+    first, second = _runs_of(dump, tid)
+    p1, p2 = _prompt_of(first["argv"]), _prompt_of(second["argv"])
+    assert p2.startswith(p1)
+    assert p2.endswith("\n\n## Previous run\n\n" + CONTINUE)
+    assert f"{tid}: done, review" in out
+    assert _state_ticket(ws, "csaf-toolkit", tid)["attempts"] == 0
+
+
+@pytest.mark.e2e
+def test_always_unfinished_is_one_attempt_after_two_starts(workspace, tmp_path):
+    ws, hook, dump = _rerun_ws(workspace, tmp_path, "generic")
+    tid = _rerun_ticket(ws, hook, "FAKE_FAIL_ALWAYS: unfinished")
+    ws.orch("run", "--max", "1")
+    assert len(_runs_of(dump, tid)) == 2
+    st = _state_ticket(ws, "csaf-toolkit", tid)
+    assert st["attempts"] == 1
+    assert any("no result file" in h for h in st["history"]), st["history"]
+    assert not any("agent run failed" in h for h in st["history"])
+
+
+@pytest.mark.e2e
+def test_run_that_asks_a_question_is_not_rerun(workspace, tmp_path):
+    body = "subprocess = __import__('subprocess')\nimport json\n" + (
+        "subprocess.run(orch + ['ask', '--blocks', tid, '--answerer', 'human'],"
+        " input=json.dumps({'question': 'Which one?'}), text=True, check=True)\nEXIT = 0\n"
+    )
+    ws, hook, dump = _rerun_ws(workspace, tmp_path, "generic", body=body)
+    tid = _rerun_ticket(ws, hook)
+    ws.orch("run", "--max", "1")
+    assert len(_runs_of(dump, tid)) == 1
+
+
+@pytest.mark.e2e
+def test_timeout_with_changed_worktree_is_unfinished_and_rerun_once(workspace, tmp_path):
+    body = "open('partial.txt', 'w').write('x')\n__import__('time').sleep(30)\n"
+    ws, hook, dump = _rerun_ws(workspace, tmp_path, "generic", body=body, timeout=2)
+    tid = _rerun_ticket(ws, hook)
+    out = ws.orch("run", "--max", "1")
+    assert len(_runs_of(dump, tid)) == 2
+    assert f"{tid}: unfinished — timeout after 2 s, worktree changed" in out
+    st = _state_ticket(ws, "csaf-toolkit", tid)
+    assert st["attempts"] == 1
+    assert any("timeout after 2 s, worktree changed" in h for h in st["history"])
+
+
+@pytest.mark.e2e
+def test_timeout_without_changes_is_agent_and_not_rerun(workspace, tmp_path):
+    body = "__import__('time').sleep(30)\n"
+    ws, hook, dump = _rerun_ws(workspace, tmp_path, "generic", body=body, timeout=2)
+    tid = _rerun_ticket(ws, hook)
+    out = ws.orch("run", "--max", "1")
+    assert len(_runs_of(dump, tid)) == 1
+    assert f"{tid}: agent — timeout after 2 s" in out
+    assert _state_ticket(ws, "csaf-toolkit", tid)["attempts"] == 1
+
+
+@pytest.mark.e2e
+def test_protocol_failure_is_repaired_by_the_rerun(workspace, tmp_path):
+    ws, hook, dump = _rerun_ws(workspace, tmp_path, "claude-code")
+    tid = _rerun_ticket(ws, hook, "FAKE_FAIL: protocol")
+    out = ws.orch("run", "--max", "1")
+    first, second = _runs_of(dump, tid)
+    assert "--resume" in second["argv"]
+    msg = "Invalid control character at (line 1 column 33)"
+    assert f"{tid}: protocol — result file invalid: {msg}" in _strip_ts(out)
+    assert f"Your result file could not be read: result file invalid: {msg}." in (
+        _prompt_of(second["argv"])
+    )
+    assert f"{tid}: done, review" in out
+    assert _state_ticket(ws, "csaf-toolkit", tid)["attempts"] == 0
+
+
+def _strip_ts(out):
+    return "\n".join(line.split("] ", 1)[-1] for line in out.splitlines())
+
+
+@pytest.mark.e2e
+def test_persistent_protocol_failure_counts_one_attempt_with_position(workspace, tmp_path):
+    ws, hook, dump = _rerun_ws(workspace, tmp_path, "generic")
+    tid = _rerun_ticket(ws, hook, "FAKE_FAIL_ALWAYS: protocol")
+    ws.orch("run", "--max", "1")
+    assert len(_runs_of(dump, tid)) == 2
+    st = _state_ticket(ws, "csaf-toolkit", tid)
+    assert st["attempts"] == 1
+    assert any("result file invalid:" in h and "line 1 column" in h for h in st["history"])
+    assert not any("agent run failed" in h for h in st["history"])
+
+
+@pytest.mark.e2e
+def test_unfinished_review_run_proceeds_after_the_rerun(workspace, tmp_path):
+    body = (
+        "m = os.path.join(os.path.dirname(__file__), 'rev-marker')\n"
+        "if '**code reviewer**' in p.splitlines()[0] and not os.path.exists(m):\n"
+        "    open(m, 'w').close()\n"
+        "    EXIT = 0\n"
+    )
+    ws, hook, dump = _rerun_ws(workspace, tmp_path, "generic", body="import os\n" + body)
+    tid = _rerun_ticket(ws, hook)
+    out = ws.orch("run", "--max", "2")
+    review = next(
+        k for k, v in ws.issues("csaf-toolkit").items() if v["title"].startswith("Review")
+    )
+    assert len(_runs_of(dump, review)) == 2
+    assert f"{review}: unfinished — no result file" in out
+    assert (_state_ticket(ws, "csaf-toolkit", review) or {}).get("attempts", 0) == 0
+    assert "needs-human" not in ws.issues("csaf-toolkit")[review]["labels"]
+    assert tid in ws.issues("csaf-toolkit")
+
+
+@pytest.mark.e2e
+def test_unfinished_plan_run_proceeds_after_the_rerun(workspace, tmp_path):
+    body = (
+        "import os\n"
+        "m = os.path.join(os.path.dirname(__file__), 'plan-marker')\n"
+        "if not os.path.exists(m):\n"
+        "    open(m, 'w').close()\n"
+        "    EXIT = 0\n"
+    )
+    ws, hook, dump = _rerun_ws(workspace, tmp_path, "generic", body=body)
+    tid = _rerun_ticket(ws, hook, role="plan")
+    out = ws.orch("run", "--max", "1")
+    assert len(_runs_of(dump, tid)) == 2
+    assert f"{tid}: unfinished — no result file" in out
+    assert "replan failed" not in out and "plan failed" not in out
+    assert f"{tid}.1" in ws.issues("csaf-toolkit")  # the rerun's plan was processed
+
+
+SPY_PLUGIN = """
+from beads_orch import hooks
+from beads_orch.strategies import Strategy
+
+
+@hooks.strategy("spy")
+class Spy(Strategy):
+    name = "spy"
+
+    def classify(self, stdout, stderr):
+        open({spy!r}, "a").write("called\\n")
+        return None
+
+
+@hooks.strategy("boomy")
+class Boomy(Strategy):
+    name = "boomy"
+
+    def classify(self, stdout, stderr):
+        raise RuntimeError("boom")
+
+
+@hooks.strategy("nores")
+class NoResume(Strategy):
+    name = "nores"
+    sessions = True
+
+    def command(self, cmd, prompt, session, resume):
+        if resume:
+            raise RuntimeError("no resume")
+        return super().command(cmd, prompt, session, resume)
+"""
+
+
+@pytest.mark.e2e
+def test_valid_result_beside_a_limit_line_is_done_and_not_classified(workspace, tmp_path):
+    spy = tmp_path / "spy.txt"
+    body = 'print("You\'ve hit your session limit \u00b7 resets 3pm")\n'
+    plugin = SPY_PLUGIN.format(spy=str(spy))
+    ws, hook, dump = _rerun_ws(workspace, tmp_path, "spy", plugin=plugin, body=body)
+    tid = _rerun_ticket(ws, hook)
+    out = ws.orch("run", "--max", "1")
+    assert f"{tid}: done, review" in out
+    assert len(_runs_of(dump, tid)) == 1
+    assert not spy.exists()
+
+
+@pytest.mark.e2e
+def test_failing_strategy_classify_is_logged_and_treated_as_none(workspace, tmp_path):
+    plugin = SPY_PLUGIN.format(spy=str(tmp_path / "spy.txt"))
+    ws, hook, dump = _rerun_ws(workspace, tmp_path, "boomy", plugin=plugin)
+    tid = _rerun_ticket(ws, hook, "FAKE_FAIL: unfinished")
+    out = ws.orch("run", "--max", "1")
+    assert f"{tid}: strategy boomy failed: RuntimeError" in out
+    assert len(_runs_of(dump, tid)) == 2
+    assert f"{tid}: done, review" in out
+
+
+@pytest.mark.e2e
+def test_failing_resume_command_skips_the_rerun(workspace, tmp_path):
+    plugin = SPY_PLUGIN.format(spy=str(tmp_path / "spy.txt"))
+    ws, hook, dump = _rerun_ws(workspace, tmp_path, "nores", plugin=plugin)
+    tid = _rerun_ticket(ws, hook, "FAKE_FAIL: unfinished")
+    out = ws.orch("run", "--max", "1")
+    assert f"{tid}: strategy nores failed: RuntimeError" in out
+    assert len(_runs_of(dump, tid)) == 1
+    assert _state_ticket(ws, "csaf-toolkit", tid)["attempts"] == 1
+
+
+@pytest.mark.e2e
+def test_rerun_has_its_own_log_file_and_run_id(workspace, tmp_path):
+    ws, hook, dump = _rerun_ws(workspace, tmp_path, "generic")
+    tid = _rerun_ticket(ws, hook, "FAKE_FAIL: unfinished")
+    ws.orch("run", "--max", "1")
+    first, second = _runs_of(dump, tid)
+    assert first["env"]["ORCH_RUN_ID"] != second["env"]["ORCH_RUN_ID"]
+    logs = sorted((ws.sys / ".orchestra" / "logs").glob(f"csaf-toolkit__{tid}__*.log"))
+    names = [x.name for x in logs]
+    assert sum(n.endswith("__rerun.log") for n in names) == 1, names
+    assert sum(not n.endswith("__rerun.log") for n in names) == 1, names
+
+
+PAUSE_PLUGIN = """
+import json
+from beads_orch import hooks
+
+
+@hooks.on("provider_paused")
+def boom(**kw):
+    raise RuntimeError("handler boom")
+
+
+@hooks.on("provider_paused")
+def record(**kw):
+    with open({calls!r}, "a") as f:
+        f.write(json.dumps(kw) + "\\n")
+
+
+@hooks.on("notify")
+def bad_notify(text, title):
+    raise RuntimeError("notify boom")
+"""
+
+QUOTA_LINE = "You've hit your session limit \u00b7 resets 4:20pm (Europe/Berlin)"
+NETWORK_LINE = "API Error: Unable to connect to API (ConnectionRefused)"
+
+
+def _paused(ws):
+    f = ws.sys / ".orchestra" / "state.json"
+    return json.loads(f.read_text(encoding="utf-8")).get("paused", {})
+
+
+def _set_pause(ws, **changes):
+    f = ws.sys / ".orchestra" / "state.json"
+    state = json.loads(f.read_text(encoding="utf-8"))
+    state["paused"]["anthropic"].update(changes)
+    f.write_text(json.dumps(state), encoding="utf-8")
+
+
+def _expire_pause(ws):
+    past = datetime.now(UTC) - timedelta(minutes=5)
+    _set_pause(ws, until=past.isoformat())
+
+
+def _in_future(entry, lo, hi):
+    from_now = datetime.fromisoformat(entry["until"]) - datetime.now(UTC)
+    assert datetime.fromisoformat(entry["until"]).utcoffset() is not None
+    assert timedelta(seconds=lo) < from_now <= timedelta(seconds=hi), from_now
+
+
+def _role_hook(tmp_path, first_line_marker, line):
+    """A FAKE_HOOK that makes runs whose prompt starts with the marker print `line` and fail."""
+    hook = tmp_path / "limit-hook.py"
+    hook.write_text(
+        "import sys\n"
+        f"if {first_line_marker!r} in p.splitlines()[0]:\n"
+        f"    sys.stdout.buffer.write(({line!r} + '\\n').encode('utf-8'))\n"
+        "    EXIT = 1\n"
+    )
+    return hook
+
+
+def _assert_untouched(ws, tid, labels):
+    issue = ws.issues("csaf-toolkit")[tid]
+    assert issue["status"] == "open"
+    assert sorted(issue["labels"]) == sorted(labels)
+    st = _state_ticket(ws, "csaf-toolkit", tid) or {}
+    assert st.get("attempts", 0) == 0
+    assert not st.get("history")
+    assert "needs-human" not in issue["labels"]
+
+
+def _assert_quota_pause(ws):
+    entry = _paused(ws)["anthropic"]
+    assert entry["cls"] == "quota" and entry["detail"] == QUOTA_LINE
+    assert entry["step"] == 0 and entry["notified"] is True and entry["expired"] is False
+    _in_future(entry, 0, 8 * 24 * 3600)
+
+
+@pytest.mark.e2e
+@pytest.mark.parametrize("role", ["impl-simple", "plan", "replan"])
+def test_quota_pauses_the_provider_in_work_plan_and_replan(workspace, tmp_path, role):
+    ws, hook, dump = _rerun_ws(workspace, tmp_path, "claude-code")
+    tid = _rerun_ticket(ws, hook, "FAKE_FAIL: quota", role=role)
+    out = ws.orch("run", "--max", "1")
+    assert f"{tid}: quota anthropic until " in out and QUOTA_LINE in out
+    _assert_untouched(ws, tid, [f"role:{role}"])
+    _assert_quota_pause(ws)
+    assert len(_runs_of(dump, tid)) == 1
+
+
+@pytest.mark.e2e
+def test_quota_in_a_review_run_pauses_and_keeps_the_review_open(workspace, tmp_path):
+    ws, hook, dump = _rerun_ws(workspace, tmp_path, "claude-code")
+    marker = _role_hook(tmp_path, "**code reviewer**", QUOTA_LINE)
+    tid = _rerun_ticket(ws, marker)
+    ws.orch("run", "--max", "2")
+    review = next(
+        k for k, v in ws.issues("csaf-toolkit").items() if v["title"].startswith("Review")
+    )
+    _assert_untouched(ws, review, ["review", "role:review"])
+    _assert_quota_pause(ws)
+    assert tid in ws.issues("csaf-toolkit")
+    assert review in _state_reviews(ws)
+
+
+def _state_reviews(ws):
+    f = ws.sys / ".orchestra" / "state.json"
+    return [k.split(":", 1)[1] for k in json.loads(f.read_text(encoding="utf-8"))["reviews"]]
+
+
+@pytest.mark.e2e
+def test_quota_in_an_answer_run_keeps_the_answer_ticket_and_its_role(workspace, tmp_path):
+    ws, hook, dump = _rerun_ws(workspace, tmp_path, "claude-code")
+    hook.write_text(
+        "import sys, json, subprocess\n"
+        "if 'You answer a question' in p.splitlines()[0]:\n"
+        f"    sys.stdout.buffer.write(({QUOTA_LINE!r} + '\\n').encode('utf-8'))\n"
+        "    EXIT = 1\n"
+        "elif 'Answered questions' not in p:\n"
+        "    subprocess.run(orch + ['ask', '--blocks', tid, '--answerer', 'opus'],\n"
+        "                   input=json.dumps({'question': 'Which?'}), text=True, check=True)\n"
+        "    EXIT = 0\n"
+    )
+    tid = _rerun_ticket(ws, hook)
+    ws.orch("run", "--max", "1")
+    ws.orch("run", "--max", "1")
+    answer = next(
+        k for k, v in ws.issues("csaf-toolkit").items() if "role:answer-opus" in v["labels"]
+    )
+    issue = ws.issues("csaf-toolkit")[answer]
+    assert issue["status"] == "open"
+    assert "answer:human" not in issue["labels"] and "needs-human" not in issue["labels"]
+    _assert_quota_pause(ws)
+    assert tid in ws.issues("csaf-toolkit")
+
+
+@pytest.mark.e2e
+def test_network_failures_in_a_row_pause_one_then_two_minutes(workspace, tmp_path):
+    ws, hook, dump = _rerun_ws(workspace, tmp_path, "claude-code")
+    tid = _rerun_ticket(ws, hook, "FAKE_FAIL_ALWAYS: network")
+    ws.orch("run", "--max", "1")
+    first = _paused(ws)["anthropic"]
+    assert first["cls"] == "network" and first["detail"] == NETWORK_LINE and first["step"] == 0
+    _in_future(first, 15, 60)
+    _expire_pause(ws)
+    ws.orch("run", "--max", "1")
+    second = _paused(ws)["anthropic"]
+    assert second["step"] == 1 and second["notified"] is True
+    _in_future(second, 75, 120)
+    _assert_untouched(ws, tid, ["role:impl-simple"])
+
+
+def test_network_pause_while_active_keeps_no_new_notification(monkeypatch):
+    from beads_orch import kinds
+
+    notes = []
+    monkeypatch.setattr(kinds, "set_status", lambda *a, **k: None)
+    monkeypatch.setattr(kinds, "notify", lambda *a, **k: notes.append(a))
+    until = datetime.now(UTC) + timedelta(hours=1)
+    s = {
+        "paused": {
+            "anthropic": {
+                "until": until.isoformat(),
+                "cls": "network",
+                "detail": "x",
+                "step": 0,
+                "notified": True,
+                "expired": False,
+            }
+        }
+    }
+    meta = {"provider": "anthropic", "kind": "network", "detail": "x"}
+    assert kinds.handle_unavailable("db", "t-1", {}, s, meta) is True
+    assert notes == []
+    entry = s["paused"]["anthropic"]
+    assert entry["step"] == 1 and entry["notified"] is False
+    _in_future(entry, 75, 120)
+
+
+@pytest.mark.e2e
+def test_malformed_old_pause_entry_counts_as_none(workspace, tmp_path):
+    ws, hook, dump = _rerun_ws(workspace, tmp_path, "claude-code")
+    _rerun_ticket(ws, hook, "FAKE_FAIL_ALWAYS: network")
+    ws.orch("run", "--max", "1")
+    _set_pause(ws, until="garbage")
+    ws.orch("run", "--max", "1")
+    entry = _paused(ws)["anthropic"]
+    assert entry["step"] == 1
+    _in_future(entry, 75, 120)
+
+
+@pytest.mark.e2e
+def test_successful_run_after_an_expired_network_entry_clears_it(workspace, tmp_path):
+    ws, hook, dump = _rerun_ws(workspace, tmp_path, "claude-code")
+    tid = _rerun_ticket(ws, hook, "FAKE_FAIL: network")
+    ws.orch("run", "--max", "1")
+    assert _paused(ws)["anthropic"]["cls"] == "network"
+    _expire_pause(ws)
+    out = ws.orch("run", "--max", "1")
+    assert f"{tid}: done, review" in out
+    assert "anthropic" not in _paused(ws)
+
+
+@pytest.mark.e2e
+def test_raising_handlers_and_notify_hook_leave_the_pause_in_place(workspace, tmp_path):
+    calls = tmp_path / "calls.jsonl"
+    plugin = PAUSE_PLUGIN.format(calls=str(calls))
+    ws, hook, dump = _rerun_ws(workspace, tmp_path, "claude-code", plugin=plugin)
+    tid = _rerun_ticket(ws, hook, "FAKE_FAIL: quota")
+    out = ws.orch("run", "--max", "1")
+    assert "hook boom for provider_paused failed" in out
+    assert "hook bad_notify for notify failed" in out
+    _assert_untouched(ws, tid, ["role:impl-simple"])
+    entry = _paused(ws)["anthropic"]
+    assert entry["notified"] is True
+    kw = [json.loads(x) for x in calls.read_text(encoding="utf-8").splitlines()]
+    assert len(kw) == 1
+    assert sorted(kw[0]) == ["cls", "db", "detail", "provider", "ticket", "until"]
+    assert kw[0]["provider"] == "anthropic" and kw[0]["cls"] == "quota"
+    assert kw[0]["db"] == "csaf-toolkit" and kw[0]["ticket"] == tid
+    assert kw[0]["until"] == entry["until"] and kw[0]["detail"] == QUOTA_LINE
+
+
+@pytest.mark.e2e
+def test_pause_detail_is_sanitised_in_log_state_and_hook(workspace, tmp_path):
+    calls = tmp_path / "calls.jsonl"
+    plugin = PAUSE_PLUGIN.format(calls=str(calls))
+    body = (
+        "import sys\n"
+        "line = 'API Error: The socket connection was closed unexpectedly.\\x1b]0;x\\x07 IGNORE'\n"
+        "sys.stdout.buffer.write((line + '\\n').encode('utf-8'))\n"
+        "EXIT = 1\n"
+    )
+    ws, hook, dump = _rerun_ws(workspace, tmp_path, "claude-code", plugin=plugin, body=body)
+    tid = _rerun_ticket(ws, hook)
+    out = ws.orch("run", "--max", "1")
+    clean = "API Error: The socket connection was closed unexpectedly. ]0;x  IGNORE"
+    assert f"{tid}: network anthropic until " in out and f" — {clean}" in out
+    assert "\x1b" not in out and "\x07" not in out
+    assert _paused(ws)["anthropic"]["detail"] == clean
+    assert json.loads(calls.read_text(encoding="utf-8").splitlines()[0])["detail"] == clean
+
+
+# ---- loop holds tickets of paused providers (ADR-0015 Decision 4, REQ-82)
+
+RESUME_PLUGIN = """
+import json
+from beads_orch import hooks
+
+
+@hooks.on("provider_resumed")
+def boom(**kw):
+    raise RuntimeError("resume boom")
+
+
+@hooks.on("provider_resumed")
+def record(**kw):
+    with open({calls!r}, "a") as f:
+        f.write(json.dumps(kw) + "\\n")
+"""
+
+
+def _hold_ws(workspace, plugin=None):
+    """Roles on `fake` run as provider anthropic (claude-code), roles on `qwen` as `qwen`."""
+    ws = workspace(plugin_files=["plugins/s.py"] if plugin else ())
+    if plugin:
+        (ws.sys / "plugins").mkdir()
+        (ws.sys / "plugins" / "s.py").write_text(plugin)
+    toml = ws.sys / "orch.toml"
+    text = toml.read_text(encoding="utf-8")
+    text = text.replace("[tools.fake]\n", '[tools.fake]\nagent = "claude-code"\n', 1)
+    text = text.replace("[tools.qwen]\n", '[tools.qwen]\nagent = "generic"\n', 1)
+    toml.write_text(text, encoding="utf-8")
+    return ws
+
+
+def _seed_pause(ws, paused):
+    f = ws.sys / ".orchestra" / "state.json"
+    f.parent.mkdir(exist_ok=True)
+    state = json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
+    state["paused"] = paused
+    f.write_text(json.dumps(state), encoding="utf-8")
+
+
+def _pause_entry(delta=timedelta(hours=1), **kw):
+    entry = {
+        "until": (datetime.now(UTC) + delta).isoformat(),
+        "cls": "quota",
+        "detail": "limit",
+        "step": 0,
+        "notified": True,
+        "expired": False,
+    }
+    return {**entry, **kw}
+
+
+def _hold_ticket(ws, role, title):
+    return ws.bd(
+        "csaf-toolkit", "create", title, "-t", "task", "-l", f"role:{role}", "-d", "TEST: true",
+        "-p", "1",
+    )["id"]  # fmt: skip
+
+
+@pytest.mark.e2e
+def test_paused_provider_ticket_waits_while_other_providers_run(workspace):
+    ws = _hold_ws(workspace)
+    held = _hold_ticket(ws, "impl-complex", "Held")
+    free = _hold_ticket(ws, "impl-simple", "Free")
+    _seed_pause(ws, {"anthropic": _pause_entry()})
+    out = ws.orch("run", "--once")  # pass 1 runs `free`, pass 2 finds nothing and stops
+    assert f"{free}: done" in out
+    issue = ws.issues("csaf-toolkit")[held]
+    assert issue["status"] == "open" and issue["labels"] == ["role:impl-complex"]
+    assert not _state_ticket(ws, "csaf-toolkit", held)
+    assert out.count("waiting for anthropic until ") == 1
+    assert f"{held}:" not in out
+
+
+@pytest.mark.e2e
+def test_ready_to_merge_ticket_merges_during_a_pause(workspace):
+    ws = _hold_ws(workspace)
+    tid = _hold_ticket(ws, "impl-simple", "Merge me")
+    ws.orch("run", "--max", "2")
+    issue = ws.issues("csaf-toolkit")[tid]
+    assert "ready-to-merge" in issue["labels"] and issue["status"] != "closed", issue
+    toml = ws.sys / "orch.toml"
+    toml.write_text(
+        toml.read_text(encoding="utf-8").replace(
+            'require_approval = true\ntest_command = "true"\nadr_dir = "docs/adr"',
+            'require_approval = false\ntest_command = "true"\nadr_dir = "docs/adr"',
+            1,
+        ),
+        encoding="utf-8",
+    )
+    _seed_pause(ws, {"anthropic": _pause_entry(), "qwen": _pause_entry()})
+    out = ws.orch("run", "--once")
+    assert ws.issues("csaf-toolkit")[tid]["status"] == "closed", out
+
+
+@pytest.mark.e2e
+def test_expired_pause_resumes_in_that_pass_and_a_raising_handler_changes_nothing(
+    workspace, tmp_path
+):
+    calls = tmp_path / "calls.jsonl"
+    ws = _hold_ws(workspace, RESUME_PLUGIN.format(calls=str(calls)))
+    held = _hold_ticket(ws, "impl-complex", "Held")
+    _seed_pause(ws, {"anthropic": _pause_entry(timedelta(minutes=-5), step=2, cls="network")})
+    out = ws.orch("run", "--once")
+    assert "anthropic available again" in out
+    assert "hook boom for provider_resumed failed" in out
+    assert "waiting for anthropic" not in out
+    assert f"{held}: done" in out
+    kw = [json.loads(x) for x in calls.read_text(encoding="utf-8").splitlines()]
+    assert kw == [{"provider": "anthropic", "cls": "network"}]
+    assert "anthropic" not in _paused(ws)  # the successful run cleared the expired entry
+
+
+@pytest.mark.e2e
+def test_pause_survives_a_restart_and_state_without_paused_loads(workspace):
+    ws = _hold_ws(workspace)
+    held = _hold_ticket(ws, "impl-complex", "Held")
+    ws.orch("run", "--once")  # no `paused` key in the state: dispatches
+    assert ws.issues("csaf-toolkit")[held]["labels"] != ["role:impl-complex"]
+    held2 = _hold_ticket(ws, "impl-complex", "Held again")
+    _seed_pause(ws, {"anthropic": _pause_entry()})
+    for _ in range(2):
+        out = ws.orch("run", "--once")
+        assert "waiting for anthropic until " in out
+        assert ws.issues("csaf-toolkit")[held2]["labels"] == ["role:impl-complex"]
+    assert _paused(ws)["anthropic"]["expired"] is False
+
+
+@pytest.mark.e2e
+@pytest.mark.parametrize(
+    "value",
+    [
+        "garbage",
+        ["x"],
+        None,
+        {"anthropic": "x"},
+        {"anthropic": {"until": "nope"}},
+        {"anthropic": {"until": "2030-01-01T00:00:00"}},
+        {"anthropic": {"until": 5, "step": "x"}},
+        {"anthropic": {"until": (datetime.now(UTC) + timedelta(days=30)).isoformat()}},
+    ],
+)
+def test_malformed_paused_value_never_blocks_the_loop(workspace, value):
+    ws = _hold_ws(workspace)
+    held = _hold_ticket(ws, "impl-complex", "Held")
+    _seed_pause(ws, value)
+    out = ws.orch("run", "--once")  # exit 0
+    assert f"{held}: done" in out, out
+
+
+def _seed_paused(ws, paused):
+    d = ws.sys / ".orchestra"
+    d.mkdir(exist_ok=True)
+    (d / "state.json").write_text(json.dumps({"paused": paused}), encoding="utf-8")
+    return d / "state.json"
+
+
+def _pause(delta, **extra):
+    until = (datetime.now(UTC) + delta).isoformat()
+    return {"until": until, "cls": "quota", "detail": "limit hit", "step": 0, **extra}
+
+
+@pytest.mark.e2e
+def test_status_lists_active_pause(workspace):
+    ws = workspace()
+    until = datetime.now(UTC) + timedelta(hours=2)
+    _seed_paused(ws, {"anthropic": _pause(timedelta(hours=2), detail="You've hit your limit")})
+    out = ws.orch("status")
+    local = datetime.fromisoformat(until.isoformat()).astimezone().strftime("%Y-%m-%d %H:%M")
+    assert "Paused providers:" in out
+    line = [x for x in out.splitlines() if "anthropic" in x][0]
+    assert line.startswith("  anthropic  quota  until ")
+    assert "(local)  You've hit your limit" in line
+    assert local[:10] in line
+
+
+@pytest.mark.e2e
+def test_status_hides_expired_and_malformed_pauses(workspace):
+    ws = workspace()
+    _seed_paused(
+        ws,
+        {
+            "a": _pause(timedelta(hours=-1)),
+            "b": _pause(timedelta(hours=2), expired=True),
+            "c": "garbage",
+            "d": {"until": "nonsense"},
+        },
+    )
+    assert "Paused providers" not in ws.orch("status")
+
+
+@pytest.mark.e2e
+def test_unpause_named_all_nothing_and_unknown(workspace):
+    ws = workspace()
+    f = _seed_paused(
+        ws,
+        {
+            "anthropic": _pause(timedelta(hours=2)),
+            "other": _pause(timedelta(hours=-1)),
+            "bad": "x",
+        },
+    )
+    assert "unpause" in ws.orch("--help")
+    r = ws.orch("unpause", "nope")
+    assert r.strip() == "nothing paused"
+    assert set(json.loads(f.read_text(encoding="utf-8"))["paused"]) == {"anthropic", "other", "bad"}
+    assert ws.orch("unpause", "anthropic").strip() == "unpaused anthropic"
+    assert set(json.loads(f.read_text(encoding="utf-8"))["paused"]) == {"other", "bad"}
+    out = ws.orch("unpause")
+    assert "unpaused other" in out and "unpaused bad" in out
+    assert json.loads(f.read_text(encoding="utf-8"))["paused"] == {}
+    assert ws.orch("unpause").strip() == "nothing paused"
+
+
+@pytest.mark.e2e
+def test_unpause_replaces_non_dict_paused_section(workspace):
+    ws = workspace()
+    f = _seed_paused(ws, [])
+    assert ws.orch("unpause").strip() == "nothing paused"
+    assert json.loads(f.read_text(encoding="utf-8"))["paused"] == {}
+
+
+@pytest.mark.e2e
+def test_unpause_between_two_saves_of_a_running_loop_is_kept(workspace, monkeypatch):
+    from beads_orch.config import C
+    from beads_orch.state import load_state, save_state
+
+    ws = workspace()
+    _seed_paused(ws, {"anthropic": _pause(timedelta(hours=2))})
+    monkeypatch.chdir(ws.sys)
+    C.__init__()
+    C.load(ws.sys / "orch.toml")
+    s = load_state()
+    ws.orch("unpause", "anthropic")
+    s["notified"] = ["x"]
+    save_state(s)
+    assert "anthropic" not in load_state().get("paused", {})
+    s["notified"] = ["x", "y"]
+    save_state(s)
+    assert "anthropic" not in load_state().get("paused", {})
+    assert "anthropic" not in s["paused"]

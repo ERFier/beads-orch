@@ -71,12 +71,21 @@ notes = ""
 # ---------------------------------------------------------------- tools
 # {prompt} is replaced by the prompt text. add_dir_flag is appended for each reference directory.
 # coauthor: the Co-Authored-By trailer for commits made with this tool.
+# Optional keys per tool (shown in the first tool below):
+#   agent    the agent strategy; default claude-code for a claude program, else generic
+#   provider tools of one provider pause together; default anthropic for claude-code, else the tool name
+#   family   informational model family; default claude for claude-code
+#   model    informational model name; no default
 
 [tools.claude-opus]
 cmd = ["claude", "-p", "{prompt}", "--model", "opus",
        "--permission-mode", "acceptEdits", "--allowedTools", "Bash,Read,Edit,Write,Glob,Grep"]
 add_dir_flag = "--add-dir"
 coauthor = "Claude Opus <noreply@anthropic.com>"
+# agent = "claude-code"  # strategy; default claude-code for a claude program, else generic
+# provider = "anthropic" # tools of one provider pause together
+# family = "claude"      # informational, shown in the start line and `orch status`
+# model = "opus"         # informational
 
 [tools.claude-opus-readonly]
 cmd = ["claude", "-p", "{prompt}", "--model", "opus",
@@ -90,8 +99,11 @@ cmd = ["claude", "-p", "{prompt}", "--model", "sonnet",
 add_dir_flag = "--add-dir"
 coauthor = "Claude Sonnet <noreply@anthropic.com>"
 
+# codex-cli 0.160 or later is required. codex runs without its own
+# sandbox and without approval prompts; its isolation is the ticket's worktree, the scrubbed
+# agent environment and the container or VM the dispatcher runs in (ADR-0016).
 [tools.codex]
-cmd = ["codex", "exec", "--full-auto", "{prompt}"]
+cmd = ["codex", "exec", "--dangerously-bypass-approvals-and-sandbox", "{prompt}"]
 coauthor = "OpenAI Codex <noreply@openai.com>"
 
 # ---------------------------------------------------------------- repo roles
@@ -118,6 +130,7 @@ notes = "architect"
 level = "repo"
 kind = "work"
 tool = "claude-opus"
+# tools = ["claude-opus", "codex"]  # alternatives on the same tier, preferred first; exclusive with tool
 prompt = "architect.md"
 reference = "none"
 notes = "architect"

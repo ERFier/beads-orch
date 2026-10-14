@@ -1,4 +1,4 @@
-"""Extension points: ticket kinds and event hooks, plus plugin loading.
+"""Extension points: ticket kinds, agent strategies and event hooks, plus plugin loading.
 
 A plugin is a Python module or file listed in orch.toml under [plugins]. It
 registers behaviour with the decorators below; see docs/extending.md.
@@ -10,13 +10,28 @@ import importlib
 import importlib.util
 from collections.abc import Callable
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from .config import C
 from .util import log
 
+if TYPE_CHECKING:
+    from .strategies import Strategy
+
 KINDS: dict[str, Callable] = {}
+STRATEGIES: dict[str, Strategy] = {}
 HOOKS: dict[str, list[Callable]] = {}
-EVENTS = {"merged", "answered", "needs_human", "delegated", "notify", "ticket_done", "gate_flaky"}
+EVENTS = {
+    "merged",
+    "answered",
+    "needs_human",
+    "delegated",
+    "notify",
+    "ticket_done",
+    "gate_flaky",
+    "provider_paused",
+    "provider_resumed",
+}
 _loaded = False
 
 
@@ -29,6 +44,16 @@ def kind(name: str):
     def deco(fn):
         KINDS[name] = fn
         return fn
+
+    return deco
+
+
+def strategy(name: str):
+    """Register a Strategy subclass under name; a second registration replaces the first."""
+
+    def deco(cls):
+        STRATEGIES[name] = cls()
+        return cls
 
     return deco
 

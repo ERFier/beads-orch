@@ -1,7 +1,22 @@
 #!/usr/bin/env python3
 """Fake coding agent for the tests: recognises the role by the prompt's first line."""
-import sys, re, json, subprocess, os, time, shutil, runpy
+import sys, re, json, subprocess, os, time, shutil, runpy, tempfile
 p = sys.argv[sys.argv.index("-p") + 1]
+store = os.path.join(tempfile.gettempdir(), "orch-fake-sessions")
+def flag(name):
+    i = sys.argv.index(name) + 1 if name in sys.argv else 0
+    return sys.argv[i] if i and i < len(sys.argv) else None
+resumed, resume_msg = False, None
+if flag("--resume"):  # session resume: behave as for the stored first prompt
+    sid = flag("--resume")
+    try:
+        stored = open(os.path.join(store, sid), encoding="utf-8").read()
+    except OSError:
+        print(f"fake agent: unknown session {sid}", file=sys.stderr); sys.exit(1)
+    resume_msg, p, resumed = p, stored, True
+elif flag("--session-id"):
+    os.makedirs(store, exist_ok=True)
+    open(os.path.join(store, flag("--session-id")), "w", encoding="utf-8").write(p)
 tid = os.environ["ORCH_TICKET"]; db = os.environ["ORCH_DB"]
 orch = [shutil.which("orch-agent") or "orch-agent"]
 cur = re.search(r"# Ticket (\S+): (.*)", p); ctid, title = (cur.group(1), cur.group(2)) if cur else ("", "")
@@ -36,6 +51,27 @@ if hook:  # scripted behaviour for tests; a global EXIT skips the role handling
     g = runpy.run_path(hook.group(1), init_globals={"p": p, "tid": tid, "db": db, "orch": orch})
     if "EXIT" in g:
         sys.exit(g["EXIT"])
+LIMIT_LINES = {
+    "quota": "You've hit your session limit \u00b7 resets 4:20pm (Europe/Berlin)",
+    "network": "API Error: Unable to connect to API (ConnectionRefused)",
+}
+fail = re.search(r"FAKE_FAIL(_ALWAYS)?:\s*(unfinished|protocol|quota|network)\b", p)
+if fail:  # a scripted failure on the first run of a ticket (or on every run with _ALWAYS)
+    import hashlib
+    key = hashlib.sha256((os.environ["ORCH_AGENT_CONFIG"] + db + tid).encode()).hexdigest()
+    os.makedirs(store, exist_ok=True)
+    marker = os.path.join(store, "first-" + key)
+    seen = os.path.exists(marker)
+    open(marker, "w").close()
+    if fail.group(1) or not seen:
+        if fail.group(2) in LIMIT_LINES:
+            sys.stdout.buffer.write((LIMIT_LINES[fail.group(2)] + "\n").encode("utf-8"))
+            sys.exit(1)
+        if fail.group(2) == "unfinished":
+            print("I'll wait for the background task's completion notification.")
+        else:
+            open(".orch-result.json", "wb").write(b'{"status": "done", "summary": "a\x1fb"}')
+        sys.exit(0)
 first = p.splitlines()[0]
 spec = spec_info()
 retry = "Findings you must address" in p

@@ -6,7 +6,18 @@ import os
 
 import pytest
 
-from beads_orch.config import DEFAULT_GATE_SHELL, C, Config, ConfigError, is_system_level
+from beads_orch import config as config_mod
+from beads_orch.config import (
+    DEFAULT_GATE_SHELL,
+    C,
+    Config,
+    ConfigError,
+    _check_role_tools,
+    is_system_level,
+    role_tools,
+    tool_provider,
+    tool_strategy,
+)
 
 BASE = """
 {general}
@@ -116,3 +127,267 @@ def test_is_system_level_false_for_repo_level(tmp_path):
 def test_is_system_level_false_without_level_key(tmp_path):
     _load_level(tmp_path, "")
     assert is_system_level("sys") is False
+
+
+# ---------------------------------------------------------------- tool keys
+
+
+def tools_cfg(tmp_path, body):
+    p = write(tmp_path)
+    p.write_text(p.read_text(encoding="utf-8") + body, encoding="utf-8")
+    return p
+
+
+@pytest.mark.parametrize(
+    "cmd, expected",
+    [
+        (["claude", "-p", "{prompt}", "--model", "opus"], "claude-code"),
+        (["/usr/local/bin/claude", "-p"], "claude-code"),
+        (["C:\\tools\\claude.exe", "-p"], "claude-code"),
+        (["claude.EXE"], "claude-code"),
+        (["codex", "exec", "{prompt}"], "codex"),
+        (["/usr/bin/codex", "exec"], "codex"),
+        (["C:\\x\\codex.EXE", "exec"], "codex"),
+        (["C:\\x\\CODEX.EXE", "exec"], "codex"),
+        (["codex-wrapper"], "generic"),
+        (["codexx"], "generic"),
+        (["opencode", "run", "{prompt}"], "generic"),
+        (["agent", "-p", "{prompt}"], "generic"),
+    ],
+)
+def test_tool_strategy_default(tmp_path, cmd, expected):
+    cfg = Config().load(tools_cfg(tmp_path, f"\n[tools.t]\ncmd = {cmd!r}\n".replace("'", '"')))
+    assert cfg.tools["t"]["cmd"] == cmd
+    assert tool_strategy("t", cfg) == expected
+
+
+def test_tool_strategy_explicit_and_global(tmp_path):
+    p = tools_cfg(tmp_path, '\n[tools.t]\ncmd = ["claude"]\nagent = "generic"\n')
+    cfg = Config().load(p)
+    assert tool_strategy("t", cfg) == "generic"
+    assert tool_provider("t", cfg) is None
+
+
+def test_tool_strategy_explicit_generic_on_codex(tmp_path):
+    cfg = Config().load(tools_cfg(tmp_path, '\n[tools.t]\ncmd = ["codex"]\nagent = "generic"\n'))
+    assert tool_strategy("t", cfg) == "generic"
+
+
+def test_tool_provider_value(tmp_path):
+    cfg = Config().load(tools_cfg(tmp_path, '\n[tools.t]\ncmd = ["x"]\nprovider = "acme"\n'))
+    assert tool_provider("t", cfg) == "acme"
+
+
+def test_tool_strategy_without_cmd(tmp_path):
+    cfg = Config().load(tools_cfg(tmp_path, "\n[tools.t]\n"))
+    assert tool_strategy("t", cfg) == "generic"
+
+
+def test_config_without_tools_loads(tmp_path):
+    assert Config().load(write(tmp_path)).tools == {}
+
+
+@pytest.mark.parametrize(
+    ("cmd", "word"),
+    [
+        ('["codex", "exec", "resume", "--last", "{prompt}"]', "resume"),
+        ('["codex", "exec", "resume", "{prompt}"]', "resume"),
+        ('["codex", "exec", "--last", "{prompt}"]', "--last"),
+        ('["/opt/codex.exe", "exec", "--last", "{prompt}"]', "--last"),
+    ],
+)
+def test_codex_resume_forms_refused(tmp_path, cmd, word):
+    p = tools_cfg(tmp_path, f"\n[tools.cx]\ncmd = {cmd}\n")
+    with pytest.raises(ConfigError, match=r"\[tools\.cx\] cmd must not contain " + word):
+        Config().load(p)
+
+
+def test_codex_resume_refused_for_explicit_codex_agent(tmp_path):
+    p = tools_cfg(tmp_path, '\n[tools.cx]\ncmd = ["wrapper", "--last"]\nagent = "codex"\n')
+    with pytest.raises(ConfigError, match=r"\[tools\.cx\].*--last"):
+        Config().load(p)
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        '["codex", "exec", "resume", "--last", "{prompt}"]',
+        '["wrapper", "exec", "--last", "{prompt}"]',
+    ],
+)
+def test_codex_resume_forms_load_with_generic_agent(tmp_path, cmd):
+    p = tools_cfg(tmp_path, f'\n[tools.cx]\ncmd = {cmd}\nagent = "generic"\n')
+    assert Config().load(p).tools["cx"]["cmd"][-1] == "{prompt}"
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        '["codex", "exec", "--dangerously-bypass-approvals-and-sandbox", "{prompt}"]',
+        '["codex", "exec", "resumed", "--last=1", "please resume {prompt}"]',
+        '["codex", "exec", 5, "{prompt}"]',
+    ],
+)
+def test_codex_cmd_without_resume_form_loads(tmp_path, cmd):
+    cfg = Config().load(tools_cfg(tmp_path, f"\n[tools.cx]\ncmd = {cmd}\n"))
+    assert tool_strategy("cx", cfg) == "codex"
+
+
+def test_continue_still_refused_for_claude_code(tmp_path):
+    p = tools_cfg(tmp_path, '\n[tools.cl]\ncmd = ["claude", "--continue"]\n')
+    with pytest.raises(ConfigError, match=r"cmd must not contain --continue"):
+        Config().load(p)
+
+
+@pytest.mark.parametrize(
+    "flag", ["--session-id", "--resume", "-r", "--continue", "-c", "--session-id=x", "--resume=x"]
+)
+def test_session_flags_refused_for_claude_code(tmp_path, flag):
+    p = tools_cfg(tmp_path, f'\n[tools.cl]\ncmd = ["claude", "-p", "{flag}"]\n')
+    with pytest.raises(
+        ConfigError, match=r"\[tools\.cl\] cmd must not contain " + flag.split("=")[0]
+    ):
+        Config().load(p)
+    p = tools_cfg(tmp_path, f'\n[tools.cl]\ncmd = ["claude", "{flag}"]\nagent = "generic"\n')
+    Config().load(p)
+
+
+def test_non_string_cmd_elements_ignored(tmp_path):
+    Config().load(tools_cfg(tmp_path, '\n[tools.cl]\ncmd = ["claude", 1]\n'))
+
+
+@pytest.mark.parametrize(
+    "key, value", [("agent", "1"), ("agent", '""'), ("provider", "[]"), ("provider", '""')]
+)
+def test_bad_agent_provider_rejected(tmp_path, key, value):
+    p = tools_cfg(tmp_path, f'\n[tools.t]\ncmd = ["x"]\n{key} = {value}\n')
+    with pytest.raises(ConfigError, match=rf"\[tools\.t\] {key} must be a non-empty string"):
+        Config().load(p)
+
+
+def test_reload_runs_post_load_checks(tmp_path, capsys, monkeypatch):
+    p = write(tmp_path)
+    cfg = Config().load(p)
+
+    def check(c):
+        if "t" in c.tools:
+            raise ConfigError("nope")
+
+    monkeypatch.setattr(config_mod, "POST_LOAD_CHECKS", [check])
+    p.write_text(p.read_text(encoding="utf-8") + '\n[tools.t]\ncmd = ["x"]\n', encoding="utf-8")
+    os.utime(p, ns=(1, cfg._mtime_ns + 10**9))
+    cfg.reload_if_changed()
+    assert "config reload failed: nope" in capsys.readouterr().out
+    assert cfg.tools == {}
+
+
+def test_reload_rejects_invalid_agent(tmp_path, capsys):
+    p = write(tmp_path)
+    cfg = Config().load(p)
+    p.write_text(
+        p.read_text(encoding="utf-8") + '\n[tools.t]\ncmd = ["x"]\nagent = ""\n', encoding="utf-8"
+    )
+    os.utime(p, ns=(1, cfg._mtime_ns + 10**9))
+    cfg.reload_if_changed()
+    assert "config reload failed" in capsys.readouterr().out
+    assert cfg.tools == {}
+
+
+def test_reload_rejects_unknown_strategy(tmp_path, capsys):
+    from beads_orch import strategies  # noqa: F401  (registers the post-load check)
+
+    tool = '\n[tools.fake]\ncmd = ["agent"]\n'
+    p = write(tmp_path)
+    p.write_text(p.read_text(encoding="utf-8") + tool, encoding="utf-8")
+    cfg = Config().load(p)
+    old = os.stat(p).st_mtime_ns
+    p.write_text(p.read_text(encoding="utf-8") + 'agent = "cursor"\n', encoding="utf-8")
+    os.utime(p, ns=(old + 10**9, old + 10**9))
+    cfg.reload_if_changed()
+    assert "config reload failed" in capsys.readouterr().out
+    assert "agent" not in cfg.tools["fake"]
+
+
+# ---------------------------------------------------------------- role tools
+
+
+def test_role_tools_forms_and_copy():
+    rc = {"tools": ["a", "b"]}
+    out = role_tools(rc)
+    assert out == ["a", "b"]
+    out.append("c")
+    assert rc == {"tools": ["a", "b"]}
+    assert role_tools({"tool": "a"}) == ["a"]
+    assert role_tools({}) == []
+    assert role_tools({"tool": ""}) == []
+
+
+ROLE_TOOLS_BODY = '\n[tools.a]\ncmd = ["a"]\n[tools.b]\ncmd = ["b"]\n'
+
+BAD_ROLE_TOOLS = [
+    ('tool = "a"\ntools = ["b"]', "sets both tool and tools; use one"),
+    ("tools = []", "tools must be a non-empty list of tool names, got []"),
+    ('tools = "codex"', "tools must be a non-empty list of tool names, got 'codex'"),
+    ('tools = ["a", 1]', "tools must be a non-empty list of tool names, got ['a', 1]"),
+    ('tools = [""]', "tools must be a non-empty list of tool names, got ['']"),
+    ('tools = ["nope"]', "tools names an undefined tool 'nope'"),
+    ('tools = ["a", "b", "a"]', "tools lists 'a' twice"),
+    ("tools = {a = 1}", "tools must be a non-empty list of tool names, got {'a': 1}"),
+    ('tools = [["a"]]', "tools must be a non-empty list of tool names, got [['a']]"),
+    ('tool = ""\ntools = ["a"]', "sets both tool and tools; use one"),
+]
+
+
+def _roles_cfg(tmp_path, role_body):
+    p = write(tmp_path)
+    p.write_text(
+        p.read_text(encoding="utf-8") + f"[roles.r1]\n{role_body}\n" + ROLE_TOOLS_BODY,
+        encoding="utf-8",
+    )
+    return p
+
+
+@pytest.mark.parametrize(("body", "message"), BAD_ROLE_TOOLS)
+def test_bad_role_tools_rejected_at_load(tmp_path, body, message):
+    with pytest.raises(ConfigError) as e:
+        Config().load(_roles_cfg(tmp_path, body))
+    assert f"orch.toml: [roles.r1] {message}" == str(e.value)
+
+
+def test_role_tools_valid_and_undefined_single_tool_loads(tmp_path):
+    cfg = Config().load(_roles_cfg(tmp_path, 'tools = ["a", "b"]'))
+    assert role_tools(cfg.roles["r1"]) == ["a", "b"]
+    cfg = Config().load(_roles_cfg(tmp_path, 'tool = "ghost"'))
+    assert role_tools(cfg.roles["r1"]) == ["ghost"]
+
+
+def test_check_role_tools_skips_non_dict_roles():
+    _check_role_tools({"x": "nope", "y": {"tool": "a"}}, {})
+
+
+def test_reload_rejects_bad_role_tools(tmp_path, capsys):
+    p = _roles_cfg(tmp_path, 'tools = ["a"]')
+    cfg = Config().load(p)
+    old_roles = cfg.roles
+    _roles_cfg(tmp_path, 'tools = ["nope"]')
+    os.utime(p, ns=(1, cfg._mtime_ns + 10**9))
+    cfg.reload_if_changed()
+    assert "config reload failed" in capsys.readouterr().out
+    assert cfg.roles is old_roles
+    assert cfg.roles["r1"]["tools"] == ["a"]
+
+
+def test_req83_a_role_tools_docstring_cases_and_copy_of_roles():
+    """REQ-83 (a): the three forms, and mutating the result leaves `cfg.roles` unchanged."""
+    assert role_tools({"tools": ["a", "b"]}) == ["a", "b"]
+    assert role_tools({"tool": "a"}) == ["a"]
+    assert role_tools({}) == []
+
+
+def test_req83_a_mutating_role_tools_result_leaves_loaded_roles_unchanged(tmp_path):
+    cfg = Config().load(_roles_cfg(tmp_path, 'tools = ["a", "b"]'))
+    out = role_tools(cfg.roles["r1"])
+    out.append("c")
+    out.clear()
+    assert cfg.roles["r1"]["tools"] == ["a", "b"]
+    assert role_tools(cfg.roles["r1"]) == ["a", "b"]
