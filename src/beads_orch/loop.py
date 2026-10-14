@@ -28,7 +28,7 @@ from .beads import (
     role_of,
     set_status,
 )
-from .config import C, all_dbs, key, level_of
+from .config import C, all_dbs, key, level_of, role_tools
 from .gitops import (
     MERGE_HOLD_KINDS,
     do_merge,
@@ -37,6 +37,7 @@ from .gitops import (
     reopen_after_merge_failure,
 )
 from .hooks import KINDS, emit, load_plugins
+from .kinds import choose_tool
 from .notify import notify
 from .state import load_state, pause_entries, save_state
 from .strategies import provider_of
@@ -223,7 +224,7 @@ def notify_human_tasks(s):
 _HELD: dict[tuple[str, str], tuple[str, ...]] = {}
 
 
-_WAITING: dict[str, str] = {}
+_WAITING: dict[tuple[str, ...], tuple[str, ...]] = {}
 AGENTLESS_KINDS = frozenset({"delegate", "openspec-archive"})
 
 
@@ -234,7 +235,8 @@ def _expire_pauses(s, now) -> None:
             continue
         s["paused"][p]["expired"] = True
         log(f"{p} available again")
-        _WAITING.pop(p, None)
+        for k in [k for k in _WAITING if p in k]:
+            del _WAITING[k]
         emit("provider_resumed", provider=p, cls=e["cls"])
 
 
@@ -252,16 +254,20 @@ def next_ticket(paused: frozenset[str] = frozenset(), paused_until: dict | None 
             role = role_of(i)
             if role in C.roles and C.roles[role].get("level", "repo") == level_of(db):
                 rc = C.roles[role]
+                tools = role_tools(rc)
                 if (
                     rc.get("kind") not in AGENTLESS_KINDS
-                    and rc.get("tool") in C.tools
-                    and provider_of(rc["tool"]) in paused
+                    and tools
+                    and choose_tool(tools, paused) is None
                 ):
-                    p = provider_of(rc["tool"])
-                    until = (paused_until or {}).get(p, "")
-                    if _WAITING.get(p) != until:
-                        _WAITING[p] = until
-                        log(f"waiting for {p} until {until}")
+                    provs = tuple(dict.fromkeys(provider_of(x) for x in tools))
+                    untils = tuple((paused_until or {}).get(p, "") for p in provs)
+                    if _WAITING.get(provs) != untils:
+                        _WAITING[provs] = untils
+                        shown = ", ".join(
+                            f"{p} until {u}" for p, u in zip(provs, untils, strict=True)
+                        )
+                        log(f"waiting for {shown}")
                     continue
                 if not is_epic(i):
                     if opened is None:
