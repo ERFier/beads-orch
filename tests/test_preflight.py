@@ -278,3 +278,78 @@ def test_check_gate_shell_probes_with_configured_arguments(monkeypatch):
     assert preflight._check_gate_shell(cfg) == []
     resolved = preflight.resolve_gate_shell(["bash"])
     assert calls == [[resolved, "--norc", "-c", "test -f .orch-preflight"]]
+
+
+def _tool_cfg(roles, tools):
+    return SimpleNamespace(
+        roles=roles,
+        tools={name: {"cmd": [prog]} for name, prog in tools.items()},
+        repos={},
+        gate_shell=["bash", "-lc"],
+    )
+
+
+def test_every_listed_tool_is_checked_and_labelled(monkeypatch, capsys):
+    monkeypatch.setattr(preflight, "_check_gate_shell", lambda cfg: [])
+    missing = "orch-no-such-codex-xyz"
+    cfg = _tool_cfg(
+        {"dev": {"tools": ["t-claude", "t-codex"]}},
+        {"t-claude": sys.executable, "t-codex": missing},
+    )
+    with pytest.raises(SystemExit) as exc:
+        preflight.check(cfg)
+    assert exc.value.code == 2
+    out = capsys.readouterr().out
+    assert f"{missing}: not found on PATH (tool:t-codex, role:dev)" in out
+    assert "t-claude" not in out
+
+
+def test_tool_listed_by_two_roles_is_resolved_once(monkeypatch):
+    monkeypatch.setattr(preflight, "_check_gate_shell", lambda cfg: [])
+    seen = []
+
+    def spy(prog):
+        seen.append(prog)
+        return prog
+
+    monkeypatch.setattr(preflight, "_resolve_one", spy)
+    cfg = _tool_cfg(
+        {"first": {"tools": ["shared"]}, "second": {"tools": ["other", "shared"]}},
+        {"shared": "prog-shared", "other": "prog-other"},
+    )
+    preflight.check(cfg)
+    assert seen == ["bd", "git", "prog-shared", "prog-other"]
+
+
+def test_first_role_labels_shared_tool(monkeypatch, capsys):
+    monkeypatch.setattr(preflight, "_check_gate_shell", lambda cfg: [])
+    monkeypatch.setattr(preflight, "_resolve_one", lambda p: None if p == "prog-x" else p)
+    cfg = _tool_cfg(
+        {"first": {"tools": ["x"]}, "second": {"tool": "x"}},
+        {"x": "prog-x"},
+    )
+    with pytest.raises(SystemExit):
+        preflight.check(cfg)
+    assert "prog-x: not found on PATH (tool:x, role:first)" in capsys.readouterr().out
+
+
+def test_single_tool_role_unchanged_and_agentless_role_skipped(monkeypatch):
+    monkeypatch.setattr(preflight, "_check_gate_shell", lambda cfg: [])
+    seen = []
+    monkeypatch.setattr(preflight, "_resolve_one", lambda p: seen.append(p) or p)
+    cfg = _tool_cfg({"dev": {"tool": "x"}, "merge": {"kind": "merge"}}, {"x": "prog-x"})
+    preflight.check(cfg)
+    assert seen == ["bd", "git", "prog-x"]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="cmd/bat shims only exist on Windows")
+def test_cmd_shim_on_second_listed_tool_warns(monkeypatch, capsys):
+    monkeypatch.setattr(preflight, "_check_gate_shell", lambda cfg: [])
+    monkeypatch.setattr(
+        preflight, "_resolve_one", lambda p: "C:\\bin\\x.cmd" if p == "xsecond" else p
+    )
+    cfg = _tool_cfg({"dev": {"tools": ["t-one", "t-two"]}}, {"t-one": "xfirst", "t-two": "xsecond"})
+    preflight.check(cfg)
+    out = capsys.readouterr()
+    assert "tool:t-two, role:dev" in out.out + out.err
+    assert ".cmd" in (out.out + out.err)

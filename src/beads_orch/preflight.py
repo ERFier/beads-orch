@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from .config import role_tools
 from .util import log, own_group, resolve
 
 
@@ -82,13 +83,13 @@ def check(cfg) -> None:
     # cmd[0] for every tool referenced by a configured role.
     tool_first_role: dict[str, str] = {}
     for role_name, role_cfg in cfg.roles.items():
-        tool_name = role_cfg.get("tool", "")
-        if not tool_name or tool_name in tool_first_role:
-            continue
-        tool_first_role[tool_name] = role_name
-        cmd = cfg.tools.get(tool_name, {}).get("cmd", [])
-        if cmd and cmd[0] and cmd[0] not in to_check:
-            to_check[cmd[0]] = f"tool:{tool_name}, role:{role_name}"
+        for tool_name in role_tools(role_cfg):
+            if tool_name in tool_first_role:
+                continue
+            tool_first_role[tool_name] = role_name
+            cmd = cfg.tools.get(tool_name, {}).get("cmd", [])
+            if cmd and cmd[0] and cmd[0] not in to_check:
+                to_check[cmd[0]] = f"tool:{tool_name}, role:{role_name}"
 
     # First word of openspec_archive / openspec_validate for each repo.
     for db, repo_cfg in cfg.repos.items():
