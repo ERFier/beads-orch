@@ -142,7 +142,7 @@ def _strategy_name(t: dict) -> str:
     prog = re.split(r"[/\\]", str(cmd[0]))[-1]
     if prog == "claude" or (prog[:-4] == "claude" and prog[-4:].lower() == ".exe"):
         return "claude-code"
-    if prog == "codex" or (prog[:-4] == "codex" and prog[-4:].lower() == ".exe"):
+    if prog.lower() in ("codex", "codex.exe"):
         return "codex"
     return "generic"
 
