@@ -55,7 +55,7 @@ orch run                                        # loop: polls every poll_s secon
 orch run --once                                 # one pass: stops instead of polling (tests, manual runs)
 orch questions / orch answer <id> A [--note ...] [--general]
 orch pending / orch approve <id> [<id> ...]
-orch status                                     # includes a "Paused providers:" block while a provider is paused
+orch status                                     # includes a "Tools:" block (tool, agent, provider, family, model) and a "Paused providers:" block while a provider is paused
 orch unpause [<provider>]                       # end a provider pause early (all providers without a name)
 orch prompts [--copy <name>|all]                # list or customise the bundled role prompts
 ```
