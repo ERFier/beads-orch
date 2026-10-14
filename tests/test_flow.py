@@ -3927,6 +3927,84 @@ def test_quota_in_an_answer_run_keeps_the_answer_ticket_and_its_role(workspace, 
     assert tid in ws.issues("csaf-toolkit")
 
 
+ANSWER_HOOK = (
+    "import sys, json, subprocess\n"
+    "if 'You answer a question' in p.splitlines()[0]:\n"
+    "    orch[0] = {spy!r}\n"
+    "elif 'Answered questions' not in p:\n"
+    "    subprocess.run(orch + ['ask', '--blocks', tid, '--answerer', 'opus'],\n"
+    "                   input=json.dumps({{'question': 'Which?'}}), text=True, check=True)\n"
+    "    EXIT = 0\n"
+)
+
+
+def _answer_recorded(ws):
+    """The fake's answer reached the documentation ticket the answer creates."""
+    return any(
+        "A \u2014 per ADR-0001" in v["description"] for v in ws.issues("csaf-toolkit").values()
+    )
+
+
+def _direct_answer_case(workspace, tmp_path, agent, marker):
+    """A question answered by an answer run whose first run fails with `marker` and which has
+    no usable `orch-agent`: the result can only reach orch through the path in the message."""
+    ws, hook, dump = _rerun_ws(workspace, tmp_path, agent)
+    calls = tmp_path / "spy-calls"
+    spy = tmp_path / "orch-agent-spy"
+    spy.write_text(f'#!/bin/sh\necho "$@" >> {calls}\nexit 1\n')
+    spy.chmod(0o755)
+    body = hook.read_text() + ANSWER_HOOK.format(spy=str(spy))
+    hook.write_text(body)
+    _rerun_ticket(ws, hook, f"FAKE_FAIL: {marker}\nFAKE_RESULT_DIRECT")
+    ws.orch("run", "--max", "1")
+    out = ws.orch("run", "--max", "1")
+    issues = ws.issues("csaf-toolkit")
+    answer = next(k for k, v in issues.items() if "role:answer-opus" in v["labels"])
+    runs = _runs_of(dump, answer)
+    assert not calls.exists(), calls.read_text()
+    assert issues[answer]["status"] == "closed"
+    assert "answer:human" not in issues[answer]["labels"]
+    assert "needs-human" not in issues[answer]["labels"]
+    assert f"{answer} answered" in out
+    assert "attempt" not in out and "escalat" not in out
+    assert len(runs) == 2
+    return ws, answer, runs
+
+
+@pytest.mark.e2e
+def test_answer_continuation_writes_the_result_file_directly(workspace, tmp_path):
+    ws, answer, runs = _direct_answer_case(workspace, tmp_path, "claude-code", "unfinished")
+    first, second = runs
+    assert second["argv"][-2:] == ["--resume", _session_of(first["argv"])]
+    path = first["env"]["ORCH_RESULT_FILE"]
+    assert Path(path).is_absolute() and Path(path).name == ".orch-result.json"
+    assert _prompt_of(second["argv"]) == CONTINUE.format(path=path)
+    assert _answer_recorded(ws)
+
+
+@pytest.mark.e2e
+def test_answer_repair_writes_the_result_file_directly(workspace, tmp_path):
+    ws, answer, runs = _direct_answer_case(workspace, tmp_path, "claude-code", "protocol")
+    first, second = runs
+    assert second["argv"][-2:] == ["--resume", _session_of(first["argv"])]
+    path = first["env"]["ORCH_RESULT_FILE"]
+    msg = _prompt_of(second["argv"])
+    assert msg.startswith("Your result file could not be read: ")
+    assert f"replace the file {path} with your file-writing tool" in msg
+    assert _answer_recorded(ws)
+
+
+@pytest.mark.e2e
+def test_answer_continuation_of_a_generic_tool_names_the_path_in_previous_run(workspace, tmp_path):
+    ws, answer, runs = _direct_answer_case(workspace, tmp_path, "generic", "unfinished")
+    first, second = runs
+    path = first["env"]["ORCH_RESULT_FILE"]
+    p1, p2 = _prompt_of(first["argv"]), _prompt_of(second["argv"])
+    assert p2.startswith(p1)
+    assert p2.endswith("\n\n## Previous run\n\n" + CONTINUE.format(path=path))
+    assert _answer_recorded(ws)
+
+
 @pytest.mark.e2e
 def test_network_failures_in_a_row_pause_one_then_two_minutes(workspace, tmp_path):
     ws, hook, dump = _rerun_ws(workspace, tmp_path, "claude-code")

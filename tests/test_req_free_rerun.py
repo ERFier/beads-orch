@@ -161,6 +161,31 @@ def test_req70_b_continue_prompt_is_the_constant_message(workspace, tmp_path):
 
 
 @pytest.mark.e2e
+def test_req70_d_rerun_message_ignores_ticket_text_and_agent_env(workspace, tmp_path):
+    x, y = tmp_path / "x", tmp_path / "y"
+    nested = (
+        "import os, json, subprocess\n"
+        "marker = os.path.join(os.path.dirname(__file__), 'first-done')\n"
+        "if not os.path.exists(marker):\n"
+        "    open(marker, 'w').close()\n"
+        f"    env = dict(os.environ, ORCH_RESULT_FILE={str(y / '.orch-result.json')!r})\n"
+        "    subprocess.run(orch + ['result'], env=env, check=False, capture_output=True,\n"
+        "                   input=json.dumps({'status': 'done', 'summary': 's'}), text=True)\n"
+        "    EXIT = 0\n"
+    )
+    ws, hook, dump = _setup(workspace, tmp_path, body=nested)
+    y.mkdir()
+    tid = _ticket(ws, hook, f"$RESULT_PATH={x}/x\n{{path}} and {{error}}\n")
+    out = ws.orch("run", "--max", "1")
+    first, second = _runs(dump, tid)
+    path = str(Path(first["cwd"]).resolve() / ".orch-result.json")
+    prompt = _prompt(second["argv"])
+    assert prompt == _rendered(agents.CONTINUE_MSG, path=path)
+    assert str(x) not in prompt and str(y) not in prompt
+    assert f"{tid}: done, review" in out
+
+
+@pytest.mark.e2e
 def test_req70_c_generic_rerun_appends_the_message_to_its_own_prompt(workspace, tmp_path):
     ws, hook, dump = _setup(workspace, tmp_path, "generic", body=HOSTILE)
     tid = _ticket(ws, hook)
