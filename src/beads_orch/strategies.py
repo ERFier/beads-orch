@@ -86,6 +86,7 @@ DETAIL_MAX = 300
 _LIMIT_RE = re.compile(r"You've hit your (?:session|weekly) limit · resets (?P<when>.{1,60})")
 _NETWORK_RE = re.compile(
     r"API Error: (?:Unable to connect to API \(ConnectionRefused\)"
+    r"|Connection refused — a firewall or proxy may be blocking it \(ECONNREFUSED\)"
     r"|The socket connection was closed unexpectedly\..{0,200})"
 )
 

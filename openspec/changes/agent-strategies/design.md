@@ -16,7 +16,7 @@ See proposal.md (Why) for the observed failures. The current code:
 - **`loop.next_ticket`** picks the first ready ticket whose role exists at the repo's level. It has no notion of a tool being unavailable.
 - **The state file** is merged on save (dispatcher-lifecycle, "Concurrent commands do not lose state changes"), so a CLI command can write a top-level key while the loop runs.
 - **`agentcli.result_target`** writes to the git top level of the working directory (ADR-0007 Decision 2).
-- **The installed Claude Code (2.1.296)** offers `--session-id <uuid>` and `-r/--resume <id>` together with `-p`, and contains `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS`. All observed limit and network messages were the only non-empty line on stdout, with an empty stderr.
+- **The installed Claude Code (2.1.296)** offers `--session-id <uuid>` and `-r/--resume <id>` together with `-p`, and contains `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS`. All observed limit and network messages were the only non-empty line on stdout, with an empty stderr. Observed network messages: `API Error: Unable to connect to API (ConnectionRefused)`, `API Error: The socket connection was closed unexpectedly…` and, on 2026-10-14 (3 runs), `API Error: Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED)`.
 
 ## Goals / Non-Goals
 
@@ -77,9 +77,9 @@ Rejected:
 
 ### 2. `claude-code` matches only a sole stdout line
 
-- **Patterns:** the strategy matches when standard output has exactly one non-empty line (trailing `\r` stripped) against two anchored patterns:
+- **Patterns:** the strategy matches when standard output has exactly one non-empty line (trailing `\r` stripped) against two anchored patterns (the network one has three alternatives):
   - `^You've hit your (session|weekly) limit · resets (?P<when>.{1,60})$`
-  - `^API Error: (Unable to connect to API \(ConnectionRefused\)|The socket connection was closed unexpectedly\..{0,200})$`
+  - `^API Error: (Unable to connect to API \(ConnectionRefused\)|Connection refused — a firewall or proxy may be blocking it \(ECONNREFUSED\)|The socket connection was closed unexpectedly\..{0,200})$`
 - **Why the sole-line rule:** it is stricter than the general rule in the spec (first or last line), and it reflects what was observed. It stops an agent that was steered by ticket text into printing the limit message at the end of a long run from pausing the queue for days.
 - **The detail** is the matched line: control characters become spaces, and it is cut to 300 characters.
 - **Reset time parsing** is a pure function `parse_reset(when, now)`:
