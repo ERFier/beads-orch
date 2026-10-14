@@ -309,10 +309,14 @@ def trigger_ci(db, ticket, branch): ...
 | `merged` | `db`, `ticket`, `branch` | after a `--no-ff` merge into the base branch |
 | `ticket_done` | `db`, `ticket`, `role`, `result` | a work ticket passed its gate and was committed |
 | `gate_flaky` | `db`, `ticket`, `command`, `output` | a gate failed and passed on its `gate_rerun`; `output` is the first run's output tail |
+| `provider_paused` | `provider`, `cls`, `until`, `detail`, `db`, `ticket` | a `quota` or `network` failure paused a provider; `cls` is `quota` or `network`, `until` the end of the pause, `db`/`ticket` the run that failed |
+| `provider_resumed` | `provider`, `cls` | a pause ended by expiry (not by `orch unpause`) |
 | `answered` | `question`, `by` | a question was answered (human or agent) |
 | `needs_human` | `db`, `tid`, `why` | a ticket got `needs-human` |
 | `delegated` | `db`, `ticket`, `target`, `epic` | a work package became an epic in a repo |
 | `notify` | `text`, `title` | replaces ntfy when at least one hook is registered |
+
+**Pauses and `orch unpause`.** `orch unpause [<provider>]` removes the pause of one provider, or of all providers without a name, and prints `unpaused <provider>` (or `nothing paused`). Two limits apply to quota pauses: the reset time is capped at 8 days, and on Windows without the `tzdata` package `ZoneInfo` fails for every zone, so every quota pause is one hour. That is safe and keeps the package stdlib-only (ADR-0004); install `tzdata` yourself if you want exact reset times there.
 
 Hooks run in the dispatcher process with the operator's rights. An exception in a hook is logged and ignored, so the loop keeps going.
 

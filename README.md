@@ -55,13 +55,16 @@ orch run                                        # loop: polls every poll_s secon
 orch run --once                                 # one pass: stops instead of polling (tests, manual runs)
 orch questions / orch answer <id> A [--note ...] [--general]
 orch pending / orch approve <id> [<id> ...]
-orch status
+orch status                                     # includes a "Paused providers:" block while a provider is paused
+orch unpause [<provider>]                       # end a provider pause early (all providers without a name)
 orch prompts [--copy <name>|all]                # list or customise the bundled role prompts
 ```
 
 `orch run` is single-instance per workspace: a second start while the first is running exits immediately.  Ctrl+C is two-step: the **first** Ctrl+C lets the current ticket finish and then exits 0; the **second** Ctrl+C (sent while a ticket is in progress) aborts the agent, reopens the ticket, and exits 130.  If `orch` crashes, the next run recovers the interrupted ticket automatically.
 
 `orch run` keeps polling every `poll_s` seconds (`[general]`) when no ticket is ready; `orch run --once` stops at that point instead, which the test suite and a single manual pass use.  The loop, not a model, runs the gates, commits and merges; see [A ticket's life](docs/architecture.md#a-tickets-life).
+
+When a coding agent hits a usage limit or a network failure, `orch` pauses that agent's provider without counting an attempt; its tickets stay `open` and wait, while other providers and merges continue.  `orch status` lists active pauses under `Paused providers:` (provider, class, local end time, detail) and `orch unpause [<provider>]` ends them early.  See [Provider pauses](docs/architecture.md#provider-pauses).
 
 Agents call back with `orch ask` (a question that blocks their ticket) and `orch backlog` (an out-of-scope finding, linked with `discovered-from`).
 
