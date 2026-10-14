@@ -130,6 +130,7 @@ C = Config()
 POST_LOAD_CHECKS: list[Callable[[Config], None]] = []
 
 _SESSION_FLAGS = ("--session-id", "--resume", "-r", "--continue", "-c")
+_CODEX_RESUME = ("resume", "--last")
 
 
 def _strategy_name(t: dict) -> str:
@@ -141,7 +142,7 @@ def _strategy_name(t: dict) -> str:
     prog = re.split(r"[/\\]", str(cmd[0]))[-1]
     if prog == "claude" or (prog[:-4] == "claude" and prog[-4:].lower() == ".exe"):
         return "claude-code"
-    if prog == "codex" or (prog[:-4] == "codex" and prog[-4:].lower() == ".exe"):
+    if prog.lower() in ("codex", "codex.exe"):
         return "codex"
     return "generic"
 
@@ -153,7 +154,15 @@ def _check_tool_keys(tools: dict) -> None:
                 raise ConfigError(
                     f"orch.toml: [tools.{name}] {key} must be a non-empty string, got {t[key]!r}"
                 )
-        if _strategy_name(t) != "claude-code":
+        strategy = _strategy_name(t)
+        if strategy == "codex":
+            for c in t.get("cmd") or []:
+                if isinstance(c, str) and c in _CODEX_RESUME:
+                    raise ConfigError(
+                        f"orch.toml: [tools.{name}] cmd must not contain {c}: "
+                        "codex would resume the machine's most recent session"
+                    )
+        if strategy != "claude-code":
             continue
         for c in t.get("cmd") or []:
             if isinstance(c, str) and (
