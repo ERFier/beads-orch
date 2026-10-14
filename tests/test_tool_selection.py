@@ -134,3 +134,76 @@ def test_processors_open_the_ticket_when_every_tool_is_paused(monkeypatch, capsy
     assert "t1: no available tool for role r" in seen.out + seen.err
     for st in s["tickets"].values():  # an entry created by tstate, untouched
         assert st["attempts"] == 0 and st["history"] == [] and "session" not in st
+
+
+@pytest.fixture
+def _loop(monkeypatch):
+    """`loop.next_ticket` over one ready ticket of role `r`, with no bd and no config file."""
+    from beads_orch import loop
+
+    role = {"level": "repo", "kind": "work", "tools": ["a", "b"]}
+    monkeypatch.setattr(C, "roles", {"r": role}, raising=False)
+    monkeypatch.setattr(loop, "all_dbs", lambda: ["db"])
+    monkeypatch.setattr(loop, "ready", lambda db: [{"id": "t1"}])
+    monkeypatch.setattr(loop, "issue", lambda db, tid: {"id": tid, "status": "open"})
+    monkeypatch.setattr(loop, "role_of", lambda i: "r")
+    monkeypatch.setattr(loop, "labels", lambda i: [])
+    monkeypatch.setattr(loop, "level_of", lambda db: "repo")
+    monkeypatch.setattr(loop, "is_epic", lambda i: True)  # skip the open-descendant hold
+    monkeypatch.setattr(loop, "provider_of", lambda name: TOOLS[name]["provider"])
+    monkeypatch.setattr(loop, "_WAITING", {})
+    return loop, role
+
+
+@pytest.mark.parametrize("kind", ["delegate", "openspec-archive"])
+def test_an_agentless_ticket_dispatches_with_every_provider_paused(_loop, kind):
+    loop, role = _loop
+    role["kind"] = kind
+    paused = frozenset({"pa", "pb"})
+    db, i, name = loop.next_ticket(paused, {"pa": "10:00", "pb": "11:00"})
+    assert (db, i["id"], name) == ("db", "t1", "r")
+    assert loop._WAITING == {}
+
+
+def test_the_waiting_line_is_logged_again_only_after_the_provider_set_changes(_loop, capsys):
+    loop, _ = _loop
+    both, untils = frozenset({"pa", "pb"}), {"pa": "10:00", "pb": "11:00"}
+    line = "waiting for pa until 10:00, pb until 11:00"
+
+    def lines():
+        return (capsys.readouterr().out).count(line)
+
+    assert loop.next_ticket(both, untils)[1] is None
+    assert lines() == 1
+    assert loop.next_ticket(both, untils)[1] is None
+    assert lines() == 0  # same set, same times: silent
+
+    # `pa` expires: the entry for the pair is dropped, the ticket can run on `a`
+    now = datetime.now(UTC)
+    s = {"paused": {"pa": {"until": (now - timedelta(minutes=1)).isoformat(), "expired": False}}}
+    loop._expire_pauses(s, now)
+    assert s["paused"]["pa"]["expired"] is True and loop._WAITING == {}
+    assert capsys.readouterr().out.count("pa available again") == 1
+    assert loop.next_ticket(frozenset({"pb"}), {"pb": "11:00"})[1]["id"] == "t1"
+    assert lines() == 0
+
+    # `pa` is paused again: the set changed in between, so the line comes back once
+    assert loop.next_ticket(both, untils)[1] is None
+    assert lines() == 1
+    assert loop.next_ticket(both, untils)[1] is None
+    assert lines() == 0
+    # a different end time of one provider is a change as well
+    loop.next_ticket(both, {"pa": "10:00", "pb": "12:00"})
+    assert capsys.readouterr().out.count("pa until 10:00, pb until 12:00") == 1
+
+
+def test_an_unrelated_expiry_keeps_the_waiting_line_quiet(_loop, capsys):
+    loop, _ = _loop
+    both, untils = frozenset({"pa", "pb"}), {"pa": "10:00", "pb": "11:00"}
+    loop.next_ticket(both, untils)
+    capsys.readouterr()
+    now = datetime.now(UTC)
+    s = {"paused": {"pz": {"until": (now - timedelta(minutes=1)).isoformat(), "expired": False}}}
+    loop._expire_pauses(s, now)
+    loop.next_ticket(both, untils)
+    assert "waiting for" not in capsys.readouterr().out
