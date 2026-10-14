@@ -98,23 +98,36 @@ worktree.
   and `test_command`. It must therefore repeat every non-test step those commands contain
   (linters, scripts), or a failure in such a step could pass on rerun.
 
-## Tool keys `agent` and `provider` (`[tools.<name>]`)
+## Tool keys `agent`, `provider`, `family` and `model` (`[tools.<name>]`)
 
-Besides `cmd`, `add_dir_flag` and `coauthor`, a tool takes two optional keys (ADR-0015):
+Besides `cmd`, `add_dir_flag` and `coauthor`, a tool takes four optional keys (ADR-0015, ADR-0016):
 
 - `agent`: a registered strategy name. Default: `claude-code` when the base name of `cmd[0]` is `claude` or `claude.exe`, else `generic`. The strategy builds the command line (session flags), fixes the environment and classifies runs without a readable result. Set `agent = "generic"` to opt a `claude` tool out of the `claude-code` behaviour.
 - `provider`: the name under which tools share a pause. When one tool hits a quota or network failure, all tools of the same provider pause together. Default: `anthropic` for `claude-code`, else the tool's name.
+- `family`: the model family, for example `claude`, `gpt` or `qwen`. Default: the strategy's `default_family` (`claude-code` → `claude`, `codex` → `gpt`), else unset.
+- `model`: the model name, for example `opus`. No default.
+
+`family` and `model` are informational only: no dispatch decision depends on them (tool choice, pauses, retries and merges ignore them). They appear in the start line `starting <tool> [<family>/<model>] (session <uuid>)` and in the `Tools:` block of `orch status`, one line per tool with the columns name, agent, provider, family, model (`-` when unset) and `paused` while its provider is paused:
+
+```
+Tools:
+  claude-opus  claude-code  anthropic  claude  opus  paused
+  codex  codex  openai  gpt  -
+```
 
 ```toml
 [tools.claude-sonnet]
 cmd = ["claude", "-p", "{prompt}", "--model", "sonnet"]
 agent = "claude-code"     # the default for a claude program
 provider = "anthropic"    # the default for claude-code
+family = "claude"         # the default for claude-code; informational
+model = "sonnet"          # informational
 ```
 
 Load errors (exit code 2 at start; a reload keeps the previous configuration):
 - an unknown `agent` name (after plugins are loaded);
 - a non-string `agent` or `provider`;
+- a non-string or empty `family` or `model`;
 - a session flag (`--session-id`, `--resume`, `-r`, `--continue`, `-c`) in the `cmd` of a `claude-code` tool: orch passes these itself.
 
 ## 1. New roles (configuration only)
@@ -305,6 +318,7 @@ from beads_orch.strategies import Strategy
 @strategy("my-agent")
 class MyAgent(Strategy):
     default_provider = "my-vendor"  # None: the tool's own name
+    default_family = "qwen"  # None: unset; informational only
 
     def command(self, cmd, prompt, session, resume):
         """The argv: cmd with {prompt} replaced; add session flags only if the CLI has them."""
@@ -318,6 +332,7 @@ class MyAgent(Strategy):
         return None
 ```
 
+- `default_family` is the `family` of tools that do not set one; it is shown in the start line and `orch status` and decides nothing.
 - The registry is `hooks.STRATEGIES`; a second registration under the same name replaces the first. Unknown names in `agent` are a load error.
 - `env()` values are fixed by code: they are literals of the strategy, never taken from tickets, results or configuration.
 - `classify` must only match anchored patterns of messages you have observed (for example the complete line `^You've hit your limit · resets 3pm \(UTC\)$`), never a loose substring such as `"limit"` or `"429"`. Return `None` when unsure; an unclassified run counts as an attempt as usual.
