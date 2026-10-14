@@ -150,6 +150,7 @@ prompt = "system-planner.md"
 level = "system"
 kind = "work"
 tool = "claude-opus"
+# tools = ["claude-opus", "codex"]  # alternatives on the same tier, preferred first; exclusive with tool
 prompt = "system-architect.md"
 reference = "all"
 run_tests = false
