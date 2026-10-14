@@ -269,4 +269,5 @@ def test_req67_b_status_lists_active_pauses_only(workspace, tmp_path):
     _expire(ws)
     status = ws.orch("status")
     assert "Paused providers:" not in status
-    assert "anthropic" not in status
+    assert "  anthropic  quota  until " not in status
+    assert "paused" not in status
