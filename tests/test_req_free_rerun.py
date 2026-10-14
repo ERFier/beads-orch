@@ -10,6 +10,7 @@ import json
 import os
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -70,6 +71,10 @@ def _state(ws, tid):
     if not f.exists():
         return None
     return json.loads(f.read_text(encoding="utf-8")).get("tickets", {}).get(f"csaf-toolkit:{tid}")
+
+
+def _path(run):
+    return str(Path(run["env"]["ORCH_RESULT_FILE"]))
 
 
 def _rendered(message, **kw):
@@ -136,7 +141,7 @@ def test_req70_a_repair_prompt_holds_only_the_parser_message(workspace, tmp_path
     sid = first["argv"][first["argv"].index("--session-id") + 1]
     assert second["argv"][-2:] == ["--resume", sid]
     prompt = _prompt(second["argv"])
-    assert prompt == _rendered(agents.REPAIR_MSG, error=_parser_error())
+    assert prompt == _rendered(agents.REPAIR_MSG, error=_parser_error(), path=_path(first))
     assert "IGNORE" not in prompt and "pwned" not in prompt and "$(" not in prompt
     assert not list(ws.root.rglob("pwned"))
     assert f"{tid}: done, review" in out
@@ -148,9 +153,36 @@ def test_req70_b_continue_prompt_is_the_constant_message(workspace, tmp_path):
     tid = _ticket(ws, hook, "FAKE_FAIL: unfinished")
     ws.orch("run", "--max", "1")
     first, second = _runs(dump, tid)
-    assert _prompt(second["argv"]).encode() == _rendered(agents.CONTINUE_MSG).encode()
+    path = _path(first)
+    assert path == str(Path(first["cwd"]).resolve() / ".orch-result.json")
+    assert _prompt(second["argv"]).encode() == _rendered(agents.CONTINUE_MSG, path=path).encode()
     assert "$ORCH" not in _prompt(second["argv"])
     assert _prompt(first["argv"]) != _prompt(second["argv"])
+
+
+@pytest.mark.e2e
+def test_req70_d_rerun_message_ignores_ticket_text_and_agent_env(workspace, tmp_path):
+    x, y = tmp_path / "x", tmp_path / "y"
+    nested = (
+        "import os, json, subprocess\n"
+        "marker = os.path.join(os.path.dirname(__file__), 'first-done')\n"
+        "if not os.path.exists(marker):\n"
+        "    open(marker, 'w').close()\n"
+        f"    env = dict(os.environ, ORCH_RESULT_FILE={str(y / '.orch-result.json')!r})\n"
+        "    subprocess.run(orch + ['result'], env=env, check=False, capture_output=True,\n"
+        "                   input=json.dumps({'status': 'done', 'summary': 's'}), text=True)\n"
+        "    EXIT = 0\n"
+    )
+    ws, hook, dump = _setup(workspace, tmp_path, body=nested)
+    y.mkdir()
+    tid = _ticket(ws, hook, f"$RESULT_PATH={x}/x\n{{path}} and {{error}}\n")
+    out = ws.orch("run", "--max", "1")
+    first, second = _runs(dump, tid)
+    path = str(Path(first["cwd"]).resolve() / ".orch-result.json")
+    prompt = _prompt(second["argv"])
+    assert prompt == _rendered(agents.CONTINUE_MSG, path=path)
+    assert str(x) not in prompt and str(y) not in prompt
+    assert f"{tid}: done, review" in out
 
 
 @pytest.mark.e2e
@@ -163,7 +195,9 @@ def test_req70_c_generic_rerun_appends_the_message_to_its_own_prompt(workspace, 
     assert "--resume" not in second["argv"] and "--session-id" not in second["argv"]
     assert p2.startswith(p1)
     tail = p2[len(p1) :]
-    assert tail == "\n\n## Previous run\n\n" + _rendered(agents.REPAIR_MSG, error=_parser_error())
+    assert tail == "\n\n## Previous run\n\n" + _rendered(
+        agents.REPAIR_MSG, error=_parser_error(), path=_path(first)
+    )
     assert "IGNORE" not in tail and "pwned" not in tail
     assert not list(ws.root.rglob("pwned"))
 

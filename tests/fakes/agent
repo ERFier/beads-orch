@@ -20,10 +20,30 @@ elif flag("--session-id"):
 tid = os.environ["ORCH_TICKET"]; db = os.environ["ORCH_DB"]
 orch = [shutil.which("orch-agent") or "orch-agent"]
 cur = re.search(r"# Ticket (\S+): (.*)", p); ctid, title = (cur.group(1), cur.group(2)) if cur else ("", "")
+def direct_path():
+    """The result path orch named in a resume/repair message or the prompt, or None."""
+    texts = [resume_msg] if resume_msg else []
+    if "\n## Previous run\n" in p:
+        texts.append(p.rsplit("\n## Previous run\n", 1)[1])
+    texts.append(p)
+    for t in texts:
+        for pat in (r"file-writing tool (?:directly )?to `?([^`\s,]+\.orch-result\.json)",
+                    r"replace the file (\S+\.orch-result\.json) with"):
+            m = re.search(pat, t)
+            if m:
+                return m.group(1)
+    return None
 def res(x):
     m = re.search(r"FAKE_SLEEP:\s*(\d+(?:\.\d+)?)", p)
     if m:
         time.sleep(float(m.group(1)))
+    if "FAKE_RESULT_DIRECT" in p:  # plain file I/O to the path orch named, never ORCH_RESULT_FILE
+        path = direct_path()
+        if path is None:
+            print("fake agent: no result path in the prompt", file=sys.stderr); sys.exit(0)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(json.dumps(x))
+        return
     subprocess.run(orch + ["result"], input=json.dumps(x), text=True, check=True)
 def bd(*x): return json.loads(subprocess.run(["bd", *x, "--json"], capture_output=True, text=True).stdout or "null")
 def w(path, text):

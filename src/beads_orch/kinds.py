@@ -10,7 +10,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import PurePosixPath
 
 from . import specs
-from .agents import render, run_agent, ticket_context
+from .agents import render, result_path, run_agent, ticket_context
 from .beads import (
     bd_close,
     bd_create,
@@ -215,7 +215,11 @@ def process_work(db, i, role, rc, s):
             f"run `git merge {base_of(db)}` and resolve."
         )
     refs = reference_dirs(rc, db)
-    prompt = render(rc, db, refs, TICKET=tid, BRANCH=branch) + "\n\n" + ticket_context(db, i, st)
+    prompt = (
+        render(rc, db, refs, TICKET=tid, BRANCH=branch, RESULT_PATH=str(result_path(path)))
+        + "\n\n"
+        + ticket_context(db, i, st)
+    )
     ok, res, meta = run_agent(db, tool, prompt, path, tid, refs)
     note_run(st, meta)
     if handle_unavailable(db, tid, rc, s, meta, has_result=res is not None):
@@ -351,7 +355,14 @@ def process_review(db, i, role, rc, s):
     set_status(db, rid, "in_progress")
     prompt = (
         render(
-            rc, db, refs, TICKET=tid, REVIEW=rid, BRANCH=branch, GATE_RESULT=gate_result(st_impl)
+            rc,
+            db,
+            refs,
+            TICKET=tid,
+            REVIEW=rid,
+            BRANCH=branch,
+            GATE_RESULT=gate_result(st_impl),
+            RESULT_PATH=str(result_path(path)),
         )
         + "\n\n"
         + ticket_context(db, impl, {})
@@ -443,7 +454,7 @@ def process_answer(db, i, role, rc, s):
     refresh_snapshot(all_dbs())
     blocked = issue(q["db"], q["blocks"])
     prompt = (
-        render(rc, db)
+        render(rc, db, RESULT_PATH=str(result_path(C.snap)))
         + "\n\n## Question\n"
         + q_format(q)
         + f"\n\n## Ticket it blocks ({q['db']})\n"
@@ -476,7 +487,7 @@ def _process_meta(db, i, role, rc, s, kind_name):
     set_status(db, tid, "in_progress")
     refresh_snapshot(all_dbs())
     ref = specs.spec_ref(i, db)
-    prompt = render(rc, db, TICKET=tid, DB=db)
+    prompt = render(rc, db, TICKET=tid, DB=db, RESULT_PATH=str(result_path(C.snap)))
     if ref:
         prompt += "\n" + specs.prompt_section(ref, s, db)
     prompt += "\n\n" + ticket_context(db, i, st)

@@ -58,6 +58,32 @@ def test_custom_prompt_from_an_earlier_version_renders_as_orch_agent(cfg):
     assert out.startswith('orch-agent backlog --from r-7 --title "x"')
 
 
+# --- result_path and $RESULT_PATH (ADR-0017) -------------------------------------------------
+
+
+def test_result_path_is_absolute_and_resolved(tmp_path, monkeypatch):
+    assert agents.result_path(tmp_path) == tmp_path.resolve() / ".orch-result.json"
+    (tmp_path / "sub").mkdir()
+    monkeypatch.chdir(tmp_path)
+    assert agents.result_path("sub") == tmp_path.resolve() / "sub" / ".orch-result.json"
+
+
+def test_result_path_follows_a_symlinked_directory(tmp_path):
+    real = tmp_path / "real"
+    real.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(real, target_is_directory=True)
+    assert agents.result_path(link) == real.resolve() / ".orch-result.json"
+
+
+def test_render_result_path_has_no_default(cfg):
+    (cfg.prompts_dir / "rp.md").write_text("P=$RESULT_PATH F=$RESULT_FILE")
+    out = agents.render({"prompt": "rp.md"}, "r")
+    assert out.startswith("P=$RESULT_PATH F=.orch-result.json")
+    out = agents.render({"prompt": "rp.md"}, "r", RESULT_PATH="/x/.orch-result.json")
+    assert out.startswith("P=/x/.orch-result.json F=.orch-result.json")
+
+
 # --- worktree_changed (REQ-73) -------------------------------------------------------------
 
 
@@ -169,3 +195,16 @@ def test_run_agent_start_line_shows_the_family_default(workspace):
     )["id"]  # fmt: skip
     out = ws.orch("run", "--max", "1")
     assert f"{tid} (csaf-toolkit): starting qwen [claude] (session " in out
+
+
+def test_continue_msg_names_both_ways_and_the_path():
+    msg = agents.CONTINUE_MSG.format(path="/w/.orch-result.json")
+    assert "`$ORCH result`" in msg
+    assert "file-writing tool to /w/.orch-result.json" in msg
+
+
+def test_repair_msg_names_both_ways_and_the_path():
+    msg = agents.REPAIR_MSG.format(error="E", path="/w/.orch-result.json")
+    assert "E." in msg and "`$ORCH result`" in msg
+    assert "replace the file /w/.orch-result.json" in msg
+    assert "read it first" in msg

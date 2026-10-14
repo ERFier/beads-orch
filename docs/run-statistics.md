@@ -18,6 +18,8 @@ python scripts/orch_stats.py --repo . --markdown \
 
 On Windows, run the script with `PYTHONUTF8=1` so ticket titles print on any console code page.
 
+orch does not store its own console output. Keep a copy, for example with `orch run 2>&1 | tee -a ../orch-console.log` or `tmux capture-pane -p -S - -t orch:0 > orch-console.txt` before the scrollback is lost, and pass it with `--orch-log` to get the merge, gate and send-back columns per epic. The lines carry no date, so pass each copy once.
+
 Add a new dated section with the tables and what changed; keep the older ones.
 
 ## What the numbers mean
@@ -30,7 +32,102 @@ Add a new dated section with the tables and what changed; keep the older ones.
 - **Test share:** time of the `pytest`/`ruff` shell calls agents made themselves, as a share of the agent time of runs with a transcript. orch's own gate after each run and the merge gate are **not** included: they are not logged.
 - **No reply:** runs in which the model never answered (Claude Code wrote only `<synthetic>` messages, model `no-reply`); they last a few seconds and count as runs and retries like any other.
 - **Cost:** Claude Code's list-price estimate from the transcript's last `cost-state` row. This workspace runs on subscriptions, so read it as a relative measure. The Windows transcripts (before 2026-10-10) and Codex runs have no cost row, so cost covers only the runs since then; an epic that spans both shows only the later part.
-- **Token coverage:** runs whose transcript was found, here or in the imported Windows file.
+- **Token coverage:** runs whose transcript was found, here or in the imported Windows file. A continuation that resumed its session shares the first run's transcript and counts as covered.
+- **Continuations:** free continuation and repair runs (orch 0.8.0, `…__rerun.log`). They count as runs and their minutes count as agent time, but they are not retries and do not break "first time right".
+- **Between runs (h):** an epic's wall time in which none of its agent runs was active: orch's own work (attempt gate, merge gate, merges, archive), waiting for answers or approval, pauses and a stopped orch. orch does not log which.
+- **merges, gate_flaky, gate_skipped, sent_back, changes_requested, questions, defects_reported:** counts of orch's log lines per epic from `--orch-log` (`merged into`, `gate flaky`, `gate skipped`, `sent back`, `review requests changes`, `waiting for an answer`, `defects reported`). Empty without `--orch-log`; older epics show 0 when their lines are no longer in the saved copy.
+
+## Snapshot 2026-10-14 evening (orch 0.8.0, agent-strategies and agent-tool-lists built)
+
+### By epic
+
+| epic | title | start | wall_h | between_runs_h | work_tickets | runs | continuations | retries | first_time_right | runs_per_ticket | reviews_per_ticket | agent_h | median_min_per_ticket | test_share | no_reply | cost_usd | output_mtok | token_coverage | merges | gate_flaky | gate_skipped | sent_back | changes_requested | questions | defects_reported |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| beads-orch-6rs | Make orch init project-neutral and single-repo by defau | 2026-10-06 | 43.5 | 35.5 | 13 | 72 | 0 | 48 | 11/13 | 4.69 | 0.85 | 8.1 | 8.5 | 59% | 0 |  | 0.57 | 70/72 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| beads-orch-7gh | Replace fake bd with native Go binary in tests | 2026-10-06 | 20.0 | 17.5 | 14 | 39 | 0 | 9 | 10/14 | 1.64 | 1.14 | 2.5 | 9.1 | 33% | 0 |  | 0.34 | 35/39 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| beads-orch-lj3 | Add CI integrity job for committed fake-bd binaries | 2026-10-07 | 2.7 | 2.3 | 4 | 10 | 0 | 2 | 3/4 | 1.5 | 0.75 | 0.4 | 4.4 | 27% | 0 |  | 0.06 | 8/10 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| beads-orch-msa | Verify committed fake-bd integrity at execution time (R | 2026-10-07 | 1.6 | 1.3 | 2 | 4 | 0 | 0 | 2/2 | 1.0 | 1.0 | 0.3 | 9.7 | 37% | 0 |  | 0.05 | 4/4 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| beads-orch-782 | Add loop safeguards for escalation, environment, lifecy | 2026-10-07 | 53.8 | 36.5 | 37 | 153 | 0 | 43 | 18/37 | 2.16 | 1.92 | 18.2 | 21.7 | 39% | 36 | 4.3 | 2.11 | 145/153 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| beads-orch-xgb | Make orch.lock stale-takeover single-winner (REQ-7) | 2026-10-08 | 17.9 | 10.4 | 6 | 28 | 0 | 18 | 2/6 | 4.0 | 0.67 | 7.5 | 11.4 | 37% | 4 |  | 0.84 | 28/28 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| beads-orch-dwb | Replace the orch.lock presence lock with an OS file loc | 2026-10-09 | 2.9 | 1.3 | 4 | 9 | 0 | 3 | 2/4 | 1.75 | 0.5 | 1.5 | 23.2 | 23% | 0 |  | 0.16 | 9/9 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| beads-orch-kda | Harden the agent contract against confinement and lifec | 2026-10-10 | 16.8 | 10.8 | 43 | 93 | 0 | 7 | 37/43 | 1.16 | 0.91 | 6.0 | 4.9 | 44% | 0 | 41.48 | 0.68 | 92/93 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| beads-orch-wej | Make the acceptance gate test the right code | 2026-10-11 | 5.8 | 1.8 | 20 | 42 | 0 | 2 | 18/20 | 1.1 | 0.95 | 4.0 | 10.2 | 77% | 0 | 16.39 | 0.27 | 42/42 | 21 | 0 | 0 | 0 | 1 | 0 | 0 |
+| beads-orch-0xl | Make plans complete, traceable and finished only when d | 2026-10-11 | 8.2 | 3.1 | 24 | 60 | 0 | 8 | 16/24 | 1.33 | 1.12 | 5.1 | 11.2 | 77% | 0 | 23.81 | 0.39 | 60/60 | 25 | 0 | 0 | 2 | 4 | 0 | 2 |
+| beads-orch-ebi | Make the acceptance gate cheaper without weakening it | 2026-10-11 | 14.2 | 9.8 | 21 | 52 | 0 | 7 | 16/21 | 1.33 | 1.05 | 4.5 | 12.5 | 71% | 0 | 23.6 | 0.38 | 52/52 | 22 | 0 | 0 | 2 | 2 | 1 | 1 |
+| beads-orch-job | Build single-repo mode into the dispatcher | 2026-10-12 | 3.0 | 2.1 | 17 | 34 | 0 | 1 | 16/17 | 1.06 | 0.88 | 1.0 | 1.7 | 46% | 0 | 12.98 | 0.19 | 34/34 | 18 | 0 | 0 | 0 | 1 | 0 | 0 |
+| beads-orch-4ie | Add per-agent strategies and failure classes to the dis | 2026-10-12 | 35.4 | 28.1 | 35 | 121 | 0 | 29 | 26/35 | 1.83 | 1.51 | 7.4 | 2.4 | 49% | 2 | 48.51 | 0.72 | 121/121 | 36 | 2 | 10 | 17 | 4 | 4 | 1 |
+| beads-orch-79i | Let roles list several tools and add a codex strategy | 2026-10-14 | 6.4 | 4.7 | 23 | 66 | 2 | 10 | 15/23 | 1.43 | 1.17 | 1.7 | 2.6 | 42% | 0 | 23.88 | 0.36 | 66/66 | 24 | 10 | 0 | 3 | 3 | 2 | 2 |
+
+### By day of first run
+
+| day | work_tickets | runs | continuations | retries | first_time_right | runs_per_ticket | reviews_per_ticket | agent_h | median_min_per_ticket | test_share | no_reply | cost_usd | output_mtok | token_coverage |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 2026-10-06 | 3 | 52 | 0 | 46 | 1/3 | 16.33 | 0.33 | 6.7 | 10.5 | 58% | 0 |  | 0.49 | 52/52 |
+| 2026-10-07 | 41 | 100 | 0 | 22 | 32/41 | 1.54 | 0.98 | 8.3 | 8.4 | 38% | 0 |  | 1.21 | 84/100 |
+| 2026-10-08 | 21 | 80 | 0 | 52 | 7/21 | 3.48 | 2.0 | 13.1 | 15.0 | 31% | 25 |  | 1.63 | 80/80 |
+| 2026-10-09 | 20 | 96 | 0 | 7 | 12/20 | 1.35 | 1.15 | 13.2 | 25.2 | 41% | 19 |  | 1.45 | 96/96 |
+| 2026-10-10 | 56 | 126 | 0 | 10 | 47/56 | 1.18 | 0.91 | 8.7 | 5.0 | 46% | 0 | 53.5 | 0.87 | 125/126 |
+| 2026-10-11 | 55 | 127 | 0 | 12 | 43/55 | 1.22 | 1.0 | 11.8 | 11.2 | 72% | 0 | 56.6 | 0.92 | 127/127 |
+| 2026-10-12 | 50 | 118 | 0 | 12 | 41/50 | 1.24 | 1.02 | 5.6 | 3.0 | 62% | 0 | 48.82 | 0.74 | 118/118 |
+| 2026-10-13 | 12 | 59 | 0 | 23 | 8/12 | 2.92 | 2.42 | 3.4 | 7.3 | 68% | 0 | 22.1 | 0.31 | 59/59 |
+| 2026-10-14 | 29 | 89 | 2 | 10 | 21/29 | 1.34 | 1.1 | 4.4 | 2.3 | 35% | 2 | 32.85 | 0.48 | 89/89 |
+
+### By tool and model
+
+| tool_model | runs | avg_min | cost_per_run | output_ktok_per_run | input_mtok_per_run | cache_hit | test_min_per_run |
+|---|---|---|---|---|---|---|---|
+| claude-opus (claude-opus-4-8) | 115 | 5.2 |  | 14.7 | 0.86 | 92% | 0.9 |
+| claude-opus (claude-opus-5-5) | 220 | 2.8 | 0.66 | 8.6 | 0.61 | 92% | 1.2 |
+| claude-opus (no-reply) | 30 | 1.1 |  | 0.0 | 0.0 | 0% | 0.0 |
+| claude-opus-readonly (claude-opus-4-8) | 2 | 1.9 |  | 7.7 | 0.25 | 87% | 0.0 |
+| claude-opus-readonly (claude-opus-5-5) | 9 | 1.1 | 0.4 | 6.2 | 0.41 | 94% | 0.0 |
+| claude-sonnet (claude-opus-4-8+claude-sonnet-4-6) | 1 | 29.2 |  | 135.9 | 10.99 | 95% | 45.2 |
+| claude-sonnet (claude-sonnet-4-6) | 152 | 12.0 |  | 19.5 | 1.45 | 96% | 5.4 |
+| claude-sonnet (claude-sonnet-5-5) | 281 | 4.6 | 0.23 | 4.7 | 0.5 | 93% | 3.3 |
+| claude-sonnet (no-reply) | 16 | 2.0 |  | 0.0 | 0.0 | 0% | 0.0 |
+| codex (gpt-6.1-sol) | 4 | 7.5 |  | 6.2 | 1.57 | 97% | 0.0 |
+
+### By run kind
+
+| kind | runs | avg_min | test_min_per_run | cost_per_run |
+|---|---|---|---|---|
+| impl | 421 | 7.3 | 3.8 | 0.25 |
+| review | 318 | 2.8 | 1.5 | 0.36 |
+| plan | 34 | 5.9 | 0.1 | 1.83 |
+| arch | 49 | 5.0 | 1.6 | 1.16 |
+
+### Most runs per ticket
+
+| ticket | runs | review_runs | continuations | agent_min | tools | title |
+|---|---|---|---|---|---|---|
+| beads-orch-6rs.1 | 46 | 1 | 0 | 368.1 | claude-opus claude-sonnet | Add orch init --workspace with neutral multi-repo template |
+| beads-orch-4ie.25 | 19 | 15 | 0 | 249.9 | claude-opus claude-sonnet | Hold tickets of paused providers in the loop |
+| beads-orch-xgb.2 | 15 | 0 | 0 | 400.8 | claude-opus claude-sonnet | Make orch.lock takeover restore fail-closed against cold lock |
+| beads-orch-782.23 | 13 | 9 | 0 | 192.6 | claude-opus claude-sonnet | Handle SIGINT and SIGBREAK for graceful shutdown |
+| beads-orch-782.28 | 6 | 4 | 0 | 42.2 | claude-opus claude-sonnet | Merge, lock and atomically save dispatcher state |
+| beads-orch-782.17 | 6 | 4 | 0 | 71.2 | claude-opus claude-sonnet | Add preflight.check and wire into run and approve |
+| beads-orch-782.12 | 5 | 4 | 0 | 23.5 | claude-opus claude-sonnet | Return a merge failure kind and hold env/checkout tickets |
+| beads-orch-782.11 | 5 | 1 | 0 | 29.3 | claude-opus claude-sonnet | Treat environment and tool failures as needs-human in the loop |
+| beads-orch-22l | 5 | 0 | 0 | 2.4 | claude-opus | Record decision: agent-triggered orch side effects must be idempotent |
+| beads-orch-4ie.27 | 4 | 3 | 0 | 18.0 | claude-sonnet | Show paused providers in status and add orch unpause |
+
+### Reading
+
+`4ie` (agent-strategies, part 1) was built on orch 0.7.0. `79i` (agent-tool-lists, part 2) was the first change built on 0.8.0b1. It is also the first run with the new strategies active in the loop: session ids, `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`, `ORCH_RESULT_FILE`, provider pauses and the free continuation. Compare both with `job`, the 0.6.0 baseline of the previous snapshot.
+
+- **`79i` per ticket:** 23 work tickets, 1.43 runs per ticket, 15/23 first time right (`job` 1.06 and 16/17). The median was 2.6 agent minutes per ticket (`job` 1.7), at about $24. The retries were mainly tester-found defects (`79i.39`, `79i.49`) and three merges sent back after merging develop.
+- **Why "first time right" fell** (`job` 16/17, `4ie` 26/35, `79i` 15/23): of the 16 tickets in `4ie` and `79i` that are not first time right (without `4ie.25`), only part are real rework.
+  - 5 asked a question: the asking run ends without a result and the answered ticket runs again, which the metric counts as a retry.
+  - 3 are tester tickets whose tests found a defect (`defects reported`): the fix ticket runs, then the test ticket again, by design.
+  - 6 were sent back after merging develop: the gate failed on the merged tree, or the merge conflicted. Many tickets of one change touch the same files and land in develop one by one (`beads-orch-6ld`, `beads-orch-52r`).
+  - 7 got requested changes in review.
+
+  `job` was small and mostly config routing. `ebi` (16/21) and `0xl` (16/24) are closer comparisons, and the two new changes are in their range.
+- **Wall time is now mostly orch, not agents.** `79i` took 6.4 h wall for 1.7 agent hours. The remaining ~4.7 h, about 12 min per work ticket, is orch's own time: mainly the merge gate (full suite, ~11 min at 1700 tests) and its reruns. Between 07:43 and 19:28, 11 of 25 merge gates were `gate flaky` (failed, then passed on the rerun), and no gate was skipped. orch logs neither the gate time nor the flaky test's name (`beads-orch-5yp`, `beads-orch-igz`). This is the case for `beads-orch-2y9` (test tiers, parallel suite).
+- **`4ie`:** 35 work tickets, 121 runs, 26/35 first time right, 7.4 agent hours and about $49, but 35.4 h wall. Most of the gap is one ticket. `4ie.25` (19 runs, 15 of them reviews, 250 agent minutes) was sent back eight times overnight on 2026-10-13. After merging develop, a test from another ticket hung the merge gate until its 1 h timeout. Each cycle reused the attempt gate (`gate skipped, passed on <commit>`) and ran a new security review on the unchanged tree. The day table shows it: 2.92 runs and 2.42 reviews per ticket on 2026-10-13. The loop stopped only when a network outage (`API Error: Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED)`, not yet a known pattern) escalated the ticket. Follow-ups: `beads-orch-5yp` (bound send-backs) and `4ie.88` (pattern added).
+- **Agents test less.** The test share fell to 36% on 2026-10-14 (62–72% on 2026-10-11..13), and a review run spends 1.5 test minutes on average over all runs. Reviews use `$GATE_RESULT`, and background test runs are switched off.
+- **Answer runs could not record their answers.** All 6 `claude-opus-readonly` runs since 2026-10-11 (`ebi.27`, `4ie.41`, `4ie.62`, `4ie.66`, `79i.25`, `79i.28`) ended without a result file. The read-only tool has no Bash, so `orch-agent result` was refused. Since 0.8.0b1 each also gets a free continuation, blocked the same way (`79i.25`, `79i.28`). These are the two continuations in the `79i` row. Fix proposed as `result-without-shell` (`beads-orch-4u2`).
+- **Correction to the 2026-10-12 evening reading:** since orch 0.7.0 a reused gate is logged as `gate skipped, passed on <commit> with the same tree and command`, so reuse can be counted from the log from that version on.
 
 ## Snapshot 2026-10-12 evening (orch 0.6.0, single-repo-mode built)
 

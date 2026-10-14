@@ -219,6 +219,8 @@ Paused providers:
 - **Safety:** the agent can already write any file the operator can. The variable only tells `orch-agent` the path orch reads; the three checks keep a broken variable from writing elsewhere by accident. orch reads only the file it named; it never reads the variable back.
 - **Amendment to ADR-0007 Decision 2:** `orch-agent result` writes to `ORCH_RESULT_FILE` when it is set; the git top-level rule applies only without it. The environment contract table of ADR-0007 Decision 3 gains `ORCH_RESULT_FILE`.
 
+Amended by ADR-0017 (2026-10-14): the same path, from `agents.result_path(cwd)`, is also the prompt placeholder `$RESULT_PATH` and the `{path}` in `CONTINUE_MSG` and `REPAIR_MSG`, and bundled prompts name the hand-written-file way of ADR-0007 next to `$ORCH result`.
+
 ### 6. Tool keys and their validation
 
 Two optional per-tool keys in `[tools.<name>]`:

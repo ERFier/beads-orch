@@ -65,6 +65,11 @@ def role_notes(db, rc):
     return f"\n\n## Project-specific rules for this role ({db})\n\n{f.read_text(encoding='utf-8')}"
 
 
+def result_path(cwd: str | Path) -> Path:
+    """The absolute result file of a run in cwd: Path(cwd).resolve() / RESULT_NAME."""
+    return Path(cwd).resolve() / RESULT_NAME
+
+
 def render(rc, db, refs=(), **kw):
     """Fill a role prompt. Placeholders are documented in docs/extending.md."""
     r, sysr = C.repos[db], C.repos[C.system]
@@ -217,12 +222,15 @@ def _strategy_env(strategy):
 
 
 CONTINUE_MSG = (
-    "Your previous run ended before writing its result. Do not start over. Finish the remaining "
-    "work, run tests in the foreground, then write the result with `$ORCH result` and end."
+    "Your previous run ended before writing its result. Do not start over. Finish the "
+    "remaining work, run tests in the foreground, then write the result with `$ORCH result`, or, "
+    "if shell commands are refused, write the JSON object with your file-writing tool to {path}, "
+    "and end."
 )
 REPAIR_MSG = (
-    "Your result file could not be read: {error}. Write the result again with `$ORCH result`; "
-    "change nothing else."
+    "Your result file could not be read: {error}. Write the result again with "
+    "`$ORCH result`, or replace the file {path} with your file-writing tool (read it first if "
+    "your tool requires that); change nothing else."
 )
 
 
@@ -246,7 +254,7 @@ def _starting(tool: str, strategy, session: str) -> str:
 
 def _run_once(db, tid, tool, cwd, cmd, senv, snapshot, keep_role_labels, suffix, starting):
     """One actual agent run: result file, own run id and log, restore, install check, result."""
-    rf = Path(cwd) / RESULT_NAME
+    rf = result_path(cwd)
     rf.unlink(missing_ok=True)
     try:
         before = install_fingerprint()
@@ -264,7 +272,7 @@ def _run_once(db, tid, tool, cwd, cmd, senv, snapshot, keep_role_labels, suffix,
             "ORCH_TICKET": tid,
             "ORCH_AGENT_CONFIG": str(C.path),
             "ORCH_RUN_ID": run_id,
-            "ORCH_RESULT_FILE": str(Path(cwd).resolve() / RESULT_NAME),
+            "ORCH_RESULT_FILE": str(rf),
         }
     )
     exc = None
@@ -413,7 +421,7 @@ def run_agent(db, tool, prompt, cwd, tid, add_dirs=(), *, keep_role_labels=False
     add_flags = []
     for d in add_dirs if t.get("add_dir_flag") else ():
         add_flags += [t["add_dir_flag"], str(d)]
-    Path(cwd, RESULT_NAME).unlink(missing_ok=True)
+    result_path(cwd).unlink(missing_ok=True)
     try:
         snapshot = guarded_state(issue(db, tid), keep_role_labels)
     except (subprocess.CalledProcessError, OSError, ValueError):
@@ -427,7 +435,9 @@ def run_agent(db, tool, prompt, cwd, tid, add_dirs=(), *, keep_role_labels=False
     first = None
     if kind in ("protocol", "unfinished"):
         message = (
-            CONTINUE_MSG if kind == "unfinished" else REPAIR_MSG.format(error=run["result_error"])
+            CONTINUE_MSG.format(path=result_path(cwd))
+            if kind == "unfinished"
+            else REPAIR_MSG.format(error=run["result_error"], path=result_path(cwd))
         ).replace("$ORCH", C.orch_cmd)
         try:
             if strategy.sessions:
