@@ -47,7 +47,7 @@ When the strategy recognises a connection message, orch SHALL classify the run a
 - **THEN** the run is classified as `network`
 
 ### Requirement: Tickets of a paused provider wait
-While a provider is paused, orch SHALL NOT start runs of a role whose tool uses that provider; those tickets SHALL stay `open` and SHALL NOT get `needs-human`. Roles of other providers and merges SHALL continue. When the pause ends, the tickets SHALL be dispatched again without manual action.
+While a provider is paused, orch SHALL NOT start runs with tools of that provider. A ticket SHALL wait only when every tool of its role uses a paused provider; it SHALL then stay `open` and SHALL NOT get `needs-human`. Roles with an available tool and merges SHALL continue. When a pause ends, the waiting tickets SHALL be dispatched again without manual action.
 
 #### Scenario: Other provider continues
 - **WHEN** `anthropic` is paused and a ready ticket's role uses a tool with provider `qwen`
@@ -56,6 +56,14 @@ While a provider is paused, orch SHALL NOT start runs of a role whose tool uses 
 #### Scenario: Pause ends
 - **WHEN** the pause of `anthropic` ends while orch runs
 - **THEN** orch logs that the provider is available again and dispatches its waiting tickets on the next loop pass
+
+#### Scenario: Role with an alternative
+- **WHEN** `anthropic` is paused and a ready ticket's role has `tools = ["claude-opus", "codex"]`
+- **THEN** orch dispatches that ticket with `codex`
+
+#### Scenario: All tools paused
+- **WHEN** `anthropic` and `openai` are paused and a role has `tools = ["claude-opus", "codex"]`
+- **THEN** its tickets stay `open` without `needs-human`
 
 ### Requirement: Pauses survive a restart and are visible
 orch SHALL store pauses in its state file with provider, class, end time and detail, so a restarted orch keeps them. `orch status` SHALL list every active pause with these fields. orch SHALL log and notify once when a pause starts and log once when it ends, and SHALL emit the hook events `provider_paused` and `provider_resumed`.

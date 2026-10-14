@@ -6,7 +6,7 @@ Describes how orch talks to each coding-agent CLI: which strategy and provider a
 ## Requirements
 
 ### Requirement: Every tool has a strategy and a provider
-Each tool SHALL have a strategy and a provider. The optional tool key `agent` SHALL name a registered strategy; it SHALL default to `claude-code` when the base name of the command's program is `claude` or `claude.exe`, and to `generic` otherwise. The optional tool key `provider` SHALL default to `anthropic` for `claude-code` and to the tool's own name otherwise.
+Each tool SHALL have a strategy and a provider. The optional tool key `agent` SHALL name a registered strategy; it SHALL default to `claude-code` when the base name of the command's program is `claude` or `claude.exe`, to `codex` when it is `codex` or `codex.exe`, and to `generic` otherwise. The optional tool key `provider` SHALL default to `anthropic` for `claude-code`, to `openai` for `codex`, and to the tool's own name otherwise.
 
 #### Scenario: Claude tool without new keys
 - **WHEN** a tool's command is `["claude", "-p", "{prompt}", "--model", "opus"]` and it sets neither `agent` nor `provider`
@@ -19,6 +19,10 @@ Each tool SHALL have a strategy and a provider. The optional tool key `agent` SH
 #### Scenario: Explicit generic
 - **WHEN** a `claude` tool sets `agent = "generic"`
 - **THEN** its runs get no session flags and no extra environment, as before this change
+
+#### Scenario: Codex tool without new keys
+- **WHEN** a tool's command is `["codex", "exec", "--dangerously-bypass-approvals-and-sandbox", "{prompt}"]`
+- **THEN** orch uses the `codex` strategy and the provider `openai`, adds no session flag, and continues an unfinished run with a fresh run
 
 ### Requirement: Invalid tool keys stop the configuration from loading
 orch SHALL reject a configuration whose tool sets `agent` to an unknown strategy name, sets `agent` or `provider` to a non-string or empty value, or uses the `claude-code` strategy with a command that already contains `--session-id`, `--resume`, `-r`, `--continue` or `-c`. The error SHALL name the tool and the key; at start orch SHALL exit 2, and a reload SHALL keep the previous configuration.
@@ -85,3 +89,14 @@ A strategy SHALL recognise failure messages only on the first and last non-empty
 #### Scenario: Overlong line
 - **WHEN** the matched line is 5000 characters long and contains a tab
 - **THEN** the stored detail has at most 300 characters and no tab
+
+### Requirement: Tools name their model family and model
+A tool SHALL accept the optional string keys `family` and `model`. `family` SHALL default to `claude` for `claude-code`, to `gpt` for `codex`, and be unset otherwise; `model` SHALL have no default. Both SHALL be informational: no dispatch decision in this change SHALL depend on them. A non-string or empty value SHALL be a configuration error naming the tool and the key.
+
+#### Scenario: Defaults
+- **WHEN** a `claude` tool and a `codex` tool set neither key
+- **THEN** `orch status` lists them with the families `claude` and `gpt` and no model
+
+#### Scenario: Invalid value
+- **WHEN** a tool sets `family = 3`
+- **THEN** `orch run` exits 2 naming the tool and `family`
