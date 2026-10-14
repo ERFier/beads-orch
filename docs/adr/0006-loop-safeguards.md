@@ -36,6 +36,8 @@ Add an optional config key `[general] max_replans` (integer, default `1`) and a 
 
 This is an additive, backwards-compatible `orch.toml` contract change and an additive state field.
 
+Amended by ADR-0018 (Decision 5, 2026-10-14): a fourth bound, `[general] max_sendbacks` (default 3) with a per-ticket `sendbacks` counter that neither `escalate` nor a replan resets, joins attempts, review rounds and replans.
+
 Rejected (design Decision 1):
 - *Cap the total number of agent runs per ticket.* Mixes cheap and expensive roles and would stop tickets that are legitimately long.
 - *Send a replan that created no tickets straight to a human.* That case is legitimate after an answered question (the `beads-orch-6rs.11` decision); the counter bounds the loop without the special case.
