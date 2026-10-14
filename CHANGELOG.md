@@ -6,6 +6,13 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.8.1] - 2026-10-14
+
+### Fixed
+
+- Answer runs on a tool without a shell can record their answer by writing the result file to the new `$RESULT_PATH`, and the continuation and repair messages name that path.
+
+
 ## [0.8.0] - 2026-10-14
 
 ### Added
