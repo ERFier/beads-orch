@@ -76,6 +76,7 @@ class Config:
         self.roles = data["roles"]
         self.tools = data.get("tools", {})
         _check_tool_keys(self.tools)
+        _check_role_tools(self.roles, self.tools)
         self.notify = data.get("notify", {})
         self.plugins = data.get("plugins", {})
         self.system = self.workspace["system_repo"]
@@ -160,6 +161,36 @@ def _check_tool_keys(tools: dict) -> None:
                     f"orch.toml: [tools.{name}] cmd must not contain {flag}: "
                     "orch passes the session flags itself"
                 )
+
+
+def _check_role_tools(roles: dict, tools: dict) -> None:
+    """Fail closed on a bad role `tools` list (ADR-0016 Decision 3); `tool` is not checked."""
+    for name, rc in roles.items():
+        if not isinstance(rc, dict):
+            continue
+        if "tool" in rc and "tools" in rc:
+            raise ConfigError(f"orch.toml: [roles.{name}] sets both tool and tools; use one")
+        if "tools" not in rc:
+            continue
+        lst = rc["tools"]
+        if not isinstance(lst, list) or not lst or not all(isinstance(t, str) and t for t in lst):
+            raise ConfigError(
+                f"orch.toml: [roles.{name}] tools must be a non-empty list of tool names, "
+                f"got {lst!r}"
+            )
+        for t in lst:
+            if t not in tools:
+                raise ConfigError(f"orch.toml: [roles.{name}] tools names an undefined tool {t!r}")
+        for i, t in enumerate(lst):
+            if t in lst[:i]:
+                raise ConfigError(f"orch.toml: [roles.{name}] tools lists {t!r} twice")
+
+
+def role_tools(rc: dict) -> list[str]:
+    """rc["tools"] when set, else [rc["tool"]] when set, else [] (agentless kinds)."""
+    if "tools" in rc:
+        return list(rc["tools"])
+    return [rc["tool"]] if rc.get("tool") else []
 
 
 def tool_strategy(tool: str, cfg: Config | None = None) -> str:
