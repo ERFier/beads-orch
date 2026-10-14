@@ -3457,7 +3457,7 @@ def test_generic_strategy_has_no_session_flags_or_env(workspace, tmp_path):
         assert "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS" not in r["env"]
     assert "starting qwen\n" in out and "(session" not in out
     state = json.loads((ws.sys / ".orchestra" / "state.json").read_text(encoding="utf-8"))
-    assert "session" not in state["tickets"][f"csaf-toolkit:{tid}"]
+    assert state["tickets"][f"csaf-toolkit:{tid}"]["session"] == {"tool": "qwen", "id": None}
 
 
 def test_each_run_gets_a_fresh_session_id_and_stored_one_is_not_reused(workspace, tmp_path):
