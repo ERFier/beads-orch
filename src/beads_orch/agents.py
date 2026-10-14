@@ -398,7 +398,7 @@ def run_agent(db, tool, prompt, cwd, tid, add_dirs=(), *, keep_role_labels=False
     Returns (ok, res, meta) where meta["kind"] is the class of the last run (see
     failures.classify_agent); a "protocol" or "unfinished" first run gets one free rerun
     (ADR-0015 Decision 3) and meta["continued"] names the first class. Callers route
-    env/tool failures to needs_human.
+    env/tool failures to needs_human. meta["tool"] is the tool the last actual run used.
     """
     t = C.tools[tool]
     strategy = hooks.STRATEGIES[tool_strategy(tool)]
