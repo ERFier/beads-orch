@@ -4109,9 +4109,8 @@ def test_ready_to_merge_ticket_merges_during_a_pause(workspace):
     ws = _hold_ws(workspace)
     tid = _hold_ticket(ws, "impl-simple", "Merge me")
     ws.orch("run", "--max", "2")
-    assert "ready-to-merge" in ws.issues("csaf-toolkit")[tid]["labels"] or (
-        ws.issues("csaf-toolkit")[tid]["status"] != "closed"
-    )
+    issue = ws.issues("csaf-toolkit")[tid]
+    assert "ready-to-merge" in issue["labels"] and issue["status"] != "closed", issue
     toml = ws.sys / "orch.toml"
     toml.write_text(
         toml.read_text(encoding="utf-8").replace(
