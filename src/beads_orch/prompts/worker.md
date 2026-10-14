@@ -44,7 +44,7 @@ Check first with `bd memories <keyword>` and update an existing key instead of a
 
 ## Run rules
 - Run tests and the gate in the foreground, never as a background command, and do not end your turn while waiting for background work.
-- Finish only after `$ORCH result` succeeded.
+- Finish only after your result was written (`$ORCH result` succeeded, or the file at `$RESULT_PATH` was written).
 - Never claim, close, reopen or relabel $TICKET unless this prompt tells you to.
 - Never install into or change packages, venvs or tools outside your worktree.
 
@@ -62,4 +62,5 @@ $ORCH result <<'EOF'
 {"status": "failed", "summary": "What blocks you"}
 EOF
 ```
+If you cannot run shell commands, write the same JSON object with your file-writing tool directly to `$RESULT_PATH` instead (no temporary copies elsewhere), and finish after the file is written.
 If the command fails, fix the JSON and run it again; finish only after it succeeded.

@@ -16,10 +16,17 @@ PROMPTS = sorted((Path(beads_orch.__file__).parent / "prompts").glob("*.md"))
 RULES = [
     "Run tests and the gate in the foreground, never as a background command, and do not end "
     "your turn while waiting for background work.",
-    "Finish only after `orch-agent result` succeeded.",
+    "Finish only after your result was written (`orch-agent result` succeeded, or the file at "
+    "`{path}` was written).",
     "Never claim, close, reopen or relabel x-1 unless this prompt tells you to.",
     "Never install into or change packages, venvs or tools outside your worktree.",
 ]
+RESULT_PATH = str(Path("/tmp/prompt-rules").resolve() / ".orch-result.json")
+FALLBACK = (
+    f"If you cannot run shell commands, write the same JSON object with your file-writing tool "
+    f"directly to `{RESULT_PATH}` instead (no temporary copies elsewhere), and finish after the "
+    f"file is written."
+)
 SNAPSHOT_ROOT = {"planner.md", "system-planner.md", "replanner.md", "answerer.md"}
 HEADINGS = {
     "openspec-input.md": "## OpenSpec input",
@@ -86,16 +93,27 @@ def test_the_recorded_prompts_are_the_bundled_ones():
 def test_result_writing_prompts_carry_the_rules(workspace, prompt):
     _load(workspace())
     raw = _raw(prompt)
-    rendered = render({"prompt": prompt.name}, "csaf-toolkit", TICKET="x-1")
+    rendered = render(
+        {"prompt": prompt.name}, "csaf-toolkit", TICKET="x-1", RESULT_PATH=RESULT_PATH
+    )
     writes = "$RESULT_FILE" in raw or "$ORCH result" in raw
     assert "$RESULT_FILE" not in raw
     if not writes:
         assert prompt.name not in SNAPSHOT_ROOT
         return
     assert "orch-agent result <<'EOF'" in rendered
+    assert RESULT_PATH in rendered
+    assert "file-writing tool" in rendered
+    assert "$RESULT_PATH" not in rendered
+    if prompt.name == "answerer.md":
+        lead = f"file-writing tool to `{RESULT_PATH}`"
+        assert rendered.index(lead) < rendered.index("orch-agent result <<'EOF'")
+    else:
+        assert FALLBACK in rendered
+        assert rendered.index("orch-agent result <<'EOF'") < rendered.index(FALLBACK)
     assert rendered.count("## Run rules") == 1
     for rule in RULES:
-        assert f"- {rule}\n" in rendered, (prompt.name, rule)
+        assert f"- {rule.format(path=RESULT_PATH)}\n" in rendered, (prompt.name, rule)
     assert rendered.index("## Run rules") < rendered.index("orch-agent result <<'EOF'")
     assert "fix the JSON and run it again; finish only after it succeeded." in rendered
     assert "cd " not in "".join(re.findall(r".*orch-agent result <<.*", rendered)), prompt.name
@@ -128,7 +146,9 @@ def test_first_lines_and_spec_headings_are_unchanged(prompt):
 
 def test_the_answerer_result_carries_status_done(workspace):
     _load(workspace())
-    rendered = render({"prompt": "answerer.md"}, "csaf-toolkit", TICKET="x-1")
+    rendered = render(
+        {"prompt": "answerer.md"}, "csaf-toolkit", TICKET="x-1", RESULT_PATH=RESULT_PATH
+    )
     assert '{"status": "done",' in rendered
     assert 'status` is always "done"' in rendered
 
