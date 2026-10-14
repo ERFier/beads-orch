@@ -39,6 +39,9 @@ BAD_KEYS = [
     pytest.param("agent = 1", "agent", id="agent-int"),
     pytest.param('agent = ""', "agent", id="agent-empty"),
     pytest.param("provider = []", "provider", id="provider-list"),
+    pytest.param("family = 3", "family", id="family-int"),
+    pytest.param('family = ""', "family", id="family-empty"),
+    pytest.param('model = ["x"]', "model", id="model-list"),
 ]
 
 # A stand-in for the claude-code strategy, so a `claude-code` tool loads whether or not the
