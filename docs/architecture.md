@@ -98,6 +98,7 @@ Dependency direction: `config`/`util` ← `beads` ← `state` ← `gitops` ← `
 | Questions and answers | `.orchestra/questions/<db>__<id>.json` |
 | General answers not yet documented | `.orchestra/decisions/<db>.jsonl` |
 | Planned spec folders (tasks, base commit, task → ticket) | `specs` in `.orchestra/state.json` |
+| Provider pauses (class, end time, detail, network step) | `s["paused"]` in `.orchestra/state.json` |
 | Agent logs | `.orchestra/logs/` |
 | Per-workspace instance lock | `.orchestra/orch.lock` |
 
@@ -262,6 +263,25 @@ prompt plus a `## Previous run` section. There is one free rerun per call, and t
 outcome counts whatever its class, so only a repeat is a failed attempt. `timeout_s` applies to
 each actual run, so one call may last up to `2 × timeout_s`. The rerun writes its own log file,
 `{db}__{tid}__{tool}__{ts}__rerun.log`.
+
+### Provider pauses
+
+A `quota` or `network` failure (ADR-0015 Decision 4) pauses the **provider** of the tool that
+failed, not just the ticket; every tool with the same `provider` pauses together. The pause is an
+entry in `s["paused"]` keyed by provider, holding the class, the end time, a detail line and, for
+`network`, the step.
+
+- **`quota`**: the pause lasts until the reset time the message names, capped at 8 days. If the
+  message has no usable reset time, or the zone cannot be resolved, the pause is 1 hour.
+- **`network`**: the pause steps up with each consecutive failure: 1, 2, 5, then 15 minutes (the
+  last step repeats). A run with a readable result clears the provider's entry and so resets the
+  steps.
+- **No attempt is counted.** The ticket stays `open` and is simply not picked while its provider is
+  paused; tickets of other providers, and merges, continue.
+- **End:** the pause ends when it expires (the loop marks the entry expired and emits
+  `provider_resumed`) or when the operator runs `orch unpause [<provider>]`. `orch status` lists
+  active pauses under `Paused providers:`.
+- **Hooks:** `provider_paused` and `provider_resumed`, see [extending](extending.md#hooks).
 
 ### Merge failures (`do_merge`)
 
