@@ -76,6 +76,27 @@ def test_provider_of(tmp_path, monkeypatch):
     assert strategies.provider_of("x") == "x"
 
 
+def test_family_of_and_tool_model(tmp_path, monkeypatch):
+    from beads_orch import config, strategies
+
+    class Anth(Strategy):
+        name = "claude-code"
+        default_family = "claude"
+
+    monkeypatch.setitem(hooks.STRATEGIES, "claude-code", Anth())
+    cfg = _cfg(tmp_path, 'cmd = ["agent"]')
+    cfg.tools["claude"] = {"cmd": ["claude", "-p"]}
+    cfg.tools["opencode"] = {"cmd": ["opencode"]}
+    cfg.tools["q"] = {"cmd": ["agent"], "family": "qwen", "model": "qwen3"}
+    monkeypatch.setattr(config, "C", cfg)
+    assert strategies.family_of("claude") == "claude"
+    assert strategies.family_of("opencode") is None
+    assert strategies.family_of("q") == "qwen"
+    assert config.tool_model("opencode") is None
+    assert config.tool_model("q") == "qwen3"
+    assert config.tool_family("claude") is None
+
+
 def test_validate_strategies(tmp_path):
     from beads_orch.config import ConfigError
     from beads_orch.strategies import validate_strategies

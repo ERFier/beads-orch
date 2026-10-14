@@ -64,6 +64,7 @@ class Failure:
 class Strategy:
     name = "generic"
     default_provider: str | None = None  # None: the tool's own name
+    default_family: str | None = None  # None: unset
     sessions = False  # passes a session id and can resume
 
     def env(self) -> dict[str, str]:
@@ -118,6 +119,7 @@ def _sole_line(text: str) -> str | None:
 class ClaudeCode(Strategy):
     name = "claude-code"
     default_provider = "anthropic"
+    default_family = "claude"
     sessions = True
 
     def env(self) -> dict[str, str]:
@@ -146,6 +148,15 @@ def provider_of(tool: str) -> str:
         return p
     s = hooks.STRATEGIES.get(config.tool_strategy(tool))
     return s.default_provider if s and s.default_provider else tool
+
+
+def family_of(tool: str) -> str | None:
+    """The tool's `family` key, else its strategy's default_family, else None."""
+    f = config.tool_family(tool)
+    if f:
+        return f
+    s = hooks.STRATEGIES.get(config.tool_strategy(tool))
+    return s.default_family if s else None
 
 
 def validate_strategies(cfg: config.Config) -> None:
