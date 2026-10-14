@@ -122,7 +122,7 @@ Load errors (exit code 2 at start; a reload keeps the previous configuration):
 A role is a `[roles.<name>]` table in `orch.toml` with these keys:
 - `level` (`system`/`repo`)
 - `kind` (a processor)
-- `tool`
+- `tool` or `tools` (exclusive, see below)
 - `prompt`
 - optional: `reference` (`system`, `all`, `none`), `notes`, `review_role`, `escalate_to`, `run_tests`
 
@@ -139,6 +139,34 @@ review_role = "review"
 ```
 
 Planners only create tickets for roles they know about, so mention the new role in your copy of `planner.md` (level 2).
+
+### Tool lists (`tools`, ADR-0016)
+
+Instead of one `tool`, a role may list equivalent tools, preferred first. `tool = "x"` means `tools = ["x"]`.
+
+```toml
+[roles.impl-complex]
+level = "repo"
+kind = "work"
+tools = ["claude-opus", "codex"]   # alternatives on the same tier, preferred first
+prompt = "worker.md"
+```
+
+Load errors (exit code 2 at start; a reload keeps the previous configuration):
+- a role sets both `tool` and `tools`;
+- `tools` is not a list, is empty, or has an element that is not a non-empty string;
+- an element names a tool that is not defined in `[tools]`;
+- an element appears twice.
+
+**Selection rule.** Before each agent run orch picks the tool: the ticket's last tool if it is listed and its provider is not paused; otherwise the first listed tool whose provider is not paused; otherwise none, and the ticket waits. A ticket therefore stays on its tool until that tool's provider pauses.
+
+- **Switch:** when the chosen tool differs from the ticket's last one, orch logs `<tid>: switching <old> → <new>` and starts a fresh run (no session resume) in the same worktree. A switch counts no attempt.
+- **Waiting:** a ticket waits only when every listed tool's provider is paused. The log line is `waiting for <p1> until <HH:MM>, <p2> until <HH:MM>`; without any usable tool a run logs `<tid>: no available tool for role <role>` and reopens the ticket without an attempt.
+- **Trailer:** the commit's `Co-Authored-By` trailer comes from the tool that ran.
+- **Preflight** checks every listed tool.
+- **`escalate_to` stays role-level:** escalation moves to another role (tier); the list holds alternatives on the same tier.
+
+Security: list only tools with the same capabilities and data permissions; alternatives to a read-only tool must be read-only.
 
 ## 2. Custom prompts
 
