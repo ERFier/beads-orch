@@ -409,3 +409,72 @@ def test_claude_code_env_and_registry(tmp_path, monkeypatch):
     cfg.tools["claude"] = {"cmd": ["claude", "-p"]}
     monkeypatch.setattr(config, "C", cfg)
     assert strategies.provider_of("claude") == "anthropic"
+
+
+_CLAUDE_LITERALS = [
+    "You've hit your session limit \u00b7 resets 4:20pm (Europe/Berlin)",
+    "You've hit your weekly limit \u00b7 resets Oct 11, 12pm (Europe/Berlin)",
+    "API Error: Unable to connect to API (ConnectionRefused)",
+    "API Error: The socket connection was closed unexpectedly. For more information, pass "
+    "`verbose: true` in the second argument to fetch()",
+]
+
+
+@pytest.mark.parametrize("lit", _CLAUDE_LITERALS)
+def test_req90_b_codex_classify_ignores_the_four_claude_literals(lit):
+    """REQ-90 (b): each observed Claude literal as the sole line classifies to None."""
+    c = hooks.STRATEGIES["codex"]
+    assert c.classify(lit, "") is None
+    assert c.classify(lit + "\n", "") is None
+    assert c.classify("", lit) is None
+
+
+@pytest.mark.parametrize(
+    ("prog", "want"),
+    [
+        ("codex", "codex"),
+        ("/usr/bin/codex", "codex"),
+        ("C:\\x\\CODEX.EXE", "codex"),
+        ("codex.exe", "codex"),
+        ("codex-wrapper", "generic"),
+        ("codexx", "generic"),
+        ("codex.exe.bak", "generic"),
+    ],
+)
+def test_req90_d_strategy_name_for_codex_programs(prog, want):
+    """REQ-90 (d): only a `codex`/`codex.exe` program basename selects the codex strategy."""
+    from beads_orch import config
+
+    assert config._strategy_name({"cmd": [prog, "exec", "{prompt}"]}) == want
+
+
+@pytest.mark.parametrize("prog", ["codex", "/usr/bin/codex", "C:\\x\\CODEX.EXE"])
+def test_req90_d_codex_programs_have_openai_provider_and_gpt_family(tmp_path, monkeypatch, prog):
+    from beads_orch import config, strategies
+
+    cfg = _cfg(tmp_path, 'cmd = ["agent"]')
+    cfg.tools["cx"] = {"cmd": [prog, "exec", "{prompt}"]}
+    monkeypatch.setattr(config, "C", cfg)
+    assert strategies.provider_of("cx") == "openai"
+    assert strategies.family_of("cx") == "gpt"
+
+
+@pytest.mark.parametrize("prog", ["codex-wrapper", "codexx"])
+def test_req90_d_lookalike_programs_stay_generic(tmp_path, monkeypatch, prog):
+    from beads_orch import config, strategies
+
+    cfg = _cfg(tmp_path, 'cmd = ["agent"]')
+    cfg.tools["cx"] = {"cmd": [prog, "exec", "{prompt}"]}
+    monkeypatch.setattr(config, "C", cfg)
+    assert config.tool_strategy("cx", cfg) == "generic"
+    assert strategies.provider_of("cx") == "cx"
+    assert strategies.family_of("cx") is None
+
+
+def test_req90_a_codex_command_with_resume_true_is_exactly_the_template():
+    """REQ-90 (a): resume=True adds nothing to the argv; env is empty."""
+    c = hooks.STRATEGIES["codex"]
+    got = c.command(CODEX_CMD, "P", session="U", resume=True)
+    assert got == ["codex", "exec", "--dangerously-bypass-approvals-and-sandbox", "P"]
+    assert "U" not in got and "resume" not in got and "--last" not in got
+    assert c.env() == {}
