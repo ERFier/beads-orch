@@ -4,7 +4,8 @@
 Developer tool, not part of the package. Read-only sources:
 
 - `<data_dir>/logs/<db>__<ticket>__<tool>__<start epoch>.log`: one file per agent run; its
-  modification time is the end of the run.
+  modification time is the end of the run. `…__<start epoch>__rerun.log` (orch 0.8.0) is the
+  free continuation or repair run that followed the latest earlier run of the same ticket and tool.
 - Claude Code transcripts in `~/.claude/projects/*orch-worktrees*|*orch-snapshot*/*.jsonl`,
   matched to a run by start time. Tokens and cost come from the last `cost-state` row.
 - Codex transcripts in `~/.codex/sessions/**/*.jsonl` (last `token_count` event).
@@ -15,8 +16,13 @@ own gate is not logged and therefore not included. Cost is Claude Code's list-pr
 Runs whose transcripts live on another host (the same logs, collected there with `--out`) are
 filled in with `--import-runs <that runs.csv>`.
 
+orch's own console output is not stored by orch. A saved copy (`orch run 2>&1 | tee -a FILE`, or
+`tmux capture-pane -p -S - -t <pane> > FILE`) passed with `--orch-log FILE` adds per-epic counts
+of merges, flaky and skipped gates, send-backs and requested changes. Its lines carry no date, so
+the counts are attributed by ticket id only; pass each saved copy once.
+
 Usage: python scripts/orch_stats.py [--repo .] [--data-dir .orchestra] [--import-runs CSV]
-                                    [--out DIR] [--markdown]
+                                    [--orch-log FILE] [--out DIR] [--markdown]
 """
 
 from __future__ import annotations
@@ -34,6 +40,16 @@ from pathlib import Path
 TEST_CMD = re.compile(r"\b(pytest|ruff)\b")
 NO_REPLY = "no-reply"  # Claude Code writes "<synthetic>" messages when the model never answered
 REVIEW_OF = re.compile(r"Review of (\S+) on branch")
+ORCH_LINE = re.compile(r"^\[orch \d\d:\d\d:\d\d\] (\S+): (.*)$")
+ORCH_EVENTS = (  # column, start of the message after "<ticket>: "
+    ("merges", "merged into "),
+    ("gate_flaky", "gate flaky"),
+    ("gate_skipped", "gate skipped"),
+    ("sent_back", "sent back"),
+    ("changes_requested", "review requests changes"),
+    ("questions", "waiting for an answer"),
+    ("defects_reported", "defects reported"),
+)
 
 
 def ts(s: str) -> float:
@@ -60,15 +76,17 @@ def read_runs(logs: Path) -> list[dict]:
     runs = []
     for f in logs.glob("*.log"):
         parts = f.stem.split("__")
-        if len(parts) != 4 or not parts[3].isdigit():
+        rerun = len(parts) == 5 and parts[4] == "rerun"
+        if len(parts) != 4 + rerun or not parts[3].isdigit():
             continue
-        db, tid, tool, start = parts
+        db, tid, tool, start = parts[:4]
         runs.append(
             dict(
                 db=db,
                 ticket=tid,
                 tool=tool,
                 start=int(start),
+                rerun=int(rerun),
                 end=f.stat().st_mtime,
                 model="",
                 cost_usd=0.0,
@@ -169,7 +187,7 @@ def model_names(*names: str) -> str:
 
 def import_runs(runs: list[dict], path: Path) -> None:
     """Fill runs that have no transcript here from a runs.csv written elsewhere (same logs)."""
-    key = lambda r: (r["db"], r["ticket"], r["tool"], str(r["start"]))  # noqa: E731
+    key = lambda r: (r["db"], r["ticket"], r["tool"], str(r["start"]), str(r.get("rerun") or 0))  # noqa: E731
     by_key = {key(r): r for r in runs}
     with open(path, newline="", encoding="utf-8") as fh:
         for row in csv.DictReader(fh):
@@ -213,6 +231,39 @@ def add_codex(runs: list[dict], sessions: Path) -> None:
             run["test_s"] += test_s
             run["test_calls"] += test_calls
             run["transcript"] = "codex"
+
+
+def link_reruns(runs: list[dict]) -> None:
+    """A resumed session's transcript was matched to the first run; mark its rerun as covered."""
+    for r in runs:
+        if not r["rerun"] or r["transcript"]:
+            continue
+        same = (r["db"], r["ticket"], r["tool"])
+        earlier = [
+            x
+            for x in runs
+            if not x["rerun"]
+            and (x["db"], x["ticket"], x["tool"]) == same
+            and x["start"] < r["start"]
+        ]
+        f = max(earlier, key=lambda x: x["start"], default=None)
+        if f and f["transcript"]:
+            r["transcript"] = f["transcript"] + " (resumed)"
+            r["model"] = f["model"]
+
+
+def read_orch_log(paths: list[Path]) -> dict[str, dict[str, int]]:
+    """Counts of ORCH_EVENTS per ticket id from saved copies of orch's console output."""
+    out: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
+    for path in paths:
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            m = ORCH_LINE.match(line.rstrip())
+            if not m:
+                continue
+            for col, prefix in ORCH_EVENTS:
+                if m.group(2).startswith(prefix):
+                    out[m.group(1)][col] += 1
+    return out
 
 
 def read_issues(repo: Path) -> dict[str, dict]:
@@ -264,8 +315,8 @@ def tickets_of(runs: list[dict], issues: dict[str, dict]) -> list[dict]:
     tickets = []
     for tid, rs in by_ticket.items():
         i = issues.get(tid, {})
-        own = [r for r in rs if r["ticket"] == tid]
-        revs = [r for r in rs if r["ticket"] != tid]
+        own = [r for r in rs if r["ticket"] == tid and not r["rerun"]]
+        revs = [r for r in rs if r["ticket"] != tid and not r["rerun"]]
         tickets.append(
             dict(
                 ticket=tid,
@@ -276,10 +327,11 @@ def tickets_of(runs: list[dict], issues: dict[str, dict]) -> list[dict]:
                 first_run=day(min(r["start"] for r in rs)),
                 runs=len(own),
                 review_runs=len(revs),
+                continuations=sum(r["rerun"] for r in rs),
                 retries=max(len(own) - 1, 0),
                 tools=" ".join(sorted({r["tool"] for r in own})),
                 agent_min=round(sum(r["minutes"] for r in rs), 1),
-                review_min=round(sum(r["minutes"] for r in revs), 1),
+                review_min=round(sum(r["minutes"] for r in rs if r["ticket"] != tid), 1),
                 test_min=round(sum(r["test_s"] for r in rs) / 60, 1),
                 cost_usd=round(sum(r["cost_usd"] for r in rs), 2),
                 output_tok=sum(r["output"] for r in rs),
@@ -300,6 +352,7 @@ def summary(tickets: list[dict], runs: list[dict]) -> dict:
     return dict(
         work_tickets=len(work),
         runs=len(runs),
+        continuations=sum(r["rerun"] for r in runs),
         retries=sum(t["retries"] for t in work),
         first_time_right=f"{first_time}/{len(work)}",
         runs_per_ticket=round(sum(t["runs"] for t in work) / len(work), 2) if work else "",
@@ -316,7 +369,30 @@ def summary(tickets: list[dict], runs: list[dict]) -> dict:
     )
 
 
-def epics_of(tickets: list[dict], runs: list[dict], issues: dict[str, dict]) -> list[dict]:
+def busy_hours(runs: list[dict]) -> float:
+    """Hours in which at least one of the runs was active (overlaps counted once)."""
+    total, cur_b, cur_e = 0.0, None, None
+    for b, e in sorted((r["start"], r["end"]) for r in runs):
+        if cur_e is None or b > cur_e:
+            total += (cur_e - cur_b) if cur_e is not None else 0.0
+            cur_b, cur_e = b, e
+        else:
+            cur_e = max(cur_e, e)
+    total += (cur_e - cur_b) if cur_e is not None else 0.0
+    return total / 3600
+
+
+def epics_of(
+    tickets: list[dict],
+    runs: list[dict],
+    issues: dict[str, dict],
+    events: dict[str, dict[str, int]] | None = None,
+) -> list[dict]:
+    reviewed = {r["ticket"]: r["owner"] for r in runs}
+    per_epic: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
+    for tid, counts in (events or {}).items():
+        for col, n in counts.items():
+            per_epic[epic_of(reviewed.get(tid, tid))][col] += n
     rows = []
     for e in sorted(
         {r["epic"] for r in runs}, key=lambda e: min(r["start"] for r in runs if r["epic"] == e)
@@ -325,10 +401,16 @@ def epics_of(tickets: list[dict], runs: list[dict], issues: dict[str, dict]) -> 
         tt = [t for t in tickets if t["epic"] == e]
         span = (max(r["end"] for r in rr) - min(r["start"] for r in rr)) / 3600
         title = (issues.get(e, {}).get("title") or tt[0]["title"])[:55]
-        rows.append(
-            dict(epic=e, title=title, start=day(min(r["start"] for r in rr)), wall_h=round(span, 1))
-            | summary(tt, rr)
-        )
+        row = dict(
+            epic=e,
+            title=title,
+            start=day(min(r["start"] for r in rr)),
+            wall_h=round(span, 1),
+            between_runs_h=round(span - busy_hours(rr), 1),
+        ) | summary(tt, rr)
+        if events is not None:
+            row |= {col: per_epic[e].get(col, 0) for col, _ in ORCH_EVENTS}
+        rows.append(row)
     return rows
 
 
@@ -420,6 +502,13 @@ def main() -> None:
         default=[],
         help="runs.csv from another host; fills runs whose transcript is only there",
     )
+    ap.add_argument(
+        "--orch-log",
+        type=Path,
+        action="append",
+        default=[],
+        help="saved copy of orch's console output; adds merge, gate and send-back counts",
+    )
     ap.add_argument("--min-tickets", type=int, default=2, help="epics listed in Markdown")
     a = ap.parse_args()
 
@@ -428,9 +517,11 @@ def main() -> None:
     add_codex(runs, Path.home() / ".codex" / "sessions")
     for path in a.import_runs:
         import_runs(runs, path)
+    link_reruns(runs)
     issues = read_issues(a.repo)
     tickets = tickets_of(runs, issues)
-    epics, days = epics_of(tickets, runs, issues), days_of(tickets, runs)
+    events = read_orch_log(a.orch_log) if a.orch_log else None
+    epics, days = epics_of(tickets, runs, issues, events), days_of(tickets, runs)
     models, kinds = models_of(runs), kinds_of(runs)
 
     if a.out:
@@ -454,7 +545,7 @@ def main() -> None:
         print("### By day of first run\n\n" + md_table(days) + "\n")
         print("### By tool and model\n\n" + md_table(models) + "\n")
         print("### By run kind\n\n" + md_table(kinds) + "\n")
-        cols = ["ticket", "runs", "review_runs", "agent_min", "tools", "title"]
+        cols = ["ticket", "runs", "review_runs", "continuations", "agent_min", "tools", "title"]
         print("### Most runs per ticket\n\n" + md_table(worst, cols))
     else:
         print(
