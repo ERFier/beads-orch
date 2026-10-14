@@ -86,9 +86,8 @@ def _run_one(ws, tmp_path, monkeypatch, tag):
     return tid, out, records, calls
 
 
-def _volatile_env(env):
-    keep = {k: v for k, v in env.items() if k.startswith(("ORCH_", "BEADS_"))}
-    return keep
+def _comparable_env(env):
+    return {k: v for k, v in env.items() if k != "FAKE_BD_LOG"}
 
 
 def test_req89_a_family_and_model_change_no_dispatch_decision(workspace, tmp_path, monkeypatch):
@@ -116,8 +115,8 @@ def test_req89_a_family_and_model_change_no_dispatch_decision(workspace, tmp_pat
     for r1, r2 in zip(rec1, rec2, strict=True):
         assert _mask(json.dumps(r1["argv"]), ids) == _mask(json.dumps(r2["argv"]), ids)
         assert _mask(r1["cwd"], ids) == _mask(r2["cwd"], ids)
-        env1 = _mask(json.dumps(_volatile_env(r1["env"]), sort_keys=True), ids)
-        env2 = _mask(json.dumps(_volatile_env(r2["env"]), sort_keys=True), ids)
+        env1 = _mask(json.dumps(_comparable_env(r1["env"]), sort_keys=True), ids)
+        env2 = _mask(json.dumps(_comparable_env(r2["env"]), sort_keys=True), ids)
         assert env1 == env2
         assert not [k for k in r2["env"] if "FAMILY" in k.upper() or k.upper().endswith("MODEL")]
         assert "zzz" not in json.dumps(r2["argv"]) and '"y"' not in json.dumps(r2["argv"])
