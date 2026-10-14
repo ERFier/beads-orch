@@ -269,6 +269,9 @@ BAD_ROLE_TOOLS = [
     ('tools = [""]', "tools must be a non-empty list of tool names, got ['']"),
     ('tools = ["nope"]', "tools names an undefined tool 'nope'"),
     ('tools = ["a", "b", "a"]', "tools lists 'a' twice"),
+    ("tools = {a = 1}", "tools must be a non-empty list of tool names, got {'a': 1}"),
+    ('tools = [["a"]]', "tools must be a non-empty list of tool names, got [['a']]"),
+    ('tool = ""\ntools = ["a"]', "sets both tool and tools; use one"),
 ]
 
 
@@ -309,3 +312,19 @@ def test_reload_rejects_bad_role_tools(tmp_path, capsys):
     assert "config reload failed" in capsys.readouterr().out
     assert cfg.roles is old_roles
     assert cfg.roles["r1"]["tools"] == ["a"]
+
+
+def test_req83_a_role_tools_docstring_cases_and_copy_of_roles():
+    """REQ-83 (a): the three forms, and mutating the result leaves `cfg.roles` unchanged."""
+    assert role_tools({"tools": ["a", "b"]}) == ["a", "b"]
+    assert role_tools({"tool": "a"}) == ["a"]
+    assert role_tools({}) == []
+
+
+def test_req83_a_mutating_role_tools_result_leaves_loaded_roles_unchanged(tmp_path):
+    cfg = Config().load(_roles_cfg(tmp_path, 'tools = ["a", "b"]'))
+    out = role_tools(cfg.roles["r1"])
+    out.append("c")
+    out.clear()
+    assert cfg.roles["r1"]["tools"] == ["a", "b"]
+    assert role_tools(cfg.roles["r1"]) == ["a", "b"]

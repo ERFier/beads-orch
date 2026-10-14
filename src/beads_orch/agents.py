@@ -18,7 +18,7 @@ import beads_orch
 
 from . import hooks, strategies
 from .beads import HOLD_LABELS, bd, bd_env, issue, label_add, labels, set_status
-from .config import C, base_of, level_of, repo_path, root_of, tool_strategy
+from .config import C, base_of, level_of, repo_path, root_of, tool_model, tool_strategy
 from .failures import classify_agent
 from .gitops import RESULT_NAME
 from .state import decisions_text, memories_text, q_all, q_open_for
@@ -235,6 +235,15 @@ def _safe_classify(strategy, stdout, stderr, tid):
         return None
 
 
+def _starting(tool: str, strategy, session: str) -> str:
+    """The start log line: the tool, its `[family/model]` label (ADR-0016), the session if any."""
+    family, model = strategies.family_of(tool), tool_model(tool)
+    label = f" [{family or ''}/{model}]" if family and model else ""
+    if not label and (family or model):
+        label = f" [{family}]" if family else f" [/{model}]"
+    return f"starting {tool}{label}" + (f" (session {session})" if strategy.sessions else "")
+
+
 def _run_once(db, tid, tool, cwd, cmd, senv, snapshot, keep_role_labels, suffix, starting):
     """One actual agent run: result file, own run id and log, restore, install check, result."""
     rf = Path(cwd) / RESULT_NAME
@@ -410,7 +419,7 @@ def run_agent(db, tool, prompt, cwd, tid, add_dirs=(), *, keep_role_labels=False
     except (subprocess.CalledProcessError, OSError, ValueError):
         snapshot = None
         log(f"{tid}: could not snapshot the ticket; it will not be restored")
-    starting = f"starting {tool} (session {session})" if strategy.sessions else f"starting {tool}"
+    starting = _starting(tool, strategy, session)
     run = _run_once(
         db, tid, tool, cwd, cmd + add_flags, senv, snapshot, keep_role_labels, "", starting
     )
@@ -432,9 +441,7 @@ def run_agent(db, tool, prompt, cwd, tid, add_dirs=(), *, keep_role_labels=False
             log(f"{tid}: strategy {strategy.name} failed: {type(e).__name__}")
             cmd2 = None
         if cmd2 is not None:
-            starting = (
-                f"starting {tool} (session {session})" if strategy.sessions else f"starting {tool}"
-            )
+            starting = _starting(tool, strategy, session)
             first, run1 = kind, run
             run = _run_once(
                 db, tid, tool, cwd, cmd2 + add_flags, senv, snapshot, keep_role_labels,

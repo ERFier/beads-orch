@@ -145,7 +145,7 @@ def _strategy_name(t: dict) -> str:
 
 def _check_tool_keys(tools: dict) -> None:
     for name, t in tools.items():
-        for key in ("agent", "provider"):
+        for key in ("agent", "provider", "family", "model"):
             if key in t and not (isinstance(t[key], str) and t[key]):
                 raise ConfigError(
                     f"orch.toml: [tools.{name}] {key} must be a non-empty string, got {t[key]!r}"
@@ -199,6 +199,14 @@ def tool_strategy(tool: str, cfg: Config | None = None) -> str:
 
 def tool_provider(tool: str, cfg: Config | None = None) -> str | None:
     return (cfg or C).tools[tool].get("provider")
+
+
+def tool_family(tool: str, cfg: Config | None = None) -> str | None:
+    return (cfg or C).tools[tool].get("family")
+
+
+def tool_model(tool: str, cfg: Config | None = None) -> str | None:
+    return (cfg or C).tools[tool].get("model")
 
 
 def find_config(explicit: str | None = None) -> Path:
