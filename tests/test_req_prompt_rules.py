@@ -15,9 +15,11 @@ PROMPT_DIR = Path(beads_orch.__file__).parent / "prompts"
 PROMPTS = sorted(PROMPT_DIR.glob("*.md"))
 SNAPSHOT_ROOT = {"planner.md", "system-planner.md", "replanner.md", "answerer.md"}
 
+RESULT_PATH = str(Path("/tmp/req-prompt-rules").resolve() / ".orch-result.json")
 RULES = {
     "foreground": "Run tests and the gate in the foreground",
-    "finish": "Finish only after `orch-agent result` succeeded.",
+    "finish": "Finish only after your result was written (`orch-agent result` succeeded, or the "
+    "file at `{path}` was written).",
     "lifecycle": "Never claim, close, reopen or relabel x-1 unless this prompt tells you to.",
     "environment": "Never install into or change packages, venvs or tools outside your worktree.",
 }
@@ -60,7 +62,7 @@ def _render(workspace, name: str) -> str:
     ws = workspace()
     C.__init__()
     C.load(ws.sys / "orch.toml")
-    return render({"prompt": name}, "csaf-toolkit", TICKET="x-1")
+    return render({"prompt": name}, "csaf-toolkit", TICKET="x-1", RESULT_PATH=RESULT_PATH)
 
 
 def test_req25_a_every_prompt_is_recorded():
@@ -79,7 +81,7 @@ def test_req25_a_result_writers_use_orch_agent_result_and_all_rules(workspace, p
     assert "orch-agent result" in rendered
     assert "$ORCH" not in rendered
     for key, rule in RULES.items():
-        assert rule in rendered, (prompt.name, key)
+        assert rule.format(path=RESULT_PATH) in rendered, (prompt.name, key)
 
 
 @pytest.mark.parametrize("prompt", PROMPTS, ids=lambda p: p.name)

@@ -17,12 +17,21 @@ $REPOS
 
 ## Run rules
 - Run tests and the gate in the foreground, never as a background command, and do not end your turn while waiting for background work.
-- Finish only after `$ORCH result` succeeded.
+- Finish only after your result was written (`$ORCH result` succeeded, or the file at `$RESULT_PATH` was written).
 - Never claim, close, reopen or relabel $TICKET unless this prompt tells you to.
 - Never install into or change packages, venvs or tools outside your worktree.
 
 ## Finish
-As the last step, write your result with:
+As the last step, write this JSON object with your file-writing tool to `$RESULT_PATH` (create the file; no temporary copies elsewhere):
+```json
+{"status": "done",
+ "option": "A" or null,
+ "answer": "Concrete answer and reasoning",
+ "general": false,
+ "escalate": false,
+ "reason": "only if escalating: what the human needs to know"}
+```
+If you can run shell commands, `$ORCH result <<'EOF' … EOF` writes the same file and checks the JSON first:
 ```bash
 $ORCH result <<'EOF'
 {"status": "done",
