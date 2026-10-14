@@ -134,7 +134,8 @@ Load errors (exit code 2 at start; a reload keeps the previous configuration):
 - an unknown `agent` name (after plugins are loaded);
 - a non-string `agent` or `provider`;
 - a non-string or empty `family` or `model`;
-- a session flag (`--session-id`, `--resume`, `-r`, `--continue`, `-c`) in the `cmd` of a `claude-code` tool: orch passes these itself.
+- a session flag (`--session-id`, `--resume`, `-r`, `--continue`, `-c`) in the `cmd` of a `claude-code` tool: orch passes these itself;
+- `resume` or `--last` as an element of the `cmd` of a `codex` tool: codex would resume the most recent session on the machine, possibly a human's.
 
 ## 1. New roles (configuration only)
 
