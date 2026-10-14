@@ -188,6 +188,58 @@ def test_config_without_tools_loads(tmp_path):
 
 
 @pytest.mark.parametrize(
+    ("cmd", "word"),
+    [
+        ('["codex", "exec", "resume", "--last", "{prompt}"]', "resume"),
+        ('["codex", "exec", "resume", "{prompt}"]', "resume"),
+        ('["codex", "exec", "--last", "{prompt}"]', "--last"),
+        ('["/opt/codex.exe", "exec", "--last", "{prompt}"]', "--last"),
+    ],
+)
+def test_codex_resume_forms_refused(tmp_path, cmd, word):
+    p = tools_cfg(tmp_path, f"\n[tools.cx]\ncmd = {cmd}\n")
+    with pytest.raises(ConfigError, match=r"\[tools\.cx\] cmd must not contain " + word):
+        Config().load(p)
+
+
+def test_codex_resume_refused_for_explicit_codex_agent(tmp_path):
+    p = tools_cfg(tmp_path, '\n[tools.cx]\ncmd = ["wrapper", "--last"]\nagent = "codex"\n')
+    with pytest.raises(ConfigError, match=r"\[tools\.cx\].*--last"):
+        Config().load(p)
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        '["codex", "exec", "resume", "--last", "{prompt}"]',
+        '["wrapper", "exec", "--last", "{prompt}"]',
+    ],
+)
+def test_codex_resume_forms_load_with_generic_agent(tmp_path, cmd):
+    p = tools_cfg(tmp_path, f'\n[tools.cx]\ncmd = {cmd}\nagent = "generic"\n')
+    assert Config().load(p).tools["cx"]["cmd"][-1] == "{prompt}"
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        '["codex", "exec", "--dangerously-bypass-approvals-and-sandbox", "{prompt}"]',
+        '["codex", "exec", "resumed", "--last=1", "please resume {prompt}"]',
+        '["codex", "exec", 5, "{prompt}"]',
+    ],
+)
+def test_codex_cmd_without_resume_form_loads(tmp_path, cmd):
+    cfg = Config().load(tools_cfg(tmp_path, f"\n[tools.cx]\ncmd = {cmd}\n"))
+    assert tool_strategy("cx", cfg) == "codex"
+
+
+def test_continue_still_refused_for_claude_code(tmp_path):
+    p = tools_cfg(tmp_path, '\n[tools.cl]\ncmd = ["claude", "--continue"]\n')
+    with pytest.raises(ConfigError, match=r"cmd must not contain --continue"):
+        Config().load(p)
+
+
+@pytest.mark.parametrize(
     "flag", ["--session-id", "--resume", "-r", "--continue", "-c", "--session-id=x", "--resume=x"]
 )
 def test_session_flags_refused_for_claude_code(tmp_path, flag):
