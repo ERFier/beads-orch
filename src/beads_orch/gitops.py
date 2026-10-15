@@ -626,26 +626,29 @@ def merge_into(db: str, branch: str, target: str) -> tuple[bool, str, str]:
     return _move_branch(db, target, r.stdout.strip(), old, msg=f"orch: merge {branch}")
 
 
-def do_merge(db, tid, s):
+def do_merge(db, tid, s, target=None):
     """Bring the branch up to date, re-run the gate, merge it into the base branch.
 
     The merge is built by `merge_into`, never in the main checkout (ADR-0019). A target that
     moved meanwhile goes back to ensure_base once; a second move returns "moved".
+    `target` is the branch to merge into; callers that decide on approval pass the value they
+    computed with `ticket_base`, so the decision and the merge use the same target.
     Returns (ok, why, kind) with kind in
     {conflict, gate, env, checkout, children, moved, ""}. Open sub-tickets are checked first.
     """
-    target = base_of(db)
+    i, st = issue(db, tid), tstate(s, db, tid)
+    if target is None:
+        target = ticket_base(db, i, s)
     if not movable(db, target, s):
         raise ValueError(f"{target} is not a branch orch may move in {db}.")
     kids = open_descendants(tid, open_issues(db))
     if kids:
         return False, f"Open sub-tickets: {', '.join(kids)}. Close them before merging.", "children"
-    i, st = issue(db, tid), tstate(s, db, tid)
-    path, branch = worktree(db, i, st)
+    path, branch = worktree(db, i, st, base=target)
     rp = ref_dir(db)
     for attempt in range(2):
         # ensure_base, not sync_with_base: a dirty worktree must not skip the merge.
-        state_, paths = ensure_base(db, path)
+        state_, paths = ensure_base(db, path, base=target)
         if state_ == "conflict":
             why = (
                 f"Merging {target} into {branch} conflicts in: {paths_text(paths)}. "
@@ -686,12 +689,14 @@ def hold_after_env_fault(db, tid, why, kind):
 
 def merge_or_hold(db, i, s):
     tid = i["id"]
-    if C.repos[db].get("require_approval", True):
+    target = ticket_base(db, i, s)
+    # A member of an integration change merges into its branch without approval (ADR-0019).
+    if target == base_of(db) and C.repos[db].get("require_approval", True):
         label_add(db, tid, "ready-to-merge")
         notify(f"{tid} ({db}): {i.get('title', '')}\n→ orch approve {tid}", "Ready to merge")
         log(f"{tid}: ready to merge, waiting for approval")
         return
-    ok, why, kind = do_merge(db, tid, s)
+    ok, why, kind = do_merge(db, tid, s, target)
     if not ok:
         route_merge_failure(db, i, s, why, kind)
 
@@ -818,6 +823,32 @@ def ticket_base(db: str, i: dict, s: dict) -> str:
         return base_of(db)
     k, rec = found
     return rec.get("integration_branch") or integration_branch(k)
+
+
+def ticket_worktree(db: str, i: dict, s: dict) -> tuple[Path, str] | None:
+    """Worktree of a ticket, on its integration branch for a change member (ADR-0019).
+
+    None (no attempt counted, ticket stays open) when the change is blocked or in conflict, or
+    its branch cannot be created.
+    """
+    tid, st = i["id"], tstate(s, db, i["id"])
+    specs = s.get("specs") or {}
+    for k in sorted(specs):
+        rec = specs[k]
+        if not k.startswith(f"{db}:") or rec.get("integration") is not True or rec.get("done"):
+            continue
+        epic = rec.get("epic")
+        if tid in (rec.get("tickets") or {}) or (epic and root_of(tid) == epic):
+            if rec.get("blocked"):
+                return None
+    found = change_of(db, tid, s)
+    if found is not None:
+        k, rec = found
+        if rec.get("conflict"):
+            return None
+        if not wt_path(db, tid).exists() and not ensure_integration(db, k, rec):
+            return None
+    return worktree(db, i, st, base=ticket_base(db, i, s))
 
 
 def change_epic(db: str, tid: str, s: dict) -> tuple[str, dict] | None:
