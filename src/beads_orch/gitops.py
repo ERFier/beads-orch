@@ -101,6 +101,26 @@ def unmerged_paths(path: str) -> list[str]:
     return list(dict.fromkeys(ln.strip() for ln in r.stdout.splitlines() if ln.strip()))
 
 
+def unresolved_merge(path: str) -> list[str]:
+    """Paths left unresolved after a merge: `ls-files -u` plus leftover conflict markers.
+
+    The exit status of `git diff --check` is never read; only its marker lines count.
+    """
+    found: list[str] = []
+    r = git("ls-files", "-u", cwd=path, check=False)
+    for ln in r.stdout.splitlines():
+        if "\t" in ln:
+            found.append(ln.split("\t", 1)[1])
+    try:
+        c = git("diff", "--check", "HEAD", cwd=path, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return list(dict.fromkeys(found))
+    for ln in c.stdout.splitlines():
+        if "leftover conflict marker" in ln:
+            found.append(ln.split(":", 1)[0])
+    return list(dict.fromkeys(found))
+
+
 def paths_text(paths: list[str]) -> str:
     """Render conflict paths for a message: at most 20, then `(+N more)`."""
     if not paths:
@@ -181,7 +201,9 @@ def commit_body(tid, res, tool):
 
 def commit_all(path, subject, body):
     git("add", "-A", cwd=path)
-    if git("diff", "--cached", "--quiet", cwd=path, check=False).returncode:
+    staged = git("diff", "--cached", "--quiet", cwd=path, check=False).returncode
+    head = git("rev-parse", "-q", "--verify", "MERGE_HEAD", cwd=path, check=False)
+    if staged or head.returncode == 0:
         git("commit", "-m", subject[:72], "-m", body, cwd=path)
 
 
@@ -234,6 +256,13 @@ def _setup_failed(status: str) -> bool:
         return False
 
 
+def _as_text(value: object) -> str:
+    """Output attached to a TimeoutExpired: str, bytes or None."""
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace")
+    return value if isinstance(value, str) else ""
+
+
 def _gate_once(
     db: str, path: str, setup: str, command: str, timeout: int
 ) -> tuple[int | None, str, bool]:
@@ -254,8 +283,8 @@ def _gate_once(
         else:
             r = sh([*C.gate_shell, command], cwd=path, check=False, timeout=timeout, group=True)
         setup_failed = bool(r.returncode) and bool(setup) and _setup_failed(status)
-    except subprocess.TimeoutExpired:
-        return None, "", False
+    except subprocess.TimeoutExpired as e:
+        return None, _as_text(e.stdout) + _as_text(e.stderr), False
     finally:
         if status:
             _remove_status(status)
@@ -272,7 +301,8 @@ def _execute_gate(db, cmd, path):
     timeout = C.general.get("timeout_s", 3600)
     rc, out, setup_failed = _gate_once(db, path, setup, cmd, timeout)
     if rc is None:
-        return False, f"Acceptance gate timed out ({cmd})", "code", None
+        why = f"Acceptance gate timed out ({cmd}) after {timeout} s; last output:\n{out[-2500:]}"
+        return False, why, "code", None
     if rc == 0:
         return True, "", "code", None
     gate_kind = classify_gate(rc, out, shell=C.gate_shell[0], setup_failed=setup_failed)
