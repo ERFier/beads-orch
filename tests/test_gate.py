@@ -5,7 +5,7 @@ import subprocess
 
 import pytest
 
-from beads_orch.gitops import gate_script
+from beads_orch.gitops import gate_script, gate_test_ids
 
 
 def run(tmp_path, setup, command):
@@ -559,7 +559,11 @@ def _mark_setup(kw):
 
 def test_no_gate_rerun_runs_once(monkeypatch):
     calls = _setup_gate(monkeypatch, [_R(1, "bad")], rerun="")
-    assert _go() == (False, "Acceptance gate failed (CMD):\nbad", "code")
+    assert _go() == (
+        False,
+        "Acceptance gate failed (CMD). Reproduce with: CMD.\nbad",
+        "code",
+    )
     assert len(calls) == 1
 
 
@@ -637,7 +641,9 @@ def test_rerun_exit_5_is_failure(monkeypatch):
     _setup_gate(monkeypatch, [_R(1, "a"), _R(5, "no tests")])
     ok, why, kind = _go()
     assert (ok, kind) == (False, "code")
-    assert why == "Acceptance gate failed (CMD):\na\nRerun failed (RERUN):\nno tests"
+    assert why == (
+        "Acceptance gate failed (CMD). Reproduce with: CMD.\na\nRerun failed (RERUN):\nno tests"
+    )
 
 
 def test_rerun_setup_failure_is_env(monkeypatch):
@@ -650,14 +656,73 @@ def test_rerun_env_failure_message(monkeypatch):
     _setup_gate(monkeypatch, [_R(1, "a"), _R(127, "", "bash: foo: command not found")])
     ok, why, kind = _go()
     assert (ok, kind) == (False, "env")
-    assert why.startswith("Acceptance gate failed (RERUN):\n")
+    assert why.startswith("Acceptance gate failed (RERUN). Reproduce with: RERUN.\n")
 
 
 def test_rerun_timeout(monkeypatch):
     _setup_gate(monkeypatch, [_R(1, "a"), _sp.TimeoutExpired("x", 1)])
     ok, why, kind = _go()
     assert (ok, kind) == (False, "code")
-    assert why == "Acceptance gate failed (CMD):\na\nRerun timed out (RERUN)"
+    assert why == "Acceptance gate failed (CMD). Reproduce with: CMD.\na\nRerun timed out (RERUN)"
+
+
+def test_finding_names_failing_tests_before_tail(monkeypatch):
+    out = "FAILED tests/test_a.py::test_x - AssertionError\nERROR tests/test_b.py::test_y"
+    _setup_gate(monkeypatch, [_R(1, out)], rerun="")
+    _, why, _ = _go()
+    assert why == (
+        "Acceptance gate failed (CMD). Failing tests: tests/test_a.py::test_x, "
+        f"tests/test_b.py::test_y. Reproduce with: CMD.\n{out}"
+    )
+
+
+def test_first_run_ids_come_from_whole_output(monkeypatch):
+    out1 = "FAILED a::t\n" + "x" * 3000
+    _setup_gate(monkeypatch, [_R(1, out1), _R(1, "y")])
+    _, why, _ = _go()
+    assert why.startswith("Acceptance gate failed (CMD). Failing tests: a::t. Reproduce")
+    assert "Rerun failed (RERUN):\ny" in why
+
+
+def test_finding_without_ids_has_no_failing_tests(monkeypatch):
+    _setup_gate(monkeypatch, [_R(1, "plain output")], rerun="")
+    _, why, _ = _go()
+    assert "Failing tests:" not in why
+    assert why == "Acceptance gate failed (CMD). Reproduce with: CMD.\nplain output"
+
+
+def test_ids_from_pytest_summary_lines():
+    out = "FAILED tests/test_a.py::test_x - AssertionError\nERROR tests/test_b.py::test_y"
+    assert gate_test_ids(out) == ["tests/test_a.py::test_x", "tests/test_b.py::test_y"]
+
+
+@pytest.mark.parametrize(
+    "tid", ["$(touch", "a;b", "x\x1b[2J", "a=b", "--help", "-x", "tést", "a" * 201]
+)
+def test_unsafe_ids_are_dropped(tid):
+    assert gate_test_ids(f"FAILED {tid}") == []
+
+
+def test_safe_ids_are_kept():
+    assert gate_test_ids("FAILED t[1-2]\nFAILED a/b.py::C::t") == ["t[1-2]", "a/b.py::C::t"]
+    assert gate_test_ids("FAILED " + "a" * 200) == ["a" * 200]
+
+
+def test_ids_capped_deduplicated_and_line_anchored():
+    many = "\n".join(f"FAILED t{i}" for i in range(15))
+    assert gate_test_ids(many) == [f"t{i}" for i in range(10)]
+    assert gate_test_ids("FAILED x\nERROR x\nFAILED x") == ["x"]
+    assert gate_test_ids("  FAILED x") == []
+    assert gate_test_ids("no pytest here") == []
+
+
+def test_ids_scan_is_linear():
+    import time
+
+    t0 = time.monotonic()
+    assert gate_test_ids("FAILED " + "a" * 10**6) == []
+    assert gate_test_ids("FAILED x\n" * 10**6) == ["x"]
+    assert time.monotonic() - t0 < 2
 
 
 def test_tails_are_capped(monkeypatch):

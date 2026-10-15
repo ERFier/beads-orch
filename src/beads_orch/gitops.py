@@ -269,6 +269,30 @@ def _gate_once(
     return r.returncode, r.stdout + r.stderr, setup_failed
 
 
+_ID_LINE = re.compile(r"^(FAILED|ERROR) (\S+)", re.MULTILINE)
+_ID_OK = re.compile(r"[A-Za-z0-9_./:\[\]-]{1,200}")
+
+
+def gate_test_ids(out: str) -> list[str]:
+    """Test ids from pytest summary lines; display only, never an argument (REQ-6)."""
+    ids: list[str] = []
+    for m in _ID_LINE.finditer(out):
+        tid = m.group(2)
+        if tid.startswith("-") or not _ID_OK.fullmatch(tid) or tid in ids:
+            continue
+        ids.append(tid)
+        if len(ids) == 10:
+            break
+    return ids
+
+
+def _failed(cmd: str, out: str, tail: str) -> str:
+    """Gate failure finding: failing test ids (display only), the reproduce command, the tail."""
+    ids = gate_test_ids(out)
+    named = f" Failing tests: {', '.join(ids)}." if ids else ""
+    return f"Acceptance gate failed ({cmd}).{named} Reproduce with: {cmd}.\n{tail}"
+
+
 def _execute_gate(db, cmd, path):
     """Run `cmd` through the gate shell, rerun once with `gate_rerun` (ADR-0013 Decision 3).
 
@@ -288,8 +312,8 @@ def _execute_gate(db, cmd, path):
     if setup_failed or gate_kind != "code" or not isinstance(rerun_cmd, str) or not rerun_cmd:
         if setup_failed:
             return False, f"gate setup failed (exit {rc})\n{out[-2500:]}", gate_kind, None
-        return False, f"Acceptance gate failed ({cmd}):\n{out[-2500:]}", gate_kind, None
-    first = f"Acceptance gate failed ({cmd}):\n{out[-1200:]}"
+        return False, _failed(cmd, out, out[-2500:]), gate_kind, None
+    first = _failed(cmd, out, out[-1200:])
     rc2, out2, setup_failed2 = _gate_once(db, path, setup, rerun_cmd, timeout)
     if rc2 is None:
         return False, f"{first}\nRerun timed out ({rerun_cmd})", "code", None
@@ -299,7 +323,7 @@ def _execute_gate(db, cmd, path):
     if setup_failed2:
         return False, f"gate setup failed (exit {rc2})\n{out2[-2500:]}", kind2, None
     if kind2 != "code":
-        return False, f"Acceptance gate failed ({rerun_cmd}):\n{out2[-2500:]}", kind2, None
+        return False, _failed(rerun_cmd, out2, out2[-2500:]), kind2, None
     return False, f"{first}\nRerun failed ({rerun_cmd}):\n{out2[-1200:]}", "code", None
 
 
