@@ -266,11 +266,20 @@ def test_req95_f_ids_never_reach_a_subprocess_argv(repo, cfg, monkeypatch, tmp_p
 
 @e2e
 @POSIX
-def test_req95_f_flow_forged_ids_are_text_only(workspace):
+def test_req95_f_flow_forged_ids_are_text_only(workspace, tmp_path, monkeypatch):
     ws = workspace()
     _set_keys(ws, 'test_command = "true"')
     tid = _ticket(ws, FORGED)
+    log = tmp_path / "bd.log"
+    monkeypatch.setenv("FAKE_BD_LOG", str(log))
     ws.orch("run", "--once")
+    assert log.read_text(encoding="utf-8").strip()
+    for line in log.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        for a in json.loads(line)["argv"]:
+            assert not a.startswith("tests/t.py::test_a"), line
+            assert a != "--help", line
     assert not list(ws.root.rglob("pwned"))
     st = _state(ws, tid)
     assert "Failing tests: tests/t.py::test_a." in _failure_text(st)
