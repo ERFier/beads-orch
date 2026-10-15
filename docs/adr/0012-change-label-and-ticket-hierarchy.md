@@ -40,6 +40,8 @@ For a folder record with an `epic`, `sync_specs` adds one condition to "all reco
 - Spec Kit: `_finish` runs only when the condition holds.
 - Folders without an `epic` (a Spec Kit plan the planner did not group, or the fallback of Decision 1) keep today's rule.
 
+*Amendment 2026-10-15:* in a repo with `integration_branches = true`, the epic is closed and the folder marked `done` after the change merge into the base branch, not after the archive ticket is closed; see [ADR-0019](0019-integration-branches-and-merges-outside-the-checkout.md) Decision 4.
+
 ### 5. `change:<folder name>` labels, set by orch (design Decision 6)
 
 orch adds the label itself after the run; it never depends on the prompt or the agent.
