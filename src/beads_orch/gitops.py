@@ -318,8 +318,8 @@ def _failed(cmd: str, out: str, tail: str) -> str:
 def _execute_gate(db, cmd, path):
     """Run `cmd` through the gate shell, rerun once with `gate_rerun` (ADR-0013 Decision 3).
 
-    Returns (ok, why, gate_kind, flaky); flaky is the first run's output tail when only the rerun
-    passed, else None.
+    Returns (ok, why, gate_kind, flaky); flaky is (first run's output tail, its test ids) when
+    only the rerun passed, else None.
     """
     setup = C.repos[db].get("gate_setup", "")
     timeout = C.general.get("timeout_s", 3600)
@@ -340,7 +340,7 @@ def _execute_gate(db, cmd, path):
     if rc2 is None:
         return False, f"{first}\nRerun timed out ({rerun_cmd})", "code", None
     if rc2 == 0:
-        return True, "", "code", out[-2000:]
+        return True, "", "code", (out[-2000:], gate_test_ids(out))
     kind2 = classify_gate(rc2, out2, shell=C.gate_shell[0], setup_failed=setup_failed2)
     if setup_failed2:
         return False, f"gate setup failed (exit {rc2})\n{out2[-2500:]}", kind2, None
@@ -430,16 +430,20 @@ def gate_result(st: dict) -> str:
     return f"Acceptance gate: `{cmd}` passed on {short}."
 
 
-def _record_flaky(db, i, cmd, tail1):
+def _record_flaky(db, i, cmd, tail1, ids, st=None):
     """Log, emit `gate_flaky` and note a gate that passed only on its rerun (REQ-51).
 
-    Runs after the verdict is fixed; nothing here can change it.
+    Names the first run's test ids (display only). Runs after the verdict is fixed; nothing here
+    can change it.
     """
     tid = i.get("id")
-    log(f"{tid}: gate flaky — failed, passed on rerun ({cmd})")
-    emit("gate_flaky", db=db, ticket=i, command=cmd, output=tail1)
+    names = ", ".join(ids) or "names not found"
+    log(f"{tid}: gate flaky: {names} ({cmd})")
+    if isinstance(st, dict):
+        st.setdefault("history", []).append(f"Gate flaky: {names} ({cmd})")
+    emit("gate_flaky", db=db, ticket=i, command=cmd, output=tail1, tests=list(ids))
     try:
-        flaky_note(db, i["id"], cmd, tail1)
+        flaky_note(db, i["id"], cmd, tail1, tests=ids)
     except Exception as e:  # noqa: BLE001
         log(f"{tid}: could not record flaky gate: {e}")
 
@@ -467,7 +471,7 @@ def run_gate(db, i, path, merge=False, st=None):
         *result, flaky = _execute_gate(db, cmd, path)
         result = tuple(result)
         if flaky is not None:
-            _record_flaky(db, i, cmd, flaky)
+            _record_flaky(db, i, cmd, *flaky)
         return result
     tree = gate_tree(path)
     head_tree = _head(path, "HEAD^{tree}") if merge and tree else ""
@@ -492,7 +496,7 @@ def run_gate(db, i, path, merge=False, st=None):
     result = tuple(result)
     last(result[0], rerun=flaky is not None)
     if flaky is not None:
-        _record_flaky(db, i, cmd, flaky)
+        _record_flaky(db, i, cmd, *flaky, st)
     elif result[0] and tree and (merge or gate_tree(path) == tree):
         st["gate_ok"] = {
             "tree": tree,

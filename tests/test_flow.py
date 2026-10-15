@@ -3243,7 +3243,7 @@ def test_flaky_gate_passes_share_one_backlog_ticket(workspace, tmp_path):
     _set_toolkit_keys(ws, 'test_command = "true"\ngate_rerun = "true"')
     tids = [_docs_ticket(ws, _once_fail(tmp_path, f"once{n}")) for n in (1, 2)]
     out = ws.orch("run", "--once")
-    assert out.count("gate flaky — failed, passed on rerun") == 2
+    assert out.count("gate flaky: names not found (") == 2
     issues = ws.issues("csaf-toolkit")
     flaky = [
         i

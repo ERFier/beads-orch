@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from datetime import date
 
 from beads_orch import beads
@@ -65,6 +66,27 @@ def test_flaky_note_creates_the_ticket(workspace):
     assert "bug" in (x.get("issue_type"), x.get("type"))
     assert x["description"].startswith("orch appends one entry per gate that failed")
     assert _notes(ws, nid).startswith(f"{date.today().isoformat()} x-1 pytest -q\n```\nboom\n```")
+
+
+def test_flaky_note_names_tests_as_one_first_line(workspace, tmp_path, monkeypatch):
+    ws = workspace()
+    _load(ws)
+    log = tmp_path / "bd.log"
+    monkeypatch.setenv("FAKE_BD_LOG", str(log))
+    nid = flaky_note(DB, "x-1", "pytest", "boom", tests=["a", "b"])
+    calls = [
+        json.loads(x)["argv"]
+        for x in log.read_text(encoding="utf-8").splitlines()
+        if "--append-notes" in x
+    ]
+    (argv,) = calls
+    assert argv[argv.index("--append-notes") + 1 :][0].startswith("a, b\n")
+    assert len(argv) - argv.index("--append-notes") == 2  # exactly one element after the flag
+    assert _notes(ws, nid) == f"a, b\n{date.today().isoformat()} x-1 pytest\n```\nboom\n```"
+    nid2 = flaky_note(DB, "x-2", "pytest", "c")
+    assert nid2 == nid and _notes(ws, nid).endswith(
+        f"{date.today().isoformat()} x-2 pytest\n```\nc\n```"
+    )
 
 
 def test_flaky_note_reuses_the_ticket(workspace):
