@@ -109,6 +109,33 @@ worktree.
   and `test_command`. It must therefore repeat every non-test step those commands contain
   (linters, scripts), or a failure in such a step could pass on rerun.
 
+## Integration branches (`[repos.<db>] integration_branches`)
+
+`integration_branches` is an optional per-repo key (boolean, default `false`; ADR-0019). With it, the tickets of a change planned from a spec folder do not reach the base branch one by one: they build up on one integration branch, and the whole change is merged into the base branch once.
+
+```toml
+[repos.my-app]
+require_approval     = true
+integration_branches = true   # one feature/<change> branch per planned change, one change merge
+```
+
+What it does:
+
+- **One branch per change.** Before the first ticket of the change gets a worktree, orch creates `<feature prefix>/<folder name>` (for example `feature/add-login` for `openspec/changes/add-login`; the prefix is `[general] branch_prefixes.feature`, default `feature`) from the base branch. orch never checks it out in your main checkout. A folder name that gives no valid branch name, or an existing branch of that name that orch did not create, puts `needs-human` on the change's epic; remove the label after renaming the folder or the branch. If the name is still unusable then, the change uses the base branch.
+- **The ticket's base.** Every ticket of the change (also the archive ticket, replan sub-tickets and late children) starts from the integration branch, is kept up to date with it and merges into it. `$BASE` in its prompts names the integration branch.
+- **No approval per ticket.** A reviewed ticket merges into the integration branch after the full merge gate, even with `require_approval = true`.
+- **Following the base.** orch merges the base branch into the integration branch before each new ticket worktree, each ticket merge and the change merge, in a temporary worktree of its own. A conflict holds the whole change: the epic gets `needs-human` with the conflicting paths, and no ticket of the change is dispatched or merged. Merge the base branch into the integration branch by hand and commit there; orch continues by itself once the integration branch contains the base.
+- **The change merge.** When the archive ticket is closed (OpenSpec; for Spec Kit when every ticket is closed), the epic becomes the merge unit. With `require_approval = true` it gets `ready-to-merge` and you approve the whole change with `orch approve <epic>`; otherwise it merges at once. orch runs the full merge gate on the integration branch, merges it into the base branch with one merge commit, deletes the integration branch and closes the epic with `Change merged into <base>`. A failed gate sends nothing back: the epic keeps `ready-to-merge` and gets `needs-human`.
+- **Status.** `orch status` shows a `Changes:` block with each open change, its branch and whether it has open tickets, waits for approval or is held.
+
+Compatibility:
+
+- **Default `false`.** Without the key every ticket starts from and merges into the base branch as before. A non-boolean value stops every `orch` command with exit 2 naming the key (on reload the previous configuration is kept).
+- **The record decides, not the key.** The key applies only to changes planned after it is set (a finished folder planned again counts as new). A change already in progress when you turn it on stays on the base branch. Turning it off keeps a running change on its integration branch until its change merge.
+- **Rollback.** Older versions ignore the new state fields. An open integration branch then stays a normal branch with its merged tickets closed: merge it by hand (`git merge --no-ff feature/<change>` on the base branch) and close the epic.
+
+Independent of this key, every merge (also without it) is built without a working copy: a main checkout on another branch no longer holds a merge, and a checkout that has the target branch checked out is fast-forwarded when clean and holds the merge when it has tracked changes (see [architecture](architecture.md#merging-without-a-working-copy)).
+
 ## Tool keys `agent`, `provider`, `family` and `model` (`[tools.<name>]`)
 
 Besides `cmd`, `add_dir_flag` and `coauthor`, a tool takes four optional keys (ADR-0015, ADR-0016):
@@ -209,7 +236,7 @@ Prompts are `string.Template` texts. Placeholders:
 |---|---|
 | `$TICKET`, `$EPIC`, `$BRANCH`, `$REVIEW` | the ticket, its epic, the worktree branch, the review ticket |
 | `$GATE_RESULT` | review prompts only: orch's attempt-gate result for the reviewed ticket (command, short commit, passed directly or on rerun), or that no gate ran |
-| `$REPO`, `$BASE`, `$LEVEL` | the ticket's database, its base branch, `system`/`repo` |
+| `$REPO`, `$BASE`, `$LEVEL` | the ticket's database, the ticket's base (the change's integration branch for a ticket of an integration change, else the repo's base branch), `system`/`repo` |
 | `$ORCH` | `orch-agent`, the command agents use to call back (`ask`, `backlog`, `result`); see Agent environment |
 | `$RESULT_FILE` | the result file name (in the working directory) |
 | `$RESULT_PATH` | the absolute path of the run's result file, the same value as `ORCH_RESULT_FILE`; chosen by orch from the run's working directory |
@@ -370,7 +397,7 @@ def trigger_ci(db, ticket, branch): ...
 
 | Event | Keyword arguments | When |
 |---|---|---|
-| `merged` | `db`, `ticket`, `branch` | after a `--no-ff` merge into the base branch |
+| `merged` | `db`, `ticket`, `branch` | after a merge into the ticket's base: the base branch, or the integration branch for a ticket of an integration change; after a change merge `ticket` is the epic (check `issue_type`) and `branch` the integration branch |
 | `ticket_done` | `db`, `ticket`, `role`, `result` | a work ticket passed its gate and was committed |
 | `gate_flaky` | `db`, `ticket`, `command`, `output`, `tests` | a gate failed and passed on its `gate_rerun`; `output` is the first run's output tail; `tests` is the list of test ids named in the first run's output, possibly empty; a handler without `**kwargs` gets its TypeError logged |
 | `provider_paused` | `provider`, `cls`, `until`, `detail`, `db`, `ticket` | a `quota` or `network` failure paused a provider; `cls` is `quota` or `network`, `until` the end of the pause, `db`/`ticket` the run that failed |
