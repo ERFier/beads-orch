@@ -10,7 +10,7 @@ import sys
 import time
 from datetime import UTC, datetime
 from importlib import resources
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from . import __version__, speckit, specs, strategies
 from .beads import (
@@ -22,6 +22,7 @@ from .beads import (
     has_label,
     issue,
     labels,
+    open_descendants,
     open_issues,
 )
 from .config import (
@@ -37,7 +38,14 @@ from .config import (
     tool_model,
     tool_strategy,
 )
-from .gitops import change_epic, do_merge, route_merge_failure, ticket_base
+from .gitops import (
+    change_epic,
+    do_merge,
+    integration_branch,
+    paths_text,
+    route_merge_failure,
+    ticket_base,
+)
 from .hooks import load_plugins
 from .notify import notify
 from .state import (
@@ -345,6 +353,43 @@ def cmd_notify(a):
         notify("\n\n".join(q_format(q) for q in qs), f"{len(qs)} open question(s)")
 
 
+def _changes_lines(s: dict) -> list[str]:
+    """One line per open integration record, sorted by key (ADR-0019 Decision 6)."""
+    specs = s.get("specs") or {}
+    issues: dict[str, list[dict]] = {}
+    lines = []
+    for k in sorted(specs):
+        rec = specs[k]
+        if not isinstance(rec, dict) or rec.get("done"):
+            continue
+        if not rec.get("integration_branch") and not rec.get("blocked"):
+            continue
+        db = k.split(":", 1)[0]
+        if db not in issues:
+            issues[db] = open_issues(db)
+        epic = rec.get("epic") or ""
+        parts = []
+        n = len(open_descendants(epic, issues[db])) if epic else 0
+        if n:
+            parts.append(f"{n} open ticket" + ("" if n == 1 else "s"))
+        epic_issue = next((x for x in issues[db] if x["id"] == epic), None)
+        human = epic_issue is not None and has_label(db, epic_issue, "needs-human")
+        ready = epic_issue is not None and has_label(db, epic_issue, "ready-to-merge")
+        if rec.get("conflict"):
+            parts.append(f"held — base conflict in {paths_text(rec['conflict'])}")
+        elif rec.get("blocked"):
+            parts.append(f"held — {rec['blocked']}")
+        elif rec.get("change_merge") == "pending":
+            if human:
+                parts.append("held — needs human")
+            elif ready:
+                parts.append(f"waiting for approval → orch approve {epic}")
+        name = PurePosixPath(k.split(":", 1)[1]).name
+        branch = rec.get("integration_branch") or integration_branch(k)
+        lines.append(f"  {branch}  change {name} (epic {epic}): " + "; ".join(parts))
+    return lines
+
+
 def cmd_status(a):
     from .loop import _orphaned_in_progress
 
@@ -400,6 +445,10 @@ def cmd_status(a):
                 f"  {provider}  {e['cls']}  until {e['until'].astimezone():%Y-%m-%d %H:%M} "
                 f"(local)  {e['detail']}"
             )
+    changes = _changes_lines(load_state())
+    if changes:
+        print("Changes:")
+        print("\n".join(changes))
 
 
 def cmd_unpause(a) -> int:
