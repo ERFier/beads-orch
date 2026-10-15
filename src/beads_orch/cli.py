@@ -29,14 +29,14 @@ from .config import (
     C,
     ConfigError,
     all_dbs,
-    base_of,
     find_config,
+    integration_branches,
     is_system_level,
     root_of,
     tool_model,
     tool_strategy,
 )
-from .gitops import do_merge, route_merge_failure
+from .gitops import do_merge, route_merge_failure, ticket_base
 from .hooks import load_plugins
 from .notify import notify
 from .state import (
@@ -177,7 +177,10 @@ def cmd_plan(a):
         sys.exit(why)
     st = load_state()
     title, fmt = specs.title_of(ref), specs.format_on_base(ref)
-    entry = st.setdefault("specs", {}).setdefault(ref.key, {"tickets": {}, "format": fmt})
+    fresh = {"tickets": {}, "format": fmt}
+    if integration_branches(db):  # `record_plan` sees this placeholder as an existing record
+        fresh["integration"] = True
+    entry = st.setdefault("specs", {}).setdefault(ref.key, fresh)
     if entry.get("open_plan"):
         sys.exit(f"{ref.path} already has an open planning ticket: {entry['open_plan']}.")
     rec = specs.record(st, ref)
@@ -320,9 +323,10 @@ def cmd_approve(a):
         if "ready-to-merge" not in labels(i):
             print(f"{tid}: not ready to merge, skipped.")
             continue
-        ok, why, kind = do_merge(db, tid, s)
+        target = ticket_base(db, i, s)
+        ok, why, kind = do_merge(db, tid, s, target)
         if ok:
-            print(f"{tid}: merged into {db}/{base_of(db)}. Push when you are ready.")
+            print(f"{tid}: merged into {db}/{target}. Push when you are ready.")
         else:
             outcome = route_merge_failure(db, i, s, why, kind)
             if outcome == "waiting":
