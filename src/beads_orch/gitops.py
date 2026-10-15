@@ -10,7 +10,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from .beads import (
     bd_close,
@@ -25,7 +25,7 @@ from .beads import (
     set_role,
     set_status,
 )
-from .config import C, all_dbs, base_of, is_system_level, repo_path
+from .config import C, all_dbs, base_of, is_system_level, repo_path, root_of
 from .failures import classify_gate
 from .hooks import emit
 from .notify import notify
@@ -620,3 +620,56 @@ def reopen_after_merge_failure(db, i, s, why):
     set_status(db, tid, "open")
     notify(f"{tid} ({db}) sent back: {why[:300]}", "Merge blocked")
     log(f"{tid}: sent back — {why.splitlines()[0]}")
+
+
+def integration_branch(k: str) -> str:
+    """Name of the integration branch for the record key `k` = "<db>:<path>" (ADR-0019)."""
+    prefix = C.general.get("branch_prefixes", {}).get("feature", "feature")
+    return f"{prefix}/{PurePosixPath(k.split(':', 1)[1]).name}"
+
+
+def change_of(db: str, tid: str, s: dict) -> tuple[str, dict] | None:
+    """The open integration record (key, rec) that `tid` belongs to, else None."""
+    specs = s.get("specs") or {}
+    for k in sorted(specs):
+        rec = specs[k]
+        if not k.startswith(f"{db}:") or rec.get("integration") is not True:
+            continue
+        if rec.get("done") or rec.get("blocked"):
+            continue
+        if tid in rec.get("tickets", {}) or root_of(tid) == rec.get("epic"):
+            return k, rec
+    return None
+
+
+def ticket_base(db: str, i: dict, s: dict) -> str:
+    """Integration branch for a ticket of an integration change, else the base branch."""
+    found = change_of(db, i["id"], s)
+    if found is None:
+        return base_of(db)
+    k, rec = found
+    return rec.get("integration_branch") or integration_branch(k)
+
+
+def change_epic(db: str, tid: str, s: dict) -> tuple[str, dict] | None:
+    """The open record whose epic is `tid` and whose change merge is pending."""
+    specs = s.get("specs") or {}
+    for k in sorted(specs):
+        rec = specs[k]
+        if not k.startswith(f"{db}:") or rec.get("done"):
+            continue
+        if rec.get("epic") == tid and rec.get("change_merge") == "pending":
+            return k, rec
+    return None
+
+
+def movable(db: str, target: str, s: dict) -> bool:
+    """True only for the base branch or an orch-created integration branch of an open record."""
+    if not target:
+        return False
+    if target == base_of(db):
+        return True
+    return any(
+        k.startswith(f"{db}:") and not rec.get("done") and rec.get("integration_branch") == target
+        for k, rec in (s.get("specs") or {}).items()
+    )
