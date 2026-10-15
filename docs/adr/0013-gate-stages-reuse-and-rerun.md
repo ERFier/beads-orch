@@ -52,6 +52,8 @@ For this repo the value is `ruff check . && ruff format --check . && python -m p
 - **Fail:** a failed run leaves an older record in place. It cannot match the new tree unless the code was reverted to a tree that passed, and then skipping is correct.
 - **Unusable:** a missing record, a record that is not a dict or lacks a key, or a failing `git add`/`git write-tree` means "no match": the gate runs, and with a failing tree computation no record is written.
 
+Amended by ADR-0018 (Decision 6, 2026-10-14): an attempt that leaves the tree and the base unchanged after a send-back fails as "no change after send-back" before the gate, so that tree is neither gated nor reused.
+
 **Switch.** New optional per-repo boolean **`reuse_gate_results`**, default `true`, validated at load and on reload (`... reuse_gate_results must be a boolean, got <value!r>`). With `false`, every attempt and merge gate of the repo runs (today's behaviour); the record is still written so that turning the switch back on needs no warm-up.
 
 **Why skipping is safe (trust argument).**

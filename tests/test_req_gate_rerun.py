@@ -263,7 +263,8 @@ def test_req50_a_reason_keeps_both_end_markers_and_is_bounded(repo, cfg):
     assert "E1" in why and "E2" in why
     assert "S1" not in why and "S2" not in why
     assert "Rerun failed (" in why
-    assert why.count("x") + why.count("y") <= 2400
+    body = why.split("\n", 1)[1]  # the first line repeats the command, which contains x and y
+    assert body.count("x") + body.count("y") <= 2400
 
 
 @POSIX

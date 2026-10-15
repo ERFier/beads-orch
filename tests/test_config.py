@@ -77,6 +77,35 @@ def test_reload_keeps_previous_config(tmp_path, capsys):
     assert "config reload failed" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("value", ["0", "-1", '"3"', "3.5", "true"])
+def test_bad_max_sendbacks_rejected(tmp_path, value):
+    p = write(tmp_path, f"[general]\nmax_sendbacks = {value}")
+    with pytest.raises(ConfigError, match="max_sendbacks"):
+        Config().load(p)
+
+
+@pytest.mark.parametrize("value", [1, 5])
+def test_max_sendbacks_accepted(tmp_path, value):
+    cfg = Config().load(write(tmp_path, f"[general]\nmax_sendbacks = {value}"))
+    assert cfg.general["max_sendbacks"] == value
+
+
+def test_max_sendbacks_defaults_to_three(tmp_path):
+    cfg = Config().load(write(tmp_path))
+    assert cfg.general.get("max_sendbacks", 3) == 3
+
+
+def test_reload_keeps_max_sendbacks(tmp_path, capsys):
+    p = write(tmp_path, "[general]\nmax_sendbacks = 2")
+    cfg = Config().load(p)
+    old = os.stat(p).st_mtime_ns
+    write(tmp_path, "[general]\nmax_sendbacks = 0")
+    os.utime(p, ns=(old + 10**9, old + 10**9))
+    cfg.reload_if_changed()
+    assert cfg.general["max_sendbacks"] == 2
+    assert "config reload failed" in capsys.readouterr().out
+
+
 BAD_GATE_VALUES = [
     ("attempt_test_command", '["pytest"]'),
     ("gate_rerun", "1"),

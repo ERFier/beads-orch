@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+from datetime import date
 
 import pytest
 
@@ -35,7 +36,7 @@ from beads_orch.hooks import on
 OUT = Path(__file__).with_name("seen.jsonl")
 
 @on("gate_flaky")
-def raises(db, ticket, command, output):
+def raises(db, ticket, command, output, **kw):
     raise RuntimeError("handler boom")
 
 @on("gate_flaky")
@@ -50,7 +51,7 @@ def returns_fail(**kw):
 def records(**kw):
     with open(OUT, "a", encoding="utf-8") as f:
         f.write(json.dumps({"keys": sorted(kw), "db": kw["db"], "id": kw["ticket"]["id"],
-                            "command": kw["command"], "output": kw["output"]}) + "\\n")
+                            "command": kw["command"], "output": kw["output"], "tests": kw["tests"]}) + "\\n")
 """
 
 
@@ -139,7 +140,7 @@ def test_req51_a_raising_handler_is_logged_and_ticket_passes(workspace, tmp_path
     tid = _docs_ticket(ws, _once_fail(tmp_path))
     out = ws.orch("run", "--once")
     assert "hook raises for gate_flaky failed" in out and "handler boom" in out
-    assert "gate flaky — failed, passed on rerun" in out
+    assert "gate flaky: names not found (" in out
     assert _passed(ws, tid) and _committed(ws, tid)
     assert len(_flaky_tickets(ws)) == 1  # the note is still recorded after the raise
 
@@ -167,16 +168,70 @@ def test_req51_c_failing_note_update_is_logged_and_ticket_passes(workspace, tmp_
 
 
 @e2e
-def test_req51_d_handler_receives_exactly_four_keywords(workspace, tmp_path):
+def test_req51_d_handler_receives_exactly_five_keywords(workspace, tmp_path):
     ws = _flaky_workspace(workspace, plugin=True)
     tid = _docs_ticket(ws, _once_fail(tmp_path, prefix="echo first-run-output; "))
     ws.orch("run", "--once")
     seen = [json.loads(x) for x in (ws.sys / "plugins" / "seen.jsonl").read_text().splitlines()]
     assert len(seen) == 1
-    assert seen[0]["keys"] == ["command", "db", "output", "ticket"]
+    assert seen[0]["keys"] == ["command", "db", "output", "tests", "ticket"]
+    assert seen[0]["tests"] == []
     assert seen[0]["db"] == DB and seen[0]["id"] == tid
     assert seen[0]["command"] == _once_fail(tmp_path, prefix="echo first-run-output; ")
     assert "first-run-output" in seen[0]["output"]
+
+
+@e2e
+def test_req51_e_flaky_test_named_in_the_log_and_the_note(workspace, tmp_path, monkeypatch):
+    ws = _flaky_workspace(workspace, plugin=True)
+    log = tmp_path / "bd.log"
+    monkeypatch.setenv("FAKE_BD_LOG", str(log))
+    named = "tests/test_strategies.py::test_claude_code_req66_fast"
+    prefix = f"echo 'FAILED {named} - boom'; "
+    tid = _docs_ticket(ws, _once_fail(tmp_path, prefix=prefix))
+    out = ws.orch("run", "--once")
+    assert f"{tid}: gate flaky: {named} (" in out
+    assert _passed(ws, tid)
+    (call,) = _note_calls(log)
+    assert call[3].split("\n", 1)[0] == named
+    seen = [json.loads(x) for x in (ws.sys / "plugins" / "seen.jsonl").read_text().splitlines()]
+    assert seen[0]["tests"] == [named]
+
+
+@e2e
+def test_req51_f_no_summary_lines_log_names_not_found_and_empty_tests(workspace, tmp_path):
+    ws = _flaky_workspace(workspace, plugin=True)
+    cmd = _once_fail(tmp_path, prefix="echo plain output without summary; ")
+    tid = _docs_ticket(ws, cmd)
+    out = ws.orch("run", "--once")
+    assert f"{tid}: gate flaky: names not found ({cmd})" in out
+    assert _passed(ws, tid)
+    seen = [json.loads(x) for x in (ws.sys / "plugins" / "seen.jsonl").read_text().splitlines()]
+    assert seen[0]["tests"] == []
+
+
+OLD_STYLE_HOOK = """
+from beads_orch.hooks import on
+
+@on("gate_flaky")
+def old_style(db, ticket, command, output):
+    pass
+"""
+
+
+@e2e
+def test_req51_g_handler_without_tests_keyword_raises_typeerror_loop_goes_on(workspace, tmp_path):
+    ws = workspace(plugin_files=["plugins/hooks.py"])
+    (ws.sys / "plugins").mkdir()
+    (ws.sys / "plugins" / "hooks.py").write_text(OLD_STYLE_HOOK)
+    _set_toolkit_keys(ws, 'test_command = "true"\ngate_rerun = "true"')
+    t1 = _docs_ticket(ws, _once_fail(tmp_path, "one"))
+    t2 = _docs_ticket(ws, _once_fail(tmp_path, "two"))
+    out = ws.orch("run", "--once")
+    assert "hook old_style for gate_flaky failed" in out and "TypeError" in out
+    ws.orch("run", "--once")
+    assert _passed(ws, t1) and _committed(ws, t1)
+    assert _passed(ws, t2) and _committed(ws, t2)  # the next ticket was dispatched
 
 
 # ------------------------------------------------------------------ REQ-52
@@ -262,3 +317,35 @@ def test_req52_d_unlabelled_and_closed_tickets_are_not_used(workspace):
     issues = ws.issues(DB)
     assert "backlog" in issues[nid]["labels"] and issues[nid]["status"] != "closed"
     assert not issues[plain].get("notes") and not issues[closed].get("notes")
+
+
+@POSIX
+@e2e
+def test_req52_f_option_like_ids_never_lead_the_note_or_reach_argv(
+    workspace, tmp_path, monkeypatch
+):
+    ws = _flaky_workspace(workspace)
+    log = tmp_path / "bd.log"
+    monkeypatch.setenv("FAKE_BD_LOG", str(log))
+    prefix = "printf 'FAILED --help\\nFAILED -x\\nFAILED tests/a.py::t\\n'; "
+    tid = _docs_ticket(ws, _once_fail(tmp_path, prefix=prefix))
+    ws.orch("run", "--once")
+    assert _passed(ws, tid)
+    (call,) = _note_calls(log)
+    note = call[3]
+    first = note.split("\n", 1)[0]
+    assert note.startswith("tests/a.py::t")
+    assert "--help" not in first and "-x" not in first
+    assert not any(a.startswith("--help") for a in _bd_log(log) for a in a)
+
+
+@e2e
+def test_req52_g_no_summary_lines_note_starts_with_the_iso_date(workspace, tmp_path, monkeypatch):
+    ws = _flaky_workspace(workspace)
+    log = tmp_path / "bd.log"
+    monkeypatch.setenv("FAKE_BD_LOG", str(log))
+    tid = _docs_ticket(ws, _once_fail(tmp_path, prefix="echo no summary here; "))
+    ws.orch("run", "--once")
+    assert _passed(ws, tid)
+    (call,) = _note_calls(log)
+    assert call[3].startswith(date.today().isoformat() + f" {tid} ")

@@ -223,6 +223,9 @@ def test_merge_conflict_on_approve_sends_ticket_back(workspace):
     assert "sent back" in out
     i = ws.issues("csaf-toolkit")[tid]
     assert i["status"] == "open" and "ready-to-merge" not in i["labels"]
+    st = _state_ticket(ws, "csaf-toolkit", tid)
+    assert st["sendbacks"] == 1
+    assert "conflicts in: README." in st["findings"]
 
 
 def test_approve_while_main_on_wrong_branch_holds_ticket(workspace):
@@ -2580,17 +2583,20 @@ def test_merge_gate_runs_test_command_not_test_line(workspace):
 def test_merge_gate_falls_back_to_test_line(workspace):
     """With an empty test_command the TEST: line is the merge gate and runs in the worktree."""
     ws = workspace()
-    _set_toolkit_keys(ws, 'test_command = ""')
-    tid = _docs_ticket(ws, "touch merge-marker")
+    _set_toolkit_keys(ws, 'test_command = ""\nreuse_gate_results = false')
+    # The marker lives outside the worktree: the gate runs on the committed tree, so a file it
+    # creates inside the worktree is no longer committed and is removed with the worktree.
+    tid = _docs_ticket(ws, f"pwd > {ws.root}/merge-marker")
     ws.orch("run", "--once")
     assert "ready-to-merge" in ws.issues("csaf-toolkit")[tid]["labels"]
-    markers = list(ws.root.rglob("merge-marker"))
-    for m in markers:
+    for m in ws.root.rglob("merge-marker"):
         m.unlink()
     before = _toolkit_head(ws)
     out = ws.orch("approve", tid)
     assert "merged into" in out, out
-    assert list(ws.root.rglob("merge-marker")), "merge gate did not run the TEST: line"
+    found = list(ws.root.rglob("merge-marker"))
+    assert found, "merge gate did not run the TEST: line"
+    assert ".orch-worktrees" in found[0].read_text(), "merge gate did not run in the worktree"
     assert _toolkit_head(ws) != before
     assert ws.issues("csaf-toolkit")[tid]["status"] == "closed"
 
@@ -3243,7 +3249,7 @@ def test_flaky_gate_passes_share_one_backlog_ticket(workspace, tmp_path):
     _set_toolkit_keys(ws, 'test_command = "true"\ngate_rerun = "true"')
     tids = [_docs_ticket(ws, _once_fail(tmp_path, f"once{n}")) for n in (1, 2)]
     out = ws.orch("run", "--once")
-    assert out.count("gate flaky — failed, passed on rerun") == 2
+    assert out.count("gate flaky: names not found (") == 2
     issues = ws.issues("csaf-toolkit")
     flaky = [
         i

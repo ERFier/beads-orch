@@ -80,14 +80,68 @@ def is_clean(path):
     return not git("status", "--porcelain", cwd=path).stdout.strip()
 
 
-def sync_with_base(db, path):
-    """Merge the base branch into a clean feature branch."""
+def sync_with_base(db: str, path: str, *, leave_conflict: bool = False) -> bool | str:
+    """Merge the base into a clean branch. True: merged or nothing to do (dirty worktree);
+    False: conflict, merge aborted; "conflict": conflict left in progress (leave_conflict only)."""
     if not is_clean(path):
         return True
     if git("merge", "--no-edit", base_of(db), cwd=path, check=False).returncode:
+        if leave_conflict:
+            return "conflict"
         git("merge", "--abort", cwd=path, check=False)
         return False
     return True
+
+
+def unmerged_paths(path: str) -> list[str]:
+    """Paths with unresolved merge conflicts, in order, without duplicates; [] on failure."""
+    r = git("diff", "--name-only", "--diff-filter=U", cwd=path, check=False)
+    if r.returncode:
+        return []
+    return list(dict.fromkeys(ln.strip() for ln in r.stdout.splitlines() if ln.strip()))
+
+
+def unresolved_merge(path: str) -> list[str]:
+    """Paths left unresolved after a merge: `ls-files -u` plus leftover conflict markers.
+
+    The exit status of `git diff --check` is never read; only its marker lines count.
+    """
+    found: list[str] = []
+    r = git("ls-files", "-u", cwd=path, check=False)
+    for ln in r.stdout.splitlines():
+        if "\t" in ln:
+            found.append(ln.split("\t", 1)[1])
+    try:
+        c = git("diff", "--check", "HEAD", cwd=path, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return list(dict.fromkeys(found))
+    for ln in c.stdout.splitlines():
+        if "leftover conflict marker" in ln:
+            found.append(ln.split(":", 1)[0])
+    return list(dict.fromkeys(found))
+
+
+def paths_text(paths: list[str]) -> str:
+    """Render conflict paths for a message: at most 20, then `(+N more)`."""
+    if not paths:
+        return "(no paths reported)"
+    text = ", ".join(paths[:20])
+    if len(paths) > 20:
+        text += f" (+{len(paths) - 20} more)"
+    return text
+
+
+def ensure_base(db: str, path: str) -> tuple[str, list[str]]:
+    """("ok" | "merged" | "conflict", unmerged paths). Makes the branch contain the current base."""
+    base = f"refs/heads/{base_of(db)}"
+    if git("merge-base", "--is-ancestor", base, "HEAD", cwd=path, check=False).returncode == 0:
+        return "ok", []
+    if git("merge", "--no-edit", base, cwd=path, check=False).returncode == 0:
+        return "merged", []
+    paths = unmerged_paths(path)
+    if git("rev-parse", "-q", "--verify", "MERGE_HEAD", cwd=path, check=False).returncode == 0:
+        git("merge", "--abort", cwd=path, check=False)
+    return "conflict", paths
 
 
 def remove_worktree(db, tid, branch):
@@ -147,7 +201,9 @@ def commit_body(tid, res, tool):
 
 def commit_all(path, subject, body):
     git("add", "-A", cwd=path)
-    if git("diff", "--cached", "--quiet", cwd=path, check=False).returncode:
+    staged = git("diff", "--cached", "--quiet", cwd=path, check=False).returncode
+    head = git("rev-parse", "-q", "--verify", "MERGE_HEAD", cwd=path, check=False)
+    if staged or head.returncode == 0:
         git("commit", "-m", subject[:72], "-m", body, cwd=path)
 
 
@@ -200,6 +256,13 @@ def _setup_failed(status: str) -> bool:
         return False
 
 
+def _as_text(value: object) -> str:
+    """Output attached to a TimeoutExpired: str, bytes or None."""
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace")
+    return value if isinstance(value, str) else ""
+
+
 def _gate_once(
     db: str, path: str, setup: str, command: str, timeout: int
 ) -> tuple[int | None, str, bool]:
@@ -220,25 +283,50 @@ def _gate_once(
         else:
             r = sh([*C.gate_shell, command], cwd=path, check=False, timeout=timeout, group=True)
         setup_failed = bool(r.returncode) and bool(setup) and _setup_failed(status)
-    except subprocess.TimeoutExpired:
-        return None, "", False
+    except subprocess.TimeoutExpired as e:
+        return None, _as_text(e.stdout) + _as_text(e.stderr), False
     finally:
         if status:
             _remove_status(status)
     return r.returncode, r.stdout + r.stderr, setup_failed
 
 
+_ID_LINE = re.compile(r"^(FAILED|ERROR) (\S+)", re.MULTILINE)
+_ID_OK = re.compile(r"[A-Za-z0-9_./:\[\]-]{1,200}")
+
+
+def gate_test_ids(out: str) -> list[str]:
+    """Test ids from pytest summary lines; display only, never an argument (REQ-6)."""
+    ids: list[str] = []
+    for m in _ID_LINE.finditer(out):
+        tid = m.group(2)
+        if tid.startswith("-") or not _ID_OK.fullmatch(tid) or tid in ids:
+            continue
+        ids.append(tid)
+        if len(ids) == 10:
+            break
+    return ids
+
+
+def _failed(cmd: str, out: str, tail: str) -> str:
+    """Gate failure finding: failing test ids (display only), the reproduce command, the tail."""
+    ids = gate_test_ids(out)
+    named = f" Failing tests: {', '.join(ids)}." if ids else ""
+    return f"Acceptance gate failed ({cmd}).{named} Reproduce with: {cmd}.\n{tail}"
+
+
 def _execute_gate(db, cmd, path):
     """Run `cmd` through the gate shell, rerun once with `gate_rerun` (ADR-0013 Decision 3).
 
-    Returns (ok, why, gate_kind, flaky); flaky is the first run's output tail when only the rerun
-    passed, else None.
+    Returns (ok, why, gate_kind, flaky); flaky is (first run's output tail, its test ids) when
+    only the rerun passed, else None.
     """
     setup = C.repos[db].get("gate_setup", "")
     timeout = C.general.get("timeout_s", 3600)
     rc, out, setup_failed = _gate_once(db, path, setup, cmd, timeout)
     if rc is None:
-        return False, f"Acceptance gate timed out ({cmd})", "code", None
+        why = f"Acceptance gate timed out ({cmd}) after {timeout} s; last output:\n{out[-2500:]}"
+        return False, why, "code", None
     if rc == 0:
         return True, "", "code", None
     gate_kind = classify_gate(rc, out, shell=C.gate_shell[0], setup_failed=setup_failed)
@@ -246,18 +334,18 @@ def _execute_gate(db, cmd, path):
     if setup_failed or gate_kind != "code" or not isinstance(rerun_cmd, str) or not rerun_cmd:
         if setup_failed:
             return False, f"gate setup failed (exit {rc})\n{out[-2500:]}", gate_kind, None
-        return False, f"Acceptance gate failed ({cmd}):\n{out[-2500:]}", gate_kind, None
-    first = f"Acceptance gate failed ({cmd}):\n{out[-1200:]}"
+        return False, _failed(cmd, out, out[-2500:]), gate_kind, None
+    first = _failed(cmd, out, out[-1200:])
     rc2, out2, setup_failed2 = _gate_once(db, path, setup, rerun_cmd, timeout)
     if rc2 is None:
         return False, f"{first}\nRerun timed out ({rerun_cmd})", "code", None
     if rc2 == 0:
-        return True, "", "code", out[-2000:]
+        return True, "", "code", (out[-2000:], gate_test_ids(out))
     kind2 = classify_gate(rc2, out2, shell=C.gate_shell[0], setup_failed=setup_failed2)
     if setup_failed2:
         return False, f"gate setup failed (exit {rc2})\n{out2[-2500:]}", kind2, None
     if kind2 != "code":
-        return False, f"Acceptance gate failed ({rerun_cmd}):\n{out2[-2500:]}", kind2, None
+        return False, _failed(rerun_cmd, out2, out2[-2500:]), kind2, None
     return False, f"{first}\nRerun failed ({rerun_cmd}):\n{out2[-1200:]}", "code", None
 
 
@@ -342,16 +430,20 @@ def gate_result(st: dict) -> str:
     return f"Acceptance gate: `{cmd}` passed on {short}."
 
 
-def _record_flaky(db, i, cmd, tail1):
+def _record_flaky(db, i, cmd, tail1, ids, st=None):
     """Log, emit `gate_flaky` and note a gate that passed only on its rerun (REQ-51).
 
-    Runs after the verdict is fixed; nothing here can change it.
+    Names the first run's test ids (display only). Runs after the verdict is fixed; nothing here
+    can change it.
     """
     tid = i.get("id")
-    log(f"{tid}: gate flaky — failed, passed on rerun ({cmd})")
-    emit("gate_flaky", db=db, ticket=i, command=cmd, output=tail1)
+    names = ", ".join(ids) or "names not found"
+    log(f"{tid}: gate flaky: {names} ({cmd})")
+    if isinstance(st, dict):
+        st.setdefault("history", []).append(f"Gate flaky: {names} ({cmd})")
+    emit("gate_flaky", db=db, ticket=i, command=cmd, output=tail1, tests=list(ids))
     try:
-        flaky_note(db, i["id"], cmd, tail1)
+        flaky_note(db, i["id"], cmd, tail1, tests=ids)
     except Exception as e:  # noqa: BLE001
         log(f"{tid}: could not record flaky gate: {e}")
 
@@ -379,7 +471,7 @@ def run_gate(db, i, path, merge=False, st=None):
         *result, flaky = _execute_gate(db, cmd, path)
         result = tuple(result)
         if flaky is not None:
-            _record_flaky(db, i, cmd, flaky)
+            _record_flaky(db, i, cmd, *flaky)
         return result
     tree = gate_tree(path)
     head_tree = _head(path, "HEAD^{tree}") if merge and tree else ""
@@ -404,7 +496,7 @@ def run_gate(db, i, path, merge=False, st=None):
     result = tuple(result)
     last(result[0], rerun=flaky is not None)
     if flaky is not None:
-        _record_flaky(db, i, cmd, flaky)
+        _record_flaky(db, i, cmd, *flaky, st)
     elif result[0] and tree and (merge or gate_tree(path) == tree):
         st["gate_ok"] = {
             "tree": tree,
@@ -431,8 +523,13 @@ def do_merge(db, tid, s):
     i, st = issue(db, tid), tstate(s, db, tid)
     path, branch = worktree(db, i, st)
     base = base_of(db)
-    if not sync_with_base(db, path):
-        why = f"Merging {base} into {branch} conflicts. Merge it and resolve the conflicts."
+    # ensure_base, not sync_with_base: a dirty worktree (gate artifacts) must not skip the merge.
+    state_, paths = ensure_base(db, path)
+    if state_ == "conflict":
+        why = (
+            f"Merging {base} into {branch} conflicts in: {paths_text(paths)}. "
+            "Merge it and resolve the conflicts."
+        )
         return False, why, "conflict"
     ok, why, gate_kind = run_gate(db, i, path, merge=True, st=st)
     if not ok:
@@ -481,13 +578,45 @@ def merge_or_hold(db, i, s):
             reopen_after_merge_failure(db, i, s, why)
 
 
+def needs_human(db, tid, why):
+    label_add(db, tid, "needs-human")
+    notify(f"{tid} ({db}): {why}", "Ticket needs you")
+    log(f"{tid}: needs human — {why}")
+    emit("needs_human", db=db, tid=tid, why=why)
+
+
+def send_back(db: str, i: dict, s: dict, why: str, path: str | None = None) -> bool:
+    """Count a send-back of i to its implementer; False (needs-human, nothing sent) at the limit."""
+    tid = i["id"]
+    st = tstate(s, db, tid)
+    first = why.splitlines()[0] if why else ""
+    st["findings"] = why
+    st["history"].append(f"Sent back: {why[:300]}")
+    count = st.get("sendbacks", 0)
+    limit = C.general.get("max_sendbacks", 3)
+    if not isinstance(count, int) or isinstance(count, bool) or count < 0 or count >= limit:
+        label_rm(db, tid, "ready-to-merge")
+        needs_human(db, tid, f"send-back limit reached: {first}")
+        return False
+    st["sendbacks"] = count + 1
+    p = path or wt_path(db, tid)
+    tree = _head(p, "HEAD^{tree}")
+    base = _head(p, f"refs/heads/{base_of(db)}")
+    if tree and base:
+        st["sent_back"] = {"tree": tree, "base": base}
+    else:
+        st.pop("sent_back", None)
+    return True
+
+
 def reopen_after_merge_failure(db, i, s, why):
-    tid, st = i["id"], tstate(s, db, i["id"])
+    tid = i["id"]
+    if not send_back(db, i, s, why):
+        return
     label_rm(db, tid, "ready-to-merge")
     role = role_of(i)
     if role and role.startswith("impl-") and role != "impl-complex":
         set_role(db, tid, role, "impl-complex")
-    st["findings"] = why
     set_status(db, tid, "open")
     notify(f"{tid} ({db}) sent back: {why[:300]}", "Merge blocked")
     log(f"{tid}: sent back — {why.splitlines()[0]}")

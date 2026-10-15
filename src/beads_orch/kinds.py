@@ -26,17 +26,24 @@ from .beads import (
 )
 from .config import C, all_dbs, base_of, is_system_level, key, role_tools, root_of
 from .gitops import (
+    _head,
     commit_all,
     commit_body,
     commit_subject,
+    ensure_base,
     gate_result,
     merge_or_hold,
+    needs_human,
     note_gate_commit,
+    paths_text,
     reference_dirs,
     refresh_snapshot,
     remove_worktree,
     run_gate,
+    send_back,
     sync_with_base,
+    unmerged_paths,
+    unresolved_merge,
     worktree,
 )
 from .hooks import emit, kind
@@ -56,13 +63,6 @@ from .util import git, log
 # ------------------------------------------------------------------ escalation
 
 
-def needs_human(db, tid, why):
-    label_add(db, tid, "needs-human")
-    notify(f"{tid} ({db}): {why}", "Ticket needs you")
-    log(f"{tid}: needs human — {why}")
-    emit("needs_human", db=db, tid=tid, why=why)
-
-
 def escalate(db, tid, role, rc, st, why):
     nxt = rc.get("escalate_to", "")
     if nxt:
@@ -77,10 +77,19 @@ def escalate(db, tid, role, rc, st, why):
         needs_human(db, tid, why)
 
 
+def _bound(reason, limit=1500):
+    """At most `limit` characters; keeps the first line (failing tests) and the tail."""
+    if len(reason) <= limit:
+        return reason
+    head, sep, rest = reason.partition("\n")
+    head = head[: limit // 2]
+    return head + sep + rest[-(limit - len(head) - len(sep)) :]
+
+
 def fail(db, i, role, rc, s, reason):
     tid, st = i["id"], tstate(s, db, i["id"])
     st["attempts"] += 1
-    st["history"].append(f"Attempt with {role}: {reason[-1500:]}")
+    st["history"].append(f"Attempt with {role}: {_bound(reason)}")
     log(f"{tid}: failed attempt {st['attempts']} ({role})")
     if st["attempts"] >= C.general.get("max_attempts", 2):
         escalate(db, tid, role, rc, st, "too many failed attempts")
@@ -209,11 +218,22 @@ def process_work(db, i, role, rc, s):
         return
     set_status(db, tid, "in_progress")
     path, branch = worktree(db, i, st)
-    if not sync_with_base(db, path):
-        st["findings"] = (st.get("findings") or "") + (
-            f"\nMerging {base_of(db)} into your branch conflicts: "
-            f"run `git merge {base_of(db)}` and resolve."
+    base = base_of(db)
+    merged = sync_with_base(db, path, leave_conflict=True)
+    if merged == "conflict":
+        note = (
+            f"A merge of `{base}` into your branch is in progress with conflicts in: "
+            f"{paths_text(unmerged_paths(path))}. Resolve them first: edit the files, remove "
+            "the conflict markers, `git add` them. Do not commit and do not abort the merge; "
+            "orch concludes it."
         )
+    elif not merged:
+        note = f"Merging `{base}` into your branch did not complete."
+    else:
+        note = ""
+    if note:
+        old = st.get("findings")
+        st["findings"] = note + (f"\n\n{old}" if old else "")
     refs = reference_dirs(rc, db)
     prompt = (
         render(rc, db, refs, TICKET=tid, BRANCH=branch, RESULT_PATH=str(result_path(path)))
@@ -270,6 +290,45 @@ def process_work(db, i, role, rc, s):
             or "agent run failed",
         )
 
+    # Marker lines only count while a base merge is involved: a lone `=======` underline in a
+    # reST heading is legitimate content. Unmerged index entries always count.
+    merging = merged == "conflict" or (
+        git("rev-parse", "-q", "--verify", "MERGE_HEAD", cwd=path, check=False).returncode == 0
+    )
+    if bad := (unresolved_merge(path) if merging else unmerged_paths(path)):
+        return fail(db, i, role, rc, s, f"base merge not resolved: {paths_text(bad)}")
+
+    reason = "Complete tests after defect fix" if role == "test" and st.get("had_defect") else None
+    commit_all(path, commit_subject(db, path, i, st, reason), commit_body(tid, res, meta["tool"]))
+
+    sb = st.get("sent_back")
+    if (
+        isinstance(sb, dict)
+        and isinstance(sb.get("tree"), str)
+        and isinstance(sb.get("base"), str)
+        and sb["tree"] == _head(path, "HEAD^{tree}")
+        and sb["base"] == _head(path, f"refs/heads/{base_of(db)}")
+    ):
+        return fail(db, i, role, rc, s, "no change after send-back")
+    st.pop("sent_back", None)
+
+    state, conflicts = ensure_base(db, path)
+    if state == "conflict":
+        sent = send_back(
+            db,
+            i,
+            s,
+            f"Merging {base} into your branch conflicts after your run in: "
+            f"{paths_text(conflicts)}.",
+            path,
+        )
+        log(
+            f"{tid}: merging {base} conflicts after the run, "
+            + ("sent back" if sent else "send-back limit reached")
+        )
+        set_status(db, tid, "open")
+        return
+
     if rc.get("run_tests", True):
         ok, why, gate_kind = run_gate(db, i, path, st=st)
         if not ok:
@@ -283,8 +342,6 @@ def process_work(db, i, role, rc, s):
     else:
         st["last_gate"] = {"command": "", "commit": "", "passed": True, "rerun": False}
 
-    reason = "Complete tests after defect fix" if role == "test" and st.get("had_defect") else None
-    commit_all(path, commit_subject(db, path, i, st, reason), commit_body(tid, res, meta["tool"]))
     note_gate_commit(st, path)
     st["findings"] = None
     emit("ticket_done", db=db, ticket=i, role=role, result=res)
@@ -350,6 +407,22 @@ def process_review(db, i, role, rc, s):
     path, branch = worktree(db, impl, st_impl)
     tool = _select_tool(s, db, rid, role, rc)
     if tool is None:
+        return
+    base_state, conflicts = ensure_base(db, path)
+    if base_state == "conflict":
+        base = base_of(db)
+        s["reviews"].pop(key(db, rid), None)
+        label_rm(db, tid, "awaiting-review")
+        bd_close(db, rid, f"Superseded: {base} conflicts with the branch")
+        if send_back(
+            db,
+            impl,
+            s,
+            f"Merging {base} into {branch} conflicts in: {paths_text(conflicts)}.",
+            path,
+        ):
+            log(f"{tid}: {base} conflicts with the branch, sent back before review")
+        set_status(db, tid, "open")
         return
     refs = reference_dirs(rc, db)
     set_status(db, rid, "in_progress")

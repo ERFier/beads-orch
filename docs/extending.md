@@ -15,12 +15,23 @@ commonly tuned are shown below.
 | `poll_s` | `30` | Polling interval between dispatcher loop iterations, in seconds |
 | `security_review_role` | `"security-review"` | Role used for security reviews |
 | `max_replans` | `1` | Completed replans allowed per ticket before the next replan escalation goes to `needs-human` instead of spawning another replan |
+| `max_sendbacks` | `3` | Send-backs allowed per ticket (merge conflict, failed merge gate, base conflict after a run or before a review); the next send-back goes to `needs-human` instead |
 | `gate_shell` | `["bash", "-lc"]` | Argument list that runs the acceptance gate; the gate script is appended as the last argument |
 
 `max_replans` is optional. At the default of 1, a ticket gets one replan; if the
 replan also fails and a second replan escalation would fire, it becomes
 `needs-human` instead. Set a higher value to allow more automated recovery cycles.
 This key is backwards compatible: workspaces without it behave as if `max_replans = 1`.
+
+`max_sendbacks` is optional (ADR-0018). orch *sends a ticket back* to its implementer when
+the work was accepted once and then fails on the base: a merge conflict or a failed or timed-out
+merge gate at `orch approve`, a base that conflicts with the branch after the agent's run, or
+before a review run. Each send-back counts. At the default of 3, send-backs 1, 2 and 3 happen; the
+fourth is not sent but labelled `needs-human` with `send-back limit reached: <reason>`. The
+counter is never reset, neither by escalation nor by a replan. The value must be an integer ≥ 1;
+anything else (`0`, `"3"`, `true`) stops every `orch` command with exit 2 naming the key (on
+reload the previous configuration is kept). There is no "unbounded" value, only a higher limit.
+This key is backwards compatible: workspaces without it behave as if `max_sendbacks = 3`.
 
 `gate_shell` is optional. Its first element is a bare name (looked up on `PATH`) or an
 absolute path; a relative path with a directory part is not accepted. When `gate_setup`
@@ -85,7 +96,7 @@ timeout and not a setup failure, orch runs `gate_setup` + `gate_rerun` once in t
 worktree.
 
 - A pass counts as passed: no attempt is counted and nothing is sent back. orch logs
-  `<tid>: gate flaky — failed, passed on rerun (<command>)`, emits the `gate_flaky` hook
+  `<tid>: gate flaky: <test ids or "names not found"> (<command>)`, emits the `gate_flaky` hook
   event and appends the failure to one open backlog ticket, `Flaky tests in the <db> gate`
   (created when absent).
 - A failure reports both output tails.
@@ -361,7 +372,7 @@ def trigger_ci(db, ticket, branch): ...
 |---|---|---|
 | `merged` | `db`, `ticket`, `branch` | after a `--no-ff` merge into the base branch |
 | `ticket_done` | `db`, `ticket`, `role`, `result` | a work ticket passed its gate and was committed |
-| `gate_flaky` | `db`, `ticket`, `command`, `output` | a gate failed and passed on its `gate_rerun`; `output` is the first run's output tail |
+| `gate_flaky` | `db`, `ticket`, `command`, `output`, `tests` | a gate failed and passed on its `gate_rerun`; `output` is the first run's output tail; `tests` is the list of test ids named in the first run's output, possibly empty; a handler without `**kwargs` gets its TypeError logged |
 | `provider_paused` | `provider`, `cls`, `until`, `detail`, `db`, `ticket` | a `quota` or `network` failure paused a provider; `cls` is `quota` or `network`, `until` the end of the pause, `db`/`ticket` the run that failed |
 | `provider_resumed` | `provider`, `cls` | a pause ended by expiry (not by `orch unpause`) |
 | `answered` | `question`, `by` | a question was answered (human or agent) |
