@@ -1,1 +1,0 @@
-New per-repo key `integration_branches` (default `false`): when on, each planned change gets its own integration branch `feature/<change>`, its tickets merge into that branch, and the whole change is merged into the base branch once, after a single `orch approve <epic>`. `orch status` shows the open integration branches in a new "Changes:" block.

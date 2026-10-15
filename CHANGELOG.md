@@ -6,6 +6,22 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.10.0] - 2026-10-15
+
+### Added
+
+- New per-repo key `integration_branches` (default `false`): when on, each planned change gets its own integration branch `feature/<change>`, its tickets merge into that branch, and the whole change is merged into the base branch once, after a single `orch approve <epic>`. `orch status` shows the open integration branches in a new "Changes:" block.
+
+### Changed
+
+- Merges no longer run `git merge` in the main checkout, so a main checkout on another branch no longer holds merges. A checkout that has the target branch checked out is fast-forwarded only when it is clean; otherwise the merge is held as before.
+
+### Fixed
+
+- Merges no longer run git commands with the main checkout as the working directory (only `git worktree list` does); reference lookups and the compare-and-swap ref update run from the git directory.
+- `orch run --once` now ends when every ticket of a change is held because its integration branch name is invalid or taken, or the change is in conflict, instead of re-selecting those tickets forever.
+
+
 ## [0.9.0] - 2026-10-15
 
 ### Added
