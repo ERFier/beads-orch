@@ -608,3 +608,20 @@ def test_architecture_doc_states_codex_trust_model():
 
     doc = Path(__file__).resolve().parent.parent / "docs" / "architecture.md"
     assert "--dangerously-bypass-approvals-and-sandbox" in doc.read_text(encoding="utf-8")
+
+
+_MAX_SENDBACKS_LINE = (
+    "# max_sendbacks        = 3    # send-backs per ticket before it goes to needs-human"
+)
+
+
+@pytest.mark.parametrize("workspace", [True, False])
+def test_templates_show_commented_max_sendbacks(tmp_path, monkeypatch, workspace):
+    if not workspace:
+        _make_single_repo(tmp_path)
+    _run_init(monkeypatch, tmp_path, workspace=workspace)
+    path = tmp_path / "orch.toml"
+    assert _MAX_SENDBACKS_LINE in path.read_text(encoding="utf-8")
+    config = Config()
+    config.load(path)
+    assert "max_sendbacks" not in config.general
