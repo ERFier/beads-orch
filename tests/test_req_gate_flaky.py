@@ -35,7 +35,7 @@ from beads_orch.hooks import on
 OUT = Path(__file__).with_name("seen.jsonl")
 
 @on("gate_flaky")
-def raises(db, ticket, command, output):
+def raises(db, ticket, command, output, **kw):
     raise RuntimeError("handler boom")
 
 @on("gate_flaky")
@@ -50,7 +50,7 @@ def returns_fail(**kw):
 def records(**kw):
     with open(OUT, "a", encoding="utf-8") as f:
         f.write(json.dumps({"keys": sorted(kw), "db": kw["db"], "id": kw["ticket"]["id"],
-                            "command": kw["command"], "output": kw["output"]}) + "\\n")
+                            "command": kw["command"], "output": kw["output"], "tests": kw["tests"]}) + "\\n")
 """
 
 
@@ -139,7 +139,7 @@ def test_req51_a_raising_handler_is_logged_and_ticket_passes(workspace, tmp_path
     tid = _docs_ticket(ws, _once_fail(tmp_path))
     out = ws.orch("run", "--once")
     assert "hook raises for gate_flaky failed" in out and "handler boom" in out
-    assert "gate flaky — failed, passed on rerun" in out
+    assert "gate flaky: names not found (" in out
     assert _passed(ws, tid) and _committed(ws, tid)
     assert len(_flaky_tickets(ws)) == 1  # the note is still recorded after the raise
 
@@ -167,16 +167,34 @@ def test_req51_c_failing_note_update_is_logged_and_ticket_passes(workspace, tmp_
 
 
 @e2e
-def test_req51_d_handler_receives_exactly_four_keywords(workspace, tmp_path):
+def test_req51_d_handler_receives_exactly_five_keywords(workspace, tmp_path):
     ws = _flaky_workspace(workspace, plugin=True)
     tid = _docs_ticket(ws, _once_fail(tmp_path, prefix="echo first-run-output; "))
     ws.orch("run", "--once")
     seen = [json.loads(x) for x in (ws.sys / "plugins" / "seen.jsonl").read_text().splitlines()]
     assert len(seen) == 1
-    assert seen[0]["keys"] == ["command", "db", "output", "ticket"]
+    assert seen[0]["keys"] == ["command", "db", "output", "tests", "ticket"]
+    assert seen[0]["tests"] == []
     assert seen[0]["db"] == DB and seen[0]["id"] == tid
     assert seen[0]["command"] == _once_fail(tmp_path, prefix="echo first-run-output; ")
     assert "first-run-output" in seen[0]["output"]
+
+
+@e2e
+def test_req51_e_flaky_test_named_in_the_log_and_the_note(workspace, tmp_path, monkeypatch):
+    ws = _flaky_workspace(workspace, plugin=True)
+    log = tmp_path / "bd.log"
+    monkeypatch.setenv("FAKE_BD_LOG", str(log))
+    named = "tests/test_strategies.py::test_claude_code_req66_fast"
+    prefix = f"echo 'FAILED {named} - boom'; "
+    tid = _docs_ticket(ws, _once_fail(tmp_path, prefix=prefix))
+    out = ws.orch("run", "--once")
+    assert f"{tid}: gate flaky: {named} (" in out
+    assert _passed(ws, tid)
+    (call,) = _note_calls(log)
+    assert call[3].split("\n", 1)[0] == named
+    seen = [json.loads(x) for x in (ws.sys / "plugins" / "seen.jsonl").read_text().splitlines()]
+    assert seen[0]["tests"] == [named]
 
 
 # ------------------------------------------------------------------ REQ-52
