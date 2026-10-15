@@ -62,7 +62,7 @@ def wt_path(db, tid):
     return C.wt_root / db / tid
 
 
-def worktree(db, i, st):
+def worktree(db: str, i: dict, st: dict, base: str | None = None) -> tuple[Path, str]:
     tid, rp = i["id"], repo_path(db)
     st["branch"] = st.get("branch") or branch_name(i)
     path, branch = wt_path(db, tid), st["branch"]
@@ -72,7 +72,15 @@ def worktree(db, i, st):
         if git("rev-parse", "--verify", "--quiet", branch, cwd=rp, check=False).returncode == 0:
             git("worktree", "add", str(path), branch, cwd=rp)
         else:
-            git("worktree", "add", "-b", branch, str(path), base_of(db), cwd=rp)
+            git(
+                "worktree",
+                "add",
+                "-b",
+                branch,
+                str(path),
+                f"refs/heads/{base or base_of(db)}",
+                cwd=rp,
+            )
     return path, branch
 
 
@@ -80,12 +88,16 @@ def is_clean(path):
     return not git("status", "--porcelain", cwd=path).stdout.strip()
 
 
-def sync_with_base(db: str, path: str, *, leave_conflict: bool = False) -> bool | str:
+def sync_with_base(
+    db: str, path: str, *, base: str | None = None, leave_conflict: bool = False
+) -> bool | str:
     """Merge the base into a clean branch. True: merged or nothing to do (dirty worktree);
     False: conflict, merge aborted; "conflict": conflict left in progress (leave_conflict only)."""
     if not is_clean(path):
         return True
-    if git("merge", "--no-edit", base_of(db), cwd=path, check=False).returncode:
+    if git(
+        "merge", "--no-edit", f"refs/heads/{base or base_of(db)}", cwd=path, check=False
+    ).returncode:
         if leave_conflict:
             return "conflict"
         git("merge", "--abort", cwd=path, check=False)
@@ -131,12 +143,12 @@ def paths_text(paths: list[str]) -> str:
     return text
 
 
-def ensure_base(db: str, path: str) -> tuple[str, list[str]]:
+def ensure_base(db: str, path: str, *, base: str | None = None) -> tuple[str, list[str]]:
     """("ok" | "merged" | "conflict", unmerged paths). Makes the branch contain the current base."""
-    base = f"refs/heads/{base_of(db)}"
-    if git("merge-base", "--is-ancestor", base, "HEAD", cwd=path, check=False).returncode == 0:
+    ref = f"refs/heads/{base or base_of(db)}"
+    if git("merge-base", "--is-ancestor", ref, "HEAD", cwd=path, check=False).returncode == 0:
         return "ok", []
-    if git("merge", "--no-edit", base, cwd=path, check=False).returncode == 0:
+    if git("merge", "--no-edit", ref, cwd=path, check=False).returncode == 0:
         return "merged", []
     paths = unmerged_paths(path)
     if git("rev-parse", "-q", "--verify", "MERGE_HEAD", cwd=path, check=False).returncode == 0:
@@ -176,9 +188,10 @@ def reference_dirs(rc, db):
 # ------------------------------------------------------------------ commits
 
 
-def commit_subject(db, path, i, st, reason=None):
+def commit_subject(db, path, i, st, reason=None, *, base: str | None = None):
     """First commit on a branch: the ticket title. Later commits say why they exist."""
-    ahead = git("rev-list", "--count", f"{base_of(db)}..HEAD", cwd=path, check=False).stdout.strip()
+    rng = f"refs/heads/{base or base_of(db)}..HEAD"
+    ahead = git("rev-list", "--count", rng, cwd=path, check=False).stdout.strip()
     if ahead in ("", "0"):
         return i.get("title", i["id"])
     if reason:
@@ -601,7 +614,7 @@ def send_back(db: str, i: dict, s: dict, why: str, path: str | None = None) -> b
     st["sendbacks"] = count + 1
     p = path or wt_path(db, tid)
     tree = _head(p, "HEAD^{tree}")
-    base = _head(p, f"refs/heads/{base_of(db)}")
+    base = _head(p, f"refs/heads/{ticket_base(db, i, s)}")
     if tree and base:
         st["sent_back"] = {"tree": tree, "base": base}
     else:
