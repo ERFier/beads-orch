@@ -541,6 +541,12 @@ def checkouts_of(db: str, target: str) -> list[Path]:
     return paths
 
 
+def ref_dir(db: str) -> Path:
+    """Directory for ref-only git calls: the git dir, so the main checkout is never a cwd."""
+    git_dir = Path(repo_path(db)) / ".git"
+    return git_dir if git_dir.is_dir() else Path(repo_path(db))
+
+
 def _move_branch(
     db: str, target: str, new: str, old: str, *, msg: str = ""
 ) -> tuple[bool, str, str]:
@@ -552,7 +558,7 @@ def _move_branch(
     ref = f"refs/heads/{target}"
     moved = f"target moved: {target} changed from {old[:12]} while moving to {new[:12]}"
     if not checkouts:
-        r = git("update-ref", "-m", msg, ref, new, old, cwd=repo_path(db), check=False)
+        r = git("update-ref", "-m", msg, ref, new, old, cwd=ref_dir(db), check=False)
         if r.returncode:
             return False, "conflict", moved
     elif len(checkouts) > 1:
@@ -578,7 +584,7 @@ def _move_branch(
                 "checkout",
                 f"Fast-forward of {path} to the merge failed: {r.stderr[-300:]}",
             )
-        r = git("rev-parse", ref, cwd=repo_path(db), check=False)
+        r = git("rev-parse", ref, cwd=ref_dir(db), check=False)
         if r.returncode or r.stdout.strip() != new:
             return False, "conflict", moved
     return True, "", ""
@@ -589,7 +595,7 @@ def merge_into(db: str, branch: str, target: str) -> tuple[bool, str, str]:
 
     Precondition: ensure_base against target returned "ok" or "merged".
     """
-    rp = repo_path(db)
+    rp = ref_dir(db)
     commits = []
     for name in (target, branch):
         r = git("rev-parse", "--verify", f"refs/heads/{name}^{{commit}}", cwd=rp, check=False)
@@ -657,7 +663,7 @@ def do_merge(db, tid, s, target=None):
                 "change" if state_ == "conflict" else "moved",
             )
     path, branch = worktree(db, i, st, base=target)
-    rp = repo_path(db)
+    rp = ref_dir(db)
     for attempt in range(2):
         # ensure_base, not sync_with_base: a dirty worktree must not skip the merge.
         state_, paths = ensure_base(db, path, base=target)
