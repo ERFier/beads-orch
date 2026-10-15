@@ -10,7 +10,7 @@ flowchart LR
     WP -->|delegate| EP["epic + role:plan<br/>in repo X"]
     EP --> P[plan] --> I["impl-* / test"]
     I -->|gate green| R["review / security-review"]
-    R -->|approved| RM[ready-to-merge] -->|orch approve| M["--no-ff merge"]
+    R -->|approved| RM[ready-to-merge] -->|orch approve| M["merge commit<br/>(merge_into)"]
     M -->|epic empty| WPD["work package closed"]
 ```
 
@@ -32,13 +32,13 @@ The rule: **orch's deterministic Python runs every gate, decides pass or fail, c
 
 | Step | Who | What | Tests |
 |---|---|---|---|
-| 1. Dispatch | orch (Python): `loop.run`, `kinds.process_work` | Picks the ticket, sets it `in_progress`, creates or reuses its worktree and merges the base branch into a clean feature branch. A conflicting merge is left in progress for the agent (conflict markers, unmerged paths, `MERGE_HEAD`), and a finding at the top of the ticket's findings names the paths and tells the agent to resolve and `git add` them, and neither to commit nor to abort; orch concludes the merge (ADR-0018). A dirty worktree from an earlier attempt skips the merge; the base check of step 3 catches it. `kinds.pick_tool` chooses the tool from the role's `tools`; a different tool than the ticket's last one is a switch: a fresh run in the same worktree, logged `<tid>: switching <old> → <new>`, no attempt counted | none |
+| 1. Dispatch | orch (Python): `loop.run`, `kinds.process_work`, `gitops.ticket_worktree` | Picks the ticket, creates or reuses its worktree (for a ticket of an integration change it first creates the change's integration branch and merges the base branch into it; a held change leaves the ticket open without an attempt, see [Integration branches and the change merge](#integration-branches-and-the-change-merge)), sets it `in_progress` and merges the ticket's base (`ticket_base`: the integration branch for a ticket of an integration change, else the base branch) into a clean feature branch. A conflicting merge is left in progress for the agent (conflict markers, unmerged paths, `MERGE_HEAD`), and a finding at the top of the ticket's findings names the paths and tells the agent to resolve and `git add` them, and neither to commit nor to abort; orch concludes the merge (ADR-0018). A dirty worktree from an earlier attempt skips the merge; the base check of step 3 catches it. `kinds.pick_tool` chooses the tool from the role's `tools`; a different tool than the ticket's last one is a switch: a fresh run in the same worktree, logged `<tid>: switching <old> → <new>`, no attempt counted | none |
 | 2. Implement | agent (model): the role's `worker.md` or `tester.md` | Writes code and tests, answers with `.orch-result.json` ([Agent contract](#agent-contract)). A run that ended too early or left an unreadable result is continued once before the attempt counts ([Agent failures](#agent-failures-classify_agent)) | The prompt tells it to run the ticket's `TEST:` line and fix failures; the repo's `AGENTS.md` (must-do 2) asks for the full gate when run interactively. orch ignores these runs |
 | 3. Post-run checks and attempt gate | orch (Python): `kinds.process_work`, `gitops.unresolved_merge`, `gitops.commit_all`, `gitops.ensure_base`, `gitops.run_gate` | After a `done` result, in this order: (a) **unresolved merge**: unmerged index entries (`git ls-files -u`), or, while a base merge is involved, a `leftover conflict marker` line of `git diff --check HEAD`, fail the attempt as `base merge not resolved: <paths>` (no commit, no gate); (b) **commit**: `commit_all` commits with the project's commit conventions and concludes a resolved merge (it also commits when only `MERGE_HEAD` exists); (c) **no change after send-back**: tree and base equal to those recorded at the last send-back fail the attempt as `no change after send-back` (no gate, no reuse; see [Send-backs](#send-backs-and-the-four-bounds)); (d) **base check**: `ensure_base` merges the base when the branch does not contain it, and a conflict is a send-back (no attempt counted, no gate); (e) **gate**: runs the gate in the worktree through the gate shell, `gate_setup` first. So the gate always runs on committed code that contains the current base | `TEST:` line, else `attempt_test_command`, else `test_command`; skipped when the tree and command already passed; one rerun with `gate_rerun`. A `code` failure counts an attempt and reopens the ticket; an `env` failure adds `needs-human`. See [Attempt gate and merge gate](#attempt-gate-and-merge-gate), [Gate reuse](#gate-reuse), [Gate rerun and flaky tests](#gate-rerun-and-flaky-tests) and [Failure classification](#failure-classification) |
 | 4. Review ticket | orch (Python): `kinds.process_work` | Creates the review ticket (`review_role`; `security_review_role` for `security-sensitive` tickets). Without a `review_role` it goes straight to step 6 | none |
 | 5. Review | orch (Python): `kinds.process_review`, `gitops.ensure_base`; agent (model): `reviewer.md` or `security-review.md` | Before the run orch checks the base on the implementer's worktree: a branch that does not contain the base gets it merged, and the reviewer sees the merged branch; a conflict closes the review ticket (`Superseded: <base> conflicts with the branch`), removes `awaiting-review` and sends the implementer back without counting a review round, and no reviewer runs. Otherwise the agent reviews the diff and answers `approved` or `changes_requested`. Afterwards orch resets the worktree (`git reset --hard`, `git clean -fd`): reviewers never change code | None required: the prompt hands the reviewer `$GATE_RESULT` (the outcome of step 3) and says not to rerun the full suite; single tests only as evidence for a finding |
-| 6. Approval | orch (Python): `gitops.merge_or_hold`, `cli.cmd_approve` | `approved`: with `require_approval = false` merges right away, else adds `ready-to-merge` and waits for the human's `orch approve`. Both paths call the same `do_merge` | none |
-| 7. Merge | orch (Python): `gitops.do_merge` | Checks for open sub-tickets, makes the feature branch contain the current base again (`ensure_base`: merges only when the base is not an ancestor; a conflict is a send-back), runs the merge gate, checks the main checkout, runs `git merge --no-ff`, closes the ticket and removes the worktree. Failure kinds and their treatment: [Merge failures](#merge-failures-do_merge) | Merge gate: `test_command`, else the `TEST:` line; skipped when the exact tree already passed |
+| 6. Approval | orch (Python): `gitops.merge_or_hold`, `cli.cmd_approve` | `approved`: with `require_approval = false` merges right away, else adds `ready-to-merge` and waits for the human's `orch approve`. A ticket of an integration change merges into its integration branch right away, whatever `require_approval` says; the approval moves to the change merge. All paths call the same `do_merge` | none |
+| 7. Merge | orch (Python): `gitops.do_merge`, `gitops.merge_into` | Checks for open sub-tickets; for a ticket of an integration change, brings the base into the integration branch (`sync_integration`). Makes the feature branch contain the current ticket base again (`ensure_base`: merges only when the base is not an ancestor; a conflict is a send-back), runs the merge gate, then builds the merge commit without a working copy (`merge_into`, see [Merging](#merging-without-a-working-copy)), closes the ticket (`Merged into <target>`) and removes the worktree. Failure kinds and their treatment: [Merge failures](#merge-failures-do_merge) | Merge gate: `test_command`, else the `TEST:` line; skipped when the exact tree already passed |
 
 Notes:
 
@@ -48,6 +48,40 @@ Notes:
 - **Send-back.** A base conflict in step 3 or 5, or a conflict or failed merge gate in step 7, sends the ticket back to its implementer for another round of steps 2 to 7. Send-backs are counted and bounded by `max_sendbacks`; see [Send-backs and the four bounds](#send-backs-and-the-four-bounds).
 - **No gate for other kinds.** `plan`, `replan`, `answer` and `delegate` tickets run no gate and no review; they create tickets or answers instead of code.
 - **Dispatch loop.** `orch run` repeats this for every ready ticket; see [Dispatcher lifecycle](#dispatcher-lifecycle).
+- **The ticket's base.** Every "base" in the steps above is `gitops.ticket_base(db, i, s)`: the start point of the worktree, the base merged in steps 1, 3 and 5, the base recorded at a send-back, the range of the commit subject, `$BASE` in the worker and reviewer prompts, and the merge target of step 7. It is the change's integration branch for a ticket of an integration change, and the repo's base branch otherwise. Plans are always made against the base branch.
+
+### Merging without a working copy
+
+orch never runs `git merge` in a checkout it does not own (ADR-0019). `gitops.merge_into(db, branch, target) -> (ok, kind, why)` merges `refs/heads/<branch>` into `refs/heads/<target>`; `do_merge` calls it after `ensure_base` and the merge gate, so the target is always an ancestor of the branch:
+
+1. `old` and `head` are the commits of target and branch (a missing branch is `env`). If `old` is not an ancestor of `head`, the target moved: `conflict`, `target moved: ...`.
+2. `git commit-tree <head>^{tree} -p <old> -p <head> -m "Merge branch '<branch>' into <target>"` builds the merge commit. Its tree is the branch's tree, and it has the same two parents as a `--no-ff` merge. Author and committer come from the repo's git config.
+3. `_move_branch` moves the target to the new commit. It reads `git worktree list --porcelain`:
+   - **No working copy has the target checked out:** `git update-ref refs/heads/<target> <new> <old>`, a compare-and-swap. If the ref is no longer `old`, the target moved.
+   - **One working copy has it checked out** (usually the human's main checkout): with uncommitted tracked changes (`git status --porcelain --untracked-files=no`) nothing is written and the kind is `checkout`. When it is clean, `git merge --ff-only <new>` runs there; a failed fast-forward (for example an untracked file in the way) is `checkout`.
+   - **More than one working copy has it checked out** (only possible with `git worktree add --force`): `checkout`.
+
+There is no force update, no `reset` and no `update-ref` without the old value. Only the base branch and an integration branch that orch created and recorded may be moved (`movable`); any other target is a programming error (`ValueError`). Branch names come only from orch's own naming, never from agent output.
+
+**Target moved.** A failed compare-and-swap is not retried inside `merge_into`. `do_merge` goes back to its `ensure_base` step once: it merges the new target into the branch and gates again (gate reuse skips the gate only for an unchanged tree). If the target moves again, the merge waits with kind `moved`. A real conflict in that second base check is the usual `conflict` send-back.
+
+**What the main checkout means now.** A main checkout on another branch no longer holds merges, and merges no longer change files under it. It matters only when it has the merge target checked out: then it is fast-forwarded when clean, and holds the merge (`checkout`) when it has tracked changes.
+
+**Accepted race.** If the human checks out the target between `git worktree list` and `git update-ref`, the ref moves under that new checkout, and the merge's changes appear reverted in its index. The window is a few milliseconds. orch does not lock the human's checkouts, and the state is recoverable with `git reset --keep`.
+
+### Integration branches and the change merge
+
+With the per-repo key `integration_branches = true` (default `false`, see [extending](extending.md#integration-branches-reposdb-integration_branches)), the tickets of a change planned from a spec folder build up on one branch, and the change reaches the base branch in one merge (ADR-0019).
+
+- **Which changes.** `specs.record_plan` sets `rec["integration"] = True` only for a record it creates while the key is on (a finished folder planned again counts as new). A change already running when the key is turned on stays on the base branch; a change on an integration branch stays there when the key is turned off, because orch reads the record, not the key.
+- **Members.** `gitops.change_of(db, tid, s)` finds the open integration record a ticket belongs to: a recorded ticket, or any descendant of the change's epic (the archive ticket, replan sub-tickets, late children). The epic itself is not a member; its merge target is the base branch.
+- **Name and creation.** The branch is `<feature prefix>/<folder name>` (`integration_branch(k)`, prefix from `[general] branch_prefixes`, default `feature`). `ensure_integration` creates it with `git branch` from the base branch before the change's first worktree; orch never checks it out in the main checkout. A name that fails `git check-ref-format --branch` or starts with `-`, or a branch of that name that orch did not create, sets `rec["blocked"]` and `needs-human` on the epic. When the human removes `needs-human`, `check_changes` checks the name again; if it is still unusable the change falls back to the base branch (`<k>: no integration branch; the change uses <base>`).
+- **Following the base.** `sync_integration` merges the base branch into the integration branch in a temporary detached worktree under the repo's worktree directory (`_change-<name>`), and publishes the result with `_move_branch`. It runs before each new ticket worktree of the change, before each ticket merge into the integration branch and before the change merge. A conflict leaves the integration branch unchanged, records the paths in `rec["conflict"]` and puts `needs-human` on the epic (`Merging <base> into <name> conflicts in: <paths>. Merge it into <name> by hand; orch continues when <name> contains <base>.`). A moved or dirty integration branch is retried on the next pass.
+- **The hold.** While a change has `conflict` or `blocked`, `loop.next_ticket` skips its member tickets (logged `<tid>: held by change <k>` once) and their merges wait with kind `change`. `check_changes`, once per loop pass after `specs.sync_specs`, clears a conflict as soon as the base is an ancestor of the integration branch (`<k>: base conflict resolved`).
+- **Ticket merges.** A member ticket merges into the integration branch after the full merge gate, without approval. `loop` merges such `ready-to-merge` members also in repos with `require_approval = true`.
+- **The change merge.** When the archive ticket is closed (OpenSpec) or every recorded ticket is closed (Spec Kit), and no late child is open, `specs.sync_specs` sets `rec["change_merge"] = "pending"` and hands the epic to `merge_or_hold`. With `require_approval` the epic gets `ready-to-merge` and the notification `<epic> (<db>): change <name> ready → orch approve <epic>`; without it, it merges at once. `do_merge` for the epic checks for open descendants, runs `sync_integration`, runs the full merge gate in a temporary detached worktree of the integration branch, and merges it into the base branch with `merge_into`. Then it sets `change_merge = "merged"`, deletes the integration branch (`git branch -D`), closes the epic with `Change merged into <base>`, sets `done`, logs `<epic>: change <name> merged into <db>/<base>` and emits `merged` with the epic as `ticket` and the integration branch as `branch`. A record with `integration` but no branch (no ticket ever needed a worktree) finishes as without integration branches.
+- **The epic as merge unit.** With integration branches the epic closes after the change merge, not when the archive ticket closes (amending ADR-0012 Decision 4). A failed change merge gate does not send anything back: every ticket was gated on the integration branch already, so the epic keeps `ready-to-merge` and gets `needs-human` with the gate's finding.
+- **Status.** `orch status` prints a `Changes:` block with one line per open change that has an integration branch: open tickets, waiting for approval (`→ orch approve <epic>`), or held (base conflict, blocked, needs human).
 
 ### How often the full suite runs
 
@@ -74,13 +108,13 @@ Details and rationale: [ADR-0011](adr/0011-gate-setup-and-gate-shell.md) and [AD
 | `failures.py` | the single failure classifier: `classify_gate` (env/code), `classify_agent` (protocol/quota/network/tool/unfinished/agent) and the `do_merge` failure `kind`; stdlib only, used by `gitops`, `agents`, `kinds` |
 | `beads.py` | the only caller of `bd`; one database per repo via `BEADS_DIR` |
 | `state.py` | dispatcher state, questions (with system mirrors), pending decisions, memories |
-| `gitops.py` | worktrees, snapshot, base sync and base check (`sync_with_base`, `ensure_base`, `unresolved_merge`), commit conventions, acceptance gate, merge, send-backs (`send_back`), `needs_human` |
+| `gitops.py` | worktrees (`worktree`, `ticket_worktree`), snapshot, base sync and base check (`sync_with_base`, `ensure_base`, `unresolved_merge`), commit conventions, acceptance gate, merge (`do_merge`, `merge_into`, `_move_branch`, `checkouts_of`, `movable`, `route_merge_failure`), integration branches (`ticket_base`, `change_of`, `change_epic`, `integration_branch`, `ensure_integration`, `sync_integration`, `check_changes`), send-backs (`send_back`), `needs_human` |
 | `agents.py` | prompt rendering, ticket context, headless agent runs, result file |
 | `kinds.py` | built-in processors: `work`, `review`, `answer`, `plan`, `replan`, `delegate`; re-exports `needs_human` from `gitops` |
 | `hooks.py` | the kind registry, the strategy registry, events (including `gate_flaky`), plugin loading |
 | `strategies.py` | the agent strategies `generic`, `claude-code` and `codex`, `Failure`, `parse_reset`, `provider_of`, `family_of`, `validate_strategies`; registry in `hooks.STRATEGIES` |
 | `notify.py` | ntfy, or a `notify` hook |
-| `specs.py` | spec folders: `Spec:` lines, format detection, coverage, per-folder records, delta plans, finishing folders |
+| `specs.py` | spec folders: `Spec:` lines, format detection, coverage, per-folder records (with `integration` for integration changes), delta plans, finishing folders, starting the change merge |
 | `openspec.py`, `speckit.py` | format adapters: task parsing, titles, the planner's input section (Spec Kit: also the constitution) |
 | `archive.py` | the `openspec-archive` kind: archive a finished OpenSpec change with the CLI, without an agent |
 | `preflight.py` | start-of-run checks (program resolution, gate-shell working directory) run by `cmd_run`; its shell check is reused by `cmd_approve`; depends on `config`/`util` |
@@ -88,7 +122,7 @@ Details and rationale: [ADR-0011](adr/0011-gate-setup-and-gate-shell.md) and [AD
 | `cli.py` | `orch` commands |
 | `agentcli.py` | the `orch-agent` subcommands `ask`, `backlog`, `result`; loads the run's config from `ORCH_AGENT_CONFIG`; delegates to `cli.cmd_ask`/`cmd_backlog` (ADR-0007); free text also from stdin (ADR-0008) |
 
-Dependency direction: `config`/`util` ← `beads` ← `state` ← `gitops` ← `agents` ← `kinds` ← `loop` ← `cli` ← `agentcli`. `hooks` and `notify` sit beside `state`. `strategies` sits beside `hooks` and is used by `agents`, `kinds`, `loop` and `cli`. `failures` sits beside `config`/`util` (stdlib only) and is used by `gitops`, `agents` and `kinds`. `preflight` depends on `config`/`util` and is used by `cli` (`cmd_run` and the `cmd_approve` shell check). `agentcli` is the top of the order: it imports `cli` and `config`, and nothing imports it (it is reached only through the generated `<data_dir>/bin/orch-agent` wrapper as `python -P -m beads_orch.agentcli`, with the running package's import directory pinned as `PYTHONPATH` for that process only and the cwd kept off `sys.path`; ADR-0007, ADR-0009, ADR-0010).
+Dependency direction: `config`/`util` ← `beads` ← `state` ← `gitops` ← `agents` ← `kinds` ← `loop` ← `cli` ← `agentcli`. `hooks` and `notify` sit beside `state`. `specs` sits between `gitops` and `kinds`: it imports `gitops` (`merge_or_hold` for the change merge) and `state`, is used by `kinds`, `archive`, `loop` and `cli`, and `gitops` never imports it (`specs → gitops`). `strategies` sits beside `hooks` and is used by `agents`, `kinds`, `loop` and `cli`. `failures` sits beside `config`/`util` (stdlib only) and is used by `gitops`, `agents` and `kinds`. `preflight` depends on `config`/`util` and is used by `cli` (`cmd_run` and the `cmd_approve` shell check). `agentcli` is the top of the order: it imports `cli` and `config`, and nothing imports it (it is reached only through the generated `<data_dir>/bin/orch-agent` wrapper as `python -P -m beads_orch.agentcli`, with the running package's import directory pinned as `PYTHONPATH` for that process only and the cwd kept off `sys.path`; ADR-0007, ADR-0009, ADR-0010).
 
 ## State
 
@@ -100,6 +134,7 @@ Dependency direction: `config`/`util` ← `beads` ← `state` ← `gitops` ← `
 | Questions and answers | `.orchestra/questions/<db>__<id>.json` |
 | General answers not yet documented | `.orchestra/decisions/<db>.jsonl` |
 | Planned spec folders (tasks, base commit, task → ticket) | `specs` in `.orchestra/state.json` |
+| Integration changes, per spec folder record: `integration` (planned with integration branches), `integration_branch` (the branch orch created), `conflict` (paths of a base conflict that holds the change), `blocked` (why no branch could be created), `change_merge` (`pending`, then `merged`) | `specs` in `.orchestra/state.json`; older versions ignore these fields |
 | Provider pauses (class, end time, detail, network step) | `s["paused"]` in `.orchestra/state.json` |
 | Agent logs | `.orchestra/logs/` |
 | Per-workspace instance lock | `.orchestra/orch.lock` |
@@ -303,24 +338,30 @@ entry in `s["paused"]` keyed by provider, holding the class, the end time, a det
 
 ### Merge failures (`do_merge`)
 
-`orch approve` makes the feature branch contain the current base (`ensure_base`), runs the repo's full gate (see above), then merges into the base branch.  Failures have six kinds:
+`orch approve` makes the feature branch contain the current ticket base (`ensure_base`), runs the repo's full gate (see above), then merges into the ticket base with `merge_into` ([Merging](#merging-without-a-working-copy)).  Every failure goes through `gitops.route_merge_failure`, used by `merge_or_hold`, the loop and `orch approve`.  Failures have seven kinds:
 
 | Kind | Trigger | Treatment |
 |---|---|---|
 | `children` | The ticket has open sub-tickets (checked first, before the worktree, base check and gate) | `ready-to-merge` kept; `needs-human` added; **no attempt counted** |
 | `conflict` | The base is not an ancestor of the branch and merging it conflicts (`Merging <base> into <branch> conflicts in: <paths>. Merge it and resolve the conflicts.`) | Send-back: ticket back to `open` for rework, counted |
 | `gate` | Merge gate fails or times out after the base check (`code` failure) | Send-back: ticket back to `open` for rework, counted |
-| `env` | Merge gate fails after the base check (`env` failure) | `ready-to-merge` kept; `needs-human` added |
-| `checkout` | Main worktree is on the wrong branch or has uncommitted changes | `ready-to-merge` kept; `needs-human` added |
-| `merge` | `git merge --no-ff` itself fails | Send-back: ticket back to `open` for rework, counted |
+| `env` | Merge gate fails after the base check (`env` failure); a merge branch is missing; `git commit-tree` fails (for example no git identity) | `ready-to-merge` kept; `needs-human` added |
+| `checkout` | Uncommitted tracked changes in a working copy that has the merge target checked out, a failed fast-forward there, or the target checked out more than once | `ready-to-merge` kept; `needs-human` added |
+| `moved` | The target moved again after the one return to the base check, the branch changed while the merge gate ran, or the integration branch could not be updated with the base (moved or dirty) | Wait (`MERGE_WAIT_KINDS`): `ready-to-merge` kept, no `needs-human`, no notification, logged `<tid>: merge waits (moved) — <why>`; retried by the loop |
+| `change` | The ticket belongs to an integration change that is held (base conflict or blocked branch) | Wait (`MERGE_WAIT_KINDS`), as `moved`; retried by the loop once the hold is cleared |
+
+`orch approve` prints `<tid>: merge waits (<kind>): <why>. Run orch approve <tid> again.` for a wait. The loop retries waiting merges in `_merge_pending_ready` for repos with `require_approval = false` and for members of an integration change in any repo; elsewhere the human runs `orch approve` again.
+
+**The change epic.** For the change merge of an epic (see [Integration branches and the change merge](#integration-branches-and-the-change-merge)) the kinds are the same, but nothing is sent back: `moved` and `change` wait, and every other kind (also `gate`) holds the epic: it keeps `ready-to-merge` and gets `needs-human` with the reason, for a failed gate with the failing tests.
 
 ### Send-backs and the four bounds
 
 A ticket is *sent back* when orch returns it to its implementer after its work was accepted once
 or because the base moved under it (ADR-0018). There are four sources:
 
-- a `conflict`, `gate` or `merge` failure of `do_merge` (`reopen_after_merge_failure`, called by
-  `merge_or_hold`, the loop and `orch approve`): it also removes `ready-to-merge`, moves an `impl-*`
+- a `conflict` or `gate` failure of `do_merge` for a ticket, not for a change epic
+  (`reopen_after_merge_failure`, called through `route_merge_failure` by `merge_or_hold`, the loop
+  and `orch approve`): it also removes `ready-to-merge`, moves an `impl-*`
   role to `impl-complex`, reopens the ticket and notifies `Merge blocked`;
 - a base conflict after the agent's run (step 3d of [A ticket's life](#a-tickets-life)):
   `Merging <base> into your branch conflicts after your run in: <paths>.`, no attempt counted;
@@ -354,7 +395,9 @@ can fix a failing merge gate.
 
 ### Human retry
 
-For `env`, `checkout` and `children` merge faults the ticket stays `ready-to-merge` so no agent work is lost.  The dispatcher adds `needs-human` and sends a notification.  A human fixes the environment, resolves the checkout state or closes the open sub-tickets, **removes `needs-human`**, and re-runs `orch approve <ticket-id>` to retry the merge.
+For `env`, `checkout` and `children` merge faults, and for every held change merge, the ticket or epic stays `ready-to-merge` so no agent work is lost.  The dispatcher adds `needs-human` and sends a notification.  A human fixes the environment, commits or stashes the changes in the working copy that has the target checked out (or switches it to another branch), closes the open sub-tickets, or fixes the integration branch after a failed change merge gate, **removes `needs-human`**, and re-runs `orch approve <id>` to retry the merge.
+
+A base conflict of an integration change is resolved differently: the human merges the base branch into the integration branch by hand and commits there. orch clears the hold and `needs-human` on the epic by itself once the integration branch contains the base.
 
 ## Security model
 
@@ -366,6 +409,7 @@ See [security/threat-model.md](security/threat-model.md). In short:
 - **Strategy matching (ADR-0015):** agent output is matched only by built-in strategies, on fixed positions with anchored patterns of observed messages (`claude-code`: the sole non-empty stdout line). Matched text is data only: it is never executed or used as an argument.
 - **Codex tools (ADR-0016):** the template runs `codex exec --dangerously-bypass-approvals-and-sandbox`, so codex has no OS sandbox of its own and the same isolation as the Claude tools: the worktree, the scrubbed environment and the container or VM the dispatcher runs in.
 - **Scrubbed agent environment (ADR-0007):** agents run without `ORCH_CONFIG`, `VIRTUAL_ENV`, `PYTHONHOME`, `PYTHONPATH` and orch's scripts directory on `PATH`; they call back only through the `orch-agent` wrapper.
+- **Branches and checkouts (ADR-0019):** orch moves a base branch or an integration branch only by the merge commit of `gitops.merge_into` (a compare-and-swap `update-ref`, or a fast-forward of a clean checkout that has the target), never by a force update or a reset, and only targets that are the base branch or an integration branch orch created and recorded; `git branch -D` runs only on that recorded branch after its change merge. It never runs `git merge` in a checkout it does not own: the human's checkouts are read (`git worktree list`, `git status`) and written only by that clean fast-forward, and the base merge into an integration branch runs in an orch-owned temporary worktree. Integration branch names come from the human-written change folder name, are checked with `git check-ref-format --branch`, may not start with `-`, are passed as full refs in argument lists, and never adopt a branch orch did not create. The narrow race in [Merging](#merging-without-a-working-copy) is accepted.
 - **Refusal guard (ADR-0007):** inside an agent run, the dispatcher commands `run`, `plan`, `approve`, `answer` and `notify` refuse to act when the resolved config path is the run's own `orch.toml`.
 
 **Agent tools as `.cmd`/`.bat` shims (Windows):** When an agent tool's `cmd[0]` resolves via
