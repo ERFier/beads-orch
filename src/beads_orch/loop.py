@@ -29,7 +29,14 @@ from .beads import (
     set_status,
 )
 from .config import C, all_dbs, base_of, key, level_of, role_tools
-from .gitops import change_held, do_merge, ensure_excludes, route_merge_failure, ticket_base
+from .gitops import (
+    check_changes,
+    do_merge,
+    ensure_excludes,
+    held_change,
+    route_merge_failure,
+    ticket_base,
+)
 from .hooks import KINDS, emit, load_plugins
 from .kinds import choose_tool
 from .notify import notify
@@ -216,6 +223,7 @@ def notify_human_tasks(s):
 
 
 _HELD: dict[tuple[str, str], tuple[str, ...]] = {}
+_CHANGE_HELD: dict[tuple[str, str], str] = {}
 
 
 _WAITING: dict[tuple[str, ...], tuple[str, ...]] = {}
@@ -239,7 +247,9 @@ def _until_text(until) -> str:
 
 
 def next_ticket(
-    paused: frozenset[str] = frozenset(), paused_until: dict | None = None, s: dict | None = None
+    paused: frozenset[str] = frozenset(),
+    paused_until: dict | None = None,
+    s: dict | None = None,
 ):
     for db in all_dbs():
         opened: list[dict] | None = None
@@ -250,8 +260,6 @@ def next_ticket(
             role = role_of(i)
             if role in C.roles and C.roles[role].get("level", "repo") == level_of(db):
                 rc = C.roles[role]
-                if s is not None and rc.get("kind") == "work" and change_held(db, i["id"], s):
-                    continue
                 tools = role_tools(rc)
                 if (
                     rc.get("kind") not in AGENTLESS_KINDS
@@ -280,6 +288,13 @@ def next_ticket(
                             log(f"{i['id']}: held by open sub-tickets: {shown}")
                         continue
                     _HELD.pop((db, i["id"]), None)
+                held = held_change(db, i["id"], s) if s is not None else None
+                if held is not None:
+                    if _CHANGE_HELD.get((db, i["id"])) != held[0]:
+                        _CHANGE_HELD[(db, i["id"])] = held[0]
+                        log(f"{i['id']}: held by change {held[0]}")
+                    continue
+                _CHANGE_HELD.pop((db, i["id"]), None)
                 return db, i, role
     return None, None, None
 
@@ -297,7 +312,7 @@ def _merge_pending_ready(s):
             if approval and target == base_of(db):
                 continue
             i = issue(db, tid)
-            if "needs-human" in labels(i):
+            if "needs-human" in labels(i) or held_change(db, tid, s) is not None:
                 continue
             ok, why, kind = do_merge(db, tid, s, target)
             if not ok:
@@ -365,6 +380,7 @@ def run(once=False, max_tickets=None):
             paused_until = {p: _until_text(e["until"]) for p, e in active.items()}
             sync_work_packages(s)
             specs.sync_specs(s)
+            check_changes(s)
             notify_human_tasks(s)
             save_state(s)
             _merge_pending_ready(s)

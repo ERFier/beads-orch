@@ -19,6 +19,7 @@ from .beads import (
     label_add,
     label_rm,
     label_value,
+    labels,
     open_descendants,
     open_issues,
     role_of,
@@ -540,6 +541,12 @@ def checkouts_of(db: str, target: str) -> list[Path]:
     return paths
 
 
+def ref_dir(db: str) -> Path:
+    """Directory for ref-only git calls: the git dir, so the main checkout is never a cwd."""
+    git_dir = Path(repo_path(db)) / ".git"
+    return git_dir if git_dir.is_dir() else Path(repo_path(db))
+
+
 def _move_branch(
     db: str, target: str, new: str, old: str, *, msg: str = ""
 ) -> tuple[bool, str, str]:
@@ -551,7 +558,7 @@ def _move_branch(
     ref = f"refs/heads/{target}"
     moved = f"target moved: {target} changed from {old[:12]} while moving to {new[:12]}"
     if not checkouts:
-        r = git("update-ref", "-m", msg, ref, new, old, cwd=repo_path(db), check=False)
+        r = git("update-ref", "-m", msg, ref, new, old, cwd=ref_dir(db), check=False)
         if r.returncode:
             return False, "conflict", moved
     elif len(checkouts) > 1:
@@ -577,7 +584,7 @@ def _move_branch(
                 "checkout",
                 f"Fast-forward of {path} to the merge failed: {r.stderr[-300:]}",
             )
-        r = git("rev-parse", ref, cwd=repo_path(db), check=False)
+        r = git("rev-parse", ref, cwd=ref_dir(db), check=False)
         if r.returncode or r.stdout.strip() != new:
             return False, "conflict", moved
     return True, "", ""
@@ -588,7 +595,7 @@ def merge_into(db: str, branch: str, target: str) -> tuple[bool, str, str]:
 
     Precondition: ensure_base against target returned "ok" or "merged".
     """
-    rp = repo_path(db)
+    rp = ref_dir(db)
     commits = []
     for name in (target, branch):
         r = git("rev-parse", "--verify", f"refs/heads/{name}^{{commit}}", cwd=rp, check=False)
@@ -638,8 +645,20 @@ def do_merge(db, tid, s, target=None):
     kids = open_descendants(tid, open_issues(db))
     if kids:
         return False, f"Open sub-tickets: {', '.join(kids)}. Close them before merging.", "children"
+    found = change_of(db, tid, s, held=True)
+    if found is not None:
+        k, rec = found
+        if rec.get("conflict") or rec.get("blocked"):
+            return False, f"Change {k} is held; the merge waits.", "change"
+        state_ = sync_integration(db, k, rec)[0]
+        if state_ in ("conflict", "retry"):
+            return (
+                False,
+                f"Merging {base_of(db)} into {target} did not finish ({state_}).",
+                "change" if state_ == "conflict" else "moved",
+            )
     path, branch = worktree(db, i, st, base=target)
-    rp = repo_path(db)
+    rp = ref_dir(db)
     for attempt in range(2):
         # ensure_base, not sync_with_base: a dirty worktree must not skip the merge.
         state_, paths = ensure_base(db, path, base=target)
@@ -795,18 +814,28 @@ def ensure_integration(db: str, k: str, rec: dict) -> bool:
     return True
 
 
-def change_of(db: str, tid: str, s: dict) -> tuple[str, dict] | None:
-    """The open integration record (key, rec) that `tid` belongs to, else None."""
+def change_of(db: str, tid: str, s: dict, held: bool = False) -> tuple[str, dict] | None:
+    """The open integration record (key, rec) that `tid` belongs to, else None.
+
+    A `blocked` record is skipped unless `held` is true (the hold checks need it)."""
     specs = s.get("specs") or {}
     for k in sorted(specs):
         rec = specs[k]
         if not k.startswith(f"{db}:") or rec.get("integration") is not True:
             continue
-        if rec.get("done") or rec.get("blocked"):
+        if rec.get("done") or (rec.get("blocked") and not held):
             continue
         epic = rec.get("epic")
         if tid in (rec.get("tickets") or {}) or (epic and root_of(tid) == epic):
             return k, rec
+    return None
+
+
+def held_change(db: str, tid: str, s: dict) -> tuple[str, dict] | None:
+    """The record (key, rec) when `tid` is a member of a change in conflict or blocked."""
+    found = change_of(db, tid, s, held=True)
+    if found is not None and (found[1].get("conflict") or found[1].get("blocked")):
+        return found
     return None
 
 
@@ -819,34 +848,22 @@ def ticket_base(db: str, i: dict, s: dict) -> str:
     return rec.get("integration_branch") or integration_branch(k)
 
 
-def change_held(db: str, tid: str, s: dict) -> bool:
-    """True when `tid` is a member of an open integration change that is blocked or in conflict."""
-    specs = s.get("specs") or {}
-    for k in sorted(specs):
-        rec = specs[k]
-        if not k.startswith(f"{db}:") or rec.get("integration") is not True or rec.get("done"):
-            continue
-        epic = rec.get("epic")
-        if tid in (rec.get("tickets") or {}) or (epic and root_of(tid) == epic):
-            if rec.get("blocked"):
-                return True
-    found = change_of(db, tid, s)
-    return found is not None and bool(found[1].get("conflict"))
-
-
 def ticket_worktree(db: str, i: dict, s: dict) -> tuple[Path, str] | None:
     """Worktree of a ticket, on its integration branch for a change member (ADR-0019).
 
     None (no attempt counted, ticket stays open) when the change is blocked or in conflict, or
     its branch cannot be created.
     """
-    tid, st = i["id"], tstate(s, db, i["id"])
-    if change_held(db, tid, s):
+    tid = i["id"]
+    st = tstate(s, db, tid)
+    if held_change(db, tid, s) is not None:
         return None
     found = change_of(db, tid, s)
-    if found is not None:
+    if found is not None and not wt_path(db, tid).exists():
         k, rec = found
-        if not wt_path(db, tid).exists() and not ensure_integration(db, k, rec):
+        if not ensure_integration(db, k, rec):
+            return None
+        if sync_integration(db, k, rec)[0] in ("conflict", "retry"):
             return None
     return worktree(db, i, st, base=ticket_base(db, i, s))
 
@@ -938,3 +955,41 @@ def sync_integration(db: str, k: str, rec: dict) -> tuple[str, list[str]]:
             git("worktree", "remove", "--force", str(path), cwd=rp)
         except (OSError, subprocess.SubprocessError) as e:
             log(f"{k}: temporary worktree {path} not removed: {e}")
+
+
+def check_changes(s: dict) -> None:
+    """Clear the holds of integration records: a conflict once the base is merged by hand,
+    `blocked` once the epic lost `needs-human` (ADR-0019 Decision 4)."""
+    for k, rec in sorted((s.get("specs") or {}).items()):
+        if rec.get("integration") is not True or rec.get("done"):
+            continue
+        db, epic = k.split(":", 1)[0], rec.get("epic")
+        if db not in all_dbs() or not epic:
+            continue
+        if rec.get("conflict"):
+            name = rec.get("integration_branch")
+            if not name:
+                continue
+            r = git(
+                "merge-base",
+                "--is-ancestor",
+                f"refs/heads/{base_of(db)}",
+                f"refs/heads/{name}",
+                cwd=repo_path(db),
+                check=False,
+            )
+            if r.returncode == 0:
+                del rec["conflict"]
+                label_rm(db, epic, "needs-human")
+                log(f"{k}: base conflict resolved")
+        elif rec.get("blocked"):
+            if "needs-human" in labels(issue(db, epic)):
+                continue
+            del rec["blocked"]
+            if ensure_integration(db, k, rec):
+                continue
+            if rec.get("blocked"):
+                del rec["blocked"]
+                label_rm(db, epic, "needs-human")
+                del rec["integration"]
+                log(f"{k}: no integration branch; the change uses {base_of(db)}")
