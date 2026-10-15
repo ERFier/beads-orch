@@ -80,14 +80,48 @@ def is_clean(path):
     return not git("status", "--porcelain", cwd=path).stdout.strip()
 
 
-def sync_with_base(db, path):
-    """Merge the base branch into a clean feature branch."""
+def sync_with_base(db: str, path: str, *, leave_conflict: bool = False) -> bool | str:
+    """Merge the base into a clean branch. True: merged or nothing to do (dirty worktree);
+    False: conflict, merge aborted; "conflict": conflict left in progress (leave_conflict only)."""
     if not is_clean(path):
         return True
     if git("merge", "--no-edit", base_of(db), cwd=path, check=False).returncode:
+        if leave_conflict:
+            return "conflict"
         git("merge", "--abort", cwd=path, check=False)
         return False
     return True
+
+
+def unmerged_paths(path: str) -> list[str]:
+    """Paths with unresolved merge conflicts, in order, without duplicates; [] on failure."""
+    r = git("diff", "--name-only", "--diff-filter=U", cwd=path, check=False)
+    if r.returncode:
+        return []
+    return list(dict.fromkeys(ln.strip() for ln in r.stdout.splitlines() if ln.strip()))
+
+
+def paths_text(paths: list[str]) -> str:
+    """Render conflict paths for a message: at most 20, then `(+N more)`."""
+    if not paths:
+        return "(no paths reported)"
+    text = ", ".join(paths[:20])
+    if len(paths) > 20:
+        text += f" (+{len(paths) - 20} more)"
+    return text
+
+
+def ensure_base(db: str, path: str) -> tuple[str, list[str]]:
+    """("ok" | "merged" | "conflict", unmerged paths). Makes the branch contain the current base."""
+    base = f"refs/heads/{base_of(db)}"
+    if git("merge-base", "--is-ancestor", base, "HEAD", cwd=path, check=False).returncode == 0:
+        return "ok", []
+    if git("merge", "--no-edit", base, cwd=path, check=False).returncode == 0:
+        return "merged", []
+    paths = unmerged_paths(path)
+    if git("rev-parse", "-q", "--verify", "MERGE_HEAD", cwd=path, check=False).returncode == 0:
+        git("merge", "--abort", cwd=path, check=False)
+    return "conflict", paths
 
 
 def remove_worktree(db, tid, branch):
