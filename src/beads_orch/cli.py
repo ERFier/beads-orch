@@ -10,7 +10,7 @@ import sys
 import time
 from datetime import UTC, datetime
 from importlib import resources
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from . import __version__, speckit, specs, strategies
 from .beads import (
@@ -22,6 +22,7 @@ from .beads import (
     has_label,
     issue,
     labels,
+    open_descendants,
     open_issues,
 )
 from .config import (
@@ -31,12 +32,20 @@ from .config import (
     all_dbs,
     base_of,
     find_config,
+    integration_branches,
     is_system_level,
     root_of,
     tool_model,
     tool_strategy,
 )
-from .gitops import MERGE_HOLD_KINDS, do_merge, hold_after_env_fault, reopen_after_merge_failure
+from .gitops import (
+    change_epic,
+    do_merge,
+    integration_branch,
+    paths_text,
+    route_merge_failure,
+    ticket_base,
+)
 from .hooks import load_plugins
 from .notify import notify
 from .state import (
@@ -177,7 +186,10 @@ def cmd_plan(a):
         sys.exit(why)
     st = load_state()
     title, fmt = specs.title_of(ref), specs.format_on_base(ref)
-    entry = st.setdefault("specs", {}).setdefault(ref.key, {"tickets": {}, "format": fmt})
+    fresh = {"tickets": {}, "format": fmt}
+    if integration_branches(db):  # `record_plan` sees this placeholder as an existing record
+        fresh["integration"] = True
+    entry = st.setdefault("specs", {}).setdefault(ref.key, fresh)
     if entry.get("open_plan"):
         sys.exit(f"{ref.path} already has an open planning ticket: {entry['open_plan']}.")
     rec = specs.record(st, ref)
@@ -320,15 +332,18 @@ def cmd_approve(a):
         if "ready-to-merge" not in labels(i):
             print(f"{tid}: not ready to merge, skipped.")
             continue
-        ok, why, kind = do_merge(db, tid, s)
+        target = base_of(db) if change_epic(db, tid, s) else ticket_base(db, i, s)
+        ok, why, kind = do_merge(db, tid, s, target)
         if ok:
-            print(f"{tid}: merged into {db}/{base_of(db)}. Push when you are ready.")
-        elif kind in MERGE_HOLD_KINDS:
-            hold_after_env_fault(db, tid, why, kind)
-            print(f"{tid}: merge blocked ({kind}), held for human:\n{why}")
+            print(f"{tid}: merged into {db}/{target}. Push when you are ready.")
         else:
-            reopen_after_merge_failure(db, i, s, why)
-            print(f"{tid}: not merged, sent back to the implementer:\n{why}")
+            outcome = route_merge_failure(db, i, s, why, kind)
+            if outcome == "waiting":
+                print(f"{tid}: merge waits ({kind}): {why}. Run orch approve {tid} again.")
+            elif outcome == "held":
+                print(f"{tid}: merge blocked ({kind}), held for human:\n{why}")
+            else:
+                print(f"{tid}: not merged, sent back to the implementer:\n{why}")
     save_state(s)
 
 
@@ -336,6 +351,44 @@ def cmd_notify(a):
     qs = [q for q in q_all() if not q.get("answer") and q.get("answerer") == "human"]
     if qs:
         notify("\n\n".join(q_format(q) for q in qs), f"{len(qs)} open question(s)")
+
+
+def _changes_lines(s: dict) -> list[str]:
+    """One line per open integration record, sorted by key (ADR-0019 Decision 6)."""
+    specs = s.get("specs") or {}
+    issues: dict[str, list[dict]] = {}
+    lines = []
+    for k in sorted(specs):
+        rec = specs[k]
+        if not isinstance(rec, dict) or rec.get("done"):
+            continue
+        if not rec.get("integration_branch") and not rec.get("blocked"):
+            continue
+        db = k.split(":", 1)[0]
+        if db not in issues:
+            issues[db] = open_issues(db)
+        epic = rec.get("epic") or ""
+        parts = []
+        n = len(open_descendants(epic, issues[db])) if epic else 0
+        if n:
+            parts.append(f"{n} open ticket" + ("" if n == 1 else "s"))
+        epic_issue = next((x for x in issues[db] if x["id"] == epic), None)
+        human = epic_issue is not None and has_label(db, epic_issue, "needs-human")
+        ready = epic_issue is not None and has_label(db, epic_issue, "ready-to-merge")
+        if rec.get("conflict"):
+            parts.append(f"held — base conflict in {paths_text(rec['conflict'])}")
+        elif rec.get("blocked"):
+            parts.append(f"held — {rec['blocked']}")
+        elif rec.get("change_merge") == "pending":
+            if human:
+                parts.append("held — needs human")
+            elif ready:
+                parts.append(f"waiting for approval → orch approve {epic}")
+        name = PurePosixPath(k.split(":", 1)[1]).name
+        branch = rec.get("integration_branch") or integration_branch(k)
+        text = "; ".join(parts)
+        lines.append(f"  {branch}  change {name} (epic {epic})" + (f": {text}" if text else ""))
+    return lines
 
 
 def cmd_status(a):
@@ -393,6 +446,10 @@ def cmd_status(a):
                 f"  {provider}  {e['cls']}  until {e['until'].astimezone():%Y-%m-%d %H:%M} "
                 f"(local)  {e['detail']}"
             )
+    changes = _changes_lines(load_state())
+    if changes:
+        print("Changes:")
+        print("\n".join(changes))
 
 
 def cmd_unpause(a) -> int:

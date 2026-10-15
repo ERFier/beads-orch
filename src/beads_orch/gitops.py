@@ -10,7 +10,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from .beads import (
     bd_close,
@@ -19,13 +19,14 @@ from .beads import (
     label_add,
     label_rm,
     label_value,
+    labels,
     open_descendants,
     open_issues,
     role_of,
     set_role,
     set_status,
 )
-from .config import C, all_dbs, base_of, is_system_level, repo_path
+from .config import C, all_dbs, base_of, is_system_level, repo_path, root_of
 from .failures import classify_gate
 from .hooks import emit
 from .notify import notify
@@ -62,7 +63,7 @@ def wt_path(db, tid):
     return C.wt_root / db / tid
 
 
-def worktree(db, i, st):
+def worktree(db: str, i: dict, st: dict, base: str | None = None) -> tuple[Path, str]:
     tid, rp = i["id"], repo_path(db)
     st["branch"] = st.get("branch") or branch_name(i)
     path, branch = wt_path(db, tid), st["branch"]
@@ -72,7 +73,15 @@ def worktree(db, i, st):
         if git("rev-parse", "--verify", "--quiet", branch, cwd=rp, check=False).returncode == 0:
             git("worktree", "add", str(path), branch, cwd=rp)
         else:
-            git("worktree", "add", "-b", branch, str(path), base_of(db), cwd=rp)
+            git(
+                "worktree",
+                "add",
+                "-b",
+                branch,
+                str(path),
+                f"refs/heads/{base or base_of(db)}",
+                cwd=rp,
+            )
     return path, branch
 
 
@@ -80,12 +89,16 @@ def is_clean(path):
     return not git("status", "--porcelain", cwd=path).stdout.strip()
 
 
-def sync_with_base(db: str, path: str, *, leave_conflict: bool = False) -> bool | str:
+def sync_with_base(
+    db: str, path: str, *, base: str | None = None, leave_conflict: bool = False
+) -> bool | str:
     """Merge the base into a clean branch. True: merged or nothing to do (dirty worktree);
     False: conflict, merge aborted; "conflict": conflict left in progress (leave_conflict only)."""
     if not is_clean(path):
         return True
-    if git("merge", "--no-edit", base_of(db), cwd=path, check=False).returncode:
+    if git(
+        "merge", "--no-edit", f"refs/heads/{base or base_of(db)}", cwd=path, check=False
+    ).returncode:
         if leave_conflict:
             return "conflict"
         git("merge", "--abort", cwd=path, check=False)
@@ -131,12 +144,12 @@ def paths_text(paths: list[str]) -> str:
     return text
 
 
-def ensure_base(db: str, path: str) -> tuple[str, list[str]]:
+def ensure_base(db: str, path: str, *, base: str | None = None) -> tuple[str, list[str]]:
     """("ok" | "merged" | "conflict", unmerged paths). Makes the branch contain the current base."""
-    base = f"refs/heads/{base_of(db)}"
-    if git("merge-base", "--is-ancestor", base, "HEAD", cwd=path, check=False).returncode == 0:
+    ref = f"refs/heads/{base or base_of(db)}"
+    if git("merge-base", "--is-ancestor", ref, "HEAD", cwd=path, check=False).returncode == 0:
         return "ok", []
-    if git("merge", "--no-edit", base, cwd=path, check=False).returncode == 0:
+    if git("merge", "--no-edit", ref, cwd=path, check=False).returncode == 0:
         return "merged", []
     paths = unmerged_paths(path)
     if git("rev-parse", "-q", "--verify", "MERGE_HEAD", cwd=path, check=False).returncode == 0:
@@ -176,9 +189,10 @@ def reference_dirs(rc, db):
 # ------------------------------------------------------------------ commits
 
 
-def commit_subject(db, path, i, st, reason=None):
+def commit_subject(db, path, i, st, reason=None, *, base: str | None = None):
     """First commit on a branch: the ticket title. Later commits say why they exist."""
-    ahead = git("rev-list", "--count", f"{base_of(db)}..HEAD", cwd=path, check=False).stdout.strip()
+    rng = f"refs/heads/{base or base_of(db)}..HEAD"
+    ahead = git("rev-list", "--count", rng, cwd=path, check=False).stdout.strip()
     if ahead in ("", "0"):
         return i.get("title", i["id"])
     if reason:
@@ -509,48 +523,231 @@ def run_gate(db, i, path, merge=False, st=None):
 
 
 MERGE_HOLD_KINDS = frozenset({"env", "checkout", "children"})
+MERGE_WAIT_KINDS = frozenset({"moved", "change"})
 
 
-def do_merge(db, tid, s):
-    """Bring the branch up to date, re-run the gate, merge --no-ff into the base branch.
+def checkouts_of(db: str, target: str) -> list[Path]:
+    """Find target checkouts from Git's worktree registry, never from directory guesses."""
+    r = git("worktree", "list", "--porcelain", "-z", cwd=repo_path(db), check=False)
+    if r.returncode:
+        raise RuntimeError(f"git worktree list failed: {r.stderr[-300:]}")
+    paths = []
+    for block in r.stdout.split("\0\0"):
+        lines = block.split("\0")
+        if "bare" in lines or "detached" in lines:
+            continue
+        if f"branch refs/heads/{target}" in lines:
+            paths.extend(Path(line[9:]) for line in lines if line.startswith("worktree "))
+    return paths
 
-    Returns (ok, why, kind) with kind in
-    {conflict, gate, env, checkout, children, merge, ""}. Open sub-tickets are checked first.
+
+def ref_dir(db: str) -> Path:
+    """Directory for ref-only git calls: the git dir, so the main checkout is never a cwd."""
+    git_dir = Path(repo_path(db)) / ".git"
+    return git_dir if git_dir.is_dir() else Path(repo_path(db))
+
+
+def _move_branch(
+    db: str, target: str, new: str, old: str, *, msg: str = ""
+) -> tuple[bool, str, str]:
+    """Move a target by compare-and-swap or a clean checkout's fast-forward."""
+    try:
+        checkouts = checkouts_of(db, target)
+    except RuntimeError as e:
+        return False, "env", str(e)
+    ref = f"refs/heads/{target}"
+    moved = f"target moved: {target} changed from {old[:12]} while moving to {new[:12]}"
+    if not checkouts:
+        r = git("update-ref", "-m", msg, ref, new, old, cwd=ref_dir(db), check=False)
+        if r.returncode:
+            return False, "conflict", moved
+    elif len(checkouts) > 1:
+        paths = ", ".join(str(path) for path in checkouts)
+        return False, "checkout", f"{target} is checked out in more than one working copy: {paths}."
+    else:
+        path = checkouts[0]
+        if not path.is_dir():
+            return (
+                False,
+                "checkout",
+                f"{path} has {target} checked out but does not exist; run git worktree prune.",
+            )
+        r = git("status", "--porcelain", "--untracked-files=no", cwd=path, check=False)
+        if r.returncode:
+            return False, "env", f"git status failed: {r.stderr[-300:]}"
+        if r.stdout.strip():
+            return False, "checkout", f"{path} has {target} checked out with uncommitted changes."
+        r = git("merge", "--ff-only", new, cwd=path, check=False)
+        if r.returncode:
+            return (
+                False,
+                "checkout",
+                f"Fast-forward of {path} to the merge failed: {r.stderr[-300:]}",
+            )
+        r = git("rev-parse", ref, cwd=ref_dir(db), check=False)
+        if r.returncode or r.stdout.strip() != new:
+            return False, "conflict", moved
+    return True, "", ""
+
+
+def merge_into(db: str, branch: str, target: str) -> tuple[bool, str, str]:
+    """Build a merge without a working copy; return (ok, kind, why).
+
+    Precondition: ensure_base against target returned "ok" or "merged".
     """
+    rp = ref_dir(db)
+    commits = []
+    for name in (target, branch):
+        r = git("rev-parse", "--verify", f"refs/heads/{name}^{{commit}}", cwd=rp, check=False)
+        if r.returncode:
+            return False, "env", f"Branch {name} not found in {db}."
+        commits.append(r.stdout.strip())
+    old, head = commits
+    if git("merge-base", "--is-ancestor", old, head, cwd=rp, check=False).returncode:
+        return (
+            False,
+            "conflict",
+            f"target moved: {target} is at {old[:12]}, which {branch} does not contain",
+        )
+    tree = git("rev-parse", f"{head}^{{tree}}", cwd=rp).stdout.strip()
+    r = git(
+        "commit-tree",
+        tree,
+        "-p",
+        old,
+        "-p",
+        head,
+        "-m",
+        f"Merge branch '{branch}' into {target}",
+        cwd=rp,
+        check=False,
+    )
+    if r.returncode:
+        return False, "env", f"git commit-tree failed: {r.stderr[-300:]}"
+    return _move_branch(db, target, r.stdout.strip(), old, msg=f"orch: merge {branch}")
+
+
+def do_merge(db, tid, s, target=None):
+    """Bring the branch up to date, re-run the gate, merge it into the base branch.
+
+    The merge is built by `merge_into`, never in the main checkout (ADR-0019). A target that
+    moved meanwhile goes back to ensure_base once; a second move returns "moved".
+    `target` is the branch to merge into; callers that decide on approval pass the value they
+    computed with `ticket_base`, so the decision and the merge use the same target.
+    Returns (ok, why, kind) with kind in
+    {conflict, gate, env, checkout, children, moved, ""}. Open sub-tickets are checked first.
+    """
+    i, st = issue(db, tid), tstate(s, db, tid)
+    ce = change_epic(db, tid, s)
+    if ce is not None:
+        target = base_of(db)
+    elif target is None:
+        target = ticket_base(db, i, s)
+    if not movable(db, target, s):
+        raise ValueError(f"{target} is not a branch orch may move in {db}.")
     kids = open_descendants(tid, open_issues(db))
     if kids:
         return False, f"Open sub-tickets: {', '.join(kids)}. Close them before merging.", "children"
-    i, st = issue(db, tid), tstate(s, db, tid)
-    path, branch = worktree(db, i, st)
-    base = base_of(db)
-    # ensure_base, not sync_with_base: a dirty worktree (gate artifacts) must not skip the merge.
-    state_, paths = ensure_base(db, path)
-    if state_ == "conflict":
-        why = (
-            f"Merging {base} into {branch} conflicts in: {paths_text(paths)}. "
-            "Merge it and resolve the conflicts."
-        )
-        return False, why, "conflict"
-    ok, why, gate_kind = run_gate(db, i, path, merge=True, st=st)
-    if not ok:
-        kind = "env" if gate_kind == "env" else "gate"
-        return False, f"After merging {base}: {why}", kind
-    rp = repo_path(db)
-    head = git("rev-parse", "--abbrev-ref", "HEAD", cwd=rp).stdout.strip()
-    if head != base:
-        return False, f"The main checkout of {db} is on {head}, not {base}.", "checkout"
-    if git("status", "--porcelain", "--untracked-files=no", cwd=rp).stdout.strip():
-        return False, f"The main checkout of {db} has uncommitted changes.", "checkout"
-    r = git("merge", "--no-ff", "--no-edit", branch, cwd=rp, check=False)
-    if r.returncode:
-        git("merge", "--abort", cwd=rp, check=False)
-        return False, f"Merge of {branch} into {base} failed: {r.stderr[-500:]}", "merge"
+    if ce is not None:
+        return _merge_change(db, tid, s, i, *ce)
+    found = change_of(db, tid, s, held=True)
+    if found is not None:
+        k, rec = found
+        if rec.get("conflict") or rec.get("blocked"):
+            return False, f"Change {k} is held; the merge waits.", "change"
+        state_ = sync_integration(db, k, rec)[0]
+        if state_ in ("conflict", "retry"):
+            return (
+                False,
+                f"Merging {base_of(db)} into {target} did not finish ({state_}).",
+                "change" if state_ == "conflict" else "moved",
+            )
+    path, branch = worktree(db, i, st, base=target)
+    rp = ref_dir(db)
+    for attempt in range(2):
+        # ensure_base, not sync_with_base: a dirty worktree must not skip the merge.
+        state_, paths = ensure_base(db, path, base=target)
+        if state_ == "conflict":
+            why = (
+                f"Merging {target} into {branch} conflicts in: {paths_text(paths)}. "
+                "Merge it and resolve the conflicts."
+            )
+            return False, why, "conflict"
+        # Pin the head the gate runs on; the branch ref must still be there afterwards (REQ-101).
+        pinned = _head(path)
+        ok, why, gate_kind = run_gate(db, i, path, merge=True, st=st)
+        if not ok:
+            kind = "env" if gate_kind == "env" else "gate"
+            return False, f"After merging {target}: {why}", kind
+        if not pinned or _head(rp, f"refs/heads/{branch}") != pinned:
+            return False, f"{branch} changed while the merge gate ran.", "moved"
+        ok, kind, why = merge_into(db, branch, target)
+        if ok:
+            break
+        if kind == "conflict" and attempt == 0:
+            continue
+        return False, why, "moved" if kind == "conflict" else kind
     label_rm(db, tid, "ready-to-merge")
     label_rm(db, tid, "needs-human")
-    bd_close(db, tid, f"Merged into {base}")
+    bd_close(db, tid, f"Merged into {target}")
     remove_worktree(db, tid, branch)
-    log(f"{tid}: merged into {db}/{base}")
+    log(f"{tid}: merged into {db}/{target}")
     emit("merged", db=db, ticket=i, branch=branch)
+    return True, "", ""
+
+
+def _merge_change(db, tid, s, epic_issue, k, rec) -> tuple[bool, str, str]:
+    """Merge a change's integration branch into the base after the full merge gate (ADR-0019)."""
+    base, name, rp = base_of(db), rec["integration_branch"], repo_path(db)
+    ref = f"refs/heads/{name}"
+    for attempt in range(2):
+        state_ = sync_integration(db, k, rec)[0]
+        if state_ in ("conflict", "retry"):
+            return (
+                False,
+                f"Merging {base} into {name} did not finish ({state_}).",
+                "change" if state_ == "conflict" else "moved",
+            )
+        p = _change_worktree(db, name)
+        try:
+            if p.exists():
+                git("worktree", "remove", "--force", str(p), cwd=rp, check=False)
+                git("worktree", "prune", cwd=rp)
+                shutil.rmtree(p, ignore_errors=True)
+            p.parent.mkdir(parents=True, exist_ok=True)
+            git("worktree", "add", "--detach", str(p), ref, cwd=rp)
+            head = _head(str(p))
+            ok, why, gate_kind = run_gate(db, epic_issue, p, merge=True, st=tstate(s, db, tid))
+            if not ok:
+                kind = "env" if gate_kind == "env" else "gate"
+                return False, f"After merging {base}: {why}", kind
+            if not head or _head(str(rp), ref) != head:
+                return False, f"{name} changed while the merge gate ran.", "moved"
+            ok, kind, why = merge_into(db, name, base)
+        finally:
+            try:
+                git("worktree", "remove", "--force", str(p), cwd=rp)
+            except (OSError, subprocess.SubprocessError) as e:
+                log(f"{k}: temporary worktree {p} not removed: {e}")
+        if ok:
+            break
+        if kind == "conflict" and attempt == 0:
+            continue
+        return False, why, "moved" if kind == "conflict" else kind
+    rec["change_merge"] = "merged"
+    r = git("branch", "-D", name, cwd=rp, check=False)
+    if r.returncode:
+        log(f"{k}: could not delete {name}: {r.stderr[-300:]}")
+    label_rm(db, tid, "ready-to-merge")
+    label_rm(db, tid, "needs-human")
+    try:
+        bd_close(db, tid, f"Change merged into {base}")
+    except (OSError, subprocess.SubprocessError) as e:
+        log(f"{tid}: could not close the epic after the change merge: {e}")
+        return True, "", ""
+    rec["done"] = True
+    log(f"{tid}: change {name} merged into {db}/{base}")
+    emit("merged", db=db, ticket=epic_issue, branch=name)
     return True, "", ""
 
 
@@ -565,17 +762,35 @@ def hold_after_env_fault(db, tid, why, kind):
 
 def merge_or_hold(db, i, s):
     tid = i["id"]
-    if C.repos[db].get("require_approval", True):
+    target = ticket_base(db, i, s)
+    # A member of an integration change merges into its branch without approval (ADR-0019).
+    if target == base_of(db) and C.repos[db].get("require_approval", True):
         label_add(db, tid, "ready-to-merge")
-        notify(f"{tid} ({db}): {i.get('title', '')}\n→ orch approve {tid}", "Ready to merge")
+        ce = change_epic(db, tid, s)
+        if ce is not None:
+            name = PurePosixPath(ce[0].split(":", 1)[1]).name
+            notify(f"{tid} ({db}): change {name} ready → orch approve {tid}", "Ready to merge")
+        else:
+            notify(f"{tid} ({db}): {i.get('title', '')}\n→ orch approve {tid}", "Ready to merge")
         log(f"{tid}: ready to merge, waiting for approval")
         return
-    ok, why, kind = do_merge(db, tid, s)
+    ok, why, kind = do_merge(db, tid, s, target)
     if not ok:
-        if kind in MERGE_HOLD_KINDS:
-            hold_after_env_fault(db, tid, why, kind)
-        else:
-            reopen_after_merge_failure(db, i, s, why)
+        route_merge_failure(db, i, s, why, kind)
+
+
+def route_merge_failure(db, i, s, why, kind) -> str:
+    """Route a failed merge: "waiting" (keeps ready-to-merge), "held" or "sent back"."""
+    tid = i["id"]
+    if kind in MERGE_WAIT_KINDS:
+        label_add(db, tid, "ready-to-merge")
+        log(f"{tid}: merge waits ({kind}) — {why[:300]}")
+        return "waiting"
+    if kind in MERGE_HOLD_KINDS or change_epic(db, tid, s) is not None:
+        hold_after_env_fault(db, tid, why, kind)
+        return "held"
+    reopen_after_merge_failure(db, i, s, why)
+    return "sent back"
 
 
 def needs_human(db, tid, why):
@@ -601,7 +816,7 @@ def send_back(db: str, i: dict, s: dict, why: str, path: str | None = None) -> b
     st["sendbacks"] = count + 1
     p = path or wt_path(db, tid)
     tree = _head(p, "HEAD^{tree}")
-    base = _head(p, f"refs/heads/{base_of(db)}")
+    base = _head(p, f"refs/heads/{ticket_base(db, i, s)}")
     if tree and base:
         st["sent_back"] = {"tree": tree, "base": base}
     else:
@@ -620,3 +835,226 @@ def reopen_after_merge_failure(db, i, s, why):
     set_status(db, tid, "open")
     notify(f"{tid} ({db}) sent back: {why[:300]}", "Merge blocked")
     log(f"{tid}: sent back — {why.splitlines()[0]}")
+
+
+def integration_branch(k: str) -> str:
+    """Name of the integration branch for the record key `k` = "<db>:<path>" (ADR-0019)."""
+    prefix = C.general.get("branch_prefixes", {}).get("feature", "feature")
+    return f"{prefix}/{PurePosixPath(k.split(':', 1)[1]).name}"
+
+
+def ensure_integration(db: str, k: str, rec: dict) -> bool:
+    """Check the integration branch name and create the branch from the base once (ADR-0019)."""
+    cwd = repo_path(db)
+
+    def exists(name: str) -> bool:
+        ref = f"refs/heads/{name}"
+        return git("rev-parse", "--verify", "--quiet", ref, cwd=cwd, check=False).returncode == 0
+
+    named = rec.get("integration_branch")
+    if isinstance(named, str) and named and exists(named):
+        return True
+    name = integration_branch(k)
+    folder = PurePosixPath(k.split(":", 1)[1]).name
+    why = None
+    if (
+        folder.startswith("-")
+        or name.startswith("-")
+        or git("check-ref-format", "--branch", name, cwd=cwd, check=False).returncode != 0
+    ):
+        why = f"change folder name {folder!r} gives no valid branch name ({name})"
+    elif named != name and exists(name):
+        why = f"branch {name} exists and was not created by orch; delete or rename it"
+    if why:
+        why += f". Remove needs-human from {rec['epic']} to continue."
+        rec["blocked"] = why
+        needs_human(db, rec["epic"], why)
+        return False
+    rec["integration_branch"] = name
+    r = git("branch", name, f"refs/heads/{base_of(db)}", cwd=cwd, check=False)
+    if r.returncode != 0:
+        rec.pop("integration_branch", None)
+        log(f"{k}: git branch {name} failed: {(r.stderr or '').strip()}")
+        return False
+    return True
+
+
+def change_of(db: str, tid: str, s: dict, held: bool = False) -> tuple[str, dict] | None:
+    """The open integration record (key, rec) that `tid` belongs to, else None.
+
+    A `blocked` record is skipped unless `held` is true (the hold checks need it)."""
+    specs = s.get("specs") or {}
+    for k in sorted(specs):
+        rec = specs[k]
+        if not k.startswith(f"{db}:") or rec.get("integration") is not True:
+            continue
+        if rec.get("done") or (rec.get("blocked") and not held):
+            continue
+        epic = rec.get("epic")
+        if tid in (rec.get("tickets") or {}) or (epic and root_of(tid) == epic):
+            return k, rec
+    return None
+
+
+def held_change(db: str, tid: str, s: dict) -> tuple[str, dict] | None:
+    """The record (key, rec) when `tid` is a member of a change in conflict or blocked."""
+    found = change_of(db, tid, s, held=True)
+    if found is not None and (found[1].get("conflict") or found[1].get("blocked")):
+        return found
+    return None
+
+
+def ticket_base(db: str, i: dict, s: dict) -> str:
+    """Integration branch for a ticket of an integration change, else the base branch."""
+    found = change_of(db, i["id"], s)
+    if found is None:
+        return base_of(db)
+    k, rec = found
+    return rec.get("integration_branch") or integration_branch(k)
+
+
+def ticket_worktree(db: str, i: dict, s: dict) -> tuple[Path, str] | None:
+    """Worktree of a ticket, on its integration branch for a change member (ADR-0019).
+
+    None (no attempt counted, ticket stays open) when the change is blocked or in conflict, or
+    its branch cannot be created.
+    """
+    tid = i["id"]
+    st = tstate(s, db, tid)
+    if held_change(db, tid, s) is not None:
+        return None
+    found = change_of(db, tid, s)
+    if found is not None and not wt_path(db, tid).exists():
+        k, rec = found
+        if not ensure_integration(db, k, rec):
+            return None
+        if sync_integration(db, k, rec)[0] in ("conflict", "retry"):
+            return None
+    return worktree(db, i, st, base=ticket_base(db, i, s))
+
+
+def change_epic(db: str, tid: str, s: dict) -> tuple[str, dict] | None:
+    """The open record whose epic is `tid` and whose change merge is pending."""
+    specs = s.get("specs") or {}
+    for k in sorted(specs):
+        rec = specs[k]
+        if not k.startswith(f"{db}:") or rec.get("done"):
+            continue
+        if rec.get("epic") == tid and rec.get("change_merge") == "pending":
+            return k, rec
+    return None
+
+
+def movable(db: str, target: str, s: dict) -> bool:
+    """True only for the base branch or an orch-created integration branch of an open record."""
+    if not target:
+        return False
+    if target == base_of(db):
+        return True
+    return any(
+        k.startswith(f"{db}:") and not rec.get("done") and rec.get("integration_branch") == target
+        for k, rec in (s.get("specs") or {}).items()
+    )
+
+
+def _change_worktree(db: str, name: str) -> Path:
+    """Temporary integration worktree, confined to this repo's worktree directory."""
+    root = C.wt_root / db
+    path = root / ("_change-" + name.replace("/", "-"))
+    if not path.resolve().is_relative_to(root.resolve()):
+        raise ValueError(f"Integration worktree escapes {root}: {path}")
+    return path
+
+
+def sync_integration(db: str, k: str, rec: dict) -> tuple[str, list[str]]:
+    """Merge the base in a detached worktree, publishing only to this open record's branch."""
+    base, name = base_of(db), rec["integration_branch"]
+    rp = repo_path(db)
+    base_ref, name_ref = f"refs/heads/{base}", f"refs/heads/{name}"
+    if git("merge-base", "--is-ancestor", base_ref, name_ref, cwd=rp, check=False).returncode == 0:
+        if rec.get("conflict"):
+            del rec["conflict"]
+            label_rm(db, rec["epic"], "needs-human")
+            log(f"{k}: base conflict resolved")
+        return "ok", []
+    old = git("rev-parse", name_ref, cwd=rp).stdout.strip()
+    path = _change_worktree(db, name)
+    try:
+        if path.exists():
+            git("worktree", "remove", "--force", str(path), cwd=rp, check=False)
+            git("worktree", "prune", cwd=rp)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        git("worktree", "add", "--detach", str(path), name_ref, cwd=rp)
+        r = git(
+            "merge",
+            "--no-edit",
+            "-m",
+            f"Merge branch '{base}' into {name}",
+            base_ref,
+            cwd=path,
+            check=False,
+        )
+        if r.returncode:
+            paths = unmerged_paths(path)
+            git("merge", "--abort", cwd=path, check=False)
+            if rec.get("conflict") != paths:
+                rec["conflict"] = paths
+                needs_human(
+                    db,
+                    rec["epic"],
+                    f"Merging {base} into {name} conflicts in: {paths_text(paths)}. "
+                    f"Merge it into {name} by hand; orch continues when {name} contains {base}.",
+                )
+            return "conflict", paths
+        new = git("rev-parse", "HEAD", cwd=path).stdout.strip()
+        if rec.get("integration_branch") != name or rec.get("done") or not k.startswith(f"{db}:"):
+            raise ValueError(f"Integration branch is not movable: {name}")
+        ok, kind, why = _move_branch(db, name, new, old, msg=f"orch: merge {base} into {name}")
+        if ok:
+            return "merged", []
+        if kind == "env":
+            log(f"{k}: base merge could not be published: {why}")
+        return "retry", []
+    finally:
+        try:
+            git("worktree", "remove", "--force", str(path), cwd=rp)
+        except (OSError, subprocess.SubprocessError) as e:
+            log(f"{k}: temporary worktree {path} not removed: {e}")
+
+
+def check_changes(s: dict) -> None:
+    """Clear the holds of integration records: a conflict once the base is merged by hand,
+    `blocked` once the epic lost `needs-human` (ADR-0019 Decision 4)."""
+    for k, rec in sorted((s.get("specs") or {}).items()):
+        if rec.get("integration") is not True or rec.get("done"):
+            continue
+        db, epic = k.split(":", 1)[0], rec.get("epic")
+        if db not in all_dbs() or not epic:
+            continue
+        if rec.get("conflict"):
+            name = rec.get("integration_branch")
+            if not name:
+                continue
+            r = git(
+                "merge-base",
+                "--is-ancestor",
+                f"refs/heads/{base_of(db)}",
+                f"refs/heads/{name}",
+                cwd=repo_path(db),
+                check=False,
+            )
+            if r.returncode == 0:
+                del rec["conflict"]
+                label_rm(db, epic, "needs-human")
+                log(f"{k}: base conflict resolved")
+        elif rec.get("blocked"):
+            if "needs-human" in labels(issue(db, epic)):
+                continue
+            del rec["blocked"]
+            if ensure_integration(db, k, rec):
+                continue
+            if rec.get("blocked"):
+                del rec["blocked"]
+                label_rm(db, epic, "needs-human")
+                del rec["integration"]
+                log(f"{k}: no integration branch; the change uses {base_of(db)}")

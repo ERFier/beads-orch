@@ -44,6 +44,7 @@ ntfy_url = ""   # e.g. "https://ntfy.sh/<secret-topic>"; empty = console only
 # ---------------------------------------------------------------- Repos
 # level:            "system" for the system repo, "repo" for project repos
 # require_approval: true = stop at ready-to-merge until `orch approve`; false = merge after review
+# integration_branches: true = one feature/<change> branch per planned change, merged once after `orch approve <epic>` (default false)
 # *_dir / *_file:   paths inside the repo, used in the prompts
 # role_notes_dir:   project-specific rules per role (<dir>/<notes>.md), appended to the prompt
 # test_command:     acceptance gate when a ticket has no TEST: line; empty = no gate
@@ -53,6 +54,7 @@ path             = "my-system"
 level            = "system"
 base_branch      = "main"
 require_approval = false
+# integration_branches = false   # true: one feature/<change> branch per planned change, one change merge
 test_command     = ""
 adr_dir          = "adr"
 security_dir     = "security"
@@ -67,6 +69,7 @@ path             = "my-app"
 level            = "repo"
 base_branch      = "develop"
 require_approval = true
+# integration_branches = false   # true: one feature/<change> branch per planned change, one change merge
 test_command     = "pytest"
 adr_dir          = "docs/adr"
 security_dir     = "docs/security"
@@ -81,6 +84,7 @@ path             = "my-lib"
 level            = "repo"
 base_branch      = "develop"
 require_approval = true
+# integration_branches = false   # true: one feature/<change> branch per planned change, one change merge
 test_command     = "pytest"
 adr_dir          = "docs/adr"
 security_dir     = "docs/security"
@@ -96,6 +100,7 @@ notes = "Library consumed by my-app."
 # level            = "repo"
 # base_branch      = "develop"
 # require_approval = true
+# integration_branches = false   # true: one feature/<change> branch per planned change, one change merge
 # test_command     = "ruff check . && ruff format --check . && pytest"
 # adr_dir          = "docs/adr"
 # security_dir     = "docs/security"
