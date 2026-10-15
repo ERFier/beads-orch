@@ -2580,17 +2580,20 @@ def test_merge_gate_runs_test_command_not_test_line(workspace):
 def test_merge_gate_falls_back_to_test_line(workspace):
     """With an empty test_command the TEST: line is the merge gate and runs in the worktree."""
     ws = workspace()
-    _set_toolkit_keys(ws, 'test_command = ""')
-    tid = _docs_ticket(ws, "touch merge-marker")
+    _set_toolkit_keys(ws, 'test_command = ""\nreuse_gate_results = false')
+    # The marker lives outside the worktree: the gate runs on the committed tree, so a file it
+    # creates inside the worktree is no longer committed and is removed with the worktree.
+    tid = _docs_ticket(ws, f"pwd > {ws.root}/merge-marker")
     ws.orch("run", "--once")
     assert "ready-to-merge" in ws.issues("csaf-toolkit")[tid]["labels"]
-    markers = list(ws.root.rglob("merge-marker"))
-    for m in markers:
+    for m in ws.root.rglob("merge-marker"):
         m.unlink()
     before = _toolkit_head(ws)
     out = ws.orch("approve", tid)
     assert "merged into" in out, out
-    assert list(ws.root.rglob("merge-marker")), "merge gate did not run the TEST: line"
+    found = list(ws.root.rglob("merge-marker"))
+    assert found, "merge gate did not run the TEST: line"
+    assert ".orch-worktrees" in found[0].read_text(), "merge gate did not run in the worktree"
     assert _toolkit_head(ws) != before
     assert ws.issues("csaf-toolkit")[tid]["status"] == "closed"
 
