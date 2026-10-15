@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from datetime import date
 
 from .config import all_dbs, repo_path
@@ -119,12 +119,17 @@ FLAKY_DESC = (
 )
 
 
-def flaky_note(db: str, tid: str, cmd: str, tail: str) -> str:
-    """Create or reuse `Flaky tests in the <db> gate` (P3, bug, backlog); append an entry."""
+def flaky_note(db: str, tid: str, cmd: str, tail: str, tests: Sequence[str] = ()) -> str:
+    """Create or reuse `Flaky tests in the <db> gate` (P3, bug, backlog); append an entry.
+
+    With `tests` the entry starts with their ids on a line of their own (display only).
+    """
     title = f"Flaky tests in the {db} gate"
     ids = sorted(x["id"] for x in find_backlog(db, title))
     nid = ids[0] if ids else bd_create(db, title, FLAKY_DESC, ["backlog"], 3, itype="bug")
     text = f"{date.today().isoformat()} {tid} {cmd}\n```\n{tail[-2000:]}\n```"
+    if tests:
+        text = ", ".join(tests) + "\n" + text
     bd(db, "update", nid, "--append-notes", text)
     return nid
 
