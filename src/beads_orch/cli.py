@@ -36,7 +36,7 @@ from .config import (
     tool_model,
     tool_strategy,
 )
-from .gitops import MERGE_HOLD_KINDS, do_merge, hold_after_env_fault, reopen_after_merge_failure
+from .gitops import do_merge, route_merge_failure
 from .hooks import load_plugins
 from .notify import notify
 from .state import (
@@ -323,12 +323,14 @@ def cmd_approve(a):
         ok, why, kind = do_merge(db, tid, s)
         if ok:
             print(f"{tid}: merged into {db}/{base_of(db)}. Push when you are ready.")
-        elif kind in MERGE_HOLD_KINDS:
-            hold_after_env_fault(db, tid, why, kind)
-            print(f"{tid}: merge blocked ({kind}), held for human:\n{why}")
         else:
-            reopen_after_merge_failure(db, i, s, why)
-            print(f"{tid}: not merged, sent back to the implementer:\n{why}")
+            outcome = route_merge_failure(db, i, s, why, kind)
+            if outcome == "waiting":
+                print(f"{tid}: merge waits ({kind}): {why}. Run orch approve {tid} again.")
+            elif outcome == "held":
+                print(f"{tid}: merge blocked ({kind}), held for human:\n{why}")
+            else:
+                print(f"{tid}: not merged, sent back to the implementer:\n{why}")
     save_state(s)
 
 

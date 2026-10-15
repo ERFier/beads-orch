@@ -522,6 +522,7 @@ def run_gate(db, i, path, merge=False, st=None):
 
 
 MERGE_HOLD_KINDS = frozenset({"env", "checkout", "children"})
+MERGE_WAIT_KINDS = frozenset({"moved", "change"})
 
 
 def checkouts_of(db: str, target: str) -> list[Path]:
@@ -620,44 +621,50 @@ def merge_into(db: str, branch: str, target: str) -> tuple[bool, str, str]:
 
 
 def do_merge(db, tid, s):
-    """Bring the branch up to date, re-run the gate, merge --no-ff into the base branch.
+    """Bring the branch up to date, re-run the gate, merge it into the base branch.
 
+    The merge is built by `merge_into`, never in the main checkout (ADR-0019). A target that
+    moved meanwhile goes back to ensure_base once; a second move returns "moved".
     Returns (ok, why, kind) with kind in
-    {conflict, gate, env, checkout, children, merge, ""}. Open sub-tickets are checked first.
+    {conflict, gate, env, checkout, children, moved, ""}. Open sub-tickets are checked first.
     """
+    target = base_of(db)
+    if not movable(db, target, s):
+        raise ValueError(f"{target} is not a branch orch may move in {db}.")
     kids = open_descendants(tid, open_issues(db))
     if kids:
         return False, f"Open sub-tickets: {', '.join(kids)}. Close them before merging.", "children"
     i, st = issue(db, tid), tstate(s, db, tid)
     path, branch = worktree(db, i, st)
-    base = base_of(db)
-    # ensure_base, not sync_with_base: a dirty worktree (gate artifacts) must not skip the merge.
-    state_, paths = ensure_base(db, path)
-    if state_ == "conflict":
-        why = (
-            f"Merging {base} into {branch} conflicts in: {paths_text(paths)}. "
-            "Merge it and resolve the conflicts."
-        )
-        return False, why, "conflict"
-    ok, why, gate_kind = run_gate(db, i, path, merge=True, st=st)
-    if not ok:
-        kind = "env" if gate_kind == "env" else "gate"
-        return False, f"After merging {base}: {why}", kind
     rp = repo_path(db)
-    head = git("rev-parse", "--abbrev-ref", "HEAD", cwd=rp).stdout.strip()
-    if head != base:
-        return False, f"The main checkout of {db} is on {head}, not {base}.", "checkout"
-    if git("status", "--porcelain", "--untracked-files=no", cwd=rp).stdout.strip():
-        return False, f"The main checkout of {db} has uncommitted changes.", "checkout"
-    r = git("merge", "--no-ff", "--no-edit", branch, cwd=rp, check=False)
-    if r.returncode:
-        git("merge", "--abort", cwd=rp, check=False)
-        return False, f"Merge of {branch} into {base} failed: {r.stderr[-500:]}", "merge"
+    for attempt in range(2):
+        # ensure_base, not sync_with_base: a dirty worktree must not skip the merge.
+        state_, paths = ensure_base(db, path)
+        if state_ == "conflict":
+            why = (
+                f"Merging {target} into {branch} conflicts in: {paths_text(paths)}. "
+                "Merge it and resolve the conflicts."
+            )
+            return False, why, "conflict"
+        # Pin the head the gate runs on; the branch ref must still be there afterwards (REQ-101).
+        pinned = _head(path)
+        ok, why, gate_kind = run_gate(db, i, path, merge=True, st=st)
+        if not ok:
+            kind = "env" if gate_kind == "env" else "gate"
+            return False, f"After merging {target}: {why}", kind
+        if not pinned or _head(rp, f"refs/heads/{branch}") != pinned:
+            return False, f"{branch} changed while the merge gate ran.", "moved"
+        ok, kind, why = merge_into(db, branch, target)
+        if ok:
+            break
+        if kind == "conflict" and attempt == 0:
+            continue
+        return False, why, "moved" if kind == "conflict" else kind
     label_rm(db, tid, "ready-to-merge")
     label_rm(db, tid, "needs-human")
-    bd_close(db, tid, f"Merged into {base}")
+    bd_close(db, tid, f"Merged into {target}")
     remove_worktree(db, tid, branch)
-    log(f"{tid}: merged into {db}/{base}")
+    log(f"{tid}: merged into {db}/{target}")
     emit("merged", db=db, ticket=i, branch=branch)
     return True, "", ""
 
@@ -680,10 +687,21 @@ def merge_or_hold(db, i, s):
         return
     ok, why, kind = do_merge(db, tid, s)
     if not ok:
-        if kind in MERGE_HOLD_KINDS:
-            hold_after_env_fault(db, tid, why, kind)
-        else:
-            reopen_after_merge_failure(db, i, s, why)
+        route_merge_failure(db, i, s, why, kind)
+
+
+def route_merge_failure(db, i, s, why, kind) -> str:
+    """Route a failed merge: "waiting" (keeps ready-to-merge), "held" or "sent back"."""
+    tid = i["id"]
+    if kind in MERGE_WAIT_KINDS:
+        label_add(db, tid, "ready-to-merge")
+        log(f"{tid}: merge waits ({kind}) — {why[:300]}")
+        return "waiting"
+    if kind in MERGE_HOLD_KINDS:
+        hold_after_env_fault(db, tid, why, kind)
+        return "held"
+    reopen_after_merge_failure(db, i, s, why)
+    return "sent back"
 
 
 def needs_human(db, tid, why):
