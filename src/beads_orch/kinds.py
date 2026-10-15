@@ -29,15 +29,20 @@ from .gitops import (
     commit_all,
     commit_body,
     commit_subject,
+    ensure_base,
     gate_result,
     merge_or_hold,
     needs_human,
     note_gate_commit,
+    paths_text,
     reference_dirs,
     refresh_snapshot,
     remove_worktree,
     run_gate,
+    send_back,
     sync_with_base,
+    unmerged_paths,
+    unresolved_merge,
     worktree,
 )
 from .hooks import emit, kind
@@ -203,11 +208,22 @@ def process_work(db, i, role, rc, s):
         return
     set_status(db, tid, "in_progress")
     path, branch = worktree(db, i, st)
-    if not sync_with_base(db, path):
-        st["findings"] = (st.get("findings") or "") + (
-            f"\nMerging {base_of(db)} into your branch conflicts: "
-            f"run `git merge {base_of(db)}` and resolve."
+    base = base_of(db)
+    merged = sync_with_base(db, path, leave_conflict=True)
+    if merged == "conflict":
+        note = (
+            f"A merge of `{base}` into your branch is in progress with conflicts in: "
+            f"{paths_text(unmerged_paths(path))}. Resolve them first: edit the files, remove "
+            "the conflict markers, `git add` them. Do not commit and do not abort the merge; "
+            "orch concludes it."
         )
+    elif not merged:
+        note = f"Merging `{base}` into your branch did not complete."
+    else:
+        note = ""
+    if note:
+        old = st.get("findings")
+        st["findings"] = note + (f"\n\n{old}" if old else "")
     refs = reference_dirs(rc, db)
     prompt = (
         render(rc, db, refs, TICKET=tid, BRANCH=branch, RESULT_PATH=str(result_path(path)))
@@ -264,6 +280,28 @@ def process_work(db, i, role, rc, s):
             or "agent run failed",
         )
 
+    if bad := unresolved_merge(path):
+        return fail(db, i, role, rc, s, f"base merge not resolved: {paths_text(bad)}")
+
+    reason = "Complete tests after defect fix" if role == "test" and st.get("had_defect") else None
+    commit_all(path, commit_subject(db, path, i, st, reason), commit_body(tid, res, meta["tool"]))
+
+    # "no change after send-back" check goes here (a later ticket of ADR-0018).
+
+    state, conflicts = ensure_base(db, path)
+    if state == "conflict":
+        send_back(
+            db,
+            i,
+            s,
+            f"Merging {base} into your branch conflicts after your run in: "
+            f"{paths_text(conflicts)}.",
+            path,
+        )
+        log(f"{tid}: merging {base} conflicts after the run, sent back")
+        set_status(db, tid, "open")
+        return
+
     if rc.get("run_tests", True):
         ok, why, gate_kind = run_gate(db, i, path, st=st)
         if not ok:
@@ -277,8 +315,6 @@ def process_work(db, i, role, rc, s):
     else:
         st["last_gate"] = {"command": "", "commit": "", "passed": True, "rerun": False}
 
-    reason = "Complete tests after defect fix" if role == "test" and st.get("had_defect") else None
-    commit_all(path, commit_subject(db, path, i, st, reason), commit_body(tid, res, meta["tool"]))
     note_gate_commit(st, path)
     st["findings"] = None
     emit("ticket_done", db=db, ticket=i, role=role, result=res)
