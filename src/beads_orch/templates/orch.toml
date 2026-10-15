@@ -39,6 +39,7 @@ ntfy_url = ""   # optional: "https://ntfy.sh/<secret-topic>"
 # ---------------------------------------------------------------- the repo
 # level:            "system" for the system repo, "repo" for project repos
 # require_approval: true = stop at ready-to-merge until `orch approve`
+# integration_branches: true = one feature/<change> branch per planned change, merged once after `orch approve <epic>` (default false)
 # *_dir / *_file:   paths inside the repo, used in the prompts
 # role_notes_dir:   project-specific rules per role (<dir>/<role>.md), appended to the prompt
 # test_command:     merge gate, and attempt gate when a ticket has no TEST: line and no attempt_test_command; empty = no gate
@@ -52,6 +53,7 @@ path             = $repo
 level            = "repo"
 base_branch      = $base_branch
 require_approval = true
+# integration_branches = false   # true: one feature/<change> branch per planned change, one change merge
 # set test_command to your acceptance gate (e.g. "pytest" or "ruff check . && pytest")
 test_command     = $test_command
 # gate_setup       = ". .venv/bin/activate"

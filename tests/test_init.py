@@ -625,3 +625,17 @@ def test_templates_show_commented_max_sendbacks(tmp_path, monkeypatch, workspace
     config = Config()
     config.load(path)
     assert "max_sendbacks" not in config.general
+
+
+@pytest.mark.parametrize("workspace", [False, True])
+def test_templates_offer_integration_branches(tmp_path, monkeypatch, workspace):
+    _run_init(monkeypatch, tmp_path, workspace=workspace)
+    path = tmp_path / "orch.toml"
+    text = path.read_text(encoding="utf-8")
+    assert "# integration_branches = false" in text
+    Config().load(path)
+    path.write_text(
+        text.replace("# integration_branches = false", "integration_branches = true", 1),
+        encoding="utf-8",
+    )
+    Config().load(path)
