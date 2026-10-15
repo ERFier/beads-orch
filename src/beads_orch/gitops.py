@@ -637,7 +637,8 @@ def change_of(db: str, tid: str, s: dict) -> tuple[str, dict] | None:
             continue
         if rec.get("done") or rec.get("blocked"):
             continue
-        if tid in rec.get("tickets", {}) or root_of(tid) == rec.get("epic"):
+        epic = rec.get("epic")
+        if tid in (rec.get("tickets") or {}) or (epic and root_of(tid) == epic):
             return k, rec
     return None
 

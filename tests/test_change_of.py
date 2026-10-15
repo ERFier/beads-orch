@@ -68,6 +68,15 @@ def test_unrelated_ticket_and_record_without_integration_key():
     assert gitops.change_of("db", "db-2", state()) is None
 
 
+def test_record_without_epic_matches_only_recorded_tickets():
+    s = {"specs": {KEY: {"integration": True, "tickets": {}}}}
+    assert gitops.change_of("db", "db-2", s) is None
+    assert gitops.ticket_base("db", {"id": "db-2"}, s) == "develop"
+    s = {"specs": {KEY: {"integration": True, "tickets": None, "epic": "db-1"}}}
+    assert gitops.change_of("db", "db-2", s) is None
+    assert gitops.change_of("db", "db-1.3", s) is not None
+
+
 def test_recorded_branch_returned_as_is():
     s = state(integration_branch="feature/y")
     assert gitops.ticket_base("db", {"id": "db-1.1"}, s) == "feature/y"
