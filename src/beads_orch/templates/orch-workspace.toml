@@ -28,6 +28,7 @@ max_review_rounds    = 2
 timeout_s            = 3600
 poll_s               = 30
 security_review_role = "security-review"   # replaces the review role for tickets labeled security-sensitive
+# max_sendbacks        = 3    # send-backs per ticket before it goes to needs-human
 
 # Branch prefix by Beads issue type; a label branch:<prefix> overrides it.
 [general.branch_prefixes]
