@@ -137,29 +137,6 @@ def test_req105_hold_clears_after_a_manual_merge_and_next_ticket_starts_from_it(
     _no_change_worktrees(ws)
 
 
-def test_req105_clean_base_change_is_in_the_branch_before_the_next_worktree(workspace):
-    ws = workspace()
-    _configure(ws)
-    _plan(ws)
-    _drive_one_member(ws)
-    _land_on_develop(ws, "landed.txt")
-    assert not _contains_develop(ws)
-    started = False
-    for _ in range(10):
-        # a pass stops after one ticket; the worktree list is read after it
-        ws.orch("run", "--once", "--max", "1")
-        listing = _git(ws, "worktree", "list", "--porcelain")
-        if _contains_develop(ws) or "csaf-toolkit-" in listing:
-            started = True
-            break
-    assert started
-    # whenever a member worktree exists, the branch it started from already follows develop
-    assert _contains_develop(ws)
-    assert _git(ws, "show", f"{BRANCH}:landed.txt") == "landed"
-    assert "conflict" not in _state(ws)["specs"][KEY]
-    _no_change_worktrees(ws)
-
-
 # ------------------------------------------------------------------ REQ-104 (e) flow
 
 
@@ -407,6 +384,33 @@ def test_req105_unit_conflict_hold_leaves_nothing_behind(world, monkeypatch):
     assert world.rec.named("update-ref") == []
     assert g(world.repo, "rev-parse", "feature/x") == before
     assert gitops.held_change("db", "db-1.1", world.state) is not None
+
+
+def test_req105_unit_clean_base_change_is_in_the_branch_before_the_next_worktree(
+    world, monkeypatch
+):
+    advance_base(world)
+    assert (
+        subprocess.run(
+            ["git", "merge-base", "--is-ancestor", "develop", "feature/x"], cwd=world.repo
+        ).returncode
+        != 0
+    )
+    monkeypatch.setattr(gitops, "tstate", lambda s, db, tid: {})
+    created: list[str] = []
+
+    def fake(db, i, st, base=None):
+        done = subprocess.run(
+            ["git", "merge-base", "--is-ancestor", "develop", "feature/x"], cwd=world.repo
+        )
+        assert done.returncode == 0
+        assert base == "feature/x"
+        created.append(i["id"])
+        return world.wt_root / "db" / "db-1.1", "feature/m"
+
+    monkeypatch.setattr(gitops, "worktree", fake)
+    assert gitops.ticket_worktree("db", {"id": "db-1.1"}, world.state) is not None
+    assert created == ["db-1.1"]
 
 
 def test_req105_unit_hold_clears_once_base_is_an_ancestor(world, monkeypatch):
