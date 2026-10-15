@@ -11,7 +11,8 @@ import json
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from test_req_provider_pause import _expire, _lines, _print_and_fail, _setup, _state, _ticket
+
+from tests.test_req_provider_pause import _expire, _lines, _print_and_fail, _setup, _state, _ticket
 
 pytestmark = pytest.mark.e2e
 

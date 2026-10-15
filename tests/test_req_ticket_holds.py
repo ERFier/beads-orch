@@ -5,10 +5,10 @@ from __future__ import annotations
 import subprocess
 
 import pytest
-from test_flow import _next_ticket_in_process, _parent_with_children, _state_ticket
 
 from beads_orch.agents import render
 from beads_orch.config import C
+from tests.test_flow import _next_ticket_in_process, _parent_with_children, _state_ticket
 
 pytestmark = pytest.mark.e2e
 

@@ -1706,7 +1706,7 @@ def test_approve_during_run_keeps_both_state_changes(workspace):
 
 def test_archive_ticket_created_once_when_approve_saves_concurrently(workspace):
     """REQ-8: the archive ticket is recorded once, even if approve saves state mid-run."""
-    from test_openspec import CHANGE, add_change
+    from tests.test_openspec import CHANGE, add_change
 
     ws = workspace()
     add_change(ws)

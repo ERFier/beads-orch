@@ -18,7 +18,8 @@ import subprocess
 import sys
 
 import pytest
-from test_flow import _state_ticket
+
+from tests.test_flow import _state_ticket
 
 pytestmark = pytest.mark.e2e
 

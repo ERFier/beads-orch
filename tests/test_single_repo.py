@@ -5,7 +5,7 @@ from __future__ import annotations
 import subprocess
 import tomllib
 
-from conftest import ROLES, roles_toml
+from tests.conftest import ROLES, roles_toml
 
 SYSTEM_ROLES = {
     "system-plan",

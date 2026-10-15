@@ -8,9 +8,9 @@ import subprocess
 import sys
 
 import pytest
-from conftest import CONFIG, roles_toml
 
 from beads_orch.config import C
+from tests.conftest import CONFIG, roles_toml
 
 WRITES = {"create", "update", "close", "reopen", "comment", "label", "dep", "remember"}
 MIXED_TAIL = '\n[repos.b]\npath = "b"\nlevel = "repo"\n'

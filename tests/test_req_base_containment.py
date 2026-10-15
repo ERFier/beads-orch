@@ -12,9 +12,9 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from test_flow import _state_ticket
 
 from beads_orch import gitops
+from tests.test_flow import _state_ticket
 
 REPO = "csaf-toolkit"
 

@@ -10,8 +10,9 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from test_flow import _state_ticket
-from test_req_no_change import _clear, _markers, _reviews, _sent_back
+
+from tests.test_flow import _state_ticket
+from tests.test_req_no_change import _clear, _markers, _reviews, _sent_back
 
 pytestmark = pytest.mark.e2e
 
@@ -153,7 +154,7 @@ def test_req100_f_failed_rev_parse_stores_no_sent_back(workspace, monkeypatch, t
 
 def _sent_back_without_record(ws):
     """Like _sent_back, minus its assertion that a record exists."""
-    from test_req_no_change import _set_keys
+    from tests.test_req_no_change import _set_keys
 
     _set_keys(ws, 'test_command = "false"')
     tid = ws.bd(

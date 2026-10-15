@@ -12,7 +12,9 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from test_flow_change_integration import (
+
+from beads_orch import gitops
+from tests.test_flow_change_integration import (
     BRANCH,
     KEY,
     REPO,
@@ -29,8 +31,6 @@ from test_flow_change_integration import (
     _states,
     _titled,
 )
-
-from beads_orch import gitops
 
 HEX40 = re.compile(r"[0-9a-f]{40}")
 NOTE = "NOTIFY Ticket needs you"

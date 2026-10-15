@@ -13,7 +13,8 @@ import re
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from test_req_provider_pause import POPEN_SPY
+
+from tests.test_req_provider_pause import POPEN_SPY
 
 pytestmark = pytest.mark.e2e
 

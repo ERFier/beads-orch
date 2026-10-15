@@ -11,9 +11,9 @@ import re
 import time
 
 import pytest
-from test_openspec import CHANGE, TASKS, add_change, git, plan_state
 
 from beads_orch import specs
+from tests.test_openspec import CHANGE, TASKS, add_change, git, plan_state
 
 pytestmark = pytest.mark.e2e
 
