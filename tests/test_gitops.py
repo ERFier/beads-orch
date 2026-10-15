@@ -405,6 +405,34 @@ def test_do_merge_branch_moved_during_gate(dm, monkeypatch):
     assert (ok, kind) == (False, "moved") and calls["merge_into"] == []
 
 
+def test_do_merge_commit_during_gate_in_real_worktree_is_moved(repo, monkeypatch):
+    advance_develop(repo, "d.txt", "d\n")
+    g(repo, "checkout", "-q", "feature/x")
+    g(repo, "merge", "-q", "--no-edit", "develop")
+    g(repo, "checkout", "-q", "develop")
+    wt = repo.parent / "wt"
+    assert g(repo, "worktree", "add", "-q", str(wt), "feature/x").returncode == 0
+    before = g(repo, "rev-parse", "develop").stdout
+    monkeypatch.setattr(gitops, "repo_path", lambda db: str(repo))
+    monkeypatch.setattr(gitops, "movable", lambda db, t, s: True)
+    monkeypatch.setattr(gitops, "open_descendants", lambda *a: [])
+    monkeypatch.setattr(gitops, "open_issues", lambda db: [])
+    monkeypatch.setattr(gitops, "issue", lambda db, tid: {"id": tid})
+    monkeypatch.setattr(gitops, "worktree", lambda db, i, st: (str(wt), "feature/x"))
+    monkeypatch.setattr(gitops, "ensure_base", lambda db, path: ("ok", []))
+
+    def gate(*a, **k):
+        commit(wt, "late.txt", "late\n", "late")
+        return True, "", "code"
+
+    monkeypatch.setattr(gitops, "run_gate", gate)
+    seen = []
+    monkeypatch.setattr(gitops, "merge_into", lambda *a: seen.append(a))
+    ok, why, kind = gitops.do_merge("db", "t-1", _s())
+    assert (ok, kind) == (False, "moved") and seen == []
+    assert g(repo, "rev-parse", "develop").stdout == before
+
+
 def test_do_merge_second_base_check_conflict(dm, monkeypatch):
     calls, results = dm
     results.append((False, "conflict", "target moved"))

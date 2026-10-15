@@ -646,12 +646,13 @@ def do_merge(db, tid, s):
                 "Merge it and resolve the conflicts."
             )
             return False, why, "conflict"
+        # Pin the head the gate runs on; the branch ref must still be there afterwards (REQ-101).
+        pinned = _head(path)
         ok, why, gate_kind = run_gate(db, i, path, merge=True, st=st)
         if not ok:
             kind = "env" if gate_kind == "env" else "gate"
             return False, f"After merging {target}: {why}", kind
-        head = _head(path)
-        if not head or _head(rp, f"refs/heads/{branch}") != head:
+        if not pinned or _head(rp, f"refs/heads/{branch}") != pinned:
             return False, f"{branch} changed while the merge gate ran.", "moved"
         ok, kind, why = merge_into(db, branch, target)
         if ok:
