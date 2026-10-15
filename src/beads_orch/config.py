@@ -52,6 +52,11 @@ def _check_gate_keys(general: dict, repos: dict) -> None:
                 f"orch.toml: [repos.{db}] reuse_gate_results must be a boolean, "
                 f"got {repo['reuse_gate_results']!r}"
             )
+        if "integration_branches" in repo and not isinstance(repo["integration_branches"], bool):
+            raise ConfigError(
+                f"orch.toml: [repos.{db}] integration_branches must be a boolean, "
+                f"got {repo['integration_branches']!r}"
+            )
 
 
 def _check_workspace_structure(system: str, repos: dict) -> None:
@@ -254,6 +259,10 @@ def repo_path(db: str) -> Path:
 
 def base_of(db: str) -> str:
     return C.repos[db].get("base_branch", "main")
+
+
+def integration_branches(db: str) -> bool:
+    return C.repos[db].get("integration_branches", False) is True
 
 
 def level_of(db: str) -> str:
