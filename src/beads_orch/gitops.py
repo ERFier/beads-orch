@@ -62,7 +62,7 @@ def wt_path(db, tid):
     return C.wt_root / db / tid
 
 
-def worktree(db, i, st):
+def worktree(db: str, i: dict, st: dict, base: str | None = None) -> tuple[Path, str]:
     tid, rp = i["id"], repo_path(db)
     st["branch"] = st.get("branch") or branch_name(i)
     path, branch = wt_path(db, tid), st["branch"]
@@ -72,7 +72,15 @@ def worktree(db, i, st):
         if git("rev-parse", "--verify", "--quiet", branch, cwd=rp, check=False).returncode == 0:
             git("worktree", "add", str(path), branch, cwd=rp)
         else:
-            git("worktree", "add", "-b", branch, str(path), base_of(db), cwd=rp)
+            git(
+                "worktree",
+                "add",
+                "-b",
+                branch,
+                str(path),
+                f"refs/heads/{base or base_of(db)}",
+                cwd=rp,
+            )
     return path, branch
 
 
@@ -80,12 +88,16 @@ def is_clean(path):
     return not git("status", "--porcelain", cwd=path).stdout.strip()
 
 
-def sync_with_base(db: str, path: str, *, leave_conflict: bool = False) -> bool | str:
+def sync_with_base(
+    db: str, path: str, *, base: str | None = None, leave_conflict: bool = False
+) -> bool | str:
     """Merge the base into a clean branch. True: merged or nothing to do (dirty worktree);
     False: conflict, merge aborted; "conflict": conflict left in progress (leave_conflict only)."""
     if not is_clean(path):
         return True
-    if git("merge", "--no-edit", base_of(db), cwd=path, check=False).returncode:
+    if git(
+        "merge", "--no-edit", f"refs/heads/{base or base_of(db)}", cwd=path, check=False
+    ).returncode:
         if leave_conflict:
             return "conflict"
         git("merge", "--abort", cwd=path, check=False)
@@ -131,12 +143,12 @@ def paths_text(paths: list[str]) -> str:
     return text
 
 
-def ensure_base(db: str, path: str) -> tuple[str, list[str]]:
+def ensure_base(db: str, path: str, *, base: str | None = None) -> tuple[str, list[str]]:
     """("ok" | "merged" | "conflict", unmerged paths). Makes the branch contain the current base."""
-    base = f"refs/heads/{base_of(db)}"
-    if git("merge-base", "--is-ancestor", base, "HEAD", cwd=path, check=False).returncode == 0:
+    ref = f"refs/heads/{base or base_of(db)}"
+    if git("merge-base", "--is-ancestor", ref, "HEAD", cwd=path, check=False).returncode == 0:
         return "ok", []
-    if git("merge", "--no-edit", base, cwd=path, check=False).returncode == 0:
+    if git("merge", "--no-edit", ref, cwd=path, check=False).returncode == 0:
         return "merged", []
     paths = unmerged_paths(path)
     if git("rev-parse", "-q", "--verify", "MERGE_HEAD", cwd=path, check=False).returncode == 0:
@@ -176,9 +188,10 @@ def reference_dirs(rc, db):
 # ------------------------------------------------------------------ commits
 
 
-def commit_subject(db, path, i, st, reason=None):
+def commit_subject(db, path, i, st, reason=None, *, base: str | None = None):
     """First commit on a branch: the ticket title. Later commits say why they exist."""
-    ahead = git("rev-list", "--count", f"{base_of(db)}..HEAD", cwd=path, check=False).stdout.strip()
+    rng = f"refs/heads/{base or base_of(db)}..HEAD"
+    ahead = git("rev-list", "--count", rng, cwd=path, check=False).stdout.strip()
     if ahead in ("", "0"):
         return i.get("title", i["id"])
     if reason:
@@ -511,6 +524,101 @@ def run_gate(db, i, path, merge=False, st=None):
 MERGE_HOLD_KINDS = frozenset({"env", "checkout", "children"})
 
 
+def checkouts_of(db: str, target: str) -> list[Path]:
+    """Find target checkouts from Git's worktree registry, never from directory guesses."""
+    r = git("worktree", "list", "--porcelain", "-z", cwd=repo_path(db), check=False)
+    if r.returncode:
+        raise RuntimeError(f"git worktree list failed: {r.stderr[-300:]}")
+    paths = []
+    for block in r.stdout.split("\0\0"):
+        lines = block.split("\0")
+        if "bare" in lines or "detached" in lines:
+            continue
+        if f"branch refs/heads/{target}" in lines:
+            paths.extend(Path(line[9:]) for line in lines if line.startswith("worktree "))
+    return paths
+
+
+def _move_branch(
+    db: str, target: str, new: str, old: str, *, msg: str = ""
+) -> tuple[bool, str, str]:
+    """Move a target by compare-and-swap or a clean checkout's fast-forward."""
+    try:
+        checkouts = checkouts_of(db, target)
+    except RuntimeError as e:
+        return False, "env", str(e)
+    ref = f"refs/heads/{target}"
+    moved = f"target moved: {target} changed from {old[:12]} while moving to {new[:12]}"
+    if not checkouts:
+        r = git("update-ref", "-m", msg, ref, new, old, cwd=repo_path(db), check=False)
+        if r.returncode:
+            return False, "conflict", moved
+    elif len(checkouts) > 1:
+        paths = ", ".join(str(path) for path in checkouts)
+        return False, "checkout", f"{target} is checked out in more than one working copy: {paths}."
+    else:
+        path = checkouts[0]
+        if not path.is_dir():
+            return (
+                False,
+                "checkout",
+                f"{path} has {target} checked out but does not exist; run git worktree prune.",
+            )
+        r = git("status", "--porcelain", "--untracked-files=no", cwd=path, check=False)
+        if r.returncode:
+            return False, "env", f"git status failed: {r.stderr[-300:]}"
+        if r.stdout.strip():
+            return False, "checkout", f"{path} has {target} checked out with uncommitted changes."
+        r = git("merge", "--ff-only", new, cwd=path, check=False)
+        if r.returncode:
+            return (
+                False,
+                "checkout",
+                f"Fast-forward of {path} to the merge failed: {r.stderr[-300:]}",
+            )
+        r = git("rev-parse", ref, cwd=repo_path(db), check=False)
+        if r.returncode or r.stdout.strip() != new:
+            return False, "conflict", moved
+    return True, "", ""
+
+
+def merge_into(db: str, branch: str, target: str) -> tuple[bool, str, str]:
+    """Build a merge without a working copy; return (ok, kind, why).
+
+    Precondition: ensure_base against target returned "ok" or "merged".
+    """
+    rp = repo_path(db)
+    commits = []
+    for name in (target, branch):
+        r = git("rev-parse", "--verify", f"refs/heads/{name}^{{commit}}", cwd=rp, check=False)
+        if r.returncode:
+            return False, "env", f"Branch {name} not found in {db}."
+        commits.append(r.stdout.strip())
+    old, head = commits
+    if git("merge-base", "--is-ancestor", old, head, cwd=rp, check=False).returncode:
+        return (
+            False,
+            "conflict",
+            f"target moved: {target} is at {old[:12]}, which {branch} does not contain",
+        )
+    tree = git("rev-parse", f"{head}^{{tree}}", cwd=rp).stdout.strip()
+    r = git(
+        "commit-tree",
+        tree,
+        "-p",
+        old,
+        "-p",
+        head,
+        "-m",
+        f"Merge branch '{branch}' into {target}",
+        cwd=rp,
+        check=False,
+    )
+    if r.returncode:
+        return False, "env", f"git commit-tree failed: {r.stderr[-300:]}"
+    return _move_branch(db, target, r.stdout.strip(), old, msg=f"orch: merge {branch}")
+
+
 def do_merge(db, tid, s):
     """Bring the branch up to date, re-run the gate, merge --no-ff into the base branch.
 
@@ -601,7 +709,7 @@ def send_back(db: str, i: dict, s: dict, why: str, path: str | None = None) -> b
     st["sendbacks"] = count + 1
     p = path or wt_path(db, tid)
     tree = _head(p, "HEAD^{tree}")
-    base = _head(p, f"refs/heads/{base_of(db)}")
+    base = _head(p, f"refs/heads/{ticket_base(db, i, s)}")
     if tree and base:
         st["sent_back"] = {"tree": tree, "base": base}
     else:

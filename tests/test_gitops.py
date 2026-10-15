@@ -404,3 +404,90 @@ def test_ensure_integration_branch_failure(ei):
     rec = {"epic": "e-1"}
     assert gitops.ensure_integration("db", "db:openspec/changes/x", rec) is False
     assert "integration_branch" not in rec and "blocked" not in rec and humans == []
+
+
+# ------------------------------------------------------------------ base keyword
+
+
+def make_int(repo: Path, name: str = "int.txt") -> str:
+    """Create `feature/int` one commit ahead of develop; return its commit."""
+    g(repo, "checkout", "-q", "-b", "feature/int", "develop")
+    commit(repo, name, "int\n", "int change")
+    g(repo, "checkout", "-q", "feature/x")
+    return g(repo, "rev-parse", "feature/int").stdout.strip()
+
+
+def test_ensure_base_keyword_merges_integration_branch(repo):
+    make_int(repo)
+    assert gitops.ensure_base("db", str(repo), base="feature/int") == ("merged", [])
+    assert is_ancestor(repo, "feature/int")
+
+
+def test_ensure_base_keyword_ignores_advanced_develop(repo):
+    g(repo, "branch", "feature/int", "develop")
+    advance_develop(repo, "b.txt", "b\n")
+    assert gitops.ensure_base("db", str(repo), base="feature/int") == ("ok", [])
+    assert not is_ancestor(repo, "develop")
+
+
+def test_sync_with_base_keyword_merges_integration_branch(repo):
+    make_int(repo)
+    advance_develop(repo, "b.txt", "b\n")
+    assert gitops.sync_with_base("db", str(repo), base="feature/int") is True
+    assert is_ancestor(repo, "feature/int")
+    assert not is_ancestor(repo, "develop")
+
+
+def test_worktree_keyword_starts_at_integration_branch(repo, tmp_path, monkeypatch):
+    tip = make_int(repo)
+    monkeypatch.setattr(gitops, "C", SimpleNamespace(general={}, wt_root=tmp_path / "wt"))
+    monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
+    i = {"id": "t-1", "title": "T", "labels": []}
+    st: dict = {}
+    path, branch = gitops.worktree("db", i, st, base="feature/int")
+    assert g(path, "rev-parse", "HEAD").stdout.strip() == tip
+    # an existing branch is reused unchanged, whatever the base
+    commit(path, "w.txt", "w\n", "w")
+    head = g(path, "rev-parse", "HEAD").stdout.strip()
+    g(repo, "worktree", "remove", "--force", str(path))
+    path2, branch2 = gitops.worktree("db", i, st, base="develop")
+    assert branch2 == branch
+    assert g(path2, "rev-parse", "HEAD").stdout.strip() == head
+
+
+def test_worktree_default_base_is_base_of(repo, tmp_path, monkeypatch):
+    make_int(repo)
+    monkeypatch.setattr(gitops, "C", SimpleNamespace(general={}, wt_root=tmp_path / "wt"))
+    monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
+    path, _ = gitops.worktree("db", {"id": "t-2", "title": "T"}, {})
+    assert g(path, "rev-parse", "HEAD").stdout == g(repo, "rev-parse", "develop").stdout
+
+
+def test_commit_subject_keyword(repo, monkeypatch):
+    make_int(repo)
+    g(repo, "checkout", "-q", "-B", "feature/y", "feature/int")
+    i = {"id": "t-1", "title": "The title"}
+    assert gitops.commit_subject("db", str(repo), i, {}, base="feature/int") == "The title"
+    assert gitops.commit_subject("db", str(repo), i, {}) == "Continue work on t-1"
+
+
+def test_send_back_stores_ticket_base(repo, sb):
+    s, _ = sb
+    tip = make_int(repo)
+    s["specs"] = {
+        "db:openspec/changes/int": {
+            "integration": True,
+            "integration_branch": "feature/int",
+            "tickets": {"t-1": {}},
+        }
+    }
+    assert gitops.send_back("db", ISSUE, s, "why") is True
+    assert gitops.tstate(s, "db", "t-1")["sent_back"]["base"] == tip
+
+
+def test_send_back_without_record_stores_base_of(repo, sb):
+    s, _ = sb
+    make_int(repo)
+    assert gitops.send_back("db", ISSUE, s, "why") is True
+    develop = g(repo, "rev-parse", "develop").stdout.strip()
+    assert gitops.tstate(s, "db", "t-1")["sent_back"]["base"] == develop
