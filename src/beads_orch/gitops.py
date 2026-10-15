@@ -569,13 +569,45 @@ def merge_or_hold(db, i, s):
             reopen_after_merge_failure(db, i, s, why)
 
 
+def needs_human(db, tid, why):
+    label_add(db, tid, "needs-human")
+    notify(f"{tid} ({db}): {why}", "Ticket needs you")
+    log(f"{tid}: needs human — {why}")
+    emit("needs_human", db=db, tid=tid, why=why)
+
+
+def send_back(db: str, i: dict, s: dict, why: str, path: str | None = None) -> bool:
+    """Count a send-back of i to its implementer; False (needs-human, nothing sent) at the limit."""
+    tid = i["id"]
+    st = tstate(s, db, tid)
+    first = why.splitlines()[0] if why else ""
+    st["findings"] = why
+    st["history"].append(f"Sent back: {why[:300]}")
+    count = st.get("sendbacks", 0)
+    limit = C.general.get("max_sendbacks", 3)
+    if not isinstance(count, int) or isinstance(count, bool) or count < 0 or count >= limit:
+        label_rm(db, tid, "ready-to-merge")
+        needs_human(db, tid, f"send-back limit reached: {first}")
+        return False
+    st["sendbacks"] = count + 1
+    p = path or wt_path(db, tid)
+    tree = _head(p, "HEAD^{tree}")
+    base = _head(p, f"refs/heads/{base_of(db)}")
+    if tree and base:
+        st["sent_back"] = {"tree": tree, "base": base}
+    else:
+        st.pop("sent_back", None)
+    return True
+
+
 def reopen_after_merge_failure(db, i, s, why):
-    tid, st = i["id"], tstate(s, db, i["id"])
+    tid = i["id"]
+    if not send_back(db, i, s, why):
+        return
     label_rm(db, tid, "ready-to-merge")
     role = role_of(i)
     if role and role.startswith("impl-") and role != "impl-complex":
         set_role(db, tid, role, "impl-complex")
-    st["findings"] = why
     set_status(db, tid, "open")
     notify(f"{tid} ({db}) sent back: {why[:300]}", "Merge blocked")
     log(f"{tid}: sent back — {why.splitlines()[0]}")

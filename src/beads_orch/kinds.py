@@ -31,6 +31,7 @@ from .gitops import (
     commit_subject,
     gate_result,
     merge_or_hold,
+    needs_human,
     note_gate_commit,
     reference_dirs,
     refresh_snapshot,
@@ -54,13 +55,6 @@ from .strategies import provider_of
 from .util import git, log
 
 # ------------------------------------------------------------------ escalation
-
-
-def needs_human(db, tid, why):
-    label_add(db, tid, "needs-human")
-    notify(f"{tid} ({db}): {why}", "Ticket needs you")
-    log(f"{tid}: needs human — {why}")
-    emit("needs_human", db=db, tid=tid, why=why)
 
 
 def escalate(db, tid, role, rc, st, why):
