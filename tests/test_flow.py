@@ -2583,7 +2583,7 @@ def test_merge_gate_falls_back_to_test_line(workspace):
     _set_toolkit_keys(ws, 'test_command = ""\nreuse_gate_results = false')
     # The marker lives outside the worktree: the gate runs on the committed tree, so a file it
     # creates inside the worktree is no longer committed and is removed with the worktree.
-    tid = _docs_ticket(ws, f"touch {ws.root}/merge-marker")
+    tid = _docs_ticket(ws, f"pwd > {ws.root}/merge-marker")
     ws.orch("run", "--once")
     assert "ready-to-merge" in ws.issues("csaf-toolkit")[tid]["labels"]
     for m in ws.root.rglob("merge-marker"):
@@ -2591,7 +2591,9 @@ def test_merge_gate_falls_back_to_test_line(workspace):
     before = _toolkit_head(ws)
     out = ws.orch("approve", tid)
     assert "merged into" in out, out
-    assert list(ws.root.rglob("merge-marker")), "merge gate did not run the TEST: line"
+    found = list(ws.root.rglob("merge-marker"))
+    assert found, "merge gate did not run the TEST: line"
+    assert ".orch-worktrees" in found[0].read_text(), "merge gate did not run in the worktree"
     assert _toolkit_head(ws) != before
     assert ws.issues("csaf-toolkit")[tid]["status"] == "closed"
 

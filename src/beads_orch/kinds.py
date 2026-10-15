@@ -280,7 +280,12 @@ def process_work(db, i, role, rc, s):
             or "agent run failed",
         )
 
-    if bad := unresolved_merge(path):
+    # Marker lines only count while a base merge is involved: a lone `=======` underline in a
+    # reST heading is legitimate content. Unmerged index entries always count.
+    merging = merged == "conflict" or (
+        git("rev-parse", "-q", "--verify", "MERGE_HEAD", cwd=path, check=False).returncode == 0
+    )
+    if bad := (unresolved_merge(path) if merging else unmerged_paths(path)):
         return fail(db, i, role, rc, s, f"base merge not resolved: {paths_text(bad)}")
 
     reason = "Complete tests after defect fix" if role == "test" and st.get("had_defect") else None
@@ -290,7 +295,7 @@ def process_work(db, i, role, rc, s):
 
     state, conflicts = ensure_base(db, path)
     if state == "conflict":
-        send_back(
+        sent = send_back(
             db,
             i,
             s,
@@ -298,7 +303,10 @@ def process_work(db, i, role, rc, s):
             f"{paths_text(conflicts)}.",
             path,
         )
-        log(f"{tid}: merging {base} conflicts after the run, sent back")
+        log(
+            f"{tid}: merging {base} conflicts after the run, "
+            + ("sent back" if sent else "send-back limit reached")
+        )
         set_status(db, tid, "open")
         return
 

@@ -181,3 +181,12 @@ def test_agent_commits_the_resolved_merge_itself(workspace, tmp_path):
     assert _git(ws, "merge-base", "--is-ancestor", "develop", _branch(ws, tid)).returncode == 0
     assert _markers(ws, "gate-marker")
     assert _state_ticket(ws, "csaf-toolkit", tid)["attempts"] == 0
+
+
+def test_setext_underline_without_merge_is_not_a_failure(workspace, tmp_path):
+    ws = workspace()
+    hook = _hook(tmp_path, "open('DOC.rst', 'w').write('Install\\n=======\\n')\n")
+    tid = _ticket(ws, f"FAKE_HOOK: {hook}")
+    ws.orch("run", "--max", "1")
+    assert _state_ticket(ws, "csaf-toolkit", tid)["attempts"] == 0
+    assert _markers(ws, "gate-marker")
