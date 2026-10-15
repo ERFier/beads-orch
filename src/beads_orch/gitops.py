@@ -524,8 +524,12 @@ def do_merge(db, tid, s):
     path, branch = worktree(db, i, st)
     base = base_of(db)
     # ensure_base, not sync_with_base: a dirty worktree (gate artifacts) must not skip the merge.
-    if ensure_base(db, path)[0] == "conflict":
-        why = f"Merging {base} into {branch} conflicts. Merge it and resolve the conflicts."
+    state_, paths = ensure_base(db, path)
+    if state_ == "conflict":
+        why = (
+            f"Merging {base} into {branch} conflicts in: {paths_text(paths)}. "
+            "Merge it and resolve the conflicts."
+        )
         return False, why, "conflict"
     ok, why, gate_kind = run_gate(db, i, path, merge=True, st=st)
     if not ok:
