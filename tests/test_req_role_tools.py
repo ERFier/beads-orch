@@ -12,7 +12,8 @@ import sys
 import time
 
 import pytest
-from test_flow import _OutputWatcher, _send_interrupt, _start_orch_bg, _wait_state_exists
+
+from tests.test_flow import _OutputWatcher, _send_interrupt, _start_orch_bg, _wait_state_exists
 
 pytestmark = pytest.mark.e2e
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import os
 import platform
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -12,6 +13,10 @@ from pathlib import Path
 import pytest
 from distlib.scripts import ScriptMaker
 
+pytest_plugins = ["pytester"]
+
+TESTS = Path(__file__).resolve().parent
+TIERS = ("unit", "integration", "e2e")
 FAKES = Path(__file__).parent / "fakes"
 FAKES_BIN = FAKES / "bin"
 SRC = Path(__file__).resolve().parents[1] / "src"
@@ -358,3 +363,61 @@ def workspace(tmp_path, monkeypatch):
         return Workspace(ws)
 
     return make
+
+
+def tier_of(path: Path) -> str | None:
+    """Return the tier named by the first directory below tests/, or None."""
+    try:
+        parts = path.resolve().relative_to(TESTS).parts
+    except ValueError:
+        return None
+    if len(parts) > 1 and parts[0] in TIERS:
+        return parts[0]
+    return None
+
+
+def req_ids(name: str) -> list[str]:
+    """Return ["REQ-<n>"] for a test name starting with test_req<n>, else []."""
+    m = re.match(r"test_req(\d+)", name)
+    return [f"REQ-{m.group(1)}"] if m else []
+
+
+def _marked_req_ids(item: pytest.Item) -> list[str]:
+    return [str(m.args[0]) for m in item.iter_markers("req") if m.args]
+
+
+def pytest_addoption(parser: pytest.Parser) -> None:
+    parser.addoption(
+        "--req-report",
+        action="store_true",
+        default=False,
+        help="print one line per REQ id with the number of selected tests (not a gate)",
+    )
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    for item in items:
+        tier = tier_of(Path(str(item.path)))
+        if tier:
+            item.add_marker(getattr(pytest.mark, tier))
+        have = _marked_req_ids(item)
+        for rid in req_ids(getattr(item, "originalname", None) or item.name):
+            if rid not in have:
+                item.add_marker(pytest.mark.req(rid))
+
+
+def pytest_terminal_summary(terminalreporter, exitstatus, config) -> None:
+    if not config.getoption("--req-report"):
+        return
+    counts: dict[str, int] = {}
+    for item in terminalreporter._session.items:
+        for rid in set(_marked_req_ids(item)):
+            counts[rid] = counts.get(rid, 0) + 1
+
+    def key(rid: str) -> tuple[int, str]:
+        digits = rid.rpartition("-")[2]
+        return (int(digits), rid) if digits.isdigit() else (1 << 60, rid)
+
+    for rid in sorted(counts, key=key):
+        terminalreporter.write_line(f"{rid} {counts[rid]}")

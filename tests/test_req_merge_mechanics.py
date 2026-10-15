@@ -13,9 +13,9 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from test_flow import _state_ticket
 
 from beads_orch import gitops
+from tests.test_flow import _state_ticket
 
 HEX40 = re.compile(r"[0-9a-f]{40}")
 ISSUE = {"id": "t-1", "title": "x", "labels": ["role:impl-simple"]}

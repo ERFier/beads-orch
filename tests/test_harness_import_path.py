@@ -7,7 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from conftest import SRC, _pinned_pythonpath
+from tests.conftest import SRC, _pinned_pythonpath
 
 
 def _imported_file(tmp_path: Path, env: dict[str, str] | None = None) -> Path:

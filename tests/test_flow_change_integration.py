@@ -6,7 +6,8 @@ import json
 import subprocess
 
 import pytest
-from test_openspec import CHANGE, add_change
+
+from tests.test_openspec import CHANGE, add_change
 
 pytestmark = pytest.mark.e2e
 

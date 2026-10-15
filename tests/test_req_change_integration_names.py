@@ -14,11 +14,11 @@ import sys
 from pathlib import Path
 
 import pytest
-from test_flow_change_integration import BRANCH, KEY, REPO, _configure, _plan, _state
-from test_openspec import TASKS, add_change
 
 from beads_orch import gitops
 from beads_orch.config import C
+from tests.test_flow_change_integration import BRANCH, KEY, REPO, _configure, _plan, _state
+from tests.test_openspec import TASKS, add_change
 
 DB = "db"
 EPIC = "db-1"

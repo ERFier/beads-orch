@@ -10,8 +10,9 @@ from __future__ import annotations
 import json
 
 import pytest
-from test_flow import _state_ticket
-from test_req_base_sync import NOTE, _conflicting, _git, _head, _hook, _ticket
+
+from tests.test_flow import _state_ticket
+from tests.test_req_base_sync import NOTE, _conflicting, _git, _head, _hook, _ticket
 
 pytestmark = pytest.mark.e2e
 

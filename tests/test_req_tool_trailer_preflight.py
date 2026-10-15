@@ -15,7 +15,8 @@ import subprocess
 import sys
 
 import pytest
-from test_flow_tool_lists import DB, _commit_bodies, _ran_tools, _seed, _state, _ws
+
+from tests.test_flow_tool_lists import DB, _commit_bodies, _ran_tools, _seed, _state, _ws
 
 pytestmark = pytest.mark.e2e
 

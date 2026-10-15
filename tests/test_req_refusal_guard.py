@@ -10,7 +10,8 @@ import sys
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from conftest import Workspace
+
+from tests.conftest import Workspace
 
 pytestmark = pytest.mark.e2e
 

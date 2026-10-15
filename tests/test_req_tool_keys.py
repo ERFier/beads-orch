@@ -13,7 +13,8 @@ import sys
 import time
 
 import pytest
-from test_flow import (
+
+from tests.test_flow import (
     _OutputWatcher,
     _send_interrupt,
     _start_orch_bg,

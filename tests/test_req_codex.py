@@ -9,9 +9,9 @@ from __future__ import annotations
 import re
 
 import pytest
-from test_req_free_rerun import _prompt, _runs, _setup, _state, _ticket
 
 from beads_orch import agents
+from tests.test_req_free_rerun import _prompt, _runs, _setup, _state, _ticket
 
 pytestmark = pytest.mark.e2e
 

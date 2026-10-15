@@ -11,7 +11,8 @@ import shutil
 import subprocess
 
 import pytest
-from test_flow_change_integration import (
+
+from tests.test_flow_change_integration import (
     BRANCH,
     KEY,
     REPO,

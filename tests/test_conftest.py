@@ -8,7 +8,8 @@ import shutil
 from pathlib import Path
 
 import pytest
-from conftest import _manifest_binary_hashes, _native_bd_dir, _verify_native_bd
+
+from tests.conftest import _manifest_binary_hashes, _native_bd_dir, _verify_native_bd
 
 FAKES_BIN = Path(__file__).parent / "fakes" / "bin"
 

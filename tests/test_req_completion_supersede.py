@@ -10,8 +10,9 @@ import json
 import re
 
 import pytest
-from test_openspec import CHANGE, TASKS, add_change, archives, git, plan_state_record
-from test_speckit import add_spec
+
+from tests.test_openspec import CHANGE, TASKS, add_change, archives, git, plan_state_record
+from tests.test_speckit import add_spec
 
 pytestmark = pytest.mark.e2e
 

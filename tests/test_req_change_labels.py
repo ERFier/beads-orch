@@ -6,9 +6,9 @@ import json
 from pathlib import Path
 
 import pytest
-from test_openspec import TASKS, add_change, archives, change_tickets, git
 
 from beads_orch import specs
+from tests.test_openspec import TASKS, add_change, archives, change_tickets, git
 
 pytestmark = pytest.mark.e2e
 
