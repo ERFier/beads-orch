@@ -1,0 +1,1 @@
+Merges no longer run `git merge` in the main checkout, so a main checkout on another branch no longer holds merges. A checkout that has the target branch checked out is fast-forwarded only when it is clean; otherwise the merge is held as before.
