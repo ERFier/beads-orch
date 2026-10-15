@@ -343,3 +343,19 @@ def test_review_prompts_show_the_gate_result_and_do_not_rerun_it(workspace, name
     assert "Run the repo's gate yourself" not in out
     assert "a test you can make fail is a blocking finding" in out
     assert "Run single tests only when you need evidence" in out
+
+
+MERGE_RULE = (
+    "- If `git status` shows a merge in progress, resolve it before any other work: edit the "
+    "conflicted files, remove the conflict markers and `git add` them. Do not commit and do "
+    "not abort the merge; orch concludes it.\n"
+)
+
+
+@pytest.mark.parametrize("name", ["worker.md", "tester.md"])
+def test_worker_and_tester_carry_the_base_merge_rule(workspace, name):
+    _load(workspace())
+    rendered = render({"prompt": name}, "csaf-toolkit", TICKET="x-1", RESULT_PATH=RESULT_PATH)
+    assert rendered.count(MERGE_RULE) == 1
+    assert "## Run rules\n" + MERGE_RULE in rendered
+    assert _raw(next(p for p in PROMPTS if p.name == name)).splitlines()[0] == FIRST_LINES[name]
