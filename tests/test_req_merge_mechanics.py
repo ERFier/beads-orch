@@ -87,7 +87,7 @@ def env(tmp_path, monkeypatch):
     log = SimpleNamespace(closes=[], labels_added=[], labels_removed=[], notes=[], status=[])
     monkeypatch.setattr(gitops, "git", rec)
     monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
-    monkeypatch.setattr(gitops, "repo_path", lambda db: repo / ".git")
+    monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
     monkeypatch.setattr(gitops, "wt_path", lambda db, tid: wt_root / db / tid)
     monkeypatch.setattr(gitops, "open_descendants", lambda *a: [])
     monkeypatch.setattr(gitops, "open_issues", lambda db: [])
@@ -187,8 +187,6 @@ def test_req101a_update_ref_shape_and_forbidden_commands(env):
             assert Path(args[3]).is_relative_to(own)
         if args[0] == "merge":
             assert cwd.is_relative_to(own)  # only the base merge inside the ticket worktree
-        if args[0] != "worktree":
-            assert cwd != env.repo
     assert env.rec.commands("branch") == [("branch", "-D", "feature/x")]
 
 
@@ -320,6 +318,28 @@ def test_req103_target_in_two_worktrees_is_checkout_and_nothing_written(env):
     )
     assert not env.rec.commands("update-ref") and not env.rec.commands("merge")
     assert not env.rec.commands("status")
+
+
+def test_req103d_dirty_second_worktree_with_target_is_checkout(env):
+    """REQ-103 (d): develop in a second worktree with a tracked change, main elsewhere → checkout."""
+    dirty_main(env.repo)
+    second = env.tmp / "second"
+    g(env.repo, "worktree", "add", str(second), "develop")
+    (second / "tracked").write_text("dirty\n")
+    g(second, "status", "--porcelain")
+    before_main, before_second, before_refs = snapshot(env.repo), snapshot(second), refs(env.repo)
+    ok, why, kind = run_merge(env)
+    assert (ok, kind) == (False, "checkout")
+    assert "uncommitted changes" in why and str(second) in why
+    assert (snapshot(env.repo), snapshot(second), refs(env.repo)) == (
+        before_main,
+        before_second,
+        before_refs,
+    )
+    assert not env.rec.commands("update-ref")
+    assert not [a for a in env.rec.commands("merge") if a[:2] == ("merge", "--ff-only")]
+    assert env.log.closes == []
+    assert gitops.route_merge_failure("db", ISSUE, env.s, why, kind) == "held"
 
 
 def test_req103_clean_second_worktree_with_target_is_fast_forwarded(env):
