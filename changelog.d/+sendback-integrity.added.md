@@ -1,0 +1,1 @@
+New optional `[general] max_sendbacks` setting (default 3, an integer ≥ 1). Gate failures and flaky findings now name the failing tests and the command to reproduce them, gate timeouts keep the tail of the output, and the `gate_flaky` hook gets a `tests` keyword.
