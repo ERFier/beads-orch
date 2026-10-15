@@ -8,16 +8,6 @@ import pytest
 from beads_orch.gitops import gate_script, gate_test_ids
 
 
-def run(tmp_path, setup, command):
-    status = tmp_path / "status"
-    status.write_text("")
-    env = {**os.environ, "ORCH_GATE_STATUS": str(status)}
-    r = subprocess.run(
-        ["bash", "-lc", gate_script(setup, command)], cwd=tmp_path, env=env, capture_output=True
-    )
-    return r.returncode, status.read_text()
-
-
 def test_no_setup_returns_command_unchanged():
     assert gate_script("", "pytest") == "pytest"
     assert gate_script("", "a || b; c") == "a || b; c"
@@ -242,17 +232,6 @@ def _git(path, *args):
 
 
 @pytest.fixture
-def repo(tmp_path):
-    p = tmp_path / "wt"
-    p.mkdir()
-    _git(p, "init", "-q")
-    (p / "a.txt").write_text("a\n")
-    _git(p, "add", "a.txt")
-    _git(p, "commit", "-qm", "init")
-    return p
-
-
-@pytest.fixture
 def cfg(monkeypatch):
     monkeypatch.setattr(C, "gate_shell", ["bash", "-lc"], raising=False)
     monkeypatch.setattr(C, "general", {}, raising=False)
@@ -272,20 +251,6 @@ def test_fingerprint_depends_on_every_part(cfg, monkeypatch):
     first = gitops.gate_fingerprint("", "x")
     monkeypatch.setattr(C, "gate_shell", ["bash -lc"])
     assert first != gitops.gate_fingerprint("", "x")
-
-
-def _gate_calls(monkeypatch):
-    """Spy on gate-shell runs only."""
-    calls = []
-    real = gitops.sh
-
-    def spy(cmd, **kw):
-        if cmd[0] == "bash":
-            calls.append(cmd)
-        return real(cmd, **kw)
-
-    monkeypatch.setattr(gitops, "sh", spy)
-    return calls
 
 
 def _issue(cmd="true"):

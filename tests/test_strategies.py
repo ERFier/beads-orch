@@ -2,8 +2,6 @@ from __future__ import annotations
 
 import pytest
 
-from tests.unit.test_strategies import _utc
-
 
 @pytest.mark.e2e
 def test_unknown_strategy_exits_2(workspace):
@@ -44,11 +42,3 @@ def test_plugin_strategy_is_accepted(workspace):
         encoding="utf-8",
     )
     ws.orch("status")
-
-
-@pytest.fixture
-def cc(monkeypatch):
-    from beads_orch import strategies
-
-    monkeypatch.setattr(strategies, "now_utc", lambda: _utc(2026, 10, 12, 10, 0))
-    return strategies.ClaudeCode()

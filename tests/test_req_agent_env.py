@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
+import sysconfig
 import uuid
+from pathlib import Path
 
 from beads_orch.agents import render
 from beads_orch.config import C
-from tests.unit.test_req_agent_env import PROMPTS, SRC, _load_config, _prepare, _real, _run_once
+from tests.unit.test_req_agent_env import HOOK, PROMPTS, SRC
 
 
 def test_req11_prompts_hide_install(workspace, monkeypatch, tmp_path):
@@ -71,3 +74,62 @@ def test_req12_pipx_path_unchanged_apart_from_data_bin(workspace, monkeypatch, t
     _run_once(ws, env)
     d = json.loads(out.read_text(encoding="utf-8").splitlines()[0])
     assert d["PATH"] == os.pathsep.join([str(ws.sys / ".orchestra" / "bin"), pipx_path])
+
+
+def _real(p):
+    return os.path.normcase(os.path.realpath(p))
+
+
+def _load_config(ws):
+    C.__init__()
+    C.load(ws.sys / "orch.toml")
+
+
+def _prepare(ws, tmp_path, monkeypatch, n=1):
+    """Run n impl tickets whose agent dumps its env and whose gate dumps `env`; return paths."""
+    venv = tmp_path / "fakevenv"
+    (venv / "bin").mkdir(parents=True)
+    scripts = Path(sysconfig.get_path("scripts"))
+    out = tmp_path / "agent-env.jsonl"
+    hook = tmp_path / "hook.py"
+    hook.write_text(HOOK.format(out=str(out)))
+    gate_files = []
+    for i in range(n):
+        gate = tmp_path / f"gate-env{i}.txt"
+        gate_files.append(gate)
+        ws.bd(
+            "csaf-toolkit",
+            "create",
+            f"T{i}",
+            "-t",
+            "task",
+            "-l",
+            "role:impl-simple",
+            "-d",
+            f"TEST: env > {gate}\nFAKE_HOOK: {hook}",
+            "-p",
+            "1",
+        )
+    path = os.pathsep.join(
+        [str(venv / "bin"), str(scripts), os.environ["PATH"], "/opt/x-orch-test"]
+    )
+    env = os.environ | {
+        "VIRTUAL_ENV": str(venv),
+        "PATH": path,
+        "PYTHONPATH": str(SRC.parent),
+        "FOO": "1",
+    }
+    return env, venv, scripts, out, gate_files, path
+
+
+def _run_once(ws, env):
+    r = subprocess.run(
+        [sys.executable, "-m", "beads_orch", "run", "--once"],
+        cwd=ws.sys,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=env,
+    )
+    assert r.returncode == 0, r.stderr
+    return r

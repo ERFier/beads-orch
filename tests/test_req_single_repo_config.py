@@ -9,7 +9,6 @@ import sys
 
 import pytest
 
-from beads_orch.config import C
 from tests.conftest import CONFIG, roles_toml
 
 WRITES = {"create", "update", "close", "reopen", "comment", "label", "dep", "remember"}
@@ -144,9 +143,3 @@ def rewrite(path, text, n):
     path.write_text(text, encoding="utf-8")
     st = path.stat()
     os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + n * 1_000_000_000))
-
-
-@pytest.fixture
-def cfg(tmp_path):
-    yield tmp_path / "orch.toml"
-    C.__init__()

@@ -9,7 +9,7 @@ import sys
 import pytest
 
 from beads_orch.agents import agent_wrapper_files
-from tests.unit.test_agent_wrapper import SRC, WINDOWS, _bin, _orch_run, _ticket
+from tests.unit.test_agent_wrapper import SRC, WINDOWS
 
 
 def test_run_writes_wrapper(workspace):
@@ -71,3 +71,34 @@ def test_only_wrapper_files_present_starts(workspace):
     ws = workspace()
     assert _orch_run(ws).returncode == 0
     assert _orch_run(ws).returncode == 0
+
+
+def _orch_run(ws):
+    return subprocess.run(
+        [sys.executable, "-m", "beads_orch", "run", "--once"],
+        cwd=ws.sys,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=os.environ | {"PYTHONPATH": SRC},
+    )
+
+
+def _bin(ws):
+    return ws.sys / ".orchestra" / "bin"
+
+
+def _ticket(ws):
+    return ws.bd(
+        "csaf-toolkit",
+        "create",
+        "T",
+        "-t",
+        "task",
+        "-l",
+        "role:impl-simple",
+        "-d",
+        "TEST: true",
+        "-p",
+        "1",
+    )["id"]

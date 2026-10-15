@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import os
-import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -16,37 +14,6 @@ SRC = str(Path(beads_orch.__file__).parent.parent)
 WINDOWS = os.name == "nt"
 PY_PART = "interpreter path (sys.executable)"
 DIR_PART = "package directory (beads_orch import path)"
-
-
-def _orch_run(ws):
-    return subprocess.run(
-        [sys.executable, "-m", "beads_orch", "run", "--once"],
-        cwd=ws.sys,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        env=os.environ | {"PYTHONPATH": SRC},
-    )
-
-
-def _bin(ws):
-    return ws.sys / ".orchestra" / "bin"
-
-
-def _ticket(ws):
-    return ws.bd(
-        "csaf-toolkit",
-        "create",
-        "T",
-        "-t",
-        "task",
-        "-l",
-        "role:impl-simple",
-        "-d",
-        "TEST: true",
-        "-p",
-        "1",
-    )["id"]
 
 
 def test_templates_exact_bytes():

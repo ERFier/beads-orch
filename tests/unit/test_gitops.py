@@ -2,27 +2,10 @@
 
 from __future__ import annotations
 
-import subprocess
-from types import SimpleNamespace
-
 import pytest
 
 from beads_orch import gitops
-from tests.test_gitops import TW_KEY, _s, commit, g
-
-
-@pytest.fixture
-def repo(tmp_path, monkeypatch):
-    r = tmp_path / "repo"
-    r.mkdir()
-    g(r, "init", "-q", "-b", "develop")
-    g(r, "config", "user.email", "t@example.com")
-    g(r, "config", "user.name", "T")
-    g(r, "config", "commit.gpgsign", "false")
-    commit(r, "README.md", "one\n", "init")
-    g(r, "checkout", "-q", "-b", "feature/x")
-    monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
-    return r
+from tests.test_gitops import TW_KEY, _s
 
 
 def test_paths_text():
@@ -33,27 +16,6 @@ def test_paths_text():
 
 
 # ---------------------------------------------------------------- send_back
-
-
-@pytest.fixture
-def sb(repo, monkeypatch):
-    calls: dict[str, list] = {
-        "label_rm": [],
-        "label_add": [],
-        "notify": [],
-        "status": [],
-        "role": [],
-    }
-    monkeypatch.setattr(gitops, "label_rm", lambda db, t, lb: calls["label_rm"].append(lb))
-    monkeypatch.setattr(gitops, "label_add", lambda db, t, lb: calls["label_add"].append(lb))
-    monkeypatch.setattr(gitops, "notify", lambda msg, title="": calls["notify"].append(msg))
-    monkeypatch.setattr(gitops, "set_status", lambda db, t, v: calls["status"].append(v))
-    monkeypatch.setattr(gitops, "set_role", lambda db, t, a, b: calls["role"].append((a, b)))
-    monkeypatch.setattr(gitops, "emit", lambda *a, **k: None)
-    monkeypatch.setattr(gitops, "C", SimpleNamespace(general={}))
-    monkeypatch.setattr(gitops, "wt_path", lambda db, tid: str(repo))
-    s = {"index": {}, "tickets": {}, "reviews": {}, "wps": {}}
-    return s, calls
 
 
 def test_kinds_still_exports_needs_human():
@@ -159,43 +121,6 @@ def test_do_merge_non_movable_target_raises_before_update_ref(dm, monkeypatch):
     assert calls["merge_into"] == [] and calls["ensure"] == 0
 
 
-@pytest.fixture
-def integration(repo, tmp_path, monkeypatch):
-    monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
-    monkeypatch.setattr(gitops, "C", SimpleNamespace(wt_root=tmp_path / "worktrees"))
-    calls = {"human": [], "remove": [], "log": []}
-    monkeypatch.setattr(gitops, "needs_human", lambda *a: calls["human"].append(a))
-    monkeypatch.setattr(gitops, "label_rm", lambda *a: calls["remove"].append(a))
-    monkeypatch.setattr(gitops, "log", calls["log"].append)
-    # Keep the main checkout on an unrelated branch, including tracked dirt.
-    g(repo, "checkout", "-q", "-b", "human")
-    rec = {"integration_branch": "feature/x", "epic": "epic", "integration": True}
-    return rec, calls
-
-
-@pytest.fixture
-def ei(repo, monkeypatch):
-    g(repo, "checkout", "-q", "develop")
-    g(repo, "branch", "-D", "feature/x")
-    calls: list[tuple] = []
-    humans: list[tuple] = []
-    real = gitops.git
-    state = {"fail_branch": False}
-
-    def rec_git(*args, cwd, check=True, timeout=None):
-        calls.append(args)
-        if args[0] == "branch" and state["fail_branch"]:
-            return subprocess.CompletedProcess(args, 1, "", "boom")
-        return real(*args, cwd=cwd, check=check, timeout=timeout)
-
-    monkeypatch.setattr(gitops, "git", rec_git)
-    monkeypatch.setattr(gitops, "C", SimpleNamespace(general={}))
-    monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
-    monkeypatch.setattr(gitops, "needs_human", lambda db, tid, why: humans.append((tid, why)))
-    monkeypatch.setattr(gitops, "log", lambda *a, **k: None)
-    return repo, calls, humans, state
-
-
 # ------------------------------------------------------------------ base keyword
 
 
@@ -286,43 +211,3 @@ def test_ticket_worktree_done_record_falls_back_to_base(tw):
 
 
 # ------------------------------------------------------------------ check_changes / do_merge hold
-
-
-@pytest.fixture
-def cc(repo, monkeypatch):
-    """A real repo with feature/x as integration branch; labels and logs recorded."""
-    out = {"removed": [], "labels": [], "logs": [], "ensure": True}
-    monkeypatch.setattr(gitops, "all_dbs", lambda: ["db"])
-    monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
-    monkeypatch.setattr(gitops, "label_rm", lambda db, tid, lab: out["removed"].append((tid, lab)))
-    monkeypatch.setattr(gitops, "issue", lambda db, tid: {"id": tid, "labels": out["labels"]})
-    monkeypatch.setattr(gitops, "log", out["logs"].append)
-
-    def ensure(db, k, rec):
-        if not out["ensure"]:
-            rec["blocked"] = "bad name"
-        return out["ensure"]
-
-    monkeypatch.setattr(gitops, "ensure_integration", ensure)
-
-    def state(**rec):
-        base = {"integration": True, "epic": "db-1", "integration_branch": "feature/x"}
-        return {"specs": {TW_KEY: {**base, **rec}}}
-
-    out["state"] = state
-    return out
-
-
-@pytest.fixture
-def dmh(cc, monkeypatch):
-    monkeypatch.setattr(gitops, "issue", lambda db, tid: {"id": tid, "labels": []})
-    monkeypatch.setattr(gitops, "tstate", lambda s, db, tid: {})
-    monkeypatch.setattr(gitops, "open_issues", lambda db: [])
-    monkeypatch.setattr(gitops, "movable", lambda db, target, s: True)
-
-    def boom(*a, **k):
-        raise AssertionError("must not get here")
-
-    monkeypatch.setattr(gitops, "worktree", boom)
-    monkeypatch.setattr(gitops, "merge_into", boom)
-    return cc

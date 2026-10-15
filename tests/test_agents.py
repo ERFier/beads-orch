@@ -4,20 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch import agents, config
-from beads_orch.config import Config
-from tests.unit.test_agents import TOML, _repo
-
-
-@pytest.fixture
-def cfg(tmp_path, monkeypatch):
-    (tmp_path / "orch.toml").write_text(TOML)
-    (tmp_path / "p").mkdir()
-    c = Config().load(tmp_path / "orch.toml")
-    monkeypatch.setattr(agents, "C", c)
-    monkeypatch.setattr(config, "C", c)
-    return c
-
+from beads_orch import agents
 
 # --- result_path and $RESULT_PATH (ADR-0017) -------------------------------------------------
 
@@ -56,3 +43,11 @@ def test_run_agent_start_line_shows_the_family_default(workspace):
     )["id"]  # fmt: skip
     out = ws.orch("run", "--max", "1")
     assert f"{tid} (csaf-toolkit): starting qwen [claude] (session " in out
+
+
+def _repo(path):
+    import subprocess
+
+    path.mkdir()
+    subprocess.run(["git", "init", "-q", str(path)], check=True)
+    return path

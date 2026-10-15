@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import platform
 import shutil
 import subprocess
 import sys
@@ -18,14 +19,7 @@ from typing import Any
 
 import pytest
 
-from tests.unit.test_fake_bd import (
-    _BIN,
-    _FAKES,
-    _PARITY_PREFIX,
-    _db_snapshot,
-    _native_bd_exe,
-    _run_sequence,
-)
+from tests.unit.test_fake_bd import _BIN, _FAKES, _PARITY_PREFIX
 
 # ── parity helpers ────────────────────────────────────────────────────────────
 
@@ -536,3 +530,97 @@ class TestWorkspaceFixtureSelection:
             encoding="utf-8",
         )
         assert r.returncode == 0, f"Python fallback bd create failed: {r.stderr}"
+
+
+def _native_bd_exe() -> Path | None:
+    """Return the platform-native bd binary path, or None if not present."""
+    sys_map = {"Windows": "windows", "Linux": "linux", "Darwin": "darwin"}
+    arch_map = {"AMD64": "amd64", "x86_64": "amd64", "arm64": "arm64", "aarch64": "arm64"}
+    goos = sys_map.get(platform.system())
+    goarch = arch_map.get(platform.machine())
+    if not goos or not goarch:
+        return None
+    ext = ".exe" if goos == "windows" else ""
+    candidate = _BIN / f"{goos}-{goarch}" / f"bd{ext}"
+    return candidate if candidate.is_file() else None
+
+
+def _run_sequence(bd_cmd: list, beads_dir: Path) -> list[tuple[int, Any]]:
+    """Run the standard parity command sequence; return (exit_code, parsed_stdout) per step.
+
+    The sequence covers: create (with/without --parent), equal priorities, a non-ASCII title,
+    update --status, close, label add/remove, dep add (with/without --type), remember,
+    memories, ready, list, assignee/claim/reopen, list --all/--label-any, and show of a
+    missing id, close with open children, supersede, list --label, and two notes
+    appends followed by an empty append (a no-op) and show.
+    """
+    env = os.environ | {"BEADS_DIR": str(beads_dir)}
+    p = _PARITY_PREFIX
+    commands: list[list[str]] = [
+        ["create", "Alpha", "-p", "2"],
+        ["create", "Beta", "-p", "2"],
+        ["create", "Gamma", "-p", "2"],
+        ["create", "Café ☕", "-p", "1"],  # non-ASCII title, priority 1
+        ["create", "Child", "--parent", f"{p}-001"],  # child of Alpha
+        ["close", f"{p}-001"],  # refused while child is open
+        ["close", f"{p}-001.1"],
+        ["close", f"{p}-001"],
+        ["update", f"{p}-001", "--status", "in_progress"],
+        ["close", f"{p}-002"],
+        ["label", "add", f"{p}-003", "urgent"],
+        ["label", "remove", f"{p}-003", "urgent"],
+        ["dep", "add", f"{p}-003", f"{p}-001"],  # without --type (defaults to blocks)
+        ["dep", "add", f"{p}-003", f"{p}-004", "--type", "relates"],
+        ["remember", "my-note", "--key", "note1"],
+        ["memories"],
+        ["ready"],
+        ["list"],
+        ["update", f"{p}-001", "--assignee", "alice"],
+        ["update", f"{p}-001", "--assignee", ""],
+        ["update", f"{p}-001", "--claim"],
+        ["update", f"{p}-001"],  # no --status: status stays unchanged
+        ["show", f"{p}-001"],
+        ["reopen", f"{p}-002"],  # closed above
+        ["reopen", f"{p}-999"],  # missing id
+        ["close", f"{p}-002"],
+        ["label", "add", f"{p}-004", "urgent"],
+        ["list", "--all"],
+        ["list", "--label-any", "urgent,other"],
+        ["list", "--all", "--label-any", "urgent"],
+        ["list", "--label", "urgent"],
+        ["list", "--all", "--label", "urgent", "--label-any", "urgent,other"],
+        ["supersede", f"{p}-003", "--with", f"{p}-004"],
+        ["show", f"{p}-003"],
+        ["supersede", f"{p}-999", "--with", f"{p}-004"],
+        ["supersede", f"{p}-004", "--with", f"{p}-999"],
+        ["supersede", f"{p}-004"],
+        ["show", f"{p}-999"],  # missing id
+        ["update", f"{p}-001", "--append-notes", "first"],
+        ["update", f"{p}-001", "--append-notes", "second line"],
+        ["update", f"{p}-001", "--append-notes", ""],  # no-op
+        ["show", f"{p}-001"],
+    ]
+    results = []
+    for args in commands:
+        r = subprocess.run(
+            [*bd_cmd, *args],
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        raw = r.stdout.strip()
+        parsed: Any = None
+        if raw:
+            try:
+                parsed = json.loads(raw)
+            except json.JSONDecodeError:
+                parsed = raw
+        results.append((r.returncode, parsed))
+    return results
+
+
+def _db_snapshot(beads_dir: Path) -> tuple[dict, list[str]]:
+    """Return (parsed db.json, insertion-order key list of 'i')."""
+    db = json.loads((beads_dir / "db.json").read_text(encoding="utf-8"))
+    return db, list(db["i"].keys())

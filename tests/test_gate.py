@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+import os
 import subprocess
 
 import pytest
 
 from beads_orch.gitops import gate_script
-from tests.unit.test_gate import _gate_calls, _gate_env, _git, _issue, run
+from tests.unit.test_gate import _gate_env, _git, _issue
 
 
 def test_setup_with_comment_and_env(tmp_path):
@@ -280,3 +281,27 @@ def test_timeout_real_process_keeps_output(monkeypatch):
 
 
 # --- flaky recording (ADR-0013 Decision 4, REQ-51) ---
+
+
+def run(tmp_path, setup, command):
+    status = tmp_path / "status"
+    status.write_text("")
+    env = {**os.environ, "ORCH_GATE_STATUS": str(status)}
+    r = subprocess.run(
+        ["bash", "-lc", gate_script(setup, command)], cwd=tmp_path, env=env, capture_output=True
+    )
+    return r.returncode, status.read_text()
+
+
+def _gate_calls(monkeypatch):
+    """Spy on gate-shell runs only."""
+    calls = []
+    real = gitops.sh
+
+    def spy(cmd, **kw):
+        if cmd[0] == "bash":
+            calls.append(cmd)
+        return real(cmd, **kw)
+
+    monkeypatch.setattr(gitops, "sh", spy)
+    return calls

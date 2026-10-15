@@ -3,30 +3,8 @@
 from __future__ import annotations
 
 import os
-import subprocess
-import sys
-from pathlib import Path
 
 from tests.conftest import SRC, _pinned_pythonpath
-
-
-def _imported_file(tmp_path: Path, env: dict[str, str] | None = None) -> Path:
-    kwargs = {} if env is None else {"env": env}
-    out = subprocess.run(
-        [sys.executable, "-c", "import beads_orch; print(beads_orch.__file__)"],
-        cwd=tmp_path,
-        capture_output=True,
-        text=True,
-        check=True,
-        **kwargs,
-    )
-    return Path(out.stdout.strip()).resolve()
-
-
-def _assert_under_src(imported: Path) -> None:
-    assert imported.is_relative_to(SRC.resolve()), (
-        f"beads_orch imported from {imported}, expected under {SRC.resolve()}"
-    )
 
 
 def test_pinned_pythonpath_none():

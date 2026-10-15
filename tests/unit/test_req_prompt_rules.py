@@ -8,8 +8,6 @@ from pathlib import Path
 import pytest
 
 import beads_orch
-from beads_orch.agents import render
-from beads_orch.config import C
 
 PROMPT_DIR = Path(beads_orch.__file__).parent / "prompts"
 PROMPTS = sorted(PROMPT_DIR.glob("*.md"))
@@ -56,13 +54,6 @@ def _raw(p: Path) -> str:
 
 def _writers() -> list[Path]:
     return [p for p in PROMPTS if "$RESULT_FILE" in _raw(p) or "$ORCH result" in _raw(p)]
-
-
-def _render(workspace, name: str) -> str:
-    ws = workspace()
-    C.__init__()
-    C.load(ws.sys / "orch.toml")
-    return render({"prompt": name}, "csaf-toolkit", TICKET="x-1", RESULT_PATH=RESULT_PATH)
 
 
 def test_req25_a_every_prompt_is_recorded():

@@ -87,14 +87,6 @@ def test_render_result_path_has_no_default(cfg):
 # --- worktree_changed (REQ-73) -------------------------------------------------------------
 
 
-def _repo(path):
-    import subprocess
-
-    path.mkdir()
-    subprocess.run(["git", "init", "-q", str(path)], check=True)
-    return path
-
-
 def test_worktree_changed_fails_closed(tmp_path, monkeypatch):
     import subprocess
 

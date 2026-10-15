@@ -16,16 +16,6 @@ _SYS_MAP = {"Windows": "windows", "Linux": "linux", "Darwin": "darwin"}
 _ARCH_MAP = {"AMD64": "amd64", "x86_64": "amd64", "arm64": "arm64", "aarch64": "arm64"}
 
 
-def _platform_native_dir() -> Path | None:
-    goos = _SYS_MAP.get(platform.system())
-    goarch = _ARCH_MAP.get(platform.machine())
-    if goos and goarch:
-        candidate = FAKES_BIN / f"{goos}-{goarch}"
-        if candidate.is_dir() and os.environ.get("ORCH_TEST_FAKE_BD") != "python":
-            return candidate
-    return None
-
-
 def _platform_native_binary() -> tuple[Path, str] | None:
     """Return (binary_path, rel_name) for this platform, or None if no binary is committed."""
     goos = _SYS_MAP.get(platform.system())

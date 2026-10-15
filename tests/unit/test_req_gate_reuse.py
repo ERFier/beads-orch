@@ -11,18 +11,6 @@ import pytest
 
 from beads_orch import gitops
 from beads_orch.config import C
-from tests.test_req_gate_reuse import _git
-
-
-@pytest.fixture
-def repo(tmp_path):
-    p = tmp_path / "r"
-    p.mkdir()
-    _git(p, "init", "-q")
-    (p / "a.txt").write_text("a\n")
-    _git(p, "add", "a.txt")
-    _git(p, "commit", "-qm", "init")
-    return p
 
 
 @pytest.fixture

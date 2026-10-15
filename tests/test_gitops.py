@@ -324,42 +324,6 @@ def _s():
     return {"index": {}, "tickets": {}, "reviews": {}, "wps": {}}
 
 
-@pytest.fixture
-def dm(monkeypatch):
-    """do_merge with the git and Beads steps replaced by recorders."""
-    calls = {"ensure": 0, "gate": 0, "merge_into": [], "close": [], "update-ref": 0}
-    monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
-    monkeypatch.setattr(gitops, "open_descendants", lambda *a: [])
-    monkeypatch.setattr(gitops, "open_issues", lambda db: [])
-    monkeypatch.setattr(gitops, "issue", lambda db, tid: {"id": tid})
-    monkeypatch.setattr(gitops, "worktree", lambda db, i, st, base=None: ("/wt", "feature/x"))
-    monkeypatch.setattr(gitops, "repo_path", lambda db: "/repo")
-    monkeypatch.setattr(gitops, "_head", lambda path, rev="HEAD": "abc")
-    monkeypatch.setattr(gitops, "label_rm", lambda *a: None)
-    monkeypatch.setattr(gitops, "remove_worktree", lambda *a: None)
-    monkeypatch.setattr(gitops, "emit", lambda *a, **k: None)
-    monkeypatch.setattr(gitops, "bd_close", lambda db, tid, why: calls["close"].append(why))
-
-    def ensure(db, path, base=None):
-        calls["ensure"] += 1
-        return "ok", []
-
-    def gate(*a, **k):
-        calls["gate"] += 1
-        return True, "", "code"
-
-    monkeypatch.setattr(gitops, "ensure_base", ensure)
-    monkeypatch.setattr(gitops, "run_gate", gate)
-    results = []
-
-    def merge_into(db, branch, target):
-        calls["merge_into"].append((branch, target))
-        return results.pop(0)
-
-    monkeypatch.setattr(gitops, "merge_into", merge_into)
-    return calls, results
-
-
 def test_do_merge_commit_during_gate_in_real_worktree_is_moved(repo, monkeypatch):
     advance_develop(repo, "d.txt", "d\n")
     g(repo, "checkout", "-q", "feature/x")
@@ -836,44 +800,6 @@ def test_send_back_without_record_stores_base_of(repo, sb):
 # ------------------------------------------------------------------ ticket_worktree
 
 TW_KEY = "db:openspec/changes/x"
-
-
-@pytest.fixture
-def tw(tmp_path, monkeypatch):
-    """ticket_worktree with a recording `worktree` and a scripted `ensure_integration`."""
-    out = {"worktrees": [], "ensured": [], "ensure_result": True, "sync_result": "ok", "synced": []}
-    monkeypatch.setattr(gitops, "wt_path", lambda db, tid: tmp_path / db / tid)
-    monkeypatch.setattr(
-        gitops,
-        "worktree",
-        lambda db, i, st, base=None: out["worktrees"].append(base) or (tmp_path, "b"),
-    )
-
-    def ensure(db, k, rec):
-        out["ensured"].append(k)
-        return out["ensure_result"]
-
-    def sync(db, k, rec):
-        out["synced"].append(k)
-        return out["sync_result"], []
-
-    monkeypatch.setattr(gitops, "ensure_integration", ensure)
-    monkeypatch.setattr(gitops, "sync_integration", sync)
-    monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
-    out["state"] = lambda **rec: {
-        "tickets": {},
-        "index": {},
-        "specs": {
-            TW_KEY: {
-                "integration": True,
-                "epic": "db-1",
-                "integration_branch": "feature/x",
-                "tickets": {"db-1.1": ["1.1"]},
-                **rec,
-            }
-        },
-    }
-    return out
 
 
 # ------------------------------------------------------------------ check_changes / do_merge hold

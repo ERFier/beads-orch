@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import os
+import platform
 import shutil
 from pathlib import Path
 
 import pytest
 
-from tests.unit.test_conftest import FAKES_BIN, _platform_native_dir
+from tests.unit.test_conftest import _ARCH_MAP, _SYS_MAP, FAKES_BIN
 
 
 def test_native_bd_resolves_into_fakes_bin(workspace):
@@ -51,3 +53,13 @@ def test_req4_fallback_suite_still_runs(workspace, monkeypatch):
     assert not Path(bd_path).resolve().is_relative_to(FAKES_BIN.resolve()), (
         f"Expected bd NOT in {FAKES_BIN} on forced Python fallback, got {bd_path}"
     )
+
+
+def _platform_native_dir() -> Path | None:
+    goos = _SYS_MAP.get(platform.system())
+    goarch = _ARCH_MAP.get(platform.machine())
+    if goos and goarch:
+        candidate = FAKES_BIN / f"{goos}-{goarch}"
+        if candidate.is_dir() and os.environ.get("ORCH_TEST_FAKE_BD") != "python":
+            return candidate
+    return None

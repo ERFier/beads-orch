@@ -6,7 +6,9 @@ import re
 
 import pytest
 
-from tests.unit.test_req_prompt_rules import RESULT_PATH, RULES, _raw, _render, _writers
+from beads_orch.agents import render
+from beads_orch.config import C
+from tests.unit.test_req_prompt_rules import RESULT_PATH, RULES, _raw, _writers
 
 
 @pytest.mark.parametrize("prompt", _writers(), ids=lambda p: p.name)
@@ -24,3 +26,10 @@ def test_req25_extra_snapshot_roots_run_result_without_cd(workspace, prompt):
     rendered = _render(workspace, prompt.name)
     assert "orch-agent result <<'EOF'" in rendered
     assert "cd " not in "".join(re.findall(r".*orch-agent result <<.*", rendered)), prompt.name
+
+
+def _render(workspace, name: str) -> str:
+    ws = workspace()
+    C.__init__()
+    C.load(ws.sys / "orch.toml")
+    return render({"prompt": name}, "csaf-toolkit", TICKET="x-1", RESULT_PATH=RESULT_PATH)
