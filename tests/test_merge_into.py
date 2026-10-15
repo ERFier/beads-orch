@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -139,6 +140,42 @@ def test_dirty_linked_target_unchanged(setup, tmp_path):
     assert not rec.commands("merge") and not rec.commands("update-ref")
 
 
+def test_prunable_target_checkout_holds_merge(setup, tmp_path):
+    repo, old, _, rec = setup
+    checkout = tmp_path / "deleted checkout"
+    g(repo, "worktree", "add", str(checkout), "develop")
+    shutil.rmtree(checkout)
+    before = snapshot(repo)
+    assert "prunable " in g(repo, "worktree", "list", "--porcelain")
+
+    assert gitops.merge_into("db", "feature/x", "develop") == (
+        False,
+        "checkout",
+        f"{checkout} has develop checked out but does not exist; run git worktree prune.",
+    )
+
+    assert g(repo, "rev-parse", "develop") == old
+    assert snapshot(repo) == before
+    assert not rec.commands("status")
+    assert not rec.commands("merge") and not rec.commands("update-ref")
+
+
+def test_newline_worktree_path_cannot_inject_target(setup, tmp_path):
+    repo, _, _, rec = setup
+    checkout = tmp_path / "newline\nbranch refs/heads/develop\ncheckout"
+    g(repo, "worktree", "add", "-b", "docs/newline", str(checkout), "develop")
+    before = snapshot(checkout)
+
+    assert gitops.checkouts_of("db", "develop") == []
+    assert gitops.checkouts_of("db", "docs/newline") == [checkout]
+    assert gitops.merge_into("db", "feature/x", "develop") == (True, "", "")
+
+    assert snapshot(checkout) == before
+    assert len(rec.commands("update-ref")) == 1
+    assert not rec.commands("status") and not rec.commands("merge")
+    assert all(cwd != checkout for _, cwd in rec.calls)
+
+
 def test_untracked_collision_refuses_fast_forward(setup):
     repo, old, _, rec = setup
     g(repo, "checkout", "-q", "develop")
@@ -242,15 +279,15 @@ worktree /matching
 HEAD abc
 branch refs/heads/develop
 
-"""
+""".replace("\n", "\0")
     rec.hook = lambda args, kw: subprocess.CompletedProcess(args, 0, sample, "")
     assert gitops.checkouts_of("db", "develop") == [Path("/locked path"), Path("/matching")]
-    assert rec.calls[0][0] == ("worktree", "list", "--porcelain")
+    assert rec.calls[0][0] == ("worktree", "list", "--porcelain", "-z")
 
 
 def test_multiple_checkouts_refused(setup):
     repo, old, _, rec = setup
-    sample = "".join(f"worktree /{n}\nbranch refs/heads/develop\n\n" for n in ("one", "two"))
+    sample = "".join(f"worktree /{n}\0branch refs/heads/develop\0\0" for n in ("one", "two"))
     rec.hook = lambda args, kw: (
         subprocess.CompletedProcess(args, 0, sample, "") if args[0] == "worktree" else None
     )
