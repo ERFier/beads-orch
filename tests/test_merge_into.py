@@ -343,4 +343,5 @@ def test_main_repo_path(setup, monkeypatch):
     before = snapshot(repo)
     assert gitops.merge_into("db", "feature/x", "develop") == (True, "", "")
     assert snapshot(repo) == before
-    assert all(cwd == repo for _, cwd in rec.calls)
+    assert all(cwd in (repo, repo / ".git") for _, cwd in rec.calls)
+    assert all(cwd == repo / ".git" for args, cwd in rec.calls if args[:2] != ("worktree", "list"))
