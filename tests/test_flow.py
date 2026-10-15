@@ -223,6 +223,9 @@ def test_merge_conflict_on_approve_sends_ticket_back(workspace):
     assert "sent back" in out
     i = ws.issues("csaf-toolkit")[tid]
     assert i["status"] == "open" and "ready-to-merge" not in i["labels"]
+    st = _state_ticket(ws, "csaf-toolkit", tid)
+    assert st["sendbacks"] == 1
+    assert "conflicts in: README." in st["findings"]
 
 
 def test_approve_while_main_on_wrong_branch_holds_ticket(workspace):

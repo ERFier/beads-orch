@@ -408,6 +408,22 @@ def process_review(db, i, role, rc, s):
     tool = _select_tool(s, db, rid, role, rc)
     if tool is None:
         return
+    base_state, conflicts = ensure_base(db, path)
+    if base_state == "conflict":
+        base = base_of(db)
+        s["reviews"].pop(key(db, rid), None)
+        label_rm(db, tid, "awaiting-review")
+        bd_close(db, rid, f"Superseded: {base} conflicts with the branch")
+        if send_back(
+            db,
+            impl,
+            s,
+            f"Merging {base} into {branch} conflicts in: {paths_text(conflicts)}.",
+            path,
+        ):
+            log(f"{tid}: {base} conflicts with the branch, sent back before review")
+        set_status(db, tid, "open")
+        return
     refs = reference_dirs(rc, db)
     set_status(db, rid, "in_progress")
     prompt = (
