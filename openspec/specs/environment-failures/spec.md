@@ -70,10 +70,14 @@ orch SHALL classify an agent run as a tool failure when the tool's program canno
 - **THEN** orch does not crash, the ticket is labeled `needs-human`, and the loop continues
 
 ### Requirement: Environment failures at merge keep the ticket ready
-When `orch approve` or an automatic merge fails for an environment reason, orch SHALL keep the label `ready-to-merge`, add `needs-human`, and notify. Environment reasons are a merge gate that could not start, a main checkout on another branch than the base branch, and uncommitted tracked changes in the main checkout. orch SHALL NOT reopen the ticket, change its role or record a finding for the implementer. Merge conflicts and real gate failures SHALL send the ticket back as before, counted against `max_sendbacks`.
+When `orch approve` or an automatic merge fails for an environment reason, orch SHALL keep the label `ready-to-merge`, add `needs-human`, and notify. Environment reasons are a merge gate that could not start, and uncommitted tracked changes in a working copy that has the merge target checked out. A main checkout on another branch SHALL NOT be an environment reason. orch SHALL NOT reopen the ticket, change its role or record a finding for the implementer. Merge conflicts and real gate failures SHALL send the ticket back as before, counted against `max_sendbacks`.
 
 #### Scenario: Main checkout on another branch
-- **WHEN** an approved ticket is merged while the main checkout is on `docs/x`
+- **WHEN** an approved ticket is merged into `develop` while the main checkout is on `docs/x`
+- **THEN** the ticket is merged, and the main checkout stays on `docs/x` unchanged
+
+#### Scenario: Target checked out with changes
+- **WHEN** an approved ticket is merged into `develop` while the main checkout is on `develop` with an uncommitted change to a tracked file
 - **THEN** the ticket stays `ready-to-merge`, gets `needs-human`, and its role and findings are unchanged
 
 #### Scenario: Merge gate cannot start
