@@ -13,11 +13,10 @@ import subprocess
 from . import openspec
 from .beads import set_status
 from .config import C
-from .gitops import commit_all, merge_or_hold, worktree
+from .gitops import commit_all, merge_or_hold, ticket_worktree
 from .hooks import kind
 from .kinds import needs_human
 from .specs import spec_ref
-from .state import tstate
 from .util import git, log, sh
 
 DEFAULT_ARCHIVE = "openspec archive {name} --yes"
@@ -35,7 +34,7 @@ def _run(cmd, cwd):
 
 @kind("openspec-archive")
 def process_archive(db, i, role, rc, s):
-    tid, st = i["id"], tstate(s, db, i["id"])
+    tid = i["id"]
     ref = spec_ref(i, db)
     if not ref or ref.repo != db:
         return needs_human(db, tid, "archive ticket without a Spec: line for this repo")
@@ -43,8 +42,11 @@ def process_archive(db, i, role, rc, s):
         name = openspec.change_name(ref.path)
     except ValueError as e:
         return needs_human(db, tid, str(e))
+    got = ticket_worktree(db, i, s)
+    if got is None:
+        return
     set_status(db, tid, "in_progress")
-    path, branch = worktree(db, i, st)
+    path, branch = got
     folder = path / ref.path
     if not (folder / openspec.MARKER).exists():
         set_status(db, tid, "open")

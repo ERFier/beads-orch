@@ -345,7 +345,7 @@ def dm(monkeypatch):
     monkeypatch.setattr(gitops, "open_descendants", lambda *a: [])
     monkeypatch.setattr(gitops, "open_issues", lambda db: [])
     monkeypatch.setattr(gitops, "issue", lambda db, tid: {"id": tid})
-    monkeypatch.setattr(gitops, "worktree", lambda db, i, st: ("/wt", "feature/x"))
+    monkeypatch.setattr(gitops, "worktree", lambda db, i, st, base=None: ("/wt", "feature/x"))
     monkeypatch.setattr(gitops, "repo_path", lambda db: "/repo")
     monkeypatch.setattr(gitops, "_head", lambda path, rev="HEAD": "abc")
     monkeypatch.setattr(gitops, "label_rm", lambda *a: None)
@@ -353,7 +353,7 @@ def dm(monkeypatch):
     monkeypatch.setattr(gitops, "emit", lambda *a, **k: None)
     monkeypatch.setattr(gitops, "bd_close", lambda db, tid, why: calls["close"].append(why))
 
-    def ensure(db, path):
+    def ensure(db, path, base=None):
         calls["ensure"] += 1
         return "ok", []
 
@@ -418,8 +418,8 @@ def test_do_merge_commit_during_gate_in_real_worktree_is_moved(repo, monkeypatch
     monkeypatch.setattr(gitops, "open_descendants", lambda *a: [])
     monkeypatch.setattr(gitops, "open_issues", lambda db: [])
     monkeypatch.setattr(gitops, "issue", lambda db, tid: {"id": tid})
-    monkeypatch.setattr(gitops, "worktree", lambda db, i, st: (str(wt), "feature/x"))
-    monkeypatch.setattr(gitops, "ensure_base", lambda db, path: ("ok", []))
+    monkeypatch.setattr(gitops, "worktree", lambda db, i, st, base=None: (str(wt), "feature/x"))
+    monkeypatch.setattr(gitops, "ensure_base", lambda db, path, base=None: ("ok", []))
 
     def gate(*a, **k):
         commit(wt, "late.txt", "late\n", "late")
@@ -437,7 +437,7 @@ def test_do_merge_second_base_check_conflict(dm, monkeypatch):
     calls, results = dm
     results.append((False, "conflict", "target moved"))
     seen = iter([("ok", []), ("conflict", ["a.txt"])])
-    monkeypatch.setattr(gitops, "ensure_base", lambda db, path: next(seen))
+    monkeypatch.setattr(gitops, "ensure_base", lambda db, path, base=None: next(seen))
     ok, why, kind = gitops.do_merge("db", "t-1", _s())
     assert (ok, kind) == (False, "conflict") and "a.txt" in why
 
@@ -905,3 +905,200 @@ def test_send_back_without_record_stores_base_of(repo, sb):
     assert gitops.send_back("db", ISSUE, s, "why") is True
     develop = g(repo, "rev-parse", "develop").stdout.strip()
     assert gitops.tstate(s, "db", "t-1")["sent_back"]["base"] == develop
+
+
+# ------------------------------------------------------------------ ticket_worktree
+
+TW_KEY = "db:openspec/changes/x"
+
+
+@pytest.fixture
+def tw(tmp_path, monkeypatch):
+    """ticket_worktree with a recording `worktree` and a scripted `ensure_integration`."""
+    out = {"worktrees": [], "ensured": [], "ensure_result": True, "sync_result": "ok", "synced": []}
+    monkeypatch.setattr(gitops, "wt_path", lambda db, tid: tmp_path / db / tid)
+    monkeypatch.setattr(
+        gitops,
+        "worktree",
+        lambda db, i, st, base=None: out["worktrees"].append(base) or (tmp_path, "b"),
+    )
+
+    def ensure(db, k, rec):
+        out["ensured"].append(k)
+        return out["ensure_result"]
+
+    def sync(db, k, rec):
+        out["synced"].append(k)
+        return out["sync_result"], []
+
+    monkeypatch.setattr(gitops, "ensure_integration", ensure)
+    monkeypatch.setattr(gitops, "sync_integration", sync)
+    monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
+    out["state"] = lambda **rec: {
+        "tickets": {},
+        "index": {},
+        "specs": {
+            TW_KEY: {
+                "integration": True,
+                "epic": "db-1",
+                "integration_branch": "feature/x",
+                "tickets": {"db-1.1": ["1.1"]},
+                **rec,
+            }
+        },
+    }
+    return out
+
+
+def test_ticket_worktree_member_ensures_branch_then_uses_it(tw):
+    assert gitops.ticket_worktree("db", {"id": "db-1.1"}, tw["state"]()) is not None
+    assert tw["ensured"] == [TW_KEY] and tw["synced"] == [TW_KEY]
+    assert tw["worktrees"] == ["feature/x"]
+
+
+@pytest.mark.parametrize("result", ["conflict", "retry"])
+def test_ticket_worktree_none_when_sync_integration_does_not_finish(tw, result):
+    tw["sync_result"] = result
+    assert gitops.ticket_worktree("db", {"id": "db-1.1"}, tw["state"]()) is None
+    assert tw["synced"] == [TW_KEY] and tw["worktrees"] == []
+
+
+def test_ticket_worktree_existing_worktree_skips_ensure(tw, tmp_path):
+    (tmp_path / "db" / "db-1.1").mkdir(parents=True)
+    assert gitops.ticket_worktree("db", {"id": "db-1.1"}, tw["state"]()) is not None
+    assert tw["ensured"] == [] and tw["worktrees"] == ["feature/x"]
+
+
+def test_ticket_worktree_without_change_uses_base(tw):
+    assert gitops.ticket_worktree("db", {"id": "db-9"}, tw["state"]()) is not None
+    assert tw["ensured"] == [] and tw["worktrees"] == ["develop"]
+
+
+def test_ticket_worktree_none_for_blocked_record(tw):
+    assert gitops.ticket_worktree("db", {"id": "db-1.1"}, tw["state"](blocked="why")) is None
+    assert tw["ensured"] == [] and tw["worktrees"] == []
+
+
+def test_ticket_worktree_none_for_conflicting_change(tw):
+    assert gitops.ticket_worktree("db", {"id": "db-1.1"}, tw["state"](conflict="x")) is None
+    assert tw["worktrees"] == []
+
+
+def test_ticket_worktree_none_when_ensure_integration_fails(tw):
+    tw["ensure_result"] = False
+    assert gitops.ticket_worktree("db", {"id": "db-1.1"}, tw["state"]()) is None
+    assert tw["ensured"] == [TW_KEY] and tw["worktrees"] == []
+
+
+def test_ticket_worktree_done_record_falls_back_to_base(tw):
+    assert gitops.ticket_worktree("db", {"id": "db-1.1"}, tw["state"](done=True)) is not None
+    assert tw["worktrees"] == ["develop"]
+
+
+# ------------------------------------------------------------------ check_changes / do_merge hold
+
+
+@pytest.fixture
+def cc(repo, monkeypatch):
+    """A real repo with feature/x as integration branch; labels and logs recorded."""
+    out = {"removed": [], "labels": [], "logs": [], "ensure": True}
+    monkeypatch.setattr(gitops, "all_dbs", lambda: ["db"])
+    monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
+    monkeypatch.setattr(gitops, "label_rm", lambda db, tid, lab: out["removed"].append((tid, lab)))
+    monkeypatch.setattr(gitops, "issue", lambda db, tid: {"id": tid, "labels": out["labels"]})
+    monkeypatch.setattr(gitops, "log", out["logs"].append)
+
+    def ensure(db, k, rec):
+        if not out["ensure"]:
+            rec["blocked"] = "bad name"
+        return out["ensure"]
+
+    monkeypatch.setattr(gitops, "ensure_integration", ensure)
+
+    def state(**rec):
+        base = {"integration": True, "epic": "db-1", "integration_branch": "feature/x"}
+        return {"specs": {TW_KEY: {**base, **rec}}}
+
+    out["state"] = state
+    return out
+
+
+def test_check_changes_clears_conflict_only_when_base_is_an_ancestor(repo, cc):
+    advance_develop(repo, "other.txt", "x\n")
+    s = cc["state"](conflict=["README.md"])
+    gitops.check_changes(s)
+    assert s["specs"][TW_KEY]["conflict"] == ["README.md"] and cc["removed"] == []
+    g(repo, "merge", "-q", "--no-edit", "develop")
+    gitops.check_changes(s)
+    assert "conflict" not in s["specs"][TW_KEY]
+    assert cc["removed"] == [("db-1", "needs-human")]
+
+
+def test_check_changes_ignores_conflict_without_branch_and_other_records(cc):
+    s = cc["state"](conflict=["a"], integration_branch=None)
+    s["specs"]["db:p/y"] = {"integration": True, "done": True, "epic": "db-2", "blocked": "x"}
+    s["specs"]["db:p/z"] = {"integration": False, "epic": "db-3", "blocked": "x"}
+    s["specs"]["db:p/w"] = {"integration": True}
+    s["specs"]["gone:p/v"] = {"integration": True, "epic": "g-1", "conflict": ["a"]}
+    gitops.check_changes(s)
+    assert s["specs"][TW_KEY]["conflict"] == ["a"] and cc["removed"] == []
+
+
+def test_check_changes_blocked_waits_while_epic_needs_human(cc):
+    cc["labels"] = ["needs-human"]
+    s = cc["state"](blocked="why")
+    gitops.check_changes(s)
+    assert s["specs"][TW_KEY]["blocked"] == "why"
+
+
+def test_check_changes_blocked_released_with_a_usable_name(cc):
+    s = cc["state"](blocked="why")
+    gitops.check_changes(s)
+    assert "blocked" not in s["specs"][TW_KEY] and s["specs"][TW_KEY]["integration"] is True
+
+
+def test_check_changes_blocked_with_invalid_name_drops_the_integration_branch(cc):
+    cc["ensure"] = False
+    s = cc["state"](blocked="why")
+    gitops.check_changes(s)
+    rec = s["specs"][TW_KEY]
+    assert "blocked" not in rec and "integration" not in rec
+    assert cc["removed"] == [("db-1", "needs-human")]
+    assert cc["logs"] == [f"{TW_KEY}: no integration branch; the change uses develop"]
+
+
+def test_check_changes_blocked_keeps_record_when_branch_creation_fails(cc, monkeypatch):
+    monkeypatch.setattr(gitops, "ensure_integration", lambda db, k, rec: False)
+    s = cc["state"](blocked="why")
+    gitops.check_changes(s)
+    assert s["specs"][TW_KEY]["integration"] is True and "blocked" not in s["specs"][TW_KEY]
+
+
+@pytest.fixture
+def dmh(cc, monkeypatch):
+    monkeypatch.setattr(gitops, "issue", lambda db, tid: {"id": tid, "labels": []})
+    monkeypatch.setattr(gitops, "tstate", lambda s, db, tid: {})
+    monkeypatch.setattr(gitops, "open_issues", lambda db: [])
+    monkeypatch.setattr(gitops, "movable", lambda db, target, s: True)
+
+    def boom(*a, **k):
+        raise AssertionError("must not get here")
+
+    monkeypatch.setattr(gitops, "worktree", boom)
+    monkeypatch.setattr(gitops, "merge_into", boom)
+    return cc
+
+
+@pytest.mark.parametrize("rec", [{"conflict": ["a"]}, {"blocked": "why"}])
+def test_do_merge_of_a_held_member_waits_with_kind_change(dmh, rec):
+    s = dmh["state"](tickets={"db-1.1": ["1.1"]}, **rec)
+    ok, why, kind = gitops.do_merge("db", "db-1.1", s, "feature/x")
+    assert (ok, kind) == (False, "change") and TW_KEY in why
+
+
+@pytest.mark.parametrize(("sync", "kind"), [("conflict", "change"), ("retry", "moved")])
+def test_do_merge_of_a_member_stops_when_sync_does_not_finish(dmh, monkeypatch, sync, kind):
+    monkeypatch.setattr(gitops, "sync_integration", lambda db, k, rec: (sync, []))
+    s = dmh["state"](tickets={"db-1.1": ["1.1"]})
+    ok, _, got = gitops.do_merge("db", "db-1.1", s, "feature/x")
+    assert (ok, got) == (False, kind)

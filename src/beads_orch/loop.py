@@ -28,8 +28,15 @@ from .beads import (
     role_of,
     set_status,
 )
-from .config import C, all_dbs, key, level_of, role_tools
-from .gitops import do_merge, ensure_excludes, route_merge_failure
+from .config import C, all_dbs, base_of, key, level_of, role_tools
+from .gitops import (
+    check_changes,
+    do_merge,
+    ensure_excludes,
+    held_change,
+    route_merge_failure,
+    ticket_base,
+)
 from .hooks import KINDS, emit, load_plugins
 from .kinds import choose_tool
 from .notify import notify
@@ -216,6 +223,7 @@ def notify_human_tasks(s):
 
 
 _HELD: dict[tuple[str, str], tuple[str, ...]] = {}
+_CHANGE_HELD: dict[tuple[str, str], str] = {}
 
 
 _WAITING: dict[tuple[str, ...], tuple[str, ...]] = {}
@@ -238,7 +246,11 @@ def _until_text(until) -> str:
     return until.astimezone().strftime("%H:%M")
 
 
-def next_ticket(paused: frozenset[str] = frozenset(), paused_until: dict | None = None):
+def next_ticket(
+    paused: frozenset[str] = frozenset(),
+    paused_until: dict | None = None,
+    s: dict | None = None,
+):
     for db in all_dbs():
         opened: list[dict] | None = None
         for r in ready(db):
@@ -276,23 +288,33 @@ def next_ticket(paused: frozenset[str] = frozenset(), paused_until: dict | None 
                             log(f"{i['id']}: held by open sub-tickets: {shown}")
                         continue
                     _HELD.pop((db, i["id"]), None)
+                held = held_change(db, i["id"], s) if s is not None else None
+                if held is not None:
+                    if _CHANGE_HELD.get((db, i["id"])) != held[0]:
+                        _CHANGE_HELD[(db, i["id"])] = held[0]
+                        log(f"{i['id']}: held by change {held[0]}")
+                    continue
+                _CHANGE_HELD.pop((db, i["id"]), None)
                 return db, i, role
     return None, None, None
 
 
 def _merge_pending_ready(s):
-    """Merge ready-to-merge tickets in repos with require_approval = false."""
+    """Merge ready-to-merge tickets in repos with require_approval = false, and members of an
+    integration change in any repo (their merge needs no approval)."""
     for db in all_dbs():
-        if C.repos[db].get("require_approval", True):
-            continue
+        approval = C.repos[db].get("require_approval", True)
         for x in open_issues(db):
             if not has_label(db, x, "ready-to-merge"):
                 continue
             tid = x["id"]
-            i = issue(db, tid)
-            if "needs-human" in labels(i):
+            target = ticket_base(db, x, s)
+            if approval and target == base_of(db):
                 continue
-            ok, why, kind = do_merge(db, tid, s)
+            i = issue(db, tid)
+            if "needs-human" in labels(i) or held_change(db, tid, s) is not None:
+                continue
+            ok, why, kind = do_merge(db, tid, s, target)
             if not ok:
                 route_merge_failure(db, i, s, why, kind)
 
@@ -358,11 +380,12 @@ def run(once=False, max_tickets=None):
             paused_until = {p: _until_text(e["until"]) for p, e in active.items()}
             sync_work_packages(s)
             specs.sync_specs(s)
+            check_changes(s)
             notify_human_tasks(s)
             save_state(s)
             _merge_pending_ready(s)
             save_state(s)
-            db, i, role = next_ticket(frozenset(active), paused_until)
+            db, i, role = next_ticket(frozenset(active), paused_until, s)
             if not i:
                 if once or stop_requested[0]:
                     break
