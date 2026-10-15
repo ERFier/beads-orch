@@ -221,6 +221,16 @@ def test_second_approve_of_a_merged_change_merges_nothing(workspace, calls):
 
 def _full_flow(ws, calls):
     glog, develop, epic = _approve_flow(ws, calls)
+    # a human commit on develop (real git, not recorded) makes sync_integration publish
+    repo = ws.root / REPO
+    n = subprocess.run(
+        [REAL_GIT, "commit-tree", "develop^{tree}", "-p", "develop", "-m", "human"],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    subprocess.run([REAL_GIT, "update-ref", "refs/heads/develop", n], cwd=repo, check=True)
     ws.orch("approve", epic["id"])
     ws.orch("run", "--once")
     return epic["id"]
@@ -239,6 +249,7 @@ def test_req101_a_only_orchs_targets_move_by_compare_and_swap(workspace, calls):
         assert len(ids) == 2, a
         seen.update(refs)
     assert seen == {"refs/heads/develop", f"refs/heads/{BRANCH}"}
+    assert any(f"orch: merge develop into {BRANCH}" in a for a in updates)
 
 
 def test_req101_a_no_force_reset_push_or_checkout(workspace, calls):
