@@ -818,3 +818,68 @@ def movable(db: str, target: str, s: dict) -> bool:
         k.startswith(f"{db}:") and not rec.get("done") and rec.get("integration_branch") == target
         for k, rec in (s.get("specs") or {}).items()
     )
+
+
+def _change_worktree(db: str, name: str) -> Path:
+    """Temporary integration worktree, confined to this repo's worktree directory."""
+    root = C.wt_root / db
+    path = root / ("_change-" + name.replace("/", "-"))
+    if not path.resolve().is_relative_to(root.resolve()):
+        raise ValueError(f"Integration worktree escapes {root}: {path}")
+    return path
+
+
+def sync_integration(db: str, k: str, rec: dict) -> tuple[str, list[str]]:
+    """Merge the base in a detached worktree, publishing only to this open record's branch."""
+    base, name = base_of(db), rec["integration_branch"]
+    rp = repo_path(db)
+    base_ref, name_ref = f"refs/heads/{base}", f"refs/heads/{name}"
+    if git("merge-base", "--is-ancestor", base_ref, name_ref, cwd=rp, check=False).returncode == 0:
+        if rec.get("conflict"):
+            del rec["conflict"]
+            label_rm(db, rec["epic"], "needs-human")
+            log(f"{k}: base conflict resolved")
+        return "ok", []
+    old = git("rev-parse", name_ref, cwd=rp).stdout.strip()
+    path = _change_worktree(db, name)
+    try:
+        if path.exists():
+            git("worktree", "remove", "--force", str(path), cwd=rp, check=False)
+            git("worktree", "prune", cwd=rp)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        git("worktree", "add", "--detach", str(path), name_ref, cwd=rp)
+        r = git(
+            "merge",
+            "--no-edit",
+            "-m",
+            f"Merge branch '{base}' into {name}",
+            base_ref,
+            cwd=path,
+            check=False,
+        )
+        if r.returncode:
+            paths = unmerged_paths(path)
+            git("merge", "--abort", cwd=path, check=False)
+            if rec.get("conflict") != paths:
+                rec["conflict"] = paths
+                needs_human(
+                    db,
+                    rec["epic"],
+                    f"Merging {base} into {name} conflicts in: {paths_text(paths)}. "
+                    f"Merge it into {name} by hand; orch continues when {name} contains {base}.",
+                )
+            return "conflict", paths
+        new = git("rev-parse", "HEAD", cwd=path).stdout.strip()
+        if rec.get("integration_branch") != name or rec.get("done") or not k.startswith(f"{db}:"):
+            raise ValueError(f"Integration branch is not movable: {name}")
+        ok, kind, why = _move_branch(db, name, new, old, msg=f"orch: merge {base} into {name}")
+        if ok:
+            return "merged", []
+        if kind == "env":
+            log(f"{k}: base merge could not be published: {why}")
+        return "retry", []
+    finally:
+        try:
+            git("worktree", "remove", "--force", str(path), cwd=rp)
+        except (OSError, subprocess.SubprocessError) as e:
+            log(f"{k}: temporary worktree {path} not removed: {e}")

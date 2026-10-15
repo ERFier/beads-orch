@@ -317,6 +317,274 @@ def test_kinds_still_exports_needs_human():
 
 
 @pytest.fixture
+def integration(repo, tmp_path, monkeypatch):
+    monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
+    monkeypatch.setattr(gitops, "C", SimpleNamespace(wt_root=tmp_path / "worktrees"))
+    calls = {"human": [], "remove": [], "log": []}
+    monkeypatch.setattr(gitops, "needs_human", lambda *a: calls["human"].append(a))
+    monkeypatch.setattr(gitops, "label_rm", lambda *a: calls["remove"].append(a))
+    monkeypatch.setattr(gitops, "log", calls["log"].append)
+    # Keep the main checkout on an unrelated branch, including tracked dirt.
+    g(repo, "checkout", "-q", "-b", "human")
+    rec = {"integration_branch": "feature/x", "epic": "epic", "integration": True}
+    return rec, calls
+
+
+def integration_advance(repo):
+    g(repo, "checkout", "-q", "feature/x")
+    commit(repo, "a.py", "feature\n")
+    advance_develop(repo, "b.py", "base\n")
+    g(repo, "checkout", "-q", "human")
+
+
+def assert_integration_cleanup(repo):
+    path = gitops._change_worktree("db", "feature/x")
+    assert not path.exists()
+    assert not has_merge_head(repo)
+    assert not list((repo / ".git").rglob("MERGE_HEAD"))
+    assert str(path) not in g(repo, "worktree", "list", "--porcelain").stdout
+
+
+@pytest.mark.parametrize("conflict", [False, True])
+def test_sync_integration_already_contains_base(repo, integration, conflict):
+    rec, calls = integration
+    if conflict:
+        rec["conflict"] = ["a.py"]
+    assert gitops.sync_integration("db", "db:change", rec) == ("ok", [])
+    assert "conflict" not in rec
+    assert calls["remove"] == ([("db", "epic", "needs-human")] if conflict else [])
+    assert calls["log"] == (["db:change: base conflict resolved"] if conflict else [])
+    assert calls["human"] == []
+    assert not gitops.C.wt_root.exists()
+
+
+def test_sync_integration_merges_in_detached_worktree(repo, integration, monkeypatch):
+    rec, calls = integration
+    integration_advance(repo)
+    old = g(repo, "rev-parse", "feature/x").stdout.strip()
+    base = g(repo, "rev-parse", "develop").stdout.strip()
+    head = g(repo, "rev-parse", "HEAD").stdout
+    (repo / "README.md").write_text("human work\n")
+    status = g(repo, "status", "--porcelain").stdout
+    real = gitops.git
+    merges = []
+
+    def spy(*args, **kw):
+        if args[0] == "merge":
+            path = gitops._change_worktree("db", "feature/x")
+            assert kw["cwd"] == path
+            assert g(path, "symbolic-ref", "-q", "HEAD").returncode != 0
+            merges.append(args)
+        return real(*args, **kw)
+
+    monkeypatch.setattr(gitops, "git", spy)
+    assert gitops.sync_integration("db", "db:change", rec) == ("merged", [])
+    assert merges == [
+        ("merge", "--no-edit", "-m", "Merge branch 'develop' into feature/x", "refs/heads/develop")
+    ]
+    assert g(repo, "log", "-1", "--format=%P", "feature/x").stdout.split() == [old, base]
+    assert g(repo, "reflog", "-1", "--format=%gs", "feature/x").stdout.strip() == (
+        "orch: merge develop into feature/x"
+    )
+    assert g(repo, "rev-parse", "HEAD").stdout == head
+    assert g(repo, "status", "--porcelain").stdout == status
+    assert (repo / "README.md").read_text() == "human work\n"
+    assert calls["human"] == calls["remove"] == []
+    assert_integration_cleanup(repo)
+
+
+def test_sync_integration_conflict_deduplicates(repo, integration, monkeypatch):
+    rec, calls = integration
+    g(repo, "checkout", "-q", "feature/x")
+    commit(repo, "a.py", "initial\n")
+    g(repo, "branch", "-f", "develop", "HEAD")
+    commit(repo, "a.py", "feature\n")
+    advance_develop(repo, "a.py", "base\n")
+    g(repo, "checkout", "-q", "human")
+    old = g(repo, "rev-parse", "feature/x").stdout
+    real = gitops.git
+    merges = []
+
+    def spy(*args, **kw):
+        if args[0] == "merge":
+            assert kw["cwd"] == gitops._change_worktree("db", "feature/x")
+            merges.append(args)
+        return real(*args, **kw)
+
+    monkeypatch.setattr(gitops, "git", spy)
+    for _ in range(2):
+        assert gitops.sync_integration("db", "db:change", rec) == ("conflict", ["a.py"])
+        assert rec["conflict"] == ["a.py"]
+        assert g(repo, "rev-parse", "feature/x").stdout == old
+        assert_integration_cleanup(repo)
+    assert merges.count(("merge", "--abort")) == 2
+    assert calls["human"] == [
+        (
+            "db",
+            "epic",
+            "Merging develop into feature/x conflicts in: a.py. "
+            "Merge it into feature/x by hand; orch continues when feature/x contains develop.",
+        )
+    ]
+    assert calls["remove"] == []
+
+
+def test_sync_integration_concurrent_commit_retries(repo, integration, monkeypatch):
+    rec, calls = integration
+    integration_advance(repo)
+    real_move = gitops._move_branch
+    injected = []
+
+    def move(db, name, new, old, **kw):
+        # A human publishes another commit after the detached merge was built.
+        tree = g(repo, "rev-parse", f"{old}^{{tree}}").stdout.strip()
+        head = g(repo, "commit-tree", tree, "-p", old, "-m", "human commit").stdout.strip()
+        assert g(repo, "update-ref", f"refs/heads/{name}", head, old).returncode == 0
+        injected.append(head)
+        return real_move(db, name, new, old, **kw)
+
+    monkeypatch.setattr(gitops, "_move_branch", move)
+    assert gitops.sync_integration("db", "db:change", rec) == ("retry", [])
+    assert g(repo, "rev-parse", "feature/x").stdout.strip() == injected[0]
+    assert calls["human"] == calls["remove"] == []
+    assert_integration_cleanup(repo)
+
+
+@pytest.mark.parametrize("kind", ["checkout", "env"])
+def test_sync_integration_publish_failure_retries(repo, integration, monkeypatch, kind):
+    rec, calls = integration
+    integration_advance(repo)
+    old = g(repo, "rev-parse", "feature/x").stdout
+    monkeypatch.setattr(gitops, "_move_branch", lambda *a, **kw: (False, kind, "unavailable"))
+    assert gitops.sync_integration("db", "db:change", rec) == ("retry", [])
+    assert g(repo, "rev-parse", "feature/x").stdout == old
+    assert calls["human"] == calls["remove"] == []
+    assert bool(calls["log"]) == (kind == "env")
+    if kind == "env":
+        assert "unavailable" in calls["log"][0]
+    assert_integration_cleanup(repo)
+
+
+def test_sync_integration_dirty_target_checkout_retries(repo, integration):
+    rec, calls = integration
+    integration_advance(repo)
+    g(repo, "checkout", "-q", "feature/x")
+    old = g(repo, "rev-parse", "HEAD").stdout
+    (repo / "a.py").write_text("human work\n")
+    status = g(repo, "status", "--porcelain").stdout
+
+    assert gitops.sync_integration("db", "db:change", rec) == ("retry", [])
+    assert g(repo, "rev-parse", "HEAD").stdout == old
+    assert g(repo, "status", "--porcelain").stdout == status
+    assert (repo / "a.py").read_text() == "human work\n"
+    assert calls["human"] == calls["remove"] == []
+    assert_integration_cleanup(repo)
+
+
+def test_sync_integration_removes_leftover(repo, integration, monkeypatch):
+    rec, _ = integration
+    integration_advance(repo)
+    path = gitops._change_worktree("db", "feature/x")
+    path.parent.mkdir(parents=True)
+    assert g(repo, "worktree", "add", "--detach", str(path), "feature/x").returncode == 0
+    (path / "crash.txt").write_text("left over")
+    real = gitops.git
+    commands = []
+
+    def spy(*args, **kw):
+        commands.append(args)
+        if args[:2] == ("worktree", "add"):
+            assert not path.exists()
+        return real(*args, **kw)
+
+    monkeypatch.setattr(gitops, "git", spy)
+    assert gitops.sync_integration("db", "db:change", rec) == ("merged", [])
+    assert (
+        commands.index(("worktree", "remove", "--force", str(path)))
+        < commands.index(("worktree", "prune"))
+        < commands.index(("worktree", "add", "--detach", str(path), "refs/heads/feature/x"))
+    )
+    assert_integration_cleanup(repo)
+
+
+@pytest.mark.parametrize("error", [OSError("denied"), subprocess.CalledProcessError(1, "git")])
+def test_sync_integration_cleanup_failure_logged(repo, integration, monkeypatch, error):
+    rec, calls = integration
+    integration_advance(repo)
+    real = gitops.git
+
+    def fail_remove(*args, **kw):
+        if args[:2] == ("worktree", "remove"):
+            raise error
+        return real(*args, **kw)
+
+    monkeypatch.setattr(gitops, "git", fail_remove)
+    assert gitops.sync_integration("db", "db:change", rec) == ("merged", [])
+    assert "not removed" in calls["log"][0]
+    # The next pass can remove this registered leftover and merge a newer base.
+    monkeypatch.setattr(gitops, "git", real)
+    g(repo, "checkout", "-q", "develop")
+    commit(repo, "later.py", "later\n")
+    g(repo, "checkout", "-q", "human")
+    assert gitops.sync_integration("db", "db:change", rec) == ("merged", [])
+    assert_integration_cleanup(repo)
+
+
+@pytest.mark.parametrize("invalid", ["done", "repo", "changed"])
+def test_sync_integration_rejects_unowned_record(repo, integration, monkeypatch, invalid):
+    rec, calls = integration
+    integration_advance(repo)
+    if invalid == "done":
+        rec["done"] = True
+    key = "other:change" if invalid == "repo" else "db:change"
+    if invalid == "changed":
+        real = gitops.git
+
+        def mutate(*args, **kw):
+            result = real(*args, **kw)
+            if args == ("rev-parse", "HEAD"):
+                rec["integration_branch"] = "foreign"
+            return result
+
+        monkeypatch.setattr(gitops, "git", mutate)
+    old = g(repo, "rev-parse", "feature/x").stdout
+    monkeypatch.setattr(gitops, "_move_branch", lambda *a, **kw: pytest.fail("published"))
+    with pytest.raises(ValueError, match="not movable"):
+        gitops.sync_integration("db", key, rec)
+    assert g(repo, "rev-parse", "feature/x").stdout == old
+    assert calls["human"] == calls["remove"] == []
+    assert_integration_cleanup(repo)
+
+
+def test_change_worktree_confines_symlinks(tmp_path, integration):
+    root = gitops.C.wt_root / "db"
+    root.mkdir(parents=True)
+    path = root / "_change-feature-x"
+    assert gitops._change_worktree("db", "feature/x") == path
+    path.symlink_to(tmp_path, target_is_directory=True)
+    with pytest.raises(ValueError, match="escapes"):
+        gitops._change_worktree("db", "feature/x")
+
+
+def test_sync_integration_rejects_escaped_worktree(repo, integration, tmp_path, monkeypatch):
+    rec, _ = integration
+    integration_advance(repo)
+    path = gitops._change_worktree("db", "feature/x")
+    path.parent.mkdir(parents=True)
+    path.symlink_to(tmp_path, target_is_directory=True)
+    real = gitops.git
+
+    def spy(*args, **kw):
+        assert args[0] != "worktree"
+        return real(*args, **kw)
+
+    monkeypatch.setattr(gitops, "git", spy)
+    with pytest.raises(ValueError, match="escapes"):
+        gitops.sync_integration("db", "db:change", rec)
+    assert path.is_symlink()
+
+
+@pytest.fixture
 def ei(repo, monkeypatch):
     g(repo, "checkout", "-q", "develop")
     g(repo, "branch", "-D", "feature/x")
