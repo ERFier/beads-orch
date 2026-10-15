@@ -23,6 +23,15 @@ class ConfigError(ValueError):
     """orch.toml has a value of the wrong shape; the message names the key."""
 
 
+def _check_general(general: dict) -> None:
+    if "max_sendbacks" in general:
+        value = general["max_sendbacks"]
+        if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+            raise ConfigError(
+                f"orch.toml: [general] max_sendbacks must be an integer >= 1, got {value!r}"
+            )
+
+
 def _check_gate_keys(general: dict, repos: dict) -> None:
     shell = general.get("gate_shell", DEFAULT_GATE_SHELL)
     if not isinstance(shell, list) or not shell or not all(isinstance(x, str) and x for x in shell):
@@ -71,6 +80,7 @@ class Config:
         self.general = data.get("general", {})
         self.workspace = data["workspace"]
         self.repos = data["repos"]
+        _check_general(self.general)
         _check_gate_keys(self.general, self.repos)
         self.gate_shell = list(self.general.get("gate_shell", DEFAULT_GATE_SHELL))
         self.roles = data["roles"]
