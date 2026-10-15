@@ -164,3 +164,126 @@ def test_member_of_a_done_record_is_not_merged_into_develop_without_approval(wor
     assert members
     assert all(x["status"] != "closed" for x in members.values())
     assert any("ready-to-merge" in x["labels"] for x in members.values())
+
+
+def _drive_one_member(ws, rounds=20):
+    """One ticket per pass, until the first Implement ticket is closed; never approve."""
+    for _ in range(rounds):
+        ws.orch("run", "--once", "--max", "1")
+        if any(x["status"] == "closed" for x in _titled(ws, "Implement spec task").values()):
+            return
+    raise AssertionError("no member ticket was merged")
+
+
+def _land_on_develop(ws, *names):
+    """A commit on develop (as another change landing); the same file name as a member's
+    work makes it conflict."""
+    for name in names:
+        (ws.root / REPO / name).write_text("landed\n", encoding="utf-8")
+    _git(ws, "add", ".")
+    _git(ws, "-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-qm", "Landed")
+
+
+def _contains_develop(ws):
+    r = subprocess.run(
+        ["git", "merge-base", "--is-ancestor", "develop", BRANCH],
+        cwd=ws.root / REPO,
+        capture_output=True,
+        check=False,
+    )
+    return r.returncode == 0
+
+
+def _member_states(ws):
+    return {i: x["status"] for i, x in _titled(ws, "Implement spec task").items()}
+
+
+def test_integration_branch_follows_a_base_that_moved(workspace):
+    ws = workspace()
+    _configure(ws)
+    _plan(ws)
+    _drive_one_member(ws)
+    _land_on_develop(ws, "landed.txt")
+    assert not _contains_develop(ws)
+    before = len([x for x in _states(ws) if x == "closed"])
+    for _ in range(8):
+        ws.orch("run", "--once")
+        if len([x for x in _states(ws) if x == "closed"]) > before:
+            break
+    assert _contains_develop(ws)
+    assert (_git(ws, "show", f"{BRANCH}:landed.txt")) == "landed"
+    assert "conflict" not in _state(ws)["specs"][KEY]
+
+
+def _attempts(ws):
+    """Attempts of the open member tickets, by ticket."""
+    ids = set(_member_states(ws))
+    return {k: v["attempts"] for k, v in _state(ws)["tickets"].items() if k.split(":")[-1] in ids}
+
+
+def _states(ws):
+    return list(_member_states(ws).values())
+
+
+def test_conflicting_base_holds_the_change_until_the_human_merges_it(workspace, tmp_path):
+    ws = workspace()
+    _configure(ws)
+    _plan(ws)
+    _drive_one_member(ws)
+    _land_on_develop(ws, "1.1.py", "1.2.py", "2.1.py")
+    members, branch = _member_states(ws), _rev(ws, BRANCH)
+    attempts = _attempts(ws)
+    out = ""
+    for _ in range(4):
+        out += ws.orch("run", "--once")
+
+    rec = _state(ws)["specs"][KEY]
+    assert rec["conflict"] and all(p.endswith(".py") for p in rec["conflict"])
+    assert _member_states(ws) == members
+    assert _attempts(ws) == attempts
+    assert _rev(ws, BRANCH) == branch
+    assert "needs-human" in ws.issues(REPO)[rec["epic"]]["labels"]
+    assert "held by change" in out and rec["conflict"][0] in out
+
+    manual = tmp_path / "manual"
+    _git(ws, "worktree", "add", "-q", "--detach", str(manual), BRANCH)
+    merge = subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=T",
+            "-c",
+            "user.email=t@example.com",
+            "merge",
+            "-X",
+            "ours",
+            "--no-edit",
+            "develop",
+        ],
+        cwd=manual,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert merge.returncode == 0
+    _git(
+        ws,
+        "branch",
+        "-f",
+        BRANCH,
+        subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=manual, capture_output=True, text=True, check=True
+        ).stdout.strip(),
+    )
+    _git(ws, "worktree", "remove", "--force", str(manual))
+
+    for _ in range(8):
+        ws.orch("run", "--once")
+        if _state(ws)["specs"][KEY].get("conflict") is None and (
+            len([x for x in _states(ws) if x == "closed"]) > 1
+        ):
+            break
+    rec = _state(ws)["specs"][KEY]
+    assert "conflict" not in rec
+    assert "needs-human" not in ws.issues(REPO)[rec["epic"]]["labels"]
+    assert len([x for x in _states(ws) if x == "closed"]) > 1
