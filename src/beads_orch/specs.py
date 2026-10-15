@@ -32,7 +32,7 @@ from .beads import (
     open_issues,
     role_of,
 )
-from .config import C, base_of, level_of, repo_path, root_of
+from .config import C, base_of, integration_branches, level_of, repo_path, root_of
 from .util import git, log
 
 SPEC_LINE = re.compile(r"^Spec:\s*(?:(?P<repo>[\w.-]+):)?(?P<path>[^\s:]+)\s*$", re.MULTILINE)
@@ -386,8 +386,17 @@ def record_plan(s, ref: Ref, db, plan_tid, acc: dict[str, dict]):
     """Remember what was planned, so the next plan of this folder is a delta."""
     if ref.repo != db:
         return
+    existing = s.get("specs", {}).get(ref.key)
+    new = existing is None or bool(existing.get("done"))
     rec = s.setdefault("specs", {}).setdefault(ref.key, {"tickets": {}})
     rec.setdefault("tickets", {})
+    if new:  # an open record keeps its value whatever the key says (ADR-0019)
+        if integration_branches(db):
+            rec["integration"] = True
+        else:
+            rec.pop("integration", None)
+        for stale in ("integration_branch", "conflict", "blocked", "change_merge"):
+            rec.pop(stale, None)
     rec.pop("done", None)  # a revised, already finished folder is open again
     rec["format"] = format_of_folder(snapshot_dir(ref))
     rec["tasks"] = tasks_of(snapshot_dir(ref))

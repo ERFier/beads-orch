@@ -306,3 +306,49 @@ def test_label_change_labels_and_links_epics_and_logs_failures(monkeypatch):
     deps.clear()
     specs.label_change("db", "change:x", issues)
     assert len(added) == 3 and deps == []
+
+
+def _plan(monkeypatch, s, *, key_on):
+    monkeypatch.setattr(specs, "snapshot_dir", lambda ref: None)
+    monkeypatch.setattr(specs, "format_of_folder", lambda d: "openspec")
+    monkeypatch.setattr(specs, "tasks_of", lambda d: {})
+    monkeypatch.setattr(specs, "base_commit", lambda repo: "c0ffee")
+    monkeypatch.setattr(specs, "integration_branches", lambda db: key_on)
+    ref = specs.Ref("db", "openspec/changes/x")
+    specs.record_plan(s, ref, "db", "p", {})
+    return s["specs"][ref.key]
+
+
+def test_record_plan_new_record_marked_while_key_on(monkeypatch):
+    assert _plan(monkeypatch, {}, key_on=True)["integration"] is True
+
+
+def test_record_plan_open_record_keeps_base_when_key_turns_on(monkeypatch):
+    s = {"specs": {"db:openspec/changes/x": {"tickets": {}}}}
+    assert "integration" not in _plan(monkeypatch, s, key_on=True)
+
+
+def test_record_plan_open_record_keeps_integration_when_key_turns_off(monkeypatch):
+    s = {"specs": {"db:openspec/changes/x": {"tickets": {}, "integration": True}}}
+    assert _plan(monkeypatch, s, key_on=False)["integration"] is True
+
+
+def test_record_plan_finished_record_reset_when_key_off(monkeypatch):
+    rec = {
+        "tickets": {},
+        "done": True,
+        "integration": True,
+        "integration_branch": "feature/x",
+        "conflict": "c",
+        "blocked": "b",
+        "change_merge": "pending",
+    }
+    out = _plan(monkeypatch, {"specs": {"db:openspec/changes/x": rec}}, key_on=False)
+    for k in ("integration", "integration_branch", "conflict", "blocked", "change_merge", "done"):
+        assert k not in out
+
+
+def test_record_plan_finished_record_marked_when_key_on(monkeypatch):
+    s = {"specs": {"db:openspec/changes/x": {"tickets": {}, "done": True}}}
+    out = _plan(monkeypatch, s, key_on=True)
+    assert out["integration"] is True and "done" not in out
