@@ -345,7 +345,7 @@ def dm(monkeypatch):
     monkeypatch.setattr(gitops, "open_descendants", lambda *a: [])
     monkeypatch.setattr(gitops, "open_issues", lambda db: [])
     monkeypatch.setattr(gitops, "issue", lambda db, tid: {"id": tid})
-    monkeypatch.setattr(gitops, "worktree", lambda db, i, st: ("/wt", "feature/x"))
+    monkeypatch.setattr(gitops, "worktree", lambda db, i, st, base=None: ("/wt", "feature/x"))
     monkeypatch.setattr(gitops, "repo_path", lambda db: "/repo")
     monkeypatch.setattr(gitops, "_head", lambda path, rev="HEAD": "abc")
     monkeypatch.setattr(gitops, "label_rm", lambda *a: None)
@@ -353,7 +353,7 @@ def dm(monkeypatch):
     monkeypatch.setattr(gitops, "emit", lambda *a, **k: None)
     monkeypatch.setattr(gitops, "bd_close", lambda db, tid, why: calls["close"].append(why))
 
-    def ensure(db, path):
+    def ensure(db, path, base=None):
         calls["ensure"] += 1
         return "ok", []
 
@@ -418,8 +418,8 @@ def test_do_merge_commit_during_gate_in_real_worktree_is_moved(repo, monkeypatch
     monkeypatch.setattr(gitops, "open_descendants", lambda *a: [])
     monkeypatch.setattr(gitops, "open_issues", lambda db: [])
     monkeypatch.setattr(gitops, "issue", lambda db, tid: {"id": tid})
-    monkeypatch.setattr(gitops, "worktree", lambda db, i, st: (str(wt), "feature/x"))
-    monkeypatch.setattr(gitops, "ensure_base", lambda db, path: ("ok", []))
+    monkeypatch.setattr(gitops, "worktree", lambda db, i, st, base=None: (str(wt), "feature/x"))
+    monkeypatch.setattr(gitops, "ensure_base", lambda db, path, base=None: ("ok", []))
 
     def gate(*a, **k):
         commit(wt, "late.txt", "late\n", "late")
@@ -437,7 +437,7 @@ def test_do_merge_second_base_check_conflict(dm, monkeypatch):
     calls, results = dm
     results.append((False, "conflict", "target moved"))
     seen = iter([("ok", []), ("conflict", ["a.txt"])])
-    monkeypatch.setattr(gitops, "ensure_base", lambda db, path: next(seen))
+    monkeypatch.setattr(gitops, "ensure_base", lambda db, path, base=None: next(seen))
     ok, why, kind = gitops.do_merge("db", "t-1", _s())
     assert (ok, kind) == (False, "conflict") and "a.txt" in why
 
@@ -905,3 +905,78 @@ def test_send_back_without_record_stores_base_of(repo, sb):
     assert gitops.send_back("db", ISSUE, s, "why") is True
     develop = g(repo, "rev-parse", "develop").stdout.strip()
     assert gitops.tstate(s, "db", "t-1")["sent_back"]["base"] == develop
+
+
+# ------------------------------------------------------------------ ticket_worktree
+
+TW_KEY = "db:openspec/changes/x"
+
+
+@pytest.fixture
+def tw(tmp_path, monkeypatch):
+    """ticket_worktree with a recording `worktree` and a scripted `ensure_integration`."""
+    out = {"worktrees": [], "ensured": [], "ensure_result": True}
+    monkeypatch.setattr(gitops, "wt_path", lambda db, tid: tmp_path / db / tid)
+    monkeypatch.setattr(
+        gitops,
+        "worktree",
+        lambda db, i, st, base=None: out["worktrees"].append(base) or (tmp_path, "b"),
+    )
+
+    def ensure(db, k, rec):
+        out["ensured"].append(k)
+        return out["ensure_result"]
+
+    monkeypatch.setattr(gitops, "ensure_integration", ensure)
+    monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
+    out["state"] = lambda **rec: {
+        "tickets": {},
+        "index": {},
+        "specs": {
+            TW_KEY: {
+                "integration": True,
+                "epic": "db-1",
+                "integration_branch": "feature/x",
+                "tickets": {"db-1.1": ["1.1"]},
+                **rec,
+            }
+        },
+    }
+    return out
+
+
+def test_ticket_worktree_member_ensures_branch_then_uses_it(tw):
+    assert gitops.ticket_worktree("db", {"id": "db-1.1"}, tw["state"]()) is not None
+    assert tw["ensured"] == [TW_KEY] and tw["worktrees"] == ["feature/x"]
+
+
+def test_ticket_worktree_existing_worktree_skips_ensure(tw, tmp_path):
+    (tmp_path / "db" / "db-1.1").mkdir(parents=True)
+    assert gitops.ticket_worktree("db", {"id": "db-1.1"}, tw["state"]()) is not None
+    assert tw["ensured"] == [] and tw["worktrees"] == ["feature/x"]
+
+
+def test_ticket_worktree_without_change_uses_base(tw):
+    assert gitops.ticket_worktree("db", {"id": "db-9"}, tw["state"]()) is not None
+    assert tw["ensured"] == [] and tw["worktrees"] == ["develop"]
+
+
+def test_ticket_worktree_none_for_blocked_record(tw):
+    assert gitops.ticket_worktree("db", {"id": "db-1.1"}, tw["state"](blocked="why")) is None
+    assert tw["ensured"] == [] and tw["worktrees"] == []
+
+
+def test_ticket_worktree_none_for_conflicting_change(tw):
+    assert gitops.ticket_worktree("db", {"id": "db-1.1"}, tw["state"](conflict="x")) is None
+    assert tw["worktrees"] == []
+
+
+def test_ticket_worktree_none_when_ensure_integration_fails(tw):
+    tw["ensure_result"] = False
+    assert gitops.ticket_worktree("db", {"id": "db-1.1"}, tw["state"]()) is None
+    assert tw["ensured"] == [TW_KEY] and tw["worktrees"] == []
+
+
+def test_ticket_worktree_done_record_falls_back_to_base(tw):
+    assert gitops.ticket_worktree("db", {"id": "db-1.1"}, tw["state"](done=True)) is not None
+    assert tw["worktrees"] == ["develop"]

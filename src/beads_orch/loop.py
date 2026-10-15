@@ -28,8 +28,8 @@ from .beads import (
     role_of,
     set_status,
 )
-from .config import C, all_dbs, key, level_of, role_tools
-from .gitops import do_merge, ensure_excludes, route_merge_failure
+from .config import C, all_dbs, base_of, key, level_of, role_tools
+from .gitops import do_merge, ensure_excludes, route_merge_failure, ticket_base
 from .hooks import KINDS, emit, load_plugins
 from .kinds import choose_tool
 from .notify import notify
@@ -281,18 +281,21 @@ def next_ticket(paused: frozenset[str] = frozenset(), paused_until: dict | None 
 
 
 def _merge_pending_ready(s):
-    """Merge ready-to-merge tickets in repos with require_approval = false."""
+    """Merge ready-to-merge tickets in repos with require_approval = false, and members of an
+    integration change in any repo (their merge needs no approval)."""
     for db in all_dbs():
-        if C.repos[db].get("require_approval", True):
-            continue
+        approval = C.repos[db].get("require_approval", True)
         for x in open_issues(db):
             if not has_label(db, x, "ready-to-merge"):
                 continue
             tid = x["id"]
+            target = ticket_base(db, x, s)
+            if approval and target == base_of(db):
+                continue
             i = issue(db, tid)
             if "needs-human" in labels(i):
                 continue
-            ok, why, kind = do_merge(db, tid, s)
+            ok, why, kind = do_merge(db, tid, s, target)
             if not ok:
                 route_merge_failure(db, i, s, why, kind)
 

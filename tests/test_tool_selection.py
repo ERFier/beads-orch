@@ -122,7 +122,8 @@ def test_processors_open_the_ticket_when_every_tool_is_paused(monkeypatch, capsy
     elif name == "review":
         s["reviews"]["db:t1"] = "t0"
         monkeypatch.setattr(kinds, "issue", lambda db, tid: {"id": tid})
-        monkeypatch.setattr(kinds, "worktree", lambda *a: ("/nonexistent", "b"))
+        monkeypatch.setattr(kinds, "ticket_base", lambda *a: "main")
+        monkeypatch.setattr(kinds, "worktree", lambda *a, **k: ("/nonexistent", "b"))
         kinds.process_review("db", i, "r", rc, s)
     elif name == "answer":
         monkeypatch.setattr(kinds, "q_by_ticket", lambda db, tid: {"db": "db", "blocks": "t0"})

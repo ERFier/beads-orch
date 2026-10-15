@@ -24,7 +24,7 @@ from .beads import (
     set_role,
     set_status,
 )
-from .config import C, all_dbs, base_of, is_system_level, key, role_tools, root_of
+from .config import C, all_dbs, is_system_level, key, role_tools, root_of
 from .gitops import (
     _head,
     commit_all,
@@ -42,6 +42,8 @@ from .gitops import (
     run_gate,
     send_back,
     sync_with_base,
+    ticket_base,
+    ticket_worktree,
     unmerged_paths,
     unresolved_merge,
     worktree,
@@ -216,10 +218,13 @@ def process_work(db, i, role, rc, s):
     tool = _select_tool(s, db, tid, role, rc)
     if tool is None:
         return
+    got = ticket_worktree(db, i, s)
+    if got is None:
+        return
     set_status(db, tid, "in_progress")
-    path, branch = worktree(db, i, st)
-    base = base_of(db)
-    merged = sync_with_base(db, path, leave_conflict=True)
+    path, branch = got
+    base = ticket_base(db, i, s)
+    merged = sync_with_base(db, path, base=base, leave_conflict=True)
     if merged == "conflict":
         note = (
             f"A merge of `{base}` into your branch is in progress with conflicts in: "
@@ -236,7 +241,15 @@ def process_work(db, i, role, rc, s):
         st["findings"] = note + (f"\n\n{old}" if old else "")
     refs = reference_dirs(rc, db)
     prompt = (
-        render(rc, db, refs, TICKET=tid, BRANCH=branch, RESULT_PATH=str(result_path(path)))
+        render(
+            rc,
+            db,
+            refs,
+            TICKET=tid,
+            BRANCH=branch,
+            BASE=base,
+            RESULT_PATH=str(result_path(path)),
+        )
         + "\n\n"
         + ticket_context(db, i, st)
     )
@@ -299,7 +312,11 @@ def process_work(db, i, role, rc, s):
         return fail(db, i, role, rc, s, f"base merge not resolved: {paths_text(bad)}")
 
     reason = "Complete tests after defect fix" if role == "test" and st.get("had_defect") else None
-    commit_all(path, commit_subject(db, path, i, st, reason), commit_body(tid, res, meta["tool"]))
+    commit_all(
+        path,
+        commit_subject(db, path, i, st, reason, base=base),
+        commit_body(tid, res, meta["tool"]),
+    )
 
     sb = st.get("sent_back")
     if (
@@ -307,12 +324,12 @@ def process_work(db, i, role, rc, s):
         and isinstance(sb.get("tree"), str)
         and isinstance(sb.get("base"), str)
         and sb["tree"] == _head(path, "HEAD^{tree}")
-        and sb["base"] == _head(path, f"refs/heads/{base_of(db)}")
+        and sb["base"] == _head(path, f"refs/heads/{base}")
     ):
         return fail(db, i, role, rc, s, "no change after send-back")
     st.pop("sent_back", None)
 
-    state, conflicts = ensure_base(db, path)
+    state, conflicts = ensure_base(db, path, base=base)
     if state == "conflict":
         sent = send_back(
             db,
@@ -404,13 +421,13 @@ def process_review(db, i, role, rc, s):
     if not tid:
         return needs_human(db, rid, "review without a known ticket")
     impl, st_impl = issue(db, tid), tstate(s, db, tid)
-    path, branch = worktree(db, impl, st_impl)
+    base = ticket_base(db, impl, s)
+    path, branch = worktree(db, impl, st_impl, base=base)
     tool = _select_tool(s, db, rid, role, rc)
     if tool is None:
         return
-    base_state, conflicts = ensure_base(db, path)
+    base_state, conflicts = ensure_base(db, path, base=base)
     if base_state == "conflict":
-        base = base_of(db)
         s["reviews"].pop(key(db, rid), None)
         label_rm(db, tid, "awaiting-review")
         bd_close(db, rid, f"Superseded: {base} conflicts with the branch")
@@ -434,6 +451,7 @@ def process_review(db, i, role, rc, s):
             TICKET=tid,
             REVIEW=rid,
             BRANCH=branch,
+            BASE=base,
             GATE_RESULT=gate_result(st_impl),
             RESULT_PATH=str(result_path(path)),
         )
