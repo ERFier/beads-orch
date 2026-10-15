@@ -76,10 +76,19 @@ def escalate(db, tid, role, rc, st, why):
         needs_human(db, tid, why)
 
 
+def _bound(reason, limit=1500):
+    """At most `limit` characters; keeps the first line (failing tests) and the tail."""
+    if len(reason) <= limit:
+        return reason
+    head, sep, rest = reason.partition("\n")
+    head = head[: limit // 2]
+    return head + sep + rest[-(limit - len(head) - len(sep)) :]
+
+
 def fail(db, i, role, rc, s, reason):
     tid, st = i["id"], tstate(s, db, i["id"])
     st["attempts"] += 1
-    st["history"].append(f"Attempt with {role}: {reason[-1500:]}")
+    st["history"].append(f"Attempt with {role}: {_bound(reason)}")
     log(f"{tid}: failed attempt {st['attempts']} ({role})")
     if st["attempts"] >= C.general.get("max_attempts", 2):
         escalate(db, tid, role, rc, st, "too many failed attempts")
