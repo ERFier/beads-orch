@@ -511,6 +511,95 @@ def run_gate(db, i, path, merge=False, st=None):
 MERGE_HOLD_KINDS = frozenset({"env", "checkout", "children"})
 
 
+def checkouts_of(db: str, target: str) -> list[Path]:
+    """Find target checkouts from Git's worktree registry, never from directory guesses."""
+    r = git("worktree", "list", "--porcelain", cwd=repo_path(db), check=False)
+    if r.returncode:
+        raise RuntimeError(f"git worktree list failed: {r.stderr[-300:]}")
+    paths = []
+    for block in r.stdout.strip().split("\n\n"):
+        lines = block.splitlines()
+        if "bare" in lines or "detached" in lines:
+            continue
+        if f"branch refs/heads/{target}" in lines:
+            paths.extend(Path(line[9:]) for line in lines if line.startswith("worktree "))
+    return paths
+
+
+def _move_branch(
+    db: str, target: str, new: str, old: str, *, msg: str = ""
+) -> tuple[bool, str, str]:
+    """Move a target by compare-and-swap or a clean checkout's fast-forward."""
+    try:
+        checkouts = checkouts_of(db, target)
+    except RuntimeError as e:
+        return False, "env", str(e)
+    ref = f"refs/heads/{target}"
+    moved = f"target moved: {target} changed from {old[:12]} while moving to {new[:12]}"
+    if not checkouts:
+        r = git("update-ref", "-m", msg, ref, new, old, cwd=repo_path(db), check=False)
+        if r.returncode:
+            return False, "conflict", moved
+    elif len(checkouts) > 1:
+        paths = ", ".join(str(path) for path in checkouts)
+        return False, "checkout", f"{target} is checked out in more than one working copy: {paths}."
+    else:
+        path = checkouts[0]
+        r = git("status", "--porcelain", "--untracked-files=no", cwd=path, check=False)
+        if r.returncode:
+            return False, "env", f"git status failed: {r.stderr[-300:]}"
+        if r.stdout.strip():
+            return False, "checkout", f"{path} has {target} checked out with uncommitted changes."
+        r = git("merge", "--ff-only", new, cwd=path, check=False)
+        if r.returncode:
+            return (
+                False,
+                "checkout",
+                f"Fast-forward of {path} to the merge failed: {r.stderr[-300:]}",
+            )
+        r = git("rev-parse", ref, cwd=repo_path(db), check=False)
+        if r.returncode or r.stdout.strip() != new:
+            return False, "conflict", moved
+    return True, "", ""
+
+
+def merge_into(db: str, branch: str, target: str) -> tuple[bool, str, str]:
+    """Build a merge without a working copy; return (ok, kind, why).
+
+    Precondition: ensure_base against target returned "ok" or "merged".
+    """
+    rp = repo_path(db)
+    commits = []
+    for name in (target, branch):
+        r = git("rev-parse", "--verify", f"refs/heads/{name}^{{commit}}", cwd=rp, check=False)
+        if r.returncode:
+            return False, "env", f"Branch {name} not found in {db}."
+        commits.append(r.stdout.strip())
+    old, head = commits
+    if git("merge-base", "--is-ancestor", old, head, cwd=rp, check=False).returncode:
+        return (
+            False,
+            "conflict",
+            f"target moved: {target} is at {old[:12]}, which {branch} does not contain",
+        )
+    tree = git("rev-parse", f"{head}^{{tree}}", cwd=rp).stdout.strip()
+    r = git(
+        "commit-tree",
+        tree,
+        "-p",
+        old,
+        "-p",
+        head,
+        "-m",
+        f"Merge branch '{branch}' into {target}",
+        cwd=rp,
+        check=False,
+    )
+    if r.returncode:
+        return False, "env", f"git commit-tree failed: {r.stderr[-300:]}"
+    return _move_branch(db, target, r.stdout.strip(), old, msg=f"orch: merge {branch}")
+
+
 def do_merge(db, tid, s):
     """Bring the branch up to date, re-run the gate, merge --no-ff into the base branch.
 
