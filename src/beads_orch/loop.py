@@ -289,11 +289,11 @@ def _merge_pending_ready(s):
             if not has_label(db, x, "ready-to-merge"):
                 continue
             tid = x["id"]
+            target = ticket_base(db, x, s)
+            if approval and target == base_of(db):
+                continue
             i = issue(db, tid)
             if "needs-human" in labels(i):
-                continue
-            target = ticket_base(db, i, s)
-            if approval and target == base_of(db):
                 continue
             ok, why, kind = do_merge(db, tid, s, target)
             if not ok:
