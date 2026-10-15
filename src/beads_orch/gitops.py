@@ -736,6 +736,42 @@ def integration_branch(k: str) -> str:
     return f"{prefix}/{PurePosixPath(k.split(':', 1)[1]).name}"
 
 
+def ensure_integration(db: str, k: str, rec: dict) -> bool:
+    """Check the integration branch name and create the branch from the base once (ADR-0019)."""
+    cwd = repo_path(db)
+
+    def exists(name: str) -> bool:
+        ref = f"refs/heads/{name}"
+        return git("rev-parse", "--verify", "--quiet", ref, cwd=cwd, check=False).returncode == 0
+
+    named = rec.get("integration_branch")
+    if isinstance(named, str) and named and exists(named):
+        return True
+    name = integration_branch(k)
+    folder = PurePosixPath(k.split(":", 1)[1]).name
+    why = None
+    if (
+        folder.startswith("-")
+        or name.startswith("-")
+        or git("check-ref-format", "--branch", name, cwd=cwd, check=False).returncode != 0
+    ):
+        why = f"change folder name {folder!r} gives no valid branch name ({name})"
+    elif named != name and exists(name):
+        why = f"branch {name} exists and was not created by orch; delete or rename it"
+    if why:
+        why += f". Remove needs-human from {rec['epic']} to continue."
+        rec["blocked"] = why
+        needs_human(db, rec["epic"], why)
+        return False
+    rec["integration_branch"] = name
+    r = git("branch", name, f"refs/heads/{base_of(db)}", cwd=cwd, check=False)
+    if r.returncode != 0:
+        rec.pop("integration_branch", None)
+        log(f"{k}: git branch {name} failed: {(r.stderr or '').strip()}")
+        return False
+    return True
+
+
 def change_of(db: str, tid: str, s: dict) -> tuple[str, dict] | None:
     """The open integration record (key, rec) that `tid` belongs to, else None."""
     specs = s.get("specs") or {}
