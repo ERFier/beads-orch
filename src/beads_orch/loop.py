@@ -29,7 +29,7 @@ from .beads import (
     set_status,
 )
 from .config import C, all_dbs, base_of, key, level_of, role_tools
-from .gitops import do_merge, ensure_excludes, route_merge_failure, ticket_base
+from .gitops import change_held, do_merge, ensure_excludes, route_merge_failure, ticket_base
 from .hooks import KINDS, emit, load_plugins
 from .kinds import choose_tool
 from .notify import notify
@@ -238,7 +238,9 @@ def _until_text(until) -> str:
     return until.astimezone().strftime("%H:%M")
 
 
-def next_ticket(paused: frozenset[str] = frozenset(), paused_until: dict | None = None):
+def next_ticket(
+    paused: frozenset[str] = frozenset(), paused_until: dict | None = None, s: dict | None = None
+):
     for db in all_dbs():
         opened: list[dict] | None = None
         for r in ready(db):
@@ -248,6 +250,8 @@ def next_ticket(paused: frozenset[str] = frozenset(), paused_until: dict | None 
             role = role_of(i)
             if role in C.roles and C.roles[role].get("level", "repo") == level_of(db):
                 rc = C.roles[role]
+                if s is not None and rc.get("kind") == "work" and change_held(db, i["id"], s):
+                    continue
                 tools = role_tools(rc)
                 if (
                     rc.get("kind") not in AGENTLESS_KINDS
@@ -365,7 +369,7 @@ def run(once=False, max_tickets=None):
             save_state(s)
             _merge_pending_ready(s)
             save_state(s)
-            db, i, role = next_ticket(frozenset(active), paused_until)
+            db, i, role = next_ticket(frozenset(active), paused_until, s)
             if not i:
                 if once or stop_requested[0]:
                     break

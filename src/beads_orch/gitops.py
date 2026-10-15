@@ -819,13 +819,8 @@ def ticket_base(db: str, i: dict, s: dict) -> str:
     return rec.get("integration_branch") or integration_branch(k)
 
 
-def ticket_worktree(db: str, i: dict, s: dict) -> tuple[Path, str] | None:
-    """Worktree of a ticket, on its integration branch for a change member (ADR-0019).
-
-    None (no attempt counted, ticket stays open) when the change is blocked or in conflict, or
-    its branch cannot be created.
-    """
-    tid, st = i["id"], tstate(s, db, i["id"])
+def change_held(db: str, tid: str, s: dict) -> bool:
+    """True when `tid` is a member of an open integration change that is blocked or in conflict."""
     specs = s.get("specs") or {}
     for k in sorted(specs):
         rec = specs[k]
@@ -834,12 +829,23 @@ def ticket_worktree(db: str, i: dict, s: dict) -> tuple[Path, str] | None:
         epic = rec.get("epic")
         if tid in (rec.get("tickets") or {}) or (epic and root_of(tid) == epic):
             if rec.get("blocked"):
-                return None
+                return True
+    found = change_of(db, tid, s)
+    return found is not None and bool(found[1].get("conflict"))
+
+
+def ticket_worktree(db: str, i: dict, s: dict) -> tuple[Path, str] | None:
+    """Worktree of a ticket, on its integration branch for a change member (ADR-0019).
+
+    None (no attempt counted, ticket stays open) when the change is blocked or in conflict, or
+    its branch cannot be created.
+    """
+    tid, st = i["id"], tstate(s, db, i["id"])
+    if change_held(db, tid, s):
+        return None
     found = change_of(db, tid, s)
     if found is not None:
         k, rec = found
-        if rec.get("conflict"):
-            return None
         if not wt_path(db, tid).exists() and not ensure_integration(db, k, rec):
             return None
     return worktree(db, i, st, base=ticket_base(db, i, s))
