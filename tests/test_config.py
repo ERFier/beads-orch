@@ -13,6 +13,7 @@ from beads_orch.config import (
     Config,
     ConfigError,
     _check_role_tools,
+    integration_branches,
     is_system_level,
     role_tools,
     tool_provider,
@@ -110,6 +111,8 @@ BAD_GATE_VALUES = [
     ("attempt_test_command", '["pytest"]'),
     ("gate_rerun", "1"),
     ("reuse_gate_results", '"yes"'),
+    ("integration_branches", '"yes"'),
+    ("integration_branches", "1"),
 ]
 
 
@@ -136,6 +139,16 @@ def test_new_gate_keys_rejected_on_reload(tmp_path, capsys, key, value):
     assert "config reload failed" in capsys.readouterr().out
     assert cfg.repos["sys"]["attempt_test_command"] == "a"
     assert cfg.repos["sys"]["gate_rerun"] == "r"
+
+
+@pytest.mark.parametrize(
+    ("repo", "expected"),
+    [("integration_branches = true", True), ("integration_branches = false", False), ("", False)],
+)
+def test_integration_branches_reader(tmp_path, repo, expected):
+    C.__init__()
+    C.load(write(tmp_path, repo=repo))
+    assert integration_branches("sys") is expected
 
 
 def _load_level(tmp_path, repo):
