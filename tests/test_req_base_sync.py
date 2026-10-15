@@ -190,3 +190,39 @@ def test_setext_underline_without_merge_is_not_a_failure(workspace, tmp_path):
     ws.orch("run", "--max", "1")
     assert _state_ticket(ws, "csaf-toolkit", tid)["attempts"] == 0
     assert _markers(ws, "gate-marker")
+
+
+def test_merge_gate_sees_base_despite_dirty_worktree(workspace):
+    """The post-commit gate may leave artifacts; approve must still merge the base before gating."""
+    ws = workspace()
+    cfg = ws.root / "sys" / "orch.toml"
+    cfg.write_text(
+        cfg.read_text(encoding="utf-8").replace(
+            'require_approval = true\ntest_command = "true"',
+            'require_approval = true\ntest_command = ""\nreuse_gate_results = false',
+        ),
+        encoding="utf-8",
+    )
+    stale = ws.root / "stale-gate"
+    tid = ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Update readme",
+        "-t",
+        "docs",
+        "-l",
+        "role:arch",
+        "-d",
+        f"TEST: touch gate-out; test -f other.txt || touch {stale}",
+        "-p",
+        "1",
+    )["id"]
+    ws.orch("run", "--once")
+    assert "ready-to-merge" in ws.issues("csaf-toolkit")[tid]["labels"]
+    stale.unlink(missing_ok=True)
+    (ws.root / "csaf-toolkit" / "other.txt").write_text("x\n")
+    _git(ws, "add", "other.txt")
+    _git(ws, "commit", "-qm", "Add other.txt on develop")
+    out = ws.orch("approve", tid)
+    assert "merged into" in out, out
+    assert not stale.exists(), "the merge gate ran on a branch without the base"
