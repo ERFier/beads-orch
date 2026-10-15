@@ -6,6 +6,21 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.9.0] - 2026-10-15
+
+### Added
+
+- New optional `[general] max_sendbacks` setting (default 3, an integer ≥ 1). Gate failures and flaky findings now name the failing tests and the command to reproduce them, gate timeouts keep the tail of the output, and the `gate_flaky` hook gets a `tests` keyword.
+
+### Changed
+
+- A ticket that keeps being sent back now stops at `needs-human` after `[general] max_sendbacks` send-backs (default 3). A run that changes nothing after a send-back counts as a failed attempt, and a conflicting merge of the base branch is left in progress for the agent to resolve instead of being aborted.
+
+### Fixed
+
+- A failed gate attempt's history entry keeps the names of the failing tests even when the gate output is long.
+
+
 ## [0.8.1] - 2026-10-14
 
 ### Fixed

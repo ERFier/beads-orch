@@ -1,1 +1,0 @@
-A ticket that keeps being sent back now stops at `needs-human` after `[general] max_sendbacks` send-backs (default 3). A run that changes nothing after a send-back counts as a failed attempt, and a conflicting merge of the base branch is left in progress for the agent to resolve instead of being aborted.
