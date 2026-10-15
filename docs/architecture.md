@@ -32,19 +32,20 @@ The rule: **orch's deterministic Python runs every gate, decides pass or fail, c
 
 | Step | Who | What | Tests |
 |---|---|---|---|
-| 1. Dispatch | orch (Python): `loop.run`, `kinds.process_work` | Picks the ticket, sets it `in_progress`, creates or reuses its worktree and merges the base branch into the feature branch (a conflict goes to the agent as a finding). `kinds.pick_tool` chooses the tool from the role's `tools`; a different tool than the ticket's last one is a switch: a fresh run in the same worktree, logged `<tid>: switching <old> → <new>`, no attempt counted | none |
+| 1. Dispatch | orch (Python): `loop.run`, `kinds.process_work` | Picks the ticket, sets it `in_progress`, creates or reuses its worktree and merges the base branch into a clean feature branch. A conflicting merge is left in progress for the agent (conflict markers, unmerged paths, `MERGE_HEAD`), and a finding at the top of the ticket's findings names the paths and tells the agent to resolve and `git add` them, and neither to commit nor to abort; orch concludes the merge (ADR-0018). A dirty worktree from an earlier attempt skips the merge; the base check of step 3 catches it. `kinds.pick_tool` chooses the tool from the role's `tools`; a different tool than the ticket's last one is a switch: a fresh run in the same worktree, logged `<tid>: switching <old> → <new>`, no attempt counted | none |
 | 2. Implement | agent (model): the role's `worker.md` or `tester.md` | Writes code and tests, answers with `.orch-result.json` ([Agent contract](#agent-contract)). A run that ended too early or left an unreadable result is continued once before the attempt counts ([Agent failures](#agent-failures-classify_agent)) | The prompt tells it to run the ticket's `TEST:` line and fix failures; the repo's `AGENTS.md` (must-do 2) asks for the full gate when run interactively. orch ignores these runs |
-| 3. Attempt gate | orch (Python): `gitops.run_gate` | Runs the gate in the worktree through the gate shell, `gate_setup` first | `TEST:` line, else `attempt_test_command`, else `test_command`; skipped when the tree and command already passed; one rerun with `gate_rerun`. A `code` failure counts an attempt and reopens the ticket; an `env` failure adds `needs-human`. See [Attempt gate and merge gate](#attempt-gate-and-merge-gate), [Gate reuse](#gate-reuse), [Gate rerun and flaky tests](#gate-rerun-and-flaky-tests) and [Failure classification](#failure-classification) |
-| 4. Commit and review ticket | orch (Python): `gitops.commit_all`, `kinds.process_work` | Commits with the project's commit conventions and creates the review ticket (`review_role`; `security_review_role` for `security-sensitive` tickets). Without a `review_role` it goes straight to step 6 | none |
-| 5. Review | agent (model): `reviewer.md` or `security-review.md` | Reviews the diff and answers `approved` or `changes_requested`. Afterwards orch resets the worktree (`git reset --hard`, `git clean -fd`): reviewers never change code | None required: the prompt hands the reviewer `$GATE_RESULT` (the outcome of step 3) and says not to rerun the full suite; single tests only as evidence for a finding |
+| 3. Post-run checks and attempt gate | orch (Python): `kinds.process_work`, `gitops.unresolved_merge`, `gitops.commit_all`, `gitops.ensure_base`, `gitops.run_gate` | After a `done` result, in this order: (a) **unresolved merge**: unmerged index entries (`git ls-files -u`), or, while a base merge is involved, a `leftover conflict marker` line of `git diff --check HEAD`, fail the attempt as `base merge not resolved: <paths>` (no commit, no gate); (b) **commit**: `commit_all` commits with the project's commit conventions and concludes a resolved merge (it also commits when only `MERGE_HEAD` exists); (c) **no change after send-back**: tree and base equal to those recorded at the last send-back fail the attempt as `no change after send-back` (no gate, no reuse; see [Send-backs](#send-backs-and-the-four-bounds)); (d) **base check**: `ensure_base` merges the base when the branch does not contain it, and a conflict is a send-back (no attempt counted, no gate); (e) **gate**: runs the gate in the worktree through the gate shell, `gate_setup` first. So the gate always runs on committed code that contains the current base | `TEST:` line, else `attempt_test_command`, else `test_command`; skipped when the tree and command already passed; one rerun with `gate_rerun`. A `code` failure counts an attempt and reopens the ticket; an `env` failure adds `needs-human`. See [Attempt gate and merge gate](#attempt-gate-and-merge-gate), [Gate reuse](#gate-reuse), [Gate rerun and flaky tests](#gate-rerun-and-flaky-tests) and [Failure classification](#failure-classification) |
+| 4. Review ticket | orch (Python): `kinds.process_work` | Creates the review ticket (`review_role`; `security_review_role` for `security-sensitive` tickets). Without a `review_role` it goes straight to step 6 | none |
+| 5. Review | orch (Python): `kinds.process_review`, `gitops.ensure_base`; agent (model): `reviewer.md` or `security-review.md` | Before the run orch checks the base on the implementer's worktree: a branch that does not contain the base gets it merged, and the reviewer sees the merged branch; a conflict closes the review ticket (`Superseded: <base> conflicts with the branch`), removes `awaiting-review` and sends the implementer back without counting a review round, and no reviewer runs. Otherwise the agent reviews the diff and answers `approved` or `changes_requested`. Afterwards orch resets the worktree (`git reset --hard`, `git clean -fd`): reviewers never change code | None required: the prompt hands the reviewer `$GATE_RESULT` (the outcome of step 3) and says not to rerun the full suite; single tests only as evidence for a finding |
 | 6. Approval | orch (Python): `gitops.merge_or_hold`, `cli.cmd_approve` | `approved`: with `require_approval = false` merges right away, else adds `ready-to-merge` and waits for the human's `orch approve`. Both paths call the same `do_merge` | none |
-| 7. Merge | orch (Python): `gitops.do_merge` | Checks for open sub-tickets, merges the base branch into the feature branch again, runs the merge gate, checks the main checkout, runs `git merge --no-ff`, closes the ticket and removes the worktree. Failure kinds and their treatment: [Merge failures](#merge-failures-do_merge) | Merge gate: `test_command`, else the `TEST:` line; skipped when the exact tree already passed |
+| 7. Merge | orch (Python): `gitops.do_merge` | Checks for open sub-tickets, makes the feature branch contain the current base again (`ensure_base`: merges only when the base is not an ancestor; a conflict is a send-back), runs the merge gate, checks the main checkout, runs `git merge --no-ff`, closes the ticket and removes the worktree. Failure kinds and their treatment: [Merge failures](#merge-failures-do_merge) | Merge gate: `test_command`, else the `TEST:` line; skipped when the exact tree already passed |
 
 Notes:
 
 - **No tests, no review.** A role with `run_tests = false` skips step 3 (`$GATE_RESULT` then says no gate ran) and, when `review_role` is empty, step 5. Only the merge gate of step 7 runs.
 - **Tester `defect`.** When the tester's tests expose a bug in production code it answers `defect`. orch commits the tests, creates a `Fix defect found by <ticket>` ticket for `impl-complex` and makes the tester ticket depend on it. The tests stay and the fix must make them pass; the tester ticket then continues with a "Complete tests after defect fix" commit.
 - **`changes_requested`.** The findings go back to the implementer's ticket, which is reopened for another round of steps 2 to 5. After `max_review_rounds` the ticket escalates to the role's `escalate_to`, or to `needs-human` when there is none.
+- **Send-back.** A base conflict in step 3 or 5, or a conflict or failed merge gate in step 7, sends the ticket back to its implementer for another round of steps 2 to 7. Send-backs are counted and bounded by `max_sendbacks`; see [Send-backs and the four bounds](#send-backs-and-the-four-bounds).
 - **No gate for other kinds.** `plan`, `replan`, `answer` and `delegate` tickets run no gate and no review; they create tickets or answers instead of code.
 - **Dispatch loop.** `orch run` repeats this for every ready ticket; see [Dispatcher lifecycle](#dispatcher-lifecycle).
 
@@ -73,9 +74,9 @@ Details and rationale: [ADR-0011](adr/0011-gate-setup-and-gate-shell.md) and [AD
 | `failures.py` | the single failure classifier: `classify_gate` (env/code), `classify_agent` (protocol/quota/network/tool/unfinished/agent) and the `do_merge` failure `kind`; stdlib only, used by `gitops`, `agents`, `kinds` |
 | `beads.py` | the only caller of `bd`; one database per repo via `BEADS_DIR` |
 | `state.py` | dispatcher state, questions (with system mirrors), pending decisions, memories |
-| `gitops.py` | worktrees, snapshot, commit conventions, acceptance gate, merge |
+| `gitops.py` | worktrees, snapshot, base sync and base check (`sync_with_base`, `ensure_base`, `unresolved_merge`), commit conventions, acceptance gate, merge, send-backs (`send_back`), `needs_human` |
 | `agents.py` | prompt rendering, ticket context, headless agent runs, result file |
-| `kinds.py` | built-in processors: `work`, `review`, `answer`, `plan`, `replan`, `delegate` |
+| `kinds.py` | built-in processors: `work`, `review`, `answer`, `plan`, `replan`, `delegate`; re-exports `needs_human` from `gitops` |
 | `hooks.py` | the kind registry, the strategy registry, events (including `gate_flaky`), plugin loading |
 | `strategies.py` | the agent strategies `generic`, `claude-code` and `codex`, `Failure`, `parse_reset`, `provider_of`, `family_of`, `validate_strategies`; registry in `hooks.STRATEGIES` |
 | `notify.py` | ntfy, or a `notify` hook |
@@ -95,6 +96,7 @@ Dependency direction: `config`/`util` ← `beads` ← `state` ← `gitops` ← `
 |---|---|
 | Tickets, labels, dependencies | each repo's Beads DB |
 | Per-ticket attempts, branch, findings, review mapping, work packages | `.orchestra/state.json` |
+| Per-ticket send-backs: the count (`sendbacks`, never reset) and the tree and base at the last one (`sent_back`, absent until a send-back) | `.orchestra/state.json` |
 | Questions and answers | `.orchestra/questions/<db>__<id>.json` |
 | General answers not yet documented | `.orchestra/decisions/<db>.jsonl` |
 | Planned spec folders (tasks, base commit, task → ticket) | `specs` in `.orchestra/state.json` |
@@ -184,8 +186,8 @@ Per ticket, `state.json` keeps two optional fields:
 - `gate_ok`, the last gate that passed **without** a rerun: `tree` (git tree id of the checked
   code), `fingerprint` (SHA-256 of `[*gate_shell, gate_setup, command]`), `command`, `commit` and
   `rerun` (always `false` in a written record). `run_gate` writes it after a green run without
-  rerun. At an attempt the commit is filled right after `commit_all`; at merge it is the
-  worktree `HEAD`.
+  rerun. At an attempt the commit is filled from `HEAD` after the gate (orch commits before the
+  attempt gate, step 3 of [A ticket's life](#a-tickets-life)); at merge it is the worktree `HEAD`.
 - `last_gate`, written on every attempt-gate outcome (also a skip, a rerun pass, and a role with
   `run_tests = false`): `command` (empty when no gate ran), `commit` (empty when the gate failed),
   `passed` and `rerun`.
@@ -196,7 +198,9 @@ and logged as `<tid>: gate skipped, passed on <commit> with the same tree and co
 as passed. This is how a merge retried after a `checkout` fault does not run the full suite again.
 A missing or malformed record, or a failing tree computation, means "no match": the gate runs. A
 failed gate leaves an older record in place. The per-repo switch `reuse_gate_results` (default
-`true`) turns the skip off; the record is still written.
+`true`) turns the skip off; the record is still written. After a send-back an attempt that left
+tree and base unchanged never reaches the gate, so it is neither gated nor reused: it fails as
+`no change after send-back` (ADR-0018 Decision 6, amending ADR-0013 Decision 2).
 
 Why skipping is safe: the tree id covers every tracked and every untracked, non-ignored file the
 gate can read, and the fingerprint covers everything orch passes to the shell. What neither covers
@@ -212,15 +216,27 @@ Reviewers get the outcome as `$GATE_RESULT` in the review prompt, built from `la
 A failed gate is rerun once when all of these hold: the first run exited non-zero, it did not time
 out, the gate setup did not fail, `classify_gate` says `code`, and the repo's `gate_rerun` is
 non-empty. The rerun runs `gate_rerun` (after `gate_setup`) in the same worktree with the same
-timeout. orch reads only exit statuses (REQ-6) and never parses test ids; the operator writes the
-command that reruns what failed.
+timeout. orch decides only by exit statuses (REQ-6); the operator writes the command that reruns
+what failed.
+
+**Named failing tests (ADR-0018 Decision 7).** For display, orch reads test ids from pytest's
+short summary in the failing run's whole output: lines matching `^(FAILED|ERROR) (\S+)`, ids of
+at most 200 characters from `[A-Za-z0-9_./:\[\]-]`, at most 10, in order, without duplicates.
+The ids are untrusted text: they appear in findings, history, logs and the flaky record only and
+are never executed, passed as an argument or used to select tests. A code failure reads
+`Acceptance gate failed (<cmd>). Failing tests: a, b. Reproduce with: <cmd>.` followed by the
+output tail (without ids the `Failing tests` sentence is left out). A timeout keeps the output
+read so far: `Acceptance gate timed out (<cmd>) after <timeout_s> s; last output:` and the last
+2500 characters.
 
 - **Rerun passes:** the gate counts as passed (no attempt counted, nothing sent back), but no
   `gate_ok` is written, so the next gate on the same tree runs again. orch logs
-  `<tid>: gate flaky — failed, passed on rerun (<command>)`, emits the `gate_flaky` event
-  (`db`, `ticket`, `command`, `output`) and records the pass in the one open backlog ticket
-  `Flaky tests in the <db> gate` (P3, bug, label `backlog`): it is created when absent, and each
-  flaky pass appends an entry with `bd update --append-notes`. A failure to record is logged
+  `<tid>: gate flaky: <ids or "names not found"> (<command>)`, adds
+  `Gate flaky: <ids or "names not found"> (<command>)` to the ticket's history, emits the
+  `gate_flaky` event (`db`, `ticket`, `command`, `output`, `tests`) and records the pass in the
+  one open backlog ticket `Flaky tests in the <db> gate` (P3, bug, label `backlog`): it is
+  created when absent, and each flaky pass appends an entry, headed by the ids when there are
+  any, with `bd update --append-notes`. A failure to record is logged
   (`could not record flaky gate`) and never changes the outcome.
 - **Rerun fails:** the reason holds both output tails and `Rerun failed (<gate_rerun>)`; a rerun
   that times out says `Rerun timed out (<gate_rerun>)`; a rerun environment or setup failure is
@@ -287,16 +303,54 @@ entry in `s["paused"]` keyed by provider, holding the class, the end time, a det
 
 ### Merge failures (`do_merge`)
 
-`orch approve` merges the base branch into the feature branch, runs the repo's full gate (see above), then merges into the base branch.  Failures have six kinds:
+`orch approve` makes the feature branch contain the current base (`ensure_base`), runs the repo's full gate (see above), then merges into the base branch.  Failures have six kinds:
 
 | Kind | Trigger | Treatment |
 |---|---|---|
-| `children` | The ticket has open sub-tickets (checked first, before the worktree, base sync and gate) | `ready-to-merge` kept; `needs-human` added; **no attempt counted** |
-| `conflict` | Merging the base branch into the feature branch produces a conflict | Ticket sent back to `open` for rework |
-| `gate` | Gate fails after base merge (`code` failure) | Ticket sent back to `open` for rework |
-| `env` | Gate fails after base merge (`env` failure) | `ready-to-merge` kept; `needs-human` added |
+| `children` | The ticket has open sub-tickets (checked first, before the worktree, base check and gate) | `ready-to-merge` kept; `needs-human` added; **no attempt counted** |
+| `conflict` | The base is not an ancestor of the branch and merging it conflicts (`Merging <base> into <branch> conflicts in: <paths>. Merge it and resolve the conflicts.`) | Send-back: ticket back to `open` for rework, counted |
+| `gate` | Merge gate fails or times out after the base check (`code` failure) | Send-back: ticket back to `open` for rework, counted |
+| `env` | Merge gate fails after the base check (`env` failure) | `ready-to-merge` kept; `needs-human` added |
 | `checkout` | Main worktree is on the wrong branch or has uncommitted changes | `ready-to-merge` kept; `needs-human` added |
-| `merge` | `git merge --no-ff` itself fails | Ticket sent back to `open` for rework |
+| `merge` | `git merge --no-ff` itself fails | Send-back: ticket back to `open` for rework, counted |
+
+### Send-backs and the four bounds
+
+A ticket is *sent back* when orch returns it to its implementer after its work was accepted once
+or because the base moved under it (ADR-0018). There are four sources:
+
+- a `conflict`, `gate` or `merge` failure of `do_merge` (`reopen_after_merge_failure`, called by
+  `merge_or_hold`, the loop and `orch approve`): it also removes `ready-to-merge`, moves an `impl-*`
+  role to `impl-complex`, reopens the ticket and notifies `Merge blocked`;
+- a base conflict after the agent's run (step 3d of [A ticket's life](#a-tickets-life)):
+  `Merging <base> into your branch conflicts after your run in: <paths>.`, no attempt counted;
+- a base conflict before a review run (step 5): `Merging <base> into <branch> conflicts in:
+  <paths>.`, the review ticket is closed as superseded and no review round is counted.
+
+All of them go through one helper, `gitops.send_back`. It sets the ticket's findings to the reason
+and appends `Sent back: <first 300 characters>` to its history, which the next prompt shows under
+earlier failed attempts. While `st["sendbacks"]` is below `[general] max_sendbacks` (default 3) it
+counts the send-back and records `st["sent_back"]`; at the limit it removes `ready-to-merge`, adds
+`needs-human` with `send-back limit reached: <first line of the reason>` and sends nothing. With
+the default, send-backs 1 to 3 happen and the fourth becomes `needs-human`. `needs_human` lives in
+`gitops` so that `send_back` can call it; `kinds` re-exports it.
+
+**No change after send-back.** `st["sent_back"]` holds the tree (`HEAD^{tree}`) and the base
+commit at the time of the send-back (it is not written when either cannot be read). When the next
+work attempt, after its commit, has the same tree and the base has not moved, the attempt fails as
+`no change after send-back`: no gate, no gate reuse, no review. The record stays, so a second
+unchanged run fails again and the attempts escalate as usual. When tree or base differ the record
+is cleared and the run continues; a moved base is merged by the base check and gated, because it
+can fix a failing merge gate.
+
+**The four bounds** keep every ticket from looping (ADR-0006 Decision 2, ADR-0018 Decision 5):
+
+| Bound | Counts | Reset by `escalate` or a replan | At the limit |
+|---|---|---|---|
+| `max_attempts` | failed attempts (`fail`) | yes | escalation to `escalate_to`, else `needs-human` |
+| `max_review_rounds` | `changes_requested` verdicts | yes | escalation to `escalate_to`, else `needs-human` |
+| `max_replans` | completed replans | no | `needs-human` instead of another replan |
+| `max_sendbacks` | send-backs | no | `needs-human` instead of another send-back |
 
 ### Human retry
 
