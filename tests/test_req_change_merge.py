@@ -195,7 +195,9 @@ def test_req106_e_without_required_approval_merges_after_one_gate(workspace, cal
     assert ws.issues(REPO)[rec["epic"]]["status"] == "closed"
     assert _git(ws, "rev-list", "--count", "--first-parent", f"{develop}..develop") == "1"
     final_tree = _git(ws, "rev-parse", "develop^{tree}")
-    assert _gate_trees(glog).count(final_tree) >= 1
+    # the archive ticket's merge gate into feature/x + the one change gate
+    assert _gate_trees(glog).count(final_tree) == 2
+    assert _gate_trees(glog)[-1] == final_tree
 
 
 def test_second_approve_of_a_merged_change_merges_nothing(workspace, calls):
@@ -286,12 +288,9 @@ def test_req102_a_human_commit_on_develop_is_kept_and_the_change_merge_retries(w
     eid = _drive_to_epic(ws)["id"]
     (calls.ctl / "inject").write_text("once", encoding="utf-8")
 
-    ws.orch("approve", eid)
-    for _ in range(3):
-        if ws.issues(REPO)[eid]["status"] == "closed":
-            break
-        ws.orch("run", "--once")
+    out = ws.orch("approve", eid)
 
+    assert f"merged into {REPO}/develop" in out
     assert not (calls.ctl / "inject").exists()
     human = _git(ws, "log", "--format=%H %s", "--all", "--grep=human commit").split()[0]
     assert _git(ws, "merge-base", "--is-ancestor", human, "develop") == ""
