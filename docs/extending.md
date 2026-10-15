@@ -85,7 +85,7 @@ timeout and not a setup failure, orch runs `gate_setup` + `gate_rerun` once in t
 worktree.
 
 - A pass counts as passed: no attempt is counted and nothing is sent back. orch logs
-  `<tid>: gate flaky — failed, passed on rerun (<command>)`, emits the `gate_flaky` hook
+  `<tid>: gate flaky: <test ids or "names not found"> (<command>)`, emits the `gate_flaky` hook
   event and appends the failure to one open backlog ticket, `Flaky tests in the <db> gate`
   (created when absent).
 - A failure reports both output tails.
@@ -361,7 +361,7 @@ def trigger_ci(db, ticket, branch): ...
 |---|---|---|
 | `merged` | `db`, `ticket`, `branch` | after a `--no-ff` merge into the base branch |
 | `ticket_done` | `db`, `ticket`, `role`, `result` | a work ticket passed its gate and was committed |
-| `gate_flaky` | `db`, `ticket`, `command`, `output` | a gate failed and passed on its `gate_rerun`; `output` is the first run's output tail |
+| `gate_flaky` | `db`, `ticket`, `command`, `output`, `tests` | a gate failed and passed on its `gate_rerun`; `output` is the first run's output tail; `tests` is the list of test ids named in the first run's output, possibly empty; a handler without `**kwargs` gets its TypeError logged |
 | `provider_paused` | `provider`, `cls`, `until`, `detail`, `db`, `ticket` | a `quota` or `network` failure paused a provider; `cls` is `quota` or `network`, `until` the end of the pause, `db`/`ticket` the run that failed |
 | `provider_resumed` | `provider`, `cls` | a pause ended by expiry (not by `orch unpause`) |
 | `answered` | `question`, `by` | a question was answered (human or agent) |

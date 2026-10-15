@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -213,3 +214,103 @@ def test_commit_all_nothing_staged_no_merge(repo):
     before = g(repo, "rev-parse", "HEAD").stdout
     gitops.commit_all(str(repo), "s", "b")
     assert g(repo, "rev-parse", "HEAD").stdout == before
+
+
+# ---------------------------------------------------------------- send_back
+
+
+@pytest.fixture
+def sb(repo, monkeypatch):
+    calls: dict[str, list] = {
+        "label_rm": [],
+        "label_add": [],
+        "notify": [],
+        "status": [],
+        "role": [],
+    }
+    monkeypatch.setattr(gitops, "label_rm", lambda db, t, lb: calls["label_rm"].append(lb))
+    monkeypatch.setattr(gitops, "label_add", lambda db, t, lb: calls["label_add"].append(lb))
+    monkeypatch.setattr(gitops, "notify", lambda msg, title="": calls["notify"].append(msg))
+    monkeypatch.setattr(gitops, "set_status", lambda db, t, v: calls["status"].append(v))
+    monkeypatch.setattr(gitops, "set_role", lambda db, t, a, b: calls["role"].append((a, b)))
+    monkeypatch.setattr(gitops, "emit", lambda *a, **k: None)
+    monkeypatch.setattr(gitops, "C", SimpleNamespace(general={}))
+    monkeypatch.setattr(gitops, "wt_path", lambda db, tid: str(repo))
+    s = {"index": {}, "tickets": {}, "reviews": {}, "wps": {}}
+    return s, calls
+
+
+ISSUE = {"id": "t-1", "labels": ["role:impl-simple"]}
+
+
+def test_send_back_counts_and_snapshots(repo, sb):
+    s, calls = sb
+    why = "x" * 400 + "\nsecond"
+    assert [gitops.send_back("db", ISSUE, s, why) for _ in range(3)] == [True] * 3
+    st = gitops.tstate(s, "db", "t-1")
+    assert st["sendbacks"] == 3
+    assert len(st["history"]) == 3
+    assert all(h.startswith("Sent back: ") and len(h) - 11 <= 300 for h in st["history"])
+    tree = g(repo, "rev-parse", "HEAD^{tree}").stdout.strip()
+    base = g(repo, "rev-parse", "develop").stdout.strip()
+    assert st["sent_back"] == {"tree": tree, "base": base}
+    assert calls["label_add"] == []
+
+
+def test_send_back_stops_at_limit(sb):
+    s, calls = sb
+    for _ in range(3):
+        assert gitops.send_back("db", ISSUE, s, "a")
+    assert gitops.send_back("db", ISSUE, s, "last\nmore") is False
+    st = gitops.tstate(s, "db", "t-1")
+    assert st["sendbacks"] == 3
+    assert st["findings"] == "last\nmore"
+    assert calls["label_rm"] == ["ready-to-merge"]
+    assert calls["label_add"] == ["needs-human"]
+    assert any("send-back limit reached: last" in m for m in calls["notify"])
+
+
+def test_send_back_custom_limit(sb, monkeypatch):
+    s, _ = sb
+    gitops.C.general = {"max_sendbacks": 1}
+    assert gitops.send_back("db", ISSUE, s, "a") is True
+    assert gitops.send_back("db", ISSUE, s, "b") is False
+
+
+@pytest.mark.parametrize("bad", ["x", True, -5])
+def test_send_back_bad_count_is_limit(sb, bad):
+    s, calls = sb
+    gitops.tstate(s, "db", "t-1")["sendbacks"] = bad
+    assert gitops.send_back("db", ISSUE, s, "") is False
+    assert calls["label_add"] == ["needs-human"]
+
+
+def test_send_back_without_head_drops_snapshot(sb, monkeypatch):
+    s, _ = sb
+    st = gitops.tstate(s, "db", "t-1")
+    st["sent_back"] = {"tree": "a", "base": "b"}
+    monkeypatch.setattr(gitops, "_head", lambda *a, **k: "")
+    assert gitops.send_back("db", ISSUE, s, "a", path="/nowhere") is True
+    assert "sent_back" not in st
+
+
+def test_reopen_below_limit(sb):
+    s, calls = sb
+    gitops.reopen_after_merge_failure("db", ISSUE, s, "conflict\nx")
+    assert calls["status"] == ["open"]
+    assert calls["role"] == [("impl-simple", "impl-complex")]
+    assert any("sent back" in m for m in calls["notify"])
+
+
+def test_reopen_at_limit(sb):
+    s, calls = sb
+    gitops.tstate(s, "db", "t-1")["sendbacks"] = 3
+    gitops.reopen_after_merge_failure("db", ISSUE, s, "conflict")
+    assert calls["status"] == [] and calls["role"] == []
+    assert not any("sent back" in m for m in calls["notify"])
+
+
+def test_kinds_still_exports_needs_human():
+    from beads_orch.kinds import needs_human
+
+    assert needs_human is gitops.needs_human

@@ -227,6 +227,7 @@ def tstate(s, db, tid):
         {
             "attempts": 0,
             "review_rounds": 0,
+            "sendbacks": 0,
             "replans": 0,
             "history": [],
             "findings": None,

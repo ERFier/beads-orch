@@ -318,8 +318,8 @@ def _failed(cmd: str, out: str, tail: str) -> str:
 def _execute_gate(db, cmd, path):
     """Run `cmd` through the gate shell, rerun once with `gate_rerun` (ADR-0013 Decision 3).
 
-    Returns (ok, why, gate_kind, flaky); flaky is the first run's output tail when only the rerun
-    passed, else None.
+    Returns (ok, why, gate_kind, flaky); flaky is (first run's output tail, its test ids) when
+    only the rerun passed, else None.
     """
     setup = C.repos[db].get("gate_setup", "")
     timeout = C.general.get("timeout_s", 3600)
@@ -340,7 +340,7 @@ def _execute_gate(db, cmd, path):
     if rc2 is None:
         return False, f"{first}\nRerun timed out ({rerun_cmd})", "code", None
     if rc2 == 0:
-        return True, "", "code", out[-2000:]
+        return True, "", "code", (out[-2000:], gate_test_ids(out))
     kind2 = classify_gate(rc2, out2, shell=C.gate_shell[0], setup_failed=setup_failed2)
     if setup_failed2:
         return False, f"gate setup failed (exit {rc2})\n{out2[-2500:]}", kind2, None
@@ -430,16 +430,20 @@ def gate_result(st: dict) -> str:
     return f"Acceptance gate: `{cmd}` passed on {short}."
 
 
-def _record_flaky(db, i, cmd, tail1):
+def _record_flaky(db, i, cmd, tail1, ids, st=None):
     """Log, emit `gate_flaky` and note a gate that passed only on its rerun (REQ-51).
 
-    Runs after the verdict is fixed; nothing here can change it.
+    Names the first run's test ids (display only). Runs after the verdict is fixed; nothing here
+    can change it.
     """
     tid = i.get("id")
-    log(f"{tid}: gate flaky — failed, passed on rerun ({cmd})")
-    emit("gate_flaky", db=db, ticket=i, command=cmd, output=tail1)
+    names = ", ".join(ids) or "names not found"
+    log(f"{tid}: gate flaky: {names} ({cmd})")
+    if isinstance(st, dict):
+        st.setdefault("history", []).append(f"Gate flaky: {names} ({cmd})")
+    emit("gate_flaky", db=db, ticket=i, command=cmd, output=tail1, tests=list(ids))
     try:
-        flaky_note(db, i["id"], cmd, tail1)
+        flaky_note(db, i["id"], cmd, tail1, tests=ids)
     except Exception as e:  # noqa: BLE001
         log(f"{tid}: could not record flaky gate: {e}")
 
@@ -467,7 +471,7 @@ def run_gate(db, i, path, merge=False, st=None):
         *result, flaky = _execute_gate(db, cmd, path)
         result = tuple(result)
         if flaky is not None:
-            _record_flaky(db, i, cmd, flaky)
+            _record_flaky(db, i, cmd, *flaky)
         return result
     tree = gate_tree(path)
     head_tree = _head(path, "HEAD^{tree}") if merge and tree else ""
@@ -492,7 +496,7 @@ def run_gate(db, i, path, merge=False, st=None):
     result = tuple(result)
     last(result[0], rerun=flaky is not None)
     if flaky is not None:
-        _record_flaky(db, i, cmd, flaky)
+        _record_flaky(db, i, cmd, *flaky, st)
     elif result[0] and tree and (merge or gate_tree(path) == tree):
         st["gate_ok"] = {
             "tree": tree,
@@ -569,13 +573,45 @@ def merge_or_hold(db, i, s):
             reopen_after_merge_failure(db, i, s, why)
 
 
+def needs_human(db, tid, why):
+    label_add(db, tid, "needs-human")
+    notify(f"{tid} ({db}): {why}", "Ticket needs you")
+    log(f"{tid}: needs human — {why}")
+    emit("needs_human", db=db, tid=tid, why=why)
+
+
+def send_back(db: str, i: dict, s: dict, why: str, path: str | None = None) -> bool:
+    """Count a send-back of i to its implementer; False (needs-human, nothing sent) at the limit."""
+    tid = i["id"]
+    st = tstate(s, db, tid)
+    first = why.splitlines()[0] if why else ""
+    st["findings"] = why
+    st["history"].append(f"Sent back: {why[:300]}")
+    count = st.get("sendbacks", 0)
+    limit = C.general.get("max_sendbacks", 3)
+    if not isinstance(count, int) or isinstance(count, bool) or count < 0 or count >= limit:
+        label_rm(db, tid, "ready-to-merge")
+        needs_human(db, tid, f"send-back limit reached: {first}")
+        return False
+    st["sendbacks"] = count + 1
+    p = path or wt_path(db, tid)
+    tree = _head(p, "HEAD^{tree}")
+    base = _head(p, f"refs/heads/{base_of(db)}")
+    if tree and base:
+        st["sent_back"] = {"tree": tree, "base": base}
+    else:
+        st.pop("sent_back", None)
+    return True
+
+
 def reopen_after_merge_failure(db, i, s, why):
-    tid, st = i["id"], tstate(s, db, i["id"])
+    tid = i["id"]
+    if not send_back(db, i, s, why):
+        return
     label_rm(db, tid, "ready-to-merge")
     role = role_of(i)
     if role and role.startswith("impl-") and role != "impl-complex":
         set_role(db, tid, role, "impl-complex")
-    st["findings"] = why
     set_status(db, tid, "open")
     notify(f"{tid} ({db}) sent back: {why[:300]}", "Merge blocked")
     log(f"{tid}: sent back — {why.splitlines()[0]}")

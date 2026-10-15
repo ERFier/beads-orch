@@ -746,29 +746,71 @@ def test_rerun_argv_ignores_first_output(monkeypatch):
 # --- flaky recording (ADR-0013 Decision 4, REQ-51) ---
 
 
-def _flaky_gate(monkeypatch):
-    calls = _setup_gate(monkeypatch, [_R(1, "x" * 2000), _R(0)])
+FIRST = "FAILED tests/test_strategies.py::test_claude_code_req66_fast"
+FIRST_ID = "tests/test_strategies.py::test_claude_code_req66_fast"
+
+
+def _flaky_gate(monkeypatch, first="x" * 2000):
+    calls = _setup_gate(monkeypatch, [_R(1, first), _R(0)])
     logged, notes = [], []
     monkeypatch.setattr(gitops, "log", logged.append)
-    monkeypatch.setattr(gitops, "flaky_note", lambda *a: notes.append(a) or "n-1")
+    monkeypatch.setattr(gitops, "flaky_note", lambda *a, **kw: notes.append((a, kw)) or "n-1")
     return calls, logged, notes
 
 
 def test_flaky_pass_logs_emits_and_notes(monkeypatch):
     from beads_orch import hooks
 
-    _, logged, notes = _flaky_gate(monkeypatch)
+    _, logged, notes = _flaky_gate(monkeypatch, FIRST)
     seen = []
+    st = {"history": []}
 
     def handler(**kw):
         seen.append(kw)
         return False  # a return value never changes the verdict
 
     monkeypatch.setitem(hooks.HOOKS, "gate_flaky", [handler])
+    monkeypatch.setattr(gitops, "gate_tree", lambda path: "tree")
+    assert _go(st) == (True, "", "code")
+    assert logged == [f"t-1: gate flaky: {FIRST_ID} (CMD)"]
+    assert seen == [
+        {
+            "db": "r",
+            "ticket": {"id": "t-1"},
+            "command": "CMD",
+            "output": FIRST,
+            "tests": [FIRST_ID],
+        }
+    ]
+    assert notes == [(("r", "t-1", "CMD", FIRST), {"tests": [FIRST_ID]})]
+    assert st["history"] == [f"Gate flaky: {FIRST_ID} (CMD)"]
+
+
+def test_flaky_pass_without_names(monkeypatch):
+    from beads_orch import hooks
+
+    _, logged, notes = _flaky_gate(monkeypatch)
+    seen = []
+    monkeypatch.setitem(hooks.HOOKS, "gate_flaky", [lambda **kw: seen.append(kw)])
     assert _go() == (True, "", "code")
-    assert logged == ["t-1: gate flaky — failed, passed on rerun (CMD)"]
-    assert seen == [{"db": "r", "ticket": {"id": "t-1"}, "command": "CMD", "output": "x" * 2000}]
-    assert notes == [("r", "t-1", "CMD", "x" * 2000)]
+    assert logged == ["t-1: gate flaky: names not found (CMD)"]
+    assert seen[0]["tests"] == []
+    assert notes == [(("r", "t-1", "CMD", "x" * 2000), {"tests": []})]
+
+
+def test_flaky_handler_without_kwargs_is_logged_and_verdict_kept(monkeypatch, capsys):
+    from beads_orch import hooks
+
+    _, _, notes = _flaky_gate(monkeypatch, FIRST)
+
+    def handler(db, ticket, command, output):
+        raise AssertionError("unreachable")
+
+    monkeypatch.setitem(hooks.HOOKS, "gate_flaky", [handler])
+    assert _go() == (True, "", "code")
+    out = capsys.readouterr().out
+    assert "hook handler for gate_flaky failed" in out and "TypeError" in out
+    assert len(notes) == 1
 
 
 def test_flaky_pass_with_st_does_not_record_gate_ok(monkeypatch):
@@ -784,7 +826,7 @@ def test_flaky_note_failure_is_logged_and_pass_kept(monkeypatch):
     _, logged, _ = _flaky_gate(monkeypatch)
     monkeypatch.setattr(gitops, "emit", lambda *a, **kw: None)
 
-    def boom(*a):
+    def boom(*a, **kw):
         raise RuntimeError("bd down")
 
     monkeypatch.setattr(gitops, "flaky_note", boom)
