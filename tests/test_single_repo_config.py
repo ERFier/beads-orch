@@ -8,13 +8,8 @@ import sys
 
 import pytest
 
-from beads_orch.config import C, ConfigError, _check_workspace_structure
-
-EXTRA_REPO = '\n[repos.b]\npath = "b"\nlevel = "repo"\n'
-MESSAGE = (
-    "orch.toml: system_repo 'app' has level \"repo\": that is single-repo mode and allows "
-    "only one repo. Set level = \"system\" for 'app' or remove the other repos."
-)
+from beads_orch.config import C
+from tests.unit.test_single_repo_config import EXTRA_REPO
 
 
 @pytest.mark.e2e
@@ -57,25 +52,3 @@ def test_reload_keeps_previous_config(workspace, capsys):
     C.reload_if_changed()
     assert "config reload failed" in capsys.readouterr().out
     assert list(C.repos) == ["app"]
-
-
-def test_error_message_is_exact():
-    with pytest.raises(ConfigError) as exc:
-        _check_workspace_structure("app", {"app": {}, "b": {}})
-    assert str(exc.value) == MESSAGE
-
-
-def test_unknown_system_repo_is_skipped():
-    _check_workspace_structure("nope", {"a": {}, "b": {}})
-
-
-def test_non_table_system_entry_is_skipped():
-    _check_workspace_structure("a", {"a": "x", "b": {}})
-
-
-def test_system_level_system_repo_is_allowed():
-    _check_workspace_structure("a", {"a": {"level": "system"}, "b": {"level": "repo"}})
-
-
-def test_single_repo_is_allowed():
-    _check_workspace_structure("a", {"a": {"level": "repo"}})

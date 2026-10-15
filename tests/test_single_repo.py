@@ -5,8 +5,6 @@ from __future__ import annotations
 import subprocess
 import tomllib
 
-from tests.conftest import ROLES, roles_toml
-
 SYSTEM_ROLES = {
     "system-plan",
     "system-arch",
@@ -49,9 +47,3 @@ def test_single_config_is_committed_on_develop(workspace):
         ["git", "show", "develop:orch.toml"], cwd=ws.sys, check=True, capture_output=True, text=True
     )
     assert 'system_repo = "app"' in out.stdout
-
-
-def test_roles_toml_without_level_has_all_roles():
-    text = roles_toml()
-    for name in ROLES:
-        assert f"[roles.{name}]" in text

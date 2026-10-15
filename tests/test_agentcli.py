@@ -2,17 +2,15 @@
 
 from __future__ import annotations
 
-import io
 import json
 import os
 import subprocess
 import sys
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import agentcli, cli
+from beads_orch import agentcli
 
 SRC = str(Path(__file__).resolve().parents[1] / "src")
 
@@ -174,19 +172,6 @@ def test_summary_requires_status(tmp_path):
     assert not (tmp_path / ".orch-result.json").exists()
 
 
-def test_tty_requires_status(tmp_path, monkeypatch, capsys):
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("ORCH_AGENT_CONFIG", "unused")
-    monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: True))
-    with pytest.raises(SystemExit) as e:
-        agentcli.main(["result"])
-    assert e.value.code == 2
-    assert capsys.readouterr().err.strip() == (
-        "orch-agent result: --status is required, or pipe a JSON object on stdin"
-    )
-    assert list(tmp_path.iterdir()) == []
-
-
 def test_result_at_git_top_level(workspace):
     ws = workspace()
     repo = ws.root / "csaf-toolkit"
@@ -271,78 +256,6 @@ def test_result_file_symlink_replaced(tmp_path):
     assert not target.is_symlink()
     assert json.loads(target.read_bytes()) == {"status": "done"}
     assert linked.read_bytes() == b"unchanged"
-
-
-@pytest.mark.parametrize("error", [FileNotFoundError("git"), OSError("unavailable")])
-def test_git_failure_falls_back_to_cwd(tmp_path, monkeypatch, error):
-    def fail(*args, **kwargs):
-        assert args == ("rev-parse", "--show-toplevel")
-        assert kwargs == {"cwd": tmp_path, "check": False}
-        raise error
-
-    monkeypatch.setattr(agentcli.util, "git", fail)
-    assert agentcli.result_target(tmp_path, {}) == tmp_path / ".orch-result.json"
-
-
-@pytest.mark.parametrize("failure", ["serialize", "write", "replace"])
-def test_atomic_write_failure_cleans_temp(tmp_path, monkeypatch, failure):
-    target = tmp_path / ".orch-result.json"
-    target.write_bytes(b"previous")
-    obj = {"status": "done"}
-
-    def fail(*args, **kwargs):
-        raise OSError("failed")
-
-    if failure == "serialize":
-        obj["bad"] = object()
-    elif failure == "write":
-
-        class BrokenFile(io.StringIO):
-            def write(self, value):
-                raise OSError("failed")
-
-        original = os.fdopen
-
-        def broken_fdopen(fd, *args, **kwargs):
-            original(fd, *args, **kwargs).close()
-            return BrokenFile()
-
-        monkeypatch.setattr(agentcli.os, "fdopen", broken_fdopen)
-    else:
-        monkeypatch.setattr(agentcli.os, "replace", fail)
-    with pytest.raises((TypeError, OSError)):
-        agentcli.write_result(obj, target)
-    assert target.read_bytes() == b"previous"
-    assert not list(tmp_path.glob("*.tmp"))
-
-
-def test_delegation_load_order_and_shared_arguments(monkeypatch):
-    monkeypatch.setenv("ORCH_AGENT_CONFIG", "explicit.toml")
-    events = []
-    monkeypatch.setattr(agentcli.C, "load", lambda path: events.append(("config", path)))
-    monkeypatch.setattr(agentcli.hooks, "load_plugins", lambda: events.append("plugins"))
-    for sub, flags in [
-        ("ask", ["--blocks", "id", "--question", "question"]),
-        ("backlog", ["--title", "finding"]),
-    ]:
-        monkeypatch.setattr(cli, f"cmd_{sub}", lambda a: events.append(a))
-        agentcli.main([sub, *flags])
-        assert events[:2] == [("config", Path("explicit.toml")), "plugins"]
-        agent_args = vars(events[2])
-        orch_args = vars(cli.build_parser().parse_args([sub, *flags]))
-        orch_args.pop("f")
-        orch_args.pop("config")
-        assert agent_args == orch_args
-        events.clear()
-
-
-def test_json_error_excerpt_is_bounded():
-    doc = " " * 100 + "!" + " " * 100
-    with pytest.raises(json.JSONDecodeError) as exc:
-        json.loads(doc)
-    assert agentcli.json_error(exc.value) == (
-        "Expecting value (line 1 column 101): " + repr(doc[80:120])
-    )
 
 
 # ---- ADR-0008: free text on stdin -------------------------------------------------------------
@@ -490,42 +403,6 @@ def test_backlog_stdin_with_details_option_is_refused(workspace, tmp_path, monke
     assert creates(log) == []
 
 
-def test_unknown_keys_are_sorted_and_cut(tmp_path, monkeypatch, capsys):
-    monkeypatch.setenv("ORCH_AGENT_CONFIG", "unused")
-    big = "k" * 100
-    data = json.dumps({"question": "q", big: 1, "a": 2}).encode()
-    monkeypatch.setattr(
-        sys, "stdin", SimpleNamespace(isatty=lambda: False, buffer=io.BytesIO(data))
-    )
-    with pytest.raises(SystemExit):
-        agentcli.main(["ask", "--blocks", "x"])
-    err = capsys.readouterr().err
-    assert f"unknown key(s) on stdin: 'a', {repr(big)[:40]}; allowed:" in err
-    assert big not in err
-
-
-@pytest.mark.parametrize("sub", [["ask", "--blocks", "x"], ["backlog"]])
-def test_tty_without_required_option(tmp_path, monkeypatch, capsys, sub):
-    monkeypatch.setenv("ORCH_AGENT_CONFIG", "unused")
-    monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: True))
-    with pytest.raises(SystemExit) as e:
-        agentcli.main(sub)
-    flag = "--question" if sub[0] == "ask" else "--title"
-    assert e.value.code == 2
-    assert capsys.readouterr().err.strip() == (
-        f"orch-agent {sub[0]}: {flag} is required, or pipe a JSON object on stdin"
-    )
-
-
-def test_missing_stdin_is_refused(monkeypatch, capsys):
-    monkeypatch.setenv("ORCH_AGENT_CONFIG", "unused")
-    monkeypatch.setattr(sys, "stdin", None)
-    with pytest.raises(SystemExit) as e:
-        agentcli.main(["backlog"])
-    assert e.value.code == 2
-    assert "--title is required" in capsys.readouterr().err
-
-
 def test_argument_form_never_reads_stdin(workspace, tmp_path, monkeypatch):
     ws = workspace()
     tid = ws.bd("csaf-toolkit", "create", "Worker task")["id"]
@@ -558,20 +435,6 @@ def test_stdin_bom_is_accepted(workspace, tmp_path, monkeypatch):
     r = run_agentcli(tmp_path, "backlog", data=b'\xef\xbb\xbf{"title": "bom"}', config=config)
     assert r.returncode == 0, r.stderr
     assert any(x["title"] == "bom" for x in ws.issues("csaf-toolkit").values())
-
-
-@pytest.mark.parametrize(("sub", "flag"), [("ask", "--question"), ("backlog", "--title")])
-def test_orch_commands_still_require_free_text(monkeypatch, capsys, sub, flag):
-    class Boom:
-        def isatty(self):
-            raise AssertionError("stdin touched")
-
-    monkeypatch.setattr(sys, "stdin", Boom())
-    args = [sub, "--blocks", "x"] if sub == "ask" else [sub]
-    with pytest.raises(SystemExit) as e:
-        cli.main(args)
-    assert e.value.code == 2
-    assert flag in capsys.readouterr().err
 
 
 def test_replayed_ask_files_question_once(workspace, tmp_path, monkeypatch):

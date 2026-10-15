@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-_README = Path(__file__).resolve().parents[1] / "README.md"
+_README = Path(__file__).resolve().parents[2] / "README.md"
 
 
 def test_readme_mentions_first_ctrlc() -> None:

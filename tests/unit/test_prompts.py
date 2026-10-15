@@ -1,0 +1,195 @@
+"""Bundled prompts: shared run rules, results through `orch-agent result`, fixed first lines."""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+import pytest
+
+from beads_orch.agents import render
+from beads_orch.config import C
+from tests.conftest import CONFIG, roles_toml
+from tests.test_prompts import (
+    CALL,
+    FALLBACK,
+    FIRST_LINES,
+    FREE_TEXT_OPTIONS,
+    HEADINGS,
+    MERGE_RULE,
+    PROMPTS,
+    RESULT_PATH,
+    RULES,
+    SNAPSHOT_ROOT,
+    STDIN_KEYS,
+    _raw,
+)
+
+
+def _render_in_process(tmp_path: Path, name: str) -> str:
+    """Render a bundled prompt from a config written under tmp_path; no git, no process."""
+    ws = tmp_path / "sys"
+    ws.mkdir()
+    (ws / "orch.toml").write_text(
+        CONFIG.replace("{plugin_files}", "[]") + roles_toml(), encoding="utf-8"
+    )
+    C.__init__()
+    C.load(ws / "orch.toml")
+    return render({"prompt": name}, "csaf-toolkit", TICKET="x-1", RESULT_PATH=RESULT_PATH)
+
+
+def test_the_recorded_prompts_are_the_bundled_ones():
+    assert {p.name for p in PROMPTS} == set(FIRST_LINES)
+
+
+@pytest.mark.parametrize("prompt", PROMPTS, ids=lambda p: p.name)
+def test_result_writing_prompts_carry_the_rules(tmp_path, prompt):
+    raw = _raw(prompt)
+    rendered = _render_in_process(tmp_path, prompt.name)
+    writes = "$RESULT_FILE" in raw or "$ORCH result" in raw
+    assert "$RESULT_FILE" not in raw
+    if not writes:
+        assert prompt.name not in SNAPSHOT_ROOT
+        return
+    assert "orch-agent result <<'EOF'" in rendered
+    assert RESULT_PATH in rendered
+    assert "file-writing tool" in rendered
+    assert "$RESULT_PATH" not in rendered
+    if prompt.name == "answerer.md":
+        lead = f"file-writing tool to `{RESULT_PATH}`"
+        assert rendered.index(lead) < rendered.index("orch-agent result <<'EOF'")
+    else:
+        assert FALLBACK in rendered
+        assert rendered.index("orch-agent result <<'EOF'") < rendered.index(FALLBACK)
+    assert rendered.count("## Run rules") == 1
+    for rule in RULES:
+        assert f"- {rule.format(path=RESULT_PATH)}\n" in rendered, (prompt.name, rule)
+    assert rendered.index("## Run rules") < rendered.index("orch-agent result <<'EOF'")
+    assert "fix the JSON and run it again; finish only after it succeeded." in rendered
+    assert "cd " not in "".join(re.findall(r".*orch-agent result <<.*", rendered)), prompt.name
+
+
+def test_no_prompt_keeps_the_snapshot_cd_workaround():
+    assert not [p.name for p in PROMPTS if 'cd "$SNAPSHOT"' in _raw(p)]
+
+
+def test_every_result_writing_role_is_covered():
+    writers = {p.name for p in PROMPTS if "$ORCH result" in _raw(p)}
+    assert len(writers) == 12
+    assert SNAPSHOT_ROOT <= writers
+
+
+def test_the_delta_prompt_supersedes_changed_tickets():
+    raw = _raw(PROMPTS[0].parent / "spec-delta.md")
+    assert "bd supersede <old id> --with <new id>" in raw
+    assert 'bd close <id> --reason "Withdrawn:' in raw
+
+
+@pytest.mark.parametrize("prompt", PROMPTS, ids=lambda p: p.name)
+def test_first_lines_and_spec_headings_are_unchanged(prompt):
+    raw = _raw(prompt)
+    first = raw.splitlines()[0] if raw else ""
+    assert first == FIRST_LINES[prompt.name]
+    if prompt.name in HEADINGS:
+        assert HEADINGS[prompt.name] in raw
+
+
+def test_the_answerer_result_carries_status_done(tmp_path):
+    rendered = _render_in_process(tmp_path, "answerer.md")
+    assert '{"status": "done",' in rendered
+    assert 'status` is always "done"' in rendered
+
+
+@pytest.mark.parametrize("prompt", PROMPTS, ids=lambda p: p.name)
+def test_prompts_free_text_on_stdin(tmp_path, prompt):
+    rendered = _render_in_process(tmp_path, prompt.name)
+    lines = rendered.splitlines()
+    calls = 0
+    for n, line in enumerate(lines):
+        m = CALL.search(line)
+        if not m:
+            continue
+        calls += 1
+        for opt in FREE_TEXT_OPTIONS:
+            assert opt not in line[m.start() :], (prompt.name, opt)
+        assert line.rstrip().endswith("<<'EOF'"), (prompt.name, line)
+        body = []
+        for nxt in lines[n + 1 :]:
+            if nxt.strip() == "EOF":
+                break
+            body.append(nxt.strip())
+        obj = json.loads("\n".join(body))
+        assert set(obj) <= STDIN_KEYS[m.group(1)], (prompt.name, obj)
+    if calls:
+        assert "<<'EOF'" in rendered
+
+
+def test_planner_and_replanner_first_lines_are_hard_coded():
+    planner = _raw(PROMPTS[0].parent / "planner.md").splitlines()[0]
+    replanner = _raw(PROMPTS[0].parent / "replanner.md").splitlines()[0]
+    assert planner == (
+        "You are the **repo architect** of `$REPO`, refining work into tickets for this repo "
+        "(ticket $TICKET). You write no production code here; plain `bd` commands act on this "
+        "repo's database."
+    )
+    assert replanner == (
+        "Ticket $TICKET in repo `$REPO` failed repeatedly; its history is below. "
+        "Split it so it succeeds. You write no production code; plain `bd` commands act on "
+        "this repo's database."
+    )
+
+
+def test_the_replanner_does_not_make_the_original_depend_on_its_sub_tickets(tmp_path):
+    rendered = _render_in_process(tmp_path, "replanner.md")
+    assert "bd dep add x-1" not in rendered
+    assert "bd dep add <later> <earlier>" in rendered
+
+
+@pytest.mark.parametrize("name", ["openspec-input.md", "spec-kit-input.md"])
+def test_input_prompts_state_the_spec_tasks_grammar(tmp_path, name):
+    rendered = _render_in_process(tmp_path, name)
+    assert "none (" in rendered
+    assert "human-task" in rendered
+
+
+def test_no_bundled_prompt_adds_the_change_label():
+    for p in PROMPTS:
+        assert "bd label add change:" not in p.read_text()
+
+
+def test_gate_result_wordings():
+    from beads_orch.gitops import gate_result
+
+    sha = "abc1234" + "d" * 33
+    ok = {"command": "pytest tests/test_a.py", "commit": sha, "passed": True, "rerun": False}
+    out = gate_result({"last_gate": ok})
+    assert "`pytest tests/test_a.py`" in out and "abc1234" in out and "passed" in out
+    assert "d" * 8 not in out
+    assert "rerun" not in out
+    rerun = gate_result({"last_gate": ok | {"rerun": True}})
+    assert "passed on rerun after a failure on abc1234" in rerun
+    assert "flaky-tests ticket" in rerun
+    none = "No acceptance gate ran for this ticket"
+    no_rerun = {k: v for k, v in ok.items() if k != "rerun"}
+    no_passed = {k: v for k, v in ok.items() if k != "passed"}
+    for st in (
+        {},
+        {"last_gate": "x"},
+        {"last_gate": no_rerun},
+        {"last_gate": no_passed},
+        {"last_gate": ok | {"passed": False}},
+        {"last_gate": ok | {"passed": False, "commit": ""}},
+        {"last_gate": ok | {"commit": ""}},
+        {"last_gate": ok | {"rerun": "yes"}},
+        {"last_gate": ok | {"command": ""}},
+    ):
+        assert gate_result(st).startswith(none)
+
+
+@pytest.mark.parametrize("name", ["worker.md", "tester.md"])
+def test_worker_and_tester_carry_the_base_merge_rule(tmp_path, name):
+    rendered = _render_in_process(tmp_path, name)
+    assert rendered.count(MERGE_RULE) == 1
+    assert "## Run rules\n" + MERGE_RULE in rendered
+    assert _raw(next(p for p in PROMPTS if p.name == name)).splitlines()[0] == FIRST_LINES[name]
