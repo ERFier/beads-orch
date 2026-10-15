@@ -26,6 +26,7 @@ from .beads import (
 )
 from .config import C, all_dbs, base_of, is_system_level, key, role_tools, root_of
 from .gitops import (
+    _head,
     commit_all,
     commit_body,
     commit_subject,
@@ -300,7 +301,16 @@ def process_work(db, i, role, rc, s):
     reason = "Complete tests after defect fix" if role == "test" and st.get("had_defect") else None
     commit_all(path, commit_subject(db, path, i, st, reason), commit_body(tid, res, meta["tool"]))
 
-    # "no change after send-back" check goes here (a later ticket of ADR-0018).
+    sb = st.get("sent_back")
+    if (
+        isinstance(sb, dict)
+        and isinstance(sb.get("tree"), str)
+        and isinstance(sb.get("base"), str)
+        and sb["tree"] == _head(path, "HEAD^{tree}")
+        and sb["base"] == _head(path, f"refs/heads/{base_of(db)}")
+    ):
+        return fail(db, i, role, rc, s, "no change after send-back")
+    st.pop("sent_back", None)
 
     state, conflicts = ensure_base(db, path)
     if state == "conflict":
