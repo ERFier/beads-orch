@@ -179,3 +179,16 @@ def test_req97_g_hostile_file_name_is_text_only(workspace, tmp_path):
     for r in rows:  # every subprocess is an argument list, none through a shell
         assert r["list"] and not r["shell"], r
         assert r["args"][0] != "pwned"
+
+
+def test_req97_h_thirty_conflicts_are_cut_to_twenty(workspace, tmp_path):
+    names = [f"f{i:02d}.txt" for i in range(30)]
+    ws = workspace()
+    tid = _many_ticket(ws, tmp_path, names, "    " + DONE.replace("\n", "\n    "))
+    _many(ws, tid, names, tmp_path, "")  # README conflicts too: 31 paths
+    ws.orch("run", "--max", "1")
+    st = _state_ticket(ws, DB, tid)
+    assert st["attempts"] == 1
+    h = next(h for h in st["history"] if "base merge not resolved" in h)
+    assert sum(n in h for n in [*names, "README"]) == 20, h
+    assert "(+11 more)" in h, h
