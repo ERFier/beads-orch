@@ -766,7 +766,12 @@ def merge_or_hold(db, i, s):
     # A member of an integration change merges into its branch without approval (ADR-0019).
     if target == base_of(db) and C.repos[db].get("require_approval", True):
         label_add(db, tid, "ready-to-merge")
-        notify(f"{tid} ({db}): {i.get('title', '')}\n→ orch approve {tid}", "Ready to merge")
+        ce = change_epic(db, tid, s)
+        if ce is not None:
+            name = PurePosixPath(ce[0].split(":", 1)[1]).name
+            notify(f"{tid} ({db}): change {name} ready → orch approve {tid}", "Ready to merge")
+        else:
+            notify(f"{tid} ({db}): {i.get('title', '')}\n→ orch approve {tid}", "Ready to merge")
         log(f"{tid}: ready to merge, waiting for approval")
         return
     ok, why, kind = do_merge(db, tid, s, target)
