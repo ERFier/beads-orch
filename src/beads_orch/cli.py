@@ -29,6 +29,7 @@ from .config import (
     C,
     ConfigError,
     all_dbs,
+    base_of,
     find_config,
     integration_branches,
     is_system_level,
@@ -36,7 +37,7 @@ from .config import (
     tool_model,
     tool_strategy,
 )
-from .gitops import do_merge, route_merge_failure, ticket_base
+from .gitops import change_epic, do_merge, route_merge_failure, ticket_base
 from .hooks import load_plugins
 from .notify import notify
 from .state import (
@@ -323,7 +324,7 @@ def cmd_approve(a):
         if "ready-to-merge" not in labels(i):
             print(f"{tid}: not ready to merge, skipped.")
             continue
-        target = ticket_base(db, i, s)
+        target = base_of(db) if change_epic(db, tid, s) else ticket_base(db, i, s)
         ok, why, kind = do_merge(db, tid, s, target)
         if ok:
             print(f"{tid}: merged into {db}/{target}. Push when you are ready.")

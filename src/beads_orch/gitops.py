@@ -638,13 +638,18 @@ def do_merge(db, tid, s, target=None):
     {conflict, gate, env, checkout, children, moved, ""}. Open sub-tickets are checked first.
     """
     i, st = issue(db, tid), tstate(s, db, tid)
-    if target is None:
+    ce = change_epic(db, tid, s)
+    if ce is not None:
+        target = base_of(db)
+    elif target is None:
         target = ticket_base(db, i, s)
     if not movable(db, target, s):
         raise ValueError(f"{target} is not a branch orch may move in {db}.")
     kids = open_descendants(tid, open_issues(db))
     if kids:
         return False, f"Open sub-tickets: {', '.join(kids)}. Close them before merging.", "children"
+    if ce is not None:
+        return _merge_change(db, tid, s, i, *ce)
     found = change_of(db, tid, s, held=True)
     if found is not None:
         k, rec = found
@@ -691,6 +696,61 @@ def do_merge(db, tid, s, target=None):
     return True, "", ""
 
 
+def _merge_change(db, tid, s, epic_issue, k, rec) -> tuple[bool, str, str]:
+    """Merge a change's integration branch into the base after the full merge gate (ADR-0019)."""
+    base, name, rp = base_of(db), rec["integration_branch"], repo_path(db)
+    ref = f"refs/heads/{name}"
+    for attempt in range(2):
+        state_ = sync_integration(db, k, rec)[0]
+        if state_ in ("conflict", "retry"):
+            return (
+                False,
+                f"Merging {base} into {name} did not finish ({state_}).",
+                "change" if state_ == "conflict" else "moved",
+            )
+        p = _change_worktree(db, name)
+        try:
+            if p.exists():
+                git("worktree", "remove", "--force", str(p), cwd=rp, check=False)
+                git("worktree", "prune", cwd=rp)
+                shutil.rmtree(p, ignore_errors=True)
+            p.parent.mkdir(parents=True, exist_ok=True)
+            git("worktree", "add", "--detach", str(p), ref, cwd=rp)
+            head = _head(str(p))
+            ok, why, gate_kind = run_gate(db, epic_issue, p, merge=True, st=tstate(s, db, tid))
+            if not ok:
+                kind = "env" if gate_kind == "env" else "gate"
+                return False, f"After merging {base}: {why}", kind
+            if not head or _head(str(rp), ref) != head:
+                return False, f"{name} changed while the merge gate ran.", "moved"
+            ok, kind, why = merge_into(db, name, base)
+        finally:
+            try:
+                git("worktree", "remove", "--force", str(p), cwd=rp)
+            except (OSError, subprocess.SubprocessError) as e:
+                log(f"{k}: temporary worktree {p} not removed: {e}")
+        if ok:
+            break
+        if kind == "conflict" and attempt == 0:
+            continue
+        return False, why, "moved" if kind == "conflict" else kind
+    rec["change_merge"] = "merged"
+    r = git("branch", "-D", name, cwd=rp, check=False)
+    if r.returncode:
+        log(f"{k}: could not delete {name}: {r.stderr[-300:]}")
+    label_rm(db, tid, "ready-to-merge")
+    label_rm(db, tid, "needs-human")
+    try:
+        bd_close(db, tid, f"Change merged into {base}")
+    except (OSError, subprocess.SubprocessError) as e:
+        log(f"{tid}: could not close the epic after the change merge: {e}")
+        return True, "", ""
+    rec["done"] = True
+    log(f"{tid}: change {name} merged into {db}/{base}")
+    emit("merged", db=db, ticket=epic_issue, branch=name)
+    return True, "", ""
+
+
 def hold_after_env_fault(db, tid, why, kind):
     """Keep ready-to-merge and add needs-human for an env/checkout merge fault."""
     label_add(db, tid, "ready-to-merge")
@@ -721,7 +781,7 @@ def route_merge_failure(db, i, s, why, kind) -> str:
         label_add(db, tid, "ready-to-merge")
         log(f"{tid}: merge waits ({kind}) — {why[:300]}")
         return "waiting"
-    if kind in MERGE_HOLD_KINDS:
+    if kind in MERGE_HOLD_KINDS or change_epic(db, tid, s) is not None:
         hold_after_env_fault(db, tid, why, kind)
         return "held"
     reopen_after_merge_failure(db, i, s, why)
