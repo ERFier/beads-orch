@@ -386,7 +386,8 @@ def _changes_lines(s: dict) -> list[str]:
                 parts.append(f"waiting for approval → orch approve {epic}")
         name = PurePosixPath(k.split(":", 1)[1]).name
         branch = rec.get("integration_branch") or integration_branch(k)
-        lines.append(f"  {branch}  change {name} (epic {epic}): " + "; ".join(parts))
+        text = "; ".join(parts)
+        lines.append(f"  {branch}  change {name} (epic {epic})" + (f": {text}" if text else ""))
     return lines
 
 

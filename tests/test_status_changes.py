@@ -129,3 +129,27 @@ def test_no_open_records_no_block(workspace):
         },
     )
     assert "Changes:" not in ws.orch("status")
+
+
+def test_records_without_text(workspace):
+    ws = workspace()
+    closed = _epic(ws, "d")
+    ws.bd(REPO, "close", closed)
+    plain = _epic(ws, "p")
+    _specs(
+        ws,
+        {
+            f"{REPO}:changes/n": {"integration_branch": "feature/n"},
+            f"{REPO}:changes/d": {"integration_branch": "feature/d", "epic": closed},
+            f"{REPO}:changes/p": {
+                "integration_branch": "feature/p",
+                "epic": plain,
+                "change_merge": "pending",
+            },
+        },
+    )
+    assert _changes(ws.orch("status")) == [
+        f"  feature/d  change d (epic {closed})",
+        "  feature/n  change n (epic )",
+        f"  feature/p  change p (epic {plain})",
+    ]
