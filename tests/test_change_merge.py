@@ -1,0 +1,221 @@
+"""do_merge for a change epic on temporary repos, with Beads and the gate faked."""
+
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from beads_orch import gitops
+
+
+def g(repo: Path, *args: str) -> str:
+    r = subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, check=False)
+    assert r.returncode == 0, r.stderr
+    return r.stdout.strip()
+
+
+def commit(repo: Path, name: str, text: str) -> str:
+    (repo / name).write_text(text)
+    g(repo, "add", name)
+    g(repo, "commit", "-qm", name)
+    return g(repo, "rev-parse", "HEAD")
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    g(repo, "init", "-q", "-b", "develop")
+    g(repo, "config", "user.name", "T")
+    g(repo, "config", "user.email", "t@example.com")
+    g(repo, "config", "commit.gpgsign", "false")
+    commit(repo, "README.md", "one\n")
+    g(repo, "checkout", "-q", "-b", "feature/x")
+    commit(repo, "a.py", "feature\n")
+    g(repo, "checkout", "-q", "-b", "human")
+    monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
+    monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
+    monkeypatch.setattr(gitops, "C", SimpleNamespace(wt_root=tmp_path / "worktrees"))
+    e = SimpleNamespace(repo=repo, gates=[], gate=(True, "", "code"), closed=[], labels=[], logs=[])
+    e.close_error = None
+    e.on_gate = lambda: None
+
+    def run_gate(db, i, path, merge=False, st=None):
+        assert merge and Path(path).is_dir()
+        e.gates.append(g(Path(path), "rev-parse", "HEAD"))
+        e.on_gate()
+        return e.gate
+
+    def bd_close(db, tid, reason):
+        if e.close_error:
+            raise e.close_error
+        e.closed.append((tid, reason))
+
+    monkeypatch.setattr(gitops, "run_gate", run_gate)
+    monkeypatch.setattr(gitops, "bd_close", bd_close)
+    monkeypatch.setattr(gitops, "issue", lambda db, tid: {"id": tid})
+    monkeypatch.setattr(gitops, "open_issues", lambda db: [])
+    monkeypatch.setattr(gitops, "label_rm", lambda db, tid, lab: e.labels.append(("rm", lab)))
+    monkeypatch.setattr(gitops, "label_add", lambda db, tid, lab: e.labels.append(("add", lab)))
+    monkeypatch.setattr(gitops, "notify", lambda *a, **k: None)
+    monkeypatch.setattr(gitops, "log", e.logs.append)
+    monkeypatch.setattr(gitops, "emit", lambda *a, **k: e.logs.append(("emit", a, k)))
+    e.rec = {
+        "epic": "epic",
+        "integration": True,
+        "integration_branch": "feature/x",
+        "change_merge": "pending",
+    }
+    e.s = {"specs": {"db:x": e.rec}, "index": {}, "tickets": {}}
+    return e
+
+
+def assert_no_worktree(e):
+    assert not gitops._change_worktree("db", "feature/x").exists()
+    assert "_change-" not in g(e.repo, "worktree", "list", "--porcelain")
+
+
+def rev(e, name):
+    return g(e.repo, "rev-parse", f"refs/heads/{name}")
+
+
+def test_success_one_merge_commit(env):
+    e = env
+    old, head = rev(e, "develop"), rev(e, "feature/x")
+    assert gitops.do_merge("db", "epic", e.s) == (True, "", "")
+    assert len(e.gates) == 1 and e.gates[0] == head
+    new = rev(e, "develop")
+    assert g(e.repo, "rev-list", "--parents", "-n1", new).split()[1:] == [old, head]
+    assert g(e.repo, "branch", "--list", "feature/x") == ""
+    assert e.closed == [("epic", "Change merged into develop")]
+    assert e.rec["done"] is True and e.rec["change_merge"] == "merged"
+    assert ("rm", "ready-to-merge") in e.labels and ("rm", "needs-human") in e.labels
+    assert any(
+        isinstance(x, str) and "change feature/x merged into db/develop" in x for x in e.logs
+    )
+    assert any(isinstance(x, tuple) and x[0] == "emit" for x in e.logs)
+    assert_no_worktree(e)
+
+
+def test_base_ahead_is_synced_first(env):
+    e = env
+    g(e.repo, "checkout", "-q", "develop")
+    commit(e.repo, "b.py", "base\n")
+    g(e.repo, "checkout", "-q", "human")
+    assert gitops.do_merge("db", "epic", e.s)[0] is True
+    assert (e.repo / "b.py").exists() is False
+    assert "b.py" in g(e.repo, "ls-tree", "-r", "--name-only", "develop")
+    assert_no_worktree(e)
+
+
+def test_failing_gate_holds_epic(env, monkeypatch):
+    e = env
+    old, head = rev(e, "develop"), rev(e, "feature/x")
+    e.gate = (False, "FAILED tests/t.py::a", "code")
+    ok, why, kind = gitops.do_merge("db", "epic", e.s)
+    assert (ok, kind) == (False, "gate") and why.startswith("After merging develop: ")
+    reopened = []
+    monkeypatch.setattr(gitops, "reopen_after_merge_failure", lambda *a: reopened.append(a))
+    assert gitops.route_merge_failure("db", {"id": "epic"}, e.s, why, kind) == "held"
+    assert not reopened and ("add", "ready-to-merge") in e.labels
+    assert ("add", "needs-human") in e.labels
+    assert (rev(e, "develop"), rev(e, "feature/x")) == (old, head)
+    assert e.rec.get("done") is None and e.rec["change_merge"] == "pending"
+    assert_no_worktree(e)
+
+
+def test_env_gate_kind(env):
+    env.gate = (False, "boom", "env")
+    assert gitops.do_merge("db", "epic", env.s)[2] == "env"
+
+
+def test_branch_moved_after_gate(env):
+    e = env
+    old = rev(e, "develop")
+
+    def advance():
+        g(e.repo, "checkout", "-q", "feature/x")
+        commit(e.repo, "late.py", "late\n")
+        g(e.repo, "checkout", "-q", "human")
+
+    e.on_gate = advance
+    ok, why, kind = gitops.do_merge("db", "epic", e.s)
+    assert (ok, kind) == (False, "moved")
+    assert rev(e, "develop") == old and not e.closed
+    assert gitops.route_merge_failure("db", {"id": "epic"}, e.s, why, kind) == "waiting"
+    assert_no_worktree(e)
+
+
+@pytest.mark.parametrize(("state", "kind"), [("conflict", "change"), ("retry", "moved")])
+def test_sync_integration_outcomes(env, monkeypatch, state, kind):
+    monkeypatch.setattr(gitops, "sync_integration", lambda *a: (state, []))
+    ok, why, got = gitops.do_merge("db", "epic", env.s)
+    assert (ok, got) == (False, kind) and env.gates == []
+
+
+def test_target_moves_once_then_succeeds(env, monkeypatch):
+    e = env
+    real, calls = gitops.merge_into, []
+
+    def flaky(db, branch, target):
+        calls.append(1)
+        if len(calls) == 1:
+            return False, "conflict", "target moved"
+        return real(db, branch, target)
+
+    monkeypatch.setattr(gitops, "merge_into", flaky)
+    assert gitops.do_merge("db", "epic", e.s)[0] is True and len(calls) == 2
+    assert_no_worktree(e)
+
+
+def test_target_moves_twice_is_moved(env, monkeypatch):
+    monkeypatch.setattr(gitops, "merge_into", lambda *a: (False, "conflict", "target moved"))
+    assert gitops.do_merge("db", "epic", env.s)[2] == "moved"
+    assert env.gates and not env.closed
+
+
+def test_merge_into_env_kind(env, monkeypatch):
+    monkeypatch.setattr(gitops, "merge_into", lambda *a: (False, "checkout", "dirty"))
+    assert gitops.do_merge("db", "epic", env.s) == (False, "dirty", "checkout")
+
+
+def test_branch_delete_failure_is_logged(env, monkeypatch):
+    real = gitops.git
+
+    def git(*args, **kw):
+        if args[:2] == ("branch", "-D"):
+            return subprocess.CompletedProcess(args, 1, "", "nope")
+        return real(*args, **kw)
+
+    monkeypatch.setattr(gitops, "git", git)
+    assert gitops.do_merge("db", "epic", env.s)[0] is True
+    assert any(isinstance(x, str) and "could not delete feature/x" in x for x in env.logs)
+    assert env.closed and env.rec["done"] is True
+
+
+def test_close_failure_is_logged_and_not_repeated(env):
+    e = env
+    e.close_error = subprocess.CalledProcessError(1, "bd")
+    assert gitops.do_merge("db", "epic", e.s)[0] is True
+    assert "done" not in e.rec and e.rec["change_merge"] == "merged"
+    assert any(isinstance(x, str) and "could not close the epic" in x for x in e.logs)
+    after = rev(e, "develop")
+    assert gitops.change_epic("db", "epic", e.s) is None
+    assert rev(e, "develop") == after and len(e.gates) == 1
+
+
+def test_stale_worktree_is_replaced(env):
+    e = env
+    p = gitops._change_worktree("db", "feature/x")
+    p.mkdir(parents=True)
+    (p / "junk").write_text("x")
+    assert gitops.do_merge("db", "epic", e.s)[0] is True
+    assert_no_worktree(e)
+
+
+def test_open_children(env, monkeypatch):
+    monkeypatch.setattr(gitops, "open_descendants", lambda *a: ["epic.1"])
+    assert gitops.do_merge("db", "epic", env.s)[2] == "children"
