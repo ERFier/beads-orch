@@ -149,3 +149,67 @@ def test_paths_text():
     assert gitops.paths_text(["a", "b", "c"]) == "a, b, c"
     names = [f"f{i}" for i in range(30)]
     assert gitops.paths_text(names) == ", ".join(names[:20]) + " (+10 more)"
+
+
+def start_conflict(repo: Path) -> None:
+    conflict_setup(repo)
+    assert gitops.sync_with_base("db", str(repo), leave_conflict=True) == "conflict"
+
+
+def parents(repo: Path) -> list[str]:
+    return g(repo, "log", "-1", "--format=%P").stdout.split()
+
+
+def test_unresolved_merge_conflict_in_progress(repo):
+    start_conflict(repo)
+    assert gitops.unresolved_merge(str(repo)) == ["README.md"]
+
+
+def test_unresolved_merge_staged_with_markers(repo):
+    start_conflict(repo)
+    g(repo, "add", "README.md")
+    assert gitops.unresolved_merge(str(repo)) == ["README.md"]
+
+
+def test_commit_all_concludes_merge_resolved_to_ours(repo):
+    start_conflict(repo)
+    (repo / "README.md").write_text("feature\n")
+    g(repo, "add", "README.md")
+    assert gitops.unresolved_merge(str(repo)) == []
+    gitops.commit_all(str(repo), "merge", "body")
+    assert len(parents(repo)) == 2
+    assert not has_merge_head(repo)
+
+
+def test_commit_all_concludes_merge_with_changes(repo):
+    start_conflict(repo)
+    (repo / "README.md").write_text("both\n")
+    g(repo, "add", "README.md")
+    assert gitops.unresolved_merge(str(repo)) == []
+    gitops.commit_all(str(repo), "merge", "body")
+    assert len(parents(repo)) == 2
+
+
+def test_unresolved_merge_whitespace_only(repo):
+    (repo / "a.py").write_text("x = 1 \n")
+    g(repo, "add", "a.py")
+    assert gitops.unresolved_merge(str(repo)) == []
+
+
+def test_unresolved_merge_check_raises(repo, monkeypatch):
+    start_conflict(repo)
+    real = gitops.git
+
+    def fake(*args, **kw):
+        if args[:2] == ("diff", "--check"):
+            raise OSError("boom")
+        return real(*args, **kw)
+
+    monkeypatch.setattr(gitops, "git", fake)
+    assert gitops.unresolved_merge(str(repo)) == ["README.md"]
+
+
+def test_commit_all_nothing_staged_no_merge(repo):
+    before = g(repo, "rev-parse", "HEAD").stdout
+    gitops.commit_all(str(repo), "s", "b")
+    assert g(repo, "rev-parse", "HEAD").stdout == before

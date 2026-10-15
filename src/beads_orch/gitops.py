@@ -101,6 +101,26 @@ def unmerged_paths(path: str) -> list[str]:
     return list(dict.fromkeys(ln.strip() for ln in r.stdout.splitlines() if ln.strip()))
 
 
+def unresolved_merge(path: str) -> list[str]:
+    """Paths left unresolved after a merge: `ls-files -u` plus leftover conflict markers.
+
+    The exit status of `git diff --check` is never read; only its marker lines count.
+    """
+    found: list[str] = []
+    r = git("ls-files", "-u", cwd=path, check=False)
+    for ln in r.stdout.splitlines():
+        if "\t" in ln:
+            found.append(ln.split("\t", 1)[1])
+    try:
+        c = git("diff", "--check", "HEAD", cwd=path, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return list(dict.fromkeys(found))
+    for ln in c.stdout.splitlines():
+        if "leftover conflict marker" in ln:
+            found.append(ln.split(":", 1)[0])
+    return list(dict.fromkeys(found))
+
+
 def paths_text(paths: list[str]) -> str:
     """Render conflict paths for a message: at most 20, then `(+N more)`."""
     if not paths:
@@ -181,7 +201,9 @@ def commit_body(tid, res, tool):
 
 def commit_all(path, subject, body):
     git("add", "-A", cwd=path)
-    if git("diff", "--cached", "--quiet", cwd=path, check=False).returncode:
+    staged = git("diff", "--cached", "--quiet", cwd=path, check=False).returncode
+    head = git("rev-parse", "-q", "--verify", "MERGE_HEAD", cwd=path, check=False)
+    if staged or head.returncode == 0:
         git("commit", "-m", subject[:72], "-m", body, cwd=path)
 
 
