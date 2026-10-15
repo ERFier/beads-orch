@@ -314,3 +314,93 @@ def test_kinds_still_exports_needs_human():
     from beads_orch.kinds import needs_human
 
     assert needs_human is gitops.needs_human
+
+
+@pytest.fixture
+def ei(repo, monkeypatch):
+    g(repo, "checkout", "-q", "develop")
+    g(repo, "branch", "-D", "feature/x")
+    calls: list[tuple] = []
+    humans: list[tuple] = []
+    real = gitops.git
+    state = {"fail_branch": False}
+
+    def rec_git(*args, cwd, check=True, timeout=None):
+        calls.append(args)
+        if args[0] == "branch" and state["fail_branch"]:
+            return subprocess.CompletedProcess(args, 1, "", "boom")
+        return real(*args, cwd=cwd, check=check, timeout=timeout)
+
+    monkeypatch.setattr(gitops, "git", rec_git)
+    monkeypatch.setattr(gitops, "C", SimpleNamespace(general={}))
+    monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
+    monkeypatch.setattr(gitops, "needs_human", lambda db, tid, why: humans.append((tid, why)))
+    monkeypatch.setattr(gitops, "log", lambda *a, **k: None)
+    return repo, calls, humans, state
+
+
+def branch_calls(calls):
+    return [c for c in calls if c[0] == "branch"]
+
+
+def rev(repo, ref):
+    return g(repo, "rev-parse", ref).stdout.strip()
+
+
+def test_ensure_integration_creates_once(ei):
+    repo, calls, humans, _ = ei
+    rec = {"epic": "e-1"}
+    assert gitops.ensure_integration("db", "db:openspec/changes/x", rec) is True
+    assert rec["integration_branch"] == "feature/x"
+    assert rev(repo, "feature/x") == rev(repo, "develop")
+    assert branch_calls(calls) == [("branch", "feature/x", "refs/heads/develop")]
+    assert gitops.ensure_integration("db", "db:openspec/changes/x", rec) is True
+    assert len(branch_calls(calls)) == 1 and humans == []
+
+
+@pytest.mark.parametrize("folder", ["-x", "a..b", "x@{1}", "x.lock", "a b", "x~1", "x:y", "x\\y"])
+def test_ensure_integration_rejects_bad_names(ei, folder):
+    repo, calls, humans, _ = ei
+    rec = {"epic": "e-1"}
+    assert gitops.ensure_integration("db", f"db:openspec/changes/{folder}", rec) is False
+    assert rec["blocked"].startswith(f"change folder name {folder!r} gives no valid branch name")
+    assert rec["blocked"].endswith(". Remove needs-human from e-1 to continue.")
+    assert humans == [("e-1", rec["blocked"])]
+    assert branch_calls(calls) == [] and "integration_branch" not in rec
+
+
+def test_ensure_integration_rejects_foreign_branch(ei):
+    repo, calls, humans, _ = ei
+    g(repo, "branch", "feature/x", "develop")
+    commit(repo, "a.txt", "a")
+    g(repo, "branch", "-f", "feature/x", "HEAD")
+    head = rev(repo, "feature/x")
+    rec = {"epic": "e-1"}
+    assert gitops.ensure_integration("db", "db:openspec/changes/x", rec) is False
+    assert rec["blocked"].startswith("branch feature/x exists and was not created by orch")
+    assert humans[0][0] == "e-1" and branch_calls(calls) == []
+    assert rev(repo, "feature/x") == head
+
+
+def test_ensure_integration_adopts_named_branch(ei):
+    repo, calls, humans, _ = ei
+    g(repo, "branch", "feature/x", "develop")
+    rec = {"epic": "e-1", "integration_branch": "feature/x"}
+    assert gitops.ensure_integration("db", "db:openspec/changes/x", rec) is True
+    assert branch_calls(calls) == [] and humans == []
+
+
+def test_ensure_integration_adopts_named_branch_after_crash(ei):
+    # the record names a branch that does not exist: recreate it without a foreign-branch error
+    repo, calls, humans, _ = ei
+    rec = {"epic": "e-1", "integration_branch": "feature/x"}
+    assert gitops.ensure_integration("db", "db:openspec/changes/x", rec) is True
+    assert len(branch_calls(calls)) == 1 and "blocked" not in rec
+
+
+def test_ensure_integration_branch_failure(ei):
+    repo, calls, humans, state = ei
+    state["fail_branch"] = True
+    rec = {"epic": "e-1"}
+    assert gitops.ensure_integration("db", "db:openspec/changes/x", rec) is False
+    assert "integration_branch" not in rec and "blocked" not in rec and humans == []
