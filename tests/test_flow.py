@@ -228,7 +228,32 @@ def test_merge_conflict_on_approve_sends_ticket_back(workspace):
     assert "conflicts in: README." in st["findings"]
 
 
-def test_approve_while_main_on_wrong_branch_holds_ticket(workspace):
+def _dirty_other_branch(toolkit):
+    """Put the main checkout on another branch with tracked, staged and untracked changes."""
+    subprocess.run(["git", "checkout", "-b", "other-branch"], cwd=toolkit, check=True)
+    (toolkit / "README").write_text("modified but not committed\n")
+    (toolkit / "staged.txt").write_text("staged\n")
+    subprocess.run(["git", "add", "staged.txt"], cwd=toolkit, check=True)
+    (toolkit / "untracked.txt").write_text("untracked\n")
+
+
+def _checkout_snapshot(toolkit):
+    def run(*a):
+        return subprocess.run(["git", *a], cwd=toolkit, check=True, capture_output=True, text=True)
+
+    return (
+        run("rev-parse", "HEAD").stdout,
+        run("diff", "--cached").stdout,
+        run("diff").stdout,
+        run("status", "--porcelain").stdout,
+        sorted(p.name for p in toolkit.iterdir() if p.name != ".git"),
+        (toolkit / "README").read_text(),
+        (toolkit / "untracked.txt").read_text(),
+    )
+
+
+def test_approve_while_main_on_wrong_branch_still_merges(workspace):
+    """REQ-10 (amended): a main checkout on another branch is not an environment reason."""
     ws = workspace()
     tid = ws.bd(
         "csaf-toolkit",
@@ -244,46 +269,12 @@ def test_approve_while_main_on_wrong_branch_holds_ticket(workspace):
         "0",
     )["id"]
     ws.orch("run", "--max", "1")
-    i_before = ws.issues("csaf-toolkit")[tid]
-    assert "ready-to-merge" in i_before["labels"]
+    assert "ready-to-merge" in ws.issues("csaf-toolkit")[tid]["labels"]
 
     toolkit = ws.root / "csaf-toolkit"
-    subprocess.run(["git", "checkout", "-b", "other-branch"], cwd=toolkit, check=True)
+    _dirty_other_branch(toolkit)
+    before = _checkout_snapshot(toolkit)
 
-    out = ws.orch("approve", tid)
-    assert "checkout" in out
-
-    i = ws.issues("csaf-toolkit")[tid]
-    assert "ready-to-merge" in i["labels"]
-    assert "needs-human" in i["labels"]
-    assert "role:arch" in i["labels"]
-    assert i["status"] not in ("open", "closed")  # not reopened, not merged
-
-
-def test_approve_after_fixing_branch_merges_and_removes_needs_human(workspace):
-    ws = workspace()
-    tid = ws.bd(
-        "csaf-toolkit",
-        "create",
-        "Update readme",
-        "-t",
-        "docs",
-        "-l",
-        "role:arch",
-        "-d",
-        "TEST: true",
-        "-p",
-        "0",
-    )["id"]
-    ws.orch("run", "--max", "1")
-    toolkit = ws.root / "csaf-toolkit"
-    subprocess.run(["git", "checkout", "-b", "other-branch"], cwd=toolkit, check=True)
-    ws.orch("approve", tid)
-    i_mid = ws.issues("csaf-toolkit")[tid]
-    assert "needs-human" in i_mid["labels"]
-    assert "ready-to-merge" in i_mid["labels"]
-
-    subprocess.run(["git", "checkout", "develop"], cwd=toolkit, check=True)
     out = ws.orch("approve", tid)
     assert "merged" in out.lower()
 
@@ -291,6 +282,7 @@ def test_approve_after_fixing_branch_merges_and_removes_needs_human(workspace):
     assert i["status"] == "closed"
     assert "needs-human" not in (i.get("labels") or [])
     assert "ready-to-merge" not in (i.get("labels") or [])
+    assert _checkout_snapshot(toolkit) == before
 
 
 def test_approve_while_main_dirty_holds_ticket(workspace):
@@ -337,8 +329,8 @@ def test_approve_while_main_dirty_holds_ticket(workspace):
     assert "ready-to-merge" not in (i.get("labels") or [])
 
 
-def test_loop_checkout_fault_holds_when_auto_merge_enabled(workspace):
-    """REQ-10: merge_or_hold path — checkout fault in the loop (require_approval=false) holds the ticket."""
+def test_loop_merges_with_main_on_other_branch_when_auto_merge_enabled(workspace):
+    """REQ-10: the loop merges (require_approval=false) while main is on another branch."""
     ws = workspace()
     config_path = ws.root / "sys" / "orch.toml"
     # Switch csaf-toolkit to auto-merge so the loop calls do_merge directly
@@ -364,17 +356,14 @@ def test_loop_checkout_fault_holds_when_auto_merge_enabled(workspace):
     )["id"]
 
     toolkit = ws.root / "csaf-toolkit"
-    # Switch main away so do_merge detects the checkout fault when the loop tries to merge
+    # Main on another branch must not matter to the merge
     subprocess.run(["git", "checkout", "-b", "other-branch"], cwd=toolkit, check=True)
 
-    out = ws.orch("run", "--max", "1")
-    assert "checkout" in out
+    ws.orch("run", "--max", "1")
 
     i = ws.issues("csaf-toolkit")[tid]
-    assert "ready-to-merge" in i["labels"]
-    assert "needs-human" in i["labels"]
-    assert "role:arch" in i["labels"]  # role unchanged
-    assert i["status"] not in ("open", "closed")  # not sent back, not merged
+    assert i["status"] == "closed"
+    assert "needs-human" not in (i.get("labels") or [])
 
 
 def _ready_ticket_with_open_child(ws):

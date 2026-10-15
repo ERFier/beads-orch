@@ -314,3 +314,121 @@ def test_kinds_still_exports_needs_human():
     from beads_orch.kinds import needs_human
 
     assert needs_human is gitops.needs_human
+
+
+@pytest.mark.parametrize(
+    ("kind", "outcome"),
+    [("moved", "waiting"), ("change", "waiting"), ("checkout", "held"), ("gate", "sent back")],
+)
+def test_route_merge_failure(sb, kind, outcome):
+    s, calls = sb
+    assert gitops.route_merge_failure("db", ISSUE, s, "why", kind) == outcome
+    if outcome == "waiting":
+        assert calls["label_add"] == ["ready-to-merge"]
+        assert calls["notify"] == [] and calls["status"] == []
+        assert gitops.tstate(s, "db", "t-1").get("sendbacks", 0) == 0
+    elif outcome == "held":
+        assert calls["label_add"] == ["ready-to-merge", "needs-human"]
+    else:
+        assert calls["status"] == ["open"]
+
+
+def _s():
+    return {"index": {}, "tickets": {}, "reviews": {}, "wps": {}}
+
+
+@pytest.fixture
+def dm(monkeypatch):
+    """do_merge with the git and Beads steps replaced by recorders."""
+    calls = {"ensure": 0, "gate": 0, "merge_into": [], "close": [], "update-ref": 0}
+    monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
+    monkeypatch.setattr(gitops, "open_descendants", lambda *a: [])
+    monkeypatch.setattr(gitops, "open_issues", lambda db: [])
+    monkeypatch.setattr(gitops, "issue", lambda db, tid: {"id": tid})
+    monkeypatch.setattr(gitops, "worktree", lambda db, i, st: ("/wt", "feature/x"))
+    monkeypatch.setattr(gitops, "repo_path", lambda db: "/repo")
+    monkeypatch.setattr(gitops, "_head", lambda path, rev="HEAD": "abc")
+    monkeypatch.setattr(gitops, "label_rm", lambda *a: None)
+    monkeypatch.setattr(gitops, "remove_worktree", lambda *a: None)
+    monkeypatch.setattr(gitops, "emit", lambda *a, **k: None)
+    monkeypatch.setattr(gitops, "bd_close", lambda db, tid, why: calls["close"].append(why))
+
+    def ensure(db, path):
+        calls["ensure"] += 1
+        return "ok", []
+
+    def gate(*a, **k):
+        calls["gate"] += 1
+        return True, "", "code"
+
+    monkeypatch.setattr(gitops, "ensure_base", ensure)
+    monkeypatch.setattr(gitops, "run_gate", gate)
+    results = []
+
+    def merge_into(db, branch, target):
+        calls["merge_into"].append((branch, target))
+        return results.pop(0)
+
+    monkeypatch.setattr(gitops, "merge_into", merge_into)
+    return calls, results
+
+
+def test_do_merge_target_moved_once_merges_after_second_base_check(dm):
+    calls, results = dm
+    results += [(False, "conflict", "target moved"), (True, "", "")]
+    assert gitops.do_merge("db", "t-1", _s()) == (True, "", "")
+    assert calls["ensure"] == 2 and calls["gate"] == 2
+    assert calls["close"] == ["Merged into develop"]
+
+
+def test_do_merge_target_moved_twice_returns_moved(dm):
+    calls, results = dm
+    s = _s()
+    results += [(False, "conflict", "target moved"), (False, "conflict", "target moved again")]
+    assert gitops.do_merge("db", "t-1", s) == (False, "target moved again", "moved")
+    assert calls["ensure"] == 2 and calls["close"] == []
+    assert gitops.tstate(s, "db", "t-1").get("sendbacks", 0) == 0
+
+
+@pytest.mark.parametrize("kind", ["checkout", "env"])
+def test_do_merge_returns_other_merge_kinds_as_is(dm, kind):
+    calls, results = dm
+    results.append((False, kind, "why"))
+    assert gitops.do_merge("db", "t-1", _s()) == (False, "why", kind)
+    assert calls["ensure"] == 1
+
+
+def test_do_merge_branch_moved_during_gate(dm, monkeypatch):
+    calls, _ = dm
+    monkeypatch.setattr(gitops, "_head", lambda path, rev="HEAD": "abc" if path == "/wt" else "def")
+    ok, why, kind = gitops.do_merge("db", "t-1", _s())
+    assert (ok, kind) == (False, "moved") and calls["merge_into"] == []
+
+
+def test_do_merge_second_base_check_conflict(dm, monkeypatch):
+    calls, results = dm
+    results.append((False, "conflict", "target moved"))
+    seen = iter([("ok", []), ("conflict", ["a.txt"])])
+    monkeypatch.setattr(gitops, "ensure_base", lambda db, path: next(seen))
+    ok, why, kind = gitops.do_merge("db", "t-1", _s())
+    assert (ok, kind) == (False, "conflict") and "a.txt" in why
+
+
+def test_do_merge_gate_failure_kinds(dm, monkeypatch):
+    monkeypatch.setattr(gitops, "run_gate", lambda *a, **k: (False, "red", "env"))
+    assert gitops.do_merge("db", "t-1", _s())[2] == "env"
+    monkeypatch.setattr(gitops, "run_gate", lambda *a, **k: (False, "red", "code"))
+    assert gitops.do_merge("db", "t-1", _s())[2] == "gate"
+
+
+def test_do_merge_open_children(dm, monkeypatch):
+    monkeypatch.setattr(gitops, "open_descendants", lambda *a: ["t-1.1"])
+    assert gitops.do_merge("db", "t-1", _s())[2] == "children"
+
+
+def test_do_merge_non_movable_target_raises_before_update_ref(dm, monkeypatch):
+    calls, _ = dm
+    monkeypatch.setattr(gitops, "movable", lambda db, target, s: False)
+    with pytest.raises(ValueError):
+        gitops.do_merge("db", "t-1", _s())
+    assert calls["merge_into"] == [] and calls["ensure"] == 0
