@@ -30,14 +30,15 @@ def _rev(ws, ref):
     return _git(ws, "rev-parse", ref)
 
 
-def _configure(ws, *, integration=True):
+def _configure(ws, *, integration=True, approval=True, gate="true"):
     """integration_branches on, and the fake agent wrapped to save each prompt it receives."""
     path = ws.sys / "orch.toml"
     text = path.read_text(encoding="utf-8")
     key = "integration_branches = true\n" if integration else ""
     text = text.replace(
         'require_approval = true\ntest_command = "true"\nadr_dir = "docs/adr"',
-        f'require_approval = true\n{key}test_command = "true"\nadr_dir = "docs/adr"',
+        f"require_approval = {str(approval).lower()}\n{key}test_command = {json.dumps(gate)}\n"
+        'adr_dir = "docs/adr"',
         1,
     )
     prompts = ws.root / "prompts"
@@ -287,3 +288,87 @@ def test_conflicting_base_holds_the_change_until_the_human_merges_it(workspace, 
     assert "conflict" not in rec
     assert "needs-human" not in ws.issues(REPO)[rec["epic"]]["labels"]
     assert len([x for x in _states(ws) if x == "closed"]) > 1
+
+
+def _epic(ws):
+    return _state(ws)["specs"][KEY]["epic"]
+
+
+def _drive_to_epic(ws, rounds=30):
+    """Run passes until the epic waits with ready-to-merge (or is closed)."""
+    for _ in range(rounds):
+        ws.orch("run", "--once")
+        epic = ws.issues(REPO).get(_state(ws)["specs"][KEY].get("epic") or "")
+        if epic and ("ready-to-merge" in epic["labels"] or epic["status"] == "closed"):
+            return epic
+    raise AssertionError("the change never reached its change merge")
+
+
+def _parents(ws, ref):
+    return _git(ws, "rev-list", "--parents", "-n", "1", ref).split()[1:]
+
+
+def test_one_approval_merges_the_whole_change_and_closes_the_epic(workspace):
+    ws = workspace()
+    _configure(ws)
+    _plan(ws)
+    develop = _rev(ws, "develop")
+    epic = _drive_to_epic(ws)
+    eid = epic["id"]
+
+    assert "ready-to-merge" in epic["labels"] and epic["status"] != "closed"
+    assert _rev(ws, "develop") == develop
+    work = [x for x in ws.issues(REPO).values() if x["id"] != eid]
+    assert work and all(x["status"] == "closed" for x in work)
+    assert any(x["title"].startswith("Archive") for x in work)
+    rec = _state(ws)["specs"][KEY]
+    assert rec["change_merge"] == "pending" and not rec.get("done")
+    branch = _rev(ws, BRANCH)
+
+    out = ws.orch("approve", eid)
+    assert f"merged into {REPO}/develop" in out
+    assert _git(ws, "rev-list", "--count", "--first-parent", f"{develop}..develop") == "1"
+    assert _parents(ws, "develop") == [develop, branch]
+    assert _git(ws, "branch", "--list", BRANCH) == ""
+    closed = ws.issues(REPO)[eid]
+    assert closed["status"] == "closed" and "ready-to-merge" not in closed["labels"]
+    ws.orch("run", "--once")
+    assert _state(ws)["specs"][KEY]["done"] is True
+
+
+def test_failing_change_merge_gate_holds_the_epic_without_reopening_tickets(workspace):
+    ws = workspace()
+    flagfile = ws.root / "fail-change-gate"
+    gate = f'if [ -e "{flagfile}" ]; then echo "FAILED tests/test_export.py::test_json"; exit 1; fi'
+    _configure(ws, gate=gate)
+    _plan(ws)
+    develop = _rev(ws, "develop")
+    epic = _drive_to_epic(ws)
+    eid = epic["id"]
+    tickets = {i: x["status"] for i, x in ws.issues(REPO).items() if i != eid}
+    flagfile.write_text("x", encoding="utf-8")
+
+    out = ws.orch("approve", eid)
+    after = ws.issues(REPO)
+    assert _rev(ws, "develop") == develop
+    assert {"ready-to-merge", "needs-human"} <= set(after[eid]["labels"])
+    assert after[eid]["status"] != "closed"
+    assert "test_export.py::test_json" in out + json.dumps(after)
+    assert {i: x["status"] for i, x in after.items() if i != eid} == tickets
+    assert _git(ws, "branch", "--list", BRANCH)
+
+
+def test_change_merges_automatically_without_required_approval(workspace):
+    ws = workspace()
+    _configure(ws, approval=False)
+    _plan(ws)
+    develop = _rev(ws, "develop")
+    for _ in range(30):
+        ws.orch("run", "--once")
+        if _state(ws)["specs"][KEY].get("done"):
+            break
+    assert _state(ws)["specs"][KEY]["done"] is True
+    assert ws.issues(REPO)[_epic(ws)]["status"] == "closed"
+    assert _git(ws, "rev-list", "--count", "--first-parent", f"{develop}..develop") == "1"
+    assert len(_parents(ws, "develop")) == 2 and _parents(ws, "develop")[0] == develop
+    assert _git(ws, "branch", "--list", BRANCH) == ""

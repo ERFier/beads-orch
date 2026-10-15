@@ -1,0 +1,462 @@
+"""REQ-105, REQ-102 (c), REQ-104 (e), REQ-101 (a): base conflicts and holds on integration branches.
+
+The flow tests run `orch` against the fakes with `integration_branches = true`; the unit tests
+use temporary git repositories with every `util.git` call of `gitops` recorded.
+"""
+
+from __future__ import annotations
+
+import re
+import subprocess
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from test_flow_change_integration import (
+    BRANCH,
+    KEY,
+    REPO,
+    _attempts,
+    _configure,
+    _contains_develop,
+    _drive_one_member,
+    _git,
+    _land_on_develop,
+    _member_states,
+    _plan,
+    _rev,
+    _state,
+    _states,
+    _titled,
+)
+
+from beads_orch import gitops
+
+HEX40 = re.compile(r"[0-9a-f]{40}")
+NOTE = "NOTIFY Ticket needs you"
+
+
+def _no_merge_head(ws):
+    root = ws.root / REPO / ".git"
+    assert not list(root.rglob("MERGE_HEAD"))
+
+
+def _no_change_worktrees(ws):
+    assert not list(ws.root.rglob("_change-*"))
+    assert "_change-" not in _git(ws, "worktree", "list", "--porcelain")
+
+
+def _manual_merge(ws, tmp_path):
+    """The human merges develop into feature branch by hand (conflicts resolved with ours)."""
+    manual = tmp_path / "manual"
+    _git(ws, "worktree", "add", "-q", "--detach", str(manual), BRANCH)
+    subprocess.run(
+        ["git", "-c", "user.name=T", "-c", "user.email=t@example.com"]
+        + ["merge", "-X", "ours", "--no-edit", "develop"],
+        cwd=manual,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    head = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=manual, capture_output=True, text=True, check=True
+    ).stdout.strip()
+    _git(ws, "branch", "-f", BRANCH, head)
+    _git(ws, "worktree", "remove", "--force", str(manual))
+    return head
+
+
+# ------------------------------------------------------------------ REQ-105 flow
+
+
+def test_req105_conflict_holds_dispatch_and_merge_and_notifies_once(workspace):
+    ws = workspace()
+    _configure(ws)
+    _plan(ws)
+    _drive_one_member(ws)
+    _land_on_develop(ws, "1.1.py", "1.2.py", "2.1.py")
+    open_ids = [i for i, st in _member_states(ws).items() if st != "closed"]
+    assert open_ids
+    # a member that already waits for its merge
+    ws.bd(REPO, "label", "add", open_ids[0], "ready-to-merge")
+    before = {
+        "members": _member_states(ws),
+        "attempts": _attempts(ws),
+        "branch": _rev(ws, BRANCH),
+        "develop": _rev(ws, "develop"),
+    }
+    first = ws.orch("run", "--once")
+    second = ws.orch("run", "--once")
+    third = ws.orch("run", "--once")
+
+    rec = _state(ws)["specs"][KEY]
+    assert rec["conflict"] and all(p.endswith(".py") for p in rec["conflict"])
+    assert _member_states(ws) == before["members"]
+    assert _attempts(ws) == before["attempts"]
+    assert _rev(ws, BRANCH) == before["branch"]
+    assert _rev(ws, "develop") == before["develop"]
+    epic = ws.issues(REPO)[rec["epic"]]
+    assert "needs-human" in epic["labels"]
+    # (b) the same conflict on later passes does not notify again
+    assert first.count(NOTE) == 1
+    assert second.count(NOTE) == 0 and third.count(NOTE) == 0
+    for path in rec["conflict"]:
+        assert path in first
+    _no_merge_head(ws)
+    _no_change_worktrees(ws)
+
+
+def test_req105_hold_clears_after_a_manual_merge_and_next_ticket_starts_from_it(
+    workspace, tmp_path
+):
+    ws = workspace()
+    _configure(ws)
+    _plan(ws)
+    _drive_one_member(ws)
+    _land_on_develop(ws, "1.1.py", "1.2.py", "2.1.py")
+    closed_before = len([x for x in _states(ws) if x == "closed"])
+    ws.orch("run", "--once")
+    rec = _state(ws)["specs"][KEY]
+    assert rec["conflict"]
+
+    manual = _manual_merge(ws, tmp_path)
+    assert _contains_develop(ws)
+    for _ in range(10):
+        ws.orch("run", "--once")
+        if len([x for x in _states(ws) if x == "closed"]) > closed_before:
+            break
+    rec = _state(ws)["specs"][KEY]
+    assert "conflict" not in rec
+    assert "needs-human" not in ws.issues(REPO)[rec["epic"]]["labels"]
+    assert len([x for x in _states(ws) if x == "closed"]) > closed_before
+    # the new member was merged into feature/x on top of the human's merge commit
+    assert _git(ws, "merge-base", "--is-ancestor", manual, BRANCH) == ""
+    second_parent = _rev(ws, f"{BRANCH}^2")
+    assert _git(ws, "merge-base", "--is-ancestor", manual, second_parent) == ""
+    _no_merge_head(ws)
+    _no_change_worktrees(ws)
+
+
+# ------------------------------------------------------------------ REQ-104 (e) flow
+
+
+def test_req104_release_of_a_blocked_change_with_a_still_invalid_name(workspace):
+    ws = workspace()
+    _configure(ws)
+    # a foreign branch of the same name makes the name unusable
+    _git(ws, "branch", BRANCH, "develop")
+    foreign = _rev(ws, BRANCH)
+    _plan(ws)
+    develop = _rev(ws, "develop")
+    for _ in range(3):
+        ws.orch("run", "--once", "--max", "1")
+        if _state(ws)["specs"][KEY].get("blocked"):
+            break
+    rec = _state(ws)["specs"][KEY]
+    assert rec.get("blocked")
+    epic = rec["epic"]
+    assert "needs-human" in ws.issues(REPO)[epic]["labels"]
+
+    ws.bd(REPO, "label", "remove", epic, "needs-human")
+    for _ in range(4):
+        ws.orch("run", "--once")
+    rec = _state(ws)["specs"][KEY]
+    assert "integration" not in rec and "blocked" not in rec
+    assert "needs-human" not in ws.issues(REPO)[epic]["labels"]
+    assert _rev(ws, BRANCH) == foreign
+    # the members now run on develop: nothing was merged into any integration branch
+    members = _titled(ws, "Implement spec task")
+    assert members
+    assert _rev(ws, "develop") == develop
+    assert _git(ws, "rev-list", "--count", f"develop..{BRANCH}") == "0"
+
+
+# ------------------------------------------------------------------ unit tests with a recorder
+
+
+def g(cwd, *args):
+    r = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=False)
+    assert r.returncode == 0, r.stderr
+    return r.stdout.strip()
+
+
+def commit(repo, name, text):
+    (repo / name).write_text(text)
+    g(repo, "add", name)
+    g(repo, "-c", "commit.gpgsign=false", "commit", "-qm", name)
+
+
+class Recorder:
+    def __init__(self, real):
+        self.real = real
+        self.calls: list[tuple[tuple, Path]] = []
+        self.before = lambda args, kw: None
+
+    def __call__(self, *args, **kw):
+        self.calls.append((args, Path(kw["cwd"])))
+        self.before(args, kw)
+        return self.real(*args, **kw)
+
+    def named(self, *prefix):
+        return [(a, c) for a, c in self.calls if a[: len(prefix)] == prefix]
+
+
+@pytest.fixture
+def world(tmp_path, monkeypatch):
+    """develop, feature/x (integration branch), feature/m (a member); main checkout on `human`."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    g(repo, "init", "-q", "-b", "develop")
+    g(repo, "config", "user.name", "T")
+    g(repo, "config", "user.email", "t@example.com")
+    commit(repo, "README.md", "one\n")
+    g(repo, "branch", "feature/x")
+    g(repo, "checkout", "-q", "-b", "feature/m", "feature/x")
+    commit(repo, "m.py", "member\n")
+    g(repo, "checkout", "-q", "-b", "human", "develop")
+    wt_root = tmp_path / "worktrees"
+    monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
+    monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
+    monkeypatch.setattr(gitops, "C", SimpleNamespace(wt_root=wt_root, general={}, repos={}))
+    notes: list[tuple] = []
+    labels: list[tuple] = []
+    monkeypatch.setattr(gitops, "needs_human", lambda *a: notes.append(a))
+    monkeypatch.setattr(gitops, "label_rm", lambda *a: labels.append(("rm",) + a))
+    monkeypatch.setattr(gitops, "label_add", lambda *a: labels.append(("add",) + a))
+    monkeypatch.setattr(gitops, "log", lambda *a: None)
+    monkeypatch.setattr(gitops, "emit", lambda *a, **k: None)
+    rec = Recorder(gitops.git)
+    monkeypatch.setattr(gitops, "git", rec)
+    rec_state = {
+        "integration": True,
+        "epic": "e-1",
+        "integration_branch": "feature/x",
+        "tickets": {"db-1.1": ["1.1"]},
+    }
+    return SimpleNamespace(
+        repo=repo,
+        wt_root=wt_root,
+        rec=rec,
+        notes=notes,
+        labels=labels,
+        record=rec_state,
+        state={"specs": {"db:openspec/changes/x": rec_state}},
+    )
+
+
+def advance_base(w, name="b.py"):
+    g(w.repo, "checkout", "-q", "develop")
+    commit(w.repo, name, "base\n")
+    g(w.repo, "checkout", "-q", "human")
+
+
+def conflicting_base(w):
+    g(w.repo, "checkout", "-q", "feature/x")
+    commit(w.repo, "a.py", "feature\n")
+    g(w.repo, "checkout", "-q", "feature/m")
+    g(w.repo, "merge", "-q", "--no-edit", "feature/x")
+    g(w.repo, "checkout", "-q", "develop")
+    commit(w.repo, "a.py", "base\n")
+    g(w.repo, "checkout", "-q", "human")
+
+
+def inject_human_commit(w, name="feature/x"):
+    """Before the first update-ref, a human adds a commit to `name` (the compare-and-swap loses)."""
+    done = []
+
+    def before(args, kw):
+        if args[0] == "update-ref" and not done:
+            old = g(w.repo, "rev-parse", f"refs/heads/{name}")
+            tree = g(w.repo, "rev-parse", f"{old}^{{tree}}")
+            new = g(w.repo, "commit-tree", tree, "-p", old, "-m", "human")
+            g(w.repo, "update-ref", f"refs/heads/{name}", new, old)
+            done.append(new)
+
+    w.rec.before = before
+    return done
+
+
+def assert_only_feature_x_moved(w, ref="refs/heads/feature/x"):
+    updates = w.rec.named("update-ref")
+    assert updates
+    for args, _ in updates:
+        assert args[-3] == ref
+        assert HEX40.fullmatch(args[-2]) and HEX40.fullmatch(args[-1])
+        assert len(args) == 6 and args[1] == "-m"
+        assert not {"-d", "--stdin", "-f", "--force"} & set(args)
+
+
+def assert_confined(w):
+    root = (w.wt_root / "db").resolve()
+    for args, cwd in w.rec.calls:
+        if args[:2] == ("worktree", "remove"):
+            assert args[2] == "--force"
+            assert Path(args[3]).resolve().is_relative_to(root)
+        if args[0] == "merge":
+            assert cwd.resolve().is_relative_to(root)
+            assert cwd.resolve() != w.repo.resolve()
+        assert not {"push", "reset", "checkout"} & set(args)
+
+
+def test_req101_sync_integration_calls_are_confined(world):
+    advance_base(world)
+    g(world.repo, "checkout", "-q", "feature/x")
+    commit(world.repo, "a.py", "feature\n")
+    g(world.repo, "checkout", "-q", "human")
+    assert gitops.sync_integration("db", "db:openspec/changes/x", world.record)[0] == "merged"
+    assert_only_feature_x_moved(world)
+    assert_confined(world)
+    assert world.rec.named("worktree", "remove", "--force")
+    assert not list(world.repo.joinpath(".git").rglob("MERGE_HEAD"))
+
+
+def test_req101_member_merge_calls_are_confined(world):
+    assert gitops.merge_into("db", "feature/m", "feature/x")[0] is True
+    assert_only_feature_x_moved(world)
+    assert not world.rec.named("merge")
+    assert_confined(world)
+
+
+def test_req102_sync_integration_keeps_a_human_commit_and_retries(world):
+    advance_base(world)
+    done = inject_human_commit(world)
+    assert gitops.sync_integration("db", "db:openspec/changes/x", world.record) == ("retry", [])
+    assert g(world.repo, "rev-parse", "feature/x") == done[0]
+    assert world.labels == [] and world.notes == []
+    assert "conflict" not in world.record
+    assert_confined(world)
+    assert not list(world.wt_root.rglob("_change-*"))
+
+
+def test_req102_member_merge_loses_the_swap_and_waits_with_its_label(world, monkeypatch):
+    g(world.repo, "checkout", "-q", "develop")
+    g(world.repo, "branch", "-f", "feature/x", "develop")
+    g(world.repo, "checkout", "-q", "human")
+    g(world.repo, "branch", "-f", "feature/m", "develop")
+    g(world.repo, "checkout", "-q", "feature/m")
+    commit(world.repo, "m.py", "member\n")
+    g(world.repo, "checkout", "-q", "human")
+    wt = world.wt_root / "wt"
+    g(world.repo, "worktree", "add", "-q", str(wt), "feature/m")
+    done = inject_human_commit(world)
+    monkeypatch.setattr(gitops, "issue", lambda db, tid: {"id": tid})
+    monkeypatch.setattr(gitops, "tstate", lambda s, db, tid: {})
+    monkeypatch.setattr(gitops, "open_issues", lambda db: [])
+    monkeypatch.setattr(gitops, "worktree", lambda db, i, st, base=None: (str(wt), "feature/m"))
+    monkeypatch.setattr(gitops, "ensure_base", lambda db, path, base=None: ("ok", []))
+    monkeypatch.setattr(gitops, "run_gate", lambda *a, **k: (True, "", "code"))
+    closed = []
+    monkeypatch.setattr(gitops, "bd_close", lambda *a: closed.append(a))
+
+    ok, why, kind = gitops.do_merge("db", "db-1.1", world.state)
+    assert (ok, kind) == (False, "moved")
+    assert closed == []
+    assert g(world.repo, "rev-parse", "feature/x") == done[0]
+    assert gitops.route_merge_failure("db", {"id": "db-1.1"}, world.state, why, kind) == "waiting"
+    assert ("add", "db", "db-1.1", "ready-to-merge") in world.labels
+    assert not [x for x in world.labels if x[-1] == "needs-human" and x[0] == "add"]
+    assert world.notes == []
+
+
+def test_req105_unit_conflict_hold_leaves_nothing_behind(world, monkeypatch):
+    conflicting_base(world)
+    before = g(world.repo, "rev-parse", "feature/x")
+    rec, key = world.record, "db:openspec/changes/x"
+    assert gitops.sync_integration("db", key, rec) == ("conflict", ["a.py"])
+    assert gitops.sync_integration("db", key, rec) == ("conflict", ["a.py"])
+    assert len(world.notes) == 1 and "a.py" in world.notes[0][2]
+    assert rec["conflict"] == ["a.py"]
+    assert g(world.repo, "rev-parse", "feature/x") == before
+    assert not list(world.repo.joinpath(".git").rglob("MERGE_HEAD"))
+    assert not list(world.wt_root.rglob("_change-*"))
+    assert world.rec.named("update-ref") == []
+    assert_confined(world)
+
+    # the hold: no worktree for a member, no merge into the integration branch
+    monkeypatch.setattr(gitops, "worktree", lambda *a, **k: pytest.fail("a worktree was created"))
+    monkeypatch.setattr(gitops, "tstate", lambda s, db, tid: {})
+    assert gitops.ticket_worktree("db", {"id": "db-1.1"}, world.state) is None
+    monkeypatch.setattr(gitops, "issue", lambda db, tid: {"id": tid})
+    monkeypatch.setattr(gitops, "tstate", lambda s, db, tid: {})
+    monkeypatch.setattr(gitops, "open_issues", lambda db: [])
+    ok, _, kind = gitops.do_merge("db", "db-1.1", world.state, "feature/x")
+    assert (ok, kind) == (False, "change")
+    assert world.rec.named("update-ref") == []
+    assert g(world.repo, "rev-parse", "feature/x") == before
+    assert gitops.held_change("db", "db-1.1", world.state) is not None
+
+
+def test_req105_unit_clean_base_change_is_in_the_branch_before_the_next_worktree(
+    world, monkeypatch
+):
+    advance_base(world)
+    assert (
+        subprocess.run(
+            ["git", "merge-base", "--is-ancestor", "develop", "feature/x"], cwd=world.repo
+        ).returncode
+        != 0
+    )
+    monkeypatch.setattr(gitops, "tstate", lambda s, db, tid: {})
+    created: list[str] = []
+
+    def fake(db, i, st, base=None):
+        done = subprocess.run(
+            ["git", "merge-base", "--is-ancestor", "develop", "feature/x"], cwd=world.repo
+        )
+        assert done.returncode == 0
+        assert base == "feature/x"
+        created.append(i["id"])
+        return world.wt_root / "db" / "db-1.1", "feature/m"
+
+    monkeypatch.setattr(gitops, "worktree", fake)
+    assert gitops.ticket_worktree("db", {"id": "db-1.1"}, world.state) is not None
+    assert created == ["db-1.1"]
+
+
+def test_req105_unit_hold_clears_once_base_is_an_ancestor(world, monkeypatch):
+    conflicting_base(world)
+    rec, key = world.record, "db:openspec/changes/x"
+    gitops.sync_integration("db", key, rec)
+    monkeypatch.setattr(gitops, "all_dbs", lambda: ["db"])
+    gitops.check_changes(world.state)
+    assert rec["conflict"] == ["a.py"]
+    g(world.repo, "checkout", "-q", "feature/x")
+    g(world.repo, "merge", "-q", "-X", "ours", "--no-edit", "develop")
+    g(world.repo, "checkout", "-q", "human")
+    gitops.check_changes(world.state)
+    assert "conflict" not in rec
+    assert ("rm", "db", "e-1", "needs-human") in world.labels
+    assert gitops.held_change("db", "db-1.1", world.state) is None
+
+
+def test_req104_unit_released_invalid_name_drops_integration(world, monkeypatch):
+    bad = "db:openspec/changes/-x"
+    rec = {"integration": True, "epic": "e-1", "blocked": "bad name", "tickets": {}}
+    state = {"specs": {bad: rec}}
+    monkeypatch.setattr(gitops, "all_dbs", lambda: ["db"])
+    monkeypatch.setattr(gitops, "issue", lambda db, tid: {"id": tid})
+    monkeypatch.setattr(gitops, "labels", lambda i: [])
+    heads = g(world.repo, "for-each-ref", "refs/heads")
+    gitops.check_changes(state)
+    assert "integration" not in rec and "blocked" not in rec
+    assert ("rm", "db", "e-1", "needs-human") in world.labels
+    assert len(world.notes) == 1  # the re-check notified once, then the release removed the label
+    assert g(world.repo, "for-each-ref", "refs/heads") == heads
+    assert world.rec.named("update-ref") == [] and world.rec.named("merge") == []
+    assert gitops.ticket_base("db", {"id": "db-1.1"}, state) == "develop"
+
+
+def test_edge_symlinked_change_worktree_is_refused_and_not_removed(world, tmp_path):
+    advance_base(world)
+    root = world.wt_root / "db"
+    root.mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("keep")
+    (root / "_change-feature-x").symlink_to(outside, target_is_directory=True)
+    with pytest.raises(ValueError, match="escapes"):
+        gitops.sync_integration("db", "db:openspec/changes/x", world.record)
+    assert not world.rec.named("worktree")
+    assert not world.rec.named("update-ref")
+    assert (outside / "keep.txt").read_text() == "keep"
+    assert world.notes == []

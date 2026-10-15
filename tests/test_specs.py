@@ -352,3 +352,59 @@ def test_record_plan_finished_record_marked_when_key_on(monkeypatch):
     s = {"specs": {"db:openspec/changes/x": {"tickets": {}, "done": True}}}
     out = _plan(monkeypatch, s, key_on=True)
     assert out["integration"] is True and "done" not in out
+
+
+def _finishing(monkeypatch, rec):
+    """sync_specs on one folder whose tickets, epic and archive ticket are all closed."""
+    calls = []
+    monkeypatch.setattr(specs, "_closed", lambda repo, tid: tid != "e")
+    monkeypatch.setattr(specs, "_late_children", lambda repo, r, cache: [])
+    monkeypatch.setattr(specs, "issue", lambda repo, tid: {"id": tid})
+    monkeypatch.setattr(specs, "base_of", lambda repo: "develop")
+    monkeypatch.setattr(specs, "bd_close", lambda *a: calls.append(("close", a)))
+    monkeypatch.setattr(specs, "log", lambda m: None)
+    monkeypatch.setattr(
+        specs.gitops, "merge_or_hold", lambda repo, i, s: calls.append(("merge", i["id"]))
+    )
+    rec = {"tickets": {"t1": []}, "epic": "e", "format": "openspec", "archive_ticket": "a", **rec}
+    s = {"specs": {"db:openspec/changes/x": rec}, "index": {}, "tickets": {}}
+    specs.sync_specs(s)
+    return rec, s, calls
+
+
+def test_integration_record_without_a_branch_finishes_as_before(monkeypatch):
+    rec, _, calls = _finishing(monkeypatch, {"integration": True})
+    assert rec["done"] is True
+    assert calls == [("close", ("db", "e", "Change archived; living specs updated"))]
+
+
+def test_finished_integration_change_starts_the_change_merge(monkeypatch):
+    rec, s, calls = _finishing(
+        monkeypatch, {"integration": True, "integration_branch": "feature/x"}
+    )
+    assert rec["change_merge"] == "pending" and "done" not in rec
+    assert s["tickets"]["db:e"]["branch"] == "feature/x"
+    assert calls == [("merge", "e")]
+
+
+def test_speckit_integration_change_starts_the_change_merge(monkeypatch):
+    rec, _, calls = _finishing(
+        monkeypatch,
+        {"format": "speckit", "integration": True, "integration_branch": "feature/x"},
+    )
+    assert rec["change_merge"] == "pending" and calls == [("merge", "e")]
+
+
+def test_pending_change_merge_does_nothing(monkeypatch):
+    rec, _, calls = _finishing(
+        monkeypatch, {"integration_branch": "feature/x", "change_merge": "pending"}
+    )
+    assert "done" not in rec and calls == []
+
+
+def test_merged_change_is_finished_by_the_next_pass(monkeypatch):
+    rec, _, calls = _finishing(
+        monkeypatch, {"integration_branch": "feature/x", "change_merge": "merged"}
+    )
+    assert rec["done"] is True
+    assert calls == [("close", ("db", "e", "Change merged into develop"))]
