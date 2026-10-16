@@ -1002,9 +1002,9 @@ class _OutputWatcher:
 
 
 def _interrupt_twice(p, out):
-    """Send two interrupts; the second only after orch's first handler logged 'stopping after'."""
+    """Send two interrupts; the second only after orch's first handler logged 'stopping'."""
     _send_interrupt(p)  # first: stop_requested = True
-    out.wait_for("stopping after ")
+    out.wait_for("] stopping")
     _send_interrupt(p)  # second: KeyboardInterrupt → exit 130
 
 
