@@ -2397,7 +2397,7 @@ def test_restore_happens_after_leftovers_and_before_the_result(workspace, tmp_pa
     body = (
         "import sys\n"
         "subprocess.Popen([sys.executable, '-c', 'import subprocess, sys, time\\n"
-        'time.sleep(2)\\nsubprocess.run(["bd", "close", sys.argv[1]])\', tid],'
+        'time.sleep(600)\\nsubprocess.run(["bd", "close", sys.argv[1]])\', tid],'
         " stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)"
     )
     tid = _guard_ticket(ws, tmp_path, body)
