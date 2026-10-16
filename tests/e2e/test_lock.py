@@ -132,7 +132,7 @@ try:
     sys.stdout = _orig_stdout
     sys.stdout.write("0\\n")
     sys.stdout.flush()
-    time.sleep(1.0)
+    time.sleep(0.4)
     release()
     sys.exit(0)
 except SystemExit as e:
