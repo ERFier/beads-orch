@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from beads_orch import kinds
 from beads_orch.config import C
-from tests.test_req_single_repo_followups import THREATS, _threat_tickets
+from tests.e2e.test_req_single_repo_followups import THREATS, _threat_tickets
 
 
 def test_req58_a_single_repo_threats_stay_in_app(workspace):

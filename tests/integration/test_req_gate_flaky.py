@@ -14,7 +14,7 @@ from __future__ import annotations
 from beads_orch import beads
 from beads_orch.beads import bd_create, flaky_note
 from beads_orch.config import C
-from tests.test_req_gate_flaky import DB, TITLE, _note_calls
+from tests.e2e.test_req_gate_flaky import DB, TITLE, _note_calls
 
 
 def test_req52_b_flaky_note_keeps_the_last_2000(workspace, tmp_path, monkeypatch):

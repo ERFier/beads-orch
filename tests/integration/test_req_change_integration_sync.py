@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 from beads_orch import gitops
-from tests.test_flow_change_integration import (
+from tests.e2e.test_flow_change_integration import (
     BRANCH,
     KEY,
     REPO,
