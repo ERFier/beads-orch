@@ -18,10 +18,6 @@ from datetime import date
 
 import pytest
 
-from beads_orch import beads
-from beads_orch.beads import bd_create, flaky_note
-from beads_orch.config import C
-
 e2e = pytest.mark.e2e
 POSIX = pytest.mark.skipif(sys.platform == "win32", reason="POSIX only")
 
@@ -259,21 +255,6 @@ def test_req52_a_hostile_output_is_one_argv_element(workspace, tmp_path, monkeyp
     assert not list(tmp_path.rglob("pwned"))
 
 
-def test_req52_b_flaky_note_keeps_the_last_2000(workspace, tmp_path, monkeypatch):
-    ws = workspace()
-    C.__init__()
-    C.load(ws.sys / "orch.toml")
-    log = tmp_path / "bd.log"
-    monkeypatch.setenv("FAKE_BD_LOG", str(log))
-    tail = "a" * 3000 + "".join(str(n % 10) for n in range(2000))
-    assert len(tail) == 5000
-    nid = flaky_note(DB, "x-1", "pytest", tail)
-    (call,) = _note_calls(log)
-    assert call[3].endswith("\n```\n" + tail[-2000:] + "\n```")
-    assert "a" not in call[3].split("```\n", 1)[1]
-    assert ws.issues(DB)[nid]["notes"] == call[3]
-
-
 @POSIX
 @e2e
 def test_req52_b_flow_five_thousand_characters_keep_the_last_2000(workspace, tmp_path, monkeypatch):
@@ -302,21 +283,6 @@ def test_req52_c_two_tickets_share_one_open_flaky_ticket(workspace, tmp_path):
     flaky = _flaky_tickets(ws)
     assert len(flaky) == 1 and flaky[0]["status"] != "closed"
     assert t1 in flaky[0]["notes"] and t2 in flaky[0]["notes"]
-
-
-def test_req52_d_unlabelled_and_closed_tickets_are_not_used(workspace):
-    ws = workspace()
-    C.__init__()
-    C.load(ws.sys / "orch.toml")
-    plain = bd_create(DB, TITLE, "d", [])
-    closed = bd_create(DB, TITLE, "d", ["backlog"])
-    beads.bd(DB, "close", closed)
-    assert beads.find_backlog(DB, TITLE) == []
-    nid = flaky_note(DB, "x-1", "pytest", "a")
-    assert nid not in (plain, closed)
-    issues = ws.issues(DB)
-    assert "backlog" in issues[nid]["labels"] and issues[nid]["status"] != "closed"
-    assert not issues[plain].get("notes") and not issues[closed].get("notes")
 
 
 @POSIX

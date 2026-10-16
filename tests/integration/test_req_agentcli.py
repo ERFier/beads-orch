@@ -12,7 +12,7 @@ import pytest
 
 from beads_orch import agentcli
 
-SRC = str(Path(__file__).resolve().parents[1] / "src")
+SRC = str(Path(__file__).resolve().parents[2] / "src")
 UNIT_SEP = "\x1f"
 
 

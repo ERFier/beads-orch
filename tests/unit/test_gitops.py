@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from beads_orch import gitops
-from tests.test_gitops import TW_KEY, _s
+from tests.integration.test_gitops import TW_KEY, _s
 
 
 def test_paths_text():

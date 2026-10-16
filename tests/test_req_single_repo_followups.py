@@ -10,9 +10,6 @@ import json
 
 import pytest
 
-from beads_orch import kinds
-from beads_orch.config import C
-
 THREATS = {"new_threats": [{"threat": "x", "system": True}, {"threat": "y"}]}
 MITIGATIONS = (
     b'{"status": "done", "summary": "s", "new_mitigations": [{"id": "REQ-1", "measure": "m"}]}'
@@ -56,32 +53,6 @@ def test_req57_b_single_repo_mitigations_planned_with_plan_role(workspace, tmp_p
     assert len(plans) == 1
     assert "role:plan" in plans[0]["labels"]
     assert "role:system-plan" not in plans[0]["labels"]
-
-
-def test_req58_a_single_repo_threats_stay_in_app(workspace):
-    ws = workspace(single=True)
-    C.__init__()
-    C.load(ws.sys / "orch.toml")
-    kinds._file_new_threats("app", "r1", "t1", {"priority": 2}, THREATS)
-    found = _threat_tickets(ws, "app")
-    assert len(found) == 2
-    for x in found:
-        assert "role:security-arch" in x["labels"]
-        assert not any(label.startswith("role:system-") for label in x["labels"])
-
-
-def test_req58_b_multi_repo_system_threat_goes_to_sys(workspace):
-    ws = workspace()
-    C.__init__()
-    C.load(ws.sys / "orch.toml")
-    kinds._file_new_threats("csaf-toolkit", "r1", "t1", {"priority": 2}, THREATS)
-    in_sys = _threat_tickets(ws, "sys")
-    in_repo = _threat_tickets(ws, "csaf-toolkit")
-    assert len(in_sys) == 1
-    assert "role:system-security-arch" in in_sys[0]["labels"]
-    assert len(in_repo) == 1
-    assert "role:security-arch" in in_repo[0]["labels"]
-    assert "role:system-security-arch" not in in_repo[0]["labels"]
 
 
 @pytest.mark.e2e

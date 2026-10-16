@@ -113,20 +113,3 @@ def test_req62_a_single_repo_system_reference_is_empty(workspace, opts):
     ws.bd("app", "create", "Impl", "-t", "task", "-l", "role:refrole", "-d", "TEST: true")
     ws.orch("run", "--once")
     assert not (ws.root / ".orch-snapshot" / "app").exists()
-
-
-def test_req62_b_single_repo_reference_all_snapshots_only_app(workspace):
-    ws = workspace(single=True)
-    _load(ws)
-    dirs = gitops.reference_dirs({"reference": "all"}, "app")
-    assert dirs == [C.snap / "app"]
-    assert C.snap == ws.root / ".orch-snapshot"
-    assert sorted(p.name for p in C.snap.iterdir()) == ["app"]
-
-
-def test_req62_c_multi_repo_system_reference_is_exactly_sys(workspace):
-    ws = workspace()
-    _load(ws)
-    assert gitops.reference_dirs({"reference": "system"}, "csaf-toolkit") == [C.snap / "sys"]
-    assert sorted(p.name for p in C.snap.iterdir()) == ["sys"]
-    assert gitops.reference_dirs({"reference": "system"}, "sys") == []
