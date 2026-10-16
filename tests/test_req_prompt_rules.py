@@ -3,75 +3,12 @@
 from __future__ import annotations
 
 import re
-from pathlib import Path
 
 import pytest
 
-import beads_orch
 from beads_orch.agents import render
 from beads_orch.config import C
-
-PROMPT_DIR = Path(beads_orch.__file__).parent / "prompts"
-PROMPTS = sorted(PROMPT_DIR.glob("*.md"))
-SNAPSHOT_ROOT = {"planner.md", "system-planner.md", "replanner.md", "answerer.md"}
-
-RESULT_PATH = str(Path("/tmp/req-prompt-rules").resolve() / ".orch-result.json")
-RULES = {
-    "foreground": "Run tests and the gate in the foreground",
-    "finish": "Finish only after your result was written (`orch-agent result` succeeded, or the "
-    "file at `{path}` was written).",
-    "lifecycle": "Never claim, close, reopen or relabel x-1 unless this prompt tells you to.",
-    "environment": "Never install into or change packages, venvs or tools outside your worktree.",
-}
-
-# Recorded with `git show <commit before the prompts ticket>:src/beads_orch/prompts/<name>`.
-FIRST_LINES = {
-    "answerer.md": "You answer a question an agent asked while working (level: $LEVEL, database `$REPO`). The question and the ticket it blocks are below.",
-    "architect.md": "You are the **repo architect** of `$REPO` for ticket $TICKET. You work in your own worktree of this repo on branch `$BRANCH`. Your output is decisions and specifications that later become small tickets — not production code.",
-    "constitution.md": "# $REPO Constitution",
-    "openspec-input.md": "",
-    "planner.md": "You are the **repo architect** of `$REPO`, refining work into tickets for this repo (ticket $TICKET). You write no production code here; plain `bd` commands act on this repo's database.",
-    "replanner.md": "Ticket $TICKET in repo `$REPO` failed repeatedly; its history is below. Split it so it succeeds. You write no production code; plain `bd` commands act on this repo's database.",
-    "reviewer.md": "You are the **code reviewer** for ticket $TICKET in repo `$REPO`. Your working directory is the worktree with the change, branch `$BRANCH`. You change NOTHING. Use `git diff $BASE...HEAD` and `git log $BASE..HEAD`.",
-    "security-architect.md": "You are the **security architect** of `$REPO` for ticket $TICKET. You work in your own worktree of this repo on branch `$BRANCH`. You keep this repo's security model current. You write no production code.",
-    "security-review.md": "You are the **security reviewer** for ticket $TICKET in repo `$REPO`. Your working directory is the worktree with the change, branch `$BRANCH`. You change NOTHING. Use `git diff $BASE...HEAD` and read the surrounding code.",
-    "spec-delta.md": "",
-    "spec-kit-input.md": "",
-    "system-architect.md": "You are the **system architect** for ticket $TICKET. You work in your own worktree of the system repo `$REPO`. You define how the repos fit together; you do not change code in project repos.",
-    "system-planner.md": "You are the **system planner**. You plan work across all repos of the project and hand each repo a work package. You do not plan inside a repo (the repo architect refines work packages) and you write no code.",
-    "system-security-architect.md": "You are the **system security architect** for ticket $TICKET. You work in your own worktree of the system repo `$REPO`. You own the security model *between* components; each repo's own model lives in that repo and is kept by its security architect.",
-    "tester.md": "You are the **tester** for ticket $TICKET in repo `$REPO`. You work in your own worktree on branch `$BRANCH`. Follow this repo's `AGENTS.md`.",
-    "worker.md": "You are an **implementer**. You work on exactly ONE ticket: $TICKET in repo `$REPO`, in your own worktree on branch `$BRANCH`. Follow this repo's `AGENTS.md`; the ticket copies the rules that matter for this change.",
-}
-HEADINGS = {
-    "openspec-input.md": "## OpenSpec input",
-    "spec-kit-input.md": "## Spec Kit input",
-    "spec-delta.md": "## Changes since the last plan",
-}
-
-
-def _raw(p: Path) -> str:
-    return p.read_bytes().decode("utf-8")
-
-
-def _writers() -> list[Path]:
-    return [p for p in PROMPTS if "$RESULT_FILE" in _raw(p) or "$ORCH result" in _raw(p)]
-
-
-def _render(workspace, name: str) -> str:
-    ws = workspace()
-    C.__init__()
-    C.load(ws.sys / "orch.toml")
-    return render({"prompt": name}, "csaf-toolkit", TICKET="x-1", RESULT_PATH=RESULT_PATH)
-
-
-def test_req25_a_every_prompt_is_recorded():
-    assert {p.name for p in PROMPTS} == set(FIRST_LINES)
-
-
-def test_req25_a_the_writers_are_the_expected_twelve():
-    assert len(_writers()) == 12
-    assert SNAPSHOT_ROOT <= {p.name for p in _writers()}
+from tests.unit.test_req_prompt_rules import RESULT_PATH, RULES, _raw, _writers
 
 
 @pytest.mark.parametrize("prompt", _writers(), ids=lambda p: p.name)
@@ -84,30 +21,15 @@ def test_req25_a_result_writers_use_orch_agent_result_and_all_rules(workspace, p
         assert rule.format(path=RESULT_PATH) in rendered, (prompt.name, key)
 
 
-@pytest.mark.parametrize("prompt", PROMPTS, ids=lambda p: p.name)
-def test_req25_b_first_lines_are_unchanged(prompt):
-    raw = _raw(prompt)
-    assert raw.split("\n", 1)[0] == FIRST_LINES[prompt.name]
-
-
-@pytest.mark.parametrize("name", sorted(HEADINGS))
-def test_req25_b_spec_headings_are_unchanged(name):
-    lines = _raw(PROMPT_DIR / name).split("\n")
-    assert lines[1] == HEADINGS[name]
-
-
-@pytest.mark.parametrize("prompt", _writers(), ids=lambda p: p.name)
-def test_req25_extra_heredocs_use_a_quoted_delimiter(prompt):
-    raw = _raw(prompt)
-    opened = re.findall(r"\$ORCH result\s*<<\S*", raw)
-    assert opened, prompt.name
-    assert all(o.endswith("<<'EOF'") for o in opened), (prompt.name, opened)
-    assert "<<EOF" not in raw and '<<"EOF"' not in raw
-    assert raw.count("$ORCH result") == len(opened) + raw.count("`$ORCH result`")
-
-
 @pytest.mark.parametrize("prompt", _writers(), ids=lambda p: p.name)
 def test_req25_extra_snapshot_roots_run_result_without_cd(workspace, prompt):
     rendered = _render(workspace, prompt.name)
     assert "orch-agent result <<'EOF'" in rendered
     assert "cd " not in "".join(re.findall(r".*orch-agent result <<.*", rendered)), prompt.name
+
+
+def _render(workspace, name: str) -> str:
+    ws = workspace()
+    C.__init__()
+    C.load(ws.sys / "orch.toml")
+    return render({"prompt": name}, "csaf-toolkit", TICKET="x-1", RESULT_PATH=RESULT_PATH)

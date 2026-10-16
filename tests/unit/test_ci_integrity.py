@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-WORKFLOW = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "fake-bd-integrity.yml"
+WORKFLOW = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "fake-bd-integrity.yml"
 
 
 def test_workflow_file_exists() -> None:

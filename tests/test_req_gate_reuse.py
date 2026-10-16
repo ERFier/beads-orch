@@ -68,24 +68,6 @@ def _spy(monkeypatch):
 # ------------------------------------------------------------------ REQ-46 (a), (b)
 
 
-def test_req46_a_every_element_changes_the_fingerprint(cfg, monkeypatch):
-    base = gitops.gate_fingerprint("s", "c")
-    assert base == gitops.gate_fingerprint("s", "c")
-    assert base != gitops.gate_fingerprint("s2", "c")
-    assert base != gitops.gate_fingerprint("s", "c2")
-    for shell in (["sh", "-lc"], ["bash", "-c"], ["bash", "-lc", "-x"], ["zsh", "-lc"]):
-        monkeypatch.setattr(C, "gate_shell", shell)
-        assert gitops.gate_fingerprint("s", "c") != base, shell
-
-
-def test_req46_b_split_point_and_shell_arity_matter(cfg, monkeypatch):
-    assert gitops.gate_fingerprint("a", "b c") != gitops.gate_fingerprint("a b", "c")
-    monkeypatch.setattr(C, "gate_shell", ["bash", "-lc"])
-    two = gitops.gate_fingerprint("", "x")
-    monkeypatch.setattr(C, "gate_shell", ["bash -lc"])
-    assert gitops.gate_fingerprint("", "x") != two
-
-
 # ------------------------------------------------------------------ flow helpers
 
 e2e = pytest.mark.e2e
