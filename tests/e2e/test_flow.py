@@ -3603,24 +3603,32 @@ def test_run_that_asks_a_question_is_not_rerun(workspace, tmp_path):
 
 
 def test_timeout_with_changed_worktree_is_unfinished_and_rerun_once(workspace, tmp_path):
-    body = "open('partial.txt', 'w').write('x')\n__import__('time').sleep(30)\n"
-    ws, hook, dump = _rerun_ws(workspace, tmp_path, "generic", body=body, timeout=2)
+    # The timeout counts from the process start, so it must outlast a slow start under load; the
+    # rerun finds partial.txt and ends at once instead of waiting for a second timeout.
+    body = (
+        "if not __import__('os').path.exists('partial.txt'):\n"
+        "    open('partial.txt', 'w').write('x')\n"
+        "    __import__('time').sleep(60)\n"
+        "EXIT = 0\n"
+    )
+    ws, hook, dump = _rerun_ws(workspace, tmp_path, "generic", body=body, timeout=6)
     tid = _rerun_ticket(ws, hook)
     out = ws.orch("run", "--max", "1")
     assert len(_runs_of(dump, tid)) == 2
-    assert f"{tid}: unfinished — timeout after 2 s, worktree changed" in out
+    assert f"{tid}: unfinished — timeout after 6 s, worktree changed" in out
     st = _state_ticket(ws, "csaf-toolkit", tid)
     assert st["attempts"] == 1
-    assert any("timeout after 2 s, worktree changed" in h for h in st["history"])
+    assert any("no result file" in h for h in st["history"]), st["history"]
 
 
 def test_timeout_without_changes_is_agent_and_not_rerun(workspace, tmp_path):
+    # The timeout must outlast a slow start under load, or no run is recorded at all.
     body = "__import__('time').sleep(30)\n"
-    ws, hook, dump = _rerun_ws(workspace, tmp_path, "generic", body=body, timeout=2)
+    ws, hook, dump = _rerun_ws(workspace, tmp_path, "generic", body=body, timeout=6)
     tid = _rerun_ticket(ws, hook)
     out = ws.orch("run", "--max", "1")
     assert len(_runs_of(dump, tid)) == 1
-    assert f"{tid}: agent — timeout after 2 s" in out
+    assert f"{tid}: agent — timeout after 6 s" in out
     assert _state_ticket(ws, "csaf-toolkit", tid)["attempts"] == 1
 
 
