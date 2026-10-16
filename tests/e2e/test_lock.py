@@ -114,8 +114,9 @@ sys.exit(0)
 """
 
 # Racer script: tries _acquire_lock and immediately writes "0" (acquired) or "2"
-# (refused) on stdout; the winner sleeps ~1 s before releasing so the round's lock
-# is held long enough for the other racers to observe it.
+# (refused) on stdout; the winner blocks on stdin and releases only once the parent
+# closes it (after reading every racer's line), so the result does not depend on how
+# long the other racers take to start.
 # sys.stdout is redirected to sys.stderr during _acquire_lock so log() messages
 # don't pollute the single-character result the parent reads.
 _RACER_SCRIPT = """\
@@ -132,7 +133,7 @@ try:
     sys.stdout = _orig_stdout
     sys.stdout.write("0\\n")
     sys.stdout.flush()
-    time.sleep(0.4)
+    sys.stdin.readline()
     release()
     sys.exit(0)
 except SystemExit as e:
@@ -288,7 +289,7 @@ def test_leftover_files_never_block(workspace):
 def test_four_concurrent_cold_starts(tmp_path):
     """REQ-7 case (e): 4 concurrent cold starts × 20 rounds → exactly one exit-0 per round.
 
-    Each racer reports its outcome on stdout and exits by itself after a short hold.
+    Each racer reports its outcome on stdout and exits once the parent has read all four results.
     Every subprocess call is bounded by a hard timeout so the test cannot hang.
     """
     lock_path = tmp_path / "orch.lock"
@@ -298,6 +299,7 @@ def test_four_concurrent_cold_starts(tmp_path):
         procs = [
             subprocess.Popen(
                 [sys.executable, "-c", _RACER_SCRIPT, str(lock_path)],
+                stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
                 text=True,
@@ -307,11 +309,18 @@ def test_four_concurrent_cold_starts(tmp_path):
             for _ in range(4)
         ]
 
-        # Each racer writes exactly one line before sleeping or exiting.
+        # Each racer writes exactly one line before blocking or exiting.
         results = []
         for p in procs:
             line = p.stdout.readline().strip()
             results.append(int(line) if line.isdigit() else -1)
+
+        # Every racer has reported: let the winner release the lock and exit.
+        for p in procs:
+            try:
+                p.stdin.close()
+            except OSError:
+                pass  # a loser may already have exited
 
         for p in procs:
             try:

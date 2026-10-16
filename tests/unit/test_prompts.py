@@ -193,3 +193,26 @@ def test_worker_and_tester_carry_the_base_merge_rule(tmp_path, name):
     assert rendered.count(MERGE_RULE) == 1
     assert "## Run rules\n" + MERGE_RULE in rendered
     assert _raw(next(p for p in PROMPTS if p.name == name)).splitlines()[0] == FIRST_LINES[name]
+
+
+@pytest.mark.parametrize("name", ["worker.md", "tester.md"])
+def test_test_tier_rule_in_worker_and_tester(tmp_path, name):
+    rendered = _render_in_process(tmp_path, name)
+    for text in (
+        "## Where tests go",
+        "`tests/unit`",
+        "`tests/integration`",
+        "`tests/e2e`",
+        "`tests/unit` by default",
+        "test_req<n>_",
+        "below 5 s",
+    ):
+        assert text in rendered
+    assert rendered.count("## Where tests go") == 1
+    assert rendered.index("## Where tests go") < rendered.index("## Run rules")
+
+
+def test_planner_points_test_lines_at_the_narrowest_tier(tmp_path):
+    rendered = _render_in_process(tmp_path, "planner.md")
+    assert "point `TEST:` at the narrowest tier directory or file" in rendered
+    assert "TEST: <tests to run for this ticket, e.g. pytest tests/test_x.py;" in rendered

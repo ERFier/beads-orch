@@ -37,6 +37,14 @@ EOF
 ```
 This creates a low-priority ticket linked to yours with `discovered-from`. Never append findings to a Markdown file.
 
+## Where tests go
+If this repo keeps its tests in tiers:
+- `tests/unit` by default: in-process, no process starts;
+- `tests/integration` when a test needs processes, git or the fakes;
+- `tests/e2e` only for behaviour of the loop (a program driven end to end);
+- requirement tests are named `test_req<n>_…`;
+- no wall-clock assertion below 5 s; measure CPU time or growth over input size.
+
 ## Learned something later agents need? Remember it
 For non-obvious practical knowledge — a gotcha, a tool quirk, where something lives — not for rules or decisions:
 `bd remember "pre-commit needs python3.13 on PATH" --key precommit-python`
