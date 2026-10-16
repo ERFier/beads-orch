@@ -1654,7 +1654,7 @@ def _create_doc_ticket(ws, title, desc="TEST: true", role="role:arch", prio="0")
 def test_approve_during_run_keeps_both_state_changes(workspace):
     """REQ-8: `orch approve` merging A while `orch run` processes B loses neither result."""
     ws = workspace()
-    a = _create_doc_ticket(ws, "Update readme", "TEST: sleep 6")  # slow gate: approve outlasts run
+    a = _create_doc_ticket(ws, "Update readme", "TEST: sleep 4")  # slow gate: approve outlasts run
     ws.orch("run", "--max", "1")
     assert "ready-to-merge" in ws.issues("csaf-toolkit")[a]["labels"]
     b = ws.bd(
@@ -1666,14 +1666,14 @@ def test_approve_during_run_keeps_both_state_changes(workspace):
         "-l",
         "role:impl-simple",
         "-d",
-        "TEST: true\nFAKE_SLEEP: 2",
+        "TEST: true\nFAKE_SLEEP: 1",
         "-p",
         "0",
     )["id"]
 
     p = _start_orch_bg(ws, "run", "--max", "1")
     _wait_running_marker(ws, p)  # run loaded its state and is busy with B
-    # approve loads state now and saves it after run has saved B's result (its gate takes 6 s)
+    # approve loads state now and saves it after run has saved B's result (its gate takes 4 s)
     approve = _start_orch_bg(ws, "approve", a)
     stdout, stderr = p.communicate(timeout=60)
     assert p.returncode == 0, f"orch exited {p.returncode}:\n{stdout}\n{stderr}"
