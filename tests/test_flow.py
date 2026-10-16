@@ -4445,3 +4445,38 @@ def test_running_marker_with_live_pid_is_still_recovered(workspace):
     assert "recovered interrupted run" in out
     assert t1 in out
     assert "possibly orphaned in_progress: " + t1 not in out
+
+
+def test_run_once_reads_bd_ready_once_per_database_and_pass(workspace, tmp_path, monkeypatch):
+    ws = workspace()
+    ws.orch("plan", "Users can delete their account")
+    calls = tmp_path / "calls.jsonl"
+    monkeypatch.setenv("FAKE_BD_LOG", str(calls))
+    ws.orch("run", "--once")
+    names = [a[0] for a in _calls(calls)]
+    # measured before the change: 260 calls, 62 of them `bd ready`, 47 `bd show`
+    assert names.count("ready") <= 42, names.count("ready")
+    assert names.count("show") <= 35, names.count("show")
+    assert len(names) <= 230, len(names)
+
+
+def test_notify_and_next_ticket_use_the_ready_rows_without_bd_show(monkeypatch):
+    from beads_orch import loop
+
+    row = {
+        "id": "x-1",
+        "title": "T",
+        "status": "open",
+        "issue_type": "task",
+        "labels": ["human-task"],
+    }
+    bare = {"id": "x-2", "title": "U"}
+    shown = []
+    monkeypatch.setattr(loop, "issue", lambda db, tid: shown.append(tid) or {**row, "id": tid})
+    sent = []
+    monkeypatch.setattr(loop, "notify", lambda *a: sent.append(a[0]))
+    s = {"notified": []}
+    loop.notify_human_tasks(s, {"db": [row, bare]})
+    assert shown == ["x-2"] and len(sent) == 2
+    assert loop._full("db", row) is row
+    assert loop._full("db", bare)["id"] == "x-2"
