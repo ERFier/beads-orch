@@ -398,15 +398,17 @@ def run(once=False, max_tickets=None):
                 break
             rc = C.roles[role]
             proc = KINDS.get(rc.get("kind", ""))
-            s["running"] = {
-                "db": db,
-                "tid": i["id"],
-                "pid": os.getpid(),
-                "started": time.strftime("%Y-%m-%dT%H:%M:%S"),
-            }
-            save_state(s)
             _current_tid[0] = i["id"]
             try:
+                # Inside the try so a second interrupt right after the marker is written still
+                # restores the ticket and exits 130.
+                s["running"] = {
+                    "db": db,
+                    "tid": i["id"],
+                    "pid": os.getpid(),
+                    "started": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                }
+                save_state(s)
                 if not proc:
                     needs_human(db, i["id"], f"no processor for kind {rc.get('kind')!r}")
                 else:

@@ -965,6 +965,8 @@ def _start_orch_bg(ws, *args):
         kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
     else:
         kwargs["start_new_session"] = True
+    # faulthandler dumps every thread's stack on SIGABRT (see _wait_aborted)
+    kwargs["env"] = {**os.environ, "PYTHONFAULTHANDLER": "1"}
     return subprocess.Popen([sys.executable, "-m", "beads_orch", *args], **kwargs)
 
 
@@ -1006,6 +1008,39 @@ def _interrupt_twice(p, out):
     _send_interrupt(p)  # first: stop_requested = True
     out.wait_for("] stopping")
     _send_interrupt(p)  # second: KeyboardInterrupt → exit 130
+
+
+# Worst case of the abort path after the second interrupt, all under load: _kill_tree 5 s, two
+# pipe-reader joins of 5 s each, end_leftovers, restore_ticket's bd calls, save_state. The budget
+# is a multiple of the 15 s the timeouts alone add up to.
+ABORT_BUDGET_S = 60
+
+
+def _wait_agent_started(out, timeout=60):
+    """Wait until orch logged that it starts the agent (the marker alone comes earlier)."""
+    out.wait_for("): starting ", timeout)
+
+
+def _wait_aborted(p, out, timeout=ABORT_BUDGET_S):
+    """Wait for orch to exit after the second interrupt; on timeout fail with output and stacks.
+
+    SIGABRT makes faulthandler (PYTHONFAULTHANDLER, set by _start_orch_bg) print where orch is.
+    """
+    t0 = time.monotonic()
+    try:
+        p.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        p.send_signal(signal.SIGABRT)
+        try:
+            p.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.wait()
+        raise AssertionError(
+            f"orch still running {timeout}s after the second interrupt:\n"
+            f"{out.text()}\n{p.stderr.read()}"
+        ) from None
+    return time.monotonic() - t0
 
 
 def _orch_state_path(ws):
@@ -1161,10 +1196,11 @@ def test_sigint_two_aborts_ticket_exits_130(workspace):
 
     p = _start_orch_bg(ws, "run")
     out = _OutputWatcher(p)
-    _wait_running_marker(ws, p)  # orch has dispatched the ticket and the fake agent is running
+    _wait_running_marker(ws, p)
+    _wait_agent_started(out)  # the marker comes before claim, worktree and agent start
     _interrupt_twice(p, out)
 
-    p.wait(timeout=15)
+    _wait_aborted(p, out)
     stdout, stderr = out.text(), p.stderr.read()
     assert p.returncode == 130, f"orch exited {p.returncode}:\n{stdout}\n{stderr}"
     i = ws.issues("csaf-toolkit")[tid]
@@ -1263,7 +1299,7 @@ def test_invalid_toml_logs_error_and_loop_continues(workspace):
 
     assert p.poll() is None, "orch exited after the broken config edit"
     _send_interrupt(p)
-    p.wait(timeout=15)
+    _wait_aborted(p, out)
     text = out.text() + p.stderr.read()
     assert p.returncode == 0, f"orch exited {p.returncode}:\n{text}"
     assert "config reload failed" in text
@@ -1473,10 +1509,11 @@ def test_sigint_two_clears_running_marker(workspace):
 
     p = _start_orch_bg(ws, "run")
     out = _OutputWatcher(p)
-    _wait_running_marker(ws, p)  # orch has dispatched the ticket and the fake agent is running
+    _wait_running_marker(ws, p)
+    _wait_agent_started(out)  # the marker comes before claim, worktree and agent start
     _interrupt_twice(p, out)
 
-    p.wait(timeout=15)
+    _wait_aborted(p, out)
     stdout, stderr = out.text(), p.stderr.read()
     assert p.returncode == 130, f"orch exited {p.returncode}:\n{stdout}\n{stderr}"
 
@@ -2388,8 +2425,9 @@ def test_interrupted_run_still_restores_the_ticket(workspace, tmp_path):
     out = _OutputWatcher(p)
     _wait_running_marker(ws, p)
     _wait_ticket_closed(ws, "csaf-toolkit", tid)  # the agent has closed it and now sleeps
+    _wait_agent_started(out)
     _interrupt_twice(p, out)
-    p.wait(timeout=15)
+    _wait_aborted(p, out)
     stdout, stderr = out.text(), p.stderr.read()
     assert p.returncode == 130, f"orch exited {p.returncode}:\n{stdout}\n{stderr}"
     i = ws.issues("csaf-toolkit")[tid]
