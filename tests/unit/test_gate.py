@@ -450,10 +450,19 @@ def test_ids_capped_deduplicated_and_line_anchored():
 def test_ids_scan_is_linear():
     import time
 
-    t0 = time.process_time()
-    assert gate_test_ids("FAILED " + "a" * 10**6) == []
-    assert gate_test_ids("FAILED x\n" * 10**6) == ["x"]
-    assert time.process_time() - t0 < 2
+    def cost(n):
+        # best of three CPU-time samples; a ratio between sizes needs no absolute limit
+        best = float("inf")
+        for _ in range(3):
+            t0 = time.process_time()
+            assert gate_test_ids("FAILED " + "a" * n) == []
+            assert gate_test_ids("FAILED x\n" * n) == ["x"]
+            best = min(best, time.process_time() - t0)
+        return best
+
+    small, large = cost(10**5), cost(10**6)
+    # linear growth gives about 10, quadratic about 100
+    assert large < 30 * max(small, 1e-3)
 
 
 def test_tails_are_capped(monkeypatch):
