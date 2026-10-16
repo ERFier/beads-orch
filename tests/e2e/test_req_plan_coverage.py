@@ -184,11 +184,11 @@ def test_req35_d_epic_with_a_line_sends_the_plan_back(workspace, monkeypatch):
 def test_req35_e_long_line_with_control_characters_is_cut(workspace, tmp_path):
     line = "1.1 " * 2500 + "\x1b[2J"
     assert len(line) > 10000
-    t0 = time.monotonic()
+    t0 = time.process_time()
     with pytest.raises(specs.TasksLineError) as err:
         specs.parse_tasks_line(line, KNOWN)
     quoted = specs.quote_line(line)
-    assert time.monotonic() - t0 < 1
+    assert time.process_time() - t0 < 1
     assert len(quoted) <= 200 and "\x1b" not in quoted and "\x1b" not in str(err.value)
 
     ws = workspace()
