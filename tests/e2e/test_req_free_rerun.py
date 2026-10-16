@@ -419,12 +419,12 @@ def test_req73_a_timeout_with_a_changed_worktree_is_unfinished_and_rerun_once(wo
 
 def test_req73_b_timeout_without_changes_is_agent_and_not_rerun(workspace, tmp_path):
     ws, hook, dump = _setup(
-        workspace, tmp_path, "generic", body="__import__('time').sleep(30)\n", timeout=2
+        workspace, tmp_path, "generic", body="__import__('time').sleep(30)\n", timeout=6
     )
     tid = _ticket(ws, hook)
     out = ws.orch("run", "--max", "1")
     assert len(_runs(dump, tid)) == 1
-    assert f"{tid}: agent — timeout after 2 s" in out
+    assert f"{tid}: agent — timeout after 6 s" in out
     assert _state(ws, tid)["attempts"] == 1
 
 
