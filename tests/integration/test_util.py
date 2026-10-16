@@ -133,10 +133,10 @@ def test_sh_reports_leftovers_on_timeout_and_exit(tmp_path):
     assert [c for _, c in r.leftovers] == ["sleep 600"]
     with pytest.raises(subprocess.TimeoutExpired) as ei:
         util.sh(
-            [sys.executable, "-c", spawn + ";import time;time.sleep(60)"],
+            [sys.executable, "-c", spawn + ";import time;time.sleep(600)"],
             cwd=tmp_path,
             group=True,
-            timeout=1,
+            timeout=10,  # generous: the child must have spawned before it expires
             extra_env={"ORCH_RUN_ID": "r-2"},
             run_id="r-2",
             label="t-1",
