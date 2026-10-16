@@ -128,7 +128,7 @@ def test_req99_a_always_failing_merge_gate_is_bound_at_three(workspace, tmp_path
 
 def test_req99_a_always_timing_out_merge_gate_is_bound_at_three(workspace, tmp_path):
     ws = workspace()
-    _set_keys(ws, 'test_command = "sleep 60"', timeout=3)
+    _set_keys(ws, 'test_command = "sleep 60"', timeout=10)
     tid = _ticket(ws, tmp_path)
     before = _develop(ws)
     out = _until_limit(ws, tid)

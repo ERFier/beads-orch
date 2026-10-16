@@ -232,11 +232,11 @@ def test_req50_a_reason_keeps_both_end_markers_and_is_bounded(repo, cfg):
 
 @POSIX
 def test_req50_b_rerun_timeout_names_the_command(repo, cfg, monkeypatch):
-    cfg["gate_rerun"] = "sleep 30"
-    monkeypatch.setattr(C, "general", {"timeout_s": 1})
+    cfg["gate_rerun"] = "sleep 60"
+    monkeypatch.setattr(C, "general", {"timeout_s": 10})
     ok, why, kind = gitops.run_gate("db", _issue(f"test -e {repo}/.git && exit 1"), str(repo))
     assert (ok, kind) == (False, "code")
-    assert "Rerun timed out (" in why and "sleep 30" in why
+    assert "Rerun timed out (" in why and "sleep 60" in why
 
 
 # ------------------------------------------------------------------ REQ-48 (a)
