@@ -261,7 +261,7 @@ def test_req21_leftovers_then_restore_then_result(workspace, tmp_path, monkeypat
         "import sys\n"
         "bd('close', tid)\n"
         "proc = subprocess.Popen([sys.executable, '-c', 'import subprocess, sys, time\\n"
-        'time.sleep(2)\\nsubprocess.run(["bd", "close", sys.argv[1]])\', tid],'
+        'time.sleep(600)\\nsubprocess.run(["bd", "close", sys.argv[1]])\', tid],'
         " stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,"
         " start_new_session=True)\n"
         f"open({str(pidfile)!r}, 'w').write(str(proc.pid))"
