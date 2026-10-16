@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from beads_orch import gitops
 from beads_orch.config import C
-from tests.test_req_single_repo_refs import _load
+from tests.e2e.test_req_single_repo_refs import _load
 
 
 def test_req62_b_single_repo_reference_all_snapshots_only_app(workspace):
