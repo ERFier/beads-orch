@@ -1001,6 +1001,13 @@ class _OutputWatcher:
         return "".join(self.lines)
 
 
+def _interrupt_twice(p, out):
+    """Send two interrupts; the second only after orch's first handler logged 'stopping after'."""
+    _send_interrupt(p)  # first: stop_requested = True
+    out.wait_for("stopping after ")
+    _send_interrupt(p)  # second: KeyboardInterrupt → exit 130
+
+
 def _orch_state_path(ws):
     return ws.sys / ".orchestra" / "state.json"
 
@@ -1153,12 +1160,12 @@ def test_sigint_two_aborts_ticket_exits_130(workspace):
     )["id"]
 
     p = _start_orch_bg(ws, "run")
+    out = _OutputWatcher(p)
     _wait_running_marker(ws, p)  # orch has dispatched the ticket and the fake agent is running
-    _send_interrupt(p)  # first: stop_requested = True
-    time.sleep(0.5)  # let the first signal handler run before sending the second
-    _send_interrupt(p)  # second: KeyboardInterrupt → exit 130
+    _interrupt_twice(p, out)
 
-    stdout, stderr = p.communicate(timeout=15)
+    p.wait(timeout=15)
+    stdout, stderr = out.text(), p.stderr.read()
     assert p.returncode == 130, f"orch exited {p.returncode}:\n{stdout}\n{stderr}"
     i = ws.issues("csaf-toolkit")[tid]
     assert i["status"] == "open"
@@ -1465,12 +1472,12 @@ def test_sigint_two_clears_running_marker(workspace):
     )
 
     p = _start_orch_bg(ws, "run")
+    out = _OutputWatcher(p)
     _wait_running_marker(ws, p)  # orch has dispatched the ticket and the fake agent is running
-    _send_interrupt(p)  # first: stop_requested = True
-    time.sleep(0.5)
-    _send_interrupt(p)  # second: KeyboardInterrupt → exit 130
+    _interrupt_twice(p, out)
 
-    stdout, stderr = p.communicate(timeout=15)
+    p.wait(timeout=15)
+    stdout, stderr = out.text(), p.stderr.read()
     assert p.returncode == 130, f"orch exited {p.returncode}:\n{stdout}\n{stderr}"
 
     state_file = ws.sys / ".orchestra" / "state.json"
@@ -2412,12 +2419,12 @@ def test_interrupted_run_still_restores_the_ticket(workspace, tmp_path):
         "bd('label', 'add', tid, 'ready-to-merge')\nbd('close', tid)\nimport time\ntime.sleep(10)",
     )
     p = _start_orch_bg(ws, "run")
+    out = _OutputWatcher(p)
     _wait_running_marker(ws, p)
     _wait_ticket_closed(ws, "csaf-toolkit", tid)  # the agent has closed it and now sleeps
-    _send_interrupt(p)
-    time.sleep(0.5)
-    _send_interrupt(p)
-    stdout, stderr = p.communicate(timeout=15)
+    _interrupt_twice(p, out)
+    p.wait(timeout=15)
+    stdout, stderr = out.text(), p.stderr.read()
     assert p.returncode == 130, f"orch exited {p.returncode}:\n{stdout}\n{stderr}"
     i = ws.issues("csaf-toolkit")[tid]
     assert i["status"] == "open" and "ready-to-merge" not in i["labels"]
