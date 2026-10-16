@@ -1,0 +1,1 @@
+After a clean exit (normal end, `--once`, `--max`, Ctrl+C once) `orch run` clears the holder record in `orch.lock` (the file stays), so the next start no longer logs "previous run ... ended without cleanup"; that line now appears only after an unclean end such as `kill -9`.
