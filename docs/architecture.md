@@ -150,7 +150,7 @@ Dependency direction: `config`/`util` ← `beads` ← `state` ← `gitops` ← `
 1. `orch run` acquires the **instance lock** (`<data>/orch.lock`, OS advisory byte-range lock: `msvcrt.locking` on Windows, `fcntl.flock` on POSIX).  If another instance holds the lock the command prints the holder's PID, hostname and start time then exits 2.  The file is never deleted; a leftover file with no OS lock never blocks a start.
 2. **Preflight** (`preflight.check`) verifies that every program referenced by configured roles (`bd`, `git`, and each role's agent tool) is on `PATH`, and that the configured gate shell (`[general] gate_shell`, default `bash -lc`) resolves, runs, and honours the subprocess working directory; the resolved shell is logged.  All failures are printed together before exiting 2.
 3. Plugins are loaded and git `info/exclude` entries are ensured.
-4. **Crash recovery**: the `running` key in `state.json` is inspected.  If it names a ticket whose recorded PID is no longer alive, the ticket is reset to `open` and the marker is removed.  Any other `in_progress` ticket that carries a `role:` label but no hold label is logged as *possibly orphaned* (the recoverable ticket is excluded from this list).
+4. **Crash recovery**: the `running` key in `state.json` is inspected.  If it names a ticket, the ticket is reset to `open` and the marker is removed. The PID is not checked: only the loop writes the marker, and only while it holds the `orch.lock` flock, which the new run now holds, so any marker found at startup is stale (PIDs are reused, notably after a container restart). The PID stays in the marker and the log line for diagnosis.  Any other `in_progress` ticket that carries a `role:` label but no hold label is logged as *possibly orphaned* (the recoverable ticket is excluded from this list).
 
 ### Graceful shutdown (two-step Ctrl+C, REQ-9)
 
@@ -163,7 +163,7 @@ Between tickets the first Ctrl+C takes effect immediately (no ticket is in fligh
 
 ### Crash recovery
 
-If `orch` is killed or crashes mid-ticket, the OS releases the advisory lock automatically (no cleanup required).  The next `orch run` reads the `running` marker from `state.json`, confirms the recorded PID is no longer alive, resets the ticket to `open`, and removes the marker before starting the loop.
+If `orch` is killed or crashes mid-ticket, the OS releases the advisory lock automatically (no cleanup required).  The next `orch run` reads the `running` marker from `state.json` (stale because the lock is held, regardless of whether its PID is alive), resets the ticket to `open`, and removes the marker before starting the loop.
 
 ### Possibly-orphaned tickets
 

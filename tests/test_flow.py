@@ -4435,3 +4435,47 @@ def test_unpause_between_two_saves_of_a_running_loop_is_kept(workspace, monkeypa
     save_state(s)
     assert "anthropic" not in load_state().get("paused", {})
     assert "anthropic" not in s["paused"]
+
+
+def test_running_marker_with_live_pid_is_still_recovered(workspace):
+    """The lock makes the marker stale, so a marker whose PID is alive (PID reuse) is recovered."""
+    ws = workspace()
+    blocker = ws.bd("csaf-toolkit", "create", "Blocker", "-t", "task", "-d", "x", "-p", "2")["id"]
+    t1 = ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Interrupted task",
+        "-t",
+        "task",
+        "-l",
+        "role:arch",
+        "-d",
+        "TEST: true",
+        "-p",
+        "1",
+    )["id"]
+    ws.bd("csaf-toolkit", "dep", "add", t1, blocker)
+    ws.bd("csaf-toolkit", "update", t1, "--status", "in_progress")
+
+    state_dir = ws.root / "sys" / ".orchestra"
+    state_dir.mkdir(exist_ok=True)
+    (state_dir / "state.json").write_text(
+        json.dumps(
+            {
+                "running": {
+                    "db": "csaf-toolkit",
+                    "tid": t1,
+                    "pid": os.getpid(),
+                    "started": "2026-01-01T00:00:00",
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    out = ws.orch("run", "--once")
+
+    assert ws.issues("csaf-toolkit")[t1]["status"] == "open"
+    assert "recovered interrupted run" in out
+    assert t1 in out
+    assert "possibly orphaned in_progress: " + t1 not in out
