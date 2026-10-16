@@ -357,16 +357,18 @@ def run(once=False, max_tickets=None):
         s = load_state()
         running = s.get("running")
         marker_tid = running.get("tid") if isinstance(running, dict) else None
-        if isinstance(running, dict) and isinstance(running.get("pid"), int):
-            if not _pid_alive(running["pid"]):
-                rdb = running.get("db")
-                if marker_tid and rdb:
-                    mi = issue(rdb, marker_tid)
-                    if mi.get("status") != "closed" and not (HOLD_LABELS & set(labels(mi))):
-                        set_status(rdb, marker_tid, "open")
-                        log(f"recovered interrupted run: {marker_tid}")
-                s.pop("running", None)
-                save_state(s)
+        if isinstance(running, dict):
+            # We hold the lock and only the lock holder writes the marker, so it is stale.
+            # The PID is kept for diagnosis only: PIDs are reused, so it proves nothing.
+            rdb = running.get("db")
+            if marker_tid and rdb:
+                mi = issue(rdb, marker_tid)
+                if mi.get("status") != "closed" and not (HOLD_LABELS & set(labels(mi))):
+                    set_status(rdb, marker_tid, "open")
+                    pid = running.get("pid")
+                    log(f"recovered interrupted run: {marker_tid} (marker pid {pid})")
+            s.pop("running", None)
+            save_state(s)
         for odb, otid in _orphaned_in_progress(skip_tid=marker_tid):
             log(f"possibly orphaned in_progress: {otid} ({odb})")
 
