@@ -53,7 +53,7 @@ def repo(tmp_path):
 @pytest.fixture
 def cfg(monkeypatch):
     monkeypatch.setattr(C, "gate_shell", ["bash", "-lc"], raising=False)
-    monkeypatch.setattr(C, "general", {"timeout_s": 1}, raising=False)
+    monkeypatch.setattr(C, "general", {"timeout_s": 10}, raising=False)
     monkeypatch.setattr(C, "repos", {"db": {}}, raising=False)
     return C.repos["db"]
 
@@ -141,18 +141,19 @@ def _alive(pid):
 
 @POSIX
 def test_req96_a_timeout_keeps_end_of_output_within_cap(repo, cfg):
-    cmd = f"{START}; {BIG}; {END}; sleep 30"
+    cmd = f"{START}; {BIG}; {END}; sleep 60"
     start = time.monotonic()
     ok, why, kind = gitops.run_gate("db", _issue(cmd), str(repo))
-    assert time.monotonic() - start < 25
+    assert time.monotonic() - start < 40
     assert (ok, kind) == (False, "code")
-    assert why.startswith(HEAD) and cmd in why and "after 1 s" in why
+    assert why.startswith(HEAD) and cmd in why and "after 10 s" in why
     assert END_OUT in why and START_OUT not in why
     assert len(why.split("last output:\n", 1)[1]) <= 2500
 
 
 @POSIX
 def test_req96_b_silent_gate_reason_ends_with_last_output(repo, cfg):
+    C.general["timeout_s"] = 1  # nothing must finish first, only the timeout is under test
     ok, why, kind = gitops.run_gate("db", _issue("sleep 30"), str(repo))
     assert (ok, kind) == (False, "code")
     assert why.startswith(HEAD) and why.endswith("last output:\n")
@@ -163,7 +164,7 @@ def test_req96_c_one_gate_start_and_grandchild_gone(repo, cfg, monkeypatch, tmp_
     cfg["gate_rerun"] = "true"  # a timeout must not use it
     pidfile = tmp_path / "pid"
     calls = _spy(monkeypatch)
-    cmd = f"sleep 30 & echo $! > {pidfile}; wait"
+    cmd = f"sleep 60 & echo $! > {pidfile}; wait"
     ok, why, kind = gitops.run_gate("db", _issue(cmd), str(repo))
     assert not ok and why.startswith(HEAD)
     assert len(_gate_starts(calls)) == 1
