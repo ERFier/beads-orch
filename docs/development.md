@@ -48,4 +48,24 @@ Logins and sessions of Claude Code, Codex and opencode live in the volumes `bead
 
 ## Running tests
 
-`pytest` runs everything, including the end-to-end flow. `pytest -m "not e2e"` leaves out the tests that start orch against a temp workspace and run loop passes, which is the fast selection while you iterate. A module whose tests drive `Workspace.cycle`, call `orch run` or start concurrent orch processes sets `pytestmark = pytest.mark.e2e` at module level, so every test in it is covered; new modules of that kind do the same. `--strict-markers` is on, so a misspelt marker fails collection.
+The dev tools, including pytest-xdist for the parallel run, come with the `dev` extra: `pip install -e ".[dev]"`. The layout and its rules are in [ADR-0020](adr/0020-test-tiers-and-a-parallel-suite.md).
+
+The tests sit in three tiers, one directory each. The tier marker (`unit`, `integration`, `e2e`) comes from the directory, so a test file never sets `pytestmark` for its tier.
+
+- `tests/unit`: in-process tests that start no process. A guard fails any test that does, with the message `unit tests may not start processes; move this test to tests/integration`.
+- `tests/integration`: tests that use processes, git, the fakes or locks but run no loop passes.
+- `tests/e2e`: tests that drive `Workspace.cycle`, call `orch run` or start concurrent orch processes.
+
+`pytest` runs everything serially, including the end-to-end flow. `pytest -m "not e2e"` leaves out the e2e tier, which is the fast selection while you iterate. `--strict-markers` is on, so a misspelt marker fails collection.
+
+`tests` is a package, so helpers are imported by their full path, for example `from tests.conftest import ...` or `from tests.e2e.test_flow import ...`.
+
+A test named `test_req<n>_...` gets the marker `req("REQ-<n>")` automatically. `pytest --collect-only -q -m req --req-report` prints one line per REQ id with its test count. It is a report, not a gate.
+
+A test that cannot share the machine with others (it holds a global lock or a fixed port, or it is sensitive to load) carries `serial`. The parallel run has two passes: `pytest -n auto -m "not serial"`, then `pytest -m serial`. Do not assert on wall-clock time below 5 seconds; parallel runs make such tests flaky.
+
+This repo's gate commands in `orch.toml` use the same split:
+
+- `test_command` runs ruff, then the whole suite as the two passes above.
+- `attempt_test_command` does the same for `(unit or integration)` only, so the e2e tier waits for the merge gate.
+- `gate_rerun` re-runs ruff and only the tests that failed last time (`pytest --lf --lfnf=none`).
