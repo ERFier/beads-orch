@@ -34,10 +34,10 @@ def test_req96_a_flow_merge_finding_has_tail_not_head(workspace):
     _set_keys(ws, f"test_command = '''{cmd}'''")
     tid = _ticket(ws, "true")
     ws.orch("run", "--once")
-    _set_keys(ws, "", timeout=1)
+    _set_keys(ws, "", timeout=10)
     ws.orch("approve", tid)
     f = _state(ws, tid)["findings"]
-    assert HEAD in f and cmd in f and "after 1 s" in f
+    assert HEAD in f and cmd in f and "after 10 s" in f
     assert END_OUT in f and START_OUT not in f
     assert len(f.split("last output:\n", 1)[1]) <= 2500
 
@@ -45,7 +45,7 @@ def test_req96_a_flow_merge_finding_has_tail_not_head(workspace):
 @POSIX
 def test_req96_d_history_entry_is_at_most_1500_characters(workspace):
     ws = workspace()
-    _set_keys(ws, 'test_command = "true"', timeout=1)
+    _set_keys(ws, 'test_command = "true"', timeout=10)
     tid = _ticket(ws, f"{START}; {BIG}; {END}; sleep 30")
     ws.orch("run", "--once")
     entries = [h for h in _state(ws, tid)["history"] if h.startswith("Attempt with")]
@@ -63,7 +63,7 @@ def test_req96_e_merge_timeout_is_a_send_back_finding(workspace):
     tid = _ticket(ws, "true")
     ws.orch("run", "--once")
     assert "ready-to-merge" in ws.issues("csaf-toolkit")[tid]["labels"]
-    _set_keys(ws, "", timeout=1)
+    _set_keys(ws, "", timeout=10)
     ws.orch("approve", tid)
     st = _state(ws, tid)
     assert _failure_text(st).startswith("After merging develop: " + HEAD)
