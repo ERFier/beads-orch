@@ -8,7 +8,7 @@ import pytest
 
 from beads_orch.cli import detect_gate, toml_str
 from beads_orch.config import Config
-from tests.test_init import _run_init, _scan_for_denylist
+from tests.integration.test_init import _run_init, _scan_for_denylist
 
 
 def test_workspace_writes_valid_toml(tmp_path, monkeypatch):

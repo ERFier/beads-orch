@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-FAKES = Path(__file__).parent / "fakes"
+FAKES = Path(__file__).parents[1] / "fakes"
 BUILD_PY = FAKES / "bd-go" / "build.py"
 BIN = FAKES / "bin"
 

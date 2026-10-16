@@ -66,7 +66,7 @@ def test_loop_safeguards_replans_fragment_listed_by_towncrier(tmp_path, monkeypa
     import subprocess
     import sys
 
-    root = Path(__file__).parent.parent
+    root = Path(__file__).parents[2]
     result = subprocess.run(
         [sys.executable, "-m", "towncrier", "build", "--draft", "--version", "0.0.0"],
         capture_output=True,
@@ -84,7 +84,7 @@ def test_loop_safeguards_env_failures_fragment_listed_by_towncrier(tmp_path, mon
     import subprocess
     import sys
 
-    root = Path(__file__).parent.parent
+    root = Path(__file__).parents[2]
     result = subprocess.run(
         [sys.executable, "-m", "towncrier", "build", "--draft", "--version", "0.0.0"],
         capture_output=True,

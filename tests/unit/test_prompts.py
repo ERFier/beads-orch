@@ -11,7 +11,7 @@ import pytest
 from beads_orch.agents import render
 from beads_orch.config import C
 from tests.conftest import CONFIG, roles_toml
-from tests.test_prompts import (
+from tests.integration.test_prompts import (
     CALL,
     FALLBACK,
     FIRST_LINES,

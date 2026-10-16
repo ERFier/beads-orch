@@ -10,7 +10,7 @@ import tempfile
 import uuid
 from pathlib import Path
 
-FAKE = str(Path(__file__).parent / "fakes" / "agent")
+FAKE = str(Path(__file__).parents[1] / "fakes" / "agent")
 STORE = Path(tempfile.gettempdir()) / "orch-fake-sessions"
 
 
