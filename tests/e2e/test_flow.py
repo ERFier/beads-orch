@@ -3622,12 +3622,13 @@ def test_timeout_with_changed_worktree_is_unfinished_and_rerun_once(workspace, t
 
 
 def test_timeout_without_changes_is_agent_and_not_rerun(workspace, tmp_path):
+    # The timeout must outlast a slow start under load, or no run is recorded at all.
     body = "__import__('time').sleep(30)\n"
-    ws, hook, dump = _rerun_ws(workspace, tmp_path, "generic", body=body, timeout=2)
+    ws, hook, dump = _rerun_ws(workspace, tmp_path, "generic", body=body, timeout=6)
     tid = _rerun_ticket(ws, hook)
     out = ws.orch("run", "--max", "1")
     assert len(_runs_of(dump, tid)) == 1
-    assert f"{tid}: agent — timeout after 2 s" in out
+    assert f"{tid}: agent — timeout after 6 s" in out
     assert _state_ticket(ws, "csaf-toolkit", tid)["attempts"] == 1
 
 
