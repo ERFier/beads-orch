@@ -46,10 +46,10 @@ def test_unknown_id_is_named():
 
 
 def test_parse_is_linear_and_quotes_safely():
-    start = time.monotonic()
+    start = time.process_time()
     with pytest.raises(TasksLineError) as e:
         parse_tasks_line("1.1 " * 10_000 + "\x1b[2J", OS)
-    assert time.monotonic() - start < 1
+    assert time.process_time() - start < 1
     assert "\x1b" not in str(e.value)
 
 

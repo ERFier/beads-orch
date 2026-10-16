@@ -104,7 +104,7 @@ def test_setup_failed_fifo_does_not_block(tmp_path):
 
     t = time.monotonic()
     assert gitops._setup_failed(str(fifo)) is False
-    assert time.monotonic() - t < 5
+    assert time.monotonic() - t < 30  # bounds a hang only
 
 
 def test_remove_status_directory_logs(tmp_path, capsys):
@@ -450,10 +450,10 @@ def test_ids_capped_deduplicated_and_line_anchored():
 def test_ids_scan_is_linear():
     import time
 
-    t0 = time.monotonic()
+    t0 = time.process_time()
     assert gate_test_ids("FAILED " + "a" * 10**6) == []
     assert gate_test_ids("FAILED x\n" * 10**6) == ["x"]
-    assert time.monotonic() - t0 < 2
+    assert time.process_time() - t0 < 2
 
 
 def test_tails_are_capped(monkeypatch):

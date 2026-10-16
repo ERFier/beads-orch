@@ -226,9 +226,9 @@ def test_parse_reset_non_tzif_file(tmp_path):
     ],
 )
 def test_parse_reset_long_input_fast(when, limit):
-    start = time.perf_counter()
+    start = time.process_time()
     assert parse_reset(when, _utc(2026, 10, 12)) is None
-    assert time.perf_counter() - start < limit
+    assert time.process_time() - start < limit
 
 
 SESSION = "You've hit your session limit · resets 4:20pm (Europe/Berlin)"

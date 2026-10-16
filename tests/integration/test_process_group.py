@@ -11,6 +11,8 @@ import pytest
 
 from beads_orch.util import sh
 
+pytestmark = pytest.mark.serial
+
 
 @pytest.mark.skipif(sys.platform == "win32", reason="os.getpgid is POSIX only")
 def test_group_child_in_own_process_group(tmp_path):
