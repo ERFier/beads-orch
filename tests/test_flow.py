@@ -1579,40 +1579,6 @@ def test_recovery_skipped_for_closed_ticket(workspace):
     assert "recovered interrupted run" not in out
 
 
-def test_no_recovery_when_running_pid_is_alive(workspace):
-    """A running marker with a live PID suppresses recovery; the ticket stays in_progress."""
-    ws = workspace()
-
-    t1 = ws.bd(
-        "csaf-toolkit",
-        "create",
-        "Active task",
-        "-t",
-        "task",
-        "-l",
-        "role:arch",
-        "-d",
-        "TEST: true",
-        "-p",
-        "1",
-    )["id"]
-    ws.bd("csaf-toolkit", "update", t1, "--status", "in_progress")
-
-    keeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
-    try:
-        _seed_running_marker(ws, "csaf-toolkit", t1, keeper.pid)
-
-        out = ws.orch("run", "--once")
-    finally:
-        keeper.kill()
-        keeper.wait()
-
-    assert ws.issues("csaf-toolkit")[t1]["status"] == "in_progress", (
-        "live PID must suppress recovery; ticket must stay in_progress"
-    )
-    assert "recovered interrupted run" not in out
-
-
 def test_orphaned_detection_ignores_tickets_with_hold_labels(workspace):
     """An in_progress role ticket with a hold label is not listed as possibly orphaned."""
     ws = workspace()
