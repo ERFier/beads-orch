@@ -194,16 +194,16 @@ def test_req108_order_only_returns_given_candidates():
     assert result is not empty
 
 
-def test_order_computes_each_stage_once_and_leaves_future_parameters_unused(monkeypatch):
+def test_order_computes_each_stage_once_with_expedited_work(monkeypatch):
     rows = [candidate("t1"), candidate("t2", 1, "review")]
     get_stage = Mock(wraps=stage)
     wip = Mock(return_value=False)
     expedited = [{"db": "db", "kind": "ticket", "id": "t1", "since": "now"}]
     monkeypatch.setattr(flow, "stage", get_stage)
-    assert order(rows, {}, [], expedited, wip) == [rows[1], rows[0]]
+    assert order(rows, {}, [], expedited, wip) == rows
     assert get_stage.call_count == len(rows)
     assert [call.args[0] for call in get_stage.call_args_list] == rows
-    wip.assert_called_once_with()
+    wip.assert_not_called()
 
 
 def test_waiting_returns_sorted_keys_over_all_databases():
@@ -241,3 +241,176 @@ def test_wip_called_once_with_several_stage_four_rows():
     rows = [candidate(f"t{n}", n) for n in range(3)]
     assert order(rows, {}, [], [], wip) == []
     wip.assert_called_once_with()
+
+
+def mark(mid="x", kind="change", db="db"):
+    return {"db": db, "kind": kind, "id": mid, "since": "2026-10-17T00:00:00Z"}
+
+
+def test_expedited_change_before_unrelated_p0():
+    p0, p3 = candidate("p0", 0, priority=0), candidate("p3", 5, priority=3)
+    s = {"specs": {"db:openspec/changes/x": {"tickets": {"p3": []}}}}
+    assert order([p0, p3], s, [], [mark()], NO_HOLD) == [p3, p0]
+
+
+def test_later_change_tickets_and_epic_descendants_are_expedited():
+    expedited = [mark()]
+    rec = {"tickets": {}, "epic": "e9"}
+    s = {"specs": {"db:openspec/changes/x": rec}}
+    assert flow.expedite_rank(candidate("later"), expedited, s) == 1
+    rec["tickets"]["later"] = []
+    for tid in ("later", "e9.4"):
+        assert flow.expedite_rank(candidate(tid), expedited, s) == 0
+    for tid in ("e9", "e90.4", "unrelated"):
+        assert flow.expedite_rank(candidate(tid), expedited, s) == 1
+
+
+@pytest.mark.parametrize("s", [{}, {"specs": {"db:openspec/changes/x": {}}}])
+@pytest.mark.parametrize("kind", ["plan", "replan", "archive"])
+def test_spec_key_expedites_lifecycle_tickets_even_before_record(s, kind):
+    c = candidate(kind, kind=kind)._replace(spec_key="db:openspec/changes/x")
+    assert flow.expedite_rank(c, [mark()], s) == 0
+    assert flow.expedite_rank(c._replace(db="other"), [mark()], s) == 1
+    assert flow.expedite_rank(c._replace(spec_key="db:openspec/changes/y"), [mark()], s) == 1
+
+
+@pytest.mark.parametrize(
+    "tid,db,expected",
+    [("root", "db", 0), ("root.1.2", "db", 0), ("root2", "db", 1), ("root", "other", 1)],
+)
+def test_ticket_mark_root_descendants_and_boundaries(tid, db, expected):
+    c = candidate(tid)._replace(db=db)
+    assert flow.expedite_rank(c, [mark("root", "ticket")], {}) == expected
+
+
+def test_two_roots_follow_marking_order_then_stage_and_ready_index():
+    expedited = [mark("first", "ticket"), mark("second", "ticket")]
+    first_new = candidate("first.1", 8)
+    first_review = candidate("first.2", 10, "review")
+    earlier_review = candidate("first.3", 3, "review")
+    second_review = candidate("second.1", 0, "review")
+    rows = [second_review, first_new, first_review, earlier_review]
+    assert order(rows, {}, [], expedited, NO_HOLD) == [
+        earlier_review,
+        first_review,
+        first_new,
+        second_review,
+    ]
+    assert flow.expedite_rank(second_review, expedited, {}) == 1
+    # Overlapping marks still use the first containing mark's original index.
+    assert flow.expedite_rank(first_new, [1, *expedited, mark("first.1", "ticket")], {}) == 1
+
+
+@pytest.mark.parametrize("held", [True, False])
+def test_req108_wip_holds_only_non_expedited_stage_four_rows(held):
+    expedited_new, new = candidate("root.1", 5), candidate("new", 0)
+    review, rework = candidate("review", 1, "review"), candidate("rework", 2)
+    s = {"tickets": {"db:rework": {"attempts": 1}}}
+    wip = Mock(return_value=held)
+    rows = [new, review, rework, expedited_new]
+    result = order(rows, s, [], [mark("root", "ticket")], wip)
+    assert result == [expedited_new, review, rework] + ([] if held else [new])
+    wip.assert_called_once_with()
+
+
+def test_wip_not_called_with_only_expedited_stage_four_rows():
+    wip = Mock(side_effect=AssertionError("all new work is expedited"))
+    rows = [candidate("root.1"), candidate("root.2", 1)]
+    assert order(rows, {}, [], [mark("root", "ticket")], wip) == rows
+    wip.assert_not_called()
+
+
+@pytest.mark.parametrize("specs", [None, [], "bad", 1, {}])
+def test_change_mark_without_usable_specs_has_no_tree(specs):
+    assert not flow.in_tree(candidate("t1"), mark(), {"specs": specs})
+
+
+@pytest.mark.parametrize(
+    "record",
+    [None, [], {}, {"tickets": ["t1"]}, {"tickets": "t1"}, {"epic": 1}, {"epic": ""}],
+)
+def test_change_mark_ignores_malformed_record_fields(record):
+    assert not flow.in_tree(candidate("t1"), mark(), {"specs": {"db:openspec/changes/x": record}})
+
+
+def test_prune_finished_roots_and_changes_without_mutating_inputs():
+    expedited = [
+        mark("closed", "ticket"),
+        mark("open", "ticket"),
+        mark("missing", "ticket", "other"),
+        mark("done"),
+        mark("gone"),
+        mark("folder"),
+        mark("active"),
+        mark("empty-record"),
+        mark("parent", "ticket"),
+    ]
+    opened = {"db": [{"id": "open"}, {"id": "parent.1"}]}
+    specs = {
+        "db:openspec/changes/done": {"done": True},
+        "db:openspec/changes/active": {"done": False},
+        "db:openspec/changes/empty-record": {},
+    }
+    before = deepcopy((expedited, opened, specs))
+    folder_exists = Mock(side_effect=lambda db, mid: mid == "folder")
+    kept, removed = flow.prune(expedited, opened, specs, folder_exists)
+    assert kept == [expedited[i] for i in (1, 2, 5, 6, 7)]
+    assert removed == [expedited[i] for i in (0, 3, 4, 8)]
+    assert [call.args for call in folder_exists.call_args_list] == [
+        ("db", "gone"),
+        ("db", "folder"),
+    ]
+    assert (expedited, opened, specs) == before
+    assert kept is not expedited and removed is not expedited and kept is not removed
+
+
+INVALID_MARKS = [
+    1,
+    None,
+    {},
+    {"db": "a"},
+    *[{k: v for k, v in mark().items() if k != field} for field in ("db", "kind", "id", "since")],
+    *[dict(mark(), **{field: 1}) for field in ("db", "kind", "id", "since")],
+    mark(kind="unknown"),
+]
+
+
+@pytest.mark.parametrize("invalid", INVALID_MARKS)
+def test_req108_invalid_marks_rank_nothing_and_are_pruned(invalid):
+    c = candidate("t1")._replace(spec_key="db:openspec/changes/x")
+    assert not flow.in_tree(c, invalid, {})
+    assert flow.expedite_rank(c, [invalid], {}) == 1
+    assert flow.expedite_rank(c, [invalid, mark()], {}) == 1
+    wip = Mock(return_value=True)
+    assert order([c], {}, [], [invalid], wip) == []
+    wip.assert_called_once_with()
+    folder_exists = Mock(side_effect=AssertionError("invalid mark"))
+    assert flow.prune([invalid], {}, {}, folder_exists) == ([], [invalid])
+    folder_exists.assert_not_called()
+
+
+@pytest.mark.parametrize("expedited", ["x", None, 1, {}, [1, {}, {"db": "a"}], []])
+def test_req108_malformed_expedited_values_are_ignored_without_mutation(expedited):
+    before = deepcopy(expedited)
+    rows = [candidate("new"), candidate("review", 1, "review")]
+    assert flow.expedite_rank(rows[0], expedited, {}) == (
+        len(expedited) if isinstance(expedited, list) else 0
+    )
+    assert order(rows, {}, [], expedited, NO_HOLD) == rows[::-1]
+    kept, removed = flow.prune(expedited, {}, {}, Mock())
+    assert kept == []
+    assert removed == (expedited if isinstance(expedited, list) else [expedited])
+    assert removed is not expedited
+    assert expedited == before
+
+
+def test_expedite_functions_preserve_populated_state_and_marks():
+    c = candidate("t1")
+    expedited = [mark()]
+    s = {"specs": {"db:openspec/changes/x": {"tickets": {"t1": []}, "epic": "e9"}}}
+    rows, opened = [c], [{"id": "t2"}]
+    before = deepcopy((expedited, s, rows, opened))
+    assert flow.in_tree(c, expedited[0], s)
+    assert flow.expedite_rank(c, expedited, s) == 0
+    assert order(rows, s, opened, expedited, NO_HOLD) == rows
+    assert (expedited, s, rows, opened) == before
