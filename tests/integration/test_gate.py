@@ -445,3 +445,29 @@ def test_journal_write_failure_is_contained(jr, monkeypatch):
     jr.script([(0, "", False)], seconds=(1,))
     assert gitops.run_gate("db", _issue(), "/x") == (True, "", "code")
     assert "journal: gate line failed: RuntimeError" in jr.lines
+
+
+# --- probe_gate (ADR-0023 D5) ---
+
+
+def test_probe_gate_without_setup(monkeypatch, tmp_path):
+    _gate_env(monkeypatch, "")
+    assert gitops.probe_gate("r", str(tmp_path), "true", 30) == (0, False)
+    assert gitops.probe_gate("r", str(tmp_path), "false", 30) == (1, False)
+
+
+def test_probe_gate_failed_setup(monkeypatch, tmp_path):
+    _gate_env(monkeypatch, "fail3() { return 3; }; fail3")
+    assert gitops.probe_gate("r", str(tmp_path), "true", 30) == (3, True)
+
+
+def test_probe_gate_returns_no_output(monkeypatch, tmp_path):
+    _gate_env(monkeypatch, "echo SECRET-MARK")
+    result = gitops.probe_gate("r", str(tmp_path), "echo SECRET-MARK", 30)
+    assert result == (0, False)
+    assert "SECRET-MARK" not in repr(result)
+
+
+def test_probe_gate_timeout(monkeypatch, tmp_path):
+    _gate_env(monkeypatch, "")
+    assert gitops.probe_gate("r", str(tmp_path), "sleep 5", 1) == (None, False)
