@@ -6,6 +6,23 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.11.0] - 2026-10-17
+
+### Changed
+
+- The bundled tester, worker and planner prompts say which test tier (`tests/unit`, `tests/integration`, `tests/e2e`) a new test goes in when a repo keeps its tests in tiers.
+- The tests live in `tests/unit`, `tests/integration` and `tests/e2e` with markers set from the directory, and the suite runs in parallel with pytest-xdist (a new dev dependency) plus a serial pass; see `docs/development.md`.
+- `orch run` reads `bd ready` once per database and loop pass and uses the labels it returns instead of calling `bd show` for each ticket, so a loop pass makes fewer `bd` calls.
+
+### Fixed
+
+- A running marker found at startup no longer depends on its PID being dead, so a reused PID no longer leaves an interrupted ticket stuck in progress.
+- A second interrupt that arrives right after `orch run` has written its running marker now restores the ticket and exits 130 like any other second interrupt.
+- After a clean exit (normal end, `--once`, `--max`, Ctrl+C once) `orch run` clears the holder record in `orch.lock` (the file stays), so the next start no longer logs "previous run ... ended without cleanup"; that line now appears only after an unclean end such as `kill -9`.
+- Gate-timeout tests no longer fail under load: the steps that must finish before a timeout now get a 10 s budget while the timed-out command sleeps 60 s.
+- Pressing Ctrl+C while `orch run` was writing its log no longer crashes it with a "reentrant call" error; the first interrupt now stops it gracefully as documented.
+
+
 ## [0.10.0] - 2026-10-15
 
 ### Added
