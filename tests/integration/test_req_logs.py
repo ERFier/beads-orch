@@ -8,7 +8,18 @@ import time
 
 import pytest
 
-from tests.integration.test_logs_metrics import A1, A2, G1, T, _agent, _gate, _local, _logs, _write
+from tests.integration.test_logs_metrics import (
+    A1,
+    A2,
+    G1,
+    G2,
+    T,
+    _agent,
+    _gate,
+    _local,
+    _logs,
+    _write,
+)
 
 MIB = 1024 * 1024
 needs_fifo = pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs fifos")
@@ -185,6 +196,7 @@ def test_listing_runs_scenario(workspace):
     _write(
         ws,
         [
+            _gate(G2, 312, "merge"),
             _gate(G1, 312, "attempt"),
             _agent(A1, 724),
             _agent(A2, 220, kind="review", tool="claude-opus", status="approved"),
@@ -193,10 +205,12 @@ def test_listing_runs_scenario(workspace):
     rc, out = _logs(ws, T)
     lines = out.splitlines()
     assert rc == 0 and lines[0].split() == ["#", "start", "what", "duration", "outcome"]
-    assert len(lines) == 4
+    assert len(lines) == 5
     assert lines[1].split()[0] == "1" and _local(A1) in lines[1] and "12m04s" in lines[1]
     assert lines[2].split()[0] == "-" and "attempt gate" in lines[2] and "5m12s" in lines[2]
     assert lines[3].split()[0] == "2" and "review claude-opus" in lines[3]
+    assert "3m40s" in lines[3]
+    assert lines[4].split()[0] == "-" and "merge gate" in lines[4] and "5m12s" in lines[4]
 
 
 def test_unknown_run_number_scenario(workspace):
