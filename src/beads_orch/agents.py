@@ -16,7 +16,7 @@ from string import Template
 
 import beads_orch
 
-from . import hooks, strategies
+from . import hooks, journal, strategies
 from .beads import HOLD_LABELS, bd, bd_env, issue, label_add, labels, set_status
 from .config import C, base_of, level_of, repo_path, root_of, tool_model, tool_strategy
 from .failures import classify_agent
@@ -281,6 +281,8 @@ def _run_once(db, tid, tool, cwd, cmd, senv, snapshot, keep_role_labels, suffix,
     stdout = stderr = ""
     timed_out = False
     t0 = time.time()
+    start = journal.now()
+    m0 = time.monotonic()
     try:
         r = sh(
             cmd,
@@ -318,6 +320,8 @@ def _run_once(db, tid, tool, cwd, cmd, senv, snapshot, keep_role_labels, suffix,
             log(f"{tid}: {note}")
         raise
     seconds = time.time() - t0
+    duration_s = time.monotonic() - m0
+    end = journal.now()
     # REQ-21: end leftovers (sh above), restore the ticket, check the install, then read the result.
     restored = restore_ticket(db, tid, snapshot, keep_role_labels) if snapshot else None
     if restored:
@@ -351,6 +355,10 @@ def _run_once(db, tid, tool, cwd, cmd, senv, snapshot, keep_role_labels, suffix,
         "timed_out": timed_out,
         "leftovers": leftovers,
         "restored": restored,
+        "start": start,
+        "end": end,
+        "duration_s": duration_s,
+        "log": str(logf),
     }
 
 
@@ -394,13 +402,72 @@ def _classify_run(db, tid, cwd, strategy, run):
     return kind, failure, detail
 
 
+def _strategy_call(strategy, name, tid, *args):
+    """`strategy.<name>(*args)`; a failing plugin strategy counts as None (REQ-113 a)."""
+    try:
+        return getattr(strategy, name)(*args)
+    except Exception as e:  # noqa: BLE001 - a plugin strategy must not stop the loop
+        log(f"{tid}: strategy {strategy.name} failed: {type(e).__name__}")
+        return None
+
+
+def _journal_run(db, tid, tool, strategy, role, attempt, session, cwd, run, kind, rerun):
+    """Append the agent line of one run (ADR-0022 Decisions 2 and 3); never raises."""
+    if not journal.enabled():
+        return
+    try:
+        if run["timed_out"]:
+            cls = "timeout"
+        else:
+            cls = None if run["res"] is not None and kind == "agent" else kind
+        transcript = usage = None
+        if run["log"] is not None:
+            found = _strategy_call(
+                strategy, "transcript", tid, session, cwd, run["start"], run["end"]
+            )
+            if isinstance(found, Path) and found.is_file():
+                transcript = found
+                usage = journal.clean_usage(
+                    _strategy_call(strategy, "usage", tid, transcript, run["start"], run["end"])
+                )
+        rc = run["returncode"]
+        if run["timed_out"] or run["exc"] is not None or run["log"] is None:
+            rc = None
+        r = C.roles.get(role) if role else None
+        journal.append_agent(
+            ticket=tid,
+            repo=db,
+            role=role,
+            kind=r.get("kind") if isinstance(r, dict) else None,
+            tool=tool,
+            provider=strategies.provider_of(tool),
+            model=tool_model(tool),
+            attempt=attempt,
+            rerun=rerun,
+            session=session,
+            start=run["start"],
+            end=run["end"],
+            duration_s=run["duration_s"],
+            exit=rc,
+            cls=cls,
+            status=journal.status_word(run["res"]),
+            log=run["log"],
+            transcript=str(transcript) if transcript else None,
+            usage=usage,
+        )
+    except Exception as e:  # noqa: BLE001 - the journal must not change a run's outcome
+        log(f"{tid}: journal failed: {type(e).__name__}")
+
+
 def _leftover_text(leftovers):
     shown = "; ".join(f"{pid} {cmd}" for pid, cmd in leftovers[:20])
     more = f"; and {len(leftovers) - 20} more" if len(leftovers) > 20 else ""
     return f"Ended {len(leftovers)} leftover process(es) of the agent run: {shown}{more}"
 
 
-def run_agent(db, tool, prompt, cwd, tid, add_dirs=(), *, keep_role_labels=False):
+def run_agent(
+    db, tool, prompt, cwd, tid, add_dirs=(), *, keep_role_labels=False, role=None, attempt=None
+):
     """Run one headless agent. Its only structured output is the result file, read as data.
 
     Returns (ok, res, meta) where meta["kind"] is the class of the last run (see
@@ -417,6 +484,12 @@ def run_agent(db, tool, prompt, cwd, tid, add_dirs=(), *, keep_role_labels=False
     except Exception as e:  # noqa: BLE001 - a plugin strategy must not stop the loop
         log(f"{tid}: strategy {strategy.name} failed: {type(e).__name__}")
         meta = {"kind": "tool", "tool": tool, "provider": strategies.provider_of(tool)}
+        t_now = journal.now()
+        synthetic = {
+            "res": None, "timed_out": False, "exc": None, "returncode": -1, "log": None,
+            "start": t_now, "end": t_now, "duration_s": 0.0,
+        }  # fmt: skip
+        _journal_run(db, tid, tool, strategy, role, attempt, None, cwd, synthetic, "tool", False)
         return False, None, meta | {"session": None}
     add_flags = []
     for d in add_dirs if t.get("add_dir_flag") else ():
@@ -432,6 +505,8 @@ def run_agent(db, tool, prompt, cwd, tid, add_dirs=(), *, keep_role_labels=False
         db, tid, tool, cwd, cmd + add_flags, senv, snapshot, keep_role_labels, "", starting
     )
     kind, failure, detail = _classify_run(db, tid, cwd, strategy, run)
+    jsession = session if strategy.sessions else None
+    _journal_run(db, tid, tool, strategy, role, attempt, jsession, cwd, run, kind, False)
     first = None
     if kind in ("protocol", "unfinished"):
         message = (
@@ -458,6 +533,8 @@ def run_agent(db, tool, prompt, cwd, tid, add_dirs=(), *, keep_role_labels=False
                 "__rerun", starting,
             )  # fmt: skip
             kind, failure, detail = _classify_run(db, tid, cwd, strategy, run)
+            jsession = session if strategy.sessions else None
+            _journal_run(db, tid, tool, strategy, role, attempt, jsession, cwd, run, kind, True)
     meta = {
         "kind": kind,
         "tool": tool,

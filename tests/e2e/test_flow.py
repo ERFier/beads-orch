@@ -4720,3 +4720,68 @@ def test_change_mark_with_unusable_name_is_removed(workspace):
     assert "expedite: ../x finished, mark removed" in out
     assert "expedite: missing finished, mark removed" in out
     assert "expedited" not in _saved_state(ws)
+
+
+# ------------------------------------------------------------------ run journal (ADR-0022)
+
+
+def _agent_lines(ws, tid):
+    f = ws.sys / ".orchestra" / "runs.jsonl"
+    if not f.exists():
+        return []
+    rows = [json.loads(x) for x in f.read_text(encoding="utf-8").splitlines()]
+    return [r for r in rows if r["type"] == "agent" and r["ticket"] == tid]
+
+
+def test_journal_one_implementer_run_writes_one_agent_line(workspace, tmp_path):
+    ws, hook, dump = _rerun_ws(workspace, tmp_path, "generic")
+    tid = _rerun_ticket(ws, hook)
+    ws.orch("run", "--max", "1")
+    (line,) = _agent_lines(ws, tid)
+    assert line["role"] == "impl-simple"
+    assert line["kind"] == "work"
+    assert line["tool"] in ("fake", "qwen")
+    assert line["exit"] == 0
+    assert line["status"] == "done"
+    assert line["class"] is None
+    assert line["attempt"] == 1
+    assert line["rerun"] is False
+    assert (ws.sys / ".orchestra" / "logs") in Path(line["log"]).parents
+    assert Path(line["log"]).is_file()
+
+
+def test_journal_timeout_line_has_class_timeout_and_an_end(workspace, tmp_path):
+    body = "__import__('time').sleep(30)\n"
+    ws, hook, dump = _rerun_ws(workspace, tmp_path, "generic", body=body, timeout=6)
+    tid = _rerun_ticket(ws, hook)
+    ws.orch("run", "--max", "1")
+    (line,) = _agent_lines(ws, tid)
+    assert line["class"] == "timeout"
+    assert line["exit"] is None
+    assert line["end"]
+
+
+def test_journal_unfinished_run_writes_two_lines_the_second_a_rerun(workspace, tmp_path):
+    ws, hook, dump = _rerun_ws(workspace, tmp_path, "claude-code")
+    tid = _rerun_ticket(ws, hook, "FAKE_FAIL: unfinished")
+    ws.orch("run", "--max", "1")
+    first, second = _agent_lines(ws, tid)
+    assert (first["rerun"], second["rerun"]) == (False, True)
+    assert first["class"] == "unfinished"
+    assert first["status"] is None and second["status"] == "done"
+    assert first["session"] == second["session"]
+
+
+def test_journal_off_writes_no_file_and_the_flow_is_unchanged(workspace, tmp_path):
+    ws, hook, dump = _rerun_ws(workspace, tmp_path, "generic")
+    toml = ws.sys / "orch.toml"
+    toml.write_text(
+        toml.read_text(encoding="utf-8").replace(
+            "timeout_s = 60", "timeout_s = 60\njournal = false"
+        ),
+        encoding="utf-8",
+    )
+    tid = _rerun_ticket(ws, hook)
+    out = ws.orch("run", "--max", "1")
+    assert f"{tid}: done, review" in out
+    assert not (ws.sys / ".orchestra" / "runs.jsonl").exists()
