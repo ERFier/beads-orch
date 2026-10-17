@@ -64,12 +64,19 @@ def day(t: float) -> str:
 
 def jsonl(path: Path):
     with open(path, encoding="utf-8", errors="replace") as fh:
-        for line in fh:
+        while True:
+            line = fh.readline(2**20 + 1)
+            if not line:
+                break
+            if len(line) > 2**20:
+                while line and not line.endswith("\n"):
+                    line = fh.readline(2**20 + 1)
+                continue
             if len(line.encode("utf-8")) > 2**20:
                 continue
             try:
                 row = json.loads(line)
-            except ValueError:
+            except (ValueError, RecursionError):
                 continue
             if isinstance(row, dict):
                 yield row
@@ -128,8 +135,10 @@ def journal_time(value: object) -> float | None:
     if not isinstance(value, str):
         return None
     try:
-        return ts(value)
-    except (ValueError, OverflowError):
+        timestamp = ts(value)
+        datetime.fromtimestamp(timestamp, UTC)
+        return timestamp
+    except (ValueError, OverflowError, OSError):
         return None
 
 

@@ -184,7 +184,20 @@ def test_runs_without_journal_usage_keep_transcript_fallback(stats, family, usag
 
 def test_req112_malformed_journal_is_skipped(stats):
     _, data, run = stats
-    raw = b'{"v":1,\n{"v":2}\n[1]\n\xff\xfe\n' + b" " * (2**20 + 1) + b"\n"
+    raw = (
+        b'{"v":1,\n{"v":2}\n[1]\n\xff\xfe\n'
+        + b"[" * 500_000
+        + b"\n"
+        + b"1" * 5000
+        + b"\n"
+        + b" " * (3 * (2**20 + 1))
+        + json.dumps(agent()).encode()
+        + b"\n"
+        + b" " * (2**20)
+        + b"\n"
+        + ("\u00e9" * (2**19 + 1)).encode()
+        + b"\n"
+    )
     invalid = [
         agent(v=True),
         agent(v="1"),
@@ -193,12 +206,23 @@ def test_req112_malformed_journal_is_skipped(stats):
         agent(start=3),
         agent(start="bad"),
         agent(start="99999-01-01"),
+        agent(start="0001-01-01T00:00:00+14:00"),
+        agent(start="9999-12-31T23:59:59-14:00"),
     ]
     stdout, tables = run(invalid + [agent(log=None)], raw=raw)
     assert json.loads(stdout)["runs"] == 1
     assert tables["runs"][0]["minutes"] == "0.0"
     assert tables["runs"][0]["end"] == tables["runs"][0]["start"]
     assert not list((data / "logs").iterdir())
+
+
+@pytest.mark.parametrize("tail", [b"", b" " * (3 * (2**20 + 1))], ids=["valid", "oversized"])
+def test_req112_journal_without_final_newline(stats, tail):
+    _, _, run = stats
+    raw = json.dumps(agent()).encode() + (b"\n" + tail if tail else b"")
+    stdout, tables = run([], raw=raw)
+    assert json.loads(stdout)["runs"] == 1
+    assert tables["runs"][0]["minutes"] == "0.0"
 
 
 @pytest.mark.parametrize("bad", [None, True, -1, -1.5, "3", float("inf"), float("nan")])
