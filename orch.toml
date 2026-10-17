@@ -77,7 +77,8 @@ coauthor = "Claude Opus <noreply@anthropic.com>"
 
 [tools.claude-opus-readonly]
 cmd = ["claude", "-p", "{prompt}", "--model", "opus",
-       "--permission-mode", "acceptEdits", "--allowedTools", "Read,Glob,Grep,Write"]
+       "--permission-mode", "acceptEdits", "--allowedTools", "Read,Glob,Grep,Write",
+       "--disallowedTools", "Bash,Edit,NotebookEdit"]
 add_dir_flag = "--add-dir"
 coauthor = "Claude Opus <noreply@anthropic.com>"
 

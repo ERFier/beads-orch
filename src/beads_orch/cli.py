@@ -542,12 +542,14 @@ def cmd_status(a):
     open_h = [q for q in questions if not q.get("answer") and q.get("answerer") == "human"]
     print(f"Open questions for you: {len(open_h)}")
     running = s.get("running")
+    running_tid = None
     if isinstance(running, dict) and running.get("tid"):
+        running_tid = running["tid"]
         where = f"{running['tid']}"
         if running.get("step") == "merge" and running.get("merging"):
             where += f" merging {running['merging']}"
         print(f"Running: {where} ({running.get('db', '?')}) since {running.get('started', '?')}")
-    orphans = _orphaned_in_progress()
+    orphans = _orphaned_in_progress(skip_tid=running_tid)
     if orphans:
         print("Possibly orphaned in_progress:")
         for odb, otid in orphans:
