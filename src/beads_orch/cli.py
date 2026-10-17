@@ -1043,40 +1043,85 @@ def add_ask_args(x: argparse.ArgumentParser, *, free_text_required: bool = True)
     # free_text_required=False (orch-agent) leaves the free-text options unset (None) so that
     # agentcli can tell "absent" from "empty" before it reads them from stdin (ADR-0008).
     text_default = "" if free_text_required else None
-    x.add_argument("--blocks", required=True)
-    x.add_argument("--question", required=free_text_required)
-    x.add_argument("--context", default=text_default)
-    x.add_argument("--option", action="append", default=[] if free_text_required else None)
-    x.add_argument("--suggest", default=text_default)
-    x.add_argument("--answerer", choices=["opus", "human", "system"], default="opus")
-    x.add_argument("--db")
+    x.add_argument("--blocks", required=True, help="ticket the question blocks")
+    x.add_argument("--question", required=free_text_required, help="the question")
+    x.add_argument("--context", default=text_default, help="background for the answerer")
+    x.add_argument(
+        "--option",
+        action="append",
+        default=[] if free_text_required else None,
+        help="a possible answer as KEY=TEXT (repeatable)",
+    )
+    x.add_argument("--suggest", default=text_default, help="the asker's suggested answer")
+    x.add_argument(
+        "--answerer",
+        choices=["opus", "human", "system"],
+        default="opus",
+        help="who answers: opus, human or system",
+    )
+    x.add_argument("--db", help="repo of the ticket (default: found by id)")
 
 
 def add_backlog_args(x: argparse.ArgumentParser, *, free_text_required: bool = True) -> None:
-    x.add_argument("--title", required=free_text_required)
-    x.add_argument("--details", default="" if free_text_required else None)
-    x.add_argument("--from", dest="from_")
-    x.add_argument("--type", default="task", choices=["task", "bug", "feature", "chore"])
-    x.add_argument("--db")
+    x.add_argument("--title", required=free_text_required, help="ticket title")
+    x.add_argument(
+        "--details", default="" if free_text_required else None, help="ticket description"
+    )
+    x.add_argument("--from", dest="from_", help="ticket the finding was discovered in")
+    x.add_argument(
+        "--type",
+        default="task",
+        choices=["task", "bug", "feature", "chore"],
+        help="ticket type",
+    )
+    x.add_argument("--db", help="repo to file it in (default: found by --from)")
+
+
+DESCRIPTION = (
+    "Dispatch Beads tickets to coding agents in git worktrees, gate their work, "
+    "and merge it after approval; for one repo or a workspace of repos."
+)
+EPILOG = """\
+usual flow:
+  orch doctor                       check this host and workspace
+  orch plan TEXT | --change NAME    turn a request or spec into tickets
+  orch run                          dispatch ready tickets to agents
+  orch questions, orch answer ID    answer what agents asked
+  orch pending, orch approve ID     merge reviewed work
+  orch status, orch logs, orch metrics
+docs: README.md and docs/ in the beads-orch repository"""
+HIDDEN_COMMANDS = frozenset({"__complete"})
 
 
 def build_parser():
-    p = argparse.ArgumentParser(prog="orch", description="Two-level Beads dispatcher")
+    p = argparse.ArgumentParser(
+        prog="orch",
+        description=DESCRIPTION,
+        epilog=EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     p.add_argument(
         "--config", help=f"path to {CONFIG_NAME} (default: $ORCH_CONFIG or search upward)"
     )
-    p.add_argument("--version", action="version", version=f"orch {__version__}")
-    sub = p.add_subparsers(dest="cmd", required=True)
+    p.add_argument(
+        "--version",
+        action="version",
+        version=f"orch {__version__}",
+        help="show orch's version and exit",
+    )
+    sub = p.add_subparsers(dest="cmd", required=True, metavar="COMMAND")
 
     x = sub.add_parser("init", help=f"write a template {CONFIG_NAME} here")
-    x.add_argument("--force", action="store_true")
-    x.add_argument("--workspace", action="store_true")
+    x.add_argument("--force", action="store_true", help="overwrite an existing orch.toml")
+    x.add_argument(
+        "--workspace", action="store_true", help="write the multi-repo workspace template"
+    )
     x.set_defaults(f=cmd_init, needs_config=False)
 
-    x = sub.add_parser("plan")
-    x.add_argument("text", nargs="?", default="")
-    x.add_argument("--file")
-    x.add_argument("--repo")
+    x = sub.add_parser("plan", help="turn a request or a spec into tickets")
+    x.add_argument("text", nargs="?", default="", help="the request in plain words")
+    x.add_argument("--file", help="read the request from FILE")
+    x.add_argument("--repo", help="repo to plan in (default: the system repo)")
     x.add_argument(
         "--spec",
         help="spec folder in the repo: a Spec Kit feature (specs/003-name) "
@@ -1088,52 +1133,65 @@ def build_parser():
     x = sub.add_parser(
         "spec-constitution", help="print a Spec Kit constitution that points to AGENTS.md and ADRs"
     )
-    x.add_argument("--repo")
+    x.add_argument("--repo", help="repo to write the constitution for (default: the system repo)")
     x.set_defaults(f=cmd_spec_constitution)
 
-    x = sub.add_parser("run")
-    x.add_argument("--once", action="store_true")
-    x.add_argument("--max", type=int)
+    x = sub.add_parser("run", help="dispatch ready tickets to agents")
+    x.add_argument("--once", action="store_true", help="run one pass, then stop")
+    x.add_argument("--max", type=int, help="stop after N tickets")
     x.set_defaults(f=cmd_run)
 
-    x = sub.add_parser("ask")
+    x = sub.add_parser("ask", help="ask a question that blocks a ticket")
     add_ask_args(x)
     x.set_defaults(f=cmd_ask)
 
-    x = sub.add_parser("backlog")
+    x = sub.add_parser("backlog", help="file an out-of-scope finding as a backlog ticket")
     add_backlog_args(x)
     x.set_defaults(f=cmd_backlog)
 
-    x = sub.add_parser("questions")
-    x.add_argument("--all", action="store_true")
+    x = sub.add_parser("questions", help="list open questions for a human")
+    x.add_argument("--all", action="store_true", help="include questions for opus and system")
     x.set_defaults(f=cmd_questions)
 
-    x = sub.add_parser("answer")
-    x.add_argument("qid")
-    x.add_argument("answer")
-    x.add_argument("--note")
-    x.add_argument("--general", action="store_true")
+    x = sub.add_parser("answer", help="answer an open question")
+    x.add_argument("qid", help="question id")
+    x.add_argument("answer", help="the answer text or option key")
+    x.add_argument("--note", help="a note kept with the answer")
+    x.add_argument(
+        "--general", action="store_true", help="also record the answer as a general decision"
+    )
     x.set_defaults(f=cmd_answer)
 
-    sub.add_parser("pending").set_defaults(f=cmd_pending)
-    x = sub.add_parser("approve")
-    x.add_argument("ids", nargs="+")
+    sub.add_parser("pending", help="list tickets waiting for approval").set_defaults(f=cmd_pending)
+    x = sub.add_parser("approve", help="merge approved tickets into their base branch")
+    x.add_argument("ids", nargs="+", help="ticket ids to approve")
     x.set_defaults(f=cmd_approve)
-    sub.add_parser("notify").set_defaults(f=cmd_notify)
-    sub.add_parser("status").set_defaults(f=cmd_status)
+    sub.add_parser("notify", help="send a notification for open human questions").set_defaults(
+        f=cmd_notify
+    )
+    sub.add_parser(
+        "status", help="show the dispatcher's state, tickets in review and running steps"
+    ).set_defaults(f=cmd_status)
     x = sub.add_parser("logs", help="list a ticket's journaled runs or print one run's log")
-    x.add_argument("ticket")
-    x.add_argument("--repo")
+    x.add_argument("ticket", help="ticket id")
+    x.add_argument("--repo", help="repo of the ticket")
     g = x.add_mutually_exclusive_group()
     g.add_argument("--last", action="store_true", help="the ticket's last agent run")
     g.add_argument("--run", type=int, metavar="N", help="the Nth agent run (1-based)")
     x.set_defaults(f=cmd_logs)
     x = sub.add_parser("metrics", help="sum the run journal per change, ticket, role, tool and day")
-    x.add_argument("--since", type=date.fromisoformat, metavar="YYYY-MM-DD")
-    x.add_argument("--csv", type=Path, metavar="DIR")
+    x.add_argument(
+        "--since",
+        type=date.fromisoformat,
+        metavar="YYYY-MM-DD",
+        help="only runs since this day",
+    )
+    x.add_argument(
+        "--csv", type=Path, metavar="DIR", help="also write the tables as CSV files into DIR"
+    )
     x.set_defaults(f=cmd_metrics)
     x = sub.add_parser("unpause", help="end a provider pause early")
-    x.add_argument("provider", nargs="?")
+    x.add_argument("provider", nargs="?", help="provider to unpause (default: all)")
     x.set_defaults(f=cmd_unpause)
     for name, fn, text in (
         ("expedite", cmd_expedite, "run a ticket tree or an OpenSpec change first"),
@@ -1141,12 +1199,17 @@ def build_parser():
     ):
         x = sub.add_parser(name, help=text)
         g = x.add_mutually_exclusive_group(required=True)
-        g.add_argument("ticket", nargs="?")
-        g.add_argument("--change", metavar="NAME")
-        x.add_argument("--repo")
+        g.add_argument("ticket", nargs="?", help="root ticket id")
+        g.add_argument("--change", metavar="NAME", help="OpenSpec change name")
+        x.add_argument("--repo", help="repo of the ticket or change")
         x.set_defaults(f=fn)
     x = sub.add_parser("prompts", help="list bundled prompts or copy them for customisation")
-    x.add_argument("--copy", nargs="+", metavar="NAME|all")
+    x.add_argument(
+        "--copy",
+        nargs="+",
+        metavar="NAME|all",
+        help="copy these prompts (or all) into the workspace for customisation",
+    )
     x.set_defaults(f=cmd_prompts)
     return p
 
