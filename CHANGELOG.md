@@ -6,6 +6,17 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.12.0] - 2026-10-17
+
+### Added
+
+- `orch expedite` and `orch unexpedite` run a ticket tree or an OpenSpec change first, and `orch status` shows new sections for tickets in review, ready to merge and waiting, plus the pipeline and WIP, expedited and running lines.
+
+### Changed
+
+- orch now runs reviews, rework and the work of changes already in flight before new work, and holds new work while more than 2 tickets are in review or merge; set `[general] wip_limit = 0` to switch the hold off.
+
+
 ## [0.11.0] - 2026-10-17
 
 ### Changed
