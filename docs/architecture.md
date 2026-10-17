@@ -15,9 +15,9 @@ flowchart LR
 ```
 
 **One loop iteration** (`loop.run`):
-1. Close work packages whose repo epic has no open children.
+1. Close work packages whose repo epic has no open children.  After `check_changes`, `flow.prune` removes expedite marks whose ticket or change is finished.
 2. Announce newly ready `human-task` tickets.
-3. Pick the first ready ticket (system DB first) whose role belongs to that DB's level and that carries no hold label.  A ticket that is not an epic and has an open descendant (an open issue whose id starts with `<id>.`) is skipped and logged once, so a replanned original waits for its sub-tickets.
+3. Take the first ready ticket (system DB first) whose role belongs to that DB's level and that carries no hold label.  A ticket that is not an epic and has an open descendant (an open issue whose id starts with `<id>.`) is skipped and logged once, so a replanned original waits for its sub-tickets.  Among the rows that pass, orch picks by expedite rank, then stage (1 review, 2 rework, 3 in flight, 4 new), then `bd ready` position.  Stage-4 rows wait while more than `[general] wip_limit` tickets carry `awaiting-review` or `ready-to-merge` (logged once; `0` switches the hold off).  Databases are still walked in order, so the order holds per repo (ADR-0021).
 4. Call the processor registered for the role's `kind`.
 
 **Single-repo mode** (ADR-0014). A workspace is in single-repo mode when the repo named by `[workspace] system_repo` has `level = "repo"` (the default); there is no extra key. Otherwise it is in multi-repo mode, and the flow diagram above (`system-plan`, work packages, `delegate`) and the system roles (`system-plan`, `system-arch`, `system-security-arch`, `answer-system`, `system-spec-archive`, `delegate`) apply to multi-repo mode only.
@@ -136,6 +136,8 @@ Dependency direction: `config`/`util` ← `beads` ← `state` ← `gitops` ← `
 | General answers not yet documented | `.orchestra/decisions/<db>.jsonl` |
 | Planned spec folders (tasks, base commit, task → ticket) | `specs` in `.orchestra/state.json` |
 | Integration changes, per spec folder record: `integration` (planned with integration branches), `integration_branch` (the branch orch created), `conflict` (paths of a base conflict that holds the change), `blocked` (why no branch could be created), `change_merge` (`pending`, then `merged`) | `specs` in `.orchestra/state.json`; older versions ignore these fields |
+| Expedite marks, `expedited`: a list in marking order (`db`, `kind` ticket or change, `id`, `since`); written by `orch expedite`/`orch unexpedite` and by the loop's prune | `.orchestra/state.json`; older versions ignore it |
+| Running marker fields `step` and `merging` of a running ticket, shown in the `Running:` line of `orch status` | `.orchestra/state.json`; older versions ignore them |
 | Provider pauses (class, end time, detail, network step) | `s["paused"]` in `.orchestra/state.json` |
 | Agent logs | `.orchestra/logs/` |
 | Per-workspace instance lock | `.orchestra/orch.lock` |
