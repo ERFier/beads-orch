@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import re
@@ -38,7 +39,7 @@ def _open_regular(path: Path) -> BinaryIO | None:
         )
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             return None
-        # No read-ahead: read_jsonl's byte budget applies to actual reads as well.
+        # Callers buffer this raw stream through _LimitedReader to bound read-ahead.
         stream = os.fdopen(fd, "rb", buffering=0)
         fd = None  # ownership transferred to stream
         return stream
@@ -52,6 +53,26 @@ def _open_regular(path: Path) -> BinaryIO | None:
                 pass
 
 
+class _LimitedReader(io.RawIOBase):
+    """Limit physical reads before buffering; the caller owns the underlying stream."""
+
+    def __init__(self, stream: BinaryIO, max_bytes: int):
+        self.stream = stream
+        self.remaining = max_bytes
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer: bytearray) -> int:
+        if self.remaining <= 0:
+            return 0
+        data = self.stream.read(min(len(buffer), self.remaining))
+        size = len(data)
+        buffer[:size] = data
+        self.remaining -= size
+        return size
+
+
 def read_jsonl(path: Path, max_bytes: int = 50 * 2**20, max_line: int = 2**20) -> Iterator[dict]:
     """Yield dictionary records from bounded, untrusted JSONL; unreadable data is skipped."""
     try:
@@ -60,11 +81,11 @@ def read_jsonl(path: Path, max_bytes: int = 50 * 2**20, max_line: int = 2**20) -
         stream = _open_regular(path)
         if stream is None:
             return
-        with stream:
+        with stream, io.BufferedReader(_LimitedReader(stream, max_bytes), 65536) as buffered:
             remaining = max_bytes
             discarding = False
             while remaining > 0:
-                line = stream.readline(min(max_line + 1, remaining))
+                line = buffered.readline(min(max_line + 1, remaining))
                 remaining -= len(line)
                 if not line:
                     break
@@ -263,8 +284,13 @@ class Codex(Strategy):
                         if stream is None:
                             continue
                         try:
-                            with stream:
-                                line = stream.readline(2**20 + 1)
+                            with (
+                                stream,
+                                io.BufferedReader(
+                                    _LimitedReader(stream, 2**20 + 1), 65536
+                                ) as buffered,
+                            ):
+                                line = buffered.readline(2**20 + 1)
                             if len(line) > 2**20:
                                 continue
                             record = json.loads(line.decode("utf-8"))

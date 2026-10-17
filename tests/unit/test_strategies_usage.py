@@ -222,7 +222,7 @@ class Endless(io.BytesIO):
         self.total = 0
         self.sizes = []
 
-    def readline(self, size):
+    def read(self, size):
         self.sizes.append(size)
         self.total += size
         return b"x" * size
@@ -234,8 +234,56 @@ def test_req114_reader_growth_budget(tmp_path, monkeypatch):
     monkeypatch.setattr(s, "_open_regular", lambda _: stream)
     assert list(s.read_jsonl(path, max_bytes=4096, max_line=1024)) == []
     assert stream.total == 4096
-    assert max(stream.sizes) == 1025
+    assert stream.sizes == [4096]
     assert stream.closed
+
+
+def test_req114_buffering_caps_raw_reads(tmp_path, monkeypatch):
+    calls = []
+    streams = []
+
+    class CountedFile(io.FileIO):
+        def read(self, size):
+            calls.append(size)
+            return super().read(size)
+
+    def fdopen(fd, mode, buffering):
+        assert mode == "rb"
+        assert buffering == 0
+        stream = CountedFile(fd, mode)
+        streams.append(stream)
+        return stream
+
+    monkeypatch.setattr(s.os, "fdopen", fdopen)
+    path = write(codex_dir() / "large.jsonl", b"x" * (4 * 2**20))
+    assert list(s.read_jsonl(path)) == []
+    # Chunk reads, including EOF, rather than millions of single-byte syscalls.
+    assert len(calls) <= 66
+    assert max(calls) <= 65536
+    calls.clear()
+    assert lookup(tmp_path) is None
+    assert len(calls) <= 18
+    assert sum(calls) == 2**20 + 1
+    assert all(stream.closed for stream in streams)
+
+
+def test_req114_buffered_growth_budget_is_exact(tmp_path, monkeypatch):
+    path = write(tmp_path / "data")
+    stream = Endless()
+    monkeypatch.setattr(s, "_open_regular", lambda _: stream)
+    # Not a multiple of the buffer size: even read-ahead must respect the cap.
+    assert list(s.read_jsonl(path, max_bytes=70001, max_line=1024)) == []
+    assert stream.sizes == [65536, 4465]
+    assert stream.total == 70001
+    assert stream.closed
+
+
+def test_req114_limited_reader_stops_at_budget():
+    with io.BytesIO(b"{}\nextra") as stream:
+        with io.BufferedReader(s._LimitedReader(stream, 3), 65536) as buffered:
+            assert buffered.readline() == b"{}\n"
+            assert buffered.read() == b""
+        assert stream.tell() == 3
 
 
 def fail(*args, **kwargs):
@@ -285,7 +333,7 @@ def test_req114_read_errors(tmp_path, monkeypatch):
     path = write(codex_dir() / "data.jsonl")
 
     class Broken(io.BytesIO):
-        readline = fail
+        read = fail
 
     streams = []
 
