@@ -358,7 +358,14 @@ def run(once=False, max_tickets=None):
         stop_requested[0] = True
         _wake.set()
         tid = _current_tid[0]
-        log(f"stopping after {tid}" if tid else "stopping")
+        # No print here: the handler runs between bytecodes, possibly inside a print/flush of
+        # the same BufferedWriter, which raises "reentrant call". os.write bypasses the buffer.
+        msg = f"stopping after {tid}" if tid else "stopping"
+        line = f"[orch {time.strftime('%H:%M:%S')}] {msg}\n"
+        try:
+            os.write(1, line.encode("utf-8", "replace"))
+        except OSError:
+            pass
 
     signal.signal(signal.SIGINT, _on_interrupt)
     if sys.platform == "win32":
@@ -421,15 +428,17 @@ def run(once=False, max_tickets=None):
                 break
             rc = C.roles[role]
             proc = KINDS.get(rc.get("kind", ""))
-            s["running"] = {
-                "db": db,
-                "tid": i["id"],
-                "pid": os.getpid(),
-                "started": time.strftime("%Y-%m-%dT%H:%M:%S"),
-            }
-            save_state(s)
             _current_tid[0] = i["id"]
             try:
+                # Inside the try so a second interrupt right after the marker is written still
+                # restores the ticket and exits 130.
+                s["running"] = {
+                    "db": db,
+                    "tid": i["id"],
+                    "pid": os.getpid(),
+                    "started": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                }
+                save_state(s)
                 if not proc:
                     needs_human(db, i["id"], f"no processor for kind {rc.get('kind')!r}")
                 else:

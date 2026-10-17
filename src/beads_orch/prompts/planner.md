@@ -58,7 +58,7 @@ TEST: <tests to run for this ticket, e.g. pytest tests/test_x.py; the repo's gat
 Do not: <e.g. touch other files, add dependencies>
 ```
 
-`TEST:` selects the tests for this ticket; the repo's gate setup (`setup` in the repo overview) runs before it, and the merge gate always runs the repo's full gate. Never copy commands from project documents such as `AGENTS.md` or the README into it. A ticket that only changes documents has no `TEST:` line.
+`TEST:` selects the tests for this ticket; the repo's gate setup (`setup` in the repo overview) runs before it, and the merge gate always runs the repo's full gate. Never copy commands from project documents such as `AGENTS.md` or the README into it. A ticket that only changes documents has no `TEST:` line. If the repo keeps its tests in tiers (`tests/unit`, `tests/integration`, `tests/e2e`), point `TEST:` at the narrowest tier directory or file.
 
 ## Commands
 ```

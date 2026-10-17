@@ -1,0 +1,108 @@
+"""REQ-46..REQ-48: gate fingerprint, skip only on an exact match, record after an own green run.
+
+Unit cases call `gitops.gate_fingerprint`, `gitops.gate_tree` and `gitops.run_gate(..., st=...)`
+on a temporary git repo; flow cases run the real `orch` against the fakes with a gate that
+appends a line to a counter file (outside the worktree) per run.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from beads_orch.config import C
+from tests.integration.test_req_gate_reuse import (
+    BAD_RECORDS,
+    _clean,
+    _docs_ticket,
+    _edit_state,
+    _git,
+    _hold,
+    _runs,
+    _set_toolkit_keys,
+    _setup,
+    _state_ticket,
+)
+
+
+@pytest.fixture
+def cfg(monkeypatch):
+    monkeypatch.setattr(C, "gate_shell", ["bash", "-lc"], raising=False)
+    monkeypatch.setattr(C, "general", {}, raising=False)
+    monkeypatch.setattr(C, "repos", {"db": {}}, raising=False)
+    return C.repos["db"]
+
+
+def test_req46_c_gate_setup_change_reruns_gate(workspace, tmp_path):
+    ws = workspace()
+    tid, counter = _setup(ws, tmp_path)
+    _hold(ws, tid)
+    _clean(ws)
+    assert _runs(counter) == 1
+    cfg = ws.root / "sys" / "orch.toml"
+    cfg.write_text(
+        cfg.read_text(encoding="utf-8").replace(
+            "require_approval = true\n", 'require_approval = true\ngate_setup = "true"\n', 1
+        ),
+        encoding="utf-8",
+    )
+    ws.orch("approve", tid)
+    assert _runs(counter) == 2
+
+
+def test_req47_a_dirty_main_then_clean_skips_merge_gate(workspace, tmp_path):
+    ws = workspace()
+    tid, counter = _setup(ws, tmp_path)
+    _hold(ws, tid)
+    assert _runs(counter) == 1
+    first = _state_ticket(ws, tid)["gate_ok"]["commit"]
+    assert len(first) == 40
+    _clean(ws)
+    out = ws.orch("approve", tid)
+    assert _runs(counter) == 1
+    assert f"gate skipped, passed on {first} with the same tree and command" in out
+    assert ws.issues("csaf-toolkit")[tid]["status"] == "closed"
+
+
+def test_req47_b_base_commit_between_approves_runs_gate(workspace, tmp_path):
+    ws = workspace()
+    tid, counter = _setup(ws, tmp_path)
+    _hold(ws, tid)
+    _clean(ws)
+    toolkit = ws.root / "csaf-toolkit"
+    (toolkit / "other.txt").write_text("new\n")
+    _git(toolkit, "add", "other.txt")
+    _git(toolkit, "commit", "-qm", "base")
+    ws.orch("approve", tid)
+    assert _runs(counter) == 2
+
+
+def test_req47_c_switch_off_runs_both_gates(workspace, tmp_path):
+    ws = workspace()
+    counter = tmp_path / "gate-count"
+    _set_toolkit_keys(ws, f'test_command = "echo run >> {counter}"\nreuse_gate_results = false')
+    tid = _docs_ticket(ws, f"echo run >> {counter}")
+    ws.orch("run", "--once")  # attempt gate: same command, same tree
+    assert _runs(counter) == 1
+    ws.orch("approve", tid)
+    assert _runs(counter) == 2
+    assert ws.issues("csaf-toolkit")[tid]["status"] == "closed"
+
+
+@pytest.mark.parametrize("bad", BAD_RECORDS)
+def test_req47_d_unusable_record_runs_gate_without_error(workspace, tmp_path, bad):
+    ws = workspace()
+    tid, counter = _setup(ws, tmp_path)
+    _hold(ws, tid)
+    _clean(ws)
+
+    def damage(t):
+        if bad is None:
+            t.pop("gate_ok", None)
+        else:
+            t["gate_ok"] = bad
+
+    _edit_state(ws, tid, damage)
+    out = ws.orch("approve", tid)
+    assert "Traceback" not in out
+    assert _runs(counter) == 2
+    assert ws.issues("csaf-toolkit")[tid]["status"] == "closed"

@@ -11,7 +11,7 @@ requires-python = ">=3.11"
 dependencies = []   # stdlib only: the dispatcher runs agents, it should not need anything else
 
 [project.optional-dependencies]
-dev = ["distlib>=0.3.8,<1", "pytest>=8,<10", "ruff>=0.6,<1", "towncrier>=24,<26"]
+dev = ["distlib>=0.3.8,<1", "pytest>=8,<10", "pytest-xdist>=3.5,<4", "ruff>=0.6,<1", "towncrier>=24,<26"]
 
 [project.scripts]
 orch = "beads_orch.cli:main"
@@ -27,7 +27,13 @@ packages = ["src/beads_orch"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-markers = ["e2e: starts orch against a temp workspace and runs loop passes; deselect with -m 'not e2e'"]
+markers = [
+    "unit: in-process test, starts no process",
+    "integration: starts processes, git, fakes or locks, but no `orch run` loop pass",
+    "e2e: runs orch against a temp workspace through loop passes or several concurrent orch processes",
+    "serial: cannot run next to other tests; runs in the serial pass",
+    "req(id): tests threat-model requirement REQ-<n>, set from `test_req<n>_` names",
+]
 addopts = "--strict-markers"
 
 [tool.ruff]

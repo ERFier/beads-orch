@@ -1,0 +1,22 @@
+from __future__ import annotations
+
+from beads_orch import gitops
+from beads_orch.config import C
+
+
+def _load(ws):
+    C.__init__()
+    C.load(ws.sys / "orch.toml")
+
+
+def test_reference_dirs_single_repo_is_empty(workspace):
+    ws = workspace(single=True)
+    _load(ws)
+    assert gitops.reference_dirs({"reference": "system"}, "app") == []
+
+
+def test_reference_dirs_multi_repo(workspace):
+    ws = workspace()
+    _load(ws)
+    assert gitops.reference_dirs({}, "csaf-toolkit") == [C.snap / "sys"]
+    assert gitops.reference_dirs({}, "sys") == []
