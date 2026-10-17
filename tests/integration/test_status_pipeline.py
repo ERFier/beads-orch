@@ -261,3 +261,17 @@ def test_malformed_expedited_state_is_survived(workspace, monkeypatch, tmp_path)
     assert log.exists()
     verbs = {json.loads(x)["argv"][0] for x in log.read_text().splitlines()}
     assert verbs and verbs <= {"list", "ready", "show"}
+
+
+def test_running_ticket_is_not_listed_as_orphaned(workspace):
+    ws = workspace()
+    t = _ticket(ws, "role:impl-simple")
+    u = _ticket(ws, "role:impl-simple")
+    ws.bd(REPO, "update", t, "--status", "in_progress")
+    ws.bd(REPO, "update", u, "--status", "in_progress")
+    _state(ws, running={"db": REPO, "tid": t, "pid": 1, "started": "2026-10-17T10:00:00"})
+    out = ws.orch("status")
+    assert f"Running: {t} ({REPO}) since 2026-10-17T10:00:00" in out.splitlines()
+    assert "Possibly orphaned in_progress:" in out.splitlines()
+    assert f"   {u} ({REPO})" in out.splitlines()
+    assert f"   {t} ({REPO})" not in out.splitlines()

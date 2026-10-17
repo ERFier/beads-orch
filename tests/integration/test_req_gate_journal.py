@@ -1,0 +1,177 @@
+"""Gate journal and console lines never decide a gate (REQ-111 c, REQ-112 b, REQ-113 d; ADR-0022 D5)."""
+
+from __future__ import annotations
+
+import json
+
+from beads_orch import gitops, journal
+from tests.integration.test_gate import cfg, jr, repo  # noqa: F401 - fixtures
+
+GATE_KEYS = {
+    "v",
+    "type",
+    "ticket",
+    "repo",
+    "stage",
+    "rerun_of",
+    "command",
+    "start",
+    "end",
+    "duration_s",
+    "outcome",
+    "flaky",
+}
+
+
+def _issue(cmd="CMD"):
+    return {"id": "t-1", "description": f"TEST: {cmd}"}
+
+
+def _forge(path, **kw):
+    line = {
+        "v": 1,
+        "type": "gate",
+        "ticket": "t-1",
+        "repo": "db",
+        "stage": "attempt",
+        "rerun_of": None,
+        "command": "x",
+        "start": "2026-10-17T00:00:00+00:00",
+        "end": "2026-10-17T00:00:00+00:00",
+        "duration_s": None,
+        "outcome": "passed",
+        "flaky": False,
+        **kw,
+    }
+    with open(path, "a", encoding="utf-8") as f:
+        f.write(json.dumps(line) + "\n")
+
+
+def test_req112_b_forged_passed_line_does_not_skip_the_gate(repo, cfg, jr, tmp_path):  # noqa: F811
+    counter = tmp_path / "counter"
+    cmd = f"echo run >> {counter}"
+    gitops.C.data.mkdir(parents=True, exist_ok=True)
+    for stage in ("attempt", "merge"):
+        _forge(journal.path(), stage=stage, command=cmd, outcome="passed")
+        _forge(journal.path(), stage=stage, command=cmd, outcome="reused")
+    st: dict = {}
+    assert gitops.run_gate("db", _issue(cmd), str(repo), st=st) == (True, "", "code")
+    assert counter.read_text().count("run") == 1
+    # a red gate with forged "passed" lines in the journal stays red
+    bad = "false"
+    _forge(journal.path(), command=bad, outcome="passed")
+    ok, _, kind = gitops.run_gate("db", _issue(bad), str(repo), st={})
+    assert (ok, kind) == (False, "code")
+    # merge gate too
+    assert gitops.run_gate("db", _issue(cmd), str(repo), merge=True, st={})[0] is True
+    assert counter.read_text().count("run") == 2
+
+
+def test_req112_b_journal_never_read_by_run_gate(repo, cfg, jr, monkeypatch):  # noqa: F811
+    def boom(*a, **k):
+        raise AssertionError("journal read by the gate")
+
+    monkeypatch.setattr(journal, "read", boom)
+    jr.script([(0, "", False)], seconds=(1,))
+    assert gitops.run_gate("db", _issue(), str(repo), st={}) == (True, "", "code")
+
+
+def test_req113_d_raising_report_matches_no_report(jr, cfg):  # noqa: F811
+    cfg["gate_rerun"] = "RERUN"
+    scenarios = [
+        [(0, "", False)],
+        [(1, "FAILED tests/a.py::t\n", False), (0, "", False)],
+        [(1, "FAILED tests/a.py::t\n", False), (1, "", False)],
+        [(1, "", True)],
+        [(None, "", False)],
+    ]
+
+    def boom(run):
+        raise RuntimeError("nope")
+
+    for replies in scenarios:
+        n = len(replies)
+        jr.script(list(replies), seconds=(1,) * n)
+        plain = gitops._execute_gate("db", "CMD", "/x")
+        jr.script(list(replies), seconds=(1,) * n)
+        assert gitops._execute_gate("db", "CMD", "/x", boom) == plain
+
+
+def test_req113_d_run_gate_survives_journal_failure(jr, cfg, monkeypatch):  # noqa: F811
+    jr.script([(1, "", False)], seconds=(1,))
+    expected = gitops.run_gate("db", _issue(), "/x")
+    monkeypatch.setattr(journal, "append", lambda e: (_ for _ in ()).throw(OSError("full")))
+    jr.script([(1, "", False)], seconds=(1,))
+    assert gitops.run_gate("db", _issue(), "/x") == expected
+
+
+def test_req111_c_gate_line_keys_are_the_gate_set(jr, cfg):  # noqa: F811
+    cfg["gate_rerun"] = "RERUN"
+    jr.script([(1, "SECRET=hunter2 FAILED\n", False), (0, "SECRET=hunter2\n", False)], (1, 1))
+    gitops.run_gate("db", _issue(), "/x")
+    raw = journal.path().read_text()
+    assert "hunter2" not in raw
+    lines = [json.loads(x) for x in raw.splitlines()]
+    assert len(lines) == 2
+    for ln in lines:
+        assert set(ln) == GATE_KEYS and ln["type"] == "gate" and ln["v"] == 1
+        assert ln["stage"] in {"attempt", "merge", "rerun"}
+        assert ln["outcome"] in {"passed", "failed", "timeout", "env", "reused"}
+
+
+def test_req111_c_long_command_is_cut_to_2000(jr, cfg):  # noqa: F811
+    cmd = "echo " + "a" * 2995
+    assert len(cmd) == 3000
+    jr.script([(0, "", False)], seconds=(1,))
+    gitops.run_gate("db", _issue(cmd), "/x")
+    (line,) = jr.journal()
+    assert line["command"] == cmd[:2000] and len(line["command"]) == 2000
+    # the gate still ran the whole command
+    assert jr.commands == [cmd]
+
+
+def test_req111_c_command_cut_on_reuse_line(repo, cfg, jr):  # noqa: F811
+    cmd = "true # " + "b" * 2993
+    st: dict = {}
+    jr.script([(0, "", False)], seconds=(1,))
+    gitops.run_gate("db", _issue(cmd), str(repo), st=st)
+    gitops.run_gate("db", _issue(cmd), str(repo), st=st)
+    first, reused = jr.journal()
+    assert reused["outcome"] == "reused"
+    assert len(first["command"]) == len(reused["command"]) == 2000
+    assert set(reused) == GATE_KEYS
+
+
+def test_gate_scenario_merge_gate(jr, cfg):  # noqa: F811
+    jr.script([(0, "", False)], seconds=(312,))
+    assert gitops.run_gate("db", _issue(), "/x", merge=True) == (True, "", "code")
+    assert jr.lines == ["t-1: merge gate started", "t-1: merge gate passed in 312 s"]
+    (line,) = jr.journal()
+    assert (line["stage"], line["outcome"], line["duration_s"]) == ("merge", "passed", 312.0)
+
+
+def test_gate_scenario_flaky_gate(jr, cfg):  # noqa: F811
+    cfg["gate_rerun"] = "RERUN"
+    jr.script([(1, "FAILED tests/a.py::t\n", False), (0, "", False)], seconds=(5, 7))
+    assert gitops.run_gate("db", _issue(), "/x")[0] is True
+    first, second = jr.journal()
+    assert (first["outcome"], first["flaky"], first["stage"]) == ("failed", False, "attempt")
+    assert (second["stage"], second["outcome"], second["flaky"]) == ("rerun", "passed", True)
+    assert second["rerun_of"] == "attempt"
+
+
+def test_gate_scenario_reused_gate(repo, cfg, jr):  # noqa: F811
+    st: dict = {}
+    jr.script([(0, "", False)], seconds=(1,))
+    gitops.run_gate("db", _issue(), str(repo), st=st)
+    gitops.run_gate("db", _issue(), str(repo), st=st)
+    assert len(jr.commands) == 1
+    assert [r["outcome"] for r in jr.journal()] == ["passed", "reused"]
+
+
+def test_gate_scenario_journal_off(jr, cfg):  # noqa: F811
+    gitops.C.general["journal"] = False
+    jr.script([(0, "", False)], seconds=(312,))
+    gitops.run_gate("db", _issue(), "/x", merge=True)
+    assert jr.lines == ["t-1: merge gate started", "t-1: merge gate passed in 312 s"]
+    assert not journal.path().exists()

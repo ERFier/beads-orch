@@ -25,6 +25,7 @@ security_review_role = "security-review"
 # max_replans          = 1    # completed replans per ticket before escalation goes to needs-human
 # max_sendbacks        = 3    # send-backs per ticket before it goes to needs-human
 # wip_limit            = 2    # new work waits while more tickets are in review or merge; 0 = off
+# journal              = true # append each agent run and gate to <data_dir>/runs.jsonl
 
 # Branch prefix by Beads issue type; a label branch:<prefix> overrides it.
 [general.branch_prefixes]
@@ -93,7 +94,8 @@ coauthor = "Claude Opus <noreply@anthropic.com>"
 
 [tools.claude-opus-readonly]
 cmd = ["claude", "-p", "{prompt}", "--model", "opus",
-       "--permission-mode", "acceptEdits", "--allowedTools", "Read,Glob,Grep,Write"]
+       "--permission-mode", "acceptEdits", "--allowedTools", "Read,Glob,Grep,Write",
+       "--disallowedTools", "Bash,Edit,NotebookEdit"]
 add_dir_flag = "--add-dir"
 coauthor = "Claude Opus <noreply@anthropic.com>"
 

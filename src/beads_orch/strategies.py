@@ -2,12 +2,20 @@
 
 from __future__ import annotations
 
+import io
+import json
+import math
+import os
 import re
+import stat
 import zoneinfo
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta
+from pathlib import Path
+from typing import BinaryIO
 
-from . import config, hooks
+from . import config, hooks, util
 from .config import ConfigError
 
 MAX_PAUSE = timedelta(days=8)
@@ -18,6 +26,147 @@ _RESET_RE = re.compile(
 )
 _ZONE_RE = re.compile(r"[A-Za-z_]+(?:/[A-Za-z_+-]+){0,2}")
 _MONTHS = ("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec").split()
+
+
+def _open_regular(path: Path) -> BinaryIO | None:
+    """Open only a regular final component, without following a symlink or blocking."""
+    fd = None
+    try:
+        if not stat.S_ISREG(os.lstat(path).st_mode):
+            return None
+        fd = os.open(
+            path,
+            os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0),
+        )
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        # Callers buffer this raw stream through _LimitedReader to bound read-ahead.
+        stream = os.fdopen(fd, "rb", buffering=0)
+        fd = None  # ownership transferred to stream
+        return stream
+    except OSError:
+        return None
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
+class _LimitedReader(io.RawIOBase):
+    """Limit physical reads before buffering; the caller owns the underlying stream."""
+
+    def __init__(self, stream: BinaryIO, max_bytes: int):
+        self.stream = stream
+        self.remaining = max_bytes
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer: bytearray) -> int:
+        if self.remaining <= 0:
+            return 0
+        data = self.stream.read(min(len(buffer), self.remaining))
+        size = len(data)
+        buffer[:size] = data
+        self.remaining -= size
+        return size
+
+
+def read_jsonl(path: Path, max_bytes: int = 50 * 2**20, max_line: int = 2**20) -> Iterator[dict]:
+    """Yield dictionary records from bounded, untrusted JSONL; unreadable data is skipped."""
+    try:
+        if path.stat().st_size > max_bytes:
+            return
+        stream = _open_regular(path)
+        if stream is None:
+            return
+        with stream, io.BufferedReader(_LimitedReader(stream, max_bytes), 65536) as buffered:
+            remaining = max_bytes
+            discarding = False
+            while remaining > 0:
+                line = buffered.readline(min(max_line + 1, remaining))
+                remaining -= len(line)
+                if not line:
+                    break
+                overlong = len(line) > max_line
+                skip = discarding or overlong
+                discarding = skip and not line.endswith(b"\n")
+                if skip:
+                    continue
+                try:
+                    record = json.loads(line.decode("utf-8"))
+                except (ValueError, RecursionError, UnicodeDecodeError):
+                    continue
+                if isinstance(record, dict):
+                    yield record
+    except OSError:
+        return
+
+
+def claude_slug(cwd: Path) -> str:
+    """Claude Code's project directory name for an absolute working directory."""
+    return re.sub(r"[^A-Za-z0-9]", "-", str(Path(cwd).resolve()))
+
+
+# Reject implausible counts and cap aggregates so untrusted integers remain safe
+# to serialize in the journal and to sum in metrics.
+_MAX_COUNT = 10**15
+
+
+def _count(v: object) -> int | None:
+    return v if isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= _MAX_COUNT else None
+
+
+def _cost(v: object) -> float | None:
+    if not isinstance(v, (int, float)) or isinstance(v, bool) or v < 0:
+        return None
+    try:
+        value = float(v)
+    except OverflowError:
+        return None
+    return value if math.isfinite(value) else None
+
+
+def _model(v: object) -> str | None:
+    return v[:100] if isinstance(v, str) and v != "<synthetic>" else None
+
+
+def _timestamp(v: object) -> datetime | None:
+    if not isinstance(v, str):
+        return None
+    try:
+        value = datetime.fromisoformat(v.removesuffix("Z") + ("+00:00" if v.endswith("Z") else ""))
+    except ValueError:
+        return None
+    return value if value.tzinfo is not None else None
+
+
+_USAGE_COUNTS = ("input", "cached_input", "cache_write", "output")
+
+
+def _sum_usage(
+    rows: Iterator[tuple[object, object]], fields: tuple[str | None, ...]
+) -> dict | None:
+    """Keep only checked counts and model names from tool-specific usage dictionaries."""
+    totals = dict.fromkeys(_USAGE_COUNTS, 0)
+    models = set()
+    found = False
+    for name, usage in rows:
+        if not isinstance(usage, dict):
+            continue
+        for key, field in zip(_USAGE_COUNTS, fields, strict=True):
+            count = _count(usage.get(field) if field is not None else None)
+            if count is not None:
+                totals[key] = min(_MAX_COUNT, totals[key] + count)
+                found = True
+        name = _model(name)
+        if name is not None:
+            models.add(name)
+    if not found:
+        return None
+    return {**totals, "models": sorted(models)[:10], "cost_usd": None}
 
 
 def parse_reset(when: str, now: datetime) -> datetime | None:
@@ -77,6 +226,16 @@ class Strategy:
     def classify(self, stdout: str, stderr: str) -> Failure | None:
         return None
 
+    def transcript(
+        self, session: str | None, cwd: Path, start: datetime, end: datetime
+    ) -> Path | None:
+        """The tool's own record of this run, if it can be named; never created or written."""
+        return None
+
+    def usage(self, transcript: Path, start: datetime, end: datetime) -> dict | None:
+        """Usage of this run read from `transcript` as untrusted data, or None."""
+        return None
+
 
 @hooks.strategy("generic")
 class Generic(Strategy):
@@ -122,6 +281,60 @@ class ClaudeCode(Strategy):
     default_family = "claude"
     sessions = True
 
+    def usage(self, transcript: Path, start: datetime, end: datetime) -> dict | None:
+        lower, upper = start - timedelta(seconds=5), end + timedelta(seconds=5)
+        earliest = None
+        cost = None
+        messages = {}
+        for record in read_jsonl(transcript):
+            if not isinstance(record, dict):
+                continue
+            timestamp = _timestamp(record.get("timestamp"))
+            if timestamp is not None and (earliest is None or timestamp < earliest):
+                earliest = timestamp
+            if record.get("type") == "cost-state":
+                cost = record
+            if record.get("type") != "assistant" or timestamp is None:
+                continue
+            message = record.get("message")
+            if not isinstance(message, dict) or not lower <= timestamp <= upper:
+                continue
+            ident = message.get("id")
+            if isinstance(ident, str) and ident:
+                messages[ident] = (message.get("model"), message.get("usage"))
+        if cost is not None and (earliest is None or earliest >= lower):
+            usage = cost.get("modelUsage")
+            if not isinstance(usage, dict):
+                return None
+            result = _sum_usage(
+                iter(usage.items()),
+                ("inputTokens", "cacheReadInputTokens", "cacheCreationInputTokens", "outputTokens"),
+            )
+            if result is not None:
+                result["cost_usd"] = _cost(cost.get("totalCostUSD"))
+            return result
+        return _sum_usage(
+            iter(messages.values()),
+            (
+                "input_tokens",
+                "cache_read_input_tokens",
+                "cache_creation_input_tokens",
+                "output_tokens",
+            ),
+        )
+
+    def transcript(
+        self, session: str | None, cwd: Path, start: datetime, end: datetime
+    ) -> Path | None:
+        if not session:
+            return None
+        base = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "projects"
+        path = base / claude_slug(cwd) / f"{session}.jsonl"
+        try:
+            return path if stat.S_ISREG(os.lstat(path).st_mode) else None
+        except OSError:
+            return None
+
     def env(self) -> dict[str, str]:
         return {"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"}
 
@@ -147,6 +360,87 @@ class Codex(Strategy):
     default_provider = "openai"
     default_family = "gpt"
     sessions = False
+
+    def usage(self, transcript: Path, start: datetime, end: datetime) -> dict | None:
+        total = None
+        model = None
+        for record in read_jsonl(transcript):
+            if not isinstance(record, dict):
+                continue
+            payload = record.get("payload")
+            if not isinstance(payload, dict):
+                continue
+            if payload.get("type") == "token_count":
+                info = payload.get("info")
+                total = info.get("total_token_usage") if isinstance(info, dict) else None
+            if record.get("type") == "turn_context":
+                model = payload.get("model")
+        result = _sum_usage(
+            iter([(model, total)]), ("input_tokens", "cached_input_tokens", None, "output_tokens")
+        )
+        if result is not None:
+            result["input"] = max(0, result["input"] - result["cached_input"])
+            result["cache_write"] = 0
+        return result
+
+    def transcript(
+        self, session: str | None, cwd: Path, start: datetime, end: datetime
+    ) -> Path | None:
+        base = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "sessions"
+        dates = {t.astimezone(tz).date() for t in (start, end) for tz in (None, UTC)}
+        expected_cwd = str(Path(cwd).resolve())
+        count = 0
+        latest = None
+        chosen = None
+        for day in sorted(dates):
+            directory = base / f"{day.year:04d}" / f"{day.month:02d}" / f"{day.day:02d}"
+            try:
+                with os.scandir(directory) as entries:
+                    for entry in entries:
+                        if not entry.name.endswith(".jsonl"):
+                            continue
+                        count += 1
+                        if count > 1000:
+                            util.log("codex transcript: too many session files")
+                            return None
+                        path = Path(entry.path)
+                        stream = _open_regular(path)
+                        if stream is None:
+                            continue
+                        try:
+                            with (
+                                stream,
+                                io.BufferedReader(
+                                    _LimitedReader(stream, 2**20 + 1), 65536
+                                ) as buffered,
+                            ):
+                                line = buffered.readline(2**20 + 1)
+                            if len(line) > 2**20:
+                                continue
+                            record = json.loads(line.decode("utf-8"))
+                            if not isinstance(record, dict):
+                                continue
+                            timestamp = record.get("timestamp")
+                            if not isinstance(timestamp, str):
+                                continue
+                            first = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+                            if (
+                                first.tzinfo is None
+                                or not start - timedelta(seconds=5) <= first <= end
+                            ):
+                                continue
+                            payload = record.get("payload")
+                            if isinstance(payload, dict):
+                                recorded_cwd = payload.get("cwd")
+                                if isinstance(recorded_cwd, str) and recorded_cwd != expected_cwd:
+                                    continue
+                            if latest is None or first > latest:
+                                latest, chosen = first, path
+                        except (OSError, ValueError, RecursionError, UnicodeDecodeError):
+                            continue
+            except OSError:
+                continue
+        return chosen
 
 
 def provider_of(tool: str) -> str:
