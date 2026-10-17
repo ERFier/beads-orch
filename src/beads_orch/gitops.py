@@ -310,6 +310,13 @@ def _gate_once(
     return r.returncode, r.stdout + r.stderr, setup_failed
 
 
+def probe_gate(db: str, cwd: str, command: str, timeout: int) -> tuple[int | None, bool]:
+    """Run `command` like a gate of repo `db` in `cwd` (ADR-0023 D5); output dropped."""
+    setup = C.repos[db].get("gate_setup", "")
+    rc, _out, setup_failed = _gate_once(db, cwd, setup, command, timeout)
+    return rc, setup_failed
+
+
 _ID_LINE = re.compile(r"^(FAILED|ERROR) (\S+)", re.MULTILINE)
 _ID_OK = re.compile(r"[A-Za-z0-9_./:\[\]-]{1,200}")
 
