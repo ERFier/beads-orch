@@ -395,17 +395,21 @@ func saveDB(db *DB, path string) {
 // ── main ──────────────────────────────────────────────────────────────────────
 
 func main() {
-	bdir := os.Getenv("BEADS_DIR")
-	if bdir == "" {
-		fmt.Fprintln(os.Stderr, "BEADS_DIR not set")
-		exit(1)
-	}
 	// Filter --json from argv, matching the Python fake exactly.
 	args := make([]string, 0, len(os.Args)-1)
 	for _, a := range os.Args[1:] {
 		if a != "--json" {
 			args = append(args, a)
 		}
+	}
+	if len(args) == 1 && args[0] == "version" {
+		fmt.Println("bd version 1.3.1 (fake)")
+		exit(0)
+	}
+	bdir := os.Getenv("BEADS_DIR")
+	if bdir == "" {
+		fmt.Fprintln(os.Stderr, "BEADS_DIR not set")
+		exit(1)
 	}
 	if logPath := os.Getenv("FAKE_BD_LOG"); logPath != "" {
 		log, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
