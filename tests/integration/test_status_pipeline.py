@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
+
+from beads_orch import cli
+from beads_orch.config import C
 
 REPO = "csaf-toolkit"
 HEADERS = ("In review:", "Ready to merge:", "Waiting for an answer:", "Waiting for a repo:")
@@ -131,3 +135,128 @@ def test_running_older_marker(workspace):
 def test_no_running_marker(workspace):
     ws = workspace()
     assert "Running:" not in ws.orch("status")
+
+
+NOW = datetime(2026, 10, 17, 12, 0, tzinfo=UTC)
+
+
+def _row(tid, role=None, labels=(), updated="2026-10-17T10:55:00Z"):
+    lbls = ([f"role:{role}"] if role else []) + list(labels)
+    return {
+        "id": tid,
+        "status": "open",
+        "issue_type": "task",
+        "labels": lbls,
+        "updated_at": updated,
+        "description": "",
+    }
+
+
+def _lines(ws, ready, opened, s=None, limit=None):
+    C.__init__()
+    C.load(ws.sys / "orch.toml")
+    if limit is not None:
+        C.general["wip_limit"] = limit
+    ready_by_db = {REPO: ready}
+    return cli._pipeline_lines(s or {}, NOW, ready_by_db, {REPO: opened})
+
+
+def _flow_rows():
+    reviews = [
+        _row("r1", "review", updated="2026-10-17T10:55:00Z"),
+        _row("r2", "review", updated="2026-10-17T11:30:00Z"),
+    ]
+    news = [
+        _row("n1", "impl-complex", updated="2026-10-15T07:30:00Z"),
+        _row("n2", "impl-complex", updated="2026-10-17T11:00:00Z"),
+        _row("n3", "impl-complex", updated="not a time"),
+    ]
+    waiting = [_row(f"w{i}", labels=["awaiting-review"]) for i in range(3)]
+    return reviews + news, reviews + news + waiting
+
+
+def test_pipeline_summary(workspace):
+    ws = workspace()
+    ready, opened = _flow_rows()
+    lines = _lines(ws, ready, opened, limit=2)
+    assert lines == [
+        "Pipeline: review 2 (oldest 1h05m), rework 0, in flight 0, new 3 (oldest 2d4h)",
+        "3/2 in review or merge, new work held",
+    ]
+
+
+def test_wip_not_held_without_new_work_or_below_limit(workspace):
+    ws = workspace()
+    ready, opened = _flow_rows()
+    lines = _lines(ws, ready[:2], opened, limit=2)
+    assert lines[1] == "3/2 in review or merge"
+    lines = _lines(ws, ready, opened, limit=3)
+    assert lines[1] == "3/3 in review or merge"
+
+
+def test_wip_expedited_new_work_is_not_held(workspace):
+    ws = workspace()
+    ready, opened = _flow_rows()
+    mark = {"db": REPO, "kind": "ticket", "id": "n", "since": "x"}
+    s = {"expedited": [mark | {"id": i} for i in ("n1", "n2", "n3")]}
+    lines = _lines(ws, ready, opened, s, limit=2)
+    assert lines[1] == "3/2 in review or merge"
+    assert lines[2] == "Expedited: n1 (1 open), n2 (1 open), n3 (1 open)"
+
+
+def test_wip_no_limit(workspace):
+    ws = workspace()
+    ready, opened = _flow_rows()
+    assert _lines(ws, ready, opened, limit=0)[1] == "3 in review or merge (no limit)"
+
+
+def test_only_waiting_leaves_pipeline_counts_at_zero(workspace):
+    ws = workspace()
+    _, opened = _flow_rows()
+    waiting = [x for x in opened if x["id"].startswith("w")]
+    lines = _lines(ws, [], waiting, limit=2)
+    assert lines == [
+        "Pipeline: review 0, rework 0, in flight 0, new 0",
+        "3/2 in review or merge",
+    ]
+
+
+def test_nothing_to_report_prints_nothing(workspace):
+    ws = workspace()
+    assert _lines(ws, [], []) == []
+
+
+def test_one_expedited_change(workspace):
+    ws = workspace()
+    opened = [_row(f"x.{i}", "impl-complex") for i in range(4)] + [_row("y.1", "impl-complex")]
+    key = f"{REPO}:openspec/changes/x"
+    s = {
+        "specs": {key: {"tickets": {f"x.{i}": {} for i in range(4)}}},
+        "expedited": [{"db": REPO, "kind": "change", "id": "x", "since": "t"}, "junk"],
+    }
+    lines = _lines(ws, [], opened, s)
+    assert lines == ["Expedited: x (4 open)"]
+
+
+def test_status_prints_the_expedited_line(workspace):
+    ws = workspace()
+    a = _ticket(ws, "role:impl-complex")
+    _state(ws, expedited=[{"db": REPO, "kind": "ticket", "id": a, "since": "t"}])
+    out = ws.orch("status").splitlines()
+    assert f"Expedited: {a} (1 open)" in out
+    assert out.index(f"Expedited: {a} (1 open)") < out.index("Open questions for you: 0")
+
+
+def test_malformed_expedited_state_is_survived(workspace, monkeypatch, tmp_path):
+    ws = workspace()
+    log = tmp_path / "bd.log"
+    monkeypatch.setenv("FAKE_BD_LOG", str(log))
+    _ticket(ws, "role:impl-complex")
+    f = _state(ws, expedited="x")
+    before = f.read_bytes()
+    out = ws.orch("status")
+    assert "Traceback" not in out and "Expedited:" not in out
+    assert "Pipeline: review 0, rework 0, in flight 0, new 1 (oldest" in out
+    assert f.read_bytes() == before
+    verbs = {json.loads(x)["argv"][0] for x in log.read_text().splitlines()}
+    assert verbs <= {"list", "ready", "show", "create"}
