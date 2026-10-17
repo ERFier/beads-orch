@@ -214,9 +214,14 @@ def test_integration_branch_follows_a_base_that_moved(workspace):
 
 
 def _attempts(ws):
-    """Attempts of the open member tickets, by ticket."""
+    """Attempts of the member tickets that were attempted, by ticket (a state entry with
+    0 attempts only means the loop looked at the ticket, which the dispatch order may do)."""
     ids = set(_member_states(ws))
-    return {k: v["attempts"] for k, v in _state(ws)["tickets"].items() if k.split(":")[-1] in ids}
+    return {
+        k: v["attempts"]
+        for k, v in _state(ws)["tickets"].items()
+        if k.split(":")[-1] in ids and v["attempts"]
+    }
 
 
 def _states(ws):
