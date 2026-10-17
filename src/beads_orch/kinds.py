@@ -255,7 +255,7 @@ def process_work(db, i, role, rc, s):
         + ticket_context(db, i, st)
     )
     ok, res, meta = run_agent(
-        db, tool, prompt, path, tid, refs, role=role, attempt=st["attempts"] + 1
+        db, tool, prompt, path, tid, refs, role=role, attempt=st.get("attempts", 0) + 1
     )
     note_run(st, meta)
     if handle_unavailable(db, tid, rc, s, meta, has_result=res is not None):
@@ -485,7 +485,7 @@ def process_review(db, i, role, rc, s):
         rid,
         refs,
         role=role,
-        attempt=tstate(s, db, rid)["attempts"] + 1,
+        attempt=tstate(s, db, rid).get("attempts", 0) + 1,
     )
     note_run(tstate(s, db, rid), meta)
     unavailable = handle_unavailable(db, rid, rc, s, meta, has_result=res is not None)
@@ -618,7 +618,7 @@ def _process_meta(db, i, role, rc, s, kind_name):
         tid,
         keep_role_labels=(kind_name == "replan"),
         role=role,
-        attempt=st["attempts"] + 1,
+        attempt=st.get("attempts", 0) + 1,
     )
     note_run(st, meta)
     if handle_unavailable(db, tid, rc, s, meta, has_result=res is not None):
