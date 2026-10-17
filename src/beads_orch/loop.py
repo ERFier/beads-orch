@@ -213,11 +213,25 @@ def sync_work_packages(s):
         log(f"{sys_tid}: work package finished in {wp['db']}")
 
 
-def notify_human_tasks(s):
-    for db in all_dbs():
-        for r in ready(db):
+def read_ready() -> dict[str, list[dict]]:
+    """`bd ready` of every database, read once per loop pass."""
+    return {db: ready(db) for db in all_dbs()}
+
+
+def _full(db, r):
+    """The ready row itself when it carries the fields the loop reads, else `bd show`."""
+    if "labels" in r and "status" in r and ("issue_type" in r or "type" in r):
+        return r
+    return issue(db, r["id"])
+
+
+def notify_human_tasks(s, ready_by_db: dict[str, list[dict]] | None = None):
+    if ready_by_db is None:
+        ready_by_db = read_ready()
+    for db, rows in ready_by_db.items():
+        for r in rows:
             if (
-                "human-task" in (r.get("labels") or labels(issue(db, r["id"])))
+                "human-task" in (labels(r) if "labels" in r else labels(issue(db, r["id"])))
                 and key(db, r["id"]) not in s["notified"]
             ):
                 notify(
@@ -255,11 +269,14 @@ def next_ticket(
     paused: frozenset[str] = frozenset(),
     paused_until: dict | None = None,
     s: dict | None = None,
+    ready_by_db: dict[str, list[dict]] | None = None,
 ):
-    for db in all_dbs():
+    if ready_by_db is None:
+        ready_by_db = read_ready()
+    for db, rows in ready_by_db.items():
         opened: list[dict] | None = None
-        for r in ready(db):
-            i = issue(db, r["id"])
+        for r in rows:
+            i = _full(db, r)
             if i.get("status", "open") != "open" or HOLD_LABELS & set(labels(i)):
                 continue
             role = role_of(i)
@@ -388,11 +405,12 @@ def run(once=False, max_tickets=None):
             sync_work_packages(s)
             specs.sync_specs(s)
             check_changes(s)
-            notify_human_tasks(s)
             save_state(s)
             _merge_pending_ready(s)
+            ready_by_db = read_ready()
+            notify_human_tasks(s, ready_by_db)
             save_state(s)
-            db, i, role = next_ticket(frozenset(active), paused_until, s)
+            db, i, role = next_ticket(frozenset(active), paused_until, s, ready_by_db)
             if not i:
                 if once or stop_requested[0]:
                     break
