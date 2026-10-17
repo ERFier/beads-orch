@@ -247,6 +247,13 @@ def test_window_scenario(workspace):
 
 def test_empty_journal_scenario(workspace):
     ws = workspace()
+    rc, out = _metrics(ws)
+    assert rc == 0 and "Traceback" not in out
+    assert "No run journal yet (" in out and "runs.jsonl" in out
+
+
+def test_empty_journal_file_prints_zero_totals(workspace):
+    ws = workspace()
     _write(ws, [])
     rc, out = _metrics(ws)
     assert rc == 0 and "Traceback" not in out
