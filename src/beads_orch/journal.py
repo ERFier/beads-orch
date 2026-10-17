@@ -6,6 +6,7 @@ import json
 import math
 import os
 import re
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -240,3 +241,58 @@ def duration_text(seconds: float | None) -> str:
     if s < 3600:
         return f"{s // 60}m{s % 60:02d}s"
     return f"{s // 3600}h{s % 3600 // 60:02d}m"
+
+
+def _num(v: object) -> bool:
+    return isinstance(v, int | float) and not isinstance(v, bool)
+
+
+def summarize(lines: list[dict], key: Callable[[dict], str | None], *, gates: bool) -> list[dict]:
+    """Aggregate journal lines into one row per `key(line)`, sorted by first start."""
+    rows: dict[str, dict] = {}
+    for ln in lines:
+        name = key(ln)
+        if name is None:
+            continue
+        agent = ln.get("type") == "agent"
+        if not agent and not (gates and ln.get("type") == "gate"):
+            continue
+        r = rows.setdefault(
+            name,
+            {
+                "name": name,
+                "runs": 0,
+                "agent_s": 0,
+                "gate_s": 0,
+                "input": 0,
+                "cached_input": 0,
+                "cache_write": 0,
+                "output": 0,
+                "cost_usd": None,
+                "runs_with_usage": 0,
+                "first": None,
+            },
+        )
+        start = ln.get("start")
+        if isinstance(start, str) and (r["first"] is None or start < r["first"]):
+            r["first"] = start
+        dur = ln.get("duration_s")
+        if not agent:
+            if _num(dur):
+                r["gate_s"] += dur
+            continue
+        r["runs"] += 1
+        if _num(dur):
+            r["agent_s"] += dur
+        u = ln.get("usage")
+        if not isinstance(u, dict):
+            continue
+        r["runs_with_usage"] += 1
+        for k in _COUNT_KEYS:
+            v = u.get(k)
+            if isinstance(v, int) and not isinstance(v, bool) and v >= 0:
+                r[k] += v
+        cost = u.get("cost_usd")
+        if _num(cost):
+            r["cost_usd"] = (r["cost_usd"] or 0) + cost
+    return sorted(rows.values(), key=lambda r: (r["first"] is None, r["first"] or "", r["name"]))
