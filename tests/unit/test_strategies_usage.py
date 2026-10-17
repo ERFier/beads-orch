@@ -1,0 +1,430 @@
+from __future__ import annotations
+
+import io
+import json
+import os
+import re
+import stat
+from datetime import UTC, datetime, timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+
+from beads_orch import strategies as s
+
+START = datetime(2026, 10, 17, 12, tzinfo=UTC)
+END = START + timedelta(seconds=30)
+SESSION = str(uuid4())
+
+
+@pytest.fixture(autouse=True)
+def homes(tmp_path, monkeypatch):
+    for name, subdir in [
+        ("HOME", "home"),
+        ("CLAUDE_CONFIG_DIR", "claude"),
+        ("CODEX_HOME", "codex"),
+    ]:
+        monkeypatch.setenv(name, str(tmp_path / subdir))
+
+
+def claude_path(cwd):
+    return (
+        Path(os.environ["CLAUDE_CONFIG_DIR"]) / "projects" / s.claude_slug(cwd) / f"{SESSION}.jsonl"
+    )
+
+
+def codex_dir(day=START):
+    return Path(os.environ["CODEX_HOME"]) / "sessions" / day.strftime("%Y/%m/%d")
+
+
+def write(path, content=b""):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(content)
+    return path
+
+
+def record(timestamp=START, payload=None):
+    if isinstance(timestamp, datetime):
+        timestamp = timestamp.isoformat().replace("+00:00", "Z")
+    return json.dumps({"timestamp": timestamp, "payload": payload}).encode() + b"\n"
+
+
+def lookup(cwd):
+    return s.Codex().transcript(None, cwd, START, END)
+
+
+def test_slug_and_defaults(tmp_path):
+    cwd = tmp_path / ".orch-worktrees" / "beads-orch" / "beads-orch-6in.3"
+    assert s.claude_slug(cwd) == re.sub("[^A-Za-z0-9]", "-", str(cwd.resolve()))
+    assert s.claude_slug(cwd).endswith("-orch-worktrees-beads-orch-beads-orch-6in-3")
+    for strategy in (s.Generic(), s.ClaudeCode(), s.Codex()):
+        assert strategy.usage(tmp_path / "missing", START, END) is None
+    assert s.Generic().transcript(SESSION, cwd, START, END) is None
+
+
+def test_claude_lookup(tmp_path):
+    strategy = s.ClaudeCode()
+    path = claude_path(tmp_path)
+    assert strategy.transcript(None, tmp_path, START, END) is None
+    assert strategy.transcript(SESSION, tmp_path, START, END) is None
+    path.parent.mkdir(parents=True)
+    path.mkdir()
+    assert strategy.transcript(SESSION, tmp_path, START, END) is None
+    path.rmdir()
+    path.write_bytes(b"{}")
+    assert strategy.transcript(SESSION, tmp_path, START, END) == path
+
+
+def test_home_fallbacks(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", "")
+    monkeypatch.delenv("CODEX_HOME")
+    path = Path.home() / ".claude/projects" / s.claude_slug(tmp_path) / f"{SESSION}.jsonl"
+    write(path)
+    assert s.ClaudeCode().transcript(SESSION, tmp_path, START, END) == path
+    path = Path.home() / ".codex/sessions" / START.strftime("%Y/%m/%d") / "a.jsonl"
+    write(path, record())
+    assert lookup(tmp_path) == path
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX special files")
+def test_req114_special_files(tmp_path):
+    path = claude_path(tmp_path)
+    path.parent.mkdir(parents=True)
+    target = write(tmp_path / "target", b"{}\n")
+    path.symlink_to(target)
+    assert s.ClaudeCode().transcript(SESSION, tmp_path, START, END) is None
+    assert s._open_regular(path) is None
+    assert list(s.read_jsonl(path)) == []
+    path.unlink()
+    os.mkfifo(path)
+    assert s.ClaudeCode().transcript(SESSION, tmp_path, START, END) is None
+    assert s._open_regular(path) is None
+    directory = codex_dir()
+    directory.mkdir(parents=True)
+    os.mkfifo(directory / "fifo.jsonl")
+    (directory / "directory.jsonl").mkdir()
+    (directory / "link.jsonl").symlink_to(target)
+    assert lookup(tmp_path) is None
+    good = write(directory / "good.jsonl", record())
+    assert lookup(tmp_path) == good
+
+
+def test_codex_window_cwd_and_latest(tmp_path):
+    directory = codex_dir()
+    early = write(directory / "early.jsonl", record(START - timedelta(seconds=5)))
+    assert lookup(tmp_path) == early
+    chosen = write(directory / "chosen.jsonl", record(START, {"cwd": str(tmp_path.resolve())}))
+    write(directory / "outside.jsonl", record(START - timedelta(seconds=6)))
+    write(directory / "after.jsonl", record(END + timedelta(seconds=1)))
+    write(directory / "other.jsonl", record(END, {"cwd": str(tmp_path / "other")}))
+    write(directory / "ignored.txt", record(END))
+    write(directory / "nested" / "hidden.jsonl", record(END))
+    assert lookup(tmp_path) == chosen
+    chosen.unlink()
+    early.unlink()
+    assert lookup(tmp_path) is None
+
+
+@pytest.mark.parametrize("payload", [None, [], {}, {"cwd": 42}])
+def test_codex_optional_cwd(tmp_path, payload):
+    path = write(codex_dir() / "a.jsonl", record(payload=payload))
+    assert lookup(tmp_path) == path
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        record("2026-10-17T12:00:00"),
+        record("invalid"),
+        record(None),
+        b"[]\n",
+        b"{}\n",
+        b"broken\n",
+        b"\xff\xfe\n",
+        b"[" * 1023 + b"\n",
+        b"9" * 5000 + b"\n",
+        b"x" * (2**20 + 1),
+        b"\n" + record(),
+    ],
+)
+def test_req114_codex_invalid_first_line(tmp_path, content):
+    write(codex_dir() / "a.jsonl", content)
+    assert lookup(tmp_path) is None
+
+
+def test_req114_codex_only_first_line(tmp_path):
+    path = write(codex_dir() / "a.jsonl", record() + record(END))
+    other = write(codex_dir() / "b.jsonl", record(START + timedelta(seconds=1)))
+    assert lookup(tmp_path) == other
+    assert path.read_bytes().endswith(record(END))
+
+
+def test_req114_codex_file_limit(tmp_path, monkeypatch):
+    logs = []
+    monkeypatch.setattr(s.util, "log", logs.append)
+    for index in range(1000):
+        write(codex_dir() / f"{index}.jsonl", record())
+    assert lookup(tmp_path) is not None
+    assert logs == []
+    write(codex_dir() / "1000.jsonl", record())
+    assert lookup(tmp_path) is None
+    assert logs == ["codex transcript: too many session files"]
+
+
+def test_codex_dates_are_local_and_utc_only(tmp_path, monkeypatch):
+    class LocalDateTime(datetime):
+        def astimezone(self, tz=None):
+            return super().astimezone(timezone(timedelta(hours=-8)) if tz is None else tz)
+
+    start = LocalDateTime(2026, 10, 17, 1, tzinfo=UTC)
+    end = LocalDateTime(2026, 10, 18, 2, tzinfo=UTC)
+    calls = []
+    scandir = os.scandir
+
+    def scan(path):
+        calls.append(path)
+        return scandir(path)
+
+    monkeypatch.setattr(s.os, "scandir", scan)
+    path = write(codex_dir(start) / "a.jsonl", record(start))
+    assert s.Codex().transcript(None, tmp_path, start, end) == path
+    assert calls == [codex_dir(datetime(2026, 10, day)) for day in (16, 17, 18)]
+
+
+def test_req114_reader_limits_and_bad_lines(tmp_path):
+    path = write(tmp_path / "data", b"x" * 8192)
+    assert list(s.read_jsonl(path, max_bytes=4096, max_line=1024)) == []
+    path.write_bytes(b"x" * 3072 + b"\n{}\n")
+    assert list(s.read_jsonl(path, max_bytes=4096, max_line=1024)) == [{}]
+    path.write_bytes(b"[" * 1023 + b"\n\xff\xfe\n[1]\nbad\n{}\n")
+    assert list(s.read_jsonl(path, max_bytes=4096, max_line=1024)) == [{}]
+    path.write_bytes(b"9" * 5000 + b"\n{}\n")
+    assert list(s.read_jsonl(path, max_bytes=10000, max_line=6000)) == [{}]
+    assert list(s.read_jsonl(tmp_path / "missing")) == []
+    assert list(s.read_jsonl(tmp_path)) == []
+
+
+def test_req114_reader_line_boundaries(tmp_path):
+    path = write(tmp_path / "data", b" " * 10 + b"\n{}\n")
+    assert list(s.read_jsonl(path, max_line=10)) == [{}]
+    path.write_bytes(b" " * 9 + b"\n{}")
+    assert list(s.read_jsonl(path, max_line=10)) == [{}]
+    path.write_bytes(b"{}\n" * 3)
+    assert list(s.read_jsonl(path, max_bytes=9)) == [{}, {}, {}]
+    assert list(s.read_jsonl(path, max_bytes=0)) == []
+
+
+class Endless(io.BytesIO):
+    def __init__(self):
+        super().__init__()
+        self.total = 0
+        self.sizes = []
+
+    def read(self, size):
+        self.sizes.append(size)
+        self.total += size
+        return b"x" * size
+
+
+def test_req114_reader_growth_budget(tmp_path, monkeypatch):
+    path = write(tmp_path / "data")
+    stream = Endless()
+    monkeypatch.setattr(s, "_open_regular", lambda _: stream)
+    assert list(s.read_jsonl(path, max_bytes=4096, max_line=1024)) == []
+    assert stream.total == 4096
+    assert stream.sizes == [4096]
+    assert stream.closed
+
+
+def test_req114_buffering_caps_raw_reads(tmp_path, monkeypatch):
+    calls = []
+    streams = []
+
+    class CountedFile(io.FileIO):
+        def read(self, size):
+            calls.append(size)
+            return super().read(size)
+
+    def fdopen(fd, mode, buffering):
+        assert mode == "rb"
+        assert buffering == 0
+        stream = CountedFile(fd, mode)
+        streams.append(stream)
+        return stream
+
+    monkeypatch.setattr(s.os, "fdopen", fdopen)
+    path = write(codex_dir() / "large.jsonl", b"x" * (4 * 2**20))
+    assert list(s.read_jsonl(path)) == []
+    # Chunk reads, including EOF, rather than millions of single-byte syscalls.
+    assert len(calls) <= 66
+    assert max(calls) <= 65536
+    calls.clear()
+    assert lookup(tmp_path) is None
+    assert len(calls) <= 18
+    assert sum(calls) == 2**20 + 1
+    assert all(stream.closed for stream in streams)
+
+
+def test_req114_buffered_growth_budget_is_exact(tmp_path, monkeypatch):
+    path = write(tmp_path / "data")
+    stream = Endless()
+    monkeypatch.setattr(s, "_open_regular", lambda _: stream)
+    # Not a multiple of the buffer size: even read-ahead must respect the cap.
+    assert list(s.read_jsonl(path, max_bytes=70001, max_line=1024)) == []
+    assert stream.sizes == [65536, 4465]
+    assert stream.total == 70001
+    assert stream.closed
+
+
+def test_req114_limited_reader_stops_at_budget():
+    with io.BytesIO(b"{}\nextra") as stream:
+        with io.BufferedReader(s._LimitedReader(stream, 3), 65536) as buffered:
+            assert buffered.readline() == b"{}\n"
+            assert buffered.read() == b""
+        assert stream.tell() == 3
+
+
+def fail(*args, **kwargs):
+    raise OSError("unreadable")
+
+
+@pytest.mark.parametrize("operation", ["lstat", "open", "fstat", "fdopen"])
+def test_req114_open_errors_close_descriptor(tmp_path, monkeypatch, operation):
+    path = write(tmp_path / "data")
+    closed = []
+    real_close = os.close
+
+    def close(fd):
+        closed.append(fd)
+        real_close(fd)
+
+    monkeypatch.setattr(s.os, "close", close)
+    monkeypatch.setattr(s.os, operation, fail)
+    assert s._open_regular(path) is None
+    assert len(closed) == (1 if operation in ("fstat", "fdopen") else 0)
+
+
+def test_req114_open_checks_descriptor_and_flags(tmp_path, monkeypatch):
+    path = write(tmp_path / "data")
+    real_open = os.open
+    opened = []
+
+    def tracked_open(path, flags):
+        opened.append(flags)
+        return real_open(path, flags)
+
+    monkeypatch.setattr(s.os, "open", tracked_open)
+    monkeypatch.setattr(s.os, "fstat", lambda _: SimpleNamespace(st_mode=stat.S_IFIFO))
+    assert s._open_regular(path) is None
+    assert opened == [
+        os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    ]
+
+
+def test_req114_reader_open_failure(tmp_path, monkeypatch):
+    path = write(tmp_path / "data")
+    monkeypatch.setattr(s, "_open_regular", lambda _: None)
+    assert list(s.read_jsonl(path)) == []
+
+
+def test_req114_read_errors(tmp_path, monkeypatch):
+    path = write(codex_dir() / "data.jsonl")
+
+    class Broken(io.BytesIO):
+        read = fail
+
+    streams = []
+
+    def broken(_):
+        stream = Broken()
+        streams.append(stream)
+        return stream
+
+    monkeypatch.setattr(s, "_open_regular", broken)
+    assert list(s.read_jsonl(path)) == []
+    assert lookup(tmp_path) is None
+    assert all(stream.closed for stream in streams)
+
+
+def test_req114_reader_stops_at_eof(tmp_path):
+    path = write(tmp_path / "empty")
+    assert list(s.read_jsonl(path)) == []
+    path.write_bytes(b"{}\n")
+    assert list(s.read_jsonl(path)) == [{}]
+
+
+def test_req114_open_cleanup_error(tmp_path, monkeypatch):
+    path = write(tmp_path / "data")
+    real_close = os.close
+
+    def close_then_fail(fd):
+        real_close(fd)
+        raise OSError("close failed")
+
+    monkeypatch.setattr(s.os, "fdopen", fail)
+    monkeypatch.setattr(s.os, "close", close_then_fail)
+    assert s._open_regular(path) is None
+
+
+def test_req114_reader_close_error(tmp_path, monkeypatch):
+    path = write(tmp_path / "data")
+
+    class CloseError(io.BytesIO):
+        def close(self):
+            super().close()
+            raise OSError("close failed")
+
+    stream = CloseError(b"{}\n")
+    monkeypatch.setattr(s, "_open_regular", lambda _: stream)
+    assert list(s.read_jsonl(path)) == [{}]
+    assert stream.closed
+
+
+def test_req114_codex_scandir_iteration_error(tmp_path, monkeypatch):
+    class Entries:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def __iter__(self):
+            raise OSError("iteration failed")
+
+    monkeypatch.setattr(s.os, "scandir", lambda _: Entries())
+    assert lookup(tmp_path) is None
+
+
+def test_req114_codex_scan_limit_across_dates(tmp_path, monkeypatch):
+    logs = []
+    monkeypatch.setattr(s.util, "log", logs.append)
+    end = START + timedelta(days=1)
+    for day in (START, end):
+        for index in range(501):
+            write(codex_dir(day) / f"{index}.jsonl", record())
+    assert s.Codex().transcript(None, tmp_path, START, end) is None
+    assert logs == ["codex transcript: too many session files"]
+
+
+def test_req114_lookup_and_reader_do_not_write_or_open_other_paths(tmp_path, monkeypatch):
+    claude = write(claude_path(tmp_path), b"{}\n")
+    codex = write(codex_dir() / "a.jsonl", record())
+    write(tmp_path / "unrelated.jsonl", record())
+    before = {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+    opened = []
+    real_open = os.open
+
+    def tracked_open(path, flags, *args, **kwargs):
+        assert flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC) == 0
+        opened.append(Path(path))
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(s.os, "open", tracked_open)
+    assert s.ClaudeCode().transcript(SESSION, tmp_path, START, END) == claude
+    assert lookup(tmp_path) == codex
+    assert list(s.read_jsonl(claude)) == [{}]
+    assert opened == [codex, claude]
+    after = {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+    assert after == before
