@@ -94,7 +94,7 @@ def _acquire_lock(path):
 
     The file descriptor stays open for the life of the run (msvcrt on Windows, flock on
     POSIX). Raises SystemExit(2) when another instance holds the lock. The release callable
-    never unlinks the file.
+    clears the holder record but never unlinks the file.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     flags = os.O_RDWR | os.O_CREAT
@@ -179,6 +179,11 @@ def _acquire_lock(path):
         if released[0]:
             return
         released[0] = True
+        # Clear the holder record (keep the file, REQ-7) so the next start sees a clean exit.
+        try:
+            os.ftruncate(fd, 0)
+        except OSError:
+            pass
         if sys.platform == "win32":
             import msvcrt as _msvcrt
 
@@ -208,11 +213,25 @@ def sync_work_packages(s):
         log(f"{sys_tid}: work package finished in {wp['db']}")
 
 
-def notify_human_tasks(s):
-    for db in all_dbs():
-        for r in ready(db):
+def read_ready() -> dict[str, list[dict]]:
+    """`bd ready` of every database, read once per loop pass."""
+    return {db: ready(db) for db in all_dbs()}
+
+
+def _full(db, r):
+    """The ready row itself when it carries the fields the loop reads, else `bd show`."""
+    if "labels" in r and "status" in r and ("issue_type" in r or "type" in r):
+        return r
+    return issue(db, r["id"])
+
+
+def notify_human_tasks(s, ready_by_db: dict[str, list[dict]] | None = None):
+    if ready_by_db is None:
+        ready_by_db = read_ready()
+    for db, rows in ready_by_db.items():
+        for r in rows:
             if (
-                "human-task" in (r.get("labels") or labels(issue(db, r["id"])))
+                "human-task" in (labels(r) if "labels" in r else labels(issue(db, r["id"])))
                 and key(db, r["id"]) not in s["notified"]
             ):
                 notify(
@@ -250,11 +269,14 @@ def next_ticket(
     paused: frozenset[str] = frozenset(),
     paused_until: dict | None = None,
     s: dict | None = None,
+    ready_by_db: dict[str, list[dict]] | None = None,
 ):
-    for db in all_dbs():
+    if ready_by_db is None:
+        ready_by_db = read_ready()
+    for db, rows in ready_by_db.items():
         opened: list[dict] | None = None
-        for r in ready(db):
-            i = issue(db, r["id"])
+        for r in rows:
+            i = _full(db, r)
             if i.get("status", "open") != "open" or HOLD_LABELS & set(labels(i)):
                 continue
             role = role_of(i)
@@ -336,7 +358,14 @@ def run(once=False, max_tickets=None):
         stop_requested[0] = True
         _wake.set()
         tid = _current_tid[0]
-        log(f"stopping after {tid}" if tid else "stopping")
+        # No print here: the handler runs between bytecodes, possibly inside a print/flush of
+        # the same BufferedWriter, which raises "reentrant call". os.write bypasses the buffer.
+        msg = f"stopping after {tid}" if tid else "stopping"
+        line = f"[orch {time.strftime('%H:%M:%S')}] {msg}\n"
+        try:
+            os.write(1, line.encode("utf-8", "replace"))
+        except OSError:
+            pass
 
     signal.signal(signal.SIGINT, _on_interrupt)
     if sys.platform == "win32":
@@ -357,16 +386,18 @@ def run(once=False, max_tickets=None):
         s = load_state()
         running = s.get("running")
         marker_tid = running.get("tid") if isinstance(running, dict) else None
-        if isinstance(running, dict) and isinstance(running.get("pid"), int):
-            if not _pid_alive(running["pid"]):
-                rdb = running.get("db")
-                if marker_tid and rdb:
-                    mi = issue(rdb, marker_tid)
-                    if mi.get("status") != "closed" and not (HOLD_LABELS & set(labels(mi))):
-                        set_status(rdb, marker_tid, "open")
-                        log(f"recovered interrupted run: {marker_tid}")
-                s.pop("running", None)
-                save_state(s)
+        if isinstance(running, dict):
+            # We hold the lock and only the lock holder writes the marker, so it is stale.
+            # The PID is kept for diagnosis only: PIDs are reused, so it proves nothing.
+            rdb = running.get("db")
+            if marker_tid and rdb:
+                mi = issue(rdb, marker_tid)
+                if mi.get("status") != "closed" and not (HOLD_LABELS & set(labels(mi))):
+                    set_status(rdb, marker_tid, "open")
+                    pid = running.get("pid")
+                    log(f"recovered interrupted run: {marker_tid} (marker pid {pid})")
+            s.pop("running", None)
+            save_state(s)
         for odb, otid in _orphaned_in_progress(skip_tid=marker_tid):
             log(f"possibly orphaned in_progress: {otid} ({odb})")
 
@@ -381,11 +412,12 @@ def run(once=False, max_tickets=None):
             sync_work_packages(s)
             specs.sync_specs(s)
             check_changes(s)
-            notify_human_tasks(s)
             save_state(s)
             _merge_pending_ready(s)
+            ready_by_db = read_ready()
+            notify_human_tasks(s, ready_by_db)
             save_state(s)
-            db, i, role = next_ticket(frozenset(active), paused_until, s)
+            db, i, role = next_ticket(frozenset(active), paused_until, s, ready_by_db)
             if not i:
                 if once or stop_requested[0]:
                     break
@@ -396,15 +428,17 @@ def run(once=False, max_tickets=None):
                 break
             rc = C.roles[role]
             proc = KINDS.get(rc.get("kind", ""))
-            s["running"] = {
-                "db": db,
-                "tid": i["id"],
-                "pid": os.getpid(),
-                "started": time.strftime("%Y-%m-%dT%H:%M:%S"),
-            }
-            save_state(s)
             _current_tid[0] = i["id"]
             try:
+                # Inside the try so a second interrupt right after the marker is written still
+                # restores the ticket and exits 130.
+                s["running"] = {
+                    "db": db,
+                    "tid": i["id"],
+                    "pid": os.getpid(),
+                    "started": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                }
+                save_state(s)
                 if not proc:
                     needs_human(db, i["id"], f"no processor for kind {rc.get('kind')!r}")
                 else:

@@ -37,7 +37,7 @@ Add a new dated section with the tables and what changed; keep the older ones.
 - **Between runs (h):** an epic's wall time in which none of its agent runs was active: orch's own work (attempt gate, merge gate, merges, archive), waiting for answers or approval, pauses and a stopped orch. orch does not log which.
 - **merges, gate_flaky, gate_skipped, sent_back, changes_requested, questions, defects_reported:** counts of orch's log lines per epic from `--orch-log` (`merged into`, `gate flaky`, `gate skipped`, `sent back`, `review requests changes`, `waiting for an answer`, `defects reported`). Empty without `--orch-log`; older epics show 0 when their lines are no longer in the saved copy.
 
-## Snapshot 2026-10-15 (orch 0.9.0, sendback-integrity built)
+## Snapshot 2026-10-15 evening (orch 0.10.0; sendback-integrity and change-integration built)
 
 ### By epic
 
@@ -59,6 +59,7 @@ Add a new dated section with the tables and what changed; keep the older ones.
 | beads-orch-79i | Let roles list several tools and add a codex strategy | 2026-10-14 | 6.4 | 4.7 | 23 | 66 | 2 | 10 | 15/23 | 1.43 | 1.17 | 1.7 | 2.6 | 42% | 0 | 23.88 | 0.36 | 66/66 | 24 | 10 | 0 | 3 | 3 | 2 | 2 |
 | beads-orch-8ws | Let agents without a shell write their result file | 2026-10-14 | 3.3 | 2.2 | 10 | 19 | 0 | 0 | 10/10 | 1.0 | 0.8 | 1.1 | 6.3 | 63% | 0 | 9.53 | 0.15 | 19/19 | 11 | 7 | 0 | 0 | 0 | 0 | 0 |
 | beads-orch-fiz | Bound send-backs and keep ticket branches on the curren | 2026-10-14 | 10.1 | 5.1 | 23 | 57 | 0 | 9 | 19/23 | 1.39 | 1.04 | 4.9 | 5.6 | 29% | 4 | 27.56 | 0.41 | 57/57 | 24 | 0 | 0 | 0 | 4 | 0 | 1 |
+| beads-orch-w9b | Integrate changes on one branch and merge outside the c | 2026-10-15 | 10.3 | 6.3 | 24 | 73 | 0 | 18 | 11/24 | 1.75 | 1.25 | 4.0 | 6.5 | 59% | 0 | 34.24 | 0.58 | 73/73 | 25 | 0 | 0 | 1 | 8 | 0 | 2 |
 
 ### By day of first run
 
@@ -73,31 +74,31 @@ Add a new dated section with the tables and what changed; keep the older ones.
 | 2026-10-12 | 50 | 118 | 0 | 12 | 41/50 | 1.24 | 1.02 | 5.6 | 3.0 | 62% | 0 | 48.82 | 0.74 | 118/118 |
 | 2026-10-13 | 12 | 59 | 0 | 23 | 8/12 | 2.92 | 2.42 | 3.4 | 7.3 | 68% | 0 | 22.1 | 0.31 | 59/59 |
 | 2026-10-14 | 40 | 111 | 2 | 10 | 32/40 | 1.25 | 1.02 | 5.7 | 3.3 | 42% | 2 | 44.5 | 0.66 | 111/111 |
-| 2026-10-15 | 22 | 56 | 0 | 9 | 18/22 | 1.41 | 1.09 | 4.9 | 5.7 | 30% | 4 | 25.94 | 0.39 | 56/56 |
+| 2026-10-15 | 46 | 130 | 0 | 27 | 29/46 | 1.59 | 1.17 | 8.9 | 6.0 | 42% | 4 | 61.33 | 0.98 | 130/130 |
 
 ### By tool and model
 
 | tool_model | runs | avg_min | cost_per_run | output_ktok_per_run | input_mtok_per_run | cache_hit | test_min_per_run |
 |---|---|---|---|---|---|---|---|
 | claude-opus (claude-opus-4-8) | 115 | 5.2 |  | 14.7 | 0.86 | 92% | 0.9 |
-| claude-opus (claude-opus-5-5) | 256 | 2.6 | 0.67 | 8.7 | 0.63 | 92% | 1.0 |
+| claude-opus (claude-opus-5-5) | 286 | 2.6 | 0.69 | 9.0 | 0.65 | 92% | 1.0 |
 | claude-opus (no-reply) | 30 | 1.1 |  | 0.0 | 0.0 | 0% | 0.0 |
 | claude-opus-readonly (claude-opus-4-8) | 2 | 1.9 |  | 7.7 | 0.25 | 87% | 0.0 |
 | claude-opus-readonly (claude-opus-5-5) | 9 | 1.1 | 0.4 | 6.2 | 0.41 | 94% | 0.0 |
 | claude-sonnet (claude-opus-4-8+claude-sonnet-4-6) | 1 | 29.2 |  | 135.9 | 10.99 | 95% | 45.2 |
 | claude-sonnet (claude-sonnet-4-6) | 152 | 12.0 |  | 19.5 | 1.45 | 96% | 5.4 |
-| claude-sonnet (claude-sonnet-5-5) | 319 | 4.6 | 0.24 | 4.8 | 0.52 | 93% | 3.3 |
+| claude-sonnet (claude-sonnet-5-5) | 358 | 4.6 | 0.24 | 5.0 | 0.53 | 93% | 3.3 |
 | claude-sonnet (no-reply) | 20 | 7.6 |  | 0.0 | 0.0 | 0% | 0.0 |
-| codex (gpt-6.1-sol) | 4 | 7.5 |  | 6.2 | 1.57 | 97% | 0.0 |
+| codex (gpt-6.1-sol) | 9 | 4.3 |  | 4.8 | 0.96 | 96% | 0.0 |
 
 ### By run kind
 
 | kind | runs | avg_min | test_min_per_run | cost_per_run |
 |---|---|---|---|---|
-| impl | 459 | 7.4 | 3.8 | 0.26 |
-| review | 351 | 2.6 | 1.3 | 0.37 |
-| plan | 37 | 5.9 | 0.1 | 1.84 |
-| arch | 53 | 4.9 | 1.5 | 1.24 |
+| impl | 498 | 7.2 | 3.8 | 0.26 |
+| review | 381 | 2.5 | 1.2 | 0.38 |
+| plan | 39 | 6.0 | 0.1 | 1.87 |
+| arch | 56 | 5.1 | 1.6 | 1.3 |
 
 ### Most runs per ticket
 
@@ -121,6 +122,8 @@ Add a new dated section with the tables and what changed; keep the older ones.
 - **No flaky gate:** 24 merges of `fiz`, 0 `gate flaky` (`8ws`: 7 of 11, `79i`: 10 of 24). The two REQ-66 tests were the cause, and `m0v` removed it.
 - **No send-back:** 0 `sent back` in `fiz` (`79i` 3, `4ie` 17). 19/23 first time right. The retries were 4 requested changes and 1 tester-found defect (`fiz.21` → `fiz.32`).
 - **The network outage was handled, but still cost time.** Between 02:49 and 05:16, four runs of `fiz.22` ended with `API Error: Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED)`. orch classified each as `network` (pattern added in `4ie.88`) and paused `anthropic` for 1, 2, 5 and 15 minutes. It counted no attempt, added no `needs-human`, and continued on its own at 05:16. Each of those runs waited about 30 minutes inside Claude Code before printing the message. They appear as the 4 `no_reply` runs and about 2 of the 4.9 agent hours, and they explain most of the 10.1 h of wall time. Notes on `beads-orch-igz`.
+- **`w9b` (change-integration, built on 0.9.0):** 24 work tickets, 73 runs, 4.0 agent hours, about $34, 10.3 h wall (6.3 h of it between runs). Still no flaky gate (0 of 25 merges), and 1 send-back. But only 11/24 tickets were first time right, the lowest of the recent changes. It had 8 rounds of requested changes and 2 tester-found defects (`w9b.42`, `w9b.45`, both in the 0.10.0 changelog). Merge plumbing (`commit-tree`, compare-and-swap ref updates, fast-forward of a checked-out target) and the change merge are harder to get right in one pass than the earlier changes. The test share rose to 59%: reviews and testers built git fixtures.
+- **No question, pause or `needs-human` between 10:27 and 21:16.** So the Write-tool answer path of 0.8.1 has still not been used (`u2x`, `4u2` stay open).
 - **Wall time is still mostly orch:** 5.1 h between runs out of 10.1 h, for 24 merges. The suite has grown to 1937 tests, about 12 min per merge gate. `beads-orch-2y9` (test tiers, parallel suite) is the lever.
 - **Test share fell to 29–30%** (`79i` 42%, `8ws` 63%).
 

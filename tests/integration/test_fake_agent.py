@@ -1,0 +1,162 @@
+"""The fake agent's session flags (--session-id / --resume)."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import uuid
+from pathlib import Path
+
+FAKE = str(Path(__file__).parents[1] / "fakes" / "agent")
+STORE = Path(tempfile.gettempdir()) / "orch-fake-sessions"
+
+
+def run(*args: str) -> subprocess.CompletedProcess[str]:
+    env = {**os.environ, "ORCH_TICKET": "t-1", "ORCH_DB": "db"}
+    return subprocess.run(
+        [sys.executable, FAKE, *args], env=env, capture_output=True, text=True, check=False
+    )
+
+
+def sid() -> str:
+    return "test-" + uuid.uuid4().hex
+
+
+def test_session_id_stores_prompt():
+    s = sid()
+    try:
+        r = run("-p", "mystery role\nmore", "--session-id", s)
+        assert r.returncode == 1 and "UNHANDLED: mystery role" in r.stdout
+        assert (STORE / s).read_text(encoding="utf-8") == "mystery role\nmore"
+    finally:
+        (STORE / s).unlink(missing_ok=True)
+
+
+def test_resume_reloads_stored_prompt():
+    s = sid()
+    try:
+        run("-p", "mystery role\nmore", "--session-id", s)
+        r = run("-p", "continue", "--resume", s)
+        assert "UNHANDLED: mystery role" in r.stdout
+    finally:
+        (STORE / s).unlink(missing_ok=True)
+
+
+def test_resume_unknown_session():
+    s = sid()
+    r = run("--resume", s, "-p", "continue")
+    assert r.returncode == 1
+    assert f"fake agent: unknown session {s}" in r.stderr
+
+
+def test_no_flags_writes_nothing():
+    s = sid()
+    r = run("-p", "mystery role")
+    assert r.returncode == 1
+    assert not (STORE / s).exists()
+    assert not any(STORE.glob("*")) or all(p.name != s for p in STORE.iterdir())
+
+
+ANSWERER = "You answer a question for the team.\nFAKE_RESULT_DIRECT\n"
+CONTINUE = "write the JSON object with your file-writing tool to {path}, and end."
+REPAIR = "or replace the file {path} with your file-writing tool"
+
+
+def run_direct(tmp_path: Path, *args: str) -> tuple[subprocess.CompletedProcess[str], Path]:
+    """Run the fake with an `orch-agent` stub on PATH that records its calls."""
+    bindir = tmp_path / "bin"
+    bindir.mkdir(exist_ok=True)
+    calls = tmp_path / "calls"
+    stub = bindir / "orch-agent"
+    stub.write_text(f'#!/bin/sh\necho "$@" >> {calls}\ncat >/dev/null\n', encoding="utf-8")
+    stub.chmod(0o755)
+    env = {
+        **os.environ,
+        "ORCH_TICKET": "t-1",
+        "ORCH_DB": "db",
+        "PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}",
+    }
+    env.pop("ORCH_RESULT_FILE", None)
+    r = subprocess.run(
+        [sys.executable, FAKE, *args], env=env, capture_output=True, text=True, check=False
+    )
+    return r, calls
+
+
+def test_direct_continue_wording_writes_file(tmp_path):
+    target = tmp_path / ".orch-result.json"
+    r, calls = run_direct(tmp_path, "-p", ANSWERER + CONTINUE.format(path=target))
+    assert r.returncode == 0, r.stderr
+    assert json.loads(target.read_text(encoding="utf-8"))["status"] == "done"
+    assert not calls.exists()
+
+
+def test_direct_resume_repair_message_wins_over_stored_prompt(tmp_path):
+    stored = tmp_path / "old" / ".orch-result.json"
+    new = tmp_path / ".orch-result.json"
+    (tmp_path / "old").mkdir()
+    s = sid()
+    try:
+        run_direct(
+            tmp_path, "-p", ANSWERER + CONTINUE.format(path=stored) + "\n", "--session-id", s
+        )
+        stored.unlink(missing_ok=True)
+        r, calls = run_direct(tmp_path, "-p", REPAIR.format(path=new), "--resume", s)
+        assert r.returncode == 0, r.stderr
+        assert new.exists() and not stored.exists()
+        assert not calls.exists()
+    finally:
+        (STORE / s).unlink(missing_ok=True)
+
+
+def test_direct_previous_run_section(tmp_path):
+    first = tmp_path / "first" / ".orch-result.json"
+    last = tmp_path / ".orch-result.json"
+    (tmp_path / "first").mkdir()
+    prompt = (
+        ANSWERER
+        + CONTINUE.format(path=first)
+        + "\n\n## Previous run\n\n"
+        + CONTINUE.format(path=last)
+    )
+    r, calls = run_direct(tmp_path, "-p", prompt)
+    assert r.returncode == 0, r.stderr
+    assert last.exists() and not first.exists()
+    assert not calls.exists()
+
+
+def test_direct_backticked_path_wordings(tmp_path):
+    for i, wording in enumerate(
+        (
+            "write the same JSON object with your file-writing tool directly to `{path}` instead",
+            "write this JSON object with your file-writing tool to `{path}` (create the file",
+        )
+    ):
+        d = tmp_path / str(i)
+        d.mkdir()
+        target = d / ".orch-result.json"
+        r, calls = run_direct(d, "-p", ANSWERER + wording.format(path=target))
+        assert r.returncode == 0, r.stderr
+        assert target.exists()
+        assert not calls.exists()
+
+
+def test_direct_without_path_exits_zero_and_writes_nothing(tmp_path):
+    r, calls = run_direct(tmp_path, "-p", ANSWERER)
+    assert r.returncode == 0
+    assert "fake agent: no result path in the prompt" in r.stderr
+    assert not calls.exists()
+    assert not list(tmp_path.rglob("*.orch-result.json"))
+
+
+def test_marker_absent_calls_orch_agent(tmp_path):
+    target = tmp_path / ".orch-result.json"
+    r, calls = run_direct(
+        tmp_path, "-p", "You answer a question for the team.\n" + CONTINUE.format(path=target)
+    )
+    assert r.returncode == 0, r.stderr
+    assert calls.read_text(encoding="utf-8").strip() == "result"
+    assert not target.exists()
