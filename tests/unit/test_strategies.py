@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import dataclasses
-import time
 import zoneinfo
 from datetime import UTC, datetime, timedelta
 
@@ -9,6 +8,7 @@ import pytest
 
 from beads_orch import hooks
 from beads_orch.strategies import Failure, Generic, Strategy, parse_reset
+from tests.linearity import assert_linear, assert_not_slower
 
 
 def test_generic_registered():
@@ -217,18 +217,21 @@ def test_parse_reset_non_tzif_file(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("when", "limit"),
-    [
-        ("1" * 60, 0.01),
-        ("Oct " + "1" * 56, 0.01),
-        ("4:20pm (" + "A/" * 26 + ")", 0.01),
-        ("1" * 10**6, 1.0),
-    ],
+    "when",
+    ["1" * 60, "Oct " + "1" * 56, "4:20pm (" + "A/" * 26 + ")"],
+    ids=["digits", "oct", "zone"],
 )
-def test_parse_reset_long_input_fast(when, limit):
-    start = time.process_time()
-    assert parse_reset(when, _utc(2026, 10, 12)) is None
-    assert time.process_time() - start < limit
+def test_parse_reset_crafted_input_fast(when):
+    now = _utc(2026, 10, 12)
+    out = assert_not_slower(
+        lambda: parse_reset(when, now), lambda: parse_reset("4:20pm (Europe/Berlin)", now)
+    )
+    assert out is None
+
+
+def test_parse_reset_long_input_fast():
+    now = _utc(2026, 10, 12)
+    assert assert_linear(lambda w: parse_reset(w, now), lambda n: "1" * n, 10**5, 10**6) is None
 
 
 SESSION = "You've hit your session limit · resets 4:20pm (Europe/Berlin)"
@@ -334,19 +337,16 @@ def test_claude_code_detail_capped(cc):
     assert sanitise("a\tb‮\x85") == "a b  "
 
 
-def _fast(cc, text, want):
-    t = time.process_time()
-    f = cc.classify(text, "")
-    assert time.process_time() - t < 5
+def _fast(cc, make, want):
+    f = assert_linear(lambda text: cc.classify(text, ""), make, 10**5, 10**6)
     assert (f.cls if f else None) == want
 
 
 def test_claude_code_req66_fast(cc):
-    n = 10**6
-    _fast(cc, "You've hit your session limit · resets " + "a" * n, None)
-    _fast(cc, "API Error: The socket connection was closed unexpectedly." + "a" * n, None)
-    _fast(cc, "\n".join([SESSION] * n), None)
-    _fast(cc, "\n".join([" "] * n + [SESSION]), "quota")
+    _fast(cc, lambda n: "You've hit your session limit · resets " + "a" * n, None)
+    _fast(cc, lambda n: "API Error: The socket connection was closed unexpectedly." + "a" * n, None)
+    _fast(cc, lambda n: "\n".join([SESSION] * n), None)
+    _fast(cc, lambda n: "\n".join([" "] * n + [SESSION]), "quota")
 
 
 def test_claude_code_command(cc):

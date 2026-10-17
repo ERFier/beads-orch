@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import time
-
 import pytest
 
 from beads_orch import specs
@@ -12,6 +10,7 @@ from beads_orch.specs import (
     recorded_tasks,
     tasks_line,
 )
+from tests.linearity import assert_linear
 
 OS = {"1.1", "1.2", "2.3"}
 
@@ -46,11 +45,13 @@ def test_unknown_id_is_named():
 
 
 def test_parse_is_linear_and_quotes_safely():
-    start = time.process_time()
-    with pytest.raises(TasksLineError) as e:
-        parse_tasks_line("1.1 " * 10_000 + "\x1b[2J", OS)
-    assert time.process_time() - start < 1
-    assert "\x1b" not in str(e.value)
+    def run(line):
+        with pytest.raises(TasksLineError) as e:
+            parse_tasks_line(line, OS)
+        return str(e.value)
+
+    msg = assert_linear(run, lambda n: "1.1 " * n + "\x1b[2J", 10_000, 100_000)
+    assert "\x1b" not in msg
 
 
 def test_quote_line():

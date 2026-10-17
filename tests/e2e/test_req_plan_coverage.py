@@ -8,12 +8,12 @@ from __future__ import annotations
 
 import json
 import re
-import time
 
 import pytest
 
 from beads_orch import specs
 from tests.e2e.test_openspec import CHANGE, TASKS, add_change, git, plan_state
+from tests.linearity import assert_linear
 
 KEY = f"csaf-toolkit:{CHANGE}"
 KNOWN = {"1.1": "a", "1.2": "b", "2.1": "c", "2.3": "d"}
@@ -184,11 +184,16 @@ def test_req35_d_epic_with_a_line_sends_the_plan_back(workspace, monkeypatch):
 def test_req35_e_long_line_with_control_characters_is_cut(workspace, tmp_path):
     line = "1.1 " * 2500 + "\x1b[2J"
     assert len(line) > 10000
-    t0 = time.process_time()
+
+    def run(text):
+        with pytest.raises(specs.TasksLineError) as e:
+            specs.parse_tasks_line(text, KNOWN)
+        return str(e.value), specs.quote_line(text)
+
+    msg, quoted = assert_linear(run, lambda n: "1.1 " * n + "\x1b[2J", 2500, 25000)
     with pytest.raises(specs.TasksLineError) as err:
         specs.parse_tasks_line(line, KNOWN)
-    quoted = specs.quote_line(line)
-    assert time.process_time() - t0 < 1
+    assert "\x1b" not in msg
     assert len(quoted) <= 200 and "\x1b" not in quoted and "\x1b" not in str(err.value)
 
     ws = workspace()

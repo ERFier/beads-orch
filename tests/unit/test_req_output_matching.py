@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import time
 import zoneinfo
 from datetime import UTC, datetime, timedelta
 
@@ -10,6 +9,7 @@ import pytest
 
 from beads_orch import strategies
 from beads_orch.strategies import ClaudeCode, Generic, parse_reset, sanitise
+from tests.linearity import assert_linear, assert_not_slower
 
 SESSION = "You've hit your session limit · resets 4:20pm (Europe/Berlin)"
 WEEKLY = "You've hit your weekly limit · resets Oct 11, 12pm (Europe/Berlin)"
@@ -27,11 +27,9 @@ def fixed_clock(monkeypatch):
     monkeypatch.setattr(strategies, "now_utc", lambda: NOW)
 
 
-def timed(fn, limit):
-    t0 = time.process_time()
-    out = fn()
-    assert time.process_time() - t0 < limit
-    return out
+def _linear(make):
+    cc = ClaudeCode()
+    return assert_linear(lambda out: cc.classify(out, ""), make, 10**5, 10**6)
 
 
 # REQ-65
@@ -67,23 +65,20 @@ def test_req65_c_stderr_ignored_and_generic_never(lit, cls):
 
 
 def test_req66_a_huge_when_is_none():
-    out = "You've hit your session limit · resets " + "a" * 10**6
-    assert timed(lambda: ClaudeCode().classify(out, ""), 5) is None
+    assert _linear(lambda n: "You've hit your session limit · resets " + "a" * n) is None
 
 
 def test_req66_b_huge_network_tail_is_none():
-    out = "API Error: The socket connection was closed unexpectedly." + "a" * 10**6
-    assert timed(lambda: ClaudeCode().classify(out, ""), 5) is None
+    out = lambda n: "API Error: The socket connection was closed unexpectedly." + "a" * n  # noqa: E731
+    assert _linear(out) is None
 
 
 def test_req66_c_many_lines_is_none():
-    out = (SESSION + "\n") * 10**6
-    assert timed(lambda: ClaudeCode().classify(out, ""), 5) is None
+    assert _linear(lambda n: (SESSION + "\n") * n) is None
 
 
 def test_req66_d_many_blank_lines_then_literal():
-    out = "\n" * 10**6 + SESSION
-    f = timed(lambda: ClaudeCode().classify(out, ""), 5)
+    f = _linear(lambda n: "\n" * n + SESSION)
     assert f is not None
     assert f.cls == "quota"
 
@@ -94,7 +89,10 @@ def test_req66_d_many_blank_lines_then_literal():
     ids=["digits", "oct", "zone"],
 )
 def test_req66_e_parse_reset_crafted_when(when):
-    assert timed(lambda: parse_reset(when, NOW), 0.05) is None
+    out = assert_not_slower(
+        lambda: parse_reset(when, NOW), lambda: parse_reset("4:20pm (Europe/Berlin)", NOW)
+    )
+    assert out is None
 
 
 # REQ-67
