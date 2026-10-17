@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import NamedTuple
 
 from .config import key, root_of
@@ -71,3 +73,47 @@ def order(
 ) -> list[Candidate]:
     """Return a new list ordered by stage, then position in bd ready."""
     return sorted(rows, key=lambda c: (stage(c, s, open_rows), c.index))
+
+
+_CHANGE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
+
+
+def check_change_name(name: str) -> str:
+    """Return a valid OpenSpec change name unchanged, else raise ValueError."""
+    if (
+        not isinstance(name, str)
+        or not _CHANGE_NAME.fullmatch(name)
+        or ".." in name
+        or name == "archive"
+    ):
+        raise ValueError(f"invalid change name: {name!r}")
+    return name
+
+
+def one_line(text: str, n: int = 80) -> str:
+    """Return the first line of untrusted text, made printable and cut to n characters."""
+    if text is None:
+        return ""
+    lines = str(text).splitlines()
+    first = lines[0] if lines else ""
+    return "".join(ch if ch.isprintable() else "?" for ch in first)[:n]
+
+
+def age_text(ts: str | None, now: datetime) -> str:
+    """Format now - ts as <m>m, <h>h<mm>m or <d>d<h>h; ? when ts is missing or unparseable."""
+    if not ts or not isinstance(ts, str):
+        return "?"
+    try:
+        then = datetime.fromisoformat(ts.strip())
+    except ValueError:
+        return "?"
+    if then.tzinfo is None:
+        then = then.replace(tzinfo=UTC)
+    minutes = max(0, int((now - then).total_seconds() // 60))
+    if minutes < 60:
+        return f"{minutes}m"
+    hours, mm = divmod(minutes, 60)
+    if hours < 24:
+        return f"{hours}h{mm:02d}m"
+    days, h = divmod(hours, 24)
+    return f"{days}d{h}h"
