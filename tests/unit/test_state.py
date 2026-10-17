@@ -244,3 +244,68 @@ def test_save_state_paused_merges_per_provider(st):
 def test_old_state_without_paused_loads_unchanged(st):
     (st / "state.json").write_text(json.dumps({"tickets": {"k": 1}}), encoding="utf-8")
     assert "paused" not in load_state()
+
+
+# ------------------------------------------------------------------ expedited and running marker
+
+_M1 = {"db": "a", "kind": "change", "id": "x", "since": "2026-10-17T10:00:00+00:00"}
+_M2 = {"db": "a", "kind": "ticket", "id": "a-1", "since": "2026-10-17T10:01:00+00:00"}
+_M3 = {"db": "b", "kind": "ticket", "id": "b-7", "since": "2026-10-17T10:02:00+00:00"}
+
+
+def _write(st, data):
+    (st / "state.json").write_text(json.dumps(data), encoding="utf-8")
+
+
+def _disk(st):
+    return json.loads((st / "state.json").read_text(encoding="utf-8"))
+
+
+def test_state_without_expedited_loads(st):
+    _write(st, {"tickets": {"k": 1}})
+    s = load_state()
+    assert "expedited" not in s
+    assert (s.get("expedited") or []) == []
+
+
+def test_expedited_marks_keep_order(st):
+    s = load_state()
+    s["expedited"] = [dict(_M1), dict(_M2)]
+    save_state(s)
+    s = load_state()
+    assert s["expedited"] == [_M1, _M2]
+    s["expedited"].append(dict(_M3))
+    save_state(s)
+    assert load_state()["expedited"] == [_M1, _M2, _M3]
+    assert _disk(st)["expedited"] == [_M1, _M2, _M3]
+
+
+@pytest.mark.parametrize("value", ["x", [1, {}, {"db": "a"}], None])
+def test_req108_malformed_expedited_loads(st, value):
+    _write(st, {"expedited": value})
+    s = load_state()
+    assert s["expedited"] == value
+
+
+def test_expedited_concurrent_change_s_wins(st, capsys):
+    s1 = load_state()
+    s2 = load_state()
+    s1["expedited"] = [dict(_M1)]
+    s2["expedited"] = [dict(_M2)]
+    save_state(s1)
+    save_state(s2)
+    assert _disk(st)["expedited"] == [_M2]
+    assert "state: concurrent change to 'expedited'; s wins" in capsys.readouterr().out
+
+
+def test_running_marker_without_step_loads(st):
+    marker = {"db": "a", "tid": "a-1", "pid": 1, "started": "2026-10-17T10:00:00"}
+    _write(st, {"running": marker})
+    s = load_state()
+    assert s["running"].get("step") is None
+    assert s["running"].get("merging") is None
+    s["running"] = {**marker, "step": "merge", "merging": "a-1"}
+    save_state(s)
+    got = load_state()["running"]
+    assert got["step"] == "merge" and got["merging"] == "a-1"
+    assert got["tid"] == "a-1" and got["pid"] == 1
