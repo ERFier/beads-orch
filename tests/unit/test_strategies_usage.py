@@ -12,6 +12,7 @@ from uuid import uuid4
 
 import pytest
 
+from beads_orch import journal
 from beads_orch import strategies as s
 
 START = datetime(2026, 10, 17, 12, tzinfo=UTC)
@@ -676,3 +677,59 @@ def test_req114_reader_records_are_checked(tmp_path, monkeypatch, strategy):
     # Defensive checks also keep an overridden reader from leaking non-dicts.
     monkeypatch.setattr(s, "read_jsonl", lambda _: iter([None, [], "text"]))
     assert strategy.usage(tmp_path / "unused", START, END) is None
+
+
+@pytest.mark.parametrize("source", ["assistant", "cost-state", "codex"])
+def test_req114_oversized_counts_remain_serializable(tmp_path, source):
+    huge = int("9" * 4300)
+    if source == "assistant":
+        rows = [
+            assistant(ident, usage={"input_tokens": 1, "output_tokens": huge})
+            for ident in ("one", "two")
+        ]
+        strategy = s.ClaudeCode()
+        wanted = expected(input=2, models=["claude"])
+    elif source == "cost-state":
+        rows = [cost_row({name: {"inputTokens": 1, "outputTokens": huge} for name in ("a", "b")})]
+        strategy = s.ClaudeCode()
+        wanted = expected(input=2, models=["a", "b"], cost_usd=1.87)
+    else:
+        rows = [token_row({"input_tokens": huge, "cached_input_tokens": huge, "output_tokens": 1})]
+        strategy = s.Codex()
+        wanted = expected(output=1)
+    path = transcript_rows(tmp_path, *rows)
+    result = strategy.usage(path, START, END)
+    assert result == wanted
+    cleaned = journal.clean_usage(result)
+    assert cleaned == wanted
+    assert json.loads(json.dumps(cleaned)) == wanted
+
+
+@pytest.mark.parametrize(
+    "value,accepted", [(10**15 - 1, True), (10**15, True), (10**15 + 1, False)]
+)
+def test_req114_count_upper_bound(tmp_path, value, accepted):
+    path = transcript_rows(tmp_path, assistant(usage={"output_tokens": value}))
+    assert s.ClaudeCode().usage(path, START, END) == (
+        expected(output=value, models=["claude"]) if accepted else None
+    )
+
+
+@pytest.mark.parametrize("source", ["assistant", "cost-state"])
+def test_req114_aggregate_counts_are_capped(tmp_path, source):
+    # Every individual count is valid; only their sum exceeds the limit.
+    if source == "assistant":
+        rows = [
+            assistant(ident, usage={"input_tokens": 10**15, "output_tokens": 1})
+            for ident in ("one", "two", "three")
+        ]
+        wanted = expected(input=10**15, output=3, models=["claude"])
+    else:
+        rows = [
+            cost_row({name: {"inputTokens": 10**15, "outputTokens": 1} for name in ("a", "b", "c")})
+        ]
+        wanted = expected(input=10**15, output=3, models=["a", "b", "c"], cost_usd=1.87)
+    path = transcript_rows(tmp_path, *rows)
+    result = s.ClaudeCode().usage(path, START, END)
+    assert result == wanted
+    assert json.loads(json.dumps(journal.clean_usage(result))) == wanted

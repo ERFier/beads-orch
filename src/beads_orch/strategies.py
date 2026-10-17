@@ -110,8 +110,13 @@ def claude_slug(cwd: Path) -> str:
     return re.sub(r"[^A-Za-z0-9]", "-", str(Path(cwd).resolve()))
 
 
+# Reject implausible counts and cap aggregates so untrusted integers remain safe
+# to serialize in the journal and to sum in metrics.
+_MAX_COUNT = 10**15
+
+
 def _count(v: object) -> int | None:
-    return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else None
+    return v if isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= _MAX_COUNT else None
 
 
 def _cost(v: object) -> float | None:
@@ -154,7 +159,7 @@ def _sum_usage(
         for key, field in zip(_USAGE_COUNTS, fields, strict=True):
             count = _count(usage.get(field) if field is not None else None)
             if count is not None:
-                totals[key] += count
+                totals[key] = min(_MAX_COUNT, totals[key] + count)
                 found = True
         name = _model(name)
         if name is not None:
