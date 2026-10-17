@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+import json
+import os
 import re
+import stat
 import zoneinfo
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta
+from pathlib import Path
+from typing import BinaryIO
 
-from . import config, hooks
+from . import config, hooks, util
 from .config import ConfigError
 
 MAX_PAUSE = timedelta(days=8)
@@ -18,6 +24,68 @@ _RESET_RE = re.compile(
 )
 _ZONE_RE = re.compile(r"[A-Za-z_]+(?:/[A-Za-z_+-]+){0,2}")
 _MONTHS = ("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec").split()
+
+
+def _open_regular(path: Path) -> BinaryIO | None:
+    """Open only a regular final component, without following a symlink or blocking."""
+    fd = None
+    try:
+        if not stat.S_ISREG(os.lstat(path).st_mode):
+            return None
+        fd = os.open(
+            path,
+            os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0),
+        )
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        # No read-ahead: read_jsonl's byte budget applies to actual reads as well.
+        stream = os.fdopen(fd, "rb", buffering=0)
+        fd = None  # ownership transferred to stream
+        return stream
+    except OSError:
+        return None
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
+def read_jsonl(path: Path, max_bytes: int = 50 * 2**20, max_line: int = 2**20) -> Iterator[dict]:
+    """Yield dictionary records from bounded, untrusted JSONL; unreadable data is skipped."""
+    try:
+        if path.stat().st_size > max_bytes:
+            return
+        stream = _open_regular(path)
+        if stream is None:
+            return
+        with stream:
+            remaining = max_bytes
+            discarding = False
+            while remaining > 0:
+                line = stream.readline(min(max_line + 1, remaining))
+                remaining -= len(line)
+                if not line:
+                    break
+                overlong = len(line) > max_line
+                skip = discarding or overlong
+                discarding = skip and not line.endswith(b"\n")
+                if skip:
+                    continue
+                try:
+                    record = json.loads(line.decode("utf-8"))
+                except (ValueError, RecursionError, UnicodeDecodeError):
+                    continue
+                if isinstance(record, dict):
+                    yield record
+    except OSError:
+        return
+
+
+def claude_slug(cwd: Path) -> str:
+    """Claude Code's project directory name for an absolute working directory."""
+    return re.sub(r"[^A-Za-z0-9]", "-", str(Path(cwd).resolve()))
 
 
 def parse_reset(when: str, now: datetime) -> datetime | None:
@@ -77,6 +145,16 @@ class Strategy:
     def classify(self, stdout: str, stderr: str) -> Failure | None:
         return None
 
+    def transcript(
+        self, session: str | None, cwd: Path, start: datetime, end: datetime
+    ) -> Path | None:
+        """The tool's own record of this run, if it can be named; never created or written."""
+        return None
+
+    def usage(self, transcript: Path, start: datetime, end: datetime) -> dict | None:
+        """Usage of this run read from `transcript` as untrusted data, or None."""
+        return None
+
 
 @hooks.strategy("generic")
 class Generic(Strategy):
@@ -122,6 +200,18 @@ class ClaudeCode(Strategy):
     default_family = "claude"
     sessions = True
 
+    def transcript(
+        self, session: str | None, cwd: Path, start: datetime, end: datetime
+    ) -> Path | None:
+        if not session:
+            return None
+        base = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "projects"
+        path = base / claude_slug(cwd) / f"{session}.jsonl"
+        try:
+            return path if stat.S_ISREG(os.lstat(path).st_mode) else None
+        except OSError:
+            return None
+
     def env(self) -> dict[str, str]:
         return {"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"}
 
@@ -147,6 +237,60 @@ class Codex(Strategy):
     default_provider = "openai"
     default_family = "gpt"
     sessions = False
+
+    def transcript(
+        self, session: str | None, cwd: Path, start: datetime, end: datetime
+    ) -> Path | None:
+        base = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "sessions"
+        dates = {t.astimezone(tz).date() for t in (start, end) for tz in (None, UTC)}
+        expected_cwd = str(Path(cwd).resolve())
+        count = 0
+        latest = None
+        chosen = None
+        for day in sorted(dates):
+            directory = base / f"{day.year:04d}" / f"{day.month:02d}" / f"{day.day:02d}"
+            try:
+                with os.scandir(directory) as entries:
+                    for entry in entries:
+                        if not entry.name.endswith(".jsonl"):
+                            continue
+                        count += 1
+                        if count > 1000:
+                            util.log("codex transcript: too many session files")
+                            return None
+                        path = Path(entry.path)
+                        stream = _open_regular(path)
+                        if stream is None:
+                            continue
+                        try:
+                            with stream:
+                                line = stream.readline(2**20 + 1)
+                            if len(line) > 2**20:
+                                continue
+                            record = json.loads(line.decode("utf-8"))
+                            if not isinstance(record, dict):
+                                continue
+                            timestamp = record.get("timestamp")
+                            if not isinstance(timestamp, str):
+                                continue
+                            first = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+                            if (
+                                first.tzinfo is None
+                                or not start - timedelta(seconds=5) <= first <= end
+                            ):
+                                continue
+                            payload = record.get("payload")
+                            if isinstance(payload, dict):
+                                recorded_cwd = payload.get("cwd")
+                                if isinstance(recorded_cwd, str) and recorded_cwd != expected_cwd:
+                                    continue
+                            if latest is None or first > latest:
+                                latest, chosen = first, path
+                        except (OSError, ValueError, RecursionError, UnicodeDecodeError):
+                            continue
+            except OSError:
+                continue
+        return chosen
 
 
 def provider_of(tool: str) -> str:
