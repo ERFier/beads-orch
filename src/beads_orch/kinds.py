@@ -415,7 +415,6 @@ def _plan_mitigations(db, i, res):
 # ------------------------------------------------------------------ review
 
 
-@kind("review")
 def _merge_with_marker(db: str, impl: dict, s: dict):
     """Name the merged ticket in the running marker while the merge runs (ADR-0021 Decision 6)."""
     running = s.get("running")
@@ -432,6 +431,7 @@ def _merge_with_marker(db: str, impl: dict, s: dict):
             save_state(s)
 
 
+@kind("review")
 def process_review(db, i, role, rc, s):
     rid = i["id"]
     tid = s["reviews"].get(key(db, rid))
