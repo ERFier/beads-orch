@@ -12,6 +12,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.conftest import PROC_DEADLINE
+
 # Force the subprocess to use this worktree's source tree, not the editable
 # install that may point to a different worktree.
 _SRC = str(Path(__file__).parents[2] / "src")
@@ -175,7 +177,7 @@ def test_second_start_names_holder(workspace):
         # creates an intermediate launcher process before running the interpreter).
         holder_pid = line.split()[1]
 
-        r = _orch(ws, "run", "--once", timeout=15)
+        r = _orch(ws, "run", "--once", timeout=PROC_DEADLINE)
         combined = r.stdout + r.stderr
 
         assert r.returncode == 2
@@ -183,7 +185,7 @@ def test_second_start_names_holder(workspace):
         assert socket.gethostname() in combined
     finally:
         try:
-            proc.wait(timeout=5)
+            proc.wait(timeout=PROC_DEADLINE)
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait()
@@ -209,14 +211,14 @@ def test_held_empty_file_reports_unknown(workspace):
         line = proc.stdout.readline().strip()
         assert line == "acquired", f"bare holder did not acquire: {line!r}"
 
-        r = _orch(ws, "run", "--once", timeout=15)
+        r = _orch(ws, "run", "--once", timeout=PROC_DEADLINE)
         combined = r.stdout + r.stderr
 
         assert r.returncode == 2
         assert "unknown" in combined
     finally:
         try:
-            proc.wait(timeout=10)
+            proc.wait(timeout=PROC_DEADLINE)
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait()
@@ -244,7 +246,7 @@ def test_killed_holder_next_start_succeeds(workspace):
 
     # Kill without any cleanup — the OS releases the file lock on process death.
     proc.kill()
-    proc.wait(timeout=5)
+    proc.wait(timeout=PROC_DEADLINE)
 
     r = _orch(ws, "run", "--once", timeout=30)
     assert r.returncode == 0
@@ -275,7 +277,7 @@ def test_leftover_files_never_block(workspace):
 
     # Old-format leftover: valid JSON naming a dead PID, not locked.
     dummy = subprocess.Popen([sys.executable, "-c", ""])
-    dummy.wait(timeout=5)
+    dummy.wait(timeout=PROC_DEADLINE)
     dead_pid = dummy.pid
     _write_lock(ws, dead_pid, socket.gethostname())
     r = _orch(ws, "run", "--once", timeout=30)
@@ -324,7 +326,7 @@ def test_four_concurrent_cold_starts(tmp_path):
 
         for p in procs:
             try:
-                p.wait(timeout=10)
+                p.wait(timeout=PROC_DEADLINE)
             except subprocess.TimeoutExpired:
                 p.kill()
                 p.wait()
@@ -386,7 +388,7 @@ release()
         text=True,
         encoding="utf-8",
         env=_env_with_src(),
-        timeout=10,
+        timeout=PROC_DEADLINE,
     )
     assert r.returncode == 0
     report = json.loads(r.stdout.strip())

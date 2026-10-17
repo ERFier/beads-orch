@@ -14,6 +14,7 @@ import time
 
 import pytest
 
+from tests.conftest import PROC_DEADLINE
 from tests.e2e.test_flow import (
     _OutputWatcher,
     _send_interrupt,
@@ -151,7 +152,7 @@ def _run_in_background(ws):
 def _stop(p, out):
     assert p.poll() is None, "orch exited"
     _send_interrupt(p)
-    p.wait(timeout=15)
+    p.wait(timeout=PROC_DEADLINE)
     return out.text() + p.stderr.read()
 
 

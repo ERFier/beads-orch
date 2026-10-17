@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from beads_orch import agentcli
+from tests.conftest import PROC_DEADLINE
 
 SRC = str(Path(__file__).resolve().parents[2] / "src")
 
@@ -421,7 +422,7 @@ def test_argument_form_never_reads_stdin(workspace, tmp_path, monkeypatch):
         stderr=subprocess.PIPE,
     )
     try:
-        assert p.wait(timeout=10) == 0
+        assert p.wait(timeout=PROC_DEADLINE) == 0
     finally:
         p.kill()
         for f in (p.stdin, p.stdout, p.stderr):
