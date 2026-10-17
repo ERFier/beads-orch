@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import os
 import signal
+import stat
 import string
 import sys
 import time
@@ -12,7 +13,7 @@ from datetime import UTC, datetime
 from importlib import resources
 from pathlib import Path, PurePosixPath
 
-from . import __version__, flow, speckit, specs, strategies
+from . import __version__, flow, journal, speckit, specs, strategies
 from .beads import (
     bd,
     bd_create,
@@ -578,6 +579,149 @@ def cmd_status(a):
         print("\n".join(changes))
 
 
+_LOG_TAIL = 5 * 1024 * 1024
+
+
+def _print_log(path_str: object) -> None:
+    """Print a run's log under C.logs only: regular file, tail of 5 MiB, no terminal escapes."""
+    if not isinstance(path_str, str) or not path_str:
+        print("Log not available (no log recorded).")
+        return
+    try:
+        p = Path(path_str).resolve()
+        inside = p.is_relative_to(C.logs.resolve())
+    except (OSError, ValueError, RuntimeError):
+        print("Log not available (unreadable path).")
+        return
+    if not inside:
+        print("Log not available (outside the logs directory).")
+        return
+    try:
+        fd = os.open(p, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    except OSError:
+        print("Log not available (cannot be opened).")
+        return
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            print("Log not available (not a regular file).")
+            return
+        truncated = st.st_size > _LOG_TAIL
+        if truncated:
+            os.lseek(fd, st.st_size - _LOG_TAIL, os.SEEK_SET)
+        chunks, left = [], _LOG_TAIL
+        while left > 0:
+            b = os.read(fd, min(left, 1 << 20))
+            if not b:
+                break
+            chunks.append(b)
+            left -= len(b)
+    except OSError:
+        print("Log not available (cannot be read).")
+        return
+    finally:
+        os.close(fd)
+    text = b"".join(chunks).decode("utf-8", errors="replace")
+    text = "".join(c if c.isprintable() or c in "\n\t" else "?" for c in text)
+    if truncated:
+        print("(log truncated to the last 5 MiB)")
+    print(text, end="" if text.endswith("\n") or not text else "\n")
+
+
+def _journal_time(v: object) -> datetime | None:
+    if not isinstance(v, str):
+        return None
+    try:
+        t = datetime.fromisoformat(v.strip())
+    except ValueError:
+        return None
+    return t if t.tzinfo else t.replace(tzinfo=UTC)
+
+
+def _journal_row(e: dict, n: int | None) -> tuple[str, str, str, str, str]:
+    def s(key: str) -> str | None:
+        v = e.get(key)
+        return v if isinstance(v, str) and v else None
+
+    t = _journal_time(e.get("start"))
+    start = f"{t.astimezone():%Y-%m-%d %H:%M:%S}" if t else "-"
+    d = e.get("duration_s")
+    dur = d if type(d) in (int, float) and d == d and abs(d) != float("inf") else None
+    if e.get("type") == "gate":
+        stage = s("stage")
+        what = "rerun gate" if stage == "rerun" else f"{stage or '?'} gate"
+        outcome = (s("outcome") or "-") + (" flaky" if e.get("flaky") is True else "")
+    else:
+        what = f"{s('kind') or '?'} {s('tool') or '?'}" + (
+            " (rerun)" if e.get("rerun") is True else ""
+        )
+        outcome = s("status") or s("class") or "-"
+    cells = (str(n) if n else "-", start, what, journal.duration_text(dur), outcome)
+    return tuple(one_line(c, 200) for c in cells)  # type: ignore[return-value]
+
+
+def _journal_table(rows: list[tuple[str, ...]]) -> list[str]:
+    head = ("#", "start", "what", "duration", "outcome")
+    allrows = [head, *rows]
+    w = [max(len(r[i]) for r in allrows) for i in range(5)]
+    return [
+        "  ".join(c.ljust(w[i]) if i < 4 else c for i, c in enumerate(r)).rstrip() for r in allrows
+    ]
+
+
+def cmd_logs(a):
+    if not journal.enabled():
+        print("The run journal is off ([general] journal = false).")
+        return
+    jp = journal.path()
+    if not jp.exists():
+        print(f"No run journal yet ({one_line(str(jp), 4096)}).")
+        return
+    if a.repo is not None and a.repo not in C.repos:
+        print(f"Unknown repo {one_line(a.repo, 200)!r}.")
+        raise SystemExit(1)
+    tname = one_line(a.ticket, 200)
+    hits = [
+        e
+        for e in journal.read(jp)
+        if e.get("ticket") == a.ticket and (a.repo is None or e.get("repo") == a.repo)
+    ]
+    if not hits:
+        print(f"No journaled runs for {tname}.")
+        raise SystemExit(1)
+    far = datetime.max.replace(tzinfo=UTC)
+    hits.sort(key=lambda e: _journal_time(e.get("start")) or far)
+    entries: list[tuple[int | None, dict]] = []
+    n = 0
+    for e in hits:
+        if e.get("type") == "agent":
+            n += 1
+            entries.append((n, e))
+        else:
+            entries.append((None, e))
+    rows = [_journal_row(e, i) for i, e in entries]
+    if a.last or a.run is not None:
+        if n == 0:
+            print(f"{tname} has no agent runs.")
+            raise SystemExit(1)
+        want = n if a.last else a.run
+        if not 1 <= want <= n:
+            print(f"Run {want} not found; {tname} has runs 1–{n}.")
+            raise SystemExit(1)
+        idx = next(k for k, (i, _) in enumerate(entries) if i == want)
+        e = entries[idx][1]
+        print("\n".join(_journal_table([rows[idx]])))
+        print()
+        _print_log(e.get("log"))
+        tr = e.get("transcript")
+        if isinstance(tr, str) and tr:
+            print(f"Transcript: {one_line(tr, 4096)}")
+        else:
+            print("Transcript: none recorded")
+        return
+    print("\n".join(_journal_table(rows)))
+
+
 def cmd_unpause(a) -> int:
     s = load_state()
     sec = s.get("paused")
@@ -794,6 +938,13 @@ def build_parser():
     x.set_defaults(f=cmd_approve)
     sub.add_parser("notify").set_defaults(f=cmd_notify)
     sub.add_parser("status").set_defaults(f=cmd_status)
+    x = sub.add_parser("logs", help="list a ticket's journaled runs or print one run's log")
+    x.add_argument("ticket")
+    x.add_argument("--repo")
+    g = x.add_mutually_exclusive_group()
+    g.add_argument("--last", action="store_true", help="the ticket's last agent run")
+    g.add_argument("--run", type=int, metavar="N", help="the Nth agent run (1-based)")
+    x.set_defaults(f=cmd_logs)
     x = sub.add_parser("unpause", help="end a provider pause early")
     x.add_argument("provider", nargs="?")
     x.set_defaults(f=cmd_unpause)
