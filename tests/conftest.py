@@ -21,6 +21,10 @@ FAKES = Path(__file__).parent / "fakes"
 FAKES_BIN = FAKES / "bin"
 SRC = Path(__file__).resolve().parents[1] / "src"
 
+# Seconds to wait on a process that is expected to finish or exit. It exists to fail on a hang,
+# not to time the work, so it is far above what a loaded machine (12 workers) needs.
+PROC_DEADLINE = 60
+
 
 def _pinned_pythonpath(existing: str | None, cwd: str) -> str:
     """Return PYTHONPATH with this checkout's src first (test-harness spec, gate-correctness)."""

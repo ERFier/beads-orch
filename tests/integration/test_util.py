@@ -10,6 +10,7 @@ import sys
 import pytest
 
 from beads_orch import util
+from tests.conftest import PROC_DEADLINE
 
 # ---------------------------------------------------------------------------
 # resolve() — bare name present on PATH
@@ -106,7 +107,7 @@ def test_sh_scrub_changes_child_environment(monkeypatch, tmp_path):
 def test_end_leftovers_without_proc_only_kills_the_group(tmp_path):
     p = subprocess.Popen(["sleep", "600"], start_new_session=True)
     assert util.end_leftovers(p, "no-such-run", "t-1", tmp_path / "missing") == []
-    assert p.wait(timeout=10) != 0
+    assert p.wait(timeout=PROC_DEADLINE) != 0
     assert util.end_leftovers(p, "no-such-run", "t-1", tmp_path) == []  # group already gone
 
 

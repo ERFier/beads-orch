@@ -13,6 +13,7 @@ import time
 
 import pytest
 
+from tests.conftest import PROC_DEADLINE
 from tests.e2e.test_flow import _OutputWatcher, _send_interrupt, _start_orch_bg, _wait_state_exists
 
 READS = {"list", "show", "ready", "children", "memories", "search", "dep"}
@@ -105,7 +106,7 @@ def test_req83_c_reload_with_undefined_tool_keeps_roles_and_next_run_uses_old_to
     _wait_ready_to_merge(ws, tid, out)
     assert p.poll() is None, "orch exited"
     _send_interrupt(p)
-    p.wait(timeout=15)
+    p.wait(timeout=PROC_DEADLINE)
     text = out.text() + p.stderr.read()
 
     failed = [ln for ln in text.splitlines() if "config reload failed" in ln]

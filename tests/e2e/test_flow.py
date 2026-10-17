@@ -17,6 +17,7 @@ import pytest
 
 from beads_orch import specs as specs_mod  # noqa: E402
 from beads_orch.state import tstate  # noqa: E402
+from tests.conftest import PROC_DEADLINE
 
 # ------------------------------------------------------------------ replans counter unit tests
 
@@ -1032,7 +1033,7 @@ def _wait_aborted(p, out, timeout=ABORT_BUDGET_S):
     except subprocess.TimeoutExpired:
         p.send_signal(signal.SIGABRT)
         try:
-            p.wait(timeout=10)
+            p.wait(timeout=PROC_DEADLINE)
         except subprocess.TimeoutExpired:
             p.kill()
             p.wait()
@@ -1161,7 +1162,7 @@ def test_sigint_one_finishes_ticket_exits_0(workspace):
     _wait_running_marker(ws, p)  # orch has dispatched the ticket and the fake agent is running
     _send_interrupt(p)
 
-    stdout, stderr = p.communicate(timeout=15)
+    stdout, stderr = p.communicate(timeout=PROC_DEADLINE)
     assert p.returncode == 0, f"orch exited {p.returncode}:\n{stdout}\n{stderr}"
     # sleeping ticket was processed (awaiting-review label means the agent succeeded)
     assert "awaiting-review" in ws.issues("csaf-toolkit")[sleeping].get("labels", [])
@@ -1253,7 +1254,7 @@ def test_config_reload_merges_pending_ready_to_merge(workspace):
 
     _wait_ticket_closed(ws, "csaf-toolkit", tid)  # orch reloaded config and merged
     _send_interrupt(p)
-    stdout, stderr = p.communicate(timeout=15)
+    stdout, stderr = p.communicate(timeout=PROC_DEADLINE)
     assert p.returncode == 0, f"orch exited {p.returncode}:\n{stdout}\n{stderr}"
     combined = stdout + stderr
     assert "config reloaded" in combined
@@ -1405,7 +1406,7 @@ def test_interrupted_run_recovered_and_orphan_listed(workspace):
 
     # Obtain a dead PID.
     dead_proc = subprocess.Popen([sys.executable, "-c", ""])
-    dead_proc.wait(timeout=5)
+    dead_proc.wait(timeout=PROC_DEADLINE)
     dead_pid = dead_proc.pid
 
     # Pre-seed state.json: running marker (T1, dead PID) + ticket record with attempts=3.
@@ -1474,7 +1475,7 @@ def test_sigint_during_idle_exits_0(workspace):
     p = _start_orch_bg(ws, "run")
     _wait_idle(ws, p)  # handlers installed, first loop iteration done
     _send_interrupt(p)
-    stdout, stderr = p.communicate(timeout=10)
+    stdout, stderr = p.communicate(timeout=PROC_DEADLINE)
     assert p.returncode == 0, f"orch exited {p.returncode}:\n{stdout}\n{stderr}"
 
 
@@ -1600,7 +1601,7 @@ def test_recovery_skipped_for_ticket_with_hold_label(workspace):
     ws.bd("csaf-toolkit", "update", t1, "--status", "in_progress")
 
     dead_proc = subprocess.Popen([sys.executable, "-c", ""])
-    dead_proc.wait(timeout=5)
+    dead_proc.wait(timeout=PROC_DEADLINE)
     _seed_running_marker(ws, "csaf-toolkit", t1, dead_proc.pid)
 
     out = ws.orch("run", "--once")
@@ -1631,7 +1632,7 @@ def test_recovery_skipped_for_closed_ticket(workspace):
     ws.bd("csaf-toolkit", "update", t1, "--status", "closed")
 
     dead_proc = subprocess.Popen([sys.executable, "-c", ""])
-    dead_proc.wait(timeout=5)
+    dead_proc.wait(timeout=PROC_DEADLINE)
     _seed_running_marker(ws, "csaf-toolkit", t1, dead_proc.pid)
 
     out = ws.orch("run", "--once")
@@ -1969,7 +1970,7 @@ def _alive(pid):
     return state != "Z"
 
 
-def _wait_gone(pid, timeout=10):
+def _wait_gone(pid, timeout=PROC_DEADLINE):
     end = time.monotonic() + timeout
     while _alive(pid) and time.monotonic() < end:
         time.sleep(0.05)

@@ -14,6 +14,7 @@ import pytest
 import beads_orch
 from beads_orch.agents import render, write_agent_wrapper
 from beads_orch.config import C
+from tests.conftest import PROC_DEADLINE
 
 SRC = str(Path(beads_orch.__file__).parent.parent)
 PROMPT_DIR = Path(beads_orch.__file__).parent / "prompts"
@@ -184,7 +185,7 @@ def test_req24_c_prime_open_pipe_ignored(workspace, tmp_path):
         stderr=subprocess.PIPE,
     )
     try:
-        assert proc.wait(timeout=10) == 0, proc.stderr.read()
+        assert proc.wait(timeout=PROC_DEADLINE) == 0, proc.stderr.read()
     finally:
         proc.stdin.close()
         if proc.poll() is None:
@@ -206,7 +207,7 @@ def test_req24_c_prime_open_pipe_ignored_for_backlog(workspace, tmp_path):
         stderr=subprocess.PIPE,
     )
     try:
-        assert proc.wait(timeout=10) == 0, proc.stderr.read()
+        assert proc.wait(timeout=PROC_DEADLINE) == 0, proc.stderr.read()
     finally:
         proc.stdin.close()
         if proc.poll() is None:

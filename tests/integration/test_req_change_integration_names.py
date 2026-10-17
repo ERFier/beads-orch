@@ -16,6 +16,7 @@ import pytest
 
 from beads_orch import gitops
 from beads_orch.config import C
+from tests.conftest import PROC_DEADLINE
 from tests.e2e.test_flow_change_integration import REPO, _state
 from tests.e2e.test_openspec import TASKS, add_change
 
@@ -256,8 +257,8 @@ def test_req106_f_without_require_approval_the_base_is_merged_automatically(env,
 # ------------------------------------------------------------------ flow
 
 
-def _run_bounded(ws, seconds=8):
-    """`orch run --once`, killed after `seconds`; True when it ended by itself."""
+def _run_bounded(ws, seconds=PROC_DEADLINE):
+    """`orch run --once`, killed after `seconds` (a hang bound); True when it ended by itself."""
     proc = subprocess.Popen(
         [sys.executable, "-m", "beads_orch", "run", "--once"],
         cwd=ws.sys,
