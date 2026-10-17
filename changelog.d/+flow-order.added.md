@@ -1,0 +1,1 @@
+`orch expedite` and `orch unexpedite` run a ticket tree or an OpenSpec change first, and `orch status` shows new sections for tickets in review, ready to merge and waiting, plus the pipeline and WIP, expedited and running lines.

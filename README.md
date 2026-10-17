@@ -57,8 +57,12 @@ orch questions / orch answer <id> A [--note ...] [--general]
 orch pending / orch approve <id> [<id> ...]
 orch status                                     # includes a "Tools:" block (tool, agent, provider, family, model) and a "Paused providers:" block while a provider is paused
 orch unpause [<provider>]                       # end a provider pause early (all providers without a name)
+orch expedite <ticket>|--change <name> [--repo <name>]   # run a ticket tree or an OpenSpec change first
+orch unexpedite <ticket>|--change <name> [--repo <name>]   # remove an expedite mark
 orch prompts [--copy <name>|all]                # list or customise the bundled role prompts
 ```
+
+`orch status` also lists the in-review, ready-to-merge and waiting sections, the `Pipeline:` and WIP lines, an `Expedited:` line and a `Running:` line.  New work waits while more than `[general] wip_limit` (default 2) tickets are in review or merge; `wip_limit = 0` switches the hold off.
 
 `orch run` is single-instance per workspace: a second start while the first is running exits immediately.  Ctrl+C is two-step: the **first** Ctrl+C lets the current ticket finish and then exits 0; the **second** Ctrl+C (sent while a ticket is in progress) aborts the agent, reopens the ticket, and exits 130.  If `orch` crashes, the next run recovers the interrupted ticket automatically.
 
