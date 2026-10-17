@@ -50,7 +50,7 @@ def test_parse_is_linear_and_quotes_safely():
             parse_tasks_line(line, OS)
         return str(e.value)
 
-    msg = assert_linear(run, lambda n: "1.1 " * n + "\x1b[2J", 10_000, 100_000)
+    msg = assert_linear(run, lambda n: "1.1 " * n + "\x1b[2J", 1_000, 100_000)
     assert "\x1b" not in msg
 
 
