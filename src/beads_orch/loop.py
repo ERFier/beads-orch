@@ -29,7 +29,7 @@ from .beads import (
     role_of,
     set_status,
 )
-from .config import C, all_dbs, base_of, key, level_of, role_tools
+from .config import C, all_dbs, base_of, key, level_of, repo_path, role_tools
 from .gitops import (
     check_changes,
     do_merge,
@@ -332,6 +332,38 @@ def dispatchable(
     return cands
 
 
+def _prune_expedited(s: dict, open_by_db: dict[str, list[dict]]) -> None:
+    """Remove finished or invalid expedite marks; save state only when one was removed."""
+    marks = s.get("expedited")
+    if not marks:
+        return
+    if isinstance(marks, list):
+        for m in marks:
+            if flow._valid_mark(m) and m["kind"] == "ticket" and m["db"] not in open_by_db:
+                open_by_db[m["db"]] = open_issues(m["db"]) if m["db"] in C.repos else []
+
+    def folder_exists(db: str, name: str) -> bool:
+        try:
+            flow.check_change_name(name)
+        except ValueError:
+            return False
+        return db in C.repos and (repo_path(db) / "openspec" / "changes" / name).is_dir()
+
+    kept, removed = flow.prune(marks, open_by_db, s.get("specs") or {}, folder_exists)
+    if not removed:
+        return
+    for m in removed:
+        if flow._valid_mark(m):
+            log(f"expedite: {m['id']} finished, mark removed")
+        else:
+            log("expedite: dropped invalid mark")
+    if kept:
+        s["expedited"] = kept
+    else:
+        s.pop("expedited", None)
+    save_state(s)
+
+
 def next_ticket(
     paused: frozenset[str] = frozenset(),
     paused_until: dict | None = None,
@@ -472,13 +504,15 @@ def run(once=False, max_tickets=None):
             sync_work_packages(s)
             specs.sync_specs(s)
             check_changes(s)
+            open_by_db: dict[str, list[dict]] = {}
+            _prune_expedited(s, open_by_db)
             save_state(s)
             _merge_pending_ready(s)
             ready_by_db = read_ready()
             notify_human_tasks(s, ready_by_db)
             save_state(s)
             db, i, role = next_ticket(
-                frozenset(active), paused_until, s, ready_by_db, open_by_db={}
+                frozenset(active), paused_until, s, ready_by_db, open_by_db=open_by_db
             )
             if not i:
                 if once or stop_requested[0]:
