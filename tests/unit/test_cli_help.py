@@ -1,0 +1,94 @@
+"""Every public subcommand and argument of `orch` has a help text (ADR-0023 Decision 6)."""
+
+from __future__ import annotations
+
+import argparse
+
+from beads_orch.cli import DESCRIPTION, HIDDEN_COMMANDS, build_parser
+
+
+def subparsers_action(parser: argparse.ArgumentParser) -> argparse._SubParsersAction:
+    return next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
+
+
+def blank(text: object) -> bool:
+    return not isinstance(text, str) or not text.strip() or text == argparse.SUPPRESS
+
+
+def missing_help(parser: argparse.ArgumentParser) -> list[str]:
+    """Messages such as `orch approve: ids has no help` for each gap."""
+    out: list[str] = []
+    for a in parser._actions:
+        if isinstance(a, (argparse._HelpAction, argparse._SubParsersAction)):
+            continue
+        if blank(a.help):
+            out.append(f"orch: {a.option_strings[0] if a.option_strings else a.dest} has no help")
+    sub = subparsers_action(parser)
+    rows = {c.dest: c.help for c in sub._choices_actions}
+    for name, child in sub.choices.items():
+        if name in HIDDEN_COMMANDS:
+            continue
+        if blank(rows.get(name)):
+            out.append(f"orch {name}: subcommand has no help")
+        for a in child._actions:
+            if isinstance(a, argparse._HelpAction):
+                continue
+            if blank(a.help):
+                label = a.option_strings[0] if a.option_strings else a.dest
+                out.append(f"orch {name}: {label} has no help")
+    return out
+
+
+def test_every_command_and_argument_has_help():
+    assert missing_help(build_parser()) == []
+
+
+def test_option_without_help_is_named():
+    p = build_parser()
+    subparsers_action(p).choices["approve"].add_argument("--x")
+    assert missing_help(p) == ["orch approve: --x has no help"]
+
+
+def test_positional_without_help_is_named():
+    p = build_parser()
+    subparsers_action(p).choices["approve"].add_argument("extra")
+    assert missing_help(p) == ["orch approve: extra has no help"]
+
+
+def test_subcommand_without_help_is_reported():
+    p = build_parser()
+    subparsers_action(p).add_parser("newcmd")
+    assert missing_help(p) == ["orch newcmd: subcommand has no help"]
+
+
+def test_top_level_option_without_help_is_reported():
+    p = build_parser()
+    p.add_argument("--top")
+    assert missing_help(p) == ["orch: --top has no help"]
+
+
+def test_suppressed_help_counts_as_missing():
+    p = build_parser()
+    subparsers_action(p).choices["run"].add_argument("--y", help=argparse.SUPPRESS)
+    assert missing_help(p) == ["orch run: --y has no help"]
+
+
+def test_help_output_has_description_and_flow():
+    text = build_parser().format_help()
+    assert DESCRIPTION.split(";")[0] in text.replace("\n", " ")
+    assert "usual flow:" in text
+    for name in ("plan", "run", "approve", "status"):
+        assert name in text
+    assert "==SUPPRESS==" not in text
+
+
+def test_hidden_command_has_no_help_row_and_is_not_in_usage():
+    p = build_parser()
+    sub = subparsers_action(p)
+    sub.add_parser("__complete")
+    assert "__complete" in HIDDEN_COMMANDS
+    assert "__complete" not in [c.dest for c in sub._choices_actions]
+    assert missing_help(p) == []
+    text = p.format_help()
+    assert "__complete" not in text
+    assert "==SUPPRESS==" not in text
