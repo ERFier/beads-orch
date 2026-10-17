@@ -250,13 +250,14 @@ def test_status_prints_the_expedited_line(workspace):
 def test_malformed_expedited_state_is_survived(workspace, monkeypatch, tmp_path):
     ws = workspace()
     log = tmp_path / "bd.log"
-    monkeypatch.setenv("FAKE_BD_LOG", str(log))
     _ticket(ws, "role:impl-complex")
     f = _state(ws, expedited="x")
     before = f.read_bytes()
+    monkeypatch.setenv("FAKE_BD_LOG", str(log))
     out = ws.orch("status")
     assert "Traceback" not in out and "Expedited:" not in out
     assert "Pipeline: review 0, rework 0, in flight 0, new 1 (oldest" in out
     assert f.read_bytes() == before
+    assert log.exists()
     verbs = {json.loads(x)["argv"][0] for x in log.read_text().splitlines()}
-    assert verbs <= {"list", "ready", "show", "create"}
+    assert verbs and verbs <= {"list", "ready", "show"}
