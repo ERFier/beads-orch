@@ -11,8 +11,8 @@ import time
 from collections.abc import Iterator
 from datetime import datetime, timedelta
 
-from .beads import bd, bd_close, bd_create, issue
-from .config import C, is_system_level, key, repo_path
+from .beads import bd, bd_close, bd_create, issue, label_value
+from .config import C, is_system_level, key, repo_path, root_of
 from .hooks import emit
 from .util import log
 
@@ -324,8 +324,29 @@ def record_answer(q, answer, by, note=None, general=False):
 # the repo through a reviewed branch, never by a direct commit to the base branch.
 
 
+def _decision_tree(q, target):
+    """(epic, change label) of the ticket the question blocks, else (None, None).
+
+    Only for a decision that stays in the question's repo and a blocked ticket inside a tree,
+    so the decision ticket merges with the epic's change instead of into the base branch.
+    """
+    tid = q.get("blocks")
+    if not tid or target != q["db"] or q["db"] == C.system:
+        return None, None
+    epic = root_of(tid)
+    if epic is None:
+        return None, None
+    try:
+        change = label_value(issue(q["db"], tid), "change:")
+    except Exception as e:  # noqa: BLE001 - a decision ticket is still created without the label
+        log(f"{q['id']}: could not read labels of {tid}: {e}")
+        change = None
+    return epic, (f"change:{change}" if change else None)
+
+
 def add_pending_decision(q, text):
     target = C.system if q.get("mirror") or q["db"] == C.system else q["db"]
+    epic, change = _decision_tree(q, target)
     role = "system-arch" if is_system_level(target) else "arch"
     entry = f"{q['question']} → {text}"
     doc = bd_create(
@@ -334,8 +355,9 @@ def add_pending_decision(q, text):
         f"A question was answered with project-wide effect:\n\n- {entry}\n\n"
         "Record it: one line in the decisions file, or an ADR if it is an "
         "architecture decision (a new ADR if it changes an accepted one).",
-        [f"role:{role}", "branch:docs"],
+        [f"role:{role}", "branch:docs", *([change] if change else [])],
         3,
+        parent=epic,
         itype="chore",
     )
     C.pending.mkdir(parents=True, exist_ok=True)
