@@ -221,3 +221,185 @@ def test_long_names_are_cut(workspace):
     _write(ws, [_agent(A1, 1, tool="t" * 500, transcript="x" * 5000)])
     rc, out = _logs(ws, T, "--last")
     assert rc == 0 and "t" * 201 not in out and "x" * 4097 not in out
+
+
+# ---------------------------------------------------------------- orch metrics
+
+
+def _metrics(ws, *args):
+    import subprocess
+    import sys
+
+    r = subprocess.run(
+        [sys.executable, "-m", "beads_orch", "metrics", *args],
+        cwd=ws.sys,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    return r.returncode, r.stdout + r.stderr
+
+
+def _usage(cost=0.5):
+    return {"input": 10, "cached_input": 5, "cache_write": 1, "output": 7, "cost_usd": cost}
+
+
+def _parent_bd(tmp_path, monkeypatch, parents, log):
+    """A `bd` ahead of the fakes on PATH: `show` answers with a `parent` field (the fakes keep none)."""
+    d = tmp_path / "parentbin"
+    d.mkdir()
+    exe = d / "bd"
+    exe.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, sys\n"
+        f"open({str(log)!r}, 'a').write(json.dumps({{'argv': sys.argv[1:]}}) + '\\n')\n"
+        f"p = {parents!r}\n"
+        "if sys.argv[1] != 'show' or sys.argv[2] not in p:\n"
+        "    sys.exit(1)\n"
+        "print(json.dumps([{'id': sys.argv[2], 'parent': p[sys.argv[2]]}]))\n"
+    )
+    exe.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{d}{os.pathsep}{os.environ['PATH']}")
+
+
+def _bd_shows(log):
+    if not log.exists():
+        return []
+    rows = [json.loads(x)["argv"] for x in log.read_text().splitlines()]
+    return [r for r in rows if r[0] == "show"]
+
+
+def test_metrics_cost_per_change_and_total(workspace):
+    ws = workspace()
+    es = [_agent(A1, 10, ticket="x.1", usage=_usage()) for _ in range(10)]
+    es += [_agent(A1, 10, ticket="x.2", usage=_usage()) for _ in range(10)]
+    es += [_agent(A2, 5, ticket="x.2"), _agent(A2, 5, ticket="x.2")]
+    es += [_gate(G1, 60, "attempt", ticket="x.1")]
+    _write(ws, es, tail='{"v": 1, "type": "ag')
+    rc, out = _metrics(ws)
+    assert rc == 0
+    row = next(ln for ln in out.splitlines() if ln.startswith("x "))
+    assert "20/22 runs with usage" in row and "$10.00" in row
+    assert out.splitlines()[0].split()[:2] == ["change", "runs"]
+    tables = [ln.split()[0] for ln in out.splitlines() if ln.split()[:2] == ["change", "runs"]]
+    assert tables == ["change"]
+    for t in ("ticket", "role", "tool", "day"):
+        assert f"{t} " in out
+    assert "Total: 22 runs, agent 3m30s, gate 1m00s, cost $10.00 (20/22 runs with usage)" in out
+
+
+def test_metrics_since(workspace):
+    ws = workspace()
+    old, new = "2026-10-10T12:00:00+00:00", "2026-10-19T12:00:00+00:00"
+    _write(ws, [_agent(old, 100, ticket="a.1"), _agent(new, 7, ticket="b.1"), _agent("junk", 1)])
+    rc, out = _metrics(ws, "--since", "2026-10-17")
+    assert rc == 0 and "b " in out and "a " not in out and "Total: 1 runs" in out
+    rc, out = _metrics(ws)
+    assert "Total: 3 runs" in out
+    rc, out = _metrics(ws, "--since", "17.10.2026")
+    assert rc == 2
+
+
+def test_metrics_no_journal_and_off(workspace):
+    ws = workspace()
+    rc, out = _metrics(ws)
+    assert rc == 0 and "No run journal yet (" in out and "runs.jsonl" in out
+    assert "journal is off" not in out
+    cfg = ws.sys / "orch.toml"
+    cfg.write_text(
+        cfg.read_text(encoding="utf-8").replace("[general]\n", "[general]\njournal = false\n", 1),
+        encoding="utf-8",
+    )
+    rc, out = _metrics(ws)
+    assert rc == 0 and "No run journal yet (" in out and "journal is off" in out
+
+
+def test_metrics_parent_lookup_once(workspace, tmp_path, monkeypatch):
+    ws = workspace()
+    log = tmp_path / "bd.log"
+    parents = {"plain-1": "epic-7", "bad-1": "--evil", "np-1": ""}
+    _parent_bd(tmp_path, monkeypatch, parents, log)
+    es = [_agent(A1, 1, ticket="plain-1") for _ in range(3)]
+    es += [_gate(G1, 1, "merge", ticket="plain-1")]
+    es += [_agent(A1, 1, ticket="bad-1"), _agent(A1, 1, ticket="np-1")]
+    es += [_agent(A1, 1, ticket="-x"), _agent(A1, 1, ticket="gone-1", repo="nope")]
+    _write(ws, es)
+    rc, out = _metrics(ws)
+    assert rc == 0
+    assert [ln for ln in out.splitlines() if ln.startswith("epic-7 ")][0].split()[1] == "3"
+    for g in ("bad-1 ", "np-1 ", "-x ", "gone-1 "):
+        assert any(ln.startswith(g) for ln in out.splitlines())
+    shows = _bd_shows(log)
+    assert sorted(x[1] for x in shows) == ["bad-1", "np-1", "plain-1"]
+
+
+def test_metrics_bd_failure_maps_to_self(workspace, tmp_path, monkeypatch):
+    ws = workspace()
+    _parent_bd(tmp_path, monkeypatch, {}, tmp_path / "bd.log")
+    _write(ws, [_agent(A1, 1, ticket="plain-1")])
+    rc, out = _metrics(ws)
+    assert rc == 0 and any(ln.startswith("plain-1 ") for ln in out.splitlines())
+
+
+def test_metrics_spec_label(workspace):
+    ws = workspace()
+    _write(ws, [_agent(A1, 1, ticket="x.1")])
+    d = ws.sys / ".orchestra"
+    st = {"specs": {"csaf-toolkit:openspec/changes/my-change": {"epic": "x"}, "bad": 5}}
+    (d / "state.json").write_text(json.dumps(st))
+    rc, out = _metrics(ws)
+    assert rc == 0 and "x (my-change)" in out
+
+
+def test_metrics_csv(workspace, tmp_path):
+    ws = workspace()
+    evil = '=HYPERLINK("http://x")'
+    _write(
+        ws,
+        [
+            _agent(A1, 10, ticket=evil, usage=_usage(0.25)),
+            _agent(A1, 5, ticket="a.1", tool="\tt"),
+            _gate(G1, 3, "merge", ticket="a.1"),
+        ],
+    )
+    out_dir = tmp_path / "o" / "csv"
+    rc, out = _metrics(ws, "--csv", str(out_dir))
+    assert rc == 0 and "Total: 2 runs" in out
+    names = sorted(p.name for p in out_dir.iterdir())
+    assert names == [f"metrics-{n}.csv" for n in ("change", "day", "role", "ticket", "tool")]
+    import csv
+
+    head = [
+        "name",
+        "runs",
+        "agent_s",
+        "gate_s",
+        "input",
+        "cached_input",
+        "cache_write",
+        "output",
+        "cost_usd",
+        "runs_with_usage",
+        "runs_total",
+    ]
+    for n in names:
+        with open(out_dir / n, encoding="utf-8", newline="") as f:
+            assert next(csv.reader(f)) == head
+    with open(out_dir / "metrics-ticket.csv", encoding="utf-8", newline="") as f:
+        rows = {r["name"]: r for r in csv.DictReader(f)}
+    assert "'" + evil in rows
+    r = rows["'" + evil]
+    assert int(r["runs"]) == 1 and float(r["agent_s"]) == 10 and float(r["cost_usd"]) == 0.25
+    assert int(r["runs_with_usage"]) == 1 and int(r["runs_total"]) == 1
+    assert rows["a.1"]["cost_usd"] == ""
+    with open(out_dir / "metrics-tool.csv", encoding="utf-8", newline="") as f:
+        assert "'\tt" in [r["name"] for r in csv.DictReader(f)]
+
+
+def test_metrics_csv_unwritable(workspace, tmp_path):
+    ws = workspace()
+    _write(ws, [_agent(A1, 1)])
+    blocker = tmp_path / "file"
+    blocker.write_text("x")
+    rc, out = _metrics(ws, "--csv", str(blocker))
+    assert rc == 1 and f"Cannot write {blocker}:" in out
