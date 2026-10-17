@@ -6,6 +6,21 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.13.0] - 2026-10-17
+
+### Added
+
+- orch keeps a run journal, `runs.jsonl` in the data directory, with a line for every agent run and gate, logs gate start and duration, and gains `orch logs` (a ticket's runs with the transcript path) and `orch metrics` (time, tokens and cost per change, ticket, role, tool and day); `[general] journal = false` turns the journal off.
+
+### Fixed
+
+- `orch status` no longer lists the ticket orch is running as possibly orphaned.
+
+### Security
+
+- The read-only Claude tool in the `orch init` templates now forbids Bash and Edit explicitly; `--allowedTools` alone only pre-approves tools.
+
+
 ## [0.12.0] - 2026-10-17
 
 ### Added
