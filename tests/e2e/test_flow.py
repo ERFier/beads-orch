@@ -4521,3 +4521,61 @@ def test_notify_and_next_ticket_use_the_ready_rows_without_bd_show(monkeypatch):
     assert shown == ["x-2"] and len(sent) == 2
     assert loop._full("db", row) is row
     assert loop._full("db", bare)["id"] == "x-2"
+
+
+def _work_ticket(ws, title, priority):
+    return ws.bd(
+        "csaf-toolkit",
+        "create",
+        title,
+        "-t",
+        "task",
+        "-l",
+        "role:impl-simple",
+        "-d",
+        "TEST: true",
+        "-p",
+        str(priority),
+    )["id"]
+
+
+def test_review_before_new_work_at_equal_priority(workspace):
+    ws = workspace()
+    first = _work_ticket(ws, "First work", 1)
+    older = _work_ticket(ws, "Older work", 1)
+    ws.orch("run", "--max", "1")  # runs `first` and creates its review ticket
+    review = next(
+        k for k, v in ws.issues("csaf-toolkit").items() if v["title"].startswith("Review")
+    )
+    assert review in _state_reviews(ws)
+    assert _state_ticket(ws, "csaf-toolkit", older) is None
+
+    ws.orch("run", "--max", "1")
+
+    assert ws.issues("csaf-toolkit")[review]["status"] == "closed"
+    assert _state_ticket(ws, "csaf-toolkit", older) is None
+    assert first in ws.issues("csaf-toolkit")
+
+
+def test_rework_before_new_work(workspace):
+    ws = workspace()
+    ws.orch("run", "--once")  # creates the state file
+    rework = _work_ticket(ws, "Sent back work", 2)
+    new = _work_ticket(ws, "New work", 1)
+    f = ws.sys / ".orchestra" / "state.json"
+    state = json.loads(f.read_text(encoding="utf-8"))
+    state.setdefault("tickets", {})[f"csaf-toolkit:{rework}"] = {
+        "attempts": 0,
+        "review_rounds": 0,
+        "sendbacks": 1,
+        "replans": 0,
+        "history": [],
+        "findings": None,
+        "branch": None,
+    }
+    f.write_text(json.dumps(state), encoding="utf-8")
+
+    ws.orch("run", "--max", "1")
+
+    assert _state_ticket(ws, "csaf-toolkit", rework)["branch"]
+    assert not (_state_ticket(ws, "csaf-toolkit", new) or {}).get("branch")
