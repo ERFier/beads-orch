@@ -1,1 +1,0 @@
-orch now runs reviews, rework and the work of changes already in flight before new work, and holds new work while more than 2 tickets are in review or merge; set `[general] wip_limit = 0` to switch the hold off.
