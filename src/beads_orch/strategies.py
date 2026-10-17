@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import math
 import os
 import re
 import stat
@@ -107,6 +108,65 @@ def read_jsonl(path: Path, max_bytes: int = 50 * 2**20, max_line: int = 2**20) -
 def claude_slug(cwd: Path) -> str:
     """Claude Code's project directory name for an absolute working directory."""
     return re.sub(r"[^A-Za-z0-9]", "-", str(Path(cwd).resolve()))
+
+
+# Reject implausible counts and cap aggregates so untrusted integers remain safe
+# to serialize in the journal and to sum in metrics.
+_MAX_COUNT = 10**15
+
+
+def _count(v: object) -> int | None:
+    return v if isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= _MAX_COUNT else None
+
+
+def _cost(v: object) -> float | None:
+    if not isinstance(v, (int, float)) or isinstance(v, bool) or v < 0:
+        return None
+    try:
+        value = float(v)
+    except OverflowError:
+        return None
+    return value if math.isfinite(value) else None
+
+
+def _model(v: object) -> str | None:
+    return v[:100] if isinstance(v, str) and v != "<synthetic>" else None
+
+
+def _timestamp(v: object) -> datetime | None:
+    if not isinstance(v, str):
+        return None
+    try:
+        value = datetime.fromisoformat(v.removesuffix("Z") + ("+00:00" if v.endswith("Z") else ""))
+    except ValueError:
+        return None
+    return value if value.tzinfo is not None else None
+
+
+_USAGE_COUNTS = ("input", "cached_input", "cache_write", "output")
+
+
+def _sum_usage(
+    rows: Iterator[tuple[object, object]], fields: tuple[str | None, ...]
+) -> dict | None:
+    """Keep only checked counts and model names from tool-specific usage dictionaries."""
+    totals = dict.fromkeys(_USAGE_COUNTS, 0)
+    models = set()
+    found = False
+    for name, usage in rows:
+        if not isinstance(usage, dict):
+            continue
+        for key, field in zip(_USAGE_COUNTS, fields, strict=True):
+            count = _count(usage.get(field) if field is not None else None)
+            if count is not None:
+                totals[key] = min(_MAX_COUNT, totals[key] + count)
+                found = True
+        name = _model(name)
+        if name is not None:
+            models.add(name)
+    if not found:
+        return None
+    return {**totals, "models": sorted(models)[:10], "cost_usd": None}
 
 
 def parse_reset(when: str, now: datetime) -> datetime | None:
@@ -221,6 +281,48 @@ class ClaudeCode(Strategy):
     default_family = "claude"
     sessions = True
 
+    def usage(self, transcript: Path, start: datetime, end: datetime) -> dict | None:
+        lower, upper = start - timedelta(seconds=5), end + timedelta(seconds=5)
+        earliest = None
+        cost = None
+        messages = {}
+        for record in read_jsonl(transcript):
+            if not isinstance(record, dict):
+                continue
+            timestamp = _timestamp(record.get("timestamp"))
+            if timestamp is not None and (earliest is None or timestamp < earliest):
+                earliest = timestamp
+            if record.get("type") == "cost-state":
+                cost = record
+            if record.get("type") != "assistant" or timestamp is None:
+                continue
+            message = record.get("message")
+            if not isinstance(message, dict) or not lower <= timestamp <= upper:
+                continue
+            ident = message.get("id")
+            if isinstance(ident, str) and ident:
+                messages[ident] = (message.get("model"), message.get("usage"))
+        if cost is not None and (earliest is None or earliest >= lower):
+            usage = cost.get("modelUsage")
+            if not isinstance(usage, dict):
+                return None
+            result = _sum_usage(
+                iter(usage.items()),
+                ("inputTokens", "cacheReadInputTokens", "cacheCreationInputTokens", "outputTokens"),
+            )
+            if result is not None:
+                result["cost_usd"] = _cost(cost.get("totalCostUSD"))
+            return result
+        return _sum_usage(
+            iter(messages.values()),
+            (
+                "input_tokens",
+                "cache_read_input_tokens",
+                "cache_creation_input_tokens",
+                "output_tokens",
+            ),
+        )
+
     def transcript(
         self, session: str | None, cwd: Path, start: datetime, end: datetime
     ) -> Path | None:
@@ -258,6 +360,28 @@ class Codex(Strategy):
     default_provider = "openai"
     default_family = "gpt"
     sessions = False
+
+    def usage(self, transcript: Path, start: datetime, end: datetime) -> dict | None:
+        total = None
+        model = None
+        for record in read_jsonl(transcript):
+            if not isinstance(record, dict):
+                continue
+            payload = record.get("payload")
+            if not isinstance(payload, dict):
+                continue
+            if payload.get("type") == "token_count":
+                info = payload.get("info")
+                total = info.get("total_token_usage") if isinstance(info, dict) else None
+            if record.get("type") == "turn_context":
+                model = payload.get("model")
+        result = _sum_usage(
+            iter([(model, total)]), ("input_tokens", "cached_input_tokens", None, "output_tokens")
+        )
+        if result is not None:
+            result["input"] = max(0, result["input"] - result["cached_input"])
+            result["cache_write"] = 0
+        return result
 
     def transcript(
         self, session: str | None, cwd: Path, start: datetime, end: datetime
