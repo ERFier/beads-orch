@@ -190,7 +190,7 @@ def test_req89_b_generic_tool_without_family_has_no_session_and_no_label(
 # ---------------------------------------------------------------- REQ-89 (c)
 
 NAMES = {"family", "model", "family_of", "tool_family", "tool_model"}
-ALLOWED = {"config.py", "strategies.py", "agents.py", "cli.py"}
+ALLOWED = {"config.py", "strategies.py", "agents.py", "cli.py", "journal.py"}
 
 
 def _refs(path):

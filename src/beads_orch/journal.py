@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import math
 import os
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -15,6 +17,14 @@ SCHEMA_VERSION = 1
 FILE_NAME = "runs.jsonl"
 _MAX_LINE = 2**20
 _TYPES = ("agent", "gate")
+_NAME = 200
+_PATH = 4096
+_COMMAND = 2000
+_MODEL = 100
+_MAX_MODELS = 10
+USAGE_KEYS = ("input", "cached_input", "cache_write", "output", "models", "cost_usd")
+_COUNT_KEYS = USAGE_KEYS[:4]
+_STATUS_RE = re.compile(r"[a-z_]{1,32}")
 
 
 def path() -> Path:
@@ -91,3 +101,142 @@ def read(p: Path | None = None) -> list[dict]:
     except OSError:
         pass
     return out
+
+
+def _cut(v: object, n: int) -> str | None:
+    return v[:n] if isinstance(v, str) else None
+
+
+def append_agent(
+    *,
+    ticket: str,
+    repo: str,
+    role: str | None,
+    kind: str | None,
+    tool: str,
+    provider: str,
+    model: str | None,
+    attempt: int | None,
+    rerun: bool,
+    session: str | None,
+    start: datetime,
+    end: datetime,
+    duration_s: float,
+    exit: int | None,
+    cls: str | None,
+    status: str | None,
+    log: str | None,
+    transcript: str | None,
+    usage: dict | None,
+) -> bool:
+    """Append one agent line (ADR-0022 Decision 2); False when the journal is off or failed."""
+    if not enabled():
+        return False
+    d: dict = {
+        "type": "agent",
+        "ticket": _cut(ticket, _NAME),
+        "repo": _cut(repo, _NAME),
+        "role": _cut(role, _NAME),
+        "kind": _cut(kind, _NAME),
+        "tool": _cut(tool, _NAME),
+        "provider": _cut(provider, _NAME),
+        "model": _cut(model, _NAME),
+        "attempt": attempt,
+        "rerun": rerun,
+        "session": _cut(session, _NAME),
+        "start": iso(start),
+        "end": iso(end),
+        "duration_s": round(duration_s, 1),
+        "exit": exit,
+        "class": _cut(cls, _NAME),
+        "status": _cut(status, _NAME),
+        "log": _cut(log, _PATH),
+        "transcript": _cut(transcript, _PATH),
+    }
+    cleaned = clean_usage(usage)
+    if cleaned is not None:
+        d["usage"] = cleaned
+    return append(d)
+
+
+def append_gate(
+    *,
+    ticket: str,
+    repo: str,
+    stage: str,
+    rerun_of: str | None,
+    command: str,
+    start: datetime,
+    end: datetime,
+    duration_s: float | None,
+    outcome: str,
+    flaky: bool,
+) -> bool:
+    """Append one gate line (ADR-0022 Decision 2); False when the journal is off or failed."""
+    if not enabled():
+        return False
+    return append(
+        {
+            "type": "gate",
+            "ticket": _cut(ticket, _NAME),
+            "repo": _cut(repo, _NAME),
+            "stage": _cut(stage, _NAME),
+            "rerun_of": _cut(rerun_of, _NAME),
+            "command": _cut(command, _COMMAND),
+            "start": iso(start),
+            "end": iso(end),
+            "duration_s": None if duration_s is None else round(duration_s, 1),
+            "outcome": _cut(outcome, _NAME),
+            "flaky": flaky,
+        }
+    )
+
+
+def status_word(res: object) -> str | None:
+    """The `status` field of an agent line from a parsed result file (ADR-0022 Decision 2)."""
+    if not isinstance(res, dict) or not isinstance(res.get("status"), str):
+        return None
+    s = res["status"]
+    return s if _STATUS_RE.fullmatch(s) else "other"
+
+
+def clean_usage(u: object) -> dict | None:
+    """Only the six known usage keys with checked types; None when no token field is valid."""
+    if not isinstance(u, dict):
+        return None
+    out: dict = {}
+    valid = False
+    for k in _COUNT_KEYS:
+        v = u.get(k)
+        if type(v) is int and v >= 0:
+            out[k] = v
+            valid = True
+        else:
+            out[k] = 0
+    if not valid:
+        return None
+    models: list[str] = []
+    raw = u.get("models")
+    if isinstance(raw, list):
+        for m in raw:
+            if isinstance(m, str):
+                m = "".join(c if c.isprintable() else "?" for c in m[:_MODEL])
+                if m != "<synthetic>":
+                    models.append(m)
+    out["models"] = sorted(set(models))[:_MAX_MODELS]
+    c = u.get("cost_usd")
+    ok = type(c) is int or (type(c) is float and math.isfinite(c))
+    out["cost_usd"] = c if ok and c >= 0 else None
+    return out
+
+
+def duration_text(seconds: float | None) -> str:
+    """Short human duration: `-`, `59s`, `12m04s`, `2h01m`."""
+    if seconds is None:
+        return "-"
+    s = round(seconds)
+    if s < 60:
+        return f"{s}s"
+    if s < 3600:
+        return f"{s // 60}m{s % 60:02d}s"
+    return f"{s // 3600}h{s % 3600 // 60:02d}m"
