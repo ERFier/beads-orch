@@ -1,0 +1,154 @@
+"""REQ-110 (b)-(d) and REQ-108 (b)/(c) for `orch status`: printable lines, read-only, no traceback."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+
+import pytest
+
+REPO = "csaf-toolkit"
+BAD = re.compile(r"[\x00-\x09\x0b-\x1f\x7f]")
+
+
+@pytest.fixture
+def ws(workspace, monkeypatch, tmp_path):
+    w = workspace()
+    w.log = tmp_path / "bd.log"
+    monkeypatch.setenv("FAKE_BD_LOG", str(w.log))
+    return w
+
+
+def _ticket(ws, labels="", title="T"):
+    return ws.bd(REPO, "create", title, "-t", "task", "-l", labels)["id"]
+
+
+def _state_file(ws):
+    return ws.sys / ".orchestra" / "state.json"
+
+
+def _state(ws, **sections):
+    f = _state_file(ws)
+    f.parent.mkdir(exist_ok=True)
+    f.write_text(json.dumps(sections), encoding="utf-8")
+    return f
+
+
+def _question(ws, qid, **fields):
+    d = ws.sys / ".orchestra" / "questions"
+    d.mkdir(parents=True, exist_ok=True)
+    q = {"id": qid, "db": REPO} | fields
+    (d / f"{REPO}__{qid}.json").write_text(json.dumps(q), encoding="utf-8")
+
+
+def _status(ws, check=True):
+    return ws.orch("status", check=check)
+
+
+def _assert_clean(out):
+    assert not BAD.search(out), repr(out)
+    assert "\x1b" not in out and "\x07" not in out
+
+
+def test_req110_question_and_review_entries_are_printable_lines(ws):
+    t = _ticket(ws, "awaiting-review", title="Work")
+    review = _ticket(ws, title="Rev \x1b]0;pwned\x07 title")
+    qid = _ticket(ws)
+    _state(ws, reviews={f"{REPO}:{review}": t})
+    _question(
+        ws,
+        qid,
+        blocks="b-1\x1b[2J\rsecond\nthird",
+        answerer="human",
+        question="Which\x1b[2J?\r\nsecond line",
+    )
+    out = _status(ws)
+    _assert_clean(out)
+    assert "second line" not in out and "third" not in out
+    entry = [x for x in out.splitlines() if qid in x]
+    assert len(entry) == 1
+    assert entry[0] == f"     b-1?[2J: {qid} (human) Which?[2J?"
+    assert f"{t} → review {review}" in out
+
+
+def test_req110_question_with_long_control_text_is_cut(ws):
+    qid = _ticket(ws)
+    _question(ws, qid, blocks="t-1", answerer="human", question="\x1b[2J" + "a" * 200)
+    out = _status(ws)
+    _assert_clean(out)
+    line = next(x for x in out.splitlines() if qid in x)
+    assert line.endswith("?[2J" + "a" * 76)
+
+
+def test_req110_review_ticket_title_is_not_echoed_raw(ws):
+    t = _ticket(ws, "awaiting-review")
+    review = _ticket(ws, "needs-human", title="\x1b]0;pwned\x07review")
+    _state(ws, reviews={f"{REPO}:{review}": t})
+    out = _status(ws)
+    _assert_clean(out)
+    lines = [x for x in out.splitlines() if x.startswith(f"   {review}:")]
+    assert lines == [f"   {review}: ?]0;pwned?review"]
+
+
+def test_req110_d_needs_human_title_is_one_printable_line(ws):
+    title = "\x1b]0;pwned\x07 head\nsecond"
+    t = _ticket(ws, "needs-human", title=title)
+    h = _ticket(ws, "human-task", title=title)
+    out = _status(ws)
+    _assert_clean(out)
+    assert "second" not in out
+    for tid in (t, h):
+        lines = [x for x in out.splitlines() if x.startswith(f"   {tid}:")]
+        assert len(lines) == 1
+        assert lines[0] == f"   {tid}: ?]0;pwned? head"
+
+
+def _digest(ws):
+    f = _state_file(ws)
+    return hashlib.sha256(f.read_bytes()).hexdigest()
+
+
+def _bd_argv(ws):
+    if not ws.log.exists():
+        return []
+    return [json.loads(x)["argv"] for x in ws.log.read_text().splitlines() if x.strip()]
+
+
+def test_req108_b_status_is_read_only(ws):
+    t = _ticket(ws, "awaiting-review")
+    r = _ticket(ws, "ready-to-merge")
+    qid = _ticket(ws)
+    stuck = _ticket(ws, "needs-human")
+    _state(
+        ws,
+        reviews={f"{REPO}:{r}": t},
+        expedited=[{"db": REPO, "kind": "ticket", "id": t, "since": "2026-10-17T10:00:00"}],
+        running={"db": REPO, "tid": t, "pid": 1, "started": "2026-10-17T10:00:00"},
+    )
+    _question(ws, qid, blocks=stuck, answerer="human", question="Which?")
+    before = _digest(ws)
+    ws.log.write_text("")
+    out = _status(ws)
+    assert stuck in out
+    assert _digest(ws) == before
+    argv = _bd_argv(ws)
+    assert argv, "status should read from bd"
+    reads = {"list", "show", "ready", "children", "memories", "search", "dep"}
+    assert all(a[0] in reads for a in argv), argv
+
+
+@pytest.mark.parametrize(
+    "marks",
+    ["x", [1, {}, {"db": "a"}], None, 5, {"db": REPO}, [None, "x", [], {"id": 3, "db": 4}]],
+    ids=["str", "mixed-list", "none", "int", "dict", "junk-list"],
+)
+def test_req108_c_status_survives_malformed_expedited(ws, marks):
+    _ticket(ws, "needs-human")
+    _state(ws, expedited=marks)
+    before = _digest(ws)
+    out = _status(ws, check=False)
+    assert "Traceback" not in out
+    assert "needs-human" in out or "== " + REPO in out
+    assert _digest(ws) == before
+    assert ws.orch("status", check=False) == out
