@@ -358,7 +358,14 @@ def run(once=False, max_tickets=None):
         stop_requested[0] = True
         _wake.set()
         tid = _current_tid[0]
-        log(f"stopping after {tid}" if tid else "stopping")
+        # No print here: the handler runs between bytecodes, possibly inside a print/flush of
+        # the same BufferedWriter, which raises "reentrant call". os.write bypasses the buffer.
+        msg = f"stopping after {tid}" if tid else "stopping"
+        line = f"[orch {time.strftime('%H:%M:%S')}] {msg}\n"
+        try:
+            os.write(1, line.encode("utf-8", "replace"))
+        except OSError:
+            pass
 
     signal.signal(signal.SIGINT, _on_interrupt)
     if sys.platform == "win32":
