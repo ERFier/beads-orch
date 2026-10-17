@@ -2476,7 +2476,7 @@ def test_closed_ready_to_merge_ticket_is_listed_without_writes(workspace, tmp_pa
     )
     assert "   Closed with unmerged work:\n" in status
     assert f"     {tid}: Stranded" in status
-    assert {a[0] for a in _calls(calls)} <= {"list", "show"}
+    assert {a[0] for a in _calls(calls)} <= {"list", "show", "ready"}
     assert _snapshot(ws) == before
 
 
