@@ -1,0 +1,52 @@
+# status-report Specification
+
+## Purpose
+Defines what `orch status` reports about work in flight, so the operator can see where every unfinished ticket is waiting and what orch is doing right now.
+
+## Requirements
+
+### Requirement: Tickets in review and waiting are listed
+`orch status` SHALL list, per repo:
+- each ticket that carries `awaiting-review`, with the id of its open review ticket (`<ticket> → review <review>`);
+- each ticket that carries `ready-to-merge`;
+- each ticket blocked by an open question, with the question id and its answerer;
+- each ticket that carries `awaiting-repo`, with the repo it waits for.
+
+A section with no ticket SHALL be left out.
+
+#### Scenario: Ticket in review
+- **WHEN** ticket `6rs.1` carries `awaiting-review` and review ticket `6rs.12` is open for it
+- **THEN** `orch status` prints a line with `6rs.1 → review 6rs.12`
+
+#### Scenario: Ticket waiting for an answer
+- **WHEN** ticket `t` is blocked by open question `q` for the human
+- **THEN** `orch status` lists `t` with `q` and `human`
+
+#### Scenario: Nothing in flight
+- **WHEN** no ticket is in review, ready to merge, waiting for an answer or for a repo
+- **THEN** `orch status` prints none of these sections
+
+### Requirement: Stage counts and ages
+`orch status` SHALL print the number of ready tickets per dispatch stage (review, rework, in-flight, new) and, for each non-empty stage, the age of its oldest ticket since that ticket last changed status. It SHALL also print how many tickets wait for review or merge against the configured `wip_limit`, and whether the limit currently holds back new work.
+
+#### Scenario: Pipeline summary
+- **WHEN** two reviews and three new tickets are ready, and three tickets carry `awaiting-review` with `wip_limit = 2`
+- **THEN** `orch status` shows 2 in the review stage, 3 in the new stage, each with the age of its oldest ticket, and `3/2 in review or merge, new work held`
+
+### Requirement: Expedited roots are shown
+`orch status` SHALL list every expedited root in the order it goes first, with the number of its open tickets.
+
+#### Scenario: One expedited change
+- **WHEN** change `x` is expedited and has four open tickets
+- **THEN** `orch status` shows `Expedited: x (4 open)`
+
+### Requirement: The current step names the ticket it works on
+While `orch run` merges a ticket after an approved review, the step it reports (the running marker and `orch status`) SHALL name the ticket being merged and that a merge is running, not only the review ticket that started the step. Older state files without this information SHALL still load.
+
+#### Scenario: Merge gate after a review
+- **WHEN** review `r` of ticket `t` is approved and orch runs the merge gate for `t`
+- **THEN** `orch status` shows that `r` is merging `t`
+
+#### Scenario: Older state file
+- **WHEN** a `state.json` written by an older orch has a running marker without the merged ticket
+- **THEN** `orch status` and `orch run` read it without error

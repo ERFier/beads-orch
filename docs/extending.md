@@ -16,6 +16,7 @@ commonly tuned are shown below.
 | `security_review_role` | `"security-review"` | Role used for security reviews |
 | `max_replans` | `1` | Completed replans allowed per ticket before the next replan escalation goes to `needs-human` instead of spawning another replan |
 | `max_sendbacks` | `3` | Send-backs allowed per ticket (merge conflict, failed merge gate, base conflict after a run or before a review); the next send-back goes to `needs-human` instead |
+| `wip_limit` | `2` | New work (stage 4 of the dispatch order) waits while more tickets than this carry `awaiting-review` or `ready-to-merge`; `0` switches the limit off |
 | `gate_shell` | `["bash", "-lc"]` | Argument list that runs the acceptance gate; the gate script is appended as the last argument |
 
 `max_replans` is optional. At the default of 1, a ticket gets one replan; if the
@@ -32,6 +33,11 @@ counter is never reset, neither by escalation nor by a replan. The value must be
 anything else (`0`, `"3"`, `true`) stops every `orch` command with exit 2 naming the key (on
 reload the previous configuration is kept). There is no "unbounded" value, only a higher limit.
 This key is backwards compatible: workspaces without it behave as if `max_sendbacks = 3`.
+
+`wip_limit` is optional (ADR-0021). The value must be an integer ≥ 0; anything else (`-1`, `1.5`,
+`"2"`, `true`) stops every `orch` command with exit 2 naming the key (on reload the previous
+configuration is kept). This key is backwards compatible: workspaces without it behave as if
+`wip_limit = 2`. The limit never holds reviews, rework, in-flight or expedited tickets.
 
 `gate_shell` is optional. Its first element is a bare name (looked up on `PATH`) or an
 absolute path; a relative path with a directory part is not accepted. When `gate_setup`

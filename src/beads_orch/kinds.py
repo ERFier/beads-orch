@@ -57,6 +57,7 @@ from .state import (
     q_open_for,
     q_save,
     record_answer,
+    save_state,
     tstate,
 )
 from .strategies import provider_of
@@ -414,6 +415,22 @@ def _plan_mitigations(db, i, res):
 # ------------------------------------------------------------------ review
 
 
+def _merge_with_marker(db: str, impl: dict, s: dict):
+    """Name the merged ticket in the running marker while the merge runs (ADR-0021 Decision 6)."""
+    running = s.get("running")
+    if isinstance(running, dict):
+        running["step"] = "merge"
+        running["merging"] = impl["id"]
+        save_state(s)
+    try:
+        return merge_or_hold(db, impl, s)
+    finally:
+        if isinstance(running, dict):
+            running.pop("step", None)
+            running.pop("merging", None)
+            save_state(s)
+
+
 @kind("review")
 def process_review(db, i, role, rc, s):
     rid = i["id"]
@@ -490,7 +507,7 @@ def process_review(db, i, role, rc, s):
     label_rm(db, tid, "awaiting-review")
     if res["status"] == "approved":
         bd_close(db, rid, "Approved")
-        return merge_or_hold(db, impl, s)
+        return _merge_with_marker(db, impl, s)
 
     findings = "\n".join(
         f"- {f}"

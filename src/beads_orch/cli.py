@@ -12,8 +12,9 @@ from datetime import UTC, datetime
 from importlib import resources
 from pathlib import Path, PurePosixPath
 
-from . import __version__, speckit, specs, strategies
+from . import __version__, flow, speckit, specs, strategies
 from .beads import (
+    bd,
     bd_create,
     closed_with_labels,
     dep_add,
@@ -22,6 +23,7 @@ from .beads import (
     has_label,
     issue,
     labels,
+    one,
     open_descendants,
     open_issues,
 )
@@ -34,11 +36,14 @@ from .config import (
     find_config,
     integration_branches,
     is_system_level,
+    repo_path,
     root_of,
     tool_model,
     tool_strategy,
 )
+from .flow import check_change_name, one_line
 from .gitops import (
+    _ID_OK,  # the ticket id rule of ADR-0021 Decision 4 (REQ-107 (a))
     change_epic,
     do_merge,
     integration_branch,
@@ -391,11 +396,126 @@ def _changes_lines(s: dict) -> list[str]:
     return lines
 
 
-def cmd_status(a):
-    from .loop import _orphaned_in_progress
+def _inflight_lines(db: str, items: list[dict], s: dict, questions: list[dict]) -> list[str]:
+    """Sections for tickets in review and waiting in one db (ADR-0021 Decision 5)."""
 
+    def has(lb):
+        return [x for x in items if has_label(db, x, lb)]
+
+    lines: list[str] = []
+    open_ids = {x["id"] for x in items}
+    reviews = s.get("reviews") or {}
+    in_review = []
+    for x in has("awaiting-review"):
+        rids = [
+            k[len(db) + 1 :]
+            for k, tid in reviews.items()
+            if k.startswith(f"{db}:") and tid == x["id"] and k[len(db) + 1 :] in open_ids
+        ]
+        in_review.append(f"     {x['id']} → review {', '.join(rids) if rids else '?'}")
+    if in_review:
+        lines += ["   In review:", *in_review]
+    ready = has("ready-to-merge")
+    if ready:
+        lines.append("   Ready to merge: " + ", ".join(x["id"] for x in ready))
+    asks = [
+        f"     {one_line(q['blocks'], 80)}: {q['id']} ({q.get('answerer', '?')}) "
+        f"{one_line(q.get('question'), 80)}"
+        for q in questions
+        if q.get("db") == db and q.get("blocks") and not q.get("answer")
+    ]
+    if asks:
+        lines += ["   Waiting for an answer:", *asks]
+    wps = s.get("wps") or {}
+    waits = [
+        f"     {x['id']} → {wps[x['id']].get('db', '?')}"
+        for x in has("awaiting-repo")
+        if isinstance(wps.get(x["id"]), dict)
+    ]
+    if waits:
+        lines += ["   Waiting for a repo:", *waits]
+    return lines
+
+
+def _pipeline_lines(
+    s: dict,
+    now: datetime,
+    ready_by_db: dict[str, list[dict]],
+    open_by_db: dict[str, list[dict]],
+) -> list[str]:
+    """Pipeline, WIP and Expedited lines of `orch status`, from the loop's own filter and flow."""
+    from .loop import dispatchable
+
+    active = {p: e for p, e in pause_entries(s, now).items() if e["active"]}
+    until = {p: e["until"].astimezone().strftime("%H:%M") for p, e in active.items()}
+    cands: list[flow.Candidate] = []
+    for db, rows in ready_by_db.items():
+        cands += dispatchable(
+            db, rows, frozenset(active), until, s, lambda db=db: open_by_db.get(db, []), quiet=True
+        )
+    marks = s.get("expedited")
+    marks = [m for m in marks if flow._valid_mark(m)] if isinstance(marks, list) else []
+    waiting = flow.waiting(open_by_db, has_label)
+    lines: list[str] = []
+    if cands or waiting:
+        parts = []
+        for n, name in enumerate(flow.STAGES, 1):
+            rows = [
+                c.issue.get("updated_at")
+                for c in cands
+                if flow.stage(c, s, open_by_db.get(c.db, [])) == n
+            ]
+            part = f"{name} {len(rows)}"
+            if rows:
+                stamps = [_stamp(x) for x in rows]
+                oldest = min(range(len(rows)), key=lambda k: stamps[k])
+                part += f" (oldest {flow.age_text(rows[oldest], now)})"
+            parts.append(part)
+        lines.append("Pipeline: " + ", ".join(parts))
+    if waiting:
+        limit = C.general.get("wip_limit", 2)
+        if limit == 0:
+            lines.append(f"{len(waiting)} in review or merge (no limit)")
+        else:
+            text = f"{len(waiting)}/{limit} in review or merge"
+            if len(waiting) > limit and any(
+                flow.stage(c, s, open_by_db.get(c.db, [])) == 4
+                and flow.expedite_rank(c, marks, s) == len(marks)
+                for c in cands
+            ):
+                text += ", new work held"
+            lines.append(text)
+    shown = []
+    for m in marks:
+        tree = 0
+        for x in open_by_db.get(m["db"], []):
+            ref = specs.spec_ref(x, m["db"])
+            c = flow.Candidate(m["db"], x, "", "", 0, ref.key if ref else None)
+            tree += flow.in_tree(c, m, s)
+        shown.append(f"{m['id']} ({tree} open)")
+    if shown:
+        lines.append("Expedited: " + ", ".join(shown))
+    return lines
+
+
+def _stamp(ts) -> datetime:
+    """The updated_at of a row as an aware datetime; unknown stamps sort as newest."""
+    try:
+        then = datetime.fromisoformat(str(ts).strip())
+    except ValueError:
+        return datetime.max.replace(tzinfo=UTC)
+    return then if then.tzinfo else then.replace(tzinfo=UTC)
+
+
+def cmd_status(a):
+    from .loop import _orphaned_in_progress, read_ready
+
+    s = load_state()
+    questions = q_all()
+    now = datetime.now(UTC)
+    open_by_db: dict[str, list[dict]] = {}
     for db in all_dbs():
-        items = open_issues(db)
+        items = open_by_db[db] = open_issues(db)
 
         def has(lb, items=items, db=db):
             return [x for x in items if has_label(db, x, lb)]
@@ -406,24 +526,30 @@ def cmd_status(a):
             f"{len(has('backlog'))} backlog"
         )
         for x in has("needs-human") + has("human-task"):
-            print(f"   {x['id']}: {x.get('title', '')}")
+            print(f"   {x['id']}: {one_line(x.get('title', ''), 80)}")
         stranded = closed_with_labels(db)
         if stranded:
             print("   Closed with unmerged work:")
             for x in stranded:
-                print(f"     {x['id']}: {x.get('title', '')}")
-    open_h = [q for q in q_all() if not q.get("answer") and q.get("answerer") == "human"]
+                print(f"     {x['id']}: {one_line(x.get('title', ''), 80)}")
+        for line in _inflight_lines(db, items, s, questions):
+            print(line)
+    for line in _pipeline_lines(s, now, read_ready(), open_by_db):
+        print(line)
+    open_h = [q for q in questions if not q.get("answer") and q.get("answerer") == "human"]
     print(f"Open questions for you: {len(open_h)}")
+    running = s.get("running")
+    if isinstance(running, dict) and running.get("tid"):
+        where = f"{running['tid']}"
+        if running.get("step") == "merge" and running.get("merging"):
+            where += f" merging {running['merging']}"
+        print(f"Running: {where} ({running.get('db', '?')}) since {running.get('started', '?')}")
     orphans = _orphaned_in_progress()
     if orphans:
         print("Possibly orphaned in_progress:")
         for odb, otid in orphans:
             print(f"   {otid} ({odb})")
-    active = [
-        (p, e)
-        for p, e in sorted(pause_entries(load_state(), datetime.now(UTC)).items())
-        if e["active"]
-    ]
+    active = [(p, e) for p, e in sorted(pause_entries(s, datetime.now(UTC)).items()) if e["active"]]
     if C.tools:
         paused = {p for p, _ in active}
         print("Tools:")
@@ -446,7 +572,7 @@ def cmd_status(a):
                 f"  {provider}  {e['cls']}  until {e['until'].astimezone():%Y-%m-%d %H:%M} "
                 f"(local)  {e['detail']}"
             )
-    changes = _changes_lines(load_state())
+    changes = _changes_lines(s)
     if changes:
         print("Changes:")
         print("\n".join(changes))
@@ -464,6 +590,100 @@ def cmd_unpause(a) -> int:
     if not names:
         print("nothing paused")
     save_state(s)
+    return 0
+
+
+def _check_ticket_id(tid: str) -> None:
+    if not _ID_OK.fullmatch(tid) or tid.startswith("-"):
+        print(f"invalid ticket id: {tid!r}")
+        raise SystemExit(1)
+
+
+def _expedite_target(a) -> tuple[str, str]:
+    """Validate the argument and --repo; return (kind, id). Nothing else runs before this."""
+    if a.change is not None:
+        try:
+            kind, ident = "change", check_change_name(a.change)
+        except ValueError:
+            print(f"invalid change name: {a.change!r}")
+            raise SystemExit(1) from None
+    else:
+        _check_ticket_id(a.ticket)
+        kind, ident = "ticket", a.ticket
+    if a.repo is not None and a.repo not in C.repos:
+        print(f"Unknown repo {a.repo!r}.")
+        raise SystemExit(1)
+    return kind, ident
+
+
+def _change_dir_ok(db: str, name: str) -> bool:
+    changes = repo_path(db) / "openspec" / "changes"
+    folder = changes / name
+    return folder.is_dir() and folder.resolve().parent == changes.resolve()
+
+
+def _expedite_db(a, kind: str, ident: str, s: dict) -> str:
+    if kind == "ticket":
+        db = a.repo if a.repo is not None else find_db(ident, s)
+        row = one(bd(db, "show", ident, js=True, check=False)) if db else {}
+        if row.get("id") != ident:
+            print(f"Unknown ticket {ident}.")
+            raise SystemExit(1)
+        if row.get("status") == "closed":
+            print(f"{ident} is closed; nothing to expedite.")
+            raise SystemExit(1)
+        return db
+    dbs = [a.repo] if a.repo is not None else all_dbs()
+    found = [d for d in dbs if _change_dir_ok(d, ident)]
+    if not found:
+        print(f"Unknown change {ident}.")
+        raise SystemExit(1)
+    if len(found) > 1:
+        print(f"Change {ident} exists in {', '.join(found)}; give --repo.")
+        raise SystemExit(1)
+    return found[0]
+
+
+def _marks(s: dict) -> list:
+    marks = s.get("expedited")
+    return marks if isinstance(marks, list) else []
+
+
+def _is_mark(m, db: str | None, kind: str, ident: str) -> bool:
+    return (
+        isinstance(m, dict)
+        and m.get("kind") == kind
+        and m.get("id") == ident
+        and (db is None or m.get("db") == db)
+    )
+
+
+def cmd_expedite(a) -> int:
+    kind, ident = _expedite_target(a)
+    s = load_state()
+    db = _expedite_db(a, kind, ident, s)
+    marks = _marks(s)
+    if any(_is_mark(m, db, kind, ident) for m in marks):
+        print(f"{ident} is already expedited.")
+        return 0
+    since = datetime.now(UTC).isoformat(timespec="seconds")
+    s["expedited"] = [*marks, {"db": db, "kind": kind, "id": ident, "since": since}]
+    save_state(s)
+    print(f"Expedited {ident} ({db}).")
+    return 0
+
+
+def cmd_unexpedite(a) -> int:
+    kind, ident = _expedite_target(a)
+    s = load_state()
+    marks = _marks(s)
+    hit = next((m for m in marks if _is_mark(m, a.repo, kind, ident)), None)
+    if hit is None:
+        print(f"{ident} is not expedited.")
+        return 0
+    s["expedited"] = [m for m in marks if m is not hit]
+    save_state(s)
+    print(f"Unexpedited {ident} ({hit.get('db')}).")
     return 0
 
 
@@ -577,6 +797,16 @@ def build_parser():
     x = sub.add_parser("unpause", help="end a provider pause early")
     x.add_argument("provider", nargs="?")
     x.set_defaults(f=cmd_unpause)
+    for name, fn, text in (
+        ("expedite", cmd_expedite, "run a ticket tree or an OpenSpec change first"),
+        ("unexpedite", cmd_unexpedite, "remove an expedite mark"),
+    ):
+        x = sub.add_parser(name, help=text)
+        g = x.add_mutually_exclusive_group(required=True)
+        g.add_argument("ticket", nargs="?")
+        g.add_argument("--change", metavar="NAME")
+        x.add_argument("--repo")
+        x.set_defaults(f=fn)
     x = sub.add_parser("prompts", help="list bundled prompts or copy them for customisation")
     x.add_argument("--copy", nargs="+", metavar="NAME|all")
     x.set_defaults(f=cmd_prompts)

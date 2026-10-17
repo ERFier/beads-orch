@@ -1,0 +1,263 @@
+"""`orch status` sections for tickets in review and waiting (ADR-0021 Decision 5)."""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+
+from beads_orch import cli
+from beads_orch.config import C
+
+REPO = "csaf-toolkit"
+HEADERS = ("In review:", "Ready to merge:", "Waiting for an answer:", "Waiting for a repo:")
+
+
+def _ticket(ws, labels="", title="T"):
+    return ws.bd(REPO, "create", title, "-t", "task", "-l", labels)["id"]
+
+
+def _state(ws, **sections):
+    f = ws.sys / ".orchestra" / "state.json"
+    f.parent.mkdir(exist_ok=True)
+    f.write_text(json.dumps(sections), encoding="utf-8")
+    return f
+
+
+def _question(ws, qid, **fields):
+    d = ws.sys / ".orchestra" / "questions"
+    d.mkdir(parents=True, exist_ok=True)
+    q = {"id": qid, "db": REPO} | fields
+    (d / f"{REPO}__{qid}.json").write_text(json.dumps(q), encoding="utf-8")
+
+
+def test_in_review(workspace):
+    ws = workspace()
+    t = _ticket(ws, "awaiting-review")
+    r1 = _ticket(ws)
+    r2 = _ticket(ws)
+    lonely = _ticket(ws, "awaiting-review")
+    closed = _ticket(ws)
+    ws.bd(REPO, "close", closed)
+    _state(
+        ws,
+        reviews={
+            f"{REPO}:{r1}": t,
+            f"{REPO}:{r2}": t,
+            f"{REPO}:{closed}": lonely,
+            f"other:{r1}": lonely,
+        },
+    )
+    out = ws.orch("status")
+    assert "   In review:" in out.splitlines()
+    assert f"     {t} → review {r1}, {r2}" in out.splitlines()
+    assert f"     {lonely} → review ?" in out.splitlines()
+
+
+def test_ready_to_merge(workspace):
+    ws = workspace()
+    a = _ticket(ws, "ready-to-merge")
+    b = _ticket(ws, "ready-to-merge")
+    out = ws.orch("status")
+    assert f"   Ready to merge: {a}, {b}" in out.splitlines()
+
+
+def test_waiting_for_answer(workspace):
+    ws = workspace()
+    t = _ticket(ws)
+    qid = _ticket(ws)
+    _question(ws, qid, blocks=t, answerer="human", question="Which?\nsecond line")
+    _question(ws, "done-1", blocks=t, answerer="opus", question="x", answer="y")
+    _question(ws, "free-1", answerer="opus", question="no block")
+    _question(ws, "gone-1", blocks=t, question="x", db="elsewhere")
+    out = ws.orch("status")
+    assert "   Waiting for an answer:" in out.splitlines()
+    assert f"     {t}: {qid} (human) Which?" in out.splitlines()
+    assert "done-1" not in out and "free-1" not in out and "gone-1" not in out
+
+
+def test_question_text_is_one_line(workspace):
+    ws = workspace()
+    qid = _ticket(ws)
+    _question(ws, qid, blocks="t-1\nrm -rf", question="a" * 200 + "\x1b[31m")
+    out = ws.orch("status")
+    assert f"     t-1: {qid} (?) {'a' * 80}" in out.splitlines()
+    assert "rm -rf" not in out
+
+
+def test_waiting_for_repo(workspace):
+    ws = workspace()
+    wp = _ticket(ws, "awaiting-repo")
+    stray = _ticket(ws, "awaiting-repo")
+    _state(ws, wps={wp: {"db": "csaf-pipeline", "epic": "e-1"}})
+    out = ws.orch("status")
+    assert "   Waiting for a repo:" in out.splitlines()
+    assert f"     {wp} → csaf-pipeline" in out.splitlines()
+    assert stray not in "".join(x for x in out.splitlines() if "→" in x)
+
+
+def test_titles_are_one_line(workspace):
+    ws = workspace()
+    t = _ticket(ws, "needs-human", title="First\nsecond " + "b" * 100)
+    out = ws.orch("status")
+    assert f"   {t}: First" in out.splitlines()
+    assert "second" not in out
+
+
+def test_nothing_in_flight_and_no_state_write(workspace):
+    ws = workspace()
+    _ticket(ws)
+    f = _state(ws)
+    before = f.read_bytes()
+    out = ws.orch("status")
+    assert not any(h in out for h in HEADERS)
+    assert f.read_bytes() == before
+
+
+def _running(ws, **extra):
+    marker = {"db": REPO, "tid": "r1", "pid": 1, "started": "2026-10-17T10:00:00"} | extra
+    _state(ws, running=marker)
+
+
+def test_running_merge_marker(workspace):
+    ws = workspace()
+    _running(ws, step="merge", merging="t1")
+    out = ws.orch("status")
+    assert f"Running: r1 merging t1 ({REPO}) since 2026-10-17T10:00:00" in out.splitlines()
+
+
+def test_running_older_marker(workspace):
+    ws = workspace()
+    _running(ws)
+    out = ws.orch("status")
+    assert f"Running: r1 ({REPO}) since 2026-10-17T10:00:00" in out.splitlines()
+
+
+def test_no_running_marker(workspace):
+    ws = workspace()
+    assert "Running:" not in ws.orch("status")
+
+
+NOW = datetime(2026, 10, 17, 12, 0, tzinfo=UTC)
+
+
+def _row(tid, role=None, labels=(), updated="2026-10-17T10:55:00Z"):
+    lbls = ([f"role:{role}"] if role else []) + list(labels)
+    return {
+        "id": tid,
+        "status": "open",
+        "issue_type": "task",
+        "labels": lbls,
+        "updated_at": updated,
+        "description": "",
+    }
+
+
+def _lines(ws, ready, opened, s=None, limit=None):
+    C.__init__()
+    C.load(ws.sys / "orch.toml")
+    if limit is not None:
+        C.general["wip_limit"] = limit
+    ready_by_db = {REPO: ready}
+    return cli._pipeline_lines(s or {}, NOW, ready_by_db, {REPO: opened})
+
+
+def _flow_rows():
+    reviews = [
+        _row("r1", "review", updated="2026-10-17T10:55:00Z"),
+        _row("r2", "review", updated="2026-10-17T11:30:00Z"),
+    ]
+    news = [
+        _row("n1", "impl-complex", updated="2026-10-15T07:30:00Z"),
+        _row("n2", "impl-complex", updated="2026-10-17T11:00:00Z"),
+        _row("n3", "impl-complex", updated="not a time"),
+    ]
+    waiting = [_row(f"w{i}", labels=["awaiting-review"]) for i in range(3)]
+    return reviews + news, reviews + news + waiting
+
+
+def test_pipeline_summary(workspace):
+    ws = workspace()
+    ready, opened = _flow_rows()
+    lines = _lines(ws, ready, opened, limit=2)
+    assert lines == [
+        "Pipeline: review 2 (oldest 1h05m), rework 0, in flight 0, new 3 (oldest 2d4h)",
+        "3/2 in review or merge, new work held",
+    ]
+
+
+def test_wip_not_held_without_new_work_or_below_limit(workspace):
+    ws = workspace()
+    ready, opened = _flow_rows()
+    lines = _lines(ws, ready[:2], opened, limit=2)
+    assert lines[1] == "3/2 in review or merge"
+    lines = _lines(ws, ready, opened, limit=3)
+    assert lines[1] == "3/3 in review or merge"
+
+
+def test_wip_expedited_new_work_is_not_held(workspace):
+    ws = workspace()
+    ready, opened = _flow_rows()
+    mark = {"db": REPO, "kind": "ticket", "id": "n", "since": "x"}
+    s = {"expedited": [mark | {"id": i} for i in ("n1", "n2", "n3")]}
+    lines = _lines(ws, ready, opened, s, limit=2)
+    assert lines[1] == "3/2 in review or merge"
+    assert lines[2] == "Expedited: n1 (1 open), n2 (1 open), n3 (1 open)"
+
+
+def test_wip_no_limit(workspace):
+    ws = workspace()
+    ready, opened = _flow_rows()
+    assert _lines(ws, ready, opened, limit=0)[1] == "3 in review or merge (no limit)"
+
+
+def test_only_waiting_leaves_pipeline_counts_at_zero(workspace):
+    ws = workspace()
+    _, opened = _flow_rows()
+    waiting = [x for x in opened if x["id"].startswith("w")]
+    lines = _lines(ws, [], waiting, limit=2)
+    assert lines == [
+        "Pipeline: review 0, rework 0, in flight 0, new 0",
+        "3/2 in review or merge",
+    ]
+
+
+def test_nothing_to_report_prints_nothing(workspace):
+    ws = workspace()
+    assert _lines(ws, [], []) == []
+
+
+def test_one_expedited_change(workspace):
+    ws = workspace()
+    opened = [_row(f"x.{i}", "impl-complex") for i in range(4)] + [_row("y.1", "impl-complex")]
+    key = f"{REPO}:openspec/changes/x"
+    s = {
+        "specs": {key: {"tickets": {f"x.{i}": {} for i in range(4)}}},
+        "expedited": [{"db": REPO, "kind": "change", "id": "x", "since": "t"}, "junk"],
+    }
+    lines = _lines(ws, [], opened, s)
+    assert lines == ["Expedited: x (4 open)"]
+
+
+def test_status_prints_the_expedited_line(workspace):
+    ws = workspace()
+    a = _ticket(ws, "role:impl-complex")
+    _state(ws, expedited=[{"db": REPO, "kind": "ticket", "id": a, "since": "t"}])
+    out = ws.orch("status").splitlines()
+    assert f"Expedited: {a} (1 open)" in out
+    assert out.index(f"Expedited: {a} (1 open)") < out.index("Open questions for you: 0")
+
+
+def test_malformed_expedited_state_is_survived(workspace, monkeypatch, tmp_path):
+    ws = workspace()
+    log = tmp_path / "bd.log"
+    _ticket(ws, "role:impl-complex")
+    f = _state(ws, expedited="x")
+    before = f.read_bytes()
+    monkeypatch.setenv("FAKE_BD_LOG", str(log))
+    out = ws.orch("status")
+    assert "Traceback" not in out and "Expedited:" not in out
+    assert "Pipeline: review 0, rework 0, in flight 0, new 1 (oldest" in out
+    assert f.read_bytes() == before
+    assert log.exists()
+    verbs = {json.loads(x)["argv"][0] for x in log.read_text().splitlines()}
+    assert verbs and verbs <= {"list", "ready", "show"}
