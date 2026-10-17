@@ -10,8 +10,13 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import time
+from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path, PurePosixPath
+from typing import NamedTuple
 
+from . import journal
 from .beads import (
     bd_close,
     flaky_note,
@@ -329,33 +334,75 @@ def _failed(cmd: str, out: str, tail: str) -> str:
     return f"Acceptance gate failed ({cmd}).{named} Reproduce with: {cmd}.\n{tail}"
 
 
-def _execute_gate(db, cmd, path):
+class GateRun(NamedTuple):
+    """One gate command run, handed to the `report` callback of `_execute_gate` (ADR-0022)."""
+
+    rerun: bool  # False: the gate command; True: gate_rerun
+    command: str
+    start: datetime  # aware UTC, wall clock
+    end: datetime
+    seconds: float  # time.monotonic() difference
+    outcome: str  # "passed" | "failed" | "timeout" | "env"
+    more: bool  # a rerun follows this run
+
+
+def _execute_gate(db, cmd, path, report: Callable[[GateRun], None] | None = None):
     """Run `cmd` through the gate shell, rerun once with `gate_rerun` (ADR-0013 Decision 3).
 
     Returns (ok, why, gate_kind, flaky); flaky is (first run's output tail, its test ids) when
-    only the rerun passed, else None.
+    only the rerun passed, else None. `report` is called after each run and never changes the
+    return value (a failing `report` is logged and ignored).
     """
     setup = C.repos[db].get("gate_setup", "")
     timeout = C.general.get("timeout_s", 3600)
-    rc, out, setup_failed = _gate_once(db, path, setup, cmd, timeout)
+
+    def once(command, rerun, more):
+        t0, m0 = journal.now(), time.monotonic()
+        rc, out, setup_failed = _gate_once(db, path, setup, command, timeout)
+        end, seconds = journal.now(), time.monotonic() - m0
+        kind = None
+        if rc is None:
+            outcome = "timeout"
+        elif rc == 0:
+            outcome = "passed"
+        else:
+            kind = classify_gate(rc, out, shell=C.gate_shell[0], setup_failed=setup_failed)
+            outcome = "env" if setup_failed or kind == "env" else "failed"
+        if report is not None:
+            try:
+                report(
+                    GateRun(
+                        rerun,
+                        command,
+                        t0,
+                        end,
+                        seconds,
+                        outcome,
+                        more and outcome == "failed",
+                    )
+                )
+            except Exception as e:  # noqa: BLE001 - a report must not change the gate result
+                log(f"gate: report failed: {type(e).__name__}")
+        return rc, out, setup_failed, kind
+
+    rerun_cmd = C.repos[db].get("gate_rerun", "")
+    has_rerun = isinstance(rerun_cmd, str) and bool(rerun_cmd)
+    rc, out, setup_failed, gate_kind = once(cmd, False, has_rerun)
     if rc is None:
         why = f"Acceptance gate timed out ({cmd}) after {timeout} s; last output:\n{out[-2500:]}"
         return False, why, "code", None
     if rc == 0:
         return True, "", "code", None
-    gate_kind = classify_gate(rc, out, shell=C.gate_shell[0], setup_failed=setup_failed)
-    rerun_cmd = C.repos[db].get("gate_rerun", "")
-    if setup_failed or gate_kind != "code" or not isinstance(rerun_cmd, str) or not rerun_cmd:
+    if setup_failed or gate_kind != "code" or not has_rerun:
         if setup_failed:
             return False, f"gate setup failed (exit {rc})\n{out[-2500:]}", gate_kind, None
         return False, _failed(cmd, out, out[-2500:]), gate_kind, None
     first = _failed(cmd, out, out[-1200:])
-    rc2, out2, setup_failed2 = _gate_once(db, path, setup, rerun_cmd, timeout)
+    rc2, out2, setup_failed2, kind2 = once(rerun_cmd, True, False)
     if rc2 is None:
         return False, f"{first}\nRerun timed out ({rerun_cmd})", "code", None
     if rc2 == 0:
         return True, "", "code", (out[-2000:], gate_test_ids(out))
-    kind2 = classify_gate(rc2, out2, shell=C.gate_shell[0], setup_failed=setup_failed2)
     if setup_failed2:
         return False, f"gate setup failed (exit {rc2})\n{out2[-2500:]}", kind2, None
     if kind2 != "code":
@@ -462,6 +509,14 @@ def _record_flaky(db, i, cmd, tail1, ids, st=None):
         log(f"{tid}: could not record flaky gate: {e}")
 
 
+def _journal_gate(**fields) -> None:
+    """journal.append_gate that can never raise into the gate (ADR-0022 Decision 1)."""
+    try:
+        journal.append_gate(**fields)
+    except Exception as e:  # noqa: BLE001
+        log(f"journal: gate line failed: {type(e).__name__}")
+
+
 def run_gate(db, i, path, merge=False, st=None):
     """Run the acceptance gate. Returns (ok, why, gate_kind).
 
@@ -481,8 +536,32 @@ def run_gate(db, i, path, merge=False, st=None):
     if not cmd:
         last(True)
         return True, "", "code"
+    tid = i.get("id")
+    stage = "merge" if merge else "attempt"
+    words = {"passed": "passed", "failed": "failed", "timeout": "timed out", "env": "failed (env)"}
+
+    def report(run: GateRun) -> None:
+        text = f"{words[run.outcome]} in {round(run.seconds)} s"
+        if run.rerun:
+            log(f"{tid}: {stage} gate rerun {text}")
+        else:
+            log(f"{tid}: {stage} gate {text}" + (", rerun started" if run.more else ""))
+        _journal_gate(
+            ticket=str(tid),
+            repo=db,
+            stage="rerun" if run.rerun else stage,
+            rerun_of=stage if run.rerun else None,
+            command=run.command,
+            start=run.start,
+            end=run.end,
+            duration_s=run.seconds,
+            outcome=run.outcome,
+            flaky=run.rerun and run.outcome == "passed",
+        )
+
     if st is None:
-        *result, flaky = _execute_gate(db, cmd, path)
+        log(f"{tid}: {stage} gate started")
+        *result, flaky = _execute_gate(db, cmd, path, report)
         result = tuple(result)
         if flaky is not None:
             _record_flaky(db, i, cmd, *flaky)
@@ -504,9 +583,23 @@ def run_gate(db, i, path, merge=False, st=None):
             f"{i.get('id')}: gate skipped, passed on {rec.get('commit')} "
             "with the same tree and command"
         )
+        at = journal.now()
+        _journal_gate(
+            ticket=str(tid),
+            repo=db,
+            stage=stage,
+            rerun_of=None,
+            command=cmd,
+            start=at,
+            end=at,
+            duration_s=None,
+            outcome="reused",
+            flaky=False,
+        )
         last(True)
         return True, "", "code"
-    *result, flaky = _execute_gate(db, cmd, path)
+    log(f"{tid}: {stage} gate started")
+    *result, flaky = _execute_gate(db, cmd, path, report)
     result = tuple(result)
     last(result[0], rerun=flaky is not None)
     if flaky is not None:
