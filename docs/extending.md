@@ -17,6 +17,7 @@ commonly tuned are shown below.
 | `max_replans` | `1` | Completed replans allowed per ticket before the next replan escalation goes to `needs-human` instead of spawning another replan |
 | `max_sendbacks` | `3` | Send-backs allowed per ticket (merge conflict, failed merge gate, base conflict after a run or before a review); the next send-back goes to `needs-human` instead |
 | `wip_limit` | `2` | New work (stage 4 of the dispatch order) waits while more tickets than this carry `awaiting-review` or `ready-to-merge`; `0` switches the limit off |
+| `journal` | `true` | Append each agent run and gate to `<data_dir>/runs.jsonl`; `false` switches writing off, console lines stay |
 | `gate_shell` | `["bash", "-lc"]` | Argument list that runs the acceptance gate; the gate script is appended as the last argument |
 
 `max_replans` is optional. At the default of 1, a ticket gets one replan; if the
@@ -38,6 +39,12 @@ This key is backwards compatible: workspaces without it behave as if `max_sendba
 `"2"`, `true`) stops every `orch` command with exit 2 naming the key (on reload the previous
 configuration is kept). This key is backwards compatible: workspaces without it behave as if
 `wip_limit = 2`. The limit never holds reviews, rework, in-flight or expedited tickets.
+
+`journal` is optional (ADR-0022). The value must be a boolean; anything else (`"yes"`, `1`) stops
+every `orch` command with exit 2 naming the key (on reload the previous configuration is kept).
+This key is backwards compatible: workspaces without it behave as if `journal = true`. With
+`journal = false` nothing is written and neither `transcript` nor `usage` of a strategy is called;
+the console lines stay. You may delete or move `runs.jsonl` at any time; orch creates it again.
 
 `gate_shell` is optional. Its first element is a bare name (looked up on `PATH`) or an
 absolute path; a relative path with a directory part is not accepted. When `gate_setup`
@@ -384,12 +391,24 @@ class MyAgent(Strategy):
     def classify(self, stdout, stderr):
         """Return a strategies.Failure for a known quota or network message, else None."""
         return None
+
+    def transcript(self, session, cwd, start, end):
+        """The tool's own record of this run as a Path, if it can be named; never create or write it."""
+        return None
+
+    def usage(self, transcript, start, end):
+        """Usage of this run read from `transcript`, or None."""
+        return None
 ```
 
 - `default_family` is the `family` of tools that do not set one; it is shown in the start line and `orch status` and decides nothing.
 - The registry is `hooks.STRATEGIES`; a second registration under the same name replaces the first. Unknown names in `agent` are a load error.
 - `env()` values are fixed by code: they are literals of the strategy, never taken from tickets, results or configuration.
 - `classify` must only match anchored patterns of messages you have observed (for example the complete line `^You've hit your limit · resets 3pm \(UTC\)$`), never a loose substring such as `"limit"` or `"429"`. Return `None` when unsure; an unclassified run counts as an attempt as usual.
+- `transcript(self, session: str | None, cwd: Path, start: datetime, end: datetime) -> Path | None` and `usage(self, transcript: Path, start: datetime, end: datetime) -> dict | None` are optional (ADR-0022); both default to `None`, so a strategy that defines neither records nothing. `session` is the session id when the strategy has `sessions`, else `None`; `cwd` is the run's working directory; `start` and `end` are aware UTC datetimes of the run. `transcript` only names a file: it must never create or write one. The path is recorded in the journal; orch never copies the file, and `orch logs` never opens it.
+- `usage` returns a dict with `input`, `cached_input`, `cache_write` and `output` (ints ≥ 0), `models` (list of names) and `cost_usd` (a number ≥ 0 or `None`).
+- **The transcript is untrusted input.** Bound the bytes and the line length you read, use only the fields you know, accept a count only when it is an `int` (not `bool`) ≥ 0 and a cost only when it is a finite number ≥ 0, and never use anything read from it as a command, an argument or a path to write to. Read records only through `strategies.read_jsonl(path, max_bytes=50 * 2**20, max_line=2**20)`: it yields nothing for a file over `max_bytes`, skips lines that are too long, do not parse or are not objects, and never raises `OSError`.
+- orch calls both methods through one guard. A result of `transcript` that is not a `Path` to an existing file counts as `None`; a result of `usage` passes `journal.clean_usage`, which keeps only the six known keys with checked types and returns `None` when no token field is left. An exception from either method is logged as `<tid>: strategy <name> failed: <exception type>` and ignored, so a plugin cannot stop the loop or put arbitrary data into the journal.
 
 ### Hooks
 
