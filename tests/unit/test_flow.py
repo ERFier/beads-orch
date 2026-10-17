@@ -9,7 +9,9 @@ from unittest.mock import Mock
 import pytest
 
 from beads_orch import flow
-from beads_orch.flow import STAGES, Candidate, order, stage, trees
+from beads_orch.flow import STAGES, Candidate, order, stage, trees, waiting
+
+NO_HOLD = Mock(return_value=False)
 
 
 def candidate(tid: str, index: int = 0, kind: str = "work", **fields) -> Candidate:
@@ -19,7 +21,7 @@ def candidate(tid: str, index: int = 0, kind: str = "work", **fields) -> Candida
 def test_review_before_older_new_work():
     work = candidate("t1", 0, priority=1)
     review = candidate("t2", 1, "review", priority=1)
-    assert order([work, review], {}, [], [], Mock()) == [review, work]
+    assert order([work, review], {}, [], [], NO_HOLD) == [review, work]
     assert STAGES == ("review", "rework", "in flight", "new")
 
 
@@ -28,7 +30,7 @@ def test_rework_before_new_work(field):
     work, rework = candidate("t1"), candidate("t2", 1)
     s = {"tickets": {"db:t2": {field: 1}}}
     assert stage(rework, s, []) == 2
-    assert order([work, rework], s, [], [], Mock()) == [rework, work]
+    assert order([work, rework], s, [], [], NO_HOLD) == [rework, work]
     assert stage(rework._replace(kind="review"), s, []) == 1
 
 
@@ -43,7 +45,7 @@ def test_in_flight_root_before_new_tree():
     s = {"tickets": {"db:e1.1": {"branch": "feature/e1.1"}}}
     opened = [{"id": "e1.1"}]
     assert stage(sibling, s, opened) == 3
-    assert order([work, sibling], s, opened, [], Mock()) == [sibling, work]
+    assert order([work, sibling], s, opened, [], NO_HOLD) == [sibling, work]
     # State alone does not make a closed sibling count as in flight.
     assert stage(sibling, s, []) == 4
 
@@ -96,7 +98,7 @@ def test_priority_and_age_order_inside_a_stage():
     first = candidate("review1", 0, "review", priority=1)
     second = candidate("review2", 1, "review", priority=1)
     tied = candidate("review3", 1, "review", priority=1)
-    assert order([second, first, tied], {}, [], [], Mock()) == [first, second, tied]
+    assert order([second, first, tied], {}, [], [], NO_HOLD) == [first, second, tied]
 
 
 @pytest.mark.parametrize("tid,root", [("t1", "t1"), ("e9.3.1", "e9")])
@@ -172,7 +174,7 @@ def test_stage_and_order_preserve_populated_state():
     s = {"specs": {"db:x": {"epic": "e1"}}, "tickets": {"db:e1.1": {"branch": "b"}}}
     before = deepcopy(s)
     rows = [candidate("e1.2"), candidate("t2", 1)]
-    assert order(rows, s, [{"id": "e1.1"}], [], Mock()) == rows
+    assert order(rows, s, [{"id": "e1.1"}], [], NO_HOLD) == rows
     assert s == before
 
 
@@ -181,13 +183,13 @@ def test_req108_order_only_returns_given_candidates():
     for shuffled in permutations(rows):
         given = list(shuffled)
         before = deepcopy(given)
-        result = order(given, {}, [], [], Mock())
+        result = order(given, {}, [], [], NO_HOLD)
         assert result == [rows[1], rows[0], rows[2]]
         assert result is not given
         assert given == before
         assert sorted(map(id, result)) == sorted(map(id, given))
     empty = []
-    result = order(empty, {}, [], [], Mock())
+    result = order(empty, {}, [], [], NO_HOLD)
     assert result == []
     assert result is not empty
 
@@ -195,10 +197,47 @@ def test_req108_order_only_returns_given_candidates():
 def test_order_computes_each_stage_once_and_leaves_future_parameters_unused(monkeypatch):
     rows = [candidate("t1"), candidate("t2", 1, "review")]
     get_stage = Mock(wraps=stage)
-    wip = Mock(side_effect=AssertionError("WIP is reserved for a later ticket"))
+    wip = Mock(return_value=False)
     expedited = [{"db": "db", "kind": "ticket", "id": "t1", "since": "now"}]
     monkeypatch.setattr(flow, "stage", get_stage)
     assert order(rows, {}, [], expedited, wip) == [rows[1], rows[0]]
     assert get_stage.call_count == len(rows)
     assert [call.args[0] for call in get_stage.call_args_list] == rows
+    wip.assert_called_once_with()
+
+
+def test_waiting_returns_sorted_keys_over_all_databases():
+    labels = {"a-2": "awaiting-review", "a-1": "ready-to-merge", "b-1": "awaiting-review"}
+
+    def has(db, x, lb):
+        return labels.get(x["id"]) == lb
+
+    rows = {"b": [{"id": "b-1"}, {"id": "b-2"}], "a": [{"id": "a-2"}, {"id": "a-1"}]}
+    assert waiting(rows, has) == ["a:a-1", "a:a-2", "b:b-1"]
+    assert waiting({}, has) == []
+
+
+@pytest.mark.parametrize("held", [True, False])
+def test_wip_hold_drops_only_stage_four_rows(held):
+    new, review = candidate("t1", 0), candidate("t2", 1, "review")
+    rework = candidate("t3", 2)
+    s = {"tickets": {"db:t3": {"attempts": 1}}}
+    wip = Mock(return_value=held)
+    result = order([new, review, rework], s, [], [], wip)
+    assert result == ([review, rework] if held else [review, rework, new])
+    wip.assert_called_once_with()
+
+
+def test_wip_not_called_without_stage_four_rows():
+    wip = Mock(side_effect=AssertionError("no stage-4 row"))
+    review, rework = candidate("t1", 0, "review"), candidate("t2", 1)
+    s = {"tickets": {"db:t2": {"attempts": 1}}}
+    assert order([rework, review], s, [], [], wip) == [review, rework]
     wip.assert_not_called()
+
+
+def test_wip_called_once_with_several_stage_four_rows():
+    wip = Mock(return_value=True)
+    rows = [candidate(f"t{n}", n) for n in range(3)]
+    assert order(rows, {}, [], [], wip) == []
+    wip.assert_called_once_with()
