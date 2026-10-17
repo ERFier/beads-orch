@@ -225,3 +225,14 @@ def test_architecture_doc_states_codex_trust_model():
 
     doc = Path(__file__).resolve().parents[2] / "docs" / "architecture.md"
     assert "--dangerously-bypass-approvals-and-sandbox" in doc.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("name", ["orch.toml", "orch-workspace.toml"])
+def test_readonly_claude_tool_disallows_bash_and_edit(name):
+    """The read-only tool pre-approves read tools and Write, and denies Bash and Edit."""
+    from importlib import resources
+
+    text = resources.files("beads_orch").joinpath(f"templates/{name}").read_text(encoding="utf-8")
+    section = text.split("[tools.claude-opus-readonly]")[1].split("\n[")[0]
+    assert '"--allowedTools", "Read,Glob,Grep,Write"' in section
+    assert '"--disallowedTools", "Bash,Edit,NotebookEdit"' in section
