@@ -64,6 +64,41 @@ def stage(c: Candidate, s: dict, open_rows: list[dict]) -> int:
     return 4
 
 
+def _valid_mark(mark: dict) -> bool:
+    return (
+        isinstance(mark, dict)
+        and all(isinstance(mark.get(field), str) for field in ("db", "kind", "id", "since"))
+        and mark["kind"] in ("ticket", "change")
+    )
+
+
+def in_tree(c: Candidate, mark: dict, s: dict) -> bool:
+    """Return whether a valid expedite mark contains the candidate in current state."""
+    if not _valid_mark(mark) or mark["db"] != c.db:
+        return False
+    tid = c.issue["id"]
+    if mark["kind"] == "ticket":
+        return tid == mark["id"] or tid.startswith(mark["id"] + ".")
+    record_key = f"{c.db}:openspec/changes/{mark['id']}"
+    if c.spec_key == record_key:
+        return True
+    specs = s.get("specs", {})
+    rec = specs.get(record_key) if isinstance(specs, dict) else None
+    if not isinstance(rec, dict):
+        return False
+    tickets, epic = rec.get("tickets"), rec.get("epic")
+    return (isinstance(tickets, dict) and tid in tickets) or (
+        isinstance(epic, str) and bool(epic) and tid.startswith(epic + ".")
+    )
+
+
+def expedite_rank(c: Candidate, expedited: list[dict], s: dict) -> int:
+    """Return the first containing mark's index, or the length of the marks list."""
+    if not isinstance(expedited, list):
+        expedited = []
+    return next((i for i, mark in enumerate(expedited) if in_tree(c, mark, s)), len(expedited))
+
+
 def order(
     rows: list[Candidate],
     s: dict,
@@ -71,14 +106,44 @@ def order(
     expedited: list[dict],
     wip: Callable[[], bool],
 ) -> list[Candidate]:
-    """Return a new list ordered by stage, then position in bd ready.
+    """Return a new list ordered by expedite rank, stage, then position in bd ready.
 
     Non-expedited stage-4 rows are dropped while wip() holds; wip is called at most once.
     """
-    staged = sorted(((stage(c, s, open_rows), c) for c in rows), key=lambda p: (p[0], p[1].index))
-    if any(n == 4 for n, _ in staged) and wip():
-        staged = [p for p in staged if p[0] != 4]
-    return [c for _, c in staged]
+    if not isinstance(expedited, list):
+        expedited = []
+    unmarked = len(expedited)
+    staged = sorted(
+        ((expedite_rank(c, expedited, s), stage(c, s, open_rows), c) for c in rows),
+        key=lambda p: (p[0], p[1], p[2].index),
+    )
+    if any(rank == unmarked and n == 4 for rank, n, _ in staged) and wip():
+        staged = [p for p in staged if not (p[0] == unmarked and p[1] == 4)]
+    return [c for _, _, c in staged]
+
+
+def prune(
+    expedited: list[dict],
+    open_by_db: dict[str, list[dict]],
+    specs: dict,
+    folder_exists: Callable[[str, str], bool],
+) -> tuple[list[dict], list[dict]]:
+    """Return new kept and removed lists for finished or invalid expedite marks."""
+    if not isinstance(expedited, list):
+        return [], [expedited]
+    kept, removed = [], []
+    for mark in expedited:
+        if not _valid_mark(mark):
+            removed.append(mark)
+            continue
+        db, mid = mark["db"], mark["id"]
+        if mark["kind"] == "ticket":
+            drop = db in open_by_db and mid not in [r["id"] for r in open_by_db[db]]
+        else:
+            rec = specs.get(f"{db}:openspec/changes/{mid}")
+            drop = bool(rec.get("done")) if isinstance(rec, dict) else not folder_exists(db, mid)
+        (removed if drop else kept).append(mark)
+    return kept, removed
 
 
 def waiting(open_by_db: dict[str, list[dict]], has: Callable[[str, dict, str], bool]) -> list[str]:
