@@ -1,1 +1,0 @@
-The tests live in `tests/unit`, `tests/integration` and `tests/e2e` with markers set from the directory, and the suite runs in parallel with pytest-xdist (a new dev dependency) plus a serial pass; see `docs/development.md`.
