@@ -141,6 +141,7 @@ Dependency direction: `config`/`util` ← `beads` ← `state` ← `journal` ← 
 | Running marker fields `step` and `merging` of a running ticket, shown in the `Running:` line of `orch status` | `.orchestra/state.json`; older versions ignore them |
 | Provider pauses (class, end time, detail, network step) | `s["paused"]` in `.orchestra/state.json` |
 | Agent logs | `.orchestra/logs/` |
+| Run journal: one JSON line per agent run and per gate execution (`"v": 1`, `"type": "agent"` or `"gate"`); ids, names, times, exit codes, classes, outcomes, the gate command, file paths and token counts only. Created with mode 0600, appended under the state lock; no rotation, so it grows. May be deleted or moved at any time, orch creates it again. `[general] journal = false` stops writing (ADR-0022) | `<data_dir>/runs.jsonl` |
 | Per-workspace instance lock | `.orchestra/orch.lock` |
 
 `.orchestra/orch.lock` is an **OS file lock** (`msvcrt.locking` on Windows, `fcntl.flock` on POSIX), held by `orch run` for the whole run and released by the OS on exit (crash or kill); it is never deleted, and a leftover file never blocks a start. The data directory must therefore be on a **local filesystem** — advisory file locks on network shares (NFS, SMB) are not reliable. See ADR-0006 Decision 5 (amended by OpenSpec `os-instance-lock`).
@@ -215,6 +216,13 @@ Every failure is classified by `failures.py` — the single point of truth — i
   narrows the merge gate.
 - The repo's `gate_setup`, if set, is composed before either command and runs in the same shell
   (ADR-0011). Both gates run in the ticket's worktree.
+- Each gate execution logs `<tid>: <stage> gate started` (stage `attempt` or `merge`) and, when it
+  ends, `<tid>: <stage> gate passed in <n> s` (or `failed`, `timed out`, `failed (env)`), with
+  `, rerun started` appended when a rerun follows. The rerun logs `<tid>: <stage> gate rerun
+  passed in <n> s` (and the other outcomes). A reused gate logs only the unchanged line
+  `<tid>: gate skipped, passed on <commit> with the same tree and command`. Each execution, rerun
+  and reuse also appends a gate line to the run journal (ADR-0022); with `journal = false`
+  only the append is skipped.
 - Either gate may be skipped by gate reuse (below). This amends ADR-0011 Decision 4; see
   [ADR-0013](adr/0013-gate-stages-reuse-and-rerun.md).
 
@@ -414,6 +422,7 @@ See [security/threat-model.md](security/threat-model.md). In short:
 - **Codex tools (ADR-0016):** the template runs `codex exec --dangerously-bypass-approvals-and-sandbox`, so codex has no OS sandbox of its own and the same isolation as the Claude tools: the worktree, the scrubbed environment and the container or VM the dispatcher runs in.
 - **Scrubbed agent environment (ADR-0007):** agents run without `ORCH_CONFIG`, `VIRTUAL_ENV`, `PYTHONHOME`, `PYTHONPATH` and orch's scripts directory on `PATH`; they call back only through the `orch-agent` wrapper.
 - **Branches and checkouts (ADR-0019):** orch moves a base branch or an integration branch only by the merge commit of `gitops.merge_into` (a compare-and-swap `update-ref`, or a fast-forward of a clean checkout that has the target), never by a force update or a reset, and only targets that are the base branch or an integration branch orch created and recorded; `git branch -D` runs only on that recorded branch after its change merge. It never runs `git merge` in a checkout it does not own: the human's checkouts are read (`git worktree list`, `git status`) and written only by that clean fast-forward, and the base merge into an integration branch runs in an orch-owned temporary worktree. Integration branch names come from the human-written change folder name, are checked with `git check-ref-format --branch`, may not start with `-`, are passed as full refs in argument lists, and never adopt a branch orch did not create. The narrow race in [Merging](#merging-without-a-working-copy) is accepted.
+- **Run journal (ADR-0022):** `runs.jsonl` holds no prompt text, no agent output and no environment values, only metadata and a checked `status` word; transcripts are recorded by path and never opened or copied by orch. `orch logs` prints only a regular file whose resolved path is below the logs directory, with non-printable characters replaced. `orch metrics --csv` prefixes a cell starting with `=`, `+`, `-` or `@` with `'`. Plugin `transcript`/`usage` results are untrusted: `journal.clean_usage` keeps known keys with checked types, and a failing strategy method is logged and ignored.
 - **Refusal guard (ADR-0007):** inside an agent run, the dispatcher commands `run`, `plan`, `approve`, `answer` and `notify` refuse to act when the resolved config path is the run's own `orch.toml`.
 
 **Agent tools as `.cmd`/`.bat` shims (Windows):** When an agent tool's `cmd[0]` resolves via
