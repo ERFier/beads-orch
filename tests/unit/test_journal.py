@@ -1,0 +1,313 @@
+"""Unit tests for journal.py — append-only writer and tolerant reader (ADR-0022)."""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from beads_orch import journal, state
+from beads_orch.config import C
+
+
+@pytest.fixture
+def jd(tmp_path, monkeypatch):
+    monkeypatch.setattr(C, "data", tmp_path, raising=False)
+    monkeypatch.setattr(C, "general", {}, raising=False)
+    return tmp_path
+
+
+def test_append_ascii_roundtrip(jd):
+    cmd = "a\nb c\x1bd é "
+    assert journal.append({"type": "gate", "command": cmd}) is True
+    raw = (jd / "runs.jsonl").read_bytes()
+    assert raw.count(b"\n") == 1 and raw.endswith(b"\n")
+    assert all(b < 0x80 for b in raw)
+    got = journal.read()
+    assert len(got) == 1 and got[0]["command"] == cmd and got[0]["v"] == 1
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX modes")
+def test_file_mode(jd):
+    journal.append({"type": "gate"})
+    assert (jd / "runs.jsonl").stat().st_mode & 0o777 == 0o600
+
+
+def test_two_appends_in_order(jd):
+    journal.append({"type": "agent", "n": 1})
+    journal.append({"type": "gate", "n": 2})
+    assert [e["n"] for e in journal.read()] == [1, 2]
+
+
+def test_journal_off(jd):
+    C.general["journal"] = False
+    assert journal.append({"type": "gate"}) is False
+    assert not (jd / "runs.jsonl").exists()
+
+
+def test_helpers(jd):
+    assert journal.path() == jd / "runs.jsonl"
+    assert journal.enabled() is True
+    assert journal.iso(journal.now()).endswith("+00:00")
+
+
+def _boom(exc):
+    def f(*a, **k):
+        raise exc
+
+    return f
+
+
+@pytest.mark.parametrize("kind", ["oserror", "timeout", "nan"])
+def test_failures_return_false(jd, monkeypatch, capsys, kind):
+    entry = {"type": "gate"}
+    if kind == "oserror":
+        monkeypatch.setattr(os, "open", _boom(OSError("secret")))
+        name = "OSError"
+    elif kind == "timeout":
+        monkeypatch.setattr(state, "state_lock", _boom(TimeoutError("x")))
+        monkeypatch.setattr(journal, "state_lock", _boom(TimeoutError("x")))
+        name = "TimeoutError"
+    else:
+        entry["x"] = float("nan")
+        name = "ValueError"
+    assert journal.append(entry) is False
+    out = capsys.readouterr().out
+    assert out.count(f"journal: write failed: {name}") == 1
+    assert "secret" not in out
+
+
+def test_short_write(jd, monkeypatch):
+    real = os.write
+    calls = []
+
+    def w(fd, data):
+        calls.append(1)
+        return real(fd, bytes(data)[:3]) if len(calls) == 1 else real(fd, data)
+
+    monkeypatch.setattr(os, "write", w)
+    assert journal.append({"type": "gate", "k": "value"}) is True
+    assert len(calls) > 1
+    assert journal.read()[0]["k"] == "value"
+
+
+def test_read_skips_bad_lines(jd):
+    good_a = json.dumps({"v": 1, "type": "agent"})
+    good_g = json.dumps({"v": 1, "type": "gate"})
+    lines = [
+        good_a.encode(),
+        b'{"v":2,"type":"agent"}',
+        b'{"v":true,"type":"agent"}',
+        b'{"type":"agent"}',
+        b"[1]",
+        b"x" * (2**20 + 1),
+        b"[" * 500000,
+        b"9" * 5000,
+        b"\xff\xfe",
+        b'{"v":1,"type":"x"}',
+        good_g.encode(),
+        b'{"v":1,"type":"agent"',
+    ]
+    (jd / "runs.jsonl").write_bytes(b"\n".join(lines))
+    got = journal.read()
+    assert [e["type"] for e in got] == ["agent", "gate"]
+
+
+def test_read_long_line_without_newline_at_eof(jd):
+    (jd / "runs.jsonl").write_bytes(b"x" * (2**21))
+    assert journal.read() == []
+
+
+def test_read_missing(jd):
+    assert journal.read() == []
+    assert journal.read(jd / "nope.jsonl") == []
+
+
+def test_read_oserror(jd):
+    (jd / "d").mkdir()
+    assert journal.read(jd / "d") == []
+
+
+def test_state_lock_creates_and_removes(jd):
+    lock = jd / "state.lock"
+    with state.state_lock():
+        assert lock.exists()
+    assert not lock.exists()
+    with contextlib.suppress(RuntimeError), state.state_lock():
+        raise RuntimeError
+    assert not lock.exists()
+
+
+T0 = datetime(2026, 10, 17, 12, 0, 0, tzinfo=UTC)
+
+AGENT_KEYS = [
+    "v", "type", "ticket", "repo", "role", "kind", "tool", "provider", "model", "attempt",
+    "rerun", "session", "start", "end", "duration_s", "exit", "class", "status", "log",
+    "transcript", "usage",
+]  # fmt: skip
+GATE_KEYS = [
+    "v", "type", "ticket", "repo", "stage", "rerun_of", "command", "start", "end",
+    "duration_s", "outcome", "flaky",
+]  # fmt: skip
+
+
+def _agent(**over):
+    kw = dict(
+        ticket="t-1", repo="r", role="implementer", kind=None, tool="claude", provider="anthropic",
+        model="m", attempt=1, rerun=False, session="s", start=T0, end=T0 + timedelta(seconds=5),
+        duration_s=4.96, exit=0, cls=None, status="done", log="/l", transcript=None,
+        usage={"input": 1},
+    )  # fmt: skip
+    kw.update(over)
+    return journal.append_agent(**kw)
+
+
+def _gate(**over):
+    kw = dict(
+        ticket="t-1", repo="r", stage="attempt", rerun_of=None, command="pytest", start=T0,
+        end=T0, duration_s=1.26, outcome="passed", flaky=False,
+    )  # fmt: skip
+    kw.update(over)
+    return journal.append_gate(**kw)
+
+
+def test_agent_line_roundtrip(jd):
+    assert _agent(cls="timeout") is True
+    (e,) = journal.read()
+    assert list(e) == AGENT_KEYS
+    assert e["class"] == "timeout" and e["duration_s"] == 5.0
+    assert e["start"] == "2026-10-17T12:00:00+00:00"
+    assert e["usage"]["input"] == 1
+
+
+def test_agent_line_without_usage(jd):
+    assert _agent(usage=None) is True
+    assert _agent(usage={"input": True}) is True
+    for e in journal.read():
+        assert list(e) == AGENT_KEYS[:-1]
+
+
+def test_gate_line_roundtrip(jd):
+    assert _gate() is True
+    assert _gate(duration_s=None, outcome="reused") is True
+    a, b = journal.read()
+    assert list(a) == GATE_KEYS and a["duration_s"] == 1.3
+    assert b["duration_s"] is None
+
+
+def test_strings_are_cut(jd):
+    _gate(command="c" * 3000, ticket="t" * 300)
+    _agent(log="p" * 5000)
+    g, a = journal.read()
+    assert len(g["command"]) == 2000 and len(g["ticket"]) == 200
+    assert len(a["log"]) == 4096
+
+
+def test_append_builders_journal_off(jd):
+    C.general["journal"] = False
+    assert _agent() is False
+    assert _gate() is False
+    assert not (jd / "runs.jsonl").exists()
+
+
+def test_status_word():
+    assert journal.status_word({"status": "done"}) == "done"
+    assert journal.status_word({"status": "Done!"}) == "other"
+    assert journal.status_word({"status": "a" * 33}) == "other"
+    for bad in ({"status": 5}, None, []):
+        assert journal.status_word(bad) is None
+
+
+def test_clean_usage_requires_token_field():
+    junk = {
+        "input": True, "output": -1, "x": 1, "models": ["\x1b]52;c;eA==\x07a"] * 20,
+        "cost_usd": float("nan"),
+    }  # fmt: skip
+    assert journal.clean_usage(junk) is None
+    got = journal.clean_usage({**junk, "cached_input": 5})
+    assert got is not None and list(got) == list(journal.USAGE_KEYS)
+    assert got["cached_input"] == 5 and got["input"] == 0 and got["cost_usd"] is None
+    assert len(got["models"]) == 1
+    assert "\x1b" not in got["models"][0] and "\x07" not in got["models"][0]
+    assert "x" not in got
+
+
+def test_clean_usage_models_and_cost():
+    names = [f"m{i:02d}" for i in range(15)]
+    models = [*names, "x" * 150, "<synthetic>", 3]
+    got = journal.clean_usage({"output": 2, "models": models, "cost_usd": 1.5})
+    assert got["models"] == sorted(got["models"]) and len(got["models"]) == 10
+    assert all(len(m) <= 100 for m in got["models"]) and "<synthetic>" not in got["models"]
+    assert got["cost_usd"] == 1.5
+    long_only = journal.clean_usage({"output": 1, "models": ["x" * 150]})
+    assert long_only["models"] == ["x" * 100]
+    for bad in (True, -1, float("inf"), "1"):
+        assert journal.clean_usage({"output": 1, "cost_usd": bad})["cost_usd"] is None
+    assert journal.clean_usage({"output": 1, "cost_usd": 2})["cost_usd"] == 2
+    assert journal.clean_usage({"output": 1, "models": "x"})["models"] == []
+    for bad in (None, [], "x", 3):
+        assert journal.clean_usage(bad) is None
+
+
+@pytest.mark.parametrize(
+    ("sec", "want"),
+    [(None, "-"), (59.4, "59s"), (724.3, "12m04s"), (3600, "1h00m"), (7265, "2h01m")],
+)
+def test_duration_text(sec, want):
+    assert journal.duration_text(sec) == want
+
+
+def _ag(change="x", start="2026-01-01T00:00:00+00:00", **kw):
+    return {"type": "agent", "change": change, "start": start, **kw}
+
+
+def _by_change(ln):
+    return ln.get("change")
+
+
+def test_summarize_usage_and_gates():
+    lines = [
+        _ag(duration_s=2.0, usage={"input": 1, "output": 2, "cost_usd": 0.5}) for _ in range(20)
+    ] + [_ag(duration_s=1.0) for _ in range(2)]
+    lines += [
+        {"type": "gate", "change": "x", "duration_s": 300.0, "start": "2025-01-01"},
+        {"type": "gate", "change": "x", "duration_s": None},
+    ]
+    (row,) = journal.summarize(lines, _by_change, gates=True)
+    assert row["runs"] == 22 and row["runs_with_usage"] == 20
+    assert row["cost_usd"] == 10.0 and row["gate_s"] == 300
+    assert row["agent_s"] == 42.0 and row["input"] == 20 and row["output"] == 40
+    assert row["first"] == "2025-01-01"
+    (row,) = journal.summarize(lines, _by_change, gates=False)
+    assert row["gate_s"] == 0 and row["runs"] == 22
+
+
+def test_summarize_no_cost_is_none():
+    (row,) = journal.summarize([_ag(usage={"input": 3})], _by_change, gates=True)
+    assert row["cost_usd"] is None and row["input"] == 3
+
+
+def test_summarize_wrong_types_count_as_missing():
+    lines = [
+        _ag(duration_s="x", usage=[], start=5),
+        _ag(duration_s=True, usage={"input": True, "cost_usd": "1", "output": -4}),
+    ]
+    (row,) = journal.summarize(lines, _by_change, gates=True)
+    assert row["runs"] == 2 and row["runs_with_usage"] == 1
+    assert row["agent_s"] == 0 and row["input"] == 0 and row["output"] == 0
+    assert row["cost_usd"] is None and row["first"] == "2026-01-01T00:00:00+00:00"
+
+
+def test_summarize_sorted_and_skips_none_key():
+    lines = [
+        _ag("b", start="2026-02-01"),
+        _ag("a", start="2026-03-01"),
+        _ag("c", start=None),
+        _ag(None, start="2020-01-01"),
+        {"type": "other", "change": "a"},
+    ]
+    rows = journal.summarize(lines, _by_change, gates=True)
+    assert [r["name"] for r in rows] == ["b", "a", "c"]

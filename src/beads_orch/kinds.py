@@ -254,7 +254,9 @@ def process_work(db, i, role, rc, s):
         + "\n\n"
         + ticket_context(db, i, st)
     )
-    ok, res, meta = run_agent(db, tool, prompt, path, tid, refs)
+    ok, res, meta = run_agent(
+        db, tool, prompt, path, tid, refs, role=role, attempt=st.get("attempts", 0) + 1
+    )
     note_run(st, meta)
     if handle_unavailable(db, tid, rc, s, meta, has_result=res is not None):
         return
@@ -475,7 +477,16 @@ def process_review(db, i, role, rc, s):
         + "\n\n"
         + ticket_context(db, impl, {})
     )
-    ok, res, meta = run_agent(db, tool, prompt, path, rid, refs)
+    ok, res, meta = run_agent(
+        db,
+        tool,
+        prompt,
+        path,
+        rid,
+        refs,
+        role=role,
+        attempt=tstate(s, db, rid).get("attempts", 0) + 1,
+    )
     note_run(tstate(s, db, rid), meta)
     unavailable = handle_unavailable(db, rid, rc, s, meta, has_result=res is not None)
     git("reset", "--hard", cwd=path, check=False)  # reviewers never change code
@@ -568,7 +579,7 @@ def process_answer(db, i, role, rc, s):
         + f"\n\n## Ticket it blocks ({q['db']})\n"
         + ticket_context(q["db"], blocked, {})
     )
-    ok, res, meta = run_agent(db, tool, prompt, C.snap, i["id"])
+    ok, res, meta = run_agent(db, tool, prompt, C.snap, i["id"], role=role)
     if handle_unavailable(db, i["id"], rc, s, meta, has_result=res is not None):
         return
     if not ok or not res or res.get("escalate"):
@@ -600,7 +611,14 @@ def _process_meta(db, i, role, rc, s, kind_name):
         prompt += "\n" + specs.prompt_section(ref, s, db)
     prompt += "\n\n" + ticket_context(db, i, st)
     ok, res, meta = run_agent(
-        db, tool, prompt, C.snap, tid, keep_role_labels=(kind_name == "replan")
+        db,
+        tool,
+        prompt,
+        C.snap,
+        tid,
+        keep_role_labels=(kind_name == "replan"),
+        role=role,
+        attempt=st.get("attempts", 0) + 1,
     )
     note_run(st, meta)
     if handle_unavailable(db, tid, rc, s, meta, has_result=res is not None):

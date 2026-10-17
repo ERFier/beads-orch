@@ -1,0 +1,1 @@
+orch keeps a run journal, `runs.jsonl` in the data directory, with a line for every agent run and gate, logs gate start and duration, and gains `orch logs` (a ticket's runs with the transcript path) and `orch metrics` (time, tokens and cost per change, ticket, role, tool and day); `[general] journal = false` turns the journal off.

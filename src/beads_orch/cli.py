@@ -3,16 +3,19 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import os
 import signal
+import stat
 import string
+import subprocess
 import sys
 import time
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from importlib import resources
 from pathlib import Path, PurePosixPath
 
-from . import __version__, flow, speckit, specs, strategies
+from . import __version__, beads, flow, journal, speckit, specs, strategies
 from .beads import (
     bd,
     bd_create,
@@ -580,6 +583,328 @@ def cmd_status(a):
         print("\n".join(changes))
 
 
+_LOG_TAIL = 5 * 1024 * 1024
+
+
+def _print_log(path_str: object) -> None:
+    """Print a run's log under C.logs only: regular file, tail of 5 MiB, no terminal escapes."""
+    if not isinstance(path_str, str) or not path_str:
+        print("Log not available (no log recorded).")
+        return
+    try:
+        p = Path(path_str).resolve()
+        inside = p.is_relative_to(C.logs.resolve())
+    except (OSError, ValueError, RuntimeError):
+        print("Log not available (unreadable path).")
+        return
+    if not inside:
+        print("Log not available (outside the logs directory).")
+        return
+    try:
+        fd = os.open(p, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    except OSError:
+        print("Log not available (cannot be opened).")
+        return
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            print("Log not available (not a regular file).")
+            return
+        truncated = st.st_size > _LOG_TAIL
+        if truncated:
+            os.lseek(fd, st.st_size - _LOG_TAIL, os.SEEK_SET)
+        chunks, left = [], _LOG_TAIL
+        while left > 0:
+            b = os.read(fd, min(left, 1 << 20))
+            if not b:
+                break
+            chunks.append(b)
+            left -= len(b)
+    except OSError:
+        print("Log not available (cannot be read).")
+        return
+    finally:
+        os.close(fd)
+    text = b"".join(chunks).decode("utf-8", errors="replace")
+    text = "".join(c if c.isprintable() or c in "\n\t" else "?" for c in text)
+    if truncated:
+        print("(log truncated to the last 5 MiB)")
+    print(text, end="" if text.endswith("\n") or not text else "\n")
+
+
+def _journal_time(v: object) -> datetime | None:
+    if not isinstance(v, str):
+        return None
+    try:
+        t = datetime.fromisoformat(v.strip())
+    except ValueError:
+        return None
+    return t if t.tzinfo else t.replace(tzinfo=UTC)
+
+
+def _journal_row(e: dict, n: int | None) -> tuple[str, str, str, str, str]:
+    def s(key: str) -> str | None:
+        v = e.get(key)
+        return v if isinstance(v, str) and v else None
+
+    t = _journal_time(e.get("start"))
+    start = f"{t.astimezone():%Y-%m-%d %H:%M:%S}" if t else "-"
+    d = e.get("duration_s")
+    dur = d if type(d) in (int, float) and d == d and abs(d) != float("inf") else None
+    if e.get("type") == "gate":
+        stage = s("stage")
+        what = "rerun gate" if stage == "rerun" else f"{stage or '?'} gate"
+        outcome = (s("outcome") or "-") + (" flaky" if e.get("flaky") is True else "")
+    else:
+        what = f"{s('kind') or '?'} {s('tool') or '?'}" + (
+            " (rerun)" if e.get("rerun") is True else ""
+        )
+        outcome = s("status") or s("class") or "-"
+    cells = (str(n) if n else "-", start, what, journal.duration_text(dur), outcome)
+    return tuple(one_line(c, 200) for c in cells)  # type: ignore[return-value]
+
+
+def _journal_table(rows: list[tuple[str, ...]]) -> list[str]:
+    head = ("#", "start", "what", "duration", "outcome")
+    allrows = [head, *rows]
+    w = [max(len(r[i]) for r in allrows) for i in range(5)]
+    return [
+        "  ".join(c.ljust(w[i]) if i < 4 else c for i, c in enumerate(r)).rstrip() for r in allrows
+    ]
+
+
+def cmd_logs(a):
+    if not journal.enabled():
+        print("The run journal is off ([general] journal = false).")
+        return
+    jp = journal.path()
+    if not jp.exists():
+        print(f"No run journal yet ({one_line(str(jp), 4096)}).")
+        return
+    if a.repo is not None and a.repo not in C.repos:
+        print(f"Unknown repo {one_line(a.repo, 200)!r}.")
+        raise SystemExit(1)
+    tname = one_line(a.ticket, 200)
+    hits = [
+        e
+        for e in journal.read(jp)
+        if e.get("ticket") == a.ticket and (a.repo is None or e.get("repo") == a.repo)
+    ]
+    if not hits:
+        print(f"No journaled runs for {tname}.")
+        raise SystemExit(1)
+    far = datetime.max.replace(tzinfo=UTC)
+    hits.sort(key=lambda e: _journal_time(e.get("start")) or far)
+    entries: list[tuple[int | None, dict]] = []
+    n = 0
+    for e in hits:
+        if e.get("type") == "agent":
+            n += 1
+            entries.append((n, e))
+        else:
+            entries.append((None, e))
+    rows = [_journal_row(e, i) for i, e in entries]
+    if a.last or a.run is not None:
+        if n == 0:
+            print(f"{tname} has no agent runs.")
+            raise SystemExit(1)
+        want = n if a.last else a.run
+        if not 1 <= want <= n:
+            print(f"Run {want} not found; {tname} has runs 1–{n}.")
+            raise SystemExit(1)
+        idx = next(k for k, (i, _) in enumerate(entries) if i == want)
+        e = entries[idx][1]
+        print("\n".join(_journal_table([rows[idx]])))
+        print()
+        _print_log(e.get("log"))
+        tr = e.get("transcript")
+        if isinstance(tr, str) and tr:
+            print(f"Transcript: {one_line(tr, 4096)}")
+        else:
+            print("Transcript: none recorded")
+        return
+    print("\n".join(_journal_table(rows)))
+
+
+def _change_of(repo: str, tid: str, cache: dict, s: dict) -> str:
+    """The change or epic a journal line's ticket belongs to (ADR-0022 Decision 6)."""
+    root = root_of(tid)
+    if root is not None:
+        return root
+    ok = repo in C.repos and _ID_OK.fullmatch(tid) is not None and not tid.startswith("-")
+    if not ok:
+        return tid
+    if (repo, tid) not in cache:
+        parent = None
+        try:
+            parent = beads.issue(repo, tid).get("parent")
+        except (OSError, ValueError, subprocess.SubprocessError):
+            parent = None  # a bd failure maps the ticket to itself
+        okp = isinstance(parent, str) and _ID_OK.fullmatch(parent) and not parent.startswith("-")
+        cache[(repo, tid)] = parent if okp else tid
+    return cache[(repo, tid)]
+
+
+def _change_label(repo: str, group: str, s: dict) -> str:
+    for k, rec in (s.get("specs") or {}).items():
+        if (
+            isinstance(k, str)
+            and isinstance(rec, dict)
+            and k.split(":", 1)[0] == repo
+            and rec.get("epic") == group
+        ):
+            return f"{group} ({PurePosixPath(k.split(':', 1)[1]).name})"
+    return group
+
+
+_METRIC_HEAD = (
+    "runs",
+    "agent",
+    "gate",
+    "input",
+    "cached",
+    "cache write",
+    "output",
+    "cost",
+    "usage",
+)
+_CSV_HEAD = (
+    "name",
+    "runs",
+    "agent_s",
+    "gate_s",
+    "input",
+    "cached_input",
+    "cache_write",
+    "output",
+    "cost_usd",
+    "runs_with_usage",
+    "runs_total",
+)
+
+
+def _csv_cell(v):
+    if isinstance(v, str) and v[:1] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + v
+    return v
+
+
+def _cost_text(c) -> str:
+    return "-" if c is None else f"${c:.2f}"
+
+
+def _metrics_cells(r: dict) -> list[str]:
+    return [
+        one_line(r["name"], 200),
+        str(r["runs"]),
+        journal.duration_text(r["agent_s"]),
+        journal.duration_text(r["gate_s"]),
+        str(r["input"]),
+        str(r["cached_input"]),
+        str(r["cache_write"]),
+        str(r["output"]),
+        _cost_text(r["cost_usd"]),
+        f"{r['runs_with_usage']}/{r['runs']} runs with usage",
+    ]
+
+
+def _metrics_table(title: str, rows: list[dict]) -> list[str]:
+    allrows = [[title, *_METRIC_HEAD], *[_metrics_cells(r) for r in rows]]
+    w = [max(len(r[i]) for r in allrows) for i in range(len(allrows[0]))]
+    return [
+        "  ".join(c.ljust(w[i]) if i == 0 else c.rjust(w[i]) for i, c in enumerate(r)).rstrip()
+        for r in allrows
+    ]
+
+
+def _write_metrics_csv(d: Path, name: str, rows: list[dict]) -> None:
+    with open(d / f"metrics-{name}.csv", "w", encoding="utf-8", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(_CSV_HEAD)
+        for r in rows:
+            w.writerow(
+                [
+                    _csv_cell(r["name"]),
+                    r["runs"],
+                    r["agent_s"],
+                    r["gate_s"],
+                    r["input"],
+                    r["cached_input"],
+                    r["cache_write"],
+                    r["output"],
+                    "" if r["cost_usd"] is None else r["cost_usd"],
+                    r["runs_with_usage"],
+                    r["runs"],
+                ]
+            )
+
+
+def cmd_metrics(a):
+    jp = journal.path()
+    if not jp.exists():
+        print(f"No run journal yet ({one_line(str(jp), 4096)}).")
+        if not journal.enabled():
+            print("The run journal is off ([general] journal = false).")
+        return
+    lines = journal.read(jp)
+    if a.since is not None:
+        kept = []
+        for e in lines:
+            t = _journal_time(e.get("start"))
+            if t is not None and t.astimezone().date() >= a.since:
+                kept.append(e)
+        lines = kept
+    s = load_state()
+    cache: dict = {}
+    groups: dict = {}
+
+    def change(e):
+        repo, tid = e.get("repo"), e.get("ticket")
+        if not isinstance(repo, str) or not isinstance(tid, str):
+            return None
+        if (repo, tid) not in groups:
+            groups[(repo, tid)] = _change_label(repo, _change_of(repo, tid, cache, s), s)
+        return groups[(repo, tid)]
+
+    def field(k):
+        return lambda e: e.get(k) if isinstance(e.get(k), str) else None
+
+    def day(e):
+        t = _journal_time(e.get("start"))
+        return None if t is None else f"{t.astimezone():%Y-%m-%d}"
+
+    tables = [
+        ("change", journal.summarize(lines, change, gates=True)),
+        ("ticket", journal.summarize(lines, field("ticket"), gates=True)),
+        ("role", journal.summarize(lines, field("role"), gates=False)),
+        ("tool", journal.summarize(lines, field("tool"), gates=False)),
+        ("day", journal.summarize(lines, day, gates=True)),
+    ]
+    out: list[str] = []
+    for title, rows in tables:
+        out += _metrics_table(title, rows) + [""]
+    agents = [e for e in lines if e.get("type") == "agent"]
+    m = len(agents)
+    n = sum(1 for e in agents if isinstance(e.get("usage"), dict))
+    gate_s = sum(r["gate_s"] for r in tables[0][1])
+    agent_s = sum(r["agent_s"] for r in tables[0][1])
+    costs = [r["cost_usd"] for r in tables[0][1] if r["cost_usd"] is not None]
+    out.append(
+        f"Total: {m} runs, agent {journal.duration_text(agent_s)}, "
+        f"gate {journal.duration_text(gate_s)}, cost ${sum(costs):.2f} "
+        f"({n}/{m} runs with usage)"
+    )
+    print("\n".join(out))
+    if a.csv is not None:
+        try:
+            a.csv.mkdir(parents=True, exist_ok=True)
+            for title, rows in tables:
+                _write_metrics_csv(a.csv, title, rows)
+        except OSError as e:
+            print(f"Cannot write {one_line(str(a.csv), 4096)}: {one_line(str(e), 200)}")
+            raise SystemExit(1) from None
+
+
 def cmd_unpause(a) -> int:
     s = load_state()
     sec = s.get("paused")
@@ -796,6 +1121,17 @@ def build_parser():
     x.set_defaults(f=cmd_approve)
     sub.add_parser("notify").set_defaults(f=cmd_notify)
     sub.add_parser("status").set_defaults(f=cmd_status)
+    x = sub.add_parser("logs", help="list a ticket's journaled runs or print one run's log")
+    x.add_argument("ticket")
+    x.add_argument("--repo")
+    g = x.add_mutually_exclusive_group()
+    g.add_argument("--last", action="store_true", help="the ticket's last agent run")
+    g.add_argument("--run", type=int, metavar="N", help="the Nth agent run (1-based)")
+    x.set_defaults(f=cmd_logs)
+    x = sub.add_parser("metrics", help="sum the run journal per change, ticket, role, tool and day")
+    x.add_argument("--since", type=date.fromisoformat, metavar="YYYY-MM-DD")
+    x.add_argument("--csv", type=Path, metavar="DIR")
+    x.set_defaults(f=cmd_metrics)
     x = sub.add_parser("unpause", help="end a provider pause early")
     x.add_argument("provider", nargs="?")
     x.set_defaults(f=cmd_unpause)

@@ -59,10 +59,14 @@ orch status                                     # includes a "Tools:" block (too
 orch unpause [<provider>]                       # end a provider pause early (all providers without a name)
 orch expedite <ticket>|--change <name> [--repo <name>]   # run a ticket tree or an OpenSpec change first
 orch unexpedite <ticket>|--change <name> [--repo <name>]   # remove an expedite mark
+orch logs <ticket> [--repo <name>] [--last | --run <n>]   # find a ticket's runs and print a log with the transcript path
+orch metrics [--since <date>] [--csv <dir>]    # time, tokens and cost per change, ticket, role, tool and day
 orch prompts [--copy <name>|all]                # list or customise the bundled role prompts
 ```
 
 `orch status` also lists the in-review, ready-to-merge and waiting sections, the `Pipeline:` and WIP lines, an `Expedited:` line and a `Running:` line.  New work waits while more than `[general] wip_limit` (default 2) tickets are in review or merge; `wip_limit = 0` switches the hold off.
+
+Each agent run and gate is appended to `<data_dir>/runs.jsonl`, the run journal (`[general] journal = false` turns it off).  `orch logs` finds a ticket's runs and prints a log with the transcript path.  `orch metrics` sums time, tokens and cost per change, ticket, role, tool and day, and says how many runs have usage.
 
 `orch run` is single-instance per workspace: a second start while the first is running exits immediately.  Ctrl+C is two-step: the **first** Ctrl+C lets the current ticket finish and then exits 0; the **second** Ctrl+C (sent while a ticket is in progress) aborts the agent, reopens the ticket, and exits 130.  If `orch` crashes, the next run recovers the interrupted ticket automatically.
 

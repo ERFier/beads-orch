@@ -167,3 +167,120 @@ def test_repair_msg_names_both_ways_and_the_path():
     assert "E." in msg and "`$ORCH result`" in msg
     assert "replace the file /w/.orch-result.json" in msg
     assert "read it first" in msg
+
+
+# ------------------------------------------------------------------ run journal (ADR-0022)
+
+
+class _Strat:
+    name = "spy"
+    sessions = True
+
+    def __init__(self, transcript=None, usage=None, boom=False):
+        self._t, self._u, self.boom, self.usage_calls = transcript, usage, boom, 0
+
+    def transcript(self, session, cwd, start, end):
+        if self.boom:
+            raise RuntimeError("secret")
+        return self._t
+
+    def usage(self, transcript, start, end):
+        self.usage_calls += 1
+        return self._u
+
+    def command(self, *a):
+        raise ValueError("no command")
+
+
+def _run(**kw):
+    from datetime import UTC, datetime
+
+    t = datetime.now(UTC)
+    base = {
+        "res": {"status": "done"}, "timed_out": False, "exc": None, "returncode": 0,
+        "log": "/x/log", "start": t, "end": t, "duration_s": 1.0,
+    }  # fmt: skip
+    return base | kw
+
+
+@pytest.fixture
+def lines(cfg, monkeypatch):
+    got = []
+    monkeypatch.setattr(agents.journal, "append_agent", lambda **kw: got.append(kw) or True)
+    monkeypatch.setattr(agents.journal, "enabled", lambda: True)
+    monkeypatch.setattr(agents, "tool_model", lambda tool: "m")
+    monkeypatch.setattr(agents.strategies, "provider_of", lambda tool: "prov")
+    return got
+
+
+def _journal(strat, run=None, kind="agent", tmp_path=None):
+    agents._journal_run(
+        "r", "r-1", "t", strat, "impl", 1, "sess", tmp_path, run or _run(), kind, False
+    )
+
+
+def test_strategy_call_contains_a_failing_strategy(cfg, monkeypatch):
+    logged = []
+    monkeypatch.setattr(agents, "log", logged.append)
+    assert agents._strategy_call(_Strat(boom=True), "transcript", "r-1", "s", None, 1, 2) is None
+    assert logged == ["r-1: strategy spy failed: RuntimeError"]
+
+
+@pytest.mark.parametrize("kind", ["str", "dir"])
+def test_non_file_transcript_counts_as_none_and_skips_usage(lines, tmp_path, kind):
+    strat = _Strat(transcript=str(tmp_path) if kind == "str" else tmp_path, usage={"input": 1})
+    _journal(strat)
+    assert strat.usage_calls == 0
+    assert lines[0]["transcript"] is None and lines[0]["usage"] is None
+
+
+def test_usage_garbage_and_valid(lines, tmp_path):
+    f = tmp_path / "t.jsonl"
+    f.write_text("x")
+    _journal(_Strat(transcript=f, usage="garbage"))
+    _journal(_Strat(transcript=f, usage={"input": 3, "extra": 1}))
+    assert lines[0]["usage"] is None and lines[0]["transcript"] == str(f)
+    assert lines[1]["usage"] == {
+        "input": 3, "cached_input": 0, "cache_write": 0, "output": 0, "models": [], "cost_usd": None
+    }  # fmt: skip
+    assert lines[1]["cls"] is None and lines[1]["status"] == "done" and lines[1]["exit"] == 0
+
+
+def test_class_and_exit_for_timeout_and_failure(lines):
+    _journal(_Strat(), _run(res=None, timed_out=True, returncode=-1), "unfinished")
+    _journal(_Strat(), _run(res=None, returncode=2), "quota")
+    assert (lines[0]["cls"], lines[0]["exit"]) == ("timeout", None)
+    assert (lines[1]["cls"], lines[1]["exit"]) == ("quota", 2)
+
+
+def test_journal_step_failure_is_logged_not_raised(lines, monkeypatch):
+    logged = []
+    monkeypatch.setattr(agents, "log", logged.append)
+
+    def boom(**kw):
+        raise OSError("x")
+
+    monkeypatch.setattr(agents.journal, "append_agent", boom)
+    _journal(_Strat())
+    assert logged == ["r-1: journal failed: OSError"]
+
+
+def test_journal_off_calls_no_strategy_method(cfg, monkeypatch):
+    monkeypatch.setattr(agents.journal, "enabled", lambda: False)
+    strat = _Strat(boom=True)
+    _journal(strat)  # would log a failure if transcript were called
+    assert strat.usage_calls == 0
+
+
+def test_early_strategy_failure_writes_one_tool_line(lines, monkeypatch):
+    monkeypatch.setitem(cfg_tools := {}, "t", {"cmd": ["x"]})
+    monkeypatch.setattr(agents.C, "tools", cfg_tools, raising=False)
+    monkeypatch.setattr(agents, "tool_strategy", lambda tool: "spy")
+    monkeypatch.setitem(agents.hooks.STRATEGIES, "spy", _Strat(boom=True))
+    ok, res, meta = agents.run_agent("r", "t", "p", "/w", "r-1", role="impl", attempt=2)
+    assert (ok, res) == (False, None) and meta["kind"] == "tool" and meta["session"] is None
+    (line,) = lines
+    assert line["cls"] == "tool" and line["attempt"] == 2 and line["role"] == "impl"
+    assert line["exit"] is None and line["log"] is None
+    assert line["transcript"] is None and line["session"] is None
+    assert line["duration_s"] == 0.0 and line["start"] == line["end"] and line["rerun"] is False

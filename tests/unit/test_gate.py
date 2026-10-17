@@ -512,7 +512,7 @@ def test_flaky_pass_logs_emits_and_notes(monkeypatch):
     monkeypatch.setitem(hooks.HOOKS, "gate_flaky", [handler])
     monkeypatch.setattr(gitops, "gate_tree", lambda path: "tree")
     assert _go(st) == (True, "", "code")
-    assert logged == [f"t-1: gate flaky: {FIRST_ID} (CMD)"]
+    assert [m for m in logged if "gate flaky" in m] == [f"t-1: gate flaky: {FIRST_ID} (CMD)"]
     assert seen == [
         {
             "db": "r",
@@ -533,7 +533,7 @@ def test_flaky_pass_without_names(monkeypatch):
     seen = []
     monkeypatch.setitem(hooks.HOOKS, "gate_flaky", [lambda **kw: seen.append(kw)])
     assert _go() == (True, "", "code")
-    assert logged == ["t-1: gate flaky: names not found (CMD)"]
+    assert [m for m in logged if "gate flaky" in m] == ["t-1: gate flaky: names not found (CMD)"]
     assert seen[0]["tests"] == []
     assert notes == [(("r", "t-1", "CMD", "x" * 2000), {"tests": []})]
 

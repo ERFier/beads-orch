@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import types
 
 import pytest
 
@@ -188,7 +189,9 @@ def test_skip_logs_commit(repo, cfg, monkeypatch):
     gitops.run_gate("db", _issue(), str(repo), st=st)
     st["gate_ok"]["commit"] = "abc123"
     gitops.run_gate("db", _issue(), str(repo), st=st)
-    assert logged == ["t-1: gate skipped, passed on abc123 with the same tree and command"]
+    assert [m for m in logged if "skipped" in m] == [
+        "t-1: gate skipped, passed on abc123 with the same tree and command"
+    ]
 
 
 def test_without_st_neither_skips_nor_records(repo, cfg, monkeypatch):
@@ -305,3 +308,140 @@ def _gate_calls(monkeypatch):
 
     monkeypatch.setattr(gitops, "sh", spy)
     return calls
+
+
+# --- gate log lines and journal lines (ADR-0022 Decision 5) ---
+
+from beads_orch import journal  # noqa: E402
+
+
+@pytest.fixture
+def jr(cfg, monkeypatch, tmp_path):
+    """Scripted `_gate_once` replies, a patched monotonic clock, a temporary journal."""
+    monkeypatch.setattr(gitops.C, "data", tmp_path / "data", raising=False)
+    logged: list[str] = []
+    monkeypatch.setattr(gitops, "log", logged.append)
+
+    class Rig:
+        lines = logged
+        replies: list = []
+        ticks: list = []
+        commands: list = []
+
+        def script(self, replies, seconds=(0, 0)):
+            ticks = []
+            for n in seconds:
+                ticks += [1000.0, 1000.0 + n]
+            self.replies, self.ticks = list(replies), ticks
+            clock = types.SimpleNamespace(monotonic=lambda: self.ticks.pop(0))
+            monkeypatch.setattr(gitops, "time", clock)  # only gitops sees the fake clock
+
+            def once(db, path, setup, command, timeout):
+                self.commands.append(command)
+                return self.replies.pop(0)
+
+            monkeypatch.setattr(gitops, "_gate_once", once)
+
+        def journal(self):
+            return [r for r in journal.read() if r["type"] == "gate"]
+
+    return Rig()
+
+
+@pytest.mark.parametrize(
+    ("reply", "outcome", "text"),
+    [
+        ((0, "", False), "passed", "passed in 4 s"),
+        ((1, "", False), "failed", "failed in 4 s"),
+        ((None, "", False), "timeout", "timed out in 4 s"),
+        ((1, "", True), "env", "failed (env) in 4 s"),
+    ],
+)
+def test_attempt_gate_logs_and_journals(jr, reply, outcome, text):
+    jr.script([reply], seconds=(4,))
+    gitops.run_gate("db", _issue(), "/x")
+    assert jr.lines[0] == "t-1: attempt gate started"
+    assert jr.lines[1] == f"t-1: attempt gate {text}"
+    (line,) = jr.journal()
+    assert (line["stage"], line["outcome"], line["flaky"]) == ("attempt", outcome, False)
+    assert line["duration_s"] == 4.0 and line["rerun_of"] is None and line["ticket"] == "t-1"
+
+
+def test_merge_gate_stage(jr):
+    jr.script([(0, "", False)], seconds=(312,))
+    gitops.run_gate("db", _issue(), "/x", merge=True)
+    assert jr.lines == ["t-1: merge gate started", "t-1: merge gate passed in 312 s"]
+    (line,) = jr.journal()
+    assert line["stage"] == "merge"
+
+
+def test_rerun_is_logged_and_journaled(jr, cfg):
+    cfg["gate_rerun"] = "RERUN"
+    jr.script([(1, "FAILED tests/a.py::t\n", False), (0, "", False)], seconds=(2, 3))
+    assert gitops.run_gate("db", _issue(), "/x")[0] is True
+    assert "t-1: attempt gate failed in 2 s, rerun started" in jr.lines
+    assert "t-1: attempt gate rerun passed in 3 s" in jr.lines
+    first, second = jr.journal()
+    assert (first["stage"], first["flaky"]) == ("attempt", False)
+    assert (second["stage"], second["rerun_of"], second["command"]) == ("rerun", "attempt", "RERUN")
+    assert second["flaky"] is True
+
+
+def test_rerun_failing_is_not_flaky(jr, cfg):
+    cfg["gate_rerun"] = "RERUN"
+    jr.script([(1, "", False), (1, "", False)], seconds=(1, 1))
+    assert gitops.run_gate("db", _issue(), "/x")[0] is False
+    assert "t-1: attempt gate rerun failed in 1 s" in jr.lines
+    assert [r["flaky"] for r in jr.journal()] == [False, False]
+
+
+def test_reused_gate_line(repo, cfg, jr):
+    st: dict = {}
+    jr.script([(0, "", False)], seconds=(1,))
+    gitops.run_gate("db", _issue(), str(repo), st=st)
+    st["gate_ok"]["commit"] = "abc123"
+    jr.lines.clear()
+    gitops.run_gate("db", _issue(), str(repo), st=st)
+    assert jr.lines == ["t-1: gate skipped, passed on abc123 with the same tree and command"]
+    first, reused = jr.journal()
+    assert first["outcome"] == "passed"
+    assert reused["outcome"] == "reused" and reused["duration_s"] is None
+    assert reused["start"] == reused["end"] and reused["flaky"] is False
+    assert reused["stage"] == "attempt"
+
+
+def test_no_command_logs_and_journals_nothing(jr):
+    assert gitops.run_gate("db", {"id": "t-1", "description": ""}, "/x") == (True, "", "code")
+    assert jr.lines == [] and not journal.path().exists()
+
+
+def test_journal_off_keeps_console_lines(jr, cfg):
+    gitops.C.general["journal"] = False
+    jr.script([(0, "", False)], seconds=(2,))
+    gitops.run_gate("db", _issue(), "/x")
+    assert jr.lines == ["t-1: attempt gate started", "t-1: attempt gate passed in 2 s"]
+    assert not journal.path().exists()
+
+
+def test_failing_report_does_not_change_the_result(jr, cfg):
+    cfg["gate_rerun"] = "RERUN"
+    replies = [(1, "FAILED tests/a.py::t\n", False), (0, "", False)]
+
+    def boom(run):
+        raise RuntimeError("nope")
+
+    jr.script(list(replies), seconds=(1, 1))
+    plain = gitops._execute_gate("db", "CMD", "/x")
+    jr.script(list(replies), seconds=(1, 1))
+    assert gitops._execute_gate("db", "CMD", "/x", boom) == plain
+    assert "gate: report failed: RuntimeError" in jr.lines
+
+
+def test_journal_write_failure_is_contained(jr, monkeypatch):
+    def boom(**kw):
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(journal, "append_gate", boom)
+    jr.script([(0, "", False)], seconds=(1,))
+    assert gitops.run_gate("db", _issue(), "/x") == (True, "", "code")
+    assert "journal: gate line failed: RuntimeError" in jr.lines

@@ -1,0 +1,405 @@
+"""`orch logs`: list a ticket's journaled runs and print one run's log (ADR-0022 Decision 6)."""
+
+from __future__ import annotations
+
+import json
+import os
+from datetime import datetime
+
+import pytest
+
+T = "csaf-toolkit-1"
+
+
+def _agent(start, dur, **kw):
+    e = {
+        "v": 1,
+        "type": "agent",
+        "ticket": T,
+        "repo": "csaf-toolkit",
+        "kind": "work",
+        "tool": "claude-sonnet",
+        "rerun": False,
+        "start": start,
+        "duration_s": dur,
+        "status": "done",
+        "class": None,
+        "log": None,
+        "transcript": None,
+    }
+    return e | kw
+
+
+def _gate(start, dur, stage, **kw):
+    e = {
+        "v": 1,
+        "type": "gate",
+        "ticket": T,
+        "repo": "csaf-toolkit",
+        "stage": stage,
+        "start": start,
+        "duration_s": dur,
+        "outcome": "passed",
+        "flaky": False,
+    }
+    return e | kw
+
+
+def _write(ws, entries, tail=""):
+    d = ws.sys / ".orchestra"
+    d.mkdir(exist_ok=True)
+    text = "".join(json.dumps(e) + "\n" for e in entries) + tail
+    (d / "runs.jsonl").write_text(text, encoding="utf-8")
+    return d
+
+
+def _logs(ws, *args):
+    import subprocess
+    import sys
+
+    r = subprocess.run(
+        [sys.executable, "-m", "beads_orch", "logs", *args],
+        cwd=ws.sys,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    return r.returncode, r.stdout + r.stderr
+
+
+def _local(iso):
+    return f"{datetime.fromisoformat(iso).astimezone():%Y-%m-%d %H:%M:%S}"
+
+
+A1 = "2026-10-17T12:02:11+00:00"
+G1 = "2026-10-17T12:14:20+00:00"
+A2 = "2026-10-17T12:15:02+00:00"
+G2 = "2026-10-17T12:31:02+00:00"
+
+
+def _scenario(ws, **a2):
+    return [
+        _gate(G2, 312, "merge"),
+        _agent(A1, 724),
+        _agent(A2, 220, kind="review", tool="claude-opus", status="approved", **a2),
+        _gate(G1, 312, "attempt"),
+    ]
+
+
+def test_listing_sorted(workspace):
+    ws = workspace()
+    _write(ws, _scenario(ws), tail='{"v": 1, "type": "ag')
+    rc, out = _logs(ws, T)
+    assert rc == 0
+    rows = [ln.split() for ln in out.splitlines()[1:]]
+    assert [r[0] for r in rows] == ["1", "-", "2", "-"]
+    assert [r[-2] for r in rows] == ["12m04s", "5m12s", "3m40s", "5m12s"]
+    assert "work claude-sonnet" in out and "attempt gate" in out and "merge gate" in out
+    assert _local(A1) in out
+    assert out.splitlines()[0].split() == ["#", "start", "what", "duration", "outcome"]
+
+
+def test_rerun_flaky_and_bad_fields(workspace):
+    ws = workspace()
+    _write(
+        ws,
+        [
+            _agent(A1, "x", rerun=True, status=None, **{"class": "timeout"}),
+            _gate(G1, None, "rerun", flaky=True),
+            _agent(None, float("nan"), status=None),
+            _gate(G2, 1, "merge", outcome=5),
+            {"v": 1, "type": "agent", "ticket": 5},
+            {"v": 1, "type": "gate", "ticket": T, "repo": "csaf-toolkit", "stage": 3},
+        ],
+    )
+    rc, out = _logs(ws, T)
+    assert rc == 0 and "Traceback" not in out
+    assert "work claude-sonnet (rerun)" in out and "timeout" in out
+    assert "rerun gate" in out and "passed flaky" in out
+    assert "? gate" in out
+
+
+def test_last_prints_log_and_transcript(workspace):
+    ws = workspace()
+    d = ws.sys / ".orchestra"
+    (d / "logs").mkdir(parents=True)
+    log = d / "logs" / "a.log"
+    log.write_text("hello\n\x1b[31mred\x1b[0m\tx\n", encoding="utf-8")
+    _write(ws, _scenario(ws, log=str(log), transcript="/t/x.jsonl"))
+    rc, out = _logs(ws, T, "--last")
+    assert rc == 0
+    assert "review claude-opus" in out and "hello" in out
+    assert "?[31mred?[0m\tx" in out and "\x1b" not in out
+    assert out.rstrip().endswith("Transcript: /t/x.jsonl")
+    rc, out = _logs(ws, T, "--run", "1")
+    assert "work claude-sonnet" in out and "Transcript: none recorded" in out
+    assert "Log not available (no log recorded)." in out
+
+
+def test_run_not_found_and_no_agent_runs(workspace):
+    ws = workspace()
+    _write(ws, [_agent(A1, 1), _agent(G1, 1), _agent(A2, 1)])
+    rc, out = _logs(ws, T, "--run", "9")
+    assert rc == 1 and "Run 9 not found; csaf-toolkit-1 has runs 1–3." in out
+    rc, out = _logs(ws, T, "--run", "0")
+    assert rc == 1 and "Run 0 not found" in out
+    _write(ws, [_gate(G1, 1, "attempt")])
+    rc, out = _logs(ws, T, "--last")
+    assert rc == 1 and f"{T} has no agent runs." in out
+    rc, out = _logs(ws, T, "--last", "--run", "1")
+    assert rc == 2
+
+
+def test_unknown_ticket_and_repo(workspace):
+    ws = workspace()
+    _write(ws, _scenario(ws))
+    rc, out = _logs(ws, "nope-9")
+    assert rc == 1 and "No journaled runs for nope-9." in out
+    rc, out = _logs(ws, T, "--repo", "nope")
+    assert rc == 1 and "Unknown repo 'nope'." in out
+    rc, out = _logs(ws, T, "--repo", "csaf-pipeline")
+    assert rc == 1 and "No journaled runs" in out
+    rc, out = _logs(ws, T, "--repo", "csaf-toolkit")
+    assert rc == 0
+
+
+def test_journal_off_and_missing(workspace):
+    ws = workspace()
+    rc, out = _logs(ws, T)
+    assert rc == 0 and "No run journal yet (" in out and "runs.jsonl" in out
+    cfg = ws.sys / "orch.toml"
+    cfg.write_text(
+        cfg.read_text(encoding="utf-8").replace("[general]\n", "[general]\njournal = false\n", 1),
+        encoding="utf-8",
+    )
+    rc, out = _logs(ws, T)
+    assert rc == 0 and "The run journal is off ([general] journal = false)." in out
+
+
+def test_log_outside_logs_dir(workspace, tmp_path):
+    ws = workspace()
+    other = tmp_path / "other.log"
+    other.write_text("secret\n")
+    d = ws.sys / ".orchestra"
+    (d / "logs").mkdir(parents=True)
+    link = d / "logs" / "link.log"
+    link.symlink_to(other)
+    for p in (str(other), str(link), str(d / "logs" / "missing.log"), str(d / "logs"), 7, ""):
+        _write(ws, [_agent(A1, 1, log=p)])
+        rc, out = _logs(ws, T, "--last")
+        assert rc == 0 and "Log not available (" in out and "secret" not in out
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs fifos")
+def test_log_fifo_not_opened(workspace):
+    ws = workspace()
+    d = ws.sys / ".orchestra"
+    (d / "logs").mkdir(parents=True)
+    fifo = d / "logs" / "f.log"
+    os.mkfifo(fifo)
+    _write(ws, [_agent(A1, 1, log=str(fifo))])
+    rc, out = _logs(ws, T, "--last")
+    assert rc == 0 and "Log not available (not a regular file)." in out
+
+
+def test_big_log_truncated(workspace):
+    ws = workspace()
+    d = ws.sys / ".orchestra"
+    (d / "logs").mkdir(parents=True)
+    log = d / "logs" / "big.log"
+    mib = 1024 * 1024
+    log.write_bytes(b"HEAD" + b"a" * (6 * mib - 8) + b"TAIL")
+    _write(ws, [_agent(A1, 1, log=str(log))])
+    rc, out = _logs(ws, T, "--last")
+    assert rc == 0 and "(log truncated to the last 5 MiB)" in out
+    assert "TAIL" in out and "HEAD" not in out
+    assert 5 * mib <= len(out) < 5 * mib + 2000
+
+
+def test_long_names_are_cut(workspace):
+    ws = workspace()
+    _write(ws, [_agent(A1, 1, tool="t" * 500, transcript="x" * 5000)])
+    rc, out = _logs(ws, T, "--last")
+    assert rc == 0 and "t" * 201 not in out and "x" * 4097 not in out
+
+
+# ---------------------------------------------------------------- orch metrics
+
+
+def _metrics(ws, *args):
+    import subprocess
+    import sys
+
+    r = subprocess.run(
+        [sys.executable, "-m", "beads_orch", "metrics", *args],
+        cwd=ws.sys,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    return r.returncode, r.stdout + r.stderr
+
+
+def _usage(cost=0.5):
+    return {"input": 10, "cached_input": 5, "cache_write": 1, "output": 7, "cost_usd": cost}
+
+
+def _parent_bd(tmp_path, monkeypatch, parents, log):
+    """A `bd` ahead of the fakes on PATH: `show` answers with a `parent` field (the fakes keep none)."""
+    d = tmp_path / "parentbin"
+    d.mkdir()
+    exe = d / "bd"
+    exe.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, sys\n"
+        f"open({str(log)!r}, 'a').write(json.dumps({{'argv': sys.argv[1:]}}) + '\\n')\n"
+        f"p = {parents!r}\n"
+        "if sys.argv[1] != 'show' or sys.argv[2] not in p:\n"
+        "    sys.exit(1)\n"
+        "print(json.dumps([{'id': sys.argv[2], 'parent': p[sys.argv[2]]}]))\n"
+    )
+    exe.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{d}{os.pathsep}{os.environ['PATH']}")
+
+
+def _bd_shows(log):
+    if not log.exists():
+        return []
+    rows = [json.loads(x)["argv"] for x in log.read_text().splitlines()]
+    return [r for r in rows if r[0] == "show"]
+
+
+def test_metrics_cost_per_change_and_total(workspace):
+    ws = workspace()
+    es = [_agent(A1, 10, ticket="x.1", usage=_usage()) for _ in range(10)]
+    es += [_agent(A1, 10, ticket="x.2", usage=_usage()) for _ in range(10)]
+    es += [_agent(A2, 5, ticket="x.2"), _agent(A2, 5, ticket="x.2")]
+    es += [_gate(G1, 60, "attempt", ticket="x.1")]
+    _write(ws, es, tail='{"v": 1, "type": "ag')
+    rc, out = _metrics(ws)
+    assert rc == 0
+    row = next(ln for ln in out.splitlines() if ln.startswith("x "))
+    assert "20/22 runs with usage" in row and "$10.00" in row
+    assert out.splitlines()[0].split()[:2] == ["change", "runs"]
+    tables = [ln.split()[0] for ln in out.splitlines() if ln.split()[:2] == ["change", "runs"]]
+    assert tables == ["change"]
+    for t in ("ticket", "role", "tool", "day"):
+        assert f"{t} " in out
+    assert "Total: 22 runs, agent 3m30s, gate 1m00s, cost $10.00 (20/22 runs with usage)" in out
+
+
+def test_metrics_since(workspace):
+    ws = workspace()
+    old, new = "2026-10-10T12:00:00+00:00", "2026-10-19T12:00:00+00:00"
+    _write(ws, [_agent(old, 100, ticket="a.1"), _agent(new, 7, ticket="b.1"), _agent("junk", 1)])
+    rc, out = _metrics(ws, "--since", "2026-10-17")
+    assert rc == 0 and "b " in out and "a " not in out and "Total: 1 runs" in out
+    rc, out = _metrics(ws)
+    assert "Total: 3 runs" in out
+    rc, out = _metrics(ws, "--since", "17.10.2026")
+    assert rc == 2
+
+
+def test_metrics_no_journal_and_off(workspace):
+    ws = workspace()
+    rc, out = _metrics(ws)
+    assert rc == 0 and "No run journal yet (" in out and "runs.jsonl" in out
+    assert "journal is off" not in out
+    cfg = ws.sys / "orch.toml"
+    cfg.write_text(
+        cfg.read_text(encoding="utf-8").replace("[general]\n", "[general]\njournal = false\n", 1),
+        encoding="utf-8",
+    )
+    rc, out = _metrics(ws)
+    assert rc == 0 and "No run journal yet (" in out and "journal is off" in out
+
+
+def test_metrics_parent_lookup_once(workspace, tmp_path, monkeypatch):
+    ws = workspace()
+    log = tmp_path / "bd.log"
+    parents = {"plain-1": "epic-7", "bad-1": "--evil", "np-1": ""}
+    _parent_bd(tmp_path, monkeypatch, parents, log)
+    es = [_agent(A1, 1, ticket="plain-1") for _ in range(3)]
+    es += [_gate(G1, 1, "merge", ticket="plain-1")]
+    es += [_agent(A1, 1, ticket="bad-1"), _agent(A1, 1, ticket="np-1")]
+    es += [_agent(A1, 1, ticket="-x"), _agent(A1, 1, ticket="gone-1", repo="nope")]
+    _write(ws, es)
+    rc, out = _metrics(ws)
+    assert rc == 0
+    assert [ln for ln in out.splitlines() if ln.startswith("epic-7 ")][0].split()[1] == "3"
+    for g in ("bad-1 ", "np-1 ", "-x ", "gone-1 "):
+        assert any(ln.startswith(g) for ln in out.splitlines())
+    shows = _bd_shows(log)
+    assert sorted(x[1] for x in shows) == ["bad-1", "np-1", "plain-1"]
+
+
+def test_metrics_bd_failure_maps_to_self(workspace, tmp_path, monkeypatch):
+    ws = workspace()
+    _parent_bd(tmp_path, monkeypatch, {}, tmp_path / "bd.log")
+    _write(ws, [_agent(A1, 1, ticket="plain-1")])
+    rc, out = _metrics(ws)
+    assert rc == 0 and any(ln.startswith("plain-1 ") for ln in out.splitlines())
+
+
+def test_metrics_spec_label(workspace):
+    ws = workspace()
+    _write(ws, [_agent(A1, 1, ticket="x.1")])
+    d = ws.sys / ".orchestra"
+    st = {"specs": {"csaf-toolkit:openspec/changes/my-change": {"epic": "x"}, "bad": 5}}
+    (d / "state.json").write_text(json.dumps(st))
+    rc, out = _metrics(ws)
+    assert rc == 0 and "x (my-change)" in out
+
+
+def test_metrics_csv(workspace, tmp_path):
+    ws = workspace()
+    evil = '=HYPERLINK("http://x")'
+    _write(
+        ws,
+        [
+            _agent(A1, 10, ticket=evil, usage=_usage(0.25)),
+            _agent(A1, 5, ticket="a.1", tool="\tt"),
+            _gate(G1, 3, "merge", ticket="a.1"),
+        ],
+    )
+    out_dir = tmp_path / "o" / "csv"
+    rc, out = _metrics(ws, "--csv", str(out_dir))
+    assert rc == 0 and "Total: 2 runs" in out
+    names = sorted(p.name for p in out_dir.iterdir())
+    assert names == [f"metrics-{n}.csv" for n in ("change", "day", "role", "ticket", "tool")]
+    import csv
+
+    head = [
+        "name",
+        "runs",
+        "agent_s",
+        "gate_s",
+        "input",
+        "cached_input",
+        "cache_write",
+        "output",
+        "cost_usd",
+        "runs_with_usage",
+        "runs_total",
+    ]
+    for n in names:
+        with open(out_dir / n, encoding="utf-8", newline="") as f:
+            assert next(csv.reader(f)) == head
+    with open(out_dir / "metrics-ticket.csv", encoding="utf-8", newline="") as f:
+        rows = {r["name"]: r for r in csv.DictReader(f)}
+    assert "'" + evil in rows
+    r = rows["'" + evil]
+    assert int(r["runs"]) == 1 and float(r["agent_s"]) == 10 and float(r["cost_usd"]) == 0.25
+    assert int(r["runs_with_usage"]) == 1 and int(r["runs_total"]) == 1
+    assert rows["a.1"]["cost_usd"] == ""
+    with open(out_dir / "metrics-tool.csv", encoding="utf-8", newline="") as f:
+        assert "'\tt" in [r["name"] for r in csv.DictReader(f)]
+
+
+def test_metrics_csv_unwritable(workspace, tmp_path):
+    ws = workspace()
+    _write(ws, [_agent(A1, 1)])
+    blocker = tmp_path / "file"
+    blocker.write_text("x")
+    rc, out = _metrics(ws, "--csv", str(blocker))
+    assert rc == 1 and f"Cannot write {blocker}:" in out
