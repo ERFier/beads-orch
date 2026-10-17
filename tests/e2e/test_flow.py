@@ -984,12 +984,16 @@ class _OutputWatcher:
 
     def __init__(self, p):
         self.lines = []
-        self._t = threading.Thread(target=self._read, args=(p.stdout,), daemon=True)
+        self.err_lines = []
+        self._t = threading.Thread(target=self._read, args=(p.stdout, self.lines), daemon=True)
+        self._te = threading.Thread(target=self._read, args=(p.stderr, self.err_lines), daemon=True)
         self._t.start()
+        self._te.start()
 
-    def _read(self, stream):
+    @staticmethod
+    def _read(stream, sink):
         for line in stream:
-            self.lines.append(line)
+            sink.append(line)
 
     def wait_for(self, text, timeout=60):
         deadline = time.monotonic() + timeout
@@ -997,11 +1001,18 @@ class _OutputWatcher:
             if any(text in line for line in list(self.lines)):
                 return
             time.sleep(0.1)
-        raise TimeoutError(f"{text!r} not logged within {timeout}s:\n{self.text()}")
+        raise TimeoutError(
+            f"{text!r} not logged within {timeout}s:\n{''.join(self.lines)}\n"
+            f"orch's stderr:\n{''.join(self.err_lines)}"
+        )
 
     def text(self):
         self._t.join(timeout=5)
         return "".join(self.lines)
+
+    def err_text(self):
+        self._te.join(timeout=5)
+        return "".join(self.err_lines)
 
 
 def _interrupt_twice(p, out):
@@ -1039,7 +1050,7 @@ def _wait_aborted(p, out, timeout=ABORT_BUDGET_S):
             p.wait()
         raise AssertionError(
             f"orch still running {timeout}s after the second interrupt:\n"
-            f"{out.text()}\n{p.stderr.read()}"
+            f"{out.text()}\n{out.err_text()}"
         ) from None
     return time.monotonic() - t0
 
@@ -1202,7 +1213,7 @@ def test_sigint_two_aborts_ticket_exits_130(workspace):
     _interrupt_twice(p, out)
 
     _wait_aborted(p, out)
-    stdout, stderr = out.text(), p.stderr.read()
+    stdout, stderr = out.text(), out.err_text()
     assert p.returncode == 130, f"orch exited {p.returncode}:\n{stdout}\n{stderr}"
     i = ws.issues("csaf-toolkit")[tid]
     assert i["status"] == "open"
@@ -1301,7 +1312,7 @@ def test_invalid_toml_logs_error_and_loop_continues(workspace):
     assert p.poll() is None, "orch exited after the broken config edit"
     _send_interrupt(p)
     _wait_aborted(p, out)
-    text = out.text() + p.stderr.read()
+    text = out.text() + out.err_text()
     assert p.returncode == 0, f"orch exited {p.returncode}:\n{text}"
     assert "config reload failed" in text
 
@@ -1515,7 +1526,7 @@ def test_sigint_two_clears_running_marker(workspace):
     _interrupt_twice(p, out)
 
     _wait_aborted(p, out)
-    stdout, stderr = out.text(), p.stderr.read()
+    stdout, stderr = out.text(), out.err_text()
     assert p.returncode == 130, f"orch exited {p.returncode}:\n{stdout}\n{stderr}"
 
     state_file = ws.sys / ".orchestra" / "state.json"
@@ -2429,7 +2440,7 @@ def test_interrupted_run_still_restores_the_ticket(workspace, tmp_path):
     _wait_agent_started(out)
     _interrupt_twice(p, out)
     _wait_aborted(p, out)
-    stdout, stderr = out.text(), p.stderr.read()
+    stdout, stderr = out.text(), out.err_text()
     assert p.returncode == 130, f"orch exited {p.returncode}:\n{stdout}\n{stderr}"
     i = ws.issues("csaf-toolkit")[tid]
     assert i["status"] == "open" and "ready-to-merge" not in i["labels"]
