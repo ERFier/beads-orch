@@ -247,6 +247,7 @@ _CHANGE_HELD: dict[tuple[str, str], str] = {}
 
 
 _WAITING: dict[tuple[str, ...], tuple[str, ...]] = {}
+_WIP: tuple[str, ...] | None = None
 AGENTLESS_KINDS = frozenset({"delegate", "openspec-archive"})
 
 
@@ -349,14 +350,32 @@ def next_ticket(
             open_by_db[db] = open_issues(db)
         return open_by_db[db]
 
+    limit = C.general.get("wip_limit", 2)
+    held: list[bool] = []
+
+    def wip() -> bool:
+        global _WIP
+        if limit == 0:
+            return False
+        if not held:
+            waiting = flow.waiting({d: _open(d) for d in all_dbs()}, has_label)
+            held.append(len(waiting) > limit)
+            if not held[0]:
+                _WIP = None
+            elif tuple(waiting) != _WIP:
+                _WIP = tuple(waiting)
+                log(f"new work waits for {len(waiting)} tickets in review or merge")
+        return held[0]
+
     for db, rows in ready_by_db.items():
         cands = dispatchable(db, rows, paused, paused_until, s, lambda db=db: _open(db))
-        if len(cands) == 1:  # nothing to order: skip reading the open tickets
+        # nothing to order: skip reading the open tickets unless the hold may drop the lone row
+        if len(cands) == 1 and (
+            limit == 0 or cands[0].kind == "review" or is_epic(cands[0].issue) or not wip()
+        ):
             return db, cands[0].issue, cands[0].role
         if cands:
-            ordered = flow.order(
-                cands, s or {}, _open(db), (s or {}).get("expedited") or [], lambda: False
-            )
+            ordered = flow.order(cands, s or {}, _open(db), (s or {}).get("expedited") or [], wip)
             if ordered:
                 return db, ordered[0].issue, ordered[0].role
     return None, None, None

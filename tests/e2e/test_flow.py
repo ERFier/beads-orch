@@ -4498,7 +4498,8 @@ def test_run_once_reads_bd_ready_once_per_database_and_pass(workspace, tmp_path,
     # measured before the change: 260 calls, 62 of them `bd ready`, 47 `bd show`
     assert names.count("ready") <= 42, names.count("ready")
     assert names.count("show") <= 35, names.count("show")
-    assert len(names) <= 230, len(names)
+    # the WIP hold reads the open tickets of every repo once per pass that has a stage-4 row
+    assert len(names) <= 260, len(names)
 
 
 def test_notify_and_next_ticket_use_the_ready_rows_without_bd_show(monkeypatch):
@@ -4579,3 +4580,55 @@ def test_rework_before_new_work(workspace):
 
     assert _state_ticket(ws, "csaf-toolkit", rework)["branch"]
     assert not (_state_ticket(ws, "csaf-toolkit", new) or {}).get("branch")
+
+
+def _wip_workspace(workspace, limit=None, waiting=3):
+    ws = workspace()
+    if limit is not None:
+        cfg = ws.sys / "orch.toml"
+        cfg.write_text(
+            cfg.read_text().replace(
+                "max_attempts = 2\n", f"max_attempts = 2\nwip_limit = {limit}\n"
+            )
+        )
+    for n in range(waiting):
+        t = ws.bd("csaf-toolkit", "create", f"Done {n}", "-t", "task")["id"]
+        ws.bd("csaf-toolkit", "label", "add", t, "awaiting-review")
+    new = ws.bd(
+        "csaf-toolkit",
+        "create",
+        "New work",
+        "-t",
+        "task",
+        "-l",
+        "role:impl-simple",
+        "-d",
+        "TEST: true",
+    )["id"]
+    return ws, new
+
+
+def test_new_work_waits_for_reviews(workspace):
+    ws, new = _wip_workspace(workspace)
+    before = ws.issues("csaf-toolkit")
+    out = ws.orch("run", "--once")
+    assert out.count("new work waits for 3 tickets in review or merge") == 1
+    assert ws.issues("csaf-toolkit") == before
+
+
+def test_wip_limit_zero_starts_new_work(workspace, monkeypatch):
+    ws, new = _wip_workspace(workspace, limit=0, waiting=5)
+    loop = _next_ticket_in_process(ws, monkeypatch)
+    assert loop.next_ticket()[1]["id"] == new
+    # the same with a second ready ticket, so the order path runs
+    ws.bd("csaf-toolkit", "create", "More", "-t", "task", "-l", "role:impl-simple")
+    assert loop.next_ticket()[1]["id"] == new
+
+
+def test_review_runs_while_new_work_held(workspace, monkeypatch):
+    ws, new = _wip_workspace(workspace)
+    review = ws.bd("csaf-toolkit", "create", "Review X", "-t", "task", "-l", "review,role:review")[
+        "id"
+    ]
+    loop = _next_ticket_in_process(ws, monkeypatch)
+    assert loop.next_ticket()[1]["id"] == review
