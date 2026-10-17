@@ -10,9 +10,10 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime
 
-from . import archive, kinds, specs  # noqa: F401 - register the built-in kinds
+from . import archive, flow, kinds, specs  # noqa: F401 - register the built-in kinds
 from .agents import InstallChanged, write_agent_wrapper
 from .beads import (
     HOLD_LABELS,
@@ -265,29 +266,35 @@ def _until_text(until) -> str:
     return until.astimezone().strftime("%H:%M")
 
 
-def next_ticket(
-    paused: frozenset[str] = frozenset(),
-    paused_until: dict | None = None,
-    s: dict | None = None,
-    ready_by_db: dict[str, list[dict]] | None = None,
-):
-    if ready_by_db is None:
-        ready_by_db = read_ready()
-    for db, rows in ready_by_db.items():
-        opened: list[dict] | None = None
-        for r in rows:
-            i = _full(db, r)
-            if i.get("status", "open") != "open" or HOLD_LABELS & set(labels(i)):
-                continue
-            role = role_of(i)
-            if role in C.roles and C.roles[role].get("level", "repo") == level_of(db):
-                rc = C.roles[role]
-                tools = role_tools(rc)
-                if (
-                    rc.get("kind") not in AGENTLESS_KINDS
-                    and tools
-                    and choose_tool(tools, paused) is None
-                ):
+def dispatchable(
+    db: str,
+    rows: list[dict],
+    paused: frozenset[str],
+    paused_until: dict | None,
+    s: dict | None,
+    opened: Callable[[], list[dict]],
+    *,
+    quiet: bool = False,
+) -> list[flow.Candidate]:
+    """Return every row of *db* that passes the dispatch filters, as candidates.
+
+    With *quiet* nothing is logged and the log-once memos stay untouched.
+    """
+    cands: list[flow.Candidate] = []
+    for index, r in enumerate(rows):
+        i = _full(db, r)
+        if i.get("status", "open") != "open" or HOLD_LABELS & set(labels(i)):
+            continue
+        role = role_of(i)
+        if role in C.roles and C.roles[role].get("level", "repo") == level_of(db):
+            rc = C.roles[role]
+            tools = role_tools(rc)
+            if (
+                rc.get("kind") not in AGENTLESS_KINDS
+                and tools
+                and choose_tool(tools, paused) is None
+            ):
+                if not quiet:
                     provs = tuple(dict.fromkeys(provider_of(x) for x in tools))
                     untils = tuple((paused_until or {}).get(p, "") for p in provs)
                     if _WAITING.get(provs) != untils:
@@ -296,28 +303,62 @@ def next_ticket(
                             f"{p} until {u}" for p, u in zip(provs, untils, strict=True)
                         )
                         log(f"waiting for {shown}")
+                continue
+            if not is_epic(i):
+                kids = open_descendants(i["id"], opened())
+                if kids:
+                    if not quiet and _HELD.get((db, i["id"])) != tuple(kids):
+                        _HELD[(db, i["id"])] = tuple(kids)
+                        shown = ", ".join(kids[:20])
+                        if len(kids) > 20:
+                            shown += f" (+{len(kids) - 20} more)"
+                        log(f"{i['id']}: held by open sub-tickets: {shown}")
                     continue
-                if not is_epic(i):
-                    if opened is None:
-                        opened = open_issues(db)
-                    kids = open_descendants(i["id"], opened)
-                    if kids:
-                        if _HELD.get((db, i["id"])) != tuple(kids):
-                            _HELD[(db, i["id"])] = tuple(kids)
-                            shown = ", ".join(kids[:20])
-                            if len(kids) > 20:
-                                shown += f" (+{len(kids) - 20} more)"
-                            log(f"{i['id']}: held by open sub-tickets: {shown}")
-                        continue
+                if not quiet:
                     _HELD.pop((db, i["id"]), None)
-                held = held_change(db, i["id"], s) if s is not None else None
-                if held is not None:
-                    if _CHANGE_HELD.get((db, i["id"])) != held[0]:
-                        _CHANGE_HELD[(db, i["id"])] = held[0]
-                        log(f"{i['id']}: held by change {held[0]}")
-                    continue
+            held = held_change(db, i["id"], s) if s is not None else None
+            if held is not None:
+                if not quiet and _CHANGE_HELD.get((db, i["id"])) != held[0]:
+                    _CHANGE_HELD[(db, i["id"])] = held[0]
+                    log(f"{i['id']}: held by change {held[0]}")
+                continue
+            if not quiet:
                 _CHANGE_HELD.pop((db, i["id"]), None)
-                return db, i, role
+            ref = specs.spec_ref(i, db)
+            cands.append(
+                flow.Candidate(db, i, role, rc.get("kind", ""), index, ref.key if ref else None)
+            )
+    return cands
+
+
+def next_ticket(
+    paused: frozenset[str] = frozenset(),
+    paused_until: dict | None = None,
+    s: dict | None = None,
+    ready_by_db: dict[str, list[dict]] | None = None,
+    *,
+    open_by_db: dict[str, list[dict]] | None = None,
+):
+    if ready_by_db is None:
+        ready_by_db = read_ready()
+    if open_by_db is None:
+        open_by_db = {}
+
+    def _open(db: str) -> list[dict]:
+        if db not in open_by_db:
+            open_by_db[db] = open_issues(db)
+        return open_by_db[db]
+
+    for db, rows in ready_by_db.items():
+        cands = dispatchable(db, rows, paused, paused_until, s, lambda db=db: _open(db))
+        if len(cands) == 1:  # nothing to order: skip reading the open tickets
+            return db, cands[0].issue, cands[0].role
+        if cands:
+            ordered = flow.order(
+                cands, s or {}, _open(db), (s or {}).get("expedited") or [], lambda: False
+            )
+            if ordered:
+                return db, ordered[0].issue, ordered[0].role
     return None, None, None
 
 
@@ -417,7 +458,9 @@ def run(once=False, max_tickets=None):
             ready_by_db = read_ready()
             notify_human_tasks(s, ready_by_db)
             save_state(s)
-            db, i, role = next_ticket(frozenset(active), paused_until, s, ready_by_db)
+            db, i, role = next_ticket(
+                frozenset(active), paused_until, s, ready_by_db, open_by_db={}
+            )
             if not i:
                 if once or stop_requested[0]:
                     break

@@ -338,7 +338,10 @@ def test_req93_d_a_reopened_ticket_stays_on_codex_while_a_new_one_starts_on_clau
     assert f"{tid}: switching t-claude → t-codex" in out
     assert "unpaused anthropic" in ws.orch("unpause", "anthropic")
     fresh = _ticket(ws, title="Fresh")
-    ws.orch("run", "--max", "6")
+    for _ in range(6):  # the dispatch order (ADR-0021) may serve the reopened ticket first
+        ws.orch("run", "--max", "2")
+        if _ran(ws, fresh):
+            break
     assert _ran(ws, fresh)[:1] == ["t-claude"]
     assert _ran(ws, tid)[2:3] == ["t-codex"], _ran(ws, tid)
     assert _state(ws)["tickets"][f"{DB}:{tid}"]["attempts"] == 0
