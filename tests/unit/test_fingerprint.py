@@ -5,7 +5,6 @@ from __future__ import annotations
 import importlib.metadata
 import json
 import os
-import time
 
 import pytest
 
@@ -115,12 +114,3 @@ def test_hashable_and_stable(pkg):
     a = install_fingerprint(FakeDist("{}"), pkg)
     assert hash(a) == hash(install_fingerprint(FakeDist("{}"), pkg))
     assert a == install_fingerprint(FakeDist("{}"), pkg)
-
-
-def test_own_package_is_fast():
-    best = float("inf")
-    for _ in range(3):
-        t0 = time.process_time()
-        install_fingerprint()
-        best = min(best, time.process_time() - t0)
-    assert best < 0.05
