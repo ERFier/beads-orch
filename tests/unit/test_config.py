@@ -462,3 +462,41 @@ def test_req109_reload_keeps_wip_limit(tmp_path, capsys):
     cfg.reload_if_changed()
     assert cfg.general["wip_limit"] == 3
     assert "config reload failed" in capsys.readouterr().out
+
+
+def test_journal_defaults_to_true(tmp_path):
+    cfg = Config().load(write(tmp_path))
+    assert cfg.general.get("journal", True) is True
+
+
+@pytest.mark.parametrize("value", ["false", "true"])
+def test_journal_bool_accepted(tmp_path, value):
+    cfg = Config().load(write(tmp_path, f"[general]\njournal = {value}"))
+    assert cfg.general["journal"] is (value == "true")
+
+
+@pytest.mark.parametrize("value", ['"yes"', "1", "0"])
+def test_journal_non_bool_rejected(tmp_path, value):
+    p = write(tmp_path, f"[general]\njournal = {value}")
+    with pytest.raises(ConfigError, match="journal"):
+        Config().load(p)
+
+
+def test_journal_reload_keeps_previous_value(tmp_path, capsys):
+    p = write(tmp_path, "[general]\njournal = false")
+    cfg = Config().load(p)
+    old = os.stat(p).st_mtime_ns
+    write(tmp_path, '[general]\njournal = "x"')
+    os.utime(p, ns=(old + 10**9, old + 10**9))
+    cfg.reload_if_changed()
+    assert cfg.general["journal"] is False
+    assert "config reload failed" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("name", ["orch.toml", "orch-workspace.toml"])
+def test_journal_line_in_templates(name):
+    from importlib import resources
+
+    text = resources.files("beads_orch").joinpath(f"templates/{name}").read_text(encoding="utf-8")
+    line = "# journal              = true # append each agent run and gate to <data_dir>/runs.jsonl"
+    assert line in text.splitlines()
