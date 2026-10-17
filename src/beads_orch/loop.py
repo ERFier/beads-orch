@@ -10,9 +10,10 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime
 
-from . import archive, kinds, specs  # noqa: F401 - register the built-in kinds
+from . import archive, flow, kinds, specs  # noqa: F401 - register the built-in kinds
 from .agents import InstallChanged, write_agent_wrapper
 from .beads import (
     HOLD_LABELS,
@@ -28,7 +29,7 @@ from .beads import (
     role_of,
     set_status,
 )
-from .config import C, all_dbs, base_of, key, level_of, role_tools
+from .config import C, all_dbs, base_of, key, level_of, repo_path, role_tools
 from .gitops import (
     check_changes,
     do_merge,
@@ -246,6 +247,7 @@ _CHANGE_HELD: dict[tuple[str, str], str] = {}
 
 
 _WAITING: dict[tuple[str, ...], tuple[str, ...]] = {}
+_WIP: tuple[str, ...] | None = None
 AGENTLESS_KINDS = frozenset({"delegate", "openspec-archive"})
 
 
@@ -265,29 +267,35 @@ def _until_text(until) -> str:
     return until.astimezone().strftime("%H:%M")
 
 
-def next_ticket(
-    paused: frozenset[str] = frozenset(),
-    paused_until: dict | None = None,
-    s: dict | None = None,
-    ready_by_db: dict[str, list[dict]] | None = None,
-):
-    if ready_by_db is None:
-        ready_by_db = read_ready()
-    for db, rows in ready_by_db.items():
-        opened: list[dict] | None = None
-        for r in rows:
-            i = _full(db, r)
-            if i.get("status", "open") != "open" or HOLD_LABELS & set(labels(i)):
-                continue
-            role = role_of(i)
-            if role in C.roles and C.roles[role].get("level", "repo") == level_of(db):
-                rc = C.roles[role]
-                tools = role_tools(rc)
-                if (
-                    rc.get("kind") not in AGENTLESS_KINDS
-                    and tools
-                    and choose_tool(tools, paused) is None
-                ):
+def dispatchable(
+    db: str,
+    rows: list[dict],
+    paused: frozenset[str],
+    paused_until: dict | None,
+    s: dict | None,
+    opened: Callable[[], list[dict]],
+    *,
+    quiet: bool = False,
+) -> list[flow.Candidate]:
+    """Return every row of *db* that passes the dispatch filters, as candidates.
+
+    With *quiet* nothing is logged and the log-once memos stay untouched.
+    """
+    cands: list[flow.Candidate] = []
+    for index, r in enumerate(rows):
+        i = _full(db, r)
+        if i.get("status", "open") != "open" or HOLD_LABELS & set(labels(i)):
+            continue
+        role = role_of(i)
+        if role in C.roles and C.roles[role].get("level", "repo") == level_of(db):
+            rc = C.roles[role]
+            tools = role_tools(rc)
+            if (
+                rc.get("kind") not in AGENTLESS_KINDS
+                and tools
+                and choose_tool(tools, paused) is None
+            ):
+                if not quiet:
                     provs = tuple(dict.fromkeys(provider_of(x) for x in tools))
                     untils = tuple((paused_until or {}).get(p, "") for p in provs)
                     if _WAITING.get(provs) != untils:
@@ -296,28 +304,112 @@ def next_ticket(
                             f"{p} until {u}" for p, u in zip(provs, untils, strict=True)
                         )
                         log(f"waiting for {shown}")
+                continue
+            if not is_epic(i):
+                kids = open_descendants(i["id"], opened())
+                if kids:
+                    if not quiet and _HELD.get((db, i["id"])) != tuple(kids):
+                        _HELD[(db, i["id"])] = tuple(kids)
+                        shown = ", ".join(kids[:20])
+                        if len(kids) > 20:
+                            shown += f" (+{len(kids) - 20} more)"
+                        log(f"{i['id']}: held by open sub-tickets: {shown}")
                     continue
-                if not is_epic(i):
-                    if opened is None:
-                        opened = open_issues(db)
-                    kids = open_descendants(i["id"], opened)
-                    if kids:
-                        if _HELD.get((db, i["id"])) != tuple(kids):
-                            _HELD[(db, i["id"])] = tuple(kids)
-                            shown = ", ".join(kids[:20])
-                            if len(kids) > 20:
-                                shown += f" (+{len(kids) - 20} more)"
-                            log(f"{i['id']}: held by open sub-tickets: {shown}")
-                        continue
+                if not quiet:
                     _HELD.pop((db, i["id"]), None)
-                held = held_change(db, i["id"], s) if s is not None else None
-                if held is not None:
-                    if _CHANGE_HELD.get((db, i["id"])) != held[0]:
-                        _CHANGE_HELD[(db, i["id"])] = held[0]
-                        log(f"{i['id']}: held by change {held[0]}")
-                    continue
+            held = held_change(db, i["id"], s) if s is not None else None
+            if held is not None:
+                if not quiet and _CHANGE_HELD.get((db, i["id"])) != held[0]:
+                    _CHANGE_HELD[(db, i["id"])] = held[0]
+                    log(f"{i['id']}: held by change {held[0]}")
+                continue
+            if not quiet:
                 _CHANGE_HELD.pop((db, i["id"]), None)
-                return db, i, role
+            ref = specs.spec_ref(i, db)
+            cands.append(
+                flow.Candidate(db, i, role, rc.get("kind", ""), index, ref.key if ref else None)
+            )
+    return cands
+
+
+def _prune_expedited(s: dict, open_by_db: dict[str, list[dict]]) -> None:
+    """Remove finished or invalid expedite marks; save state only when one was removed."""
+    marks = s.get("expedited")
+    if not marks:
+        return
+    if isinstance(marks, list):
+        for m in marks:
+            if flow._valid_mark(m) and m["kind"] == "ticket" and m["db"] not in open_by_db:
+                open_by_db[m["db"]] = open_issues(m["db"]) if m["db"] in C.repos else []
+
+    def folder_exists(db: str, name: str) -> bool:
+        try:
+            flow.check_change_name(name)
+        except ValueError:
+            return False
+        return db in C.repos and (repo_path(db) / "openspec" / "changes" / name).is_dir()
+
+    kept, removed = flow.prune(marks, open_by_db, s.get("specs") or {}, folder_exists)
+    if not removed:
+        return
+    for m in removed:
+        if flow._valid_mark(m):
+            log(f"expedite: {m['id']} finished, mark removed")
+        else:
+            log("expedite: dropped invalid mark")
+    if kept:
+        s["expedited"] = kept
+    else:
+        s.pop("expedited", None)
+    save_state(s)
+
+
+def next_ticket(
+    paused: frozenset[str] = frozenset(),
+    paused_until: dict | None = None,
+    s: dict | None = None,
+    ready_by_db: dict[str, list[dict]] | None = None,
+    *,
+    open_by_db: dict[str, list[dict]] | None = None,
+):
+    if ready_by_db is None:
+        ready_by_db = read_ready()
+    if open_by_db is None:
+        open_by_db = {}
+
+    def _open(db: str) -> list[dict]:
+        if db not in open_by_db:
+            open_by_db[db] = open_issues(db)
+        return open_by_db[db]
+
+    limit = C.general.get("wip_limit", 2)
+    held: list[bool] = []
+
+    def wip() -> bool:
+        global _WIP
+        if limit == 0:
+            return False
+        if not held:
+            waiting = flow.waiting({d: _open(d) for d in all_dbs()}, has_label)
+            held.append(len(waiting) > limit)
+            if not held[0]:
+                _WIP = None
+            elif tuple(waiting) != _WIP:
+                _WIP = tuple(waiting)
+                log(f"new work waits for {len(waiting)} tickets in review or merge")
+        return held[0]
+
+    for db, rows in ready_by_db.items():
+        cands = dispatchable(db, rows, paused, paused_until, s, lambda db=db: _open(db))
+        # nothing to order: skip reading the open tickets unless the hold may drop the lone row
+        if len(cands) == 1 and (
+            limit == 0 or cands[0].kind == "review" or is_epic(cands[0].issue) or not wip()
+        ):
+            return db, cands[0].issue, cands[0].role
+        if cands:
+            ordered = flow.order(cands, s or {}, _open(db), (s or {}).get("expedited") or [], wip)
+            if ordered:
+                return db, ordered[0].issue, ordered[0].role
     return None, None, None
 
 
@@ -412,12 +504,16 @@ def run(once=False, max_tickets=None):
             sync_work_packages(s)
             specs.sync_specs(s)
             check_changes(s)
+            open_by_db: dict[str, list[dict]] = {}
+            _prune_expedited(s, open_by_db)
             save_state(s)
             _merge_pending_ready(s)
             ready_by_db = read_ready()
             notify_human_tasks(s, ready_by_db)
             save_state(s)
-            db, i, role = next_ticket(frozenset(active), paused_until, s, ready_by_db)
+            db, i, role = next_ticket(
+                frozenset(active), paused_until, s, ready_by_db, open_by_db=open_by_db
+            )
             if not i:
                 if once or stop_requested[0]:
                     break

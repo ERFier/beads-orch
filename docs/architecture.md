@@ -15,9 +15,9 @@ flowchart LR
 ```
 
 **One loop iteration** (`loop.run`):
-1. Close work packages whose repo epic has no open children.
+1. Close work packages whose repo epic has no open children.  After `check_changes`, `flow.prune` removes expedite marks whose ticket or change is finished.
 2. Announce newly ready `human-task` tickets.
-3. Pick the first ready ticket (system DB first) whose role belongs to that DB's level and that carries no hold label.  A ticket that is not an epic and has an open descendant (an open issue whose id starts with `<id>.`) is skipped and logged once, so a replanned original waits for its sub-tickets.
+3. Take the first ready ticket (system DB first) whose role belongs to that DB's level and that carries no hold label.  A ticket that is not an epic and has an open descendant (an open issue whose id starts with `<id>.`) is skipped and logged once, so a replanned original waits for its sub-tickets.  Among the rows that pass, orch picks by expedite rank, then stage (1 review, 2 rework, 3 in flight, 4 new), then `bd ready` position.  Stage-4 rows wait while more than `[general] wip_limit` tickets carry `awaiting-review` or `ready-to-merge` (logged once; `0` switches the hold off).  Databases are still walked in order, so the order holds per repo (ADR-0021).
 4. Call the processor registered for the role's `kind`.
 
 **Single-repo mode** (ADR-0014). A workspace is in single-repo mode when the repo named by `[workspace] system_repo` has `level = "repo"` (the default); there is no extra key. Otherwise it is in multi-repo mode, and the flow diagram above (`system-plan`, work packages, `delegate`) and the system roles (`system-plan`, `system-arch`, `system-security-arch`, `answer-system`, `system-spec-archive`, `delegate`) apply to multi-repo mode only.
@@ -119,10 +119,11 @@ Details and rationale: [ADR-0011](adr/0011-gate-setup-and-gate-shell.md) and [AD
 | `archive.py` | the `openspec-archive` kind: archive a finished OpenSpec change with the CLI, without an agent |
 | `preflight.py` | start-of-run checks (program resolution, gate-shell working directory) run by `cmd_run`; its shell check is reused by `cmd_approve`; depends on `config`/`util` |
 | `loop.py` | the main loop |
+| `flow.py` | dispatch order (ADR-0021): `Candidate`, stages, `order`; pure functions over rows and state, stdlib plus `config`, no process; used by `loop` and `cli` |
 | `cli.py` | `orch` commands |
 | `agentcli.py` | the `orch-agent` subcommands `ask`, `backlog`, `result`; loads the run's config from `ORCH_AGENT_CONFIG`; delegates to `cli.cmd_ask`/`cmd_backlog` (ADR-0007); free text also from stdin (ADR-0008) |
 
-Dependency direction: `config`/`util` ← `beads` ← `state` ← `gitops` ← `agents` ← `kinds` ← `loop` ← `cli` ← `agentcli`. `hooks` and `notify` sit beside `state`. `specs` sits between `gitops` and `kinds`: it imports `gitops` (`merge_or_hold` for the change merge) and `state`, is used by `kinds`, `archive`, `loop` and `cli`, and `gitops` never imports it (`specs → gitops`). `strategies` sits beside `hooks` and is used by `agents`, `kinds`, `loop` and `cli`. `failures` sits beside `config`/`util` (stdlib only) and is used by `gitops`, `agents` and `kinds`. `preflight` depends on `config`/`util` and is used by `cli` (`cmd_run` and the `cmd_approve` shell check). `agentcli` is the top of the order: it imports `cli` and `config`, and nothing imports it (it is reached only through the generated `<data_dir>/bin/orch-agent` wrapper as `python -P -m beads_orch.agentcli`, with the running package's import directory pinned as `PYTHONPATH` for that process only and the cwd kept off `sys.path`; ADR-0007, ADR-0009, ADR-0010).
+Dependency direction: `config`/`util` ← `beads` ← `state` ← `gitops` ← `agents` ← `kinds` ← `loop` ← `cli` ← `agentcli`. `flow` sits beside `config`/`util` (it imports only `config`) and is used by `loop` and `cli`. `hooks` and `notify` sit beside `state`. `specs` sits between `gitops` and `kinds`: it imports `gitops` (`merge_or_hold` for the change merge) and `state`, is used by `kinds`, `archive`, `loop` and `cli`, and `gitops` never imports it (`specs → gitops`). `strategies` sits beside `hooks` and is used by `agents`, `kinds`, `loop` and `cli`. `failures` sits beside `config`/`util` (stdlib only) and is used by `gitops`, `agents` and `kinds`. `preflight` depends on `config`/`util` and is used by `cli` (`cmd_run` and the `cmd_approve` shell check). `agentcli` is the top of the order: it imports `cli` and `config`, and nothing imports it (it is reached only through the generated `<data_dir>/bin/orch-agent` wrapper as `python -P -m beads_orch.agentcli`, with the running package's import directory pinned as `PYTHONPATH` for that process only and the cwd kept off `sys.path`; ADR-0007, ADR-0009, ADR-0010).
 
 ## State
 
@@ -135,6 +136,8 @@ Dependency direction: `config`/`util` ← `beads` ← `state` ← `gitops` ← `
 | General answers not yet documented | `.orchestra/decisions/<db>.jsonl` |
 | Planned spec folders (tasks, base commit, task → ticket) | `specs` in `.orchestra/state.json` |
 | Integration changes, per spec folder record: `integration` (planned with integration branches), `integration_branch` (the branch orch created), `conflict` (paths of a base conflict that holds the change), `blocked` (why no branch could be created), `change_merge` (`pending`, then `merged`) | `specs` in `.orchestra/state.json`; older versions ignore these fields |
+| Expedite marks, `expedited`: a list in marking order (`db`, `kind` ticket or change, `id`, `since`); written by `orch expedite`/`orch unexpedite` and by the loop's prune | `.orchestra/state.json`; older versions ignore it |
+| Running marker fields `step` and `merging` of a running ticket, shown in the `Running:` line of `orch status` | `.orchestra/state.json`; older versions ignore them |
 | Provider pauses (class, end time, detail, network step) | `s["paused"]` in `.orchestra/state.json` |
 | Agent logs | `.orchestra/logs/` |
 | Per-workspace instance lock | `.orchestra/orch.lock` |

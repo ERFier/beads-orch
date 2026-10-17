@@ -2476,7 +2476,7 @@ def test_closed_ready_to_merge_ticket_is_listed_without_writes(workspace, tmp_pa
     )
     assert "   Closed with unmerged work:\n" in status
     assert f"     {tid}: Stranded" in status
-    assert {a[0] for a in _calls(calls)} <= {"list", "show"}
+    assert {a[0] for a in _calls(calls)} <= {"list", "show", "ready"}
     assert _snapshot(ws) == before
 
 
@@ -4498,7 +4498,8 @@ def test_run_once_reads_bd_ready_once_per_database_and_pass(workspace, tmp_path,
     # measured before the change: 260 calls, 62 of them `bd ready`, 47 `bd show`
     assert names.count("ready") <= 42, names.count("ready")
     assert names.count("show") <= 35, names.count("show")
-    assert len(names) <= 230, len(names)
+    # the WIP hold reads the open tickets of every repo once per pass that has a stage-4 row
+    assert len(names) <= 260, len(names)
 
 
 def test_notify_and_next_ticket_use_the_ready_rows_without_bd_show(monkeypatch):
@@ -4521,3 +4522,201 @@ def test_notify_and_next_ticket_use_the_ready_rows_without_bd_show(monkeypatch):
     assert shown == ["x-2"] and len(sent) == 2
     assert loop._full("db", row) is row
     assert loop._full("db", bare)["id"] == "x-2"
+
+
+def _work_ticket(ws, title, priority):
+    return ws.bd(
+        "csaf-toolkit",
+        "create",
+        title,
+        "-t",
+        "task",
+        "-l",
+        "role:impl-simple",
+        "-d",
+        "TEST: true",
+        "-p",
+        str(priority),
+    )["id"]
+
+
+def test_review_before_new_work_at_equal_priority(workspace):
+    ws = workspace()
+    first = _work_ticket(ws, "First work", 1)
+    older = _work_ticket(ws, "Older work", 1)
+    ws.orch("run", "--max", "1")  # runs `first` and creates its review ticket
+    review = next(
+        k for k, v in ws.issues("csaf-toolkit").items() if v["title"].startswith("Review")
+    )
+    assert review in _state_reviews(ws)
+    assert _state_ticket(ws, "csaf-toolkit", older) is None
+
+    ws.orch("run", "--max", "1")
+
+    assert ws.issues("csaf-toolkit")[review]["status"] == "closed"
+    assert _state_ticket(ws, "csaf-toolkit", older) is None
+    assert first in ws.issues("csaf-toolkit")
+
+
+def test_rework_before_new_work(workspace):
+    ws = workspace()
+    ws.orch("run", "--once")  # creates the state file
+    rework = _work_ticket(ws, "Sent back work", 2)
+    new = _work_ticket(ws, "New work", 1)
+    f = ws.sys / ".orchestra" / "state.json"
+    state = json.loads(f.read_text(encoding="utf-8"))
+    state.setdefault("tickets", {})[f"csaf-toolkit:{rework}"] = {
+        "attempts": 0,
+        "review_rounds": 0,
+        "sendbacks": 1,
+        "replans": 0,
+        "history": [],
+        "findings": None,
+        "branch": None,
+    }
+    f.write_text(json.dumps(state), encoding="utf-8")
+
+    ws.orch("run", "--max", "1")
+
+    assert _state_ticket(ws, "csaf-toolkit", rework)["branch"]
+    assert not (_state_ticket(ws, "csaf-toolkit", new) or {}).get("branch")
+
+
+def _wip_workspace(workspace, limit=None, waiting=3):
+    ws = workspace()
+    if limit is not None:
+        cfg = ws.sys / "orch.toml"
+        cfg.write_text(
+            cfg.read_text().replace(
+                "max_attempts = 2\n", f"max_attempts = 2\nwip_limit = {limit}\n"
+            )
+        )
+    for n in range(waiting):
+        t = ws.bd("csaf-toolkit", "create", f"Done {n}", "-t", "task")["id"]
+        ws.bd("csaf-toolkit", "label", "add", t, "awaiting-review")
+    new = ws.bd(
+        "csaf-toolkit",
+        "create",
+        "New work",
+        "-t",
+        "task",
+        "-l",
+        "role:impl-simple",
+        "-d",
+        "TEST: true",
+    )["id"]
+    return ws, new
+
+
+def test_new_work_waits_for_reviews(workspace):
+    ws, new = _wip_workspace(workspace)
+    before = ws.issues("csaf-toolkit")
+    out = ws.orch("run", "--once")
+    assert out.count("new work waits for 3 tickets in review or merge") == 1
+    assert ws.issues("csaf-toolkit") == before
+
+
+def test_wip_limit_zero_starts_new_work(workspace, monkeypatch):
+    ws, new = _wip_workspace(workspace, limit=0, waiting=5)
+    loop = _next_ticket_in_process(ws, monkeypatch)
+    assert loop.next_ticket()[1]["id"] == new
+    # the same with a second ready ticket, so the order path runs
+    ws.bd("csaf-toolkit", "create", "More", "-t", "task", "-l", "role:impl-simple")
+    assert loop.next_ticket()[1]["id"] == new
+
+
+def test_review_runs_while_new_work_held(workspace, monkeypatch):
+    ws, new = _wip_workspace(workspace)
+    review = ws.bd("csaf-toolkit", "create", "Review X", "-t", "task", "-l", "review,role:review")[
+        "id"
+    ]
+    loop = _next_ticket_in_process(ws, monkeypatch)
+    assert loop.next_ticket()[1]["id"] == review
+
+
+def _expedite_ticket(ws, title, priority, role="arch"):
+    return ws.bd(
+        "csaf-toolkit", "create", title, "-t", "docs", "-l", f"role:{role}",
+        "-d", "TEST: true", "-p", str(priority),
+    )["id"]  # fmt: skip
+
+
+def _write_state(ws, **keys):
+    f = ws.sys / ".orchestra" / "state.json"
+    f.parent.mkdir(exist_ok=True)
+    f.write_text(json.dumps(keys), encoding="utf-8")
+
+
+def _mark(kind, mid, db="csaf-toolkit"):
+    return {"db": db, "kind": kind, "id": mid, "since": "2026-01-01T00:00:00+00:00"}
+
+
+def _saved_state(ws):
+    return json.loads((ws.sys / ".orchestra" / "state.json").read_text(encoding="utf-8"))
+
+
+def test_expedited_change_before_p0(workspace):
+    ws = workspace()
+    p3 = _expedite_ticket(ws, "Member of x", 3)
+    p0 = _expedite_ticket(ws, "Unrelated urgent", 0)
+    key = "csaf-toolkit:openspec/changes/x"
+    _write_state(
+        ws,
+        specs={key: {"tickets": {p3: {}}, "epic": "none-epic"}},
+        expedited=[_mark("change", "x")],
+    )
+    ws.orch("run", "--max", "1")
+    assert _state_ticket(ws, "csaf-toolkit", p3) is not None
+    assert _state_ticket(ws, "csaf-toolkit", p0) is None
+
+
+def test_expedited_blocked_ticket_does_not_block(workspace):
+    ws = workspace()
+    root = _expedite_ticket(ws, "Blocked root", 1)
+    blocker = _expedite_ticket(ws, "Blocker", 4, role="none")
+    ws.bd("csaf-toolkit", "dep", "add", root, blocker)
+    other = _expedite_ticket(ws, "Other work", 2)
+    _write_state(ws, expedited=[_mark("ticket", root)])
+    ws.orch("run", "--once")
+    assert _state_ticket(ws, "csaf-toolkit", other) is not None
+    assert _state_ticket(ws, "csaf-toolkit", root) is None
+    assert _saved_state(ws)["expedited"] == [_mark("ticket", root)]
+
+
+def test_expedite_mark_removed_when_root_closed(workspace):
+    ws = workspace()
+    root = _expedite_ticket(ws, "Finished root", 1)
+    keep = _expedite_ticket(ws, "Open root", 2)
+    ws.bd("csaf-toolkit", "close", root)
+    _write_state(ws, expedited=[_mark("ticket", root), _mark("ticket", keep)])
+    out = ws.orch("run", "--once")
+    assert f"expedite: {root} finished, mark removed" in out
+    assert f"expedite: {keep} finished" not in out
+    assert _saved_state(ws)["expedited"] == [_mark("ticket", keep)]
+
+
+def test_expedite_last_mark_removed_drops_key(workspace):
+    ws = workspace()
+    _write_state(ws, expedited=[_mark("ticket", "gone-1", db="no-such-db")])
+    out = ws.orch("run", "--once")
+    assert "expedite: gone-1 finished, mark removed" in out
+    assert "expedited" not in _saved_state(ws)
+
+
+def test_invalid_mark_dropped(workspace):
+    ws = workspace()
+    tid = _expedite_ticket(ws, "Normal work", 2)
+    _write_state(ws, expedited=[1])
+    out = ws.orch("run", "--once")
+    assert "expedite: dropped invalid mark" in out
+    assert "expedited" not in _saved_state(ws)
+    assert _state_ticket(ws, "csaf-toolkit", tid) is not None
+
+
+def test_change_mark_with_unusable_name_is_removed(workspace):
+    ws = workspace()
+    _write_state(ws, expedited=[_mark("change", "../x"), _mark("change", "missing")])
+    out = ws.orch("run", "--once")
+    assert "expedite: ../x finished, mark removed" in out
+    assert "expedite: missing finished, mark removed" in out
+    assert "expedited" not in _saved_state(ws)
