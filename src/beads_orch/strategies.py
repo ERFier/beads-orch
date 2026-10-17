@@ -215,6 +215,13 @@ class Strategy:
     default_provider: str | None = None  # None: the tool's own name
     default_family: str | None = None  # None: unset
     sessions = False  # passes a session id and can resume
+    probe_program: str | None = None  # the CLI the argv lists below are meant for
+    version_argv: tuple[str, ...] | None = None  # appended to the tool's program; None: no probe
+    login_argv: tuple[str, ...] | None = None  # appended to the tool's program; exit 0 = logged in
+    login_help_word: str | None = (
+        None  # probe login only when `<program> --help` lists this subcommand
+    )
+    login_hint: str | None = None  # the hint for a failed login probe
 
     def env(self) -> dict[str, str]:
         return {}
@@ -280,6 +287,11 @@ class ClaudeCode(Strategy):
     default_provider = "anthropic"
     default_family = "claude"
     sessions = True
+    probe_program = "claude"
+    version_argv = ("--version",)
+    login_argv = ("auth", "status")
+    login_help_word = "auth"
+    login_hint = "run `claude auth login`"
 
     def usage(self, transcript: Path, start: datetime, end: datetime) -> dict | None:
         lower, upper = start - timedelta(seconds=5), end + timedelta(seconds=5)
@@ -360,6 +372,10 @@ class Codex(Strategy):
     default_provider = "openai"
     default_family = "gpt"
     sessions = False
+    probe_program = "codex"
+    version_argv = ("--version",)
+    login_argv = ("login", "status")
+    login_hint = "run `codex login`"
 
     def usage(self, transcript: Path, start: datetime, end: datetime) -> dict | None:
         total = None
