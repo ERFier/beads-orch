@@ -190,7 +190,7 @@ def test_req35_e_long_line_with_control_characters_is_cut(workspace, tmp_path):
             specs.parse_tasks_line(text, KNOWN)
         return str(e.value), specs.quote_line(text)
 
-    msg, quoted = assert_linear(run, lambda n: "1.1 " * n + "\x1b[2J", 2500, 25000)
+    msg, quoted = assert_linear(run, lambda n: "1.1 " * n + "\x1b[2J", 250, 25000)
     with pytest.raises(specs.TasksLineError) as err:
         specs.parse_tasks_line(line, KNOWN)
     assert "\x1b" not in msg

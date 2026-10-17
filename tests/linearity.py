@@ -9,11 +9,13 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
+from functools import partial
 from typing import Any
 
 SAMPLES = 3
 FLOOR = 1e-3  # CPU seconds below which a cost is noise
-GROWTH = 3  # allowed factor above linear growth; quadratic growth exceeds it by far
+MEASURABLE = 1e-2  # CPU seconds the small input should cost, well above timer resolution
+MIN_RATIO = 50  # the small input is never grown beyond large / MIN_RATIO
 
 
 def best_cpu(fn: Callable[[], Any], samples: int = SAMPLES) -> tuple[float, Any]:
@@ -34,14 +36,23 @@ def assert_linear(
     *,
     samples: int = SAMPLES,
 ) -> Any:
-    """Assert `run(make(large))` costs far less than quadratic growth over `run(make(small))`.
+    """Assert `run(make(large))` costs far less than quadratic growth over a small input.
 
-    Returns the result of `run` on the large input so the caller can check it.
+    `small` is a starting size: it doubles until its cost is measurable (`MEASURABLE`) or the
+    size ratio would fall below `MIN_RATIO`. For ratio r, linear growth is r times the small
+    cost and quadratic growth r**2; the limit r**1.5 is the geometric middle, so cache effects
+    and timer noise on linear code stay far below it. Returns the result of `run` on the
+    large input so the caller can check it.
     """
-    small_in, large_in = make(small), make(large)
-    c_small, _ = best_cpu(lambda: run(small_in), samples)
+    large_in = make(large)
+    while True:
+        small_in = make(small)
+        c_small, _ = best_cpu(partial(run, small_in), samples)
+        if c_small >= MEASURABLE or large < 2 * MIN_RATIO * small:
+            break
+        small *= 2
     c_large, out = best_cpu(lambda: run(large_in), samples)
-    limit = GROWTH * (large / small) * max(c_small, FLOOR)
+    limit = (large / small) ** 1.5 * max(c_small, FLOOR)
     assert c_large < limit, f"cost grew {c_large:.3f}s vs {c_small:.3f}s, limit {limit:.3f}s"
     return out
 

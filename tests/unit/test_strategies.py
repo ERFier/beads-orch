@@ -231,7 +231,7 @@ def test_parse_reset_crafted_input_fast(when):
 
 def test_parse_reset_long_input_fast():
     now = _utc(2026, 10, 12)
-    assert assert_linear(lambda w: parse_reset(w, now), lambda n: "1" * n, 10**5, 10**6) is None
+    assert assert_linear(lambda w: parse_reset(w, now), lambda n: "1" * n, 10**4, 10**6) is None
 
 
 SESSION = "You've hit your session limit · resets 4:20pm (Europe/Berlin)"
@@ -338,7 +338,7 @@ def test_claude_code_detail_capped(cc):
 
 
 def _fast(cc, make, want):
-    f = assert_linear(lambda text: cc.classify(text, ""), make, 10**5, 10**6)
+    f = assert_linear(lambda text: cc.classify(text, ""), make, 10**4, 10**6)
     assert (f.cls if f else None) == want
 
 
