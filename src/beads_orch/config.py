@@ -30,6 +30,12 @@ def _check_general(general: dict) -> None:
             raise ConfigError(
                 f"orch.toml: [general] max_sendbacks must be an integer >= 1, got {value!r}"
             )
+    if "wip_limit" in general:
+        value = general["wip_limit"]
+        if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+            raise ConfigError(
+                f"orch.toml: [general] wip_limit must be an integer >= 0, got {value!r}"
+            )
 
 
 def _check_gate_keys(general: dict, repos: dict) -> None:
