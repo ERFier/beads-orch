@@ -14,6 +14,7 @@ from pathlib import Path, PurePosixPath
 
 from . import __version__, speckit, specs, strategies
 from .beads import (
+    bd,
     bd_create,
     closed_with_labels,
     dep_add,
@@ -22,6 +23,7 @@ from .beads import (
     has_label,
     issue,
     labels,
+    one,
     open_descendants,
     open_issues,
 )
@@ -34,11 +36,14 @@ from .config import (
     find_config,
     integration_branches,
     is_system_level,
+    repo_path,
     root_of,
     tool_model,
     tool_strategy,
 )
+from .flow import check_change_name
 from .gitops import (
+    _ID_OK,  # the ticket id rule of ADR-0021 Decision 4 (REQ-107 (a))
     change_epic,
     do_merge,
     integration_branch,
@@ -467,6 +472,100 @@ def cmd_unpause(a) -> int:
     return 0
 
 
+def _check_ticket_id(tid: str) -> None:
+    if not _ID_OK.fullmatch(tid) or tid.startswith("-"):
+        print(f"invalid ticket id: {tid!r}")
+        raise SystemExit(1)
+
+
+def _expedite_target(a) -> tuple[str, str]:
+    """Validate the argument and --repo; return (kind, id). Nothing else runs before this."""
+    if a.change is not None:
+        try:
+            kind, ident = "change", check_change_name(a.change)
+        except ValueError:
+            print(f"invalid change name: {a.change!r}")
+            raise SystemExit(1) from None
+    else:
+        _check_ticket_id(a.ticket)
+        kind, ident = "ticket", a.ticket
+    if a.repo is not None and a.repo not in C.repos:
+        print(f"Unknown repo {a.repo!r}.")
+        raise SystemExit(1)
+    return kind, ident
+
+
+def _change_dir_ok(db: str, name: str) -> bool:
+    changes = repo_path(db) / "openspec" / "changes"
+    folder = changes / name
+    return folder.is_dir() and folder.resolve().parent == changes.resolve()
+
+
+def _expedite_db(a, kind: str, ident: str, s: dict) -> str:
+    if kind == "ticket":
+        db = a.repo if a.repo is not None else find_db(ident, s)
+        row = one(bd(db, "show", ident, js=True, check=False)) if db else {}
+        if row.get("id") != ident:
+            print(f"Unknown ticket {ident}.")
+            raise SystemExit(1)
+        if row.get("status") == "closed":
+            print(f"{ident} is closed; nothing to expedite.")
+            raise SystemExit(1)
+        return db
+    dbs = [a.repo] if a.repo is not None else all_dbs()
+    found = [d for d in dbs if _change_dir_ok(d, ident)]
+    if not found:
+        print(f"Unknown change {ident}.")
+        raise SystemExit(1)
+    if len(found) > 1:
+        print(f"Change {ident} exists in {', '.join(found)}; give --repo.")
+        raise SystemExit(1)
+    return found[0]
+
+
+def _marks(s: dict) -> list:
+    marks = s.get("expedited")
+    return marks if isinstance(marks, list) else []
+
+
+def _is_mark(m, db: str | None, kind: str, ident: str) -> bool:
+    return (
+        isinstance(m, dict)
+        and m.get("kind") == kind
+        and m.get("id") == ident
+        and (db is None or m.get("db") == db)
+    )
+
+
+def cmd_expedite(a) -> int:
+    kind, ident = _expedite_target(a)
+    s = load_state()
+    db = _expedite_db(a, kind, ident, s)
+    marks = _marks(s)
+    if any(_is_mark(m, db, kind, ident) for m in marks):
+        print(f"{ident} is already expedited.")
+        return 0
+    since = datetime.now(UTC).isoformat(timespec="seconds")
+    s["expedited"] = [*marks, {"db": db, "kind": kind, "id": ident, "since": since}]
+    save_state(s)
+    print(f"Expedited {ident} ({db}).")
+    return 0
+
+
+def cmd_unexpedite(a) -> int:
+    kind, ident = _expedite_target(a)
+    s = load_state()
+    marks = _marks(s)
+    hit = next((m for m in marks if _is_mark(m, a.repo, kind, ident)), None)
+    if hit is None:
+        print(f"{ident} is not expedited.")
+        return 0
+    s["expedited"] = [m for m in marks if m is not hit]
+    save_state(s)
+    print(f"Unexpedited {ident} ({hit.get('db')}).")
+    return 0
+
+
 def cmd_prompts(a):
     """List bundled prompts, or copy them into the workspace's prompts_dir to customise."""
     names = sorted(
@@ -577,6 +676,16 @@ def build_parser():
     x = sub.add_parser("unpause", help="end a provider pause early")
     x.add_argument("provider", nargs="?")
     x.set_defaults(f=cmd_unpause)
+    for name, fn, text in (
+        ("expedite", cmd_expedite, "run a ticket tree or an OpenSpec change first"),
+        ("unexpedite", cmd_unexpedite, "remove an expedite mark"),
+    ):
+        x = sub.add_parser(name, help=text)
+        g = x.add_mutually_exclusive_group(required=True)
+        g.add_argument("ticket", nargs="?")
+        g.add_argument("--change", metavar="NAME")
+        x.add_argument("--repo")
+        x.set_defaults(f=fn)
     x = sub.add_parser("prompts", help="list bundled prompts or copy them for customisation")
     x.add_argument("--copy", nargs="+", metavar="NAME|all")
     x.set_defaults(f=cmd_prompts)
