@@ -118,7 +118,8 @@ Details and rationale: [ADR-0011](adr/0011-gate-setup-and-gate-shell.md) and [AD
 | `specs.py` | spec folders: `Spec:` lines, format detection, coverage, per-folder records (with `integration` for integration changes), delta plans, finishing folders, starting the change merge |
 | `openspec.py`, `speckit.py` | format adapters: task parsing, titles, the planner's input section (Spec Kit: also the constitution) |
 | `archive.py` | the `openspec-archive` kind: archive a finished OpenSpec change with the CLI, without an agent |
-| `preflight.py` | start-of-run checks (program resolution, gate-shell working directory) run by `cmd_run`; its shell check is reused by `cmd_approve`; depends on `config`/`util` |
+| `doctor.py` | `orch doctor` (ADR-0023): the check registry (`Check`, `Result`, `Context`, `register`, `run`) with host, repo and tool scopes, the built-in checks (install, config, versions and logins, databases, roots, gate shell, `--gate`, `--live`, Windows `PATH`) and plugin checks; read-only, never writes to Beads, git or orch's state; stdlib plus `config`, `util`, `hooks`, `strategies`, `beads` and `gitops.probe_gate`; used by `preflight` and `cli` |
+| `preflight.py` | start-of-run checks run by `cmd_run`: the registered `doctor` checks `programs` and `gate-shell`, with preflight's own output and exit code 2; its shell check is reused by `cmd_approve`; depends on `doctor`, `config`/`util` |
 | `loop.py` | the main loop |
 | `flow.py` | dispatch order (ADR-0021): `Candidate`, stages, `order`; pure functions over rows and state, stdlib plus `config`, no process; used by `loop` and `cli` |
 | `cli.py` | `orch` commands |
