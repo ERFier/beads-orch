@@ -1,0 +1,67 @@
+# Spec Delta
+
+## Purpose
+Defines `orch doctor`, the read-only command that says whether orch can run on this host or container with this workspace, and the check registry that preflight and later changes share.
+
+## ADDED Requirements
+
+### Requirement: orch doctor reports every check
+`orch doctor` SHALL run every registered check and print one line per check with its name, `ok`, `warn` or `fail`, and for `warn` and `fail` a hint how to fix it. It SHALL exit 1 when any check fails and 0 otherwise. It SHALL write nothing to Beads, git or orch's state.
+
+#### Scenario: Healthy workspace
+- **WHEN** every check passes
+- **THEN** every line shows `ok` and the command exits 0
+
+#### Scenario: Missing tool
+- **WHEN** the program of a configured tool is not on `PATH`
+- **THEN** that tool's line shows `fail` with the program name and the hint to install it or fix `PATH`, the other checks still run, and the command exits 1
+
+### Requirement: The orch on PATH is the installed one
+`orch doctor` SHALL report `fail` when the first `orch` on `PATH` cannot import its package, and `warn` when more than one `orch` is on `PATH` or the first one is an editable install, naming each path found.
+
+#### Scenario: Stale editable install
+- **WHEN** `~/.local/bin/orch` comes first on `PATH` and its editable install points to a removed directory
+- **THEN** the check fails and names that path and the working install further down `PATH`
+
+### Requirement: Host and repo checks
+`orch doctor` SHALL check the Python version, that the configuration loads, the git version, that every repo path is a git repository with its base branch, that the worktree and snapshot roots are writable, and that the gate shell resolves and keeps the working directory.
+
+#### Scenario: Base branch missing
+- **WHEN** a repo's `base_branch` does not exist in its git repository
+- **THEN** the repo check fails and names the repo and the branch
+
+### Requirement: Program and tool checks
+`orch doctor` SHALL check that `bd` is on `PATH`, Dolt-based and can read each repo's database, that `openspec` is on `PATH` when a repo configures an OpenSpec command, and for every configured tool that its program is found, with its version and, where the tool's CLI offers one, its login status.
+
+#### Scenario: Tool not logged in
+- **WHEN** a tool's CLI reports that it is not logged in
+- **THEN** that tool's line shows `fail` with the CLI's login command as the hint
+
+### Requirement: Optional deeper checks
+`orch doctor --gate` SHALL additionally run each repo's `gate_setup` through the gate shell in a temporary directory and check that the first program of each gate command resolves there. `orch doctor --live` SHALL additionally send one short prompt to each configured tool and report whether it answered. Neither SHALL run by default.
+
+#### Scenario: Gate tool missing in the gate venv
+- **WHEN** `orch doctor --gate` runs and `gate_setup` activates a venv without `pytest`
+- **THEN** the gate check of that repo fails and names `pytest` and the repo
+
+#### Scenario: Live checks off by default
+- **WHEN** the user runs `orch doctor` without `--live`
+- **THEN** no agent tool receives a prompt
+
+### Requirement: Checks are registered
+Each check SHALL be registered with a unique name and a scope (`host`, `repo` or `tool`). `orch doctor --list` SHALL list the registered checks, and `orch doctor --only <name>` SHALL run only that check. Plugins SHALL be able to register checks. A check that raises SHALL be reported as that check's `fail` without stopping the others.
+
+#### Scenario: Plugin check
+- **WHEN** a plugin registers a check `remote-access` for scope `repo`
+- **THEN** `orch doctor --list` shows it and `orch doctor` runs it for each repo
+
+#### Scenario: Raising check
+- **WHEN** a registered check raises an exception
+- **THEN** its line shows `fail` with the exception's message and the other checks still run
+
+### Requirement: Preflight uses the registered checks
+Preflight at the start of `orch run` SHALL use the registered checks for program resolution and the gate shell, with its current output and exit code.
+
+#### Scenario: Preflight unchanged
+- **WHEN** `orch run` starts and a configured tool's program is missing
+- **THEN** it prints the preflight failure and exits 2, as before
