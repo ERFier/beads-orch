@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -138,3 +139,122 @@ def test_state_lock_creates_and_removes(jd):
     with contextlib.suppress(RuntimeError), state.state_lock():
         raise RuntimeError
     assert not lock.exists()
+
+
+T0 = datetime(2026, 10, 17, 12, 0, 0, tzinfo=UTC)
+
+AGENT_KEYS = [
+    "v", "type", "ticket", "repo", "role", "kind", "tool", "provider", "model", "attempt",
+    "rerun", "session", "start", "end", "duration_s", "exit", "class", "status", "log",
+    "transcript", "usage",
+]  # fmt: skip
+GATE_KEYS = [
+    "v", "type", "ticket", "repo", "stage", "rerun_of", "command", "start", "end",
+    "duration_s", "outcome", "flaky",
+]  # fmt: skip
+
+
+def _agent(**over):
+    kw = dict(
+        ticket="t-1", repo="r", role="implementer", kind=None, tool="claude", provider="anthropic",
+        model="m", attempt=1, rerun=False, session="s", start=T0, end=T0 + timedelta(seconds=5),
+        duration_s=4.96, exit=0, cls=None, status="done", log="/l", transcript=None,
+        usage={"input": 1},
+    )  # fmt: skip
+    kw.update(over)
+    return journal.append_agent(**kw)
+
+
+def _gate(**over):
+    kw = dict(
+        ticket="t-1", repo="r", stage="attempt", rerun_of=None, command="pytest", start=T0,
+        end=T0, duration_s=1.26, outcome="passed", flaky=False,
+    )  # fmt: skip
+    kw.update(over)
+    return journal.append_gate(**kw)
+
+
+def test_agent_line_roundtrip(jd):
+    assert _agent(cls="timeout") is True
+    (e,) = journal.read()
+    assert list(e) == AGENT_KEYS
+    assert e["class"] == "timeout" and e["duration_s"] == 5.0
+    assert e["start"] == "2026-10-17T12:00:00+00:00"
+    assert e["usage"]["input"] == 1
+
+
+def test_agent_line_without_usage(jd):
+    assert _agent(usage=None) is True
+    assert _agent(usage={"input": True}) is True
+    for e in journal.read():
+        assert list(e) == AGENT_KEYS[:-1]
+
+
+def test_gate_line_roundtrip(jd):
+    assert _gate() is True
+    assert _gate(duration_s=None, outcome="reused") is True
+    a, b = journal.read()
+    assert list(a) == GATE_KEYS and a["duration_s"] == 1.3
+    assert b["duration_s"] is None
+
+
+def test_strings_are_cut(jd):
+    _gate(command="c" * 3000, ticket="t" * 300)
+    _agent(log="p" * 5000)
+    g, a = journal.read()
+    assert len(g["command"]) == 2000 and len(g["ticket"]) == 200
+    assert len(a["log"]) == 4096
+
+
+def test_append_builders_journal_off(jd):
+    C.general["journal"] = False
+    assert _agent() is False
+    assert _gate() is False
+    assert not (jd / "runs.jsonl").exists()
+
+
+def test_status_word():
+    assert journal.status_word({"status": "done"}) == "done"
+    assert journal.status_word({"status": "Done!"}) == "other"
+    assert journal.status_word({"status": "a" * 33}) == "other"
+    for bad in ({"status": 5}, None, []):
+        assert journal.status_word(bad) is None
+
+
+def test_clean_usage_requires_token_field():
+    junk = {
+        "input": True, "output": -1, "x": 1, "models": ["\x1b]52;c;eA==\x07a"] * 20,
+        "cost_usd": float("nan"),
+    }  # fmt: skip
+    assert journal.clean_usage(junk) is None
+    got = journal.clean_usage({**junk, "cached_input": 5})
+    assert got is not None and list(got) == list(journal.USAGE_KEYS)
+    assert got["cached_input"] == 5 and got["input"] == 0 and got["cost_usd"] is None
+    assert len(got["models"]) == 1
+    assert "\x1b" not in got["models"][0] and "\x07" not in got["models"][0]
+    assert "x" not in got
+
+
+def test_clean_usage_models_and_cost():
+    names = [f"m{i:02d}" for i in range(15)]
+    models = [*names, "x" * 150, "<synthetic>", 3]
+    got = journal.clean_usage({"output": 2, "models": models, "cost_usd": 1.5})
+    assert got["models"] == sorted(got["models"]) and len(got["models"]) == 10
+    assert all(len(m) <= 100 for m in got["models"]) and "<synthetic>" not in got["models"]
+    assert got["cost_usd"] == 1.5
+    long_only = journal.clean_usage({"output": 1, "models": ["x" * 150]})
+    assert long_only["models"] == ["x" * 100]
+    for bad in (True, -1, float("inf"), "1"):
+        assert journal.clean_usage({"output": 1, "cost_usd": bad})["cost_usd"] is None
+    assert journal.clean_usage({"output": 1, "cost_usd": 2})["cost_usd"] == 2
+    assert journal.clean_usage({"output": 1, "models": "x"})["models"] == []
+    for bad in (None, [], "x", 3):
+        assert journal.clean_usage(bad) is None
+
+
+@pytest.mark.parametrize(
+    ("sec", "want"),
+    [(None, "-"), (59.4, "59s"), (724.3, "12m04s"), (3600, "1h00m"), (7265, "2h01m")],
+)
+def test_duration_text(sec, want):
+    assert journal.duration_text(sec) == want
