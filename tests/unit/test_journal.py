@@ -258,3 +258,56 @@ def test_clean_usage_models_and_cost():
 )
 def test_duration_text(sec, want):
     assert journal.duration_text(sec) == want
+
+
+def _ag(change="x", start="2026-01-01T00:00:00+00:00", **kw):
+    return {"type": "agent", "change": change, "start": start, **kw}
+
+
+def _by_change(ln):
+    return ln.get("change")
+
+
+def test_summarize_usage_and_gates():
+    lines = [
+        _ag(duration_s=2.0, usage={"input": 1, "output": 2, "cost_usd": 0.5}) for _ in range(20)
+    ] + [_ag(duration_s=1.0) for _ in range(2)]
+    lines += [
+        {"type": "gate", "change": "x", "duration_s": 300.0, "start": "2025-01-01"},
+        {"type": "gate", "change": "x", "duration_s": None},
+    ]
+    (row,) = journal.summarize(lines, _by_change, gates=True)
+    assert row["runs"] == 22 and row["runs_with_usage"] == 20
+    assert row["cost_usd"] == 10.0 and row["gate_s"] == 300
+    assert row["agent_s"] == 42.0 and row["input"] == 20 and row["output"] == 40
+    assert row["first"] == "2025-01-01"
+    (row,) = journal.summarize(lines, _by_change, gates=False)
+    assert row["gate_s"] == 0 and row["runs"] == 22
+
+
+def test_summarize_no_cost_is_none():
+    (row,) = journal.summarize([_ag(usage={"input": 3})], _by_change, gates=True)
+    assert row["cost_usd"] is None and row["input"] == 3
+
+
+def test_summarize_wrong_types_count_as_missing():
+    lines = [
+        _ag(duration_s="x", usage=[], start=5),
+        _ag(duration_s=True, usage={"input": True, "cost_usd": "1", "output": -4}),
+    ]
+    (row,) = journal.summarize(lines, _by_change, gates=True)
+    assert row["runs"] == 2 and row["runs_with_usage"] == 1
+    assert row["agent_s"] == 0 and row["input"] == 0 and row["output"] == 0
+    assert row["cost_usd"] is None and row["first"] == "2026-01-01T00:00:00+00:00"
+
+
+def test_summarize_sorted_and_skips_none_key():
+    lines = [
+        _ag("b", start="2026-02-01"),
+        _ag("a", start="2026-03-01"),
+        _ag("c", start=None),
+        _ag(None, start="2020-01-01"),
+        {"type": "other", "change": "a"},
+    ]
+    rows = journal.summarize(lines, _by_change, gates=True)
+    assert [r["name"] for r in rows] == ["b", "a", "c"]
