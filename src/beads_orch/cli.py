@@ -41,7 +41,7 @@ from .config import (
     tool_model,
     tool_strategy,
 )
-from .flow import check_change_name
+from .flow import check_change_name, one_line
 from .gitops import (
     _ID_OK,  # the ticket id rule of ADR-0021 Decision 4 (REQ-107 (a))
     change_epic,
@@ -396,9 +396,52 @@ def _changes_lines(s: dict) -> list[str]:
     return lines
 
 
+def _inflight_lines(db: str, items: list[dict], s: dict, questions: list[dict]) -> list[str]:
+    """Sections for tickets in review and waiting in one db (ADR-0021 Decision 5)."""
+
+    def has(lb):
+        return [x for x in items if has_label(db, x, lb)]
+
+    lines: list[str] = []
+    open_ids = {x["id"] for x in items}
+    reviews = s.get("reviews") or {}
+    in_review = []
+    for x in has("awaiting-review"):
+        rids = [
+            k[len(db) + 1 :]
+            for k, tid in reviews.items()
+            if k.startswith(f"{db}:") and tid == x["id"] and k[len(db) + 1 :] in open_ids
+        ]
+        in_review.append(f"     {x['id']} → review {', '.join(rids) if rids else '?'}")
+    if in_review:
+        lines += ["   In review:", *in_review]
+    ready = has("ready-to-merge")
+    if ready:
+        lines.append("   Ready to merge: " + ", ".join(x["id"] for x in ready))
+    asks = [
+        f"     {one_line(q['blocks'], 80)}: {q['id']} ({q.get('answerer', '?')}) "
+        f"{one_line(q.get('question'), 80)}"
+        for q in questions
+        if q.get("db") == db and q.get("blocks") and not q.get("answer")
+    ]
+    if asks:
+        lines += ["   Waiting for an answer:", *asks]
+    wps = s.get("wps") or {}
+    waits = [
+        f"     {x['id']} → {wps[x['id']].get('db', '?')}"
+        for x in has("awaiting-repo")
+        if isinstance(wps.get(x["id"]), dict)
+    ]
+    if waits:
+        lines += ["   Waiting for a repo:", *waits]
+    return lines
+
+
 def cmd_status(a):
     from .loop import _orphaned_in_progress
 
+    s = load_state()
+    questions = q_all()
     for db in all_dbs():
         items = open_issues(db)
 
@@ -411,24 +454,22 @@ def cmd_status(a):
             f"{len(has('backlog'))} backlog"
         )
         for x in has("needs-human") + has("human-task"):
-            print(f"   {x['id']}: {x.get('title', '')}")
+            print(f"   {x['id']}: {one_line(x.get('title', ''), 80)}")
         stranded = closed_with_labels(db)
         if stranded:
             print("   Closed with unmerged work:")
             for x in stranded:
-                print(f"     {x['id']}: {x.get('title', '')}")
-    open_h = [q for q in q_all() if not q.get("answer") and q.get("answerer") == "human"]
+                print(f"     {x['id']}: {one_line(x.get('title', ''), 80)}")
+        for line in _inflight_lines(db, items, s, questions):
+            print(line)
+    open_h = [q for q in questions if not q.get("answer") and q.get("answerer") == "human"]
     print(f"Open questions for you: {len(open_h)}")
     orphans = _orphaned_in_progress()
     if orphans:
         print("Possibly orphaned in_progress:")
         for odb, otid in orphans:
             print(f"   {otid} ({odb})")
-    active = [
-        (p, e)
-        for p, e in sorted(pause_entries(load_state(), datetime.now(UTC)).items())
-        if e["active"]
-    ]
+    active = [(p, e) for p, e in sorted(pause_entries(s, datetime.now(UTC)).items()) if e["active"]]
     if C.tools:
         paused = {p for p, _ in active}
         print("Tools:")
@@ -451,7 +492,7 @@ def cmd_status(a):
                 f"  {provider}  {e['cls']}  until {e['until'].astimezone():%Y-%m-%d %H:%M} "
                 f"(local)  {e['detail']}"
             )
-    changes = _changes_lines(load_state())
+    changes = _changes_lines(s)
     if changes:
         print("Changes:")
         print("\n".join(changes))
