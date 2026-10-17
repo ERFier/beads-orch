@@ -36,6 +36,10 @@ def _check_general(general: dict) -> None:
             raise ConfigError(
                 f"orch.toml: [general] wip_limit must be an integer >= 0, got {value!r}"
             )
+    if "journal" in general and not isinstance(general["journal"], bool):
+        raise ConfigError(
+            f"orch.toml: [general] journal must be true or false, got {general['journal']!r}"
+        )
 
 
 def _check_gate_keys(general: dict, repos: dict) -> None:
