@@ -4632,3 +4632,91 @@ def test_review_runs_while_new_work_held(workspace, monkeypatch):
     ]
     loop = _next_ticket_in_process(ws, monkeypatch)
     assert loop.next_ticket()[1]["id"] == review
+
+
+def _expedite_ticket(ws, title, priority, role="arch"):
+    return ws.bd(
+        "csaf-toolkit", "create", title, "-t", "docs", "-l", f"role:{role}",
+        "-d", "TEST: true", "-p", str(priority),
+    )["id"]  # fmt: skip
+
+
+def _write_state(ws, **keys):
+    f = ws.sys / ".orchestra" / "state.json"
+    f.parent.mkdir(exist_ok=True)
+    f.write_text(json.dumps(keys), encoding="utf-8")
+
+
+def _mark(kind, mid, db="csaf-toolkit"):
+    return {"db": db, "kind": kind, "id": mid, "since": "2026-01-01T00:00:00+00:00"}
+
+
+def _saved_state(ws):
+    return json.loads((ws.sys / ".orchestra" / "state.json").read_text(encoding="utf-8"))
+
+
+def test_expedited_change_before_p0(workspace):
+    ws = workspace()
+    p3 = _expedite_ticket(ws, "Member of x", 3)
+    p0 = _expedite_ticket(ws, "Unrelated urgent", 0)
+    key = "csaf-toolkit:openspec/changes/x"
+    _write_state(
+        ws,
+        specs={key: {"tickets": {p3: {}}, "epic": "none-epic"}},
+        expedited=[_mark("change", "x")],
+    )
+    ws.orch("run", "--max", "1")
+    assert _state_ticket(ws, "csaf-toolkit", p3) is not None
+    assert _state_ticket(ws, "csaf-toolkit", p0) is None
+
+
+def test_expedited_blocked_ticket_does_not_block(workspace):
+    ws = workspace()
+    root = _expedite_ticket(ws, "Blocked root", 1)
+    blocker = _expedite_ticket(ws, "Blocker", 4, role="none")
+    ws.bd("csaf-toolkit", "dep", "add", root, blocker)
+    other = _expedite_ticket(ws, "Other work", 2)
+    _write_state(ws, expedited=[_mark("ticket", root)])
+    ws.orch("run", "--once")
+    assert _state_ticket(ws, "csaf-toolkit", other) is not None
+    assert _state_ticket(ws, "csaf-toolkit", root) is None
+    assert _saved_state(ws)["expedited"] == [_mark("ticket", root)]
+
+
+def test_expedite_mark_removed_when_root_closed(workspace):
+    ws = workspace()
+    root = _expedite_ticket(ws, "Finished root", 1)
+    keep = _expedite_ticket(ws, "Open root", 2)
+    ws.bd("csaf-toolkit", "close", root)
+    _write_state(ws, expedited=[_mark("ticket", root), _mark("ticket", keep)])
+    out = ws.orch("run", "--once")
+    assert f"expedite: {root} finished, mark removed" in out
+    assert f"expedite: {keep} finished" not in out
+    assert _saved_state(ws)["expedited"] == [_mark("ticket", keep)]
+
+
+def test_expedite_last_mark_removed_drops_key(workspace):
+    ws = workspace()
+    _write_state(ws, expedited=[_mark("ticket", "gone-1", db="no-such-db")])
+    out = ws.orch("run", "--once")
+    assert "expedite: gone-1 finished, mark removed" in out
+    assert "expedited" not in _saved_state(ws)
+
+
+def test_invalid_mark_dropped(workspace):
+    ws = workspace()
+    tid = _expedite_ticket(ws, "Normal work", 2)
+    _write_state(ws, expedited=[1])
+    out = ws.orch("run", "--once")
+    assert "expedite: dropped invalid mark" in out
+    assert "expedited" not in _saved_state(ws)
+    assert _state_ticket(ws, "csaf-toolkit", tid) is not None
+
+
+def test_change_mark_with_unusable_name_is_removed(workspace):
+    ws = workspace()
+    _write_state(ws, expedited=[_mark("change", "../x"), _mark("change", "missing")])
+    out = ws.orch("run", "--once")
+    assert "expedite: ../x finished, mark removed" in out
+    assert "expedite: missing finished, mark removed" in out
+    assert "expedited" not in _saved_state(ws)
