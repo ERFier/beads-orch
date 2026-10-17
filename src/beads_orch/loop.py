@@ -94,7 +94,7 @@ def _acquire_lock(path):
 
     The file descriptor stays open for the life of the run (msvcrt on Windows, flock on
     POSIX). Raises SystemExit(2) when another instance holds the lock. The release callable
-    never unlinks the file.
+    clears the holder record but never unlinks the file.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     flags = os.O_RDWR | os.O_CREAT
@@ -179,6 +179,11 @@ def _acquire_lock(path):
         if released[0]:
             return
         released[0] = True
+        # Clear the holder record (keep the file, REQ-7) so the next start sees a clean exit.
+        try:
+            os.ftruncate(fd, 0)
+        except OSError:
+            pass
         if sys.platform == "win32":
             import msvcrt as _msvcrt
 

@@ -348,6 +348,21 @@ def test_lock_file_kept_and_lockable_after_exit(workspace):
     assert r2.returncode == 0
 
 
+def test_lock_clean_exit_no_ended_without_cleanup(workspace):
+    """After a clean exit the holder record is cleared, so the next start logs no warning."""
+    ws = workspace()
+    lock_path = _lock_path(ws)
+
+    r = _orch(ws, "run", "--once", timeout=30)
+    assert r.returncode == 0
+    assert lock_path.exists()
+    assert lock_path.read_text(encoding="utf-8") == ""
+
+    r2 = _orch(ws, "run", "--once", timeout=30)
+    assert r2.returncode == 0
+    assert "ended without cleanup" not in r2.stdout + r2.stderr
+
+
 # --- Lock file content validation ---
 
 
