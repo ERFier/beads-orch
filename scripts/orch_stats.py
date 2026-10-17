@@ -6,13 +6,14 @@ Developer tool, not part of the package. Read-only sources:
 - `<data_dir>/logs/<db>__<ticket>__<tool>__<start epoch>.log`: one file per agent run; its
   modification time is the end of the run. `…__<start epoch>__rerun.log` (orch 0.8.0) is the
   free continuation or repair run that followed the latest earlier run of the same ticket and tool.
+- `<data_dir>/runs.jsonl`: authoritative agent usage and gate durations when available.
 - Claude Code transcripts in `~/.claude/projects/*orch-worktrees*|*orch-snapshot*/*.jsonl`,
   matched to a run by start time. Tokens and cost come from the last `cost-state` row.
 - Codex transcripts in `~/.codex/sessions/**/*.jsonl` (last `token_count` event).
 - `bd list --all --json` for kinds, epics, titles and which ticket a review reviews.
 
 Test time is the wall time of `pytest`/`ruff` shell calls the agents made themselves; orch's
-own gate is not logged and therefore not included. Cost is Claude Code's list-price estimate.
+own gate is included when recorded in the run journal. Cost is Claude Code's list-price estimate.
 Runs whose transcripts live on another host (the same logs, collected there with `--out`) are
 filled in with `--import-runs <that runs.csv>`.
 
@@ -30,6 +31,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import math
 import re
 import statistics
 import subprocess
@@ -61,12 +63,16 @@ def day(t: float) -> str:
 
 
 def jsonl(path: Path):
-    with open(path, encoding="utf-8") as fh:
+    with open(path, encoding="utf-8", errors="replace") as fh:
         for line in fh:
+            if len(line.encode("utf-8")) > 2**20:
+                continue
             try:
-                yield json.loads(line)
+                row = json.loads(line)
             except ValueError:
                 continue
+            if isinstance(row, dict):
+                yield row
 
 
 # ------------------------------------------------------------------ sources
@@ -102,6 +108,122 @@ def read_runs(logs: Path) -> list[dict]:
     for r in runs:
         r["minutes"] = (r["end"] - r["start"]) / 60
     return sorted(runs, key=lambda r: r["start"])
+
+
+def _one_line(value: object, limit: int = 200) -> str:
+    if not isinstance(value, str):
+        return ""
+    return "".join(c if c.isprintable() else "?" for c in value)[:limit]
+
+
+def journal_number(value: object) -> int | float:
+    if type(value) is int and value >= 0:
+        return value
+    if type(value) is float and math.isfinite(value) and value >= 0:
+        return value
+    return 0
+
+
+def journal_time(value: object) -> float | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        return ts(value)
+    except (ValueError, OverflowError):
+        return None
+
+
+def add_journal(runs: list[dict], path: Path) -> list[dict]:
+    """Replace reconstructed logs by journal rows, retaining older runs."""
+    gates = []
+    if not path.is_file():
+        return gates
+    by_log = {
+        f"{r['db']}__{r['ticket']}__{r['tool']}__{r['start']}"
+        + ("__rerun" if r["rerun"] else "")
+        + ".log": r
+        for r in runs
+    }
+    for entry in jsonl(path):
+        if type(entry.get("v")) is not int or entry["v"] != 1:
+            continue
+        if entry.get("type") not in ("agent", "gate"):
+            continue
+        start = journal_time(entry.get("start"))
+        if start is None:
+            continue
+        if entry["type"] == "gate":
+            gates.append(entry)
+            continue
+        log = entry.get("log")
+        previous = by_log.pop(Path(log).name, None) if isinstance(log, str) else None
+        if previous is not None:
+            runs.remove(previous)
+        end = journal_time(entry.get("end"))
+        if not isinstance(log, str) or not log or end is None:
+            end = start
+        r = dict(
+            db=_one_line(entry.get("repo")),
+            ticket=_one_line(entry.get("ticket")),
+            tool=_one_line(entry.get("tool")),
+            start=start,
+            rerun=int(entry.get("rerun") is True),
+            end=end,
+            model=_one_line(entry.get("model")),
+            cost_usd=0.0,
+            input=0,
+            cache_read=0,
+            cache_write=0,
+            output=0,
+            test_s=0.0,
+            test_calls=0,
+            transcript="",
+            minutes=(end - start) / 60,
+        )
+        usage = entry.get("usage")
+        if isinstance(usage, dict):
+            r["_journal_usage"] = True
+            for col, key in (
+                ("input", "input"),
+                ("cache_read", "cached_input"),
+                ("cache_write", "cache_write"),
+                ("output", "output"),
+            ):
+                value = usage.get(key)
+                r[col] = value if type(value) is int and value >= 0 else 0
+            r["cost_usd"] = journal_number(usage.get("cost_usd"))
+            names = usage.get("models")
+            if isinstance(names, list):
+                r["model"] = model_names(*(_one_line(n) for n in names))
+            r["transcript"] = _one_line(entry.get("transcript"), 4096) or "journal"
+        runs.append(r)
+    runs.sort(key=lambda r: r["start"])
+    return gates
+
+
+def add_gates(runs: list[dict], gates: list[dict]) -> None:
+    """Attribute gates to the latest preceding run of their ticket, replacing estimates."""
+    by_ticket = defaultdict(list)
+    for r in runs:
+        by_ticket[r["db"], r["ticket"]].append(r)
+    cleared = set()
+    for gate in gates:
+        key = (_one_line(gate.get("repo")), _one_line(gate.get("ticket")))
+        candidates = by_ticket[key]
+        if not candidates:
+            continue
+        start = journal_time(gate.get("start"))
+        r = max(
+            (r for r in candidates if r["start"] <= start),
+            key=lambda r: r["start"],
+            default=candidates[0],
+        )
+        if id(r) not in cleared:
+            r["test_s"], r["test_calls"] = 0.0, 0
+            cleared.add(id(r))
+        if gate.get("outcome") != "reused":
+            r["test_s"] += journal_number(gate.get("duration_s"))
+            r["test_calls"] += 1
 
 
 def run_at(runs: list[dict], t: float, family: str) -> dict | None:
@@ -166,7 +288,7 @@ def add_claude(runs: list[dict], projects: Path) -> None:
         for f in d.glob("*.jsonl"):
             s = claude_session(f)
             r = run_at(runs, s["first"] or 0, "claude")
-            if not r:
+            if not r or r.get("_journal_usage"):
                 continue
             for i, cr, cw, o in s["models"].values():
                 r["input"] += i
@@ -187,12 +309,12 @@ def model_names(*names: str) -> str:
 
 def import_runs(runs: list[dict], path: Path) -> None:
     """Fill runs that have no transcript here from a runs.csv written elsewhere (same logs)."""
-    key = lambda r: (r["db"], r["ticket"], r["tool"], str(r["start"]), str(r.get("rerun") or 0))  # noqa: E731
+    key = lambda r: (r["db"], r["ticket"], r["tool"], float(r["start"]), str(r.get("rerun") or 0))  # noqa: E731
     by_key = {key(r): r for r in runs}
     with open(path, newline="", encoding="utf-8") as fh:
         for row in csv.DictReader(fh):
             r = by_key.get(key(row))
-            if r is None or r["transcript"] or not row["transcript"]:
+            if r is None or r.get("_journal_usage") or r["transcript"] or not row["transcript"]:
                 continue
             for f in ("input", "cache_read", "cache_write", "output", "test_calls"):
                 r[f] = int(row[f])
@@ -222,7 +344,7 @@ def add_codex(runs: list[dict], sessions: Path) -> None:
                     test_s += ts(r["timestamp"]) - start
                     test_calls += 1
         run = run_at(runs, first or 0, "codex")
-        if run and total:
+        if run and total and not run.get("_journal_usage"):
             cached = total.get("cached_input_tokens", 0)
             run["input"] += total.get("input_tokens", 0) - cached
             run["cache_read"] += cached
@@ -482,6 +604,8 @@ def write_csv(path: Path, rows: list[dict]) -> None:
 
 
 def md_table(rows: list[dict], cols: list[str] | None = None) -> str:
+    if not rows:
+        return ""
     cols = cols or list(rows[0])
     cell = lambda v: str(v).replace("|", "\\|")  # noqa: E731
     lines = ["| " + " | ".join(cols) + " |", "|" + "---|" * len(cols)]
@@ -512,11 +636,14 @@ def main() -> None:
     ap.add_argument("--min-tickets", type=int, default=2, help="epics listed in Markdown")
     a = ap.parse_args()
 
-    runs = read_runs((a.data_dir or a.repo / ".orchestra") / "logs")
+    data = a.data_dir or a.repo / ".orchestra"
+    runs = read_runs(data / "logs")
+    gates = add_journal(runs, data / "runs.jsonl")
     add_claude(runs, Path.home() / ".claude" / "projects")
     add_codex(runs, Path.home() / ".codex" / "sessions")
     for path in a.import_runs:
         import_runs(runs, path)
+    add_gates(runs, gates)
     link_reruns(runs)
     issues = read_issues(a.repo)
     tickets = tickets_of(runs, issues)
@@ -527,7 +654,12 @@ def main() -> None:
     if a.out:
         a.out.mkdir(parents=True, exist_ok=True)
         rounded = [
-            {k: round(v, 2) if isinstance(v, float) else v for k, v in r.items()} for r in runs
+            {
+                k: round(v, 2) if isinstance(v, float) else v
+                for k, v in r.items()
+                if not k.startswith("_")
+            }
+            for r in runs
         ]
         for name, rows in (
             ("runs", rounded),
