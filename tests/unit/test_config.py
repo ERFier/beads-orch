@@ -433,3 +433,32 @@ def test_req83_a_mutating_role_tools_result_leaves_loaded_roles_unchanged(tmp_pa
     out.clear()
     assert cfg.roles["r1"]["tools"] == ["a", "b"]
     assert role_tools(cfg.roles["r1"]) == ["a", "b"]
+
+
+def test_req109_wip_limit_defaults_to_two(tmp_path):
+    cfg = Config().load(write(tmp_path))
+    assert cfg.general.get("wip_limit", 2) == 2
+
+
+@pytest.mark.parametrize("value", [0, 5])
+def test_req109_wip_limit_accepted(tmp_path, value):
+    cfg = Config().load(write(tmp_path, f"[general]\nwip_limit = {value}"))
+    assert cfg.general["wip_limit"] == value
+
+
+@pytest.mark.parametrize("value", ["-1", "1.5", '"2"', "true", "[]"])
+def test_req109_bad_wip_limit_rejected(tmp_path, value):
+    p = write(tmp_path, f"[general]\nwip_limit = {value}")
+    with pytest.raises(ConfigError, match="wip_limit"):
+        Config().load(p)
+
+
+def test_req109_reload_keeps_wip_limit(tmp_path, capsys):
+    p = write(tmp_path, "[general]\nwip_limit = 3")
+    cfg = Config().load(p)
+    old = os.stat(p).st_mtime_ns
+    write(tmp_path, '[general]\nwip_limit = "x"')
+    os.utime(p, ns=(old + 10**9, old + 10**9))
+    cfg.reload_if_changed()
+    assert cfg.general["wip_limit"] == 3
+    assert "config reload failed" in capsys.readouterr().out
