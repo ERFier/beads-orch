@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import json
 import os
 import subprocess
 import time
+from collections.abc import Iterator
 from datetime import datetime, timedelta
 
 from .beads import bd, bd_close, bd_create, issue
@@ -138,6 +140,18 @@ def _release_lock(lock_path, fd):
         os.remove(lock_path)
     except FileNotFoundError:
         pass
+
+
+@contextlib.contextmanager
+def state_lock() -> Iterator[None]:
+    """Hold the state lock (`state.lock`) for the body; TimeoutError after 10 s."""
+    C.data.mkdir(parents=True, exist_ok=True)
+    lock_path = C.data / "state.lock"
+    fd = _acquire_lock(lock_path)
+    try:
+        yield
+    finally:
+        _release_lock(lock_path, fd)
 
 
 def save_state(s):
