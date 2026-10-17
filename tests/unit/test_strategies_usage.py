@@ -428,3 +428,251 @@ def test_req114_lookup_and_reader_do_not_write_or_open_other_paths(tmp_path, mon
     assert opened == [codex, claude]
     after = {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
     assert after == before
+
+
+def transcript_rows(tmp_path, *rows):
+    return write(
+        tmp_path / "usage.jsonl",
+        b"".join(json.dumps(row).encode() + b"\n" for row in rows),
+    )
+
+
+def assistant(ident="one", timestamp=START, model="claude", usage=None):
+    return {
+        "type": "assistant",
+        "timestamp": timestamp.isoformat() if isinstance(timestamp, datetime) else timestamp,
+        "message": {"id": ident, "model": model, "usage": usage},
+    }
+
+
+def cost_row(usage, cost=1.87):
+    return {"type": "cost-state", "modelUsage": usage, "totalCostUSD": cost}
+
+
+def token_row(usage):
+    return {"payload": {"type": "token_count", "info": {"total_token_usage": usage}}}
+
+
+def expected(input=0, cached_input=0, cache_write=0, output=0, models=None, cost_usd=None):
+    return {
+        "input": input,
+        "cached_input": cached_input,
+        "cache_write": cache_write,
+        "output": output,
+        "models": models or [],
+        "cost_usd": cost_usd,
+    }
+
+
+def test_claude_cost_state_last_and_summed(tmp_path):
+    path = transcript_rows(
+        tmp_path,
+        {"timestamp": START.isoformat().replace("+00:00", "Z")},
+        cost_row({"old": {"inputTokens": 999}}),
+        cost_row(
+            {
+                "z": {
+                    "inputTokens": 1,
+                    "cacheReadInputTokens": 2,
+                    "cacheCreationInputTokens": 3,
+                    "outputTokens": 4,
+                },
+                "a": {
+                    "inputTokens": 5,
+                    "cacheReadInputTokens": 6,
+                    "cacheCreationInputTokens": 7,
+                    "outputTokens": 8,
+                },
+            }
+        ),
+    )
+    assert s.ClaudeCode().usage(path, START, END) == expected(6, 8, 10, 12, ["a", "z"], 1.87)
+
+
+def test_claude_assistant_last_message_wins(tmp_path):
+    path = transcript_rows(
+        tmp_path,
+        assistant(usage={"input_tokens": 999}),
+        assistant("two", model="other", usage={"output_tokens": 7}),
+        assistant(
+            usage={
+                "input_tokens": 1,
+                "cache_read_input_tokens": 2,
+                "cache_creation_input_tokens": 3,
+                "output_tokens": 4,
+            }
+        ),
+    )
+    assert s.ClaudeCode().usage(path, START, END) == expected(1, 2, 3, 11, ["claude", "other"])
+
+
+def test_claude_resumed_window_and_earliest_record(tmp_path):
+    path = transcript_rows(
+        tmp_path,
+        assistant(usage={"input_tokens": 1}),
+        {"timestamp": (START - timedelta(hours=1)).isoformat()},
+        assistant("old", START - timedelta(seconds=6), usage={"input_tokens": 999}),
+        assistant("late", END + timedelta(seconds=6), usage={"input_tokens": 999}),
+        assistant("lower", START - timedelta(seconds=5), usage={"input_tokens": 2}),
+        assistant("upper", END + timedelta(seconds=5), usage={"input_tokens": 3}),
+        cost_row({"old": {"inputTokens": 999}}),
+    )
+    assert s.ClaudeCode().usage(path, START, END) == expected(6, models=["claude"])
+
+
+@pytest.mark.parametrize("cached,input", [(3, 7), (20, 0)])
+def test_codex_last_totals_and_model(tmp_path, cached, input):
+    path = transcript_rows(
+        tmp_path,
+        token_row({"input_tokens": 999}),
+        {"type": "turn_context", "payload": {"model": "old"}},
+        {"type": "turn_context", "payload": {"model": "gpt"}},
+        token_row({"input_tokens": 10, "cached_input_tokens": cached, "output_tokens": 4, "": 999}),
+    )
+    assert s.Codex().usage(path, START, END) == expected(input, cached, 0, 4, ["gpt"])
+
+
+@pytest.mark.parametrize("value", [True, False, -1, 1.5, "2", None, [], {}])
+def test_req114_invalid_counts(tmp_path, value):
+    path = transcript_rows(tmp_path, cost_row({"m": {"inputTokens": value, "outputTokens": 0}}))
+    assert s.ClaudeCode().usage(path, START, END) == expected(models=["m"], cost_usd=1.87)
+    path = transcript_rows(tmp_path, token_row({"input_tokens": value, "output_tokens": 0}))
+    assert s.Codex().usage(path, START, END) == expected()
+
+
+@pytest.mark.parametrize(
+    "value", ["1.87", True, False, -1, float("nan"), float("inf"), -float("inf"), 10**400, None, {}]
+)
+def test_req114_invalid_costs(tmp_path, value):
+    path = transcript_rows(tmp_path, cost_row({"m": {"inputTokens": 1}}, value))
+    assert s.ClaudeCode().usage(path, START, END) == expected(1, models=["m"])
+
+
+@pytest.mark.parametrize("value", [0, 2, 1.87])
+def test_valid_costs(tmp_path, value):
+    path = transcript_rows(tmp_path, cost_row({"m": {"inputTokens": 0}}, value))
+    result = s.ClaudeCode().usage(path, START, END)
+    assert result == expected(models=["m"], cost_usd=float(value))
+    assert type(result["cost_usd"]) is float
+
+
+@pytest.mark.parametrize("timestamp", [None, [], 42, "invalid", "2026-10-17T12:00:00"])
+def test_req114_invalid_timestamps(tmp_path, timestamp):
+    path = transcript_rows(tmp_path, assistant(timestamp=timestamp, usage={"input_tokens": 1}))
+    assert s.ClaudeCode().usage(path, START, END) is None
+    # Invalid timestamps cannot make a standalone transcript into a resumed run.
+    with path.open("ab") as stream:
+        stream.write(json.dumps(cost_row({"m": {"inputTokens": 2}})).encode() + b"\n")
+    assert s.ClaudeCode().usage(path, START, END) == expected(2, models=["m"], cost_usd=1.87)
+
+
+@pytest.mark.parametrize("strategy", [s.ClaudeCode(), s.Codex()])
+@pytest.mark.parametrize(
+    "rows",
+    [
+        [],
+        [None, [], "text", 1],
+        [{}, {"message": "text", "payload": "text"}],
+        [cost_row([])],
+        [cost_row({"m": []})],
+        [cost_row({"m": {"inputTokens": True}})],
+        [token_row([])],
+        [{"payload": {"type": "token_count", "info": []}}],
+    ],
+)
+def test_req114_no_usable_counts(tmp_path, strategy, rows):
+    path = transcript_rows(tmp_path, *rows)
+    assert strategy.usage(path, START, END) is None
+
+
+def test_req114_malformed_parts_and_identifiers(tmp_path):
+    path = transcript_rows(
+        tmp_path,
+        {"type": "assistant", "timestamp": START.isoformat(), "message": "text"},
+        assistant([], usage={"input_tokens": 999}),
+        assistant("", usage={"input_tokens": 999}),
+        assistant(usage={"input_tokens": 999}),
+        assistant(usage="bad"),  # Even an unusable last duplicate supersedes its predecessor.
+        assistant("valid", usage={"input_tokens": 3}),
+    )
+    with path.open("ab") as stream:
+        stream.write(b"invalid JSON\n")
+    assert s.ClaudeCode().usage(path, START, END) == expected(3, models=["claude"])
+    path = transcript_rows(tmp_path, token_row({"output_tokens": 3}), {"payload": []})
+    assert s.Codex().usage(path, START, END) == expected(output=3)
+
+
+def test_req114_model_names(tmp_path):
+    names = ["z" * 101, "<synthetic>"] + [f"m{i:02}" for i in range(12)]
+    path = transcript_rows(tmp_path, cost_row({name: {"inputTokens": 1} for name in names}))
+    assert s.ClaudeCode().usage(path, START, END) == expected(
+        14, models=sorted(names[2:])[:10], cost_usd=1.87
+    )
+    for name, models in [("z" * 101, ["z" * 100]), ("<synthetic>", []), ([], []), (None, [])]:
+        path = transcript_rows(
+            tmp_path,
+            token_row({"output_tokens": 1}),
+            {"type": "turn_context", "payload": {"model": name}},
+        )
+        assert s.Codex().usage(path, START, END) == expected(output=1, models=models)
+
+
+@pytest.mark.parametrize("strategy", [s.ClaudeCode(), s.Codex()])
+def test_req114_usage_file_limit(tmp_path, monkeypatch, strategy):
+    reader = s.read_jsonl
+    monkeypatch.setattr(s, "read_jsonl", lambda path: reader(path, max_bytes=8))
+    path = transcript_rows(
+        tmp_path, cost_row({"m": {"inputTokens": 1}}), token_row({"input_tokens": 1})
+    )
+    assert strategy.usage(path, START, END) is None
+
+
+def test_req114_usage_only_opens_transcript(tmp_path, monkeypatch):
+    sentinel = write(tmp_path / "sentinel", b"untouched")
+    path = transcript_rows(
+        tmp_path,
+        cost_row({"m": {"inputTokens": 1, "path": str(sentinel)}}, cost=0),
+        {"path": str(sentinel), "command": "anything", "env": {"HOME": "anything"}},
+    )
+    opened = []
+    real_open = os.open
+
+    def tracked_open(path, flags):
+        assert flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC) == 0
+        opened.append(Path(path))
+        return real_open(path, flags)
+
+    monkeypatch.setattr(s.os, "open", tracked_open)
+    assert s.ClaudeCode().usage(path, START, END) == expected(1, models=["m"], cost_usd=0.0)
+    assert s.Codex().usage(path, START, END) is None
+    assert opened == [path, path]
+    assert sentinel.read_bytes() == b"untouched"
+
+
+@pytest.mark.parametrize(
+    "last",
+    [
+        {"payload": {"type": "token_count", "info": None}},
+        token_row({}),
+        token_row({"input_tokens": -1}),
+    ],
+)
+def test_codex_last_unusable_total_supersedes_previous(tmp_path, last):
+    path = transcript_rows(tmp_path, token_row({"input_tokens": 10}), last)
+    assert s.Codex().usage(path, START, END) is None
+
+
+def test_claude_cost_at_lower_boundary_and_truncated_unique_models(tmp_path):
+    path = transcript_rows(
+        tmp_path,
+        {"timestamp": (START - timedelta(seconds=5)).isoformat()},
+        cost_row({"x" * 100 + "a": {"inputTokens": 1}, "x" * 100 + "b": {"inputTokens": 2}}),
+    )
+    assert s.ClaudeCode().usage(path, START, END) == expected(3, models=["x" * 100], cost_usd=1.87)
+
+
+@pytest.mark.parametrize("strategy", [s.ClaudeCode(), s.Codex()])
+def test_req114_reader_records_are_checked(tmp_path, monkeypatch, strategy):
+    # Defensive checks also keep an overridden reader from leaking non-dicts.
+    monkeypatch.setattr(s, "read_jsonl", lambda _: iter([None, [], "text"]))
+    assert strategy.usage(tmp_path / "unused", START, END) is None
