@@ -107,3 +107,27 @@ def test_nothing_in_flight_and_no_state_write(workspace):
     out = ws.orch("status")
     assert not any(h in out for h in HEADERS)
     assert f.read_bytes() == before
+
+
+def _running(ws, **extra):
+    marker = {"db": REPO, "tid": "r1", "pid": 1, "started": "2026-10-17T10:00:00"} | extra
+    _state(ws, running=marker)
+
+
+def test_running_merge_marker(workspace):
+    ws = workspace()
+    _running(ws, step="merge", merging="t1")
+    out = ws.orch("status")
+    assert f"Running: r1 merging t1 ({REPO}) since 2026-10-17T10:00:00" in out.splitlines()
+
+
+def test_running_older_marker(workspace):
+    ws = workspace()
+    _running(ws)
+    out = ws.orch("status")
+    assert f"Running: r1 ({REPO}) since 2026-10-17T10:00:00" in out.splitlines()
+
+
+def test_no_running_marker(workspace):
+    ws = workspace()
+    assert "Running:" not in ws.orch("status")
