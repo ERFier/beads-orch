@@ -432,6 +432,24 @@ def test_templates_show_commented_max_sendbacks(tmp_path, monkeypatch, workspace
     assert "max_sendbacks" not in config.general
 
 
+_WIP_LIMIT_LINE = (
+    "# wip_limit            = 2    # new work waits while more tickets are in review or merge; "
+    "0 = off"
+)
+
+
+@pytest.mark.parametrize("workspace", [True, False])
+def test_templates_show_commented_wip_limit(tmp_path, monkeypatch, workspace):
+    if not workspace:
+        _make_single_repo(tmp_path)
+    _run_init(monkeypatch, tmp_path, workspace=workspace)
+    path = tmp_path / "orch.toml"
+    assert _WIP_LIMIT_LINE in path.read_text(encoding="utf-8")
+    config = Config()
+    config.load(path)
+    assert "wip_limit" not in config.general
+
+
 @pytest.mark.parametrize("workspace", [False, True])
 def test_templates_offer_integration_branches(tmp_path, monkeypatch, workspace):
     _run_init(monkeypatch, tmp_path, workspace=workspace)

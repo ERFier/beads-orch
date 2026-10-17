@@ -24,6 +24,7 @@ security_review_role = "security-review"
 # gate_shell           = ["bash", "-lc"]  # argument list; the gate command is appended
 # max_replans          = 1    # completed replans per ticket before escalation goes to needs-human
 # max_sendbacks        = 3    # send-backs per ticket before it goes to needs-human
+# wip_limit            = 2    # new work waits while more tickets are in review or merge; 0 = off
 
 # Branch prefix by Beads issue type; a label branch:<prefix> overrides it.
 [general.branch_prefixes]
