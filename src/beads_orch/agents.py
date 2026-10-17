@@ -22,7 +22,7 @@ from .config import C, base_of, level_of, repo_path, root_of, tool_model, tool_s
 from .failures import classify_agent
 from .gitops import RESULT_NAME
 from .state import decisions_text, memories_text, q_all, q_open_for
-from .util import git, log, sh
+from .util import direct_url_editable, git, log, sh
 
 GIT_CHECK_TIMEOUT_S = 30
 
@@ -677,11 +677,6 @@ def install_fingerprint(dist=None, pkg_dir: Path | None = None) -> tuple:
         ("location", str(dist.locate_file(""))),
         ("direct_url", direct_url),
     ]
-    editable = False
-    try:
-        editable = json.loads(direct_url)["dir_info"]["editable"] is True
-    except (ValueError, KeyError, TypeError):
-        pass
-    if not editable:
+    if not direct_url_editable(direct_url):
         parts.append(("files", _package_files(pkg_dir)))
     return tuple(parts)

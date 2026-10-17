@@ -246,3 +246,36 @@ def test_git_passes_timeout_through(monkeypatch, tmp_path):
     assert seen == {"cmd": ["git", "status"], "cwd": tmp_path, "check": False, "timeout": 7}
     util.git("status", cwd=tmp_path)
     assert seen["timeout"] is None and seen["check"] is True
+
+
+# ---------------------------------------------------------------------------
+# direct_url_editable() — PEP 610 parsing, never raises
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"dir_info": {"editable": true}}',
+    ],
+)
+def test_direct_url_editable_true(text):
+    assert util.direct_url_editable(text) is True
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"dir_info": {"editable": false}}',
+        '{"dir_info": {}}',
+        "[" * 65536,
+        "null",
+        "[]",
+        '{"dir_info": 1}',
+        '{"dir_info": {"editable": "true"}}',
+        "",
+        "\x00",
+    ],
+)
+def test_direct_url_editable_false_and_never_raises(text):
+    assert util.direct_url_editable(text) is False

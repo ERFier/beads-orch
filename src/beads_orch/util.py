@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -317,3 +318,14 @@ def sh(cmd, cwd, check=True, timeout=None, extra_env=None, group=False, scrub=No
 
 def git(*args, cwd, check=True, timeout=None):
     return sh(["git", *args], cwd=cwd, check=check, timeout=timeout)
+
+
+def direct_url_editable(text):
+    """True when a PEP 610 ``direct_url.json`` says ``dir_info.editable is True``; never raises."""
+    try:
+        data = json.loads(text)
+        return isinstance(data, dict) and (
+            isinstance(data.get("dir_info"), dict) and data["dir_info"].get("editable") is True
+        )
+    except Exception:  # noqa: BLE001 - contract: never raises, incl. RecursionError
+        return False
