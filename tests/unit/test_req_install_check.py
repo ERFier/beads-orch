@@ -94,8 +94,15 @@ def test_req19_a_own_package_under_50_ms(monkeypatch):
     """REQ-19 (a)'s 50 ms budget, shown by what makes it fast, not by a CPU-time limit.
 
     One call on the own package does one stat per package file, at most one `os.walk`, opens
-    nothing and hashes nothing; a few hundred stats cost far less than 50 ms.
+    nothing and hashes nothing; a few hundred stats cost far less than 50 ms. The full-walk
+    path is forced (no installed distribution, whatever the environment) because it is the
+    worst case the budget is about; an editable install returns metadata only.
     """
+    monkeypatch.setattr(
+        agents.importlib.metadata,
+        "distribution",
+        lambda n: (_ for _ in ()).throw(agents.importlib.metadata.PackageNotFoundError(n)),
+    )
     root = Path(agents.__file__).parent
     expected = sum(
         1
