@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 from importlib import resources
 from pathlib import Path, PurePosixPath
 
-from . import __version__, speckit, specs, strategies
+from . import __version__, flow, speckit, specs, strategies
 from .beads import (
     bd,
     bd_create,
@@ -437,13 +437,85 @@ def _inflight_lines(db: str, items: list[dict], s: dict, questions: list[dict]) 
     return lines
 
 
+def _pipeline_lines(
+    s: dict,
+    now: datetime,
+    ready_by_db: dict[str, list[dict]],
+    open_by_db: dict[str, list[dict]],
+) -> list[str]:
+    """Pipeline, WIP and Expedited lines of `orch status`, from the loop's own filter and flow."""
+    from .loop import dispatchable
+
+    active = {p: e for p, e in pause_entries(s, now).items() if e["active"]}
+    until = {p: e["until"].astimezone().strftime("%H:%M") for p, e in active.items()}
+    cands: list[flow.Candidate] = []
+    for db, rows in ready_by_db.items():
+        cands += dispatchable(
+            db, rows, frozenset(active), until, s, lambda db=db: open_by_db.get(db, []), quiet=True
+        )
+    marks = s.get("expedited")
+    marks = [m for m in marks if flow._valid_mark(m)] if isinstance(marks, list) else []
+    waiting = flow.waiting(open_by_db, has_label)
+    lines: list[str] = []
+    if cands or waiting:
+        parts = []
+        for n, name in enumerate(flow.STAGES, 1):
+            rows = [
+                c.issue.get("updated_at")
+                for c in cands
+                if flow.stage(c, s, open_by_db.get(c.db, [])) == n
+            ]
+            part = f"{name} {len(rows)}"
+            if rows:
+                stamps = [_stamp(x) for x in rows]
+                oldest = min(range(len(rows)), key=lambda k: stamps[k])
+                part += f" (oldest {flow.age_text(rows[oldest], now)})"
+            parts.append(part)
+        lines.append("Pipeline: " + ", ".join(parts))
+    if waiting:
+        limit = C.general.get("wip_limit", 2)
+        if limit == 0:
+            lines.append(f"{len(waiting)} in review or merge (no limit)")
+        else:
+            text = f"{len(waiting)}/{limit} in review or merge"
+            if len(waiting) > limit and any(
+                flow.stage(c, s, open_by_db.get(c.db, [])) == 4
+                and flow.expedite_rank(c, marks, s) == len(marks)
+                for c in cands
+            ):
+                text += ", new work held"
+            lines.append(text)
+    shown = []
+    for m in marks:
+        tree = 0
+        for x in open_by_db.get(m["db"], []):
+            ref = specs.spec_ref(x, m["db"])
+            c = flow.Candidate(m["db"], x, "", "", 0, ref.key if ref else None)
+            tree += flow.in_tree(c, m, s)
+        shown.append(f"{m['id']} ({tree} open)")
+    if shown:
+        lines.append("Expedited: " + ", ".join(shown))
+    return lines
+
+
+def _stamp(ts) -> datetime:
+    """The updated_at of a row as an aware datetime; unknown stamps sort as newest."""
+    try:
+        then = datetime.fromisoformat(str(ts).strip())
+    except ValueError:
+        return datetime.max.replace(tzinfo=UTC)
+    return then if then.tzinfo else then.replace(tzinfo=UTC)
+
+
 def cmd_status(a):
-    from .loop import _orphaned_in_progress
+    from .loop import _orphaned_in_progress, read_ready
 
     s = load_state()
     questions = q_all()
+    now = datetime.now(UTC)
+    open_by_db: dict[str, list[dict]] = {}
     for db in all_dbs():
-        items = open_issues(db)
+        items = open_by_db[db] = open_issues(db)
 
         def has(lb, items=items, db=db):
             return [x for x in items if has_label(db, x, lb)]
@@ -462,6 +534,8 @@ def cmd_status(a):
                 print(f"     {x['id']}: {one_line(x.get('title', ''), 80)}")
         for line in _inflight_lines(db, items, s, questions):
             print(line)
+    for line in _pipeline_lines(s, now, read_ready(), open_by_db):
+        print(line)
     open_h = [q for q in questions if not q.get("answer") and q.get("answerer") == "human"]
     print(f"Open questions for you: {len(open_h)}")
     running = s.get("running")
