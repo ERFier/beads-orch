@@ -36,6 +36,7 @@ _ORCH_MAX = 20
 _ORCH_PROBES = 6
 _SHEBANG_BYTES = 512
 _DIRECT_URL_MAX = 10
+_NT = os.name == "nt"
 _UNC_PREFIXES = ("//", "\\\\", "/\\", "\\/")
 # a subset of \S{1,60}: version characters only, so no probe output can reach a Line
 _ORCH_VERSION_RE = re.compile(r"orch ([0-9A-Za-z.+_!-]{1,60})\s*")
@@ -414,9 +415,18 @@ def _editable_text(url: str | None) -> str:
         return f"an editable install of {url}"
     if parts.scheme != "file" or parts.netloc not in ("", "localhost"):
         return f"an editable install of {url}"
-    path = url2pathname(parts.path)
-    if path[:2] in _UNC_PREFIXES or ntpath.splitdrive(path)[0][:2] in _UNC_PREFIXES:
-        return f"an editable install of {url}"
+    text_only = f"an editable install of {url}"
+    if not parts.path.startswith("/"):
+        return text_only
+    try:
+        path = url2pathname(parts.path)
+    except (OSError, ValueError):
+        return text_only
+    if _NT:
+        if path[:1] in ("\\", "/") or not re.fullmatch(r"[A-Za-z]:", ntpath.splitdrive(path)[0]):
+            return text_only
+    elif path[:2] in _UNC_PREFIXES:
+        return text_only
     gone = "" if os.path.isdir(path) else " (missing)"
     return f"an editable install of {path}{gone}"
 

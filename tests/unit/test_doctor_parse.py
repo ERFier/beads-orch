@@ -36,3 +36,40 @@ def test_orch_candidates_skip_empty_and_relative_entries():
     from beads_orch.doctor import _orch_candidates
 
     assert _orch_candidates(os.pathsep.join(["", ".", "rel/bin"])) == []
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "file:%5C%3F%3F%5CUNC%5Cattacker%5Cshare",
+        "file:///%5C%5Cattacker%5Cshare",
+        "file:///a|b|c",
+    ],
+)
+def test_editable_text_windows_forms_are_text_only(monkeypatch, url):
+    import nturl2path
+
+    from beads_orch import doctor
+
+    monkeypatch.setattr(doctor, "_NT", True)
+    monkeypatch.setattr(doctor, "url2pathname", nturl2path.url2pathname)
+
+    def boom(path):
+        raise AssertionError(path)
+
+    monkeypatch.setattr(os.path, "isdir", boom)
+    assert doctor._editable_text(url) == f"an editable install of {url}"
+
+
+def test_editable_text_windows_drive_path_is_checked(monkeypatch):
+    import nturl2path
+
+    from beads_orch import doctor
+
+    monkeypatch.setattr(doctor, "_NT", True)
+    monkeypatch.setattr(doctor, "url2pathname", nturl2path.url2pathname)
+    monkeypatch.setattr(os.path, "isdir", lambda p: False)
+    assert (
+        doctor._editable_text("file:///C:/src/orch")
+        == "an editable install of C:\\src\\orch (missing)"
+    )
