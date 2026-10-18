@@ -163,6 +163,28 @@ class InputsError(Exception):
     """An input could not be gathered; the message is orch's own short text."""
 
 
+def _numstat(text: str) -> tuple[FileStat, ...]:
+    """Parse `git diff --numstat -z --no-renames` output; anything else is an InputsError."""
+    if not text:
+        return ()
+    bad = InputsError("git diff output not understood")
+    if not text.endswith("\0"):
+        raise bad
+    stats = []
+    for rec in text.split("\0")[:-1]:
+        parts = rec.split("\t", 2)
+        if len(parts) != 3 or not parts[2]:
+            raise bad
+        added, deleted, path = parts
+        if added == "-" and deleted == "-":
+            stats.append(FileStat(path, 0, True))
+            continue
+        if not all(c and c.isascii() and c.isdigit() for c in (added, deleted)):
+            raise bad
+        stats.append(FileStat(path, int(added) + int(deleted), False))
+    return tuple(sorted(stats, key=lambda s: s.path))
+
+
 def _norm_dir(d: str) -> str:
     if d.startswith("./"):
         d = d[2:]
