@@ -424,3 +424,186 @@ def test_req125_d_fifo_cache_is_ignored_without_blocking(cws):
     ids = ready(cws)
     os.mkfifo(cws.data / "completion-approve.json")
     assert lines(complete(cws, "approve")) == ids
+
+
+# ------------------------------------------------------------------ edge cases (task 4.3)
+
+
+def _wrapper_orch(tmp_path: Path, body: str | None = None) -> Path:
+    """A `bin/orch` on PATH: the given sh body, or the real package."""
+    bindir = tmp_path / "bin"
+    bindir.mkdir(exist_ok=True)
+    fake = bindir / "orch"
+    root = Path(cli.__file__).resolve().parents[1]
+    fake.write_text(
+        "#!/bin/sh\n" + (body or f'PYTHONPATH={root} exec {sys.executable} -m beads_orch "$@"\n'),
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    return bindir
+
+
+def _bash_reply(
+    tmp_path: Path, words: str, cword: int, bindir: Path
+) -> subprocess.CompletedProcess:
+    (tmp_path / "c.bash").write_text(render_bash(build_parser()), encoding="utf-8")
+    script = (
+        f"source c.bash; COMP_WORDS=({words}); COMP_CWORD={cword}; _orch; "
+        'for e in "${COMPREPLY[@]}"; do eval "set -- $e"; printf \'%s\\n\' "$# $1"; done'
+    )
+    return run_bash(script, tmp_path, {"PATH": f"{bindir}:{os.environ['PATH']}"})
+
+
+def test_req124_d_hidden_commands_are_not_offered_or_dispatched():
+    text = render_bash(build_parser())
+    for name in HIDDEN_COMMANDS:
+        assert f"        {name}) " not in text
+        assert name not in text.split("_orch_words '")[-1].split("'")[0].split()
+    top = text[text.index("_orch_words '") :]
+    assert all(name not in top.split("\n", 1)[0].split() for name in HIDDEN_COMMANDS)
+
+
+@needs_bash
+def test_req124_b_config_option_is_skipped_and_not_passed_to_complete(tmp_path):
+    bindir = _wrapper_orch(
+        tmp_path, 'echo "$@" >> "$(dirname "$0")/args.log"\nprintf \'%s\\n\' q1\n'
+    )
+    r = _bash_reply(tmp_path, "orch --config x.toml answer ''", 4, bindir)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.splitlines() == ["1 q1"]
+    assert (bindir / "args.log").read_text().splitlines() == ["__complete questions"]
+
+
+@needs_bash
+def test_req124_b_dash_and_glob_values_are_one_literal_word(tmp_path):
+    for n in ("a", "b"):
+        (tmp_path / n).write_text("x")
+    bindir = _wrapper_orch(tmp_path, "printf '%s\\n' '-rf' '*' '[ab]' '~' 'a  b'\n")
+    r = _bash_reply(tmp_path, "orch approve ''", 2, bindir)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.splitlines() == ["1 -rf", "1 *", "1 [ab]", "1 ~", "1 a  b"]
+
+
+@needs_bash
+def test_req124_b_prefix_match_is_literal_not_a_pattern(tmp_path):
+    bindir = _wrapper_orch(tmp_path, "printf '%s\\n' 'a*' 'abc' 'xyz'\n")
+    r = _bash_reply(tmp_path, "orch approve 'a*'", 2, bindir)
+    assert r.stdout.splitlines() == ["1 a*"]
+
+
+@needs_bash
+def test_req124_prompts_copy_offers_prompt_names(tmp_path):
+    bindir = _wrapper_orch(tmp_path)
+    r = _bash_reply(tmp_path, "orch prompts --copy ''", 3, bindir)
+    assert r.returncode == 0, r.stderr
+    got = [x.split(" ", 1)[1] for x in r.stdout.splitlines()]
+    assert "all" in got and "worker.md" in got
+    r = _bash_reply(tmp_path, "orch prompts --copy wor", 3, bindir)
+    assert [x.split(" ", 1)[1] for x in r.stdout.splitlines()] == ["worker.md"]
+
+
+@needs_bash
+def test_req124_values_are_ignored_when_complete_fails_or_prints_nothing(tmp_path):
+    bindir = _wrapper_orch(tmp_path, "echo boom >&2\nexit 3\n")
+    r = _bash_reply(tmp_path, "orch approve ''", 2, bindir)
+    assert r.returncode == 0 and r.stdout == "" and r.stderr == ""
+
+
+def test_req125_b_c1_control_values_are_dropped(cws):
+    put_questions(cws, {"id": "a\x9bb"}, {"id": "\x85"}, {"id": "\x7f"}, {"id": "qé"})
+    assert lines(complete(cws, "questions")) == ["qé"]
+
+
+def test_req125_b_unsafe_change_names_are_dropped(cws):
+    base = cws.root / "csaf-toolkit" / "openspec" / "changes"
+    for n in ("ok-1", "has space", "$(x)", "a..b", "archive", "-lead", "x" * 101):
+        (base / n).mkdir(parents=True)
+    assert lines(complete(cws, "changes")) == ["ok-1"]
+
+
+def test_req125_b_forged_cache_is_filtered_for_every_unsafe_value(cws):
+    cache = cws.data / "completion-approve.json"
+    cache.write_text(
+        json.dumps(
+            {
+                "v": 1,
+                "config": str((cws.sys / "orch.toml").resolve()),
+                "time": time.time(),
+                "ids": ["a\nb", "c\x9bd", "x" * 201, "", "ok", "y" * 200],
+            }
+        )
+    )
+    assert lines(complete(cws, "approve")) == ["ok", "y" * 200]
+
+
+def _cache(ws, age, ids=("old",), config=None):
+    (ws.data / "completion-approve.json").write_text(
+        json.dumps(
+            {
+                "v": 1,
+                "config": config or str((ws.sys / "orch.toml").resolve()),
+                "time": time.time() - age,
+                "ids": list(ids),
+            }
+        )
+    )
+
+
+def test_req125_d_cache_within_ten_seconds_is_a_hit_and_older_is_a_miss(cws):
+    ids = ready(cws)
+    _cache(cws, 2)
+    cws.log.unlink(missing_ok=True)
+    assert lines(complete(cws, "approve")) == ["old"]
+    assert bd_verbs(cws) == []
+    _cache(cws, 11)
+    assert lines(complete(cws, "approve")) == ids
+    assert bd_verbs(cws)
+
+
+def test_req125_d_cache_for_another_config_is_a_miss(cws):
+    ids = ready(cws)
+    _cache(cws, 0, config=str(cws.sys / "other" / "orch.toml"))
+    assert lines(complete(cws, "approve")) == ids
+
+
+def test_req125_d_cache_is_cut_to_1000_ids(cws, monkeypatch, capsys):
+    many = [{"id": f"t{i}"} for i in range(1001)]
+    monkeypatch.setattr(cli, "open_issues", lambda db: many)
+    monkeypatch.setattr(cli, "has_label", lambda db, x, label: True)
+    monkeypatch.setattr(cli, "all_dbs", lambda: ["db"])
+    _in_process(cws, monkeypatch, "approve")
+    out = capsys.readouterr().out.splitlines()
+    assert len(out) == 1000 and out[-1] == "t999"
+    cached = json.loads((cws.data / "completion-approve.json").read_text())
+    assert len(cached["ids"]) == 1000
+
+
+def test_req125_d_symlinked_cache_name_is_replaced_not_written_through(cws):
+    ids = ready(cws)
+    victim = cws.root / "victim"
+    victim.write_text("keep")
+    cache = cws.data / "completion-approve.json"
+    cache.symlink_to(victim)
+    assert lines(complete(cws, "approve")) == ids
+    assert victim.read_text() == "keep"
+    assert not cache.is_symlink()
+    assert json.loads(cache.read_text())["ids"] == ids
+
+
+def test_req125_d_data_dir_gains_no_other_file_than_the_cache(cws):
+    ready(cws)
+    before = {p.name for p in cws.data.iterdir()}
+    for kind in ("questions", "paused", "changes", "prompts", "approve"):
+        complete(cws, kind)
+    assert {p.name for p in cws.data.iterdir()} - before == {"completion-approve.json"}
+
+
+@pytest.mark.parametrize("content", ["[", "{}", "null", "\x00\x01", '{"ids": '])
+def test_req125_c_corrupt_state_and_question_files_are_silent(cws, content):
+    (cws.data / "state.json").write_text(content)
+    qdir = cws.data / "questions"
+    qdir.mkdir()
+    (qdir / "bad.json").write_text(content)
+    for kind in ("questions", "paused", "changes", "approve", "prompts"):
+        r = complete(cws, kind)
+        assert r.returncode == 0 and r.stderr == ""
