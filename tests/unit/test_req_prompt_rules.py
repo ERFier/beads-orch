@@ -36,6 +36,7 @@ FIRST_LINES = {
     "spec-delta.md": "",
     "spec-kit-input.md": "",
     "system-architect.md": "You are the **system architect** for ticket $TICKET. You work in your own worktree of the system repo `$REPO`. You define how the repos fit together; you do not change code in project repos.",
+    "summary.md": "You are the **change summarizer** for $UNIT in repo `$REPO`. You write a short review summary for the human who approves the merge of `$BRANCH` into `$BASE`. You change NOTHING.",
     "system-planner.md": "You are the **system planner**. You plan work across all repos of the project and hand each repo a work package. You do not plan inside a repo (the repo architect refines work packages) and you write no code.",
     "system-security-architect.md": "You are the **system security architect** for ticket $TICKET. You work in your own worktree of the system repo `$REPO`. You own the security model *between* components; each repo's own model lives in that repo and is kept by its security architect.",
     "tester.md": "You are the **tester** for ticket $TICKET in repo `$REPO`. You work in your own worktree on branch `$BRANCH`. Follow this repo's `AGENTS.md`.",
@@ -60,8 +61,8 @@ def test_req25_a_every_prompt_is_recorded():
     assert {p.name for p in PROMPTS} == set(FIRST_LINES)
 
 
-def test_req25_a_the_writers_are_the_expected_twelve():
-    assert len(_writers()) == 12
+def test_req25_a_the_writers_are_the_expected_thirteen():
+    assert len(_writers()) == 13
     assert SNAPSHOT_ROOT <= {p.name for p in _writers()}
 
 
