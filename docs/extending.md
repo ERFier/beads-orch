@@ -410,6 +410,59 @@ class MyAgent(Strategy):
 - **The transcript is untrusted input.** Bound the bytes and the line length you read, use only the fields you know, accept a count only when it is an `int` (not `bool`) ≥ 0 and a cost only when it is a finite number ≥ 0, and never use anything read from it as a command, an argument or a path to write to. Read records only through `strategies.read_jsonl(path, max_bytes=50 * 2**20, max_line=2**20)`: it yields nothing for a file over `max_bytes`, skips lines that are too long, do not parse or are not objects, and never raises `OSError`.
 - orch calls both methods through one guard. A result of `transcript` that is not a `Path` to an existing file counts as `None`; a result of `usage` passes `journal.clean_usage`, which keeps only the six known keys with checked types and returns `None` when no token field is left. An exception from either method is logged as `<tid>: strategy <name> failed: <exception type>` and ignored, so a plugin cannot stop the loop or put arbitrary data into the journal.
 
+**Probe attributes for `orch doctor` (ADR-0023).** A strategy opts in to the version and login probes of `orch doctor` by setting five optional class attributes. Without them its tools show `not probed`, because running an unknown program with `--version` could start a session or do anything else. No existing plugin strategy needs a change.
+
+| Attribute | Default | Meaning |
+|---|---|---|
+| `probe_program` | `None` | the CLI the lists below are meant for; probes run only when the lower-cased stem of the tool's `cmd[0]` (`.exe`/`.cmd`/`.bat` stripped) equals it, so a wrapper such as `["wsl", "claude", …]` is not probed |
+| `version_argv` | `None` | arguments appended to the tool's program for the version probe; `None`: no version probe |
+| `login_argv` | `None` | arguments appended to the program for the login probe; exit code 0 means logged in; `None`: no login probe |
+| `login_help_word` | `None` | probe login only when `<program> --help` lists this subcommand, else the line says `login status unknown` |
+| `login_hint` | `None` | the hint of a failed login probe (default: `log in to <program>`) |
+
+| Strategy | `probe_program` | `version_argv` | `login_argv` | `login_help_word` | `login_hint` |
+|---|---|---|---|---|---|
+| `generic` (and plugin strategies that set nothing) | `None` | `None` | `None` | `None` | `None` |
+| `claude-code` | `"claude"` | `("--version",)` | `("auth", "status")` | `"auth"` | ``run `claude auth login` `` |
+| `codex` | `"codex"` | `("--version",)` | `("login", "status")` | `None` | ``run `codex login` `` |
+
+Probes run with a fixed argument list, a 10 s timeout, the user's environment plus `env()` and a temporary directory as working directory, and their output is data only. A probe must not start a session or change anything.
+
+### Doctor checks
+
+`orch doctor` runs a registry of checks. A plugin adds its own in the module or file listed under `[plugins]`; registration happens at import time:
+
+```python
+from beads_orch import doctor
+
+
+def remote_access(ctx: doctor.Context) -> list[doctor.Result]:
+    ...  # ctx.item is the repo db; read-only
+    return [doctor.Result("ok", "origin reachable")]
+
+
+doctor.register(doctor.Check("remote-access", "repo", remote_access, doc="remote answers"))
+```
+
+- `Check(name, scope, fn, needs_config=True, flag=None, doc="")`. `name` matches `^[a-z][a-z0-9-]{0,39}$`. `fn(ctx)` returns a list of `Result(status, message, hint="")`; `status` is `"ok"`, `"warn"` or `"fail"`, and the hint is shown for `warn` and `fail` only.
+- `scope` is `"host"` (once), `"repo"` (once per repo, `ctx.item` is the repo's db name, in `orch.toml` order) or `"tool"` (once per tool a role references, `ctx.item` is the tool name). Lines of `repo` and `tool` checks are labelled `name:item`.
+- `flag` is `None` (always runs), `"gate"` or `"live"`: the check runs only with `orch doctor --gate` or `--live`, and `ctx.deep`/`ctx.live` tell you which flags were given. `needs_config=True` skips the check when `orch.toml` does not load (`ctx.cfg` is `None`). `doc` is the one line `orch doctor --list` shows.
+- `ctx` is a `doctor.Context` with `cfg`, `config_error`, `repos`, `tools`, `deep`, `live` and `item`.
+- **Registration.** A duplicate name, an invalid name, scope or flag raises `ValueError` while the plugin loads; `orch doctor` reports it as a `fail` of the `config` check. The names of the built-in checks are reserved. Built-ins register first, so plugin checks run after them.
+- **Containment.** A plugin check runs only in `orch doctor`, never in preflight (`orch run`) or the loop, so a plugin can still never stop the loop. An exception inside a check, or a return value that is not a list of `Result` with a valid status and string message and hint, becomes a `fail` line and the next check runs. Every message and hint has its non-printable characters replaced and is cut in length.
+- **Read-only and bounded.** A plugin check must be read-only: it writes nothing to Beads, git or orch's state. It must also bound its own run time (pass a timeout to every subprocess or request). orch cannot interrupt a check that hangs, and a `BaseException` such as `SystemExit` is not contained (R-83 in [security/threat-model.md](security/threat-model.md), accepted).
+- **Older versions.** A plugin that calls `doctor.register` fails to import on a version without `beads_orch.doctor`. A plugin that must also run there guards the import:
+
+  ```python
+  try:
+      from beads_orch import doctor
+  except ImportError:  # older orch without `orch doctor`
+      doctor = None
+
+  if doctor is not None:
+      doctor.register(doctor.Check("remote-access", "repo", remote_access))
+  ```
+
 ### Hooks
 
 ```python
