@@ -8,11 +8,13 @@ import json
 import ntpath
 import os
 import re
+import shlex
 import shutil
 import stat
 import subprocess
 import sys
 import tempfile
+import uuid
 from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from pathlib import Path
@@ -20,7 +22,7 @@ from typing import NamedTuple
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
-from . import __version__, beads
+from . import __version__, beads, gitops
 from . import strategies as _strategies  # noqa: F401  (registers the strategies)
 from .config import Config, all_dbs, base_of, repo_path, role_tools, tool_strategy
 from .hooks import STRATEGIES
@@ -39,6 +41,12 @@ _ORCH_MAX = 20
 _ORCH_PROBES = 6
 _SHEBANG_BYTES = 512
 _DIRECT_URL_MAX = 10
+LIVE_PROMPT = "Reply with OK."
+LIVE_TIMEOUT = 120
+GATE_TIMEOUT_MAX = 600
+_GATE_FIELDS = ("test_command", "attempt_test_command", "gate_rerun")
+_ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+_PROGRAM_RE = re.compile(r"^[A-Za-z0-9_./+][A-Za-z0-9_./+-]{0,199}$")
 _NT = os.name == "nt"
 _UNC_PREFIXES = ("//", "\\\\", "/\\", "\\/")
 # a subset of \S{1,60}: version characters only, so no probe output can reach a Line
@@ -766,6 +774,96 @@ def _repo(ctx: Context) -> list[Result]:
     return [Result("ok", f"{path} on {base}")]
 
 
+def _first_program(command: str) -> str | None:
+    """The first program of a gate command, or None when it cannot be told safely."""
+    try:
+        tokens = shlex.split(command, posix=True)
+    except ValueError:
+        return None
+    while tokens and _ENV_ASSIGN_RE.match(tokens[0]):
+        tokens.pop(0)
+    if not tokens or not _PROGRAM_RE.match(tokens[0]):
+        return None
+    return tokens[0]
+
+
+def _gate(ctx: Context) -> list[Result]:
+    db = ctx.item
+    repo = ctx.cfg.repos[db]
+    parts: list[tuple[str, str, str]] = []
+    progs: list[str] = []
+    seen: set[str] = set()
+    for field in _GATE_FIELDS:
+        command = repo.get(field)
+        if not isinstance(command, str) or not command or command in seen:
+            continue
+        seen.add(command)
+        prog = _first_program(command)
+        if prog is None:
+            parts.append(("warn", f"cannot take the first program of {field}", ""))
+        elif prog not in progs:
+            progs.append(prog)
+    if not seen:
+        return [Result("ok", "no gate command configured")]
+    timeout = min(ctx.cfg.general.get("timeout_s", 3600), GATE_TIMEOUT_MAX)
+    found: list[str] = []
+    with tempfile.TemporaryDirectory(prefix="orch-doctor-gate-", ignore_cleanup_errors=True) as tmp:
+        for prog in progs:
+            rc, setup_failed = gitops.probe_gate(
+                db, tmp, f"command -v {shlex.quote(prog)} >/dev/null", timeout
+            )
+            if setup_failed:
+                parts.append(("fail", f"gate_setup failed (exit {rc})", ""))
+                break
+            if rc is None:
+                parts.append(("fail", "gate probe timed out", ""))
+                break
+            if rc != 0:
+                hint = f"install {prog} into the environment that gate_setup activates"
+                parts.append(("fail", f"{prog} not found after gate_setup", hint))
+            else:
+                found.append(prog)
+    if found:
+        parts.append(("ok", f"{', '.join(found)} found", ""))
+    worst = max((p[0] for p in parts), key=_RANK.__getitem__)
+    shown = [p for p in parts if p[0] != "ok"] or parts
+    message = ", ".join(p[1] for p in shown)
+    hint = next((p[2] for p in parts if p[2]), "")
+    return [Result(worst, message, hint if worst != "ok" else "")]
+
+
+def _live_word(s, stdout: str, stderr: str) -> str:
+    """`quota` or `network` when the strategy classifies the output so; never anything else."""
+    try:
+        failure = s.classify(stdout, stderr)
+    except Exception:  # noqa: BLE001 - a plugin strategy must not stop the check
+        return ""
+    cls = getattr(failure, "cls", None)
+    return cls if cls in ("quota", "network") else ""
+
+
+def _live(ctx: Context) -> list[Result]:
+    tool = ctx.item
+    s = STRATEGIES[tool_strategy(tool, ctx.cfg)]
+    cmd = list(ctx.cfg.tools[tool].get("cmd") or [])
+    argv = s.command(cmd, LIVE_PROMPT, session=str(uuid.uuid4()), resume=False)
+    with tempfile.TemporaryDirectory(prefix="orch-doctor-live-", ignore_cleanup_errors=True) as tmp:
+        try:
+            r = sh(argv, cwd=tmp, check=False, timeout=LIVE_TIMEOUT, extra_env=s.env(), group=True)
+        except subprocess.TimeoutExpired:
+            return [Result("fail", f"no answer in {LIVE_TIMEOUT} s")]
+        except OSError:
+            return [Result("fail", "no answer (could not start)")]
+    stdout, stderr = r.stdout or "", r.stderr or ""
+    word = _live_word(s, stdout, stderr)
+    extra = f", {word}" if word else ""
+    if r.returncode != 0:
+        return [Result("fail", f"no answer (exit {r.returncode}{extra})")]
+    if re.search(r"\bOK\b", stdout[:65536]):
+        return [Result("ok", "answered")]
+    return [Result("warn", f"ran but did not answer OK{f' ({word})' if word else ''}")]
+
+
 _BUILTINS: tuple[Check, ...] = (
     Check("python", "host", _python, needs_config=False, doc="Python is 3.11 or newer."),
     Check(
@@ -797,7 +895,21 @@ _BUILTINS: tuple[Check, ...] = (
     ),
     Check("repo", "repo", _repo, doc="Each repo path is a git work tree with its base branch."),
     Check("beads-db", "repo", _beads_db, doc="Each repo's Beads database lists issues."),
+    Check(
+        "gate",
+        "repo",
+        _gate,
+        flag="gate",
+        doc="Each repo's gate_setup runs and its gate programs are found (--gate).",
+    ),
     Check("tool", "tool", _tool, doc="Each tool is on PATH, with its version and login."),
+    Check(
+        "live",
+        "tool",
+        _live,
+        flag="live",
+        doc="Each tool answers one constant prompt (--live).",
+    ),
 )
 
 for _c in _BUILTINS:
