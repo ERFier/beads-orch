@@ -103,6 +103,18 @@ def open_issues(db):
     return [i for i in d if i.get("status") != "closed"]
 
 
+def all_issues(db: str) -> list[dict]:
+    """Every issue of the repo, closed ones included (`open_issues` without the status filter)."""
+    d = bd(db, "list", "--all", "--limit", "0", js=True)
+    if d is None:
+        raise RuntimeError(f"bd list --all in {db} returned no output")
+    if isinstance(d, dict):
+        d = d.get("issues", [])
+    if not isinstance(d, list) or not all(isinstance(i, dict) for i in d):
+        raise RuntimeError(f"bd list --all in {db} returned rows of an unexpected shape")
+    return d
+
+
 def find_backlog(db: str, title: str) -> list[dict]:
     """Open issues of db with exactly this title and the `backlog` label."""
     return [
