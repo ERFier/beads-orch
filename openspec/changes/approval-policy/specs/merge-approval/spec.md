@@ -1,0 +1,70 @@
+# Spec Delta
+
+## Purpose
+Defines how orch decides whether a merge into a repo's base branch needs a human: approval rules, a risk score with a threshold, the review summary for the human, and how the decision is shown.
+
+## ADDED Requirements
+
+### Requirement: Approval mode per repo
+`[repos.<db>] require_approval` SHALL accept `true` (every merge into the base branch waits for `orch approve`), `false` (no merge waits) and `"policy"` (the rules and the risk score decide). Any other value SHALL stop the configuration from loading with a message naming the key.
+
+#### Scenario: Existing config
+- **WHEN** an `orch.toml` sets `require_approval = true` or `false` and has no `approval` table
+- **THEN** merges behave exactly as before
+
+#### Scenario: Invalid mode
+- **WHEN** `require_approval = "sometimes"`
+- **THEN** `orch run` exits 2 with an error naming `require_approval`, before any `bd` write
+
+### Requirement: Policy settings
+With `"policy"`, the optional table `[repos.<db>.approval]` SHALL configure `threshold` (non-negative integer, default 40), `labels` (default `["security-sensitive"]`), `paths` (glob patterns, default none) and `max_diff_lines` (positive integer, default 400). Invalid values SHALL stop the configuration from loading with a message naming the key.
+
+#### Scenario: Defaults
+- **WHEN** `require_approval = "policy"` and no `approval` table exists
+- **THEN** the threshold is 40, the labels are `security-sensitive`, no path pattern is set and the diff limit is 400 lines
+
+### Requirement: Rules always need a human
+With `"policy"`, a merge into the base branch SHALL need a human when any of these holds: the ticket (or for a change merge, any ticket of the change) carries a configured label; the diff touches a path matching a configured pattern; the diff changes more than `max_diff_lines` lines; the diff touches the repo's ADR directory, security directory, schemas directory or `orch.toml`.
+
+#### Scenario: Security-sensitive ticket
+- **WHEN** a ticket labeled `security-sensitive` is approved by its review in a repo with `"policy"`
+- **THEN** it gets `ready-to-merge` and waits for `orch approve`, whatever its score
+
+#### Scenario: Small docs change
+- **WHEN** a ticket changes 12 lines in `README.md`, has no configured label, and its score is below the threshold
+- **THEN** it merges without waiting and the log names its score
+
+### Requirement: Risk score
+orch SHALL compute a risk score for every merge into the base branch from fixed, documented weights over: configured labels, configured paths, diff size, ADR/security/schema/config files, dependency manifests, review rounds, send-backs, flaky gates, and code changed without test changes. A merge SHALL need a human when its score is at or above `threshold`, in addition to the rules.
+
+#### Scenario: Rework raises the score
+- **WHEN** a ticket needed three review rounds and one send-back and its score reaches the threshold
+- **THEN** it waits for `orch approve` even though no rule matches
+
+### Requirement: The score uses only orch's own data
+The score and the rules SHALL use only labels, git diff statistics and orch state, never agent output.
+
+#### Scenario: Score is deterministic
+- **WHEN** the score of the same ticket is computed twice without changes in between
+- **THEN** both results are equal
+
+### Requirement: The decision is shown
+For every merge decided by the policy, orch SHALL log the score and whether it merges automatically or waits. `orch status` and the ready-to-merge notification SHALL show the score, the threshold, the matched rules and the three largest score contributors.
+
+#### Scenario: Waiting ticket
+- **WHEN** ticket `t` waits because of the rule on `docs/adr/` and a score of 55 with threshold 40
+- **THEN** `orch status` shows `t`, `score 55/40`, the matched rule and the top contributors
+
+### Requirement: A review summary for the human
+When a merge needs a human, orch SHALL run the `summary` role once for that merge and store its text with the ticket: what changed and why, and the biggest risk points, at most 4000 characters (longer text is cut with a note). `orch pending` SHALL show it and the notification SHALL include its first lines. The summary SHALL NOT influence the decision.
+
+#### Scenario: Summary for a waiting change
+- **WHEN** change `x` waits for approval
+- **THEN** `orch pending` shows the summary of `x` with its risk points
+
+### Requirement: A failed summary does not unblock
+When the summary run fails or no `summary` role is configured, the merge SHALL still wait for the human, and `orch pending` SHALL say that no summary is available.
+
+#### Scenario: Summary run fails
+- **WHEN** the summary agent run ends without a valid result
+- **THEN** the change still waits for `orch approve` and `orch pending` says that no summary is available
