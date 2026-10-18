@@ -6,6 +6,18 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.14.0] - 2026-10-18
+
+### Added
+
+- `orch doctor` checks whether orch can run on this host and workspace, `orch completion bash` prints a bash completion script, and every command and option now has help.
+
+### Fixed
+
+- A decision recorded from a question about a change's ticket now belongs to that change and merges into its integration branch, instead of conflicting with it on the base branch.
+- Orch status no longer re-reads every ticket without labels from bd, which made it take about a minute on a database of a few hundred tickets.
+
+
 ## [0.13.0] - 2026-10-17
 
 ### Added
