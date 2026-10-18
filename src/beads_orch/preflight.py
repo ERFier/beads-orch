@@ -18,10 +18,8 @@ _resolve_one = doctor.resolve_program
 def _run(cfg, only: tuple[str, ...]) -> list[str]:
     """Run the named built-in checks; log warnings and the gate-shell ok line, return fails."""
     failures: list[str] = []
-    if only == ("gate-shell",):  # needs the gate shell only, so a minimal cfg is enough
-        ctx = doctor.Context(cfg=cfg, config_error=None, repos=(), tools=())
-    else:
-        ctx = doctor.make_context(cfg)
+    # the two checks read only `cfg`, so skip make_context's lookups of the global repo list
+    ctx = doctor.Context(cfg=cfg, config_error=None, repos=(), tools=())
     for line in doctor.run(ctx, only=only):
         if line.status == "fail":
             failures.append(line.message)
