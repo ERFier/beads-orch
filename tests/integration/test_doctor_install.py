@@ -289,7 +289,17 @@ def test_req120_c_at_most_ten_direct_urls(tmp_path):
     assert len(doctor._editable_sources([tmp_path])) == 10
 
 
-@pytest.mark.parametrize("url", ["file://attacker/share", "https://example.com/x", "file://[bad"])
+@pytest.mark.parametrize(
+    "url",
+    [
+        "file://attacker/share",
+        "https://example.com/x",
+        "file://[bad",
+        "file:////attacker/share",
+        "file://localhost//attacker/share",
+        "file:///%5C%5Cattacker%5Cshare",
+    ],
+)
 def test_req120_d_foreign_urls_are_text_only(tmp_path, monkeypatch, url):
     _good(tmp_path / "bin")
     _editable(tmp_path, url)
