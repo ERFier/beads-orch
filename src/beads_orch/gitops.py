@@ -1076,8 +1076,8 @@ def merge_or_hold(db, i, s):
         held, decision = hold_for_approval(db, i, s)
         if held:
             return
-    decided = decided_tip(s, db, tid) if decision is not None else None
-    ok, why, kind = do_merge(db, tid, s, target, decided=decided)
+    extra = {"decided": decided_tip(s, db, tid)} if decision is not None else {}
+    ok, why, kind = do_merge(db, tid, s, target, **extra)
     if ok and decision is not None:
         log(f"{tid}: merged automatically, score {decision.score} < {decision.threshold}")
     elif not ok:
