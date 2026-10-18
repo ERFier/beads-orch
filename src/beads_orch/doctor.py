@@ -6,6 +6,7 @@ import dataclasses
 import os
 import re
 import subprocess
+import sys
 import tempfile
 from collections.abc import Callable, Collection
 from dataclasses import dataclass
@@ -13,13 +14,17 @@ from pathlib import Path
 from typing import NamedTuple
 
 from .config import Config, all_dbs, role_tools
-from .util import own_group, resolve
+from .util import own_group, resolve, sh
 
 STATUSES = ("ok", "warn", "fail")
 SCOPES = ("host", "repo", "tool")
 NAME_RE = re.compile(r"^[a-z][a-z0-9-]{0,39}$")
 _FLAGS = (None, "gate", "live")
 _INVALID = "check returned an invalid result"
+PROBE_TIMEOUT = 10
+_CONFIG_HINT = "fix orch.toml or pass --config"
+_PROBE_BYTES = 64 * 1024
+VERSION_RE = re.compile(r"(?<![\w.])v?(\d{1,4}\.\d{1,4}(?:\.\d{1,6})?(?:[-+][0-9A-Za-z.-]{1,40})?)")
 
 
 class Result(NamedTuple):
@@ -260,7 +265,69 @@ def _gate_shell(ctx: Context) -> list[Result]:
     ]
 
 
+def version_of(text: str) -> str | None:
+    """The first version number in `text`, cut to 60 characters, else None."""
+    m = VERSION_RE.search(text)
+    return m.group(1)[:60] if m else None
+
+
+def _probe(argv: list[str], extra_env: dict[str, str] | None = None) -> tuple[int | None, str, str]:
+    """Run a fixed argv with a timeout and tree kill; (returncode, stdout, stderr) bounded.
+
+    A timeout gives `(None, "", "")`; a missing program raises FileNotFoundError/OSError.
+    """
+    try:
+        r = sh(
+            argv,
+            cwd=tempfile.gettempdir(),
+            check=False,
+            timeout=PROBE_TIMEOUT,
+            extra_env=extra_env,
+            group=True,
+        )
+    except subprocess.TimeoutExpired:
+        return None, "", ""
+    return r.returncode, (r.stdout or "")[:_PROBE_BYTES], (r.stderr or "")[:_PROBE_BYTES]
+
+
+def _python(ctx: Context) -> list[Result]:
+    v = sys.version_info
+    if v < (3, 11):
+        return [
+            Result(
+                "fail",
+                f"Python {v[0]}.{v[1]}.{v[2]} is too old",
+                "install Python 3.11 or newer",
+            )
+        ]
+    return [Result("ok", f"Python {v[0]}.{v[1]}.{v[2]} ({sys.executable})")]
+
+
+def _config(ctx: Context) -> list[Result]:
+    if ctx.cfg is None or ctx.config_error:
+        return [Result("fail", ctx.config_error or "configuration did not load", _CONFIG_HINT)]
+    return [Result("ok", str(ctx.cfg.path))]
+
+
+def _git(ctx: Context) -> list[Result]:
+    try:
+        code, out, err = _probe(["git", "--version"])
+    except OSError:
+        return [Result("fail", "git not found on PATH", "install git or add it to PATH")]
+    if code is None:
+        return [Result("warn", "git --version timed out")]
+    if code != 0:
+        return [Result("fail", f"git --version exited with {code}", "check the git installation")]
+    v = version_of(out) or version_of(err)
+    if v is None:
+        return [Result("warn", "git version not recognised")]
+    return [Result("ok", f"git {v}")]
+
+
 _BUILTINS: tuple[Check, ...] = (
+    Check("python", "host", _python, needs_config=False, doc="Python is 3.11 or newer."),
+    Check("config", "host", _config, needs_config=False, doc="The configuration loads."),
+    Check("git", "host", _git, needs_config=False, doc="git runs and reports a version."),
     Check("programs", "host", _programs, doc="Programs the roles and repos need are on PATH."),
     Check("gate-shell", "host", _gate_shell, doc="The gate shell exists and keeps its cwd."),
 )

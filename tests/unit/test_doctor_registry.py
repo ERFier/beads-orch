@@ -378,3 +378,33 @@ def test_req118_d_tool_item_and_long_label_item_are_cleaned_and_cut():
     got = run(ctx(tools=("t\x1b]0;x\x07", "k" * 500)))
     assert got[0].label == "t:t?]0;x?"
     assert got[1].label == "t:" + "k" * 100
+
+
+def test_python_check_ok_and_fail(monkeypatch):
+    import sys
+
+    (ok,) = doctor._python(ctx())
+    assert ok.status == "ok"
+    assert ok.message.startswith("Python ") and sys.executable in ok.message
+    monkeypatch.setattr(sys, "version_info", (3, 10, 0))
+    (bad,) = doctor._python(ctx())
+    assert bad.status == "fail" and bad.hint == "install Python 3.11 or newer"
+
+
+def test_config_check_fail_and_ok():
+    (bad,) = doctor._config(make_context(None, "boom"))
+    assert bad == Result("fail", "boom", "fix orch.toml or pass --config")
+    (bare,) = doctor._config(make_context(None))
+    assert bare.status == "fail" and bare.hint == "fix orch.toml or pass --config"
+    cfg = Config()
+    cfg.path = "/x/orch.toml"
+    (ok,) = doctor._config(Context(cfg=cfg, config_error=None, repos=(), tools=()))
+    assert ok == Result("ok", "/x/orch.toml")
+
+
+def test_builtins_order_and_flags():
+    names = [c.name for c in doctor._BUILTINS]
+    assert names[:3] == ["python", "config", "git"]
+    by = {c.name: c for c in doctor._BUILTINS}
+    assert not any(by[n].needs_config for n in ("python", "config", "git"))
+    assert all(by[n].doc for n in ("python", "config", "git"))
