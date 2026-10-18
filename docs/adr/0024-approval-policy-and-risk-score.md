@@ -1,6 +1,6 @@
 # ADR-0024: Approval policy, risk score and the review summary
 
-Status: Accepted · Date: 2026-10-18 · Builds on ADR-0004 (stdlib-only runtime package), ADR-0013 (gate reuse, rerun, flaky records), ADR-0015/ADR-0016 (strategies, failure classes, tool lists), ADR-0018 (send-backs), ADR-0019 (integration branches, change merge, `merge_into`), ADR-0022 (run journal)
+Status: Accepted · Date: 2026-10-18 · Amended: 2026-10-18 (sticky policy labels, the decided head; see the Amendment section at the end) · Builds on ADR-0004 (stdlib-only runtime package), ADR-0013 (gate reuse, rerun, flaky records), ADR-0015/ADR-0016 (strategies, failure classes, tool lists), ADR-0018 (send-backs), ADR-0019 (integration branches, change merge, `merge_into`), ADR-0022 (run journal)
 
 ## Context
 
@@ -604,3 +604,136 @@ These tickets are `security-sensitive`:
 6. **This repo** stays at `require_approval = false` until the user decides (2026-10-17).
 7. **Rollback:** set `true` or `false` again. Older versions ignore the state fields `approval`, `approval_summary` and `flaky_gates`, but reject nothing: an older version reading `"policy"` treats it as `true` (truthy), which is the safe direction. `[roles.summary]` with `kind = "summary"` loads on older versions and is never dispatched.
 8. Not BREAKING for result files. BREAKING (behaviour) for `orch.toml` only for `require_approval` values other than `true`, `false` and `"policy"`.
+
+## Amendment 2026-10-18: sticky policy labels (REQ-131 (c)) and the decided head (REQ-130)
+
+The threat model of the approval-policy change (`docs/security/threat-model.md`, AP7/R-87 and AP13/R-89) proposed two mitigations beyond this ADR. The human adopted both (beads-orch-aauo.2 `new_mitigations`, planned in beads-orch-aauo.4). The change is not released yet (branch `feature/approval-policy`), so this ADR is amended instead of superseded. Decisions 1–8 above stay in force except where this section adds to them. A planner cuts tickets from this section alone.
+
+### A1. The state field `policy_labels_seen`
+
+- **Where:** the ticket entry `s["tickets"][key(db, tid)]`, key `"policy_labels_seen"`, next to `approval`, `approval_summary` and `flaky_gates`.
+- **Shape:** a sorted list of distinct `str`, e.g. `["security-sensitive"]`. Writers add only names that are in `approval.policy(db).labels` at the time of writing.
+- **Meaning:** policy labels that orch has seen on this ticket in Beads, at a run snapshot or at a decision, in a `"policy"` repo. The list only grows (A4).
+- **Reading** (`approval._seen(entry: object) -> frozenset[str]`): a missing entry, a non-dict entry, a value that is not a `list`, or a list with any element that is not a `str` counts as **empty** (the whole value, as for Decision 6's shape rule). A valid list is read as is. Matching against the configured labels happens in `decide`, as for Beads labels, so a name later removed from `[repos.<db>.approval] labels` stops counting, and counts again if it is configured again.
+- **Older versions** ignore the key. `state.tstate` defaults are unchanged; the key is created only by `note_seen` (A2).
+- **No other new contract:** no `orch.toml` key, result-file field, event, kind, prompt placeholder, command or flag.
+
+### A2. Writers
+
+One writer function in `approval.py`:
+
+```python
+def note_seen(s: dict, db: str, tid: str, names: Iterable[str]) -> bool:
+    """Add the configured policy labels among `names` to the ticket's policy_labels_seen."""
+```
+
+- Returns `False` and touches nothing when `mode(db) != "policy"`, or when `set(names) & set(policy(db).labels)` is empty. So it never creates a ticket entry without a label to record, and repos with `true` or `false` never get the key.
+- Otherwise it calls `tstate(s, db, tid)`, computes `new = sorted(_seen(entry) | wanted)`, writes `entry["policy_labels_seen"] = new` only when `new` differs from the stored value (an invalid stored value is replaced), and returns whether it wrote.
+- It never raises for a valid `s`. It runs no subprocess and calls no `bd`.
+
+It is called in two places:
+
+1. **At the run snapshot.** `agents.run_agent` gets a new keyword-only parameter `s: dict | None = None`. Right after `snapshot = guarded_state(issue(db, tid), keep_role_labels, db)` succeeds, and when `s is not None`, it calls `approval.note_seen(s, db, tid, snapshot[2])`. `snapshot[2]` already holds the policy labels in a `"policy"` repo (Decision 8). A failed snapshot records nothing. The free continuation run reuses the same snapshot and records nothing more. Every caller in `kinds.py` passes its `s`: `process_work`, `process_review`, `process_answer`, `_process_meta` (plan, replan) and `_run_summary`. The record reaches disk with the processor's next `save_state`, which merges per ticket entry.
+2. **At each decision.** `approval.inputs` keeps the rule "`inputs` never creates a ticket entry". It reads and returns what it saw (A3). `approval.evaluate` writes: after `inputs` succeeded, and before it stores or returns the decision, it calls `note_seen(s, db, t, names)` for every `(t, names)` in `inp.observed`. These are all tickets of the unit: the ticket, or for a change the epic and its tickets of Decision 5, closed ones included. This runs for automatic and human decisions. The shortcuts that return a stored human decision without calling `inputs` (`sticky=True`, or the same fingerprint) and the `InputsError` path record nothing. They already hold the unit.
+
+Tickets of an integration change are recorded at their own run snapshots, because they merge into the integration branch without a decision (Decision 5), and again at the epic's decision.
+
+### A3. Reader, rule text and display
+
+`Inputs` gets two fields with defaults, so existing constructions stay valid:
+
+```python
+@dataclass(frozen=True)
+class Inputs:
+    ...  # tip, merge_base, labels, files, review_rounds, sendbacks, flaky as before
+    seen_only: frozenset[str] = frozenset()  # seen names that no unit ticket carries in Beads now
+    # (ticket, its sorted policy labels in Beads now), tickets without any omitted
+    observed: tuple[tuple[str, tuple[str, ...]], ...] = ()
+```
+
+`inputs(db, unit, s)` step 3 and step 4 become:
+
+- `beads_names`: the Beads labels as today (`bd show` for a ticket, `all_issues` rows for a change), also kept per ticket.
+- `seen_names`: the union of `_seen(entry)` over the entries of `unit.tickets` that step 4 already reads.
+- `labels = beads_names | seen_names` and `seen_only = seen_names - beads_names`.
+- `observed`: for each id in `unit.tickets` order, `(id, tuple(sorted(<its Beads labels> & set(policy(db).labels))))`, omitting ids with an empty tuple.
+
+`decide` stays pure. Each matched configured label is printed once, sorted by name as before:
+
+- `label:<name>` when a unit ticket carries it in Beads now;
+- `label:<name> (seen)` when it is in `inputs.seen_only`.
+
+The rule kind is still `label` (the text before the first `:`), and `RULES` and `FACTORS` are unchanged. The `labels` factor gives 40 points once, from either source. `decision_text`, the log lines (Decision 6), `orch status`, `orch pending` and the notification (Decision 7) show the rule string unchanged, so an operator sees `rules: label:security-sensitive (seen)` and knows that the label is no longer in Beads. No display code changes; `clean` already covers the text. Example log line: `<epic>: ready to merge, waiting for approval (score 40/40; rules: label:security-sensitive (seen))`.
+
+Decision 8 is extended by one input: **orch's own record of labels it read from Beads**. It is still no agent output: the seen list holds only configured label names that orch read from Beads, and only orch writes it.
+
+### A4. Removal: none, the human approves
+
+No command, flag, config key or event removes a seen label. "A human removes them through orch" is `orch approve <unit>`: Decision 3 already lets it merge a `ready-to-merge` unit whatever the stored decision says. The list is never shrunk automatically, and closed tickets keep it.
+
+Operator-visible consequences, documented in `docs/extending.md` (A7):
+
+- A policy label that a planner set by mistake and someone removed in Beads keeps holding every later decision of every unit that contains that ticket: the ticket after each rework (new tip), and the change epic. Each such unit waits with `label:<name> (seen)` until `orch approve`.
+- Removing the name from `[repos.<db>.approval] labels` stops it counting for all tickets of the repo (a policy change, which Decision 3 re-decides by fingerprint). Configuring it again restores the old records.
+- Switching a repo to `true` or `false` leaves the lists in state, unused. Switching back to `"policy"` makes them count again.
+- Editing `.orchestra/state.json` by hand is not a supported way to remove a record.
+
+### A5. Interaction with the fingerprint (Decision 3)
+
+The seen lists are **not** part of `fingerprint`. A seen record never needs a new decision for correctness:
+
+- An **automatic** decision is never reused. Since beads-orch-aauo.12, `evaluate` recomputes it on every call, as the docstring says ("an automatic one is always recomputed", REQ-129 (c)). A label seen after an automatic decision therefore counts at the next `merge_or_hold` or `_merge_pending_ready` pass, and the REQ-130 check (A6) stops the merge of a head that was decided before.
+- A **human** decision is reused by fingerprint or `sticky`. A seen label can only add a rule, so the reused decision is not wrong. Only its rule text can lack the new `(seen)` entry until the next tip.
+
+**Invariant for later changes:** whoever makes `evaluate` reuse an automatic decision must add a digest of the unit's seen lists (and of the Beads labels) to the fingerprint in the same change. The unit test of A8 pins today's behaviour.
+
+A forged or corrupted `policy_labels_seen` can only add configured labels, so it can only make a decision stricter. That matches the REQ-129 (c) stance for `state.json`.
+
+### A6. Decision 3 note: an automatic merge merges only the decided head (REQ-130)
+
+Decision 3's `merge_or_hold` and `_merge_pending_ready` pseudo-code is extended as implemented by beads-orch-aauo.24:
+
+- `do_merge(db, tid, s, target=None, *, decided: str | None = None)` and `_merge_change(db, tid, s, epic_issue, k, rec, decided: str | None = None)`.
+- `merge_or_hold` and `loop._merge_pending_ready` pass `decided=gitops.decided_tip(s, db, tid)` when they go on to merge because a `"policy"` decision has `human is False`. `decided_tip` is the stored entry's `fingerprint["tip"]`, or `""` without a valid entry, which accepts no head (fail closed).
+- With `decided` set, the accepted heads are `{decided}`, plus the merge commit that this call's own `ensure_base` (ticket) or `sync_integration` (change) created when it returned `merged`. Such a commit must have exactly two parents: the first in the accepted set, and the second reachable from `refs/heads/<base>` (`gitops._base_merge_on`). The head pinned before the merge gate must be accepted. Otherwise the call returns `(False, "<branch> moved after the approval decision; it is decided again.", "moved")` before the gate and without `merge_into`. `route_merge_failure` keeps `ready-to-merge`, and the next `_merge_pending_ready` pass decides afresh on the new head. That fresh `evaluate` is REQ-130 (a)'s third case, "a head a fresh evaluation clears". `do_merge` never calls `evaluate` itself.
+- The existing pin check between the gate and `merge_into` (REQ-101, REQ-106 (d)) stays.
+- `orch approve` passes nothing (`decided=None`). The human's merge is not bound, as before. `merge_into` and ADR-0019 are unchanged; ADR-0019 is not amended.
+
+### A7. Migration and documentation
+
+- **Workspaces with `true` or `false`:** nothing changes. `note_seen` writes nothing, `guarded_state` is unchanged (REQ-131 (b)), and no state key appears.
+- **`"policy"` repos:** start with empty lists. Labels present in Beads count as before. A label counts after its removal only if orch saw it at a run snapshot or a decision after this change is deployed.
+- **Rollback:** older versions ignore `policy_labels_seen`.
+- Not BREAKING for `orch.toml` or result files. No template `orch.toml` key and no `tests/fakes` change: the fake agent's `FAKE_HOOK` already lets a test remove labels with the fake `bd`.
+- **`docs/architecture.md`:**
+  - a State row: `Seen policy labels, policy_labels_seen per ticket: sorted configured approval labels orch read from Beads at a run snapshot or a decision; they count for every later decision of a unit containing the ticket, never shrink, read only after a shape check | .orchestra/state.json; older versions ignore it`;
+  - the "Approval policy" security-model line gains: "Policy labels that orch has seen on a ticket keep counting after a removal in Beads (`label:<name> (seen)`); only `orch approve` overrides them."
+- **`docs/extending.md`, merge-approval section:** after the label caveat paragraph: "orch remembers the configured labels it has seen on a ticket, at each agent run and each decision. A label removed in Beads afterwards still counts and shows as `label:<name> (seen)`, for the ticket and for its change. There is no command to forget it: approve such a unit with `orch approve`, or remove the name from `labels`." The template comment of `[repos.<db>.approval]` (`templates/orch.toml`, `templates/orch-workspace.toml`) gains one line: `# labels orch has seen on a ticket keep counting after removal; orch approve overrides`.
+- **Changelog:** extend `changelog.d/+approval-policy.added.md` by one sentence on sticky policy labels. No new fragment.
+- The threat model (REQ-131 (c), R-87 status, the REQ mapping and the test wording `label:security-sensitive (seen)`) is updated by the security-arch ticket that follows. It is not part of the implementation ticket.
+
+### A8. Implementation guidance
+
+One implementation ticket, `security-sensitive` (it touches the merge decision, the guarded agent-run path and state read back into a decision), plus the docs ticket.
+
+| File | Change |
+|---|---|
+| `src/beads_orch/approval.py` | `_seen(entry) -> frozenset[str]`; `note_seen(s, db, tid, names) -> bool` (A2); `Inputs.seen_only`, `Inputs.observed` and their computation in `inputs` (A3); `decide` prints `label:<name> (seen)` (A3); `evaluate` calls `note_seen` for `inp.observed` after `inputs` succeeds (A2). imports `Iterable` from `collections.abc` |
+| `src/beads_orch/agents.py` | `run_agent(..., s: dict \| None = None)`; `note_seen` after the snapshot (A2) |
+| `src/beads_orch/kinds.py` | the five `run_agent` calls pass `s=s` |
+| `docs/architecture.md`, `docs/extending.md`, `src/beads_orch/templates/orch.toml`, `src/beads_orch/templates/orch-workspace.toml`, `changelog.d/+approval-policy.added.md` | A7 (docs ticket; may be the same ticket if the planner prefers) |
+
+**Proving tests:**
+
+| Tier | File | Proves |
+|---|---|---|
+| unit | `tests/unit/test_approval_seen.py` (new) | `_seen` gives empty for `None`, a non-dict, `"x"`, `["a", 1]`, and the set for `["a", "b"]`; `note_seen` in mode `false`/`true` writes nothing and creates no entry; in `"policy"` it writes only configured names, sorted, as a union with the old list, never removes, replaces an invalid value, creates no entry for unconfigured names only, and returns whether it wrote |
+| unit | `tests/unit/test_approval_decide.py` | `Inputs(labels={"security-sensitive"}, seen_only={"security-sensitive"}, …)` gives the rule `label:security-sensitive (seen)` and `labels` 40; a name in both Beads and the seen list prints `label:<name>`; an unconfigured seen name matches nothing; `RULES`/`FACTORS` unchanged |
+| integration | `tests/integration/test_approval_inputs.py` | `evaluate` on a ticket carrying `security-sensitive` writes `policy_labels_seen == ["security-sensitive"]`; after the label is removed in the fake `bd` and a new commit lands on the branch, `evaluate` decides human with `label:security-sensitive (seen)`; a clean change decision writes no key and creates no entry for its tickets; with a stored automatic decision and an unchanged tip, a seen list added afterwards makes the next `evaluate` human (A5 invariant) |
+| e2e | `tests/e2e/test_req_approval_policy.py` (`test_req131_c_…`) | `"policy"` repo, a change with members A (`security-sensitive`, higher priority, so it runs first) and B whose `FAKE_HOOK` runs `bd label remove A security-sensitive`: the label is gone from A in Beads, the epic's stored decision has `label:security-sensitive (seen)`, the epic waits with `ready-to-merge`, and `orch approve <epic>` merges it; the same flow with `require_approval = false` merges and no ticket entry has `policy_labels_seen` |
+
+TEST line for the implementation ticket: `python -m pytest -q tests/unit/test_approval_seen.py tests/unit/test_approval_decide.py tests/integration/test_approval_inputs.py tests/e2e/test_req_approval_policy.py`. The docs ticket has no `TEST:` line.
+
+**Error paths:** `note_seen` cannot fail for a valid state dict. A failed snapshot or an `InputsError` records nothing (the unit is held anyway in the second case). An invalid stored value reads as empty and is overwritten by the next write.
+
+**Residual risk (for the threat model):** a policy label removed before orch first sees it is never recorded. This covers a label that the planner never set, and a label removed from a ticket that has not run and is not part of a decided unit yet. R-87's planner case remains, as the threat model expects. `paths` stays the control for code that must always be seen (REQ-131 (d)).
