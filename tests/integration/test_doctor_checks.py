@@ -72,6 +72,27 @@ def test_git_timeout_warns(tmp_path, monkeypatch):
     assert (r.status, r.message) == ("warn", "git --version timed out")
 
 
+def test_req120_e_huge_version_output_only_the_version_is_used(tmp_path, monkeypatch):
+    _fake_git(
+        tmp_path,
+        monkeypatch,
+        "echo 'git version 2.40.0'\n/usr/bin/head -c 1048576 /dev/zero | /usr/bin/tr '\\0' 'x'",
+    )
+    (r,) = _git_check()
+    assert (r.status, r.message) == ("ok", "git 2.40.0")
+    assert "xxxx" not in f"{r.message} {r.hint}"
+
+
+def test_req120_e_version_beyond_the_first_64_kib_is_not_read(tmp_path, monkeypatch):
+    _fake_git(
+        tmp_path,
+        monkeypatch,
+        "/usr/bin/head -c 70000 /dev/zero | /usr/bin/tr '\\0' 'x'\necho\necho 'git version 2.40.0'",
+    )
+    (r,) = _git_check()
+    assert r.message == "git version not recognised"
+
+
 def _ctx(workspace):
     ws = workspace()
     C.load(ws.sys / "orch.toml")
