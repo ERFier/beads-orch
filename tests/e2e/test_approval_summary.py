@@ -121,6 +121,22 @@ def test_a_moved_branch_tip_gets_a_new_decision_and_one_new_summary(workspace, t
     assert _summary_dirs(ws) == []
 
 
+def test_console_notification_indents_every_summary_line(workspace):
+    ws = workspace()
+    toml = ws.sys / "orch.toml"
+    text = toml.read_text(encoding="utf-8")
+    text = text.replace("require_approval = true\n", 'require_approval = "policy"\n', 1)
+    toml.write_text(text + SUMMARY_ROLE, encoding="utf-8")
+    _git(ws, "add", ".", repo="sys")
+    _git(ws, "commit", "-qm", "Policy", repo="sys")
+    tid = _ticket(ws, "Update readme", SENSITIVE)
+    out = _passes(ws, 5)
+    lines = out.splitlines()
+    assert any(x.startswith("    Risk: none found") for x in lines)
+    assert not any(x.startswith(("Changed:", "Risk:", "Third line")) for x in lines)
+    assert f"    \u2192 orch approve {tid}" in lines
+
+
 def test_mode_true_runs_no_summary(workspace, tmp_path):
     ws, _ = _ws(workspace, tmp_path, approval="true", table=SUMMARY_ROLE)
     tid = _ticket(ws, "Update readme")
@@ -174,6 +190,6 @@ def test_req19_an_install_change_during_a_summary_stops_the_loop(workspace, tmp_
     out = _passes(ws, 5)
     assert f"installation changed during run of {tid}" in out
     labels = ws.issues(REPO)[tid]["labels"]
-    assert "needs-human" in labels and "ready-to-merge" in labels
+    assert "needs-human" not in labels and "ready-to-merge" in labels
     assert _summary(ws, tid)["status"] == "failed"
     assert _summary_dirs(ws) == []

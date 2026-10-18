@@ -440,9 +440,8 @@ def _summarize_waiting(s, stop, halt=None):
         if waiting:
             try:
                 kinds.summarize(db, tid, s)
-            except InstallChanged as e:  # REQ-19: as for a ticket run
+            except InstallChanged as e:  # REQ-19: stop the loop, keep the unit as it is
                 log(str(e))
-                kinds.needs_human(db, tid, str(e))
                 save_state(s)
                 if halt is not None:
                     halt()

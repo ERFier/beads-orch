@@ -928,16 +928,16 @@ def hold_for_approval(
             notify(f"{tid} ({db}): {i.get('title', '')}\n→ orch approve {tid}", "Ready to merge")
         log(f"{tid}: ready to merge, waiting for approval")
     elif new:
-        status = _record_summary(db, tid, s)
+        status, reason = _record_summary(db, tid, s)
         if status == "skipped":
-            log(f"{tid}: summary skipped: {tstate(s, db, tid)['approval_summary']['reason']}")
+            log(f"{tid}: summary skipped: {reason}")
         if status != "pending":
             notify_ready(db, i, s)
         log(f"{tid}: ready to merge, waiting for approval ({_why(decision)})")
     return True, decision
 
 
-def _record_summary(db: str, tid: str, s: dict) -> str:
+def _record_summary(db: str, tid: str, s: dict) -> tuple[str, str | None]:
     """Set the unit's `approval_summary` for a new "human" decision (ADR-0024 Decision 4)."""
     entry = approval.stored(s, db, tid)
     fp = entry.get("fingerprint") if entry else None
@@ -950,7 +950,7 @@ def _record_summary(db: str, tid: str, s: dict) -> str:
     elif not approval._OBJECT_ID.match(tip):
         status, reason = "skipped", "no commit to summarize"
     elif isinstance(old, dict) and old.get("status") == "done" and old.get("tip") == tip:
-        return "done"
+        return "done", None
     else:
         status, reason = "pending", None
     st["approval_summary"] = {
@@ -961,7 +961,7 @@ def _record_summary(db: str, tid: str, s: dict) -> str:
         "tool": None,
         "at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
-    return status
+    return status, reason
 
 
 def notify_ready(db: str, i: dict, s: dict) -> None:
