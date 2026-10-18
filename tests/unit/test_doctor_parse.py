@@ -132,3 +132,22 @@ def test_req120_a_orch_exe_is_looked_up_only_on_windows(tmp_path, monkeypatch):
     assert doctor._orch_candidates(str(d)) == [d / "orch.exe"]
     (d / "orch.exe").unlink()
     assert doctor._orch_candidates(str(d)) == []
+
+
+@pytest.mark.parametrize(
+    ("command", "want"),
+    [
+        ("ruff check . && ruff format --check .", "ruff"),
+        ("FOO=1 pytest -q", "pytest"),
+        ("python -m pytest", "python"),
+        ('a "b', None),
+        ("$(x)", None),
+        ("-x y", None),
+        ("FOO=1", None),
+        ("", None),
+    ],
+)
+def test_first_program(command, want):
+    from beads_orch.doctor import _first_program
+
+    assert _first_program(command) == want
