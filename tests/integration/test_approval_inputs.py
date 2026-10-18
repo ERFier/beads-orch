@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import subprocess
 
 import pytest
@@ -265,3 +266,74 @@ def test_bd_returning_nothing_or_odd_rows_is_bd_failed(env, monkeypatch):
     monkeypatch.setattr(approval, "all_issues", lambda db: [{"id": "other", "labels": []}])
     with pytest.raises(InputsError, match="^bd failed$"):
         approval.inputs(DB, change, {})
+
+
+def _policy_unit(env, labels, state_entry=None):
+    ws, repo = env
+    C.repos[DB]["require_approval"] = "policy"
+    tid = new_ticket(ws, "t", labels)
+    g(repo, "branch", "feature/t", "develop")
+    unit = Unit(DB, tid, "ticket", "feature/t", (tid,))
+    s = {} if state_entry is None else {"tickets": {key(DB, tid): state_entry}}
+    return tid, unit, s
+
+
+def test_observed_from_beads_labels(env):
+    tid, unit, s = _policy_unit(env, "security-sensitive,x")
+    got = approval.inputs(DB, unit, s)
+    assert got.labels == {"security-sensitive", "x"}
+    assert got.seen_only == frozenset()
+    assert got.observed == ((tid, ("security-sensitive",)),)
+    assert s == {}
+
+
+def test_seen_only_when_beads_lacks_the_label(env):
+    tid, unit, s = _policy_unit(env, "", {"policy_labels_seen": ["security-sensitive"]})
+    got = approval.inputs(DB, unit, s)
+    assert "security-sensitive" in got.labels
+    assert got.seen_only == {"security-sensitive"}
+    assert got.observed == ()
+
+
+@pytest.mark.parametrize(
+    "bad",
+    ["security-sensitive", ["security-sensitive", 1], {"security-sensitive": True}, None],
+)
+def test_malformed_seen_never_counts_fewer_labels(env, bad):
+    tid, unit, s = _policy_unit(env, "security-sensitive", {"policy_labels_seen": bad})
+    got = approval.inputs(DB, unit, s)
+    assert "security-sensitive" in got.labels
+    assert got.seen_only == frozenset()
+
+
+def test_change_observed_per_ticket(env):
+    ws, repo = env
+    C.repos[DB]["require_approval"] = "policy"
+    epic = new_ticket(ws, "epic")
+    a = new_ticket(ws, "a")
+    b = new_ticket(ws, "b", "security-sensitive")
+    g(repo, "branch", "change/e", "develop")
+    unit = Unit(DB, epic, "change", "change/e", (epic, a, b))
+    s = {"tickets": {key(DB, a): {"policy_labels_seen": ["security-sensitive"]}}}
+    before = copy.deepcopy(s)
+    got = approval.inputs(DB, unit, s)
+    assert got.observed == ((b, ("security-sensitive",)),)
+    assert got.seen_only == frozenset()
+    assert s == before
+
+
+def test_inputs_writes_no_state(env):
+    tid, unit, _ = _policy_unit(env, "security-sensitive")
+    for s in ({}, {"tickets": []}, {"tickets": {}}):
+        before = copy.deepcopy(s)
+        approval.inputs(DB, unit, s)
+        assert s == before
+    s = {}
+    approval.inputs(DB, unit, s)
+    assert "tickets" not in s
+
+
+def test_inputs_new_fields_have_defaults():
+    got = approval.Inputs("t", "m", frozenset(), (), 0, 0, False)
+    assert got.seen_only == frozenset()
+    assert got.observed == ()
