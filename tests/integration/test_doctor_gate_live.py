@@ -211,3 +211,34 @@ def test_req122_e_no_state_or_journal_written(app, monkeypatch, tmp_path):
     after = sorted(p.name for p in C.data.glob("*")) if C.data.exists() else []
     assert after == before
     assert not (C.data / "runs.jsonl").exists() and not (C.data / "state.json").exists()
+
+
+def _cli(app, monkeypatch, tmp_path, *args):
+    import subprocess
+    import sys
+
+    log = tmp_path / "cli-live.log"
+    monkeypatch.setenv("FAKE_LIVE_LOG", str(log))
+    monkeypatch.setenv("ORCH_AGENT_CONFIG", str(app / "orch.toml"))
+    r = subprocess.run(
+        [sys.executable, "-m", "beads_orch", "doctor", *args],
+        cwd=app,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    return r, log
+
+
+@pytest.mark.parametrize("flag", ["--gate", "--live"])
+def test_doctor_flags_are_refused_inside_an_agent_run(app, monkeypatch, tmp_path, flag):
+    r, log = _cli(app, monkeypatch, tmp_path, flag)
+    assert r.returncode == 2
+    assert "orch doctor: dispatcher commands are not available inside an agent run" in r.stderr
+    assert r.stdout == "" and not log.exists()
+
+
+def test_plain_doctor_runs_inside_an_agent_run(app, monkeypatch, tmp_path):
+    r, log = _cli(app, monkeypatch, tmp_path)
+    assert "doctor: " in r.stdout.splitlines()[-1]
+    assert "not available" not in r.stderr and not log.exists()
