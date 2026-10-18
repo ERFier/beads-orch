@@ -6,15 +6,18 @@ Standard library only. The functions here are pure: no I/O, no processes, no age
 from __future__ import annotations
 
 import fnmatch
+import hashlib
 import json
 import re
 import subprocess
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+from datetime import UTC, datetime
 from pathlib import PurePosixPath
 from typing import Literal
 
 from .beads import all_issues, bd, labels
 from .config import APPROVAL_DEFAULTS, C, base_of, key, repo_path
+from .state import tstate
 from .util import git
 
 Mode = bool | Literal["policy"]
@@ -246,15 +249,20 @@ def _git_out(db: str, reason: str, *args: str) -> str:
     return r.stdout
 
 
+def _tip(db: str, branch: str) -> str:
+    """The commit of refs/heads/<branch>, or an InputsError."""
+    tip = _git_out(
+        db, f"branch {branch} not found", "rev-parse", "--verify", f"refs/heads/{branch}^{{commit}}"
+    ).strip()
+    if not _OBJECT_ID.match(tip):
+        raise InputsError(f"branch {branch} not found")
+    return tip
+
+
 def inputs(db: str, unit: Unit, s: dict) -> Inputs:
     """Gather the decision inputs of ADR-0024 Decision 2 from orch's own data only."""
     base = base_of(db)
-    tip = _git_out(
-        db, f"branch {unit.branch} not found", "rev-parse", "--verify",
-        f"refs/heads/{unit.branch}^{{commit}}",
-    ).strip()  # fmt: skip
-    if not _OBJECT_ID.match(tip):
-        raise InputsError(f"branch {unit.branch} not found")
+    tip = _tip(db, unit.branch)
     merge_base = _git_out(
         db, "git merge-base failed", "merge-base", f"refs/heads/{base}", tip
     ).strip()
@@ -421,3 +429,123 @@ def decide(inputs: Inputs, cfg: Policy) -> Decision:
         rules=tuple(rules),
         contributions=tuple(contributions),
     )
+
+
+def fingerprint(tip: str, cfg: Policy) -> dict:
+    """What a stored decision was made for: the branch tip and the policy in force."""
+    blob = json.dumps(asdict(cfg), sort_keys=True).encode()
+    return {"tip": tip, "config": hashlib.sha256(blob).hexdigest()[:16]}
+
+
+def _is_int(v: object) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def _valid(e: object) -> bool:
+    if not isinstance(e, dict) or not _is_int(e.get("v")) or e["v"] != 1:
+        return False
+    fp = e.get("fingerprint")
+    rules, contribs = e.get("rules"), e.get("contributions")
+    return (
+        isinstance(e.get("human"), bool)
+        and (e.get("score") is None or _is_int(e["score"]))
+        and _is_int(e.get("threshold"))
+        and isinstance(rules, list)
+        and all(isinstance(r, str) for r in rules)
+        and isinstance(contribs, list)
+        and all(
+            isinstance(c, (list, tuple)) and len(c) == 2 and isinstance(c[0], str) and _is_int(c[1])
+            for c in contribs
+        )
+        and isinstance(fp, dict)
+        and isinstance(fp.get("tip"), str)
+        and isinstance(fp.get("config"), str)
+        and (e.get("error") is None or isinstance(e["error"], str))
+    )
+
+
+def stored(s: dict, db: str, tid: str) -> dict | None:
+    """The unit's stored decision entry if it has the shape of ADR-0024 Decision 6, else None."""
+    tickets = s.get("tickets")
+    e = tickets.get(key(db, tid)) if isinstance(tickets, dict) else None
+    a = e.get("approval") if isinstance(e, dict) else None
+    return a if _valid(a) else None
+
+
+def _from_entry(entry: dict) -> Decision:
+    return Decision(
+        human=entry["human"],
+        score=entry["score"],
+        threshold=entry["threshold"],
+        rules=tuple(entry["rules"]),
+        contributions=tuple((n, p) for n, p in entry["contributions"]),
+        error=entry.get("error"),
+    )
+
+
+def _to_entry(d: Decision, fp: dict) -> dict:
+    return {
+        "v": 1,
+        "human": d.human,
+        "score": d.score,
+        "threshold": d.threshold,
+        "rules": list(d.rules),
+        "contributions": [[n, p] for n, p in d.contributions],
+        "fingerprint": fp,
+        "decided_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "error": d.error,
+    }
+
+
+def evaluate(db: str, unit: Unit, s: dict, *, sticky: bool = False) -> tuple[Decision | None, bool]:
+    """The decision for `unit` (ADR-0024 Decision 3) and whether it is new. Never raises.
+
+    A stored decision is reused by fingerprint only when it is human; an automatic one is
+    always recomputed, so a forged state.json can only make the outcome stricter (REQ-129 c).
+    """
+    if mode(db) != "policy":
+        return None, False
+    entry = stored(s, db, unit.id)
+    if sticky and entry and entry["human"] is True:
+        return _from_entry(entry), False
+    cfg = policy(db)
+    tip = ""
+    try:
+        tip = _tip(db, unit.branch)
+        if (
+            entry
+            and entry["human"] is True
+            and not entry["error"]  # an input error is retried; step 5 keeps it from re-logging
+            and entry["fingerprint"] == fingerprint(tip, cfg)
+        ):
+            return _from_entry(entry), False
+        inp = inputs(db, unit, s)
+        tip = inp.tip
+        d = decide(inp, cfg)
+    except InputsError as e:
+        reason = str(e)
+        d = Decision(True, None, cfg.threshold, (f"inputs-unavailable:{reason}",), (), reason)
+        fp = fingerprint(tip, cfg)
+        if (
+            entry
+            and entry["human"] is True
+            and entry["error"] == reason
+            and (entry["fingerprint"] == fp)
+        ):
+            return d, False
+        tstate(s, db, unit.id)["approval"] = _to_entry(d, fingerprint(tip, cfg))
+        return d, True
+    fp = fingerprint(tip, cfg)
+    same = bool(entry) and entry["human"] is False and not d.human and entry["score"] == d.score
+    if not same or entry["fingerprint"] != fp:
+        tstate(s, db, unit.id)["approval"] = _to_entry(d, fp)
+    return d, not same
+
+
+def needs_human_approval(db: str, unit: Unit, s: dict) -> bool:
+    """The bool view of `evaluate`: mode true, mode false, else the decision's `human`."""
+    m = mode(db)
+    if m != "policy":
+        return bool(m)
+    d, _ = evaluate(db, unit, s)
+    return d is not None and d.human
