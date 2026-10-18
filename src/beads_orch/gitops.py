@@ -16,8 +16,9 @@ from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
-from . import journal
+from . import approval, journal
 from .beads import (
+    all_issues,
     bd_close,
     flaky_note,
     issue,
@@ -509,6 +510,8 @@ def _record_flaky(db, i, cmd, tail1, ids, st=None):
     log(f"{tid}: gate flaky: {names} ({cmd})")
     if isinstance(st, dict):
         st.setdefault("history", []).append(f"Gate flaky: {names} ({cmd})")
+        n = st.get("flaky_gates", 0)
+        st["flaky_gates"] = (n if isinstance(n, int) and not isinstance(n, bool) else 0) + 1
     emit("gate_flaky", db=db, ticket=i, command=cmd, output=tail1, tests=list(ids))
     try:
         flaky_note(db, i["id"], cmd, tail1, tests=ids)
@@ -860,22 +863,104 @@ def hold_after_env_fault(db, tid, why, kind):
     log(f"{tid}: merge blocked ({kind}), held for human — {why[-300:]}")
 
 
-def merge_or_hold(db, i, s):
+def merge_unit(db: str, i: dict, s: dict) -> approval.Unit:
+    """The unit a merge into the base branch decides on (ADR-0024 Decision 3 and 5)."""
     tid = i["id"]
-    target = ticket_base(db, i, s)
-    # A member of an integration change merges into its branch without approval (ADR-0019).
-    if target == base_of(db) and C.repos[db].get("require_approval", True):
-        label_add(db, tid, "ready-to-merge")
-        ce = change_epic(db, tid, s)
+    ce = change_epic(db, tid, s)
+    if ce is None:
+        branch = tstate(s, db, tid)["branch"] or branch_name(i)
+        return approval.Unit(db, tid, "ticket", branch, (tid,))
+    rec = ce[1]
+    ids = set(rec.get("tickets") or {})
+    ids.update(x["id"] for x in all_issues(db) if str(x.get("id", "")).startswith(f"{tid}."))
+    if rec.get("archive_ticket"):
+        ids.add(rec["archive_ticket"])
+    ids.discard(tid)
+    return approval.Unit(db, tid, "change", rec["integration_branch"], (tid, *sorted(ids)))
+
+
+def _fail_closed(db: str, s: dict, tid: str, reason: str) -> tuple[approval.Decision, bool]:
+    """Store and return the "human" decision for an error outside `evaluate` (REQ-129 b)."""
+    try:
+        cfg = approval.policy(db)
+        threshold, fp = cfg.threshold, approval.fingerprint("", cfg)
+    except Exception:  # noqa: BLE001
+        threshold, fp = approval.APPROVAL_DEFAULTS["threshold"], {"tip": "", "config": ""}
+    d = approval.Decision(True, None, threshold, (f"inputs-unavailable:{reason}",), (), reason)
+    old = approval.stored(s, db, tid)
+    new = not (old and old["human"] is True and old["error"] == reason)
+    if new:
+        tstate(s, db, tid)["approval"] = approval._to_entry(d, fp)
+    return d, new
+
+
+def hold_for_approval(
+    db: str, i: dict, s: dict, *, sticky: bool = False
+) -> tuple[bool, approval.Decision | None]:
+    """Hold a merge into the base branch for approval, or clear it (ADR-0024 Decision 3).
+
+    Precondition: `ticket_base(db, i, s) == base_of(db)`. Returns (held, decision); the decision
+    is None unless the mode is "policy". Under "policy" `held` is False only for a decision
+    whose `human` is False.
+    """
+    tid = i["id"]
+    mode = approval.mode(db)
+    decision, new = None, False
+    if mode == "policy":
+        try:
+            decision, new = approval.evaluate(db, merge_unit(db, i, s), s, sticky=sticky)
+            if decision is None:
+                raise RuntimeError("no decision")
+        except Exception as e:  # noqa: BLE001
+            decision, new = _fail_closed(db, s, tid, f"internal error {type(e).__name__}")
+        if not decision.human:
+            return False, decision
+    elif mode is not True:
+        return False, None
+    label_add(db, tid, "ready-to-merge")
+    ce = change_epic(db, tid, s)
+    name = PurePosixPath(ce[0].split(":", 1)[1]).name if ce is not None else ""
+    if decision is None:
         if ce is not None:
-            name = PurePosixPath(ce[0].split(":", 1)[1]).name
             notify(f"{tid} ({db}): change {name} ready → orch approve {tid}", "Ready to merge")
         else:
             notify(f"{tid} ({db}): {i.get('title', '')}\n→ orch approve {tid}", "Ready to merge")
         log(f"{tid}: ready to merge, waiting for approval")
-        return
+    elif new:
+        what = (
+            f"change {approval.clean(name)} ready"
+            if ce is not None
+            else approval.clean(i.get("title", ""))
+        )
+        line = approval.decision_text(approval._to_entry(decision, {})).split("; top:")[0]
+        notify(
+            f"{tid} ({db}): {what}\n{line}\nno summary available\n→ orch approve {tid}",
+            "Ready to merge",
+        )
+        log(f"{tid}: ready to merge, waiting for approval ({_why(decision)})")
+    return True, decision
+
+
+def _why(d: approval.Decision) -> str:
+    if d.error:
+        return f"score unavailable: {approval.clean(d.error)}"
+    rules = ", ".join(approval.clean(r) for r in d.rules) or "none"
+    return f"score {d.score}/{d.threshold}; rules: {rules}"
+
+
+def merge_or_hold(db, i, s):
+    tid = i["id"]
+    target = ticket_base(db, i, s)
+    decision = None
+    # A member of an integration change merges into its branch without approval (ADR-0019).
+    if target == base_of(db):
+        held, decision = hold_for_approval(db, i, s)
+        if held:
+            return
     ok, why, kind = do_merge(db, tid, s, target)
-    if not ok:
+    if ok and decision is not None:
+        log(f"{tid}: merged automatically, score {decision.score} < {decision.threshold}")
+    elif not ok:
         route_merge_failure(db, i, s, why, kind)
 
 

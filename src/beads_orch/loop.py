@@ -13,7 +13,7 @@ import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 
-from . import archive, flow, kinds, specs  # noqa: F401 - register the built-in kinds
+from . import approval, archive, flow, kinds, specs  # noqa: F401 - register the built-in kinds
 from .agents import InstallChanged, write_agent_wrapper
 from .beads import (
     HOLD_LABELS,
@@ -35,6 +35,7 @@ from .gitops import (
     do_merge,
     ensure_excludes,
     held_change,
+    hold_for_approval,
     route_merge_failure,
     ticket_base,
 )
@@ -415,22 +416,34 @@ def next_ticket(
 
 
 def _merge_pending_ready(s):
-    """Merge ready-to-merge tickets in repos with require_approval = false, and members of an
-    integration change in any repo (their merge needs no approval)."""
+    """Merge ready-to-merge tickets the approval mode allows, and members of an integration
+    change in any repo (their merge needs no approval)."""
     for db in all_dbs():
-        approval = C.repos[db].get("require_approval", True)
+        mode = approval.mode(db)
         for x in open_issues(db):
             if not has_label(db, x, "ready-to-merge"):
                 continue
             tid = x["id"]
             target = ticket_base(db, x, s)
-            if approval and target == base_of(db):
+            on_base = target == base_of(db)
+            if on_base and mode is True:
                 continue
+            if mode == "policy" and on_base:
+                entry = approval.stored(s, db, tid)
+                if entry is not None and entry["human"] is True:
+                    continue
             i = issue(db, tid)
             if "needs-human" in labels(i) or held_change(db, tid, s) is not None:
                 continue
+            decision = None
+            if on_base and mode == "policy":
+                held, decision = hold_for_approval(db, i, s, sticky=True)
+                if held:
+                    continue
             ok, why, kind = do_merge(db, tid, s, target)
-            if not ok:
+            if ok and decision is not None:
+                log(f"{tid}: merged automatically, score {decision.score} < {decision.threshold}")
+            elif not ok:
                 route_merge_failure(db, i, s, why, kind)
 
 
