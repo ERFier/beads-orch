@@ -415,7 +415,7 @@ def next_ticket(
     return None, None, None
 
 
-def _summarize_waiting(s, stop):
+def _summarize_waiting(s, stop, halt=None):
     """Run the review summary once for each unit that waits for approval (ADR-0024 Decision 4)."""
     for k in sorted(s.get("tickets") or {}):
         if stop():
@@ -438,9 +438,21 @@ def _summarize_waiting(s, stop):
             log(f"{tid}: summary check failed: {type(e).__name__}")
             continue
         if waiting:
-            kinds.summarize(db, tid, s)
+            try:
+                kinds.summarize(db, tid, s)
+            except InstallChanged as e:  # REQ-19: as for a ticket run
+                log(str(e))
+                kinds.needs_human(db, tid, str(e))
+                save_state(s)
+                if halt is not None:
+                    halt()
+                return
         else:
-            sm.update(status="skipped", reason="no longer waiting")
+            sm.update(
+                status="skipped",
+                reason="no longer waiting",
+                at=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            )
             log(f"{tid}: summary skipped: no longer waiting")
         save_state(s)
 
@@ -553,7 +565,9 @@ def run(once=False, max_tickets=None):
             save_state(s)
             _merge_pending_ready(s)
             save_state(s)
-            _summarize_waiting(s, lambda: stop_requested[0])
+            _summarize_waiting(
+                s, lambda: stop_requested[0], lambda: stop_requested.__setitem__(0, True)
+            )
             ready_by_db = read_ready()
             notify_human_tasks(s, ready_by_db)
             save_state(s)

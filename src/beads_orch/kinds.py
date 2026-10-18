@@ -10,7 +10,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import PurePosixPath
 
 from . import approval, specs
-from .agents import render, result_path, run_agent, ticket_context
+from .agents import InstallChanged, render, result_path, run_agent, ticket_context
 from .beads import (
     bd_close,
     bd_create,
@@ -865,6 +865,10 @@ def summarize(db: str, tid: str, s: dict) -> None:
             sm.update(status="skipped", reason="no available tool (provider paused)", at=now())
         else:
             _run_summary(db, tid, s, rc, tool, sm)
+    except InstallChanged:
+        _summary_fail(sm, "run raised InstallChanged")
+        sm["at"] = now()
+        raise  # REQ-19: the loop stops, as for a ticket run
     except Exception as e:  # noqa: BLE001 - a summary must never stop the loop
         _summary_fail(sm, f"run raised {type(e).__name__}")
     sm["at"] = now()

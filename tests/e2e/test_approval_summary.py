@@ -85,7 +85,7 @@ def test_without_a_summary_role_nothing_runs_and_the_hold_notifies(workspace, tm
     assert "summary" not in _agent_roles(ws)
     sm = _summary(ws, tid)
     assert sm["status"] == "skipped" and sm["reason"] == "no summary role configured"
-    assert f"{tid}: summary" not in out
+    assert f"{tid}: summary skipped: no summary role configured" in out
     (sent,) = _notes(notes)
     assert sent["text"].splitlines()[2] == "no summary available"
 
@@ -128,3 +128,52 @@ def test_mode_true_runs_no_summary(workspace, tmp_path):
     assert "ready-to-merge" in ws.issues(REPO)[tid]["labels"]
     assert "summary" not in _agent_roles(ws)
     assert "approval_summary" not in _state(ws)["tickets"][f"{REPO}:{tid}"]
+
+
+INSTALL_PLUGIN = """
+import contextlib
+import os
+
+from beads_orch import agents, kinds
+
+_orig = agents.install_fingerprint
+_wt = kinds.summary_worktree
+_calls = []
+
+
+def _changed(*a, **k):
+    base = _orig(*a, **k)
+    if os.path.exists({mark!r}):
+        _calls.append(1)
+        if len(_calls) > 1:  # the first call is the baseline of the summary run
+            return base + (("version", "changed-by-test"),)
+    return base
+
+
+@contextlib.contextmanager
+def _mark(*a, **k):
+    with _wt(*a, **k) as cwd:
+        open({mark!r}, "w").close()
+        yield cwd
+
+
+agents.install_fingerprint = _changed
+kinds.summary_worktree = _mark
+"""
+
+
+def test_req19_an_install_change_during_a_summary_stops_the_loop(workspace, tmp_path):
+    ws, _ = _ws(workspace, tmp_path, table=SUMMARY_ROLE)
+    mark = tmp_path / "mark"
+    plugin = ws.sys / "plugins" / "n.py"
+    plugin.write_text(
+        plugin.read_text(encoding="utf-8") + INSTALL_PLUGIN.format(mark=str(mark)),
+        encoding="utf-8",
+    )
+    tid = _ticket(ws, "Update readme", SENSITIVE)
+    out = _passes(ws, 5)
+    assert f"installation changed during run of {tid}" in out
+    labels = ws.issues(REPO)[tid]["labels"]
+    assert "needs-human" in labels and "ready-to-merge" in labels
+    assert _summary(ws, tid)["status"] == "failed"
+    assert _summary_dirs(ws) == []

@@ -929,6 +929,8 @@ def hold_for_approval(
         log(f"{tid}: ready to merge, waiting for approval")
     elif new:
         status = _record_summary(db, tid, s)
+        if status == "skipped":
+            log(f"{tid}: summary skipped: {tstate(s, db, tid)['approval_summary']['reason']}")
         if status != "pending":
             notify_ready(db, i, s)
         log(f"{tid}: ready to merge, waiting for approval ({_why(decision)})")
