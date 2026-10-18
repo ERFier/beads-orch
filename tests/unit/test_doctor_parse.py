@@ -96,3 +96,31 @@ def test_bd_dolt_min(v, older):
     from beads_orch.doctor import BD_DOLT_MIN, _version_tuple
 
     assert (_version_tuple(v) < BD_DOLT_MIN) is older
+
+
+def test_req120_a_orch_exe_is_looked_up_only_on_windows(tmp_path, monkeypatch):
+    """The candidate name follows the platform: `orch.exe` on Windows, `orch` elsewhere."""
+    import types
+
+    from beads_orch import doctor
+
+    d = tmp_path / "bin"
+    d.mkdir()
+    (d / "orch.exe").write_text("MZ")
+    (d / "orch.exe").chmod(0o755)
+    # POSIX: orch.exe is never a candidate
+    assert doctor._orch_candidates(str(d)) == []
+    # Windows: only orch.exe is (a file is enough there, no X_OK test); plain `orch` is not
+    (d / "orch").write_text("#!/bin/sh\n")
+    (d / "orch").chmod(0o755)
+    fake_os = types.SimpleNamespace(
+        name="nt",
+        pathsep=os.pathsep,
+        path=os.path,
+        access=lambda *a: False,
+        X_OK=os.X_OK,
+    )
+    monkeypatch.setattr(doctor, "os", fake_os)
+    assert doctor._orch_candidates(str(d)) == [d / "orch.exe"]
+    (d / "orch.exe").unlink()
+    assert doctor._orch_candidates(str(d)) == []

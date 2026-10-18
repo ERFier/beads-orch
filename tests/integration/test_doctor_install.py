@@ -343,3 +343,102 @@ def test_registered_at_position_two():
     assert names.index("install") == names.index("python") + 1
     install = next(c for c in doctor.checks() if c.name == "install")
     assert not install.needs_config and install.scope == "host"
+
+
+# ---------------------------------------------------------------------------
+# edge cases beyond the threat-model table (REQ-120 (a), (b), (c))
+# ---------------------------------------------------------------------------
+
+
+def test_req120_b_probe_argv_cwd_and_timeout(tmp_path, monkeypatch):
+    p = _good(tmp_path / "a")
+    seen = []
+
+    def fake_sh(cmd, cwd, **kw):
+        seen.append((list(cmd), cwd, kw.get("timeout"), kw.get("group")))
+        import subprocess
+
+        return subprocess.CompletedProcess(cmd, 0, f"orch {__version__}\n", "")
+
+    monkeypatch.setattr(doctor, "sh", fake_sh)
+    _run(monkeypatch, tmp_path / "a")
+    import tempfile
+
+    assert seen == [([str(p), "--version"], tempfile.gettempdir(), 10, True)]
+    assert doctor.PROBE_TIMEOUT == 10
+
+
+def test_req120_b_timeout_warns_and_child_is_gone(tmp_path, monkeypatch):
+    monkeypatch.setattr(doctor, "PROBE_TIMEOUT", 1)
+    pidfile = tmp_path / "child.pid"
+    _orch(tmp_path / "a", f"/bin/sleep 60 &\necho $! > '{pidfile}'\nwait")
+    (r,) = _run(monkeypatch, tmp_path / "a")
+    assert r.status == "fail" and "timed out" in r.message
+    pid = int(pidfile.read_text())
+    import time
+
+    for _ in range(50):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            break
+        # a zombie of a reaped-by-init child still answers kill 0 briefly
+        time.sleep(0.1)
+    else:
+        os.kill(pid, 9)
+        pytest.fail("the probe's child is still running after the timeout")
+
+
+def test_req120_b_huge_version_output_is_not_a_version(tmp_path, monkeypatch):
+    _orch(
+        tmp_path / "a",
+        "echo 'orch 1.2.3'\n/usr/bin/head -c 1048576 /dev/zero | /usr/bin/tr '\\0' 'x'",
+    )
+    (r,) = _run(monkeypatch, tmp_path / "a")
+    assert r.status == "fail"
+    assert "xxxx" not in _text([r])
+    assert len(r.message) < 500
+
+
+def test_req120_b_huge_single_token_is_cut_or_rejected(tmp_path, monkeypatch):
+    _orch(
+        tmp_path / "a", "printf 'orch '\n/usr/bin/head -c 1048576 /dev/zero | /usr/bin/tr '\\0' '1'"
+    )
+    (r,) = _run(monkeypatch, tmp_path / "a")
+    assert r.status == "fail"
+    assert "1111111" not in _text([r])
+
+
+def test_req120_a_directory_named_orch_is_not_a_candidate(tmp_path, monkeypatch):
+    d = tmp_path / "bin"
+    (d / "orch").mkdir(parents=True)
+    assert doctor._orch_candidates(str(d)) == []
+    (r,) = _run(monkeypatch, d)
+    assert r.status == "warn" and r.message.startswith("no orch on PATH")
+
+
+def test_req120_a_symlink_to_non_executable_is_not_a_candidate(tmp_path, monkeypatch):
+    d = tmp_path / "bin"
+    d.mkdir()
+    target = tmp_path / "plain.txt"
+    target.write_text("#!/bin/sh\necho 'orch 1.0'\n")
+    target.chmod(0o644)
+    (d / "orch").symlink_to(target)
+    assert doctor._orch_candidates(str(d)) == []
+    (r,) = _run(monkeypatch, d)
+    assert r.status == "warn"
+
+
+def test_req120_a_dangling_symlink_is_not_a_candidate(tmp_path):
+    d = tmp_path / "bin"
+    d.mkdir()
+    (d / "orch").symlink_to(tmp_path / "missing")
+    assert doctor._orch_candidates(str(d)) == []
+
+
+def test_req120_a_non_executable_regular_file_is_not_a_candidate(tmp_path):
+    d = tmp_path / "bin"
+    d.mkdir()
+    (d / "orch").write_text("#!/bin/sh\necho 'orch 1.0'\n")
+    (d / "orch").chmod(0o644)
+    assert doctor._orch_candidates(str(d)) == []
