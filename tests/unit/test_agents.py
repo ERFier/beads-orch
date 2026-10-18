@@ -284,3 +284,54 @@ def test_early_strategy_failure_writes_one_tool_line(lines, monkeypatch):
     assert line["exit"] is None and line["log"] is None
     assert line["transcript"] is None and line["session"] is None
     assert line["duration_s"] == 0.0 and line["start"] == line["end"] and line["rerun"] is False
+
+
+def _guard_cfg(tmp_path, monkeypatch, extra):
+    from beads_orch import approval
+
+    (tmp_path / "orch.toml").write_text(
+        TOML.replace('base_branch = "develop"', f'base_branch = "develop"\n{extra}')
+    )
+    (tmp_path / "p").mkdir(exist_ok=True)
+    c = Config().load(tmp_path / "orch.toml")
+    for mod in (agents, config, approval):
+        monkeypatch.setattr(mod, "C", c)
+
+
+def _owned(keep, db="r"):
+    issue = {"labels": ["security-sensitive", "x", "role:worker", "ready-to-merge"]}
+    return agents.guarded_state(issue, keep, db)[2]
+
+
+@pytest.mark.parametrize("keep", [True, False])
+def test_req131_a_policy_labels_are_guarded(tmp_path, monkeypatch, keep):
+    _guard_cfg(tmp_path, monkeypatch, 'require_approval = "policy"')
+    owned = _owned(keep)
+    assert "security-sensitive" in owned
+    assert "x" not in owned
+    assert ("role:worker" in owned) is (not keep)
+
+
+def test_req131_a_custom_policy_labels(tmp_path, monkeypatch):
+    _guard_cfg(
+        tmp_path,
+        monkeypatch,
+        'require_approval = "policy"\n[repos.r.approval]\nlabels = ["needs-security"]',
+    )
+    issue = {"labels": ["needs-security", "security-sensitive"]}
+    assert agents.guarded_state(issue, True, "r")[2] == {"needs-security"}
+
+
+@pytest.mark.parametrize("value", ["true", "false"])
+def test_req131_b_other_modes_keep_the_guarded_set(tmp_path, monkeypatch, value):
+    _guard_cfg(tmp_path, monkeypatch, f"require_approval = {value}")
+    today = agents.guarded_state(
+        {"labels": ["security-sensitive", "x", "role:worker", "ready-to-merge"]}, False
+    )
+    assert "security-sensitive" not in _owned(False)
+    assert _owned(False) == today[2]
+    assert "security-sensitive" not in _owned(True)
+
+
+def test_req131_b_no_db_is_the_old_set(cfg):
+    assert "security-sensitive" not in _owned(False, None)

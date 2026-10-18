@@ -16,7 +16,7 @@ from string import Template
 
 import beads_orch
 
-from . import hooks, journal, strategies
+from . import approval, hooks, journal, strategies
 from .beads import HOLD_LABELS, bd, bd_env, issue, label_add, labels, set_status
 from .config import C, base_of, level_of, repo_path, root_of, tool_model, tool_strategy
 from .failures import classify_agent
@@ -140,12 +140,24 @@ class InstallChanged(Exception):
         self.detail = detail
 
 
-def guarded_state(i: dict, keep_role_labels: bool) -> tuple[str, str, frozenset[str]]:
-    """(status, assignee, orch-owned labels) of a ticket: what an agent run must not change."""
+def guarded_state(
+    i: dict, keep_role_labels: bool, db: str | None = None
+) -> tuple[str, str, frozenset[str]]:
+    """(status, assignee, orch-owned labels) of a ticket: what an agent run must not change.
+
+    With `db` of a `"policy"` repo, its configured approval labels are owned as well.
+    """
+    policy_labels = (
+        frozenset(approval.policy(db).labels)
+        if db is not None and approval.mode(db) == "policy"
+        else frozenset()
+    )
     owned = frozenset(
         lb
         for lb in labels(i)
-        if lb in HOLD_LABELS or (not keep_role_labels and lb.startswith("role:"))
+        if lb in HOLD_LABELS
+        or lb in policy_labels
+        or (not keep_role_labels and lb.startswith("role:"))
     )
     return i.get("status") or "", i.get("assignee") or "", owned
 
@@ -161,7 +173,7 @@ def restore_ticket(db: str, tid: str, before: tuple, keep_role_labels: bool) -> 
     call is logged and never raised.
     """
     try:
-        now = guarded_state(issue(db, tid), keep_role_labels)
+        now = guarded_state(issue(db, tid), keep_role_labels, db)
     except (subprocess.CalledProcessError, OSError, ValueError) as e:
         log(f"{tid}: restoring failed: could not read the ticket ({type(e).__name__})")
         return None
@@ -496,7 +508,7 @@ def run_agent(
         add_flags += [t["add_dir_flag"], str(d)]
     result_path(cwd).unlink(missing_ok=True)
     try:
-        snapshot = guarded_state(issue(db, tid), keep_role_labels)
+        snapshot = guarded_state(issue(db, tid), keep_role_labels, db)
     except (subprocess.CalledProcessError, OSError, ValueError):
         snapshot = None
         log(f"{tid}: could not snapshot the ticket; it will not be restored")
