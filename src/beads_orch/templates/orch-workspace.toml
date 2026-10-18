@@ -288,6 +288,12 @@ tool = "claude-opus"
 prompt = "security-review.md"
 notes = "security-reviewer"
 
+[roles.summary]
+level = "repo"
+kind = "summary"
+tool = "claude-opus-readonly"
+prompt = "summary.md"
+
 [roles.spec-archive]
 level = "repo"
 kind = "openspec-archive"   # archives a finished OpenSpec change with the CLI
