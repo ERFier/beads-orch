@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import dataclasses
+import os
 import re
+import subprocess
+import tempfile
 from collections.abc import Callable, Collection
 from dataclasses import dataclass
+from pathlib import Path
 from typing import NamedTuple
 
 from .config import Config, all_dbs, role_tools
+from .util import own_group, resolve
 
 STATUSES = ("ok", "warn", "fail")
 SCOPES = ("host", "repo", "tool")
@@ -153,7 +158,112 @@ def run(
     return lines
 
 
-_BUILTINS: tuple[Check, ...] = ()
+def resolve_program(prog: str) -> str | None:
+    try:
+        path = resolve([prog])[0]
+    except FileNotFoundError:
+        return None
+    if os.path.dirname(prog) and not (Path(path).is_file() and os.access(path, os.X_OK)):
+        return None
+    return path
+
+
+def resolve_gate_shell(gate_shell: list[str]) -> str | None:
+    """Resolve gate_shell[0]: by PATH when it has no directory part, else as an executable file."""
+    prog = gate_shell[0]
+    if os.path.dirname(prog):
+        path = Path(prog)
+        return str(path) if path.is_file() and os.access(prog, os.X_OK) else None
+    return resolve_program(prog)
+
+
+def _shell_probe(argv: list[str]) -> list[str]:
+    """Return failure messages (empty on success) for the shell cwd check."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = Path(tmpdir)
+        (tmp / ".orch-preflight").touch()
+        r = subprocess.run(
+            [*argv, "test -f .orch-preflight"],
+            cwd=tmp,
+            capture_output=True,
+            **own_group(),
+        )
+        if r.returncode != 0:
+            return [f"gate shell {argv[0]}: ignores working directory (probe dir: {tmpdir!r})"]
+    return []
+
+
+def _programs(ctx: Context) -> list[Result]:
+    cfg = ctx.cfg
+    # (program -> label) — dict preserves insertion order; first entry wins on dup.
+    to_check: dict[str, str] = {"bd": "bd", "git": "git"}
+    tool_first_role: dict[str, str] = {}
+    for role_name, role_cfg in cfg.roles.items():
+        for tool_name in role_tools(role_cfg):
+            if tool_name in tool_first_role:
+                continue
+            tool_first_role[tool_name] = role_name
+            cmd = cfg.tools.get(tool_name, {}).get("cmd", [])
+            if cmd and cmd[0] and cmd[0] not in to_check:
+                to_check[cmd[0]] = f"tool:{tool_name}, role:{role_name}"
+    for db, repo_cfg in cfg.repos.items():
+        for field in ("openspec_archive", "openspec_validate"):
+            val = repo_cfg.get(field, "")
+            if not val:
+                continue
+            words = val.split()
+            if words and words[0] not in to_check:
+                to_check[words[0]] = f"{field} in {db}"
+    fails: list[Result] = []
+    warns: list[Result] = []
+    for prog, label in to_check.items():
+        resolved = resolve_program(prog)
+        if resolved is None:
+            fails.append(
+                Result(
+                    "fail",
+                    f"{prog}: not found on PATH ({label})",
+                    f"install {prog} or add its directory to PATH",
+                )
+            )
+        elif label.startswith("tool:") and Path(resolved).suffix.lower() in (".cmd", ".bat"):
+            warns.append(
+                Result(
+                    "warn",
+                    f"{label} resolves to {resolved!r},"
+                    " a .cmd/.bat shim; the untrusted prompt reaches it through"
+                    " cmd.exe batch-argument rules"
+                    " (mitigated by Python 3.11.9+/3.12.3+ unsafe-argument rejection)",
+                )
+            )
+    if fails:
+        return [*fails, *warns]
+    return [Result("ok", f"{len(to_check)} programs found"), *warns]
+
+
+def _gate_shell(ctx: Context) -> list[Result]:
+    gate_shell = ctx.cfg.gate_shell
+    resolved = resolve_gate_shell(gate_shell)
+    if resolved is None:
+        return [
+            Result(
+                "fail",
+                f"gate shell {gate_shell[0]}: not found",
+                "install the shell or set [general] gate_shell to one that exists",
+            )
+        ]
+    hint = "set [general] gate_shell to a shell that keeps the working directory"
+    failures = _shell_probe([resolved, *gate_shell[1:]])
+    return [
+        Result("ok", f"gate shell is {resolved}"),
+        *(Result("fail", m, hint) for m in failures),
+    ]
+
+
+_BUILTINS: tuple[Check, ...] = (
+    Check("programs", "host", _programs, doc="Programs the roles and repos need are on PATH."),
+    Check("gate-shell", "host", _gate_shell, doc="The gate shell exists and keeps its cwd."),
+)
 
 for _c in _BUILTINS:
     register(_c)
