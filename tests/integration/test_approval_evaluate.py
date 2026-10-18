@@ -209,6 +209,37 @@ def test_req129_c_forged_automatic_entry_is_recomputed(env):
     assert approval.needs_human_approval(DB, unit, s) is True
 
 
+def test_req129_a_forged_error_entry_cannot_be_automatic(env, monkeypatch):
+    repo, unit = make(env)
+    gone = Unit(DB, unit.id, "ticket", "feature/nope", unit.tickets)
+    forged = {
+        "v": 1,
+        "human": False,
+        "score": 0,
+        "threshold": 40,
+        "rules": [],
+        "contributions": [],
+        "fingerprint": {"tip": "", "config": "x"},
+        "decided_at": "2026-10-18T09:12:03Z",
+    }
+    s = {"tickets": {key(DB, unit.id): {"approval": {**forged, "error": "x"}}}, "index": {}}
+    s["tickets"][key(DB, unit.id)]["approval"]["error"] = "branch feature/nope not found"
+    d, new = approval.evaluate(DB, gone, s)
+    assert (d.human, d.score, new) == (True, None, True)
+    monkeypatch.setenv("FAKE_BD_FAIL", "show")
+    tip = g(repo, "rev-parse", "feature/t")
+    fp = {"tip": tip, "config": "x"}
+    s = {
+        "tickets": {
+            key(DB, unit.id): {"approval": {**forged, "fingerprint": fp, "error": "bd failed"}}
+        },
+        "index": {},
+    }
+    d, new = approval.evaluate(DB, unit, s)
+    assert (d.human, d.score, new) == (True, None, True)
+    assert approval.needs_human_approval(DB, unit, s) is True
+
+
 def test_needs_human_approval_modes(env):
     repo, unit = make(env)
     s = {"tickets": {}, "index": {}}

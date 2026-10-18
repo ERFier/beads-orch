@@ -524,9 +524,15 @@ def evaluate(db: str, unit: Unit, s: dict, *, sticky: bool = False) -> tuple[Dec
         d = decide(inp, cfg)
     except InputsError as e:
         reason = str(e)
-        if entry and entry["error"] == reason and entry["fingerprint"]["tip"] == tip:
-            return _from_entry(entry), False
         d = Decision(True, None, cfg.threshold, (f"inputs-unavailable:{reason}",), (), reason)
+        fp = fingerprint(tip, cfg)
+        if (
+            entry
+            and entry["human"] is True
+            and entry["error"] == reason
+            and (entry["fingerprint"] == fp)
+        ):
+            return d, False
         tstate(s, db, unit.id)["approval"] = _to_entry(d, fingerprint(tip, cfg))
         return d, True
     fp = fingerprint(tip, cfg)
