@@ -275,3 +275,18 @@ def test_running_ticket_is_not_listed_as_orphaned(workspace):
     assert "Possibly orphaned in_progress:" in out.splitlines()
     assert f"   {u} ({REPO})" in out.splitlines()
     assert f"   {t} ({REPO})" not in out.splitlines()
+
+
+def test_status_reads_labels_from_list_rows(workspace, monkeypatch, tmp_path):
+    ws = workspace()
+    log = tmp_path / "bd.log"
+    _ticket(ws)
+    _ticket(ws, "awaiting-review")
+    _ticket(ws, "ready-to-merge")
+    monkeypatch.setenv("FAKE_BD_LOG", str(log))
+    out = ws.orch("status")
+    assert "1 ready to merge" in out
+    calls = [json.loads(x)["argv"] for x in log.read_text().splitlines()]
+    assert not [c for c in calls if c[0] == "show"]
+    full = [c for c in calls if c[:3] == ["list", "--limit", "0"]]
+    assert len(full) == len(cli.all_dbs())
