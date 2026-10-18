@@ -158,6 +158,9 @@ class Inputs:
     review_rounds: int  # sum over unit.tickets
     sendbacks: int  # sum over unit.tickets
     flaky: bool  # any flaky_gates > 0 over unit.tickets
+    seen_only: frozenset[str] = frozenset()  # seen names that no unit ticket carries in Beads now
+    # (ticket, its sorted policy labels in Beads now), tickets without any omitted
+    observed: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -308,6 +311,7 @@ def inputs(db: str, unit: Unit, s: dict) -> Inputs:
             tip,
         )
     )
+    per: dict[str, set[str]] = {}
     try:
         if unit.kind == "ticket":
             d = bd(db, "show", unit.id, js=True)
@@ -315,13 +319,16 @@ def inputs(db: str, unit: Unit, s: dict) -> Inputs:
                 d = d[0] if d else None
             if not isinstance(d, dict):
                 raise RuntimeError("bd show returned no issue")
-            names = set(labels(d))
+            per[unit.id] = {n for n in labels(d) if isinstance(n, str)}
         else:
             ids = set(unit.tickets)
             rows = [r for r in all_issues(db) if r.get("id") in ids]
             if {r.get("id") for r in rows} != ids:
                 raise RuntimeError("bd list --all lacks a ticket of the unit")
-            names = {n for row in rows for n in labels(row)}
+            for row in rows:
+                per.setdefault(row["id"], set()).update(
+                    n for n in labels(row) if isinstance(n, str)
+                )
     except (
         OSError,
         subprocess.TimeoutExpired,
@@ -332,17 +339,26 @@ def inputs(db: str, unit: Unit, s: dict) -> Inputs:
         raise InputsError("bd failed") from None
     tickets = s.get("tickets")
     entries = []
+    seen_names: set[str] = set()
     for tid in unit.tickets:
         e = tickets.get(key(db, tid)) if isinstance(tickets, dict) else None
         entries.append(e if isinstance(e, dict) else {})
+        seen_names |= _seen(e)
+    beads_names = set().union(*per.values())
+    wanted = set(policy(db).labels)
+    observed = tuple(
+        (t, names) for t in unit.tickets if (names := tuple(sorted(per.get(t, set()) & wanted)))
+    )
     return Inputs(
         tip=tip,
         merge_base=merge_base,
-        labels=frozenset(n for n in names if isinstance(n, str)),
+        labels=frozenset(beads_names | seen_names),
         files=files,
         review_rounds=sum(_count(e, "review_rounds") for e in entries),
         sendbacks=sum(_count(e, "sendbacks") for e in entries),
         flaky=any(_count(e, "flaky_gates") > 0 for e in entries),
+        seen_only=frozenset(seen_names - beads_names),
+        observed=observed,
     )
 
 
