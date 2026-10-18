@@ -59,3 +59,14 @@ def test_all_issues_none_raises(monkeypatch):
     monkeypatch.setattr(beads, "bd", lambda db, *a, **kw: None)
     with pytest.raises(RuntimeError):
         beads.all_issues("db")
+
+
+def test_all_issues_rejects_odd_shapes(monkeypatch):
+    import pytest
+
+    from beads_orch import beads
+
+    for bad in ("x", ["x"], {"issues": "x"}):
+        monkeypatch.setattr(beads, "bd", lambda db, *a, _b=bad, **kw: _b)
+        with pytest.raises(RuntimeError):
+            beads.all_issues("db")

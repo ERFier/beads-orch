@@ -110,7 +110,9 @@ def all_issues(db: str) -> list[dict]:
         raise RuntimeError(f"bd list --all in {db} returned no output")
     if isinstance(d, dict):
         d = d.get("issues", [])
-    return list(d)
+    if not isinstance(d, list) or not all(isinstance(i, dict) for i in d):
+        raise RuntimeError(f"bd list --all in {db} returned rows of an unexpected shape")
+    return d
 
 
 def find_backlog(db: str, title: str) -> list[dict]:

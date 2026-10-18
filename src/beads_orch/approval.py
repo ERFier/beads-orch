@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Literal
 
-from .beads import all_issues, issue, labels
+from .beads import all_issues, bd, labels
 from .config import APPROVAL_DEFAULTS, C, base_of, key, repo_path
 from .util import git
 
@@ -276,10 +276,18 @@ def inputs(db: str, unit: Unit, s: dict) -> Inputs:
     )
     try:
         if unit.kind == "ticket":
-            names = set(labels(issue(db, unit.id)))
+            d = bd(db, "show", unit.id, js=True)
+            if isinstance(d, list):
+                d = d[0] if d else None
+            if not isinstance(d, dict):
+                raise RuntimeError("bd show returned no issue")
+            names = set(labels(d))
         else:
             ids = set(unit.tickets)
-            names = {n for row in all_issues(db) if row.get("id") in ids for n in labels(row)}
+            rows = [r for r in all_issues(db) if r.get("id") in ids]
+            if {r.get("id") for r in rows} != ids:
+                raise RuntimeError("bd list --all lacks a ticket of the unit")
+            names = {n for row in rows for n in labels(row)}
     except (
         OSError,
         subprocess.TimeoutExpired,

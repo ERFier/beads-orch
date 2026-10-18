@@ -250,3 +250,18 @@ def test_mode_values(env):
     assert approval.mode(DB) == "policy"
     del C.repos[DB]["require_approval"]
     assert approval.mode(DB) is True
+
+
+def test_bd_returning_nothing_or_odd_rows_is_bd_failed(env, monkeypatch):
+    ws, repo = env
+    t1 = new_ticket(ws, "t1")
+    g(repo, "branch", "feature/t", "develop")
+    ticket = Unit(DB, t1, "ticket", "feature/t", (t1,))
+    change = Unit(DB, t1, "change", "feature/t", (t1,))
+    for shown in (None, [], "x"):
+        monkeypatch.setattr(approval, "bd", lambda db, *a, _s=shown, **kw: _s)
+        with pytest.raises(InputsError, match="^bd failed$"):
+            approval.inputs(DB, ticket, {})
+    monkeypatch.setattr(approval, "all_issues", lambda db: [{"id": "other", "labels": []}])
+    with pytest.raises(InputsError, match="^bd failed$"):
+        approval.inputs(DB, change, {})
