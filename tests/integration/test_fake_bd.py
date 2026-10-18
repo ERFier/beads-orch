@@ -143,6 +143,37 @@ class TestFakeBdCallControls:
 
         return run, env, beads_dir
 
+    def test_comments_add_preserves_text_and_appends(self, fake):
+        run, _, _ = fake
+        created = run("create", "Comments")
+        assert created.returncode == 0
+        issue_id = json.loads(created.stdout)["id"]
+        assert "comments" not in json.loads(created.stdout)
+        comments = []
+        for text in ("a\nb", "Review summary: \"quoted\" and 'single' $(literal); café", ""):
+            added = run("comments", "add", issue_id, text)
+            assert added.returncode == 0, added.stderr
+            assert json.loads(added.stdout) == {"text": text}
+            comments.append({"text": text})
+            shown = run("show", issue_id, "--json")
+            assert shown.returncode == 0, shown.stderr
+            assert json.loads(shown.stdout)[0]["comments"] == comments
+
+    def test_comments_add_missing_exits_1_without_changing_store(self, fake):
+        run, _, beads_dir = fake
+        assert run("create", "Existing").returncode == 0
+        db_file = beads_dir / "db.json"
+        before = db_file.read_bytes()
+        assert run("comments", "add", "missing", "a\nb").returncode == 1
+        assert db_file.read_bytes() == before
+
+    @pytest.mark.parametrize("args", [[], ["list"]])
+    def test_comments_unknown_subcommand(self, fake, args):
+        run, _, _ = fake
+        result = run("comments", *args)
+        assert result.returncode == 0
+        assert result.stdout == "ok\n"
+
     @pytest.mark.parametrize("initial_notes", [None, "", "existing"])
     def test_append_notes_with_status(self, fake, initial_notes):
         """Append to absent, empty or populated notes while also updating status."""

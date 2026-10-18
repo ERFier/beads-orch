@@ -27,6 +27,11 @@ type Issue struct {
 	Deps      []string   `json:"deps"`
 	Links     [][]string `json:"links,omitempty"`
 	Notes     string     `json:"notes,omitempty"`
+	Comments  []Comment  `json:"comments,omitempty"`
+}
+
+type Comment struct {
+	Text string `json:"text"`
 }
 
 // OrderedIssues preserves insertion order, which Go maps do not guarantee.
@@ -498,6 +503,20 @@ func main() {
 			exit(1)
 		}
 		out([]*Issue{issue})
+
+	case "comments":
+		if len(args) < 2 || args[1] != "add" {
+			fmt.Println("ok")
+			return
+		}
+		issue, ok := db.I.get(args[2])
+		if !ok {
+			exit(1)
+		}
+		comment := Comment{Text: args[3]}
+		issue.Comments = append(issue.Comments, comment)
+		saveDB(db, dbf)
+		out(comment)
 
 	case "update":
 		if len(args) < 2 {

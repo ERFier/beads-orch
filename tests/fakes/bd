@@ -55,6 +55,11 @@ if c == "create":
 elif c == "show":
     if a[1] not in d["i"]: sys.exit(1)
     out([d["i"][a[1]]])
+elif c == "comments" and a[1:2] == ["add"]:
+    if a[2] not in d["i"]: sys.exit(1)
+    comment = {"text": a[3]}
+    d["i"][a[2]].setdefault("comments", []).append(comment)
+    save(); out(comment)
 elif c == "update":
     t = d["i"][a[1]]
     if "--status" in a: t["status"] = opt("--status")

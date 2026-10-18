@@ -37,6 +37,16 @@ def test_is_epic():
     assert not is_epic({})
 
 
+def test_comment_add_passes_body_as_one_argument(monkeypatch):
+    from beads_orch import beads
+
+    calls = []
+    monkeypatch.setattr(beads, "bd", lambda *args: calls.append(args) or "ignored output")
+    text = 'Review "quoted" body\nwith spaces; $(literal)'
+    assert beads.comment_add("db", "x.2", text) is None
+    assert calls == [("db", "comments", "add", "x.2", text)]
+
+
 def test_all_issues_keeps_closed_rows(monkeypatch):
     from beads_orch import beads
 
