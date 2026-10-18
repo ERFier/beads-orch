@@ -1,0 +1,1 @@
+`require_approval = "policy"` decides per merge from rules and a risk score, shows the score in `orch status`, `orch pending` and the notification, and an optional `summary` role writes a review summary for merges that need a human.
