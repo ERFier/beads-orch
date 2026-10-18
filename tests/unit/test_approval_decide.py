@@ -86,6 +86,29 @@ def test_req134_b_decision_text_cleans_rules():
 DIRS = (("adr-dir", "docs/adr"), ("security-dir", "docs/security"), ("schemas-dir", "schemas"))
 
 
+OLD_RULES = (
+    "label",
+    "path",
+    "diff-size",
+    "adr-dir",
+    "security-dir",
+    "schemas-dir",
+    "orch-toml",
+    "inputs-unavailable",
+)
+OLD_FACTORS = (
+    "labels",
+    "paths",
+    "contract-files",
+    "dependency-manifest",
+    "diff-size",
+    "review-rounds",
+    "send-backs",
+    "flaky-gate",
+    "untested-code",
+)
+
+
 def pol(**kw) -> Policy:
     base = dict(
         threshold=40,
@@ -99,9 +122,11 @@ def pol(**kw) -> Policy:
     return Policy(**base)
 
 
-def inp(files=(), labels=(), rounds=0, sendbacks=0, flaky=False) -> Inputs:
+def inp(files=(), labels=(), rounds=0, sendbacks=0, flaky=False, seen_only=()) -> Inputs:
     fs = tuple(FileStat(p, n, n == 0) if isinstance(p, str) else p for p, n in files)
-    return Inputs("t", "m", frozenset(labels), fs, rounds, sendbacks, flaky)
+    return Inputs(
+        "t", "m", frozenset(labels), fs, rounds, sendbacks, flaky, seen_only=frozenset(seen_only)
+    )
 
 
 def points(d: Decision) -> dict[str, int]:
@@ -119,6 +144,31 @@ def test_label_rule_sorted_and_factor():
     d = decide(inp(labels={"a", "b", "other"}), cfg)
     assert d.rules == ("label:a", "label:b")
     assert d.human and points(d) == {"labels": 40}
+
+
+def test_seen_only_label_is_printed_with_seen_and_scores_once():
+    name = "security-sensitive"
+    d = decide(inp(labels={name}, seen_only={name}), pol())
+    assert d.rules == ("label:security-sensitive (seen)",)
+    assert d.human and points(d) == {"labels": 40}
+    d = decide(inp(labels={name}), pol())
+    assert d.rules == ("label:security-sensitive",)
+
+
+def test_seen_and_current_labels_mixed_sorted_with_40_points_once():
+    d = decide(inp(labels={"a", "b"}, seen_only={"b"}), pol(labels=("b", "a")))
+    assert d.rules == ("label:a", "label:b (seen)")
+    assert points(d) == {"labels": 40}
+
+
+def test_seen_only_name_not_configured_gives_no_rule():
+    d = decide(inp(labels={"other"}, seen_only={"other"}), pol())
+    assert d.rules == () and not d.human
+
+
+def test_rules_and_factors_are_unchanged():
+    assert approval.RULES == OLD_RULES
+    assert FACTORS == OLD_FACTORS
 
 
 def test_path_rule_config_order_and_star_crosses_slash():

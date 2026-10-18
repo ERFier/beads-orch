@@ -429,7 +429,9 @@ def decide(inputs: Inputs, cfg: Policy) -> Decision:
     total = sum(f.lines for f in inputs.files)
     rules: list[str] = []
     matched_labels = sorted(n for n in set(cfg.labels) if n in inputs.labels)
-    rules += [f"label:{n}" for n in matched_labels]
+    rules += [
+        f"label:{n} (seen)" if n in inputs.seen_only else f"label:{n}" for n in matched_labels
+    ]
     matched_patterns = [p for p in cfg.paths if any(fnmatch.fnmatchcase(path, p) for path in paths)]
     rules += [f"path:{p}" for p in matched_patterns]
     if total > cfg.max_diff_lines:
@@ -577,6 +579,8 @@ def evaluate(db: str, unit: Unit, s: dict, *, sticky: bool = False) -> tuple[Dec
             return d, False
         tstate(s, db, unit.id)["approval"] = _to_entry(d, fingerprint(tip, cfg))
         return d, True
+    for t, names in inp.observed:
+        note_seen(s, db, t, names)
     fp = fingerprint(tip, cfg)
     same = bool(entry) and entry["human"] is False and not d.human and entry["score"] == d.score
     if not same or entry["fingerprint"] != fp:
