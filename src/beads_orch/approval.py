@@ -6,9 +6,16 @@ Standard library only. The functions here are pure: no I/O, no processes, no age
 from __future__ import annotations
 
 import fnmatch
+import json
+import re
+import subprocess
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Literal
+
+from .beads import all_issues, issue, labels
+from .config import APPROVAL_DEFAULTS, C, base_of, key, repo_path
+from .util import git
 
 Mode = bool | Literal["policy"]
 
@@ -184,6 +191,117 @@ def _numstat(text: str) -> tuple[FileStat, ...]:
             raise bad
         stats.append(FileStat(path, int(added) + int(deleted), False))
     return tuple(sorted(stats, key=lambda s: s.path))
+
+
+_OBJECT_ID = re.compile(r"^[0-9a-f]{40}([0-9a-f]{24})?$")
+
+
+def mode(db: str) -> Mode:
+    """The repo's `require_approval` value: True, False or "policy"."""
+    return C.repos[db].get("require_approval", True)
+
+
+def policy(db: str) -> Policy:
+    """The policy of repo `db`, built only from the loaded configuration; reads no file."""
+    cfg = APPROVAL_DEFAULTS | dict(C.repos[db].get("approval", {}))
+    repo = C.repos[db]
+    dirs = []
+    for rule, name in (
+        ("adr-dir", "adr_dir"),
+        ("security-dir", "security_dir"),
+        ("schemas-dir", "schemas_dir"),
+    ):
+        d = _norm_dir(str(repo.get(name) or ""))
+        if d:
+            dirs.append((rule, d))
+    files = ["orch.toml"]
+    try:
+        rel = C.path.relative_to(repo_path(db)).as_posix()
+    except ValueError:
+        rel = None
+    if rel and rel not in files:
+        files.append(rel)
+    return Policy(
+        threshold=cfg["threshold"],
+        labels=tuple(cfg["labels"]),
+        paths=tuple(cfg["paths"]),
+        max_diff_lines=cfg["max_diff_lines"],
+        contract_dirs=tuple(dirs),
+        config_files=tuple(files),
+    )
+
+
+def _count(entry: dict, name: str) -> int:
+    v = entry.get(name)
+    return v if isinstance(v, int) and not isinstance(v, bool) and v > 0 else 0
+
+
+def _git_out(db: str, reason: str, *args: str) -> str:
+    try:
+        r = git(*args, cwd=repo_path(db), check=False, timeout=GIT_TIMEOUT)
+    except (OSError, subprocess.TimeoutExpired):
+        raise InputsError(reason) from None
+    if r.returncode:
+        raise InputsError(reason)
+    return r.stdout
+
+
+def inputs(db: str, unit: Unit, s: dict) -> Inputs:
+    """Gather the decision inputs of ADR-0024 Decision 2 from orch's own data only."""
+    base = base_of(db)
+    tip = _git_out(
+        db, f"branch {unit.branch} not found", "rev-parse", "--verify",
+        f"refs/heads/{unit.branch}^{{commit}}",
+    ).strip()  # fmt: skip
+    if not _OBJECT_ID.match(tip):
+        raise InputsError(f"branch {unit.branch} not found")
+    merge_base = _git_out(
+        db, "git merge-base failed", "merge-base", f"refs/heads/{base}", tip
+    ).strip()
+    if not _OBJECT_ID.match(merge_base):
+        raise InputsError("git merge-base failed")
+    files = _numstat(
+        _git_out(
+            db,
+            "git diff failed",
+            "diff",
+            "--numstat",
+            "-z",
+            "--no-renames",
+            "--no-ext-diff",
+            "--no-textconv",
+            merge_base,
+            tip,
+        )
+    )
+    try:
+        if unit.kind == "ticket":
+            names = set(labels(issue(db, unit.id)))
+        else:
+            ids = set(unit.tickets)
+            names = {n for row in all_issues(db) if row.get("id") in ids for n in labels(row)}
+    except (
+        OSError,
+        subprocess.TimeoutExpired,
+        subprocess.CalledProcessError,
+        RuntimeError,
+        json.JSONDecodeError,
+    ):
+        raise InputsError("bd failed") from None
+    tickets = s.get("tickets")
+    entries = []
+    for tid in unit.tickets:
+        e = tickets.get(key(db, tid)) if isinstance(tickets, dict) else None
+        entries.append(e if isinstance(e, dict) else {})
+    return Inputs(
+        tip=tip,
+        merge_base=merge_base,
+        labels=frozenset(n for n in names if isinstance(n, str)),
+        files=files,
+        review_rounds=sum(_count(e, "review_rounds") for e in entries),
+        sendbacks=sum(_count(e, "sendbacks") for e in entries),
+        flaky=any(_count(e, "flaky_gates") > 0 for e in entries),
+    )
 
 
 def _norm_dir(d: str) -> str:
