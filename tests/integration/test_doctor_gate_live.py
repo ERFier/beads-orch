@@ -242,3 +242,167 @@ def test_plain_doctor_runs_inside_an_agent_run(app, monkeypatch, tmp_path):
     r, log = _cli(app, monkeypatch, tmp_path)
     assert "doctor: " in r.stdout.splitlines()[-1]
     assert "not available" not in r.stderr and not log.exists()
+
+
+def _ticket_with_test_line(ws_app, marker):
+    """A ticket in the fake bd of `app` whose description carries a `TEST:` line."""
+    import subprocess
+
+    env = os.environ | {"BEADS_DIR": str(ws_app / ".beads")}
+    subprocess.run(
+        ["bd", "create", "--title", f"TEST: touch {marker}", "--description",
+         f"TEST: touch {marker}", "--json"],
+        cwd=ws_app, env=env, capture_output=True, text=True, check=True,
+    )  # fmt: skip
+
+
+def test_req121_b_ticket_test_line_is_never_run(app, tmp_path):
+    marker = tmp_path / "ticket-marker"
+    _ticket_with_test_line(app, marker)
+    (line,) = _gate(test_command="pytest -q")
+    assert line.status in ("ok", "fail")
+    assert not marker.exists()
+
+
+def test_req121_b_only_the_three_configured_fields_are_read(app, tmp_path):
+    marker = tmp_path / "other"
+    (line,) = _gate(
+        test_command="sh x", other_command=f"touch {marker}", gate_script=f"touch {marker}"
+    )
+    assert line.message == "sh found"
+    assert not marker.exists()
+
+
+def test_req121_b_program_with_shell_metacharacters_gets_a_warning(app, tmp_path):
+    marker = tmp_path / "m"
+    for cmd in (f"$(touch {marker})", f"`touch {marker}`", f"'a;touch {marker}' x", "$HOME/x y"):
+        (line,) = _gate(test_command=cmd)
+        assert line.status == "warn", cmd
+        assert not marker.exists(), cmd
+
+
+def test_gate_duplicate_first_programs_are_probed_once(app, tmp_path):
+    count = tmp_path / "count"
+    C.repos["app"].update(gate_setup=f"echo x >> {count}")
+    (line,) = _gate(test_command="sh -c a", attempt_test_command="sh -c b", gate_rerun="sh c")
+    assert line.message == "sh found"
+    assert count.read_text().count("x") == 1
+
+
+def test_gate_flag_free_run_skips_a_repo_without_commands(app):
+    for k in ("test_command", "gate_rerun", "attempt_test_command"):
+        C.repos["app"].pop(k, None)
+    (line,) = doctor.run(make_context(C), only=["gate"], deep=True)
+    assert line.message == "no gate command configured"
+
+
+def test_req121_d_timeout_is_capped_at_600(app, monkeypatch):
+    seen = []
+
+    def probe(db, cwd, cmd, timeout):
+        seen.append(timeout)
+        return 0, False
+
+    monkeypatch.setattr(doctor.gitops, "probe_gate", probe)
+    C.general["timeout_s"] = 99999
+    _gate(test_command="sh x")
+    C.general["timeout_s"] = 30
+    _gate(test_command="sh x")
+    assert seen == [600, 30]
+
+
+def test_req122_c_timed_out_run_leaves_no_child(app, monkeypatch, tmp_path):
+    pidf = tmp_path / "child.pid"
+    script = tmp_path / "slow-agent"
+    script.write_text(
+        f"#!/bin/sh\nsleep 60 &\necho $! > {pidf}\nsleep 60\n"
+    )  # fmt: skip
+    script.chmod(0o755)
+    for tool in C.tools.values():
+        tool["cmd"] = [str(script), "{prompt}"]
+    monkeypatch.setattr(doctor, "LIVE_TIMEOUT", 1)
+    lines = doctor.run(make_context(C), only=["live"], live=True)
+    assert {(ln.status, ln.message) for ln in lines} == {("fail", "no answer in 1 s")}
+    pid = int(pidf.read_text().split()[-1])
+    import time
+
+    for _ in range(50):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.1)
+    else:
+        os.kill(pid, 9)
+        pytest.fail("the child of the timed-out live run is still running")
+
+
+def test_req122_a_one_prompt_per_tool_even_when_roles_share_it(app, monkeypatch, tmp_path):
+    from beads_orch.config import role_tools
+
+    refs = [t for rc in C.roles.values() for t in role_tools(rc)]
+    ctx = make_context(C)
+    assert len(refs) > len(ctx.tools)  # at least one tool is referenced by two roles
+    _lines, entries = _live(monkeypatch, tmp_path)
+    assert len(entries) == len(ctx.tools)
+
+
+def test_req122_d_ok_needs_the_word_within_the_first_64_kib(app, monkeypatch, tmp_path):
+    lines, _ = _live(monkeypatch, tmp_path, FAKE_LIVE_OUT="x" * 70000 + " OK")
+    assert {ln.status for ln in lines} == {"warn"}
+    lines, _ = _live(monkeypatch, tmp_path, FAKE_LIVE_OUT="OKAY")
+    assert {ln.status for ln in lines} == {"warn"}
+
+
+def test_req122_e_existing_state_and_journal_are_unchanged(app, monkeypatch, tmp_path):
+    import hashlib
+
+    C.data.mkdir(parents=True, exist_ok=True)
+    files = {"state.json": b'{"x": 1}', "runs.jsonl": b'{"v": 1}\n'}
+    for name, data in files.items():
+        (C.data / name).write_bytes(data)
+
+    def digest():
+        return {
+            str(p): hashlib.sha256(p.read_bytes()).hexdigest()
+            for p in sorted(C.data.rglob("*"))
+            if p.is_file()
+        }
+
+    before = digest()
+    _live(monkeypatch, tmp_path)
+    _gate(test_command="sh x")
+    assert digest() == before
+
+
+def test_req122_b_the_prompt_is_the_constant_and_has_no_env_values(app, monkeypatch, tmp_path):
+    monkeypatch.setenv("ORCH_TICKET", "should-not-leak")
+    monkeypatch.setenv("SECRET_ENV", "SECRET-MARK")
+    _lines, entries = _live(monkeypatch, tmp_path)
+    assert {e["prompt"] for e in entries} == {doctor.LIVE_PROMPT}
+    assert doctor.LIVE_PROMPT == "Reply with OK."
+
+
+@pytest.mark.parametrize("flags", [["--gate", "--live"], ["--live", "--gate"]])
+def test_refusal_applies_to_both_flags_together(app, monkeypatch, tmp_path, flags):
+    r, log = _cli(app, monkeypatch, tmp_path, *flags)
+    assert r.returncode == 2
+    assert "not available inside an agent run" in r.stderr
+    assert r.stdout == "" and not log.exists()
+
+
+def test_plain_doctor_inside_an_agent_run_writes_nothing(app, monkeypatch, tmp_path):
+    import hashlib
+
+    def digest():
+        return {
+            str(p): hashlib.sha256(p.read_bytes()).hexdigest()
+            for base in (app / ".orchestra", app / ".beads", app / ".git")
+            for p in base.rglob("*")
+            if p.is_file()
+        }
+
+    before = digest()
+    r, log = _cli(app, monkeypatch, tmp_path)
+    assert "Traceback" not in r.stderr
+    assert digest() == before and not log.exists()

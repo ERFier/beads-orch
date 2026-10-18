@@ -193,3 +193,28 @@ def test_req123_b_c_doctor_writes_nothing(workspace, tmp_path):
     assert snapshot(ws) == before
     assert not (ws.sys / ".orchestra").exists()
     assert list(tmp.iterdir()) == []
+
+
+def test_req123_b_bd_sees_only_read_subcommands(workspace, tmp_path):
+    import json
+
+    ws = workspace()
+    log = tmp_path / "bd.log"
+    code, _out, err = run(ws, "doctor", "--gate", "--live", env={"FAKE_BD_LOG": str(log)})
+    assert "Traceback" not in err, err
+    argvs = [json.loads(x)["argv"] for x in log.read_text().splitlines()] if log.exists() else []
+    assert argvs, "doctor should have probed bd"
+    writes = {"create", "update", "close", "reopen", "comment", "comments", "label", "dep", "init"}
+    assert all(a[0] == "list" for a in argvs), argvs
+    assert not writes & {w for a in argvs for w in a}
+
+
+def test_req123_c_plain_doctor_leaves_tmpdir_and_data_dir_alone(workspace, tmp_path):
+    ws = workspace()
+    shutil.rmtree(ws.sys / ".orchestra", ignore_errors=True)
+    tmp = tmp_path / "tmp2"
+    tmp.mkdir()
+    before = snapshot(ws)
+    run(ws, "doctor", env={"TMPDIR": str(tmp)})
+    assert snapshot(ws) == before and list(tmp.iterdir()) == []
+    assert not (ws.sys / ".orchestra").exists()
