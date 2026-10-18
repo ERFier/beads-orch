@@ -296,3 +296,85 @@ def test_shell_probe_runs_through_the_subprocess_module_attribute(monkeypatch):
     [msg] = doctor._shell_probe(["sh", "-c"])
     assert calls == [["sh", "-c", "test -f .orch-preflight"]]
     assert msg.startswith("gate shell sh: ignores working directory (probe dir: '")
+
+
+def test_req118_a_rejects_bad_name_scope_flag_and_duplicates():
+    for bad in (
+        Check("Bad Name", "host", lambda c: []),
+        Check("n", "net", lambda c: []),
+        Check("n", "host", lambda c: [], flag="x"),
+    ):
+        with pytest.raises(ValueError):
+            register(bad)
+    assert checks() == []
+    host(lambda c: [], "python")
+    with pytest.raises(ValueError, match="doctor check 'python' is already registered"):
+        host(lambda c: [], "python")
+
+
+def test_req118_a_plugin_style_builtin_name_is_rejected_and_builtins_come_first():
+    doctor._REGISTRY[:] = list(doctor._BUILTINS)
+    with pytest.raises(ValueError, match="'programs'"):
+        host(lambda c: [], "programs")
+    with pytest.raises(ValueError, match="'gate-shell'"):
+        host(lambda c: [], "gate-shell")
+    plugin = host(lambda c: [], "plug")
+    got = checks()
+    assert got[: len(doctor._BUILTINS)] == list(doctor._BUILTINS)
+    assert got[-1] is plugin
+
+
+def test_req118_b_raising_check_does_not_stop_later_checks_and_items():
+    def boom(c):
+        raise RuntimeError("boom")
+
+    host(boom, "a")
+    register(Check("r", "repo", lambda c: boom(c) if c.item == "r1" else [Result("ok", "ok2")]))
+    host(lambda c: [Result("ok", "last")], "z")
+    got = run(ctx(repos=("r1", "r2")))
+    assert [(x.label, x.status) for x in got] == [
+        ("a", "fail"),
+        ("r:r1", "fail"),
+        ("r:r2", "ok"),
+        ("z", "ok"),
+    ]
+    assert got[0].message == "check raised RuntimeError: boom"
+
+
+def test_req118_b_exception_message_is_cleaned_and_cut():
+    def boom(c):
+        raise RuntimeError("x\x1b[2J" + "y" * 1000)
+
+    host(boom)
+    (line,) = run(ctx())
+    assert line.message.startswith("check raised RuntimeError: x?[2J")
+    assert len(line.message) == 300
+
+
+def test_req118_c_mixed_list_flags_only_the_invalid_element():
+    host(lambda c: [Result("ok", "good"), Result("pass", "bad"), Result("warn", "also", "h")])
+    got = run(ctx())
+    assert [(x.status, x.message) for x in got] == [
+        ("ok", "good"),
+        ("fail", "check returned an invalid result"),
+        ("warn", "also"),
+    ]
+
+
+@pytest.mark.parametrize("value", [(), {}, iter([Result("ok", "x")]), 0, b"x", object()])
+def test_req118_c_other_non_list_returns_never_raise(value):
+    host(lambda c: value)
+    assert run(ctx()) == [Line("n", "n", "fail", "check returned an invalid result", "")]
+
+
+def test_req118_d_c1_range_and_hint_are_cleaned():
+    host(lambda c: [Result("warn", "a\x7fb\x80c\x9fd", "h\r\ni")])
+    (line,) = run(ctx())
+    assert (line.message, line.hint) == ("a?b?c?d", "h??i")
+
+
+def test_req118_d_tool_item_and_long_label_item_are_cleaned_and_cut():
+    register(Check("t", "tool", lambda c: [Result("ok", "x")]))
+    got = run(ctx(tools=("t\x1b]0;x\x07", "k" * 500)))
+    assert got[0].label == "t:t?]0;x?"
+    assert got[1].label == "t:" + "k" * 100
