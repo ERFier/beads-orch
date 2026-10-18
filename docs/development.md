@@ -46,6 +46,14 @@ Logins and sessions of Claude Code, Codex and opencode live in the volumes `bead
 
 `scripts/orch_stats.py` reads orch's run logs, the agents' transcripts and the Beads database and prints statistics per epic, day, model and run kind (duration, retries, tokens, cost, test time). Snapshots and what changed between them are kept in [run-statistics.md](run-statistics.md).
 
+## Check the setup
+
+After you set up the devcontainer or a host, run `orch doctor` in the checkout. It checks the programs, the gate shell, `orch.toml`, the base branch and the tool logins. `orch doctor --gate` also runs this repo's `gate_setup`, so it tells you whether the gate venv has `pytest` and `ruff`. `--live` sends one prompt per agent tool and costs tokens, so leave it for when a login is in doubt. Both flags are refused inside an agent run. `orch doctor --list` lists the checks, and `source <(orch completion bash)` adds tab completion.
+
+### Windows
+
+The supported way to develop on Windows is WSL2 with the checkout on the Linux file system; the devcontainer works the same way there. Native Git Bash or MSYS2 hits known pitfalls: MSYS2 `bash` before Git Bash, `~` and the working directory in MSYS2 login shells, Git Bash without `/usr/bin`, `bin/` vs `Scripts/` in venvs, a relative `PYTHONPATH` (use `$PWD/src`), a removed `codex --full-auto` flag, and a codex sandbox user without access to `bd.exe`. `orch doctor` reports them; see the Windows section of the [README](../README.md#windows).
+
 ## Running tests
 
 The dev tools, including pytest-xdist for the parallel run, come with the `dev` extra: `pip install -e ".[dev]"`. The layout and its rules are in [ADR-0020](adr/0020-test-tiers-and-a-parallel-suite.md).

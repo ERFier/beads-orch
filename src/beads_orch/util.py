@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -219,7 +220,7 @@ def scrub_env(env: dict[str, str], bin_dir: Path) -> dict[str, str]:
 # fmt: off
 # `scrub=` stays on the `def sh(` line: tests/test_req_agent_env.py finds scrub= call sites by text.
 def sh(cmd, cwd, check=True, timeout=None, extra_env=None, group=False, scrub=None,
-       run_id=None, label=""):
+       run_id=None, label="", unset=()):
 # fmt: on
     """Run cmd and capture its output.
 
@@ -227,12 +228,15 @@ def sh(cmd, cwd, check=True, timeout=None, extra_env=None, group=False, scrub=No
     passes it.
     run_id, label: (group=True) end the run's leftover processes after the child ended and
     attach them as `leftovers` to the result or to a raised TimeoutExpired.
+    unset: environment keys removed from the child environment after extra_env is applied.
     """
     cmd = resolve(cmd)
     env = os.environ.copy()
     if scrub is not None:
         env = scrub_env(env, scrub)
     env.update(extra_env or {})
+    for key in unset:
+        env.pop(key, None)
     if not group:
         return subprocess.run(
             cmd,
@@ -317,3 +321,14 @@ def sh(cmd, cwd, check=True, timeout=None, extra_env=None, group=False, scrub=No
 
 def git(*args, cwd, check=True, timeout=None):
     return sh(["git", *args], cwd=cwd, check=check, timeout=timeout)
+
+
+def direct_url_editable(text):
+    """True when a PEP 610 ``direct_url.json`` says ``dir_info.editable is True``; never raises."""
+    try:
+        data = json.loads(text)
+        return isinstance(data, dict) and (
+            isinstance(data.get("dir_info"), dict) and data["dir_info"].get("editable") is True
+        )
+    except Exception:  # noqa: BLE001 - contract: never raises, incl. RecursionError
+        return False

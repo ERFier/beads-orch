@@ -6,6 +6,15 @@ store = os.path.join(tempfile.gettempdir(), "orch-fake-sessions")
 def flag(name):
     i = sys.argv.index(name) + 1 if name in sys.argv else 0
     return sys.argv[i] if i and i < len(sys.argv) else None
+if p.split("\n", 1)[0] == "Reply with OK.":  # live doctor probe: no ticket variables needed
+    if os.environ.get("FAKE_LIVE_LOG"):
+        with open(os.environ["FAKE_LIVE_LOG"], "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"prompt": p, "cwd": os.getcwd(), "session": flag("--session-id"),
+                                 "ticket": os.environ.get("ORCH_TICKET")}) + "\n")
+    if os.environ.get("FAKE_LIVE_SLEEP"):
+        time.sleep(float(os.environ["FAKE_LIVE_SLEEP"]))
+    print(os.environ.get("FAKE_LIVE_OUT", "OK"))
+    sys.exit(int(os.environ.get("FAKE_LIVE_EXIT", "0")))
 resumed, resume_msg = False, None
 if flag("--resume"):  # session resume: behave as for the stored first prompt
     sid = flag("--resume")

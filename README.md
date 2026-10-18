@@ -47,6 +47,7 @@ You need a Dolt-based Beads release (`bd dolt …` exists), so ticket data never
 ## Use
 
 ```bash
+orch doctor                                     # check this host, the configuration and the tools
 orch plan "Users can delete their account"     # system-level plan
 orch plan --repo my-app "Fix ..."               # repo-only plan
 orch plan --repo my-app --change add-json-export # plan an OpenSpec change
@@ -55,6 +56,7 @@ orch run                                        # loop: polls every poll_s secon
 orch run --once                                 # one pass: stops instead of polling (tests, manual runs)
 orch questions / orch answer <id> A [--note ...] [--general]
 orch pending / orch approve <id> [<id> ...]
+orch notify                                     # send a notification for open human questions
 orch status                                     # includes a "Tools:" block (tool, agent, provider, family, model) and a "Paused providers:" block while a provider is paused
 orch unpause [<provider>]                       # end a provider pause early (all providers without a name)
 orch expedite <ticket>|--change <name> [--repo <name>]   # run a ticket tree or an OpenSpec change first
@@ -62,7 +64,12 @@ orch unexpedite <ticket>|--change <name> [--repo <name>]   # remove an expedite 
 orch logs <ticket> [--repo <name>] [--last | --run <n>]   # find a ticket's runs and print a log with the transcript path
 orch metrics [--since <date>] [--csv <dir>]    # time, tokens and cost per change, ticket, role, tool and day
 orch prompts [--copy <name>|all]                # list or customise the bundled role prompts
+orch spec-constitution                          # print a Spec Kit constitution that points to AGENTS.md and ADRs
+orch completion bash                            # print a bash completion script
+orch ask / orch backlog                         # for agents: a blocking question, an out-of-scope finding
 ```
+
+Every command and option has help: `orch --help`, `orch <command> --help`.
 
 `orch status` also lists the in-review, ready-to-merge and waiting sections, the `Pipeline:` and WIP lines, an `Expedited:` line and a `Running:` line.  New work waits while more than `[general] wip_limit` (default 2) tickets are in review or merge; `wip_limit = 0` switches the hold off.
 
@@ -75,6 +82,45 @@ Each agent run and gate is appended to `<data_dir>/runs.jsonl`, the run journal 
 When a coding agent hits a usage limit or a network failure, `orch` pauses that agent's provider without counting an attempt; its tickets stay `open` and wait, while other providers and merges continue.  `orch status` lists active pauses under `Paused providers:` (provider, class, local end time, detail) and `orch unpause [<provider>]` ends them early.  See [Provider pauses](docs/architecture.md#provider-pauses).
 
 Agents call back with `orch ask` (a question that blocks their ticket) and `orch backlog` (an out-of-scope finding, linked with `discovered-from`).
+
+## Check the host: `orch doctor`
+
+`orch doctor` checks whether orch can run on this host and workspace and prints one line per check (`ok`, `warn` or `fail`, with a hint for each failure), then a summary. It covers the programs `orch` needs (`git`, `bd`, the tools your roles use, `openspec`), the gate shell, the configuration, each repo's path and base branch, and the login state of the agent tools. Run it after install and whenever something fails at start-up. A broken `orch.toml` is a `fail` line, not a crash.
+
+```bash
+orch doctor                 # the checks that cost nothing
+orch doctor --list          # list the checks (plugins can add their own)
+orch doctor --only gate     # run one check (needs the flag of that check, here --gate)
+orch doctor --gate          # also run each repo's configured gate_setup, like a gate does
+orch doctor --live          # also send one prompt per agent tool; this costs tokens
+```
+
+`--gate` runs the configured `gate_setup` like a gate and `--live` sends one prompt per tool and costs tokens. Both are off by default and refused inside an agent run. Exit codes: 0 when no check failed (warnings allowed), 1 when at least one check failed, 2 for a usage error (unknown option, unknown check name, or a refused flag).
+
+## Shell completion
+
+```bash
+source <(orch completion bash)                      # bash, for this shell
+echo 'source <(orch completion bash)' >> ~/.bashrc  # bash, for every shell
+autoload -U bashcompinit && bashcompinit            # zsh: load the bash script like this,
+source <(orch completion bash)                      # then source it
+```
+
+It completes commands, options, the values of `--repo`, `--change` and `--copy`, and ticket ids where it can; it never prints errors into your prompt.
+
+## Windows
+
+`orch` runs agents and the gate through bash and git worktrees, so the supported Windows setup is **WSL2**: install orch inside a WSL2 distribution, keep the workspace on its Linux file system (not under `/mnt/c`) and follow the Linux steps above. Running natively is possible (Git Bash or MSYS2) but has pitfalls that `orch doctor` reports where it can:
+
+- MSYS2 `bash` found before Git Bash on `PATH`: the gate shell is the wrong one.
+- `~` and the working directory in MSYS2 login shells (`bash -lc`): the login shell can start in another directory or home.
+- Git Bash without `/usr/bin` on `PATH`, so tools such as `sed` and `grep` are missing in the gate.
+- `bin/` vs `Scripts/` in virtual environments: the gate venv's programs live in `Scripts/` on Windows.
+- A relative `PYTHONPATH`, which stops resolving once a tool changes the working directory.
+- A removed `codex --full-auto` flag in newer Codex releases.
+- A codex sandbox user without access to `bd.exe`.
+
+Run `orch doctor` (and `orch doctor --gate`) first; if it keeps failing, use WSL2.
 
 ## Security assumptions
 
