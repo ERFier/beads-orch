@@ -404,7 +404,7 @@ def test_config_check_fail_and_ok():
 
 def test_builtins_order_and_flags():
     names = [c.name for c in doctor._BUILTINS]
-    assert names[:3] == ["python", "config", "git"]
+    assert names[:4] == ["python", "install", "config", "git"]
     by = {c.name: c for c in doctor._BUILTINS}
-    assert not any(by[n].needs_config for n in ("python", "config", "git"))
-    assert all(by[n].doc for n in ("python", "config", "git"))
+    assert not any(by[n].needs_config for n in ("python", "install", "config", "git"))
+    assert all(by[n].doc for n in ("python", "install", "config", "git"))
