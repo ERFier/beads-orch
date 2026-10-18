@@ -478,7 +478,17 @@ def _leftover_text(leftovers):
 
 
 def run_agent(
-    db, tool, prompt, cwd, tid, add_dirs=(), *, keep_role_labels=False, role=None, attempt=None
+    db,
+    tool,
+    prompt,
+    cwd,
+    tid,
+    add_dirs=(),
+    *,
+    keep_role_labels=False,
+    role=None,
+    attempt=None,
+    s=None,
 ):
     """Run one headless agent. Its only structured output is the result file, read as data.
 
@@ -486,6 +496,7 @@ def run_agent(
     failures.classify_agent); a "protocol" or "unfinished" first run gets one free rerun
     (ADR-0015 Decision 3) and meta["continued"] names the first class. Callers route
     env/tool failures to needs_human. meta["tool"] is the tool the last actual run used.
+    `s` is the state dict whose ticket entry records the seen policy labels.
     """
     t = C.tools[tool]
     strategy = hooks.STRATEGIES[tool_strategy(tool)]
@@ -512,6 +523,9 @@ def run_agent(
     except (subprocess.CalledProcessError, OSError, ValueError):
         snapshot = None
         log(f"{tid}: could not snapshot the ticket; it will not be restored")
+    else:
+        if s is not None:
+            approval.note_seen(s, db, tid, snapshot[2])
     starting = _starting(tool, strategy, session)
     run = _run_once(
         db, tid, tool, cwd, cmd + add_flags, senv, snapshot, keep_role_labels, "", starting

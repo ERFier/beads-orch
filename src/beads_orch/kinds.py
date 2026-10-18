@@ -259,7 +259,7 @@ def process_work(db, i, role, rc, s):
         + ticket_context(db, i, st)
     )
     ok, res, meta = run_agent(
-        db, tool, prompt, path, tid, refs, role=role, attempt=st.get("attempts", 0) + 1
+        db, tool, prompt, path, tid, refs, role=role, attempt=st.get("attempts", 0) + 1, s=s
     )
     note_run(st, meta)
     if handle_unavailable(db, tid, rc, s, meta, has_result=res is not None):
@@ -490,6 +490,7 @@ def process_review(db, i, role, rc, s):
         refs,
         role=role,
         attempt=tstate(s, db, rid).get("attempts", 0) + 1,
+        s=s,
     )
     note_run(tstate(s, db, rid), meta)
     unavailable = handle_unavailable(db, rid, rc, s, meta, has_result=res is not None)
@@ -583,7 +584,7 @@ def process_answer(db, i, role, rc, s):
         + f"\n\n## Ticket it blocks ({q['db']})\n"
         + ticket_context(q["db"], blocked, {})
     )
-    ok, res, meta = run_agent(db, tool, prompt, C.snap, i["id"], role=role)
+    ok, res, meta = run_agent(db, tool, prompt, C.snap, i["id"], role=role, s=s)
     if handle_unavailable(db, i["id"], rc, s, meta, has_result=res is not None):
         return
     if not ok or not res or res.get("escalate"):
@@ -623,6 +624,7 @@ def _process_meta(db, i, role, rc, s, kind_name):
         keep_role_labels=(kind_name == "replan"),
         role=role,
         attempt=st.get("attempts", 0) + 1,
+        s=s,
     )
     note_run(st, meta)
     if handle_unavailable(db, tid, rc, s, meta, has_result=res is not None):
@@ -896,7 +898,9 @@ def _run_summary(db, tid, s, rc, tool, sm) -> None:
             RESULT_PATH=str(result_path(cwd)),
             **values,
         )
-        _ok, res, meta = run_agent(db, tool, prompt, cwd, tid, refs, role="summary", attempt=None)
+        _ok, res, meta = run_agent(
+            db, tool, prompt, cwd, tid, refs, role="summary", attempt=None, s=s
+        )
     if meta.get("kind") in ("env", "tool", "quota", "network"):
         return _summary_fail(sm, f"agent run failed ({meta['kind']})")
     if not isinstance(res, dict) or res.get("status") != "done":
