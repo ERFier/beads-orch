@@ -279,3 +279,33 @@ def test_direct_url_editable_true(text):
 )
 def test_direct_url_editable_false_and_never_raises(text):
     assert util.direct_url_editable(text) is False
+
+
+def test_sh_unset_removes_keys_after_extra_env(monkeypatch, tmp_path):
+    seen = {}
+
+    class FakePopen:
+        returncode = 0
+        stdout = stderr = None
+
+        def __init__(self, cmd, **kw):
+            seen.update(kw)
+
+        def wait(self, timeout=None):
+            return 0
+
+    monkeypatch.setattr(subprocess, "Popen", FakePopen)
+    monkeypatch.setattr(util, "_drain", lambda stream, buf: None)
+    monkeypatch.setattr(util, "end_leftovers", lambda *a: [])
+    monkeypatch.setenv("KEEP_ME", "1")
+    monkeypatch.setenv("DROP_ME", "1")
+    util.sh(
+        ["git", "status"],
+        cwd=tmp_path,
+        group=True,
+        extra_env={"DROP_TOO": "1"},
+        unset=("DROP_ME", "DROP_TOO", "ABSENT"),
+    )
+    env = seen["env"]
+    assert env["KEEP_ME"] == "1"
+    assert not {"DROP_ME", "DROP_TOO", "ABSENT"} & set(env)

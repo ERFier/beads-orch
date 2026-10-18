@@ -73,3 +73,26 @@ def test_editable_text_windows_drive_path_is_checked(monkeypatch):
         doctor._editable_text("file:///C:/src/orch")
         == "an editable install of C:\\src\\orch (missing)"
     )
+
+
+def test_help_word_regex_is_linear_on_blank_lines():
+    import re
+    import time
+
+    from beads_orch.doctor import _HELP_WORD_RE
+
+    text = "\n" * (64 * 1024)
+    start = time.process_time()
+    assert re.search(_HELP_WORD_RE.format("auth"), text, re.MULTILINE) is None
+    assert time.process_time() - start < 5
+    assert re.search(_HELP_WORD_RE.format("auth"), "x\n  auth  y", re.MULTILINE)
+    assert not re.search(_HELP_WORD_RE.format("auth"), "x\n\n\n  oauth", re.MULTILINE)
+
+
+@pytest.mark.parametrize(
+    ("v", "older"), [("0.9.9", True), ("1.0.0", False), ("1.3.1", False), ("1.0.0-rc1", False)]
+)
+def test_bd_dolt_min(v, older):
+    from beads_orch.doctor import BD_DOLT_MIN, _version_tuple
+
+    assert (_version_tuple(v) < BD_DOLT_MIN) is older
