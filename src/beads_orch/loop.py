@@ -32,6 +32,7 @@ from .beads import (
 from .config import C, all_dbs, base_of, key, level_of, repo_path, role_tools
 from .gitops import (
     check_changes,
+    decided_tip,
     do_merge,
     ensure_excludes,
     held_change,
@@ -481,7 +482,8 @@ def _merge_pending_ready(s):
                 held, decision = hold_for_approval(db, i, s, sticky=True)
                 if held:
                     continue
-            ok, why, kind = do_merge(db, tid, s, target)
+            decided = decided_tip(s, db, tid) if decision is not None else None
+            ok, why, kind = do_merge(db, tid, s, target, decided=decided)
             if ok and decision is not None:
                 log(f"{tid}: merged automatically, score {decision.score} < {decision.threshold}")
             elif not ok:
