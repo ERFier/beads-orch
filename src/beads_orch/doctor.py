@@ -534,6 +534,54 @@ def _openspec(ctx: Context) -> list[Result]:
     return [Result("ok", f"{first} resolves; version not probed")]
 
 
+_SEP = os.pathsep
+_norm = os.path.normcase
+
+
+def _bash_kind(dirpath: str) -> str:
+    low = _norm(dirpath).rstrip("\\/") + "\\"
+    if "\\git\\" in low:
+        return "git"
+    if any(m in low for m in ("\\msys64\\", "\\msys32\\", "\\msys2\\")):
+        return "msys2"
+    system32 = _norm(os.environ.get("SystemRoot", r"C:\Windows")).rstrip("\\/") + "\\system32\\"
+    return "wsl" if low == system32 else "other"
+
+
+def _windows_path(ctx: Context) -> list[Result]:
+    if sys.platform != "win32":
+        return []
+    entries = [e.strip().strip('"') for e in os.environ.get("PATH", "").split(_SEP)]
+    entries = [e for e in entries if e]
+    out: list[Result] = []
+    for e in entries:
+        if os.path.isfile(ntpath.join(e, "bash.exe")):
+            kind = _bash_kind(e)
+            if kind != "git":
+                out.append(
+                    Result(
+                        "warn",
+                        f"first bash on PATH is {kind} ({e}), not Git Bash",
+                        "put Git's bin directory before MSYS2 on PATH, "
+                        "or set [general] gate_shell to Git's bash.exe",
+                    )
+                )
+            break
+    lows = [_norm(e).rstrip("\\/") for e in entries]
+    git_usr = any("\\git\\" in low + "\\" and low.endswith("\\usr\\bin") for low in lows)
+    git_bin = any(
+        "\\git\\" in low + "\\" and low.endswith("\\bin") and not low.endswith("\\usr\\bin")
+        for low in lows
+    )
+    if git_bin and not git_usr:
+        out.append(Result("warn", "Git usr\\bin is not on PATH"))
+    for e in os.environ.get("PYTHONPATH", "").split(_SEP):
+        e = e.strip()
+        if e and not ntpath.isabs(e):
+            out.append(Result("warn", f"relative PYTHONPATH entry {e}"))
+    return out or [Result("ok", "PATH order fine")]
+
+
 def _version_part(prog: str, argv: tuple[str, ...], name: str) -> list[Result]:
     path = resolve_program(prog)
     if path is None:
@@ -740,6 +788,13 @@ _BUILTINS: tuple[Check, ...] = (
     Check("gate-shell", "host", _gate_shell, doc="The gate shell exists and keeps its cwd."),
     Check("roots", "host", _roots, doc="The worktree and snapshot roots are writable."),
     Check("openspec", "host", _openspec, doc="openspec runs when a repo uses it."),
+    Check(
+        "windows-path",
+        "host",
+        _windows_path,
+        needs_config=False,
+        doc="On Windows, the bash order on PATH and PYTHONPATH are sane.",
+    ),
     Check("repo", "repo", _repo, doc="Each repo path is a git work tree with its base branch."),
     Check("beads-db", "repo", _beads_db, doc="Each repo's Beads database lists issues."),
     Check("tool", "tool", _tool, doc="Each tool is on PATH, with its version and login."),
