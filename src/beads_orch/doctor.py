@@ -13,8 +13,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
 
-from .config import Config, all_dbs, role_tools
-from .util import own_group, resolve, sh
+from .config import Config, all_dbs, base_of, repo_path, role_tools
+from .util import git, own_group, resolve, sh
 
 STATUSES = ("ok", "warn", "fail")
 SCOPES = ("host", "repo", "tool")
@@ -324,12 +324,75 @@ def _git(ctx: Context) -> list[Result]:
     return [Result("ok", f"git {v}")]
 
 
+def _writable(path: Path) -> bool:
+    """True when the nearest existing ancestor of `path` is a directory we can write to."""
+    p = path
+    while not p.exists():
+        if p.parent == p:
+            return False
+        p = p.parent
+    return p.is_dir() and os.access(p, os.W_OK | os.X_OK)
+
+
+def _roots(ctx: Context) -> list[Result]:
+    results = []
+    for label, path, key in (
+        ("worktree", ctx.cfg.wt_root, "worktree_root"),
+        ("snapshot", ctx.cfg.snap, "snapshot_root"),
+    ):
+        if _writable(path):
+            results.append(Result("ok", f"{label} root {path}"))
+        else:
+            results.append(
+                Result(
+                    "fail",
+                    f"{label} root {path} is not writable",
+                    f"fix the permissions or set [workspace] {key}",
+                )
+            )
+    return results
+
+
+def _repo(ctx: Context) -> list[Result]:
+    db = ctx.item
+    path = repo_path(db)
+    base = base_of(db)
+    if not path.exists():
+        return [Result("fail", f"{path} does not exist", f"check path for repo {db}")]
+    try:
+        inside = git("rev-parse", "--is-inside-work-tree", cwd=path, check=False, timeout=10)
+        if inside.returncode != 0 or inside.stdout.strip() != "true":
+            return [Result("fail", f"{path} is not a git work tree", f"check path for repo {db}")]
+        found = git(
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            f"refs/heads/{base}^{{commit}}",
+            cwd=path,
+            check=False,
+            timeout=10,
+        )
+    except subprocess.TimeoutExpired:
+        return [Result("fail", f"git rev-parse timed out in {path}", "check the repository")]
+    if found.returncode != 0:
+        return [
+            Result(
+                "fail",
+                f"base branch '{base}' not found in {path}",
+                f"create the branch or set base_branch for repo {db}",
+            )
+        ]
+    return [Result("ok", f"{path} on {base}")]
+
+
 _BUILTINS: tuple[Check, ...] = (
     Check("python", "host", _python, needs_config=False, doc="Python is 3.11 or newer."),
     Check("config", "host", _config, needs_config=False, doc="The configuration loads."),
     Check("git", "host", _git, needs_config=False, doc="git runs and reports a version."),
     Check("programs", "host", _programs, doc="Programs the roles and repos need are on PATH."),
     Check("gate-shell", "host", _gate_shell, doc="The gate shell exists and keeps its cwd."),
+    Check("roots", "host", _roots, doc="The worktree and snapshot roots are writable."),
+    Check("repo", "repo", _repo, doc="Each repo path is a git work tree with its base branch."),
 )
 
 for _c in _BUILTINS:
