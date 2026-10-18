@@ -193,12 +193,15 @@ Labels are written by planner agents and can be removed by any agent with `bd`. 
 - CI files (`.github/*`);
 - gate scripts (`scripts/gate*`).
 
+orch remembers the configured labels it has seen on a ticket, at each agent run and each decision. A label removed in Beads afterwards still counts and shows as `label:<name> (seen)`, for the ticket and for its change. There is no command to forget it: approve such a unit with `orch approve`, or remove the name from `labels`.
+
 Migration:
 
 1. Workspaces with `true` or `false`: nothing changes. They get no summary runs, no new lines and no new notifications.
 2. Values other than bools: replace them with `true` or `false`; the config does not load otherwise.
 3. Opting in: set `require_approval = "policy"` for a repo, optionally add `[repos.<db>.approval]`, and set `adr_dir`, `security_dir` and `schemas_dir` if they are empty. Tickets already waiting with `ready-to-merge` are decided by the policy at the next poll, and those it clears merge automatically; approve or handle them before switching to keep them waiting.
 4. Rollback: set `true` or `false` again. An older version reading `"policy"` treats it as `true`, the safe direction.
+5. `"policy"` repos start with empty lists. Labels present in Beads count as before. A label counts after its removal only if orch saw it at a run snapshot or a decision after this change is deployed. Removing the name from `[repos.<db>.approval] labels` stops it counting for all tickets of the repo; configuring it again restores the old records. Switching a repo to `true` or `false` leaves the lists in state, unused. Rollback: older versions ignore `policy_labels_seen`.
 
 ### Rules and the risk score
 
