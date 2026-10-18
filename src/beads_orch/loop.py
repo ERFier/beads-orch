@@ -72,11 +72,12 @@ def _pid_alive(pid: int) -> bool:
             return True  # process exists but we lack permission to signal it
 
 
-def _orphaned_in_progress(skip_tid=None):
+def _orphaned_in_progress(skip_tid=None, open_by_db=None):
     """Return (db, tid) pairs for in_progress tickets with a role: label and no hold label."""
     result = []
     for db in all_dbs():
-        for i in open_issues(db):
+        rows = open_by_db[db] if open_by_db and db in open_by_db else open_issues(db)
+        for i in rows:
             if i.get("status") != "in_progress":
                 continue
             i_labels = set(labels(i))
