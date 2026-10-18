@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import dataclasses
+
 import pytest
 
 from beads_orch import doctor, hooks, preflight
@@ -91,3 +93,46 @@ def test_req119_c_warn_does_not_stop(workspace, monkeypatch, capsys):
     assert (
         "preflight: warning: tool:t, role:r resolves to '/opt/x/tool.cmd', a .cmd/.bat shim" in out
     )
+
+
+@pytest.mark.parametrize("value", [None, "ok", [("ok", "x")], [doctor.Result("pass", "x")]])
+def test_req119_b_invalid_result_fails_closed(workspace, monkeypatch, capsys, value):
+    _load(workspace)
+    monkeypatch.setattr(
+        doctor,
+        "_REGISTRY",
+        [
+            dataclasses.replace(c, fn=(lambda ctx: value) if c.name == "programs" else c.fn)
+            for c in doctor._REGISTRY
+        ],
+    )
+    with pytest.raises(SystemExit) as exc:
+        preflight.check(C)
+    assert exc.value.code == 2
+    assert "preflight: check returned an invalid result" in capsys.readouterr().out
+
+
+def test_req119_b_failure_message_is_printable(workspace, monkeypatch, capsys):
+    _load(workspace)
+
+    def boom(*a, **k):
+        raise RuntimeError("x\x1b[2Jy")
+
+    monkeypatch.setattr(doctor, "resolve_program", boom)
+    with pytest.raises(SystemExit):
+        preflight.check(C)
+    out = capsys.readouterr().out
+    assert "\x1b" not in out
+    assert "preflight: check raised RuntimeError: x?[2Jy" in out
+
+
+def test_req119_c_warn_alone_returns_and_prints_no_failure(workspace, monkeypatch, capsys):
+    _load(workspace)
+    real = doctor.resolve_program
+    monkeypatch.setattr(
+        doctor, "resolve_program", lambda p: "/o/x.bat" if p == "xtool" else real(p)
+    )
+    monkeypatch.setitem(C.tools, "t", {"cmd": ["xtool"]})
+    monkeypatch.setitem(C.roles, "r", {"tool": "t"})
+    assert preflight.check(C) is None
+    assert "preflight: warning:" in capsys.readouterr().out
