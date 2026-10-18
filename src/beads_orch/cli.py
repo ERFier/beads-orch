@@ -19,7 +19,7 @@ from datetime import UTC, date, datetime
 from importlib import resources
 from pathlib import Path, PurePosixPath
 
-from . import __version__, beads, doctor, flow, journal, speckit, specs, strategies
+from . import __version__, approval, beads, doctor, flow, journal, speckit, specs, strategies
 from .beads import (
     bd,
     bd_create,
@@ -43,6 +43,7 @@ from .config import (
     find_config,
     integration_branches,
     is_system_level,
+    key,
     repo_path,
     root_of,
     tool_model,
@@ -316,16 +317,40 @@ def cmd_answer(a):
     record_answer(q, a.answer, "human", note=a.note, general=a.general)
 
 
+def _summary_lines(s: dict, db: str, tid: str, entry: dict) -> list[str]:
+    """The labelled summary block of one pending row (ADR-0024 Decision 7)."""
+    tickets = s.get("tickets")
+    t = tickets.get(key(db, tid)) if isinstance(tickets, dict) else None
+    sm = t.get("approval_summary") if isinstance(t, dict) else None
+    status = sm.get("status") if isinstance(sm, dict) else None
+    if status == "done" and isinstance(sm.get("text"), str):
+        return [
+            "   Summary (agent-written, not used for the decision):",
+            *(f"     {line}" for line in approval.clean(sm["text"]).split("\n")),
+        ]
+    if status == "failed" or status == "skipped":
+        reason = approval.clean(str(sm.get("reason") or "unknown")).replace("\n", " ")
+        return [f"   No summary available ({reason})."]
+    if status == "pending" or (status != "done" and entry["human"]):
+        return ["   Summary not written yet."]
+    return []
+
+
 def cmd_pending(a):
-    rows = [
-        f"{x['id']} ({db}): {x.get('title', '')}"
-        for db in all_dbs()
-        for x in open_issues(db)
-        if has_label(db, x, "ready-to-merge")
-    ]
+    s = load_state()
+    rows = []
+    for db in all_dbs():
+        for x in open_issues(db):
+            if not has_label(db, x, "ready-to-merge"):
+                continue
+            rows.append(f"{x['id']} ({db}): {approval.clean(x.get('title', ''))}")
+            entry = approval.stored(s, db, x["id"])
+            if entry:
+                rows.append("   " + approval.decision_text(entry))
+                rows += _summary_lines(s, db, x["id"], entry)
     for db in all_dbs():
         rows += [
-            f"{x['id']} ({db}): {x.get('title', '')} "
+            f"{x['id']} ({db}): {approval.clean(x.get('title', ''))} "
             "(closed — merge with `orch approve` after reopening)"
             for x in closed_with_labels(db)
             if has_label(db, x, "ready-to-merge")
@@ -425,6 +450,10 @@ def _inflight_lines(db: str, items: list[dict], s: dict, questions: list[dict]) 
     ready = has("ready-to-merge")
     if ready:
         lines.append("   Ready to merge: " + ", ".join(x["id"] for x in ready))
+        for x in ready:
+            entry = approval.stored(s, db, x["id"])
+            if entry and entry["human"] is True:
+                lines.append(f"     {x['id']}: {approval.decision_text(entry)}")
     asks = [
         f"     {one_line(q['blocks'], 80)}: {q['id']} ({q.get('answerer', '?')}) "
         f"{one_line(q.get('question'), 80)}"
