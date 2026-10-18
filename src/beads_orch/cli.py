@@ -15,7 +15,7 @@ from datetime import UTC, date, datetime
 from importlib import resources
 from pathlib import Path, PurePosixPath
 
-from . import __version__, beads, flow, journal, speckit, specs, strategies
+from . import __version__, beads, doctor, flow, journal, speckit, specs, strategies
 from .beads import (
     bd,
     bd_create,
@@ -1203,6 +1203,12 @@ def build_parser():
         g.add_argument("--change", metavar="NAME", help="OpenSpec change name")
         x.add_argument("--repo", help="repo of the ticket or change")
         x.set_defaults(f=fn)
+    x = sub.add_parser("doctor", help="check this host, the configuration and the tools")
+    x.add_argument("--gate", action="store_true", help="also run each repo's gate setup probe")
+    x.add_argument("--live", action="store_true", help="also run each agent tool once (uses quota)")
+    x.add_argument("--list", action="store_true", help="list the checks and exit")
+    x.add_argument("--only", metavar="NAME", help="run only the check NAME")
+    x.set_defaults(f=cmd_doctor, needs_config=False)
     x = sub.add_parser("prompts", help="list bundled prompts or copy them for customisation")
     x.add_argument(
         "--copy",
@@ -1212,6 +1218,82 @@ def build_parser():
     )
     x.set_defaults(f=cmd_prompts)
     return p
+
+
+def _load_for_doctor(config: str | None) -> str | None:
+    """Load config, plugins and strategies; the reason when any of it fails (ADR-0023 D7)."""
+    try:
+        C.load(find_config(config))
+    except ConfigError as e:
+        return str(e)
+    except SystemExit as e:
+        return str(e.code)
+    except Exception as e:  # noqa: BLE001 - a broken config is a `fail config` line
+        return str(e)
+    try:
+        load_plugins()
+    except SystemExit as e:
+        return str(e.code)
+    except Exception as e:  # noqa: BLE001
+        return f"plugin loading failed: {type(e).__name__}: {e}"
+    try:
+        strategies.validate_strategies(C)
+    except SystemExit as e:
+        return str(e.code)
+    except Exception as e:  # noqa: BLE001
+        return str(e)
+    return None
+
+
+def _doctor_line(line) -> None:
+    text = f"{line.status:<5}{line.label}  {line.message}"
+    if line.hint and line.status != "ok":
+        text += f"  — hint: {line.hint}"
+    print(text)
+
+
+def cmd_doctor(a):
+    builtin = {c.name for c in doctor.checks()}
+    error = _load_for_doctor(a.config)
+    cfg = None if error else C
+    if cfg is not None and (a.gate or a.live) and own_agent_workspace(C.path):
+        print(f"orch doctor: {AGENT_RUN_REFUSAL}", file=sys.stderr)
+        raise SystemExit(2)
+    registered = [c for c in doctor.checks() if cfg is not None or c.name in builtin]
+    if a.list:
+        for c in registered:
+            flag = f" (--{c.flag})" if c.flag else ""
+            print(f"{c.name:<14}{c.scope:<6}{doctor._clean(c.doc, 200)}{flag}")
+        if cfg is None:
+            print("(plugin checks not listed: configuration not loaded)")
+        return
+    if a.only is not None:
+        check = next((c for c in registered if c.name == a.only), None)
+        if check is None:
+            print(f"orch doctor: unknown check '{a.only}'; see orch doctor --list", file=sys.stderr)
+            raise SystemExit(2)
+        if check.flag and not getattr(a, check.flag):
+            print(f"orch doctor: check '{a.only}' needs --{check.flag}", file=sys.stderr)
+            raise SystemExit(2)
+    only = None if a.only is None else [a.only]
+    lines = doctor.run(
+        doctor.make_context(cfg, error), only, deep=a.gate, live=a.live, report=_doctor_line
+    )
+    counts = {s: sum(1 for ln in lines if ln.status == s) for s in doctor.STATUSES}
+    summary = f"doctor: {counts['ok']} ok, {counts['warn']} warn, {counts['fail']} fail"
+    if cfg is None:
+        skipped = sum(
+            1
+            for c in registered
+            if c.needs_config
+            and (a.only is None or c.name == a.only)
+            and (c.flag is None or getattr(a, c.flag))
+        )
+        if skipped:
+            summary += f", {skipped} checks skipped (configuration not loaded)"
+    print(summary)
+    if counts["fail"]:
+        raise SystemExit(1)
 
 
 REFUSED_IN_AGENT_RUN = frozenset({"run", "plan", "approve", "answer", "notify", "unpause"})

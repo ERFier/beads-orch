@@ -92,3 +92,8 @@ def test_hidden_command_has_no_help_row_and_is_not_in_usage():
     text = p.format_help()
     assert "__complete" not in text
     assert "==SUPPRESS==" not in text
+
+
+def test_help_lists_doctor():
+    assert "doctor" in [c.dest for c in subparsers_action(build_parser())._choices_actions]
+    assert "doctor" in build_parser().format_help()
