@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import csv
 import os
+import re
 import signal
 import stat
 import string
@@ -1209,6 +1210,9 @@ def build_parser():
     x.add_argument("--list", action="store_true", help="list the checks and exit")
     x.add_argument("--only", metavar="NAME", help="run only the check NAME")
     x.set_defaults(f=cmd_doctor, needs_config=False)
+    x = sub.add_parser("completion", help="print a shell completion script")
+    x.add_argument("shell", choices=["bash"], help="the shell to print the script for")
+    x.set_defaults(f=cmd_completion, needs_config=False)
     x = sub.add_parser("prompts", help="list bundled prompts or copy them for customisation")
     x.add_argument(
         "--copy",
@@ -1218,6 +1222,68 @@ def build_parser():
     )
     x.set_defaults(f=cmd_prompts)
     return p
+
+
+COMPLETE_KINDS = {
+    ("answer", "qid"): "questions",
+    ("approve", "ids"): "approve",
+    ("unpause", "provider"): "paused",
+    ("prompts", "--copy"): "prompts",
+    ("plan", "--change"): "changes",
+    ("expedite", "--change"): "changes",
+    ("unexpedite", "--change"): "changes",
+}
+_COMPLETION_WORD = re.compile(r"^-{0,2}[A-Za-z0-9][A-Za-z0-9_.-]*$")
+
+
+def _completion_words(words) -> str:
+    out = []
+    for w in words:
+        if not isinstance(w, str) or not _COMPLETION_WORD.fullmatch(w):
+            raise ValueError(f"unsafe word for the completion script: {w!r}")
+        out.append(w)
+    return " ".join(out)
+
+
+def render_bash(parser: argparse.ArgumentParser) -> str:
+    """Render templates/completion.bash from the parser; words are validated (ADR-0023 D6)."""
+    template = (
+        resources.files("beads_orch").joinpath("templates", "completion.bash").read_text("utf-8")
+    )
+    sub = next(x for x in parser._actions if isinstance(x, argparse._SubParsersAction))
+    top = [o for x in parser._actions for o in x.option_strings]
+    commands = [n for n in sub.choices if n not in HIDDEN_COMMANDS]
+    arms = []
+    for name in commands:
+        words: list[str] = []
+        kinds: list[str] = []
+        positional = ""
+        for x in sub.choices[name]._actions:
+            if x.option_strings:
+                words += x.option_strings
+                words += list(x.choices or ())
+                if x.nargs != 0:
+                    for o in x.option_strings:
+                        kind = _completion_words(
+                            [COMPLETE_KINDS[(name, o)]] if (name, o) in COMPLETE_KINDS else []
+                        )
+                        kinds.append(f"{_completion_words([o])}={kind}")
+            else:
+                words += list(x.choices or ())
+                positional = positional or COMPLETE_KINDS.get((name, x.dest), "")
+        arms.append(
+            f"        {_completion_words([name])}) _orch_sub '{_completion_words(words)}' "
+            f"'{' '.join(kinds)}' '{_completion_words([positional][: 1 if positional else 0])}' ;;"
+        )
+    return (
+        template.replace("@ORCH_TOP@", _completion_words(top))
+        .replace("@ORCH_COMMANDS@", _completion_words(commands))
+        .replace("@ORCH_CASES@", "\n".join(arms))
+    )
+
+
+def cmd_completion(a):
+    print(render_bash(build_parser()), end="")
 
 
 def _load_for_doctor(config: str | None) -> str | None:
