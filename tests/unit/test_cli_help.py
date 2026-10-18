@@ -85,7 +85,7 @@ def test_help_output_has_description_and_flow():
 def test_hidden_command_has_no_help_row_and_is_not_in_usage():
     p = build_parser()
     sub = subparsers_action(p)
-    sub.add_parser("__complete")
+    assert "__complete" in sub.choices
     assert "__complete" in HIDDEN_COMMANDS
     assert "__complete" not in [c.dest for c in sub._choices_actions]
     assert missing_help(p) == []
