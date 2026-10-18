@@ -255,3 +255,63 @@ def test_fingerprint_changes_with_policy():
     b = approval.Policy(41, (), (), 100, (), ("orch.toml",))
     assert approval.fingerprint("t", a)["config"] != approval.fingerprint("t", b)["config"]
     assert len(approval.fingerprint("t", a)["config"]) == 16
+
+
+def seen_of(s, unit):
+    return s["tickets"].get(key(DB, unit.id), {}).get("policy_labels_seen")
+
+
+def test_evaluate_records_seen_labels_and_shows_them_after_removal(env):
+    ws, _ = env
+    repo, unit = make(env, labels="security-sensitive")
+    s = {"tickets": {}, "index": {}}
+    d, _new = approval.evaluate(DB, unit, s)
+    assert d.human and d.rules == ("label:security-sensitive",)
+    assert seen_of(s, unit) == ["security-sensitive"]
+    ws.bd(DB, "label", "remove", unit.id, "security-sensitive")
+    commit(repo, "a.txt", "a\n")
+    d2, new2 = approval.evaluate(DB, unit, s)
+    assert new2 is True and d2.human
+    assert d2.rules == ("label:security-sensitive (seen)",)
+    assert seen_of(s, unit) == ["security-sensitive"]
+
+
+def test_clean_decision_records_nothing(env):
+    _, unit = make(env)
+    s = {"tickets": {}, "index": {}}
+    d, _new = approval.evaluate(DB, unit, s)
+    assert d.human is False
+    assert seen_of(s, unit) is None
+    assert "policy_labels_seen" not in entry(s, unit)
+
+
+def test_seen_list_added_to_stored_automatic_entry_makes_next_decision_human(env):
+    _, unit = make(env)
+    s = {"tickets": {}, "index": {}}
+    assert approval.evaluate(DB, unit, s)[0].human is False
+    s["tickets"][key(DB, unit.id)]["policy_labels_seen"] = ["security-sensitive"]
+    d, new = approval.evaluate(DB, unit, s)
+    assert d.human and new is True
+    assert d.rules == ("label:security-sensitive (seen)",)
+
+
+def test_sticky_path_records_nothing(env):
+    repo, unit = make(env, labels="security-sensitive")
+    s = {"tickets": {}, "index": {}}
+    d, _new = approval.evaluate(DB, unit, s)
+    assert d.human
+    del s["tickets"][key(DB, unit.id)]["policy_labels_seen"]
+    assert approval.evaluate(DB, unit, s, sticky=True) == (d, False)
+    assert seen_of(s, unit) is None
+    # same fingerprint shortcut as well
+    assert approval.evaluate(DB, unit, s) == (d, False)
+    assert seen_of(s, unit) is None
+
+
+def test_inputs_error_records_nothing(env):
+    repo, unit = make(env, labels="security-sensitive")
+    gone = Unit(DB, unit.id, "ticket", "feature/nope", unit.tickets)
+    s = {"tickets": {}, "index": {}}
+    d, _new = approval.evaluate(DB, gone, s)
+    assert d.error is not None
+    assert seen_of(s, gone) is None
