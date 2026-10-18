@@ -361,10 +361,10 @@ def cmd_notify(a):
         notify("\n\n".join(q_format(q) for q in qs), f"{len(qs)} open question(s)")
 
 
-def _changes_lines(s: dict) -> list[str]:
+def _changes_lines(s: dict, open_by_db: dict[str, list[dict]] | None = None) -> list[str]:
     """One line per open integration record, sorted by key (ADR-0019 Decision 6)."""
     specs = s.get("specs") or {}
-    issues: dict[str, list[dict]] = {}
+    issues: dict[str, list[dict]] = open_by_db if open_by_db is not None else {}
     lines = []
     for k in sorted(specs):
         rec = specs[k]
@@ -549,7 +549,7 @@ def cmd_status(a):
         if running.get("step") == "merge" and running.get("merging"):
             where += f" merging {running['merging']}"
         print(f"Running: {where} ({running.get('db', '?')}) since {running.get('started', '?')}")
-    orphans = _orphaned_in_progress(skip_tid=running_tid)
+    orphans = _orphaned_in_progress(skip_tid=running_tid, open_by_db=open_by_db)
     if orphans:
         print("Possibly orphaned in_progress:")
         for odb, otid in orphans:
@@ -577,7 +577,7 @@ def cmd_status(a):
                 f"  {provider}  {e['cls']}  until {e['until'].astimezone():%Y-%m-%d %H:%M} "
                 f"(local)  {e['detail']}"
             )
-    changes = _changes_lines(s)
+    changes = _changes_lines(s, open_by_db)
     if changes:
         print("Changes:")
         print("\n".join(changes))
