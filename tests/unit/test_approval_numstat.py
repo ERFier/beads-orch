@@ -33,6 +33,8 @@ def test_req128_b_empty_text_is_no_files():
         "1\t\tf\0",
         "١\t2\tf\0",
         "1\t2\tf\0partial",
+        "9" * 5000 + "\t0\tf\0",
+        "0\t" + "9" * 5000 + "\tf\0",
     ],
 )
 def test_req128_b_malformed_raises_inputs_error(text):

@@ -179,7 +179,8 @@ def _numstat(text: str) -> tuple[FileStat, ...]:
         if added == "-" and deleted == "-":
             stats.append(FileStat(path, 0, True))
             continue
-        if not all(c and c.isascii() and c.isdigit() for c in (added, deleted)):
+        # the length cap keeps int() clear of CPython's max-str-digits ValueError
+        if not all(0 < len(c) <= 20 and c.isascii() and c.isdigit() for c in (added, deleted)):
             raise bad
         stats.append(FileStat(path, int(added) + int(deleted), False))
     return tuple(sorted(stats, key=lambda s: s.path))
