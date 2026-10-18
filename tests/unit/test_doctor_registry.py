@@ -193,3 +193,106 @@ def test_make_context_with_config(tmp_path, monkeypatch):
     assert c.cfg is cfg
     assert c.repos == ("sys", "other")
     assert c.tools == ("a", "b")
+
+
+def _builtin(name):
+    return next(c for c in doctor._BUILTINS if c.name == name)
+
+
+def _cfg(**kw):
+    from types import SimpleNamespace
+
+    base = {"roles": {}, "tools": {}, "repos": {}, "gate_shell": ["bash", "-lc"]}
+    return SimpleNamespace(**{**base, **kw})
+
+
+def test_programs_and_gate_shell_are_registered_host_checks():
+    names = [c.name for c in doctor._BUILTINS]
+    assert names.index("programs") + 1 == names.index("gate-shell")
+    for name in ("programs", "gate-shell"):
+        c = _builtin(name)
+        assert (c.scope, c.needs_config, c.flag) == ("host", True, None)
+        assert c.doc
+
+
+def test_programs_missing_bd_fails_with_hint(monkeypatch):
+    import shutil
+
+    monkeypatch.setattr(shutil, "which", lambda p, *a, **k: None if p == "bd" else f"/bin/{p}")
+    register(_builtin("programs"))
+    lines = run(ctx(cfg=_cfg()), only=["programs"])
+    assert lines == [
+        Line(
+            "programs",
+            "programs",
+            "fail",
+            "bd: not found on PATH (bd)",
+            "install bd or add its directory to PATH",
+        )
+    ]
+
+
+def test_programs_all_found_reports_count_and_labels_tools(monkeypatch):
+    import shutil
+
+    monkeypatch.setattr(shutil, "which", lambda p, *a, **k: f"/bin/{p}")
+    register(_builtin("programs"))
+    cfg = _cfg(
+        roles={"dev": {"tool": "t"}},
+        tools={"t": {"cmd": ["agent-x"]}},
+        repos={"r": {"openspec_validate": "openspec validate"}},
+    )
+    lines = run(ctx(cfg=cfg), only=["programs"])
+    assert [(x.status, x.message) for x in lines] == [("ok", "4 programs found")]
+
+
+def test_programs_cmd_shim_warns_after_ok(monkeypatch):
+    import shutil
+
+    monkeypatch.setattr(
+        shutil, "which", lambda p, *a, **k: "C:/b/x.cmd" if p == "agent-x" else f"/bin/{p}"
+    )
+    register(_builtin("programs"))
+    cfg = _cfg(roles={"dev": {"tool": "t"}}, tools={"t": {"cmd": ["agent-x"]}})
+    lines = run(ctx(cfg=cfg), only=["programs"])
+    assert [x.status for x in lines] == ["ok", "warn"]
+    assert lines[1].message.startswith("tool:t, role:dev resolves to 'C:/b/x.cmd'")
+
+
+def test_gate_shell_not_found_fails_with_hint(monkeypatch):
+    monkeypatch.setattr(doctor, "resolve_gate_shell", lambda g: None)
+    register(_builtin("gate-shell"))
+    [line] = run(ctx(cfg=_cfg(gate_shell=["nosh", "-c"])), only=["gate-shell"])
+    assert (line.status, line.message) == ("fail", "gate shell nosh: not found")
+    assert line.hint
+
+
+def test_gate_shell_probe_failure_and_success(monkeypatch):
+    seen = []
+    monkeypatch.setattr(doctor, "resolve_gate_shell", lambda g: "/bin/sh")
+    monkeypatch.setattr(doctor, "_shell_probe", lambda argv: seen.append(argv) or ["bad cwd"])
+    register(_builtin("gate-shell"))
+    lines = run(ctx(cfg=_cfg(gate_shell=["sh", "-c"])), only=["gate-shell"])
+    assert seen == [["/bin/sh", "-c"]]
+    assert [(x.status, x.message) for x in lines] == [
+        ("ok", "gate shell is /bin/sh"),
+        ("fail", "bad cwd"),
+    ]
+    assert lines[1].hint == "set [general] gate_shell to a shell that keeps the working directory"
+    monkeypatch.setattr(doctor, "_shell_probe", lambda argv: [])
+    assert [x.status for x in run(ctx(cfg=_cfg()), only=["gate-shell"])] == ["ok"]
+
+
+def test_shell_probe_runs_through_the_subprocess_module_attribute(monkeypatch):
+    from types import SimpleNamespace
+
+    calls = []
+
+    def fake(argv, **kw):
+        calls.append(argv)
+        return SimpleNamespace(returncode=1)
+
+    monkeypatch.setattr(doctor.subprocess, "run", fake)
+    [msg] = doctor._shell_probe(["sh", "-c"])
+    assert calls == [["sh", "-c", "test -f .orch-preflight"]]
+    assert msg.startswith("gate shell sh: ignores working directory (probe dir: '")
