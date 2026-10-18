@@ -149,6 +149,59 @@ Compatibility:
 
 Independent of this key, every merge (also without it) is built without a working copy: a main checkout on another branch no longer holds a merge, and a checkout that has the target branch checked out is fast-forwarded when clean and holds the merge when it has tracked changes (see [architecture](architecture.md#merging-without-a-working-copy)).
 
+## Merge approval (`[repos.<db>] require_approval`, `[repos.<db>.approval]`)
+
+`require_approval` decides whether a merge into the base branch waits for a human (ADR-0024). It takes three values; a missing key means `true`:
+
+- `true`: every merge waits at `ready-to-merge` until `orch approve`.
+- `false`: no merge waits; it happens after review.
+- `"policy"`: the rules and the risk score of `[repos.<db>.approval]` decide per merge.
+
+```toml
+[repos.my-app]
+require_approval = "policy"
+adr_dir          = "docs/adr"
+security_dir     = "docs/security"
+schemas_dir      = "docs/schemas"
+
+[repos.my-app.approval]
+threshold      = 40                       # a merge needs a human at or above this score
+labels         = ["security-sensitive"]
+paths          = ["AGENTS.md", "CLAUDE.md", ".github/*"]
+max_diff_lines = 400
+```
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `threshold` | integer >= 0 | `40` | A merge needs a human when its risk score reaches this value. |
+| `labels` | list of non-empty strings | `["security-sensitive"]` | Ticket labels that count as risk. `[]` turns the label rule and its weight off. |
+| `paths` | list of repo-relative glob patterns | `[]` | Changed files that always need a human. No leading `/`, no `..` segment. |
+| `max_diff_lines` | integer >= 1 | `400` | Diff size from which a change counts as large. |
+
+Validation:
+
+- **The table is validated in every mode.** A table without `"policy"` is allowed and checked the same way, but not used, so a typo cannot hide until you switch and you can prepare the settings first. An unknown key or a wrong type stops with a message naming the key.
+- **Other `require_approval` values stop every `orch` command with exit 2**, naming the key (on reload the old configuration is kept). This is BREAKING for `1`, `"yes"` and `0`, which counted as `true` or `false` before: write `true` or `false`.
+- **Under `"policy"`, `adr_dir`, `security_dir` and `schemas_dir` must be repo-relative** (no absolute path, no `..` segment). An empty one means no rule for that directory, so set them before opting in.
+
+Labels are written by planner agents and can be removed by any agent with `bd`. Code that must always be seen by a human therefore belongs in `paths`, not behind a label. Recommended patterns for files that orch or the gate loads or runs:
+
+- plugin modules (`src/<pkg>/plugins/*`) and `prompts_dir` (`prompts/*`);
+- role notes (`docs/agents/*`);
+- `AGENTS.md`, `CLAUDE.md` and `.gitattributes`;
+- `tests/fakes/*`;
+- CI files (`.github/*`);
+- gate scripts (`scripts/gate*`).
+
+Migration:
+
+1. Workspaces with `true` or `false`: nothing changes. They get no summary runs, no new lines and no new notifications.
+2. Values other than bools: replace them with `true` or `false`; the config does not load otherwise.
+3. Opting in: set `require_approval = "policy"` for a repo, optionally add `[repos.<db>.approval]`, and set `adr_dir`, `security_dir` and `schemas_dir` if they are empty. Tickets already waiting with `ready-to-merge` are decided by the policy at the next poll, and those it clears merge automatically; approve or handle them before switching to keep them waiting.
+4. Rollback: set `true` or `false` again. An older version reading `"policy"` treats it as `true`, the safe direction.
+
+The rules, the weights and the review summary are described further below (the docs ticket of task 5.2 fills them in).
+
 ## Tool keys `agent`, `provider`, `family` and `model` (`[tools.<name>]`)
 
 Besides `cmd`, `add_dir_flag` and `coauthor`, a tool takes four optional keys (ADR-0015, ADR-0016):
