@@ -10,6 +10,7 @@ import hashlib
 import json
 import re
 import subprocess
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import PurePosixPath
@@ -237,6 +238,31 @@ def policy(db: str) -> Policy:
 def _count(entry: dict, name: str) -> int:
     v = entry.get(name)
     return v if isinstance(v, int) and not isinstance(v, bool) and v > 0 else 0
+
+
+def _seen(entry: object) -> frozenset[str]:
+    """The policy labels recorded for a ticket; any invalid value reads as empty."""
+    v = entry.get("policy_labels_seen") if isinstance(entry, dict) else None
+    if isinstance(v, list) and all(isinstance(n, str) for n in v):
+        return frozenset(v)
+    return frozenset()
+
+
+def note_seen(s: dict, db: str, tid: str, names: Iterable[str]) -> bool:
+    """Add the configured policy labels among `names` to the ticket's policy_labels_seen."""
+    if mode(db) != "policy":
+        return False
+    wanted = set(names) & set(policy(db).labels)
+    if not wanted:
+        return False
+    tickets = s.get("tickets")
+    old = tickets.get(key(db, tid)) if isinstance(tickets, dict) else None
+    entry = tstate(s, db, tid)
+    new = sorted(_seen(old) | wanted)
+    if entry.get("policy_labels_seen") == new:
+        return False
+    entry["policy_labels_seen"] = new
+    return True
 
 
 def _git_out(db: str, reason: str, *args: str) -> str:
