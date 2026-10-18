@@ -60,6 +60,9 @@ FIRST_LINES = {
     "system-architect.md": "You are the **system architect** for ticket $TICKET. You work in "
     "your own worktree of the system repo `$REPO`. You define how the repos fit together; you "
     "do not change code in project repos.",
+    "summary.md": "You are the **change summarizer** for $UNIT in repo `$REPO`. You write a "
+    "short review summary for the human who approves the merge of `$BRANCH` into `$BASE`. You "
+    "change NOTHING.",
     "system-planner.md": "You are the **system planner**. You plan work across all repos of the "
     "project and hand each repo a work package. You do not plan inside a repo (the repo "
     "architect refines work packages) and you write no code.",
@@ -192,3 +195,25 @@ MERGE_RULE = (
     "conflicted files, remove the conflict markers and `git add` them. Do not commit and do "
     "not abort the merge; orch concludes it.\n"
 )
+
+
+SUMMARY_ONLY = ("$UNIT_KIND", "$UNIT_TICKETS", "$DIFF_STAT", "$DIFF", "$DECISION", "$UNIT")
+
+
+def test_summary_prompt_first_line_rules_and_placeholders():
+    raw = _raw(next(p for p in PROMPTS if p.name == "summary.md"))
+    assert raw.splitlines()[0] == FIRST_LINES["summary.md"]
+    for name in SUMMARY_ONLY:
+        assert re.search(re.escape(name) + r"\b(?!_)", raw), name
+    assert '$ORCH result <<\'EOF\'\n{"status": "done", "summary": "<text>"}\nEOF' in raw
+    assert "shown to a human next to the score and does not decide anything" in raw
+    assert "at most one page" in raw
+    for rule in RULES:
+        assert (
+            "- "
+            + rule.format(path="$RESULT_PATH")
+            .replace("`orch-agent result`", "`$ORCH result`")
+            .replace("x-1", "$TICKET")
+            + "\n"
+            in raw
+        )

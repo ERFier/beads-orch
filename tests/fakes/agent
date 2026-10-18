@@ -235,6 +235,17 @@ elif "failed repeatedly" in first:
                      "--parent", ctid or tid, "-d", "TEST: true")
             kids.append(kid["id"])
     res({"status": "done", "created": kids})
+elif "**change summarizer**" in first:
+    unit = re.search(r"summarizer\*\* for (\S+) in repo", first)
+    if os.environ.get("FAKE_SUMMARY_LOG"):
+        w(os.environ["FAKE_SUMMARY_LOG"], json.dumps({"first": first, "cwd": os.getcwd()}) + "\n")
+    if os.environ.get("FAKE_SUMMARY_FAIL") != "1":
+        if os.environ.get("FAKE_SUMMARY_LONG") == "1":
+            text = "\x1b[31m" + "x" * 5000
+        else:
+            text = ("Changed: fake change of " + (unit.group(1) if unit else "?")
+                    + "\nRisk: none found\nThird line\nFourth line")
+        res({"status": "done", "summary": text})
 elif "You answer a question" in first:
     res({"status": "done", "option": "A", "answer": "per ADR-0001", "general": True, "escalate": False})
 else:
