@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import csv
+import io
+import json
 import os
 import re
 import signal
@@ -1213,6 +1216,9 @@ def build_parser():
     x = sub.add_parser("completion", help="print a shell completion script")
     x.add_argument("shell", choices=["bash"], help="the shell to print the script for")
     x.set_defaults(f=cmd_completion, needs_config=False)
+    x = sub.add_parser("__complete")
+    x.add_argument("kind")
+    x.set_defaults(f=cmd_complete, needs_config=False)
     x = sub.add_parser("prompts", help="list bundled prompts or copy them for customisation")
     x.add_argument(
         "--copy",
@@ -1360,6 +1366,139 @@ def cmd_doctor(a):
     print(summary)
     if counts["fail"]:
         raise SystemExit(1)
+
+
+COMPLETE_MAX_VALUE = 200
+APPROVE_CACHE = "completion-approve.json"
+APPROVE_CACHE_TTL = 10
+APPROVE_CACHE_MAX_BYTES = 1 << 20
+APPROVE_CACHE_MAX_IDS = 1000
+
+
+def _complete_clean(values) -> list[str]:
+    """Keep only short, printable `str` values (every source and the cache, ADR-0023 D6)."""
+    return [
+        v
+        for v in values
+        if isinstance(v, str) and 0 < len(v) <= COMPLETE_MAX_VALUE and v.isprintable()
+    ]
+
+
+def _approve_cache_read() -> list[str] | None:
+    """The cached ready-to-merge ids when the cache is valid and fresh, else None."""
+    path = C.data / APPROVE_CACHE
+    try:
+        flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(path, flags)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > APPROVE_CACHE_MAX_BYTES:
+            return None
+        with os.fdopen(fd, "rb", closefd=False) as f:
+            d = json.loads(f.read(APPROVE_CACHE_MAX_BYTES + 1))
+    except (OSError, ValueError):
+        return None
+    finally:
+        os.close(fd)
+    if not isinstance(d, dict) or d.get("v") != 1 or d.get("config") != str(C.path):
+        return None
+    t, ids = d.get("time"), d.get("ids")
+    if isinstance(t, bool) or not isinstance(t, (int, float)):
+        return None
+    if not 0 <= time.time() - t < APPROVE_CACHE_TTL:
+        return None
+    if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
+        return None
+    return _complete_clean(ids)
+
+
+def _approve_cache_write(ids: list[str]) -> None:
+    """Write the cache atomically; only into an existing data directory; errors are ignored."""
+    if not C.data.is_dir():
+        return
+    tmp = C.data / f"{APPROVE_CACHE}.{os.getpid()}.tmp"
+    body = {
+        "v": 1,
+        "config": str(C.path),
+        "time": time.time(),
+        "ids": ids[:APPROVE_CACHE_MAX_IDS],
+    }
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(json.dumps(body))
+        os.replace(tmp, C.data / APPROVE_CACHE)
+    except OSError:
+        pass
+
+
+def _complete_values(kind: str) -> list[str]:
+    """Completion candidates for `kind`; needs `C` loaded except for `prompts`."""
+    out: list[str] = []
+    if kind == "prompts":
+        out = sorted(
+            p.name
+            for p in resources.files("beads_orch").joinpath("prompts").iterdir()
+            if p.name.endswith(".md")
+        )
+        out.append("all")
+    elif kind == "questions":
+        out = [q["id"] for q in q_all() if not q.get("answer")]
+    elif kind == "approve":
+        cached = _approve_cache_read()
+        if cached is not None:
+            return cached
+        out = [
+            x["id"]
+            for db in all_dbs()
+            for x in open_issues(db)
+            if has_label(db, x, "ready-to-merge")
+        ]
+        out = _complete_clean(out)[:APPROVE_CACHE_MAX_IDS]
+        _approve_cache_write(out)
+    elif kind == "paused":
+        now = datetime.now(UTC)
+        out = [
+            k
+            for k, e in pause_entries(load_state(), now).items()
+            if e["until"] is None or e["until"] > now
+        ]
+    elif kind == "changes":
+        names: set[str] = set()
+        for db in all_dbs():
+            try:
+                found = list((repo_path(db) / "openspec" / "changes").iterdir())
+            except OSError:
+                continue
+            for d in found:
+                try:
+                    if d.is_dir():
+                        names.add(check_change_name(d.name))
+                except (OSError, ValueError):
+                    pass
+        out = sorted(names)
+    return _complete_clean(out)
+
+
+def cmd_complete(a):
+    """Hidden: print completion values for the bash script; silent, exit 0 on every error."""
+    values: list[str] = []
+    try:
+        sink = io.StringIO()
+        with contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
+            if a.kind != "prompts":
+                C.load(find_config(None))
+            values = _complete_values(a.kind)
+    except (Exception, SystemExit):  # noqa: BLE001 - never fail a completion
+        values = []
+    try:
+        if values:
+            sys.stdout.write("\n".join(values) + "\n")
+            sys.stdout.flush()
+    except Exception:  # noqa: BLE001, S110 - a closed pipe must stay silent
+        pass
 
 
 REFUSED_IN_AGENT_RUN = frozenset({"run", "plan", "approve", "answer", "notify", "unpause"})
