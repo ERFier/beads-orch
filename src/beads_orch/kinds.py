@@ -9,11 +9,12 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from pathlib import PurePosixPath
 
-from . import specs
-from .agents import render, result_path, run_agent, ticket_context
+from . import approval, specs
+from .agents import InstallChanged, render, result_path, run_agent, ticket_context
 from .beads import (
     bd_close,
     bd_create,
+    comment_add,
     dep_add,
     issue,
     label_add,
@@ -24,7 +25,7 @@ from .beads import (
     set_role,
     set_status,
 )
-from .config import C, all_dbs, is_system_level, key, role_tools, root_of
+from .config import C, all_dbs, base_of, is_system_level, key, repo_path, role_tools, root_of
 from .gitops import (
     _head,
     commit_all,
@@ -33,14 +34,17 @@ from .gitops import (
     ensure_base,
     gate_result,
     merge_or_hold,
+    merge_unit,
     needs_human,
     note_gate_commit,
+    notify_ready,
     paths_text,
     reference_dirs,
     refresh_snapshot,
     remove_worktree,
     run_gate,
     send_back,
+    summary_worktree,
     sync_with_base,
     ticket_base,
     ticket_worktree,
@@ -790,3 +794,124 @@ def process_delegate(db, i, role, rc, s):
     set_status(db, tid, "in_progress")
     log(f"{tid}: delegated to {target} as epic {epic} (planning {plan})")
     emit("delegated", db=db, ticket=i, target=target, epic=epic)
+
+
+# ------------------------------------------------------------------ summary
+
+DIFF_STAT_MAX = 8000
+DIFF_MAX = 60000
+TITLE_MAX = 120
+TICKET_LINES_MAX = 50
+
+
+@kind("summary")
+def process_summary(db, i, role, rc, s):
+    needs_human(db, i["id"], "role summary runs without tickets")
+
+
+def _cut(text: str, limit: int, note: str = "") -> str:
+    return text if len(text) <= limit else text[:limit] + note
+
+
+def _summary_inputs(db: str, unit: approval.Unit, tip: str, entry: dict | None) -> dict:
+    """The placeholder values of the summary prompt (ADR-0024 Decision 4, "New placeholders")."""
+    rp = repo_path(db)
+    mb = git("merge-base", f"refs/heads/{base_of(db)}", tip, cwd=rp).stdout.strip()
+    if not approval._OBJECT_ID.match(mb):
+        raise ValueError("merge-base failed")
+    stat = git("diff", "--stat=200", "--stat-count=200", mb, tip, cwd=rp).stdout
+    diff = git("diff", "--no-color", mb, tip, cwd=rp).stdout
+    titles = {}
+    for tid in unit.tickets:
+        try:
+            titles[tid] = issue(db, tid).get("title", "")
+        except Exception:  # noqa: BLE001 - a missing title is not a reason to skip the summary
+            titles[tid] = ""
+    rows = [f"- {t}: {_cut(approval.clean(str(v)), TITLE_MAX)}" for t, v in titles.items()]
+    if len(rows) > TICKET_LINES_MAX:
+        more = len(rows) - TICKET_LINES_MAX
+        rows = [*rows[:TICKET_LINES_MAX], f"- … and {more} more"]
+    return {
+        "UNIT": unit.id,
+        "UNIT_KIND": "Change" if unit.kind == "change" else "Ticket",
+        "UNIT_TICKETS": "\n".join(rows),
+        "DIFF_STAT": _cut(stat, DIFF_STAT_MAX),
+        "DIFF": _cut(
+            diff,
+            DIFF_MAX,
+            f"\n[diff cut by orch at {DIFF_MAX} characters; read the files in the "
+            "working directory]",
+        ),
+        "DECISION": approval.decision_text(entry) if entry else "",
+    }
+
+
+def _summary_fail(sm: dict, reason: str) -> None:
+    sm.update(status="failed", reason=reason, text=None)
+
+
+def summarize(db: str, tid: str, s: dict) -> None:
+    """Run the `summary` role once for the unit waiting on `tid` and record the outcome.
+
+    Display text only: it never pauses a provider, reopens the unit or counts an attempt.
+    """
+    st = tstate(s, db, tid)
+    sm = st["approval_summary"]
+    now = lambda: datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")  # noqa: E731
+    try:
+        rc = C.roles["summary"]
+        tool = pick_tool(s, db, tid, rc)
+        if tool is None:
+            sm.update(status="skipped", reason="no available tool (provider paused)", at=now())
+        else:
+            _run_summary(db, tid, s, rc, tool, sm)
+    except InstallChanged:
+        _summary_fail(sm, "run raised InstallChanged")
+        sm["at"] = now()
+        raise  # REQ-19: the loop stops, as for a ticket run
+    except Exception as e:  # noqa: BLE001 - a summary must never stop the loop
+        _summary_fail(sm, f"run raised {type(e).__name__}")
+    sm["at"] = now()
+    reason = f": {approval.clean(str(sm['reason']))}" if sm.get("reason") else ""
+    log(f"{tid}: summary {sm['status']}{reason}")
+    try:
+        notify_ready(db, issue(db, tid), s)
+    except Exception as e:  # noqa: BLE001
+        log(f"{tid}: could not notify: {type(e).__name__}")
+
+
+def _run_summary(db, tid, s, rc, tool, sm) -> None:
+    unit = merge_unit(db, issue(db, tid), s)
+    tip = sm["tip"]
+    refs = reference_dirs(rc, db)
+    with summary_worktree(db, unit, tip) as cwd:
+        values = _summary_inputs(db, unit, tip, approval.stored(s, db, tid))
+        prompt = render(
+            rc,
+            db,
+            refs,
+            TICKET=tid,
+            BRANCH=unit.branch,
+            BASE=base_of(db),
+            RESULT_PATH=str(result_path(cwd)),
+            **values,
+        )
+        _ok, res, meta = run_agent(db, tool, prompt, cwd, tid, refs, role="summary", attempt=None)
+    if meta.get("kind") in ("env", "tool", "quota", "network"):
+        return _summary_fail(sm, f"agent run failed ({meta['kind']})")
+    if not isinstance(res, dict) or res.get("status") != "done":
+        return _summary_fail(sm, "no valid result")
+    text = res.get("summary")
+    if not isinstance(text, str) or not text.strip():
+        return _summary_fail(sm, "empty summary")
+    text = approval.clean(text)
+    text = _cut(text, approval.SUMMARY_MAX, f"\n[cut by orch at {approval.SUMMARY_MAX} characters]")
+    sm.update(status="done", text=text, reason=None, tool=meta.get("tool") or tool)
+    try:
+        comment_add(
+            db,
+            tid,
+            "Review summary (agent-written, not used for the approval decision):\n\n" + text,
+        )
+    except Exception as e:  # noqa: BLE001
+        log(f"{tid}: could not add the summary comment: {type(e).__name__}")

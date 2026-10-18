@@ -11,8 +11,9 @@ import stat
 import subprocess
 import tempfile
 import time
-from collections.abc import Callable
-from datetime import datetime
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
@@ -927,18 +928,93 @@ def hold_for_approval(
             notify(f"{tid} ({db}): {i.get('title', '')}\n→ orch approve {tid}", "Ready to merge")
         log(f"{tid}: ready to merge, waiting for approval")
     elif new:
-        what = (
-            f"change {approval.clean(name)} ready"
-            if ce is not None
-            else approval.clean(i.get("title", ""))
-        )
-        line = approval.decision_text(approval._to_entry(decision, {})).split("; top:")[0]
-        notify(
-            f"{tid} ({db}): {what}\n{line}\nno summary available\n→ orch approve {tid}",
-            "Ready to merge",
-        )
+        status, reason = _record_summary(db, tid, s)
+        if status == "skipped":
+            log(f"{tid}: summary skipped: {reason}")
+        if status != "pending":
+            notify_ready(db, i, s)
         log(f"{tid}: ready to merge, waiting for approval ({_why(decision)})")
     return True, decision
+
+
+def _record_summary(db: str, tid: str, s: dict) -> tuple[str, str | None]:
+    """Set the unit's `approval_summary` for a new "human" decision (ADR-0024 Decision 4)."""
+    entry = approval.stored(s, db, tid)
+    fp = entry.get("fingerprint") if entry else None
+    tip = fp.get("tip") if isinstance(fp, dict) else None
+    tip = tip if isinstance(tip, str) else ""
+    st = tstate(s, db, tid)
+    old = st.get("approval_summary")
+    if "summary" not in C.roles:
+        status, reason = "skipped", "no summary role configured"
+    elif not approval._OBJECT_ID.match(tip):
+        status, reason = "skipped", "no commit to summarize"
+    elif isinstance(old, dict) and old.get("status") == "done" and old.get("tip") == tip:
+        return "done", None
+    else:
+        status, reason = "pending", None
+    st["approval_summary"] = {
+        "status": status,
+        "tip": tip,
+        "text": None,
+        "reason": reason,
+        "tool": None,
+        "at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+    return status, reason
+
+
+def notify_ready(db: str, i: dict, s: dict) -> None:
+    """The ready-to-merge notification of a "human" decision with the stored summary's lines."""
+    tid = i["id"]
+    ce = change_epic(db, tid, s)
+    name = PurePosixPath(ce[0].split(":", 1)[1]).name if ce is not None else ""
+    what = (
+        f"change {approval.clean(name)} ready"
+        if ce is not None
+        else approval.clean(i.get("title", ""))
+    )
+    entry = approval.stored(s, db, tid)
+    lines = [f"{tid} ({db}): {what}"]
+    if entry:
+        lines.append(approval.decision_text(entry).split("; top:")[0])
+    sm = tstate(s, db, tid).get("approval_summary")
+    text = sm.get("text") if isinstance(sm, dict) and sm.get("status") == "done" else None
+    first = (
+        [x.strip()[:200] for x in text.split("\n") if x.strip()][:3]
+        if isinstance(text, str)
+        else []
+    )
+    lines += first or ["no summary available"]
+    lines.append(f"→ orch approve {tid}")
+    notify("\n".join(approval.clean(x) for x in lines), "Ready to merge")
+
+
+@contextmanager
+def summary_worktree(db: str, unit: approval.Unit, tip: str) -> Iterator[Path]:
+    """A detached throwaway worktree of `tip` for the summary run (ADR-0024 Decision 4)."""
+    rp = repo_path(db)
+    root = C.wt_root / db
+    path = root / ("_summary-" + slug(unit.id))
+    if not path.resolve().is_relative_to(root.resolve()):
+        raise ValueError(f"Summary worktree escapes {root}: {path}")
+
+    def remove() -> None:
+        git("worktree", "remove", "--force", str(path), cwd=rp, check=False)
+        if path.is_symlink():
+            path.unlink()
+        elif path.exists():
+            shutil.rmtree(path, ignore_errors=True)
+        git("worktree", "prune", cwd=rp, check=False)
+
+    try:
+        if path.exists() or path.is_symlink():
+            remove()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        git("worktree", "add", "--detach", str(path), tip, cwd=rp)
+        yield path
+    finally:
+        remove()
 
 
 def _why(d: approval.Decision) -> str:

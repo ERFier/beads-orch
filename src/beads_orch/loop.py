@@ -415,6 +415,47 @@ def next_ticket(
     return None, None, None
 
 
+def _summarize_waiting(s, stop, halt=None):
+    """Run the review summary once for each unit that waits for approval (ADR-0024 Decision 4)."""
+    for k in sorted(s.get("tickets") or {}):
+        if stop():
+            return
+        entry = s["tickets"][k]
+        sm = entry.get("approval_summary") if isinstance(entry, dict) else None
+        if not isinstance(sm, dict) or sm.get("status") != "pending":
+            continue
+        db, _, tid = k.partition(":")
+        try:
+            waiting = (
+                db in C.repos
+                and (x := issue(db, tid)).get("status") != "closed"
+                and has_label(db, x, "ready-to-merge")
+                and (a := approval.stored(s, db, tid)) is not None
+                and a["human"] is True
+                and a["fingerprint"]["tip"] == sm.get("tip")
+            )
+        except Exception as e:  # noqa: BLE001 - a summary must never stop the loop
+            log(f"{tid}: summary check failed: {type(e).__name__}")
+            continue
+        if waiting:
+            try:
+                kinds.summarize(db, tid, s)
+            except InstallChanged as e:  # REQ-19: stop the loop, keep the unit as it is
+                log(str(e))
+                save_state(s)
+                if halt is not None:
+                    halt()
+                return
+        else:
+            sm.update(
+                status="skipped",
+                reason="no longer waiting",
+                at=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            )
+            log(f"{tid}: summary skipped: no longer waiting")
+        save_state(s)
+
+
 def _merge_pending_ready(s):
     """Merge ready-to-merge tickets the approval mode allows, and members of an integration
     change in any repo (their merge needs no approval)."""
@@ -522,6 +563,10 @@ def run(once=False, max_tickets=None):
             _prune_expedited(s, open_by_db)
             save_state(s)
             _merge_pending_ready(s)
+            save_state(s)
+            _summarize_waiting(
+                s, lambda: stop_requested[0], lambda: stop_requested.__setitem__(0, True)
+            )
             ready_by_db = read_ready()
             notify_human_tasks(s, ready_by_db)
             save_state(s)

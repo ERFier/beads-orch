@@ -224,6 +224,12 @@ tool = "claude-opus-readonly"
 prompt = "answerer.md"
 notes = "architect"
 
+[roles.summary]
+level = "repo"
+kind = "summary"
+tool = "claude-opus-readonly"
+prompt = "summary.md"
+
 [roles.spec-archive]
 level = "repo"
 kind = "openspec-archive"

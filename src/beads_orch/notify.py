@@ -15,7 +15,8 @@ def notify(text: str, title: str = "orch") -> None:
         return
     url = C.notify.get("ntfy_url")
     if not url:
-        log(f"NOTIFY {title}:\n{text}")
+        # indent continuation lines so free-form text never looks like a log record
+        log(f"NOTIFY {title}:\n" + "\n".join(f"    {x}" for x in text.split("\n")))
         return
     if not url.startswith(("https://", "http://")):
         log(f"ntfy_url must be http(s), got {url.split(':', 1)[0]}:… — not sent")
