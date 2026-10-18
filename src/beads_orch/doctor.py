@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import dataclasses
+import itertools
+import json
 import os
 import re
+import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -12,9 +16,12 @@ from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
+from urllib.parse import unquote, urlsplit
+from urllib.request import url2pathname
 
+from . import __version__
 from .config import Config, all_dbs, base_of, repo_path, role_tools
-from .util import git, own_group, resolve, sh
+from .util import direct_url_editable, git, own_group, resolve, sh
 
 STATUSES = ("ok", "warn", "fail")
 SCOPES = ("host", "repo", "tool")
@@ -24,6 +31,16 @@ _INVALID = "check returned an invalid result"
 PROBE_TIMEOUT = 10
 _CONFIG_HINT = "fix orch.toml or pass --config"
 _PROBE_BYTES = 64 * 1024
+_ORCH_MAX = 20
+_ORCH_PROBES = 6
+_SHEBANG_BYTES = 512
+_DIRECT_URL_MAX = 10
+# a subset of \S{1,60}: version characters only, so no probe output can reach a Line
+_ORCH_VERSION_RE = re.compile(r"orch ([0-9A-Za-z.+_!-]{1,60})\s*")
+_DIRECT_URL_GLOBS = (
+    "lib/python3*/site-packages/beads_orch-*.dist-info/direct_url.json",
+    "Lib/site-packages/beads_orch-*.dist-info/direct_url.json",
+)
 VERSION_RE = re.compile(r"(?<![\w.])v?(\d{1,4}\.\d{1,4}(?:\.\d{1,6})?(?:[-+][0-9A-Za-z.-]{1,40})?)")
 
 
@@ -303,6 +320,153 @@ def _python(ctx: Context) -> list[Result]:
     return [Result("ok", f"Python {v[0]}.{v[1]}.{v[2]} ({sys.executable})")]
 
 
+def _read_regular(p: Path, limit: int) -> bytes | None:
+    """At most `limit` + 1 bytes of a regular file opened without blocking; None otherwise."""
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(p, flags)
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        return os.read(fd, limit + 1)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def _orch_candidates(path_env: str) -> list[Path]:
+    """Every `orch` executable on `path_env`, in order, by distinct real path, at most 20."""
+    name = "orch.exe" if os.name == "nt" else "orch"
+    found: list[Path] = []
+    seen: set[str] = set()
+    for entry in path_env.split(os.pathsep):
+        if not entry or not os.path.isabs(entry):
+            continue
+        p = Path(entry) / name
+        if not p.is_file() or (os.name != "nt" and not os.access(p, os.X_OK)):
+            continue
+        real = os.path.realpath(p)
+        if real in seen:
+            continue
+        seen.add(real)
+        found.append(p)
+        if len(found) >= _ORCH_MAX:
+            break
+    return found
+
+
+def _shebang_interpreter(p: Path) -> str | None:
+    """The interpreter a script's `#!` line names (through `env`), resolved on PATH, else None."""
+    if p.suffix.lower() == ".exe":
+        return None
+    head = _read_regular(p, _SHEBANG_BYTES - 1)
+    if head is None or not head.startswith(b"#!"):
+        return None
+    lines = head.decode("utf-8", errors="replace").splitlines()
+    tokens = lines[0][2:].split()
+    if not tokens:
+        return None
+    prog = tokens[0]
+    if Path(prog).name == "env":
+        rest = tokens[1:]
+        while rest and rest[0].startswith("-"):
+            rest.pop(0)
+        if not rest:
+            return None
+        prog = rest[0]
+    return shutil.which(prog)
+
+
+def _editable_sources(roots: list[Path]) -> list[str | None]:
+    """The `url` of each editable `direct_url.json` below `roots` (None without one)."""
+    matches: list[Path] = []
+    for root in roots:
+        for pattern in _DIRECT_URL_GLOBS:
+            try:
+                matches.extend(itertools.islice(root.glob(pattern), _DIRECT_URL_MAX))
+            except OSError:
+                continue
+    urls: list[str | None] = []
+    for m in dict.fromkeys(matches[:_DIRECT_URL_MAX]):
+        raw = _read_regular(m, _PROBE_BYTES)
+        if raw is None or len(raw) > _PROBE_BYTES:
+            continue
+        text = raw.decode("utf-8", errors="replace")
+        if not direct_url_editable(text):
+            continue
+        url = json.loads(text).get("url")
+        urls.append(url[:300] if isinstance(url, str) else None)
+    return urls
+
+
+def _editable_text(url: str | None) -> str:
+    """The editable source as text; existence is checked only for a local `file://` URL."""
+    if url is None:
+        return "an editable install (source unknown)"
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return f"an editable install of {url}"
+    if parts.scheme != "file" or parts.netloc not in ("", "localhost"):
+        return f"an editable install of {url}"
+    path = url2pathname(unquote(parts.path))
+    gone = "" if os.path.isdir(path) else " (missing)"
+    return f"an editable install of {path}{gone}"
+
+
+def _orch_version(path: Path) -> tuple[str | None, str]:
+    """(version, failure) of `path --version`; version None means it does not run."""
+    try:
+        code, out, _ = _probe([str(path), "--version"])
+    except OSError:
+        return None, "exit 127"
+    if code is None:
+        return None, "timed out"
+    m = _ORCH_VERSION_RE.fullmatch(out) if code == 0 else None
+    if m is None:
+        return None, f"exit {code}"
+    return m.group(1), ""
+
+
+def _install(ctx: Context) -> list[Result]:
+    cands = _orch_candidates(os.environ.get("PATH", ""))
+    if not cands:
+        return [
+            Result(
+                "warn",
+                f"no orch on PATH (this orch: {sys.argv[0]})",
+                "install with pipx install beads-orch, or add its bin directory to PATH",
+            )
+        ]
+    first = cands[0]
+    version, why = _orch_version(first)
+    if version is None:
+        msg = f"{first} does not run ({why})"
+        for other in cands[1:_ORCH_PROBES]:
+            v, _ = _orch_version(other)
+            if v is not None:
+                msg += f"; working install further down PATH: {other} (orch {v})"
+                break
+        return [Result("fail", msg, f"remove or fix {first}; check for a stale editable install")]
+    parts: list[str] = []
+    if len(cands) > 1:
+        parts.append("several orch on PATH: " + ", ".join(str(c) for c in cands))
+    roots = [first.parent.parent]
+    interp = _shebang_interpreter(first)
+    if interp:
+        roots.append(Path(interp).parent.parent)
+    for url in _editable_sources(roots)[:1]:
+        parts.append(f"{first} is {_editable_text(url)}")
+    if version != __version__:
+        parts.append(f"orch on PATH is {version}, this orch is {__version__}")
+    if parts:
+        return [Result("warn", "; ".join(parts), f"keep one orch on PATH; first is {first}")]
+    return [Result("ok", f"{first} (orch {version})")]
+
+
 def _config(ctx: Context) -> list[Result]:
     if ctx.cfg is None or ctx.config_error:
         return [Result("fail", ctx.config_error or "configuration did not load", _CONFIG_HINT)]
@@ -387,6 +551,13 @@ def _repo(ctx: Context) -> list[Result]:
 
 _BUILTINS: tuple[Check, ...] = (
     Check("python", "host", _python, needs_config=False, doc="Python is 3.11 or newer."),
+    Check(
+        "install",
+        "host",
+        _install,
+        needs_config=False,
+        doc="The orch on PATH runs and is not a stale or editable install.",
+    ),
     Check("config", "host", _config, needs_config=False, doc="The configuration loads."),
     Check("git", "host", _git, needs_config=False, doc="git runs and reports a version."),
     Check("programs", "host", _programs, doc="Programs the roles and repos need are on PATH."),

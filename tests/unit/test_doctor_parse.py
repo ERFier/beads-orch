@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+
 import pytest
 
 from beads_orch.doctor import version_of
@@ -28,3 +30,9 @@ def test_version_of_cuts_to_60_characters():
     v = version_of("1.2.3-" + "a" * 100)
     assert v is not None
     assert len(v) <= 60
+
+
+def test_orch_candidates_skip_empty_and_relative_entries():
+    from beads_orch.doctor import _orch_candidates
+
+    assert _orch_candidates(os.pathsep.join(["", ".", "rel/bin"])) == []
