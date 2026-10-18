@@ -20,8 +20,10 @@ from typing import NamedTuple
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
-from . import __version__
-from .config import Config, all_dbs, base_of, repo_path, role_tools
+from . import __version__, beads
+from . import strategies as _strategies  # noqa: F401  (registers the strategies)
+from .config import Config, all_dbs, base_of, repo_path, role_tools, tool_strategy
+from .hooks import STRATEGIES
 from .util import direct_url_editable, git, own_group, resolve, sh
 
 STATUSES = ("ok", "warn", "fail")
@@ -30,6 +32,7 @@ NAME_RE = re.compile(r"^[a-z][a-z0-9-]{0,39}$")
 _FLAGS = (None, "gate", "live")
 _INVALID = "check returned an invalid result"
 PROBE_TIMEOUT = 10
+BD_DOLT_MIN = (1, 0, 0)
 _CONFIG_HINT = "fix orch.toml or pass --config"
 _PROBE_BYTES = 64 * 1024
 _ORCH_MAX = 20
@@ -291,7 +294,9 @@ def version_of(text: str) -> str | None:
     return m.group(1)[:60] if m else None
 
 
-def _probe(argv: list[str], extra_env: dict[str, str] | None = None) -> tuple[int | None, str, str]:
+def _probe(
+    argv: list[str], extra_env: dict[str, str] | None = None, unset: tuple[str, ...] = ()
+) -> tuple[int | None, str, str]:
     """Run a fixed argv with a timeout and tree kill; (returncode, stdout, stderr) bounded.
 
     A timeout gives `(None, "", "")`; a missing program raises FileNotFoundError/OSError.
@@ -304,6 +309,7 @@ def _probe(argv: list[str], extra_env: dict[str, str] | None = None) -> tuple[in
             timeout=PROBE_TIMEOUT,
             extra_env=extra_env,
             group=True,
+            unset=unset,
         )
     except subprocess.TimeoutExpired:
         return None, "", ""
@@ -481,6 +487,155 @@ def _install(ctx: Context) -> list[Result]:
     return [Result("ok", f"{first} (orch {version})")]
 
 
+def _version_tuple(v: str) -> tuple[int, ...]:
+    return tuple(int(x) for x in re.match(r"\d+(?:\.\d+)*", v).group(0).split("."))
+
+
+def _bd(ctx: Context) -> list[Result]:
+    try:
+        code, out, err = _probe(["bd", "version"], unset=("BEADS_DIR",))
+    except OSError:
+        return [
+            Result(
+                "fail",
+                "bd not found on PATH",
+                "install a Dolt-based Beads release (bd dolt … exists)",
+            )
+        ]
+    v = version_of(out) or version_of(err) if code == 0 else None
+    if v is None:
+        return [Result("warn", "bd version not recognised")]
+    if _version_tuple(v) < BD_DOLT_MIN:
+        return [Result("warn", f"bd {v} predates the Dolt backend")]
+    return [Result("ok", f"bd {v} (Dolt-based)")]
+
+
+def _stem(word: str) -> str:
+    name = re.split(r"[/\\]", word)[-1].lower()
+    for ext in (".cmd", ".exe"):
+        if name.endswith(ext):
+            name = name[: -len(ext)]
+    return name
+
+
+def _openspec(ctx: Context) -> list[Result]:
+    first = ""
+    for repo_cfg in ctx.cfg.repos.values():
+        for field in ("openspec_archive", "openspec_validate"):
+            words = str(repo_cfg.get(field, "") or "").split()
+            if any(_stem(w) == "openspec" for w in words):
+                first = first or words[0]
+    if not first:
+        return []
+    if _stem(first) == "openspec":
+        return _version_part(first, ("--version",), "openspec")
+    if resolve_program(first) is None:
+        return [Result("fail", f"{first} not found on PATH", f"install {first} or add it to PATH")]
+    return [Result("ok", f"{first} resolves; version not probed")]
+
+
+def _version_part(prog: str, argv: tuple[str, ...], name: str) -> list[Result]:
+    path = resolve_program(prog)
+    if path is None:
+        return [Result("fail", f"{name} not found on PATH", f"install {name} or add it to PATH")]
+    try:
+        code, out, err = _probe([path, *argv])
+    except OSError:
+        return [Result("fail", f"{name} not found on PATH", f"install {name} or add it to PATH")]
+    v = version_of(out) or version_of(err) if code == 0 else None
+    if v is None:
+        return [Result("warn", f"{name} version not recognised")]
+    return [Result("ok", f"{name} {v}")]
+
+
+def _beads_db(ctx: Context) -> list[Result]:
+    db = ctx.item
+    path = repo_path(db)
+    try:
+        data = beads.bd(db, "list", "--limit", "1", js=True, check=False)
+    except json.JSONDecodeError:
+        return [Result("fail", "bd list returned no JSON")]
+    except subprocess.TimeoutExpired:
+        return [Result("fail", f"bd list timed out in {path}")]
+    except OSError:
+        return [Result("fail", "bd not found on PATH", "install a Dolt-based Beads release")]
+    if data is None:
+        return [
+            Result(
+                "fail",
+                f"bd list failed in {path}",
+                f"run bd init or bd bootstrap in {path}, or check its .beads directory",
+            )
+        ]
+    if isinstance(data, list) or (isinstance(data, dict) and isinstance(data.get("issues"), list)):
+        return [Result("ok", "readable")]
+    return [Result("fail", "bd list returned no JSON")]
+
+
+_HELP_WORD_RE = r"^[ \t]{{2,}}{}\b"
+_RANK = {"ok": 0, "warn": 1, "fail": 2}
+
+
+def _tool(ctx: Context) -> list[Result]:
+    cmd = ctx.cfg.tools[ctx.item].get("cmd") or [""]
+    prog = str(cmd[0])
+    path = resolve_program(prog)
+    if path is None:
+        return [
+            Result(
+                "fail",
+                f"{prog} not found on PATH",
+                f"install {prog} or add its directory to PATH",
+            )
+        ]
+    s = STRATEGIES[tool_strategy(ctx.item, ctx.cfg)]
+    stem = re.split(r"[/\\]", prog)[-1].lower()
+    for ext in (".exe", ".cmd", ".bat"):
+        if stem.endswith(ext):
+            stem = stem[: -len(ext)]
+    if not s.probe_program or stem != s.probe_program:
+        return [Result("ok", f"{path}; not probed")]
+    env = s.env()
+    parts: list[tuple[str, str]] = []
+    hint = ""
+    if s.version_argv is not None:
+        v = None
+        try:
+            code, out, err = _probe([path, *s.version_argv], env)
+            v = version_of(out) or version_of(err) if code == 0 else None
+        except OSError:
+            pass
+        parts.append(("ok", f"{prog} {v}") if v else ("warn", "version not recognised"))
+    if s.login_argv:
+        status, text, hint = _login(path, prog, s, env)
+        parts.append((status, text))
+    worst = max((p[0] for p in parts), key=_RANK.__getitem__, default="ok")
+    message = ", ".join(p[1] for p in parts) or f"{path}; not probed"
+    return [Result(worst, message, hint if worst == "fail" else "")]
+
+
+def _login(path: str, prog: str, s, env: dict[str, str]) -> tuple[str, str, str]:
+    unknown = ("warn", "login status unknown", "")
+    try:
+        if s.login_help_word:
+            code, out, err = _probe([path, "--help"], env)
+            listed = re.search(
+                _HELP_WORD_RE.format(re.escape(s.login_help_word)),
+                (out + err)[:_PROBE_BYTES],
+                re.MULTILINE,
+            )
+            if code is None or not listed:
+                return unknown
+        code, _out, _err = _probe([path, *s.login_argv], env)
+    except OSError:
+        return unknown
+    if code is None:
+        return ("warn", "login status unknown (timed out)", "")
+    if code == 0:
+        return ("ok", "logged in", "")
+    return ("fail", "not logged in", s.login_hint or f"log in to {prog}")
+
+
 def _config(ctx: Context) -> list[Result]:
     if ctx.cfg is None or ctx.config_error:
         return [Result("fail", ctx.config_error or "configuration did not load", _CONFIG_HINT)]
@@ -574,10 +729,20 @@ _BUILTINS: tuple[Check, ...] = (
     ),
     Check("config", "host", _config, needs_config=False, doc="The configuration loads."),
     Check("git", "host", _git, needs_config=False, doc="git runs and reports a version."),
+    Check(
+        "bd",
+        "host",
+        _bd,
+        needs_config=False,
+        doc="bd runs and is a Dolt-based release.",
+    ),
     Check("programs", "host", _programs, doc="Programs the roles and repos need are on PATH."),
     Check("gate-shell", "host", _gate_shell, doc="The gate shell exists and keeps its cwd."),
     Check("roots", "host", _roots, doc="The worktree and snapshot roots are writable."),
+    Check("openspec", "host", _openspec, doc="openspec runs when a repo uses it."),
     Check("repo", "repo", _repo, doc="Each repo path is a git work tree with its base branch."),
+    Check("beads-db", "repo", _beads_db, doc="Each repo's Beads database lists issues."),
+    Check("tool", "tool", _tool, doc="Each tool is on PATH, with its version and login."),
 )
 
 for _c in _BUILTINS:

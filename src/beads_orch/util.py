@@ -220,7 +220,7 @@ def scrub_env(env: dict[str, str], bin_dir: Path) -> dict[str, str]:
 # fmt: off
 # `scrub=` stays on the `def sh(` line: tests/test_req_agent_env.py finds scrub= call sites by text.
 def sh(cmd, cwd, check=True, timeout=None, extra_env=None, group=False, scrub=None,
-       run_id=None, label=""):
+       run_id=None, label="", unset=()):
 # fmt: on
     """Run cmd and capture its output.
 
@@ -228,12 +228,15 @@ def sh(cmd, cwd, check=True, timeout=None, extra_env=None, group=False, scrub=No
     passes it.
     run_id, label: (group=True) end the run's leftover processes after the child ended and
     attach them as `leftovers` to the result or to a raised TimeoutExpired.
+    unset: environment keys removed from the child environment after extra_env is applied.
     """
     cmd = resolve(cmd)
     env = os.environ.copy()
     if scrub is not None:
         env = scrub_env(env, scrub)
     env.update(extra_env or {})
+    for key in unset:
+        env.pop(key, None)
     if not group:
         return subprocess.run(
             cmd,
