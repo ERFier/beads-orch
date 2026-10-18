@@ -219,3 +219,56 @@ def decision_text(entry: dict) -> str:
     if top:
         text += "; top: " + ", ".join(top)
     return text
+
+
+def decide(inputs: Inputs, cfg: Policy) -> Decision:
+    """The rules and the risk score of ADR-0024 Decision 2. Pure: reads only its arguments.
+
+    Rule strings are built from configuration values only, never from a path of the diff.
+    """
+    paths = [f.path for f in inputs.files]
+    total = sum(f.lines for f in inputs.files)
+    rules: list[str] = []
+    matched_labels = sorted(n for n in set(cfg.labels) if n in inputs.labels)
+    rules += [f"label:{n}" for n in matched_labels]
+    matched_patterns = [p for p in cfg.paths if any(fnmatch.fnmatchcase(path, p) for path in paths)]
+    rules += [f"path:{p}" for p in matched_patterns]
+    if total > cfg.max_diff_lines:
+        rules.append(f"diff-size:{total}>{cfg.max_diff_lines}")
+    contract = False
+    for rule, d in cfg.contract_dirs:
+        if any(_in_dir(path, d) for path in paths):
+            rules.append(f"{rule}:{_norm_dir(d)}")
+            contract = True
+    for entry in cfg.config_files:
+        if entry in paths:
+            rules.append(f"orch-toml:{entry}")
+            contract = True
+    w = WEIGHTS
+    points = {
+        "labels": w["labels"] if matched_labels else 0,
+        "paths": w["paths"] if matched_patterns else 0,
+        "contract-files": w["contract-files"] if contract else 0,
+        "dependency-manifest": w["dependency-manifest"] if any(map(_is_manifest, paths)) else 0,
+        "diff-size": min(w["diff-size-max"], total // w["diff-size-lines"]),
+        "review-rounds": min(
+            w["review-rounds-max"], w["review-rounds-each"] * inputs.review_rounds
+        ),
+        "send-backs": min(w["send-backs-max"], w["send-backs-each"] * inputs.sendbacks),
+        "flaky-gate": w["flaky-gate"] if inputs.flaky else 0,
+        "untested-code": (
+            w["untested-code"] if any(map(_is_code, paths)) and not any(map(_is_test, paths)) else 0
+        ),
+    }
+    score = sum(points.values())
+    contributions = sorted(
+        ((n, p) for n, p in points.items() if p > 0),
+        key=lambda c: (-c[1], FACTORS.index(c[0])),
+    )
+    return Decision(
+        human=bool(rules) or score >= cfg.threshold,
+        score=score,
+        threshold=cfg.threshold,
+        rules=tuple(rules),
+        contributions=tuple(contributions),
+    )
