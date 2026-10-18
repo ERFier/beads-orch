@@ -17,6 +17,12 @@ from .util import log
 
 CONFIG_NAME = "orch.toml"
 DEFAULT_GATE_SHELL: list[str] = ["bash", "-lc"]
+APPROVAL_DEFAULTS: dict = {
+    "threshold": 40,
+    "labels": ["security-sensitive"],
+    "paths": [],
+    "max_diff_lines": 400,
+}
 
 
 class ConfigError(ValueError):
@@ -97,11 +103,13 @@ class Config:
         self.repos = data["repos"]
         _check_general(self.general)
         _check_gate_keys(self.general, self.repos)
+        _check_approval(self.repos)
         self.gate_shell = list(self.general.get("gate_shell", DEFAULT_GATE_SHELL))
         self.roles = data["roles"]
         self.tools = data.get("tools", {})
         _check_tool_keys(self.tools)
         _check_role_tools(self.roles, self.tools)
+        _check_summary_role(self.roles)
         self.notify = data.get("notify", {})
         self.plugins = data.get("plugins", {})
         self.system = self.workspace["system_repo"]
@@ -198,6 +206,85 @@ def _check_tool_keys(tools: dict) -> None:
                     f"orch.toml: [tools.{name}] cmd must not contain {flag}: "
                     "orch passes the session flags itself"
                 )
+
+
+def _is_int(v: object, low: int) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool) and v >= low
+
+
+def _bad_dir(v: object) -> bool:
+    """Not a repo-relative path: not a string, absolute (also a Windows drive) or has `..`."""
+    return (
+        not isinstance(v, str) or v.startswith(("/", "\\")) or v[1:2] == ":" or ".." in v.split("/")
+    )
+
+
+def _check_approval(repos: dict) -> None:
+    """Validate `require_approval` and `[repos.<db>.approval]` (ADR-0024 Decision 1)."""
+    for db, repo in repos.items():
+        if not isinstance(repo, dict):
+            continue
+        mode = repo.get("require_approval", True)
+        if mode is not True and mode is not False and mode != "policy":
+            raise ConfigError(
+                f'orch.toml: [repos.{db}] require_approval must be true, false or "policy", '
+                f"got {mode!r}"
+            )
+        if "approval" in repo:
+            _check_approval_table(db, repo["approval"])
+        if mode == "policy":
+            for key in ("adr_dir", "security_dir", "schemas_dir"):
+                if key in repo and repo[key] != "" and _bad_dir(repo[key]):
+                    raise ConfigError(
+                        f"orch.toml: [repos.{db}] {key} must be a repo-relative path "
+                        f'when require_approval = "policy", got {repo[key]!r}'
+                    )
+
+
+def _check_approval_table(db: str, table: object) -> None:
+    where = f"orch.toml: [repos.{db}.approval]"
+    if not isinstance(table, dict):
+        raise ConfigError(f"{where} must be a table, got {table!r}")
+    known = ("labels", "max_diff_lines", "paths", "threshold")
+    for k in table:
+        if k not in known:
+            raise ConfigError(f"{where} unknown key {k!r}; known: {', '.join(known)}")
+    if "threshold" in table and not _is_int(table["threshold"], 0):
+        raise ConfigError(f"{where} threshold must be an integer >= 0, got {table['threshold']!r}")
+    if "labels" in table:
+        v = table["labels"]
+        if not isinstance(v, list) or not all(isinstance(x, str) and x for x in v):
+            raise ConfigError(f"{where} labels must be a list of non-empty strings, got {v!r}")
+    if "paths" in table:
+        v = table["paths"]
+        if not isinstance(v, list) or not all(
+            isinstance(x, str) and x and not x.startswith("/") and ".." not in x.split("/")
+            for x in v
+        ):
+            raise ConfigError(
+                f"{where} paths must be a list of repo-relative glob patterns, got {v!r}"
+            )
+    if "max_diff_lines" in table and not _is_int(table["max_diff_lines"], 1):
+        raise ConfigError(
+            f"{where} max_diff_lines must be an integer >= 1, got {table['max_diff_lines']!r}"
+        )
+
+
+def _check_summary_role(roles: dict) -> None:
+    """Only the role named `summary` may (and must) have kind "summary" (ADR-0024 Decision 4)."""
+    for name, rc in roles.items():
+        if not isinstance(rc, dict):
+            continue
+        if name == "summary":
+            if "kind" in rc and rc["kind"] != "summary":
+                raise ConfigError(
+                    f'orch.toml: [roles.summary] kind must be "summary", got {rc["kind"]!r}'
+                )
+        elif rc.get("kind") == "summary":
+            raise ConfigError(
+                f'orch.toml: [roles.{name}] kind "summary" is only allowed for the role '
+                "named summary"
+            )
 
 
 def _check_role_tools(roles: dict, tools: dict) -> None:
