@@ -68,6 +68,10 @@ def label_add(db, tid, lb):
     bd(db, "label", "add", tid, lb)
 
 
+def comment_add(db: str, tid: str, text: str) -> None:
+    bd(db, "comments", "add", tid, text)
+
+
 def label_rm(db, tid, lb):
     bd(db, "label", "remove", tid, lb, check=False)
 
