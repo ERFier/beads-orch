@@ -909,3 +909,17 @@ def test_do_merge_of_a_member_stops_when_sync_does_not_finish(dmh, monkeypatch, 
     s = dmh["state"](tickets={"db-1.1": ["1.1"]})
     ok, _, got = gitops.do_merge("db", "db-1.1", s, "feature/x")
     assert (ok, got) == (False, kind)
+
+
+def test_record_flaky_counts_every_call_in_the_state():
+    st: dict = {}
+    for _ in range(2):
+        gitops._record_flaky("db", {"id": "x-1"}, "cmd", "tail", ["t::a"], st)
+    assert st["flaky_gates"] == 2
+    assert len(st["history"]) == 2
+
+
+def test_record_flaky_restarts_from_zero_for_a_bool_counter():
+    st = {"flaky_gates": True}
+    gitops._record_flaky("db", {"id": "x-1"}, "cmd", "tail", [], st)
+    assert st["flaky_gates"] == 1
