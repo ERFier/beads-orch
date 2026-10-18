@@ -160,3 +160,51 @@ def test_marker_absent_calls_orch_agent(tmp_path):
     assert r.returncode == 0, r.stderr
     assert calls.read_text(encoding="utf-8").strip() == "result"
     assert not target.exists()
+
+
+def run_live(tmp_path: Path, **extra: str) -> subprocess.CompletedProcess[str]:
+    env = {k: v for k, v in os.environ.items() if k not in ("ORCH_TICKET", "ORCH_DB")}
+    env.update(extra)
+    return subprocess.run(
+        [sys.executable, FAKE, "-p", "Reply with OK.\nmore", "--session-id", "x"],
+        env=env,
+        capture_output=True,
+        text=True,
+        cwd=tmp_path,
+        check=False,
+    )
+
+
+def test_live_prompt_answers_without_ticket_and_logs(tmp_path):
+    log = tmp_path / "live.log"
+    r = run_live(tmp_path, FAKE_LIVE_LOG=str(log), FAKE_LIVE_SLEEP="0")
+    assert r.returncode == 0 and r.stdout == "OK\n"
+    lines = log.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 1
+    rec = json.loads(lines[0])
+    assert rec["prompt"].startswith("Reply with OK.")
+    assert Path(rec["cwd"]).resolve() == tmp_path.resolve()
+    assert rec["session"] == "x" and rec["ticket"] is None
+
+
+def test_live_prompt_without_log_variable(tmp_path):
+    assert run_live(tmp_path).returncode == 0
+    assert not (tmp_path / "live.log").exists()
+
+
+def test_live_prompt_exit_and_output_overrides(tmp_path):
+    r = run_live(tmp_path, FAKE_LIVE_EXIT="1", FAKE_LIVE_OUT="nope")
+    assert r.returncode == 1 and r.stdout == "nope\n"
+
+
+def test_role_prompt_still_needs_ticket(tmp_path):
+    env = {k: v for k, v in os.environ.items() if k not in ("ORCH_TICKET", "ORCH_DB")}
+    r = subprocess.run(
+        [sys.executable, FAKE, "-p", "mystery role"],
+        env=env,
+        capture_output=True,
+        text=True,
+        cwd=tmp_path,
+        check=False,
+    )
+    assert r.returncode != 0 and "ORCH_TICKET" in r.stderr

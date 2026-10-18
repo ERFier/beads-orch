@@ -246,3 +246,66 @@ def test_git_passes_timeout_through(monkeypatch, tmp_path):
     assert seen == {"cmd": ["git", "status"], "cwd": tmp_path, "check": False, "timeout": 7}
     util.git("status", cwd=tmp_path)
     assert seen["timeout"] is None and seen["check"] is True
+
+
+# ---------------------------------------------------------------------------
+# direct_url_editable() — PEP 610 parsing, never raises
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"dir_info": {"editable": true}}',
+    ],
+)
+def test_direct_url_editable_true(text):
+    assert util.direct_url_editable(text) is True
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"dir_info": {"editable": false}}',
+        '{"dir_info": {}}',
+        "[" * 65536,
+        "null",
+        "[]",
+        '{"dir_info": 1}',
+        '{"dir_info": {"editable": "true"}}',
+        "",
+        "\x00",
+    ],
+)
+def test_req120_d_direct_url_editable_false_and_never_raises(text):
+    assert util.direct_url_editable(text) is False
+
+
+def test_sh_unset_removes_keys_after_extra_env(monkeypatch, tmp_path):
+    seen = {}
+
+    class FakePopen:
+        returncode = 0
+        stdout = stderr = None
+
+        def __init__(self, cmd, **kw):
+            seen.update(kw)
+
+        def wait(self, timeout=None):
+            return 0
+
+    monkeypatch.setattr(subprocess, "Popen", FakePopen)
+    monkeypatch.setattr(util, "_drain", lambda stream, buf: None)
+    monkeypatch.setattr(util, "end_leftovers", lambda *a: [])
+    monkeypatch.setenv("KEEP_ME", "1")
+    monkeypatch.setenv("DROP_ME", "1")
+    util.sh(
+        ["git", "status"],
+        cwd=tmp_path,
+        group=True,
+        extra_env={"DROP_TOO": "1"},
+        unset=("DROP_ME", "DROP_TOO", "ABSENT"),
+    )
+    env = seen["env"]
+    assert env["KEEP_ME"] == "1"
+    assert not {"DROP_ME", "DROP_TOO", "ABSENT"} & set(env)

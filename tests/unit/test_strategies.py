@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from beads_orch import hooks
-from beads_orch.strategies import Failure, Generic, Strategy, parse_reset
+from beads_orch.strategies import ClaudeCode, Codex, Failure, Generic, Strategy, parse_reset
 from tests.linearity import assert_linear, assert_not_slower
 
 
@@ -437,3 +437,33 @@ def test_req90_a_codex_command_with_resume_true_is_exactly_the_template():
     assert got == ["codex", "exec", "--dangerously-bypass-approvals-and-sandbox", "P"]
     assert "U" not in got and "resume" not in got and "--last" not in got
     assert c.env() == {}
+
+
+PROBE_FIELDS = ("probe_program", "version_argv", "login_argv", "login_help_word", "login_hint")
+
+
+def test_probe_attributes_default_to_none():
+    class Plain(Strategy):
+        pass
+
+    for obj in (Generic(), Plain()):
+        assert [getattr(obj, f) for f in PROBE_FIELDS] == [None] * 5
+
+
+def test_probe_attributes_of_claude_code_and_codex():
+    claude = ClaudeCode()
+    assert (
+        claude.probe_program,
+        claude.version_argv,
+        claude.login_argv,
+        claude.login_help_word,
+        claude.login_hint,
+    ) == ("claude", ("--version",), ("auth", "status"), "auth", "run `claude auth login`")
+    codex = Codex()
+    assert (
+        codex.probe_program,
+        codex.version_argv,
+        codex.login_argv,
+        codex.login_help_word,
+        codex.login_hint,
+    ) == ("codex", ("--version",), ("login", "status"), None, "run `codex login`")

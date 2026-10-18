@@ -1,0 +1,916 @@
+"""orch doctor's check registry and checks (ADR-0023)."""
+
+from __future__ import annotations
+
+import dataclasses
+import itertools
+import json
+import ntpath
+import os
+import re
+import shlex
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import uuid
+from collections.abc import Callable, Collection
+from dataclasses import dataclass
+from pathlib import Path
+from typing import NamedTuple
+from urllib.parse import urlsplit
+from urllib.request import url2pathname
+
+from . import __version__, beads, gitops
+from . import strategies as _strategies  # noqa: F401  (registers the strategies)
+from .config import Config, all_dbs, base_of, repo_path, role_tools, tool_strategy
+from .hooks import STRATEGIES
+from .util import direct_url_editable, git, own_group, resolve, sh
+
+STATUSES = ("ok", "warn", "fail")
+SCOPES = ("host", "repo", "tool")
+NAME_RE = re.compile(r"^[a-z][a-z0-9-]{0,39}$")
+_FLAGS = (None, "gate", "live")
+_INVALID = "check returned an invalid result"
+PROBE_TIMEOUT = 10
+BD_DOLT_MIN = (1, 0, 0)
+_CONFIG_HINT = "fix orch.toml or pass --config"
+_PROBE_BYTES = 64 * 1024
+_ORCH_MAX = 20
+_ORCH_PROBES = 6
+_SHEBANG_BYTES = 512
+_DIRECT_URL_MAX = 10
+LIVE_PROMPT = "Reply with OK."
+LIVE_TIMEOUT = 120
+GATE_TIMEOUT_MAX = 600
+_GATE_FIELDS = ("test_command", "attempt_test_command", "gate_rerun")
+_ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+_PROGRAM_RE = re.compile(r"^[A-Za-z0-9_./+][A-Za-z0-9_./+-]{0,199}$")
+_NT = os.name == "nt"
+_UNC_PREFIXES = ("//", "\\\\", "/\\", "\\/")
+# a subset of \S{1,60}: version characters only, so no probe output can reach a Line
+_ORCH_VERSION_RE = re.compile(r"orch ([0-9A-Za-z.+_!-]{1,60})\s*")
+_DIRECT_URL_GLOBS = (
+    "lib/python3*/site-packages/beads_orch-*.dist-info/direct_url.json",
+    "Lib/site-packages/beads_orch-*.dist-info/direct_url.json",
+)
+VERSION_RE = re.compile(r"(?<![\w.])v?(\d{1,4}\.\d{1,4}(?:\.\d{1,6})?(?:[-+][0-9A-Za-z.-]{1,40})?)")
+
+
+class Result(NamedTuple):
+    status: str  # "ok" | "warn" | "fail"
+    message: str
+    hint: str = ""  # shown for warn and fail only
+
+
+@dataclass(frozen=True)
+class Context:
+    cfg: Config | None  # None when the configuration did not load
+    config_error: str | None  # the reason, for the `config` check
+    repos: tuple[str, ...]  # all_dbs() order; () without config
+    tools: tuple[str, ...]  # tools referenced by a role, first reference first; () without config
+    deep: bool = False  # --gate
+    live: bool = False  # --live
+    item: str | None = None  # the current repo db or tool name; None for host checks
+
+
+@dataclass(frozen=True)
+class Check:
+    name: str  # NAME_RE
+    scope: str  # SCOPES
+    fn: Callable[[Context], list[Result]]
+    needs_config: bool = True  # skipped when ctx.cfg is None
+    flag: str | None = None  # None, "gate" or "live": runs only with that flag
+    doc: str = ""  # one line for --list
+
+
+class Line(NamedTuple):
+    check: str  # the check name
+    label: str  # name (host) or "name:item" (repo, tool)
+    status: str
+    message: str
+    hint: str
+
+
+_REGISTRY: list[Check] = []
+
+
+def register(check: Check) -> Check:
+    if not isinstance(check.name, str) or not NAME_RE.match(check.name):
+        raise ValueError(f"doctor check name {check.name!r} does not match {NAME_RE.pattern}")
+    if check.scope not in SCOPES:
+        raise ValueError(f"doctor check '{check.name}' has unknown scope {check.scope!r}")
+    if check.flag not in _FLAGS:
+        raise ValueError(f"doctor check '{check.name}' has unknown flag {check.flag!r}")
+    if any(c.name == check.name for c in _REGISTRY):
+        raise ValueError(f"doctor check '{check.name}' is already registered")
+    _REGISTRY.append(check)
+    return check
+
+
+def checks() -> list[Check]:
+    return list(_REGISTRY)
+
+
+def make_context(cfg: Config | None, error: str | None = None) -> Context:
+    if cfg is None:
+        return Context(cfg=None, config_error=error, repos=(), tools=())
+    tools: list[str] = []
+    for rc in cfg.roles.values():
+        for tool in role_tools(rc):
+            if tool not in tools:
+                tools.append(tool)
+    return Context(cfg=cfg, config_error=error, repos=tuple(all_dbs()), tools=tuple(tools))
+
+
+def _clean(text: str, n: int) -> str:
+    """Replace every non-printable character with `?`, then cut to `n` characters."""
+    return "".join(ch if ch.isprintable() else "?" for ch in text)[:n]
+
+
+def _line(check: Check, item: str | None, status: str, message: str, hint: str) -> Line:
+    label = check.name if item is None else f"{check.name}:{_clean(item, 100)}"
+    return Line(check.name, label, status, _clean(message, 300), _clean(hint, 200))
+
+
+def _valid(value: object) -> bool:
+    return (
+        isinstance(value, Result)
+        and value.status in STATUSES
+        and isinstance(value.message, str)
+        and isinstance(value.hint, str)
+    )
+
+
+def _call(check: Check, ctx: Context, item: str | None) -> list[Line]:
+    try:
+        results = check.fn(dataclasses.replace(ctx, item=item))
+    except Exception as e:  # noqa: BLE001 - a check must never stop the others
+        return [_line(check, item, "fail", f"check raised {type(e).__name__}: {e}", "")]
+    if not isinstance(results, list):
+        return [_line(check, item, "fail", _INVALID, "")]
+    return [
+        _line(check, item, r.status, r.message, r.hint)
+        if _valid(r)
+        else _line(check, item, "fail", _INVALID, "")
+        for r in results
+    ]
+
+
+def run(
+    ctx: Context,
+    only: Collection[str] | None = None,
+    deep: bool = False,
+    live: bool = False,
+    report: Callable[[Line], None] | None = None,
+) -> list[Line]:
+    if only is not None:
+        known = {c.name for c in _REGISTRY}
+        for name in only:
+            if name not in known:
+                raise KeyError(name)
+    ctx = dataclasses.replace(ctx, deep=deep, live=live)
+    flags = {"gate": deep, "live": live}
+    lines: list[Line] = []
+    for check in checks():
+        if only is not None and check.name not in only:
+            continue
+        if check.flag is not None and not flags[check.flag]:
+            continue
+        if check.needs_config and ctx.cfg is None:
+            continue
+        if check.scope == "host":
+            items: tuple[str | None, ...] = (None,)
+        elif check.scope == "repo":
+            items = ctx.repos
+        else:
+            items = ctx.tools
+        for item in items:
+            for line in _call(check, ctx, item):
+                lines.append(line)
+                if report is not None:
+                    report(line)
+    return lines
+
+
+def resolve_program(prog: str) -> str | None:
+    try:
+        path = resolve([prog])[0]
+    except FileNotFoundError:
+        return None
+    if os.path.dirname(prog) and not (Path(path).is_file() and os.access(path, os.X_OK)):
+        return None
+    return path
+
+
+def resolve_gate_shell(gate_shell: list[str]) -> str | None:
+    """Resolve gate_shell[0]: by PATH when it has no directory part, else as an executable file."""
+    prog = gate_shell[0]
+    if os.path.dirname(prog):
+        path = Path(prog)
+        return str(path) if path.is_file() and os.access(prog, os.X_OK) else None
+    return resolve_program(prog)
+
+
+def _shell_probe(argv: list[str]) -> list[str]:
+    """Return failure messages (empty on success) for the shell cwd check."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = Path(tmpdir)
+        (tmp / ".orch-preflight").touch()
+        r = subprocess.run(
+            [*argv, "test -f .orch-preflight"],
+            cwd=tmp,
+            capture_output=True,
+            **own_group(),
+        )
+        if r.returncode != 0:
+            return [f"gate shell {argv[0]}: ignores working directory (probe dir: {tmpdir!r})"]
+    return []
+
+
+def _programs(ctx: Context) -> list[Result]:
+    cfg = ctx.cfg
+    # (program -> label) — dict preserves insertion order; first entry wins on dup.
+    to_check: dict[str, str] = {"bd": "bd", "git": "git"}
+    tool_first_role: dict[str, str] = {}
+    for role_name, role_cfg in cfg.roles.items():
+        for tool_name in role_tools(role_cfg):
+            if tool_name in tool_first_role:
+                continue
+            tool_first_role[tool_name] = role_name
+            cmd = cfg.tools.get(tool_name, {}).get("cmd", [])
+            if cmd and cmd[0] and cmd[0] not in to_check:
+                to_check[cmd[0]] = f"tool:{tool_name}, role:{role_name}"
+    for db, repo_cfg in cfg.repos.items():
+        for field in ("openspec_archive", "openspec_validate"):
+            val = repo_cfg.get(field, "")
+            if not val:
+                continue
+            words = val.split()
+            if words and words[0] not in to_check:
+                to_check[words[0]] = f"{field} in {db}"
+    fails: list[Result] = []
+    warns: list[Result] = []
+    for prog, label in to_check.items():
+        resolved = resolve_program(prog)
+        if resolved is None:
+            fails.append(
+                Result(
+                    "fail",
+                    f"{prog}: not found on PATH ({label})",
+                    f"install {prog} or add its directory to PATH",
+                )
+            )
+        elif label.startswith("tool:") and Path(resolved).suffix.lower() in (".cmd", ".bat"):
+            warns.append(
+                Result(
+                    "warn",
+                    f"{label} resolves to {resolved!r},"
+                    " a .cmd/.bat shim; the untrusted prompt reaches it through"
+                    " cmd.exe batch-argument rules"
+                    " (mitigated by Python 3.11.9+/3.12.3+ unsafe-argument rejection)",
+                )
+            )
+    if fails:
+        return [*fails, *warns]
+    return [Result("ok", f"{len(to_check)} programs found"), *warns]
+
+
+def _gate_shell(ctx: Context) -> list[Result]:
+    gate_shell = ctx.cfg.gate_shell
+    resolved = resolve_gate_shell(gate_shell)
+    if resolved is None:
+        return [
+            Result(
+                "fail",
+                f"gate shell {gate_shell[0]}: not found",
+                "install the shell or set [general] gate_shell to one that exists",
+            )
+        ]
+    hint = "set [general] gate_shell to a shell that keeps the working directory"
+    failures = _shell_probe([resolved, *gate_shell[1:]])
+    return [
+        Result("ok", f"gate shell is {resolved}"),
+        *(Result("fail", m, hint) for m in failures),
+    ]
+
+
+def version_of(text: str) -> str | None:
+    """The first version number in `text`, cut to 60 characters, else None."""
+    m = VERSION_RE.search(text)
+    return m.group(1)[:60] if m else None
+
+
+def _probe(
+    argv: list[str], extra_env: dict[str, str] | None = None, unset: tuple[str, ...] = ()
+) -> tuple[int | None, str, str]:
+    """Run a fixed argv with a timeout and tree kill; (returncode, stdout, stderr) bounded.
+
+    A timeout gives `(None, "", "")`; a missing program raises FileNotFoundError/OSError.
+    """
+    try:
+        r = sh(
+            argv,
+            cwd=tempfile.gettempdir(),
+            check=False,
+            timeout=PROBE_TIMEOUT,
+            extra_env=extra_env,
+            group=True,
+            unset=unset,
+        )
+    except subprocess.TimeoutExpired:
+        return None, "", ""
+    return r.returncode, (r.stdout or "")[:_PROBE_BYTES], (r.stderr or "")[:_PROBE_BYTES]
+
+
+def _python(ctx: Context) -> list[Result]:
+    v = sys.version_info
+    if v < (3, 11):
+        return [
+            Result(
+                "fail",
+                f"Python {v[0]}.{v[1]}.{v[2]} is too old",
+                "install Python 3.11 or newer",
+            )
+        ]
+    return [Result("ok", f"Python {v[0]}.{v[1]}.{v[2]} ({sys.executable})")]
+
+
+def _read_regular(p: Path, limit: int) -> bytes | None:
+    """At most `limit` + 1 bytes of a regular file opened without blocking; None otherwise."""
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(p, flags)
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        return os.read(fd, limit + 1)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def _orch_candidates(path_env: str) -> list[Path]:
+    """Every `orch` executable on `path_env`, in order, by distinct real path, at most 20."""
+    name = "orch.exe" if os.name == "nt" else "orch"
+    found: list[Path] = []
+    seen: set[str] = set()
+    for entry in path_env.split(os.pathsep):
+        if not entry or not os.path.isabs(entry):
+            continue
+        p = Path(entry) / name
+        if not p.is_file() or (os.name != "nt" and not os.access(p, os.X_OK)):
+            continue
+        real = os.path.realpath(p)
+        if real in seen:
+            continue
+        seen.add(real)
+        found.append(p)
+        if len(found) >= _ORCH_MAX:
+            break
+    return found
+
+
+def _shebang_interpreter(p: Path) -> str | None:
+    """The interpreter a script's `#!` line names (through `env`), resolved on PATH, else None."""
+    if p.suffix.lower() == ".exe":
+        return None
+    head = _read_regular(p, _SHEBANG_BYTES - 1)
+    if head is None or not head.startswith(b"#!"):
+        return None
+    lines = head.decode("utf-8", errors="replace").splitlines()
+    tokens = lines[0][2:].split()
+    if not tokens:
+        return None
+    prog = tokens[0]
+    if Path(prog).name == "env":
+        rest = tokens[1:]
+        while rest and rest[0].startswith("-"):
+            rest.pop(0)
+        if not rest:
+            return None
+        prog = rest[0]
+    return shutil.which(prog)
+
+
+def _editable_sources(roots: list[Path]) -> list[str | None]:
+    """The `url` of each editable `direct_url.json` below `roots` (None without one)."""
+    matches: list[Path] = []
+    for root in roots:
+        for pattern in _DIRECT_URL_GLOBS:
+            try:
+                matches.extend(itertools.islice(root.glob(pattern), _DIRECT_URL_MAX))
+            except OSError:
+                continue
+    urls: list[str | None] = []
+    for m in dict.fromkeys(matches[:_DIRECT_URL_MAX]):
+        raw = _read_regular(m, _PROBE_BYTES)
+        if raw is None or len(raw) > _PROBE_BYTES:
+            continue
+        text = raw.decode("utf-8", errors="replace")
+        if not direct_url_editable(text):
+            continue
+        url = json.loads(text).get("url")
+        urls.append(url[:300] if isinstance(url, str) else None)
+    return urls
+
+
+def _editable_text(url: str | None) -> str:
+    """The editable source as text; existence is checked only for a local `file://` URL."""
+    if url is None:
+        return "an editable install (source unknown)"
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return f"an editable install of {url}"
+    if parts.scheme != "file" or parts.netloc not in ("", "localhost"):
+        return f"an editable install of {url}"
+    text_only = f"an editable install of {url}"
+    if not parts.path.startswith("/"):
+        return text_only
+    try:
+        path = url2pathname(parts.path)
+    except (OSError, ValueError):
+        return text_only
+    if _NT:
+        if path[:1] in ("\\", "/") or not re.fullmatch(r"[A-Za-z]:", ntpath.splitdrive(path)[0]):
+            return text_only
+    elif path[:2] in _UNC_PREFIXES:
+        return text_only
+    gone = "" if os.path.isdir(path) else " (missing)"
+    return f"an editable install of {path}{gone}"
+
+
+def _orch_version(path: Path) -> tuple[str | None, str]:
+    """(version, failure) of `path --version`; version None means it does not run."""
+    try:
+        code, out, _ = _probe([str(path), "--version"])
+    except OSError:
+        return None, "exit 127"
+    if code is None:
+        return None, "timed out"
+    m = _ORCH_VERSION_RE.fullmatch(out) if code == 0 else None
+    if m is None:
+        return None, f"exit {code}"
+    return m.group(1), ""
+
+
+def _install(ctx: Context) -> list[Result]:
+    cands = _orch_candidates(os.environ.get("PATH", ""))
+    if not cands:
+        return [
+            Result(
+                "warn",
+                f"no orch on PATH (this orch: {sys.argv[0]})",
+                "install with pipx install beads-orch, or add its bin directory to PATH",
+            )
+        ]
+    first = cands[0]
+    version, why = _orch_version(first)
+    if version is None:
+        msg = f"{first} does not run ({why})"
+        for other in cands[1:_ORCH_PROBES]:
+            v, _ = _orch_version(other)
+            if v is not None:
+                msg += f"; working install further down PATH: {other} (orch {v})"
+                break
+        return [Result("fail", msg, f"remove or fix {first}; check for a stale editable install")]
+    parts: list[str] = []
+    if len(cands) > 1:
+        parts.append("several orch on PATH: " + ", ".join(str(c) for c in cands))
+    roots = [first.parent.parent]
+    interp = _shebang_interpreter(first)
+    if interp:
+        roots.append(Path(interp).parent.parent)
+    for url in _editable_sources(roots)[:1]:
+        parts.append(f"{first} is {_editable_text(url)}")
+    if version != __version__:
+        parts.append(f"orch on PATH is {version}, this orch is {__version__}")
+    if parts:
+        return [Result("warn", "; ".join(parts), f"keep one orch on PATH; first is {first}")]
+    return [Result("ok", f"{first} (orch {version})")]
+
+
+def _version_tuple(v: str) -> tuple[int, ...]:
+    return tuple(int(x) for x in re.match(r"\d+(?:\.\d+)*", v).group(0).split("."))
+
+
+def _bd(ctx: Context) -> list[Result]:
+    try:
+        code, out, err = _probe(["bd", "version"], unset=("BEADS_DIR",))
+    except OSError:
+        return [
+            Result(
+                "fail",
+                "bd not found on PATH",
+                "install a Dolt-based Beads release (bd dolt … exists)",
+            )
+        ]
+    v = version_of(out) or version_of(err) if code == 0 else None
+    if v is None:
+        return [Result("warn", "bd version not recognised")]
+    if _version_tuple(v) < BD_DOLT_MIN:
+        return [Result("warn", f"bd {v} predates the Dolt backend")]
+    return [Result("ok", f"bd {v} (Dolt-based)")]
+
+
+def _stem(word: str) -> str:
+    name = re.split(r"[/\\]", word)[-1].lower()
+    for ext in (".cmd", ".exe"):
+        if name.endswith(ext):
+            name = name[: -len(ext)]
+    return name
+
+
+def _openspec(ctx: Context) -> list[Result]:
+    first = ""
+    for repo_cfg in ctx.cfg.repos.values():
+        for field in ("openspec_archive", "openspec_validate"):
+            words = str(repo_cfg.get(field, "") or "").split()
+            if any(_stem(w) == "openspec" for w in words):
+                first = first or words[0]
+    if not first:
+        return []
+    if _stem(first) == "openspec":
+        return _version_part(first, ("--version",), "openspec")
+    if resolve_program(first) is None:
+        return [Result("fail", f"{first} not found on PATH", f"install {first} or add it to PATH")]
+    return [Result("ok", f"{first} resolves; version not probed")]
+
+
+_SEP = os.pathsep
+_norm = os.path.normcase
+
+
+def _bash_kind(dirpath: str) -> str:
+    low = _norm(dirpath).rstrip("\\/") + "\\"
+    if "\\git\\" in low:
+        return "git"
+    if any(m in low for m in ("\\msys64\\", "\\msys32\\", "\\msys2\\")):
+        return "msys2"
+    system32 = _norm(os.environ.get("SystemRoot", r"C:\Windows")).rstrip("\\/") + "\\system32\\"
+    return "wsl" if low == system32 else "other"
+
+
+def _windows_path(ctx: Context) -> list[Result]:
+    if sys.platform != "win32":
+        return []
+    entries = [e.strip().strip('"') for e in os.environ.get("PATH", "").split(_SEP)]
+    entries = [e for e in entries if e]
+    out: list[Result] = []
+    for e in entries:
+        if os.path.isfile(ntpath.join(e, "bash.exe")):
+            kind = _bash_kind(e)
+            if kind != "git":
+                out.append(
+                    Result(
+                        "warn",
+                        f"first bash on PATH is {kind} ({e}), not Git Bash",
+                        "put Git's bin directory before MSYS2 on PATH, "
+                        "or set [general] gate_shell to Git's bash.exe",
+                    )
+                )
+            break
+    lows = [_norm(e).rstrip("\\/") for e in entries]
+    git_usr = any("\\git\\" in low + "\\" and low.endswith("\\usr\\bin") for low in lows)
+    git_bin = any(
+        "\\git\\" in low + "\\" and low.endswith("\\bin") and not low.endswith("\\usr\\bin")
+        for low in lows
+    )
+    if git_bin and not git_usr:
+        out.append(Result("warn", "Git usr\\bin is not on PATH"))
+    for e in os.environ.get("PYTHONPATH", "").split(_SEP):
+        e = e.strip()
+        if e and not ntpath.isabs(e):
+            out.append(Result("warn", f"relative PYTHONPATH entry {e}"))
+    return out or [Result("ok", "PATH order fine")]
+
+
+def _version_part(prog: str, argv: tuple[str, ...], name: str) -> list[Result]:
+    path = resolve_program(prog)
+    if path is None:
+        return [Result("fail", f"{name} not found on PATH", f"install {name} or add it to PATH")]
+    try:
+        code, out, err = _probe([path, *argv])
+    except OSError:
+        return [Result("fail", f"{name} not found on PATH", f"install {name} or add it to PATH")]
+    v = version_of(out) or version_of(err) if code == 0 else None
+    if v is None:
+        return [Result("warn", f"{name} version not recognised")]
+    return [Result("ok", f"{name} {v}")]
+
+
+def _beads_db(ctx: Context) -> list[Result]:
+    db = ctx.item
+    path = repo_path(db)
+    try:
+        data = beads.bd(db, "list", "--limit", "1", js=True, check=False)
+    except json.JSONDecodeError:
+        return [Result("fail", "bd list returned no JSON")]
+    except subprocess.TimeoutExpired:
+        return [Result("fail", f"bd list timed out in {path}")]
+    except OSError:
+        return [Result("fail", "bd not found on PATH", "install a Dolt-based Beads release")]
+    if data is None:
+        return [
+            Result(
+                "fail",
+                f"bd list failed in {path}",
+                f"run bd init or bd bootstrap in {path}, or check its .beads directory",
+            )
+        ]
+    if isinstance(data, list) or (isinstance(data, dict) and isinstance(data.get("issues"), list)):
+        return [Result("ok", "readable")]
+    return [Result("fail", "bd list returned no JSON")]
+
+
+_HELP_WORD_RE = r"^[ \t]{{2,}}{}\b"
+_RANK = {"ok": 0, "warn": 1, "fail": 2}
+
+
+def _tool(ctx: Context) -> list[Result]:
+    cmd = ctx.cfg.tools[ctx.item].get("cmd") or [""]
+    prog = str(cmd[0])
+    path = resolve_program(prog)
+    if path is None:
+        return [
+            Result(
+                "fail",
+                f"{prog} not found on PATH",
+                f"install {prog} or add its directory to PATH",
+            )
+        ]
+    s = STRATEGIES[tool_strategy(ctx.item, ctx.cfg)]
+    stem = re.split(r"[/\\]", prog)[-1].lower()
+    for ext in (".exe", ".cmd", ".bat"):
+        if stem.endswith(ext):
+            stem = stem[: -len(ext)]
+    if not s.probe_program or stem != s.probe_program:
+        return [Result("ok", f"{path}; not probed")]
+    env = s.env()
+    parts: list[tuple[str, str]] = []
+    hint = ""
+    if s.version_argv is not None:
+        v = None
+        try:
+            code, out, err = _probe([path, *s.version_argv], env)
+            v = version_of(out) or version_of(err) if code == 0 else None
+        except OSError:
+            pass
+        parts.append(("ok", f"{prog} {v}") if v else ("warn", "version not recognised"))
+    if s.login_argv:
+        status, text, hint = _login(path, prog, s, env)
+        parts.append((status, text))
+    worst = max((p[0] for p in parts), key=_RANK.__getitem__, default="ok")
+    message = ", ".join(p[1] for p in parts) or f"{path}; not probed"
+    return [Result(worst, message, hint if worst == "fail" else "")]
+
+
+def _login(path: str, prog: str, s, env: dict[str, str]) -> tuple[str, str, str]:
+    unknown = ("warn", "login status unknown", "")
+    try:
+        if s.login_help_word:
+            code, out, err = _probe([path, "--help"], env)
+            listed = re.search(
+                _HELP_WORD_RE.format(re.escape(s.login_help_word)),
+                (out + err)[:_PROBE_BYTES],
+                re.MULTILINE,
+            )
+            if code is None or not listed:
+                return unknown
+        code, _out, _err = _probe([path, *s.login_argv], env)
+    except OSError:
+        return unknown
+    if code is None:
+        return ("warn", "login status unknown (timed out)", "")
+    if code == 0:
+        return ("ok", "logged in", "")
+    return ("fail", "not logged in", s.login_hint or f"log in to {prog}")
+
+
+def _config(ctx: Context) -> list[Result]:
+    if ctx.cfg is None or ctx.config_error:
+        return [Result("fail", ctx.config_error or "configuration did not load", _CONFIG_HINT)]
+    return [Result("ok", str(ctx.cfg.path))]
+
+
+def _git(ctx: Context) -> list[Result]:
+    try:
+        code, out, err = _probe(["git", "--version"])
+    except OSError:
+        return [Result("fail", "git not found on PATH", "install git or add it to PATH")]
+    if code is None:
+        return [Result("warn", "git --version timed out")]
+    if code != 0:
+        return [Result("fail", f"git --version exited with {code}", "check the git installation")]
+    v = version_of(out) or version_of(err)
+    if v is None:
+        return [Result("warn", "git version not recognised")]
+    return [Result("ok", f"git {v}")]
+
+
+def _writable(path: Path) -> bool:
+    """True when the nearest existing ancestor of `path` is a directory we can write to."""
+    p = path
+    while not p.exists():
+        if p.parent == p:
+            return False
+        p = p.parent
+    return p.is_dir() and os.access(p, os.W_OK | os.X_OK)
+
+
+def _roots(ctx: Context) -> list[Result]:
+    results = []
+    for label, path, key in (
+        ("worktree", ctx.cfg.wt_root, "worktree_root"),
+        ("snapshot", ctx.cfg.snap, "snapshot_root"),
+    ):
+        if _writable(path):
+            results.append(Result("ok", f"{label} root {path}"))
+        else:
+            results.append(
+                Result(
+                    "fail",
+                    f"{label} root {path} is not writable",
+                    f"fix the permissions or set [workspace] {key}",
+                )
+            )
+    return results
+
+
+def _repo(ctx: Context) -> list[Result]:
+    db = ctx.item
+    path = repo_path(db)
+    base = base_of(db)
+    if not path.exists():
+        return [Result("fail", f"{path} does not exist", f"check path for repo {db}")]
+    try:
+        inside = git("rev-parse", "--is-inside-work-tree", cwd=path, check=False, timeout=10)
+        if inside.returncode != 0 or inside.stdout.strip() != "true":
+            return [Result("fail", f"{path} is not a git work tree", f"check path for repo {db}")]
+        found = git(
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            f"refs/heads/{base}^{{commit}}",
+            cwd=path,
+            check=False,
+            timeout=10,
+        )
+    except subprocess.TimeoutExpired:
+        return [Result("fail", f"git rev-parse timed out in {path}", "check the repository")]
+    if found.returncode != 0:
+        return [
+            Result(
+                "fail",
+                f"base branch '{base}' not found in {path}",
+                f"create the branch or set base_branch for repo {db}",
+            )
+        ]
+    return [Result("ok", f"{path} on {base}")]
+
+
+def _first_program(command: str) -> str | None:
+    """The first program of a gate command, or None when it cannot be told safely."""
+    try:
+        tokens = shlex.split(command, posix=True)
+    except ValueError:
+        return None
+    while tokens and _ENV_ASSIGN_RE.match(tokens[0]):
+        tokens.pop(0)
+    if not tokens or not _PROGRAM_RE.match(tokens[0]):
+        return None
+    return tokens[0]
+
+
+def _gate(ctx: Context) -> list[Result]:
+    db = ctx.item
+    repo = ctx.cfg.repos[db]
+    parts: list[tuple[str, str, str]] = []
+    progs: list[str] = []
+    seen: set[str] = set()
+    for field in _GATE_FIELDS:
+        command = repo.get(field)
+        if not isinstance(command, str) or not command or command in seen:
+            continue
+        seen.add(command)
+        prog = _first_program(command)
+        if prog is None:
+            parts.append(("warn", f"cannot take the first program of {field}", ""))
+        elif prog not in progs:
+            progs.append(prog)
+    if not seen:
+        return [Result("ok", "no gate command configured")]
+    timeout = min(ctx.cfg.general.get("timeout_s", 3600), GATE_TIMEOUT_MAX)
+    found: list[str] = []
+    with tempfile.TemporaryDirectory(prefix="orch-doctor-gate-", ignore_cleanup_errors=True) as tmp:
+        for prog in progs:
+            rc, setup_failed = gitops.probe_gate(
+                db, tmp, f"command -v {shlex.quote(prog)} >/dev/null", timeout
+            )
+            if setup_failed:
+                parts.append(("fail", f"gate_setup failed (exit {rc})", ""))
+                break
+            if rc is None:
+                parts.append(("fail", "gate probe timed out", ""))
+                break
+            if rc != 0:
+                hint = f"install {prog} into the environment that gate_setup activates"
+                parts.append(("fail", f"{prog} not found after gate_setup", hint))
+            else:
+                found.append(prog)
+    if found:
+        parts.append(("ok", f"{', '.join(found)} found", ""))
+    worst = max((p[0] for p in parts), key=_RANK.__getitem__)
+    shown = [p for p in parts if p[0] != "ok"] or parts
+    message = ", ".join(p[1] for p in shown)
+    hint = next((p[2] for p in parts if p[2]), "")
+    return [Result(worst, message, hint if worst != "ok" else "")]
+
+
+def _live_word(s, stdout: str, stderr: str) -> str:
+    """`quota` or `network` when the strategy classifies the output so; never anything else."""
+    try:
+        failure = s.classify(stdout, stderr)
+    except Exception:  # noqa: BLE001 - a plugin strategy must not stop the check
+        return ""
+    cls = getattr(failure, "cls", None)
+    return cls if cls in ("quota", "network") else ""
+
+
+def _live(ctx: Context) -> list[Result]:
+    tool = ctx.item
+    s = STRATEGIES[tool_strategy(tool, ctx.cfg)]
+    cmd = list(ctx.cfg.tools[tool].get("cmd") or [])
+    argv = s.command(cmd, LIVE_PROMPT, session=str(uuid.uuid4()), resume=False)
+    with tempfile.TemporaryDirectory(prefix="orch-doctor-live-", ignore_cleanup_errors=True) as tmp:
+        try:
+            r = sh(argv, cwd=tmp, check=False, timeout=LIVE_TIMEOUT, extra_env=s.env(), group=True)
+        except subprocess.TimeoutExpired:
+            return [Result("fail", f"no answer in {LIVE_TIMEOUT} s")]
+        except OSError:
+            return [Result("fail", "no answer (could not start)")]
+    stdout, stderr = r.stdout or "", r.stderr or ""
+    word = _live_word(s, stdout, stderr)
+    extra = f", {word}" if word else ""
+    if r.returncode != 0:
+        return [Result("fail", f"no answer (exit {r.returncode}{extra})")]
+    if re.search(r"\bOK\b", stdout[:65536]):
+        return [Result("ok", "answered")]
+    return [Result("warn", f"ran but did not answer OK{f' ({word})' if word else ''}")]
+
+
+_BUILTINS: tuple[Check, ...] = (
+    Check("python", "host", _python, needs_config=False, doc="Python is 3.11 or newer."),
+    Check(
+        "install",
+        "host",
+        _install,
+        needs_config=False,
+        doc="The orch on PATH runs and is not a stale or editable install.",
+    ),
+    Check("config", "host", _config, needs_config=False, doc="The configuration loads."),
+    Check("git", "host", _git, needs_config=False, doc="git runs and reports a version."),
+    Check(
+        "bd",
+        "host",
+        _bd,
+        needs_config=False,
+        doc="bd runs and is a Dolt-based release.",
+    ),
+    Check("programs", "host", _programs, doc="Programs the roles and repos need are on PATH."),
+    Check("gate-shell", "host", _gate_shell, doc="The gate shell exists and keeps its cwd."),
+    Check("roots", "host", _roots, doc="The worktree and snapshot roots are writable."),
+    Check("openspec", "host", _openspec, doc="openspec runs when a repo uses it."),
+    Check(
+        "windows-path",
+        "host",
+        _windows_path,
+        needs_config=False,
+        doc="On Windows, the bash order on PATH and PYTHONPATH are sane.",
+    ),
+    Check("repo", "repo", _repo, doc="Each repo path is a git work tree with its base branch."),
+    Check("beads-db", "repo", _beads_db, doc="Each repo's Beads database lists issues."),
+    Check(
+        "gate",
+        "repo",
+        _gate,
+        flag="gate",
+        doc="Each repo's gate_setup runs and its gate programs are found (--gate).",
+    ),
+    Check("tool", "tool", _tool, doc="Each tool is on PATH, with its version and login."),
+    Check(
+        "live",
+        "tool",
+        _live,
+        flag="live",
+        doc="Each tool answers one constant prompt (--live).",
+    ),
+)
+
+for _c in _BUILTINS:
+    register(_c)

@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import preflight
+from beads_orch import doctor, preflight
 
 _SRC = str(Path(__file__).parents[2] / "src")
 
@@ -278,6 +278,11 @@ def test_check_gate_shell_probes_with_configured_arguments(monkeypatch):
     assert calls == [[resolved, "--norc", "-c", "test -f .orch-preflight"]]
 
 
+def _no_shell(monkeypatch):
+    monkeypatch.setattr(doctor, "resolve_gate_shell", lambda g: g[0])
+    monkeypatch.setattr(doctor, "_shell_probe", lambda argv: [])
+
+
 def _tool_cfg(roles, tools):
     return SimpleNamespace(
         roles=roles,
@@ -288,7 +293,7 @@ def _tool_cfg(roles, tools):
 
 
 def test_every_listed_tool_is_checked_and_labelled(monkeypatch, capsys):
-    monkeypatch.setattr(preflight, "_check_gate_shell", lambda cfg: [])
+    _no_shell(monkeypatch)
     missing = "orch-no-such-codex-xyz"
     cfg = _tool_cfg(
         {"dev": {"tools": ["t-claude", "t-codex"]}},
@@ -303,14 +308,14 @@ def test_every_listed_tool_is_checked_and_labelled(monkeypatch, capsys):
 
 
 def test_tool_listed_by_two_roles_is_resolved_once(monkeypatch):
-    monkeypatch.setattr(preflight, "_check_gate_shell", lambda cfg: [])
+    _no_shell(monkeypatch)
     seen = []
 
     def spy(prog):
         seen.append(prog)
         return prog
 
-    monkeypatch.setattr(preflight, "_resolve_one", spy)
+    monkeypatch.setattr(doctor, "resolve_program", spy)
     cfg = _tool_cfg(
         {"first": {"tools": ["shared"]}, "second": {"tools": ["other", "shared"]}},
         {"shared": "prog-shared", "other": "prog-other"},
@@ -320,8 +325,8 @@ def test_tool_listed_by_two_roles_is_resolved_once(monkeypatch):
 
 
 def test_first_role_labels_shared_tool(monkeypatch, capsys):
-    monkeypatch.setattr(preflight, "_check_gate_shell", lambda cfg: [])
-    monkeypatch.setattr(preflight, "_resolve_one", lambda p: None if p == "prog-x" else p)
+    _no_shell(monkeypatch)
+    monkeypatch.setattr(doctor, "resolve_program", lambda p: None if p == "prog-x" else p)
     cfg = _tool_cfg(
         {"first": {"tools": ["x"]}, "second": {"tool": "x"}},
         {"x": "prog-x"},
@@ -332,9 +337,9 @@ def test_first_role_labels_shared_tool(monkeypatch, capsys):
 
 
 def test_single_tool_role_unchanged_and_agentless_role_skipped(monkeypatch):
-    monkeypatch.setattr(preflight, "_check_gate_shell", lambda cfg: [])
+    _no_shell(monkeypatch)
     seen = []
-    monkeypatch.setattr(preflight, "_resolve_one", lambda p: seen.append(p) or p)
+    monkeypatch.setattr(doctor, "resolve_program", lambda p: seen.append(p) or p)
     cfg = _tool_cfg({"dev": {"tool": "x"}, "merge": {"kind": "merge"}}, {"x": "prog-x"})
     preflight.check(cfg)
     assert seen == ["bd", "git", "prog-x"]
@@ -342,9 +347,9 @@ def test_single_tool_role_unchanged_and_agentless_role_skipped(monkeypatch):
 
 @pytest.mark.skipif(sys.platform != "win32", reason="cmd/bat shims only exist on Windows")
 def test_cmd_shim_on_second_listed_tool_warns(monkeypatch, capsys):
-    monkeypatch.setattr(preflight, "_check_gate_shell", lambda cfg: [])
+    _no_shell(monkeypatch)
     monkeypatch.setattr(
-        preflight, "_resolve_one", lambda p: "C:\\bin\\x.cmd" if p == "xsecond" else p
+        doctor, "resolve_program", lambda p: "C:\\bin\\x.cmd" if p == "xsecond" else p
     )
     cfg = _tool_cfg({"dev": {"tools": ["t-one", "t-two"]}}, {"t-one": "xfirst", "t-two": "xsecond"})
     preflight.check(cfg)

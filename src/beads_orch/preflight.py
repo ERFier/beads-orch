@@ -1,58 +1,45 @@
-"""Start-of-run checks: program availability and shell working-directory fidelity."""
+"""Start-of-run checks, run on the doctor check registry (ADR-0023 D2).
+
+`check` runs the built-in doctor checks `programs` and `gate-shell`, `shell_check` git and
+`gate-shell`; a `fail` line is printed as `preflight: <message>` and ends in SystemExit(2).
+"""
 
 from __future__ import annotations
 
-import os
-import subprocess
-import tempfile
-from pathlib import Path
+import subprocess  # noqa: F401 - tests patch preflight.subprocess.run (same module object)
 
-from .config import role_tools
-from .util import log, own_group, resolve
+from . import doctor
+from .doctor import resolve_gate_shell  # noqa: F401 - kept for callers and tests
+from .util import log
 
-
-def _resolve_one(prog: str) -> str | None:
-    try:
-        path = resolve([prog])[0]
-    except FileNotFoundError:
-        return None
-    if os.path.dirname(prog) and not (Path(path).is_file() and os.access(path, os.X_OK)):
-        return None
-    return path
+_resolve_one = doctor.resolve_program
 
 
-def resolve_gate_shell(gate_shell: list[str]) -> str | None:
-    """Resolve gate_shell[0]: by PATH when it has no directory part, else as an executable file."""
-    prog = gate_shell[0]
-    if os.path.dirname(prog):
-        path = Path(prog)
-        return str(path) if path.is_file() and os.access(prog, os.X_OK) else None
-    return _resolve_one(prog)
-
-
-def _shell_probe(argv: list[str]) -> list[str]:
-    """Return failure messages (empty on success) for the shell cwd check."""
-    with tempfile.TemporaryDirectory() as tmpdir:
-        tmp = Path(tmpdir)
-        (tmp / ".orch-preflight").touch()
-        r = subprocess.run(
-            [*argv, "test -f .orch-preflight"],
-            cwd=tmp,
-            capture_output=True,
-            **own_group(),
-        )
-        if r.returncode != 0:
-            return [f"gate shell {argv[0]}: ignores working directory (probe dir: {tmpdir!r})"]
-    return []
+def _run(cfg, only: tuple[str, ...]) -> list[str]:
+    """Run the named built-in checks; log warnings and the gate-shell ok line, return fails."""
+    failures: list[str] = []
+    # the two checks read only `cfg`, so skip make_context's lookups of the global repo list
+    ctx = doctor.Context(cfg=cfg, config_error=None, repos=(), tools=())
+    for line in doctor.run(ctx, only=only):
+        if line.status == "fail":
+            failures.append(line.message)
+        elif line.status == "warn":
+            log(f"preflight: warning: {line.message}")
+        elif line.check == "gate-shell":
+            log(f"preflight: {line.message}")
+    return failures
 
 
 def _check_gate_shell(cfg) -> list[str]:
     """Resolve and probe the configured gate shell; return failure messages."""
-    resolved = resolve_gate_shell(cfg.gate_shell)
-    if resolved is None:
-        return [f"gate shell {cfg.gate_shell[0]}: not found"]
-    log(f"preflight: gate shell is {resolved}")
-    return _shell_probe([resolved, *cfg.gate_shell[1:]])
+    return _run(cfg, ("gate-shell",))
+
+
+def _finish(failures: list[str]) -> None:
+    if failures:
+        for msg in failures:
+            print(f"preflight: {msg}")
+        raise SystemExit(2)
 
 
 def shell_check(cfg) -> None:
@@ -62,15 +49,10 @@ def shell_check(cfg) -> None:
     Prints all failures and raises SystemExit(2) if any check fails.
     """
     failures: list[str] = []
-
-    if _resolve_one("git") is None:
+    if doctor.resolve_program("git") is None:
         failures.append("git: not found on PATH")
     failures.extend(_check_gate_shell(cfg))
-
-    if failures:
-        for msg in failures:
-            print(f"preflight: {msg}")
-        raise SystemExit(2)
+    _finish(failures)
 
 
 def check(cfg) -> None:
@@ -78,49 +60,4 @@ def check(cfg) -> None:
 
     Prints all failures and raises SystemExit(2) if any check fails.
     """
-    failures: list[str] = []
-
-    # (program -> description) — dict preserves insertion order; first entry wins on dup.
-    to_check: dict[str, str] = {"bd": "bd", "git": "git"}
-
-    # cmd[0] for every tool referenced by a configured role.
-    tool_first_role: dict[str, str] = {}
-    for role_name, role_cfg in cfg.roles.items():
-        for tool_name in role_tools(role_cfg):
-            if tool_name in tool_first_role:
-                continue
-            tool_first_role[tool_name] = role_name
-            cmd = cfg.tools.get(tool_name, {}).get("cmd", [])
-            if cmd and cmd[0] and cmd[0] not in to_check:
-                to_check[cmd[0]] = f"tool:{tool_name}, role:{role_name}"
-
-    # First word of openspec_archive / openspec_validate for each repo.
-    for db, repo_cfg in cfg.repos.items():
-        for field in ("openspec_archive", "openspec_validate"):
-            val = repo_cfg.get(field, "")
-            if not val:
-                continue
-            words = val.split()
-            if words and words[0] not in to_check:
-                to_check[words[0]] = f"{field} in {db}"
-
-    # Resolve each program.
-    for prog, label in to_check.items():
-        resolved = _resolve_one(prog)
-        if resolved is None:
-            failures.append(f"{prog}: not found on PATH ({label})")
-        else:
-            if label.startswith("tool:") and Path(resolved).suffix.lower() in (".cmd", ".bat"):
-                log(
-                    f"preflight: warning: {label} resolves to {resolved!r},"
-                    " a .cmd/.bat shim; the untrusted prompt reaches it through"
-                    " cmd.exe batch-argument rules"
-                    " (mitigated by Python 3.11.9+/3.12.3+ unsafe-argument rejection)"
-                )
-
-    failures.extend(_check_gate_shell(cfg))
-
-    if failures:
-        for msg in failures:
-            print(f"preflight: {msg}")
-        raise SystemExit(2)
+    _finish(_run(cfg, ("programs", "gate-shell")))

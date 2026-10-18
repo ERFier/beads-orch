@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import csv
+import io
+import json
 import os
+import re
 import signal
 import stat
 import string
@@ -15,7 +19,7 @@ from datetime import UTC, date, datetime
 from importlib import resources
 from pathlib import Path, PurePosixPath
 
-from . import __version__, beads, flow, journal, speckit, specs, strategies
+from . import __version__, beads, doctor, flow, journal, speckit, specs, strategies
 from .beads import (
     bd,
     bd_create,
@@ -361,10 +365,10 @@ def cmd_notify(a):
         notify("\n\n".join(q_format(q) for q in qs), f"{len(qs)} open question(s)")
 
 
-def _changes_lines(s: dict) -> list[str]:
+def _changes_lines(s: dict, open_by_db: dict[str, list[dict]] | None = None) -> list[str]:
     """One line per open integration record, sorted by key (ADR-0019 Decision 6)."""
     specs = s.get("specs") or {}
-    issues: dict[str, list[dict]] = {}
+    issues: dict[str, list[dict]] = open_by_db if open_by_db is not None else {}
     lines = []
     for k in sorted(specs):
         rec = specs[k]
@@ -549,7 +553,7 @@ def cmd_status(a):
         if running.get("step") == "merge" and running.get("merging"):
             where += f" merging {running['merging']}"
         print(f"Running: {where} ({running.get('db', '?')}) since {running.get('started', '?')}")
-    orphans = _orphaned_in_progress(skip_tid=running_tid)
+    orphans = _orphaned_in_progress(skip_tid=running_tid, open_by_db=open_by_db)
     if orphans:
         print("Possibly orphaned in_progress:")
         for odb, otid in orphans:
@@ -577,7 +581,7 @@ def cmd_status(a):
                 f"  {provider}  {e['cls']}  until {e['until'].astimezone():%Y-%m-%d %H:%M} "
                 f"(local)  {e['detail']}"
             )
-    changes = _changes_lines(s)
+    changes = _changes_lines(s, open_by_db)
     if changes:
         print("Changes:")
         print("\n".join(changes))
@@ -1043,40 +1047,85 @@ def add_ask_args(x: argparse.ArgumentParser, *, free_text_required: bool = True)
     # free_text_required=False (orch-agent) leaves the free-text options unset (None) so that
     # agentcli can tell "absent" from "empty" before it reads them from stdin (ADR-0008).
     text_default = "" if free_text_required else None
-    x.add_argument("--blocks", required=True)
-    x.add_argument("--question", required=free_text_required)
-    x.add_argument("--context", default=text_default)
-    x.add_argument("--option", action="append", default=[] if free_text_required else None)
-    x.add_argument("--suggest", default=text_default)
-    x.add_argument("--answerer", choices=["opus", "human", "system"], default="opus")
-    x.add_argument("--db")
+    x.add_argument("--blocks", required=True, help="ticket the question blocks")
+    x.add_argument("--question", required=free_text_required, help="the question")
+    x.add_argument("--context", default=text_default, help="background for the answerer")
+    x.add_argument(
+        "--option",
+        action="append",
+        default=[] if free_text_required else None,
+        help="a possible answer as KEY=TEXT (repeatable)",
+    )
+    x.add_argument("--suggest", default=text_default, help="the asker's suggested answer")
+    x.add_argument(
+        "--answerer",
+        choices=["opus", "human", "system"],
+        default="opus",
+        help="who answers: opus, human or system",
+    )
+    x.add_argument("--db", help="repo of the ticket (default: found by id)")
 
 
 def add_backlog_args(x: argparse.ArgumentParser, *, free_text_required: bool = True) -> None:
-    x.add_argument("--title", required=free_text_required)
-    x.add_argument("--details", default="" if free_text_required else None)
-    x.add_argument("--from", dest="from_")
-    x.add_argument("--type", default="task", choices=["task", "bug", "feature", "chore"])
-    x.add_argument("--db")
+    x.add_argument("--title", required=free_text_required, help="ticket title")
+    x.add_argument(
+        "--details", default="" if free_text_required else None, help="ticket description"
+    )
+    x.add_argument("--from", dest="from_", help="ticket the finding was discovered in")
+    x.add_argument(
+        "--type",
+        default="task",
+        choices=["task", "bug", "feature", "chore"],
+        help="ticket type",
+    )
+    x.add_argument("--db", help="repo to file it in (default: found by --from)")
+
+
+DESCRIPTION = (
+    "Dispatch Beads tickets to coding agents in git worktrees, gate their work, "
+    "and merge it after approval; for one repo or a workspace of repos."
+)
+EPILOG = """\
+usual flow:
+  orch doctor                       check this host and workspace
+  orch plan TEXT | --change NAME    turn a request or spec into tickets
+  orch run                          dispatch ready tickets to agents
+  orch questions, orch answer ID    answer what agents asked
+  orch pending, orch approve ID     merge reviewed work
+  orch status, orch logs, orch metrics
+docs: README.md and docs/ in the beads-orch repository"""
+HIDDEN_COMMANDS = frozenset({"__complete"})
 
 
 def build_parser():
-    p = argparse.ArgumentParser(prog="orch", description="Two-level Beads dispatcher")
+    p = argparse.ArgumentParser(
+        prog="orch",
+        description=DESCRIPTION,
+        epilog=EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     p.add_argument(
         "--config", help=f"path to {CONFIG_NAME} (default: $ORCH_CONFIG or search upward)"
     )
-    p.add_argument("--version", action="version", version=f"orch {__version__}")
-    sub = p.add_subparsers(dest="cmd", required=True)
+    p.add_argument(
+        "--version",
+        action="version",
+        version=f"orch {__version__}",
+        help="show orch's version and exit",
+    )
+    sub = p.add_subparsers(dest="cmd", required=True, metavar="COMMAND")
 
     x = sub.add_parser("init", help=f"write a template {CONFIG_NAME} here")
-    x.add_argument("--force", action="store_true")
-    x.add_argument("--workspace", action="store_true")
+    x.add_argument("--force", action="store_true", help="overwrite an existing orch.toml")
+    x.add_argument(
+        "--workspace", action="store_true", help="write the multi-repo workspace template"
+    )
     x.set_defaults(f=cmd_init, needs_config=False)
 
-    x = sub.add_parser("plan")
-    x.add_argument("text", nargs="?", default="")
-    x.add_argument("--file")
-    x.add_argument("--repo")
+    x = sub.add_parser("plan", help="turn a request or a spec into tickets")
+    x.add_argument("text", nargs="?", default="", help="the request in plain words")
+    x.add_argument("--file", help="read the request from FILE")
+    x.add_argument("--repo", help="repo to plan in (default: the system repo)")
     x.add_argument(
         "--spec",
         help="spec folder in the repo: a Spec Kit feature (specs/003-name) "
@@ -1088,52 +1137,65 @@ def build_parser():
     x = sub.add_parser(
         "spec-constitution", help="print a Spec Kit constitution that points to AGENTS.md and ADRs"
     )
-    x.add_argument("--repo")
+    x.add_argument("--repo", help="repo to write the constitution for (default: the system repo)")
     x.set_defaults(f=cmd_spec_constitution)
 
-    x = sub.add_parser("run")
-    x.add_argument("--once", action="store_true")
-    x.add_argument("--max", type=int)
+    x = sub.add_parser("run", help="dispatch ready tickets to agents")
+    x.add_argument("--once", action="store_true", help="run one pass, then stop")
+    x.add_argument("--max", type=int, help="stop after N tickets")
     x.set_defaults(f=cmd_run)
 
-    x = sub.add_parser("ask")
+    x = sub.add_parser("ask", help="ask a question that blocks a ticket")
     add_ask_args(x)
     x.set_defaults(f=cmd_ask)
 
-    x = sub.add_parser("backlog")
+    x = sub.add_parser("backlog", help="file an out-of-scope finding as a backlog ticket")
     add_backlog_args(x)
     x.set_defaults(f=cmd_backlog)
 
-    x = sub.add_parser("questions")
-    x.add_argument("--all", action="store_true")
+    x = sub.add_parser("questions", help="list open questions for a human")
+    x.add_argument("--all", action="store_true", help="include questions for opus and system")
     x.set_defaults(f=cmd_questions)
 
-    x = sub.add_parser("answer")
-    x.add_argument("qid")
-    x.add_argument("answer")
-    x.add_argument("--note")
-    x.add_argument("--general", action="store_true")
+    x = sub.add_parser("answer", help="answer an open question")
+    x.add_argument("qid", help="question id")
+    x.add_argument("answer", help="the answer text or option key")
+    x.add_argument("--note", help="a note kept with the answer")
+    x.add_argument(
+        "--general", action="store_true", help="also record the answer as a general decision"
+    )
     x.set_defaults(f=cmd_answer)
 
-    sub.add_parser("pending").set_defaults(f=cmd_pending)
-    x = sub.add_parser("approve")
-    x.add_argument("ids", nargs="+")
+    sub.add_parser("pending", help="list tickets waiting for approval").set_defaults(f=cmd_pending)
+    x = sub.add_parser("approve", help="merge approved tickets into their base branch")
+    x.add_argument("ids", nargs="+", help="ticket ids to approve")
     x.set_defaults(f=cmd_approve)
-    sub.add_parser("notify").set_defaults(f=cmd_notify)
-    sub.add_parser("status").set_defaults(f=cmd_status)
+    sub.add_parser("notify", help="send a notification for open human questions").set_defaults(
+        f=cmd_notify
+    )
+    sub.add_parser(
+        "status", help="show the dispatcher's state, tickets in review and running steps"
+    ).set_defaults(f=cmd_status)
     x = sub.add_parser("logs", help="list a ticket's journaled runs or print one run's log")
-    x.add_argument("ticket")
-    x.add_argument("--repo")
+    x.add_argument("ticket", help="ticket id")
+    x.add_argument("--repo", help="repo of the ticket")
     g = x.add_mutually_exclusive_group()
     g.add_argument("--last", action="store_true", help="the ticket's last agent run")
     g.add_argument("--run", type=int, metavar="N", help="the Nth agent run (1-based)")
     x.set_defaults(f=cmd_logs)
     x = sub.add_parser("metrics", help="sum the run journal per change, ticket, role, tool and day")
-    x.add_argument("--since", type=date.fromisoformat, metavar="YYYY-MM-DD")
-    x.add_argument("--csv", type=Path, metavar="DIR")
+    x.add_argument(
+        "--since",
+        type=date.fromisoformat,
+        metavar="YYYY-MM-DD",
+        help="only runs since this day",
+    )
+    x.add_argument(
+        "--csv", type=Path, metavar="DIR", help="also write the tables as CSV files into DIR"
+    )
     x.set_defaults(f=cmd_metrics)
     x = sub.add_parser("unpause", help="end a provider pause early")
-    x.add_argument("provider", nargs="?")
+    x.add_argument("provider", nargs="?", help="provider to unpause (default: all)")
     x.set_defaults(f=cmd_unpause)
     for name, fn, text in (
         ("expedite", cmd_expedite, "run a ticket tree or an OpenSpec change first"),
@@ -1141,14 +1203,302 @@ def build_parser():
     ):
         x = sub.add_parser(name, help=text)
         g = x.add_mutually_exclusive_group(required=True)
-        g.add_argument("ticket", nargs="?")
-        g.add_argument("--change", metavar="NAME")
-        x.add_argument("--repo")
+        g.add_argument("ticket", nargs="?", help="root ticket id")
+        g.add_argument("--change", metavar="NAME", help="OpenSpec change name")
+        x.add_argument("--repo", help="repo of the ticket or change")
         x.set_defaults(f=fn)
+    x = sub.add_parser("doctor", help="check this host, the configuration and the tools")
+    x.add_argument("--gate", action="store_true", help="also run each repo's gate setup probe")
+    x.add_argument("--live", action="store_true", help="also run each agent tool once (uses quota)")
+    x.add_argument("--list", action="store_true", help="list the checks and exit")
+    x.add_argument("--only", metavar="NAME", help="run only the check NAME")
+    x.set_defaults(f=cmd_doctor, needs_config=False)
+    x = sub.add_parser("completion", help="print a shell completion script")
+    x.add_argument("shell", choices=["bash"], help="the shell to print the script for")
+    x.set_defaults(f=cmd_completion, needs_config=False)
+    x = sub.add_parser("__complete")
+    x.add_argument("kind")
+    x.set_defaults(f=cmd_complete, needs_config=False)
     x = sub.add_parser("prompts", help="list bundled prompts or copy them for customisation")
-    x.add_argument("--copy", nargs="+", metavar="NAME|all")
+    x.add_argument(
+        "--copy",
+        nargs="+",
+        metavar="NAME|all",
+        help="copy these prompts (or all) into the workspace for customisation",
+    )
     x.set_defaults(f=cmd_prompts)
     return p
+
+
+COMPLETE_KINDS = {
+    ("answer", "qid"): "questions",
+    ("approve", "ids"): "approve",
+    ("unpause", "provider"): "paused",
+    ("prompts", "--copy"): "prompts",
+    ("plan", "--change"): "changes",
+    ("expedite", "--change"): "changes",
+    ("unexpedite", "--change"): "changes",
+}
+_COMPLETION_WORD = re.compile(r"^-{0,2}[A-Za-z0-9][A-Za-z0-9_.-]*$")
+
+
+def _completion_words(words) -> str:
+    out = []
+    for w in words:
+        if not isinstance(w, str) or not _COMPLETION_WORD.fullmatch(w):
+            raise ValueError(f"unsafe word for the completion script: {w!r}")
+        out.append(w)
+    return " ".join(out)
+
+
+def render_bash(parser: argparse.ArgumentParser) -> str:
+    """Render templates/completion.bash from the parser; words are validated (ADR-0023 D6)."""
+    template = (
+        resources.files("beads_orch").joinpath("templates", "completion.bash").read_text("utf-8")
+    )
+    sub = next(x for x in parser._actions if isinstance(x, argparse._SubParsersAction))
+    top = [o for x in parser._actions for o in x.option_strings]
+    commands = [n for n in sub.choices if n not in HIDDEN_COMMANDS]
+    arms = []
+    for name in commands:
+        words: list[str] = []
+        kinds: list[str] = []
+        positional = ""
+        for x in sub.choices[name]._actions:
+            if x.option_strings:
+                words += x.option_strings
+                words += list(x.choices or ())
+                if x.nargs != 0:
+                    for o in x.option_strings:
+                        kind = _completion_words(
+                            [COMPLETE_KINDS[(name, o)]] if (name, o) in COMPLETE_KINDS else []
+                        )
+                        kinds.append(f"{_completion_words([o])}={kind}")
+            else:
+                words += list(x.choices or ())
+                positional = positional or COMPLETE_KINDS.get((name, x.dest), "")
+        arms.append(
+            f"        {_completion_words([name])}) _orch_sub '{_completion_words(words)}' "
+            f"'{' '.join(kinds)}' '{_completion_words([positional][: 1 if positional else 0])}' ;;"
+        )
+    return (
+        template.replace("@ORCH_TOP@", _completion_words(top))
+        .replace("@ORCH_COMMANDS@", _completion_words(commands))
+        .replace("@ORCH_CASES@", "\n".join(arms))
+    )
+
+
+def cmd_completion(a):
+    print(render_bash(build_parser()), end="")
+
+
+def _load_for_doctor(config: str | None) -> str | None:
+    """Load config, plugins and strategies; the reason when any of it fails (ADR-0023 D7)."""
+    try:
+        C.load(find_config(config))
+    except ConfigError as e:
+        return str(e)
+    except SystemExit as e:
+        return str(e.code)
+    except Exception as e:  # noqa: BLE001 - a broken config is a `fail config` line
+        return str(e)
+    try:
+        load_plugins()
+    except SystemExit as e:
+        return str(e.code)
+    except Exception as e:  # noqa: BLE001
+        return f"plugin loading failed: {type(e).__name__}: {e}"
+    try:
+        strategies.validate_strategies(C)
+    except SystemExit as e:
+        return str(e.code)
+    except Exception as e:  # noqa: BLE001
+        return str(e)
+    return None
+
+
+def _doctor_line(line) -> None:
+    text = f"{line.status:<5}{line.label}  {line.message}"
+    if line.hint and line.status != "ok":
+        text += f"  — hint: {line.hint}"
+    print(text)
+
+
+def cmd_doctor(a):
+    builtin = {c.name for c in doctor.checks()}
+    error = _load_for_doctor(a.config)
+    cfg = None if error else C
+    if cfg is not None and (a.gate or a.live) and own_agent_workspace(C.path):
+        print(f"orch doctor: {AGENT_RUN_REFUSAL}", file=sys.stderr)
+        raise SystemExit(2)
+    registered = [c for c in doctor.checks() if cfg is not None or c.name in builtin]
+    if a.list:
+        for c in registered:
+            flag = f" (--{c.flag})" if c.flag else ""
+            print(f"{c.name:<14}{c.scope:<6}{doctor._clean(c.doc, 200)}{flag}")
+        if cfg is None:
+            print("(plugin checks not listed: configuration not loaded)")
+        return
+    if a.only is not None:
+        check = next((c for c in registered if c.name == a.only), None)
+        if check is None:
+            print(f"orch doctor: unknown check '{a.only}'; see orch doctor --list", file=sys.stderr)
+            raise SystemExit(2)
+        if check.flag and not getattr(a, check.flag):
+            print(f"orch doctor: check '{a.only}' needs --{check.flag}", file=sys.stderr)
+            raise SystemExit(2)
+    only = None if a.only is None else [a.only]
+    lines = doctor.run(
+        doctor.make_context(cfg, error), only, deep=a.gate, live=a.live, report=_doctor_line
+    )
+    counts = {s: sum(1 for ln in lines if ln.status == s) for s in doctor.STATUSES}
+    summary = f"doctor: {counts['ok']} ok, {counts['warn']} warn, {counts['fail']} fail"
+    if cfg is None:
+        skipped = sum(
+            1
+            for c in registered
+            if c.needs_config
+            and (a.only is None or c.name == a.only)
+            and (c.flag is None or getattr(a, c.flag))
+        )
+        if skipped:
+            summary += f", {skipped} checks skipped (configuration not loaded)"
+    print(summary)
+    if counts["fail"]:
+        raise SystemExit(1)
+
+
+COMPLETE_MAX_VALUE = 200
+APPROVE_CACHE = "completion-approve.json"
+APPROVE_CACHE_TTL = 10
+APPROVE_CACHE_MAX_BYTES = 1 << 20
+APPROVE_CACHE_MAX_IDS = 1000
+
+
+def _complete_clean(values) -> list[str]:
+    """Keep only short, printable `str` values (every source and the cache, ADR-0023 D6)."""
+    return [
+        v
+        for v in values
+        if isinstance(v, str) and 0 < len(v) <= COMPLETE_MAX_VALUE and v.isprintable()
+    ]
+
+
+def _approve_cache_read() -> list[str] | None:
+    """The cached ready-to-merge ids when the cache is valid and fresh, else None."""
+    path = C.data / APPROVE_CACHE
+    try:
+        flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(path, flags)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > APPROVE_CACHE_MAX_BYTES:
+            return None
+        with os.fdopen(fd, "rb", closefd=False) as f:
+            d = json.loads(f.read(APPROVE_CACHE_MAX_BYTES + 1))
+    except (OSError, ValueError):
+        return None
+    finally:
+        os.close(fd)
+    if not isinstance(d, dict) or d.get("v") != 1 or d.get("config") != str(C.path):
+        return None
+    t, ids = d.get("time"), d.get("ids")
+    if isinstance(t, bool) or not isinstance(t, (int, float)):
+        return None
+    if not 0 <= time.time() - t < APPROVE_CACHE_TTL:
+        return None
+    if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
+        return None
+    return _complete_clean(ids)
+
+
+def _approve_cache_write(ids: list[str]) -> None:
+    """Write the cache atomically; only into an existing data directory; errors are ignored."""
+    if not C.data.is_dir():
+        return
+    tmp = C.data / f"{APPROVE_CACHE}.{os.getpid()}.tmp"
+    body = {
+        "v": 1,
+        "config": str(C.path),
+        "time": time.time(),
+        "ids": ids[:APPROVE_CACHE_MAX_IDS],
+    }
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(json.dumps(body))
+        os.replace(tmp, C.data / APPROVE_CACHE)
+    except OSError:
+        pass
+
+
+def _complete_values(kind: str) -> list[str]:
+    """Completion candidates for `kind`; needs `C` loaded except for `prompts`."""
+    out: list[str] = []
+    if kind == "prompts":
+        out = sorted(
+            p.name
+            for p in resources.files("beads_orch").joinpath("prompts").iterdir()
+            if p.name.endswith(".md")
+        )
+        out.append("all")
+    elif kind == "questions":
+        out = [q["id"] for q in q_all() if not q.get("answer")]
+    elif kind == "approve":
+        cached = _approve_cache_read()
+        if cached is not None:
+            return cached
+        out = [
+            x["id"]
+            for db in all_dbs()
+            for x in open_issues(db)
+            if has_label(db, x, "ready-to-merge")
+        ]
+        out = _complete_clean(out)[:APPROVE_CACHE_MAX_IDS]
+        _approve_cache_write(out)
+    elif kind == "paused":
+        now = datetime.now(UTC)
+        out = [
+            k
+            for k, e in pause_entries(load_state(), now).items()
+            if e["until"] is None or e["until"] > now
+        ]
+    elif kind == "changes":
+        names: set[str] = set()
+        for db in all_dbs():
+            try:
+                found = list((repo_path(db) / "openspec" / "changes").iterdir())
+            except OSError:
+                continue
+            for d in found:
+                try:
+                    if d.is_dir():
+                        names.add(check_change_name(d.name))
+                except (OSError, ValueError):
+                    pass
+        out = sorted(names)
+    return _complete_clean(out)
+
+
+def cmd_complete(a):
+    """Hidden: print completion values for the bash script; silent, exit 0 on every error."""
+    values: list[str] = []
+    try:
+        sink = io.StringIO()
+        with contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
+            if a.kind != "prompts":
+                C.load(find_config(None))
+            values = _complete_values(a.kind)
+    except (Exception, SystemExit):  # noqa: BLE001 - never fail a completion
+        values = []
+    try:
+        if values:
+            sys.stdout.write("\n".join(values) + "\n")
+            sys.stdout.flush()
+    except Exception:  # noqa: BLE001, S110 - a closed pipe must stay silent
+        pass
 
 
 REFUSED_IN_AGENT_RUN = frozenset({"run", "plan", "approve", "answer", "notify", "unpause"})

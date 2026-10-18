@@ -624,3 +624,28 @@ def _db_snapshot(beads_dir: Path) -> tuple[dict, list[str]]:
     """Return (parsed db.json, insertion-order key list of 'i')."""
     db = json.loads((beads_dir / "db.json").read_text(encoding="utf-8"))
     return db, list(db["i"].keys())
+
+
+class TestFakeBdVersion:
+    """Both fakes answer `version` before reading BEADS_DIR and log nothing."""
+
+    @pytest.fixture(params=["python", "native"])
+    def cmd(self, request):
+        if request.param == "python":
+            return [sys.executable, str(_FAKES / "bd")]
+        native = _native_bd_exe()
+        if native is None:
+            pytest.skip("no native bd binary for this platform")
+        return [str(native)]
+
+    @pytest.mark.parametrize("extra", [[], ["--json"]])
+    def test_version_without_beads_dir(self, cmd, extra, tmp_path):
+        log = tmp_path / "calls.jsonl"
+        env = {k: v for k, v in os.environ.items() if k not in ("BEADS_DIR", "FAKE_BD_FAIL")}
+        env["FAKE_BD_LOG"] = str(log)
+        r = subprocess.run(
+            [*cmd, "version", *extra], env=env, capture_output=True, text=True, encoding="utf-8"
+        )
+        assert r.returncode == 0, r.stderr
+        assert r.stdout == "bd version 1.3.1 (fake)\n"
+        assert not log.exists()

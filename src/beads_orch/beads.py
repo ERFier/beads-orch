@@ -163,6 +163,9 @@ def ready(db):
 
 
 def has_label(db, x, lb):
+    """Whether row `x` carries label `lb`; a list row (it has `status`) without labels has none."""
+    if "status" in x:
+        return lb in labels(x)
     return lb in (x.get("labels") or labels(issue(db, x["id"])))
 
 
