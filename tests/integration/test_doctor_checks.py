@@ -205,7 +205,7 @@ def test_bd_ok_with_the_fake(workspace):
     assert (x.status, x.message) == ("ok", "bd 1.3.1 (Dolt-based)")
 
 
-def test_bd_runs_without_beads_dir(workspace, tmp_path, monkeypatch):
+def test_req120_g_bd_version_runs_without_beads_dir(workspace, tmp_path, monkeypatch):
     ws, ctx = _ctx(workspace)
     monkeypatch.setenv("BEADS_DIR", "/nonexistent")
     _script(tmp_path / "b", "bd", 'test -z "$BEADS_DIR" || exit 1; echo "bd version 1.2.0"')
@@ -357,7 +357,7 @@ def test_tool_missing_program(workspace, tmp_path, monkeypatch):
     assert x.hint == "install no-such-prog-x or add its directory to PATH"
 
 
-def test_tool_generic_is_never_run(workspace, tmp_path, monkeypatch):
+def test_req120_f_generic_tool_is_never_run(workspace, tmp_path, monkeypatch):
     marker = tmp_path / "marker"
     p = _script(tmp_path / "t", "gen", f"touch {marker}")
     ctx = _tool_ctx(workspace, tmp_path, monkeypatch, {"g": (["gen"], None)})
@@ -461,7 +461,7 @@ def test_tool_without_version_or_login_argv(workspace, tmp_path, monkeypatch):
     assert (x.status, x.message) == ("ok", f"{p}; not probed")
 
 
-def test_tool_wsl_never_receives_auth(workspace, tmp_path, monkeypatch):
+def test_req120_f_wsl_never_receives_auth(workspace, tmp_path, monkeypatch):
     log = tmp_path / "wsl.log"
     _script(tmp_path / "t", "wsl", f'echo "$@" >> {log}; echo "  auth"')
     ctx = _tool_ctx(workspace, tmp_path, monkeypatch, {"w": (["wsl", "claude"], "claude-code")})
@@ -481,6 +481,11 @@ def test_req120_e_probe_output_is_never_shown(workspace, tmp_path, monkeypatch):
         f'{noise}\ncase "$1" in --version) echo 2.1.3;; --help) echo "  auth  x";; auth) exit 1;; esac',
     )
     _script(tmp_path / "t", "codex", f"{noise}\ncase $1 in --version) echo 0.1.0;; esac")
+    _script(
+        tmp_path / "t",
+        "bd",
+        f'{noise}\ncase "$1" in version) echo "bd version 1.3.1";; list) echo "[]";; esac',
+    )
     ctx = _tool_ctx(
         workspace, tmp_path, monkeypatch, {"c": (["claude"], None), "x": (["codex"], None)}
     )

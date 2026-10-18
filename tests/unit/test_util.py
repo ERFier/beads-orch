@@ -277,7 +277,7 @@ def test_direct_url_editable_true(text):
         "\x00",
     ],
 )
-def test_direct_url_editable_false_and_never_raises(text):
+def test_req120_d_direct_url_editable_false_and_never_raises(text):
     assert util.direct_url_editable(text) is False
 
 

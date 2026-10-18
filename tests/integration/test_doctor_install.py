@@ -336,6 +336,9 @@ def test_req120_e_probe_output_is_never_shown(tmp_path, monkeypatch):
     _orch(tmp_path / "c", "echo 'SECRET-MARK'; echo 'SECRET-MARK' >&2; exit 2")
     (r,) = _run(monkeypatch, tmp_path / "c")
     assert "SECRET-MARK" not in _text([r])
+    _orch(tmp_path / "d", "echo 'logged in as a@b.c'; echo 'logged in as a@b.c' >&2; exit 2")
+    (r,) = _run(monkeypatch, tmp_path / "d")
+    assert "a@b.c" not in _text([r])
 
 
 def test_registered_at_position_two():

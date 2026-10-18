@@ -108,8 +108,16 @@ def test_req120_a_orch_exe_is_looked_up_only_on_windows(tmp_path, monkeypatch):
     d.mkdir()
     (d / "orch.exe").write_text("MZ")
     (d / "orch.exe").chmod(0o755)
-    # POSIX: orch.exe is never a candidate
-    assert doctor._orch_candidates(str(d)) == []
+    # POSIX: orch.exe is never a candidate (patched, so a Windows host behaves the same)
+    with monkeypatch.context() as m:
+        m.setattr(
+            doctor,
+            "os",
+            types.SimpleNamespace(
+                name="posix", pathsep=os.pathsep, path=os.path, access=os.access, X_OK=os.X_OK
+            ),
+        )
+        assert doctor._orch_candidates(str(d)) == []
     # Windows: only orch.exe is (a file is enough there, no X_OK test); plain `orch` is not
     (d / "orch").write_text("#!/bin/sh\n")
     (d / "orch").chmod(0o755)
