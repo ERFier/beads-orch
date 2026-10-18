@@ -1,0 +1,1 @@
+`[repos.<db>] require_approval` now accepts only `true`, `false` or `"policy"`; other values such as `1`, `"yes"` or `0` stop the configuration from loading with a message naming the key — write `true` or `false` instead.
