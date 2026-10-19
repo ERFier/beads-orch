@@ -12,14 +12,13 @@ import re
 import signal
 import stat
 import string
-import subprocess
 import sys
 import time
 from datetime import UTC, date, datetime
 from importlib import resources
 from pathlib import Path, PurePosixPath
 
-from . import __version__, approval, beads, doctor, flow, journal, speckit, specs, strategies
+from . import __version__, approval, doctor, flow, journal, speckit, specs, strategies
 from .beads import (
     bd,
     bd_create,
@@ -490,7 +489,7 @@ def _pipeline_lines(
             db, rows, frozenset(active), until, s, lambda db=db: open_by_db.get(db, []), quiet=True
         )
     marks = s.get("expedited")
-    marks = [m for m in marks if flow._valid_mark(m)] if isinstance(marks, list) else []
+    marks = [m for m in marks if flow.valid_mark(m)] if isinstance(marks, list) else []
     waiting = flow.waiting(open_by_db, has_label)
     lines: list[str] = []
     if cands or waiting:
@@ -759,37 +758,6 @@ def cmd_logs(a):
     print("\n".join(_journal_table(rows)))
 
 
-def _change_of(repo: str, tid: str, cache: dict, s: dict) -> str:
-    """The change or epic a journal line's ticket belongs to (ADR-0022 Decision 6)."""
-    root = root_of(tid)
-    if root is not None:
-        return root
-    ok = repo in C.repos and _ID_OK.fullmatch(tid) is not None and not tid.startswith("-")
-    if not ok:
-        return tid
-    if (repo, tid) not in cache:
-        parent = None
-        try:
-            parent = beads.issue(repo, tid).get("parent")
-        except (OSError, ValueError, subprocess.SubprocessError):
-            parent = None  # a bd failure maps the ticket to itself
-        okp = isinstance(parent, str) and _ID_OK.fullmatch(parent) and not parent.startswith("-")
-        cache[(repo, tid)] = parent if okp else tid
-    return cache[(repo, tid)]
-
-
-def _change_label(repo: str, group: str, s: dict) -> str:
-    for k, rec in (s.get("specs") or {}).items():
-        if (
-            isinstance(k, str)
-            and isinstance(rec, dict)
-            and k.split(":", 1)[0] == repo
-            and rec.get("epic") == group
-        ):
-            return f"{group} ({PurePosixPath(k.split(':', 1)[1]).name})"
-    return group
-
-
 _METRIC_HEAD = (
     "runs",
     "agent",
@@ -896,7 +864,9 @@ def cmd_metrics(a):
         if not isinstance(repo, str) or not isinstance(tid, str):
             return None
         if (repo, tid) not in groups:
-            groups[(repo, tid)] = _change_label(repo, _change_of(repo, tid, cache, s), s)
+            groups[(repo, tid)] = specs.change_display(
+                repo, specs.change_group(repo, tid, cache, s), s
+            )
         return groups[(repo, tid)]
 
     def field(k):
