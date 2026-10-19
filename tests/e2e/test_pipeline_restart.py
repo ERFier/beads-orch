@@ -1,0 +1,252 @@
+"""`restart-self` and the install block end to end with the fakes (ADR-0026 Decision 7)."""
+
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+import sys
+
+import pytest
+
+REPO = "csaf-toolkit"
+KEY = f"{REPO}:openspec/changes/x"
+
+PLUGIN = """
+import json
+import os
+import subprocess
+
+from beads_orch import hooks, pipeline
+
+_log = os.environ["RESTART_LOG"]
+
+
+def _execv(path, argv):
+    with open(_log, "a", encoding="utf-8") as f:
+        f.write(json.dumps({"path": path, "argv": argv, "pid": os.getpid()}) + "\\n")
+    if os.environ.get("RESTART_MODE") == "fail":
+        raise OSError("exec refused")
+    os._exit(subprocess.run(argv, check=False).returncode)
+
+
+os.execv = _execv
+
+_calls = [0]
+_real = pipeline.install_fingerprint
+
+
+def _fingerprint():
+    _calls[0] += 1
+    fp = _real()
+    if os.environ.get("FP_MODE") == "change" and _calls[0] % 2 == 0:
+        return (*fp, ("version", "changed"))
+    return fp
+
+
+pipeline.install_fingerprint = _fingerprint
+
+
+@hooks.step_kind("other")
+def other(ctx):
+    return pipeline.Outcome("done", "other ran")
+"""
+
+FINGERPRINT_PLUGIN = """
+import os
+from beads_orch import agents
+
+_real = agents.install_fingerprint
+_calls = [0]
+
+
+def _wrapped(*a, **kw):
+    _calls[0] += 1
+    fp = _real(*a, **kw)
+    return (*fp, ("version", "changed")) if _calls[0] % 2 == 0 else fp
+
+
+agents.install_fingerprint = _wrapped
+"""
+
+
+def _setup(ws, steps, *, plugin=PLUGIN):
+    toml = ws.sys / "orch.toml"
+    steps_toml = ", ".join(json.dumps(x) for x in steps)
+    toml.write_text(
+        toml.read_text(encoding="utf-8")
+        + f"\n[repos.{REPO}.pipeline]\nsteps = [{steps_toml}]\n"
+        + f'[repos.{REPO}.pipeline.commands]\ninstall = "true"\n',
+        encoding="utf-8",
+    )
+    (ws.sys / "plugins").mkdir(exist_ok=True)
+    (ws.sys / "plugins" / "p.py").write_text(plugin, encoding="utf-8")
+
+
+def _state_path(ws):
+    return ws.sys / ".orchestra" / "state.json"
+
+
+def _state(ws):
+    return json.loads(_state_path(ws).read_text(encoding="utf-8"))
+
+
+def _env(monkeypatch, tmp_path, **extra):
+    monkeypatch.setenv("RESTART_LOG", str(tmp_path / "exec.log"))
+    for k, v in extra.items():
+        monkeypatch.setenv(k, v)
+
+
+def _execs(tmp_path):
+    f = tmp_path / "exec.log"
+    return [json.loads(x) for x in f.read_text().splitlines()] if f.exists() else []
+
+
+def _finish_change(ws):
+    """Prime the pipeline (first sight), then let the change `x` count as merged and done."""
+    _orch(ws, "run", "--once")
+    s = _state(ws)
+    s["specs"] = {KEY: {"done": True, "tickets": {}}}
+    _state_path(ws).write_text(json.dumps(s), encoding="utf-8")
+
+
+def _orch(ws, *args):
+    cmd = [sys.executable, "-P", "-m", "beads_orch", *args]
+    r = subprocess.run(cmd, cwd=ws.sys, capture_output=True, text=True, encoding="utf-8")
+    assert r.returncode == 0, r.stdout + r.stderr
+    return r.stdout + r.stderr
+
+
+def _ticket(ws, title="Work"):
+    return ws.bd(
+        REPO, "create", title, "-t", "task", "-l", "role:impl-simple", "-d", "TEST: true", "-p", "1"
+    )["id"]
+
+
+def _journal(ws):
+    f = ws.sys / ".orchestra" / "runs.jsonl"
+    rows = [json.loads(x) for x in f.read_text().splitlines()] if f.exists() else []
+    return [r for r in rows if r.get("type") == "pipeline"]
+
+
+@pytest.mark.req("REQ-154")
+def test_req154_restart_after_install_runs_the_next_step_in_the_new_process(
+    workspace, monkeypatch, tmp_path
+):
+    _env(monkeypatch, tmp_path)
+    ws = workspace(plugin_files=["plugins/p.py"])
+    _setup(ws, ["other", "restart-self", "human:check"])
+    marker = tmp_path / "marker"
+    fake = ws.sys / "beads_orch"
+    fake.mkdir()
+    (fake / "__init__.py").write_text(f"open({str(marker)!r}, 'w').close()\n", encoding="utf-8")
+    _finish_change(ws)
+    tid = _ticket(ws)
+
+    out = _orch(ws, "run", "--once")
+
+    [call] = _execs(tmp_path)
+    argv = [sys.executable, "-P", "-m", "beads_orch", "run", "--once"]
+    assert call["path"] == sys.executable and call["argv"] == argv  # (a)
+    assert not marker.exists()  # (a): -P keeps the cwd off sys.path
+    assert out.index(f"{tid} (csaf-toolkit): starting") < out.index("restarting orch (")  # (c)
+    m = re.search(r"restarted \(pid (\d+) → (\d+)\), continuing at human:check", out)
+    assert m and m.group(1) == str(call["pid"]) and m.group(1) != m.group(2)  # (d)
+    assert "pipeline csaf-toolkit: other done" in out
+    assert out.count("restart-self done") == 0 and out.count("other done") == 1
+    tasks = [x for x in ws.issues(REPO).values() if x["title"] == f"Pipeline of {REPO}: check"]
+    assert len(tasks) == 1
+    e = _state(ws)["pipeline"][REPO]
+    assert e["state"] == "waiting" and e["index"] == 2 and e["restart"] is None
+    steps = [(j["step"], j["outcome"]) for j in _journal(ws)]
+    assert steps.count(("restart-self", "restart")) == 1
+    assert [x for x in steps if x[0] == "other"] == [("other", "done")]
+
+
+@pytest.mark.req("REQ-154")
+def test_req154_e_a_failing_exec_holds_at_restart_self(workspace, monkeypatch, tmp_path):
+    _env(monkeypatch, tmp_path, RESTART_MODE="fail")
+    ws = workspace(plugin_files=["plugins/p.py"])
+    _setup(ws, ["restart-self", "human:check"])
+    _finish_change(ws)
+
+    out = _orch(ws, "run", "--once")
+
+    assert len(_execs(tmp_path)) == 1
+    assert "held at restart-self: restart failed: OSError" in out
+    e = _state(ws)["pipeline"][REPO]
+    assert e["state"] == "held" and e["index"] == 0 and e["restart"] is None
+    assert e["hold"]["reason"] == "restart failed: OSError" and e["hold"]["ticket"]
+    assert _orch(ws, "run", "--once")  # the lock was taken again and released: a start works
+
+
+@pytest.mark.req("REQ-154")
+def test_req154_h_install_before_another_step_stops_the_loop(workspace, monkeypatch, tmp_path):
+    log = tmp_path / "bd.log"
+    monkeypatch.setenv("FAKE_BD_LOG", str(log))
+    _env(monkeypatch, tmp_path, FP_MODE="change")
+    ws = workspace(plugin_files=["plugins/p.py"])
+    _setup(ws, ["command:install", "human:check", "restart-self"])
+    _finish_change(ws)
+    tid = _ticket(ws)
+    log.write_text("", encoding="utf-8")
+
+    out = _orch(ws, "run")
+
+    reason = "human:check changed orch's installation; the next step must be restart-self"
+    e = _state(ws)["pipeline"][REPO]
+    assert e["state"] == "held" and e["hold"]["reason"] == reason and e["index"] == 1
+    assert "command:install changed orch's installation" in out
+    assert _execs(tmp_path) == []
+    assert f"{tid} (csaf-toolkit): starting" not in out
+    rows = [json.loads(x)["argv"] for x in log.read_text().splitlines()]
+    assert not [r for r in rows if "--claim" in r or "in_progress" in r]
+    assert ws.issues(REPO)[tid]["status"] == "open"
+
+
+@pytest.mark.req("REQ-154")
+def test_req154_h_install_before_restart_self_restarts_without_dispatch(
+    workspace, monkeypatch, tmp_path
+):
+    _env(monkeypatch, tmp_path, FP_MODE="change")
+    ws = workspace(plugin_files=["plugins/p.py"])
+    _setup(ws, ["command:install", "restart-self", "other"])
+    _finish_change(ws)
+    tid = _ticket(ws)
+
+    out = _orch(ws, "run", "--once")
+
+    assert len(_execs(tmp_path)) == 1
+    assert out.index("restarting orch (") < out.index(f"{tid} (csaf-toolkit): starting")
+    assert "pipeline csaf-toolkit: other done" in out
+
+
+@pytest.mark.req("REQ-154")
+def test_req154_g_an_install_change_during_an_agent_run_still_stops_the_loop(
+    workspace, monkeypatch, tmp_path
+):
+    _env(monkeypatch, tmp_path)
+    ws = workspace(plugin_files=["plugins/p.py"])
+    _setup(ws, ["human:check"], plugin=FINGERPRINT_PLUGIN)
+    first, second = (
+        _ticket(ws, "First"),
+        ws.bd(
+            REPO,
+            "create",
+            "Second",
+            "-t",
+            "task",
+            "-l",
+            "role:impl-simple",
+            "-d",
+            "TEST: true",
+            "-p",
+            "2",
+        )["id"],
+    )
+
+    out = _orch(ws, "run")
+
+    assert f"installation changed during run of {first}: changed: version" in out
+    assert f"{second} (csaf-toolkit): starting" not in out
+    assert "needs-human" in ws.issues(REPO)[first]["labels"]

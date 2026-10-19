@@ -11,6 +11,7 @@ import json
 import os
 import re
 import string
+import sys
 import tomllib
 import uuid
 from collections.abc import Callable, Mapping
@@ -88,6 +89,7 @@ RESTART = _Restart("done", "restart")
 @dataclass(frozen=True)
 class Restart:
     argv: list[str]
+    db: str = ""  # the repo whose pipeline asked for it
 
 
 @dataclass
@@ -101,6 +103,7 @@ class StepContext:
     cfg: dict  # the repo's validated pipeline table
     s: dict  # the dispatcher state
     now: datetime
+    started_at: datetime | None = None  # when this orch process started
 
 
 # ---------------------------------------------------------------- command values
@@ -564,15 +567,17 @@ def _advance(e: dict, db: str, now: datetime) -> None:
         log(f"pipeline {db}: run {e['run']} finished")
 
 
-def _step_once(s, db: str, e: dict, now: datetime) -> None:
+def _step_once(s, db: str, e: dict, now: datetime, started_at: datetime | None = None) -> Outcome:
     step = e["steps"][e["index"]]
     key = _kind_key(step)
     arg = step[len(key) :] if key and key.endswith(":") else ""
     data = e["data"].setdefault(step, {})
-    ctx = StepContext(db, step, arg, e["index"], e, data, C.pipelines[db], s, now)
+    ctx = StepContext(db, step, arg, e["index"], e, data, C.pipelines[db], s, now, started_at)
     out = run_step(ctx)
     if not data and e["data"].get(step) is data:
         del e["data"][step]
+    if isinstance(out, _Restart):
+        return out
     end = datetime.now(UTC)
     msg = _msg(out.message)
     if out.state == "done":
@@ -589,6 +594,7 @@ def _step_once(s, db: str, e: dict, now: datetime) -> None:
         _hold(ctx, out)
         log(f"pipeline {db}: held at {step}: {msg}")
         _journal(db, e, step, "fail", now, end, out)
+    return out
 
 
 # ---------------------------------------------------------------- requests (Decision 9)
@@ -708,7 +714,32 @@ def _start_condition(s, db: str, e: dict, now: datetime) -> None:
         _begin(e, db, e["queue"].pop(0), 0, now)
 
 
-def _tick_repo(s, db: str, now: datetime) -> None:
+def _restart_argv() -> list[str]:
+    """The same interpreter and arguments; nothing from state, tickets or config (REQ-154)."""
+    return [sys.executable, "-P", "-m", "beads_orch", *sys.argv[1:]]
+
+
+def _after_install(db: str, e: dict, out: Outcome, now: datetime, halt: Callable[[], None]) -> bool:
+    """A step changed orch's installation: True when `restart-self` is next and runs at once."""
+    if out.state != "done" or e["state"] != "running":
+        log(f"pipeline {db}: installation changed; stopping the loop")
+        halt()
+        return False
+    nxt = e["steps"][e["index"]]
+    if nxt == "restart-self":
+        return True
+    reason = f"{nxt} changed orch's installation; the next step must be restart-self"
+    _set_hold(e, nxt, reason, now)
+    e["hold"]["ticket"] = _hold_ticket(db, e, nxt, reason, "")
+    log(f"pipeline {db}: held at {nxt}: {_msg(reason)}")
+    _journal_now(db, e, nxt, "fail", now)
+    halt()
+    return False
+
+
+def _tick_repo(
+    s, db: str, now: datetime, started_at: datetime | None, halt: Callable[[], None]
+) -> Restart | None:
     before = entry(s, db)
     e = copy.deepcopy(before)
     handled = False
@@ -717,11 +748,20 @@ def _tick_repo(s, db: str, now: datetime) -> None:
         _start_condition(s, db, e, now)
         _check_hold(db, e, now)
         if e["paused"] or e["state"] in ("done", "held"):
-            return
+            return None
         if e["index"] >= len(e["steps"]):
             e["state"] = "done"
-            return
-        _step_once(s, db, e, now)
+            return None
+        out = _step_once(s, db, e, now, started_at)
+        if (
+            not isinstance(out, _Restart)
+            and e["installed"]
+            and _after_install(db, e, out, now, halt)
+        ):
+            out = _step_once(s, db, e, now, started_at)
+        if isinstance(out, _Restart):
+            return Restart(_restart_argv(), db)
+        return None
     finally:
         if e != before or handled:
             _put(s, db, e)
@@ -731,16 +771,63 @@ def _tick_repo(s, db: str, now: datetime) -> None:
 def tick(s, now: datetime, *, started_at: datetime, halt: Callable[[], None]) -> Restart | None:
     """One step per repo with a pipeline; never raises (REQ-158 (g)).
 
-    `started_at` and `halt` serve the restart step of a later change.
+    A `Restart` is returned at once; the loop re-executes orch (ADR-0026 Decision 7).
     """
+    halted = [False]
+
+    def _halt() -> None:
+        halted[0] = True
+        halt()
+
     for db in all_dbs():
         if db not in C.pipelines:
             continue
         try:
-            _tick_repo(s, db, now)
+            restart = _tick_repo(s, db, now, started_at, _halt)
         except Exception as ex:  # noqa: BLE001 - the pipeline must never stop the loop
             log(f"pipeline {db}: tick failed: {type(ex).__name__}")
+            continue
+        if halted[0]:
+            return None
+        if restart is not None:
+            return restart
     return None
+
+
+def note_start(s) -> None:
+    """At process start: log and clear a finished restart, clear `installed` (Decision 7)."""
+    pipes = s.get("pipeline")
+    for db in all_dbs():
+        if db not in C.pipelines or not isinstance(pipes, dict) or db not in pipes:
+            continue
+        e = entry(s, db)
+        if e["restart"] is None and not e["installed"]:
+            continue
+        if e["restart"] is not None:
+            step = e["steps"][e["index"]] if e["index"] < len(e["steps"]) else "the end"
+            log(
+                f"pipeline {db}: restarted (pid {e['restart']['from_pid']} → {os.getpid()}), "
+                f"continuing at {step}"
+            )
+        e["restart"], e["installed"] = None, False
+        _put(s, db, e)
+    save_state(s)
+
+
+def restart_failed(s, db: str, ex: BaseException) -> None:
+    """The exec failed: go back to `restart-self` and hold there (Decision 7)."""
+    now = datetime.now(UTC)
+    e = entry(s, db)
+    e["index"] = max(e["index"] - 1, 0)
+    e["restart"], e["installed"] = None, False
+    step = e["steps"][e["index"]] if e["index"] < len(e["steps"]) else "restart-self"
+    reason = f"restart failed: {type(ex).__name__}"
+    _set_hold(e, step, reason, now)
+    e["hold"]["ticket"] = _hold_ticket(db, e, step, reason, "")
+    log(f"pipeline {db}: held at {step}: {reason}")
+    _journal_now(db, e, step, "fail", now)
+    _put(s, db, e)
+    save_state(s)
 
 
 # ---------------------------------------------------------------- validation
@@ -1402,3 +1489,23 @@ hooks.step_kind("command:", builtin=True)(_command)
 hooks.step_kind("human:", builtin=True)(_human)
 hooks.step_kind("close-candidates", builtin=True)(_close_candidates)
 hooks.step_kind("release", builtin=True)(_release)
+
+
+def _restart_self(ctx: StepContext) -> Outcome:
+    """`restart-self`: re-execute orch between ticket runs (ADR-0026 Decision 7)."""
+    e, db = ctx.entry, ctx.db
+    try:
+        since = datetime.fromisoformat(e["since"])
+    except (TypeError, ValueError):
+        since = None
+    if ctx.started_at is not None and since is not None:
+        if ctx.started_at.replace(microsecond=0) > since:
+            return Outcome("done", "already running the new process")
+    _advance(e, db, ctx.now)
+    e["restart"] = {"from_pid": os.getpid(), "at": iso(ctx.now)}
+    e["installed"] = False
+    _journal(db, e, ctx.step, "restart", ctx.now, datetime.now(UTC))
+    return RESTART
+
+
+hooks.step_kind("restart-self", builtin=True)(_restart_self)

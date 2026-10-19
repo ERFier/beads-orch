@@ -389,7 +389,11 @@ def test_req158_f_step_failures_become_holds(env):
 
 
 def test_builtin_may_return_restart_and_plain_kinds_resolve(env):
-    hooks.step_kind("restart-self", builtin=True)(lambda ctx: pipeline.RESTART)
+    def restart(ctx):  # like the real step: it advances the entry itself
+        pipeline._advance(ctx.entry, ctx.db, ctx.now)
+        return pipeline.RESTART
+
+    hooks.step_kind("restart-self", builtin=True)(restart)
     hooks.step_kind("command:", builtin=True)(lambda ctx: pipeline.Outcome("done", ctx.arg))
     s = running(steps=["restart-self"])
     tick(s)
