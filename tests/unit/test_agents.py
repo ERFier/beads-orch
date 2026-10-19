@@ -284,3 +284,151 @@ def test_early_strategy_failure_writes_one_tool_line(lines, monkeypatch):
     assert line["exit"] is None and line["log"] is None
     assert line["transcript"] is None and line["session"] is None
     assert line["duration_s"] == 0.0 and line["start"] == line["end"] and line["rerun"] is False
+
+
+def _guard_cfg(tmp_path, monkeypatch, extra):
+    from beads_orch import approval
+
+    (tmp_path / "orch.toml").write_text(
+        TOML.replace('base_branch = "develop"', f'base_branch = "develop"\n{extra}')
+    )
+    (tmp_path / "p").mkdir(exist_ok=True)
+    c = Config().load(tmp_path / "orch.toml")
+    for mod in (agents, config, approval):
+        monkeypatch.setattr(mod, "C", c)
+
+
+def _owned(keep, db="r"):
+    issue = {"labels": ["security-sensitive", "x", "role:worker", "ready-to-merge"]}
+    return agents.guarded_state(issue, keep, db)[2]
+
+
+@pytest.mark.parametrize("keep", [True, False])
+def test_req131_a_policy_labels_are_guarded(tmp_path, monkeypatch, keep):
+    _guard_cfg(tmp_path, monkeypatch, 'require_approval = "policy"')
+    owned = _owned(keep)
+    assert "security-sensitive" in owned
+    assert "x" not in owned
+    assert ("role:worker" in owned) is (not keep)
+
+
+def test_req131_a_custom_policy_labels(tmp_path, monkeypatch):
+    _guard_cfg(
+        tmp_path,
+        monkeypatch,
+        'require_approval = "policy"\n[repos.r.approval]\nlabels = ["needs-security"]',
+    )
+    issue = {"labels": ["needs-security", "security-sensitive"]}
+    assert agents.guarded_state(issue, True, "r")[2] == {"needs-security"}
+
+
+@pytest.mark.parametrize("value", ["true", "false"])
+def test_req131_b_other_modes_keep_the_guarded_set(tmp_path, monkeypatch, value):
+    _guard_cfg(tmp_path, monkeypatch, f"require_approval = {value}")
+    today = agents.guarded_state(
+        {"labels": ["security-sensitive", "x", "role:worker", "ready-to-merge"]}, False
+    )
+    assert "security-sensitive" not in _owned(False)
+    assert _owned(False) == today[2]
+    assert "security-sensitive" not in _owned(True)
+
+
+def test_req131_b_no_db_is_the_old_set(cfg):
+    assert "security-sensitive" not in _owned(False, None)
+
+
+# --- run_agent records the seen policy labels (ADR-0024 A2, REQ-131 c) -----------------------
+
+
+class _CmdStrat(_Strat):
+    def command(self, *a):
+        return ["x"]
+
+
+def _snapshot_run(tmp_path, monkeypatch, extra, labels, kinds=("agent",), fail=None):
+    """Drive run_agent with everything after the snapshot faked; returns the run_agent kwargs."""
+    _guard_cfg(tmp_path, monkeypatch, extra)
+    monkeypatch.setattr(agents.C, "tools", {"t": {"cmd": ["x"]}}, raising=False)
+    monkeypatch.setattr(agents, "tool_strategy", lambda tool: "spy")
+    monkeypatch.setitem(agents.hooks.STRATEGIES, "spy", _CmdStrat())
+    monkeypatch.setattr(agents, "result_path", lambda cwd: tmp_path / ".orch-result.json")
+
+    def fake_issue(db, tid):
+        if fail:
+            raise fail
+        return {"labels": labels}
+
+    queue = list(kinds)
+    monkeypatch.setattr(agents, "issue", fake_issue)
+    monkeypatch.setattr(agents, "_strategy_env", lambda strategy: {})
+    monkeypatch.setattr(agents, "_starting", lambda *a: None)
+    monkeypatch.setattr(
+        agents, "_run_once", lambda *a: _run(result_error=None, leftovers=[], restored="", ok=True)
+    )
+    monkeypatch.setattr(agents, "_classify_run", lambda *a: (queue.pop(0), None, None))
+    monkeypatch.setattr(agents, "_journal_run", lambda *a: None)
+    monkeypatch.setattr(agents, "log", lambda m: None)
+
+
+POLICY = 'require_approval = "policy"'
+
+
+@pytest.mark.parametrize("keep", [False, True])
+def test_req131_c_run_agent_records_the_seen_policy_labels(tmp_path, monkeypatch, keep):
+    _snapshot_run(tmp_path, monkeypatch, POLICY, ["security-sensitive", "x"])
+    s = {"tickets": {}, "index": {}}
+    agents.run_agent("r", "t", "p", tmp_path, "r-1", keep_role_labels=keep, s=s)
+    assert s["tickets"]["r:r-1"]["policy_labels_seen"] == ["security-sensitive"]
+
+
+def test_req131_c_a_failed_snapshot_records_nothing(tmp_path, monkeypatch):
+    import subprocess
+
+    err = subprocess.CalledProcessError(1, "bd")
+    _snapshot_run(tmp_path, monkeypatch, POLICY, [], fail=err)
+    s = {"tickets": {}, "index": {}}
+    agents.run_agent("r", "t", "p", tmp_path, "r-1", s=s)
+    assert s == {"tickets": {}, "index": {}}
+
+
+def test_req131_c_without_s_note_seen_is_not_called(tmp_path, monkeypatch):
+    _snapshot_run(tmp_path, monkeypatch, POLICY, ["security-sensitive"])
+
+    def boom(*a):
+        raise AssertionError("note_seen called")
+
+    monkeypatch.setattr(agents.approval, "note_seen", boom)
+    agents.run_agent("r", "t", "p", tmp_path, "r-1")
+
+
+def test_req131_c_mode_false_leaves_s_alone(tmp_path, monkeypatch):
+    _snapshot_run(tmp_path, monkeypatch, "require_approval = false", ["security-sensitive"])
+    s = {"tickets": {}, "index": {}}
+    agents.run_agent("r", "t", "p", tmp_path, "r-1", s=s)
+    assert s == {"tickets": {}, "index": {}}
+
+
+def test_req131_c_the_continuation_run_records_nothing_more(tmp_path, monkeypatch):
+    _snapshot_run(
+        tmp_path, monkeypatch, POLICY, ["security-sensitive"], kinds=("protocol", "agent")
+    )
+    calls = []
+    monkeypatch.setattr(agents.approval, "note_seen", lambda *a: calls.append(a))
+    s = {"tickets": {}, "index": {}}
+    _, _, meta = agents.run_agent("r", "t", "p", tmp_path, "r-1", s=s)
+    assert meta["continued"] == "protocol"
+    assert len(calls) == 1
+
+
+def test_req131_c_every_run_agent_call_in_kinds_passes_s():
+    import ast
+
+    src = Path(beads_orch.__file__).parent / "kinds.py"
+    calls = [
+        n
+        for n in ast.walk(ast.parse(src.read_text()))
+        if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "run_agent"
+    ]
+    assert len(calls) == 5
+    for c in calls:
+        assert any(k.arg == "s" for k in c.keywords)

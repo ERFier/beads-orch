@@ -289,4 +289,4 @@ def test_status_reads_labels_from_list_rows(workspace, monkeypatch, tmp_path):
     calls = [json.loads(x)["argv"] for x in log.read_text().splitlines()]
     assert not [c for c in calls if c[0] == "show"]
     full = [c for c in calls if c[:3] == ["list", "--limit", "0"]]
-    assert len(full) == len(cli.all_dbs())
+    assert len(full) == len(C.load(ws.sys / "orch.toml").repos)
