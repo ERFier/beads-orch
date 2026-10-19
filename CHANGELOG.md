@@ -6,6 +6,13 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.16.0] - 2026-10-19
+
+### Added
+
+- `orch candidates` ranks and batches open OpenSpec candidates with a `rank` agent role, shows the ranking with your pins and expedited work on top, and applies batch labels and housekeeping only within the `[candidates] autonomy` level (0, report only, by default).
+
+
 ## [0.15.0] - 2026-10-19
 
 ### Added

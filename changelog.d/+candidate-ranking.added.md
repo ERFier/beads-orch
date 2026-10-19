@@ -1,1 +1,0 @@
-`orch candidates` ranks and batches open OpenSpec candidates with a `rank` agent role, shows the ranking with your pins and expedited work on top, and applies batch labels and housekeeping only within the `[candidates] autonomy` level (0, report only, by default).
