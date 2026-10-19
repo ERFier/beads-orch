@@ -861,7 +861,17 @@ def _proposal_outside(db: str, tid: str, s: dict, target: str, branch: str) -> s
         return None
     folder = p.get("folder")
     folder = folder.strip("/") if isinstance(folder, str) else ""
-    r = git("diff", "--name-only", "-z", f"{target}...{branch}", cwd=ref_dir(db), check=False)
+    r = git(
+        "diff",
+        "--no-renames",
+        "--no-ext-diff",
+        "--name-only",
+        "-z",
+        f"{target}...{branch}",
+        "--",
+        cwd=ref_dir(db),
+        check=False,
+    )
     paths = [x for x in r.stdout.split("\0") if x] if r.returncode == 0 else ["(diff failed)"]
     bad = [x for x in paths if not folder or not x.startswith(folder + "/")]
     if not bad:

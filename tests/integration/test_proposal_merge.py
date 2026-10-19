@@ -59,3 +59,15 @@ def test_other_ticket_and_done_run_are_not_checked(env):  # noqa: F811
     proposal(env, "src/x.py")
     env.s["pipeline"]["db"]["state"] = "done"
     assert gitops.do_merge("db", "t-1", env.s)[0] is True
+
+
+def test_moving_a_file_into_the_folder_is_refused(env):  # noqa: F811
+    proposal(env, "ch/one/a.md")
+    g(env.repo, "checkout", "-q", "feature/x")
+    g(env.repo, "mv", "staged", "ch/one/stolen")
+    g(env.repo, "commit", "-qm", "move")
+    g(env.repo, "checkout", "-q", "docs/x")
+    before = g(env.repo, "rev-parse", "develop")
+    ok, why, kind = gitops.do_merge("db", "t-1", env.s)
+    assert (ok, kind) == (False, "proposal")
+    assert "staged" in why and g(env.repo, "rev-parse", "develop") == before
