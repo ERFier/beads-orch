@@ -966,3 +966,31 @@ def test_change_candidates_refuses_unsafe_folders_and_git_errors(env, monkeypatc
     monkeypatch.setattr(pipeline, "git", git)
     e = {"name": None, "change": "sys:f"}
     assert pipeline.change_candidates({"specs": {"sys:f": rec}}, "sys", e) == []
+
+
+@pytest.mark.req("REQ-160")
+def test_req160_e_one_run_with_all_five_outcomes_has_five_journal_and_log_lines(env):
+    outcomes = iter([pipeline.Outcome("fail", "bad"), pipeline.Outcome("done", "fine")])
+    register("a", lambda ctx: next(outcomes))
+    register("b", lambda ctx: pipeline.Outcome("wait", "later"))
+    register("restart-self", pipeline._restart_self)
+    C.pipelines["sys"]["steps"] = ["a", "b", "restart-self"]
+    s = running(steps=["a", "b", "restart-self"], since="2026-10-19T12:00:00Z")
+    tick(s)  # a fails: held
+    s["pipeline_requests"] = {rkey(n=1): req("resume")}
+    tick(s)  # resume, then a is done
+    s["pipeline_requests"] = {rkey(n=2): req("skip", step="b")}
+    tick(s)  # skip b; restart-self runs and restarts
+    assert [j["outcome"] for j in env.journal] == ["fail", "resume", "done", "skip", "restart"]
+    assert {j["run"] for j in env.journal} == {"r1"}
+    assert [j["step"] for j in env.journal] == ["a", "a", "a", "b", "restart-self"]
+    for line in (
+        "pipeline sys: held at a: bad",
+        "pipeline sys: a done: fine",
+        "pipeline sys: request resume applied (at 2026-10-19T12:00:00Z)",
+        "pipeline sys: request skip applied (at 2026-10-19T12:00:00Z)",
+    ):
+        assert line in env.logs
+    assert s["pipeline"]["sys"]["restart"]["from_pid"]
+    pipeline.note_start(s)
+    assert any("pipeline sys: restarted (pid " in m for m in env.logs)
