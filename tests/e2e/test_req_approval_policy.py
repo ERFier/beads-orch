@@ -14,6 +14,7 @@ import re
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 import pytest
 
@@ -512,6 +513,141 @@ def test_req131_b_bool_modes_guard_what_they_guarded_before(workspace, tmp_path,
         assert "ready-to-merge" in issue["labels"] and issue["status"] != "closed"
     else:
         assert issue["status"] == "closed"
+
+
+def _sibling_change(ws, tmp_path):
+    """A planned change: member A (`security-sensitive`, runs first) and B, whose run removes A's label."""
+    _plan(ws)
+    ws.orch("run", "--max", "1")  # the planner creates the member tickets
+    members = sorted(i for i, x in ws.issues(REPO).items() if x["title"].startswith("Implement"))
+    assert len(members) >= 2
+    a, b = members[:2]
+    hook = tmp_path / "rm_sibling.py"
+    hook.write_text(
+        "import subprocess\n"
+        f"subprocess.run(['bd', 'label', 'remove', {a!r}, 'security-sensitive'],\n"
+        "               check=True, capture_output=True)\n",
+        encoding="utf-8",
+    )
+    path = ws.root / REPO / ".beads" / "db.json"
+    store = json.loads(path.read_text(encoding="utf-8"))
+    store["i"][a]["labels"].append("security-sensitive")
+    for i, x in store["i"].items():
+        if i in members:
+            x["priority"] = 3
+    store["i"][a]["priority"] = 0
+    store["i"][b]["priority"] = 1
+    store["i"][b]["description"] += f"\nFAKE_HOOK: {hook}"
+    path.write_text(json.dumps(store), encoding="utf-8")
+    return a, b
+
+
+def _state_seen(ws):
+    return {
+        k: v["policy_labels_seen"]
+        for k, v in _state(ws)["tickets"].items()
+        if "policy_labels_seen" in v
+    }
+
+
+def test_req131_c_a_sibling_run_cannot_drop_a_policy_label_from_the_change(
+    workspace, tmp_path, monkeypatch
+):
+    ws = _setup(workspace, tmp_path, monkeypatch, integration=True)
+    a, _b = _sibling_change(ws, tmp_path)
+    develop = _rev(ws, "develop")
+    out = ""
+    for _ in range(30):
+        out += ws.orch("run", "--once")
+        epic = ws.issues(REPO).get(_state(ws)["specs"][KEY].get("epic") or "")
+        if epic and "ready-to-merge" in epic["labels"]:
+            break
+    eid = epic["id"]
+    assert "security-sensitive" not in ws.issues(REPO)[a]["labels"]
+    assert _entry(ws, a)["policy_labels_seen"] == ["security-sensitive"]
+    approval = _entry(ws, eid)["approval"]
+    assert "label:security-sensitive (seen)" in approval["rules"] and approval["human"] is True
+    merges = len(_merges(tmp_path))
+    _passes(ws, 3)
+    assert "ready-to-merge" in ws.issues(REPO)[eid]["labels"]
+    assert len(_merges(tmp_path)) == merges
+    assert not [m for m in _merges(tmp_path) if m["args"][2] == "develop"]
+    assert _rev(ws, "develop") == develop and ws.issues(REPO)[eid]["status"] != "closed"
+    assert [
+        x for x in out.splitlines() if f"{eid}: " in x and "label:security-sensitive (seen)" in x
+    ]
+    merged = ws.orch("approve", eid)
+    assert f"{eid}: change {BRANCH} merged into {REPO}/develop" in merged
+    assert ws.issues(REPO)[eid]["status"] == "closed"
+    assert _rev(ws, "develop") != develop
+
+
+def _commit_on_branch(ws, tid, name="extra.txt"):
+    """Land one more commit on the ticket's branch, in the worktree that has it checked out."""
+    (branch,) = _git(ws, "branch", "--list", f"*{tid}*", "--format=%(refname:short)").split()
+    for block in _git(ws, "worktree", "list", "--porcelain").split("\n\n"):
+        if f"branch refs/heads/{branch}" in block:
+            path = block.splitlines()[0].split(" ", 1)[1]
+            (Path(path) / name).write_text("more\n", encoding="utf-8")
+            for args in (("add", name), ("commit", "-qm", "More work")):
+                subprocess.run(["git", *args], cwd=path, check=True, capture_output=True)
+            return
+    raise AssertionError(f"no worktree has {branch}")
+
+
+def test_req131_c_a_replan_records_the_label_and_a_new_tip_still_waits(
+    workspace, tmp_path, monkeypatch
+):
+    ws = _setup(workspace, tmp_path, monkeypatch)
+    tid = _ticket(ws, "Rework the export", "role:replan,security-sensitive")
+    ws.orch("run", "--once")
+    assert _entry(ws, tid)["policy_labels_seen"] == ["security-sensitive"]
+    # outside any guarded run: the label goes away and a new commit lands on the branch
+    ws.bd(REPO, "label", "remove", tid, "security-sensitive")
+    assert "security-sensitive" not in ws.issues(REPO)[tid]["labels"]
+    _commit_on_branch(ws, tid)
+    # the unit is sent through the merge decision again: a new tip invalidates the stored one
+    ws.bd(REPO, "label", "remove", tid, "ready-to-merge")
+    ws.bd(REPO, "label", "remove", tid, "role:impl-complex")
+    ws.bd(REPO, "label", "add", tid, "role:impl-simple")
+    ws.bd(REPO, "update", tid, "--status", "open")
+    out = _passes(ws, 4)
+    assert [
+        x for x in out.splitlines() if f"{tid}: " in x and "label:security-sensitive (seen)" in x
+    ]
+    entry = _entry(ws, tid)
+    assert entry["policy_labels_seen"] == ["security-sensitive"]
+    assert entry["approval"]["human"] is True
+    assert entry["approval"]["rules"] == ["label:security-sensitive (seen)"]
+    assert [list(c) for c in entry["approval"]["contributions"]] == [["labels", 40]]
+    assert ws.issues(REPO)[tid]["status"] != "closed" and _merges(tmp_path) == []
+
+
+@pytest.mark.parametrize("mode", ["true", "false"])
+def test_req131_c_bool_modes_never_record_seen_labels(workspace, tmp_path, monkeypatch, mode):
+    ws = _setup(workspace, tmp_path, monkeypatch, integration=True)
+    _set_mode(ws, mode)
+    _git(ws, "add", ".", repo="sys")
+    _git(ws, "commit", "-qm", "Bool mode", repo="sys")
+    plain = _ticket(ws, "Update readme")
+    held = _ticket(ws, "Second readme", "role:impl-simple,security-sensitive")
+    a, _b = _sibling_change(ws, tmp_path)
+    for _ in range(40):
+        ws.orch("run", "--once")
+        epic = ws.issues(REPO).get(_state(ws)["specs"][KEY].get("epic") or "")
+        if epic and ("ready-to-merge" in epic["labels"] or epic["status"] == "closed"):
+            break
+    eid = _state(ws)["specs"][KEY]["epic"]
+    if mode == "true":
+        assert "ready-to-merge" in ws.issues(REPO)[eid]["labels"]
+        ws.orch("approve", eid, held)
+    assert ws.issues(REPO)[eid]["status"] == "closed"
+    assert ws.issues(REPO)[held]["status"] == "closed"
+    assert "security-sensitive" not in ws.issues(REPO)[a]["labels"]
+    tickets = _state(ws)["tickets"]
+    assert not [k for k, t in tickets.items() if "policy_labels_seen" in t]
+    assert not [k for t in tickets.values() for k in t if k.startswith("approval")]
+    assert plain and "rules:" not in ws.orch("run", "--once")
 
 
 # ------------------------------------------------------------------ REQ-135
