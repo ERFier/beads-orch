@@ -13,6 +13,7 @@ existing tickets and the diff since the last plan, and only plans what changed.
 from __future__ import annotations
 
 import re
+import subprocess
 from collections import Counter
 from collections.abc import Collection, Iterable
 from pathlib import Path, PurePosixPath
@@ -509,3 +510,39 @@ def sync_specs(s):
         )
         rec["archive_ticket"] = aid
         log(f"{k}: all tickets done → archive ticket {aid}")
+
+
+def change_group(repo: str, tid: str, cache: dict, s: dict) -> str:
+    """The change or epic a journal line's ticket belongs to (ADR-0022 Decision 6)."""
+    root = root_of(tid)
+    if root is not None:
+        return root
+    ok = repo in C.repos and gitops._ID_OK.fullmatch(tid) is not None and not tid.startswith("-")
+    if not ok:
+        return tid
+    if (repo, tid) not in cache:
+        parent = None
+        try:
+            parent = issue(repo, tid).get("parent")
+        except (OSError, ValueError, subprocess.SubprocessError):
+            parent = None  # a bd failure maps the ticket to itself
+        okp = (
+            isinstance(parent, str)
+            and gitops._ID_OK.fullmatch(parent)
+            and not parent.startswith("-")
+        )
+        cache[(repo, tid)] = parent if okp else tid
+    return cache[(repo, tid)]
+
+
+def change_display(repo: str, group: str, s: dict) -> str:
+    """The group with the folder name of the spec change it belongs to, if known."""
+    for k, rec in (s.get("specs") or {}).items():
+        if (
+            isinstance(k, str)
+            and isinstance(rec, dict)
+            and k.split(":", 1)[0] == repo
+            and rec.get("epic") == group
+        ):
+            return f"{group} ({PurePosixPath(k.split(':', 1)[1]).name})"
+    return group

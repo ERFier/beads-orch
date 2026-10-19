@@ -64,7 +64,8 @@ def stage(c: Candidate, s: dict, open_rows: list[dict]) -> int:
     return 4
 
 
-def _valid_mark(mark: dict) -> bool:
+def valid_mark(mark: object) -> bool:
+    """Return whether an expedite mark has the known string fields and kind."""
     return (
         isinstance(mark, dict)
         and all(isinstance(mark.get(field), str) for field in ("db", "kind", "id", "since"))
@@ -72,9 +73,12 @@ def _valid_mark(mark: dict) -> bool:
     )
 
 
+_valid_mark = valid_mark  # old name (ADR-0025)
+
+
 def in_tree(c: Candidate, mark: dict, s: dict) -> bool:
     """Return whether a valid expedite mark contains the candidate in current state."""
-    if not _valid_mark(mark) or mark["db"] != c.db:
+    if not valid_mark(mark) or mark["db"] != c.db:
         return False
     tid = c.issue["id"]
     if mark["kind"] == "ticket":
@@ -133,7 +137,7 @@ def prune(
         return [], [expedited]
     kept, removed = [], []
     for mark in expedited:
-        if not _valid_mark(mark):
+        if not valid_mark(mark):
             removed.append(mark)
             continue
         db, mid = mark["db"], mark["id"]

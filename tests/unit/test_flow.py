@@ -414,3 +414,7 @@ def test_expedite_functions_preserve_populated_state_and_marks():
     assert flow.expedite_rank(c, expedited, s) == 0
     assert order(rows, s, opened, expedited, NO_HOLD) == rows
     assert (expedited, s, rows, opened) == before
+
+
+def test_valid_mark_keeps_its_old_name():
+    assert flow.valid_mark is flow._valid_mark
