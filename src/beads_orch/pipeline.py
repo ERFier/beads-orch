@@ -17,7 +17,8 @@ from datetime import UTC, datetime
 
 from . import config, hooks
 from .approval import clean
-from .candidates import NAME_RE
+from .beads import bd_close, bd_create, issue
+from .candidates import NAME_RE, is_candidate
 from .config import C, Config, ConfigError, all_dbs, base_of, repo_path
 from .flow import check_change_name, one_line
 from .gitops import _ID_OK
@@ -277,8 +278,8 @@ def _msg(text: object) -> str:
     return clean(str(text)).replace("\n", " ")[:MESSAGE_MAX]
 
 
-def _hold(e: dict, step: str, reason: str, now: datetime) -> None:
-    """Hold the run at `step`; the hold ticket itself is created by a later change."""
+def _set_hold(e: dict, step: str, reason: str, now: datetime) -> None:
+    """Hold the run at `step` in the state entry; the ticket is made by `_hold_ticket`."""
     e["state"] = "held"
     e["message"] = _msg(reason)
     e["hold"] = {
@@ -288,6 +289,65 @@ def _hold(e: dict, step: str, reason: str, now: datetime) -> None:
         "since": iso(now),
         "reason": _msg(reason),
     }
+
+
+def _hold_ticket(db: str, e: dict, step: str, message: str, output: str) -> str | None:
+    """Create the hold ticket (once per hold); None, logged, when `bd` fails."""
+    text = hold_text(db, step, e["run"], e["name"], message, output)
+    try:
+        return bd_create(
+            db,
+            f"Pipeline of {db} held at {step}",
+            text,
+            ["needs-human", "human-task"],
+            1,
+            None,
+            "task",
+        )
+    except Exception as ex:  # noqa: BLE001 - the next tick tries again
+        log(f"pipeline {db}: hold ticket not created: {type(ex).__name__}")
+        return None
+
+
+def _hold(ctx: StepContext, outcome: Outcome) -> None:
+    """Hold the run at the failed step and open its hold ticket; counts no attempt."""
+    e = ctx.entry
+    _set_hold(e, ctx.step, outcome.message, ctx.now)
+    e["hold"]["ticket"] = _hold_ticket(ctx.db, e, ctx.step, outcome.message, outcome.output)
+
+
+def _close_quietly(db: str, tid: str | None, reason: str, *, only_open: bool = False) -> None:
+    """Close a ticket orch made; a `bd` failure is logged and never stops the loop."""
+    if tid is None:
+        return
+    try:
+        if only_open:
+            i = issue(db, tid)
+            if not isinstance(i, dict) or not i or i.get("status") == "closed":
+                return
+        bd_close(db, tid, reason)
+    except Exception as ex:  # noqa: BLE001 - closing is best effort
+        log(f"pipeline {db}: ticket {tid} not closed: {type(ex).__name__}")
+
+
+def _check_hold(db: str, e: dict, now: datetime) -> None:
+    """A held repo: make a missing hold ticket, or resume when the ticket is closed or gone."""
+    h = e["hold"]
+    if e["state"] != "held" or h is None:
+        return
+    if h["ticket"] is None:
+        h["ticket"] = _hold_ticket(db, e, h["step"], h["reason"], "")
+        return
+    try:
+        i = issue(db, h["ticket"])
+    except Exception:  # noqa: BLE001 - a bd failure keeps the hold
+        return
+    if not isinstance(i, dict) or (i and i.get("status") != "closed"):
+        return
+    log(f"pipeline {db}: hold ticket {h['ticket']} closed; resuming at {h['step']}")
+    _journal_now(db, e, h["step"], "resume", now)
+    e["state"], e["hold"] = "running", None
+    e["since"] = iso(now)
 
 
 # ---------------------------------------------------------------- starting a run
@@ -339,7 +399,7 @@ def _begin(e: dict, db: str, change: str | None, at_index: int, now: datetime) -
         step = steps[at_index] if at_index < len(steps) else "the end"
         log(f"pipeline {db}: run {e['run']} started at {step} by orch pipeline start")
     if commit is None:
-        _hold(
+        _set_hold(
             e,
             steps[at_index] if at_index < len(steps) else "",
             f"base branch {base} not found",
@@ -439,7 +499,7 @@ def _step_once(s, db: str, e: dict, now: datetime) -> None:
         e["state"] = "waiting"
         e["message"] = msg
     else:
-        _hold(e, step, msg, now)
+        _hold(ctx, out)
         log(f"pipeline {db}: held at {step}: {msg}")
         _journal(db, e, step, "fail", now, end)
 
@@ -480,6 +540,8 @@ def _apply_one(db: str, r: dict, e: dict, now: datetime) -> str | None:
         e["paused"] = False
         step = e["hold"]["step"] if e["hold"] else ""
         if e["state"] == "held":
+            if e["hold"]:
+                _close_quietly(db, e["hold"]["ticket"], "Resumed with orch pipeline resume")
             e["state"], e["hold"] = "running", None
             e["since"] = iso(now)
         _journal_now(db, e, step, "resume", now)
@@ -490,6 +552,11 @@ def _apply_one(db: str, r: dict, e: dict, now: datetime) -> str | None:
             return f"the pipeline is at {cur or 'no step'}, not {step}"
         if step in ("propose", "approve-proposal") and e["proposal"]:
             return f"close proposal {e['proposal']['ticket']} first"
+        reason = "Skipped with orch pipeline skip"
+        if e["hold"]:
+            _close_quietly(db, e["hold"]["ticket"], reason)
+        if step.startswith("human:"):
+            _close_quietly(db, e["ticket"], reason, only_open=True)
         e["hold"] = None
         _advance(e, db, now)
         _journal_now(db, e, step, "skip", now)
@@ -561,6 +628,7 @@ def _tick_repo(s, db: str, now: datetime) -> None:
     try:
         handled = _apply_requests(s, db, e, now)
         _start_condition(s, db, e, now)
+        _check_hold(db, e, now)
         if e["paused"] or e["state"] in ("done", "held"):
             return
         if e["index"] >= len(e["steps"]):
@@ -668,3 +736,99 @@ def parse_candidates_line(text: str) -> tuple[list[str], list[str]]:
         else:
             dropped.append(part[:80])
     return ids, dropped
+
+
+# ---------------------------------------------------------------- human: and close-candidates
+
+
+def _human(ctx: StepContext) -> Outcome:
+    """`human:<name>`: one human task, waited on until it is closed (ADR-0026 Decision 2)."""
+    e, db = ctx.entry, ctx.db
+    tid = e["ticket"]
+    if tid is None:
+        text = f"orch's change pipeline of {db} waits for this task "
+        text += f"(step {ctx.step}, change {e['name'] or 'none'}).\n\n"
+        operator = clean(str(ctx.cfg.get("human", {}).get(ctx.arg, "")))
+        if operator:
+            text += f"{operator}\n\n"
+        text += "Close this ticket when done."
+        try:
+            e["ticket"] = bd_create(
+                db, f"Pipeline of {db}: {ctx.arg}", text, ["human-task"], 2, None, "task"
+            )
+        except Exception as ex:  # noqa: BLE001 - becomes a hold, retried after resume
+            return Outcome("fail", f"human task not created: {type(ex).__name__}")
+        return Outcome("wait", f"waiting for {e['ticket']}")
+    try:
+        i = issue(db, tid)
+    except Exception:  # noqa: BLE001 - keep waiting
+        return Outcome("wait", f"waiting for {tid}")
+    if isinstance(i, dict) and i and i.get("status") != "closed":
+        return Outcome("wait", f"waiting for {tid}")
+    return Outcome("done", f"{tid} closed")
+
+
+def _hand_written(db: str, e: dict, rec: dict) -> list[str]:
+    """Ids of the `Candidates:` line of the proposal at the record's base commit."""
+    commit, key = rec.get("commit"), e["change"]
+    if not (isinstance(commit, str) and _COMMIT_RE.fullmatch(commit) and isinstance(key, str)):
+        return []
+    folder = key.split(":", 1)[-1]
+    if folder.startswith(("/", "-")) or ".." in folder.split("/"):
+        return []
+    names = ("spec.md",) if rec.get("format") == "speckit" else ("proposal.md",)
+    for name in names:
+        try:
+            r = git("show", f"{commit}:{folder}/{name}", cwd=repo_path(db), check=False)
+        except OSError:
+            continue
+        if r.returncode == 0:
+            ids, dropped = parse_candidates_line(r.stdout or "")
+            if dropped:
+                shown = one_line(clean(", ".join(dropped)), 200)
+                log(f"pipeline {db}: close-candidates: dropped from the Candidates line: {shown}")
+            return ids
+    return []
+
+
+def change_candidates(s, db: str, entry: dict) -> list[str]:
+    """The candidate ids a finished change covers (ADR-0026 Decision 10); never free text."""
+    name = entry.get("name")
+    if name:
+        for p in reversed(entry.get("proposed") or []):
+            if isinstance(p, dict) and p.get("change") == name:
+                return [x for x in p.get("candidates", []) if _id_or_none(x)]
+    specs = s.get("specs") if isinstance(s, dict) else None
+    rec = specs.get(entry.get("change")) if isinstance(specs, dict) else None
+    return _hand_written(db, entry, rec) if isinstance(rec, dict) else []
+
+
+def _close_candidates(ctx: StepContext) -> Outcome:
+    e, db = ctx.entry, ctx.db
+    ids = change_candidates(ctx.s, db, e)
+    if not ids:
+        return Outcome("done", "no candidates named")
+    reason = (
+        f"Covered by change {e['name'] or '?'}, merged into {base_of(db)} at "
+        f"{(e['commit'] or '')[:12]} (change pipeline run {e['run']})"
+    )
+    closed = skipped = 0
+    for tid in ids:
+        try:
+            if not is_candidate(issue(db, tid)):
+                log(
+                    f"pipeline {db}: close-candidates: {tid} skipped: not an open candidate of {db}"
+                )
+                skipped += 1
+                continue
+            bd_close(db, tid, reason)
+        except Exception:  # noqa: BLE001 - a resume retries; the closes are idempotent
+            return Outcome("fail", f"bd failed for {tid}")
+        closed += 1
+    return Outcome(
+        "done", f"closed {closed} candidates" + (f", skipped {skipped}" if skipped else "")
+    )
+
+
+hooks.step_kind("human:", builtin=True)(_human)
+hooks.step_kind("close-candidates", builtin=True)(_close_candidates)
