@@ -401,3 +401,75 @@ def test_level_1_writes_nothing_to_candidates_after_the_ranking(workspace, monke
     ws, cands, writes = _level_run(workspace, monkeypatch, tmp_path, 1)
     assert not [a for a in writes if any(x in cands for x in a)], writes
     assert _state(ws)["candidates"].get("applied", []) == []
+
+
+# ---- triggers in the loop (ADR-0025 Decision 9, REQ-145 (b), (c), (e)) ----
+
+TITLE = "Rank the open OpenSpec candidates"
+
+
+def _trigger_ws(workspace, cfg, cand_state):
+    ws = workspace(extra_roles=RANK_ROLE + f'\n[candidates]\nrole = "rank"\n{cfg}\n')
+    ws.bd(SYS, "create", "First candidate", "-t", "task", "-l", "openspec-candidate")
+    d = ws.sys / ".orchestra"
+    d.mkdir(exist_ok=True)
+    (d / "state.json").write_text(json.dumps(cand_state))
+    return ws
+
+
+def _ranking_tickets(ws):
+    return [i for i, x in ws.issues(SYS).items() if x["title"] == TITLE]
+
+
+def _spec_state(done_seen):
+    return {
+        "candidates": {"v": 1, "done_seen": done_seen},
+        "specs": {"sys:openspec/changes/foo": {"done": True}},
+    }
+
+
+def test_a_change_turning_done_creates_one_ranking_ticket(workspace):
+    ws = _trigger_ws(workspace, "on_change_merged = true", _spec_state([]))
+    out = ws.orch("run", "--once")
+    (tid,) = _ranking_tickets(ws)
+    assert f"candidates: ranking ticket {tid} created (change finished: foo)" in out
+    assert _state(ws)["candidates"]["done_seen"] == ["sys:openspec/changes/foo"]
+    ws.orch("run", "--once")
+    assert _ranking_tickets(ws) == [tid]
+
+
+def test_a_history_of_done_changes_does_not_trigger(workspace):
+    ws = _trigger_ws(workspace, "on_change_merged = true", {"specs": _spec_state([])["specs"]})
+    ws.orch("run", "--once")
+    assert _ranking_tickets(ws) == []
+    assert _state(ws)["candidates"]["done_seen"] == ["sys:openspec/changes/foo"]
+
+
+def test_an_old_ranking_creates_one_ticket_on_every_h(workspace):
+    old = "2026-01-01T00:00:00Z"
+    ws = _trigger_ws(workspace, "every_h = 24", {"candidates": {"v": 1, "at": old}})
+    out = ws.orch("run", "--once")
+    (tid,) = _ranking_tickets(ws)
+    assert "every_h: the last ranking is older than 24 h" in out and tid in out
+
+
+def test_an_open_ranking_ticket_prevents_a_second(workspace):
+    ws = _trigger_ws(workspace, "every_h = 24", {})
+    first = _rank_ticket(ws)
+    ws.bd(SYS, "update", first, "--status", "in_progress")
+    st = {"candidates": {"v": 1, "open": {"db": SYS, "id": first, "since": "x", "trigger": "t"}}}
+    (ws.sys / ".orchestra" / "state.json").write_text(json.dumps(st))
+    ws.orch("run", "--once")
+    assert _ranking_tickets(ws) == []
+
+
+def test_a_failing_create_does_not_stop_the_pass_or_repeat(workspace, monkeypatch):
+    ws = _trigger_ws(workspace, "every_h = 24", {})
+    monkeypatch.setenv("FAKE_BD_FAIL", "create")
+    out = ws.orch("run", "--once")
+    assert "candidates: trigger failed:" in out
+    assert _ranking_tickets(ws) == []
+    assert _state(ws)["candidates"]["requested_at"]
+    monkeypatch.delenv("FAKE_BD_FAIL")
+    ws.orch("run", "--once")
+    assert _ranking_tickets(ws) == []
