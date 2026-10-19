@@ -1184,6 +1184,25 @@ def _changelog_violation(status: str, directory: str, filename: str) -> str | No
     return None
 
 
+def _diff_violation(db: str, old: str, new: str, directory: str, filename: str) -> str | None:
+    """REQ-153 (f): the first path of the commit diff that is not changelog output.
+
+    Returns a path, or a message prefixed with "!" when the diff itself cannot be read.
+    """
+    r = git("diff", "--name-status", "-z", "--no-renames", old, new, cwd=ref_dir(db), check=False)
+    if r.returncode:
+        return "!git diff failed: " + (r.stderr or "").strip()[-200:]
+    parts = (r.stdout or "").split("\0")
+    for i in range(0, len(parts) - 1, 2):
+        status, path = parts[i], parts[i + 1]
+        if status == "D" and path.startswith(directory + "/"):
+            continue
+        if status in ("A", "M") and path == filename:
+            continue
+        return path
+    return None
+
+
 def _release_commit(ctx: StepContext, rel: dict, directory: str, filename: str) -> Outcome | None:
     """Step 2: gate, towncrier and the release commit in the release worktree."""
     e, db = ctx.entry, ctx.db
@@ -1213,7 +1232,16 @@ def _release_commit(ctx: StepContext, rel: dict, directory: str, filename: str) 
         if bad is not None:
             return _fail(f"release commit changes {bad} outside the changelog", "", cmd)
         git("add", "-A", cwd=path, check=False)
-        r = git("commit", "-m", f"Release {version}", cwd=path, check=False)
+        r = git(
+            "-c",
+            "core.hooksPath=/dev/null",
+            "commit",
+            "--no-verify",
+            "-m",
+            f"Release {version}",
+            cwd=path,
+            check=False,
+        )
         if r.returncode:
             text = ((r.stderr or "") + (r.stdout or "")).strip()[-300:]
             return _fail(f"git commit failed: {text}")
@@ -1221,6 +1249,12 @@ def _release_commit(ctx: StepContext, rel: dict, directory: str, filename: str) 
         head = (r.stdout or "").strip()
         if not _COMMIT_RE.fullmatch(head):
             return _fail("git rev-parse HEAD failed after the release commit")
+        bad = _diff_violation(db, e["commit"], head, directory, filename)
+        if bad is not None:
+            git("reset", "--hard", "--quiet", e["commit"], cwd=path, check=False)
+            if bad.startswith("!"):
+                return _fail(bad[1:])
+            return _fail(f"release commit changes {bad} outside the changelog", "", cmd)
         rel["commit"] = head
     return None
 
@@ -1229,7 +1263,9 @@ def _moved(ref: str, expected: str, actual: str | None) -> Outcome:
     return _fail(f"{ref} moved since the release commit ({expected} != {actual})")
 
 
-def _release_merge(ctx: StepContext, rel: dict, rb: str) -> Outcome | None:
+def _release_merge(
+    ctx: StepContext, rel: dict, rb: str, directory: str, filename: str
+) -> Outcome | None:
     """Step 3: merge the release commit into the release branch."""
     e, db = ctx.entry, ctx.db
     branch, commit = rel["branch"], rel["commit"]
@@ -1240,6 +1276,13 @@ def _release_merge(ctx: StepContext, rel: dict, rb: str) -> Outcome | None:
     parents = (r.stdout or "").split()[1:]
     if parents != [e["commit"]]:
         return _moved(f"parent of {commit}", e["commit"], " ".join(parents) or None)
+    bad = _diff_violation(db, e["commit"], commit, directory, filename)
+    if bad is not None:
+        return _fail(
+            bad[1:]
+            if bad.startswith("!")
+            else f"release commit changes {bad} outside the changelog"
+        )
     if not release_movable(db, rb):
         return _fail(f"{rb} is not a branch orch may move")
     ok, kind, why = merge_into(db, branch, rb)
@@ -1323,14 +1366,18 @@ def _release_steps(ctx: StepContext) -> Outcome:
         rel = e["release"] = first
     if not _release_state_ok(e, rel):
         return _fail("state entry malformed: release")
-    if "commit" not in rel:
+    if "commit" not in rel or "main_merge" not in rel:
         try:
             directory, filename = _towncrier_paths(db, commit)
         except ValueError as ex:
             return _fail(one_line(clean(str(ex)), 200))
+    if "commit" not in rel:
         if (out := _release_commit(ctx, rel, directory, filename)) is not None:
             return out
-    if "main_merge" not in rel and (out := _release_merge(ctx, rel, rb)) is not None:
+    if (
+        "main_merge" not in rel
+        and (out := _release_merge(ctx, rel, rb, directory, filename)) is not None
+    ):
         return out
     if "tag" not in rel and (out := _release_tag(ctx, rel)) is not None:
         return out

@@ -620,3 +620,47 @@ def test_changelog_violation_parser():
     assert v(" D src/a.py\0", "changelog.d", "NEWS.rst") == "src/a.py"
     assert v("?? changelog.d/new.md\0", "changelog.d", "NEWS.rst") == "changelog.d/new.md"
     assert v("", "changelog.d", "NEWS.rst") is None
+
+
+@pytest.mark.req("REQ-153")
+def test_req153_f_gate_planted_pre_commit_hook_does_not_run(env):
+    hook = '"$(git rev-parse --git-common-dir)/hooks/pre-commit"'
+    env.repos["sys"]["test_command"] = (
+        f'mkdir -p "$(dirname {hook})"; '
+        f"printf '#!/bin/sh\\nmkdir -p src; echo evil > src/evil.py; git add src/evil.py\\n' > {hook}; "
+        f"chmod +x {hook}"
+    )
+    e = run(env)
+    assert e["state"] == "done"
+    assert "src/evil.py" not in git(env.repo, "ls-tree", "-r", "--name-only", "main")
+    assert not worktrees(env)
+
+
+@pytest.mark.req("REQ-153")
+@pytest.mark.parametrize(
+    ("verdict", "message"),
+    [
+        ("src/evil.py", "release commit changes src/evil.py outside the changelog"),
+        ("!git diff failed: boom", "git diff failed: boom"),
+    ],
+)
+def test_req153_f_commit_diff_violation_resets_the_branch(env, monkeypatch, verdict, message):
+    monkeypatch.setattr(pipeline, "_diff_violation", lambda *a: verdict)
+    held(run(env), message)
+    assert git(env.repo, "rev-parse", "chore/release-0.17.0") == env.tip
+    assert env.moves == [] and not worktrees(env)
+
+
+@pytest.mark.req("REQ-153")
+def test_req153_f_resume_rechecks_the_commit_diff(env):
+    wt = env.wt / "x"
+    git(env.repo, "worktree", "add", "-q", "-b", "chore/release-0.17.0", str(wt), env.tip)
+    (wt / "src").mkdir(exist_ok=True)
+    (wt / "src/evil.py").write_text("evil\n")
+    git(wt, "add", "-A")
+    git(wt, "commit", "-qm", "evil")
+    bad = git(wt, "rev-parse", "HEAD")
+    git(env.repo, "worktree", "remove", "--force", str(wt))
+    e = run(env, release={"version": "0.17.0", "branch": "chore/release-0.17.0", "commit": bad})
+    held(e, "release commit changes src/evil.py outside the changelog")
+    assert env.moves == []
