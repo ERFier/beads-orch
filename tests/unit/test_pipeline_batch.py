@@ -132,6 +132,47 @@ def test_req156_g_proposed_batch_can_be_reused_when_all_previous_candidates_clos
     assert pipeline.next_batch(s, "sys", live=live) == ("first", [])
 
 
+@pytest.mark.req("REQ-160")
+@pytest.mark.parametrize("ticket", [None, 123, "", "-option", "p-1\nforged log", "p-1\x1b[31m"])
+@pytest.mark.parametrize("live", [False, True])
+def test_req156_g_malformed_proposed_ticket_is_normalised_and_logged_safely(env, ticket, live):
+    s = state(batch("used", "c-1"), batch("next", "c-2"))
+    proposed = {"change": "a", "batch": "used", "candidates": ["c-1"]}
+    if ticket is not None:
+        proposed["ticket"] = ticket
+    s["pipeline"]["sys"]["proposed"] = [proposed]
+    before = copy.deepcopy(s)
+
+    assert pipeline.entry(s, "sys")["proposed"][0]["ticket"] is None
+    line = "pipeline sys: batch used skipped: already proposed in ?"
+    assert pipeline.next_batch(s, "sys", live=live) == ("next", [line])
+    assert env.logs == [line]
+    assert s == before
+
+
+@pytest.mark.parametrize("ids", [["-option", "bad\nid", "c-1"], ["-option", "bad\nid"]])
+@pytest.mark.parametrize("live", [False, True])
+def test_req156_g_proposed_candidates_are_validated_before_issue_reads(env, ids, live):
+    s = state(batch("first", "c-2"))
+    s["pipeline"]["sys"]["proposed"] = [
+        {"change": "a", "batch": "first", "ticket": "p-1", "candidates": ids}
+    ]
+    before = copy.deepcopy(s)
+    valid = [tid for tid in ids if tid == "c-1"]
+    assert pipeline.entry(s, "sys")["proposed"][0]["candidates"] == valid
+    if valid:
+        line = "pipeline sys: batch first skipped: already proposed in p-1"
+        assert pipeline.next_batch(s, "sys", live=live) == (
+            None,
+            [line, "no batch left in the ranking"],
+        )
+        assert env.calls == [("sys", "c-1")]
+    else:
+        assert pipeline.next_batch(s, "sys", live=live) == ("first", [])
+        assert env.calls == ([("sys", "c-2")] if live else [])
+    assert s == before
+
+
 def test_req156_g_live_skips_all_closed_and_blocked_and_reports_exhaustion(env):
     s = state(batch("closed", "c-1", "c-2"), batch("blocked", "c-3", "c-4"))
     env.issues.update(

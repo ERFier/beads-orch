@@ -275,7 +275,10 @@ def _proposed_of(v: object) -> list[dict]:
             and _is_str_list(x.get("candidates"))
             and _json_ok(x)
         ):
-            out.append(copy.deepcopy(x))
+            proposed = copy.deepcopy(x)
+            proposed["ticket"] = _id_or_none(x.get("ticket"))
+            proposed["candidates"] = [tid for tid in x["candidates"] if _id_or_none(tid)]
+            out.append(proposed)
     return out[-PROPOSED_MAX:]
 
 
@@ -393,7 +396,7 @@ def _batch_skip(db: str, batch: dict, where: dict, proposed: list, *, live: bool
         if p.get("batch") == batch["name"] and any(
             (i := issue(db, tid)) and i.get("status") != "closed" for tid in p["candidates"]
         ):
-            return f"already proposed in {p['ticket']}"
+            return f"already proposed in {p.get('ticket') or '?'}"
     if not live:
         return None
     opened = []
