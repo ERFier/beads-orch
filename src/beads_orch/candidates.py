@@ -192,6 +192,24 @@ def _open(v: object, dbs: list[str]) -> dict | None:
     return {"db": v["db"], "id": v["id"], "since": v["since"], "trigger": v["trigger"]}
 
 
+def _pins(raw: dict, dropped: list[str] | None = None) -> list[str]:
+    """The pinned candidate ids; a legacy `pinned` list of batch names is converted (once saved)."""
+    pins = raw.get("pins")
+    if isinstance(pins, list):
+        return list(dict.fromkeys(x for x in pins if id_ok(x)))
+    legacy = raw.get("pinned")
+    stored = {b["name"]: b["candidates"] for b in _batches(raw.get("batches"))}
+    out: list[str] = []
+    for name in legacy if isinstance(legacy, list) else []:
+        if not (isinstance(name, str) and NAME_RE.fullmatch(name)):
+            continue
+        if name in stored:
+            out += stored[name]
+        elif dropped is not None:
+            dropped.append(name)
+    return list(dict.fromkeys(out))
+
+
 def entry(s: object) -> dict:
     """The normalised copy of s["candidates"]; never raises (ADR-0025 Decision 5)."""
     raw = s.get("candidates") if isinstance(s, dict) else None
@@ -208,7 +226,7 @@ def entry(s: object) -> dict:
     except AttributeError:  # config not loaded yet: no database is known
         dbs = []
     where = raw.get("where")
-    pinned, applied, seen = raw.get("pinned"), raw.get("applied"), raw.get("done_seen")
+    applied, seen = raw.get("applied"), raw.get("done_seen")
     return {
         "v": 1,
         "at": _str_or_none(raw.get("at")),
@@ -223,9 +241,7 @@ def entry(s: object) -> dict:
             if id_ok(k) and isinstance(v, str) and v in dbs
         },
         "previous": _previous(raw.get("previous")),
-        "pinned": [x for x in pinned if isinstance(x, str) and NAME_RE.fullmatch(x)]
-        if isinstance(pinned, list)
-        else [],
+        "pinned": _pins(raw),
         "applied": [x for x in applied if isinstance(x, str) and KEY_RE.fullmatch(x)]
         if isinstance(applied, list)
         else [],
@@ -264,6 +280,8 @@ def store(s: dict, db: str, tid: str, ranking: Ranking, now: datetime) -> list[s
     e = s.get("candidates")
     if not isinstance(e, dict):
         e = s["candidates"] = {}
+    dropped: list[str] = []
+    _pins(e, dropped)
     previous = None
     if old["at"] is not None:
         previous = {
@@ -282,17 +300,23 @@ def store(s: dict, db: str, tid: str, ranking: Ranking, now: datetime) -> list[s
     e["housekeeping"] = copy.deepcopy(ranking.housekeeping)
     e["where"] = dict(ranking.where)
     e["applied"] = []
+    e["pins"] = list(old["pinned"])  # also converts a legacy `pinned` list of batch names
+    e["pinned"] = []
     proposals = len(ranking.housekeeping)
     lines = [
         f"candidates: ranking {tid} stored: {len(ranking.batches)} batches, {proposals} proposals"
     ]
     if previous is not None:
         lines += diff(previous["batches"], ranking.batches)
-    names = {b["name"] for b in ranking.batches}
     lines += [
-        f"candidates: pinned batch {p} is not in ranking {tid}"
+        f"candidates: legacy pin of batch {_lg(n)} dropped: not in the stored ranking"
+        for n in dropped
+    ]
+    kept = {c for b in ranking.batches for c in b["candidates"]}
+    lines += [
+        f"candidates: pinned candidate {p} is not in ranking {tid}"
         for p in old["pinned"]
-        if p not in names
+        if p not in kept
     ]
     return lines
 
@@ -836,7 +860,7 @@ def build_input(s: dict, now: datetime) -> RankInput:
         else:
             candidates.append(d)
     e = entry(s)
-    stored = {b["name"]: b["candidates"] for b in e["batches"]}
+    in_batch = {cid: b["name"] for b in reversed(e["batches"]) for cid in b["candidates"]}
     cfg = getattr(C, "candidates", {})
     autonomy = cfg.get("autonomy", 0) if isinstance(cfg, dict) else 0
     doc = {
@@ -847,7 +871,7 @@ def build_input(s: dict, now: datetime) -> RankInput:
         "omitted": omitted,
         "closed_recently": _closed(rows, now),
         "expedited": _expedited(s),
-        "pinned": [{"name": n, "candidates": list(stored.get(n, []))} for n in e["pinned"]],
+        "pinned": [{"id": cid, "batch": in_batch.get(cid)} for cid in e["pinned"]],
         "previous": _previous_doc(e),
         "changes": _changes(s),
     }
@@ -882,8 +906,17 @@ def _mark_index(b: dict, where: dict, marks: list[tuple[str, str]]) -> int | Non
     return best
 
 
+def _pin_index(b: dict, pinned: list[str]) -> int | None:
+    """The earliest pin among the batch's candidates, or None."""
+    found = [pinned.index(c) for c in b["candidates"] if c in pinned]
+    return min(found) if found else None
+
+
 def rows(e: dict, expedited: list) -> list[Row]:
-    """The shown rows: expedited, pinned, rest batches, then housekeeping (ADR-0025 D6)."""
+    """The shown rows: expedited, pinned, rest batches, then housekeeping (ADR-0025 D6).
+
+    A batch is pinned when it holds a pinned candidate, ordered by its earliest pin.
+    """
     marks = [
         (m["db"], m["id"])
         for m in (expedited if isinstance(expedited, list) else [])
@@ -893,9 +926,10 @@ def rows(e: dict, expedited: list) -> list[Row]:
     idx = [_mark_index(b, e["where"], marks) for b in batches]
     expd = sorted((i for i in range(len(batches)) if idx[i] is not None), key=lambda i: idx[i])
     pinned = e["pinned"]
+    pidx = [_pin_index(b, pinned) for b in batches]
     pin = sorted(
-        (i for i in range(len(batches)) if idx[i] is None and batches[i]["name"] in pinned),
-        key=lambda i: pinned.index(batches[i]["name"]),
+        (i for i in range(len(batches)) if idx[i] is None and pidx[i] is not None),
+        key=lambda i: pidx[i],
     )
     chosen = set(expd) | set(pin)
     order = expd + pin + [i for i in range(len(batches)) if i not in chosen]
@@ -904,7 +938,7 @@ def rows(e: dict, expedited: list) -> list[Row]:
         b = batches[i]
         key = "batch:" + b["name"]
         out.append(
-            Row(len(out) + 1, key, b, b["name"] in pinned, idx[i] is not None, key in e["applied"])
+            Row(len(out) + 1, key, b, pidx[i] is not None, idx[i] is not None, key in e["applied"])
         )
     for i, p in enumerate(e["housekeeping"]):
         key = f"hk:{i}"
@@ -913,9 +947,9 @@ def rows(e: dict, expedited: list) -> list[Row]:
 
 
 def missing_pinned(e: dict) -> list[str]:
-    """Pinned names that are not among the stored batch names, in pin order."""
-    names = {b["name"] for b in e["batches"]}
-    return [p for p in e["pinned"] if p not in names]
+    """Pinned candidate ids that are in no stored batch, in pin order."""
+    kept = {c for b in e["batches"] for c in b["candidates"]}
+    return [p for p in e["pinned"] if p not in kept]
 
 
 # --- commands: table, JSON, shown binding and accept refusals (ADR-0025 Decision 8) ---
@@ -939,8 +973,10 @@ def _when(v: object) -> str:
     return t.astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC") if t else _s(v, 40)
 
 
-def _ids_text(ids: object) -> str:
-    return ", ".join(_s(i, 200) for i in ids) if isinstance(ids, list) else ""
+def _ids_text(ids: object, pinned: object = ()) -> str:
+    if not isinstance(ids, list):
+        return ""
+    return ", ".join(_s(i, 200) + (" (pinned)" if i in pinned else "") for i in ids)
 
 
 def _hk_text(p: dict) -> str:
@@ -1003,13 +1039,13 @@ def render_table(
         marker = "pinned" if r.pinned else "expedited" if r.expedited else ""
         out.append(
             f"{r.n:>3}  {_s(b['name']):<14}  {_s(b['size']) or '-'}  {marker:<9}  "
-            f"{_ids_text(b['candidates'])}"
+            f"{_ids_text(b['candidates'], e['pinned'])}"
         )
         if b["blocked_by"]:
             out.append(f"        blocked by: {_ids_text(b['blocked_by'])}")
         if b["reason"]:
             out.append(f"        {_reason(b['reason'])}")
-    out += [f"   pinned batch {_s(n, 40)} is not in this ranking" for n in missing_pinned(e)]
+    out += [f"   pinned candidate {_s(n, 200)} is not in this ranking" for n in missing_pinned(e)]
     hk = [r for r in rs if r.key.startswith("hk:")]
     if hk:
         out.append("Housekeeping:")
@@ -1045,6 +1081,7 @@ def render_json(
                 "type": "batch",
                 "name": _s(p["name"]),
                 "candidates": [_s(i) for i in p["candidates"]],
+                "pinned_candidates": [_s(i) for i in p["candidates"] if i in e["pinned"]],
                 "size": _s(p["size"]) or None,
                 "blocked_by": [_s(i) for i in p["blocked_by"]],
                 "reason": _reason(p["reason"]),
@@ -1076,8 +1113,8 @@ def render_json(
         if o is not None
         else None,
         "expedited": [{k: _s(m[k]) for k in ("db", "kind", "id", "since")} for m in expedited],
-        "pinned": [_s(x, 40) for x in e["pinned"]],
-        "missing_pinned": [_s(x, 40) for x in missing_pinned(e)],
+        "pinned": [_s(x) for x in e["pinned"]],
+        "missing_pinned": [_s(x) for x in missing_pinned(e)],
         "rows": rows_out,
     }
 

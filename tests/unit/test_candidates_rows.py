@@ -28,7 +28,7 @@ def _names(rs):
 def test_req144_a_order_expedited_pinned_rest():
     e = _e(
         [_b("a", "x-1"), _b("b", "x-2"), _b("doctor", "x-5"), _b("e", "x-3.1")],
-        pinned=["doctor"],
+        pinned=["x-5"],
         where={"x-1": "x", "x-2": "x", "x-5": "x", "x-3.1": "x"},
     )
     rs = cand.rows(e, [_t("x-3")])
@@ -47,7 +47,7 @@ def test_req144_a_two_expedited_by_mark_index():
 def test_req144_a_pinned_in_pin_order_and_both_once():
     e = _e(
         [_b("a", "x-1"), _b("b", "x-2"), _b("c", "x-3")],
-        pinned=["c", "b"],
+        pinned=["x-3", "x-2"],
         where={"x-1": "x", "x-2": "x", "x-3": "x"},
     )
     assert _names(cand.rows(e, [])) == ["c", "b", "a"]
@@ -82,8 +82,45 @@ def test_req144_c_housekeeping_rows_and_applied():
 
 
 def test_req144_c_missing_pinned():
-    e = _e([_b("a")], pinned=["old", "a", "gone"])
-    assert cand.missing_pinned(e) == ["old", "gone"]
+    e = _e([_b("a", "x-1")], pinned=["x-9", "x-1", "x-8"])
+    assert cand.missing_pinned(e) == ["x-9", "x-8"]
+
+
+def test_pin_follows_the_candidate_when_a_new_ranking_regroups_it():
+    pins = ["x-3", "x-1"]
+    before = _e([_b("a", "x-1", "x-2"), _b("b", "x-3"), _b("c", "x-4")], pinned=pins)
+    assert _names(cand.rows(before, [])) == ["b", "a", "c"]
+    after = _e([_b("new", "x-4", "x-3"), _b("other", "x-2"), _b("third", "x-1")], pinned=pins)
+    rs = cand.rows(after, [])
+    assert _names(rs) == ["new", "third", "other"]
+    assert [r.pinned for r in rs] == [True, True, False]
+
+
+def test_batch_with_two_pins_goes_by_its_earliest_pin():
+    e = _e([_b("a", "x-1"), _b("b", "x-2", "x-3")], pinned=["x-3", "x-1", "x-2"])
+    assert _names(cand.rows(e, [])) == ["b", "a"]
+
+
+def test_old_batch_name_pins_convert_to_the_candidates_of_that_batch():
+    raw = {
+        "batches": [_b("doctor", "x-3", "x-5"), _b("ui", "x-6")],
+        "pinned": ["ui", "doctor", "gone", "Bad Name", 7],
+    }
+    assert cand.entry({"candidates": raw})["pinned"] == ["x-6", "x-3", "x-5"]
+    raw["pins"] = ["x-5"]  # once converted, the new list wins
+    assert cand.entry({"candidates": raw})["pinned"] == ["x-5"]
+
+
+def test_store_persists_converted_pins_and_logs_dropped_names(monkeypatch):
+    from datetime import UTC, datetime
+
+    monkeypatch.setattr(cand, "all_dbs", lambda: ["x"])
+    s = {"candidates": {"batches": [_b("doctor", "x-1")], "pinned": ["doctor", "gone"]}}
+    ranking = cand.Ranking([_b("other", "x-2")], [], {"x-2": "x"})
+    lines = cand.store(s, "x", "x-9", ranking, datetime(2026, 1, 1, tzinfo=UTC))
+    assert s["candidates"]["pins"] == ["x-1"] and s["candidates"]["pinned"] == []
+    assert "candidates: legacy pin of batch gone dropped: not in the stored ranking" in lines
+    assert "candidates: pinned candidate x-1 is not in ranking x-9" in lines
 
 
 # --- REQ-144 (b) store and validate leave the human order alone; REQ-147 (c) log text ---
@@ -106,9 +143,9 @@ def test_req144_b_result_pinned_empty_leaves_pinned_and_expedited_unchanged(monk
     ranking, msgs = _validated(pinned=[], expedited=[{"db": "x", "kind": "ticket", "id": "x-1"}])
     assert "ignored unknown field pinned" in msgs
     assert "ignored unknown field expedited" in msgs
-    s = {"candidates": {"pinned": ["a"]}, "expedited": [_t("x-9")]}
+    s = {"candidates": {"pins": ["x-1"]}, "expedited": [_t("x-9")]}
     cand.store(s, "x", "x-9", ranking, datetime(2026, 1, 1, tzinfo=UTC))
-    assert s["candidates"]["pinned"] == ["a"]
+    assert s["candidates"]["pins"] == ["x-1"]
     assert s["expedited"] == [_t("x-9")]
     assert not hasattr(ranking, "pinned") and not hasattr(ranking, "expedited")
 

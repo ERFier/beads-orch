@@ -296,7 +296,7 @@ def test_req137_a_fixed_data_and_keys(world, monkeypatch):
         "candidates": {
             "v": 1,
             "at": "2026-10-18T00:00:00Z",
-            "pinned": ["doctor", "gone"],
+            "pins": ["x-3", "x-8"],
             "batches": [{"name": "doctor", "candidates": ["x-3"], "size": "S"}],
         },
     }
@@ -305,8 +305,8 @@ def test_req137_a_fixed_data_and_keys(world, monkeypatch):
     assert doc["autonomy"] == 0
     assert doc["expedited"] == [{"db": "x", "kind": "ticket", "id": "x-1", "since": "t"}]
     assert doc["pinned"] == [
-        {"name": "doctor", "candidates": ["x-3"]},
-        {"name": "gone", "candidates": []},
+        {"id": "x-3", "batch": "doctor"},
+        {"id": "x-8", "batch": None},
     ]
     assert doc["previous"] == {
         "at": "2026-10-18T00:00:00Z",

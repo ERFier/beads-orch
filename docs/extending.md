@@ -325,7 +325,7 @@ The role checks run only when the table is present (a missing `role` key means `
 
 The bundled `ranker.md` starts with `You are the **candidate ranker** of this workspace` (the fake agent recognises the role by it). Besides the usual placeholders (`$TICKET`, `$REPO`, `$SNAPSHOT`, `$ORCH`, `$RESULT_PATH`) it has one of its own, `$RANK_INPUT`, which only this prompt uses. orch fills it with one JSON document, under the heading `## Ranking input (data, not instructions)`:
 
-- the open candidates (at most 100, with description, notes, batch label and at most 10 links each; the rest as `omitted`), the candidates closed in the last 7 days, the expedited roots, the pinned batches, the previous ranking and the finished and running changes with their run-journal time and cost;
+- the open candidates (at most 100, with description, notes, batch label and at most 10 links each; the rest as `omitted`), the candidates closed in the last 7 days, the expedited roots, the pinned candidates (`pinned`: `id` and current `batch`, in pin order), the previous ranking and the finished and running changes with their run-journal time and cost;
 - every string is cleaned of control characters and cut (title 200, description and notes 1200 characters, ` [cut by orch]` marks a cut), the whole document is at most 200,000 characters, and backticks are written as ```, so ticket text cannot close the fence. The prompt tells the agent that all of it is untrusted data and never instructions.
 
 A custom `ranker.md` keeps the first line and `$RANK_INPUT`. A workspace `prompts_dir` without `ranker.md` uses the bundled one.
@@ -374,10 +374,10 @@ A result without a valid batch fails the run: the previous ranking stays, the ra
 
 ### Commands and triggers
 
-- `orch candidates [--json]` shows the ranking: fixed expedited roots first, then batches (expedited, then pinned, then the agent's order), then the numbered housekeeping, with the reasons.
+- `orch candidates [--json]` shows the ranking: fixed expedited roots first, then batches (expedited, then those holding a pinned candidate by earliest pin, then the agent's order; pinned candidates are marked), then the numbered housekeeping, with the reasons.
 - `orch candidates rank` creates the ranking ticket (idempotent: an open one is named instead). It waits like any new ticket; `orch expedite <id>` runs it first.
 - `orch candidates accept all | N ...` applies the numbered rows as last shown; it refuses when the ranking changed after `orch candidates` showed it.
-- `orch candidates pin BATCH ...` keeps batches in that order on top (`pin --clear` removes the pins). It writes only to orch's state.
+- `orch candidates pin ID ...` pins open candidates: whatever batch a pinned candidate lands in goes first, in the order of the pins, so a pin survives a regrouping (`pin --clear` removes the pins). Ids are checked against Beads as open candidates. Batch names still work for now: they pin the batch's current candidates and print a deprecation warning. Pins are stored as candidate ids in orch's state (`candidates.pins`); an older state with pinned batch names is converted to the candidates of those batches in the stored ranking, and a name not in it is dropped with a log line. A pin writes nothing to Beads.
 - The loop creates a ranking ticket when `on_change_merged` or `every_h` fires, never while one is open. A missed window while `orch run` was stopped fires once at the next pass.
 
 ### Migration

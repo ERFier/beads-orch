@@ -28,15 +28,15 @@ def test_req146_a_defaults():
 def test_req146_a_version_logged_once(monkeypatch):
     msgs = []
     monkeypatch.setattr(cand, "log", msgs.append)
-    s = {"candidates": {"v": 2, "pinned": ["a"]}}
+    s = {"candidates": {"v": 2, "pins": ["x-1"]}}
     assert cand.entry(s)["pinned"] == []
     cand.entry(s)
     assert msgs == ["state: candidates entry of version 2 ignored"]
 
 
 def test_req146_a_bad_field_keeps_others():
-    e = cand.entry({"candidates": {"pinned": ["a"], "batches": 5}})
-    assert e["pinned"] == ["a"] and e["batches"] == []
+    e = cand.entry({"candidates": {"pins": ["x-1"], "batches": 5}})
+    assert e["pinned"] == ["x-1"] and e["batches"] == []
 
 
 def test_req146_c_bad_items_skipped():
@@ -69,7 +69,7 @@ def test_req146_c_bad_items_skipped():
             "batches": [{"name": "a", "candidates": ["x-1", "-z"]}, {"name": "B"}, 1],
         },
         "applied": ["batch:a", "hk:01", 3],
-        "pinned": ["a", "B", 1],
+        "pins": ["x-1", "B b", 1, "x-1"],
     }
     e = cand.entry({"candidates": raw})
     assert [b["name"] for b in e["batches"]] == ["ok"]
@@ -82,7 +82,7 @@ def test_req146_c_bad_items_skipped():
     assert e["shown"] == {"ticket": "t", "at": None, "keys": ["batch:a", "hk:3"]}
     assert e["open"] is None
     assert e["previous"]["batches"] == [{"name": "a", "candidates": ["x-1"]}]
-    assert e["applied"] == ["batch:a"] and e["pinned"] == ["a"]
+    assert e["applied"] == ["batch:a"] and e["pinned"] == ["x-1"]
 
 
 def test_req146_a_good_open_shown_previous():
@@ -105,11 +105,11 @@ def test_req146_a_good_open_shown_previous():
 
 
 def test_req146_a_no_aliasing():
-    raw = {"pinned": ["a"], "where": {"x-1": "x"}}
+    raw = {"pins": ["x-1"], "where": {"x-1": "x"}}
     e = cand.entry({"candidates": raw})
-    e["pinned"].append("b")
+    e["pinned"].append("x-2")
     e["where"]["x-9"] = "x"
-    assert raw == {"pinned": ["a"], "where": {"x-1": "x"}}
+    assert raw == {"pins": ["x-1"], "where": {"x-1": "x"}}
 
 
 def test_done_seen_distinguishes_none_empty_sorted():
@@ -237,7 +237,7 @@ def test_store_first_and_second(monkeypatch):
     assert s["candidates"]["previous"] is None
     s["candidates"].update(
         applied=["batch:a"],
-        pinned=["a"],
+        pins=["x-1"],
         shown={"ticket": "x-1", "keys": []},
         open=[],
         requested_at="2026-01-01T00:00:00Z",
@@ -245,7 +245,7 @@ def test_store_first_and_second(monkeypatch):
     )
     keep = {
         k: json.loads(json.dumps(s["candidates"][k]))
-        for k in ("pinned", "shown", "open", "requested_at", "done_seen")
+        for k in ("pins", "shown", "open", "requested_at", "done_seen")
     }
     t2 = datetime(2026, 1, 2, tzinfo=UTC)
     lines = cand.store(s, "x", "x-3", _rank("b", "a"), t2)
@@ -275,11 +275,11 @@ def test_req144_c_missing_pin_is_logged(monkeypatch):
     from datetime import UTC, datetime
 
     monkeypatch.setattr(cand, "all_dbs", lambda: ["x"])
-    s = {"candidates": {"pinned": ["doctor", "a"]}}
+    s = {"candidates": {"pins": ["x-7", "x-1"]}}
     lines = cand.store(s, "x", "x-9", _rank("a"), datetime(2026, 1, 1, tzinfo=UTC))
-    assert lines[-1] == "candidates: pinned batch doctor is not in ranking x-9"
+    assert lines[-1] == "candidates: pinned candidate x-7 is not in ranking x-9"
     assert len(lines) == 2
-    assert s["candidates"]["pinned"] == ["doctor", "a"]
+    assert s["candidates"]["pins"] == ["x-7", "x-1"]
 
 
 @pytest.mark.parametrize(
@@ -292,7 +292,7 @@ def test_req144_c_missing_pin_is_logged(monkeypatch):
         {"v": 2},
         {"v": "1"},
         {"batches": {}},
-        {"pinned": ["a"], "batches": 5},
+        {"pins": ["x-1"], "batches": 5},
         {"batches": ["x", 3, None, ["a"]]},
         {"housekeeping": [[1], "x", None, 5]},
         {"housekeeping": [{"type": "merge", "ids": [1]}, [1]]},
@@ -309,8 +309,8 @@ def test_req146_a_malformed_entries_never_raise(raw):
 def test_req146_a_non_dict_state_and_entry_keeps_valid_pinned():
     for s in (None, "s", 3, [], {"candidates": [1]}):
         assert cand.entry(s)["pinned"] == []
-    e = cand.entry({"candidates": {"pinned": ["a"], "batches": 5}})
-    assert e["pinned"] == ["a"] and e["batches"] == []
+    e = cand.entry({"candidates": {"pins": ["x-1"], "batches": 5}})
+    assert e["pinned"] == ["x-1"] and e["batches"] == []
 
 
 def test_req146_a_unknown_version_logged_once_per_process(monkeypatch):
@@ -319,7 +319,7 @@ def test_req146_a_unknown_version_logged_once_per_process(monkeypatch):
     for _ in range(3):
         assert cand.entry({"candidates": {"v": 2}})["batches"] == []
     assert msgs == ["state: candidates entry of version 2 ignored"]
-    assert cand.entry({"candidates": {"v": 1, "pinned": ["a"]}})["pinned"] == ["a"]
+    assert cand.entry({"candidates": {"v": 1, "pins": ["x-1"]}})["pinned"] == ["x-1"]
     assert len(msgs) == 1
 
 

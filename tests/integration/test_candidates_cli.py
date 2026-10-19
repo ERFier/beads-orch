@@ -115,7 +115,7 @@ def test_table_for_a_prepared_ranking(ws):
     _put(
         ws,
         _ranking(
-            pinned=["doctor", "old-name"],
+            pins=["sys-3", "sys-77"],
             applied=["hk:0"],
             open={"db": SYS, "id": tid, "since": AT, "trigger": "every_h"},
         ),
@@ -138,11 +138,11 @@ def test_table_for_a_prepared_ranking(ws):
     batch = [x for x in lines if "candidates-ui" in x][0]
     assert "expedited" in batch and "sys-6" in batch
     doctor = [x for x in lines if " doctor " in x][0]
-    assert "pinned" in doctor and "sys-3, sys-5" in doctor
+    assert "pinned" in doctor and "sys-3 (pinned), sys-5" in doctor
     assert lines.index(batch) < lines.index(doctor)
     assert "        blocked by: sys-9" in lines
     assert "        second?[31m reason" in lines
-    assert "   pinned batch old-name is not in this ranking" in lines
+    assert "   pinned candidate sys-77 is not in this ranking" in lines
     assert "Housekeeping:" in lines
     hk = [x for x in lines if "close  sys-4  covered by sys-12" in x][0]
     assert hk.startswith("  3  ") and hk.endswith("applied")
@@ -187,7 +187,7 @@ def test_table_long_reason_is_cut_and_footer_at_autonomy_1(ws):
 def test_json_for_a_prepared_ranking(ws):
     _put(
         ws,
-        _ranking(pinned=["doctor", "old-name"], applied=["hk:0"]),
+        _ranking(pins=["sys-3", "sys-77"], applied=["hk:0"]),
         expedited=[{"db": SYS, "kind": "change", "id": "approval-policy", "since": AT}],
     )
     code, out, _ = _run(ws, "candidates", "--json")
@@ -197,8 +197,9 @@ def test_json_for_a_prepared_ranking(ws):
     assert d["ranking"] == {"at": AT, "db": SYS, "ticket": "sys-41"}
     assert d["open"] is None
     assert d["expedited"] == [{"db": SYS, "kind": "change", "id": "approval-policy", "since": AT}]
-    assert d["pinned"] == ["doctor", "old-name"] and d["missing_pinned"] == ["old-name"]
+    assert d["pinned"] == ["sys-3", "sys-77"] and d["missing_pinned"] == ["sys-77"]
     first, second, third = d["rows"]
+    assert first["pinned_candidates"] == ["sys-3"] and second["pinned_candidates"] == []
     assert first["key"] == "batch:doctor" and first["pinned"] is True and first["n"] == 1
     assert first["blocked_by"] == ["sys-9"] and first["size"] == "S"
     assert second["name"] == "candidates-ui" and second["reason"] == "second?[31m reason"
@@ -233,26 +234,57 @@ def test_rank_without_a_rank_role_exits_2(workspace, monkeypatch, tmp_path):
     )
 
 
-def test_pin_orders_and_replaces(ws):
-    _put(ws, _ranking())
-    code, out, _ = _run(ws, "candidates", "pin", "doctor", "doctor")
-    assert code == 0 and out.strip() == "Pinned: doctor"
-    assert _cand(ws)["pinned"] == ["doctor"]
+def _three(ws):
+    """Three real open candidates, one batch each: a=[i0], b=[i1], c=[i2]."""
+    for _ in range(3):
+        ws.bd(SYS, "create", "cand", "-t", "task", "-l", "openspec-candidate")
+    ids = sorted(ws.issues(SYS))
+    r = _ranking()
+    r["where"] = {i: SYS for i in ids}
+    r["batches"] = [
+        {"name": n, "candidates": [i], "size": "S", "blocked_by": [], "reason": ""}
+        for n, i in zip("abc", ids, strict=True)
+    ]
+    r["housekeeping"] = []
+    _put(ws, r)
+    return ids
+
+
+def test_pin_two_candidates_in_different_batches_puts_both_batches_first_in_pin_order(ws):
+    ids = _three(ws)
+    code, out, _ = _run(ws, "candidates", "pin", ids[2], ids[1], ids[2])
+    assert code == 0 and out.strip() == f"Pinned: {ids[2]}, {ids[1]}"
+    assert _cand(ws)["pins"] == [ids[2], ids[1]]
     _, out, _ = _run(ws, "candidates", "--json")
-    assert [r["key"] for r in json.loads(out)["rows"]][0] == "batch:doctor"
+    rows = json.loads(out)["rows"]
+    assert [r["key"] for r in rows] == ["batch:c", "batch:b", "batch:a"]
+    assert [r["pinned"] for r in rows] == [True, True, False]
+    _, out, _ = _run(ws, "candidates")
+    assert f"{ids[2]} (pinned)" in out and f"{ids[0]} (pinned)" not in out
     code, out, _ = _run(ws, "candidates", "pin", "--clear")
     assert code == 0 and out.strip() == "Pins cleared."
-    assert _cand(ws)["pinned"] == []
+    assert _cand(ws)["pins"] == []
 
 
-def test_pin_unknown_or_malformed_batch_is_refused_and_state_kept(ws):
-    _put(ws, _ranking())
+def test_pin_unknown_closed_or_malformed_id_is_refused_and_state_kept(ws):
+    ids = _three(ws)
+    ws.bd(SYS, "close", ids[0])
     before = _state_file(ws).read_bytes()
-    for name in ("nope", "Bad Name"):
-        code, _, err = _run(ws, "candidates", "pin", name)
+    for name in ("nope", "Bad Name", ids[0]):
+        code, _, err = _run(ws, "candidates", "pin", ids[1], name)
         assert code == 1
-        assert f"orch candidates pin: no batch {name} in the current ranking" in err
+        assert f"orch candidates pin: {name} is not an open candidate" in err
     assert _state_file(ws).read_bytes() == before
+
+
+def test_pin_batch_name_is_a_deprecated_alias_for_its_candidates(ws):
+    _put(ws, _ranking())
+    code, out, err = _run(ws, "candidates", "pin", "doctor")
+    assert code == 0 and out.strip() == "Pinned: sys-3, sys-5"
+    assert "deprecated" in err
+    assert _cand(ws)["pins"] == ["sys-3", "sys-5"]
+    _, out, _ = _run(ws, "candidates", "--json")
+    assert json.loads(out)["rows"][0]["key"] == "batch:doctor"
 
 
 def test_pin_with_names_and_clear_or_nothing_is_usage(ws):
@@ -518,7 +550,7 @@ def test_req143_e_agent_run_marker_refuses_all_three_and_touches_nothing(ws):
 
 
 def test_req144_a_expedited_batch_first_then_pinned_whatever_the_ranking(ws):
-    c = _ranking(pinned=["doctor"])
+    c = _ranking(pins=["sys-3"])
     c["batches"] = [
         {"name": n, "candidates": [i], "size": "S", "blocked_by": [], "reason": ""}
         for n, i in (("a", "sys-1"), ("b", "sys-2"), ("doctor", "sys-3"), ("last", "sys-4"))
@@ -532,32 +564,33 @@ def test_req144_a_expedited_batch_first_then_pinned_whatever_the_ranking(ws):
     assert _shown(ws)["keys"] == ["batch:last", "batch:doctor", "batch:a", "batch:b"]
 
 
-def test_req144_b_pin_of_unknown_name_exits_1_and_state_is_unchanged(ws):
-    _put(ws, _ranking(pinned=["doctor"]))
+def test_req144_b_pin_of_unknown_id_exits_1_and_state_is_unchanged(ws):
+    ids = _three(ws)
+    _run(ws, "candidates", "pin", ids[0])
     before = _state_file(ws).read_bytes()
     code, _, err = _run(ws, "candidates", "pin", "nope")
-    assert code == 1 and "no batch nope in the current ranking" in err
-    code, _, _ = _run(ws, "candidates", "pin", "doctor", "nope")
+    assert code == 1 and "nope is not an open candidate" in err
+    code, _, _ = _run(ws, "candidates", "pin", ids[1], "nope")
     assert code == 1
     assert _state_file(ws).read_bytes() == before
 
 
-def test_req144_b_pin_writes_only_ranking_names_and_clear_empties(ws):
-    _put(ws, _ranking(pinned=["doctor"]))
-    assert _run(ws, "candidates", "pin", "candidates-ui", "doctor")[0] == 0
-    assert _cand(ws)["pinned"] == ["candidates-ui", "doctor"]
-    assert _run(ws, "candidates", "pin", "--clear")[0] == 0
-    assert _cand(ws)["pinned"] == []
-
-
-def test_req144_c_pinned_name_missing_from_ranking_is_shown_in_table_and_json(ws):
-    _put(ws, _ranking(pinned=["old-name", "doctor"]))
+def test_req144_c_pinned_candidate_missing_from_ranking_is_shown_in_table_and_json(ws):
+    _put(ws, _ranking(pins=["sys-77", "sys-3"]))
     _, out, _ = _run(ws, "candidates")
-    assert "   pinned batch old-name is not in this ranking" in out.splitlines()
+    assert "   pinned candidate sys-77 is not in this ranking" in out.splitlines()
     _, out, _ = _run(ws, "candidates", "--json")
     d = json.loads(out)
-    assert d["missing_pinned"] == ["old-name"] and d["pinned"] == ["old-name", "doctor"]
-    assert _cand(ws)["pinned"] == ["old-name", "doctor"]
+    assert d["missing_pinned"] == ["sys-77"] and d["pinned"] == ["sys-77", "sys-3"]
+    assert _cand(ws)["pins"] == ["sys-77", "sys-3"]
+
+
+def test_old_state_with_a_batch_name_pin_converts_and_drops_unknown_names(ws):
+    _put(ws, _ranking(pinned=["doctor", "old-name"]))
+    _, out, _ = _run(ws, "candidates", "--json")
+    d = json.loads(out)
+    assert d["pinned"] == ["sys-3", "sys-5"] and d["missing_pinned"] == []
+    assert d["rows"][0]["key"] == "batch:doctor"
 
 
 def test_req144_d_invalid_mark_and_change_mark_move_no_batch(ws):
