@@ -149,6 +149,124 @@ Compatibility:
 
 Independent of this key, every merge (also without it) is built without a working copy: a main checkout on another branch no longer holds a merge, and a checkout that has the target branch checked out is fast-forwarded when clean and holds the merge when it has tracked changes (see [architecture](architecture.md#merging-without-a-working-copy)).
 
+## Merge approval (`[repos.<db>] require_approval`, `[repos.<db>.approval]`)
+
+`require_approval` decides whether a merge into the base branch waits for a human (ADR-0024). It takes three values; a missing key means `true`:
+
+- `true`: every merge waits at `ready-to-merge` until `orch approve`.
+- `false`: no merge waits; it happens after review.
+- `"policy"`: the rules and the risk score of `[repos.<db>.approval]` decide per merge.
+
+```toml
+[repos.my-app]
+require_approval = "policy"
+adr_dir          = "docs/adr"
+security_dir     = "docs/security"
+schemas_dir      = "docs/schemas"
+
+[repos.my-app.approval]
+threshold      = 40                       # a merge needs a human at or above this score
+labels         = ["security-sensitive"]
+paths          = ["AGENTS.md", "CLAUDE.md", ".github/*"]
+max_diff_lines = 400
+```
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `threshold` | integer >= 0 | `40` | A merge needs a human when its risk score reaches this value. |
+| `labels` | list of non-empty strings | `["security-sensitive"]` | Ticket labels that count as risk. `[]` turns the label rule and its weight off. |
+| `paths` | list of repo-relative glob patterns | `[]` | Changed files that always need a human. No leading `/`, no `..` segment. |
+| `max_diff_lines` | integer >= 1 | `400` | Diff size from which a change counts as large. |
+
+Validation:
+
+- **The table is validated in every mode.** A table without `"policy"` is allowed and checked the same way, but not used, so a typo cannot hide until you switch and you can prepare the settings first. An unknown key or a wrong type stops with a message naming the key.
+- **Other `require_approval` values stop every `orch` command with exit 2**, naming the key (on reload the old configuration is kept). This is BREAKING for `1`, `"yes"` and `0`, which counted as `true` or `false` before: write `true` or `false`.
+- **Under `"policy"`, `adr_dir`, `security_dir` and `schemas_dir` must be repo-relative** (no absolute path, no `..` segment). An empty one means no rule for that directory, so set them before opting in.
+
+Labels are written by planner agents and can be removed by any agent with `bd`. Code that must always be seen by a human therefore belongs in `paths`, not behind a label. Recommended patterns for files that orch or the gate loads or runs:
+
+- plugin modules (`src/<pkg>/plugins/*`) and `prompts_dir` (`prompts/*`);
+- role notes (`docs/agents/*`);
+- `AGENTS.md`, `CLAUDE.md` and `.gitattributes`;
+- `tests/fakes/*`;
+- CI files (`.github/*`);
+- gate scripts (`scripts/gate*`).
+
+orch remembers the configured labels it has seen on a ticket, at each agent run and each decision. A label removed in Beads afterwards still counts and shows as `label:<name> (seen)`, for the ticket and for its change. There is no command to forget it: approve such a unit with `orch approve`, or remove the name from `labels`.
+
+Migration:
+
+1. Workspaces with `true` or `false`: nothing changes. They get no summary runs, no new lines and no new notifications.
+2. Values other than bools: replace them with `true` or `false`; the config does not load otherwise.
+3. Opting in: set `require_approval = "policy"` for a repo, optionally add `[repos.<db>.approval]`, and set `adr_dir`, `security_dir` and `schemas_dir` if they are empty. Tickets already waiting with `ready-to-merge` are decided by the policy at the next poll, and those it clears merge automatically; approve or handle them before switching to keep them waiting.
+4. Rollback: set `true` or `false` again. An older version reading `"policy"` treats it as `true`, the safe direction.
+5. `"policy"` repos start with empty lists. Labels present in Beads count as before. A label counts after its removal only if orch saw it at a run snapshot or a decision after this change is deployed. Removing the name from `[repos.<db>.approval] labels` stops it counting for all tickets of the repo; configuring it again restores the old records. Switching a repo to `true` or `false` leaves the lists in state, unused. Rollback: older versions ignore `policy_labels_seen`.
+
+### Rules and the risk score
+
+Under `"policy"` orch decides per merge into the base branch. A merge needs a human when **any rule matches** or the **risk score reaches `threshold`**. Both use only ticket labels, `git diff --numstat` of `base...branch`, and orch's own counters (review rounds, send-backs, flaky gates). Agent output never enters the decision.
+
+| Rule (as printed) | Matches when |
+|---|---|
+| `label:<name>` | a ticket of the unit carries a label of `labels` |
+| `path:<pattern>` | a changed file matches a pattern of `paths` (`fnmatch`, whole repo-relative path) |
+| `diff-size:<n>><max>` | added plus deleted lines exceed `max_diff_lines` |
+| `adr-dir:<dir>`, `security-dir:<dir>`, `schemas-dir:<dir>` | a changed file is below the repo's `adr_dir`, `security_dir` or `schemas_dir` |
+| `orch-toml:<file>` | `orch.toml`, or the loaded configuration file if it lies in the repo, changed |
+| `inputs-unavailable:<reason>` | an input could not be gathered (no branch, git failed); the decision fails closed to "human" |
+
+Rule texts are built from configuration values, never from a path of the diff.
+
+The score is the sum of nine factors; a factor adds nothing when it does not apply:
+
+| Factor | Points |
+|---|---|
+| `labels` | 40 when a label rule matched |
+| `paths` | 30 when a path rule matched |
+| `contract-files` | 25 when an `adr-dir`, `security-dir`, `schemas-dir` or `orch-toml` rule matched |
+| `dependency-manifest` | 20 when a dependency manifest changed (`pyproject.toml`, `package.json`, `go.mod`, lock files, `requirements*.txt` and others) |
+| `diff-size` | 1 per 25 changed lines, at most 30 |
+| `review-rounds` | 5 per review round, at most 15 |
+| `send-backs` | 10 per send-back, at most 20 |
+| `flaky-gate` | 10 when a gate of the unit passed only on rerun |
+| `untested-code` | 10 when source files changed and no test file did |
+
+The weights are fixed; only `threshold`, `labels`, `paths` and `max_diff_lines` are configurable. For a change (epic with integration branch) the unit is the integration branch, and labels and counters are summed over the epic and its tickets.
+
+Worked examples with the defaults (`threshold = 40`):
+
+1. A 60-line change to `src/app/util.py` with a test, one review round: diff-size 2 + review-rounds 5 = **7**, no rule: merges automatically.
+2. A 120-line change to code without a test file, one send-back, two review rounds: diff-size 4 + send-backs 10 + review-rounds 10 + untested-code 10 = **34**, no rule: merges automatically. A second send-back (+10) reaches **44**: a human decides.
+3. A one-line edit of `AGENTS.md` with `paths = ["AGENTS.md"]`: the rule `path:AGENTS.md` matches: a human decides whatever the score.
+
+### Decisions, re-decision and where they show
+
+- The decision is stored in `.orchestra/state.json` under the ticket as `approval` (`human`, `score`, `threshold`, `rules`, `contributions`, the branch tip and a hash of the policy it was made for). A decision for a human is **sticky**: a waiting merge stays waiting while the tip and the policy are unchanged, and the loop does not decide again. A new tip (another commit on the branch) or a changed policy decides again. An automatic decision is always recomputed.
+- A failed input never merges: the unit waits as a human decision with `inputs-unavailable:<reason>`, and the next poll retries.
+- Log lines: `<tid>: ready to merge, waiting for approval (score 52/40; rules: label:security-sensitive)` and `<tid>: merged automatically, score 7 < 40`.
+- `orch pending` prints under each waiting row `score <n>/<threshold>; rules: …; top: <factor> <points>, …`, then the review summary (below) or `Summary not written yet.` / `No summary available (<reason>).`. `orch status` prints the same score line under `Ready to merge:` for each waiting ticket.
+- The notification for a human decision is `<tid> (<db>): <title>`, the score and rules line, up to three lines of the summary (or `no summary available`) and `→ orch approve <tid>`. For a change the first line is `change <name> ready`.
+- Repos with `true` or `false` print none of these lines.
+
+### The review summary (`[roles.summary]`)
+
+For a merge that waits for a human under `"policy"`, orch can run one read-only agent that writes a short summary of the change for the reviewer. It is optional: without a `[roles.summary]` role, the row shows `No summary available (no summary role configured)`.
+
+```toml
+[roles.summary]
+level = "repo"
+kind = "summary"
+tool = "claude-opus-readonly"
+prompt = "summary.md"
+```
+
+- The role name `summary` is **reserved** for kind `summary`, and kind `summary` is allowed only for that name; either mismatch stops the configuration from loading.
+- `level` is ignored; the loop runs the summary for any repo with a waiting merge, once per new human decision and branch tip, after the merge retries of a pass. It is never dispatched from a ticket's `role:` label.
+- Use **read-only tools only**, as for the answerer (a tool like `claude-opus-readonly`). The agent runs in a throwaway detached worktree of the branch tip, and its result is `{"status": "done", "summary": "<text>"}`.
+- The summary is untrusted display text: orch cleans terminal escapes, cuts it at 4000 characters, labels it "agent-written, not used for the decision", adds it as a ticket comment and shows it in `orch pending` and the notification. It never decides, never unblocks a merge and never counts as an attempt; a failed, skipped or empty summary only shows the reason. A paused provider skips it.
+- Without a result, with a tool failure or an empty text the status is `failed`; the merge still waits for `orch approve`.
+
 ## Tool keys `agent`, `provider`, `family` and `model` (`[tools.<name>]`)
 
 Besides `cmd`, `add_dir_flag` and `coauthor`, a tool takes four optional keys (ADR-0015, ADR-0016):
@@ -211,6 +329,8 @@ review_role = "review"
 
 Planners only create tickets for roles they know about, so mention the new role in your copy of `planner.md` (level 2).
 
+The role `summary` (kind `summary`, ADR-0024) is special: its name is reserved, `level` is ignored, it takes read-only tools only, and the loop runs it, not a ticket label. See [The review summary](#the-review-summary-rolessummary).
+
 ### Tool lists (`tools`, ADR-0016)
 
 Instead of one `tool`, a role may list equivalent tools, preferred first. `tool = "x"` means `tools = ["x"]`.
@@ -256,6 +376,8 @@ Prompts are `string.Template` texts. Placeholders:
 | `$ADR_DIR`, `$SECURITY_DIR`, `$SCHEMAS_DIR`, `$DECISIONS`, `$CHANGELOG` | repo paths from `orch.toml`; `$CHANGELOG` is this ticket's fragment path |
 | `$SYSTEM_REPO`, `$SYSTEM_DIR`, `$SYS_ADR`, `$SYS_SECURITY`, `$SYS_CONTRACTS`, `$SYS_DECISIONS` | system repo name, snapshot path and paths |
 | `$REFERENCE`, `$REPOS`, `$SNAPSHOT` | read-only directories, the repo overview, the snapshot root |
+
+`summary.md` (the review summary role) adds six placeholders, filled by orch from git and Beads and cleaned and cut: `$UNIT` (the ticket, or the change's epic), `$UNIT_KIND` (`Ticket` or `Change`), `$UNIT_TICKETS` (one `- <id>: <title>` line per ticket, at most 50), `$DIFF_STAT` (the diffstat of `$BASE...$BRANCH`, cut at 8000 characters), `$DIFF` (the diff, cut at 60000 characters) and `$DECISION` (the score and rules line). Its first line, `You are the **change summarizer**`, is how the fake agent recognises the role.
 
 Some bundled prompts are fragments rather than role prompts:
 - `openspec-input.md` and `spec-kit-input.md` are appended to planner prompts when a ticket's `Spec:` line points to a folder of that format. Placeholders: `$SPEC`, `$SPEC_REF`, `$SPEC_FILES`, `$SPEC_TASKS`, `$SCHEMAS_DIR`, and for OpenSpec also `$LIVING`.

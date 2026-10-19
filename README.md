@@ -6,7 +6,9 @@ It works on two levels:
 - **System level.** A system planner, system architect and system security architect plan across repos and hand each repo a work package.
 - **Repo level.** A repo architect refines the work package. Implementers, a tester, reviewers and a security reviewer do the work. Every ticket gets its own git worktree and branch.
 
-Finished work is merged only after `orch approve`, and `orch` never pushes.
+Finished work is merged only after `orch approve` (the default), and `orch` never pushes.
+
+Per repo, `require_approval` takes three values: `true` (every merge waits for `orch approve`), `false` (merge after review) and `"policy"` (rules and a risk score decide per merge; risky ones wait, with the score in `orch status`, `orch pending` and the notification, and an optional `summary` role writes a review summary). See [Merge approval](docs/extending.md#merge-approval-repos-db-require_approval-reposdbapproval).
 
 Python ≥ 3.11; the `beads_orch` package has no runtime dependencies (standard library only; see ADR-0004).
 

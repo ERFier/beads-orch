@@ -909,3 +909,44 @@ def test_do_merge_of_a_member_stops_when_sync_does_not_finish(dmh, monkeypatch, 
     s = dmh["state"](tickets={"db-1.1": ["1.1"]})
     ok, _, got = gitops.do_merge("db", "db-1.1", s, "feature/x")
     assert (ok, got) == (False, kind)
+
+
+def test_record_flaky_counts_every_call_in_the_state():
+    st: dict = {}
+    for _ in range(2):
+        gitops._record_flaky("db", {"id": "x-1"}, "cmd", "tail", ["t::a"], st)
+    assert st["flaky_gates"] == 2
+    assert len(st["history"]) == 2
+
+
+def test_record_flaky_restarts_from_zero_for_a_bool_counter():
+    st = {"flaky_gates": True}
+    gitops._record_flaky("db", {"id": "x-1"}, "cmd", "tail", [], st)
+    assert st["flaky_gates"] == 1
+
+
+def test_summary_worktree_leaves_concurrent_ref_changes_alone(repo, tmp_path, monkeypatch):
+    monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
+    monkeypatch.setattr(gitops, "C", SimpleNamespace(general={}, wt_root=tmp_path / "wt"))
+    tip = g(repo, "rev-parse", "HEAD").stdout.strip()
+    g(repo, "branch", "feature/x", tip)
+    develop = g(repo, "rev-parse", "develop").stdout.strip()
+    unit = SimpleNamespace(id="t-1")
+    with gitops.summary_worktree("db", unit, tip) as cwd:
+        assert (cwd / "README.md").read_text() == "one\n"
+        # the clone has copies of the repository's branches for read-only git
+        assert g(cwd, "rev-parse", "--verify", "develop").stdout.strip() == develop
+        assert g(cwd, "rev-parse", "--verify", "feature/x").stdout.strip() == tip
+        assert g(cwd, "diff", "develop...feature/x").returncode == 0
+        # a commit in the clone never reaches the repository
+        g(cwd, "branch", "-f", "develop", "HEAD")
+        g(cwd, "branch", "evil")
+        # someone else moves develop and creates a branch meanwhile
+        g(repo, "checkout", "-q", "develop")
+        commit(repo, "other.txt", "x\n", "other")
+        new = g(repo, "rev-parse", "HEAD").stdout.strip()
+        g(repo, "branch", "user-work", new)
+    assert not cwd.exists()
+    assert g(repo, "rev-parse", "develop").stdout.strip() == new
+    assert g(repo, "rev-parse", "user-work").stdout.strip() == new
+    assert g(repo, "rev-parse", "--verify", "evil").returncode != 0

@@ -45,7 +45,7 @@ ntfy_url = ""   # e.g. "https://ntfy.sh/<secret-topic>"; empty = console only
 
 # ---------------------------------------------------------------- Repos
 # level:            "system" for the system repo, "repo" for project repos
-# require_approval: true = stop at ready-to-merge until `orch approve`; false = merge after review
+# require_approval: true = stop at ready-to-merge until `orch approve`; false = merge after review; "policy" = rules and risk score of [repos.<db>.approval] decide per merge (ADR-0024)
 # integration_branches: true = one feature/<change> branch per planned change, merged once after `orch approve <epic>` (default false)
 # *_dir / *_file:   paths inside the repo, used in the prompts
 # role_notes_dir:   project-specific rules per role (<dir>/<notes>.md), appended to the prompt
@@ -80,6 +80,14 @@ decisions_file   = "docs/decisions.md"
 changelog_dir    = "changelog.d"
 role_notes_dir   = "docs/agents"
 notes = "Application repo; consumes my-lib."
+
+# [repos.my-app.approval]         # used only with require_approval = "policy"; validated in every mode
+# threshold      = 40             # a merge needs a human at or above this score
+# labels         = ["security-sensitive"]   # labels are set by planner agents and can be removed by any agent with bd:
+#                                           # code that must always be seen by a human belongs in paths
+#                                           # labels orch has seen on a ticket keep counting after removal; orch approve overrides
+# paths          = []             # e.g. ["src/<pkg>/plugins/*", "prompts/*", "docs/agents/*", "AGENTS.md", "CLAUDE.md", ".gitattributes", "tests/fakes/*", ".github/*", "scripts/gate*"]
+# max_diff_lines = 400
 
 [repos.my-lib]
 path             = "my-lib"
@@ -280,6 +288,12 @@ kind = "review"
 tool = "claude-opus"
 prompt = "security-review.md"
 notes = "security-reviewer"
+
+[roles.summary]
+level = "repo"
+kind = "summary"
+tool = "claude-opus-readonly"
+prompt = "summary.md"
 
 [roles.spec-archive]
 level = "repo"

@@ -208,3 +208,52 @@ def test_role_prompt_still_needs_ticket(tmp_path):
         check=False,
     )
     assert r.returncode != 0 and "ORCH_TICKET" in r.stderr
+
+
+SUMMARIZER = (
+    "You are the **change summarizer** for change-7 in repo `r`. You write a short review "
+    "summary for the human who approves the merge of `b` into `d`. You change NOTHING.\n"
+    "FAKE_RESULT_DIRECT\nwrite the same JSON object with your file-writing tool directly to "
+    "`{path}` instead"
+)
+
+
+def run_summarizer(tmp_path: Path, **extra: str) -> tuple[subprocess.CompletedProcess[str], Path]:
+    result = tmp_path / ".orch-result.json"
+    env = {**os.environ, "ORCH_TICKET": "t-1", "ORCH_DB": "db", "ORCH_RESULT_FILE": str(result)}
+    env.update(extra)
+    r = subprocess.run(
+        [sys.executable, FAKE, "-p", SUMMARIZER.format(path=result)],
+        env=env,
+        capture_output=True,
+        text=True,
+        cwd=tmp_path,
+        check=False,
+    )
+    return r, result
+
+
+def test_summarizer_writes_a_short_result_and_logs(tmp_path):
+    log = tmp_path / "summary.log"
+    r, result = run_summarizer(tmp_path, FAKE_SUMMARY_LOG=str(log))
+    assert r.returncode == 0, r.stderr
+    got = json.loads(result.read_text(encoding="utf-8"))
+    assert got["status"] == "done"
+    assert got["summary"].startswith("Changed: fake change of change-7\nRisk: ")
+    assert len(got["summary"].splitlines()) == 4
+    rec = json.loads(log.read_text(encoding="utf-8"))
+    assert rec["first"].startswith("You are the **change summarizer**")
+    assert Path(rec["cwd"]).resolve() == tmp_path.resolve()
+
+
+def test_summarizer_fail_writes_no_result(tmp_path):
+    r, result = run_summarizer(tmp_path, FAKE_SUMMARY_FAIL="1")
+    assert r.returncode == 0, r.stderr
+    assert not result.exists()
+
+
+def test_summarizer_long_writes_5000_characters_with_escape(tmp_path):
+    r, result = run_summarizer(tmp_path, FAKE_SUMMARY_LONG="1")
+    assert r.returncode == 0, r.stderr
+    text = json.loads(result.read_text(encoding="utf-8"))["summary"]
+    assert len(text) > 5000 and "\x1b" in text

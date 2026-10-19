@@ -53,7 +53,7 @@ Before it creates a ticket worktree of a change and before it merges a ticket in
 When every ticket of a change, including its archive ticket, is merged into the integration branch and nothing below the epic is open, orch SHALL make the epic the merge unit:
 - the epic gets `ready-to-merge` for the integration branch into the base branch;
 - orch runs the full merge gate on the integration branch after the base check;
-- orch follows the repo's `require_approval` rule, so `orch approve <epic>` merges it, or it merges automatically.
+- orch follows the repo's `require_approval` setting: with `true`, `orch approve <epic>` merges it; with `false`, it merges automatically; with `"policy"`, the approval rules and the risk score of the whole change decide, as for a ticket merge.
 
 #### Scenario: One approval per change
 - **WHEN** all tickets of change `x` are merged into `feature/x` in a repo with `require_approval = true`
@@ -62,6 +62,10 @@ When every ticket of a change, including its archive ticket, is merged into the 
 #### Scenario: Change merge gate fails
 - **WHEN** the merge gate of the change merge fails
 - **THEN** the change is not merged, and the epic keeps `ready-to-merge` and gets `needs-human` with the gate's finding, which names the failing tests
+
+#### Scenario: Change decided by the policy
+- **WHEN** change `x` in a repo with `require_approval = "policy"` has no matching rule and a score below the threshold
+- **THEN** it merges into the base branch without waiting, and the log names its score
 
 ### Requirement: The integration branch is removed after the change merge
 After the change merge into the base branch, orch SHALL delete the integration branch, close the epic and mark the change done.

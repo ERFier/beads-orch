@@ -13,7 +13,7 @@ import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 
-from . import archive, flow, kinds, specs  # noqa: F401 - register the built-in kinds
+from . import approval, archive, flow, kinds, specs  # noqa: F401 - register the built-in kinds
 from .agents import InstallChanged, write_agent_wrapper
 from .beads import (
     HOLD_LABELS,
@@ -32,9 +32,11 @@ from .beads import (
 from .config import C, all_dbs, base_of, key, level_of, repo_path, role_tools
 from .gitops import (
     check_changes,
+    decided_tip,
     do_merge,
     ensure_excludes,
     held_change,
+    hold_for_approval,
     route_merge_failure,
     ticket_base,
 )
@@ -414,23 +416,77 @@ def next_ticket(
     return None, None, None
 
 
+def _summarize_waiting(s, stop, halt=None):
+    """Run the review summary once for each unit that waits for approval (ADR-0024 Decision 4)."""
+    for k in sorted(s.get("tickets") or {}):
+        if stop():
+            return
+        entry = s["tickets"][k]
+        sm = entry.get("approval_summary") if isinstance(entry, dict) else None
+        if not isinstance(sm, dict) or sm.get("status") != "pending":
+            continue
+        db, _, tid = k.partition(":")
+        try:
+            waiting = (
+                db in C.repos
+                and (x := issue(db, tid)).get("status") != "closed"
+                and has_label(db, x, "ready-to-merge")
+                and (a := approval.stored(s, db, tid)) is not None
+                and a["human"] is True
+                and a["fingerprint"]["tip"] == sm.get("tip")
+            )
+        except Exception as e:  # noqa: BLE001 - a summary must never stop the loop
+            log(f"{tid}: summary check failed: {type(e).__name__}")
+            continue
+        if waiting:
+            try:
+                kinds.summarize(db, tid, s)
+            except InstallChanged as e:  # REQ-19: stop the loop, keep the unit as it is
+                log(str(e))
+                save_state(s)
+                if halt is not None:
+                    halt()
+                return
+        else:
+            sm.update(
+                status="skipped",
+                reason="no longer waiting",
+                at=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            )
+            log(f"{tid}: summary skipped: no longer waiting")
+        save_state(s)
+
+
 def _merge_pending_ready(s):
-    """Merge ready-to-merge tickets in repos with require_approval = false, and members of an
-    integration change in any repo (their merge needs no approval)."""
+    """Merge ready-to-merge tickets the approval mode allows, and members of an integration
+    change in any repo (their merge needs no approval)."""
     for db in all_dbs():
-        approval = C.repos[db].get("require_approval", True)
+        mode = approval.mode(db)
         for x in open_issues(db):
             if not has_label(db, x, "ready-to-merge"):
                 continue
             tid = x["id"]
             target = ticket_base(db, x, s)
-            if approval and target == base_of(db):
+            on_base = target == base_of(db)
+            if on_base and mode is True:
                 continue
+            if mode == "policy" and on_base:
+                entry = approval.stored(s, db, tid)
+                if entry is not None and entry["human"] is True:
+                    continue
             i = issue(db, tid)
             if "needs-human" in labels(i) or held_change(db, tid, s) is not None:
                 continue
-            ok, why, kind = do_merge(db, tid, s, target)
-            if not ok:
+            decision = None
+            if on_base and mode == "policy":
+                held, decision = hold_for_approval(db, i, s, sticky=True)
+                if held:
+                    continue
+            extra = {"decided": decided_tip(s, db, tid)} if decision is not None else {}
+            ok, why, kind = do_merge(db, tid, s, target, **extra)
+            if ok and decision is not None:
+                log(f"{tid}: merged automatically, score {decision.score} < {decision.threshold}")
+            elif not ok:
                 route_merge_failure(db, i, s, why, kind)
 
 
@@ -509,6 +565,10 @@ def run(once=False, max_tickets=None):
             _prune_expedited(s, open_by_db)
             save_state(s)
             _merge_pending_ready(s)
+            save_state(s)
+            _summarize_waiting(
+                s, lambda: stop_requested[0], lambda: stop_requested.__setitem__(0, True)
+            )
             ready_by_db = read_ready()
             notify_human_tasks(s, ready_by_db)
             save_state(s)

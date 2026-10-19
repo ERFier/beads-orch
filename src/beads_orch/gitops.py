@@ -11,13 +11,15 @@ import stat
 import subprocess
 import tempfile
 import time
-from collections.abc import Callable
-from datetime import datetime
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
-from . import journal
+from . import approval, journal
 from .beads import (
+    all_issues,
     bd_close,
     flaky_note,
     issue,
@@ -509,6 +511,8 @@ def _record_flaky(db, i, cmd, tail1, ids, st=None):
     log(f"{tid}: gate flaky: {names} ({cmd})")
     if isinstance(st, dict):
         st.setdefault("history", []).append(f"Gate flaky: {names} ({cmd})")
+        n = st.get("flaky_gates", 0)
+        st["flaky_gates"] = (n if isinstance(n, int) and not isinstance(n, bool) else 0) + 1
     emit("gate_flaky", db=db, ticket=i, command=cmd, output=tail1, tests=list(ids))
     try:
         flaky_note(db, i["id"], cmd, tail1, tests=ids)
@@ -727,7 +731,31 @@ def merge_into(db: str, branch: str, target: str) -> tuple[bool, str, str]:
     return _move_branch(db, target, r.stdout.strip(), old, msg=f"orch: merge {branch}")
 
 
-def do_merge(db, tid, s, target=None):
+def _base_merge_on(rp: str, head: str, accepted: set[str], base: str) -> bool:
+    """True when `head` is a merge of `base` onto an accepted head (REQ-130 a)."""
+    try:
+        r = git("rev-list", "--parents", "-n", "1", head, cwd=rp, check=False)
+        if r.returncode:
+            return False
+        ids = r.stdout.split()
+        if len(ids) != 3 or not all(re.fullmatch(r"[0-9a-f]{40,64}", x) for x in ids):
+            return False
+        if ids[0] != head or ids[1] not in accepted:
+            return False
+        r = git("merge-base", "--is-ancestor", ids[2], f"refs/heads/{base}", cwd=rp, check=False)
+        return r.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def decided_tip(s: dict, db: str, tid: str) -> str:
+    """The tip of the stored approval decision, "" when there is no valid entry."""
+    entry = approval.stored(s, db, tid)
+    tip = entry["fingerprint"].get("tip") if entry else ""
+    return tip if isinstance(tip, str) else ""
+
+
+def do_merge(db, tid, s, target=None, *, decided: str | None = None):
     """Bring the branch up to date, re-run the gate, merge it into the base branch.
 
     The merge is built by `merge_into`, never in the main checkout (ADR-0019). A target that
@@ -736,6 +764,8 @@ def do_merge(db, tid, s, target=None):
     computed with `ticket_base`, so the decision and the merge use the same target.
     Returns (ok, why, kind) with kind in
     {conflict, gate, env, checkout, children, moved, ""}. Open sub-tickets are checked first.
+    `decided` is set for an automatic merge under "policy": only that tip or orch's own base
+    merge on it is merged, any other head returns "moved" so the next pass decides again (REQ-130).
     """
     i, st = issue(db, tid), tstate(s, db, tid)
     ce = change_epic(db, tid, s)
@@ -749,7 +779,7 @@ def do_merge(db, tid, s, target=None):
     if kids:
         return False, f"Open sub-tickets: {', '.join(kids)}. Close them before merging.", "children"
     if ce is not None:
-        return _merge_change(db, tid, s, i, *ce)
+        return _merge_change(db, tid, s, i, *ce, decided=decided)
     found = change_of(db, tid, s, held=True)
     if found is not None:
         k, rec = found
@@ -764,6 +794,7 @@ def do_merge(db, tid, s, target=None):
             )
     path, branch = worktree(db, i, st, base=target)
     rp = ref_dir(db)
+    accepted = {decided} if decided is not None else None
     for attempt in range(2):
         # ensure_base, not sync_with_base: a dirty worktree must not skip the merge.
         state_, paths = ensure_base(db, path, base=target)
@@ -775,6 +806,12 @@ def do_merge(db, tid, s, target=None):
             return False, why, "conflict"
         # Pin the head the gate runs on; the branch ref must still be there afterwards (REQ-101).
         pinned = _head(path)
+        if accepted is not None:
+            if state_ == "merged" and _base_merge_on(rp, pinned, accepted, target):
+                accepted.add(pinned)
+            if pinned not in accepted:
+                why = f"{branch} moved after the approval decision; it is decided again."
+                return False, why, "moved"
         ok, why, gate_kind = run_gate(db, i, path, merge=True, st=st)
         if not ok:
             kind = "env" if gate_kind == "env" else "gate"
@@ -796,10 +833,13 @@ def do_merge(db, tid, s, target=None):
     return True, "", ""
 
 
-def _merge_change(db, tid, s, epic_issue, k, rec) -> tuple[bool, str, str]:
+def _merge_change(
+    db, tid, s, epic_issue, k, rec, decided: str | None = None
+) -> tuple[bool, str, str]:
     """Merge a change's integration branch into the base after the full merge gate (ADR-0019)."""
     base, name, rp = base_of(db), rec["integration_branch"], repo_path(db)
     ref = f"refs/heads/{name}"
+    accepted = {decided} if decided is not None else None
     for attempt in range(2):
         state_ = sync_integration(db, k, rec)[0]
         if state_ in ("conflict", "retry"):
@@ -808,6 +848,10 @@ def _merge_change(db, tid, s, epic_issue, k, rec) -> tuple[bool, str, str]:
                 f"Merging {base} into {name} did not finish ({state_}).",
                 "change" if state_ == "conflict" else "moved",
             )
+        if accepted is not None and state_ == "merged":
+            tip = _head(str(rp), ref)
+            if _base_merge_on(str(rp), tip, accepted, base):
+                accepted.add(tip)
         p = _change_worktree(db, name)
         try:
             if p.exists():
@@ -817,6 +861,9 @@ def _merge_change(db, tid, s, epic_issue, k, rec) -> tuple[bool, str, str]:
             p.parent.mkdir(parents=True, exist_ok=True)
             git("worktree", "add", "--detach", str(p), ref, cwd=rp)
             head = _head(str(p))
+            if accepted is not None and head not in accepted:
+                why = f"{name} moved after the approval decision; it is decided again."
+                return False, why, "moved"
             ok, why, gate_kind = run_gate(db, epic_issue, p, merge=True, st=tstate(s, db, tid))
             if not ok:
                 kind = "env" if gate_kind == "env" else "gate"
@@ -860,22 +907,187 @@ def hold_after_env_fault(db, tid, why, kind):
     log(f"{tid}: merge blocked ({kind}), held for human — {why[-300:]}")
 
 
-def merge_or_hold(db, i, s):
+def merge_unit(db: str, i: dict, s: dict) -> approval.Unit:
+    """The unit a merge into the base branch decides on (ADR-0024 Decision 3 and 5)."""
     tid = i["id"]
-    target = ticket_base(db, i, s)
-    # A member of an integration change merges into its branch without approval (ADR-0019).
-    if target == base_of(db) and C.repos[db].get("require_approval", True):
-        label_add(db, tid, "ready-to-merge")
-        ce = change_epic(db, tid, s)
+    ce = change_epic(db, tid, s)
+    if ce is None:
+        branch = tstate(s, db, tid)["branch"] or branch_name(i)
+        return approval.Unit(db, tid, "ticket", branch, (tid,))
+    rec = ce[1]
+    ids = set(rec.get("tickets") or {})
+    ids.update(x["id"] for x in all_issues(db) if str(x.get("id", "")).startswith(f"{tid}."))
+    if rec.get("archive_ticket"):
+        ids.add(rec["archive_ticket"])
+    ids.discard(tid)
+    return approval.Unit(db, tid, "change", rec["integration_branch"], (tid, *sorted(ids)))
+
+
+def _fail_closed(db: str, s: dict, tid: str, reason: str) -> tuple[approval.Decision, bool]:
+    """Store and return the "human" decision for an error outside `evaluate` (REQ-129 b)."""
+    try:
+        cfg = approval.policy(db)
+        threshold, fp = cfg.threshold, approval.fingerprint("", cfg)
+    except Exception:  # noqa: BLE001
+        threshold, fp = approval.APPROVAL_DEFAULTS["threshold"], {"tip": "", "config": ""}
+    d = approval.Decision(True, None, threshold, (f"inputs-unavailable:{reason}",), (), reason)
+    old = approval.stored(s, db, tid)
+    new = not (old and old["human"] is True and old["error"] == reason)
+    if new:
+        tstate(s, db, tid)["approval"] = approval._to_entry(d, fp)
+    return d, new
+
+
+def hold_for_approval(
+    db: str, i: dict, s: dict, *, sticky: bool = False
+) -> tuple[bool, approval.Decision | None]:
+    """Hold a merge into the base branch for approval, or clear it (ADR-0024 Decision 3).
+
+    Precondition: `ticket_base(db, i, s) == base_of(db)`. Returns (held, decision); the decision
+    is None unless the mode is "policy". Under "policy" `held` is False only for a decision
+    whose `human` is False.
+    """
+    tid = i["id"]
+    mode = approval.mode(db)
+    decision, new = None, False
+    if mode == "policy":
+        try:
+            decision, new = approval.evaluate(db, merge_unit(db, i, s), s, sticky=sticky)
+            if decision is None:
+                raise RuntimeError("no decision")
+        except Exception as e:  # noqa: BLE001
+            decision, new = _fail_closed(db, s, tid, f"internal error {type(e).__name__}")
+        if not decision.human:
+            return False, decision
+    elif mode is not True:
+        return False, None
+    label_add(db, tid, "ready-to-merge")
+    ce = change_epic(db, tid, s)
+    name = PurePosixPath(ce[0].split(":", 1)[1]).name if ce is not None else ""
+    if decision is None:
         if ce is not None:
-            name = PurePosixPath(ce[0].split(":", 1)[1]).name
             notify(f"{tid} ({db}): change {name} ready → orch approve {tid}", "Ready to merge")
         else:
             notify(f"{tid} ({db}): {i.get('title', '')}\n→ orch approve {tid}", "Ready to merge")
         log(f"{tid}: ready to merge, waiting for approval")
-        return
-    ok, why, kind = do_merge(db, tid, s, target)
-    if not ok:
+    elif new:
+        status, reason = _record_summary(db, tid, s)
+        if status == "skipped":
+            log(f"{tid}: summary skipped: {reason}")
+        if status != "pending":
+            notify_ready(db, i, s)
+        log(f"{tid}: ready to merge, waiting for approval ({_why(decision)})")
+    return True, decision
+
+
+def _record_summary(db: str, tid: str, s: dict) -> tuple[str, str | None]:
+    """Set the unit's `approval_summary` for a new "human" decision (ADR-0024 Decision 4)."""
+    entry = approval.stored(s, db, tid)
+    fp = entry.get("fingerprint") if entry else None
+    tip = fp.get("tip") if isinstance(fp, dict) else None
+    tip = tip if isinstance(tip, str) else ""
+    st = tstate(s, db, tid)
+    old = st.get("approval_summary")
+    if "summary" not in C.roles:
+        status, reason = "skipped", "no summary role configured"
+    elif not approval._OBJECT_ID.match(tip):
+        status, reason = "skipped", "no commit to summarize"
+    elif isinstance(old, dict) and old.get("status") == "done" and old.get("tip") == tip:
+        return "done", None
+    else:
+        status, reason = "pending", None
+    st["approval_summary"] = {
+        "status": status,
+        "tip": tip,
+        "text": None,
+        "reason": reason,
+        "tool": None,
+        "at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+    return status, reason
+
+
+def notify_ready(db: str, i: dict, s: dict) -> None:
+    """The ready-to-merge notification of a "human" decision with the stored summary's lines."""
+    tid = i["id"]
+    ce = change_epic(db, tid, s)
+    name = PurePosixPath(ce[0].split(":", 1)[1]).name if ce is not None else ""
+    what = (
+        f"change {approval.clean(name)} ready"
+        if ce is not None
+        else approval.clean(i.get("title", ""))
+    )
+    entry = approval.stored(s, db, tid)
+    lines = [f"{tid} ({db}): {what}"]
+    if entry:
+        lines.append(approval.decision_text(entry).split("; top:")[0])
+    sm = tstate(s, db, tid).get("approval_summary")
+    text = sm.get("text") if isinstance(sm, dict) and sm.get("status") == "done" else None
+    first = (
+        [x.strip()[:200] for x in text.split("\n") if x.strip()][:3]
+        if isinstance(text, str)
+        else []
+    )
+    lines += first or ["no summary available"]
+    lines.append(f"→ orch approve {tid}")
+    notify("\n".join(approval.clean(x) for x in lines), "Ready to merge")
+
+
+@contextmanager
+def summary_worktree(db: str, unit: approval.Unit, tip: str) -> Iterator[Path]:
+    """A detached throwaway clone of `tip` sharing objects with the repo (ADR-0024 Decision 4).
+
+    The clone has its own copies of the branch refs and no remote, so read-only commands such
+    as `git diff $BASE...$BRANCH` work while nothing the summarizer commits, moves or creates
+    reaches the repository's branches (REQ-132 a).
+    """
+    rp = repo_path(db)
+    root = C.wt_root / db
+    path = root / ("_summary-" + slug(unit.id))
+    if path.parent.resolve() != root.resolve():
+        raise ValueError(f"Summary worktree escapes {root}: {path}")
+
+    def remove() -> None:
+        if path.is_symlink():
+            path.unlink()
+        elif path.exists():
+            shutil.rmtree(path, ignore_errors=True)
+
+    try:
+        if path.exists() or path.is_symlink():
+            remove()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        git("clone", "--quiet", "--shared", "--no-checkout", str(rp), str(path), cwd=rp)
+        git("remote", "remove", "origin", cwd=path)
+        # Detach first: fetch refuses to update the checked-out branch.
+        git("checkout", "--quiet", "--detach", tip, cwd=path)
+        git("fetch", "--quiet", "--no-tags", str(rp), "+refs/heads/*:refs/heads/*", cwd=path)
+        yield path
+    finally:
+        remove()
+
+
+def _why(d: approval.Decision) -> str:
+    if d.error:
+        return f"score unavailable: {approval.clean(d.error)}"
+    rules = ", ".join(approval.clean(r) for r in d.rules) or "none"
+    return f"score {d.score}/{d.threshold}; rules: {rules}"
+
+
+def merge_or_hold(db, i, s):
+    tid = i["id"]
+    target = ticket_base(db, i, s)
+    decision = None
+    # A member of an integration change merges into its branch without approval (ADR-0019).
+    if target == base_of(db):
+        held, decision = hold_for_approval(db, i, s)
+        if held:
+            return
+    extra = {"decided": decided_tip(s, db, tid)} if decision is not None else {}
+    ok, why, kind = do_merge(db, tid, s, target, **extra)
+    if ok and decision is not None:
+        log(f"{tid}: merged automatically, score {decision.score} < {decision.threshold}")
+    elif not ok:
         route_merge_failure(db, i, s, why, kind)
 
 
