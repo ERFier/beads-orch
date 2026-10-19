@@ -523,6 +523,31 @@ def _merge_pending_ready(s):
                 route_merge_failure(db, i, s, why, kind)
 
 
+def _exec_restart(s, restart, release, stopping=lambda: False):
+    """Re-execute orch (ADR-0026 Decision 7); returns the lock release when the exec failed."""
+    argv = restart.argv
+    if stopping():
+        pipeline.restart_cancelled(s, restart.db)
+        return release
+    log(f"pipeline {restart.db}: restarting orch ({' '.join(argv)})")
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.flush()
+        except (OSError, ValueError):
+            pass
+    release()
+    try:
+        if sys.platform == "win32":
+            subprocess.Popen(argv)
+            raise SystemExit(0)
+        os.execv(sys.executable, argv)  # noqa: S606 - fixed argv, no shell
+    except OSError as ex:
+        release = _acquire_lock(C.data / "orch.lock")
+        pipeline.restart_failed(s, restart.db, ex)
+        return release
+    return release
+
+
 def run(once=False, max_tickets=None):
     from . import preflight
     from .kinds import needs_human
@@ -589,6 +614,7 @@ def run(once=False, max_tickets=None):
         for odb, otid in _orphaned_in_progress(skip_tid=marker_tid):
             log(f"possibly orphaned in_progress: {otid} ({odb})")
 
+        pipeline.note_start(s)
         done = 0
         while max_tickets is None or done < max_tickets:
             C.reload_if_changed()
@@ -615,9 +641,10 @@ def run(once=False, max_tickets=None):
                     now,
                     started_at=started_at,
                     halt=lambda: stop_requested.__setitem__(0, True),
+                    stopping=lambda: stop_requested[0],
                 )
                 if restart is not None:
-                    log("pipeline: restart requested; ignored until restart-self is available")
+                    release = _exec_restart(s, restart, release, lambda: stop_requested[0])
             ready_by_db = read_ready()
             notify_human_tasks(s, ready_by_db)
             save_state(s)
