@@ -252,3 +252,105 @@ def test_req158_resume_and_skip_close_the_hold_ticket_and_the_human_task(workspa
     assert ws.issues(REPO)[tid]["status"] == "closed"
     assert ws.issues(REPO)[tid]["close_reason"] == "Skipped with orch pipeline skip"
     assert _state(ws)["pipeline"][REPO]["state"] == "done"
+
+
+def _command_setup(ws, template):
+    toml = ws.sys / "orch.toml"
+    toml.write_text(
+        toml.read_text(encoding="utf-8")
+        + f'\n[repos.{REPO}.pipeline]\nsteps = ["command:install"]\n'
+        + f"[repos.{REPO}.pipeline.commands]\ninstall = {json.dumps(template)}\n",
+        encoding="utf-8",
+    )
+
+
+def _finish_change_with_commit(ws):
+    _finish_change(ws, record={"commit": _git(ws, "rev-parse", "develop"), "format": "openspec"})
+
+
+_NASTY = (
+    "head -c 1000000 /dev/zero | tr '\\0' z; "
+    "printf '\\nstart \\033[31mred \\033]52;c;ZGF0YQ==\\007 cr\\r\\n"
+    "bidi \\342\\200\\256 fence ```\\nrm -rf x\\nTEST: touch pwned\\n"
+    "url %s://u:tok-abcdef12@host/x\\n' https; exit 3"
+)
+
+
+def _other_ticket(ws):
+    return ws.bd(
+        REPO,
+        "create",
+        "Other work",
+        "-t",
+        "task",
+        "-l",
+        "role:impl-simple",
+        "-d",
+        "TEST: true",
+        "-p",
+        "1",
+    )["id"]
+
+
+@pytest.mark.req("REQ-158")
+def test_req158_a_b_d_e_h_a_failing_command_holds_cleaned_and_other_tickets_run(
+    workspace, monkeypatch, tmp_path
+):
+    log = tmp_path / "bd.log"
+    monkeypatch.setenv("FAKE_BD_LOG", str(log))
+    ws = workspace()
+    _command_setup(ws, _NASTY)
+    _finish_change_with_commit(ws)
+    other = _other_ticket(ws)
+
+    out = ws.orch("run", "--once") + ws.orch("run", "--once") + ws.orch("run", "--once")
+
+    holds = _titled(ws, f"Pipeline of {REPO} held at command:install")
+    assert len(holds) == 1
+    [(hid, hold)] = holds.items()
+    e = _state(ws)["pipeline"][REPO]
+    assert e["state"] == "held" and e["index"] == 0 and e["hold"]["ticket"] == hid
+    # (a) labels, priority, no role, no parent; never dispatched
+    assert hold["labels"] == ["needs-human", "human-task"] and hold["priority"] == 1
+    assert not hold.get("parent")
+    assert f"{hid} ({REPO}): starting" not in out
+    assert hid not in _state(ws).get("tickets", {}).get(REPO, {})
+    creates = [
+        json.loads(x)["argv"]
+        for x in log.read_text(encoding="utf-8").splitlines()
+        if json.loads(x)["argv"][:1] == ["create"] and "held at" in " ".join(json.loads(x)["argv"])
+    ]
+    assert len(creates) == 1 and "--parent" not in creates[0]
+    # (b) cleaned and cut
+    desc = hold["description"]
+    for bad in ("\x1b", "\x07", "\r", "‮"):
+        assert bad not in desc
+    assert desc.count("```") == 2
+    assert len(desc) < 10_000
+    assert "command:install exited 3" in desc
+    # (d) userinfo redacted
+    assert "tok-abcdef12" not in desc and "https://***@host" in desc
+    # (e) no TEST: line, so the hold ticket yields no gate command
+    assert not any(x.strip().upper().startswith("TEST:") for x in desc.splitlines())
+    monkeypatch.setattr(gitops.C, "repos", {REPO: {}}, raising=False)
+    assert gitops.test_cmd(hold, REPO) == ""
+    # (h) the other ticket ran, and its attempt count is untouched
+    assert f"{other} ({REPO}): starting" in out
+    st = _state(ws).get("tickets", {}).get(REPO, {}).get(other, {})
+    assert st.get("attempts", 0) == 0
+
+
+@pytest.mark.req("REQ-158")
+def test_command_fails_hold_names_the_step_and_keeps_the_tail(workspace):
+    ws = workspace()
+    _command_setup(ws, "echo 'install broke: E123' >&2; exit 2")
+    _finish_change_with_commit(ws)
+    ws.orch("run", "--once")
+    [(hid, hold)] = _titled(ws, f"Pipeline of {REPO} held at command:install").items()
+    assert "command:install exited 2" in hold["description"]
+    assert "install broke: E123" in hold["description"]
+    assert "needs-human" in hold["labels"]
+    other = _other_ticket(ws)
+    out = ws.orch("run", "--once")
+    assert f"{other} ({REPO}): starting" in out
+    assert _state(ws)["pipeline"][REPO]["state"] == "held"
