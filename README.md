@@ -68,7 +68,7 @@ orch metrics [--since <date>] [--csv <dir>]    # time, tokens and cost per chang
 orch candidates [--json]                       # show the stored ranking of open OpenSpec candidates
 orch candidates rank                            # create a ranking ticket (the `rank` role runs it)
 orch candidates accept all|N [N ...]            # apply shown batches and housekeeping (autonomy 1 and 2)
-orch candidates pin BATCH [BATCH ...] | --clear # keep batches on top, in your order
+orch candidates pin ID [ID ...] | --clear         # keep the batches of these candidates on top, in your order
 orch prompts [--copy <name>|all]                # list or customise the bundled role prompts
 orch spec-constitution                          # print a Spec Kit constitution that points to AGENTS.md and ADRs
 orch completion bash                            # print a bash completion script
