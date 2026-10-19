@@ -80,3 +80,12 @@ def test_all_issues_rejects_odd_shapes(monkeypatch):
         monkeypatch.setattr(beads, "bd", lambda db, *a, _b=bad, **kw: _b)
         with pytest.raises(RuntimeError):
             beads.all_issues("db")
+
+
+def test_notes_append_passes_text_as_one_argument(monkeypatch):
+    from beads_orch import beads
+
+    calls = []
+    monkeypatch.setattr(beads, "bd", lambda *args: calls.append(args))
+    assert beads.notes_append("db", "x.2", "a note; $(x)") is None
+    assert calls == [("db", "update", "x.2", "--append-notes", "a note; $(x)")]
