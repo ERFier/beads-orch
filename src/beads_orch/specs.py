@@ -33,7 +33,15 @@ from .beads import (
     open_issues,
     role_of,
 )
-from .config import C, base_of, integration_branches, level_of, repo_path, root_of
+from .config import (
+    C,
+    base_of,
+    integration_branches,
+    is_system_level,
+    level_of,
+    repo_path,
+    root_of,
+)
 from .state import tstate
 from .util import git, log
 
@@ -546,3 +554,57 @@ def change_display(repo: str, group: str, s: dict) -> str:
         ):
             return f"{group} ({PurePosixPath(k.split(':', 1)[1]).name})"
     return group
+
+
+# ------------------------------------------------------------------ planning a change
+
+
+class PlanError(Exception):
+    """A folder cannot be planned; the message is for the operator."""
+
+
+def repo_format(db: str) -> str | None:
+    """`openspec` or `speckit` by the top-level folder on the base branch, else None."""
+    rp, base = repo_path(db), f"refs/heads/{base_of(db)}"
+    for fmt, folder in (("openspec", "openspec"), ("speckit", ".specify")):
+        out = git("ls-tree", "-d", "--name-only", base, "--", folder, cwd=rp, check=False)
+        if out.returncode == 0 and out.stdout.strip():
+            return fmt
+    return None
+
+
+def plan_change(s: dict, db: str, folder: str, intro: str = "") -> str:
+    """Open the `Plan:`/`Replan:` ticket for a spec folder in state `s`; return its id."""
+    role = "system-plan" if is_system_level(db) else "plan"
+    try:
+        ref = Ref(db, check_path(folder))
+    except ValueError as e:
+        raise PlanError(str(e)) from e
+    why = on_base(ref)
+    if why:
+        raise PlanError(why)
+    title, fmt = title_of(ref), format_on_base(ref)
+    fresh = {"tickets": {}, "format": fmt}
+    if integration_branches(db):  # `record_plan` sees this placeholder as an existing record
+        fresh["integration"] = True
+    entry = s.setdefault("specs", {}).setdefault(ref.key, fresh)
+    if entry.get("open_plan"):
+        raise PlanError(f"{ref.path} already has an open planning ticket: {entry['open_plan']}.")
+    rec = record(s, ref)
+    lbls, parent = [f"role:{role}", "spec", f"spec:{fmt}"], None
+    if rec:
+        if not changed_since(ref, rec).strip():
+            raise PlanError(
+                f"{ref.path} has not changed since it was planned "
+                f"(base commit {rec['commit'][:12]})."
+            )
+        verb, lbls = "Replan", [*lbls, "spec-delta"]
+        epic = rec.get("epic")
+        parent = epic if epic and issue(db, epic).get("status") not in (None, "closed") else None
+    else:
+        verb = "Plan"
+    lead = intro + "\n\n" if intro else ""
+    body = f"{lead}{verb} the {fmt} folder {title}.\n\nSpec: {ref.path}"
+    tid = bd_create(db, f"{verb}: {title[:64]}", body, lbls, 1, parent)
+    entry["open_plan"] = tid
+    return tid
