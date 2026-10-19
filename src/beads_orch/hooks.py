@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import importlib
 import importlib.util
+import re
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -21,6 +22,20 @@ if TYPE_CHECKING:
 KINDS: dict[str, Callable] = {}
 STRATEGIES: dict[str, Strategy] = {}
 HOOKS: dict[str, list[Callable]] = {}
+STEP_KINDS: dict[str, Callable] = {}
+BUILTIN_STEP_KINDS = frozenset(
+    {
+        "close-candidates",
+        "release",
+        "restart-self",
+        "propose",
+        "approve-proposal",
+        "plan",
+        "command:",
+        "human:",
+    }
+)
+STEP_KIND_RE = re.compile(r"[a-z][a-z0-9-]{0,39}:?")
 EVENTS = {
     "merged",
     "answered",
@@ -43,6 +58,26 @@ def kind(name: str):
 
     def deco(fn):
         KINDS[name] = fn
+        return fn
+
+    return deco
+
+
+def step_kind(name: str, *, builtin: bool = False):
+    """Register a pipeline step kind; a name ending in ":" is a prefix kind.
+
+    Built-in names are reserved for pipeline.py (`builtin=True`); a second plugin
+    registration of the same name replaces the first.
+    """
+    if not STEP_KIND_RE.fullmatch(name):
+        raise ValueError(f"bad step kind name {name!r}")
+    if name in BUILTIN_STEP_KINDS and not builtin:
+        raise ValueError(f"step kind {name} is built in")
+
+    def deco(fn):
+        if name in STEP_KINDS and not builtin:
+            log(f"pipeline: step kind {name} replaced")
+        STEP_KINDS[name] = fn
         return fn
 
     return deco
