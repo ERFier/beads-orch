@@ -9,6 +9,7 @@ import pytest
 from beads_orch import candidates
 from beads_orch.candidates import apply, auto_keys, entry
 from beads_orch.config import C
+from tests.integration.test_candidates_cli import RANK_ROLE, _cand, _put, _run
 
 DB = "csaf-toolkit"
 TID = "sys-41"
@@ -67,7 +68,7 @@ def issue(ws, i):
     return ws.issues(DB)[i]
 
 
-def test_batch_replaces_old_label_and_adds_only_if_missing(env):
+def test_req142_b_batch_replaces_old_label_and_adds_only_if_missing(env):
     a = mk(env, "a", (CAND, "batch:x"))
     b = mk(env, "b", (CAND, "batch:a"))
     s = state(env, [{"name": "a", "candidates": [a, b]}])
@@ -119,7 +120,7 @@ def test_auto_keys_lists_batches_then_links(env):
     assert auto_keys(entry(s)) == ["batch:n1", "batch:n2", "hk:1"]
 
 
-def test_merge_appends_once_when_first_close_fails(env, monkeypatch):
+def test_req142_c_merge_appends_once_when_first_close_fails(env, monkeypatch):
     t, d = mk(env, "target"), mk(env, "dup", **{"-d": "body"})
     s = state(env, hk=[{"type": "merge", "ids": [d], "target": t}])
     monkeypatch.setenv("FAKE_BD_FAIL", f"close {d}")
@@ -144,7 +145,7 @@ def test_merge_caps_copied_text(env):
     assert text.endswith(candidates.CUT_NOTE)
 
 
-def test_split_twice_creates_parts_once(env, monkeypatch):
+def test_req142_d_split_twice_creates_parts_once(env, monkeypatch):
     o = mk(env, "orig", **{"-d": "desc"}, **{"-p": "1"})
     marker = f"Split from {o} (candidate ranking {TID})"
     planted = mk(env, "part one", (CAND, "role:implementer"), **{"-d": marker})
@@ -190,7 +191,7 @@ def test_split_copies_notes(env):
         lambda ws, i: ws.bd(DB, "close", i),
     ],
 )
-def test_changed_candidate_is_skipped_without_write(env, change, capsys):
+def test_req140_e_changed_candidate_is_skipped_without_write(env, change, capsys):
     a, b = mk(env, "a"), mk(env, "b")
     s = state(env, [{"name": "z", "candidates": [a, b]}])
     change(env, b)
@@ -203,7 +204,7 @@ def test_changed_candidate_is_skipped_without_write(env, change, capsys):
     )
 
 
-def test_epic_is_skipped(env):
+def test_req140_e_epic_is_skipped(env):
     e = mk(env, "e", **{"-t": "epic"})
     s = state(env, [{"name": "z", "candidates": [e]}])
     env.log.write_text("")
@@ -211,7 +212,7 @@ def test_epic_is_skipped(env):
     assert writes(env) == []
 
 
-def test_merge_target_is_rechecked(env):
+def test_req140_e_merge_target_is_rechecked(env):
     t, d = mk(env, "t"), mk(env, "d")
     s = state(env, hk=[{"type": "merge", "ids": [d], "target": t}])
     env.bd(DB, "label", "add", t, "role:implementer")
@@ -220,7 +221,7 @@ def test_merge_target_is_rechecked(env):
     assert writes(env) == []
 
 
-def test_unknown_db_and_option_like_id_are_skipped(env):
+def test_req140_e_unknown_db_and_req141_d_option_like_id_are_skipped(env):
     a = mk(env, "a")
     s = state(env, [{"name": "z", "candidates": [a]}], where={a: "nowhere"})
     assert entry(s)["where"] == {}
@@ -236,7 +237,7 @@ def test_unknown_db_and_option_like_id_are_skipped(env):
     assert not any("-x" in c for c in calls(env))
 
 
-def test_failed_key_does_not_stop_next_and_is_logged(env, monkeypatch, capsys):
+def test_req142_e_failed_key_does_not_stop_next_and_is_logged(env, monkeypatch, capsys):
     a, b = mk(env, "a"), mk(env, "b")
     s = state(
         env,
@@ -271,7 +272,7 @@ def test_unknown_key_and_missing_ticket_are_skipped(env):
     assert apply(s, ["batch:z"], stale=False, path="accept") == [("batch:z", "skipped")]
 
 
-def test_no_call_adds_a_role_label(env):
+def test_req141_f_no_call_adds_a_role_label(env):
     a, b, c = mk(env, "a"), mk(env, "b"), mk(env, "c", **{"-d": "d"})
     s = state(
         env,
@@ -288,6 +289,411 @@ def test_no_call_adds_a_role_label(env):
         if c_[0] == "create":
             lab = c_[c_.index("-l") + 1] if "-l" in c_ else ""
             assert lab == CAND
+
+
+# ---- REQ-140 (a), (b), (e) through `orch candidates accept` ----
+
+SYS = "sys"
+FIXED_REASONS = ("Covered by ", "Duplicate of ", "Split into ")
+FIXED_NOTES = ("Merged from ", "Notes of ")
+
+
+@pytest.fixture
+def cli(workspace, monkeypatch, tmp_path):
+    def make(autonomy):
+        ws = workspace(extra_roles=RANK_ROLE)
+        toml = ws.sys / "orch.toml"
+        toml.write_text(toml.read_text() + f"\n[candidates]\nautonomy = {autonomy}\n")
+        ws.log = tmp_path / "cli-bd.log"
+        monkeypatch.setenv("FAKE_BD_LOG", str(ws.log))
+        return ws
+
+    return make
+
+
+def sys_mk(ws, title, labels=(CAND,), **kw):
+    args = ["create", title, "-t", "task", "-l", ",".join(labels)]
+    for flag, val in kw.items():
+        args += [flag, val]
+    return ws.bd(SYS, *args)["id"]
+
+
+def full_ranking(ws):
+    """Two batches and a link, close, merge and split proposal; returns the candidate ids."""
+    a, b, c, d, e = (sys_mk(ws, t, **{"-d": f"body of {t}"}) for t in "abcde")
+    ws.bd(SYS, "update", d, "--append-notes", "note of d")
+    ws.bd(SYS, "update", e, "--append-notes", "note of e")
+    s = state(
+        ws,
+        [{"name": "one", "candidates": [a]}, {"name": "two", "candidates": [b]}],
+        [
+            {"type": "link", "ids": [a, b]},
+            {"type": "close", "ids": [c], "target": a, "reason": "covered"},
+            {"type": "merge", "ids": [d], "target": b, "reason": "dup"},
+            {"type": "split", "ids": [e], "parts": ["part one", "part two"], "reason": "big"},
+        ],
+    )
+    s["candidates"]["db"] = SYS
+    s["candidates"]["where"] = {i: SYS for i in (a, b, c, d, e)}
+    _put(ws, s["candidates"])
+    code, _, _ = _run(ws, "candidates")
+    assert code == 0
+    ws.log.write_text("")
+    return a, b, c, d, e
+
+
+def make_epic(ws, i):
+    f = ws.root / SYS / ".beads" / "db.json"
+    db = json.loads(f.read_text(encoding="utf-8"))
+    db["i"][i]["issue_type"] = "epic"
+    f.write_text(json.dumps(db), encoding="utf-8")
+
+
+def flag_values(ws, *flags):
+    return [c[i + 1] for c in calls(ws) for i, x in enumerate(c) if x in flags and i + 1 < len(c)]
+
+
+def no_role_writes(ws):
+    for c in calls(ws):
+        if c[0] == "create" and "-l" in c:
+            assert "role:" not in c[c.index("-l") + 1], c
+        if c[:2] == ["label", "add"]:
+            assert not c[3].startswith("role:"), c
+        assert "--add-label" not in c and "--parent" not in c, c
+
+
+def test_req140_a_level_0_accept_all_exits_1_and_names_no_candidate(cli):
+    ws = cli(0)
+    ids = full_ranking(ws)
+    code, out, err = _run(ws, "candidates", "accept", "all")
+    assert code == 1 and "autonomy 0 writes nothing" in err
+    assert not any(i in c for c in calls(ws) for i in ids)
+    assert writes(ws) == []
+    assert _cand(ws).get("applied", []) == []
+    assert all(ws.issues(SYS)[i]["status"] == "open" for i in ids)
+    assert all(ws.issues(SYS)[i]["labels"] == [CAND] for i in ids)
+
+
+def test_req140_b_level_1_accept_1_writes_only_the_first_batch_labels(cli):
+    ws = cli(1)
+    a, b, *_ = full_ranking(ws)
+    code, out, _ = _run(ws, "candidates", "accept", "1")
+    assert code == 0 and "1: applied" in out
+    assert writes(ws) == [["label", "add", a, "batch:one"]]
+    assert not any(b in c for c in calls(ws))
+    assert _cand(ws)["applied"] == ["batch:one"]
+
+
+def test_req140_b_level_1_before_accept_nothing_is_written(cli):
+    ws = cli(1)
+    ids = full_ranking(ws)
+    assert not any(i in c for c in calls(ws) for i in ids)
+    assert all(ws.issues(SYS)[i]["labels"] == [CAND] for i in ids)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda ws, i: ws.bd(SYS, "label", "add", i, "role:implementer"),
+        lambda ws, i: ws.bd(SYS, "label", "add", i, "needs-human"),
+        lambda ws, i: ws.bd(SYS, "close", i),
+        lambda ws, i: make_epic(ws, i),
+    ],
+    ids=["role", "needs-human", "closed", "epic"],
+)
+def test_req140_e_accept_skips_a_changed_candidate_and_exits_1(cli, change):
+    ws = cli(1)
+    a, *_ = full_ranking(ws)
+    change(ws, a)
+    ws.log.write_text("")
+    code, out, _ = _run(ws, "candidates", "accept", "1")
+    assert code == 1 and "1: skipped" in out
+    assert f"candidates: batch:one skipped: {a} is no longer an open candidate" in out
+    assert writes(ws) == []
+    assert _cand(ws).get("applied", []) == []
+
+
+def test_req140_e_where_naming_an_unconfigured_db_is_skipped_by_accept(cli):
+    ws = cli(1)
+    a, *_ = full_ranking(ws)
+    raw = _cand(ws)
+    raw["where"][a] = "nowhere"
+    _put(ws, raw)
+    _run(ws, "candidates")
+    ws.log.write_text("")
+    code, out, _ = _run(ws, "candidates", "accept", "1")
+    assert code == 1 and "1: skipped" in out
+    assert writes(ws) == []
+
+
+# ---- REQ-141 ----
+
+
+def test_req141_a_stale_removal_only_removes_batch_labels(env):
+    a = mk(env, "a")
+    old = mk(env, "old", (CAND, "batch:old", "security-sensitive", "docs"))
+    s = state(env, [{"name": "a", "candidates": [a]}])
+    env.log.write_text("")
+    apply(s, ["batch:a"], stale=True, path="level 2")
+    removed = [c for c in calls(env) if c[:2] == ["label", "remove"]]
+    assert removed == [["label", "remove", old, "batch:old"]]
+    assert sorted(issue(env, old)["labels"]) == ["docs", CAND, "security-sensitive"]
+
+
+def test_req141_a_batch_swap_removes_only_batch_labels(env):
+    a = mk(env, "a", (CAND, "batch:x", "needs-human-not", "keep"))
+    s = state(env, [{"name": "a", "candidates": [a]}])
+    apply(s, ["batch:a"], stale=False, path="accept")
+    removed = [c for c in calls(env) if c[:2] == ["label", "remove"]]
+    assert removed and all(c[3].startswith("batch:") for c in removed)
+    assert "keep" in issue(env, a)["labels"]
+
+
+def test_req141_b_split_creates_exactly_candidate_label_and_no_parent(env):
+    o = mk(env, "orig", **{"-d": "desc"})
+    s = state(env, hk=[{"type": "split", "ids": [o], "parts": ["p1", "p2"]}])
+    env.log.write_text("")
+    assert apply(s, ["hk:0"], stale=False, path="accept") == [("hk:0", "applied")]
+    creates = [c for c in calls(env) if c[0] == "create"]
+    assert len(creates) == 2
+    for c in creates:
+        assert c[c.index("-l") + 1] == CAND
+        assert "--parent" not in c and "--labels" not in c
+    no_role_writes(env)
+
+
+def test_req141_b_planted_role_part_is_not_reused(env):
+    o = mk(env, "orig")
+    marker = f"Split from {o} (candidate ranking {TID})"
+    planted = mk(env, "p1", (CAND, "role:implementer"), **{"-d": marker})
+    s = state(env, hk=[{"type": "split", "ids": [o], "parts": ["p1", "p2"]}])
+    apply(s, ["hk:0"], stale=False, path="accept")
+    same = [i for i in env.issues(DB).values() if i["title"] == "p1"]
+    assert len(same) == 2
+    assert issue(env, planted)["labels"] == [CAND, "role:implementer"]
+    assert (
+        "Split into " in issue(env, o)["close_reason"]
+        and planted not in (issue(env, o)["close_reason"])
+    )
+
+
+@pytest.mark.parametrize("part", ["-l role:x", "--labels=role:x", "-p0", "a\nb", "x" * 73])
+def test_req141_c_a_bad_stored_part_creates_nothing(env, part):
+    o = mk(env, "orig")
+    s = state(env, hk=[{"type": "split", "ids": [o], "parts": [part, "ok"]}])
+    env.log.write_text("")
+    [(_, out)] = apply(s, ["hk:0"], stale=False, path="accept")
+    assert out != "applied" and s["candidates"]["applied"] == []
+    for c in calls(env):
+        if c[0] == "create":
+            assert not c[1].startswith("-") and "role:" not in " ".join(c)
+    assert issue(env, o)["status"] == "open"
+
+
+@pytest.mark.parametrize("bad", ["-x", "--all", "-h", "a b", "x;y", "a\nb", "", "x" * 201])
+def test_req141_d_an_unusable_stored_id_reaches_no_bd_call(env, bad):
+    a = mk(env, "a")
+    s = state(
+        env,
+        [{"name": "y", "candidates": [bad]}],
+        hk=[
+            {"type": "close", "ids": [bad], "target": a},
+            {"type": "link", "ids": [a, bad]},
+            {"type": "merge", "ids": [bad], "target": a},
+            {"type": "merge", "ids": [a], "target": bad},
+        ],
+        where={bad: DB, a: DB},
+    )
+    env.log.write_text("")
+    keys = ["batch:y", *[f"hk:{i}" for i in range(4)]]
+    apply(s, keys, stale=False, path="accept")
+    for c in calls(env):
+        assert bad not in c or bad == "", c
+    assert writes(env) == []
+
+
+def test_req141_d_a_split_whose_stored_id_was_dropped_is_not_applied_and_does_not_crash(env):
+    a = mk(env, "a")
+    s = state(
+        env,
+        [{"name": "y", "candidates": [a]}],
+        hk=[{"type": "split", "ids": ["-x"], "parts": ["p1", "p2"]}],
+        where={"-x": DB, a: DB},
+    )
+    env.log.write_text("")
+    got = apply(s, ["hk:0", "batch:y"], stale=False, path="accept")
+    assert got[0][1] != "applied" and got[1] == ("batch:y", "applied")
+    assert not any("-x" in c for c in calls(env))
+    assert [c for c in calls(env) if c[0] == "create"] == []
+
+
+def test_req141_e_full_accept_all_free_text_starts_with_fixed_text(cli):
+    ws = cli(1)
+    ids = full_ranking(ws)
+    code, out, _ = _run(ws, "candidates", "accept", "all")
+    assert code == 0 and out.count(": applied") == 6, out
+    reasons = flag_values(ws, "--reason", "-r")
+    notes = flag_values(ws, "--append-notes")
+    descs = [
+        c[c.index("-d") + 1] if "-d" in c else c[c.index("--description") + 1]
+        for c in calls(ws)
+        if c[0] == "create" and ("-d" in c or "--description" in c)
+    ]
+    assert len(reasons) == 3 and len(notes) == 3 and len(descs) == 2
+    assert all(r.startswith(FIXED_REASONS) for r in reasons), reasons
+    assert all(n.startswith(FIXED_NOTES) for n in notes), notes
+    assert all(d.startswith("Split from ") for d in descs), descs
+    assert ids  # every id was a real candidate
+    no_role_writes(ws)
+
+
+def test_req141_f_full_accept_all_log_has_no_role_write(cli):
+    ws = cli(2)
+    full_ranking(ws)
+    code, _, _ = _run(ws, "candidates", "accept", "all")
+    assert code == 0
+    assert any(c[0] == "create" for c in calls(ws))
+    no_role_writes(ws)
+    for i in ws.issues(SYS).values():
+        if "Split from" in (i.get("description") or ""):
+            assert i["labels"] == [CAND]
+
+
+# ---- REQ-142 ----
+
+
+def test_req142_a_accept_twice_makes_no_second_write(cli):
+    ws = cli(1)
+    full_ranking(ws)
+    assert _run(ws, "candidates", "accept", "1")[1].count("1: applied") == 1
+    ws.log.write_text("")
+    code, out, _ = _run(ws, "candidates", "accept", "1")
+    assert code == 0 and "1: already applied" in out and "applied (" not in out
+    assert writes(ws) == []
+    code, out, _ = _run(ws, "candidates", "accept", "all")
+    assert code == 0 and "1: already applied" in out and "2: applied" in out
+
+
+def test_req142_a_key_is_recorded_only_after_all_writes_of_the_key(env, monkeypatch):
+    a, b = mk(env, "a"), mk(env, "b")
+    s = state(env, [{"name": "z", "candidates": [a, b]}])
+    monkeypatch.setenv("FAKE_BD_FAIL", f"label add {b}")
+    [(_, out)] = apply(s, ["batch:z"], stale=False, path="accept")
+    assert out.startswith("failed") and s["candidates"]["applied"] == []
+    monkeypatch.delenv("FAKE_BD_FAIL")
+    assert apply(s, ["batch:z"], stale=False, path="accept") == [("batch:z", "applied")]
+    assert s["candidates"]["applied"] == ["batch:z"]
+    assert sorted(issue(env, b)["labels"]) == ["batch:z", CAND]
+    adds = [c for c in calls(env) if c[:2] == ["label", "add"] and c[2] == a]
+    assert len(adds) == 1
+
+
+def test_req142_b_an_already_labelled_candidate_gets_no_label_add(env):
+    a = mk(env, "a", (CAND, "batch:z"))
+    s = state(env, [{"name": "z", "candidates": [a]}])
+    env.log.write_text("")
+    assert apply(s, ["batch:z"], stale=False, path="accept") == [("batch:z", "applied")]
+    assert [c for c in calls(env) if c[0] == "label"] == []
+
+
+def test_req142_c_notes_are_appended_before_the_close(env, monkeypatch):
+    t, d = mk(env, "target"), mk(env, "dup")
+    s = state(env, hk=[{"type": "merge", "ids": [d], "target": t}])
+    env.log.write_text("")
+    apply(s, ["hk:0"], stale=False, path="accept")
+    cs = calls(env)
+    i_app = next(i for i, c in enumerate(cs) if "--append-notes" in c)
+    i_close = next(i for i, c in enumerate(cs) if c[0] == "close")
+    assert i_app < i_close
+
+
+def test_req142_c_a_second_run_after_a_failed_close_appends_nothing(env, monkeypatch):
+    t, d = mk(env, "target"), mk(env, "dup")
+    s = state(env, hk=[{"type": "merge", "ids": [d], "target": t}])
+    monkeypatch.setenv("FAKE_BD_FAIL", f"close {d}")
+    apply(s, ["hk:0"], stale=False, path="accept")
+    monkeypatch.delenv("FAKE_BD_FAIL")
+    env.log.write_text("")
+    assert apply(s, ["hk:0"], stale=False, path="accept") == [("hk:0", "applied")]
+    assert [c for c in calls(env) if "--append-notes" in c] == []
+
+
+def test_req142_d_a_failed_split_close_then_a_rerun_reuses_the_parts(env, monkeypatch):
+    o = mk(env, "orig", **{"-d": "desc"})
+    s = state(env, hk=[{"type": "split", "ids": [o], "parts": ["q1", "q2"]}])
+    monkeypatch.setenv("FAKE_BD_FAIL", f"close {o}")
+    apply(s, ["hk:0"], stale=False, path="accept")
+    monkeypatch.delenv("FAKE_BD_FAIL")
+    env.log.write_text("")
+    assert apply(s, ["hk:0"], stale=False, path="accept") == [("hk:0", "applied")]
+    assert [c for c in calls(env) if c[0] == "create"] == []
+    titles = [i["title"] for i in env.issues(DB).values()]
+    assert titles.count("q1") == 1 and titles.count("q2") == 1
+
+
+def test_req142_e_failing_label_add_exits_1_and_the_next_key_is_applied(cli, monkeypatch):
+    ws = cli(1)
+    a, b, *_ = full_ranking(ws)
+    monkeypatch.setenv("FAKE_BD_FAIL", f"label add {a}")
+    code, out, _ = _run(ws, "candidates", "accept", "1", "2")
+    assert code == 1
+    assert "1: failed (" in out and "2: applied" in out
+    assert "candidates: batch:one failed: " in out
+    assert _cand(ws)["applied"] == ["batch:two"]
+    assert "batch:two" in ws.issues(SYS)[b]["labels"]
+
+
+# ---- REQ-148 ----
+
+
+def test_req148_a_accept_logs_one_applied_line_per_key_with_path_and_ticket(cli):
+    ws = cli(1)
+    full_ranking(ws)
+    code, out, _ = _run(ws, "candidates", "accept", "1", "2", "3")
+    assert code == 0
+    for k in ("batch:one", "batch:two", "hk:0"):
+        assert out.count(f"candidates: {k} applied (accept, ranking {TID})") == 1, out
+    assert out.count(" applied (") == 3
+
+
+def test_req148_b_a_skipped_and_a_failed_key_are_logged_with_their_key(env, monkeypatch, capsys):
+    a, b, c = mk(env, "a"), mk(env, "b"), mk(env, "c")
+    env.bd(DB, "close", c)
+    s = state(
+        env,
+        [{"name": "one", "candidates": [a]}, {"name": "gone", "candidates": [c]}],
+        [{"type": "link", "ids": [a, b]}],
+    )
+    monkeypatch.setenv("FAKE_BD_FAIL", "dep add")
+    got = apply(s, ["batch:gone", "hk:0", "batch:one"], stale=False, path="accept")
+    assert [o.split(" ")[0] for _, o in got] == ["skipped", "failed", "applied"]
+    out = capsys.readouterr().out
+    assert f"candidates: batch:gone skipped: {c} is no longer an open candidate" in out
+    assert "candidates: hk:0 failed: " in out
+    assert f"candidates: batch:one applied (accept, ranking {TID})" in out
+
+
+def test_req148_c_every_close_reason_and_note_names_the_ranking(cli):
+    ws = cli(1)
+    full_ranking(ws)
+    code, _, _ = _run(ws, "candidates", "accept", "all")
+    assert code == 0
+    texts = flag_values(ws, "--reason", "--append-notes")
+    assert len(texts) >= 5
+    for t in texts:
+        assert f"candidate ranking {TID}" in t, t
+
+
+def test_req148_d_applied_ticket_and_at_stay_after_accept(cli):
+    ws = cli(1)
+    full_ranking(ws)
+    before = _cand(ws)
+    assert _run(ws, "candidates", "accept", "all")[0] == 0
+    after = _cand(ws)
+    assert after["applied"] == ["batch:one", "batch:two", "hk:0", "hk:1", "hk:2", "hk:3"]
+    assert after["ticket"] == before["ticket"] == TID and after["at"] == before["at"]
+    assert _run(ws, "candidates", "accept", "all")[0] == 0
+    assert _cand(ws)["applied"] == after["applied"]
 
 
 FORGED = ("--all", "-x", "role:x", "rm -rf", "x-1", "nope")

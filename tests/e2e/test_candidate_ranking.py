@@ -475,6 +475,172 @@ def test_a_failing_create_does_not_stop_the_pass_or_repeat(workspace, monkeypatc
     assert _ranking_tickets(ws) == []
 
 
+# ---- REQ-140 (b)-(d), REQ-142 (a), REQ-148 (a), (d): writes per autonomy level ----
+
+BD_READS = {"list", "show", "ready", "version", "comments", "memories", "config", "blocked"}
+FIXED_FIRST = ("batch:",)
+
+
+def _level_ws(workspace, monkeypatch, tmp_path, autonomy):
+    ws = workspace(extra_roles=RANK_ROLE + CANDIDATES_CFG.format(n=autonomy))
+    monkeypatch.setenv("FAKE_BD_LOG", str(tmp_path / "bd.log"))
+    ws.bdlog = tmp_path / "bd.log"
+    return ws
+
+
+def _new(ws, title, labels="openspec-candidate"):
+    return ws.bd(SYS, "create", title, "-t", "task", "-l", labels, "-d", f"body {title}")["id"]
+
+
+def _plan(ws, tmp_path, monkeypatch, name="plan.json"):
+    """Three candidates, one carrying a stale batch label, and a result with every proposal."""
+    a, b, c = _new(ws, "A"), _new(ws, "B"), _new(ws, "C", "openspec-candidate,batch:stale")
+    d = _new(ws, "D")
+    f = tmp_path / name
+    f.write_text(
+        json.dumps(
+            {
+                "status": "done",
+                "summary": "plan",
+                "batches": [
+                    {
+                        "name": "one",
+                        "candidates": [a, b],
+                        "size": "S",
+                        "blocked_by": [],
+                        "reason": "r",
+                    }
+                ],
+                "housekeeping": [
+                    {"type": "link", "ids": [a, b], "reason": "related"},
+                    {"type": "close", "ids": [d], "target": a, "reason": "covered"},
+                ],
+            }
+        )
+    )
+    monkeypatch.setenv("FAKE_RANK_RESULT", str(f))
+    return a, b, c, d
+
+
+def _bd_calls(ws):
+    if not ws.bdlog.exists():
+        return []
+    return [json.loads(x)["argv"] for x in ws.bdlog.read_text(encoding="utf-8").splitlines()]
+
+
+def _cand_writes(ws, ids):
+    return [a for a in _bd_calls(ws) if a and a[0] not in BD_READS and any(i in a for i in ids)]
+
+
+def test_req140_b_level_1_ranking_with_proposals_writes_nothing_until_accept(
+    workspace, monkeypatch, tmp_path
+):
+    ws = _level_ws(workspace, monkeypatch, tmp_path, 1)
+    ids = _plan(ws, tmp_path, monkeypatch)
+    _rank_ticket(ws)
+    ws.bdlog.write_text("")
+    out = ws.orch("run", "--once")
+    assert "rank done, 1 batches, 2 proposals" in out
+    assert _cand_writes(ws, ids) == []
+    assert ws.issues(SYS)[ids[0]]["labels"] == ["openspec-candidate"]
+    assert ws.issues(SYS)[ids[3]]["status"] == "open"
+    assert _state(ws)["candidates"].get("applied", []) == []
+
+
+def test_req140_c_level_2_writes_only_batch_labels_and_related_links(
+    workspace, monkeypatch, tmp_path
+):
+    ws = _level_ws(workspace, monkeypatch, tmp_path, 2)
+    a, b, c, d = _plan(ws, tmp_path, monkeypatch)
+    tid = _rank_ticket(ws)
+    ws.bdlog.write_text("")
+    out = ws.orch("run", "--once")
+    assert ws.issues(SYS)[tid]["status"] == "closed"
+    writes = _cand_writes(ws, (a, b, c, d))
+    assert writes, _bd_calls(ws)
+    for w in writes:
+        ok = (
+            w[:2] == ["label", "add"]
+            and w[3].startswith("batch:")
+            or w[:2] == ["label", "remove"]
+            and w[3].startswith("batch:")
+            or w[:2] == ["dep", "add"]
+            and w[-2:] == ["--type", "related"]
+        )
+        assert ok, w
+    assert ["label", "add", a, "batch:one"] in writes and ["label", "add", b, "batch:one"] in writes
+    assert ["label", "remove", c, "batch:stale"] in writes
+    assert ["dep", "add", a, b, "--type", "related"] in writes
+    # the close waits for `accept`
+    assert ws.issues(SYS)[d]["status"] == "open"
+    assert _state(ws)["candidates"]["applied"] == ["batch:one", "hk:0"]
+    for line in (
+        f"candidates: batch:one applied (level 2, ranking {tid})",
+        f"candidates: hk:0 applied (level 2, ranking {tid})",
+    ):
+        assert out.count(line) == 1, out
+    assert "hk:1 applied" not in out
+
+
+def test_req140_d_autonomy_2_to_0_by_reload_writes_nothing_on_the_next_ranking(
+    workspace, monkeypatch, tmp_path
+):
+    ws = _level_ws(workspace, monkeypatch, tmp_path, 2)
+    a, b, c, d = _plan(ws, tmp_path, monkeypatch)
+    _rank_ticket(ws)
+    ws.orch("run", "--once")
+    assert "batch:one" in ws.issues(SYS)[a]["labels"]
+    toml = ws.sys / "orch.toml"
+    toml.write_text(toml.read_text().replace("autonomy = 2", "autonomy = 0"))
+    fresh = _new(ws, "Fresh")
+    second = _rank_ticket(ws)
+    ws.bdlog.write_text("")
+    out = ws.orch("run", "--once")
+    assert ws.issues(SYS)[second]["status"] == "closed" and "rank done" in out
+    assert _cand_writes(ws, (a, b, c, d, fresh)) == []
+    assert ws.issues(SYS)[fresh]["labels"] == ["openspec-candidate"]
+    assert "(level 2" not in out
+
+
+def test_req142_a_a_new_ranking_resets_applied(workspace, monkeypatch, tmp_path):
+    ws = _level_ws(workspace, monkeypatch, tmp_path, 2)
+    _plan(ws, tmp_path, monkeypatch)
+    _rank_ticket(ws)
+    ws.orch("run", "--once")
+    assert _state(ws)["candidates"]["applied"] == ["batch:one", "hk:0"]
+    toml = ws.sys / "orch.toml"
+    toml.write_text(toml.read_text().replace("autonomy = 2", "autonomy = 1"))
+    _rank_ticket(ws)
+    ws.orch("run", "--once")
+    assert _state(ws)["candidates"]["applied"] == []
+
+
+def test_req148_d_level_2_keeps_applied_ticket_and_at_in_the_entry(
+    workspace, monkeypatch, tmp_path
+):
+    ws = _level_ws(workspace, monkeypatch, tmp_path, 2)
+    _plan(ws, tmp_path, monkeypatch)
+    tid = _rank_ticket(ws)
+    ws.orch("run", "--once")
+    c = _state(ws)["candidates"]
+    assert c["ticket"] == tid and c["at"] and c["applied"] == ["batch:one", "hk:0"]
+    ws.orch("run", "--once")
+    assert _state(ws)["candidates"]["applied"] == ["batch:one", "hk:0"]
+    assert _state(ws)["candidates"]["ticket"] == tid
+
+
+def test_req148_a_level_2_logs_a_failed_key_with_its_key(workspace, monkeypatch, tmp_path):
+    ws = _level_ws(workspace, monkeypatch, tmp_path, 2)
+    a, b, c, d = _plan(ws, tmp_path, monkeypatch)
+    tid = _rank_ticket(ws)
+    monkeypatch.setenv("FAKE_BD_FAIL", "dep add")
+    out = ws.orch("run", "--once")
+    assert f"candidates: batch:one applied (level 2, ranking {tid})" in out
+    assert "candidates: hk:0 link" in out and "failed" in out
+    assert ws.issues(SYS)[tid]["status"] == "closed"
+    assert _state(ws)["candidates"]["applied"] == ["batch:one"]
+
+
 # ---- REQ-145 (a), (c), (e) ----
 
 
