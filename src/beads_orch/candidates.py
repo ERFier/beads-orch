@@ -7,7 +7,9 @@ import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
+from .approval import clean
 from .config import all_dbs
+from .flow import one_line
 from .util import log
 
 LABEL = "openspec-candidate"
@@ -270,3 +272,134 @@ def store(s: dict, db: str, tid: str, ranking: Ranking, now: datetime) -> list[s
         if p not in names
     ]
     return lines
+
+
+_UNKNOWN_MAX = 20
+_BLOCKED_MAX = 20
+_TOP_KEYS = ("status", "batches", "housekeeping", "summary")
+_BATCH_KEYS = ("name", "size", "candidates", "blocked_by", "reason")
+
+
+def _t(x: object) -> str:
+    return one_line(clean(str(x)), 80)
+
+
+def _reason(x: object) -> str:
+    if not isinstance(x, str):
+        return ""
+    text = clean(x).replace("\n", " ")
+    return text if len(text) <= REASON_MAX else text[: REASON_MAX - 1] + "…"
+
+
+class _Unknown:
+    """Shared counter of unknown fields: the first 20 get a line, the rest are counted."""
+
+    def __init__(self, msgs: list[str]) -> None:
+        self.msgs = msgs
+        self.lines = 0
+        self.more = 0
+
+    def check(self, obj: dict, known: tuple[str, ...], path: str) -> None:
+        for k in obj:
+            if k in known:
+                continue
+            if self.lines < _UNKNOWN_MAX:
+                self.lines += 1
+                self.msgs.append(f"ignored unknown field {path}{_t(k)}")
+            else:
+                self.more += 1
+
+
+def _proposals(v: object, where: dict[str, str], msgs: list[str], unknown: _Unknown) -> list[dict]:
+    return []  # the housekeeping rules are filled in by beads-orch-4r02.15
+
+
+def _blocked_by(v: object, name: str, msgs: list[str]) -> list[str]:
+    out: list[str] = []
+    for j, x in enumerate(v if isinstance(v, list) else [], 1):
+        if not id_ok(x):
+            msgs.append(f"dropped blocked_by entry #{j} of batch {name}: not a ticket id")
+        elif len(out) < _BLOCKED_MAX:
+            out.append(x)
+    return out
+
+
+def _batch(
+    k: int,
+    b: object,
+    where: dict[str, str],
+    taken: dict[str, str],
+    names: set[str],
+    msgs: list[str],
+    unknown: _Unknown,
+) -> dict | None:
+    if not isinstance(b, dict):
+        msgs.append(f"dropped batch #{k}: not an object")
+        return None
+    name = b.get("name")
+    if not (isinstance(name, str) and NAME_RE.fullmatch(name)):
+        msgs.append(
+            f"dropped batch #{k}: name must match [a-z0-9][a-z0-9-]{{0,39}}, got {_t(name)}"
+        )
+        return None
+    if name in names:
+        msgs.append(f"dropped batch {name}: duplicate name")
+        return None
+    if b.get("size") not in SIZES:
+        msgs.append(f"dropped batch {name}: size must be S, M or L")
+        return None
+    ids: list[str] = []
+    raw = b.get("candidates")
+    for x in raw if isinstance(raw, list) else []:
+        if not isinstance(x, str) or x not in where:
+            msgs.append(f"dropped id {_t(x)} from batch {name}: not an open candidate")
+        elif x in taken:
+            msgs.append(f"dropped id {x} from batch {name}: already in batch {taken[x]}")
+        elif x not in ids and len(ids) < MAX_IDS:
+            ids.append(x)
+    if not ids:
+        msgs.append(f"dropped batch {name}: no valid candidate")
+        return None
+    unknown.check(b, _BATCH_KEYS, f"batches[{k - 1}].")
+    return {
+        "name": name,
+        "candidates": ids,
+        "size": b["size"],
+        "blocked_by": _blocked_by(b.get("blocked_by"), name, msgs),
+        "reason": _reason(b.get("reason")),
+    }
+
+
+def validate(res: object, inp: RankInput) -> tuple[Ranking | None, list[str]]:
+    """Keep the valid part of a ranking result (ADR-0025 Decision 4); pure, no I/O, no clock."""
+    msgs: list[str] = []
+    if not isinstance(res, dict) or res.get("status") != "done":
+        return None, msgs
+    unknown = _Unknown(msgs)
+    unknown.check(res, _TOP_KEYS, "")
+    where = open_where(inp)
+    raw = res.get("batches")
+    raw = raw if isinstance(raw, list) else []
+    batches: list[dict] = []
+    taken: dict[str, str] = {}
+    names: set[str] = set()
+    for k, b in enumerate(raw[:MAX_BATCHES], 1):
+        kept = _batch(k, b, where, taken, names, msgs, unknown)
+        if kept is None:
+            continue
+        batches.append(kept)
+        names.add(kept["name"])
+        taken.update({x: kept["name"] for x in kept["candidates"]})
+    if len(raw) > MAX_BATCHES:
+        msgs.append(f"dropped {len(raw) - MAX_BATCHES} batches beyond {MAX_BATCHES}")
+    housekeeping = _proposals(res.get("housekeeping"), where, msgs, unknown)
+    if unknown.more:
+        msgs.append(f"ignored {unknown.more} more unknown fields")
+    if not batches:
+        return None, msgs
+    used = set(taken)
+    for p in housekeeping:
+        used.update(x for x in p.get("ids", []) if x in where)
+        if p.get("target") in where:
+            used.add(p["target"])
+    return Ranking(batches, housekeeping, {x: where[x] for x in sorted(used)}), msgs
