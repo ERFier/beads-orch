@@ -174,3 +174,27 @@ def test_state_without_candidates_loads_and_saves(st):
     disk = json.loads((st / "state.json").read_text(encoding="utf-8"))
     assert disk["tickets"] == {"k": {"v": 1}}
     assert not disk.get("candidates")
+
+
+def test_req146_c_target_ticket_db_must_be_valid(monkeypatch):
+    raw = {
+        "db": "nope",
+        "ticket": "-h",
+        "housekeeping": [{"type": "merge", "ids": ["x-1"], "target": "--all"}],
+        "shown": {"ticket": "-h", "keys": []},
+        "previous": {"ticket": "-h", "batches": []},
+    }
+    e = cand.entry({"candidates": raw})
+    assert e["db"] is None and e["ticket"] is None
+    assert e["housekeeping"][0]["target"] is None
+    assert e["shown"] is None and e["previous"]["ticket"] is None
+
+
+def test_req146_a_version_true_and_unloaded_config(monkeypatch):
+    assert cand.entry({"candidates": {"v": True, "pinned": ["a"]}})["pinned"] == []
+
+    def boom():
+        raise AttributeError("system")
+
+    monkeypatch.setattr(cand, "all_dbs", boom)
+    assert cand.entry({"candidates": {"db": "x", "where": {"x-1": "x"}}})["where"] == {}

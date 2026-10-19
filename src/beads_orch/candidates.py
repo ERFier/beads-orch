@@ -81,6 +81,10 @@ def _str_or_none(v: object) -> str | None:
     return v if isinstance(v, str) else None
 
 
+def _id_or_none(v: object) -> str | None:
+    return v if id_ok(v) else None
+
+
 def _batches(v: object) -> list[dict]:
     out = []
     for b in v if isinstance(v, list) else []:
@@ -115,7 +119,7 @@ def _housekeeping(v: object) -> list[dict]:
             {
                 "type": p["type"],
                 "ids": _ids(p["ids"]),
-                "target": _str_or_none(p.get("target")),
+                "target": p.get("target") if id_ok(p.get("target")) else None,
                 "parts": [x for x in parts if isinstance(x, str)]
                 if isinstance(parts, list)
                 else None,
@@ -134,13 +138,13 @@ def _previous(v: object) -> dict | None:
             batches.append({"name": b["name"], "candidates": _ids(b.get("candidates"))})
     return {
         "at": _str_or_none(v.get("at")),
-        "ticket": _str_or_none(v.get("ticket")),
+        "ticket": _id_or_none(v.get("ticket")),
         "batches": batches,
     }
 
 
 def _shown(v: object) -> dict | None:
-    if not isinstance(v, dict) or not isinstance(v.get("ticket"), str):
+    if not isinstance(v, dict) or not id_ok(v.get("ticket")):
         return None
     keys = v.get("keys")
     return {
@@ -167,20 +171,23 @@ def entry(s: object) -> dict:
     raw = s.get("candidates") if isinstance(s, dict) else None
     if not isinstance(raw, dict):
         raw = {}
-    if "v" in raw and raw["v"] != 1:
+    if "v" in raw and (type(raw["v"]) is not int or raw["v"] != 1):
         key = repr(raw["v"])
         if key not in _warned_versions:
             _warned_versions.add(key)
             log(f"state: candidates entry of version {raw['v']} ignored")
         raw = {}
-    dbs = list(all_dbs())
+    try:
+        dbs = list(all_dbs())
+    except AttributeError:  # config not loaded yet: no database is known
+        dbs = []
     where = raw.get("where")
     pinned, applied, seen = raw.get("pinned"), raw.get("applied"), raw.get("done_seen")
     return {
         "v": 1,
         "at": _str_or_none(raw.get("at")),
-        "db": _str_or_none(raw.get("db")),
-        "ticket": _str_or_none(raw.get("ticket")),
+        "db": raw.get("db") if raw.get("db") in dbs else None,
+        "ticket": _id_or_none(raw.get("ticket")),
         "requested_at": _str_or_none(raw.get("requested_at")),
         "batches": _batches(raw.get("batches")),
         "housekeeping": _housekeeping(raw.get("housekeeping")),
