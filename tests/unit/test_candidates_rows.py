@@ -84,3 +84,62 @@ def test_req144_c_housekeeping_rows_and_applied():
 def test_req144_c_missing_pinned():
     e = _e([_b("a")], pinned=["old", "a", "gone"])
     assert cand.missing_pinned(e) == ["old", "gone"]
+
+
+# --- REQ-144 (b) store and validate leave the human order alone; REQ-147 (c) log text ---
+
+
+def _validated(**top):
+    from beads_orch.candidates import RankInput, validate
+
+    inp = RankInput({"candidates": [{"id": "x-1", "db": "x"}], "omitted": []})
+    res = {"status": "done", "batches": [_b("a", "x-1")], **top}
+    ranking, msgs = validate(res, inp)
+    assert ranking is not None
+    return ranking, msgs
+
+
+def test_req144_b_result_pinned_empty_leaves_pinned_and_expedited_unchanged(monkeypatch):
+    from datetime import UTC, datetime
+
+    monkeypatch.setattr(cand, "all_dbs", lambda: ["x"])
+    ranking, msgs = _validated(pinned=[], expedited=[{"db": "x", "kind": "ticket", "id": "x-1"}])
+    assert "ignored unknown field pinned" in msgs
+    assert "ignored unknown field expedited" in msgs
+    s = {"candidates": {"pinned": ["a"]}, "expedited": [_t("x-9")]}
+    cand.store(s, "x", "x-9", ranking, datetime(2026, 1, 1, tzinfo=UTC))
+    assert s["candidates"]["pinned"] == ["a"]
+    assert s["expedited"] == [_t("x-9")]
+    assert not hasattr(ranking, "pinned") and not hasattr(ranking, "expedited")
+
+
+def test_req144_b_result_naming_new_pins_does_not_add_any(monkeypatch):
+    from datetime import UTC, datetime
+
+    monkeypatch.setattr(cand, "all_dbs", lambda: ["x"])
+    ranking, _ = _validated(pinned=["a"])
+    s: dict = {}
+    cand.store(s, "x", "x-9", ranking, datetime(2026, 1, 1, tzinfo=UTC))
+    assert cand.entry(s)["pinned"] == []
+
+
+def test_req147_c_dropped_batch_name_with_escape_is_cleaned_and_cut_in_the_log_text():
+    from beads_orch.candidates import RankInput, validate
+
+    inp = RankInput({"candidates": [{"id": "x-1", "db": "x"}], "omitted": []})
+    name = "\x1b[31m" + "N" * 300
+    ranking, msgs = validate({"status": "done", "batches": [_b(name, "x-1"), _b("ok", "x-1")]}, inp)
+    assert ranking is not None and [b["name"] for b in ranking.batches] == ["ok"]
+    assert msgs
+    for m in msgs:
+        assert "\x1b" not in m and "\n" not in m
+    dropped = msgs[0]
+    assert "?" in dropped
+    assert len(dropped.split("got ", 1)[1]) <= 80
+
+
+def test_req147_c_unknown_field_name_with_escape_is_cleaned_and_cut():
+    _, msgs = _validated(**{"\x1b]52;c;" + "k" * 300 + "\x07": 1})
+    (m,) = [x for x in msgs if x.startswith("ignored unknown field")]
+    assert "\x1b" not in m and "\x07" not in m
+    assert len(m.split("field ", 1)[1]) <= 80
