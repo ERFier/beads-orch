@@ -666,6 +666,14 @@ def process_rank(db, i, role, rc, s):
     for line in candidates.store(s, db, tid, ranking, now):
         log(line)
     save_state(s)
+    if C.candidates["autonomy"] == 2:
+        try:
+            candidates.apply(
+                s, candidates.auto_keys(candidates.entry(s)), stale=True, path="level 2"
+            )
+        except Exception as e:  # noqa: BLE001 - never fails the run
+            log(f"candidates: level-2 apply failed: {type(e).__name__}")
+        save_state(s)
     n, m = len(ranking.batches), len(ranking.housekeeping)
     try:
         bd_close(db, tid, f"Ranked: {n} batches, {m} housekeeping proposals")
