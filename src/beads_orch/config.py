@@ -29,6 +29,16 @@ PIPELINE_PLACEHOLDERS: dict[str, tuple[str, ...]] = {
     "version_command": ("change", "repo"),
     "validate_command": ("change",),
 }
+PIPELINE_DEFAULTS: dict = {
+    "release_branch": "main",
+    "validate_command": "openspec validate {change} --strict",
+    "propose_role": "propose",
+    "commands": {},
+    "human": {},
+}
+STEP_NAME_RE = re.compile(r"[a-z][a-z0-9-]{0,39}(:[a-z0-9][a-z0-9_-]{0,39})?")
+PIPELINE_NAME_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,39}")
+BRANCH_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,99}")
 CANDIDATES_DEFAULTS: dict = {
     "role": "rank",
     "autonomy": 0,
@@ -126,7 +136,10 @@ class Config:
         self.notify = data.get("notify", {})
         self.plugins = data.get("plugins", {})
         self.system = self.workspace["system_repo"]
-        _check_candidates(data.get("candidates"), self.roles, self.repos, self.system)
+        self.pipelines = _check_pipelines(self.repos, self.roles)
+        _check_candidates(
+            data.get("candidates"), self.roles, self.repos, self.system, self.pipelines
+        )
         self.candidates = {**CANDIDATES_DEFAULTS, **(data.get("candidates") or {})}
         _check_workspace_structure(self.system, self.repos)
         ws = self.workspace
@@ -327,7 +340,99 @@ def _check_placeholders(where: str, key: str, template: str, allowed: tuple[str,
             raise ConfigError(f"{where} {key}: unknown placeholder {{{name}}}; allowed: {names}")
 
 
-def _check_candidates(table: object, roles: dict, repos: dict, system: str) -> None:
+def _check_pipelines(repos: dict, roles: dict) -> dict[str, dict]:
+    """Validate `[repos.<db>.pipeline]` strictly (ADR-0026 Decision 4); defaults filled in."""
+    out: dict[str, dict] = {}
+    for db, repo in repos.items():
+        if isinstance(repo, dict) and "pipeline" in repo:
+            out[db] = _check_pipeline_table(db, repo, roles)
+    return out
+
+
+def _check_pipeline_table(db: str, repo: dict, roles: dict) -> dict:
+    where = f"orch.toml: [repos.{db}.pipeline]"
+    table = repo["pipeline"]
+    if not isinstance(table, dict):
+        raise ConfigError(f"{where} must be a table, got {table!r}")
+    known = (
+        "commands",
+        "human",
+        "propose_role",
+        "release_branch",
+        "steps",
+        "timeout_s",
+        "validate_command",
+        "version_command",
+    )
+    for k in table:
+        if k not in known:
+            raise ConfigError(f"{where} unknown key {k!r}; known: {', '.join(known)}")
+    steps = table.get("steps")
+    if not isinstance(steps, list) or not steps or not all(isinstance(x, str) for x in steps):
+        raise ConfigError(f"{where} steps must be a non-empty list of step names, got {steps!r}")
+    cmds = table.get("commands", {})
+    if not isinstance(cmds, dict):
+        raise ConfigError(f"{where} commands must be a table, got {cmds!r}")
+    for name, v in cmds.items():
+        if not PIPELINE_NAME_RE.fullmatch(name):
+            raise ConfigError(f"{where} commands: bad name {name!r}")
+        if not isinstance(v, str) or not v:
+            raise ConfigError(f"{where} commands.{name} must be a non-empty string, got {v!r}")
+        _check_placeholders(where, f"commands.{name}", v, PIPELINE_PLACEHOLDERS["commands"])
+    human = table.get("human", {})
+    if not isinstance(human, dict):
+        raise ConfigError(f"{where} human must be a table, got {human!r}")
+    for name, v in human.items():
+        if not PIPELINE_NAME_RE.fullmatch(name):
+            raise ConfigError(f"{where} human: bad name {name!r}")
+        if not isinstance(v, str):
+            raise ConfigError(f"{where} human.{name} must be a string, got {v!r}")
+    seen: list[str] = []
+    for step in steps:
+        if not STEP_NAME_RE.fullmatch(step):
+            raise ConfigError(f"{where} steps: bad step name {step!r}")
+        if step in seen:
+            raise ConfigError(f"{where} steps: step {step!r} appears twice")
+        if step.startswith("command:") and step[8:] not in cmds:
+            raise ConfigError(
+                f"{where} steps: step {step!r} has no command; add {step[8:]} = "
+                f'"..." to [repos.{db}.pipeline.commands]'
+            )
+        if step in ("approve-proposal", "plan") and "propose" not in seen:
+            raise ConfigError(f"{where} steps: step {step!r} needs a propose step before it")
+        seen.append(step)
+    rb = table.get("release_branch", PIPELINE_DEFAULTS["release_branch"])
+    if "release_branch" in table and (not isinstance(rb, str) or not BRANCH_RE.fullmatch(rb)):
+        raise ConfigError(f"{where} release_branch must be a branch name, got {rb!r}")
+    if "release" in steps and rb == repo.get("base_branch", "main"):
+        raise ConfigError(f"{where} release_branch {rb!r} must differ from base_branch")
+    for key in ("version_command", "validate_command"):
+        if key in table:
+            v = table[key]
+            if not isinstance(v, str) or not v:
+                raise ConfigError(f"{where} {key} must be a non-empty string, got {v!r}")
+            _check_placeholders(where, key, v, PIPELINE_PLACEHOLDERS[key])
+    if "propose" in steps:
+        pr = table.get("propose_role", PIPELINE_DEFAULTS["propose_role"])
+        level = repo.get("level", "repo")
+        rc = roles.get(pr) if isinstance(pr, str) else None
+        if not (isinstance(rc, dict) and rc.get("kind") == "work" and rc.get("level") == level):
+            raise ConfigError(
+                f'{where} propose_role {pr!r} must name a [roles.*] with kind = "work" '
+                f"and level {level!r}"
+            )
+    if "timeout_s" in table and not _is_int(table["timeout_s"], 1):
+        raise ConfigError(f"{where} timeout_s must be an integer >= 1, got {table['timeout_s']!r}")
+    merged = {**PIPELINE_DEFAULTS, **table}
+    merged["steps"] = list(steps)
+    merged["commands"] = dict(cmds)
+    merged["human"] = dict(human)
+    return merged
+
+
+def _check_candidates(
+    table: object, roles: dict, repos: dict, system: str, pipelines: dict[str, dict]
+) -> None:
     """Validate the optional [candidates] table (ADR-0025 Decision 10)."""
     if table is None:
         return
@@ -357,13 +462,13 @@ def _check_candidates(table: object, roles: dict, repos: dict, system: str) -> N
         )
     if "autonomy" in table:
         a = table["autonomy"]
-        if a == 3 and isinstance(a, int) and not isinstance(a, bool):
+        if not (_is_int(a, 0) and a <= 3):
+            raise ConfigError(f"{where} autonomy must be 0, 1, 2 or 3, got {a!r}")
+        if a == 3 and not any("propose" in p["steps"] for p in pipelines.values()):
             raise ConfigError(
-                f"{where} autonomy = 3 needs the change pipeline (beads-orch-m62), which this "
-                "version does not have; use 0, 1 or 2"
+                f"{where} autonomy = 3 needs the change pipeline: add a propose step to a "
+                "[repos.<db>.pipeline]; use 0, 1 or 2 otherwise"
             )
-        if not (_is_int(a, 0) and a <= 2):
-            raise ConfigError(f"{where} autonomy must be 0, 1 or 2, got {a!r}")
     if "on_change_merged" in table and not isinstance(table["on_change_merged"], bool):
         raise ConfigError(
             f"{where} on_change_merged must be true or false, got {table['on_change_merged']!r}"

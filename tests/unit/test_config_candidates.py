@@ -42,18 +42,18 @@ def test_req136_a_partial_table_keeps_defaults(tmp_path):
     assert cfg.candidates == {**CANDIDATES_DEFAULTS, "autonomy": 1}
 
 
-def test_req136_b_autonomy_3(tmp_path):
-    with pytest.raises(ConfigError, match="beads-orch-m62") as e:
+def test_req136_b_autonomy_3_needs_pipeline(tmp_path):
+    with pytest.raises(ConfigError) as e:
         load(tmp_path, "[candidates]\nautonomy = 3\n")
     assert str(e.value) == (
-        "orch.toml: [candidates] autonomy = 3 needs the change pipeline (beads-orch-m62), "
-        "which this version does not have; use 0, 1 or 2"
+        "orch.toml: [candidates] autonomy = 3 needs the change pipeline: add a propose step "
+        "to a [repos.<db>.pipeline]; use 0, 1 or 2 otherwise"
     )
 
 
 @pytest.mark.parametrize("v", ["true", '"2"', "2.0", "-1", "4"])
 def test_req136_b_bad_autonomy(tmp_path, v):
-    with pytest.raises(ConfigError, match="autonomy must be 0, 1 or 2"):
+    with pytest.raises(ConfigError, match="autonomy must be 0, 1, 2 or 3"):
         load(tmp_path, f"[candidates]\nautonomy = {v}\n")
 
 
