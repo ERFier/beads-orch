@@ -313,8 +313,111 @@ class _Unknown:
                 self.more += 1
 
 
+_TARGET_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/:-]{0,99}")
+_PROPOSAL_KEYS = ("type", "ids", "target", "parts", "reason")
+_PART_MAX = 72
+
+
+def _part_titles(raw: object) -> tuple[list[str] | None, str]:
+    """Normalise the parts of a split: (titles, "") or (None, why)."""
+    bad = "needs 2 to 10 distinct part titles"
+    if not isinstance(raw, list) or not 2 <= len(raw) <= MAX_PARTS:
+        return None, bad
+    parts: list[str] = []
+    for p in raw:
+        if not isinstance(p, str):
+            return None, bad
+        title = one_line(clean(p), 10_000).strip()
+        if not title:
+            return None, bad
+        if title.startswith("-"):
+            return None, "part title must not start with -"
+        parts.append(title[:_PART_MAX])
+    if len(set(parts)) != len(parts):
+        return None, bad
+    return parts, ""
+
+
+def _proposal(p: dict, where: dict[str, str]) -> tuple[dict | None, str]:
+    """Check one housekeeping proposal: (kept, "") or (None, why)."""
+    typ = p["type"]
+    raw = p.get("ids")
+    ids: list[str] = []
+    for x in raw if isinstance(raw, list) else []:
+        if not isinstance(x, str):
+            return None, f"not an open candidate: {_t(x)}"
+        ids.append(x)
+    if typ in ("close", "merge"):
+        ids = list(dict.fromkeys(ids))
+        if len(ids) > MAX_IDS:
+            return None, "too many ids"
+    elif typ == "split":
+        if len(ids) != 1:
+            return None, "needs exactly one id"
+    elif len(ids) != 2 or ids[0] == ids[1]:
+        return None, "needs two different ids in the same repo"
+    for x in ids:
+        if x not in where:
+            return None, f"not an open candidate: {_t(x)}"
+    if not ids:
+        return None, "not an open candidate: (none)"
+    target: str | None = None
+    parts: list[str] | None = None
+    if typ == "close":
+        t = p.get("target")
+        if not (isinstance(t, str) and _TARGET_RE.fullmatch(t)):
+            return None, "needs a target"
+        target = t
+    elif typ == "merge":
+        t = p.get("target")
+        if not isinstance(t, str):
+            return None, "needs a target"
+        if t not in where or t in ids or any(where[x] != where[t] for x in ids):
+            return None, "target must be an open candidate in the same repo"
+        target = t
+    elif typ == "split":
+        parts, why = _part_titles(p.get("parts"))
+        if parts is None:
+            return None, why
+    elif where[ids[0]] != where[ids[1]]:
+        return None, "needs two different ids in the same repo"
+    return {
+        "type": typ,
+        "ids": ids,
+        "target": target,
+        "parts": parts,
+        "reason": _reason(p.get("reason")),
+    }, ""
+
+
 def _proposals(v: object, where: dict[str, str], msgs: list[str], unknown: _Unknown) -> list[dict]:
-    return []  # the housekeeping rules are filled in by beads-orch-4r02.15
+    raw = v if isinstance(v, list) else []
+    out: list[dict] = []
+    seen: set[tuple] = set()
+    for k, p in enumerate(raw[:MAX_PROPOSALS], 1):
+        if not isinstance(p, dict):
+            msgs.append(f"dropped proposal #{k}: not an object")
+            continue
+        if p.get("type") not in TYPES:
+            msgs.append(f"dropped proposal #{k}: type must be close, merge, split or link")
+            continue
+        kept, why = _proposal(p, where)
+        if kept is None:
+            msgs.append(f"dropped proposal #{k} ({p['type']}): {why}")
+            continue
+        key = (kept["type"], tuple(sorted(kept["ids"])), kept["target"], tuple(kept["parts"] or ()))
+        if key in seen:
+            msgs.append(f"dropped proposal #{k} ({p['type']}): duplicate")
+            continue
+        seen.add(key)
+        unknown.check(p, _PROPOSAL_KEYS, f"housekeeping[{k - 1}].")
+        for extra in ("target", "parts"):
+            if kept[extra] is None and extra in p:
+                unknown.check({extra: p[extra]}, (), f"housekeeping[{k - 1}].")
+        out.append(kept)
+    if len(raw) > MAX_PROPOSALS:
+        msgs.append(f"dropped {len(raw) - MAX_PROPOSALS} proposals beyond {MAX_PROPOSALS}")
+    return out
 
 
 def _blocked_by(v: object, name: str, msgs: list[str]) -> list[str]:
