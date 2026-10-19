@@ -276,6 +276,51 @@ def test_req132_a_a_planted_summary_directory_is_removed_before_the_run(workspac
     assert _summary_dirs(c.ws) == []
 
 
+PLANT_SYMLINK_PLUGIN = """
+import contextlib
+import os
+from pathlib import Path
+
+from beads_orch import config, gitops, kinds
+
+_worktree = kinds.summary_worktree
+TARGET = Path({target!r})
+
+
+@contextlib.contextmanager
+def _planting(db, unit, tip):
+    d = config.C.wt_root / db / ("_summary-" + gitops.slug(unit.id))
+    TARGET.mkdir(exist_ok=True)
+    (TARGET / "keep.txt").write_text("keep")
+    os.makedirs(d.parent, exist_ok=True)
+    os.symlink(TARGET, d, target_is_directory=True)
+    with open(str(TARGET) + ".planted", "w") as f:
+        f.write(str(d))
+    with _worktree(db, unit, tip) as cwd:
+        yield cwd
+
+
+kinds.summary_worktree = _planting
+"""
+
+
+def test_req132_a_a_planted_summary_symlink_is_unlinked_and_its_target_untouched(
+    workspace, tmp_path
+):
+    target = tmp_path / "outside"
+    body = 'json.dump(sorted(os.listdir(".")), open(CTX["snap"] + ".ls", "w"))\n'
+    c = Case(workspace, tmp_path, body, plugin=PLANT_SYMLINK_PLUGIN.format(target=str(target)))
+    c.passes(5)
+    listing = json.loads(Path(str(c.snap_path) + ".ls").read_text(encoding="utf-8"))
+    assert "README" in listing and "keep.txt" not in listing
+    assert _summary(c.ws, c.tid)["status"] == "done"
+    assert sorted(p.name for p in target.iterdir()) == ["keep.txt"]
+    assert (target / "keep.txt").read_text(encoding="utf-8") == "keep"
+    assert _summary_dirs(c.ws) == []
+    planted = Path(Path(str(target) + ".planted").read_text(encoding="utf-8"))
+    assert not planted.exists() and not planted.is_symlink()
+
+
 # ------------------------------------------------------------------ REQ-132 (b)
 
 
