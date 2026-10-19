@@ -69,6 +69,7 @@ orch candidates [--json]                       # show the stored ranking of open
 orch candidates rank                            # create a ranking ticket (the `rank` role runs it)
 orch candidates accept all|N [N ...]            # apply shown batches and housekeeping (autonomy 1 and 2)
 orch candidates pin ID [ID ...] | --clear         # keep the batches of these candidates on top, in your order
+orch pipeline [start BATCH | pause | resume | skip STEP]   # the change pipeline of a repo (see below)
 orch prompts [--copy <name>|all]                # list or customise the bundled role prompts
 orch spec-constitution                          # print a Spec Kit constitution that points to AGENTS.md and ADRs
 orch completion bash                            # print a bash completion script
@@ -90,6 +91,19 @@ Each agent run and gate is appended to `<data_dir>/runs.jsonl`, the run journal 
 When a coding agent hits a usage limit or a network failure, `orch` pauses that agent's provider without counting an attempt; its tickets stay `open` and wait, while other providers and merges continue.  `orch status` lists active pauses under `Paused providers:` (provider, class, local end time, detail) and `orch unpause [<provider>]` ends them early.  See [Provider pauses](docs/architecture.md#provider-pauses).
 
 Agents call back with `orch ask` (a question that blocks their ticket) and `orch backlog` (an out-of-scope finding, linked with `discovered-from`).
+
+## Change pipeline
+
+With a `[repos.<db>.pipeline]` table, `orch` runs a list of steps after each finished change of that repo: close the covered candidates, release (version, changelog, release commit, merge into `main`, new annotated tag), run commands from your configuration, restart itself, propose the next batch of candidates as an OpenSpec change, wait for your `orch approve`, and plan it. A failing step holds the pipeline with a `needs-human` ticket. Without the table nothing changes. It never pushes.
+
+```
+orch pipeline [--json]                          # the current step per repo
+orch pipeline start BATCH [--repo DB]           # start a run at the propose step now
+orch pipeline pause | resume [--repo DB]        # stop or continue a run
+orch pipeline skip STEP [--repo DB]             # continue after a held step
+```
+
+The commands of a pipeline (`command:<name>` steps, `version_command`) come from your `orch.toml` only and run with the dispatcher's rights and environment, through the gate shell like the gate. They carry the same accepted risk as the `TEST:` line and need the same container or VM (see [Security assumptions](#security-assumptions)). The steps, keys and `[candidates] autonomy = 3` are in [Change pipeline](docs/extending.md#change-pipeline-reposdbpipeline).
 
 ## Check the host: `orch doctor`
 
