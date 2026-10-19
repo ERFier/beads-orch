@@ -1292,6 +1292,43 @@ def movable(db: str, target: str, s: dict) -> bool:
     )
 
 
+def release_movable(db: str, target: str) -> bool:
+    """True only for the configured release branch of a repo whose pipeline has a release step.
+
+    Separate from `movable`, so `do_merge` can never move the release branch (ADR-0026 D6).
+    """
+    pipe = C.pipelines.get(db)
+    return bool(
+        pipe
+        and "release" in pipe["steps"]
+        and target
+        and target == pipe.get("release_branch")
+        and target != base_of(db)
+    )
+
+
+def tag_exists(db: str, tag: str) -> bool:
+    return (
+        git(
+            "rev-parse", "-q", "--verify", f"refs/tags/{tag}", cwd=ref_dir(db), check=False
+        ).returncode
+        == 0
+    )
+
+
+def create_tag(db: str, tag: str, msg: str, commit: str) -> None:
+    """Create the new annotated tag `tag` on `commit`; never forces, never touches another tag."""
+    if not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
+        raise ValueError(f"bad tag name: {tag!r}")
+    if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", commit):
+        raise ValueError(f"bad commit id: {commit!r}")
+    if tag_exists(db, tag):
+        raise RuntimeError(f"tag {tag} exists; the existing tag is unchanged")
+    r = git("tag", "-a", tag, "-m", msg, commit, cwd=ref_dir(db), check=False)
+    if r.returncode != 0:
+        raise RuntimeError(f"git tag {tag} failed: {(r.stderr or '').strip()[-300:]}")
+
+
 def _change_worktree(db: str, name: str) -> Path:
     """Temporary integration worktree, confined to this repo's worktree directory."""
     root = C.wt_root / db
