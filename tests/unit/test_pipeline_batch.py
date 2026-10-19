@@ -1,0 +1,181 @@
+"""Next-batch selection follows the shown ranking (ADR-0026 Decision 11)."""
+
+from __future__ import annotations
+
+import copy
+from types import SimpleNamespace
+
+import pytest
+
+from beads_orch import candidates, pipeline
+from beads_orch.config import C
+
+pytestmark = pytest.mark.req("REQ-156")
+
+
+def batch(name, *ids):
+    return {"name": name, "candidates": list(ids), "size": "S", "blocked_by": ["agent-1"]}
+
+
+@pytest.fixture
+def env(monkeypatch):
+    out = SimpleNamespace(issues={}, calls=[], logs=[])
+    monkeypatch.setattr(C, "candidates", {"autonomy": 3}, raising=False)
+    monkeypatch.setattr(candidates, "all_dbs", lambda: ["sys", "app"])
+    monkeypatch.setattr(pipeline, "_batch_skips", set())
+    monkeypatch.setattr(pipeline, "log", out.logs.append)
+
+    def issue(db, tid):
+        out.calls.append((db, tid))
+        return out.issues.get(tid, {"status": "open"})
+
+    monkeypatch.setattr(pipeline, "issue", issue)
+    monkeypatch.setattr(candidates, "issue", issue)
+    return out
+
+
+def state(*batches):
+    return {
+        "pipeline": {"sys": {"run": "run-1"}},
+        "expedited": [],
+        "candidates": {
+            "ticket": "rank-1",
+            "batches": list(batches),
+            "where": {tid: "sys" for b in batches for tid in b["candidates"]},
+        },
+    }
+
+
+@pytest.mark.parametrize("level", range(4))
+@pytest.mark.parametrize("live", [False, True])
+def test_req156_g_requested_batch_bypasses_every_check(env, level, live):
+    C.candidates["autonomy"] = level
+    s = state(batch("other", "c-1"))
+    s["pipeline"]["sys"]["batch"] = "requested"
+    s["candidates"]["open"] = {"db": "sys", "id": "rank-2", "since": "now", "trigger": "manual"}
+    before = copy.deepcopy(s)
+    assert pipeline.next_batch(s, "sys", live=live) == ("requested", [])
+    assert s == before and not env.calls and not env.logs
+
+
+@pytest.mark.parametrize("level", range(3))
+def test_req156_g_lower_levels_wait_for_a_request(env, level):
+    C.candidates["autonomy"] = level
+    assert pipeline.next_batch(state(batch("first", "c-1")), "sys", live=True) == (None, [])
+    assert not env.calls
+
+
+@pytest.mark.parametrize("live", [False, True])
+def test_req156_g_order_is_expedited_then_pinned_then_agent(env, live):
+    s = state(batch("agent", "c-1"), batch("pin", "c-2"), batch("urgent", "c-3.1"))
+    s["candidates"]["pins"] = ["c-2"]
+    s["expedited"] = [{"db": "sys", "id": "c-3", "kind": "ticket", "since": "now"}]
+    before = copy.deepcopy(s)
+    assert pipeline.next_batch(s, "sys", live=live) == ("urgent", [])
+    assert s == before
+    s["expedited"] = []
+    assert pipeline.next_batch(s, "sys", live=live) == ("pin", [])
+    s["candidates"]["pins"] = []
+    assert pipeline.next_batch(s, "sys", live=live) == ("agent", [])
+    assert not env.logs
+
+
+@pytest.mark.parametrize("live", [False, True])
+def test_req156_g_open_ranking_waits_and_closed_reference_does_not_write_state(env, live):
+    s = state(batch("first", "c-1"))
+    s["candidates"]["open"] = {"db": "sys", "id": "rank-2", "since": "now", "trigger": "manual"}
+    before = copy.deepcopy(s)
+    assert pipeline.next_batch(s, "sys", live=live) == (None, ["waiting for ranking ticket rank-2"])
+    env.issues["rank-2"] = {"status": "closed"}
+    assert pipeline.next_batch(s, "sys", live=live) == ("first", [])
+    assert s == before
+
+
+def test_req156_g_no_ranking_and_empty_ranking(env):
+    assert pipeline.next_batch({}, "sys", live=True) == (None, ["no candidate ranking yet"])
+    s = state()
+    s["candidates"]["housekeeping"] = [{"type": "link", "ids": ["c-1", "c-2"]}]
+    assert pipeline.next_batch(s, "sys", live=True) == (None, ["no batch left in the ranking"])
+
+
+@pytest.mark.parametrize("live", [False, True])
+def test_req156_g_other_repo_and_already_proposed_skips_precede_live_checks(env, live):
+    s = state(batch("foreign", "c-1", "c-2"), batch("used", "c-3"), batch("ok", "c-4"))
+    s["candidates"]["where"]["c-2"] = "app"
+    s["pipeline"]["sys"]["proposed"] = [
+        {"batch": "unrelated", "change": "a", "ticket": "p-1", "candidates": ["c-4"]},
+        {"batch": "used", "change": "b", "ticket": "p-2", "candidates": ["c-5", "c-3"]},
+    ]
+    env.issues["c-5"] = {"status": "closed"}
+    expected = [
+        "pipeline sys: batch foreign skipped: candidates in other repos",
+        "pipeline sys: batch used skipped: already proposed in p-2",
+    ]
+    assert pipeline.next_batch(s, "sys", live=live) == ("ok", expected)
+    assert env.logs == expected
+    assert pipeline.next_batch(s, "sys", live=live) == ("ok", expected)
+    assert env.logs == expected
+    s["pipeline"]["sys"]["run"] = "run-2"
+    pipeline.next_batch(s, "sys", live=live)
+    assert env.logs == expected * 2
+
+
+@pytest.mark.parametrize("live", [False, True])
+def test_req156_g_proposed_batch_can_be_reused_when_all_previous_candidates_closed_or_missing(
+    env, live
+):
+    s = state(batch("first", "c-1"))
+    s["pipeline"]["sys"]["proposed"] = [
+        {"batch": "first", "change": "a", "ticket": "p-1", "candidates": ["c-2", "c-3"]}
+    ]
+    env.issues.update({"c-2": {}, "c-3": {"status": "closed"}})
+    assert pipeline.next_batch(s, "sys", live=live) == ("first", [])
+
+
+def test_req156_g_live_skips_all_closed_and_blocked_and_reports_exhaustion(env):
+    s = state(batch("closed", "c-1", "c-2"), batch("blocked", "c-3", "c-4"))
+    env.issues.update(
+        {
+            "c-1": {"status": "closed"},
+            "c-2": {},
+            "c-3": {"status": "open", "dependencies": []},
+            "c-4": {
+                "status": "open",
+                "dependencies": [
+                    "junk",
+                    {},
+                    {"dependency_type": "blocks", "id": "-bad"},
+                    {"dependency_type": "related", "id": "b-1"},
+                    {"dependency_type": "blocks", "id": "b-2"},
+                    {"dependency_type": "blocks", "id": "b-3"},
+                ],
+            },
+            "b-2": {"status": "closed"},
+        }
+    )
+    assert pipeline.next_batch(s, "sys", live=False) == ("closed", [])
+    expected = [
+        "pipeline sys: batch closed skipped: all candidates closed",
+        "pipeline sys: batch blocked skipped: c-4 is blocked by b-3",
+    ]
+    assert pipeline.next_batch(s, "sys", live=True) == (
+        None,
+        [*expected, "no batch left in the ranking"],
+    )
+    assert env.logs == expected
+    assert ("sys", "b-1") not in env.calls and ("sys", "agent-1") not in env.calls
+    env.issues["b-3"] = {"status": "closed"}
+    assert pipeline.next_batch(s, "sys", live=True) == ("blocked", expected[:1])
+
+
+@pytest.mark.parametrize("deps", [None, "junk", [], [{"dependency_type": "blocks", "id": "b-1"}]])
+def test_req156_g_live_ignores_display_blockers_and_closed_candidates_dependencies(env, deps):
+    s = state(batch("first", "c-1", "c-2"))
+    env.issues["c-1"] = {
+        "status": "closed",
+        "dependencies": [{"dependency_type": "blocks", "id": "b-2"}],
+    }
+    env.issues["c-2"] = {"status": "open", "dependencies": deps}
+    env.issues["b-1"] = {"status": "closed"}
+    assert pipeline.next_batch(s, "sys", live=True) == ("first", [])
+    assert ("sys", "b-2") not in env.calls and ("sys", "agent-1") not in env.calls

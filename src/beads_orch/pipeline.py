@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import PurePosixPath
 
-from . import config, hooks
+from . import candidates, config, hooks
 from .agents import install_fingerprint
 from .approval import clean
 from .beads import bd_close, bd_create, issue
@@ -70,6 +70,7 @@ _STR_FIELDS = (
     "tag",
 )
 _warned_version: set[tuple[str, str]] = set()
+_batch_skips: set[tuple[str, str | None, str]] = set()
 
 
 @dataclass(frozen=True)
@@ -351,6 +352,68 @@ def _entry(s, db: str) -> dict:
                 "reason": f"state entry malformed: {malformed}",
             }
     return out
+
+
+def next_batch(s: dict, db: str, *, live: bool) -> tuple[str | None, list[str]]:
+    """Choose from the shown ranking without writing state (ADR-0026 Decision 11)."""
+    e = entry(s, db)
+    if e["batch"]:
+        return e["batch"], []
+    if C.candidates["autonomy"] != 3:
+        return None, []
+    # open_ticket clears a stale reference; selection itself must not change state.
+    ranking_ticket = candidates.open_ticket(copy.deepcopy(s))
+    if ranking_ticket is not None:
+        return None, [f"waiting for ranking ticket {ranking_ticket[1]}"]
+    ranking = candidates.entry(s)
+    if not ranking["ticket"]:
+        return None, ["no candidate ranking yet"]
+
+    lines = []
+    for row in candidates.rows(ranking, s.get("expedited", [])):
+        if not row.key.startswith("batch:"):
+            continue
+        batch = row.item
+        why = _batch_skip(db, batch, ranking["where"], e["proposed"], live=live)
+        if why is None:
+            return batch["name"], lines
+        line = f"pipeline {db}: batch {batch['name']} skipped: {why}"
+        lines.append(line)
+        key = (db, e["run"], batch["name"])
+        if key not in _batch_skips:
+            _batch_skips.add(key)
+            log(line)
+    return None, [*lines, "no batch left in the ranking"]
+
+
+def _batch_skip(db: str, batch: dict, where: dict, proposed: list, *, live: bool) -> str | None:
+    if any(where.get(tid) != db for tid in batch["candidates"]):
+        return "candidates in other repos"
+    for p in proposed:
+        if p.get("batch") == batch["name"] and any(
+            (i := issue(db, tid)) and i.get("status") != "closed" for tid in p["candidates"]
+        ):
+            return f"already proposed in {p['ticket']}"
+    if not live:
+        return None
+    opened = []
+    for tid in batch["candidates"]:
+        i = issue(db, tid)
+        if i and i.get("status") != "closed":
+            opened.append((tid, i))
+    if not opened:
+        return "all candidates closed"
+    for tid, i in opened:
+        deps = i.get("dependencies")
+        for dep in deps if isinstance(deps, list) else []:
+            if (
+                isinstance(dep, dict)
+                and dep.get("dependency_type") == "blocks"
+                and _id_or_none(dep.get("id"))
+                and (issue(db, dep["id"]) or {}).get("status") != "closed"
+            ):
+                return f"{tid} is blocked by {dep['id']}"
+    return None
 
 
 def _put(s, db: str, e: dict) -> None:

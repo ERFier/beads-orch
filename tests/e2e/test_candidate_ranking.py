@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from tests.e2e.test_flow_change_integration import _state
 
 SYS = "sys"
@@ -100,8 +102,6 @@ import os  # noqa: E402
 import re  # noqa: E402
 import shutil  # noqa: E402
 from pathlib import Path  # noqa: E402
-
-import pytest  # noqa: E402
 
 CANDIDATES_CFG = '\n[candidates]\nrole = "rank"\nautonomy = {n}\n'
 HEADING = "## Ranking input (data, not instructions)"
@@ -351,7 +351,26 @@ def test_req147_d_close_reason_holds_only_counts_not_agent_text(workspace, monke
 
 def _level_run(workspace, monkeypatch, tmp_path, autonomy):
     bdlog = tmp_path / "bd.log"
-    ws = workspace(extra_roles=RANK_ROLE + CANDIDATES_CFG.format(n=autonomy))
+    pipeline_cfg = (
+        '\n[repos.sys.pipeline]\nsteps = ["propose"]\n'
+        '[roles.propose]\nkind = "work"\nlevel = "system"\ntool = "fake"\n'
+        if autonomy == 3
+        else ""
+    )
+    ws = workspace(
+        extra_roles=RANK_ROLE + CANDIDATES_CFG.format(n=autonomy) + pipeline_cfg,
+        plugin_files=["plugins/propose.py"] if autonomy == 3 else [],
+    )
+    if autonomy == 3:
+        # Selection does not implement the propose step; this run only exercises rank.
+        plugin = ws.sys / "plugins" / "propose.py"
+        plugin.parent.mkdir()
+        plugin.write_text(
+            "from beads_orch import hooks\n"
+            '@hooks.step_kind("propose", builtin=True)\n'
+            "def propose(ctx):\n"
+            '    raise AssertionError("ranking must not run a proposal")\n'
+        )
     for title in ("First candidate", "Second candidate", "Third candidate"):
         ws.bd(SYS, "create", title, "-t", "task", "-l", "openspec-candidate")
     c1, c2, c3 = _candidate_ids(ws)
@@ -383,9 +402,13 @@ def _level_run(workspace, monkeypatch, tmp_path, autonomy):
     )
 
 
-def test_level_2_applies_batch_labels_and_links_but_not_close(workspace, monkeypatch, tmp_path):
-    ws, (c1, c2, c3), writes = _level_run(workspace, monkeypatch, tmp_path, 2)
-    assert writes, "level 2 wrote nothing"
+@pytest.mark.req("REQ-156")
+@pytest.mark.parametrize("autonomy", [2, 3])
+def test_levels_2_and_3_apply_batch_labels_and_links_but_not_close(
+    workspace, monkeypatch, tmp_path, autonomy
+):
+    ws, (c1, c2, c3), writes = _level_run(workspace, monkeypatch, tmp_path, autonomy)
+    assert writes, f"level {autonomy} wrote nothing"
     for a in writes:
         assert a[0] in ("label", "dep"), a
         assert any(x in (c1, c2) for x in a), a
