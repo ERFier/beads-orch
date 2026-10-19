@@ -628,3 +628,47 @@ def test_req149_e_check_steps_names_an_unresolved_step(env):
 @pytest.mark.req("REQ-149")
 def test_req149_e_check_steps_is_a_post_load_check():
     assert pipeline.check_steps in config.POST_LOAD_CHECKS
+
+
+# ---------------------------------------------------------------- interrupts and other tickets
+
+
+@pytest.mark.req("REQ-158")
+@pytest.mark.parametrize("exc", [KeyboardInterrupt, SystemExit])
+def test_req158_f_a_plugin_step_raising_an_interrupt_is_not_swallowed(env, exc):
+    def boom(ctx):
+        raise exc()
+
+    register("boom", boom)
+    s = running(steps=["boom"])
+    with pytest.raises(exc):
+        tick(s)
+    e = s["pipeline"]["sys"]
+    assert e["state"] == "running" and e["hold"] is None
+    assert env.journal == []
+
+
+@pytest.mark.req("REQ-158")
+def test_req158_g_an_interrupt_in_entry_is_not_swallowed_by_tick(env, monkeypatch):
+    def entry(s, db):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(pipeline, "entry", entry)
+    with pytest.raises(KeyboardInterrupt):
+        tick({})
+
+
+@pytest.mark.req("REQ-158")
+def test_req158_h_a_hold_counts_no_attempt_and_touches_no_other_ticket(env):
+    def fail(ctx):
+        return pipeline.Outcome("fail", "bad")
+
+    register("a", fail)
+    s = running(steps=["a"])
+    s["tickets"] = {"sys": {"other-1": {"attempts": 2, "status": "open"}}}
+    s["attempts"] = {"other-1": 2}
+    before = json.dumps({k: v for k, v in s.items() if k != "pipeline"}, sort_keys=True)
+    tick(s)
+    assert s["pipeline"]["sys"]["state"] == "held"
+    after = json.dumps({k: v for k, v in s.items() if k != "pipeline"}, sort_keys=True)
+    assert after == before
