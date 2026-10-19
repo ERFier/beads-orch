@@ -70,7 +70,11 @@ With `[candidates] autonomy = 3`, `propose` SHALL take the first batch of the st
 - **THEN** it waits, and after `orch pipeline start role-routing` it proposes that batch
 
 ### Requirement: orch pipeline shows and controls the pipeline
-`orch pipeline` SHALL show per repo the change that started the pipeline, the current step and its state, and the next batch. `start <batch>`, `pause`, `resume` and `skip <step>` SHALL control it and SHALL be refused inside an agent run.
+`orch pipeline` SHALL show per repo the change that started the pipeline, the current step and its state, and the next batch. `start <batch>` (which also starts a run at the first `propose` step when none is active), `pause`, `resume` and `skip <step>` SHALL control it and SHALL be refused inside an agent run.
+
+#### Scenario: Start without a finished change
+- **WHEN** no pipeline run is active in repo `r` and the user runs `orch pipeline start role-routing`
+- **THEN** orch starts a run of `r`'s pipeline at its first `propose` step for batch `role-routing`, and the steps after it run as usual
 
 #### Scenario: Status
 - **WHEN** the pipeline of repo `r` waits at `approve-proposal` for ticket `p`
