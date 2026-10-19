@@ -76,7 +76,7 @@ def test_no_prompt_keeps_the_snapshot_cd_workaround():
 
 def test_every_result_writing_role_is_covered():
     writers = {p.name for p in PROMPTS if "$ORCH result" in _raw(p)}
-    assert len(writers) == 13
+    assert len(writers) == 14
     assert SNAPSHOT_ROOT <= writers
 
 

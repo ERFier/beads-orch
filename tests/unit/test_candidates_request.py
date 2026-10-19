@@ -1,0 +1,106 @@
+"""Unit tests for the ranking ticket request (ADR-0025 Decision 2, REQ-145 (a))."""
+
+from __future__ import annotations
+
+import subprocess
+from datetime import UTC, datetime
+
+import pytest
+
+from beads_orch import candidates as cand
+from beads_orch.config import C
+
+NOW = datetime(2026, 10, 19, 12, 0, 0, tzinfo=UTC)
+STAMP = "2026-10-19T12:00:00Z"
+
+
+@pytest.fixture(autouse=True)
+def env(monkeypatch):
+    monkeypatch.setattr(cand, "all_dbs", lambda: ["sys", "x"])
+    monkeypatch.setattr(C, "system", "sys", raising=False)
+    monkeypatch.setattr(C, "candidates", {"role": "rank"}, raising=False)
+    monkeypatch.setattr(cand, "log", lambda m: logs.append(m))
+    logs.clear()
+    creates.clear()
+
+    def create(*a):
+        creates.append(a)
+        return "sys-9"
+
+    monkeypatch.setattr(cand, "bd_create", create)
+
+
+logs: list[str] = []
+creates: list[tuple] = []
+
+
+def _open_state():
+    return {"candidates": {"open": {"db": "x", "id": "x-1", "since": "t", "trigger": "r"}}}
+
+
+def test_req145_a_creates_when_none_open():
+    s: dict = {}
+    assert cand.request(s, "requested", NOW) == (True, "sys", "sys-9")
+    assert creates == [
+        (
+            "sys",
+            "Rank the open OpenSpec candidates",
+            "orch ranks the open candidates (label openspec-candidate) of this workspace "
+            "and stores the result; see `orch candidates`.\n\nTrigger: requested",
+            ["role:rank"],
+            3,
+            None,
+            "chore",
+        )
+    ]
+    c = s["candidates"]
+    assert c["requested_at"] == STAMP and c["v"] == 1
+    assert c["open"] == {"db": "sys", "id": "sys-9", "since": STAMP, "trigger": "requested"}
+
+
+def test_req145_a_trigger_one_line():
+    cand.request({}, "a\nb" + "c" * 400, NOW)
+    assert creates[0][2].endswith("Trigger: a")
+
+
+def test_req145_a_open_in_progress_no_create(monkeypatch):
+    monkeypatch.setattr(cand, "issue", lambda db, tid: {"status": "in_progress"})
+    assert cand.request(_open_state(), "t", NOW) == (False, "x", "x-1")
+    assert creates == []
+
+
+@pytest.mark.parametrize("res", [{"status": "closed"}, {}])
+def test_req145_a_closed_or_gone_creates_new(monkeypatch, res):
+    monkeypatch.setattr(cand, "issue", lambda db, tid: res)
+    s = _open_state()
+    assert cand.open_ticket(s) is None and s["candidates"]["open"] is None
+    s = _open_state()
+    assert cand.request(s, "t", NOW) == (True, "sys", "sys-9")
+    assert len(creates) == 1 and s["candidates"]["open"]["id"] == "sys-9"
+
+
+@pytest.mark.parametrize("exc", [OSError("x"), subprocess.SubprocessError("x"), ValueError("x")])
+def test_req145_a_bd_failure_is_open(monkeypatch, exc):
+    def boom(db, tid):
+        raise exc
+
+    monkeypatch.setattr(cand, "issue", boom)
+    assert cand.request(_open_state(), "t", NOW) == (False, "x", "x-1")
+    assert creates == []
+    assert logs == [f"candidates: could not read ranking ticket x-1: {type(exc).__name__}"]
+
+
+def test_req145_a_create_failure_propagates(monkeypatch):
+    def boom(*a):
+        raise OSError("bd")
+
+    monkeypatch.setattr(cand, "bd_create", boom)
+    s: dict = {}
+    with pytest.raises(OSError):
+        cand.request(s, "t", NOW)
+    assert s["candidates"]["requested_at"] == STAMP
+    assert s["candidates"].get("open") is None
+
+
+def test_req145_a_open_ticket_none_without_open():
+    assert cand.open_ticket({}) is None

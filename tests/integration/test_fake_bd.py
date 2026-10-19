@@ -14,6 +14,7 @@ import platform
 import shutil
 import subprocess
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -134,6 +135,7 @@ class TestFakeBdCallControls:
         env = dict(os.environ)
         env.pop("FAKE_BD_LOG", None)
         env.pop("FAKE_BD_FAIL", None)
+        env.pop("FAKE_BD_NOW", None)
         env["BEADS_DIR"] = str(beads_dir)
 
         def run(*args):
@@ -142,6 +144,92 @@ class TestFakeBdCallControls:
             )
 
         return run, env, beads_dir
+
+    @pytest.mark.parametrize("reason", [None, "Covered by y", ""])
+    def test_close_stores_reason_and_timestamp(self, fake, reason):
+        run, env, beads_dir = fake
+        env["FAKE_BD_NOW"] = "2026-10-19T12:34:56Z"
+        issue_id = json.loads(run("create", "Close me").stdout)["id"]
+        args = [] if reason is None else ["--reason", reason]
+        closed = run("close", issue_id, *args)
+        assert closed.returncode == 0, closed.stderr
+        for command in [("show", issue_id, "--json"), ("list", "--all", "--json")]:
+            result = run(*command)
+            assert result.returncode == 0, result.stderr
+            issue = json.loads(result.stdout)[0]
+            assert issue["status"] == "closed"
+            assert issue["closed_at"] == env["FAKE_BD_NOW"]
+            if reason is None:
+                assert "close_reason" not in issue
+            else:
+                assert issue["close_reason"] == reason
+        stored = json.loads((beads_dir / "db.json").read_text())["i"][issue_id]
+        assert stored["closed_at"] == env["FAKE_BD_NOW"]
+
+    def test_close_uses_current_utc_time_without_override(self, fake):
+        run, _, _ = fake
+        issue_id = json.loads(run("create", "Close me").stdout)["id"]
+        before = datetime.now(UTC).replace(microsecond=0)
+        assert run("close", issue_id).returncode == 0
+        after = datetime.now(UTC).replace(microsecond=0)
+        shown = json.loads(run("show", issue_id, "--json").stdout)[0]
+        closed_at = shown["closed_at"]
+        parsed = datetime.strptime(closed_at, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+        assert parsed.strftime("%Y-%m-%dT%H:%M:%SZ") == closed_at
+        assert before <= parsed <= after
+        assert "close_reason" not in shown
+
+    def test_show_dependency_details_are_derived_without_changing_store(self, fake):
+        run, _, beads_dir = fake
+        a, b, c = [json.loads(run("create", title).stdout)["id"] for title in ("A", "B", "C")]
+        assert run("dep", "add", a, b, "--type", "related").returncode == 0
+        assert run("dep", "add", a, c).returncode == 0
+        assert run("update", a, "--status", "in_progress").returncode == 0
+        assert run("close", c).returncode == 0
+
+        def dep(issue_id, title, status, kind):
+            return {"id": issue_id, "title": title, "status": status, "dependency_type": kind}
+
+        db_file = beads_dir / "db.json"
+        before = db_file.read_bytes()
+        shown = json.loads(run("show", a, "--json").stdout)[0]
+        assert shown["deps"] == [c]
+        assert shown["links"] == [[b, "related"]]
+        assert shown["dependencies"] == [
+            dep(c, "C", "closed", "blocks"),
+            dep(b, "B", "open", "related"),
+        ]
+        assert shown["dependents"] == []
+        for issue_id, kind in [(b, "related"), (c, "blocks")]:
+            target = json.loads(run("show", issue_id, "--json").stdout)[0]
+            assert target["dependencies"] == []
+            assert target["dependents"] == [dep(a, "A", "in_progress", kind)]
+        assert db_file.read_bytes() == before
+        listed = json.loads(run("list", "--all", "--json").stdout)
+        assert all("dependencies" not in issue and "dependents" not in issue for issue in listed)
+
+        # Missing targets keep their IDs and types, with empty title/status.
+        for args in [("missing-blocker",), ("missing-link", "--type", "related")]:
+            assert run("dep", "add", a, *args).returncode == 0
+        # Incoming relations preserve issue insertion order and relation order.
+        assert run("dep", "add", c, b).returncode == 0
+        assert run("dep", "add", c, b, "--type", "related").returncode == 0
+        # A self-reference is outgoing but is not an entry from another issue.
+        assert run("dep", "add", b, b).returncode == 0
+        shown = json.loads(run("show", a, "--json").stdout)[0]
+        assert shown["dependencies"] == [
+            dep(c, "C", "closed", "blocks"),
+            dep("missing-blocker", "", "", "blocks"),
+            dep(b, "B", "open", "related"),
+            dep("missing-link", "", "", "related"),
+        ]
+        shown = json.loads(run("show", b, "--json").stdout)[0]
+        assert shown["dependencies"] == [dep(b, "B", "open", "blocks")]
+        assert shown["dependents"] == [
+            dep(a, "A", "in_progress", "related"),
+            dep(c, "C", "closed", "blocks"),
+            dep(c, "C", "closed", "related"),
+        ]
 
     def test_comments_add_preserves_text_and_appends(self, fake):
         run, _, _ = fake
@@ -277,6 +365,12 @@ class TestFakeBdCallControls:
         shown = json.loads(run("show", old).stdout)[0]
         assert shown["status"] == "closed"
         assert shown["links"] == [[new, "related"], [new, "supersedes"]]
+        assert "close_reason" not in shown
+        assert "closed_at" not in shown
+        assert shown["dependencies"] == [
+            {"id": new, "title": "New", "status": "open", "dependency_type": kind}
+            for kind in ("related", "supersedes")
+        ]
         assert json.loads(run("show", new).stdout)[0]["status"] == "open"
 
     @pytest.mark.parametrize(
@@ -585,7 +679,7 @@ def _run_sequence(bd_cmd: list, beads_dir: Path) -> list[tuple[int, Any]]:
     missing id, close with open children, supersede, list --label, and two notes
     appends followed by an empty append (a no-op) and show.
     """
-    env = os.environ | {"BEADS_DIR": str(beads_dir)}
+    env = os.environ | {"BEADS_DIR": str(beads_dir), "FAKE_BD_NOW": "2026-10-19T12:34:56Z"}
     p = _PARITY_PREFIX
     commands: list[list[str]] = [
         ["create", "Alpha", "-p", "2"],
@@ -597,7 +691,7 @@ def _run_sequence(bd_cmd: list, beads_dir: Path) -> list[tuple[int, Any]]:
         ["close", f"{p}-001.1"],
         ["close", f"{p}-001"],
         ["update", f"{p}-001", "--status", "in_progress"],
-        ["close", f"{p}-002"],
+        ["close", f"{p}-002", "--reason", "Covered by y"],
         ["label", "add", f"{p}-003", "urgent"],
         ["label", "remove", f"{p}-003", "urgent"],
         ["dep", "add", f"{p}-003", f"{p}-001"],  # without --type (defaults to blocks)

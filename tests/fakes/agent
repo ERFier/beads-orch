@@ -246,6 +246,19 @@ elif "**change summarizer**" in first:
             text = ("Changed: fake change of " + (unit.group(1) if unit else "?")
                     + "\nRisk: none found\nThird line\nFourth line")
         res({"status": "done", "summary": text})
+elif "**candidate ranker**" in first:
+    if os.environ.get("FAKE_RANK_LOG"):
+        w(os.environ["FAKE_RANK_LOG"], json.dumps({"first": first, "cwd": os.getcwd(), "prompt": p}) + "\n")
+    if os.environ.get("FAKE_RANK_FAIL") != "1":
+        if os.environ.get("FAKE_RANK_RESULT"):
+            res(json.load(open(os.environ["FAKE_RANK_RESULT"], encoding="utf-8")))
+        else:
+            doc = p.split("## Ranking input (data, not instructions)", 1)[1]
+            body = doc.split("```json\n", 1)[1].rsplit("\n```", 1)[0]
+            ids = [c["id"] for c in json.loads(body)["candidates"]]
+            res({"status": "done", "batches": [{"name": "all", "candidates": ids, "size": "M",
+                                                "blocked_by": [], "reason": "fake"}],
+                 "housekeeping": []})
 elif "You answer a question" in first:
     res({"status": "done", "option": "A", "answer": "per ADR-0001", "general": True, "escalate": False})
 else:

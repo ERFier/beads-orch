@@ -16,18 +16,47 @@ import (
 // Issue fields are declared in the same order Python writes them so that
 // encoding/json (which respects declaration order) produces the right output.
 type Issue struct {
-	ID        string     `json:"id"`
-	Title     string     `json:"title"`
-	Desc      string     `json:"description"`
-	Priority  int        `json:"priority"`
-	IssueType string     `json:"issue_type"`
-	Status    string     `json:"status"`
-	Assignee  string     `json:"assignee"`
-	Labels    []string   `json:"labels"`
-	Deps      []string   `json:"deps"`
-	Links     [][]string `json:"links,omitempty"`
-	Notes     string     `json:"notes,omitempty"`
-	Comments  []Comment  `json:"comments,omitempty"`
+	ID          string     `json:"id"`
+	Title       string     `json:"title"`
+	Desc        string     `json:"description"`
+	Priority    int        `json:"priority"`
+	IssueType   string     `json:"issue_type"`
+	Status      string     `json:"status"`
+	Assignee    string     `json:"assignee"`
+	Labels      []string   `json:"labels"`
+	Deps        []string   `json:"deps"`
+	Links       [][]string `json:"links,omitempty"`
+	Notes       string     `json:"notes,omitempty"`
+	Comments    []Comment  `json:"comments,omitempty"`
+	CloseReason *string    `json:"close_reason,omitempty"`
+	ClosedAt    string     `json:"closed_at,omitempty"`
+}
+
+type Dependency struct {
+	ID             string `json:"id"`
+	Title          string `json:"title"`
+	Status         string `json:"status"`
+	DependencyType string `json:"dependency_type"`
+}
+
+func dependency(db *DB, id, kind string) Dependency {
+	dep := Dependency{ID: id, DependencyType: kind}
+	if target, ok := db.I.get(id); ok {
+		dep.Title = target.Title
+		dep.Status = target.Status
+	}
+	return dep
+}
+
+func dependencies(db *DB, issue *Issue) []Dependency {
+	deps := []Dependency{}
+	for _, id := range issue.Deps {
+		deps = append(deps, dependency(db, id, "blocks"))
+	}
+	for _, link := range issue.Links {
+		deps = append(deps, dependency(db, link[0], link[1]))
+	}
+	return deps
 }
 
 type Comment struct {
@@ -502,7 +531,22 @@ func main() {
 		if !ok {
 			exit(1)
 		}
-		out([]*Issue{issue})
+		dependents := []Dependency{}
+		for _, other := range db.I.values() {
+			if other.ID == issue.ID {
+				continue
+			}
+			for _, dep := range dependencies(db, other) {
+				if dep.ID == issue.ID {
+					dependents = append(dependents, dependency(db, other.ID, dep.DependencyType))
+				}
+			}
+		}
+		out([]any{struct {
+			*Issue
+			Dependencies []Dependency `json:"dependencies"`
+			Dependents   []Dependency `json:"dependents"`
+		}{issue, dependencies(db, issue), dependents}})
 
 	case "comments":
 		if len(args) < 2 || args[1] != "add" {
@@ -595,6 +639,15 @@ func main() {
 		issue.Status = "closed"
 		if cmd == "supersede" {
 			issue.Links = append(issue.Links, []string{replacement, "supersedes"})
+		} else {
+			if reason, ok := optMaybe(args, "--reason"); ok {
+				issue.CloseReason = &reason
+			}
+			now, ok := os.LookupEnv("FAKE_BD_NOW")
+			if !ok {
+				now = time.Now().UTC().Format("2006-01-02T15:04:05Z")
+			}
+			issue.ClosedAt = now
 		}
 		saveDB(db, dbf)
 

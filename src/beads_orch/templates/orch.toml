@@ -122,7 +122,7 @@ coauthor = "OpenAI Codex <noreply@openai.com>"
 
 # ---------------------------------------------------------------- repo roles
 # level:     "system" (tickets in the system DB) or "repo" (tickets in a project DB)
-# kind:      plan | replan | work | review | answer | delegate
+# kind:      plan | replan | work | review | answer | delegate | rank
 # reference: "system" = system repo read-only, "all" = all repos read-only, "none"
 # notes:     file name in the repo's role_notes_dir with project-specific rules
 
@@ -230,6 +230,19 @@ level = "repo"
 kind = "summary"
 tool = "claude-opus-readonly"
 prompt = "summary.md"
+
+[roles.rank]
+level = "repo"
+kind = "rank"
+tool = "claude-opus-readonly"
+prompt = "ranker.md"
+
+# Candidate ranking (orch candidates): uncomment to configure; see docs/extending.md.
+# [candidates]
+# role = "rank"               # a [roles.*] with kind = "rank" and the system repo's level
+# autonomy = 0                # 0 report only, 1 accept by hand, 2 batch labels and links automatically
+# on_change_merged = false    # rank after every finished change
+# # every_h = 24              # rank when the last ranking is older than this; absent = off
 
 [roles.spec-archive]
 level = "repo"

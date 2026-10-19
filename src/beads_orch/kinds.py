@@ -6,10 +6,11 @@ Plugins add kinds the same way (docs/extending.md).
 
 from __future__ import annotations
 
+import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import PurePosixPath
 
-from . import approval, specs
+from . import approval, candidates, specs
 from .agents import InstallChanged, render, result_path, run_agent, ticket_context
 from .beads import (
     bd_close,
@@ -598,6 +599,89 @@ def process_answer(db, i, role, rc, s):
     opt, ans = res.get("option"), res.get("answer", "")
     by = "system architect" if is_system_level(db) else "architect"
     record_answer(q, opt or ans, by, note=ans if opt else None, general=bool(res.get("general")))
+
+
+# ------------------------------------------------------------------ rank
+
+
+def _rank_fail(db, tid, why):
+    set_status(db, tid, "open")
+    needs_human(db, tid, why)
+
+
+@kind("rank")
+def process_rank(db, i, role, rc, s):
+    """Run the candidate ranker and store its ranking (ADR-0025 Decision 4, steps 1-10 and 12)."""
+    tid, st = i["id"], tstate(s, db, i["id"])
+    tool = _select_tool(s, db, tid, role, rc)
+    if tool is None:
+        return
+    now = datetime.now(UTC)
+    other = candidates.open_ticket(s)
+    if other is not None and other != (db, tid):
+        bd_close(db, tid, f"Superseded: ranking ticket {other[1]} is open")
+        log(f"{tid}: ranking ticket {other[1]} is open, superseded")
+        return
+    if other is None:
+        if not isinstance(s.get("candidates"), dict):
+            s["candidates"] = {}
+        s["candidates"]["v"] = 1
+        s["candidates"]["open"] = {
+            "db": db,
+            "id": tid,
+            "since": candidates.iso(now),
+            "trigger": "adopted",
+        }
+    set_status(db, tid, "in_progress")
+    refresh_snapshot(all_dbs())
+    try:
+        inp = candidates.build_input(s, now)
+    except candidates.CandidatesError as e:
+        return _rank_fail(db, tid, f"rank input unavailable: {e}")
+    prompt = render(
+        rc,
+        db,
+        TICKET=tid,
+        DB=db,
+        RESULT_PATH=str(result_path(C.snap)),
+        RANK_INPUT=candidates.input_text(inp),
+    )
+    ok, res, meta = run_agent(
+        db, tool, prompt, C.snap, tid, role=role, attempt=st.get("attempts", 0) + 1, s=s
+    )
+    note_run(st, meta)
+    if handle_unavailable(db, tid, rc, s, meta, has_result=res is not None):
+        return
+    if meta["kind"] in ("env", "tool"):
+        st["history"].append(f"Env/tool failure ({meta['tool']}): rank")
+        return _rank_fail(db, tid, f"environment/tool failure in {meta['tool']}")
+    if not ok or not isinstance(res, dict) or res.get("status") != "done":
+        return _rank_fail(db, tid, f"rank failed: {meta.get('result_error') or meta['kind']}")
+    ranking, msgs = candidates.validate(res, inp)
+    for m in msgs:
+        log(f"{tid}: ranking {m}")
+    if ranking is None:
+        st["history"].append("Rank failed: no valid batch")
+        return _rank_fail(db, tid, "rank failed: no valid batch")
+    for line in candidates.store(s, db, tid, ranking, now):
+        log(line)
+    save_state(s)
+    if C.candidates["autonomy"] == 2:
+        try:
+            candidates.apply(
+                s, candidates.auto_keys(candidates.entry(s)), stale=True, path="level 2"
+            )
+        except Exception as e:  # noqa: BLE001 - never fails the run
+            log(f"candidates: level-2 apply failed: {type(e).__name__}")
+        save_state(s)
+    n, m = len(ranking.batches), len(ranking.housekeeping)
+    try:
+        bd_close(db, tid, f"Ranked: {n} batches, {m} housekeeping proposals")
+    except (OSError, subprocess.SubprocessError, RuntimeError):
+        return needs_human(db, tid, "rank stored, but closing the ranking ticket failed")
+    s["candidates"]["open"] = None
+    save_state(s)
+    log(f"{tid}: rank done, {n} batches, {m} proposals")
 
 
 # ------------------------------------------------------------------ plan / replan
