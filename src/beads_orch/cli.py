@@ -41,7 +41,6 @@ from .config import (
     all_dbs,
     base_of,
     find_config,
-    integration_branches,
     is_system_level,
     key,
     repo_path,
@@ -190,38 +189,11 @@ def cmd_plan(a):
             bd_create(db, f"Plan: {text.strip().splitlines()[0][:66]}", text, [f"role:{role}"], 1)
         )
         return
-    try:
-        ref = specs.Ref(db, specs.check_path(folder))
-    except ValueError as e:
-        sys.exit(str(e))
-    why = specs.on_base(ref)
-    if why:
-        sys.exit(why)
     st = load_state()
-    title, fmt = specs.title_of(ref), specs.format_on_base(ref)
-    fresh = {"tickets": {}, "format": fmt}
-    if integration_branches(db):  # `record_plan` sees this placeholder as an existing record
-        fresh["integration"] = True
-    entry = st.setdefault("specs", {}).setdefault(ref.key, fresh)
-    if entry.get("open_plan"):
-        sys.exit(f"{ref.path} already has an open planning ticket: {entry['open_plan']}.")
-    rec = specs.record(st, ref)
-    lbls, parent = [f"role:{role}", "spec", f"spec:{fmt}"], None
-    if rec:
-        if not specs.changed_since(ref, rec).strip():
-            sys.exit(
-                f"{ref.path} has not changed since it was planned "
-                f"(base commit {rec['commit'][:12]})."
-            )
-        verb, lbls = "Replan", [*lbls, "spec-delta"]
-        epic = rec.get("epic")
-        parent = epic if epic and issue(db, epic).get("status") not in (None, "closed") else None
-    else:
-        verb = "Plan"
-    intro = text.strip() + "\n\n" if text.strip() else ""
-    body = f"{intro}{verb} the {fmt} folder {title}.\n\nSpec: {ref.path}"
-    tid = bd_create(db, f"{verb}: {title[:64]}", body, lbls, 1, parent)
-    entry["open_plan"] = tid
+    try:
+        tid = specs.plan_change(st, db, folder, intro=text.strip())
+    except specs.PlanError as e:
+        sys.exit(str(e))
     save_state(st)
     print(tid)
 
