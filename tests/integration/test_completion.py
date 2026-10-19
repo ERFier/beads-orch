@@ -117,6 +117,23 @@ def test_candidates_completes_json_and_actions(tmp_path):
 
 
 @needs_bash
+def test_pipeline_completes_json_and_actions(tmp_path):
+    (tmp_path / "c.bash").write_text(render_bash(build_parser()), encoding="utf-8")
+
+    def reply(word: str) -> list[str]:
+        r = run_bash(
+            f"source c.bash; COMP_WORDS=(orch pipeline {word}); COMP_CWORD=2; _orch; "
+            "printf '%s\\n' \"${COMPREPLY[@]}\"",
+            tmp_path,
+        )
+        assert r.returncode == 0, r.stderr
+        return r.stdout.split()
+
+    assert reply("''") == ["start", "pause", "resume", "skip"]
+    assert reply("--j") == ["--json"]
+
+
+@needs_bash
 def test_options_choices_and_config_skipping(tmp_path):
     (tmp_path / "c.bash").write_text(render_bash(build_parser()), encoding="utf-8")
 
