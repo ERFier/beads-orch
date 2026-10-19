@@ -97,3 +97,18 @@ def test_hidden_command_has_no_help_row_and_is_not_in_usage():
 def test_help_lists_doctor():
     assert "doctor" in [c.dest for c in subparsers_action(build_parser())._choices_actions]
     assert "doctor" in build_parser().format_help()
+
+
+def test_candidates_command_and_actions_have_help():
+    p = build_parser()
+    sub = subparsers_action(p)
+    assert "rank and batch open OpenSpec candidates" in p.format_help()
+    cand = sub.choices["candidates"]
+    actions = subparsers_action(cand)
+    assert actions.required is False
+    assert set(actions.choices) == {"rank", "accept", "pin"}
+    assert "--json" in [o for a in cand._actions for o in a.option_strings]
+    for name, child in actions.choices.items():
+        row = {c.dest: c.help for c in actions._choices_actions}[name]
+        assert not blank(row)
+        assert [a.dest for a in child._actions if blank(a.help) and a.dest != "help"] == []

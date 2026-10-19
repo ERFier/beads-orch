@@ -1,0 +1,370 @@
+"""Unit tests for the candidates state entry (ADR-0025 Decision 5, REQ-146)."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from beads_orch import candidates as cand
+from beads_orch import gitops
+from beads_orch.config import C
+from beads_orch.state import load_state, save_state
+
+
+@pytest.fixture(autouse=True)
+def dbs(monkeypatch):
+    monkeypatch.setattr(cand, "all_dbs", lambda: ["x", "y"])
+    cand._warned_versions.clear()
+
+
+def test_req146_a_defaults():
+    for s in ({}, {"candidates": "x"}, {"candidates": {"batches": {}}}, "junk", None):
+        e = cand.entry(s)
+        assert e["v"] == 1 and e["batches"] == [] and e["where"] == {} and e["open"] is None
+        assert e["done_seen"] is None and e["shown"] is None and e["previous"] is None
+
+
+def test_req146_a_version_logged_once(monkeypatch):
+    msgs = []
+    monkeypatch.setattr(cand, "log", msgs.append)
+    s = {"candidates": {"v": 2, "pinned": ["a"]}}
+    assert cand.entry(s)["pinned"] == []
+    cand.entry(s)
+    assert msgs == ["state: candidates entry of version 2 ignored"]
+
+
+def test_req146_a_bad_field_keeps_others():
+    e = cand.entry({"candidates": {"pinned": ["a"], "batches": 5}})
+    assert e["pinned"] == ["a"] and e["batches"] == []
+
+
+def test_req146_c_bad_items_skipped():
+    raw = {
+        "batches": [
+            {"name": "role:x", "size": "S"},
+            {
+                "name": "ok",
+                "size": "M",
+                "candidates": ["--all", "x-1", 3],
+                "blocked_by": "q",
+                "reason": 4,
+            },
+            {"name": "nosize", "size": "XL"},
+            "str",
+        ],
+        "housekeeping": [
+            {"type": "merge", "ids": ["x-1", "-h"], "target": 5, "parts": ["a", 1], "reason": "r"},
+            {"type": "link", "ids": "no"},
+            {"type": "bogus", "ids": []},
+            7,
+            {"type": "split", "ids": [], "parts": "p"},
+        ],
+        "where": {"x-1": "nope", "x-2": "x", "-b": "x", "x-3": 4},
+        "shown": {"ticket": "t", "at": 5, "keys": ["rm -rf", "batch:a", "hk:3", 9]},
+        "open": {"db": "nope", "id": "x-1", "since": "s", "trigger": "t"},
+        "previous": {
+            "at": "a",
+            "ticket": "t",
+            "batches": [{"name": "a", "candidates": ["x-1", "-z"]}, {"name": "B"}, 1],
+        },
+        "applied": ["batch:a", "hk:01", 3],
+        "pinned": ["a", "B", 1],
+    }
+    e = cand.entry({"candidates": raw})
+    assert [b["name"] for b in e["batches"]] == ["ok"]
+    assert e["batches"][0]["candidates"] == ["x-1"]
+    assert e["batches"][0]["blocked_by"] == [] and e["batches"][0]["reason"] == ""
+    hk = e["housekeeping"]
+    assert hk[0] == {"type": "merge", "ids": ["x-1"], "target": None, "parts": ["a"], "reason": "r"}
+    assert hk[1]["parts"] is None and len(hk) == 2
+    assert e["where"] == {"x-2": "x"}
+    assert e["shown"] == {"ticket": "t", "at": None, "keys": ["batch:a", "hk:3"]}
+    assert e["open"] is None
+    assert e["previous"]["batches"] == [{"name": "a", "candidates": ["x-1"]}]
+    assert e["applied"] == ["batch:a"] and e["pinned"] == ["a"]
+
+
+def test_req146_a_good_open_shown_previous():
+    raw = {
+        "open": {"db": "y", "id": "y-1", "since": "s", "trigger": "t"},
+        "shown": {"ticket": "t", "at": "now", "keys": "no"},
+        "previous": {"batches": "no"},
+    }
+    e = cand.entry({"candidates": raw})
+    assert e["open"]["db"] == "y" and e["shown"] == {"ticket": "t", "at": "now", "keys": []}
+    assert e["previous"] is None
+    assert (
+        cand.entry({"candidates": {"open": {"db": "x", "id": "x-1", "since": 1, "trigger": "t"}}})[
+            "open"
+        ]
+        is None
+    )
+    assert cand.entry({"candidates": {"open": 3}})["open"] is None
+    assert cand.entry({"candidates": {"shown": {"ticket": 1}}})["shown"] is None
+
+
+def test_req146_a_no_aliasing():
+    raw = {"pinned": ["a"], "where": {"x-1": "x"}}
+    e = cand.entry({"candidates": raw})
+    e["pinned"].append("b")
+    e["where"]["x-9"] = "x"
+    assert raw == {"pinned": ["a"], "where": {"x-1": "x"}}
+
+
+def test_done_seen_distinguishes_none_empty_sorted():
+    assert cand.entry({"candidates": {}})["done_seen"] is None
+    assert cand.entry({"candidates": {"done_seen": []}})["done_seen"] == []
+    assert cand.entry({"candidates": {"done_seen": ["b", "a", 1]}})["done_seen"] == ["a", "b"]
+
+
+def test_id_ok_and_pattern():
+    assert cand.id_ok("x-1") and cand.id_ok("x-1.2")
+    for bad in ("-h", "a b", "", "a" * 201, 5):
+        assert not cand.id_ok(bad)
+    assert cand.ID_RE.pattern == gitops._ID_OK.pattern
+
+
+def test_open_where_drops_ambiguous_ids():
+    rows = [
+        {"id": "x-1", "db": "x"},
+        {"id": "x-1", "db": "y"},
+        {"id": "x-2", "db": "x"},
+        {"id": "x-2", "db": "x"},
+        {"id": "-b", "db": "x"},
+        {"id": "x-3", "db": 3},
+        "junk",
+    ]
+    assert cand.open_where(cand.RankInput({"candidates": rows})) == {"x-2": "x"}
+    assert cand.open_where(cand.RankInput({})) == {}
+
+
+def test_iso():
+    from datetime import UTC, datetime
+
+    assert cand.iso(datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)) == "2026-01-02T03:04:05Z"
+
+
+@pytest.fixture
+def st(tmp_path, monkeypatch):
+    monkeypatch.setattr(C, "data", tmp_path, raising=False)
+    monkeypatch.setattr(C, "state_file", tmp_path / "state.json", raising=False)
+    return tmp_path
+
+
+def test_candidates_merge_per_field(st):
+    s0 = load_state()
+    s0["candidates"] = {"v": 1, "pinned": [], "batches": []}
+    save_state(s0)
+    s1, s2 = load_state(), load_state()
+    s1["candidates"]["pinned"] = ["a"]
+    s2["candidates"]["batches"] = [{"name": "b", "size": "S"}]
+    save_state(s1)
+    save_state(s2)
+    disk = json.loads((st / "state.json").read_text(encoding="utf-8"))
+    assert disk["candidates"]["pinned"] == ["a"]
+    assert disk["candidates"]["batches"] == [{"name": "b", "size": "S"}]
+
+
+def test_state_without_candidates_loads_and_saves(st):
+    (st / "state.json").write_text(json.dumps({"tickets": {"k": {"v": 1}}}), encoding="utf-8")
+    s = load_state()
+    assert cand.entry(s)["batches"] == []
+    save_state(s)
+    disk = json.loads((st / "state.json").read_text(encoding="utf-8"))
+    assert disk["tickets"] == {"k": {"v": 1}}
+    assert not disk.get("candidates")
+
+
+def test_req146_c_target_ticket_db_must_be_valid(monkeypatch):
+    raw = {
+        "db": "nope",
+        "ticket": "-h",
+        "housekeeping": [{"type": "merge", "ids": ["x-1"], "target": "--all"}],
+        "shown": {"ticket": "-h", "keys": []},
+        "previous": {"ticket": "-h", "batches": []},
+    }
+    e = cand.entry({"candidates": raw})
+    assert e["db"] is None and e["ticket"] is None
+    assert e["housekeeping"][0]["target"] is None
+    assert e["shown"] is None and e["previous"]["ticket"] is None
+
+
+def test_req146_a_version_true_and_unloaded_config(monkeypatch):
+    assert cand.entry({"candidates": {"v": True, "pinned": ["a"]}})["pinned"] == []
+
+    def boom():
+        raise AttributeError("system")
+
+    monkeypatch.setattr(cand, "all_dbs", boom)
+    assert cand.entry({"candidates": {"db": "x", "where": {"x-1": "x"}}})["where"] == {}
+
+
+def _b(name, *ids):
+    return {
+        "name": name,
+        "candidates": list(ids or ["x-1"]),
+        "size": "S",
+        "blocked_by": [],
+        "reason": "r",
+    }
+
+
+def _rank(*names):
+    return cand.Ranking([_b(n) for n in names], [], {})
+
+
+def test_diff_lines_word_for_word():
+    prev = [{"name": n} for n in ("a", "b", "c", "d")]
+    new = [{"name": n} for n in ("c", "b", "e", "a")]
+    assert cand.diff(prev, new) == [
+        "candidates: batch c moved up 3 → 1",
+        "candidates: batch e new at 3",
+        "candidates: batch a moved down 1 → 4",
+        "candidates: batch d gone (was 4)",
+    ]
+    assert cand.diff(prev, prev) == ["candidates: no batch moved"]
+
+
+def test_store_first_and_second(monkeypatch):
+    from datetime import UTC, datetime
+
+    monkeypatch.setattr(cand, "all_dbs", lambda: ["x"])
+    s: dict = {}
+    t1 = datetime(2026, 1, 1, tzinfo=UTC)
+    lines = cand.store(s, "x", "x-1", _rank("a", "b"), t1)
+    assert lines == ["candidates: ranking x-1 stored: 2 batches, 0 proposals"]
+    assert s["candidates"]["previous"] is None
+    s["candidates"].update(
+        applied=["batch:a"],
+        pinned=["a"],
+        shown={"ticket": "x-1", "keys": []},
+        open=[],
+        requested_at="2026-01-01T00:00:00Z",
+        done_seen=["x-2"],
+    )
+    keep = {
+        k: json.loads(json.dumps(s["candidates"][k]))
+        for k in ("pinned", "shown", "open", "requested_at", "done_seen")
+    }
+    t2 = datetime(2026, 1, 2, tzinfo=UTC)
+    lines = cand.store(s, "x", "x-3", _rank("b", "a"), t2)
+    e = s["candidates"]
+    assert e["previous"] == {
+        "at": "2026-01-01T00:00:00Z",
+        "ticket": "x-1",
+        "batches": [{"name": "a", "candidates": ["x-1"]}, {"name": "b", "candidates": ["x-1"]}],
+    }
+    assert e["applied"] == [] and e["at"] == "2026-01-02T00:00:00Z" and e["ticket"] == "x-3"
+    assert {k: e[k] for k in keep} == keep
+    assert lines[1:] == [
+        "candidates: batch b moved up 2 → 1",
+        "candidates: batch a moved down 1 → 2",
+    ]
+
+
+def test_store_replaces_non_dict_entry():
+    from datetime import UTC, datetime
+
+    s = {"candidates": "junk"}
+    cand.store(s, "x", "x-1", _rank("a"), datetime(2026, 1, 1, tzinfo=UTC))
+    assert s["candidates"]["batches"][0]["name"] == "a"
+
+
+def test_req144_c_missing_pin_is_logged(monkeypatch):
+    from datetime import UTC, datetime
+
+    monkeypatch.setattr(cand, "all_dbs", lambda: ["x"])
+    s = {"candidates": {"pinned": ["doctor", "a"]}}
+    lines = cand.store(s, "x", "x-9", _rank("a"), datetime(2026, 1, 1, tzinfo=UTC))
+    assert lines[-1] == "candidates: pinned batch doctor is not in ranking x-9"
+    assert len(lines) == 2
+    assert s["candidates"]["pinned"] == ["doctor", "a"]
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "x",
+        5,
+        None,
+        [],
+        {"v": 2},
+        {"v": "1"},
+        {"batches": {}},
+        {"pinned": ["a"], "batches": 5},
+        {"batches": ["x", 3, None, ["a"]]},
+        {"housekeeping": [[1], "x", None, 5]},
+        {"housekeeping": [{"type": "merge", "ids": [1]}, [1]]},
+    ],
+)
+def test_req146_a_malformed_entries_never_raise(raw):
+    e = cand.entry({"candidates": raw})
+    assert e["v"] == 1 and e["batches"] == [] and e["where"] == {}
+    assert e["shown"] is None and e["open"] is None and e["applied"] == []
+    assert all(p["type"] in ("merge", "link", "close", "split") for p in e["housekeeping"])
+    assert cand.rows(e, []) == [] or all(r.key.startswith("hk:") for r in cand.rows(e, []))
+
+
+def test_req146_a_non_dict_state_and_entry_keeps_valid_pinned():
+    for s in (None, "s", 3, [], {"candidates": [1]}):
+        assert cand.entry(s)["pinned"] == []
+    e = cand.entry({"candidates": {"pinned": ["a"], "batches": 5}})
+    assert e["pinned"] == ["a"] and e["batches"] == []
+
+
+def test_req146_a_unknown_version_logged_once_per_process(monkeypatch):
+    msgs = []
+    monkeypatch.setattr(cand, "log", msgs.append)
+    for _ in range(3):
+        assert cand.entry({"candidates": {"v": 2}})["batches"] == []
+    assert msgs == ["state: candidates entry of version 2 ignored"]
+    assert cand.entry({"candidates": {"v": 1, "pinned": ["a"]}})["pinned"] == ["a"]
+    assert len(msgs) == 1
+
+
+def test_req146_b_candidates_joins_dict_sections():
+    from beads_orch import state
+
+    assert "candidates" in state._DICT_SECTIONS
+
+
+def test_req146_b_previous_release_state_round_trips_without_candidates(st):
+    old = {"tickets": {"k": {"v": 1}}, "reviews": {}, "paused": {}}
+    (st / "state.json").write_text(json.dumps(old), encoding="utf-8")
+    s = load_state()
+    assert "candidates" not in s or not s["candidates"]
+    assert cand.entry(s)["batches"] == []
+    assert "candidates" not in s or not s["candidates"]
+    save_state(s)
+    disk = json.loads((st / "state.json").read_text(encoding="utf-8"))
+    assert "candidates" not in disk or not disk["candidates"]
+    assert disk["tickets"] == {"k": {"v": 1}}
+
+
+def test_req146_c_forged_entry_reaches_neither_entry_nor_rows():
+    raw = {
+        "v": 1,
+        "ticket": "x-41",
+        "batches": [
+            {"name": "role:x", "candidates": ["x-1"], "size": "S"},
+            {"name": "good", "candidates": ["--all", "x-2", "-x"], "size": "S"},
+        ],
+        "housekeeping": [{"type": "close", "ids": ["--all", "x-3"], "target": "-x"}],
+        "where": {"x-1": "nope", "x-2": "x", "--all": "x", "-x": "y", "x-3": "x"},
+        "shown": {
+            "ticket": "x-41",
+            "at": "t",
+            "keys": ["rm -rf", "batch:-x", "hk:01", "batch:good"],
+        },
+    }
+    e = cand.entry({"candidates": raw})
+    assert [b["name"] for b in e["batches"]] == ["good"]
+    assert e["batches"][0]["candidates"] == ["x-2"]
+    assert e["housekeeping"][0]["ids"] == ["x-3"] and e["housekeeping"][0]["target"] is None
+    assert e["where"] == {"x-2": "x", "x-3": "x"}
+    assert e["shown"]["keys"] == ["batch:good"]
+    text = json.dumps([(r.key, r.item) for r in cand.rows(e, [])])
+    for bad in ("role:x", "--all", "-x", "rm -rf", "nope", "hk:01"):
+        assert bad not in text
+    assert [r.key for r in cand.rows(e, [])] == ["batch:good", "hk:0"]

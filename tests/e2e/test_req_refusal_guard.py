@@ -112,8 +112,9 @@ def test_req13_c_other_workspace_runs_normally(workspace, tmp_path, monkeypatch)
     other = Workspace(other_root)
     monkeypatch.setenv("ORCH_AGENT_CONFIG", str(ws.sys / "orch.toml"))
     r = _orch(other, "run", "--once")
-    assert r.returncode == 0, r.stderr
-    assert MESSAGE not in r.stderr
+    # preflight failures are printed on stdout, so both streams belong in the message
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert MESSAGE not in r.stderr, (r.stdout, r.stderr)
     assert not (ws.sys / ".orchestra" / "state.json").exists()
 
 
@@ -137,16 +138,16 @@ def test_req13_e_unusable_agent_config_is_not_refused(workspace, tmp_path, monke
         target.mkdir()
     monkeypatch.setenv("ORCH_AGENT_CONFIG", str(target))
     r = _orch(ws, "run", "--once")
-    assert r.returncode == 0, r.stderr
-    assert MESSAGE not in r.stderr
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert MESSAGE not in r.stderr, (r.stdout, r.stderr)
 
 
 def test_req13_e_empty_agent_config_is_not_refused(workspace, monkeypatch):
     ws = workspace()
     monkeypatch.setenv("ORCH_AGENT_CONFIG", "")
     r = _orch(ws, "run", "--once")
-    assert r.returncode == 0, r.stderr
-    assert MESSAGE not in r.stderr
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert MESSAGE not in r.stderr, (r.stdout, r.stderr)
 
 
 def test_req13_refusal_is_not_applied_to_other_commands(workspace, monkeypatch):

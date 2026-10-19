@@ -409,3 +409,57 @@ def test_merged_change_is_finished_by_the_next_pass(monkeypatch):
     )
     assert rec["done"] is True
     assert calls == [("close", ("db", "e", "Change merged into develop"))]
+
+
+def _group_env(monkeypatch, result):
+    calls = []
+
+    def fake_issue(db, tid):
+        calls.append((db, tid))
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    monkeypatch.setattr(specs.C, "repos", {"r": {}}, raising=False)
+    monkeypatch.setattr(specs, "issue", fake_issue)
+    return calls
+
+
+def test_change_group_hierarchical_id_is_its_root(monkeypatch):
+    calls = _group_env(monkeypatch, {"parent": "x"})
+    assert specs.change_group("r", "r-1.2.3", {}, {}) == "r-1"
+    assert calls == []
+
+
+def test_change_group_uses_parent_and_caches(monkeypatch):
+    calls = _group_env(monkeypatch, {"parent": "r-epic"})
+    cache: dict = {}
+    assert specs.change_group("r", "r-9", cache, {}) == "r-epic"
+    assert specs.change_group("r", "r-9", cache, {}) == "r-epic"
+    assert calls == [("r", "r-9")]
+
+
+@pytest.mark.parametrize("parent", [None, "-x", "bad id", 5])
+def test_change_group_unusable_parent_maps_to_itself(monkeypatch, parent):
+    _group_env(monkeypatch, {"parent": parent})
+    assert specs.change_group("r", "r-9", {}, {}) == "r-9"
+
+
+def test_change_group_bd_failure_maps_to_itself(monkeypatch):
+    _group_env(monkeypatch, OSError("no bd"))
+    assert specs.change_group("r", "r-9", {}, {}) == "r-9"
+
+
+@pytest.mark.parametrize("repo,tid", [("other", "r-9"), ("r", "-x"), ("r", "a b")])
+def test_change_group_unknown_repo_or_bad_id_makes_no_call(monkeypatch, repo, tid):
+    calls = _group_env(monkeypatch, {"parent": "r-epic"})
+    assert specs.change_group(repo, tid, {}, {}) == tid
+    assert calls == []
+
+
+def test_change_display():
+    s = {"specs": {"r:openspec/changes/foo": {"epic": "r-1"}, 5: {}, "r:x": "bad"}}
+    assert specs.change_display("r", "r-1", s) == "r-1 (foo)"
+    assert specs.change_display("r", "r-2", s) == "r-2"
+    assert specs.change_display("q", "r-1", s) == "r-1"
+    assert specs.change_display("r", "r-1", {}) == "r-1"

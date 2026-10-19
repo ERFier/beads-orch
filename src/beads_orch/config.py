@@ -23,6 +23,12 @@ APPROVAL_DEFAULTS: dict = {
     "paths": [],
     "max_diff_lines": 400,
 }
+CANDIDATES_DEFAULTS: dict = {
+    "role": "rank",
+    "autonomy": 0,
+    "on_change_merged": False,
+    "every_h": None,
+}
 
 
 class ConfigError(ValueError):
@@ -110,9 +116,12 @@ class Config:
         _check_tool_keys(self.tools)
         _check_role_tools(self.roles, self.tools)
         _check_summary_role(self.roles)
+        _check_rank_roles(self.roles)
         self.notify = data.get("notify", {})
         self.plugins = data.get("plugins", {})
         self.system = self.workspace["system_repo"]
+        _check_candidates(data.get("candidates"), self.roles, self.repos, self.system)
+        self.candidates = {**CANDIDATES_DEFAULTS, **(data.get("candidates") or {})}
         _check_workspace_structure(self.system, self.repos)
         ws = self.workspace
         self.root = (self.home / ws.get("root", "..")).resolve()
@@ -285,6 +294,59 @@ def _check_summary_role(roles: dict) -> None:
                 f'orch.toml: [roles.{name}] kind "summary" is only allowed for the role '
                 "named summary"
             )
+
+
+def _check_rank_roles(roles: dict) -> None:
+    """A role of kind "rank" needs a tool (ADR-0025 Decision 10)."""
+    for name, rc in roles.items():
+        if isinstance(rc, dict) and rc.get("kind") == "rank":
+            if "tool" not in rc and "tools" not in rc:
+                raise ConfigError(f'orch.toml: [roles.{name}] kind "rank" needs tool or tools')
+
+
+def _check_candidates(table: object, roles: dict, repos: dict, system: str) -> None:
+    """Validate the optional [candidates] table (ADR-0025 Decision 10)."""
+    if table is None:
+        return
+    where = "orch.toml: [candidates]"
+    if not isinstance(table, dict):
+        raise ConfigError(f"{where} must be a table, got {table!r}")
+    known = ("autonomy", "every_h", "on_change_merged", "role")
+    for k in table:
+        if k not in known:
+            raise ConfigError(f"{where} unknown key {k!r}; known: {', '.join(known)}")
+    role = table.get("role", CANDIDATES_DEFAULTS["role"])
+    if not isinstance(role, str) or not role:
+        raise ConfigError(f"{where} role must be a non-empty string, got {role!r}")
+    rc = roles.get(role)
+    if not isinstance(rc, dict):
+        raise ConfigError(f"{where} role {role!r} is not defined in [roles]")
+    if rc.get("kind") != "rank":
+        raise ConfigError(f'{where} role {role!r} must have kind = "rank", got {rc.get("kind")!r}')
+    sys_entry = repos.get(system)
+    sys_level = sys_entry.get("level", "repo") if isinstance(sys_entry, dict) else "repo"
+    level = rc.get("level", "repo")
+    if level != sys_level:
+        raise ConfigError(
+            f"{where} role {role!r} has level {level!r}, but the ranking ticket goes to the "
+            f"system repo {system!r} of level {sys_level!r}; set level = {sys_level!r} "
+            f"in [roles.{role}]"
+        )
+    if "autonomy" in table:
+        a = table["autonomy"]
+        if a == 3 and isinstance(a, int) and not isinstance(a, bool):
+            raise ConfigError(
+                f"{where} autonomy = 3 needs the change pipeline (beads-orch-m62), which this "
+                "version does not have; use 0, 1 or 2"
+            )
+        if not (_is_int(a, 0) and a <= 2):
+            raise ConfigError(f"{where} autonomy must be 0, 1 or 2, got {a!r}")
+    if "on_change_merged" in table and not isinstance(table["on_change_merged"], bool):
+        raise ConfigError(
+            f"{where} on_change_merged must be true or false, got {table['on_change_merged']!r}"
+        )
+    if "every_h" in table and not _is_int(table["every_h"], 1):
+        raise ConfigError(f"{where} every_h must be an integer >= 1, got {table['every_h']!r}")
 
 
 def _check_role_tools(roles: dict, tools: dict) -> None:

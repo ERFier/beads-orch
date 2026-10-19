@@ -18,7 +18,7 @@ from .util import log
 
 # ------------------------------------------------------------------ state
 
-_DICT_SECTIONS = ("tickets", "reviews", "wps", "index", "specs", "paused")
+_DICT_SECTIONS = ("tickets", "reviews", "wps", "index", "specs", "paused", "candidates")
 
 PAUSE_STEPS_MAX = 3
 PAUSE_HORIZON = timedelta(days=8, hours=1)

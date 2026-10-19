@@ -65,6 +65,10 @@ orch expedite <ticket>|--change <name> [--repo <name>]   # run a ticket tree or 
 orch unexpedite <ticket>|--change <name> [--repo <name>]   # remove an expedite mark
 orch logs <ticket> [--repo <name>] [--last | --run <n>]   # find a ticket's runs and print a log with the transcript path
 orch metrics [--since <date>] [--csv <dir>]    # time, tokens and cost per change, ticket, role, tool and day
+orch candidates [--json]                       # show the stored ranking of open OpenSpec candidates
+orch candidates rank                            # create a ranking ticket (the `rank` role runs it)
+orch candidates accept all|N [N ...]            # apply shown batches and housekeeping (autonomy 1 and 2)
+orch candidates pin BATCH [BATCH ...] | --clear # keep batches on top, in your order
 orch prompts [--copy <name>|all]                # list or customise the bundled role prompts
 orch spec-constitution                          # print a Spec Kit constitution that points to AGENTS.md and ADRs
 orch completion bash                            # print a bash completion script
@@ -74,6 +78,8 @@ orch ask / orch backlog                         # for agents: a blocking questio
 Every command and option has help: `orch --help`, `orch <command> --help`.
 
 `orch status` also lists the in-review, ready-to-merge and waiting sections, the `Pipeline:` and WIP lines, an `Expedited:` line and a `Running:` line.  New work waits while more than `[general] wip_limit` (default 2) tickets are in review or merge; `wip_limit = 0` switches the hold off.
+
+`orch candidates` ranks the open OpenSpec candidates (Beads issues labelled `openspec-candidate`) with a `rank` agent role and groups them into batches, one future OpenSpec change each, plus proposals to close, merge, split or link candidates. The table shows your pins and expedited work on top, then the agent's order with a reason each. `[candidates] autonomy` limits what orch writes: `0` (the default) writes nothing to candidates, `1` writes only what you `accept`, `2` also sets `batch:<name>` labels and `related` links after each ranking. See [Candidate ranking](docs/extending.md#candidate-ranking-candidates-rolesrank).
 
 Each agent run and gate is appended to `<data_dir>/runs.jsonl`, the run journal (`[general] journal = false` turns it off).  `orch logs` finds a ticket's runs and prints a log with the transcript path.  `orch metrics` sums time, tokens and cost per change, ticket, role, tool and day, and says how many runs have usage.
 

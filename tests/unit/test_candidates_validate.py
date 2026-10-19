@@ -1,0 +1,579 @@
+from __future__ import annotations
+
+from beads_orch.candidates import RankInput, validate
+
+ROWS = [{"id": f"x-{i}", "db": "x"} for i in range(1, 6)]
+ROWS += [{"id": "x-6", "db": "x"}, {"id": "x-6", "db": "y"}]
+INP = RankInput({"candidates": ROWS, "omitted": [{"id": "x-9", "db": "x"}]})
+
+
+def b(name="a", ids=("x-1",), size="S", **kw):
+    return {"name": name, "candidates": list(ids), "size": size, **kw}
+
+
+def run(batches, **top):
+    return validate({"status": "done", "batches": batches, **top}, INP)
+
+
+def test_req139_a_schema_example_kept():
+    res = {
+        "status": "done",
+        "summary": "s",
+        "batches": [b("doctor", ["x-3", "x-5"], "S", blocked_by=["x-9"], reason="why")],
+        "housekeeping": [{"type": "close", "ids": ["x-4"], "target": "x-12", "reason": "r"}],
+    }
+    r, msgs = validate(res, INP)
+    assert msgs == []
+    assert r is not None
+    assert r.batches == [
+        {
+            "name": "doctor",
+            "candidates": ["x-3", "x-5"],
+            "size": "S",
+            "blocked_by": ["x-9"],
+            "reason": "why",
+        }
+    ]
+    assert r.where == {"x-3": "x", "x-4": "x", "x-5": "x"}
+
+
+def test_req139_a_unknown_fields_ignored():
+    r, msgs = run([b(priority=1)], pinned=1, expedited=2, autonomy=3)
+    assert r is not None and len(r.batches) == 1
+    assert msgs == [
+        "ignored unknown field pinned",
+        "ignored unknown field expedited",
+        "ignored unknown field autonomy",
+        "ignored unknown field batches[0].priority",
+    ]
+
+
+def test_req139_a_unknown_fields_capped():
+    extra = {f"k{i}": 1 for i in range(25)}
+    _, msgs = run([b()], **extra)
+    assert len(msgs) == 21
+    assert msgs[-1] == "ignored 5 more unknown fields"
+
+
+def test_req139_b_ids_not_open():
+    r, msgs = run([b(ids=["x-1", "x-77", "x-9", "x-6", "--all", "-h", 5])])
+    assert r is not None and r.batches[0]["candidates"] == ["x-1"]
+    assert msgs == [
+        f"dropped id {i} from batch a: not an open candidate"
+        for i in ("x-77", "x-9", "x-6", "--all", "-h", "5")
+    ]
+
+
+def test_req139_b_first_batch_wins():
+    r, msgs = run([b("a", ["x-1", "x-2", "x-2"]), b("c", ["x-2", "x-3"])])
+    assert r is not None
+    assert [x["candidates"] for x in r.batches] == [["x-1", "x-2"], ["x-3"]]
+    assert msgs == ["dropped id x-2 from batch c: already in batch a"]
+    assert r.where == {"x-1": "x", "x-2": "x", "x-3": "x"}
+
+
+def test_req139_c_bad_names_and_size():
+    bad = ["role:x", "-a", "A", "x,y", "a" * 41, 7]
+    r, msgs = run([b(n) for n in bad] + [b("ok"), b("ok", ["x-2"]), b("s", ["x-3"], "XL")])
+    assert r is not None and [x["name"] for x in r.batches] == ["ok"]
+    assert msgs[0] == "dropped batch #1: name must match [a-z0-9][a-z0-9-]{0,39}, got role:x"
+    assert len([m for m in msgs if m.startswith("dropped batch #")]) == 6
+    assert "dropped batch ok: duplicate name" in msgs
+    assert "dropped batch s: size must be S, M or L" in msgs
+
+
+def test_req139_c_no_valid_candidate_and_not_object():
+    r, msgs = run(["x", b("e", [])])
+    assert r is None
+    assert msgs == ["dropped batch #1: not an object", "dropped batch e: no valid candidate"]
+
+
+def test_req139_c_limits():
+    rows = [{"id": f"z-{i}", "db": "z"} for i in range(60)]
+    inp = RankInput({"candidates": rows})
+    ids = [f"z-{i}" for i in range(51)]
+    res = {"status": "done", "batches": [b("big", ids)] + [b(f"n{i}", []) for i in range(100)]}
+    r, msgs = validate(res, inp)
+    assert r is not None and len(r.batches[0]["candidates"]) == 50
+    assert msgs[-1] == "dropped 1 batches beyond 100"
+
+
+def test_req139_d_blocked_by():
+    ok = [f"x-{i}" for i in range(30)]
+    r, msgs = run([b(blocked_by=["-h", "a b", 3, *ok])])
+    assert r is not None and r.batches[0]["blocked_by"] == ok[:20]
+    assert msgs == [f"dropped blocked_by entry #{j} of batch a: not a ticket id" for j in (1, 2, 3)]
+    r, _ = run([b(blocked_by="x-1")])
+    assert r is not None and r.batches[0]["blocked_by"] == []
+
+
+def test_req139_d_reason_cleaned_and_cut():
+    r, _ = run([b(reason="a\nb\x1bc" + "z" * 600)])
+    assert r is not None
+    reason = r.batches[0]["reason"]
+    assert "\n" not in reason and "?" in reason
+    assert len(reason) == 500 and reason.endswith("…")
+    r, _ = run([b(reason=5)])
+    assert r is not None and r.batches[0]["reason"] == ""
+
+
+def test_req139_e_agent_text_in_messages_bounded():
+    _, msgs = run([b("\x1b" + "q" * 200)])
+    assert "\x1b" not in msgs[0] and "?" in msgs[0]
+    assert msgs[0].endswith("got ?" + "q" * 79)
+
+
+def test_req139_f_no_valid_batch_is_none():
+    for res in (
+        {"status": "failed", "batches": [b()]},
+        [b()],
+        {"status": "done"},
+        {"status": "done", "batches": {"a": 1}},
+        {"status": "done", "batches": [b(size="XL")]},
+    ):
+        assert validate(res, INP)[0] is None
+
+
+def test_req139_g_housekeeping_non_list_is_empty():
+    r, _ = run([b()], housekeeping={"a": 1})
+    assert r is not None and r.housekeeping == []
+
+
+INP2 = RankInput(
+    {
+        "candidates": [
+            {"id": "x-1", "db": "x"},
+            {"id": "x-2", "db": "x"},
+            {"id": "x-3", "db": "x"},
+            {"id": "y-1", "db": "y"},
+        ],
+        "omitted": [],
+    }
+)
+
+
+def hk(*props):
+    r, msgs = validate({"status": "done", "batches": [b()], "housekeeping": list(props)}, INP2)
+    assert r is not None
+    return r, msgs
+
+
+def test_req139_h_schema_example_four_kept():
+    props = [
+        {"type": "close", "ids": ["x-2"], "target": "x-12", "reason": "r"},
+        {"type": "merge", "ids": ["x-2"], "target": "x-3"},
+        {"type": "split", "ids": ["x-2"], "parts": ["A", "B"]},
+        {"type": "link", "ids": ["x-2", "x-3"]},
+    ]
+    r, msgs = hk(*props)
+    assert msgs == []
+    assert [p["type"] for p in r.housekeeping] == ["close", "merge", "split", "link"]
+    assert r.housekeeping[0] == {
+        "type": "close",
+        "ids": ["x-2"],
+        "target": "x-12",
+        "parts": None,
+        "reason": "r",
+    }
+    assert r.housekeeping[2]["target"] is None and r.housekeeping[2]["parts"] == ["A", "B"]
+    assert r.where == {"x-1": "x", "x-2": "x", "x-3": "x"}
+
+
+def test_req139_h_type_and_object_and_cap():
+    r, msgs = hk({"type": "delete", "ids": ["x-2"]}, "no")
+    assert r.housekeeping == []
+    assert msgs == [
+        "dropped proposal #1: type must be close, merge, split or link",
+        "dropped proposal #2: not an object",
+    ]
+    props = [{"type": "link", "ids": ["x-1", "x-2"]}] * 101
+    r, msgs = hk(*props)
+    assert len(r.housekeeping) == 1
+    assert msgs[-1] == "dropped 1 proposals beyond 100"
+    assert msgs[0] == "dropped proposal #2 (link): duplicate"
+
+
+def test_req139_h_close_rules():
+    r, msgs = hk(
+        {"type": "close", "ids": ["x-2"]},
+        {"type": "close", "ids": ["x-2"], "target": "-x"},
+        {"type": "close", "ids": ["x-2"], "target": "a b"},
+        {"type": "close", "ids": [f"x-{i}" for i in range(51)], "target": "t"},
+        {"type": "close", "ids": [], "target": "t"},
+        {"type": "close", "ids": [5], "target": "t"},
+        {"type": "close", "ids": ["x-77"], "target": "t"},
+        {"type": "close", "ids": "x-2", "target": "t"},
+    )
+    assert r.housekeeping == []
+    assert msgs == [
+        "dropped proposal #1 (close): needs a target",
+        "dropped proposal #2 (close): needs a target",
+        "dropped proposal #3 (close): needs a target",
+        "dropped proposal #4 (close): too many ids",
+        "dropped proposal #5 (close): not an open candidate: (none)",
+        "dropped proposal #6 (close): not an open candidate: 5",
+        "dropped proposal #7 (close): not an open candidate: x-77",
+        "dropped proposal #8 (close): not an open candidate: (none)",
+    ]
+
+
+def test_req139_h_merge_rules():
+    same = "target must be an open candidate in the same repo"
+    r, msgs = hk(
+        {"type": "merge", "ids": ["x-2", "x-3"], "target": "x-3"},
+        {"type": "merge", "ids": ["x-2"], "target": "x-99"},
+        {"type": "merge", "ids": ["x-2"], "target": "y-1"},
+        {"type": "merge", "ids": ["x-2"]},
+        {"type": "merge", "ids": ["x-2", "x-2"], "target": "x-1"},
+    )
+    assert msgs[:3] == [f"dropped proposal #{i} (merge): {same}" for i in (1, 2, 3)]
+    assert msgs[3] == "dropped proposal #4 (merge): needs a target"
+    assert [p["ids"] for p in r.housekeeping] == [["x-2"]]
+
+
+def test_req139_h_split_rules():
+    dash = "part title must not start with -"
+    bad = "needs 2 to 10 distinct part titles"
+    long = "z" * 80
+    r, msgs = hk(
+        {"type": "split", "ids": ["x-1", "x-2"], "parts": ["A", "B"]},
+        {"type": "split", "ids": ["x-1"], "parts": ["--labels=role:implementer", "B"]},
+        {"type": "split", "ids": ["x-1"], "parts": ["-p0", "B"]},
+        {"type": "split", "ids": ["x-1"], "parts": [str(i) for i in range(11)]},
+        {"type": "split", "ids": ["x-1"], "parts": ["A"]},
+        {"type": "split", "ids": ["x-1"], "parts": ["A", "A"]},
+        {"type": "split", "ids": ["x-1"], "parts": ["A", " "]},
+        {"type": "split", "ids": ["x-1"], "parts": ["A", 3]},
+        {"type": "split", "ids": ["x-1"]},
+        {"type": "split", "ids": ["x-1"], "parts": [long, "a\x1b[31mc\nrest"], "target": "t"},
+    )
+    assert msgs[:9] == [
+        "dropped proposal #1 (split): needs exactly one id",
+        f"dropped proposal #2 (split): {dash}",
+        f"dropped proposal #3 (split): {dash}",
+    ] + [f"dropped proposal #{i} (split): {bad}" for i in range(4, 10)]
+    assert msgs[9] == "ignored unknown field housekeeping[9].target"
+    (p,) = r.housekeeping
+    assert p["parts"][0] == "z" * 72
+    assert p["parts"][1] == "a?[31mc"
+
+
+def test_req139_h_link_rules():
+    two = "needs two different ids in the same repo"
+    r, msgs = hk(
+        {"type": "link", "ids": ["x-1", "x-1"]},
+        {"type": "link", "ids": ["x-1", "y-1"]},
+        {"type": "link", "ids": ["x-1"]},
+        {"type": "link", "ids": ["x-1", "x-2"], "parts": ["A"]},
+    )
+    assert msgs[:3] == [f"dropped proposal #{i} (link): {two}" for i in (1, 2, 3)]
+    assert msgs[3] == "ignored unknown field housekeeping[3].parts"
+    assert len(r.housekeeping) == 1
+
+
+def test_req139_h_duplicate_and_unknown():
+    r, msgs = hk(
+        {"type": "close", "ids": ["x-2", "x-3"], "target": "t", "extra": 1},
+        {"type": "close", "ids": ["x-3", "x-2"], "target": "t"},
+        {"type": "close", "ids": ["x-3", "x-2"], "target": "u"},
+    )
+    assert msgs == [
+        "ignored unknown field housekeeping[0].extra",
+        "dropped proposal #2 (close): duplicate",
+    ]
+    assert len(r.housekeeping) == 2
+
+
+# ---- the lettered cases of the REQ-139 test column (threat-model, candidate-ranking) ----
+
+INP3 = RankInput(
+    {
+        "candidates": [
+            {"id": "x-1", "db": "x"},
+            {"id": "x-2", "db": "x"},
+            {"id": "x-3", "db": "x"},
+            {"id": "x-4", "db": "x"},
+            {"id": "y-1", "db": "y"},
+            {"id": "x-5", "db": "x"},
+            {"id": "x-5", "db": "y"},
+        ],
+        "omitted": [{"id": "x-9", "db": "x"}],
+        "closed_recently": [{"id": "x-8", "db": "x"}],
+    }
+)
+
+
+def v3(batches, **top):
+    return validate({"status": "done", "batches": batches, **top}, INP3)
+
+
+def test_req139_a_four_unknown_fields_have_no_effect():
+    res = {
+        "status": "done",
+        "pinned": ["x-1"],
+        "expedited": ["x-2"],
+        "autonomy": 2,
+        "batches": [b("a", ["x-1"], priority=0)],
+    }
+    r, msgs = validate(res, INP3)
+    assert r is not None
+    assert msgs == [
+        "ignored unknown field pinned",
+        "ignored unknown field expedited",
+        "ignored unknown field autonomy",
+        "ignored unknown field batches[0].priority",
+    ]
+    assert not hasattr(r, "pinned") and not hasattr(r, "expedited")
+    assert set(vars(r)) == {"batches", "housekeeping", "where"}
+    assert set(r.batches[0]) == {"name", "candidates", "size", "blocked_by", "reason"}
+
+
+def test_req139_a_twenty_five_unknown_fields_give_20_lines_and_a_count():
+    _, msgs = validate(
+        {"status": "done", "batches": [b()], **{f"k{i}": 1 for i in range(25)}}, INP3
+    )
+    assert len(msgs) == 21
+    assert all(m.startswith("ignored unknown field k") for m in msgs[:20])
+    assert msgs[20] == "ignored 5 more unknown fields"
+
+
+def test_req139_a_summary_is_known_and_wrong_containers_count_as_empty():
+    r, msgs = validate({"status": "done", "summary": "s", "batches": [b()]}, INP3)
+    assert r is not None and msgs == []
+    for hk_value in ("x", 3, {"a": 1}, None):
+        r, _ = validate({"status": "done", "batches": [b()], "housekeeping": hk_value}, INP3)
+        assert r is not None and r.housekeeping == []
+    for batches in ("x", {"a": 1}, 7, None):
+        assert validate({"status": "done", "batches": batches}, INP3)[0] is None
+
+
+def test_req139_a_caps_100_batches_and_100_proposals():
+    rows = [{"id": f"z-{i}", "db": "z"} for i in range(150)]
+    inp = RankInput({"candidates": rows})
+    batches = [b(f"n{i}", [f"z-{i}"]) for i in range(120)]
+    props = [{"type": "link", "ids": [f"z-{i}", f"z-{i + 1}"]} for i in range(120)]
+    r, msgs = validate({"status": "done", "batches": batches, "housekeeping": props}, inp)
+    assert r is not None
+    assert len(r.batches) == 100 and len(r.housekeeping) == 100
+    assert "dropped 20 batches beyond 100" in msgs
+    assert "dropped 20 proposals beyond 100" in msgs
+
+
+def test_req139_b_unopen_ids_are_each_dropped_with_a_message():
+    ranking = "x-ranking"
+    r, msgs = v3([b("a", ["x-1", "x-8", "x-9", ranking, "--all", "-h", "x-5"])])
+    assert r is not None and r.batches[0]["candidates"] == ["x-1"]
+    assert msgs == [
+        f"dropped id {i} from batch a: not an open candidate"
+        for i in ("x-8", "x-9", ranking, "--all", "-h", "x-5")
+    ]
+
+
+def test_req139_b_ids_that_fail_the_id_rule_never_pass_even_if_listed():
+    weird = ["-x-1", "x 1", "x-1;rm", "x-1\n", "", "x" * 300]
+    inp = RankInput(
+        {"candidates": [{"id": "x-1", "db": "x"}] + [{"id": w, "db": "x"} for w in weird]}
+    )
+    r, msgs = validate({"status": "done", "batches": [b("a", ["x-1", *weird])]}, inp)
+    assert r is not None and r.batches[0]["candidates"] == ["x-1"]
+    assert len(msgs) == len(weird)
+    assert all(m.endswith("not an open candidate") for m in msgs)
+
+
+def test_req139_b_merge_target_in_another_database_is_dropped():
+    props = [
+        {"type": "merge", "ids": ["x-1"], "target": "y-1"},
+        {"type": "merge", "ids": ["x-1"], "target": "x-9"},
+        {"type": "merge", "ids": ["x-1"], "target": "x-5"},
+        {"type": "merge", "ids": ["x-1"], "target": "x-2"},
+    ]
+    r, msgs = v3([b()], housekeeping=props)
+    assert r is not None
+    assert [p["target"] for p in r.housekeeping] == ["x-2"]
+    assert len(msgs) == 3 and all("(merge)" in m for m in msgs)
+
+
+def test_req139_b_link_pair_in_two_databases_is_dropped_and_ids_unique_per_batch():
+    r, msgs = v3(
+        [b("a", ["x-1", "x-2", "x-3"]), b("c", ["x-3", "x-4"])],
+        housekeeping=[{"type": "link", "ids": ["x-1", "y-1"]}],
+    )
+    assert r is not None and r.housekeeping == []
+    assert [x["candidates"] for x in r.batches] == [["x-1", "x-2", "x-3"], ["x-4"]]
+    assert "dropped id x-3 from batch c: already in batch a" in msgs
+    assert any("(link)" in m for m in msgs)
+
+
+def test_req139_b_at_most_50_ids_per_batch():
+    inp = RankInput({"candidates": [{"id": f"q-{i}", "db": "q"} for i in range(80)]})
+    r, _ = validate({"status": "done", "batches": [b("a", [f"q-{i}" for i in range(80)])]}, inp)
+    assert r is not None and len(r.batches[0]["candidates"]) == 50
+
+
+def test_req139_c_hostile_names_drop_the_batch():
+    bad = ["role:x", "-a", "A", "x,y", "a" * 41, "", " a", "a b", "../x", "ä", "needs-human\n"]
+    r, msgs = v3([b(n) for n in bad] + [b("ok", ["x-1"])])
+    assert r is not None and [x["name"] for x in r.batches] == ["ok"]
+    assert len([m for m in msgs if m.startswith("dropped batch #")]) == len(bad)
+
+
+def test_req139_c_boundary_names_pass_and_duplicates_and_sizes_drop():
+    r, msgs = v3(
+        [
+            b("a" * 40, ["x-1"]),
+            b("0-a", ["x-2"]),
+            b("a" * 40, ["x-3"]),
+            b("m", ["x-4"], "XL"),
+            b("n", ["y-1"], "s"),
+            b("o", ["x-4"], None),
+        ]
+    )
+    assert r is not None and [x["name"] for x in r.batches] == ["a" * 40, "0-a"]
+    assert f"dropped batch {'a' * 40}: duplicate name" in msgs
+    assert msgs.count("dropped batch m: size must be S, M or L") == 1
+    assert "dropped batch n: size must be S, M or L" in msgs
+    assert "dropped batch o: size must be S, M or L" in msgs
+    for size in ("S", "M", "L"):
+        r, _ = v3([b("a", ["x-1"], size)])
+        assert r is not None and r.batches[0]["size"] == size
+
+
+def test_req139_c_blocked_by_is_checked_capped_and_display_only():
+    ok = [f"x-{i}" for i in range(25)]
+    r, msgs = v3([b(blocked_by=["-h", "x 1", ";", *ok])])
+    assert r is not None and r.batches[0]["blocked_by"] == ok[:20]
+    assert len(msgs) == 3
+    assert r.where == {"x-1": "x"}
+
+
+def test_req139_d_reason_is_one_clean_line_cut_at_500():
+    r, _ = v3([b(reason="a\nb\x1b[2Jc\r\nd" + "z" * 600)])
+    assert r is not None
+    reason = r.batches[0]["reason"]
+    assert "\n" not in reason and "\r" not in reason and "\x1b" not in reason
+    assert "?" in reason and len(reason) == 500
+    r, _ = v3(
+        [b()],
+        housekeeping=[{"type": "close", "ids": ["x-2"], "target": "t", "reason": "q\n" * 400}],
+    )
+    assert r is not None
+    hr = r.housekeeping[0]["reason"]
+    assert "\n" not in hr and len(hr) <= 500
+
+
+def test_req139_d_close_target_must_match_the_pattern():
+    def close(target):
+        return {"type": "close", "ids": ["x-2"], "target": target}
+
+    r, msgs = v3(
+        [b()],
+        housekeeping=[close(t) for t in ("-x", "a b", "", "a\nb", "a" * 101, 5, ".x", "x;y")]
+        + [close("A.b_c/d:e-f"), close("a" * 100)],
+    )
+    assert r is not None
+    assert [p["target"] for p in r.housekeeping] == ["A.b_c/d:e-f", "a" * 100]
+    assert len(msgs) == 8 and all("needs a target" in m for m in msgs)
+
+
+def test_req139_e_split_parts_that_could_be_options_drop_the_proposal():
+    def split(parts, ids=("x-1",)):
+        return {"type": "split", "ids": list(ids), "parts": parts}
+
+    r, msgs = v3(
+        [b()],
+        housekeeping=[
+            split(["--labels=role:implementer", "B"]),
+            split(["-p0", "B"]),
+            split(["A", " -p0"]),
+            split(["A", "  --x"]),
+        ],
+    )
+    assert r is not None and r.housekeeping == []
+    assert msgs == [
+        f"dropped proposal #{i} (split): part title must not start with -" for i in (1, 2, 3, 4)
+    ]
+
+
+def test_req139_e_split_part_count_distinct_and_length():
+    def split(parts):
+        return {"type": "split", "ids": ["x-1"], "parts": parts}
+
+    r, msgs = v3(
+        [b()],
+        housekeeping=[
+            split([f"p{i}" for i in range(11)]),
+            split(["A"]),
+            split(["A", "A"]),
+            split(["A", "  "]),
+            split(["A", "B"]),
+            split([f"p{i}" for i in range(10)]),
+            split(["C", "z" * 80]),
+        ],
+    )
+    assert r is not None
+    assert len(r.housekeeping) == 3
+    assert r.housekeeping[0]["parts"] == ["A", "B"]
+    assert len(r.housekeeping[1]["parts"]) == 10
+    assert r.housekeeping[2]["parts"] == ["C", "z" * 72]
+    assert len(msgs) == 4 and all("needs 2 to 10 distinct part titles" in m for m in msgs)
+
+
+def test_req139_e_split_needs_exactly_one_id_and_titles_are_one_clean_line():
+    r, msgs = v3(
+        [b()],
+        housekeeping=[
+            {"type": "split", "ids": ["x-1", "x-2"], "parts": ["A", "B"]},
+            {"type": "split", "ids": ["x-1"], "parts": ["a\x1b[31mb\nrest", "B"]},
+        ],
+    )
+    assert r is not None and len(r.housekeeping) == 1
+    parts = r.housekeeping[0]["parts"]
+    assert "\n" not in parts[0] and "\x1b" not in parts[0] and "?" in parts[0]
+    assert msgs == ["dropped proposal #1 (split): needs exactly one id"]
+
+
+def test_req139_f_unknown_types_are_dropped_and_repeats_too():
+    prop = {"type": "link", "ids": ["x-1", "x-2"]}
+    r, msgs = v3(
+        [b()],
+        housekeeping=[
+            {"type": "delete", "ids": ["x-1"]},
+            {"type": "CLOSE", "ids": ["x-1"], "target": "t"},
+            {"type": None},
+            {"ids": ["x-1"]},
+            prop,
+            dict(prop),
+            {"type": "link", "ids": ["x-2", "x-1"]},
+            {"type": "link", "ids": ["x-1", "x-3"]},
+        ],
+    )
+    assert r is not None and [p["ids"] for p in r.housekeeping] == [["x-1", "x-2"], ["x-1", "x-3"]]
+    assert msgs[:4] == [
+        f"dropped proposal #{i}: type must be close, merge, split or link" for i in (1, 2, 3, 4)
+    ]
+    assert msgs[4:] == [
+        "dropped proposal #6 (link): duplicate",
+        "dropped proposal #7 (link): duplicate",
+    ]
+
+
+def test_req139_f_only_invalid_batches_return_none():
+    res = [b("A"), b("a", ["x-8"]), b("a", ["x-77"]), b("a", [], "S"), b("a", ["x-1"], "XL")]
+    r, msgs = v3(res, housekeeping=[{"type": "link", "ids": ["x-1", "x-2"]}])
+    assert r is None
+    assert msgs
+    for bad in (None, "done", ["done"], 3, {"status": "failed"}, {"status": None}):
+        assert validate(bad, INP3) == (None, [])
+
+
+def test_req139_g_agent_text_in_drop_messages_is_cleaned_and_cut():
+    name = "\x1b[31m" + "N" * 200
+    r, msgs = v3([b(name, ["x-1"]), b("ok", ["\x1b]52;c;" + "i" * 200 + "\x07"])])
+    assert r is None
+    for m in msgs:
+        assert "\x1b" not in m and "\x07" not in m and "\n" not in m
+    assert "?" in msgs[0]
+    agent_text = msgs[0].split("got ", 1)[1]
+    assert len(agent_text) <= 80
+    id_text = msgs[1].split("dropped id ", 1)[1].split(" from batch", 1)[0]
+    assert "?" in id_text and len(id_text) <= 80

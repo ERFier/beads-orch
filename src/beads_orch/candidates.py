@@ -1,0 +1,1337 @@
+"""Candidate ranking (ADR-0025): constants, id rules, data classes and the state entry."""
+
+from __future__ import annotations
+
+import copy
+import json
+import re
+import subprocess
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from pathlib import PurePosixPath
+
+from . import journal, specs
+from .approval import clean
+from .beads import (
+    HOLD_LABELS,
+    all_issues,
+    bd_close,
+    bd_create,
+    dep_add,
+    issue,
+    label_add,
+    label_rm,
+    labels,
+    notes_append,
+)
+from .config import C, all_dbs
+from .flow import one_line, valid_mark
+from .state import save_state
+from .util import log
+
+LABEL = "openspec-candidate"
+NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
+KEY_RE = re.compile(r"batch:[a-z0-9][a-z0-9-]{0,39}|hk:(0|[1-9][0-9]{0,3})")
+# the rule of gitops._ID_OK (ADR-0025 D1: no gitops import)
+ID_RE = re.compile(r"[A-Za-z0-9_./:\[\]-]{1,200}")
+SIZES = ("S", "M", "L")
+TYPES = ("close", "merge", "split", "link")
+REASON_MAX = 500
+MAX_BATCHES = 100
+MAX_PROPOSALS = 100
+MAX_IDS = 50
+MAX_PARTS = 10
+PART_TITLE_MAX = 72
+_BATCH_LABEL = re.compile(r"batch:[a-z0-9][a-z0-9-]{0,39}")
+CANDIDATES_MAX = 100
+TITLE_MAX = 200
+TEXT_MAX = 1200
+LINKS_MAX = 10
+CLOSED_DAYS = 7
+CLOSED_MAX = 50
+CHANGES_MAX = 30
+OMITTED_MAX = 300
+OMITTED_TITLE_MAX = 80
+INPUT_MAX = 200_000
+LINK_TITLE_MAX = 300
+REASON_CLOSED_MAX = 300
+CUT_NOTE = " [cut by orch]"
+
+_warned_versions: set[str] = set()
+
+
+def id_ok(x: object) -> bool:
+    return isinstance(x, str) and ID_RE.fullmatch(x) is not None and not x.startswith("-")
+
+
+def iso(now: datetime) -> str:
+    return now.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+@dataclass(frozen=True)
+class RankInput:
+    doc: dict  # the input document handed to the ranking agent
+
+
+@dataclass(frozen=True)
+class Ranking:
+    batches: list[dict]  # {"name", "candidates", "size", "blocked_by", "reason"}, agent order
+    housekeeping: list[dict]  # {"type", "ids", "target", "parts", "reason"}, agent order
+    where: dict[str, str]  # candidate id -> database
+
+
+def open_where(inp: RankInput) -> dict[str, str]:
+    """id -> db of every candidate row; an id seen with two different dbs is left out."""
+    out: dict[str, str] = {}
+    clash: set[str] = set()
+    rows = inp.doc.get("candidates")
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict):
+            continue
+        cid, db = row.get("id"), row.get("db")
+        if not id_ok(cid) or not isinstance(db, str):
+            continue
+        if cid in out and out[cid] != db:
+            clash.add(cid)
+        out.setdefault(cid, db)
+    for cid in clash:
+        del out[cid]
+    return out
+
+
+def _ids(v: object) -> list[str]:
+    return [x for x in v if id_ok(x)] if isinstance(v, list) else []
+
+
+def _str_or_none(v: object) -> str | None:
+    return v if isinstance(v, str) else None
+
+
+def _id_or_none(v: object) -> str | None:
+    return v if id_ok(v) else None
+
+
+def _batches(v: object) -> list[dict]:
+    out = []
+    for b in v if isinstance(v, list) else []:
+        if not isinstance(b, dict):
+            continue
+        name = b.get("name")
+        if not (isinstance(name, str) and NAME_RE.fullmatch(name)) or b.get("size") not in SIZES:
+            continue
+        reason = b.get("reason")
+        out.append(
+            {
+                "name": name,
+                "candidates": _ids(b.get("candidates")),
+                "size": b["size"],
+                "blocked_by": _ids(b.get("blocked_by")),
+                "reason": reason if isinstance(reason, str) else "",
+            }
+        )
+    return out
+
+
+def _housekeeping(v: object) -> list[dict]:
+    out = []
+    for p in v if isinstance(v, list) else []:
+        if not isinstance(p, dict) or p.get("type") not in TYPES:
+            continue
+        if not isinstance(p.get("ids"), list):
+            continue
+        parts = p.get("parts")
+        reason = p.get("reason")
+        out.append(
+            {
+                "type": p["type"],
+                "ids": _ids(p["ids"]),
+                "target": p.get("target") if id_ok(p.get("target")) else None,
+                "parts": [x for x in parts if isinstance(x, str)]
+                if isinstance(parts, list)
+                else None,
+                "reason": reason if isinstance(reason, str) else "",
+            }
+        )
+    return out
+
+
+def _previous(v: object) -> dict | None:
+    if not isinstance(v, dict) or not isinstance(v.get("batches"), list):
+        return None
+    batches = []
+    for b in v["batches"]:
+        if isinstance(b, dict) and isinstance(b.get("name"), str) and NAME_RE.fullmatch(b["name"]):
+            batches.append({"name": b["name"], "candidates": _ids(b.get("candidates"))})
+    return {
+        "at": _str_or_none(v.get("at")),
+        "ticket": _id_or_none(v.get("ticket")),
+        "batches": batches,
+    }
+
+
+def _shown(v: object) -> dict | None:
+    if not isinstance(v, dict) or not id_ok(v.get("ticket")):
+        return None
+    keys = v.get("keys")
+    return {
+        "ticket": v["ticket"],
+        "at": _str_or_none(v.get("at")),
+        "keys": [k for k in keys if isinstance(k, str) and KEY_RE.fullmatch(k)]
+        if isinstance(keys, list)
+        else [],
+    }
+
+
+def _open(v: object, dbs: list[str]) -> dict | None:
+    if not isinstance(v, dict):
+        return None
+    if v.get("db") not in dbs or not id_ok(v.get("id")):
+        return None
+    if not isinstance(v.get("since"), str) or not isinstance(v.get("trigger"), str):
+        return None
+    return {"db": v["db"], "id": v["id"], "since": v["since"], "trigger": v["trigger"]}
+
+
+def entry(s: object) -> dict:
+    """The normalised copy of s["candidates"]; never raises (ADR-0025 Decision 5)."""
+    raw = s.get("candidates") if isinstance(s, dict) else None
+    if not isinstance(raw, dict):
+        raw = {}
+    if "v" in raw and (type(raw["v"]) is not int or raw["v"] != 1):
+        key = repr(raw["v"])
+        if key not in _warned_versions:
+            _warned_versions.add(key)
+            log(f"state: candidates entry of version {raw['v']} ignored")
+        raw = {}
+    try:
+        dbs = list(all_dbs())
+    except AttributeError:  # config not loaded yet: no database is known
+        dbs = []
+    where = raw.get("where")
+    pinned, applied, seen = raw.get("pinned"), raw.get("applied"), raw.get("done_seen")
+    return {
+        "v": 1,
+        "at": _str_or_none(raw.get("at")),
+        "db": raw.get("db") if raw.get("db") in dbs else None,
+        "ticket": _id_or_none(raw.get("ticket")),
+        "requested_at": _str_or_none(raw.get("requested_at")),
+        "batches": _batches(raw.get("batches")),
+        "housekeeping": _housekeeping(raw.get("housekeeping")),
+        "where": {
+            k: v
+            for k, v in (where.items() if isinstance(where, dict) else [])
+            if id_ok(k) and isinstance(v, str) and v in dbs
+        },
+        "previous": _previous(raw.get("previous")),
+        "pinned": [x for x in pinned if isinstance(x, str) and NAME_RE.fullmatch(x)]
+        if isinstance(pinned, list)
+        else [],
+        "applied": [x for x in applied if isinstance(x, str) and KEY_RE.fullmatch(x)]
+        if isinstance(applied, list)
+        else [],
+        "shown": _shown(raw.get("shown")),
+        "open": _open(raw.get("open"), dbs),
+        "done_seen": sorted(x for x in seen if isinstance(x, str))
+        if isinstance(seen, list)
+        else None,
+    }
+
+
+def diff(prev: list[dict], new: list[dict]) -> list[str]:
+    """Log lines for the batch moves between two rankings (pure, ADR-0025 Decision 5)."""
+    old = {b["name"]: i for i, b in enumerate(prev, 1)}
+    names = {b["name"] for b in new}
+    out: list[str] = []
+    for i, b in enumerate(new, 1):
+        name, was = b["name"], old.get(b["name"])
+        if was is None:
+            out.append(f"candidates: batch {name} new at {i}")
+        elif i < was:
+            out.append(f"candidates: batch {name} moved up {was} → {i}")
+        elif i > was:
+            out.append(f"candidates: batch {name} moved down {was} → {i}")
+    out += [
+        f"candidates: batch {b['name']} gone (was {i})"
+        for i, b in enumerate(prev, 1)
+        if b["name"] not in names
+    ]
+    return out or ["candidates: no batch moved"]
+
+
+def store(s: dict, db: str, tid: str, ranking: Ranking, now: datetime) -> list[str]:
+    """Write a validated ranking into s["candidates"]; return the log lines."""
+    old = entry(s)
+    e = s.get("candidates")
+    if not isinstance(e, dict):
+        e = s["candidates"] = {}
+    previous = None
+    if old["at"] is not None:
+        previous = {
+            "at": old["at"],
+            "ticket": old["ticket"],
+            "batches": [
+                {"name": b["name"], "candidates": list(b["candidates"])} for b in old["batches"]
+            ],
+        }
+    e["previous"] = previous
+    e["v"] = 1
+    e["at"] = iso(now)
+    e["db"] = db
+    e["ticket"] = tid
+    e["batches"] = copy.deepcopy(ranking.batches)
+    e["housekeeping"] = copy.deepcopy(ranking.housekeeping)
+    e["where"] = dict(ranking.where)
+    e["applied"] = []
+    proposals = len(ranking.housekeeping)
+    lines = [
+        f"candidates: ranking {tid} stored: {len(ranking.batches)} batches, {proposals} proposals"
+    ]
+    if previous is not None:
+        lines += diff(previous["batches"], ranking.batches)
+    names = {b["name"] for b in ranking.batches}
+    lines += [
+        f"candidates: pinned batch {p} is not in ranking {tid}"
+        for p in old["pinned"]
+        if p not in names
+    ]
+    return lines
+
+
+_UNKNOWN_MAX = 20
+_BLOCKED_MAX = 20
+_TOP_KEYS = ("status", "batches", "housekeeping", "summary")
+_BATCH_KEYS = ("name", "size", "candidates", "blocked_by", "reason")
+
+
+def _t(x: object) -> str:
+    return one_line(clean(str(x)), 80)
+
+
+def _reason(x: object) -> str:
+    if not isinstance(x, str):
+        return ""
+    text = clean(x).replace("\n", " ")
+    return text if len(text) <= REASON_MAX else text[: REASON_MAX - 1] + "…"
+
+
+class _Unknown:
+    """Shared counter of unknown fields: the first 20 get a line, the rest are counted."""
+
+    def __init__(self, msgs: list[str]) -> None:
+        self.msgs = msgs
+        self.lines = 0
+        self.more = 0
+
+    def check(self, obj: dict, known: tuple[str, ...], path: str) -> None:
+        for k in obj:
+            if k in known:
+                continue
+            if self.lines < _UNKNOWN_MAX:
+                self.lines += 1
+                self.msgs.append(f"ignored unknown field {path}{_t(k)}")
+            else:
+                self.more += 1
+
+
+_TARGET_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/:-]{0,99}")
+_PROPOSAL_KEYS = ("type", "ids", "target", "parts", "reason")
+_PART_MAX = 72
+
+
+def _part_titles(raw: object) -> tuple[list[str] | None, str]:
+    """Normalise the parts of a split: (titles, "") or (None, why)."""
+    bad = "needs 2 to 10 distinct part titles"
+    if not isinstance(raw, list) or not 2 <= len(raw) <= MAX_PARTS:
+        return None, bad
+    parts: list[str] = []
+    for p in raw:
+        if not isinstance(p, str):
+            return None, bad
+        title = one_line(clean(p), 10_000).strip()
+        if not title:
+            return None, bad
+        if title.startswith("-"):
+            return None, "part title must not start with -"
+        parts.append(title[:_PART_MAX])
+    if len(set(parts)) != len(parts):
+        return None, bad
+    return parts, ""
+
+
+def _proposal(p: dict, where: dict[str, str]) -> tuple[dict | None, str]:
+    """Check one housekeeping proposal: (kept, "") or (None, why)."""
+    typ = p["type"]
+    raw = p.get("ids")
+    ids: list[str] = []
+    for x in raw if isinstance(raw, list) else []:
+        if not isinstance(x, str):
+            return None, f"not an open candidate: {_t(x)}"
+        ids.append(x)
+    if typ in ("close", "merge"):
+        ids = list(dict.fromkeys(ids))
+        if len(ids) > MAX_IDS:
+            return None, "too many ids"
+    elif typ == "split":
+        if len(ids) != 1:
+            return None, "needs exactly one id"
+    elif len(ids) != 2 or ids[0] == ids[1]:
+        return None, "needs two different ids in the same repo"
+    for x in ids:
+        if x not in where:
+            return None, f"not an open candidate: {_t(x)}"
+    if not ids:
+        return None, "not an open candidate: (none)"
+    target: str | None = None
+    parts: list[str] | None = None
+    if typ == "close":
+        t = p.get("target")
+        if not (isinstance(t, str) and _TARGET_RE.fullmatch(t)):
+            return None, "needs a target"
+        target = t
+    elif typ == "merge":
+        t = p.get("target")
+        if not isinstance(t, str):
+            return None, "needs a target"
+        if t not in where or t in ids or any(where[x] != where[t] for x in ids):
+            return None, "target must be an open candidate in the same repo"
+        target = t
+    elif typ == "split":
+        parts, why = _part_titles(p.get("parts"))
+        if parts is None:
+            return None, why
+    elif where[ids[0]] != where[ids[1]]:
+        return None, "needs two different ids in the same repo"
+    return {
+        "type": typ,
+        "ids": ids,
+        "target": target,
+        "parts": parts,
+        "reason": _reason(p.get("reason")),
+    }, ""
+
+
+def _proposals(v: object, where: dict[str, str], msgs: list[str], unknown: _Unknown) -> list[dict]:
+    raw = v if isinstance(v, list) else []
+    out: list[dict] = []
+    seen: set[tuple] = set()
+    for k, p in enumerate(raw[:MAX_PROPOSALS], 1):
+        if not isinstance(p, dict):
+            msgs.append(f"dropped proposal #{k}: not an object")
+            continue
+        if p.get("type") not in TYPES:
+            msgs.append(f"dropped proposal #{k}: type must be close, merge, split or link")
+            continue
+        kept, why = _proposal(p, where)
+        if kept is None:
+            msgs.append(f"dropped proposal #{k} ({p['type']}): {why}")
+            continue
+        key = (kept["type"], tuple(sorted(kept["ids"])), kept["target"], tuple(kept["parts"] or ()))
+        if key in seen:
+            msgs.append(f"dropped proposal #{k} ({p['type']}): duplicate")
+            continue
+        seen.add(key)
+        unknown.check(p, _PROPOSAL_KEYS, f"housekeeping[{k - 1}].")
+        for extra in ("target", "parts"):
+            if kept[extra] is None and extra in p:
+                unknown.check({extra: p[extra]}, (), f"housekeeping[{k - 1}].")
+        out.append(kept)
+    if len(raw) > MAX_PROPOSALS:
+        msgs.append(f"dropped {len(raw) - MAX_PROPOSALS} proposals beyond {MAX_PROPOSALS}")
+    return out
+
+
+def _blocked_by(v: object, name: str, msgs: list[str]) -> list[str]:
+    out: list[str] = []
+    for j, x in enumerate(v if isinstance(v, list) else [], 1):
+        if not id_ok(x):
+            msgs.append(f"dropped blocked_by entry #{j} of batch {name}: not a ticket id")
+        elif len(out) < _BLOCKED_MAX:
+            out.append(x)
+    return out
+
+
+def _batch(
+    k: int,
+    b: object,
+    where: dict[str, str],
+    taken: dict[str, str],
+    names: set[str],
+    msgs: list[str],
+    unknown: _Unknown,
+) -> dict | None:
+    if not isinstance(b, dict):
+        msgs.append(f"dropped batch #{k}: not an object")
+        return None
+    name = b.get("name")
+    if not (isinstance(name, str) and NAME_RE.fullmatch(name)):
+        msgs.append(
+            f"dropped batch #{k}: name must match [a-z0-9][a-z0-9-]{{0,39}}, got {_t(name)}"
+        )
+        return None
+    if name in names:
+        msgs.append(f"dropped batch {name}: duplicate name")
+        return None
+    if b.get("size") not in SIZES:
+        msgs.append(f"dropped batch {name}: size must be S, M or L")
+        return None
+    ids: list[str] = []
+    raw = b.get("candidates")
+    for x in raw if isinstance(raw, list) else []:
+        if not isinstance(x, str) or x not in where:
+            msgs.append(f"dropped id {_t(x)} from batch {name}: not an open candidate")
+        elif x in taken:
+            msgs.append(f"dropped id {x} from batch {name}: already in batch {taken[x]}")
+        elif x not in ids and len(ids) < MAX_IDS:
+            ids.append(x)
+    if not ids:
+        msgs.append(f"dropped batch {name}: no valid candidate")
+        return None
+    unknown.check(b, _BATCH_KEYS, f"batches[{k - 1}].")
+    return {
+        "name": name,
+        "candidates": ids,
+        "size": b["size"],
+        "blocked_by": _blocked_by(b.get("blocked_by"), name, msgs),
+        "reason": _reason(b.get("reason")),
+    }
+
+
+def validate(res: object, inp: RankInput) -> tuple[Ranking | None, list[str]]:
+    """Keep the valid part of a ranking result (ADR-0025 Decision 4); pure, no I/O, no clock."""
+    msgs: list[str] = []
+    if not isinstance(res, dict) or res.get("status") != "done":
+        return None, msgs
+    unknown = _Unknown(msgs)
+    unknown.check(res, _TOP_KEYS, "")
+    where = open_where(inp)
+    raw = res.get("batches")
+    raw = raw if isinstance(raw, list) else []
+    batches: list[dict] = []
+    taken: dict[str, str] = {}
+    names: set[str] = set()
+    for k, b in enumerate(raw[:MAX_BATCHES], 1):
+        kept = _batch(k, b, where, taken, names, msgs, unknown)
+        if kept is None:
+            continue
+        batches.append(kept)
+        names.add(kept["name"])
+        taken.update({x: kept["name"] for x in kept["candidates"]})
+    if len(raw) > MAX_BATCHES:
+        msgs.append(f"dropped {len(raw) - MAX_BATCHES} batches beyond {MAX_BATCHES}")
+    housekeeping = _proposals(res.get("housekeeping"), where, msgs, unknown)
+    if unknown.more:
+        msgs.append(f"ignored {unknown.more} more unknown fields")
+    if not batches:
+        return None, msgs
+    used = set(taken)
+    for p in housekeeping:
+        used.update(x for x in p.get("ids", []) if x in where)
+        if p.get("target") in where:
+            used.add(p["target"])
+    return Ranking(batches, housekeeping, {x: where[x] for x in sorted(used)}), msgs
+
+
+def _add_label(db: str, tid: str, label: str) -> None:
+    """The only label write of this module: a batch label, never a role (ADR-0025 Decision 7)."""
+    if not _BATCH_LABEL.fullmatch(label):
+        raise ValueError(f"not a batch label: {label!r}")
+    label_add(db, tid, label)
+
+
+def _create_candidate(db: str, title: str, desc: str, prio: int, itype: str) -> str:
+    """The only create of a candidate: labelled openspec-candidate only, no parent."""
+    if not title or len(title) > PART_TITLE_MAX or not title.isprintable() or title[0] == "-":
+        raise ValueError(f"not a candidate title: {title!r}")
+    return bd_create(db, title, desc, [LABEL], prio, None, itype)
+
+
+def open_ticket(s: dict) -> tuple[str, str] | None:
+    """The open ranking ticket as (db, id), failing safe on a bd error (ADR-0025 Decision 2)."""
+    o = entry(s)["open"]
+    if o is None:
+        return None
+    db, tid = o["db"], o["id"]
+    try:
+        x = issue(db, tid)
+    except (OSError, subprocess.SubprocessError, ValueError) as e:
+        log(f"candidates: could not read ranking ticket {tid}: {type(e).__name__}")
+        return db, tid
+    if not x or x.get("status") == "closed":
+        if not isinstance(s.get("candidates"), dict):
+            s["candidates"] = {}
+        s["candidates"]["open"] = None
+        return None
+    return db, tid
+
+
+def request(s: dict, trigger: str, now: datetime) -> tuple[bool, str, str]:
+    """Create at most one ranking ticket; the caller saves state (ADR-0025 Decision 2)."""
+    o = open_ticket(s)
+    if o is not None:
+        return False, o[0], o[1]
+    if not isinstance(s.get("candidates"), dict):
+        s["candidates"] = {}
+    c = s["candidates"]
+    c["v"] = 1
+    c["requested_at"] = iso(now)
+    cfg = C.candidates
+    tid = bd_create(
+        C.system,
+        "Rank the open OpenSpec candidates",
+        "orch ranks the open candidates (label openspec-candidate) of this workspace "
+        "and stores the result; see `orch candidates`.\n\nTrigger: " + one_line(trigger, 300),
+        [f"role:{cfg['role']}"],
+        3,
+        None,
+        "chore",
+    )
+    c["open"] = {"db": C.system, "id": tid, "since": iso(now), "trigger": trigger}
+    return True, C.system, tid
+
+
+def due(e: dict, cfg: dict, done_keys: list[str], now: datetime) -> tuple[str | None, list[str]]:
+    """(trigger text or None, the new done_seen); pure (ADR-0025 Decision 9)."""
+    seen = e.get("done_seen")
+    new_seen = sorted(done_keys)
+    new = [] if seen is None else sorted(set(done_keys) - set(seen))
+    if cfg.get("on_change_merged") and new:
+        names = [one_line(k.rsplit("/", 1)[-1], 80) for k in new[:5]]
+        text = ", ".join(names) + (f" and {len(new) - 5} more" if len(new) > 5 else "")
+        return f"change finished: {text}", new_seen
+    hours = cfg.get("every_h")
+    if hours:
+        times = [t for t in (_parse_time(e.get("at")), _parse_time(e.get("requested_at"))) if t]
+        if not times or now - max(times) >= timedelta(hours=hours):
+            return f"every_h: the last ranking is older than {hours} h", new_seen
+    return None, new_seen
+
+
+class CandidatesError(RuntimeError):
+    """The ranking input could not be built."""
+
+
+def is_candidate(i: object) -> bool:
+    """The one candidate rule (ADR-0025 Decision 3 and REQ-140 (e))."""
+    if not isinstance(i, dict) or i.get("status") == "closed" or i.get("issue_type") == "epic":
+        return False
+    lbls = labels(i)
+    if not isinstance(lbls, list) or not all(isinstance(x, str) for x in lbls):
+        return False
+    return (
+        LABEL in lbls
+        and not any(x.startswith("role:") for x in lbls)
+        and not any(x in HOLD_LABELS for x in lbls)
+    )
+
+
+def _cut(x: object, n: int) -> str:
+    if not isinstance(x, str):
+        return ""
+    x = clean(x)
+    return x if len(x) <= n else x[: n - len(CUT_NOTE)] + CUT_NOTE
+
+
+def _labels_of(i: object) -> list[str]:
+    lbls = labels(i) if isinstance(i, dict) else []
+    return [x for x in lbls if isinstance(x, str)] if isinstance(lbls, list) else []
+
+
+def _int_or_none(v: object) -> int | None:
+    return v if type(v) is int else None
+
+
+def _links(d: dict) -> list[dict]:
+    out: list[dict] = []
+    for field, direction in (("dependencies", "out"), ("dependents", "in")):
+        rows = d.get(field)
+        for r in rows if isinstance(rows, list) else []:
+            if len(out) >= LINKS_MAX:
+                return out
+            if isinstance(r, dict) and isinstance(r.get("id"), str):
+                out.append(
+                    {
+                        "type": _cut(r.get("dependency_type"), 40),
+                        "id": _cut(r["id"], TITLE_MAX),
+                        "title": _cut(r.get("title"), LINK_TITLE_MAX),
+                        "status": _cut(r.get("status"), 40),
+                        "direction": direction,
+                    }
+                )
+    return out
+
+
+def _detail(db: str, row: dict) -> dict | None:
+    try:
+        d = issue(db, row["id"])
+    except (RuntimeError, OSError, subprocess.SubprocessError, ValueError):
+        return None
+    if not isinstance(d, dict):
+        return None
+    batch = next((x[6:] for x in _labels_of(d) if x.startswith("batch:")), None)
+    return {
+        "id": _cut(row["id"], TITLE_MAX),
+        "db": db,
+        "title": _cut(d.get("title", row.get("title")), TITLE_MAX),
+        "priority": _int_or_none(d.get("priority", row.get("priority"))),
+        "type": _cut(d.get("issue_type"), 40) if d.get("issue_type") is not None else None,
+        "created": _cut(d.get("created_at"), 40) if d.get("created_at") is not None else None,
+        "description": _cut(d.get("description"), TEXT_MAX),
+        "notes": _cut(d.get("notes"), TEXT_MAX),
+        "batch": _cut(batch, TITLE_MAX) if batch is not None else None,
+        "links": _links(d),
+    }
+
+
+def _parse_time(v: object) -> datetime | None:
+    if not isinstance(v, str):
+        return None
+    try:
+        t = datetime.fromisoformat(v)
+    except ValueError:
+        return None
+    return t if t.tzinfo else t.replace(tzinfo=UTC)
+
+
+def _omit(db: str, row: dict) -> dict:
+    title = _cut(row.get("title"), OMITTED_TITLE_MAX)
+    return {"id": _cut(row["id"], TITLE_MAX), "db": db, "title": title}
+
+
+def _rows_of(dbs: list[str]) -> list[tuple[str, dict]]:
+    out: list[tuple[str, dict]] = []
+    for db in dbs:
+        try:
+            rows = all_issues(db)
+        except (RuntimeError, OSError, subprocess.SubprocessError, json.JSONDecodeError):
+            raise CandidatesError(f"bd failed in {db}") from None
+        out.extend((db, r) for r in rows if isinstance(r, dict) and isinstance(r.get("id"), str))
+    return out
+
+
+def _closed(rows: list[tuple[str, dict]], now: datetime) -> list[dict]:
+    found: list[tuple[datetime, dict]] = []
+    for db, r in rows:
+        if r.get("status") != "closed" or LABEL not in _labels_of(r):
+            continue
+        t = _parse_time(r.get("closed_at"))
+        if t is None or now - t > timedelta(days=CLOSED_DAYS):
+            continue
+        found.append(
+            (
+                t,
+                {
+                    "id": _cut(r["id"], TITLE_MAX),
+                    "db": db,
+                    "title": _cut(r.get("title"), TITLE_MAX),
+                    "closed": _cut(r["closed_at"], 40),
+                    "reason": _cut(r.get("close_reason"), REASON_CLOSED_MAX),
+                },
+            )
+        )
+    found.sort(key=lambda x: x[0], reverse=True)
+    return [x[1] for x in found[:CLOSED_MAX]]
+
+
+def _expedited(s: dict) -> list[dict]:
+    marks = s.get("expedited")
+    return [
+        {k: _cut(m[k], TITLE_MAX) for k in ("db", "kind", "id", "since")}
+        for m in (marks if isinstance(marks, list) else [])
+        if valid_mark(m)
+    ]
+
+
+def _previous_doc(e: dict) -> dict | None:
+    if e["at"] is None and not e["batches"]:
+        return None
+    return {
+        "at": e["at"],
+        "batches": [
+            {"name": b["name"], "candidates": list(b["candidates"]), "size": b["size"]}
+            for b in e["batches"]
+        ],
+    }
+
+
+def _metrics(s: dict) -> dict[str, dict]:
+    try:
+        if not journal.path().exists():
+            return {}
+        cache: dict = {}
+
+        def key(line: dict) -> str | None:
+            repo, tid = line.get("repo"), line.get("ticket")
+            if not isinstance(repo, str) or not isinstance(tid, str):
+                return None
+            return specs.change_display(repo, specs.change_group(repo, tid, cache, s), s)
+
+        rows = journal.summarize(journal.read(), key, gates=True)
+    except (
+        OSError,
+        ValueError,
+        RuntimeError,
+        AttributeError,
+        TypeError,
+        subprocess.SubprocessError,
+    ):
+        return {}
+    return {r["name"]: r for r in rows}
+
+
+def _changes(s: dict) -> list[dict]:
+    recs = s.get("specs")
+    items = [
+        (k, r)
+        for k, r in (recs.items() if isinstance(recs, dict) else [])
+        if isinstance(k, str) and ":" in k and isinstance(r, dict)
+    ][-CHANGES_MAX:]
+    metrics = _metrics(s) if items else {}
+    out = []
+    for k, rec in items:
+        db, path = k.split(":", 1)
+        if rec.get("done") is True:
+            state = "done"
+        elif rec.get("change_merge") == "pending":
+            state = "change merge pending"
+        else:
+            state = "in progress"
+        epic = rec.get("epic")
+        row = {
+            "db": _cut(db, TITLE_MAX),
+            "name": _cut(PurePosixPath(path).name, TITLE_MAX),
+            "state": state,
+            "epic": _cut(epic, TITLE_MAX) if isinstance(epic, str) else None,
+        }
+        m = metrics.get(specs.change_display(db, epic, s)) if isinstance(epic, str) else None
+        if m is not None:
+            for f in ("runs", "agent_s", "gate_s", "cost_usd"):
+                row[f] = m.get(f)
+        out.append(row)
+    return out
+
+
+def input_text(inp: RankInput) -> str:
+    return json.dumps(inp.doc, ensure_ascii=True, indent=1).replace("`", "\\u0060")
+
+
+def build_input(s: dict, now: datetime) -> RankInput:
+    """Gather the ranking input document (ADR-0025 Decision 3)."""
+    rows = _rows_of(list(all_dbs()))
+    open_rows = sorted(
+        ((db, r) for db, r in rows if is_candidate(r)),
+        key=lambda x: (
+            _int_or_none(x[1].get("priority")) is None,
+            _int_or_none(x[1].get("priority")) or 0,
+            x[1]["id"],
+            x[0],
+        ),
+    )
+    candidates: list[dict] = []
+    omitted: list[dict] = []
+    for n, (db, r) in enumerate(open_rows):
+        d = _detail(db, r) if n < CANDIDATES_MAX else None
+        if d is None:
+            if len(omitted) < OMITTED_MAX:
+                omitted.append(_omit(db, r))
+        else:
+            candidates.append(d)
+    e = entry(s)
+    stored = {b["name"]: b["candidates"] for b in e["batches"]}
+    cfg = getattr(C, "candidates", {})
+    autonomy = cfg.get("autonomy", 0) if isinstance(cfg, dict) else 0
+    doc = {
+        "v": 1,
+        "now": iso(now),
+        "autonomy": autonomy,
+        "candidates": candidates,
+        "omitted": omitted,
+        "closed_recently": _closed(rows, now),
+        "expedited": _expedited(s),
+        "pinned": [{"name": n, "candidates": list(stored.get(n, []))} for n in e["pinned"]],
+        "previous": _previous_doc(e),
+        "changes": _changes(s),
+    }
+    inp = RankInput(doc)
+    while candidates and len(input_text(inp)) > INPUT_MAX:
+        last = candidates.pop()
+        if len(omitted) < OMITTED_MAX:
+            omitted.append(_omit(last["db"], last))
+    while omitted and len(input_text(inp)) > INPUT_MAX:
+        omitted.pop()
+    return inp
+
+
+@dataclass(frozen=True)
+class Row:
+    n: int
+    key: str
+    item: dict
+    pinned: bool
+    expedited: bool
+    applied: bool
+
+
+def _mark_index(b: dict, where: dict, marks: list[tuple[str, str]]) -> int | None:
+    best = None
+    for cid in b["candidates"]:
+        db = where.get(cid)
+        for i, (mdb, mid) in enumerate(marks):
+            if db == mdb and (cid == mid or cid.startswith(mid + ".")):
+                best = i if best is None else min(best, i)
+                break
+    return best
+
+
+def rows(e: dict, expedited: list) -> list[Row]:
+    """The shown rows: expedited, pinned, rest batches, then housekeeping (ADR-0025 D6)."""
+    marks = [
+        (m["db"], m["id"])
+        for m in (expedited if isinstance(expedited, list) else [])
+        if valid_mark(m) and m["kind"] == "ticket"
+    ]
+    batches = e["batches"]
+    idx = [_mark_index(b, e["where"], marks) for b in batches]
+    expd = sorted((i for i in range(len(batches)) if idx[i] is not None), key=lambda i: idx[i])
+    pinned = e["pinned"]
+    pin = sorted(
+        (i for i in range(len(batches)) if idx[i] is None and batches[i]["name"] in pinned),
+        key=lambda i: pinned.index(batches[i]["name"]),
+    )
+    chosen = set(expd) | set(pin)
+    order = expd + pin + [i for i in range(len(batches)) if i not in chosen]
+    out = []
+    for i in order:
+        b = batches[i]
+        key = "batch:" + b["name"]
+        out.append(
+            Row(len(out) + 1, key, b, b["name"] in pinned, idx[i] is not None, key in e["applied"])
+        )
+    for i, p in enumerate(e["housekeeping"]):
+        key = f"hk:{i}"
+        out.append(Row(len(out) + 1, key, p, False, False, key in e["applied"]))
+    return out
+
+
+def missing_pinned(e: dict) -> list[str]:
+    """Pinned names that are not among the stored batch names, in pin order."""
+    names = {b["name"] for b in e["batches"]}
+    return [p for p in e["pinned"] if p not in names]
+
+
+# --- commands: table, JSON, shown binding and accept refusals (ADR-0025 Decision 8) ---
+
+CHANGED_MSG = (
+    "orch candidates accept: the ranking changed since orch candidates last showed it; "
+    "run orch candidates and choose again"
+)
+_RULE_LINE = "orch candidates accept: "
+
+
+def _s(x: object, n: int = 200) -> str:
+    """Agent or state text for display: cleaned, on one line, cut to n characters."""
+    if not isinstance(x, str):
+        x = "" if x is None else str(x)
+    return clean(x).replace("\n", " ")[:n]
+
+
+def _when(v: object) -> str:
+    t = _parse_time(v)
+    return t.astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC") if t else _s(v, 40)
+
+
+def _ids_text(ids: object) -> str:
+    return ", ".join(_s(i, 200) for i in ids) if isinstance(ids, list) else ""
+
+
+def _hk_text(p: dict) -> str:
+    t, ids, target = p["type"], _ids_text(p["ids"]), _s(p["target"])
+    if t == "close":
+        return f"close  {ids}" + (f"  covered by {target}" if target else "")
+    if t == "merge":
+        return f"merge  {ids}" + (f" → {target}" if target else "")
+    if t == "split":
+        parts = " | ".join(_s(x, PART_TITLE_MAX) for x in (p["parts"] or []))
+        return f"split  {ids} into: {parts}"
+    return f"link   {ids}" + (f" ↔ {target}" if target else "")
+
+
+def _open_line(o: dict | None, needs_human: bool) -> str | None:
+    if o is None:
+        return None
+    if needs_human:
+        return (
+            f"Ranking ticket {_s(o['id'])} is open and needs a human "
+            "(remove needs-human to retry, or close it)."
+        )
+    return (
+        f"Ranking ticket {_s(o['id'])} is open since {_when(o['since'])} "
+        f"(trigger: {_s(o['trigger'], 200)})."
+    )
+
+
+def render_table(
+    e: dict,
+    rs: list[Row],
+    *,
+    autonomy: int,
+    expedited: list[dict],
+    needs_human: bool = False,
+) -> list[str]:
+    """The lines of `orch candidates`; every agent string cleaned and on one line."""
+    out: list[str] = []
+    if e["ticket"] is None:
+        out.append("No candidate ranking yet. Run `orch candidates rank` to create one.")
+        line = _open_line(e["open"], needs_human)
+        if line:
+            out.append(line)
+        return out
+    out.append(
+        f"Candidate ranking of {_when(e['at'])} "
+        f"(ranking ticket {_s(e['ticket'])}; autonomy {autonomy})"
+    )
+    line = _open_line(e["open"], needs_human)
+    if line:
+        out.append(line)
+    if expedited:
+        out.append("Expedited (fixed; orch expedite):")
+        out += [f"   {_s(m['kind'])} {_s(m['id'])} ({_s(m['db'])})" for m in expedited]
+    batches = [r for r in rs if r.key.startswith("batch:")]
+    if batches or e["pinned"]:
+        out.append("Batches:")
+    for r in batches:
+        b = r.item
+        marker = "pinned" if r.pinned else "expedited" if r.expedited else ""
+        out.append(
+            f"{r.n:>3}  {_s(b['name']):<14}  {_s(b['size']) or '-'}  {marker:<9}  "
+            f"{_ids_text(b['candidates'])}"
+        )
+        if b["blocked_by"]:
+            out.append(f"        blocked by: {_ids_text(b['blocked_by'])}")
+        if b["reason"]:
+            out.append(f"        {_reason(b['reason'])}")
+    out += [f"   pinned batch {_s(n, 40)} is not in this ranking" for n in missing_pinned(e)]
+    hk = [r for r in rs if r.key.startswith("hk:")]
+    if hk:
+        out.append("Housekeeping:")
+    for r in hk:
+        text = _hk_text(r.item)
+        out.append(f"{r.n:>3}  {text:<40}  applied" if r.applied else f"{r.n:>3}  {text}")
+        if r.item["reason"]:
+            out.append(f"        {_reason(r.item['reason'])}")
+    if autonomy == 0:
+        out.append("Autonomy 0: orch writes nothing to candidates ([candidates] autonomy).")
+    else:
+        out.append("Accept with: orch candidates accept <n> ... | all")
+    return out
+
+
+def render_json(
+    e: dict,
+    rs: list[Row],
+    *,
+    autonomy: int,
+    expedited: list[dict],
+    needs_human: bool = False,
+) -> dict:
+    """The object of `orch candidates --json`; strings cleaned like the table's."""
+    o = e["open"]
+    rows_out = []
+    for r in rs:
+        p = r.item
+        common = {"n": r.n, "key": r.key}
+        flags = {"pinned": r.pinned, "expedited": r.expedited, "applied": r.applied}
+        if r.key.startswith("batch:"):
+            body = {
+                "type": "batch",
+                "name": _s(p["name"]),
+                "candidates": [_s(i) for i in p["candidates"]],
+                "size": _s(p["size"]) or None,
+                "blocked_by": [_s(i) for i in p["blocked_by"]],
+                "reason": _reason(p["reason"]),
+            }
+        else:
+            body = {
+                "type": p["type"],
+                "ids": [_s(i) for i in p["ids"]],
+                "target": _s(p["target"]) if p["target"] is not None else None,
+                "parts": [_s(x, PART_TITLE_MAX) for x in p["parts"]]
+                if p["parts"] is not None
+                else None,
+                "reason": _reason(p["reason"]),
+            }
+        rows_out.append({**common, **body, **flags})
+    return {
+        "v": 1,
+        "autonomy": autonomy,
+        "ranking": {"at": _s(e["at"]), "db": _s(e["db"]), "ticket": _s(e["ticket"])}
+        if e["ticket"] is not None
+        else None,
+        "open": {
+            "db": _s(o["db"]),
+            "id": _s(o["id"]),
+            "since": _s(o["since"]),
+            "trigger": _s(o["trigger"], 200),
+            "needs_human": needs_human,
+        }
+        if o is not None
+        else None,
+        "expedited": [{k: _s(m[k]) for k in ("db", "kind", "id", "since")} for m in expedited],
+        "pinned": [_s(x, 40) for x in e["pinned"]],
+        "missing_pinned": [_s(x, 40) for x in missing_pinned(e)],
+        "rows": rows_out,
+    }
+
+
+def shown_binding(e: dict, rs: list[Row]) -> dict:
+    """What the display shows `accept` numbers to: ticket, ranking time and keys in order."""
+    return {"ticket": e["ticket"], "at": e["at"], "keys": [r.key for r in rs]}
+
+
+def accept_keys(e: dict, autonomy: int, args: list[str]) -> tuple[list[str], str | None]:
+    """Resolve `accept` arguments ("all" or row numbers) to keys, or the refusal message."""
+    if autonomy == 0:
+        return [], (
+            _RULE_LINE + "autonomy 0 writes nothing to candidates; "
+            "set [candidates] autonomy = 1 or 2"
+        )
+    if e["ticket"] is None:
+        return [], _RULE_LINE + "no ranking yet; run orch candidates rank"
+    shown = e["shown"]
+    if shown is None or shown["ticket"] != e["ticket"] or shown["at"] != e["at"]:
+        return [], CHANGED_MSG
+    keys = shown["keys"]
+    picked: list[str] = []
+    if args == ["all"]:
+        picked = list(keys)
+    else:
+        for tok in args:
+            n = int(tok)
+            if not 1 <= n <= len(keys):
+                return [], _RULE_LINE + f"no row {n}"
+            if keys[n - 1] not in picked:
+                picked.append(keys[n - 1])
+    live = {"batch:" + b["name"] for b in e["batches"]}
+    live |= {f"hk:{i}" for i in range(len(e["housekeeping"]))}
+    if any(k not in live for k in keys):
+        return [], CHANGED_MSG
+    return picked, None
+
+
+COPY_MAX = 60_000
+CLOSE_REASON_MAX = 600
+
+
+_ERRORS = (OSError, subprocess.SubprocessError, ValueError, RuntimeError, TypeError, KeyError)
+
+
+def auto_keys(e: dict) -> list[str]:
+    """The keys level 2 applies by itself: every batch and every `link` (ADR-0025 Decision 7)."""
+    keys = ["batch:" + b["name"] for b in e["batches"]]
+    keys += [f"hk:{i}" for i, p in enumerate(e["housekeeping"]) if p["type"] == "link"]
+    return keys
+
+
+class _Skip(Exception):
+    """A key that is not applied and not a failure."""
+
+
+class _Failed(RuntimeError):
+    """A write that `bd` refused without raising."""
+
+
+def _lg(x: object) -> str:
+    return one_line(clean(str(x)), 80)
+
+
+def _capped(text: str) -> str:
+    return text if len(text) <= COPY_MAX else text[:COPY_MAX] + CUT_NOTE
+
+
+def _text(x: dict, field: str) -> str:
+    v = x.get(field)
+    return v if isinstance(v, str) else ""
+
+
+def _live(where: dict[str, str], ids: list[str]) -> dict[str, tuple[str, dict]]:
+    """Re-read every id and check it is still an open candidate, else raise `_Skip`."""
+    dbs = list(all_dbs())
+    out: dict[str, tuple[str, dict]] = {}
+    if not ids:
+        raise _Skip("it names no candidate")
+    for x in ids:
+        db = where.get(x)
+        if not id_ok(x) or db not in dbs:
+            raise _Skip(f"{_lg(x)} has no known repo")
+        i = issue(db, x)
+        if not is_candidate(i) or i.get("id", x) != x:
+            raise _Skip(f"{_lg(x)} is no longer an open candidate")
+        out[x] = (db, i)
+    return out
+
+
+def _reason_of(prefix: str, reason: str) -> str:
+    return (prefix + one_line(clean(reason), REASON_MAX))[:CLOSE_REASON_MAX]
+
+
+def _apply_batch(name: str, b: dict, where: dict[str, str]) -> None:
+    want = "batch:" + name
+    for cid, (db, i) in _live(where, list(dict.fromkeys(b["candidates"]))).items():
+        have = [x for x in labels(i) if isinstance(x, str)]
+        for lb in have:
+            if lb.startswith("batch:") and lb != want:
+                label_rm(db, cid, lb)
+        if want not in have:
+            _add_label(db, cid, want)
+
+
+def _apply_merge(p: dict, where: dict[str, str], tid: str) -> None:
+    target = p["target"]
+    if not id_ok(target):
+        raise _Skip("merge has no valid target")
+    ids = [x for x in dict.fromkeys(p["ids"]) if x != target]
+    live = _live(where, [target, *ids])
+    tdb, ti = live[target]
+    notes = _text(ti, "notes")
+    for d in ids:
+        if live[d][0] != tdb:
+            raise _Skip(f"{_lg(d)} is in another repo than the target")
+    for d in ids:
+        db, di = live[d]
+        marker = f"Merged from {d} (candidate ranking {tid})"
+        if marker not in notes:
+            body = f"{marker}:\n{_text(di, 'title')}\n\n{_text(di, 'description')}\n\n"
+            notes_append(tdb, target, _capped(body + _text(di, "notes")))
+            notes += "\n" + marker
+        bd_close(
+            db, d, _reason_of(f"Duplicate of {target} (candidate ranking {tid}): ", p["reason"])
+        )
+
+
+def _reusable(db: str, title: str, marker: str) -> str | None:
+    for row in all_issues(db):
+        rid = row.get("id")
+        if row.get("title") != title or not id_ok(rid) or not is_candidate(row):
+            continue
+        full = issue(db, rid)
+        if is_candidate(full) and marker in _text(full, "description"):
+            return rid
+    return None
+
+
+def _apply_split(p: dict, where: dict[str, str], tid: str) -> None:
+    if not p["ids"]:
+        raise _Skip("split has no candidate")
+    o = p["ids"][0]
+    db, oi = _live(where, [o])[o]
+    marker = f"Split from {o} (candidate ranking {tid})"
+    prio, itype = oi.get("priority"), oi.get("issue_type")
+    if type(prio) is not int or not 0 <= prio <= 4:
+        prio = 2
+    if not isinstance(itype, str) or not re.fullmatch(r"[a-z][a-z-]{0,19}", itype):
+        itype = "task"
+    desc = _capped(
+        f"{marker}: {one_line(clean(p['reason']), REASON_MAX)}\n\n" + _text(oi, "description")
+    )
+    made: list[str] = []
+    for title in p["parts"] or []:
+        new = _reusable(db, title, marker)
+        if new is None:
+            new = _create_candidate(db, title, desc, prio, itype)
+            if not id_ok(new):
+                raise ValueError("created id is not usable")
+            if _text(oi, "notes"):
+                head = f"Notes of {o} (candidate ranking {tid}):\n"
+                notes_append(db, new, _capped(head + _text(oi, "notes")))
+        if not dep_add(db, new, o, "related"):
+            raise _Failed("dep add")
+        made.append(new)
+    bd_close(
+        db, o, _reason_of(f"Split into {', '.join(made)} (candidate ranking {tid}): ", p["reason"])
+    )
+
+
+def _apply_hk(i: int, p: dict, where: dict[str, str], tid: str) -> None:
+    typ = p["type"]
+    if typ == "link":
+        a, b = p["ids"][:2]
+        live = _live(where, [a, b])
+        if live[a][0] != live[b][0]:
+            raise _Skip("link ids are in different repos")
+        if not dep_add(live[a][0], a, b, "related"):
+            log(f"candidates: hk:{i} link {_lg(a)} {_lg(b)} failed")
+            raise _Failed("dep add")
+    elif typ == "close":
+        target = p["target"] if isinstance(p["target"], str) else ""
+        prefix = f"Covered by {one_line(clean(target), 100)} (candidate ranking {tid}): "
+        for cid, (db, _) in _live(where, list(dict.fromkeys(p["ids"]))).items():
+            bd_close(db, cid, _reason_of(prefix, p["reason"]))
+    elif typ == "merge":
+        _apply_merge(p, where, tid)
+    elif typ == "split":
+        _apply_split(p, where, tid)
+    else:
+        raise _Skip("unknown type")
+
+
+def _stale(e: dict, where: dict[str, str]) -> None:
+    """Remove batch labels from open candidates that are in no batch."""
+    kept = {c for b in e["batches"] for c in b["candidates"]}
+    for db in all_dbs():
+        for row in all_issues(db):
+            rid = row.get("id")
+            if rid in kept or not id_ok(rid) or not is_candidate(row):
+                continue
+            old = [x for x in labels(row) if isinstance(x, str) and x.startswith("batch:")]
+            if not old:
+                continue
+            if not is_candidate(issue(db, rid)):
+                continue
+            for lb in old:
+                label_rm(db, rid, lb)
+
+
+def apply(s: dict, keys: list[str], *, stale: bool, path: str) -> list[tuple[str, str]]:
+    """Apply stored actions to live candidates, one key at a time (ADR-0025 Decision 7)."""
+    e = entry(s)
+    tid = e["ticket"]
+    out: list[tuple[str, str]] = []
+    done = list(e["applied"])
+    for key in keys:
+        if key in done:
+            out.append((key, "already applied"))
+            continue
+        try:
+            if tid is None:
+                raise _Skip("no ranking yet")
+            if key.startswith("batch:"):
+                b = next((x for x in e["batches"] if "batch:" + x["name"] == key), None)
+                if b is None:
+                    raise _Skip("no such batch")
+                _apply_batch(b["name"], b, e["where"])
+            else:
+                m = KEY_RE.fullmatch(key)
+                n = int(key[3:]) if m else -1
+                if not 0 <= n < len(e["housekeeping"]):
+                    raise _Skip("no such action")
+                _apply_hk(n, e["housekeeping"][n], e["where"], tid)
+        except _Skip as x:
+            log(f"candidates: {_lg(key)} skipped: {x}")
+            out.append((key, "skipped"))
+            continue
+        except _ERRORS as x:  # one key never stops the others
+            log(f"candidates: {_lg(key)} failed: {type(x).__name__}")
+            out.append((key, f"failed ({type(x).__name__})"))
+            continue
+        done.append(key)
+        if not isinstance(s.get("candidates"), dict):
+            s["candidates"] = {}
+        s["candidates"]["applied"] = list(done)
+        save_state(s)
+        log(f"candidates: {key} applied ({path}, ranking {tid})")
+        out.append((key, "applied"))
+    if stale and tid is not None and any(k.startswith("batch:") for k in keys):
+        try:
+            _stale(e, e["where"])
+        except _ERRORS as x:
+            log(f"candidates: stale batch labels failed: {type(x).__name__}")
+    return out
