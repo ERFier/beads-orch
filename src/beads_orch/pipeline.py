@@ -643,3 +643,28 @@ def hold_text(
         f"Continue after the step: `orch pipeline skip {step} --repo {db}`."
     )
     return text
+
+
+CANDIDATES_LINE_RE = re.compile(r"^Candidates:[ \t]*(?P<ids>[^\n]+)$", re.MULTILINE)
+CANDIDATES_MAX = 50
+
+
+def parse_candidates_line(text: str) -> tuple[list[str], list[str]]:
+    """Return `(ids, dropped)` from the first `Candidates:` line of a hand-written proposal.
+
+    Only that line is read, never free text. An id is kept when it fullmatches `_ID_OK`, does
+    not start with `-`, is not a duplicate and fits into `CANDIDATES_MAX`.
+    """
+    m = CANDIDATES_LINE_RE.search(text)
+    if m is None:
+        return [], []
+    ids: list[str] = []
+    dropped: list[str] = []
+    for part in re.split(r"[,\s]+", m.group("ids")):
+        if not part or part in ids:
+            continue
+        if _ID_OK.fullmatch(part) and not part.startswith("-") and len(ids) < CANDIDATES_MAX:
+            ids.append(part)
+        else:
+            dropped.append(part[:80])
+    return ids, dropped
