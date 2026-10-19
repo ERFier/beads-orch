@@ -1176,9 +1176,10 @@ def _apply_merge(p: dict, where: dict[str, str], tid: str) -> None:
     tdb, ti = live[target]
     notes = _text(ti, "notes")
     for d in ids:
-        db, di = live[d]
-        if db != tdb:
+        if live[d][0] != tdb:
             raise _Skip(f"{_lg(d)} is in another repo than the target")
+    for d in ids:
+        db, di = live[d]
         marker = f"Merged from {d} (candidate ranking {tid})"
         if marker not in notes:
             body = f"{marker}:\n{_text(di, 'title')}\n\n{_text(di, 'description')}\n\n"
@@ -1217,10 +1218,11 @@ def _apply_split(p: dict, where: dict[str, str], tid: str) -> None:
         new = _reusable(db, title, marker)
         if new is None:
             new = _create_candidate(db, title, desc, prio, itype)
+            if not id_ok(new):
+                raise ValueError("created id is not usable")
             if _text(oi, "notes"):
-                notes_append(db, new, _capped("Notes of " + o + ":\n" + _text(oi, "notes")))
-        if not id_ok(new):
-            raise ValueError("created id is not usable")
+                head = f"Notes of {o} (candidate ranking {tid}):\n"
+                notes_append(db, new, _capped(head + _text(oi, "notes")))
         if not dep_add(db, new, o, "related"):
             raise _Failed("dep add")
         made.append(new)

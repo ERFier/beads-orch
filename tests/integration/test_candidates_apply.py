@@ -175,7 +175,11 @@ def test_split_copies_notes(env):
     s = state(env, hk=[{"type": "split", "ids": [o], "parts": ["p1", "p2"]}])
     apply(s, ["hk:0"], stale=False, path="accept")
     texts = appended(env)[1:]
-    assert texts == [f"Notes of {o}:\nn1"] * 2
+    assert texts == [f"Notes of {o} (candidate ranking {TID}):\nn1"] * 2
+    reasons = [c[c.index("--reason") + 1] for c in calls(env) if "--reason" in c]
+    assert reasons
+    for text in texts + reasons:
+        assert f"candidate ranking {TID}" in text
 
 
 @pytest.mark.parametrize(
