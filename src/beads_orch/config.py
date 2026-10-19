@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import re
+import string
 import tomllib
 from collections.abc import Callable
 from importlib import resources
@@ -22,6 +23,11 @@ APPROVAL_DEFAULTS: dict = {
     "labels": ["security-sensitive"],
     "paths": [],
     "max_diff_lines": 400,
+}
+PIPELINE_PLACEHOLDERS: dict[str, tuple[str, ...]] = {
+    "commands": ("version", "tag", "change", "repo"),
+    "version_command": ("change", "repo"),
+    "validate_command": ("change",),
 }
 CANDIDATES_DEFAULTS: dict = {
     "role": "rank",
@@ -302,6 +308,23 @@ def _check_rank_roles(roles: dict) -> None:
         if isinstance(rc, dict) and rc.get("kind") == "rank":
             if "tool" not in rc and "tools" not in rc:
                 raise ConfigError(f'orch.toml: [roles.{name}] kind "rank" needs tool or tools')
+
+
+def _check_placeholders(where: str, key: str, template: str, allowed: tuple[str, ...]) -> None:
+    """Accept a pipeline command template only with plain, allowed placeholders (ADR-0026)."""
+    try:
+        fields = list(string.Formatter().parse(template))
+    except ValueError as e:
+        raise ConfigError(f"{where} {key}: bad placeholder syntax: {e}") from None
+    for _, name, spec, conv in fields:
+        if name is None:
+            continue
+        if not name or name.isdigit() or "." in name or "[" in name or spec or conv:
+            raw = name + (f"!{conv}" if conv else "") + (f":{spec}" if spec else "")
+            raise ConfigError(f"{where} {key}: placeholder {{{raw}}} must be a plain name")
+        if name not in allowed:
+            names = ", ".join("{" + a + "}" for a in allowed)
+            raise ConfigError(f"{where} {key}: unknown placeholder {{{name}}}; allowed: {names}")
 
 
 def _check_candidates(table: object, roles: dict, repos: dict, system: str) -> None:
