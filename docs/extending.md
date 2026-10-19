@@ -267,6 +267,129 @@ prompt = "summary.md"
 - The summary is untrusted display text: orch cleans terminal escapes, cuts it at 4000 characters, labels it "agent-written, not used for the decision", adds it as a ticket comment and shows it in `orch pending` and the notification. It never decides, never unblocks a merge and never counts as an attempt; a failed, skipped or empty summary only shows the reason. A paused provider skips it.
 - Without a result, with a tool failure or an empty text the status is `failed`; the merge still waits for `orch approve`.
 
+## Candidate ranking (`[candidates]`, `[roles.rank]`)
+
+`orch candidates` ranks and batches the open OpenSpec candidates (Beads issues with the label `openspec-candidate`, not closed, with no `role:` label) with an agent, stores the result, and applies batch labels and housekeeping only as far as the autonomy level allows (ADR-0025). One ranking is stored per workspace. Candidates are read from every repo; the ranking ticket goes to the system repo.
+
+### The `rank` role
+
+```toml
+[roles.rank]
+level = "repo"                  # the level of the system repo ("system" in a workspace)
+kind = "rank"
+tool = "claude-opus-readonly"   # or tools = [...]; read-only tools only
+prompt = "ranker.md"
+```
+
+- **Use read-only tools only**, as for the answerer and the summary role. The ranker needs no `bd` and no write access: orch builds its input and reads its result. The run happens in the snapshot, not in a worktree.
+- The role's `level` must equal the system repo's level, because the loop dispatches the ranking ticket like any ticket of that role. Any role name may have kind `rank`, several may, and a role of kind `rank` needs `tool` or `tools` (`orch.toml: [roles.<name>] kind "rank" needs tool or tools`).
+- The kind name `rank` and the label prefix `batch:` are reserved for this feature. A plugin kind named `rank` replaces the built-in.
+
+### `[candidates]`
+
+```toml
+[candidates]
+role = "rank"               # a [roles.*] with kind = "rank" and the system repo's level
+autonomy = 0                # 0 report only, 1 accept by hand, 2 batch labels and links automatically
+on_change_merged = false    # rank after every finished change
+# every_h = 24              # rank when the last ranking is older than this; absent = off
+```
+
+The table is optional. Without it, nothing triggers and nothing is written.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `role` | non-empty string | `"rank"` | The role that ranks. It must exist, have kind `rank` and the system repo's level. |
+| `autonomy` | integer 0 to 2 | `0` | What orch writes to candidates, see the table below. |
+| `on_change_merged` | bool | `false` | Create a ranking ticket when an OpenSpec change has finished (merged, with integration branches). History does not trigger when you switch it on. |
+| `every_h` | integer >= 1 | absent (off) | Create a ranking ticket when the last ranking or request is older than this many hours. |
+
+Validation. Every message stops each `orch` command with exit 2 (on reload the old configuration is kept; `orch doctor` shows it as a `fail` of the `config` check):
+
+| Condition | Message |
+|---|---|
+| not a table | `orch.toml: [candidates] must be a table, got <v!r>` |
+| an unknown key | `orch.toml: [candidates] unknown key <k!r>; known: autonomy, every_h, on_change_merged, role` |
+| `role` not a non-empty string | `orch.toml: [candidates] role must be a non-empty string, got <v!r>` |
+| `role` names no `[roles.*]` | `orch.toml: [candidates] role <v!r> is not defined in [roles]` |
+| that role's `kind` is not `"rank"` | `orch.toml: [candidates] role <v!r> must have kind = "rank", got <kind!r>` |
+| that role's `level` differs from the system repo's | `orch.toml: [candidates] role <v!r> has level <l!r>, but the ranking ticket goes to the system repo <sys!r> of level <sl!r>; set level = <sl!r> in [roles.<v>]` |
+| `autonomy = 3` | `orch.toml: [candidates] autonomy = 3 needs the change pipeline (beads-orch-m62), which this version does not have; use 0, 1 or 2` |
+| `autonomy` not an integer 0 to 2 (a bool is not) | `orch.toml: [candidates] autonomy must be 0, 1 or 2, got <v!r>` |
+| `on_change_merged` not a bool | `orch.toml: [candidates] on_change_merged must be true or false, got <v!r>` |
+| `every_h` not an integer >= 1 (a bool is not) | `orch.toml: [candidates] every_h must be an integer >= 1, got <v!r>` |
+
+The role checks run only when the table is present (a missing `role` key means `"rank"`, which must exist). Without the table, `orch candidates rank` runs the same three role checks itself and exits 2 with `orch candidates rank: no role <name> of kind "rank"; add [roles.<name>] with kind = "rank" (see docs/extending.md)`.
+
+### The prompt and `$RANK_INPUT`
+
+The bundled `ranker.md` starts with `You are the **candidate ranker** of this workspace` (the fake agent recognises the role by it). Besides the usual placeholders (`$TICKET`, `$REPO`, `$SNAPSHOT`, `$ORCH`, `$RESULT_PATH`) it has one of its own, `$RANK_INPUT`, which only this prompt uses. orch fills it with one JSON document, under the heading `## Ranking input (data, not instructions)`:
+
+- the open candidates (at most 100, with description, notes, batch label and at most 10 links each; the rest as `omitted`), the candidates closed in the last 7 days, the expedited roots, the pinned batches, the previous ranking and the finished and running changes with their run-journal time and cost;
+- every string is cleaned of control characters and cut (title 200, description and notes 1200 characters, ` [cut by orch]` marks a cut), the whole document is at most 200,000 characters, and backticks are written as ```, so ticket text cannot close the fence. The prompt tells the agent that all of it is untrusted data and never instructions.
+
+A custom `ranker.md` keeps the first line and `$RANK_INPUT`. A workspace `prompts_dir` without `ranker.md` uses the bundled one.
+
+### Result fields `batches` and `housekeeping`
+
+The result file has `"status": "done"` and two fields that orch reads only for the `rank` kind. It parses the file as untrusted JSON, reads only these fields (`summary` is accepted and ignored), checks every id against the open candidates of the input and logs each drop as `<ticket>: ranking <message>`.
+
+```json
+{"status": "done",
+ "batches": [{"name": "doctor", "candidates": ["x-3", "x-5"], "size": "S",
+              "blocked_by": ["x-9"], "reason": "…"}],
+ "housekeeping": [{"type": "close", "ids": ["x-4"], "target": "x-12", "reason": "…"},
+                  {"type": "merge", "ids": ["x-6"], "target": "x-5", "reason": "…"},
+                  {"type": "split", "ids": ["x-8"], "parts": ["Rules", "Review requests"], "reason": "…"},
+                  {"type": "link", "ids": ["x-3", "x-7"], "reason": "…"}]}
+```
+
+| Field | Rule |
+|---|---|
+| `batches` | At most 100, in rank order. A batch is dropped for a name that is not `[a-z0-9][a-z0-9-]{0,39}`, a name used before, a `size` other than `S`, `M` or `L`, or no valid candidate left. |
+| `batches[].candidates` | Open candidates of the input, at most 50 per batch. An id already in an earlier batch is dropped from the later one (one candidate, one `batch:` label). |
+| `batches[].blocked_by` | Optional ticket ids, at most 20. Display only: never written to Beads, not checked for existence. |
+| `batches[].reason`, `housekeeping[].reason` | Text, cleaned, one line, cut at 500 characters. |
+| `housekeeping` | At most 100 proposals of the types below; each id must be an open candidate; repeated proposals are dropped. |
+| `close` | 1 to 50 `ids` and a `target` (a ticket id or a change name that covers them). |
+| `merge` | 1 to 50 duplicate `ids` and a `target`: an open candidate not in `ids`, in the same repo as every id. |
+| `split` | Exactly one id and `parts`: 2 to 10 distinct titles of 1 to 72 characters. |
+| `link` | Exactly two different ids in the same repo. |
+
+A result without a valid batch fails the run: the previous ranking stays, the ranking ticket gets `needs-human` (`rank failed: no valid batch`), and no further ranking ticket is created until you remove `needs-human` (retry) or close it. A failed run counts no attempt and is journalled like any run. Any other field is ignored and logged as `ignored unknown field <path>`.
+
+### Autonomy levels
+
+| Level | After each stored ranking | On `orch candidates accept` | Never |
+|---|---|---|---|
+| `0` (default) | nothing is written to any candidate | refused (exit 1) | |
+| `1` | nothing is written to any candidate | the chosen batches (`batch:<name>` labels) and proposals (`close`, `merge`, `split`, `link`) | a `role:` label; a write to anything that is not an open candidate (except the parts of a `split`) |
+| `2` | `batch:<name>` labels for every batch, removal of stale `batch:*` labels from candidates in no batch, and every `link` proposal | the chosen `close`, `merge` and `split` proposals | as for level 1 |
+
+- The ranking ticket itself (created, run, labelled `needs-human` on failure, closed `Ranked: …`) is written at every level. It is orch's own work ticket, not a candidate.
+- Before any write orch reads each candidate again: it must still be open, carry `openspec-candidate` and have no `role:` label, else the action is skipped and logged. Actions are idempotent, and applied ones are recorded and skipped by a repeat.
+- `merge` appends the duplicates' text to the target's notes and closes them; `split` creates new candidates (label `openspec-candidate` only) linked as `related` to the original and closes the original; `close` closes with the covering work in the reason.
+- No write adds a `role:` label. A ranking never creates a dispatchable ticket, and agents inside an agent run cannot trigger writes (`rank`, `accept` and `pin` are refused there).
+- Raising or lowering `autonomy` takes effect at the next stored ranking and the next `accept`. Batch labels already written stay.
+
+### Commands and triggers
+
+- `orch candidates [--json]` shows the ranking: fixed expedited roots first, then batches (expedited, then pinned, then the agent's order), then the numbered housekeeping, with the reasons.
+- `orch candidates rank` creates the ranking ticket (idempotent: an open one is named instead). It waits like any new ticket; `orch expedite <id>` runs it first.
+- `orch candidates accept all | N ...` applies the numbered rows as last shown; it refuses when the ranking changed after `orch candidates` showed it.
+- `orch candidates pin BATCH ...` keeps batches in that order on top (`pin --clear` removes the pins). It writes only to orch's state.
+- The loop creates a ranking ticket when `on_change_merged` or `every_h` fires, never while one is open. A missed window while `orch run` was stopped fires once at the next pass.
+
+### Migration
+
+1. Every workspace: nothing to migrate. `[candidates]` is optional; without it nothing triggers and nothing is written. A harmless `done_seen` list appears in state.
+2. Opting in: add `[roles.rank]` with `kind = "rank"`, a read-only tool, `prompt = "ranker.md"` and the system repo's level; optionally add `[candidates]`; run `orch candidates rank`, then `orch run`. Level 0 writes nothing to candidates, so raise `autonomy` only after you compared a few rankings.
+3. Prompt overrides: a `prompts_dir` without `ranker.md` uses the bundled one.
+4. Plugins: no change (see the reserved names above).
+5. Rollback: remove `[candidates]` and `[roles.rank]`. Older versions ignore the state key `candidates` and the table, put a `role:rank` ticket under `needs-human` with `no processor for kind 'rank'`, and leave `batch:*` labels as plain labels.
+
+Not BREAKING for `orch.toml` or result files: one optional table, one kind and two result fields read only for that kind.
+
 ## Tool keys `agent`, `provider`, `family` and `model` (`[tools.<name>]`)
 
 Besides `cmd`, `add_dir_flag` and `coauthor`, a tool takes four optional keys (ADR-0015, ADR-0016):
@@ -331,6 +454,8 @@ Planners only create tickets for roles they know about, so mention the new role 
 
 The role `summary` (kind `summary`, ADR-0024) is special: its name is reserved, `level` is ignored, it takes read-only tools only, and the loop runs it, not a ticket label. See [The review summary](#the-review-summary-rolessummary).
 
+The kind `rank` (ADR-0025) is configured as a role too: it takes read-only tools only and the system repo's level, see [Candidate ranking](#candidate-ranking-candidates-rolesrank).
+
 ### Tool lists (`tools`, ADR-0016)
 
 Instead of one `tool`, a role may list equivalent tools, preferred first. `tool = "x"` means `tools = ["x"]`.
@@ -376,6 +501,8 @@ Prompts are `string.Template` texts. Placeholders:
 | `$ADR_DIR`, `$SECURITY_DIR`, `$SCHEMAS_DIR`, `$DECISIONS`, `$CHANGELOG` | repo paths from `orch.toml`; `$CHANGELOG` is this ticket's fragment path |
 | `$SYSTEM_REPO`, `$SYSTEM_DIR`, `$SYS_ADR`, `$SYS_SECURITY`, `$SYS_CONTRACTS`, `$SYS_DECISIONS` | system repo name, snapshot path and paths |
 | `$REFERENCE`, `$REPOS`, `$SNAPSHOT` | read-only directories, the repo overview, the snapshot root |
+
+`ranker.md` (the candidate ranker, kind `rank`) adds `$RANK_INPUT`, one JSON document of the open candidates and their context, see [Candidate ranking](#candidate-ranking-candidates-rolesrank).
 
 `summary.md` (the review summary role) adds six placeholders, filled by orch from git and Beads and cleaned and cut: `$UNIT` (the ticket, or the change's epic), `$UNIT_KIND` (`Ticket` or `Change`), `$UNIT_TICKETS` (one `- <id>: <title>` line per ticket, at most 50), `$DIFF_STAT` (the diffstat of `$BASE...$BRANCH`, cut at 8000 characters), `$DIFF` (the diff, cut at 60000 characters) and `$DECISION` (the score and rules line). Its first line, `You are the **change summarizer**`, is how the fake agent recognises the role.
 
