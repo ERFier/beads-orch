@@ -38,6 +38,8 @@ LINKS_MAX = 10
 CLOSED_DAYS = 7
 CLOSED_MAX = 50
 CHANGES_MAX = 30
+OMITTED_MAX = 300
+OMITTED_TITLE_MAX = 80
 INPUT_MAX = 200_000
 LINK_TITLE_MAX = 300
 REASON_CLOSED_MAX = 300
@@ -662,7 +664,8 @@ def _parse_time(v: object) -> datetime | None:
 
 
 def _omit(db: str, row: dict) -> dict:
-    return {"id": _cut(row["id"], TITLE_MAX), "db": db, "title": _cut(row.get("title"), TITLE_MAX)}
+    title = _cut(row.get("title"), OMITTED_TITLE_MAX)
+    return {"id": _cut(row["id"], TITLE_MAX), "db": db, "title": title}
 
 
 def _rows_of(dbs: list[str]) -> list[tuple[str, dict]]:
@@ -734,7 +737,14 @@ def _metrics(s: dict) -> dict[str, dict]:
             return specs.change_display(repo, specs.change_group(repo, tid, cache, s), s)
 
         rows = journal.summarize(journal.read(), key, gates=True)
-    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+    except (
+        OSError,
+        ValueError,
+        RuntimeError,
+        AttributeError,
+        TypeError,
+        subprocess.SubprocessError,
+    ):
         return {}
     return {r["name"]: r for r in rows}
 
@@ -792,7 +802,8 @@ def build_input(s: dict, now: datetime) -> RankInput:
     for n, (db, r) in enumerate(open_rows):
         d = _detail(db, r) if n < CANDIDATES_MAX else None
         if d is None:
-            omitted.append(_omit(db, r))
+            if len(omitted) < OMITTED_MAX:
+                omitted.append(_omit(db, r))
         else:
             candidates.append(d)
     e = entry(s)
@@ -814,5 +825,8 @@ def build_input(s: dict, now: datetime) -> RankInput:
     inp = RankInput(doc)
     while candidates and len(input_text(inp)) > INPUT_MAX:
         last = candidates.pop()
-        omitted.append({"id": last["id"], "db": last["db"], "title": last["title"]})
+        if len(omitted) < OMITTED_MAX:
+            omitted.append(_omit(last["db"], last))
+    while omitted and len(input_text(inp)) > INPUT_MAX:
+        omitted.pop()
     return inp

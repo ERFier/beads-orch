@@ -328,3 +328,40 @@ def test_req144_e_cut_and_text():
     assert candidates._cut("abc", 5) == "abc"
     assert candidates._cut("a" * 40, 20) == "a" * 6 + " [cut by orch]"
     assert input_text(RankInput({"a": "`"})) == '{\n "a": "\\u0060"\n}'
+
+
+def test_req137_b_cap_holds_for_a_large_backlog(world):
+    w, _ = world
+    w.rows = [row(i, title="T" * 200) for i in range(1200)]
+    for r in w.rows:
+        w.details[r["id"]] = {"title": "T" * 200, "description": "d" * 5000, "notes": "n" * 5000}
+    inp = build_input({}, NOW)
+    text = input_text(inp)
+    assert len(text) <= candidates.INPUT_MAX
+    assert inp.doc["candidates"]
+    assert len(inp.doc["omitted"]) <= candidates.OMITTED_MAX
+    assert json.loads(text) == inp.doc
+
+
+def test_req137_b_cap_trims_omitted_last(world, monkeypatch):
+    w, _ = world
+    w.rows = [row(i) for i in range(5)]
+    monkeypatch.setattr(candidates, "INPUT_MAX", 400)
+    inp = build_input({}, NOW)
+    assert len(input_text(inp)) <= 400
+    assert inp.doc["candidates"] == []
+
+
+def test_req137_b_metrics_survive_non_dict_issue(world, monkeypatch):
+    w, jp = world
+    jp.write_text("")
+    w.lines = [{"repo": "x", "ticket": "t1", "agent_s": 1}]
+    monkeypatch.undo()
+    monkeypatch.setattr(candidates, "all_dbs", lambda: ["x"])
+    monkeypatch.setattr(candidates, "all_issues", lambda db: [])
+    monkeypatch.setattr(candidates.journal, "path", lambda: jp)
+    monkeypatch.setattr(candidates.journal, "read", lambda: w.lines)
+    monkeypatch.setattr(candidates.specs, "change_group", lambda *a: [].get("x"))
+    inp = build_input({"specs": {"x:openspec/changes/c": {"epic": "e"}}}, NOW)
+    assert inp.doc["changes"][0]["state"] == "in progress"
+    assert "runs" not in inp.doc["changes"][0]
