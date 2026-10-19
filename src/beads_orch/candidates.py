@@ -12,9 +12,21 @@ from pathlib import PurePosixPath
 
 from . import journal, specs
 from .approval import clean
-from .beads import HOLD_LABELS, all_issues, bd_create, issue, label_add, labels
+from .beads import (
+    HOLD_LABELS,
+    all_issues,
+    bd_close,
+    bd_create,
+    dep_add,
+    issue,
+    label_add,
+    label_rm,
+    labels,
+    notes_append,
+)
 from .config import C, all_dbs
 from .flow import one_line, valid_mark
+from .state import save_state
 from .util import log
 
 LABEL = "openspec-candidate"
@@ -1086,3 +1098,221 @@ def accept_keys(e: dict, autonomy: int, args: list[str]) -> tuple[list[str], str
     if any(k not in live for k in keys):
         return [], CHANGED_MSG
     return picked, None
+
+
+COPY_MAX = 60_000
+CLOSE_REASON_MAX = 600
+
+
+_ERRORS = (OSError, subprocess.SubprocessError, ValueError, RuntimeError, TypeError, KeyError)
+
+
+def auto_keys(e: dict) -> list[str]:
+    """The keys level 2 applies by itself: every batch and every `link` (ADR-0025 Decision 7)."""
+    keys = ["batch:" + b["name"] for b in e["batches"]]
+    keys += [f"hk:{i}" for i, p in enumerate(e["housekeeping"]) if p["type"] == "link"]
+    return keys
+
+
+class _Skip(Exception):
+    """A key that is not applied and not a failure."""
+
+
+class _Failed(RuntimeError):
+    """A write that `bd` refused without raising."""
+
+
+def _lg(x: object) -> str:
+    return one_line(clean(str(x)), 80)
+
+
+def _capped(text: str) -> str:
+    return text if len(text) <= COPY_MAX else text[:COPY_MAX] + CUT_NOTE
+
+
+def _text(x: dict, field: str) -> str:
+    v = x.get(field)
+    return v if isinstance(v, str) else ""
+
+
+def _live(where: dict[str, str], ids: list[str]) -> dict[str, tuple[str, dict]]:
+    """Re-read every id and check it is still an open candidate, else raise `_Skip`."""
+    dbs = list(all_dbs())
+    out: dict[str, tuple[str, dict]] = {}
+    if not ids:
+        raise _Skip("it names no candidate")
+    for x in ids:
+        db = where.get(x)
+        if not id_ok(x) or db not in dbs:
+            raise _Skip(f"{_lg(x)} has no known repo")
+        i = issue(db, x)
+        if not is_candidate(i) or i.get("id", x) != x:
+            raise _Skip(f"{_lg(x)} is no longer an open candidate")
+        out[x] = (db, i)
+    return out
+
+
+def _reason_of(prefix: str, reason: str) -> str:
+    return (prefix + one_line(clean(reason), REASON_MAX))[:CLOSE_REASON_MAX]
+
+
+def _apply_batch(name: str, b: dict, where: dict[str, str]) -> None:
+    want = "batch:" + name
+    for cid, (db, i) in _live(where, list(dict.fromkeys(b["candidates"]))).items():
+        have = [x for x in labels(i) if isinstance(x, str)]
+        for lb in have:
+            if lb.startswith("batch:") and lb != want:
+                label_rm(db, cid, lb)
+        if want not in have:
+            _add_label(db, cid, want)
+
+
+def _apply_merge(p: dict, where: dict[str, str], tid: str) -> None:
+    target = p["target"]
+    if not id_ok(target):
+        raise _Skip("merge has no valid target")
+    ids = [x for x in dict.fromkeys(p["ids"]) if x != target]
+    live = _live(where, [target, *ids])
+    tdb, ti = live[target]
+    notes = _text(ti, "notes")
+    for d in ids:
+        if live[d][0] != tdb:
+            raise _Skip(f"{_lg(d)} is in another repo than the target")
+    for d in ids:
+        db, di = live[d]
+        marker = f"Merged from {d} (candidate ranking {tid})"
+        if marker not in notes:
+            body = f"{marker}:\n{_text(di, 'title')}\n\n{_text(di, 'description')}\n\n"
+            notes_append(tdb, target, _capped(body + _text(di, "notes")))
+            notes += "\n" + marker
+        bd_close(
+            db, d, _reason_of(f"Duplicate of {target} (candidate ranking {tid}): ", p["reason"])
+        )
+
+
+def _reusable(db: str, title: str, marker: str) -> str | None:
+    for row in all_issues(db):
+        rid = row.get("id")
+        if row.get("title") != title or not id_ok(rid) or not is_candidate(row):
+            continue
+        full = issue(db, rid)
+        if is_candidate(full) and marker in _text(full, "description"):
+            return rid
+    return None
+
+
+def _apply_split(p: dict, where: dict[str, str], tid: str) -> None:
+    o = p["ids"][0]
+    db, oi = _live(where, [o])[o]
+    marker = f"Split from {o} (candidate ranking {tid})"
+    prio, itype = oi.get("priority"), oi.get("issue_type")
+    if type(prio) is not int or not 0 <= prio <= 4:
+        prio = 2
+    if not isinstance(itype, str) or not re.fullmatch(r"[a-z][a-z-]{0,19}", itype):
+        itype = "task"
+    desc = _capped(
+        f"{marker}: {one_line(clean(p['reason']), REASON_MAX)}\n\n" + _text(oi, "description")
+    )
+    made: list[str] = []
+    for title in p["parts"] or []:
+        new = _reusable(db, title, marker)
+        if new is None:
+            new = _create_candidate(db, title, desc, prio, itype)
+            if not id_ok(new):
+                raise ValueError("created id is not usable")
+            if _text(oi, "notes"):
+                head = f"Notes of {o} (candidate ranking {tid}):\n"
+                notes_append(db, new, _capped(head + _text(oi, "notes")))
+        if not dep_add(db, new, o, "related"):
+            raise _Failed("dep add")
+        made.append(new)
+    bd_close(
+        db, o, _reason_of(f"Split into {', '.join(made)} (candidate ranking {tid}): ", p["reason"])
+    )
+
+
+def _apply_hk(i: int, p: dict, where: dict[str, str], tid: str) -> None:
+    typ = p["type"]
+    if typ == "link":
+        a, b = p["ids"][:2]
+        live = _live(where, [a, b])
+        if live[a][0] != live[b][0]:
+            raise _Skip("link ids are in different repos")
+        if not dep_add(live[a][0], a, b, "related"):
+            log(f"candidates: hk:{i} link {_lg(a)} {_lg(b)} failed")
+            raise _Failed("dep add")
+    elif typ == "close":
+        target = p["target"] if isinstance(p["target"], str) else ""
+        prefix = f"Covered by {one_line(clean(target), 100)} (candidate ranking {tid}): "
+        for cid, (db, _) in _live(where, list(dict.fromkeys(p["ids"]))).items():
+            bd_close(db, cid, _reason_of(prefix, p["reason"]))
+    elif typ == "merge":
+        _apply_merge(p, where, tid)
+    elif typ == "split":
+        _apply_split(p, where, tid)
+    else:
+        raise _Skip("unknown type")
+
+
+def _stale(e: dict, where: dict[str, str]) -> None:
+    """Remove batch labels from open candidates that are in no batch."""
+    kept = {c for b in e["batches"] for c in b["candidates"]}
+    for db in all_dbs():
+        for row in all_issues(db):
+            rid = row.get("id")
+            if rid in kept or not id_ok(rid) or not is_candidate(row):
+                continue
+            old = [x for x in labels(row) if isinstance(x, str) and x.startswith("batch:")]
+            if not old:
+                continue
+            if not is_candidate(issue(db, rid)):
+                continue
+            for lb in old:
+                label_rm(db, rid, lb)
+
+
+def apply(s: dict, keys: list[str], *, stale: bool, path: str) -> list[tuple[str, str]]:
+    """Apply stored actions to live candidates, one key at a time (ADR-0025 Decision 7)."""
+    e = entry(s)
+    tid = e["ticket"]
+    out: list[tuple[str, str]] = []
+    done = list(e["applied"])
+    for key in keys:
+        if key in done:
+            out.append((key, "already applied"))
+            continue
+        try:
+            if tid is None:
+                raise _Skip("no ranking yet")
+            if key.startswith("batch:"):
+                b = next((x for x in e["batches"] if "batch:" + x["name"] == key), None)
+                if b is None:
+                    raise _Skip("no such batch")
+                _apply_batch(b["name"], b, e["where"])
+            else:
+                m = KEY_RE.fullmatch(key)
+                n = int(key[3:]) if m else -1
+                if not 0 <= n < len(e["housekeeping"]):
+                    raise _Skip("no such action")
+                _apply_hk(n, e["housekeeping"][n], e["where"], tid)
+        except _Skip as x:
+            log(f"candidates: {_lg(key)} skipped: {x}")
+            out.append((key, "skipped"))
+            continue
+        except _ERRORS as x:  # one key never stops the others
+            log(f"candidates: {_lg(key)} failed: {type(x).__name__}")
+            out.append((key, f"failed ({type(x).__name__})"))
+            continue
+        done.append(key)
+        if not isinstance(s.get("candidates"), dict):
+            s["candidates"] = {}
+        s["candidates"]["applied"] = list(done)
+        save_state(s)
+        log(f"candidates: {key} applied ({path}, ranking {tid})")
+        out.append((key, "applied"))
+    if stale and tid is not None and any(k.startswith("batch:") for k in keys):
+        try:
+            _stale(e, e["where"])
+        except _ERRORS as x:
+            log(f"candidates: stale batch labels failed: {type(x).__name__}")
+    return out
