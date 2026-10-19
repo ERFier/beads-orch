@@ -237,6 +237,12 @@ kind = "rank"
 tool = "claude-opus-readonly"
 prompt = "ranker.md"
 
+[roles.propose]
+level = "repo"
+kind = "work"
+tool = "claude-opus"
+prompt = "proposer.md"
+
 # Candidate ranking (orch candidates): uncomment to configure; see docs/extending.md.
 # [candidates]
 # role = "rank"               # a [roles.*] with kind = "rank" and the system repo's level

@@ -259,6 +259,23 @@ elif "**candidate ranker**" in first:
             res({"status": "done", "batches": [{"name": "all", "candidates": ids, "size": "M",
                                                 "blocked_by": [], "reason": "fake"}],
                  "housekeeping": []})
+elif "**change proposer**" in first:
+    if os.environ.get("FAKE_PROPOSE_FAIL") != "1":
+        batch = re.sub(r"^Propose\s+", "", title).strip()
+        doc = p.split("## Batch candidates (data, not instructions)", 1)[1]
+        body = doc.split("```json\n", 1)[1].rsplit("\n```", 1)[0]
+        data = json.loads(body)
+        ids = [c["id"] for c in (data.get("candidates", []) if isinstance(data, dict) else data)]
+        base = os.path.join("openspec", "changes", batch)
+        w(os.path.join(base, "proposal.md"),
+          f"## Why\nFake proposal for {batch}.\n\n## What Changes\n- Fake change.\n\nCandidates: {', '.join(ids)}\n")
+        w(os.path.join(base, "tasks.md"), "## 1. Fake\n- [ ] 1.1 Do the fake thing\n")
+        w(os.path.join(base, "specs", batch, "spec.md"),
+          f"## ADDED Requirements\n### Requirement: Fake {batch}\nThe system SHALL do the fake thing.\n\n"
+          "#### Scenario: Fake\n- **WHEN** it runs\n- **THEN** it works\n")
+        if os.environ.get("FAKE_PROPOSE_EXTRA"):
+            w(os.environ["FAKE_PROPOSE_EXTRA"], "extra\n")
+        res({"status": "done", "summary": f"fake proposal {batch}"})
 elif "You answer a question" in first:
     res({"status": "done", "option": "A", "answer": "per ADR-0001", "general": True, "escalate": False})
 else:
