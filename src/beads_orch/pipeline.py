@@ -25,7 +25,21 @@ from .beads import bd_close, bd_create, issue
 from .candidates import NAME_RE, is_candidate
 from .config import C, Config, ConfigError, all_dbs, base_of, repo_path
 from .flow import check_change_name, one_line
-from .gitops import _ID_OK, run_command, slug, throwaway_clone
+from .gitops import (
+    _ID_OK,
+    create_tag,
+    merge_into,
+    movable,
+    ref_dir,
+    release_gate,
+    release_movable,
+    release_worktree,
+    run_command,
+    slug,
+    tag_exists,
+    test_cmd,
+    throwaway_clone,
+)
 from .journal import append_pipeline, iso
 from .state import save_state
 from .util import git, log
@@ -1027,6 +1041,364 @@ def next_version(prev: tuple[int, int, int], types: list[str]) -> str:
     return f"{major}.{minor}.{patch + 1}"
 
 
+def towncrier_filename(pyproject: str | None, towncrier_toml: str | None) -> str:
+    """The towncrier output file: `[tool.towncrier] filename`, default `NEWS.rst`."""
+    tables = [
+        t for t in (_towncrier_table(pyproject), _towncrier_table(towncrier_toml)) if t is not None
+    ]
+    name = next((t["filename"] for t in tables if "filename" in t), "NEWS.rst")
+    if (
+        not isinstance(name, str)
+        or not name
+        or name.startswith(("-", "/"))
+        or ".." in PurePosixPath(name).parts
+    ):
+        raise ValueError(f"bad towncrier filename {name!r}")
+    return name
+
+
+# ---------------------------------------------------------------- release (Decision 6)
+
+
+def _fail(message: str, output: str = "", command: str | None = None, rc: int | None = None):
+    return Outcome("fail", message, output, command, rc)
+
+
+def _rev(db: str, ref: str) -> str | None:
+    r = git("rev-parse", "-q", "--verify", f"{ref}^{{commit}}", cwd=ref_dir(db), check=False)
+    out = (r.stdout or "").strip()
+    return out if r.returncode == 0 and _COMMIT_RE.fullmatch(out) else None
+
+
+def _towncrier_paths(db: str, commit: str) -> tuple[str, str]:
+    """(fragment directory, output file) of the towncrier configuration at `commit`."""
+
+    def show(name: str) -> str | None:
+        r = git("show", f"{commit}:{name}", cwd=ref_dir(db), check=False)
+        return r.stdout if r.returncode == 0 else None
+
+    pyproject, toml = show("pyproject.toml"), show("towncrier.toml")
+    return fragment_dir(pyproject, toml), towncrier_filename(pyproject, toml)
+
+
+def _journal_command(
+    ctx: StepContext, label: str, cmd: str, rc: int | None, start: datetime
+) -> None:
+    """One line for a sub-command of a step; its step label differs from the step's own line."""
+    end = datetime.now(UTC)
+    e = ctx.entry
+    append_pipeline(
+        repo=ctx.db,
+        run=e["run"],
+        change=e["change"],
+        step=f"{ctx.step}:{label}",
+        outcome="done" if rc == 0 else "fail",
+        command=cmd,
+        exit=rc,
+        start=start,
+        end=end,
+        duration_s=(end - start).total_seconds(),
+    )
+
+
+def _timeout(ctx: StepContext) -> int:
+    return ctx.cfg.get("timeout_s") or C.general.get("timeout_s", 3600)
+
+
+def _release_version(ctx: StepContext, commit: str, base: str, rb: str) -> dict | Outcome:
+    """Step 1: the version, the tag and the release branch checks."""
+    db, rp = ctx.db, ref_dir(ctx.db)
+    try:
+        directory, _ = _towncrier_paths(db, commit)
+    except ValueError as ex:
+        return _fail(one_line(clean(str(ex)), 200))
+    template = ctx.cfg.get("version_command")
+    if template:
+        try:
+            cmd = render(template, values(ctx))
+        except ValueError as ex:
+            return _fail(str(ex))
+        start = datetime.now(UTC)
+        with throwaway_clone(db, "_release-version", commit) as path:
+            run = run_command(db, path, cmd, _timeout(ctx))
+        _journal_command(ctx, "version", cmd, run.rc, start)
+        if run.setup_failed or run.rc is None or run.rc != 0:
+            why = "gate_setup failed" if run.setup_failed else "timed out"
+            if not run.setup_failed and run.rc is not None:
+                why = f"version_command exited {run.rc}"
+            return _fail(why, run.output)
+        version = run.output.strip()
+        if not VERSION_RE.fullmatch(version):
+            return _fail("version_command printed no X.Y.Z version", run.output)
+    else:
+        r = git("ls-tree", "-z", commit, "--", directory + "/", cwd=rp, check=False)
+        names = []
+        for rec in (r.stdout or "").split("\0"):
+            meta, _, name = rec.partition("\t")
+            if meta.split()[1:2] == ["blob"]:
+                names.append(name.rsplit("/", 1)[-1])
+        types = fragment_types(names)
+        if not types:
+            return _fail(f"no changelog fragment in {directory}; nothing to release")
+        r = git("tag", "--merged", f"refs/heads/{base}", "--list", "v*", cwd=rp, check=False)
+        prev = last_release((r.stdout or "").split())
+        if prev is None:
+            return _fail(
+                f"no release tag vX.Y.Z reachable from {base}; "
+                "create the first tag by hand or set version_command"
+            )
+        version = next_version(prev, types)
+    if tag_exists(db, f"v{version}"):
+        return _fail(f"tag v{version} exists; the existing tag is unchanged")
+    if _rev(db, f"refs/heads/{rb}") is None:
+        return _fail(f"branch {rb} not found")
+    r = git(
+        "merge-base", "--is-ancestor", f"refs/heads/{rb}", f"refs/heads/{base}", cwd=rp, check=False
+    )
+    if r.returncode != 0:
+        return _fail(f"{rb} has commits that {base} lacks; merge {rb} into {base} first")
+    return {"version": version, "branch": f"{_chore_prefix()}/release-{version}"}
+
+
+def _chore_prefix() -> str:
+    prefixes = C.general.get("branch_prefixes", {})
+    prefix = prefixes.get("chore", "chore") if isinstance(prefixes, dict) else "chore"
+    return prefix if isinstance(prefix, str) and prefix else "chore"
+
+
+def _changelog_violation(status: str, directory: str, filename: str) -> str | None:
+    """The first path of `git status --porcelain -z` that is not changelog output."""
+    parts = status.split("\0")
+    i = 0
+    while i < len(parts):
+        rec = parts[i]
+        i += 1
+        if len(rec) < 4:
+            continue
+        xy, path = rec[:2], rec[3:]
+        if xy[0] in "RC":
+            i += 1
+        deleted = set(xy) <= {" ", "D"}
+        if deleted and path.startswith(directory + "/"):
+            continue
+        if path == filename and not set(xy) & set("DURC"):
+            continue
+        return path
+    return None
+
+
+def _diff_violation(db: str, old: str, new: str, directory: str, filename: str) -> str | None:
+    """REQ-153 (f): the first path of the commit diff that is not changelog output.
+
+    Returns a path, or a message prefixed with "!" when the diff itself cannot be read.
+    """
+    r = git("diff", "--name-status", "-z", "--no-renames", old, new, cwd=ref_dir(db), check=False)
+    if r.returncode:
+        return "!git diff failed: " + (r.stderr or "").strip()[-200:]
+    parts = (r.stdout or "").split("\0")
+    for i in range(0, len(parts) - 1, 2):
+        status, path = parts[i], parts[i + 1]
+        if status == "D" and path.startswith(directory + "/"):
+            continue
+        if status in ("A", "M") and path == filename:
+            continue
+        return path
+    return None
+
+
+def _release_commit(ctx: StepContext, rel: dict, directory: str, filename: str) -> Outcome | None:
+    """Step 2: gate, towncrier and the release commit in the release worktree."""
+    e, db = ctx.entry, ctx.db
+    if not test_cmd({}, db, merge=True):
+        return _fail(f"release needs [repos.{db}] test_command")
+    reuse = tuple(x for x in (e["commit"], rel.get("commit")) if isinstance(x, str))
+    version = rel["version"]
+    with release_worktree(db, version, rel["branch"], e["commit"], reuse) as path:
+        ok, why, out = release_gate(db, path, f"release-{version}")
+        if not ok:
+            return _fail(why, out)
+        date = datetime.now(UTC).strftime("%Y-%m-%d")
+        cmd = f"towncrier build --yes --version {version} --date {date}"
+        start = datetime.now(UTC)
+        run = run_command(db, path, cmd, _timeout(ctx))
+        _journal_command(ctx, "towncrier", cmd, run.rc, start)
+        if run.setup_failed:
+            return _fail("gate_setup failed", run.output)
+        if run.rc is None:
+            return _fail(f"towncrier timed out after {_timeout(ctx)} s", run.output)
+        if run.rc != 0:
+            return _fail(f"towncrier exited {run.rc}", run.output)
+        r = git("status", "--porcelain", "-z", "--untracked-files=all", cwd=path, check=False)
+        if r.returncode:
+            return _fail(f"git status failed: {(r.stderr or '').strip()[-200:]}")
+        bad = _changelog_violation(r.stdout or "", directory, filename)
+        if bad is not None:
+            return _fail(f"release commit changes {bad} outside the changelog")
+        branch = rel["branch"]
+        r = git("symbolic-ref", "-q", "HEAD", cwd=path, check=False)
+        if (r.stdout or "").strip() != f"refs/heads/{branch}":
+            return _fail(f"HEAD of the release worktree is not {branch}")
+        r = git("rev-parse", "HEAD", cwd=path, check=False)
+        before = (r.stdout or "").strip()
+        if before not in reuse:
+            return _fail(f"{branch} moved during the release ({before})")
+        git("add", "-A", cwd=path, check=False)
+        r = git(
+            "-c",
+            "core.hooksPath=/dev/null",
+            "commit",
+            "--no-verify",
+            "-m",
+            f"Release {version}",
+            cwd=path,
+            check=False,
+        )
+        if r.returncode:
+            text = ((r.stderr or "") + (r.stdout or "")).strip()[-300:]
+            return _fail(f"git commit failed: {text}")
+        r = git("rev-parse", "HEAD", cwd=path, check=False)
+        head = (r.stdout or "").strip()
+        if not _COMMIT_RE.fullmatch(head):
+            return _fail("git rev-parse HEAD failed after the release commit")
+        bad = _diff_violation(db, e["commit"], head, directory, filename)
+        if bad is not None:
+            git("update-ref", f"refs/heads/{branch}", e["commit"], head, cwd=path, check=False)
+            if bad.startswith("!"):
+                return _fail(bad[1:])
+            return _fail(f"release commit changes {bad} outside the changelog")
+        rel["commit"] = head
+    return None
+
+
+def _moved(ref: str, expected: str, actual: str | None) -> Outcome:
+    return _fail(f"{ref} moved since the release commit ({expected} != {actual})")
+
+
+def _release_merge(
+    ctx: StepContext, rel: dict, rb: str, directory: str, filename: str
+) -> Outcome | None:
+    """Step 3: merge the release commit into the release branch."""
+    e, db = ctx.entry, ctx.db
+    branch, commit = rel["branch"], rel["commit"]
+    tip = _rev(db, f"refs/heads/{branch}")
+    if tip != commit:
+        return _moved(f"refs/heads/{branch}", commit, tip)
+    r = git("rev-list", "--parents", "-n", "1", commit, cwd=ref_dir(db), check=False)
+    parents = (r.stdout or "").split()[1:]
+    if parents != [e["commit"]]:
+        return _moved(f"parent of {commit}", e["commit"], " ".join(parents) or None)
+    bad = _diff_violation(db, e["commit"], commit, directory, filename)
+    if bad is not None:
+        return _fail(
+            bad[1:]
+            if bad.startswith("!")
+            else f"release commit changes {bad} outside the changelog"
+        )
+    if not release_movable(db, rb):
+        return _fail(f"{rb} is not a branch orch may move")
+    ok, kind, why = merge_into(db, branch, rb)
+    if not ok:
+        return _fail(f"merge into {rb} failed ({kind}): {why}")
+    new = _rev(db, f"refs/heads/{rb}")
+    if new is None:
+        return _fail(f"branch {rb} not found")
+    rel["main_merge"] = new
+    return None
+
+
+def _release_tag(ctx: StepContext, rel: dict) -> Outcome | None:
+    """Step 4: the new annotated tag on the main merge."""
+    tag = f"v{rel['version']}"
+    if tag_exists(ctx.db, tag):
+        return _fail(f"tag {tag} exists; the existing tag is unchanged")
+    create_tag(ctx.db, tag, f"{ctx.db} {rel['version']}", rel["main_merge"])
+    rel["tag"] = tag
+    return None
+
+
+def _release_back(ctx: StepContext, rel: dict, base: str, rb: str) -> Outcome | None:
+    """Step 5: merge the release branch back into the base."""
+    db = ctx.db
+    tip = _rev(db, f"refs/heads/{rb}")
+    if tip != rel["main_merge"]:
+        return _moved(f"refs/heads/{rb}", rel["main_merge"], tip)
+    if not movable(db, base, ctx.s):
+        return _fail(f"{base} is not a branch orch may move")
+    ok, kind, why = merge_into(db, rb, base)
+    if ok:
+        return None
+    if kind == "conflict":
+        return _fail(
+            f"{base} moved since the release; merge {rb} into {base} by hand, "
+            "then orch pipeline skip release"
+        )
+    return _fail(f"merge into {base} failed ({kind}): {why}")
+
+
+def _release_state_ok(e: dict, rel: dict) -> bool:
+    """REQ-153 (d): branch and tag are recomputed; a stored value that differs is malformed."""
+    version = rel.get("version")
+    if not (isinstance(version, str) and VERSION_RE.fullmatch(version)):
+        return False
+    if rel.get("branch") != f"{_chore_prefix()}/release-{version}":
+        return False
+    tag = f"v{version}"
+    if rel.get("tag", tag) != tag or e.get("tag") not in (None, tag):
+        return False
+    if e.get("version") not in (None, version):
+        return False
+    return all(
+        k not in rel or (isinstance(rel[k], str) and _COMMIT_RE.fullmatch(rel[k]))
+        for k in ("commit", "main_merge")
+    )
+
+
+def _release(ctx: StepContext) -> Outcome:
+    """`release`: version, release commit, merges and tag, resumable (ADR-0026 Decision 6)."""
+    try:
+        return _release_steps(ctx)
+    except (ValueError, RuntimeError, OSError) as ex:
+        return _fail(one_line(clean(str(ex)), 250))
+
+
+def _release_steps(ctx: StepContext) -> Outcome:
+    e, db = ctx.entry, ctx.db
+    base, rb = base_of(db), ctx.cfg.get("release_branch")
+    commit = e["commit"]
+    if not (isinstance(commit, str) and _COMMIT_RE.fullmatch(commit)):
+        return _fail("no commit to release")
+    if not isinstance(rb, str) or not rb:
+        return _fail("no release_branch configured")
+    rel = e["release"] if isinstance(e["release"], dict) else {}
+    if "version" not in rel:
+        first = _release_version(ctx, commit, base, rb)
+        if isinstance(first, Outcome):
+            return first
+        rel = e["release"] = first
+    if not _release_state_ok(e, rel):
+        return _fail("state entry malformed: release")
+    if "commit" not in rel or "main_merge" not in rel:
+        try:
+            directory, filename = _towncrier_paths(db, commit)
+        except ValueError as ex:
+            return _fail(one_line(clean(str(ex)), 200))
+    if "commit" not in rel:
+        if (out := _release_commit(ctx, rel, directory, filename)) is not None:
+            return out
+    if (
+        "main_merge" not in rel
+        and (out := _release_merge(ctx, rel, rb, directory, filename)) is not None
+    ):
+        return out
+    if "tag" not in rel and (out := _release_tag(ctx, rel)) is not None:
+        return out
+    if (out := _release_back(ctx, rel, base, rb)) is not None:
+        return out
+    e["version"], e["tag"] = rel["version"], rel["tag"]
+    return Outcome("done", f"released v{rel['version']}")
+
+
 hooks.step_kind("command:", builtin=True)(_command)
 hooks.step_kind("human:", builtin=True)(_human)
 hooks.step_kind("close-candidates", builtin=True)(_close_candidates)
+hooks.step_kind("release", builtin=True)(_release)
