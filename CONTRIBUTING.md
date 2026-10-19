@@ -27,3 +27,7 @@ Imperative subject, at most 72 characters. The body says why. AI-assisted commit
 3. Push the branches and the tag.
 4. Update workspaces with `pipx install --force "beads-orch @ git+ssh://…@vX.Y.Z"`.
 5. Tags are never moved.
+
+### Through the change pipeline
+
+In this repo's workspace the change pipeline can do steps 1 and 2 (ADR-0026): its `release` step takes the version from the fragment types, runs the full gate, builds the changelog on an orch-owned release branch, merges it into `main` with `merge_into`, merges the release commit back into `develop` and creates the annotated tag `vX.Y.Z`. It never pushes and never moves an existing tag, so steps 3 to 5 stay yours (the pipeline's `command:install` step may install the tag locally). The manual steps above stay valid, for a workspace without the pipeline or when the step holds. After a manual release, run `orch pipeline skip release`. See [Change pipeline](docs/extending.md#change-pipeline-reposdbpipeline).
