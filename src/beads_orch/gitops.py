@@ -1035,7 +1035,12 @@ def notify_ready(db: str, i: dict, s: dict) -> None:
 
 @contextmanager
 def summary_worktree(db: str, unit: approval.Unit, tip: str) -> Iterator[Path]:
-    """A detached throwaway worktree of `tip` for the summary run (ADR-0024 Decision 4)."""
+    """A detached throwaway clone of `tip` sharing objects with the repo (ADR-0024 Decision 4).
+
+    The clone has its own copies of the branch refs and no remote, so read-only commands such
+    as `git diff $BASE...$BRANCH` work while nothing the summarizer commits, moves or creates
+    reaches the repository's branches (REQ-132 a).
+    """
     rp = repo_path(db)
     root = C.wt_root / db
     path = root / ("_summary-" + slug(unit.id))
@@ -1043,18 +1048,20 @@ def summary_worktree(db: str, unit: approval.Unit, tip: str) -> Iterator[Path]:
         raise ValueError(f"Summary worktree escapes {root}: {path}")
 
     def remove() -> None:
-        git("worktree", "remove", "--force", str(path), cwd=rp, check=False)
         if path.is_symlink():
             path.unlink()
         elif path.exists():
             shutil.rmtree(path, ignore_errors=True)
-        git("worktree", "prune", cwd=rp, check=False)
 
     try:
         if path.exists() or path.is_symlink():
             remove()
         path.parent.mkdir(parents=True, exist_ok=True)
-        git("worktree", "add", "--detach", str(path), tip, cwd=rp)
+        git("clone", "--quiet", "--shared", "--no-checkout", str(rp), str(path), cwd=rp)
+        git("remote", "remove", "origin", cwd=path)
+        # Detach first: fetch refuses to update the checked-out branch.
+        git("checkout", "--quiet", "--detach", tip, cwd=path)
+        git("fetch", "--quiet", "--no-tags", str(rp), "+refs/heads/*:refs/heads/*", cwd=path)
         yield path
     finally:
         remove()
