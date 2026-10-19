@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -209,3 +210,63 @@ def entry(s: object) -> dict:
         if isinstance(seen, list)
         else None,
     }
+
+
+def diff(prev: list[dict], new: list[dict]) -> list[str]:
+    """Log lines for the batch moves between two rankings (pure, ADR-0025 Decision 5)."""
+    old = {b["name"]: i for i, b in enumerate(prev, 1)}
+    names = {b["name"] for b in new}
+    out: list[str] = []
+    for i, b in enumerate(new, 1):
+        name, was = b["name"], old.get(b["name"])
+        if was is None:
+            out.append(f"candidates: batch {name} new at {i}")
+        elif i < was:
+            out.append(f"candidates: batch {name} moved up {was} → {i}")
+        elif i > was:
+            out.append(f"candidates: batch {name} moved down {was} → {i}")
+    out += [
+        f"candidates: batch {b['name']} gone (was {i})"
+        for i, b in enumerate(prev, 1)
+        if b["name"] not in names
+    ]
+    return out or ["candidates: no batch moved"]
+
+
+def store(s: dict, db: str, tid: str, ranking: Ranking, now: datetime) -> list[str]:
+    """Write a validated ranking into s["candidates"]; return the log lines."""
+    old = entry(s)
+    e = s.get("candidates")
+    if not isinstance(e, dict):
+        e = s["candidates"] = {}
+    previous = None
+    if old["at"] is not None:
+        previous = {
+            "at": old["at"],
+            "ticket": old["ticket"],
+            "batches": [
+                {"name": b["name"], "candidates": list(b["candidates"])} for b in old["batches"]
+            ],
+        }
+    e["previous"] = previous
+    e["v"] = 1
+    e["at"] = iso(now)
+    e["db"] = db
+    e["ticket"] = tid
+    e["batches"] = copy.deepcopy(ranking.batches)
+    e["housekeeping"] = copy.deepcopy(ranking.housekeeping)
+    e["where"] = dict(ranking.where)
+    e["applied"] = []
+    proposals = len(ranking.housekeeping)
+    lines = [
+        f"candidates: ranking {tid} stored: {len(ranking.batches)} batches, {proposals} proposals"
+    ]
+    if previous is not None:
+        lines += diff(previous["batches"], ranking.batches)
+    names = {b["name"] for b in ranking.batches}
+    lines += [
+        f"candidates: pinned batch {p} is not in ranking {tid}"
+        for p in old["pinned"]
+        if p not in names
+    ]
+    return lines

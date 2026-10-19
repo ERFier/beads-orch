@@ -198,3 +198,85 @@ def test_req146_a_version_true_and_unloaded_config(monkeypatch):
 
     monkeypatch.setattr(cand, "all_dbs", boom)
     assert cand.entry({"candidates": {"db": "x", "where": {"x-1": "x"}}})["where"] == {}
+
+
+def _b(name, *ids):
+    return {
+        "name": name,
+        "candidates": list(ids or ["x-1"]),
+        "size": "S",
+        "blocked_by": [],
+        "reason": "r",
+    }
+
+
+def _rank(*names):
+    return cand.Ranking([_b(n) for n in names], [], {})
+
+
+def test_diff_lines_word_for_word():
+    prev = [{"name": n} for n in ("a", "b", "c", "d")]
+    new = [{"name": n} for n in ("c", "b", "e", "a")]
+    assert cand.diff(prev, new) == [
+        "candidates: batch c moved up 3 → 1",
+        "candidates: batch e new at 3",
+        "candidates: batch a moved down 1 → 4",
+        "candidates: batch d gone (was 4)",
+    ]
+    assert cand.diff(prev, prev) == ["candidates: no batch moved"]
+
+
+def test_store_first_and_second(monkeypatch):
+    from datetime import UTC, datetime
+
+    monkeypatch.setattr(cand, "all_dbs", lambda: ["x"])
+    s: dict = {}
+    t1 = datetime(2026, 1, 1, tzinfo=UTC)
+    lines = cand.store(s, "x", "x-1", _rank("a", "b"), t1)
+    assert lines == ["candidates: ranking x-1 stored: 2 batches, 0 proposals"]
+    assert s["candidates"]["previous"] is None
+    s["candidates"].update(
+        applied=["batch:a"],
+        pinned=["a"],
+        shown={"ticket": "x-1", "keys": []},
+        open=[],
+        requested_at="2026-01-01T00:00:00Z",
+        done_seen=["x-2"],
+    )
+    keep = {
+        k: json.loads(json.dumps(s["candidates"][k]))
+        for k in ("pinned", "shown", "open", "requested_at", "done_seen")
+    }
+    t2 = datetime(2026, 1, 2, tzinfo=UTC)
+    lines = cand.store(s, "x", "x-3", _rank("b", "a"), t2)
+    e = s["candidates"]
+    assert e["previous"] == {
+        "at": "2026-01-01T00:00:00Z",
+        "ticket": "x-1",
+        "batches": [{"name": "a", "candidates": ["x-1"]}, {"name": "b", "candidates": ["x-1"]}],
+    }
+    assert e["applied"] == [] and e["at"] == "2026-01-02T00:00:00Z" and e["ticket"] == "x-3"
+    assert {k: e[k] for k in keep} == keep
+    assert lines[1:] == [
+        "candidates: batch b moved up 2 → 1",
+        "candidates: batch a moved down 1 → 2",
+    ]
+
+
+def test_store_replaces_non_dict_entry():
+    from datetime import UTC, datetime
+
+    s = {"candidates": "junk"}
+    cand.store(s, "x", "x-1", _rank("a"), datetime(2026, 1, 1, tzinfo=UTC))
+    assert s["candidates"]["batches"][0]["name"] == "a"
+
+
+def test_req144_c_missing_pin_is_logged(monkeypatch):
+    from datetime import UTC, datetime
+
+    monkeypatch.setattr(cand, "all_dbs", lambda: ["x"])
+    s = {"candidates": {"pinned": ["doctor", "a"]}}
+    lines = cand.store(s, "x", "x-9", _rank("a"), datetime(2026, 1, 1, tzinfo=UTC))
+    assert lines[-1] == "candidates: pinned batch doctor is not in ranking x-9"
+    assert len(lines) == 2
+    assert s["candidates"]["pinned"] == ["doctor", "a"]
