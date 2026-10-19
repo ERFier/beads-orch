@@ -1273,7 +1273,7 @@ def _change_worktree(db: str, name: str) -> Path:
     """Temporary integration worktree, confined to this repo's worktree directory."""
     root = C.wt_root / db
     path = root / ("_change-" + name.replace("/", "-"))
-    if path.parent.resolve() != root.resolve():
+    if not path.resolve().is_relative_to(root.resolve()):
         raise ValueError(f"Integration worktree escapes {root}: {path}")
     return path
 
