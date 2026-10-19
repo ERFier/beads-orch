@@ -60,3 +60,308 @@ def test_bad_syntax(template):
         ConfigError, match=r"^orch.toml: \[pipeline\] commands.install: bad placeholder syntax: "
     ):
         check(template)
+
+
+# --- [repos.<db>.pipeline] table (REQ-149) ---
+
+import os  # noqa: E402
+
+from beads_orch.config import PIPELINE_DEFAULTS, Config  # noqa: E402
+
+PW = "orch.toml: [repos.sys.pipeline]"
+ROLES = '[roles.propose]\nkind = "work"\nlevel = "repo"\ntool = "t"\n'
+
+
+def write(tmp_path, pipeline="", repo_extra="", head="", roles=ROLES):
+    p = tmp_path / "orch.toml"
+    p.write_text(
+        f'{head}\n[workspace]\nsystem_repo = "sys"\n[repos.sys]\npath = "sys"\n{repo_extra}\n'
+        f"{pipeline}\n[roles]\n{roles}\n",
+        encoding="utf-8",
+    )
+    return p
+
+
+def load(tmp_path, pipeline="", **kw):
+    return Config().load(write(tmp_path, pipeline, **kw))
+
+
+def table(body):
+    return f"[repos.sys.pipeline]\n{body}\n"
+
+
+def fails(tmp_path, body, message, **kw):
+    with pytest.raises(ConfigError) as e:
+        load(tmp_path, table(body), **kw)
+    assert str(e.value) == message
+
+
+@pytest.mark.req("REQ-149")
+def test_absent_table_gives_no_pipelines(tmp_path):
+    assert load(tmp_path).pipelines == {}
+
+
+@pytest.mark.req("REQ-149")
+def test_defaults_filled(tmp_path):
+    cfg = load(tmp_path, table('steps = ["close-candidates"]'))
+    p = cfg.pipelines["sys"]
+    assert p["release_branch"] == "main"
+    assert p["validate_command"] == "openspec validate {change} --strict"
+    assert p["propose_role"] == "propose"
+    assert p["commands"] == {} and p["human"] == {}
+    assert "timeout_s" not in p
+    assert PIPELINE_DEFAULTS["commands"] == {}
+
+
+@pytest.mark.req("REQ-149")
+def test_table_not_a_table(tmp_path):
+    with pytest.raises(ConfigError) as e:
+        load(tmp_path, repo_extra="pipeline = 3")
+    assert str(e.value) == f"{PW} must be a table, got 3"
+
+
+@pytest.mark.req("REQ-149")
+def test_unknown_key(tmp_path):
+    fails(
+        tmp_path,
+        'steps = ["plan"]\nbogus = 1',
+        f"{PW} unknown key 'bogus'; known: commands, human, propose_role, release_branch, "
+        "steps, timeout_s, validate_command, version_command",
+    )
+
+
+@pytest.mark.req("REQ-149")
+@pytest.mark.parametrize("body, got", [("", "None"), ("steps = []", "[]"), ("steps = [1]", "[1]")])
+def test_steps_shape(tmp_path, body, got):
+    fails(tmp_path, body, f"{PW} steps must be a non-empty list of step names, got {got}")
+
+
+@pytest.mark.req("REQ-149")
+def test_bad_step_name(tmp_path):
+    fails(tmp_path, 'steps = ["Bad Step"]', f"{PW} steps: bad step name 'Bad Step'")
+
+
+@pytest.mark.req("REQ-149")
+def test_duplicate_step(tmp_path):
+    fails(
+        tmp_path,
+        'steps = ["restart-self", "restart-self"]',
+        f"{PW} steps: step 'restart-self' appears twice",
+    )
+
+
+@pytest.mark.req("REQ-149")
+def test_plugin_step_loads_but_command_needs_command(tmp_path):
+    assert load(tmp_path, table('steps = ["deploy:staging"]')).pipelines["sys"]
+    fails(
+        tmp_path,
+        'steps = ["command:x"]',
+        f"{PW} steps: step 'command:x' has no command; "
+        'add x = "..." to [repos.<db>.pipeline.commands]'.replace("<db>", "sys"),
+    )
+
+
+@pytest.mark.req("REQ-149")
+@pytest.mark.parametrize("step", ["approve-proposal", "plan"])
+def test_step_needs_earlier_propose(tmp_path, step):
+    fails(
+        tmp_path,
+        f'steps = ["{step}", "propose"]',
+        f"{PW} steps: step '{step}' needs a propose step before it",
+    )
+
+
+@pytest.mark.req("REQ-149")
+def test_propose_before_plan_loads(tmp_path):
+    load(tmp_path, table('steps = ["propose", "approve-proposal", "plan"]'))
+
+
+@pytest.mark.req("REQ-149")
+def test_release_branch_equals_base(tmp_path):
+    fails(
+        tmp_path,
+        'steps = ["release"]',
+        f"{PW} release_branch 'main' must differ from base_branch",
+    )
+    fails(
+        tmp_path,
+        'steps = ["release"]\nrelease_branch = "stable"',
+        f"{PW} release_branch 'stable' must differ from base_branch",
+        repo_extra='base_branch = "stable"',
+    )
+    load(tmp_path, table('steps = ["release"]'), repo_extra='base_branch = "develop"')
+
+
+@pytest.mark.req("REQ-149")
+@pytest.mark.parametrize("v, shown", [("1", "1"), ('"-x"', "'-x'"), ('""', "''")])
+def test_release_branch_shape(tmp_path, v, shown):
+    fails(
+        tmp_path,
+        f'steps = ["restart-self"]\nrelease_branch = {v}',
+        f"{PW} release_branch must be a branch name, got {shown}",
+    )
+
+
+@pytest.mark.req("REQ-149")
+def test_commands_shape(tmp_path):
+    fails(
+        tmp_path,
+        'steps = ["restart-self"]\ncommands = 5',
+        f"{PW} commands must be a table, got 5",
+    )
+    fails(
+        tmp_path,
+        'steps = ["restart-self"]\ncommands = {"Bad Name" = "x"}',
+        f"{PW} commands: bad name 'Bad Name'",
+    )
+    fails(
+        tmp_path,
+        'steps = ["restart-self"]\ncommands = {x = ""}',
+        f"{PW} commands.x must be a non-empty string, got ''",
+    )
+    fails(
+        tmp_path,
+        'steps = ["restart-self"]\ncommands = {x = 1}',
+        f"{PW} commands.x must be a non-empty string, got 1",
+    )
+
+
+@pytest.mark.req("REQ-149")
+def test_human_shape(tmp_path):
+    fails(tmp_path, 'steps = ["restart-self"]\nhuman = 5', f"{PW} human must be a table, got 5")
+    fails(
+        tmp_path,
+        'steps = ["restart-self"]\nhuman = {"Bad Name" = "x"}',
+        f"{PW} human: bad name 'Bad Name'",
+    )
+    fails(
+        tmp_path,
+        'steps = ["restart-self"]\nhuman = {check = 1}',
+        f"{PW} human.check must be a string, got 1",
+    )
+    cfg = load(tmp_path, table('steps = ["human:check"]\nhuman = {check = "Look."}'))
+    assert cfg.pipelines["sys"]["human"] == {"check": "Look."}
+
+
+@pytest.mark.req("REQ-149")
+@pytest.mark.parametrize(
+    "template, message",
+    [
+        ("echo {repo.__class__}", "commands.x: placeholder {repo.__class__} must be a plain name"),
+        ("echo {0}", "commands.x: placeholder {0} must be a plain name"),
+        ("echo {tag!r}", "commands.x: placeholder {tag!r} must be a plain name"),
+        (
+            "echo {nope}",
+            "commands.x: unknown placeholder {nope}; allowed: {version}, {tag}, {change}, {repo}",
+        ),
+    ],
+)
+def test_command_placeholders(tmp_path, template, message):
+    fails(
+        tmp_path,
+        f'steps = ["restart-self"]\ncommands = {{x = "{template}"}}',
+        f"{PW} {message}",
+    )
+
+
+@pytest.mark.req("REQ-149")
+def test_literal_braces_and_placeholders_load(tmp_path):
+    body = (
+        'steps = ["command:x"]\nversion_command = "v {change} {repo}"\n'
+        'commands = {x = "echo {{literal}} {tag} {version}"}'
+    )
+    cfg = load(tmp_path, table(body))
+    assert cfg.pipelines["sys"]["commands"]["x"] == "echo {{literal}} {tag} {version}"
+
+
+@pytest.mark.req("REQ-149")
+def test_validate_and_version_command(tmp_path):
+    fails(
+        tmp_path,
+        'steps = ["restart-self"]\nvalidate_command = "run {tag}"',
+        f"{PW} validate_command: unknown placeholder {{tag}}; allowed: {{change}}",
+    )
+    fails(
+        tmp_path,
+        'steps = ["restart-self"]\nversion_command = ""',
+        f"{PW} version_command must be a non-empty string, got ''",
+    )
+    fails(
+        tmp_path,
+        'steps = ["restart-self"]\nvalidate_command = 3',
+        f"{PW} validate_command must be a non-empty string, got 3",
+    )
+
+
+@pytest.mark.req("REQ-149")
+@pytest.mark.parametrize("v", ["true", "0", '"3"', "1.5"])
+def test_timeout_s(tmp_path, v):
+    shown = {"true": "True", "0": "0", '"3"': "'3'", "1.5": "1.5"}[v]
+    fails(
+        tmp_path,
+        f'steps = ["restart-self"]\ntimeout_s = {v}',
+        f"{PW} timeout_s must be an integer >= 1, got {shown}",
+    )
+    assert (
+        load(tmp_path, table('steps = ["restart-self"]\ntimeout_s = 5')).pipelines["sys"][
+            "timeout_s"
+        ]
+        == 5
+    )
+
+
+@pytest.mark.req("REQ-149")
+def test_propose_role(tmp_path):
+    msg = f"{PW} propose_role {{r}} must name a [roles.*] with kind = \"work\" and level 'repo'"
+    fails(tmp_path, 'steps = ["propose"]', msg.format(r="'propose'"), roles="")
+    fails(
+        tmp_path,
+        'steps = ["propose"]',
+        msg.format(r="'propose'"),
+        roles='[roles.propose]\nkind = "plan"\nlevel = "repo"\n',
+    )
+    fails(
+        tmp_path,
+        'steps = ["propose"]',
+        msg.format(r="'propose'"),
+        roles='[roles.propose]\nkind = "work"\nlevel = "system"\n',
+    )
+    fails(tmp_path, 'steps = ["propose"]\npropose_role = 3', msg.format(r="3"))
+    # not checked without a propose step
+    load(tmp_path, table('steps = ["restart-self"]\npropose_role = 3'), roles="")
+
+
+@pytest.mark.req("REQ-149")
+def test_autonomy_3_with_propose_step(tmp_path):
+    head = "[candidates]\nautonomy = 3\n"
+    roles = ROLES + '[roles.rank]\nkind = "rank"\ntool = "t"\n'
+    cfg = load(tmp_path, table('steps = ["propose"]'), head=head, roles=roles)
+    assert cfg.candidates["autonomy"] == 3
+    with pytest.raises(ConfigError, match="needs the change pipeline"):
+        load(tmp_path, table('steps = ["restart-self"]'), head=head, roles=roles)
+
+
+@pytest.mark.req("REQ-149")
+@pytest.mark.parametrize("v", ["true", '"3"', "3.0", "4"])
+def test_autonomy_bad_values(tmp_path, v):
+    roles = ROLES + '[roles.rank]\nkind = "rank"\ntool = "t"\n'
+    with pytest.raises(ConfigError, match="autonomy must be 0, 1, 2 or 3"):
+        load(
+            tmp_path,
+            table('steps = ["propose"]'),
+            head=f"[candidates]\nautonomy = {v}\n",
+            roles=roles,
+        )
+
+
+@pytest.mark.req("REQ-149")
+def test_reload_with_bad_placeholder_keeps_old_config(tmp_path, capsys):
+    good = table('steps = ["command:x"]\ncommands = {x = "echo {tag}"}')
+    p = write(tmp_path, good)
+    cfg = Config().load(p)
+    old = os.stat(p).st_mtime_ns
+    write(tmp_path, table('steps = ["command:x"]\ncommands = {x = "echo {repo.__class__}"}'))
+    os.utime(p, ns=(old + 10**9, old + 10**9))
+    cfg.reload_if_changed()
+    assert cfg.pipelines["sys"]["commands"]["x"] == "echo {tag}"
+    assert "config reload failed" in capsys.readouterr().out
