@@ -22,9 +22,9 @@ from pathlib import PurePosixPath
 from . import candidates, config, hooks
 from .agents import install_fingerprint
 from .approval import clean
-from .beads import bd_close, bd_create, issue
+from .beads import bd_close, bd_create, issue, labels, notes_append
 from .candidates import CUT_NOTE, NAME_RE, TEXT_MAX, TITLE_MAX, is_candidate
-from .config import C, Config, ConfigError, all_dbs, base_of, repo_path
+from .config import PIPELINE_DEFAULTS, C, Config, ConfigError, all_dbs, base_of, repo_path
 from .flow import check_change_name, one_line
 from .gitops import (
     _ID_OK,
@@ -42,9 +42,11 @@ from .gitops import (
     throwaway_clone,
 )
 from .journal import append_pipeline, iso
-from .state import save_state
+from .specs import PlanError, Ref, on_base, plan_change, repo_format
+from .state import save_state, tstate
 from .util import git, log
 
+C_DEFAULT_VALIDATE = PIPELINE_DEFAULTS["validate_command"]
 STATES = ("running", "waiting", "held", "done")
 ACTIONS = ("start", "pause", "resume", "skip")
 MESSAGE_MAX = 300
@@ -1650,6 +1652,200 @@ hooks.step_kind("command:", builtin=True)(_command)
 hooks.step_kind("human:", builtin=True)(_human)
 hooks.step_kind("close-candidates", builtin=True)(_close_candidates)
 hooks.step_kind("release", builtin=True)(_release)
+
+
+# ---------------------------------------------------------------- propose, approve-proposal, plan
+
+
+def _chosen_batch(ctx: StepContext) -> tuple[str | None, Outcome | None]:
+    e, db = ctx.entry, ctx.db
+    batch, lines = e["batch"], []
+    if not batch:  # the entry of this tick may not be in the state yet
+        batch, lines = next_batch(ctx.s, db, live=True)
+    if batch is None:
+        if C.candidates["autonomy"] != 3:
+            return None, Outcome("wait", "waiting for orch pipeline start <batch>")
+        return None, Outcome("wait", one_line(clean(lines[-1] if lines else "no batch"), 200))
+    if not NAME_RE.fullmatch(batch):
+        return None, Outcome("fail", "batch name is not a valid change name")
+    if e["batch"] != batch:
+        e["batch"] = batch
+        log(f"pipeline {db}: batch {batch} chosen")
+    return batch, None
+
+
+def _folder_exists(db: str, folder: str) -> bool:
+    ref = f"refs/heads/{base_of(db)}"
+    out = git("ls-tree", "--name-only", ref, "--", folder, cwd=repo_path(db), check=False)
+    return out.returncode == 0 and bool(out.stdout.strip())
+
+
+def _proposal_target(ctx: StepContext, batch: str) -> tuple[str, str, str] | Outcome:
+    """The format, folder and validation command of a proposal, or the failure."""
+    db = ctx.db
+    fmt = repo_format(db)
+    if fmt is None:
+        return Outcome("fail", f"no OpenSpec or Spec Kit layout in {db}")
+    folder = f"openspec/changes/{batch}" if fmt == "openspec" else f"specs/{batch}"
+    if _folder_exists(db, folder):
+        return Outcome("fail", f"{folder} exists on {base_of(db)}")
+    template = ctx.cfg.get("validate_command")
+    if fmt == "speckit" and template == C_DEFAULT_VALIDATE:
+        return Outcome("fail", "validate_command is needed for Spec Kit proposals")
+    try:
+        cmd = render(str(template), {"change": batch})
+    except ValueError as ex:
+        return Outcome("fail", str(ex))
+    return fmt, folder, cmd
+
+
+def _create_proposal(ctx: StepContext, batch: str) -> Outcome | None:
+    e, db = ctx.entry, ctx.db
+    target = _proposal_target(ctx, batch)
+    if isinstance(target, Outcome):
+        return target
+    fmt, folder, cmd = target
+    ranked = next((b for b in candidates.entry(ctx.s)["batches"] if b["name"] == batch), None)
+    if ranked is None:
+        return Outcome("fail", f"batch {batch} is not in the ranking")
+    where = candidates.entry(ctx.s)["where"]
+    issues = []
+    for tid in ranked["candidates"]:
+        if where.get(tid) != db:
+            return Outcome("fail", f"candidate {tid} is not in {db}")
+        try:
+            i = issue(db, tid)
+        except Exception:  # noqa: BLE001 - becomes a hold, retried after resume
+            return Outcome("fail", f"bd failed for {tid}")
+        if isinstance(i, dict) and i:
+            issues.append(i)
+    doc = candidate_doc(batch, issues)
+    kept = [c["id"] for c in doc["candidates"]]
+    text = proposal_text(
+        db=db, run=e["run"] or "", batch=batch, fmt=fmt, folder=folder, test_cmd=cmd, doc=doc
+    )
+    try:
+        tid = bd_create(
+            db,
+            f"Propose {batch}",
+            text,
+            [f"role:{ctx.cfg['propose_role']}", "branch:docs"],
+            2,
+            None,
+            "task",
+        )
+    except Exception as ex:  # noqa: BLE001 - becomes a hold, retried after resume
+        return Outcome("fail", f"proposal not created: {type(ex).__name__}")
+    if "approve-proposal" in e["steps"][e["index"] + 1 :]:
+        tstate(ctx.s, db, tid)["human_approval"] = "approve-proposal"
+    e["ticket"] = tid
+    e["proposal"] = {"ticket": tid, "change": batch, "folder": folder, "candidates": kept}
+    return None
+
+
+def _proposal_state(ctx: StepContext) -> str | Outcome:
+    """`merged`, `ready` or `open` for the run's proposal ticket; a failure Outcome otherwise."""
+    e, db = ctx.entry, ctx.db
+    p = e["proposal"]
+    tid = p["ticket"]
+    try:
+        i = issue(db, tid)
+    except Exception:  # noqa: BLE001 - keep waiting
+        return "open"
+    if not isinstance(i, dict) or not i:
+        return "open"
+    if i.get("status") != "closed":
+        if "ready-to-merge" in labels(i) and "approve-proposal" in e["steps"][e["index"] + 1 :]:
+            return "ready"
+        return "open"
+    if on_base(Ref(db, p["folder"])) is not None:
+        base = base_of(db)
+        return Outcome("fail", f"proposal {tid} closed, but {p['folder']} is not on {base}")
+    return "merged"
+
+
+def _note_proposed(ctx: StepContext) -> None:
+    e, p = ctx.entry, ctx.entry["proposal"]
+    e["proposed"] = [
+        *e["proposed"],
+        {
+            "change": p["change"],
+            "batch": e["batch"] or p["change"],
+            "candidates": list(p["candidates"]),
+            "ticket": p["ticket"],
+            "at": iso(ctx.now),
+        },
+    ][-PROPOSED_MAX:]
+
+
+def _propose(ctx: StepContext) -> Outcome:
+    """`propose`: the proposal ticket for the next batch, waited on until merged (Decision 8)."""
+    e = ctx.entry
+    if e["proposal"] is None:
+        batch, out = _chosen_batch(ctx)
+        if out is not None:
+            return out
+        out = _create_proposal(ctx, batch)
+        if out is not None:
+            return out
+        return Outcome("wait", f"waiting for proposal {e['proposal']['ticket']}")
+    tid = e["proposal"]["ticket"]
+    e["ticket"] = tid
+    state = _proposal_state(ctx)
+    if isinstance(state, Outcome):
+        return state
+    if state == "merged":
+        _note_proposed(ctx)
+        return Outcome("done", f"proposal {tid} merged")
+    if state == "ready":
+        _note_proposed(ctx)
+        return Outcome("done", f"proposal {tid} reviewed; waits for orch approve")
+    return Outcome("wait", f"waiting for proposal {tid}")
+
+
+def _approve_proposal(ctx: StepContext) -> Outcome:
+    e = ctx.entry
+    if e["proposal"] is None:
+        return Outcome("fail", "no proposal to approve")
+    tid = e["ticket"] = e["proposal"]["ticket"]
+    state = _proposal_state(ctx)
+    if isinstance(state, Outcome):
+        return state
+    if state == "merged":
+        return Outcome("done", "approved with orch approve")
+    return Outcome("wait", f"waiting for orch approve {tid}")
+
+
+def _plan(ctx: StepContext) -> Outcome:
+    """`plan`: plan the merged change and note the plan ticket on its candidates."""
+    e, db = ctx.entry, ctx.db
+    p = e["proposal"]
+    if p is None:
+        return Outcome("fail", "no proposal to plan")
+    folder = p["folder"]
+    batch = e["batch"] or p["change"]
+    intro = f"Planned by the change pipeline of {db} (run {e['run']}, batch {batch})."
+    try:
+        tid = plan_change(ctx.s, db, folder, intro=intro)
+    except PlanError as ex:
+        return Outcome("fail", one_line(clean(str(ex)), 250))
+    note = f"Planned in {folder}: plan ticket {tid} (change pipeline run {e['run']})"
+    for cid in p["candidates"]:
+        try:
+            i = issue(db, cid)
+            if is_candidate(i) and f"Planned in {folder}: plan ticket" not in (
+                i.get("notes") or ""
+            ):
+                notes_append(db, cid, note)
+        except Exception as ex:  # noqa: BLE001 - a missing note does not fail the step
+            log(f"pipeline {db}: plan: note on {cid} failed: {type(ex).__name__}")
+    e["plan"] = tid
+    return Outcome("done", f"plan ticket {tid}")
+
+
+hooks.step_kind("propose", builtin=True)(_propose)
+hooks.step_kind("approve-proposal", builtin=True)(_approve_proposal)
+hooks.step_kind("plan", builtin=True)(_plan)
 
 
 def _restart_self(ctx: StepContext) -> Outcome:
