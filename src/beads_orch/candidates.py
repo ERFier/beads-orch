@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import copy
+import json
 import re
 import subprocess
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from pathlib import PurePosixPath
 
+from . import journal, specs
 from .approval import clean
-from .beads import bd_create, issue, label_add
+from .beads import HOLD_LABELS, all_issues, bd_create, issue, label_add, labels
 from .config import C, all_dbs
-from .flow import one_line
+from .flow import one_line, valid_mark
 from .util import log
 
 LABEL = "openspec-candidate"
@@ -36,6 +39,9 @@ CLOSED_DAYS = 7
 CLOSED_MAX = 50
 CHANGES_MAX = 30
 INPUT_MAX = 200_000
+LINK_TITLE_MAX = 300
+REASON_CLOSED_MAX = 300
+CUT_NOTE = " [cut by orch]"
 
 _warned_versions: set[str] = set()
 
@@ -567,3 +573,246 @@ def request(s: dict, trigger: str, now: datetime) -> tuple[bool, str, str]:
     )
     c["open"] = {"db": C.system, "id": tid, "since": iso(now), "trigger": trigger}
     return True, C.system, tid
+
+
+class CandidatesError(RuntimeError):
+    """The ranking input could not be built."""
+
+
+def is_candidate(i: object) -> bool:
+    """The one candidate rule (ADR-0025 Decision 3 and REQ-140 (e))."""
+    if not isinstance(i, dict) or i.get("status") == "closed" or i.get("issue_type") == "epic":
+        return False
+    lbls = labels(i)
+    if not isinstance(lbls, list) or not all(isinstance(x, str) for x in lbls):
+        return False
+    return (
+        LABEL in lbls
+        and not any(x.startswith("role:") for x in lbls)
+        and not any(x in HOLD_LABELS for x in lbls)
+    )
+
+
+def _cut(x: object, n: int) -> str:
+    if not isinstance(x, str):
+        return ""
+    x = clean(x)
+    return x if len(x) <= n else x[: n - len(CUT_NOTE)] + CUT_NOTE
+
+
+def _labels_of(i: object) -> list[str]:
+    lbls = labels(i) if isinstance(i, dict) else []
+    return [x for x in lbls if isinstance(x, str)] if isinstance(lbls, list) else []
+
+
+def _int_or_none(v: object) -> int | None:
+    return v if type(v) is int else None
+
+
+def _links(d: dict) -> list[dict]:
+    out: list[dict] = []
+    for field, direction in (("dependencies", "out"), ("dependents", "in")):
+        rows = d.get(field)
+        for r in rows if isinstance(rows, list) else []:
+            if len(out) >= LINKS_MAX:
+                return out
+            if isinstance(r, dict) and isinstance(r.get("id"), str):
+                out.append(
+                    {
+                        "type": _cut(r.get("dependency_type"), 40),
+                        "id": _cut(r["id"], TITLE_MAX),
+                        "title": _cut(r.get("title"), LINK_TITLE_MAX),
+                        "status": _cut(r.get("status"), 40),
+                        "direction": direction,
+                    }
+                )
+    return out
+
+
+def _detail(db: str, row: dict) -> dict | None:
+    try:
+        d = issue(db, row["id"])
+    except (RuntimeError, OSError, subprocess.SubprocessError, ValueError):
+        return None
+    if not isinstance(d, dict):
+        return None
+    batch = next((x[6:] for x in _labels_of(d) if x.startswith("batch:")), None)
+    return {
+        "id": _cut(row["id"], TITLE_MAX),
+        "db": db,
+        "title": _cut(d.get("title", row.get("title")), TITLE_MAX),
+        "priority": _int_or_none(d.get("priority", row.get("priority"))),
+        "type": _cut(d.get("issue_type"), 40) if d.get("issue_type") is not None else None,
+        "created": _cut(d.get("created_at"), 40) if d.get("created_at") is not None else None,
+        "description": _cut(d.get("description"), TEXT_MAX),
+        "notes": _cut(d.get("notes"), TEXT_MAX),
+        "batch": _cut(batch, TITLE_MAX) if batch is not None else None,
+        "links": _links(d),
+    }
+
+
+def _parse_time(v: object) -> datetime | None:
+    if not isinstance(v, str):
+        return None
+    try:
+        t = datetime.fromisoformat(v)
+    except ValueError:
+        return None
+    return t if t.tzinfo else t.replace(tzinfo=UTC)
+
+
+def _omit(db: str, row: dict) -> dict:
+    return {"id": _cut(row["id"], TITLE_MAX), "db": db, "title": _cut(row.get("title"), TITLE_MAX)}
+
+
+def _rows_of(dbs: list[str]) -> list[tuple[str, dict]]:
+    out: list[tuple[str, dict]] = []
+    for db in dbs:
+        try:
+            rows = all_issues(db)
+        except (RuntimeError, OSError, subprocess.SubprocessError, json.JSONDecodeError):
+            raise CandidatesError(f"bd failed in {db}") from None
+        out.extend((db, r) for r in rows if isinstance(r, dict) and isinstance(r.get("id"), str))
+    return out
+
+
+def _closed(rows: list[tuple[str, dict]], now: datetime) -> list[dict]:
+    found: list[tuple[datetime, dict]] = []
+    for db, r in rows:
+        if r.get("status") != "closed" or LABEL not in _labels_of(r):
+            continue
+        t = _parse_time(r.get("closed_at"))
+        if t is None or now - t > timedelta(days=CLOSED_DAYS):
+            continue
+        found.append(
+            (
+                t,
+                {
+                    "id": _cut(r["id"], TITLE_MAX),
+                    "db": db,
+                    "title": _cut(r.get("title"), TITLE_MAX),
+                    "closed": _cut(r["closed_at"], 40),
+                    "reason": _cut(r.get("close_reason"), REASON_CLOSED_MAX),
+                },
+            )
+        )
+    found.sort(key=lambda x: x[0], reverse=True)
+    return [x[1] for x in found[:CLOSED_MAX]]
+
+
+def _expedited(s: dict) -> list[dict]:
+    marks = s.get("expedited")
+    return [
+        {k: _cut(m[k], TITLE_MAX) for k in ("db", "kind", "id", "since")}
+        for m in (marks if isinstance(marks, list) else [])
+        if valid_mark(m)
+    ]
+
+
+def _previous_doc(e: dict) -> dict | None:
+    if e["at"] is None and not e["batches"]:
+        return None
+    return {
+        "at": e["at"],
+        "batches": [
+            {"name": b["name"], "candidates": list(b["candidates"]), "size": b["size"]}
+            for b in e["batches"]
+        ],
+    }
+
+
+def _metrics(s: dict) -> dict[str, dict]:
+    try:
+        if not journal.path().exists():
+            return {}
+        cache: dict = {}
+
+        def key(line: dict) -> str | None:
+            repo, tid = line.get("repo"), line.get("ticket")
+            if not isinstance(repo, str) or not isinstance(tid, str):
+                return None
+            return specs.change_display(repo, specs.change_group(repo, tid, cache, s), s)
+
+        rows = journal.summarize(journal.read(), key, gates=True)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        return {}
+    return {r["name"]: r for r in rows}
+
+
+def _changes(s: dict) -> list[dict]:
+    recs = s.get("specs")
+    items = [
+        (k, r)
+        for k, r in (recs.items() if isinstance(recs, dict) else [])
+        if isinstance(k, str) and ":" in k and isinstance(r, dict)
+    ][-CHANGES_MAX:]
+    metrics = _metrics(s) if items else {}
+    out = []
+    for k, rec in items:
+        db, path = k.split(":", 1)
+        if rec.get("done") is True:
+            state = "done"
+        elif rec.get("change_merge") == "pending":
+            state = "change merge pending"
+        else:
+            state = "in progress"
+        epic = rec.get("epic")
+        row = {
+            "db": _cut(db, TITLE_MAX),
+            "name": _cut(PurePosixPath(path).name, TITLE_MAX),
+            "state": state,
+            "epic": _cut(epic, TITLE_MAX) if isinstance(epic, str) else None,
+        }
+        m = metrics.get(specs.change_display(db, epic, s)) if isinstance(epic, str) else None
+        if m is not None:
+            for f in ("runs", "agent_s", "gate_s", "cost_usd"):
+                row[f] = m.get(f)
+        out.append(row)
+    return out
+
+
+def input_text(inp: RankInput) -> str:
+    return json.dumps(inp.doc, ensure_ascii=True, indent=1).replace("`", "\\u0060")
+
+
+def build_input(s: dict, now: datetime) -> RankInput:
+    """Gather the ranking input document (ADR-0025 Decision 3)."""
+    rows = _rows_of(list(all_dbs()))
+    open_rows = sorted(
+        ((db, r) for db, r in rows if is_candidate(r)),
+        key=lambda x: (
+            _int_or_none(x[1].get("priority")) is None,
+            _int_or_none(x[1].get("priority")) or 0,
+            x[1]["id"],
+            x[0],
+        ),
+    )
+    candidates: list[dict] = []
+    omitted: list[dict] = []
+    for n, (db, r) in enumerate(open_rows):
+        d = _detail(db, r) if n < CANDIDATES_MAX else None
+        if d is None:
+            omitted.append(_omit(db, r))
+        else:
+            candidates.append(d)
+    e = entry(s)
+    stored = {b["name"]: b["candidates"] for b in e["batches"]}
+    cfg = getattr(C, "candidates", {})
+    autonomy = cfg.get("autonomy", 0) if isinstance(cfg, dict) else 0
+    doc = {
+        "v": 1,
+        "now": iso(now),
+        "autonomy": autonomy,
+        "candidates": candidates,
+        "omitted": omitted,
+        "closed_recently": _closed(rows, now),
+        "expedited": _expedited(s),
+        "pinned": [{"name": n, "candidates": list(stored.get(n, []))} for n in e["pinned"]],
+        "previous": _previous_doc(e),
+        "changes": _changes(s),
+    }
+    inp = RankInput(doc)
+    while candidates and len(input_text(inp)) > INPUT_MAX:
+        last = candidates.pop()
+        omitted.append({"id": last["id"], "db": last["db"], "title": last["title"]})
+    return inp
