@@ -1,0 +1,602 @@
+"""Change pipeline (ADR-0026): the per-repo state entry, the loop step `tick` and the requests.
+
+One step per repo per loop pass. The built-in step kinds, the hold ticket and the restart are
+added by later changes; this module holds the state machine they run in.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import re
+import uuid
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime
+
+from . import config, hooks
+from .approval import clean
+from .candidates import NAME_RE
+from .config import C, Config, ConfigError, all_dbs, base_of, repo_path
+from .flow import check_change_name, one_line
+from .gitops import _ID_OK
+from .journal import append_pipeline, iso
+from .state import save_state
+from .util import git, log
+
+STATES = ("running", "waiting", "held", "done")
+ACTIONS = ("start", "pause", "resume", "skip")
+MESSAGE_MAX = 300
+PROPOSED_MAX = 20
+_COMMIT_RE = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
+_STR_FIELDS = (
+    "run",
+    "change",
+    "name",
+    "commit",
+    "started",
+    "since",
+    "batch",
+    "plan",
+    "version",
+    "tag",
+)
+_warned_version: set[tuple[str, str]] = set()
+
+
+@dataclass(frozen=True)
+class Outcome:
+    state: str  # "done" | "wait" | "fail"
+    message: str = ""  # shown and logged; cleaned and cut at 300 characters
+    output: str = ""  # the tail goes into a hold ticket on "fail"
+
+
+class _Restart(Outcome):
+    """Marker type of `RESTART`; only built-in step kinds may return it."""
+
+
+RESTART = _Restart("done", "restart")
+
+
+@dataclass(frozen=True)
+class Restart:
+    argv: list[str]
+
+
+@dataclass
+class StepContext:
+    db: str
+    step: str  # the full step name, "command:install"
+    arg: str  # "install" for a prefix kind, "" otherwise
+    index: int
+    entry: dict  # the live state entry; built-in kinds write their fields
+    data: dict  # entry["data"][step], the only part a plugin may write
+    cfg: dict  # the repo's validated pipeline table
+    s: dict  # the dispatcher state
+    now: datetime
+
+
+# ---------------------------------------------------------------- the state entry
+
+
+def _defaults() -> dict:
+    return {
+        "v": 1,
+        "seen": None,
+        "queue": [],
+        "run": None,
+        "change": None,
+        "name": None,
+        "commit": None,
+        "started": None,
+        "steps": [],
+        "index": 0,
+        "state": "done",
+        "since": None,
+        "message": "",
+        "ticket": None,
+        "hold": None,
+        "batch": None,
+        "proposal": None,
+        "plan": None,
+        "version": None,
+        "tag": None,
+        "release": None,
+        "installed": False,
+        "restart": None,
+        "paused": False,
+        "proposed": [],
+        "data": {},
+    }
+
+
+def _is_str_list(v: object) -> bool:
+    return isinstance(v, list) and all(isinstance(x, str) for x in v)
+
+
+def _is_int(v: object) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def _id_or_none(v: object) -> str | None:
+    if isinstance(v, str) and _ID_OK.fullmatch(v) and not v.startswith("-"):
+        return v
+    return None
+
+
+def _json_ok(v: object) -> bool:
+    try:
+        json.dumps(v)
+    except Exception:  # noqa: BLE001 - any encoding failure means "not JSON"
+        return False
+    return True
+
+
+def _hold_of(v: object) -> dict | None:
+    if not isinstance(v, dict):
+        return None
+    ticket = v.get("ticket")
+    if ticket is not None and _id_or_none(ticket) is None:
+        ticket = None
+    if not (isinstance(v.get("step"), str) and _is_int(v.get("index"))):
+        return None
+    if not (isinstance(v.get("since"), str) and isinstance(v.get("reason"), str)):
+        return None
+    return {
+        "ticket": ticket,
+        "step": v["step"],
+        "index": v["index"],
+        "since": v["since"],
+        "reason": v["reason"],
+    }
+
+
+def _proposal_of(v: object) -> dict | None:
+    if not isinstance(v, dict):
+        return None
+    ticket = _id_or_none(v.get("ticket"))
+    if ticket is None or not (
+        isinstance(v.get("change"), str) and isinstance(v.get("folder"), str)
+    ):
+        return None
+    if not _is_str_list(v.get("candidates")):
+        return None
+    return {
+        "ticket": ticket,
+        "change": v["change"],
+        "folder": v["folder"],
+        "candidates": list(v["candidates"]),
+    }
+
+
+def _restart_of(v: object) -> dict | None:
+    if isinstance(v, dict) and _is_int(v.get("from_pid")) and isinstance(v.get("at"), str):
+        return {"from_pid": v["from_pid"], "at": v["at"]}
+    return None
+
+
+def _proposed_of(v: object) -> list[dict]:
+    out = []
+    for x in v if isinstance(v, list) else []:
+        if (
+            isinstance(x, dict)
+            and isinstance(x.get("change"), str)
+            and _is_str_list(x.get("candidates"))
+            and _json_ok(x)
+        ):
+            out.append(copy.deepcopy(x))
+    return out[-PROPOSED_MAX:]
+
+
+def entry(s, db: str) -> dict:
+    """A normalised copy of `s["pipeline"][db]`; never raises (REQ-160 (a), (b))."""
+    try:
+        return _entry(s, db)
+    except Exception as ex:  # noqa: BLE001 - reading must never raise
+        log(f"pipeline {db}: entry unreadable: {type(ex).__name__}")
+        return _defaults()
+
+
+def _entry(s, db: str) -> dict:
+    out = _defaults()
+    sec = s.get("pipeline") if isinstance(s, dict) else None
+    raw = sec.get(db) if isinstance(sec, dict) else None
+    if not isinstance(raw, dict):
+        return out
+    if "v" in raw and raw["v"] != 1:
+        tag = (db, repr(raw["v"]))
+        if tag not in _warned_version:
+            _warned_version.add(tag)
+            log(f"pipeline: entry of {db} of version {one_line(clean(repr(raw['v'])), 40)} ignored")
+        return out
+    if _is_str_list(raw.get("seen")):
+        out["seen"] = sorted(set(raw["seen"]))
+    if _is_str_list(raw.get("queue")):
+        out["queue"] = list(raw["queue"])
+    for k in _STR_FIELDS:
+        if isinstance(raw.get(k), str):
+            out[k] = raw[k]
+    if isinstance(raw.get("message"), str):
+        out["message"] = one_line(clean(raw["message"]), MESSAGE_MAX)
+    out["ticket"] = _id_or_none(raw.get("ticket"))
+    out["hold"] = _hold_of(raw.get("hold"))
+    out["proposal"] = _proposal_of(raw.get("proposal"))
+    if isinstance(raw.get("release"), dict) and _json_ok(raw["release"]):
+        out["release"] = copy.deepcopy(raw["release"])
+    out["restart"] = _restart_of(raw.get("restart"))
+    out["installed"] = raw.get("installed") is True
+    out["paused"] = raw.get("paused") is True
+    out["proposed"] = _proposed_of(raw.get("proposed"))
+    data = raw.get("data")
+    if isinstance(data, dict) and all(isinstance(v, dict) for v in data.values()):
+        if _json_ok(data):
+            out["data"] = copy.deepcopy(data)
+    malformed = None
+    state = raw.get("state", "done")
+    if state not in STATES:
+        malformed = "state"
+    else:
+        out["state"] = state
+        if state != "done":
+            steps = raw.get("steps")
+            if not _is_str_list(steps):
+                malformed = "steps"
+            elif not (_is_int(raw.get("index")) and 0 <= raw["index"] <= len(steps)):
+                malformed = "index"
+            else:
+                out["steps"], out["index"] = list(steps), raw["index"]
+        else:
+            if _is_str_list(raw.get("steps")):
+                out["steps"] = list(raw["steps"])
+            if _is_int(raw.get("index")) and 0 <= raw["index"] <= len(out["steps"]):
+                out["index"] = raw["index"]
+    if malformed:
+        out["state"] = "held"
+        if out["hold"] is None or not out["hold"]["reason"].startswith("state entry malformed"):
+            out["hold"] = {
+                "ticket": out["hold"]["ticket"] if out["hold"] else None,
+                "step": "",
+                "index": 0,
+                "since": out["since"] or iso(datetime.now(UTC)),
+                "reason": f"state entry malformed: {malformed}",
+            }
+    return out
+
+
+def _put(s, db: str, e: dict) -> None:
+    if not isinstance(s.get("pipeline"), dict):
+        s["pipeline"] = {}
+    s["pipeline"][db] = e
+
+
+def _msg(text: object) -> str:
+    return clean(str(text)).replace("\n", " ")[:MESSAGE_MAX]
+
+
+def _hold(e: dict, step: str, reason: str, now: datetime) -> None:
+    """Hold the run at `step`; the hold ticket itself is created by a later change."""
+    e["state"] = "held"
+    e["message"] = _msg(reason)
+    e["hold"] = {
+        "ticket": None,
+        "step": step,
+        "index": e["index"],
+        "since": iso(now),
+        "reason": _msg(reason),
+    }
+
+
+# ---------------------------------------------------------------- starting a run
+
+
+def _begin(e: dict, db: str, change: str | None, at_index: int, now: datetime) -> None:
+    steps = list(C.pipelines[db]["steps"])
+    name = None
+    if change:
+        try:
+            name = check_change_name(change.rsplit("/", 1)[-1])
+        except ValueError:
+            name = None
+    base = base_of(db)
+    commit = None
+    try:
+        r = git("rev-parse", f"refs/heads/{base}", cwd=repo_path(db), check=False)
+        out = (r.stdout or "").strip()
+        if r.returncode == 0 and _COMMIT_RE.fullmatch(out):
+            commit = out
+    except OSError:
+        pass
+    e.update(
+        run=uuid.uuid4().hex[:12],
+        change=change,
+        name=name,
+        commit=commit,
+        started=iso(now),
+        steps=steps,
+        index=at_index,
+        state="running",
+        since=iso(now),
+        message="",
+        ticket=None,
+        hold=None,
+        batch=None,
+        proposal=None,
+        plan=None,
+        version=None,
+        tag=None,
+        release=None,
+        installed=False,
+        restart=None,
+        data={},
+    )
+    if change:
+        log(f"pipeline {db}: run {e['run']} started for change {name or '?'}")
+    else:
+        step = steps[at_index] if at_index < len(steps) else "the end"
+        log(f"pipeline {db}: run {e['run']} started at {step} by orch pipeline start")
+    if commit is None:
+        _hold(
+            e,
+            steps[at_index] if at_index < len(steps) else "",
+            f"base branch {base} not found",
+            now,
+        )
+        log(f"pipeline {db}: held at {e['hold']['step']}: {e['hold']['reason']}")
+
+
+def start(s, db: str, change: str | None, at_index: int = 0) -> None:
+    """Start a run for `change` (None: by `orch pipeline start`) at step `at_index`."""
+    e = entry(s, db)
+    _begin(e, db, change, at_index, datetime.now(UTC))
+    _put(s, db, e)
+
+
+# ---------------------------------------------------------------- calling a step
+
+
+def _kind_key(step: str) -> str | None:
+    kinds = hooks.STEP_KINDS
+    if step in kinds:
+        return step
+    if ":" in step:
+        prefix = step.split(":", 1)[0] + ":"
+        if prefix in kinds:
+            return prefix
+    return None
+
+
+def run_step(ctx: StepContext) -> Outcome:
+    """Call the registered step function; every failure becomes a `fail` outcome."""
+    key = _kind_key(ctx.step)
+    if key is None:
+        return Outcome("fail", f"no step kind for {ctx.step}")
+    fn = hooks.STEP_KINDS[key]
+    old = json.loads(json.dumps(ctx.data))
+    try:
+        res = fn(ctx)
+    except Exception as ex:  # noqa: BLE001 - a plugin step must not stop the loop
+        text = one_line(clean(str(ex)), 200)
+        return Outcome("fail", f"step {ctx.step} raised {type(ex).__name__}: {text}")
+    valid = isinstance(res, Outcome) and res.state in ("done", "wait", "fail")
+    if isinstance(res, _Restart) and key not in hooks.BUILTIN_STEP_KINDS:
+        valid = False
+    if not valid:
+        return Outcome("fail", f"step {ctx.step} returned no valid outcome")
+    if not _json_ok(ctx.data):
+        ctx.data.clear()
+        ctx.data.update(old)
+        return Outcome("fail", f"step {ctx.step} stored data that is not JSON")
+    return res
+
+
+def _journal(db: str, e: dict, step: str, outcome: str, start: datetime, end: datetime) -> None:
+    append_pipeline(
+        repo=db,
+        run=e["run"],
+        change=e["change"],
+        step=step,
+        outcome=outcome,
+        command=None,
+        exit=None,
+        start=start,
+        end=end,
+        duration_s=(end - start).total_seconds(),
+    )
+
+
+def _advance(e: dict, db: str, now: datetime) -> None:
+    e["index"] += 1
+    e["ticket"] = None
+    e["since"] = iso(now)
+    e["state"] = "done" if e["index"] >= len(e["steps"]) else "running"
+    if e["state"] == "done":
+        log(f"pipeline {db}: run {e['run']} finished")
+
+
+def _step_once(s, db: str, e: dict, now: datetime) -> None:
+    step = e["steps"][e["index"]]
+    key = _kind_key(step)
+    arg = step[len(key) :] if key and key.endswith(":") else ""
+    data = e["data"].setdefault(step, {})
+    ctx = StepContext(db, step, arg, e["index"], e, data, C.pipelines[db], s, now)
+    out = run_step(ctx)
+    if not data and e["data"].get(step) is data:
+        del e["data"][step]
+    end = datetime.now(UTC)
+    msg = _msg(out.message)
+    if out.state == "done":
+        e["message"] = msg
+        log(f"pipeline {db}: {step} done" + (f": {msg}" if msg else ""))
+        _journal(db, e, step, "done", now, end)
+        _advance(e, db, now)
+    elif out.state == "wait":
+        if msg != e["message"]:
+            log(f"pipeline {db}: {step} waiting: {msg}")
+        e["state"] = "waiting"
+        e["message"] = msg
+    else:
+        _hold(e, step, msg, now)
+        log(f"pipeline {db}: held at {step}: {msg}")
+        _journal(db, e, step, "fail", now, end)
+
+
+# ---------------------------------------------------------------- requests (Decision 9)
+
+
+def _request_ok(db: str, key: str, r: object, e: dict) -> str | None:
+    """None when the request is acceptable, else the reason it is refused."""
+    if not re.fullmatch(rf"{re.escape(db)}:\d{{8}}T\d{{12}}Z:[0-9a-f]{{8}}", key):
+        return "malformed key"
+    if not isinstance(r, dict) or r.get("db") != db:
+        return "not a request of this repo"
+    if r.get("action") not in ACTIONS:
+        return "unknown action"
+    batch = r.get("batch")
+    if batch is not None and not (isinstance(batch, str) and NAME_RE.fullmatch(batch)):
+        return "bad batch name"
+    step = r.get("step")
+    if step is not None and step not in e["steps"]:
+        return "step not in the run"
+    return None
+
+
+def _journal_now(db: str, e: dict, step: str, outcome: str, now: datetime) -> None:
+    if e["run"]:
+        _journal(db, e, step, outcome, now, now)
+
+
+def _apply_one(db: str, r: dict, e: dict, now: datetime) -> str | None:
+    """Apply one valid request to `e`; the reason it is refused, else None."""
+    action = r["action"]
+    steps = e["steps"]
+    active = e["state"] != "done"
+    if action == "pause":
+        e["paused"] = True
+    elif action == "resume":
+        e["paused"] = False
+        step = e["hold"]["step"] if e["hold"] else ""
+        if e["state"] == "held":
+            e["state"], e["hold"] = "running", None
+            e["since"] = iso(now)
+        _journal_now(db, e, step, "resume", now)
+    elif action == "skip":
+        step = r.get("step")
+        cur = steps[e["index"]] if active and e["index"] < len(steps) else None
+        if step is None or step != cur:
+            return f"the pipeline is at {cur or 'no step'}, not {step}"
+        if step in ("propose", "approve-proposal") and e["proposal"]:
+            return f"close proposal {e['proposal']['ticket']} first"
+        e["hold"] = None
+        _advance(e, db, now)
+        _journal_now(db, e, step, "skip", now)
+    else:
+        ref = steps if active else C.pipelines[db]["steps"]
+        if "propose" not in ref:
+            return "the pipeline has no propose step"
+        if active and e["proposal"]:
+            return f"already proposed {e['batch']} in {e['proposal']['ticket']}"
+        pidx = ref.index("propose")
+        if active and e["index"] > pidx:
+            return "the run is past propose"
+        if not active:
+            _begin(e, db, None, pidx, now)
+        e["batch"] = r.get("batch")
+        if e["batch"]:
+            log(f"pipeline {db}: batch {e['batch']} chosen")
+    return None
+
+
+def _apply_requests(s, db: str, e: dict, now: datetime) -> bool:
+    """Apply and remove the repo's requests in key order; True when any key was handled."""
+    sec = s.get("pipeline_requests")
+    if not isinstance(sec, dict):
+        return False
+    handled = False
+    for k in sorted(k for k in sec if isinstance(k, str) and k.startswith(f"{db}:")):
+        r = sec[k]
+        why = _request_ok(db, k, r, e)
+        shown = r if isinstance(r, dict) else {}
+        action = one_line(clean(str(shown.get("action"))), 20)
+        at = one_line(clean(str(shown.get("at"))), 40)
+        if why is None:
+            why = _apply_one(db, r, e, now)
+        if why is None:
+            log(f"pipeline {db}: request {action} applied (at {at})")
+        else:
+            log(f"pipeline {db}: request {action} refused: {why} (at {at})")
+        del sec[k]
+        handled = True
+    return handled
+
+
+# ---------------------------------------------------------------- the loop step
+
+
+def _start_condition(s, db: str, e: dict, now: datetime) -> None:
+    specs = s.get("specs")
+    done_keys = sorted(
+        k
+        for k, r in (specs.items() if isinstance(specs, dict) else [])
+        if isinstance(k, str) and k.startswith(f"{db}:") and isinstance(r, dict)
+        if r.get("done") is True
+    )
+    if e["seen"] is None:
+        e["seen"] = done_keys
+        return
+    new = [k for k in done_keys if k not in e["seen"]]
+    e["queue"] += new
+    e["seen"] = sorted(set(e["seen"]) | set(new))
+    if e["state"] == "done" and e["queue"]:
+        _begin(e, db, e["queue"].pop(0), 0, now)
+
+
+def _tick_repo(s, db: str, now: datetime) -> None:
+    before = entry(s, db)
+    e = copy.deepcopy(before)
+    handled = False
+    try:
+        handled = _apply_requests(s, db, e, now)
+        _start_condition(s, db, e, now)
+        if e["paused"] or e["state"] in ("done", "held"):
+            return
+        if e["index"] >= len(e["steps"]):
+            e["state"] = "done"
+            return
+        _step_once(s, db, e, now)
+    finally:
+        if e != before or handled:
+            _put(s, db, e)
+            save_state(s)
+
+
+def tick(s, now: datetime, *, started_at: datetime, halt: Callable[[], None]) -> Restart | None:
+    """One step per repo with a pipeline; never raises (REQ-158 (g)).
+
+    `started_at` and `halt` serve the restart step of a later change.
+    """
+    for db in all_dbs():
+        if db not in C.pipelines:
+            continue
+        try:
+            _tick_repo(s, db, now)
+        except Exception as ex:  # noqa: BLE001 - the pipeline must never stop the loop
+            log(f"pipeline {db}: tick failed: {type(ex).__name__}")
+    return None
+
+
+# ---------------------------------------------------------------- validation
+
+
+def check_steps(cfg: Config) -> None:
+    """Raise ConfigError for the first step that no built-in or plugin step kind resolves."""
+    for db, table in cfg.pipelines.items():
+        for step in table["steps"]:
+            if _kind_key(step) is None:
+                raise ConfigError(
+                    f"[repos.{db}.pipeline] steps: unknown step {step!r} "
+                    "(no built-in or plugin step kind)"
+                )
+
+
+if check_steps not in config.POST_LOAD_CHECKS:
+    config.POST_LOAD_CHECKS.append(check_steps)

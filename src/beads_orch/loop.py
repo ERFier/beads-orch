@@ -19,6 +19,7 @@ from . import (  # noqa: F401 - register the built-in kinds
     candidates,
     flow,
     kinds,
+    pipeline,
     specs,
 )
 from .agents import InstallChanged, write_agent_wrapper
@@ -36,7 +37,7 @@ from .beads import (
     role_of,
     set_status,
 )
-from .config import C, all_dbs, base_of, key, level_of, repo_path, role_tools
+from .config import C, ConfigError, all_dbs, base_of, key, level_of, repo_path, role_tools
 from .gitops import (
     check_changes,
     decided_tip,
@@ -530,6 +531,7 @@ def run(once=False, max_tickets=None):
     # First interrupt: set stop_requested, wake the idle sleep, log, finish current ticket.
     # Second interrupt: raise KeyboardInterrupt so the ticket is aborted and orch exits 130.
     stop_requested = [False]
+    started_at = datetime.now(UTC)
     _current_tid: list = [None]
     _wake = threading.Event()
 
@@ -561,6 +563,11 @@ def run(once=False, max_tickets=None):
             print(f"orch run: {e}")
             raise SystemExit(2) from None
         load_plugins()
+        try:
+            pipeline.check_steps(C)
+        except ConfigError as e:
+            print(f"orch run: {e}", file=sys.stderr)
+            raise SystemExit(2) from None
         ensure_excludes()
 
         # Startup: recover a ticket left by a dead run; list other possibly-orphaned tickets.
@@ -603,6 +610,14 @@ def run(once=False, max_tickets=None):
             )
             if not stop_requested[0]:
                 _rank_triggers(s, now)
+                restart = pipeline.tick(
+                    s,
+                    now,
+                    started_at=started_at,
+                    halt=lambda: stop_requested.__setitem__(0, True),
+                )
+                if restart is not None:
+                    log("pipeline: restart requested; ignored until restart-self is available")
             ready_by_db = read_ready()
             notify_human_tasks(s, ready_by_db)
             save_state(s)
