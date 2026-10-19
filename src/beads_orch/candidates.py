@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import copy
 import re
+import subprocess
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from .approval import clean
-from .config import all_dbs
+from .beads import bd_create, issue
+from .config import C, all_dbs
 from .flow import one_line
 from .util import log
 
@@ -403,3 +405,47 @@ def validate(res: object, inp: RankInput) -> tuple[Ranking | None, list[str]]:
         if p.get("target") in where:
             used.add(p["target"])
     return Ranking(batches, housekeeping, {x: where[x] for x in sorted(used)}), msgs
+
+
+def open_ticket(s: dict) -> tuple[str, str] | None:
+    """The open ranking ticket as (db, id), failing safe on a bd error (ADR-0025 Decision 2)."""
+    o = entry(s)["open"]
+    if o is None:
+        return None
+    db, tid = o["db"], o["id"]
+    try:
+        x = issue(db, tid)
+    except (OSError, subprocess.SubprocessError, ValueError) as e:
+        log(f"candidates: could not read ranking ticket {tid}: {type(e).__name__}")
+        return db, tid
+    if not x or x.get("status") == "closed":
+        if not isinstance(s.get("candidates"), dict):
+            s["candidates"] = {}
+        s["candidates"]["open"] = None
+        return None
+    return db, tid
+
+
+def request(s: dict, trigger: str, now: datetime) -> tuple[bool, str, str]:
+    """Create at most one ranking ticket; the caller saves state (ADR-0025 Decision 2)."""
+    o = open_ticket(s)
+    if o is not None:
+        return False, o[0], o[1]
+    if not isinstance(s.get("candidates"), dict):
+        s["candidates"] = {}
+    c = s["candidates"]
+    c["v"] = 1
+    c["requested_at"] = iso(now)
+    cfg = C.candidates
+    tid = bd_create(
+        C.system,
+        "Rank the open OpenSpec candidates",
+        "orch ranks the open candidates (label openspec-candidate) of this workspace "
+        "and stores the result; see `orch candidates`.\n\nTrigger: " + one_line(trigger, 300),
+        [f"role:{cfg['role']}"],
+        3,
+        None,
+        "chore",
+    )
+    c["open"] = {"db": C.system, "id": tid, "since": iso(now), "trigger": trigger}
+    return True, C.system, tid
