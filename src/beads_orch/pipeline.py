@@ -10,6 +10,7 @@ import copy
 import json
 import os
 import re
+import string
 import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -33,6 +34,8 @@ TAIL_MAX = 2000
 SECRET_ENV_RE = re.compile(r"(?i)token|secret|passw|key|auth|cred")
 _USERINFO_RE = re.compile(r"([A-Za-z][A-Za-z0-9+.-]{0,31}://)[^/@\s]{1,512}@")
 PROPOSED_MAX = 20
+VERSION_RE = re.compile(r"\d+\.\d+\.\d+")
+REPO_PATH_RE = re.compile(r"[A-Za-z0-9_./:\\~+-]+")
 _COMMIT_RE = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 _STR_FIELDS = (
     "run",
@@ -79,6 +82,63 @@ class StepContext:
     cfg: dict  # the repo's validated pipeline table
     s: dict  # the dispatcher state
     now: datetime
+
+
+# ---------------------------------------------------------------- command values
+
+
+def values(ctx: StepContext) -> dict[str, str | None]:
+    """The only placeholder values: orch's own data, never ticket or agent text."""
+    e = ctx.entry
+    return {
+        "version": e.get("version"),
+        "tag": e.get("tag"),
+        "change": e.get("name"),
+        "repo": str(repo_path(ctx.db)),
+    }
+
+
+def _check_value(name: str, value: str) -> None:
+    if name == "repo":
+        if not REPO_PATH_RE.fullmatch(value):
+            raise ValueError("repo path contains characters that are unsafe in a command")
+        return
+    if name == "version":
+        ok = bool(VERSION_RE.fullmatch(value))
+    elif name == "tag":
+        ok = value.startswith("v") and bool(VERSION_RE.fullmatch(value[1:]))
+    else:
+        try:
+            check_change_name(value)
+            ok = True
+        except ValueError:
+            ok = False
+    if not ok:
+        raise ValueError(f"{{{name}}} value is unsafe in a command")
+
+
+def render(template: str, vals: dict[str, str | None]) -> str:
+    """Substitute plain `{name}` fields only; no lookups, conversions or format specs."""
+    out: list[str] = []
+    for literal, name, spec, conv in string.Formatter().parse(template):
+        out.append(literal)
+        if name is None:
+            continue
+        if conv or spec or not name or "." in name or "[" in name:
+            raw = name + (f"!{conv}" if conv else "") + (f":{spec}" if spec else "")
+            raise ValueError(f"placeholder {{{raw}}} must be a plain name")
+        if name not in vals:
+            raise ValueError(f"unknown placeholder {{{name}}}")
+        value = vals[name]
+        if value is None:
+            raise ValueError(f"{{{name}}} has no value in this run")
+        if not isinstance(value, str):
+            raise ValueError(f"{{{name}}} value is unsafe in a command")
+        _check_value(name, value)
+        if name == "tag" and value != "v" + str(vals.get("version")):
+            raise ValueError(f"{{{name}}} value is unsafe in a command")
+        out.append(value)
+    return "".join(out)
 
 
 # ---------------------------------------------------------------- the state entry
