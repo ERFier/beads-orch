@@ -241,3 +241,13 @@ def test_ranker_prompt_first_line_rules_and_input_part():
     assert tail.endswith("```json\n$RANK_INPUT\n```\n")
     assert "bd " not in raw
     assert "`$ORCH result`" in raw and "$ORCH ask" not in raw and "$ORCH backlog" not in raw
+
+
+def test_ranker_prompt_merges_only_true_duplicates():
+    raw = _raw(next(p for p in PROMPTS if p.name == "ranker.md"))
+    merge = next(line for line in raw.splitlines() if line.startswith("- `merge`"))
+    assert "only for true duplicates" in merge
+    assert "same request filed twice" in merge
+    assert "put them into the same batch instead" in merge
+    assert "Batching never changes candidates" in merge
+    assert "fold candidates into" not in raw

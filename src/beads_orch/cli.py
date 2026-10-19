@@ -1082,29 +1082,53 @@ def _candidates_rank() -> int:
     return 0
 
 
+def _open_candidate(x: str) -> bool:
+    """True when x is an open candidate in any repo (read from Beads, never from the ranking)."""
+    if not candidates.id_ok(x):
+        return False
+    for db in all_dbs():
+        try:
+            i = issue(db, x)
+        except (OSError, subprocess.SubprocessError, ValueError, RuntimeError):
+            continue
+        if candidates.is_candidate(i) and i.get("id", x) == x:
+            return True
+    return False
+
+
 def _candidates_pin(a) -> int:
     if a.clear == bool(a.names):  # both, or neither
         print(
-            "orch candidates pin: give batch names or --clear, not both or neither", file=sys.stderr
+            "orch candidates pin: give candidate ids or --clear, not both or neither",
+            file=sys.stderr,
         )
         return 2
     s = load_state()
-    if a.clear:
-        pinned: list[str] = []
-    else:
-        stored = {b["name"] for b in candidates.entry(s)["batches"]}
+    pinned: list[str] = []
+    if not a.clear:
+        stored = {b["name"]: b["candidates"] for b in candidates.entry(s)["batches"]}
         for n in a.names:
-            if not candidates.NAME_RE.fullmatch(n) or n not in stored:
+            if _open_candidate(n):
+                pinned.append(n)
+            elif n in stored:  # deprecated alias: the batch's current candidates
                 print(
-                    f"orch candidates pin: no batch {candidates._s(n, 40)} in the current ranking",
+                    f"orch candidates pin: pinning batch names is deprecated; pinning the "
+                    f"candidates of {candidates._s(n, 40)} instead. Pin candidate ids.",
+                    file=sys.stderr,
+                )
+                pinned += stored[n]
+            else:
+                print(
+                    f"orch candidates pin: {candidates._s(n, 200)} is not an open candidate",
                     file=sys.stderr,
                 )
                 return 1
-        pinned = list(dict.fromkeys(a.names))
+        pinned = list(dict.fromkeys(pinned))
     if not isinstance(s.get("candidates"), dict):
         s["candidates"] = {}
     s["candidates"]["v"] = 1
-    s["candidates"]["pinned"] = pinned
+    s["candidates"]["pins"] = pinned
+    s["candidates"]["pinned"] = []  # the legacy list of batch names
     save_state(s)
     print("Pins cleared." if a.clear else "Pinned: " + ", ".join(pinned))
     return 0
@@ -1346,8 +1370,13 @@ def build_parser():
     cs.add_parser("rank", help="create a ranking ticket unless one is open")
     y = cs.add_parser("accept", help="apply the shown rows with these numbers, or all of them")
     y.add_argument("items", nargs="+", metavar="N|all", help="row numbers from orch candidates")
-    y = cs.add_parser("pin", help="put batches first in the shown order")
-    y.add_argument("names", nargs="*", metavar="BATCH", help="batch names from the ranking")
+    y = cs.add_parser("pin", help="put the batches of these candidates first")
+    y.add_argument(
+        "names",
+        nargs="*",
+        metavar="CANDIDATE",
+        help="open candidate ids, in order (batch names work for now, deprecated)",
+    )
     y.add_argument("--clear", action="store_true", help="remove all pins")
     x.set_defaults(f=cmd_candidates)
     x = sub.add_parser("doctor", help="check this host, the configuration and the tools")
