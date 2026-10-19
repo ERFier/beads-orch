@@ -12,13 +12,14 @@ import re
 import signal
 import stat
 import string
+import subprocess
 import sys
 import time
 from datetime import UTC, date, datetime
 from importlib import resources
 from pathlib import Path, PurePosixPath
 
-from . import __version__, approval, doctor, flow, journal, speckit, specs, strategies
+from . import __version__, approval, candidates, doctor, flow, journal, speckit, specs, strategies
 from .beads import (
     bd,
     bd_create,
@@ -1017,6 +1018,131 @@ def cmd_unexpedite(a) -> int:
     return 0
 
 
+def _rank_role_problem() -> str | None:
+    """Why no ranking ticket can be created, or None (ADR-0025 Decision 8, `rank` step 1)."""
+    name = C.candidates["role"]
+    rc = C.roles.get(name)
+    sys_entry = C.repos.get(C.system)
+    level = sys_entry.get("level", "repo") if isinstance(sys_entry, dict) else "repo"
+    if isinstance(rc, dict) and rc.get("kind") == "rank" and rc.get("level", "repo") == level:
+        return None
+    return (
+        f'orch candidates rank: no role {candidates._s(name, 80)} of kind "rank"; '
+        f'add [roles.{candidates._s(name, 80)}] with kind = "rank" (see docs/extending.md)'
+    )
+
+
+def _ranking_needs_human(o: dict | None) -> bool:
+    if o is None:
+        return False
+    try:
+        return "needs-human" in labels(issue(o["db"], o["id"]) or {})
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return False
+
+
+def _candidates_show(a) -> int:
+    s = load_state()
+    candidates.open_ticket(s)  # drops a closed ticket from the entry
+    e = candidates.entry(s)
+    marks = candidates._expedited(s)
+    rs = candidates.rows(e, marks)
+    autonomy = C.candidates["autonomy"]
+    kw = {"autonomy": autonomy, "expedited": marks, "needs_human": _ranking_needs_human(e["open"])}
+    if a.json:
+        print(json.dumps(candidates.render_json(e, rs, **kw), ensure_ascii=False))
+    else:
+        print("\n".join(candidates.render_table(e, rs, **kw)))
+    if e["ticket"] is not None:
+        if not isinstance(s.get("candidates"), dict):
+            s["candidates"] = {}
+        s["candidates"]["v"] = 1
+        s["candidates"]["shown"] = candidates.shown_binding(e, rs)
+        save_state(s)
+    return 0
+
+
+def _candidates_rank() -> int:
+    problem = _rank_role_problem()
+    if problem:
+        print(problem, file=sys.stderr)
+        return 2
+    s = load_state()
+    created, db, tid = candidates.request(
+        s, "requested with orch candidates rank", datetime.now(UTC)
+    )
+    if not created:
+        print(f"Ranking ticket {tid} ({db}) is already open; no second one created.")
+        return 0
+    save_state(s)
+    print(
+        f"Created ranking ticket {tid} ({db}). orch run dispatches it like any new ticket; "
+        f"orch expedite {tid} runs it first."
+    )
+    return 0
+
+
+def _candidates_pin(a) -> int:
+    if a.clear == bool(a.names):  # both, or neither
+        print(
+            "orch candidates pin: give batch names or --clear, not both or neither", file=sys.stderr
+        )
+        return 2
+    s = load_state()
+    if a.clear:
+        pinned: list[str] = []
+    else:
+        stored = {b["name"] for b in candidates.entry(s)["batches"]}
+        for n in a.names:
+            if not candidates.NAME_RE.fullmatch(n) or n not in stored:
+                print(
+                    f"orch candidates pin: no batch {candidates._s(n, 40)} in the current ranking",
+                    file=sys.stderr,
+                )
+                return 1
+        pinned = list(dict.fromkeys(a.names))
+    if not isinstance(s.get("candidates"), dict):
+        s["candidates"] = {}
+    s["candidates"]["v"] = 1
+    s["candidates"]["pinned"] = pinned
+    save_state(s)
+    print("Pins cleared." if a.clear else "Pinned: " + ", ".join(pinned))
+    return 0
+
+
+def _candidates_accept(a) -> int:
+    items = a.items
+    if "all" in items and items != ["all"]:
+        print("orch candidates accept: all cannot be mixed with row numbers", file=sys.stderr)
+        return 2
+    if items != ["all"] and not all(i.isascii() and i.isdigit() for i in items):
+        print("orch candidates accept: give row numbers or all", file=sys.stderr)
+        return 2
+    _keys, refusal = candidates.accept_keys(
+        candidates.entry(load_state()), C.candidates["autonomy"], items
+    )
+    if refusal:
+        print(refusal, file=sys.stderr)
+        return 1
+    print("orch candidates accept: not available yet", file=sys.stderr)
+    return 1
+
+
+def cmd_candidates(a) -> None:
+    """Dispatch on a.action; main ignores return values, so a failure raises SystemExit."""
+    action = a.action
+    if action is None:
+        code = _candidates_show(a)
+    elif action == "rank":
+        code = _candidates_rank()
+    elif action == "pin":
+        code = _candidates_pin(a)
+    else:
+        code = _candidates_accept(a)
+    if code:
+        raise SystemExit(code)
+
+
 def cmd_prompts(a):
     """List bundled prompts, or copy them into the workspace's prompts_dir to customise."""
     names = sorted(
@@ -1206,6 +1332,20 @@ def build_parser():
         g.add_argument("--change", metavar="NAME", help="OpenSpec change name")
         x.add_argument("--repo", help="repo of the ticket or change")
         x.set_defaults(f=fn)
+    x = sub.add_parser(
+        "candidates", help="rank and batch open OpenSpec candidates, apply accepted proposals"
+    )
+    x.add_argument("--json", action="store_true", help="print the ranking as one JSON object")
+    cs = x.add_subparsers(
+        dest="action", required=False, metavar="ACTION", help="without one: show the ranking"
+    )
+    cs.add_parser("rank", help="create a ranking ticket unless one is open")
+    y = cs.add_parser("accept", help="apply the shown rows with these numbers, or all of them")
+    y.add_argument("items", nargs="+", metavar="N|all", help="row numbers from orch candidates")
+    y = cs.add_parser("pin", help="put batches first in the shown order")
+    y.add_argument("names", nargs="*", metavar="BATCH", help="batch names from the ranking")
+    y.add_argument("--clear", action="store_true", help="remove all pins")
+    x.set_defaults(f=cmd_candidates)
     x = sub.add_parser("doctor", help="check this host, the configuration and the tools")
     x.add_argument("--gate", action="store_true", help="also run each repo's gate setup probe")
     x.add_argument("--live", action="store_true", help="also run each agent tool once (uses quota)")
@@ -1501,6 +1641,9 @@ def cmd_complete(a):
 
 
 REFUSED_IN_AGENT_RUN = frozenset({"run", "plan", "approve", "answer", "notify", "unpause"})
+REFUSED_ACTIONS_IN_AGENT_RUN = frozenset(
+    {("candidates", "rank"), ("candidates", "accept"), ("candidates", "pin")}
+)
 AGENT_RUN_REFUSAL = "dispatcher commands are not available inside an agent run"
 
 
@@ -1530,6 +1673,11 @@ def main(argv=None):
             raise SystemExit(2) from e
         if a.cmd in REFUSED_IN_AGENT_RUN and own_agent_workspace(C.path):
             print(f"orch {a.cmd}: {AGENT_RUN_REFUSAL}", file=sys.stderr)
+            raise SystemExit(2)
+        if (a.cmd, getattr(a, "action", None)) in REFUSED_ACTIONS_IN_AGENT_RUN and (
+            own_agent_workspace(C.path)
+        ):
+            print(f"orch {a.cmd} {a.action}: {AGENT_RUN_REFUSAL}", file=sys.stderr)
             raise SystemExit(2)
         load_plugins()  # hooks also fire for answer and approve
         try:

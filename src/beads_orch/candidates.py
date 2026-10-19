@@ -887,3 +887,202 @@ def missing_pinned(e: dict) -> list[str]:
     """Pinned names that are not among the stored batch names, in pin order."""
     names = {b["name"] for b in e["batches"]}
     return [p for p in e["pinned"] if p not in names]
+
+
+# --- commands: table, JSON, shown binding and accept refusals (ADR-0025 Decision 8) ---
+
+CHANGED_MSG = (
+    "orch candidates accept: the ranking changed since orch candidates last showed it; "
+    "run orch candidates and choose again"
+)
+_RULE_LINE = "orch candidates accept: "
+
+
+def _s(x: object, n: int = 200) -> str:
+    """Agent or state text for display: cleaned, on one line, cut to n characters."""
+    if not isinstance(x, str):
+        x = "" if x is None else str(x)
+    return clean(x).replace("\n", " ")[:n]
+
+
+def _when(v: object) -> str:
+    t = _parse_time(v)
+    return t.astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC") if t else _s(v, 40)
+
+
+def _ids_text(ids: object) -> str:
+    return ", ".join(_s(i, 200) for i in ids) if isinstance(ids, list) else ""
+
+
+def _hk_text(p: dict) -> str:
+    t, ids, target = p["type"], _ids_text(p["ids"]), _s(p["target"])
+    if t == "close":
+        return f"close  {ids}" + (f"  covered by {target}" if target else "")
+    if t == "merge":
+        return f"merge  {ids}" + (f" → {target}" if target else "")
+    if t == "split":
+        parts = " | ".join(_s(x, PART_TITLE_MAX) for x in (p["parts"] or []))
+        return f"split  {ids} into: {parts}"
+    return f"link   {ids}" + (f" ↔ {target}" if target else "")
+
+
+def _open_line(o: dict | None, needs_human: bool) -> str | None:
+    if o is None:
+        return None
+    if needs_human:
+        return (
+            f"Ranking ticket {_s(o['id'])} is open and needs a human "
+            "(remove needs-human to retry, or close it)."
+        )
+    return (
+        f"Ranking ticket {_s(o['id'])} is open since {_when(o['since'])} "
+        f"(trigger: {_s(o['trigger'], 200)})."
+    )
+
+
+def render_table(
+    e: dict,
+    rs: list[Row],
+    *,
+    autonomy: int,
+    expedited: list[dict],
+    needs_human: bool = False,
+) -> list[str]:
+    """The lines of `orch candidates`; every agent string cleaned and on one line."""
+    out: list[str] = []
+    if e["ticket"] is None:
+        out.append("No candidate ranking yet. Run `orch candidates rank` to create one.")
+        line = _open_line(e["open"], needs_human)
+        if line:
+            out.append(line)
+        return out
+    out.append(
+        f"Candidate ranking of {_when(e['at'])} "
+        f"(ranking ticket {_s(e['ticket'])}; autonomy {autonomy})"
+    )
+    line = _open_line(e["open"], needs_human)
+    if line:
+        out.append(line)
+    if expedited:
+        out.append("Expedited (fixed; orch expedite):")
+        out += [f"   {_s(m['kind'])} {_s(m['id'])} ({_s(m['db'])})" for m in expedited]
+    batches = [r for r in rs if r.key.startswith("batch:")]
+    if batches or e["pinned"]:
+        out.append("Batches:")
+    for r in batches:
+        b = r.item
+        marker = "pinned" if r.pinned else "expedited" if r.expedited else ""
+        out.append(
+            f"{r.n:>3}  {_s(b['name']):<14}  {_s(b['size']) or '-'}  {marker:<9}  "
+            f"{_ids_text(b['candidates'])}"
+        )
+        if b["blocked_by"]:
+            out.append(f"        blocked by: {_ids_text(b['blocked_by'])}")
+        if b["reason"]:
+            out.append(f"        {_reason(b['reason'])}")
+    out += [f"   pinned batch {_s(n, 40)} is not in this ranking" for n in missing_pinned(e)]
+    hk = [r for r in rs if r.key.startswith("hk:")]
+    if hk:
+        out.append("Housekeeping:")
+    for r in hk:
+        text = _hk_text(r.item)
+        out.append(f"{r.n:>3}  {text:<40}  applied" if r.applied else f"{r.n:>3}  {text}")
+        if r.item["reason"]:
+            out.append(f"        {_reason(r.item['reason'])}")
+    if autonomy == 0:
+        out.append("Autonomy 0: orch writes nothing to candidates ([candidates] autonomy).")
+    else:
+        out.append("Accept with: orch candidates accept <n> ... | all")
+    return out
+
+
+def render_json(
+    e: dict,
+    rs: list[Row],
+    *,
+    autonomy: int,
+    expedited: list[dict],
+    needs_human: bool = False,
+) -> dict:
+    """The object of `orch candidates --json`; strings cleaned like the table's."""
+    o = e["open"]
+    rows_out = []
+    for r in rs:
+        p = r.item
+        common = {"n": r.n, "key": r.key}
+        flags = {"pinned": r.pinned, "expedited": r.expedited, "applied": r.applied}
+        if r.key.startswith("batch:"):
+            body = {
+                "type": "batch",
+                "name": _s(p["name"]),
+                "candidates": [_s(i) for i in p["candidates"]],
+                "size": _s(p["size"]) or None,
+                "blocked_by": [_s(i) for i in p["blocked_by"]],
+                "reason": _reason(p["reason"]),
+            }
+        else:
+            body = {
+                "type": p["type"],
+                "ids": [_s(i) for i in p["ids"]],
+                "target": _s(p["target"]) if p["target"] is not None else None,
+                "parts": [_s(x, PART_TITLE_MAX) for x in p["parts"]]
+                if p["parts"] is not None
+                else None,
+                "reason": _reason(p["reason"]),
+            }
+        rows_out.append({**common, **body, **flags})
+    return {
+        "v": 1,
+        "autonomy": autonomy,
+        "ranking": {"at": _s(e["at"]), "db": _s(e["db"]), "ticket": _s(e["ticket"])}
+        if e["ticket"] is not None
+        else None,
+        "open": {
+            "db": _s(o["db"]),
+            "id": _s(o["id"]),
+            "since": _s(o["since"]),
+            "trigger": _s(o["trigger"], 200),
+            "needs_human": needs_human,
+        }
+        if o is not None
+        else None,
+        "expedited": [{k: _s(m[k]) for k in ("db", "kind", "id", "since")} for m in expedited],
+        "pinned": [_s(x, 40) for x in e["pinned"]],
+        "missing_pinned": [_s(x, 40) for x in missing_pinned(e)],
+        "rows": rows_out,
+    }
+
+
+def shown_binding(e: dict, rs: list[Row]) -> dict:
+    """What the display shows `accept` numbers to: ticket, ranking time and keys in order."""
+    return {"ticket": e["ticket"], "at": e["at"], "keys": [r.key for r in rs]}
+
+
+def accept_keys(e: dict, autonomy: int, args: list[str]) -> tuple[list[str], str | None]:
+    """Resolve `accept` arguments ("all" or row numbers) to keys, or the refusal message."""
+    if autonomy == 0:
+        return [], (
+            _RULE_LINE + "autonomy 0 writes nothing to candidates; "
+            "set [candidates] autonomy = 1 or 2"
+        )
+    if e["ticket"] is None:
+        return [], _RULE_LINE + "no ranking yet; run orch candidates rank"
+    shown = e["shown"]
+    if shown is None or shown["ticket"] != e["ticket"] or shown["at"] != e["at"]:
+        return [], CHANGED_MSG
+    keys = shown["keys"]
+    picked: list[str] = []
+    if args == ["all"]:
+        picked = list(keys)
+    else:
+        for tok in args:
+            n = int(tok)
+            if not 1 <= n <= len(keys):
+                return [], _RULE_LINE + f"no row {n}"
+            if keys[n - 1] not in picked:
+                picked.append(keys[n - 1])
+    live = {"batch:" + b["name"] for b in e["batches"]}
+    live |= {f"hk:{i}" for i in range(len(e["housekeeping"]))}
+    if any(k not in live for k in keys):
+        return [], CHANGED_MSG
+    return picked, None
