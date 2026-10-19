@@ -17,12 +17,13 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from . import config, hooks
+from .agents import install_fingerprint
 from .approval import clean
 from .beads import bd_close, bd_create, issue
 from .candidates import NAME_RE, is_candidate
 from .config import C, Config, ConfigError, all_dbs, base_of, repo_path
 from .flow import check_change_name, one_line
-from .gitops import _ID_OK
+from .gitops import _ID_OK, run_command, slug, throwaway_clone
 from .journal import append_pipeline, iso
 from .state import save_state
 from .util import git, log
@@ -57,6 +58,8 @@ class Outcome:
     state: str  # "done" | "wait" | "fail"
     message: str = ""  # shown and logged; cleaned and cut at 300 characters
     output: str = ""  # the tail goes into a hold ticket on "fail"
+    command: str | None = None  # the rendered command, for the journal line
+    exit: int | None = None  # its exit code, for the journal line
 
 
 class _Restart(Outcome):
@@ -513,15 +516,23 @@ def run_step(ctx: StepContext) -> Outcome:
     return res
 
 
-def _journal(db: str, e: dict, step: str, outcome: str, start: datetime, end: datetime) -> None:
+def _journal(
+    db: str,
+    e: dict,
+    step: str,
+    outcome: str,
+    start: datetime,
+    end: datetime,
+    out: Outcome | None = None,
+) -> None:
     append_pipeline(
         repo=db,
         run=e["run"],
         change=e["change"],
         step=step,
         outcome=outcome,
-        command=None,
-        exit=None,
+        command=out.command if out else None,
+        exit=out.exit if out else None,
         start=start,
         end=end,
         duration_s=(end - start).total_seconds(),
@@ -551,7 +562,7 @@ def _step_once(s, db: str, e: dict, now: datetime) -> None:
     if out.state == "done":
         e["message"] = msg
         log(f"pipeline {db}: {step} done" + (f": {msg}" if msg else ""))
-        _journal(db, e, step, "done", now, end)
+        _journal(db, e, step, "done", now, end, out)
         _advance(e, db, now)
     elif out.state == "wait":
         if msg != e["message"]:
@@ -561,7 +572,7 @@ def _step_once(s, db: str, e: dict, now: datetime) -> None:
     else:
         _hold(ctx, out)
         log(f"pipeline {db}: held at {step}: {msg}")
-        _journal(db, e, step, "fail", now, end)
+        _journal(db, e, step, "fail", now, end, out)
 
 
 # ---------------------------------------------------------------- requests (Decision 9)
@@ -890,5 +901,62 @@ def _close_candidates(ctx: StepContext) -> Outcome:
     )
 
 
+def _write_log(db: str, step: str, output: str) -> None:
+    """Write a command's output to a 0600 log file, never to the console."""
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S")
+    path = C.logs / f"pipeline-{db}-{slug(step)}-{stamp}.log"
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8", errors="replace") as f:
+            f.write(output)
+    except OSError as ex:
+        log(f"pipeline {db}: {step} output log not written: {type(ex).__name__}")
+
+
+def _fingerprint() -> object:
+    try:
+        return install_fingerprint()
+    except Exception:  # noqa: BLE001 - an unreadable installation counts as changed
+        return object()
+
+
+def _command(ctx: StepContext) -> Outcome:
+    """`command:<name>`: the operator's command in a throwaway clone (ADR-0026 Decision 5)."""
+    e, db, step = ctx.entry, ctx.db, ctx.step
+    template = ctx.cfg.get("commands", {}).get(ctx.arg)
+    if not isinstance(template, str):
+        return Outcome("fail", f"no command {ctx.arg} configured")
+    try:
+        cmd = render(template, values(ctx))
+    except ValueError as ex:
+        return Outcome("fail", str(ex))
+    rel = e.get("release")
+    merge = rel.get("main_merge") if isinstance(rel, dict) else None
+    tip = merge if isinstance(merge, str) and merge else e.get("commit")
+    if not isinstance(tip, str) or not tip:
+        return Outcome("fail", "no commit to run the command at", command=cmd)
+    timeout = ctx.cfg.get("timeout_s") or C.general.get("timeout_s", 3600)
+    before = _fingerprint()
+    with throwaway_clone(db, "_pipeline-" + slug(ctx.arg), tip) as path:
+        run = run_command(db, path, cmd, timeout)
+    if _fingerprint() != before:
+        e["installed"] = True
+        log(f"pipeline {db}: {step} changed orch's installation")
+    _write_log(db, step, run.output)
+    secs = round(run.duration_s)
+    if run.setup_failed:
+        log(f"pipeline {db}: {step} setup failed")
+        return Outcome("fail", "gate_setup failed", run.output, cmd, run.rc)
+    if run.rc is None:
+        log(f"pipeline {db}: {step} timed out after {secs} s")
+        return Outcome("fail", f"timed out after {timeout} s", run.output, cmd)
+    log(f"pipeline {db}: {step} exited {run.rc} in {secs} s")
+    if run.rc == 0:
+        return Outcome("done", "", "", cmd, 0)
+    return Outcome("fail", f"{step} exited {run.rc}", run.output, cmd, run.rc)
+
+
+hooks.step_kind("command:", builtin=True)(_command)
 hooks.step_kind("human:", builtin=True)(_human)
 hooks.step_kind("close-candidates", builtin=True)(_close_candidates)
