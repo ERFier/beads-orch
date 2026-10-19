@@ -70,13 +70,13 @@ agents.install_fingerprint = _wrapped
 """
 
 
-def _setup(ws, steps, *, plugin=PLUGIN):
+def _setup(ws, steps, *, plugin=PLUGIN, install="true"):
     toml = ws.sys / "orch.toml"
     steps_toml = ", ".join(json.dumps(x) for x in steps)
     toml.write_text(
         toml.read_text(encoding="utf-8")
         + f"\n[repos.{REPO}.pipeline]\nsteps = [{steps_toml}]\n"
-        + f'[repos.{REPO}.pipeline.commands]\ninstall = "true"\n',
+        + f"[repos.{REPO}.pipeline.commands]\ninstall = {json.dumps(install)}\n",
         encoding="utf-8",
     )
     (ws.sys / "plugins").mkdir(exist_ok=True)
@@ -141,7 +141,7 @@ def test_req154_restart_after_install_runs_the_next_step_in_the_new_process(
     fake.mkdir()
     (fake / "__init__.py").write_text(f"open({str(marker)!r}, 'w').close()\n", encoding="utf-8")
     _finish_change(ws)
-    tid = _ticket(ws)
+    tid = _ticket(ws, "--config=/tmp/x")
 
     out = _orch(ws, "run", "--once")
 
@@ -250,3 +250,22 @@ def test_req154_g_an_install_change_during_an_agent_run_still_stops_the_loop(
     assert f"installation changed during run of {first}: changed: version" in out
     assert f"{second} (csaf-toolkit): starting" not in out
     assert "needs-human" in ws.issues(REPO)[first]["labels"]
+
+
+@pytest.mark.req("REQ-154")
+def test_req154_c_a_stop_during_the_install_step_prevents_the_restart(
+    workspace, monkeypatch, tmp_path
+):
+    _env(monkeypatch, tmp_path, FP_MODE="change")
+    ws = workspace(plugin_files=["plugins/p.py"])
+    _setup(ws, ["command:install", "restart-self", "other"], install="kill -INT $PPID; sleep 1")
+    _finish_change(ws)
+    tid = _ticket(ws)
+
+    out = _orch(ws, "run")
+
+    assert _execs(tmp_path) == []
+    assert "restarting orch" not in out and "other done" not in out
+    assert f"{tid} (csaf-toolkit): starting" not in out
+    e = _state(ws)["pipeline"][REPO]
+    assert e["index"] == 1 and e["restart"] is None

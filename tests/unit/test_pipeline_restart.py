@@ -290,3 +290,50 @@ def test_e_windows_starts_a_process_and_exits(lp, monkeypatch):
         loop._exec_restart({}, pipeline.Restart(["py"], "sys"), lambda: calls.append("rel"))
     assert ex.value.code == 0 and ("popen", ["py"]) in calls
     assert "rel" in calls
+
+
+@pytest.mark.req("REQ-154")
+def test_c_a_stop_before_the_tick_leaves_restart_self_current(env):
+    env.cfg["steps"] = ["restart-self", "other"]
+    e = {"v": 1, "run": "r", "steps": ["restart-self", "other"], "state": "running", "index": 0}
+    e["since"] = NOW.isoformat(timespec="seconds")
+    s = {"pipeline": {"sys": e}}
+    r = pipeline.tick(s, LATER, started_at=NOW, halt=lambda: None, stopping=lambda: True)
+    got = s["pipeline"]["sys"]
+    assert r is None and got["index"] == 0 and got["restart"] is None
+    assert not env.journal
+
+
+@pytest.mark.req("REQ-154")
+def test_c_a_stop_during_a_command_step_skips_the_same_tick_restart(env):
+    stop = [False]
+
+    @hooks.step_kind("slowinst")
+    def slowinst(ctx):
+        ctx.entry["installed"] = True
+        stop[0] = True
+        return pipeline.Outcome("done")
+
+    _, e, r = tick_stop(env, ["slowinst", "restart-self", "other"], stop)
+    assert r is None and e["index"] == 1 and e["restart"] is None
+    assert e["installed"] is True and e["state"] == "running"
+
+
+def tick_stop(env, steps, stop):
+    env.cfg["steps"] = list(steps)
+    e = {"v": 1, "run": "r", "steps": list(steps), "index": 0, "state": "running"}
+    e["since"] = NOW.isoformat(timespec="seconds")
+    s = {"pipeline": {"sys": e}}
+    r = pipeline.tick(s, LATER, started_at=NOW, halt=lambda: None, stopping=lambda: stop[0])
+    return s, s["pipeline"]["sys"], r
+
+
+@pytest.mark.req("REQ-154")
+def test_c_restart_cancelled_rolls_back_without_a_hold(env):
+    e = {"v": 1, "run": "r", "steps": ["restart-self", "other"], "state": "running", "index": 1}
+    e["restart"] = {"from_pid": 1, "at": NOW.isoformat()}
+    s = {"pipeline": {"sys": e}}
+    pipeline.restart_cancelled(s, "sys")
+    got = s["pipeline"]["sys"]
+    assert got["index"] == 0 and got["restart"] is None and got["state"] == "running"
+    assert got["hold"] is None

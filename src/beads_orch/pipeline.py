@@ -104,6 +104,7 @@ class StepContext:
     s: dict  # the dispatcher state
     now: datetime
     started_at: datetime | None = None  # when this orch process started
+    stopping: Callable[[], bool] = lambda: False  # a stop was requested (REQ-154 (c))
 
 
 # ---------------------------------------------------------------- command values
@@ -567,12 +568,21 @@ def _advance(e: dict, db: str, now: datetime) -> None:
         log(f"pipeline {db}: run {e['run']} finished")
 
 
-def _step_once(s, db: str, e: dict, now: datetime, started_at: datetime | None = None) -> Outcome:
+def _step_once(
+    s,
+    db: str,
+    e: dict,
+    now: datetime,
+    started_at: datetime | None = None,
+    stopping: Callable[[], bool] = lambda: False,
+) -> Outcome:
     step = e["steps"][e["index"]]
     key = _kind_key(step)
     arg = step[len(key) :] if key and key.endswith(":") else ""
     data = e["data"].setdefault(step, {})
-    ctx = StepContext(db, step, arg, e["index"], e, data, C.pipelines[db], s, now, started_at)
+    ctx = StepContext(
+        db, step, arg, e["index"], e, data, C.pipelines[db], s, now, started_at, stopping
+    )
     out = run_step(ctx)
     if not data and e["data"].get(step) is data:
         del e["data"][step]
@@ -738,7 +748,12 @@ def _after_install(db: str, e: dict, out: Outcome, now: datetime, halt: Callable
 
 
 def _tick_repo(
-    s, db: str, now: datetime, started_at: datetime | None, halt: Callable[[], None]
+    s,
+    db: str,
+    now: datetime,
+    started_at: datetime | None,
+    halt: Callable[[], None],
+    stopping: Callable[[], bool],
 ) -> Restart | None:
     before = entry(s, db)
     e = copy.deepcopy(before)
@@ -752,14 +767,15 @@ def _tick_repo(
         if e["index"] >= len(e["steps"]):
             e["state"] = "done"
             return None
-        out = _step_once(s, db, e, now, started_at)
+        out = _step_once(s, db, e, now, started_at, stopping)
         if (
             not isinstance(out, _Restart)
             and e["installed"]
             and _after_install(db, e, out, now, halt)
+            and not stopping()
         ):
-            out = _step_once(s, db, e, now, started_at)
-        if isinstance(out, _Restart):
+            out = _step_once(s, db, e, now, started_at, stopping)
+        if isinstance(out, _Restart) and not stopping():
             return Restart(_restart_argv(), db)
         return None
     finally:
@@ -768,7 +784,14 @@ def _tick_repo(
             save_state(s)
 
 
-def tick(s, now: datetime, *, started_at: datetime, halt: Callable[[], None]) -> Restart | None:
+def tick(
+    s,
+    now: datetime,
+    *,
+    started_at: datetime,
+    halt: Callable[[], None],
+    stopping: Callable[[], bool] = lambda: False,
+) -> Restart | None:
     """One step per repo with a pipeline; never raises (REQ-158 (g)).
 
     A `Restart` is returned at once; the loop re-executes orch (ADR-0026 Decision 7).
@@ -783,7 +806,7 @@ def tick(s, now: datetime, *, started_at: datetime, halt: Callable[[], None]) ->
         if db not in C.pipelines:
             continue
         try:
-            restart = _tick_repo(s, db, now, started_at, _halt)
+            restart = _tick_repo(s, db, now, started_at, _halt, stopping)
         except Exception as ex:  # noqa: BLE001 - the pipeline must never stop the loop
             log(f"pipeline {db}: tick failed: {type(ex).__name__}")
             continue
@@ -811,6 +834,16 @@ def note_start(s) -> None:
             )
         e["restart"], e["installed"] = None, False
         _put(s, db, e)
+    save_state(s)
+
+
+def restart_cancelled(s, db: str) -> None:
+    """A stop arrived before the exec: `restart-self` stays current, no hold (REQ-154 (c))."""
+    e = entry(s, db)
+    e["index"] = max(e["index"] - 1, 0)
+    e["restart"], e["state"], e["since"] = None, "running", iso(datetime.now(UTC))
+    log(f"pipeline {db}: stop requested; restart cancelled")
+    _put(s, db, e)
     save_state(s)
 
 
@@ -1494,6 +1527,8 @@ hooks.step_kind("release", builtin=True)(_release)
 def _restart_self(ctx: StepContext) -> Outcome:
     """`restart-self`: re-execute orch between ticket runs (ADR-0026 Decision 7)."""
     e, db = ctx.entry, ctx.db
+    if ctx.stopping():
+        return Outcome("wait", "stop requested")
     try:
         since = datetime.fromisoformat(e["since"])
     except (TypeError, ValueError):

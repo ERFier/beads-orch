@@ -523,9 +523,12 @@ def _merge_pending_ready(s):
                 route_merge_failure(db, i, s, why, kind)
 
 
-def _exec_restart(s, restart, release):
+def _exec_restart(s, restart, release, stopping=lambda: False):
     """Re-execute orch (ADR-0026 Decision 7); returns the lock release when the exec failed."""
     argv = restart.argv
+    if stopping():
+        pipeline.restart_cancelled(s, restart.db)
+        return release
     log(f"pipeline {restart.db}: restarting orch ({' '.join(argv)})")
     for stream in (sys.stdout, sys.stderr):
         try:
@@ -638,9 +641,10 @@ def run(once=False, max_tickets=None):
                     now,
                     started_at=started_at,
                     halt=lambda: stop_requested.__setitem__(0, True),
+                    stopping=lambda: stop_requested[0],
                 )
                 if restart is not None:
-                    release = _exec_restart(s, restart, release)
+                    release = _exec_restart(s, restart, release, lambda: stop_requested[0])
             ready_by_db = read_ready()
             notify_human_tasks(s, ready_by_db)
             save_state(s)
