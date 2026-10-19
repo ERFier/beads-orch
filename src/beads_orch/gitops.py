@@ -1329,6 +1329,93 @@ def create_tag(db: str, tag: str, msg: str, commit: str) -> None:
         raise RuntimeError(f"git tag {tag} failed: {(r.stderr or '').strip()[-300:]}")
 
 
+@contextmanager
+def release_worktree(
+    db: str, version: str, branch: str, commit: str, reuse: tuple[str, ...] = ()
+) -> Iterator[Path]:
+    """The orch-owned linked worktree of the release commit (ADR-0026 D6, step 2).
+
+    A linked worktree is needed because the release branch must exist in the repo for
+    `merge_into`. An existing `branch` is reused only when its tip is one of `reuse` (orch's own
+    release commit, or `commit` itself when an earlier attempt failed before committing). The
+    worktree is removed on every outcome; the branch stays (REQ-153 g).
+    """
+    if not re.fullmatch(r"\d+\.\d+\.\d+", version) or branch.startswith("-"):
+        raise ValueError(f"bad release version or branch: {version!r} {branch!r}")
+    rp = repo_path(db)
+    root = C.wt_root / db
+    path = root / ("_release-" + version)
+    if path.parent.resolve() != root.resolve():
+        raise ValueError(f"Release worktree escapes {root}: {path}")
+
+    def remove() -> None:
+        git("worktree", "remove", "--force", str(path), cwd=rp, check=False)
+        if path.is_symlink():
+            path.unlink()
+        elif path.exists():
+            shutil.rmtree(path, ignore_errors=True)
+        git("worktree", "prune", cwd=rp, check=False)
+
+    try:
+        if path.exists() or path.is_symlink():
+            remove()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        r = git(
+            "rev-parse", "-q", "--verify", f"refs/heads/{branch}^{{commit}}", cwd=rp, check=False
+        )
+        if r.returncode == 0:
+            if r.stdout.strip() not in reuse:
+                raise RuntimeError(
+                    f"branch {branch} exists and is not orch's release commit; "
+                    "delete it or skip release"
+                )
+            r = git("worktree", "add", str(path), branch, cwd=rp, check=False)
+        else:
+            r = git("worktree", "add", "-b", branch, str(path), commit, cwd=rp, check=False)
+        if r.returncode:
+            raise RuntimeError(f"git worktree add failed: {(r.stderr or '').strip()[-300:]}")
+        yield path
+    finally:
+        remove()
+
+
+def release_gate(db: str, path: Path, ticket: str = "release") -> tuple[bool, str, str]:
+    """The full gate of the release (`test_command`), journalled with stage "release".
+
+    Returns (ok, why, output tail); `why` is empty when the gate passed.
+    """
+    cmd = test_cmd({}, db, merge=True)
+    if not cmd:
+        return False, f"release needs [repos.{db}] test_command", ""
+    timeout = C.general.get("timeout_s", 3600)
+    t0, m0 = journal.now(), time.monotonic()
+    rc, out, setup_failed = _gate_once(
+        db, str(path), C.repos[db].get("gate_setup", ""), cmd, timeout
+    )
+    seconds = time.monotonic() - m0
+    if rc is None:
+        outcome, why = "timeout", f"release gate timed out after {timeout} s"
+    elif rc == 0:
+        outcome, why = "passed", ""
+    elif setup_failed:
+        outcome, why = "env", f"gate setup failed (exit {rc})"
+    else:
+        outcome, why = "failed", f"release gate failed (exit {rc})"
+    _journal_gate(
+        ticket=ticket,
+        repo=db,
+        stage="release",
+        rerun_of=None,
+        command=cmd,
+        start=t0,
+        end=journal.now(),
+        duration_s=seconds,
+        outcome=outcome,
+        flaky=False,
+    )
+    return not why, why, out[-2500:]
+
+
 def _change_worktree(db: str, name: str) -> Path:
     """Temporary integration worktree, confined to this repo's worktree directory."""
     root = C.wt_root / db
