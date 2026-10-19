@@ -15,7 +15,7 @@ Expedited roots and pinned candidates (`pinned`, in the human's order) are fixed
 ## Housekeeping
 Propose housekeeping only where it is clearly right. Each entry has a `type`, the `ids` it affects and a `reason`:
 - `close`: a candidate is already covered by merged work; `target` is the id of that work.
-- `merge`: fold candidates into an open candidate of the same repo; `target` is that candidate.
+- `merge`: only for true duplicates, the same request filed twice, folded into an open candidate of the same repo; `target` is that candidate. Related or overlapping requests are not duplicates: put them into the same batch instead. Batching never changes candidates, so requests stay separate and can be regrouped later. A merge is only ever applied after a human accepts it.
 - `split`: cut one candidate into 2 to 10 parts; `parts` are the part titles, each at most 72 characters.
 - `link`: relate two candidates of the same repo; `ids` has exactly those two.
 
