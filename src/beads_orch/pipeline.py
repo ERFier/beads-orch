@@ -8,9 +8,10 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import re
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -27,6 +28,9 @@ from .util import git, log
 STATES = ("running", "waiting", "held", "done")
 ACTIONS = ("start", "pause", "resume", "skip")
 MESSAGE_MAX = 300
+TAIL_MAX = 2000
+SECRET_ENV_RE = re.compile(r"(?i)token|secret|passw|key|auth|cred")
+_USERINFO_RE = re.compile(r"([A-Za-z][A-Za-z0-9+.-]{0,31}://)[^/@\s]{1,512}@")
 PROPOSED_MAX = 20
 _COMMIT_RE = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 _STR_FIELDS = (
@@ -600,3 +604,42 @@ def check_steps(cfg: Config) -> None:
 
 if check_steps not in config.POST_LOAD_CHECKS:
     config.POST_LOAD_CHECKS.append(check_steps)
+
+
+# ---------------------------------------------------------------- the hold ticket text
+
+
+def redact(text: str, env: Mapping[str, str]) -> str:
+    """Replace URL userinfo and the values (length >= 8) of secret-looking variables by ***."""
+    text = _USERINFO_RE.sub(r"\1***@", text)
+    values = {v for k, v in env.items() if SECRET_ENV_RE.search(k) and len(v) >= 8}
+    for v in sorted(values, key=len, reverse=True):
+        text = text.replace(v, "***")
+    return text
+
+
+def hold_text(
+    db: str,
+    step: str,
+    run: str | None,
+    change: str | None,
+    message: str,
+    output: str,
+    env: Mapping[str, str] | None = None,
+) -> str:
+    """The description of a hold ticket (ADR-0026 Decision 3); output is cleaned and quoted."""
+    msg = clean(message).replace("\n", " ")[:MESSAGE_MAX]
+    text = (
+        f"orch's change pipeline of {db} stopped at step {step} "
+        f"(run {run or 'none'}, change {change or 'none'}):\n{msg}\n\n"
+    )
+    if output:
+        tail = clean(redact(output, os.environ if env is None else env)[-TAIL_MAX:])
+        tail = tail.replace("`", "'")
+        quoted = "\n".join("> " + line for line in tail.split("\n"))
+        text += f"Output (last {TAIL_MAX} characters):\n```text\n{quoted}\n```\n\n"
+    text += (
+        f"Retry: close this ticket or run `orch pipeline resume --repo {db}`.\n"
+        f"Continue after the step: `orch pipeline skip {step} --repo {db}`."
+    )
+    return text
