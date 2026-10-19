@@ -820,8 +820,9 @@ def tick(
 def note_start(s) -> None:
     """At process start: log and clear a finished restart, clear `installed` (Decision 7)."""
     pipes = s.get("pipeline")
-    for db in all_dbs():
-        if db not in C.pipelines or not isinstance(pipes, dict) or db not in pipes:
+    changed = False
+    for db in list(C.pipelines):
+        if not isinstance(pipes, dict) or db not in pipes:
             continue
         e = entry(s, db)
         if e["restart"] is None and not e["installed"]:
@@ -834,7 +835,9 @@ def note_start(s) -> None:
             )
         e["restart"], e["installed"] = None, False
         _put(s, db, e)
-    save_state(s)
+        changed = True
+    if changed:
+        save_state(s)
 
 
 def restart_cancelled(s, db: str) -> None:
