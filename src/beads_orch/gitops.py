@@ -18,7 +18,7 @@ from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
-from . import approval, journal
+from . import approval, flow, journal
 from .beads import (
     all_issues,
     bd_close,
@@ -644,7 +644,7 @@ def run_gate(db, i, path, merge=False, st=None):
     return result
 
 
-MERGE_HOLD_KINDS = frozenset({"env", "checkout", "children"})
+MERGE_HOLD_KINDS = frozenset({"env", "checkout", "children", "proposal"})
 MERGE_WAIT_KINDS = frozenset({"moved", "change"})
 
 
@@ -812,6 +812,9 @@ def do_merge(db, tid, s, target=None, *, decided: str | None = None):
             )
     path, branch = worktree(db, i, st, base=target)
     rp = ref_dir(db)
+    outside = _proposal_outside(db, tid, s, target, branch)
+    if outside is not None:
+        return False, outside, "proposal"  # held with needs-human by route_merge_failure
     accepted = {decided} if decided is not None else None
     for attempt in range(2):
         # ensure_base, not sync_with_base: a dirty worktree must not skip the merge.
@@ -849,6 +852,22 @@ def do_merge(db, tid, s, target=None, *, decided: str | None = None):
     log(f"{tid}: merged into {db}/{target}")
     emit("merged", db=db, ticket=i, branch=branch)
     return True, "", ""
+
+
+def _proposal_outside(db: str, tid: str, s: dict, target: str, branch: str) -> str | None:
+    """REQ-156 (f): why the active pipeline proposal may not merge, or None when it may."""
+    p = flow.active_proposal(s, db)
+    if p is None or p["ticket"] != tid:
+        return None
+    folder = p.get("folder")
+    folder = folder.strip("/") if isinstance(folder, str) else ""
+    r = git("diff", "--name-only", "-z", f"{target}...{branch}", cwd=ref_dir(db), check=False)
+    paths = [x for x in r.stdout.split("\0") if x] if r.returncode == 0 else ["(diff failed)"]
+    bad = [x for x in paths if not folder or not x.startswith(folder + "/")]
+    if not bad:
+        return None
+    shown = ", ".join(approval.clean(x).replace("\n", " ") for x in bad[:5])
+    return f"proposal changes {shown} outside {folder}"
 
 
 def _merge_change(
@@ -966,7 +985,8 @@ def hold_for_approval(
     whose `human` is False.
     """
     tid = i["id"]
-    mode = approval.mode(db)
+    forced = approval.forced(s, db, tid)
+    mode = True if forced else approval.mode(db)
     decision, new = None, False
     if mode == "policy":
         try:
@@ -987,7 +1007,8 @@ def hold_for_approval(
             notify(f"{tid} ({db}): change {name} ready → orch approve {tid}", "Ready to merge")
         else:
             notify(f"{tid} ({db}): {i.get('title', '')}\n→ orch approve {tid}", "Ready to merge")
-        log(f"{tid}: ready to merge, waiting for approval")
+        why = f" (pipeline step {forced})" if forced else ""
+        log(f"{tid}: ready to merge, waiting for approval{why}")
     elif new:
         status, reason = _record_summary(db, tid, s)
         if status == "skipped":
