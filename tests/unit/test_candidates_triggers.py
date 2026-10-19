@@ -53,6 +53,7 @@ def test_req145_c_a_stop_request_skips_the_step(monkeypatch, tmp_path):
     calls: list[str] = []
     monkeypatch.setattr(C, "data", tmp_path, raising=False)
     monkeypatch.setattr(C, "reload_if_changed", lambda: None, raising=False)
+    monkeypatch.setattr(C, "pipelines", {}, raising=False)
     monkeypatch.setattr(loop, "log", lambda m: None)
     monkeypatch.setattr(pf, "check", lambda c: None)
     monkeypatch.setattr(loop, "write_agent_wrapper", lambda p: None)
@@ -70,6 +71,7 @@ def test_req145_c_a_stop_request_skips_the_step(monkeypatch, tmp_path):
     monkeypatch.setattr(loop, "notify_human_tasks", lambda *a: None)
     monkeypatch.setattr(loop, "next_ticket", lambda *a, **k: (None, None, None))
     monkeypatch.setattr(loop, "_rank_triggers", lambda s, now: calls.append("rank"))
+    monkeypatch.setattr(loop.pipeline, "tick", lambda *a, **k: None)
 
     def summarize(s, stop, halt=None):
         calls.append("summarize")
