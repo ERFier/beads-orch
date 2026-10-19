@@ -18,7 +18,7 @@ NEVER = {"started_at": NOW, "halt": lambda: None}
 
 @pytest.fixture
 def env(monkeypatch):
-    out = SimpleNamespace(logs=[], journal=[], saved=[], git_rc=0)
+    out = SimpleNamespace(logs=[], journal=[], saved=[], git_rc=0, created=[], closed=[], issues={})
     monkeypatch.setattr(pipeline, "log", out.logs.append)
     monkeypatch.setattr(pipeline, "save_state", lambda s: out.saved.append(1))
     monkeypatch.setattr(pipeline, "append_pipeline", lambda **kw: out.journal.append(kw))
@@ -27,6 +27,16 @@ def env(monkeypatch):
     monkeypatch.setattr(pipeline, "repo_path", lambda db: "/nowhere")
     monkeypatch.setattr(pipeline, "_warned_version", set())
     monkeypatch.setattr(hooks, "STEP_KINDS", {})
+
+    def bd_create(db, title, desc, lbls, prio=2, parent=None, itype="task"):
+        out.created.append((db, title, desc, lbls, prio, parent, itype))
+        return f"h-{len(out.created)}"
+
+    monkeypatch.setattr(pipeline, "bd_create", bd_create)
+    monkeypatch.setattr(pipeline, "bd_close", lambda db, tid, why: out.closed.append((tid, why)))
+    monkeypatch.setattr(
+        pipeline, "issue", lambda db, tid: out.issues.get(tid, {"id": tid, "status": "open"})
+    )
 
     def git(*a, **k):
         return SimpleNamespace(returncode=out.git_rc, stdout=SHA + "\n" if not out.git_rc else "")
@@ -323,7 +333,7 @@ def test_req158_fail_holds_with_the_hold_dict_and_journals(env):
     e = s["pipeline"]["sys"]
     assert e["state"] == "held" and e["index"] == 0
     assert e["hold"] == {
-        "ticket": None,
+        "ticket": "h-1",
         "step": "a",
         "index": 0,
         "since": pipeline.iso(NOW),
@@ -672,3 +682,283 @@ def test_req158_h_a_hold_counts_no_attempt_and_touches_no_other_ticket(env):
     assert s["pipeline"]["sys"]["state"] == "held"
     after = json.dumps({k: v for k, v in s.items() if k != "pipeline"}, sort_keys=True)
     assert after == before
+
+
+# ---------------------------------------------------------------- hold tickets (ADR-0026 D3, D9)
+
+
+def fail_then_done():
+    outcomes = iter([pipeline.Outcome("fail", "boom", "out `x`"), pipeline.Outcome("done")])
+    return lambda ctx: next(outcomes)
+
+
+@pytest.mark.req("REQ-158")
+def test_req158_a_hold_ticket_has_the_fixed_shape(env):
+    register("a", lambda ctx: pipeline.Outcome("fail", "boom", "out `x`"))
+    s = running(steps=["a"], name="chg")
+    tick(s)
+    [(db, title, desc, lbls, prio, parent, itype)] = env.created
+    assert (db, title, lbls, prio, parent, itype) == (
+        "sys",
+        "Pipeline of sys held at a",
+        ["needs-human", "human-task"],
+        1,
+        None,
+        "task",
+    )
+    assert "(run r1, change chg)" in desc and "out 'x'" in desc
+    tick(s)
+    assert len(env.created) == 1  # one ticket per hold
+
+
+@pytest.mark.req("REQ-158")
+def test_req158_c_a_failed_create_is_logged_and_retried_at_the_next_tick(env, monkeypatch):
+    calls = []
+
+    def flaky(*a):
+        calls.append(a)
+        if len(calls) == 1:
+            raise OSError("bd down")
+        return "h-9"
+
+    monkeypatch.setattr(pipeline, "bd_create", flaky)
+    register("a", lambda ctx: pipeline.Outcome("fail", "boom"))
+    s = running(steps=["a"])
+    tick(s)
+    assert s["pipeline"]["sys"]["hold"]["ticket"] is None
+    assert "pipeline sys: hold ticket not created: OSError" in env.logs
+    tick(s)
+    tick(s)
+    assert s["pipeline"]["sys"]["hold"]["ticket"] == "h-9" and len(calls) == 2
+
+
+@pytest.mark.parametrize("closed", [{"status": "closed"}, {}])
+def test_a_closed_or_gone_hold_ticket_resumes_in_the_same_tick(env, closed):
+    register("a", fail_then_done())
+    s = running(steps=["a"])
+    tick(s)
+    env.issues["h-1"] = closed
+    tick(s)
+    e = s["pipeline"]["sys"]
+    assert e["state"] == "done" and e["hold"] is None
+    assert [j["outcome"] for j in env.journal] == ["fail", "resume", "done"]
+
+
+def test_an_open_hold_ticket_or_a_bd_failure_keeps_the_hold(env, monkeypatch):
+    register("a", fail_then_done())
+    s = running(steps=["a"])
+    tick(s)
+    tick(s)  # open
+    assert s["pipeline"]["sys"]["state"] == "held"
+
+    def down(db, tid):
+        raise OSError("bd down")
+
+    monkeypatch.setattr(pipeline, "issue", down)
+    tick(s)
+    assert s["pipeline"]["sys"]["state"] == "held"
+    monkeypatch.setattr(pipeline, "issue", lambda db, tid: "odd")
+    tick(s)
+    assert s["pipeline"]["sys"]["state"] == "held"
+
+
+def test_resume_and_skip_requests_close_the_hold_ticket(env):
+    register("a", lambda ctx: pipeline.Outcome("fail", "boom"))
+    s = running(steps=["a"])
+    tick(s)
+    s["pipeline_requests"] = {rkey(): req("resume")}
+    tick(s)  # resumed, fails again with a new hold ticket
+    assert env.closed == [("h-1", "Resumed with orch pipeline resume")]
+    assert s["pipeline"]["sys"]["hold"]["ticket"] == "h-2"
+    s["pipeline_requests"] = {rkey(n=2): req("skip", step="a")}
+    tick(s)
+    assert env.closed[1] == ("h-2", "Skipped with orch pipeline skip")
+    assert s["pipeline"]["sys"]["state"] == "done"
+
+
+def test_a_bd_failure_when_closing_is_logged_and_does_not_stop_the_request(env, monkeypatch):
+    def down(db, tid, why):
+        raise OSError("bd down")
+
+    monkeypatch.setattr(pipeline, "bd_close", down)
+    register("a", fail_then_done())
+    s = running(steps=["a"])
+    tick(s)
+    s["pipeline_requests"] = {rkey(): req("resume")}
+    tick(s)
+    assert "pipeline sys: ticket h-1 not closed: OSError" in env.logs
+    assert s["pipeline"]["sys"]["state"] == "done"
+
+
+# ---------------------------------------------------------------- human:
+
+
+def human_run(env, name="check", change="chg", **cfg):
+    register("human:", pipeline._human)
+    C.pipelines["sys"] = {"steps": [f"human:{name}"], "human": cfg}
+    return running(steps=[f"human:{name}"], name=change)
+
+
+@pytest.mark.req("REQ-158")
+def test_human_step_creates_one_task_and_waits_until_it_is_closed(env):
+    s = human_run(env, check="Look at it\x1b[31m")
+    tick(s)
+    [(db, title, desc, lbls, prio, parent, itype)] = env.created
+    assert (db, title, lbls, prio, parent, itype) == (
+        "sys",
+        "Pipeline of sys: check",
+        ["human-task"],
+        2,
+        None,
+        "task",
+    )
+    assert desc == (
+        "orch's change pipeline of sys waits for this task (step human:check, change chg).\n\n"
+        "Look at it?[31m\n\nClose this ticket when done."
+    )
+    e = s["pipeline"]["sys"]
+    assert e["state"] == "waiting" and e["ticket"] == "h-1"
+    tick(s)
+    assert len(env.created) == 1 and s["pipeline"]["sys"]["state"] == "waiting"
+    env.issues["h-1"] = {"status": "closed"}
+    tick(s)
+    e = s["pipeline"]["sys"]
+    assert e["state"] == "done" and e["ticket"] is None
+
+
+def test_human_step_without_text_and_with_failures(env, monkeypatch):
+    s = human_run(env)
+    tick(s)
+    assert env.created[0][2] == (
+        "orch's change pipeline of sys waits for this task (step human:check, change chg).\n\n"
+        "Close this ticket when done."
+    )
+
+    def down(*a):
+        raise OSError("down")
+
+    monkeypatch.setattr(pipeline, "bd_create", down)
+    s = human_run(env, change=None)
+    tick(s)
+    assert s["pipeline"]["sys"]["hold"]["reason"] == "human task not created: OSError"
+    s = human_run(env)
+    s["pipeline"]["sys"]["ticket"] = "t-5"
+    monkeypatch.setattr(pipeline, "issue", down)
+    tick(s)
+    assert s["pipeline"]["sys"]["state"] == "waiting"
+
+
+def test_skip_closes_the_open_human_task_only(env):
+    s = human_run(env)
+    tick(s)
+    s["pipeline_requests"] = {rkey(): req("skip", step="human:check")}
+    tick(s)
+    assert env.closed == [("h-1", "Skipped with orch pipeline skip")]
+    s = human_run(env)
+    s["pipeline"]["sys"]["ticket"] = "t-9"
+    env.issues["t-9"] = {"status": "closed"}
+    s["pipeline_requests"] = {rkey(n=2): req("skip", step="human:check")}
+    tick(s)
+    assert len(env.closed) == 1
+
+
+# ---------------------------------------------------------------- close-candidates
+
+
+def cand(*extra, **kw):
+    return {"id": "x", "status": "open", "labels": ["openspec-candidate", *extra], **kw}
+
+
+def close_run(env, **kw):
+    register("close-candidates", pipeline._close_candidates)
+    C.pipelines["sys"] = {"steps": ["close-candidates"]}
+    base = {"name": "chg", "commit": SHA, "proposed": []}
+    base.update(kw)
+    return running(steps=["close-candidates"], **base)
+
+
+@pytest.mark.req("REQ-157")
+def test_req157_c_d_only_live_candidates_are_closed_with_the_fixed_reason(env):
+    ids = ["a-1", "a-2", "a-3", "a-4", "a-5"]
+    env.issues.update(
+        {
+            "a-1": cand(),
+            "a-2": cand(issue_type="epic"),
+            "a-3": cand("role:implementer"),
+            "a-4": cand("needs-human"),
+            "a-5": cand(status="closed"),
+        }
+    )
+    s = close_run(env, proposed=[{"change": "chg", "candidates": ids}])
+    tick(s)
+    assert env.closed == [
+        ("a-1", f"Covered by change chg, merged into main at {SHA[:12]} (change pipeline run r1)")
+    ]
+    assert s["pipeline"]["sys"]["message"] == "closed 1 candidates, skipped 4"
+    skipped = [m for m in env.logs if "skipped: not an open candidate of sys" in m]
+    assert len(skipped) == 4
+
+
+def test_close_candidates_reports_no_candidates_and_bd_failures(env, monkeypatch):
+    s = close_run(env)
+    tick(s)
+    assert s["pipeline"]["sys"]["message"] == "no candidates named"
+
+    def down(db, tid):
+        raise OSError("down")
+
+    monkeypatch.setattr(pipeline, "issue", down)
+    s = close_run(env, proposed=[{"change": "chg", "candidates": ["a-1"]}])
+    tick(s)
+    assert s["pipeline"]["sys"]["hold"]["reason"] == "bd failed for a-1"
+
+
+def test_change_candidates_prefers_orchs_record_and_drops_bad_ids():
+    e = {"name": "chg", "proposed": [{"change": "chg", "candidates": ["a-1", "-h", 3]}]}
+    assert pipeline.change_candidates({}, "sys", e) == ["a-1"]
+    e = {"name": "chg", "proposed": [{"change": "chg", "candidates": []}], "change": "k"}
+    assert pipeline.change_candidates({"specs": {"k": {"commit": SHA}}}, "sys", e) == []
+
+
+@pytest.mark.parametrize(
+    ("rec", "shown", "want", "dropped"),
+    [
+        ({"commit": SHA}, "Candidates: a-1, --all\n", ["a-1"], True),
+        ({"commit": SHA, "format": "speckit"}, "x\nCandidates: b-2\n", ["b-2"], False),
+        ({"commit": SHA}, None, [], False),
+        ({"commit": "HEAD"}, "Candidates: a-1\n", [], False),
+    ],
+)
+def test_change_candidates_reads_the_candidates_line_at_the_record_commit(
+    env, monkeypatch, rec, shown, want, dropped
+):
+    calls = []
+
+    def git(*a, **k):
+        calls.append(a)
+        if shown is None:
+            return SimpleNamespace(returncode=1, stdout="")
+        return SimpleNamespace(returncode=0, stdout=shown)
+
+    monkeypatch.setattr(pipeline, "git", git)
+    key = "sys:openspec/changes/chg"
+    e = {"name": "chg", "proposed": [], "change": key}
+    assert pipeline.change_candidates({"specs": {key: rec}}, "sys", e) == want
+    assert any("dropped from the Candidates line" in m for m in env.logs) is dropped
+    if want:
+        leaf = "spec.md" if rec.get("format") == "speckit" else "proposal.md"
+        assert calls == [("show", f"{SHA}:openspec/changes/chg/{leaf}")]
+
+
+def test_change_candidates_refuses_unsafe_folders_and_git_errors(env, monkeypatch):
+    rec = {"commit": SHA}
+    for key in ("sys:../x", "sys:-x", "sys:/abs"):
+        e = {"name": None, "change": key}
+        assert pipeline.change_candidates({"specs": {key: rec}}, "sys", e) == []
+
+    def git(*a, **k):
+        raise OSError("no git")
+
+    monkeypatch.setattr(pipeline, "git", git)
+    e = {"name": None, "change": "sys:f"}
+    assert pipeline.change_candidates({"specs": {"sys:f": rec}}, "sys", e) == []
