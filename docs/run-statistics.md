@@ -125,7 +125,7 @@ Add a new dated section with the tables and what changed; keep the older ones.
 
 ### Reading
 
-`4r02` (candidate-ranking) ran under orch 0.15.0, started right after the restart at 02:30 and merged into `develop` at about 09:50. Times from `orch metrics` and `runs.jsonl`.
+`4r02` (candidate-ranking) ran under orch 0.15.0, started right after the restart at 02:30 and merged into `develop` at 09:04. Times from `orch metrics` and `runs.jsonl`.
 
 - **28 work tickets, 67 runs, 1 h 46 min of agent time, 3 h 41 min of gate time, $35.00** (about $1.25 per ticket). 22/28 first time right, 3 rounds of requested changes, 2 send-backs, 1 tester-found defect (`4r02.55`).
 - **About 13 min of wall time per ticket** (5.9 h for 28 tickets), the same as `a2b`, `6in` and `aauo` and half of the 0.8–0.10 changes (about 26 min).
