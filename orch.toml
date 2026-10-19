@@ -191,6 +191,17 @@ tool = "claude-opus"
 prompt = "security-review.md"
 notes = "security-reviewer"
 
+[roles.rank]
+level = "repo"
+kind = "rank"
+tool = "claude-opus-readonly"
+prompt = "ranker.md"
+
+# Candidate ranking (orch candidates, ADR-0025): report only; rank on request.
+[candidates]
+role = "rank"
+autonomy = 0
+
 [roles.answer-opus]
 level = "repo"
 kind = "answer"
