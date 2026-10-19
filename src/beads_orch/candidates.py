@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from .approval import clean
-from .beads import bd_create, issue
+from .beads import bd_create, issue, label_add
 from .config import C, all_dbs
 from .flow import one_line
 from .util import log
@@ -27,6 +27,7 @@ MAX_PROPOSALS = 100
 MAX_IDS = 50
 MAX_PARTS = 10
 PART_TITLE_MAX = 72
+_BATCH_LABEL = re.compile(r"batch:[a-z0-9][a-z0-9-]{0,39}")
 CANDIDATES_MAX = 100
 TITLE_MAX = 200
 TEXT_MAX = 1200
@@ -405,6 +406,20 @@ def validate(res: object, inp: RankInput) -> tuple[Ranking | None, list[str]]:
         if p.get("target") in where:
             used.add(p["target"])
     return Ranking(batches, housekeeping, {x: where[x] for x in sorted(used)}), msgs
+
+
+def _add_label(db: str, tid: str, label: str) -> None:
+    """The only label write of this module: a batch label, never a role (ADR-0025 Decision 7)."""
+    if not _BATCH_LABEL.fullmatch(label):
+        raise ValueError(f"not a batch label: {label!r}")
+    label_add(db, tid, label)
+
+
+def _create_candidate(db: str, title: str, desc: str, prio: int, itype: str) -> str:
+    """The only create of a candidate: labelled openspec-candidate only, no parent."""
+    if not title or len(title) > PART_TITLE_MAX or not title.isprintable() or title[0] == "-":
+        raise ValueError(f"not a candidate title: {title!r}")
+    return bd_create(db, title, desc, [LABEL], prio, None, itype)
 
 
 def open_ticket(s: dict) -> tuple[str, str] | None:
