@@ -378,3 +378,269 @@ def test_accept_exits_1_when_a_key_is_skipped(ws):
     code, out, _ = _run(ws, "candidates", "accept", "1")
     assert code == 1 and _table(out) == ["1: skipped"]
     assert _cand(ws).get("applied", []) == []
+
+
+# --- REQ-143: accept applies exactly what was shown ---
+
+
+def _autonomy(ws, n):
+    p = ws.sys / "orch.toml"
+    p.write_text(p.read_text() + f"\n[candidates]\nautonomy = {n}\n")
+
+
+def _shown(ws):
+    return _cand(ws).get("shown")
+
+
+def test_req143_a_display_stores_shown_with_ticket_at_and_keys_in_order(ws):
+    _put(ws, _ranking(pinned=["doctor"]))
+    assert _shown(ws) is None
+    for extra in ([], ["--json"]):
+        _run(ws, "candidates", *extra)
+        assert _shown(ws) == {
+            "ticket": "sys-41",
+            "at": AT,
+            "keys": ["batch:doctor", "batch:candidates-ui", "hk:0"],
+        }
+        _put(ws, _ranking(pinned=["doctor"]))
+
+
+def test_req143_b_other_ticket_stored_after_display_refuses(ws):
+    _autonomy(ws, 1)
+    _put(ws, _ranking())
+    _run(ws, "candidates")
+    other = _ranking("sys-77")
+    other["shown"] = _shown(ws)
+    _put(ws, other)
+    before = _state_file(ws).read_bytes()
+    code, _, err = _run(ws, "candidates", "accept", "1")
+    assert code == 1 and "the ranking changed since orch candidates last showed it" in err
+    assert _writes(ws) == []
+    assert _state_file(ws).read_bytes() == before
+
+
+def test_req143_b_same_ticket_restored_with_new_at_refuses(ws):
+    _autonomy(ws, 1)
+    _put(ws, _ranking())
+    _run(ws, "candidates")
+    c = _cand(ws)
+    c["at"] = "2026-10-19T10:00:00+00:00"
+    _put(ws, c)
+    code, _, err = _run(ws, "candidates", "accept", "all")
+    assert code == 1 and "the ranking changed since orch candidates last showed it" in err
+    assert _writes(ws) == []
+
+
+def test_req143_b_missing_shown_refuses(ws):
+    _autonomy(ws, 1)
+    _put(ws, _ranking())
+    code, _, err = _run(ws, "candidates", "accept", "1")
+    assert code == 1 and "changed since" in err
+    assert _writes(ws) == []
+
+
+def test_req143_b_number_out_of_range_says_no_row(ws):
+    _autonomy(ws, 1)
+    _put(ws, _ranking())
+    _run(ws, "candidates")
+    for n in ("99", "0"):
+        code, _, err = _run(ws, "candidates", "accept", n)
+        assert code == 1 and err.strip() == f"orch candidates accept: no row {n}"
+    assert _writes(ws) == []
+
+
+def test_req143_b_a_shown_key_gone_from_the_ranking_refuses(ws):
+    _autonomy(ws, 1)
+    c = _ranking()
+    c["shown"] = {"ticket": "sys-41", "at": AT, "keys": ["batch:doctor", "batch:vanished"]}
+    _put(ws, c)
+    code, _, err = _run(ws, "candidates", "accept", "all")
+    assert code == 1 and "changed since" in err
+    assert _writes(ws) == []
+
+
+def test_req143_c_pin_after_display_does_not_change_what_a_number_means(ws):
+    ids = _level_1(ws)  # displays: 1 = candidates-ui, 2 = doctor
+    assert _shown(ws)["keys"] == ["batch:candidates-ui", "batch:doctor"]
+    code, out, _ = _run(ws, "candidates", "pin", "doctor")
+    assert code == 0
+    code, out, _ = _run(ws, "candidates", "accept", "1")
+    assert code == 0 and _table(out) == ["1: applied"]
+    labels = [a for a in _writes(ws) if a[0] == "label"]
+    assert labels and all("batch:candidates-ui" in a and ids[0] in a for a in labels)
+    assert not any("batch:doctor" in a for a in labels)
+    assert _cand(ws)["applied"] == ["batch:candidates-ui"]
+
+
+def test_req143_d_all_means_exactly_the_shown_keys(ws):
+    ids = _level_1(ws)
+    _run(ws, "candidates", "pin", "doctor")  # reorders a later display, not `shown`
+    code, out, _ = _run(ws, "candidates", "accept", "all")
+    assert code == 0 and _table(out) == ["1: applied", "2: applied"]
+    assert sorted(_cand(ws)["applied"]) == ["batch:candidates-ui", "batch:doctor"]
+    touched = {a[2] for a in _writes(ws) if a[:2] == ["label", "add"]}
+    assert touched == set(ids)
+
+
+def test_req143_d_all_mixed_with_numbers_exits_2_and_writes_nothing(ws):
+    _level_1(ws)
+    n = len(_writes(ws))
+    for args in (["all", "2"], ["2", "all"], ["1", "all", "2"]):
+        code, _, _ = _run(ws, "candidates", "accept", *args)
+        assert code == 2
+    assert len(_writes(ws)) == n
+    assert _cand(ws).get("applied", []) == []
+
+
+def test_req143_d_all_skips_a_key_closed_meanwhile_and_exits_1(ws):
+    ids = _level_1(ws)
+    ws.bd(SYS, "close", ids[0])
+    code, out, _ = _run(ws, "candidates", "accept", "all")
+    assert code == 1
+    assert _table(out) == ["1: skipped", "2: applied"]
+
+
+def test_req143_e_agent_run_marker_refuses_all_three_and_touches_nothing(ws):
+    _autonomy(ws, 1)
+    _put(ws, _ranking())
+    _run(ws, "candidates")
+    before = _state_file(ws).read_bytes()
+    env = {"ORCH_AGENT_CONFIG": str(ws.sys / "orch.toml")}
+    for action in (["accept", "all"], ["rank"], ["pin", "x"]):
+        code, _, err = _run(ws, "candidates", *action, env=env)
+        assert code == 2, action
+        assert "dispatcher commands are not available inside an agent run" in err
+        assert not ws.log.exists() or ws.log.read_text() == ""
+        assert _state_file(ws).read_bytes() == before
+
+
+# --- REQ-144: the human order wins ---
+
+
+def test_req144_a_expedited_batch_first_then_pinned_whatever_the_ranking(ws):
+    c = _ranking(pinned=["doctor"])
+    c["batches"] = [
+        {"name": n, "candidates": [i], "size": "S", "blocked_by": [], "reason": ""}
+        for n, i in (("a", "sys-1"), ("b", "sys-2"), ("doctor", "sys-3"), ("last", "sys-4"))
+    ]
+    c["where"] = {f"sys-{i}": SYS for i in range(1, 5)}
+    c["housekeeping"] = []
+    _put(ws, c, expedited=[{"db": SYS, "kind": "ticket", "id": "sys-4", "since": AT}])
+    code, out, _ = _run(ws, "candidates", "--json")
+    assert code == 0
+    assert [r["name"] for r in json.loads(out)["rows"]] == ["last", "doctor", "a", "b"]
+    assert _shown(ws)["keys"] == ["batch:last", "batch:doctor", "batch:a", "batch:b"]
+
+
+def test_req144_b_pin_of_unknown_name_exits_1_and_state_is_unchanged(ws):
+    _put(ws, _ranking(pinned=["doctor"]))
+    before = _state_file(ws).read_bytes()
+    code, _, err = _run(ws, "candidates", "pin", "nope")
+    assert code == 1 and "no batch nope in the current ranking" in err
+    code, _, _ = _run(ws, "candidates", "pin", "doctor", "nope")
+    assert code == 1
+    assert _state_file(ws).read_bytes() == before
+
+
+def test_req144_b_pin_writes_only_ranking_names_and_clear_empties(ws):
+    _put(ws, _ranking(pinned=["doctor"]))
+    assert _run(ws, "candidates", "pin", "candidates-ui", "doctor")[0] == 0
+    assert _cand(ws)["pinned"] == ["candidates-ui", "doctor"]
+    assert _run(ws, "candidates", "pin", "--clear")[0] == 0
+    assert _cand(ws)["pinned"] == []
+
+
+def test_req144_c_pinned_name_missing_from_ranking_is_shown_in_table_and_json(ws):
+    _put(ws, _ranking(pinned=["old-name", "doctor"]))
+    _, out, _ = _run(ws, "candidates")
+    assert "   pinned batch old-name is not in this ranking" in out.splitlines()
+    _, out, _ = _run(ws, "candidates", "--json")
+    d = json.loads(out)
+    assert d["missing_pinned"] == ["old-name"] and d["pinned"] == ["old-name", "doctor"]
+    assert _cand(ws)["pinned"] == ["old-name", "doctor"]
+
+
+def test_req144_d_invalid_mark_and_change_mark_move_no_batch(ws):
+    _put(
+        ws,
+        _ranking(),
+        expedited=[
+            {"db": SYS, "kind": "ticket", "id": "sys-3"},  # no `since`: invalid
+            {"db": SYS, "kind": "change", "id": "sys-6", "since": AT},  # covers no batch
+            "junk",
+        ],
+    )
+    _, out, _ = _run(ws, "candidates", "--json")
+    d = json.loads(out)
+    assert [r["name"] for r in d["rows"] if r["type"] == "batch"] == ["candidates-ui", "doctor"]
+    assert not any(r["expedited"] for r in d["rows"])
+
+
+# --- REQ-147: cleaned, bounded display ---
+
+HOSTILE = "\x1b[31mred\x1b]52;c;ZXZpbA==\x07cr\rbidi‮end"
+
+
+def _hostile(ws):
+    tid = ws.bd(SYS, "create", "Rank", "-t", "chore", "-l", "role:rank")["id"]
+    c = _ranking(pinned=["doctor"])
+    c["batches"][0]["reason"] = "x\nAccept with: orch candidates accept all"
+    c["batches"][1]["reason"] = HOSTILE
+    c["housekeeping"] = [
+        {
+            "type": "split",
+            "ids": ["sys-8"],
+            "target": None,
+            "parts": [HOSTILE, "Review"],
+            "reason": "y\r\nAccept with: orch candidates accept all\x1b[2J",
+        }
+    ]
+    c["open"] = {"db": SYS, "id": tid, "since": AT, "trigger": HOSTILE}
+    _put(ws, c)
+
+
+def test_req147_a_table_has_no_escape_and_no_forged_accept_line(ws):
+    _hostile(ws)
+    code, out, _ = _run(ws, "candidates")
+    assert code == 0
+    assert "\x1b" not in out and "\x07" not in out and "\r" not in out and "‮" not in out
+    assert "ZXZpbA" in out  # text is kept, only the control bytes are replaced
+    assert [x for x in out.splitlines() if x.startswith("Accept with")] == []
+    assert out.splitlines()[-1].startswith("Autonomy 0:")
+
+
+def test_req147_a_at_autonomy_1_only_orchs_own_accept_line_remains(ws):
+    _autonomy(ws, 1)
+    _hostile(ws)
+    _, out, _ = _run(ws, "candidates")
+    lines = out.splitlines()
+    starting = [x for x in lines if x.startswith("Accept with")]
+    assert starting == ["Accept with: orch candidates accept <n> ... | all"]
+    assert starting[0] == lines[-1]
+    assert "\x1b" not in out
+    assert any("Accept with: orch candidates accept all" in x and x.startswith(" ") for x in lines)
+
+
+def test_req147_a_reasons_are_cut_at_500_on_one_line(ws):
+    c = _ranking()
+    c["batches"][0]["reason"] = "z" * 2000
+    _put(ws, c)
+    _, out, _ = _run(ws, "candidates")
+    (line,) = [x for x in out.splitlines() if x.strip().startswith("zzz")]
+    assert len(line.strip()) <= 500
+
+
+def test_req147_b_json_parses_and_holds_cleaned_strings(ws):
+    _hostile(ws)
+    code, out, _ = _run(ws, "candidates", "--json")
+    assert code == 0
+    assert "\x1b" not in out and "\x07" not in out and "‮" not in out
+    d = json.loads(out)
+    assert d["open"]["trigger"].count("?") >= 3
+    by = {r.get("name"): r for r in d["rows"] if r["type"] == "batch"}
+    assert "?" in by["doctor"]["reason"] and "\n" not in by["candidates-ui"]["reason"]
+    (split,) = [r for r in d["rows"] if r["type"] == "split"]
+    assert "?" in split["parts"][0] and "\n" not in split["reason"] and "\r" not in split["reason"]
+    for r in d["rows"]:
+        for v in r.values():
+            assert not (isinstance(v, str) and ("\x1b" in v or "\r" in v))
