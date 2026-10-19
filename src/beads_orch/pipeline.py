@@ -645,7 +645,7 @@ def hold_text(
     return text
 
 
-CANDIDATES_LINE_RE = re.compile(r"^Candidates:\s*(?P<ids>.+)$", re.MULTILINE)
+CANDIDATES_LINE_RE = re.compile(r"^Candidates:[ \t]*(?P<ids>[^\n]+)$", re.MULTILINE)
 CANDIDATES_MAX = 50
 
 

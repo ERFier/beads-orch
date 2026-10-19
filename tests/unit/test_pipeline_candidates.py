@@ -48,3 +48,15 @@ def test_long_dropped_part_is_cut():
 @pytest.mark.req("REQ-157")
 def test_no_line_is_empty():
     assert pipeline.parse_candidates_line("nothing here\n") == ([], [])
+
+
+@pytest.mark.req("REQ-157")
+def test_empty_line_does_not_capture_next_line():
+    text = "Candidates:\nOut of scope: beads-orch-b3d\n"
+    assert pipeline.parse_candidates_line(text) == ([], [])
+
+
+@pytest.mark.req("REQ-157")
+def test_whitespace_only_value_does_not_capture_prose():
+    text = "Candidates:   \n\nbeads-orch-b3d is out of scope\n"
+    assert pipeline.parse_candidates_line(text) == ([], [])
