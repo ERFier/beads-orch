@@ -11,10 +11,12 @@ import json
 import os
 import re
 import string
+import tomllib
 import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import PurePosixPath
 
 from . import config, hooks
 from .agents import install_fingerprint
@@ -955,6 +957,74 @@ def _command(ctx: StepContext) -> Outcome:
     if run.rc == 0:
         return Outcome("done", "", "", cmd, 0)
     return Outcome("fail", f"{step} exited {run.rc}", run.output, cmd, run.rc)
+
+
+_RELEASE_TAG_RE = re.compile(r"v(\d+)\.(\d+)\.(\d+)")
+_FRAGMENT_SUFFIXES = (".md", ".rst", ".txt")
+_MINOR_TYPES = ("added", "changed", "removed")
+
+
+def _towncrier_table(text: str | None) -> dict | None:
+    if text is None:
+        return None
+    tool = tomllib.loads(text).get("tool")
+    table = tool.get("towncrier") if isinstance(tool, dict) else None
+    return table if isinstance(table, dict) else None
+
+
+def fragment_dir(pyproject: str | None, towncrier_toml: str | None) -> str:
+    """The towncrier fragment directory (ADR-0026 Decision 6, Step 1, rule 1)."""
+    tables = [
+        t for t in (_towncrier_table(pyproject), _towncrier_table(towncrier_toml)) if t is not None
+    ]
+    if not tables:
+        raise ValueError(
+            "release needs a towncrier configuration (pyproject.toml or towncrier.toml)"
+        )
+    d = next((t["directory"] for t in tables if "directory" in t), "changelog.d")
+    if (
+        not isinstance(d, str)
+        or not d
+        or d.startswith(("-", "/"))
+        or ".." in PurePosixPath(d).parts
+    ):
+        raise ValueError(f"bad towncrier directory {d!r}")
+    return d
+
+
+def fragment_types(names: list[str]) -> list[str]:
+    """The fragment types of the file names in the fragment directory (rule 2)."""
+    types = []
+    for name in names:
+        if name.startswith(".") or name.startswith("README"):
+            continue
+        for suffix in _FRAGMENT_SUFFIXES:
+            if name.endswith(suffix):
+                name = name[: -len(suffix)]
+                break
+        parts = name.split(".")
+        types.append(parts[-2] if parts[-1].isdigit() and len(parts) > 1 else parts[-1])
+    return types
+
+
+def last_release(tags: list[str]) -> tuple[int, int, int] | None:
+    """The highest `vX.Y.Z` tag as integers; pre-release tags do not count (rule 3)."""
+    found = []
+    for tag in tags:
+        m = _RELEASE_TAG_RE.fullmatch(tag)
+        if m:
+            found.append((int(m[1]), int(m[2]), int(m[3])))
+    return max(found, default=None)
+
+
+def next_version(prev: tuple[int, int, int], types: list[str]) -> str:
+    """The bump (rule 4): minor for added/changed/removed, else patch; never major."""
+    if not types:
+        raise ValueError("no changelog fragment")
+    major, minor, patch = prev
+    if any(t in _MINOR_TYPES for t in types):
+        return f"{major}.{minor + 1}.0"
+    return f"{major}.{minor}.{patch + 1}"
 
 
 hooks.step_kind("command:", builtin=True)(_command)
