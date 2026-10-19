@@ -462,3 +462,23 @@ def test_templates_offer_integration_branches(tmp_path, monkeypatch, workspace):
         encoding="utf-8",
     )
     Config().load(path)
+
+
+@pytest.mark.parametrize("workspace", [False, True])
+def test_templates_rank_role_and_commented_candidates(tmp_path, monkeypatch, workspace):
+    if not workspace:
+        _make_single_repo(tmp_path)
+    _run_init(monkeypatch, tmp_path, workspace=workspace)
+    path = tmp_path / "orch.toml"
+    text = path.read_text(encoding="utf-8")
+    config = Config()
+    config.load(path)
+    assert config.roles["rank"] == {
+        "level": "system" if workspace else "repo",
+        "kind": "rank",
+        "tool": "claude-opus-readonly",
+        "prompt": "ranker.md",
+    }
+    assert "candidates" not in config.raw
+    assert "# [candidates]" in text
+    assert "# autonomy = 0" in text
