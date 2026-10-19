@@ -1,1 +1,0 @@
-`require_approval = "policy"` decides per merge from rules and a risk score, shows the score in `orch status`, `orch pending` and the notification, and an optional `summary` role writes a review summary for merges that need a human. Policy labels orch has seen on a ticket keep counting after they are removed in Beads and show as `label:<name> (seen)` until `orch approve`.
