@@ -678,3 +678,22 @@ def test_req153_f_resume_rechecks_the_commit_diff(env):
     e = run(env, release={"version": "0.17.0", "branch": "chore/release-0.17.0", "commit": bad})
     held(e, "release commit changes src/evil.py outside the changelog")
     assert env.moves == []
+
+
+@pytest.mark.req("REQ-150")
+@pytest.mark.parametrize("printed", ["0.17.0\\n$(id)", "v0.17.0", "0.17.0; id", "1.2"])
+def test_req150_e_only_a_fullmatched_version_is_used_from_version_command(env, printed):
+    env.cfg["version_command"] = f"printf '{printed}'"
+    e = run(env)
+    held(e, "version_command printed no X.Y.Z version")
+    assert env.moves == [] and git(env.repo, "tag", "-l") == "v0.16.0"
+    assert not e.get("version") and not e.get("tag")
+
+
+@pytest.mark.req("REQ-150")
+def test_req150_f_towncrier_call_is_built_only_from_version_and_date(env):
+    import re
+
+    run(env)
+    [cmd] = [j["command"] for j in env.journal if (j.get("command") or "").startswith("towncrier")]
+    assert re.fullmatch(r"towncrier build --yes --version 0\.17\.0 --date \d{4}-\d\d-\d\d", cmd)
