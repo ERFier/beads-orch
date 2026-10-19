@@ -589,6 +589,23 @@ def request(s: dict, trigger: str, now: datetime) -> tuple[bool, str, str]:
     return True, C.system, tid
 
 
+def due(e: dict, cfg: dict, done_keys: list[str], now: datetime) -> tuple[str | None, list[str]]:
+    """(trigger text or None, the new done_seen); pure (ADR-0025 Decision 9)."""
+    seen = e.get("done_seen")
+    new_seen = sorted(done_keys)
+    new = [] if seen is None else sorted(set(done_keys) - set(seen))
+    if cfg.get("on_change_merged") and new:
+        names = [one_line(k.rsplit("/", 1)[-1], 80) for k in new[:5]]
+        text = ", ".join(names) + (f" and {len(new) - 5} more" if len(new) > 5 else "")
+        return f"change finished: {text}", new_seen
+    hours = cfg.get("every_h")
+    if hours:
+        times = [t for t in (_parse_time(e.get("at")), _parse_time(e.get("requested_at"))) if t]
+        if not times or now - max(times) >= timedelta(hours=hours):
+            return f"every_h: the last ranking is older than {hours} h", new_seen
+    return None, new_seen
+
+
 class CandidatesError(RuntimeError):
     """The ranking input could not be built."""
 

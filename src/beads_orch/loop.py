@@ -13,7 +13,14 @@ import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 
-from . import approval, archive, flow, kinds, specs  # noqa: F401 - register the built-in kinds
+from . import (  # noqa: F401 - register the built-in kinds
+    approval,
+    archive,
+    candidates,
+    flow,
+    kinds,
+    specs,
+)
 from .agents import InstallChanged, write_agent_wrapper
 from .beads import (
     HOLD_LABELS,
@@ -416,6 +423,31 @@ def next_ticket(
     return None, None, None
 
 
+def _rank_triggers(s, now):
+    """Create one ranking ticket when a trigger is due; never stops the loop (ADR-0025 D9)."""
+    try:
+        e = candidates.entry(s)
+        done_keys = sorted(k for k, r in (s.get("specs") or {}).items() if r.get("done") is True)
+        reason, seen = candidates.due(e, C.candidates, done_keys, now)
+        changed = seen != e["done_seen"]
+        if changed:
+            if not isinstance(s.get("candidates"), dict):
+                s["candidates"] = {}
+            s["candidates"]["v"] = 1
+            s["candidates"]["done_seen"] = seen
+        try:
+            if reason:
+                made, _db, tid = candidates.request(s, reason, now)
+                changed = True
+                if made:
+                    log(f"candidates: ranking ticket {tid} created ({reason})")
+        finally:
+            if changed:
+                save_state(s)
+    except Exception as ex:  # noqa: BLE001 - a trigger must never stop the loop
+        log(f"candidates: trigger failed: {type(ex).__name__}")
+
+
 def _summarize_waiting(s, stop, halt=None):
     """Run the review summary once for each unit that waits for approval (ADR-0024 Decision 4)."""
     for k in sorted(s.get("tickets") or {}):
@@ -569,6 +601,8 @@ def run(once=False, max_tickets=None):
             _summarize_waiting(
                 s, lambda: stop_requested[0], lambda: stop_requested.__setitem__(0, True)
             )
+            if not stop_requested[0]:
+                _rank_triggers(s, now)
             ready_by_db = read_ready()
             notify_human_tasks(s, ready_by_db)
             save_state(s)
