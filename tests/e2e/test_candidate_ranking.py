@@ -347,3 +347,57 @@ def test_req147_d_close_reason_holds_only_counts_not_agent_text(workspace, monke
     assert t["status"] == "closed"
     assert "Ranked: 1 batches, 1 housekeeping proposals" in json.dumps(t)
     assert "rank done" not in json.dumps(t)
+
+
+def _level_run(workspace, monkeypatch, tmp_path, autonomy):
+    bdlog = tmp_path / "bd.log"
+    ws = workspace(extra_roles=RANK_ROLE + CANDIDATES_CFG.format(n=autonomy))
+    for title in ("First candidate", "Second candidate", "Third candidate"):
+        ws.bd(SYS, "create", title, "-t", "task", "-l", "openspec-candidate")
+    c1, c2, c3 = _candidate_ids(ws)
+    f = tmp_path / "res.json"
+    f.write_text(
+        json.dumps(
+            {
+                "status": "done",
+                "summary": "ranked",
+                "batches": [{"name": "first", "candidates": [c1], "size": "S", "reason": "r"}],
+                "housekeeping": [
+                    {"type": "link", "ids": [c1, c2], "reason": "related"},
+                    {"type": "close", "ids": [c3], "target": "t-1", "reason": "dup"},
+                ],
+            }
+        )
+    )
+    monkeypatch.setenv("FAKE_RANK_RESULT", str(f))
+    monkeypatch.setenv("FAKE_BD_LOG", str(bdlog))
+    tid = _rank_ticket(ws)
+    ws.orch("run", "--once")
+    assert ws.issues(SYS)[tid]["status"] == "closed"
+    calls = [c["argv"] for c in _logged(bdlog)]
+    reads = {"list", "show", "ready", "version", "comments", "memories", "config", "blocked"}
+    return (
+        ws,
+        (c1, c2, c3),
+        [a for a in calls if a and a[0] not in reads | {"create"} and tid not in a],
+    )
+
+
+def test_level_2_applies_batch_labels_and_links_but_not_close(workspace, monkeypatch, tmp_path):
+    ws, (c1, c2, c3), writes = _level_run(workspace, monkeypatch, tmp_path, 2)
+    assert writes, "level 2 wrote nothing"
+    for a in writes:
+        assert a[0] in ("label", "dep"), a
+        assert any(x in (c1, c2) for x in a), a
+        assert c3 not in a, a
+    assert any(a[:2] == ["label", "add"] and "batch:first" in a and c1 in a for a in writes)
+    assert any(a[0] == "dep" and "related" in a for a in writes)
+    assert ws.issues(SYS)[c3]["status"] == "open"
+    c = _state(ws)["candidates"]
+    assert sorted(c["applied"]) == ["batch:first", "hk:0"]
+
+
+def test_level_1_writes_nothing_to_candidates_after_the_ranking(workspace, monkeypatch, tmp_path):
+    ws, cands, writes = _level_run(workspace, monkeypatch, tmp_path, 1)
+    assert not [a for a in writes if any(x in cands for x in a)], writes
+    assert _state(ws)["candidates"].get("applied", []) == []

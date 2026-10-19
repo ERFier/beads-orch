@@ -279,10 +279,6 @@ def test_accept_refusals(ws):
     assert code == 2
     code, _, err = _run(ws, "candidates", "accept", "x")
     assert code == 2
-    code, _, err = _run(ws, "candidates", "accept", "1", "1", "3")
-    assert code == 1 and "not available yet" in err
-    code, _, err = _run(ws, "candidates", "accept", "all")
-    assert code == 1 and "not available yet" in err
     # a ranking stored after the display, and one that dropped a shown key
     c = _cand(ws)
     c["at"] = "2026-10-20T00:00:00+00:00"
@@ -325,3 +321,60 @@ def test_agent_run_may_show_the_ranking(ws):
     _put(ws, _ranking())
     code, out, _ = _run(ws, "candidates", env={"ORCH_AGENT_CONFIG": str(ws.sys / "orch.toml")})
     assert code == 0 and "Candidate ranking of" in out
+
+
+def _table(out):
+    return [x for x in out.splitlines() if not x.startswith("[orch ")]
+
+
+def _writes(ws):
+    if not ws.log.exists():
+        return []
+    rows = [json.loads(x)["argv"] for x in ws.log.read_text().splitlines()]
+    return [a for a in rows if a and a[0] in ("label", "dep", "close", "create", "update")]
+
+
+def _level_1(ws):
+    ws.sys.joinpath("orch.toml").write_text(
+        ws.sys.joinpath("orch.toml").read_text() + "\n[candidates]\nautonomy = 1\n"
+    )
+    for _ in range(3):
+        ws.bd(SYS, "create", "cand", "-t", "task", "-l", "openspec-candidate")
+    ids = sorted(ws.issues(SYS))
+    r = _ranking()
+    r["where"] = {i: SYS for i in ids}
+    r["batches"][0]["candidates"] = [ids[0]]
+    r["batches"][1]["candidates"] = ids[1:]
+    r["housekeeping"] = []
+    _put(ws, r)
+    _run(ws, "candidates")
+    return ids
+
+
+def test_accept_applies_only_the_chosen_row_and_not_twice(ws):
+    ids = _level_1(ws)
+    code, out, _ = _run(ws, "candidates", "accept", "1")
+    assert code == 0 and _table(out) == ["1: applied"]
+    labels = [a for a in _writes(ws) if a[0] == "label"]
+    assert labels and all("batch:candidates-ui" in a and ids[0] in a for a in labels)
+    n = len(_writes(ws))
+    code, out, _ = _run(ws, "candidates", "accept", "1")
+    assert code == 0 and _table(out) == ["1: already applied"]
+    assert len(_writes(ws)) == n
+
+
+def test_accept_all_applies_exactly_the_shown_keys(ws):
+    ids = _level_1(ws)
+    code, out, _ = _run(ws, "candidates", "accept", "all")
+    assert code == 0 and _table(out) == ["1: applied", "2: applied"]
+    labelled = {a[-2] if a[-1].startswith("batch:") else a[2] for a in _writes(ws)}
+    assert {a for a in labelled if a in ids} == set(ids)
+    assert sorted(_cand(ws)["applied"]) == ["batch:candidates-ui", "batch:doctor"]
+
+
+def test_accept_exits_1_when_a_key_is_skipped(ws):
+    ids = _level_1(ws)
+    ws.bd(SYS, "close", ids[0])
+    code, out, _ = _run(ws, "candidates", "accept", "1")
+    assert code == 1 and _table(out) == ["1: skipped"]
+    assert _cand(ws).get("applied", []) == []

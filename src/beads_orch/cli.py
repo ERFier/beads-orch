@@ -1118,14 +1118,18 @@ def _candidates_accept(a) -> int:
     if items != ["all"] and not all(i.isascii() and i.isdigit() for i in items):
         print("orch candidates accept: give row numbers or all", file=sys.stderr)
         return 2
-    _keys, refusal = candidates.accept_keys(
-        candidates.entry(load_state()), C.candidates["autonomy"], items
-    )
+    s = load_state()
+    keys, refusal = candidates.accept_keys(candidates.entry(s), C.candidates["autonomy"], items)
     if refusal:
         print(refusal, file=sys.stderr)
         return 1
-    print("orch candidates accept: not available yet", file=sys.stderr)
-    return 1
+    shown = candidates.entry(s)["shown"]["keys"]
+    result = candidates.apply(s, keys, stale=items == ["all"], path="accept")
+    bad = False
+    for k, outcome in result:
+        print(f"{shown.index(k) + 1}: {outcome}")
+        bad = bad or outcome == "skipped" or outcome.startswith("failed")
+    return 1 if bad else 0
 
 
 def cmd_candidates(a) -> None:
