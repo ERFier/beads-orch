@@ -499,6 +499,8 @@ def _merge_pending_ready(s):
             if not has_label(db, x, "ready-to-merge"):
                 continue
             tid = x["id"]
+            if approval.forced(s, db, tid):
+                continue
             target = ticket_base(db, x, s)
             on_base = target == base_of(db)
             if on_base and mode is True:

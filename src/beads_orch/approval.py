@@ -508,6 +508,14 @@ def _valid(e: object) -> bool:
     )
 
 
+def forced(s: dict, db: str, tid: str) -> str | None:
+    """The ticket entry's `human_approval` (a pipeline hold) when it is a non-empty str."""
+    tickets = s.get("tickets")
+    e = tickets.get(key(db, tid)) if isinstance(tickets, dict) else None
+    v = e.get("human_approval") if isinstance(e, dict) else None
+    return v if isinstance(v, str) and v else None
+
+
 def stored(s: dict, db: str, tid: str) -> dict | None:
     """The unit's stored decision entry if it has the shape of ADR-0024 Decision 6, else None."""
     tickets = s.get("tickets")
