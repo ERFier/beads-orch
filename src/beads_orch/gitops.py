@@ -1044,7 +1044,7 @@ def summary_worktree(db: str, unit: approval.Unit, tip: str) -> Iterator[Path]:
     rp = repo_path(db)
     root = C.wt_root / db
     path = root / ("_summary-" + slug(unit.id))
-    if not path.resolve().is_relative_to(root.resolve()):
+    if path.parent.resolve() != root.resolve():
         raise ValueError(f"Summary worktree escapes {root}: {path}")
 
     def remove() -> None:
@@ -1273,7 +1273,7 @@ def _change_worktree(db: str, name: str) -> Path:
     """Temporary integration worktree, confined to this repo's worktree directory."""
     root = C.wt_root / db
     path = root / ("_change-" + name.replace("/", "-"))
-    if not path.resolve().is_relative_to(root.resolve()):
+    if path.parent.resolve() != root.resolve():
         raise ValueError(f"Integration worktree escapes {root}: {path}")
     return path
 
