@@ -6,6 +6,22 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.15.0] - 2026-10-19
+
+### Added
+
+- `require_approval = "policy"` decides per merge from rules and a risk score, shows the score in `orch status`, `orch pending` and the notification, and an optional `summary` role writes a review summary for merges that need a human. Policy labels orch has seen on a ticket keep counting after they are removed in Beads and show as `label:<name> (seen)` until `orch approve`.
+
+### Changed
+
+- `[repos.<db>] require_approval` now accepts only `true`, `false` or `"policy"`; other values such as `1`, `"yes"` or `0` stop the configuration from loading with a message naming the key — write `true` or `false` instead.
+
+### Fixed
+
+- A review summary no longer moves or creates branches in the repository, and a summary that is not text now fails as "no valid result".
+- The throwaway summary clone no longer fails when a leftover symlink sits at its path; the symlink is removed and the summary run goes on.
+
+
 ## [0.14.0] - 2026-10-18
 
 ### Added
