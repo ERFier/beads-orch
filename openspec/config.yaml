@@ -1,32 +1,48 @@
 schema: spec-driven
 
-# Project context (optional)
-# Add only constraints that should guide OpenSpec artifacts and workflows.
-# Include constraints an agent cannot infer by reading the code.
-# Keep general project documentation and discoverable codebase facts out.
-# Example:
-#   context: |
-#     Designs and tasks must cover Windows, macOS, and Linux
-#     Write all artifacts in Spanish
+# Project context for OpenSpec artifacts (orch's own conventions; see AGENTS.md).
+context: |
+  This repo is beads-orch: a Python (>= 3.11) package `orch` with no runtime
+  dependencies (ADR-0004). It is developed with its own workflow: OpenSpec
+  changes are planned into Beads tickets by `orch plan --change <name>`,
+  built by agents in worktrees, gated, reviewed and merged by orch.
+  Read AGENTS.md, docs/architecture.md, docs/extending.md, docs/adr/ and
+  docs/security/ before planning; follow their rules, do not restate them.
+  - Write a change on a docs/ branch off develop and merge it with --no-ff.
+    Never run /opsx:apply or /opsx:archive: orch plans the tasks into
+    tickets, applies them through agents and archives the change itself.
+  - A change takes candidates (Beads tickets labelled openspec-candidate);
+    name their ids in the proposal ("This change takes the candidates ...").
+  - Each change records its decisions in one new ADR (next free number in
+    docs/adr/) plus a line in docs/decisions.md.
+  - Backwards compatibility of orch.toml, state.json and the result-file
+    fields matters to every workspace; a breaking change needs an ADR and a
+    changed/removed changelog fragment.
+  - Agent output, ticket text and candidate text are untrusted data; only a
+    ticket's TEST: line is ever executed (security model in
+    docs/architecture.md).
+  - Tests are offline (fakes in tests/fakes/), live in tests/unit,
+    tests/integration or tests/e2e (ADR-0020), and never assert wall-clock
+    time or tight CPU budgets; timing claims use growth ratios or counts.
 
-# Per-artifact rules (optional)
-# Add custom rules for specific artifacts.
-# Example:
-#   rules:
-#     proposal:
-#       - Keep proposals under 500 words
-#       - Always state what is out of scope
-#     tasks:
-#       - Break tasks into chunks of max 2 hours
-
-# Per-operation guidance (optional)
-# Add advisory guidance for how apply and archive work should be conducted.
-# This is separate from artifact rules above.
-# Example:
-#   operations:
-#     apply:
-#       guidance:
-#         - Keep test summaries concise
-#     archive:
-#       guidance:
-#         - Summarize the archive outcome before finishing
+rules:
+  proposal:
+    - Start "Why" with observed facts (dates, ticket ids, measured numbers).
+    - Name the candidate ids the change takes and what stays out of scope.
+    - List orch.toml keys, state fields and CLI commands the change adds.
+  specs:
+    - Keep each requirement under 500 characters (openspec validate --strict).
+    - A MODIFIED requirement repeats every scenario of the current spec,
+      keeping their names.
+    - Scenarios state observable behaviour, never wall-clock durations.
+  design:
+    - Number the decisions; each names the rejected alternative.
+    - Say which existing invariant (no push, branch moves only through
+      merge_into, hooks never stop the loop) the change touches and how.
+  tasks:
+    - Start with "1. Decision record" (the ADR) and end with an
+      integration task that runs the merge gate and
+      openspec validate <change> --strict.
+    - Every task says how it is verified, with the test tier.
+    - End with a "Workflow follow-up" section of plain bullets (candidates to
+      close, orch.toml changes for this repo, checks after release).
