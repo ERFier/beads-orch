@@ -10,6 +10,7 @@ import hashlib
 import json
 import re
 import subprocess
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import PurePosixPath
@@ -157,6 +158,9 @@ class Inputs:
     review_rounds: int  # sum over unit.tickets
     sendbacks: int  # sum over unit.tickets
     flaky: bool  # any flaky_gates > 0 over unit.tickets
+    seen_only: frozenset[str] = frozenset()  # seen names that no unit ticket carries in Beads now
+    # (ticket, its sorted policy labels in Beads now), tickets without any omitted
+    observed: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -239,6 +243,31 @@ def _count(entry: dict, name: str) -> int:
     return v if isinstance(v, int) and not isinstance(v, bool) and v > 0 else 0
 
 
+def _seen(entry: object) -> frozenset[str]:
+    """The policy labels recorded for a ticket; any invalid value reads as empty."""
+    v = entry.get("policy_labels_seen") if isinstance(entry, dict) else None
+    if isinstance(v, list) and all(isinstance(n, str) for n in v):
+        return frozenset(v)
+    return frozenset()
+
+
+def note_seen(s: dict, db: str, tid: str, names: Iterable[str]) -> bool:
+    """Add the configured policy labels among `names` to the ticket's policy_labels_seen."""
+    if mode(db) != "policy":
+        return False
+    wanted = set(names) & set(policy(db).labels)
+    if not wanted:
+        return False
+    tickets = s.get("tickets")
+    old = tickets.get(key(db, tid)) if isinstance(tickets, dict) else None
+    entry = tstate(s, db, tid)
+    new = sorted(_seen(old) | wanted)
+    if entry.get("policy_labels_seen") == new:
+        return False
+    entry["policy_labels_seen"] = new
+    return True
+
+
 def _git_out(db: str, reason: str, *args: str) -> str:
     try:
         r = git(*args, cwd=repo_path(db), check=False, timeout=GIT_TIMEOUT)
@@ -282,6 +311,7 @@ def inputs(db: str, unit: Unit, s: dict) -> Inputs:
             tip,
         )
     )
+    per: dict[str, set[str]] = {}
     try:
         if unit.kind == "ticket":
             d = bd(db, "show", unit.id, js=True)
@@ -289,13 +319,16 @@ def inputs(db: str, unit: Unit, s: dict) -> Inputs:
                 d = d[0] if d else None
             if not isinstance(d, dict):
                 raise RuntimeError("bd show returned no issue")
-            names = set(labels(d))
+            per[unit.id] = {n for n in labels(d) if isinstance(n, str)}
         else:
             ids = set(unit.tickets)
             rows = [r for r in all_issues(db) if r.get("id") in ids]
             if {r.get("id") for r in rows} != ids:
                 raise RuntimeError("bd list --all lacks a ticket of the unit")
-            names = {n for row in rows for n in labels(row)}
+            for row in rows:
+                per.setdefault(row["id"], set()).update(
+                    n for n in labels(row) if isinstance(n, str)
+                )
     except (
         OSError,
         subprocess.TimeoutExpired,
@@ -306,17 +339,26 @@ def inputs(db: str, unit: Unit, s: dict) -> Inputs:
         raise InputsError("bd failed") from None
     tickets = s.get("tickets")
     entries = []
+    seen_names: set[str] = set()
     for tid in unit.tickets:
         e = tickets.get(key(db, tid)) if isinstance(tickets, dict) else None
         entries.append(e if isinstance(e, dict) else {})
+        seen_names |= _seen(e)
+    beads_names = set().union(*per.values())
+    wanted = set(policy(db).labels)
+    observed = tuple(
+        (t, names) for t in unit.tickets if (names := tuple(sorted(per.get(t, set()) & wanted)))
+    )
     return Inputs(
         tip=tip,
         merge_base=merge_base,
-        labels=frozenset(n for n in names if isinstance(n, str)),
+        labels=frozenset(beads_names | seen_names),
         files=files,
         review_rounds=sum(_count(e, "review_rounds") for e in entries),
         sendbacks=sum(_count(e, "sendbacks") for e in entries),
         flaky=any(_count(e, "flaky_gates") > 0 for e in entries),
+        seen_only=frozenset(seen_names - beads_names),
+        observed=observed,
     )
 
 
@@ -387,7 +429,9 @@ def decide(inputs: Inputs, cfg: Policy) -> Decision:
     total = sum(f.lines for f in inputs.files)
     rules: list[str] = []
     matched_labels = sorted(n for n in set(cfg.labels) if n in inputs.labels)
-    rules += [f"label:{n}" for n in matched_labels]
+    rules += [
+        f"label:{n} (seen)" if n in inputs.seen_only else f"label:{n}" for n in matched_labels
+    ]
     matched_patterns = [p for p in cfg.paths if any(fnmatch.fnmatchcase(path, p) for path in paths)]
     rules += [f"path:{p}" for p in matched_patterns]
     if total > cfg.max_diff_lines:
@@ -535,6 +579,8 @@ def evaluate(db: str, unit: Unit, s: dict, *, sticky: bool = False) -> tuple[Dec
             return d, False
         tstate(s, db, unit.id)["approval"] = _to_entry(d, fingerprint(tip, cfg))
         return d, True
+    for t, names in inp.observed:
+        note_seen(s, db, t, names)
     fp = fingerprint(tip, cfg)
     same = bool(entry) and entry["human"] is False and not d.human and entry["score"] == d.score
     if not same or entry["fingerprint"] != fp:
