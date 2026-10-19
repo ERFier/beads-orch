@@ -473,3 +473,69 @@ def test_a_failing_create_does_not_stop_the_pass_or_repeat(workspace, monkeypatc
     monkeypatch.delenv("FAKE_BD_FAIL")
     ws.orch("run", "--once")
     assert _ranking_tickets(ws) == []
+
+
+# ---- REQ-145 (a), (c), (e) ----
+
+
+def _bd_creates(log):
+    return [r["argv"] for r in _logged(log) if r["argv"][0] == "create"]
+
+
+def test_req145_a_rank_twice_creates_one_ticket_labelled_role_rank_only(
+    workspace, monkeypatch, tmp_path
+):
+    ws = workspace(extra_roles=RANK_ROLE + '\n[candidates]\nrole = "rank"\n')
+    log = tmp_path / "bd.log"
+    monkeypatch.setenv("FAKE_BD_LOG", str(log))
+    first = ws.orch("candidates", "rank")
+    second = ws.orch("candidates", "rank")
+    assert "Created ranking ticket" in first
+    assert "already open; no second one created" in second
+    creates = _bd_creates(log)
+    assert len(creates) == 1
+    assert creates[0].count("-l") == 1 and creates[0][creates[0].index("-l") + 1] == "role:rank"
+    assert "--parent" not in creates[0]
+    assert len(_ranking_tickets(ws)) == 1
+
+
+def test_req145_a_a_failing_show_makes_rank_create_nothing(workspace, monkeypatch, tmp_path):
+    ws = workspace(extra_roles=RANK_ROLE + '\n[candidates]\nrole = "rank"\n')
+    log = tmp_path / "bd.log"
+    ws.orch("candidates", "rank")
+    monkeypatch.setenv("FAKE_BD_LOG", str(log))
+    monkeypatch.setenv("FAKE_BD_FAIL", "show")
+    out = ws.orch("candidates", "rank", check=False)
+    assert not log.exists() or _bd_creates(log) == []
+    assert len(_ranking_tickets(ws)) == 1
+    assert "Created ranking ticket" not in out
+
+
+def test_req145_c_a_failing_create_continues_the_pass_and_still_dispatches(workspace, monkeypatch):
+    ws = _trigger_ws(workspace, "every_h = 24", {})
+    work = ws.bd(SYS, "create", "Rank", "-t", "chore", "-l", "role:rank")["id"]
+    monkeypatch.setenv("FAKE_BD_FAIL", "create")
+    out = ws.orch("run", "--once")
+    assert "candidates: trigger failed:" in out
+    assert len(_runs(ws)) == 1 and _runs(ws)[0]["ticket"] == work
+
+
+def test_req145_e_a_failed_ranking_keeps_triggers_off_for_three_passes(workspace, monkeypatch):
+    old = "2026-01-01T00:00:00Z"
+    ws = _trigger_ws(workspace, "every_h = 1", {"candidates": {"v": 1, "at": old}})
+    monkeypatch.setenv("FAKE_RANK_FAIL", "1")
+    ws.orch("run", "--once")  # the trigger creates the ticket, its run fails
+    (first,) = _ranking_tickets(ws)
+    assert "needs-human" in ws.issues(SYS)[first]["labels"]
+    assert ws.issues(SYS)[first]["status"] == "open"
+    st = _state(ws)
+    st["candidates"]["at"] = old
+    st["candidates"]["requested_at"] = old
+    (ws.sys / ".orchestra" / "state.json").write_text(json.dumps(st))
+    monkeypatch.delenv("FAKE_RANK_FAIL")
+    runs = len(_runs(ws))
+    for _ in range(3):
+        ws.orch("run", "--once")
+    assert _ranking_tickets(ws) == [first]
+    assert len(_runs(ws)) == runs
+    assert "needs-human" in ws.issues(SYS)[first]["labels"]
