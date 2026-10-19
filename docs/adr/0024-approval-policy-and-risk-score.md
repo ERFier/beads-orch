@@ -1,6 +1,6 @@
 # ADR-0024: Approval policy, risk score and the review summary
 
-Status: Accepted · Date: 2026-10-18 · Amended: 2026-10-18 (sticky policy labels, the decided head; see the Amendment section at the end) · Builds on ADR-0004 (stdlib-only runtime package), ADR-0013 (gate reuse, rerun, flaky records), ADR-0015/ADR-0016 (strategies, failure classes, tool lists), ADR-0018 (send-backs), ADR-0019 (integration branches, change merge, `merge_into`), ADR-0022 (run journal)
+Status: Accepted · Date: 2026-10-18 · Amended: 2026-10-18 (sticky policy labels, the decided head; see the Amendment section at the end), 2026-10-18 (the summary run's checkout is a throwaway clone, Decision 4 step 2) · Builds on ADR-0004 (stdlib-only runtime package), ADR-0013 (gate reuse, rerun, flaky records), ADR-0015/ADR-0016 (strategies, failure classes, tool lists), ADR-0018 (send-backs), ADR-0019 (integration branches, change merge, `merge_into`), ADR-0022 (run journal)
 
 ## Context
 
@@ -349,7 +349,15 @@ Running the summary inside `merge_or_hold` would lengthen the review processor's
 **The run** (`kinds.summarize(db: str, tid: str, s: dict) -> None`):
 
 1. **Tool:** `tool = pick_tool(s, db, tid, rc)`. With `None` (every provider paused), it records `skipped`, reason `no available tool (provider paused)`, and notifies. The summary does not wait for a pause, so the human is not held up.
-2. **Worktree:** `gitops.summary_worktree(db, unit, tip)`, a context manager (new). It yields a detached worktree of the commit `tip` at `C.wt_root / db / ("_summary-" + slug(tid))`, with the same confinement check as `_change_worktree`. It removes the worktree (`git worktree remove --force`, then `prune`) in `finally`. The same applies to tickets and changes. The ticket's own worktree is never touched, and anything the agent writes is discarded.
+2. **Checkout:** `gitops.summary_worktree(db, unit, tip)`, a context manager (new; the name is kept although it yields a clone). It yields a detached throwaway clone of the commit `tip` at `C.wt_root / db / ("_summary-" + slug(tid))`, with the same confinement check as `_change_worktree`:
+   - A leftover directory at that path is removed with `shutil.rmtree` (a symlink is unlinked) before the clone.
+   - `git clone --quiet --shared --no-checkout <repo> <path>` (objects shared with the repository through alternates, no files written yet), then `git remote remove origin` in the clone.
+   - `git checkout --quiet --detach <tip>`, then `git fetch --quiet --no-tags <repo> +refs/heads/*:refs/heads/*`, so the clone has its own copies of the branch refs and `git diff $BASE...$BRANCH` works there. The checkout comes first because `fetch` refuses to update a checked-out branch.
+   - In `finally`, the clone is removed the same way (`shutil.rmtree`, a symlink unlinked).
+
+   **Why a clone and not a linked worktree** (amended 2026-10-18, beads-orch-aauo.50.1): a linked worktree shares `refs/heads` with the repository, so a summarizer's `git branch -f` or `git update-ref` there moved the repository's real branches (found by beads-orch-aauo.19, REQ-132 (a)). In the clone, anything the agent commits, moves or creates changes only the clone's own refs and is discarded with it. The objects it may write go to the clone's object directory, not the repository's.
+
+   The same applies to tickets and changes. The ticket's own worktree is never touched, and anything the agent writes is discarded.
 3. **Prompt:** `render(rc, db, refs, TICKET=tid, BRANCH=unit.branch, BASE=base_of(db), RESULT_PATH=str(result_path(cwd)), UNIT=…, UNIT_KIND=…, UNIT_TICKETS=…, DIFF_STAT=…, DIFF=…, DECISION=…)`. The placeholders are listed below.
 4. **Run:** `run_agent(db, tool, prompt, cwd, tid, refs, role="summary", attempt=None)`. The guarded labels of the unit (`ready-to-merge` among them) are restored as for any run. The journal writes one agent line (two with ADR-0015's free continuation) with `role = "summary"`, `kind = "summary"` and `attempt = null` (ADR-0022). No attempt is counted, and `note_run` is not called.
 5. **Result:** valid when `res` is a dict, `res.get("status") == "done"` and `res.get("summary")` is a `str` that is not empty after `strip()`. No other field is read.
@@ -395,7 +403,7 @@ The diff is in the prompt because a read-only tool has no shell for `git diff`.
 **Read-only plus the result file.** orch cannot enforce what a configured tool may do. Enforcement comes from three things:
 
 - the bundled templates configure a read-only tool;
-- the run happens in a throwaway detached worktree;
+- the run happens in a throwaway detached clone with its own branch refs (step 2);
 - the unit's guarded labels are restored after the run.
 
 `docs/extending.md` states that alternatives in `tools` must be read-only (as for the answerer).
@@ -540,7 +548,7 @@ They never use agent output: not the result file (no field, including the review
   - **Decision integrity:** only labels, git statistics and orch counters (Decision 8). Policy labels are guarded during agent runs. Residual risk: an agent with `bd` access can still edit labels of *other* tickets in its database during its run, for example a sibling ticket of the same change. This is recorded for the threat model.
   - **Subprocesses:** git and `bd` are called with fixed argument lists, and refs come from orch state and `orch.toml`. Revisions are passed as commit ids read by `rev-parse`, so no ref text reaches `git diff` as an option. The comment body is an argument and never starts with `-`.
   - **Untrusted output shown to a human:** the summary (cleaned, cut, labelled). It is never executed, never an argument except the `bd comments add` body, and never fed back into a decision.
-  - **Untrusted input to an agent:** the diff and titles in the summary prompt come from agent-written code and tickets, as for a reviewer. The summary role's tool is read-only, and its worktree is thrown away.
+  - **Untrusted input to an agent:** the diff and titles in the summary prompt come from agent-written code and tickets, as for a reviewer. The summary role's tool is read-only, and it runs in a throwaway clone whose refs are separate from the repository's (Decision 4, step 2).
   - **Merges:** `orch approve` and `do_merge`/`merge_into` are unchanged (ADR-0019). The policy can only delay a merge or let one through that `false` would also let through.
 
 ## Implementation guidance
@@ -561,7 +569,7 @@ These tickets are `security-sensitive`:
 | `src/beads_orch/config.py` | `APPROVAL_DEFAULTS`; `_check_approval(repos)` with the messages of Decision 1; `_check_summary_role(roles)` (Decision 4); both called in `Config.load` (2.1) |
 | `src/beads_orch/approval.py` (new) | Decision 2's API, constants `RULES`, `FACTORS`, `MANIFESTS`, `TEST_DIRS`, `TEST_FILES`, `CODE_SUFFIXES`, `WEIGHTS` (the table as a dict), `SUMMARY_MAX = 4000`, `GIT_TIMEOUT = 60`; pure `decide`, `decision_text`, `clean` and the path classifiers `_in_dir`, `_is_manifest`, `_is_test`, `_is_code` (3.1); `inputs`, `_numstat(text) -> tuple[FileStat, ...]` (3.2); `evaluate`, `needs_human_approval`, `stored`, `fingerprint` (3.3) |
 | `src/beads_orch/beads.py` | `all_issues(db)` (3.2); `comment_add(db, tid, text)` (4.1) |
-| `src/beads_orch/gitops.py` | `merge_unit`, `hold_for_approval`; `merge_or_hold` as in Decision 3; `_record_flaky` increments `flaky_gates` (3.3); `summary_worktree(db, unit, tip)` (4.1); the `merged automatically` line after `_merge_change` is logged by `merge_or_hold`/`_merge_pending_ready`, not inside `_merge_change` (3.3) |
+| `src/beads_orch/gitops.py` | `merge_unit`, `hold_for_approval`; `merge_or_hold` as in Decision 3; `_record_flaky` increments `flaky_gates` (3.3); `summary_worktree(db, unit, tip)`, a throwaway `git clone --shared` with copied branch refs (4, step 2); the `merged automatically` line after `_merge_change` is logged by `merge_or_hold`/`_merge_pending_ready`, not inside `_merge_change` (3.3) |
 | `src/beads_orch/state.py` | none: `flaky_gates` is created by `_record_flaky` with `setdefault`; the `tstate` defaults stay unchanged |
 | `src/beads_orch/loop.py` | `_merge_pending_ready` as in Decision 3 (3.3); `_summarize_waiting(s, stop)` and its call (4.1) |
 | `src/beads_orch/kinds.py` | `@kind("summary")` guard; `summarize(db, tid, s)` (4.1) |
