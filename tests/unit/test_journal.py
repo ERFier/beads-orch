@@ -311,3 +311,70 @@ def test_summarize_sorted_and_skips_none_key():
     ]
     rows = journal.summarize(lines, _by_change, gates=True)
     assert [r["name"] for r in rows] == ["b", "a", "c"]
+
+
+def _pipeline(**kw):
+    t = datetime(2026, 1, 1, tzinfo=UTC)
+    d = dict(
+        repo="r",
+        run="abc",
+        change="c",
+        step="command:install",
+        outcome="done",
+        command="make",
+        exit=0,
+        start=t,
+        end=t + timedelta(seconds=41.24),
+        duration_s=41.24,
+    )
+    return journal.append_pipeline(**{**d, **kw})
+
+
+def test_pipeline_line_roundtrip(jd):
+    assert _pipeline() is True
+    assert _pipeline(run=None, command=None, exit=None, duration_s=None) is True
+    a, b = journal.read()
+    assert list(a) == [
+        "v",
+        "type",
+        "repo",
+        "run",
+        "change",
+        "step",
+        "outcome",
+        "command",
+        "exit",
+        "start",
+        "end",
+        "duration_s",
+    ]
+    assert a["type"] == "pipeline" and a["step"] == "command:install" and a["exit"] == 0
+    assert a["duration_s"] == 41.2 and a["command"] == "make"
+    assert b["run"] is None and b["command"] is None and b["duration_s"] is None
+
+
+def test_pipeline_command_cut_and_bool_exit(jd):
+    _pipeline(command="c" * 5000, exit=True)
+    (e,) = journal.read()
+    assert len(e["command"]) == 2000 and e["exit"] is None
+
+
+def test_pipeline_journal_off(jd):
+    C.general["journal"] = False
+    assert _pipeline() is False
+    assert not (jd / "runs.jsonl").exists()
+
+
+def test_summarize_ignores_pipeline_lines():
+    base = [
+        _ag(duration_s=2.0, usage={"input": 1}),
+        {"type": "gate", "change": "x", "duration_s": 3.0},
+    ]
+    extra = [
+        {"type": "pipeline", "change": "x", "duration_s": 99.0, "start": "2020-01-01"},
+        *base,
+    ]
+    for gates in (True, False):
+        assert journal.summarize(extra, _by_change, gates=gates) == journal.summarize(
+            base, _by_change, gates=gates
+        )

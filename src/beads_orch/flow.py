@@ -19,6 +19,24 @@ class Candidate(NamedTuple):
     spec_key: str | None  # specs.spec_ref(issue, db).key, or None
 
 
+_PROPOSAL_ID = re.compile(r"[A-Za-z0-9_./:\[\]-]{1,200}")  # same shape as gitops._ID_OK
+
+
+def active_proposal(s: dict, db: str) -> dict | None:
+    """The `proposal` of an active pipeline run in db (shape-checked read), else None."""
+    pipe = s.get("pipeline")
+    e = pipe.get(db) if isinstance(pipe, dict) else None
+    if not isinstance(e, dict) or e.get("state") == "done":
+        return None
+    p = e.get("proposal")
+    if not isinstance(p, dict):
+        return None
+    tid = p.get("ticket")
+    if not isinstance(tid, str) or tid.startswith("-") or not _PROPOSAL_ID.fullmatch(tid):
+        return None
+    return p
+
+
 STAGES = ("review", "rework", "in flight", "new")  # stage n is STAGES[n - 1]
 
 
@@ -52,6 +70,9 @@ def stage(c: Candidate, s: dict, open_rows: list[dict]) -> int:
     st = tickets.get(key(c.db, tid), {})
     if any(st.get(field, 0) > 0 for field in ("attempts", "review_rounds", "sendbacks")):
         return 2
+    proposal = active_proposal(s, c.db)
+    if proposal is not None and proposal["ticket"] == tid:
+        return 3
     own_trees = trees(c.db, tid, s)
     for other in open_rows:
         oid = other["id"]

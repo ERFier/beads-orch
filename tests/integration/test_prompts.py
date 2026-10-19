@@ -49,6 +49,9 @@ FIRST_LINES = {
     "repo's database.",
     "ranker.md": "You are the **candidate ranker** of this workspace (ticket $TICKET). You rank "
     "and batch the open OpenSpec candidates below and propose housekeeping. You change NOTHING.",
+    "proposer.md": "You are the **change proposer** of $REPO (ticket $TICKET). You write one "
+    "OpenSpec change (or Spec Kit feature) for the batch of candidates in the ticket, and "
+    "nothing else.",
     "reviewer.md": "You are the **code reviewer** for ticket $TICKET in repo `$REPO`. Your "
     "working directory is the worktree with the change, branch `$BRANCH`. You change NOTHING. "
     "Use `git diff $BASE...HEAD` and `git log $BASE..HEAD`.",

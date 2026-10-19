@@ -12,12 +12,13 @@ import subprocess
 import tempfile
 import time
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
-from . import approval, journal
+from . import approval, flow, journal
 from .beads import (
     all_issues,
     bd_close,
@@ -310,6 +311,23 @@ def _gate_once(
         if status:
             _remove_status(status)
     return r.returncode, r.stdout + r.stderr, setup_failed
+
+
+@dataclass(frozen=True)
+class CommandRun:
+    rc: int | None
+    output: str
+    setup_failed: bool
+    duration_s: float
+
+
+def run_command(db: str, path: Path, command: str, timeout: int) -> CommandRun:
+    """Run an operator command with the repository's gate setup and shell (ADR-0026 D5)."""
+    started = time.monotonic()
+    rc, output, setup_failed = _gate_once(
+        db, str(path), C.repos[db].get("gate_setup", ""), command, timeout
+    )
+    return CommandRun(rc, output, setup_failed, time.monotonic() - started)
 
 
 def probe_gate(db: str, cwd: str, command: str, timeout: int) -> tuple[int | None, bool]:
@@ -626,7 +644,7 @@ def run_gate(db, i, path, merge=False, st=None):
     return result
 
 
-MERGE_HOLD_KINDS = frozenset({"env", "checkout", "children"})
+MERGE_HOLD_KINDS = frozenset({"env", "checkout", "children", "proposal"})
 MERGE_WAIT_KINDS = frozenset({"moved", "change"})
 
 
@@ -794,6 +812,9 @@ def do_merge(db, tid, s, target=None, *, decided: str | None = None):
             )
     path, branch = worktree(db, i, st, base=target)
     rp = ref_dir(db)
+    outside = _proposal_outside(db, tid, s, target, branch)
+    if outside is not None:
+        return False, outside, "proposal"  # held with needs-human by route_merge_failure
     accepted = {decided} if decided is not None else None
     for attempt in range(2):
         # ensure_base, not sync_with_base: a dirty worktree must not skip the merge.
@@ -831,6 +852,32 @@ def do_merge(db, tid, s, target=None, *, decided: str | None = None):
     log(f"{tid}: merged into {db}/{target}")
     emit("merged", db=db, ticket=i, branch=branch)
     return True, "", ""
+
+
+def _proposal_outside(db: str, tid: str, s: dict, target: str, branch: str) -> str | None:
+    """REQ-156 (f): why the active pipeline proposal may not merge, or None when it may."""
+    p = flow.active_proposal(s, db)
+    if p is None or p["ticket"] != tid:
+        return None
+    folder = p.get("folder")
+    folder = folder.strip("/") if isinstance(folder, str) else ""
+    r = git(
+        "diff",
+        "--no-renames",
+        "--no-ext-diff",
+        "--name-only",
+        "-z",
+        f"{target}...{branch}",
+        "--",
+        cwd=ref_dir(db),
+        check=False,
+    )
+    paths = [x for x in r.stdout.split("\0") if x] if r.returncode == 0 else ["(diff failed)"]
+    bad = [x for x in paths if not folder or not x.startswith(folder + "/")]
+    if not bad:
+        return None
+    shown = ", ".join(approval.clean(x).replace("\n", " ") for x in bad[:5])
+    return f"proposal changes {shown} outside {folder}"
 
 
 def _merge_change(
@@ -948,7 +995,8 @@ def hold_for_approval(
     whose `human` is False.
     """
     tid = i["id"]
-    mode = approval.mode(db)
+    forced = approval.forced(s, db, tid)
+    mode = True if forced else approval.mode(db)
     decision, new = None, False
     if mode == "policy":
         try:
@@ -969,7 +1017,8 @@ def hold_for_approval(
             notify(f"{tid} ({db}): change {name} ready → orch approve {tid}", "Ready to merge")
         else:
             notify(f"{tid} ({db}): {i.get('title', '')}\n→ orch approve {tid}", "Ready to merge")
-        log(f"{tid}: ready to merge, waiting for approval")
+        why = f" (pipeline step {forced})" if forced else ""
+        log(f"{tid}: ready to merge, waiting for approval{why}")
     elif new:
         status, reason = _record_summary(db, tid, s)
         if status == "skipped":
@@ -1034,18 +1083,18 @@ def notify_ready(db: str, i: dict, s: dict) -> None:
 
 
 @contextmanager
-def summary_worktree(db: str, unit: approval.Unit, tip: str) -> Iterator[Path]:
-    """A detached throwaway clone of `tip` sharing objects with the repo (ADR-0024 Decision 4).
+def throwaway_clone(db: str, name: str, tip: str) -> Iterator[Path]:
+    """A detached throwaway clone of `tip` sharing objects with the repo (ADR-0026 D5).
 
     The clone has its own copies of the branch refs and no remote, so read-only commands such
     as `git diff $BASE...$BRANCH` work while nothing the summarizer commits, moves or creates
-    reaches the repository's branches (REQ-132 a).
+    reaches the repository's branches (REQ-132 a, REQ-151).
     """
     rp = repo_path(db)
     root = C.wt_root / db
-    path = root / ("_summary-" + slug(unit.id))
+    path = root / name
     if path.parent.resolve() != root.resolve():
-        raise ValueError(f"Summary worktree escapes {root}: {path}")
+        raise ValueError(f"Throwaway clone escapes {root}: {path}")
 
     def remove() -> None:
         if path.is_symlink():
@@ -1065,6 +1114,11 @@ def summary_worktree(db: str, unit: approval.Unit, tip: str) -> Iterator[Path]:
         yield path
     finally:
         remove()
+
+
+def summary_worktree(db: str, unit: approval.Unit, tip: str) -> AbstractContextManager[Path]:
+    """Return the summary's detached throwaway clone (ADR-0024 Decision 4)."""
+    return throwaway_clone(db, "_summary-" + slug(unit.id), tip)
 
 
 def _why(d: approval.Decision) -> str:
@@ -1267,6 +1321,131 @@ def movable(db: str, target: str, s: dict) -> bool:
         k.startswith(f"{db}:") and not rec.get("done") and rec.get("integration_branch") == target
         for k, rec in (s.get("specs") or {}).items()
     )
+
+
+def release_movable(db: str, target: str) -> bool:
+    """True only for the configured release branch of a repo whose pipeline has a release step.
+
+    Separate from `movable`, so `do_merge` can never move the release branch (ADR-0026 D6).
+    """
+    pipe = C.pipelines.get(db)
+    return bool(
+        pipe
+        and "release" in pipe["steps"]
+        and target
+        and target == pipe.get("release_branch")
+        and target != base_of(db)
+    )
+
+
+def tag_exists(db: str, tag: str) -> bool:
+    return (
+        git(
+            "rev-parse", "-q", "--verify", f"refs/tags/{tag}", cwd=ref_dir(db), check=False
+        ).returncode
+        == 0
+    )
+
+
+def create_tag(db: str, tag: str, msg: str, commit: str) -> None:
+    """Create the new annotated tag `tag` on `commit`; never forces, never touches another tag."""
+    if not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
+        raise ValueError(f"bad tag name: {tag!r}")
+    if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", commit):
+        raise ValueError(f"bad commit id: {commit!r}")
+    if tag_exists(db, tag):
+        raise RuntimeError(f"tag {tag} exists; the existing tag is unchanged")
+    r = git("tag", "-a", tag, "-m", msg, commit, cwd=ref_dir(db), check=False)
+    if r.returncode != 0:
+        raise RuntimeError(f"git tag {tag} failed: {(r.stderr or '').strip()[-300:]}")
+
+
+@contextmanager
+def release_worktree(
+    db: str, version: str, branch: str, commit: str, reuse: tuple[str, ...] = ()
+) -> Iterator[Path]:
+    """The orch-owned linked worktree of the release commit (ADR-0026 D6, step 2).
+
+    A linked worktree is needed because the release branch must exist in the repo for
+    `merge_into`. An existing `branch` is reused only when its tip is one of `reuse` (orch's own
+    release commit, or `commit` itself when an earlier attempt failed before committing). The
+    worktree is removed on every outcome; the branch stays (REQ-153 g).
+    """
+    if not re.fullmatch(r"\d+\.\d+\.\d+", version) or branch.startswith("-"):
+        raise ValueError(f"bad release version or branch: {version!r} {branch!r}")
+    rp = repo_path(db)
+    root = C.wt_root / db
+    path = root / ("_release-" + version)
+    if path.parent.resolve() != root.resolve():
+        raise ValueError(f"Release worktree escapes {root}: {path}")
+
+    def remove() -> None:
+        if path.is_symlink():
+            path.unlink()  # never followed: git would remove the worktree it points to
+        else:
+            git("worktree", "remove", "--force", str(path), cwd=rp, check=False)
+            if path.exists():
+                shutil.rmtree(path, ignore_errors=True)
+        git("worktree", "prune", cwd=rp, check=False)
+
+    try:
+        if path.exists() or path.is_symlink():
+            remove()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        r = git(
+            "rev-parse", "-q", "--verify", f"refs/heads/{branch}^{{commit}}", cwd=rp, check=False
+        )
+        if r.returncode == 0:
+            if r.stdout.strip() not in reuse:
+                raise RuntimeError(
+                    f"branch {branch} exists and is not orch's release commit; "
+                    "delete it or skip release"
+                )
+            r = git("worktree", "add", str(path), branch, cwd=rp, check=False)
+        else:
+            r = git("worktree", "add", "-b", branch, str(path), commit, cwd=rp, check=False)
+        if r.returncode:
+            raise RuntimeError(f"git worktree add failed: {(r.stderr or '').strip()[-300:]}")
+        yield path
+    finally:
+        remove()
+
+
+def release_gate(db: str, path: Path, ticket: str = "release") -> tuple[bool, str, str]:
+    """The full gate of the release (`test_command`), journalled with stage "release".
+
+    Returns (ok, why, output tail); `why` is empty when the gate passed.
+    """
+    cmd = test_cmd({}, db, merge=True)
+    if not cmd:
+        return False, f"release needs [repos.{db}] test_command", ""
+    timeout = C.general.get("timeout_s", 3600)
+    t0, m0 = journal.now(), time.monotonic()
+    rc, out, setup_failed = _gate_once(
+        db, str(path), C.repos[db].get("gate_setup", ""), cmd, timeout
+    )
+    seconds = time.monotonic() - m0
+    if rc is None:
+        outcome, why = "timeout", f"release gate timed out after {timeout} s"
+    elif rc == 0:
+        outcome, why = "passed", ""
+    elif setup_failed:
+        outcome, why = "env", f"gate setup failed (exit {rc})"
+    else:
+        outcome, why = "failed", f"release gate failed (exit {rc})"
+    _journal_gate(
+        ticket=ticket,
+        repo=db,
+        stage="release",
+        rerun_of=None,
+        command=cmd,
+        start=t0,
+        end=journal.now(),
+        duration_s=seconds,
+        outcome=outcome,
+        flaky=False,
+    )
+    return not why, why, out[-2500:]
 
 
 def _change_worktree(db: str, name: str) -> Path:
