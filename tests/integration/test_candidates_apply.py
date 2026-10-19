@@ -288,3 +288,80 @@ def test_no_call_adds_a_role_label(env):
         if c_[0] == "create":
             lab = c_[c_.index("-l") + 1] if "-l" in c_ else ""
             assert lab == CAND
+
+
+FORGED = ("--all", "-x", "role:x", "rm -rf", "x-1", "nope")
+
+
+def _forged_state(ws, good):
+    s = state(ws, [{"name": "good", "candidates": [good, "--all", "-x"]}], where={good: DB})
+    c = s["candidates"]
+    c["batches"].insert(0, {"name": "role:x", "candidates": [good], "size": "S"})
+    c["housekeeping"] = [{"type": "close", "ids": ["-x", "--all"], "target": good}]
+    c["where"].update({"x-1": "nope", "--all": DB, "-x": DB})
+    c["shown"] = {
+        "ticket": TID,
+        "at": c["at"],
+        "keys": ["rm -rf", "batch:-x", "hk:01", "batch:good"],
+    }
+    return s
+
+
+def _no_forged(ws):
+    # the stale pass lists candidates with a literal `list --all`; only that call may hold it
+    for c in calls(ws):
+        if c[:2] == ["list", "--all"]:
+            c = c[2:]
+        for bad in FORGED:
+            assert not any(bad in a for a in c), (bad, c)
+
+
+def _assert_clean(ws, good):
+    _no_forged(ws)
+    w = writes(ws)
+    assert w and all(c[:2] == ["label", "add"] and c[3] == "batch:good" for c in w), w
+    assert "batch:good" in issue(ws, good)["labels"]
+
+
+def test_req146_c_forged_entry_apply_makes_only_valid_write(env):
+    good = mk(env, "good")
+    s = _forged_state(env, good)
+    got = apply(s, ["batch:role:x", "hk:0", "hk:01", "batch:good"], stale=True, path="accept")
+    assert got[0] == ("batch:role:x", "skipped") and got[2] == ("hk:01", "skipped")
+    assert got[3] == ("batch:good", "applied")
+    assert [c for c in writes(env) if "close" in c] == []
+    _no_forged(env)
+    assert issue(env, good)["status"] != "closed"
+
+
+def test_req146_c_forged_entry_cli_accept_all_makes_only_valid_write(
+    workspace, monkeypatch, tmp_path
+):
+    import subprocess
+    import sys
+
+    env = workspace(
+        extra_roles='\n[roles.rank]\nlevel = "system"\nkind = "rank"\ntool = "fake"\n'
+        'prompt = "ranker.md"\n'
+    )
+    C.__init__()
+    C.load(env.sys / "orch.toml")
+    env.log = tmp_path / "bd.log"
+    monkeypatch.setenv("FAKE_BD_LOG", str(env.log))
+    good = mk(env, "good")
+    toml = env.sys / "orch.toml"
+    toml.write_text(toml.read_text() + "\n[candidates]\nautonomy = 1\n")
+    f = env.sys / ".orchestra" / "state.json"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps(_forged_state(env, good)), encoding="utf-8")
+    env.log.unlink(missing_ok=True)
+    r = subprocess.run(
+        [sys.executable, "-m", "beads_orch", "candidates", "accept", "all"],
+        cwd=env.sys,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.strip().splitlines()[-1] == "1: applied"
+    _assert_clean(env, good)
