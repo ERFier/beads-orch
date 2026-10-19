@@ -1219,6 +1219,8 @@ def _reusable(db: str, title: str, marker: str) -> str | None:
 
 
 def _apply_split(p: dict, where: dict[str, str], tid: str) -> None:
+    if not p["ids"]:
+        raise _Skip("split has no candidate")
     o = p["ids"][0]
     db, oi = _live(where, [o])[o]
     marker = f"Split from {o} (candidate ranking {tid})"
