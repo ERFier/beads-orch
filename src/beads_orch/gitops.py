@@ -12,7 +12,8 @@ import subprocess
 import tempfile
 import time
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
@@ -310,6 +311,23 @@ def _gate_once(
         if status:
             _remove_status(status)
     return r.returncode, r.stdout + r.stderr, setup_failed
+
+
+@dataclass(frozen=True)
+class CommandRun:
+    rc: int | None
+    output: str
+    setup_failed: bool
+    duration_s: float
+
+
+def run_command(db: str, path: Path, command: str, timeout: int) -> CommandRun:
+    """Run an operator command with the repository's gate setup and shell (ADR-0026 D5)."""
+    started = time.monotonic()
+    rc, output, setup_failed = _gate_once(
+        db, str(path), C.repos[db].get("gate_setup", ""), command, timeout
+    )
+    return CommandRun(rc, output, setup_failed, time.monotonic() - started)
 
 
 def probe_gate(db: str, cwd: str, command: str, timeout: int) -> tuple[int | None, bool]:
@@ -1034,18 +1052,18 @@ def notify_ready(db: str, i: dict, s: dict) -> None:
 
 
 @contextmanager
-def summary_worktree(db: str, unit: approval.Unit, tip: str) -> Iterator[Path]:
-    """A detached throwaway clone of `tip` sharing objects with the repo (ADR-0024 Decision 4).
+def throwaway_clone(db: str, name: str, tip: str) -> Iterator[Path]:
+    """A detached throwaway clone of `tip` sharing objects with the repo (ADR-0026 D5).
 
     The clone has its own copies of the branch refs and no remote, so read-only commands such
     as `git diff $BASE...$BRANCH` work while nothing the summarizer commits, moves or creates
-    reaches the repository's branches (REQ-132 a).
+    reaches the repository's branches (REQ-132 a, REQ-151).
     """
     rp = repo_path(db)
     root = C.wt_root / db
-    path = root / ("_summary-" + slug(unit.id))
+    path = root / name
     if path.parent.resolve() != root.resolve():
-        raise ValueError(f"Summary worktree escapes {root}: {path}")
+        raise ValueError(f"Throwaway clone escapes {root}: {path}")
 
     def remove() -> None:
         if path.is_symlink():
@@ -1065,6 +1083,11 @@ def summary_worktree(db: str, unit: approval.Unit, tip: str) -> Iterator[Path]:
         yield path
     finally:
         remove()
+
+
+def summary_worktree(db: str, unit: approval.Unit, tip: str) -> AbstractContextManager[Path]:
+    """Return the summary's detached throwaway clone (ADR-0024 Decision 4)."""
+    return throwaway_clone(db, "_summary-" + slug(unit.id), tip)
 
 
 def _why(d: approval.Decision) -> str:
