@@ -906,7 +906,9 @@ def _run_summary(db, tid, s, rc, tool, sm) -> None:
     if not isinstance(res, dict) or res.get("status") != "done":
         return _summary_fail(sm, "no valid result")
     text = res.get("summary")
-    if not isinstance(text, str) or not text.strip():
+    if not isinstance(text, str):
+        return _summary_fail(sm, "no valid result")
+    if not text.strip():
         return _summary_fail(sm, "empty summary")
     text = approval.clean(text)
     text = _cut(text, approval.SUMMARY_MAX, f"\n[cut by orch at {approval.SUMMARY_MAX} characters]")

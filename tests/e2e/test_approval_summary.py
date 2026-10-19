@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from tests.e2e.test_approval_policy import _entry, _notes, _passes, _ticket, _ws
 from tests.e2e.test_flow_change_integration import REPO, _git, _state
 
@@ -76,6 +78,27 @@ def test_a_failed_summary_leaves_the_unit_waiting(workspace, tmp_path, monkeypat
     (sent,) = _notes(notes)
     assert "no summary available" in sent["text"].splitlines()
     assert _summary_dirs(ws) == []
+
+
+@pytest.mark.parametrize(("summary", "reason"), [(5, "no valid result"), ("   ", "empty summary")])
+def test_a_summary_that_is_not_text_or_is_blank_fails(workspace, tmp_path, summary, reason):
+    hook = tmp_path / "hook.py"
+    hook.write_text(
+        "import json, os\n"
+        'if "**change summarizer**" in p.splitlines()[0]:\n'
+        f'    json.dump({{"status": "done", "summary": {summary!r}}}, '
+        'open(os.environ["ORCH_RESULT_FILE"], "w"))\n'
+        "    EXIT = 0\n",
+        encoding="utf-8",
+    )
+    ws, _notes_file = _ws(workspace, tmp_path, table=SUMMARY_ROLE)
+    tid = _ticket(ws, f"Update readme FAKE_HOOK: {hook}", SENSITIVE)
+    out = _passes(ws, 5)
+    assert f"{tid}: summary failed: {reason}" in out
+    sm = _summary(ws, tid)
+    assert sm["status"] == "failed" and sm["reason"] == reason and sm["text"] is None
+    assert _comments(ws, tid) == []
+    assert "ready-to-merge" in ws.issues(REPO)[tid]["labels"]
 
 
 def test_without_a_summary_role_nothing_runs_and_the_hold_notifies(workspace, tmp_path):
