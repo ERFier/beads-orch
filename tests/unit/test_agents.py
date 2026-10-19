@@ -429,6 +429,6 @@ def test_req131_c_every_run_agent_call_in_kinds_passes_s():
         for n in ast.walk(ast.parse(src.read_text()))
         if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "run_agent"
     ]
-    assert len(calls) == 5
+    assert len(calls) == 6
     for c in calls:
         assert any(k.arg == "s" for k in c.keywords)
