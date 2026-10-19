@@ -830,3 +830,60 @@ def build_input(s: dict, now: datetime) -> RankInput:
     while omitted and len(input_text(inp)) > INPUT_MAX:
         omitted.pop()
     return inp
+
+
+@dataclass(frozen=True)
+class Row:
+    n: int
+    key: str
+    item: dict
+    pinned: bool
+    expedited: bool
+    applied: bool
+
+
+def _mark_index(b: dict, where: dict, marks: list[tuple[str, str]]) -> int | None:
+    best = None
+    for cid in b["candidates"]:
+        db = where.get(cid)
+        for i, (mdb, mid) in enumerate(marks):
+            if db == mdb and (cid == mid or cid.startswith(mid + ".")):
+                best = i if best is None else min(best, i)
+                break
+    return best
+
+
+def rows(e: dict, expedited: list) -> list[Row]:
+    """The shown rows: expedited, pinned, rest batches, then housekeeping (ADR-0025 D6)."""
+    marks = [
+        (m["db"], m["id"])
+        for m in (expedited if isinstance(expedited, list) else [])
+        if valid_mark(m) and m["kind"] == "ticket"
+    ]
+    batches = e["batches"]
+    idx = [_mark_index(b, e["where"], marks) for b in batches]
+    expd = sorted((i for i in range(len(batches)) if idx[i] is not None), key=lambda i: idx[i])
+    pinned = e["pinned"]
+    pin = sorted(
+        (i for i in range(len(batches)) if idx[i] is None and batches[i]["name"] in pinned),
+        key=lambda i: pinned.index(batches[i]["name"]),
+    )
+    chosen = set(expd) | set(pin)
+    order = expd + pin + [i for i in range(len(batches)) if i not in chosen]
+    out = []
+    for i in order:
+        b = batches[i]
+        key = "batch:" + b["name"]
+        out.append(
+            Row(len(out) + 1, key, b, b["name"] in pinned, idx[i] is not None, key in e["applied"])
+        )
+    for i, p in enumerate(e["housekeeping"]):
+        key = f"hk:{i}"
+        out.append(Row(len(out) + 1, key, p, False, False, key in e["applied"]))
+    return out
+
+
+def missing_pinned(e: dict) -> list[str]:
+    """Pinned names that are not among the stored batch names, in pin order."""
+    names = {b["name"] for b in e["batches"]}
+    return [p for p in e["pinned"] if p not in names]
