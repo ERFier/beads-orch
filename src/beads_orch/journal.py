@@ -17,7 +17,7 @@ from .util import log
 SCHEMA_VERSION = 1
 FILE_NAME = "runs.jsonl"
 _MAX_LINE = 2**20
-_TYPES = ("agent", "gate")
+_TYPES = ("agent", "gate", "pipeline")
 _NAME = 200
 _PATH = 4096
 _COMMAND = 2000
@@ -189,6 +189,39 @@ def append_gate(
             "duration_s": None if duration_s is None else round(duration_s, 1),
             "outcome": _cut(outcome, _NAME),
             "flaky": flaky,
+        }
+    )
+
+
+def append_pipeline(
+    *,
+    repo: str,
+    run: str | None,
+    change: str | None,
+    step: str,
+    outcome: str,
+    command: str | None,
+    exit: int | None,
+    start: datetime,
+    end: datetime,
+    duration_s: float | None,
+) -> bool:
+    """Append one pipeline line (ADR-0026 Decision 5); False when the journal is off or failed."""
+    if not enabled():
+        return False
+    return append(
+        {
+            "type": "pipeline",
+            "repo": _cut(repo, _NAME),
+            "run": _cut(run, _NAME),
+            "change": _cut(change, _NAME),
+            "step": _cut(step, _NAME),
+            "outcome": _cut(outcome, _NAME),
+            "command": _cut(command, _COMMAND),
+            "exit": exit if type(exit) is int else None,
+            "start": iso(start),
+            "end": iso(end),
+            "duration_s": None if duration_s is None else round(duration_s, 1),
         }
     )
 
