@@ -249,6 +249,12 @@ def test_human_shape(tmp_path):
     [
         ("echo {repo.__class__}", "commands.x: placeholder {repo.__class__} must be a plain name"),
         ("echo {0}", "commands.x: placeholder {0} must be a plain name"),
+        (
+            "echo {change.__init__}",
+            "commands.x: placeholder {change.__init__} must be a plain name",
+        ),
+        ("echo {}", "commands.x: placeholder {} must be a plain name"),
+        ("echo {tag:>99}", "commands.x: placeholder {tag:>99} must be a plain name"),
         ("echo {tag!r}", "commands.x: placeholder {tag!r} must be a plain name"),
         (
             "echo {nope}",
@@ -365,3 +371,9 @@ def test_reload_with_bad_placeholder_keeps_old_config(tmp_path, capsys):
     cfg.reload_if_changed()
     assert cfg.pipelines["sys"]["commands"]["x"] == "echo {tag}"
     assert "config reload failed" in capsys.readouterr().out
+
+
+@pytest.mark.req("REQ-149")
+def test_command_unbalanced_brace(tmp_path):
+    with pytest.raises(ConfigError, match=r"commands\.x: bad placeholder syntax"):
+        load(tmp_path, table('steps = ["restart-self"]\ncommands = {x = "echo {tag"}'))
