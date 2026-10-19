@@ -666,7 +666,7 @@ def process_rank(db, i, role, rc, s):
     for line in candidates.store(s, db, tid, ranking, now):
         log(line)
     save_state(s)
-    if C.candidates["autonomy"] == 2:
+    if C.candidates["autonomy"] >= 2:
         try:
             candidates.apply(
                 s, candidates.auto_keys(candidates.entry(s)), stale=True, path="level 2"
