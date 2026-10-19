@@ -1349,11 +1349,12 @@ def release_worktree(
         raise ValueError(f"Release worktree escapes {root}: {path}")
 
     def remove() -> None:
-        git("worktree", "remove", "--force", str(path), cwd=rp, check=False)
         if path.is_symlink():
-            path.unlink()
-        elif path.exists():
-            shutil.rmtree(path, ignore_errors=True)
+            path.unlink()  # never followed: git would remove the worktree it points to
+        else:
+            git("worktree", "remove", "--force", str(path), cwd=rp, check=False)
+            if path.exists():
+                shutil.rmtree(path, ignore_errors=True)
         git("worktree", "prune", cwd=rp, check=False)
 
     try:

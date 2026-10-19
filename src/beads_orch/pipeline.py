@@ -1081,14 +1081,17 @@ def _towncrier_paths(db: str, commit: str) -> tuple[str, str]:
     return fragment_dir(pyproject, toml), towncrier_filename(pyproject, toml)
 
 
-def _journal_command(ctx: StepContext, cmd: str, rc: int | None, start: datetime) -> None:
+def _journal_command(
+    ctx: StepContext, label: str, cmd: str, rc: int | None, start: datetime
+) -> None:
+    """One line for a sub-command of a step; its step label differs from the step's own line."""
     end = datetime.now(UTC)
     e = ctx.entry
     append_pipeline(
         repo=ctx.db,
         run=e["run"],
         change=e["change"],
-        step=ctx.step,
+        step=f"{ctx.step}:{label}",
         outcome="done" if rc == 0 else "fail",
         command=cmd,
         exit=rc,
@@ -1118,15 +1121,15 @@ def _release_version(ctx: StepContext, commit: str, base: str, rb: str) -> dict 
         start = datetime.now(UTC)
         with throwaway_clone(db, "_release-version", commit) as path:
             run = run_command(db, path, cmd, _timeout(ctx))
-        _journal_command(ctx, cmd, run.rc, start)
+        _journal_command(ctx, "version", cmd, run.rc, start)
         if run.setup_failed or run.rc is None or run.rc != 0:
             why = "gate_setup failed" if run.setup_failed else "timed out"
             if not run.setup_failed and run.rc is not None:
                 why = f"version_command exited {run.rc}"
-            return _fail(why, run.output, cmd, run.rc)
+            return _fail(why, run.output)
         version = run.output.strip()
         if not VERSION_RE.fullmatch(version):
-            return _fail("version_command printed no X.Y.Z version", run.output, cmd, run.rc)
+            return _fail("version_command printed no X.Y.Z version", run.output)
     else:
         r = git("ls-tree", "-z", commit, "--", directory + "/", cwd=rp, check=False)
         names = []
@@ -1218,19 +1221,27 @@ def _release_commit(ctx: StepContext, rel: dict, directory: str, filename: str) 
         cmd = f"towncrier build --yes --version {version} --date {date}"
         start = datetime.now(UTC)
         run = run_command(db, path, cmd, _timeout(ctx))
-        _journal_command(ctx, cmd, run.rc, start)
+        _journal_command(ctx, "towncrier", cmd, run.rc, start)
         if run.setup_failed:
-            return _fail("gate_setup failed", run.output, cmd, run.rc)
+            return _fail("gate_setup failed", run.output)
         if run.rc is None:
-            return _fail(f"towncrier timed out after {_timeout(ctx)} s", run.output, cmd)
+            return _fail(f"towncrier timed out after {_timeout(ctx)} s", run.output)
         if run.rc != 0:
-            return _fail(f"towncrier exited {run.rc}", run.output, cmd, run.rc)
+            return _fail(f"towncrier exited {run.rc}", run.output)
         r = git("status", "--porcelain", "-z", "--untracked-files=all", cwd=path, check=False)
         if r.returncode:
             return _fail(f"git status failed: {(r.stderr or '').strip()[-200:]}")
         bad = _changelog_violation(r.stdout or "", directory, filename)
         if bad is not None:
-            return _fail(f"release commit changes {bad} outside the changelog", "", cmd)
+            return _fail(f"release commit changes {bad} outside the changelog")
+        branch = rel["branch"]
+        r = git("symbolic-ref", "-q", "HEAD", cwd=path, check=False)
+        if (r.stdout or "").strip() != f"refs/heads/{branch}":
+            return _fail(f"HEAD of the release worktree is not {branch}")
+        r = git("rev-parse", "HEAD", cwd=path, check=False)
+        before = (r.stdout or "").strip()
+        if before not in reuse:
+            return _fail(f"{branch} moved during the release ({before})")
         git("add", "-A", cwd=path, check=False)
         r = git(
             "-c",
@@ -1251,10 +1262,10 @@ def _release_commit(ctx: StepContext, rel: dict, directory: str, filename: str) 
             return _fail("git rev-parse HEAD failed after the release commit")
         bad = _diff_violation(db, e["commit"], head, directory, filename)
         if bad is not None:
-            git("reset", "--hard", "--quiet", e["commit"], cwd=path, check=False)
+            git("update-ref", f"refs/heads/{branch}", e["commit"], head, cwd=path, check=False)
             if bad.startswith("!"):
                 return _fail(bad[1:])
-            return _fail(f"release commit changes {bad} outside the changelog", "", cmd)
+            return _fail(f"release commit changes {bad} outside the changelog")
         rel["commit"] = head
     return None
 

@@ -428,6 +428,20 @@ def test_leftover_worktree_path_is_replaced(env):
     assert run(env)["state"] == "done"
 
 
+@pytest.mark.req("REQ-153")
+@pytest.mark.parametrize("gate", ["true", "exit 4"])
+def test_req153_g_symlink_is_unlinked_never_followed(env, gate):
+    victim = env.wt / "sys" / "beads-orch-x1"
+    git(env.repo, "worktree", "add", "-b", "victim", str(victim), env.tip)
+    (victim / "uncommitted.txt").write_text("work")
+    link = env.wt / "sys" / "_release-0.17.0"
+    link.symlink_to(victim)
+    env.repos["sys"]["test_command"] = gate
+    run(env)
+    assert (victim / "uncommitted.txt").read_text() == "work"
+    assert not link.is_symlink() and not link.exists()
+
+
 def test_worktree_helper_rejects_bad_names(env):
     with pytest.raises(ValueError):
         with gitops.release_worktree("sys", "../x", "chore/release-1.0.0", env.tip):
