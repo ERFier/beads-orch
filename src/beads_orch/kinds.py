@@ -11,6 +11,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import PurePosixPath
 
 from . import approval, candidates, specs
+from . import config as _config
+from . import strategies as _strategies
 from .agents import InstallChanged, render, result_path, run_agent, ticket_context
 from .beads import (
     bd_close,
@@ -22,6 +24,7 @@ from .beads import (
     label_rm,
     label_value,
     labels,
+    notes_append,
     role_of,
     set_role,
     set_status,
@@ -419,6 +422,7 @@ def process_work(db, i, role, rc, s):
         )
         s["reviews"][key(db, rid)] = tid
         s["index"][rid] = db
+        st.pop("review_tool", None)
         label_add(db, tid, "awaiting-review")
         log(f"{tid}: done, review {rid} ({review_role})")
     else:
@@ -467,6 +471,20 @@ def _merge_with_marker(db: str, impl: dict, s: dict):
             running.pop("step", None)
             running.pop("merging", None)
             save_state(s)
+
+
+def review_note(tool: str) -> str:
+    """'Reviewed with <tool> (family <f>, model <m>)'; unknown or unsafe parts are left out."""
+    if _config._bad_chars(tool):
+        return ""
+    parts = []
+    family = _strategies.family_of(tool)
+    if family and not _config._bad_chars(family):
+        parts.append(f"family {family}")
+    model = _config.tool_model(tool)
+    if model and not _config._bad_chars(model):
+        parts.append(f"model {model}")
+    return f"Reviewed with {tool} ({', '.join(parts)})" if parts else f"Reviewed with {tool}"
 
 
 @kind("review")
@@ -553,7 +571,14 @@ def process_review(db, i, role, rc, s):
     _file_new_threats(db, rid, tid, impl, res)
     s["reviews"].pop(key(db, rid), None)
     label_rm(db, tid, "awaiting-review")
+    note = review_note(tool)
+    if note:
+        try:
+            notes_append(db, rid, note)
+        except Exception as e:  # noqa: BLE001 - a failing note never stops the review
+            log(f"{rid}: could not note the review tool: {e}")
     if res["status"] == "approved":
+        st_impl["review_tool"] = tool
         bd_close(db, rid, "Approved")
         return _merge_with_marker(db, impl, s)
 
@@ -564,6 +589,7 @@ def process_review(db, i, role, rc, s):
         for f in res.get("findings", [])
     )
     bd_close(db, rid, "Changes requested")
+    st_impl.pop("review_tool", None)
     st_impl["findings"] = findings
     st_impl["review_rounds"] += 1
     impl_role = role_of(impl)

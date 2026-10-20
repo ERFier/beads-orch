@@ -193,11 +193,25 @@ NAMES = {"family", "model", "family_of", "tool_family", "tool_model"}
 ALLOWED = {"config.py", "strategies.py", "agents.py", "cli.py", "journal.py"}
 
 
+def _exempt_lines(path, tree):
+    """Lines of the function `review_note` in kinds.py: the review note may name family/model."""
+    if path.name != "kinds.py":
+        return set()
+    lines = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef) and node.name == "review_note":
+            lines.update(range(node.lineno, node.end_lineno + 1))
+    return lines
+
+
 def _refs(path):
     """Lines in `path` that use one of the names as an identifier, attribute or string key."""
     tree = ast.parse(path.read_text(encoding="utf-8"))
+    exempt = _exempt_lines(path, tree)
     hits = []
     for node in ast.walk(tree):
+        if getattr(node, "lineno", None) in exempt:
+            continue
         if isinstance(node, ast.Name) and node.id in NAMES:
             hits.append(node.lineno)
         elif isinstance(node, ast.Attribute) and node.attr in NAMES:
@@ -232,3 +246,14 @@ def test_req89_c_the_walk_detects_a_planted_reference(tmp_path):
     assert _refs(f) == [2]
     f.write_text("from .config import tool_family\n")
     assert _refs(f) == [1]
+
+
+def test_req89_c_only_review_note_in_kinds_is_exempt(tmp_path):
+    f = tmp_path / "kinds.py"
+    f.write_text(
+        "def review_note(t):\n    return family_of(t)\n\n\ndef other(t):\n    return model\n"
+    )
+    assert _refs(f) == [6]
+    g = tmp_path / "other.py"
+    g.write_text("def review_note(t):\n    return family_of(t)\n")
+    assert _refs(g) == [2]
