@@ -206,3 +206,29 @@ def test_hook_helper_deselects_only_unaffected_integration_and_e2e(tmp_path, mon
     config2 = _Config()
     conftest._deselect_unaffected(config2, items2)
     assert items2 == [unit, *integ] and not config2.hook.items
+
+
+_SESSION_CONFTEST = """
+from tests.conftest import pytest_addoption, pytest_collection_modifyitems  # noqa: F401
+from tests.conftest import pytest_sessionfinish  # noqa: F401
+"""
+
+
+def _empty_selection_run(pytester, monkeypatch, *args):
+    pytester.makeini("[pytest]\nmarkers =\n    unit\n    integration\n    e2e\n    req(id)\n")
+    pytester.makeconftest(_SESSION_CONFTEST)
+    monkeypatch.setattr(conftest, "TESTS", pytester.path / "tests")
+    monkeypatch.setattr("tests.affected.selection", lambda env, root: frozenset())
+    pytester.makepyfile(**{"tests/integration/test_zz_empty_sel": "def test_x():\n    pass\n"})
+    return pytester.runpytest_inprocess(*args)
+
+
+def test_empty_affected_selection_exits_zero(pytester, monkeypatch):
+    result = _empty_selection_run(pytester, monkeypatch, "--orch-affected")
+    result.stdout.fnmatch_lines(["*1 deselected*"])
+    assert result.ret == 0
+
+
+def test_plain_run_without_tests_keeps_exit_five(pytester, monkeypatch):
+    result = _empty_selection_run(pytester, monkeypatch, "-k", "nomatch")
+    assert result.ret == 5
