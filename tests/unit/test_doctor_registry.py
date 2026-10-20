@@ -208,7 +208,7 @@ def _cfg(**kw):
 
 def test_programs_and_gate_shell_are_registered_host_checks():
     names = [c.name for c in doctor._BUILTINS]
-    assert names.index("programs") + 1 == names.index("gate-shell")
+    assert names.index("programs") < names.index("gate-shell")
     for name in ("programs", "gate-shell"):
         c = _builtin(name)
         assert (c.scope, c.needs_config, c.flag) == ("host", True, None)

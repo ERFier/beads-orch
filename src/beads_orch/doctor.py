@@ -24,7 +24,16 @@ from urllib.request import url2pathname
 
 from . import __version__, beads, gitops
 from . import strategies as _strategies  # noqa: F401  (registers the strategies)
-from .config import Config, all_dbs, base_of, repo_path, role_tools, tool_strategy
+from .config import (
+    Config,
+    all_dbs,
+    base_of,
+    catalog_roles,
+    repo_path,
+    role_description,
+    role_tools,
+    tool_strategy,
+)
 from .hooks import STRATEGIES
 from .util import direct_url_editable, git, own_group, program_path, sh
 
@@ -269,6 +278,74 @@ def _programs(ctx: Context) -> list[Result]:
     if fails:
         return [*fails, *warns]
     return [Result("ok", f"{len(to_check)} programs found"), *warns]
+
+
+def _role_escalation(ctx: Context) -> list[Result]:
+    roles = ctx.cfg.roles
+    out: list[Result] = []
+    for a, ra in roles.items():
+        target = ra.get("escalate_to") if isinstance(ra, dict) else None
+        if not isinstance(target, str) or not target:
+            continue
+        rb = roles.get(target)
+        if not isinstance(rb, dict):
+            continue
+        if (
+            role_tools(ra) == role_tools(rb)
+            and ra.get("prompt") == rb.get("prompt")
+            and (ra.get("notes") or None) == (rb.get("notes") or None)
+        ):
+            out.append(
+                Result(
+                    "warn",
+                    f"escalation from {a} to {target} is only a retry: "
+                    "same tools, prompt and notes",
+                    f"give [roles.{target}] another tool, prompt or notes, "
+                    f"or change escalate_to in [roles.{a}]",
+                )
+            )
+    return out or [Result("ok", "no escalation is only a retry", "")]
+
+
+def _role_catalog(ctx: Context) -> list[Result]:
+    cfg = ctx.cfg
+    levels: list[str] = []
+    for repo_cfg in cfg.repos.values():
+        level = repo_cfg.get("level", "repo") if isinstance(repo_cfg, dict) else "repo"
+        if level not in levels:
+            levels.append(level)
+    out: list[Result] = []
+    seen: set[str] = set()
+    for level in levels:
+        for name in catalog_roles(cfg, level, described=False):
+            if name in seen or role_description(name, cfg.roles[name]) is not None:
+                continue
+            seen.add(name)
+            out.append(
+                Result(
+                    "warn",
+                    f"role {name} is plannable but has no description; "
+                    "the planner prompts leave it out",
+                    f"set description in [roles.{name}], or plannable = false",
+                )
+            )
+    for name, rc in cfg.roles.items():
+        if not isinstance(rc, dict) or rc.get("kind") != "review":
+            continue
+        if rc.get("cross_family") is not True:
+            continue
+        tools = role_tools(rc)
+        families = {_strategies.effective_family(t, cfg) for t in tools}
+        if tools and len(families) == 1:
+            out.append(
+                Result(
+                    "warn",
+                    f"review role {name} has cross_family = true, "
+                    f"but all its tools are of family {next(iter(families))}",
+                    f"add a tool of another family to [roles.{name}] tools",
+                )
+            )
+    return out or [Result("ok", "every plannable role has a description", "")]
 
 
 def _gate_shell(ctx: Context) -> list[Result]:
@@ -877,6 +954,18 @@ _BUILTINS: tuple[Check, ...] = (
         doc="bd runs and is a Dolt-based release.",
     ),
     Check("programs", "host", _programs, doc="Programs the roles and repos need are on PATH."),
+    Check(
+        "role-escalation",
+        "host",
+        _role_escalation,
+        doc="No escalate_to only retries the same tools, prompt and notes.",
+    ),
+    Check(
+        "role-catalog",
+        "host",
+        _role_catalog,
+        doc="Plannable roles have a description; cross_family review roles span families.",
+    ),
     Check("gate-shell", "host", _gate_shell, doc="The gate shell exists and keeps its cwd."),
     Check("roots", "host", _roots, doc="The worktree and snapshot roots are writable."),
     Check("openspec", "host", _openspec, doc="openspec runs when a repo uses it."),
