@@ -371,7 +371,11 @@ def test_attempt_gate_logs_and_journals(jr, reply, outcome, text):
 def test_merge_gate_stage(jr):
     jr.script([(0, "", False)], seconds=(312,))
     gitops.run_gate("db", _issue(), "/x", merge=True)
-    assert jr.lines == ["t-1: merge gate started", "t-1: merge gate passed in 312 s"]
+    assert jr.lines == [
+        "t-1: merge gate started",
+        "t-1: gate report: no JUnit files",
+        "t-1: merge gate passed in 312 s",
+    ]
     (line,) = jr.journal()
     assert line["stage"] == "merge" and line["scope"] == "full"
 
