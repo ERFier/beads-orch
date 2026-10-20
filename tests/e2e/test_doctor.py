@@ -60,7 +60,9 @@ def test_healthy_workspace(workspace):
     code, out, _ = run(ws, "doctor")
     rows = lines_of(out)
     # `install` warns in a dev checkout: the orch on PATH is not this source tree's version.
-    body = [r for r in rows[:-1] if not r.startswith(("warn install", "ok   install"))]
+    # `role-catalog` warns: the fixture's system roles have no description (ADR-0027 D4).
+    skip = ("warn install", "ok   install", "warn role-catalog")
+    body = [r for r in rows[:-1] if not r.startswith(skip)]
     assert body and all(r.startswith("ok") for r in body), out
     assert rows[-1].startswith("doctor: ") and ", 0 fail" in rows[-1]
     assert code == 0

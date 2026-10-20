@@ -88,6 +88,7 @@ def _comparable_env(env):
     return {k: v for k, v in env.items() if k != "FAKE_BD_LOG"}
 
 
+@pytest.mark.req("REQ-164")
 def test_req89_a_family_and_model_change_no_dispatch_decision(workspace, tmp_path, monkeypatch):
     """The same workspace, once without and once with family/model on every tool."""
     ws = workspace()
@@ -137,6 +138,7 @@ def _commit_bodies(ws):
     ).stdout
 
 
+@pytest.mark.req("REQ-164")
 def test_req89_a_family_does_not_reorder_a_list_or_change_a_paused_choice(
     workspace, tmp_path, monkeypatch
 ):
@@ -193,11 +195,25 @@ NAMES = {"family", "model", "family_of", "tool_family", "tool_model"}
 ALLOWED = {"config.py", "strategies.py", "agents.py", "cli.py", "journal.py"}
 
 
+def _exempt_lines(path, tree):
+    """Lines of the function `review_note` in kinds.py: the review note may name family/model."""
+    if path.name != "kinds.py":
+        return set()
+    lines = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef) and node.name == "review_note":
+            lines.update(range(node.lineno, node.end_lineno + 1))
+    return lines
+
+
 def _refs(path):
     """Lines in `path` that use one of the names as an identifier, attribute or string key."""
     tree = ast.parse(path.read_text(encoding="utf-8"))
+    exempt = _exempt_lines(path, tree)
     hits = []
     for node in ast.walk(tree):
+        if getattr(node, "lineno", None) in exempt:
+            continue
         if isinstance(node, ast.Name) and node.id in NAMES:
             hits.append(node.lineno)
         elif isinstance(node, ast.Attribute) and node.attr in NAMES:
@@ -232,3 +248,59 @@ def test_req89_c_the_walk_detects_a_planted_reference(tmp_path):
     assert _refs(f) == [2]
     f.write_text("from .config import tool_family\n")
     assert _refs(f) == [1]
+
+
+def test_req89_c_only_review_note_in_kinds_is_exempt(tmp_path):
+    f = tmp_path / "kinds.py"
+    f.write_text(
+        "def review_note(t):\n    return family_of(t)\n\n\ndef other(t):\n    return model\n"
+    )
+    assert _refs(f) == [6]
+    g = tmp_path / "other.py"
+    g.write_text("def review_note(t):\n    return family_of(t)\n")
+    assert _refs(g) == [2]
+
+
+# ---------------------------------------------------------------- REQ-164 (h)
+
+
+def _cross_family_roles(ws, security_cross_family):
+    toml = ws.sys / "orch.toml"
+    text = toml.read_text(encoding="utf-8")
+    for role, extra in (
+        ("review", "cross_family = true"),
+        ("security-review", security_cross_family),
+    ):
+        text, n = re.subn(
+            rf"\[roles\.{role}\]\n",
+            f'[roles.{role}]\ntools = ["t-first", "t-second"]\n{extra}\n',
+            text,
+            count=1,
+        )
+        assert n == 1
+        text = re.sub(
+            rf'(\[roles\.{role}\]\ntools = .*\n(?:.*\n)*?)tool = "fake"\n', r"\1", text, count=1
+        )
+    toml.write_text(text, encoding="utf-8")
+
+
+@pytest.mark.req("REQ-164")
+def test_req164_h_security_review_role_decides_cross_family(workspace, tmp_path, monkeypatch):
+    ws = workspace()
+    _configure(ws)
+    _cross_family_roles(ws, "")
+    hook = tmp_path / "hook.py"
+    hook.write_text("pass\n", encoding="utf-8")
+
+    def run(labels):
+        ws.bd(
+            DB, "create", "Update readme", "-t", "task", "-l", labels, "-d",
+            f"TEST: true\nFAKE_HOOK: {hook}", "-p", "1",
+        )["id"]  # fmt: skip
+        out = ws.orch("run", "--once")
+        return [m for m in re.findall(r"starting (t-[a-z]+)", out)]
+
+    # the work role's review role sets cross_family: the review leaves the implementer's family
+    assert run("role:impl-simple") == ["t-first", "t-second"]
+    # a security-sensitive ticket uses security-review, which does not: today's choice
+    assert run("role:impl-simple,security-sensitive") == ["t-first", "t-first"]

@@ -23,6 +23,7 @@ TOOLS = {
 @pytest.fixture(autouse=True)
 def _tools(monkeypatch):
     monkeypatch.setattr(C, "tools", TOOLS, raising=False)
+    monkeypatch.setattr(C, "general", {}, raising=False)
     monkeypatch.setattr(kinds, "provider_of", lambda name: TOOLS[name]["provider"])
 
 
@@ -144,8 +145,6 @@ def _loop(monkeypatch):
 
     role = {"level": "repo", "kind": "work", "tools": ["a", "b"]}
     monkeypatch.setattr(C, "roles", {"r": role}, raising=False)
-    monkeypatch.setattr(C, "general", {}, raising=False)
-    monkeypatch.setattr(C, "general", {}, raising=False)
     monkeypatch.setattr(loop, "all_dbs", lambda: ["db"])
     monkeypatch.setattr(loop, "ready", lambda db: [{"id": "t1"}])
     monkeypatch.setattr(loop, "issue", lambda db, tid: {"id": tid, "status": "open"})

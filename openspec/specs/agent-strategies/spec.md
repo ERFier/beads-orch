@@ -91,7 +91,7 @@ A strategy SHALL recognise failure messages only on the first and last non-empty
 - **THEN** the stored detail has at most 300 characters and no tab
 
 ### Requirement: Tools name their model family and model
-A tool SHALL accept the optional string keys `family` and `model`. `family` SHALL default to `claude` for `claude-code`, to `gpt` for `codex`, and be unset otherwise; `model` SHALL have no default. Both SHALL be informational: no dispatch decision in this change SHALL depend on them. A non-string or empty value SHALL be a configuration error naming the tool and the key.
+A tool SHALL accept the optional string keys `family` and `model`. `family` SHALL default to `claude` for `claude-code`, to `gpt` for `codex`, and be unset otherwise; `model` SHALL have no default. `model` SHALL be informational; `family` SHALL be used only by the tool choice of cross-family reviews and by the role catalog. A non-string or empty value SHALL be a configuration error naming the tool and the key.
 
 #### Scenario: Defaults
 - **WHEN** a `claude` tool and a `codex` tool set neither key

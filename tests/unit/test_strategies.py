@@ -467,3 +467,44 @@ def test_probe_attributes_of_claude_code_and_codex():
         codex.login_help_word,
         codex.login_hint,
     ) == ("codex", ("--version",), ("login", "status"), None, "run `codex login`")
+
+
+def test_effective_family(tmp_path, monkeypatch):
+    from beads_orch import config, strategies
+
+    cfg = _cfg(tmp_path, 'cmd = ["agent"]')
+    cfg.tools["claude"] = {"cmd": ["claude", "-p"]}
+    cfg.tools["cx"] = {"cmd": ["codex", "exec", "{prompt}"]}
+    cfg.tools["cc2"] = {"cmd": ["claude", "-p"], "family": "mine"}
+    cfg.tools["q"] = {"cmd": ["agent"], "provider": "qwen"}
+    cfg.tools["g"] = {"cmd": ["agent"]}
+    monkeypatch.setattr(config, "C", cfg)
+    assert strategies.effective_family("claude") == "claude"
+    assert strategies.effective_family("cx") == "gpt"
+    assert strategies.effective_family("cc2") == "mine"
+    assert strategies.effective_family("q") == "qwen"
+    assert strategies.effective_family("g") == "g"
+    assert strategies.effective_family("nope") == "nope"
+
+
+def test_effective_family_strategy_default_provider(tmp_path, monkeypatch):
+    from beads_orch import config, strategies
+
+    class P(Strategy):
+        name = "generic"
+        default_provider = "prov"
+
+    monkeypatch.setitem(hooks.STRATEGIES, "generic", P())
+    cfg = _cfg(tmp_path, 'cmd = ["agent"]')
+    monkeypatch.setattr(config, "C", cfg)
+    assert strategies.effective_family("t") == "prov"
+
+
+def test_effective_family_uses_given_cfg(tmp_path, monkeypatch):
+    from beads_orch import config, strategies
+
+    other = _cfg(tmp_path, 'cmd = ["agent"]')
+    other.tools["only-other"] = {"cmd": ["agent"], "family": "fam"}
+    monkeypatch.setattr(config, "C", config.Config())
+    assert strategies.effective_family("only-other", other) == "fam"
+    assert strategies.effective_family("only-other") == "only-other"

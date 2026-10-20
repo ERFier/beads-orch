@@ -345,3 +345,25 @@ def test_main_repo_path(setup, monkeypatch):
     assert snapshot(repo) == before
     assert all(cwd in (repo, repo / ".git") for _, cwd in rec.calls)
     assert all(cwd == repo / ".git" for args, cwd in rec.calls if args[:2] != ("worktree", "list"))
+
+
+def test_trailer_follows_one_blank_line(setup):
+    repo, _, _, _ = setup
+    assert gitops.merge_into(
+        "db", "feature/x", "develop", trailers=("Reviewed-by: R <r@example.com>",)
+    ) == (True, "", "")
+    body = g(repo, "log", "-1", "--format=%B", "develop")
+    assert body == "Merge branch 'feature/x' into develop\n\nReviewed-by: R <r@example.com>"
+
+
+def test_malformed_trailer_dropped(setup, monkeypatch):
+    repo, old, _, rec = setup
+    lines = []
+    monkeypatch.setattr(gitops, "log", lines.append)
+    assert gitops.merge_into("db", "feature/x", "develop", trailers=("a\nb",)) == (True, "", "")
+    assert g(repo, "log", "-1", "--format=%B", "develop") == (
+        "Merge branch 'feature/x' into develop"
+    )
+    assert lines == ["feature/x: dropped a malformed merge trailer"]
+    assert len(rec.commands("update-ref")) == 1
+    assert rec.commands("update-ref")[0][4:] == (g(repo, "rev-parse", "develop"), old)
