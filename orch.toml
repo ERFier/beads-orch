@@ -161,7 +161,7 @@ escalate_to = "impl-complex"
 [roles.impl-complex]
 level = "repo"
 kind = "work"
-tool = "claude-sonnet"
+tool = "claude-opus"                  # differs from impl-simple, so escalation is not a plain retry
 prompt = "worker.md"
 notes = "implementer"
 review_role = "review-opus"
@@ -179,14 +179,16 @@ escalate_to = ""
 [roles.review]
 level = "repo"
 kind = "review"
-tool = "claude-sonnet"
+tools = ["codex", "claude-sonnet"]    # cross-family: codex reviews Claude's work and vice versa
+cross_family = true
 prompt = "reviewer.md"
 notes = "reviewer"
 
 [roles.review-opus]
 level = "repo"
 kind = "review"
-tool = "claude-opus"
+tools = ["codex", "claude-opus"]
+cross_family = true
 prompt = "reviewer.md"
 notes = "reviewer"
 
