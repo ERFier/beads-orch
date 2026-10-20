@@ -191,6 +191,12 @@ tool = "claude-opus"
 prompt = "security-review.md"
 notes = "security-reviewer"
 
+[roles.propose]
+level = "repo"
+kind = "work"
+tool = "claude-opus"
+prompt = "proposer.md"
+
 [roles.rank]
 level = "repo"
 kind = "rank"
@@ -212,3 +218,14 @@ notes = "architect"
 [roles.spec-archive]
 level = "repo"
 kind = "openspec-archive"
+
+# Change pipeline (ADR-0026): runs after each finished change; started on demand with
+# orch pipeline start <batch>. approve-proposal is on for the first run only (2026-10-19).
+[repos.beads-orch.pipeline]
+steps = ["close-candidates", "release", "command:install", "restart-self",
+         "propose", "approve-proposal", "plan"]
+release_branch = "main"
+validate_command = "openspec validate {change} --strict"
+
+[repos.beads-orch.pipeline.commands]
+install = "pipx install --force 'beads-orch @ git+file://{repo}@{tag}'"
