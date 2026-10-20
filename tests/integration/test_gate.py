@@ -336,7 +336,7 @@ def jr(cfg, monkeypatch, tmp_path):
             clock = types.SimpleNamespace(monotonic=lambda: self.ticks.pop(0))
             monkeypatch.setattr(gitops, "time", clock)  # only gitops sees the fake clock
 
-            def once(db, path, setup, command, timeout):
+            def once(db, path, setup, command, timeout, *, env=None):
                 self.commands.append(command)
                 return self.replies.pop(0)
 
