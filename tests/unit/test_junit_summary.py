@@ -199,3 +199,40 @@ def test_never_reads_config_and_never_raises(tmp_path, monkeypatch):
     assert junit_summary(tmp_path)[0]["count"] == 1
     monkeypatch.setattr(journal, "_junit_summary", lambda d: 1 / 0)
     assert junit_summary(tmp_path) == (None, "report unreadable")
+
+
+def _peak(fn) -> int:
+    import tracemalloc
+
+    tracemalloc.start()
+    try:
+        fn()
+        return tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+
+def test_memory_bounded_for_sibling_elements_and_empty_cases(tmp_path):
+    for name, el in (("a.xml", "<x/>"), ("b.xml", "<testcase/>")):
+        body = "<r>" + el * (2 * 2**20 // len(el)) + "</r>"
+        _write(tmp_path, name, body)
+    peak = _peak(lambda: junit_summary(tmp_path))
+    assert peak < 12 * 2**20
+
+
+def test_memory_bounded_for_many_distinct_keys(tmp_path):
+    cases = "".join(f'<testcase file="f{i}.py" name="n{i}" time="{i % 7}"/>' for i in range(20000))
+    _write(tmp_path, "a.xml", _suite(cases))
+    _write(tmp_path, "b.xml", _suite(cases.replace("f", "g")))
+    result = {}
+    peak = _peak(lambda: result.update(s=junit_summary(tmp_path)[0]))
+    assert peak < 12 * 2**20
+    assert result["s"]["count"] == 40000
+    assert len(result["s"]["files"]) == 30
+
+
+def test_children_of_a_case_are_seen_after_nesting(tmp_path):
+    case = '<testcase name="a"><system-out><failure/></system-out><skipped/></testcase>'
+    _write(tmp_path, "a.xml", _suite(case))
+    summary, _ = junit_summary(tmp_path)
+    assert (summary["failed"], summary["skipped"]) == (0, 1)

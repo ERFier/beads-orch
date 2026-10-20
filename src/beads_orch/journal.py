@@ -261,6 +261,8 @@ REPORT_GROUPS = 30
 REPORT_TEXT = 300
 _REPORT_DEPTH = 64
 _REPORT_TIME_MAX = 10**6
+_REPORT_TABLE = 4000
+_REPORT_KEEP = 1000
 _REPORT_REASONS = ("count", "size", "type", "encoding", "doctype", "parse")
 _XML_DECL = re.compile(r"<\?xml\s[^>]*?encoding\s*=\s*([\"'])(.*?)\1", re.DOTALL)
 
@@ -337,46 +339,98 @@ def _check_report(data: bytes) -> None:
         raise _Skip("doctype")
 
 
-def _parse_report(data: bytes) -> list[tuple[str, str, str, float, bool, bool]]:
-    """(name, file key, group, seconds, failed, skipped) per testcase of one file."""
-    cases = []
-    depth = 0
-    open_cases = 0
+class _Agg:
+    """Running totals of the cases read; the key tables stay bounded."""
+
+    def __init__(self) -> None:
+        self.count = self.failed = self.skipped = 0
+        self.seconds = 0.0
+        self.slowest: dict[str, float] = {}
+        self.files: dict[str, list] = {}
+        self.groups: dict[str, list] = {}
+
+    def add(self, name: str, src: str, grp: str, secs: float, bad: bool, skip: bool) -> None:
+        self.count += 1
+        self.failed += bad
+        self.skipped += skip
+        self.seconds += secs
+        self.slowest[name] = max(self.slowest.get(name, 0.0), secs)
+        for table, key in ((self.files, src or "(none)"), (self.groups, grp)):
+            row = table.setdefault(key, [0.0, 0])
+            row[0] += secs
+            row[1] += 1
+        self._prune()
+
+    def merge(self, other: _Agg) -> None:
+        self.count += other.count
+        self.failed += other.failed
+        self.skipped += other.skipped
+        self.seconds += other.seconds
+        for name, secs in other.slowest.items():
+            self.slowest[name] = max(self.slowest.get(name, 0.0), secs)
+        for mine, theirs in ((self.files, other.files), (self.groups, other.groups)):
+            for key, (secs, n) in theirs.items():
+                row = mine.setdefault(key, [0.0, 0])
+                row[0] += secs
+                row[1] += n
+        self._prune()
+
+    def _prune(self) -> None:
+        """Keep the top _REPORT_KEEP keys by seconds once a table passes _REPORT_TABLE."""
+        if len(self.slowest) > _REPORT_TABLE:
+            self.slowest = {k: v for k, v in _top(self.slowest, False)}
+        for name in ("files", "groups"):
+            table = getattr(self, name)
+            if len(table) > _REPORT_TABLE:
+                setattr(self, name, {k: [v, n] for k, v, n in _top(table, True)})
+
+
+def _top(table: dict, with_count: bool) -> list[tuple]:
+    rows = []
+    for key, val in table.items():
+        rows.append((key, *val) if with_count else (key, val))
+    rows.sort(key=lambda r: (-r[1], r[0]))
+    return rows[:_REPORT_KEEP]
+
+
+def _parse_report(data: bytes) -> _Agg:
+    """Fold the testcases of one file into a fresh aggregate, streaming."""
+    agg = _Agg()
+    stack: list = []
+    cases: list = []  # open testcases: (element, attributes, child tags)
     try:
         for event, el in ET.iterparse(BytesIO(data), events=("start", "end")):  # noqa: S314 (no DOCTYPE, depth capped)
             if event == "start":
-                depth += 1
-                if depth > _REPORT_DEPTH:
+                if len(stack) >= _REPORT_DEPTH:
                     raise _Skip("parse")
+                stack.append(el)
                 if el.tag == "testcase":
-                    open_cases += 1
+                    cases.append((el, dict(el.attrib), set()))
                 continue
-            depth -= 1
-            if el.tag == "testcase":
-                open_cases -= 1
-                kids = {k.tag for k in el}
-                file = _clean_text(el.get("file") or "")
-                cls = _clean_text(el.get("classname") or "")
+            stack.pop()
+            if cases and cases[-1][0] is el:
+                _, attrs, kids = cases.pop()
+                file = _clean_text(attrs.get("file") or "")
+                cls = _clean_text(attrs.get("classname") or "")
                 src = file or cls
                 failed = bool(kids & {"failure", "error"})
-                cases.append(
-                    (
-                        _clean_text(f"{src}::{el.get('name') or ''}"),
-                        src,
-                        _group(src, bool(file)),
-                        _case_time(el.get("time")),
-                        failed,
-                        "skipped" in kids and not failed,
-                    )
+                agg.add(
+                    _clean_text(f"{src}::{attrs.get('name') or ''}"),
+                    src,
+                    _group(src, bool(file)),
+                    _case_time(attrs.get("time")),
+                    failed,
+                    "skipped" in kids and not failed,
                 )
-                el.clear()
-            elif open_cases == 0:
-                el.clear()
+            elif cases and stack and stack[-1] is cases[-1][0]:
+                cases[-1][2].add(el.tag)
+            if stack:
+                stack[-1].remove(el)
     except _Skip:
         raise
     except Exception:  # noqa: BLE001 (any parser error skips the file)
         raise _Skip("parse") from None
-    return cases
+    return agg
 
 
 def _ranked(table: dict, limit: int, with_count: bool) -> list[list]:
@@ -410,47 +464,32 @@ def _junit_summary(directory: Path) -> tuple[dict | None, str]:
     skipped = dict.fromkeys(_REPORT_REASONS, 0)
     skipped["count"] = max(0, len(names) - REPORT_FILES)
     read = 0
-    count = failed = skip_cases = 0
-    seconds = 0.0
-    slowest: dict[str, float] = {}
-    files: dict[str, list] = {}
-    groups: dict[str, list] = {}
+    total = _Agg()
     for name in names[:REPORT_FILES]:
         try:
             data = _read_report(os.path.join(directory, name))
             _check_report(data)
-            cases = _parse_report(data)
+            agg = _parse_report(data)
         except _Skip as e:
             skipped[str(e)] += 1
             continue
         read += 1
-        for case, src, grp, secs, bad, skip in cases:
-            count += 1
-            failed += bad
-            skip_cases += skip
-            seconds += secs
-            slowest[case] = max(slowest.get(case, 0.0), secs)
-            for table, key in ((files, src), (groups, grp)):
-                row = table.setdefault(key or "(none)", [0.0, 0])
-                row[0] += secs
-                row[1] += 1
-            if len(slowest) > 4000:
-                slowest = dict(_ranked(slowest, REPORT_SLOWEST, False))
+        total.merge(agg)
     nskip = sum(skipped.values())
     problem = ""
     if nskip:
         why = ",".join(r for r in _REPORT_REASONS if skipped[r])
         problem = f"read {read} of {len(names)} files ({nskip} skipped: {why})"
-    if not count:
+    if not total.count:
         return None, problem or ("no test cases" if read else "")
     return {
-        "count": count,
-        "failed": failed,
-        "skipped": skip_cases,
-        "seconds": round(seconds, 3),
-        "slowest": _ranked(slowest, REPORT_SLOWEST, False),
-        "files": _ranked(files, REPORT_FILES_SHOWN, True),
-        "groups": _ranked(groups, REPORT_GROUPS, True),
+        "count": total.count,
+        "failed": total.failed,
+        "skipped": total.skipped,
+        "seconds": round(total.seconds, 3),
+        "slowest": _ranked(total.slowest, REPORT_SLOWEST, False),
+        "files": _ranked(total.files, REPORT_FILES_SHOWN, True),
+        "groups": _ranked(total.groups, REPORT_GROUPS, True),
     }, problem
 
 
