@@ -677,6 +677,7 @@ A role is a `[roles.<name>]` table in `orch.toml` with these keys:
 - `tool` or `tools` (exclusive, see below)
 - `prompt`
 - optional: `reference` (`system`, `all`, `none`), `notes`, `review_role`, `escalate_to`, `run_tests`
+- optional, for the role catalog (ADR-0027): `description` (a string of 1 to 500 characters without control characters or line breaks; default: the built-in text of `arch`, `security-arch`, `impl-simple`, `impl-complex`, `impl-codex`, `test` and `plan`, else the role is not listed), `plannable` (boolean, default `true`; `false` keeps the role out of `$ROLES`) and `cross_family` (boolean, only on kind `review`)
 
 A docs-writer role, for example, is a `work` kind with its own prompt:
 
@@ -742,6 +743,7 @@ Prompts are `string.Template` texts. Placeholders:
 | `$RESULT_PATH` | the absolute path of the run's result file, the same value as `ORCH_RESULT_FILE`; chosen by orch from the run's working directory |
 | `$ADR_DIR`, `$SECURITY_DIR`, `$SCHEMAS_DIR`, `$DECISIONS`, `$CHANGELOG` | repo paths from `orch.toml`; `$CHANGELOG` is this ticket's fragment path |
 | `$SYSTEM_REPO`, `$SYSTEM_DIR`, `$SYS_ADR`, `$SYS_SECURITY`, `$SYS_CONTRACTS`, `$SYS_DECISIONS` | system repo name, snapshot path and paths |
+| `$ROLES` | the roles a planner may use at the ticket's level, one line per role in the order of `[roles]`, joined by newlines: ``- `role:<name>` – <description> (tools: <tool> (<family>, <model>), …)``. Only roles with a description, kind `work` or `plan`, not `plannable = false`, not a pipeline's `propose_role`, and at least one available tool (no `cmd`, or its program resolves) are listed; family and model appear only when set. Without any such role: `- (no plannable roles configured)`. Computed only when the prompt uses it, never cached |
 | `$REFERENCE`, `$REPOS`, `$SNAPSHOT` | read-only directories, the repo overview, the snapshot root |
 
 `proposer.md` (the change proposer of the change pipeline) uses only the placeholders of `worker.md`; the batch's candidates are in its ticket text.
