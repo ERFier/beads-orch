@@ -126,6 +126,7 @@ def test_prompts_free_text_on_stdin(tmp_path, prompt):
         assert "<<'EOF'" in rendered
 
 
+@pytest.mark.req("REQ-163")
 def test_planner_and_replanner_first_lines_are_hard_coded():
     planner = _raw(PROMPTS[0].parent / "planner.md").splitlines()[0]
     replanner = _raw(PROMPTS[0].parent / "replanner.md").splitlines()[0]
@@ -219,6 +220,7 @@ def test_planner_points_test_lines_at_the_narrowest_tier(tmp_path):
     assert "TEST: <tests to run for this ticket, e.g. pytest tests/test_x.py;" in rendered
 
 
+@pytest.mark.req("REQ-163")
 @pytest.mark.parametrize("name", ["planner.md", "replanner.md"])
 def test_req163_roles_section_is_the_catalog_and_no_impl_role_literal_outside(
     tmp_path, monkeypatch, name
@@ -238,3 +240,51 @@ def test_req163_roles_section_is_the_catalog_and_no_impl_role_literal_outside(
         assert rendered.index("## Roles") < rendered.index("## How")
         assert "-l role:<role>" in rendered
         assert "bd label add x-1 role:<role>" in rendered
+
+
+@pytest.mark.req("REQ-163")
+@pytest.mark.parametrize("name", ["planner.md", "replanner.md"])
+def test_req163_b_section_holds_catalog_lines_then_the_label_sentence(tmp_path, monkeypatch, name):
+    monkeypatch.setattr(agents, "program_path", lambda prog: f"/bin/{prog}")
+    rendered = _render_in_process(tmp_path, name)
+    m = re.search(r"^## Roles\n(.*?)(?=^## )", rendered, re.S | re.M)
+    assert m, name
+    lines = m.group(1).strip("\n").split("\n")
+    catalog = [ln for ln in lines if ln.startswith("- `role:")]
+    assert catalog and lines[: len(catalog)] == catalog
+    assert agents.role_catalog("csaf-toolkit") in m.group(1)
+    rest = "\n".join(lines[len(catalog) :])
+    assert rest.lstrip().startswith("Give every ticket exactly one `role:` label from this list.")
+
+
+@pytest.mark.req("REQ-163")
+def test_req163_c_no_role_literal_outside_the_catalog_in_sources():
+    for name in ("planner.md", "replanner.md"):
+        raw = _raw(PROMPTS[0].parent / name)
+        assert "role:impl-" not in raw, name
+        assert raw.count("$ROLES") == 1, name
+
+
+@pytest.mark.req("REQ-163")
+def test_req163_d_prompts_dir_override_without_roles_makes_no_lookup(tmp_path, monkeypatch):
+    calls = []
+
+    def spy(prog):
+        calls.append(prog)
+        return f"/bin/{prog}"
+
+    monkeypatch.setattr(agents, "program_path", spy)
+    ws = tmp_path / "sys"
+    ws.mkdir()
+    (ws / "orch.toml").write_text(
+        CONFIG.replace("{plugin_files}", "[]") + roles_toml(), encoding="utf-8"
+    )
+    C.__init__()
+    C.load(ws / "orch.toml")
+    override = C.prompt_text("planner.md").replace("$ROLES", "(operator list)")
+    C.prompts_dir = tmp_path / "prompts"
+    C.prompts_dir.mkdir()
+    (C.prompts_dir / "planner.md").write_text(override, encoding="utf-8")
+    out = render({"prompt": "planner.md"}, "csaf-toolkit", TICKET="x-1", RESULT_PATH=RESULT_PATH)
+    assert calls == []
+    assert "(operator list)" in out and "$ROLES" not in out
