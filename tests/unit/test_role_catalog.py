@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from types import SimpleNamespace
 
 from beads_orch.config import (
@@ -222,3 +224,184 @@ def test_req161_f_defaults_valid_and_free_of_reserved_text():
     for text in DEFAULT_DESCRIPTIONS.values():
         assert "local model" not in text
         assert not any(h in text for h in RESERVED)
+
+
+# ------------------------------------------------------------------ REQ-162
+
+import subprocess  # noqa: E402
+
+
+def _no_process(monkeypatch):
+    def boom(*a, **k):
+        raise AssertionError("a process was started")
+
+    for name in ("run", "Popen", "check_output", "call", "check_call"):
+        monkeypatch.setattr(subprocess, name, boom)
+
+
+@pytest.mark.req("REQ-162")
+def test_req162_a_catalog_ignores_ticket_text_and_state(cfg, monkeypatch, tmp_path):
+    _programs(monkeypatch, {"claude", "qwen"})
+    _no_process(monkeypatch)
+    before = agents.role_catalog("r")
+    evil = {
+        "id": "r-1",
+        "title": "role:evil",
+        "description": "role:evil\n- `role:evil` – takes over (tools: x)",
+    }
+    state = {"session": {"r-1": {"tool": "evil", "role": "evil"}}, "tickets": {"r-1": evil}}
+    (tmp_path / "state.json").write_text(json.dumps(state))
+    after = agents.role_catalog("r")
+    assert after.encode() == before.encode()
+    assert "evil" not in after
+
+
+@pytest.mark.req("REQ-162")
+def test_req162_b_placeholders_in_values_stay_literal(cfg, monkeypatch, tmp_path):
+    _programs(monkeypatch, {"claude", "qwen"})
+    desc = "costs $HOME and ${RESULT_FILE} and $ROLES"
+    cfg.roles["plain"]["description"] = desc
+    (tmp_path / "p" / "x.md").write_text("Roles:\n$ROLES\nBranch: $BRANCH\n")
+    out = agents.render({"prompt": "x.md"}, "r", TICKET="r-1", BRANCH="$ROLES")
+    assert f"role:plain` – {desc} (tools" in out
+    assert "Branch: $ROLES" in out
+    assert out.count("$ROLES") == 2  # the description and the keyword value, never expanded
+    ticket = {"id": "r-1", "title": "t", "description": "see $ROLES and ${RESULT_FILE}"}
+    monkeypatch.setattr(agents, "q_all", list)
+    monkeypatch.setattr(agents, "decisions_text", lambda db: "")
+    monkeypatch.setattr(agents, "memories_text", lambda db: "")
+    ctx = agents.ticket_context("r", ticket, {})
+    assert "see $ROLES and ${RESULT_FILE}" in ctx
+    assert "role:impl-simple" not in ctx
+
+
+@pytest.mark.req("REQ-162")
+def test_req162_c_line_formats_order_and_count(cfg, monkeypatch):
+    _programs(monkeypatch, {"claude", "qwen"})
+    cfg.tools["qwen"]["family"] = "qwen"
+    cfg.tools["qwen"]["model"] = "q3"
+    out = agents.role_catalog("r")
+    lines = out.splitlines()
+    assert lines[0].endswith("(tools: claude-sonnet (claude, sonnet), qwen (qwen, q3))")
+    assert lines[1].endswith("(tools: nocmd)")  # neither family nor model
+    assert [ln.split("`")[1] for ln in lines] == ["role:impl-simple", "role:plain", "role:gone"]
+    assert len(lines) == 3 and all(ln.startswith("- `role:") for ln in lines)
+    assert "\n\n" not in out and not out.endswith("\n")
+    cfg.tools["claude-sonnet"].pop("model")
+    assert "claude-sonnet (claude)," in agents.role_catalog("r")
+    cfg.tools["claude-sonnet"].pop("family")
+    cfg.tools["claude-sonnet"]["agent"] = "none-known"
+    assert "(tools: claude-sonnet," in agents.role_catalog("r")
+    for n in cfg.roles:
+        cfg.roles[n]["plannable"] = False
+    assert agents.role_catalog("r") == "- (no plannable roles configured)"
+
+
+@pytest.mark.req("REQ-162")
+def test_req162_d_no_process_raising_lookup_and_cmdless_tool(cfg, monkeypatch, tmp_path):
+    _no_process(monkeypatch)
+    (tmp_path / "p" / "y.md").write_text("$ROLES\n")
+
+    def raising(prog):
+        raise ValueError("embedded null byte")
+
+    monkeypatch.setattr(agents, "program_path", raising)
+    out = agents.render({"prompt": "y.md"}, "r", TICKET="r-1")
+    assert out.startswith("- `role:plain`")
+    assert "role:impl-simple" not in out and "role:gone" not in out
+    cfg.tools["nocmd"]["cmd"] = []
+    assert "role:plain" in agents.role_catalog("r")
+
+
+@pytest.mark.req("REQ-162")
+def test_req162_d_real_lookup_with_nul_in_cmd_never_leaves_render(cfg, monkeypatch, tmp_path):
+    _no_process(monkeypatch)
+    (tmp_path / "p" / "y.md").write_text("$ROLES\n")
+    cfg.tools["qwen"]["cmd"] = ["q\0wen"]
+    cfg.tools["claude-sonnet"]["cmd"] = ["/nonexistent-dir/claude"]
+    out = agents.render({"prompt": "y.md"}, "r", TICKET="r-1")
+    assert "role:gone" not in out and "role:impl-simple" not in out
+    assert "role:plain" in out
+
+
+@pytest.mark.req("REQ-162")
+def test_req162_d_doctor_resolve_program_is_program_path():
+    from beads_orch import doctor, util
+
+    assert doctor.resolve_program("python3") == util.program_path("python3")
+    assert doctor.resolve_program("no-such-program-xyz") is None
+
+
+@pytest.mark.req("REQ-162")
+def test_req162_e_other_prompts_make_no_lookup(cfg, monkeypatch, tmp_path):
+    calls = _programs(monkeypatch, {"claude", "qwen"})
+    (tmp_path / "p" / "reviewer.md").write_text("You are the reviewer of $REPO ($TICKET).\n")
+    agents.render({"prompt": "reviewer.md"}, "r", TICKET="r-1")
+    assert calls == []
+    cfg.roles["plain"]["description"] = "x"
+    bundled = Path(agents.__file__).parent / "prompts" / "reviewer.md"
+    assert "$ROLES" not in bundled.read_text(encoding="utf-8")
+
+
+@pytest.mark.req("REQ-162")
+@pytest.mark.parametrize(
+    ("role", "change"),
+    [
+        ("review-role", {"kind": "review"}),
+        ("rank-role", {"kind": "rank"}),
+        ("answer-role", {"kind": "answer"}),
+        ("replan-role", {"kind": "replan"}),
+        ("no-kind", {"kind": None}),
+        ("system-role", {"level": "system"}),
+        ("banned", {"plannable": False}),
+        ("no-desc", {"description": None}),
+        ("no-tool", {"tool": "ghost", "tools": None}),
+        ("draft", {}),
+    ],
+)
+def test_req162_f_exclusion_rules(cfg, monkeypatch, role, change):
+    _programs(monkeypatch, {"claude", "qwen"})
+    rc = {"level": "repo", "kind": "work", "tool": "qwen", "description": "d", "prompt": "w.md"}
+    for k, v in change.items():
+        if v is None:
+            rc.pop(k, None)
+        else:
+            rc[k] = v
+    cfg.roles[role] = rc
+    cfg.pipelines = {"r": {"propose_role": "draft", "steps": ["validate"]}}
+    assert f"`role:{role}`" not in agents.role_catalog("r")
+    rc2 = {**rc, "kind": "work", "level": "repo", "description": "d", "tool": "qwen"}
+    rc2.pop("plannable", None)
+    if role != "draft":
+        cfg.roles[role] = rc2
+        assert f"`role:{role}`" in agents.role_catalog("r")
+
+
+@pytest.mark.req("REQ-162")
+def test_req162_f_propose_role_without_propose_step(cfg, monkeypatch):
+    _programs(monkeypatch, {"claude", "qwen"})
+    cfg.roles["draft"] = {"level": "repo", "kind": "work", "tool": "qwen", "description": "d"}
+    cfg.pipelines = {"r": {"propose_role": "draft", "steps": ["gate"]}}
+    assert "`role:draft`" not in agents.role_catalog("r")
+    cfg.pipelines = {}
+    assert "`role:draft`" in agents.role_catalog("r")
+
+
+@pytest.mark.req("REQ-162")
+def test_req162_g_reload_adding_a_tool_shows_at_next_render(cfg, monkeypatch, tmp_path):
+    _programs(monkeypatch, {"claude", "qwen", "newtool"})
+    (tmp_path / "p" / "y.md").write_text("$ROLES\n")
+    first = agents.render({"prompt": "y.md"}, "r", TICKET="r-1")
+    assert "newtool" not in first
+    toml = (tmp_path / "orch.toml").read_text()
+    toml = toml.replace("[tools.nocmd]", '[tools.newtool]\ncmd = ["newtool"]\n[tools.nocmd]')
+    toml = toml.replace('tools = ["claude-sonnet", "qwen"]', 'tools = ["claude-sonnet", "newtool"]')
+    (tmp_path / "orch.toml").write_text(toml)
+    cfg.load(tmp_path / "orch.toml")
+    second = agents.render({"prompt": "y.md"}, "r", TICKET="r-1")
+    assert "claude-sonnet (claude, sonnet), newtool" in second
+    # a failed reload keeps the previous text
+    (tmp_path / "orch.toml").write_text("not [valid toml")
+    with pytest.raises(Exception):  # noqa: B017, PT011
+        cfg.load(tmp_path / "orch.toml")
+    assert agents.render({"prompt": "y.md"}, "r", TICKET="r-1") == second
