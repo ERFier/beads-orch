@@ -221,6 +221,28 @@ def gate_scope(line: dict) -> str | None:
     return None
 
 
+def debt_window(lines: list[dict], repo: str, after: datetime | None, size: int) -> list[dict]:
+    """The last `size` gate lines of `repo` (file order) with stage "merge", gate_scope "full",
+    outcome "passed", a numeric duration_s >= 0 and a start that parses and is later than
+    `after`; fewer when fewer exist."""
+    out = []
+    for line in lines:
+        if line.get("type") != "gate" or line.get("repo") != repo:
+            continue
+        if line.get("stage") != "merge" or gate_scope(line) != "full":
+            continue
+        if line.get("outcome") != "passed":
+            continue
+        d = line.get("duration_s")
+        if type(d) not in (int, float) or not math.isfinite(d) or d < 0:
+            continue
+        start = _parse_time(line.get("start"))
+        if start is None or (after is not None and start <= after):
+            continue
+        out.append(line)
+    return out[-size:] if size > 0 else []
+
+
 def append_pipeline(
     *,
     repo: str,
