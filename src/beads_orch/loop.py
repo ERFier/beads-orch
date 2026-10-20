@@ -19,6 +19,7 @@ from . import (  # noqa: F401 - register the built-in kinds
     candidates,
     flow,
     kinds,
+    pipeline,
     specs,
 )
 from .agents import InstallChanged, write_agent_wrapper
@@ -36,7 +37,7 @@ from .beads import (
     role_of,
     set_status,
 )
-from .config import C, all_dbs, base_of, key, level_of, repo_path, role_tools
+from .config import C, ConfigError, all_dbs, base_of, key, level_of, repo_path, role_tools
 from .gitops import (
     check_changes,
     decided_tip,
@@ -498,6 +499,8 @@ def _merge_pending_ready(s):
             if not has_label(db, x, "ready-to-merge"):
                 continue
             tid = x["id"]
+            if approval.forced(s, db, tid):
+                continue
             target = ticket_base(db, x, s)
             on_base = target == base_of(db)
             if on_base and mode is True:
@@ -522,6 +525,31 @@ def _merge_pending_ready(s):
                 route_merge_failure(db, i, s, why, kind)
 
 
+def _exec_restart(s, restart, release, stopping=lambda: False):
+    """Re-execute orch (ADR-0026 Decision 7); returns the lock release when the exec failed."""
+    argv = restart.argv
+    if stopping():
+        pipeline.restart_cancelled(s, restart.db)
+        return release
+    log(f"pipeline {restart.db}: restarting orch ({' '.join(argv)})")
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.flush()
+        except (OSError, ValueError):
+            pass
+    release()
+    try:
+        if sys.platform == "win32":
+            subprocess.Popen(argv)
+            raise SystemExit(0)
+        os.execv(sys.executable, argv)  # noqa: S606 - fixed argv, no shell
+    except OSError as ex:
+        release = _acquire_lock(C.data / "orch.lock")
+        pipeline.restart_failed(s, restart.db, ex)
+        return release
+    return release
+
+
 def run(once=False, max_tickets=None):
     from . import preflight
     from .kinds import needs_human
@@ -530,6 +558,7 @@ def run(once=False, max_tickets=None):
     # First interrupt: set stop_requested, wake the idle sleep, log, finish current ticket.
     # Second interrupt: raise KeyboardInterrupt so the ticket is aborted and orch exits 130.
     stop_requested = [False]
+    started_at = datetime.now(UTC)
     _current_tid: list = [None]
     _wake = threading.Event()
 
@@ -561,6 +590,11 @@ def run(once=False, max_tickets=None):
             print(f"orch run: {e}")
             raise SystemExit(2) from None
         load_plugins()
+        try:
+            pipeline.check_steps(C)
+        except ConfigError as e:
+            print(f"orch run: {e}", file=sys.stderr)
+            raise SystemExit(2) from None
         ensure_excludes()
 
         # Startup: recover a ticket left by a dead run; list other possibly-orphaned tickets.
@@ -582,6 +616,7 @@ def run(once=False, max_tickets=None):
         for odb, otid in _orphaned_in_progress(skip_tid=marker_tid):
             log(f"possibly orphaned in_progress: {otid} ({odb})")
 
+        pipeline.note_start(s)
         done = 0
         while max_tickets is None or done < max_tickets:
             C.reload_if_changed()
@@ -603,6 +638,15 @@ def run(once=False, max_tickets=None):
             )
             if not stop_requested[0]:
                 _rank_triggers(s, now)
+                restart = pipeline.tick(
+                    s,
+                    now,
+                    started_at=started_at,
+                    halt=lambda: stop_requested.__setitem__(0, True),
+                    stopping=lambda: stop_requested[0],
+                )
+                if restart is not None:
+                    release = _exec_restart(s, restart, release, lambda: stop_requested[0])
             ready_by_db = read_ready()
             notify_human_tasks(s, ready_by_db)
             save_state(s)

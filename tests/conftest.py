@@ -41,6 +41,38 @@ def _pinned_pythonpath(existing: str | None, cwd: str) -> str:
 os.environ["PYTHONPATH"] = _pinned_pythonpath(os.environ.get("PYTHONPATH"), os.getcwd())
 
 
+QUIET_GIT_CONFIG = (("maintenance.auto", "false"), ("gc.auto", "0"))
+
+
+def _quiet_git_environ(env: dict[str, str]) -> dict[str, str]:
+    """Return env with GIT_CONFIG_COUNT/KEY_n/VALUE_n extended to switch off background git work.
+
+    Git >= 2.47 detaches `maintenance run --auto` after commits; it holds .git/objects/maintenance.lock
+    and adds load while a test snapshots or times a repo. Existing GIT_CONFIG_* entries are kept and the
+    settings are appended once (worker processes inherit what the main process already set).
+    """
+    try:
+        count = int(env.get("GIT_CONFIG_COUNT", "0"))
+    except ValueError:
+        count = 0
+    present = {
+        env.get(f"GIT_CONFIG_KEY_{i}"): env.get(f"GIT_CONFIG_VALUE_{i}") for i in range(count)
+    }
+    out = {}
+    for key, value in QUIET_GIT_CONFIG:
+        if present.get(key) == value:
+            continue
+        out[f"GIT_CONFIG_KEY_{count}"] = key
+        out[f"GIT_CONFIG_VALUE_{count}"] = value
+        count += 1
+    out["GIT_CONFIG_COUNT"] = str(count)
+    return out
+
+
+# Every git call of the suite and every orch process it starts inherits this environment.
+os.environ.update(_quiet_git_environ(dict(os.environ)))
+
+
 def _manifest_binary_hashes(manifest: Path) -> dict[str, str] | None:
     """Return {relpath: sha256} from the 'binary <relpath> <sha256>' lines of SOURCE.sha256, or None if the manifest is unreadable."""
     try:

@@ -15,11 +15,23 @@ import string
 import subprocess
 import sys
 import time
+import uuid
 from datetime import UTC, date, datetime
 from importlib import resources
 from pathlib import Path, PurePosixPath
 
-from . import __version__, approval, candidates, doctor, flow, journal, speckit, specs, strategies
+from . import (
+    __version__,
+    approval,
+    candidates,
+    doctor,
+    flow,
+    journal,
+    pipeline,
+    speckit,
+    specs,
+    strategies,
+)
 from .beads import (
     bd,
     bd_create,
@@ -41,7 +53,6 @@ from .config import (
     all_dbs,
     base_of,
     find_config,
-    integration_branches,
     is_system_level,
     key,
     repo_path,
@@ -190,38 +201,11 @@ def cmd_plan(a):
             bd_create(db, f"Plan: {text.strip().splitlines()[0][:66]}", text, [f"role:{role}"], 1)
         )
         return
-    try:
-        ref = specs.Ref(db, specs.check_path(folder))
-    except ValueError as e:
-        sys.exit(str(e))
-    why = specs.on_base(ref)
-    if why:
-        sys.exit(why)
     st = load_state()
-    title, fmt = specs.title_of(ref), specs.format_on_base(ref)
-    fresh = {"tickets": {}, "format": fmt}
-    if integration_branches(db):  # `record_plan` sees this placeholder as an existing record
-        fresh["integration"] = True
-    entry = st.setdefault("specs", {}).setdefault(ref.key, fresh)
-    if entry.get("open_plan"):
-        sys.exit(f"{ref.path} already has an open planning ticket: {entry['open_plan']}.")
-    rec = specs.record(st, ref)
-    lbls, parent = [f"role:{role}", "spec", f"spec:{fmt}"], None
-    if rec:
-        if not specs.changed_since(ref, rec).strip():
-            sys.exit(
-                f"{ref.path} has not changed since it was planned "
-                f"(base commit {rec['commit'][:12]})."
-            )
-        verb, lbls = "Replan", [*lbls, "spec-delta"]
-        epic = rec.get("epic")
-        parent = epic if epic and issue(db, epic).get("status") not in (None, "closed") else None
-    else:
-        verb = "Plan"
-    intro = text.strip() + "\n\n" if text.strip() else ""
-    body = f"{intro}{verb} the {fmt} folder {title}.\n\nSpec: {ref.path}"
-    tid = bd_create(db, f"{verb}: {title[:64]}", body, lbls, 1, parent)
-    entry["open_plan"] = tid
+    try:
+        tid = specs.plan_change(st, db, folder, intro=text.strip())
+    except specs.PlanError as e:
+        sys.exit(str(e))
     save_state(st)
     print(tid)
 
@@ -1082,29 +1066,53 @@ def _candidates_rank() -> int:
     return 0
 
 
+def _open_candidate(x: str) -> bool:
+    """True when x is an open candidate in any repo (read from Beads, never from the ranking)."""
+    if not candidates.id_ok(x):
+        return False
+    for db in all_dbs():
+        try:
+            i = issue(db, x)
+        except (OSError, subprocess.SubprocessError, ValueError, RuntimeError):
+            continue
+        if candidates.is_candidate(i) and i.get("id", x) == x:
+            return True
+    return False
+
+
 def _candidates_pin(a) -> int:
     if a.clear == bool(a.names):  # both, or neither
         print(
-            "orch candidates pin: give batch names or --clear, not both or neither", file=sys.stderr
+            "orch candidates pin: give candidate ids or --clear, not both or neither",
+            file=sys.stderr,
         )
         return 2
     s = load_state()
-    if a.clear:
-        pinned: list[str] = []
-    else:
-        stored = {b["name"] for b in candidates.entry(s)["batches"]}
+    pinned: list[str] = []
+    if not a.clear:
+        stored = {b["name"]: b["candidates"] for b in candidates.entry(s)["batches"]}
         for n in a.names:
-            if not candidates.NAME_RE.fullmatch(n) or n not in stored:
+            if _open_candidate(n):
+                pinned.append(n)
+            elif n in stored:  # deprecated alias: the batch's current candidates
                 print(
-                    f"orch candidates pin: no batch {candidates._s(n, 40)} in the current ranking",
+                    f"orch candidates pin: pinning batch names is deprecated; pinning the "
+                    f"candidates of {candidates._s(n, 40)} instead. Pin candidate ids.",
+                    file=sys.stderr,
+                )
+                pinned += stored[n]
+            else:
+                print(
+                    f"orch candidates pin: {candidates._s(n, 200)} is not an open candidate",
                     file=sys.stderr,
                 )
                 return 1
-        pinned = list(dict.fromkeys(a.names))
+        pinned = list(dict.fromkeys(pinned))
     if not isinstance(s.get("candidates"), dict):
         s["candidates"] = {}
     s["candidates"]["v"] = 1
-    s["candidates"]["pinned"] = pinned
+    s["candidates"]["pins"] = pinned
+    s["candidates"]["pinned"] = []  # the legacy list of batch names
     save_state(s)
     print("Pins cleared." if a.clear else "Pinned: " + ", ".join(pinned))
     return 0
@@ -1143,6 +1151,267 @@ def cmd_candidates(a) -> None:
         code = _candidates_pin(a)
     else:
         code = _candidates_accept(a)
+    if code:
+        raise SystemExit(code)
+
+
+def _pl_text(x: object, n: int = 300) -> str:
+    """Untrusted state text for the terminal (REQ-159 (d))."""
+    return one_line(approval.clean(str(x)), n)
+
+
+def _pl_when(raw: object) -> str:
+    try:
+        return datetime.fromisoformat(str(raw)).astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC")
+    except ValueError:
+        return _pl_text(raw, 40)
+
+
+def _pl_status(e: dict, i: int) -> str | None:
+    if e["run"] is None or e["state"] == "done":
+        return None
+    if i < e["index"]:
+        return "done"
+    return e["state"] if i == e["index"] else None
+
+
+def _pl_requests(s, db: str) -> list[dict]:
+    sec = s.get("pipeline_requests")
+    out = []
+    for k in sorted(k for k in sec if isinstance(k, str)) if isinstance(sec, dict) else []:
+        r = sec[k]
+        if k.startswith(f"{db}:") and isinstance(r, dict) and r.get("db") == db:
+            out.append({x: r.get(x) if isinstance(r.get(x), str) else None for x in _PL_REQ_KEYS})
+    return out
+
+
+_PL_REQ_KEYS = ("action", "batch", "step", "at")
+
+
+def _pl_info(e: dict, step: str, status: str | None) -> str:
+    if status == "held":
+        h = e["hold"]
+        if h:
+            return (
+                f"{_pl_text(h['reason'])} → ticket {h['ticket']}"
+                if h["ticket"]
+                else (_pl_text(h["reason"]))
+            )
+        return _pl_text(e["message"])
+    p = e["proposal"]
+    if step == "propose" and p and status in ("done", "running", "waiting"):
+        return f"{p['ticket']} (batch {_pl_text(e['batch'] or '?', 40)})"
+    if step == "release" and status == "done" and (e["tag"] or e["version"]):
+        return _pl_text(e["tag"] or e["version"], 40)
+    if step == "plan" and status == "done" and e["plan"]:
+        return _pl_text(e["plan"], 80)
+    if status in ("running", "waiting") and (e["ticket"] or e["message"]):
+        return ": ".join(x for x in (e["ticket"], _pl_text(e["message"])) if x)
+    return ""
+
+
+def _pl_next(s, db: str, e: dict) -> tuple[str | None, str]:
+    autonomy = C.candidates["autonomy"]
+    name, _ = pipeline.next_batch(s, db, live=False)
+    if name:
+        why = (
+            "chosen with orch pipeline start"
+            if e["batch"]
+            else ("autonomy 3: the top batch of the ranking")
+        )
+        return name, f"{_pl_text(name, 40)} ({why})"
+    if autonomy != 3:
+        return None, f"chosen with orch pipeline start <batch> (autonomy {autonomy})"
+    return None, "none in the ranking"
+
+
+def _pl_table(s, db: str, configured: bool) -> list[str]:
+    e = pipeline.entry(s, db)
+    d = _pl_text(db, 80)
+    if not configured:
+        return [f"Pipeline of {d}: not configured"]
+    steps = e["steps"] if e["run"] and e["state"] != "done" else C.pipelines[db]["steps"]
+    if not e["run"]:
+        head = f"Pipeline of {d}: no run yet"
+    elif e["state"] == "done":
+        head = f"Pipeline of {d}: last run {_pl_text(e['run'], 20)} finished"
+    else:
+        what = (
+            f"change {_pl_text(e['name'] or e['change'], 80)}"
+            if e["change"]
+            else ("orch pipeline start")
+        )
+        head = (
+            f"Pipeline of {d}: run {_pl_text(e['run'], 20)} for {what}, "
+            f"started {_pl_when(e['started'])}"
+        )
+    if e["paused"]:
+        head += " (paused)"
+    lines = [head]
+    for i, step in enumerate(steps):
+        status = _pl_status(e, i)
+        row = f"  {i + 1:<3}{_pl_text(step, 60):<19}{status or '':<10}{_pl_info(e, step, status)}"
+        lines.append(row.rstrip())
+        if status == "held":
+            h = e["hold"]
+            tid = h["ticket"] if h and h["ticket"] else "its hold ticket"
+            lines.append(
+                f"  Retry: close {tid} or orch pipeline resume --repo {d}; "
+                f"continue: orch pipeline skip {_pl_text(step, 60)} --repo {d}"
+            )
+    if "propose" in steps:
+        lines.append("Next batch: " + _pl_next(s, db, e)[1])
+    if e["queue"]:
+        queued = ", ".join(_pl_text(q, 120) for q in e["queue"])
+        lines.append(f"Queued changes: {queued}")
+    reqs = _pl_requests(s, db)
+    if reqs:
+        shown = []
+        for r in reqs:
+            word = " ".join(_pl_text(x, 40) for x in (r["action"], r["batch"], r["step"]) if x)
+            shown.append(f"{word} ({_pl_when(r['at'])})")
+        lines.append("Requests: " + ", ".join(shown))
+    return lines
+
+
+def _pl_json(s, db: str, configured: bool) -> dict:
+    e = pipeline.entry(s, db)
+    steps = (
+        e["steps"]
+        if e["run"] and e["state"] != "done"
+        else (C.pipelines[db]["steps"] if configured else [])
+    )
+    nxt = pipeline.next_batch(s, db, live=False)[0] if configured else None
+    keys = ("run", "change", "name", "started", "state", "paused", "index")
+    return {
+        "db": db,
+        "configured": configured,
+        **{k: e[k] for k in keys},
+        "steps": [{"name": n, "status": _pl_status(e, i)} for i, n in enumerate(steps)],
+        **{k: e[k] for k in ("ticket", "hold", "batch", "proposal", "plan", "version", "tag")},
+        "next_batch": nxt,
+        "queue": e["queue"],
+        "requests": _pl_requests(s, db),
+    }
+
+
+def _pipeline_show(a) -> int:
+    s = load_state()
+    sec = s.get("pipeline")
+    extra = sorted(k for k in sec if isinstance(k, str)) if isinstance(sec, dict) else []
+    rows = [(db, db in C.pipelines) for db in all_dbs() if db in C.pipelines]
+    rows += [(db, False) for db in extra if db not in C.pipelines]
+    if a.json:
+        doc = {
+            "v": 1,
+            "autonomy": C.candidates["autonomy"],
+            "repos": [_pl_json(s, db, ok) for db, ok in rows],
+        }
+        print(json.dumps(doc))
+    elif rows:
+        print("\n".join("\n".join(_pl_table(s, db, ok)) for db, ok in rows))
+    else:
+        print("No repo has a pipeline ([repos.<db>.pipeline]).")
+    return 0
+
+
+def _pipeline_repo(a, s) -> tuple[str | None, int]:
+    """The repo a writing action is for, or (None, exit code) after printing why."""
+    action = a.action
+    pipes = [db for db in all_dbs() if db in C.pipelines]
+    if a.repo:
+        if a.repo not in C.pipelines:
+            print(
+                f"orch pipeline: {_pl_text(a.repo, 80)} has no pipeline "
+                f"([repos.{_pl_text(a.repo, 80)}.pipeline])",
+                file=sys.stderr,
+            )
+            return None, 1
+        return a.repo, 0
+    if action == "start":
+        batch = next(b for b in candidates.entry(s)["batches"] if b["name"] == a.batch)
+        where = candidates.entry(s)["where"]
+        dbs = {where.get(tid) for tid in batch["candidates"]}
+        db = next(iter(dbs)) if len(dbs) == 1 else None
+        if db in C.pipelines and "propose" in C.pipelines[db]["steps"]:
+            return db, 0
+        print(
+            f"orch pipeline start: batch {a.batch} has candidates in several repos or in none "
+            "with a pipeline; pass --repo",
+            file=sys.stderr,
+        )
+        return None, 1
+    if len(pipes) == 1:
+        return pipes[0], 0
+    if pipes:
+        print(
+            f"orch pipeline {action}: several repos have a pipeline; pass --repo", file=sys.stderr
+        )
+        return None, 2
+    print(f"orch pipeline {action}: no repo has a pipeline", file=sys.stderr)
+    return None, 1
+
+
+def _pipeline_refusal(a, s, db: str) -> str | None:
+    """Why the request cannot work (the table's checks `tick` repeats), or None."""
+    e = pipeline.entry(s, db)
+    if a.action == "start" and "propose" not in C.pipelines[db]["steps"]:
+        return f"orch pipeline start: the pipeline of {_pl_text(db, 80)} has no propose step"
+    if a.action == "resume" and not (e["paused"] or e["state"] == "held"):
+        return (
+            f"orch pipeline resume: the pipeline of {_pl_text(db, 80)} is neither paused nor held"
+        )
+    if a.action == "skip":
+        active = e["state"] != "done"
+        cur = e["steps"][e["index"]] if active and e["index"] < len(e["steps"]) else None
+        if a.step != cur:
+            return (
+                f"orch pipeline skip: the pipeline of {_pl_text(db, 80)} is at "
+                f"{_pl_text(cur or 'no step', 60)}, not {_pl_text(a.step, 60)}"
+            )
+        if a.step in ("propose", "approve-proposal") and e["proposal"]:
+            return f"orch pipeline skip: close proposal {e['proposal']['ticket']} first"
+    return None
+
+
+def _pipeline_write(a) -> int:
+    s = load_state()
+    if a.action == "start":
+        names = {b["name"] for b in candidates.entry(s)["batches"]}
+        if not (candidates.NAME_RE.fullmatch(a.batch) and a.batch in names):
+            print(
+                f"orch pipeline start: no batch {_pl_text(a.batch, 80)} in the current ranking",
+                file=sys.stderr,
+            )
+            return 1
+    db, code = _pipeline_repo(a, s)
+    if db is None:
+        return code
+    why = _pipeline_refusal(a, s, db)
+    if why:
+        print(why, file=sys.stderr)
+        return 1
+    now = datetime.now(UTC)
+    key = f"{db}:{now.strftime('%Y%m%dT%H%M%S%f')}Z:{uuid.uuid4().hex[:8]}"
+    req = {"db": db, "action": a.action, "at": candidates.iso(now)}
+    if a.action == "start":
+        req["batch"] = a.batch
+    if a.action == "skip":
+        req["step"] = a.step
+    if not isinstance(s.get("pipeline_requests"), dict):
+        s["pipeline_requests"] = {}
+    s["pipeline_requests"][key] = req
+    save_state(s)
+    print(
+        f"Requested {a.action} for the pipeline of {_pl_text(db, 80)}; "
+        "orch run applies it at its next pass."
+    )
+    return 0
+
+
+def cmd_pipeline(a) -> None:
+    """Show the pipelines, or write one request; a failure raises SystemExit."""
+    code = _pipeline_show(a) if a.action is None else _pipeline_write(a)
     if code:
         raise SystemExit(code)
 
@@ -1346,10 +1615,35 @@ def build_parser():
     cs.add_parser("rank", help="create a ranking ticket unless one is open")
     y = cs.add_parser("accept", help="apply the shown rows with these numbers, or all of them")
     y.add_argument("items", nargs="+", metavar="N|all", help="row numbers from orch candidates")
-    y = cs.add_parser("pin", help="put batches first in the shown order")
-    y.add_argument("names", nargs="*", metavar="BATCH", help="batch names from the ranking")
+    y = cs.add_parser("pin", help="put the batches of these candidates first")
+    y.add_argument(
+        "names",
+        nargs="*",
+        metavar="CANDIDATE",
+        help="open candidate ids, in order (batch names work for now, deprecated)",
+    )
     y.add_argument("--clear", action="store_true", help="remove all pins")
     x.set_defaults(f=cmd_candidates)
+    x = sub.add_parser("pipeline", help="show and control the change pipeline of each repo")
+    x.add_argument("--json", action="store_true", help="print the pipelines as one JSON object")
+    ps = x.add_subparsers(
+        dest="action", required=False, metavar="ACTION", help="without one: show the pipelines"
+    )
+    for name, text in (
+        ("start", "start a run at propose, or choose the batch of the run before it"),
+        ("pause", "stop the pipeline before its next step"),
+        ("resume", "continue a paused or held pipeline"),
+        ("skip", "pass the current step without running it"),
+    ):
+        y = ps.add_parser(name, help=text)
+        if name == "start":
+            y.add_argument("batch", metavar="BATCH", help="a batch name of orch candidates")
+        if name == "skip":
+            y.add_argument("step", metavar="STEP", help="the current step of the run")
+        y.add_argument(
+            "--repo", metavar="DB", help="the repo (default: the only one with a pipeline)"
+        )
+    x.set_defaults(f=cmd_pipeline)
     x = sub.add_parser("doctor", help="check this host, the configuration and the tools")
     x.add_argument("--gate", action="store_true", help="also run each repo's gate setup probe")
     x.add_argument("--live", action="store_true", help="also run each agent tool once (uses quota)")
@@ -1646,7 +1940,15 @@ def cmd_complete(a):
 
 REFUSED_IN_AGENT_RUN = frozenset({"run", "plan", "approve", "answer", "notify", "unpause"})
 REFUSED_ACTIONS_IN_AGENT_RUN = frozenset(
-    {("candidates", "rank"), ("candidates", "accept"), ("candidates", "pin")}
+    {
+        ("candidates", "rank"),
+        ("candidates", "accept"),
+        ("candidates", "pin"),
+        ("pipeline", "start"),
+        ("pipeline", "pause"),
+        ("pipeline", "resume"),
+        ("pipeline", "skip"),
+    }
 )
 AGENT_RUN_REFUSAL = "dispatcher commands are not available inside an agent run"
 

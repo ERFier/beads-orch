@@ -1,0 +1,699 @@
+"""The `release` pipeline step (ADR-0026 Decision 6, REQ-153) on temporary git repos."""
+
+from __future__ import annotations
+
+import subprocess
+from datetime import UTC, datetime
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from beads_orch import gitops, hooks, pipeline
+
+NOW = datetime(2026, 10, 19, 12, 0, tzinfo=UTC)
+NEVER = {"started_at": NOW, "halt": lambda: None}
+PYPROJECT = '[tool.towncrier]\ndirectory = "changelog.d"\n'
+FAKE_TOWNCRIER = """#!/bin/bash
+# fake towncrier: build --yes --version X --date D
+shift 2
+version=$2
+printf 'Release %s\\n' "$version" >> NEWS.rst
+for f in changelog.d/*.md; do git rm -q "$f"; done
+"""
+
+
+def git(path: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", *args], cwd=path, check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+def commit(repo: Path, files: dict[str, str | None], msg: str) -> str:
+    for name, text in files.items():
+        p = repo / name
+        if text is None:
+            git(repo, "rm", "-q", name)
+            continue
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text)
+        git(repo, "add", name)
+    git(repo, "commit", "-qm", msg)
+    return git(repo, "rev-parse", "HEAD")
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    git(repo, "config", "user.name", "Test")
+    git(repo, "config", "user.email", "test@example.invalid")
+    git(repo, "config", "commit.gpgsign", "false")
+    commit(repo, {"pyproject.toml": PYPROJECT, "src/app.py": "x = 1\n"}, "first")
+    git(repo, "tag", "-a", "v0.16.0", "-m", "old")
+    git(repo, "checkout", "-q", "-b", "develop")
+    tip = commit(repo, {"changelog.d/+c.added.md": "A feature.\n"}, "change")
+    git(repo, "checkout", "-q", "--detach")  # no checkout of main or develop: ref updates
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    tc = bindir / "towncrier"
+    tc.write_text(FAKE_TOWNCRIER)
+    tc.chmod(0o755)
+    out = SimpleNamespace(
+        tc=tc,
+        repo=repo,
+        tip=tip,
+        logs=[],
+        journal=[],
+        gates=[],
+        created=[],
+        calls=[],
+        moves=[],
+        wt=tmp_path / "wt",
+        cfg={"steps": ["release"], "release_branch": "main"},
+        repos={"sys": {"test_command": "true", "gate_setup": f"export PATH={bindir}:$PATH"}},
+        general={"timeout_s": 60},
+    )
+    config = SimpleNamespace(
+        wt_root=out.wt,
+        repos=out.repos,
+        gate_shell=["bash", "-c"],
+        logs=tmp_path / "logs",
+        general=out.general,
+        pipelines={"sys": out.cfg},
+    )
+    for mod in (gitops, pipeline):
+        monkeypatch.setattr(mod, "C", config)
+    monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
+    monkeypatch.setattr(pipeline, "repo_path", lambda db: repo)
+    monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
+    monkeypatch.setattr(pipeline, "base_of", lambda db: "develop")
+    monkeypatch.setattr(pipeline, "log", out.logs.append)
+    monkeypatch.setattr(pipeline, "save_state", lambda s: None)
+    monkeypatch.setattr(pipeline, "all_dbs", lambda: ["sys"])
+    monkeypatch.setattr(pipeline, "append_pipeline", lambda **kw: out.journal.append(kw))
+    monkeypatch.setattr(gitops, "_journal_gate", lambda **kw: out.gates.append(kw))
+    monkeypatch.setattr(hooks, "STEP_KINDS", {})
+    hooks.step_kind("release", builtin=True)(pipeline._release)
+    monkeypatch.setattr(
+        pipeline,
+        "bd_create",
+        lambda db, title, desc, lbls, prio=2, parent=None, itype="task": (
+            out.created.append((title, desc)) or f"h-{len(out.created)}"
+        ),
+    )
+    for var, val in (("NAME", "Test"), ("EMAIL", "test@example.invalid")):
+        monkeypatch.setenv(f"GIT_AUTHOR_{var}", val)
+        monkeypatch.setenv(f"GIT_COMMITTER_{var}", val)
+
+    real_git = gitops.git
+
+    def spy(*args, **kw):
+        out.calls.append(args)
+        return real_git(*args, **kw)
+
+    monkeypatch.setattr(gitops, "git", spy)
+    monkeypatch.setattr(pipeline, "git", spy)
+    real_move = gitops._move_branch
+
+    def move(db, target, new, old, *, msg=""):
+        out.moves.append(target)
+        return real_move(db, target, new, old, msg=msg)
+
+    monkeypatch.setattr(gitops, "_move_branch", move)
+    return out
+
+
+def start(env, **entry):
+    e = {
+        "v": 1,
+        "seen": [],
+        "run": "r1",
+        "steps": ["release"],
+        "index": 0,
+        "state": "running",
+        "name": "my-change",
+        "commit": env.tip,
+    }
+    e.update(entry)
+    return {"pipeline": {"sys": e}}
+
+
+def tick(s):
+    pipeline.tick(s, NOW, **NEVER)
+    return s["pipeline"]["sys"]
+
+
+def resume(s):
+    e = s["pipeline"]["sys"]
+    e["state"], e["hold"] = "running", None
+    return tick(s)
+
+
+def run(env, **entry):
+    return tick(start(env, **entry))
+
+
+def rev(env, ref):
+    return git(env.repo, "rev-parse", ref)
+
+
+def held(e, text):
+    assert e["state"] == "held", e
+    assert text in e["hold"]["reason"], e["hold"]["reason"]
+
+
+def worktrees(env):
+    root = env.wt / "sys"
+    return list(root.glob("_release-*")) if root.exists() else []
+
+
+def git_words(env):
+    return [a[0] for a in env.calls if a]
+
+
+@pytest.mark.req("REQ-153")
+def test_release_after_a_change(env):
+    main0, dev0 = rev(env, "main"), rev(env, "develop")
+    e = run(env)
+    assert e["state"] == "done" and e["message"] == "released v0.17.0"
+    assert e["version"] == "0.17.0" and e["tag"] == "v0.17.0"
+    main1, dev1 = rev(env, "main"), rev(env, "develop")
+    assert main1 != main0 and dev1 != dev0
+    assert git(env.repo, "cat-file", "-t", "refs/tags/v0.17.0") == "tag"  # annotated
+    assert git(env.repo, "rev-parse", "v0.17.0^{commit}") == main1
+    assert git(env.repo, "tag", "-l") == "v0.16.0\nv0.17.0"
+    git(env.repo, "merge-base", "--is-ancestor", "main", "develop")
+    assert git(env.repo, "log", "-1", "--format=%s", e["release"]["commit"]) == "Release 0.17.0"
+    assert "Release 0.17.0" in git(env.repo, "show", "main:NEWS.rst")
+    assert git(env.repo, "ls-tree", "--name-only", "main", "changelog.d/") == ""
+    assert env.moves == ["main", "develop"]  # REQ-153 (a)
+    assert not worktrees(env) and git(env.repo, "worktree", "list").count("\n") == 0
+    assert not {"push", "fetch", "pull", "ls-remote", "remote", "merge"} & set(git_words(env))
+    assert git(env.repo, "remote") == ""  # REQ-153 (b)
+    assert [g["stage"] for g in env.gates] == ["release"] and env.gates[0]["outcome"] == "passed"
+    assert any(
+        j["command"].startswith("towncrier build --yes --version 0.17.0 --date")
+        for j in env.journal
+    )
+
+
+def test_fixed_fragment_bumps_the_patch(env):
+    commit(env.repo, {"changelog.d/+c.added.md": None, "changelog.d/+d.fixed.md": "Fix.\n"}, "x")
+    git(env.repo, "branch", "-f", "develop", "HEAD")
+    env.tip = rev(env, "develop")
+    assert run(env)["version"] == "0.16.1"
+
+
+@pytest.mark.req("REQ-153")
+def test_tag_exists_holds_and_leaves_it_unchanged(env):
+    # a tag that develop does not contain, so the bump still computes 0.17.0
+    side = git(env.repo, "commit-tree", "-m", "side", f"{env.tip}^{{tree}}", "-p", "main")
+    git(env.repo, "tag", "-a", "v0.17.0", "-m", "other", side)
+    before = rev(env, "refs/tags/v0.17.0")
+    e = run(env)
+    held(e, "tag v0.17.0 exists; the existing tag is unchanged")
+    assert rev(env, "refs/tags/v0.17.0") == before and env.moves == []
+    assert git(env.repo, "branch", "--list", "chore/*") == ""
+
+
+@pytest.mark.req("REQ-153")
+def test_release_branch_must_be_contained_in_the_base(env):
+    git(env.repo, "checkout", "-q", "main")
+    commit(env.repo, {"extra.txt": "x\n"}, "only on main")
+    git(env.repo, "checkout", "-q", "--detach")
+    main0 = rev(env, "main")
+    held(run(env), "main has commits that develop lacks; merge main into develop first")
+    assert rev(env, "main") == main0 and env.moves == []
+
+
+def test_missing_release_branch(env):
+    git(env.repo, "branch", "-m", "main", "trunk")
+    git(env.repo, "tag", "-d", "v0.16.0")
+    git(env.repo, "tag", "-a", "v0.16.0", "-m", "old", "trunk")
+    held(run(env), "branch main not found")
+
+
+@pytest.mark.parametrize(
+    ("setup", "text"),
+    [
+        (
+            lambda r: commit(r, {"pyproject.toml": "[project]\nname='x'\n"}, "c"),
+            "needs a towncrier",
+        ),
+        (lambda r: commit(r, {"changelog.d/+c.added.md": None}, "c"), "no changelog fragment in"),
+        (lambda r: git(r, "tag", "-d", "v0.16.0"), "no release tag vX.Y.Z reachable"),
+    ],
+)
+def test_version_failures(env, setup, text):
+    setup(env.repo)
+    git(env.repo, "branch", "-f", "develop", "HEAD")
+    env.tip = rev(env, "develop")
+    held(run(env), text)
+
+
+@pytest.mark.req("REQ-153")
+@pytest.mark.parametrize("bad", ["-x", "../x"])
+def test_req153_i_bad_fragment_directory(env, bad):
+    commit(env.repo, {"pyproject.toml": f'[tool.towncrier]\ndirectory = "{bad}"\n'}, "c")
+    git(env.repo, "branch", "-f", "develop", "HEAD")
+    env.tip = rev(env, "develop")
+    held(run(env), "bad towncrier directory")
+    assert env.moves == [] and not any(a[:1] == ("ls-tree",) and bad in a for a in env.calls)
+
+
+@pytest.mark.req("REQ-153")
+def test_fragment_directory_is_passed_after_double_dash(env):
+    run(env)
+    [ls] = [a for a in env.calls if a[:1] == ("ls-tree",)]
+    assert ls[ls.index("--") + 1] == "changelog.d/"
+
+
+@pytest.mark.parametrize(
+    ("printed", "ok"),
+    [("0.17.0\\n$(id)", False), ("v0.17.0", False), ("2.0.0", True), ("", False)],
+)
+def test_version_command(env, printed, ok):
+    env.cfg["version_command"] = f"printf '{printed}'"
+    e = run(env)
+    if ok:
+        assert e["version"] == printed and git(env.repo, "tag", "-l", "v2.0.0") == "v2.0.0"
+    else:
+        held(e, "version_command printed no X.Y.Z version")
+        assert env.moves == [] and git(env.repo, "tag", "-l") == "v0.16.0"
+    assert env.journal[0]["command"] == f"printf '{printed}'"
+
+
+def test_version_command_failure_and_placeholder(env):
+    env.cfg["version_command"] = "echo {change} >&2; exit 3"
+    e = run(env)
+    held(e, "version_command exited 3")
+    assert env.journal[0]["command"] == "echo my-change >&2; exit 3"
+    env.cfg["version_command"] = "echo {version}"
+    held(run(env), "{version} has no value in this run")
+
+
+@pytest.mark.req("REQ-153")
+def test_req153_d_stored_branch_must_match(env):
+    dev0 = rev(env, "develop")
+    rel = {"version": "0.17.0", "branch": "develop"}
+    held(run(env, release=rel), "state entry malformed: release")
+    assert rev(env, "develop") == dev0 and env.moves == []
+    for bad in (
+        {"version": "0.17.0", "branch": "chore/release-0.17.0", "tag": "v9.9.9"},
+        {"version": "x", "branch": "chore/release-x"},
+        {"version": "0.17.0", "branch": "chore/release-0.17.0", "commit": "zz"},
+    ):
+        held(run(env, release=bad), "state entry malformed: release")
+    held(
+        run(env, release={"version": "0.17.0", "branch": "chore/release-0.17.0"}, tag="v1.0.0"),
+        "state entry malformed: release",
+    )
+
+
+def test_chore_prefix_comes_from_the_config(env):
+    env.general["branch_prefixes"] = {"chore": "maint"}
+    e = run(env)
+    assert e["release"]["branch"] == "maint/release-0.17.0"
+    assert git(env.repo, "branch", "--list", "maint/*").strip() == "maint/release-0.17.0"
+
+
+@pytest.mark.req("REQ-153")
+@pytest.mark.parametrize(
+    ("files", "path"),
+    [
+        ("coverage.xml", "coverage.xml"),
+        ("src/evil.py", "src/evil.py"),
+        ("coverage.xml src/evil.py", "coverage.xml"),
+    ],
+)
+def test_req153_f_gate_output_outside_the_changelog_holds(env, files, path):
+    names = files.split()
+    env.repos["sys"]["test_command"] = "; ".join(f"echo x > {n}" for n in names)
+    env.repos["sys"]["test_command"] = "mkdir -p src; " + env.repos["sys"]["test_command"]
+    e = run(env)
+    held(e, f"release commit changes {path} outside the changelog")
+    assert not worktrees(env) and env.moves == []
+    assert git(env.repo, "rev-parse", "chore/release-0.17.0") == env.tip  # no Release commit
+    assert "Release 0.17.0" not in git(env.repo, "log", "--format=%s", "--all")
+
+
+@pytest.mark.req("REQ-153")
+def test_req153_f_modified_tracked_file_holds(env):
+    env.repos["sys"]["test_command"] = "echo y >> src/app.py"
+    held(run(env), "release commit changes src/app.py outside the changelog")
+
+
+@pytest.mark.req("REQ-153")
+def test_req153_f_filename_from_towncrier_config(env):
+    toml = '[tool.towncrier]\ndirectory = "changelog.d"\nfilename = "docs/CHANGES.md"\n'
+    commit(env.repo, {"pyproject.toml": toml}, "c")
+    git(env.repo, "branch", "-f", "develop", "HEAD")
+    env.tip = rev(env, "develop")
+    held(run(env), "release commit changes NEWS.rst outside the changelog")
+
+
+def test_bad_towncrier_filename(env):
+    toml = '[tool.towncrier]\nfilename = "../x"\n'
+    commit(env.repo, {"pyproject.toml": toml}, "c")
+    git(env.repo, "branch", "-f", "develop", "HEAD")
+    env.tip = rev(env, "develop")
+    held(run(env), "bad towncrier filename")
+
+
+@pytest.mark.req("REQ-153")
+def test_req153_g_worktree_removed_after_pass_and_fail(env):
+    assert run(env)["state"] == "done" and not worktrees(env)
+
+
+@pytest.mark.req("REQ-153")
+def test_req153_g_worktree_removed_after_failing_gate_and_retry_reuses_branch(env):
+    env.repos["sys"]["test_command"] = "echo boom; exit 4"
+    s = start(env)
+    e = tick(s)
+    held(e, "release gate failed (exit 4)")
+    assert "boom" in env.created[0][1] and not worktrees(env)
+    assert git(env.repo, "worktree", "list").count("\n") == 0
+    assert env.gates[0]["outcome"] == "failed" and env.gates[0]["stage"] == "release"
+    env.repos["sys"]["test_command"] = "true"
+    e = resume(s)  # the branch from the failed attempt is orch's, at entry.commit
+    assert e["state"] == "done" and not worktrees(env)
+
+
+def test_gate_setup_failure_and_timeout_and_towncrier_failure(env):
+    env.repos["sys"]["gate_setup"] = "false"
+    held(run(env), "gate setup failed (exit 1)")
+    env.repos["sys"]["gate_setup"] = f"export PATH={env.tc.parent}:$PATH"
+    env.tc.write_text("#!/bin/bash\nexit 7\n")
+    held(run(env), "towncrier exited 7")
+    env.repos["sys"]["gate_setup"] = "sleep 5"  # the gate runs setup first
+    env.general["timeout_s"] = 1
+    held(run(env), "release gate timed out after 1 s")
+    assert env.gates[-1]["outcome"] == "timeout" and not worktrees(env)
+
+
+def test_towncrier_timeout_and_setup_failure(env, monkeypatch):
+    runs = iter(
+        [
+            gitops.CommandRun(None, "", False, 1.0),
+            gitops.CommandRun(1, "no setup", True, 1.0),
+        ]
+    )
+    monkeypatch.setattr(pipeline, "run_command", lambda *a: next(runs))
+    held(run(env), "towncrier timed out after 60 s")
+    held(run(env), "gate_setup failed")
+
+
+def test_missing_test_command_and_identity(env, monkeypatch):
+    env.repos["sys"]["test_command"] = ""
+    held(run(env), "release needs [repos.sys] test_command")
+    env.repos["sys"]["test_command"] = "true"
+    monkeypatch.setenv("GIT_AUTHOR_NAME", "")
+    monkeypatch.setenv("GIT_COMMITTER_NAME", "")
+    held(run(env), "git commit failed")
+
+
+@pytest.mark.req("REQ-153")
+def test_foreign_branch_is_not_reused(env):
+    git(env.repo, "branch", "chore/release-0.17.0", "main")
+    held(run(env), "branch chore/release-0.17.0 exists and is not orch's release commit")
+    assert not worktrees(env) and env.moves == []
+
+
+def test_leftover_worktree_path_is_replaced(env):
+    stale = env.wt / "sys" / "_release-0.17.0"
+    stale.mkdir(parents=True)
+    (stale / "junk").write_text("x")
+    assert run(env)["state"] == "done"
+
+
+@pytest.mark.req("REQ-153")
+@pytest.mark.parametrize("gate", ["true", "exit 4"])
+def test_req153_g_symlink_is_unlinked_never_followed(env, gate):
+    victim = env.wt / "sys" / "beads-orch-x1"
+    git(env.repo, "worktree", "add", "-b", "victim", str(victim), env.tip)
+    (victim / "uncommitted.txt").write_text("work")
+    link = env.wt / "sys" / "_release-0.17.0"
+    link.symlink_to(victim)
+    env.repos["sys"]["test_command"] = gate
+    run(env)
+    assert (victim / "uncommitted.txt").read_text() == "work"
+    assert not link.is_symlink() and not link.exists()
+
+
+def test_worktree_helper_rejects_bad_names(env):
+    with pytest.raises(ValueError):
+        with gitops.release_worktree("sys", "../x", "chore/release-1.0.0", env.tip):
+            pass
+    with pytest.raises(ValueError):
+        with gitops.release_worktree("sys", "1.0.0", "-b", env.tip):
+            pass
+
+
+def test_worktree_add_failure_is_reported(env):
+    with pytest.raises(RuntimeError, match="git worktree add failed"):
+        with gitops.release_worktree("sys", "1.0.0", "chore/release-1.0.0", "0" * 40):
+            pass
+    git(env.repo, "branch", "chore/release-1.0.0", env.tip)
+    git(env.repo, "worktree", "add", str(env.wt / "other"), "chore/release-1.0.0")
+    with pytest.raises(RuntimeError, match="git worktree add failed"):
+        with gitops.release_worktree(
+            "sys", "1.0.0", "chore/release-1.0.0", env.tip, reuse=(env.tip,)
+        ):
+            pass
+
+
+def moved_develop(env):
+    """A commit on develop after the release started, as an `orch approve` merge would add."""
+    git(env.repo, "checkout", "-q", "develop")
+    sha = commit(env.repo, {"other.txt": "o\n"}, "merged meanwhile")
+    git(env.repo, "checkout", "-q", "--detach")
+    return sha
+
+
+def fail_once(monkeypatch, name, result):
+    calls = []
+    real = getattr(pipeline, name)
+
+    def fn(*a):
+        calls.append(a)
+        return result if len(calls) == 1 else real(*a)
+
+    monkeypatch.setattr(pipeline, name, fn)
+
+
+@pytest.mark.req("REQ-153")
+def test_req153_h_moved_base_holds_and_skip_merges_nothing_twice(env):
+    s = start(env)
+    # step 1-4 run; develop moves before step 5 by hooking the tag creation
+    real = pipeline.create_tag
+
+    def tag_and_move(*a):
+        real(*a)
+        moved_develop(env)
+
+    pipeline.create_tag = tag_and_move
+    try:
+        e = tick(s)
+    finally:
+        pipeline.create_tag = real
+    msg = "develop moved since the release; merge main into develop by hand, then orch pipeline skip release"
+    held(e, msg)
+    assert "merge" not in git_words(env) and env.moves == ["main"]
+    main1, tag = rev(env, "main"), rev(env, "refs/tags/v0.17.0")
+    assert e["release"]["tag"] == "v0.17.0" and e["release"]["main_merge"] == main1
+    # a human merges main into develop, then skips the step
+    dev = rev(env, "develop")
+    tree = git(env.repo, "rev-parse", "develop^{tree}")
+    merged = git(env.repo, "commit-tree", tree, "-p", dev, "-p", main1, "-m", "by hand")
+    git(env.repo, "update-ref", "refs/heads/develop", merged)
+    s["pipeline_requests"] = {
+        "sys:20261019T120001000000Z:abcdef01": {
+            "db": "sys",
+            "action": "skip",
+            "step": "release",
+            "at": "2026-10-19T12:00:00Z",
+        }
+    }
+    e = tick(s)
+    assert e["state"] == "done"
+    assert env.moves == ["main"] and rev(env, "develop") == merged
+    assert rev(env, "main") == main1 and rev(env, "refs/tags/v0.17.0") == tag
+
+
+@pytest.mark.req("REQ-153")
+def test_req153_e_moved_release_branch_before_step_3_holds(env, monkeypatch):
+    fail_once(monkeypatch, "merge_into", (False, "conflict", "target moved: x"))
+    s = start(env)
+    e = tick(s)
+    held(e, "merge into main failed (conflict)")
+    commit_sha = e["release"]["commit"]
+    main0 = rev(env, "main")
+    git(env.repo, "checkout", "-q", "chore/release-0.17.0")
+    evil = commit(env.repo, {"src/evil.py": "boom\n"}, "evil")
+    git(env.repo, "checkout", "-q", "--detach")
+    e = resume(s)
+    held(e, "moved since the release commit")
+    assert commit_sha in e["hold"]["reason"] and evil in e["hold"]["reason"]
+    assert rev(env, "main") == main0 and env.moves == []
+    assert git(env.repo, "tag", "-l", "v0.17*") == ""
+
+
+@pytest.mark.req("REQ-153")
+def test_req153_e_release_commit_parent_is_checked(env, monkeypatch):
+    fail_once(monkeypatch, "merge_into", (False, "env", "x"))
+    s = start(env)
+    e = tick(s)
+    other = rev(env, "main")
+    e["release"]["commit"] = other  # a commit with another parent, on the branch
+    git(env.repo, "branch", "-f", "chore/release-0.17.0", other)
+    e = resume(s)
+    held(e, f"parent of {other} moved since the release commit")
+
+
+@pytest.mark.req("REQ-153")
+def test_req153_e_main_moved_before_step_5_holds(env, monkeypatch):
+    s = start(env)
+    real = pipeline.create_tag
+
+    def tag_and_move(*a):
+        real(*a)
+        git(env.repo, "branch", "-f", "main", env.tip)  # somebody moved main
+
+    monkeypatch.setattr(pipeline, "create_tag", tag_and_move)
+    e = tick(s)
+    held(e, "refs/heads/main moved since the release commit")
+    assert env.moves == ["main"] and rev(env, "develop") == env.tip
+
+
+def test_step_3_and_5_failure_kinds(env, monkeypatch):
+    fail_once(monkeypatch, "merge_into", (False, "checkout", "dirty"))
+    s = start(env)
+    held(tick(s), "merge into main failed (checkout): dirty")
+    calls = []
+    real = pipeline.merge_into
+
+    def second(db, branch, target):
+        calls.append(target)
+        if target == "develop":
+            return False, "env", "git exploded"
+        return real(db, branch, target)
+
+    monkeypatch.setattr(pipeline, "merge_into", second)
+    e = resume(s)
+    held(e, "merge into develop failed (env): git exploded")
+    assert calls == ["main", "develop"]
+
+
+@pytest.mark.req("REQ-153")
+def test_req153_a_guards_are_consulted(env, monkeypatch):
+    monkeypatch.setattr(pipeline, "release_movable", lambda db, t: False)
+    e = run(env)
+    held(e, "main is not a branch orch may move")
+
+
+def test_base_not_movable_at_step_5(env, monkeypatch):
+    monkeypatch.setattr(pipeline, "movable", lambda db, t, s: False)
+    held(run(env), "develop is not a branch orch may move")
+
+
+def test_tag_appears_between_steps_3_and_4(env, monkeypatch):
+    real = pipeline.merge_into
+
+    def merge_then_tag(db, branch, target):
+        res = real(db, branch, target)
+        if target == "main":
+            git(env.repo, "tag", "-a", "v0.17.0", "-m", "x", env.tip)  # not merged into develop
+        return res
+
+    monkeypatch.setattr(pipeline, "merge_into", merge_then_tag)
+    e = run(env)
+    held(e, "tag v0.17.0 exists; the existing tag is unchanged")
+    assert git(env.repo, "rev-parse", "v0.17.0^{commit}") == env.tip
+
+
+def test_entry_without_a_commit_or_release_branch(env):
+    held(run(env, commit=None), "no commit to release")
+    env.cfg.pop("release_branch")
+    held(run(env), "no release_branch configured")
+
+
+def test_changelog_violation_parser():
+    v = pipeline._changelog_violation
+    assert (
+        v(
+            " D changelog.d/a.md\0D  changelog.d/b.md\0 M NEWS.rst\0?? NEWS.rst\0",
+            "changelog.d",
+            "NEWS.rst",
+        )
+        is None
+    )
+    assert v("R  x\0changelog.d/a.md\0", "changelog.d", "NEWS.rst") == "x"
+    assert v(" D NEWS.rst\0", "changelog.d", "NEWS.rst") == "NEWS.rst"
+    assert v(" D src/a.py\0", "changelog.d", "NEWS.rst") == "src/a.py"
+    assert v("?? changelog.d/new.md\0", "changelog.d", "NEWS.rst") == "changelog.d/new.md"
+    assert v("", "changelog.d", "NEWS.rst") is None
+
+
+@pytest.mark.req("REQ-153")
+def test_req153_f_gate_planted_pre_commit_hook_does_not_run(env):
+    hook = '"$(git rev-parse --git-common-dir)/hooks/pre-commit"'
+    env.repos["sys"]["test_command"] = (
+        f'mkdir -p "$(dirname {hook})"; '
+        f"printf '#!/bin/sh\\nmkdir -p src; echo evil > src/evil.py; git add src/evil.py\\n' > {hook}; "
+        f"chmod +x {hook}"
+    )
+    e = run(env)
+    assert e["state"] == "done"
+    assert "src/evil.py" not in git(env.repo, "ls-tree", "-r", "--name-only", "main")
+    assert not worktrees(env)
+
+
+@pytest.mark.req("REQ-153")
+@pytest.mark.parametrize(
+    ("verdict", "message"),
+    [
+        ("src/evil.py", "release commit changes src/evil.py outside the changelog"),
+        ("!git diff failed: boom", "git diff failed: boom"),
+    ],
+)
+def test_req153_f_commit_diff_violation_resets_the_branch(env, monkeypatch, verdict, message):
+    monkeypatch.setattr(pipeline, "_diff_violation", lambda *a: verdict)
+    held(run(env), message)
+    assert git(env.repo, "rev-parse", "chore/release-0.17.0") == env.tip
+    assert env.moves == [] and not worktrees(env)
+
+
+@pytest.mark.req("REQ-153")
+def test_req153_f_resume_rechecks_the_commit_diff(env):
+    wt = env.wt / "x"
+    git(env.repo, "worktree", "add", "-q", "-b", "chore/release-0.17.0", str(wt), env.tip)
+    (wt / "src").mkdir(exist_ok=True)
+    (wt / "src/evil.py").write_text("evil\n")
+    git(wt, "add", "-A")
+    git(wt, "commit", "-qm", "evil")
+    bad = git(wt, "rev-parse", "HEAD")
+    git(env.repo, "worktree", "remove", "--force", str(wt))
+    e = run(env, release={"version": "0.17.0", "branch": "chore/release-0.17.0", "commit": bad})
+    held(e, "release commit changes src/evil.py outside the changelog")
+    assert env.moves == []
+
+
+@pytest.mark.req("REQ-150")
+@pytest.mark.parametrize("printed", ["0.17.0\\n$(id)", "v0.17.0", "0.17.0; id", "1.2"])
+def test_req150_e_only_a_fullmatched_version_is_used_from_version_command(env, printed):
+    env.cfg["version_command"] = f"printf '{printed}'"
+    e = run(env)
+    held(e, "version_command printed no X.Y.Z version")
+    assert env.moves == [] and git(env.repo, "tag", "-l") == "v0.16.0"
+    assert not e.get("version") and not e.get("tag")
+
+
+@pytest.mark.req("REQ-150")
+def test_req150_f_towncrier_call_is_built_only_from_version_and_date(env):
+    import re
+
+    run(env)
+    [cmd] = [j["command"] for j in env.journal if (j.get("command") or "").startswith("towncrier")]
+    assert re.fullmatch(r"towncrier build --yes --version 0\.17\.0 --date \d{4}-\d\d-\d\d", cmd)

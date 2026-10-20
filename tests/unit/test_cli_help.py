@@ -112,3 +112,18 @@ def test_candidates_command_and_actions_have_help():
         row = {c.dest: c.help for c in actions._choices_actions}[name]
         assert not blank(row)
         assert [a.dest for a in child._actions if blank(a.help) and a.dest != "help"] == []
+
+
+def test_pipeline_command_and_actions_have_help():
+    p = build_parser()
+    pipe = subparsers_action(p).choices["pipeline"]
+    assert "show and control the change pipeline of each repo" in p.format_help()
+    actions = subparsers_action(pipe)
+    assert actions.required is False
+    assert set(actions.choices) == {"start", "pause", "resume", "skip"}
+    assert "--json" in [o for a in pipe._actions for o in a.option_strings]
+    for name, child in actions.choices.items():
+        row = {c.dest: c.help for c in actions._choices_actions}[name]
+        assert not blank(row)
+        assert [a.dest for a in child._actions if blank(a.help) and a.dest != "help"] == []
+        assert "--repo" in [o for a in child._actions for o in a.option_strings]

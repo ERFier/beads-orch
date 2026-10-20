@@ -6,6 +6,22 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.17.0] - 2026-10-20
+
+### Added
+
+- orch runs a configured change pipeline after each finished change (close candidates, release, commands, restart, propose the next batch, plan), controlled with `orch pipeline`.
+
+### Changed
+
+- The ranker proposes merging candidates only for duplicates; related requests stay separate and are batched together.
+- orch candidates pin takes candidate ids, so pins survive a regrouping; batch names still work for now with a warning.
+
+### Fixed
+
+- The test suite switches off git auto-maintenance and gc in its fixture repositories, so background git processes no longer disturb snapshots of `.git`.
+
+
 ## [0.16.0] - 2026-10-19
 
 ### Added
