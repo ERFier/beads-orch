@@ -676,7 +676,17 @@ def run_gate(
     stage = "merge" if merge else "attempt"
     words = {"passed": "passed", "failed": "failed", "timeout": "timed out", "env": "failed (env)"}
 
+    gate_report: list[str] = []
+
     def report(run: GateRun) -> None:
+        tests = None
+        if merge and not run.rerun and gate_report:
+            try:
+                tests, problem = journal.junit_summary(Path(gate_report[0]))
+            except Exception:  # noqa: BLE001 - a report must not change the gate result
+                tests, problem = None, "failed"
+            if problem:
+                log(f"{tid}: gate report: {problem}")
         text = f"{words[run.outcome]} in {round(run.seconds)} s"
         if run.rerun:
             log(f"{tid}: {stage} gate rerun {text}")
@@ -694,13 +704,15 @@ def run_gate(
             outcome=run.outcome,
             flaky=run.rerun and run.outcome == "passed",
             scope=scope,
+            tests=tests if isinstance(tests, dict) else None,
         )
 
     def execute():
         try:
-            files = gate_files(path, scope, changed=merge, changed_base=changed_base, report=False)
+            files = gate_files(path, scope, changed=merge, changed_base=changed_base, report=merge)
         except OSError as e:
             return [False, f"gate data files not created: {e}", "env", None]
+        gate_report[:] = [files.report] if files.report else []
         try:
             return _execute_gate(db, cmd, path, report, files=files)
         finally:
@@ -1571,14 +1583,21 @@ def release_gate(db: str, path: Path, ticket: str = "release") -> tuple[bool, st
         return False, f"release needs [repos.{db}] test_command", ""
     timeout = C.general.get("timeout_s", 3600)
     try:
-        files = gate_files(str(path), "full", changed=True, changed_base="", report=False)
+        files = gate_files(str(path), "full", changed=True, changed_base="", report=True)
     except OSError as e:
         return False, f"release gate data files not created: {e}", ""
     t0, m0 = journal.now(), time.monotonic()
+    tests = None
     try:
         rc, out, setup_failed = _gate_once(
             db, str(path), C.repos[db].get("gate_setup", ""), cmd, timeout, env=files.env
         )
+        try:
+            tests, problem = journal.junit_summary(Path(files.report))
+        except Exception:  # noqa: BLE001 - a report must not change the gate result
+            tests, problem = None, "failed"
+        if problem:
+            log(f"{ticket}: gate report: {problem}")
     finally:
         remove_gate_files(files)
     seconds = time.monotonic() - m0
@@ -1602,6 +1621,7 @@ def release_gate(db: str, path: Path, ticket: str = "release") -> tuple[bool, st
         outcome=outcome,
         flaky=False,
         scope="full",
+        tests=tests if isinstance(tests, dict) else None,
     )
     return not why, why, out[-2500:]
 
