@@ -53,9 +53,9 @@ def env(workspace, tmp_path, monkeypatch):
     merges, outcomes = [], []
     real_merge_into, real_do_merge = gitops.merge_into, gitops.do_merge
 
-    def merge_into(db, branch, target):
+    def merge_into(db, branch, target, **kw):
         merges.append((branch, target))
-        return real_merge_into(db, branch, target)
+        return real_merge_into(db, branch, target, **kw)
 
     def do_merge(*a, **k):
         r = real_do_merge(*a, **k)
