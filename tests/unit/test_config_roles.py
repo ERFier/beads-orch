@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch.config import Config, ConfigError, _bad_chars
+from beads_orch.config import Config, ConfigError, _bad_chars, _check_role_keys
 from tests.unit.test_config import write
 
 
@@ -133,3 +133,63 @@ def test_empty_coauthor_loads(tmp_path):
 def test_bad_chars():
     assert not _bad_chars("a – b ü")
     assert _bad_chars("a\nb") and _bad_chars("a\tb") and _bad_chars("a b")
+
+
+BAD = ["\n", "\r", "\t", "\x1b", "\x85", "\u2028", "\u2029"]
+BAD_IDS = ["lf", "cr", "tab", "esc", "nel", "ls", "ps"]
+
+
+@pytest.mark.req("REQ-161")
+@pytest.mark.parametrize("ch", BAD, ids=BAD_IDS)
+def test_req161_a_description_bad_char_raises_naming_role(ch):
+    with pytest.raises(ConfigError, match=r"\[roles\.r9\] description"):
+        _check_role_keys({"r9": {"description": f"a{ch}b"}})
+
+
+@pytest.mark.req("REQ-161")
+@pytest.mark.parametrize("value", ["x" * 501, "", 3], ids=["501", "empty", "int"])
+def test_req161_a_description_bad_length_or_type(value):
+    with pytest.raises(ConfigError, match=r"\[roles\.r9\] description"):
+        _check_role_keys({"r9": {"description": value}})
+
+
+@pytest.mark.req("REQ-161")
+def test_req161_a_plannable_and_cross_family_malformed(tmp_path):
+    with pytest.raises(ConfigError, match=r"\[roles\.r9\] plannable"):
+        _check_role_keys({"r9": {"plannable": "no"}})
+    with pytest.raises(ConfigError, match=r"\[roles\.r9\] cross_family"):
+        _check_role_keys({"r9": {"kind": "review", "cross_family": 1}})
+    with pytest.raises(ConfigError, match=r"\[roles\.r9\] cross_family"):
+        _check_role_keys({"r9": {"kind": "work", "cross_family": True}})
+    with pytest.raises(ConfigError, match=r"\[roles\.r9\] cross_family"):
+        _check_role_keys({"r9": {"cross_family": True}})
+
+
+@pytest.mark.req("REQ-161")
+@pytest.mark.parametrize("esc", ["\\n", "\\u2028"])
+def test_req161_a_coauthor_line_break_raises(tmp_path, esc):
+    with pytest.raises(ConfigError, match=r"\[tools\.t1\] coauthor"):
+        load(tmp_path, tools=f'[tools.t1]\ncoauthor = "a{esc}b"\n')
+
+
+@pytest.mark.req("REQ-161")
+@pytest.mark.parametrize("ch", BAD, ids=BAD_IDS)
+def test_req161_b_bad_chars_true(ch):
+    assert _bad_chars(f"a{ch}b")
+
+
+@pytest.mark.req("REQ-161")
+def test_req161_b_bad_chars_false_on_printable_unicode():
+    assert not _bad_chars("a \u2013 b")
+    assert not _bad_chars("\u00fc")
+
+
+@pytest.mark.req("REQ-161")
+def test_req161_c_cross_family_string_gives_type_message(tmp_path):
+    with pytest.raises(ConfigError, match="cross_family must be true or false, got 'x'"):
+        load(tmp_path, roles="[roles.r1]\nkind = 'work'\ncross_family = 'x'\n")
+
+
+@pytest.mark.req("REQ-161")
+def test_req161_c_empty_coauthor_loads(tmp_path):
+    assert load(tmp_path, tools="[tools.t1]\ncoauthor = ''\n").tools["t1"]["coauthor"] == ""
