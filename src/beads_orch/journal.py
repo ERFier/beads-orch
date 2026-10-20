@@ -6,8 +6,12 @@ import json
 import math
 import os
 import re
+import stat
+import unicodedata
+import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from datetime import UTC, datetime
+from io import BytesIO
 from pathlib import Path
 
 from .config import C
@@ -247,6 +251,246 @@ def append_pipeline(
             "duration_s": None if duration_s is None else round(duration_s, 1),
         }
     )
+
+
+REPORT_FILES = 16
+REPORT_BYTES = 8 * 2**20
+REPORT_SLOWEST = 20
+REPORT_FILES_SHOWN = 30
+REPORT_GROUPS = 30
+REPORT_TEXT = 300
+_REPORT_DEPTH = 64
+_REPORT_TIME_MAX = 10**6
+_REPORT_TABLE = 4000
+_REPORT_KEEP = 1000
+_REPORT_REASONS = ("count", "size", "type", "encoding", "doctype", "parse")
+_XML_DECL = re.compile(r"<\?xml\s[^>]*?encoding\s*=\s*([\"'])(.*?)\1", re.DOTALL)
+
+
+class _Skip(Exception):
+    """One report file is refused; the argument is its reason word."""
+
+
+def _clean_text(s: str) -> str:
+    """Drop the characters of category Cc, Zl and Zp, then cut to REPORT_TEXT."""
+    kept = "".join(ch for ch in s if unicodedata.category(ch) not in ("Cc", "Zl", "Zp"))
+    return kept[:REPORT_TEXT]
+
+
+def _group(src: str, is_file: bool) -> str:
+    """The first two path or dotted segments of a case source, joined by `/`."""
+    if is_file:
+        dot = src.rfind(".")
+        if dot > src.rfind("/"):
+            src = src[:dot]
+    parts = [p for p in re.split(r"[/\\.]", src) if p]
+    return "/".join(parts[:2]) or "(none)"
+
+
+def _case_time(raw: str | None) -> float:
+    try:
+        t = float(raw) if raw is not None else 0.0
+    except ValueError:
+        return 0.0
+    return t if 0 <= t <= _REPORT_TIME_MAX else 0.0
+
+
+def _read_report(path: str) -> bytes:
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        raise _Skip("type") from None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise _Skip("type")
+        if st.st_size > REPORT_BYTES:
+            raise _Skip("size")
+        chunks: list[bytes] = []
+        left = REPORT_BYTES + 1
+        while left > 0:
+            chunk = os.read(fd, min(left, 1 << 20))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            left -= len(chunk)
+    except OSError:
+        raise _Skip("type") from None
+    finally:
+        os.close(fd)
+    data = b"".join(chunks)
+    if len(data) > REPORT_BYTES:
+        raise _Skip("size")
+    return data
+
+
+def _check_report(data: bytes) -> None:
+    if b"\0" in data:
+        raise _Skip("encoding")
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raise _Skip("encoding") from None
+    m = _XML_DECL.match(text)
+    if m and m.group(2).upper() != "UTF-8":
+        raise _Skip("encoding")
+    if "<!doctype" in text.lower():
+        raise _Skip("doctype")
+
+
+class _Agg:
+    """Running totals of the cases read; the key tables stay bounded."""
+
+    def __init__(self) -> None:
+        self.count = self.failed = self.skipped = 0
+        self.seconds = 0.0
+        self.slowest: dict[str, float] = {}
+        self.files: dict[str, list] = {}
+        self.groups: dict[str, list] = {}
+
+    def add(self, name: str, src: str, grp: str, secs: float, bad: bool, skip: bool) -> None:
+        self.count += 1
+        self.failed += bad
+        self.skipped += skip
+        self.seconds += secs
+        self.slowest[name] = max(self.slowest.get(name, 0.0), secs)
+        for table, key in ((self.files, src or "(none)"), (self.groups, grp)):
+            row = table.setdefault(key, [0.0, 0])
+            row[0] += secs
+            row[1] += 1
+        self._prune()
+
+    def merge(self, other: _Agg) -> None:
+        self.count += other.count
+        self.failed += other.failed
+        self.skipped += other.skipped
+        self.seconds += other.seconds
+        for name, secs in other.slowest.items():
+            self.slowest[name] = max(self.slowest.get(name, 0.0), secs)
+        for mine, theirs in ((self.files, other.files), (self.groups, other.groups)):
+            for key, (secs, n) in theirs.items():
+                row = mine.setdefault(key, [0.0, 0])
+                row[0] += secs
+                row[1] += n
+        self._prune()
+
+    def _prune(self) -> None:
+        """Keep the top _REPORT_KEEP keys by seconds once a table passes _REPORT_TABLE."""
+        if len(self.slowest) > _REPORT_TABLE:
+            self.slowest = {k: v for k, v in _top(self.slowest, False)}
+        for name in ("files", "groups"):
+            table = getattr(self, name)
+            if len(table) > _REPORT_TABLE:
+                setattr(self, name, {k: [v, n] for k, v, n in _top(table, True)})
+
+
+def _top(table: dict, with_count: bool) -> list[tuple]:
+    rows = []
+    for key, val in table.items():
+        rows.append((key, *val) if with_count else (key, val))
+    rows.sort(key=lambda r: (-r[1], r[0]))
+    return rows[:_REPORT_KEEP]
+
+
+def _parse_report(data: bytes) -> _Agg:
+    """Fold the testcases of one file into a fresh aggregate, streaming."""
+    agg = _Agg()
+    stack: list = []
+    cases: list = []  # open testcases: (element, attributes, child tags)
+    try:
+        for event, el in ET.iterparse(BytesIO(data), events=("start", "end")):  # noqa: S314 (no DOCTYPE, depth capped)
+            if event == "start":
+                if len(stack) >= _REPORT_DEPTH:
+                    raise _Skip("parse")
+                stack.append(el)
+                if el.tag == "testcase":
+                    cases.append((el, dict(el.attrib), set()))
+                continue
+            stack.pop()
+            if cases and cases[-1][0] is el:
+                _, attrs, kids = cases.pop()
+                file = _clean_text(attrs.get("file") or "")
+                cls = _clean_text(attrs.get("classname") or "")
+                src = file or cls
+                failed = bool(kids & {"failure", "error"})
+                agg.add(
+                    _clean_text(f"{src}::{attrs.get('name') or ''}"),
+                    src,
+                    _group(src, bool(file)),
+                    _case_time(attrs.get("time")),
+                    failed,
+                    "skipped" in kids and not failed,
+                )
+            elif cases and stack and stack[-1] is cases[-1][0]:
+                cases[-1][2].add(el.tag)
+            if stack:
+                stack[-1].remove(el)
+    except _Skip:
+        raise
+    except Exception:  # noqa: BLE001 (any parser error skips the file)
+        raise _Skip("parse") from None
+    return agg
+
+
+def _ranked(table: dict, limit: int, with_count: bool) -> list[list]:
+    rows = []
+    for key, val in table.items():
+        secs, n = val if with_count else (val, 0)
+        row = [key, round(secs, 3)]
+        rows.append(row + [n] if with_count else row)
+    rows.sort(key=lambda r: (-r[1], r[0]))
+    return rows[:limit]
+
+
+def junit_summary(directory: Path) -> tuple[dict | None, str]:
+    """(the `tests` summary or None, a problem text or ""); ADR-0028 Decision 4."""
+    try:
+        return _junit_summary(directory)
+    except Exception:  # noqa: BLE001 (never raises)
+        return None, "report unreadable"
+
+
+def _junit_summary(directory: Path) -> tuple[dict | None, str]:
+    try:
+        with os.scandir(directory) as it:
+            names = sorted(
+                e.name for e in it if e.name.endswith(".xml") and e.is_file(follow_symlinks=False)
+            )
+    except OSError:
+        return None, "no JUnit files"
+    if not names:
+        return None, "no JUnit files"
+    skipped = dict.fromkeys(_REPORT_REASONS, 0)
+    skipped["count"] = max(0, len(names) - REPORT_FILES)
+    read = 0
+    total = _Agg()
+    for name in names[:REPORT_FILES]:
+        try:
+            data = _read_report(os.path.join(directory, name))
+            _check_report(data)
+            agg = _parse_report(data)
+        except _Skip as e:
+            skipped[str(e)] += 1
+            continue
+        read += 1
+        total.merge(agg)
+    nskip = sum(skipped.values())
+    problem = ""
+    if nskip:
+        why = ",".join(r for r in _REPORT_REASONS if skipped[r])
+        problem = f"read {read} of {len(names)} files ({nskip} skipped: {why})"
+    if not total.count:
+        return None, problem or ("no test cases" if read else "")
+    return {
+        "count": total.count,
+        "failed": total.failed,
+        "skipped": total.skipped,
+        "seconds": round(total.seconds, 3),
+        "slowest": _ranked(total.slowest, REPORT_SLOWEST, False),
+        "files": _ranked(total.files, REPORT_FILES_SHOWN, True),
+        "groups": _ranked(total.groups, REPORT_GROUPS, True),
+    }, problem
 
 
 def status_word(res: object) -> str | None:
