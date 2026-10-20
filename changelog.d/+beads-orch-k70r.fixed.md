@@ -1,0 +1,1 @@
+`pytest --orch-affected` no longer exits 5 when the affected selection leaves nothing to run (for example the serial pass after a change that touches no serial test); a plain run without tests still exits 5. Workflow: the `integration_test_command` in this repo's `orch.toml` can drop the `r=$?; [ $r -eq 0 ] || [ $r -eq 5 ]` workaround and run the plain serial command.
