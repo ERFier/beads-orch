@@ -94,6 +94,12 @@ cmd = ["claude", "-p", "{prompt}", "--model", "sonnet",
 add_dir_flag = "--add-dir"
 coauthor = "Claude Sonnet <noreply@anthropic.com>"
 
+[tools.claude-haiku]
+cmd = ["claude", "-p", "{prompt}", "--model", "haiku",
+       "--permission-mode", "acceptEdits", "--allowedTools", "Bash,Read,Edit,Write,Glob,Grep"]
+add_dir_flag = "--add-dir"
+coauthor = "Claude Haiku <noreply@anthropic.com>"
+
 [tools.qwen]
 cmd = ["opencode", "run", "-m", "ollama/qwen3.8:27b", "{prompt}"]
 coauthor = "Qwen3.8 27B <noreply@localhost>"
@@ -143,7 +149,7 @@ run_tests = false   # writes threat models only; the merge gate still runs befor
 [roles.impl-simple]
 level = "repo"
 kind = "work"
-tool = "claude-sonnet"                 # for a first run with fewer moving parts: "claude-sonnet"
+tool = "claude-haiku"                 # small class; codex-luna and the local qwen later
 prompt = "worker.md"
 notes = "implementer"
 review_role = "review"
@@ -156,12 +162,13 @@ tool = "codex"
 prompt = "worker.md"
 notes = "implementer"
 review_role = "review"
+plannable = false     # codex login broken (2026-10-20): planners leave it out until it works
 escalate_to = "impl-complex"
 
 [roles.impl-complex]
 level = "repo"
 kind = "work"
-tool = "claude-opus"                  # differs from impl-simple, so escalation is not a plain retry
+tool = "claude-sonnet"                # Sonnet class
 prompt = "worker.md"
 notes = "implementer"
 review_role = "review-opus"
@@ -179,16 +186,14 @@ escalate_to = ""
 [roles.review]
 level = "repo"
 kind = "review"
-tools = ["codex", "claude-sonnet"]    # cross-family: codex reviews Claude's work and vice versa
-cross_family = true
+tool = "claude-sonnet"   # codex reviews again once codex's login works (chore/model-tiers)
 prompt = "reviewer.md"
 notes = "reviewer"
 
 [roles.review-opus]
 level = "repo"
 kind = "review"
-tools = ["codex", "claude-opus"]
-cross_family = true
+tool = "claude-opus"
 prompt = "reviewer.md"
 notes = "reviewer"
 
