@@ -1,0 +1,1 @@
+A review role with `cross_family = true` prefers a reviewer of another model family than the implementer, orch notes the reviewing tool on the review ticket, and the ticket's merge commit carries a `Reviewed-by:` trailer from that tool's `[tools.<t>] coauthor`, which is now validated (a string without control characters or line breaks).
