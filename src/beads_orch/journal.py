@@ -18,6 +18,7 @@ SCHEMA_VERSION = 1
 FILE_NAME = "runs.jsonl"
 _MAX_LINE = 2**20
 _TYPES = ("agent", "gate", "pipeline")
+SCOPES = ("attempt", "integration", "full")
 _NAME = 200
 _PATH = 4096
 _COMMAND = 2000
@@ -172,25 +173,47 @@ def append_gate(
     duration_s: float | None,
     outcome: str,
     flaky: bool,
+    scope: str,
+    tests: dict | None = None,
 ) -> bool:
-    """Append one gate line (ADR-0022 Decision 2); False when the journal is off or failed."""
+    """Append one gate line (ADR-0022 Decision 2, ADR-0028 Decision 5).
+
+    False when the journal is off or failed.
+    """
     if not enabled():
         return False
-    return append(
-        {
-            "type": "gate",
-            "ticket": _cut(ticket, _NAME),
-            "repo": _cut(repo, _NAME),
-            "stage": _cut(stage, _NAME),
-            "rerun_of": _cut(rerun_of, _NAME),
-            "command": _cut(command, _COMMAND),
-            "start": iso(start),
-            "end": iso(end),
-            "duration_s": None if duration_s is None else round(duration_s, 1),
-            "outcome": _cut(outcome, _NAME),
-            "flaky": flaky,
-        }
-    )
+    line = {
+        "type": "gate",
+        "ticket": _cut(ticket, _NAME),
+        "repo": _cut(repo, _NAME),
+        "stage": _cut(stage, _NAME),
+        "rerun_of": _cut(rerun_of, _NAME),
+        "command": _cut(command, _COMMAND),
+        "start": iso(start),
+        "end": iso(end),
+        "duration_s": None if duration_s is None else round(duration_s, 1),
+        "outcome": _cut(outcome, _NAME),
+        "flaky": flaky,
+        "scope": _cut(scope, _NAME),
+    }
+    if isinstance(tests, dict):
+        line["tests"] = tests
+    return append(line)
+
+
+def gate_scope(line: dict) -> str | None:
+    """The scope of a gate line; lines of an older orch map by stage (ADR-0028 Decision 5)."""
+    scope = line.get("scope")
+    if isinstance(scope, str) and scope in SCOPES:
+        return scope
+    stage = line.get("stage")
+    if stage in ("merge", "release"):
+        return "full"
+    if stage == "rerun":
+        return "attempt" if line.get("rerun_of") == "attempt" else "full"
+    if stage == "attempt":
+        return "attempt"
+    return None
 
 
 def append_pipeline(
