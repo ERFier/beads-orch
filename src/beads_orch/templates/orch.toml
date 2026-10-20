@@ -129,6 +129,7 @@ coauthor = "OpenAI Codex <noreply@openai.com>"
 [roles.plan]
 level = "repo"
 kind = "plan"
+description = "Follow-up planning after arch/security-arch tickets."
 tool = "claude-opus"
 prompt = "planner.md"
 notes = "architect"
@@ -143,6 +144,7 @@ notes = "architect"
 [roles.arch]
 level = "repo"
 kind = "work"
+description = "ADRs, schemas with examples, architecture docs."
 tool = "claude-opus"
 # tools = ["claude-opus", "codex"]  # alternatives on the same tier, preferred first; exclusive with tool
 prompt = "architect.md"
@@ -154,6 +156,7 @@ run_tests = false
 [roles.security-arch]
 level = "repo"
 kind = "work"
+description = "This repo's threat model, security requirements (REQ-*), risk register."
 tool = "claude-opus"
 prompt = "security-architect.md"
 reference = "none"
@@ -164,6 +167,7 @@ run_tests = false
 [roles.impl-simple]
 level = "repo"
 kind = "work"
+description = "Small, fully specified changes: 1–3 files, about 150 changed lines at most, exact signatures, the relevant code pasted into the ticket, no decisions needed."
 tool = "claude-sonnet"
 prompt = "worker.md"
 notes = "implementer"
@@ -173,6 +177,7 @@ escalate_to = "impl-complex"
 [roles.impl-codex]
 level = "repo"
 kind = "work"
+description = "Isolated modules or scripts with a clear interface."
 tool = "codex"
 prompt = "worker.md"
 notes = "implementer"
@@ -182,6 +187,8 @@ escalate_to = "impl-complex"
 [roles.impl-complex]
 level = "repo"
 kind = "work"
+description = "Several files, refactoring, tricky logic, integration."
+# plannable = true
 tool = "claude-sonnet"
 prompt = "worker.md"
 notes = "implementer"
@@ -191,6 +198,7 @@ escalate_to = "replan"
 [roles.test]
 level = "repo"
 kind = "work"
+description = "The security test cases of the REQs a change implements, plus edge cases and regressions. Create one after every security-sensitive implementation ticket and let it depend on it."
 tool = "claude-sonnet"
 prompt = "tester.md"
 notes = "tester"
@@ -200,6 +208,7 @@ escalate_to = ""
 [roles.review]
 level = "repo"
 kind = "review"
+# cross_family = false
 tool = "claude-sonnet"
 prompt = "reviewer.md"
 notes = "reviewer"
@@ -240,6 +249,7 @@ prompt = "ranker.md"
 [roles.propose]
 level = "repo"
 kind = "work"
+description = "Writes an OpenSpec change proposal from a batch of candidates."
 tool = "claude-opus"
 prompt = "proposer.md"
 

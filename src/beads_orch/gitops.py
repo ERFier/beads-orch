@@ -34,7 +34,7 @@ from .beads import (
     set_role,
     set_status,
 )
-from .config import C, all_dbs, base_of, is_system_level, repo_path, root_of
+from .config import C, _bad_chars, all_dbs, base_of, is_system_level, repo_path, root_of
 from .failures import classify_gate
 from .hooks import emit
 from .notify import notify
@@ -712,11 +712,29 @@ def _move_branch(
     return True, "", ""
 
 
-def merge_into(db: str, branch: str, target: str) -> tuple[bool, str, str]:
+def review_trailers(st: dict) -> tuple[str, ...]:
+    """(f"Reviewed-by: {coauthor}",) when st["review_tool"] is a configured tool with a
+    non-empty coauthor; () otherwise."""
+    tool = st.get("review_tool")
+    if not isinstance(tool, str) or tool not in C.tools:
+        return ()
+    coauthor = C.tools[tool].get("coauthor")
+    if not isinstance(coauthor, str) or not coauthor:
+        return ()
+    return (f"Reviewed-by: {coauthor}",)
+
+
+def merge_into(
+    db: str, branch: str, target: str, *, trailers: tuple[str, ...] = ()
+) -> tuple[bool, str, str]:
     """Build a merge without a working copy; return (ok, kind, why).
 
     Precondition: ensure_base against target returned "ok" or "merged".
+    `trailers` are appended to the message after one blank line; a malformed one is dropped.
     """
+    kept = [t for t in trailers if isinstance(t, str) and t and not _bad_chars(t)]
+    if len(kept) != len(trailers):
+        log(f"{branch}: dropped a malformed merge trailer")
     rp = ref_dir(db)
     commits = []
     for name in (target, branch):
@@ -741,6 +759,7 @@ def merge_into(db: str, branch: str, target: str) -> tuple[bool, str, str]:
         head,
         "-m",
         f"Merge branch '{branch}' into {target}",
+        *(("-m", "\n".join(kept)) if kept else ()),
         cwd=rp,
         check=False,
     )
@@ -839,7 +858,7 @@ def do_merge(db, tid, s, target=None, *, decided: str | None = None):
             return False, f"After merging {target}: {why}", kind
         if not pinned or _head(rp, f"refs/heads/{branch}") != pinned:
             return False, f"{branch} changed while the merge gate ran.", "moved"
-        ok, kind, why = merge_into(db, branch, target)
+        ok, kind, why = merge_into(db, branch, target, trailers=review_trailers(st))
         if ok:
             break
         if kind == "conflict" and attempt == 0:
@@ -1172,6 +1191,7 @@ def send_back(db: str, i: dict, s: dict, why: str, path: str | None = None) -> b
     st = tstate(s, db, tid)
     first = why.splitlines()[0] if why else ""
     st["findings"] = why
+    st.pop("review_tool", None)
     st["history"].append(f"Sent back: {why[:300]}")
     count = st.get("sendbacks", 0)
     limit = C.general.get("max_sendbacks", 3)

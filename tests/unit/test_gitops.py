@@ -52,7 +52,7 @@ def dm(monkeypatch):
     monkeypatch.setattr(gitops, "run_gate", gate)
     results = []
 
-    def merge_into(db, branch, target):
+    def merge_into(db, branch, target, **kw):
         calls["merge_into"].append((branch, target))
         return results.pop(0)
 

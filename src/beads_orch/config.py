@@ -10,6 +10,7 @@ import os
 import re
 import string
 import tomllib
+import unicodedata
 from collections.abc import Callable
 from importlib import resources
 from pathlib import Path
@@ -131,6 +132,7 @@ class Config:
         self.tools = data.get("tools", {})
         _check_tool_keys(self.tools)
         _check_role_tools(self.roles, self.tools)
+        _check_role_keys(self.roles)
         _check_summary_role(self.roles)
         _check_rank_roles(self.roles)
         self.notify = data.get("notify", {})
@@ -208,8 +210,20 @@ def _strategy_name(t: dict) -> str:
     return "generic"
 
 
+def _bad_chars(text: str) -> bool:
+    """True if `text` has a control character (Cc) or a line or paragraph separator (Zl, Zp)."""
+    return any(unicodedata.category(ch) in ("Cc", "Zl", "Zp") for ch in text)
+
+
 def _check_tool_keys(tools: dict) -> None:
     for name, t in tools.items():
+        if "coauthor" in t:
+            v = t["coauthor"]
+            if not isinstance(v, str) or _bad_chars(v):
+                raise ConfigError(
+                    f"orch.toml: [tools.{name}] coauthor must be a string without control "
+                    f"characters or line breaks, got {v!r}"
+                )
         for key in ("agent", "provider", "family", "model"):
             if key in t and not (isinstance(t[key], str) and t[key]):
                 raise ConfigError(
@@ -477,6 +491,46 @@ def _check_candidates(
         raise ConfigError(f"{where} every_h must be an integer >= 1, got {table['every_h']!r}")
 
 
+def _check_role_keys(roles: dict) -> None:
+    """Fail closed on bad `description`, `plannable` and `cross_family` (ADR-0027 Decision 7)."""
+    for name, rc in roles.items():
+        if not isinstance(rc, dict):
+            continue
+        if "description" in rc:
+            d = rc["description"]
+            if not isinstance(d, str):
+                raise ConfigError(
+                    f"orch.toml: [roles.{name}] description must be a string of 1 to 500 "
+                    f"characters, got {d!r}"
+                )
+            if not 1 <= len(d) <= 500:
+                raise ConfigError(
+                    f"orch.toml: [roles.{name}] description must be a string of 1 to 500 "
+                    f"characters, got {len(d)} characters"
+                )
+            if _bad_chars(d):
+                raise ConfigError(
+                    f"orch.toml: [roles.{name}] description must not contain control "
+                    "characters or line breaks"
+                )
+        if "plannable" in rc and not isinstance(rc["plannable"], bool):
+            raise ConfigError(
+                f"orch.toml: [roles.{name}] plannable must be true or false, "
+                f"got {rc['plannable']!r}"
+            )
+        if "cross_family" in rc:
+            if not isinstance(rc["cross_family"], bool):
+                raise ConfigError(
+                    f"orch.toml: [roles.{name}] cross_family must be true or false, "
+                    f"got {rc['cross_family']!r}"
+                )
+            if rc.get("kind") != "review":
+                raise ConfigError(
+                    f"orch.toml: [roles.{name}] cross_family is only allowed on kind "
+                    f'"review", got kind {rc.get("kind")!r}'
+                )
+
+
 def _check_role_tools(roles: dict, tools: dict) -> None:
     """Fail closed on a bad role `tools` list (ADR-0016 Decision 3); `tool` is not checked."""
     for name, rc in roles.items():
@@ -505,6 +559,50 @@ def role_tools(rc: dict) -> list[str]:
     if "tools" in rc:
         return list(rc["tools"])
     return [rc["tool"]] if rc.get("tool") else []
+
+
+DEFAULT_DESCRIPTIONS: dict[str, str] = {
+    "arch": "ADRs, schemas with examples, architecture docs.",
+    "security-arch": "This repo's threat model, security requirements (REQ-*), risk register.",
+    "impl-simple": "Small, fully specified changes: 1–3 files, about 150 changed lines at most, "
+    "exact signatures, the relevant code pasted into the ticket, no decisions needed.",
+    "impl-complex": "Several files, refactoring, tricky logic, integration.",
+    "impl-codex": "Isolated modules or scripts with a clear interface.",
+    "test": "The security test cases of the REQs a change implements, plus edge cases and "
+    "regressions. Create one after every security-sensitive implementation ticket and "
+    "let it depend on it.",
+    "plan": "Follow-up planning after arch/security-arch tickets.",
+}
+
+
+def role_description(name: str, rc: dict) -> str | None:
+    """rc["description"] when set, else DEFAULT_DESCRIPTIONS.get(name)."""
+    return rc["description"] if "description" in rc else DEFAULT_DESCRIPTIONS.get(name)
+
+
+def propose_roles(cfg: Config) -> frozenset[str]:
+    """The propose_role of every configured pipeline."""
+    return frozenset(p["propose_role"] for p in cfg.pipelines.values())
+
+
+def catalog_roles(cfg: Config, level: str, *, described: bool = True) -> list[str]:
+    """Role names meeting rules 1-5 for `level` (1-4 with described=False), in
+    configuration order; never the program test."""
+    proposers = propose_roles(cfg)
+    names = []
+    for name, rc in cfg.roles.items():
+        if not isinstance(rc, dict):
+            continue
+        if rc.get("kind") not in ("work", "plan"):
+            continue
+        if rc.get("level", "repo") != level or rc.get("plannable") is False:
+            continue
+        if name in proposers:
+            continue
+        if described and role_description(name, rc) is None:
+            continue
+        names.append(name)
+    return names
 
 
 def tool_strategy(tool: str, cfg: Config | None = None) -> str:

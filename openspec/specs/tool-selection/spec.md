@@ -17,7 +17,7 @@ A role SHALL accept `tools`, a non-empty ordered list of tool names, preferred t
 - **THEN** `orch run` exits 2 naming the role
 
 ### Requirement: orch picks the first available tool
-For each run orch SHALL use the first tool in the role's list whose provider is not paused. A switch to another tool than the ticket's last run used SHALL be a fresh run in the same worktree, SHALL NOT count an attempt, and SHALL be logged with both tool names.
+For each run orch SHALL use the first tool in the role's list whose provider is not paused, except that a review ticket of a role with `cross_family = true` prefers a tool of another family (cross-family-review). A switch to another tool than the ticket's last run used SHALL be a fresh run in the same worktree, SHALL NOT count an attempt, and SHALL be logged with both tool names.
 
 #### Scenario: Preferred provider paused
 - **WHEN** a role has `tools = ["claude-opus", "codex"]` and `anthropic` is paused
