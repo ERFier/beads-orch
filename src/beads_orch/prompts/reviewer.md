@@ -7,7 +7,7 @@ $REFERENCE
 1. **Correctness** against the ticket's acceptance criteria: edge cases, error handling, resource leaks, None/empty handling.
 2. **Scope**: only the listed files, their tests and the changelog fragment changed.
 3. **Design fit**: ADRs, schemas and contracts are respected; no needless coupling or duplication.
-4. **Tests**: they exercise the change, cover the ticket's cases, reach full branch coverage of the new code, and were not weakened. When the change removes, merges or moves tests, judge whether every spec scenario and requirement id is still covered at least once, not how many tests there are.
+4. **Tests**: they exercise the change, prove the ticket's acceptance criteria and spec scenarios, and were not weakened; they need not cover every branch. A new test that repeats the case of another test, or that sits in a higher tier than the behaviour needs (e2e where integration or unit would do), is a blocking finding whose fix names the merge, parametrization, demotion or removal; a test that only partly overlaps another is a note. When the change removes, merges or moves tests, judge whether every spec scenario and requirement id is still covered at least once, not how many tests there are.
 5. **Docs and conventions**: types, docstrings, changelog fragment present and written for users when the ticket requires one.
 
 $GATE_RESULT Do not run the full suite again. Run single tests only when you need evidence for a finding; a test you can make fail is a blocking finding. Only blocking problems lead to `changes_requested`; nits go into `notes`. Write findings so a small model can apply them without asking: file:line, problem, why it matters, the fix.

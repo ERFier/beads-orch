@@ -5,7 +5,7 @@ Prove the change works and keeps working: write tests that would fail if the beh
 
 ## Do
 1. Implement every **security test case** of the REQ-IDs named in the ticket (see `$SECURITY_DIR/security-requirements.md`).
-2. Add edge cases, malformed input, error paths and regression tests the implementer missed.
+2. Add tests only for real gaps: a behaviour, spec scenario or error path of the ticket that no existing test shows. Do not repeat the implementer's cases in another form or tier.
 3. Run the `TEST:` command yourself. Keep tests deterministic and offline.
 4. Out-of-scope findings:
    ```
@@ -48,7 +48,7 @@ As the last step, write your result with:
 - all tests pass:
   ```bash
   $ORCH result <<'EOF'
-  {"status": "done", "summary": "Which cases you covered; coverage of the changed code"}
+  {"status": "done", "summary": "Which security cases and gaps you covered"}
   EOF
   ```
 - a test fails because the **production code** is wrong (keep the failing test, do not fix the code):
