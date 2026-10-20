@@ -1,0 +1,78 @@
+"""Config.load validation of the gate-scope and gate-target repo keys (ADR-0028)."""
+
+from __future__ import annotations
+
+import pytest
+
+from beads_orch.config import Config, ConfigError
+from tests.unit.test_config import write
+
+WORK = "[roles.test]\nkind = 'work'\n"
+
+
+def load(tmp_path, repo="", roles=WORK):
+    p = write(tmp_path, repo=repo)
+    p.write_text(p.read_text(encoding="utf-8") + roles, encoding="utf-8")
+    return Config().load(p)
+
+
+def fails(tmp_path, message, **kw):
+    with pytest.raises(ConfigError) as e:
+        load(tmp_path, **kw)
+    assert str(e.value) == message
+
+
+def test_without_new_keys_loads(tmp_path):
+    assert "gate_target_s" not in load(tmp_path, roles="").repos["sys"]
+
+
+def test_valid_keys_load(tmp_path):
+    repo = "integration_test_command = 'pytest -q'\ngate_target_s = 300\ngate_target_window = 5\n"
+    assert load(tmp_path, repo=repo).repos["sys"]["gate_target_s"] == 300
+
+
+def test_integration_test_command_not_a_string(tmp_path):
+    fails(
+        tmp_path,
+        "orch.toml: [repos.sys] integration_test_command must be a string, got ['pytest']",
+        repo="integration_test_command = ['pytest']\n",
+    )
+
+
+@pytest.mark.parametrize("value", ["0", "true", "'300'", "1.5"])
+def test_gate_target_s_invalid(tmp_path, value):
+    with pytest.raises(ConfigError) as e:
+        load(tmp_path, repo=f"gate_target_s = {value}\n")
+    assert str(e.value).startswith("orch.toml: [repos.sys] gate_target_s must be an integer >= 1")
+
+
+@pytest.mark.parametrize("target", ["", "gate_target_s = 300\n"])
+def test_gate_target_window_invalid(tmp_path, target):
+    fails(
+        tmp_path,
+        "orch.toml: [repos.sys] gate_target_window must be an integer >= 1, got 0",
+        repo=target + "gate_target_window = 0\n",
+    )
+
+
+@pytest.mark.parametrize(
+    ("repo", "roles", "got"),
+    [
+        ("gate_debt_role = 'nope'\n", WORK, "'nope'"),
+        ("gate_debt_role = 3\n", WORK, "3"),
+        ("gate_debt_role = 'rv'\n", "[roles.rv]\nkind = 'review'\n", "'rv'"),
+        ("", "", "'test'"),
+    ],
+)
+def test_gate_debt_role_invalid(tmp_path, repo, roles, got):
+    fails(
+        tmp_path,
+        'orch.toml: [repos.sys] gate_debt_role must name a role of kind "work" in [roles], '
+        f"got {got}",
+        repo="gate_target_s = 300\n" + repo,
+        roles=roles,
+    )
+
+
+def test_gate_debt_role_unchecked_without_target(tmp_path):
+    assert load(tmp_path, repo="gate_debt_role = 'nope'\n").repos["sys"]["gate_debt_role"]
