@@ -18,11 +18,22 @@ import beads_orch
 
 from . import approval, hooks, journal, strategies
 from .beads import HOLD_LABELS, bd, bd_env, issue, label_add, labels, set_status
-from .config import C, base_of, level_of, repo_path, root_of, tool_model, tool_strategy
+from .config import (
+    C,
+    base_of,
+    catalog_roles,
+    level_of,
+    repo_path,
+    role_description,
+    role_tools,
+    root_of,
+    tool_model,
+    tool_strategy,
+)
 from .failures import classify_agent
 from .gitops import RESULT_NAME
 from .state import decisions_text, memories_text, q_all, q_open_for
-from .util import direct_url_editable, git, log, sh
+from .util import direct_url_editable, git, log, program_path, sh
 
 GIT_CHECK_TIMEOUT_S = 30
 
@@ -70,6 +81,39 @@ def result_path(cwd: str | Path) -> Path:
     return Path(cwd).resolve() / RESULT_NAME
 
 
+def _tool_available(tool: str) -> bool:
+    """A configured tool whose program resolves, or that has no `cmd` to check."""
+    if tool not in C.tools:
+        return False
+    cmd = C.tools[tool].get("cmd")
+    if not cmd:
+        return True
+    try:
+        return program_path(cmd[0]) is not None
+    except Exception:  # noqa: BLE001 - any failure of the program test means unavailable
+        return False
+
+
+def role_catalog(db: str) -> str:
+    """The plannable roles of `db`'s level, one line each (ADR-0027 Decision 2); never raises."""
+    lines = []
+    for name in catalog_roles(C, level_of(db)):
+        rc = C.roles[name]
+        tools = [t for t in role_tools(rc) if _tool_available(t)]
+        if not tools:
+            continue
+        shown = []
+        for t in tools:
+            parts = [
+                x for x in (strategies.family_of(t), tool_model(t)) if x and isinstance(x, str)
+            ]
+            shown.append(f"{t} ({', '.join(parts)})" if parts else t)
+        lines.append(
+            f"- `role:{name}` \u2013 {role_description(name, rc)} (tools: {', '.join(shown)})"
+        )
+    return "\n".join(lines) or "- (no plannable roles configured)"
+
+
 def render(rc, db, refs=(), **kw):
     """Fill a role prompt. Placeholders are documented in docs/extending.md."""
     r, sysr = C.repos[db], C.repos[C.system]
@@ -101,8 +145,11 @@ def render(rc, db, refs=(), **kw):
         SYS_DECISIONS=sysr.get("decisions_file", ""),
         EPIC=root_of(tid) or "",
     )
+    text = C.prompt_text(rc["prompt"])
+    if "ROLES" in Template(text).get_identifiers():
+        v["ROLES"] = role_catalog(db)
     v.update(kw)
-    return Template(C.prompt_text(rc["prompt"])).safe_substitute(v) + role_notes(db, rc)
+    return Template(text).safe_substitute(v) + role_notes(db, rc)
 
 
 def ticket_context(db, i, st):
