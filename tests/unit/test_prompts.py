@@ -220,6 +220,24 @@ def test_planner_points_test_lines_at_the_narrowest_tier(tmp_path):
     assert "TEST: <tests to run for this ticket, e.g. pytest tests/test_x.py;" in rendered
 
 
+@pytest.mark.parametrize(
+    ("name", "rule"),
+    [
+        (
+            "worker.md",
+            "one test per behaviour, acceptance criterion or spec scenario, at the lowest tier that can show it",
+        ),
+        ("planner.md", "one per behaviour or spec scenario, at the lowest tier that can"),
+    ],
+)
+def test_worker_and_planner_ask_for_one_test_per_behaviour(tmp_path, name, rule):
+    rendered = _render_in_process(tmp_path, name)
+    raw = _raw(next(p for p in PROMPTS if p.name == name))
+    assert rule in rendered
+    assert "full branch coverage" not in rendered
+    assert raw.splitlines()[0] == FIRST_LINES[name]
+
+
 @pytest.mark.req("REQ-163")
 @pytest.mark.parametrize("name", ["planner.md", "replanner.md"])
 def test_req163_roles_section_is_the_catalog_and_no_impl_role_literal_outside(
