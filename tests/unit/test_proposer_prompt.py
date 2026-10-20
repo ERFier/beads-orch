@@ -53,6 +53,7 @@ def test_both_templates_have_a_work_propose_role():
         assert _propose_block(name) == {
             "level": level,
             "kind": "work",
+            "description": "Writes an OpenSpec change proposal from a batch of candidates.",
             "tool": "claude-opus",
             "prompt": "proposer.md",
         }
