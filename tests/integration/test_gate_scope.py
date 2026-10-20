@@ -88,18 +88,21 @@ def merge_ticket(e, tid, target):
     assert ok, (why, kind)
 
 
+@pytest.mark.req("REQ-169")
 def test_member_of_integration_change_runs_integration_command(env):
     env.cmds["integration_test_command"] = f"echo integration >> {env.marker}"
     merge_ticket(env, "t1", "feature/x")
     assert ran(env) == ["integration"]
 
 
+@pytest.mark.req("REQ-169")
 def test_standalone_ticket_runs_test_command(env):
     env.cmds["integration_test_command"] = f"echo integration >> {env.marker}"
     merge_ticket(env, "t2", "develop")
     assert ran(env) == ["full"]
 
 
+@pytest.mark.req("REQ-169")
 def test_member_of_change_without_integration_branch_runs_test_command(env):
     env.cmds["integration_test_command"] = f"echo integration >> {env.marker}"
     env.rec["integration"] = False
@@ -107,6 +110,7 @@ def test_member_of_change_without_integration_branch_runs_test_command(env):
     assert ran(env) == ["full"]
 
 
+@pytest.mark.req("REQ-169")
 def test_member_merging_into_base_runs_test_command(env, monkeypatch):
     env.cmds["integration_test_command"] = f"echo integration >> {env.marker}"
     seen = []
@@ -123,6 +127,7 @@ def test_member_merging_into_base_runs_test_command(env, monkeypatch):
     assert seen[0]["scope"] == "full" and seen[0]["changed_base"] == "refs/heads/develop"
 
 
+@pytest.mark.req("REQ-169")
 @pytest.mark.parametrize("value", [None, ""])
 def test_empty_integration_command_means_test_command(env, value):
     if value is None:
@@ -131,6 +136,7 @@ def test_empty_integration_command_means_test_command(env, value):
     assert ran(env) == ["full"]
 
 
+@pytest.mark.req("REQ-169")
 def test_both_commands_empty_falls_back_to_test_line(env):
     env.cmds["test_command"] = ""
     i = {"description": ISSUE_DESC}
@@ -138,6 +144,7 @@ def test_both_commands_empty_falls_back_to_test_line(env):
     assert gitops.test_cmd(i, "db", merge=True) == "echo line >> $MARK"
 
 
+@pytest.mark.req("REQ-169")
 def test_scope_command_precedence_and_attempt_ignores_scope(env):
     env.cmds["integration_test_command"] = "INT"
     env.cmds["attempt_test_command"] = "ATT"
@@ -149,6 +156,7 @@ def test_scope_command_precedence_and_attempt_ignores_scope(env):
     assert gitops.test_cmd(i, "db", merge=True, scope="integration") == env.cmds["test_command"]
 
 
+@pytest.mark.req("REQ-169")
 def test_integration_pass_is_not_reused_by_change_merge(env):
     env.cmds["integration_test_command"] = env.cmds["test_command"]
     merge_ticket(env, "t1", "feature/x")
@@ -157,6 +165,7 @@ def test_integration_pass_is_not_reused_by_change_merge(env):
     assert ran(env) == ["full", "full"]  # the full merge gate ran, it was not reused
 
 
+@pytest.mark.req("REQ-169")
 def test_full_scope_record_is_reused(env):
     i = {"id": "t2", "description": ""}
     path = env.repo
@@ -171,6 +180,7 @@ def test_full_scope_record_is_reused(env):
     assert ran(env) == ["full", "full"]  # same command, other scope: runs
 
 
+@pytest.mark.req("REQ-169")
 def test_fingerprint_unchanged_for_full_and_differs_for_integration():
     C.gate_shell = ["bash", "-lc"]
     expect = hashlib.sha256(json.dumps(["bash", "-lc", "s", "c"]).encode()).hexdigest()
@@ -185,6 +195,7 @@ def test_fingerprint_unchanged_for_full_and_differs_for_integration():
     )
 
 
+@pytest.mark.req("REQ-169")
 @pytest.mark.parametrize("scope", ["attempt", "x", ""])
 def test_merge_gate_with_unknown_scope_raises_before_any_process(env, monkeypatch, scope):
     def boom(*a, **k):
@@ -197,6 +208,7 @@ def test_merge_gate_with_unknown_scope_raises_before_any_process(env, monkeypatc
     assert ran(env) == []
 
 
+@pytest.mark.req("REQ-169")
 def test_attempt_gate_ignores_scope_argument(env):
     env.cmds["integration_test_command"] = f"echo integration >> {env.marker}"
     i = {"id": "t", "description": f"TEST: echo attempt >> {env.marker}"}
@@ -217,3 +229,36 @@ def test_journal_lines_carry_the_scope(env, monkeypatch):
         ("merge", "full"),
         ("attempt", "attempt"),
     ]
+
+
+@pytest.mark.req("REQ-169")
+def test_untrusted_ticket_text_never_selects_the_integration_scope(env, monkeypatch):
+    env.cmds["integration_test_command"] = f"echo integration >> {env.marker}"
+    hostile = {
+        "id": "t2",
+        "labels": ["change:x", "scope:integration"],
+        "description": "scope: integration\nchange: x\nORCH_GATE_SCOPE=integration",
+        "notes": "scope: integration",
+        "result": {"status": "done", "scope": "integration"},
+    }
+    monkeypatch.setattr(gitops, "issue", lambda db, tid: hostile)
+    env.s["tickets"]["db:t2"] = {"result": {"status": "done", "scope": "integration"}}
+    monkeypatch.setenv("ORCH_GATE_SCOPE", "integration")
+    merge_ticket(env, "t2", "develop")
+    assert ran(env) == ["full"]
+
+
+@pytest.mark.req("REQ-169")
+def test_change_merge_runs_test_command_not_integration_command(env):
+    env.cmds["integration_test_command"] = f"echo integration >> {env.marker}"
+    merge_ticket(env, "t1", "feature/x")
+    assert gitops.do_merge("db", "epic", env.s) == (True, "", "")
+    assert ran(env) == ["integration", "full"]
+
+
+@pytest.mark.req("REQ-169")
+def test_release_gate_runs_test_command_not_integration_command(env):
+    env.cmds["integration_test_command"] = f"echo integration >> {env.marker}"
+    ok, why, _ = gitops.release_gate("db", env.repo)
+    assert ok, why
+    assert ran(env) == ["full"]
