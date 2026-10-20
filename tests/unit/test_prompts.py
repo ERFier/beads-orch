@@ -197,7 +197,7 @@ def test_worker_and_tester_carry_the_base_merge_rule(tmp_path, name):
     assert _raw(next(p for p in PROMPTS if p.name == name)).splitlines()[0] == FIRST_LINES[name]
 
 
-@pytest.mark.parametrize("name", ["worker.md", "tester.md"])
+@pytest.mark.parametrize("name", ["worker.md", "tester.md", "proposer.md"])
 def test_test_tier_rule_in_worker_and_tester(tmp_path, name):
     rendered = _render_in_process(tmp_path, name)
     for text in (
@@ -206,12 +206,30 @@ def test_test_tier_rule_in_worker_and_tester(tmp_path, name):
         "`tests/integration`",
         "`tests/e2e`",
         "`tests/unit` by default",
+        "never for a case a lower tier already shows",
+        "extend or parametrize an existing test instead of adding a near-copy",
+        "- requirement tests are named `test_req<n>_…`;",
         "test_req<n>_",
         "below 5 s",
     ):
         assert text in rendered
     assert rendered.count("## Where tests go") == 1
-    assert rendered.index("## Where tests go") < rendered.index("## Run rules")
+    next_heading = (
+        "## Run rules" if name != "proposer.md" else "## Learned something later agents need?"
+    )
+    assert rendered.index("## Where tests go") < rendered.index(next_heading)
+    raw = _raw(next(p for p in PROMPTS if p.name == name))
+    assert raw.splitlines()[0] == FIRST_LINES[name]
+
+
+def test_test_tier_blocks_are_identical_in_worker_tester_and_proposer():
+    blocks = []
+    for name in ("worker.md", "tester.md", "proposer.md"):
+        raw = _raw(next(p for p in PROMPTS if p.name == name))
+        start = raw.index("## Where tests go")
+        end = raw.find("\n## ", start + 1)
+        blocks.append(raw[start:end])
+    assert blocks[0] == blocks[1] == blocks[2]
 
 
 def test_planner_points_test_lines_at_the_narrowest_tier(tmp_path):
