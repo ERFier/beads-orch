@@ -206,7 +206,8 @@ prompt = "ranker.md"
 # Candidate ranking (orch candidates, ADR-0025): report only; rank on request.
 [candidates]
 role = "rank"
-autonomy = 0
+autonomy = 3              # the pipeline takes the top batch (2026-10-20)
+on_change_merged = true   # rank again after every finished change
 
 [roles.answer-opus]
 level = "repo"
@@ -220,10 +221,11 @@ level = "repo"
 kind = "openspec-archive"
 
 # Change pipeline (ADR-0026): runs after each finished change; started on demand with
-# orch pipeline start <batch>. approve-proposal is on for the first run only (2026-10-19).
+# orch pipeline start <batch> or, with [candidates] autonomy = 3, on its own.
+# approve-proposal was on for the first run only (2026-10-19/20).
 [repos.beads-orch.pipeline]
 steps = ["close-candidates", "release", "command:install", "restart-self",
-         "propose", "approve-proposal", "plan"]
+         "propose", "plan"]
 release_branch = "main"
 validate_command = "openspec validate {change} --strict"
 
