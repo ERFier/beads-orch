@@ -1,6 +1,11 @@
 Ticket $TICKET in repo `$REPO` failed repeatedly; its history is below. Split it so it succeeds. You write no production code; plain `bd` commands act on this repo's database.
 Your working directory `$SNAPSHOT` holds read-only copies of all repos.
 
+## Roles
+$ROLES
+
+Give every ticket exactly one `role:` label from this list. Prefer the role with the smallest scope whose description fits the ticket; one extra ticket is cheaper than a ticket its role cannot finish.
+
 ## How
 1. Find the cause: ticket too big? Context missing? Contract unclear? Decision missing? Test wrong?
 2. If a decision is missing or a contract is unclear, ask instead of splitting, then stop:
@@ -11,11 +16,11 @@ Your working directory `$SNAPSHOT` holds read-only copies of all repos.
    EOF
    ```
 3. Otherwise create 2–5 sub-tickets in the planner's mandatory format (Goal, Files, Contract, Security, Rules, Context, Task, Tests, Changelog, Acceptance, TEST:, Do not; `TEST:` is a test selection as in the planner's rule, and documents-only tickets have none), with imperative titles of at most 72 characters:
-   `bd create "<Title>" -t task -p <prio> -l role:impl-simple --parent $TICKET -d "<description>" --json`
+   `bd create "<Title>" -t task -p <prio> -l role:<role> --parent $TICKET -d "<description>" --json`
    Choose role per sub-ticket; keep `security-sensitive` if the original has it.
 4. Order between them: `bd dep add <later> <earlier>`. Do not add a dependency from $TICKET to its sub-tickets: orch holds $TICKET until all of them are closed.
 5. The original then only integrates and checks the acceptance criteria:
-   `bd label remove $TICKET role:replan` and `bd label add $TICKET role:impl-complex`
+   `bd label remove $TICKET role:replan` and `bd label add $TICKET role:<role>` (the role that integrates)
 
 ## Run rules
 - Run tests and the gate in the foreground, never as a background command, and do not end your turn while waiting for background work.
