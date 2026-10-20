@@ -49,8 +49,8 @@ gate_setup       = '. ~/.venvs/beads-orch-gate/bin/activate && export PYTHONPATH
 test_command     = 'ruff check . && ruff format --check . && python -m pytest -q -n auto -m "not serial" --junitxml="$ORCH_GATE_REPORT/par.xml" && python -m pytest -q -m serial --junitxml="$ORCH_GATE_REPORT/serial.xml"'
 # Ticket merges into a feature/<change> branch: only the unit tier plus the integration/e2e
 # modules affected by the change (ORCH_GATE_CHANGED); the change merge into develop and the
-# release run test_command. Exit 5 (no tests selected) of the serial pass counts as a pass.
-integration_test_command = 'ruff check . && ruff format --check . && python -m pytest -q -n auto -m "not serial" --orch-affected --junitxml="$ORCH_GATE_REPORT/par.xml" && { python -m pytest -q -m serial --orch-affected --junitxml="$ORCH_GATE_REPORT/serial.xml"; r=$?; [ $r -eq 0 ] || [ $r -eq 5 ]; }'
+# release run test_command.
+integration_test_command = 'ruff check . && ruff format --check . && python -m pytest -q -n auto -m "not serial" --orch-affected --junitxml="$ORCH_GATE_REPORT/par.xml" && python -m pytest -q -m serial --orch-affected --junitxml="$ORCH_GATE_REPORT/serial.xml"'
 # File a gate-debt ticket (role test) when the median full merge gate exceeds 5 minutes.
 gate_target_s    = 300
 # Attempt gate without a TEST: line: unit and integration tiers in parallel, then their serial tests; the merge gate runs every tier (ADR-0020).
