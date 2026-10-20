@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import string
 import tomllib
+from importlib import resources
 
 import pytest
 
@@ -236,3 +238,51 @@ def test_readonly_claude_tool_disallows_bash_and_edit(name):
     section = text.split("[tools.claude-opus-readonly]")[1].split("\n[")[0]
     assert '"--allowedTools", "Read,Glob,Grep,Write"' in section
     assert '"--disallowedTools", "Bash,Edit,NotebookEdit"' in section
+
+
+GATE_SCOPE_LINES = (
+    "# integration_test_command = ",
+    "# gate_target_s = 300",
+    "# gate_target_window = 10",
+    '# gate_debt_role = "test"',
+)
+
+
+def _render(tmp_path, monkeypatch, workspace):
+    """Write the orch.toml that `orch init` renders; the single-repo one without git probing."""
+    path = tmp_path / "orch.toml"
+    if workspace:
+        _run_init(monkeypatch, tmp_path, workspace=True)
+    else:
+        tmpl = string.Template(
+            resources.files("beads_orch").joinpath("templates", "orch.toml").read_text("utf-8")
+        )
+        path.write_text(
+            tmpl.substitute(
+                repo=toml_str("proj"), base_branch=toml_str("main"), test_command=toml_str("pytest")
+            ),
+            encoding="utf-8",
+        )
+    return path
+
+
+@pytest.mark.parametrize("workspace", [False, True])
+def test_templates_show_gate_scope_keys_commented(tmp_path, monkeypatch, workspace):
+    path = _render(tmp_path, monkeypatch, workspace)
+    text = path.read_text(encoding="utf-8")
+    for line in GATE_SCOPE_LINES:
+        assert line in text
+    assert "# integration_test_command" in text
+    Config().load(path)
+
+
+@pytest.mark.parametrize("workspace", [False, True])
+def test_templates_gate_scope_keys_load_uncommented(tmp_path, monkeypatch, workspace):
+    path = _render(tmp_path, monkeypatch, workspace)
+    text = path.read_text(encoding="utf-8")
+    for line in GATE_SCOPE_LINES:
+        text = text.replace(line, line[2:], 1)
+    path.write_text(text, encoding="utf-8")
+    cfg = Config()
+    cfg.load(path)
+    assert cfg.roles["test"]["kind"] == "work"
