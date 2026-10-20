@@ -29,7 +29,7 @@ chore   = "chore"
 docs    = "docs"
 
 [notify]
-ntfy_url = ""   # optional: "https://ntfy.sh/<secret-topic>"
+ntfy_url = "https://ntfy.sh/cluuWULpd4hl5dQb"  # optional: "https://ntfy.sh/<secret-topic>"
 
 # ---------------------------------------------------------------- the repo
 
