@@ -41,9 +41,9 @@ def calls(monkeypatch):
         seen.gates += 1
         return real_gate(*a, **k)
 
-    def merge(db, branch, target):
+    def merge(db, branch, target, **kw):
         seen.merges.append(branch)
-        return real_merge(db, branch, target)
+        return real_merge(db, branch, target, **kw)
 
     monkeypatch.setattr(gitops, "run_gate", gate)
     monkeypatch.setattr(gitops, "merge_into", merge)
