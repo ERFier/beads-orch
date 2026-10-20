@@ -25,12 +25,14 @@ def _gate(**keys):
     return doctor.run(make_context(C), only=["gate"], deep=True)
 
 
-def test_gate_integration_command_missing_program_fails(app):
+@pytest.mark.req("REQ-176")
+def test_req176_d_gate_integration_command_missing_program_fails(app):
     (line,) = _gate(test_command="true", integration_test_command="nosuchprog-xyz -q")
     assert (line.status, line.message) == ("fail", "nosuchprog-xyz not found after gate_setup")
 
 
-def test_gate_integration_command_program_is_found(app):
+@pytest.mark.req("REQ-176")
+def test_req176_d_gate_integration_command_program_is_found(app):
     (line,) = _gate(test_command="true", integration_test_command="ls -q")
     assert (line.status, line.message) == ("ok", "true, ls found")
 
