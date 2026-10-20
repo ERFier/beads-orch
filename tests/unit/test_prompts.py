@@ -290,7 +290,7 @@ def test_req163_d_prompts_dir_override_without_roles_makes_no_lookup(tmp_path, m
     assert "(operator list)" in out and "$ROLES" not in out
 
 
-def test_reviewer_judges_pruned_tests_by_coverage(tmp_path):
+def test_req174_f_reviewer_judges_pruned_tests_by_coverage(tmp_path):
     sentence = (
         "When the change removes, merges or moves tests, judge whether every spec scenario "
         "and requirement id is still covered at least once, not how many tests there are."
