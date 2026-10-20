@@ -335,3 +335,37 @@ def test_req174_f_reviewer_judges_pruned_tests_by_coverage(tmp_path):
     assert text.count(sentence) == 1
     raw = _raw(next(p for p in PROMPTS if p.name == "reviewer.md"))
     assert raw.splitlines()[0] == FIRST_LINES["reviewer.md"]
+
+
+@pytest.mark.req("REQ-183")
+@pytest.mark.parametrize(
+    "name,present",
+    [
+        (
+            "tester.md",
+            [
+                "1. Implement every **security test case** of the REQ-IDs named in the ticket (see `$SECURITY_DIR/security-requirements.md`).",
+                "2. Add tests only for real gaps: a behaviour, spec scenario or error path of the ticket that no existing test shows. Do not repeat the implementer's cases in another form or tier.",
+                '"defect"',
+                '{"status": "done", "summary": "Which security cases and gaps you covered"}',
+            ],
+        ),
+        (
+            "reviewer.md",
+            [
+                "4. **Tests**: they exercise the change, prove the ticket's acceptance criteria and spec scenarios, and were not weakened; they need not cover every branch. A new test that repeats the case of another test, or that sits in a higher tier than the behaviour needs (e2e where integration or unit would do), is a blocking finding whose fix names the merge, parametrization, demotion or removal; a test that only partly overlaps another is a note. When the change removes, merges or moves tests, judge whether every spec scenario and requirement id is still covered at least once, not how many tests there are.",
+                "were not weakened",
+                "When the change removes, merges or moves tests, judge whether every spec scenario and requirement id is still covered at least once, not how many tests there are.",
+            ],
+        ),
+    ],
+)
+def test_req183_tester_and_reviewer_keep_security_duties(tmp_path, name, present):
+    text = _render_in_process(tmp_path, name)
+    raw = _raw(next(p for p in PROMPTS if p.name == name))
+    for string in present:
+        assert string in raw
+    assert "full branch coverage" not in text
+    assert raw.splitlines()[0] == FIRST_LINES[name]
+    if name == "tester.md":
+        assert raw.index(present[0]) < raw.index(present[1])
