@@ -477,6 +477,25 @@ def family_of(tool: str) -> str | None:
     return s.default_family if s else None
 
 
+def effective_family(tool: str, cfg: config.Config | None = None) -> str:
+    """The tool's family, else its strategy's default family, else its provider, else its name.
+
+    Never None and never raises: a name not in the configuration's `tools` returns the name.
+    """
+    if tool not in getattr(cfg or config.C, "tools", {}):
+        return tool
+    f = config.tool_family(tool, cfg)
+    if f:
+        return f
+    s = hooks.STRATEGIES.get(config.tool_strategy(tool, cfg))
+    if s and s.default_family:
+        return s.default_family
+    p = config.tool_provider(tool, cfg)
+    if p:
+        return p
+    return s.default_provider if s and s.default_provider else tool
+
+
 def validate_strategies(cfg: config.Config) -> None:
     """Raise ConfigError for a tool whose `agent` names no registered strategy (after plugins)."""
     for name in cfg.tools:
