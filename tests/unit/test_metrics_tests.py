@@ -205,3 +205,37 @@ def test_infinite_sums_and_medians_are_dashes(run, tmp_path):
     out = run(lines, csv=tmp_path)
     assert "-" in out
     assert (tmp_path / "metrics-trend.csv").exists()
+
+
+@pytest.mark.req("REQ-173")
+def test_req173_b_malformed_tests_entries_are_skipped_without_exception(run):
+    lines = [
+        tg("2026-10-17T12:00:00+00:00", "x"),
+        tg("2026-10-17T12:00:00+00:00", {"slowest": [["a"]]}),
+        tg("2026-10-17T12:00:00+00:00", {"files": [[1, "x", 2]]}),
+        tg("2026-10-17T12:00:00+00:00", {"slowest": [["a"]], "files": [[1, "x", 2]]}),
+    ]
+    t = journal.test_tables(lines)
+    assert t["tests"] == [] and t["files"] == [] and t["groups"] == []
+    run(lines)  # the console report does not raise either
+
+
+@pytest.mark.req("REQ-173")
+def test_req173_c_hostile_test_names_are_masked_on_the_console(run):
+    names = ["\x1b]52;c;ZXZpbA==\x07", "\rspoof", "‮evil", "ok\nsecond"]
+    data = {"slowest": [[n, 1.0 + i] for i, n in enumerate(names)]}
+    out = run([tg("2026-10-17T12:00:00+00:00", data)])
+    for bad in ("\x1b", "\x07", "\r", "‮"):
+        assert bad not in out
+    assert "second" not in out
+
+
+@pytest.mark.req("REQ-173")
+def test_req173_c_formula_test_name_gets_a_quote_in_every_csv(run, tmp_path):
+    evil = '=HYPERLINK("http://x")'
+    data = {"slowest": [[evil, 1.0]], "files": [[evil, 1.0, 1]], "groups": [[evil, 1.0, 1]]}
+    run([tg("2026-10-17T12:00:00+00:00", data)], csv=tmp_path)
+    for n in ("tests", "files", "groups"):
+        with open(tmp_path / f"metrics-{n}.csv", encoding="utf-8", newline="") as f:
+            rows = list(csv.reader(f))
+        assert rows[1][0] == "'" + evil

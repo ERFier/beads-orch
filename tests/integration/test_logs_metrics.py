@@ -445,3 +445,39 @@ def test_metrics_tests_option(workspace, tmp_path):
     ]
     rc, out = _metrics(ws, "--tests", "--since", "2030-01-01")
     assert rc == 0 and out.strip() == "No gate in the window reported tests."
+
+
+@pytest.mark.req("REQ-173")
+def test_req173_d_metrics_tests_csv_is_read_only(workspace, tmp_path, monkeypatch):
+    ws = workspace()
+    evil = {
+        "slowest": [["\x1b]52;c;ZXZpbA==\x07", 3.0], ['=HYPERLINK("http://x")', 2.0]],
+        "files": [["‮f", 1.0, 1]],
+        "groups": [["g\r", 1.0, 1]],
+    }
+    _write(ws, [_gate(G2, 60, "merge", scope="full", tests=evil)])
+    log = tmp_path / "bd.log"
+    monkeypatch.setenv("FAKE_BD_LOG", str(log))
+
+    def snapshot():
+        return {
+            p: p.read_bytes()
+            for p in sorted(ws.sys.rglob("*"))
+            if p.is_file() and p.name != "runs.jsonl"
+        }
+
+    before = snapshot()
+    d = tmp_path / "csvdir"
+    rc, out = _metrics(ws, "--tests", "--csv", str(d))
+    assert rc == 0
+    for bad in ("\x1b", "\x07", "\r", "‮"):
+        assert bad not in out
+    writes = {"create", "update", "close", "reopen", "delete", "label", "comment", "note", "dep"}
+    rows = [json.loads(x)["argv"] for x in log.read_text().splitlines()] if log.exists() else []
+    assert not [r for r in rows if r and r[0] in writes]
+    assert snapshot() == before
+    assert sorted(p.name for p in d.iterdir()) == [
+        f"metrics-{n}.csv" for n in ("files", "groups", "tests", "trend")
+    ]
+    cells = (d / "metrics-tests.csv").read_text(encoding="utf-8")
+    assert "'=HYPERLINK" in cells
