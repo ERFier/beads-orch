@@ -1,0 +1,219 @@
+"""Gate scope (ADR-0028 Decisions 1 and 3): which command a merge gate runs, on temporary repos.
+
+The gate commands are real shell commands that append to a marker file, so a test sees which
+command ran and whether the gate was reused.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import subprocess
+from types import SimpleNamespace
+
+import pytest
+
+from beads_orch import gitops
+from beads_orch.gitops import C
+
+ISSUE_DESC = "TEST: echo line >> $MARK"
+
+
+def g(repo, *args):
+    r = subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, check=False)
+    assert r.returncode == 0, r.stderr
+    return r.stdout.strip()
+
+
+def commit(repo, name, text):
+    (repo / name).write_text(text)
+    g(repo, "add", name)
+    g(repo, "commit", "-qm", name)
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    g(repo, "init", "-q", "-b", "develop")
+    g(repo, "config", "user.name", "T")
+    g(repo, "config", "user.email", "t@example.com")
+    g(repo, "config", "commit.gpgsign", "false")
+    commit(repo, "README.md", "one\n")
+    g(repo, "branch", "feature/x")  # the integration branch
+    g(repo, "checkout", "-q", "-b", "feature/t1", "feature/x")
+    commit(repo, "t1.py", "ticket\n")
+    g(repo, "checkout", "-q", "-b", "feature/t2", "develop")
+    commit(repo, "t2.py", "ticket\n")
+    g(repo, "checkout", "-q", "-b", "human", "develop")
+    marker = tmp_path / "marker"
+    cmds = {"test_command": f"echo full >> {marker}", "integration_test_command": ""}
+    monkeypatch.setattr(C, "repos", {"db": cmds}, raising=False)
+    monkeypatch.setattr(C, "gate_shell", ["bash", "-lc"], raising=False)
+    monkeypatch.setattr(C, "general", {"journal": False}, raising=False)
+    monkeypatch.setattr(C, "wt_root", tmp_path / "wt", raising=False)
+    monkeypatch.setenv("MARK", str(marker))
+    monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
+    monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
+    monkeypatch.setattr(gitops, "wt_path", lambda db, tid: tmp_path / "wt" / db / tid)
+    monkeypatch.setattr(gitops, "open_issues", lambda db: [])
+    monkeypatch.setattr(
+        gitops, "issue", lambda db, tid: {"id": tid, "labels": [], "description": ""}
+    )
+    monkeypatch.setattr(gitops, "emit", lambda *a, **k: None)
+    monkeypatch.setattr(gitops, "log", lambda *a, **k: None)
+    monkeypatch.setattr(gitops, "notify", lambda *a, **k: None)
+    monkeypatch.setattr(gitops, "bd_close", lambda *a, **k: None)
+    monkeypatch.setattr(gitops, "label_add", lambda *a, **k: None)
+    monkeypatch.setattr(gitops, "label_rm", lambda *a, **k: None)
+    rec = {
+        "epic": "epic",
+        "integration": True,
+        "integration_branch": "feature/x",
+        "tickets": {"t1": {}},
+        "change_merge": "pending",
+    }
+    s = {"specs": {"db:x": rec}, "index": {}, "tickets": {}, "reviews": {}, "wps": {}}
+    gitops.tstate(s, "db", "t1")["branch"] = "feature/t1"
+    gitops.tstate(s, "db", "t2")["branch"] = "feature/t2"
+    return SimpleNamespace(repo=repo, marker=marker, cmds=cmds, s=s, rec=rec, wt=tmp_path / "wt")
+
+
+def ran(e):
+    return e.marker.read_text().split() if e.marker.exists() else []
+
+
+def merge_ticket(e, tid, target):
+    ok, why, kind = gitops.do_merge("db", tid, e.s, target)
+    assert ok, (why, kind)
+
+
+def test_member_of_integration_change_runs_integration_command(env):
+    env.cmds["integration_test_command"] = f"echo integration >> {env.marker}"
+    merge_ticket(env, "t1", "feature/x")
+    assert ran(env) == ["integration"]
+
+
+def test_standalone_ticket_runs_test_command(env):
+    env.cmds["integration_test_command"] = f"echo integration >> {env.marker}"
+    merge_ticket(env, "t2", "develop")
+    assert ran(env) == ["full"]
+
+
+def test_member_of_change_without_integration_branch_runs_test_command(env):
+    env.cmds["integration_test_command"] = f"echo integration >> {env.marker}"
+    env.rec["integration"] = False
+    merge_ticket(env, "t2", "develop")
+    assert ran(env) == ["full"]
+
+
+def test_member_merging_into_base_runs_test_command(env, monkeypatch):
+    env.cmds["integration_test_command"] = f"echo integration >> {env.marker}"
+    seen = []
+    real = gitops.run_gate
+
+    def spy(*a, **k):
+        seen.append(k)
+        return real(*a, **k)
+
+    monkeypatch.setattr(gitops, "run_gate", spy)
+    env.rec["tickets"]["t2"] = {}
+    merge_ticket(env, "t2", "develop")
+    assert ran(env) == ["full"]
+    assert seen[0]["scope"] == "full" and seen[0]["changed_base"] == "refs/heads/develop"
+
+
+@pytest.mark.parametrize("value", [None, ""])
+def test_empty_integration_command_means_test_command(env, value):
+    if value is None:
+        del env.cmds["integration_test_command"]
+    merge_ticket(env, "t1", "feature/x")
+    assert ran(env) == ["full"]
+
+
+def test_both_commands_empty_falls_back_to_test_line(env):
+    env.cmds["test_command"] = ""
+    i = {"description": ISSUE_DESC}
+    assert gitops.test_cmd(i, "db", merge=True, scope="integration") == "echo line >> $MARK"
+    assert gitops.test_cmd(i, "db", merge=True) == "echo line >> $MARK"
+
+
+def test_scope_command_precedence_and_attempt_ignores_scope(env):
+    env.cmds["integration_test_command"] = "INT"
+    env.cmds["attempt_test_command"] = "ATT"
+    i = {"description": ""}
+    assert gitops.test_cmd(i, "db", merge=True, scope="integration") == "INT"
+    assert gitops.test_cmd(i, "db", merge=True) == env.cmds["test_command"]
+    assert gitops.test_cmd(i, "db", merge=False, scope="integration") == "ATT"
+    env.cmds["integration_test_command"] = 5  # not a string
+    assert gitops.test_cmd(i, "db", merge=True, scope="integration") == env.cmds["test_command"]
+
+
+def test_integration_pass_is_not_reused_by_change_merge(env):
+    env.cmds["integration_test_command"] = env.cmds["test_command"]
+    merge_ticket(env, "t1", "feature/x")
+    assert ran(env) == ["full"]
+    assert gitops.do_merge("db", "epic", env.s) == (True, "", "")
+    assert ran(env) == ["full", "full"]  # the full merge gate ran, it was not reused
+
+
+def test_full_scope_record_is_reused(env):
+    i = {"id": "t2", "description": ""}
+    path = env.repo
+    g(path, "checkout", "-q", "feature/t2")
+    st = {}
+    assert gitops.run_gate("db", i, path, merge=True, st=st)[0]
+    assert ran(env) == ["full"]
+    assert st["gate_ok"]["fingerprint"] == gitops.gate_fingerprint("", env.cmds["test_command"])
+    assert gitops.run_gate("db", i, path, merge=True, st=st, scope="full")[0]
+    assert ran(env) == ["full"]  # reused
+    gitops.run_gate("db", i, path, merge=True, st=st, scope="integration")
+    assert ran(env) == ["full", "full"]  # same command, other scope: runs
+
+
+def test_fingerprint_unchanged_for_full_and_differs_for_integration():
+    C.gate_shell = ["bash", "-lc"]
+    expect = hashlib.sha256(json.dumps(["bash", "-lc", "s", "c"]).encode()).hexdigest()
+    assert gitops.gate_fingerprint("s", "c") == expect
+    assert gitops.gate_fingerprint("s", "c", "full") == expect
+    assert gitops.gate_fingerprint("s", "c", "attempt") == expect
+    other = gitops.gate_fingerprint("s", "c", "integration")
+    assert other != expect
+    assert (
+        other
+        == hashlib.sha256(json.dumps(["bash", "-lc", "s", "c", "integration"]).encode()).hexdigest()
+    )
+
+
+@pytest.mark.parametrize("scope", ["attempt", "x", ""])
+def test_merge_gate_with_unknown_scope_raises_before_any_process(env, monkeypatch, scope):
+    def boom(*a, **k):
+        raise AssertionError("process started")
+
+    monkeypatch.setattr(gitops, "sh", boom)
+    monkeypatch.setattr(gitops, "git", boom)
+    with pytest.raises(ValueError):
+        gitops.run_gate("db", {"id": "t"}, env.repo, merge=True, scope=scope)
+    assert ran(env) == []
+
+
+def test_attempt_gate_ignores_scope_argument(env):
+    env.cmds["integration_test_command"] = f"echo integration >> {env.marker}"
+    i = {"id": "t", "description": f"TEST: echo attempt >> {env.marker}"}
+    assert gitops.run_gate("db", i, env.repo, scope="integration")[0]
+    assert ran(env) == ["attempt"]
+
+
+def test_journal_lines_carry_the_scope(env, monkeypatch):
+    lines = []
+    monkeypatch.setattr(gitops, "_journal_gate", lambda **f: lines.append(f))
+    env.cmds["integration_test_command"] = f"echo integration >> {env.marker}"
+    merge_ticket(env, "t1", "feature/x")
+    assert gitops.do_merge("db", "epic", env.s) == (True, "", "")
+    i = {"id": "a", "description": f"TEST: echo attempt >> {env.marker}"}
+    gitops.run_gate("db", i, env.repo)
+    assert [(x["stage"], x["scope"]) for x in lines] == [
+        ("merge", "integration"),
+        ("merge", "full"),
+        ("attempt", "attempt"),
+    ]
