@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch.config import Config, ConfigError
+from beads_orch.config import Config, ConfigError, _check_gate_keys, _check_gate_target
 from tests.unit.test_config import write
 
 WORK = "[roles.test]\nkind = 'work'\n"
@@ -31,7 +31,8 @@ def test_valid_keys_load(tmp_path):
     assert load(tmp_path, repo=repo).repos["sys"]["gate_target_s"] == 300
 
 
-def test_integration_test_command_not_a_string(tmp_path):
+@pytest.mark.req("REQ-176")
+def test_req176_a_integration_test_command_not_a_string(tmp_path):
     fails(
         tmp_path,
         "orch.toml: [repos.sys] integration_test_command must be a string, got ['pytest']",
@@ -39,15 +40,17 @@ def test_integration_test_command_not_a_string(tmp_path):
     )
 
 
+@pytest.mark.req("REQ-176")
 @pytest.mark.parametrize("value", ["0", "true", "'300'", "1.5"])
-def test_gate_target_s_invalid(tmp_path, value):
+def test_req176_a_gate_target_s_invalid(tmp_path, value):
     with pytest.raises(ConfigError) as e:
         load(tmp_path, repo=f"gate_target_s = {value}\n")
     assert str(e.value).startswith("orch.toml: [repos.sys] gate_target_s must be an integer >= 1")
 
 
+@pytest.mark.req("REQ-176")
 @pytest.mark.parametrize("target", ["", "gate_target_s = 300\n"])
-def test_gate_target_window_invalid(tmp_path, target):
+def test_req176_a_gate_target_window_invalid(tmp_path, target):
     fails(
         tmp_path,
         "orch.toml: [repos.sys] gate_target_window must be an integer >= 1, got 0",
@@ -55,6 +58,7 @@ def test_gate_target_window_invalid(tmp_path, target):
     )
 
 
+@pytest.mark.req("REQ-176")
 @pytest.mark.parametrize(
     ("repo", "roles", "got"),
     [
@@ -64,7 +68,7 @@ def test_gate_target_window_invalid(tmp_path, target):
         ("", "", "'test'"),
     ],
 )
-def test_gate_debt_role_invalid(tmp_path, repo, roles, got):
+def test_req176_a_gate_debt_role_invalid(tmp_path, repo, roles, got):
     fails(
         tmp_path,
         'orch.toml: [repos.sys] gate_debt_role must name a role of kind "work" in [roles], '
@@ -74,5 +78,22 @@ def test_gate_debt_role_invalid(tmp_path, repo, roles, got):
     )
 
 
-def test_gate_debt_role_unchecked_without_target(tmp_path):
+@pytest.mark.req("REQ-176")
+def test_req176_c_gate_debt_role_unchecked_without_target(tmp_path):
     assert load(tmp_path, repo="gate_debt_role = 'nope'\n").repos["sys"]["gate_debt_role"]
+
+
+@pytest.mark.req("REQ-176")
+def test_req176_a_gate_target_window_true_names_repo_and_key(tmp_path):
+    fails(
+        tmp_path,
+        "orch.toml: [repos.sys] gate_target_window must be an integer >= 1, got True",
+        repo="gate_target_window = true\n",
+    )
+
+
+@pytest.mark.req("REQ-176")
+def test_req176_a_non_dict_repo_entries_are_skipped():
+    repos = {"bad": 5, "worse": "x", "ok": {"gate_target_s": 300, "gate_debt_role": "test"}}
+    _check_gate_keys({}, repos)
+    _check_gate_target(repos, {"test": {"kind": "work"}})
