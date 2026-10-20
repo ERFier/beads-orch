@@ -64,7 +64,7 @@ orch unpause [<provider>]                       # end a provider pause early (al
 orch expedite <ticket>|--change <name> [--repo <name>]   # run a ticket tree or an OpenSpec change first
 orch unexpedite <ticket>|--change <name> [--repo <name>]   # remove an expedite mark
 orch logs <ticket> [--repo <name>] [--last | --run <n>]   # find a ticket's runs and print a log with the transcript path
-orch metrics [--since <date>] [--csv <dir>]    # time, tokens and cost per change, ticket, role, tool and day
+orch metrics [--since <date>] [--csv <dir>] [--tests]   # time, tokens and cost per change, ticket, role, tool, day and gate scope; --tests: slowest tests
 orch candidates [--json]                       # show the stored ranking of open OpenSpec candidates
 orch candidates rank                            # create a ranking ticket (the `rank` role runs it)
 orch candidates accept all|N [N ...]            # apply shown batches and housekeeping (autonomy 1 and 2)
@@ -82,7 +82,7 @@ Every command and option has help: `orch --help`, `orch <command> --help`.
 
 `orch candidates` ranks the open OpenSpec candidates (Beads issues labelled `openspec-candidate`) with a `rank` agent role and groups them into batches, one future OpenSpec change each, plus proposals to close, merge, split or link candidates. The table shows your pins and expedited work on top, then the agent's order with a reason each. `[candidates] autonomy` limits what orch writes: `0` (the default) writes nothing to candidates, `1` writes only what you `accept`, `2` also sets `batch:<name>` labels and `related` links after each ranking. See [Candidate ranking](docs/extending.md#candidate-ranking-candidates-rolesrank).
 
-Each agent run and gate is appended to `<data_dir>/runs.jsonl`, the run journal (`[general] journal = false` turns it off).  `orch logs` finds a ticket's runs and prints a log with the transcript path.  `orch metrics` sums time, tokens and cost per change, ticket, role, tool and day, and says how many runs have usage.
+Each agent run and gate is appended to `<data_dir>/runs.jsonl`, the run journal (`[general] journal = false` turns it off).  `orch logs` finds a ticket's runs and prints a log with the transcript path.  `orch metrics` sums time, tokens and cost per change, ticket, role, tool and day, gate time per gate scope, and says how many runs have usage.
 
 `orch run` is single-instance per workspace: a second start while the first is running exits immediately.  Ctrl+C is two-step: the **first** Ctrl+C lets the current ticket finish and then exits 0; the **second** Ctrl+C (sent while a ticket is in progress) aborts the agent, reopens the ticket, and exits 130.  If `orch` crashes, the next run recovers the interrupted ticket automatically.
 
@@ -91,6 +91,18 @@ Each agent run and gate is appended to `<data_dir>/runs.jsonl`, the run journal 
 When a coding agent hits a usage limit or a network failure, `orch` pauses that agent's provider without counting an attempt; its tickets stay `open` and wait, while other providers and merges continue.  `orch status` lists active pauses under `Paused providers:` (provider, class, local end time, detail) and `orch unpause [<provider>]` ends them early.  See [Provider pauses](docs/architecture.md#provider-pauses).
 
 Agents call back with `orch ask` (a question that blocks their ticket) and `orch backlog` (an out-of-scope finding, linked with `discovered-from`).
+
+## Gates
+
+orch runs the acceptance gate itself: an attempt gate after each agent run and a merge gate before each merge. Each repo's `test_command` is the full gate. Three optional keys in `[repos.<db>]` make it cheaper without weakening what reaches the base branch: `attempt_test_command` for attempts, `gate_rerun` for one rerun of a failed gate, and `integration_test_command` for ticket merges into a change's integration branch (with `integration_branches = true`). A ticket merge into the base branch, the change merge and the release always run `test_command`. orch picks the command from the merge target, never from ticket text.
+
+orch passes data to the gate command in environment variables, never inside the command string:
+
+- `ORCH_GATE_SCOPE`: `attempt`, `integration` or `full`.
+- `ORCH_GATE_CHANGED` (merge and release gates): a file with the paths changed against the merge target, each followed by a NUL byte. `*` means "select everything". A test selector can use it to run only the affected tests. The paths come from agent-written code, so read them NUL-separated and never `eval` them.
+- `ORCH_GATE_REPORT` (merge and release gates): an empty directory. JUnit XML files written there are summarised into the run journal and never change the gate's result.
+
+`orch metrics` shows gate time per scope; `orch metrics --tests` shows the slowest tests, files and test groups from those reports and the full-gate trend per change. With `gate_target_s` (and optionally `gate_target_window` and `gate_debt_role`) orch files one `gate-debt` ticket when the median full merge gate exceeds the target, so a test role trims the suite. See [Gate scopes, changed paths and reports](docs/extending.md#gate-scopes-changed-paths-and-reports).
 
 ## Roles
 

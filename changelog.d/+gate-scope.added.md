@@ -1,0 +1,1 @@
+Ticket merges into a change's integration branch can run a cheaper `integration_test_command` (`[repos.<db>]`); every gate gets `ORCH_GATE_SCOPE`, and merge and release gates also get the changed paths in a NUL-separated file named by `ORCH_GATE_CHANGED` and a JUnit report directory named by `ORCH_GATE_REPORT`.
