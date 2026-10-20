@@ -1,0 +1,1 @@
+`orch metrics --tests` lists the slowest tests, files and test groups from the gates' JUnit reports and the full-gate trend per change, and the opt-in `gate_target_s` files one `gate-debt` ticket when the median full merge gate exceeds the target.

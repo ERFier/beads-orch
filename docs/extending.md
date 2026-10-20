@@ -92,7 +92,9 @@ gate_rerun           = "ruff check . && ruff format --check . && python -m pytes
 
 **`attempt_test_command`** (string, default `""`). The attempt gate runs the ticket's
 `TEST:` line, else `attempt_test_command`, else `test_command`. The merge gate never uses
-it: it runs `test_command` (the `TEST:` line only when `test_command` is empty). Use it
+it: it runs `test_command` (the `TEST:` line only when `test_command` is empty), or
+`integration_test_command` for a ticket merge into a change's integration branch (see
+[Gate scopes, changed paths and reports](#gate-scopes-changed-paths-and-reports)). Use it
 for a faster subset of the suite at attempts.
 
 **`reuse_gate_results`** (boolean, default `true`). orch remembers the last green gate of
@@ -148,6 +150,144 @@ Compatibility:
 - **Rollback.** Older versions ignore the new state fields. An open integration branch then stays a normal branch with its merged tickets closed: merge it by hand (`git merge --no-ff feature/<change>` on the base branch) and close the epic.
 
 Independent of this key, every merge (also without it) is built without a working copy: a main checkout on another branch no longer holds a merge, and a checkout that has the target branch checked out is fast-forwarded when clean and holds the merge when it has tracked changes (see [architecture](architecture.md#merging-without-a-working-copy)).
+
+## Gate scopes, changed paths and reports
+
+Four optional per-repo keys and three gate variables make the merge gate cheaper inside a change, measure what the suite costs, and ask for that cost to be paid down (ADR-0028).
+
+```toml
+[repos.my-app]
+test_command             = "ruff check . && pytest"
+integration_branches     = true
+integration_test_command = "ruff check . && pytest -m 'not e2e'"   # ticket merges into an integration branch
+gate_target_s            = 300      # file a gate-debt ticket when the median full merge gate exceeds 300 s
+gate_target_window       = 10       # number of full merge gates in that median
+gate_debt_role           = "test"   # role of the gate-debt ticket
+```
+
+| Key | Type, default | Meaning |
+|---|---|---|
+| `integration_test_command` | string, default `test_command` | the gate of a ticket merge into a change's integration branch; missing or empty means `test_command` |
+| `gate_target_s` | integer ≥ 1, unset = off | turns the gate-debt check on for this repo |
+| `gate_target_window` | integer ≥ 1, default `10` | how many full merge gates the median covers |
+| `gate_debt_role` | role name, default `test` | the role of the debt ticket; must be a role of kind `work` in `[roles]` when `gate_target_s` is set (not checked otherwise) |
+
+A wrong type or value stops every `orch` command with exit 2 and a message naming the repo and the key, for example `orch.toml: [repos.my-app] gate_target_s must be an integer >= 1, got 0`; on reload the previous configuration is kept. `orch doctor --gate` probes `integration_test_command` like the other gate commands.
+
+### Gate scopes
+
+Every gate has one scope:
+
+| Scope | Gates | Command |
+|---|---|---|
+| `attempt` | every attempt gate and its rerun | unchanged: the `TEST:` line, else `attempt_test_command`, else `test_command` |
+| `integration` | a ticket merge into a change's integration branch | `integration_test_command`, else `test_command` |
+| `full` | a ticket merge into the base branch, the change merge and the release gate | `test_command` |
+
+For both merge scopes the ticket's `TEST:` line is used only when the scope's command and `test_command` are empty, as before. orch derives the scope from the merge target it computed from its own state; ticket text, labels and result fields never select a scope. Everything that reaches the base branch has passed a `full` gate.
+
+A passed integration gate is never reused by a later full gate, even when both commands are equal: the reuse fingerprint of an integration gate differs from that of a full gate. The fingerprints of `full` and `attempt` gates are unchanged, so earlier `gate_ok` records stay valid. `gate_rerun` follows a failed gate in every scope.
+
+### Gate variables and files
+
+orch passes data to the gate command through environment variables that name files. Nothing is substituted into the command string, and the gate shell's arguments are the same with and without the files.
+
+| Gate | `ORCH_GATE_SCOPE` | `ORCH_GATE_CHANGED` | `ORCH_GATE_REPORT` |
+|---|---|---|---|
+| attempt, and its rerun | `attempt` | no | no |
+| ticket merge | `integration` or `full` | yes | yes |
+| ticket merge rerun | as the merge | yes (the same file) | no |
+| change merge | `full` | yes | yes |
+| change merge rerun | `full` | yes (the same file) | no |
+| release | `full` | yes (empty) | yes |
+| `orch doctor --gate` probe, pipeline `command:` step | none | none | none |
+
+**`ORCH_GATE_CHANGED`** names a temporary file (mode 0600, in the system temporary directory, never inside the worktree) with the paths the merge changes:
+
+- **Ticket and change merge:** the output of `git diff --name-only -z --no-renames --no-ext-diff refs/heads/<target>...HEAD --` in the gate's worktree, after the target was merged into it. For the change merge that is the integration branch against the base branch.
+- **Format:** each path followed by one NUL byte, as git's `-z` writes it, encoded as UTF-8. Paths are relative to the repo root. A rename shows as the deleted and the added path.
+- **`*`:** when orch cannot tell (the diff fails, or the caller knows no target), the file holds the single entry `*` (the bytes `*\0`). A selector must then select everything.
+- **Empty at release:** the release gate gets an empty file. A selector that sees no entries should run the whole suite.
+
+The entries of the changed-paths file are names chosen by agent-written code. A gate command MUST read them NUL-separated, pass them to a tool after `--`, and never `eval` them or expand them unquoted. A name such as `$(touch pwned).py`, `-rf`, or one with a space or newline is a valid entry. For example, in bash:
+
+```bash
+mapfile -d '' -t changed < "$ORCH_GATE_CHANGED"
+[ "${changed[0]:-*}" = "*" ] && changed=()   # empty or "*": select everything
+my-selector -- "${changed[@]}"
+```
+
+**`ORCH_GATE_REPORT`** names an empty temporary directory, also outside the worktree. A gate command may write JUnit XML files into it, for example `pytest --junitxml="$ORCH_GATE_REPORT/unit.xml"`; two runs in one command need two file names. orch reads it after the first run only, never after a rerun, and summarises it into the journal. **A report never changes a gate's result:** the result is the exit status alone. Limits:
+
+- only regular files directly in the directory whose name ends in `.xml`, no symlinks, sorted by name; at most 16 files of at most 8 MiB each;
+- a file is skipped when it contains a NUL byte, is not UTF-8 (a BOM is allowed; an XML declaration naming another encoding is refused), contains `<!DOCTYPE`, or does not parse (any parser error skips the whole file);
+- only `testcase` elements are read, with their attributes `name`, `classname`, `file` and `time` and their child elements `failure`, `error` and `skipped`; a `time` that is missing, not a number or negative counts as 0;
+- every stored string has its control and line-separator characters removed and is cut to 300 characters.
+
+A problem is logged once, as `<tid>: gate report: <problem>`, built from fixed words and counts only: `no JUnit files`, or `read <n> of <m> files (<k> skipped: <reasons>)` with the reasons `count`, `size`, `type`, `encoding`, `doctype` and `parse`.
+
+orch removes both after the gate, after a pass, a failure, a timeout or an exception; a failed removal is logged (`gate changed-paths file not removed: …`, `gate report directory not removed: …`). If orch cannot create them, the gate fails as `env` (`gate data files not created: <error>`) without running the command. `ORCH_GATE_STATUS` keeps its meaning (see [Gate setup](#gate-setup-reposdb-gate_setup)).
+
+### Journal fields `scope` and `tests`
+
+Every gate line in the run journal gets the field `scope` (`attempt`, `integration` or `full`); a rerun line carries the scope of the gate it reruns, a reused line the scope of its gate. Lines written by an older orch have no `scope` and are read as `full` for stage `merge` and `release`, `attempt` for stage `attempt`, and the rerun stage's scope for stage `rerun`.
+
+A merge or release gate whose report held at least one test case also gets the field `tests`:
+
+```json
+{
+  "count": 4,
+  "failed": 0,
+  "skipped": 1,
+  "seconds": 12.345,
+  "slowest": [["tests/e2e/test_flow.py::test_a", 9.1]],
+  "files": [["tests/e2e/test_flow.py", 9.1, 1]],
+  "groups": [["tests/e2e", 9.1, 1]]
+}
+```
+
+- `count`, `failed`, `skipped`: test cases over all read files (failed: a `failure` or `error` child; skipped: a `skipped` child and not failed); `seconds`: the sum of their times.
+- `slowest`: up to 20 `[name, seconds]`, the name being `<file or classname>::<name>`.
+- `files`: up to 30 `[file, seconds, count]`, the file being the `file` attribute, else `classname`.
+- `groups`: up to 30 `[group, seconds, count]`: the first two segments of that source (split at `/`, `\` and `.`, after dropping a file suffix), so `tests/unit/test_x.py` and `tests.unit.test_x` both group as `tests/unit`; no segment gives `(none)`.
+- Each list is sorted by seconds descending, then by name; numbers are rounded to 3 decimals.
+
+### `orch metrics` and `orch metrics --tests`
+
+`orch metrics` prints the table `scope` after `day`: per scope the number of gates (reruns and reused gates included), how many were reused, the total gate time and the median of the gates that ran. `--csv DIR` adds `metrics-scope.csv` (`scope,gates,reused,gate_s,median_s`).
+
+`orch metrics --tests` prints, for the same journal and `--since` window and instead of the normal tables:
+
+| Table | Rows | Columns |
+|---|---|---|
+| `tests` | the 20 tests with the highest mean time over the gates that reported them in `slowest` | `test`, `mean`, `max`, `gates` |
+| `files` | the 20 files with the highest mean time | `file`, `mean`, `tests` (count of the latest gate), `gates` |
+| `groups` | every group, by mean time | `group`, `mean`, `tests` (count of the latest gate), `gates` |
+| `trend` | each change with passed full merge gates, in order of its first such gate | `change`, `gates`, `median`, `first` (local date) |
+
+Without a gate line with `tests` in the window, the first three tables are replaced by `No gate in the window reported tests.`; the exit code is 0. With `--csv DIR`, `--tests` writes `metrics-tests.csv`, `metrics-files.csv`, `metrics-groups.csv` and `metrics-trend.csv` for the tables that have rows. Test names are printed on one line and cut, and CSV cells starting with `=`, `+`, `-` or `@` get a leading `'`.
+
+### The gate-debt ticket
+
+With `gate_target_s` set and the journal on, the loop checks each such repo after every merge pass. It files a ticket when all of these hold:
+
+1. the repo has at least `gate_target_window` passed full merge gates (stage `merge`, scope `full`, not reused) newer than the last debt ticket orch filed for it;
+2. the median duration of the last `gate_target_window` of them exceeds `gate_target_s`;
+3. no open issue of the repo has the label `gate-debt`, whoever created it.
+
+The ticket is `Reduce gate time of <repo>` (P2, task) with the labels `gate-debt` and `role:<gate_debt_role>`. Its description states the median and the target and asks the role to merge tests that check the same behaviour, demote tests to a cheaper tier or remove tests, while keeping every spec scenario and requirement id covered at least once, and to report the gate time before and after. It ends with the newest `tests` summary of the window as an indented JSON block, labelled as data, not instructions; without one it says that a gate command can write JUnit XML into `$ORCH_GATE_REPORT`. The description has no `TEST:` line (a test name stays inside an escaped JSON string), so the ticket's gate is the repo's `attempt_test_command` or `test_command`. orch logs `<repo>: filed <tid> (median gate <m> s > target <t> s)` and records the ticket and time in the state section `gate_debt`, so the same gates never file a second ticket: after the ticket is closed, a new one needs `gate_target_window` new full merge gates first. Integration, attempt, rerun, release and reused gates never count.
+
+A failure (a failing `bd`, an unreadable journal, a malformed state entry) is logged as `<repo>: gate debt check failed: …` and retried on the next pass; it never stops the loop and never skips another repo.
+
+The reviewer prompt judges a change that removes, merges or moves tests by whether every spec scenario and requirement id is still covered, not by the number of tests.
+
+**Doctor.** The repo check `gate-target` warns when `gate_target_s` is set while `[general] journal = false` (the check then has no data) and otherwise reports `gate target <t> s over <w> gates` or `no gate target`. It never fails.
+
+**Accepted limits.** An agent with `bd` access can keep the debt ticket from being filed by creating any open issue labelled `gate-debt`, or close the real one (R-135 in [security/threat-model.md](security/threat-model.md), accepted): the check is advice, not a guard. The JUnit summary in the ticket is agent-influenced text that the role's agent reads.
+
+### Migration
+
+Nothing to migrate: without the new keys every gate runs the same command as before; the only differences are the new gate variables and the journal field `scope`. To opt in, set `integration_test_command` in a repo with `integration_branches = true`, let the gate command write JUnit XML into `$ORCH_GATE_REPORT`, and set `gate_target_s` with the journal on. Rollback: remove the keys. Older versions ignore them, the journal fields `scope` and `tests` and the state section `gate_debt`.
 
 ## Merge approval (`[repos.<db>] require_approval`, `[repos.<db>.approval]`)
 
