@@ -65,7 +65,7 @@ from .state import (
     save_state,
     tstate,
 )
-from .strategies import provider_of
+from .strategies import effective_family, provider_of
 from .util import git, log
 
 # ------------------------------------------------------------------ escalation
@@ -121,15 +121,30 @@ def paused_providers(s: dict, now: datetime | None = None) -> frozenset[str]:
     )
 
 
-def choose_tool(tools: list[str], paused: frozenset[str], last: str | None = None) -> str | None:
+def choose_tool(
+    tools: list[str],
+    paused: frozenset[str],
+    last: str | None = None,
+    *,
+    avoid_family: str | None = None,
+) -> str | None:
     """The selection rule over a paused set (ADR-0016 Decision 1). A name not in C.tools
-    counts as not paused (its provider is unknown; the run fails as it does today)."""
+    counts as not paused (its provider is unknown; the run fails as it does today). With
+    `avoid_family`, after the own-last-tool rule, the first free tool of C.tools outside that
+    family comes before the plain first free tool (ADR-0027 Decision 5)."""
 
     def free(name: str) -> bool:
         return name not in C.tools or provider_of(name) not in paused
 
     if last is not None and last in tools and free(last):
         return last
+    if avoid_family is not None:
+        other = next(
+            (t for t in tools if t in C.tools and free(t) and effective_family(t) != avoid_family),
+            None,
+        )
+        if other is not None:
+            return other
     return next((t for t in tools if free(t)), None)
 
 
@@ -142,15 +157,29 @@ def _session_tool(s: dict, db: str, tid: str) -> str | None:
     return tool if isinstance(tool, str) else None
 
 
-def pick_tool(s: dict, db: str, tid: str, rc: dict) -> str | None:
+def pick_tool(
+    s: dict, db: str, tid: str, rc: dict, *, avoid_family: str | None = None
+) -> str | None:
     """choose_tool(role_tools(rc), paused_providers(s), last), last being the ticket's
     stored session tool; never creates a ticket entry."""
-    return choose_tool(role_tools(rc), paused_providers(s), _session_tool(s, db, tid))
+    return choose_tool(
+        role_tools(rc), paused_providers(s), _session_tool(s, db, tid), avoid_family=avoid_family
+    )
 
 
-def _select_tool(s, db, tid, role, rc):
+def review_avoid_family(s: dict, db: str, rc: dict, impl_tid: str) -> str | None:
+    """The implementer's tool family for a cross_family role, else None (ADR-0027 Decision 5)."""
+    if rc.get("cross_family") is not True:
+        return None
+    tool = _session_tool(s, db, impl_tid)
+    if tool is None or tool not in C.tools:
+        return None
+    return effective_family(tool)
+
+
+def _select_tool(s, db, tid, role, rc, *, avoid_family: str | None = None):
     """pick_tool plus the log lines; None (ticket set open) when every provider is paused."""
-    tool = pick_tool(s, db, tid, rc)
+    tool = pick_tool(s, db, tid, rc, avoid_family=avoid_family)
     if tool is None:
         set_status(db, tid, "open")
         log(f"{tid}: no available tool for role {role}")
@@ -158,6 +187,8 @@ def _select_tool(s, db, tid, role, rc):
     old = _session_tool(s, db, tid)
     if old is not None and old != tool:
         log(f"{tid}: switching {old} → {tool}")
+    if avoid_family is not None and effective_family(tool) == avoid_family:
+        log(f"{tid}: no {role} tool outside family {avoid_family} available, using {tool}")
     return tool
 
 
@@ -447,7 +478,7 @@ def process_review(db, i, role, rc, s):
     impl, st_impl = issue(db, tid), tstate(s, db, tid)
     base = ticket_base(db, impl, s)
     path, branch = worktree(db, impl, st_impl, base=base)
-    tool = _select_tool(s, db, rid, role, rc)
+    tool = _select_tool(s, db, rid, role, rc, avoid_family=review_avoid_family(s, db, rc, tid))
     if tool is None:
         return
     base_state, conflicts = ensure_base(db, path, base=base)
