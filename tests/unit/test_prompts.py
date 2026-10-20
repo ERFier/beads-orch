@@ -214,7 +214,9 @@ def test_test_tier_rule_in_worker_and_tester(tmp_path, name):
     ):
         assert text in rendered
     assert rendered.count("## Where tests go") == 1
-    next_heading = "## Run rules" if name != "proposer.md" else "## Learned something later agents need?"
+    next_heading = (
+        "## Run rules" if name != "proposer.md" else "## Learned something later agents need?"
+    )
     assert rendered.index("## Where tests go") < rendered.index(next_heading)
     raw = _raw(next(p for p in PROMPTS if p.name == name))
     assert raw.splitlines()[0] == FIRST_LINES[name]
