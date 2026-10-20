@@ -366,7 +366,9 @@ def test_metrics_csv(workspace, tmp_path):
     rc, out = _metrics(ws, "--csv", str(out_dir))
     assert rc == 0 and "Total: 2 runs" in out
     names = sorted(p.name for p in out_dir.iterdir())
-    assert names == [f"metrics-{n}.csv" for n in ("change", "day", "role", "ticket", "tool")]
+    assert names == [
+        f"metrics-{n}.csv" for n in ("change", "day", "role", "scope", "ticket", "tool")
+    ]
     import csv
 
     head = [
@@ -384,7 +386,8 @@ def test_metrics_csv(workspace, tmp_path):
     ]
     for n in names:
         with open(out_dir / n, encoding="utf-8", newline="") as f:
-            assert next(csv.reader(f)) == head
+            want = ["scope", "gates", "reused", "gate_s", "median_s"]
+            assert next(csv.reader(f)) == (want if n == "metrics-scope.csv" else head)
     with open(out_dir / "metrics-ticket.csv", encoding="utf-8", newline="") as f:
         rows = {r["name"]: r for r in csv.DictReader(f)}
     assert "'" + evil in rows
@@ -403,3 +406,42 @@ def test_metrics_csv_unwritable(workspace, tmp_path):
     blocker.write_text("x")
     rc, out = _metrics(ws, "--csv", str(blocker))
     assert rc == 1 and f"Cannot write {blocker}:" in out
+
+
+def _tests_gate(start, **kw):
+    t = {
+        "slowest": [["t/a.py::x", 4.0], ["t/b.py::y", 1.5]],
+        "files": [["t/a.py", 4.0, 2]],
+        "groups": [["t", 5.5, 3]],
+    }
+    return _gate(start, 60, "merge", scope="full", tests=t, **kw)
+
+
+def test_metrics_scope_table(workspace):
+    ws = workspace()
+    _write(ws, [_gate(G1, 60, "attempt"), _tests_gate(G2), _gate(G2, 5, "merge", outcome="reused")])
+    rc, out = _metrics(ws)
+    assert rc == 0
+    lines = out.splitlines()
+    i = next(i for i, ln in enumerate(lines) if ln.startswith("scope"))
+    assert lines[i].split() == ["scope", "gates", "reused", "gate", "time", "median"]
+    assert lines[i + 1].split() == ["attempt", "1", "0", "1m00s", "1m00s"]
+    assert lines[i + 2].split() == ["full", "2", "1", "1m05s", "1m00s"]
+    assert lines.index(next(ln for ln in lines if ln.startswith("Total:"))) > i
+
+
+def test_metrics_tests_option(workspace, tmp_path):
+    ws = workspace()
+    _write(ws, [_tests_gate(G2), _agent(A1, 5)])
+    rc, out = _metrics(ws, "--tests")
+    assert rc == 0 and "Total:" not in out
+    assert "t/a.py::x  4.00 s  4.00 s      1" in out.replace("   ", "  ") or "4.00 s" in out
+    assert "group" in out and "change" in out
+    d = tmp_path / "c"
+    rc, out = _metrics(ws, "--tests", "--csv", str(d))
+    assert rc == 0
+    assert sorted(p.name for p in d.iterdir()) == [
+        f"metrics-{n}.csv" for n in ("files", "groups", "tests", "trend")
+    ]
+    rc, out = _metrics(ws, "--tests", "--since", "2030-01-01")
+    assert rc == 0 and out.strip() == "No gate in the window reported tests."

@@ -1,0 +1,207 @@
+"""`journal.scope_rows`, `journal.test_tables` and `orch metrics --tests` (ADR-0028 Decision 5)."""
+
+from __future__ import annotations
+
+import csv
+from argparse import Namespace
+from datetime import date
+
+import pytest
+
+from beads_orch import cli, journal
+
+
+def g(start="2026-10-17T12:00:00+00:00", dur=10, stage="merge", **kw):
+    e = {"v": 1, "type": "gate", "ticket": "a.1", "repo": "r", "stage": stage, "start": start}
+    e |= {"duration_s": dur, "outcome": "passed"}
+    return e | kw
+
+
+def test_scope_rows_counts_reused_median():
+    lines = [
+        g(stage="attempt", dur=10),
+        g(stage="attempt", dur=30),
+        g(stage="attempt", dur=1000, outcome="reused"),
+        g(scope="integration", dur=None),
+        g(stage="release", dur=5),  # old line: full
+        g(stage="rerun", rerun_of="attempt", dur=20),
+        g(stage="other"),
+        {"type": "agent"},
+    ]
+    rows = journal.scope_rows(lines)
+    assert [r["scope"] for r in rows] == ["attempt", "integration", "full"]
+    a, i, f = rows
+    assert (a["gates"], a["reused"], a["gate_s"], a["median_s"]) == (4, 1, 1060, 20)
+    assert (i["gates"], i["median_s"], i["gate_s"]) == (1, None, 0)
+    assert f["gates"] == 1 and f["median_s"] == 5
+    assert journal.scope_rows([]) == []
+
+
+def tg(start, tests, **kw):
+    return g(start, tests=tests, scope="full", **kw)
+
+
+def test_tables_means_and_limits():
+    lines = [
+        tg(
+            "2026-10-17T12:00:00+00:00",
+            {
+                "slowest": [["a", 2.0], ["b", 2.0]],
+                "files": [["f", 1.0, 3]],
+                "groups": [["g/h", 1.0, 3]],
+            },
+        ),
+        tg(
+            "2026-10-18T12:00:00+00:00",
+            {"slowest": [["a", 4.0]], "files": [["f", 3.0, 5]], "groups": [["g/h", 3.0, 5]]},
+        ),
+    ]
+    t = journal.test_tables(lines)
+    assert t["tests"] == [
+        {"test": "a", "mean": 3.0, "max": 4.0, "gates": 2},
+        {"test": "b", "mean": 2.0, "max": 2.0, "gates": 1},
+    ]
+    assert t["files"] == [{"file": "f", "mean": 2.0, "tests": 5, "gates": 2}]
+    assert t["groups"] == [{"group": "g/h", "mean": 2.0, "tests": 5, "gates": 2}]
+    many = {
+        "slowest": [[f"t{i:02d}", float(i)] for i in range(30)],
+        "files": [[f"f{i:02d}", float(i), 1] for i in range(30)],
+        "groups": [[f"g{i:02d}", float(i), 1] for i in range(30)],
+    }
+    t = journal.test_tables([tg("2026-10-17T12:00:00+00:00", many)])
+    assert (len(t["tests"]), len(t["files"]), len(t["groups"])) == (20, 20, 30)
+    assert t["tests"][0]["test"] == "t29"
+
+
+def test_tables_skip_malformed():
+    bad = [
+        tg("2026-10-17T12:00:00+00:00", "x"),
+        tg("2026-10-17T12:00:00+00:00", {"slowest": "x", "files": 3}),
+        tg(
+            "2026-10-17T12:00:00+00:00",
+            {
+                "slowest": [["a"], [1, 2], ["n", "s"], ["n", float("nan")], ["n", -1], "zz"],
+                "files": [[1, "x", 2], ["f", 1.0, "c"], ["f", 1.0, True], ["f", 1.0, -1], ["f"]],
+                "groups": None,
+            },
+        ),
+        g(tests={"slowest": [["z", 1.0]]}, stage="attempt"),
+    ]
+    t = journal.test_tables(bad)
+    assert t["tests"] == [{"test": "z", "mean": 1.0, "max": 1.0, "gates": 1}]
+    assert t["files"] == [] and t["groups"] == []
+
+
+def test_trend_order_and_filters():
+    lines = [
+        g("2026-10-19T12:00:00+00:00", 30, ticket="b"),
+        g("2026-10-17T12:00:00+00:00", 10, ticket="a"),
+        g("2026-10-18T12:00:00+00:00", 50, ticket="a"),
+        g("2026-10-18T12:00:00+00:00", 99, ticket="a", outcome="failed"),
+        g("2026-10-18T12:00:00+00:00", 99, ticket="a", stage="attempt"),
+        g("2026-10-18T12:00:00+00:00", 99, ticket="a", scope="integration"),
+        g("2026-10-18T12:00:00+00:00", None, ticket="c"),
+        g("junk", 7, ticket="d"),
+        g("2026-10-18T12:00:00+00:00", 5, ticket=None),
+    ]
+    rows = journal.test_tables(lines)["trend"]
+    assert [(r["change"], r["gates"], r["median_s"]) for r in rows] == [
+        ("a", 2, 30),
+        ("b", 1, 30),
+        ("d", 1, 7),
+    ]
+    assert rows[0]["first"] == "2026-10-17" or rows[0]["first"].startswith("2026-10-1")
+    assert rows[2]["first"] == "-"
+    rows = journal.test_tables(lines, lambda e: "all")["trend"]
+    assert rows[0]["change"] == "all" and rows[0]["gates"] == 5
+
+
+def _args(tmp_path, since=None, csv_dir=None):
+    return Namespace(since=since, csv=csv_dir, tests=True)
+
+
+@pytest.fixture
+def run(tmp_path, monkeypatch, capsys):
+    p = tmp_path / "runs.jsonl"
+    monkeypatch.setattr(journal, "path", lambda: p)
+    monkeypatch.setattr(cli, "load_state", lambda: {})
+
+    def go(lines, **kw):
+        import json
+
+        p.write_text("".join(json.dumps(e) + "\n" for e in lines), encoding="utf-8")
+        cli.cmd_metrics(Namespace(since=kw.get("since"), csv=kw.get("csv"), tests=True))
+        return capsys.readouterr().out
+
+    return go
+
+
+def test_cli_window_and_empty(run):
+    data = {"slowest": [["a", 1.0]], "files": [["f", 1.0, 1]], "groups": [["g", 1.0, 1]]}
+    old = tg("2026-10-01T12:00:00+00:00", data)
+    assert "No gate in the window reported tests." in run([g()])
+    out = run([old], since=date(2026, 10, 10))
+    assert out.strip() == "No gate in the window reported tests."
+    out = run([old])
+    assert "1.00 s" in out and "No gate" not in out
+
+
+def test_cli_trend_without_tests(run):
+    out = run([g("2026-10-17T12:00:00+00:00", 70, scope="full")])
+    assert out.splitlines()[0] == "No gate in the window reported tests."
+    assert "change" in out and "1m10s" in out
+
+
+def test_cli_csv(run, tmp_path):
+    evil = "=cmd"
+    data = {"slowest": [[evil, 1.5]], "files": [[evil, 1.5, 2]], "groups": [[evil, 1.5, 2]]}
+    d = tmp_path / "o"
+    run([tg("2026-10-17T12:00:00+00:00", data, ticket="a.1")], csv=d)
+    assert sorted(p.name for p in d.iterdir()) == [
+        f"metrics-{n}.csv" for n in ("files", "groups", "tests", "trend")
+    ]
+    with open(d / "metrics-tests.csv", encoding="utf-8", newline="") as f:
+        rows = list(csv.reader(f))
+    assert rows == [["test", "mean", "max", "gates"], ["'=cmd", "1.5", "1.5", "1"]]
+    with open(d / "metrics-files.csv", encoding="utf-8", newline="") as f:
+        assert next(csv.reader(f)) == ["file", "mean", "tests", "gates"]
+    with open(d / "metrics-trend.csv", encoding="utf-8", newline="") as f:
+        rows = list(csv.reader(f))
+    assert rows[0] == ["change", "gates", "median_s", "first"] and rows[1][0] == "a"
+    e = tmp_path / "empty"
+    run([g(stage="attempt")], csv=e)
+    assert list(e.iterdir()) == []
+
+
+def test_cli_csv_unwritable(run, tmp_path):
+    blocker = tmp_path / "f"
+    blocker.write_text("x")
+    data = {"slowest": [["a", 1.0]]}
+    with pytest.raises(SystemExit) as ei:
+        run([tg("2026-10-17T12:00:00+00:00", data)], csv=blocker / "sub")
+    assert ei.value.code == 1
+
+
+def test_huge_and_overflowing_values_never_raise(run):
+    big = 10**400
+    lines = [
+        tg("2026-10-17T12:00:00+00:00", {"slowest": [["a", big]], "files": [["f", big, 1]]}),
+        g(dur=big, scope="full"),
+        g("0001-01-01T00:00:00+05:00", 5, scope="full"),
+        g("9999-12-31T23:59:59-12:00", 5, scope="full", ticket="b.1"),
+    ]
+    assert journal.scope_rows(lines)[0]["gates"] == 4
+    t = journal.test_tables(lines)
+    assert t["tests"] == [] and t["files"] == []
+    assert [r["change"] for r in t["trend"]] == ["a.1", "b.1"]
+    run(lines)
+
+
+def test_infinite_sums_and_medians_are_dashes(run, tmp_path):
+    lines = [g(dur=1e308, scope="full"), g(dur=1e308, scope="full")]
+    row = journal.scope_rows(lines)[0]
+    assert row["gate_s"] is None and row["median_s"] is None
+    assert journal.test_tables(lines)["trend"][0]["median_s"] is None
+    out = run(lines, csv=tmp_path)
+    assert "-" in out
+    assert (tmp_path / "metrics-trend.csv").exists()

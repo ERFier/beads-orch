@@ -7,6 +7,7 @@ import math
 import os
 import re
 import stat
+import statistics
 import unicodedata
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
@@ -547,6 +548,20 @@ def _num(v: object) -> bool:
     return isinstance(v, int | float) and not isinstance(v, bool)
 
 
+def _fin(v: object) -> bool:
+    """True for a real number whose float value is finite (huge ints included, no raise)."""
+    if not _num(v):
+        return False
+    try:
+        return math.isfinite(float(v))  # type: ignore[arg-type]
+    except OverflowError:
+        return False
+
+
+def _finite_or_none(v: float | None) -> float | None:
+    return v if v is not None and _fin(v) else None
+
+
 def summarize(lines: list[dict], key: Callable[[dict], str | None], *, gates: bool) -> list[dict]:
     """Aggregate journal lines into one row per `key(line)`, sorted by first start."""
     rows: dict[str, dict] = {}
@@ -596,3 +611,154 @@ def summarize(lines: list[dict], key: Callable[[dict], str | None], *, gates: bo
         if _num(cost):
             r["cost_usd"] = (r["cost_usd"] or 0) + cost
     return sorted(rows.values(), key=lambda r: (r["first"] is None, r["first"] or "", r["name"]))
+
+
+def _median(times: list[float]) -> float | None:
+    try:
+        return statistics.median(times) if times else None
+    except OverflowError:
+        return None
+
+
+def scope_rows(lines: list[dict]) -> list[dict]:
+    """One row per gate scope in `SCOPES` order: gates, reused, total and median seconds."""
+    acc: dict[str, dict] = {}
+    for ln in lines:
+        if ln.get("type") != "gate":
+            continue
+        scope = gate_scope(ln)
+        if scope is None:
+            continue
+        r = acc.setdefault(scope, {"gates": 0, "reused": 0, "gate_s": 0, "times": []})
+        r["gates"] += 1
+        dur = ln.get("duration_s")
+        reused = ln.get("outcome") == "reused"
+        r["reused"] += reused
+        if _fin(dur):
+            r["gate_s"] += dur
+            if not reused:
+                r["times"].append(dur)
+    return [
+        {
+            "scope": s,
+            "gates": acc[s]["gates"],
+            "reused": acc[s]["reused"],
+            "gate_s": _finite_or_none(acc[s]["gate_s"]),
+            "median_s": _finite_or_none(_median(acc[s]["times"])),
+        }
+        for s in SCOPES
+        if s in acc
+    ]
+
+
+def _entries(tests: object, key: str, width: int) -> list[tuple]:
+    """The well-formed `[name, seconds(, count)]` entries of `tests[key]`; others are skipped."""
+    if not isinstance(tests, dict) or not isinstance(tests.get(key), list):
+        return []
+    out = []
+    for e in tests[key]:
+        if not isinstance(e, list | tuple) or len(e) < width:
+            continue
+        name, secs = e[0], e[1]
+        if not isinstance(name, str) or not _fin(secs) or secs < 0:
+            continue
+        if width == 3:
+            count = e[2]
+            if not isinstance(count, int) or isinstance(count, bool) or count < 0:
+                continue
+            out.append((name, secs, count))
+        else:
+            out.append((name, secs))
+    return out
+
+
+def _ranked_rows(
+    samples: dict[str, list[float]], counts: dict[str, int], label: str, limit: int | None
+) -> list[dict]:
+    rows = []
+    for name, secs in samples.items():
+        row = {label: name, "mean": sum(x / len(secs) for x in secs)}
+        if label == "test":
+            row["max"] = max(secs)
+        else:
+            row["tests"] = counts[name]
+        row["gates"] = len(secs)
+        rows.append(row)
+    rows.sort(key=lambda r: (-r["mean"], r[label]))
+    return rows[:limit]
+
+
+def test_tables(
+    lines: list[dict], change: Callable[[dict], str | None] | None = None
+) -> dict[str, list[dict]]:
+    """The tables of `orch metrics --tests` (ADR-0028 Decision 5): tests, files, groups, trend.
+
+    `change` names the change of a line (default: its ticket); never raises on odd lines.
+    """
+    samples: dict[str, dict[str, list[float]]] = {"tests": {}, "files": {}, "groups": {}}
+    counts: dict[str, dict[str, int]] = {"files": {}, "groups": {}}
+    trend: dict[str, dict] = {}
+    for ln in lines:
+        if ln.get("type") != "gate":
+            continue
+        tests = ln.get("tests")
+        for e in _entries(tests, "slowest", 2):
+            samples["tests"].setdefault(e[0], []).append(e[1])
+        for key in ("files", "groups"):
+            for name, secs, count in _entries(tests, key, 3):
+                samples[key].setdefault(name, []).append(secs)
+                counts[key][name] = count
+        dur, start = ln.get("duration_s"), ln.get("start")
+        if (
+            ln.get("stage") == "merge"
+            and gate_scope(ln) == "full"
+            and ln.get("outcome") == "passed"
+            and _fin(dur)
+        ):
+            name = change(ln) if change else ln.get("ticket")
+            if isinstance(name, str):
+                t = trend.setdefault(name, {"times": [], "first": None})
+                t["times"].append(dur)
+                when = _parse_time(start)
+                if when is not None and (t["first"] is None or when < t["first"]):
+                    t["first"] = when
+    rows = [
+        {
+            "change": n,
+            "gates": len(t["times"]),
+            "median_s": _finite_or_none(_median(t["times"])),
+            "first": _local_date(t["first"]),
+            "_at": t["first"],
+        }
+        for n, t in trend.items()
+    ]
+    rows.sort(
+        key=lambda r: (r["_at"] is None, r["_at"] or datetime.max.replace(tzinfo=UTC), r["change"])
+    )
+    for r in rows:
+        del r["_at"]
+    return {
+        "tests": _ranked_rows(samples["tests"], {}, "test", 20),
+        "files": _ranked_rows(samples["files"], counts["files"], "file", 20),
+        "groups": _ranked_rows(samples["groups"], counts["groups"], "group", None),
+        "trend": rows,
+    }
+
+
+def _local_date(when: datetime | None) -> str:
+    if when is None:
+        return "-"
+    try:
+        return f"{when.astimezone():%Y-%m-%d}"
+    except (OverflowError, ValueError, OSError):
+        return "-"
+
+
+def _parse_time(v: object) -> datetime | None:
+    if not isinstance(v, str):
+        return None
+    try:
+        t = datetime.fromisoformat(v.strip())
+    except ValueError:
+        return None
+    return t if t.tzinfo else t.replace(tzinfo=UTC)
