@@ -235,13 +235,19 @@ def commit_all(path, subject, body):
 SCOPES = journal.SCOPES
 
 
-def test_cmd(i, db, merge=False):
-    """Merge: test_command, else TEST: line.
+def test_cmd(i, db, merge=False, *, scope: str = "full"):
+    """Merge: the scope's command, else test_command, else the TEST: line.
 
-    Attempt: TEST: line, attempt_test_command, test_command.
+    The scope's command is `integration_test_command` for scope "integration" when it is a
+    non-empty string. Attempt: TEST: line, attempt_test_command, test_command; `scope` is
+    ignored when merge is False.
     """
-    if merge and C.repos[db].get("test_command"):
-        return C.repos[db]["test_command"]
+    if merge:
+        scoped = C.repos[db].get("integration_test_command") if scope == "integration" else None
+        if isinstance(scoped, str) and scoped:
+            return scoped
+        if C.repos[db].get("test_command"):
+            return C.repos[db]["test_command"]
     for line in (i.get("description") or "").splitlines():
         if line.strip().upper().startswith("TEST:"):
             return line.split(":", 1)[1].strip().strip("`")
@@ -474,9 +480,16 @@ def gate_tree(path: str) -> str | None:
                 log(f"gate index copy not removed: {e}")
 
 
-def gate_fingerprint(setup: str, command: str) -> str:
-    """SHA-256 hex of the JSON list [*gate_shell, setup, command] (REQ-46)."""
-    return hashlib.sha256(json.dumps([*C.gate_shell, setup, command]).encode()).hexdigest()
+def gate_fingerprint(setup: str, command: str, scope: str = "full") -> str:
+    """SHA-256 hex of the JSON list [*gate_shell, setup, command] (REQ-46).
+
+    "integration" is appended to the list for scope "integration" only, so an integration pass
+    is never reused by another scope and every full or attempt record stays valid.
+    """
+    parts = [*C.gate_shell, setup, command]
+    if scope == "integration":
+        parts.append("integration")
+    return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
 
 
 def _head(path: str, rev: str = "HEAD") -> str:
@@ -549,7 +562,9 @@ def _journal_gate(**fields) -> None:
         log(f"journal: gate line failed: {type(e).__name__}")
 
 
-def run_gate(db, i, path, merge=False, st=None):
+def run_gate(
+    db, i, path, merge=False, st=None, *, scope: str = "full", changed_base: str | None = None
+):
     """Run the acceptance gate. Returns (ok, why, gate_kind).
 
     gate_kind is "env" for environment/infra failures or "code" for test failures.
@@ -557,8 +572,14 @@ def run_gate(db, i, path, merge=False, st=None):
     A failing `gate_setup` is reported through a temp ORCH_GATE_STATUS file and is "env".
     With `st`, a gate that passed on the same tree and command is skipped and a green run is
     recorded in st["gate_ok"] (ADR-0013 Decisions 2 and 6).
+    `scope` and `changed_base` apply to merge gates only; an attempt gate is always scope
+    "attempt". A merge scope other than "integration" or "full" raises ValueError.
+    `changed_base` is accepted for the changed-paths report and not used here.
     """
-    cmd = test_cmd(i, db, merge=merge)
+    if merge and scope not in ("integration", "full"):
+        raise ValueError(f"unknown gate scope: {scope!r}")
+    scope = scope if merge else "attempt"
+    cmd = test_cmd(i, db, merge=merge, scope=scope)
     track = st is not None and not merge
 
     def last(ok, rerun=False):
@@ -589,7 +610,7 @@ def run_gate(db, i, path, merge=False, st=None):
             duration_s=run.seconds,
             outcome=run.outcome,
             flaky=run.rerun and run.outcome == "passed",
-            scope="full" if merge else "attempt",
+            scope=scope,
         )
 
     if st is None:
@@ -603,7 +624,7 @@ def run_gate(db, i, path, merge=False, st=None):
     head_tree = _head(path, "HEAD^{tree}") if merge and tree else ""
     if merge and tree != head_tree:
         tree = None
-    fp = gate_fingerprint(C.repos[db].get("gate_setup", ""), cmd)
+    fp = gate_fingerprint(C.repos[db].get("gate_setup", ""), cmd, scope)
     rec = st.get("gate_ok")
     if (
         tree
@@ -628,7 +649,7 @@ def run_gate(db, i, path, merge=False, st=None):
             duration_s=None,
             outcome="reused",
             flaky=False,
-            scope="full" if merge else "attempt",
+            scope=scope,
         )
         last(True)
         return True, "", "code"
@@ -834,6 +855,7 @@ def do_merge(db, tid, s, target=None, *, decided: str | None = None):
                 f"Merging {base_of(db)} into {target} did not finish ({state_}).",
                 "change" if state_ == "conflict" else "moved",
             )
+    scope = "integration" if found is not None and target != base_of(db) else "full"
     path, branch = worktree(db, i, st, base=target)
     rp = ref_dir(db)
     outside = _proposal_outside(db, tid, s, target, branch)
@@ -857,7 +879,9 @@ def do_merge(db, tid, s, target=None, *, decided: str | None = None):
             if pinned not in accepted:
                 why = f"{branch} moved after the approval decision; it is decided again."
                 return False, why, "moved"
-        ok, why, gate_kind = run_gate(db, i, path, merge=True, st=st)
+        ok, why, gate_kind = run_gate(
+            db, i, path, merge=True, st=st, scope=scope, changed_base=f"refs/heads/{target}"
+        )
         if not ok:
             kind = "env" if gate_kind == "env" else "gate"
             return False, f"After merging {target}: {why}", kind
@@ -935,7 +959,15 @@ def _merge_change(
             if accepted is not None and head not in accepted:
                 why = f"{name} moved after the approval decision; it is decided again."
                 return False, why, "moved"
-            ok, why, gate_kind = run_gate(db, epic_issue, p, merge=True, st=tstate(s, db, tid))
+            ok, why, gate_kind = run_gate(
+                db,
+                epic_issue,
+                p,
+                merge=True,
+                st=tstate(s, db, tid),
+                scope="full",
+                changed_base=f"refs/heads/{base}",
+            )
             if not ok:
                 kind = "env" if gate_kind == "env" else "gate"
                 return False, f"After merging {base}: {why}", kind
