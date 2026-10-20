@@ -38,3 +38,12 @@ def test_gate_integration_command_program_is_found(app):
 def test_gate_integration_command_equal_to_test_command_is_probed_once(app):
     (line,) = _gate(test_command="ls -q", integration_test_command="ls -q")
     assert (line.status, line.message) == ("ok", "ls found")
+
+
+@pytest.mark.req("REQ-170")
+def test_req170_g_doctor_probe_sees_no_gate_variable(app, tmp_path):
+    out = tmp_path / "seen"
+    setup = f'echo "[$ORCH_GATE_SCOPE][$ORCH_GATE_CHANGED][$ORCH_GATE_REPORT]" > {out}'
+    (line,) = _gate(test_command="ls -q", gate_setup=setup)
+    assert line.status == "ok"
+    assert out.read_text().strip() == "[][][]"
