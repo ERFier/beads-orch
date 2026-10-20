@@ -15,7 +15,7 @@ flowchart LR
 ```
 
 **One loop iteration** (`loop.run`):
-1. Close work packages whose repo epic has no open children.  After `check_changes`, `flow.prune` removes expedite marks whose ticket or change is finished.  After the merge retries and the review summaries, the ranking triggers and the [change pipeline](#change-pipeline) (one step per repo) run, unless orch is stopping.
+1. Close work packages whose repo epic has no open children.  After `check_changes`, `flow.prune` removes expedite marks whose ticket or change is finished.  After the merge pass, the gate-debt check (`loop._gate_debt`, see [Gate scopes and data files](#gate-scopes-and-data-files)) runs once. After the merge retries and the review summaries, the ranking triggers and the [change pipeline](#change-pipeline) (one step per repo) run, unless orch is stopping.
 2. Announce newly ready `human-task` tickets.
 3. Take the first ready ticket (system DB first) whose role belongs to that DB's level and that carries no hold label.  A ticket that is not an epic and has an open descendant (an open issue whose id starts with `<id>.`) is skipped and logged once, so a replanned original waits for its sub-tickets.  Among the rows that pass, orch picks by expedite rank, then stage (1 review, 2 rework, 3 in flight, 4 new), then `bd ready` position.  Stage-4 rows wait while more than `[general] wip_limit` tickets carry `awaiting-review` or `ready-to-merge` (logged once; `0` switches the hold off).  Databases are still walked in order, so the order holds per repo (ADR-0021).
 4. Call the processor registered for the role's `kind`.
@@ -34,11 +34,11 @@ The rule: **orch's deterministic Python runs every gate, decides pass or fail, c
 |---|---|---|---|
 | 1. Dispatch | orch (Python): `loop.run`, `kinds.process_work`, `gitops.ticket_worktree` | Picks the ticket, creates or reuses its worktree (for a ticket of an integration change it first creates the change's integration branch and merges the base branch into it; a held change leaves the ticket open without an attempt, see [Integration branches and the change merge](#integration-branches-and-the-change-merge)), sets it `in_progress` and merges the ticket's base (`ticket_base`: the integration branch for a ticket of an integration change, else the base branch) into a clean feature branch. A conflicting merge is left in progress for the agent (conflict markers, unmerged paths, `MERGE_HEAD`), and a finding at the top of the ticket's findings names the paths and tells the agent to resolve and `git add` them, and neither to commit nor to abort; orch concludes the merge (ADR-0018). A dirty worktree from an earlier attempt skips the merge; the base check of step 3 catches it. `kinds.pick_tool` chooses the tool from the role's `tools` (for a review role with `cross_family = true`, see [Role catalog and cross-family reviews](#role-catalog-and-cross-family-reviews)); a different tool than the ticket's last one is a switch: a fresh run in the same worktree, logged `<tid>: switching <old> → <new>`, no attempt counted | none |
 | 2. Implement | agent (model): the role's `worker.md` or `tester.md` | Writes code and tests, answers with `.orch-result.json` ([Agent contract](#agent-contract)). A run that ended too early or left an unreadable result is continued once before the attempt counts ([Agent failures](#agent-failures-classify_agent)) | The prompt tells it to run the ticket's `TEST:` line and fix failures; the repo's `AGENTS.md` (must-do 2) asks for the full gate when run interactively. orch ignores these runs |
-| 3. Post-run checks and attempt gate | orch (Python): `kinds.process_work`, `gitops.unresolved_merge`, `gitops.commit_all`, `gitops.ensure_base`, `gitops.run_gate` | After a `done` result, in this order: (a) **unresolved merge**: unmerged index entries (`git ls-files -u`), or, while a base merge is involved, a `leftover conflict marker` line of `git diff --check HEAD`, fail the attempt as `base merge not resolved: <paths>` (no commit, no gate); (b) **commit**: `commit_all` commits with the project's commit conventions and concludes a resolved merge (it also commits when only `MERGE_HEAD` exists); (c) **no change after send-back**: tree and base equal to those recorded at the last send-back fail the attempt as `no change after send-back` (no gate, no reuse; see [Send-backs](#send-backs-and-the-four-bounds)); (d) **base check**: `ensure_base` merges the base when the branch does not contain it, and a conflict is a send-back (no attempt counted, no gate); (e) **gate**: runs the gate in the worktree through the gate shell, `gate_setup` first. So the gate always runs on committed code that contains the current base | `TEST:` line, else `attempt_test_command`, else `test_command`; skipped when the tree and command already passed; one rerun with `gate_rerun`. A `code` failure counts an attempt and reopens the ticket; an `env` failure adds `needs-human`. See [Attempt gate and merge gate](#attempt-gate-and-merge-gate), [Gate reuse](#gate-reuse), [Gate rerun and flaky tests](#gate-rerun-and-flaky-tests) and [Failure classification](#failure-classification) |
+| 3. Post-run checks and attempt gate | orch (Python): `kinds.process_work`, `gitops.unresolved_merge`, `gitops.commit_all`, `gitops.ensure_base`, `gitops.run_gate` | After a `done` result, in this order: (a) **unresolved merge**: unmerged index entries (`git ls-files -u`), or, while a base merge is involved, a `leftover conflict marker` line of `git diff --check HEAD`, fail the attempt as `base merge not resolved: <paths>` (no commit, no gate); (b) **commit**: `commit_all` commits with the project's commit conventions and concludes a resolved merge (it also commits when only `MERGE_HEAD` exists); (c) **no change after send-back**: tree and base equal to those recorded at the last send-back fail the attempt as `no change after send-back` (no gate, no reuse; see [Send-backs](#send-backs-and-the-four-bounds)); (d) **base check**: `ensure_base` merges the base when the branch does not contain it, and a conflict is a send-back (no attempt counted, no gate); (e) **gate**: runs the gate in the worktree through the gate shell, `gate_setup` first. So the gate always runs on committed code that contains the current base | `TEST:` line, else `attempt_test_command`, else `test_command` (scope `attempt`); skipped when the tree and command already passed; one rerun with `gate_rerun`. A `code` failure counts an attempt and reopens the ticket; an `env` failure adds `needs-human`. See [Attempt gate and merge gate](#attempt-gate-and-merge-gate), [Gate reuse](#gate-reuse), [Gate rerun and flaky tests](#gate-rerun-and-flaky-tests) and [Failure classification](#failure-classification) |
 | 4. Review ticket | orch (Python): `kinds.process_work` | Creates the review ticket (`review_role`; `security_review_role` for `security-sensitive` tickets). Without a `review_role` it goes straight to step 6 | none |
 | 5. Review | orch (Python): `kinds.process_review`, `gitops.ensure_base`; agent (model): `reviewer.md` or `security-review.md` | Before the run orch checks the base on the implementer's worktree: a branch that does not contain the base gets it merged, and the reviewer sees the merged branch; a conflict closes the review ticket (`Superseded: <base> conflicts with the branch`), removes `awaiting-review` and sends the implementer back without counting a review round, and no reviewer runs. Otherwise the agent reviews the diff and answers `approved` or `changes_requested`; orch appends the note `Reviewed with <tool> …` to the review ticket and, on approval, records the tool as `review_tool`. Afterwards orch resets the worktree (`git reset --hard`, `git clean -fd`): reviewers never change code | None required: the prompt hands the reviewer `$GATE_RESULT` (the outcome of step 3) and says not to rerun the full suite; single tests only as evidence for a finding |
 | 6. Approval | orch (Python): `gitops.merge_or_hold`, `cli.cmd_approve` | `approved`: `gitops.hold_for_approval` decides by `require_approval` (ADR-0024): `false` merges right away; `true` adds `ready-to-merge` and waits for the human's `orch approve`; `"policy"` lets `approval.evaluate` decide from rules and a risk score, so a clear merge goes ahead and a risky one waits like `true`. A ticket of an integration change merges into its integration branch right away, whatever `require_approval` says; the approval moves to the change merge. All paths call the same `do_merge` | none |
-| 7. Merge | orch (Python): `gitops.do_merge`, `gitops.merge_into` | Checks for open sub-tickets; for a ticket of an integration change, brings the base into the integration branch (`sync_integration`). Makes the feature branch contain the current ticket base again (`ensure_base`: merges only when the base is not an ancestor; a conflict is a send-back), runs the merge gate, then builds the merge commit without a working copy (`merge_into`, see [Merging](#merging-without-a-working-copy); with the `Reviewed-by:` trailer of `review_tool`), closes the ticket (`Merged into <target>`) and removes the worktree. Failure kinds and their treatment: [Merge failures](#merge-failures-do_merge) | Merge gate: `test_command`, else the `TEST:` line; skipped when the exact tree already passed |
+| 7. Merge | orch (Python): `gitops.do_merge`, `gitops.merge_into` | Checks for open sub-tickets; for a ticket of an integration change, brings the base into the integration branch (`sync_integration`). Makes the feature branch contain the current ticket base again (`ensure_base`: merges only when the base is not an ancestor; a conflict is a send-back), runs the merge gate, then builds the merge commit without a working copy (`merge_into`, see [Merging](#merging-without-a-working-copy); with the `Reviewed-by:` trailer of `review_tool`), closes the ticket (`Merged into <target>`) and removes the worktree. Failure kinds and their treatment: [Merge failures](#merge-failures-do_merge) | Merge gate: for a ticket merge into a change's integration branch `integration_test_command` (scope `integration`), else `test_command` (scope `full`); the `TEST:` line only when both are empty; skipped when the exact tree already passed with the same scope's fingerprint. It gets the changed paths (`ORCH_GATE_CHANGED`) and a report directory (`ORCH_GATE_REPORT`); see [Gate scopes and data files](#gate-scopes-and-data-files) |
 
 Notes:
 
@@ -89,16 +89,17 @@ With the per-repo key `integration_branches = true` (default `false`, see [exten
 For an implementation ticket without findings the full suite runs at most twice, both times by orch:
 
 1. the attempt gate (step 3), which runs the full suite only when no narrower `TEST:` line or `attempt_test_command` applies;
-2. the merge gate (step 7) with `test_command`, which is skipped when the worktree tree and the command match a passed gate.
+2. the merge gate (step 7) with `test_command`, which is skipped when the worktree tree and the command match a passed gate. With `integration_test_command`, a ticket merge into an integration branch runs that command instead, and the full suite runs once more at the change merge.
 
 The agent's own runs in step 2 come on top of that, and reviewers run nothing in full. Every extra attempt or review round repeats step 3, and a merge after a changed base repeats step 7. What changes the count:
 
-- `attempt_test_command` (per repo): a cheaper attempt gate, so the full suite runs at the merge gate only. The merge gate is never narrowed.
+- `attempt_test_command` (per repo): a cheaper attempt gate, so the full suite runs at the merge gate only. It never narrows the merge gate.
+- `integration_test_command` (per repo): a cheaper merge gate for ticket merges into a change's integration branch (scope `integration`). Ticket merges into the base branch, the change merge and the release keep `test_command` (scope `full`), so nothing reaches the base branch without the full suite.
 - `reuse_gate_results` (per repo, default `true`): `false` always runs the gate, even for an unchanged tree.
 - `gate_rerun` (per repo): reruns a failed gate once, with a command meant to rerun only what failed; empty means no rerun.
 - `$GATE_RESULT`: spares the reviewer a third full run.
 
-Details and rationale: [ADR-0011](adr/0011-gate-setup-and-gate-shell.md) and [ADR-0013](adr/0013-gate-stages-reuse-and-rerun.md).
+Details and rationale: [ADR-0011](adr/0011-gate-setup-and-gate-shell.md), [ADR-0013](adr/0013-gate-stages-reuse-and-rerun.md) and [ADR-0028](adr/0028-gate-scope-and-test-debt.md).
 
 ## Modules
 
@@ -109,7 +110,7 @@ Details and rationale: [ADR-0011](adr/0011-gate-setup-and-gate-shell.md) and [AD
 | `failures.py` | the single failure classifier: `classify_gate` (env/code), `classify_agent` (protocol/quota/network/tool/unfinished/agent) and the `do_merge` failure `kind`; stdlib only, used by `gitops`, `agents`, `kinds` |
 | `beads.py` | the only caller of `bd`; one database per repo via `BEADS_DIR` |
 | `state.py` | dispatcher state, questions (with system mirrors), pending decisions, memories, `state_lock()` |
-| `journal.py` | run journal (ADR-0022): appends agent and gate lines to `<data_dir>/runs.jsonl` under the state lock, reads them back skipping malformed lines, `clean_usage`, `summarize` for `orch metrics`; stdlib plus `config`, `util` and `state.state_lock`; used by `gitops`, `agents` and `cli` |
+| `journal.py` | run journal (ADR-0022): appends agent and gate lines to `<data_dir>/runs.jsonl` under the state lock, reads them back skipping malformed lines, `clean_usage`, `summarize` for `orch metrics`; gate scopes (ADR-0028): `SCOPES`, `gate_scope` (old lines read by stage), the bounded JUnit reader `junit_summary` (`REPORT_*` limits), `scope_rows` and `test_tables` for `orch metrics` and `--tests`, and `debt_window` for the gate-debt check; stdlib plus `config`, `util` and `state.state_lock`; used by `gitops`, `agents` and `cli` |
 | `approval.py` | merge approval (ADR-0024): `mode` (`true`/`false`/`"policy"`), the policy settings, `inputs` (labels, `git diff --numstat` of `base...branch`, review rounds, send-backs and flaky gates from state), the pure `decide` (rules and risk score), `evaluate`/`needs_human_approval` with the stored `approval` decision, `decision_text` and `clean`; uses no agent output; stdlib plus `config`, `util`, `beads` and `state.tstate`; used by `gitops`, `agents`, `kinds`, `loop` and `cli` |
 | `gitops.py` | worktrees (`worktree`, `ticket_worktree`), snapshot, base sync and base check (`sync_with_base`, `ensure_base`, `unresolved_merge`), commit conventions, acceptance gate, merge (`do_merge`, `merge_into`, `_move_branch`, `checkouts_of`, `movable`, `route_merge_failure`), integration branches (`ticket_base`, `change_of`, `change_epic`, `integration_branch`, `ensure_integration`, `sync_integration`, `check_changes`), send-backs (`send_back`), `needs_human` |
 | `agents.py` | prompt rendering (with the role catalog `$ROLES`, `role_catalog`), ticket context, headless agent runs, result file |
@@ -155,7 +156,8 @@ Dependency direction: `config`/`util` ← `beads` ← `state` ← `journal` ← 
 | Change pipeline, `pipeline` (a dict per repo, merged per repo on save; only the loop writes it): `v`, `seen` (finished changes already seen), `queue` (finished changes waiting for a run), the run (`run`, `change`, `name`, `commit`, `started`, `steps` copied at start, `index`, `state` `running`/`waiting`/`held`/`done`, `since`, `message`, `ticket`), `hold` (`ticket`, `step`, `index`, `since`, `reason`), `batch`, `proposal` (`ticket`, `change`, `folder`, `candidates`), `plan`, `version`, `tag`, `release` (release progress), `installed`, `restart` (`from_pid`, `at`), `paused`, `proposed` (the last 20 proposed changes with their candidates), `data` (plugin step data). Read field by field after a shape check; an entry of another `v` reads as empty, and a malformed run (`state`, `steps` or `index`) is held, not guessed | `.orchestra/state.json`; older versions ignore it |
 | Pipeline requests, `pipeline_requests`: one entry per request of `orch pipeline start`/`pause`/`resume`/`skip`, under a new key `<db>:<time>:<random>` with `db`, `action`, `batch` or `step`, `at`; written only by the command line, applied and removed by the loop | `.orchestra/state.json`; older versions ignore it |
 | Forced approval, `human_approval` per ticket: `"approve-proposal"` on a proposal ticket of the change pipeline; its merge waits for `orch approve` whatever `require_approval` says | `.orchestra/state.json`; older versions ignore it |
-| Run journal: one JSON line per agent run and per gate execution (`"v": 1`, `"type": "agent"` or `"gate"`), and per change pipeline step outcome (`"type": "pipeline"`: repo, run, change, step, outcome, the rendered command, exit code, times); ids, names, times, exit codes, classes, outcomes, the gate command, the rendered pipeline command, file paths and token counts only. Created with mode 0600, appended under the state lock; no rotation, so it grows. May be deleted or moved at any time, orch creates it again. `[general] journal = false` stops writing (ADR-0022) | `<data_dir>/runs.jsonl` |
+| Run journal: one JSON line per agent run and per gate execution (`"v": 1`, `"type": "agent"` or `"gate"`), and per change pipeline step outcome (`"type": "pipeline"`: repo, run, change, step, outcome, the rendered command, exit code, times); ids, names, times, exit codes, classes, outcomes, the gate command, the rendered pipeline command, file paths and token counts only; gate lines also carry `scope` and, from a JUnit report, the bounded summary `tests` (ADR-0028). Created with mode 0600, appended under the state lock; no rotation, so it grows. May be deleted or moved at any time, orch creates it again. `[general] journal = false` stops writing (ADR-0022) | `<data_dir>/runs.jsonl` |
+| Gate debt, `gate_debt`: per repo `ticket` (the gate-debt ticket orch filed) and `filed` (ISO 8601 UTC time); written and read only by `loop._gate_debt`, a malformed entry is logged and treated as absent (ADR-0028) | `.orchestra/state.json`; older versions ignore it |
 | Per-workspace instance lock | `.orchestra/orch.lock` |
 
 `.orchestra/orch.lock` is an **OS file lock** (`msvcrt.locking` on Windows, `fcntl.flock` on POSIX), held by `orch run` for the whole run and released by the OS on exit (crash or kill); it is never deleted, and a leftover file never blocks a start. The data directory must therefore be on a **local filesystem** — advisory file locks on network shares (NFS, SMB) are not reliable. See ADR-0006 Decision 5 (amended by OpenSpec `os-instance-lock`).
@@ -263,9 +265,12 @@ Every failure is classified by `failures.py` — the single point of truth — i
 - The **attempt gate** runs after a work run (unless the role has `run_tests = false`). It runs the
   ticket's `TEST:` line, else the repo's `attempt_test_command`, else the repo's `test_command`;
   with all three empty there is no gate.
-- The **merge gate** (`do_merge`) runs the repo's `test_command`. The `TEST:` line is used only
-  when `test_command` is empty; with both empty there is no gate. `attempt_test_command` never
-  narrows the merge gate.
+- The **merge gate** (`do_merge`) runs the command of its scope (ADR-0028): `integration_test_command`
+  for a ticket merge into a change's integration branch (scope `integration`; empty or unset
+  means `test_command`), and `test_command` for a ticket merge into the base branch, the change
+  merge and the release gate (scope `full`). The `TEST:` line is used only when the scope's
+  command and `test_command` are empty; with all empty there is no gate. `attempt_test_command`
+  never narrows the merge gate.
 - The repo's `gate_setup`, if set, is composed before either command and runs in the same shell
   (ADR-0011). Both gates run in the ticket's worktree.
 - Each gate execution logs `<tid>: <stage> gate started` (stage `attempt` or `merge`) and, when it
@@ -278,12 +283,72 @@ Every failure is classified by `failures.py` — the single point of truth — i
 - Either gate may be skipped by gate reuse (below). This amends ADR-0011 Decision 4; see
   [ADR-0013](adr/0013-gate-stages-reuse-and-rerun.md).
 
+### Gate scopes and data files
+
+`gitops.run_gate(db, i, path, merge=False, st=None, *, scope="full", changed_base=None)` gates
+one of three scopes (`gitops.SCOPES`): `attempt` (every attempt gate), `integration` (a ticket
+merge whose target is a change's integration branch) and `full` (a ticket merge into the base
+branch, the change merge, the release gate). `do_merge` passes `integration` when `change_of`
+found the ticket's integration record and the target is not the base branch, else `full`, with
+`changed_base = refs/heads/<target>`; `_merge_change` passes `full` against
+`refs/heads/<base>`; `release_gate` is always `full`. The scope comes only from orch's state and
+merge target, never from ticket text, labels or result fields. A merge gate with another scope
+raises `ValueError`.
+
+- **Environment.** `gitops.gate_files(path, scope, *, changed, changed_base, report)` builds the
+  gate's `GateFiles` once per `_execute_gate` call, before the first run, and
+  `remove_gate_files` removes them in a `finally` after the last run (a failed removal is only
+  logged). Every gate gets `ORCH_GATE_SCOPE`. Merge and release gates get `ORCH_GATE_CHANGED`, a
+  0600 file from `tempfile.mkstemp` outside the worktree with the NUL-terminated output of
+  `git diff --name-only -z --no-renames --no-ext-diff <changed_base>...HEAD --` (argv list, run
+  after the target was merged into the gate's worktree); the release gate's file is empty, and
+  any diff failure writes the single entry `*`. Merge and release gates, but not reruns, get
+  `ORCH_GATE_REPORT`, an empty directory from `tempfile.mkdtemp`. The variables reach the gate
+  shell through `_gate_once(..., env=...)` as `extra_env`; the command string and the shell's
+  argv never contain a path name. A creation `OSError` fails the gate as `env`
+  (`gate data files not created: <error>`) before the command runs. The doctor probe and
+  pipeline `command:` steps are not gates and get none of these variables.
+- **Report summary.** After the first run of a merge or release gate, inside the `report`
+  callback (whose failure `_execute_gate` logs and ignores; in `release_gate` inside a `try`),
+  `journal.junit_summary(directory)` reads the JUnit XML files in the report directory: at most
+  16 regular non-symlink `*.xml` files of at most 8 MiB, opened with `O_NOFOLLOW`; NUL bytes,
+  non-UTF-8, an XML declaration naming another encoding and `<!DOCTYPE` refuse a file, and any
+  parser error skips it. It streams `testcase` elements with `xml.etree.ElementTree.iterparse`
+  and keeps only `name`, `classname`, `file`, `time` and the `failure`/`error`/`skipped`
+  children, with strings cleaned of control characters and cut to 300 characters. The result is
+  the gate line's optional field `tests` (`count`, `failed`, `skipped`, `seconds`, up to 20
+  `slowest`, 30 `files`, 30 `groups`; shape in
+  [extending](extending.md#journal-fields-scope-and-tests)). A problem is logged once as
+  `<tid>: gate report: <problem>` from fixed words and counts only. The summary never changes
+  the gate's result, which is the exit status alone.
+- **Journal.** `journal.append_gate(..., scope, tests=None)` writes `scope` on every gate line
+  (a rerun or reused line carries the scope of its gate). `journal.gate_scope(line)` reads an
+  older line without `scope` by its stage (`merge`/`release` → `full`, `attempt` → `attempt`,
+  `rerun` → the stage it reruns). `orch metrics` prints the table `scope` (`journal.scope_rows`)
+  and `orch metrics --tests` the tables `tests`, `files`, `groups` and `trend`
+  (`journal.test_tables`).
+- **Debt check.** In `loop.run`, right after `_merge_pending_ready(s)` and before the
+  `save_state` that follows it, `loop._gate_debt(s)` runs for each repo with `gate_target_s`
+  while the journal is on. It rereads the journal only when the file's size or mtime or the
+  configuration changed since its last clean pass. Per repo, `journal.debt_window` takes the
+  last `gate_target_window` passed full merge gates newer than `gate_debt[<db>].filed`; when
+  there are enough, their median exceeds the target and no open issue of the repo has the label
+  `gate-debt`, orch files `Reduce gate time of <db>` (labels `gate-debt` and
+  `role:<gate_debt_role>`, the fixed text of `loop.gate_debt_text` with the newest `tests`
+  summary as an indented `json.dumps` block, so no line can start with `TEST:`) and records
+  `{"ticket", "filed"}` in `gate_debt`. Each repo runs in its own `try`; a failure is logged
+  (`<db>: gate debt check failed: …`), writes no state and is retried on the next pass, so the
+  check can never stop the loop. The doctor repo check `gate-target` warns when a target is set
+  with `[general] journal = false`.
+
 ### Gate reuse
 
 Per ticket, `state.json` keeps two optional fields:
 
 - `gate_ok`, the last gate that passed **without** a rerun: `tree` (git tree id of the checked
-  code), `fingerprint` (SHA-256 of `[*gate_shell, gate_setup, command]`), `command`, `commit` and
+  code), `fingerprint` (SHA-256 of `[*gate_shell, gate_setup, command]`, with `"integration"`
+  appended for an integration-scope gate only, so an integration pass is never reused by a full
+  gate while records of `full` and `attempt` gates keep their old fingerprint; ADR-0028), `command`, `commit` and
   `rerun` (always `false` in a written record). `run_gate` writes it after a green run without
   rerun. At an attempt the commit is filled from `HEAD` after the gate (orch commits before the
   attempt gate, step 3 of [A ticket's life](#a-tickets-life)); at merge it is the worktree `HEAD`.
@@ -476,6 +541,7 @@ See [security/threat-model.md](security/threat-model.md). In short:
 - **Branches and checkouts (ADR-0019; the change pipeline's `release` step is the one widening, below):** orch moves a base branch or an integration branch only by the merge commit of `gitops.merge_into` (a compare-and-swap `update-ref`, or a fast-forward of a clean checkout that has the target), never by a force update or a reset, and only targets that are the base branch or an integration branch orch created and recorded; `git branch -D` runs only on that recorded branch after its change merge. It never runs `git merge` in a checkout it does not own: the human's checkouts are read (`git worktree list`, `git status`) and written only by that clean fast-forward, and the base merge into an integration branch runs in an orch-owned temporary worktree. Integration branch names come from the human-written change folder name, are checked with `git check-ref-format --branch`, may not start with `-`, are passed as full refs in argument lists, and never adopt a branch orch did not create. The narrow race in [Merging](#merging-without-a-working-copy) is accepted.
 - **Approval policy (ADR-0024):** the decision (`approval.decide`) uses only ticket labels, `git diff --numstat` of `base...branch` and orch's own counters (review rounds, send-backs, flaky gates), never agent output or ticket text; rule strings are built from configuration values only. Labels can be set by planners and removed by any agent with `bd`, so code that must always be seen belongs in `paths` (see the recommended list in [extending.md](extending.md#merge-approval-repos-db-require_approval-reposdbapproval)). A stored automatic decision is never trusted: it is recomputed, so a forged `state.json` can only make the outcome stricter. Policy labels that orch has seen on a ticket keep counting after a removal in Beads (`label:<name> (seen)`); only `orch approve` overrides them. The review summary is untrusted agent output: it comes from a read-only tool in a throwaway worktree, is cleaned of terminal escapes, cut at 4000 characters, labelled "agent-written, not used for the decision" and shown as text only. It never decides, never unblocks a merge and never counts as an attempt.
 - **Run journal (ADR-0022):** `runs.jsonl` holds no prompt text, no agent output and no environment values, only metadata and a checked `status` word; transcripts are recorded by path and never opened or copied by orch. `orch logs` prints only a regular file whose resolved path is below the logs directory, with non-printable characters replaced. `orch metrics --csv` prefixes a cell starting with `=`, `+`, `-` or `@` with `'`. Plugin `transcript`/`usage` results are untrusted: `journal.clean_usage` keeps known keys with checked types, and a failing strategy method is logged and ignored.
+- **Gate scopes and reports (ADR-0028):** the gate scope comes only from orch's change record and merge target, never from ticket text, labels or result fields, and an integration pass is never reused by a full gate. Changed path names come from agent-written trees: they reach the gate only as the bytes of the `ORCH_GATE_CHANGED` file, never as an argument or in the command string, and gate authors must read them NUL-separated, pass them after `--` and never `eval` them ([extending.md](extending.md#gate-variables-and-files)). A JUnit report is untrusted: it is read with fixed limits and known fields only, and it never changes a gate's result. The gate-debt ticket quotes test names only inside an escaped JSON block, so its description has no `TEST:` line. An agent can suppress the debt ticket with a lookalike open `gate-debt` ticket or close it (R-135, accepted); the check is advice, not a guard.
 - **Doctor and completion (ADR-0023):** `orch doctor` reads no ticket and writes nothing to Beads, git or orch's state. Its probes (`bd version`, `bd list --limit 1`, the strategies' version and login probes) use fixed argument lists, and their output is data: it is parsed with anchored patterns, cleaned of non-printable characters and never executed or used as an argument. `--gate` runs its probe through the gate path (`gitops.probe_gate`, with `gate_setup` and the gate shell), and `--live` is refused inside an agent run, like `--gate`. Plugin checks run only in `orch doctor`, must be read-only and must bound their own run time (R-83, accepted). `orch completion` prints a fixed script, and `orch __complete` never evaluates a value: ids are printed literally, and it writes only its fixed-name cache file.
 - **Candidate ranking (ADR-0025):** candidate titles, descriptions, notes, link titles and close reasons are untrusted. They reach the ranker only as one JSON document (control characters and backticks escaped, fields cut) under a heading that calls them data, to a read-only tool in the snapshot, so the role must not have `bd` or write access (REQ-138). The result file is data: only `batches` and `housekeeping` are read, every id is checked against the input's open candidates and read again live before a write, names, sizes, types and part titles follow fixed rules, and reasons are cleaned and cut. No agent text becomes a command, an option or a label other than `batch:<name>` with a checked name, and free-text arguments of `bd` start with fixed orch text. Beads writes happen only at the autonomy levels of the table in [extending.md](extending.md#autonomy-levels), only on open candidates, and never add a `role:` label, so a ranking creates nothing that orch dispatches. `rank`, `accept` and `pin` are refused inside an agent run (REQ-136 to REQ-148 cover the input, the validation, the levels, the commands and the triggers). Residual: a ranker can rank or group misleadingly; a human reads the table before `accept`, and level 2 writes only labels and `related` links.
 - **Change pipeline (ADR-0026):**

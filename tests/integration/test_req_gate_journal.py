@@ -20,6 +20,7 @@ GATE_KEYS = {
     "duration_s",
     "outcome",
     "flaky",
+    "scope",
 }
 
 
@@ -145,7 +146,11 @@ def test_req111_c_command_cut_on_reuse_line(repo, cfg, jr):  # noqa: F811
 def test_gate_scenario_merge_gate(jr, cfg):  # noqa: F811
     jr.script([(0, "", False)], seconds=(312,))
     assert gitops.run_gate("db", _issue(), "/x", merge=True) == (True, "", "code")
-    assert jr.lines == ["t-1: merge gate started", "t-1: merge gate passed in 312 s"]
+    assert jr.lines == [
+        "t-1: merge gate started",
+        "t-1: gate report: no JUnit files",
+        "t-1: merge gate passed in 312 s",
+    ]
     (line,) = jr.journal()
     assert (line["stage"], line["outcome"], line["duration_s"]) == ("merge", "passed", 312.0)
 
@@ -173,5 +178,9 @@ def test_gate_scenario_journal_off(jr, cfg):  # noqa: F811
     gitops.C.general["journal"] = False
     jr.script([(0, "", False)], seconds=(312,))
     gitops.run_gate("db", _issue(), "/x", merge=True)
-    assert jr.lines == ["t-1: merge gate started", "t-1: merge gate passed in 312 s"]
+    assert jr.lines == [
+        "t-1: merge gate started",
+        "t-1: gate report: no JUnit files",
+        "t-1: merge gate passed in 312 s",
+    ]
     assert not journal.path().exists()

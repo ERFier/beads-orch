@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import collections
 import hashlib
 import os
 import platform
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -349,19 +351,66 @@ def _scrub_orch_env(monkeypatch):
         monkeypatch.delenv(name)
 
 
-@pytest.fixture
-def workspace(tmp_path, monkeypatch):
-    def init_repo(d, base):
-        d.mkdir(parents=True)
-        git("init", "-q", "-b", "main", cwd=d)
-        git("config", "user.email", "t@example.invalid", cwd=d)
-        git("config", "user.name", "Test", cwd=d)
-        (d / "README").write_text("init\n")
-        git("add", ".", cwd=d)
-        git("commit", "-qm", "Initial commit", cwd=d)
-        if base != "main":
-            git("switch", "-qc", base, cwd=d)
+TEMPLATE_BUILDS: collections.Counter = collections.Counter()
 
+
+def _init_repo(d, base):
+    d.mkdir(parents=True)
+    git("init", "-q", "-b", "main", cwd=d)
+    git("config", "user.email", "t@example.invalid", cwd=d)
+    git("config", "user.name", "Test", cwd=d)
+    (d / "README").write_text("init\n")
+    git("add", ".", cwd=d)
+    git("commit", "-qm", "Initial commit", cwd=d)
+    if base != "main":
+        git("switch", "-qc", base, cwd=d)
+
+
+def _build_workspace(ws: Path, files: str, extra_roles: str, single: bool) -> Workspace:
+    if single:
+        app = ws / "app"
+        _init_repo(app, "develop")
+        (app / "orch.toml").write_text(
+            SINGLE_CONFIG.replace("{plugin_files}", files) + roles_toml(extra_roles, "repo")
+        )
+        (app / ".gitignore").write_text(".orchestra/\n.beads/\n")
+        git("add", ".", cwd=app)
+        git("commit", "-qm", "Add orch config", cwd=app)
+        return Workspace(ws, app)
+    for name, base in [
+        ("sys", "main"),
+        ("csaf-toolkit", "develop"),
+        ("csaf-pipeline", "develop"),
+    ]:
+        _init_repo(ws / name, base)
+    (ws / "sys" / "orch.toml").write_text(
+        CONFIG.replace("{plugin_files}", files) + roles_toml(extra_roles)
+    )
+    (ws / "sys" / ".gitignore").write_text(".orchestra/\n.beads/\n")
+    git("add", ".", cwd=ws / "sys")
+    git("commit", "-qm", "Add orch config", cwd=ws / "sys")
+    return Workspace(ws)
+
+
+@pytest.fixture(scope="session")
+def workspace_template(tmp_path_factory):
+    """Return a function giving the template directory of a variant, built once per session."""
+    templates: dict[tuple[str, bool], Path] = {}
+
+    def template(extra_roles: str, single: bool) -> Path:
+        variant = (extra_roles, single)
+        if variant not in templates:
+            d = tmp_path_factory.mktemp("ws-template")
+            _build_workspace(d / "ws", "[]", extra_roles, single)
+            TEMPLATE_BUILDS[variant] += 1
+            templates[variant] = d / "ws"
+        return templates[variant]
+
+    return template
+
+
+@pytest.fixture
+def workspace(tmp_path, monkeypatch, workspace_template):
     def make(plugin_files=(), extra_roles="", single=False):
         native_bd = _native_bd_dir()
         bin_dir = tmp_path / "bin"
@@ -373,30 +422,11 @@ def workspace(tmp_path, monkeypatch):
             path = f"{bin_dir}{os.pathsep}{os.environ['PATH']}"
         monkeypatch.setenv("PATH", path)
         ws = tmp_path / "ws"
-        files = "[" + ", ".join(f'"{f}"' for f in plugin_files) + "]"
-        if single:
-            app = ws / "app"
-            init_repo(app, "develop")
-            (app / "orch.toml").write_text(
-                SINGLE_CONFIG.replace("{plugin_files}", files) + roles_toml(extra_roles, "repo")
-            )
-            (app / ".gitignore").write_text(".orchestra/\n.beads/\n")
-            git("add", ".", cwd=app)
-            git("commit", "-qm", "Add orch config", cwd=app)
-            return Workspace(ws, app)
-        for name, base in [
-            ("sys", "main"),
-            ("csaf-toolkit", "develop"),
-            ("csaf-pipeline", "develop"),
-        ]:
-            init_repo(ws / name, base)
-        (ws / "sys" / "orch.toml").write_text(
-            CONFIG.replace("{plugin_files}", files) + roles_toml(extra_roles)
-        )
-        (ws / "sys" / ".gitignore").write_text(".orchestra/\n.beads/\n")
-        git("add", ".", cwd=ws / "sys")
-        git("commit", "-qm", "Add orch config", cwd=ws / "sys")
-        return Workspace(ws)
+        if plugin_files:
+            files = "[" + ", ".join(f'"{f}"' for f in plugin_files) + "]"
+            return _build_workspace(ws, files, extra_roles, single)
+        shutil.copytree(workspace_template(extra_roles, single), ws, symlinks=True)
+        return Workspace(ws, ws / "app" if single else None)
 
     return make
 
@@ -429,6 +459,12 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         default=False,
         help="print one line per REQ id with the number of selected tests (not a gate)",
     )
+    parser.addoption(
+        "--orch-affected",
+        action="store_true",
+        default=False,
+        help="keep the unit tier and the integration/e2e modules affected by ORCH_GATE_CHANGED",
+    )
 
 
 @pytest.hookimpl(tryfirst=True)
@@ -441,6 +477,29 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         for rid in req_ids(getattr(item, "originalname", None) or item.name):
             if rid not in have:
                 item.add_marker(pytest.mark.req(rid))
+    if config.getoption("--orch-affected"):
+        _deselect_unaffected(config, items)
+
+
+def _deselect_unaffected(config: pytest.Config, items: list[pytest.Item]) -> None:
+    from tests.affected import selection
+
+    root = TESTS.parent
+    keep = selection(os.environ, root)
+    if keep is None:
+        return
+    kept, removed = [], []
+    for item in items:
+        path = Path(str(item.path)).resolve()
+        rel = path.relative_to(root) if path.is_relative_to(root) else path
+        tier = tier_of(path)
+        if tier in (None, "unit") or rel in keep:
+            kept.append(item)
+        else:
+            removed.append(item)
+    if removed:
+        config.hook.pytest_deselected(items=removed)
+        items[:] = kept
 
 
 def pytest_terminal_summary(terminalreporter, exitstatus, config) -> None:

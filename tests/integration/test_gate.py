@@ -336,7 +336,7 @@ def jr(cfg, monkeypatch, tmp_path):
             clock = types.SimpleNamespace(monotonic=lambda: self.ticks.pop(0))
             monkeypatch.setattr(gitops, "time", clock)  # only gitops sees the fake clock
 
-            def once(db, path, setup, command, timeout):
+            def once(db, path, setup, command, timeout, *, env=None):
                 self.commands.append(command)
                 return self.replies.pop(0)
 
@@ -365,14 +365,19 @@ def test_attempt_gate_logs_and_journals(jr, reply, outcome, text):
     (line,) = jr.journal()
     assert (line["stage"], line["outcome"], line["flaky"]) == ("attempt", outcome, False)
     assert line["duration_s"] == 4.0 and line["rerun_of"] is None and line["ticket"] == "t-1"
+    assert line["scope"] == "attempt"
 
 
 def test_merge_gate_stage(jr):
     jr.script([(0, "", False)], seconds=(312,))
     gitops.run_gate("db", _issue(), "/x", merge=True)
-    assert jr.lines == ["t-1: merge gate started", "t-1: merge gate passed in 312 s"]
+    assert jr.lines == [
+        "t-1: merge gate started",
+        "t-1: gate report: no JUnit files",
+        "t-1: merge gate passed in 312 s",
+    ]
     (line,) = jr.journal()
-    assert line["stage"] == "merge"
+    assert line["stage"] == "merge" and line["scope"] == "full"
 
 
 def test_rerun_is_logged_and_journaled(jr, cfg):

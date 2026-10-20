@@ -6,6 +6,14 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.19.0] - 2026-10-20
+
+### Added
+
+- Ticket merges into a change's integration branch can run a cheaper `integration_test_command` (`[repos.<db>]`); every gate gets `ORCH_GATE_SCOPE`, and merge and release gates also get the changed paths in a NUL-separated file named by `ORCH_GATE_CHANGED` and a JUnit report directory named by `ORCH_GATE_REPORT`.
+- `orch metrics --tests` lists the slowest tests, files and test groups from the gates' JUnit reports and the full-gate trend per change, and the opt-in `gate_target_s` files one `gate-debt` ticket when the median full merge gate exceeds the target.
+
+
 ## [0.18.0] - 2026-10-20
 
 ### Added

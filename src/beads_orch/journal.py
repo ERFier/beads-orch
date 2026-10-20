@@ -6,8 +6,13 @@ import json
 import math
 import os
 import re
+import stat
+import statistics
+import unicodedata
+import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from datetime import UTC, datetime
+from io import BytesIO
 from pathlib import Path
 
 from .config import C
@@ -18,6 +23,7 @@ SCHEMA_VERSION = 1
 FILE_NAME = "runs.jsonl"
 _MAX_LINE = 2**20
 _TYPES = ("agent", "gate", "pipeline")
+SCOPES = ("attempt", "integration", "full")
 _NAME = 200
 _PATH = 4096
 _COMMAND = 2000
@@ -172,25 +178,69 @@ def append_gate(
     duration_s: float | None,
     outcome: str,
     flaky: bool,
+    scope: str,
+    tests: dict | None = None,
 ) -> bool:
-    """Append one gate line (ADR-0022 Decision 2); False when the journal is off or failed."""
+    """Append one gate line (ADR-0022 Decision 2, ADR-0028 Decision 5).
+
+    False when the journal is off or failed.
+    """
     if not enabled():
         return False
-    return append(
-        {
-            "type": "gate",
-            "ticket": _cut(ticket, _NAME),
-            "repo": _cut(repo, _NAME),
-            "stage": _cut(stage, _NAME),
-            "rerun_of": _cut(rerun_of, _NAME),
-            "command": _cut(command, _COMMAND),
-            "start": iso(start),
-            "end": iso(end),
-            "duration_s": None if duration_s is None else round(duration_s, 1),
-            "outcome": _cut(outcome, _NAME),
-            "flaky": flaky,
-        }
-    )
+    line = {
+        "type": "gate",
+        "ticket": _cut(ticket, _NAME),
+        "repo": _cut(repo, _NAME),
+        "stage": _cut(stage, _NAME),
+        "rerun_of": _cut(rerun_of, _NAME),
+        "command": _cut(command, _COMMAND),
+        "start": iso(start),
+        "end": iso(end),
+        "duration_s": None if duration_s is None else round(duration_s, 1),
+        "outcome": _cut(outcome, _NAME),
+        "flaky": flaky,
+        "scope": _cut(scope, _NAME),
+    }
+    if isinstance(tests, dict):
+        line["tests"] = tests
+    return append(line)
+
+
+def gate_scope(line: dict) -> str | None:
+    """The scope of a gate line; lines of an older orch map by stage (ADR-0028 Decision 5)."""
+    scope = line.get("scope")
+    if isinstance(scope, str) and scope in SCOPES:
+        return scope
+    stage = line.get("stage")
+    if stage in ("merge", "release"):
+        return "full"
+    if stage == "rerun":
+        return "attempt" if line.get("rerun_of") == "attempt" else "full"
+    if stage == "attempt":
+        return "attempt"
+    return None
+
+
+def debt_window(lines: list[dict], repo: str, after: datetime | None, size: int) -> list[dict]:
+    """The last `size` gate lines of `repo` (file order) with stage "merge", gate_scope "full",
+    outcome "passed", a numeric duration_s >= 0 and a start that parses and is later than
+    `after`; fewer when fewer exist."""
+    out = []
+    for line in lines:
+        if line.get("type") != "gate" or line.get("repo") != repo:
+            continue
+        if line.get("stage") != "merge" or gate_scope(line) != "full":
+            continue
+        if line.get("outcome") != "passed":
+            continue
+        d = line.get("duration_s")
+        if type(d) not in (int, float) or not math.isfinite(d) or d < 0:
+            continue
+        start = _parse_time(line.get("start"))
+        if start is None or (after is not None and start <= after):
+            continue
+        out.append(line)
+    return out[-size:] if size > 0 else []
 
 
 def append_pipeline(
@@ -224,6 +274,246 @@ def append_pipeline(
             "duration_s": None if duration_s is None else round(duration_s, 1),
         }
     )
+
+
+REPORT_FILES = 16
+REPORT_BYTES = 8 * 2**20
+REPORT_SLOWEST = 20
+REPORT_FILES_SHOWN = 30
+REPORT_GROUPS = 30
+REPORT_TEXT = 300
+_REPORT_DEPTH = 64
+_REPORT_TIME_MAX = 10**6
+_REPORT_TABLE = 4000
+_REPORT_KEEP = 1000
+_REPORT_REASONS = ("count", "size", "type", "encoding", "doctype", "parse")
+_XML_DECL = re.compile(r"<\?xml\s[^>]*?encoding\s*=\s*([\"'])(.*?)\1", re.DOTALL)
+
+
+class _Skip(Exception):
+    """One report file is refused; the argument is its reason word."""
+
+
+def _clean_text(s: str) -> str:
+    """Drop the characters of category Cc, Zl and Zp, then cut to REPORT_TEXT."""
+    kept = "".join(ch for ch in s if unicodedata.category(ch) not in ("Cc", "Zl", "Zp"))
+    return kept[:REPORT_TEXT]
+
+
+def _group(src: str, is_file: bool) -> str:
+    """The first two path or dotted segments of a case source, joined by `/`."""
+    if is_file:
+        dot = src.rfind(".")
+        if dot > src.rfind("/"):
+            src = src[:dot]
+    parts = [p for p in re.split(r"[/\\.]", src) if p]
+    return "/".join(parts[:2]) or "(none)"
+
+
+def _case_time(raw: str | None) -> float:
+    try:
+        t = float(raw) if raw is not None else 0.0
+    except ValueError:
+        return 0.0
+    return t if 0 <= t <= _REPORT_TIME_MAX else 0.0
+
+
+def _read_report(path: str) -> bytes:
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        raise _Skip("type") from None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise _Skip("type")
+        if st.st_size > REPORT_BYTES:
+            raise _Skip("size")
+        chunks: list[bytes] = []
+        left = REPORT_BYTES + 1
+        while left > 0:
+            chunk = os.read(fd, min(left, 1 << 20))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            left -= len(chunk)
+    except OSError:
+        raise _Skip("type") from None
+    finally:
+        os.close(fd)
+    data = b"".join(chunks)
+    if len(data) > REPORT_BYTES:
+        raise _Skip("size")
+    return data
+
+
+def _check_report(data: bytes) -> None:
+    if b"\0" in data:
+        raise _Skip("encoding")
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raise _Skip("encoding") from None
+    m = _XML_DECL.match(text)
+    if m and m.group(2).upper() != "UTF-8":
+        raise _Skip("encoding")
+    if "<!doctype" in text.lower():
+        raise _Skip("doctype")
+
+
+class _Agg:
+    """Running totals of the cases read; the key tables stay bounded."""
+
+    def __init__(self) -> None:
+        self.count = self.failed = self.skipped = 0
+        self.seconds = 0.0
+        self.slowest: dict[str, float] = {}
+        self.files: dict[str, list] = {}
+        self.groups: dict[str, list] = {}
+
+    def add(self, name: str, src: str, grp: str, secs: float, bad: bool, skip: bool) -> None:
+        self.count += 1
+        self.failed += bad
+        self.skipped += skip
+        self.seconds += secs
+        self.slowest[name] = max(self.slowest.get(name, 0.0), secs)
+        for table, key in ((self.files, src or "(none)"), (self.groups, grp)):
+            row = table.setdefault(key, [0.0, 0])
+            row[0] += secs
+            row[1] += 1
+        self._prune()
+
+    def merge(self, other: _Agg) -> None:
+        self.count += other.count
+        self.failed += other.failed
+        self.skipped += other.skipped
+        self.seconds += other.seconds
+        for name, secs in other.slowest.items():
+            self.slowest[name] = max(self.slowest.get(name, 0.0), secs)
+        for mine, theirs in ((self.files, other.files), (self.groups, other.groups)):
+            for key, (secs, n) in theirs.items():
+                row = mine.setdefault(key, [0.0, 0])
+                row[0] += secs
+                row[1] += n
+        self._prune()
+
+    def _prune(self) -> None:
+        """Keep the top _REPORT_KEEP keys by seconds once a table passes _REPORT_TABLE."""
+        if len(self.slowest) > _REPORT_TABLE:
+            self.slowest = {k: v for k, v in _top(self.slowest, False)}
+        for name in ("files", "groups"):
+            table = getattr(self, name)
+            if len(table) > _REPORT_TABLE:
+                setattr(self, name, {k: [v, n] for k, v, n in _top(table, True)})
+
+
+def _top(table: dict, with_count: bool) -> list[tuple]:
+    rows = []
+    for key, val in table.items():
+        rows.append((key, *val) if with_count else (key, val))
+    rows.sort(key=lambda r: (-r[1], r[0]))
+    return rows[:_REPORT_KEEP]
+
+
+def _parse_report(data: bytes) -> _Agg:
+    """Fold the testcases of one file into a fresh aggregate, streaming."""
+    agg = _Agg()
+    stack: list = []
+    cases: list = []  # open testcases: (element, attributes, child tags)
+    try:
+        for event, el in ET.iterparse(BytesIO(data), events=("start", "end")):  # noqa: S314 (no DOCTYPE, depth capped)
+            if event == "start":
+                if len(stack) >= _REPORT_DEPTH:
+                    raise _Skip("parse")
+                stack.append(el)
+                if el.tag == "testcase":
+                    cases.append((el, dict(el.attrib), set()))
+                continue
+            stack.pop()
+            if cases and cases[-1][0] is el:
+                _, attrs, kids = cases.pop()
+                file = _clean_text(attrs.get("file") or "")
+                cls = _clean_text(attrs.get("classname") or "")
+                src = file or cls
+                failed = bool(kids & {"failure", "error"})
+                agg.add(
+                    _clean_text(f"{src}::{attrs.get('name') or ''}"),
+                    src,
+                    _group(src, bool(file)),
+                    _case_time(attrs.get("time")),
+                    failed,
+                    "skipped" in kids and not failed,
+                )
+            elif cases and stack and stack[-1] is cases[-1][0]:
+                cases[-1][2].add(el.tag)
+            if stack:
+                stack[-1].remove(el)
+    except _Skip:
+        raise
+    except Exception:  # noqa: BLE001 (any parser error skips the file)
+        raise _Skip("parse") from None
+    return agg
+
+
+def _ranked(table: dict, limit: int, with_count: bool) -> list[list]:
+    rows = []
+    for key, val in table.items():
+        secs, n = val if with_count else (val, 0)
+        row = [key, round(secs, 3)]
+        rows.append(row + [n] if with_count else row)
+    rows.sort(key=lambda r: (-r[1], r[0]))
+    return rows[:limit]
+
+
+def junit_summary(directory: Path) -> tuple[dict | None, str]:
+    """(the `tests` summary or None, a problem text or ""); ADR-0028 Decision 4."""
+    try:
+        return _junit_summary(directory)
+    except Exception:  # noqa: BLE001 (never raises)
+        return None, "report unreadable"
+
+
+def _junit_summary(directory: Path) -> tuple[dict | None, str]:
+    try:
+        with os.scandir(directory) as it:
+            names = sorted(
+                e.name for e in it if e.name.endswith(".xml") and e.is_file(follow_symlinks=False)
+            )
+    except OSError:
+        return None, "no JUnit files"
+    if not names:
+        return None, "no JUnit files"
+    skipped = dict.fromkeys(_REPORT_REASONS, 0)
+    skipped["count"] = max(0, len(names) - REPORT_FILES)
+    read = 0
+    total = _Agg()
+    for name in names[:REPORT_FILES]:
+        try:
+            data = _read_report(os.path.join(directory, name))
+            _check_report(data)
+            agg = _parse_report(data)
+        except _Skip as e:
+            skipped[str(e)] += 1
+            continue
+        read += 1
+        total.merge(agg)
+    nskip = sum(skipped.values())
+    problem = ""
+    if nskip:
+        why = ",".join(r for r in _REPORT_REASONS if skipped[r])
+        problem = f"read {read} of {len(names)} files ({nskip} skipped: {why})"
+    if not total.count:
+        return None, problem or ("no test cases" if read else "")
+    return {
+        "count": total.count,
+        "failed": total.failed,
+        "skipped": total.skipped,
+        "seconds": round(total.seconds, 3),
+        "slowest": _ranked(total.slowest, REPORT_SLOWEST, False),
+        "files": _ranked(total.files, REPORT_FILES_SHOWN, True),
+        "groups": _ranked(total.groups, REPORT_GROUPS, True),
+    }, problem
 
 
 def status_word(res: object) -> str | None:
@@ -280,6 +570,20 @@ def _num(v: object) -> bool:
     return isinstance(v, int | float) and not isinstance(v, bool)
 
 
+def _fin(v: object) -> bool:
+    """True for a real number whose float value is finite (huge ints included, no raise)."""
+    if not _num(v):
+        return False
+    try:
+        return math.isfinite(float(v))  # type: ignore[arg-type]
+    except OverflowError:
+        return False
+
+
+def _finite_or_none(v: float | None) -> float | None:
+    return v if v is not None and _fin(v) else None
+
+
 def summarize(lines: list[dict], key: Callable[[dict], str | None], *, gates: bool) -> list[dict]:
     """Aggregate journal lines into one row per `key(line)`, sorted by first start."""
     rows: dict[str, dict] = {}
@@ -329,3 +633,154 @@ def summarize(lines: list[dict], key: Callable[[dict], str | None], *, gates: bo
         if _num(cost):
             r["cost_usd"] = (r["cost_usd"] or 0) + cost
     return sorted(rows.values(), key=lambda r: (r["first"] is None, r["first"] or "", r["name"]))
+
+
+def _median(times: list[float]) -> float | None:
+    try:
+        return statistics.median(times) if times else None
+    except OverflowError:
+        return None
+
+
+def scope_rows(lines: list[dict]) -> list[dict]:
+    """One row per gate scope in `SCOPES` order: gates, reused, total and median seconds."""
+    acc: dict[str, dict] = {}
+    for ln in lines:
+        if ln.get("type") != "gate":
+            continue
+        scope = gate_scope(ln)
+        if scope is None:
+            continue
+        r = acc.setdefault(scope, {"gates": 0, "reused": 0, "gate_s": 0, "times": []})
+        r["gates"] += 1
+        dur = ln.get("duration_s")
+        reused = ln.get("outcome") == "reused"
+        r["reused"] += reused
+        if _fin(dur):
+            r["gate_s"] += dur
+            if not reused:
+                r["times"].append(dur)
+    return [
+        {
+            "scope": s,
+            "gates": acc[s]["gates"],
+            "reused": acc[s]["reused"],
+            "gate_s": _finite_or_none(acc[s]["gate_s"]),
+            "median_s": _finite_or_none(_median(acc[s]["times"])),
+        }
+        for s in SCOPES
+        if s in acc
+    ]
+
+
+def _entries(tests: object, key: str, width: int) -> list[tuple]:
+    """The well-formed `[name, seconds(, count)]` entries of `tests[key]`; others are skipped."""
+    if not isinstance(tests, dict) or not isinstance(tests.get(key), list):
+        return []
+    out = []
+    for e in tests[key]:
+        if not isinstance(e, list | tuple) or len(e) < width:
+            continue
+        name, secs = e[0], e[1]
+        if not isinstance(name, str) or not _fin(secs) or secs < 0:
+            continue
+        if width == 3:
+            count = e[2]
+            if not isinstance(count, int) or isinstance(count, bool) or count < 0:
+                continue
+            out.append((name, secs, count))
+        else:
+            out.append((name, secs))
+    return out
+
+
+def _ranked_rows(
+    samples: dict[str, list[float]], counts: dict[str, int], label: str, limit: int | None
+) -> list[dict]:
+    rows = []
+    for name, secs in samples.items():
+        row = {label: name, "mean": sum(x / len(secs) for x in secs)}
+        if label == "test":
+            row["max"] = max(secs)
+        else:
+            row["tests"] = counts[name]
+        row["gates"] = len(secs)
+        rows.append(row)
+    rows.sort(key=lambda r: (-r["mean"], r[label]))
+    return rows[:limit]
+
+
+def test_tables(
+    lines: list[dict], change: Callable[[dict], str | None] | None = None
+) -> dict[str, list[dict]]:
+    """The tables of `orch metrics --tests` (ADR-0028 Decision 5): tests, files, groups, trend.
+
+    `change` names the change of a line (default: its ticket); never raises on odd lines.
+    """
+    samples: dict[str, dict[str, list[float]]] = {"tests": {}, "files": {}, "groups": {}}
+    counts: dict[str, dict[str, int]] = {"files": {}, "groups": {}}
+    trend: dict[str, dict] = {}
+    for ln in lines:
+        if ln.get("type") != "gate":
+            continue
+        tests = ln.get("tests")
+        for e in _entries(tests, "slowest", 2):
+            samples["tests"].setdefault(e[0], []).append(e[1])
+        for key in ("files", "groups"):
+            for name, secs, count in _entries(tests, key, 3):
+                samples[key].setdefault(name, []).append(secs)
+                counts[key][name] = count
+        dur, start = ln.get("duration_s"), ln.get("start")
+        if (
+            ln.get("stage") == "merge"
+            and gate_scope(ln) == "full"
+            and ln.get("outcome") == "passed"
+            and _fin(dur)
+        ):
+            name = change(ln) if change else ln.get("ticket")
+            if isinstance(name, str):
+                t = trend.setdefault(name, {"times": [], "first": None})
+                t["times"].append(dur)
+                when = _parse_time(start)
+                if when is not None and (t["first"] is None or when < t["first"]):
+                    t["first"] = when
+    rows = [
+        {
+            "change": n,
+            "gates": len(t["times"]),
+            "median_s": _finite_or_none(_median(t["times"])),
+            "first": _local_date(t["first"]),
+            "_at": t["first"],
+        }
+        for n, t in trend.items()
+    ]
+    rows.sort(
+        key=lambda r: (r["_at"] is None, r["_at"] or datetime.max.replace(tzinfo=UTC), r["change"])
+    )
+    for r in rows:
+        del r["_at"]
+    return {
+        "tests": _ranked_rows(samples["tests"], {}, "test", 20),
+        "files": _ranked_rows(samples["files"], counts["files"], "file", 20),
+        "groups": _ranked_rows(samples["groups"], counts["groups"], "group", None),
+        "trend": rows,
+    }
+
+
+def _local_date(when: datetime | None) -> str:
+    if when is None:
+        return "-"
+    try:
+        return f"{when.astimezone():%Y-%m-%d}"
+    except (OverflowError, ValueError, OSError):
+        return "-"
+
+
+def _parse_time(v: object) -> datetime | None:
+    if not isinstance(v, str):
+        return None
+    try:
+        t = datetime.fromisoformat(v.strip())
+    except ValueError:
+        return None
+    return t if t.tzinfo else t.replace(tzinfo=UTC)
