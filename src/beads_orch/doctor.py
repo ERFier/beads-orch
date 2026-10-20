@@ -903,6 +903,23 @@ def _gate(ctx: Context) -> list[Result]:
     return [Result(worst, message, hint if worst != "ok" else "")]
 
 
+def _gate_target(ctx: Context) -> list[Result]:
+    repo = ctx.cfg.repos[ctx.item]
+    target = repo.get("gate_target_s")
+    if target is None:
+        return [Result("ok", "no gate target")]
+    if not ctx.cfg.general.get("journal", True):
+        return [
+            Result(
+                "warn",
+                "gate_target_s is set but [general] journal = false; the gate target has no data",
+                f"set [general] journal = true or remove gate_target_s from [repos.{ctx.item}]",
+            )
+        ]
+    window = repo.get("gate_target_window") or 10
+    return [Result("ok", f"gate target {target} s over {window} gates")]
+
+
 def _live_word(s, stdout: str, stderr: str) -> str:
     """`quota` or `network` when the strategy classifies the output so; never anything else."""
     try:
@@ -985,6 +1002,7 @@ _BUILTINS: tuple[Check, ...] = (
         flag="gate",
         doc="Each repo's gate_setup runs and its gate programs are found (--gate).",
     ),
+    Check("gate-target", "repo", _gate_target, doc="A repo's gate target has journal data."),
     Check("tool", "tool", _tool, doc="Each tool is on PATH, with its version and login."),
     Check(
         "live",
