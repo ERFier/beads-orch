@@ -482,3 +482,14 @@ def test_templates_rank_role_and_commented_candidates(tmp_path, monkeypatch, wor
     assert "candidates" not in config.raw
     assert "# [candidates]" in text
     assert "# autonomy = 0" in text
+
+
+@pytest.mark.parametrize("workspace", [False, True])
+def test_init_templates_describe_every_work_and_plan_role(tmp_path, monkeypatch, workspace):
+    _run_init(monkeypatch, tmp_path, workspace=workspace)
+    cfg = Config().load(tmp_path / "orch.toml")
+    for name, rc in cfg.roles.items():
+        if rc.get("kind") in ("work", "plan"):
+            desc = rc.get("description")
+            assert desc, name
+            assert len(desc) <= 500 and "\n" not in desc, name
