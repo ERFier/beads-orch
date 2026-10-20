@@ -79,7 +79,7 @@ def test_once_per_repo_in_order_without_gate_flag(workspace):
 
 
 @pytest.mark.req("REQ-176")
-def test_req176_d_cli_exit_0_writes_nothing_and_preflight_ignores_it(workspace):
+def test_req176_d_cli_exit_0_writes_nothing_and_preflight_ignores_it(workspace, monkeypatch):
     ws, ctx = _ctx(workspace, target=300, journal=False)
     before = _files(ws)
     r = subprocess.run(
@@ -95,10 +95,11 @@ def test_req176_d_cli_exit_0_writes_nothing_and_preflight_ignores_it(workspace):
     assert all(x.status in ("ok", "warn") for x in _lines(ctx))
     seen = []
     real = doctor.run
-    doctor_run = lambda c, only=None, **kw: (seen.append(only), real(c, only, **kw))[1]  # noqa: E731
-    try:
-        doctor.run = doctor_run
-        preflight._run(C, ("programs", "gate-shell"))
-    finally:
-        doctor.run = real
-    assert seen and all("gate-target" not in (o or ()) for o in seen)
+    monkeypatch.setattr(
+        doctor,
+        "run",
+        lambda c, only=None, **kw: (seen.append(tuple(only or ())), real(c, only, **kw))[1],
+    )
+    preflight.check(C)
+    preflight.shell_check(C)
+    assert seen and all("gate-target" not in o for o in seen)
