@@ -11,7 +11,7 @@ import stat
 import subprocess
 import tempfile
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -294,25 +294,96 @@ def _as_text(value: object) -> str:
     return value if isinstance(value, str) else ""
 
 
+class GateFiles(NamedTuple):
+    """The data files of one gate (ADR-0028 Decisions 2 and 4)."""
+
+    env: dict[str, str]  # ORCH_GATE_SCOPE, and ORCH_GATE_CHANGED / ORCH_GATE_REPORT when made
+    changed: str  # path of the changed-paths file, "" when none
+    report: str  # path of the report directory, "" when none
+
+
+def _changed_paths(path: str, changed_base: str | None) -> bytes:
+    """NUL-separated changed paths against `changed_base`; `*\0` when git cannot tell."""
+    if changed_base is None:
+        return b"*\0"
+    try:
+        r = sh(
+            ["git", "diff", "--name-only", "-z", "--no-renames", "--no-ext-diff"]
+            + [f"{changed_base}...HEAD", "--"],
+            cwd=path,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return b"*\0"
+    return b"*\0" if r.returncode else r.stdout.encode("utf-8", errors="replace")
+
+
+def gate_files(
+    path: str, scope: str, *, changed: bool, changed_base: str | None, report: bool
+) -> GateFiles:
+    """Create the gate's data files (ADR-0028 Decisions 2 and 4); a git failure writes `*`."""
+    env = {"ORCH_GATE_SCOPE": scope}
+    changed_path = report_path = ""
+    data = b""
+    if changed:
+        data = _changed_paths(path, changed_base) if changed_base != "" else b""
+    try:
+        if changed:
+            fd, changed_path = tempfile.mkstemp(prefix="orch-gate-changed-")
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+            env["ORCH_GATE_CHANGED"] = changed_path
+        if report:
+            report_path = tempfile.mkdtemp(prefix="orch-gate-report-")
+            env["ORCH_GATE_REPORT"] = report_path
+    except OSError:
+        remove_gate_files(GateFiles(env, changed_path, report_path))
+        raise
+    return GateFiles(env, changed_path, report_path)
+
+
+def remove_gate_files(f: GateFiles) -> None:
+    """Remove both; a failed removal is logged, never raised."""
+    if f.changed:
+        try:
+            Path(f.changed).unlink(missing_ok=True)
+        except OSError as e:
+            log(f"gate changed-paths file not removed: {e}")
+    if f.report:
+        try:
+            shutil.rmtree(f.report)
+        except OSError as e:
+            log(f"gate report directory not removed: {e}")
+
+
 def _gate_once(
-    db: str, path: str, setup: str, command: str, timeout: int
+    db: str,
+    path: str,
+    setup: str,
+    command: str,
+    timeout: int,
+    *,
+    env: Mapping[str, str] | None = None,
 ) -> tuple[int | None, str, bool]:
     """(returncode or None on timeout, stdout+stderr, setup_failed); temp status file removed."""
     status = ""
     try:
+        extra = dict(env or {})
         if setup:
             fd, status = tempfile.mkstemp(prefix="orch-gate-status-")
             os.close(fd)
-            r = sh(
-                [*C.gate_shell, gate_script(setup, command)],
-                cwd=path,
-                check=False,
-                timeout=timeout,
-                group=True,
-                extra_env={"ORCH_GATE_STATUS": status},
-            )
+            extra["ORCH_GATE_STATUS"] = status
+            script = gate_script(setup, command)
         else:
-            r = sh([*C.gate_shell, command], cwd=path, check=False, timeout=timeout, group=True)
+            script = command
+        r = sh(
+            [*C.gate_shell, script],
+            cwd=path,
+            check=False,
+            timeout=timeout,
+            group=True,
+            extra_env=extra or None,
+        )
         setup_failed = bool(r.returncode) and bool(setup) and _setup_failed(status)
     except subprocess.TimeoutExpired as e:
         return None, _as_text(e.stdout) + _as_text(e.stderr), False
@@ -382,7 +453,14 @@ class GateRun(NamedTuple):
     more: bool  # a rerun follows this run
 
 
-def _execute_gate(db, cmd, path, report: Callable[[GateRun], None] | None = None):
+def _execute_gate(
+    db,
+    cmd,
+    path,
+    report: Callable[[GateRun], None] | None = None,
+    *,
+    files: GateFiles | None = None,
+):
     """Run `cmd` through the gate shell, rerun once with `gate_rerun` (ADR-0013 Decision 3).
 
     Returns (ok, why, gate_kind, flaky); flaky is (first run's output tail, its test ids) when
@@ -394,7 +472,12 @@ def _execute_gate(db, cmd, path, report: Callable[[GateRun], None] | None = None
 
     def once(command, rerun, more):
         t0, m0 = journal.now(), time.monotonic()
-        rc, out, setup_failed = _gate_once(db, path, setup, command, timeout)
+        env = None
+        if files is not None:
+            env = dict(files.env)
+            if rerun:
+                env.pop("ORCH_GATE_REPORT", None)
+        rc, out, setup_failed = _gate_once(db, path, setup, command, timeout, env=env)
         end, seconds = journal.now(), time.monotonic() - m0
         kind = None
         if rc is None:
@@ -574,7 +657,7 @@ def run_gate(
     recorded in st["gate_ok"] (ADR-0013 Decisions 2 and 6).
     `scope` and `changed_base` apply to merge gates only; an attempt gate is always scope
     "attempt". A merge scope other than "integration" or "full" raises ValueError.
-    `changed_base` is accepted for the changed-paths report and not used here.
+    `changed_base` names the ref the changed-paths file (ORCH_GATE_CHANGED) is taken against.
     """
     if merge and scope not in ("integration", "full"):
         raise ValueError(f"unknown gate scope: {scope!r}")
@@ -613,9 +696,19 @@ def run_gate(
             scope=scope,
         )
 
+    def execute():
+        try:
+            files = gate_files(path, scope, changed=merge, changed_base=changed_base, report=False)
+        except OSError as e:
+            return [False, f"gate data files not created: {e}", "env", None]
+        try:
+            return _execute_gate(db, cmd, path, report, files=files)
+        finally:
+            remove_gate_files(files)
+
     if st is None:
         log(f"{tid}: {stage} gate started")
-        *result, flaky = _execute_gate(db, cmd, path, report)
+        *result, flaky = execute()
         result = tuple(result)
         if flaky is not None:
             _record_flaky(db, i, cmd, *flaky)
@@ -654,7 +747,7 @@ def run_gate(
         last(True)
         return True, "", "code"
     log(f"{tid}: {stage} gate started")
-    *result, flaky = _execute_gate(db, cmd, path, report)
+    *result, flaky = execute()
     result = tuple(result)
     last(result[0], rerun=flaky is not None)
     if flaky is not None:
@@ -1477,10 +1570,17 @@ def release_gate(db: str, path: Path, ticket: str = "release") -> tuple[bool, st
     if not cmd:
         return False, f"release needs [repos.{db}] test_command", ""
     timeout = C.general.get("timeout_s", 3600)
+    try:
+        files = gate_files(str(path), "full", changed=True, changed_base="", report=False)
+    except OSError as e:
+        return False, f"release gate data files not created: {e}", ""
     t0, m0 = journal.now(), time.monotonic()
-    rc, out, setup_failed = _gate_once(
-        db, str(path), C.repos[db].get("gate_setup", ""), cmd, timeout
-    )
+    try:
+        rc, out, setup_failed = _gate_once(
+            db, str(path), C.repos[db].get("gate_setup", ""), cmd, timeout, env=files.env
+        )
+    finally:
+        remove_gate_files(files)
     seconds = time.monotonic() - m0
     if rc is None:
         outcome, why = "timeout", f"release gate timed out after {timeout} s"
