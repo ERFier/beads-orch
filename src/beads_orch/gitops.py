@@ -232,6 +232,9 @@ def commit_all(path, subject, body):
 # ------------------------------------------------------------------ gate and merge
 
 
+SCOPES = journal.SCOPES
+
+
 def test_cmd(i, db, merge=False):
     """Merge: test_command, else TEST: line.
 
@@ -586,6 +589,7 @@ def run_gate(db, i, path, merge=False, st=None):
             duration_s=run.seconds,
             outcome=run.outcome,
             flaky=run.rerun and run.outcome == "passed",
+            scope="full" if merge else "attempt",
         )
 
     if st is None:
@@ -624,6 +628,7 @@ def run_gate(db, i, path, merge=False, st=None):
             duration_s=None,
             outcome="reused",
             flaky=False,
+            scope="full" if merge else "attempt",
         )
         last(True)
         return True, "", "code"
@@ -1464,6 +1469,7 @@ def release_gate(db: str, path: Path, ticket: str = "release") -> tuple[bool, st
         duration_s=seconds,
         outcome=outcome,
         flaky=False,
+        scope="full",
     )
     return not why, why, out[-2500:]
 

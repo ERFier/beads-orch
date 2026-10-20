@@ -150,7 +150,7 @@ AGENT_KEYS = [
 ]  # fmt: skip
 GATE_KEYS = [
     "v", "type", "ticket", "repo", "stage", "rerun_of", "command", "start", "end",
-    "duration_s", "outcome", "flaky",
+    "duration_s", "outcome", "flaky", "scope",
 ]  # fmt: skip
 
 
@@ -168,7 +168,7 @@ def _agent(**over):
 def _gate(**over):
     kw = dict(
         ticket="t-1", repo="r", stage="attempt", rerun_of=None, command="pytest", start=T0,
-        end=T0, duration_s=1.26, outcome="passed", flaky=False,
+        end=T0, duration_s=1.26, outcome="passed", flaky=False, scope="attempt",
     )  # fmt: skip
     kw.update(over)
     return journal.append_gate(**kw)

@@ -20,6 +20,7 @@ GATE_KEYS = {
     "duration_s",
     "outcome",
     "flaky",
+    "scope",
 }
 
 

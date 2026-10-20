@@ -365,6 +365,7 @@ def test_attempt_gate_logs_and_journals(jr, reply, outcome, text):
     (line,) = jr.journal()
     assert (line["stage"], line["outcome"], line["flaky"]) == ("attempt", outcome, False)
     assert line["duration_s"] == 4.0 and line["rerun_of"] is None and line["ticket"] == "t-1"
+    assert line["scope"] == "attempt"
 
 
 def test_merge_gate_stage(jr):
@@ -372,7 +373,7 @@ def test_merge_gate_stage(jr):
     gitops.run_gate("db", _issue(), "/x", merge=True)
     assert jr.lines == ["t-1: merge gate started", "t-1: merge gate passed in 312 s"]
     (line,) = jr.journal()
-    assert line["stage"] == "merge"
+    assert line["stage"] == "merge" and line["scope"] == "full"
 
 
 def test_rerun_is_logged_and_journaled(jr, cfg):
