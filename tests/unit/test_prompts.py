@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from beads_orch import agents
 from beads_orch.agents import render
 from beads_orch.config import C
 from tests.conftest import CONFIG, roles_toml
@@ -216,3 +217,24 @@ def test_planner_points_test_lines_at_the_narrowest_tier(tmp_path):
     rendered = _render_in_process(tmp_path, "planner.md")
     assert "point `TEST:` at the narrowest tier directory or file" in rendered
     assert "TEST: <tests to run for this ticket, e.g. pytest tests/test_x.py;" in rendered
+
+
+@pytest.mark.parametrize("name", ["planner.md", "replanner.md"])
+def test_req163_roles_section_is_the_catalog_and_no_impl_role_literal_outside(
+    tmp_path, monkeypatch, name
+):
+    monkeypatch.setattr(agents, "program_path", lambda prog: f"/bin/{prog}")
+    rendered = _render_in_process(tmp_path, name)
+    m = re.search(r"^## Roles\n(.*?)(?=^## )", rendered, re.S | re.M)
+    assert m, name
+    section = m.group(1)
+    assert "- `role:" in section
+    assert "Give every ticket exactly one `role:` label from this list." in section
+    assert "Prefer the role with the smallest scope whose description fits" in section
+    assert "$ROLES" not in rendered
+    assert "role:impl-" not in rendered.replace(section, "")
+    assert "Aim for as much" not in rendered
+    if name == "replanner.md":
+        assert rendered.index("## Roles") < rendered.index("## How")
+        assert "-l role:<role>" in rendered
+        assert "bd label add x-1 role:<role>" in rendered

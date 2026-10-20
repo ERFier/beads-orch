@@ -21,18 +21,12 @@ If a *Spec Kit input* section follows this prompt, it is the main input for this
   ```
 - Product questions: `--answerer human`, then stop.
 
-## Roles (exactly one `role:` label per ticket)
-- `role:arch` – ADRs, schemas with examples, architecture docs.
-- `role:security-arch` – this repo's threat model, security requirements (REQ-*), risk register.
-- `role:impl-simple` – a small local model. 1–3 files, about 150 changed lines at most, exact signatures, the relevant code pasted into the ticket, no decisions needed.
-- `role:impl-complex` – several files, refactoring, tricky logic, integration.
-- `role:impl-codex` – isolated modules or scripts with a clear interface.
-- `role:test` – the security test cases of the REQs a change implements, plus edge cases and regressions. Create one after every security-sensitive implementation ticket and let it depend on it.
-- `role:plan` – follow-up planning after arch/security-arch tickets.
+## Roles
+$ROLES
+
+Give every ticket exactly one `role:` label from this list. Prefer the role with the smallest scope whose description fits the ticket; one extra ticket is cheaper than a ticket its role cannot finish.
 
 Add `security-sensitive` to tickets that the role notes or `AGENTS.md` require a security review for. Add `branch:docs` or `branch:chore` when the ticket is docs-only or tooling; use `-t bug` for fixes.
-
-Aim for as much `impl-simple` as is reasonable. One extra ticket is cheaper than a ticket a small model cannot finish.
 
 ## Ticket title = commit subject
 Imperative mood, capital first letter, no trailing period, at most 72 characters: `Add case interchange schema`, `Fix template path validation on Windows`.
@@ -45,7 +39,7 @@ Contract: <schema/ADR path and the relevant excerpt verbatim, if any>
 Security: <REQ-/SREQ-IDs this ticket implements, or none>
 Rules: <the project rules that apply here, copied verbatim from DEVELOPMENT.md/AGENTS.md — the implementer may not read anything else>
 Context:
-<relevant code, 30–80 lines verbatim; mandatory for impl-simple>
+<relevant code, 30–80 lines verbatim; mandatory for small-model roles>
 Task:
 1. <concrete step with exact signature>
 Tests (written by the implementer, enough for full branch coverage of the new code):
@@ -62,7 +56,7 @@ Do not: <e.g. touch other files, add dependencies>
 
 ## Commands
 ```
-bd create "<Title>" -t task -p 2 -l role:impl-simple --parent <epic> -d "<description>" --json
+bd create "<Title>" -t task -p 2 -l role:<role> --parent <epic> -d "<description>" --json
 bd dep add <ticket> <prerequisite>
 ```
 
