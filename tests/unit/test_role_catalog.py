@@ -214,3 +214,11 @@ def test_no_cache_after_reload(cfg, monkeypatch):
     cfg.roles["plain"]["tools"] = ["nocmd", "newtool"]
     after = agents.role_catalog("r")
     assert after != before and "nocmd, newtool" in after
+
+
+@pytest.mark.req("REQ-161")
+def test_req161_f_defaults_valid_and_free_of_reserved_text():
+    _check_role_keys({n: {"description": d} for n, d in DEFAULT_DESCRIPTIONS.items()})
+    for text in DEFAULT_DESCRIPTIONS.values():
+        assert "local model" not in text
+        assert not any(h in text for h in RESERVED)
