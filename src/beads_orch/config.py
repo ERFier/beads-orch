@@ -10,6 +10,7 @@ import os
 import re
 import string
 import tomllib
+import unicodedata
 from collections.abc import Callable
 from importlib import resources
 from pathlib import Path
@@ -131,6 +132,7 @@ class Config:
         self.tools = data.get("tools", {})
         _check_tool_keys(self.tools)
         _check_role_tools(self.roles, self.tools)
+        _check_role_keys(self.roles)
         _check_summary_role(self.roles)
         _check_rank_roles(self.roles)
         self.notify = data.get("notify", {})
@@ -208,8 +210,20 @@ def _strategy_name(t: dict) -> str:
     return "generic"
 
 
+def _bad_chars(text: str) -> bool:
+    """True if `text` has a control character (Cc) or a line or paragraph separator (Zl, Zp)."""
+    return any(unicodedata.category(ch) in ("Cc", "Zl", "Zp") for ch in text)
+
+
 def _check_tool_keys(tools: dict) -> None:
     for name, t in tools.items():
+        if "coauthor" in t:
+            v = t["coauthor"]
+            if not isinstance(v, str) or _bad_chars(v):
+                raise ConfigError(
+                    f"orch.toml: [tools.{name}] coauthor must be a string without control "
+                    f"characters or line breaks, got {v!r}"
+                )
         for key in ("agent", "provider", "family", "model"):
             if key in t and not (isinstance(t[key], str) and t[key]):
                 raise ConfigError(
@@ -475,6 +489,46 @@ def _check_candidates(
         )
     if "every_h" in table and not _is_int(table["every_h"], 1):
         raise ConfigError(f"{where} every_h must be an integer >= 1, got {table['every_h']!r}")
+
+
+def _check_role_keys(roles: dict) -> None:
+    """Fail closed on bad `description`, `plannable` and `cross_family` (ADR-0027 Decision 7)."""
+    for name, rc in roles.items():
+        if not isinstance(rc, dict):
+            continue
+        if "description" in rc:
+            d = rc["description"]
+            if not isinstance(d, str):
+                raise ConfigError(
+                    f"orch.toml: [roles.{name}] description must be a string of 1 to 500 "
+                    f"characters, got {d!r}"
+                )
+            if not 1 <= len(d) <= 500:
+                raise ConfigError(
+                    f"orch.toml: [roles.{name}] description must be a string of 1 to 500 "
+                    f"characters, got {len(d)} characters"
+                )
+            if _bad_chars(d):
+                raise ConfigError(
+                    f"orch.toml: [roles.{name}] description must not contain control "
+                    "characters or line breaks"
+                )
+        if "plannable" in rc and not isinstance(rc["plannable"], bool):
+            raise ConfigError(
+                f"orch.toml: [roles.{name}] plannable must be true or false, "
+                f"got {rc['plannable']!r}"
+            )
+        if "cross_family" in rc:
+            if not isinstance(rc["cross_family"], bool):
+                raise ConfigError(
+                    f"orch.toml: [roles.{name}] cross_family must be true or false, "
+                    f"got {rc['cross_family']!r}"
+                )
+            if rc.get("kind") != "review":
+                raise ConfigError(
+                    f"orch.toml: [roles.{name}] cross_family is only allowed on kind "
+                    f'"review", got kind {rc.get("kind")!r}'
+                )
 
 
 def _check_role_tools(roles: dict, tools: dict) -> None:
