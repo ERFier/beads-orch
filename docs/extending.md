@@ -639,7 +639,7 @@ Besides `cmd`, `add_dir_flag` and `coauthor`, a tool takes four optional keys (A
 - `family`: the model family, for example `claude`, `gpt` or `qwen`. Default: the strategy's `default_family` (`claude-code` → `claude`, `codex` → `gpt`), else unset.
 - `model`: the model name, for example `opus`. No default.
 
-`family` and `model` are informational only: no dispatch decision depends on them (tool choice, pauses, retries and merges ignore them). They appear in the start line `starting <tool> [<family>/<model>] (session <uuid>)` and in the `Tools:` block of `orch status`, one line per tool with the columns name, agent, provider, family, model (`-` when unset) and `paused` while its provider is paused:
+`family` and `model` are informational, with one exception: a review role with `cross_family = true` uses the family to prefer a reviewer of another family (see [Cross-family reviews](#cross-family-reviews-cross_family-adr-0027)). Otherwise no dispatch decision depends on them (tool choice, pauses, retries and merges ignore them). Both also appear in the role catalog `$ROLES`. They appear in the start line `starting <tool> [<family>/<model>] (session <uuid>)` and in the `Tools:` block of `orch status`, one line per tool with the columns name, agent, provider, family, model (`-` when unset) and `paused` while its provider is paused:
 
 ```
 Tools:
@@ -666,6 +666,7 @@ Load errors (exit code 2 at start; a reload keeps the previous configuration):
 - an unknown `agent` name (after plugins are loaded);
 - a non-string `agent` or `provider`;
 - a non-string or empty `family` or `model`;
+- a `coauthor` that is not a string, or contains a control character or line break (ADR-0027). `coauthor` is the text of the `Co-Authored-By:` trailer of the work commits the tool makes and of the `Reviewed-by:` trailer of a ticket merge it approved as reviewer; an empty `coauthor` means no trailer;
 - a session flag (`--session-id`, `--resume`, `-r`, `--continue`, `-c`) in the `cmd` of a `claude-code` tool: orch passes these itself;
 - `resume` or `--last` as an element of the `cmd` of a `codex` tool: codex would resume the most recent session on the machine, possibly a human's.
 
@@ -689,15 +690,68 @@ tool = "claude-sonnet"
 prompt = "docs-writer.md"
 notes = "docs-writer"
 review_role = "review"
+description = "User and developer documentation, no code changes."
 ```
 
-Planners only create tickets for roles they know about, so mention the new role in your copy of `planner.md` (level 2).
+Planners only create tickets for roles they know about. The bundled `planner.md` and `replanner.md` list them through `$ROLES` (see [The role catalog](#the-role-catalog-adr-0027)), so give the new role a `description`; with a copy of either prompt that does not use `$ROLES`, mention the role in your copy instead.
 
 The role `summary` (kind `summary`, ADR-0024) is special: its name is reserved, `level` is ignored, it takes read-only tools only, and the loop runs it, not a ticket label. See [The review summary](#the-review-summary-rolessummary).
 
 The kind `rank` (ADR-0025) is configured as a role too: it takes read-only tools only and the system repo's level, see [Candidate ranking](#candidate-ranking-candidates-rolesrank).
 
 The role `propose` (ADR-0026) is an ordinary `work` role with the prompt `proposer.md`; the change pipeline creates its tickets, see [propose, approve-proposal and plan](#propose-approve-proposal-and-plan).
+
+### The role catalog (ADR-0027)
+
+The planner and replanner learn the workspace's roles from the placeholder `$ROLES` (rules in [Custom prompts](#2-custom-prompts)). orch builds it at every render of a prompt that uses it, from `orch.toml` only, one line per role:
+
+```
+- `role:impl-simple` – Small, fully specified changes: … (tools: claude-sonnet (claude, sonnet), qwen)
+```
+
+- **`description`** is the line's text. The roles `arch`, `security-arch`, `impl-simple`, `impl-complex`, `impl-codex`, `test` and `plan` have a built-in text; a configured `description` replaces it. Any other `work` or `plan` role without a `description` is left out of the catalog, and `orch doctor` warns about it (`role-catalog`).
+- **`plannable = false`** keeps a role out of the catalog, for example a role meant only as an `escalate_to` target or for hand-made tickets.
+- A tool counts as available when it has no `cmd` or its program is found on `PATH` (the same test as the doctor check `programs`; nothing is run). A paused provider does not remove a role.
+
+`plannable` and the catalog are advice and do not stop an agent from labelling a ticket with any role: a planner that writes another `role:` label still gets that ticket dispatched under that role, and plan review, the reviews, the gates and the approval rules apply as for any ticket.
+
+### Cross-family reviews (`cross_family`, ADR-0027)
+
+A review role (kind `review`) with `cross_family = true` prefers a reviewer of another model family than the implementer. Before each review run orch picks the tool in this order:
+
+1. the review ticket's own last tool, while it is in the role's list and its provider is not paused, whatever its family (a continuation resumes);
+2. the first listed tool whose provider is not paused and whose family differs from the family of the tool that last ran the implementation ticket;
+3. otherwise the first listed tool whose provider is not paused, logged as `<rid>: no <role> tool outside family <f> available, using <tool>`.
+
+The family is the tool's `family`, else its strategy's default family, else its provider. When orch does not know the implementer's tool (lost state, a review ticket made by hand, a tool removed from `orch.toml`), step 2 is skipped.
+
+```toml
+[roles.review]
+level = "repo"
+kind = "review"
+tools = ["claude-opus", "codex"]   # list tools of more than one family
+prompt = "reviewer.md"
+cross_family = true
+```
+
+`cross_family` is a preference and not a guarantee: a review runs in the implementer's family when no other is available, and continues there for its later runs while that tool's provider is free. A review is never held for lack of another family. A `security-sensitive` ticket's review runs under `security_review_role`, so set `cross_family` on that role too if you want it there.
+
+Alternatives to a read-only review tool must be read-only: every tool a review role lists gets the same diff and the same rights, so a second-family tool must not be able to write where the first could not.
+
+**Recording the reviewer.** After every review run with a valid result orch appends a note to the review ticket, `Reviewed with <tool> (family <f>, model <m>)` (unknown parts left out). When the review approves, the merge commit of the ticket's branch (into the base branch or the change's integration branch) ends with a `Reviewed-by:` trailer taken from the reviewing tool's `coauthor`; a tool without `coauthor` adds none. The change merge and the release merges carry no `Reviewed-by:` trailer. The trailer text comes from `orch.toml` only; a `Reviewed-by:` line in a ticket, a review or agent output never reaches the merge commit.
+
+**Doctor checks.** Two built-in `orch doctor` checks look at roles. Both only warn (`orch doctor` still exits 0) and write nothing:
+
+- `role-escalation` warns when a role's `escalate_to` names a role with the same tools (same order), the same `prompt` and the same `notes` (unset and `""` count as equal): `escalation from <a> to <b> is only a retry: same tools, prompt and notes`. Give the target another tool, prompt or notes, or change `escalate_to`.
+- `role-catalog` warns about a plannable `work` or `plan` role of a repo's level without a description (`role <r> is plannable but has no description; the planner prompts leave it out`) and about a `cross_family` review role whose tools all have the same family (`review role <r> has cross_family = true, but all its tools are of family <f>`).
+
+**Validation** (exit code 2 at start; a reload keeps the previous configuration):
+
+- `description` that is not a string of 1 to 500 characters, or contains a control character or line break;
+- `plannable` or `cross_family` that is not `true` or `false`;
+- `cross_family` (even `false`) on a role whose `kind` is not `"review"`, including a role without `kind`.
+
+**Migration.** Nothing to do: without the new keys the built-in roles render with the built-in texts and reviews pick tools as before. Add `description` to your other `work` and `plan` roles to list them; add tools of another family and `cross_family = true` to a review role, and a `coauthor` to each of its tools, to opt in. A copy of `planner.md` or `replanner.md` in `prompts_dir` keeps its own list until you add `$ROLES`. Older versions ignore the new keys.
 
 ### Tool lists (`tools`, ADR-0016)
 
@@ -721,7 +775,7 @@ Load errors (exit code 2 at start; a reload keeps the previous configuration):
 
 - **Switch:** when the chosen tool differs from the ticket's last one, orch logs `<tid>: switching <old> → <new>` and starts a fresh run (no session resume) in the same worktree. A switch counts no attempt.
 - **Waiting:** a ticket waits only when every listed tool's provider is paused. The log line is `waiting for <p1> until <HH:MM>, <p2> until <HH:MM>`; without any usable tool a run logs `<tid>: no available tool for role <role>` and reopens the ticket without an attempt.
-- **Trailer:** the commit's `Co-Authored-By` trailer comes from the tool that ran.
+- **Trailer:** the commit's `Co-Authored-By` trailer comes from the `coauthor` of the tool that ran; a ticket merge after an approving review carries the reviewing tool's `coauthor` as `Reviewed-by:` (see [Cross-family reviews](#cross-family-reviews-cross_family-adr-0027)).
 - **Preflight** checks every listed tool.
 - **`escalate_to` stays role-level:** escalation moves to another role (tier); the list holds alternatives on the same tier.
 

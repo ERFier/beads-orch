@@ -92,6 +92,12 @@ When a coding agent hits a usage limit or a network failure, `orch` pauses that 
 
 Agents call back with `orch ask` (a question that blocks their ticket) and `orch backlog` (an out-of-scope finding, linked with `discovered-from`).
 
+## Roles
+
+Each `[roles.<name>]` in `orch.toml` says which kind of work a role does, which tools (agents) run it and with which prompt. The planner prompts list the configured roles themselves (`$ROLES`): every `work` or `plan` role of the repo's level with a `description` and at least one installed tool, with the tools' family and model. Set `description` on your own roles to have them offered, and `plannable = false` to keep one out of the list. The list is advice to the planner, not a permission check.
+
+A review role with `cross_family = true` prefers a reviewer of another model family than the implementer, for example codex for work written by Claude. It is a preference: when no other family is available the review runs in the same family and logs that. orch notes the reviewing tool on the review ticket, and the merge commit gets a `Reviewed-by:` trailer from that tool's `coauthor`. `orch doctor` warns about plannable roles without a description, single-family `cross_family` roles and escalations that only retry the same tools and prompt. See [The role catalog](docs/extending.md#the-role-catalog-adr-0027) and [Cross-family reviews](docs/extending.md#cross-family-reviews-cross_family-adr-0027).
+
 ## Change pipeline
 
 With a `[repos.<db>.pipeline]` table, `orch` runs a list of steps after each finished change of that repo: close the covered candidates, release (version, changelog, release commit, merge into `main`, new annotated tag), run commands from your configuration, restart itself, propose the next batch of candidates as an OpenSpec change, wait for your `orch approve`, and plan it. A failing step holds the pipeline with a `needs-human` ticket. Without the table nothing changes. It never pushes.
