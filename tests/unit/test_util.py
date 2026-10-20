@@ -309,3 +309,38 @@ def test_sh_unset_removes_keys_after_extra_env(monkeypatch, tmp_path):
     env = seen["env"]
     assert env["KEEP_ME"] == "1"
     assert not {"DROP_ME", "DROP_TOO", "ABSENT"} & set(env)
+
+
+# ---------------------------------------------------------------------------
+# program_path()
+# ---------------------------------------------------------------------------
+
+
+def test_program_path_bare_name_on_path(monkeypatch):
+    monkeypatch.setattr(shutil, "which", lambda name: "/opt/bin/" + name)
+    assert util.program_path("tool") == "/opt/bin/tool"
+
+
+def test_program_path_bare_name_missing(monkeypatch):
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    assert util.program_path("tool") is None
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+def test_program_path_explicit_path_requires_executable_file(tmp_path):
+    f = tmp_path / "prog"
+    f.write_text("#!/bin/sh\n")
+    f.chmod(0o644)
+    assert util.program_path(str(f)) is None
+    f.chmod(0o755)
+    assert util.program_path(str(f)) == str(f)
+    assert util.program_path(str(tmp_path / "absent")) is None
+
+
+def test_doctor_resolve_program_returns_program_path(monkeypatch):
+    from beads_orch import doctor
+
+    monkeypatch.setattr(shutil, "which", lambda name: "/opt/bin/" + name)
+    assert doctor.resolve_program("tool") == util.program_path("tool") == "/opt/bin/tool"
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    assert doctor.resolve_program("tool") is None
