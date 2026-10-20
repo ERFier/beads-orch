@@ -35,6 +35,16 @@ def resolve(cmd: list[str]) -> list[str]:
     return [p, *cmd[1:]]
 
 
+def program_path(prog: str) -> str | None:
+    try:
+        path = resolve([prog])[0]
+    except FileNotFoundError:
+        return None
+    if os.path.dirname(prog) and not (Path(path).is_file() and os.access(path, os.X_OK)):
+        return None
+    return path
+
+
 def _kill_tree(p: subprocess.Popen) -> None:
     """Kill p's process group/tree: SIGTERM then SIGKILL after 5 s on POSIX, taskkill on Windows."""
     if sys.platform == "win32":

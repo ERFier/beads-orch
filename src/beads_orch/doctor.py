@@ -26,7 +26,7 @@ from . import __version__, beads, gitops
 from . import strategies as _strategies  # noqa: F401  (registers the strategies)
 from .config import Config, all_dbs, base_of, repo_path, role_tools, tool_strategy
 from .hooks import STRATEGIES
-from .util import direct_url_editable, git, own_group, resolve, sh
+from .util import direct_url_editable, git, own_group, program_path, sh
 
 STATUSES = ("ok", "warn", "fail")
 SCOPES = ("host", "repo", "tool")
@@ -195,13 +195,7 @@ def run(
 
 
 def resolve_program(prog: str) -> str | None:
-    try:
-        path = resolve([prog])[0]
-    except FileNotFoundError:
-        return None
-    if os.path.dirname(prog) and not (Path(path).is_file() and os.access(path, os.X_OK)):
-        return None
-    return path
+    return program_path(prog)
 
 
 def resolve_gate_shell(gate_shell: list[str]) -> str | None:
