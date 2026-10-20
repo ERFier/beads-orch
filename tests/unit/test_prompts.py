@@ -288,3 +288,14 @@ def test_req163_d_prompts_dir_override_without_roles_makes_no_lookup(tmp_path, m
     out = render({"prompt": "planner.md"}, "csaf-toolkit", TICKET="x-1", RESULT_PATH=RESULT_PATH)
     assert calls == []
     assert "(operator list)" in out and "$ROLES" not in out
+
+
+def test_req174_f_reviewer_judges_pruned_tests_by_coverage(tmp_path):
+    sentence = (
+        "When the change removes, merges or moves tests, judge whether every spec scenario "
+        "and requirement id is still covered at least once, not how many tests there are."
+    )
+    text = _render_in_process(tmp_path, "reviewer.md")
+    assert text.count(sentence) == 1
+    raw = _raw(next(p for p in PROMPTS if p.name == "reviewer.md"))
+    assert raw.splitlines()[0] == FIRST_LINES["reviewer.md"]

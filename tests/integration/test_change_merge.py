@@ -43,7 +43,7 @@ def env(tmp_path, monkeypatch):
     e.close_error = None
     e.on_gate = lambda: None
 
-    def run_gate(db, i, path, merge=False, st=None):
+    def run_gate(db, i, path, merge=False, st=None, **kw):
         assert merge and Path(path).is_dir()
         e.gates.append(g(Path(path), "rev-parse", "HEAD"))
         e.on_gate()

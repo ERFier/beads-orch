@@ -49,6 +49,10 @@ ntfy_url = ""   # optional: "https://ntfy.sh/<secret-topic>"
 # attempt_test_command: attempt gate when a ticket has no TEST: line (faster subset); never used at merge
 # reuse_gate_results: skip a gate that already passed on the same tree and command (default true)
 # gate_rerun:       run once after a code failure; a pass counts as passed and is reported as flaky
+# integration_test_command: gate for ticket merges into a change's integration branch (default test_command)
+# gate_target_s:    file one gate-debt ticket when the median full merge gate exceeds this many seconds; off when unset
+# gate_target_window: number of full merge gates in that median (default 10)
+# gate_debt_role:   role of the gate-debt ticket (default test)
 
 [repos.$repo]
 path             = $repo
@@ -62,6 +66,10 @@ test_command     = $test_command
 # attempt_test_command = "pytest -m 'not e2e'"
 # reuse_gate_results = true
 # gate_rerun = "pytest -q --lf --lfnf=none"
+# integration_test_command = "pytest"   # ticket merges into an integration branch; default test_command
+# gate_target_s = 300   # file a gate-debt ticket when the median full merge gate exceeds 300 s
+# gate_target_window = 10   # number of full merge gates in the median
+# gate_debt_role = "test"   # role of the gate-debt ticket
 adr_dir          = "docs/adr"
 security_dir     = "docs/security"
 schemas_dir      = ""

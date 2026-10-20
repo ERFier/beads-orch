@@ -825,6 +825,90 @@ def _write_metrics_csv(d: Path, name: str, rows: list[dict]) -> None:
             )
 
 
+def _opt(v):
+    return "" if v is None else v
+
+
+def _grid(head: list[str], rows: list[list[str]]) -> list[str]:
+    allrows = [head, *[[one_line(c, 300) for c in r] for r in rows]]
+    w = [max(len(r[i]) for r in allrows) for i in range(len(head))]
+    return [
+        "  ".join(c.ljust(w[i]) if i == 0 else c.rjust(w[i]) for i, c in enumerate(r)).rstrip()
+        for r in allrows
+    ]
+
+
+def _scope_table(rows: list[dict]) -> list[str]:
+    return _grid(
+        ["scope", "gates", "reused", "gate time", "median"],
+        [
+            [
+                r["scope"],
+                str(r["gates"]),
+                str(r["reused"]),
+                journal.duration_text(r["gate_s"]),
+                journal.duration_text(r["median_s"]),
+            ]
+            for r in rows
+        ],
+    )
+
+
+def _write_csv(d: Path, name: str, head: list[str], rows: list[list]) -> None:
+    with open(d / f"metrics-{name}.csv", "w", encoding="utf-8", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(head)
+        for r in rows:
+            w.writerow([_csv_cell(c) for c in r])
+
+
+def _metrics_tests(a, lines, change) -> None:
+    t = journal.test_tables(lines, change)
+    out: list[str] = []
+    secs = lambda x: f"{x:.2f} s"  # noqa: E731
+    specs_ = [
+        ("tests", ["test", "mean", "max", "gates"], ("mean", "max")),
+        ("files", ["file", "mean", "tests", "gates"], ("mean",)),
+        ("groups", ["group", "mean", "tests", "gates"], ("mean",)),
+    ]
+    if any(t[k] for k, _, _ in specs_):
+        for key, head, fl in specs_:
+            if not t[key]:
+                continue
+            out += _grid(
+                head,
+                [[secs(r[c]) if c in fl else str(r[c]) for c in head] for r in t[key]],
+            ) + [""]
+    else:
+        out += ["No gate in the window reported tests.", ""]
+    if t["trend"]:
+        out += _grid(
+            ["change", "gates", "median", "first"],
+            [
+                [r["change"], str(r["gates"]), journal.duration_text(r["median_s"]), r["first"]]
+                for r in t["trend"]
+            ],
+        )
+    print("\n".join(out).rstrip())
+    if a.csv is None:
+        return
+    try:
+        a.csv.mkdir(parents=True, exist_ok=True)
+        for key, head, _ in specs_:
+            if t[key]:
+                _write_csv(a.csv, key, head, [[r[c] for c in head] for r in t[key]])
+        if t["trend"]:
+            _write_csv(
+                a.csv,
+                "trend",
+                ["change", "gates", "median_s", "first"],
+                [[r["change"], r["gates"], r["median_s"], r["first"]] for r in t["trend"]],
+            )
+    except OSError as e:
+        print(f"Cannot write {one_line(str(a.csv), 4096)}: {one_line(str(e), 200)}")
+        raise SystemExit(1) from None
+
+
 def cmd_metrics(a):
     jp = journal.path()
     if not jp.exists():
@@ -861,6 +945,9 @@ def cmd_metrics(a):
         t = _journal_time(e.get("start"))
         return None if t is None else f"{t.astimezone():%Y-%m-%d}"
 
+    if a.tests:
+        _metrics_tests(a, lines, change)
+        return
     tables = [
         ("change", journal.summarize(lines, change, gates=True)),
         ("ticket", journal.summarize(lines, field("ticket"), gates=True)),
@@ -868,9 +955,12 @@ def cmd_metrics(a):
         ("tool", journal.summarize(lines, field("tool"), gates=False)),
         ("day", journal.summarize(lines, day, gates=True)),
     ]
+    scope = journal.scope_rows(lines)
     out: list[str] = []
     for title, rows in tables:
         out += _metrics_table(title, rows) + [""]
+    if scope:
+        out += _scope_table(scope) + [""]
     agents = [e for e in lines if e.get("type") == "agent"]
     m = len(agents)
     n = sum(1 for e in agents if isinstance(e.get("usage"), dict))
@@ -888,6 +978,16 @@ def cmd_metrics(a):
             a.csv.mkdir(parents=True, exist_ok=True)
             for title, rows in tables:
                 _write_metrics_csv(a.csv, title, rows)
+            if scope:
+                _write_csv(
+                    a.csv,
+                    "scope",
+                    ["scope", "gates", "reused", "gate_s", "median_s"],
+                    [
+                        [r["scope"], r["gates"], r["reused"], r["gate_s"], _opt(r["median_s"])]
+                        for r in scope
+                    ],
+                )
         except OSError as e:
             print(f"Cannot write {one_line(str(a.csv), 4096)}: {one_line(str(e), 200)}")
             raise SystemExit(1) from None
@@ -1590,6 +1690,11 @@ def build_parser():
     )
     x.add_argument(
         "--csv", type=Path, metavar="DIR", help="also write the tables as CSV files into DIR"
+    )
+    x.add_argument(
+        "--tests",
+        action="store_true",
+        help="print the slowest tests, files and groups and the full-gate trend instead",
     )
     x.set_defaults(f=cmd_metrics)
     x = sub.add_parser("unpause", help="end a provider pause early")

@@ -408,3 +408,45 @@ def test_builtins_order_and_flags():
     by = {c.name: c for c in doctor._BUILTINS}
     assert not any(by[n].needs_config for n in ("python", "install", "config", "git"))
     assert all(by[n].doc for n in ("python", "install", "config", "git"))
+
+
+def test_gate_target_is_registered_after_gate():
+    names = [c.name for c in doctor._BUILTINS]
+    assert names.index("gate-target") == names.index("gate") + 1
+    c = _builtin("gate-target")
+    assert (c.scope, c.flag, c.needs_config) == ("repo", None, True)
+    assert c.doc
+
+
+def _gate_target_ctx(repo, general):
+    return Context(
+        cfg=_cfg(repos={"r": repo}, general=general),
+        config_error=None,
+        repos=("r",),
+        tools=(),
+        item="r",
+    )
+
+
+def test_gate_target_warns_when_journal_is_off():
+    ctx = _gate_target_ctx({"gate_target_s": 300}, {"journal": False})
+    assert doctor._gate_target(ctx) == [
+        Result(
+            "warn",
+            "gate_target_s is set but [general] journal = false; the gate target has no data",
+            "set [general] journal = true or remove gate_target_s from [repos.r]",
+        )
+    ]
+
+
+def test_gate_target_ok_with_window_and_default_window():
+    ctx = _gate_target_ctx({"gate_target_s": 300, "gate_target_window": 5}, {"journal": True})
+    assert doctor._gate_target(ctx) == [Result("ok", "gate target 300 s over 5 gates")]
+    ctx = _gate_target_ctx({"gate_target_s": 300}, {})
+    assert doctor._gate_target(ctx) == [Result("ok", "gate target 300 s over 10 gates")]
+
+
+def test_gate_target_unset_is_ok():
+    for repo in ({}, {"gate_target_s": None}):
+        ctx = _gate_target_ctx(repo, {"journal": False})
+        assert doctor._gate_target(ctx) == [Result("ok", "no gate target")]

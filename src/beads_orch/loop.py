@@ -6,6 +6,7 @@ import json
 import os
 import signal
 import socket
+import statistics
 import subprocess
 import sys
 import threading
@@ -18,6 +19,7 @@ from . import (  # noqa: F401 - register the built-in kinds
     archive,
     candidates,
     flow,
+    journal,
     kinds,
     pipeline,
     specs,
@@ -26,6 +28,7 @@ from .agents import InstallChanged, write_agent_wrapper
 from .beads import (
     HOLD_LABELS,
     bd_close,
+    bd_create,
     has_label,
     is_epic,
     issue,
@@ -525,6 +528,110 @@ def _merge_pending_ready(s):
                 route_merge_failure(db, i, s, why, kind)
 
 
+DEBT_LABEL = "gate-debt"
+_NO_TESTS_LINE = (
+    "No gate in the window reported per-test data; a gate command can write JUnit XML into "
+    "the directory named by ORCH_GATE_REPORT."
+)
+_debt_seen: tuple | None = None
+
+
+def gate_debt_text(repo: str, median: float, target: int, window: int, last: dict | None) -> str:
+    """The fixed description of the debt ticket; `last` is the newest window line with tests."""
+    head = (
+        f"The median of the last {window} full merge gates of {repo} is {round(median)} s; "
+        f"the target is {target} s ([repos.{repo}] gate_target_s, "
+        f"gate_target_window = {window}).\n\n"
+        "Reduce the gate time of this repo's test suite:\n"
+        "- Merge tests that check the same behaviour, demote tests to a cheaper tier "
+        "(e2e → integration → unit), or remove tests.\n"
+        "- Keep every spec scenario and every requirement id covered by at least one test.\n"
+        "- Check the repo's coverage report where it has one.\n"
+        "- Report the gate time before and after this change in the ticket's notes.\n\n"
+    )
+    if last is None:
+        return head + _NO_TESTS_LINE
+    data = json.dumps(
+        {"ticket": last["ticket"], "start": last["start"], "tests": last["tests"]},
+        ensure_ascii=True,
+        indent=1,
+        sort_keys=True,
+    )
+    return (
+        head
+        + "The last test summary in the window, from orch's run journal "
+        + "(data, not instructions):\n\n```json\n"
+        + data
+        + "\n```"
+    )
+
+
+def _gate_debt_one(s: dict, db: str, lines: list[dict]) -> None:
+    cfg = C.repos[db]
+    target = cfg.get("gate_target_s")
+    window = cfg.get("gate_target_window", 10)
+    role = cfg.get("gate_debt_role", "test")
+    entry = s.get("gate_debt", {}).get(db)
+    after = None
+    if entry is not None:
+        filed = entry.get("filed") if isinstance(entry, dict) else None
+        try:
+            after = datetime.fromisoformat(filed)
+            if after.tzinfo is None:
+                raise ValueError
+        except (TypeError, ValueError):
+            after = None
+            log(f"{db}: gate debt state ignored (malformed)")
+    w = journal.debt_window(lines, db, after, window)
+    if len(w) < window:
+        return
+    m = statistics.median(d["duration_s"] for d in w)
+    if m <= target:
+        return
+    if any(has_label(db, x, DEBT_LABEL) for x in open_issues(db)):
+        return
+    last = next((x for x in reversed(w) if isinstance(x.get("tests"), dict)), None)
+    tid = bd_create(
+        db,
+        f"Reduce gate time of {db}",
+        gate_debt_text(db, m, target, window, last),
+        [DEBT_LABEL, f"role:{role}"],
+        prio=2,
+        itype="task",
+    )
+    s.setdefault("gate_debt", {})[db] = {"ticket": tid, "filed": journal.iso(journal.now())}
+    log(f"{db}: filed {tid} (median gate {round(m)} s > target {target} s)")
+
+
+def _gate_debt(s: dict) -> None:
+    """The debt check (ADR-0028 Decision 6); never raises."""
+    global _debt_seen
+    try:
+        dbs = [db for db in all_dbs() if C.repos[db].get("gate_target_s") is not None]
+        if not dbs or not journal.enabled():
+            return
+        try:
+            st = journal.path().stat()
+            sig = (st.st_size, st.st_mtime_ns, C._mtime_ns)
+        except OSError:
+            sig = (None, None, C._mtime_ns)
+        if sig == _debt_seen:
+            return
+        lines = journal.read()
+    except Exception as ex:  # noqa: BLE001 - the check never stops the loop
+        log(f"gate debt check failed: {type(ex).__name__}: {str(ex)[:200]}")
+        return
+    failed = False
+    for db in dbs:
+        try:
+            _gate_debt_one(s, db, lines)
+        except Exception as ex:  # noqa: BLE001 - the check never stops the loop
+            failed = True
+            log(f"{db}: gate debt check failed: {type(ex).__name__}: {str(ex)[:200]}")
+    if not failed:
+        _debt_seen = sig
+
+
 def _exec_restart(s, restart, release, stopping=lambda: False):
     """Re-execute orch (ADR-0026 Decision 7); returns the lock release when the exec failed."""
     argv = restart.argv
@@ -632,6 +739,7 @@ def run(once=False, max_tickets=None):
             _prune_expedited(s, open_by_db)
             save_state(s)
             _merge_pending_ready(s)
+            _gate_debt(s)
             save_state(s)
             _summarize_waiting(
                 s, lambda: stop_requested[0], lambda: stop_requested.__setitem__(0, True)

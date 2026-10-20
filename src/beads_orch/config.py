@@ -81,7 +81,12 @@ def _check_gate_keys(general: dict, repos: dict) -> None:
     for db, repo in repos.items():
         if not isinstance(repo, dict):
             continue
-        for name in ("gate_setup", "attempt_test_command", "gate_rerun"):
+        for name in (
+            "gate_setup",
+            "attempt_test_command",
+            "integration_test_command",
+            "gate_rerun",
+        ):
             if name in repo and not isinstance(repo[name], str):
                 raise ConfigError(
                     f"orch.toml: [repos.{db}] {name} must be a string, got {repo[name]!r}"
@@ -95,6 +100,30 @@ def _check_gate_keys(general: dict, repos: dict) -> None:
             raise ConfigError(
                 f"orch.toml: [repos.{db}] integration_branches must be a boolean, "
                 f"got {repo['integration_branches']!r}"
+            )
+
+
+def _check_gate_target(repos: dict, roles: dict) -> None:
+    """Validate the gate-target keys of each repo (ADR-0028)."""
+    for db, repo in repos.items():
+        if not isinstance(repo, dict):
+            continue
+        for name in ("gate_target_s", "gate_target_window"):
+            if name not in repo:
+                continue
+            value = repo[name]
+            if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+                raise ConfigError(
+                    f"orch.toml: [repos.{db}] {name} must be an integer >= 1, got {value!r}"
+                )
+        if "gate_target_s" not in repo:
+            continue
+        role = repo.get("gate_debt_role", "test")
+        rc = roles.get(role) if isinstance(role, str) else None
+        if not isinstance(rc, dict) or rc.get("kind") != "work":
+            raise ConfigError(
+                f'orch.toml: [repos.{db}] gate_debt_role must name a role of kind "work" '
+                f"in [roles], got {role!r}"
             )
 
 
@@ -133,6 +162,7 @@ class Config:
         _check_tool_keys(self.tools)
         _check_role_tools(self.roles, self.tools)
         _check_role_keys(self.roles)
+        _check_gate_target(self.repos, self.roles)
         _check_summary_role(self.roles)
         _check_rank_roles(self.roles)
         self.notify = data.get("notify", {})

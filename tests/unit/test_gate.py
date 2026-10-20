@@ -51,7 +51,7 @@ def test_run_gate_without_setup_argv_exact(monkeypatch, tmp_path):
     monkeypatch.setattr(gitops.tempfile, "mkstemp", no_mkstemp)
     assert gitops.run_gate("r", _issue("pytest"), tmp_path) == (True, "", "code")
     assert calls[0][0] == [*gitops.C.gate_shell, "pytest"]
-    assert calls[0][1].get("extra_env") is None
+    assert calls[0][1].get("extra_env") == {"ORCH_GATE_SCOPE": "attempt"}
 
 
 def test_run_gate_timeout_removes_file(monkeypatch, tmp_path):
