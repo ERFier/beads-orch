@@ -94,6 +94,13 @@ cmd = ["claude", "-p", "{prompt}", "--model", "sonnet",
 add_dir_flag = "--add-dir"
 coauthor = "Claude Sonnet <noreply@anthropic.com>"
 
+[tools.claude-haiku]
+cmd = ["claude", "-p", "{prompt}", "--model", "haiku",
+       "--permission-mode", "acceptEdits", "--allowedTools", "Bash,Read,Edit,Write,Glob,Grep"]
+add_dir_flag = "--add-dir"
+coauthor = "Claude Haiku <noreply@anthropic.com>"
+
+# impl-simple's local model; not used until Ollama and an opencode ollama provider exist.
 [tools.qwen]
 cmd = ["opencode", "run", "-m", "ollama/qwen3.8:27b", "{prompt}"]
 coauthor = "Qwen3.8 27B <noreply@localhost>"
@@ -101,7 +108,20 @@ coauthor = "Qwen3.8 27B <noreply@localhost>"
 [tools.codex]
 # No Codex sandbox: like the Claude tools, the devcontainer is the boundary. The
 # workspace-write sandbox would block orch ask/backlog (.beads, .orchestra) and ~/.cache.
-cmd = ["codex", "exec", "--dangerously-bypass-approvals-and-sandbox", "{prompt}"]
+# Model tiers (2026-10-20): codex = gpt-6.1-sol (Opus class), codex-terra = Sonnet class,
+# codex-luna = Haiku class.
+cmd = ["codex", "exec", "-m", "gpt-6.1-sol", "--dangerously-bypass-approvals-and-sandbox", "{prompt}"]
+model = "gpt-6.1-sol"
+coauthor = "OpenAI Codex <noreply@openai.com>"
+
+[tools.codex-terra]
+cmd = ["codex", "exec", "-m", "gpt-5.6-terra", "--dangerously-bypass-approvals-and-sandbox", "{prompt}"]
+model = "gpt-5.6-terra"
+coauthor = "OpenAI Codex <noreply@openai.com>"
+
+[tools.codex-luna]
+cmd = ["codex", "exec", "-m", "gpt-6-luna", "--dangerously-bypass-approvals-and-sandbox", "{prompt}"]
+model = "gpt-6-luna"
 coauthor = "OpenAI Codex <noreply@openai.com>"
 
 # ---------------------------------------------------------------- repo roles
@@ -143,7 +163,7 @@ run_tests = false   # writes threat models only; the merge gate still runs befor
 [roles.impl-simple]
 level = "repo"
 kind = "work"
-tool = "claude-sonnet"                 # for a first run with fewer moving parts: "claude-sonnet"
+tools = ["codex-luna", "claude-haiku"]   # small class; the local qwen once Ollama is set up
 prompt = "worker.md"
 notes = "implementer"
 review_role = "review"
@@ -155,13 +175,13 @@ kind = "work"
 tool = "codex"
 prompt = "worker.md"
 notes = "implementer"
-review_role = "review"
+review_role = "review-opus"           # codex runs the Opus-class sol: review at least at that tier
 escalate_to = "impl-complex"
 
 [roles.impl-complex]
 level = "repo"
 kind = "work"
-tool = "claude-opus"                  # differs from impl-simple, so escalation is not a plain retry
+tools = ["claude-sonnet", "codex-terra"]   # Sonnet class
 prompt = "worker.md"
 notes = "implementer"
 review_role = "review-opus"
@@ -179,7 +199,7 @@ escalate_to = ""
 [roles.review]
 level = "repo"
 kind = "review"
-tools = ["codex", "claude-sonnet"]    # cross-family: codex reviews Claude's work and vice versa
+tools = ["codex-terra", "claude-sonnet"]   # Sonnet class; cross_family picks the other family
 cross_family = true
 prompt = "reviewer.md"
 notes = "reviewer"
