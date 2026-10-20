@@ -68,3 +68,21 @@ def test_scopes_reexported():
 )
 def test_gate_scope(line, want):
     assert journal.gate_scope(line) == want
+
+
+@pytest.mark.req("REQ-173")
+@pytest.mark.parametrize(
+    ("line", "want"),
+    [
+        ({"scope": "admin", "stage": "merge"}, "full"),
+        ({"scope": "admin", "stage": "attempt"}, "attempt"),
+        ({"scope": "admin"}, None),
+        ({"scope": 3, "stage": "release"}, "full"),
+        ({"scope": 3}, None),
+        ({"stage": "attempt"}, "attempt"),
+        ({"stage": "merge"}, "full"),
+        ({}, None),
+    ],
+)
+def test_req173_a_gate_scope_accepts_only_known_scopes(line, want):
+    assert journal.gate_scope(line) == want
