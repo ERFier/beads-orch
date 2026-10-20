@@ -54,6 +54,7 @@ def report_logs(logs):
     return [m for m in logs if "gate report:" in m]
 
 
+@pytest.mark.req("REQ-172")
 def test_valid_report_adds_tests_to_the_journal_line(env):
     repo, logs, lines, _ = env
     assert merge_gate(repo, f"echo '{JUNIT}' > $ORCH_GATE_REPORT/r.xml") == (True, "", "code")
@@ -68,6 +69,7 @@ def test_no_report_files_log_once_and_no_tests(env):
     assert report_logs(logs) == ["t1: gate report: no JUnit files"]
 
 
+@pytest.mark.req("REQ-172")
 def test_truncated_report_does_not_change_a_passing_gate(env):
     repo, logs, lines, _ = env
     assert merge_gate(repo, "echo '<testsuite><testcase' > $ORCH_GATE_REPORT/r.xml")[0]
@@ -75,6 +77,7 @@ def test_truncated_report_does_not_change_a_passing_gate(env):
     assert len(report_logs(logs)) == 1
 
 
+@pytest.mark.req("REQ-172")
 def test_summary_failure_never_changes_the_verdict(env, monkeypatch):
     repo, logs, lines, _ = env
 
@@ -88,6 +91,7 @@ def test_summary_failure_never_changes_the_verdict(env, monkeypatch):
     assert merge_gate(repo, "false")[0] is False
 
 
+@pytest.mark.req("REQ-172")
 def test_attempt_gate_and_rerun_have_no_report_dir(env):
     repo, _, lines, tmp_path = env
     out = tmp_path / "out"
@@ -105,6 +109,7 @@ def test_attempt_gate_and_rerun_have_no_report_dir(env):
     assert [x["tests"] for x in lines] == [None] * len(lines)
 
 
+@pytest.mark.req("REQ-172")
 def test_report_dir_is_outside_the_worktree_and_removed(env):
     repo, _, _, tmp_path = env
     out = tmp_path / "dir"
@@ -137,3 +142,74 @@ def test_release_gate_without_report_and_with_parser_failure(env, monkeypatch):
     assert gitops.release_gate("db", repo, "rel")[0]
     assert lines[1]["tests"] is None and lines[1]["outcome"] == "passed"
     assert report_logs(logs)[-1] == "rel: gate report: failed"
+
+
+FAILS = (
+    '<testsuite name="s" tests="10" failures="10">'
+    + "".join(
+        f'<testcase classname="a" name="t{i}"><failure message="x"/></testcase>' for i in range(10)
+    )
+    + "</testsuite>"
+)
+PASSES = (
+    '<testsuite name="s" tests="1" failures="0"><testcase classname="a" name="t1"/></testsuite>'
+)
+
+
+@pytest.mark.req("REQ-172")
+def test_req172_a_failures_in_report_do_not_fail_a_passing_gate(env):
+    repo, logs, lines, _ = env
+    assert merge_gate(repo, f"echo '{FAILS}' > $ORCH_GATE_REPORT/r.xml") == (True, "", "code")
+    assert lines[0]["outcome"] == "passed" and isinstance(lines[0]["tests"], dict)
+
+
+@pytest.mark.req("REQ-172")
+def test_req172_a_passes_in_report_do_not_rescue_a_failing_gate(env):
+    repo, _, lines, _ = env
+    ok, _why, _cls = merge_gate(repo, f"echo '{PASSES}' > $ORCH_GATE_REPORT/r.xml; exit 1")
+    assert ok is False
+    assert lines[0]["outcome"] != "passed"
+
+
+@pytest.mark.req("REQ-172")
+def test_req172_c_symlink_inside_report_dir_is_removed_not_followed(env):
+    repo, logs, _, tmp_path = env
+    keep = tmp_path / "keep"
+    keep.mkdir()
+    (keep / "file").write_text("x")
+    out = tmp_path / "dir"
+    merge_gate(repo, f'echo "$ORCH_GATE_REPORT" > {out}; ln -s {keep}/ $ORCH_GATE_REPORT/link')
+    assert not os.path.exists(out.read_text().strip())
+    assert (keep / "file").read_text() == "x"
+    assert not [m for m in logs if "gate report directory not removed" in m]
+
+
+@pytest.mark.req("REQ-172")
+def test_req172_c_report_dir_replaced_by_symlink_is_not_followed(env):
+    repo, logs, _, tmp_path = env
+    keep = tmp_path / "keep"
+    keep.mkdir()
+    (keep / "file").write_text("x")
+    out = tmp_path / "dir"
+    try:
+        assert merge_gate(
+            repo,
+            f'echo "$ORCH_GATE_REPORT" > {out}; rm -rf "$ORCH_GATE_REPORT"; ln -s {keep} "$ORCH_GATE_REPORT"',
+        )[0]
+        assert (keep / "file").read_text() == "x"
+        assert len([m for m in logs if "gate report directory not removed" in m]) == 1
+    finally:
+        link = out.read_text().strip()
+        if os.path.islink(link):
+            os.unlink(link)
+
+
+@pytest.mark.req("REQ-172")
+def test_req172_d_truncated_report_one_line_and_valid_report_has_tests(env):
+    repo, logs, lines, _ = env
+    merge_gate(repo, "echo '<testsuite><testcase' > $ORCH_GATE_REPORT/r.xml")
+    assert len(report_logs(logs)) == 1 and report_logs(logs)[0].startswith("t1: gate report: ")
+    assert lines[0]["tests"] is None
+    merge_gate(repo, f"echo '{JUNIT}' > $ORCH_GATE_REPORT/r.xml")
+    assert isinstance(lines[1]["tests"], dict)
+    assert len(report_logs(logs)) == 1
