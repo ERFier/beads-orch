@@ -561,6 +561,50 @@ def role_tools(rc: dict) -> list[str]:
     return [rc["tool"]] if rc.get("tool") else []
 
 
+DEFAULT_DESCRIPTIONS: dict[str, str] = {
+    "arch": "ADRs, schemas with examples, architecture docs.",
+    "security-arch": "This repo's threat model, security requirements (REQ-*), risk register.",
+    "impl-simple": "Small, fully specified changes: 1–3 files, about 150 changed lines at most, "
+    "exact signatures, the relevant code pasted into the ticket, no decisions needed.",
+    "impl-complex": "Several files, refactoring, tricky logic, integration.",
+    "impl-codex": "Isolated modules or scripts with a clear interface.",
+    "test": "The security test cases of the REQs a change implements, plus edge cases and "
+    "regressions. Create one after every security-sensitive implementation ticket and "
+    "let it depend on it.",
+    "plan": "Follow-up planning after arch/security-arch tickets.",
+}
+
+
+def role_description(name: str, rc: dict) -> str | None:
+    """rc["description"] when set, else DEFAULT_DESCRIPTIONS.get(name)."""
+    return rc["description"] if "description" in rc else DEFAULT_DESCRIPTIONS.get(name)
+
+
+def propose_roles(cfg: Config) -> frozenset[str]:
+    """The propose_role of every configured pipeline."""
+    return frozenset(p["propose_role"] for p in cfg.pipelines.values())
+
+
+def catalog_roles(cfg: Config, level: str, *, described: bool = True) -> list[str]:
+    """Role names meeting rules 1-5 for `level` (1-4 with described=False), in
+    configuration order; never the program test."""
+    proposers = propose_roles(cfg)
+    names = []
+    for name, rc in cfg.roles.items():
+        if not isinstance(rc, dict):
+            continue
+        if rc.get("kind") not in ("work", "plan"):
+            continue
+        if rc.get("level", "repo") != level or rc.get("plannable") is False:
+            continue
+        if name in proposers:
+            continue
+        if described and role_description(name, rc) is None:
+            continue
+        names.append(name)
+    return names
+
+
 def tool_strategy(tool: str, cfg: Config | None = None) -> str:
     return _strategy_name((cfg or C).tools[tool])
 
