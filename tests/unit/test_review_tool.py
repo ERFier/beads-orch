@@ -41,6 +41,8 @@ def _state(tool, tid="impl", paused=()):
     return s
 
 
+@pytest.mark.req("REQ-164")
+@pytest.mark.req("REQ-164")
 @pytest.mark.parametrize(
     ("impl", "expected"),
     [("claude-sonnet", "codex"), ("codex", "claude-opus")],
@@ -51,6 +53,7 @@ def test_review_prefers_other_family(impl, expected):
     assert pick_tool(s, DB, "rev", ROLE, avoid_family=fam) == expected
 
 
+@pytest.mark.req("REQ-164")
 def test_generic_tool_family_is_its_provider():
     rc = {"tools": ["qwen", "claude-opus"], "cross_family": True}
     s = _state("qwen")
@@ -58,6 +61,8 @@ def test_generic_tool_family_is_its_provider():
     assert pick_tool(s, DB, "rev", rc, avoid_family="qwen") == "claude-opus"
 
 
+@pytest.mark.req("REQ-164")
+@pytest.mark.req("REQ-168")
 def test_paused_other_family_falls_back_and_logs(capsys):
     s = _state("claude-sonnet", paused=("openai",))
     fam = review_avoid_family(s, DB, ROLE, "impl")
@@ -67,12 +72,14 @@ def test_paused_other_family_falls_back_and_logs(capsys):
     )
 
 
+@pytest.mark.req("REQ-168")
 def test_no_log_when_other_family_chosen(capsys):
     s = _state("claude-sonnet")
     assert kinds._select_tool(s, DB, "rev", "reviewer", ROLE, avoid_family="claude") == "codex"
     assert "outside family" not in capsys.readouterr().out
 
 
+@pytest.mark.req("REQ-164")
 def test_nothing_available_sets_open(capsys):
     s = _state("codex", paused=("openai", "anthropic"))
     assert kinds._select_tool(s, DB, "rev", "reviewer", ROLE, avoid_family="gpt") is None
@@ -92,18 +99,21 @@ def test_missing_implementer_tool_means_no_avoidance(bad):
     assert repr(s) == before
 
 
+@pytest.mark.req("REQ-164")
 def test_own_last_tool_kept_whatever_family():
     s = _state("claude-sonnet")
     s["tickets"][kinds.key(DB, "rev")] = {"session": {"tool": "claude-opus"}}
     assert pick_tool(s, DB, "rev", ROLE, avoid_family="claude") == "claude-opus"
 
 
+@pytest.mark.req("REQ-164")
 def test_own_last_tool_paused_switches_family():
     s = _state("codex", paused=("anthropic",))
     s["tickets"][kinds.key(DB, "rev")] = {"session": {"tool": "claude-opus"}}
     assert pick_tool(s, DB, "rev", ROLE, avoid_family="claude") == "codex"
 
 
+@pytest.mark.req("REQ-164")
 def test_role_without_cross_family_is_plain_choose_tool():
     rc = {"tools": ["claude-opus", "codex"]}
     s = _state("claude-sonnet")
@@ -116,6 +126,115 @@ def test_role_without_cross_family_is_plain_choose_tool():
     assert pick_tool(s, DB, "rev", rc) == "claude-opus"
 
 
+@pytest.mark.req("REQ-164")
 def test_unlisted_tool_skipped_when_avoiding():
     assert choose_tool(["ghost", "codex"], frozenset(), avoid_family="gpt") == "ghost"
     assert choose_tool(["ghost", "claude-opus"], frozenset(), avoid_family="gpt") == "claude-opus"
+
+
+@pytest.mark.req("REQ-164")
+@pytest.mark.parametrize("bad", [7, "gone", {"x": 1}, None, ["codex"]])
+def test_req164_b_forged_session_tool_gives_todays_choice_and_creates_nothing(bad):
+    s = _state("codex")
+    s["tickets"][kinds.key(DB, "impl")]["session"]["tool"] = bad
+    before = repr(s)
+    assert review_avoid_family(s, DB, ROLE, "impl") is None
+    assert pick_tool(s, DB, "rev", ROLE) == choose_tool(ROLE["tools"], frozenset())
+    assert repr(s) == before
+
+
+@pytest.mark.req("REQ-164")
+@pytest.mark.parametrize("tickets", [None, 7, ["x"], {"r:impl": 7}, {"r:impl": {"session": 7}}])
+def test_req164_b_malformed_tickets_or_session_container_does_not_raise(tickets):
+    s = {"paused": {}, "tickets": tickets}
+    before = repr(s)
+    assert review_avoid_family(s, DB, ROLE, "impl") is None
+    assert pick_tool(s, DB, "rev", ROLE) == "claude-opus"
+    assert repr(s) == before
+    assert "tickets" in s and list(s) == ["paused", "tickets"]
+
+
+@pytest.mark.req("REQ-164")
+def test_req164_b_missing_state_creates_no_tickets_key():
+    s = {}
+    assert review_avoid_family(s, DB, ROLE, "impl") is None
+    assert pick_tool(s, DB, "rev", ROLE) == "claude-opus"
+    assert s == {}
+
+
+@pytest.mark.req("REQ-164")
+def test_req164_c_ticket_text_label_and_result_are_no_input():
+    """The only arguments are state, role and ids: text, labels and a result never reach the choice."""
+    import inspect
+
+    for fn in (review_avoid_family, pick_tool, kinds._select_tool, choose_tool):
+        params = set(inspect.signature(fn).parameters)
+        assert not params & {"issue", "i", "labels", "text", "res", "result", "description"}
+    s = _state("claude-sonnet")
+    s["tickets"][kinds.key(DB, "impl")]["review"] = "review with qwen"
+    s["tickets"][kinds.key(DB, "impl")]["labels"] = ["family:gpt"]
+    s["tickets"][kinds.key(DB, "impl")]["result"] = {"tool": "qwen"}
+    s["notes"] = "review with qwen"
+    plain = _state("claude-sonnet")
+    fam = review_avoid_family(s, DB, ROLE, "impl")
+    assert fam == review_avoid_family(plain, DB, ROLE, "impl") == "claude"
+    assert pick_tool(s, DB, "rev", ROLE, avoid_family=fam) == "codex"
+
+
+@pytest.mark.req("REQ-164")
+@pytest.mark.parametrize("forged", ["qwen", "claude-sonnet", "ghost", "--all"])
+def test_req164_c_forged_tool_outside_the_list_is_never_returned(forged):
+    s = _state("codex", paused=("anthropic",))
+    s["tickets"][kinds.key(DB, "rev")] = {"session": {"tool": forged}}
+    for fam in (None, "gpt", "claude", "qwen", "nothing"):
+        got = pick_tool(s, DB, "rev", ROLE, avoid_family=fam)
+        assert got in ROLE["tools"]
+    s = _state("codex")
+    s["tickets"][kinds.key(DB, "rev")] = {"session": {"tool": forged}}
+    assert pick_tool(s, DB, "rev", ROLE, avoid_family="gpt") == "claude-opus"
+    # avoid_family only reorders: a family no listed tool has adds no candidate
+    assert pick_tool(s, DB, "rev", ROLE, avoid_family="qwen") == "claude-opus"
+
+
+@pytest.mark.req("REQ-164")
+def test_req164_f_all_providers_paused_opens_and_never_holds(monkeypatch):
+    calls = []
+    monkeypatch.setattr(kinds, "set_status", lambda *a: calls.append(a))
+    holds = []
+    monkeypatch.setattr(kinds, "needs_human", lambda *a, **k: holds.append(a), raising=False)
+    s = _state("claude-sonnet", paused=("openai", "anthropic"))
+    fam = review_avoid_family(s, DB, ROLE, "impl")
+    assert kinds._select_tool(s, DB, "rev", "reviewer", ROLE, avoid_family=fam) is None
+    assert calls == [(DB, "rev", "open")] and holds == []
+
+
+@pytest.mark.req("REQ-164")
+def test_req164_g_effective_family_chain():
+    from beads_orch import strategies
+
+    cfg = type("Cfg", (), {"tools": {"a": {}, "p": {"provider": "prov"}, "f": {"family": "fam"}}})()
+    assert strategies.effective_family("not-a-tool", cfg) == "not-a-tool"
+    assert strategies.effective_family("f", cfg) == "fam"
+    assert strategies.effective_family("p", cfg) == "prov"
+    assert strategies.effective_family("a", cfg) == "a"  # no family, no provider, no strategy
+
+
+@pytest.mark.req("REQ-164")
+@pytest.mark.parametrize("name", ["", "ghost", "../x", "--all", "7"])
+def test_req164_g_unknown_name_is_returned_unchanged(name):
+    from beads_orch import strategies
+
+    assert strategies.effective_family(name) == name
+
+
+@pytest.mark.req("REQ-168")
+def test_req168_a_one_fallback_line_per_run(capsys):
+    s = _state("claude-sonnet", paused=("openai",))
+    for _ in range(2):
+        fam = review_avoid_family(s, DB, ROLE, "impl")
+        kinds._select_tool(s, DB, "rev", "reviewer", ROLE, avoid_family=fam)
+    out = capsys.readouterr().out
+    assert (
+        out.count("rev: no reviewer tool outside family claude available, using claude-opus") == 2
+    )
+    assert out.count("outside family") == 2  # once per call, never doubled within one
