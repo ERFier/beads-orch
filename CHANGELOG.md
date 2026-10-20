@@ -6,6 +6,14 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.18.0] - 2026-10-20
+
+### Added
+
+- A review role with `cross_family = true` prefers a reviewer of another model family than the implementer, orch notes the reviewing tool on the review ticket, and the ticket's merge commit carries a `Reviewed-by:` trailer from that tool's `[tools.<t>] coauthor`, which is now validated (a string without control characters or line breaks).
+- The planner and replanner prompts now list the workspace's configured roles through the new placeholder `$ROLES`, built from the new role keys `description` and `plannable`, and `orch doctor` warns about plannable roles without a description (`role-catalog`) and escalations that only retry (`role-escalation`); `[tools.<t>] coauthor` is now validated and must be a string without control characters or line breaks.
+
+
 ## [0.17.0] - 2026-10-20
 
 ### Added
