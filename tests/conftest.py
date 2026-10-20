@@ -429,6 +429,12 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         default=False,
         help="print one line per REQ id with the number of selected tests (not a gate)",
     )
+    parser.addoption(
+        "--orch-affected",
+        action="store_true",
+        default=False,
+        help="keep the unit tier and the integration/e2e modules affected by ORCH_GATE_CHANGED",
+    )
 
 
 @pytest.hookimpl(tryfirst=True)
@@ -441,6 +447,29 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         for rid in req_ids(getattr(item, "originalname", None) or item.name):
             if rid not in have:
                 item.add_marker(pytest.mark.req(rid))
+    if config.getoption("--orch-affected"):
+        _deselect_unaffected(config, items)
+
+
+def _deselect_unaffected(config: pytest.Config, items: list[pytest.Item]) -> None:
+    from tests.affected import selection
+
+    root = TESTS.parent
+    keep = selection(os.environ, root)
+    if keep is None:
+        return
+    kept, removed = [], []
+    for item in items:
+        path = Path(str(item.path)).resolve()
+        rel = path.relative_to(root) if path.is_relative_to(root) else path
+        tier = tier_of(path)
+        if tier in (None, "unit") or rel in keep:
+            kept.append(item)
+        else:
+            removed.append(item)
+    if removed:
+        config.hook.pytest_deselected(items=removed)
+        items[:] = kept
 
 
 def pytest_terminal_summary(terminalreporter, exitstatus, config) -> None:

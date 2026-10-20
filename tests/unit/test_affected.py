@@ -1,0 +1,208 @@
+"""`--orch-affected` selection (ADR-0028, Decision 8) and REQ-175 (a)-(e)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from tests import conftest
+from tests.affected import changed_paths, select_affected, selection
+
+SRC_JOURNAL = "src/beads_orch/journal.py"
+
+
+def _tree(root: Path) -> None:
+    files = {
+        "src/beads_orch/journal.py": "",
+        "tests/integration/test_a.py": "from beads_orch import journal\n",
+        "tests/integration/test_b.py": "import beads_orch.journal\n",
+        "tests/integration/test_c.py": "from beads_orch.journal import x\n",
+        "tests/integration/test_other.py": "import json\nfrom beads_orch import util\n",
+        "tests/e2e/test_e.py": "import beads_orch.journal as j\n",
+        "tests/e2e/test_all.py": "import beads_orch\n",
+        "tests/e2e/test_star.py": "from beads_orch import *\n",
+        "tests/e2e/test_dep.py": "from tests.e2e import test_e\n",
+        "tests/e2e/test_dep2.py": "from tests.e2e.test_e import y\n",
+        "tests/e2e/test_rel.py": "from . import test_e\n",
+        "tests/e2e/test_rel2.py": "from .test_e import y\nfrom .. import z\n",
+        "tests/e2e/test_bad.py": "def (:\n",
+        "tests/unit/test_u.py": "",
+    }
+    for name, text in files.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+
+def _names(result: frozenset[Path] | None) -> set[str]:
+    assert result is not None
+    return {p.as_posix() for p in result}
+
+
+def test_changed_source_selects_direct_importers(tmp_path):
+    _tree(tmp_path)
+    got = _names(select_affected([SRC_JOURNAL], tmp_path))
+    assert got == {
+        "tests/integration/test_a.py",
+        "tests/integration/test_b.py",
+        "tests/integration/test_c.py",
+        "tests/e2e/test_e.py",
+        "tests/e2e/test_all.py",
+        "tests/e2e/test_star.py",
+        "tests/e2e/test_bad.py",
+    }
+    assert "tests/integration/test_other.py" not in got
+
+
+def test_changed_test_module_selects_itself_and_importers(tmp_path):
+    _tree(tmp_path)
+    got = _names(select_affected(["tests/e2e/test_e.py"], tmp_path))
+    assert got == {
+        "tests/e2e/test_e.py",
+        "tests/e2e/test_dep.py",
+        "tests/e2e/test_dep2.py",
+        "tests/e2e/test_rel.py",
+        "tests/e2e/test_rel2.py",
+        "tests/e2e/test_bad.py",
+    }
+
+
+def test_import_beads_orch_counts_as_every_module(tmp_path):
+    _tree(tmp_path)
+    got = _names(select_affected(["src/beads_orch/util.py"], tmp_path))
+    assert {"tests/e2e/test_all.py", "tests/e2e/test_star.py"} <= got
+    assert "tests/integration/test_a.py" not in got
+    # a changed unit test is no source module: the whole-package import does not select
+    got = _names(select_affected(["tests/unit/test_u.py"], tmp_path))
+    assert got == {"tests/e2e/test_bad.py"}
+
+
+def test_missing_tier_directory_is_skipped(tmp_path):
+    (tmp_path / "tests" / "e2e").mkdir(parents=True)
+    assert select_affected([SRC_JOURNAL], tmp_path) == frozenset()
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        None,
+        [],
+        [""],
+        ["tests/conftest.py"],
+        ["tests/fakes/agent"],
+        ["tests/unit/conftest.py"],
+        ["src/beads_orch/__init__.py"],
+        ["pyproject.toml"],
+        ["../x.py"],
+        ["src/../x.py"],
+        ["/etc/x.py"],
+        ["src\\beads_orch\\x.py"],
+        ["src/beads_orch/�.py"],
+        [SRC_JOURNAL, "docs/x.md"],
+        ["src/beads_orch/x.txt"],
+    ],
+)
+@pytest.mark.req("REQ-175")
+def test_req175_everything_selected(tmp_path, changed):
+    _tree(tmp_path)
+    assert select_affected(changed, tmp_path) is None
+
+
+def test_changed_paths_values(tmp_path):
+    assert changed_paths({}) is None
+    assert changed_paths({"ORCH_GATE_CHANGED": str(tmp_path / "missing")}) is None
+    star = tmp_path / "star"
+    star.write_bytes(b"*\0")
+    assert changed_paths({"ORCH_GATE_CHANGED": str(star)}) is None
+    ok = tmp_path / "ok"
+    ok.write_bytes(b"a.py\0b.py\0")
+    assert changed_paths({"ORCH_GATE_CHANGED": str(ok)}) == ["a.py", "b.py"]
+    empty = tmp_path / "empty"
+    empty.write_bytes(b"")
+    assert changed_paths({"ORCH_GATE_CHANGED": str(empty)}) == []
+    bad = tmp_path / "bad"
+    bad.write_bytes(b"a\xff.py\0")
+    assert select_affected(changed_paths({"ORCH_GATE_CHANGED": str(bad)}), tmp_path) is None
+
+
+@pytest.mark.req("REQ-175")
+def test_req175_changed_module_is_never_executed(tmp_path):
+    _tree(tmp_path)
+    marker = tmp_path / "marker"
+    (tmp_path / "src/beads_orch/journal.py").write_text(f"open({str(marker)!r}, 'w').close()\n")
+    (tmp_path / "tests/e2e/test_e.py").write_text(
+        f"open({str(marker)!r}, 'w').close()\nimport beads_orch.journal\n"
+    )
+    select_affected([SRC_JOURNAL, "tests/e2e/test_e.py"], tmp_path)
+    assert not marker.exists()
+
+
+@pytest.mark.req("REQ-175")
+def test_req175_syntax_error_module_is_kept(tmp_path):
+    _tree(tmp_path)
+    assert "tests/e2e/test_bad.py" in _names(select_affected([SRC_JOURNAL], tmp_path))
+
+
+@pytest.mark.req("REQ-175")
+def test_req175_deterministic(tmp_path):
+    _tree(tmp_path)
+    changed = [SRC_JOURNAL, "tests/e2e/test_e.py"]
+    assert select_affected(changed, tmp_path) == select_affected(list(changed), tmp_path)
+
+
+@pytest.mark.req("REQ-175")
+@pytest.mark.parametrize("scope", [None, "full", "attempt", "Integration"])
+def test_req175_scope_other_than_integration_selects_everything(tmp_path, scope):
+    _tree(tmp_path)
+    changed = tmp_path / "changed"
+    changed.write_bytes(SRC_JOURNAL.encode() + b"\0")
+    env = {"ORCH_GATE_CHANGED": str(changed)}
+    if scope:
+        env["ORCH_GATE_SCOPE"] = scope
+    assert selection(env, tmp_path) is None
+    env["ORCH_GATE_SCOPE"] = "integration"
+    assert selection(env, tmp_path) is not None
+
+
+class _Hook:
+    def __init__(self):
+        self.items = []
+
+    def pytest_deselected(self, items):
+        self.items.extend(items)
+
+
+class _Item:
+    def __init__(self, path):
+        self.path = path
+
+
+class _Config:
+    def __init__(self):
+        self.hook = _Hook()
+
+
+def test_hook_helper_deselects_only_unaffected_integration_and_e2e(tmp_path, monkeypatch):
+    root = conftest.TESTS.parent
+    changed = tmp_path / "changed"
+    changed.write_bytes(b"src/beads_orch/journal.py\0")
+    monkeypatch.setenv("ORCH_GATE_CHANGED", str(changed))
+    monkeypatch.setenv("ORCH_GATE_SCOPE", "integration")
+    unit = _Item(conftest.TESTS / "unit" / "test_affected.py")
+    outside = _Item(root / "tools" / "x.py")
+    foreign = _Item(tmp_path / "t.py")
+    integ = [_Item(p) for p in sorted((conftest.TESTS / "integration").glob("test_*.py"))]
+    items = [unit, outside, foreign, *integ]
+    config = _Config()
+    conftest._deselect_unaffected(config, items)
+    assert unit in items and outside in items and foreign in items
+    removed = config.hook.items
+    assert removed and all(i in integ for i in removed)
+    assert len(removed) + len([i for i in integ if i in items]) == len(integ)
+
+    monkeypatch.setenv("ORCH_GATE_SCOPE", "full")
+    items2 = [unit, *integ]
+    config2 = _Config()
+    conftest._deselect_unaffected(config2, items2)
+    assert items2 == [unit, *integ] and not config2.hook.items
