@@ -500,6 +500,18 @@ def _deselect_unaffected(config: pytest.Config, items: list[pytest.Item]) -> Non
     if removed:
         config.hook.pytest_deselected(items=removed)
         items[:] = kept
+        config._orch_affected_removed = True
+
+
+def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
+    """An affected selection with nothing left to run (e.g. no serial test) is a pass, not exit 5."""
+    config = session.config
+    if (
+        exitstatus == pytest.ExitCode.NO_TESTS_COLLECTED
+        and config.getoption("--orch-affected", default=False)
+        and getattr(config, "_orch_affected_removed", False)
+    ):
+        session.exitstatus = pytest.ExitCode.OK
 
 
 def pytest_terminal_summary(terminalreporter, exitstatus, config) -> None:
