@@ -548,6 +548,20 @@ def _num(v: object) -> bool:
     return isinstance(v, int | float) and not isinstance(v, bool)
 
 
+def _fin(v: object) -> bool:
+    """True for a real number whose float value is finite (huge ints included, no raise)."""
+    if not _num(v):
+        return False
+    try:
+        return math.isfinite(float(v))  # type: ignore[arg-type]
+    except OverflowError:
+        return False
+
+
+def _finite_or_none(v: float | None) -> float | None:
+    return v if v is not None and _fin(v) else None
+
+
 def summarize(lines: list[dict], key: Callable[[dict], str | None], *, gates: bool) -> list[dict]:
     """Aggregate journal lines into one row per `key(line)`, sorted by first start."""
     rows: dict[str, dict] = {}
@@ -599,6 +613,13 @@ def summarize(lines: list[dict], key: Callable[[dict], str | None], *, gates: bo
     return sorted(rows.values(), key=lambda r: (r["first"] is None, r["first"] or "", r["name"]))
 
 
+def _median(times: list[float]) -> float | None:
+    try:
+        return statistics.median(times) if times else None
+    except OverflowError:
+        return None
+
+
 def scope_rows(lines: list[dict]) -> list[dict]:
     """One row per gate scope in `SCOPES` order: gates, reused, total and median seconds."""
     acc: dict[str, dict] = {}
@@ -613,7 +634,7 @@ def scope_rows(lines: list[dict]) -> list[dict]:
         dur = ln.get("duration_s")
         reused = ln.get("outcome") == "reused"
         r["reused"] += reused
-        if _num(dur) and math.isfinite(dur):
+        if _fin(dur):
             r["gate_s"] += dur
             if not reused:
                 r["times"].append(dur)
@@ -622,8 +643,8 @@ def scope_rows(lines: list[dict]) -> list[dict]:
             "scope": s,
             "gates": acc[s]["gates"],
             "reused": acc[s]["reused"],
-            "gate_s": acc[s]["gate_s"],
-            "median_s": statistics.median(acc[s]["times"]) if acc[s]["times"] else None,
+            "gate_s": _finite_or_none(acc[s]["gate_s"]),
+            "median_s": _finite_or_none(_median(acc[s]["times"])),
         }
         for s in SCOPES
         if s in acc
@@ -639,7 +660,7 @@ def _entries(tests: object, key: str, width: int) -> list[tuple]:
         if not isinstance(e, list | tuple) or len(e) < width:
             continue
         name, secs = e[0], e[1]
-        if not isinstance(name, str) or not _num(secs) or not math.isfinite(secs) or secs < 0:
+        if not isinstance(name, str) or not _fin(secs) or secs < 0:
             continue
         if width == 3:
             count = e[2]
@@ -656,7 +677,7 @@ def _ranked_rows(
 ) -> list[dict]:
     rows = []
     for name, secs in samples.items():
-        row = {label: name, "mean": sum(secs) / len(secs)}
+        row = {label: name, "mean": sum(x / len(secs) for x in secs)}
         if label == "test":
             row["max"] = max(secs)
         else:
@@ -692,8 +713,7 @@ def test_tables(
             ln.get("stage") == "merge"
             and gate_scope(ln) == "full"
             and ln.get("outcome") == "passed"
-            and _num(dur)
-            and math.isfinite(dur)
+            and _fin(dur)
         ):
             name = change(ln) if change else ln.get("ticket")
             if isinstance(name, str):
@@ -706,8 +726,8 @@ def test_tables(
         {
             "change": n,
             "gates": len(t["times"]),
-            "median_s": statistics.median(t["times"]),
-            "first": "-" if t["first"] is None else f"{t['first'].astimezone():%Y-%m-%d}",
+            "median_s": _finite_or_none(_median(t["times"])),
+            "first": _local_date(t["first"]),
             "_at": t["first"],
         }
         for n, t in trend.items()
@@ -723,6 +743,15 @@ def test_tables(
         "groups": _ranked_rows(samples["groups"], counts["groups"], "group", None),
         "trend": rows,
     }
+
+
+def _local_date(when: datetime | None) -> str:
+    if when is None:
+        return "-"
+    try:
+        return f"{when.astimezone():%Y-%m-%d}"
+    except (OverflowError, ValueError, OSError):
+        return "-"
 
 
 def _parse_time(v: object) -> datetime | None:

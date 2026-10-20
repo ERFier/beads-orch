@@ -180,3 +180,28 @@ def test_cli_csv_unwritable(run, tmp_path):
     with pytest.raises(SystemExit) as ei:
         run([tg("2026-10-17T12:00:00+00:00", data)], csv=blocker / "sub")
     assert ei.value.code == 1
+
+
+def test_huge_and_overflowing_values_never_raise(run):
+    big = 10**400
+    lines = [
+        tg("2026-10-17T12:00:00+00:00", {"slowest": [["a", big]], "files": [["f", big, 1]]}),
+        g(dur=big, scope="full"),
+        g("0001-01-01T00:00:00+05:00", 5, scope="full"),
+        g("9999-12-31T23:59:59-12:00", 5, scope="full", ticket="b.1"),
+    ]
+    assert journal.scope_rows(lines)[0]["gates"] == 4
+    t = journal.test_tables(lines)
+    assert t["tests"] == [] and t["files"] == []
+    assert [r["change"] for r in t["trend"]] == ["a.1", "b.1"]
+    run(lines)
+
+
+def test_infinite_sums_and_medians_are_dashes(run, tmp_path):
+    lines = [g(dur=1e308, scope="full"), g(dur=1e308, scope="full")]
+    row = journal.scope_rows(lines)[0]
+    assert row["gate_s"] is None and row["median_s"] is None
+    assert journal.test_tables(lines)["trend"][0]["median_s"] is None
+    out = run(lines, csv=tmp_path)
+    assert "-" in out
+    assert (tmp_path / "metrics-trend.csv").exists()
