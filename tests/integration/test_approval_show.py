@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 REPO = "csaf-toolkit"
 DECISION = (
     "score 55/40; rules: adr-dir:docs/adr; top: contract-files 25, diff-size 18, review-rounds 10"
@@ -161,9 +163,10 @@ def test_approved_ticket_in_status_and_pending(workspace):
     ]
 
 
-def test_approved_change_epic_in_status(workspace):
+@pytest.mark.parametrize("labels", ["ready-to-merge", "ready-to-merge,needs-human"])
+def test_approved_change_epic_in_status(workspace, labels):
     ws = workspace()
-    epic = ws.bd(REPO, "create", "x", "-t", "epic", "-l", "ready-to-merge")["id"]
+    epic = ws.bd(REPO, "create", "x", "-t", "epic", "-l", labels)["id"]
     _write(
         ws,
         {

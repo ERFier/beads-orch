@@ -439,15 +439,13 @@ def _changes_lines(s: dict, open_by_db: dict[str, list[dict]] | None = None) -> 
         elif rec.get("blocked"):
             parts.append(f"held — {rec['blocked']}")
         elif rec.get("change_merge") == "pending":
-            if human:
+            ap = approval_of(s, db, epic) if ready else None
+            if ap:
+                parts.append(_approved_text(ap))
+            elif human:
                 parts.append("held — needs human")
             elif ready:
-                ap = approval_of(s, db, epic)
-                parts.append(
-                    _approved_text(ap)
-                    if ap
-                    else f"waiting for approval → orch approve {one_line(epic, 80)}"
-                )
+                parts.append(f"waiting for approval → orch approve {one_line(epic, 80)}")
         name = PurePosixPath(k.split(":", 1)[1]).name
         branch = rec.get("integration_branch") or integration_branch(k)
         text = "; ".join(parts)
