@@ -199,11 +199,107 @@ def test_pause_entries_bad_step_is_zero(step):
     assert state_mod.pause_entries(s, _NOW)["p"]["step"] == 0
 
 
-def test_pause_entries_valid_and_normalised():
-    s = {"paused": {"p": _future(step=3, detail=5, notified=True)}}
+@pytest.mark.parametrize("by,since", [("operator", "2026-10-12T12:00:00Z"), (5, None)])
+def test_pause_entries_valid_and_normalised(by, since):
+    s = {"paused": {"p": _future(step=3, detail=5, notified=True, by=by, since=since)}}
     e = state_mod.pause_entries(s, _NOW)["p"]
     assert e["active"] is True and e["step"] == 3 and e["detail"] == ""
     assert e["cls"] == "quota" and e["notified"] is True and e["expired"] is False
+    assert e["by"] == (by if isinstance(by, str) else "")
+    assert e["since"] == (since if isinstance(since, str) else "")
+
+
+@pytest.mark.parametrize(
+    "raw,active,expired,logged",
+    [
+        ({"cls": "manual", "until": None}, True, False, False),
+        ({"cls": "manual", "until": None, "expired": True}, False, True, False),
+        ({"cls": "quota", "until": None}, False, True, True),
+        (
+            {"cls": "manual", "until": (_NOW + timedelta(days=9)).isoformat()},
+            False,
+            True,
+            True,
+        ),
+    ],
+)
+def test_pause_entries_manual_open_end(raw, active, expired, logged, monkeypatch):
+    monkeypatch.setattr(state_mod, "_MALFORMED", set())
+    messages = []
+    monkeypatch.setattr(state_mod, "log", messages.append)
+    for _ in range(2):
+        entry = state_mod.pause_entries({"paused": {"p": raw}}, _NOW)["p"]
+        assert entry["active"] is active
+        assert entry["expired"] is expired
+        if raw["until"] is None:
+            assert entry["until"] is None
+    assert messages == (
+        ["state: malformed pause entry for p; treated as expired"] if logged else []
+    )
+
+
+@pytest.mark.parametrize(
+    "for_,until,expected",
+    [
+        (None, None, None),
+        ("90m", None, _NOW + timedelta(minutes=90)),
+        ("2h", None, _NOW + timedelta(hours=2)),
+        ("1d", None, _NOW + timedelta(days=1)),
+        (None, "09:00", _NOW + timedelta(hours=2)),
+        (None, "06:00", _NOW + timedelta(hours=23)),
+        (None, "2026-10-13T09:00", _NOW + timedelta(days=1, hours=2)),
+        *[
+            (value, None, f"--for must be <n>m, <n>h or <n>d with n >= 1, got {value!r}")
+            for value in ("0h", "2", "1.5h", "-1d")
+        ],
+        *[
+            (
+                None,
+                value,
+                f"--until must be HH:MM or YYYY-MM-DDTHH:MM (local time), got {value!r}",
+            )
+            for value in ("25:00", "2026-02-30T10:00")
+        ],
+        (None, "2026-10-12T06:00", "the end 2026-10-12 06:00 (local) is in the past"),
+        (
+            None,
+            "2026-10-21T07:00",
+            "the end 2026-10-21 07:00 (local) is beyond the pause horizon of 8 days",
+        ),
+    ],
+)
+def test_pause_end(for_, until, expected, monkeypatch):
+    if not hasattr(time, "tzset"):
+        pytest.skip("setting the local time zone needs time.tzset")
+    with monkeypatch.context() as local_zone:
+        local_zone.setenv("TZ", "EST5")
+        time.tzset()
+        try:
+            if isinstance(expected, str):
+                with pytest.raises(ValueError) as error:
+                    state_mod.pause_end(for_, until, _NOW)
+                assert str(error.value) == expected
+            else:
+                end = state_mod.pause_end(for_, until, _NOW)
+                assert end == expected
+                if end is not None:
+                    assert end.tzinfo is UTC
+        finally:
+            local_zone.undo()
+            time.tzset()
+
+
+@pytest.mark.parametrize(
+    "text,expected", [(" \x1b\x07\r\n\u202e" + "a" * 300, "a" * 200), (None, "")]
+)
+def test_req187_clean_reason(text, expected):
+    assert state_mod.clean_reason(text) == expected
+
+
+def test_until_text_open_end():
+    from beads_orch.loop import _until_text
+
+    assert _until_text(None) == "orch unpause"
 
 
 def test_pause_entries_past_and_expired_inactive():
