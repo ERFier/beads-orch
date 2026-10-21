@@ -217,6 +217,7 @@ def _dp(**kw):
         (_dp(since="garbage"), None),
         (_dp(since="2026-10-12T10:00:00"), None),
         (_dp(until="garbage"), None),
+        (_dp(until=5), None),
         (_dp(until="2026-10-12T14:00:00"), None),
         (_dp(until="9999-12-31T00:00:00+00:00"), None),
         ({k: v for k, v in _dp().items() if k != "since"}, None),
@@ -324,6 +325,22 @@ def test_pause_entries_manual_open_end(raw, active, expired, logged, monkeypatch
             None,
             "2026-10-21T07:00",
             "the end 2026-10-21 07:00 (local) is beyond the pause horizon of 8 days",
+        ),
+        (
+            None,
+            "2020-01-01T00:00",
+            "the end 2020-01-01 00:00 (local) is in the past",
+        ),
+        (
+            None,
+            "2099-01-01T00:00",
+            "the end 2099-01-01 00:00 (local) is beyond the pause horizon of 8 days",
+        ),
+        (
+            "9d",
+            None,
+            f"the end {(_NOW + timedelta(days=9, hours=-5)):%Y-%m-%d %H:%M} "
+            "(local) is beyond the pause horizon of 8 days",
         ),
         (
             "99999d",
