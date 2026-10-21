@@ -5,6 +5,8 @@ In-process on real temporary repositories with the fake `bd`, driving `_merge_pe
 
 from __future__ import annotations
 
+import subprocess
+
 import pytest
 
 from beads_orch import approval, gitops, loop
@@ -13,6 +15,7 @@ from beads_orch.config import C
 from tests.integration.test_approval_merge_head import side_commit
 from tests.integration.test_req_approval_head import (  # noqa: F401
     DB,
+    _change,
     _commit_on_branch,
     _ticket,
     env,
@@ -100,3 +103,96 @@ def test_approved_proposal_under_a_pipeline_hold_merges(run, monkeypatch):
 def test_approved_merge_without_the_tip_is_a_value_error(run):
     with pytest.raises(ValueError):
         gitops.do_merge(DB, run.tid, run.s, approved=True)
+
+
+def test_req185_a_member_merge_after_the_approval_voids_an_epic_approval(env, monkeypatch, capsys):  # noqa: F811
+    C.repos[DB]["require_approval"] = True
+    notes = []
+    monkeypatch.setattr(loop, "notify", lambda *a, **k: notes.append(a))
+    eid, branch, tip = _change(env)
+    label_add(DB, eid, "ready-to-merge")
+    env.s["approvals"] = {f"{DB}:{eid}": {"by": BY, "at": "2026-10-21T00:00:00Z", "tip": tip}}
+    side_commit(env.repo, branch, "member")
+    before = g(env.repo, "rev-parse", "develop")
+    loop._merge_pending_ready(env.s)
+    out = capsys.readouterr().out
+    assert g(env.repo, "rev-parse", "develop") == before and env.merges == []
+    assert f"{eid}: approval void, the branch moved after the approval;" in out
+    assert env.s["approvals"] == {}
+    assert "ready-to-merge" in (gitops.issue(DB, eid).get("labels") or [])
+    assert [n[1] for n in notes] == ["Approval void"]
+
+
+def test_req185_b_rebound_tip_ignores_a_head_that_is_not_a_base_merge_on_the_tip(run):
+    other = g(run.repo, "rev-parse", "develop")
+    tree = g(run.repo, "rev-parse", run.tip + "^{tree}")
+    crafted = g(run.repo, "commit-tree", tree, "-p", other, "-p", run.tip, "-m", "crafted")
+    g(run.repo, "update-ref", "refs/heads/feature/t", crafted)
+    i = gitops.issue(DB, run.tid)
+    assert gitops.rebound_tip(DB, run.tid, i, run.s, run.tip) == run.tip
+    g(run.repo, "branch", "-D", "feature/t")
+    assert gitops.rebound_tip(DB, run.tid, i, run.s, run.tip) == run.tip
+
+
+def test_req185_c_stale_and_foreign_entries_are_removed_with_log_lines(run):
+    closed = run.ws.bd(DB, "create", "Done", "-t", "task", "-l", "role:impl-simple")["id"]
+    label_add(DB, closed, "ready-to-merge")
+    run.ws.bd(DB, "close", closed)
+    entry = {"by": BY, "at": "2026-10-21T00:00:00Z", "tip": run.tip}
+    run.s["approvals"].update({f"{DB}:{closed}": dict(entry), "x": dict(entry), "other:1": entry})
+    out = run.pass_()
+    assert f"{closed}: approval removed, no longer ready to merge" in out
+    assert "approvals: removed entry x (unknown repo)" in out
+    assert "approvals: removed entry other:1 (unknown repo)" in out
+    assert run.s["approvals"] == {} and len(run.merges) == 1
+    run.s["approvals"] = []
+    assert "approvals: malformed section; cleared" in run.pass_()
+    assert run.s["approvals"] == {}
+
+
+def test_req185_d_an_entry_merges_only_its_own_unit_with_one_gate(run):
+    other, _ = _ticket(run, branch="feature/u")
+    label_add(DB, other, "ready-to-merge")
+    out = run.pass_()
+    assert f"{run.tid}: merged into" in out and f"{other}: merged" not in out
+    assert len(run.merges) == 1 and len(run.gates) == 1
+    assert gitops.issue(DB, other)["status"] != "closed"
+
+
+def test_req185_d_a_member_of_a_held_change_keeps_its_entry_and_does_not_merge(run):
+    run.s["specs"][f"{DB}:openspec/changes/x"] = {
+        "integration": True,
+        "integration_branch": "feature/change-x",
+        "conflict": True,
+        "tickets": {run.tid: {}},
+    }
+    run.pass_()
+    assert f"{DB}:{run.tid}" in run.s["approvals"]
+    assert run.merges == [] and run.gates == []
+
+
+@pytest.mark.parametrize("void", [False, True])
+def test_req185_f_by_is_cleaned_in_the_merged_and_void_lines(run, void):
+    by = "x\x1b]52;c;Zm9v\x07"
+    run.s["approvals"][f"{DB}:{run.tid}"]["by"] = by
+    if void:
+        side_commit(run.repo, "feature/t", "agent")
+    out = run.pass_()
+    assert ("approval void" if void else "approved by x?]52;c;Zm9v?") in out
+    assert "\x1b" not in out and "\x07" not in out
+
+
+def test_req190_b_by_never_reaches_a_subprocess_argument(run, monkeypatch, tmp_path):
+    by = "--upload-pack=touch /tmp/p"
+    run.s["approvals"][f"{DB}:{run.tid}"]["by"] = by
+    argvs, real = [], subprocess.Popen.__init__
+
+    def record(self, args, *a, **k):
+        argvs.append(args if isinstance(args, (list, tuple)) else [args])
+        real(self, args, *a, **k)
+
+    monkeypatch.setattr(subprocess.Popen, "__init__", record)
+    assert f"{run.tid}: merged into" in run.pass_()
+    assert argvs and not [
+        x for av in argvs for x in map(str, av) if by in x or "--upload-pack" in x
+    ]
