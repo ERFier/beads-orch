@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -152,3 +153,66 @@ def test_req108_c_status_survives_malformed_expedited(ws, marks):
     assert "needs-human" in out or "== " + REPO in out
     assert _digest(ws) == before
     assert ws.orch("status", check=False) == out
+
+
+def _future(hours):
+    return (datetime.now(UTC) + timedelta(hours=hours)).isoformat()
+
+
+def _local(iso):
+    return f"{datetime.fromisoformat(iso).astimezone():%Y-%m-%d %H:%M} (local)"
+
+
+def test_status_manual_pauses_and_dispatch_hold(ws):
+    until = _future(2)
+    _state(
+        ws,
+        paused={
+            "claude": {
+                "cls": "manual",
+                "until": None,
+                "by": "alice",
+                "since": "2026-10-21T08:00:00Z",
+                "detail": "",
+            },
+            "codex": {
+                "cls": "manual",
+                "until": until,
+                "by": "bob",
+                "since": "2026-10-21T09:00:00Z",
+                "detail": "rate\x1b[2J limits",
+            },
+        },
+        dispatch_pause={
+            "by": "carol",
+            "since": "2026-10-21T07:00:00Z",
+            "until": None,
+            "reason": "",
+        },
+    )
+    out = _status(ws)
+    _assert_clean(out)
+    lines = out.splitlines()
+    assert "  claude  manual  until orch unpause  set by alice since 2026-10-21T08:00:00Z" in lines
+    i = lines.index(
+        f"  codex  manual  until {_local(until)}  set by bob since 2026-10-21T09:00:00Z"
+    )
+    assert lines[i + 1] == "  rate[2J limits"
+    hold = "Dispatch paused by carol since 2026-10-21T07:00:00Z until orch unpause"
+    assert hold in lines
+    if "Tools:" in lines:
+        assert lines.index(hold) < lines.index("Tools:")
+    _state(
+        ws,
+        dispatch_pause={
+            "by": "x\x1b[2J",
+            "since": "2026-10-21T07:00:00Z",
+            "until": until,
+            "reason": "why\x1b[2J",
+        },
+    )
+    out = _status(ws)
+    _assert_clean(out)
+    assert (
+        f"Dispatch paused by x?[2J since 2026-10-21T07:00:00Z until {_local(until)}: why[2J" in out
+    )

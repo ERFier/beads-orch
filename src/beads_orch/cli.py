@@ -304,6 +304,14 @@ def cmd_answer(a):
     record_answer(q, a.answer, "human", note=a.note, general=a.general)
 
 
+def _approved_text(ap: dict) -> str:
+    """The approval line of `orch status` and `orch pending` (ADR-0030 Decision 6)."""
+    return (
+        f"approved by {one_line(ap['by'], 64)} at {one_line(ap['at'], 64)}, "
+        "merges at the next pass of orch run"
+    )
+
+
 def _summary_lines(s: dict, db: str, tid: str, entry: dict) -> list[str]:
     """The labelled summary block of one pending row (ADR-0024 Decision 7)."""
     tickets = s.get("tickets")
@@ -330,8 +338,11 @@ def cmd_pending(a):
         for x in open_issues(db):
             if not has_label(db, x, "ready-to-merge"):
                 continue
-            rows.append(f"{x['id']} ({db}): {approval.clean(x.get('title', ''))}")
+            rows.append(f"{one_line(x['id'], 80)} ({db}): {approval.clean(x.get('title', ''))}")
             entry = approval.stored(s, db, x["id"])
+            ap = approval_of(s, db, x["id"])
+            if ap:
+                rows.append("   " + _approved_text(ap))
             if entry:
                 rows.append("   " + approval.decision_text(entry))
                 rows += _summary_lines(s, db, x["id"], entry)
@@ -394,6 +405,13 @@ def cmd_notify(a):
         notify("\n\n".join(q_format(q) for q in qs), f"{len(qs)} open question(s)")
 
 
+def _local_until(until) -> str:
+    """`YYYY-MM-DD HH:MM (local)` or `orch unpause` for an open end."""
+    if until is None:
+        return "orch unpause"
+    return f"{until.astimezone():%Y-%m-%d %H:%M} (local)"
+
+
 def _changes_lines(s: dict, open_by_db: dict[str, list[dict]] | None = None) -> list[str]:
     """One line per open integration record, sorted by key (ADR-0019 Decision 6)."""
     specs = s.get("specs") or {}
@@ -421,14 +439,19 @@ def _changes_lines(s: dict, open_by_db: dict[str, list[dict]] | None = None) -> 
         elif rec.get("blocked"):
             parts.append(f"held — {rec['blocked']}")
         elif rec.get("change_merge") == "pending":
-            if human:
+            ap = approval_of(s, db, epic) if ready else None
+            if ap:
+                parts.append(_approved_text(ap))
+            elif human:
                 parts.append("held — needs human")
             elif ready:
-                parts.append(f"waiting for approval → orch approve {epic}")
+                parts.append(f"waiting for approval → orch approve {one_line(epic, 80)}")
         name = PurePosixPath(k.split(":", 1)[1]).name
         branch = rec.get("integration_branch") or integration_branch(k)
         text = "; ".join(parts)
-        lines.append(f"  {branch}  change {name} (epic {epic})" + (f": {text}" if text else ""))
+        lines.append(
+            f"  {branch}  change {name} (epic {one_line(epic, 80)})" + (f": {text}" if text else "")
+        )
     return lines
 
 
@@ -453,11 +476,15 @@ def _inflight_lines(db: str, items: list[dict], s: dict, questions: list[dict]) 
         lines += ["   In review:", *in_review]
     ready = has("ready-to-merge")
     if ready:
-        lines.append("   Ready to merge: " + ", ".join(x["id"] for x in ready))
+        lines.append("   Ready to merge: " + ", ".join(one_line(x["id"], 80) for x in ready))
         for x in ready:
             entry = approval.stored(s, db, x["id"])
             if entry and entry["human"] is True:
-                lines.append(f"     {x['id']}: {approval.decision_text(entry)}")
+                lines.append(f"     {one_line(x['id'], 80)}: {approval.decision_text(entry)}")
+        for x in ready:
+            ap = approval_of(s, db, x["id"])
+            if ap:
+                lines.append(f"     {one_line(x['id'], 80)}: {_approved_text(ap)}")
     asks = [
         f"     {one_line(q['blocks'], 80)}: {q['id']} ({q.get('answerer', '?')}) "
         f"{one_line(q.get('question'), 80)}"
@@ -484,10 +511,10 @@ def _pipeline_lines(
     open_by_db: dict[str, list[dict]],
 ) -> list[str]:
     """Pipeline, WIP and Expedited lines of `orch status`, from the loop's own filter and flow."""
-    from .loop import dispatchable
+    from .loop import _until_text, dispatchable
 
     active = {p: e for p, e in pause_entries(s, now).items() if e["active"]}
-    until = {p: e["until"].astimezone().strftime("%H:%M") for p, e in active.items()}
+    until = {p: _until_text(e["until"]) for p, e in active.items()}
     cands: list[flow.Candidate] = []
     for db, rows in ready_by_db.items():
         cands += dispatchable(
@@ -592,6 +619,13 @@ def cmd_status(a):
         for odb, otid in orphans:
             print(f"   {otid} ({odb})")
     active = [(p, e) for p, e in sorted(pause_entries(s, datetime.now(UTC)).items()) if e["active"]]
+    dp = dispatch_pause(s, datetime.now(UTC))
+    if dp is not None and dp["active"]:
+        reason = clean_reason(dp["reason"])
+        print(
+            f"Dispatch paused by {one_line(dp['by'], 64)} since {one_line(dp['since'], 32)} "
+            f"until {_local_until(dp['until'])}" + (f": {reason}" if reason else "")
+        )
     if C.tools:
         paused = {p for p, _ in active}
         print("Tools:")
@@ -610,9 +644,18 @@ def cmd_status(a):
     if active:
         print("Paused providers:")
         for provider, e in active:
+            if e["cls"] == "manual":
+                print(
+                    f"  {one_line(provider, 64)}  manual  until {_local_until(e['until'])}  "
+                    f"set by {one_line(e['by'], 64)} since {one_line(e['since'], 32)}"
+                )
+                reason = clean_reason(e["detail"])
+                if reason:
+                    print(f"  {reason}")
+                continue
             print(
-                f"  {provider}  {e['cls']}  until {e['until'].astimezone():%Y-%m-%d %H:%M} "
-                f"(local)  {e['detail']}"
+                f"  {one_line(provider, 64)}  {one_line(e['cls'], 64)}  until "
+                f"{e['until'].astimezone():%Y-%m-%d %H:%M} (local)  {clean_reason(e['detail'])}"
             )
     changes = _changes_lines(s, open_by_db)
     if changes:
