@@ -6,7 +6,7 @@ It works on two levels:
 - **System level.** A system planner, system architect and system security architect plan across repos and hand each repo a work package.
 - **Repo level.** A repo architect refines the work package. Implementers, a tester, reviewers and a security reviewer do the work. Every ticket gets its own git worktree and branch.
 
-Finished work is merged only after `orch approve` (the default), and `orch` never pushes.
+Finished work is merged only after approval (the default), and `orch` never pushes. `orch approve` records approval for the current branch tip and exits; `orch run` merges approved tickets and change epics at its next pass. A commit after approval voids it.
 
 Per repo, `require_approval` takes three values: `true` (every merge waits for `orch approve`), `false` (merge after review) and `"policy"` (rules and a risk score decide per merge; risky ones wait, with the score in `orch status`, `orch pending` and the notification, and an optional `summary` role writes a review summary). See [Merge approval](docs/extending.md#merge-approval-repos-db-require_approval-reposdbapproval).
 
@@ -57,7 +57,8 @@ orch plan --repo my-app --spec specs/003-export  # plan a Spec Kit feature folde
 orch run                                        # loop: polls every poll_s seconds when nothing is ready
 orch run --once                                 # one pass: stops instead of polling (tests, manual runs)
 orch questions / orch answer <id> A [--note ...] [--general]
-orch pending / orch approve <id> [<id> ...]
+orch pending / orch approve <id> [<id> ...]    # record approval; orch run merges at its next pass
+orch pause <provider> [--for <duration> | --until <time>] | --all [--for <duration> | --until <time>]
 orch notify                                     # send a notification for open human questions
 orch status                                     # includes a "Tools:" block (tool, agent, provider, family, model) and a "Paused providers:" block while a provider is paused
 orch unpause [<provider>]                       # end a provider pause early (all providers without a name)
@@ -88,7 +89,7 @@ Each agent run and gate is appended to `<data_dir>/runs.jsonl`, the run journal 
 
 `orch run` keeps polling every `poll_s` seconds (`[general]`) when no ticket is ready; `orch run --once` stops at that point instead, which the test suite and a single manual pass use.  The loop, not a model, runs the gates, commits and merges; see [A ticket's life](docs/architecture.md#a-tickets-life).
 
-When a coding agent hits a usage limit or a network failure, `orch` pauses that agent's provider without counting an attempt; its tickets stay `open` and wait, while other providers and merges continue.  `orch status` lists active pauses under `Paused providers:` (provider, class, local end time, detail) and `orch unpause [<provider>]` ends them early.  See [Provider pauses](docs/architecture.md#provider-pauses).
+When a coding agent hits a usage limit or a network failure, `orch` pauses that agent's provider without counting an attempt; its tickets stay `open` and wait, while other providers and merges continue. `orch pause <provider>` sets a manual provider pause, and `orch pause --all` holds every new ticket and agent run until its end or `orch unpause`. `orch status` and `orch pending` show approvals and pauses; `orch unpause [<provider>]` ends pauses early. See [Provider pauses](docs/architecture.md#provider-pauses).
 
 Agents call back with `orch ask` (a question that blocks their ticket) and `orch backlog` (an out-of-scope finding, linked with `discovered-from`).
 
