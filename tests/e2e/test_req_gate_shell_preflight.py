@@ -75,13 +75,11 @@ def test_req33_a_missing_gate_shell_exits_2_for_run_and_approve(workspace, tmp_p
     ws = workspace()
     missing = str(tmp_path / "missing-shell")
     _set_gate_shell(ws, [missing, "-lc"])
-    tid = _ticket(ws, "TEST: true")
+    _ticket(ws, "TEST: true")
     before = ws.issues("csaf-toolkit")
     r_run = _orch(ws, "run", "--once")
-    r_approve = _orch(ws, "approve", tid)
-    for r in (r_run, r_approve):
-        assert r.returncode == 2, r.stdout + r.stderr
-        assert missing in r.stdout + r.stderr
+    assert r_run.returncode == 2, r_run.stdout + r_run.stderr
+    assert missing in r_run.stdout + r_run.stderr
     assert ws.issues("csaf-toolkit") == before
 
 

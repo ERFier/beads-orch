@@ -81,11 +81,15 @@ orch SHALL store pauses in its state file with provider, class, end time and det
 - **THEN** orch logs the error and the pause still takes effect
 
 ### Requirement: A human can end a pause early
-`orch unpause <provider>` SHALL end that provider's pause, and `orch unpause` without an argument SHALL end all pauses. It SHALL report what it ended and exit 0 when nothing was paused. It SHALL be refused inside an agent run like the other dispatcher commands, and it SHALL NOT lose concurrent state changes of a running loop.
+`orch unpause <provider>` SHALL end that provider's pause of any class, manual included, and `orch unpause` without an argument SHALL end all provider pauses and the dispatch hold of `orch pause --all`. It SHALL print each pause it ended with its class and who set a manual one, and exit 0 when nothing was paused. It SHALL be refused inside an agent run like the other dispatcher commands, and it SHALL NOT lose concurrent state changes of a running loop.
 
 #### Scenario: Unpause while orch runs
 - **WHEN** a human runs `orch unpause anthropic` while the loop waits for that provider
 - **THEN** the loop dispatches `anthropic` tickets on its next pass
+
+#### Scenario: Unpause ends a manual pause and the hold
+- **WHEN** `anthropic` is paused by `orch pause anthropic`, dispatching is held by `orch pause --all`, and a human runs `orch unpause`
+- **THEN** the command prints both as ended and the next pass dispatches again
 
 ### Requirement: A run that ended too early is continued once for free
 orch SHALL classify a run as `unfinished` when it leaves no result file and either exits 0, or times out in a worktree with uncommitted changes, unless the run asked a question that is still open. orch SHALL continue it once without counting an attempt: by resuming its session with a fixed message when the strategy supports resume, otherwise by a fresh run. The fixed message SHALL name both ways to write the result, `$ORCH result` and writing the JSON object with a file-writing tool to the run's absolute result path, so that a run whose result command was refused can finish. orch SHALL NOT read the agent's output to decide whether a command was refused. If the continuation is again `unfinished`, it SHALL count as a failed attempt.

@@ -5,6 +5,8 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import unicodedata
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -152,3 +154,131 @@ def test_req108_c_status_survives_malformed_expedited(ws, marks):
     assert "needs-human" in out or "== " + REPO in out
     assert _digest(ws) == before
     assert ws.orch("status", check=False) == out
+
+
+def _future(hours):
+    return (datetime.now(UTC) + timedelta(hours=hours)).isoformat()
+
+
+def _local(iso):
+    return f"{datetime.fromisoformat(iso).astimezone():%Y-%m-%d %H:%M} (local)"
+
+
+def test_status_manual_pauses_and_dispatch_hold(ws):
+    until = _future(2)
+    _state(
+        ws,
+        paused={
+            "claude": {
+                "cls": "manual",
+                "until": None,
+                "by": "alice",
+                "since": "2026-10-21T08:00:00Z",
+                "detail": "",
+            },
+            "codex": {
+                "cls": "manual",
+                "until": until,
+                "by": "bob",
+                "since": "2026-10-21T09:00:00Z",
+                "detail": "rate\x1b[2J limits",
+            },
+        },
+        dispatch_pause={
+            "by": "carol",
+            "since": "2026-10-21T07:00:00Z",
+            "until": None,
+            "reason": "",
+        },
+    )
+    out = _status(ws)
+    _assert_clean(out)
+    lines = out.splitlines()
+    assert "  claude  manual  until orch unpause  set by alice since 2026-10-21T08:00:00Z" in lines
+    i = lines.index(
+        f"  codex  manual  until {_local(until)}  set by bob since 2026-10-21T09:00:00Z"
+    )
+    assert lines[i + 1] == "  rate[2J limits"
+    hold = "Dispatch paused by carol since 2026-10-21T07:00:00Z until orch unpause"
+    assert hold in lines
+    if "Tools:" in lines:
+        assert lines.index(hold) < lines.index("Tools:")
+    _state(
+        ws,
+        dispatch_pause={
+            "by": "x\x1b[2J",
+            "since": "2026-10-21T07:00:00Z",
+            "until": until,
+            "reason": "why\x1b[2J",
+        },
+    )
+    out = _status(ws)
+    _assert_clean(out)
+    assert (
+        f"Dispatch paused by x?[2J since 2026-10-21T07:00:00Z until {_local(until)}: why[2J" in out
+    )
+
+
+def _c_star(out):
+    return sorted({c for c in out.replace("\n", "") if unicodedata.category(c).startswith("C")})
+
+
+def test_req190_a_hand_edited_state_fields_are_clean_and_cut_in_every_command(ws):
+    t = _ticket(ws, "ready-to-merge", title="Ready")
+    until = _future(2)
+    evil_by = "x\x1b[2J"
+    evil_since = "S\r" * 50
+    evil_reason = "a\x1b]52;c;Zm9v\x07b‮c"
+    _state(
+        ws,
+        paused={
+            "claude": {
+                "cls": "manual\nFAKE",
+                "until": until,
+                "by": evil_by,
+                "since": evil_since,
+                "detail": evil_reason,
+            },
+            "codex": {
+                "cls": "manual",
+                "until": None,
+                "by": evil_by + "B" * 100,
+                "since": evil_since,
+                "detail": evil_reason + "R" * 300,
+            },
+        },
+        dispatch_pause={
+            "by": evil_by + "D" * 100,
+            "since": "2026-10-21T07:00:00Z",
+            "until": until,
+            "reason": evil_reason + "R" * 300,
+        },
+        approvals={f"{REPO}:{t}": {"by": evil_by + "A" * 100, "at": evil_since, "tip": "a" * 40}},
+    )
+    shown = {"status": _status(ws), "pending": ws.orch("pending")}
+    for name, out in shown.items():
+        assert not _c_star(out), (name, repr(out))
+    status, pending = shown["status"], shown["pending"]
+    assert not [x for x in status.splitlines() if x.startswith("FAKE")]
+    assert "  claude  manual  until " in status  # `cls` stops at its first line
+    by_line = next(x for x in status.splitlines() if "  codex  manual  until orch unpause" in x)
+    by, since = by_line.split("set by ")[1].split(" since ")
+    assert by == ("x?[2J" + "B" * 100)[:64]
+    assert since == "S"  # a hand-edited `since` is one line cut to 32
+    reasons = [x for x in status.splitlines() if x.startswith("  a]52;c;Zm9v")]
+    assert [len(x) - 2 for x in reasons] == [200]
+    hold = next(x for x in status.splitlines() if x.startswith("Dispatch paused by"))
+    assert hold.startswith("Dispatch paused by " + ("x?[2J" + "D" * 100)[:64] + " since ")
+    assert len(hold.split(": ", 1)[1]) == 200
+    approved = next(x for x in pending.splitlines() if "approved by" in x)
+    assert approved.strip().startswith("approved by " + ("x?[2J" + "A" * 100)[:64] + " at S,")
+    # the loop's log line (`orch run`) and `orch unpause` print the same fields
+    out = ws.orch("run", "--once")
+    assert not _c_star(out), repr(out)
+    line = next(x for x in out.splitlines() if "dispatch paused by" in x)
+    assert f"by {('x?[2J' + 'D' * 100)[:64]} until " in line
+    assert len(line.split(": ", 1)[1]) == 200
+    out = ws.orch("unpause")
+    assert not _c_star(out), repr(out)
+    assert f"unpaused codex (manual, set by {('x?[2J' + 'B' * 100)[:64]})" in out
+    assert f"dispatch resumed (set by {('x?[2J' + 'D' * 100)[:64]})" in out

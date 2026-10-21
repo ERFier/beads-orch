@@ -75,12 +75,59 @@ def _imports(tree: ast.AST, module: str) -> set[str]:
     return names
 
 
+_CLI_ROOTS = ("beads_orch.cli", "beads_orch.__main__", "beads_orch.agentcli")
+_DRIVER_NAMES = frozenset({"workspace", "Workspace", "subprocess"})
+
+
+def _cli_closure(root: Path) -> set[str] | None:
+    """Modules of src/beads_orch reachable by imports from the CLI entry points; None when
+    unsure (an unparsable source), so that the caller keeps the file."""
+    src = root / "src" / "beads_orch"
+    modules = {
+        ".".join(f.relative_to(root / "src").with_suffix("").parts): f for f in src.rglob("*.py")
+    }
+    seen: set[str] = set()
+    todo = [m for m in _CLI_ROOTS if m in modules]
+    while todo:
+        name = todo.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        try:
+            tree = ast.parse(modules[name].read_bytes(), filename=str(modules[name]))
+        except (SyntaxError, ValueError, OSError):
+            return None
+        todo.extend(m for m in _imports(tree, name) if m in modules and m not in seen)
+    return seen
+
+
+def _drives_cli(tree: ast.AST) -> bool:
+    """True when a test can run orch as a subprocess: it uses the Workspace helper or fixture,
+    or `subprocess`, which no import of beads_orch shows."""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and node.id in _DRIVER_NAMES:
+            return True
+        if isinstance(node, ast.arg) and node.arg in _DRIVER_NAMES:
+            return True
+        if isinstance(node, ast.Import) and any(a.name == "subprocess" for a in node.names):
+            return True
+        if isinstance(node, ast.ImportFrom) and node.module in ("subprocess", "tests.conftest"):
+            return True
+    return False
+
+
 def select_affected(changed: list[str] | None, root: Path) -> frozenset[Path] | None:
     """The integration and e2e test files to keep (relative to root); None = keep everything."""
     if not changed or not all(_acceptable(path) for path in changed):
         return None
+    if (root / "src" / "beads_orch").is_dir() and any(
+        path.startswith("src/") and not (root / path).is_file() for path in changed
+    ):
+        return None  # a deleted or moved file is uncertainty: it is in no current closure
     modules = {m for m in map(_module_of, changed) if m}
     keep: set[Path] = set()
+    closure = _cli_closure(root)
+    cli_changed = closure is None or any(m in closure for m in modules)
     for tier in TIERS_SELECTED:
         base = root / "tests" / tier
         if not base.is_dir():
@@ -97,7 +144,9 @@ def select_affected(changed: list[str] | None, root: Path) -> frozenset[Path] | 
                 keep.add(rel)
                 continue
             found = _imports(tree, module)
-            if modules & found or (
+            if cli_changed and _drives_cli(tree):
+                keep.add(rel)
+            elif modules & found or (
                 _ALL in found and any(m.startswith("beads_orch") for m in modules)
             ):
                 keep.add(rel)

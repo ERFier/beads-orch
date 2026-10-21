@@ -303,6 +303,10 @@ class Workspace:
             raise AssertionError(f"orch {args} failed:\n{r.stdout}\n{r.stderr}")
         return r.stdout + r.stderr
 
+    def approve_and_run(self, *ids):
+        """orch approve, then one loop pass that merges the approved units (ADR-0030)."""
+        return self.orch("approve", *ids) + self.orch("run", "--once")
+
     def bd(self, repo, *args):
         import json
         import os
@@ -327,17 +331,19 @@ class Workspace:
     def open_ids(self, repo):
         return [i for i, x in self.issues(repo).items() if x["status"] != "closed"]
 
-    def approve_all(self):
+    def approve_all(self, *, merge=False):
         out = self.orch("pending")
         ids = [line.split()[0] for line in out.splitlines() if "(" in line and ":" in line]
         if ids:
             self.orch("approve", *ids)
+            if merge:
+                self.orch("run", "--once")
         return ids
 
     def cycle(self, rounds=5):
         for _ in range(rounds):
             self.orch("run", "--once")
-            if not self.approve_all():
+            if not self.approve_all(merge=True):
                 break
 
 

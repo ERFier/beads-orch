@@ -162,7 +162,7 @@ def test_human_chooses_the_batch_then_proposal_waits_for_approve_then_plan(
     assert _git(ws, "ls-tree", "--name-only", "develop", "--", folder) == ""
 
     ws.bd(REPO, "label", "add", b, "role:x")
-    ws.orch("approve", tid)
+    ws.approve_and_run(tid)
     _pump(ws, lambda: _titled(ws, "Plan:"))
     assert _git(ws, "ls-tree", "--name-only", "develop", "--", folder) == folder
     plan_id = next(iter(_titled(ws, "Plan:")))
@@ -267,7 +267,7 @@ def test_without_approve_proposal_propose_waits_for_the_merge_itself(workspace):
     assert "human_approval" not in _state(ws)["tickets"].get(f"{REPO}:{tid}", {})
     _pump(ws, lambda: "ready-to-merge" in _labels(ws, tid))
     assert _entry(ws)["steps"][_entry(ws)["index"]] == "propose"
-    ws.orch("approve", tid)
+    ws.approve_and_run(tid)
     _pump(ws, lambda: _titled(ws, "Plan:"))
 
 
@@ -349,7 +349,7 @@ def test_req156_a_b_policy_with_score_zero_still_waits_for_orch_approve(workspac
     assert not _titled(ws, "Plan:")
     folder = "openspec/changes/b"
     assert _git(ws, "ls-tree", "--name-only", "develop", "--", folder) == ""
-    assert "merged into" in ws.orch("approve", tid)
+    assert "merged into" in ws.approve_and_run(tid)
     assert _git(ws, "ls-tree", "--name-only", "develop", "--", folder) == folder
     _pump(ws, lambda: _titled(ws, "Plan:"))
 

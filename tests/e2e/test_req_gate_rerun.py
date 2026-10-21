@@ -33,7 +33,7 @@ def test_req49_a_first_call_failure_passes_on_rerun_in_attempt_and_merge(workspa
     assert _git(ws.root / "csaf-toolkit", "log", "--oneline", "develop.." + branch.split()[-1])
 
     assert not (tmp_path / "merge-once").exists()
-    out = ws.orch("approve", tid)
+    out = ws.approve_and_run(tid)
     assert (tmp_path / "merge-once").exists()
     assert "merged into" in out
     assert ws.issues("csaf-toolkit")[tid]["status"] == "closed"

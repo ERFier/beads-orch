@@ -190,7 +190,7 @@ def test_req42_a_approve_with_open_child_holds_the_merge(workspace, tmp_path):
     attempts = _state_ticket(ws, DB, tid)["attempts"]
     kid = _create(ws, "Follow-up", "--parent", tid)
     head = _develop(ws)
-    out = ws.orch("approve", tid)
+    out = ws.approve_and_run(tid)
     assert "merged into" not in out
     _held_asserts(ws, tid, kid, marker, head, attempts, out)
     assert "role:arch" in ws.issues(DB)[tid]["labels"]
@@ -200,11 +200,11 @@ def test_req42_b_closed_child_and_cleared_hold_merges(workspace, tmp_path):
     ws = workspace()
     tid, marker = _ready_ticket(ws, tmp_path)
     kid = _create(ws, "Follow-up", "--parent", tid)
-    ws.orch("approve", tid)
+    ws.approve_and_run(tid)
     ws.bd(DB, "close", kid)
     ws.bd(DB, "label", "remove", tid, "needs-human")
     head = _develop(ws)
-    out = ws.orch("approve", tid)
+    out = ws.approve_and_run(tid)
     assert "merged into" in out
     i = ws.issues(DB)[tid]
     assert i["status"] == "closed"
@@ -235,8 +235,9 @@ def test_req42_d_list_failure_during_approve_does_not_merge(workspace, tmp_path,
     ws = workspace()
     tid, marker = _ready_ticket(ws, tmp_path)
     head = _develop(ws)
+    ws.orch("approve", tid)
     monkeypatch.setenv("FAKE_BD_FAIL", "list")
-    out = ws.orch("approve", tid, check=False)
+    out = ws.orch("run", "--once", check=False)
     assert "No module named" not in out
     assert "CalledProcessError" in out and "'list', '--limit'" in out
     assert "merged into" not in out

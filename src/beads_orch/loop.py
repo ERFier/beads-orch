@@ -41,20 +41,31 @@ from .beads import (
     set_status,
 )
 from .config import C, ConfigError, all_dbs, base_of, key, level_of, repo_path, role_tools
+from .flow import one_line
 from .gitops import (
+    change_epic,
     check_changes,
     decided_tip,
     do_merge,
     ensure_excludes,
     held_change,
     hold_for_approval,
+    rebound_tip,
     route_merge_failure,
     ticket_base,
 )
 from .hooks import KINDS, emit, load_plugins
 from .kinds import choose_tool
 from .notify import notify
-from .state import load_state, pause_entries, save_state
+from .state import (
+    approval_of,
+    clean_reason,
+    dispatch_pause,
+    load_state,
+    pause_entries,
+    save_state,
+    valid_approval,
+)
 from .strategies import provider_of
 from .util import log
 
@@ -262,6 +273,7 @@ _CHANGE_HELD: dict[tuple[str, str], str] = {}
 
 _WAITING: dict[tuple[str, ...], tuple[str, ...]] = {}
 _WIP: tuple[str, ...] | None = None
+_DISPATCH_HELD: bool = False
 AGENTLESS_KINDS = frozenset({"delegate", "openspec-archive"})
 
 
@@ -277,7 +289,33 @@ def _expire_pauses(s, now) -> None:
         emit("provider_resumed", provider=p, cls=e["cls"])
 
 
+def _log_dispatch_hold(dp: dict | None) -> None:
+    """Log once when the dispatch pause starts to hold and once when it ends (ADR-0030)."""
+    global _DISPATCH_HELD
+    if dp is not None and not _DISPATCH_HELD:
+        reason = clean_reason(dp["reason"])
+        log(
+            f"dispatch paused by {one_line(dp['by'], 64)} until {_dispatch_until_text(dp['until'])}"
+            + (f": {reason}" if reason else "")
+        )
+        _DISPATCH_HELD = True
+    elif dp is None and _DISPATCH_HELD:
+        log("dispatch resumed")
+        _DISPATCH_HELD = False
+
+
+def _dispatch_until_text(until) -> str:
+    """The end as in `orch pause`: HH:MM today, else YYYY-MM-DD HH:MM (ADR-0030 Decision 4)."""
+    if until is None:
+        return "orch unpause"
+    local = until.astimezone()
+    same_day = local.date() == datetime.now(UTC).astimezone().date()
+    return local.strftime("%H:%M" if same_day else "%Y-%m-%d %H:%M")
+
+
 def _until_text(until) -> str:
+    if until is None:
+        return "orch unpause"
     return until.astimezone().strftime("%H:%M")
 
 
@@ -385,7 +423,10 @@ def next_ticket(
     ready_by_db: dict[str, list[dict]] | None = None,
     *,
     open_by_db: dict[str, list[dict]] | None = None,
+    held: bool = False,
 ):
+    if held:
+        return None, None, None
     if ready_by_db is None:
         ready_by_db = read_ready()
     if open_by_db is None:
@@ -452,8 +493,10 @@ def _rank_triggers(s, now):
         log(f"candidates: trigger failed: {type(ex).__name__}")
 
 
-def _summarize_waiting(s, stop, halt=None):
+def _summarize_waiting(s, stop, halt=None, *, held: bool = False):
     """Run the review summary once for each unit that waits for approval (ADR-0024 Decision 4)."""
+    if held:
+        return
     for k in sorted(s.get("tickets") or {}):
         if stop():
             return
@@ -493,15 +536,83 @@ def _summarize_waiting(s, stop, halt=None):
         save_state(s)
 
 
+def _clean_approvals(s, db, rows):
+    """Drop the approvals of db that are malformed or whose unit is no longer ready to merge."""
+    ids = {x["id"] for x in rows}
+    approvals = s["approvals"]
+    for k in [k for k in approvals if k.startswith(f"{db}:")]:
+        tid = k[len(db) + 1 :]
+        if not valid_approval(approvals[k]):
+            del approvals[k]
+            log(f"{one_line(tid, 80)}: approval removed, malformed entry")
+        elif tid not in ids:
+            del approvals[k]
+            log(f"{one_line(tid, 80)}: approval removed, no longer ready to merge")
+
+
+def _merge_approved(s, db, x, e, tried):
+    """Merge the unit x with its approval e and consume, keep or void the approval."""
+    tid = x["id"]
+    if held_change(db, tid, s) is not None:
+        return
+    target = ticket_base(db, x, s)
+    tried.add(tid)
+    ok, why, kind = do_merge(db, tid, s, target, decided=e["tip"], approved=True)
+    approvals = s["approvals"]
+    k = key(db, tid)
+    if ok:
+        approvals.pop(k, None)
+        shown = base_of(db) if change_epic(db, tid, s) is not None else target
+        log(
+            f"{tid}: merged into {db}/{shown} (approved by {one_line(e['by'], 64)}). "
+            "Push when you are ready."
+        )
+        return
+    outcome = route_merge_failure(db, issue(db, tid), s, why, kind)
+    if outcome == "waiting" and kind == "approval-moved":
+        approvals.pop(k, None)
+        msg = f"{tid}: approval void, the branch moved after the approval; run orch approve again."
+        log(msg)
+        notify(
+            f"{tid} ({db}): approval void, the branch moved after the approval; "
+            "run orch approve again.",
+            "Approval void",
+        )
+    elif outcome == "waiting":
+        e["tip"] = rebound_tip(db, tid, x, s, e["tip"])
+    elif outcome == "held":
+        approvals.pop(k, None)
+        log(f"{tid}: approval removed, merge held; run orch approve again after the fix")
+    else:
+        approvals.pop(k, None)
+        log(f"{tid}: approval removed, sent back")
+
+
 def _merge_pending_ready(s):
-    """Merge ready-to-merge tickets the approval mode allows, and members of an integration
-    change in any repo (their merge needs no approval)."""
-    for db in all_dbs():
+    """Merge approved ready-to-merge units, then those the approval mode allows, and members of
+    an integration change in any repo (their merge needs no approval)."""
+    dbs = all_dbs()
+    if "approvals" in s:
+        if not isinstance(s["approvals"], dict):
+            s["approvals"] = {}
+            log("approvals: malformed section; cleared")
+        for k in [k for k in s["approvals"] if k.split(":", 1)[0] not in dbs or ":" not in k]:
+            del s["approvals"][k]
+            log(f"approvals: removed entry {one_line(k, 80)} (unknown repo)")
+    for db in dbs:
+        rows = [x for x in open_issues(db) if has_label(db, x, "ready-to-merge")]
+        tried: set[str] = set()
+        if isinstance(s.get("approvals"), dict):
+            _clean_approvals(s, db, rows)
+            for x in rows:
+                e = approval_of(s, db, x["id"])
+                if e is not None:
+                    _merge_approved(s, db, x, e, tried)
         mode = approval.mode(db)
-        for x in open_issues(db):
-            if not has_label(db, x, "ready-to-merge"):
-                continue
+        for x in rows:
             tid = x["id"]
+            if tid in tried:
+                continue
             if approval.forced(s, db, tid):
                 continue
             target = ticket_base(db, x, s)
@@ -538,6 +649,11 @@ _debt_seen: tuple | None = None
 
 def gate_debt_text(repo: str, median: float, target: int, window: int, last: dict | None) -> str:
     """The fixed description of the debt ticket; `last` is the newest window line with tests."""
+    cfg = C.repos[repo]
+    command = "\n".join(
+        part for part in (cfg.get("gate_setup", ""), cfg.get("test_command", "")) if part
+    )
+    command_block = "\n".join(f"    {line}" for line in command.splitlines())
     head = (
         f"The median of the last {window} full merge gates of {repo} is {round(median)} s; "
         f"the target is {target} s ([repos.{repo}] gate_target_s, "
@@ -547,7 +663,12 @@ def gate_debt_text(repo: str, median: float, target: int, window: int, last: dic
         "(e2e → integration → unit), or remove tests.\n"
         "- Keep every spec scenario and every requirement id covered by at least one test.\n"
         "- Check the repo's coverage report where it has one.\n"
-        "- Report the gate time before and after this change in the ticket's notes.\n\n"
+        "- Run the repo's full merge gate once on the base commit and once on your change, "
+        "back to back in your worktree, using this command:\n\n"
+        f"{command_block}\n\n"
+        "- Report both wall times and test counts in the ticket's notes. The times are only "
+        "comparable when measured the same way; orch's own number after the merge "
+        "(`orch metrics --tests`) is the authority.\n\n"
     )
     if last is None:
         return head + _NO_TESTS_LINE
@@ -730,6 +851,9 @@ def run(once=False, max_tickets=None):
             s = load_state()
             now = datetime.now(UTC)
             _expire_pauses(s, now)
+            dp = dispatch_pause(s, now)
+            held = dp is not None and dp["active"]
+            _log_dispatch_hold(dp if held else None)
             active = {p: e for p, e in pause_entries(s, now).items() if e["active"]}
             paused_until = {p: _until_text(e["until"]) for p, e in active.items()}
             sync_work_packages(s)
@@ -742,7 +866,10 @@ def run(once=False, max_tickets=None):
             _gate_debt(s)
             save_state(s)
             _summarize_waiting(
-                s, lambda: stop_requested[0], lambda: stop_requested.__setitem__(0, True)
+                s,
+                lambda: stop_requested[0],
+                lambda: stop_requested.__setitem__(0, True),
+                held=held,
             )
             if not stop_requested[0]:
                 _rank_triggers(s, now)
@@ -759,7 +886,12 @@ def run(once=False, max_tickets=None):
             notify_human_tasks(s, ready_by_db)
             save_state(s)
             db, i, role = next_ticket(
-                frozenset(active), paused_until, s, ready_by_db, open_by_db=open_by_db
+                frozenset(active),
+                paused_until,
+                s,
+                ready_by_db,
+                open_by_db=open_by_db,
+                held=held,
             )
             if not i:
                 if once or stop_requested[0]:

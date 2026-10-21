@@ -122,7 +122,7 @@ def test_req106_c_flow_member_of_an_ended_record_needs_approval(workspace, end):
     assert members and all(x["status"] != "closed" for x in members.values())
     waiting = [i for i, x in members.items() if "ready-to-merge" in x["labels"]]
     assert waiting
-    ws.orch("approve", waiting[0])
+    ws.approve_and_run(waiting[0])
     assert _rev(ws, "develop") != develop
 
 
@@ -140,7 +140,7 @@ def test_req106_f_flow_plain_ticket_needs_approval(workspace):
     ws.orch("run", "--once")
     assert "ready-to-merge" in ws.issues(REPO)[tid]["labels"]
     assert _rev(ws, "develop") == develop
-    ws.orch("approve", tid)
+    ws.approve_and_run(tid)
     assert _rev(ws, "develop") != develop
 
 

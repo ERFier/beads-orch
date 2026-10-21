@@ -53,6 +53,10 @@ test_command     = 'ruff check . && ruff format --check . && python -m pytest -q
 integration_test_command = 'ruff check . && ruff format --check . && python -m pytest -q -n auto -m "not serial" --orch-affected --junitxml="$ORCH_GATE_REPORT/par.xml" && python -m pytest -q -m serial --orch-affected --junitxml="$ORCH_GATE_REPORT/serial.xml"'
 # File a gate-debt ticket (role test) when the median full merge gate exceeds 5 minutes.
 gate_target_s    = 300
+# Test budget per change (ADR-0029): file a test-debt candidate when a change adds more than
+# 30 s to the full merge gate or more than 5 tests in tests/e2e.
+test_budget_s    = 30
+test_budget_e2e  = 5
 # Attempt gate without a TEST: line: unit and integration tiers in parallel, then their serial tests; the merge gate runs every tier (ADR-0020).
 attempt_test_command = 'ruff check . && ruff format --check . && python -m pytest -q -n auto -m "(unit or integration) and not serial" && python -m pytest -q -m "(unit or integration) and serial"'
 # A failed gate is rerun once with only the failed tests; a pass is reported as flaky (ADR-0013).

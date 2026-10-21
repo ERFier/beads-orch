@@ -75,7 +75,7 @@ def test_quota_unfinished_protocol_and_second_provider_flow(workspace):
     assert "Paused providers:" in status
     assert "  anthropic  quota  until " in status
 
-    assert ws.orch("unpause", "anthropic").strip() == "unpaused anthropic"
+    assert ws.orch("unpause", "anthropic").strip() == "unpaused anthropic (quota)"
     assert "Paused providers" not in ws.orch("status")
     out = ws.orch("run", "--once")
     issues = ws.issues("csaf-toolkit")

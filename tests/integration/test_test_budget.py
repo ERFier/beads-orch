@@ -27,6 +27,7 @@ def budget(env, monkeypatch):  # noqa: F811
     e.s["specs"] = {K: e.rec}
     e.calls, e.reads, e.fail = [], [], None
     e.cfg = {"test_budget_s": 30}
+    e.cfg["test_command"] = "pytest -q"
     e.lines = [
         gate("ref", "2026-10-20T10:00:00Z", 100.0, 5),
         gate("epic", "2026-10-20T11:00:00Z", 160.0, 25),
@@ -74,10 +75,23 @@ def test_over_budget_notes_epic_and_files_candidate(budget):
     assert title == "Pay test debt of change abid"
     assert lbls == ["openspec-candidate", "test-debt"]
     assert kw == {"prio": 2, "itype": "task"}
-    assert gitops.test_cmd({"description": text}, "db") == ""
+    assert gitops.test_cmd({"description": text}, "db") == "pytest -q"
     assert "x\\nTEST: rm -rf ." in text
+    assert "    pytest -q" in text
     assert e.closed and e.rec["done"] is True
     assert line_logs(e, "filed new-1 (test budget of change abid exceeded)")
+
+
+def test_test_debt_names_configured_full_gate_with_setup(budget):
+    e = budget
+    e.cfg["gate_setup"] = ". .venv/bin/activate"
+    assert merge(e)[0] is True
+    text = next(c[1][1] for c in e.calls if c[0] == "create")
+    assert "using this command:\n\n    . .venv/bin/activate\n    pytest -q\n\n" in text
+    assert "once on the base commit and once on your change" in text
+    assert "both wall times and test counts" in text
+    assert "same way" in text and "orch metrics --tests" in text
+    assert gitops.test_cmd({"description": text}, "db") == "pytest -q"
 
 
 def test_within_or_unset_budget_stores_result_only(budget):
@@ -210,7 +224,7 @@ def test_req177_a_hostile_test_names_never_start_a_test_line(bdlog, filed):
     assert [x[0] for x in data["groups"]] == [*HOSTILE, "tests/e2e"]
     assert "TEST" not in texts[0]
     if filed == "create":
-        assert gitops.test_cmd({"description": texts[1]}, "db") == ""
+        assert gitops.test_cmd({"description": texts[1]}, "db") == "pytest -q"
 
 
 @pytest.mark.parametrize(

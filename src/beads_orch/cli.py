@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import csv
+import getpass
 import io
 import json
 import os
@@ -41,6 +42,7 @@ from .beads import (
     find_db,
     has_label,
     issue,
+    label_rm,
     labels,
     one,
     open_descendants,
@@ -51,7 +53,6 @@ from .config import (
     C,
     ConfigError,
     all_dbs,
-    base_of,
     find_config,
     is_system_level,
     key,
@@ -63,17 +64,19 @@ from .config import (
 from .flow import check_change_name, one_line
 from .gitops import (
     _ID_OK,  # the ticket id rule of ADR-0021 Decision 4 (REQ-107 (a))
-    change_epic,
-    do_merge,
+    approval_branch,
+    approval_tip,
     integration_branch,
     paths_text,
-    route_merge_failure,
-    ticket_base,
 )
 from .hooks import load_plugins
 from .notify import notify
 from .state import (
+    approval_of,
+    clean_reason,
+    dispatch_pause,
     load_state,
+    pause_end,
     pause_entries,
     q_all,
     q_by_any_id,
@@ -301,6 +304,14 @@ def cmd_answer(a):
     record_answer(q, a.answer, "human", note=a.note, general=a.general)
 
 
+def _approved_text(ap: dict) -> str:
+    """The approval line of `orch status` and `orch pending` (ADR-0030 Decision 6)."""
+    return (
+        f"approved by {one_line(ap['by'], 64)} at {one_line(ap['at'], 64)}, "
+        "merges at the next pass of orch run"
+    )
+
+
 def _summary_lines(s: dict, db: str, tid: str, entry: dict) -> list[str]:
     """The labelled summary block of one pending row (ADR-0024 Decision 7)."""
     tickets = s.get("tickets")
@@ -327,8 +338,11 @@ def cmd_pending(a):
         for x in open_issues(db):
             if not has_label(db, x, "ready-to-merge"):
                 continue
-            rows.append(f"{x['id']} ({db}): {approval.clean(x.get('title', ''))}")
+            rows.append(f"{one_line(x['id'], 80)} ({db}): {approval.clean(x.get('title', ''))}")
             entry = approval.stored(s, db, x["id"])
+            ap = approval_of(s, db, x["id"])
+            if ap:
+                rows.append("   " + _approved_text(ap))
             if entry:
                 rows.append("   " + approval.decision_text(entry))
                 rows += _summary_lines(s, db, x["id"], entry)
@@ -343,35 +357,59 @@ def cmd_pending(a):
 
 
 def cmd_approve(a):
-    from . import preflight
-
-    preflight.shell_check(C)
     s = load_state()
+    approved: list[str] = []
+    held: list[tuple[str, str]] = []
+    stored = False
     for tid in a.ids:
         db = find_db(tid, s)
         i = issue(db, tid) if db else {}
-        if "ready-to-merge" not in labels(i):
+        lb = labels(i)
+        if "ready-to-merge" not in lb:
             print(f"{tid}: not ready to merge, skipped.")
             continue
-        target = base_of(db) if change_epic(db, tid, s) else ticket_base(db, i, s)
-        ok, why, kind = do_merge(db, tid, s, target)
-        if ok:
-            print(f"{tid}: merged into {db}/{target}. Push when you are ready.")
-        else:
-            outcome = route_merge_failure(db, i, s, why, kind)
-            if outcome == "waiting":
-                print(f"{tid}: merge waits ({kind}): {why}. Run orch approve {tid} again.")
-            elif outcome == "held":
-                print(f"{tid}: merge blocked ({kind}), held for human:\n{why}")
-            else:
-                print(f"{tid}: not merged, sent back to the implementer:\n{why}")
-    save_state(s)
+        tip = approval_tip(db, tid, i, s)
+        if tip is None:
+            branch = one_line(approval_branch(db, tid, i, s), 200)
+            print(f"{tid}: cannot read the tip of {branch}, skipped.")
+            continue
+        old = approval_of(s, db, tid)
+        if old and old["tip"] == tip:
+            by, at = one_line(old["by"], 64), one_line(old["at"], 64)
+            print(f"{tid}: already approved by {by} at {at}; orch run merges it at its next pass.")
+            continue
+        try:
+            by = one_line(getpass.getuser(), 64) or "unknown"
+        except Exception:  # noqa: BLE001 - any failure of the user lookup means unknown
+            by = "unknown"
+        s.setdefault("approvals", {})[key(db, tid)] = {
+            "by": by,
+            "at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "tip": tip,
+        }
+        stored = True
+        approved.append(tid)
+        if "needs-human" in lb:
+            held.append((db, tid))
+    if stored:
+        save_state(s)
+    for db, tid in held:
+        label_rm(db, tid, "needs-human")
+    for tid in approved:
+        print(f"{tid}: approved; orch run merges it at its next pass.")
 
 
 def cmd_notify(a):
     qs = [q for q in q_all() if not q.get("answer") and q.get("answerer") == "human"]
     if qs:
         notify("\n\n".join(q_format(q) for q in qs), f"{len(qs)} open question(s)")
+
+
+def _local_until(until) -> str:
+    """`YYYY-MM-DD HH:MM (local)` or `orch unpause` for an open end."""
+    if until is None:
+        return "orch unpause"
+    return f"{until.astimezone():%Y-%m-%d %H:%M} (local)"
 
 
 def _changes_lines(s: dict, open_by_db: dict[str, list[dict]] | None = None) -> list[str]:
@@ -401,14 +439,19 @@ def _changes_lines(s: dict, open_by_db: dict[str, list[dict]] | None = None) -> 
         elif rec.get("blocked"):
             parts.append(f"held — {rec['blocked']}")
         elif rec.get("change_merge") == "pending":
-            if human:
+            ap = approval_of(s, db, epic) if ready else None
+            if ap:
+                parts.append(_approved_text(ap))
+            elif human:
                 parts.append("held — needs human")
             elif ready:
-                parts.append(f"waiting for approval → orch approve {epic}")
+                parts.append(f"waiting for approval → orch approve {one_line(epic, 80)}")
         name = PurePosixPath(k.split(":", 1)[1]).name
         branch = rec.get("integration_branch") or integration_branch(k)
         text = "; ".join(parts)
-        lines.append(f"  {branch}  change {name} (epic {epic})" + (f": {text}" if text else ""))
+        lines.append(
+            f"  {branch}  change {name} (epic {one_line(epic, 80)})" + (f": {text}" if text else "")
+        )
     return lines
 
 
@@ -433,11 +476,15 @@ def _inflight_lines(db: str, items: list[dict], s: dict, questions: list[dict]) 
         lines += ["   In review:", *in_review]
     ready = has("ready-to-merge")
     if ready:
-        lines.append("   Ready to merge: " + ", ".join(x["id"] for x in ready))
+        lines.append("   Ready to merge: " + ", ".join(one_line(x["id"], 80) for x in ready))
         for x in ready:
             entry = approval.stored(s, db, x["id"])
             if entry and entry["human"] is True:
-                lines.append(f"     {x['id']}: {approval.decision_text(entry)}")
+                lines.append(f"     {one_line(x['id'], 80)}: {approval.decision_text(entry)}")
+        for x in ready:
+            ap = approval_of(s, db, x["id"])
+            if ap:
+                lines.append(f"     {one_line(x['id'], 80)}: {_approved_text(ap)}")
     asks = [
         f"     {one_line(q['blocks'], 80)}: {q['id']} ({q.get('answerer', '?')}) "
         f"{one_line(q.get('question'), 80)}"
@@ -464,10 +511,10 @@ def _pipeline_lines(
     open_by_db: dict[str, list[dict]],
 ) -> list[str]:
     """Pipeline, WIP and Expedited lines of `orch status`, from the loop's own filter and flow."""
-    from .loop import dispatchable
+    from .loop import _until_text, dispatchable
 
     active = {p: e for p, e in pause_entries(s, now).items() if e["active"]}
-    until = {p: e["until"].astimezone().strftime("%H:%M") for p, e in active.items()}
+    until = {p: _until_text(e["until"]) for p, e in active.items()}
     cands: list[flow.Candidate] = []
     for db, rows in ready_by_db.items():
         cands += dispatchable(
@@ -572,6 +619,13 @@ def cmd_status(a):
         for odb, otid in orphans:
             print(f"   {otid} ({odb})")
     active = [(p, e) for p, e in sorted(pause_entries(s, datetime.now(UTC)).items()) if e["active"]]
+    dp = dispatch_pause(s, datetime.now(UTC))
+    if dp is not None and dp["active"]:
+        reason = clean_reason(dp["reason"])
+        print(
+            f"Dispatch paused by {one_line(dp['by'], 64)} since {one_line(dp['since'], 32)} "
+            f"until {_local_until(dp['until'])}" + (f": {reason}" if reason else "")
+        )
     if C.tools:
         paused = {p for p, _ in active}
         print("Tools:")
@@ -590,9 +644,18 @@ def cmd_status(a):
     if active:
         print("Paused providers:")
         for provider, e in active:
+            if e["cls"] == "manual":
+                print(
+                    f"  {one_line(provider, 64)}  manual  until {_local_until(e['until'])}  "
+                    f"set by {one_line(e['by'], 64)} since {one_line(e['since'], 32)}"
+                )
+                reason = clean_reason(e["detail"])
+                if reason:
+                    print(f"  {reason}")
+                continue
             print(
-                f"  {provider}  {e['cls']}  until {e['until'].astimezone():%Y-%m-%d %H:%M} "
-                f"(local)  {e['detail']}"
+                f"  {one_line(provider, 64)}  {one_line(e['cls'], 64)}  until "
+                f"{e['until'].astimezone():%Y-%m-%d %H:%M} (local)  {clean_reason(e['detail'])}"
             )
     changes = _changes_lines(s, open_by_db)
     if changes:
@@ -1035,13 +1098,87 @@ def cmd_unpause(a) -> int:
     sec = s.get("paused")
     if not isinstance(sec, dict):
         sec = s["paused"] = {}
-    names = list(sec) if a.provider is None else [a.provider] if a.provider in sec else []
+    names = sorted(sec) if a.provider is None else [a.provider] if a.provider in sec else []
     for p in names:
-        del sec[p]
-        print(f"unpaused {p}")
-    if not names:
+        entry = sec.pop(p)
+        provider = one_line(str(p), 64)
+        cls = entry.get("cls") if isinstance(entry, dict) else None
+        if cls == "manual":
+            by = one_line(str(entry.get("by", "")), 64)
+            print(f"unpaused {provider} (manual, set by {by})")
+        elif isinstance(cls, str) and cls:
+            print(f"unpaused {provider} ({one_line(cls, 64)})")
+        else:
+            print(f"unpaused {provider}")
+    ended = bool(names)
+    if a.provider is None and "dispatch_pause" in s:
+        pause = dispatch_pause(s, datetime.now(UTC))
+        s.pop("dispatch_pause")
+        if pause is not None:
+            print(f"dispatch resumed (set by {one_line(pause['by'], 64)})")
+        else:
+            print("dispatch resumed")
+        ended = True
+    if not ended:
         print("nothing paused")
     save_state(s)
+    return 0
+
+
+def cmd_pause(a) -> int:
+    if a.provider and a.all_:
+        print("orch pause: give a provider or --all, not both", file=sys.stderr)
+        return 2
+    if not a.provider and not a.all_:
+        print(a.pause_usage, end="", file=sys.stderr)
+        return 2
+    providers = sorted({strategies.provider_of(t) for t in C.tools})
+    if not a.all_ and a.provider not in providers:
+        print(
+            f"orch pause: unknown provider {one_line(a.provider, 80)!r}; "
+            f"configured providers: {', '.join(providers) or 'none'}"
+        )
+        return 1
+    now = datetime.now(UTC)
+    try:
+        end = pause_end(a.for_, a.until, now)
+    except ValueError as e:
+        print(f"orch pause: {e}", file=sys.stderr)
+        return 1
+    try:
+        by = one_line(getpass.getuser(), 64) or "unknown"
+    except Exception:  # noqa: BLE001 - any failure of the user lookup means unknown
+        by = "unknown"
+    s = load_state()
+    since = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+    if a.all_:
+        s["dispatch_pause"] = {
+            "by": by,
+            "since": since,
+            "until": end.isoformat() if end else None,
+            "reason": clean_reason(a.reason),
+        }
+    else:
+        if not isinstance(s.get("paused"), dict):
+            s["paused"] = {}
+        s["paused"][a.provider] = {
+            "cls": "manual",
+            "until": end.isoformat() if end else None,
+            "detail": clean_reason(a.reason),
+            "by": by,
+            "since": since,
+            "step": 0,
+            "notified": True,
+            "expired": False,
+        }
+    save_state(s)
+    if end is None:
+        when = "orch unpause"
+    else:
+        local = end.astimezone()
+        same_day = local.date() == now.astimezone().date()
+        when = local.strftime("%H:%M" if same_day else "%Y-%m-%d %H:%M")
+    print(f"dispatch paused until {when}" if a.all_ else f"paused {a.provider} until {when}")
     return 0
 
 
@@ -1626,7 +1763,7 @@ usual flow:
   orch plan TEXT | --change NAME    turn a request or spec into tickets
   orch run                          dispatch ready tickets to agents
   orch questions, orch answer ID    answer what agents asked
-  orch pending, orch approve ID     merge reviewed work
+  orch pending, orch approve ID     record approvals of reviewed work
   orch status, orch logs, orch metrics
 docs: README.md and docs/ in the beads-orch repository"""
 HIDDEN_COMMANDS = frozenset({"__complete"})
@@ -1702,7 +1839,7 @@ def build_parser():
     x.set_defaults(f=cmd_answer)
 
     sub.add_parser("pending", help="list tickets waiting for approval").set_defaults(f=cmd_pending)
-    x = sub.add_parser("approve", help="merge approved tickets into their base branch")
+    x = sub.add_parser("approve", help="record approvals; orch run merges the approved tickets")
     x.add_argument("ids", nargs="+", help="ticket ids to approve")
     x.set_defaults(f=cmd_approve)
     sub.add_parser("notify", help="send a notification for open human questions").set_defaults(
@@ -1734,9 +1871,29 @@ def build_parser():
         help="print the slowest tests, files and groups and the full-gate trend instead",
     )
     x.set_defaults(f=cmd_metrics)
-    x = sub.add_parser("unpause", help="end a provider pause early")
+    x = sub.add_parser(
+        "unpause",
+        help="end a provider pause early; without a provider, every pause and the dispatch pause",
+    )
     x.add_argument("provider", nargs="?", help="provider to unpause (default: all)")
     x.set_defaults(f=cmd_unpause)
+    x = sub.add_parser(
+        "pause",
+        help="pause one provider, or with --all every new ticket, until orch unpause "
+        "or the given end",
+    )
+    x.add_argument("provider", nargs="?", help="a provider of a configured tool")
+    x.add_argument(
+        "--all",
+        action="store_true",
+        dest="all_",
+        help="hold every new ticket and agent run; merges continue",
+    )
+    g = x.add_mutually_exclusive_group()
+    g.add_argument("--for", dest="for_", metavar="DURATION", help="<n>m, <n>h or <n>d")
+    g.add_argument("--until", metavar="TIME", help="HH:MM or YYYY-MM-DDTHH:MM, local time")
+    x.add_argument("--reason", metavar="TEXT", default="", help="why, shown by orch status")
+    x.set_defaults(f=cmd_pause, pause_usage=x.format_usage())
     for name, fn, text in (
         ("expedite", cmd_expedite, "run a ticket tree or an OpenSpec change first"),
         ("unexpedite", cmd_unexpedite, "remove an expedite mark"),
@@ -1812,6 +1969,7 @@ def build_parser():
 COMPLETE_KINDS = {
     ("answer", "qid"): "questions",
     ("approve", "ids"): "approve",
+    ("pause", "provider"): "providers",
     ("unpause", "provider"): "paused",
     ("prompts", "--copy"): "prompts",
     ("plan", "--change"): "changes",
@@ -2025,6 +2183,8 @@ def _complete_values(kind: str) -> list[str]:
         out.append("all")
     elif kind == "questions":
         out = [q["id"] for q in q_all() if not q.get("answer")]
+    elif kind == "providers":
+        out = _complete_clean(sorted({strategies.provider_of(t) for t in C.tools}))
     elif kind == "approve":
         cached = _approve_cache_read()
         if cached is not None:
@@ -2080,7 +2240,7 @@ def cmd_complete(a):
         pass
 
 
-REFUSED_IN_AGENT_RUN = frozenset({"run", "plan", "approve", "answer", "notify", "unpause"})
+REFUSED_IN_AGENT_RUN = frozenset({"run", "plan", "approve", "answer", "notify", "unpause", "pause"})
 REFUSED_ACTIONS_IN_AGENT_RUN = frozenset(
     {
         ("candidates", "rank"),
@@ -2133,4 +2293,6 @@ def main(argv=None):
         except ConfigError as e:
             print(e, file=sys.stderr)
             raise SystemExit(2) from e
-    a.f(a)
+    rc = a.f(a)
+    if isinstance(rc, int) and rc:
+        raise SystemExit(rc)
