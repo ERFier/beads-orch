@@ -7,14 +7,6 @@ import pytest
 # test to approve plus one `orch run --once` and delete its entry here.
 APPROVE_RECORDS_ONLY = frozenset(
     {
-        "tests/e2e/test_openspec.py::test_archive_that_drops_the_delta_specs_is_refused",
-        "tests/e2e/test_openspec.py::test_archive_that_leaves_its_lock_behind_is_refused",
-        "tests/e2e/test_openspec.py::test_archive_waits_for_an_open_ticket_below_the_epic",
-        "tests/e2e/test_openspec.py::test_change_is_planned_built_and_archived",
-        "tests/e2e/test_openspec.py::test_epic_stays_open_while_a_late_ticket_appears_after_the_archive",
-        "tests/e2e/test_openspec.py::test_openspec_epic_in_state_tickets_backwards_compat",
-        "tests/e2e/test_openspec.py::test_plan_labels_its_tickets_and_the_archive_ticket",
-        "tests/e2e/test_openspec.py::test_wait_is_logged_once_per_descendant_set",
         "tests/e2e/test_req_base_check.py::test_conflicting_base_before_the_merge_gate_sends_the_ticket_back",
         "tests/e2e/test_req_base_check.py::test_moved_base_at_approve_runs_the_merge_gate_on_the_merged_tree",
         "tests/e2e/test_req_base_containment.py::test_req98_c_approved_ticket_conflicting_with_the_base_runs_no_merge_gate",
@@ -22,11 +14,6 @@ APPROVE_RECORDS_ONLY = frozenset(
         "tests/e2e/test_req_base_sync.py::test_merge_gate_sees_base_despite_dirty_worktree",
         "tests/e2e/test_req_change_labels.py::test_req39_c_folder_with_a_comma_is_planned_without_a_label",
         "tests/e2e/test_req_change_labels.py::test_req40_c_archive_ticket_carries_the_label",
-        "tests/e2e/test_req_completion_supersede.py::test_req43_a_late_ticket_delays_the_archive_ticket_until_it_is_closed",
-        "tests/e2e/test_req_completion_supersede.py::test_req43_b_archive_closed_with_an_open_child_leaves_the_epic_open",
-        "tests/e2e/test_req_completion_supersede.py::test_req43_c_speckit_with_a_late_child_is_not_finished",
-        "tests/e2e/test_req_completion_supersede.py::test_req43_d_the_wait_is_logged_once_over_two_passes",
-        "tests/e2e/test_req_completion_supersede.py::test_req43_e_a_record_without_an_epic_keeps_todays_rule",
         "tests/e2e/test_req_flow_order.py::test_req108_d_an_expedited_ticket_still_goes_through_review_and_approval",
         "tests/e2e/test_req_no_change.py::test_base_moved",
         "tests/e2e/test_req_no_change.py::test_implementer_changes_nothing",
@@ -64,8 +51,6 @@ APPROVE_RECORDS_ONLY = frozenset(
         "tests/e2e/test_req_ticket_holds.py::test_req42_b_closed_child_and_cleared_hold_merges",
         "tests/e2e/test_req_ticket_holds.py::test_req42_d_list_failure_during_approve_does_not_merge",
         "tests/e2e/test_single_repo_flow.py::test_single_repo_openspec_change_from_plan_to_archive",
-        "tests/e2e/test_speckit.py::test_folder_with_a_late_child_is_not_finished_until_it_closes",
-        "tests/e2e/test_speckit.py::test_repo_plan_must_account_for_every_task",
     }
 )
 

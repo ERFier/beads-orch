@@ -51,7 +51,7 @@ def _calls(path):
 def _run_until_archive(ws):
     for _ in range(12):
         ws.orch("run", "--once")
-        ws.approve_all()
+        ws.approve_all(merge=True)
         if archives(ws):
             return
     raise AssertionError("no archive ticket was created")
@@ -87,7 +87,7 @@ def test_req43_b_archive_closed_with_an_open_child_leaves_the_epic_open(
     monkeypatch.setenv("FAKE_BD_LOG", str(log))
     for _ in range(6):
         ws.orch("run", "--once")
-        ws.approve_all()
+        ws.approve_all(merge=True)
     assert archives(ws)[0]["status"] == "closed"
     rec = plan_state_record(ws)
     assert not rec.get("done")
@@ -124,7 +124,7 @@ def test_req43_d_the_wait_is_logged_once_over_two_passes(workspace):
     out = ""
     for _ in range(8):
         out += ws.orch("run", "--once")
-        ws.approve_all()
+        ws.approve_all(merge=True)
     assert plan_state_record(ws)["waiting_for"] == [late]  # reached the wait
     out += ws.orch("run", "--once") + ws.orch("run", "--once")  # two more passes
     waits = [x for x in out.splitlines() if "waiting for open tickets below" in x]
@@ -143,7 +143,7 @@ def test_req43_e_a_record_without_an_epic_keeps_todays_rule(workspace):
     out = ""
     for _ in range(8):
         out += ws.orch("run", "--once")
-        ws.approve_all()
+        ws.approve_all(merge=True)
         if archives(ws) and archives(ws)[0]["status"] == "closed":
             break
     out += ws.orch("run", "--once")  # the pass that finishes the folder
