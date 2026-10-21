@@ -491,3 +491,11 @@ These tickets are `security-sensitive`:
 6. **Rollback:** remove the keys. Older versions ignore unknown repo keys, the journal fields `scope` and `tests`, and the state section `gate_debt`; an integration-scope `gate_ok` record is simply not reused by them.
 7. **This repo** (workflow follow-up of `tasks.md`): set `integration_test_command` with `--orch-affected`, add `--junitxml="$ORCH_GATE_REPORT/par.xml"` and `--junitxml="$ORCH_GATE_REPORT/serial.xml"` to the pytest runs, set `gate_target_s = 300`, and name `pytest --req-report` in `docs/agents/tester.md` as the coverage report for `gate-debt` tickets.
 8. Not BREAKING for `orch.toml` or result files: four new optional repo keys, three new gate variables, two new journal fields, one new state section, one label, one option, no new result-file field.
+
+## Amendment (beads-orch-g2f5): tests that drive the CLI as a subprocess
+
+Decision 8 selected a test module only by its direct imports. An e2e test that runs `orch` through the `Workspace` helper or the `workspace` fixture does not import `beads_orch.cli`, so a change to the CLI (or to any module only reached through it) missed those tests, and a branch turned red unnoticed (change short-commands, `orch unpause` output).
+
+Rule added to `tests/affected.py`: `_cli_closure` reads the import closure of `beads_orch.cli` and `beads_orch.__main__` inside `src/beads_orch` with `ast` (lazy imports included). When a changed source module is in that closure, or the closure cannot be read, every integration or e2e module that can drive the CLI is kept: it uses the name `workspace` or `Workspace` (fixture argument or helper), imports `subprocess`, or imports from `tests.conftest`. The direct-import rule still applies as before; everything-selected cases (docs, prompts, `conftest.py`, unknown paths) are unchanged.
+
+Consequence: nearly every source change selects the CLI-driving files, because `cli` reaches almost every module; only a module outside the closure keeps the narrow selection. This trades gate time for soundness. The integration gate time before and after was not measured here; the first merge gates after the change will show it in `orch metrics --tests`.
