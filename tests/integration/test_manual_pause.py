@@ -354,3 +354,102 @@ def test_dispatch_pause_holds_starts_but_merges_continue(workspace, tmp_path):
     text = out.text()
     assert text.count("dispatch paused by") == 1 and ": maintenance" in text
     assert text.count("dispatch resumed") == 1
+
+
+def _hold(**kw):
+    since = datetime.now(UTC).replace(microsecond=0).isoformat()
+    return {"by": "me", "since": since, "until": None, "reason": "why"} | kw
+
+
+def _past():
+    return (datetime.now(UTC) - timedelta(minutes=5)).isoformat()
+
+
+_HELD = "held"
+_STARTS = "starts"
+_NAIVE = "2026-10-21T10:00:00"
+
+
+@pytest.mark.parametrize(
+    ("field", "outcome"),
+    [
+        (_hold(), _HELD),
+        (_hold(until=_past()), _STARTS),
+        ("x", _STARTS),
+        ([], _STARTS),
+        (_hold(by=1), _STARTS),
+        (_hold(reason=None), _STARTS),
+        (_hold(since="garbage"), _STARTS),
+        (_hold(since=_NAIVE), _STARTS),
+        (_hold(until="garbage"), _STARTS),
+        (_hold(until=_NAIVE), _STARTS),
+        (_hold(until=5), _STARTS),
+        (_hold(until="9999-12-31T00:00:00+00:00"), _STARTS),
+    ],
+    ids=[
+        "active",
+        "expired",
+        "str",
+        "list",
+        "by-int",
+        "reason-none",
+        "since-garbage",
+        "since-naive",
+        "until-garbage",
+        "until-naive",
+        "until-number",
+        "until-horizon",
+    ],
+)
+def test_req189_a_c_d_hold_stops_every_start_and_malformed_or_expired_holds_nothing(
+    workspace, tmp_path, field, outcome
+):
+    ws = workspace()
+    dump = tmp_path / "dump.jsonl"
+    hook = tmp_path / "hook.py"
+    hook.write_text(RECORD.format(dump=str(dump)), encoding="utf-8")
+    ready = _toolkit_ticket(ws, "Ready", hook)
+    ws.bd(
+        "sys", "create", "WP", "-t", "feature", "-l", "role:delegate,repo:csaf-toolkit", "-d", "x"
+    )
+    state = _state(ws)
+    state.parent.mkdir(exist_ok=True)
+    state.write_text(json.dumps({"dispatch_pause": field}), encoding="utf-8")
+    out = ws.orch("run", "--once")
+    epics = [x for x in ws.issues("csaf-toolkit").values() if x["issue_type"] == "epic"]
+    started = ready in [r["ticket"] for r in _lines(dump)]
+    if outcome == _HELD:
+        assert out.count("dispatch paused by me until orch unpause: why") == 1
+        assert not started and epics == []
+        assert ws.issues("csaf-toolkit")[ready]["status"] == "open"
+    else:
+        assert "dispatch paused" not in out
+        assert started, out
+        assert len(epics) == 1, "the agentless delegate ticket starts when nothing holds"
+        if field == _hold(until=_past()):
+            assert "dispatch resumed" not in out
+        else:
+            assert out.count("state: malformed dispatch_pause; treated as absent") <= 1
+    # the loop never writes or removes the field (REQ-189 (d))
+    assert json.loads(state.read_text(encoding="utf-8"))["dispatch_pause"] == field
+
+
+def test_req189_f_reason_with_escape_and_newline_is_one_clean_line_in_log_and_status(workspace):
+    ws = workspace()
+    state = _state(ws)
+    state.parent.mkdir(exist_ok=True)
+    field = _hold(by="b\x1b[2Jy", reason="a\x1b[31mb\nFORGED: dispatch resumed\r")
+    state.write_text(json.dumps({"dispatch_pause": field}), encoding="utf-8")
+    out = ws.orch("run", "--once")
+    lines = [x for x in out.splitlines() if "dispatch paused by" in x]
+    assert len(lines) == 1
+    assert lines[0].endswith("by b?[2Jy until orch unpause: a[31mbFORGED: dispatch resumed")
+    assert "\x1b" not in out and "\r" not in out
+    assert "dispatch resumed" not in out.replace("FORGED: dispatch resumed", "")
+    status = ws.orch("status")
+    hold = [x for x in status.splitlines() if x.startswith("Dispatch paused by")]
+    assert hold == [
+        f"Dispatch paused by b?[2Jy since {field['since']} until orch unpause: "
+        "a[31mbFORGED: dispatch resumed"
+    ]
+    assert "\x1b" not in status and "\r" not in status

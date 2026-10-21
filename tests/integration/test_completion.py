@@ -646,3 +646,50 @@ def test_req125_c_corrupt_state_and_question_files_are_silent(cws, content):
     for kind in ("questions", "paused", "changes", "approve", "prompts"):
         r = complete(cws, kind)
         assert r.returncode == 0 and r.stderr == ""
+
+
+def test_req190_c_providers_come_from_the_configuration_only(cws, tmp_path):
+    config = (cws.sys / "orch.toml").read_text(encoding="utf-8")
+    config = config.replace(
+        "[tools.fake]\ncmd =", '[tools.fake]\nprovider = "zeta\\u001b[2J"\ncmd ='
+    )
+    config = config.replace(
+        "[tools.qwen]\ncmd =", '[tools.qwen]\nprovider = "$(touch pwned)"\ncmd ='
+    )
+    (cws.sys / "orch.toml").write_text(config, encoding="utf-8")
+    until = (datetime.now(UTC) + timedelta(hours=1)).isoformat()
+    (cws.data / "state.json").write_text(
+        json.dumps(
+            {
+                "paused": {"ghost": {"until": until}},
+                "dispatch_pause": {"by": "x", "since": "x", "until": None, "reason": "r"},
+            }
+        )
+    )
+    cws.log.write_text("")
+    assert lines(complete(cws, "providers")) == ["$(touch pwned)"]
+    assert not (cws.sys / "pwned").exists() and not (tmp_path / "pwned").exists()
+    (cws.data / "state.json").write_text("{not json")
+    assert lines(complete(cws, "providers")) == ["$(touch pwned)"]
+    assert bd_verbs(cws) == []
+
+
+@needs_bash
+def test_req190_c_orch_pause_completes_the_providers_value(tmp_path):
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    fake = bindir / "orch"
+    fake.write_text(
+        "#!/bin/sh\n"
+        'if [ "$1 $2" = "__complete providers" ]; then printf \'%s\\n\' alpha zeta; fi\n',
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    (tmp_path / "c.bash").write_text(render_bash(build_parser()), encoding="utf-8")
+    script = (
+        "source c.bash; COMP_WORDS=(orch pause ''); COMP_CWORD=2; _orch; "
+        "printf '%s\\n' \"${COMPREPLY[@]}\""
+    )
+    r = run_bash(script, tmp_path, {"PATH": f"{bindir}:{os.environ['PATH']}"})
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.split() == ["alpha", "zeta"]
