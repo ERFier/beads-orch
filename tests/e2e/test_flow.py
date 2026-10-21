@@ -68,10 +68,6 @@ def log(ws, repo, *args):
     ).stdout
 
 
-@pytest.mark.xfail(
-    reason="beads-orch-wcsz.4: orch approve records only; the wcsz.6/.10-.13 tickets move this test",
-    strict=False,
-)
 def test_full_flow_from_system_plan_to_merged_work(workspace):
     ws = workspace()
     ws.orch("plan", "Users can delete their account")
@@ -203,10 +199,6 @@ def test_red_gate_escalates_simple_to_complex_to_replan(workspace):
     assert "escalated impl-complex → replan" in out
 
 
-@pytest.mark.xfail(
-    reason="beads-orch-wcsz.4: orch approve records only; the wcsz.6/.10-.13 tickets move this test",
-    strict=False,
-)
 def test_merge_conflict_on_approve_sends_ticket_back(workspace):
     ws = workspace()
     tid = ws.bd(
@@ -226,7 +218,7 @@ def test_merge_conflict_on_approve_sends_ticket_back(workspace):
     toolkit = ws.root / "csaf-toolkit"
     (toolkit / "README").write_text("changed on develop\n")
     subprocess.run(["git", "commit", "-qam", "Change readme on develop"], cwd=toolkit, check=True)
-    out = ws.orch("approve", tid)
+    out = ws.approve_and_run(tid)
     assert "sent back" in out
     i = ws.issues("csaf-toolkit")[tid]
     assert i["status"] == "open" and "ready-to-merge" not in i["labels"]
@@ -259,10 +251,6 @@ def _checkout_snapshot(toolkit):
     )
 
 
-@pytest.mark.xfail(
-    reason="beads-orch-wcsz.4: orch approve records only; the wcsz.6/.10-.13 tickets move this test",
-    strict=False,
-)
 def test_approve_while_main_on_wrong_branch_still_merges(workspace):
     """REQ-10 (amended): a main checkout on another branch is not an environment reason."""
     ws = workspace()
@@ -286,7 +274,7 @@ def test_approve_while_main_on_wrong_branch_still_merges(workspace):
     _dirty_other_branch(toolkit)
     before = _checkout_snapshot(toolkit)
 
-    out = ws.orch("approve", tid)
+    out = ws.approve_and_run(tid)
     assert "merged" in out.lower()
 
     i = ws.issues("csaf-toolkit")[tid]
@@ -296,10 +284,6 @@ def test_approve_while_main_on_wrong_branch_still_merges(workspace):
     assert _checkout_snapshot(toolkit) == before
 
 
-@pytest.mark.xfail(
-    reason="beads-orch-wcsz.4: orch approve records only; the wcsz.6/.10-.13 tickets move this test",
-    strict=False,
-)
 def test_approve_while_main_dirty_holds_ticket(workspace):
     """REQ-10 edge case: uncommitted tracked changes on main → checkout fault → held, not sent back."""
     ws = workspace()
@@ -324,7 +308,7 @@ def test_approve_while_main_dirty_holds_ticket(workspace):
     # Modify a tracked file without committing → dirty main checkout
     (toolkit / "README").write_text("modified but not committed\n")
 
-    out = ws.orch("approve", tid)
+    out = ws.approve_and_run(tid)
     assert "checkout" in out
 
     i_mid = ws.issues("csaf-toolkit")[tid]
@@ -335,7 +319,7 @@ def test_approve_while_main_dirty_holds_ticket(workspace):
 
     # Discard the dirty change → clean main checkout → approve should succeed
     subprocess.run(["git", "checkout", "--", "README"], cwd=toolkit, check=True)
-    out = ws.orch("approve", tid)
+    out = ws.approve_and_run(tid)
     assert "merged" in out.lower()
 
     i = ws.issues("csaf-toolkit")[tid]
@@ -407,10 +391,6 @@ def _head(path):
     ).stdout.strip()
 
 
-@pytest.mark.xfail(
-    reason="beads-orch-wcsz.4: orch approve records only; the wcsz.6/.10-.13 tickets move this test",
-    strict=False,
-)
 def test_approve_with_open_child_holds_then_merges_after_close(workspace):
     ws = workspace()
     tid, child = _ready_ticket_with_open_child(ws)
@@ -418,7 +398,7 @@ def test_approve_with_open_child_holds_then_merges_after_close(workspace):
     head = _head(toolkit)
     attempts = (_state_ticket(ws, "csaf-toolkit", tid) or {}).get("attempts")
 
-    out = ws.orch("approve", tid)
+    out = ws.approve_and_run(tid)
     assert child in out
     assert "children" in out
     assert _head(toolkit) == head
@@ -430,7 +410,7 @@ def test_approve_with_open_child_holds_then_merges_after_close(workspace):
 
     ws.bd("csaf-toolkit", "close", child)
     ws.bd("csaf-toolkit", "label", "remove", tid, "needs-human")
-    out = ws.orch("approve", tid)
+    out = ws.approve_and_run(tid)
     assert "merged" in out.lower()
     assert ws.issues("csaf-toolkit")[tid]["status"] == "closed"
 
@@ -1714,10 +1694,6 @@ def _create_doc_ticket(ws, title, desc="TEST: true", role="role:arch", prio="0")
     )["id"]
 
 
-@pytest.mark.xfail(
-    reason="beads-orch-wcsz.4: orch approve records only; the wcsz.6/.10-.13 tickets move this test",
-    strict=False,
-)
 def test_approve_during_run_keeps_both_state_changes(workspace):
     """REQ-8: `orch approve` merging A while `orch run` processes B loses neither result."""
     ws = workspace()
@@ -1745,18 +1721,16 @@ def test_approve_during_run_keeps_both_state_changes(workspace):
     stdout, stderr = p.communicate(timeout=60)
     assert p.returncode == 0, f"orch exited {p.returncode}:\n{stdout}\n{stderr}"
     out, err = approve.communicate(timeout=60)
-    assert approve.returncode == 0 and "merged into" in out, f"approve:\n{out}\n{err}"
+    assert approve.returncode == 0 and "approved" in out, f"approve:\n{out}\n{err}"
     assert "awaiting-review" in ws.issues("csaf-toolkit")[b]["labels"]
-
-    issues = ws.issues("csaf-toolkit")
-    assert issues[a]["status"] == "closed"  # A's merge happened
-    assert "awaiting-review" in issues[b]["labels"]  # B's processing result happened
 
     state = json.loads(_orch_state_path(ws).read_text(encoding="utf-8"))
     assert f"csaf-toolkit:{a}" in state["tickets"], "A's record was lost by run's save"
     assert f"csaf-toolkit:{b}" in state["tickets"], "B's record was lost"
     assert state["index"][a] == "csaf-toolkit" and state["index"][b] == "csaf-toolkit"
     assert not state.get("running"), state.get("running")
+    assert f"{a}: merged into" in ws.orch("run", "--once")  # the approval survived run's save
+    assert ws.issues("csaf-toolkit")[a]["status"] == "closed"  # A's merge happened
     toolkit = ws.root / "csaf-toolkit"
     subjects = subprocess.run(
         ["git", "log", "--merges", "--format=%s", "develop"],
@@ -1769,10 +1743,6 @@ def test_approve_during_run_keeps_both_state_changes(workspace):
     assert a in subjects
 
 
-@pytest.mark.xfail(
-    reason="beads-orch-wcsz.4: orch approve records only; the wcsz.6/.10-.13 tickets move this test",
-    strict=False,
-)
 def test_archive_ticket_created_once_when_approve_saves_concurrently(workspace):
     """REQ-8: the archive ticket is recorded once, even if approve saves state mid-run."""
     from tests.e2e.test_openspec import CHANGE, add_change
@@ -2618,10 +2588,6 @@ def _docs_ticket(ws, test_line):
     )["id"]
 
 
-@pytest.mark.xfail(
-    reason="beads-orch-wcsz.4: orch approve records only; the wcsz.6/.10-.13 tickets move this test",
-    strict=False,
-)
 def test_merge_gate_runs_test_command_not_test_line(workspace):
     """REQ-31: a passing TEST: line reaches ready-to-merge; the failing test_command blocks merge."""
     ws = workspace()
@@ -2630,17 +2596,13 @@ def test_merge_gate_runs_test_command_not_test_line(workspace):
     ws.orch("run", "--once")
     assert "ready-to-merge" in ws.issues("csaf-toolkit")[tid]["labels"]
     before = _toolkit_head(ws)
-    out = ws.orch("approve", tid)
+    out = ws.approve_and_run(tid)
     assert "merged into" not in out, out
     i = ws.issues("csaf-toolkit")[tid]
     assert i["status"] == "open" and "ready-to-merge" not in i["labels"]
     assert _toolkit_head(ws) == before
 
 
-@pytest.mark.xfail(
-    reason="beads-orch-wcsz.4: orch approve records only; the wcsz.6/.10-.13 tickets move this test",
-    strict=False,
-)
 def test_merge_gate_falls_back_to_test_line(workspace):
     """With an empty test_command the TEST: line is the merge gate and runs in the worktree."""
     ws = workspace()
@@ -2653,7 +2615,7 @@ def test_merge_gate_falls_back_to_test_line(workspace):
     for m in ws.root.rglob("merge-marker"):
         m.unlink()
     before = _toolkit_head(ws)
-    out = ws.orch("approve", tid)
+    out = ws.approve_and_run(tid)
     assert "merged into" in out, out
     found = list(ws.root.rglob("merge-marker"))
     assert found, "merge gate did not run the TEST: line"
@@ -2662,25 +2624,17 @@ def test_merge_gate_falls_back_to_test_line(workspace):
     assert ws.issues("csaf-toolkit")[tid]["status"] == "closed"
 
 
-@pytest.mark.xfail(
-    reason="beads-orch-wcsz.4: orch approve records only; the wcsz.6/.10-.13 tickets move this test",
-    strict=False,
-)
 def test_merge_without_any_gate_merges(workspace):
     ws = workspace()
     _set_toolkit_keys(ws, 'test_command = ""')
     tid = _docs_ticket(ws, "")
     ws.orch("run", "--once")
     before = _toolkit_head(ws)
-    out = ws.orch("approve", tid)
+    out = ws.approve_and_run(tid)
     assert "merged into" in out, out
     assert _toolkit_head(ws) != before
 
 
-@pytest.mark.xfail(
-    reason="beads-orch-wcsz.4: orch approve records only; the wcsz.6/.10-.13 tickets move this test",
-    strict=False,
-)
 def test_merge_gate_setup_failure_keeps_ready_to_merge(workspace):
     """REQ-30 (c): gate_setup failing at merge holds the ticket with needs-human."""
     ws = workspace()
@@ -2689,7 +2643,7 @@ def test_merge_gate_setup_failure_keeps_ready_to_merge(workspace):
     assert "ready-to-merge" in ws.issues("csaf-toolkit")[tid]["labels"]
     _set_toolkit_keys(ws, 'test_command = "true"\ngate_setup = "false"')
     before = _toolkit_head(ws)
-    ws.orch("approve", tid)
+    ws.approve_and_run(tid)
     i = ws.issues("csaf-toolkit")[tid]
     assert "ready-to-merge" in i["labels"] and "needs-human" in i["labels"]
     assert i["status"] not in ("open", "closed")
@@ -2774,10 +2728,6 @@ def test_orch_agent_invalid_gate_shell_exits_2(workspace, tmp_path):
 
 
 @pytest.mark.skipif(os.name == "nt", reason="gate_setup sources a POSIX venv activate script")
-@pytest.mark.xfail(
-    reason="beads-orch-wcsz.4: orch approve records only; the wcsz.6/.10-.13 tickets move this test",
-    strict=False,
-)
 def test_gate_setup_venv_and_absolute_gate_shell(workspace, tmp_path):
     """ADR-0011 end to end: gate_setup activates a venv, gate_shell is an absolute bash path.
 
@@ -2846,7 +2796,7 @@ def test_gate_setup_venv_and_absolute_gate_shell(workspace, tmp_path):
     st = _state_ticket(ws, "csaf-pipeline", bad)
     assert st is not None and st["attempts"] == 0
 
-    out = ws.orch("approve", good)
+    out = ws.approve_and_run(good)
     assert "merged" in out.lower()
     merged = ws.issues("csaf-toolkit")[good]
     assert merged["status"] == "closed"
@@ -3062,10 +3012,6 @@ def test_replan_labels_only_accepted_descendants(monkeypatch):
     assert added == [("t.1", "change:x")]
 
 
-@pytest.mark.xfail(
-    reason="beads-orch-wcsz.4: orch approve records only; the wcsz.6/.10-.13 tickets move this test",
-    strict=False,
-)
 def test_plan_integrity_end_to_end(workspace, monkeypatch):
     from tests.e2e.test_openspec import TASKS, add_change, git
 
@@ -3124,8 +3070,9 @@ def test_plan_integrity_end_to_end(workspace, monkeypatch):
     assert starting not in held
     assert ws.issues(repo)[subs[0]]["status"] == "closed"
     assert ws.issues(repo)[subs[1]]["status"] != "closed"
-    ws.orch("approve", subs[1])
-    freed = ws.orch("run", "--once")
+    # sub 2 has no commit of its own: the base update fast-forwards it and voids the approval
+    assert "approval void" in ws.approve_and_run(subs[1])
+    freed = ws.approve_and_run(subs[1])
     assert starting + " fake" in freed and "role:impl-complex" in ws.issues(repo)[broken]["labels"]
 
     ws.cycle(8)  # everything else merges; the late ticket keeps the archive away
@@ -3136,6 +3083,7 @@ def test_plan_integrity_end_to_end(workspace, monkeypatch):
 
     ws.bd(repo, "close", late, "--reason", "done")
     ws.cycle(6)
+    ws.orch("run", "--once")  # merges the last approval
     archive = by_title("Archive")
     assert len(archive) == 1 and archive[0]["status"] == "closed"
     assert archive[0]["id"] in labelled()
@@ -3161,7 +3109,7 @@ def _dirty_then_approve(ws, tid):
     """First approve is held by a dirty main checkout; the second runs after cleaning it."""
     toolkit = ws.root / "csaf-toolkit"
     (toolkit / "README").write_text("dirty\n")
-    assert "checkout" in ws.orch("approve", tid)
+    assert "checkout" in ws.approve_and_run(tid)
     subprocess.run(["git", "checkout", "--", "README"], cwd=toolkit, check=True)
 
 
@@ -3182,26 +3130,18 @@ def _ticket_worktree(ws, tid):
     return paths[0]
 
 
-@pytest.mark.xfail(
-    reason="beads-orch-wcsz.4: orch approve records only; the wcsz.6/.10-.13 tickets move this test",
-    strict=False,
-)
 def test_merge_gate_skipped_on_same_tree(workspace, tmp_path):
     ws = workspace()
     tid, counter = _reuse_setup(ws, tmp_path)
     _dirty_then_approve(ws, tid)
     assert _gate_runs(counter) == 1
-    assert "gate skipped, passed on" in ws.orch("approve", tid)
+    assert "gate skipped, passed on" in ws.approve_and_run(tid)
     assert _gate_runs(counter) == 1
     assert ws.issues("csaf-toolkit")[tid]["status"] == "closed"
     rec = _state_ticket(ws, "csaf-toolkit", tid)["gate_ok"]
     assert rec["rerun"] is False and len(rec["commit"]) == 40
 
 
-@pytest.mark.xfail(
-    reason="beads-orch-wcsz.4: orch approve records only; the wcsz.6/.10-.13 tickets move this test",
-    strict=False,
-)
 def test_merge_gate_reruns_after_base_commit(workspace, tmp_path):
     ws = workspace()
     tid, counter = _reuse_setup(ws, tmp_path)
@@ -3214,14 +3154,10 @@ def test_merge_gate_reruns_after_base_commit(workspace, tmp_path):
         cwd=toolkit,
         check=True,
     )
-    ws.orch("approve", tid)
+    ws.approve_and_run(tid)
     assert _gate_runs(counter) == 2
 
 
-@pytest.mark.xfail(
-    reason="beads-orch-wcsz.4: orch approve records only; the wcsz.6/.10-.13 tickets move this test",
-    strict=False,
-)
 def test_merge_gate_reruns_after_gate_setup_change(workspace, tmp_path):
     ws = workspace()
     tid, counter = _reuse_setup(ws, tmp_path)
@@ -3233,27 +3169,19 @@ def test_merge_gate_reruns_after_gate_setup_change(workspace, tmp_path):
         ),
         encoding="utf-8",
     )
-    ws.orch("approve", tid)
+    ws.approve_and_run(tid)
     assert _gate_runs(counter) == 2
 
 
-@pytest.mark.xfail(
-    reason="beads-orch-wcsz.4: orch approve records only; the wcsz.6/.10-.13 tickets move this test",
-    strict=False,
-)
 def test_merge_gate_reuse_switched_off(workspace, tmp_path):
     ws = workspace()
     tid, counter = _reuse_setup(ws, tmp_path, "reuse_gate_results = false")
     _dirty_then_approve(ws, tid)
-    ws.orch("approve", tid)
+    ws.approve_and_run(tid)
     assert _gate_runs(counter) == 2
     assert _state_ticket(ws, "csaf-toolkit", tid)["gate_ok"]["tree"]
 
 
-@pytest.mark.xfail(
-    reason="beads-orch-wcsz.4: orch approve records only; the wcsz.6/.10-.13 tickets move this test",
-    strict=False,
-)
 def test_state_without_gate_ok_runs_gate(workspace, tmp_path):
     ws = workspace()
     tid, counter = _reuse_setup(ws, tmp_path)
@@ -3262,14 +3190,10 @@ def test_state_without_gate_ok_runs_gate(workspace, tmp_path):
     data = json.loads(f.read_text())
     del data["tickets"][f"csaf-toolkit:{tid}"]["gate_ok"]
     f.write_text(json.dumps(data))
-    ws.orch("approve", tid)
+    ws.approve_and_run(tid)
     assert _gate_runs(counter) == 2
 
 
-@pytest.mark.xfail(
-    reason="beads-orch-wcsz.4: orch approve records only; the wcsz.6/.10-.13 tickets move this test",
-    strict=False,
-)
 def test_untracked_file_forces_rerun_ignored_file_does_not(workspace, tmp_path):
     ws = workspace()
     tid, counter = _reuse_setup(ws, tmp_path)
@@ -3289,10 +3213,10 @@ def test_untracked_file_forces_rerun_ignored_file_does_not(workspace, tmp_path):
     # a held approve again, so the ticket stays at ready-to-merge for both checks
     toolkit = ws.root / "csaf-toolkit"
     (toolkit / "README").write_text("dirty\n")
-    assert "checkout" in ws.orch("approve", tid)
+    assert "checkout" in ws.approve_and_run(tid)
     assert _gate_runs(counter) == 1  # ignored file: skipped
     (Path(wt) / "new.txt").write_text("x\n")
-    assert "checkout" in ws.orch("approve", tid)
+    assert "checkout" in ws.approve_and_run(tid)
     assert _gate_runs(counter) == 2  # untracked, not ignored: runs
 
 
@@ -3312,17 +3236,13 @@ def test_attempt_gate_passing_on_rerun_counts_no_attempt(workspace, tmp_path):
     assert "gate_ok" not in st
 
 
-@pytest.mark.xfail(
-    reason="beads-orch-wcsz.4: orch approve records only; the wcsz.6/.10-.13 tickets move this test",
-    strict=False,
-)
 def test_merge_gate_passing_on_rerun_merges(workspace, tmp_path):
     ws = workspace()
     _set_toolkit_keys(ws, f'test_command = "{_once_fail(tmp_path)}"\ngate_rerun = "true"')
     tid = _docs_ticket(ws, "true")
     ws.orch("run", "--once")
     assert not (tmp_path / "once").exists()
-    out = ws.orch("approve", tid)
+    out = ws.approve_and_run(tid)
     assert (tmp_path / "once").exists()
     assert "merged into" in out
     assert ws.issues("csaf-toolkit")[tid]["status"] == "closed"
@@ -3426,10 +3346,6 @@ def test_role_without_tests_records_an_empty_last_gate(workspace):
     assert last["command"] == "" and last["passed"] is True and last["rerun"] is False
 
 
-@pytest.mark.xfail(
-    reason="beads-orch-wcsz.4: orch approve records only; the wcsz.6/.10-.13 tickets move this test",
-    strict=False,
-)
 def test_gate_efficiency_end_to_end(workspace, tmp_path):
     """Attempt command, rerun, flaky ticket, gate result for the reviewer, held approve, reuse."""
     ws = workspace()
@@ -3478,7 +3394,7 @@ def test_gate_efficiency_end_to_end(workspace, tmp_path):
 
     _dirty_then_approve(ws, tid)
     assert _gate_runs(merge) == 1
-    out = ws.orch("approve", tid)
+    out = ws.approve_and_run(tid)
     assert "gate skipped, passed on" in out
     assert _gate_runs(merge) == 1
     assert ws.issues("csaf-toolkit")[tid]["status"] == "closed"
