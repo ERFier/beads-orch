@@ -121,7 +121,7 @@ def test_req106_a_one_approval_one_merge_commit_one_gate(workspace, calls):
     head = _rev(ws, BRANCH)
     runs_before = len(_gate_trees(glog))
 
-    out = ws.orch("approve", eid)
+    out = ws.approve_and_run(eid)
 
     assert f"merged into {REPO}/develop" in out
     assert _git(ws, "rev-list", "--count", "--first-parent", f"{develop}..develop") == "1"
@@ -146,7 +146,7 @@ def test_req106_b_failing_change_gate_merges_nothing(workspace, calls):
     statuses = {i: x["status"] for i, x in ws.issues(REPO).items() if i != eid}
     flag.write_text("x", encoding="utf-8")
 
-    ws.orch("approve", eid)
+    ws.approve_and_run(eid)
 
     after = ws.issues(REPO)
     assert _rev(ws, "develop") == develop
@@ -170,7 +170,7 @@ def test_req106_d_head_moved_after_the_gate_is_moved(workspace, calls):
     eid = _drive_to_epic(ws)["id"]
     flag.write_text("x", encoding="utf-8")
 
-    out = ws.orch("approve", eid)
+    out = ws.approve_and_run(eid)
 
     after = ws.issues(REPO)[eid]
     assert _rev(ws, "develop") == develop
@@ -203,7 +203,7 @@ def test_second_approve_of_a_merged_change_merges_nothing(workspace, calls):
     ws = workspace()
     glog, develop, epic = _approve_flow(ws, calls)
     eid = epic["id"]
-    ws.orch("approve", eid)
+    ws.approve_and_run(eid)
     merged = _rev(ws, "develop")
     runs = len(_gate_trees(glog))
 
@@ -230,8 +230,7 @@ def _full_flow(ws, calls):
         check=True,
     ).stdout.strip()
     subprocess.run([REAL_GIT, "update-ref", "refs/heads/develop", n], cwd=repo, check=True)
-    ws.orch("approve", epic["id"])
-    ws.orch("run", "--once")
+    ws.approve_and_run(epic["id"])
     return epic["id"]
 
 
@@ -298,7 +297,7 @@ def test_req102_a_human_commit_on_develop_is_kept_and_the_change_merge_retries(w
     eid = _drive_to_epic(ws)["id"]
     (calls.ctl / "inject").write_text("once", encoding="utf-8")
 
-    out = ws.orch("approve", eid)
+    out = ws.approve_and_run(eid)
 
     assert f"merged into {REPO}/develop" in out
     assert not (calls.ctl / "inject").exists()
@@ -319,7 +318,7 @@ def test_req102_second_move_keeps_the_hold_without_needs_human(workspace, calls)
     eid = _drive_to_epic(ws)["id"]
     (calls.ctl / "inject").write_text("always", encoding="utf-8")
 
-    ws.orch("approve", eid)
+    ws.approve_and_run(eid)
 
     after = ws.issues(REPO)[eid]
     assert after["status"] != "closed"
