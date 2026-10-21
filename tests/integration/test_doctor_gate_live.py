@@ -70,13 +70,35 @@ def test_gate_setup_failed_and_timeout(app, monkeypatch):
     assert (line.status, line.message) == ("fail", "gate probe timed out")
 
 
-def test_req121_a_gate_runs_only_with_the_flag(app, tmp_path):
+def test_req121_a_gate_runs_only_with_the_flag(app, tmp_path, monkeypatch):
     marker = tmp_path / "marker"
+    state_file = app / ".orchestra" / "state.json"
+    state_file.parent.mkdir(parents=True, exist_ok=True)
+    state_file.write_bytes(b'{"sentinel": "unchanged"}\n')
+    state_before = state_file.read_bytes()
+    refs_before = {
+        name: git("for-each-ref", "refs/heads", cwd=(C.root / repo["path"]).resolve()).stdout
+        for name, repo in C.repos.items()
+    }
+    bd_log = tmp_path / "bd.log"
+    monkeypatch.setenv("FAKE_BD_LOG", str(bd_log))
     C.repos["app"].update(gate_setup=f"touch {marker}", test_command="sh x")
     assert doctor.run(make_context(C), only=["gate"]) == []
     assert not marker.exists()
     doctor.run(make_context(C), only=["gate"], deep=True)
     assert marker.exists()
+    assert state_file.read_bytes() == state_before
+    refs_after = {
+        name: git("for-each-ref", "refs/heads", cwd=(C.root / repo["path"]).resolve()).stdout
+        for name, repo in C.repos.items()
+    }
+    assert refs_after == refs_before
+    calls = (
+        [json.loads(line)["argv"] for line in bd_log.read_text().splitlines()]
+        if bd_log.exists()
+        else []
+    )
+    assert all(call and call[0] in {"list", "show"} for call in calls)
 
 
 def test_req121_b_unparsable_commands_run_nothing(app, tmp_path):
