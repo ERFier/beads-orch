@@ -5,8 +5,12 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+from types import SimpleNamespace
 
 import pytest
+
+from beads_orch import cli, gitops
+from beads_orch.config import C
 
 DB = "csaf-toolkit"
 BRANCH = "feature/work"
@@ -123,3 +127,75 @@ def test_approve_records_tip_and_changes_nothing_else(ws, case):
     assert "needs-human" not in ws.issues(DB)[tid]["labels"]
     assert "ready-to-merge" in ws.issues(DB)[tid]["labels"]
     assert _read(ws).get("tickets", {}).get(f"{DB}:{tid}", {}).get("branch", BRANCH) == BRANCH
+
+
+@pytest.fixture
+def inproc(ws, monkeypatch):
+    """`cmd_approve` in this process on the workspace, with every git call of gitops recorded."""
+    C.__init__()
+    C.load(ws.sys / "orch.toml")
+    calls = []
+    real = gitops.sh
+
+    def sh(cmd, *a, **k):
+        calls.append(list(cmd))
+        return real(cmd, *a, **k)
+
+    monkeypatch.setattr(gitops, "sh", sh)
+    return calls
+
+
+def _approve(tid):
+    cli.cmd_approve(SimpleNamespace(ids=[tid]))
+
+
+def test_req184_b_one_rev_parse_of_refs_heads(ws, inproc, capsys):
+    tid = _ticket(ws, ["ready-to-merge"])
+    _approve(tid)
+    assert [c for c in inproc if c[:2] == ["git", "rev-parse"]] == [
+        ["git", "rev-parse", f"refs/heads/{BRANCH}^{{commit}}"]
+    ]
+    assert f"{tid}: approved;" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("branch", ["a..b", "-x"])
+def test_req184_b_steered_branch_is_skipped(ws, inproc, capsys, branch):
+    tid = _ticket(ws, ["ready-to-merge"], branch=False)
+    _write(ws, tickets={f"{DB}:{tid}": {"branch": branch}})
+    _approve(tid)
+    assert f"{tid}: cannot read the tip of {branch}, skipped." in capsys.readouterr().out
+    assert "approvals" not in _read(ws) or not _read(ws)["approvals"]
+    assert [c[2] for c in inproc] == [f"refs/heads/{branch}^{{commit}}"]
+    assert len(inproc) == 1
+
+
+def test_req184_c_save_before_label_remove(ws, inproc, monkeypatch):
+    tid = _ticket(ws, ["ready-to-merge", "needs-human"])
+    order = []
+    real_save, real_rm = cli.save_state, cli.label_rm
+
+    def save(s):
+        order.append("save")
+        real_save(s)
+
+    def rm(db, t, label):
+        assert _read(ws)["approvals"][f"{DB}:{tid}"]["tip"]  # already on disk
+        order.append(f"rm {label}")
+        real_rm(db, t, label)
+
+    monkeypatch.setattr(cli, "save_state", save)
+    monkeypatch.setattr(cli, "label_rm", rm)
+    _approve(tid)
+    assert order == ["save", "rm needs-human"]
+
+
+def test_req184_c_label_rm_raising_keeps_entry(ws, inproc, monkeypatch):
+    tid = _ticket(ws, ["ready-to-merge", "needs-human"])
+
+    def boom(*a):
+        raise RuntimeError("bd down")
+
+    monkeypatch.setattr(cli, "label_rm", boom)
+    with pytest.raises(RuntimeError):
+        _approve(tid)
+    assert _read(ws)["approvals"][f"{DB}:{tid}"]["tip"] == _git(ws.root / DB, "rev-parse", BRANCH)
