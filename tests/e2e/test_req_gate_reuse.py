@@ -45,7 +45,7 @@ def test_req46_c_gate_setup_change_reruns_gate(workspace, tmp_path):
         ),
         encoding="utf-8",
     )
-    ws.orch("approve", tid)
+    ws.approve_and_run(tid)
     assert _runs(counter) == 2
 
 
@@ -57,7 +57,7 @@ def test_req47_a_dirty_main_then_clean_skips_merge_gate(workspace, tmp_path):
     first = _state_ticket(ws, tid)["gate_ok"]["commit"]
     assert len(first) == 40
     _clean(ws)
-    out = ws.orch("approve", tid)
+    out = ws.approve_and_run(tid)
     assert _runs(counter) == 1
     assert f"gate skipped, passed on {first} with the same tree and command" in out
     assert ws.issues("csaf-toolkit")[tid]["status"] == "closed"
@@ -72,7 +72,7 @@ def test_req47_b_base_commit_between_approves_runs_gate(workspace, tmp_path):
     (toolkit / "other.txt").write_text("new\n")
     _git(toolkit, "add", "other.txt")
     _git(toolkit, "commit", "-qm", "base")
-    ws.orch("approve", tid)
+    ws.approve_and_run(tid)
     assert _runs(counter) == 2
 
 
@@ -83,7 +83,7 @@ def test_req47_c_switch_off_runs_both_gates(workspace, tmp_path):
     tid = _docs_ticket(ws, f"echo run >> {counter}")
     ws.orch("run", "--once")  # attempt gate: same command, same tree
     assert _runs(counter) == 1
-    ws.orch("approve", tid)
+    ws.approve_and_run(tid)
     assert _runs(counter) == 2
     assert ws.issues("csaf-toolkit")[tid]["status"] == "closed"
 
@@ -102,7 +102,7 @@ def test_req47_d_unusable_record_runs_gate_without_error(workspace, tmp_path, ba
             t["gate_ok"] = bad
 
     _edit_state(ws, tid, damage)
-    out = ws.orch("approve", tid)
+    out = ws.approve_and_run(tid)
     assert "Traceback" not in out
     assert _runs(counter) == 2
     assert ws.issues("csaf-toolkit")[tid]["status"] == "closed"

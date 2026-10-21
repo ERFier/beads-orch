@@ -219,10 +219,9 @@ def test_missing_gate_shell_path_exits_2(workspace, tmp_path):
     ws = workspace()
     missing = str(tmp_path / "missing-shell")
     _set_gate_shell(ws, [missing, "-lc"])
-    for args in (("run", "--once"), ("approve", "X")):
-        r = _orch(ws, *args)
-        assert r.returncode == 2
-        assert f"gate shell {missing}: not found" in r.stdout + r.stderr
+    r = _orch(ws, "run", "--once")
+    assert r.returncode == 2
+    assert f"gate shell {missing}: not found" in r.stdout + r.stderr
 
 
 def test_gate_shell_bare_name_not_on_path_exits_2(workspace):

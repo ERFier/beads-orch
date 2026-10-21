@@ -97,7 +97,7 @@ def test_policy_security_sensitive_ticket_waits_notifies_once_and_approve_merges
         f"→ orch approve {tid}",
     ]
     assert _rev(ws, "develop") == develop
-    out = ws.orch("approve", tid)
+    out = ws.approve_and_run(tid)
     assert f"merged into {REPO}/develop" in out
     assert ws.issues(REPO)[tid]["status"] == "closed"
     assert _entry(ws, tid)["approval"]["human"] is True
@@ -119,7 +119,7 @@ def test_policy_change_with_a_sensitive_ticket_waits_for_approve_of_the_epic(wor
     assert _entry(ws, eid)["approval"]["human"] is True
     sent = [n for n in _notes(notes) if f"{eid} ({REPO}): change" in n["text"]]
     assert len(sent) == 1
-    assert ws.orch("approve", eid)
+    assert ws.approve_and_run(eid)
     assert ws.issues(REPO)[eid]["status"] == "closed"
     assert _git(ws, "rev-list", "--count", "--first-parent", f"{develop}..develop") == "1"
     assert _state(ws)["specs"][KEY]["change_merge"] == "merged"
