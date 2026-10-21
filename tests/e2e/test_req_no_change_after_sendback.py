@@ -17,6 +17,15 @@ from tests.e2e.test_req_no_change import _clear, _markers, _reviews, _sent_back
 MSG = "no change after send-back"
 
 
+def _approve_and_merge(ws, tid):
+    """orch approve and the loop pass that merges; dispatch is paused so a send-back is not retried."""
+    ws.orch("pause", "fake")
+    try:
+        return ws.orch("approve", tid) + ws.orch("run", "--once")
+    finally:
+        ws.orch("unpause", "fake")
+
+
 def _commit_on_base(ws, name="other.txt"):
     toolkit = ws.root / "csaf-toolkit"
     (toolkit / name).write_text("new\n")
@@ -134,9 +143,8 @@ def test_req100_f_failed_rev_parse_stores_no_sent_back(workspace, monkeypatch, t
     )
     shim.chmod(shim.stat().st_mode | stat.S_IXUSR)
     monkeypatch.setenv("PATH", f"{shim_dir}{os.pathsep}{os.environ['PATH']}")
-    flag.write_text("")
     # the merge gate fails and sends the ticket back while rev-parse fails
-    tid = _sent_back_without_record(ws)
+    tid = _sent_back_without_record(ws, flag)
     st = _state_ticket(ws, "csaf-toolkit", tid)
     assert "sent_back" not in st
     assert st.get("sendbacks", 0) >= 1
@@ -150,7 +158,7 @@ def test_req100_f_failed_rev_parse_stores_no_sent_back(workspace, monkeypatch, t
     assert len(_reviews(ws)) >= reviews
 
 
-def _sent_back_without_record(ws):
+def _sent_back_without_record(ws, flag):
     """Like _sent_back, minus its assertion that a record exists."""
     from tests.e2e.test_req_no_change import _set_keys
 
@@ -168,10 +176,16 @@ def _sent_back_without_record(ws):
         "-p",
         "1",
     )["id"]
-    return _approve_with_shim(ws, tid)
+    return _approve_with_shim(ws, tid, flag)
 
 
-def _approve_with_shim(ws, tid):
+def _approve_with_shim(ws, tid, flag):
     ws.orch("run", "--once")
-    ws.orch("approve", tid)
+    ws.orch("pause", "fake")
+    try:
+        ws.orch("approve", tid)  # records the approval while rev-parse still works
+        flag.write_text("")
+        ws.orch("run", "--once")
+    finally:
+        ws.orch("unpause", "fake")
     return tid

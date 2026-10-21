@@ -45,6 +45,15 @@ review_role = ""
 """
 
 
+def _approve_and_merge(ws, tid):
+    """orch approve and the loop pass that merges; dispatch is paused so a send-back is not retried."""
+    ws.orch("pause", "fake")
+    try:
+        return ws.orch("approve", tid) + ws.orch("run", "--once")
+    finally:
+        ws.orch("unpause", "fake")
+
+
 def _set_keys(ws, keys, timeout=None):
     path = ws.root / "sys" / "orch.toml"
     text = path.read_text(encoding="utf-8").replace(OLD, "require_approval = true\n" + keys)
@@ -85,7 +94,7 @@ def _cycle(ws, tid):
     """One attempt, then the human approval whose merge gate fails; returns the approve output."""
     ws.orch("run", "--max", "1")
     assert "ready-to-merge" in _issue(ws, tid)["labels"], _st(ws, tid)
-    return ws.orch("approve", tid)
+    return _approve_and_merge(ws, tid)
 
 
 def _until_limit(ws, tid):
@@ -285,7 +294,7 @@ def test_req99_f_dirty_main_checkout_holds_without_counting(workspace, tmp_path)
     ws.orch("run", "--max", "1")
     st_before = dict(_st(ws, tid))
     (ws.root / REPO / "README").write_text("modified but not committed\n")
-    ws.orch("approve", tid)
+    _approve_and_merge(ws, tid)
     i = _issue(ws, tid)
     assert "needs-human" in i["labels"] and "ready-to-merge" in i["labels"]
     assert i["status"] not in ("open", "closed")
@@ -301,7 +310,7 @@ def test_req99_f_gate_setup_failure_at_merge_holds_without_counting(workspace, t
     assert "ready-to-merge" in _issue(ws, tid)["labels"]
     sb = _st(ws, tid)["sendbacks"]
     _set_keys(ws, 'test_command = "true"\ngate_setup = "false"')
-    ws.orch("approve", tid)
+    _approve_and_merge(ws, tid)
     i = _issue(ws, tid)
     assert "needs-human" in i["labels"] and "ready-to-merge" in i["labels"]
     assert i["status"] != "open"
@@ -323,7 +332,7 @@ def test_req99_g_malformed_stored_count_counts_as_the_limit(workspace, tmp_path,
     data = json.loads(f.read_text(encoding="utf-8"))
     data["tickets"][f"{REPO}:{tid}"]["sendbacks"] = bad
     f.write_text(json.dumps(data), encoding="utf-8")
-    out = ws.orch("approve", tid)
+    out = _approve_and_merge(ws, tid)
     assert "Traceback" not in out
     assert "send-back limit reached:" in out
     i = _issue(ws, tid)

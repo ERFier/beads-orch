@@ -220,6 +220,6 @@ def test_merge_gate_sees_base_despite_dirty_worktree(workspace):
     (ws.root / "csaf-toolkit" / "other.txt").write_text("x\n")
     _git(ws, "add", "other.txt")
     _git(ws, "commit", "-qm", "Add other.txt on develop")
-    out = ws.orch("approve", tid)
+    out = ws.approve_and_run(tid)
     assert "merged into" in out, out
     assert not stale.exists(), "the merge gate ran on a branch without the base"
