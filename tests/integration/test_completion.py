@@ -334,6 +334,10 @@ def test_complete_approve_cache_expires_and_is_per_config(cws):
 
 
 def test_complete_paused_prompts_changes_and_unknown(cws):
+    config = (cws.sys / "orch.toml").read_text(encoding="utf-8")
+    config = config.replace("[tools.fake]\ncmd =", '[tools.fake]\nprovider = "zeta"\ncmd =')
+    config = config.replace("[tools.qwen]\ncmd =", '[tools.qwen]\nprovider = "alpha"\ncmd =')
+    (cws.sys / "orch.toml").write_text(config, encoding="utf-8")
     now = datetime.now(UTC)
     (cws.data / "state.json").write_text(
         json.dumps(
@@ -347,6 +351,7 @@ def test_complete_paused_prompts_changes_and_unknown(cws):
         )
     )
     assert sorted(lines(complete(cws, "paused"))) == ["future", "none"]
+    assert lines(complete(cws, "providers")) == ["alpha", "zeta"]
     got = lines(complete(cws, "prompts"))
     assert got[-1] == "all" and "worker.md" in got
     for repo, names in (

@@ -74,11 +74,18 @@ def test_suppressed_help_counts_as_missing():
 
 
 def test_help_output_has_description_and_flow():
-    text = build_parser().format_help()
+    parser = build_parser()
+    text = parser.format_help()
     assert DESCRIPTION.split(";")[0] in text.replace("\n", " ")
     assert "usual flow:" in text
     for name in ("plan", "run", "approve", "status"):
         assert name in text
+    assert "record approvals of reviewed work" in text
+    assert "record approvals; orch run merges the approved tickets" == next(
+        action.help
+        for action in subparsers_action(parser)._choices_actions
+        if action.dest == "approve"
+    )
     assert "==SUPPRESS==" not in text
 
 
