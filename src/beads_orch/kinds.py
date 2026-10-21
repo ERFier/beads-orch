@@ -30,6 +30,7 @@ from .beads import (
     set_status,
 )
 from .config import C, all_dbs, base_of, is_system_level, key, repo_path, role_tools, root_of
+from .flow import one_line
 from .gitops import (
     _head,
     commit_all,
@@ -204,12 +205,18 @@ def handle_unavailable(db, tid, rc, s, meta, *, has_result=False):
     provider, cls = meta.get("provider"), meta.get("kind")
     if not isinstance(provider, str) or not provider:
         return False
-    if cls not in ("quota", "network"):
-        if has_result and isinstance(s.get("paused"), dict):
-            s["paused"].pop(provider, None)
-        return False
     now = datetime.now(UTC)
     old = pause_entries(s, now).get(provider)
+    manual = old is not None and old["cls"] == "manual" and old["active"]
+    if cls not in ("quota", "network"):
+        if has_result and not manual and isinstance(s.get("paused"), dict):
+            s["paused"].pop(provider, None)
+        return False
+    if manual:
+        set_status(db, tid, "open")
+        shown = one_line(meta.get("detail") or "", 200)
+        log(f"{tid}: {cls} {provider} during a manual pause — {shown}")
+        return True
     detail = meta.get("detail") or ""
     if cls == "quota":
         until, step = meta.get("until"), 0
