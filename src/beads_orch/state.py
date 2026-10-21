@@ -124,12 +124,13 @@ def _aware(value: object) -> datetime | None:
 def dispatch_pause(s: dict, now: datetime) -> dict | None:
     """{"by", "since", "until": aware datetime | None, "reason", "active": bool} for a
     well-formed s["dispatch_pause"], else None; never raises (ADR-0030 Decision 5)."""
-    raw = s.get("dispatch_pause") if isinstance(s, dict) else None
-    if raw is None:
+    if not isinstance(s, dict) or "dispatch_pause" not in s:
         return None
+    raw = s["dispatch_pause"]
     until = None
     ok = (
         isinstance(raw, dict)
+        and "until" in raw
         and all(isinstance(raw.get(k), str) for k in ("by", "since", "reason"))
         and _aware(raw["since"]) is not None
     )

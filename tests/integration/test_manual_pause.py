@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -50,7 +51,7 @@ def _state(ws):
 
 @pytest.mark.parametrize(
     "case",
-    ["unknown", "escape", "reason", "agent_run", "for_and_until", "bare", "valid"],
+    ["unknown", "escape", "reason", "agent_run", "for_and_until", "bare", "both", "valid"],
 )
 def test_pause_command(workspace, monkeypatch, case):
     ws = workspace()
@@ -90,6 +91,11 @@ def test_pause_command(workspace, monkeypatch, case):
         r = _run(ws, "pause")
         assert r.returncode == 2
         assert r.stderr.startswith("usage: ") and "pause" in r.stderr
+        assert state.read_bytes() == before
+    elif case == "both":
+        r = _run(ws, "pause", p, "--all")
+        assert r.returncode == 2
+        assert "orch pause: give a provider or --all, not both" in r.stderr
         assert state.read_bytes() == before
     else:
         r = _run(ws, "pause", p, "--for", "2h")
@@ -313,9 +319,6 @@ def test_dispatch_pause_holds_starts_but_merges_continue(workspace, tmp_path):
     ws.orch("run", "--once")
     assert "ready-to-merge" in ws.issues("csaf-toolkit")[first]["labels"]
     second = _toolkit_ticket(ws, "Waiting", hook)
-    for args in (("pause",), ("pause", _provider(ws), "--all")):
-        r = _run(ws, *args)
-        assert r.returncode == 2, r.stdout + r.stderr
     r = _run(ws, "pause", "--all", "--reason", "maintenance")
     assert r.returncode == 0, r.stderr
     assert r.stdout.strip() == "dispatch paused until orch unpause"
@@ -332,7 +335,9 @@ def test_dispatch_pause_holds_starts_but_merges_continue(workspace, tmp_path):
         assert len(_lines(dump)) == ran
         state = json.loads(_state(ws).read_text(encoding="utf-8"))
         state.pop("dispatch_pause")  # what `orch unpause` does (task 4.3)
-        _state(ws).write_text(json.dumps(state), encoding="utf-8")
+        tmp = _state(ws).with_suffix(".tmp")
+        tmp.write_text(json.dumps(state), encoding="utf-8")
+        os.replace(tmp, _state(ws))  # atomic: the running loop reads state.json meanwhile
         out.wait_for("dispatch resumed")
         deadline = time.monotonic() + PROC_DEADLINE
         while second not in [r["ticket"] for r in _lines(dump)]:
