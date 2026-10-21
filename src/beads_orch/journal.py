@@ -10,7 +10,7 @@ import stat
 import statistics
 import unicodedata
 import xml.etree.ElementTree as ET
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from datetime import UTC, datetime
 from io import BytesIO
 from pathlib import Path
@@ -241,6 +241,73 @@ def debt_window(lines: list[dict], repo: str, after: datetime | None, size: int)
             continue
         out.append(line)
     return out[-size:] if size > 0 else []
+
+
+def _budget_gate(line: object, repo: str) -> bool:
+    """Whether a line is a passed full merge gate usable for a change's budget."""
+    return (
+        isinstance(line, dict)
+        and line.get("type") == "gate"
+        and line.get("repo") == repo
+        and line.get("stage") == "merge"
+        and gate_scope(line) == "full"
+        and line.get("outcome") == "passed"
+        and _fin(line.get("duration_s"))
+        and line["duration_s"] >= 0
+        and isinstance(line.get("ticket"), str)
+        and _parse_time(line.get("start")) is not None
+    )
+
+
+def budget_gates(
+    lines: list[dict], repo: str, change_tickets: Collection[str]
+) -> tuple[dict, dict] | None:
+    """(G, R) of a change (ADR-0029 Decision 5); None without G or R."""
+    gates = [line for line in lines if _budget_gate(line, repo)]
+    change = [line for line in gates if line["ticket"] in change_tickets]
+    if not change:
+        return None
+    first = _parse_time(change[0]["start"])
+    reference = None
+    for line in gates:
+        if line["ticket"] not in change_tickets and _parse_time(line["start"]) < first:
+            reference = line
+    return (change[-1], reference) if reference is not None else None
+
+
+def test_budget(
+    lines: list[dict], repo: str, change_tickets: Collection[str], e2e_group: str
+) -> dict | None:
+    """The budget result of a change from G and R of `budget_gates`; None without them."""
+    pair = budget_gates(lines, repo, change_tickets)
+    if pair is None:
+        return None
+    gate, reference = pair
+    added_tests = added_e2e = None
+    summaries = [line.get("tests") for line in pair]
+    if all(
+        isinstance(tests, dict)
+        and isinstance(tests.get("count"), int)
+        and not isinstance(tests["count"], bool)
+        and tests["count"] >= 0
+        for tests in summaries
+    ):
+        added_tests = summaries[0]["count"] - summaries[1]["count"]
+        counts = [
+            next((count for name, _, count in _entries(tests, "groups", 3) if name == e2e_group), 0)
+            for tests in summaries
+        ]
+        added_e2e = counts[0] - counts[1]
+    return {
+        "gate_s": round(gate["duration_s"], 1),
+        "added_s": round(gate["duration_s"] - reference["duration_s"], 1),
+        "added_tests": added_tests,
+        "added_e2e": added_e2e,
+        "gate_ticket": gate["ticket"],
+        "gate_start": gate["start"],
+        "ref_ticket": reference["ticket"],
+        "ref_start": reference["start"],
+    }
 
 
 def append_pipeline(
