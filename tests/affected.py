@@ -75,7 +75,7 @@ def _imports(tree: ast.AST, module: str) -> set[str]:
     return names
 
 
-_CLI_ROOTS = ("beads_orch.cli", "beads_orch.__main__")
+_CLI_ROOTS = ("beads_orch.cli", "beads_orch.__main__", "beads_orch.agentcli")
 _DRIVER_NAMES = frozenset({"workspace", "Workspace", "subprocess"})
 
 
@@ -120,6 +120,10 @@ def select_affected(changed: list[str] | None, root: Path) -> frozenset[Path] | 
     """The integration and e2e test files to keep (relative to root); None = keep everything."""
     if not changed or not all(_acceptable(path) for path in changed):
         return None
+    if (root / "src" / "beads_orch").is_dir() and any(
+        path.startswith("src/") and not (root / path).is_file() for path in changed
+    ):
+        return None  # a deleted or moved file is uncertainty: it is in no current closure
     modules = {m for m in map(_module_of, changed) if m}
     keep: set[Path] = set()
     closure = _cli_closure(root)
