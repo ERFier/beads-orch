@@ -307,8 +307,12 @@ When either budget is exceeded, orch records `Test budget exceeded: <added_s> s 
 
 ### Migration
 
-1. **Every workspace:** nothing to migrate. Without the new keys, orch only adds the `budget` table and stores `test_budget` in new change records; earlier changes have no `test_budget` field, but their budget rows can still be computed from the journal.
-2. **Opt in:** set `test_budget_s` and/or `test_budget_e2e` (and `test_budget_e2e_group` if e2e tests live elsewhere) in a repo with `integration_branches = true` and journaling on. For `added_tests` and `added_e2e` to be known, the gate command must write JUnit XML into `$ORCH_GATE_REPORT`.
+Nothing to migrate: without the new keys every gate runs the same command as before; the only differences are the new gate variables and the journal field `scope`. To opt in, set `integration_test_command` in a repo with `integration_branches = true`, let the gate command write JUnit XML into `$ORCH_GATE_REPORT`, and set `gate_target_s` with the journal on. Rollback: remove the keys. Older versions ignore them, the journal fields `scope` and `tests` and the state section `gate_debt`.
+
+**Test budget (ADR-0029):**
+
+1. **Every workspace:** nothing to migrate. Without the new keys orch only adds the `budget` table and stores `test_budget` in new change records; earlier changes have no `test_budget` field and their budget rows can still be computed from the journal. The prompts ask agents for fewer tests but change no contract.
+2. **Opt in:** set `test_budget_s` and/or `test_budget_e2e` (and `test_budget_e2e_group` when e2e tests live elsewhere) in a repo with `integration_branches = true` and the journal on. For `added_tests` and `added_e2e` to be known, the gate command must write JUnit XML into `$ORCH_GATE_REPORT`.
 3. **Plugins:** no change is needed; `journal.test_tables` adds keyword parameters with defaults.
 4. **Rollback:** remove the keys. Older versions ignore unknown repo keys and the `test_budget` record field; an open `test-debt` candidate stays an ordinary candidate.
 5. **This repo:** its workflow follow-up sets `test_budget_s = 30` and `test_budget_e2e = 5` in `[repos.beads-orch]`.
