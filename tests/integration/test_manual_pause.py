@@ -12,6 +12,15 @@ import pytest
 
 from beads_orch import kinds
 from beads_orch.state import clean_reason
+from tests.e2e.test_req_pause_loop import _entry, _seed
+from tests.e2e.test_req_provider_pause import (
+    QUOTA,
+    _lines,
+    _print_and_fail,
+    _setup,
+    _ticket,
+)
+from tests.e2e.test_req_provider_pause import _state as _loop_state
 
 MESSAGE = "dispatcher commands are not available inside an agent run"
 
@@ -37,7 +46,7 @@ def _state(ws):
 
 @pytest.mark.parametrize(
     "case",
-    ["unknown", "reason", "agent_run", "for_and_until", "bare", "valid"],
+    ["unknown", "escape", "reason", "agent_run", "for_and_until", "bare", "valid"],
 )
 def test_pause_command(workspace, monkeypatch, case):
     ws = workspace()
@@ -50,6 +59,11 @@ def test_pause_command(workspace, monkeypatch, case):
         r = _run(ws, "pause", "nope\x07x")
         assert r.returncode == 1
         assert "orch pause: unknown provider 'nope?x'" in r.stdout
+        assert state.read_bytes() == before
+    elif case == "escape":
+        r = _run(ws, "pause", "\x1b[2J")
+        assert r.returncode == 1
+        assert "\x1b" not in r.stdout + r.stderr and "unknown provider" in r.stdout
         assert state.read_bytes() == before
     elif case == "reason":
         r = _run(ws, "pause", p, "--reason", "  a\x1b[31mb\u200bc\n ")
@@ -105,10 +119,171 @@ def test_handle_unavailable_keeps_active_manual_pause(monkeypatch):
         "expired": False,
     }
     s = {"paused": {"p": dict(entry)}}
-    meta = {"provider": "p", "kind": "quota", "detail": "limit\x1b[0m hit"}
+    meta = {"provider": "p", "kind": "quota", "detail": "limit\x1b[0m hit\nsecond\r\nthird"}
     assert kinds.handle_unavailable("db", "t-1", 1, s, meta) is True
     assert s["paused"]["p"] == entry
     assert statuses == [("t-1", "open")] and sent == []
-    assert "during a manual pause" in logs[0] and "\x1b" not in logs[0]
+    assert len(logs) == 1 and "during a manual pause" in logs[0]
+    assert "\x1b" not in logs[0] and "\n" not in logs[0] and "\r" not in logs[0]
     assert kinds.handle_unavailable("db", "t-1", 0, s, {"provider": "p"}, has_result=True) is False
     assert s["paused"]["p"] == entry
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ("--for", "99999d"),
+        ("--for", "100000d"),
+        ("--for", "0h"),
+        ("--for", "1.5h"),
+        ("--for", "9d"),
+        ("--until", "25:00"),
+        ("--until", "2026-02-30T10:00"),
+        ("--until", "2020-01-01T00:00"),
+        ("--until", "2099-01-01T00:00"),
+    ],
+)
+def test_req187_c_invalid_bounds_exit_1_and_leave_state(workspace, args):
+    ws = workspace()
+    p = _provider(ws)
+    state = _state(ws)
+    state.parent.mkdir(exist_ok=True)
+    state.write_text(json.dumps({"paused": {}}), encoding="utf-8")
+    before = state.read_bytes()
+    r = _run(ws, "pause", p, *args)
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert r.stderr.startswith("orch pause: ") and r.stdout == ""
+    assert state.read_bytes() == before
+
+
+SPIES = """
+from beads_orch import hooks
+
+open({marker!r}, "a").write("loaded\\n")
+
+
+def _spy(name):
+    def handler(*args, **kw):
+        with open({events!r}, "a") as f:
+            f.write(name + "\\n")
+
+    return handler
+
+
+for _name in sorted(hooks.EVENTS):
+    hooks.on(_name)(_spy(_name))
+"""
+
+
+@pytest.mark.parametrize("agent_run", [True, False])
+def test_req187_a_f_refusal_loads_no_plugin_and_pause_emits_nothing(
+    workspace, tmp_path, monkeypatch, agent_run
+):
+    marker, events = tmp_path / "marker", tmp_path / "events"
+    ws = workspace(plugin_files=["plugins/spy.py"])
+    (ws.sys / "plugins").mkdir()
+    spy = SPIES.format(marker=str(marker), events=str(events))
+    (ws.sys / "plugins" / "spy.py").write_text(spy, encoding="utf-8")
+    p = _provider(ws)
+    marker.unlink(missing_ok=True)
+    events.unlink(missing_ok=True)
+    state = _state(ws)
+    state.parent.mkdir(exist_ok=True)
+    state.write_text(json.dumps({"paused": {}}), encoding="utf-8")
+    before = state.read_bytes()
+    if agent_run:
+        monkeypatch.setenv("ORCH_AGENT_CONFIG", str(ws.sys / "orch.toml"))
+    r = _run(ws, "pause", p, "--for", "1h")
+    if agent_run:
+        assert r.returncode == 2 and MESSAGE in r.stderr
+        assert not marker.exists() and state.read_bytes() == before
+    else:
+        assert r.returncode == 0, r.stderr
+        assert marker.exists(), "the plugin was not loaded, so the spies prove nothing"
+        assert json.loads(state.read_text())["paused"][p]["cls"] == "manual"
+    assert not events.exists()
+
+
+# a manual pause created while a run of that provider is in flight, which then ends on a limit line
+INFLIGHT = """
+from beads_orch import kinds
+
+ENTRY = {entry!r}
+_real = kinds.run_agent
+
+
+def run_agent(*args, **kw):
+    out = _real(*args, **kw)
+    kw["s"]["paused"] = {{"anthropic": dict(ENTRY)}}
+    return out
+
+
+kinds.run_agent = run_agent
+"""
+RECORD_ALL = """
+import json
+from beads_orch import hooks
+
+
+def _rec(name):
+    def handler(*args, **kw):
+        with open({calls!r}, "a") as f:
+            f.write(json.dumps({{"event": name, **kw}}) + "\\n")
+
+    return handler
+
+
+for _n in ("provider_paused", "provider_resumed", "notify"):
+    hooks.on(_n)(_rec(_n))
+"""
+RESUMED_BOOM = """
+from beads_orch import hooks
+
+
+@hooks.on("provider_resumed")
+def boom(*args, **kw):
+    raise RuntimeError("resumed boom")
+"""
+
+
+def test_req188_b_limit_line_during_manual_pause_changes_nothing(workspace, tmp_path):
+    calls = tmp_path / "calls.jsonl"
+    entry = _entry(120, cls="manual", detail="mine", by="me", since="2026-10-21T00:00:00Z")
+    plugin = INFLIGHT.format(entry=entry) + RECORD_ALL.format(calls=str(calls))
+    ws, hook, _ = _setup(workspace, tmp_path, plugin=plugin, body=_print_and_fail(QUOTA))
+    tid = _ticket(ws, hook)
+    out = ws.orch("run", "--max", "1")
+    assert f"{tid}: quota anthropic during a manual pause" in out
+    state = _loop_state(ws)
+    assert state["paused"] == {"anthropic": entry}
+    attempts = [v.get("attempts", 0) for v in state["tickets"].values()]
+    assert attempts == [0] or attempts == []
+    issue = ws.issues("csaf-toolkit")[tid]
+    assert issue["status"] == "open" and "needs-human" not in issue["labels"]
+    assert _lines(calls) == []
+
+
+def test_req188_b_expired_manual_entry_is_replaced_by_the_limit(workspace, tmp_path):
+    ws, hook, _ = _setup(workspace, tmp_path, body=_print_and_fail(QUOTA))
+    tid = _ticket(ws, hook)
+    _seed(ws, {"anthropic": _entry(-5, cls="manual", detail="mine")})
+    out = ws.orch("run", "--max", "1")
+    assert f"{tid}: quota anthropic until " in out and "manual pause" not in out
+    entry = _loop_state(ws)["paused"]["anthropic"]
+    assert entry["cls"] == "quota" and entry["detail"] == QUOTA
+
+
+def test_req188_d_manual_expiry_emits_resumed_and_a_raising_handler_is_survived(
+    workspace, tmp_path
+):
+    calls = tmp_path / "calls.jsonl"
+    plugin = RECORD_ALL.format(calls=str(calls)) + RESUMED_BOOM
+    ws, hook, dump = _setup(workspace, tmp_path, plugin=plugin)
+    tid = _ticket(ws, hook)
+    _seed(ws, {"anthropic": _entry(-5, cls="manual", detail="mine")})
+    out = ws.orch("run", "--once")
+    assert "anthropic available again" in out and "resumed boom" in out
+    assert [c for c in _lines(calls) if c["event"] == "provider_resumed"] == [
+        {"event": "provider_resumed", "provider": "anthropic", "cls": "manual"}
+    ]
+    assert tid in [r["ticket"] for r in _lines(dump)]

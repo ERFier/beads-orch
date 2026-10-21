@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import time
+import unicodedata
 
 import pytest
 
@@ -176,6 +177,8 @@ def test_pause_entries_non_dict_section_is_empty(paused):
     "entry",
     [
         "x",
+        1,
+        [],
         {"until": "garbage"},
         {"until": 5},
         {},
@@ -250,7 +253,7 @@ def test_pause_entries_manual_open_end(raw, active, expired, logged, monkeypatch
         (None, "2026-10-13T09:00", _NOW + timedelta(days=1, hours=2)),
         *[
             (value, None, f"--for must be <n>m, <n>h or <n>d with n >= 1, got {value!r}")
-            for value in ("0h", "2", "1.5h", "-1d")
+            for value in ("0h", "2", "1.5h", "-1d", "", "100000d", "1H", "+1h", "1h\n", "01h")
         ],
         *[
             (
@@ -258,7 +261,17 @@ def test_pause_entries_manual_open_end(raw, active, expired, logged, monkeypatch
                 value,
                 f"--until must be HH:MM or YYYY-MM-DDTHH:MM (local time), got {value!r}",
             )
-            for value in ("25:00", "2026-02-30T10:00", "9999-12-31T23:59")
+            for value in (
+                "25:00",
+                "24:00",
+                "9:00",
+                "09:00\n",
+                "09:60",
+                "\u0660\u0669:00",
+                "2026-02-30T10:00",
+                "2026-10-13T09:00:00",
+                "9999-12-31T23:59",
+            )
         ],
         (None, "2026-10-12T06:00", "the end 2026-10-12 06:00 (local) is in the past"),
         (
@@ -296,10 +309,17 @@ def test_pause_end(for_, until, expected, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "text,expected", [(" \x1b\x07\r\n\u202e" + "a" * 300, "a" * 200), (None, "")]
+    "text,expected",
+    [
+        (" \x1b\x07\r\n\u202e" + "a" * 300, "a" * 200),
+        (None, ""),
+        ("a\x1b]52;c;Zm9v\x07\r\nb\u202ec " + "x" * 300, ("a]52;c;Zm9vb" + "c " + "x" * 300)[:200]),
+    ],
 )
 def test_req187_clean_reason(text, expected):
-    assert state_mod.clean_reason(text) == expected
+    got = state_mod.clean_reason(text)
+    assert got == expected
+    assert not any(unicodedata.category(c).startswith("C") for c in got)
 
 
 def test_until_text_open_end():
