@@ -45,8 +45,8 @@ ntfy_url = ""   # e.g. "https://ntfy.sh/<secret-topic>"; empty = console only
 
 # ---------------------------------------------------------------- Repos
 # level:            "system" for the system repo, "repo" for project repos
-# require_approval: true = stop at ready-to-merge until `orch approve`; false = merge after review; "policy" = rules and risk score of [repos.<db>.approval] decide per merge (ADR-0024)
-# integration_branches: true = one feature/<change> branch per planned change, merged once after `orch approve <epic>` (default false)
+# require_approval: true = stop at ready-to-merge until `orch approve` records an approval; `orch run` then merges it; false = merge after review; "policy" = rules and risk score of [repos.<db>.approval] decide per merge (ADR-0024)
+# integration_branches: true = one feature/<change> branch per planned change, merged once by `orch run` after `orch approve <epic>` (default false)
 # *_dir / *_file:   paths inside the repo, used in the prompts
 # role_notes_dir:   project-specific rules per role (<dir>/<notes>.md), appended to the prompt
 # test_command:     acceptance gate when a ticket has no TEST: line; empty = no gate
