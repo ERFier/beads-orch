@@ -4409,7 +4409,7 @@ def test_unpause_named_all_nothing_and_unknown(workspace):
     r = ws.orch("unpause", "nope")
     assert r.strip() == "nothing paused"
     assert set(json.loads(f.read_text(encoding="utf-8"))["paused"]) == {"anthropic", "other", "bad"}
-    assert ws.orch("unpause", "anthropic").strip() == "unpaused anthropic"
+    assert ws.orch("unpause", "anthropic").strip() == "unpaused anthropic (quota)"
     assert set(json.loads(f.read_text(encoding="utf-8"))["paused"]) == {"other", "bad"}
     out = ws.orch("unpause")
     assert "unpaused other" in out and "unpaused bad" in out

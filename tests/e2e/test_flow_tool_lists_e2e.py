@@ -99,7 +99,7 @@ def test_quota_switches_to_the_second_tool_then_unpause_returns_to_the_first(wor
     assert "Claude Test" not in bodies
 
     # anthropic is still paused: a ticket created now would go to t-codex, so lift the pause first
-    assert ws.orch("unpause", "anthropic").strip() == "unpaused anthropic"
+    assert ws.orch("unpause", "anthropic").strip() == "unpaused anthropic (quota)"
     assert "anthropic" not in _state(ws)["paused"]
     second = _ticket(ws, "Fix defect in parser")
     out = ws.orch("run", "--once")
