@@ -779,7 +779,7 @@ def run_gate(
 
 
 MERGE_HOLD_KINDS = frozenset({"env", "checkout", "children", "proposal"})
-MERGE_WAIT_KINDS = frozenset({"moved", "change"})
+MERGE_WAIT_KINDS = frozenset({"moved", "change", "approval-moved"})
 
 
 def checkouts_of(db: str, target: str) -> list[Path]:
@@ -926,7 +926,7 @@ def decided_tip(s: dict, db: str, tid: str) -> str:
     return tip if isinstance(tip, str) else ""
 
 
-def do_merge(db, tid, s, target=None, *, decided: str | None = None):
+def do_merge(db, tid, s, target=None, *, decided: str | None = None, approved: bool = False):
     """Bring the branch up to date, re-run the gate, merge it into the base branch.
 
     The merge is built by `merge_into`, never in the main checkout (ADR-0019). A target that
@@ -937,7 +937,11 @@ def do_merge(db, tid, s, target=None, *, decided: str | None = None):
     {conflict, gate, env, checkout, children, moved, ""}. Open sub-tickets are checked first.
     `decided` is set for an automatic merge under "policy": only that tip or orch's own base
     merge on it is merged, any other head returns "moved" so the next pass decides again (REQ-130).
+    `approved` marks a human approval (ADR-0030): it needs `decided`, and a head other than the
+    approved one returns "approval-moved" instead.
     """
+    if approved and decided is None:
+        raise ValueError("an approved merge needs the approved tip (decided).")
     i, st = issue(db, tid), tstate(s, db, tid)
     ce = change_epic(db, tid, s)
     if ce is not None:
@@ -950,7 +954,7 @@ def do_merge(db, tid, s, target=None, *, decided: str | None = None):
     if kids:
         return False, f"Open sub-tickets: {', '.join(kids)}. Close them before merging.", "children"
     if ce is not None:
-        return _merge_change(db, tid, s, i, *ce, decided=decided)
+        return _merge_change(db, tid, s, i, *ce, decided=decided, approved=approved)
     found = change_of(db, tid, s, held=True)
     if found is not None:
         k, rec = found
@@ -985,6 +989,9 @@ def do_merge(db, tid, s, target=None, *, decided: str | None = None):
             if state_ == "merged" and _base_merge_on(rp, pinned, accepted, target):
                 accepted.add(pinned)
             if pinned not in accepted:
+                if approved:
+                    why = f"{branch} moved after the approval; run orch approve again."
+                    return False, why, "approval-moved"
                 why = f"{branch} moved after the approval decision; it is decided again."
                 return False, why, "moved"
         ok, why, gate_kind = run_gate(
@@ -1037,7 +1044,7 @@ def _proposal_outside(db: str, tid: str, s: dict, target: str, branch: str) -> s
 
 
 def _merge_change(
-    db, tid, s, epic_issue, k, rec, decided: str | None = None
+    db, tid, s, epic_issue, k, rec, decided: str | None = None, approved: bool = False
 ) -> tuple[bool, str, str]:
     """Merge a change's integration branch into the base after the full merge gate (ADR-0019)."""
     base, name, rp = base_of(db), rec["integration_branch"], repo_path(db)
@@ -1065,6 +1072,9 @@ def _merge_change(
             git("worktree", "add", "--detach", str(p), ref, cwd=rp)
             head = _head(str(p))
             if accepted is not None and head not in accepted:
+                if approved:
+                    why = f"{name} moved after the approval; run orch approve again."
+                    return False, why, "approval-moved"
                 why = f"{name} moved after the approval decision; it is decided again."
                 return False, why, "moved"
             ok, why, gate_kind = run_gate(
@@ -1610,6 +1620,21 @@ def approval_tip(db: str, tid: str, i: dict, s: dict) -> str | None:
     """The commit id of the approval branch when it is a full object id, else None."""
     tip = _head(str(ref_dir(db)), f"refs/heads/{approval_branch(db, tid, i, s)}^{{commit}}")
     return tip if OID_RE.fullmatch(tip) else None
+
+
+def rebound_tip(db: str, tid: str, i: dict, s: dict, tip: str) -> str:
+    """The current approval_tip when it is `tip` or orch's own base merge on it, else `tip`."""
+    try:
+        head = approval_tip(db, tid, i, s)
+        if head is None or head == tip:
+            return tip
+        ce = change_epic(db, tid, s)
+        base = base_of(db) if ce is not None else ticket_base(db, i, s)
+        if _base_merge_on(str(ref_dir(db)), head, {tip}, base):
+            return head
+    except Exception as e:  # noqa: BLE001 - never raises
+        log(f"{tid}: approval tip not re-bound: {e}")
+    return tip
 
 
 def movable(db: str, target: str, s: dict) -> bool:

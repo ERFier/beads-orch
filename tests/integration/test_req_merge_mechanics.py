@@ -464,10 +464,6 @@ def _toolkit(ws):
     return ws.root / "csaf-toolkit"
 
 
-@pytest.mark.xfail(
-    reason="beads-orch-wcsz.4: orch approve records only; the wcsz.6/.10-.13 tickets move this test",
-    strict=False,
-)
 def test_req10a_flow_main_on_docs_branch_with_all_kinds_of_changes(workspace):
     """REQ-10 (a): approve while main is on docs/x with tracked, staged and untracked changes."""
     ws = workspace()
@@ -480,7 +476,7 @@ def test_req10a_flow_main_on_docs_branch_with_all_kinds_of_changes(workspace):
     (tk / "untracked.txt").write_text("untracked\n")
     g(tk, "status", "--porcelain")
     before = snapshot(tk)
-    out = ws.orch("approve", tid)
+    out = ws.approve_and_run(tid)
     assert "merged" in out.lower()
     i = ws.issues("csaf-toolkit")[tid]
     assert i["status"] == "closed"
@@ -489,10 +485,6 @@ def test_req10a_flow_main_on_docs_branch_with_all_kinds_of_changes(workspace):
     assert g(tk, "show", "-s", "--format=%P", "develop").count(" ") == 1  # a real merge commit
 
 
-@pytest.mark.xfail(
-    reason="beads-orch-wcsz.4: orch approve records only; the wcsz.6/.10-.13 tickets move this test",
-    strict=False,
-)
 def test_req10b_flow_dirty_develop_holds_then_fast_forwards(workspace):
     """REQ-10 (b): a tracked change under develop holds; reverting and approving merges."""
     ws = workspace()
@@ -506,7 +498,7 @@ def test_req10b_flow_dirty_develop_holds_then_fast_forwards(workspace):
     g(tk, "status", "--porcelain")
     before = snapshot(tk)
 
-    out = ws.orch("approve", tid)
+    out = ws.approve_and_run(tid)
     assert "merged into" not in out
     labels = ws.issues("csaf-toolkit")[tid]["labels"]
     assert "ready-to-merge" in labels and "needs-human" in labels
@@ -519,7 +511,7 @@ def test_req10b_flow_dirty_develop_holds_then_fast_forwards(workspace):
     assert snapshot(tk) == before
 
     g(tk, "checkout", "--", "README")
-    out = ws.orch("approve", tid)
+    out = ws.approve_and_run(tid)
     assert "merged" in out.lower()
     i = ws.issues("csaf-toolkit")[tid]
     assert i["status"] == "closed"
@@ -528,10 +520,6 @@ def test_req10b_flow_dirty_develop_holds_then_fast_forwards(workspace):
     assert g(tk, "status", "--porcelain", "--untracked-files=no") == ""
 
 
-@pytest.mark.xfail(
-    reason="beads-orch-wcsz.4: orch approve records only; the wcsz.6/.10-.13 tickets move this test",
-    strict=False,
-)
 def test_req10d_flow_gate_that_cannot_start_holds(workspace):
     """REQ-10 (d): a merge gate whose setup cannot run is an env hold, as in (b)."""
     ws = workspace()
@@ -547,7 +535,7 @@ def test_req10d_flow_gate_that_cannot_start_holds(workspace):
     )
     develop = g(tk, "rev-parse", "develop")
     st_before = _state_ticket(ws, "csaf-toolkit", tid) or {}
-    ws.orch("approve", tid)
+    ws.approve_and_run(tid)
     labels = ws.issues("csaf-toolkit")[tid]["labels"]
     assert "ready-to-merge" in labels and "needs-human" in labels
     assert ws.issues("csaf-toolkit")[tid]["status"] not in ("open", "closed")
