@@ -62,14 +62,19 @@ def pause_end(for_: str | None, until: str | None, now: datetime) -> datetime | 
                 if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}", until) is None:
                     raise ValueError
                 end = datetime.strptime(until, "%Y-%m-%dT%H:%M").astimezone()
-            except ValueError:
+            except (ValueError, OverflowError):
                 raise ValueError(
                     f"--until must be HH:MM or YYYY-MM-DDTHH:MM (local time), got {until!r}"
                 ) from None
     else:
         return None
-    end = end.astimezone(UTC)
-    local_end = end.astimezone().strftime("%Y-%m-%d %H:%M")
+    try:
+        end = end.astimezone(UTC)
+        local_end = end.astimezone().strftime("%Y-%m-%d %H:%M")
+    except (ValueError, OverflowError):
+        raise ValueError(
+            f"--until must be HH:MM or YYYY-MM-DDTHH:MM (local time), got {until!r}"
+        ) from None
     if end <= now:
         raise ValueError(f"the end {local_end} (local) is in the past")
     if end > now + PAUSE_HORIZON:

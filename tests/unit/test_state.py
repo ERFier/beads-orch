@@ -258,13 +258,19 @@ def test_pause_entries_manual_open_end(raw, active, expired, logged, monkeypatch
                 value,
                 f"--until must be HH:MM or YYYY-MM-DDTHH:MM (local time), got {value!r}",
             )
-            for value in ("25:00", "2026-02-30T10:00")
+            for value in ("25:00", "2026-02-30T10:00", "9999-12-31T23:59")
         ],
         (None, "2026-10-12T06:00", "the end 2026-10-12 06:00 (local) is in the past"),
         (
             None,
             "2026-10-21T07:00",
             "the end 2026-10-21 07:00 (local) is beyond the pause horizon of 8 days",
+        ),
+        (
+            "99999d",
+            None,
+            f"the end {(_NOW + timedelta(days=99999, hours=-5)):%Y-%m-%d %H:%M} "
+            "(local) is beyond the pause horizon of 8 days",
         ),
     ],
 )
