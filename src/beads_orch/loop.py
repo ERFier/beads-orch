@@ -295,13 +295,22 @@ def _log_dispatch_hold(dp: dict | None) -> None:
     if dp is not None and not _DISPATCH_HELD:
         reason = clean_reason(dp["reason"])
         log(
-            f"dispatch paused by {one_line(dp['by'], 64)} until {_until_text(dp['until'])}"
+            f"dispatch paused by {one_line(dp['by'], 64)} until {_dispatch_until_text(dp['until'])}"
             + (f": {reason}" if reason else "")
         )
         _DISPATCH_HELD = True
     elif dp is None and _DISPATCH_HELD:
         log("dispatch resumed")
         _DISPATCH_HELD = False
+
+
+def _dispatch_until_text(until) -> str:
+    """The end as in `orch pause`: HH:MM today, else YYYY-MM-DD HH:MM (ADR-0030 Decision 4)."""
+    if until is None:
+        return "orch unpause"
+    local = until.astimezone()
+    same_day = local.date() == datetime.now(UTC).astimezone().date()
+    return local.strftime("%H:%M" if same_day else "%Y-%m-%d %H:%M")
 
 
 def _until_text(until) -> str:

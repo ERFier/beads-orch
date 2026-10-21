@@ -13,7 +13,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from beads_orch import kinds
-from beads_orch.state import clean_reason
+from beads_orch.state import _acquire_lock, _release_lock, clean_reason
 from tests.conftest import PROC_DEADLINE
 from tests.e2e.test_flow import _OutputWatcher, _send_interrupt, _start_orch_bg
 from tests.e2e.test_req_pause_loop import _entry, _seed
@@ -333,11 +333,16 @@ def test_dispatch_pause_holds_starts_but_merges_continue(workspace, tmp_path):
         issues = ws.issues("csaf-toolkit")
         assert issues[first]["status"] == "closed" and issues[second]["status"] == "open"
         assert len(_lines(dump)) == ran
-        state = json.loads(_state(ws).read_text(encoding="utf-8"))
-        state.pop("dispatch_pause")  # what `orch unpause` does (task 4.3)
-        tmp = _state(ws).with_suffix(".tmp")
-        tmp.write_text(json.dumps(state), encoding="utf-8")
-        os.replace(tmp, _state(ws))  # atomic: the running loop reads state.json meanwhile
+        lock = _state(ws).with_name("state.lock")  # the loop's save must not interleave
+        fd = _acquire_lock(lock)
+        try:
+            state = json.loads(_state(ws).read_text(encoding="utf-8"))
+            state.pop("dispatch_pause")  # what `orch unpause` does (task 4.3)
+            tmp = _state(ws).with_suffix(".tmp")
+            tmp.write_text(json.dumps(state), encoding="utf-8")
+            os.replace(tmp, _state(ws))
+        finally:
+            _release_lock(lock, fd)
         out.wait_for("dispatch resumed")
         deadline = time.monotonic() + PROC_DEADLINE
         while second not in [r["ticket"] for r in _lines(dump)]:

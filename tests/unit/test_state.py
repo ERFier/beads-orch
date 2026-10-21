@@ -374,6 +374,15 @@ def test_until_text_open_end():
     assert _until_text(None) == "orch unpause"
 
 
+def test_dispatch_pause_log_names_the_end_date_when_not_today(monkeypatch, capsys):
+    from beads_orch import loop
+
+    monkeypatch.setattr(loop, "_DISPATCH_HELD", False)
+    end = datetime.now(UTC) + timedelta(days=2)
+    loop._log_dispatch_hold({"by": "me", "since": "x", "until": end, "reason": ""})
+    assert f"until {end.astimezone():%Y-%m-%d %H:%M}" in capsys.readouterr().out
+
+
 def test_pause_entries_past_and_expired_inactive():
     past = {"until": (_NOW - timedelta(seconds=1)).isoformat()}
     s = {"paused": {"a": past, "b": _future(expired=True)}}
