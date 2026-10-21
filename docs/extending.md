@@ -285,9 +285,34 @@ The reviewer prompt judges a change that removes, merges or moves tests by wheth
 
 **Accepted limits.** An agent with `bd` access can keep the debt ticket from being filed by creating any open issue labelled `gate-debt`, or close the real one (R-135 in [security/threat-model.md](security/threat-model.md), accepted): the check is advice, not a guard. The JUnit summary in the ticket is agent-influenced text that the role's agent reads.
 
+### The test budget (ADR-0029)
+
+Three optional keys in `[repos.<db>]` measure the test cost of a change at its change merge:
+
+| Key | Type, default | Meaning |
+|---|---|---|
+| `test_budget_s` | integer ≥ 1, unset = off | Maximum increase in full-gate time, in seconds. |
+| `test_budget_e2e` | integer ≥ 0, unset = off | Maximum increase in tests in the configured e2e group. `0` is valid. |
+| `test_budget_e2e_group` | non-empty string, default `tests/e2e` | Group whose test-count increase is measured. |
+
+Invalid values stop every `orch` command with exit 2. The exact messages are `orch.toml: [repos.<db>] test_budget_s must be an integer >= 1, got <v!r>`, `orch.toml: [repos.<db>] test_budget_e2e must be an integer >= 0, got <v!r>` and `orch.toml: [repos.<db>] test_budget_e2e_group must be a non-empty string, got <v!r>`. A reload with an error logs `config reload failed: <message>` and keeps the previous configuration.
+
+After a successful change merge, orch compares the last passed full merge gate for the change with the last passed full merge gate before the change's first gate. The result is stored as `test_budget` in the change record. The comparison is one gate against one gate, so the duration can be noisy; without JUnit reports, only gate time is known and the e2e budget cannot fire. The check never holds or fails a change merge.
+
+When either budget is exceeded, orch records `Test budget exceeded: <added_s> s gate time (budget <test_budget_s>), <added_e2e> e2e tests (budget <test_budget_e2e>)` on the epic. It files `Pay test debt of change <name>` (P2, task) with labels `openspec-candidate` and `test-debt`, and no `role:` label. If any open issue already has `test-debt`, orch appends the result to that issue's notes instead of creating another candidate. The candidate asks to merge, parametrize, demote or remove tests beyond one per behaviour while retaining coverage of every spec scenario and requirement id. On a new candidate, orch logs `<db>: filed <id> (test budget of change <name>)`; on an existing candidate it logs `<db>: noted test budget of change <name> on <id>`. A successful measurement logs `<tid>: test budget +<added_s> s gate time, <added_e2e> e2e tests`. A failure logs `<tid>: test budget check failed: …` and never changes the merge result.
+
+`orch metrics --tests` adds the `budget` table with columns `change`, `gate_s`, `added_s`, `added_tests` and `added_e2e`; `--csv DIR` writes `metrics-budget.csv`. The table uses the journal history for the reference gate even when it falls before the `--since` window. Unknown values print as `-`. `orch doctor` registers the repo check `test-budget`: it returns `no test budget` when neither numeric budget is set; warns with `a test budget is set but [general] journal = false; the budget has no data` and/or `a test budget is set but integration_branches is not true; orch measures the budget only at a change merge` when those requirements are missing; otherwise it reports `test budget <test_budget_s> s, <test_budget_e2e> e2e tests in <group>` (`-` for an unset key). It never fails.
+
+**Accepted limits.** An agent can suppress a new candidate by creating any open issue labelled `test-debt`; the result then goes into that issue's notes (R-139, accepted). The single-gate number is noisy (R-138, accepted), so the budget only files a candidate for ranking and human review. It is advice, not a merge guard.
+
 ### Migration
 
-Nothing to migrate: without the new keys every gate runs the same command as before; the only differences are the new gate variables and the journal field `scope`. To opt in, set `integration_test_command` in a repo with `integration_branches = true`, let the gate command write JUnit XML into `$ORCH_GATE_REPORT`, and set `gate_target_s` with the journal on. Rollback: remove the keys. Older versions ignore them, the journal fields `scope` and `tests` and the state section `gate_debt`.
+1. **Every workspace:** nothing to migrate. Without the new keys, orch only adds the `budget` table and stores `test_budget` in new change records; earlier changes have no `test_budget` field, but their budget rows can still be computed from the journal.
+2. **Opt in:** set `test_budget_s` and/or `test_budget_e2e` (and `test_budget_e2e_group` if e2e tests live elsewhere) in a repo with `integration_branches = true` and journaling on. For `added_tests` and `added_e2e` to be known, the gate command must write JUnit XML into `$ORCH_GATE_REPORT`.
+3. **Plugins:** no change is needed; `journal.test_tables` adds keyword parameters with defaults.
+4. **Rollback:** remove the keys. Older versions ignore unknown repo keys and the `test_budget` record field; an open `test-debt` candidate stays an ordinary candidate.
+5. **This repo:** its workflow follow-up sets `test_budget_s = 30` and `test_budget_e2e = 5` in `[repos.beads-orch]`.
+6. The change is not BREAKING for `orch.toml` or result files: it adds optional repo keys, one record field, one label, one metrics table and one doctor check, with no result-file field.
 
 ## Merge approval (`[repos.<db>] require_approval`, `[repos.<db>.approval]`)
 
