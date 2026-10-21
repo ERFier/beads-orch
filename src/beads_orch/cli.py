@@ -73,7 +73,9 @@ from .hooks import load_plugins
 from .notify import notify
 from .state import (
     approval_of,
+    clean_reason,
     load_state,
+    pause_end,
     pause_entries,
     q_all,
     q_by_any_id,
@@ -1062,6 +1064,51 @@ def cmd_unpause(a) -> int:
     return 0
 
 
+def cmd_pause(a) -> int:
+    if not a.provider:
+        print(a.pause_usage, end="", file=sys.stderr)
+        return 2
+    providers = sorted({strategies.provider_of(t) for t in C.tools})
+    if a.provider not in providers:
+        print(
+            f"orch pause: unknown provider {one_line(a.provider, 80)!r}; "
+            f"configured providers: {', '.join(providers) or 'none'}"
+        )
+        return 1
+    now = datetime.now(UTC)
+    try:
+        end = pause_end(a.for_, a.until, now)
+    except ValueError as e:
+        print(f"orch pause: {e}", file=sys.stderr)
+        return 1
+    try:
+        by = one_line(getpass.getuser(), 64) or "unknown"
+    except Exception:  # noqa: BLE001 - any failure of the user lookup means unknown
+        by = "unknown"
+    s = load_state()
+    if not isinstance(s.get("paused"), dict):
+        s["paused"] = {}
+    s["paused"][a.provider] = {
+        "cls": "manual",
+        "until": end.isoformat() if end else None,
+        "detail": clean_reason(a.reason),
+        "by": by,
+        "since": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "step": 0,
+        "notified": True,
+        "expired": False,
+    }
+    save_state(s)
+    if end is None:
+        when = "orch unpause"
+    else:
+        local = end.astimezone()
+        same_day = local.date() == now.astimezone().date()
+        when = local.strftime("%H:%M" if same_day else "%Y-%m-%d %H:%M")
+    print(f"paused {a.provider} until {when}")
+    return 0
+
+
 def _check_ticket_id(tid: str) -> None:
     if not _ID_OK.fullmatch(tid) or tid.startswith("-"):
         print(f"invalid ticket id: {tid!r}")
@@ -1754,6 +1801,17 @@ def build_parser():
     x = sub.add_parser("unpause", help="end a provider pause early")
     x.add_argument("provider", nargs="?", help="provider to unpause (default: all)")
     x.set_defaults(f=cmd_unpause)
+    x = sub.add_parser(
+        "pause",
+        help="pause one provider, or with --all every new ticket, until orch unpause "
+        "or the given end",
+    )
+    x.add_argument("provider", nargs="?", help="a provider of a configured tool")
+    g = x.add_mutually_exclusive_group()
+    g.add_argument("--for", dest="for_", metavar="DURATION", help="<n>m, <n>h or <n>d")
+    g.add_argument("--until", metavar="TIME", help="HH:MM or YYYY-MM-DDTHH:MM, local time")
+    x.add_argument("--reason", metavar="TEXT", default="", help="why, shown by orch status")
+    x.set_defaults(f=cmd_pause, pause_usage=x.format_usage())
     for name, fn, text in (
         ("expedite", cmd_expedite, "run a ticket tree or an OpenSpec change first"),
         ("unexpedite", cmd_unexpedite, "remove an expedite mark"),
@@ -2097,7 +2155,7 @@ def cmd_complete(a):
         pass
 
 
-REFUSED_IN_AGENT_RUN = frozenset({"run", "plan", "approve", "answer", "notify", "unpause"})
+REFUSED_IN_AGENT_RUN = frozenset({"run", "plan", "approve", "answer", "notify", "unpause", "pause"})
 REFUSED_ACTIONS_IN_AGENT_RUN = frozenset(
     {
         ("candidates", "rank"),
@@ -2150,4 +2208,6 @@ def main(argv=None):
         except ConfigError as e:
             print(e, file=sys.stderr)
             raise SystemExit(2) from e
-    a.f(a)
+    rc = a.f(a)
+    if isinstance(rc, int) and rc:
+        raise SystemExit(rc)
