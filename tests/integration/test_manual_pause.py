@@ -187,9 +187,16 @@ for _name in sorted(hooks.EVENTS):
 """
 
 
-@pytest.mark.parametrize("agent_run", [True, False])
+@pytest.mark.parametrize(
+    ("agent_run", "command"),
+    [
+        (True, "pause"),
+        pytest.param(True, "approve", marks=pytest.mark.req("REQ-184")),
+        (False, "pause"),
+    ],
+)
 def test_req187_a_f_refusal_loads_no_plugin_and_pause_emits_nothing(
-    workspace, tmp_path, monkeypatch, agent_run
+    workspace, tmp_path, monkeypatch, agent_run, command
 ):
     marker, events = tmp_path / "marker", tmp_path / "events"
     ws = workspace(plugin_files=["plugins/spy.py"])
@@ -205,9 +212,11 @@ def test_req187_a_f_refusal_loads_no_plugin_and_pause_emits_nothing(
     before = state.read_bytes()
     if agent_run:
         monkeypatch.setenv("ORCH_AGENT_CONFIG", str(ws.sys / "orch.toml"))
-    r = _run(ws, "pause", p, "--for", "1h")
+    args = ("approve", "x") if command == "approve" else ("pause", p, "--for", "1h")
+    r = _run(ws, *args)
     if agent_run:
         assert r.returncode == 2 and MESSAGE in r.stderr
+        assert r.stdout == ""
         assert not marker.exists() and state.read_bytes() == before
     else:
         assert r.returncode == 0, r.stderr
