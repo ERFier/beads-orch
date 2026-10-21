@@ -1,1 +1,0 @@
-The integration merge gate's `--orch-affected` selection now also keeps tests that run `orch` as a subprocess when a changed module is reachable from the CLI, so an integration branch no longer turns red unnoticed.

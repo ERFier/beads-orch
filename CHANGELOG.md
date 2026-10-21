@@ -6,6 +6,22 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.21.0] - 2026-10-21
+
+### Added
+
+- `orch pause <provider>` and `orch pause --all` pause one provider or every new ticket and agent run until a given end or `orch unpause`; `orch status` and `orch pending` show approvals and pauses.
+
+### Changed
+
+- Gate-debt and test-debt tickets now include the configured full merge gate command and ask for comparable before-and-after wall times and test counts.
+- `orch approve` now records the approval bound to the approved branch tip and exits; `orch run` merges approved tickets and change epics at its next pass, and a commit after the approval voids it.
+
+### Fixed
+
+- The integration merge gate's `--orch-affected` selection now also keeps tests that run `orch` as a subprocess when a changed module is reachable from the CLI, so an integration branch no longer turns red unnoticed.
+
+
 ## [0.20.0] - 2026-10-21
 
 ### Added
