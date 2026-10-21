@@ -1,0 +1,1 @@
+The bundled implementer, planner, tester and reviewer prompts ask for one test per behaviour, acceptance criterion or spec scenario at the lowest tier instead of full branch coverage; the reviewer treats repeated and over-tiered tests as blocking findings.
