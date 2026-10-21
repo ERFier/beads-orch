@@ -23,6 +23,7 @@ def env(workspace, monkeypatch, tmp_path):
     C.repos[DB]["gate_target_s"] = 100
     C.repos[DB]["gate_target_window"] = 3
     C.repos[DB]["test_command"] = "pytest -q"
+    C.repos[DB].pop("gate_setup", None)
     bdlog = tmp_path / "bd.log"
     monkeypatch.setenv("FAKE_BD_LOG", str(bdlog))
     logs: list[str] = []
@@ -79,6 +80,21 @@ def test_req174_c_over_target_files_one_ticket(env):
     assert any("filed" in x and "median gate 200 s > target 100 s" in x for x in env.logs)
     loop._gate_debt(s)
     assert len(calls(env, "create")) == 1
+
+
+@pytest.mark.parametrize(
+    ("setup", "expected"),
+    [(None, "    pytest -q"), (". .venv/bin/activate", "    . .venv/bin/activate\n    pytest -q")],
+)
+def test_gate_debt_names_configured_full_gate(env, setup, expected):
+    if setup is not None:
+        C.repos[DB]["gate_setup"] = setup
+    text = loop.gate_debt_text(DB, 200, 100, 3, None)
+    assert f"using this command:\n\n{expected}\n\n" in text
+    assert "once on the base commit and once on your change" in text
+    assert "both wall times and test counts" in text
+    assert "same way" in text and "orch metrics --tests" in text
+    assert "\nTEST:" not in text
 
 
 @pytest.mark.parametrize("n,dur", [(3, 100), (2, 500)])
