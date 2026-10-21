@@ -1763,7 +1763,7 @@ usual flow:
   orch plan TEXT | --change NAME    turn a request or spec into tickets
   orch run                          dispatch ready tickets to agents
   orch questions, orch answer ID    answer what agents asked
-  orch pending, orch approve ID     merge reviewed work
+  orch pending, orch approve ID     record approvals of reviewed work
   orch status, orch logs, orch metrics
 docs: README.md and docs/ in the beads-orch repository"""
 HIDDEN_COMMANDS = frozenset({"__complete"})
@@ -1839,7 +1839,7 @@ def build_parser():
     x.set_defaults(f=cmd_answer)
 
     sub.add_parser("pending", help="list tickets waiting for approval").set_defaults(f=cmd_pending)
-    x = sub.add_parser("approve", help="merge approved tickets into their base branch")
+    x = sub.add_parser("approve", help="record approvals; orch run merges the approved tickets")
     x.add_argument("ids", nargs="+", help="ticket ids to approve")
     x.set_defaults(f=cmd_approve)
     sub.add_parser("notify", help="send a notification for open human questions").set_defaults(
@@ -1871,7 +1871,10 @@ def build_parser():
         help="print the slowest tests, files and groups and the full-gate trend instead",
     )
     x.set_defaults(f=cmd_metrics)
-    x = sub.add_parser("unpause", help="end a provider pause early")
+    x = sub.add_parser(
+        "unpause",
+        help="end a provider pause early; without a provider, every pause and the dispatch pause",
+    )
     x.add_argument("provider", nargs="?", help="provider to unpause (default: all)")
     x.set_defaults(f=cmd_unpause)
     x = sub.add_parser(
@@ -1966,6 +1969,7 @@ def build_parser():
 COMPLETE_KINDS = {
     ("answer", "qid"): "questions",
     ("approve", "ids"): "approve",
+    ("pause", "provider"): "providers",
     ("unpause", "provider"): "paused",
     ("prompts", "--copy"): "prompts",
     ("plan", "--change"): "changes",
@@ -2179,6 +2183,8 @@ def _complete_values(kind: str) -> list[str]:
         out.append("all")
     elif kind == "questions":
         out = [q["id"] for q in q_all() if not q.get("answer")]
+    elif kind == "providers":
+        out = _complete_clean(sorted({strategies.provider_of(t) for t in C.tools}))
     elif kind == "approve":
         cached = _approve_cache_read()
         if cached is not None:
