@@ -278,6 +278,8 @@ def _expire_pauses(s, now) -> None:
 
 
 def _until_text(until) -> str:
+    if until is None:
+        return "orch unpause"
     return until.astimezone().strftime("%H:%M")
 
 
