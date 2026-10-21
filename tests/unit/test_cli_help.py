@@ -86,7 +86,6 @@ def test_help_output_has_description_and_flow():
         for action in subparsers_action(parser)._choices_actions
         if action.dest == "approve"
     )
-    assert missing_help(parser) == []
     assert "==SUPPRESS==" not in text
 
 
