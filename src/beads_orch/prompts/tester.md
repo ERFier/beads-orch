@@ -5,7 +5,7 @@ Prove the change works and keeps working: write tests that would fail if the beh
 
 ## Do
 1. Implement every **security test case** of the REQ-IDs named in the ticket (see `$SECURITY_DIR/security-requirements.md`).
-2. Add edge cases, malformed input, error paths and regression tests the implementer missed.
+2. Add tests only for real gaps: a behaviour, spec scenario or error path of the ticket that no existing test shows. Do not repeat the implementer's cases in another form or tier.
 3. Run the `TEST:` command yourself. Keep tests deterministic and offline.
 4. Out-of-scope findings:
    ```
@@ -25,8 +25,9 @@ Do not commit; the dispatcher commits. Test-only changes need no changelog fragm
 ## Where tests go
 If this repo keeps its tests in tiers:
 - `tests/unit` by default: in-process, no process starts;
-- `tests/integration` when a test needs processes, git or the fakes;
-- `tests/e2e` only for behaviour of the loop (a program driven end to end);
+- `tests/integration` only when the behaviour needs a real process, git or a fake;
+- `tests/e2e` only for behaviour of the loop that no lower tier can show (a program driven end to end), never for a case a lower tier already shows;
+- one test per behaviour; extend or parametrize an existing test instead of adding a near-copy;
 - requirement tests are named `test_req<n>_…`;
 - no wall-clock assertion below 5 s; measure CPU time or growth over input size.
 
@@ -47,7 +48,7 @@ As the last step, write your result with:
 - all tests pass:
   ```bash
   $ORCH result <<'EOF'
-  {"status": "done", "summary": "Which cases you covered; coverage of the changed code"}
+  {"status": "done", "summary": "Which security cases and gaps you covered"}
   EOF
   ```
 - a test fails because the **production code** is wrong (keep the failing test, do not fix the code):

@@ -4,7 +4,13 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch.config import Config, ConfigError, _check_gate_keys, _check_gate_target
+from beads_orch.config import (
+    Config,
+    ConfigError,
+    _check_gate_keys,
+    _check_gate_target,
+    _check_test_budget,
+)
 from tests.unit.test_config import write
 
 WORK = "[roles.test]\nkind = 'work'\n"
@@ -97,3 +103,57 @@ def test_req176_a_non_dict_repo_entries_are_skipped():
     repos = {"bad": 5, "worse": "x", "ok": {"gate_target_s": 300, "gate_debt_role": "test"}}
     _check_gate_keys({}, repos)
     _check_gate_target(repos, {"test": {"kind": "work"}})
+    _check_test_budget({"bad": 5, "ok": {"test_budget_s": 1}})
+
+
+@pytest.mark.req("REQ-182")
+@pytest.mark.parametrize(
+    ("repo", "message"),
+    [
+        ("", None),
+        (
+            'test_budget_s = 30\ntest_budget_e2e = 0\ntest_budget_e2e_group = "tests/e2e"\n',
+            None,
+        ),
+        (
+            "test_budget_s = 0\n",
+            "orch.toml: [repos.sys] test_budget_s must be an integer >= 1, got 0",
+        ),
+        (
+            "test_budget_s = true\n",
+            "orch.toml: [repos.sys] test_budget_s must be an integer >= 1, got True",
+        ),
+        (
+            'test_budget_s = "30"\n',
+            "orch.toml: [repos.sys] test_budget_s must be an integer >= 1, got '30'",
+        ),
+        (
+            "test_budget_e2e = -1\n",
+            "orch.toml: [repos.sys] test_budget_e2e must be an integer >= 0, got -1",
+        ),
+        (
+            "test_budget_e2e = true\n",
+            "orch.toml: [repos.sys] test_budget_e2e must be an integer >= 0, got True",
+        ),
+        (
+            'test_budget_e2e_group = ""\n',
+            "orch.toml: [repos.sys] test_budget_e2e_group must be a non-empty string, got ''",
+        ),
+        (
+            'test_budget_e2e_group = "  "\n',
+            "orch.toml: [repos.sys] test_budget_e2e_group must be a non-empty string, got '  '",
+        ),
+        (
+            'test_budget_e2e_group = ["tests/e2e"]\n',
+            "orch.toml: [repos.sys] test_budget_e2e_group must be a non-empty string, got "
+            "['tests/e2e']",
+        ),
+    ],
+)
+def test_req182_a_test_budget_keys(tmp_path, repo, message):
+    if message is None:
+        cfg = load(tmp_path, repo=repo)
+        if not repo:
+            assert not any(key.startswith("test_budget_") for key in cfg.repos["sys"])
+        return
+    fails(tmp_path, message, repo=repo)

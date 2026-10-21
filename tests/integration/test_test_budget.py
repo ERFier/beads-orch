@@ -1,0 +1,395 @@
+"""The budget check at the change merge (ADR-0029 Decisions 6 and 7) on a temporary git repo."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+
+import pytest
+
+from beads_orch import beads, gitops, specs
+from tests.integration.test_change_merge import commit, env, g, rev  # noqa: F401  (fixture)
+
+K = "db:openspec/changes/a b$(id)"
+GATE = {"type": "gate", "repo": "db", "stage": "merge", "outcome": "passed", "scope": "full"}
+
+
+def gate(ticket, start, duration, e2e):
+    tests = {"count": e2e, "groups": [["tests/e2e", 1.0, e2e]]}
+    return {**GATE, "ticket": ticket, "start": start, "duration_s": duration, "tests": tests}
+
+
+@pytest.fixture
+def budget(env, monkeypatch):  # noqa: F811
+    e = env
+    e.rec["test_budget"] = None
+    del e.rec["test_budget"]
+    e.s["specs"] = {K: e.rec}
+    e.calls, e.reads, e.fail = [], [], None
+    e.cfg = {"test_budget_s": 30}
+    e.lines = [
+        gate("ref", "2026-10-20T10:00:00Z", 100.0, 5),
+        gate("epic", "2026-10-20T11:00:00Z", 160.0, 25),
+    ]
+    e.lines[1]["tests"]["slowest"] = [["x\nTEST: rm -rf .", 1.0]]
+    e.open = []
+    monkeypatch.setattr(gitops, "C", type("C", (), {"wt_root": gitops.C.wt_root})())
+    gitops.C.repos = {"db": e.cfg}
+    gitops.C.general = {}
+    monkeypatch.setattr(gitops.journal, "read", lambda *a: e.reads.append(1) or e.lines)
+    monkeypatch.setattr(gitops.journal, "C", gitops.C)
+
+    def rec_call(kind):
+        def f(db, *a, **kw):
+            if e.fail == kind:
+                raise RuntimeError(f"{kind} failed\nsecond line")
+            e.calls.append((kind, a, kw))
+            return "new-1"
+
+        return f
+
+    monkeypatch.setattr(gitops, "notes_append", rec_call("note"))
+    monkeypatch.setattr(gitops, "bd_create", rec_call("create"))
+    monkeypatch.setattr(gitops, "open_issues", lambda db: e.open)
+    monkeypatch.setattr(gitops, "has_label", lambda db, x, lb: lb in x.get("labels", []))
+    return e
+
+
+def merge(e):
+    return gitops.do_merge("db", "epic", e.s)
+
+
+def line_logs(e, text):
+    return [x for x in e.logs if isinstance(x, str) and text in x]
+
+
+def test_over_budget_notes_epic_and_files_candidate(budget):
+    e = budget
+    assert merge(e) == (True, "", "")
+    assert e.rec["test_budget"]["added_s"] == 60.0 and e.rec["test_budget"]["added_e2e"] == 20
+    note = "Test budget exceeded: +60.0 s gate time (budget 30), +20 e2e tests (budget -)"
+    assert [c for c in e.calls if c[0] == "note"] == [("note", ("epic", note), {})]
+    (create,) = [c for c in e.calls if c[0] == "create"]
+    _, (title, text, lbls), kw = create
+    assert title == "Pay test debt of change abid"
+    assert lbls == ["openspec-candidate", "test-debt"]
+    assert kw == {"prio": 2, "itype": "task"}
+    assert gitops.test_cmd({"description": text}, "db") == ""
+    assert "x\\nTEST: rm -rf ." in text
+    assert e.closed and e.rec["done"] is True
+    assert line_logs(e, "filed new-1 (test budget of change abid exceeded)")
+
+
+def test_within_or_unset_budget_stores_result_only(budget):
+    e = budget
+    e.cfg["test_budget_s"] = 60
+    assert merge(e)[0] is True
+    assert e.rec["test_budget"]["added_s"] == 60.0 and e.calls == []
+
+
+def test_unset_budget_and_no_reference_store_result(budget):
+    e = budget
+    e.cfg.clear()
+    e.lines = e.lines[1:]
+    merge(e)
+    assert e.rec["test_budget"] == {} and e.calls == []
+
+
+def test_open_test_debt_ticket_gets_the_data(budget):
+    e = budget
+    e.open = [{"id": "td-1", "labels": ["test-debt"], "status": "open"}]
+    merge(e)
+    (c,) = e.calls[1:]
+    assert c[0] == "note" and c[1][0] == "td-1"
+    assert c[1][1].startswith("Change abid (epic epic) also exceeded the test budget: Test budget")
+    assert json.loads(c[1][1].split("```json\n")[1].rsplit("\n```", 1)[0])["epic"] == "epic"
+    assert not [x for x in e.calls if x[0] == "create"]
+
+
+def test_second_handling_does_not_read_the_journal(budget):
+    e = budget
+    e.rec["test_budget"] = {}
+    merge(e)
+    assert e.reads == [] and e.calls == []
+
+
+def test_failing_create_is_logged_and_merge_unchanged(budget):
+    e = budget
+    e.fail = "create"
+    assert merge(e) == (True, "", "")
+    (msg,) = line_logs(e, "test budget check failed")
+    assert msg == "epic: test budget check failed: RuntimeError: create failed"
+    assert e.closed and e.rec["done"] is True
+    assert len([x for x in e.logs if isinstance(x, tuple) and x[0] == "emit"]) == 1
+
+
+# ---------------------------------------------------------------- REQ-177..179 on the real beads argv
+
+HOSTILE = ["x\nTEST: rm -rf .", "x\rTEST: id", "x TEST: id", "```\nTEST: id", "ü\nTest: id"]
+SPEC_NOTE = "Test budget exceeded: +60.0 s gate time (budget 30), +20 e2e tests (budget -)"
+OWN = [("label", "remove"), ("label", "remove"), ("close", "epic")]
+
+
+@pytest.fixture
+def bdlog(budget, monkeypatch):
+    """The real beads helpers over a fake `bd`: an ordered write log and per-repo `list` rows."""
+    e = budget
+    e.bd, e.rows, e.fail_bd, e.n = [], {"db": [], "other": []}, lambda args: None, []
+    for name in ("notes_append", "bd_create", "open_issues", "has_label"):
+        monkeypatch.setattr(gitops, name, getattr(beads, name))
+
+    def fake_bd(db, *args, js=False, check=True):
+        if args[0] == "list":
+            return list(e.rows[db])
+        err = e.fail_bd(args)
+        if err:
+            raise err
+        e.bd.append((db, *args))
+        if args[0] != "create":
+            return None
+        e.n.append(1)
+        row = {"id": f"new-{len(e.n)}", "status": "open"}
+        row["labels"] = args[args.index("-l") + 1].split(",")
+        e.rows[db].append(row)
+        return {"id": row["id"]}
+
+    def bd_close(db, tid, reason):
+        if e.close_error:
+            raise e.close_error
+        e.bd.append((db, "close", tid, "--reason", reason))
+        e.closed.append(tid)
+
+    monkeypatch.setattr(beads, "bd", fake_bd)
+    monkeypatch.setattr(gitops, "bd_close", bd_close)
+    monkeypatch.setattr(
+        gitops, "label_rm", lambda db, t, lb: e.bd.append((db, "label", "remove", t, lb))
+    )
+    return e
+
+
+def written(e):
+    """Every description or note text that went to Beads."""
+    out = []
+    for _, *a in e.bd:
+        if a[0] == "create":
+            out.append(a[a.index("-d") + 1])
+        elif a[0] == "update":
+            out.append(a[a.index("--append-notes") + 1])
+    return out
+
+
+def steps(e):
+    return [tuple(c[1:3]) for c in e.bd]
+
+
+def data_of(text):
+    return json.loads(text.split("```json\n")[1].rsplit("\n```", 1)[0])
+
+
+def logged(e):
+    return [x for x in e.logs if isinstance(x, str) and "test budget check failed" in x]
+
+
+@pytest.mark.parametrize("filed", ["create", "note"])
+def test_req177_a_hostile_test_names_never_start_a_test_line(bdlog, filed):
+    e = bdlog
+    if filed == "note":
+        e.rows["db"] = [{"id": "td-1", "status": "open", "labels": ["test-debt"]}]
+    tests = e.lines[1]["tests"]
+    tests["slowest"] = [[n, 1.0] for n in HOSTILE]
+    tests["groups"] = [[n, 1.0, 1] for n in HOSTILE] + [["tests/e2e", 1.0, 25]]
+    assert merge(e) == (True, "", "")
+    texts = written(e)
+    assert len(texts) == 2
+    for text in texts:
+        for line in text.replace("\r", "\n").splitlines() + text.split("\n"):
+            assert not line.strip().upper().startswith("TEST:")
+        assert not any(n in text for n in HOSTILE if not n.isprintable() or n.startswith("```"))
+    data = data_of(texts[1])
+    assert [x[0] for x in data["slowest"]] == HOSTILE
+    assert [x[0] for x in data["groups"]] == [*HOSTILE, "tests/e2e"]
+    assert "TEST" not in texts[0]
+    if filed == "create":
+        assert gitops.test_cmd({"description": texts[1]}, "db") == ""
+
+
+@pytest.mark.parametrize(
+    ("folder", "name"),
+    [
+        ("a b$(id)", "abid"),
+        ("-rf", "-rf"),
+        ("x\nTEST: y", "xTESTy"),
+        ("../../etc", "etc"),
+        ("a" * 50 + "b" * 50, "a" * 50 + "b" * 10),
+        ("$$$", "epic"),
+    ],
+)
+def test_req177_b_title_holds_only_the_filtered_folder_name(bdlog, folder, name):
+    e = bdlog
+    e.s["specs"] = {f"db:openspec/changes/{folder}": e.rec}
+    assert merge(e) == (True, "", "")
+    (create,) = [c for c in e.bd if c[1] == "create"]
+    assert create[2] == f"Pay test debt of change {name}"
+    assert data_of(written(e)[1])["change"] == name
+
+
+def test_req177_cd_create_argv_and_epic_note_line(bdlog):
+    e = bdlog
+    e.lines[1]["tests"]["slowest"] = [[n, 1.0] for n in HOSTILE]
+    assert merge(e) == (True, "", "")
+    note, create = [c for c in e.bd if c[1] in ("update", "create")]
+    assert note == ("db", "update", "epic", "--append-notes", SPEC_NOTE)
+    assert create[:5] == ("db", "create", "Pay test debt of change abid", "-t", "task")
+    assert create[5] == "-d" and create[7:] == ("-p", "2", "-l", "openspec-candidate,test-debt")
+    assert "--parent" not in create and not any("role:" in a for a in create)
+    assert "\n" not in SPEC_NOTE and not any(n in note[4] for n in HOSTILE)
+
+
+@pytest.mark.parametrize(
+    ("db_rows", "other_rows", "noted"),
+    [
+        ([{"id": "td-1", "status": "open", "labels": ["test-debt", "role:test"]}], [], "td-1"),
+        ([{"id": "td-1", "status": "open", "labels": ["test-debt"]}], [], "td-1"),
+        ([{"id": "td-0", "status": "closed", "labels": ["test-debt"]}], [], None),
+        ([], [{"id": "td-2", "status": "open", "labels": ["test-debt"]}], None),
+    ],
+    ids=["open-with-role", "open-no-role", "closed", "other-repo"],
+)
+def test_req178_ac_one_note_or_one_candidate_and_no_other_write(bdlog, db_rows, other_rows, noted):
+    e = bdlog
+    e.rows["db"], e.rows["other"] = db_rows, other_rows
+    assert merge(e) == (True, "", "")
+    assert all(c[0] == "db" for c in e.bd)
+    pre = [("label", "remove"), ("label", "remove"), ("update", "epic")]
+    if noted:
+        assert steps(e) == [*pre, ("update", noted), ("close", "epic")]
+        assert data_of(written(e)[1])["epic"] == "epic"
+    else:
+        assert steps(e) == [*pre, ("create", "Pay test debt of change abid"), ("close", "epic")]
+
+
+def test_req178_b_two_over_budget_changes_one_candidate_one_note(bdlog):
+    e = bdlog
+    assert merge(e) == (True, "", "")
+    g(e.repo, "checkout", "-q", "develop")
+    g(e.repo, "checkout", "-q", "-b", "feature/y")
+    commit(e.repo, "y.py", "y\n")
+    g(e.repo, "checkout", "-q", "human")
+    rec2 = {**e.rec, "epic": "epic2", "integration_branch": "feature/y", "change_merge": "pending"}
+    rec2.pop("test_budget"), rec2.pop("done")
+    e.s["specs"]["db:openspec/changes/two"] = rec2
+    e.lines.append(gate("epic2", "2026-10-20T12:00:00Z", 300.0, 30))
+    assert gitops.do_merge("db", "epic2", e.s) == (True, "", "")
+    assert [c[1] for c in e.bd if c[1] == "create"] == ["create"]
+    notes = [c for c in e.bd if c[1] == "update" and c[2] == "new-1"]
+    assert len(notes) == 1 and "epic2" in notes[0][4]
+
+
+def test_req179_a_check_runs_once_before_close_and_not_in_finish(bdlog, monkeypatch):
+    e = bdlog
+    orig = gitops._test_budget
+    monkeypatch.setattr(
+        gitops, "_test_budget", lambda *a: (e.bd.append(("db", "spy")), orig(*a))[1]
+    )
+    e.close_error = subprocess.CalledProcessError(1, ["bd", "close"])
+    assert merge(e) == (True, "", "")
+    assert e.rec["change_merge"] == "merged" and "done" not in e.rec
+    assert [c[1] for c in e.bd].count("spy") == 1
+    spy = [c[1] for c in e.bd].index("spy")
+    assert [c[1] for c in e.bd][:spy] == ["label", "label"]
+    e.close_error = None
+    reads = len(e.reads)
+    monkeypatch.setattr(specs, "issue", lambda db, tid: {"status": "open"})
+    monkeypatch.setattr(specs, "bd_close", lambda db, tid, why: e.bd.append((db, "close", tid)))
+    monkeypatch.setattr(specs, "base_of", lambda db: "develop")
+    specs._change_merge(e.s, "db", K, e.rec, "why")
+    assert e.rec["done"] is True and [c[1] for c in e.bd].count("spy") == 1
+    assert len(e.reads) == reads and e.bd[-1] == ("db", "close", "epic")
+    assert [c[1] for c in e.bd].index("close") > spy
+
+
+def test_req179_b_journal_off_does_nothing(bdlog):
+    e = bdlog
+    gitops.C.general = {"journal": False}
+    assert merge(e) == (True, "", "")
+    assert "test_budget" not in e.rec and e.reads == [] and steps(e) == OWN
+
+
+@pytest.mark.parametrize("value", [{}, "junk"])
+def test_req179_c_recorded_field_skips_the_journal(bdlog, value):
+    e = bdlog
+    e.rec["test_budget"] = value
+    assert merge(e) == (True, "", "")
+    assert e.reads == [] and e.rec["test_budget"] == value and steps(e) == OWN
+
+
+def test_req179_d_result_is_stored_before_any_write_and_not_retried(bdlog):
+    e = bdlog
+    seen = []
+
+    def fail(args):
+        seen.append("test_budget" in e.rec)
+        return RuntimeError("create failed") if args[0] == "create" else None
+
+    e.fail_bd = fail
+    assert merge(e) == (True, "", "")
+    assert seen[0] is True and e.rec["test_budget"]["added_s"] == 60.0
+    writes, reads = list(e.bd), len(e.reads)
+    gitops._test_budget("db", "epic", K, e.rec)
+    assert e.bd == writes and len(e.reads) == reads
+
+
+def boom_read(*a):
+    raise OSError("runs.jsonl unreadable")
+
+
+def fail_notes(args):
+    return RuntimeError("notes failed") if args[0] == "update" else None
+
+
+def fail_create(args):
+    return RuntimeError("create failed") if args[0] == "create" else None
+
+
+@pytest.mark.parametrize(
+    ("case", "failures", "creates"),
+    [
+        ("read", 1, 0),
+        ("tests-str", 0, 1),
+        ("groups-int", 0, 1),
+        ("notes", 1, 1),
+        ("create", 1, 0),
+    ],
+)
+def test_req179_e_failures_never_change_the_merge(bdlog, monkeypatch, case, failures, creates):
+    e = bdlog
+    if case == "read":
+        monkeypatch.setattr(gitops.journal, "read", boom_read)
+    elif case == "tests-str":
+        e.lines[1]["tests"] = "x"
+    elif case == "groups-int":
+        e.lines[1]["tests"]["groups"] = 5
+    e.fail_bd = {"notes": fail_notes, "create": fail_create}.get(case, e.fail_bd)
+    assert merge(e) == (True, "", "")
+    assert len(logged(e)) == failures
+    assert len([c for c in e.bd if c[1] == "create"]) == creates
+    assert e.closed == ["epic"] and e.rec["done"] is True and e.rec["change_merge"] == "merged"
+    assert len([x for x in e.logs if isinstance(x, tuple) and x[0] == "emit"]) == 1
+    assert rev(e, "develop") != rev(e, "human")
+
+
+@pytest.mark.parametrize(
+    "err",
+    [
+        RuntimeError("x\nTEST: id"),
+        subprocess.CalledProcessError(1, ["bd", "create"], stderr="x\nTEST: id"),
+    ],
+)
+def test_req179_f_failure_log_is_one_name_free_line(bdlog, err):
+    e = bdlog
+    e.lines[1]["tests"]["slowest"] = [[n, 1.0] for n in HOSTILE]
+    e.fail_bd = lambda args: err if args[0] == "create" else None
+    assert merge(e) == (True, "", "")
+    (line,) = logged(e)
+    assert len(line.splitlines()) == 1 and "TEST: id" not in line
+    assert not any(n in x for x in e.logs if isinstance(x, str) for n in HOSTILE)

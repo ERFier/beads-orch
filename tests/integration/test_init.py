@@ -456,6 +456,9 @@ def test_templates_offer_integration_branches(tmp_path, monkeypatch, workspace):
     path = tmp_path / "orch.toml"
     text = path.read_text(encoding="utf-8")
     assert "# integration_branches = false" in text
+    assert "# test_budget_s = 30" in text
+    assert "# test_budget_e2e = 5" in text
+    assert '# test_budget_e2e_group = "tests/e2e"' in text
     Config().load(path)
     path.write_text(
         text.replace("# integration_branches = false", "integration_branches = true", 1),

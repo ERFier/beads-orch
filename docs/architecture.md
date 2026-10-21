@@ -110,7 +110,7 @@ Details and rationale: [ADR-0011](adr/0011-gate-setup-and-gate-shell.md), [ADR-0
 | `failures.py` | the single failure classifier: `classify_gate` (env/code), `classify_agent` (protocol/quota/network/tool/unfinished/agent) and the `do_merge` failure `kind`; stdlib only, used by `gitops`, `agents`, `kinds` |
 | `beads.py` | the only caller of `bd`; one database per repo via `BEADS_DIR` |
 | `state.py` | dispatcher state, questions (with system mirrors), pending decisions, memories, `state_lock()` |
-| `journal.py` | run journal (ADR-0022): appends agent and gate lines to `<data_dir>/runs.jsonl` under the state lock, reads them back skipping malformed lines, `clean_usage`, `summarize` for `orch metrics`; gate scopes (ADR-0028): `SCOPES`, `gate_scope` (old lines read by stage), the bounded JUnit reader `junit_summary` (`REPORT_*` limits), `scope_rows` and `test_tables` for `orch metrics` and `--tests`, and `debt_window` for the gate-debt check; stdlib plus `config`, `util` and `state.state_lock`; used by `gitops`, `agents` and `cli` |
+| `journal.py` | run journal (ADR-0022): appends agent and gate lines to `<data_dir>/runs.jsonl` under the state lock, reads them back skipping malformed lines, `clean_usage`, `summarize` for `orch metrics`; gate scopes (ADR-0028): `SCOPES`, `gate_scope` (old lines read by stage), the bounded JUnit reader `junit_summary` (`REPORT_*` limits), `scope_rows` and `test_tables` for `orch metrics` and `--tests`, and `debt_window` for the gate-debt check; test budget (ADR-0029): `budget_gates` and `test_budget` compare a change's last passed full merge gate with the last passed full merge gate before its first, and `test_tables` adds the `budget` table; stdlib plus `config`, `util` and `state.state_lock`; used by `gitops`, `agents` and `cli` |
 | `approval.py` | merge approval (ADR-0024): `mode` (`true`/`false`/`"policy"`), the policy settings, `inputs` (labels, `git diff --numstat` of `base...branch`, review rounds, send-backs and flaky gates from state), the pure `decide` (rules and risk score), `evaluate`/`needs_human_approval` with the stored `approval` decision, `decision_text` and `clean`; uses no agent output; stdlib plus `config`, `util`, `beads` and `state.tstate`; used by `gitops`, `agents`, `kinds`, `loop` and `cli` |
 | `gitops.py` | worktrees (`worktree`, `ticket_worktree`), snapshot, base sync and base check (`sync_with_base`, `ensure_base`, `unresolved_merge`), commit conventions, acceptance gate, merge (`do_merge`, `merge_into`, `_move_branch`, `checkouts_of`, `movable`, `route_merge_failure`), integration branches (`ticket_base`, `change_of`, `change_epic`, `integration_branch`, `ensure_integration`, `sync_integration`, `check_changes`), send-backs (`send_back`), `needs_human` |
 | `agents.py` | prompt rendering (with the role catalog `$ROLES`, `role_catalog`), ticket context, headless agent runs, result file |
@@ -144,6 +144,7 @@ Dependency direction: `config`/`util` ← `beads` ← `state` ← `journal` ← 
 | General answers not yet documented | `.orchestra/decisions/<db>.jsonl` |
 | Planned spec folders (tasks, base commit, task → ticket) | `specs` in `.orchestra/state.json` |
 | Integration changes, per spec folder record: `integration` (planned with integration branches), `integration_branch` (the branch orch created), `conflict` (paths of a base conflict that holds the change), `blocked` (why no branch could be created), `change_merge` (`pending`, then `merged`) | `specs` in `.orchestra/state.json`; older versions ignore these fields |
+| Test budget, `test_budget` per change record: the measured gate and test increases, or `{}` when there is no reference gate or the measurement failed | `specs` in `.orchestra/state.json`; older versions ignore it |
 | Expedite marks, `expedited`: a list in marking order (`db`, `kind` ticket or change, `id`, `since`); written by `orch expedite`/`orch unexpedite` and by the loop's prune | `.orchestra/state.json`; older versions ignore it |
 | Approval decision, `approval` per ticket (or the change's epic): `v`, `human`, `score` (null when inputs failed), `threshold`, `rules`, `contributions`, `fingerprint` (branch tip and policy hash), `decided_at`, `error`. Read back only after a shape check; an automatic decision is always recomputed | `.orchestra/state.json`; older versions ignore it |
 | Review summary, `approval_summary` per ticket: `status` (`pending`, `done`, `failed`, `skipped`), `tip`, `text` (cleaned, at most 4000 characters), `reason`, `tool`, `at` | `.orchestra/state.json`; older versions ignore it |
@@ -326,7 +327,9 @@ raises `ValueError`.
   older line without `scope` by its stage (`merge`/`release` → `full`, `attempt` → `attempt`,
   `rerun` → the stage it reruns). `orch metrics` prints the table `scope` (`journal.scope_rows`)
   and `orch metrics --tests` the tables `tests`, `files`, `groups` and `trend`
-  (`journal.test_tables`).
+  (`journal.test_tables`). The `budget` table compares each change's last passed full merge gate
+  with the last passed full merge gate before its first; it uses the whole journal for the
+  reference, including gates before the `--since` window.
 - **Debt check.** In `loop.run`, right after `_merge_pending_ready(s)` and before the
   `save_state` that follows it, `loop._gate_debt(s)` runs for each repo with `gate_target_s`
   while the journal is on. It rereads the journal only when the file's size or mtime or the
@@ -340,6 +343,17 @@ raises `ValueError`.
   (`<db>: gate debt check failed: …`), writes no state and is retried on the next pass, so the
   check can never stop the loop. The doctor repo check `gate-target` warns when a target is set
   with `[general] journal = false`.
+- **Test budget.** After a successful change merge, `gitops._merge_change` compares the change's
+  last passed full merge gate with the last passed full merge gate before its first gate. It
+  stores the result in the spec record's `test_budget` field. When `test_budget_s` or
+  `test_budget_e2e` is exceeded, orch adds a note to the epic and files
+  `Pay test debt of change <name>` with labels `openspec-candidate` and `test-debt`, without a
+  `role:` label. An existing open `test-debt` issue receives the result in its notes instead.
+  The check is guarded: a failure is logged and cannot change the merge, epic close or `merged`
+  event. The comparison is noisy, and an agent can suppress a new candidate by creating an open
+  `test-debt` issue (R-138 and R-139, accepted); it is advice for candidate ranking, not a merge
+  guard. The `test-budget` doctor check warns when a budget is configured without journaling or
+  integration branches; it never fails.
 
 ### Gate reuse
 

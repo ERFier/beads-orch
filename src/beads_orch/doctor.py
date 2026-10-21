@@ -920,6 +920,40 @@ def _gate_target(ctx: Context) -> list[Result]:
     return [Result("ok", f"gate target {target} s over {window} gates")]
 
 
+def _test_budget(ctx: Context) -> list[Result]:
+    repo = ctx.cfg.repos[ctx.item]
+    seconds = repo.get("test_budget_s")
+    e2e = repo.get("test_budget_e2e")
+    if seconds is None and e2e is None:
+        return [Result("ok", "no test budget")]
+
+    problems = []
+    hints = []
+    if not ctx.cfg.general.get("journal", True):
+        problems.append(
+            "a test budget is set but [general] journal = false; the budget has no data"
+        )
+        hints.append(
+            f"set [general] journal = true or remove test_budget_s and test_budget_e2e "
+            f"from [repos.{ctx.item}]"
+        )
+    if repo.get("integration_branches", False) is not True:
+        problems.append(
+            "a test budget is set but integration_branches is not true; "
+            "orch measures the budget only at a change merge"
+        )
+        hints.append(
+            f"set integration_branches = true or remove test_budget_s and "
+            f"test_budget_e2e from [repos.{ctx.item}]"
+        )
+    if problems:
+        return [Result("warn", "; ".join(problems), "; ".join(hints))]
+    group = repo.get("test_budget_e2e_group", "tests/e2e")
+    seconds_text = "-" if seconds is None else seconds
+    e2e_text = "-" if e2e is None else e2e
+    return [Result("ok", f"test budget {seconds_text} s, {e2e_text} e2e tests in {group}")]
+
+
 def _live_word(s, stdout: str, stderr: str) -> str:
     """`quota` or `network` when the strategy classifies the output so; never anything else."""
     try:
@@ -1003,6 +1037,7 @@ _BUILTINS: tuple[Check, ...] = (
         doc="Each repo's gate_setup runs and its gate programs are found (--gate).",
     ),
     Check("gate-target", "repo", _gate_target, doc="A repo's gate target has journal data."),
+    Check("test-budget", "repo", _test_budget, doc="A repo's test budget can be measured."),
     Check("tool", "tool", _tool, doc="Each tool is on PATH, with its version and login."),
     Check(
         "live",

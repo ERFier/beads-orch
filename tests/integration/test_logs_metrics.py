@@ -437,14 +437,21 @@ def test_metrics_tests_option(workspace, tmp_path):
     assert rc == 0 and "Total:" not in out
     assert "t/a.py::x  4.00 s  4.00 s      1" in out.replace("   ", "  ") or "4.00 s" in out
     assert "group" in out and "change" in out
+    assert "gate_s  added_s  added_tests  added_e2e" in " ".join(out.split()).replace(
+        "gate_s added_s added_tests added_e2e", "gate_s  added_s  added_tests  added_e2e"
+    )
     d = tmp_path / "c"
     rc, out = _metrics(ws, "--tests", "--csv", str(d))
     assert rc == 0
     assert sorted(p.name for p in d.iterdir()) == [
-        f"metrics-{n}.csv" for n in ("files", "groups", "tests", "trend")
+        f"metrics-{n}.csv" for n in ("budget", "files", "groups", "tests", "trend")
     ]
     rc, out = _metrics(ws, "--tests", "--since", "2030-01-01")
     assert rc == 0 and out.strip() == "No gate in the window reported tests."
+    junk = '{"type": "gate", "repo": ["r"], "ticket": 5}\n[1]\nnot json\n{"type": "gate"\n'
+    _write(ws, [_tests_gate(G2)], tail=junk)
+    rc, out = _metrics(ws, "--tests", "--csv", str(tmp_path / "junk"))
+    assert rc == 0 and "added_e2e" in out
 
 
 @pytest.mark.req("REQ-173")
@@ -477,7 +484,34 @@ def test_req173_d_metrics_tests_csv_is_read_only(workspace, tmp_path, monkeypatc
     assert not [r for r in rows if r and r[0] in writes]
     assert snapshot() == before
     assert sorted(p.name for p in d.iterdir()) == [
-        f"metrics-{n}.csv" for n in ("files", "groups", "tests", "trend")
+        f"metrics-{n}.csv" for n in ("budget", "files", "groups", "tests", "trend")
     ]
+    assert (
+        (d / "metrics-budget.csv")
+        .read_text(encoding="utf-8")
+        .startswith("change,gate_s,added_s,added_tests,added_e2e")
+    )
     cells = (d / "metrics-tests.csv").read_text(encoding="utf-8")
     assert "'=HYPERLINK" in cells
+
+
+@pytest.mark.req("REQ-181")
+def test_req181_c_metrics_tests_csv_changes_no_state_and_reads_malformed_lines(
+    workspace, tmp_path, monkeypatch
+):
+    ws = workspace()
+    ref = _tests_gate("2026-10-17T11:00:00+00:00", ticket="other.1")
+    tail = '{"type": "gate", "repo": ["r"], "ticket": 5}\n[1]\nnot json\n{"type": "gate"\n'
+    d = _write(ws, [ref, _tests_gate(G2)], tail=tail)
+    (d / "state.json").write_text('{"tickets": {}}\n', encoding="utf-8")
+    log = tmp_path / "bd.log"
+    monkeypatch.setenv("FAKE_BD_LOG", str(log))
+    state, runs = (d / "state.json").read_bytes(), (d / "runs.jsonl").read_bytes()
+
+    rc, out = _metrics(ws, "--tests", "--csv", str(tmp_path / "csv"))
+
+    assert rc == 0, out
+    assert (d / "state.json").read_bytes() == state
+    assert (d / "runs.jsonl").read_bytes() == runs
+    rows = [json.loads(x)["argv"] for x in log.read_text().splitlines()] if log.exists() else []
+    assert all(r and r[0] in {"show", "list"} for r in rows)
