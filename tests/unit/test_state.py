@@ -327,6 +327,8 @@ _TIP = "a" * 40
         ({"by": "u", "at": "t", "tip": "A" * 40}, False),
         ({"by": "u", "at": "t", "tip": "a" * 41}, False),
         ({"by": "u", "at": "t", "tip": "HEAD"}, False),
+        ({"by": "u", "at": "t", "tip": _TIP + "\n"}, False),
+        ({"by": "u", "at": "t", "tip": "refs/heads/x"}, False),
         ({"by": 1, "at": "t", "tip": _TIP}, False),
         ([_TIP], False),
     ],
@@ -336,3 +338,73 @@ def test_valid_approval_and_approval_of(entry, valid):
     s = {"approvals": {"db:t-1": entry}}
     assert state_mod.approval_of(s, "db", "t-1") == (entry if valid else None)
     assert state_mod.approval_of({"approvals": [entry]}, "db", "t-1") is None
+
+
+# ------------------------------------------------------------------ REQ-191 concurrent writers
+
+
+def _seed(st, **sections):
+    s = load_state()
+    s.update(sections)
+    save_state(s)
+
+
+def _a_add_b(s):
+    s.setdefault("approvals", {})["db:B"] = {"by": "u", "at": "t", "tip": _TIP}
+
+
+def _a_drop_a(s):
+    s["approvals"].pop("db:A")
+
+
+def _pause_set(s):
+    s.setdefault("paused", {})["p"] = {"until": "x", "cls": "quota", "detail": "d"}
+
+
+def _tickets_x(s):
+    s["tickets"]["x"] = {"v": 1}
+
+
+def _dp_set(s):
+    s["dispatch_pause"] = {"until": "x"}
+
+
+def _dp_drop(s):
+    s.pop("dispatch_pause")
+
+
+@pytest.mark.parametrize("order", ["first-second", "second-first"])
+@pytest.mark.parametrize(
+    ("seed", "mut1", "mut2", "check"),
+    [
+        (
+            {"approvals": {"db:A": {"by": "u", "at": "t", "tip": _TIP}}},
+            _a_add_b,
+            _a_drop_a,
+            lambda s: set(s["approvals"]) == {"db:B"},
+        ),
+        (
+            {},
+            _pause_set,
+            _tickets_x,
+            lambda s: "p" in s["paused"] and s["tickets"]["x"] == {"v": 1},
+        ),
+        ({}, _dp_set, _tickets_x, lambda s: s["dispatch_pause"] == {"until": "x"}),
+        (
+            {"dispatch_pause": {"until": "x"}},
+            _dp_drop,
+            _tickets_x,
+            lambda s: "dispatch_pause" not in s and s["tickets"]["x"] == {"v": 1},
+        ),
+    ],
+    ids=["req191_a", "req191_b", "req191_c_set", "req191_c_remove"],
+)
+def test_req191_concurrent_copies_keep_both(st, seed, mut1, mut2, check, order):
+    _seed(st, **seed)
+    c1, c2 = load_state(), load_state()
+    mut1(c1)
+    mut2(c2)
+    pair = [c1, c2] if order == "first-second" else [c2, c1]
+    for c in pair:
+        save_state(c)
+    assert check(json.loads((st / "state.json").read_text()))
