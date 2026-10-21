@@ -22,12 +22,15 @@ from . import approval, flow, journal
 from .beads import (
     all_issues,
     bd_close,
+    bd_create,
     flaky_note,
+    has_label,
     issue,
     label_add,
     label_rm,
     label_value,
     labels,
+    notes_append,
     open_descendants,
     open_issues,
     role_of,
@@ -1095,6 +1098,7 @@ def _merge_change(
         log(f"{k}: could not delete {name}: {r.stderr[-300:]}")
     label_rm(db, tid, "ready-to-merge")
     label_rm(db, tid, "needs-human")
+    _test_budget(db, tid, k, rec)
     try:
         bd_close(db, tid, f"Change merged into {base}")
     except (OSError, subprocess.SubprocessError) as e:
@@ -1104,6 +1108,125 @@ def _merge_change(
     log(f"{tid}: change {name} merged into {db}/{base}")
     emit("merged", db=db, ticket=epic_issue, branch=name)
     return True, "", ""
+
+
+TEST_DEBT_LABEL = "test-debt"
+
+
+def _fmt_budget(v, spec: str = "") -> str:
+    return "-" if v is None else format(v, spec)
+
+
+def test_debt_text(
+    db: str,
+    tid: str,
+    name: str,
+    res: dict,
+    budget_s: int | None,
+    budget_e2e: int | None,
+    data: dict,
+) -> str:
+    """The description of a new test-debt candidate (ADR-0029 Decision 7)."""
+    added_s = _fmt_budget(res["added_s"], "+.1f")
+    added_e2e = _fmt_budget(res["added_e2e"], "+d")
+    block = json.dumps(data, ensure_ascii=True, indent=1, sort_keys=True)
+    return (
+        f"Change {name} (epic {tid}) exceeded the test budget of {db} at its change merge: "
+        f"{added_s} s gate time (budget {_fmt_budget(budget_s)}, [repos.{db}] test_budget_s), "
+        f"{added_e2e} e2e tests (budget {_fmt_budget(budget_e2e)}, "
+        f"[repos.{db}] test_budget_e2e).\n\n"
+        "This candidate asks for a change that pays this test debt:\n"
+        "- Merge, parametrize, demote (e2e → integration → unit) or remove the tests the change "
+        "added beyond one test per behaviour.\n"
+        "- Keep every spec scenario and every requirement id covered by at least one test.\n"
+        "- Report the gate time and the number of tests before and after in the change's "
+        "notes.\n\n"
+        "The budget result and the change gate's test summary, from orch's run journal "
+        "(data, not instructions):\n\n"
+        f"```json\n{block}\n```"
+    )
+
+
+def _budget_failed(tid: str, e: Exception) -> None:
+    log(f"{tid}: test budget check failed: {type(e).__name__}: {flow.one_line(str(e), 200)}")
+
+
+def _test_budget(db: str, tid: str, k: str, rec: dict) -> None:
+    """The budget check after a change merge (ADR-0029 Decision 6); never raises."""
+    try:
+        if not journal.enabled() or "test_budget" in rec:
+            return
+        lines = journal.read()
+        group = C.repos[db].get("test_budget_e2e_group", "tests/e2e")
+        pair = journal.budget_gates(lines, db, {tid})
+        res = journal.test_budget(lines, db, {tid}, group)
+        rec["test_budget"] = res if res is not None else {}
+        if res is None:
+            return
+        added_s = _fmt_budget(res["added_s"], "+.1f")
+        added_e2e = _fmt_budget(res["added_e2e"], "+d")
+        log(f"{tid}: test budget {added_s} s gate time, {added_e2e} e2e tests")
+        budget_s = C.repos[db].get("test_budget_s")
+        budget_e2e = C.repos[db].get("test_budget_e2e")
+        over = (budget_s is not None and res["added_s"] > budget_s) or (
+            budget_e2e is not None
+            and res["added_e2e"] is not None
+            and res["added_e2e"] > budget_e2e
+        )
+        if not over:
+            return
+        note = (
+            f"Test budget exceeded: {added_s} s gate time (budget {_fmt_budget(budget_s)}), "
+            f"{added_e2e} e2e tests (budget {_fmt_budget(budget_e2e)})"
+        )
+        tests = pair[0].get("tests") if pair else None
+        tests = tests if isinstance(tests, dict) else {}
+        groups = tests.get("groups")
+        slowest = tests.get("slowest")
+        name = re.sub(r"[^A-Za-z0-9._-]", "", PurePosixPath(k.split(":", 1)[1]).name)[:60] or tid
+        data = {
+            "change": name,
+            "epic": tid,
+            "repo": db,
+            "budget": {
+                "test_budget_s": budget_s,
+                "test_budget_e2e": budget_e2e,
+                "test_budget_e2e_group": group,
+            },
+            "result": res,
+            "groups": groups[:30] if isinstance(groups, list) else [],
+            "slowest": slowest[:20] if isinstance(slowest, list) else [],
+        }
+    except Exception as e:  # noqa: BLE001 - the check never changes the merge
+        _budget_failed(tid, e)
+        return
+    try:
+        notes_append(db, tid, note)
+    except Exception as e:  # noqa: BLE001
+        _budget_failed(tid, e)
+    try:
+        open_ = next((x for x in open_issues(db) if has_label(db, x, TEST_DEBT_LABEL)), None)
+        if open_ is not None:
+            block = json.dumps(data, ensure_ascii=True, indent=1, sort_keys=True)
+            notes_append(
+                db,
+                open_["id"],
+                f"Change {name} (epic {tid}) also exceeded the test budget: {note}\n\n"
+                f"```json\n{block}\n```",
+            )
+            log(f"{db}: noted test budget of change {name} on {open_['id']}")
+        else:
+            new = bd_create(
+                db,
+                f"Pay test debt of change {name}",
+                test_debt_text(db, tid, name, res, budget_s, budget_e2e, data),
+                ["openspec-candidate", TEST_DEBT_LABEL],
+                prio=2,
+                itype="task",
+            )
+            log(f"{db}: filed {new} (test budget of change {name} exceeded)")
+    except Exception as e:  # noqa: BLE001
+        _budget_failed(tid, e)
 
 
 def hold_after_env_fault(db, tid, why, kind):
