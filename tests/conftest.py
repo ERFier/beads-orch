@@ -303,6 +303,10 @@ class Workspace:
             raise AssertionError(f"orch {args} failed:\n{r.stdout}\n{r.stderr}")
         return r.stdout + r.stderr
 
+    def approve_and_run(self, *ids):
+        """orch approve, then one loop pass that merges the approved units (ADR-0030)."""
+        return self.orch("approve", *ids) + self.orch("run", "--once")
+
     def bd(self, repo, *args):
         import json
         import os

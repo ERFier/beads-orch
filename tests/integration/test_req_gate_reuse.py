@@ -121,7 +121,7 @@ def _hold(ws, tid):
     """Approve while the main checkout is dirty: the merge gate runs, the merge is refused."""
     toolkit = ws.root / "csaf-toolkit"
     (toolkit / "README").write_text("dirty\n")
-    assert "checkout" in ws.orch("approve", tid)
+    assert "checkout" in ws.approve_and_run(tid)
 
 
 def _clean(ws):

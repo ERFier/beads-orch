@@ -41,20 +41,23 @@ from .beads import (
     set_status,
 )
 from .config import C, ConfigError, all_dbs, base_of, key, level_of, repo_path, role_tools
+from .flow import one_line
 from .gitops import (
+    change_epic,
     check_changes,
     decided_tip,
     do_merge,
     ensure_excludes,
     held_change,
     hold_for_approval,
+    rebound_tip,
     route_merge_failure,
     ticket_base,
 )
 from .hooks import KINDS, emit, load_plugins
 from .kinds import choose_tool
 from .notify import notify
-from .state import load_state, pause_entries, save_state
+from .state import approval_of, load_state, pause_entries, save_state, valid_approval
 from .strategies import provider_of
 from .util import log
 
@@ -495,15 +498,83 @@ def _summarize_waiting(s, stop, halt=None):
         save_state(s)
 
 
+def _clean_approvals(s, db, rows):
+    """Drop the approvals of db that are malformed or whose unit is no longer ready to merge."""
+    ids = {x["id"] for x in rows}
+    approvals = s["approvals"]
+    for k in [k for k in approvals if k.startswith(f"{db}:")]:
+        tid = k[len(db) + 1 :]
+        if not valid_approval(approvals[k]):
+            del approvals[k]
+            log(f"{one_line(tid, 80)}: approval removed, malformed entry")
+        elif tid not in ids:
+            del approvals[k]
+            log(f"{one_line(tid, 80)}: approval removed, no longer ready to merge")
+
+
+def _merge_approved(s, db, x, e, tried):
+    """Merge the unit x with its approval e and consume, keep or void the approval."""
+    tid = x["id"]
+    if held_change(db, tid, s) is not None:
+        return
+    target = ticket_base(db, x, s)
+    tried.add(tid)
+    ok, why, kind = do_merge(db, tid, s, target, decided=e["tip"], approved=True)
+    approvals = s["approvals"]
+    k = key(db, tid)
+    if ok:
+        approvals.pop(k, None)
+        shown = base_of(db) if change_epic(db, tid, s) is not None else target
+        log(
+            f"{tid}: merged into {db}/{shown} (approved by {one_line(e['by'], 64)}). "
+            "Push when you are ready."
+        )
+        return
+    outcome = route_merge_failure(db, issue(db, tid), s, why, kind)
+    if outcome == "waiting" and kind == "approval-moved":
+        approvals.pop(k, None)
+        msg = f"{tid}: approval void, the branch moved after the approval; run orch approve again."
+        log(msg)
+        notify(
+            f"{tid} ({db}): approval void, the branch moved after the approval; "
+            "run orch approve again.",
+            "Approval void",
+        )
+    elif outcome == "waiting":
+        e["tip"] = rebound_tip(db, tid, x, s, e["tip"])
+    elif outcome == "held":
+        approvals.pop(k, None)
+        log(f"{tid}: approval removed, merge held; run orch approve again after the fix")
+    else:
+        approvals.pop(k, None)
+        log(f"{tid}: approval removed, sent back")
+
+
 def _merge_pending_ready(s):
-    """Merge ready-to-merge tickets the approval mode allows, and members of an integration
-    change in any repo (their merge needs no approval)."""
-    for db in all_dbs():
+    """Merge approved ready-to-merge units, then those the approval mode allows, and members of
+    an integration change in any repo (their merge needs no approval)."""
+    dbs = all_dbs()
+    if "approvals" in s:
+        if not isinstance(s["approvals"], dict):
+            s["approvals"] = {}
+            log("approvals: malformed section; cleared")
+        for k in [k for k in s["approvals"] if k.split(":", 1)[0] not in dbs or ":" not in k]:
+            del s["approvals"][k]
+            log(f"approvals: removed entry {one_line(k, 80)} (unknown repo)")
+    for db in dbs:
+        rows = [x for x in open_issues(db) if has_label(db, x, "ready-to-merge")]
+        tried: set[str] = set()
+        if isinstance(s.get("approvals"), dict):
+            _clean_approvals(s, db, rows)
+            for x in rows:
+                e = approval_of(s, db, x["id"])
+                if e is not None:
+                    _merge_approved(s, db, x, e, tried)
         mode = approval.mode(db)
-        for x in open_issues(db):
-            if not has_label(db, x, "ready-to-merge"):
-                continue
+        for x in rows:
             tid = x["id"]
+            if tid in tried:
+                continue
             if approval.forced(s, db, tid):
                 continue
             target = ticket_base(db, x, s)
