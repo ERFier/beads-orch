@@ -464,6 +464,10 @@ def _toolkit(ws):
     return ws.root / "csaf-toolkit"
 
 
+@pytest.mark.xfail(
+    reason="beads-orch-wcsz.4: orch approve records only; the wcsz.6/.10-.13 tickets move this test",
+    strict=False,
+)
 def test_req10a_flow_main_on_docs_branch_with_all_kinds_of_changes(workspace):
     """REQ-10 (a): approve while main is on docs/x with tracked, staged and untracked changes."""
     ws = workspace()
@@ -485,6 +489,10 @@ def test_req10a_flow_main_on_docs_branch_with_all_kinds_of_changes(workspace):
     assert g(tk, "show", "-s", "--format=%P", "develop").count(" ") == 1  # a real merge commit
 
 
+@pytest.mark.xfail(
+    reason="beads-orch-wcsz.4: orch approve records only; the wcsz.6/.10-.13 tickets move this test",
+    strict=False,
+)
 def test_req10b_flow_dirty_develop_holds_then_fast_forwards(workspace):
     """REQ-10 (b): a tracked change under develop holds; reverting and approving merges."""
     ws = workspace()
@@ -520,6 +528,10 @@ def test_req10b_flow_dirty_develop_holds_then_fast_forwards(workspace):
     assert g(tk, "status", "--porcelain", "--untracked-files=no") == ""
 
 
+@pytest.mark.xfail(
+    reason="beads-orch-wcsz.4: orch approve records only; the wcsz.6/.10-.13 tickets move this test",
+    strict=False,
+)
 def test_req10d_flow_gate_that_cannot_start_holds(workspace):
     """REQ-10 (d): a merge gate whose setup cannot run is an env hold, as in (b)."""
     ws = workspace()

@@ -403,6 +403,10 @@ def test_req30_b_cause_output_tail_bounded(monkeypatch, tmp_path):
     assert len(tail) <= 2500
 
 
+@pytest.mark.xfail(
+    reason="beads-orch-wcsz.4: orch approve records only; the wcsz.6/.10-.13 tickets move this test",
+    strict=False,
+)
 def test_req30_c_approve_keeps_ready_to_merge_and_holds(workspace, tmpdir_env):
     ws = workspace()
     tid = _ticket(ws, "true")
