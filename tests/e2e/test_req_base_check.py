@@ -105,7 +105,7 @@ def test_conflicting_base_before_the_merge_gate_sends_the_ticket_back(workspace)
     for m in _markers(ws, "gate-marker"):
         m.unlink()
     before = _git(ws, "rev-parse", "develop").stdout
-    out = ws.orch("approve", tid)
+    out = ws.approve_and_run(tid)
     assert "merged into" not in out
     assert not _markers(ws, "gate-marker")
     assert _git(ws, "rev-parse", "develop").stdout == before
@@ -132,7 +132,7 @@ def test_moved_base_at_approve_runs_the_merge_gate_on_the_merged_tree(workspace,
     runs.unlink()
     stale.unlink(missing_ok=True)
     _commit_on_develop(ws, "other.txt", "x\n", "Add other.txt on develop")
-    out = ws.orch("approve", tid)
+    out = ws.approve_and_run(tid)
     assert "merged into" in out, out
     assert runs.exists()
     assert not stale.exists()
