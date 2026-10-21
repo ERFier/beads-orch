@@ -369,3 +369,78 @@ def test_req183_tester_and_reviewer_keep_security_duties(tmp_path, name, present
     assert raw.splitlines()[0] == FIRST_LINES[name]
     if name == "tester.md":
         assert raw.index(present[0]) < raw.index(present[1])
+
+
+_TIER_LINE = "- requirement tests are named `test_req<n>_…`;"
+_TESTER_STEP_1 = (
+    "1. Implement every **security test case** of the REQ-IDs named in the ticket "
+    "(see `$SECURITY_DIR/security-requirements.md`)."
+)
+_COVERAGE_SENTENCE = (
+    "When the change removes, merges or moves tests, judge whether every spec scenario "
+    "and requirement id is still covered at least once, not how many tests there are."
+)
+
+
+def _without(text: str, line: str) -> str:
+    assert line in text
+    return text.replace(line, "")
+
+
+def _tester_keeps_step_1(text: str) -> bool:
+    return (
+        _TESTER_STEP_1 in text
+        and '"defect"' in text
+        and text.index(_TESTER_STEP_1) < text.index("2. Add tests only for real gaps")
+    )
+
+
+def _reviewer_keeps_duties(text: str) -> bool:
+    return "were not weakened" in text and _COVERAGE_SENTENCE in text
+
+
+def _tier_blocks_hold(texts: dict[str, str]) -> bool:
+    blocks = []
+    for text in texts.values():
+        start = text.index("## Where tests go")
+        blocks.append(text[start : text.find("\n## ", start + 1)])
+    return blocks[0] == blocks[1] == blocks[2] and _TIER_LINE in blocks[0]
+
+
+def _raws(*names: str) -> dict[str, str]:
+    return {n: _raw(next(p for p in PROMPTS if p.name == n)) for n in names}
+
+
+@pytest.mark.req("REQ-183")
+@pytest.mark.parametrize(
+    ("name", "check", "lines"),
+    [
+        ("tester.md", _tester_keeps_step_1, [_TESTER_STEP_1, '"defect"']),
+        ("reviewer.md", _reviewer_keeps_duties, ["were not weakened", _COVERAGE_SENTENCE]),
+    ],
+)
+def test_req183_a_b_security_duties_fail_when_a_line_is_removed(name, check, lines):
+    raw = _raws(name)[name]
+    assert check(raw)
+    for line in lines:
+        assert not check(_without(raw, line)), line
+    if name == "tester.md":
+        swapped = raw.replace("2. Add tests only", "0. Add tests only").replace(
+            _TESTER_STEP_1, "2. " + _TESTER_STEP_1[3:]
+        )
+        assert not check(swapped)
+
+
+@pytest.mark.req("REQ-183")
+@pytest.mark.parametrize("removed", ["worker.md", "tester.md", "proposer.md"])
+def test_req183_c_where_tests_go_blocks_equal_and_fail_when_the_line_is_removed(removed):
+    texts = _raws("worker.md", "tester.md", "proposer.md")
+    assert _tier_blocks_hold(texts)
+    assert not _tier_blocks_hold(texts | {removed: _without(texts[removed], _TIER_LINE)})
+    assert not _tier_blocks_hold(texts | {removed: texts[removed].replace("unit", "unit ", 1)})
+
+
+@pytest.mark.req("REQ-183")
+@pytest.mark.parametrize("prompt", PROMPTS, ids=lambda p: p.name)
+def test_req183_d_first_line_is_the_one_the_fake_agent_matches(prompt):
+    assert _raw(prompt).splitlines()[0] == FIRST_LINES[prompt.name]

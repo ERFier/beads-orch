@@ -493,3 +493,25 @@ def test_req173_d_metrics_tests_csv_is_read_only(workspace, tmp_path, monkeypatc
     )
     cells = (d / "metrics-tests.csv").read_text(encoding="utf-8")
     assert "'=HYPERLINK" in cells
+
+
+@pytest.mark.req("REQ-181")
+def test_req181_c_metrics_tests_csv_changes_no_state_and_reads_malformed_lines(
+    workspace, tmp_path, monkeypatch
+):
+    ws = workspace()
+    ref = _tests_gate("2026-10-17T11:00:00+00:00", ticket="other.1")
+    tail = '{"type": "gate", "repo": ["r"], "ticket": 5}\n[1]\nnot json\n{"type": "gate"\n'
+    d = _write(ws, [ref, _tests_gate(G2)], tail=tail)
+    (d / "state.json").write_text('{"tickets": {}}\n', encoding="utf-8")
+    log = tmp_path / "bd.log"
+    monkeypatch.setenv("FAKE_BD_LOG", str(log))
+    state, runs = (d / "state.json").read_bytes(), (d / "runs.jsonl").read_bytes()
+
+    rc, out = _metrics(ws, "--tests", "--csv", str(tmp_path / "csv"))
+
+    assert rc == 0, out
+    assert (d / "state.json").read_bytes() == state
+    assert (d / "runs.jsonl").read_bytes() == runs
+    rows = [json.loads(x)["argv"] for x in log.read_text().splitlines()] if log.exists() else []
+    assert all(r and r[0] in {"show", "list"} for r in rows)
