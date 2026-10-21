@@ -538,6 +538,11 @@ _debt_seen: tuple | None = None
 
 def gate_debt_text(repo: str, median: float, target: int, window: int, last: dict | None) -> str:
     """The fixed description of the debt ticket; `last` is the newest window line with tests."""
+    cfg = C.repos[repo]
+    command = "\n".join(
+        part for part in (cfg.get("gate_setup", ""), cfg.get("test_command", "")) if part
+    )
+    command_block = "\n".join(f"    {line}" for line in command.splitlines())
     head = (
         f"The median of the last {window} full merge gates of {repo} is {round(median)} s; "
         f"the target is {target} s ([repos.{repo}] gate_target_s, "
@@ -547,7 +552,12 @@ def gate_debt_text(repo: str, median: float, target: int, window: int, last: dic
         "(e2e → integration → unit), or remove tests.\n"
         "- Keep every spec scenario and every requirement id covered by at least one test.\n"
         "- Check the repo's coverage report where it has one.\n"
-        "- Report the gate time before and after this change in the ticket's notes.\n\n"
+        "- Run the repo's full merge gate once on the base commit and once on your change, "
+        "back to back in your worktree, using this command:\n\n"
+        f"{command_block}\n\n"
+        "- Report both wall times and test counts in the ticket's notes. The times are only "
+        "comparable when measured the same way; orch's own number after the merge "
+        "(`orch metrics --tests`) is the authority.\n\n"
     )
     if last is None:
         return head + _NO_TESTS_LINE

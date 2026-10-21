@@ -338,7 +338,7 @@ raises `ValueError`.
   there are enough, their median exceeds the target and no open issue of the repo has the label
   `gate-debt`, orch files `Reduce gate time of <db>` (labels `gate-debt` and
   `role:<gate_debt_role>`, the fixed text of `loop.gate_debt_text` with the newest `tests`
-  summary as an indented `json.dumps` block, so no line can start with `TEST:`) and records
+  summary as an indented `json.dumps` block, plus the configured full merge gate (`gate_setup` followed by `test_command`) in an indented command block and instructions to record comparable before/after wall times and test counts; `orch metrics --tests` after merge is authoritative, so no line can start with `TEST:`) and records
   `{"ticket", "filed"}` in `gate_debt`. Each repo runs in its own `try`; a failure is logged
   (`<db>: gate debt check failed: …`), writes no state and is retried on the next pass, so the
   check can never stop the loop. The doctor repo check `gate-target` warns when a target is set
@@ -348,7 +348,7 @@ raises `ValueError`.
   stores the result in the spec record's `test_budget` field. When `test_budget_s` or
   `test_budget_e2e` is exceeded, orch adds a note to the epic and files
   `Pay test debt of change <name>` with labels `openspec-candidate` and `test-debt`, without a
-  `role:` label. An existing open `test-debt` issue receives the result in its notes instead.
+  `role:` label. The candidate includes the repo's configured full merge gate (`gate_setup` followed by `test_command`) and asks for before/after wall times and test counts measured the same way; `orch metrics --tests` after merge is authoritative. An existing open `test-debt` issue receives the result in its notes instead.
   The check is guarded: a failure is logged and cannot change the merge, epic close or `merged`
   event. The comparison is noisy, and an agent can suppress a new candidate by creating an open
   `test-debt` issue (R-138 and R-139, accepted); it is advice for candidate ranking, not a merge
