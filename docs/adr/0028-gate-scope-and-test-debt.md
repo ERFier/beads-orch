@@ -491,3 +491,22 @@ These tickets are `security-sensitive`:
 6. **Rollback:** remove the keys. Older versions ignore unknown repo keys, the journal fields `scope` and `tests`, and the state section `gate_debt`; an integration-scope `gate_ok` record is simply not reused by them.
 7. **This repo** (workflow follow-up of `tasks.md`): set `integration_test_command` with `--orch-affected`, add `--junitxml="$ORCH_GATE_REPORT/par.xml"` and `--junitxml="$ORCH_GATE_REPORT/serial.xml"` to the pytest runs, set `gate_target_s = 300`, and name `pytest --req-report` in `docs/agents/tester.md` as the coverage report for `gate-debt` tickets.
 8. Not BREAKING for `orch.toml` or result files: four new optional repo keys, three new gate variables, two new journal fields, one new state section, one label, one option, no new result-file field.
+
+## Amendment (beads-orch-g2f5): tests that drive the CLI as a subprocess
+
+Decision 8 selected a test module only by its direct imports. An e2e test that runs `orch` through the `Workspace` helper or the `workspace` fixture does not import `beads_orch.cli`, so a change to the CLI (or to any module only reached through it) missed those tests, and a branch turned red unnoticed (change short-commands, `orch unpause` output).
+
+Rule added to `tests/affected.py`: `_cli_closure` reads the import closure of `beads_orch.cli`, `beads_orch.__main__` and `beads_orch.agentcli` (the `orch-agent` entry point that orch reaches through the generated subprocess wrapper in `agents.py`) inside `src/beads_orch` with `ast` (lazy imports included). When a changed source module is in that closure, or the closure cannot be read, every integration or e2e module that can drive the CLI is kept: it uses the name `workspace` or `Workspace` (fixture argument or helper), imports `subprocess`, or imports from `tests.conftest`. The direct-import rule still applies as before; everything-selected cases (docs, prompts, `conftest.py`, unknown paths) are unchanged.
+
+A changed path under `src/` that no longer exists (deleted or moved) is uncertainty: it is in no current closure, so `select_affected` returns `None` and everything runs.
+
+Consequence: nearly every source change selects the CLI-driving files, because `cli` reaches almost every module (all 77 e2e files drive the CLI); only a module outside the closure keeps the narrow selection. This trades gate time for soundness.
+
+Measurement (2026-10-21, devcontainer with 12 CPUs, offline fakes, representative diff `src/beads_orch/journal.py`; the repo's `integration_test_command` itself needs `pytest-xdist`, which is not installed here, so the selected files ran one pytest process each via `xargs -P 8` after `ruff check` and `ruff format --check`; the known environmental failures `test_req12_b_agent_env_and_c_gate_env` and `test_agent_runs_in_scrubbed_environment` come from a real `bd` shadowing the fake):
+
+| rule | files selected (of 168) | elapsed | failures |
+| --- | --- | --- | --- |
+| before (direct imports only) | 12 | 45 s | none |
+| after (this amendment) | 167 | 450 s | the two environmental ones |
+
+So for a source change in the CLI closure the integration gate approaches the cost of a full run. A follow-up that narrows the rule soundly (for example by subcommand) would pay back that time.
