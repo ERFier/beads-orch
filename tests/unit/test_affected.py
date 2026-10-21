@@ -70,6 +70,8 @@ def test_changed_test_module_selects_itself_and_importers(tmp_path):
 
 def test_import_beads_orch_counts_as_every_module(tmp_path):
     _tree(tmp_path)
+    (tmp_path / "src/beads_orch").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "src/beads_orch/util.py").write_text("")
     got = _names(select_affected(["src/beads_orch/util.py"], tmp_path))
     assert {"tests/e2e/test_all.py", "tests/e2e/test_star.py"} <= got
     assert "tests/integration/test_a.py" not in got
@@ -232,3 +234,35 @@ def test_empty_affected_selection_exits_zero(pytester, monkeypatch):
 def test_plain_run_without_tests_keeps_exit_five(pytester, monkeypatch):
     result = _empty_selection_run(pytester, monkeypatch, "-k", "nomatch")
     assert result.ret == 5
+
+
+def test_changed_cli_closure_selects_e2e_files_that_drive_the_cli(tmp_path):
+    _tree(tmp_path)
+    files = {
+        "src/beads_orch/cli.py": "from beads_orch import util\n",
+        "src/beads_orch/util.py": "",
+        "src/beads_orch/agentcli.py": "",
+        "tests/e2e/test_drive.py": "def test_x(workspace):\n    workspace.orch('unpause')\n",
+        "tests/e2e/test_sub.py": "import subprocess\n",
+        "tests/e2e/test_plain.py": "import json\n",
+    }
+    for name, text in files.items():
+        (tmp_path / name).write_text(text)
+    for changed in (
+        "src/beads_orch/cli.py",
+        "src/beads_orch/util.py",
+        "src/beads_orch/agentcli.py",
+    ):
+        got = _names(select_affected([changed], tmp_path))
+        assert {"tests/e2e/test_drive.py", "tests/e2e/test_sub.py"} <= got
+        assert "tests/e2e/test_plain.py" not in got
+    # a module the CLI never imports does not select CLI drivers
+    got = _names(select_affected([SRC_JOURNAL], tmp_path))
+    assert "tests/e2e/test_drive.py" not in got
+
+
+def test_deleted_source_file_selects_everything(tmp_path):
+    _tree(tmp_path)
+    (tmp_path / "src/beads_orch/cli.py").write_text("from beads_orch import util\n")
+    (tmp_path / "tests/e2e/test_drive.py").write_text("def test_x(workspace):\n    pass\n")
+    assert select_affected(["src/beads_orch/util.py"], tmp_path) is None
