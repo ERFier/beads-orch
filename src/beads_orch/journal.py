@@ -10,7 +10,7 @@ import stat
 import statistics
 import unicodedata
 import xml.etree.ElementTree as ET
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Mapping
 from datetime import UTC, datetime
 from io import BytesIO
 from pathlib import Path
@@ -778,15 +778,22 @@ def _ranked_rows(
 
 
 def test_tables(
-    lines: list[dict], change: Callable[[dict], str | None] | None = None
+    lines: list[dict],
+    change: Callable[[dict], str | None] | None = None,
+    *,
+    history: list[dict] | None = None,
+    e2e_group: Mapping[str, str] | None = None,
 ) -> dict[str, list[dict]]:
-    """The tables of `orch metrics --tests` (ADR-0028 Decision 5): tests, files, groups, trend.
+    """The tables of `orch metrics --tests` (ADR-0028 Decision 5, ADR-0029 Decision 9): tests,
+    files, groups, trend, budget.
 
     `change` names the change of a line (default: its ticket); never raises on odd lines.
+    `history` is the whole journal (default `lines`) and holds the references of the budget.
     """
     samples: dict[str, dict[str, list[float]]] = {"tests": {}, "files": {}, "groups": {}}
     counts: dict[str, dict[str, int]] = {"files": {}, "groups": {}}
     trend: dict[str, dict] = {}
+    repos: set[str] = set()
     for ln in lines:
         if ln.get("type") != "gate":
             continue
@@ -806,6 +813,8 @@ def test_tables(
         ):
             name = change(ln) if change else ln.get("ticket")
             if isinstance(name, str):
+                if isinstance(ln.get("repo"), str):
+                    repos.add(ln["repo"])
                 t = trend.setdefault(name, {"times": [], "first": None})
                 t["times"].append(dur)
                 when = _parse_time(start)
@@ -831,7 +840,51 @@ def test_tables(
         "files": _ranked_rows(samples["files"], counts["files"], "file", 20),
         "groups": _ranked_rows(samples["groups"], counts["groups"], "group", None),
         "trend": rows,
+        "budget": _budget_rows(
+            rows, history if history is not None else lines, repos, change, e2e_group
+        ),
     }
+
+
+def _budget_rows(
+    trend: list[dict],
+    history: list[dict],
+    repos: set[str],
+    change: Callable[[dict], str | None] | None,
+    e2e_group: Mapping[str, str] | None,
+) -> list[dict]:
+    """One budget row per trend row (ADR-0029 Decision 9); `change` runs only on candidate lines
+    of repos that occur in the window."""
+    if not trend:
+        return []
+    by_change: dict[str, list[dict]] = {}
+    for ln in history:
+        repo = ln.get("repo") if isinstance(ln, dict) else None
+        if not isinstance(repo, str) or repo not in repos or not _budget_gate(ln, repo):
+            continue
+        name = change(ln) if change else ln.get("ticket")
+        if isinstance(name, str):
+            by_change.setdefault(name, []).append(ln)
+    rows = []
+    for r in trend:
+        n = r["change"]
+        mine = by_change.get(n, [])
+        result = None
+        if mine:
+            repo = mine[-1]["repo"]
+            tickets = {ln["ticket"] for ln in mine if ln["repo"] == repo}
+            group = (e2e_group or {}).get(repo) or "tests/e2e"
+            result = test_budget(history, repo, tickets, group)
+        rows.append(
+            {
+                "change": n,
+                **{
+                    k: None if result is None else result[k]
+                    for k in ("gate_s", "added_s", "added_tests", "added_e2e")
+                },
+            }
+        )
+    return rows
 
 
 def _local_date(when: datetime | None) -> str:
