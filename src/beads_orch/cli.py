@@ -74,6 +74,7 @@ from .notify import notify
 from .state import (
     approval_of,
     clean_reason,
+    dispatch_pause,
     load_state,
     pause_end,
     pause_entries,
@@ -1054,11 +1055,28 @@ def cmd_unpause(a) -> int:
     sec = s.get("paused")
     if not isinstance(sec, dict):
         sec = s["paused"] = {}
-    names = list(sec) if a.provider is None else [a.provider] if a.provider in sec else []
+    names = sorted(sec) if a.provider is None else [a.provider] if a.provider in sec else []
     for p in names:
-        del sec[p]
-        print(f"unpaused {p}")
-    if not names:
+        entry = sec.pop(p)
+        provider = one_line(str(p), 64)
+        cls = entry.get("cls") if isinstance(entry, dict) else None
+        if cls == "manual":
+            by = one_line(str(entry.get("by", "")), 64)
+            print(f"unpaused {provider} (manual, set by {by})")
+        elif isinstance(cls, str) and cls:
+            print(f"unpaused {provider} ({one_line(cls, 64)})")
+        else:
+            print(f"unpaused {provider}")
+    ended = bool(names)
+    if a.provider is None and "dispatch_pause" in s:
+        pause = dispatch_pause(s, datetime.now(UTC))
+        s.pop("dispatch_pause")
+        if pause is not None:
+            print(f"dispatch resumed (set by {one_line(pause['by'], 64)})")
+        else:
+            print("dispatch resumed")
+        ended = True
+    if not ended:
         print("nothing paused")
     save_state(s)
     return 0
