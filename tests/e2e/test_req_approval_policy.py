@@ -311,7 +311,7 @@ def test_req126_d_bool_modes_behave_as_before_and_leave_no_policy_trace(
         assert [(n["title"], n["text"]) for n in sent] == [
             ("Ready to merge", f"{tid} ({REPO}): Update readme\n→ orch approve {tid}")
         ]
-        out += ws.orch("approve", tid)
+        out += ws.approve_and_run(tid)
     else:
         assert _notes(tmp_path) == []
         assert "waiting for approval" not in out
@@ -458,7 +458,7 @@ def test_req129_d_a_held_unit_stays_held_when_threshold_and_labels_change(
     assert "merged automatically" not in out and "merged into" not in out
     assert _merges(tmp_path) == []
     assert _rev(ws, "develop") == develop
-    approved = ws.orch("approve", tid)
+    approved = ws.approve_and_run(tid)
     assert f"{tid}: merged into {REPO}/develop" in approved
     assert "merged automatically" not in approved
     assert ws.issues(REPO)[tid]["status"] == "closed"
@@ -576,7 +576,7 @@ def test_req131_c_a_sibling_run_cannot_drop_a_policy_label_from_the_change(
     assert [
         x for x in out.splitlines() if f"{eid}: " in x and "label:security-sensitive (seen)" in x
     ]
-    merged = ws.orch("approve", eid)
+    merged = ws.approve_and_run(eid)
     assert f"{eid}: change {BRANCH} merged into {REPO}/develop" in merged
     assert ws.issues(REPO)[eid]["status"] == "closed"
     assert _rev(ws, "develop") != develop
@@ -640,7 +640,7 @@ def test_req131_c_bool_modes_never_record_seen_labels(workspace, tmp_path, monke
     eid = _state(ws)["specs"][KEY]["epic"]
     if mode == "true":
         assert "ready-to-merge" in ws.issues(REPO)[eid]["labels"]
-        ws.orch("approve", eid, held)
+        ws.approve_and_run(eid, held)
     assert ws.issues(REPO)[eid]["status"] == "closed"
     assert ws.issues(REPO)[held]["status"] == "closed"
     assert "security-sensitive" not in ws.issues(REPO)[a]["labels"]
@@ -702,7 +702,7 @@ def test_req135_b_a_waiting_unit_logs_its_rules_and_approve_merges_without_the_a
         f"{tid}: ready to merge, waiting for approval (score 40/40; rules: label:security-sensitive)",
     )
     assert f"merged into {REPO}/develop" not in out and "merged automatically" not in out
-    approved = ws.orch("approve", tid)
+    approved = ws.approve_and_run(tid)
     assert f"{tid}: merged into {REPO}/develop" in approved
     assert "merged automatically" not in approved
     assert ws.issues(REPO)[tid]["status"] == "closed"
@@ -714,7 +714,7 @@ def test_req135_c_the_decision_stays_in_state_after_each_merge(workspace, tmp_pa
     held = _ticket(ws, "Second readme", "role:impl-simple,security-sensitive")
     _passes(ws, 8)
     assert ws.issues(REPO)[auto]["status"] == "closed"
-    ws.orch("approve", held)
+    ws.approve_and_run(held)
     assert ws.issues(REPO)[held]["status"] == "closed"
     _plan(ws)
     _run_change(ws)

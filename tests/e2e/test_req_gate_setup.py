@@ -403,10 +403,6 @@ def test_req30_b_cause_output_tail_bounded(monkeypatch, tmp_path):
     assert len(tail) <= 2500
 
 
-@pytest.mark.xfail(
-    reason="beads-orch-wcsz.4: orch approve records only; the wcsz.6/.10-.13 tickets move this test",
-    strict=False,
-)
 def test_req30_c_approve_keeps_ready_to_merge_and_holds(workspace, tmpdir_env):
     ws = workspace()
     tid = _ticket(ws, "true")
@@ -421,7 +417,7 @@ def test_req30_c_approve_keeps_ready_to_merge_and_holds(workspace, tmpdir_env):
 
     before_head, before = head(), ws.issues("csaf-toolkit")[tid]
     _set(ws, "false")
-    out = ws.orch("approve", tid)
+    out = ws.approve_and_run(tid)
     after = ws.issues("csaf-toolkit")[tid]
     assert "gate setup failed (exit 1)" in out
     assert {"ready-to-merge", "needs-human"} <= set(after["labels"])
