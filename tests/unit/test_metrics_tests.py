@@ -125,6 +125,7 @@ def run(tmp_path, monkeypatch, capsys):
     p = tmp_path / "runs.jsonl"
     monkeypatch.setattr(journal, "path", lambda: p)
     monkeypatch.setattr(cli, "load_state", lambda: {})
+    monkeypatch.setattr(cli.C, "repos", {"r": {}}, raising=False)
 
     def go(lines, **kw):
         import json
@@ -158,7 +159,7 @@ def test_cli_csv(run, tmp_path):
     d = tmp_path / "o"
     run([tg("2026-10-17T12:00:00+00:00", data, ticket="a.1")], csv=d)
     assert sorted(p.name for p in d.iterdir()) == [
-        f"metrics-{n}.csv" for n in ("files", "groups", "tests", "trend")
+        f"metrics-{n}.csv" for n in ("budget", "files", "groups", "tests", "trend")
     ]
     with open(d / "metrics-tests.csv", encoding="utf-8", newline="") as f:
         rows = list(csv.reader(f))
@@ -239,3 +240,54 @@ def test_req173_c_formula_test_name_gets_a_quote_in_every_csv(run, tmp_path):
         with open(tmp_path / f"metrics-{n}.csv", encoding="utf-8", newline="") as f:
             rows = list(csv.reader(f))
         assert rows[1][0] == "'" + evil
+
+
+@pytest.mark.req("REQ-181")
+def test_req181_budget_table(run, tmp_path):
+    def gt(start, dur, count, e2e, ticket, **kw):
+        tests = {"count": count, "groups": [["tests/e2e", 1.0, e2e]]}
+        return (
+            tg(start, tests, dur=dur, ticket=ticket, **kw)
+            if False
+            else (tg(start, tests, ticket=ticket, **kw) | {"duration_s": dur})
+        )
+
+    evil = '=HYPERLINK("http://x")\x1b\u202e'
+    ref = gt("2026-09-01T12:00:00+00:00", 400, 4000, 980, "r.1")
+    new = gt("2026-10-17T12:00:00+00:00", 460, 4100, 1000, "a.1")
+    noref = gt("2026-10-18T12:00:00+00:00", 30, 5, 1, "b.1", repo="other")
+    fast = gt("2026-10-19T12:00:00+00:00", 395, 4100, 1000, evil)
+    window = [new, noref, fast]
+    history = [ref, *window, {"type": "gate"}, "x", {"type": "gate", "repo": ["r"]}]
+    t = journal.test_tables(window, history=history)
+    assert [r["change"] for r in t["budget"]] == [r["change"] for r in t["trend"]]
+    rows = {r["change"]: r for r in t["budget"]}
+    assert rows["a.1"] == {
+        "change": "a.1",
+        "gate_s": 460.0,
+        "added_s": 60.0,
+        "added_tests": 100,
+        "added_e2e": 20,
+    }
+    assert rows["b.1"]["gate_s"] is None and rows["b.1"]["added_e2e"] is None
+    assert rows[evil]["added_s"] == -65.0
+    assert journal.test_tables(window)["budget"][0]["gate_s"] is None  # R outside the window
+    assert journal.test_tables([])["budget"] == []
+    custom = journal.test_tables(window, history=history, e2e_group={"r": "tests/unit"})
+    assert {r["change"]: r for r in custom["budget"]}["a.1"]["added_e2e"] == 0
+
+    out = run([ref, *window], csv=tmp_path)
+    lines = out.splitlines()
+    i = next(i for i, ln in enumerate(lines) if ln.startswith("change") and "gate_s" in ln)
+    assert lines[i - 1] == ""
+    assert lines[i].split() == ["change", "gate_s", "added_s", "added_tests", "added_e2e"]
+    assert lines[i + 2].split() == ["a", "460.0", "+60.0", "+100", "+20"]
+    assert any(ln.split() == ["b", "-", "-", "-", "-"] for ln in lines)
+    assert "\x1b" not in out and "\u202e" not in out and 'HYPERLINK("http://x")?' in out
+    with open(tmp_path / "metrics-budget.csv", encoding="utf-8", newline="") as f:
+        csv_rows = list(csv.reader(f))
+    assert csv_rows[0] == ["change", "gate_s", "added_s", "added_tests", "added_e2e"]
+    by = {r[0]: r[1:] for r in csv_rows[1:]}
+    assert [float(x) for x in by["a"]] == [460, 60, 100, 20]
+    assert by["b"] == ["", "", "", ""]
+    assert float(by["'" + evil][1]) == -65

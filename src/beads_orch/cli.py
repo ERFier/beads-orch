@@ -862,8 +862,17 @@ def _write_csv(d: Path, name: str, head: list[str], rows: list[list]) -> None:
             w.writerow([_csv_cell(c) for c in r])
 
 
-def _metrics_tests(a, lines, change) -> None:
-    t = journal.test_tables(lines, change)
+def _metrics_tests(a, lines, change, history=None) -> None:
+    t = journal.test_tables(
+        lines,
+        change,
+        history=history,
+        e2e_group={
+            db: r.get("test_budget_e2e_group", "tests/e2e")
+            for db, r in C.repos.items()
+            if isinstance(r, dict)
+        },
+    )
     out: list[str] = []
     secs = lambda x: f"{x:.2f} s"  # noqa: E731
     specs_ = [
@@ -889,6 +898,21 @@ def _metrics_tests(a, lines, change) -> None:
                 for r in t["trend"]
             ],
         )
+    if t["budget"]:
+        num = lambda v, f: "-" if v is None else format(v, f)  # noqa: E731
+        out += [""] + _grid(
+            ["change", "gate_s", "added_s", "added_tests", "added_e2e"],
+            [
+                [
+                    r["change"],
+                    num(r["gate_s"], ".1f"),
+                    num(r["added_s"], "+.1f"),
+                    num(r["added_tests"], "+d"),
+                    num(r["added_e2e"], "+d"),
+                ]
+                for r in t["budget"]
+            ],
+        )
     print("\n".join(out).rstrip())
     if a.csv is None:
         return
@@ -904,6 +928,19 @@ def _metrics_tests(a, lines, change) -> None:
                 ["change", "gates", "median_s", "first"],
                 [[r["change"], r["gates"], r["median_s"], r["first"]] for r in t["trend"]],
             )
+        if t["budget"]:
+            _write_csv(
+                a.csv,
+                "budget",
+                ["change", "gate_s", "added_s", "added_tests", "added_e2e"],
+                [
+                    [
+                        r["change"],
+                        *[_opt(r[k]) for k in ("gate_s", "added_s", "added_tests", "added_e2e")],
+                    ]
+                    for r in t["budget"]
+                ],
+            )
     except OSError as e:
         print(f"Cannot write {one_line(str(a.csv), 4096)}: {one_line(str(e), 200)}")
         raise SystemExit(1) from None
@@ -916,7 +953,7 @@ def cmd_metrics(a):
         if not journal.enabled():
             print("The run journal is off ([general] journal = false).")
         return
-    lines = journal.read(jp)
+    lines = history = journal.read(jp)
     if a.since is not None:
         kept = []
         for e in lines:
@@ -946,7 +983,7 @@ def cmd_metrics(a):
         return None if t is None else f"{t.astimezone():%Y-%m-%d}"
 
     if a.tests:
-        _metrics_tests(a, lines, change)
+        _metrics_tests(a, lines, change, history)
         return
     tables = [
         ("change", journal.summarize(lines, change, gates=True)),
