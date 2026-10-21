@@ -10,7 +10,7 @@ import stat
 import statistics
 import unicodedata
 import xml.etree.ElementTree as ET
-from collections.abc import Callable
+from collections.abc import Callable, Collection, Mapping
 from datetime import UTC, datetime
 from io import BytesIO
 from pathlib import Path
@@ -241,6 +241,73 @@ def debt_window(lines: list[dict], repo: str, after: datetime | None, size: int)
             continue
         out.append(line)
     return out[-size:] if size > 0 else []
+
+
+def _budget_gate(line: object, repo: str) -> bool:
+    """Whether a line is a passed full merge gate usable for a change's budget."""
+    return (
+        isinstance(line, dict)
+        and line.get("type") == "gate"
+        and line.get("repo") == repo
+        and line.get("stage") == "merge"
+        and gate_scope(line) == "full"
+        and line.get("outcome") == "passed"
+        and _fin(line.get("duration_s"))
+        and line["duration_s"] >= 0
+        and isinstance(line.get("ticket"), str)
+        and _parse_time(line.get("start")) is not None
+    )
+
+
+def budget_gates(
+    lines: list[dict], repo: str, change_tickets: Collection[str]
+) -> tuple[dict, dict] | None:
+    """(G, R) of a change (ADR-0029 Decision 5); None without G or R."""
+    gates = [line for line in lines if _budget_gate(line, repo)]
+    change = [line for line in gates if line["ticket"] in change_tickets]
+    if not change:
+        return None
+    first = _parse_time(change[0]["start"])
+    reference = None
+    for line in gates:
+        if line["ticket"] not in change_tickets and _parse_time(line["start"]) < first:
+            reference = line
+    return (change[-1], reference) if reference is not None else None
+
+
+def test_budget(
+    lines: list[dict], repo: str, change_tickets: Collection[str], e2e_group: str
+) -> dict | None:
+    """The budget result of a change from G and R of `budget_gates`; None without them."""
+    pair = budget_gates(lines, repo, change_tickets)
+    if pair is None:
+        return None
+    gate, reference = pair
+    added_tests = added_e2e = None
+    summaries = [line.get("tests") for line in pair]
+    if all(
+        isinstance(tests, dict)
+        and isinstance(tests.get("count"), int)
+        and not isinstance(tests["count"], bool)
+        and tests["count"] >= 0
+        for tests in summaries
+    ):
+        added_tests = summaries[0]["count"] - summaries[1]["count"]
+        counts = [
+            next((count for name, _, count in _entries(tests, "groups", 3) if name == e2e_group), 0)
+            for tests in summaries
+        ]
+        added_e2e = counts[0] - counts[1]
+    return {
+        "gate_s": round(gate["duration_s"], 1),
+        "added_s": round(gate["duration_s"] - reference["duration_s"], 1),
+        "added_tests": added_tests,
+        "added_e2e": added_e2e,
+        "gate_ticket": gate["ticket"],
+        "gate_start": gate["start"],
+        "ref_ticket": reference["ticket"],
+        "ref_start": reference["start"],
+    }
 
 
 def append_pipeline(
@@ -711,15 +778,22 @@ def _ranked_rows(
 
 
 def test_tables(
-    lines: list[dict], change: Callable[[dict], str | None] | None = None
+    lines: list[dict],
+    change: Callable[[dict], str | None] | None = None,
+    *,
+    history: list[dict] | None = None,
+    e2e_group: Mapping[str, str] | None = None,
 ) -> dict[str, list[dict]]:
-    """The tables of `orch metrics --tests` (ADR-0028 Decision 5): tests, files, groups, trend.
+    """The tables of `orch metrics --tests` (ADR-0028 Decision 5, ADR-0029 Decision 9): tests,
+    files, groups, trend, budget.
 
     `change` names the change of a line (default: its ticket); never raises on odd lines.
+    `history` is the whole journal (default `lines`) and holds the references of the budget.
     """
     samples: dict[str, dict[str, list[float]]] = {"tests": {}, "files": {}, "groups": {}}
     counts: dict[str, dict[str, int]] = {"files": {}, "groups": {}}
     trend: dict[str, dict] = {}
+    repos: set[str] = set()
     for ln in lines:
         if ln.get("type") != "gate":
             continue
@@ -739,6 +813,8 @@ def test_tables(
         ):
             name = change(ln) if change else ln.get("ticket")
             if isinstance(name, str):
+                if isinstance(ln.get("repo"), str):
+                    repos.add(ln["repo"])
                 t = trend.setdefault(name, {"times": [], "first": None})
                 t["times"].append(dur)
                 when = _parse_time(start)
@@ -764,7 +840,51 @@ def test_tables(
         "files": _ranked_rows(samples["files"], counts["files"], "file", 20),
         "groups": _ranked_rows(samples["groups"], counts["groups"], "group", None),
         "trend": rows,
+        "budget": _budget_rows(
+            rows, history if history is not None else lines, repos, change, e2e_group
+        ),
     }
+
+
+def _budget_rows(
+    trend: list[dict],
+    history: list[dict],
+    repos: set[str],
+    change: Callable[[dict], str | None] | None,
+    e2e_group: Mapping[str, str] | None,
+) -> list[dict]:
+    """One budget row per trend row (ADR-0029 Decision 9); `change` runs only on candidate lines
+    of repos that occur in the window."""
+    if not trend:
+        return []
+    by_change: dict[str, list[dict]] = {}
+    for ln in history:
+        repo = ln.get("repo") if isinstance(ln, dict) else None
+        if not isinstance(repo, str) or repo not in repos or not _budget_gate(ln, repo):
+            continue
+        name = change(ln) if change else ln.get("ticket")
+        if isinstance(name, str):
+            by_change.setdefault(name, []).append(ln)
+    rows = []
+    for r in trend:
+        n = r["change"]
+        mine = by_change.get(n, [])
+        result = None
+        if mine:
+            repo = mine[-1]["repo"]
+            tickets = {ln["ticket"] for ln in mine if ln["repo"] == repo}
+            group = (e2e_group or {}).get(repo) or "tests/e2e"
+            result = test_budget(history, repo, tickets, group)
+        rows.append(
+            {
+                "change": n,
+                **{
+                    k: None if result is None else result[k]
+                    for k in ("gate_s", "added_s", "added_tests", "added_e2e")
+                },
+            }
+        )
+    return rows
 
 
 def _local_date(when: datetime | None) -> str:

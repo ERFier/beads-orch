@@ -82,6 +82,7 @@ def test_only_the_ticket_merge_passes_trailers():
 def _cfg(monkeypatch, tools):
     monkeypatch.setattr(kinds._config, "C", SimpleNamespace(tools=tools, general={}))
     monkeypatch.setattr(kinds._strategies.config, "C", kinds._config.C)
+    monkeypatch.setattr(gitops.C, "general", {}, raising=False)
 
 
 @pytest.mark.req("REQ-165")

@@ -42,9 +42,9 @@ Context:
 <relevant code, 30–80 lines verbatim; mandatory for small-model roles>
 Task:
 1. <concrete step with exact signature>
-Tests (written by the implementer, enough for full branch coverage of the new code):
+Tests (written by the implementer: the tests that prove the acceptance criteria, one per behaviour or spec scenario, at the lowest tier that can):
 - <input → expected result>
-- <edge case / error path>
+- <error path or edge case that an acceptance criterion names>
 Changelog: <Added|Changed|Deprecated|Removed|Fixed|Security: one user-facing sentence, or none>
 Acceptance:
 - <checkable criterion>

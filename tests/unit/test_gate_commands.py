@@ -24,10 +24,10 @@ def test_test_command_runs_parallel_then_serial_without_tier_filter(repo):
     runs = _pytest_runs(repo["test_command"])
     assert len(runs) == 2
     assert "-n auto" in runs[0] and '-m "not serial"' in runs[0]
-    assert "-n" not in runs[1].split() and runs[1].endswith("-m serial")
+    assert "-n" not in runs[1].split() and "-m serial" in runs[1]
     for r in runs:
         for tier in ("unit", "integration", "e2e"):
-            assert tier not in r
+            assert tier not in r.replace("--junitxml", "")
 
 
 def test_attempt_test_command_selects_unit_and_integration(repo):

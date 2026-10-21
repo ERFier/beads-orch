@@ -6,6 +6,21 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.20.0] - 2026-10-21
+
+### Added
+
+- orch measures each change's test cost at its change merge (`test_budget` in the change record, the `budget` table of `orch metrics --tests`) and, with the new `[repos.<db>]` keys `test_budget_s`, `test_budget_e2e` and `test_budget_e2e_group`, files one `test-debt` candidate when a change exceeds its budget; `orch doctor` checks the budget with `test-budget`.
+
+### Changed
+
+- The bundled implementer, planner, tester and reviewer prompts ask for one test per behaviour, acceptance criterion or spec scenario at the lowest tier instead of full branch coverage; the reviewer treats repeated and over-tiered tests as blocking findings.
+
+### Fixed
+
+- `pytest --orch-affected` no longer exits 5 when the affected selection leaves nothing to run (for example the serial pass after a change that touches no serial test); a plain run without tests still exits 5. Workflow: the `integration_test_command` in this repo's `orch.toml` can drop the `r=$?; [ $r -eq 0 ] || [ $r -eq 5 ]` workaround and run the plain serial command.
+
+
 ## [0.19.0] - 2026-10-20
 
 ### Added

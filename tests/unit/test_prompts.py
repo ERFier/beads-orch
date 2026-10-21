@@ -197,7 +197,7 @@ def test_worker_and_tester_carry_the_base_merge_rule(tmp_path, name):
     assert _raw(next(p for p in PROMPTS if p.name == name)).splitlines()[0] == FIRST_LINES[name]
 
 
-@pytest.mark.parametrize("name", ["worker.md", "tester.md"])
+@pytest.mark.parametrize("name", ["worker.md", "tester.md", "proposer.md"])
 def test_test_tier_rule_in_worker_and_tester(tmp_path, name):
     rendered = _render_in_process(tmp_path, name)
     for text in (
@@ -206,18 +206,54 @@ def test_test_tier_rule_in_worker_and_tester(tmp_path, name):
         "`tests/integration`",
         "`tests/e2e`",
         "`tests/unit` by default",
+        "never for a case a lower tier already shows",
+        "extend or parametrize an existing test instead of adding a near-copy",
+        "- requirement tests are named `test_req<n>_…`;",
         "test_req<n>_",
         "below 5 s",
     ):
         assert text in rendered
     assert rendered.count("## Where tests go") == 1
-    assert rendered.index("## Where tests go") < rendered.index("## Run rules")
+    next_heading = (
+        "## Run rules" if name != "proposer.md" else "## Learned something later agents need?"
+    )
+    assert rendered.index("## Where tests go") < rendered.index(next_heading)
+    raw = _raw(next(p for p in PROMPTS if p.name == name))
+    assert raw.splitlines()[0] == FIRST_LINES[name]
+
+
+def test_test_tier_blocks_are_identical_in_worker_tester_and_proposer():
+    blocks = []
+    for name in ("worker.md", "tester.md", "proposer.md"):
+        raw = _raw(next(p for p in PROMPTS if p.name == name))
+        start = raw.index("## Where tests go")
+        end = raw.find("\n## ", start + 1)
+        blocks.append(raw[start:end])
+    assert blocks[0] == blocks[1] == blocks[2]
 
 
 def test_planner_points_test_lines_at_the_narrowest_tier(tmp_path):
     rendered = _render_in_process(tmp_path, "planner.md")
     assert "point `TEST:` at the narrowest tier directory or file" in rendered
     assert "TEST: <tests to run for this ticket, e.g. pytest tests/test_x.py;" in rendered
+
+
+@pytest.mark.parametrize(
+    ("name", "rule"),
+    [
+        (
+            "worker.md",
+            "one test per behaviour, acceptance criterion or spec scenario, at the lowest tier that can show it",
+        ),
+        ("planner.md", "one per behaviour or spec scenario, at the lowest tier that can"),
+    ],
+)
+def test_worker_and_planner_ask_for_one_test_per_behaviour(tmp_path, name, rule):
+    rendered = _render_in_process(tmp_path, name)
+    raw = _raw(next(p for p in PROMPTS if p.name == name))
+    assert rule in rendered
+    assert "full branch coverage" not in rendered
+    assert raw.splitlines()[0] == FIRST_LINES[name]
 
 
 @pytest.mark.req("REQ-163")
@@ -299,3 +335,112 @@ def test_req174_f_reviewer_judges_pruned_tests_by_coverage(tmp_path):
     assert text.count(sentence) == 1
     raw = _raw(next(p for p in PROMPTS if p.name == "reviewer.md"))
     assert raw.splitlines()[0] == FIRST_LINES["reviewer.md"]
+
+
+@pytest.mark.req("REQ-183")
+@pytest.mark.parametrize(
+    "name,present",
+    [
+        (
+            "tester.md",
+            [
+                "1. Implement every **security test case** of the REQ-IDs named in the ticket (see `$SECURITY_DIR/security-requirements.md`).",
+                "2. Add tests only for real gaps: a behaviour, spec scenario or error path of the ticket that no existing test shows. Do not repeat the implementer's cases in another form or tier.",
+                '"defect"',
+                '{"status": "done", "summary": "Which security cases and gaps you covered"}',
+            ],
+        ),
+        (
+            "reviewer.md",
+            [
+                "4. **Tests**: they exercise the change, prove the ticket's acceptance criteria and spec scenarios, and were not weakened; they need not cover every branch. A new test that repeats the case of another test, or that sits in a higher tier than the behaviour needs (e2e where integration or unit would do), is a blocking finding whose fix names the merge, parametrization, demotion or removal; a test that only partly overlaps another is a note. When the change removes, merges or moves tests, judge whether every spec scenario and requirement id is still covered at least once, not how many tests there are.",
+                "were not weakened",
+                "When the change removes, merges or moves tests, judge whether every spec scenario and requirement id is still covered at least once, not how many tests there are.",
+            ],
+        ),
+    ],
+)
+def test_req183_tester_and_reviewer_keep_security_duties(tmp_path, name, present):
+    text = _render_in_process(tmp_path, name)
+    raw = _raw(next(p for p in PROMPTS if p.name == name))
+    for string in present:
+        assert string in raw
+    assert "full branch coverage" not in text
+    assert raw.splitlines()[0] == FIRST_LINES[name]
+    if name == "tester.md":
+        assert raw.index(present[0]) < raw.index(present[1])
+
+
+_TIER_LINE = "- requirement tests are named `test_req<n>_…`;"
+_TESTER_STEP_1 = (
+    "1. Implement every **security test case** of the REQ-IDs named in the ticket "
+    "(see `$SECURITY_DIR/security-requirements.md`)."
+)
+_COVERAGE_SENTENCE = (
+    "When the change removes, merges or moves tests, judge whether every spec scenario "
+    "and requirement id is still covered at least once, not how many tests there are."
+)
+
+
+def _without(text: str, line: str) -> str:
+    assert line in text
+    return text.replace(line, "")
+
+
+def _tester_keeps_step_1(text: str) -> bool:
+    return (
+        _TESTER_STEP_1 in text
+        and '"defect"' in text
+        and text.index(_TESTER_STEP_1) < text.index("2. Add tests only for real gaps")
+    )
+
+
+def _reviewer_keeps_duties(text: str) -> bool:
+    return "were not weakened" in text and _COVERAGE_SENTENCE in text
+
+
+def _tier_blocks_hold(texts: dict[str, str]) -> bool:
+    blocks = []
+    for text in texts.values():
+        start = text.index("## Where tests go")
+        blocks.append(text[start : text.find("\n## ", start + 1)])
+    return blocks[0] == blocks[1] == blocks[2] and _TIER_LINE in blocks[0]
+
+
+def _raws(*names: str) -> dict[str, str]:
+    return {n: _raw(next(p for p in PROMPTS if p.name == n)) for n in names}
+
+
+@pytest.mark.req("REQ-183")
+@pytest.mark.parametrize(
+    ("name", "check", "lines"),
+    [
+        ("tester.md", _tester_keeps_step_1, [_TESTER_STEP_1, '"defect"']),
+        ("reviewer.md", _reviewer_keeps_duties, ["were not weakened", _COVERAGE_SENTENCE]),
+    ],
+)
+def test_req183_a_b_security_duties_fail_when_a_line_is_removed(name, check, lines):
+    raw = _raws(name)[name]
+    assert check(raw)
+    for line in lines:
+        assert not check(_without(raw, line)), line
+    if name == "tester.md":
+        swapped = raw.replace("2. Add tests only", "0. Add tests only").replace(
+            _TESTER_STEP_1, "2. " + _TESTER_STEP_1[3:]
+        )
+        assert not check(swapped)
+
+
+@pytest.mark.req("REQ-183")
+@pytest.mark.parametrize("removed", ["worker.md", "tester.md", "proposer.md"])
+def test_req183_c_where_tests_go_blocks_equal_and_fail_when_the_line_is_removed(removed):
+    texts = _raws("worker.md", "tester.md", "proposer.md")
+    assert _tier_blocks_hold(texts)
+    assert not _tier_blocks_hold(texts | {removed: _without(texts[removed], _TIER_LINE)})
+    assert not _tier_blocks_hold(texts | {removed: texts[removed].replace("unit", "unit ", 1)})
+
+
+@pytest.mark.req("REQ-183")
+@pytest.mark.parametrize("prompt", PROMPTS, ids=lambda p: p.name)
+def test_req183_d_first_line_is_the_one_the_fake_agent_matches(prompt):
+    assert _raw(prompt).splitlines()[0] == FIRST_LINES[prompt.name]

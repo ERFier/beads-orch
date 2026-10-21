@@ -44,8 +44,9 @@ This creates a low-priority ticket linked to yours with `discovered-from`. Never
 ## Where tests go
 If this repo keeps its tests in tiers:
 - `tests/unit` by default: in-process, no process starts;
-- `tests/integration` when a test needs processes, git or the fakes;
-- `tests/e2e` only for behaviour of the loop (a program driven end to end);
+- `tests/integration` only when the behaviour needs a real process, git or a fake;
+- `tests/e2e` only for behaviour of the loop that no lower tier can show (a program driven end to end), never for a case a lower tier already shows;
+- one test per behaviour; extend or parametrize an existing test instead of adding a near-copy;
 - requirement tests are named `test_req<n>_…`;
 - no wall-clock assertion below 5 s; measure CPU time or growth over input size.
 

@@ -127,6 +127,28 @@ def _check_gate_target(repos: dict, roles: dict) -> None:
             )
 
 
+def _check_test_budget(repos: dict) -> None:
+    """Validate the test-budget keys of each repo (ADR-0029)."""
+    for db, repo in repos.items():
+        if not isinstance(repo, dict):
+            continue
+        for name, minimum in (("test_budget_s", 1), ("test_budget_e2e", 0)):
+            if name not in repo:
+                continue
+            value = repo[name]
+            if not isinstance(value, int) or isinstance(value, bool) or value < minimum:
+                raise ConfigError(
+                    f"orch.toml: [repos.{db}] {name} must be an integer >= {minimum}, got {value!r}"
+                )
+        if "test_budget_e2e_group" in repo:
+            value = repo["test_budget_e2e_group"]
+            if not isinstance(value, str) or not value.strip():
+                raise ConfigError(
+                    f"orch.toml: [repos.{db}] test_budget_e2e_group must be a non-empty "
+                    f"string, got {value!r}"
+                )
+
+
 def _check_workspace_structure(system: str, repos: dict) -> None:
     """A repo-level system repo means single-repo mode: no other repo allowed (ADR-0014)."""
     entry = repos.get(system)
@@ -163,6 +185,7 @@ class Config:
         _check_role_tools(self.roles, self.tools)
         _check_role_keys(self.roles)
         _check_gate_target(self.repos, self.roles)
+        _check_test_budget(self.repos)
         _check_summary_role(self.roles)
         _check_rank_roles(self.roles)
         self.notify = data.get("notify", {})

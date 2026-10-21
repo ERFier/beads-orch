@@ -16,7 +16,9 @@ from tests.e2e.test_flow_change_integration import (
     _state,
     _titled,
 )
+from tests.e2e.test_openspec import add_change
 
+FOLDER = "add-json-export"
 TEST_NAME = "test_slow_export"
 
 REPORT = f'<testsuite><testcase classname="tests.test_export" name="{TEST_NAME}" time="1.5"/></testsuite>'
@@ -108,3 +110,77 @@ def test_scoped_change_journals_scopes_files_one_debt_ticket_and_lists_tests(wor
 
     out = ws.orch("metrics", "--tests")
     assert TEST_NAME in out
+
+
+def _budget_gate(ws):
+    """A full gate whose report and duration depend on a file the change's tickets add."""
+    base = '<testsuite><testcase classname="t" name="a" file="tests/unit/test_a.py" time="0.1"/></testsuite>'
+    cases = "".join(
+        f'<testcase classname="t" name="e{n}" file="tests/e2e/test_e.py" time="0.1"/>'
+        for n in range(4)
+    )
+    more = f"<testsuite>{cases}</testsuite>"
+    full = (
+        f"if [ -f 1.1.py ]; then R='{more}'; sleep 2; else R='{base}'; fi; "
+        'if [ -n "$ORCH_GATE_REPORT" ]; then printf %s "$R" > "$ORCH_GATE_REPORT/r.xml"; fi'
+    )
+    path = ws.sys / "orch.toml"
+    text = path.read_text(encoding="utf-8")
+    old = 'require_approval = true\ntest_command = "true"\nadr_dir = "docs/adr"'
+    assert old in text
+    text = text.replace(
+        old,
+        "require_approval = false\nintegration_branches = true\ntest_budget_s = 1\n"
+        f"test_command = {json.dumps(full)}\n"
+        'adr_dir = "docs/adr"',
+        1,
+    )
+    path.write_text(text, encoding="utf-8")
+
+
+@pytest.mark.req("REQ-177")
+@pytest.mark.req("REQ-178")
+def test_over_budget_change_files_one_undispatched_test_debt_candidate(workspace):
+    ws = workspace()
+    _budget_gate(ws)
+    add_change(ws)  # commits before the fake bd's db.json exists, so the checkout stays clean
+    plain = ws.bd(
+        REPO, "create", "Plain task", "-t", "task", "-l", "role:impl-simple", "-d", "TEST: true"
+    )["id"]
+    for _ in range(12):
+        ws.orch("run", "--once")
+        if ws.issues(REPO)[plain]["status"] == "closed":
+            break
+    assert ws.issues(REPO)[plain]["status"] == "closed"
+
+    ws.orch("plan", "--repo", REPO, "--change", FOLDER)
+    for _ in range(40):
+        ws.orch("run", "--once")
+        if _state(ws)["specs"][KEY].get("done"):
+            break
+    rec = _state(ws)["specs"][KEY]
+    assert rec["done"] is True
+    assert rec["test_budget"]["added_s"] > 1
+    assert rec["test_budget"]["added_e2e"] == 4
+
+    ws.orch("run", "--once")
+    ws.orch("run", "--once")
+    debts = [x for x in ws.issues(REPO).values() if "test-debt" in x["labels"]]
+    assert len(debts) == 1
+    debt = debts[0]
+    assert debt["title"] == f"Pay test debt of change {FOLDER}"
+    assert "openspec-candidate" in debt["labels"]
+    assert not any(x.startswith("role:") for x in debt["labels"])
+    assert debt["status"] != "closed"
+    assert not any(
+        x["ticket"] == debt["id"]
+        for x in journal.read(ws.sys / ".orchestra" / journal.FILE_NAME)
+        if x.get("type") == "agent"
+    )
+    epic = ws.issues(REPO)[rec["epic"]]
+    assert "Test budget exceeded:" in json.dumps(epic)
+
+    out = ws.orch("metrics", "--tests")
+    row = next(x for x in out.splitlines() if "added_e2e" in x)
+    assert "added_s" in row
+    assert FOLDER in out and "+4" in out
