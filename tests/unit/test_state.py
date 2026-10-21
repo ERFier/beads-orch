@@ -196,6 +196,52 @@ def test_pause_entries_malformed_inactive_and_logged_once(entry, capsys):
     assert out.count("malformed pause entry for anthropic; treated as expired") == 1
 
 
+_ABSENT = object()
+
+
+def _dp(**kw):
+    since = "2026-10-12T10:00:00Z"
+    return {"by": "me", "since": since, "until": None, "reason": "why", **kw}
+
+
+@pytest.mark.parametrize(
+    ("field", "active"),
+    [
+        (_dp(), True),
+        (_dp(until=(_NOW + timedelta(hours=1)).isoformat()), True),
+        (_dp(until=(_NOW - timedelta(minutes=1)).isoformat()), False),
+        ("x", None),
+        ([], None),
+        (_dp(by=1), None),
+        (_dp(reason=None), None),
+        (_dp(since="garbage"), None),
+        (_dp(since="2026-10-12T10:00:00"), None),
+        (_dp(until="garbage"), None),
+        (_dp(until="2026-10-12T14:00:00"), None),
+        (_dp(until="9999-12-31T00:00:00+00:00"), None),
+        ({k: v for k, v in _dp().items() if k != "since"}, None),
+        ({k: v for k, v in _dp().items() if k != "until"}, None),
+        (None, None),
+        (_ABSENT, "absent"),
+    ],
+)
+def test_dispatch_pause_reader(field, active, capsys):
+    state_mod._MALFORMED.discard("dispatch_pause")
+    s = {} if field is _ABSENT else {"dispatch_pause": field}
+    got = [state_mod.dispatch_pause(s, _NOW) for _ in range(2)]
+    out = capsys.readouterr().out
+    if active == "absent":
+        assert got == [None, None] and "malformed" not in out
+    elif active is not None:
+        assert got[0] == got[1] and got[0]["active"] is active
+        assert got[0]["by"] == "me" and got[0]["reason"] == "why"
+        assert (got[0]["until"] is None) == (field["until"] is None)
+        assert "malformed" not in out
+    else:
+        assert got == [None, None]
+        assert out.count("state: malformed dispatch_pause; treated as absent") == 1
+
+
 @pytest.mark.parametrize("step", [7, -1, True, "2", None])
 def test_pause_entries_bad_step_is_zero(step):
     s = {"paused": {"p": _future(step=step)}}
@@ -326,6 +372,15 @@ def test_until_text_open_end():
     from beads_orch.loop import _until_text
 
     assert _until_text(None) == "orch unpause"
+
+
+def test_dispatch_pause_log_names_the_end_date_when_not_today(monkeypatch, capsys):
+    from beads_orch import loop
+
+    monkeypatch.setattr(loop, "_DISPATCH_HELD", False)
+    end = datetime.now(UTC) + timedelta(days=2)
+    loop._log_dispatch_hold({"by": "me", "since": "x", "until": end, "reason": ""})
+    assert f"until {end.astimezone():%Y-%m-%d %H:%M}" in capsys.readouterr().out
 
 
 def test_pause_entries_past_and_expired_inactive():

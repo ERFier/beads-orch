@@ -57,7 +57,15 @@ from .gitops import (
 from .hooks import KINDS, emit, load_plugins
 from .kinds import choose_tool
 from .notify import notify
-from .state import approval_of, load_state, pause_entries, save_state, valid_approval
+from .state import (
+    approval_of,
+    clean_reason,
+    dispatch_pause,
+    load_state,
+    pause_entries,
+    save_state,
+    valid_approval,
+)
 from .strategies import provider_of
 from .util import log
 
@@ -265,6 +273,7 @@ _CHANGE_HELD: dict[tuple[str, str], str] = {}
 
 _WAITING: dict[tuple[str, ...], tuple[str, ...]] = {}
 _WIP: tuple[str, ...] | None = None
+_DISPATCH_HELD: bool = False
 AGENTLESS_KINDS = frozenset({"delegate", "openspec-archive"})
 
 
@@ -278,6 +287,30 @@ def _expire_pauses(s, now) -> None:
         for k in [k for k in _WAITING if p in k]:
             del _WAITING[k]
         emit("provider_resumed", provider=p, cls=e["cls"])
+
+
+def _log_dispatch_hold(dp: dict | None) -> None:
+    """Log once when the dispatch pause starts to hold and once when it ends (ADR-0030)."""
+    global _DISPATCH_HELD
+    if dp is not None and not _DISPATCH_HELD:
+        reason = clean_reason(dp["reason"])
+        log(
+            f"dispatch paused by {one_line(dp['by'], 64)} until {_dispatch_until_text(dp['until'])}"
+            + (f": {reason}" if reason else "")
+        )
+        _DISPATCH_HELD = True
+    elif dp is None and _DISPATCH_HELD:
+        log("dispatch resumed")
+        _DISPATCH_HELD = False
+
+
+def _dispatch_until_text(until) -> str:
+    """The end as in `orch pause`: HH:MM today, else YYYY-MM-DD HH:MM (ADR-0030 Decision 4)."""
+    if until is None:
+        return "orch unpause"
+    local = until.astimezone()
+    same_day = local.date() == datetime.now(UTC).astimezone().date()
+    return local.strftime("%H:%M" if same_day else "%Y-%m-%d %H:%M")
 
 
 def _until_text(until) -> str:
@@ -390,7 +423,10 @@ def next_ticket(
     ready_by_db: dict[str, list[dict]] | None = None,
     *,
     open_by_db: dict[str, list[dict]] | None = None,
+    held: bool = False,
 ):
+    if held:
+        return None, None, None
     if ready_by_db is None:
         ready_by_db = read_ready()
     if open_by_db is None:
@@ -457,8 +493,10 @@ def _rank_triggers(s, now):
         log(f"candidates: trigger failed: {type(ex).__name__}")
 
 
-def _summarize_waiting(s, stop, halt=None):
+def _summarize_waiting(s, stop, halt=None, *, held: bool = False):
     """Run the review summary once for each unit that waits for approval (ADR-0024 Decision 4)."""
+    if held:
+        return
     for k in sorted(s.get("tickets") or {}):
         if stop():
             return
@@ -803,6 +841,9 @@ def run(once=False, max_tickets=None):
             s = load_state()
             now = datetime.now(UTC)
             _expire_pauses(s, now)
+            dp = dispatch_pause(s, now)
+            held = dp is not None and dp["active"]
+            _log_dispatch_hold(dp if held else None)
             active = {p: e for p, e in pause_entries(s, now).items() if e["active"]}
             paused_until = {p: _until_text(e["until"]) for p, e in active.items()}
             sync_work_packages(s)
@@ -815,7 +856,10 @@ def run(once=False, max_tickets=None):
             _gate_debt(s)
             save_state(s)
             _summarize_waiting(
-                s, lambda: stop_requested[0], lambda: stop_requested.__setitem__(0, True)
+                s,
+                lambda: stop_requested[0],
+                lambda: stop_requested.__setitem__(0, True),
+                held=held,
             )
             if not stop_requested[0]:
                 _rank_triggers(s, now)
@@ -832,7 +876,12 @@ def run(once=False, max_tickets=None):
             notify_human_tasks(s, ready_by_db)
             save_state(s)
             db, i, role = next_ticket(
-                frozenset(active), paused_until, s, ready_by_db, open_by_db=open_by_db
+                frozenset(active),
+                paused_until,
+                s,
+                ready_by_db,
+                open_by_db=open_by_db,
+                held=held,
             )
             if not i:
                 if once or stop_requested[0]:

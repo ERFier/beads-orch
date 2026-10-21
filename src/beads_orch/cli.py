@@ -1065,11 +1065,14 @@ def cmd_unpause(a) -> int:
 
 
 def cmd_pause(a) -> int:
-    if not a.provider:
+    if a.provider and a.all_:
+        print("orch pause: give a provider or --all, not both", file=sys.stderr)
+        return 2
+    if not a.provider and not a.all_:
         print(a.pause_usage, end="", file=sys.stderr)
         return 2
     providers = sorted({strategies.provider_of(t) for t in C.tools})
-    if a.provider not in providers:
+    if not a.all_ and a.provider not in providers:
         print(
             f"orch pause: unknown provider {one_line(a.provider, 80)!r}; "
             f"configured providers: {', '.join(providers) or 'none'}"
@@ -1086,18 +1089,27 @@ def cmd_pause(a) -> int:
     except Exception:  # noqa: BLE001 - any failure of the user lookup means unknown
         by = "unknown"
     s = load_state()
-    if not isinstance(s.get("paused"), dict):
-        s["paused"] = {}
-    s["paused"][a.provider] = {
-        "cls": "manual",
-        "until": end.isoformat() if end else None,
-        "detail": clean_reason(a.reason),
-        "by": by,
-        "since": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "step": 0,
-        "notified": True,
-        "expired": False,
-    }
+    since = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+    if a.all_:
+        s["dispatch_pause"] = {
+            "by": by,
+            "since": since,
+            "until": end.isoformat() if end else None,
+            "reason": clean_reason(a.reason),
+        }
+    else:
+        if not isinstance(s.get("paused"), dict):
+            s["paused"] = {}
+        s["paused"][a.provider] = {
+            "cls": "manual",
+            "until": end.isoformat() if end else None,
+            "detail": clean_reason(a.reason),
+            "by": by,
+            "since": since,
+            "step": 0,
+            "notified": True,
+            "expired": False,
+        }
     save_state(s)
     if end is None:
         when = "orch unpause"
@@ -1105,7 +1117,7 @@ def cmd_pause(a) -> int:
         local = end.astimezone()
         same_day = local.date() == now.astimezone().date()
         when = local.strftime("%H:%M" if same_day else "%Y-%m-%d %H:%M")
-    print(f"paused {a.provider} until {when}")
+    print(f"dispatch paused until {when}" if a.all_ else f"paused {a.provider} until {when}")
     return 0
 
 
@@ -1807,6 +1819,12 @@ def build_parser():
         "or the given end",
     )
     x.add_argument("provider", nargs="?", help="a provider of a configured tool")
+    x.add_argument(
+        "--all",
+        action="store_true",
+        dest="all_",
+        help="hold every new ticket and agent run; merges continue",
+    )
     g = x.add_mutually_exclusive_group()
     g.add_argument("--for", dest="for_", metavar="DURATION", help="<n>m, <n>h or <n>d")
     g.add_argument("--until", metavar="TIME", help="HH:MM or YYYY-MM-DDTHH:MM, local time")
