@@ -1,0 +1,1 @@
+orch measures each change's test cost at its change merge (`test_budget` in the change record, the `budget` table of `orch metrics --tests`) and, with the new `[repos.<db>]` keys `test_budget_s`, `test_budget_e2e` and `test_budget_e2e_group`, files one `test-debt` candidate when a change exceeds its budget; `orch doctor` checks the budget with `test-budget`.
