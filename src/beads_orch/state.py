@@ -112,6 +112,51 @@ def approval_of(s: dict, db: str, tid: str) -> dict | None:
     return e if valid_approval(e) else None
 
 
+def _aware(value: object) -> datetime | None:
+    """`value` parsed with fromisoformat to an aware time, else None."""
+    try:
+        parsed = datetime.fromisoformat(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed.tzinfo is not None and parsed.utcoffset() is not None else None
+
+
+def dispatch_pause(s: dict, now: datetime) -> dict | None:
+    """{"by", "since", "until": aware datetime | None, "reason", "active": bool} for a
+    well-formed s["dispatch_pause"], else None; never raises (ADR-0030 Decision 5)."""
+    raw = s.get("dispatch_pause") if isinstance(s, dict) else None
+    if raw is None:
+        return None
+    until = None
+    ok = (
+        isinstance(raw, dict)
+        and all(isinstance(raw.get(k), str) for k in ("by", "since", "reason"))
+        and _aware(raw["since"]) is not None
+    )
+    if ok and raw.get("until") is not None:
+        until = _aware(raw["until"])
+        try:
+            ok = until is not None and until <= now + PAUSE_HORIZON
+        except TypeError:
+            ok = False
+    if not ok:
+        if "dispatch_pause" not in _MALFORMED:
+            _MALFORMED.add("dispatch_pause")
+            log("state: malformed dispatch_pause; treated as absent")
+        return None
+    try:
+        active = until is None or until > now
+    except TypeError:
+        active = False
+    return {
+        "by": raw["by"],
+        "since": raw["since"],
+        "until": until,
+        "reason": raw["reason"],
+        "active": active,
+    }
+
+
 def pause_entries(s, now: datetime) -> dict[str, dict]:
     """Normalised copies of s["paused"]; never raises (REQ-78)."""
     out: dict[str, dict] = {}

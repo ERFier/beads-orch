@@ -6,15 +6,19 @@ import json
 import re
 import subprocess
 import sys
+import time
 from datetime import UTC, datetime, timedelta
 
 import pytest
 
 from beads_orch import kinds
 from beads_orch.state import clean_reason
+from tests.conftest import PROC_DEADLINE
+from tests.e2e.test_flow import _OutputWatcher, _send_interrupt, _start_orch_bg
 from tests.e2e.test_req_pause_loop import _entry, _seed
 from tests.e2e.test_req_provider_pause import (
     QUOTA,
+    RECORD,
     _lines,
     _print_and_fail,
     _setup,
@@ -287,3 +291,56 @@ def test_req188_d_manual_expiry_emits_resumed_and_a_raising_handler_is_survived(
         {"event": "provider_resumed", "provider": "anthropic", "cls": "manual"}
     ]
     assert tid in [r["ticket"] for r in _lines(dump)]
+
+
+def _toolkit_ticket(ws, title, hook):
+    return ws.bd(
+        "csaf-toolkit", "create", title, "-t", "task", "-l", "role:impl-simple", "-d",
+        f"TEST: true\nFAKE_HOOK: {hook}", "-p", "1",
+    )["id"]  # fmt: skip
+
+
+def test_dispatch_pause_holds_starts_but_merges_continue(workspace, tmp_path):
+    ws = workspace()
+    toml = ws.sys / "orch.toml"
+    head, sep, rest = toml.read_text(encoding="utf-8").partition("[repos.csaf-toolkit]\n")
+    rest = re.sub(r"require_approval = .*\n", "require_approval = true\n", rest, count=1)
+    toml.write_text(head + sep + rest, encoding="utf-8")
+    dump = tmp_path / "dump.jsonl"
+    hook = tmp_path / "hook.py"
+    hook.write_text(RECORD.format(dump=str(dump)), encoding="utf-8")
+    first = _toolkit_ticket(ws, "Approved", hook)
+    ws.orch("run", "--once")
+    assert "ready-to-merge" in ws.issues("csaf-toolkit")[first]["labels"]
+    second = _toolkit_ticket(ws, "Waiting", hook)
+    for args in (("pause",), ("pause", _provider(ws), "--all")):
+        r = _run(ws, *args)
+        assert r.returncode == 2, r.stdout + r.stderr
+    r = _run(ws, "pause", "--all", "--reason", "maintenance")
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.strip() == "dispatch paused until orch unpause"
+    ws.orch("approve", first)
+    ran = len(_lines(dump))
+    p = _start_orch_bg(ws, "run")
+    out = _OutputWatcher(p)
+    try:
+        out.wait_for(f"{first}: merged into csaf-toolkit/")
+        out.wait_for("dispatch paused by")
+        time.sleep(3)  # several passes at poll_s = 1
+        issues = ws.issues("csaf-toolkit")
+        assert issues[first]["status"] == "closed" and issues[second]["status"] == "open"
+        assert len(_lines(dump)) == ran
+        state = json.loads(_state(ws).read_text(encoding="utf-8"))
+        state.pop("dispatch_pause")  # what `orch unpause` does (task 4.3)
+        _state(ws).write_text(json.dumps(state), encoding="utf-8")
+        out.wait_for("dispatch resumed")
+        deadline = time.monotonic() + PROC_DEADLINE
+        while second not in [r["ticket"] for r in _lines(dump)]:
+            assert time.monotonic() < deadline, out.text()
+            time.sleep(0.2)
+    finally:
+        _send_interrupt(p)
+        p.wait(timeout=PROC_DEADLINE)
+    text = out.text()
+    assert text.count("dispatch paused by") == 1 and ": maintenance" in text
+    assert text.count("dispatch resumed") == 1

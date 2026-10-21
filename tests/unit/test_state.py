@@ -196,6 +196,44 @@ def test_pause_entries_malformed_inactive_and_logged_once(entry, capsys):
     assert out.count("malformed pause entry for anthropic; treated as expired") == 1
 
 
+def _dp(**kw):
+    since = "2026-10-12T10:00:00Z"
+    return {"by": "me", "since": since, "until": None, "reason": "why", **kw}
+
+
+@pytest.mark.parametrize(
+    ("field", "active"),
+    [
+        (_dp(), True),
+        (_dp(until=(_NOW + timedelta(hours=1)).isoformat()), True),
+        (_dp(until=(_NOW - timedelta(minutes=1)).isoformat()), False),
+        ("x", None),
+        ([], None),
+        (_dp(by=1), None),
+        (_dp(reason=None), None),
+        (_dp(since="garbage"), None),
+        (_dp(since="2026-10-12T10:00:00"), None),
+        (_dp(until="garbage"), None),
+        (_dp(until="2026-10-12T14:00:00"), None),
+        (_dp(until="9999-12-31T00:00:00+00:00"), None),
+        ({k: v for k, v in _dp().items() if k != "since"}, None),
+    ],
+)
+def test_dispatch_pause_reader(field, active, capsys):
+    state_mod._MALFORMED.discard("dispatch_pause")
+    s = {"dispatch_pause": field}
+    got = [state_mod.dispatch_pause(s, _NOW) for _ in range(2)]
+    out = capsys.readouterr().out
+    if active is not None:
+        assert got[0] == got[1] and got[0]["active"] is active
+        assert got[0]["by"] == "me" and got[0]["reason"] == "why"
+        assert (got[0]["until"] is None) == (field["until"] is None)
+        assert "malformed" not in out
+    else:
+        assert got == [None, None]
+        assert out.count("state: malformed dispatch_pause; treated as absent") == 1
+
+
 @pytest.mark.parametrize("step", [7, -1, True, "2", None])
 def test_pause_entries_bad_step_is_zero(step):
     s = {"paused": {"p": _future(step=step)}}
