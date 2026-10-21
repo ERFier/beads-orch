@@ -338,7 +338,7 @@ def cmd_pending(a):
         for x in open_issues(db):
             if not has_label(db, x, "ready-to-merge"):
                 continue
-            rows.append(f"{x['id']} ({db}): {approval.clean(x.get('title', ''))}")
+            rows.append(f"{one_line(x['id'], 80)} ({db}): {approval.clean(x.get('title', ''))}")
             entry = approval.stored(s, db, x["id"])
             ap = approval_of(s, db, x["id"])
             if ap:
@@ -444,12 +444,16 @@ def _changes_lines(s: dict, open_by_db: dict[str, list[dict]] | None = None) -> 
             elif ready:
                 ap = approval_of(s, db, epic)
                 parts.append(
-                    _approved_text(ap) if ap else f"waiting for approval → orch approve {epic}"
+                    _approved_text(ap)
+                    if ap
+                    else f"waiting for approval → orch approve {one_line(epic, 80)}"
                 )
         name = PurePosixPath(k.split(":", 1)[1]).name
         branch = rec.get("integration_branch") or integration_branch(k)
         text = "; ".join(parts)
-        lines.append(f"  {branch}  change {name} (epic {epic})" + (f": {text}" if text else ""))
+        lines.append(
+            f"  {branch}  change {name} (epic {one_line(epic, 80)})" + (f": {text}" if text else "")
+        )
     return lines
 
 
@@ -474,11 +478,11 @@ def _inflight_lines(db: str, items: list[dict], s: dict, questions: list[dict]) 
         lines += ["   In review:", *in_review]
     ready = has("ready-to-merge")
     if ready:
-        lines.append("   Ready to merge: " + ", ".join(x["id"] for x in ready))
+        lines.append("   Ready to merge: " + ", ".join(one_line(x["id"], 80) for x in ready))
         for x in ready:
             entry = approval.stored(s, db, x["id"])
             if entry and entry["human"] is True:
-                lines.append(f"     {x['id']}: {approval.decision_text(entry)}")
+                lines.append(f"     {one_line(x['id'], 80)}: {approval.decision_text(entry)}")
         for x in ready:
             ap = approval_of(s, db, x["id"])
             if ap:

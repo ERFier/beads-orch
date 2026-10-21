@@ -193,3 +193,33 @@ def test_approval_fields_are_cleaned(workspace):
         out = ws.orch(cmd)
         assert "\x1b" not in out and "\x07" not in out
         assert "approved by x?[2J at t?," in out
+
+
+def test_displayed_ids_are_cleaned_and_cut(workspace):
+    ws = workspace()
+    tid = _ticket(ws)
+    epic = ws.bd(REPO, "create", "x", "-t", "epic", "-l", "ready-to-merge")["id"]
+    bad = "t-1\x1b[2J" + "z" * 100
+    f = ws.root / REPO / ".beads" / "db.json"
+    esc = json.dumps(bad)[1:-1]
+    text = f.read_text(encoding="utf-8").replace(tid, esc).replace(epic, esc + "e")
+    f.write_text(text, encoding="utf-8")
+    _write(
+        ws,
+        {
+            "specs": {
+                f"{REPO}:openspec/changes/x": {
+                    "integration_branch": "feature/x",
+                    "epic": bad + "e",
+                    "change_merge": "pending",
+                }
+            },
+            "approvals": {f"{REPO}:{bad}": APPROVAL},
+            "tickets": {f"{REPO}:{bad}": {"approval": _entry()}},
+        },
+    )
+    for cmd in ("status", "pending"):
+        out = ws.orch(cmd)
+        assert "\x1b" not in out
+        assert "z" * 81 not in out
+        assert "t-1?[2J" in out
