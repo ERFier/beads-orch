@@ -124,11 +124,17 @@ def test_req185_a_member_merge_after_the_approval_voids_an_epic_approval(env, mo
 
 
 def test_req185_b_rebound_tip_ignores_a_head_that_is_not_a_base_merge_on_the_tip(run):
-    other = g(run.repo, "rev-parse", "develop")
+    develop = g(run.repo, "rev-parse", "develop")
     tree = g(run.repo, "rev-parse", run.tip + "^{tree}")
-    crafted = g(run.repo, "commit-tree", tree, "-p", other, "-p", run.tip, "-m", "crafted")
-    g(run.repo, "update-ref", "refs/heads/feature/t", crafted)
     i = gitops.issue(DB, run.tid)
+    # a base merge whose first parent is an unapproved agent commit on top of the tip
+    agent = side_commit(run.repo, "feature/t", "agent")
+    merge = g(run.repo, "commit-tree", tree, "-p", agent, "-p", develop, "-m", "crafted")
+    g(run.repo, "update-ref", "refs/heads/feature/t", merge)
+    assert gitops.rebound_tip(DB, run.tid, i, run.s, run.tip) == run.tip
+    # the tip as the second parent is not a base merge on the tip either
+    crafted = g(run.repo, "commit-tree", tree, "-p", develop, "-p", run.tip, "-m", "crafted")
+    g(run.repo, "update-ref", "refs/heads/feature/t", crafted)
     assert gitops.rebound_tip(DB, run.tid, i, run.s, run.tip) == run.tip
     g(run.repo, "branch", "-D", "feature/t")
     assert gitops.rebound_tip(DB, run.tid, i, run.s, run.tip) == run.tip
