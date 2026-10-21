@@ -6,10 +6,13 @@ import contextlib
 import copy
 import json
 import os
+import re
 import subprocess
 import time
+import unicodedata
 from collections.abc import Iterator
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
+from datetime import time as datetime_time
 
 from .beads import bd, bd_close, bd_create, issue, label_value
 from .config import C, is_system_level, key, repo_path, root_of
@@ -28,11 +31,63 @@ _DICT_SECTIONS = (
     "candidates",
     "pipeline",
     "pipeline_requests",
+    "approvals",
 )
+
+OID_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 
 PAUSE_STEPS_MAX = 3
 PAUSE_HORIZON = timedelta(days=8, hours=1)
 _MALFORMED: set[str] = set()
+
+
+def pause_end(for_: str | None, until: str | None, now: datetime) -> datetime | None:
+    """The aware UTC pause end, or None; invalid input raises a user-facing ValueError."""
+    if for_ is not None:
+        match = re.fullmatch(r"([1-9][0-9]{0,4})([mhd])", for_)
+        if match is None:
+            raise ValueError(f"--for must be <n>m, <n>h or <n>d with n >= 1, got {for_!r}")
+        units = {"m": "minutes", "h": "hours", "d": "days"}
+        end = now + timedelta(**{units[match[2]]: int(match[1])})
+    elif until is not None:
+        match = re.fullmatch(r"([01][0-9]|2[0-3]):([0-5][0-9])", until)
+        if match is not None:
+            today = now.astimezone().date()
+            clock = datetime_time(int(match[1]), int(match[2]))
+            end = datetime.combine(today, clock).astimezone()
+            if end <= now:
+                end = datetime.combine(today + timedelta(days=1), clock).astimezone()
+        else:
+            try:
+                if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}", until) is None:
+                    raise ValueError
+                end = datetime.strptime(until, "%Y-%m-%dT%H:%M").astimezone()
+            except (ValueError, OverflowError):
+                raise ValueError(
+                    f"--until must be HH:MM or YYYY-MM-DDTHH:MM (local time), got {until!r}"
+                ) from None
+    else:
+        return None
+    try:
+        end = end.astimezone(UTC)
+        local_end = end.astimezone().strftime("%Y-%m-%d %H:%M")
+    except (ValueError, OverflowError):
+        raise ValueError(
+            f"--until must be HH:MM or YYYY-MM-DDTHH:MM (local time), got {until!r}"
+        ) from None
+    if end <= now:
+        raise ValueError(f"the end {local_end} (local) is in the past")
+    if end > now + PAUSE_HORIZON:
+        raise ValueError(f"the end {local_end} (local) is beyond the pause horizon of 8 days")
+    return end
+
+
+def clean_reason(text: object) -> str:
+    """Remove Unicode C* characters, strip and cut to 200; None becomes empty."""
+    if text is None:
+        return ""
+    cleaned = "".join(c for c in str(text) if not unicodedata.category(c).startswith("C"))
+    return cleaned.strip()[:200]
 
 
 def _section(d, name: str) -> dict:
@@ -41,11 +96,75 @@ def _section(d, name: str) -> dict:
     return sec if isinstance(sec, dict) else {}
 
 
+def valid_approval(e: object) -> bool:
+    """A dict with exactly the str keys by, at, tip and tip matching OID_RE."""
+    return (
+        isinstance(e, dict)
+        and set(e) == {"by", "at", "tip"}
+        and all(isinstance(v, str) for v in e.values())
+        and OID_RE.fullmatch(e["tip"]) is not None
+    )
+
+
+def approval_of(s: dict, db: str, tid: str) -> dict | None:
+    """The valid `approvals` entry of db:tid, else None; never raises."""
+    e = _section(s, "approvals").get(key(db, tid))
+    return e if valid_approval(e) else None
+
+
+def _aware(value: object) -> datetime | None:
+    """`value` parsed with fromisoformat to an aware time, else None."""
+    try:
+        parsed = datetime.fromisoformat(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed.tzinfo is not None and parsed.utcoffset() is not None else None
+
+
+def dispatch_pause(s: dict, now: datetime) -> dict | None:
+    """{"by", "since", "until": aware datetime | None, "reason", "active": bool} for a
+    well-formed s["dispatch_pause"], else None; never raises (ADR-0030 Decision 5)."""
+    if not isinstance(s, dict) or "dispatch_pause" not in s:
+        return None
+    raw = s["dispatch_pause"]
+    until = None
+    ok = (
+        isinstance(raw, dict)
+        and "until" in raw
+        and all(isinstance(raw.get(k), str) for k in ("by", "since", "reason"))
+        and _aware(raw["since"]) is not None
+    )
+    if ok and raw.get("until") is not None:
+        until = _aware(raw["until"])
+        try:
+            ok = until is not None and until <= now + PAUSE_HORIZON
+        except TypeError:
+            ok = False
+    if not ok:
+        if "dispatch_pause" not in _MALFORMED:
+            _MALFORMED.add("dispatch_pause")
+            log("state: malformed dispatch_pause; treated as absent")
+        return None
+    try:
+        active = until is None or until > now
+    except TypeError:
+        active = False
+    return {
+        "by": raw["by"],
+        "since": raw["since"],
+        "until": until,
+        "reason": raw["reason"],
+        "active": active,
+    }
+
+
 def pause_entries(s, now: datetime) -> dict[str, dict]:
     """Normalised copies of s["paused"]; never raises (REQ-78)."""
     out: dict[str, dict] = {}
     for provider, e in _section(s, "paused").items():
         raw = e if isinstance(e, dict) else {}
+        cls = raw.get("cls")
+        open_ended = cls == "manual" and raw.get("until") is None
         until = None
         try:
             parsed = datetime.fromisoformat(raw.get("until"))
@@ -58,7 +177,7 @@ def pause_entries(s, now: datetime) -> dict[str, dict]:
         except TypeError:
             too_far = True
         expired = raw.get("expired") is True
-        if until is None or too_far:
+        if (until is None and not open_ended) or too_far:
             expired = True
             if provider not in _MALFORMED:
                 _MALFORMED.add(provider)
@@ -66,16 +185,17 @@ def pause_entries(s, now: datetime) -> dict[str, dict]:
         step = raw.get("step")
         if isinstance(step, bool) or not isinstance(step, int) or not 0 <= step <= PAUSE_STEPS_MAX:
             step = 0
-        cls = raw.get("cls")
         detail = raw.get("detail")
         try:
-            active = not expired and until is not None and until > now
+            active = not expired and (open_ended or (until is not None and until > now))
         except TypeError:
             active = False
         out[provider] = {
             "until": until,
             "cls": cls if isinstance(cls, str) else "",
             "detail": detail if isinstance(detail, str) else "",
+            "by": raw["by"] if isinstance(raw.get("by"), str) else "",
+            "since": raw["since"] if isinstance(raw.get("since"), str) else "",
             "step": step,
             "notified": raw.get("notified") is True,
             "expired": expired,

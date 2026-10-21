@@ -125,7 +125,7 @@ def test_ticket_without_a_change_waits_for_approval_and_merges_into_develop(work
             break
     assert "ready-to-merge" in ws.issues(REPO)[tid]["labels"]
     assert _rev(ws, "develop") == develop
-    out = ws.orch("approve", tid)
+    out = ws.approve_and_run(tid)
     assert f"merged into {REPO}/develop" in out
     assert _rev(ws, "develop") != develop
     assert ws.issues(REPO)[tid]["status"] == "closed"
@@ -327,7 +327,7 @@ def test_one_approval_merges_the_whole_change_and_closes_the_epic(workspace):
     assert rec["change_merge"] == "pending" and not rec.get("done")
     branch = _rev(ws, BRANCH)
 
-    out = ws.orch("approve", eid)
+    out = ws.approve_and_run(eid)
     assert f"merged into {REPO}/develop" in out
     assert _git(ws, "rev-list", "--count", "--first-parent", f"{develop}..develop") == "1"
     assert _parents(ws, "develop") == [develop, branch]
@@ -350,7 +350,7 @@ def test_failing_change_merge_gate_holds_the_epic_without_reopening_tickets(work
     tickets = {i: x["status"] for i, x in ws.issues(REPO).items() if i != eid}
     flagfile.write_text("x", encoding="utf-8")
 
-    out = ws.orch("approve", eid)
+    out = ws.approve_and_run(eid)
     after = ws.issues(REPO)
     assert _rev(ws, "develop") == develop
     assert {"ready-to-merge", "needs-human"} <= set(after[eid]["labels"])

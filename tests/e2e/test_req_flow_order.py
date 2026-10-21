@@ -166,7 +166,7 @@ def test_req108_d_an_expedited_ticket_still_goes_through_review_and_approval(wor
         ).stdout.strip()
         == develop
     )
-    ws.orch("approve", tid)
+    ws.approve_and_run(tid)
     assert ws.issues(DB)[tid]["status"] == "closed"
 
 

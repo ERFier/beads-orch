@@ -11,6 +11,15 @@ import pytest
 from tests.e2e.test_flow import _state_ticket
 
 
+def _approve_and_merge(ws, tid):
+    """orch approve and the loop pass that merges; dispatch is paused so a send-back is not retried."""
+    ws.orch("pause", "fake")
+    try:
+        return ws.orch("approve", tid) + ws.orch("run", "--once")
+    finally:
+        ws.orch("unpause", "fake")
+
+
 def _set_keys(ws, keys):
     path = ws.root / "sys" / "orch.toml"
     path.write_text(
@@ -49,7 +58,7 @@ def _sent_back(ws):
     )["id"]
     ws.orch("run", "--once")
     assert "ready-to-merge" in ws.issues("csaf-toolkit")[tid]["labels"]
-    ws.orch("approve", tid)
+    _approve_and_merge(ws, tid)
     st = _state_ticket(ws, "csaf-toolkit", tid)
     assert isinstance(st["sent_back"], dict)
     _clear(ws, "attempt-gate-ran")

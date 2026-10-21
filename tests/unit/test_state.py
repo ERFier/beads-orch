@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import time
+import unicodedata
 
 import pytest
 
@@ -176,6 +177,8 @@ def test_pause_entries_non_dict_section_is_empty(paused):
     "entry",
     [
         "x",
+        1,
+        [],
         {"until": "garbage"},
         {"until": 5},
         {},
@@ -193,17 +196,191 @@ def test_pause_entries_malformed_inactive_and_logged_once(entry, capsys):
     assert out.count("malformed pause entry for anthropic; treated as expired") == 1
 
 
+_ABSENT = object()
+
+
+def _dp(**kw):
+    since = "2026-10-12T10:00:00Z"
+    return {"by": "me", "since": since, "until": None, "reason": "why", **kw}
+
+
+@pytest.mark.parametrize(
+    ("field", "active"),
+    [
+        (_dp(), True),
+        (_dp(until=(_NOW + timedelta(hours=1)).isoformat()), True),
+        (_dp(until=(_NOW - timedelta(minutes=1)).isoformat()), False),
+        ("x", None),
+        ([], None),
+        (_dp(by=1), None),
+        (_dp(reason=None), None),
+        (_dp(since="garbage"), None),
+        (_dp(since="2026-10-12T10:00:00"), None),
+        (_dp(until="garbage"), None),
+        (_dp(until="2026-10-12T14:00:00"), None),
+        (_dp(until="9999-12-31T00:00:00+00:00"), None),
+        ({k: v for k, v in _dp().items() if k != "since"}, None),
+        ({k: v for k, v in _dp().items() if k != "until"}, None),
+        (None, None),
+        (_ABSENT, "absent"),
+    ],
+)
+def test_dispatch_pause_reader(field, active, capsys):
+    state_mod._MALFORMED.discard("dispatch_pause")
+    s = {} if field is _ABSENT else {"dispatch_pause": field}
+    got = [state_mod.dispatch_pause(s, _NOW) for _ in range(2)]
+    out = capsys.readouterr().out
+    if active == "absent":
+        assert got == [None, None] and "malformed" not in out
+    elif active is not None:
+        assert got[0] == got[1] and got[0]["active"] is active
+        assert got[0]["by"] == "me" and got[0]["reason"] == "why"
+        assert (got[0]["until"] is None) == (field["until"] is None)
+        assert "malformed" not in out
+    else:
+        assert got == [None, None]
+        assert out.count("state: malformed dispatch_pause; treated as absent") == 1
+
+
 @pytest.mark.parametrize("step", [7, -1, True, "2", None])
 def test_pause_entries_bad_step_is_zero(step):
     s = {"paused": {"p": _future(step=step)}}
     assert state_mod.pause_entries(s, _NOW)["p"]["step"] == 0
 
 
-def test_pause_entries_valid_and_normalised():
-    s = {"paused": {"p": _future(step=3, detail=5, notified=True)}}
+@pytest.mark.parametrize("by,since", [("operator", "2026-10-12T12:00:00Z"), (5, None)])
+def test_pause_entries_valid_and_normalised(by, since):
+    s = {"paused": {"p": _future(step=3, detail=5, notified=True, by=by, since=since)}}
     e = state_mod.pause_entries(s, _NOW)["p"]
     assert e["active"] is True and e["step"] == 3 and e["detail"] == ""
     assert e["cls"] == "quota" and e["notified"] is True and e["expired"] is False
+    assert e["by"] == (by if isinstance(by, str) else "")
+    assert e["since"] == (since if isinstance(since, str) else "")
+
+
+@pytest.mark.parametrize(
+    "raw,active,expired,logged",
+    [
+        ({"cls": "manual", "until": None}, True, False, False),
+        ({"cls": "manual", "until": None, "expired": True}, False, True, False),
+        ({"cls": "quota", "until": None}, False, True, True),
+        (
+            {"cls": "manual", "until": (_NOW + timedelta(days=9)).isoformat()},
+            False,
+            True,
+            True,
+        ),
+    ],
+)
+def test_pause_entries_manual_open_end(raw, active, expired, logged, monkeypatch):
+    monkeypatch.setattr(state_mod, "_MALFORMED", set())
+    messages = []
+    monkeypatch.setattr(state_mod, "log", messages.append)
+    for _ in range(2):
+        entry = state_mod.pause_entries({"paused": {"p": raw}}, _NOW)["p"]
+        assert entry["active"] is active
+        assert entry["expired"] is expired
+        if raw["until"] is None:
+            assert entry["until"] is None
+    assert messages == (
+        ["state: malformed pause entry for p; treated as expired"] if logged else []
+    )
+
+
+@pytest.mark.parametrize(
+    "for_,until,expected",
+    [
+        (None, None, None),
+        ("90m", None, _NOW + timedelta(minutes=90)),
+        ("2h", None, _NOW + timedelta(hours=2)),
+        ("1d", None, _NOW + timedelta(days=1)),
+        (None, "09:00", _NOW + timedelta(hours=2)),
+        (None, "06:00", _NOW + timedelta(hours=23)),
+        (None, "2026-10-13T09:00", _NOW + timedelta(days=1, hours=2)),
+        *[
+            (value, None, f"--for must be <n>m, <n>h or <n>d with n >= 1, got {value!r}")
+            for value in ("0h", "2", "1.5h", "-1d", "", "100000d", "1H", "+1h", "1h\n", "01h")
+        ],
+        *[
+            (
+                None,
+                value,
+                f"--until must be HH:MM or YYYY-MM-DDTHH:MM (local time), got {value!r}",
+            )
+            for value in (
+                "25:00",
+                "24:00",
+                "9:00",
+                "09:00\n",
+                "09:60",
+                "\u0660\u0669:00",
+                "2026-02-30T10:00",
+                "2026-10-13T09:00:00",
+                "9999-12-31T23:59",
+            )
+        ],
+        (None, "2026-10-12T06:00", "the end 2026-10-12 06:00 (local) is in the past"),
+        (
+            None,
+            "2026-10-21T07:00",
+            "the end 2026-10-21 07:00 (local) is beyond the pause horizon of 8 days",
+        ),
+        (
+            "99999d",
+            None,
+            f"the end {(_NOW + timedelta(days=99999, hours=-5)):%Y-%m-%d %H:%M} "
+            "(local) is beyond the pause horizon of 8 days",
+        ),
+    ],
+)
+def test_pause_end(for_, until, expected, monkeypatch):
+    if not hasattr(time, "tzset"):
+        pytest.skip("setting the local time zone needs time.tzset")
+    with monkeypatch.context() as local_zone:
+        local_zone.setenv("TZ", "EST5")
+        time.tzset()
+        try:
+            if isinstance(expected, str):
+                with pytest.raises(ValueError) as error:
+                    state_mod.pause_end(for_, until, _NOW)
+                assert str(error.value) == expected
+            else:
+                end = state_mod.pause_end(for_, until, _NOW)
+                assert end == expected
+                if end is not None:
+                    assert end.tzinfo is UTC
+        finally:
+            local_zone.undo()
+            time.tzset()
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        (" \x1b\x07\r\n\u202e" + "a" * 300, "a" * 200),
+        (None, ""),
+        ("a\x1b]52;c;Zm9v\x07\r\nb\u202ec " + "x" * 300, ("a]52;c;Zm9vb" + "c " + "x" * 300)[:200]),
+    ],
+)
+def test_req187_clean_reason(text, expected):
+    got = state_mod.clean_reason(text)
+    assert got == expected
+    assert not any(unicodedata.category(c).startswith("C") for c in got)
+
+
+def test_until_text_open_end():
+    from beads_orch.loop import _until_text
+
+    assert _until_text(None) == "orch unpause"
+
+
+def test_dispatch_pause_log_names_the_end_date_when_not_today(monkeypatch, capsys):
+    from beads_orch import loop
+
+    monkeypatch.setattr(loop, "_DISPATCH_HELD", False)
+    end = datetime.now(UTC) + timedelta(days=2)
+    loop._log_dispatch_hold({"by": "me", "since": "x", "until": end, "reason": ""})
+    assert f"until {end.astimezone():%Y-%m-%d %H:%M}" in capsys.readouterr().out
 
 
 def test_pause_entries_past_and_expired_inactive():
@@ -309,3 +486,102 @@ def test_running_marker_without_step_loads(st):
     got = load_state()["running"]
     assert got["step"] == "merge" and got["merging"] == "a-1"
     assert got["tid"] == "a-1" and got["pid"] == 1
+
+
+# ------------------------------------------------------------------ approvals (ADR-0030)
+
+_TIP = "a" * 40
+
+
+@pytest.mark.parametrize(
+    ("entry", "valid"),
+    [
+        ({"by": "u", "at": "t", "tip": _TIP}, True),
+        ({"by": "u", "at": "t", "tip": "b" * 64}, True),
+        ({}, False),
+        ({"by": "u", "at": "t", "tip": _TIP, "x": "y"}, False),
+        ({"by": "u", "at": "t", "tip": "abcdef0"}, False),
+        ({"by": "u", "at": "t", "tip": "A" * 40}, False),
+        ({"by": "u", "at": "t", "tip": "a" * 41}, False),
+        ({"by": "u", "at": "t", "tip": "HEAD"}, False),
+        ({"by": "u", "at": "t", "tip": _TIP + "\n"}, False),
+        ({"by": "u", "at": "t", "tip": "refs/heads/x"}, False),
+        ({"by": 1, "at": "t", "tip": _TIP}, False),
+        ([_TIP], False),
+    ],
+)
+def test_valid_approval_and_approval_of(entry, valid):
+    assert state_mod.valid_approval(entry) is valid
+    s = {"approvals": {"db:t-1": entry}}
+    assert state_mod.approval_of(s, "db", "t-1") == (entry if valid else None)
+    assert state_mod.approval_of({"approvals": [entry]}, "db", "t-1") is None
+
+
+# ------------------------------------------------------------------ REQ-191 concurrent writers
+
+
+def _seed(st, **sections):
+    s = load_state()
+    s.update(sections)
+    save_state(s)
+
+
+def _a_add_b(s):
+    s.setdefault("approvals", {})["db:B"] = {"by": "u", "at": "t", "tip": _TIP}
+
+
+def _a_drop_a(s):
+    s["approvals"].pop("db:A")
+
+
+def _pause_set(s):
+    s.setdefault("paused", {})["p"] = {"until": "x", "cls": "quota", "detail": "d"}
+
+
+def _tickets_x(s):
+    s["tickets"]["x"] = {"v": 1}
+
+
+def _dp_set(s):
+    s["dispatch_pause"] = {"until": "x"}
+
+
+def _dp_drop(s):
+    s.pop("dispatch_pause")
+
+
+@pytest.mark.parametrize("order", ["first-second", "second-first"])
+@pytest.mark.parametrize(
+    ("seed", "mut1", "mut2", "check"),
+    [
+        (
+            {"approvals": {"db:A": {"by": "u", "at": "t", "tip": _TIP}}},
+            _a_add_b,
+            _a_drop_a,
+            lambda s: set(s["approvals"]) == {"db:B"},
+        ),
+        (
+            {},
+            _pause_set,
+            _tickets_x,
+            lambda s: "p" in s["paused"] and s["tickets"]["x"] == {"v": 1},
+        ),
+        ({}, _dp_set, _tickets_x, lambda s: s["dispatch_pause"] == {"until": "x"}),
+        (
+            {"dispatch_pause": {"until": "x"}},
+            _dp_drop,
+            _tickets_x,
+            lambda s: "dispatch_pause" not in s and s["tickets"]["x"] == {"v": 1},
+        ),
+    ],
+    ids=["req191_a", "req191_b", "req191_c_set", "req191_c_remove"],
+)
+def test_req191_concurrent_copies_keep_both(st, seed, mut1, mut2, check, order):
+    _seed(st, **seed)
+    c1, c2 = load_state(), load_state()
+    mut1(c1)
+    mut2(c2)
+    pair = [c1, c2] if order == "first-second" else [c2, c1]
+    for c in pair:
+        save_state(c)
+    assert check(json.loads((st / "state.json").read_text()))

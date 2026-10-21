@@ -708,7 +708,7 @@ def test_req133_a_every_summary_outcome_keeps_the_unit_waiting_until_approve(
     _waiting(c)
     assert c.entry["approval"] == entry
     assert _summary_dirs(c.ws) == []
-    out = c.ws.orch("approve", c.tid)
+    out = c.ws.approve_and_run(c.tid)
     assert f"{c.tid}: merged into {REPO}/develop" in out
     assert c.issue["status"] == "closed" and len(c.merge_calls) == 1
 

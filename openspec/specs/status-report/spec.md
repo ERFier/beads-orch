@@ -50,3 +50,10 @@ While `orch run` merges a ticket after an approved review, the step it reports (
 #### Scenario: Older state file
 - **WHEN** a `state.json` written by an older orch has a running marker without the merged ticket
 - **THEN** `orch status` and `orch run` read it without error
+
+### Requirement: Approvals waiting for the loop are shown
+`orch status` and `orch pending` SHALL show, next to each `ready-to-merge` ticket or epic with a recorded approval, who approved it and when, and that `orch run` merges it at its next pass.
+
+#### Scenario: Approved ticket before the next pass
+- **WHEN** the user has run `orch approve T` and `orch run` has not made a pass since
+- **THEN** `orch status` and `orch pending` list T with the approving user, the time and that the loop merges it next

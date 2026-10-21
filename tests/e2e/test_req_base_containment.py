@@ -74,7 +74,7 @@ def test_req98_c_approved_ticket_conflicting_with_the_base_runs_no_merge_gate(wo
     for m in ws.root.rglob("gate-marker"):
         m.unlink()
     before = _git(ws, "rev-parse", "develop").stdout
-    out = ws.orch("approve", tid)
+    out = ws.approve_and_run(tid)
     assert "merged into" not in out
     assert not list(ws.root.rglob("gate-marker"))  # merge gate never ran
     assert _git(ws, "rev-parse", "develop").stdout == before
@@ -103,7 +103,7 @@ def test_req98_d_nonconflicting_moved_base_runs_the_merge_gate_on_the_merged_tre
     runs.unlink()
     stale.unlink(missing_ok=True)
     _commit_on_develop(ws, "other.txt", "x\n", "Add other.txt on develop")
-    out = ws.orch("approve", tid)
+    out = ws.approve_and_run(tid)
     assert "merged into" in out, out
     assert "gate skipped" not in out
     assert runs.read_text().count("run") == 1  # the gate ran, on a tree with other.txt

@@ -73,7 +73,7 @@ def test_req145_c_a_stop_request_skips_the_step(monkeypatch, tmp_path):
     monkeypatch.setattr(loop, "_rank_triggers", lambda s, now: calls.append("rank"))
     monkeypatch.setattr(loop.pipeline, "tick", lambda *a, **k: None)
 
-    def summarize(s, stop, halt=None):
+    def summarize(s, stop, halt=None, **kw):
         calls.append("summarize")
         if stop_first[0]:
             halt()

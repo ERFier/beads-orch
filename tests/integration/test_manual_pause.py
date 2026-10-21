@@ -1,0 +1,455 @@
+"""ADR-0030 Decision 4: `orch pause <provider>` and the manual rule of handle_unavailable."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from beads_orch import kinds
+from beads_orch.state import _acquire_lock, _release_lock, clean_reason
+from tests.conftest import PROC_DEADLINE
+from tests.e2e.test_flow import _OutputWatcher, _send_interrupt, _start_orch_bg
+from tests.e2e.test_req_pause_loop import _entry, _seed
+from tests.e2e.test_req_provider_pause import (
+    QUOTA,
+    RECORD,
+    _lines,
+    _print_and_fail,
+    _setup,
+    _ticket,
+)
+from tests.e2e.test_req_provider_pause import _state as _loop_state
+
+MESSAGE = "dispatcher commands are not available inside an agent run"
+
+
+def _run(ws, *args):
+    return subprocess.run(
+        [sys.executable, "-m", "beads_orch", *args],
+        cwd=ws.sys,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+
+
+def _provider(ws):
+    r = _run(ws, "pause", "no-such-provider")
+    return re.search(r"configured providers: ([^,\n]+)", r.stdout).group(1)
+
+
+def _state(ws):
+    return ws.sys / ".orchestra" / "state.json"
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["unknown", "escape", "reason", "agent_run", "for_and_until", "bare", "both", "valid"],
+)
+def test_pause_command(workspace, monkeypatch, case):
+    ws = workspace()
+    p = _provider(ws)
+    state = _state(ws)
+    state.parent.mkdir(exist_ok=True)
+    state.write_text(json.dumps({"paused": {}}), encoding="utf-8")
+    before = state.read_bytes()
+    if case == "unknown":
+        r = _run(ws, "pause", "nope\x07x")
+        assert r.returncode == 1
+        assert "orch pause: unknown provider 'nope?x'" in r.stdout
+        assert state.read_bytes() == before
+    elif case == "escape":
+        r = _run(ws, "pause", "\x1b[2J")
+        assert r.returncode == 1
+        assert "\x1b" not in r.stdout + r.stderr and "unknown provider" in r.stdout
+        assert state.read_bytes() == before
+    elif case == "reason":
+        r = _run(ws, "pause", p, "--reason", "  a\x1b[31mb\u200bc\n ")
+        assert r.returncode == 0, r.stderr
+        entry = json.loads(state.read_text())["paused"][p]
+        assert entry["detail"] == clean_reason("a\x1b[31mb\u200bc") == "a[31mbc"
+        assert entry["until"] is None
+        assert r.stdout.strip() == f"paused {p} until orch unpause"
+    elif case == "agent_run":
+        monkeypatch.setenv("ORCH_AGENT_CONFIG", str(ws.sys / "orch.toml"))
+        r = _run(ws, "pause", p)
+        assert r.returncode == 2
+        assert MESSAGE in r.stderr
+        assert state.read_bytes() == before
+    elif case == "for_and_until":
+        r = _run(ws, "pause", p, "--for", "1h", "--until", "23:59")
+        assert r.returncode == 2
+        assert state.read_bytes() == before
+    elif case == "bare":
+        r = _run(ws, "pause")
+        assert r.returncode == 2
+        assert r.stderr.startswith("usage: ") and "pause" in r.stderr
+        assert state.read_bytes() == before
+    elif case == "both":
+        r = _run(ws, "pause", p, "--all")
+        assert r.returncode == 2
+        assert "orch pause: give a provider or --all, not both" in r.stderr
+        assert state.read_bytes() == before
+    else:
+        r = _run(ws, "pause", p, "--for", "2h")
+        assert r.returncode == 0, r.stderr
+        entry = json.loads(state.read_text())["paused"][p]
+        assert entry["cls"] == "manual"
+        assert entry["by"] and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", entry["since"])
+        assert entry["notified"] is True and entry["expired"] is False
+        end = datetime.fromisoformat(entry["until"])
+        assert timedelta(hours=1, minutes=59) < end - datetime.now(UTC) <= timedelta(hours=2)
+        assert re.fullmatch(
+            rf"paused {p} until (\d\d:\d\d|\d{{4}}-\d\d-\d\d \d\d:\d\d)\n", r.stdout
+        )
+
+
+def test_handle_unavailable_keeps_active_manual_pause(monkeypatch):
+    logs, statuses, sent = [], [], []
+    monkeypatch.setattr(kinds, "set_status", lambda db, tid, st: statuses.append((tid, st)))
+    monkeypatch.setattr(kinds, "log", logs.append)
+    monkeypatch.setattr(kinds, "notify", lambda *a, **k: sent.append(a))
+    monkeypatch.setattr(kinds, "emit", lambda *a, **k: sent.append(a))
+    until = (datetime.now(UTC) + timedelta(hours=1)).isoformat()
+    entry = {
+        "cls": "manual",
+        "until": until,
+        "detail": "mine",
+        "by": "me",
+        "since": "2026-10-21T00:00:00Z",
+        "step": 0,
+        "notified": True,
+        "expired": False,
+    }
+    s = {"paused": {"p": dict(entry)}}
+    meta = {"provider": "p", "kind": "quota", "detail": "limit\x1b[0m hit\nsecond\r\nthird"}
+    assert kinds.handle_unavailable("db", "t-1", 1, s, meta) is True
+    assert s["paused"]["p"] == entry
+    assert statuses == [("t-1", "open")] and sent == []
+    assert len(logs) == 1 and "during a manual pause" in logs[0]
+    assert "\x1b" not in logs[0] and "\n" not in logs[0] and "\r" not in logs[0]
+    assert kinds.handle_unavailable("db", "t-1", 0, s, {"provider": "p"}, has_result=True) is False
+    assert s["paused"]["p"] == entry
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ("--for", "99999d"),
+        ("--for", "100000d"),
+        ("--for", "0h"),
+        ("--for", "1.5h"),
+        ("--for", "9d"),
+        ("--until", "25:00"),
+        ("--until", "2026-02-30T10:00"),
+        ("--until", "2020-01-01T00:00"),
+        ("--until", "2099-01-01T00:00"),
+    ],
+)
+def test_req187_c_invalid_bounds_exit_1_and_leave_state(workspace, args):
+    ws = workspace()
+    p = _provider(ws)
+    state = _state(ws)
+    state.parent.mkdir(exist_ok=True)
+    state.write_text(json.dumps({"paused": {}}), encoding="utf-8")
+    before = state.read_bytes()
+    r = _run(ws, "pause", p, *args)
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert r.stderr.startswith("orch pause: ") and r.stdout == ""
+    assert state.read_bytes() == before
+
+
+SPIES = """
+from beads_orch import hooks
+
+open({marker!r}, "a").write("loaded\\n")
+
+
+def _spy(name):
+    def handler(*args, **kw):
+        with open({events!r}, "a") as f:
+            f.write(name + "\\n")
+
+    return handler
+
+
+for _name in sorted(hooks.EVENTS):
+    hooks.on(_name)(_spy(_name))
+"""
+
+
+@pytest.mark.parametrize("agent_run", [True, False])
+def test_req187_a_f_refusal_loads_no_plugin_and_pause_emits_nothing(
+    workspace, tmp_path, monkeypatch, agent_run
+):
+    marker, events = tmp_path / "marker", tmp_path / "events"
+    ws = workspace(plugin_files=["plugins/spy.py"])
+    (ws.sys / "plugins").mkdir()
+    spy = SPIES.format(marker=str(marker), events=str(events))
+    (ws.sys / "plugins" / "spy.py").write_text(spy, encoding="utf-8")
+    p = _provider(ws)
+    marker.unlink(missing_ok=True)
+    events.unlink(missing_ok=True)
+    state = _state(ws)
+    state.parent.mkdir(exist_ok=True)
+    state.write_text(json.dumps({"paused": {}}), encoding="utf-8")
+    before = state.read_bytes()
+    if agent_run:
+        monkeypatch.setenv("ORCH_AGENT_CONFIG", str(ws.sys / "orch.toml"))
+    r = _run(ws, "pause", p, "--for", "1h")
+    if agent_run:
+        assert r.returncode == 2 and MESSAGE in r.stderr
+        assert not marker.exists() and state.read_bytes() == before
+    else:
+        assert r.returncode == 0, r.stderr
+        assert marker.exists(), "the plugin was not loaded, so the spies prove nothing"
+        assert json.loads(state.read_text())["paused"][p]["cls"] == "manual"
+    assert not events.exists()
+
+
+# a manual pause created while a run of that provider is in flight, which then ends on a limit line
+INFLIGHT = """
+from beads_orch import kinds
+
+ENTRY = {entry!r}
+_real = kinds.run_agent
+
+
+def run_agent(*args, **kw):
+    out = _real(*args, **kw)
+    kw["s"]["paused"] = {{"anthropic": dict(ENTRY)}}
+    return out
+
+
+kinds.run_agent = run_agent
+"""
+RECORD_ALL = """
+import json
+from beads_orch import hooks
+
+
+def _rec(name):
+    def handler(*args, **kw):
+        with open({calls!r}, "a") as f:
+            f.write(json.dumps({{"event": name, **kw}}) + "\\n")
+
+    return handler
+
+
+for _n in ("provider_paused", "provider_resumed", "notify"):
+    hooks.on(_n)(_rec(_n))
+"""
+RESUMED_BOOM = """
+from beads_orch import hooks
+
+
+@hooks.on("provider_resumed")
+def boom(*args, **kw):
+    raise RuntimeError("resumed boom")
+"""
+
+
+def test_req188_b_limit_line_during_manual_pause_changes_nothing(workspace, tmp_path):
+    calls = tmp_path / "calls.jsonl"
+    entry = _entry(120, cls="manual", detail="mine", by="me", since="2026-10-21T00:00:00Z")
+    plugin = INFLIGHT.format(entry=entry) + RECORD_ALL.format(calls=str(calls))
+    ws, hook, _ = _setup(workspace, tmp_path, plugin=plugin, body=_print_and_fail(QUOTA))
+    tid = _ticket(ws, hook)
+    out = ws.orch("run", "--max", "1")
+    assert f"{tid}: quota anthropic during a manual pause" in out
+    state = _loop_state(ws)
+    assert state["paused"] == {"anthropic": entry}
+    attempts = [v.get("attempts", 0) for v in state["tickets"].values()]
+    assert attempts == [0] or attempts == []
+    issue = ws.issues("csaf-toolkit")[tid]
+    assert issue["status"] == "open" and "needs-human" not in issue["labels"]
+    assert _lines(calls) == []
+
+
+def test_req188_b_expired_manual_entry_is_replaced_by_the_limit(workspace, tmp_path):
+    ws, hook, _ = _setup(workspace, tmp_path, body=_print_and_fail(QUOTA))
+    tid = _ticket(ws, hook)
+    _seed(ws, {"anthropic": _entry(-5, cls="manual", detail="mine")})
+    out = ws.orch("run", "--max", "1")
+    assert f"{tid}: quota anthropic until " in out and "manual pause" not in out
+    entry = _loop_state(ws)["paused"]["anthropic"]
+    assert entry["cls"] == "quota" and entry["detail"] == QUOTA
+
+
+def test_req188_d_manual_expiry_emits_resumed_and_a_raising_handler_is_survived(
+    workspace, tmp_path
+):
+    calls = tmp_path / "calls.jsonl"
+    plugin = RECORD_ALL.format(calls=str(calls)) + RESUMED_BOOM
+    ws, hook, dump = _setup(workspace, tmp_path, plugin=plugin)
+    tid = _ticket(ws, hook)
+    _seed(ws, {"anthropic": _entry(-5, cls="manual", detail="mine")})
+    out = ws.orch("run", "--once")
+    assert "anthropic available again" in out and "resumed boom" in out
+    assert [c for c in _lines(calls) if c["event"] == "provider_resumed"] == [
+        {"event": "provider_resumed", "provider": "anthropic", "cls": "manual"}
+    ]
+    assert tid in [r["ticket"] for r in _lines(dump)]
+
+
+def _toolkit_ticket(ws, title, hook):
+    return ws.bd(
+        "csaf-toolkit", "create", title, "-t", "task", "-l", "role:impl-simple", "-d",
+        f"TEST: true\nFAKE_HOOK: {hook}", "-p", "1",
+    )["id"]  # fmt: skip
+
+
+def test_dispatch_pause_holds_starts_but_merges_continue(workspace, tmp_path):
+    ws = workspace()
+    toml = ws.sys / "orch.toml"
+    head, sep, rest = toml.read_text(encoding="utf-8").partition("[repos.csaf-toolkit]\n")
+    rest = re.sub(r"require_approval = .*\n", "require_approval = true\n", rest, count=1)
+    toml.write_text(head + sep + rest, encoding="utf-8")
+    dump = tmp_path / "dump.jsonl"
+    hook = tmp_path / "hook.py"
+    hook.write_text(RECORD.format(dump=str(dump)), encoding="utf-8")
+    first = _toolkit_ticket(ws, "Approved", hook)
+    ws.orch("run", "--once")
+    assert "ready-to-merge" in ws.issues("csaf-toolkit")[first]["labels"]
+    second = _toolkit_ticket(ws, "Waiting", hook)
+    r = _run(ws, "pause", "--all", "--reason", "maintenance")
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.strip() == "dispatch paused until orch unpause"
+    ws.orch("approve", first)
+    ran = len(_lines(dump))
+    p = _start_orch_bg(ws, "run")
+    out = _OutputWatcher(p)
+    try:
+        out.wait_for(f"{first}: merged into csaf-toolkit/")
+        out.wait_for("dispatch paused by")
+        time.sleep(3)  # several passes at poll_s = 1
+        issues = ws.issues("csaf-toolkit")
+        assert issues[first]["status"] == "closed" and issues[second]["status"] == "open"
+        assert len(_lines(dump)) == ran
+        lock = _state(ws).with_name("state.lock")  # the loop's save must not interleave
+        fd = _acquire_lock(lock)
+        try:
+            state = json.loads(_state(ws).read_text(encoding="utf-8"))
+            state.pop("dispatch_pause")  # what `orch unpause` does (task 4.3)
+            tmp = _state(ws).with_suffix(".tmp")
+            tmp.write_text(json.dumps(state), encoding="utf-8")
+            os.replace(tmp, _state(ws))
+        finally:
+            _release_lock(lock, fd)
+        out.wait_for("dispatch resumed")
+        deadline = time.monotonic() + PROC_DEADLINE
+        while second not in [r["ticket"] for r in _lines(dump)]:
+            assert time.monotonic() < deadline, out.text()
+            time.sleep(0.2)
+    finally:
+        _send_interrupt(p)
+        p.wait(timeout=PROC_DEADLINE)
+    text = out.text()
+    assert text.count("dispatch paused by") == 1 and ": maintenance" in text
+    assert text.count("dispatch resumed") == 1
+
+
+def _hold(**kw):
+    since = datetime.now(UTC).replace(microsecond=0).isoformat()
+    return {"by": "me", "since": since, "until": None, "reason": "why"} | kw
+
+
+def _past():
+    return (datetime.now(UTC) - timedelta(minutes=5)).isoformat()
+
+
+_HELD = "held"
+_STARTS = "starts"
+_NAIVE = "2026-10-21T10:00:00"
+
+
+@pytest.mark.parametrize(
+    ("field", "outcome"),
+    [
+        (_hold(), _HELD),
+        (_hold(until=_past()), _STARTS),
+        ("x", _STARTS),
+        ([], _STARTS),
+        (_hold(by=1), _STARTS),
+        (_hold(reason=None), _STARTS),
+        (_hold(since="garbage"), _STARTS),
+        (_hold(since=_NAIVE), _STARTS),
+        (_hold(until="garbage"), _STARTS),
+        (_hold(until=_NAIVE), _STARTS),
+        (_hold(until=5), _STARTS),
+        (_hold(until="9999-12-31T00:00:00+00:00"), _STARTS),
+    ],
+    ids=[
+        "active",
+        "expired",
+        "str",
+        "list",
+        "by-int",
+        "reason-none",
+        "since-garbage",
+        "since-naive",
+        "until-garbage",
+        "until-naive",
+        "until-number",
+        "until-horizon",
+    ],
+)
+def test_req189_a_c_d_hold_stops_every_start_and_malformed_or_expired_holds_nothing(
+    workspace, tmp_path, field, outcome
+):
+    ws = workspace()
+    dump = tmp_path / "dump.jsonl"
+    hook = tmp_path / "hook.py"
+    hook.write_text(RECORD.format(dump=str(dump)), encoding="utf-8")
+    ready = _toolkit_ticket(ws, "Ready", hook)
+    ws.bd(
+        "sys", "create", "WP", "-t", "feature", "-l", "role:delegate,repo:csaf-toolkit", "-d", "x"
+    )
+    state = _state(ws)
+    state.parent.mkdir(exist_ok=True)
+    state.write_text(json.dumps({"dispatch_pause": field}), encoding="utf-8")
+    out = ws.orch("run", "--once")
+    epics = [x for x in ws.issues("csaf-toolkit").values() if x["issue_type"] == "epic"]
+    started = ready in [r["ticket"] for r in _lines(dump)]
+    if outcome == _HELD:
+        assert out.count("dispatch paused by me until orch unpause: why") == 1
+        assert not started and epics == []
+        assert ws.issues("csaf-toolkit")[ready]["status"] == "open"
+    else:
+        assert "dispatch paused" not in out
+        assert started, out
+        assert len(epics) == 1, "the agentless delegate ticket starts when nothing holds"
+        if field == _hold(until=_past()):
+            assert "dispatch resumed" not in out
+        else:
+            assert out.count("state: malformed dispatch_pause; treated as absent") <= 1
+    # the loop never writes or removes the field (REQ-189 (d))
+    assert json.loads(state.read_text(encoding="utf-8"))["dispatch_pause"] == field
+
+
+def test_req189_f_reason_with_escape_and_newline_is_one_clean_line_in_log_and_status(workspace):
+    ws = workspace()
+    state = _state(ws)
+    state.parent.mkdir(exist_ok=True)
+    field = _hold(by="b\x1b[2Jy", reason="a\x1b[31mb\nFORGED: dispatch resumed\r")
+    state.write_text(json.dumps({"dispatch_pause": field}), encoding="utf-8")
+    out = ws.orch("run", "--once")
+    lines = [x for x in out.splitlines() if "dispatch paused by" in x]
+    assert len(lines) == 1
+    assert lines[0].endswith("by b?[2Jy until orch unpause: a[31mbFORGED: dispatch resumed")
+    assert "\x1b" not in out and "\r" not in out
+    assert "dispatch resumed" not in out.replace("FORGED: dispatch resumed", "")
+    status = ws.orch("status")
+    hold = [x for x in status.splitlines() if x.startswith("Dispatch paused by")]
+    assert hold == [
+        f"Dispatch paused by b?[2Jy since {field['since']} until orch unpause: "
+        "a[31mbFORGED: dispatch resumed"
+    ]
+    assert "\x1b" not in status and "\r" not in status

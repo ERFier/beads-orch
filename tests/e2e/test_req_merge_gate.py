@@ -65,13 +65,15 @@ def test_req31_a_trivial_test_line_does_not_pass_merge_gate(workspace):
     assert "ready-to-merge" in _labels(ws, tid)
     assert _state_ticket(ws, "csaf-toolkit", tid)["attempts"] == 0
     before = _develop(ws)
-    out = ws.orch("approve", tid)
+    out = ws.approve_and_run(tid)
     assert "merged into" not in out
     i = ws.issues("csaf-toolkit")[tid]
     assert i["status"] == "open"
     assert "ready-to-merge" not in i["labels"]
-    assert "needs-human" not in i["labels"]
+    assert f"{tid}: approval removed, sent back" in out
     assert _develop(ws) == before
+    # the same loop pass starts the sent-back ticket again, so only the send-back is asserted
+    assert _state_ticket(ws, "csaf-toolkit", tid)["sendbacks"] == 1
     findings = _state_ticket(ws, "csaf-toolkit", tid)["findings"]
     assert "Acceptance gate failed (false)" in findings
 
@@ -95,7 +97,7 @@ def test_req31_b_empty_test_command_falls_back_to_test_line(workspace, tmp_path)
         check=True,
     )
     before = _develop(ws)
-    out = ws.orch("approve", tid)
+    out = ws.approve_and_run(tid)
     assert "merged into" in out
     assert len(runs.read_text(encoding="utf-8").splitlines()) == 2, (
         "merge gate did not run the TEST: line"
@@ -111,7 +113,7 @@ def test_req31_c_both_empty_merges(workspace):
     ws.orch("run", "--once")
     assert "ready-to-merge" in _labels(ws, tid)
     before = _develop(ws)
-    out = ws.orch("approve", tid)
+    out = ws.approve_and_run(tid)
     assert "merged into" in out
     assert _develop(ws) != before
     assert ws.issues("csaf-toolkit")[tid]["status"] == "closed"
@@ -126,7 +128,7 @@ def test_req31_d_attempt_gate_runs_test_line_not_test_command(workspace):
     assert "ready-to-merge" in _labels(ws, tid)
     assert _state_ticket(ws, "csaf-toolkit", tid)["attempts"] == 0
     _clear(ws, "attempt-marker")
-    ws.orch("approve", tid)
+    ws.approve_and_run(tid)
     assert not _markers(ws, "attempt-marker"), "merge gate ran the TEST: line"
 
 
@@ -137,7 +139,7 @@ def test_req31_narrowed_test_line_does_not_hide_failure_outside_selection(worksp
     ws.orch("run", "--once")
     assert "ready-to-merge" in _labels(ws, tid)
     before = _develop(ws)
-    out = ws.orch("approve", tid)
+    out = ws.approve_and_run(tid)
     assert "merged into" not in out
     assert ws.issues("csaf-toolkit")[tid]["status"] == "open"
     assert _develop(ws) == before
@@ -152,7 +154,7 @@ def test_req30_c_gate_setup_failure_at_approve_holds_ticket(workspace):
     findings_before = (_state_ticket(ws, "csaf-toolkit", tid) or {}).get("findings")
     _set_keys(ws, 'test_command = "true"\ngate_setup = "false"')
     before = _develop(ws)
-    out = ws.orch("approve", tid)
+    out = ws.approve_and_run(tid)
     assert "merged into" not in out
     labels = _labels(ws, tid)
     assert "ready-to-merge" in labels and "needs-human" in labels

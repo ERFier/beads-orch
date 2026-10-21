@@ -35,7 +35,7 @@ def test_req96_a_flow_merge_finding_has_tail_not_head(workspace):
     tid = _ticket(ws, "true")
     ws.orch("run", "--once")
     _set_keys(ws, "", timeout=10)
-    ws.orch("approve", tid)
+    ws.approve_and_run(tid)
     f = _state(ws, tid)["findings"]
     assert HEAD in f and cmd in f and "after 10 s" in f
     assert END_OUT in f and START_OUT not in f
@@ -64,7 +64,7 @@ def test_req96_e_merge_timeout_is_a_send_back_finding(workspace):
     ws.orch("run", "--once")
     assert "ready-to-merge" in ws.issues("csaf-toolkit")[tid]["labels"]
     _set_keys(ws, "", timeout=10)
-    ws.orch("approve", tid)
+    ws.approve_and_run(tid)
     st = _state(ws, tid)
     assert _failure_text(st).startswith("After merging develop: " + HEAD)
     assert ws.issues("csaf-toolkit")[tid]["status"] != "closed"

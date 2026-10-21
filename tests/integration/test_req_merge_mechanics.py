@@ -476,7 +476,7 @@ def test_req10a_flow_main_on_docs_branch_with_all_kinds_of_changes(workspace):
     (tk / "untracked.txt").write_text("untracked\n")
     g(tk, "status", "--porcelain")
     before = snapshot(tk)
-    out = ws.orch("approve", tid)
+    out = ws.approve_and_run(tid)
     assert "merged" in out.lower()
     i = ws.issues("csaf-toolkit")[tid]
     assert i["status"] == "closed"
@@ -498,7 +498,7 @@ def test_req10b_flow_dirty_develop_holds_then_fast_forwards(workspace):
     g(tk, "status", "--porcelain")
     before = snapshot(tk)
 
-    out = ws.orch("approve", tid)
+    out = ws.approve_and_run(tid)
     assert "merged into" not in out
     labels = ws.issues("csaf-toolkit")[tid]["labels"]
     assert "ready-to-merge" in labels and "needs-human" in labels
@@ -511,7 +511,7 @@ def test_req10b_flow_dirty_develop_holds_then_fast_forwards(workspace):
     assert snapshot(tk) == before
 
     g(tk, "checkout", "--", "README")
-    out = ws.orch("approve", tid)
+    out = ws.approve_and_run(tid)
     assert "merged" in out.lower()
     i = ws.issues("csaf-toolkit")[tid]
     assert i["status"] == "closed"
@@ -535,7 +535,7 @@ def test_req10d_flow_gate_that_cannot_start_holds(workspace):
     )
     develop = g(tk, "rev-parse", "develop")
     st_before = _state_ticket(ws, "csaf-toolkit", tid) or {}
-    ws.orch("approve", tid)
+    ws.approve_and_run(tid)
     labels = ws.issues("csaf-toolkit")[tid]["labels"]
     assert "ready-to-merge" in labels and "needs-human" in labels
     assert ws.issues("csaf-toolkit")[tid]["status"] not in ("open", "closed")
