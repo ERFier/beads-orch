@@ -455,6 +455,14 @@ def test_templates_offer_integration_branches(tmp_path, monkeypatch, workspace):
     _run_init(monkeypatch, tmp_path, workspace=workspace)
     path = tmp_path / "orch.toml"
     text = path.read_text(encoding="utf-8")
+    assert (
+        "# require_approval: true = stop at ready-to-merge until `orch approve` records an approval; "
+        "`orch run` then merges it; false = merge after review;"
+    ) in text
+    assert (
+        "# integration_branches: true = one feature/<change> branch per planned change, "
+        "merged once by `orch run` after `orch approve <epic>` (default false)"
+    ) in text
     assert "# integration_branches = false" in text
     assert "# test_budget_s = 30" in text
     assert "# test_budget_e2e = 5" in text
