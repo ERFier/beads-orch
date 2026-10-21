@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import csv
+import getpass
 import io
 import json
 import os
@@ -41,6 +42,7 @@ from .beads import (
     find_db,
     has_label,
     issue,
+    label_rm,
     labels,
     one,
     open_descendants,
@@ -51,7 +53,6 @@ from .config import (
     C,
     ConfigError,
     all_dbs,
-    base_of,
     find_config,
     is_system_level,
     key,
@@ -63,16 +64,15 @@ from .config import (
 from .flow import check_change_name, one_line
 from .gitops import (
     _ID_OK,  # the ticket id rule of ADR-0021 Decision 4 (REQ-107 (a))
-    change_epic,
-    do_merge,
+    approval_branch,
+    approval_tip,
     integration_branch,
     paths_text,
-    route_merge_failure,
-    ticket_base,
 )
 from .hooks import load_plugins
 from .notify import notify
 from .state import (
+    approval_of,
     load_state,
     pause_entries,
     q_all,
@@ -343,29 +343,46 @@ def cmd_pending(a):
 
 
 def cmd_approve(a):
-    from . import preflight
-
-    preflight.shell_check(C)
     s = load_state()
+    approved: list[str] = []
+    held: list[tuple[str, str]] = []
+    stored = False
     for tid in a.ids:
         db = find_db(tid, s)
         i = issue(db, tid) if db else {}
-        if "ready-to-merge" not in labels(i):
+        lb = labels(i)
+        if "ready-to-merge" not in lb:
             print(f"{tid}: not ready to merge, skipped.")
             continue
-        target = base_of(db) if change_epic(db, tid, s) else ticket_base(db, i, s)
-        ok, why, kind = do_merge(db, tid, s, target)
-        if ok:
-            print(f"{tid}: merged into {db}/{target}. Push when you are ready.")
-        else:
-            outcome = route_merge_failure(db, i, s, why, kind)
-            if outcome == "waiting":
-                print(f"{tid}: merge waits ({kind}): {why}. Run orch approve {tid} again.")
-            elif outcome == "held":
-                print(f"{tid}: merge blocked ({kind}), held for human:\n{why}")
-            else:
-                print(f"{tid}: not merged, sent back to the implementer:\n{why}")
-    save_state(s)
+        tip = approval_tip(db, tid, i, s)
+        if tip is None:
+            branch = one_line(approval_branch(db, tid, i, s), 200)
+            print(f"{tid}: cannot read the tip of {branch}, skipped.")
+            continue
+        old = approval_of(s, db, tid)
+        if old and old["tip"] == tip:
+            by, at = one_line(old["by"], 64), one_line(old["at"], 64)
+            print(f"{tid}: already approved by {by} at {at}; orch run merges it at its next pass.")
+            continue
+        try:
+            by = one_line(getpass.getuser(), 64) or "unknown"
+        except Exception:  # noqa: BLE001 - any failure of the user lookup means unknown
+            by = "unknown"
+        s.setdefault("approvals", {})[key(db, tid)] = {
+            "by": by,
+            "at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "tip": tip,
+        }
+        stored = True
+        approved.append(tid)
+        if "needs-human" in lb:
+            held.append((db, tid))
+    if stored:
+        save_state(s)
+    for db, tid in held:
+        label_rm(db, tid, "needs-human")
+    for tid in approved:
+        print(f"{tid}: approved; orch run merges it at its next pass.")
 
 
 def cmd_notify(a):

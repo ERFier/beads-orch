@@ -309,3 +309,30 @@ def test_running_marker_without_step_loads(st):
     got = load_state()["running"]
     assert got["step"] == "merge" and got["merging"] == "a-1"
     assert got["tid"] == "a-1" and got["pid"] == 1
+
+
+# ------------------------------------------------------------------ approvals (ADR-0030)
+
+_TIP = "a" * 40
+
+
+@pytest.mark.parametrize(
+    ("entry", "valid"),
+    [
+        ({"by": "u", "at": "t", "tip": _TIP}, True),
+        ({"by": "u", "at": "t", "tip": "b" * 64}, True),
+        ({}, False),
+        ({"by": "u", "at": "t", "tip": _TIP, "x": "y"}, False),
+        ({"by": "u", "at": "t", "tip": "abcdef0"}, False),
+        ({"by": "u", "at": "t", "tip": "A" * 40}, False),
+        ({"by": "u", "at": "t", "tip": "a" * 41}, False),
+        ({"by": "u", "at": "t", "tip": "HEAD"}, False),
+        ({"by": 1, "at": "t", "tip": _TIP}, False),
+        ([_TIP], False),
+    ],
+)
+def test_valid_approval_and_approval_of(entry, valid):
+    assert state_mod.valid_approval(entry) is valid
+    s = {"approvals": {"db:t-1": entry}}
+    assert state_mod.approval_of(s, "db", "t-1") == (entry if valid else None)
+    assert state_mod.approval_of({"approvals": [entry]}, "db", "t-1") is None
