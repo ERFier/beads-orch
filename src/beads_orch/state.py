@@ -6,6 +6,7 @@ import contextlib
 import copy
 import json
 import os
+import re
 import subprocess
 import time
 from collections.abc import Iterator
@@ -28,7 +29,10 @@ _DICT_SECTIONS = (
     "candidates",
     "pipeline",
     "pipeline_requests",
+    "approvals",
 )
+
+OID_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 
 PAUSE_STEPS_MAX = 3
 PAUSE_HORIZON = timedelta(days=8, hours=1)
@@ -39,6 +43,22 @@ def _section(d, name: str) -> dict:
     """The dict section `name` of `d`, or {} when it is missing or not a dict."""
     sec = d.get(name) if isinstance(d, dict) else None
     return sec if isinstance(sec, dict) else {}
+
+
+def valid_approval(e: object) -> bool:
+    """A dict with exactly the str keys by, at, tip and tip matching OID_RE."""
+    return (
+        isinstance(e, dict)
+        and set(e) == {"by", "at", "tip"}
+        and all(isinstance(v, str) for v in e.values())
+        and OID_RE.fullmatch(e["tip"]) is not None
+    )
+
+
+def approval_of(s: dict, db: str, tid: str) -> dict | None:
+    """The valid `approvals` entry of db:tid, else None; never raises."""
+    e = _section(s, "approvals").get(key(db, tid))
+    return e if valid_approval(e) else None
 
 
 def pause_entries(s, now: datetime) -> dict[str, dict]:

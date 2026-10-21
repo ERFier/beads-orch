@@ -37,11 +37,11 @@ from .beads import (
     set_role,
     set_status,
 )
-from .config import C, _bad_chars, all_dbs, base_of, is_system_level, repo_path, root_of
+from .config import C, _bad_chars, all_dbs, base_of, is_system_level, key, repo_path, root_of
 from .failures import classify_gate
 from .hooks import emit
 from .notify import notify
-from .state import tstate
+from .state import OID_RE, tstate
 from .util import git, log, sh
 
 RESULT_NAME = ".orch-result.json"  # always in the agent's working directory
@@ -1594,6 +1594,22 @@ def change_epic(db: str, tid: str, s: dict) -> tuple[str, dict] | None:
         if rec.get("epic") == tid and rec.get("change_merge") == "pending":
             return k, rec
     return None
+
+
+def approval_branch(db: str, tid: str, i: dict, s: dict) -> str:
+    """The integration branch of a change epic, else the ticket's branch; read-only."""
+    ce = change_epic(db, tid, s)
+    if ce:
+        return ce[1].get("integration_branch") or integration_branch(ce[0])
+    rec = (s.get("tickets") or {}).get(key(db, tid))
+    branch = rec.get("branch") if isinstance(rec, dict) else None
+    return branch if isinstance(branch, str) and branch else branch_name(i)
+
+
+def approval_tip(db: str, tid: str, i: dict, s: dict) -> str | None:
+    """The commit id of the approval branch when it is a full object id, else None."""
+    tip = _head(str(ref_dir(db)), f"refs/heads/{approval_branch(db, tid, i, s)}^{{commit}}")
+    return tip if OID_RE.fullmatch(tip) else None
 
 
 def movable(db: str, target: str, s: dict) -> bool:
