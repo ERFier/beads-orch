@@ -322,7 +322,7 @@ def test_epic_stays_open_while_a_late_ticket_appears_after_the_archive(
     epic = planned_epic(ws)
     for _ in range(12):  # run until the archive ticket exists
         ws.orch("run", "--once")
-        ws.approve_all()
+        ws.approve_all(merge=True)
         if archives(ws):
             break
     assert archives(ws)
@@ -330,7 +330,7 @@ def test_epic_stays_open_while_a_late_ticket_appears_after_the_archive(
     monkeypatch.setenv("FAKE_BD_LOG", str(log))
     for _ in range(6):
         ws.orch("run", "--once")
-        ws.approve_all()
+        ws.approve_all(merge=True)
     assert archives(ws)[0]["status"] == "closed"
     rec = plan_state_record(ws)
     assert not rec.get("done") and ws.issues("csaf-toolkit")[epic]["status"] != "closed"
@@ -351,7 +351,7 @@ def test_wait_is_logged_once_per_descendant_set(workspace):
     out = ""
     for _ in range(8):  # the work merges, then the folder waits over several passes
         out += ws.orch("run", "--once")
-        ws.approve_all()
+        ws.approve_all(merge=True)
     assert out.count("waiting for open tickets below") == 1
 
 
