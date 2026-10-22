@@ -111,6 +111,10 @@ def test_prompts_free_text_on_stdin(tmp_path, prompt):
         m = CALL.search(line)
         if not m:
             continue
+        if line.startswith(
+            "- If the ticket, a finding or the `TEST:` command needs a tool or package "
+        ):
+            continue
         calls += 1
         for opt in FREE_TEXT_OPTIONS:
             assert opt not in line[m.start() :], (prompt.name, opt)
@@ -195,6 +199,44 @@ def test_worker_and_tester_carry_the_base_merge_rule(tmp_path, name):
     assert rendered.count(MERGE_RULE) == 1
     assert "## Run rules\n" + MERGE_RULE in rendered
     assert _raw(next(p for p in PROMPTS if p.name == name)).splitlines()[0] == FIRST_LINES[name]
+
+
+@pytest.mark.parametrize("name", ["worker.md", "tester.md"])
+def test_worker_and_tester_run_only_their_ticket_tests_and_ask_for_missing_tools(tmp_path, name):
+    rendered = _render_in_process(tmp_path, name)
+    raw = _raw(next(p for p in PROMPTS if p.name == name))
+    missing_tool_rules = (
+        "- Never install into or change packages, venvs or tools outside your worktree.\n"
+        "- If the ticket, a finding or the `TEST:` command needs a tool or package your "
+        "environment lacks, ask the human (`orch-agent ask --blocks x-1 --answerer human`) "
+        "and stop. Installing packages, creating a virtual environment or downloading from a "
+        "package index is never the way out.\n"
+    )
+    assert rendered.count(missing_tool_rules) == 1
+    assert "the dispatcher runs its gate after you" in rendered
+    assert (
+        "Do not run the whole test suite or the repo's full gate" in rendered
+        if name == "worker.md"
+        else "never the whole test suite or the repo's full gate" in rendered
+    )
+    assert raw.splitlines()[0] == FIRST_LINES[name]
+    if name == "worker.md":
+        assert (
+            "If the ticket has no `TEST:` line, run no test suite, only the checks the ticket names."
+            in rendered
+        )
+        assert "run the command from the `TEST:` line yourself" not in rendered
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [p for p in PROMPTS if p.name not in {"worker.md", "tester.md"}],
+    ids=lambda p: p.name,
+)
+def test_other_prompts_do_not_carry_the_missing_tool_rule(prompt):
+    raw = _raw(prompt)
+    assert "is never the way out" not in raw
+    assert "tool or package your environment lacks" not in raw
 
 
 @pytest.mark.parametrize("name", ["worker.md", "tester.md", "proposer.md"])
