@@ -40,7 +40,7 @@ def _open_regular(path: Path) -> BinaryIO | None:
         )
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             return None
-        # Callers buffer this raw stream through _LimitedReader to bound read-ahead.
+        # Callers read through the bounded reader so read-ahead stays capped.
         stream = os.fdopen(fd, "rb", buffering=0)
         fd = None  # ownership transferred to stream
         return stream
@@ -73,6 +73,16 @@ class _LimitedReader(io.RawIOBase):
         self.remaining -= size
         return size
 
+    def readline(self, size: int = -1) -> bytes:
+        if size < 0:
+            size = self.remaining
+        size = min(size, self.remaining)
+        line = self.stream.readline(size)
+        if not line and size:
+            line = self.stream.read(size)
+        self.remaining -= len(line)
+        return line
+
 
 def read_jsonl(path: Path, max_bytes: int = 50 * 2**20, max_line: int = 2**20) -> Iterator[dict]:
     """Yield dictionary records from bounded, untrusted JSONL; unreadable data is skipped."""
@@ -82,11 +92,12 @@ def read_jsonl(path: Path, max_bytes: int = 50 * 2**20, max_line: int = 2**20) -
         stream = _open_regular(path)
         if stream is None:
             return
-        with stream, io.BufferedReader(_LimitedReader(stream, max_bytes), 65536) as buffered:
+        limited = _LimitedReader(stream, max_bytes)
+        with stream:
             remaining = max_bytes
             discarding = False
             while remaining > 0:
-                line = buffered.readline(min(max_line + 1, remaining))
+                line = limited.readline(min(max_line + 1, remaining))
                 remaining -= len(line)
                 if not line:
                     break
