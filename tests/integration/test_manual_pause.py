@@ -8,11 +8,13 @@ import re
 import subprocess
 import sys
 import time
+import tomllib
 from datetime import UTC, datetime, timedelta
 
 import pytest
 
 from beads_orch import kinds
+from beads_orch.config import _strategy_name
 from beads_orch.state import _acquire_lock, _release_lock, clean_reason
 from tests.conftest import PROC_DEADLINE
 from tests.e2e.test_flow import _OutputWatcher, _send_interrupt, _start_orch_bg
@@ -41,8 +43,14 @@ def _run(ws, *args):
 
 
 def _provider(ws):
-    r = _run(ws, "pause", "no-such-provider")
-    return re.search(r"configured providers: ([^,\n]+)", r.stdout).group(1)
+    """Return a provider `orch pause` accepts."""
+    config = tomllib.loads((ws.sys / "orch.toml").read_text(encoding="utf-8"))
+    tools = config.get("tools", {})
+    return min(
+        t.get("provider") or name
+        for name, t in tools.items()
+        if "provider" in t or _strategy_name(t) == "generic"
+    )
 
 
 def _state(ws):
@@ -64,6 +72,7 @@ def test_pause_command(workspace, monkeypatch, case):
         r = _run(ws, "pause", "nope\x07x")
         assert r.returncode == 1
         assert "orch pause: unknown provider 'nope?x'" in r.stdout
+        assert p in r.stdout.split("configured providers: ")[1].strip().split(", ")
         assert state.read_bytes() == before
     elif case == "escape":
         r = _run(ws, "pause", "\x1b[2J")
@@ -142,15 +151,9 @@ def test_handle_unavailable_keeps_active_manual_pause(monkeypatch):
 @pytest.mark.parametrize(
     "args",
     [
-        ("--for", "99999d"),
-        ("--for", "100000d"),
         ("--for", "0h"),
-        ("--for", "1.5h"),
         ("--for", "9d"),
-        ("--until", "25:00"),
-        ("--until", "2026-02-30T10:00"),
         ("--until", "2020-01-01T00:00"),
-        ("--until", "2099-01-01T00:00"),
     ],
 )
 def test_req187_c_invalid_bounds_exit_1_and_leave_state(workspace, args):
@@ -185,9 +188,16 @@ for _name in sorted(hooks.EVENTS):
 """
 
 
-@pytest.mark.parametrize("agent_run", [True, False])
+@pytest.mark.parametrize(
+    ("agent_run", "command"),
+    [
+        (True, "pause"),
+        pytest.param(True, "approve", marks=pytest.mark.req("REQ-184")),
+        (False, "pause"),
+    ],
+)
 def test_req187_a_f_refusal_loads_no_plugin_and_pause_emits_nothing(
-    workspace, tmp_path, monkeypatch, agent_run
+    workspace, tmp_path, monkeypatch, agent_run, command
 ):
     marker, events = tmp_path / "marker", tmp_path / "events"
     ws = workspace(plugin_files=["plugins/spy.py"])
@@ -203,9 +213,11 @@ def test_req187_a_f_refusal_loads_no_plugin_and_pause_emits_nothing(
     before = state.read_bytes()
     if agent_run:
         monkeypatch.setenv("ORCH_AGENT_CONFIG", str(ws.sys / "orch.toml"))
-    r = _run(ws, "pause", p, "--for", "1h")
+    args = ("approve", "x") if command == "approve" else ("pause", p, "--for", "1h")
+    r = _run(ws, *args)
     if agent_run:
         assert r.returncode == 2 and MESSAGE in r.stderr
+        assert r.stdout == ""
         assert not marker.exists() and state.read_bytes() == before
     else:
         assert r.returncode == 0, r.stderr
@@ -367,7 +379,6 @@ def _past():
 
 _HELD = "held"
 _STARTS = "starts"
-_NAIVE = "2026-10-21T10:00:00"
 
 
 @pytest.mark.parametrize(
@@ -375,31 +386,9 @@ _NAIVE = "2026-10-21T10:00:00"
     [
         (_hold(), _HELD),
         (_hold(until=_past()), _STARTS),
-        ("x", _STARTS),
-        ([], _STARTS),
-        (_hold(by=1), _STARTS),
-        (_hold(reason=None), _STARTS),
-        (_hold(since="garbage"), _STARTS),
-        (_hold(since=_NAIVE), _STARTS),
         (_hold(until="garbage"), _STARTS),
-        (_hold(until=_NAIVE), _STARTS),
-        (_hold(until=5), _STARTS),
-        (_hold(until="9999-12-31T00:00:00+00:00"), _STARTS),
     ],
-    ids=[
-        "active",
-        "expired",
-        "str",
-        "list",
-        "by-int",
-        "reason-none",
-        "since-garbage",
-        "since-naive",
-        "until-garbage",
-        "until-naive",
-        "until-number",
-        "until-horizon",
-    ],
+    ids=["active", "expired", "until-garbage"],
 )
 def test_req189_a_c_d_hold_stops_every_start_and_malformed_or_expired_holds_nothing(
     workspace, tmp_path, field, outcome

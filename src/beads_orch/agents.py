@@ -154,11 +154,19 @@ def render(rc, db, refs=(), **kw):
 
 def ticket_context(db, i, st):
     parts = [f"# Ticket {i['id']}: {i.get('title', '')}\n\n{i.get('description', '')}"]
-    answered = [q for q in q_all() if q["db"] == db and q["blocks"] == i["id"] and q.get("answer")]
+    answered = sorted(
+        (q for q in q_all() if q["db"] == db and q["blocks"] == i["id"] and q.get("answer")),
+        key=lambda q: (q.get("answered_at") or q.get("asked_at") or "", q["id"]),
+    )
     if answered:
         parts.append(
             "## Answered questions\n"
-            + "\n".join(f"- {q['question']}\n  → {q['answer']}" for q in answered)
+            + "A later answer replaces an earlier one on the same point.\n"
+            + "\n".join(
+                f"- [{q['id']}, answered {q.get('answered_at') or q.get('asked_at') or 'unknown'}] "
+                f"{q['question']}\n  → {q['answer']}"
+                for q in answered
+            )
         )
     if st.get("findings"):
         parts.append("## Findings you must address\n" + st["findings"])
