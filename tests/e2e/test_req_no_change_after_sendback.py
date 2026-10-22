@@ -126,7 +126,8 @@ def test_req100_e_malformed_or_missing_sent_back_never_fires(workspace, bad):
     st = _state_ticket(ws, "csaf-toolkit", tid)
     assert not _fails(st)
     assert "sent_back" not in st
-    assert _markers(ws, "attempt-gate-ran")
+    # the run went on to review (the gate itself may be reused: the tree is clean)
+    assert "ready-to-merge" in ws.issues("csaf-toolkit")[tid]["labels"]
 
 
 def test_req100_f_failed_rev_parse_stores_no_sent_back(workspace, monkeypatch, tmp_path):
@@ -154,7 +155,8 @@ def test_req100_f_failed_rev_parse_stores_no_sent_back(workspace, monkeypatch, t
     ws.orch("run", "--once")
     st = _state_ticket(ws, "csaf-toolkit", tid)
     assert not _fails(st)
-    assert _markers(ws, "attempt-gate-ran")
+    # the run went on to review (the gate itself may be reused: the tree is clean)
+    assert "ready-to-merge" in ws.issues("csaf-toolkit")[tid]["labels"]
     assert len(_reviews(ws)) >= reviews
 
 
@@ -172,7 +174,7 @@ def _sent_back_without_record(ws, flag):
         "-l",
         "role:arch",
         "-d",
-        "TEST: touch attempt-gate-ran",
+        "TEST: touch ../attempt-gate-ran",
         "-p",
         "1",
     )["id"]
