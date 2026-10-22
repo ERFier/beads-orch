@@ -31,6 +31,7 @@ _MODEL = 100
 _MAX_MODELS = 10
 USAGE_KEYS = ("input", "cached_input", "cache_write", "output", "models", "cost_usd")
 _COUNT_KEYS = USAGE_KEYS[:4]
+_MAX_TOKEN_COUNT = 10**15
 _STATUS_RE = re.compile(r"[a-z_]{1,32}")
 
 
@@ -600,7 +601,7 @@ def clean_usage(u: object) -> dict | None:
     for k in _COUNT_KEYS:
         v = u.get(k)
         if type(v) is int and v >= 0:
-            out[k] = v
+            out[k] = min(v, _MAX_TOKEN_COUNT)
             valid = True
         else:
             out[k] = 0
