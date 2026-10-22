@@ -117,11 +117,13 @@ def test_failing_gate_holds_epic(env, monkeypatch):
     e.gate = (False, "FAILED tests/t.py::a", "code")
     ok, why, kind = gitops.do_merge("db", "epic", e.s)
     assert (ok, kind) == (False, "gate") and why.startswith("After merging develop: ")
+    assert "FAILED tests/t.py::a" in why  # the finding names the failing tests
     reopened = []
     monkeypatch.setattr(gitops, "reopen_after_merge_failure", lambda *a: reopened.append(a))
     assert gitops.route_merge_failure("db", {"id": "epic"}, e.s, why, kind) == "held"
     assert not reopened and ("add", "ready-to-merge") in e.labels
     assert ("add", "needs-human") in e.labels
+    assert any("FAILED tests/t.py::a" in x for x in e.logs if isinstance(x, str))
     assert (rev(e, "develop"), rev(e, "feature/x")) == (old, head)
     assert e.rec.get("done") is None and e.rec["change_merge"] == "pending"
     assert_no_worktree(e)
