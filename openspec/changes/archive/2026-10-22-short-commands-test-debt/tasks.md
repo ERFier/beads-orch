@@ -21,8 +21,8 @@
 
 ## 4. E2e helpers and the added e2e case
 
-- [ ] 4.1 Change `Workspace.cycle` in `tests/conftest.py` so that it calls `approve_all()` without a merge pass in a round followed by another round, and runs one `orch run --once` only when it ends with approvals it recorded and no later pass merged (Decision 2). Raise the `rounds` argument of a calling test only where its unchanged assertions need more passes.
-  - Verify: every e2e test that calls `cycle` passes with unchanged assertions (`pytest -m e2e -k "cycle or flow or openspec or pipeline"` and then the full e2e tier), and the `orch` start count per test is lower than in 2.1 for the tests that call `cycle`.
+- [x] 4.1 **Superseded by the human decision in beads-orch-5qhn.13 and beads-orch-5qhn.14** (replacing the answers to 5qhn.9 and 5qhn.11): keep `Workspace.cycle` calling `approve_all(merge=True)` (Decision 2). The proposed removal of its separate merge pass and adjustment of callers' `rounds` are not applied: removing the pass raised callers' start counts (11 → 13 and 14 → 16), because it also supplies dispatch work needed by later flows.
+  - Verify: `tests/conftest.py` is unchanged against develop's merge base; existing cycle callers keep their assertions and separate merge pass.
 - [ ] 4.2 Apply the same rule to the inline round loops that call `approve_all(merge=True)` in `tests/e2e/test_openspec.py` and `tests/e2e/test_req_completion_supersede.py`. Keep `merge=True` for a loop whose `orch` start count per test does not go down.
   - Verify: both files pass with unchanged assertions. The start counts before and after go into "Measurements".
 - [ ] 4.3 Move the case `["approve", "x"]` of `test_req79_req184_e_refused_and_state_untouched` (`tests/e2e/test_req_refusal_guard.py`) into `test_req187_a_f_refusal_loads_no_plugin_and_pause_emits_nothing` in `tests/integration/test_manual_pause.py`, as a parameter of the agent-run case with `req("REQ-184")` (Decision 4). The e2e parametrize keeps its two `unpause` cases.

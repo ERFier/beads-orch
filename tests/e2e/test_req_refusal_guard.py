@@ -164,11 +164,10 @@ def test_req13_refusal_is_not_applied_to_other_commands(workspace, monkeypatch):
     [
         ["unpause"],
         ["unpause", "anthropic"],
-        pytest.param(["approve", "x"], marks=pytest.mark.req("REQ-184")),
     ],
     ids=str,
 )
-def test_req79_req184_e_refused_and_state_untouched(workspace, tmp_path, monkeypatch, args):
+def test_req79_e_refused_and_state_untouched(workspace, tmp_path, monkeypatch, args):
     ws, marker, log = _guarded_workspace(workspace, tmp_path, monkeypatch)
     state = ws.sys / ".orchestra" / "state.json"
     state.parent.mkdir(exist_ok=True)

@@ -351,7 +351,9 @@ def test_wait_is_logged_once_per_descendant_set(workspace):
     out = ""
     for _ in range(8):  # the work merges, then the folder waits over several passes
         out += ws.orch("run", "--once")
-        ws.approve_all(merge=True)
+        approved = ws.approve_all()
+    if approved:
+        out += ws.orch("run", "--once")
     assert out.count("waiting for open tickets below") == 1
 
 
