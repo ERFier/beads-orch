@@ -352,6 +352,25 @@ def test_do_merge_commit_during_gate_in_real_worktree_is_moved(repo, monkeypatch
     assert g(repo, "rev-parse", "develop").stdout == before
 
 
+def test_do_merge_holds_a_dirty_worktree_before_the_gate(repo, monkeypatch):
+    advance_develop(repo, "d.txt", "d\n")
+    g(repo, "checkout", "-q", "develop")
+    wt = repo.parent / "wt"
+    assert g(repo, "worktree", "add", "-q", str(wt), "feature/x").returncode == 0
+    (wt / "stray.txt").write_text("left by a gate\n")
+    monkeypatch.setattr(gitops, "repo_path", lambda db: str(repo))
+    monkeypatch.setattr(gitops, "movable", lambda db, t, s: True)
+    monkeypatch.setattr(gitops, "open_descendants", lambda *a: [])
+    monkeypatch.setattr(gitops, "open_issues", lambda db: [])
+    monkeypatch.setattr(gitops, "issue", lambda db, tid: {"id": tid})
+    monkeypatch.setattr(gitops, "worktree", lambda db, i, st, base=None: (str(wt), "feature/x"))
+    ran = []
+    monkeypatch.setattr(gitops, "run_gate", lambda *a, **k: ran.append(a))
+    ok, why, kind = gitops.do_merge("db", "t-1", _s())
+    assert (ok, kind) == (False, "checkout") and ran == []
+    assert kind in gitops.MERGE_HOLD_KINDS
+
+
 @pytest.fixture
 def integration(repo, tmp_path, monkeypatch):
     monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
