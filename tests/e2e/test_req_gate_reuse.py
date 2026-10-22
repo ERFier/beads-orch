@@ -61,6 +61,7 @@ def test_req47_a_dirty_main_then_clean_skips_merge_gate(workspace, tmp_path):
     assert _runs(counter) == 1
     assert f"gate skipped, passed on {first} with the same tree and command" in out
     assert ws.issues("csaf-toolkit")[tid]["status"] == "closed"
+    assert _state_ticket(ws, tid)["gate_ok"]["rerun"] is False
 
 
 def test_req47_b_base_commit_between_approves_runs_gate(workspace, tmp_path):
@@ -88,7 +89,8 @@ def test_req47_c_switch_off_runs_both_gates(workspace, tmp_path):
     assert ws.issues("csaf-toolkit")[tid]["status"] == "closed"
 
 
-@pytest.mark.parametrize("bad", BAD_RECORDS)
+# The integration tier runs every shape through `run_gate`; two stand for the flow.
+@pytest.mark.parametrize("bad", [p for p in BAD_RECORDS if p.id in ("absent", "string")])
 def test_req47_d_unusable_record_runs_gate_without_error(workspace, tmp_path, bad):
     ws = workspace()
     tid, counter = _setup(ws, tmp_path)

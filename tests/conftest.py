@@ -286,6 +286,10 @@ def git(*args, cwd):
     subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True)
 
 
+# What `orch run --once` prints when it finds nothing to do.
+IDLE_LINE = re.compile(r"^\[orch [\d:]+\] (plugin file .* loaded|preflight: .*)$")
+
+
 class Workspace:
     def __init__(self, root: Path, sys_repo: Path | None = None):
         self.root = root
@@ -339,6 +343,35 @@ class Workspace:
             if merge:
                 self.orch("run", "--once")
         return ids
+
+    def drive(self, rounds=6):
+        """Run, approve and merge for up to `rounds` rounds; stop at a round that did nothing.
+
+        Returns the output of the passes. A round did nothing when its pass printed only the
+        start-up lines and no ticket was waiting for approval.
+        """
+        out = []
+        for _ in range(rounds):
+            one = self.orch("run", "--once")
+            out.append(one)
+            approved = self.approve_all()
+            if not approved and all(IDLE_LINE.match(x) for x in one.splitlines() if x.strip()):
+                break
+        return "\n".join(out)
+
+    def passes(self, n=3):
+        """Run `orch run --once` up to n times and return the output; stop at the first idle pass.
+
+        A pass that only prints the start-up lines did nothing, and nothing changes between two
+        passes unless the test changes it, so more passes would print the same.
+        """
+        out = ""
+        for _ in range(n):
+            one = self.orch("run", "--once")
+            out += one
+            if all(IDLE_LINE.match(x) for x in one.splitlines() if x.strip()):
+                break
+        return out
 
     def cycle(self, rounds=5):
         for _ in range(rounds):

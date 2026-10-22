@@ -207,7 +207,7 @@ A value of a parser or reader that a unit test checks in process SHALL NOT be te
 An e2e round loop SHALL merge approvals in its next `orch run --once` pass only where the measured `orch` start count per test falls. Such a loop SHALL run a closing pass if its last round leaves approvals waiting. Otherwise it SHALL keep the separate merge pass via `approve_all(merge=True)`. `Workspace.cycle` SHALL keep `approve_all(merge=True)`, because that pass also supplies dispatch work needed by later flows.
 
 #### Scenario: Inline loop merges approvals in its next pass
-- **WHEN** the inline loops in `tests/e2e/test_openspec.py::test_wait_is_logged_once_per_descendant_set` and `tests/e2e/test_req_completion_supersede.py::test_req43_d_the_wait_is_logged_once_over_two_passes` run
+- **WHEN** the inline loop in `tests/e2e/test_req_completion_supersede.py::test_req43_d_the_wait_is_logged_once_over_two_passes` runs
 - **THEN** approvals are merged by the next pass, with a closing pass for any approvals left after the last round, and the wait for open descendants is logged once
 
 #### Scenario: Inline loop keeps its separate merge pass

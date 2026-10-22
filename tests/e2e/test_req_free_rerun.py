@@ -409,12 +409,22 @@ def _spy(tmp_path, behaviour="pass"):
 
 
 def test_req73_a_timeout_with_a_changed_worktree_is_unfinished_and_rerun_once(workspace, tmp_path):
-    ws, hook, dump = _setup(workspace, tmp_path, "generic", body=TOUCH_AND_SLEEP, timeout=6)
+    # The timeout counts from the process start, so it must outlast a slow start under load; the
+    # rerun finds partial.txt and ends at once instead of waiting for a second timeout.
+    body = (
+        "if not __import__('os').path.exists('partial.txt'):\n"
+        "    open('partial.txt', 'w').write('x')\n"
+        "    __import__('time').sleep(60)\n"
+        "EXIT = 0\n"
+    )
+    ws, hook, dump = _setup(workspace, tmp_path, "generic", body=body, timeout=6)
     tid = _ticket(ws, hook)
     out = ws.orch("run", "--max", "1")
     assert len(_runs(dump, tid)) == 2
     assert f"{tid}: unfinished — timeout after 6 s, worktree changed" in out
-    assert _state(ws, tid)["attempts"] == 1
+    st = _state(ws, tid)
+    assert st["attempts"] == 1
+    assert any("no result file" in h for h in st["history"]), st["history"]
 
 
 def test_req73_b_timeout_without_changes_is_agent_and_not_rerun(workspace, tmp_path):

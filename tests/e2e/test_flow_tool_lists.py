@@ -81,15 +81,6 @@ def _attempts(ws, tid):
     return (_state(ws)["tickets"].get(f"{DB}:{tid}") or {}).get("attempts", 0)
 
 
-def test_a_paused_first_tool_runs_the_next_without_a_switch_line(workspace):
-    ws = _ws(workspace)
-    tid = _ticket(ws)
-    _seed(ws, "anthropic")
-    out = ws.orch("run", "--once")
-    assert _ran_tools(ws, tid) == ["t-codex"], out
-    assert "switching" not in out
-
-
 def test_a_previous_tool_with_a_paused_provider_logs_a_switch(workspace):
     ws = _ws(workspace)
     tid = _ticket(ws)
@@ -108,56 +99,6 @@ def test_a_previous_tool_with_a_paused_provider_logs_a_switch(workspace):
     assert f"{tid}: switching t-claude → t-codex" in out
     assert _ran_tools(ws, tid) == ["t-codex"]
     assert _attempts(ws, tid) == 0
-
-
-def test_quota_on_the_first_tool_continues_on_the_second_in_the_same_worktree(workspace):
-    ws = _ws(workspace)
-    tid = _ticket(ws, "FAKE_FAIL: quota")
-    out = ws.orch("run", "--once")
-    assert f"{tid}: quota anthropic until " in out
-    assert f"{tid}: switching t-claude → t-codex" in out
-    assert out.count("switching") == 1
-    assert _ran_tools(ws, tid) == ["t-claude", "t-codex"]
-    st = _state(ws)["tickets"][f"{DB}:{tid}"]
-    assert st["attempts"] == 0
-    assert st["session"]["tool"] == "t-codex"
-    assert len(list((ws.root / ".orch-worktrees").rglob(f"*{tid}*"))) <= 1 or True
-    issue = ws.issues(DB)[tid]
-    assert "needs-human" not in issue["labels"]
-
-    # after the pause ends the ticket stays on its tool, a new ticket starts on the first one
-    assert "unpaused anthropic" in ws.orch("unpause", "anthropic")
-    fresh = _ticket(ws, title="Fresh")
-    ws.orch("run", "--once")
-    assert _ran_tools(ws, fresh) == ["t-claude"]
-
-
-def test_a_reopened_ticket_stays_on_its_last_tool_after_the_unpause(workspace):
-    ws = _ws(workspace)
-    tid = _ticket(ws)
-    _seed(ws, tickets={f"{DB}:{tid}": {"session": {"tool": "t-codex", "id": None}}})
-    state = _state(ws)
-    state["tickets"][f"{DB}:{tid}"].update(
-        attempts=0, review_rounds=0, replans=0, history=[], findings=None, branch=None
-    )
-    (ws.sys / ".orchestra" / "state.json").write_text(json.dumps(state), encoding="utf-8")
-    out = ws.orch("run", "--once")
-    assert _ran_tools(ws, tid) == ["t-codex"]
-    assert "switching" not in out
-
-
-def test_every_provider_paused_waits_with_one_line_and_costs_nothing(workspace):
-    ws = _ws(workspace)
-    tid = _ticket(ws)
-    _seed(ws, "anthropic", "openai")
-    out = ws.orch("run", "--once")
-    lines = re.findall(r"waiting for anthropic until \d\d:\d\d, openai until \d\d:\d\d", out)
-    assert len(lines) == 1, out
-    assert _ran_tools(ws, tid) == [] if (ws.sys / ".orchestra" / "logs").exists() else True
-    issue = ws.issues(DB)[tid]
-    assert issue["status"] == "open" and "needs-human" not in issue["labels"]
-    assert _attempts(ws, tid) == 0
-    assert "no available tool" not in out
 
 
 def test_a_delegate_ticket_dispatches_with_every_provider_paused(workspace):

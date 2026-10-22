@@ -74,11 +74,7 @@ def _ticket(ws, desc="TEST: true"):
 
 
 def _drive(ws, rounds=6):
-    outs = []
-    for _ in range(rounds):
-        outs.append(ws.orch("run", "--once"))
-        ws.approve_all()
-    return "\n".join(outs)
+    return ws.drive(rounds)
 
 
 def _flag_values(argv, flag):

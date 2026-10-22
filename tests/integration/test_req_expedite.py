@@ -73,9 +73,8 @@ def _fails(ws, text, *args):
 
 
 @pytest.mark.parametrize("cmd", ["expedite", "unexpedite"])
-@pytest.mark.parametrize(
-    "tid", ["--db=/tmp/x", "-x", "a b", "x\n", "bd-1\x1b[31m", "\x1b"], ids=repr
-)
+# `test_invalid_ticket_ids` (test_expedite.py) runs the plain bad shapes (`-x`, `a b`, `a;b`, ...).
+@pytest.mark.parametrize("tid", ["--db=/tmp/x", "x\n", "bd-1\x1b[31m"], ids=repr)
 @pytest.mark.parametrize("seeded", [False, True], ids=["no-state", "state"])
 def test_req107_a_malformed_ticket_id(ws, cmd, tid, seeded):
     if seeded:

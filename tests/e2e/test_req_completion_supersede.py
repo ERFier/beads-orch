@@ -72,7 +72,10 @@ def test_req43_a_late_ticket_delays_the_archive_ticket_until_it_is_closed(worksp
 
     ws.bd("csaf-toolkit", "close", late, "--reason", "x")
     ws.cycle(6)
-    assert len(archives(ws)) == 1
+    assert len(archives(ws)) == 1 and archives(ws)[0]["status"] == "closed"
+    assert ws.open_ids("csaf-toolkit") == []
+    rec = plan_state_record(ws)
+    assert rec["done"] and "waiting_for" not in rec
 
 
 def test_req43_b_archive_closed_with_an_open_child_leaves_the_epic_open(
@@ -94,6 +97,11 @@ def test_req43_b_archive_closed_with_an_open_child_leaves_the_epic_open(
     assert ws.issues("csaf-toolkit")[epic]["status"] != "closed"
     assert rec["waiting_for"] == [late]
     assert not [c for c in _calls(log) if c[:2] == ["close", epic]]
+
+    ws.bd("csaf-toolkit", "close", late, "--reason", "x")
+    ws.orch("run", "--once")
+    assert plan_state_record(ws)["done"]
+    assert ws.issues("csaf-toolkit")[epic]["status"] == "closed"
 
 
 def test_req43_c_speckit_with_a_late_child_is_not_finished(workspace, tmp_path, monkeypatch):
