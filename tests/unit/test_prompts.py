@@ -44,6 +44,47 @@ def test_the_recorded_prompts_are_the_bundled_ones():
     assert {p.name for p in PROMPTS} == set(FIRST_LINES)
 
 
+def test_proposer_saving_rule_is_rendered_in_rules(tmp_path):
+    name = "proposer.md"
+    raw = _raw(next(p for p in PROMPTS if p.name == name))
+    rendered = _render_in_process(tmp_path, name)
+    rule = (
+        "6. A saving the change claims (time, process starts, test count) is a hypothesis until "
+        "measured. Either measure it and put the numbers into the proposal's Why, or word every "
+        'requirement it touches, shared helpers included, as "where it saves; otherwise keep '
+        'the current behaviour", with the measurement as the check of its task.'
+    )
+    assert rendered.count(rule) == 1
+    assert "where it saves; otherwise keep the current behaviour" in rule
+    assert "put the numbers into the proposal's Why" in rule
+    assert (
+        rendered.index("## Rules")
+        < rendered.index(rule)
+        < rendered.index("## Read-only references")
+    )
+    assert raw.splitlines()[0] == FIRST_LINES[name]
+
+
+def test_planner_fallback_rule_is_rendered_before_commands(tmp_path):
+    name = "planner.md"
+    raw = _raw(next(p for p in PROMPTS if p.name == name))
+    rendered = _render_in_process(tmp_path, name)
+    paragraph = (
+        "A ticket that keeps something fixed (an assertion, a rule, an interface) and also "
+        "requires an improvement names the allowed fallback for when both cannot hold, for "
+        'example "otherwise keep the current behaviour and record the numbers". A saving the '
+        "spec claims but has not measured becomes a measuring step with that fallback, not a "
+        "fixed constraint."
+    )
+    assert rendered.count(paragraph) == 1
+    assert (
+        rendered.index("A ticket that only changes documents has no `TEST:` line.")
+        < rendered.index(paragraph)
+        < rendered.index("## Commands")
+    )
+    assert raw.splitlines()[0] == FIRST_LINES[name]
+
+
 @pytest.mark.parametrize("prompt", PROMPTS, ids=lambda p: p.name)
 def test_result_writing_prompts_carry_the_rules(tmp_path, prompt):
     raw = _raw(prompt)
