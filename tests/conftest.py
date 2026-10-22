@@ -341,20 +341,10 @@ class Workspace:
         return ids
 
     def cycle(self, rounds=5):
-        """Run `orch run --once` rounds; approvals merge in the next round's pass, not their own.
-
-        Ends after two consecutive rounds without approvals, or with one more pass when the
-        last round approved something no pass has merged yet.
-        """
-        approved, quiet = [], 0
         for _ in range(rounds):
-            self.orch("run", "--once")  # merges the last round's approvals, then dispatches
-            approved = self.approve_all()
-            quiet = 0 if approved else quiet + 1
-            if quiet == 2:
-                return
-        if approved:
             self.orch("run", "--once")
+            if not self.approve_all(merge=True):
+                break
 
 
 @pytest.fixture(autouse=True)
