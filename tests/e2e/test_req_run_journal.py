@@ -7,6 +7,8 @@ import json
 import re
 import uuid
 
+import pytest
+
 from beads_orch import journal
 from tests.e2e.test_flow import _state_ticket
 
@@ -33,42 +35,28 @@ from pathlib import Path
 from beads_orch import hooks
 from beads_orch.strategies import Strategy
 
+MODE_FILE = Path(@MODE_FILE@)
+
 
 @hooks.strategy("bad")
 class Bad(Strategy):
     name = "bad"
-    mode = {mode!r}
 
     def transcript(self, session, cwd, start, end):
-        if self.mode == "raise":
+        mode = MODE_FILE.read_text().strip()
+        if mode == "raise":
             raise RuntimeError("TRANSCRIPT-SECRET")
-        if self.mode == "str":
+        if mode == "str":
             return "str"
-        if self.mode == "dir":
+        if mode == "dir":
             return cwd
         return Path(__file__)
 
     def usage(self, transcript, start, end):
+        if MODE_FILE.read_text().strip() == "evil":
+            return {"input": True, "output": -1, "x": 1, "cost_usd": float("nan"),
+                    "models": ["\\x1b]52;c;eA==\\x07a"] * 20}
         raise RecursionError("deep")
-"""
-
-EVIL_PLUGIN = """
-from pathlib import Path
-
-from beads_orch import hooks
-from beads_orch.strategies import Strategy
-
-
-@hooks.strategy("bad")
-class Bad(Strategy):
-    name = "bad"
-
-    def transcript(self, session, cwd, start, end):
-        return Path(__file__)
-
-    def usage(self, transcript, start, end):
-        return {"input": True, "output": -1, "x": 1, "cost_usd": float("nan"),
-                "models": ["\\x1b]52;c;eA==\\x07a"] * 20}
 """
 
 JOURNAL_BOOM = """
@@ -140,11 +128,7 @@ def _outcome(ws, tid, before=()):
 
 
 def _drive(ws, rounds=6):
-    out = []
-    for _ in range(rounds):
-        out.append(ws.orch("run", "--once"))
-        ws.approve_all()
-    return "\n".join(out)
+    return ws.drive(rounds)
 
 
 def test_req111_c_no_prompt_output_result_or_environment_value_is_journaled(
@@ -231,45 +215,37 @@ def _run_ticket(ws):
     return tid, _outcome(ws, tid, before)
 
 
-def _check_ends_like_generic(workspace, source):
-    ws = _make(workspace, source)
-    _set_agent(ws, "generic")
-    _, base = _run_ticket(ws)
-    assert base["status"] == "closed"
+# What a run of the generic strategy leaves behind (labels, history, attempts, review ticket).
+GENERIC_OUTCOME = {
+    "status": "closed",
+    "labels": ["role:impl-simple"],
+    "history": [],
+    "attempts": 0,
+    "others": [("Review Update readme", "closed", ("review", "role:review"))],
+}
+
+
+@pytest.mark.parametrize("name", ["raise", "str", "dir", "file", "evil"])
+def test_req113_d_a_failing_strategy_ends_like_generic(workspace, tmp_path, name):
+    mode = tmp_path / "mode"
+    mode.write_text(name)
+    ws = _make(workspace, BAD_PLUGIN.replace("@MODE_FILE@", repr(str(mode))))
     _set_agent(ws, "bad")
+    journal_file = ws.sys / ".orchestra" / journal.FILE_NAME
     tid, got = _run_ticket(ws)
-    assert got == base
-    return ws, tid
-
-
-def test_req113_d_raising_transcript_ends_like_generic(workspace):
-    ws, tid = _check_ends_like_generic(workspace, BAD_PLUGIN.format(mode="raise"))
-    assert f"{tid}: strategy bad failed: RuntimeError" in ws.last_output
-    assert "TRANSCRIPT-SECRET" not in ws.last_output
-    assert "TRANSCRIPT-SECRET" not in (ws.sys / ".orchestra" / journal.FILE_NAME).read_text()
-
-
-def test_req113_d_string_transcript_ends_like_generic(workspace):
-    _check_ends_like_generic(workspace, BAD_PLUGIN.format(mode="str"))
-
-
-def test_req113_d_directory_transcript_ends_like_generic(workspace):
-    _check_ends_like_generic(workspace, BAD_PLUGIN.format(mode="dir"))
-
-
-def test_req113_d_raising_usage_ends_like_generic_and_names_the_exception(workspace):
-    ws, tid = _check_ends_like_generic(workspace, BAD_PLUGIN.format(mode="file"))
-    assert f"{tid}: strategy bad failed: RecursionError" in ws.last_output
+    assert got == GENERIC_OUTCOME
+    out = ws.last_output
     agent = [x for x in _journal_lines(ws) if x["type"] == "agent" and x["ticket"] == tid]
-    assert agent and all(x.get("usage") is None for x in agent)
-
-
-def test_req113_d_hostile_usage_ends_like_generic_and_stores_nothing_raw(workspace):
-    ws, tid = _check_ends_like_generic(workspace, EVIL_PLUGIN)
-    text = (ws.sys / ".orchestra" / journal.FILE_NAME).read_text()
-    assert "\\u001b" not in text and "\\u0007" not in text
-    for x in _journal_lines(ws):
-        if x["type"] == "agent" and x["ticket"] == tid:
+    if name == "raise":  # a transcript that raises
+        assert f"{tid}: strategy bad failed: RuntimeError" in out
+        assert "TRANSCRIPT-SECRET" not in out + journal_file.read_text()
+    elif name == "file":  # a usage that raises names the exception
+        assert f"{tid}: strategy bad failed: RecursionError" in out
+        assert agent and all(x.get("usage") is None for x in agent)
+    elif name == "evil":  # a hostile usage stores nothing raw
+        text = journal_file.read_text()
+        assert "\\u001b" not in text and "\\u0007" not in text
+        for x in agent:
             assert set(x) <= AGENT_KEYS
             assert x["transcript"] is not None
             assert x.get("usage") is None

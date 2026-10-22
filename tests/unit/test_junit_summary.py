@@ -216,11 +216,13 @@ def _peak(fn) -> int:
 
 
 def test_memory_bounded_for_sibling_elements_and_empty_cases(tmp_path):
+    # tracemalloc slows the parse down a lot, so the files are 1 MiB each; the bound is
+    # the same ratio of peak to input as at 2 MiB each (8 MiB measured, 12 MiB allowed).
     for name, el in (("a.xml", "<x/>"), ("b.xml", "<testcase/>")):
-        body = "<r>" + el * (2 * 2**20 // len(el)) + "</r>"
+        body = "<r>" + el * (2**20 // len(el)) + "</r>"
         _write(tmp_path, name, body)
     peak = _peak(lambda: junit_summary(tmp_path))
-    assert peak < 12 * 2**20
+    assert peak < 6 * 2**20
 
 
 def test_memory_bounded_for_many_distinct_keys(tmp_path):

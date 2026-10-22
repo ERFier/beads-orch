@@ -52,7 +52,7 @@ def test_req57_b_single_repo_mitigations_planned_with_plan_role(workspace, tmp_p
     assert "role:system-plan" not in plans[0]["labels"]
 
 
-def test_req60_a_single_repo_general_answer_documents_in_app(workspace):
+def test_req60_a_b_single_repo_answer_documents_in_app_and_is_attributed_to_architect(workspace):
     ws = workspace(single=True)
     tid = ws.bd("app", "create", "Worker task")["id"]
     ws.orch("ask", "--blocks", tid, "--question", "Q?", "--answerer", "opus", "--db", "app")
@@ -62,13 +62,6 @@ def test_req60_a_single_repo_general_answer_documents_in_app(workspace):
     assert "role:arch" in found[0]["labels"]
     assert "branch:docs" in found[0]["labels"]
     assert "role:system-arch" not in found[0]["labels"]
-
-
-def test_req60_b_single_repo_answer_attributed_to_architect(workspace):
-    ws = workspace(single=True)
-    tid = ws.bd("app", "create", "Worker task")["id"]
-    ws.orch("ask", "--blocks", tid, "--question", "Q?", "--answerer", "opus", "--db", "app")
-    ws.orch("run", "--once")
     files = _answer_files(ws, "app")
     assert files
     for f in files:

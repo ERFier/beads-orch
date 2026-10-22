@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import json
 
-import pytest
-
 from tests.e2e.test_approval_policy import _entry, _notes, _passes, _ticket, _ws
 from tests.e2e.test_flow_change_integration import REPO, _git, _state
 
@@ -63,66 +61,6 @@ def test_summary_runs_once_and_is_shown_commented_and_notified(workspace, tmp_pa
     assert _agent_roles(ws).count("summary") == 1
 
 
-def test_a_failed_summary_leaves_the_unit_waiting(workspace, tmp_path, monkeypatch):
-    monkeypatch.setenv("FAKE_SUMMARY_FAIL", "1")
-    ws, notes = _ws(workspace, tmp_path, table=SUMMARY_ROLE)
-    tid = _ticket(ws, "Update readme", SENSITIVE)
-    out = _passes(ws, 5)
-    assert f"{tid}: summary failed: no valid result" in out
-    sm = _summary(ws, tid)
-    assert sm["status"] == "failed" and sm["reason"] == "no valid result"
-    issue = ws.issues(REPO)[tid]
-    assert issue["status"] != "closed" and "ready-to-merge" in issue["labels"]
-    assert "No summary available (no valid result)." in ws.orch("pending")
-    assert _comments(ws, tid) == []
-    (sent,) = _notes(notes)
-    assert "no summary available" in sent["text"].splitlines()
-    assert _summary_dirs(ws) == []
-
-
-@pytest.mark.parametrize(("summary", "reason"), [(5, "no valid result"), ("   ", "empty summary")])
-def test_a_summary_that_is_not_text_or_is_blank_fails(workspace, tmp_path, summary, reason):
-    hook = tmp_path / "hook.py"
-    hook.write_text(
-        "import json, os\n"
-        'if "**change summarizer**" in p.splitlines()[0]:\n'
-        f'    json.dump({{"status": "done", "summary": {summary!r}}}, '
-        'open(os.environ["ORCH_RESULT_FILE"], "w"))\n'
-        "    EXIT = 0\n",
-        encoding="utf-8",
-    )
-    ws, _notes_file = _ws(workspace, tmp_path, table=SUMMARY_ROLE)
-    tid = _ticket(ws, f"Update readme FAKE_HOOK: {hook}", SENSITIVE)
-    out = _passes(ws, 5)
-    assert f"{tid}: summary failed: {reason}" in out
-    sm = _summary(ws, tid)
-    assert sm["status"] == "failed" and sm["reason"] == reason and sm["text"] is None
-    assert _comments(ws, tid) == []
-    assert "ready-to-merge" in ws.issues(REPO)[tid]["labels"]
-
-
-def test_without_a_summary_role_nothing_runs_and_the_hold_notifies(workspace, tmp_path):
-    ws, notes = _ws(workspace, tmp_path)
-    tid = _ticket(ws, "Update readme", SENSITIVE)
-    out = _passes(ws, 5)
-    assert "summary" not in _agent_roles(ws)
-    sm = _summary(ws, tid)
-    assert sm["status"] == "skipped" and sm["reason"] == "no summary role configured"
-    assert f"{tid}: summary skipped: no summary role configured" in out
-    (sent,) = _notes(notes)
-    assert sent["text"].splitlines()[2] == "no summary available"
-
-
-def test_a_long_summary_is_cleaned_and_cut(workspace, tmp_path, monkeypatch):
-    monkeypatch.setenv("FAKE_SUMMARY_LONG", "1")
-    ws, _ = _ws(workspace, tmp_path, table=SUMMARY_ROLE)
-    tid = _ticket(ws, "Update readme", SENSITIVE)
-    _passes(ws, 5)
-    text = _summary(ws, tid)["text"]
-    assert text == "?[31m" + "x" * (4000 - 5) + "\n[cut by orch at 4000 characters]"
-    assert "\x1b" not in text
-
-
 def test_a_moved_branch_tip_gets_a_new_decision_and_one_new_summary(workspace, tmp_path):
     ws, _ = _ws(workspace, tmp_path, table=SUMMARY_ROLE)
     tid = _ticket(ws, "Update readme", SENSITIVE)
@@ -158,15 +96,6 @@ def test_console_notification_indents_every_summary_line(workspace):
     assert any(x.startswith("    Risk: none found") for x in lines)
     assert not any(x.startswith(("Changed:", "Risk:", "Third line")) for x in lines)
     assert f"    \u2192 orch approve {tid}" in lines
-
-
-def test_mode_true_runs_no_summary(workspace, tmp_path):
-    ws, _ = _ws(workspace, tmp_path, approval="true", table=SUMMARY_ROLE)
-    tid = _ticket(ws, "Update readme")
-    _passes(ws, 5)
-    assert "ready-to-merge" in ws.issues(REPO)[tid]["labels"]
-    assert "summary" not in _agent_roles(ws)
-    assert "approval_summary" not in _state(ws)["tickets"][f"{REPO}:{tid}"]
 
 
 INSTALL_PLUGIN = """

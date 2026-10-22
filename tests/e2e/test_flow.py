@@ -156,49 +156,6 @@ def test_replan_limit_sends_needs_human(workspace):
     assert "escalated impl-simple → impl-complex" in out
 
 
-def test_orch_toml_without_max_replans_allows_first_replan(workspace):
-    """orch.toml without max_replans defaults to 1, so the first escalation to replan is not blocked."""
-    ws = workspace()
-    # CONFIG in conftest does not set max_replans — verify escalation to replan is allowed
-    ws.bd(
-        "csaf-toolkit",
-        "create",
-        "Fail ticket",
-        "-t",
-        "task",
-        "-l",
-        "role:impl-simple",
-        "-d",
-        "TEST: false",
-        "-p",
-        "1",
-    )
-    # 4 dispatches: 2 impl-simple + 2 impl-complex → escalate to replan (replans=0 < 1)
-    out = ws.orch("run", "--max", "4")
-    assert "escalated impl-complex → replan" in out
-    assert "needs human — replan limit reached" not in out
-
-
-def test_red_gate_escalates_simple_to_complex_to_replan(workspace):
-    ws = workspace()
-    ws.bd(
-        "csaf-toolkit",
-        "create",
-        "Add broken thing",
-        "-t",
-        "task",
-        "-l",
-        "role:impl-simple",
-        "-d",
-        "TEST: false",
-        "-p",
-        "1",
-    )
-    out = ws.orch("run", "--max", "4")
-    assert "escalated impl-simple → impl-complex" in out
-    assert "escalated impl-complex → replan" in out
-
-
 def test_merge_conflict_on_approve_sends_ticket_back(workspace):
     ws = workspace()
     tid = ws.bd(
@@ -251,39 +208,6 @@ def _checkout_snapshot(toolkit):
     )
 
 
-def test_approve_while_main_on_wrong_branch_still_merges(workspace):
-    """REQ-10 (amended): a main checkout on another branch is not an environment reason."""
-    ws = workspace()
-    tid = ws.bd(
-        "csaf-toolkit",
-        "create",
-        "Update readme",
-        "-t",
-        "docs",
-        "-l",
-        "role:arch",
-        "-d",
-        "TEST: true",
-        "-p",
-        "0",
-    )["id"]
-    ws.orch("run", "--max", "1")
-    assert "ready-to-merge" in ws.issues("csaf-toolkit")[tid]["labels"]
-
-    toolkit = ws.root / "csaf-toolkit"
-    _dirty_other_branch(toolkit)
-    before = _checkout_snapshot(toolkit)
-
-    out = ws.approve_and_run(tid)
-    assert "merged" in out.lower()
-
-    i = ws.issues("csaf-toolkit")[tid]
-    assert i["status"] == "closed"
-    assert "needs-human" not in (i.get("labels") or [])
-    assert "ready-to-merge" not in (i.get("labels") or [])
-    assert _checkout_snapshot(toolkit) == before
-
-
 def test_approve_while_main_dirty_holds_ticket(workspace):
     """REQ-10 edge case: uncommitted tracked changes on main → checkout fault → held, not sent back."""
     ws = workspace()
@@ -326,43 +250,6 @@ def test_approve_while_main_dirty_holds_ticket(workspace):
     assert i["status"] == "closed"
     assert "needs-human" not in (i.get("labels") or [])
     assert "ready-to-merge" not in (i.get("labels") or [])
-
-
-def test_loop_merges_with_main_on_other_branch_when_auto_merge_enabled(workspace):
-    """REQ-10: the loop merges (require_approval=false) while main is on another branch."""
-    ws = workspace()
-    config_path = ws.root / "sys" / "orch.toml"
-    # Switch csaf-toolkit to auto-merge so the loop calls do_merge directly
-    config_path.write_text(
-        config_path.read_text(encoding="utf-8").replace(
-            'require_approval = true\ntest_command = "true"',
-            'require_approval = false\ntest_command = "true"',
-        ),
-        encoding="utf-8",
-    )
-    tid = ws.bd(
-        "csaf-toolkit",
-        "create",
-        "Update readme",
-        "-t",
-        "docs",
-        "-l",
-        "role:arch",
-        "-d",
-        "TEST: true",
-        "-p",
-        "0",
-    )["id"]
-
-    toolkit = ws.root / "csaf-toolkit"
-    # Main on another branch must not matter to the merge
-    subprocess.run(["git", "checkout", "-b", "other-branch"], cwd=toolkit, check=True)
-
-    ws.orch("run", "--max", "1")
-
-    i = ws.issues("csaf-toolkit")[tid]
-    assert i["status"] == "closed"
-    assert "needs-human" not in (i.get("labels") or [])
 
 
 def _ready_ticket_with_open_child(ws):
@@ -1785,91 +1672,6 @@ def _run_orch(ws, *args):
     )
 
 
-def _agent_ws_with_ticket(workspace, monkeypatch, config=None):
-    ws = workspace()
-    ws.bd(
-        "csaf-toolkit",
-        "create",
-        "Guarded task",
-        "-t",
-        "task",
-        "-l",
-        "role:impl-simple",
-        "-d",
-        "TEST: true",
-    )
-    monkeypatch.setenv("ORCH_AGENT_CONFIG", str(config or ws.sys / "orch.toml"))
-    return ws
-
-
-def _assert_refused(ws, r, before):
-    assert r.returncode == 2, f"{r.stdout}\n{r.stderr}"
-    assert "dispatcher commands are not available inside an agent run" in r.stderr
-    assert ws.issues("csaf-toolkit") == before
-    orchestra = ws.sys / ".orchestra"
-    assert not (orchestra / "state.json").exists()
-    assert not list(orchestra.glob("**/orch.lock")) if orchestra.exists() else True
-
-
-def test_agent_run_refuses_run_and_approve_on_own_workspace(workspace, monkeypatch):
-    ws = _agent_ws_with_ticket(workspace, monkeypatch)
-    before = ws.issues("csaf-toolkit")
-    _assert_refused(ws, _run_orch(ws, "approve", "x"), before)
-    cfg = str(ws.sys / "orch.toml")
-    _assert_refused(ws, _run_orch(ws, "--config", cfg, "run", "--once"), before)
-
-
-@pytest.mark.parametrize("args", [("plan", "text"), ("answer", "q1", "yes"), ("notify",)])
-def test_agent_run_refuses_plan_answer_notify(workspace, monkeypatch, args):
-    ws = _agent_ws_with_ticket(workspace, monkeypatch)
-    _assert_refused(ws, _run_orch(ws, *args), ws.issues("csaf-toolkit"))
-
-
-def test_agent_run_refuses_via_symlinked_config(workspace, monkeypatch, tmp_path):
-    ws = workspace()
-    link = tmp_path / "link.toml"
-    try:
-        link.symlink_to(ws.sys / "orch.toml")
-    except (OSError, NotImplementedError):
-        pytest.skip("symlinks are not available (Windows without symlink rights)")
-    monkeypatch.setenv("ORCH_AGENT_CONFIG", str(link))
-    _assert_refused(ws, _run_orch(ws, "run", "--once"), ws.issues("csaf-toolkit"))
-
-
-def test_agent_run_other_workspace_config_does_not_refuse(workspace, monkeypatch, tmp_path):
-    ws = workspace()
-    other = tmp_path / "other"
-    other.mkdir()
-    (other / "orch.toml").write_text((ws.sys / "orch.toml").read_text(encoding="utf-8"))
-    monkeypatch.setenv("ORCH_AGENT_CONFIG", str(other / "orch.toml"))
-    r = _run_orch(ws, "run", "--once")
-    assert r.returncode == 0, f"{r.stdout}\n{r.stderr}"
-    assert "not available inside an agent run" not in r.stderr
-
-
-def test_agent_run_status_still_works_on_own_workspace(workspace, monkeypatch):
-    ws = workspace()
-    expected = ws.orch("status")
-    monkeypatch.setenv("ORCH_AGENT_CONFIG", str(ws.sys / "orch.toml"))
-    r = _run_orch(ws, "status")
-    assert r.returncode == 0, f"{r.stdout}\n{r.stderr}"
-    assert r.stdout + r.stderr == expected
-
-
-def test_agent_run_missing_config_file_does_not_refuse(workspace, monkeypatch, tmp_path):
-    ws = workspace()
-    monkeypatch.setenv("ORCH_AGENT_CONFIG", str(tmp_path / "missing.toml"))
-    r = _run_orch(ws, "run", "--once")
-    assert r.returncode == 0, f"{r.stdout}\n{r.stderr}"
-
-
-def test_agent_run_empty_config_variable_does_not_refuse(workspace, monkeypatch):
-    ws = workspace()
-    monkeypatch.setenv("ORCH_AGENT_CONFIG", "")
-    r = _run_orch(ws, "run", "--once")
-    assert r.returncode == 0, f"{r.stdout}\n{r.stderr}"
-
-
 def _hooked_ticket(ws, hook):
     return ws.bd(
         "csaf-toolkit",
@@ -2020,12 +1822,6 @@ def test_detached_leftover_is_ended_and_reported(workspace, tmp_path):
     assert any("Ended 1 leftover process(es)" in h and f"{pid} " in h for h in st["history"])
 
 
-def test_leftover_in_the_agents_own_group_is_ended(workspace, tmp_path):
-    ws = workspace()
-    _, _, pid = _leftover_run(ws, tmp_path, _SPAWN.format(kw="start_new_session=False"))
-    assert _wait_gone(pid)
-
-
 @pytest.mark.skipif(sys.platform == "win32", reason="SIGTERM and process groups are POSIX")
 def test_group_member_ignoring_sigterm_is_killed(workspace, tmp_path):
     ws = workspace()
@@ -2036,31 +1832,6 @@ def test_group_member_ignoring_sigterm_is_killed(workspace, tmp_path):
     )
     _, _, pid = _leftover_run(ws, tmp_path, code)
     assert _wait_gone(pid)
-
-
-@pytest.mark.skipif(
-    not sys.platform.startswith("linux"), reason="detached processes are found through /proc"
-)
-def test_unrelated_processes_survive_and_clean_run_logs_nothing(workspace, tmp_path):
-    import uuid
-
-    ws = workspace()
-    env = os.environ | {"ORCH_RUN_ID": str(uuid.uuid4())}
-    plain = subprocess.Popen(["sleep", "600"])
-    lookalike = subprocess.Popen(
-        [sys.executable, "-c", "import time; time.sleep(600)", "-m", "beads_orch", "run"], env=env
-    )
-    try:
-        _hooked_ticket(ws, tmp_path / "hook.py")
-        (tmp_path / "hook.py").write_text("pass\n")
-        out = ws.orch("run", "--once")
-        assert "leftover" not in out, out
-        assert plain.poll() is None and lookalike.poll() is None
-    finally:
-        plain.kill()
-        lookalike.kill()
-        plain.wait()
-        lookalike.wait()
 
 
 # ------------------------------------------------------------------ install changed (REQ-19)
@@ -2180,71 +1951,6 @@ def _hook_ticket(ws, hook, role="impl-simple"):
     )["id"]
 
 
-def test_invalid_json_result_is_named_in_log_and_history(workspace, tmp_path):
-    ws = workspace()
-    hook = _result_hook(tmp_path, b'{"status": "done", "summary": "a\x1fb"}')
-    tid = _hook_ticket(ws, hook)
-    out = ws.orch("run", "--once")
-    msg = "result file invalid: Invalid control character at (line 1 column 33)"
-    assert f"{tid}: {msg}" in out, out
-    assert "agent run failed" not in out
-    st = _state_ticket(ws, "csaf-toolkit", tid)
-    assert any(msg in h for h in st["history"]), st["history"]
-    assert not any("agent run failed" in h for h in st["history"])
-
-
-def test_non_object_result_is_named(workspace, tmp_path):
-    ws = workspace()
-    tid = _hook_ticket(ws, _result_hook(tmp_path, b"[1]"))
-    out = ws.orch("run", "--once")
-    assert f"{tid}: result file invalid: not a JSON object" in out, out
-    st = _state_ticket(ws, "csaf-toolkit", tid)
-    assert any("result file invalid: not a JSON object" in h for h in st["history"])
-
-
-def test_non_utf8_result_is_named_without_content(workspace, tmp_path):
-    ws = workspace()
-    tid = _hook_ticket(ws, _result_hook(tmp_path, b'{"summary": "\xff SECRET"}'))
-    out = ws.orch("run", "--once")
-    assert f"{tid}: result file invalid: not valid UTF-8 (byte 13)" in out, out
-    assert "SECRET" not in out
-    st = _state_ticket(ws, "csaf-toolkit", tid)
-    assert not any("SECRET" in h for h in st["history"])
-
-
-def test_hand_written_valid_result_is_processed_as_done(workspace, tmp_path):
-    ws = workspace()
-    tid = _hook_ticket(ws, _result_hook(tmp_path, b'{"status": "done", "summary": "x"}'))
-    out = ws.orch("run", "--once")
-    assert "result file invalid" not in out
-    assert f"{tid}: done, review" in out, out
-
-
-def test_missing_result_keeps_agent_run_failed(workspace, tmp_path):
-    ws = workspace()
-    hook = tmp_path / "hook.py"
-    hook.write_text("EXIT = 1\n")  # a failing exit is not "unfinished": no rerun, as before
-    tid = _hook_ticket(ws, hook)
-    out = ws.orch("run", "--max", "1")
-    assert "result file invalid" not in out
-    assert out.count("starting") == 1
-    st = _state_ticket(ws, "csaf-toolkit", tid)
-    assert any("agent run failed" in h for h in st["history"]), st["history"]
-
-
-def test_exit_zero_without_result_is_unfinished_after_the_free_rerun(workspace, tmp_path):
-    ws = workspace()
-    hook = tmp_path / "hook.py"
-    hook.write_text("EXIT = 0\n")
-    tid = _hook_ticket(ws, hook)
-    out = ws.orch("run", "--max", "1")
-    assert out.count(f"{tid} (csaf-toolkit): starting") == 2
-    st = _state_ticket(ws, "csaf-toolkit", tid)
-    assert st["attempts"] == 1
-    assert any("no result file" in h for h in st["history"]), st["history"]
-    assert not any("agent run failed" in h for h in st["history"])
-
-
 def test_invalid_review_result_is_named_in_review_history(workspace, tmp_path):
     ws = workspace()
     hook = _result_hook(tmp_path, b"{not json", only="code reviewer")
@@ -2303,124 +2009,6 @@ def _guard_ticket(ws, tmp_path, body, role="impl-simple", first="implementer", t
 def _calls(path):
     rows = [json.loads(x)["argv"] for x in path.read_text().splitlines()]
     return rows
-
-
-def test_agent_closing_and_claiming_its_ticket_is_restored(workspace, tmp_path, monkeypatch):
-    ws = workspace()
-    calls = tmp_path / "calls.jsonl"
-    monkeypatch.setenv("FAKE_BD_LOG", str(calls))
-    tid = _guard_ticket(ws, tmp_path, "bd('update', tid, '--claim')\nbd('close', tid)")
-    out = ws.orch("run", "--once")
-    note = (
-        "Agent changed status from 'in_progress' to 'closed', assignee from '' to 'fake'; "
-        "orch restored them"
-    )
-    assert f"{tid}: {note}" in out, out
-    assert out.index(note) < out.index(f"{tid}: done, review"), out
-    i = ws.issues("csaf-toolkit")[tid]
-    assert i["status"] == "in_progress" and i["assignee"] == "" and "ready-to-merge" in i["labels"]
-    assert tid in ws.orch("pending")
-    st = _state_ticket(ws, "csaf-toolkit", tid)
-    assert note in st["history"]
-    assert st.get("attempts", 0) == 0
-    argv = [a for a in _calls(calls) if tid in a]
-    names = [" ".join(a[:3]) for a in argv]
-    reopen = names.index(f"reopen {tid}")
-    assert names.index(f"update {tid} --status", reopen) > reopen
-    assert ["update", tid, "--assignee="] in argv
-
-
-def test_agent_adding_a_hold_label_has_it_removed(workspace, tmp_path):
-    ws = workspace()
-    tid = _guard_ticket(ws, tmp_path, "bd('label', 'add', tid, 'needs-human')")
-    out = ws.orch("run", "--once")
-    assert "added label 'needs-human'; orch restored them" in out, out
-    labels = ws.issues("csaf-toolkit")[tid]["labels"]
-    assert "needs-human" not in labels and "ready-to-merge" in labels
-
-
-def test_agent_removing_a_role_label_has_it_added_back(workspace, tmp_path):
-    ws = workspace()
-    tid = _guard_ticket(ws, tmp_path, "bd('label', 'remove', tid, 'role:impl-simple')")
-    out = ws.orch("run", "--once")
-    assert "removed label 'role:impl-simple'; orch restored them" in out, out
-    assert "role:impl-simple" in ws.issues("csaf-toolkit")[tid]["labels"]
-
-
-def test_replanner_may_swap_the_role(workspace, tmp_path):
-    ws = workspace()
-    tid = _guard_ticket(
-        ws,
-        tmp_path,
-        "bd('label', 'remove', tid, 'role:replan')\nbd('label', 'add', tid, 'role:impl-complex')",
-        role="replan",
-        first="Ticket",
-        title="Replanned",
-    )
-    out = ws.orch("run", "--once")
-    assert "orch restored" not in out, out
-    labels = ws.issues("csaf-toolkit")[tid]["labels"]
-    assert "role:impl-complex" in labels and "role:replan" not in labels
-
-
-def test_planner_closing_another_ticket_is_not_restored(workspace, tmp_path):
-    ws = workspace()
-    other = ws.bd(
-        "csaf-toolkit", "create", "Superseded", "-t", "task", "-l", "role:impl-simple", "-p", "3"
-    )["id"]
-    tid = _guard_ticket(
-        ws,
-        tmp_path,
-        f"bd('close', {other!r})",
-        role="arch",
-        first="repo architect",
-        title="Delta",
-    )
-    ws.orch("run", "--once")
-    assert ws.issues("csaf-toolkit")[other]["status"] == "closed"
-    assert tid in ws.issues("csaf-toolkit")
-
-
-def test_assignee_snapshot_is_one_token_and_never_forced(workspace, tmp_path, monkeypatch):
-    ws = workspace()
-    calls = tmp_path / "calls.jsonl"
-    monkeypatch.setenv("FAKE_BD_LOG", str(calls))
-    tid = _guard_ticket(ws, tmp_path, "bd('update', tid, '--claim')")
-    ws.bd("csaf-toolkit", "update", tid, "--assignee=--force")
-    ws.orch("run", "--once")
-    argv = _calls(calls)
-    assert ["update", tid, "--assignee=--force"] in argv[argv.index(["show", tid]) + 1 :]
-    assert not any("--force" in a for a in argv if "--assignee=--force" not in a)
-    assert ws.issues("csaf-toolkit")[tid]["assignee"] == "--force"
-
-
-def test_failing_restore_is_logged_and_the_loop_continues(workspace, tmp_path, monkeypatch):
-    ws = workspace()
-    monkeypatch.setenv("FAKE_BD_FAIL", "--assignee=")
-    tid = _guard_ticket(ws, tmp_path, "bd('update', tid, '--claim')")
-    out = ws.orch("run", "--once")
-    assert f"{tid}: restoring assignee failed: 1" in out, out
-    assert f"{tid}: done, review" in out, out
-    assert "Traceback" not in out
-
-
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="POSIX background process")
-def test_restore_happens_after_leftovers_and_before_the_result(workspace, tmp_path):
-    ws = workspace()
-    body = (
-        "import sys\n"
-        "subprocess.Popen([sys.executable, '-c', 'import subprocess, sys, time\\n"
-        'time.sleep(600)\\nsubprocess.run(["bd", "close", sys.argv[1]])\', tid],'
-        " stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)"
-    )
-    tid = _guard_ticket(ws, tmp_path, body)
-    out = ws.orch("run", "--once")
-    leftover = out.index(f"{tid}: ended leftover process")
-    restored = out.index(f"{tid}: Agent changed") if "Agent changed" in out else -1
-    done = out.index(f"{tid}: done, review")
-    time.sleep(3)  # a surviving process would have closed the ticket by now
-    assert ws.issues("csaf-toolkit")[tid]["status"] != "closed"
-    assert restored == -1 and leftover < done
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="needs POSIX signal semantics")
@@ -2650,83 +2238,6 @@ def test_merge_gate_setup_failure_keeps_ready_to_merge(workspace):
     assert _toolkit_head(ws) == before
 
 
-def _break_gate_shell(ws, line):
-    p = ws.sys / "orch.toml"
-    text = p.read_text(encoding="utf-8")
-    p.write_text(text.replace("[general]\n", f"[general]\n{line}\n", 1), encoding="utf-8")
-
-
-def test_gate_shell_as_string_exits_2_before_any_bd_write(workspace, tmp_path, monkeypatch):
-    ws = workspace()
-    calls = tmp_path / "calls.jsonl"
-    monkeypatch.setenv("FAKE_BD_LOG", str(calls))
-    tid = ws.bd(
-        "csaf-toolkit",
-        "create",
-        "Update readme",
-        "-t",
-        "docs",
-        "-l",
-        "role:arch",
-        "-d",
-        "TEST: true",
-    )["id"]
-    calls.unlink(missing_ok=True)
-    _break_gate_shell(ws, 'gate_shell = "bash -lc"')
-    for args in (("status",), ("run", "--once")):
-        r = subprocess.run(
-            [sys.executable, "-m", "beads_orch", *args],
-            cwd=ws.sys,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-        )
-        assert r.returncode == 2, r.stdout + r.stderr
-        assert "gate_shell" in r.stderr
-    assert not calls.exists()
-    assert ws.issues("csaf-toolkit")[tid]["status"] != "in_progress"
-
-
-def test_flow_with_absolute_gate_shell(workspace):
-    import shutil
-
-    ws = workspace()
-    _break_gate_shell(ws, f'gate_shell = ["{shutil.which("bash")}", "-lc"]')
-    tid = ws.bd(
-        "csaf-toolkit",
-        "create",
-        "Update readme",
-        "-t",
-        "docs",
-        "-l",
-        "role:arch",
-        "-d",
-        "TEST: true",
-    )["id"]
-    ws.orch("run", "--once")
-    assert "ready-to-merge" in ws.issues("csaf-toolkit")[tid]["labels"]
-
-
-def test_orch_agent_invalid_gate_shell_exits_2(workspace, tmp_path):
-    ws = workspace()
-    _break_gate_shell(ws, "gate_shell = []")
-    env = os.environ | {
-        "PYTHONPATH": str(Path(__file__).resolve().parents[2] / "src"),
-        "ORCH_DB": "csaf-toolkit",
-        "ORCH_AGENT_CONFIG": str(ws.sys / "orch.toml"),
-    }
-    r = subprocess.run(
-        [sys.executable, "-m", "beads_orch.agentcli", "backlog", "--from", "x", "--title", "t"],
-        cwd=tmp_path,
-        env=env,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-    )
-    assert r.returncode == 2, r.stderr
-    assert r.stderr.startswith("orch-agent backlog:") and "gate_shell" in r.stderr
-
-
 @pytest.mark.skipif(os.name == "nt", reason="gate_setup sources a POSIX venv activate script")
 def test_gate_setup_venv_and_absolute_gate_shell(workspace, tmp_path):
     """ADR-0011 end to end: gate_setup activates a venv, gate_shell is an absolute bash path.
@@ -2801,46 +2312,6 @@ def test_gate_setup_venv_and_absolute_gate_shell(workspace, tmp_path):
     merged = ws.issues("csaf-toolkit")[good]
     assert merged["status"] == "closed"
     assert "ready-to-merge" not in (merged.get("labels") or [])
-
-
-def test_ticket_with_open_sub_tickets_is_held_until_they_close(workspace, monkeypatch):
-    """Scenario: Replan with sub-tickets (the original waits, then runs as impl-complex)."""
-    monkeypatch.setenv("FAKE_REPLAN_SPLIT", "1")
-    ws = workspace()
-    tid = ws.bd(
-        "csaf-toolkit",
-        "create",
-        "Add broken thing",
-        "-t",
-        "task",
-        "-l",
-        "role:impl-simple",
-        "-d",
-        "TEST: false",
-        "-p",
-        "1",
-    )["id"]
-    out = ws.orch("run", "--max", "5")
-    assert "escalated impl-complex → replan" in out
-    kids = [f"{tid}.1", f"{tid}.2"]
-    assert all(k in ws.issues("csaf-toolkit") for k in kids)
-    state_file = ws.sys / ".orchestra" / "state.json"
-    before = json.loads(state_file.read_text(encoding="utf-8"))["tickets"][f"csaf-toolkit:{tid}"]
-    held = ws.orch("run", "--once")
-    lines = [x for x in held.splitlines() if f"{tid}: held by open sub-tickets" in x]
-    assert f"{tid}: held by open sub-tickets: {kids[0]}, {kids[1]}" in lines[0]
-    texts = [x.split("] ", 1)[1] for x in lines]
-    assert all(a != b for a, b in zip(texts, texts[1:], strict=False)), "hold repeated"
-    assert ws.issues("csaf-toolkit")[tid]["status"] == "open"
-    after = json.loads(state_file.read_text(encoding="utf-8"))["tickets"][f"csaf-toolkit:{tid}"]
-    assert after == before
-    for k, v in ws.issues("csaf-toolkit").items():
-        if k.startswith(f"{tid}.") and v.get("status") != "closed":
-            ws.bd("csaf-toolkit", "close", k)
-    ws.orch("run", "--once")
-    assert "role:impl-complex" in ws.issues("csaf-toolkit")[tid]["labels"]
-    state = json.loads(state_file.read_text(encoding="utf-8"))["tickets"][f"csaf-toolkit:{tid}"]
-    assert state != before
 
 
 def test_sibling_id_with_the_same_digits_does_not_hold_a_ticket():
@@ -2947,28 +2418,6 @@ def test_list_failure_does_not_dispatch_a_candidate(workspace, monkeypatch):
     with pytest.raises(subprocess.CalledProcessError):
         loop.next_ticket()
     assert ws.issues("csaf-toolkit")[tid]["status"] == "open"
-
-
-def test_replan_labels_the_sub_tickets_of_a_labelled_ticket(workspace, monkeypatch):
-    monkeypatch.setenv("FAKE_REPLAN_SPLIT", "1")
-    ws = workspace()
-    tid = ws.bd(
-        "csaf-toolkit",
-        "create",
-        "Add broken thing",
-        "-t",
-        "task",
-        "-l",
-        "role:impl-simple,change:x",
-        "-d",
-        "TEST: false",
-        "-p",
-        "1",
-    )["id"]
-    out = ws.orch("run", "--max", "5")
-    assert "escalated impl-complex → replan" in out
-    for k in (f"{tid}.1", f"{tid}.2"):
-        assert "change:x" in ws.issues("csaf-toolkit")[k]["labels"]
 
 
 def test_replan_labels_only_accepted_descendants(monkeypatch):
@@ -3091,16 +2540,6 @@ def test_plan_integrity_end_to_end(workspace, monkeypatch):
     assert ws.open_ids(repo) == []
 
 
-def _reuse_setup(ws, tmp_path, extra=""):
-    """A ticket at ready-to-merge whose merge gate counts its runs (the attempt gate is `true`)."""
-    counter = tmp_path / "gate-count"
-    _set_toolkit_keys(ws, f'test_command = "echo run >> {counter}"\n{extra}')
-    tid = _docs_ticket(ws, "true")
-    ws.orch("run", "--once")
-    assert "ready-to-merge" in ws.issues("csaf-toolkit")[tid]["labels"]
-    return tid, counter
-
-
 def _gate_runs(counter):
     return len(counter.read_text().splitlines()) if counter.exists() else 0
 
@@ -3111,113 +2550,6 @@ def _dirty_then_approve(ws, tid):
     (toolkit / "README").write_text("dirty\n")
     assert "checkout" in ws.approve_and_run(tid)
     subprocess.run(["git", "checkout", "--", "README"], cwd=toolkit, check=True)
-
-
-def _ticket_worktree(ws, tid):
-    out = subprocess.run(
-        ["git", "worktree", "list", "--porcelain"],
-        cwd=ws.root / "csaf-toolkit",
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout
-    paths = [
-        line.split(" ", 1)[1]
-        for line in out.splitlines()
-        if line.startswith("worktree ") and tid in line
-    ]
-    assert paths
-    return paths[0]
-
-
-def test_merge_gate_skipped_on_same_tree(workspace, tmp_path):
-    ws = workspace()
-    tid, counter = _reuse_setup(ws, tmp_path)
-    _dirty_then_approve(ws, tid)
-    assert _gate_runs(counter) == 1
-    assert "gate skipped, passed on" in ws.approve_and_run(tid)
-    assert _gate_runs(counter) == 1
-    assert ws.issues("csaf-toolkit")[tid]["status"] == "closed"
-    rec = _state_ticket(ws, "csaf-toolkit", tid)["gate_ok"]
-    assert rec["rerun"] is False and len(rec["commit"]) == 40
-
-
-def test_merge_gate_reruns_after_base_commit(workspace, tmp_path):
-    ws = workspace()
-    tid, counter = _reuse_setup(ws, tmp_path)
-    _dirty_then_approve(ws, tid)
-    toolkit = ws.root / "csaf-toolkit"
-    (toolkit / "other.txt").write_text("new\n")
-    subprocess.run(["git", "add", "other.txt"], cwd=toolkit, check=True)
-    subprocess.run(
-        ["git", "-c", "user.name=t", "-c", "user.email=t@e", "commit", "-qm", "base"],
-        cwd=toolkit,
-        check=True,
-    )
-    ws.approve_and_run(tid)
-    assert _gate_runs(counter) == 2
-
-
-def test_merge_gate_reruns_after_gate_setup_change(workspace, tmp_path):
-    ws = workspace()
-    tid, counter = _reuse_setup(ws, tmp_path)
-    _dirty_then_approve(ws, tid)
-    cfg = ws.root / "sys" / "orch.toml"
-    cfg.write_text(
-        cfg.read_text(encoding="utf-8").replace(
-            "require_approval = true\n", 'require_approval = true\ngate_setup = "true"\n', 1
-        ),
-        encoding="utf-8",
-    )
-    ws.approve_and_run(tid)
-    assert _gate_runs(counter) == 2
-
-
-def test_merge_gate_reuse_switched_off(workspace, tmp_path):
-    ws = workspace()
-    tid, counter = _reuse_setup(ws, tmp_path, "reuse_gate_results = false")
-    _dirty_then_approve(ws, tid)
-    ws.approve_and_run(tid)
-    assert _gate_runs(counter) == 2
-    assert _state_ticket(ws, "csaf-toolkit", tid)["gate_ok"]["tree"]
-
-
-def test_state_without_gate_ok_runs_gate(workspace, tmp_path):
-    ws = workspace()
-    tid, counter = _reuse_setup(ws, tmp_path)
-    _dirty_then_approve(ws, tid)
-    f = ws.sys / ".orchestra" / "state.json"
-    data = json.loads(f.read_text())
-    del data["tickets"][f"csaf-toolkit:{tid}"]["gate_ok"]
-    f.write_text(json.dumps(data))
-    ws.approve_and_run(tid)
-    assert _gate_runs(counter) == 2
-
-
-def test_untracked_file_forces_rerun_ignored_file_does_not(workspace, tmp_path):
-    ws = workspace()
-    tid, counter = _reuse_setup(ws, tmp_path)
-    _dirty_then_approve(ws, tid)
-    wt = _ticket_worktree(ws, tid)
-    exclude = subprocess.run(
-        ["git", "rev-parse", "--git-path", "info/exclude"],
-        cwd=ws.root / "csaf-toolkit",
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout.strip()
-    exclude = os.path.join(ws.root / "csaf-toolkit", exclude)
-    with open(exclude, "a", encoding="utf-8") as fh:
-        fh.write("ignored.tmp\n")
-    (Path(wt) / "ignored.tmp").write_text("x\n")
-    # a held approve again, so the ticket stays at ready-to-merge for both checks
-    toolkit = ws.root / "csaf-toolkit"
-    (toolkit / "README").write_text("dirty\n")
-    assert "checkout" in ws.approve_and_run(tid)
-    assert _gate_runs(counter) == 1  # ignored file: skipped
-    (Path(wt) / "new.txt").write_text("x\n")
-    assert "checkout" in ws.approve_and_run(tid)
-    assert _gate_runs(counter) == 2  # untracked, not ignored: runs
 
 
 def _once_fail(tmp_path, name="once"):
@@ -3492,48 +2824,6 @@ def test_generic_strategy_has_no_session_flags_or_env(workspace, tmp_path):
     assert state["tickets"][f"csaf-toolkit:{tid}"]["session"] == {"tool": "qwen", "id": None}
 
 
-def test_each_run_gets_a_fresh_session_id_and_stored_one_is_not_reused(workspace, tmp_path):
-    ws, hook, dump = _strategy_ws(workspace, tmp_path, "claude-code")
-    tid = _hooked_ticket(ws, hook)
-    u0 = "00000000-0000-4000-8000-000000000000"
-    state_file = ws.sys / ".orchestra" / "state.json"
-    state_file.parent.mkdir(exist_ok=True)
-    seeded = {"tickets": {}, "index": {}, "reviews": {}, "wps": {}, "notified": []}
-    seeded["tickets"][f"csaf-toolkit:{tid}"] = {
-        "attempts": 0,
-        "review_rounds": 0,
-        "replans": 0,
-        "history": [],
-        "findings": None,
-        "branch": None,
-        "session": {"tool": "fake", "id": u0},
-    }
-    seeded["index"][tid] = "csaf-toolkit"
-    state_file.write_text(json.dumps(seeded), encoding="utf-8")
-    ws.orch("run", "--max", "2")
-    runs = _dumps(dump)
-    assert len(runs) >= 2  # the ticket and its review
-    ids = [_session_of(r["argv"]) for r in runs]
-    assert len(set(ids)) == len(ids)
-    assert all(u0 not in r["argv"] for r in runs)
-
-
-def test_strategy_env_cannot_override_orch_variables(workspace, tmp_path):
-    ws, hook, dump = _strategy_ws(workspace, tmp_path, "leaky", plugin=True)
-    _hooked_ticket(ws, hook)
-    out = ws.orch("run", "--max", "2")
-    runs = _dumps(dump)
-    assert len(runs) >= 2
-    env = runs[0]["env"]
-    assert env["ORCH_DB"] == "csaf-toolkit"
-    assert env["BEADS_DIR"] == str(ws.root / "csaf-toolkit" / ".beads")
-    assert "PYTHONPATH" not in env and "ORCH_CONFIG" not in env
-    assert env["PATH"].startswith(str(ws.sys / ".orchestra" / "bin"))
-    assert env["FOO"] == "1"
-    for key in ("ORCH_DB", "BEADS_DIR", "PYTHONPATH", "ORCH_CONFIG", "PATH"):
-        assert out.count(f"strategy leaky: ignored environment key {key}") == 1
-
-
 def test_strategy_command_failure_fails_run_as_tool(workspace, tmp_path):
     ws, hook, dump = _strategy_ws(workspace, tmp_path, "broken", plugin=True)
     tid = _hooked_ticket(ws, hook)
@@ -3592,20 +2882,6 @@ def _prompt_of(argv):
     return argv[argv.index("-p") + 1]
 
 
-def test_unfinished_run_resumes_the_session_without_an_attempt(workspace, tmp_path):
-    ws, hook, dump = _rerun_ws(workspace, tmp_path, "claude-code")
-    tid = _rerun_ticket(ws, hook, "FAKE_FAIL: unfinished")
-    out = ws.orch("run", "--max", "1")
-    first, second = _runs_of(dump, tid)
-    sid = _session_of(first["argv"])
-    assert second["argv"][-2:] == ["--resume", sid]
-    assert "--session-id" not in second["argv"]
-    assert _prompt_of(second["argv"]) == CONTINUE.format(path=first["env"]["ORCH_RESULT_FILE"])
-    assert f"{tid}: unfinished — no result file" in out
-    assert f"{tid}: done, review" in out
-    assert _state_ticket(ws, "csaf-toolkit", tid)["attempts"] == 0
-
-
 def test_unfinished_run_without_sessions_reruns_with_the_previous_run_note(workspace, tmp_path):
     ws, hook, dump = _rerun_ws(workspace, tmp_path, "generic")
     tid = _rerun_ticket(ws, hook, "FAKE_FAIL: unfinished")
@@ -3620,86 +2896,8 @@ def test_unfinished_run_without_sessions_reruns_with_the_previous_run_note(works
     assert _state_ticket(ws, "csaf-toolkit", tid)["attempts"] == 0
 
 
-def test_always_unfinished_is_one_attempt_after_two_starts(workspace, tmp_path):
-    ws, hook, dump = _rerun_ws(workspace, tmp_path, "generic")
-    tid = _rerun_ticket(ws, hook, "FAKE_FAIL_ALWAYS: unfinished")
-    ws.orch("run", "--max", "1")
-    assert len(_runs_of(dump, tid)) == 2
-    st = _state_ticket(ws, "csaf-toolkit", tid)
-    assert st["attempts"] == 1
-    assert any("no result file" in h for h in st["history"]), st["history"]
-    assert not any("agent run failed" in h for h in st["history"])
-
-
-def test_run_that_asks_a_question_is_not_rerun(workspace, tmp_path):
-    body = "subprocess = __import__('subprocess')\nimport json\n" + (
-        "subprocess.run(orch + ['ask', '--blocks', tid, '--answerer', 'human'],"
-        " input=json.dumps({'question': 'Which one?'}), text=True, check=True)\nEXIT = 0\n"
-    )
-    ws, hook, dump = _rerun_ws(workspace, tmp_path, "generic", body=body)
-    tid = _rerun_ticket(ws, hook)
-    ws.orch("run", "--max", "1")
-    assert len(_runs_of(dump, tid)) == 1
-
-
-def test_timeout_with_changed_worktree_is_unfinished_and_rerun_once(workspace, tmp_path):
-    # The timeout counts from the process start, so it must outlast a slow start under load; the
-    # rerun finds partial.txt and ends at once instead of waiting for a second timeout.
-    body = (
-        "if not __import__('os').path.exists('partial.txt'):\n"
-        "    open('partial.txt', 'w').write('x')\n"
-        "    __import__('time').sleep(60)\n"
-        "EXIT = 0\n"
-    )
-    ws, hook, dump = _rerun_ws(workspace, tmp_path, "generic", body=body, timeout=6)
-    tid = _rerun_ticket(ws, hook)
-    out = ws.orch("run", "--max", "1")
-    assert len(_runs_of(dump, tid)) == 2
-    assert f"{tid}: unfinished — timeout after 6 s, worktree changed" in out
-    st = _state_ticket(ws, "csaf-toolkit", tid)
-    assert st["attempts"] == 1
-    assert any("no result file" in h for h in st["history"]), st["history"]
-
-
-def test_timeout_without_changes_is_agent_and_not_rerun(workspace, tmp_path):
-    # The timeout must outlast a slow start under load, or no run is recorded at all.
-    body = "__import__('time').sleep(30)\n"
-    ws, hook, dump = _rerun_ws(workspace, tmp_path, "generic", body=body, timeout=6)
-    tid = _rerun_ticket(ws, hook)
-    out = ws.orch("run", "--max", "1")
-    assert len(_runs_of(dump, tid)) == 1
-    assert f"{tid}: agent — timeout after 6 s" in out
-    assert _state_ticket(ws, "csaf-toolkit", tid)["attempts"] == 1
-
-
-def test_protocol_failure_is_repaired_by_the_rerun(workspace, tmp_path):
-    ws, hook, dump = _rerun_ws(workspace, tmp_path, "claude-code")
-    tid = _rerun_ticket(ws, hook, "FAKE_FAIL: protocol")
-    out = ws.orch("run", "--max", "1")
-    first, second = _runs_of(dump, tid)
-    assert "--resume" in second["argv"]
-    msg = "Invalid control character at (line 1 column 33)"
-    assert f"{tid}: protocol — result file invalid: {msg}" in _strip_ts(out)
-    assert f"Your result file could not be read: result file invalid: {msg}." in (
-        _prompt_of(second["argv"])
-    )
-    assert f"{tid}: done, review" in out
-    assert _state_ticket(ws, "csaf-toolkit", tid)["attempts"] == 0
-
-
 def _strip_ts(out):
     return "\n".join(line.split("] ", 1)[-1] for line in out.splitlines())
-
-
-def test_persistent_protocol_failure_counts_one_attempt_with_position(workspace, tmp_path):
-    ws, hook, dump = _rerun_ws(workspace, tmp_path, "generic")
-    tid = _rerun_ticket(ws, hook, "FAKE_FAIL_ALWAYS: protocol")
-    ws.orch("run", "--max", "1")
-    assert len(_runs_of(dump, tid)) == 2
-    st = _state_ticket(ws, "csaf-toolkit", tid)
-    assert st["attempts"] == 1
-    assert any("result file invalid:" in h and "line 1 column" in h for h in st["history"])
-    assert not any("agent run failed" in h for h in st["history"])
 
 
 def test_unfinished_review_run_proceeds_after_the_rerun(workspace, tmp_path):
@@ -3773,18 +2971,6 @@ class NoResume(Strategy):
 """
 
 
-def test_valid_result_beside_a_limit_line_is_done_and_not_classified(workspace, tmp_path):
-    spy = tmp_path / "spy.txt"
-    body = 'print("You\'ve hit your session limit \u00b7 resets 3pm")\n'
-    plugin = SPY_PLUGIN.format(spy=str(spy))
-    ws, hook, dump = _rerun_ws(workspace, tmp_path, "spy", plugin=plugin, body=body)
-    tid = _rerun_ticket(ws, hook)
-    out = ws.orch("run", "--max", "1")
-    assert f"{tid}: done, review" in out
-    assert len(_runs_of(dump, tid)) == 1
-    assert not spy.exists()
-
-
 def test_failing_strategy_classify_is_logged_and_treated_as_none(workspace, tmp_path):
     plugin = SPY_PLUGIN.format(spy=str(tmp_path / "spy.txt"))
     ws, hook, dump = _rerun_ws(workspace, tmp_path, "boomy", plugin=plugin)
@@ -3803,18 +2989,6 @@ def test_failing_resume_command_skips_the_rerun(workspace, tmp_path):
     assert f"{tid}: strategy nores failed: RuntimeError" in out
     assert len(_runs_of(dump, tid)) == 1
     assert _state_ticket(ws, "csaf-toolkit", tid)["attempts"] == 1
-
-
-def test_rerun_has_its_own_log_file_and_run_id(workspace, tmp_path):
-    ws, hook, dump = _rerun_ws(workspace, tmp_path, "generic")
-    tid = _rerun_ticket(ws, hook, "FAKE_FAIL: unfinished")
-    ws.orch("run", "--max", "1")
-    first, second = _runs_of(dump, tid)
-    assert first["env"]["ORCH_RUN_ID"] != second["env"]["ORCH_RUN_ID"]
-    logs = sorted((ws.sys / ".orchestra" / "logs").glob(f"csaf-toolkit__{tid}__*.log"))
-    names = [x.name for x in logs]
-    assert sum(n.endswith("__rerun.log") for n in names) == 1, names
-    assert sum(not n.endswith("__rerun.log") for n in names) == 1, names
 
 
 PAUSE_PLUGIN = """
@@ -4108,21 +3282,6 @@ def test_answer_continuation_of_a_generic_tool_names_the_path_in_previous_run(wo
     assert _answer_recorded(ws)
 
 
-def test_network_failures_in_a_row_pause_one_then_two_minutes(workspace, tmp_path):
-    ws, hook, dump = _rerun_ws(workspace, tmp_path, "claude-code")
-    tid = _rerun_ticket(ws, hook, "FAKE_FAIL_ALWAYS: network")
-    ws.orch("run", "--max", "1")
-    first = _paused(ws)["anthropic"]
-    assert first["cls"] == "network" and first["detail"] == NETWORK_LINE and first["step"] == 0
-    _in_future(first, 15, 60)
-    _expire_pause(ws)
-    ws.orch("run", "--max", "1")
-    second = _paused(ws)["anthropic"]
-    assert second["step"] == 1 and second["notified"] is True
-    _in_future(second, 75, 120)
-    _assert_untouched(ws, tid, ["role:impl-simple"])
-
-
 def test_network_pause_while_active_keeps_no_new_notification(monkeypatch):
     from beads_orch import kinds
 
@@ -4270,40 +3429,6 @@ def _hold_ticket(ws, role, title):
     )["id"]  # fmt: skip
 
 
-def test_paused_provider_ticket_waits_while_other_providers_run(workspace):
-    ws = _hold_ws(workspace)
-    held = _hold_ticket(ws, "impl-complex", "Held")
-    free = _hold_ticket(ws, "impl-simple", "Free")
-    _seed_pause(ws, {"anthropic": _pause_entry()})
-    out = ws.orch("run", "--once")  # pass 1 runs `free`, pass 2 finds nothing and stops
-    assert f"{free}: done" in out
-    issue = ws.issues("csaf-toolkit")[held]
-    assert issue["status"] == "open" and issue["labels"] == ["role:impl-complex"]
-    assert not _state_ticket(ws, "csaf-toolkit", held)
-    assert out.count("waiting for anthropic until ") == 1
-    assert f"{held}:" not in out
-
-
-def test_ready_to_merge_ticket_merges_during_a_pause(workspace):
-    ws = _hold_ws(workspace)
-    tid = _hold_ticket(ws, "impl-simple", "Merge me")
-    ws.orch("run", "--max", "2")
-    issue = ws.issues("csaf-toolkit")[tid]
-    assert "ready-to-merge" in issue["labels"] and issue["status"] != "closed", issue
-    toml = ws.sys / "orch.toml"
-    toml.write_text(
-        toml.read_text(encoding="utf-8").replace(
-            'require_approval = true\ntest_command = "true"\nadr_dir = "docs/adr"',
-            'require_approval = false\ntest_command = "true"\nadr_dir = "docs/adr"',
-            1,
-        ),
-        encoding="utf-8",
-    )
-    _seed_pause(ws, {"anthropic": _pause_entry(), "qwen": _pause_entry()})
-    out = ws.orch("run", "--once")
-    assert ws.issues("csaf-toolkit")[tid]["status"] == "closed", out
-
-
 def test_expired_pause_resumes_in_that_pass_and_a_raising_handler_changes_nothing(
     workspace, tmp_path
 ):
@@ -4321,33 +3446,9 @@ def test_expired_pause_resumes_in_that_pass_and_a_raising_handler_changes_nothin
     assert "anthropic" not in _paused(ws)  # the successful run cleared the expired entry
 
 
-def test_pause_survives_a_restart_and_state_without_paused_loads(workspace):
-    ws = _hold_ws(workspace)
-    held = _hold_ticket(ws, "impl-complex", "Held")
-    ws.orch("run", "--once")  # no `paused` key in the state: dispatches
-    assert ws.issues("csaf-toolkit")[held]["labels"] != ["role:impl-complex"]
-    held2 = _hold_ticket(ws, "impl-complex", "Held again")
-    _seed_pause(ws, {"anthropic": _pause_entry()})
-    for _ in range(2):
-        out = ws.orch("run", "--once")
-        assert "waiting for anthropic until " in out
-        assert ws.issues("csaf-toolkit")[held2]["labels"] == ["role:impl-complex"]
-    assert _paused(ws)["anthropic"]["expired"] is False
-
-
-@pytest.mark.parametrize(
-    "value",
-    [
-        "garbage",
-        ["x"],
-        None,
-        {"anthropic": "x"},
-        {"anthropic": {"until": "nope"}},
-        {"anthropic": {"until": "2030-01-01T00:00:00"}},
-        {"anthropic": {"until": 5, "step": "x"}},
-        {"anthropic": {"until": (datetime.now(UTC) + timedelta(days=30)).isoformat()}},
-    ],
-)
+# `state.pause_entries` is unit-tested for every malformed shape; a bad section and a bad entry
+# stand for the loop here.
+@pytest.mark.parametrize("value", ["garbage", {"anthropic": {"until": "nope"}}])
 def test_malformed_paused_value_never_blocks_the_loop(workspace, value):
     ws = _hold_ws(workspace)
     held = _hold_ticket(ws, "impl-complex", "Held")

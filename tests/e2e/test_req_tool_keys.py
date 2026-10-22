@@ -24,13 +24,10 @@ from tests.e2e.test_flow import (
 
 READS = {"list", "show", "ready", "children", "memories", "search", "dep"}
 
+# tests/unit/test_config.py runs every session flag form through the loader; a bare flag and an
+# `=` form stand for the end-to-end start refusal, reload and generic-agent cases here.
 SESSION_FORMS = [
     pytest.param("--session-id", id="session-id"),
-    pytest.param("--resume", id="resume"),
-    pytest.param("-r", id="r"),
-    pytest.param("--continue", id="continue"),
-    pytest.param("-c", id="c"),
-    pytest.param("--session-id=abc", id="session-id-eq"),
     pytest.param("--resume=abc", id="resume-eq"),
 ]
 
@@ -43,6 +40,10 @@ BAD_KEYS = [
     pytest.param('family = ""', "family", id="family-empty"),
     pytest.param('model = ["x"]', "model", id="model-list"),
 ]
+
+# The start refusal tries every key; the reload and second-tool paths do not depend on which key
+# is bad, so one string-valued and one list-valued key stand for them.
+SAMPLE_KEYS = [p for p in BAD_KEYS if p.id in ("unknown-strategy", "provider-list")]
 
 # A stand-in for the claude-code strategy, so a `claude-code` tool loads whether or not the
 # bundled strategy is registered yet (a second registration replaces the first).
@@ -231,11 +232,11 @@ def test_req75_c_reload_with_continue_keeps_old_cmd_and_next_run_has_no_flag(wor
 
 # ---------------------------------------------------------------- REQ-91
 
+# The unit tier covers each codex resume form (test_codex_resume_forms_refused); two stand here.
 RESUME_CMDS = [
     pytest.param(
         '["agent", "exec", "resume", "--last", "-p", "{prompt}"]', "resume", id="resume-last"
     ),
-    pytest.param('["agent", "exec", "resume", "-p", "{prompt}"]', "resume", id="resume"),
     pytest.param('["agent", "exec", "--last", "-p", "{prompt}"]', "--last", id="last-only"),
 ]
 
@@ -329,7 +330,7 @@ def test_req81_a_bad_tool_key_refused_at_start_without_write(
     _assert_refused(ws, tmp_path, monkeypatch, "fake", key)
 
 
-@pytest.mark.parametrize(("snippet", "key"), BAD_KEYS)
+@pytest.mark.parametrize(("snippet", "key"), SAMPLE_KEYS)
 def test_req81_a_bad_key_in_a_second_tool_names_that_tool(
     workspace, tmp_path, monkeypatch, snippet, key
 ):
@@ -350,7 +351,7 @@ def test_req81_a_provider_empty_string_refused(workspace, tmp_path, monkeypatch)
 # ---------------------------------------------------------------- REQ-81 (b)
 
 
-@pytest.mark.parametrize(("snippet", "key"), BAD_KEYS)
+@pytest.mark.parametrize(("snippet", "key"), SAMPLE_KEYS)
 def test_req81_b_reload_with_bad_key_keeps_config_and_old_strategy(
     workspace, tmp_path, snippet, key
 ):

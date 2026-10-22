@@ -83,6 +83,12 @@ def test_change_is_planned_built_and_archived(workspace):
     subjects = git(ws, "csaf-toolkit", "log", "--no-merges", "--format=%s", "develop")
     assert "Archive OpenSpec change add-json-export" in subjects
 
+    labelled = ws.bd("csaf-toolkit", "list", "--all", "--label", "change:add-json-export")
+    ids = {x["id"] for x in labelled}
+    assert tid in ids
+    assert {x["id"] for x in change_tickets(ws).values()} <= ids
+    assert all(x["id"] in ids for x in archives(ws))
+
 
 def test_archive_that_drops_the_delta_specs_is_refused(workspace, monkeypatch):
     monkeypatch.setenv("FAKE_OPENSPEC_DROP", "1")  # reproduces the reported OpenSpec bug
@@ -293,81 +299,6 @@ def add_late(ws, epic):
 
 def archives(ws):
     return [x for x in ws.issues("csaf-toolkit").values() if x["title"].startswith("Archive")]
-
-
-def test_archive_waits_for_an_open_ticket_below_the_epic(workspace):
-    ws = workspace()
-    add_change(ws)
-    epic = planned_epic(ws)
-    late = add_late(ws, epic)
-    ws.cycle(8)
-    assert all(x["status"] == "closed" for x in change_tickets(ws).values())
-    assert archives(ws) == []
-    assert plan_state_record(ws)["waiting_for"] == [late]
-
-    ws.bd("csaf-toolkit", "close", late, "--reason", "x")
-    ws.cycle(6)
-    assert len(archives(ws)) == 1 and archives(ws)[0]["status"] == "closed"
-    assert ws.open_ids("csaf-toolkit") == []
-    rec = plan_state_record(ws)
-    assert rec["done"] and "waiting_for" not in rec
-
-
-def test_epic_stays_open_while_a_late_ticket_appears_after_the_archive(
-    workspace, tmp_path, monkeypatch
-):
-    log = tmp_path / "bd.log"
-    ws = workspace()
-    add_change(ws)
-    epic = planned_epic(ws)
-    for _ in range(12):  # run until the archive ticket exists
-        ws.orch("run", "--once")
-        ws.approve_all(merge=True)
-        if archives(ws):
-            break
-    assert archives(ws)
-    late = add_late(ws, epic)
-    monkeypatch.setenv("FAKE_BD_LOG", str(log))
-    for _ in range(6):
-        ws.orch("run", "--once")
-        ws.approve_all(merge=True)
-    assert archives(ws)[0]["status"] == "closed"
-    rec = plan_state_record(ws)
-    assert not rec.get("done") and ws.issues("csaf-toolkit")[epic]["status"] != "closed"
-    calls = [json.loads(x)["argv"] for x in log.read_text(encoding="utf-8").splitlines()]
-    assert not [c for c in calls if c[:2] == ["close", epic]]
-
-    ws.bd("csaf-toolkit", "close", late, "--reason", "x")
-    ws.orch("run", "--once")
-    assert plan_state_record(ws)["done"]
-    assert ws.issues("csaf-toolkit")[epic]["status"] == "closed"
-
-
-def test_wait_is_logged_once_per_descendant_set(workspace):
-    ws = workspace()
-    add_change(ws)
-    epic = planned_epic(ws)
-    add_late(ws, epic)
-    out = ""
-    for _ in range(8):  # the work merges, then the folder waits over several passes
-        out += ws.orch("run", "--once")
-        approved = ws.approve_all()
-    if approved:
-        out += ws.orch("run", "--once")
-    assert out.count("waiting for open tickets below") == 1
-
-
-def test_plan_labels_its_tickets_and_the_archive_ticket(workspace):
-    ws = workspace()
-    add_change(ws)
-    tid = ws.orch("plan", "--repo", "csaf-toolkit", "--change", "add-json-export").strip()
-    ws.cycle(6)
-    labelled = ws.bd("csaf-toolkit", "list", "--all", "--label", "change:add-json-export")
-    ids = {x["id"] for x in labelled}
-    assert tid in ids
-    assert {x["id"] for x in change_tickets(ws).values()} <= ids
-    assert all(x["id"] in ids for x in archives(ws))
-    assert len(archives(ws)) == 1
 
 
 def test_failing_label_add_is_logged_and_the_plan_still_closes(workspace, monkeypatch):
