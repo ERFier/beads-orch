@@ -181,13 +181,18 @@ def _expire(ws):
 
 def test_req69_d_five_network_failures_pause_1_2_5_15_15_minutes(workspace, tmp_path):
     ws, hook, _ = _setup(workspace, tmp_path)
-    _ticket(ws, hook, "FAKE_FAIL_ALWAYS: network")
+    tid = _ticket(ws, hook, "FAKE_FAIL_ALWAYS: network")
     got = []
     for _ in range(5):
         before = datetime.now(UTC)
         ws.orch("run", "--max", "1")
         entry = _state(ws)["paused"]["anthropic"]
         assert entry["cls"] == "network" and entry["detail"] == NETWORK
+        # the failure is the provider's: the ticket stays open, no attempt is counted
+        issue = ws.issues("csaf-toolkit")[tid]
+        assert issue["status"] == "open" and "needs-human" not in issue["labels"]
+        st = _state(ws)["tickets"].get(f"csaf-toolkit:{tid}", {})
+        assert st.get("attempts", 0) == 0 and not st.get("history")
         got.append(
             (
                 entry["step"],

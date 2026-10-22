@@ -104,11 +104,12 @@ def test_sh_scrub_changes_child_environment(monkeypatch, tmp_path):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="process groups and /proc are POSIX only")
-def test_end_leftovers_without_proc_only_kills_the_group(tmp_path):
+def test_end_leftovers_without_proc_only_kills_the_group(tmp_path, capsys):
     p = subprocess.Popen(["sleep", "600"], start_new_session=True)
     assert util.end_leftovers(p, "no-such-run", "t-1", tmp_path / "missing") == []
     assert p.wait(timeout=PROC_DEADLINE) != 0
     assert util.end_leftovers(p, "no-such-run", "t-1", tmp_path) == []  # group already gone
+    assert "leftover" not in capsys.readouterr().out  # nothing left: nothing logged
 
 
 def test_sh_without_run_id_has_no_leftover_scan(tmp_path):

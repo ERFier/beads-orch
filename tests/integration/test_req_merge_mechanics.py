@@ -485,6 +485,31 @@ def test_req10a_flow_main_on_docs_branch_with_all_kinds_of_changes(workspace):
     assert g(tk, "show", "-s", "--format=%P", "develop").count(" ") == 1  # a real merge commit
 
 
+def test_req10a_flow_automatic_merge_with_main_on_another_branch(workspace):
+    """REQ-10 (a): the loop's own merge (`require_approval = false`) leaves a main on docs/x alone."""
+    ws = workspace()
+    config = ws.sys / "orch.toml"
+    config.write_text(
+        config.read_text(encoding="utf-8").replace(
+            'require_approval = true\ntest_command = "true"',
+            'require_approval = false\ntest_command = "true"',
+        ),
+        encoding="utf-8",
+    )
+    tid = ws.bd(
+        "csaf-toolkit", "create", "Update readme", "-t", "docs", "-l", "role:arch",
+        "-d", "TEST: true", "-p", "0",
+    )["id"]  # fmt: skip
+    tk = _toolkit(ws)
+    g(tk, "checkout", "-qb", "docs/x")
+    before = snapshot(tk)
+    ws.orch("run", "--max", "1")
+    i = ws.issues("csaf-toolkit")[tid]
+    assert i["status"] == "closed" and "needs-human" not in (i.get("labels") or [])
+    assert snapshot(tk) == before
+    assert g(tk, "show", "-s", "--format=%P", "develop").count(" ") == 1  # a real merge commit
+
+
 def test_req10b_flow_dirty_develop_holds_then_fast_forwards(workspace):
     """REQ-10 (b): a tracked change under develop holds; reverting and approving merges."""
     ws = workspace()

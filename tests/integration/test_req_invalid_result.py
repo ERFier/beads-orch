@@ -89,7 +89,7 @@ def test_req18_extra_invalid_utf8_is_named_without_the_bytes(workspace, tmp_path
     ws = workspace()
     hook = _hook(tmp_path, 'data = b\'{"summary": "\\xff\\xfe LEAKED"}\'')
     tid, out, history = _run(ws, hook)
-    assert f"{tid}: result file invalid:" in out, out
+    assert f"{tid}: result file invalid: not valid UTF-8 (byte 13)" in out, out
     assert "LEAKED" not in out
     assert "\\xff" not in out
     assert any("result file invalid:" in h for h in history), history
