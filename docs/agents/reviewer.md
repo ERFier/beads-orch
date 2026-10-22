@@ -5,3 +5,4 @@
 - Check the non-negotiables in AGENTS.md: no runtime dependency, no `shell=True`, no push, hooks cannot stop the loop.
 - Check that new loop behaviour has one end-to-end test, not only a unit test of a helper.
 - A new test that repeats another test's case, or sits in a higher tier than the behaviour needs, is a blocking finding whose fix names the merge, parametrization, demotion or removal; a test that only partly overlaps another is a note.
+- A limit of the agent environment (a missing tool or package, or a test failure known to come from the environment such as the real `bd` that shadows the fake, `beads-orch-5ca`) is not a defect of the change: put it into `notes`, not into a blocking finding. If the ticket cannot be done without it, the fix is to ask the human, never to install something or to use another environment.
