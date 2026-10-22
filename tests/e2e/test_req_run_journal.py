@@ -7,6 +7,8 @@ import json
 import re
 import uuid
 
+import pytest
+
 from beads_orch import journal
 from tests.e2e.test_flow import _state_ticket
 
@@ -213,34 +215,40 @@ def _run_ticket(ws):
     return tid, _outcome(ws, tid, before)
 
 
-def test_req113_d_a_failing_strategy_ends_like_generic(workspace, tmp_path):
+# What a run of the generic strategy leaves behind (labels, history, attempts, review ticket).
+GENERIC_OUTCOME = {
+    "status": "closed",
+    "labels": ["role:impl-simple"],
+    "history": [],
+    "attempts": 0,
+    "others": [("Review Update readme", "closed", ("review", "role:review"))],
+}
+
+
+@pytest.mark.parametrize("name", ["raise", "str", "dir", "file", "evil"])
+def test_req113_d_a_failing_strategy_ends_like_generic(workspace, tmp_path, name):
     mode = tmp_path / "mode"
-    mode.write_text("raise")
+    mode.write_text(name)
     ws = _make(workspace, BAD_PLUGIN.replace("@MODE_FILE@", repr(str(mode))))
-    _set_agent(ws, "generic")
-    _, base = _run_ticket(ws)
-    assert base["status"] == "closed"
     _set_agent(ws, "bad")
     journal_file = ws.sys / ".orchestra" / journal.FILE_NAME
-    for name in ("raise", "str", "dir", "file", "evil"):
-        mode.write_text(name)
-        tid, got = _run_ticket(ws)
-        assert got == base, name
-        out = ws.last_output
-        agent = [x for x in _journal_lines(ws) if x["type"] == "agent" and x["ticket"] == tid]
-        if name == "raise":  # a transcript that raises
-            assert f"{tid}: strategy bad failed: RuntimeError" in out
-            assert "TRANSCRIPT-SECRET" not in out + journal_file.read_text()
-        elif name == "file":  # a usage that raises names the exception
-            assert f"{tid}: strategy bad failed: RecursionError" in out
-            assert agent and all(x.get("usage") is None for x in agent)
-        elif name == "evil":  # a hostile usage stores nothing raw
-            text = journal_file.read_text()
-            assert "\\u001b" not in text and "\\u0007" not in text
-            for x in agent:
-                assert set(x) <= AGENT_KEYS
-                assert x["transcript"] is not None
-                assert x.get("usage") is None
+    tid, got = _run_ticket(ws)
+    assert got == GENERIC_OUTCOME
+    out = ws.last_output
+    agent = [x for x in _journal_lines(ws) if x["type"] == "agent" and x["ticket"] == tid]
+    if name == "raise":  # a transcript that raises
+        assert f"{tid}: strategy bad failed: RuntimeError" in out
+        assert "TRANSCRIPT-SECRET" not in out + journal_file.read_text()
+    elif name == "file":  # a usage that raises names the exception
+        assert f"{tid}: strategy bad failed: RecursionError" in out
+        assert agent and all(x.get("usage") is None for x in agent)
+    elif name == "evil":  # a hostile usage stores nothing raw
+        text = journal_file.read_text()
+        assert "\\u001b" not in text and "\\u0007" not in text
+        for x in agent:
+            assert set(x) <= AGENT_KEYS
+            assert x["transcript"] is not None
+            assert x.get("usage") is None
 
 
 def test_req113_d_a_journal_append_that_raises_ends_like_without(workspace, tmp_path):
