@@ -190,7 +190,7 @@ def test_setext_underline_without_merge_is_not_a_failure(workspace, tmp_path):
 
 
 def test_merge_gate_sees_base_despite_dirty_worktree(workspace):
-    """The post-commit gate may leave artifacts; approve must still merge the base before gating."""
+    """The post-commit gate may leave artifacts; a dirty worktree is held, never gated unsynced."""
     ws = workspace()
     cfg = ws.root / "sys" / "orch.toml"
     cfg.write_text(
@@ -220,6 +220,13 @@ def test_merge_gate_sees_base_despite_dirty_worktree(workspace):
     (ws.root / "csaf-toolkit" / "other.txt").write_text("x\n")
     _git(ws, "add", "other.txt")
     _git(ws, "commit", "-qm", "Add other.txt on develop")
+    base_tip = _git(ws, "rev-parse", "develop").stdout
+    ws.approve_and_run(tid)
+    labels = ws.issues("csaf-toolkit")[tid]["labels"]
+    assert "ready-to-merge" in labels and "needs-human" in labels
+    assert _git(ws, "rev-parse", "develop").stdout == base_tip
+    assert not stale.exists(), "the merge gate ran although the worktree was dirty"
+    (ws.root / ".orch-worktrees" / "csaf-toolkit" / tid / "gate-out").unlink()
     out = ws.approve_and_run(tid)
     assert "merged into" in out, out
     assert not stale.exists(), "the merge gate ran on a branch without the base"

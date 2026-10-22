@@ -49,7 +49,7 @@ def _sent_back(ws):
         "-l",
         "role:arch",
         "-d",
-        "TEST: touch attempt-gate-ran",
+        "TEST: touch ../attempt-gate-ran",
         "-p",
         "1",
     )["id"]

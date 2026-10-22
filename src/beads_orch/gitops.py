@@ -975,7 +975,10 @@ def do_merge(db, tid, s, target=None, *, decided: str | None = None, approved: b
         return False, outside, "proposal"  # held with needs-human by route_merge_failure
     accepted = {decided} if decided is not None else None
     for attempt in range(2):
-        # ensure_base, not sync_with_base: a dirty worktree must not skip the merge.
+        # ensure_base, not sync_with_base: a dirty worktree must not skip the merge. A dirty one
+        # is held instead (the gate would test a tree that is not the one merged).
+        if attempt == 0 and not is_clean(path):
+            return False, f"{path} has uncommitted or untracked files; clean it first.", "checkout"
         state_, paths = ensure_base(db, path, base=target)
         if state_ == "conflict":
             why = (
