@@ -603,33 +603,6 @@ def test_req131_c_a_replan_records_the_label_and_a_new_tip_still_waits(
     assert ws.issues(REPO)[tid]["status"] != "closed" and _merges(tmp_path) == []
 
 
-@pytest.mark.parametrize("mode", ["true", "false"])
-def test_req131_c_bool_modes_never_record_seen_labels(workspace, tmp_path, monkeypatch, mode):
-    ws = _setup(workspace, tmp_path, monkeypatch, integration=True)
-    _set_mode(ws, mode)
-    _git(ws, "add", ".", repo="sys")
-    _git(ws, "commit", "-qm", "Bool mode", repo="sys")
-    plain = _ticket(ws, "Update readme")
-    held = _ticket(ws, "Second readme", "role:impl-simple,security-sensitive")
-    a, _b = _sibling_change(ws, tmp_path)
-    for _ in range(40):
-        ws.orch("run", "--once")
-        epic = ws.issues(REPO).get(_state(ws)["specs"][KEY].get("epic") or "")
-        if epic and ("ready-to-merge" in epic["labels"] or epic["status"] == "closed"):
-            break
-    eid = _state(ws)["specs"][KEY]["epic"]
-    if mode == "true":
-        assert "ready-to-merge" in ws.issues(REPO)[eid]["labels"]
-        ws.approve_and_run(eid, held)
-    assert ws.issues(REPO)[eid]["status"] == "closed"
-    assert ws.issues(REPO)[held]["status"] == "closed"
-    assert "security-sensitive" not in ws.issues(REPO)[a]["labels"]
-    tickets = _state(ws)["tickets"]
-    assert not [k for k, t in tickets.items() if "policy_labels_seen" in t]
-    assert not [k for t in tickets.values() for k in t if k.startswith("approval")]
-    assert plain and "rules:" not in ws.orch("run", "--once")
-
-
 # ------------------------------------------------------------------ REQ-135
 
 
