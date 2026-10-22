@@ -54,6 +54,8 @@ Do not: <e.g. touch other files, add dependencies>
 
 `TEST:` selects the tests for this ticket; the repo's gate setup (`setup` in the repo overview) runs before it, and the merge gate always runs the repo's full gate. Never copy commands from project documents such as `AGENTS.md` or the README into it. A ticket that only changes documents has no `TEST:` line. If the repo keeps its tests in tiers (`tests/unit`, `tests/integration`, `tests/e2e`), point `TEST:` at the narrowest tier directory or file.
 
+A ticket that keeps something fixed (an assertion, a rule, an interface) and also requires an improvement names the allowed fallback for when both cannot hold, for example "otherwise keep the current behaviour and record the numbers". A saving the spec claims but has not measured becomes a measuring step with that fallback, not a fixed constraint.
+
 ## Commands
 ```
 bd create "<Title>" -t task -p 2 -l role:<role> --parent <epic> -d "<description>" --json
