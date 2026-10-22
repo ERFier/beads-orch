@@ -27,19 +27,23 @@ from tests.integration.test_req_gate_output import (
 
 
 @POSIX
-def test_req96_a_flow_merge_finding_has_tail_not_head(workspace):
+def test_req96_a_e_flow_merge_timeout_is_a_send_back_finding_with_tail_not_head(workspace):
     # The attempt's history keeps only 1500 characters (d); the merge send-back finding is whole.
     ws = workspace()
     cmd = f"{START}; {BIG}; {END}; sleep 30"
     _set_keys(ws, f"test_command = '''{cmd}'''")
     tid = _ticket(ws, "true")
     ws.orch("run", "--once")
+    assert "ready-to-merge" in ws.issues("csaf-toolkit")[tid]["labels"]
     _set_keys(ws, "", timeout=10)
     ws.approve_and_run(tid)
-    f = _state(ws, tid)["findings"]
+    st = _state(ws, tid)
+    f = st["findings"]
+    assert _failure_text(st).startswith("After merging develop: " + HEAD)
     assert HEAD in f and cmd in f and "after 10 s" in f
     assert END_OUT in f and START_OUT not in f
     assert len(f.split("last output:\n", 1)[1]) <= 2500
+    assert ws.issues("csaf-toolkit")[tid]["status"] != "closed"
 
 
 @POSIX
@@ -54,20 +58,6 @@ def test_req96_d_history_entry_is_at_most_1500_characters(workspace):
         body = e.split(": ", 1)[1]
         assert len(body) <= 1500
         assert END_OUT in body
-
-
-@POSIX
-def test_req96_e_merge_timeout_is_a_send_back_finding(workspace):
-    ws = workspace()
-    _set_keys(ws, 'test_command = "sleep 30"')
-    tid = _ticket(ws, "true")
-    ws.orch("run", "--once")
-    assert "ready-to-merge" in ws.issues("csaf-toolkit")[tid]["labels"]
-    _set_keys(ws, "", timeout=10)
-    ws.approve_and_run(tid)
-    st = _state(ws, tid)
-    assert _failure_text(st).startswith("After merging develop: " + HEAD)
-    assert ws.issues("csaf-toolkit")[tid]["status"] != "closed"
 
 
 @POSIX
