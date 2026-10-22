@@ -235,6 +235,26 @@ def test_clean_usage_requires_token_field():
     assert "x" not in got
 
 
+def test_clean_usage_bounds_token_counts():
+    limit = 10**15
+    got = journal.clean_usage(
+        {
+            "input": limit + 1,
+            "cached_input": limit,
+            "cache_write": limit + 10**20,
+            "output": 1,
+        }
+    )
+    assert got == {
+        "input": limit,
+        "cached_input": limit,
+        "cache_write": limit,
+        "output": 1,
+        "models": [],
+        "cost_usd": None,
+    }
+
+
 def test_clean_usage_models_and_cost():
     names = [f"m{i:02d}" for i in range(15)]
     models = [*names, "x" * 150, "<synthetic>", 3]

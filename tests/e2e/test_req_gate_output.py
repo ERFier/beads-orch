@@ -47,7 +47,7 @@ def test_req96_d_history_entry_is_at_most_1500_characters(workspace):
     ws = workspace()
     _set_keys(ws, 'test_command = "true"', timeout=10)
     tid = _ticket(ws, f"{START}; {BIG}; {END}; sleep 30")
-    ws.orch("run", "--once")
+    ws.orch("run", "--max", "1")  # one attempt: a second one would wait for another timeout
     entries = [h for h in _state(ws, tid)["history"] if h.startswith("Attempt with")]
     assert entries
     for e in entries:

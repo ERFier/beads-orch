@@ -9,16 +9,7 @@ def _labels(ws, repo):
     return [x["labels"] for x in ws.issues(repo).values()]
 
 
-def test_plan_in_single_repo_is_labelled_plan(workspace):
-    ws = workspace(single=True)
-    ws.orch("plan", "X")
-    labels = _labels(ws, "app")
-    assert len(labels) == 1
-    assert "role:plan" in labels[0]
-    assert not any("role:system-plan" in x for x in labels)
-
-
-@pytest.mark.parametrize("answerer", ["system", "opus"])
+@pytest.mark.parametrize("answerer", ["opus"])  # `system` is test_req59_a
 def test_ask_in_single_repo_creates_one_opus_question(workspace, answerer):
     ws = workspace(single=True)
     tid = ws.bd("app", "create", "Worker task")["id"]

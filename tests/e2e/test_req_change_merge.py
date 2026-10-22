@@ -132,6 +132,15 @@ def test_req106_a_one_approval_one_merge_commit_one_gate(workspace, calls):
     assert ws.issues(REPO)[eid]["status"] == "closed"
     assert _state(ws)["specs"][KEY]["change_merge"] == "merged"
 
+    # a second approve of the merged change merges nothing and runs no gate
+    merged = _rev(ws, "develop")
+    runs = len(_gate_trees(glog))
+    out = ws.orch("approve", eid, check=False)
+    assert "not ready to merge" in out
+    assert _rev(ws, "develop") == merged
+    assert len(_gate_trees(glog)) == runs
+    assert _git(ws, "rev-list", "--count", "--first-parent", f"{develop}..develop") == "1"
+
 
 def test_req106_b_failing_change_gate_merges_nothing(workspace, calls):
     ws = workspace()
@@ -199,22 +208,6 @@ def test_req106_e_without_required_approval_merges_after_one_gate(workspace, cal
     assert _gate_trees(glog)[-1] == final_tree
 
 
-def test_second_approve_of_a_merged_change_merges_nothing(workspace, calls):
-    ws = workspace()
-    glog, develop, epic = _approve_flow(ws, calls)
-    eid = epic["id"]
-    ws.approve_and_run(eid)
-    merged = _rev(ws, "develop")
-    runs = len(_gate_trees(glog))
-
-    out = ws.orch("approve", eid, check=False)
-
-    assert "not ready to merge" in out
-    assert _rev(ws, "develop") == merged
-    assert len(_gate_trees(glog)) == runs
-    assert _git(ws, "rev-list", "--count", "--first-parent", f"{develop}..develop") == "1"
-
-
 # ---- REQ-101 --------------------------------------------------------------------------------
 
 
@@ -234,9 +227,12 @@ def _full_flow(ws, calls):
     return epic["id"]
 
 
-def test_req101_a_only_orchs_targets_move_by_compare_and_swap(workspace, calls):
+def test_req101_a_f_the_full_flow_moves_only_orchs_targets_and_deletes_the_branch_once(
+    workspace, calls
+):
     ws = workspace()
     _full_flow(ws, calls)
+    # only orch's targets move, by compare-and-swap
     updates = calls.args("update-ref")
     assert updates
     seen = set()
@@ -248,11 +244,7 @@ def test_req101_a_only_orchs_targets_move_by_compare_and_swap(workspace, calls):
         seen.update(refs)
     assert seen == {"refs/heads/develop", f"refs/heads/{BRANCH}"}
     assert any(f"orch: merge develop into {BRANCH}" in a for a in updates)
-
-
-def test_req101_a_no_force_reset_push_or_checkout(workspace, calls):
-    ws = workspace()
-    _full_flow(ws, calls)
+    # no force, reset, push or checkout of the main checkout
     wt_root = str(ws.root / ".orch-worktrees")
     main = str(ws.root / REPO)
     for cwd, a in calls.all():
@@ -271,11 +263,7 @@ def test_req101_a_no_force_reset_push_or_checkout(workspace, calls):
                 continue
             assert a[:3] == ["worktree", "remove", "--force"], a
             assert a[3].startswith(wt_root) and f"/{REPO}/" in a[3], a
-
-
-def test_req101_f_branch_delete_of_the_integration_branch_once_after_the_merge(workspace, calls):
-    ws = workspace()
-    _full_flow(ws, calls)
+    # the integration branch is deleted once, after the last move of develop
     allc = [a for _, a in calls.all()]
     deletes = [n for n, a in enumerate(allc) if a[:2] == ["branch", "-D"] and BRANCH in a]
     assert len(deletes) == 1

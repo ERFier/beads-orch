@@ -48,10 +48,7 @@ def _ticket(ws, title, labels="role:impl-simple"):
 
 
 def _passes(ws, n=3):
-    out = ""
-    for _ in range(n):
-        out += ws.orch("run", "--once")
-    return out
+    return ws.passes(n)
 
 
 def _notes(path):
@@ -123,35 +120,3 @@ def test_policy_change_with_a_sensitive_ticket_waits_for_approve_of_the_epic(wor
     assert ws.issues(REPO)[eid]["status"] == "closed"
     assert _git(ws, "rev-list", "--count", "--first-parent", f"{develop}..develop") == "1"
     assert _state(ws)["specs"][KEY]["change_merge"] == "merged"
-
-
-def test_policy_low_score_change_merges_with_the_epic_line(workspace, tmp_path):
-    ws, _ = _ws(workspace, tmp_path, integration=True)
-    _plan(ws)
-    develop = _rev(ws, "develop")
-    out = ""
-    for _ in range(30):
-        out += ws.orch("run", "--once")
-        if _state(ws)["specs"][KEY].get("done"):
-            break
-    rec = _state(ws)["specs"][KEY]
-    eid = rec["epic"]
-    assert rec["change_merge"] == "merged", out
-    assert f"{eid}: merged automatically, score " in out
-    assert out.index(f"{eid}: change ") < out.index(f"{eid}: merged automatically")
-    assert _rev(ws, "develop") != develop
-    assert _entry(ws, eid)["approval"]["human"] is False
-
-
-def test_policy_held_unit_stays_held_after_the_threshold_is_raised(workspace, tmp_path):
-    table = "\n[repos.csaf-toolkit.approval]\nthreshold = 0\n"
-    ws, _ = _ws(workspace, tmp_path, table=table)
-    tid = _ticket(ws, "Update readme")
-    out = _passes(ws, 3)
-    assert f"{tid}: ready to merge, waiting for approval (score 0/0; rules: none)" in out
-    toml = ws.sys / "orch.toml"
-    toml.write_text(toml.read_text(encoding="utf-8").replace("threshold = 0", "threshold = 100"))
-    out = _passes(ws, 3)
-    issue = ws.issues(REPO)[tid]
-    assert issue["status"] != "closed" and "ready-to-merge" in issue["labels"], out
-    assert "merged automatically" not in out

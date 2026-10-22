@@ -44,6 +44,47 @@ def test_the_recorded_prompts_are_the_bundled_ones():
     assert {p.name for p in PROMPTS} == set(FIRST_LINES)
 
 
+def test_proposer_saving_rule_is_rendered_in_rules(tmp_path):
+    name = "proposer.md"
+    raw = _raw(next(p for p in PROMPTS if p.name == name))
+    rendered = _render_in_process(tmp_path, name)
+    rule = (
+        "6. A saving the change claims (time, process starts, test count) is a hypothesis until "
+        "measured. Either measure it and put the numbers into the proposal's Why, or word every "
+        'requirement it touches, shared helpers included, as "where it saves; otherwise keep '
+        'the current behaviour", with the measurement as the check of its task.'
+    )
+    assert rendered.count(rule) == 1
+    assert "where it saves; otherwise keep the current behaviour" in rule
+    assert "put the numbers into the proposal's Why" in rule
+    assert (
+        rendered.index("## Rules")
+        < rendered.index(rule)
+        < rendered.index("## Read-only references")
+    )
+    assert raw.splitlines()[0] == FIRST_LINES[name]
+
+
+def test_planner_fallback_rule_is_rendered_before_commands(tmp_path):
+    name = "planner.md"
+    raw = _raw(next(p for p in PROMPTS if p.name == name))
+    rendered = _render_in_process(tmp_path, name)
+    paragraph = (
+        "A ticket that keeps something fixed (an assertion, a rule, an interface) and also "
+        "requires an improvement names the allowed fallback for when both cannot hold, for "
+        'example "otherwise keep the current behaviour and record the numbers". A saving the '
+        "spec claims but has not measured becomes a measuring step with that fallback, not a "
+        "fixed constraint."
+    )
+    assert rendered.count(paragraph) == 1
+    assert (
+        rendered.index("A ticket that only changes documents has no `TEST:` line.")
+        < rendered.index(paragraph)
+        < rendered.index("## Commands")
+    )
+    assert raw.splitlines()[0] == FIRST_LINES[name]
+
+
 @pytest.mark.parametrize("prompt", PROMPTS, ids=lambda p: p.name)
 def test_result_writing_prompts_carry_the_rules(tmp_path, prompt):
     raw = _raw(prompt)
@@ -111,9 +152,15 @@ def test_prompts_free_text_on_stdin(tmp_path, prompt):
         m = CALL.search(line)
         if not m:
             continue
+        if line.startswith(
+            "- If the ticket, a finding or the `TEST:` command needs a tool or package "
+        ):
+            continue
         calls += 1
         for opt in FREE_TEXT_OPTIONS:
             assert opt not in line[m.start() :], (prompt.name, opt)
+        if line[m.start() - 1 : m.start()] == "`":
+            continue
         assert line.rstrip().endswith("<<'EOF'"), (prompt.name, line)
         body = []
         for nxt in lines[n + 1 :]:
@@ -189,12 +236,69 @@ def test_gate_result_wordings():
         assert gate_result(st).startswith(none)
 
 
+@pytest.mark.parametrize("name", ["reviewer.md", "security-review.md"])
+def test_reviewers_put_environment_limits_in_notes(tmp_path, name):
+    prompt = next(p for p in PROMPTS if p.name == name)
+    raw = _raw(prompt)
+    rendered = _render_in_process(tmp_path, name)
+    paragraph = (
+        "A limit of the agent environment (a missing tool or package, a test failure known to "
+        "come from the environment) is not a defect of the change: name it in `notes`. If the "
+        "ticket cannot be done without it, the fix of the finding is to ask the human "
+        "(`orch-agent ask --answerer human`) and stop, never to install something or to use "
+        "another environment."
+    )
+    blocks = rendered.split("\n\n")
+    assert rendered.count(paragraph) == 1
+    index = blocks.index(paragraph)
+    assert "Do not run the full suite again" in blocks[index - 1]
+    assert raw.splitlines()[0] == FIRST_LINES[name]
+
+
 @pytest.mark.parametrize("name", ["worker.md", "tester.md"])
 def test_worker_and_tester_carry_the_base_merge_rule(tmp_path, name):
     rendered = _render_in_process(tmp_path, name)
     assert rendered.count(MERGE_RULE) == 1
     assert "## Run rules\n" + MERGE_RULE in rendered
     assert _raw(next(p for p in PROMPTS if p.name == name)).splitlines()[0] == FIRST_LINES[name]
+
+
+@pytest.mark.parametrize("name", ["worker.md", "tester.md"])
+def test_worker_and_tester_run_only_their_ticket_tests_and_ask_for_missing_tools(tmp_path, name):
+    rendered = _render_in_process(tmp_path, name)
+    raw = _raw(next(p for p in PROMPTS if p.name == name))
+    missing_tool_rules = (
+        "- Never install into or change packages, venvs or tools outside your worktree.\n"
+        "- If the ticket, a finding or the `TEST:` command needs a tool or package your "
+        "environment lacks, ask the human (`orch-agent ask --blocks x-1 --answerer human`) "
+        "and stop. Installing packages, creating a virtual environment or downloading from a "
+        "package index is never the way out.\n"
+    )
+    assert rendered.count(missing_tool_rules) == 1
+    assert "the dispatcher runs its gate after you" in rendered
+    assert (
+        "Do not run the whole test suite or the repo's full gate" in rendered
+        if name == "worker.md"
+        else "never the whole test suite or the repo's full gate" in rendered
+    )
+    assert raw.splitlines()[0] == FIRST_LINES[name]
+    if name == "worker.md":
+        assert (
+            "If the ticket has no `TEST:` line, run no test suite, only the checks the ticket names."
+            in rendered
+        )
+        assert "run the command from the `TEST:` line yourself" not in rendered
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [p for p in PROMPTS if p.name not in {"worker.md", "tester.md"}],
+    ids=lambda p: p.name,
+)
+def test_other_prompts_do_not_carry_the_missing_tool_rule(prompt):
+    raw = _raw(prompt)
+    assert "is never the way out" not in raw
+    assert "tool or package your environment lacks" not in raw
 
 
 @pytest.mark.parametrize("name", ["worker.md", "tester.md", "proposer.md"])

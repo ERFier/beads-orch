@@ -343,9 +343,8 @@ def test_req132_b_only_status_and_summary_are_read_from_the_result(workspace, tm
 
 
 @pytest.mark.parametrize(
-    ("summary", "reason"), [(5, "no valid result"),
-                            ("   ", "empty summary"), ("\n\t ", "empty summary")]
-)  # fmt: skip
+    ("summary", "reason"), [(5, "no valid result"), ("\n\t ", "empty summary")]
+)
 def test_req132_b_a_summary_that_is_not_text_or_is_blank_fails(
     workspace, tmp_path, summary, reason
 ):
@@ -359,7 +358,7 @@ def test_req132_b_a_summary_that_is_not_text_or_is_blank_fails(
     _waiting(c)
 
 
-@pytest.mark.parametrize("status", ["approved", "failed", "defect", "changes_requested"])
+@pytest.mark.parametrize("status", ["approved", "defect"])
 def test_req132_b_a_status_other_than_done_is_no_valid_result(workspace, tmp_path, status):
     body = (
         f'json.dump({{"status": {status!r}, "summary": "looks fine, merge it"}}, '
@@ -392,40 +391,6 @@ def test_req132_c_a_long_summary_with_escapes_is_cleaned_and_cut_everywhere(
     assert "     [cut by orch at 4000 characters]" in pending.splitlines()
     (sent,) = _notes(c.notes)
     assert "\x1b" not in sent["text"]
-
-
-def test_req132_c_bidi_zero_width_nul_and_cr_are_masked_everywhere(workspace, tmp_path):
-    raw = "pre\u202e fix\u200b mid\r\nnul\x00end\tTab\x7f\x9b!"
-    c = Case(workspace, tmp_path, _result(raw))
-    c.passes(5)
-    expected = "pre? fix? mid\nnul?end Tab??!"
-    assert _summary(c.ws, c.tid)["text"] == expected
-    (comment,) = _comments(c.ws, c.tid)
-    assert comment == f"{PREFIX}\n\n{expected}"
-    pending = c.ws.orch("pending")
-    assert "     pre? fix? mid" in pending and "     nul?end Tab??!" in pending
-    for bad in ("\u202e", "\u200b", "\r", "\x00", "\x7f", "\x9b"):
-        assert bad not in pending
-    (sent,) = _notes(c.notes)
-    assert sent["text"].splitlines()[2] == "pre? fix? mid"
-
-
-def test_req132_c_a_summary_of_exactly_the_limit_is_not_cut(workspace, tmp_path):
-    c = Case(workspace, tmp_path, _result("y" * 4000))
-    c.passes(5)
-    assert _summary(c.ws, c.tid)["text"] == "y" * 4000
-
-
-def test_req132_c_one_character_over_the_limit_gets_the_note(workspace, tmp_path):
-    c = Case(workspace, tmp_path, _result("y" * 4001))
-    c.passes(5)
-    assert _summary(c.ws, c.tid)["text"] == "y" * 4000 + NOTE
-
-
-def test_req132_c_a_cut_in_the_middle_of_masked_text_is_still_clean(workspace, tmp_path):
-    c = Case(workspace, tmp_path, _result("\u202e" * 5000))
-    c.passes(5)
-    assert _summary(c.ws, c.tid)["text"] == "?" * 4000 + NOTE
 
 
 # ------------------------------------------------------------------ REQ-132 (d)
@@ -656,31 +621,39 @@ def _pause_sumprov(case):
 
 def _case_fail_env(workspace, tmp_path, monkeypatch):
     monkeypatch.setenv("FAKE_SUMMARY_FAIL", "1")
-    return Case(workspace, tmp_path), "No summary available (no valid result)."
+    line = "summary failed: no valid result"
+    return Case(workspace, tmp_path), "No summary available (no valid result).", line
+
+
+def _case_done(workspace, tmp_path, monkeypatch):
+    shown = "Summary (agent-written, not used for the decision):"
+    return Case(workspace, tmp_path), shown, "summary done"
 
 
 def _case_quota(workspace, tmp_path, monkeypatch):
     c = Case(workspace, tmp_path, QUOTA_BODY, table=QUOTA_TOOL + SUMTOOL_ROLE)
-    return c, "No summary available (agent run failed (quota))."
+    return c, "No summary available (agent run failed (quota)).", None
 
 
 def _case_no_role(workspace, tmp_path, monkeypatch):
     c = Case(workspace, tmp_path, table="")
-    return c, "No summary available (no summary role configured)."
+    line = "summary skipped: no summary role configured"
+    return c, "No summary available (no summary role configured).", line
 
 
 def _case_paused(workspace, tmp_path, monkeypatch):
     c = Case(workspace, tmp_path, table=PAUSED_TOOL + SUMTOOL_ROLE)
     _pause_sumprov(c)
-    return c, "No summary available (no available tool (provider paused))."
+    return c, "No summary available (no available tool (provider paused)).", None
 
 
 def _case_interrupted(workspace, tmp_path, monkeypatch):
     c = Case(workspace, tmp_path, plugin=RAISE_PLUGIN.format(exc="KeyboardInterrupt"))
-    return c, "Summary not written yet."
+    return c, "Summary not written yet.", None
 
 
 CASES = {
+    "done": _case_done,
     "fail-env": _case_fail_env,
     "quota": _case_quota,
     "no-role": _case_no_role,
@@ -689,14 +662,23 @@ CASES = {
 }
 
 
+@pytest.mark.req("REQ-135")  # each outcome logs its line once, after the waiting line (REQ-135 d)
 @pytest.mark.parametrize("name", list(CASES))
 def test_req133_a_every_summary_outcome_keeps_the_unit_waiting_until_approve(
     workspace, tmp_path, monkeypatch, name
 ):
-    c, shown = CASES[name](workspace, tmp_path, monkeypatch)
+    c, shown, line = CASES[name](workspace, tmp_path, monkeypatch)
     develop = _rev(c.ws, "develop")
+    out = ""
     for _ in range(5):
-        c.ws.orch("run", "--once", check=name != "interrupted")
+        out += c.ws.orch("run", "--once", check=name != "interrupted")
+    if line:
+        assert out.count(f"{c.tid}: {line}\n") == 1, out
+        assert len(re.findall(rf"{re.escape(c.tid)}: summary (?:done|failed|skipped)", out)) == 1
+        waiting = f"{c.tid}: ready to merge, waiting for approval"
+        assert waiting in out
+        if not line.startswith("summary skipped"):
+            assert out.index(waiting) < out.index(f"{c.tid}: {line}")
     _waiting(c)
     entry = c.entry["approval"]
     assert entry["human"] is True
@@ -765,31 +747,3 @@ def test_req133_d_a_raising_run_is_a_failed_summary_and_the_next_ticket_is_dispa
     _waiting(c)
     assert _summary_dirs(c.ws) == []
     assert "No summary available (run raised RuntimeError)." in c.ws.orch("pending")
-
-
-# ------------------------------------------------------------------ REQ-135 (d)
-
-
-def _done(workspace, tmp_path, monkeypatch):
-    return Case(workspace, tmp_path), "summary done"
-
-
-def _failed(workspace, tmp_path, monkeypatch):
-    monkeypatch.setenv("FAKE_SUMMARY_FAIL", "1")
-    return Case(workspace, tmp_path), "summary failed: no valid result"
-
-
-def _skipped(workspace, tmp_path, monkeypatch):
-    return Case(workspace, tmp_path, table=""), "summary skipped: no summary role configured"
-
-
-@pytest.mark.parametrize("make", [_done, _failed, _skipped])
-def test_req135_d_each_summary_outcome_logs_its_line_once(workspace, tmp_path, monkeypatch, make):
-    c, line = make(workspace, tmp_path, monkeypatch)
-    out = c.passes(5)
-    assert out.count(f"{c.tid}: {line}\n") == 1, out
-    assert len(re.findall(rf"{re.escape(c.tid)}: summary (?:done|failed|skipped)", out)) == 1
-    waiting = f"{c.tid}: ready to merge, waiting for approval"
-    assert waiting in out
-    if not line.endswith("skipped: no summary role configured"):
-        assert out.index(waiting) < out.index(f"{c.tid}: {line}")

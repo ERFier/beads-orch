@@ -13,8 +13,6 @@ import pytest
 
 from tests.e2e.test_flow_change_integration import BRANCH, KEY, REPO, _configure, _plan, _state
 from tests.integration.test_req_change_integration_names import (
-    BAD_NAMES,
-    UNPLANNABLE,
     _assert_held,
     _branches,
     _members,
@@ -25,7 +23,8 @@ from tests.integration.test_req_change_integration_names import (
 )
 
 
-@pytest.mark.parametrize("name", [n for n in BAD_NAMES if n not in UNPLANNABLE])
+# The integration tier runs every bad name through `ensure_integration`; two stand for the flow.
+@pytest.mark.parametrize("name", ["-x", "x.lock"])
 def test_req104_a_flow_invalid_folder_holds_every_member(workspace, name):
     ws = workspace()
     _configure(ws)

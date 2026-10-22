@@ -116,13 +116,11 @@ def _past(_):
     return (datetime.now(UTC) - timedelta(minutes=5)).isoformat()
 
 
+# `state.pause_entries` is unit-tested for every malformed shape; these three stand for the loop:
+# a bad section, a bad entry and an out-of-range step.
 MALFORMED_PAUSES = {
-    "section-str": ("x", 0),
     "section-list": ([], 0),
-    "entry-str": ({"anthropic": "x"}, 1),
     "until-garbage": ({"anthropic": {"until": "garbage"}}, 1),
-    "until-naive": ({"anthropic": {"until": "2026-10-12T16:20:00"}}, 1),
-    "until-far": ({"anthropic": {"until": "9999-12-31T00:00:00+00:00"}}, 1),
     "step-7": ("step7", 0),
 }
 

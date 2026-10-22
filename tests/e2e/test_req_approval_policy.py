@@ -185,10 +185,7 @@ def _hook(tmp_path, name, body):
 
 
 def _passes(ws, n=3):
-    out = ""
-    for _ in range(n):
-        out += ws.orch("run", "--once")
-    return out
+    return ws.passes(n)
 
 
 def _probe_rows(tmp_path, kind=None):
@@ -296,13 +293,19 @@ def test_req126_c_an_invalid_file_written_while_polling_keeps_the_old_mode(
     assert _merges(tmp_path) == []
 
 
+@pytest.mark.req("REQ-131")  # the bool modes guard what they guarded before (REQ-131 b)
 @pytest.mark.parametrize("mode", ["true", "false"])
 def test_req126_d_bool_modes_behave_as_before_and_leave_no_policy_trace(
     workspace, tmp_path, monkeypatch, mode
 ):
     ws = _setup(workspace, tmp_path, monkeypatch, approval=mode)
-    tid = _ticket(ws, "Update readme")
+    # the agent drops a label the policy would guard; a bool mode does not restore it
+    hook = _hook(tmp_path, "rm.py", REMOVE_LABEL_HOOK)
+    tid = _ticket(ws, "Update readme", "role:impl-simple,security-sensitive", hook)
     out = _passes(ws, 4)
+    assert "removed label 'security-sensitive'" not in out and "orch restored" not in out
+    assert "security-sensitive" not in ws.issues(REPO)[tid]["labels"]
+    assert "rules:" not in out
     if mode == "true":
         assert "ready-to-merge" in ws.issues(REPO)[tid]["labels"]
         assert _line(out, f"{tid}: ready to merge, waiting for approval")
@@ -488,33 +491,6 @@ def test_req131_a_an_implementer_cannot_drop_a_policy_label_from_its_ticket(
     assert _merges(tmp_path) == []
 
 
-def test_req131_a_a_replan_run_cannot_drop_a_policy_label_from_its_ticket(
-    workspace, tmp_path, monkeypatch
-):
-    ws = _setup(workspace, tmp_path, monkeypatch)
-    hook = _hook(tmp_path, "rm.py", REMOVE_LABEL_HOOK)
-    tid = _ticket(ws, "Rework the export", "role:replan,security-sensitive", hook)
-    out = ws.orch("run", "--once")
-    assert f"{tid}: Agent changed removed label 'security-sensitive'; orch restored them" in out
-    assert "security-sensitive" in ws.issues(REPO)[tid]["labels"]
-
-
-@pytest.mark.parametrize("mode", ["true", "false"])
-def test_req131_b_bool_modes_guard_what_they_guarded_before(workspace, tmp_path, monkeypatch, mode):
-    ws = _setup(workspace, tmp_path, monkeypatch, approval=mode)
-    hook = _hook(tmp_path, "rm.py", REMOVE_LABEL_HOOK)
-    tid = _ticket(ws, "Update readme", "role:impl-simple,security-sensitive", hook)
-    out = _passes(ws, 4)
-    assert "removed label 'security-sensitive'" not in out and "orch restored" not in out
-    issue = ws.issues(REPO)[tid]
-    assert "security-sensitive" not in issue["labels"]
-    assert "rules:" not in out
-    if mode == "true":
-        assert "ready-to-merge" in issue["labels"] and issue["status"] != "closed"
-    else:
-        assert issue["status"] == "closed"
-
-
 def _sibling_change(ws, tmp_path):
     """A planned change: member A (`security-sensitive`, runs first) and B, whose run removes A's label."""
     _plan(ws)
@@ -599,8 +575,12 @@ def test_req131_c_a_replan_records_the_label_and_a_new_tip_still_waits(
     workspace, tmp_path, monkeypatch
 ):
     ws = _setup(workspace, tmp_path, monkeypatch)
-    tid = _ticket(ws, "Rework the export", "role:replan,security-sensitive")
-    ws.orch("run", "--once")
+    hook = _hook(tmp_path, "rm.py", REMOVE_LABEL_HOOK)
+    tid = _ticket(ws, "Rework the export", "role:replan,security-sensitive", hook)
+    out = ws.orch("run", "--once")
+    # the replan run drops the label itself: orch restores it (REQ-131 a) and has seen it
+    assert f"{tid}: Agent changed removed label 'security-sensitive'; orch restored them" in out
+    assert "security-sensitive" in ws.issues(REPO)[tid]["labels"]
     assert _entry(ws, tid)["policy_labels_seen"] == ["security-sensitive"]
     # outside any guarded run: the label goes away and a new commit lands on the branch
     ws.bd(REPO, "label", "remove", tid, "security-sensitive")

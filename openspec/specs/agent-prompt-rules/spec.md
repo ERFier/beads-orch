@@ -1,0 +1,55 @@
+# agent-prompt-rules Specification
+
+## Purpose
+TBD - created by archiving change agent-prompt-rules. Update Purpose after archive.
+
+## Requirements
+
+### Requirement: Implementers and testers run only their ticket's tests
+The bundled `worker.md` and `tester.md` SHALL tell the agent to run exactly the command of the ticket's `TEST:` line and never the whole test suite or the repo's full gate, because the dispatcher runs its gate afterwards. `worker.md` SHALL say that a ticket without a `TEST:` line gets no test suite run, only the checks the ticket names. The first lines of both prompts SHALL stay unchanged.
+
+#### Scenario: Rendered worker prompt
+- **WHEN** the bundled `worker.md` is rendered
+- **THEN** it tells the agent to run exactly the `TEST:` command, not the whole test suite or the repo's full gate, and to run no test suite when the ticket has no `TEST:` line
+- **AND** the fake agent still recognises it as an implementer
+
+#### Scenario: Rendered tester prompt
+- **WHEN** the bundled `tester.md` is rendered
+- **THEN** its step that runs the `TEST:` command says not to run the whole test suite or the repo's full gate
+- **AND** the existing e2e tester flows with the fake agent pass unchanged
+
+### Requirement: Agents ask instead of changing their environment
+The "Run rules" of the bundled `worker.md` and `tester.md` SHALL keep the rule against installing outside the worktree and SHALL add that, when the ticket, a finding or the `TEST:` command needs a tool or package the environment lacks, the agent asks the human with `--answerer human` and stops, and that installing packages, creating a virtual environment or downloading from a package index is never the way out.
+
+#### Scenario: Missing tool rule in implementer prompts
+- **WHEN** `worker.md` or `tester.md` is rendered for ticket `x-1`
+- **THEN** its "Run rules" contain the shared run rules unchanged and the rule to ask with `orch-agent ask --blocks x-1 --answerer human` and stop when a tool or package is missing
+- **AND** that rule names installing packages, creating a virtual environment and downloading from a package index as never the way out
+
+#### Scenario: Prompts of other roles are unchanged
+- **WHEN** a bundled prompt other than `worker.md` and `tester.md` is rendered
+- **THEN** it does not contain the missing-tool rule
+
+### Requirement: Reviewers do not turn environment limits into findings
+The bundled `reviewer.md` and `security-review.md` SHALL say that a limit of the agent environment (a missing tool or package, a test failure known to come from the environment) is not a defect of the change and goes into `notes`, and that when the ticket cannot be done without it the fix of a finding is to ask the human and stop, never to install something or to use another environment. Their first lines SHALL stay unchanged.
+
+#### Scenario: Rendered review prompts
+- **WHEN** `reviewer.md` or `security-review.md` is rendered
+- **THEN** it contains the environment-limit rule after the gate-result paragraph, naming `notes` and `orch-agent ask --answerer human` as the way out
+- **AND** the fake agent still recognises it as a reviewer or security reviewer
+
+### Requirement: Proposals measure a claimed saving
+The bundled `proposer.md` SHALL say that a saving the change claims (time, process starts, test count) is a hypothesis until measured: it is either measured, with the numbers in the proposal's Why, or worded in every requirement it touches, shared helpers included, as "where it saves; otherwise keep the current behaviour", with the measurement as the check of its task. Its first line SHALL stay unchanged.
+
+#### Scenario: Rendered proposer prompt
+- **WHEN** the bundled `proposer.md` is rendered
+- **THEN** its rules contain the claimed-saving rule with both ways, measuring in the Why and the "where it saves; otherwise keep the current behaviour" wording
+- **AND** the fake agent still recognises it as a proposer
+
+### Requirement: Plan tickets name their fallback
+The bundled `planner.md` SHALL say that a ticket that keeps something fixed and also requires an improvement names the allowed fallback for when both cannot hold, and that a saving the spec claims but has not measured becomes a measuring step with that fallback, not a fixed constraint. Its first line and the `## OpenSpec input`, `## Spec Kit input` and `## Changes since the last plan` headings of the input prompts SHALL stay unchanged.
+
+#### Scenario: Rendered planner prompt
+- **WHEN** the bundled `planner.md` is rendered
+- **THEN** it contains the fallback rule and the measuring-step rule below the ticket template
+- **AND** the first lines and spec-input headings recorded in the tests are unchanged

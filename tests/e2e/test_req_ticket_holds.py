@@ -21,6 +21,7 @@ def _create(ws, title, *args):
 
 
 def test_req41_a_replan_children_hold_then_dispatch_as_impl_complex(workspace, monkeypatch):
+    """Scenario: Replan with sub-tickets (the original waits, then runs as impl-complex)."""
     monkeypatch.setenv("FAKE_REPLAN_SPLIT", "1")
     ws = workspace()
     root = _create(ws, "Root")  # no role: never dispatched itself

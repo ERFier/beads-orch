@@ -136,13 +136,28 @@ def test_req99_a_always_failing_merge_gate_is_bound_at_three(workspace, tmp_path
 
 
 def test_req99_a_always_timing_out_merge_gate_is_bound_at_three(workspace, tmp_path):
+    """A timeout is a send-back like a failure; the limit is the one the failing gate shows."""
     ws = workspace()
     _set_keys(ws, 'test_command = "sleep 60"', timeout=10)
     tid = _ticket(ws, tmp_path)
     before = _develop(ws)
-    out = _until_limit(ws, tid)
-    _assert_held_at_the_limit(ws, tid, out, before)
-    assert any("timed out" in h for h in _st(ws, tid)["history"] if h.startswith("Sent back: "))
+    out = _cycle(ws, tid)
+    assert "send-back limit reached" not in out
+    assert _st(ws, tid)["sendbacks"] == 1
+    sent = [h for h in _st(ws, tid)["history"] if h.startswith("Sent back: ")]
+    assert any("timed out" in h for h in sent)
+    # the other two send-backs would be two more 10 s timeouts: store them instead
+    path = ws.root / "sys" / ".orchestra" / "state.json"
+    state = json.loads(path.read_text(encoding="utf-8"))
+    state["tickets"][f"{REPO}:{tid}"]["sendbacks"] = 3
+    path.write_text(json.dumps(state), encoding="utf-8")
+    out = _cycle(ws, tid)
+    assert "send-back limit reached:" in out
+    i = _issue(ws, tid)
+    assert "needs-human" in i["labels"] and "ready-to-merge" not in i["labels"]
+    assert i["status"] != "open", "a fourth reopen"
+    assert _st(ws, tid)["sendbacks"] == 3
+    assert _develop(ws) == before
     # the held ticket is not dispatched again
     ws.orch("run", "--once")
     assert _st(ws, tid)["sendbacks"] == 3

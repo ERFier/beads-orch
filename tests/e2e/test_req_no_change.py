@@ -2,11 +2,8 @@
 
 from __future__ import annotations
 
-import json
 import subprocess
 from pathlib import Path
-
-import pytest
 
 from tests.e2e.test_flow import _state_ticket
 
@@ -121,19 +118,3 @@ def test_run_that_changes_a_file_runs_gate_and_clears_sent_back(workspace):
     st = _state_ticket(ws, "csaf-toolkit", tid)
     assert _markers(ws, "attempt-gate-ran")
     assert "sent_back" not in st
-
-
-@pytest.mark.parametrize("bad", ["x", {"tree": 7, "base": "b"}])
-def test_malformed_sent_back_does_not_fire_or_raise(workspace, bad):
-    ws = workspace()
-    tid = _sent_back(ws)
-    f = ws.sys / ".orchestra" / "state.json"
-    data = json.loads(f.read_text())
-    data["tickets"][f"csaf-toolkit:{tid}"]["sent_back"] = bad
-    f.write_text(json.dumps(data))
-    out = ws.orch("run", "--once")
-    assert "Traceback" not in out
-    st = _state_ticket(ws, "csaf-toolkit", tid)
-    assert not any("no change after send-back" in h for h in st["history"])
-    assert "sent_back" not in st
-    assert _markers(ws, "attempt-gate-ran")

@@ -297,6 +297,9 @@ def test_scenario_rework_raises_the_score():
         "untested-code": 10,
     }
     assert d.score == 46 and d.human
+    # "at or above": a score equal to the threshold waits, one below it does not
+    assert decide(inp([("src/a.py", 400)], rounds=2, sendbacks=1), pol(threshold=46)).human
+    assert not decide(inp([("src/a.py", 400)], rounds=2, sendbacks=1), pol(threshold=47)).human
 
 
 def test_req127_a_decide_is_pure(monkeypatch):
