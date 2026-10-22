@@ -72,6 +72,7 @@ def test_pause_command(workspace, monkeypatch, case):
         r = _run(ws, "pause", "nope\x07x")
         assert r.returncode == 1
         assert "orch pause: unknown provider 'nope?x'" in r.stdout
+        assert p in r.stdout.split("configured providers: ")[1].strip().split(", ")
         assert state.read_bytes() == before
     elif case == "escape":
         r = _run(ws, "pause", "\x1b[2J")
