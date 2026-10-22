@@ -319,5 +319,8 @@ def test_req24_f_bundled_prompts_use_the_stdin_form(workspace):
             assert not FLAGS.search(m.group(0)), (name, m.group(0))
         if name in callers:
             assert "<<'EOF'" in text, name
+            # an inline-code mention without free-text flags is a reference, not a call
             for m in CALL.finditer(text):
+                if text[m.start() - 1 : m.start()] == "`":
+                    continue
                 assert "<<'EOF'" in m.group(0), (name, m.group(0))
