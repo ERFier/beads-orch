@@ -79,6 +79,17 @@ def test_no_log_when_other_family_chosen(capsys):
     assert "outside family" not in capsys.readouterr().out
 
 
+def test_switch_is_logged_only_after_a_run_on_another_tool(capsys):
+    rc = {"tools": ["claude-opus", "codex"]}
+    assert kinds._select_tool(_state(None, paused=("anthropic",)), DB, "t", "impl", rc) == "codex"
+    assert "switching" not in capsys.readouterr().out  # a first run has nothing to switch from
+    assert (
+        kinds._select_tool(_state("claude-opus", paused=("anthropic",)), DB, "impl", "impl", rc)
+        == "codex"
+    )
+    assert "impl: switching claude-opus → codex" in capsys.readouterr().out
+
+
 @pytest.mark.req("REQ-164")
 def test_nothing_available_sets_open(capsys):
     s = _state("codex", paused=("openai", "anthropic"))

@@ -35,7 +35,6 @@ def dm(monkeypatch):
     monkeypatch.setattr(gitops, "worktree", lambda db, i, st, base=None: ("/wt", "feature/x"))
     monkeypatch.setattr(gitops, "repo_path", lambda db: "/repo")
     monkeypatch.setattr(gitops, "_head", lambda path, rev="HEAD": "abc")
-    monkeypatch.setattr(gitops, "is_clean", lambda path: True)
     monkeypatch.setattr(gitops, "label_rm", lambda *a: None)
     monkeypatch.setattr(gitops, "remove_worktree", lambda *a: None)
     monkeypatch.setattr(gitops, "emit", lambda *a, **k: None)

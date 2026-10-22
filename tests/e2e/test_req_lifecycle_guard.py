@@ -88,6 +88,11 @@ def test_req20_a_close_and_claim_are_restored(workspace, tmp_path, monkeypatch, 
     assert i["status"] == "in_progress" and i["assignee"] == assignee
     assert "ready-to-merge" in i["labels"]
     assert note in _history(ws, tid)
+    st = json.loads((ws.sys / ".orchestra" / "state.json").read_text())
+    assert (
+        st["tickets"][f"csaf-toolkit:{tid}"].get("attempts", 0) == 0
+    )  # a restore costs no attempt
+    assert tid in ws.orch("pending")
     argv = [a for a in _calls(calls) if tid in a]
     names = [" ".join(a[:3]) for a in argv]
     reopen = names.index(f"reopen {tid}")
