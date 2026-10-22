@@ -124,7 +124,9 @@ def test_req43_d_the_wait_is_logged_once_over_two_passes(workspace):
     out = ""
     for _ in range(8):
         out += ws.orch("run", "--once")
-        ws.approve_all(merge=True)
+        approved = ws.approve_all()
+    if approved:
+        out += ws.orch("run", "--once")
     assert plan_state_record(ws)["waiting_for"] == [late]  # reached the wait
     out += ws.orch("run", "--once") + ws.orch("run", "--once")  # two more passes
     waits = [x for x in out.splitlines() if "waiting for open tickets below" in x]

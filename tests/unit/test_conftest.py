@@ -8,7 +8,12 @@ from pathlib import Path
 
 import pytest
 
-from tests.conftest import _manifest_binary_hashes, _native_bd_dir, _verify_native_bd
+from tests.conftest import (
+    Workspace,
+    _manifest_binary_hashes,
+    _native_bd_dir,
+    _verify_native_bd,
+)
 
 FAKES_BIN = Path(__file__).parents[1] / "fakes" / "bin"
 
@@ -154,3 +159,46 @@ def test_req4_unreadable_manifest_falls_back(tmp_path):
         pytest.skip("No native bd binary committed for this platform")
     binary, rel_name = info
     assert not _verify_native_bd(binary, rel_name, tmp_path / "does-not-exist.sha256")
+
+
+class _CycleRecorder:
+    """Stands in for Workspace.orch: records calls, answers `pending` from a script."""
+
+    def __init__(self, pendings):
+        self.calls = []
+        self._pendings = list(pendings)
+
+    def orch(self, *args):
+        self.calls.append(args)
+        if args == ("pending",):
+            return self._pendings.pop(0)
+        return ""
+
+
+_PENDING = "bo-1 (review): title\n"
+
+
+@pytest.mark.parametrize(
+    ("rounds", "pendings", "expected"),
+    [
+        pytest.param(
+            5,
+            [_PENDING, "", ""],
+            [("run", "--once"), ("pending",), ("approve", "bo-1")]
+            + [("run", "--once"), ("pending",)] * 2,
+            id="cycle-with-approvals",
+        ),
+        pytest.param(
+            2,
+            [_PENDING, _PENDING],
+            [("run", "--once"), ("pending",), ("approve", "bo-1")] * 2 + [("run", "--once")],
+            id="last-round-approves",
+        ),
+    ],
+)
+def test_cycle_merges_approvals_in_the_next_pass(rounds, pendings, expected):
+    """Workspace.cycle starts no merge pass between approve and the next run; one after the end."""
+    ws = Workspace.__new__(Workspace)
+    ws.orch = recorder = _CycleRecorder(pendings).orch
+    Workspace.cycle(ws, rounds)
+    assert recorder.__self__.calls == expected
