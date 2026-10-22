@@ -1,1 +1,0 @@
-Changed: The bundled implementer, tester, reviewer, security-review, proposer and planner prompts now keep agents to their ticket's tests, make them ask instead of installing a missing tool or package, and ask proposals to measure a claimed saving and plan tickets to name their fallback.
