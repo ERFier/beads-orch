@@ -6,6 +6,13 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.21.1] - 2026-10-22
+
+### Fixed
+
+- Answered questions in agent prompts are listed in answer order with their ids and answer times.
+
+
 ## [0.21.0] - 2026-10-21
 
 ### Added
