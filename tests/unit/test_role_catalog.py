@@ -275,6 +275,46 @@ def test_req162_b_placeholders_in_values_stay_literal(cfg, monkeypatch, tmp_path
     assert "role:impl-simple" not in ctx
 
 
+def test_ticket_context_lists_answered_questions_in_answer_order(cfg, monkeypatch):
+    questions = [
+        {
+            "db": "r",
+            "blocks": "r-1",
+            "id": "beads-orch-5qhn.13",
+            "question": "Third question",
+            "answer": "Third answer",
+            "answered_at": "2026-10-22 09:41",
+        },
+        {
+            "db": "r",
+            "blocks": "r-1",
+            "id": "beads-orch-5qhn.9",
+            "question": "First question",
+            "answer": "First answer",
+            "answered_at": "2026-10-22 09:20",
+        },
+        {
+            "db": "r",
+            "blocks": "r-1",
+            "id": "beads-orch-5qhn.11",
+            "question": "Second question",
+            "answer": "Second answer",
+            "answered_at": "2026-10-22 09:30",
+        },
+    ]
+    monkeypatch.setattr(agents, "q_all", lambda: questions)
+    monkeypatch.setattr(agents, "decisions_text", lambda db: "")
+    monkeypatch.setattr(agents, "memories_text", lambda db: "")
+
+    ctx = agents.ticket_context("r", {"id": "r-1", "title": "ticket"}, {})
+
+    first = ctx.index("[beads-orch-5qhn.9, answered 2026-10-22 09:20]")
+    second = ctx.index("[beads-orch-5qhn.11, answered 2026-10-22 09:30]")
+    third = ctx.index("[beads-orch-5qhn.13, answered 2026-10-22 09:41]")
+    assert first < second < third
+    assert "A later answer replaces an earlier one on the same point." in ctx
+
+
 @pytest.mark.req("REQ-162")
 def test_req162_c_line_formats_order_and_count(cfg, monkeypatch):
     _programs(monkeypatch, {"claude", "qwen"})
