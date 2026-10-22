@@ -363,12 +363,102 @@ REQ-191 8
 
 ### After
 
-(filled by a later ticket)
+Measured on this branch (`feature/short-commands-test-debt` plus the ticket
+branch of the measuring task; tickets 5qhn.3, 5qhn.4 and 5qhn.5 merged). Same
+commands as the baseline.
+
+- Total collected tests: **5,122** (baseline 5,133, 11 fewer).
+- E2e collected tests: **987** (baseline 988, 1 fewer).
+- Process-count selection (same eight selectors as the baseline, with the
+  renamed refusal test): **54 passed** (baseline 69); **300** `orch` starts in
+  total (baseline 337, 37 fewer). Per file, baseline then after:
+
+| File | Tests | `orch` starts before | `orch` starts after |
+| --- | ---: | ---: | ---: |
+| `tests/integration/test_manual_pause.py` | 37 -> 26 | 59 | 26 |
+| `tests/e2e/test_openspec.py` | 17 | 122 | 121 |
+| `tests/e2e/test_req_completion_supersede.py` | 8 | 92 | 91 |
+| `tests/e2e/test_flow.py` (two cycle callers) | 2 | 39 | 39 |
+| `tests/e2e/test_speckit.py` (two cycle callers) | 2 | 19 | 19 |
+| `tests/e2e/test_req_refusal_guard.py` (refusal case) | 3 -> 2 | 6 | 4 |
+| **Total** | 69 -> 54 | **337** | **300** |
+
+The after counts were measured again with the same counter and the same
+procedure. The e2e loops start almost as many processes as before (-2 over the
+five round-loop files): the ticket that changed them found that its stop rule
+(a quiet round must be confirmed by one more pass) costs back most of the merge
+passes it removes, and kept the assertions unchanged. The saving of this change
+sits in `test_manual_pause.py` (-33 starts) and in one removed e2e case.
 
 ### Coverage comparison
 
-(filled by a later ticket)
+`python -m pytest -q --collect-only --req-report` on this branch lists **177**
+REQ lines, the same 177 ids as the baseline. No id lost its last test, and no id
+dropped to zero. Exactly three lines differ:
+
+| REQ | before | after | why |
+| --- | ---: | ---: | --- |
+| REQ-79 | 8 | 7 | the `approve x` case left `test_req79_*_e_refused_and_state_untouched` |
+| REQ-187 | 14 | 9 | six invalid-bound cases of `test_req187_c_...` moved to `test_pause_end` |
+| REQ-189 | 13 | 4 | nine malformed-hold cases moved to `test_dispatch_pause_reader` |
+
+REQ-184 keeps its 6 tests: its mark moved with the `approve x` case.
+
+Test ids that exist in the baseline collection and not now (21), each with the
+test that shows its scenario now (collected with `--collect-only -q` on commit
+`a24e8ca` and on this branch, then compared with `comm`):
+
+| Removed or renamed | Scenario | Test that still shows it |
+| --- | --- | --- |
+| `test_req79_req184_e_refused_and_state_untouched[['approve', 'x']]` | `orch approve` refused in an agent run (exit 2, state unchanged, no plugin) | `tests/integration/test_manual_pause.py::test_req187_a_f_refusal_loads_no_plugin_and_pause_emits_nothing[True-approve]` (carries REQ-184) |
+| `test_req79_req184_e_refused_and_state_untouched[['unpause']]`, `[['unpause', 'anthropic']]` | `orch unpause` refused in an agent run | renamed, same cases: `tests/e2e/test_req_refusal_guard.py::test_req79_e_refused_and_state_untouched[['unpause']]`, `[['unpause', 'anthropic']]` |
+| `test_req187_a_f_refusal_loads_no_plugin_and_pause_emits_nothing[True]`, `[False]` | `orch pause` refused in an agent run; runs and emits nothing outside it | the same test, ids `[True-pause]` and `[False-pause]` |
+| `test_req187_c_invalid_bounds_exit_1_and_leave_state[args3]` (`--for 1.5h`) | invalid `--for` | still `args` of the same test (`--for 0h`, `--for 9d`, `--until 2020-01-01T00:00`) for the exit-1 and state-unchanged path; the value `1.5h` by `tests/unit/test_state.py::test_pause_end[1.5h-None-...]` |
+| `[args4]`, `[args5]` (`--until 25:00`, `--until 2026-02-30T10:00`) | invalid `--until` | `tests/unit/test_state.py::test_pause_end` (`25:00`, `2026-02-30T10:00` cases) |
+| `[args6]`, `[args7]` (`--for 99999d`, `--for 100000d`) | bounds beyond the horizon | `test_pause_end` (`99999d`, `100000d`, `9d`) |
+| `[args8]` (`--until 2099-01-01T00:00`) | `--until` beyond the horizon | `test_pause_end[None-2099-01-01T00:00-...]` (added); the process path stays in the `9d` case |
+| `test_req189_a_c_d_hold_stops_every_start_...[str]`, `[list]`, `[by-int]`, `[reason-none]`, `[since-garbage]`, `[since-naive]`, `[until-naive]`, `[until-number]`, `[until-horizon]` | a malformed `dispatch_pause` holds nothing and is logged once | `tests/unit/test_state.py::test_dispatch_pause_reader` (one case each; `until=5` added); the loop outcome stays in `[until-garbage]` of the REQ-189 test |
+| `tests/unit/test_state.py::test_dispatch_pause_reader[field15-absent]` | absent field | same test, ids shifted by the added case (`[field16-absent]`) |
+
+The `test_pause_end` and `test_dispatch_pause_reader` ids differ only because
+parametrize ids are positional. No scenario of the nine capabilities that had a
+test lost it, so no test was restored. Scenarios without a test: none.
 
 ### Gate runs
 
-(filled by a later ticket)
+Same machine, one right after the other, baseline tree first. The environment
+has no `pytest-xdist` (and the machine was loaded by other work: load average
+about 18 on 12 cores), so `-n auto -m "not serial"` was run as one `pytest`
+per test file, 12 at a time (`xargs -P 12`), each with `--junitxml`; the files
+were merged into one report and read with `journal.junit_summary`. The serial
+pass ran `python -m pytest -q -m serial --junitxml=...` as specified. The
+"before" tree is `a24e8ca` (the integration base, which already contains the
+`short-commands` code), not `develop`, because the test debt is measured
+against it. `ruff check . && ruff format --check .` passed on both and took
+under a second (cached). Both trees have the same two failures in the parallel
+pass, `tests/integration/test_req_agent_env.py::test_req12_b_agent_env_and_c_gate_env`
+and `tests/e2e/test_flow.py::test_agent_runs_in_scrubbed_environment`: a real
+`bd` in `/usr/local/bin` shadows the fake here (environmental, unrelated to this
+change). Everything else passed; the serial pass passed on both.
+
+| | before (`a24e8ca`) | after (this branch) |
+| --- | ---: | ---: |
+| Wall seconds, parallel pass | 702 | 641 |
+| Wall seconds, serial pass | 55 | 55 |
+| Tests (parallel + serial) | 5,109 + 24 = 5,133 | 5,098 + 24 = 5,122 |
+| E2e tests (parallel + serial) | 977 + 11 = 988 | 976 + 11 = 987 |
+| Summed seconds `tests/e2e`, parallel | 5685.0 | 5061.1 |
+| Summed seconds `tests/e2e`, serial | 11.7 | 11.8 |
+| Summed seconds `tests/integration`, parallel | 1365.0 | 1358.3 |
+| Summed seconds `tests/integration`, serial | 40.0 | 40.6 |
+| Summed seconds `tests/unit`, parallel | 79.6 | 81.8 |
+
+Summed over both passes: `tests/e2e` 5696.7 -> 5072.9 s (-624 s),
+`tests/integration` 1405.0 -> 1398.9 s (-6 s), `tests/unit` 79.6 -> 81.8 s.
+This branch has one e2e test fewer, and lower summed seconds in both
+`tests/integration` and `tests/e2e`. The summed e2e seconds include the 12-way
+parallel load of this run, so they exceed wall time and move with it.
+
+Numbers from one machine vary from run to run (the parallel pass of a heavily
+loaded machine most of all); treat them as an indication. The test budget
+check at this change's merge is authoritative.
