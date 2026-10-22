@@ -15,13 +15,17 @@ A value of a parser or reader that a unit test checks in process SHALL NOT be te
 - **WHEN** `pytest --req-report` runs before and after tests are merged, demoted or removed
 - **THEN** every REQ id with a test before still has at least one test after
 
-### Requirement: The workspace cycle merges approvals in its next pass
-The e2e helper `Workspace.cycle` SHALL NOT start a separate `orch run --once` after its `orch approve` when its next round starts with `orch run --once`. It SHALL run one more pass only when it ends with approvals that no pass has merged yet.
+### Requirement: E2e round loops defer merges only when fewer processes start
+An e2e round loop SHALL merge approvals in its next `orch run --once` pass only where the measured `orch` start count per test falls. Such a loop SHALL run a closing pass if its last round leaves approvals waiting. Otherwise it SHALL keep the separate merge pass via `approve_all(merge=True)`. `Workspace.cycle` SHALL keep `approve_all(merge=True)`, because that pass also supplies dispatch work needed by later flows.
 
-#### Scenario: Cycle with approvals
-- **WHEN** `Workspace.cycle` approves units in a round and continues with another round
-- **THEN** the next round's `orch run --once` merges them, and no extra `orch run --once` process is started for that round
+#### Scenario: Inline loop merges approvals in its next pass
+- **WHEN** the inline loops in `tests/e2e/test_openspec.py::test_wait_is_logged_once_per_descendant_set` and `tests/e2e/test_req_completion_supersede.py::test_req43_d_the_wait_is_logged_once_over_two_passes` run
+- **THEN** approvals are merged by the next pass, with a closing pass for any approvals left after the last round, and the wait for open descendants is logged once
 
-#### Scenario: Last round approves
-- **WHEN** `Workspace.cycle` approves units in its last round
-- **THEN** it runs one more `orch run --once`, and the approved units are merged when it returns
+#### Scenario: Inline loop keeps its separate merge pass
+- **WHEN** `tests/e2e/test_req_completion_supersede.py::test_req43_b_archive_closed_with_an_open_child_leaves_the_epic_open` runs its rounds with `approve_all(merge=True)`
+- **THEN** the archive closes while the epic stays open waiting for its late child, and the loop retains its separate merge pass because deferring it does not reduce process starts
+
+#### Scenario: Workspace cycle keeps its merge pass
+- **WHEN** `tests/e2e/test_openspec.py::test_change_is_planned_built_and_archived` drives planning, implementation and archiving through `Workspace.cycle`
+- **THEN** each round with approvals keeps its separate merge pass, the archive closes and the change is merged into the living specs
