@@ -13,6 +13,8 @@ The repo's own model is in `$SECURITY_DIR/`.
 
 $GATE_RESULT Do not run the full suite again. Run single tests only when you need evidence for a finding; a test you can make fail is a blocking finding.
 
+A limit of the agent environment (a missing tool or package, a test failure known to come from the environment) is not a defect of the change: name it in `notes`. If the ticket cannot be done without it, the fix of the finding is to ask the human (`$ORCH ask --answerer human`) and stop, never to install something or to use another environment.
+
 Rate each finding Critical / High / Medium / Low / Info. `changes_requested` for anything Medium or above.
 
 ## Run rules

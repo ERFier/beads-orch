@@ -118,6 +118,8 @@ def test_prompts_free_text_on_stdin(tmp_path, prompt):
         calls += 1
         for opt in FREE_TEXT_OPTIONS:
             assert opt not in line[m.start() :], (prompt.name, opt)
+        if line[m.start() - 1 : m.start()] == "`":
+            continue
         assert line.rstrip().endswith("<<'EOF'"), (prompt.name, line)
         body = []
         for nxt in lines[n + 1 :]:
@@ -191,6 +193,25 @@ def test_gate_result_wordings():
         {"last_gate": ok | {"command": ""}},
     ):
         assert gate_result(st).startswith(none)
+
+
+@pytest.mark.parametrize("name", ["reviewer.md", "security-review.md"])
+def test_reviewers_put_environment_limits_in_notes(tmp_path, name):
+    prompt = next(p for p in PROMPTS if p.name == name)
+    raw = _raw(prompt)
+    rendered = _render_in_process(tmp_path, name)
+    paragraph = (
+        "A limit of the agent environment (a missing tool or package, a test failure known to "
+        "come from the environment) is not a defect of the change: name it in `notes`. If the "
+        "ticket cannot be done without it, the fix of the finding is to ask the human "
+        "(`orch-agent ask --answerer human`) and stop, never to install something or to use "
+        "another environment."
+    )
+    blocks = rendered.split("\n\n")
+    assert rendered.count(paragraph) == 1
+    index = blocks.index(paragraph)
+    assert "Do not run the full suite again" in blocks[index - 1]
+    assert raw.splitlines()[0] == FIRST_LINES[name]
 
 
 @pytest.mark.parametrize("name", ["worker.md", "tester.md"])
