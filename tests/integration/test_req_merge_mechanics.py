@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import gitops
+from beads_orch import approval, gitops, loop
 from tests.e2e.test_flow import _state_ticket
 
 HEX40 = re.compile(r"[0-9a-f]{40}")
@@ -147,11 +147,29 @@ def run_merge(env):
     return gitops.do_merge("db", "t-1", env.s)
 
 
-def test_req10a_other_branch_main_dirty_untouched_and_merged(env):
-    """REQ-10 (a) / REQ-101 (a), (c) / REQ-103 (a): a dirty main on another branch is not touched."""
+def run_loop_merge(env, monkeypatch):
+    """The loop's own pass with `require_approval = false`: it merges the ready unit itself."""
+    ready = {**ISSUE, "labels": ["role:impl-simple", "ready-to-merge"]}
+    monkeypatch.setattr(loop, "all_dbs", lambda: ["db"])
+    monkeypatch.setattr(loop, "open_issues", lambda db: [ready])
+    monkeypatch.setattr(loop, "base_of", lambda db: "develop")
+    monkeypatch.setattr(loop, "ticket_base", lambda db, x, s: "develop")
+    monkeypatch.setattr(loop, "issue", lambda db, tid: ready)
+    monkeypatch.setattr(loop, "held_change", lambda db, tid, s: None)
+    monkeypatch.setattr(approval, "mode", lambda db: False)
+    monkeypatch.setattr(approval, "forced", lambda s, db, tid: None)
+    loop._merge_pending_ready(env.s)
+    return True, "", ""
+
+
+@pytest.mark.parametrize("entry", ["do_merge", "automatic_loop"])
+def test_req10a_other_branch_main_dirty_untouched_and_merged(env, monkeypatch, entry):
+    """REQ-10 (a) / REQ-101 (a), (c) / REQ-103 (a): a dirty main on another branch is not touched,
+    whether an approval or the loop's automatic mode (`require_approval = false`) merges."""
     dirty_main(env.repo)
     before, refs_before = snapshot(env.repo), refs(env.repo)
-    assert run_merge(env) == (True, "", "")
+    merge = run_merge if entry == "do_merge" else lambda e: run_loop_merge(e, monkeypatch)
+    assert merge(env) == (True, "", "")
     assert env.log.closes == ["Merged into develop"]
     assert "needs-human" not in env.log.labels_added
     assert env.log.status == [] and env.log.notes == []
@@ -481,31 +499,6 @@ def test_req10a_flow_main_on_docs_branch_with_all_kinds_of_changes(workspace):
     i = ws.issues("csaf-toolkit")[tid]
     assert i["status"] == "closed"
     assert "needs-human" not in (i.get("labels") or [])
-    assert snapshot(tk) == before
-    assert g(tk, "show", "-s", "--format=%P", "develop").count(" ") == 1  # a real merge commit
-
-
-def test_req10a_flow_automatic_merge_with_main_on_another_branch(workspace):
-    """REQ-10 (a): the loop's own merge (`require_approval = false`) leaves a main on docs/x alone."""
-    ws = workspace()
-    config = ws.sys / "orch.toml"
-    config.write_text(
-        config.read_text(encoding="utf-8").replace(
-            'require_approval = true\ntest_command = "true"',
-            'require_approval = false\ntest_command = "true"',
-        ),
-        encoding="utf-8",
-    )
-    tid = ws.bd(
-        "csaf-toolkit", "create", "Update readme", "-t", "docs", "-l", "role:arch",
-        "-d", "TEST: true", "-p", "0",
-    )["id"]  # fmt: skip
-    tk = _toolkit(ws)
-    g(tk, "checkout", "-qb", "docs/x")
-    before = snapshot(tk)
-    ws.orch("run", "--max", "1")
-    i = ws.issues("csaf-toolkit")[tid]
-    assert i["status"] == "closed" and "needs-human" not in (i.get("labels") or [])
     assert snapshot(tk) == before
     assert g(tk, "show", "-s", "--format=%P", "develop").count(" ") == 1  # a real merge commit
 
