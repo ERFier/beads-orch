@@ -41,9 +41,9 @@ Rejected:
 
 ### 2. The e2e round loops merge approvals in their next pass (design Decision 2)
 
-`Workspace.approve_all(merge=True)` starts `orch run --once` right after `orch approve`. In `Workspace.cycle`, and in the round loops of `tests/e2e/test_openspec.py` and `tests/e2e/test_req_completion_supersede.py`, the next round starts with `orch run --once` anyway, and that pass merges first and then dispatches (`loop.run` order). These loops therefore call `approve_all()` without `merge`, and run one extra `orch run --once` only when the loop ends while approvals it recorded are still waiting: after the last round, or when the loop ends for another reason. The tests' assertions stay unchanged.
+**Amendment 2026-10-22:** The human decisions in `beads-orch-5qhn.13` and `beads-orch-5qhn.14` replace the answers to `beads-orch-5qhn.9` and `beads-orch-5qhn.11`. `Workspace.cycle` keeps `approve_all(merge=True)`. Removing that merge pass raised callers' `orch` start counts (11 → 13 and 14 → 16), because the pass also dispatches and supplies work needed by later flows. `tests/conftest.py` is unchanged against develop's merge base; no new cycle stop rule or callers' `rounds` adjustments are required.
 
-The separate merge pass also dispatched, so a round now has one dispatching pass where it had two. `rounds` is a maximum: `cycle` stops at the first round without approvals. A test that needs more passes raises its `rounds` argument, which costs nothing when the loop stops earlier. `Workspace.cycle` always follows this rule (test-harness requirement). An inline round loop in an e2e file whose `orch` start count per test does not go down this way keeps `merge=True`.
+An inline e2e round loop defers merging to its next `orch run --once` only where measurements show fewer process starts. That pass merges first and then dispatches (`loop.run` order); a closing pass merges any approvals still waiting after the last round. Only the loops in `test_wait_is_logged_once_per_descendant_set` (`tests/e2e/test_openspec.py`) and `test_req43_d_the_wait_is_logged_once_over_two_passes` (`tests/e2e/test_req_completion_supersede.py`) dropped `merge=True`, saving one start each. All other inline loops keep their separate merge pass. The tests' assertions stay unchanged.
 
 Rejected:
 - **Recording approvals by writing the `approvals` section of `state.json` directly.** That skips `orch approve`, which these flows exist to drive.
@@ -75,7 +75,7 @@ Rejected:
 
 ### Invariants (design "Invariants")
 
-- **Scope:** only tests, the test harness (`tests/conftest.py`) and docs change. No code under `src/beads_orch` changes, so no behaviour, prompt, configuration or budget changes.
+- **Scope:** only tests and docs change; the test harness (`tests/conftest.py`) stays unchanged against develop's merge base. No code under `src/beads_orch` changes, so no behaviour, prompt, configuration or budget changes.
 - **Branches move only through `merge_into`:** unchanged; no merge code changes.
 - **orch never pushes:** unchanged; no push, no tag.
 - **Hooks cannot stop the loop:** unchanged; no event is added or changed.
@@ -91,9 +91,9 @@ Rejected:
 
 - **Fewer process cases could miss a bug where the loop or the command bypasses the parser or reader.** Each remaining process case passes through the same code path, so a bypass fails at least the kept `active`/`expired`/malformed cases or the bounds cases of Decision 1.
 - **Dropping the merge pass in a round loop could change when a merge happens relative to dispatch.** The next round's pass merges before it dispatches (`loop.run` order), so the order stays the same. The tests' assertions are unchanged and must pass unchanged.
-- **A round loop may need about as many passes as before, so nothing is saved.** The `orch` start count per test is compared before and after, and such an inline loop keeps `merge=True`. For `Workspace.cycle`, only its callers' `rounds` arguments change.
+- **A round loop may need about as many passes as before, so nothing is saved.** The `orch` start count per test is compared before and after, and such a loop keeps `merge=True`. `Workspace.cycle` keeps its separate merge pass because removing it increased starts.
 - **The time saved may be smaller than the 77 s needed to get back within the budget.** The "Measurements" section shows it, and orch's budget check at this change's merge files a new `test-debt` note if this change goes over its own budget. The change adds no test time, so its `added_s` is expected to be negative and its `added_e2e` -1.
-- **`Workspace.cycle` gains a harness rule** (merge in the next pass when there is one). Future e2e tests that use it get the cheaper behaviour; a test that needs an explicit merge pass calls `approve_all(merge=True)` itself.
+- **`Workspace.cycle` keeps its merge pass.** Only inline loops with a measured reduction in starts defer merges to the next pass; other loops retain `approve_all(merge=True)`.
 - **No new runtime dependency** (ADR-0004): `tomllib` is used in a test helper only.
 - **Security:** none. No subprocess, git operation, agent-output parsing, gate or plugin loading in `src/beads_orch` changes; the threat model is unchanged.
 
@@ -107,7 +107,7 @@ Tasks are in `openspec/changes/short-commands-test-debt/tasks.md`. Files per tas
 | `openspec/changes/short-commands-test-debt/design.md` | "Measurements" only: baseline, start counts, REQ-report comparison, gate numbers (2.1, 4.2, 5.1, 6.1) |
 | `tests/integration/test_manual_pause.py` | `test_req187_c_…` reduced to `0h`, `9d`, `2020-01-01T00:00` (3.1); `test_req189_a_c_d_…` reduced to `active`, `expired`, `until-garbage` (3.2); `_provider(ws)` reads `orch.toml` with `tomllib` (3.3); `test_req187_a_f_…` takes `approve x` with `req("REQ-184")` (4.3) |
 | `tests/unit/test_state.py` | removed values added to `test_pause_end` (at least `9d` and an `--until` far in the future) and to `test_dispatch_pause_reader` where missing (3.1, 3.2) |
-| `tests/conftest.py` | `Workspace.cycle` calls `approve_all()` without `merge` and runs one closing `orch run --once` only for approvals still waiting (4.1) |
+| `tests/conftest.py` | unchanged against develop's merge base: `Workspace.cycle` keeps `approve_all(merge=True)` (4.1 superseded by the 2026-10-22 amendment) |
 | `tests/e2e/test_openspec.py`, `tests/e2e/test_req_completion_supersede.py` | the same rule in the inline round loops where the start count goes down (4.2) |
 | `tests/e2e/test_req_refusal_guard.py` | the `["approve", "x"]` case removed; the two `unpause` cases stay (4.3) |
 | `src/beads_orch/*`, prompts, templates, `tests/fakes/*`, `docs/extending.md`, `docs/architecture.md`, `changelog.d/` | no change |

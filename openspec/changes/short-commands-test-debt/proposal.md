@@ -25,7 +25,7 @@ Out of scope:
 ## What Changes
 
 - **Repeated cases move down to the lowest tier that shows them.** A value that a unit test already checks against the parser or reader in process is not run again through `orch` processes. One process-level case per exit path or loop outcome stays.
-- **The e2e helpers start fewer processes.** `Workspace.cycle` calls `orch run --once` at the start of its next round anyway, so it leaves the merge of an approval to that round and no longer starts a separate merge pass. Only approvals still waiting when it ends get their own pass. The inline round loops in two e2e files follow the same rule where that starts fewer processes.
+- **Selected inline e2e round loops start fewer processes.** The loops in `tests/e2e/test_openspec.py` and `tests/e2e/test_req_completion_supersede.py` defer merging to their next pass, with a closing pass for approvals still waiting, only where measurements show fewer starts. Other inline loops retain `merge=True`. `Workspace.cycle` keeps `approve_all(merge=True)` because its merge pass also supplies dispatch work needed by later flows; removing it increased callers' start counts (11 → 13 and 14 → 16).
 - **Test helpers stop starting processes to learn fixed data.** The provider name comes from the workspace configuration, read in the test process.
 - **The added e2e case moves to `tests/integration`.** It joins the existing refusal test of `orch pause` inside an agent run.
 - **Coverage is kept.** Every REQ id that `pytest --req-report` lists before the change keeps at least one test, and every scenario of the capabilities `short-commands`, `manual-pause`, `merge-approval`, `status-report`, `environment-failures`, `dispatcher-lifecycle`, `agent-failure-handling`, `change-integration` and `cli-help` that had a test keeps one.
@@ -41,15 +41,15 @@ No new `orch.toml` key, state field, CLI command, result field, hook event or mo
 
 ### Modified Capabilities
 
-- `test-harness`: a case already checked at a lower tier is not repeated through processes, and `Workspace.cycle` merges approvals in its next loop pass when there is one.
+- `test-harness`: a case already checked at a lower tier is not repeated through processes, and inline e2e round loops defer merging to their next pass only where that reduces measured process starts; otherwise they keep a separate merge pass. `Workspace.cycle` keeps its merge pass.
 
 ## Impact
 
 - **Tests only:**
   - `tests/integration/test_manual_pause.py` (fewer process cases, provider read in process);
   - `tests/unit/test_state.py` (cases added to `test_pause_end` where an integration case moves down);
-  - `tests/conftest.py` (`Workspace.approve_all`, `Workspace.cycle`);
   - the round loops in `tests/e2e/test_openspec.py` and `tests/e2e/test_req_completion_supersede.py`;
   - `tests/e2e/test_req_refusal_guard.py`, and the integration refusal test it moves to.
+- **Harness:** `tests/conftest.py` is unchanged against develop's merge base; `Workspace.cycle` keeps `approve_all(merge=True)`.
 - **Docs:** ADR-0031 and its line in `docs/decisions.md`.
 - **Invariants:** unchanged. The change touches no code under `src/beads_orch`, so no push, no tag, no branch move and no hook behaviour changes. Tests stay offline.
