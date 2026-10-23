@@ -1,6 +1,7 @@
 """Select the integration and e2e test modules affected by a change (ADR-0028, Decision 8).
 
 Sources are read with `ast.parse` only; a changed module is never imported or executed.
+Documentation paths select only their listed reader modules.
 """
 
 from __future__ import annotations
@@ -10,6 +11,36 @@ from collections.abc import Mapping
 from pathlib import Path, PurePosixPath
 
 TIERS_SELECTED = ("integration", "e2e")
+DOC_ROOTS = ("docs", "openspec", "changelog.d")
+# ADR-0028 amendment (docs-only-gate); the checkout-reader guard checks these keys.
+READERS: dict[str, tuple[str, ...]] = {
+    "tests/e2e/test_candidate_ranking.py": (),
+    "tests/e2e/test_lock.py": (),
+    "tests/e2e/test_pipeline_check_steps.py": (),
+    "tests/e2e/test_preflight.py": (),
+    "tests/e2e/test_req_change_labels.py": (),
+    "tests/e2e/test_req_family_model.py": (),
+    "tests/e2e/test_req_gate_shell.py": (),
+    "tests/e2e/test_req_gate_shell_preflight.py": (),
+    "tests/e2e/test_req_single_repo_cli.py": (),
+    "tests/integration/test_agentcli.py": (),
+    "tests/integration/test_build_script.py": (),
+    "tests/integration/test_completion.py": (),
+    "tests/integration/test_config_roles_reload.py": (),
+    "tests/integration/test_e2e_marker.py": (),
+    "tests/integration/test_extending.py": ("changelog.d/", "CHANGELOG.md"),
+    "tests/integration/test_fake_agent.py": (),
+    "tests/integration/test_orch_stats.py": (),
+    "tests/integration/test_prompts.py": (),
+    "tests/integration/test_req_agent_stdin.py": (),
+    "tests/integration/test_req_agent_stdin_replay.py": (),
+    "tests/integration/test_req_agentcli.py": (),
+    "tests/integration/test_req_metrics.py": (),
+    "tests/integration/test_req_result_file.py": (),
+    "tests/integration/test_req_wrapper.py": (),
+    "tests/integration/test_req_wrapper_cwd.py": (),
+    "tests/integration/test_tiers.py": (),
+}
 _ALL = "*"  # marker: imports the whole package
 
 
@@ -45,13 +76,34 @@ def _module_of(path: str) -> str | None:
     return None
 
 
-def _acceptable(path: str) -> bool:
+def _entry_ok(path: str) -> bool:
     if not path or "\\" in path or "�" in path or path.startswith("/"):
         return False
     p = PurePosixPath(path)
-    if p.is_absolute() or ".." in p.parts or p.name in ("conftest.py", "__init__.py"):
+    return not p.is_absolute() and ".." not in p.parts
+
+
+def _acceptable(path: str) -> bool:
+    return (
+        _entry_ok(path)
+        and PurePosixPath(path).name not in ("conftest.py", "__init__.py")
+        and _module_of(path) is not None
+    )
+
+
+def _is_doc_path(path: str) -> bool:
+    if not _entry_ok(path):
         return False
-    return _module_of(path) is not None
+    parts = PurePosixPath(path).parts
+    return (len(parts) >= 2 and parts[0] in DOC_ROOTS) or (
+        len(parts) == 1 and parts[0].endswith(".md")
+    )
+
+
+def _reads(prefixes: tuple[str, ...], path: str) -> bool:
+    return any(
+        path.startswith(prefix) if prefix.endswith("/") else path == prefix for prefix in prefixes
+    )
 
 
 def _imports(tree: ast.AST, module: str) -> set[str]:
@@ -118,7 +170,7 @@ def _drives_cli(tree: ast.AST) -> bool:
 
 def select_affected(changed: list[str] | None, root: Path) -> frozenset[Path] | None:
     """The integration and e2e test files to keep (relative to root); None = keep everything."""
-    if not changed or not all(_acceptable(path) for path in changed):
+    if not changed or not all(_acceptable(path) or _is_doc_path(path) for path in changed):
         return None
     if (root / "src" / "beads_orch").is_dir() and any(
         path.startswith("src/") and not (root / path).is_file() for path in changed
@@ -126,6 +178,10 @@ def select_affected(changed: list[str] | None, root: Path) -> frozenset[Path] | 
         return None  # a deleted or moved file is uncertainty: it is in no current closure
     modules = {m for m in map(_module_of, changed) if m}
     keep: set[Path] = set()
+    docs = [path for path in changed if _is_doc_path(path)]
+    for reader, prefixes in READERS.items():
+        if any(_reads(prefixes, path) for path in docs) and (root / reader).is_file():
+            keep.add(Path(reader))
     closure = _cli_closure(root)
     cli_changed = closure is None or any(m in closure for m in modules)
     for tier in TIERS_SELECTED:
@@ -160,4 +216,4 @@ def selection(env: Mapping[str, str], root: Path) -> frozenset[Path] | None:
     return select_affected(changed_paths(env), root)
 
 
-__all__ = ["changed_paths", "select_affected", "selection"]
+__all__ = ["READERS", "changed_paths", "select_affected", "selection"]

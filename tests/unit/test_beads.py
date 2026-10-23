@@ -89,3 +89,75 @@ def test_notes_append_passes_text_as_one_argument(monkeypatch):
     monkeypatch.setattr(beads, "bd", lambda *args: calls.append(args))
     assert beads.notes_append("db", "x.2", "a note; $(x)") is None
     assert calls == [("db", "update", "x.2", "--append-notes", "a note; $(x)")]
+
+
+def test_related_is_equal_or_dotted_ancestor():
+    from beads_orch.beads import related
+
+    assert related("x.2", "x.2") and related("x.2", "x.2.1") and related("x.2.1.3", "x.2")
+    assert not related("x.2", "x.20") and not related("x.2", "x.3")
+
+
+def test_blocks_ids_keeps_blocks_rows_with_an_id():
+    from beads_orch.beads import blocks_ids
+
+    i = {
+        "dependencies": [
+            {"id": "a", "dependency_type": "blocks"},
+            {"id": "b", "dependency_type": "related"},
+            {"id": "", "dependency_type": "blocks"},
+            {"dependency_type": "blocks"},
+            "c",
+            {"id": "d", "dependency_type": "blocks"},
+        ]
+    }
+    assert blocks_ids(i) == ["a", "d"]
+    assert blocks_ids({}) == []
+
+
+def test_open_blockers_sorted_and_falls_back_to_issue(monkeypatch):
+    from beads_orch import beads
+
+    monkeypatch.setattr(
+        beads, "issue", lambda db, tid: {"status": "closed" if tid == "c" else "open"}
+    )
+    i = {
+        "dependencies": [
+            {"id": "z", "dependency_type": "blocks", "status": "open"},
+            {"id": "b", "dependency_type": "blocks", "status": "closed"},
+            {"id": "c", "dependency_type": "blocks"},
+            {"id": "a", "dependency_type": "blocks"},
+            {"id": "q", "dependency_type": "related", "status": "open"},
+        ]
+    }
+    assert beads.open_blockers("db", i) == ["a", "z"]
+
+
+def _graph(monkeypatch, graph):
+    from beads_orch import beads
+
+    def issue(db, tid):
+        deps = graph[tid]
+        if deps is RuntimeError:
+            raise RuntimeError("boom")
+        return {"dependencies": [{"id": d, "dependency_type": "blocks"} for d in deps]}
+
+    monkeypatch.setattr(beads, "issue", issue)
+    return beads
+
+
+def test_depends_transitively_reached_and_not_reached(monkeypatch):
+    beads = _graph(monkeypatch, {"a": ["b"], "b": ["c"], "c": [], "d": []})
+    assert beads.depends_transitively("db", "a", "c")
+    assert not beads.depends_transitively("db", "a", "d")
+
+
+def test_depends_transitively_limit_is_conservative(monkeypatch):
+    beads = _graph(monkeypatch, {"a": ["b", "c", "d"], "b": [], "c": [], "d": []})
+    assert beads.depends_transitively("db", "a", "zzz", limit=3)
+    assert not beads.depends_transitively("db", "a", "zzz", limit=10)
+
+
+def test_depends_transitively_issue_error_means_no_dependencies(monkeypatch):
+    beads = _graph(monkeypatch, {"a": ["b"], "b": RuntimeError})
+    assert not beads.depends_transitively("db", "a", "c")

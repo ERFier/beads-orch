@@ -19,6 +19,7 @@ Prove the change works and keeps working: write tests that would fail if the beh
    {"question": "..."}
    EOF
    ```
+   If an answered question on the same point exists, name the ticket line or spec constraint that blocks it and include an option that relaxes or drops that constraint ("constraint is wrong → replan").
 
 Do not commit; the dispatcher commits. Test-only changes need no changelog fragment.
 

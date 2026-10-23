@@ -24,6 +24,7 @@ from . import gitops, openspec, speckit
 from .beads import (
     bd_close,
     bd_create,
+    change_value_ok,
     dep_add,
     is_epic,
     issue,
@@ -311,8 +312,8 @@ def ticket_tasks(db, tid, known: Collection[str]) -> list[str]:
     return [t for t in re.split(r"[,\s]+", m.group("ids")) if t in known]
 
 
-def clean_ids(created: Iterable[object]) -> list[str]:
-    """The entries of a result's `created` that can be ticket ids, in order, without duplicates."""
+def clean_ids(created: Iterable[object], field: str = "created") -> list[str]:
+    """The entries of a result's `created` (or `field`) that can be ticket ids, in order, unique."""
     out: list[str] = []
     for x in created:
         if (
@@ -325,7 +326,7 @@ def clean_ids(created: Iterable[object]) -> list[str]:
             if x not in out:
                 out.append(x)
         else:
-            log(f"created entry {x!r} ignored: not a ticket id")
+            log(f"{field} entry {x!r} ignored: not a ticket id")
     return out
 
 
@@ -361,11 +362,6 @@ def accepted_issues(s, ref: Ref, db: str, ids: Iterable[str]) -> dict[str, dict]
         else:
             out[tid] = i
     return out
-
-
-def change_value_ok(v: str) -> bool:
-    """Whether `v` can be the value of a change label (REQ-39)."""
-    return bool(v) and "," not in v and all(c.isprintable() and not c.isspace() for c in v)
 
 
 def change_label(ref: Ref) -> str | None:

@@ -34,7 +34,7 @@ from .config import (
     role_tools,
     tool_strategy,
 )
-from .hooks import STRATEGIES
+from .hooks import BUILTIN_STEP_KINDS, STRATEGIES
 from .util import direct_url_editable, git, own_group, program_path, sh
 
 STATUSES = ("ok", "warn", "fail")
@@ -766,7 +766,22 @@ def _login(path: str, prog: str, s, env: dict[str, str]) -> tuple[str, str, str]
 def _config(ctx: Context) -> list[Result]:
     if ctx.cfg is None or ctx.config_error:
         return [Result("fail", ctx.config_error or "configuration did not load", _CONFIG_HINT)]
-    return [Result("ok", str(ctx.cfg.path))]
+    results = [Result("ok", str(ctx.cfg.path))]
+    for repo, table in getattr(ctx.cfg, "pipelines", {}).items():
+        for step in table["steps"]:
+            if step in BUILTIN_STEP_KINDS or (
+                ":" in step and step.split(":", 1)[0] + ":" in BUILTIN_STEP_KINDS
+            ):
+                continue
+            results.append(
+                Result(
+                    "warn",
+                    f"pipeline step {step!r} in {repo!r} is not a built-in step kind "
+                    "(plugins are checked when orch run loads plugins)",
+                    "check the step name or load its plugin when running orch",
+                )
+            )
+    return results
 
 
 def _git(ctx: Context) -> list[Result]:
