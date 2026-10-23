@@ -34,6 +34,7 @@ from .beads import (
     issue,
     label_rm,
     labels,
+    open_blockers,
     open_descendants,
     open_issues,
     ready,
@@ -55,7 +56,7 @@ from .gitops import (
     ticket_base,
 )
 from .hooks import KINDS, emit, load_plugins
-from .kinds import choose_tool
+from .kinds import choose_tool, notify_deferred
 from .notify import notify
 from .state import (
     approval_of,
@@ -63,6 +64,7 @@ from .state import (
     dispatch_pause,
     load_state,
     pause_entries,
+    q_all,
     save_state,
     valid_approval,
 )
@@ -252,6 +254,7 @@ def _full(db, r):
 
 
 def notify_human_tasks(s, ready_by_db: dict[str, list[dict]] | None = None):
+    notify_deferred(q_all())
     if ready_by_db is None:
         ready_by_db = read_ready()
     for db, rows in ready_by_db.items():
@@ -269,6 +272,7 @@ def notify_human_tasks(s, ready_by_db: dict[str, list[dict]] | None = None):
 
 _HELD: dict[tuple[str, str], tuple[str, ...]] = {}
 _CHANGE_HELD: dict[tuple[str, str], str] = {}
+_MERGE_BLOCKED: dict[tuple[str, str], tuple[str, ...]] = {}
 
 
 _WAITING: dict[tuple[str, ...], tuple[str, ...]] = {}
@@ -550,10 +554,27 @@ def _clean_approvals(s, db, rows):
             log(f"{one_line(tid, 80)}: approval removed, no longer ready to merge")
 
 
+def _merge_blocked(db: str, i: dict) -> bool:
+    """True (and log once per blocking set) when i has an open blocking dependency."""
+    tid = i["id"]
+    ids = tuple(open_blockers(db, i))
+    if not ids:
+        _MERGE_BLOCKED.pop((db, tid), None)
+        return False
+    if _MERGE_BLOCKED.get((db, tid)) != ids:
+        _MERGE_BLOCKED[(db, tid)] = ids
+        shown = ", ".join(ids[:20]) + (f" (+{len(ids) - 20} more)" if len(ids) > 20 else "")
+        log(f"{tid}: merge waits (blocked by {shown})")
+    return True
+
+
 def _merge_approved(s, db, x, e, tried):
     """Merge the unit x with its approval e and consume, keep or void the approval."""
     tid = x["id"]
     if held_change(db, tid, s) is not None:
+        return
+    if _merge_blocked(db, issue(db, tid)):
+        tried.add(tid)
         return
     target = ticket_base(db, x, s)
     tried.add(tid)
@@ -625,6 +646,8 @@ def _merge_pending_ready(s):
                     continue
             i = issue(db, tid)
             if "needs-human" in labels(i) or held_change(db, tid, s) is not None:
+                continue
+            if _merge_blocked(db, i):
                 continue
             decision = None
             if on_base and mode == "policy":

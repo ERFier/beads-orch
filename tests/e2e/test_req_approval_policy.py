@@ -122,11 +122,12 @@ REMOVE_LABEL_HOOK = (
     "               check=True, capture_output=True)\n"
 )
 
-# 399 code lines + 1 manifest line: diff-size 16, untested-code 10, dependency-manifest 20 = 46
+# 398 code lines + 1 manifest line + 1 line of the fake agent's change file: diff-size 16,
+# untested-code 10, dependency-manifest 20 = 46
 REWORK_HOOK = (
     "import os\n"
     "os.makedirs('src', exist_ok=True)\n"
-    "open('src/app.py', 'w').write(''.join(f'v{i} = {i}\\n' for i in range(399)))\n"
+    "open('src/app.py', 'w').write(''.join(f'v{i} = {i}\\n' for i in range(398)))\n"
     "open('pyproject.toml', 'w').write('[project]\\n')\n"
 )
 

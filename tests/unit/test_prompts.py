@@ -193,6 +193,9 @@ def test_the_replanner_does_not_make_the_original_depend_on_its_sub_tickets(tmp_
     rendered = _render_in_process(tmp_path, "replanner.md")
     assert "bd dep add x-1" not in rendered
     assert "bd dep add <later> <earlier>" in rendered
+    assert "bd dep add $TICKET" not in rendered
+    assert "depends_on" in rendered
+    assert rendered.splitlines()[0].startswith("Ticket x-1 in repo ")
 
 
 @pytest.mark.parametrize("name", ["openspec-input.md", "spec-kit-input.md"])

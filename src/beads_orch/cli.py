@@ -47,6 +47,7 @@ from .beads import (
     one,
     open_descendants,
     open_issues,
+    role_of,
 )
 from .config import (
     CONFIG_NAME,
@@ -72,6 +73,7 @@ from .gitops import (
 from .hooks import load_plugins
 from .notify import notify
 from .state import (
+    QUESTION_ROUTE_AT,
     approval_of,
     clean_reason,
     dispatch_pause,
@@ -83,6 +85,7 @@ from .state import (
     q_format,
     q_open_for,
     q_save,
+    questions_since_replan,
     record_answer,
     save_state,
 )
@@ -217,6 +220,17 @@ def cmd_spec_constitution(a):
     print(speckit.constitution(a.repo or C.system), end="")
 
 
+def _defer_notification(db, tid, blocked) -> bool:
+    """True for a question that may route its work ticket to a replan; reads state only."""
+    if C.roles.get(role_of(blocked) or "", {}).get("kind") != "work":
+        return False
+    try:
+        st = load_state()["tickets"].get(key(db, tid))
+    except (OSError, ValueError):
+        st = None
+    return questions_since_replan(db, tid, st) + 1 >= QUESTION_ROUTE_AT
+
+
 def cmd_ask(a):
     db = agent_db(a)
     blocked = issue(db, a.blocks)
@@ -264,8 +278,10 @@ def cmd_ask(a):
             blocked.get("priority", 2),
         )
         q["mirror"] = {"db": C.system, "id": mid}
+    if answerer == "human" and _defer_notification(db, a.blocks, blocked):
+        q["notify_deferred"] = True
     q_save(q)
-    if answerer == "human":
+    if answerer == "human" and not q.get("notify_deferred"):
         notify(q_format(q), "New question for you")
     print(f"Question {q['id']} created. Stop working now.")
 

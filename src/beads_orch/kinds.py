@@ -7,6 +7,7 @@ Plugins add kinds the same way (docs/extending.md).
 from __future__ import annotations
 
 import subprocess
+from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from pathlib import PurePosixPath
 
@@ -17,8 +18,10 @@ from .agents import InstallChanged, render, result_path, run_agent, ticket_conte
 from .beads import (
     bd_close,
     bd_create,
+    change_value_ok,
     comment_add,
     dep_add,
+    depends_transitively,
     issue,
     label_add,
     label_rm,
@@ -60,11 +63,15 @@ from .gitops import (
 from .hooks import emit, kind
 from .notify import notify
 from .state import (
+    QUESTION_ROUTE_AT,
+    clean_reason,
     pause_entries,
     q_by_ticket,
     q_format,
     q_open_for,
     q_save,
+    question_total,
+    questions_since_replan,
     record_answer,
     save_state,
     tstate,
@@ -87,6 +94,52 @@ def escalate(db, tid, role, rc, st, why):
         log(f"{tid}: escalated {role} → {nxt} ({why})")
     else:
         needs_human(db, tid, why)
+
+
+def _replan_role(rc: dict) -> str | None:
+    """The first role of kind replan on the escalate_to chain from rc, else None."""
+    r, seen = rc.get("escalate_to"), set()
+    while isinstance(r, str) and r and r in C.roles and r not in seen:
+        if C.roles[r].get("kind") == "replan":
+            return r
+        seen.add(r)
+        r = C.roles[r].get("escalate_to")
+    return None
+
+
+def notify_deferred(qs: Iterable[dict]) -> None:
+    """Notify the human of each deferred, unanswered question once; notify before saving."""
+    for q in qs:
+        if q.get("notify_deferred") is True and not q.get("answer"):
+            notify(q_format(q), "New question for you")
+            q["notify_deferred"] = False
+            q_save(q)
+
+
+def route_questions(db: str, i: dict, role: str, rc: dict, s: dict) -> bool:
+    """Route a ticket with deferred human questions to a replan, else notify; True if routed."""
+    tid, st = i["id"], tstate(s, db, i["id"])
+    qs = q_open_for(db, tid)
+    if not qs:
+        return False
+    n = questions_since_replan(db, tid, st)
+    target = _replan_role(rc)
+    if (
+        n >= QUESTION_ROUTE_AT
+        and all(q["answerer"] == "human" for q in qs)
+        and target is not None
+        and st.get("replans", 0) < C.general.get("max_replans", 1)
+    ):
+        for q in qs:
+            q["notify_deferred"] = False
+            record_answer(q, f"routed to replan: question {n} on this ticket", by="orch")
+        set_role(db, tid, role, target)
+        st.update(attempts=0, review_rounds=0, questions_at_replan=n)
+        st["history"].append(f"Routed to replan: question {n} on this ticket")
+        log(f"{tid}: question {n} on this ticket, routed to replan ({role} → {target})")
+        return True
+    notify_deferred(qs)
+    return False
 
 
 def _bound(reason, limit=1500):
@@ -304,7 +357,11 @@ def process_work(db, i, role, rc, s):
         db, tool, prompt, path, tid, refs, role=role, attempt=st.get("attempts", 0) + 1, s=s
     )
     note_run(st, meta)
+    routed = route_questions(db, i, role, rc, s)
     if handle_unavailable(db, tid, rc, s, meta, has_result=res is not None):
+        return
+    if routed:
+        set_status(db, tid, "open")
         return
 
     if q_open_for(db, tid):
@@ -413,6 +470,20 @@ def process_work(db, i, role, rc, s):
     emit("ticket_done", db=db, ticket=i, role=role, result=res)
 
     _plan_mitigations(db, i, res)
+
+    if rc.get("run_tests", True):
+        tree = _head(path, "HEAD^{tree}")
+        if tree and tree == _head(path, f"refs/heads/{base}^{{tree}}"):
+            reason = f"no change: already on {base}"
+            if summary := clean_reason(res.get("summary")):
+                reason += f" — {summary}"
+            bd_close(db, tid, reason)
+            remove_worktree(db, tid, st.get("branch") or branch)
+            st["history"].append(f"No change over {base}: closed without review")
+            st.update(branch=None, findings=None)
+            log(f"{tid}: no change over {base}, closed without review")
+            emit("closed_unchanged", db=db, ticket=i, target=base)
+            return
 
     review_role = rc.get("review_role", "")
     if review_role and "security-sensitive" in labels(i):
@@ -762,7 +833,7 @@ def _process_meta(db, i, role, rc, s, kind_name):
     prompt = render(rc, db, TICKET=tid, DB=db, RESULT_PATH=str(result_path(C.snap)))
     if ref:
         prompt += "\n" + specs.prompt_section(ref, s, db)
-    prompt += "\n\n" + ticket_context(db, i, st)
+    prompt += "\n\n" + ticket_context(db, i, st, change_tickets=(kind_name == "replan"))
     ok, res, meta = run_agent(
         db,
         tool,
@@ -828,11 +899,13 @@ def _process_meta(db, i, role, rc, s, kind_name):
     else:
         remove_worktree(db, tid, st.get("branch"))
         st["replans"] = st.get("replans", 0) + 1
+        st["questions_at_replan"] = question_total(db, tid)
         st.update(attempts=0, review_rounds=0, findings=None, branch=None)
         if role_of(issue(db, tid)) == "replan":
             set_role(db, tid, "replan", "impl-complex")
         set_status(db, tid, "open")
         _label_replan(db, tid, res)
+        _replan_depends_on(db, i, st, res)
     log(f"{tid}: {kind_name} done, created {res.get('created', [])}")
 
 
@@ -864,6 +937,57 @@ def _label_replan(db, tid, res):
         else:
             accepted[x] = i
     specs.label_change(db, f"change:{v}", accepted)
+
+
+def _replan_depends_on(db: str, i: dict, st: dict, res: dict) -> list[str]:
+    """Make the replanned ticket wait for existing tickets of its change (ADR-0033, REQ-38)."""
+    tid = i["id"]
+    if "depends_on" not in res:
+        return []
+    value = res["depends_on"]
+    if not isinstance(value, list):
+        log(f"{tid}: depends_on ignored: not a list")
+        return []
+    ids = specs.clean_ids(value, field="depends_on")
+    v = label_value(i, "change:")
+    change_ok = v is not None and change_value_ok(v)
+    acc: list[str] = []
+    for n, x in enumerate(ids):
+        reason = ""
+        if n >= 20:
+            reason = "more than 20 ids"
+        elif not change_ok:
+            reason = "the ticket has no change label"
+        elif x == tid:
+            reason = "the ticket itself"
+        elif tid.startswith(x + "."):
+            reason = "an ancestor"
+        elif x.startswith(tid + "."):
+            reason = "a descendant"
+        else:
+            try:
+                other = issue(db, x)
+            except (RuntimeError, OSError, subprocess.SubprocessError, ValueError):
+                reason = "show failed"
+            else:
+                if other.get("id") != x:
+                    reason = "not found"
+                elif other.get("status") == "closed":
+                    reason = "closed"
+                elif f"change:{v}" not in labels(other):
+                    reason = f"not in change {v}"
+                elif depends_transitively(db, x, tid):
+                    reason = "would close a dependency cycle"
+                elif not dep_add(db, tid, x, "blocks"):
+                    reason = "refused by bd"
+        if reason:
+            log(f"{tid}: depends_on {one_line(x, 64)!r} rejected: {reason}")
+        else:
+            acc.append(x)
+    if acc:
+        st["history"].append(f"Replan: waits for {', '.join(acc)}")
+        log(f"{tid}: waits for {', '.join(acc)} (depends_on)")
+    return acc
 
 
 def _spec_gap(db, i, role, rc, s, res, gap, created):
