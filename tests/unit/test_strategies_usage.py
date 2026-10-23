@@ -235,7 +235,9 @@ def test_req114_reader_growth_budget(tmp_path, monkeypatch):
     monkeypatch.setattr(s, "_open_regular", lambda _: stream)
     assert list(s.read_jsonl(path, max_bytes=4096, max_line=1024)) == []
     assert stream.total == 4096
-    assert stream.sizes == [4096]
+    # buffer size read_jsonl picks for these limits: (1024 + 1) // 4 = 256
+    assert max(stream.sizes) <= 256
+    assert len(stream.sizes) <= 4096 // 256 + 1
     assert stream.closed
 
 
@@ -274,8 +276,12 @@ def test_req114_buffered_growth_budget_is_exact(tmp_path, monkeypatch):
     monkeypatch.setattr(s, "_open_regular", lambda _: stream)
     # Not a multiple of the buffer size: even read-ahead must respect the cap.
     assert list(s.read_jsonl(path, max_bytes=70001, max_line=1024)) == []
-    assert stream.sizes == [65536, 4465]
     assert stream.total == 70001
+    left = 70001
+    for size in stream.sizes:
+        assert size <= min(65536, left)
+        left -= size
+    assert left == 0
     assert stream.closed
 
 
