@@ -15,6 +15,7 @@ Give every ticket exactly one `role:` label from this list. Prefer the role with
     "option": ["A=...", "B=..."], "suggest": "A"}
    EOF
    ```
+   If an answered question on the same point exists, name the ticket line or spec constraint that blocks it and include an option that relaxes or drops that constraint ("constraint is wrong → replan").
 3. If a ticket under "Open tickets of this change" already covers the cause (for example, it names the failing tests in its `TEST:` or `Files:` line), create no ticket for it and list its id in the result field `depends_on`; orch checks the id and makes $TICKET wait for it.
 4. Otherwise create 2–5 sub-tickets in the planner's mandatory format (Goal, Files, Contract, Security, Rules, Context, Task, Tests, Changelog, Acceptance, TEST:, Do not; `TEST:` is a test selection as in the planner's rule, and documents-only tickets have none), with imperative titles of at most 72 characters:
    `bd create "<Title>" -t task -p <prio> -l role:<role> --parent $TICKET -d "<description>" --json`
