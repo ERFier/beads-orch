@@ -766,31 +766,22 @@ def _login(path: str, prog: str, s, env: dict[str, str]) -> tuple[str, str, str]
 def _config(ctx: Context) -> list[Result]:
     if ctx.cfg is None or ctx.config_error:
         return [Result("fail", ctx.config_error or "configuration did not load", _CONFIG_HINT)]
-    return [Result("ok", str(ctx.cfg.path))]
-
-
-def _pipeline_steps(ctx: Context) -> list[Result]:
-    """Warn about configured pipeline steps that do not resolve to built-in kinds."""
-    cfg = ctx.cfg
-    table = cfg.pipelines.get(ctx.item) if cfg is not None and ctx.item is not None else None
-    if table is None:
-        return [Result("ok", "no change pipeline")]
-    unknown = [
-        step
-        for step in table["steps"]
-        if step not in BUILTIN_STEP_KINDS
-        and not (":" in step and step.split(":", 1)[0] + ":" in BUILTIN_STEP_KINDS)
-    ]
-    if not unknown:
-        return [Result("ok", "all pipeline steps resolve to built-in kinds")]
-    return [
-        Result(
-            "warn",
-            f"pipeline step {step!r} is not a built-in step kind (plugins are checked when orch run loads plugins)",
-            "check the step name or load its plugin when running orch",
-        )
-        for step in unknown
-    ]
+    results = [Result("ok", str(ctx.cfg.path))]
+    for repo, table in getattr(ctx.cfg, "pipelines", {}).items():
+        for step in table["steps"]:
+            if step in BUILTIN_STEP_KINDS or (
+                ":" in step and step.split(":", 1)[0] + ":" in BUILTIN_STEP_KINDS
+            ):
+                continue
+            results.append(
+                Result(
+                    "warn",
+                    f"pipeline step {step!r} in {repo!r} is not a built-in step kind "
+                    "(plugins are checked when orch run loads plugins)",
+                    "check the step name or load its plugin when running orch",
+                )
+            )
+    return results
 
 
 def _git(ctx: Context) -> list[Result]:
@@ -1062,12 +1053,6 @@ _BUILTINS: tuple[Check, ...] = (
     ),
     Check("gate-target", "repo", _gate_target, doc="A repo's gate target has journal data."),
     Check("test-budget", "repo", _test_budget, doc="A repo's test budget can be measured."),
-    Check(
-        "pipeline-steps",
-        "repo",
-        _pipeline_steps,
-        doc="Configured pipeline steps resolve to built-in step kinds.",
-    ),
     Check("tool", "tool", _tool, doc="Each tool is on PATH, with its version and login."),
     Check(
         "live",

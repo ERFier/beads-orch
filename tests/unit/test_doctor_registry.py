@@ -452,14 +452,19 @@ def test_gate_target_unset_is_ok():
         assert doctor._gate_target(ctx) == [Result("ok", "no gate target")]
 
 
-def test_pipeline_steps_warns_for_non_builtin_and_accepts_builtins():
-    cfg = _cfg(pipelines={"r": {"steps": ["release", "custom-step", "command:build"]}})
-    ctx = Context(cfg=cfg, config_error=None, repos=("r",), tools=(), item="r")
+def test_config_warns_for_non_builtin_pipeline_steps():
+    cfg = _cfg(
+        path="/x/orch.toml",
+        pipelines={"r": {"steps": ["release", "custom-step", "command:build"]}},
+    )
+    ctx = Context(cfg=cfg, config_error=None, repos=("r",), tools=())
 
-    assert doctor._pipeline_steps(ctx) == [
+    assert doctor._config(ctx) == [
+        Result("ok", str(cfg.path)),
         Result(
             "warn",
-            "pipeline step 'custom-step' is not a built-in step kind (plugins are checked when orch run loads plugins)",
+            "pipeline step 'custom-step' in 'r' is not a built-in step kind "
+            "(plugins are checked when orch run loads plugins)",
             "check the step name or load its plugin when running orch",
-        )
+        ),
     ]
