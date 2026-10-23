@@ -145,3 +145,53 @@ def test_test_line_matches_test_cmd(monkeypatch, description, expected):
     assert gitops.test_cmd(ticket, "db") == (
         expected if description and "TEST:" in description.upper() else "attempt"
     )
+
+
+def test_req95_h_huge_first_line_is_linear():
+    import time
+
+    why = "Failing tests: " + "a" * 10**6
+    start = time.process_time()
+    assert gitops.finding_test_ids(why) == []
+    assert (
+        gitops.finding_test_ids("x" * 10**6 + "\nFailing tests: a.py::t. Reproduce with: c.") == []
+    )
+    assert time.process_time() - start < 2
+
+
+def test_req95_i_candidate_text_is_compared_only(monkeypatch, tmp_path):
+    import builtins
+    import subprocess
+    import time
+
+    calls = []
+    real_popen, real_open = subprocess.Popen, builtins.open
+
+    def popen(*a, **k):
+        calls.append(("popen", a))
+        return real_popen(*a, **k)
+
+    def opened(*a, **k):
+        calls.append(("open", a))
+        return real_open(*a, **k)
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    monkeypatch.setattr(builtins, "open", opened)
+    candidates = [
+        FixCandidate("x.1", "$(touch pwned) tests/e2e/test_pause.py", ""),
+        FixCandidate(
+            "x.2", "", "Files: --upload-pack=x, ../../etc/passwd, tests/e2e/test_pause.py"
+        ),
+    ]
+    assert gitops.shared_failure_fix(["tests/e2e/test_pause.py::t"], [], candidates, []) == "x.1"
+    assert (
+        gitops.shared_failure_fix(["tests/e2e/test_pause.py::t"], [], candidates[1:], []) == "x.2"
+    )
+    big = FixCandidate("x.3", "", "Files: " + " ".join(f"f{i}.py" for i in range(10**5)))
+    start = time.process_time()
+    assert gitops.shared_failure_fix(["f150.py::t"], [], [big], []) is None
+    assert gitops.shared_failure_fix(["f99.py::t"], [], [big], []) == "x.3"
+    assert time.process_time() - start < 2
+    assert calls == []
+    assert not (tmp_path / "pwned").exists()
