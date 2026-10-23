@@ -602,3 +602,18 @@ def test_req191_concurrent_copies_keep_both(st, seed, mut1, mut2, check, order):
     for c in pair:
         save_state(c)
     assert check(json.loads((st / "state.json").read_text()))
+
+
+@pytest.mark.parametrize(
+    ("at", "want"),
+    [(None, 3), (2, 1), (-1, 3), (True, 3), ("x", 3), (2.0, 3), (5, 0)],
+)
+def test_req14_e_questions_since_replan(st, monkeypatch, at, want):
+    monkeypatch.setattr(C, "qdir", st / "questions", raising=False)
+    for n in range(3):
+        state_mod.q_save({"id": f"q{n}", "db": "d", "blocks": "t", "answer": "A" if n else None})
+    state_mod.q_save({"id": "other", "db": "d", "blocks": "u"})
+    entry = {} if at is None else {"questions_at_replan": at}
+    assert state_mod.question_total("d", "t") == 3
+    assert state_mod.questions_since_replan("d", "t", entry) == want
+    assert state_mod.questions_since_replan("d", "t", None) == 3

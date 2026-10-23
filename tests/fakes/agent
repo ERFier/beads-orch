@@ -208,6 +208,12 @@ elif "**repo architect**" in first and "refining" in first:
     else:
         res({"status": "done", "created": []})
 elif "**implementer**" in first:
+    ask = re.search(r"FAKE_ASK:\s*(human|opus)\b", p)
+    if ask:  # one question to that answerer, numbered by the answered ones in the prompt, then stop
+        n = len(re.findall(r"^- \[\S+, answered", p, re.MULTILINE))
+        q = {"question": f"Question {n + 1}?", "option": ["A=yes", "B=no"], "suggest": "A"}
+        subprocess.run(orch + ["ask", "--blocks", ctid, "--answerer", ask.group(1)], input=json.dumps(q), text=True, check=True)
+        sys.exit(0)
     if "Add account deletion" in title and "Answered questions" not in p:
         q = {"question": "Soft or hard delete per contract?", "option": ["A=soft", "B=hard"], "suggest": "A"}
         subprocess.run(orch + ["ask", "--blocks", ctid, "--answerer", "system"], input=json.dumps(q), text=True, check=True)
