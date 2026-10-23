@@ -163,3 +163,17 @@ Nothing to migrate:
 - `questions_at_replan` absent means 0;
 - older versions ignore `depends_on` and `closed_unchanged`;
 - existing ready-to-merge tickets have no blockers.
+
+## Measurements
+
+`openspec validate shared-gate-failure --strict` passes. The full gate is the ticket's `TEST:` command (`ruff check . && ruff format --check . && python -m pytest -q -n auto -m "not serial" && python -m pytest -q -m serial`), run in the gate venv with `-n auto`, once on the integration branch before the first implementation merge (commit dfdcdf4, extracted with `git archive`) and once on this change's integration branch, one after the other on the same machine.
+
+| | Before (dfdcdf4) | After | Added |
+| --- | --- | --- | --- |
+| Tests collected | 5016 | 5121 | +105 |
+| Passed / skipped | 5006 / 10 | 5111 / 10 | +105 / 0 |
+| `not serial` part | 4983 passed, 9 skipped, 500.81 s | 5088 passed, 9 skipped, 510.76 s | +9.95 s |
+| `serial` part | 23 passed, 1 skipped, 53.77 s | 23 passed, 1 skipped, 63.61 s | +9.84 s |
+| Full gate (pytest time) | 554.6 s | 574.4 s | +19.8 s |
+
+The added 19.8 s stays within this repo's `test_budget_s = 30` (`test_budget_e2e = 5`). The serial part has no new test, so its +9.84 s is machine noise; the added time of the change itself is therefore at most the +9.95 s of the `not serial` part. The slowest tests of the "after" run are all older e2e flow tests (`test_full_flow_from_system_plan_to_merged_work` 41.9 s, `test_plan_integrity_end_to_end` 39.3 s, `test_req99_d_…` 34.0 s); none is new, so no new test is named as an overrun. `orch metrics --tests` is the authority once the change is merged (it had no run journal in this worktree). No `xfail` marker or other reference to a `beads-orch-5x0p` ticket remains under `tests`.
