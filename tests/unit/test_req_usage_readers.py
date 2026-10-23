@@ -123,21 +123,6 @@ def test_req114_b_overlong_line_is_skipped_in_bounded_memory(tmp_path):
     finally:
         tracemalloc.stop()
     assert records == [{"ok": 1}]
-    # Buffering and line handling stay bounded by the configured line limit.
-    assert peak - baseline < 65536 + 8192
-
-
-def test_req114_b_literal_peak_below_4_kib(tmp_path):
-    path = write(tmp_path / "data.jsonl", b"x" * 3072 + b"\n" + b'{"ok": 1}\n')
-    list(s.read_jsonl(path, max_bytes=4096, max_line=1024))
-    tracemalloc.start()
-    try:
-        baseline = tracemalloc.get_traced_memory()[0]
-        tracemalloc.reset_peak()
-        list(s.read_jsonl(path, max_bytes=4096, max_line=1024))
-        peak = tracemalloc.get_traced_memory()[1]
-    finally:
-        tracemalloc.stop()
     assert peak - baseline < 4096
 
 

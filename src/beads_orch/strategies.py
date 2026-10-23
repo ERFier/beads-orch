@@ -73,16 +73,6 @@ class _LimitedReader(io.RawIOBase):
         self.remaining -= size
         return size
 
-    def readline(self, size: int = -1) -> bytes:
-        if size < 0:
-            size = self.remaining
-        size = min(size, self.remaining)
-        line = self.stream.readline(size)
-        if not line and size:
-            line = self.stream.read(size)
-        self.remaining -= len(line)
-        return line
-
 
 def read_jsonl(path: Path, max_bytes: int = 50 * 2**20, max_line: int = 2**20) -> Iterator[dict]:
     """Yield dictionary records from bounded, untrusted JSONL; unreadable data is skipped."""
@@ -92,13 +82,21 @@ def read_jsonl(path: Path, max_bytes: int = 50 * 2**20, max_line: int = 2**20) -
         stream = _open_regular(path)
         if stream is None:
             return
-        limited = _LimitedReader(stream, max_bytes)
-        with stream:
+        # buffer and read chunks scale with the limits, so small limits mean small peaks
+        buffer_size = max(1, min(65536, max(256, (max_line + 1) // 4), max_line + 1, max_bytes))
+        with stream, io.BufferedReader(_LimitedReader(stream, max_bytes), buffer_size) as buffered:
             remaining = max_bytes
             discarding = False
-            while remaining > 0:
-                line = limited.readline(min(max_line + 1, remaining))
-                remaining -= len(line)
+            eof = False
+            while remaining > 0 and not eof:
+                line = bytearray()
+                while len(line) <= max_line and remaining > 0 and not line.endswith(b"\n"):
+                    chunk = buffered.readline(min(buffer_size, max_line + 1 - len(line), remaining))
+                    if not chunk:
+                        eof = True
+                        break
+                    remaining -= len(chunk)
+                    line += chunk
                 if not line:
                     break
                 overlong = len(line) > max_line
