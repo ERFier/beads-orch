@@ -53,7 +53,7 @@ ntfy_url = ""   # optional: "https://ntfy.sh/<secret-topic>"
 # gate_target_s:    file one gate-debt ticket when the median full merge gate exceeds this many seconds; off when unset
 # gate_target_window: number of full merge gates in that median (default 10)
 # gate_debt_role:   role of the gate-debt ticket (default test)
-# test_budget_s:    file a test-debt ticket when a change adds more than this many seconds to the full merge gate; off when unset
+# test_budget_s:    file a test-debt ticket when the estimated gate time of a change's added tests exceeds this many seconds; off when unset
 # test_budget_e2e:   file a test-debt ticket when added tests in the e2e group exceed this count (0 allowed); off when unset
 # test_budget_e2e_group: group used for the e2e test count (default tests/e2e)
 
