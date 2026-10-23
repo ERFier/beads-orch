@@ -157,6 +157,11 @@ def test_req95_h_huge_first_line_is_linear():
         gitops.finding_test_ids("x" * 10**6 + "\nFailing tests: a.py::t. Reproduce with: c.") == []
     )
     assert time.process_time() - start < 2
+    # Repeated markers without a closing ". Reproduce with: " must not rescan the line per marker.
+    # 2 * 10**5 characters stand in for 10**6: a quadratic scan already needs about ten seconds.
+    start = time.process_time()
+    assert gitops.finding_test_ids(("Failing tests: " * 14000)[: 2 * 10**5]) == []
+    assert time.process_time() - start < 2
 
 
 def test_req95_i_candidate_text_is_compared_only(monkeypatch, tmp_path):
@@ -191,6 +196,8 @@ def test_req95_i_candidate_text_is_compared_only(monkeypatch, tmp_path):
     big = FixCandidate("x.3", "", "Files: " + " ".join(f"f{i}.py" for i in range(10**5)))
     start = time.process_time()
     assert gitops.shared_failure_fix(["f150.py::t"], [], [big], []) is None
+    assert len(gitops.files_paths(big.description)) == 100
+    assert gitops.shared_failure_fix(["f100.py::t"], [], [big], []) is None
     assert gitops.shared_failure_fix(["f99.py::t"], [], [big], []) == "x.3"
     assert time.process_time() - start < 2
     assert calls == []
