@@ -322,18 +322,26 @@ def test_req177_cd_create_argv_and_epic_note_line(bdlog, case):
 
 
 @pytest.mark.parametrize(
-    ("db_rows", "other_rows", "noted"),
+    ("db_rows", "other_rows", "noted", "own"),
     [
-        ([{"id": "td-1", "status": "open", "labels": ["test-debt", "role:test"]}], [], "td-1"),
-        ([{"id": "td-1", "status": "open", "labels": ["test-debt"]}], [], "td-1"),
-        ([{"id": "td-0", "status": "closed", "labels": ["test-debt"]}], [], None),
-        ([], [{"id": "td-2", "status": "open", "labels": ["test-debt"]}], None),
+        ([{"id": "td-1", "status": "open", "labels": ["test-debt", "role:test"]}], [], "td-1", 0),
+        ([{"id": "td-1", "status": "open", "labels": ["test-debt"]}], [], "td-1", 0),
+        ([{"id": "td-0", "status": "closed", "labels": ["test-debt"]}], [], None, 0),
+        ([], [{"id": "td-2", "status": "open", "labels": ["test-debt"]}], None, 0),
+        ([{"id": "td-1", "status": "open", "labels": ["test-debt"]}], [], None, 1),
     ],
-    ids=["open-with-role", "open-no-role", "closed", "other-repo"],
+    ids=["open-with-role", "open-no-role", "closed", "other-repo", "own-candidate"],
 )
-def test_req178_ac_one_note_or_one_candidate_and_no_other_write(bdlog, db_rows, other_rows, noted):
+def test_req178_ac_one_note_or_one_candidate_and_no_other_write(
+    bdlog, db_rows, other_rows, noted, own
+):
     e = bdlog
     e.rows["db"], e.rows["other"] = db_rows, other_rows
+    title = "abid"
+    if own:
+        title = "chg"
+        e.s["specs"] = {"db:openspec/changes/chg": e.rec}
+        e.s["pipeline"] = {"db": {"proposed": [{"change": "chg", "candidates": ["td-1"]}]}}
     assert merge(e) == (True, "", "")
     assert all(c[0] == "db" for c in e.bd)
     pre = [("label", "remove"), ("label", "remove"), ("update", "epic")]
@@ -341,7 +349,7 @@ def test_req178_ac_one_note_or_one_candidate_and_no_other_write(bdlog, db_rows, 
         assert steps(e) == [*pre, ("update", noted), ("close", "epic")]
         assert data_of(written(e)[1])["epic"] == "epic"
     else:
-        assert steps(e) == [*pre, ("create", "Pay test debt of change abid"), ("close", "epic")]
+        assert steps(e) == [*pre, ("create", f"Pay test debt of change {title}"), ("close", "epic")]
 
 
 def test_req178_b_two_over_budget_changes_one_candidate_one_note(bdlog):
@@ -365,7 +373,7 @@ def test_req179_a_check_runs_once_before_close_and_not_in_finish(bdlog, monkeypa
     e = bdlog
     orig = gitops._test_budget
     monkeypatch.setattr(
-        gitops, "_test_budget", lambda *a: (e.bd.append(("db", "spy")), orig(*a))[1]
+        gitops, "_test_budget", lambda *a, **kw: (e.bd.append(("db", "spy")), orig(*a, **kw))[1]
     )
     e.close_error = subprocess.CalledProcessError(1, ["bd", "close"])
     assert merge(e) == (True, "", "")
@@ -435,10 +443,18 @@ def fail_create(args):
         ("groups-int", 0, 0),
         ("notes", 1, 1),
         ("create", 1, 0),
+        ("candidate-ids", 0, 0),
     ],
 )
 def test_req179_e_failures_never_change_the_merge(bdlog, monkeypatch, case, failures, creates):
     e = bdlog
+    if case == "candidate-ids":
+        e.rows["db"] = [{"id": "td-1", "status": "open", "labels": ["test-debt"]}]
+
+        def unreadable(*a):
+            raise ValueError("bad\nstate")
+
+        monkeypatch.setattr(gitops, "change_candidate_ids", unreadable)
     if case == "read":
         monkeypatch.setattr(gitops.journal, "read", boom_read)
     elif case == "tests-str":
@@ -449,6 +465,9 @@ def test_req179_e_failures_never_change_the_merge(bdlog, monkeypatch, case, fail
     assert merge(e) == (True, "", "")
     assert len(logged(e)) == failures
     assert len([c for c in e.bd if c[1] == "create"]) == creates
+    if case == "candidate-ids":
+        (msg,) = line_logs(e, "candidate ids unreadable")
+        assert msg == "epic: test budget: candidate ids unreadable, none skipped: ValueError: bad"
     assert e.closed == ["epic"] and e.rec["done"] is True and e.rec["change_merge"] == "merged"
     assert len([x for x in e.logs if isinstance(x, tuple) and x[0] == "emit"]) == 1
     assert rev(e, "develop") != rev(e, "human")
