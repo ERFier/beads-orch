@@ -142,7 +142,8 @@ Dependency direction: `config`/`util` ← `beads` ← `state` ← `journal` ← 
 | Per-ticket attempts, branch, findings, review mapping, work packages | `.orchestra/state.json` |
 | Reviewing tool, `review_tool` per ticket: the tool that ran the approving review; set on approval, removed when a new review ticket is created, on `changes_requested` and at a send-back; read only by `gitops.review_trailers`, which ignores a value that is not a configured tool | `.orchestra/state.json`; older versions ignore it |
 | Per-ticket send-backs: the count (`sendbacks`, never reset) and the tree and base at the last one (`sent_back`, absent until a send-back) | `.orchestra/state.json` |
-| Questions and answers | `.orchestra/questions/<db>__<id>.json` |
+| Questions and answers; `notify_deferred` is `true` on a human question whose notification waits for the end of the run, because it may route the ticket to a replan (cleared when sent or routed) | `.orchestra/questions/<db>__<id>.json`; older versions ignore it |
+| Questions already asked when the last replan finished, `questions_at_replan` (a malformed value counts as 0): from the `state.QUESTION_ROUTE_AT = 3`rd question since then, a ticket whose open questions all go to a human is routed to the replan role (while `max_replans` allows) instead of notifying | `.orchestra/state.json`; older versions ignore it |
 | General answers not yet documented | `.orchestra/decisions/<db>.jsonl` |
 | Planned spec folders (tasks, base commit, task → ticket) | `specs` in `.orchestra/state.json` |
 | Integration changes, per spec folder record: `integration` (planned with integration branches), `integration_branch` (the branch orch created), `conflict` (paths of a base conflict that holds the change), `blocked` (why no branch could be created), `change_merge` (`pending`, then `merged`) | `specs` in `.orchestra/state.json`; older versions ignore these fields |
@@ -247,6 +248,7 @@ The agent answers with `.orch-result.json` in its working directory. Known field
 - `summary`, `origin`, `created`, `findings`, `defects`, `new_mitigations`, `new_threats`, `requirements`
 - for answerers: `option`, `answer`, `general`, `escalate`, `reason`
 - for planners with spec input: `spec_tasks_covered`, `spec_tasks_skipped`, `spec_tasks_withdrawn` (delta plans)
+- for replans: `depends_on`, a list of ticket ids of the same change that the replanned ticket waits for (each id is validated; a rejected one is logged and skipped; `orch-agent result` accepts only a list of strings)
 
 Anything else is ignored. A missing or unparsable file counts as a failed run.
 
@@ -501,6 +503,14 @@ entry in `s["paused"]` keyed by provider, holding the class, the end time, a det
 
 The loop retries waiting merges in `_merge_pending_ready` for repos with `require_approval = false`, for tickets of a `"policy"` repo whose stored decision is not human, and for members of an integration change in any repo. A recorded human approval is consumed by this loop when its tip still matches. After the merge retries, `_summarize_waiting` runs `kinds.summarize` once for each unit whose `approval_summary` is `pending`, that still has `ready-to-merge` and whose human decision is for the same tip.
 
+**Shared gate-failure hold.** If a change member's merge gate fails and another open member of
+the same change names all failing test files in its `TEST:` or `Files:` line, orch adds a blocking
+dependency on that fix ticket and keeps the failed member `ready-to-merge`. Its history records
+`Held behind <fix>`. The merge pass skips units with open blockers and logs
+`merge waits (blocked by …)` once per blocking set. Once the blocker closes, the regular merge
+path runs again with a fresh merge gate; a later unmatched failure follows the ordinary
+send-back path.
+
 **The change epic.** For the change merge of an epic (see [Integration branches and the change merge](#integration-branches-and-the-change-merge)) the kinds are the same, but nothing is sent back: `moved` and `change` wait, and every other kind (also `gate`) holds the epic: it keeps `ready-to-merge` and gets `needs-human` with the reason, for a failed gate with the failing tests.
 
 ### Send-backs and the four bounds
@@ -532,6 +542,19 @@ work attempt, after its commit, has the same tree and the base has not moved, th
 unchanged run fails again and the attempts escalate as usual. When tree or base differ the record
 is cleared and the run continues; a moved base is merged by the base check and gated, because it
 can fix a failing merge gate.
+
+**Empty branch after a passed attempt.** After the attempt gate passes, orch compares the
+ticket branch tree with its target tree. If they are equal, it closes the work ticket with
+`no change: already on <target>` (followed by the cleaned agent summary when present), removes
+its worktree and branch, and emits `closed_unchanged`. It creates no review ticket and runs no
+merge gate or merge. The existing no-change-after-send-back check takes precedence.
+
+**Repeated questions.** Questions whose notification may be deferred are marked
+`notify_deferred` in their question file. From the third human question since the last replan,
+orch routes open human questions to a reachable replan role instead of notifying the human,
+provided `replans < max_replans`; it records the question count at the replan. Otherwise the
+deferred notification is sent once after the work run. `orch-agent ask` only records the
+question and deferral; the loop performs routing.
 
 **The four bounds** keep every ticket from looping (ADR-0006 Decision 2, ADR-0018 Decision 5):
 

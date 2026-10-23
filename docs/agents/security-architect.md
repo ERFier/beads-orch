@@ -8,3 +8,4 @@ Follow "Scope and risk acceptance" at the top of `docs/security/threat-model.md`
 - Rate every threat with likelihood and impact (1–4 each). Accept likelihood ≤ 2 and impact ≤ 2 in the risk register, with a one-line reason and no `new_mitigations`.
 - Only put work into `new_mitigations` that a human would plausibly want for the risk. Say in your summary which risks would need new tickets.
 - Concurrency and correctness bugs are defects, not threats. Name them in your summary as bugs to fix; do not grow the threat model around them.
+- If an answered question on the same point exists, name the ticket line or spec constraint that blocks it and include an option that relaxes or drops that constraint ("constraint is wrong → replan").

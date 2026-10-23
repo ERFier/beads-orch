@@ -1,0 +1,206 @@
+"""A replan result can make the ticket wait for an existing ticket (ADR-0033, REQ-38 (f)-(h))."""
+
+from __future__ import annotations
+
+import contextlib
+import json
+
+import pytest
+
+from beads_orch import kinds, specs
+from beads_orch.config import C
+from tests.e2e.test_flow import _state_ticket
+
+DB = "csaf-toolkit"
+
+
+def _create(ws, title, *args):
+    return ws.bd(DB, "create", title, "-t", "task", *args)["id"]
+
+
+@pytest.fixture
+def env(workspace, monkeypatch, tmp_path):
+    ws = workspace()
+    C.__init__()
+    C.load(ws.sys / "orch.toml")
+    monkeypatch.chdir(ws.sys)
+    log = tmp_path / "bd.log"
+    monkeypatch.setenv("FAKE_BD_LOG", str(log))
+    logs: list[str] = []
+    monkeypatch.setattr(kinds, "log", logs.append)
+    monkeypatch.setattr(specs, "log", logs.append)
+    ws.bdlog, ws.logs = log, logs
+    return ws
+
+
+def dep_adds(ws):
+    if not ws.bdlog.exists():
+        return []
+    rows = [json.loads(x)["argv"] for x in ws.bdlog.read_text().splitlines()]
+    return [r for r in rows if r[:2] == ["dep", "add"]]
+
+
+def writes(ws):
+    if not ws.bdlog.exists():
+        return []
+    rows = [json.loads(x)["argv"] for x in ws.bdlog.read_text().splitlines()]
+    return [r for r in rows if r[0] != "show"]
+
+
+def replan(ws, tid, res):
+    st = {"history": []}
+    acc = kinds._replan_depends_on(DB, ws.bd(DB, "show", tid)[0], st, res)
+    return acc, st
+
+
+def test_replan_reuses_the_fix_ticket(workspace, monkeypatch):
+    ws = workspace()
+    fix = _create(ws, "Fix", "-l", "change:x")
+    tid = _create(ws, "Work", "-l", "role:impl-simple,change:x", "-d", "TEST: false")
+    monkeypatch.setenv("FAKE_REPLAN_DEPENDS_ON", json.dumps([fix]))
+    out = ""
+    for _ in range(6):
+        out += ws.orch("run", "--once")
+        if f"waits for {fix}" in out:
+            break
+    assert f"{tid}: waits for {fix} (depends_on)" in out
+    assert _state_ticket(ws, DB, tid)["replans"] == 1
+    assert ws.issues(DB)[tid]["deps"] == [fix]
+    before = _state_ticket(ws, DB, tid)
+    ws.orch("run", "--once")
+    assert _state_ticket(ws, DB, tid) == before
+
+
+def test_invalid_ids_are_rejected(env):
+    ws = env
+    other = _create(ws, "Other change", "-l", "change:y")
+    closed = _create(ws, "Closed", "-l", "change:x")
+    ws.bd(DB, "close", closed)
+    root = _create(ws, "Root", "-l", "change:x")
+    tid = _create(ws, "Work", "-l", "change:x", "--parent", root)
+    child = _create(ws, "Child", "-l", "change:x", "--parent", tid)
+    cyc = _create(ws, "Cycle", "-l", "change:x")
+    ws.bd(DB, "dep", "add", cyc, tid)
+    ws.bdlog.unlink(missing_ok=True)
+    ids = [other, closed, tid, child, root, "nope-1", cyc]
+    acc, st = replan(ws, tid, {"depends_on": ids})
+    assert acc == [] and st["history"] == []
+    reasons = [
+        "not in change x",
+        "closed",
+        "the ticket itself",
+        "a descendant",
+        "an ancestor",
+        "show failed",
+        "would close a dependency cycle",
+    ]
+    for x, why in zip(ids, reasons, strict=True):
+        assert f"{tid}: depends_on {x!r} rejected: {why}" in ws.logs
+    assert dep_adds(ws) == []
+
+
+def test_ticket_without_change_label_rejects_every_id(env):
+    ws = env
+    tid = _create(ws, "Work")
+    fix = _create(ws, "Fix", "-l", "change:x")
+    acc, _ = replan(ws, tid, {"depends_on": [fix]})
+    assert acc == []
+    assert f"{tid}: depends_on {fix!r} rejected: the ticket has no change label" in ws.logs
+    assert dep_adds(ws) == []
+
+
+def test_accepted_id_gets_the_dependency_and_history(env):
+    ws = env
+    tid = _create(ws, "Work", "-l", "change:x")
+    fix = _create(ws, "Fix", "-l", "change:x")
+    acc, st = replan(ws, tid, {"depends_on": [fix, fix]})
+    assert acc == [fix]
+    assert st["history"] == [f"Replan: waits for {fix}"]
+    assert dep_adds(ws) == [["dep", "add", tid, fix, "--type", "blocks"]]
+    assert f"{tid}: waits for {fix} (depends_on)" in ws.logs
+
+
+def test_result_without_the_field_changes_nothing(env):
+    ws = env
+    tid = _create(ws, "Work", "-l", "change:x")
+    ws.bdlog.unlink(missing_ok=True)
+    acc, st = replan(ws, tid, {"created": []})
+    assert acc == [] and st["history"] == []
+    assert ws.logs == []
+    assert writes(ws) == []
+
+
+@pytest.mark.parametrize("value", ["a", 1, {"a": 1}, {"id": "x"}])
+def test_non_list_value_is_ignored_with_one_line(env, value):
+    ws = env
+    tid = _create(ws, "Work", "-l", "change:x")
+    ws.bdlog.unlink(missing_ok=True)
+    acc, _ = replan(ws, tid, {"depends_on": value})
+    assert acc == []
+    assert ws.logs == [f"{tid}: depends_on ignored: not a list"]
+    assert writes(ws) == []
+
+
+def test_only_the_first_20_ids_are_checked(env):
+    ws = env
+    tid = _create(ws, "Work", "-l", "change:x")
+    ids = [f"zz-{n}" for n in range(25)]
+    acc, _ = replan(ws, tid, {"depends_on": ids})
+    assert acc == []
+    assert sum("rejected: more than 20 ids" in x for x in ws.logs) == 5
+    assert sum("rejected: show failed" in x for x in ws.logs) == 20
+
+
+def test_req38_f_option_like_and_mixed_entries_never_reach_bd(env):
+    ws = env
+    tid = _create(ws, "Work", "-l", "change:x")
+    ws.bdlog.unlink(missing_ok=True)
+    value = ["--help", "a b", 7]
+    acc, st = replan(ws, tid, {"depends_on": value})
+    assert acc == [] and st["history"] == []
+    assert sum("depends_on entry" in x and "not a ticket id" in x for x in ws.logs) == 3
+    assert writes(ws) == []
+    argv = [a for row in map(json.loads, ws.bdlog.read_text().splitlines()) for a in row["argv"]]
+    assert not {"--help", "a b", 7} & set(argv)
+
+
+@pytest.mark.parametrize("kind", ["plan", "work"])
+def test_req38_h_other_kinds_ignore_depends_on(env, monkeypatch, kind):
+    ws = env
+    other = _create(ws, "Other", "-l", "change:x")
+    tid = _create(ws, "Work", "-l", "change:x")
+    ws.bdlog.unlink(missing_ok=True)
+    res = {"status": "done", "created": [], "depends_on": [other], "summary": "s"}
+    meta = {"kind": "ok", "tool": "fake"}
+    monkeypatch.setattr(kinds, "_select_tool", lambda *a: "fake")
+    ran = []
+
+    def run_agent(*a, **k):
+        ran.append(a)
+        return True, dict(res), dict(meta)
+
+    monkeypatch.setattr(kinds, "run_agent", run_agent)
+    monkeypatch.setattr(kinds, "render", lambda *a, **k: "")
+    monkeypatch.setattr(kinds, "refresh_snapshot", lambda *a: None)
+    monkeypatch.setattr(kinds, "ticket_context", lambda *a, **k: "")
+    monkeypatch.setattr(kinds, "q_open_for", lambda *a: False)
+    monkeypatch.setattr(kinds, "handle_unavailable", lambda *a, **k: False)
+    monkeypatch.setattr(kinds, "save_state", lambda *a: None)
+    monkeypatch.setattr(kinds, "specs", specs)
+    s = {"tickets": {}, "index": {}, "paused": {}}
+    i = ws.bd(DB, "show", tid)[0]
+    if kind == "plan":
+        kinds._process_meta(DB, i, "plan", {"kind": "plan"}, s, "plan")
+        assert f"{tid}: plan done, created []" in ws.logs
+    else:
+        monkeypatch.setattr(kinds, "ticket_worktree", lambda *a: (str(ws.sys), "b"))
+        monkeypatch.setattr(kinds, "ticket_base", lambda *a: "main")
+        monkeypatch.setattr(kinds, "sync_with_base", lambda *a, **k: True)
+        monkeypatch.setattr(kinds, "reference_dirs", lambda *a: [])
+        monkeypatch.setattr(kinds, "commit_all", lambda *a, **k: None)
+        monkeypatch.setattr(kinds, "run_gate", lambda *a, **k: (False, ""), raising=False)
+        with contextlib.suppress(Exception):  # only the dep and log lines matter after the run
+            kinds.process_work(DB, i, "w", {"kind": "work"}, s)
+    assert len(ran) == 1
+    assert dep_adds(ws) == []
+    assert not any("depends_on" in x for x in ws.logs)

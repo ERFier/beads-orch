@@ -11,7 +11,7 @@ import stat
 import subprocess
 import tempfile
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -23,6 +23,10 @@ from .beads import (
     all_issues,
     bd_close,
     bd_create,
+    change_members,
+    change_value_ok,
+    dep_add,
+    depends_transitively,
     flaky_note,
     has_label,
     issue,
@@ -33,6 +37,8 @@ from .beads import (
     notes_append,
     open_descendants,
     open_issues,
+    ready,
+    related,
     role_of,
     set_role,
     set_status,
@@ -238,6 +244,81 @@ def commit_all(path, subject, body):
 SCOPES = journal.SCOPES
 
 
+class FixCandidate(NamedTuple):
+    """An open ticket's own test command and description, used only for comparison."""
+
+    id: str
+    test: str
+    description: str
+
+
+def _test_line_entry(i: dict) -> str | None:
+    """Find the first TEST: line, distinguishing an empty value from no line."""
+    for line in (i.get("description") or "").splitlines():
+        if line.strip().upper().startswith("TEST:"):
+            return line
+    return None
+
+
+def test_line(i: dict) -> str:
+    """The ticket's first TEST: value, without consulting configured commands."""
+    line = _test_line_entry(i)
+    return line.split(":", 1)[1].strip().strip("`") if line is not None else ""
+
+
+def path_tokens(text: str) -> list[str]:
+    """At most 100 distinct path tokens, for whole-token comparison only."""
+    tokens: dict[str, None] = {}
+    for token in re.split(r"[\s,;()`'\"]+", text):
+        token = token.split("::", 1)[0].rstrip(".:").removeprefix("./")
+        if token:
+            tokens[token] = None
+            if len(tokens) == 100:
+                break
+    return list(tokens)
+
+
+def files_paths(description: str) -> list[str]:
+    """Tokens from the first Files: line and its immediately following list."""
+    lines = iter(description.splitlines())
+    for line in lines:
+        if line.strip().upper().startswith("FILES:"):
+            text = [line.split(":", 1)[1]]
+            for following in lines:
+                if not following.strip().startswith(("- ", "* ")):
+                    break
+                text.append(following)
+            return path_tokens("\n".join(text))
+    return []
+
+
+def id_order(tid: str) -> tuple:
+    """Order dotted or hyphenated ticket ids with numeric parts sorted numerically."""
+    return tuple((0, int(p)) if p.isdigit() else (1, p) for p in re.split(r"[.-]", tid))
+
+
+def shared_failure_fix(
+    failing: Sequence[str],
+    changed: Collection[str],
+    candidates: Sequence[FixCandidate],
+    ready_order: Sequence[str],
+) -> str | None:
+    """Choose a ticket naming all failing files; ticket text is never used for I/O."""
+    files = list(dict.fromkeys(tid.split("::", 1)[0] for tid in failing))
+    if not files or any(file in changed for file in files):
+        return None
+    matches = [
+        c.id
+        for c in candidates
+        if set(files) <= set(path_tokens(c.test)) | set(files_paths(c.description))
+    ]
+    return min(
+        matches,
+        key=lambda tid: (0, ready_order.index(tid)) if tid in ready_order else (1, id_order(tid)),
+        default=None,
+    )
+
+
 def test_cmd(i, db, merge=False, *, scope: str = "full"):
     """Merge: the scope's command, else test_command, else the TEST: line.
 
@@ -251,9 +332,8 @@ def test_cmd(i, db, merge=False, *, scope: str = "full"):
             return scoped
         if C.repos[db].get("test_command"):
             return C.repos[db]["test_command"]
-    for line in (i.get("description") or "").splitlines():
-        if line.strip().upper().startswith("TEST:"):
-            return line.split(":", 1)[1].strip().strip("`")
+    if _test_line_entry(i) is not None:
+        return test_line(i)
     attempt = C.repos[db].get("attempt_test_command")
     if not merge and isinstance(attempt, str) and attempt:
         return attempt
@@ -434,6 +514,23 @@ def gate_test_ids(out: str) -> list[str]:
         ids.append(tid)
         if len(ids) == 10:
             break
+    return ids
+
+
+def finding_test_ids(why: str) -> list[str]:
+    """Read at most ten safe ids from the finding's first line, never its cut tail."""
+    line = next(iter(why.splitlines()), "")
+    head = "Failing tests: "
+    start = line.find(head)
+    end = line.find(". Reproduce with: ", start + len(head)) if start >= 0 else -1
+    if end < 0:
+        return []
+    ids: list[str] = []
+    for tid in line[start + len(head) : end].split(", "):
+        if not tid.startswith("-") and _ID_OK.fullmatch(tid):
+            ids.append(tid)
+            if len(ids) == 10:
+                break
     return ids
 
 
@@ -1462,6 +1559,56 @@ def merge_or_hold(db, i, s):
         route_merge_failure(db, i, s, why, kind)
 
 
+def _shared_fix(db: str, i: dict, s: dict, why: str) -> tuple[str, list[str]] | None:
+    """Fix ticket of the change that names the test files a gate failed in, after a dependency."""
+    tid = i["id"]
+    if change_of(db, tid, s) is None:
+        return None
+    v = label_value(i, "change:")
+    if v is None or not change_value_ok(v):
+        return None
+    failing = finding_test_ids(why)
+    if not failing:
+        return None
+    st = tstate(s, db, tid)
+    branch = st.get("branch")
+    if not isinstance(branch, str) or not branch:
+        branch = branch_name(i)
+    target = ticket_base(db, i, s)
+    r = git(
+        "diff",
+        "--name-only",
+        "--no-renames",
+        "-z",
+        f"refs/heads/{target}...refs/heads/{branch}",
+        "--",
+        cwd=repo_path(db),
+        check=False,
+    )
+    if r.returncode != 0:
+        return None
+    changed = {p for p in r.stdout.split("\0") if p}
+    cands = []
+    for row in change_members(db, v):
+        rid = row.get("id")
+        if not isinstance(rid, str) or not rid or rid.startswith("-") or related(tid, rid):
+            continue
+        d = row if isinstance(row.get("description"), str) else issue(db, rid)
+        cands.append(FixCandidate(rid, test_line(d), d.get("description") or ""))
+    ready_order = [r["id"] for r in ready(db)]
+    while True:
+        fix = shared_failure_fix(failing, changed, cands, ready_order)
+        if fix is None:
+            return None
+        if not depends_transitively(db, fix, tid):
+            break
+        cands = [c for c in cands if c.id != fix]
+    if not dep_add(db, tid, fix, "blocks"):
+        log(f"{tid}: dependency on {fix} refused by bd; routed as before")
+        return None
+    return fix, list(dict.fromkeys(f.split("::", 1)[0] for f in failing))
+
+
 def route_merge_failure(db, i, s, why, kind) -> str:
     """Route a failed merge: "waiting" (keeps ready-to-merge), "held" or "sent back"."""
     tid = i["id"]
@@ -1472,6 +1619,15 @@ def route_merge_failure(db, i, s, why, kind) -> str:
     if kind in MERGE_HOLD_KINDS or change_epic(db, tid, s) is not None:
         hold_after_env_fault(db, tid, why, kind)
         return "held"
+    if kind == "gate":
+        shared = _shared_fix(db, i, s, why)
+        if shared is not None:
+            fix, files = shared
+            where = ", ".join(files)
+            label_add(db, tid, "ready-to-merge")
+            tstate(s, db, tid)["history"].append(f"Held behind {fix}: merge gate failed in {where}")
+            log(f"{tid}: merge gate failed in {where}, held behind {fix}")
+            return "waiting"
     reopen_after_merge_failure(db, i, s, why)
     return "sent back"
 

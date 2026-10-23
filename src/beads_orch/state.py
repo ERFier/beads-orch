@@ -10,7 +10,7 @@ import re
 import subprocess
 import time
 import unicodedata
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from datetime import UTC, datetime, timedelta
 from datetime import time as datetime_time
 
@@ -398,6 +398,22 @@ def q_all():
     if not C.qdir.exists():
         return []
     return [json.loads(p.read_text(encoding="utf-8")) for p in sorted(C.qdir.glob("*.json"))]
+
+
+QUESTION_ROUTE_AT = 3
+
+
+def question_total(db: str, tid: str) -> int:
+    """Questions in q_all() with this db and blocks, answered or not."""
+    return sum(1 for q in q_all() if q["db"] == db and q["blocks"] == tid)
+
+
+def questions_since_replan(db: str, tid: str, st: Mapping | None) -> int:
+    """question_total minus st["questions_at_replan"] (an int >= 0, not bool; else 0)."""
+    at = (st or {}).get("questions_at_replan")
+    if not isinstance(at, int) or isinstance(at, bool) or at < 0:
+        at = 0
+    return max(question_total(db, tid) - at, 0)
 
 
 def q_open_for(db, tid):

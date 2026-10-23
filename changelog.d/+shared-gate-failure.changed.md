@@ -1,0 +1,1 @@
+The bundled prompts now tell agents that when an answered question on the same point has not resolved it, they should name the blocking ticket line or spec constraint and offer an option that relaxes or drops that constraint.
