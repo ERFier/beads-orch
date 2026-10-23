@@ -7,6 +7,7 @@ Plugins add kinds the same way (docs/extending.md).
 from __future__ import annotations
 
 import subprocess
+from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from pathlib import PurePosixPath
 
@@ -62,12 +63,15 @@ from .gitops import (
 from .hooks import emit, kind
 from .notify import notify
 from .state import (
+    QUESTION_ROUTE_AT,
     clean_reason,
     pause_entries,
     q_by_ticket,
     q_format,
     q_open_for,
     q_save,
+    question_total,
+    questions_since_replan,
     record_answer,
     save_state,
     tstate,
@@ -90,6 +94,52 @@ def escalate(db, tid, role, rc, st, why):
         log(f"{tid}: escalated {role} → {nxt} ({why})")
     else:
         needs_human(db, tid, why)
+
+
+def _replan_role(rc: dict) -> str | None:
+    """The first role of kind replan on the escalate_to chain from rc, else None."""
+    r, seen = rc.get("escalate_to"), set()
+    while isinstance(r, str) and r and r in C.roles and r not in seen:
+        if C.roles[r].get("kind") == "replan":
+            return r
+        seen.add(r)
+        r = C.roles[r].get("escalate_to")
+    return None
+
+
+def notify_deferred(qs: Iterable[dict]) -> None:
+    """Notify the human of each deferred, unanswered question once; notify before saving."""
+    for q in qs:
+        if q.get("notify_deferred") is True and not q.get("answer"):
+            notify(q_format(q), "New question for you")
+            q["notify_deferred"] = False
+            q_save(q)
+
+
+def route_questions(db: str, i: dict, role: str, rc: dict, s: dict) -> bool:
+    """Route a ticket with deferred human questions to a replan, else notify; True if routed."""
+    tid, st = i["id"], tstate(s, db, i["id"])
+    qs = q_open_for(db, tid)
+    if not qs:
+        return False
+    n = questions_since_replan(db, tid, st)
+    target = _replan_role(rc)
+    if (
+        n >= QUESTION_ROUTE_AT
+        and all(q["answerer"] == "human" for q in qs)
+        and target is not None
+        and st.get("replans", 0) < C.general.get("max_replans", 1)
+    ):
+        for q in qs:
+            q["notify_deferred"] = False
+            record_answer(q, f"routed to replan: question {n} on this ticket", by="orch")
+        set_role(db, tid, role, target)
+        st.update(attempts=0, review_rounds=0, questions_at_replan=n)
+        st["history"].append(f"Routed to replan: question {n} on this ticket")
+        log(f"{tid}: question {n} on this ticket, routed to replan ({role} → {target})")
+        return True
+    notify_deferred(qs)
+    return False
 
 
 def _bound(reason, limit=1500):
@@ -307,7 +357,11 @@ def process_work(db, i, role, rc, s):
         db, tool, prompt, path, tid, refs, role=role, attempt=st.get("attempts", 0) + 1, s=s
     )
     note_run(st, meta)
+    routed = route_questions(db, i, role, rc, s)
     if handle_unavailable(db, tid, rc, s, meta, has_result=res is not None):
+        return
+    if routed:
+        set_status(db, tid, "open")
         return
 
     if q_open_for(db, tid):
@@ -845,6 +899,7 @@ def _process_meta(db, i, role, rc, s, kind_name):
     else:
         remove_worktree(db, tid, st.get("branch"))
         st["replans"] = st.get("replans", 0) + 1
+        st["questions_at_replan"] = question_total(db, tid)
         st.update(attempts=0, review_rounds=0, findings=None, branch=None)
         if role_of(issue(db, tid)) == "replan":
             set_role(db, tid, "replan", "impl-complex")

@@ -56,7 +56,7 @@ from .gitops import (
     ticket_base,
 )
 from .hooks import KINDS, emit, load_plugins
-from .kinds import choose_tool
+from .kinds import choose_tool, notify_deferred
 from .notify import notify
 from .state import (
     approval_of,
@@ -64,6 +64,7 @@ from .state import (
     dispatch_pause,
     load_state,
     pause_entries,
+    q_all,
     save_state,
     valid_approval,
 )
@@ -253,6 +254,7 @@ def _full(db, r):
 
 
 def notify_human_tasks(s, ready_by_db: dict[str, list[dict]] | None = None):
+    notify_deferred(q_all())
     if ready_by_db is None:
         ready_by_db = read_ready()
     for db, rows in ready_by_db.items():
