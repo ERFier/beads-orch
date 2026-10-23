@@ -2519,9 +2519,9 @@ def test_plan_integrity_end_to_end(workspace, monkeypatch):
     assert starting not in held
     assert ws.issues(repo)[subs[0]]["status"] == "closed"
     assert ws.issues(repo)[subs[1]]["status"] != "closed"
-    # sub 2 has no commit of its own: the base update fast-forwards it and voids the approval
-    assert "approval void" in ws.approve_and_run(subs[1])
+    # sub 2 has no commit of its own: the base update fast-forwards it, the approval stays valid
     freed = ws.approve_and_run(subs[1])
+    assert "approval void" not in freed
     assert starting + " fake" in freed and "role:impl-complex" in ws.issues(repo)[broken]["labels"]
 
     ws.cycle(8)  # everything else merges; the late ticket keeps the archive away
