@@ -21,6 +21,7 @@ $ORCH ask --blocks $TICKET --answerer human <<'EOF'
  "option": ["A=mitigate by ...", "B=accept"], "suggest": "A"}
 EOF
 ```
+If an answered question on the same point exists, name the ticket line or spec constraint that blocks it and include an option that relaxes or drops that constraint ("constraint is wrong → replan").
 
 ## Run rules
 - Run tests and the gate in the foreground, never as a background command, and do not end your turn while waiting for background work.
