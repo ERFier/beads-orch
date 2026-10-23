@@ -777,7 +777,7 @@ def _process_meta(db, i, role, rc, s, kind_name):
     prompt = render(rc, db, TICKET=tid, DB=db, RESULT_PATH=str(result_path(C.snap)))
     if ref:
         prompt += "\n" + specs.prompt_section(ref, s, db)
-    prompt += "\n\n" + ticket_context(db, i, st)
+    prompt += "\n\n" + ticket_context(db, i, st, change_tickets=(kind_name == "replan"))
     ok, res, meta = run_agent(
         db,
         tool,

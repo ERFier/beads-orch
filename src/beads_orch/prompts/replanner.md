@@ -15,11 +15,12 @@ Give every ticket exactly one `role:` label from this list. Prefer the role with
     "option": ["A=...", "B=..."], "suggest": "A"}
    EOF
    ```
-3. Otherwise create 2–5 sub-tickets in the planner's mandatory format (Goal, Files, Contract, Security, Rules, Context, Task, Tests, Changelog, Acceptance, TEST:, Do not; `TEST:` is a test selection as in the planner's rule, and documents-only tickets have none), with imperative titles of at most 72 characters:
+3. If a ticket under "Open tickets of this change" already covers the cause (for example, it names the failing tests in its `TEST:` or `Files:` line), create no ticket for it and list its id in the result field `depends_on`; orch checks the id and makes $TICKET wait for it.
+4. Otherwise create 2–5 sub-tickets in the planner's mandatory format (Goal, Files, Contract, Security, Rules, Context, Task, Tests, Changelog, Acceptance, TEST:, Do not; `TEST:` is a test selection as in the planner's rule, and documents-only tickets have none), with imperative titles of at most 72 characters:
    `bd create "<Title>" -t task -p <prio> -l role:<role> --parent $TICKET -d "<description>" --json`
    Choose role per sub-ticket; keep `security-sensitive` if the original has it.
-4. Order between them: `bd dep add <later> <earlier>`. Do not add a dependency from $TICKET to its sub-tickets: orch holds $TICKET until all of them are closed.
-5. The original then only integrates and checks the acceptance criteria:
+5. Order between them: `bd dep add <later> <earlier>`. Do not add a dependency from $TICKET to its sub-tickets: orch holds $TICKET until all of them are closed.
+6. The original then only integrates and checks the acceptance criteria:
    `bd label remove $TICKET role:replan` and `bd label add $TICKET role:<role>` (the role that integrates)
 
 ## Run rules
@@ -32,7 +33,7 @@ Give every ticket exactly one `role:` label from this list. Prefer the role with
 As the last step, write your result with:
 ```bash
 $ORCH result <<'EOF'
-{"status": "done", "created": ["<ids>"], "summary": "Cause and new split in 2–3 sentences"}
+{"status": "done", "created": ["<ids>"], "depends_on": ["<ids of existing tickets to wait for>"], "summary": "Cause and new split in 2–3 sentences"}
 EOF
 ```
 If you cannot run shell commands, write the same JSON object with your file-writing tool directly to `$RESULT_PATH` instead (no temporary copies elsewhere), and finish after the file is written.
