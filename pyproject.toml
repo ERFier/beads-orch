@@ -27,6 +27,7 @@ packages = ["src/beads_orch"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["src"]
 markers = [
     "unit: in-process test, starts no process",
     "integration: starts processes, git, fakes or locks, but no `orch run` loop pass",

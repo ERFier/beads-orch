@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import ast
 from pathlib import Path
 
 import pytest
 
 from tests import conftest
-from tests.affected import changed_paths, select_affected, selection
+from tests.affected import READERS, changed_paths, select_affected, selection
 
 SRC_JOURNAL = "src/beads_orch/journal.py"
 
@@ -38,6 +39,74 @@ def _tree(root: Path) -> None:
 def _names(result: frozenset[Path] | None) -> set[str]:
     assert result is not None
     return {p.as_posix() for p in result}
+
+
+def _locates_checkout(tree: ast.AST) -> bool:
+    """Decision 2 of the docs-only-gate design: a module locates the checkout when it uses the
+    name or attribute `__file__`, imports `TESTS` from `tests.conftest`, or imports `ROOT` from
+    any `tests.` module."""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and node.id == "__file__":
+            return True
+        if isinstance(node, ast.Attribute) and node.attr == "__file__":
+            return True
+        if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            names = {a.name for a in node.names}
+            if node.module == "tests.conftest" and "TESTS" in names:
+                return True
+            if node.module.startswith("tests.") and "ROOT" in names:
+                return True
+    return False
+
+
+def _checkout_readers(root: Path) -> set[str]:
+    """POSIX paths (relative to root) of the integration and e2e modules that locate the
+    checkout; a file that does not parse counts as one. Sources are parsed, never imported."""
+    found: set[str] = set()
+    for tier in ("integration", "e2e"):
+        for file in sorted((root / "tests" / tier).rglob("*.py")):
+            try:
+                tree = ast.parse(file.read_bytes(), filename=str(file))
+            except (SyntaxError, ValueError, OSError):
+                found.add(file.relative_to(root).as_posix())
+                continue
+            if _locates_checkout(tree):
+                found.add(file.relative_to(root).as_posix())
+    return found
+
+
+@pytest.mark.req("REQ-175")
+def test_req175_readers_table_lists_every_module_that_reads_the_checkout():
+    actual = _checkout_readers(conftest.TESTS.parent)
+    table = set(READERS)
+    assert actual == table, (
+        f"missing from READERS: {sorted(actual - table)}; stale in READERS: {sorted(table - actual)}"
+    )
+
+
+@pytest.mark.req("REQ-175")
+def test_req175_checkout_reader_detection(tmp_path):
+    files = {
+        "tests/integration/test_file.py": "from pathlib import Path\nP = Path(__file__)\n",
+        "tests/integration/test_attr.py": "import m\nX = m.__file__\n",
+        "tests/integration/test_tests.py": "from tests.conftest import TESTS\n",
+        "tests/e2e/test_root.py": "from tests.integration.test_x import ROOT\n",
+        "tests/e2e/test_plain.py": "import json\nfrom tests.conftest import Workspace\n",
+        "tests/e2e/test_other_root.py": "from json import ROOT\n",
+        "tests/e2e/test_bad.py": "def (:\n",
+        "tests/unit/test_unit.py": "P = __file__\n",
+    }
+    for name, text in files.items():
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    assert _checkout_readers(tmp_path) == {
+        "tests/integration/test_file.py",
+        "tests/integration/test_attr.py",
+        "tests/integration/test_tests.py",
+        "tests/e2e/test_root.py",
+        "tests/e2e/test_bad.py",
+    }
 
 
 def test_changed_source_selects_direct_importers(tmp_path):
@@ -101,7 +170,15 @@ def test_missing_tier_directory_is_skipped(tmp_path):
         ["/etc/x.py"],
         ["src\\beads_orch\\x.py"],
         ["src/beads_orch/�.py"],
-        [SRC_JOURNAL, "docs/x.md"],
+        ["src/beads_orch/prompts/worker.md"],
+        ["tests/fakes/README.md"],
+        ["orch.toml"],
+        ["docs/../src/beads_orch/cli.py"],
+        ["/docs/x.md"],
+        ["docs\\x.md"],
+        ["docs/�.md"],
+        ["docs"],
+        ["openspec"],
         ["src/beads_orch/x.txt"],
     ],
 )
@@ -109,6 +186,71 @@ def test_missing_tier_directory_is_skipped(tmp_path):
 def test_req175_everything_selected(tmp_path, changed):
     _tree(tmp_path)
     assert select_affected(changed, tmp_path) is None
+
+
+@pytest.mark.parametrize(
+    "changed, reader_present",
+    [
+        ([SRC_JOURNAL, "docs/x.md"], False),
+        (["docs/adr/0099-x.md"], False),
+        (["openspec/changes/x/proposal.md"], False),
+        (["README.md"], False),
+        (["docs/adr/0099-x.md", "openspec/changes/x/proposal.md", "README.md"], False),
+        (["changelog.d/+x.added.md"], True),
+        (["CHANGELOG.md"], True),
+        (["changelog.d/+x.added.md"], False),
+        ([SRC_JOURNAL, "changelog.d/+x.added.md"], True),
+    ],
+)
+@pytest.mark.req("REQ-175")
+def test_req175_documentation_paths_select_only_their_readers(tmp_path, changed, reader_present):
+    expected = frozenset()
+    if SRC_JOURNAL in changed:
+        _tree(tmp_path)
+        expected = select_affected([SRC_JOURNAL], tmp_path)
+        assert expected is not None
+    if reader_present:
+        reader = Path("tests/integration/test_extending.py")
+        (tmp_path / reader).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / reader).write_text("")
+        expected |= {reader}
+    assert select_affected(changed, tmp_path) == expected
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        ["changelog.d"],
+        ["CHANGELOG.md.bak"],
+        ["CHANGELOG.mdx"],
+        ["docs/x.md", "changelog.d"],
+        ["docs/x.md", "CHANGELOG.mdx"],
+    ],
+)
+@pytest.mark.req("REQ-175")
+def test_req175_near_miss_documentation_paths_select_everything(tmp_path, changed):
+    _tree(tmp_path)
+    assert select_affected(changed, tmp_path) is None
+
+
+@pytest.mark.req("REQ-175")
+def test_req175_deleted_documentation_path_still_counts(tmp_path):
+    reader = Path("tests/integration/test_extending.py")
+    (tmp_path / reader).parent.mkdir(parents=True)
+    (tmp_path / reader).write_text("")
+    assert not (tmp_path / "docs/gone.md").exists()
+    assert select_affected(["docs/gone.md"], tmp_path) == frozenset()
+    assert select_affected(["changelog.d/+gone.added.md"], tmp_path) == {reader}
+    assert select_affected(["CHANGELOG.md"], tmp_path) == {reader}
+
+
+@pytest.mark.req("REQ-175")
+def test_req175_documentation_selection_is_deterministic(tmp_path):
+    reader = Path("tests/integration/test_extending.py")
+    (tmp_path / reader).parent.mkdir(parents=True)
+    (tmp_path / reader).write_text("")
+    changed = ["changelog.d/+x.added.md", "docs/x.md"]
+    assert select_affected(changed, tmp_path) == select_affected(list(changed), tmp_path)
 
 
 def test_changed_paths_values(tmp_path):
