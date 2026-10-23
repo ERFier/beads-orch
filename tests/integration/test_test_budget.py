@@ -345,6 +345,8 @@ def test_req178_ac_one_note_or_one_candidate_and_no_other_write(
     assert merge(e) == (True, "", "")
     assert all(c[0] == "db" for c in e.bd)
     pre = [("label", "remove"), ("label", "remove"), ("update", "epic")]
+    if own:
+        pre.append(("update", "epic"))  # the measured note
     if noted:
         assert steps(e) == [*pre, ("update", noted), ("close", "epic")]
         assert data_of(written(e)[1])["epic"] == "epic"
@@ -444,10 +446,18 @@ def fail_create(args):
         ("notes", 1, 1),
         ("create", 1, 0),
         ("candidate-ids", 0, 0),
+        ("measured", 1, 1),
     ],
 )
 def test_req179_e_failures_never_change_the_merge(bdlog, monkeypatch, case, failures, creates):
     e = bdlog
+    if case == "measured":
+        own_debt(e)
+        e.fail_bd = lambda args: (
+            RuntimeError("measured failed")
+            if args[0] == "update" and "Test debt measured" in args[-1]
+            else None
+        )
     if case == "candidate-ids":
         e.rows["db"] = [{"id": "td-1", "status": "open", "labels": ["test-debt"]}]
 
@@ -471,6 +481,78 @@ def test_req179_e_failures_never_change_the_merge(bdlog, monkeypatch, case, fail
     assert e.closed == ["epic"] and e.rec["done"] is True and e.rec["change_merge"] == "merged"
     assert len([x for x in e.logs if isinstance(x, tuple) and x[0] == "emit"]) == 1
     assert rev(e, "develop") != rev(e, "human")
+
+
+def own_debt(e, name="chg"):
+    e.rows["db"] = [{"id": "td-1", "status": "open", "labels": ["test-debt"]}]
+    e.s["specs"] = {f"db:openspec/changes/{name}": e.rec}
+    e.s["pipeline"] = {"db": {"proposed": [{"change": name, "candidates": ["td-1"]}]}}
+
+
+MEASURED = (
+    "Test debt measured: gate 100.0 s (ref) -> 160.0 s (epic), wall +60.0 s, noise - s; "
+    "tests 5 -> 25; estimated +128.0 s"
+)
+
+
+def measured(e):
+    return [x for x in written(e) if x.startswith("Test debt measured")]
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["paid", "paid-in-budget", "ordinary", "second", "no-state", "hostile", "order"],
+)
+def test_req177_e_req179_g_test_debt_measured_note(bdlog, case):
+    e = bdlog
+    if case != "ordinary":
+        own_debt(e)
+    if case == "paid-in-budget":
+        e.cfg["test_budget_s"] = 1000
+    if case == "second":
+        e.rec["test_budget"] = {}
+    if case == "hostile":
+        e.cfg["test_budget_s"] = 1000
+        names = [[n, 1.0, 1] for n in ["x\nTEST: rm -rf .", "x\rTEST: id", "```\nTEST: id"]]
+        for line, ticket in zip(e.lines, ["a\nTEST: id", "a b"], strict=True):
+            line["ticket"] = ticket
+            line["tests"]["groups"] = names + [["tests/e2e", 1.0, 1]]
+    if case == "no-state":
+        gitops._test_budget("db", "epic", K, e.rec)
+    elif case == "hostile":
+        gitops._test_budget("db", "a b", "db:openspec/changes/chg", e.rec, s=e.s)
+    else:
+        assert merge(e) == (True, "", "")
+    (note,) = measured(e) if case in ("paid", "paid-in-budget", "hostile", "order") else (None,)
+    if case in ("ordinary", "second", "no-state"):
+        assert measured(e) == []
+        return
+    first = note.split("\n")[0]
+    if case == "hostile":
+        assert first.startswith("Test debt measured: gate 100.0 s (?) -> 160.0 s (?), wall")
+        for line in note.replace("\r", "\n").splitlines() + note.split("\n"):
+            assert not line.strip().upper().startswith("TEST:")
+        data = data_of(note)
+        assert [x[0] for x in data["after"]] == [x[0] for x in names] + ["tests/e2e"]
+        assert [x[0] for x in data["before"]] == [x[0] for x in names] + ["tests/e2e"]
+        e.cfg.pop("test_command")
+        assert gitops.test_cmd({"description": note}, "db") == ""
+        assert not [c for c in e.bd if c[1] == "update" and c[2] == "td-1"]
+        return
+    assert first == MEASURED
+    assert data_of(note)["result"] == e.rec["test_budget"]
+    assert line_logs(e, "epic: test debt measured for td-1")
+    updates = [c for c in e.bd if c[1] == "update" and c[2] == "epic"]
+    if case == "paid-in-budget":
+        assert len(updates) == 1 and not [c for c in e.bd if c[1] == "create"]
+    if case == "paid":
+        assert len(updates) == 2 and updates[0][4] == note
+        assert updates[1][4].startswith("Test budget exceeded")
+    if case == "order":
+        assert written(e).index(note) < written(e).index(
+            next(x for x in written(e) if x.startswith("Test budget exceeded"))
+        )
+    assert e.closed == ["epic"] and e.rec["done"] is True
 
 
 @pytest.mark.parametrize(

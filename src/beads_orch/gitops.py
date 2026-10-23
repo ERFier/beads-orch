@@ -1366,6 +1366,40 @@ def _budget_failed(tid: str, e: Exception) -> None:
     log(f"{tid}: test budget check failed: {type(e).__name__}: {flow.one_line(str(e), 200)}")
 
 
+def _measured_text(
+    pair: tuple[dict, dict], res: dict, est_s: str, added_s: str, noise_s: str
+) -> str:
+    """The `Test debt measured` note (ADR-0034 Decision 4): numbers and checked ids only."""
+    gate, ref = pair
+
+    def count(line: dict) -> str:
+        tests = line.get("tests")
+        n = tests.get("count") if isinstance(tests, dict) else None
+        return f"{n:d}" if isinstance(n, int) and not isinstance(n, bool) else "-"
+
+    def ident(line: dict) -> str:
+        v = line.get("ticket")
+        return v if isinstance(v, str) and _ID_OK.fullmatch(v) else "?"
+
+    def groups(line: dict) -> list:
+        tests = line.get("tests")
+        g = tests.get("groups") if isinstance(tests, dict) else None
+        return g[:30] if isinstance(g, list) else []
+
+    block = json.dumps(
+        {"after": groups(gate), "before": groups(ref), "result": res},
+        ensure_ascii=True,
+        indent=1,
+        sort_keys=True,
+    )
+    return (
+        f"Test debt measured: gate {ref['duration_s']:.1f} s ({ident(ref)}) -> "
+        f"{gate['duration_s']:.1f} s ({ident(gate)}), wall {added_s} s, noise {noise_s} s; "
+        f"tests {count(ref)} -> {count(gate)}; estimated {est_s} s\n\n"
+        f"```json\n{block}\n```"
+    )
+
+
 def _test_budget(db: str, tid: str, k: str, rec: dict, s: dict | None = None) -> None:
     """The budget check after a change merge (ADR-0029 Decision 6); never raises."""
     try:
@@ -1430,6 +1464,18 @@ def _test_budget(db: str, tid: str, k: str, rec: dict, s: dict | None = None) ->
                 f"{type(e).__name__}: {flow.one_line(str(e), 200)}"
             )
             own = set()
+    if own:
+        try:
+            paid = [
+                x["id"]
+                for x in open_issues(db)
+                if x.get("id") in own and has_label(db, x, TEST_DEBT_LABEL)
+            ]
+            if paid:
+                notes_append(db, tid, _measured_text(pair, res, est_s, added_s, noise_s))
+                log(f"{tid}: test debt measured for {', '.join(paid)}")
+        except Exception as e:  # noqa: BLE001 - the note never changes the merge
+            _budget_failed(tid, e)
     if not over:
         return
     try:
