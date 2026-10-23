@@ -60,6 +60,7 @@ from .gitops import (
 from .hooks import emit, kind
 from .notify import notify
 from .state import (
+    clean_reason,
     pause_entries,
     q_by_ticket,
     q_format,
@@ -413,6 +414,20 @@ def process_work(db, i, role, rc, s):
     emit("ticket_done", db=db, ticket=i, role=role, result=res)
 
     _plan_mitigations(db, i, res)
+
+    if rc.get("run_tests", True):
+        tree = _head(path, "HEAD^{tree}")
+        if tree and tree == _head(path, f"refs/heads/{base}^{{tree}}"):
+            reason = f"no change: already on {base}"
+            if summary := clean_reason(res.get("summary")):
+                reason += f" — {summary}"
+            bd_close(db, tid, reason)
+            remove_worktree(db, tid, st.get("branch") or branch)
+            st["history"].append(f"No change over {base}: closed without review")
+            st.update(branch=None, findings=None)
+            log(f"{tid}: no change over {base}, closed without review")
+            emit("closed_unchanged", db=db, ticket=i, target=base)
+            return
 
     review_role = rc.get("review_role", "")
     if review_role and "security-sensitive" in labels(i):

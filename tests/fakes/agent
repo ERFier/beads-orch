@@ -57,6 +57,11 @@ def res(x):
 def bd(*x): return json.loads(subprocess.run(["bd", *x, "--json"], capture_output=True, text=True).stdout or "null")
 def w(path, text):
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True); open(path, "a").write(text)
+def change():
+    """A deterministic change file per ticket, unless the prompt asks for an unchanged branch."""
+    if ctid and "FAKE_NO_CHANGE" not in p:
+        with open(f"fake-change-{ctid}.txt", "w", encoding="utf-8") as fh:
+            fh.write(ctid + "\n")
 def spec_info():
     """(folder, ref, task ids, format) from a Spec Kit or OpenSpec input section, or None."""
     if "## Spec Kit input" in p:
@@ -183,12 +188,13 @@ if "**system planner**" in first:
         res({"status": "done", "created": [a["id"], s["id"], f["id"]]})
 elif "**system architect**" in first:
     w("adr/0001-account-deletion.md", "# ADR-0001\n"); w("contracts.md", "| deletion-api | csaf-toolkit |\n")
-    w("decisions.md", "- [ADR-0001] deletion API owned by csaf-toolkit\n"); res({"status": "done", "summary": "ADR-0001"})
+    w("decisions.md", "- [ADR-0001] deletion API owned by csaf-toolkit\n"); change(); res({"status": "done", "summary": "ADR-0001"})
 elif "**system security architect**" in first:
+    change()
     for n in ["dfd.md", "threat-model.md", "risk-register.md", "security-requirements.md"]: w("security/" + n, f"# {n} {tid}\n")
     res({"status": "done", "summary": "system model", "new_mitigations": [] if "Update threat model" in title else [{"id": "SREQ-001", "repo": "csaf-toolkit", "measure": "authz on delete"}]})
 elif "**repo architect**" in first and "Update readme" in title:
-    open("README","w").write("from ticket\n"); res({"status":"done","summary":"readme"})
+    open("README","w").write("from ticket\n"); change(); res({"status":"done","summary":"readme"})
 elif "**repo architect**" in first and "Update readme" in title:
     open("README", "w").write("from ticket\n"); res({"status": "done", "summary": "readme"})
 elif "**repo architect**" in first and "refining" in first:
@@ -212,14 +218,15 @@ elif "**implementer**" in first:
         # argument form on purpose: covers the ADR-0008 compatibility path
         subprocess.run(orch + ["backlog", "--from", ctid, "--title", "Refactor CLI error output", "--details", "noticed while implementing"], check=True)
     if "Fix defect" in title: w("fix.py", "fixed\n")
-    if title.startswith("Implement spec task"): w(title.split()[-1] + ".py", "x\n")
+    if title.startswith("Implement spec task") and "FAKE_NO_CHANGE" not in p: w(title.split()[-1] + ".py", "x\n")
     if "Update readme" in title: open("README", "w").write("from ticket\n")
+    change()
     res({"status": "done", "summary": f"implemented {title}"})
 elif "**tester**" in first:
     if not os.path.exists("fix.py"):
         w("tests_new.py", "def test(): pass\n"); res({"status": "defect", "summary": "bug", "defects": ["delete.py:1 — expected 403"]})
     else:
-        w("tests_new.py", "# more\n"); res({"status": "done", "summary": "security cases"})
+        w("tests_new.py", "# more\n"); change(); res({"status": "done", "summary": "security cases"})
 elif "**security reviewer**" in first:
     res({"status": "approved", "findings": [], "new_threats": [{"threat": "DF-x: deletion event to pipeline, I", "system": True}]})
 elif "**code reviewer**" in first:
@@ -275,6 +282,7 @@ elif "**change proposer**" in first:
           "#### Scenario: Fake\n- **WHEN** it runs\n- **THEN** it works\n")
         if os.environ.get("FAKE_PROPOSE_EXTRA"):
             w(os.environ["FAKE_PROPOSE_EXTRA"], "extra\n")
+        # no change(): the proposal files are the change, and orch refuses files outside them
         res({"status": "done", "summary": f"fake proposal {batch}"})
 elif "You answer a question" in first:
     res({"status": "done", "option": "A", "answer": "per ADR-0001", "general": True, "escalate": False})
