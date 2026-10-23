@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 
 import pytest
 
@@ -267,7 +268,8 @@ def test_req14_e_replayed_question_keeps_the_deferral_and_makes_no_ticket(env, t
     n_tickets = len(ws.issues(DB))
     again = ask_human(ws, tmp_path, tid, "Replay?")
     assert first.returncode == again.returncode == 0
-    assert first.stdout == again.stdout
+    stamp = re.compile(rb"^\[orch \d\d:\d\d:\d\d\] ", re.MULTILINE)
+    assert stamp.sub(b"", first.stdout) == stamp.sub(b"", again.stdout)
     assert len(ws.issues(DB)) == n_tickets
     qs = [q for q in questions(ws) if q["question"] == "Replay?"]
     assert len(qs) == 1 and qs[0]["notify_deferred"] is True
