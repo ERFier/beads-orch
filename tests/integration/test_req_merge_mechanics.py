@@ -449,6 +449,31 @@ def test_req10d_merge_gate_that_cannot_start_is_env_hold(env, monkeypatch):
     assert gitops.tstate(env.s, "db", "t-1").get("sendbacks", 0) == 0
 
 
+def test_req99a_always_timing_out_merge_gate_is_bound_at_three(env, monkeypatch):
+    """REQ-99 (a): a merge gate that times out every time is sent back three times, then held."""
+    timeout = "Acceptance gate timed out (sleep 60) after 10 s; last output:\n"
+    monkeypatch.setattr(gitops.C, "general", {}, raising=False)  # the default limit
+    monkeypatch.setattr(gitops, "run_gate", lambda *a, **k: (False, timeout, "code"))
+    for n in (1, 2, 3):
+        ok, why, kind = run_merge(env)
+        assert (ok, kind) == (False, "gate") and "timed out" in why
+        assert gitops.route_merge_failure("db", ISSUE, env.s, why, kind) == "sent back"
+        st = gitops.tstate(env.s, "db", "t-1")
+        assert st["sendbacks"] == n
+        assert st["history"][-1].startswith("Sent back: ") and "timed out" in st["history"][-1]
+        assert env.log.status.count("open") == n
+    assert "needs-human" not in env.log.labels_added
+    ok, why, kind = run_merge(env)
+    assert gitops.route_merge_failure("db", ISSUE, env.s, why, kind) == "sent back"
+    assert env.log.labels_added == ["needs-human"]
+    assert env.log.labels_removed[-1] == "ready-to-merge"
+    assert env.log.status.count("open") == 3, "a fourth reopen"
+    assert gitops.tstate(env.s, "db", "t-1")["sendbacks"] == 3
+    assert any("send-back limit reached:" in n[0] and "timed out" in n[0] for n in env.log.notes)
+    assert g(env.repo, "rev-parse", "develop") == env.old
+    assert env.log.closes == [] and not env.rec.commands("update-ref")
+
+
 @pytest.mark.parametrize("kind", ["env", "checkout"])
 def test_req10_hold_kinds_never_touch_role_or_count(env, kind):
     assert gitops.route_merge_failure("db", ISSUE, env.s, "why", kind) == "held"

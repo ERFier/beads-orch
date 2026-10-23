@@ -91,6 +91,8 @@ For an implementation ticket without findings the full suite runs at most twice,
 1. the attempt gate (step 3), which runs the full suite only when no narrower `TEST:` line or `attempt_test_command` applies;
 2. the merge gate (step 7) with `test_command`, which is skipped when the worktree tree and the command match a passed gate. With `integration_test_command`, a ticket merge into an integration branch runs that command instead, and the full suite runs once more at the change merge.
 
+Agents do not run the full suite: an implementer or tester runs only its ticket's `TEST:` line, or no test suite when the ticket has none, and leaves the full suite to the gates above.
+
 The agent's own runs in step 2 come on top of that, and reviewers run nothing in full. Every extra attempt or review round repeats step 3, and a merge after a changed base repeats step 7. What changes the count:
 
 - `attempt_test_command` (per repo): a cheaper attempt gate, so the full suite runs at the merge gate only. It never narrows the merge gate.
