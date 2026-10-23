@@ -104,14 +104,14 @@ python -m pytest -q -m serial --orch-affected --junitxml="$ORCH_GATE_REPORT/seri
 | develop | (a) | 492.2 | 56.5 | 548.7 |
 | develop | (b) | 542.4 | 118.1 | 660.5 |
 
-**Counts.** "Marker" is deselection by `-m`; "selector" is deselection by `--orch-affected`. Collected: 5014 tests on the change branch, 4988 on `develop` (the difference is the tests of tickets 9fth.1 to 9fth.4). Under `-n auto` the summary line does not report the marker deselection, so the marker counts come from `pytest --collect-only -m ...`; the selector counts are the remainder. No run had a failure or error.
+**Counts.** "Marker" is deselection by `-m`; "selector" is deselection by `--orch-affected`. Collected: 5014 tests on the change branch, 4988 on `develop` (the difference is the tests of tickets 9fth.1 to 9fth.4). Under `-n auto` the summary line does not report the marker deselection. On `develop` (no selector) the marker counts come from `pytest --collect-only -m ...`. On the change branch `tests/conftest.py` registers its collection hook with `tryfirst=True`, so `--orch-affected` filters first and `-m` then only deselects from what the selector kept. A standalone `--collect-only -m ...` run gives the unfiltered marker counts (24 serial, 4990 not serial) and cannot supply the actual marker deselection after the selector; the change-branch counts are therefore: selector deselected = collected minus the selected set of the (a) or (b) list (2575 and 2571), marker deselected = the part of the remaining selected set that `-m` removes (0 for the parallel pass, 2439 and 2443 for the serial pass). No run had a failure or error.
 
 | Tree | Paths | Pass | Passed | Failed | Skipped | XFailed | Selected | Marker deselected | Selector deselected |
 |---|---|---|---|---|---|---|---|---|---|
-| change branch | (a) | parallel | 2438 | 0 | 0 | 1 | 2439 | 24 | 2551 |
-| change branch | (a) | serial | 0 | 0 | 0 | 0 | 0 | 4990 | 24 |
-| change branch | (b) | parallel | 2442 | 0 | 0 | 1 | 2443 | 24 | 2547 |
-| change branch | (b) | serial | 0 | 0 | 0 | 0 | 0 | 4990 | 24 |
+| change branch | (a) | parallel | 2438 | 0 | 0 | 1 | 2439 | 0 | 2575 |
+| change branch | (a) | serial | 0 | 0 | 0 | 0 | 0 | 2439 | 2575 |
+| change branch | (b) | parallel | 2442 | 0 | 0 | 1 | 2443 | 0 | 2571 |
+| change branch | (b) | serial | 0 | 0 | 0 | 0 | 0 | 2443 | 2571 |
 | develop | (a) | parallel | 4954 | 0 | 9 | 1 | 4964 | 24 | 0 |
 | develop | (a) | serial | 23 | 0 | 1 | 0 | 24 | 4964 | 0 |
 | develop | (b) | parallel | 4954 | 0 | 9 | 1 | 4964 | 24 | 0 |
