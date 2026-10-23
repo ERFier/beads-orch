@@ -503,6 +503,10 @@ def test_req179_e_failures_never_change_the_merge(bdlog, monkeypatch, case, fail
     if case == "candidate-ids":
         (msg,) = line_logs(e, "candidate ids unreadable")
         assert msg == "epic: test budget: candidate ids unreadable, none skipped: ValueError: bad"
+        td = [c for c in e.bd if c[1] == "update" and c[2] == "td-1"]
+        assert len(td) == 1 and td[0][3] == "--append-notes"
+        data = data_of(td[0][4])
+        assert data["epic"] == "epic" and data["result"] == e.rec["test_budget"]
     assert e.closed == ["epic"] and e.rec["done"] is True and e.rec["change_merge"] == "merged"
     assert len([x for x in e.logs if isinstance(x, tuple) and x[0] == "emit"]) == 1
     assert rev(e, "develop") != rev(e, "human")
