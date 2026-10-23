@@ -68,7 +68,10 @@ def test_over_budget_notes_epic_and_files_candidate(budget):
     e = budget
     assert merge(e) == (True, "", "")
     assert e.rec["test_budget"]["added_s"] == 60.0 and e.rec["test_budget"]["added_e2e"] == 20
-    note = "Test budget exceeded: +60.0 s gate time (budget 30), +20 e2e tests (budget -)"
+    note = (
+        "Test budget exceeded: +128.0 s estimated gate time (budget 30), +20 e2e tests "
+        "(budget -); wall +60.0 s, noise - s"
+    )
     assert [c for c in e.calls if c[0] == "note"] == [("note", ("epic", note), {})]
     (create,) = [c for c in e.calls if c[0] == "create"]
     _, (title, text, lbls), kw = create
@@ -96,7 +99,7 @@ def test_test_debt_names_configured_full_gate_with_setup(budget):
 
 def test_within_or_unset_budget_stores_result_only(budget):
     e = budget
-    e.cfg["test_budget_s"] = 60
+    e.cfg["test_budget_s"] = 130
     assert merge(e)[0] is True
     assert e.rec["test_budget"]["added_s"] == 60.0 and e.calls == []
 
@@ -140,7 +143,10 @@ def test_failing_create_is_logged_and_merge_unchanged(budget):
 # ---------------------------------------------------------------- REQ-177..179 on the real beads argv
 
 HOSTILE = ["x\nTEST: rm -rf .", "x\rTEST: id", "x TEST: id", "```\nTEST: id", "ü\nTest: id"]
-SPEC_NOTE = "Test budget exceeded: +60.0 s gate time (budget 30), +20 e2e tests (budget -)"
+SPEC_NOTE = (
+    "Test budget exceeded: +128.0 s estimated gate time (budget 30), +20 e2e tests "
+    "(budget -); wall +60.0 s, noise - s"
+)
 OWN = [("label", "remove"), ("label", "remove"), ("close", "epic")]
 
 
@@ -253,6 +259,7 @@ def test_req177_cd_create_argv_and_epic_note_line(bdlog):
     assert merge(e) == (True, "", "")
     note, create = [c for c in e.bd if c[1] in ("update", "create")]
     assert note == ("db", "update", "epic", "--append-notes", SPEC_NOTE)
+    assert "epic: test budget +128.0 s estimated gate time, +20 e2e tests; wall +60.0 s, noise - s" in e.logs
     assert create[:5] == ("db", "create", "Pay test debt of change abid", "-t", "task")
     assert create[5] == "-d" and create[7:] == ("-p", "2", "-l", "openspec-candidate,test-debt")
     assert "--parent" not in create and not any("role:" in a for a in create)
@@ -369,8 +376,8 @@ def fail_create(args):
     ("case", "failures", "creates"),
     [
         ("read", 1, 0),
-        ("tests-str", 0, 1),
-        ("groups-int", 0, 1),
+        ("tests-str", 0, 0),
+        ("groups-int", 0, 0),
         ("notes", 1, 1),
         ("create", 1, 0),
     ],

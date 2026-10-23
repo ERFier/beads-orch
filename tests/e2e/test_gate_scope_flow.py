@@ -131,6 +131,7 @@ def _budget_gate(ws):
     text = text.replace(
         old,
         "require_approval = false\nintegration_branches = true\ntest_budget_s = 1\n"
+        "test_budget_e2e = 0\n"
         f"test_command = {json.dumps(full)}\n"
         'adr_dir = "docs/adr"',
         1,
