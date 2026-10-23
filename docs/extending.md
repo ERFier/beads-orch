@@ -962,6 +962,7 @@ Prompts are `string.Template` texts. Placeholders:
 | `$TICKET`, `$EPIC`, `$BRANCH`, `$REVIEW` | the ticket, its epic, the worktree branch, the review ticket |
 | `$GATE_RESULT` | review prompts only: orch's attempt-gate result for the reviewed ticket (command, short commit, passed directly or on rerun), or that no gate ran |
 | `$REPO`, `$BASE`, `$LEVEL` | the ticket's database, the ticket's base (the change's integration branch for a ticket of an integration change, else the repo's base branch), `system`/`repo` |
+| `$GATE_SETUP` | the ticket repo's `gate_setup` as one sentence telling the agent to run the `TEST:` line and other test commands after it in the same shell, as the dispatcher does; empty without a configured `gate_setup`. Used by the work prompts (`worker.md`, `tester.md`, `proposer.md`) and the review prompts |
 | `$ORCH` | `orch-agent`, the command agents use to call back (`ask`, `backlog`, `result`); see Agent environment |
 | `$RESULT_FILE` | the result file name (in the working directory) |
 | `$RESULT_PATH` | the absolute path of the run's result file, the same value as `ORCH_RESULT_FILE`; chosen by orch from the run's working directory |

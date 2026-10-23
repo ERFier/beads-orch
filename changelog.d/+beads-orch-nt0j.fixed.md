@@ -1,0 +1,1 @@
+Work and review prompts now name the repo's `gate_setup` (new `$GATE_SETUP` placeholder) and say the `TEST:` line runs after it in the same shell, so agents no longer run it bare and stop with a question.
