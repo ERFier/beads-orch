@@ -79,33 +79,55 @@ Nothing to migrate. The change touches only this repo's test harness, tests and 
 
 ## Measurements
 
-Task 4.1. Measured on 2026-10-23 on one machine (devcontainer on WSL2, Linux 6.18.54.1-microsoft-standard-WSL2, 12 CPUs), the four runs back to back.
+Task 4.1. Measured on 2026-10-23 on one machine (devcontainer on WSL2, Linux 6.18.54.1-microsoft-standard-WSL2, 12 CPUs), the four runs back to back, each pass one foreground command.
 
-**Trees.** `develop` is a clean copy (`git archive develop | tar -x -C /tmp/m9/dev`). The change branch is the worktree of `beads-orch-9fth.5`, which holds the selector and the readers table (tickets 9fth.1 to 9fth.4). Each run used `PYTHONPATH=<tree>/src`.
+**Trees.** `develop` is a clean copy (`git archive develop | tar -x -C /tmp/m9/dev`, commit `e6d6d58`). The change branch is the worktree of `beads-orch-9fth.5`, which holds the selector and the readers table (tickets 9fth.1 to 9fth.4). Each run used the gate setup of `orch.toml` for its tree: `. ~/.venvs/beads-orch-gate/bin/activate && export PYTHONPATH=<tree>/src` (the venv provides pytest-xdist 3.8.0).
 
 **Changed-path files** (NUL-separated, `ORCH_GATE_CHANGED`):
 - (a) `docs/adr/0028-gate-scope-and-test-debt.md`
 - (b) (a) plus `changelog.d/+x.added.md`
 
-**Command.** The `integration_test_command` of `orch.toml` with `ORCH_GATE_SCOPE=integration`, `ORCH_GATE_CHANGED=<file>` and a temporary `ORCH_GATE_REPORT` directory:
+**Commands.** The `integration_test_command` of `orch.toml` unchanged, with `ORCH_GATE_SCOPE=integration`, `ORCH_GATE_CHANGED=<file>` and a temporary `ORCH_GATE_REPORT` directory. Its pytest commands ran as two separate commands, the first one including the `ruff` part, and the wall times are summed:
 
 ```
-ruff check . && ruff format --check . && python -m pytest -q -n auto -m "not serial" --orch-affected --junitxml="$ORCH_GATE_REPORT/par.xml" && python -m pytest -q -m serial --orch-affected --junitxml="$ORCH_GATE_REPORT/serial.xml"
+ruff check . && ruff format --check .
+python -m pytest -q -n auto -m "not serial" --orch-affected --junitxml="$ORCH_GATE_REPORT/par.xml"
+python -m pytest -q -m serial --orch-affected --junitxml="$ORCH_GATE_REPORT/serial.xml"
 ```
 
-`pytest-xdist` is not installed here, so `-n auto` was left out and everything else is the same. On the change branch the two pytest commands ran one after the other. On `develop` a single sequential run does not fit the 10-minute limit of one foreground command, so the non-serial tests ran as one pytest process per test file, 12 at a time (`xargs -P 12`, same flags), followed by the serial command unchanged. The `develop` times therefore stand for a parallel run, as `-n auto` would give, and are not comparable to the change branch's sequential times. The wall time includes `ruff`.
+**Wall time.**
 
-| Tree | Paths | Wall s | Selected / deselected | Integration/e2e files run |
+| Tree | Paths | Parallel pass incl. ruff, s | Serial pass, s | Total wall s |
 |---|---|---|---|---|
-| change branch | (a) | 38.0 | 2439 selected (2438 passed, 1 xfailed), 0 failed; 2575 deselected in the parallel part, serial part 0 selected | none |
-| change branch | (b) | 29.6 | 2443 selected (2442 passed, 1 xfailed), 0 failed; 2571 deselected in the parallel part, serial part 0 selected | `tests/integration/test_extending.py` only |
-| develop | (a) | 478.7 | all 4988 collected tests selected, none deselected by the scope | every integration and e2e file (168 of them ran) |
-| develop | (b) | 497.5 | all 4988 collected tests selected, none deselected by the scope | every integration and e2e file |
+| change branch | (a) | 86.7 | 9.9 | 96.6 |
+| change branch | (b) | 24.3 | 3.1 | 27.4 |
+| develop | (a) | 492.2 | 56.5 | 548.7 |
+| develop | (b) | 542.4 | 118.1 | 660.5 |
 
-The change branch collects 5014 tests, `develop` 4988; the difference is the tests of tickets 9fth.1 to 9fth.4. On the change branch, (a) selects the unit tier only and (b) adds the 4 tests of `tests/integration/test_extending.py`, which is the reader of `changelog.d`.
+**Counts.** "Marker" is deselection by `-m`; "selector" is deselection by `--orch-affected`. Collected: 5014 tests on the change branch, 4988 on `develop` (the difference is the tests of tickets 9fth.1 to 9fth.4). Under `-n auto` the summary line does not report the marker deselection, so the marker counts come from `pytest --collect-only -m ...`; the selector counts are the remainder. No run had a failure or error.
 
-**Result.** Both acceptance expectations hold: on the change branch (a) runs no integration or e2e test and (b) runs only `tests/integration/test_extending.py` from those tiers; on `develop` both paths lists select every test. Measured wall seconds for a docs-only integration gate: about 30 to 38 s on the change branch against about 480 to 500 s on `develop`, in this run with the `develop` side parallel and the change-branch side sequential. That is a saving of about 440 to 470 s, which agrees with the proposal's "most of the ~500 s". The selector was not changed.
+| Tree | Paths | Pass | Passed | Failed | Skipped | XFailed | Selected | Marker deselected | Selector deselected |
+|---|---|---|---|---|---|---|---|---|---|
+| change branch | (a) | parallel | 2438 | 0 | 0 | 1 | 2439 | 24 | 2551 |
+| change branch | (a) | serial | 0 | 0 | 0 | 0 | 0 | 4990 | 24 |
+| change branch | (b) | parallel | 2442 | 0 | 0 | 1 | 2443 | 24 | 2547 |
+| change branch | (b) | serial | 0 | 0 | 0 | 0 | 0 | 4990 | 24 |
+| develop | (a) | parallel | 4954 | 0 | 9 | 1 | 4964 | 24 | 0 |
+| develop | (a) | serial | 23 | 0 | 1 | 0 | 24 | 4964 | 0 |
+| develop | (b) | parallel | 4954 | 0 | 9 | 1 | 4964 | 24 | 0 |
+| develop | (b) | serial | 23 | 0 | 1 | 0 | 24 | 4964 | 0 |
 
-**Environmental failures.** Both `develop` runs report the same 2 failures, `tests/integration/test_req_agent_env.py::test_req12_b_agent_env_and_c_gate_env` and `tests/e2e/test_flow.py::test_agent_runs_in_scrubbed_environment`. They are environmental: the real `bd` in `/usr/local/bin` shadows the fake (`beads-orch-5ca`). They are not defects of the change and did not occur on the change branch, which does not run those tests for these paths.
+**Integration and e2e files run** (from the junit reports; the tests of the selected set, by tier):
+
+| Tree | Paths | unit | integration | e2e | Integration/e2e files |
+|---|---|---|---|---|---|
+| change branch | (a) | 2439 | 0 | 0 | none |
+| change branch | (b) | 2439 | 4 | 0 | `tests/integration/test_extending.py` only |
+| develop | (a) | 2413 | 1741 | 834 | every integration and e2e file |
+| develop | (b) | 2413 | 1741 | 834 | every integration and e2e file |
+
+**Result.** Both acceptance expectations hold: on the change branch (a) runs no integration or e2e test and (b) runs only `tests/integration/test_extending.py` from those tiers; on `develop` both paths lists select every test. Measured wall seconds of a docs-only integration gate: (a) 96.6 s against 548.7 s, a saving of 452 s; (b) 27.4 s against 660.5 s, a saving of 633 s. The saving for (a) agrees with the proposal's "most of the ~500 s". The runs were not repeated: the change-branch (a) parallel pass (86.7 s for 2439 unit tests) took far longer than the same pass for (b) (24.3 s for the same unit tests), and the `develop` (b) times exceed those of (a) although both select the same tests, so single-run noise on this machine is large (tens of seconds up to about a minute) and the figures are to be read as orders of magnitude, not as precise values. The selector was not changed.
+
+**Environmental failures.** None occurred in these runs: the two known environmental failures, `tests/integration/test_req_agent_env.py::test_req12_b_agent_env_and_c_gate_env` and `tests/e2e/test_flow.py::test_agent_runs_in_scrubbed_environment` (a real `bd` in `/usr/local/bin` shadowing the fake, `beads-orch-5ca`), passed on `develop` here.
 
 **OpenSpec.** `openspec validate docs-only-gate --strict` ran after this section was written and printed `Change 'docs-only-gate' is valid`.
