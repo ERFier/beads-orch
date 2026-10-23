@@ -176,3 +176,99 @@ def test_req14_e_cmd_ask_reads_state_only(env, tmp_path):
     assert state.read_bytes() == before
     assert role(ws, tid) == "impl-simple"
     assert any(q.get("notify_deferred") for q in questions(ws))
+
+
+def ask_human(ws, tmp_path, tid, text):
+    data = json.dumps({"question": text, "option": ["A=x"]}).encode()
+    return run_agentcli(
+        tmp_path, "ask", "--blocks", tid, "--answerer", "human",
+        data=data, config=ws.sys / "orch.toml",
+    )  # fmt: skip
+
+
+def route(ws, tid, monkeypatch):
+    """Load the workspace in process, spy on notify, return (calls, route_questions caller)."""
+    C.__init__()
+    C.load(ws.sys / "orch.toml")
+    monkeypatch.chdir(ws.sys)
+    calls = []
+    monkeypatch.setattr(kinds, "notify", lambda text, title="orch": calls.append(text))
+    s = load_state()
+    item = ws.bd(DB, "show", tid)[0]
+
+    def go(entry=None):
+        if entry:
+            s["tickets"].setdefault(f"{DB}:{tid}", {}).update(entry)
+        return kinds.route_questions(DB, item, "impl-simple", C.roles["impl-simple"], s), s
+
+    return calls, go
+
+
+@pytest.mark.parametrize("broken", ["directory", "invalid-json"])
+def test_req14_e_unreadable_state_still_creates_the_question(env, tmp_path, broken):
+    ws = env
+    tid = ticket(ws, "human")
+    state = ws.sys / ".orchestra" / "state.json"
+    state.parent.mkdir(exist_ok=True)
+    if broken == "directory":
+        state.mkdir()
+    else:
+        state.write_text("{not json", encoding="utf-8")
+    r = ask_human(ws, tmp_path, tid, "Unreadable?")
+    assert r.returncode == 0, r.stderr
+    assert b"Traceback" not in r.stderr
+    (q,) = questions(ws)
+    assert q["question"] == "Unreadable?" and not q.get("notify_deferred")
+    assert len(sent(ws)) == 1
+
+
+def test_req14_e_stale_questions_at_replan_above_the_total_is_not_routed(
+    env, tmp_path, monkeypatch
+):
+    ws = env
+    tid = ticket(ws, "human")
+    for n in range(QUESTION_ROUTE_AT):
+        assert ask_human(ws, tmp_path, tid, f"Q{n}?").returncode == 0
+    calls, go = route(ws, tid, monkeypatch)
+    routed, s = go(entry={"questions_at_replan": 99})
+    assert routed is False
+    assert role(ws, tid) == "impl-simple"
+    st = s["tickets"][f"{DB}:{tid}"]
+    assert not st.get("replans") and st["questions_at_replan"] == 99
+    assert len(calls) == 1
+    assert not any(q.get("answer") for q in questions(ws))
+
+
+def test_req14_e_escalate_chain_loop_without_replan_role_notifies_once(env, tmp_path, monkeypatch):
+    ws = env
+    tid = ticket(ws, "human")
+    for n in range(QUESTION_ROUTE_AT):
+        assert ask_human(ws, tmp_path, tid, f"Q{n}?").returncode == 0
+    assert sum(1 for q in questions(ws) if q.get("notify_deferred")) == 1
+    calls, go = route(ws, tid, monkeypatch)
+    monkeypatch.setitem(C.roles["impl-simple"], "escalate_to", "loop-a")
+    monkeypatch.setitem(C.roles, "loop-a", {"kind": "work", "escalate_to": "loop-b"})
+    monkeypatch.setitem(C.roles, "loop-b", {"kind": "work", "escalate_to": "loop-a"})
+    for _ in range(2):
+        routed, s = go()
+        assert routed is False
+    assert role(ws, tid) == "impl-simple"
+    assert len(calls) == 1 and "Q2?" in calls[0]
+    assert not any(q.get("answer") for q in questions(ws))
+    assert not any(q.get("notify_deferred") for q in questions(ws))
+
+
+def test_req14_e_replayed_question_keeps_the_deferral_and_makes_no_ticket(env, tmp_path):
+    ws = env
+    tid = ticket(ws, "human")
+    for n in range(QUESTION_ROUTE_AT - 1):
+        assert ask_human(ws, tmp_path, tid, f"Q{n}?").returncode == 0
+    first = ask_human(ws, tmp_path, tid, "Replay?")
+    n_tickets = len(ws.issues(DB))
+    again = ask_human(ws, tmp_path, tid, "Replay?")
+    assert first.returncode == again.returncode == 0
+    assert first.stdout == again.stdout
+    assert len(ws.issues(DB)) == n_tickets
+    qs = [q for q in questions(ws) if q["question"] == "Replay?"]
+    assert len(qs) == 1 and qs[0]["notify_deferred"] is True
+    assert len(sent(ws)) == QUESTION_ROUTE_AT - 1
