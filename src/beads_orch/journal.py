@@ -943,7 +943,14 @@ def _budget_rows(
                 "change": n,
                 **{
                     k: None if result is None else result[k]
-                    for k in ("gate_s", "added_s", "added_tests", "added_e2e")
+                    for k in (
+                        "gate_s",
+                        "added_s",
+                        "noise_s",
+                        "est_s",
+                        "added_tests",
+                        "added_e2e",
+                    )
                 },
             }
         )

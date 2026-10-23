@@ -980,12 +980,14 @@ def _metrics_tests(a, lines, change, history=None) -> None:
     if t["budget"]:
         num = lambda v, f: "-" if v is None else format(v, f)  # noqa: E731
         out += [""] + _grid(
-            ["change", "gate_s", "added_s", "added_tests", "added_e2e"],
+            ["change", "gate_s", "added_s", "noise_s", "est_s", "added_tests", "added_e2e"],
             [
                 [
                     r["change"],
                     num(r["gate_s"], ".1f"),
                     num(r["added_s"], "+.1f"),
+                    num(r["noise_s"], ".1f"),
+                    num(r["est_s"], "+.1f"),
                     num(r["added_tests"], "+d"),
                     num(r["added_e2e"], "+d"),
                 ]
@@ -1011,11 +1013,21 @@ def _metrics_tests(a, lines, change, history=None) -> None:
             _write_csv(
                 a.csv,
                 "budget",
-                ["change", "gate_s", "added_s", "added_tests", "added_e2e"],
+                ["change", "gate_s", "added_s", "noise_s", "est_s", "added_tests", "added_e2e"],
                 [
                     [
                         r["change"],
-                        *[_opt(r[k]) for k in ("gate_s", "added_s", "added_tests", "added_e2e")],
+                        *[
+                            _opt(r[k])
+                            for k in (
+                                "gate_s",
+                                "added_s",
+                                "noise_s",
+                                "est_s",
+                                "added_tests",
+                                "added_e2e",
+                            )
+                        ],
                     ]
                     for r in t["budget"]
                 ],
