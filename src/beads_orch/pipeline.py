@@ -1665,7 +1665,8 @@ def _chosen_batch(ctx: StepContext) -> tuple[str | None, Outcome | None]:
         try:
             batch, lines = next_batch(ctx.s, db, live=True)
         except (OSError, subprocess.SubprocessError, ValueError) as ex:
-            return None, Outcome("wait", f"waiting for batch eligibility check ({type(ex).__name__})")
+            msg = f"waiting for batch eligibility check ({type(ex).__name__})"
+            return None, Outcome("wait", msg)
     if batch is None:
         if C.candidates["autonomy"] != 3:
             return None, Outcome("wait", "waiting for orch pipeline start <batch>")
