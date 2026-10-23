@@ -106,7 +106,7 @@ def _handlers(parser: argparse.ArgumentParser) -> set[str]:
 
 
 @pytest.mark.parametrize("case", ["real", "synthetic"])
-def test_req_short_commands_guard(case, tmp_path):
+def test_req186_short_commands_guard(case, tmp_path):
     if case == "real":
         graph = call_graph(Path(beads_orch.__file__).parent, "beads_orch")
         targets = frozenset({"gitops.do_merge", "gitops.run_gate", "agents.run_agent", "loop.run"})

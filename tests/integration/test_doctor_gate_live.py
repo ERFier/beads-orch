@@ -101,6 +101,37 @@ def test_req121_a_gate_runs_only_with_the_flag(app, tmp_path, monkeypatch):
     assert all(call and call[0] in {"list", "show"} for call in calls)
 
 
+@pytest.mark.req("REQ-186")
+@pytest.mark.parametrize("mode", ["gate", "live"])
+def test_req186_flagged_doctor_checks_leave_state_refs_and_bd_log_unchanged(
+    app, monkeypatch, tmp_path, mode
+):
+    state_file = app / ".orchestra" / "state.json"
+    state_file.parent.mkdir(parents=True, exist_ok=True)
+    state_file.write_bytes(b'{"sentinel": "unchanged"}\n')
+    state_before = state_file.read_bytes()
+    refs_before = {
+        name: git("for-each-ref", "refs/heads", cwd=(C.root / repo["path"]).resolve()).stdout
+        for name, repo in C.repos.items()
+    }
+    bd_log = tmp_path / "bd.log"
+    monkeypatch.setenv("FAKE_BD_LOG", str(bd_log))
+
+    if mode == "gate":
+        C.repos["app"].update(gate_setup="true", test_command="sh x")
+        doctor.run(make_context(C), only=["gate"], deep=True)
+    else:
+        _live(monkeypatch, tmp_path)
+
+    assert state_file.read_bytes() == state_before
+    refs_after = {
+        name: git("for-each-ref", "refs/heads", cwd=(C.root / repo["path"]).resolve()).stdout
+        for name, repo in C.repos.items()
+    }
+    assert refs_after == refs_before
+    assert not bd_log.exists() or bd_log.read_bytes() == b""
+
+
 def test_req121_b_unparsable_commands_run_nothing(app, tmp_path):
     marker = tmp_path / "m"
     (line,) = _gate(test_command=f"FOO=1 $(touch {marker}) x", gate_rerun='a "b')
