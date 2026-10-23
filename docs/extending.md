@@ -285,7 +285,7 @@ The reviewer prompt judges a change that removes, merges or moves tests by wheth
 
 **Accepted limits.** An agent with `bd` access can keep the debt ticket from being filed by creating any open issue labelled `gate-debt`, or close the real one (R-135 in [security/threat-model.md](security/threat-model.md), accepted): the check is advice, not a guard. The JUnit summary in the ticket is agent-influenced text that the role's agent reads.
 
-### The test budget (ADR-0034; amends ADR-0029)
+### The test budget (ADR-0029)
 
 Three optional keys in `[repos.<db>]` measure the test cost of a change at its change merge:
 
@@ -315,7 +315,7 @@ Nothing to migrate: without the new keys every gate runs the same command as bef
 
 **Test budget (ADR-0034 migration):**
 
-1. **Every workspace:** nothing to migrate. Nothing to migrate. Earlier change records keep their old `test_budget` shape; the `budget` table computes `est_s` and `noise_s` from journal history for old changes too.
+1. **Every workspace:** nothing to migrate. Earlier change records keep their old `test_budget` shape; the `budget` table computes `est_s` and `noise_s` from journal history for old changes too.
 2. **Opt in:** set `test_budget_s` and/or `test_budget_e2e` (and `test_budget_e2e_group` when e2e tests live elsewhere) in a repo with `integration_branches = true` and the journal on. Both budgets need JUnit XML reports in `$ORCH_GATE_REPORT`; `test_budget_s` is now compared with `est_s`, so review its value with `orch metrics --tests` after release.
 3. **Plugins:** no change is needed; `journal.test_tables` adds keyword parameters with defaults.
 4. **Rollback:** remove the keys. Older versions ignore unknown repo keys and the `test_budget` record field; an open `test-debt` candidate stays an ordinary candidate.
