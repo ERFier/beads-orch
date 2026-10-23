@@ -7,6 +7,8 @@ agent leave the branch untouched; the plugin records `closed_unchanged` and has 
 from __future__ import annotations
 
 import json
+import unicodedata
+from pathlib import Path
 
 import pytest
 
@@ -17,7 +19,31 @@ import json
 from pathlib import Path
 from beads_orch.hooks import on
 
+from beads_orch import gitops, kinds, util
+
 OUT = Path(__file__).with_name("seen.jsonl")
+CALLS = Path(__file__).with_name("calls.jsonl")
+
+
+def _record(cmd, cwd):
+    if list(cmd)[:1] == ["git"]:
+        with open(CALLS, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"git": list(cmd[1:])}) + "\\n")
+
+
+def _wrap(orig):
+    def run(cmd, cwd, *a, **kw):
+        _record(cmd, cwd)
+        return orig(cmd, cwd, *a, **kw)
+    return run
+
+
+util.sh = _wrap(util.sh)
+gitops.sh = _wrap(gitops.sh)
+
+if Path(__file__).with_name("blind").exists():
+    _real_head = kinds._head
+    kinds._head = lambda path, rev="HEAD": "" if rev.endswith("^{tree}") else _real_head(path, rev)
 
 @on("closed_unchanged")
 def raises(**kw):
@@ -27,6 +53,8 @@ def raises(**kw):
 def records(db, ticket, target, **kw):
     with open(OUT, "a", encoding="utf-8") as f:
         f.write(json.dumps({"db": db, "id": ticket["id"], "target": target}) + "\\n")
+    with open(CALLS, "a", encoding="utf-8") as f:
+        f.write(json.dumps({"event": "closed_unchanged"}) + "\\n")
 """
 NO_GATE = (
     '\n[roles.no-gate-impl]\nlevel = "repo"\nkind = "work"\ntool = "fake"\n'
@@ -71,6 +99,11 @@ def _ticket_state(ws, tid):
     return state["tickets"][f"{REPO}:{tid}"]
 
 
+def _calls(ws):
+    f = ws.sys / "plugins" / "calls.jsonl"
+    return [json.loads(x) for x in f.read_text(encoding="utf-8").splitlines()] if f.exists() else []
+
+
 def _reviews(ws):
     return _titled(ws, "Review")
 
@@ -101,6 +134,18 @@ def test_req101_g_unchanged_member_closes_without_review(workspace):
     assert _git(ws, "rev-parse", "refs/heads/develop") == develop
     assert not _branches(ws, first["id"])
     assert {"db": REPO, "id": first["id"], "target": BRANCH} in _seen(ws)
+    calls = _calls(ws)
+    start = next(n for n, c in enumerate(calls) if c.get("git", [""])[-1:] == ["HEAD^{tree}"])
+    window = [c["git"] for c in calls[start : calls.index({"event": "closed_unchanged"})]]
+    assert [c for c in window if c[0] == "rev-parse"] == [
+        ["rev-parse", "HEAD^{tree}"],
+        ["rev-parse", f"refs/heads/{BRANCH}^{{tree}}"],
+    ]
+    (drop,) = [c for c in window if c[:2] == ["branch", "-D"]]
+    assert first["id"] in drop[2]
+    (removal,) = [c for c in window if c[:2] == ["worktree", "remove"]]
+    assert not Path(removal[-1]).exists()
+    assert not {"merge", "commit-tree", "update-ref"} & {c[0] for c in window}
 
 
 @pytest.mark.parametrize("gate", ["fails", "no-gate-role"])
@@ -128,3 +173,27 @@ def test_req113_f_raising_closed_unchanged_handler(workspace):
     assert issues[first]["status"] == issues[second]["status"] == "closed"
     assert "hook raises for closed_unchanged failed" in out and "closed boom" in out
     assert {x["id"] for x in _seen(ws)} == {first, second}
+
+
+def test_req101_g_close_reason_is_cleaned(workspace):
+    ws = _workspace(workspace)
+    hostile = "x\x1b]52;c;eA==\x07\u202e" + "a" * 300 + "\r\nend"
+    tid = _noop(ws, hostile)
+    ws.orch("run", "--once", "--max", "1")
+    reason = ws.issues(REPO)[tid]["close_reason"]
+    prefix = "no change: already on develop — "
+    assert reason.startswith(prefix)
+    rest = reason[len(prefix) :]
+    assert 0 < len(rest) <= 200 and rest.startswith("implemented x]52;c;eA==aaa")
+    assert not [c for c in rest if unicodedata.category(c).startswith("C")]
+
+
+def test_req101_g_empty_rev_parse_never_counts_as_equal(workspace):
+    ws = _workspace(workspace)
+    (ws.sys / "plugins" / "blind").write_text("", encoding="utf-8")
+    tid = _noop(ws)
+    ws.orch("run", "--once", "--max", "1")
+    issue = ws.issues(REPO)[tid]
+    assert issue["status"] != "closed" and not _seen(ws)
+    assert _branches(ws, tid)
+    assert len(_reviews(ws)) == 1 and "awaiting-review" in issue["labels"]
