@@ -261,8 +261,7 @@ def _started(line, hour, minute=0):
                 _started(_budget_line("other", duration_s=420), 2),
                 _budget_line(),
             ],
-            _RESULT
-            | {"ref_start": "2026-10-20T02:00:00+00:00", "noise_s": None, "added_s": 40},
+            _RESULT | {"ref_start": "2026-10-20T02:00:00+00:00", "noise_s": None, "added_s": 40},
             id="noise-under-minimum",
         ),
         pytest.param(
@@ -363,9 +362,7 @@ def _started(line, hour, minute=0):
         ),
         pytest.param(
             [
-                _budget_line(
-                    "other", tests={"count": 4000, "groups": [["tests/e2e", 100, 980]]}
-                ),
+                _budget_line("other", tests={"count": 4000, "groups": [["tests/e2e", 100, 980]]}),
                 _budget_line(tests={"count": 4100, "groups": 5}),
             ],
             _RESULT | {"est_s": None, "added_e2e": -980},
