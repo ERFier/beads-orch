@@ -520,11 +520,13 @@ def gate_test_ids(out: str) -> list[str]:
 def finding_test_ids(why: str) -> list[str]:
     """Read at most ten safe ids from the finding's first line, never its cut tail."""
     line = next(iter(why.splitlines()), "")
-    match = re.search(r"Failing tests: (.*?)\. Reproduce with: ", line)
-    if not match:
+    head = "Failing tests: "
+    start = line.find(head)
+    end = line.find(". Reproduce with: ", start + len(head)) if start >= 0 else -1
+    if end < 0:
         return []
     ids: list[str] = []
-    for tid in match.group(1).split(", "):
+    for tid in line[start + len(head) : end].split(", "):
         if not tid.startswith("-") and _ID_OK.fullmatch(tid):
             ids.append(tid)
             if len(ids) == 10:
