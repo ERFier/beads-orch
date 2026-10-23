@@ -76,10 +76,15 @@ def test_planner_fallback_rule_is_rendered_before_commands(tmp_path):
         "spec claims but has not measured becomes a measuring step with that fallback, not a "
         "fixed constraint."
     )
-    assert rendered.count(paragraph) == 1
+    sentence = (
+        "Full merge gate time is measured by orch at the change merge (ADR-0029); a measuring "
+        "step for it names that measurement as its check and never asks an agent to run the full gate."
+    )
+    rule = paragraph + " " + sentence
+    assert rendered.count(rule) == 1
     assert (
         rendered.index("A ticket that only changes documents has no `TEST:` line.")
-        < rendered.index(paragraph)
+        < rendered.index(rule)
         < rendered.index("## Commands")
     )
     assert raw.splitlines()[0] == FIRST_LINES[name]
