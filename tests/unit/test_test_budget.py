@@ -15,6 +15,8 @@ _GATE_START = "2026-10-20T12:00:00+00:00"
 _RESULT = {
     "gate_s": 460.0,
     "added_s": 60.0,
+    "noise_s": None,
+    "est_s": 9.2,
     "added_tests": 100,
     "added_e2e": 20,
     "gate_ticket": "change",
@@ -22,7 +24,7 @@ _RESULT = {
     "ref_ticket": "other",
     "ref_start": _REF_START,
 }
-_NO_COUNTS = _RESULT | {"added_tests": None, "added_e2e": None}
+_NO_COUNTS = _RESULT | {"est_s": None, "added_tests": None, "added_e2e": None}
 
 
 def _budget_line(ticket="change", **fields):
@@ -58,12 +60,12 @@ def _budget_line(ticket="change", **fields):
         pytest.param([], None, id="empty-journal"),
         pytest.param(
             [_budget_line("other"), _budget_line(tests={"count": 4100, "groups": []})],
-            _RESULT | {"added_e2e": -980},
+            _RESULT | {"est_s": None, "added_e2e": -980},
             id="missing-gate-group",
         ),
         pytest.param(
             [_budget_line("other", tests={"count": 4000}), _budget_line()],
-            _RESULT | {"added_e2e": 1000},
+            _RESULT | {"est_s": 460.0, "added_e2e": 1000},
             id="missing-reference-group",
         ),
         pytest.param(
@@ -104,6 +106,7 @@ def _budget_line(ticket="change", **fields):
                 "added_s": 160.0,
                 "added_tests": 0,
                 "added_e2e": 0,
+                "est_s": 0.0,
             },
             id="reference-in-file-order-even-after-gate",
         ),
@@ -134,7 +137,7 @@ def _budget_line(ticket="change", **fields):
         ),
         pytest.param(
             [_budget_line("other"), _budget_line(duration_s=0)],
-            _RESULT | {"gate_s": 0, "added_s": -400},
+            _RESULT | {"gate_s": 0, "added_s": -400, "est_s": 0.0},
             id="zero-duration-and-negative-growth",
         ),
         pytest.param(
@@ -155,7 +158,7 @@ def _budget_line(ticket="change", **fields):
                     }
                 ),
             ],
-            _RESULT,
+            _RESULT | {"est_s": 12.9},
             id="first-well-formed-matching-group",
         ),
         pytest.param(
@@ -234,7 +237,21 @@ def test_req180_test_budget(lines, expected):
     before = deepcopy(lines)
     tickets = {"change", "change.1"}
     pair = journal.budget_gates(lines, "r", tickets)
-    assert journal.test_budget(lines, "r", tickets, "tests/e2e") == expected
+    actual = journal.test_budget(lines, "r", tickets, "tests/e2e")
+    assert actual == expected
+    if actual is not None:
+        assert list(actual) == [
+            "gate_s",
+            "added_s",
+            "noise_s",
+            "est_s",
+            "added_tests",
+            "added_e2e",
+            "gate_ticket",
+            "gate_start",
+            "ref_ticket",
+            "ref_start",
+        ]
     if expected is None:
         assert pair is None
     else:
