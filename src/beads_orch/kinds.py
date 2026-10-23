@@ -17,8 +17,10 @@ from .agents import InstallChanged, render, result_path, run_agent, ticket_conte
 from .beads import (
     bd_close,
     bd_create,
+    change_value_ok,
     comment_add,
     dep_add,
+    depends_transitively,
     issue,
     label_add,
     label_rm,
@@ -848,6 +850,7 @@ def _process_meta(db, i, role, rc, s, kind_name):
             set_role(db, tid, "replan", "impl-complex")
         set_status(db, tid, "open")
         _label_replan(db, tid, res)
+        _replan_depends_on(db, i, st, res)
     log(f"{tid}: {kind_name} done, created {res.get('created', [])}")
 
 
@@ -879,6 +882,57 @@ def _label_replan(db, tid, res):
         else:
             accepted[x] = i
     specs.label_change(db, f"change:{v}", accepted)
+
+
+def _replan_depends_on(db: str, i: dict, st: dict, res: dict) -> list[str]:
+    """Make the replanned ticket wait for existing tickets of its change (ADR-0033, REQ-38)."""
+    tid = i["id"]
+    if "depends_on" not in res:
+        return []
+    value = res["depends_on"]
+    if not isinstance(value, list):
+        log(f"{tid}: depends_on ignored: not a list")
+        return []
+    ids = specs.clean_ids(value, field="depends_on")
+    v = label_value(i, "change:")
+    change_ok = v is not None and change_value_ok(v)
+    acc: list[str] = []
+    for n, x in enumerate(ids):
+        reason = ""
+        if n >= 20:
+            reason = "more than 20 ids"
+        elif not change_ok:
+            reason = "the ticket has no change label"
+        elif x == tid:
+            reason = "the ticket itself"
+        elif tid.startswith(x + "."):
+            reason = "an ancestor"
+        elif x.startswith(tid + "."):
+            reason = "a descendant"
+        else:
+            try:
+                other = issue(db, x)
+            except (RuntimeError, OSError, subprocess.SubprocessError, ValueError):
+                reason = "show failed"
+            else:
+                if other.get("id") != x:
+                    reason = "not found"
+                elif other.get("status") == "closed":
+                    reason = "closed"
+                elif f"change:{v}" not in labels(other):
+                    reason = f"not in change {v}"
+                elif depends_transitively(db, x, tid):
+                    reason = "would close a dependency cycle"
+                elif not dep_add(db, tid, x, "blocks"):
+                    reason = "refused by bd"
+        if reason:
+            log(f"{tid}: depends_on {one_line(x, 64)!r} rejected: {reason}")
+        else:
+            acc.append(x)
+    if acc:
+        st["history"].append(f"Replan: waits for {', '.join(acc)}")
+        log(f"{tid}: waits for {', '.join(acc)} (depends_on)")
+    return acc
 
 
 def _spec_gap(db, i, role, rc, s, res, gap, created):
