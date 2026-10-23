@@ -317,12 +317,8 @@ def test_req181_budget_table(run, tmp_path):
         gt(f"2026-10-{day:02d}T12:00:00+00:00", 1 + (day - 1) * 100.05, 1, 0, f"p.{day}")
         for day in range(1, 4)
     ]
-    reference = gt("2026-10-04T12:00:00+00:00", 10, 11, 0, "ref.1") | {
-        "tests": summary(11, 11)
-    }
-    estimated = gt("2026-10-05T12:00:00+00:00", 32, 10, 0, "est.1") | {
-        "tests": summary(10, 10)
-    }
+    reference = gt("2026-10-04T12:00:00+00:00", 10, 11, 0, "ref.1") | {"tests": summary(11, 11)}
+    estimated = gt("2026-10-05T12:00:00+00:00", 32, 10, 0, "est.1") | {"tests": summary(10, 10)}
     est_csv = tmp_path / "estimate"
     est_out = run([*earlier, reference, estimated], csv=est_csv)
     assert any(

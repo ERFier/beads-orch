@@ -437,7 +437,9 @@ def test_metrics_tests_option(workspace, tmp_path):
     assert rc == 0 and "Total:" not in out
     assert "t/a.py::x  4.00 s  4.00 s      1" in out.replace("   ", "  ") or "4.00 s" in out
     assert "group" in out and "change" in out
-    assert "gate_s  added_s  noise_s  est_s  added_tests  added_e2e" in " ".join(out.split()).replace(
+    assert "gate_s  added_s  noise_s  est_s  added_tests  added_e2e" in " ".join(
+        out.split()
+    ).replace(
         "gate_s added_s noise_s est_s added_tests added_e2e",
         "gate_s  added_s  noise_s  est_s  added_tests  added_e2e",
     )
