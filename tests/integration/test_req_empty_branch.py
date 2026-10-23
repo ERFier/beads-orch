@@ -197,3 +197,27 @@ def test_req101_g_empty_rev_parse_never_counts_as_equal(workspace):
     assert issue["status"] != "closed" and not _seen(ws)
     assert _branches(ws, tid)
     assert len(_reviews(ws)) == 1 and "awaiting-review" in issue["labels"]
+
+
+def test_req101_g_base_branch_close_moves_no_ref(workspace):
+    ws = _workspace(workspace)
+    develop = _git(ws, "rev-parse", "refs/heads/develop")
+    tid = _noop(ws)
+    ws.orch("run", "--once", "--max", "1")
+    issue = ws.issues(REPO)[tid]
+    assert issue["status"] == "closed" and issue["close_reason"].startswith(
+        "no change: already on develop"
+    )
+    assert _git(ws, "rev-parse", "refs/heads/develop") == develop
+    assert not _branches(ws, tid) and "ready-to-merge" not in issue["labels"]
+    calls = _calls(ws)
+    end = calls.index({"event": "closed_unchanged"})
+    start = max(n for n, c in enumerate(calls[:end]) if c.get("git", [""])[-1:] == ["HEAD^{tree}"])
+    window = [c["git"] for c in calls[start:end]]
+    assert [c for c in window if c[0] == "rev-parse"] == [
+        ["rev-parse", "HEAD^{tree}"],
+        ["rev-parse", "refs/heads/develop^{tree}"],
+    ]
+    (drop,) = [c for c in window if c[:2] == ["branch", "-D"]]
+    assert tid in drop[2]
+    assert not {"merge", "commit-tree", "update-ref"} & {c[0] for c in window}
