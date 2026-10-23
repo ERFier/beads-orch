@@ -93,14 +93,22 @@ def test_req25_extra_heredocs_use_a_quoted_delimiter(prompt):
 
 
 @pytest.mark.parametrize(
-    "prompt", [p for p in PROMPTS if "ask --blocks" in p.read_text(encoding="utf-8")],
+    "prompt",
+    [p for p in PROMPTS if "ask --blocks" in p.read_text(encoding="utf-8")],
     ids=lambda p: p.name,
 )
 def test_ask_rule_in_every_prompt_with_ask(prompt):
     ask_prompts = [p for p in PROMPTS if "ask --blocks" in p.read_text(encoding="utf-8")]
     assert ASK_RULE in _raw(prompt)
     assert {p.name for p in ask_prompts} == {
-        "architect.md", "planner.md", "proposer.md", "replanner.md", "security-architect.md",
-        "system-architect.md", "system-planner.md", "system-security-architect.md", "tester.md",
+        "architect.md",
+        "planner.md",
+        "proposer.md",
+        "replanner.md",
+        "security-architect.md",
+        "system-architect.md",
+        "system-planner.md",
+        "system-security-architect.md",
+        "tester.md",
         "worker.md",
     }
