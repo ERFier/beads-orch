@@ -178,4 +178,21 @@ Nothing to migrate:
 
 Method: each part of the `TEST:` command was timed with `date +%s%N` around the whole shell command (Ruff and process start included), the before part on the `git archive` copy of dfdcdf4, the after part on this change's integration branch (HEAD 565b71b), one after the other on the same machine. The earlier numbers (pytest summary times only) are replaced by these. A first "after" serial run took 140.0 s because of a load spike on the machine; the serial part has no new test and a rerun took 57.3 s, which is the figure above.
 
-The added 35.7 s is over this repo's `test_budget_s = 30` by 5.7 s (`test_budget_e2e = 5`). The overrun is in the `not serial` part (+32.3 s for 105 new tests); the serial part adds nothing but noise. The slowest tests of the "after" run are all older e2e flow tests (`test_full_flow_from_system_plan_to_merged_work` 41.9 s, `test_plan_integrity_end_to_end` 39.3 s, `test_req99_d_…` 34.0 s); none is new, so the overrun is spread over the new tests and no single new test is named. Run-to-run noise of the `not serial` part on this machine is about 10 s (500.7 s and 506.4 s in two back-to-back before runs). `orch metrics --tests` is the authority once the change is merged (it had no run journal in this worktree). No `xfail` marker or other reference to a `beads-orch-5x0p` ticket remains under `tests`.
+The added 35.7 s is over this repo's `test_budget_s = 30` by 5.7 s (`test_budget_e2e = 5`). The overrun is in the `not serial` part (+32.3 s for 105 new tests); the serial part adds nothing but noise. The recorded `--durations` output of the "after" gate lists only older e2e flow tests (`test_full_flow_from_system_plan_to_merged_work` 41.9 s, `test_plan_integrity_end_to_end` 39.3 s, `test_req99_d_…` 34.0 s) and no new test, so it does not show where the added time comes from; the overrun is not attributed to any test from it.
+
+Separate diagnostic run (not part of the gate numbers): only the test files added since dfdcdf4 (`tests/integration/test_req_empty_branch.py`, `test_req_question_replan.py`, `test_req_replan_depends_on.py`, `test_req_shared_gate_failure.py`, `tests/unit/test_shared_failure.py`, `test_ticket_context.py`; 79 tests) with `-n auto -m "not serial" --durations=10` in the gate venv, 12.8 s wall. Slowest:
+
+| Test node ID | Duration |
+| --- | --- |
+| `tests/integration/test_req_question_replan.py::test_third_human_question_routes_to_replan` | 9.81 s |
+| `tests/integration/test_req_question_replan.py::test_second_question_is_notified_at_once` | 7.54 s |
+| `tests/integration/test_req_replan_depends_on.py::test_replan_reuses_the_fix_ticket` | 3.83 s |
+| `tests/integration/test_req_question_replan.py::test_replan_limit_reached_notifies_once` | 3.69 s |
+| `tests/integration/test_req_empty_branch.py::test_req101_g_unchanged_member_closes_without_review` | 2.83 s |
+| `tests/integration/test_req_question_replan.py::test_deferred_question_of_an_interrupted_run_is_notified_once` | 2.27 s |
+| `tests/integration/test_req_question_replan.py::test_req14_e_cmd_ask_reads_state_only` | 2.17 s |
+| `tests/integration/test_req_empty_branch.py::test_req113_f_raising_closed_unchanged_handler` | 1.81 s |
+| `tests/integration/test_req_empty_branch.py::test_req101_g_base_branch_close_moves_no_ref` | 1.33 s |
+| `tests/integration/test_req_empty_branch.py::test_req101_g_close_reason_is_cleaned` | 1.33 s |
+
+These timings are from a run without the rest of the suite, so they are indicative only; they show the slowest new tests but do not prove that they alone account for the +32.3 s, which is also within the machine's run-to-run noise. Run-to-run noise of the `not serial` part on this machine is about 10 s (500.7 s and 506.4 s in two back-to-back before runs). `orch metrics --tests` is the authority once the change is merged (it had no run journal in this worktree). No `xfail` marker or other reference to a `beads-orch-5x0p` ticket remains under `tests`.
