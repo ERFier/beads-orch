@@ -619,15 +619,21 @@ LINE = "Candidates: -rf, x;y, beads-orch-1"
 
 
 @pytest.mark.parametrize(
-    ("proposed", "commit", "folder", "shows"),
+    ("proposed", "commit", "folder", "shows", "ids"),
     [
-        ("beads-orch-1", None, "openspec/changes/chg", 0),
-        (["-rf", "x;y", "$(id)", 5, "beads-orch-1"], None, "openspec/changes/chg", 0),
-        (None, OID, "openspec/changes/chg", 1),
-        (None, "HEAD~1", "openspec/changes/chg", 0),
-        (None, "--output=/tmp/x", "openspec/changes/chg", 0),
-        (None, OID, "-x", 0),
-        (None, OID, "a/../b", 0),
+        ("beads-orch-1", None, "openspec/changes/chg", 0, []),
+        (
+            ["-rf", "x;y", "$(id)", 5, "beads-orch-1"],
+            None,
+            "openspec/changes/chg",
+            0,
+            ["beads-orch-1"],
+        ),
+        (None, OID, "openspec/changes/chg", 1, ["beads-orch-1"]),
+        (None, "HEAD~1", "openspec/changes/chg", 0, []),
+        (None, "--output=/tmp/x", "openspec/changes/chg", 0, []),
+        (None, OID, "-x", 0, []),
+        (None, OID, "a/../b", 0, []),
     ],
     ids=[
         "string",
@@ -640,7 +646,7 @@ LINE = "Candidates: -rf, x;y, beads-orch-1"
     ],
 )
 def test_req178_d_only_validated_ids_are_compared(
-    bdlog, monkeypatch, proposed, commit, folder, shows
+    bdlog, monkeypatch, proposed, commit, folder, shows, ids
 ):
     e = bdlog
     e.rows["db"] = [{"id": "beads-orch-1", "status": "open", "labels": ["test-debt"]}]
@@ -650,7 +656,12 @@ def test_req178_d_only_validated_ids_are_compared(
     if proposed is not None:
         e.s["pipeline"] = {"db": {"proposed": [{"change": "chg", "candidates": proposed}]}}
     shown = spy_show(e, monkeypatch, LINE)
+    returned, real_ids = [], gitops.change_candidate_ids
+    monkeypatch.setattr(
+        gitops, "change_candidate_ids", lambda *a: returned.append(real_ids(*a)) or returned[-1]
+    )
     assert gitops.do_merge("db", "epic", e.s) == (True, "", "")
+    assert returned == [ids]  # only the validated ids reach the comparison
     assert len(shown) == shows
     if shows:
         assert shown[0][1] == f"{OID}:{folder}/proposal.md"
