@@ -909,7 +909,21 @@ def _base_merge_on(rp: str, head: str, accepted: set[str], base: str) -> bool:
         if r.returncode:
             return False
         ids = r.stdout.split()
-        if len(ids) != 3 or not all(re.fullmatch(r"[0-9a-f]{40,64}", x) for x in ids):
+        if not all(re.fullmatch(r"[0-9a-f]{40,64}", x) for x in ids):
+            return False
+        if (
+            ids
+            and ids[0] == head
+            and any(
+                git("merge-base", "--is-ancestor", a, head, cwd=rp, check=False).returncode == 0
+                for a in accepted
+            )
+        ):
+            # A branch without a commit of its own is fast-forwarded to the base: orch's update.
+            r = git("merge-base", "--is-ancestor", head, f"refs/heads/{base}", cwd=rp, check=False)
+            if r.returncode == 0:
+                return True
+        if len(ids) != 3:
             return False
         if ids[0] != head or ids[1] not in accepted:
             return False

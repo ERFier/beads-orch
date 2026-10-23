@@ -6,6 +6,19 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.23.0] - 2026-10-23
+
+### Added
+
+- `orch doctor` now warns about pipeline steps that do not resolve to a built-in step kind; plugin step names are checked when `orch run` loads plugins.
+
+### Fixed
+
+- A bare `python -m pytest` in a checkout or worktree of beads-orch now imports that checkout's `src` (pytest `pythonpath`), so a `TEST:` line no longer fails with `ModuleNotFoundError: beads_orch` outside the gate setup.
+- Approving a ticket whose branch has no commit of its own no longer voids the approval when the base update fast-forwards it.
+- Reduced transcript-reader memory use with small read limits while preserving bounded reads and skipping oversized lines.
+
+
 ## [0.22.0] - 2026-10-22
 
 ### Changed
