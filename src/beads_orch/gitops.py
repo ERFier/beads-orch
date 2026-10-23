@@ -11,7 +11,7 @@ import stat
 import subprocess
 import tempfile
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -238,6 +238,81 @@ def commit_all(path, subject, body):
 SCOPES = journal.SCOPES
 
 
+class FixCandidate(NamedTuple):
+    """An open ticket's own test command and description, used only for comparison."""
+
+    id: str
+    test: str
+    description: str
+
+
+def _test_line_entry(i: dict) -> str | None:
+    """Find the first TEST: line, distinguishing an empty value from no line."""
+    for line in (i.get("description") or "").splitlines():
+        if line.strip().upper().startswith("TEST:"):
+            return line
+    return None
+
+
+def test_line(i: dict) -> str:
+    """The ticket's first TEST: value, without consulting configured commands."""
+    line = _test_line_entry(i)
+    return line.split(":", 1)[1].strip().strip("`") if line is not None else ""
+
+
+def path_tokens(text: str) -> list[str]:
+    """At most 100 distinct path tokens, for whole-token comparison only."""
+    tokens: dict[str, None] = {}
+    for token in re.split(r"[\s,;()`'\"]+", text):
+        token = token.split("::", 1)[0].rstrip(".:").removeprefix("./")
+        if token:
+            tokens[token] = None
+            if len(tokens) == 100:
+                break
+    return list(tokens)
+
+
+def files_paths(description: str) -> list[str]:
+    """Tokens from the first Files: line and its immediately following list."""
+    lines = iter(description.splitlines())
+    for line in lines:
+        if line.strip().upper().startswith("FILES:"):
+            text = [line.split(":", 1)[1]]
+            for following in lines:
+                if not following.strip().startswith(("- ", "* ")):
+                    break
+                text.append(following)
+            return path_tokens("\n".join(text))
+    return []
+
+
+def id_order(tid: str) -> tuple:
+    """Order dotted or hyphenated ticket ids with numeric parts sorted numerically."""
+    return tuple((0, int(p)) if p.isdigit() else (1, p) for p in re.split(r"[.-]", tid))
+
+
+def shared_failure_fix(
+    failing: Sequence[str],
+    changed: Collection[str],
+    candidates: Sequence[FixCandidate],
+    ready_order: Sequence[str],
+) -> str | None:
+    """Choose a ticket naming all failing files; ticket text is never used for I/O."""
+    files = list(dict.fromkeys(tid.split("::", 1)[0] for tid in failing))
+    if not files or any(file in changed for file in files):
+        return None
+    matches = [
+        c.id
+        for c in candidates
+        if set(files) <= set(path_tokens(c.test)) | set(files_paths(c.description))
+    ]
+    return min(
+        matches,
+        key=lambda tid: (0, ready_order.index(tid)) if tid in ready_order else (1, id_order(tid)),
+        default=None,
+    )
+
+
 def test_cmd(i, db, merge=False, *, scope: str = "full"):
     """Merge: the scope's command, else test_command, else the TEST: line.
 
@@ -251,9 +326,8 @@ def test_cmd(i, db, merge=False, *, scope: str = "full"):
             return scoped
         if C.repos[db].get("test_command"):
             return C.repos[db]["test_command"]
-    for line in (i.get("description") or "").splitlines():
-        if line.strip().upper().startswith("TEST:"):
-            return line.split(":", 1)[1].strip().strip("`")
+    if _test_line_entry(i) is not None:
+        return test_line(i)
     attempt = C.repos[db].get("attempt_test_command")
     if not merge and isinstance(attempt, str) and attempt:
         return attempt
@@ -434,6 +508,21 @@ def gate_test_ids(out: str) -> list[str]:
         ids.append(tid)
         if len(ids) == 10:
             break
+    return ids
+
+
+def finding_test_ids(why: str) -> list[str]:
+    """Read at most ten safe ids from the finding's first line, never its cut tail."""
+    line = next(iter(why.splitlines()), "")
+    match = re.search(r"Failing tests: (.*?)\. Reproduce with: ", line)
+    if not match:
+        return []
+    ids: list[str] = []
+    for tid in match.group(1).split(", "):
+        if not tid.startswith("-") and _ID_OK.fullmatch(tid):
+            ids.append(tid)
+            if len(ids) == 10:
+                break
     return ids
 
 
