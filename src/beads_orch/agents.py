@@ -119,9 +119,10 @@ def gate_setup_sentence(setup):
     if not setup:
         return ""
     return (
-        f"The repo's gate setup is `{setup}`. Run the `TEST:` line and every other test "
-        f"command after it in the same shell, exactly as the dispatcher does "
-        f"(`{setup} && <command>`)."
+        f"The repo's gate setup is `{setup}`. A bare `python -m pytest` already imports this "
+        f"checkout's `src`; run a command after the setup in the same shell "
+        f"(`{setup} && <command>`) when it needs the tools the setup provides, such as "
+        f"pytest-xdist for `-n auto`."
     )
 
 

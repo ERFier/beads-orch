@@ -561,6 +561,7 @@ def test_work_prompts_name_the_repos_gate_setup_only_when_configured(tmp_path, n
     C.repos["csaf-toolkit"]["gate_setup"] = ""
     without = render({"prompt": name}, "csaf-toolkit", TICKET="x-1", RESULT_PATH=RESULT_PATH)
     assert f"The repo's gate setup is `{setup}`." in with_setup
-    assert "in the same shell, exactly as the dispatcher does" in with_setup
+    assert "A bare `python -m pytest` already imports this checkout's `src`" in with_setup
+    assert "when it needs the tools the setup provides" in with_setup
     assert "gate setup" not in without
     assert "$GATE_SETUP" not in with_setup + without
