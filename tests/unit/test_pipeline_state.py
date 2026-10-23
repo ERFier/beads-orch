@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import config, hooks, pipeline
+from beads_orch import config, gitops, hooks, pipeline
 from beads_orch.config import C, ConfigError
 
 NOW = datetime(2026, 10, 19, 12, 0, tzinfo=UTC)
@@ -944,7 +944,9 @@ def test_change_candidates_reads_the_candidates_line_at_the_record_commit(
             return SimpleNamespace(returncode=1, stdout="")
         return SimpleNamespace(returncode=0, stdout=shown)
 
-    monkeypatch.setattr(pipeline, "git", git)
+    monkeypatch.setattr(gitops, "git", git)
+    monkeypatch.setattr(gitops, "repo_path", lambda db: "/nowhere")
+    monkeypatch.setattr(gitops, "log", env.logs.append)
     key = "sys:openspec/changes/chg"
     e = {"name": "chg", "proposed": [], "change": key}
     assert pipeline.change_candidates({"specs": {key: rec}}, "sys", e) == want
@@ -963,7 +965,8 @@ def test_change_candidates_refuses_unsafe_folders_and_git_errors(env, monkeypatc
     def git(*a, **k):
         raise OSError("no git")
 
-    monkeypatch.setattr(pipeline, "git", git)
+    monkeypatch.setattr(gitops, "git", git)
+    monkeypatch.setattr(gitops, "repo_path", lambda db: "/nowhere")
     e = {"name": None, "change": "sys:f"}
     assert pipeline.change_candidates({"specs": {"sys:f": rec}}, "sys", e) == []
 

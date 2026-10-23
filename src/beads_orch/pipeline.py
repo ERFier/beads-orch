@@ -29,9 +29,13 @@ from .config import PIPELINE_DEFAULTS, C, Config, ConfigError, all_dbs, base_of,
 from .flow import check_change_name, one_line
 from .gitops import (
     _ID_OK,
+    CANDIDATES_LINE_RE,  # noqa: F401 - re-exported
+    CANDIDATES_MAX,  # noqa: F401 - re-exported
+    change_candidates,
     create_tag,
     merge_into,
     movable,
+    parse_candidates_line,  # noqa: F401 - re-exported
     ref_dir,
     release_gate,
     release_movable,
@@ -1051,31 +1055,6 @@ def hold_text(
     return text
 
 
-CANDIDATES_LINE_RE = re.compile(r"^Candidates:[ \t]*(?P<ids>[^\n]+)$", re.MULTILINE)
-CANDIDATES_MAX = 50
-
-
-def parse_candidates_line(text: str) -> tuple[list[str], list[str]]:
-    """Return `(ids, dropped)` from the first `Candidates:` line of a hand-written proposal.
-
-    Only that line is read, never free text. An id is kept when it fullmatches `_ID_OK`, does
-    not start with `-`, is not a duplicate and fits into `CANDIDATES_MAX`.
-    """
-    m = CANDIDATES_LINE_RE.search(text)
-    if m is None:
-        return [], []
-    ids: list[str] = []
-    dropped: list[str] = []
-    for part in re.split(r"[,\s]+", m.group("ids")):
-        if not part or part in ids:
-            continue
-        if _ID_OK.fullmatch(part) and not part.startswith("-") and len(ids) < CANDIDATES_MAX:
-            ids.append(part)
-        else:
-            dropped.append(part[:80])
-    return ids, dropped
-
-
 # ---------------------------------------------------------------- human: and close-candidates
 
 
@@ -1104,41 +1083,6 @@ def _human(ctx: StepContext) -> Outcome:
     if isinstance(i, dict) and i and i.get("status") != "closed":
         return Outcome("wait", f"waiting for {tid}")
     return Outcome("done", f"{tid} closed")
-
-
-def _hand_written(db: str, e: dict, rec: dict) -> list[str]:
-    """Ids of the `Candidates:` line of the proposal at the record's base commit."""
-    commit, key = rec.get("commit"), e["change"]
-    if not (isinstance(commit, str) and _COMMIT_RE.fullmatch(commit) and isinstance(key, str)):
-        return []
-    folder = key.split(":", 1)[-1]
-    if folder.startswith(("/", "-")) or ".." in folder.split("/"):
-        return []
-    names = ("spec.md",) if rec.get("format") == "speckit" else ("proposal.md",)
-    for name in names:
-        try:
-            r = git("show", f"{commit}:{folder}/{name}", cwd=repo_path(db), check=False)
-        except OSError:
-            continue
-        if r.returncode == 0:
-            ids, dropped = parse_candidates_line(r.stdout or "")
-            if dropped:
-                shown = one_line(clean(", ".join(dropped)), 200)
-                log(f"pipeline {db}: close-candidates: dropped from the Candidates line: {shown}")
-            return ids
-    return []
-
-
-def change_candidates(s, db: str, entry: dict) -> list[str]:
-    """The candidate ids a finished change covers (ADR-0026 Decision 10); never free text."""
-    name = entry.get("name")
-    if name:
-        for p in reversed(entry.get("proposed") or []):
-            if isinstance(p, dict) and p.get("change") == name:
-                return [x for x in p.get("candidates", []) if _id_or_none(x)]
-    specs = s.get("specs") if isinstance(s, dict) else None
-    rec = specs.get(entry.get("change")) if isinstance(specs, dict) else None
-    return _hand_written(db, entry, rec) if isinstance(rec, dict) else []
 
 
 def _close_candidates(ctx: StepContext) -> Outcome:

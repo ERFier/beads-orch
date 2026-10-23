@@ -266,6 +266,8 @@ def test_req181_budget_table(run, tmp_path):
         "change": "a.1",
         "gate_s": 460.0,
         "added_s": 60.0,
+        "noise_s": None,
+        "est_s": 9.2,
         "added_tests": 100,
         "added_e2e": 20,
     }
@@ -280,14 +282,59 @@ def test_req181_budget_table(run, tmp_path):
     lines = out.splitlines()
     i = next(i for i, ln in enumerate(lines) if ln.startswith("change") and "gate_s" in ln)
     assert lines[i - 1] == ""
-    assert lines[i].split() == ["change", "gate_s", "added_s", "added_tests", "added_e2e"]
-    assert lines[i + 2].split() == ["a", "460.0", "+60.0", "+100", "+20"]
-    assert any(ln.split() == ["b", "-", "-", "-", "-"] for ln in lines)
+    assert lines[i].split() == [
+        "change",
+        "gate_s",
+        "added_s",
+        "noise_s",
+        "est_s",
+        "added_tests",
+        "added_e2e",
+    ]
+    assert lines[i + 2].split() == ["a", "460.0", "+60.0", "-", "+9.2", "+100", "+20"]
+    assert any(ln.split() == ["b", "-", "-", "-", "-", "-", "-"] for ln in lines)
     assert "\x1b" not in out and "\u202e" not in out and 'HYPERLINK("http://x")?' in out
     with open(tmp_path / "metrics-budget.csv", encoding="utf-8", newline="") as f:
         csv_rows = list(csv.reader(f))
-    assert csv_rows[0] == ["change", "gate_s", "added_s", "added_tests", "added_e2e"]
+    assert csv_rows[0] == [
+        "change",
+        "gate_s",
+        "added_s",
+        "noise_s",
+        "est_s",
+        "added_tests",
+        "added_e2e",
+    ]
     by = {r[0]: r[1:] for r in csv_rows[1:]}
-    assert [float(x) for x in by["a"]] == [460, 60, 100, 20]
-    assert by["b"] == ["", "", "", ""]
+    assert by["a"] == ["460", "60", "", "9.2", "100", "20"]
+    assert by["b"] == ["", "", "", "", "", ""]
     assert float(by["'" + evil][1]) == -65
+
+    def summary(count, group_count):
+        return {"count": count, "groups": [["tests/unit", 10.0, group_count]]}
+
+    earlier = [
+        gt(f"2026-10-{day:02d}T12:00:00+00:00", 1 + (day - 1) * 100.05, 1, 0, f"p.{day}")
+        for day in range(1, 4)
+    ]
+    reference = gt("2026-10-04T12:00:00+00:00", 10, 11, 0, "ref.1") | {"tests": summary(11, 11)}
+    estimated = gt("2026-10-05T12:00:00+00:00", 32, 10, 0, "est.1") | {"tests": summary(10, 10)}
+    est_csv = tmp_path / "estimate"
+    est_out = run([*earlier, reference, estimated], csv=est_csv)
+    assert any(
+        ln.split() == ["est", "32.0", "+22.0", "148.3", "-3.2", "-1", "+0"]
+        for ln in est_out.splitlines()
+    ), est_out
+    with open(est_csv / "metrics-budget.csv", encoding="utf-8", newline="") as f:
+        est_rows = list(csv.reader(f))
+    assert est_rows[0] == [
+        "change",
+        "gate_s",
+        "added_s",
+        "noise_s",
+        "est_s",
+        "added_tests",
+        "added_e2e",
+    ]
+    est_by_change = {row[0]: row[1:] for row in est_rows[1:]}
+    assert est_by_change["est"] == ["32", "22", "148.3", "-3.2", "-1", "0"]
