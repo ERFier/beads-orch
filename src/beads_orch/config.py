@@ -15,8 +15,8 @@ from collections.abc import Callable
 from importlib import resources
 from pathlib import Path
 
-from .util import log
 from . import secrets
+from .util import log
 
 CONFIG_NAME = "orch.toml"
 DEFAULT_GATE_SHELL: list[str] = ["bash", "-lc"]

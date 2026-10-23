@@ -209,7 +209,7 @@ def test_req196_config_load_keeps_secret_references_without_reading_them(
 @pytest.mark.parametrize(
     ("body", "key"),
     [
-        ('[notify]\nntfy_url = 5\n', r"\[notify\] ntfy_url"),
+        ("[notify]\nntfy_url = 5\n", r"\[notify\] ntfy_url"),
         (
             '[notify]\nntfy_url = { secret = "ntfy-url", value = "x" }\n',
             r"\[notify\] ntfy_url",
@@ -226,8 +226,8 @@ def test_req196_config_load_keeps_secret_references_without_reading_them(
             r"\[notify\] ntfy_url",
         ),
         ('[notify]\nntfy_title = { secret = "x" }\n', r"\[notify\] ntfy_title"),
-        ('notify = 1\n', r"\[notify\]"),
-        ('[secrets]\nother = 1\n', r"\[secrets\] other"),
+        ("notify = 1\n", r"\[notify\]"),
+        ("[secrets]\nother = 1\n", r"\[secrets\] other"),
         ('[secrets]\nkeyring_service = "A B"\n', r"\[secrets\] keyring_service"),
     ],
 )
@@ -257,6 +257,41 @@ def test_req197_config_load_does_not_echo_secret_value(tmp_path):
 def test_config_keyring_service_defaults_or_uses_configured_value(tmp_path, body, service):
     cfg = Config().load(tools_cfg(tmp_path, body))
     assert cfg.keyring_service == service
+
+
+def test_req196_reload_switches_secret_env_reference(tmp_path):
+    from beads_orch import secrets
+
+    C.__init__()
+    p = tools_cfg(tmp_path, '\n[notify]\nntfy_token = { secret = "token", env = "A_TOKEN" }\n')
+    C.load(p)
+    env = {"A_TOKEN": "a", "B_TOKEN": "b"}
+    assert secrets.child_env_drop(env) == {"A_TOKEN"}
+
+    old = os.stat(p).st_mtime_ns
+    p.write_text(p.read_text(encoding="utf-8").replace("A_TOKEN", "B_TOKEN"), encoding="utf-8")
+    os.utime(p, ns=(old + 10**9, old + 10**9))
+    C.reload_if_changed()
+
+    assert secrets.child_env_drop(env) == {"B_TOKEN"}
+
+
+def test_req197_failed_secret_reload_keeps_old_reference_and_hides_bad_name(tmp_path, capsys):
+    from beads_orch import secrets
+
+    C.__init__()
+    p = tools_cfg(tmp_path, '\n[notify]\nntfy_token = { secret = "token", env = "A_TOKEN" }\n')
+    C.load(p)
+    old = os.stat(p).st_mtime_ns
+    p.write_text(p.read_text(encoding="utf-8").replace('"A_TOKEN"', '"s3cr3t"'), encoding="utf-8")
+    os.utime(p, ns=(old + 10**9, old + 10**9))
+
+    C.reload_if_changed()
+
+    output = capsys.readouterr().out
+    assert "config reload failed:" in output
+    assert "s3cr3t" not in output
+    assert secrets.child_env_drop({"A_TOKEN": "a", "s3cr3t": "bad"}) == {"A_TOKEN"}
 
 
 @pytest.mark.parametrize(
