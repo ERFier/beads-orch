@@ -172,8 +172,10 @@ Nothing to migrate:
 | --- | --- | --- | --- |
 | Tests collected | 5016 | 5121 | +105 |
 | Passed / skipped | 5006 / 10 | 5111 / 10 | +105 / 0 |
-| `not serial` part | 4983 passed, 9 skipped, 500.81 s | 5088 passed, 9 skipped, 510.76 s | +9.95 s |
-| `serial` part | 23 passed, 1 skipped, 53.77 s | 23 passed, 1 skipped, 63.61 s | +9.84 s |
-| Full gate (pytest time) | 554.6 s | 574.4 s | +19.8 s |
+| `not serial` part (Ruff check, format check and pytest, elapsed wall) | 4983 passed, 9 skipped, 503.4 s | 5088 passed, 9 skipped, 535.7 s | +32.3 s |
+| `serial` part (elapsed wall) | 23 passed, 1 skipped, 53.8 s | 23 passed, 1 skipped, 57.3 s | +3.5 s |
+| Full gate (elapsed wall of both parts) | 557.3 s | 593.0 s | +35.7 s |
 
-The added 19.8 s stays within this repo's `test_budget_s = 30` (`test_budget_e2e = 5`). The serial part has no new test, so its +9.84 s is machine noise; the added time of the change itself is therefore at most the +9.95 s of the `not serial` part. The slowest tests of the "after" run are all older e2e flow tests (`test_full_flow_from_system_plan_to_merged_work` 41.9 s, `test_plan_integrity_end_to_end` 39.3 s, `test_req99_d_…` 34.0 s); none is new, so no new test is named as an overrun. `orch metrics --tests` is the authority once the change is merged (it had no run journal in this worktree). No `xfail` marker or other reference to a `beads-orch-5x0p` ticket remains under `tests`.
+Method: each part of the `TEST:` command was timed with `date +%s%N` around the whole shell command (Ruff and process start included), the before part on the `git archive` copy of dfdcdf4, the after part on this change's integration branch (HEAD 565b71b), one after the other on the same machine. The earlier numbers (pytest summary times only) are replaced by these. A first "after" serial run took 140.0 s because of a load spike on the machine; the serial part has no new test and a rerun took 57.3 s, which is the figure above.
+
+The added 35.7 s is over this repo's `test_budget_s = 30` by 5.7 s (`test_budget_e2e = 5`). The overrun is in the `not serial` part (+32.3 s for 105 new tests); the serial part adds nothing but noise. The slowest tests of the "after" run are all older e2e flow tests (`test_full_flow_from_system_plan_to_merged_work` 41.9 s, `test_plan_integrity_end_to_end` 39.3 s, `test_req99_d_…` 34.0 s); none is new, so the overrun is spread over the new tests and no single new test is named. Run-to-run noise of the `not serial` part on this machine is about 10 s (500.7 s and 506.4 s in two back-to-back before runs). `orch metrics --tests` is the authority once the change is merged (it had no run journal in this worktree). No `xfail` marker or other reference to a `beads-orch-5x0p` ticket remains under `tests`.
