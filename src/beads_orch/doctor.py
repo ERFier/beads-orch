@@ -34,7 +34,7 @@ from .config import (
     role_tools,
     tool_strategy,
 )
-from .hooks import STRATEGIES
+from .hooks import BUILTIN_STEP_KINDS, STRATEGIES
 from .util import direct_url_editable, git, own_group, program_path, sh
 
 STATUSES = ("ok", "warn", "fail")
@@ -769,6 +769,30 @@ def _config(ctx: Context) -> list[Result]:
     return [Result("ok", str(ctx.cfg.path))]
 
 
+def _pipeline_steps(ctx: Context) -> list[Result]:
+    """Warn about configured pipeline steps that do not resolve to built-in kinds."""
+    cfg = ctx.cfg
+    table = cfg.pipelines.get(ctx.item) if cfg is not None and ctx.item is not None else None
+    if table is None:
+        return [Result("ok", "no change pipeline")]
+    unknown = [
+        step
+        for step in table["steps"]
+        if step not in BUILTIN_STEP_KINDS
+        and not (":" in step and step.split(":", 1)[0] + ":" in BUILTIN_STEP_KINDS)
+    ]
+    if not unknown:
+        return [Result("ok", "all pipeline steps resolve to built-in kinds")]
+    return [
+        Result(
+            "warn",
+            f"pipeline step {step!r} is not a built-in step kind (plugins are checked when orch run loads plugins)",
+            "check the step name or load its plugin when running orch",
+        )
+        for step in unknown
+    ]
+
+
 def _git(ctx: Context) -> list[Result]:
     try:
         code, out, err = _probe(["git", "--version"])
@@ -1038,6 +1062,12 @@ _BUILTINS: tuple[Check, ...] = (
     ),
     Check("gate-target", "repo", _gate_target, doc="A repo's gate target has journal data."),
     Check("test-budget", "repo", _test_budget, doc="A repo's test budget can be measured."),
+    Check(
+        "pipeline-steps",
+        "repo",
+        _pipeline_steps,
+        doc="Configured pipeline steps resolve to built-in step kinds.",
+    ),
     Check("tool", "tool", _tool, doc="Each tool is on PATH, with its version and login."),
     Check(
         "live",

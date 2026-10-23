@@ -629,7 +629,7 @@ Every message stops each `orch` command with exit 2; on reload the old configura
 | with a `propose` step: `propose_role` is not a `[roles.*]` of kind `work` with the repo's level | `<w> propose_role <r!r> must name a [roles.*] with kind = "work" and level <l!r>` |
 | `timeout_s` not an integer >= 1 (a bool is not) | `<w> timeout_s must be an integer >= 1, got <v!r>` |
 
-**Plugin step names.** The configuration loads before plugins do, so loading accepts every well-formed step name. `orch run` checks right after loading plugins that every step has a built-in or plugin step kind; an unknown one prints `orch run: [repos.<db>.pipeline] steps: unknown step <name!r> (no built-in or plugin step kind)` and exits 2 before anything is written. A reload with an unknown step keeps the old configuration (`config reload failed: …`). `orch doctor` loads no plugins and does not check step kinds.
+**Plugin step names.** The configuration loads before plugins do, so loading accepts every well-formed step name. `orch run` checks right after loading plugins that every step has a built-in or plugin step kind; an unknown one prints `orch run: [repos.<db>.pipeline] steps: unknown step <name!r> (no built-in or plugin step kind)` and exits 2 before anything is written. A reload with an unknown step keeps the old configuration (`config reload failed: …`). `orch doctor` loads no plugins and warns about pipeline steps that do not resolve to a built-in step kind; plugin step names therefore appear as warnings.
 
 ### Placeholders
 
