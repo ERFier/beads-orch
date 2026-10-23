@@ -1303,9 +1303,7 @@ def _test_budget(db: str, tid: str, k: str, rec: dict) -> None:
         )
         budget_s = C.repos[db].get("test_budget_s")
         budget_e2e = C.repos[db].get("test_budget_e2e")
-        over = (
-            budget_s is not None and res["est_s"] is not None and res["est_s"] > budget_s
-        ) or (
+        over = (budget_s is not None and res["est_s"] is not None and res["est_s"] > budget_s) or (
             budget_e2e is not None
             and res["added_e2e"] is not None
             and res["added_e2e"] > budget_e2e
@@ -1313,7 +1311,8 @@ def _test_budget(db: str, tid: str, k: str, rec: dict) -> None:
         if not over:
             return
         note = (
-            f"Test budget exceeded: {est_s} s estimated gate time (budget {_fmt_budget(budget_s)}), "
+            f"Test budget exceeded: {est_s} s estimated gate time "
+            f"(budget {_fmt_budget(budget_s)}), "
             f"{added_e2e} e2e tests (budget {_fmt_budget(budget_e2e)}); "
             f"wall {added_s} s, noise {noise_s} s"
         )

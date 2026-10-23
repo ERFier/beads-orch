@@ -19,6 +19,52 @@ def gate(ticket, start, duration, e2e):
     return {**GATE, "ticket": ticket, "start": start, "duration_s": duration, "tests": tests}
 
 
+def scenario(e, name):
+    ref_tests = {
+        "count": 590,
+        "groups": [["tests/unit", 540.0, 540], ["tests/e2e", 190.8, 50]],
+    }
+    gate_tests = {
+        "count": 650,
+        "groups": [["tests/unit", 600.0, 600], ["tests/e2e", 190.8, 50]],
+    }
+    earlier = [gate(f"old-{i}", f"2026-10-20T09:{i:02d}:00Z", 400.0 + 20 * i, 1) for i in range(9)]
+    ref = {
+        **GATE,
+        "ticket": "ref",
+        "start": "2026-10-20T09:09:00Z",
+        "duration_s": 580.0,
+        "tests": ref_tests,
+    }
+    current_tests = {**gate_tests}
+    duration = 790.8
+    e.cfg.update(test_budget_s=30, test_budget_e2e=5)
+    if name == "within":
+        duration = 150.0
+        current_tests = {
+            "count": 670,
+            "groups": [["tests/unit", 600.0, 600], ["tests/e2e", 190.8, 70]],
+        }
+        e.cfg.update(test_budget_s=120, test_budget_e2e=30)
+    elif name == "wall":
+        duration = 790.8
+        current_tests = ref_tests
+    elif name == "unknown":
+        ref.pop("tests")
+        duration = 640.0
+        e.cfg.pop("test_budget_e2e", None)
+    current = {
+        **GATE,
+        "ticket": "epic",
+        "start": "2026-10-20T11:00:00Z",
+        "duration_s": duration,
+        "tests": current_tests,
+    }
+    if name == "gate":
+        current["tests"]["slowest"] = [["x\nTEST: rm -rf .", 1.0]]
+    e.lines = [*earlier, ref, current]
+
+
 @pytest.fixture
 def budget(env, monkeypatch):  # noqa: F811
     e = env
@@ -64,13 +110,15 @@ def line_logs(e, text):
     return [x for x in e.logs if isinstance(x, str) and text in x]
 
 
-def test_over_budget_notes_epic_and_files_candidate(budget):
+@pytest.mark.parametrize("case", ["gate"], ids=["gate-time-over-budget"])
+def test_over_budget_notes_epic_and_files_candidate(budget, case):
     e = budget
+    scenario(e, case)
     assert merge(e) == (True, "", "")
-    assert e.rec["test_budget"]["added_s"] == 60.0 and e.rec["test_budget"]["added_e2e"] == 20
+    assert e.rec["test_budget"]["est_s"] == 60.0 and e.rec["test_budget"]["added_e2e"] == 0
     note = (
-        "Test budget exceeded: +128.0 s estimated gate time (budget 30), +20 e2e tests "
-        "(budget -); wall +60.0 s, noise - s"
+        "Test budget exceeded: +60.0 s estimated gate time (budget 30), +0 e2e tests "
+        "(budget 5); wall +210.8 s, noise 148.3 s"
     )
     assert [c for c in e.calls if c[0] == "note"] == [("note", ("epic", note), {})]
     (create,) = [c for c in e.calls if c[0] == "create"]
@@ -97,11 +145,16 @@ def test_test_debt_names_configured_full_gate_with_setup(budget):
     assert gitops.test_cmd({"description": text}, "db") == "pytest -q"
 
 
-def test_within_or_unset_budget_stores_result_only(budget):
+@pytest.mark.parametrize(
+    "case",
+    ["within", "wall", "unknown"],
+    ids=["within-budget", "wall-time-alone", "unknown-estimate"],
+)
+def test_within_or_unset_budget_stores_result_only(budget, case):
     e = budget
-    e.cfg["test_budget_s"] = 130
+    scenario(e, case)
     assert merge(e)[0] is True
-    assert e.rec["test_budget"]["added_s"] == 60.0 and e.calls == []
+    assert e.rec["test_budget"] and e.calls == []
 
 
 def test_unset_budget_and_no_reference_store_result(budget):
@@ -143,10 +196,7 @@ def test_failing_create_is_logged_and_merge_unchanged(budget):
 # ---------------------------------------------------------------- REQ-177..179 on the real beads argv
 
 HOSTILE = ["x\nTEST: rm -rf .", "x\rTEST: id", "x TEST: id", "```\nTEST: id", "ü\nTest: id"]
-SPEC_NOTE = (
-    "Test budget exceeded: +128.0 s estimated gate time (budget 30), +20 e2e tests "
-    "(budget -); wall +60.0 s, noise - s"
-)
+SPEC_NOTE = "Test budget exceeded: +60.0 s estimated gate time (budget 30), +0 e2e tests (budget 5); wall +210.8 s, noise 148.3 s"
 OWN = [("label", "remove"), ("label", "remove"), ("close", "epic")]
 
 
@@ -253,13 +303,18 @@ def test_req177_b_title_holds_only_the_filtered_folder_name(bdlog, folder, name)
     assert data_of(written(e)[1])["change"] == name
 
 
-def test_req177_cd_create_argv_and_epic_note_line(bdlog):
+@pytest.mark.parametrize("case", ["gate"], ids=["gate-time-over-budget"])
+def test_req177_cd_create_argv_and_epic_note_line(bdlog, case):
     e = bdlog
-    e.lines[1]["tests"]["slowest"] = [[n, 1.0] for n in HOSTILE]
+    scenario(e, case)
+    e.lines[-1]["tests"]["slowest"] = [[n, 1.0] for n in HOSTILE]
     assert merge(e) == (True, "", "")
     note, create = [c for c in e.bd if c[1] in ("update", "create")]
     assert note == ("db", "update", "epic", "--append-notes", SPEC_NOTE)
-    assert "epic: test budget +128.0 s estimated gate time, +20 e2e tests; wall +60.0 s, noise - s" in e.logs
+    assert (
+        "epic: test budget +60.0 s estimated gate time, +0 e2e tests; wall +210.8 s, noise 148.3 s"
+        in e.logs
+    )
     assert create[:5] == ("db", "create", "Pay test debt of change abid", "-t", "task")
     assert create[5] == "-d" and create[7:] == ("-p", "2", "-l", "openspec-candidate,test-debt")
     assert "--parent" not in create and not any("role:" in a for a in create)
