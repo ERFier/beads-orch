@@ -150,3 +150,27 @@ def test_orch_commands_still_require_free_text(monkeypatch, capsys, sub, flag):
         cli.main(args)
     assert e.value.code == 2
     assert flag in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("bad", ['"a"', "1", '["a", 2]'])
+def test_req17_h_depends_on(tmp_path, monkeypatch, capsys, bad):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("ORCH_AGENT_CONFIG", "unused")
+    monkeypatch.setattr(agentcli, "result_target", lambda cwd, *a: tmp_path / ".orch-result.json")
+
+    def run(text):
+        data = text.encode()
+        monkeypatch.setattr(
+            sys, "stdin", SimpleNamespace(isatty=lambda: False, buffer=io.BytesIO(data))
+        )
+        agentcli.main(["result"])
+
+    target = tmp_path / ".orch-result.json"
+    run('{"status":"done","depends_on":["a","b"]}')
+    assert json.loads(target.read_text()) == {"status": "done", "depends_on": ["a", "b"]}
+    target.write_bytes(b"previous")
+    with pytest.raises(SystemExit) as e:
+        run('{"status":"done","depends_on":' + bad + "}")
+    assert e.value.code == 2
+    assert '"depends_on" must be a list of strings' in capsys.readouterr().err
+    assert target.read_bytes() == b"previous"

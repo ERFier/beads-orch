@@ -247,6 +247,7 @@ The agent answers with `.orch-result.json` in its working directory. Known field
 - `summary`, `origin`, `created`, `findings`, `defects`, `new_mitigations`, `new_threats`, `requirements`
 - for answerers: `option`, `answer`, `general`, `escalate`, `reason`
 - for planners with spec input: `spec_tasks_covered`, `spec_tasks_skipped`, `spec_tasks_withdrawn` (delta plans)
+- for replans: `depends_on`, a list of ticket ids of the same change that the replanned ticket waits for (each id is validated; a rejected one is logged and skipped; `orch-agent result` accepts only a list of strings)
 
 Anything else is ignored. A missing or unparsable file counts as a failed run.
 
