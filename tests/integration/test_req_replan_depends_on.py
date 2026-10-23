@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 
 import pytest
@@ -129,7 +130,7 @@ def test_result_without_the_field_changes_nothing(env):
     assert writes(ws) == []
 
 
-@pytest.mark.parametrize("value", ["a", 1, {"a": 1}])
+@pytest.mark.parametrize("value", ["a", 1, {"a": 1}, {"id": "x"}])
 def test_non_list_value_is_ignored_with_one_line(env, value):
     ws = env
     tid = _create(ws, "Work", "-l", "change:x")
@@ -148,3 +149,58 @@ def test_only_the_first_20_ids_are_checked(env):
     assert acc == []
     assert sum("rejected: more than 20 ids" in x for x in ws.logs) == 5
     assert sum("rejected: show failed" in x for x in ws.logs) == 20
+
+
+def test_req38_f_option_like_and_mixed_entries_never_reach_bd(env):
+    ws = env
+    tid = _create(ws, "Work", "-l", "change:x")
+    ws.bdlog.unlink(missing_ok=True)
+    value = ["--help", "a b", 7]
+    acc, st = replan(ws, tid, {"depends_on": value})
+    assert acc == [] and st["history"] == []
+    assert sum("depends_on entry" in x and "not a ticket id" in x for x in ws.logs) == 3
+    assert writes(ws) == []
+    argv = [a for row in map(json.loads, ws.bdlog.read_text().splitlines()) for a in row["argv"]]
+    assert not {"--help", "a b", 7} & set(argv)
+
+
+@pytest.mark.parametrize("kind", ["plan", "work"])
+def test_req38_h_other_kinds_ignore_depends_on(env, monkeypatch, kind):
+    ws = env
+    other = _create(ws, "Other", "-l", "change:x")
+    tid = _create(ws, "Work", "-l", "change:x")
+    ws.bdlog.unlink(missing_ok=True)
+    res = {"status": "done", "created": [], "depends_on": [other], "summary": "s"}
+    meta = {"kind": "ok", "tool": "fake"}
+    monkeypatch.setattr(kinds, "_select_tool", lambda *a: "fake")
+    ran = []
+
+    def run_agent(*a, **k):
+        ran.append(a)
+        return True, dict(res), dict(meta)
+
+    monkeypatch.setattr(kinds, "run_agent", run_agent)
+    monkeypatch.setattr(kinds, "render", lambda *a, **k: "")
+    monkeypatch.setattr(kinds, "refresh_snapshot", lambda *a: None)
+    monkeypatch.setattr(kinds, "ticket_context", lambda *a, **k: "")
+    monkeypatch.setattr(kinds, "q_open_for", lambda *a: False)
+    monkeypatch.setattr(kinds, "handle_unavailable", lambda *a, **k: False)
+    monkeypatch.setattr(kinds, "save_state", lambda *a: None)
+    monkeypatch.setattr(kinds, "specs", specs)
+    s = {"tickets": {}, "index": {}, "paused": {}}
+    i = ws.bd(DB, "show", tid)[0]
+    if kind == "plan":
+        kinds._process_meta(DB, i, "plan", {"kind": "plan"}, s, "plan")
+        assert f"{tid}: plan done, created []" in ws.logs
+    else:
+        monkeypatch.setattr(kinds, "ticket_worktree", lambda *a: (str(ws.sys), "b"))
+        monkeypatch.setattr(kinds, "ticket_base", lambda *a: "main")
+        monkeypatch.setattr(kinds, "sync_with_base", lambda *a, **k: True)
+        monkeypatch.setattr(kinds, "reference_dirs", lambda *a: [])
+        monkeypatch.setattr(kinds, "commit_all", lambda *a, **k: None)
+        monkeypatch.setattr(kinds, "run_gate", lambda *a, **k: (False, ""), raising=False)
+        with contextlib.suppress(Exception):  # only the dep and log lines matter after the run
+            kinds.process_work(DB, i, "w", {"kind": "work"}, s)
+    assert len(ran) == 1
+    assert dep_adds(ws) == []
+    assert not any("depends_on" in x for x in ws.logs)
