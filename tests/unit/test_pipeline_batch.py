@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import subprocess
 from types import SimpleNamespace
 
 import pytest
@@ -220,3 +221,29 @@ def test_req156_g_live_ignores_display_blockers_and_closed_candidates_dependenci
     env.issues["b-1"] = {"status": "closed"}
     assert pipeline.next_batch(s, "sys", live=True) == ("first", [])
     assert ("sys", "b-2") not in env.calls and ("sys", "agent-1") not in env.calls
+
+
+@pytest.mark.parametrize("exc", [OSError("x"), subprocess.SubprocessError("x"), ValueError("x")])
+def test_propose_waits_when_next_batch_cannot_check_eligibility(monkeypatch, exc):
+    e = {"batch": None, "proposal": None}
+    ctx = pipeline.StepContext(
+        db="sys",
+        step="propose",
+        arg="",
+        index=0,
+        entry=e,
+        data={},
+        cfg={},
+        s={},
+        now=None,
+    )
+
+    def failed_check(*args, **kwargs):
+        raise exc
+
+    monkeypatch.setattr(pipeline, "next_batch", failed_check)
+    out = pipeline._propose(ctx)
+
+    assert out.state == "wait"
+    assert out.message == f"waiting for batch eligibility check ({type(exc).__name__})"
+    assert e["batch"] is None and e["proposal"] is None
