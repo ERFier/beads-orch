@@ -15,6 +15,8 @@ _GATE_START = "2026-10-20T12:00:00+00:00"
 _RESULT = {
     "gate_s": 460.0,
     "added_s": 60.0,
+    "noise_s": None,
+    "est_s": 9.2,
     "added_tests": 100,
     "added_e2e": 20,
     "gate_ticket": "change",
@@ -22,7 +24,7 @@ _RESULT = {
     "ref_ticket": "other",
     "ref_start": _REF_START,
 }
-_NO_COUNTS = _RESULT | {"added_tests": None, "added_e2e": None}
+_NO_COUNTS = _RESULT | {"est_s": None, "added_tests": None, "added_e2e": None}
 
 
 def _budget_line(ticket="change", **fields):
@@ -42,6 +44,10 @@ def _budget_line(ticket="change", **fields):
     } | fields
 
 
+def _started(line, hour, minute=0):
+    return line | {"start": f"2026-10-20T{hour:02d}:{minute:02d}:00+00:00"}
+
+
 @pytest.mark.parametrize(
     ("lines", "expected"),
     [
@@ -58,12 +64,12 @@ def _budget_line(ticket="change", **fields):
         pytest.param([], None, id="empty-journal"),
         pytest.param(
             [_budget_line("other"), _budget_line(tests={"count": 4100, "groups": []})],
-            _RESULT | {"added_e2e": -980},
+            _RESULT | {"est_s": None, "added_e2e": -980},
             id="missing-gate-group",
         ),
         pytest.param(
             [_budget_line("other", tests={"count": 4000}), _budget_line()],
-            _RESULT | {"added_e2e": 1000},
+            _RESULT | {"est_s": 460.0, "added_e2e": 1000},
             id="missing-reference-group",
         ),
         pytest.param(
@@ -104,6 +110,7 @@ def _budget_line(ticket="change", **fields):
                 "added_s": 160.0,
                 "added_tests": 0,
                 "added_e2e": 0,
+                "est_s": 0.0,
             },
             id="reference-in-file-order-even-after-gate",
         ),
@@ -134,7 +141,7 @@ def _budget_line(ticket="change", **fields):
         ),
         pytest.param(
             [_budget_line("other"), _budget_line(duration_s=0)],
-            _RESULT | {"gate_s": 0, "added_s": -400},
+            _RESULT | {"gate_s": 0, "added_s": -400, "est_s": 0.0},
             id="zero-duration-and-negative-growth",
         ),
         pytest.param(
@@ -155,7 +162,7 @@ def _budget_line(ticket="change", **fields):
                     }
                 ),
             ],
-            _RESULT,
+            _RESULT | {"est_s": 12.9},
             id="first-well-formed-matching-group",
         ),
         pytest.param(
@@ -228,13 +235,160 @@ def _budget_line(ticket="change", **fields):
             for side in ("gate", "reference")
             for tests in (None, [], {}, {"count": True}, {"count": -1}, {"count": 1.5})
         ],
+        pytest.param(
+            [
+                *[
+                    _started(_budget_line(f"prior-{n}", duration_s=400 + n * 20), 1, n)
+                    for n in range(10)
+                ],
+                _budget_line(),
+            ],
+            _RESULT
+            | {
+                "noise_s": 148.3,
+                "added_s": -120,
+                "added_tests": 0,
+                "added_e2e": 0,
+                "est_s": 0.0,
+                "ref_ticket": "prior-9",
+                "ref_start": "2026-10-20T01:09:00+00:00",
+            },
+            id="noise-last-ten-prior-gates",
+        ),
+        pytest.param(
+            [
+                _started(_budget_line("prior", duration_s=400), 1),
+                _started(_budget_line("other", duration_s=420), 2),
+                _budget_line(),
+            ],
+            _RESULT | {"ref_start": "2026-10-20T02:00:00+00:00", "noise_s": None, "added_s": 40},
+            id="noise-under-minimum",
+        ),
+        pytest.param(
+            [
+                _started(_budget_line("eligible-a", duration_s=400), 1),
+                _started(_budget_line("eligible-b", duration_s=420), 2),
+                _started(_budget_line("other", duration_s=440), 3),
+                _started(_budget_line("change.1", duration_s=900), 11),
+                _started(_budget_line("failed", outcome="failed", duration_s=900), 10),
+                _started(_budget_line("integration", scope="integration", duration_s=900), 10, 10),
+                _started(_budget_line("elsewhere", repo="elsewhere", duration_s=900), 10, 20),
+                _budget_line(),
+            ],
+            _RESULT
+            | {
+                "noise_s": 59.3,
+                "added_s": 20,
+                "ref_start": "2026-10-20T03:00:00+00:00",
+            },
+            id="noise-excludes-change-failed-integration-and-other-repo",
+        ),
+        pytest.param(
+            [
+                _budget_line(
+                    "other",
+                    tests={
+                        "count": 2940,
+                        "groups": [["tests/e2e", 4000, 980], ["tests/unit", 1000, 1960]],
+                    },
+                ),
+                _budget_line(
+                    duration_s=500,
+                    tests={
+                        "count": 3000,
+                        "groups": [["tests/e2e", 4000, 1000], ["tests/unit", 1000, 2000]],
+                    },
+                ),
+            ],
+            _RESULT
+            | {
+                "gate_s": 500.0,
+                "added_s": 100.0,
+                "added_tests": 60,
+                "added_e2e": 20,
+                "est_s": 10.0,
+            },
+            id="estimate-weighted-group-rates",
+        ),
+        pytest.param(
+            [
+                _budget_line(
+                    "other",
+                    tests={
+                        "count": 100,
+                        "groups": [["tests/e2e", 40, 100], ["tests/old", 20, 10]],
+                    },
+                ),
+                _budget_line(
+                    tests={"count": 90, "groups": [["tests/e2e", 40, 90]]},
+                ),
+            ],
+            _RESULT | {"added_tests": -10, "added_e2e": -10, "est_s": -281.1},
+            id="negative-estimate-and-reference-only-group-rate",
+        ),
+        pytest.param(
+            [
+                _budget_line("other"),
+                _budget_line(tests={"count": 4100, "groups": [["tests/unit", 0, 5]]}),
+            ],
+            _RESULT | {"est_s": None, "added_e2e": -980},
+            id="estimate-with-zero-group-seconds",
+        ),
+        pytest.param(
+            [
+                _budget_line(
+                    "other",
+                    tests={"count": 4100, "groups": [["tests/unit", 2, 5]]},
+                ),
+                _budget_line(
+                    tests={
+                        "count": 4100,
+                        "groups": [
+                            ["tests/unit", 2, 5],
+                            ["tests/drop-zero", 1, 0],
+                            ["tests/drop-negative", 1, -1],
+                            ["tests/drop-bool", 1, True],
+                            ["tests/drop-string", 1, "3"],
+                            ["tests/drop-nan", float("nan"), 1],
+                            ["tests/drop-inf", float("inf"), 1],
+                            ["tests/drop-negative-seconds", -1, 1],
+                            ["tests/unit", 100, 500],
+                        ],
+                    }
+                ),
+            ],
+            _RESULT | {"est_s": 0.0, "added_e2e": 0, "added_tests": 0},
+            id="estimate-drops-malformed-entries-and-keeps-first-duplicate",
+        ),
+        pytest.param(
+            [
+                _budget_line("other", tests={"count": 4000, "groups": [["tests/e2e", 100, 980]]}),
+                _budget_line(tests={"count": 4100, "groups": 5}),
+            ],
+            _RESULT | {"est_s": None, "added_e2e": -980},
+            id="estimate-non-list-groups",
+        ),
     ],
 )
 def test_req180_test_budget(lines, expected):
     before = deepcopy(lines)
     tickets = {"change", "change.1"}
     pair = journal.budget_gates(lines, "r", tickets)
-    assert journal.test_budget(lines, "r", tickets, "tests/e2e") == expected
+    actual = journal.test_budget(lines, "r", tickets, "tests/e2e")
+    assert actual == expected
+    if actual is not None:
+        assert list(actual) == [
+            "gate_s",
+            "added_s",
+            "noise_s",
+            "est_s",
+            "added_tests",
+            "added_e2e",
+            "gate_ticket",
+            "gate_start",
+            "ref_ticket",
+            "ref_start",
+        ]
     if expected is None:
         assert pair is None
     else:

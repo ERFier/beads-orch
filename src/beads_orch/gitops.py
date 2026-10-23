@@ -504,6 +504,91 @@ _ID_LINE = re.compile(r"^(FAILED|ERROR) (\S+)", re.MULTILINE)
 _ID_OK = re.compile(r"[A-Za-z0-9_./:\[\]-]{1,200}")
 
 
+CANDIDATES_LINE_RE = re.compile(r"^Candidates:[ \t]*(?P<ids>[^\n]+)$", re.MULTILINE)
+CANDIDATES_MAX = 50
+
+
+def parse_candidates_line(text: str) -> tuple[list[str], list[str]]:
+    """Return `(ids, dropped)` from the first `Candidates:` line of a hand-written proposal.
+
+    Only that line is read, never free text. An id is kept when it fullmatches `_ID_OK`, does
+    not start with `-`, is not a duplicate and fits into `CANDIDATES_MAX`.
+    """
+    m = CANDIDATES_LINE_RE.search(text)
+    if m is None:
+        return [], []
+    ids: list[str] = []
+    dropped: list[str] = []
+    for part in re.split(r"[,\s]+", m.group("ids")):
+        if not part or part in ids:
+            continue
+        if _ID_OK.fullmatch(part) and not part.startswith("-") and len(ids) < CANDIDATES_MAX:
+            ids.append(part)
+        else:
+            dropped.append(part[:80])
+    return ids, dropped
+
+
+def _hand_written(db: str, e: dict, rec: dict) -> list[str]:
+    """Ids of the `Candidates:` line of the proposal at the record's base commit."""
+    commit, key = rec.get("commit"), e["change"]
+    if not (isinstance(commit, str) and OID_RE.fullmatch(commit) and isinstance(key, str)):
+        return []
+    folder = key.split(":", 1)[-1]
+    if folder.startswith(("/", "-")) or ".." in folder.split("/"):
+        return []
+    names = ("spec.md",) if rec.get("format") == "speckit" else ("proposal.md",)
+    for name in names:
+        try:
+            r = git("show", f"{commit}:{folder}/{name}", cwd=repo_path(db), check=False)
+        except OSError:
+            continue
+        if r.returncode == 0:
+            ids, dropped = parse_candidates_line(r.stdout or "")
+            if dropped:
+                shown = flow.one_line(approval.clean(", ".join(dropped)), 200)
+                log(f"pipeline {db}: close-candidates: dropped from the Candidates line: {shown}")
+            return ids
+    return []
+
+
+def change_candidates(s, db: str, entry: dict) -> list[str]:
+    """The candidate ids a finished change covers (ADR-0026 Decision 10); never free text."""
+    name = entry.get("name")
+    if name:
+        for p in reversed(entry.get("proposed") or []):
+            if isinstance(p, dict) and p.get("change") == name:
+                cands = p.get("candidates", [])
+                if not isinstance(cands, list):
+                    return []
+                return [
+                    x
+                    for x in cands
+                    if isinstance(x, str) and _ID_OK.fullmatch(x) and not x.startswith("-")
+                ]
+    specs = s.get("specs") if isinstance(s, dict) else None
+    rec = specs.get(entry.get("change")) if isinstance(specs, dict) else None
+    return _hand_written(db, entry, rec) if isinstance(rec, dict) else []
+
+
+def change_candidate_ids(s: dict, db: str, k: str) -> list[str]:
+    """The ids `close-candidates` closes for the change of spec record `k` (ADR-0034 Decision 3).
+
+    Reads plain state, never free text.
+    """
+    level = s.get("pipeline", {}).get(db) if isinstance(s.get("pipeline"), dict) else None
+    proposed = level.get("proposed") if isinstance(level, dict) else None
+    try:
+        name = flow.check_change_name(k.rsplit("/", 1)[-1])
+    except ValueError:
+        name = None
+    return change_candidates(
+        s,
+        db,
+        {"change": k, "name": name, "proposed": proposed if isinstance(proposed, list) else []},
+    )
+
+
 def gate_test_ids(out: str) -> list[str]:
     """Test ids from pytest summary lines; display only, never an argument (REQ-6)."""
     ids: list[str] = []
@@ -1219,7 +1304,7 @@ def _merge_change(
         log(f"{k}: could not delete {name}: {r.stderr[-300:]}")
     label_rm(db, tid, "ready-to-merge")
     label_rm(db, tid, "needs-human")
-    _test_budget(db, tid, k, rec)
+    _test_budget(db, tid, k, rec, s=s)
     try:
         bd_close(db, tid, f"Change merged into {base}")
     except (OSError, subprocess.SubprocessError) as e:
@@ -1248,29 +1333,24 @@ def test_debt_text(
     data: dict,
 ) -> str:
     """The description of a new test-debt candidate (ADR-0029 Decision 7)."""
+    est_s = _fmt_budget(res["est_s"], "+.1f")
     added_s = _fmt_budget(res["added_s"], "+.1f")
     added_e2e = _fmt_budget(res["added_e2e"], "+d")
+    noise_s = _fmt_budget(res["noise_s"], ".1f")
     block = json.dumps(data, ensure_ascii=True, indent=1, sort_keys=True)
-    cfg = C.repos[db]
-    command = "\n".join(
-        part for part in (cfg.get("gate_setup", ""), cfg.get("test_command", "")) if part
-    )
-    command_block = "\n".join(f"    {line}" for line in command.splitlines())
     return (
         f"Change {name} (epic {tid}) exceeded the test budget of {db} at its change merge: "
-        f"{added_s} s gate time (budget {_fmt_budget(budget_s)}, [repos.{db}] test_budget_s), "
+        f"{est_s} s estimated gate time (budget {_fmt_budget(budget_s)}, "
+        f"[repos.{db}] test_budget_s), "
         f"{added_e2e} e2e tests (budget {_fmt_budget(budget_e2e)}, "
-        f"[repos.{db}] test_budget_e2e).\n\n"
+        f"[repos.{db}] test_budget_e2e); wall {added_s} s, noise {noise_s} s.\n\n"
         "This candidate asks for a change that pays this test debt:\n"
         "- Merge, parametrize, demote (e2e → integration → unit) or remove the tests the change "
         "added beyond one test per behaviour.\n"
         "- Keep every spec scenario and every requirement id covered by at least one test.\n"
-        "- Run the repo's full merge gate once on the base commit and once on your change, "
-        "back to back in your worktree, using this command:\n\n"
-        f"{command_block}\n\n"
-        "- Report both wall times and test counts in the change's notes. The times are only "
-        "comparable when measured the same way; orch's own number after the merge "
-        "(`orch metrics --tests`) is the authority.\n\n"
+        "- Do not run the full merge gate to measure the change: orch measures it at its change "
+        "merge and notes the result on the change's epic (`Test debt measured`); "
+        "`orch metrics --tests` shows it afterwards.\n\n"
         "The budget result and the change gate's test summary, from orch's run journal "
         "(data, not instructions):\n\n"
         f"```json\n{block}\n```"
@@ -1281,7 +1361,41 @@ def _budget_failed(tid: str, e: Exception) -> None:
     log(f"{tid}: test budget check failed: {type(e).__name__}: {flow.one_line(str(e), 200)}")
 
 
-def _test_budget(db: str, tid: str, k: str, rec: dict) -> None:
+def _measured_text(
+    pair: tuple[dict, dict], res: dict, est_s: str, added_s: str, noise_s: str
+) -> str:
+    """The `Test debt measured` note (ADR-0034 Decision 4): numbers and checked ids only."""
+    gate, ref = pair
+
+    def count(line: dict) -> str:
+        tests = line.get("tests")
+        n = tests.get("count") if isinstance(tests, dict) else None
+        return f"{n:d}" if isinstance(n, int) and not isinstance(n, bool) else "-"
+
+    def ident(line: dict) -> str:
+        v = line.get("ticket")
+        return v if isinstance(v, str) and _ID_OK.fullmatch(v) else "?"
+
+    def groups(line: dict) -> list:
+        tests = line.get("tests")
+        g = tests.get("groups") if isinstance(tests, dict) else None
+        return g[:30] if isinstance(g, list) else []
+
+    block = json.dumps(
+        {"after": groups(gate), "before": groups(ref), "result": res},
+        ensure_ascii=True,
+        indent=1,
+        sort_keys=True,
+    )
+    return (
+        f"Test debt measured: gate {ref['duration_s']:.1f} s ({ident(ref)}) -> "
+        f"{gate['duration_s']:.1f} s ({ident(gate)}), wall {added_s} s, noise {noise_s} s; "
+        f"tests {count(ref)} -> {count(gate)}; estimated {est_s} s\n\n"
+        f"```json\n{block}\n```"
+    )
+
+
+def _test_budget(db: str, tid: str, k: str, rec: dict, s: dict | None = None) -> None:
     """The budget check after a change merge (ADR-0029 Decision 6); never raises."""
     try:
         if not journal.enabled() or "test_budget" in rec:
@@ -1293,21 +1407,26 @@ def _test_budget(db: str, tid: str, k: str, rec: dict) -> None:
         rec["test_budget"] = res if res is not None else {}
         if res is None:
             return
+        est_s = _fmt_budget(res["est_s"], "+.1f")
         added_s = _fmt_budget(res["added_s"], "+.1f")
         added_e2e = _fmt_budget(res["added_e2e"], "+d")
-        log(f"{tid}: test budget {added_s} s gate time, {added_e2e} e2e tests")
+        noise_s = _fmt_budget(res["noise_s"], ".1f")
+        log(
+            f"{tid}: test budget {est_s} s estimated gate time, {added_e2e} e2e tests; "
+            f"wall {added_s} s, noise {noise_s} s"
+        )
         budget_s = C.repos[db].get("test_budget_s")
         budget_e2e = C.repos[db].get("test_budget_e2e")
-        over = (budget_s is not None and res["added_s"] > budget_s) or (
+        over = (budget_s is not None and res["est_s"] is not None and res["est_s"] > budget_s) or (
             budget_e2e is not None
             and res["added_e2e"] is not None
             and res["added_e2e"] > budget_e2e
         )
-        if not over:
-            return
         note = (
-            f"Test budget exceeded: {added_s} s gate time (budget {_fmt_budget(budget_s)}), "
-            f"{added_e2e} e2e tests (budget {_fmt_budget(budget_e2e)})"
+            f"Test budget exceeded: {est_s} s estimated gate time "
+            f"(budget {_fmt_budget(budget_s)}), "
+            f"{added_e2e} e2e tests (budget {_fmt_budget(budget_e2e)}); "
+            f"wall {added_s} s, noise {noise_s} s"
         )
         tests = pair[0].get("tests") if pair else None
         tests = tests if isinstance(tests, dict) else {}
@@ -1330,12 +1449,43 @@ def _test_budget(db: str, tid: str, k: str, rec: dict) -> None:
     except Exception as e:  # noqa: BLE001 - the check never changes the merge
         _budget_failed(tid, e)
         return
+    own: set[str] = set()
+    if s is not None:
+        try:
+            own = set(change_candidate_ids(s, db, k))
+        except Exception as e:  # noqa: BLE001 - the lookup never changes the merge
+            log(
+                f"{tid}: test budget: candidate ids unreadable, none skipped: "
+                f"{type(e).__name__}: {flow.one_line(str(e), 200)}"
+            )
+            own = set()
+    if own:
+        try:
+            paid = [
+                x["id"]
+                for x in open_issues(db)
+                if x.get("id") in own and has_label(db, x, TEST_DEBT_LABEL)
+            ]
+            if paid:
+                notes_append(db, tid, _measured_text(pair, res, est_s, added_s, noise_s))
+                log(f"{tid}: test debt measured for {', '.join(paid)}")
+        except Exception as e:  # noqa: BLE001 - the note never changes the merge
+            _budget_failed(tid, e)
+    if not over:
+        return
     try:
         notes_append(db, tid, note)
     except Exception as e:  # noqa: BLE001
         _budget_failed(tid, e)
     try:
-        open_ = next((x for x in open_issues(db) if has_label(db, x, TEST_DEBT_LABEL)), None)
+        open_ = next(
+            (
+                x
+                for x in open_issues(db)
+                if has_label(db, x, TEST_DEBT_LABEL) and x.get("id") not in own
+            ),
+            None,
+        )
         if open_ is not None:
             block = json.dumps(data, ensure_ascii=True, indent=1, sort_keys=True)
             notes_append(

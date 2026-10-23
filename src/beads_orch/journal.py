@@ -264,28 +264,24 @@ def budget_gates(
     lines: list[dict], repo: str, change_tickets: Collection[str]
 ) -> tuple[dict, dict] | None:
     """(G, R) of a change (ADR-0029 Decision 5); None without G or R."""
-    gates = [line for line in lines if _budget_gate(line, repo)]
-    change = [line for line in gates if line["ticket"] in change_tickets]
-    if not change:
+    picked = _budget_pick(lines, repo, change_tickets)
+    if picked is None or not picked[1]:
         return None
-    first = _parse_time(change[0]["start"])
-    reference = None
-    for line in gates:
-        if line["ticket"] not in change_tickets and _parse_time(line["start"]) < first:
-            reference = line
-    return (change[-1], reference) if reference is not None else None
+    return picked[0], picked[1][-1]
 
 
 def test_budget(
     lines: list[dict], repo: str, change_tickets: Collection[str], e2e_group: str
 ) -> dict | None:
     """The budget result of a change from G and R of `budget_gates`; None without them."""
-    pair = budget_gates(lines, repo, change_tickets)
-    if pair is None:
+    picked = _budget_pick(lines, repo, change_tickets)
+    if picked is None or not picked[1]:
         return None
-    gate, reference = pair
+    gate, earlier = picked
+    reference = earlier[-1]
     added_tests = added_e2e = None
-    summaries = [line.get("tests") for line in pair]
+    est_s = None
+    summaries = [gate.get("tests"), reference.get("tests")]
     if all(
         isinstance(tests, dict)
         and isinstance(tests.get("count"), int)
@@ -299,9 +295,12 @@ def test_budget(
             for tests in summaries
         ]
         added_e2e = counts[0] - counts[1]
+        est_s = _estimate(summaries[0], summaries[1], gate["duration_s"])
     return {
         "gate_s": round(gate["duration_s"], 1),
         "added_s": round(gate["duration_s"] - reference["duration_s"], 1),
+        "noise_s": _noise(earlier),
+        "est_s": est_s,
         "added_tests": added_tests,
         "added_e2e": added_e2e,
         "gate_ticket": gate["ticket"],
@@ -309,6 +308,69 @@ def test_budget(
         "ref_ticket": reference["ticket"],
         "ref_start": reference["start"],
     }
+
+
+NOISE_GATES = 10
+NOISE_MIN = 3
+
+
+def _budget_pick(
+    lines: list[dict], repo: str, change_tickets: Collection[str]
+) -> tuple[dict, list[dict]] | None:
+    """(G, earlier) of a change; earlier counts valid gates strictly before its first gate."""
+    gates = [line for line in lines if _budget_gate(line, repo)]
+    change = [line for line in gates if line["ticket"] in change_tickets]
+    if not change:
+        return None
+    first = _parse_time(change[0]["start"])
+    earlier = [
+        line
+        for line in gates
+        if line["ticket"] not in change_tickets and _parse_time(line["start"]) < first
+    ]
+    return change[-1], earlier
+
+
+def _noise(earlier: list[dict]) -> float | None:
+    """`noise_s` over at most the last ten earlier gate durations; None below three."""
+    if len(earlier) < NOISE_MIN:
+        return None
+    try:
+        durations = [line["duration_s"] for line in earlier[-NOISE_GATES:]]
+        med = statistics.median(durations)
+        mad = statistics.median(abs(x - med) for x in durations)
+        value = round(2 * 1.4826 * mad, 1)
+        return (value or 0.0) if math.isfinite(value) else None
+    except (ArithmeticError, TypeError, ValueError):
+        return None
+
+
+def _estimate(gate_tests: dict, ref_tests: dict, duration_s: float) -> float | None:
+    """`est_s` of ADR-0034 Decision 1: added tests' cost in G's wall seconds."""
+    try:
+        gate_entries = _entries(gate_tests, "groups", 3)
+        ref_entries = _entries(ref_tests, "groups", 3)
+        gate_by_name = {}
+        ref_by_name = {}
+        for name, seconds, count in gate_entries:
+            gate_by_name.setdefault(name, (seconds, count))
+        for name, seconds, count in ref_entries:
+            ref_by_name.setdefault(name, (seconds, count))
+        total_seconds = sum(seconds for seconds, _ in gate_by_name.values())
+        if not total_seconds > 0:
+            return None
+        names = list(gate_by_name) + [name for name in ref_by_name if name not in gate_by_name]
+        total = 0.0
+        for name in names:
+            gate_count = gate_by_name.get(name, (0, 0))[1]
+            ref_count = ref_by_name.get(name, (0, 0))[1]
+            seconds, count = gate_by_name.get(name, ref_by_name.get(name, (0, 0)))
+            if count:
+                total += (gate_count - ref_count) * seconds / count
+        value = round(total * duration_s / total_seconds, 1)
+        return (value or 0.0) if math.isfinite(value) else None
+    except (ArithmeticError, TypeError, ValueError):
+        return None
 
 
 def append_pipeline(
@@ -881,7 +943,14 @@ def _budget_rows(
                 "change": n,
                 **{
                     k: None if result is None else result[k]
-                    for k in ("gate_s", "added_s", "added_tests", "added_e2e")
+                    for k in (
+                        "gate_s",
+                        "added_s",
+                        "noise_s",
+                        "est_s",
+                        "added_tests",
+                        "added_e2e",
+                    )
                 },
             }
         )
