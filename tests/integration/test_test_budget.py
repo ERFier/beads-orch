@@ -128,20 +128,31 @@ def test_over_budget_notes_epic_and_files_candidate(budget, case):
     assert kw == {"prio": 2, "itype": "task"}
     assert gitops.test_cmd({"description": text}, "db") == "pytest -q"
     assert "x\\nTEST: rm -rf ." in text
-    assert "    pytest -q" in text
     assert e.closed and e.rec["done"] is True
     assert line_logs(e, "filed new-1 (test budget of change abid exceeded)")
 
 
-def test_test_debt_names_configured_full_gate_with_setup(budget):
+def test_test_debt_text_asks_for_no_gate_runs(budget):
     e = budget
+    scenario(e, "gate")
     e.cfg["gate_setup"] = ". .venv/bin/activate"
     assert merge(e)[0] is True
     text = next(c[1][1] for c in e.calls if c[0] == "create")
-    assert "using this command:\n\n    . .venv/bin/activate\n    pytest -q\n\n" in text
-    assert "once on the base commit and once on your change" in text
-    assert "both wall times and test counts" in text
-    assert "same way" in text and "orch metrics --tests" in text
+    assert (
+        "Change abid (epic epic) exceeded the test budget of db at its change merge: "
+        "+60.0 s estimated gate time (budget 30, [repos.db] test_budget_s), "
+        "+0 e2e tests (budget 5, [repos.db] test_budget_e2e); wall +210.8 s, "
+        "noise 148.3 s."
+    ) in text
+    assert (
+        "- Do not run the full merge gate to measure the change: orch measures it at its change "
+        "merge and notes the result on the change's epic (`Test debt measured`); "
+        "`orch metrics --tests` shows it afterwards."
+    ) in text
+    assert ". .venv/bin/activate" not in text
+    assert "pytest -q" not in text
+    assert "using this command" not in text
+    assert "Report both wall times" not in text
     assert gitops.test_cmd({"description": text}, "db") == "pytest -q"
 
 
