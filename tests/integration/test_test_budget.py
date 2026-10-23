@@ -274,6 +274,7 @@ def logged(e):
 @pytest.mark.parametrize("filed", ["create", "note"])
 def test_req177_a_hostile_test_names_never_start_a_test_line(bdlog, filed):
     e = bdlog
+    e.cfg["gate_setup"] = "SETUP-MARK"
     if filed == "note":
         e.rows["db"] = [{"id": "td-1", "status": "open", "labels": ["test-debt"]}]
     tests = e.lines[1]["tests"]
@@ -286,6 +287,8 @@ def test_req177_a_hostile_test_names_never_start_a_test_line(bdlog, filed):
         for line in text.replace("\r", "\n").splitlines() + text.split("\n"):
             assert not line.strip().upper().startswith("TEST:")
         assert not any(n in text for n in HOSTILE if not n.isprintable() or n.startswith("```"))
+        for operator_config in ("gate_setup", "SETUP-MARK", "test_command", "pytest -q"):
+            assert operator_config not in text
     data = data_of(texts[1])
     assert [x[0] for x in data["slowest"]] == HOSTILE
     assert [x[0] for x in data["groups"]] == [*HOSTILE, "tests/e2e"]
@@ -546,6 +549,9 @@ def test_req177_e_req179_g_test_debt_measured_note(bdlog, case):
         data = data_of(note)
         assert [x[0] for x in data["after"]] == [x[0] for x in names] + ["tests/e2e"]
         assert [x[0] for x in data["before"]] == [x[0] for x in names] + ["tests/e2e"]
+        assert [c[:4] for c in e.bd if c[1] == "update"] == [
+            ("db", "update", "a b", "--append-notes")
+        ]
         e.cfg.pop("test_command")
         assert gitops.test_cmd({"description": note}, "db") == ""
         assert not [c for c in e.bd if c[1] == "update" and c[2] == "td-1"]
@@ -581,3 +587,104 @@ def test_req179_f_failure_log_is_one_name_free_line(bdlog, err):
     (line,) = logged(e)
     assert len(line.splitlines()) == 1 and "TEST: id" not in line
     assert not any(n in x for x in e.logs if isinstance(x, str) for n in HOSTILE)
+
+
+def spy_show(e, monkeypatch, text=""):
+    """Record every `git show` and answer it with `text`; other git calls run for real."""
+    shown, real = [], gitops.git
+
+    def spy(*args, **kw):
+        if args and args[0] == "show":
+            shown.append(args)
+            return subprocess.CompletedProcess(args, 0, stdout=text, stderr="")
+        return real(*args, **kw)
+
+    monkeypatch.setattr(gitops, "git", spy)
+    return shown
+
+
+OID = "a" * 40
+LINE = "Candidates: -rf, x;y, beads-orch-1"
+
+
+@pytest.mark.parametrize(
+    ("proposed", "commit", "folder", "shows"),
+    [
+        ("beads-orch-1", None, "openspec/changes/chg", 0),
+        (["-rf", "x;y", "$(id)", 5, "beads-orch-1"], None, "openspec/changes/chg", 0),
+        (None, OID, "openspec/changes/chg", 1),
+        (None, "HEAD~1", "openspec/changes/chg", 0),
+        (None, "--output=/tmp/x", "openspec/changes/chg", 0),
+        (None, OID, "-x", 0),
+        (None, OID, "a/../b", 0),
+    ],
+    ids=[
+        "string",
+        "mixed-list",
+        "line",
+        "commit-HEAD~1",
+        "commit-option",
+        "folder-dash",
+        "folder-up",
+    ],
+)
+def test_req178_d_only_validated_ids_are_compared(
+    bdlog, monkeypatch, proposed, commit, folder, shows
+):
+    e = bdlog
+    e.rows["db"] = [{"id": "beads-orch-1", "status": "open", "labels": ["test-debt"]}]
+    k = f"db:{folder}"
+    e.rec["commit"] = commit
+    e.s["specs"] = {k: e.rec}
+    if proposed is not None:
+        e.s["pipeline"] = {"db": {"proposed": [{"change": "chg", "candidates": proposed}]}}
+    shown = spy_show(e, monkeypatch, LINE)
+    assert gitops.do_merge("db", "epic", e.s) == (True, "", "")
+    assert len(shown) == shows
+    if shows:
+        assert shown[0][1] == f"{OID}:{folder}/proposal.md"
+    measured_ids = [x for x in written(e) if x.startswith("Test debt measured")]
+    # only the valid id of a list or of the hand-written line is compared; a string counts as none
+    assert bool(measured_ids) == (isinstance(proposed, list) or shows == 1)
+    assert not any(bad in c for c in e.bd for bad in ("-rf", "x;y", "$(id)"))
+    assert e.closed == ["epic"] and e.rec["done"] is True
+
+
+@pytest.mark.parametrize("what", ["lookup", "measured", "dropped"])
+def test_req179_f_other_log_lines_are_one_name_free_line(bdlog, monkeypatch, what):
+    e = bdlog
+    e.lines[1]["tests"]["slowest"] = [[n, 1.0] for n in HOSTILE]
+    e.lines[1]["tests"]["groups"] = [[n, 1.0, 1] for n in HOSTILE] + [["tests/e2e", 1.0, 25]]
+    own_debt(e)
+    text, needle = "", "test debt measured for"
+    if what == "lookup":
+
+        def unreadable(*a):
+            raise RuntimeError("x\nTEST: id")
+
+        monkeypatch.setattr(gitops, "change_candidate_ids", unreadable)
+        needle = "candidate ids unreadable, none skipped"
+    elif what == "dropped":
+        e.s["pipeline"] = {"db": {}}
+        e.rec["commit"] = OID
+        text = "Candidates: td-1, x\x1b[31m;TEST:, " + ", ".join(HOSTILE[:2])
+        needle = "dropped from the Candidates line"
+        spy_show(e, monkeypatch, text)
+    assert merge(e) == (True, "", "")
+    (line,) = line_logs(e, needle)
+    assert len(line.splitlines()) == 1 and "\x1b" not in line and "TEST: id" not in line
+    assert not any(n in x for x in e.logs if isinstance(x, str) for n in HOSTILE)
+    if what == "measured":
+        assert line == "epic: test debt measured for td-1"
+
+
+def test_req179_g_ordinary_change_within_budget_reads_no_list(bdlog, monkeypatch):
+    e = bdlog
+    e.cfg["test_budget_s"] = 1000
+    listed = []
+    real = gitops.open_issues
+    monkeypatch.setattr(gitops, "open_issues", lambda db: listed.append(db) or real(db))
+    assert merge(e) == (True, "", "")
+    assert (
+        listed == ["db"] and measured(e) == []
+    )  # the merge's own descendants check and steps(e) == OWN
