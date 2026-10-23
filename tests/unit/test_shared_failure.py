@@ -158,9 +158,8 @@ def test_req95_h_huge_first_line_is_linear():
     )
     assert time.process_time() - start < 2
     # Repeated markers without a closing ". Reproduce with: " must not rescan the line per marker.
-    # 2 * 10**5 characters stand in for 10**6: a quadratic scan already needs about ten seconds.
     start = time.process_time()
-    assert gitops.finding_test_ids(("Failing tests: " * 14000)[: 2 * 10**5]) == []
+    assert gitops.finding_test_ids(("Failing tests: " * 66667)[: 10**6]) == []
     assert time.process_time() - start < 2
 
 
