@@ -437,8 +437,9 @@ def test_metrics_tests_option(workspace, tmp_path):
     assert rc == 0 and "Total:" not in out
     assert "t/a.py::x  4.00 s  4.00 s      1" in out.replace("   ", "  ") or "4.00 s" in out
     assert "group" in out and "change" in out
-    assert "gate_s  added_s  added_tests  added_e2e" in " ".join(out.split()).replace(
-        "gate_s added_s added_tests added_e2e", "gate_s  added_s  added_tests  added_e2e"
+    assert "gate_s  added_s  noise_s  est_s  added_tests  added_e2e" in " ".join(out.split()).replace(
+        "gate_s added_s noise_s est_s added_tests added_e2e",
+        "gate_s  added_s  noise_s  est_s  added_tests  added_e2e",
     )
     d = tmp_path / "c"
     rc, out = _metrics(ws, "--tests", "--csv", str(d))
@@ -489,7 +490,7 @@ def test_req173_d_metrics_tests_csv_is_read_only(workspace, tmp_path, monkeypatc
     assert (
         (d / "metrics-budget.csv")
         .read_text(encoding="utf-8")
-        .startswith("change,gate_s,added_s,added_tests,added_e2e")
+        .startswith("change,gate_s,added_s,noise_s,est_s,added_tests,added_e2e")
     )
     cells = (d / "metrics-tests.csv").read_text(encoding="utf-8")
     assert "'=HYPERLINK" in cells
