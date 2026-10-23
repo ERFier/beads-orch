@@ -23,6 +23,10 @@ from .beads import (
     all_issues,
     bd_close,
     bd_create,
+    change_members,
+    change_value_ok,
+    dep_add,
+    depends_transitively,
     flaky_note,
     has_label,
     issue,
@@ -33,6 +37,8 @@ from .beads import (
     notes_append,
     open_descendants,
     open_issues,
+    ready,
+    related,
     role_of,
     set_role,
     set_status,
@@ -1551,6 +1557,56 @@ def merge_or_hold(db, i, s):
         route_merge_failure(db, i, s, why, kind)
 
 
+def _shared_fix(db: str, i: dict, s: dict, why: str) -> tuple[str, list[str]] | None:
+    """Fix ticket of the change that names the test files a gate failed in, after a dependency."""
+    tid = i["id"]
+    if change_of(db, tid, s) is None:
+        return None
+    v = label_value(i, "change:")
+    if v is None or not change_value_ok(v):
+        return None
+    failing = finding_test_ids(why)
+    if not failing:
+        return None
+    st = tstate(s, db, tid)
+    branch = st.get("branch")
+    if not isinstance(branch, str) or not branch:
+        branch = branch_name(i)
+    target = ticket_base(db, i, s)
+    r = git(
+        "diff",
+        "--name-only",
+        "--no-renames",
+        "-z",
+        f"refs/heads/{target}...refs/heads/{branch}",
+        "--",
+        cwd=repo_path(db),
+        check=False,
+    )
+    if r.returncode != 0:
+        return None
+    changed = {p for p in r.stdout.split("\0") if p}
+    cands = []
+    for row in change_members(db, v):
+        rid = row.get("id")
+        if not isinstance(rid, str) or not rid or rid.startswith("-") or related(tid, rid):
+            continue
+        d = row if isinstance(row.get("description"), str) else issue(db, rid)
+        cands.append(FixCandidate(rid, test_line(d), d.get("description") or ""))
+    ready_order = [r["id"] for r in ready(db)]
+    while True:
+        fix = shared_failure_fix(failing, changed, cands, ready_order)
+        if fix is None:
+            return None
+        if not depends_transitively(db, fix, tid):
+            break
+        cands = [c for c in cands if c.id != fix]
+    if not dep_add(db, tid, fix, "blocks"):
+        log(f"{tid}: dependency on {fix} refused by bd; routed as before")
+        return None
+    return fix, list(dict.fromkeys(f.split("::", 1)[0] for f in failing))
+
+
 def route_merge_failure(db, i, s, why, kind) -> str:
     """Route a failed merge: "waiting" (keeps ready-to-merge), "held" or "sent back"."""
     tid = i["id"]
@@ -1561,6 +1617,15 @@ def route_merge_failure(db, i, s, why, kind) -> str:
     if kind in MERGE_HOLD_KINDS or change_epic(db, tid, s) is not None:
         hold_after_env_fault(db, tid, why, kind)
         return "held"
+    if kind == "gate":
+        shared = _shared_fix(db, i, s, why)
+        if shared is not None:
+            fix, files = shared
+            where = ", ".join(files)
+            label_add(db, tid, "ready-to-merge")
+            tstate(s, db, tid)["history"].append(f"Held behind {fix}: merge gate failed in {where}")
+            log(f"{tid}: merge gate failed in {where}, held behind {fix}")
+            return "waiting"
     reopen_after_merge_failure(db, i, s, why)
     return "sent back"
 
