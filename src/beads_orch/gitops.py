@@ -504,6 +504,91 @@ _ID_LINE = re.compile(r"^(FAILED|ERROR) (\S+)", re.MULTILINE)
 _ID_OK = re.compile(r"[A-Za-z0-9_./:\[\]-]{1,200}")
 
 
+CANDIDATES_LINE_RE = re.compile(r"^Candidates:[ \t]*(?P<ids>[^\n]+)$", re.MULTILINE)
+CANDIDATES_MAX = 50
+
+
+def parse_candidates_line(text: str) -> tuple[list[str], list[str]]:
+    """Return `(ids, dropped)` from the first `Candidates:` line of a hand-written proposal.
+
+    Only that line is read, never free text. An id is kept when it fullmatches `_ID_OK`, does
+    not start with `-`, is not a duplicate and fits into `CANDIDATES_MAX`.
+    """
+    m = CANDIDATES_LINE_RE.search(text)
+    if m is None:
+        return [], []
+    ids: list[str] = []
+    dropped: list[str] = []
+    for part in re.split(r"[,\s]+", m.group("ids")):
+        if not part or part in ids:
+            continue
+        if _ID_OK.fullmatch(part) and not part.startswith("-") and len(ids) < CANDIDATES_MAX:
+            ids.append(part)
+        else:
+            dropped.append(part[:80])
+    return ids, dropped
+
+
+def _hand_written(db: str, e: dict, rec: dict) -> list[str]:
+    """Ids of the `Candidates:` line of the proposal at the record's base commit."""
+    commit, key = rec.get("commit"), e["change"]
+    if not (isinstance(commit, str) and OID_RE.fullmatch(commit) and isinstance(key, str)):
+        return []
+    folder = key.split(":", 1)[-1]
+    if folder.startswith(("/", "-")) or ".." in folder.split("/"):
+        return []
+    names = ("spec.md",) if rec.get("format") == "speckit" else ("proposal.md",)
+    for name in names:
+        try:
+            r = git("show", f"{commit}:{folder}/{name}", cwd=repo_path(db), check=False)
+        except OSError:
+            continue
+        if r.returncode == 0:
+            ids, dropped = parse_candidates_line(r.stdout or "")
+            if dropped:
+                shown = flow.one_line(approval.clean(", ".join(dropped)), 200)
+                log(f"pipeline {db}: close-candidates: dropped from the Candidates line: {shown}")
+            return ids
+    return []
+
+
+def change_candidates(s, db: str, entry: dict) -> list[str]:
+    """The candidate ids a finished change covers (ADR-0026 Decision 10); never free text."""
+    name = entry.get("name")
+    if name:
+        for p in reversed(entry.get("proposed") or []):
+            if isinstance(p, dict) and p.get("change") == name:
+                cands = p.get("candidates", [])
+                if not isinstance(cands, list):
+                    return []
+                return [
+                    x
+                    for x in cands
+                    if isinstance(x, str) and _ID_OK.fullmatch(x) and not x.startswith("-")
+                ]
+    specs = s.get("specs") if isinstance(s, dict) else None
+    rec = specs.get(entry.get("change")) if isinstance(specs, dict) else None
+    return _hand_written(db, entry, rec) if isinstance(rec, dict) else []
+
+
+def change_candidate_ids(s: dict, db: str, k: str) -> list[str]:
+    """The ids `close-candidates` closes for the change of spec record `k` (ADR-0034 Decision 3).
+
+    Reads plain state, never free text.
+    """
+    level = s.get("pipeline", {}).get(db) if isinstance(s.get("pipeline"), dict) else None
+    proposed = level.get("proposed") if isinstance(level, dict) else None
+    try:
+        name = flow.check_change_name(k.rsplit("/", 1)[-1])
+    except ValueError:
+        name = None
+    return change_candidates(
+        s,
+        db,
+        {"change": k, "name": name, "proposed": proposed if isinstance(proposed, list) else []},
+    )
+
+
 def gate_test_ids(out: str) -> list[str]:
     """Test ids from pytest summary lines; display only, never an argument (REQ-6)."""
     ids: list[str] = []
@@ -1219,7 +1304,7 @@ def _merge_change(
         log(f"{k}: could not delete {name}: {r.stderr[-300:]}")
     label_rm(db, tid, "ready-to-merge")
     label_rm(db, tid, "needs-human")
-    _test_budget(db, tid, k, rec)
+    _test_budget(db, tid, k, rec, s=s)
     try:
         bd_close(db, tid, f"Change merged into {base}")
     except (OSError, subprocess.SubprocessError) as e:
@@ -1281,7 +1366,7 @@ def _budget_failed(tid: str, e: Exception) -> None:
     log(f"{tid}: test budget check failed: {type(e).__name__}: {flow.one_line(str(e), 200)}")
 
 
-def _test_budget(db: str, tid: str, k: str, rec: dict) -> None:
+def _test_budget(db: str, tid: str, k: str, rec: dict, s: dict | None = None) -> None:
     """The budget check after a change merge (ADR-0029 Decision 6); never raises."""
     try:
         if not journal.enabled() or "test_budget" in rec:
@@ -1308,8 +1393,6 @@ def _test_budget(db: str, tid: str, k: str, rec: dict) -> None:
             and res["added_e2e"] is not None
             and res["added_e2e"] > budget_e2e
         )
-        if not over:
-            return
         note = (
             f"Test budget exceeded: {est_s} s estimated gate time "
             f"(budget {_fmt_budget(budget_s)}), "
@@ -1337,12 +1420,31 @@ def _test_budget(db: str, tid: str, k: str, rec: dict) -> None:
     except Exception as e:  # noqa: BLE001 - the check never changes the merge
         _budget_failed(tid, e)
         return
+    own: set[str] = set()
+    if s is not None:
+        try:
+            own = set(change_candidate_ids(s, db, k))
+        except Exception as e:  # noqa: BLE001 - the lookup never changes the merge
+            log(
+                f"{tid}: test budget: candidate ids unreadable, none skipped: "
+                f"{type(e).__name__}: {flow.one_line(str(e), 200)}"
+            )
+            own = set()
+    if not over:
+        return
     try:
         notes_append(db, tid, note)
     except Exception as e:  # noqa: BLE001
         _budget_failed(tid, e)
     try:
-        open_ = next((x for x in open_issues(db) if has_label(db, x, TEST_DEBT_LABEL)), None)
+        open_ = next(
+            (
+                x
+                for x in open_issues(db)
+                if has_label(db, x, TEST_DEBT_LABEL) and x.get("id") not in own
+            ),
+            None,
+        )
         if open_ is not None:
             block = json.dumps(data, ensure_ascii=True, indent=1, sort_keys=True)
             notes_append(
