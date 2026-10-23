@@ -254,7 +254,7 @@ Source: `.orchestra/runs.jsonl` of this workspace, read on 2026-10-23. It has 21
 | G − median of last 5, threshold max(30, 2 × 1.4826 × MAD of last 10) | threshold 62.7 … 341.3 s | 2 of 29 |
 | summed group seconds, pairs with ≤ 5 changed tests | standard deviation 1140 s (≈ 95 s on 12 workers) | — |
 | `est_s` (Decision 1) | max +6.6 s (`wcsz`, +154 tests) | 0 of 29 |
-| **PLACEHOLDER (task 2.2):** `beads-orch-h9i3` re-measured with the merged `journal.test_budget` | `5uxr`: `est_s` <TBD>, `added_e2e` <TBD>, `noise_s` <TBD>; `9fth`: `est_s` <TBD>, `added_e2e` <TBD>, `noise_s` <TBD> | <TBD> of 2 |
+| `beads-orch-h9i3` re-measured with the merged `journal.test_budget` (task 2.2) | `5uxr`: `est_s` +0.1, `added_e2e` +0, `noise_s` 341.3; `9fth`: `est_s` +0.1, `added_e2e` +0, `noise_s` 151.2 | 0 of 2 |
 
 The parallel pass used 55–70 % of 12 workers (sum of group seconds over wall × 12) in every one of the 30 gates.
 
