@@ -503,6 +503,14 @@ entry in `s["paused"]` keyed by provider, holding the class, the end time, a det
 
 The loop retries waiting merges in `_merge_pending_ready` for repos with `require_approval = false`, for tickets of a `"policy"` repo whose stored decision is not human, and for members of an integration change in any repo. A recorded human approval is consumed by this loop when its tip still matches. After the merge retries, `_summarize_waiting` runs `kinds.summarize` once for each unit whose `approval_summary` is `pending`, that still has `ready-to-merge` and whose human decision is for the same tip.
 
+**Shared gate-failure hold.** If a change member's merge gate fails and another open member of
+the same change names all failing test files in its `TEST:` or `Files:` line, orch adds a blocking
+dependency on that fix ticket and keeps the failed member `ready-to-merge`. Its history records
+`Held behind <fix>`. The merge pass skips units with open blockers and logs
+`merge waits (blocked by …)` once per blocking set. Once the blocker closes, the regular merge
+path runs again with a fresh merge gate; a later unmatched failure follows the ordinary
+send-back path.
+
 **The change epic.** For the change merge of an epic (see [Integration branches and the change merge](#integration-branches-and-the-change-merge)) the kinds are the same, but nothing is sent back: `moved` and `change` wait, and every other kind (also `gate`) holds the epic: it keeps `ready-to-merge` and gets `needs-human` with the reason, for a failed gate with the failing tests.
 
 ### Send-backs and the four bounds
@@ -534,6 +542,19 @@ work attempt, after its commit, has the same tree and the base has not moved, th
 unchanged run fails again and the attempts escalate as usual. When tree or base differ the record
 is cleared and the run continues; a moved base is merged by the base check and gated, because it
 can fix a failing merge gate.
+
+**Empty branch after a passed attempt.** After the attempt gate passes, orch compares the
+ticket branch tree with its target tree. If they are equal, it closes the work ticket with
+`no change: already on <target>` (followed by the cleaned agent summary when present), removes
+its worktree and branch, and emits `closed_unchanged`. It creates no review ticket and runs no
+merge gate or merge. The existing no-change-after-send-back check takes precedence.
+
+**Repeated questions.** Questions whose notification may be deferred are marked
+`notify_deferred` in their question file. From the third human question since the last replan,
+orch routes open human questions to a reachable replan role instead of notifying the human,
+provided `replans < max_replans`; it records the question count at the replan. Otherwise the
+deferred notification is sent once after the work run. `orch-agent ask` only records the
+question and deferral; the loop performs routing.
 
 **The four bounds** keep every ticket from looping (ADR-0006 Decision 2, ADR-0018 Decision 5):
 
