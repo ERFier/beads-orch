@@ -101,7 +101,15 @@ def test_missing_tier_directory_is_skipped(tmp_path):
         ["/etc/x.py"],
         ["src\\beads_orch\\x.py"],
         ["src/beads_orch/�.py"],
-        [SRC_JOURNAL, "docs/x.md"],
+        ["src/beads_orch/prompts/worker.md"],
+        ["tests/fakes/README.md"],
+        ["orch.toml"],
+        ["docs/../src/beads_orch/cli.py"],
+        ["/docs/x.md"],
+        ["docs\\x.md"],
+        ["docs/�.md"],
+        ["docs"],
+        ["openspec"],
         ["src/beads_orch/x.txt"],
     ],
 )
@@ -109,6 +117,35 @@ def test_missing_tier_directory_is_skipped(tmp_path):
 def test_req175_everything_selected(tmp_path, changed):
     _tree(tmp_path)
     assert select_affected(changed, tmp_path) is None
+
+
+@pytest.mark.parametrize(
+    "changed, reader_present",
+    [
+        ([SRC_JOURNAL, "docs/x.md"], False),
+        (["docs/adr/0099-x.md"], False),
+        (["openspec/changes/x/proposal.md"], False),
+        (["README.md"], False),
+        (["docs/adr/0099-x.md", "openspec/changes/x/proposal.md", "README.md"], False),
+        (["changelog.d/+x.added.md"], True),
+        (["CHANGELOG.md"], True),
+        (["changelog.d/+x.added.md"], False),
+        ([SRC_JOURNAL, "changelog.d/+x.added.md"], True),
+    ],
+)
+@pytest.mark.req("REQ-175")
+def test_req175_documentation_paths_select_only_their_readers(tmp_path, changed, reader_present):
+    expected = frozenset()
+    if SRC_JOURNAL in changed:
+        _tree(tmp_path)
+        expected = select_affected([SRC_JOURNAL], tmp_path)
+        assert expected is not None
+    if reader_present:
+        reader = Path("tests/integration/test_extending.py")
+        (tmp_path / reader).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / reader).write_text("")
+        expected |= {reader}
+    assert select_affected(changed, tmp_path) == expected
 
 
 def test_changed_paths_values(tmp_path):
