@@ -9,6 +9,7 @@ import pytest
 from beads_orch import approval, gitops, loop
 from beads_orch.gitops import C
 
+_REAL_REOPEN = gitops.reopen_after_merge_failure
 KEY = "db:openspec/changes/x"
 FAIL = (
     "Acceptance gate failed (pytest). Failing tests: tests/e2e/test_pause.py::test_a. "
@@ -185,3 +186,68 @@ def test_blocking_set_change_logs_again_and_empty_logs_nothing(merge):
     merge.blockers = []
     assert merge.run() == []
     assert ("db", "x.24") not in loop._MERGE_BLOCKED
+
+
+def test_req95_j_one_diff_and_ids_only_as_text(world, monkeypatch):
+    calls = []
+    real = gitops.git
+
+    def rec(*a, **k):
+        calls.append(a)
+        return real(*a, **k)
+
+    monkeypatch.setattr(gitops, "git", rec)
+    world.issues["-evil"] = {
+        "id": "-evil",
+        "labels": ["change:x"],
+        "status": "open",
+        "description": "TEST: pytest tests/e2e/test_pause.py",
+    }
+    world.issues["x.22.1"]["description"] = "TEST: pytest tests/other.py"
+    assert world.route() == "sent back"
+    world.issues["x.22.1"]["description"] = "TEST: pytest tests/e2e/test_pause.py"
+    assert world.route() == "waiting"
+    diffs = [a for a in calls if a[0] == "diff"]
+    assert (
+        diffs
+        == [
+            (
+                "diff",
+                "--name-only",
+                "--no-renames",
+                "-z",
+                "refs/heads/feature/x...refs/heads/feature/x-24",
+                "--",
+            )
+        ]
+        * 2
+    )
+    assert world.deps == [("db", "x.24", "x.22.1", "blocks")]
+    assert all(not str(arg).startswith("-evil") for call in world.deps for arg in call)
+
+
+def test_req106_g_held_member_moves_no_branch(world):
+    before = [g(world.repo, "rev-parse", b) for b in ("feature/x", "develop", "feature/x-24")]
+    assert world.route() == "waiting"
+    after = [g(world.repo, "rev-parse", b) for b in ("feature/x", "develop", "feature/x-24")]
+    assert after == before
+
+
+def test_req106_h_second_failure_without_candidate_is_sent_back(world, monkeypatch):
+    for name in ("label_rm", "set_status", "notify"):
+        monkeypatch.setattr(gitops, name, lambda *a, **k: None)
+    monkeypatch.setattr(gitops, "wt_path", lambda db, tid: world.repo)
+    assert world.route() == "waiting"
+    st = world.state["tickets"][gitops.key("db", "x.24")]
+    assert st["sendbacks"] == 0
+    world.issues["x.22.1"]["status"] = "closed"
+    world.issues["x.22.1"]["description"] = ""
+    monkeypatch.setattr(gitops, "ready", lambda db: [])
+    monkeypatch.setattr(
+        gitops,
+        "change_members",
+        lambda db, v: [r for r in world.issues.values() if r["status"] == "open"],
+    )
+    monkeypatch.setattr(gitops, "reopen_after_merge_failure", _REAL_REOPEN)
+    assert world.route() == "sent back"
+    assert st["sendbacks"] == 1
