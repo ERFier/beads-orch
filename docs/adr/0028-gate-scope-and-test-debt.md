@@ -510,3 +510,44 @@ Measurement (2026-10-21, devcontainer with 12 CPUs, offline fakes, representativ
 | after (this amendment) | 167 | 450 s | the two environmental ones |
 
 So for a source change in the CLI closure the integration gate approaches the cost of a full run. A follow-up that narrows the rule soundly (for example by subcommand) would pay back that time.
+
+## Amendment (docs-only-gate): documentation paths select only their readers
+
+Candidate `beads-orch-cjnm`, change `docs-only-gate`.
+
+Problem: `select_affected` returned `None` (keep everything) unless every changed path was a `.py` path under `src/beads_orch` or `tests/{unit,integration,e2e}`. So a ticket that wrote only an ADR, an OpenSpec change, a changelog fragment or the README ran the whole integration and e2e tiers. Such merge gates took 495–531 s, while code tickets of the same change took 35–39 s. The same happened when a code ticket only added a changelog fragment.
+
+Rule added to `tests/affected.py`, part 1: a fixed class of documentation paths. A changed path is a documentation path when both hold:
+
+- it passes the existing entry checks: not empty, not absolute, no `..` segment, no backslash, no U+FFFD;
+- it has at least two segments and its first segment is `docs`, `openspec` or `changelog.d`, or it is a single segment ending in `.md` (a Markdown file at the repository root).
+
+`select_affected` accepts a change when every path is a documentation path or a path that `_acceptable` accepts. A documentation path adds no source module, no changed test file and no CLI-closure change. It only adds its readers (part 2). So a change of documentation paths only gives `frozenset()` when no reader matches; an empty selection already exits 0. A mixed change still selects by its code paths exactly as before.
+
+These are not documentation paths and keep selecting everything:
+
+- prompts (`src/beads_orch/prompts/**`) and every other non-Python file under `src/`. The fake agent recognises roles by the prompts' first lines.
+- `.md` files below the root outside the three folders, for example `tests/fakes/README.md` or `src/beads_orch/templates/*.md`.
+
+A deleted or renamed documentation path is still a documentation path. A deleted source path still selects everything, as the `beads-orch-g2f5` amendment says.
+
+Rule added to `tests/affected.py`, part 2: the readers are a checked table, not a search. One table maps each integration or e2e module that locates the checkout to the documentation path prefixes it reads. Examples: `"tests/integration/test_extending.py": ("changelog.d/", "CHANGELOG.md")` and `"tests/integration/test_config_roles_reload.py": ()`. A prefix ending in `/` matches every path below it. Any other prefix matches one exact path. For every changed documentation path, `select_affected` keeps each listed module with a matching prefix. Only listed modules that still exist are kept.
+
+A unit-tier guard parses `tests/integration` and `tests/e2e` of the checkout with `ast`. A module counts as locating the checkout when one of these holds:
+
+- it uses the name `__file__` or an attribute `__file__`;
+- it imports `TESTS` from `tests.conftest`;
+- it imports `ROOT` from any `tests.…` module.
+
+The guard asserts that the detected modules equal the table's keys. A new test that reads the checkout fails the unit tier until it is listed, with `()` if it reads no documentation path. A removed test fails it until its entry is removed. The guard cannot see what a module reads. So the reviewer of a change that adds a module judges its entry, the same trust Decision 7 puts in coverage review.
+
+Rejected alternatives:
+
+- A pattern list in `orch.toml` or another file. The selector would read a second file, but REQ-175 (a) allows only the changed-paths file. The list also belongs to this repo's harness, not to orch.
+- Every non-`.py` path outside `src/` and `tests/`. That would also narrow `orch.toml`, `pyproject.toml` and `scripts/`, which integration tests read.
+- Keeping every module that locates the checkout for any documentation path. That keeps about 25 modules, among them e2e process tests (`test_lock.py`, `test_preflight.py`, `test_req_gate_shell.py`). It gives up much of the saving for files they never read.
+- Finding readers by searching test sources for strings such as `docs`, `openspec` or `README`. Most such strings name files in temporary repos, and `towncrier` reads `changelog.d/` without the test naming it.
+
+Consequence: a docs-only ticket runs ruff, the unit tier and the modules that read its paths. Today the only such module is `tests/integration/test_extending.py`, for `changelog.d/` and `CHANGELOG.md`. The change touches only `tests/affected.py`, tests and docs. It adds no `orch.toml` key, state field, command, result field, hook event, kind or module, and it is not BREAKING. The full `test_command` still runs at the change merge, at standalone merges and at the release, before anything reaches a base branch. A stale table entry only makes a module run more often: slower, never less safe.
+
+Measurement: the measured numbers are in the "Measurements" section of the change's `design.md` (task 4.1).
