@@ -1,1 +1,0 @@
-`test_budget_s` is compared with the estimated gate time `est_s` of a change's added tests; `orch metrics --tests` and `metrics-budget.csv` gain `noise_s` and `est_s`; orch measures test-debt changes and never notes on a candidate the change closes.
