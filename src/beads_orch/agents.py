@@ -114,18 +114,6 @@ def role_catalog(db: str) -> str:
     return "\n".join(lines) or "- (no plannable roles configured)"
 
 
-def gate_setup_sentence(setup):
-    """The sentence work prompts carry for `$GATE_SETUP`; empty without a gate_setup."""
-    if not setup:
-        return ""
-    return (
-        f"The repo's gate setup is `{setup}`. A bare `python -m pytest` already imports this "
-        f"checkout's `src`; run a command after the setup in the same shell "
-        f"(`{setup} && <command>`) when it needs the tools the setup provides, such as "
-        f"pytest-xdist for `-n auto`."
-    )
-
-
 def render(rc, db, refs=(), **kw):
     """Fill a role prompt. Placeholders are documented in docs/extending.md."""
     r, sysr = C.repos[db], C.repos[C.system]
@@ -148,7 +136,6 @@ def render(rc, db, refs=(), **kw):
         ),
         REFERENCE="\n".join(f"- `{p}`" for p in refs) or "- (none)",
         REPOS=repos_overview(),
-        GATE_SETUP=gate_setup_sentence(r.get("gate_setup", "")),
         SNAPSHOT=str(C.snap),
         SYSTEM_REPO=C.system,
         SYSTEM_DIR=str(C.snap / C.system),

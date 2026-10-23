@@ -1,1 +1,1 @@
-A bare `python -m pytest` in a checkout or worktree of beads-orch now imports that checkout's `src` (pytest `pythonpath`), so a `TEST:` line no longer fails with `ModuleNotFoundError: beads_orch` outside the gate setup; work and review prompts also name the repo's `gate_setup` (new `$GATE_SETUP` placeholder) for tools only it provides, such as pytest-xdist.
+A bare `python -m pytest` in a checkout or worktree of beads-orch now imports that checkout's `src` (pytest `pythonpath`), so a `TEST:` line no longer fails with `ModuleNotFoundError: beads_orch` outside the gate setup.

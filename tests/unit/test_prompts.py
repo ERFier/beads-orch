@@ -548,20 +548,3 @@ def test_req183_c_where_tests_go_blocks_equal_and_fail_when_the_line_is_removed(
 @pytest.mark.parametrize("prompt", PROMPTS, ids=lambda p: p.name)
 def test_req183_d_first_line_is_the_one_the_fake_agent_matches(prompt):
     assert _raw(prompt).splitlines()[0] == FIRST_LINES[prompt.name]
-
-
-@pytest.mark.parametrize(
-    "name", ["worker.md", "tester.md", "proposer.md", "reviewer.md", "security-review.md"]
-)
-def test_work_prompts_name_the_repos_gate_setup_only_when_configured(tmp_path, name):
-    setup = '. .venv/bin/activate && export PYTHONPATH="$PWD/src"'
-    _render_in_process(tmp_path, name)
-    C.repos["csaf-toolkit"]["gate_setup"] = setup
-    with_setup = render({"prompt": name}, "csaf-toolkit", TICKET="x-1", RESULT_PATH=RESULT_PATH)
-    C.repos["csaf-toolkit"]["gate_setup"] = ""
-    without = render({"prompt": name}, "csaf-toolkit", TICKET="x-1", RESULT_PATH=RESULT_PATH)
-    assert f"The repo's gate setup is `{setup}`." in with_setup
-    assert "A bare `python -m pytest` already imports this checkout's `src`" in with_setup
-    assert "when it needs the tools the setup provides" in with_setup
-    assert "gate setup" not in without
-    assert "$GATE_SETUP" not in with_setup + without

@@ -6,7 +6,7 @@ Prove the change works and keeps working: write tests that would fail if the beh
 ## Do
 1. Implement every **security test case** of the REQ-IDs named in the ticket (see `$SECURITY_DIR/security-requirements.md`).
 2. Add tests only for real gaps: a behaviour, spec scenario or error path of the ticket that no existing test shows. Do not repeat the implementer's cases in another form or tier.
-3. Run exactly the `TEST:` command yourself, never the whole test suite or the repo's full gate: the dispatcher runs its gate after you. Keep tests deterministic and offline. $GATE_SETUP
+3. Run exactly the `TEST:` command yourself, never the whole test suite or the repo's full gate: the dispatcher runs its gate after you. Keep tests deterministic and offline.
 4. Out-of-scope findings:
    ```
    $ORCH backlog --from $TICKET <<'EOF'
