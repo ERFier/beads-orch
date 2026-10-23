@@ -142,7 +142,8 @@ Dependency direction: `config`/`util` ← `beads` ← `state` ← `journal` ← 
 | Per-ticket attempts, branch, findings, review mapping, work packages | `.orchestra/state.json` |
 | Reviewing tool, `review_tool` per ticket: the tool that ran the approving review; set on approval, removed when a new review ticket is created, on `changes_requested` and at a send-back; read only by `gitops.review_trailers`, which ignores a value that is not a configured tool | `.orchestra/state.json`; older versions ignore it |
 | Per-ticket send-backs: the count (`sendbacks`, never reset) and the tree and base at the last one (`sent_back`, absent until a send-back) | `.orchestra/state.json` |
-| Questions and answers | `.orchestra/questions/<db>__<id>.json` |
+| Questions and answers; `notify_deferred` is `true` on a human question whose notification waits for the end of the run, because it may route the ticket to a replan (cleared when sent or routed) | `.orchestra/questions/<db>__<id>.json`; older versions ignore it |
+| Questions already asked when the last replan finished, `questions_at_replan` (a malformed value counts as 0): from the `state.QUESTION_ROUTE_AT = 3`rd question since then, a ticket whose open questions all go to a human is routed to the replan role (while `max_replans` allows) instead of notifying | `.orchestra/state.json`; older versions ignore it |
 | General answers not yet documented | `.orchestra/decisions/<db>.jsonl` |
 | Planned spec folders (tasks, base commit, task → ticket) | `specs` in `.orchestra/state.json` |
 | Integration changes, per spec folder record: `integration` (planned with integration branches), `integration_branch` (the branch orch created), `conflict` (paths of a base conflict that holds the change), `blocked` (why no branch could be created), `change_merge` (`pending`, then `merged`) | `specs` in `.orchestra/state.json`; older versions ignore these fields |
@@ -247,6 +248,7 @@ The agent answers with `.orch-result.json` in its working directory. Known field
 - `summary`, `origin`, `created`, `findings`, `defects`, `new_mitigations`, `new_threats`, `requirements`
 - for answerers: `option`, `answer`, `general`, `escalate`, `reason`
 - for planners with spec input: `spec_tasks_covered`, `spec_tasks_skipped`, `spec_tasks_withdrawn` (delta plans)
+- for replans: `depends_on`, a list of ticket ids of the same change that the replanned ticket waits for (each id is validated; a rejected one is logged and skipped; `orch-agent result` accepts only a list of strings)
 
 Anything else is ignored. A missing or unparsable file counts as a failed run.
 

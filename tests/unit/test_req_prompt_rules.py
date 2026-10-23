@@ -44,6 +44,8 @@ FIRST_LINES = {
     "tester.md": "You are the **tester** for ticket $TICKET in repo `$REPO`. You work in your own worktree on branch `$BRANCH`. Follow this repo's `AGENTS.md`.",
     "worker.md": "You are an **implementer**. You work on exactly ONE ticket: $TICKET in repo `$REPO`, in your own worktree on branch `$BRANCH`. Follow this repo's `AGENTS.md`; the ticket copies the rules that matter for this change.",
 }
+ASK_RULE = 'If an answered question on the same point exists, name the ticket line or spec constraint that blocks it and include an option that relaxes or drops that constraint ("constraint is wrong → replan").'
+
 HEADINGS = {
     "openspec-input.md": "## OpenSpec input",
     "spec-kit-input.md": "## Spec Kit input",
@@ -88,3 +90,25 @@ def test_req25_extra_heredocs_use_a_quoted_delimiter(prompt):
     assert all(o.endswith("<<'EOF'") for o in opened), (prompt.name, opened)
     assert "<<EOF" not in raw and '<<"EOF"' not in raw
     assert raw.count("$ORCH result") == len(opened) + raw.count("`$ORCH result`")
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [p for p in PROMPTS if "ask --blocks" in p.read_text(encoding="utf-8")],
+    ids=lambda p: p.name,
+)
+def test_ask_rule_in_every_prompt_with_ask(prompt):
+    ask_prompts = [p for p in PROMPTS if "ask --blocks" in p.read_text(encoding="utf-8")]
+    assert ASK_RULE in _raw(prompt)
+    assert {p.name for p in ask_prompts} == {
+        "architect.md",
+        "planner.md",
+        "proposer.md",
+        "replanner.md",
+        "security-architect.md",
+        "system-architect.md",
+        "system-planner.md",
+        "system-security-architect.md",
+        "tester.md",
+        "worker.md",
+    }
