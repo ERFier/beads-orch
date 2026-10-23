@@ -6,6 +6,21 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.24.0] - 2026-10-23
+
+### Added
+
+- Work tickets whose passed attempt leaves a branch equal to its target now close without review or merge, and change members can wait behind a shared fix when a merge gate identifies failures owned by another member. Replan results can use `depends_on` to wait for another open ticket in the same change, and repeated human questions route to a replan when the configured replan budget allows.
+
+### Changed
+
+- The bundled prompts now tell agents that when an answered question on the same point has not resolved it, they should name the blocking ticket line or spec constraint and offer an option that relaxes or drops that constraint.
+
+### Fixed
+
+- Reading the failing test ids of a gate finding no longer takes quadratic time on a very long first line.
+
+
 ## [0.23.0] - 2026-10-23
 
 ### Added
