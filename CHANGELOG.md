@@ -6,6 +6,17 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.25.0] - 2026-10-23
+
+### Changed
+
+- `test_budget_s` is compared with the estimated gate time `est_s` of a change's added tests; `orch metrics --tests` and `metrics-budget.csv` gain `noise_s` and `est_s`; orch measures test-debt changes and never notes on a candidate the change closes.
+
+### Fixed
+
+- The change pipeline now waits safely when checking a proposed batch fails, instead of interrupting the dispatcher loop or selecting a batch it could not verify.
+
+
 ## [0.24.0] - 2026-10-23
 
 ### Added
