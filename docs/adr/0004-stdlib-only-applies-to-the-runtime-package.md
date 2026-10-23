@@ -1,6 +1,6 @@
 # ADR-0004: "Standard library only" applies to the runtime package
 
-Status: Accepted · Date: 2026-10-07 · Clarifies ADR-0001
+Status: Accepted · Date: 2026-10-07 · Clarifies ADR-0001 · Amended by ADR-0035 (Decision 1: optional runtime extras)
 
 ## Context
 
