@@ -20,6 +20,7 @@ If a *Spec Kit input* section follows this prompt, it is the main input for this
   EOF
   ```
 - Product questions: `--answerer human`, then stop.
+  If an answered question on the same point exists, name the ticket line or spec constraint that blocks it and include an option that relaxes or drops that constraint ("constraint is wrong → replan").
 
 ## Roles
 $ROLES

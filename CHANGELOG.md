@@ -6,6 +6,34 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.24.0] - 2026-10-23
+
+### Added
+
+- Work tickets whose passed attempt leaves a branch equal to its target now close without review or merge, and change members can wait behind a shared fix when a merge gate identifies failures owned by another member. Replan results can use `depends_on` to wait for another open ticket in the same change, and repeated human questions route to a replan when the configured replan budget allows.
+
+### Changed
+
+- The bundled prompts now tell agents that when an answered question on the same point has not resolved it, they should name the blocking ticket line or spec constraint and offer an option that relaxes or drops that constraint.
+
+### Fixed
+
+- Reading the failing test ids of a gate finding no longer takes quadratic time on a very long first line.
+
+
+## [0.23.0] - 2026-10-23
+
+### Added
+
+- `orch doctor` now warns about pipeline steps that do not resolve to a built-in step kind; plugin step names are checked when `orch run` loads plugins.
+
+### Fixed
+
+- A bare `python -m pytest` in a checkout or worktree of beads-orch now imports that checkout's `src` (pytest `pythonpath`), so a `TEST:` line no longer fails with `ModuleNotFoundError: beads_orch` outside the gate setup.
+- Approving a ticket whose branch has no commit of its own no longer voids the approval when the base update fast-forwards it.
+- Reduced transcript-reader memory use with small read limits while preserving bounded reads and skipping oversized lines.
+
+
 ## [0.22.0] - 2026-10-22
 
 ### Changed

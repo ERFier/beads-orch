@@ -11,6 +11,7 @@ import json
 import os
 import re
 import string
+import subprocess
 import sys
 import tomllib
 import uuid
@@ -1661,7 +1662,11 @@ def _chosen_batch(ctx: StepContext) -> tuple[str | None, Outcome | None]:
     e, db = ctx.entry, ctx.db
     batch, lines = e["batch"], []
     if not batch:  # the entry of this tick may not be in the state yet
-        batch, lines = next_batch(ctx.s, db, live=True)
+        try:
+            batch, lines = next_batch(ctx.s, db, live=True)
+        except (OSError, subprocess.SubprocessError, ValueError) as ex:
+            msg = f"waiting for batch eligibility check ({type(ex).__name__})"
+            return None, Outcome("wait", msg)
     if batch is None:
         if C.candidates["autonomy"] != 3:
             return None, Outcome("wait", "waiting for orch pipeline start <batch>")

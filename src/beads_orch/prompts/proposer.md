@@ -34,6 +34,8 @@ EOF
 ```
 `--answerer human` only for product, business or priority questions; `--answerer system` if a contract or interface owned by another repo is affected.
 
+If an answered question on the same point exists, name the ticket line or spec constraint that blocks it and include an option that relaxes or drops that constraint ("constraint is wrong → replan").
+
 ## Out of scope? Record it, don't do it
 ```
 $ORCH backlog --from $TICKET [--type bug] <<'EOF'

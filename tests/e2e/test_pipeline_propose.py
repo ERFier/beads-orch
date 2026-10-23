@@ -173,12 +173,20 @@ def test_human_chooses_the_batch_then_proposal_waits_for_approve_then_plan(
     assert _entry(ws)["proposed"][0]["change"] == "role-routing"
 
 
-def test_level_3_proposes_the_top_batch_without_a_request(workspace):
+def test_level_3_proposes_the_top_batch_without_a_request(workspace, monkeypatch):
     ws = _setup(workspace, autonomy=3)
     a, b = _candidate(ws, "first"), _candidate(ws, "second")
     _rank(ws, ("top", [a]), ("later", [b]))
     ws.orch("run", "--once")
     _request(ws, 1)
+    monkeypatch.setenv("FAKE_BD_FAIL", f"show {a}")  # a transient candidate read failure
+    ws.orch("run", "--once")
+    assert _entry(ws)["steps"][_entry(ws)["index"]] == "propose"
+    assert "batch eligibility check" in _entry(ws)["message"]
+    assert not _entry(ws)["batch"]
+    assert not _entry(ws).get("proposal")
+    assert _proposal(ws) == (None, None)
+    monkeypatch.delenv("FAKE_BD_FAIL")
     ws.orch("run", "--once")
     ws.orch("run", "--once")
     _, t = _proposal(ws)

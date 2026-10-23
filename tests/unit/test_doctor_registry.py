@@ -450,3 +450,21 @@ def test_gate_target_unset_is_ok():
     for repo in ({}, {"gate_target_s": None}):
         ctx = _gate_target_ctx(repo, {"journal": False})
         assert doctor._gate_target(ctx) == [Result("ok", "no gate target")]
+
+
+def test_config_warns_for_non_builtin_pipeline_steps():
+    cfg = _cfg(
+        path="/x/orch.toml",
+        pipelines={"r": {"steps": ["release", "custom-step", "command:build"]}},
+    )
+    ctx = Context(cfg=cfg, config_error=None, repos=("r",), tools=())
+
+    assert doctor._config(ctx) == [
+        Result("ok", str(cfg.path)),
+        Result(
+            "warn",
+            "pipeline step 'custom-step' in 'r' is not a built-in step kind "
+            "(plugins are checked when orch run loads plugins)",
+            "check the step name or load its plugin when running orch",
+        ),
+    ]

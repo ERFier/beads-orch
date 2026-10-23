@@ -179,6 +179,9 @@ def cmd_result(a):
         raise InputError('"status" is required')
     if not isinstance(obj["status"], str):
         raise InputError('"status" must be a string')
+    dep = obj.get("depends_on")
+    if "depends_on" in obj and not (isinstance(dep, list) and all(isinstance(x, str) for x in dep)):
+        raise InputError('"depends_on" must be a list of strings')
     try:
         target = result_target(Path.cwd())
     except ValueError as e:

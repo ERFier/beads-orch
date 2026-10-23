@@ -629,7 +629,7 @@ Every message stops each `orch` command with exit 2; on reload the old configura
 | with a `propose` step: `propose_role` is not a `[roles.*]` of kind `work` with the repo's level | `<w> propose_role <r!r> must name a [roles.*] with kind = "work" and level <l!r>` |
 | `timeout_s` not an integer >= 1 (a bool is not) | `<w> timeout_s must be an integer >= 1, got <v!r>` |
 
-**Plugin step names.** The configuration loads before plugins do, so loading accepts every well-formed step name. `orch run` checks right after loading plugins that every step has a built-in or plugin step kind; an unknown one prints `orch run: [repos.<db>.pipeline] steps: unknown step <name!r> (no built-in or plugin step kind)` and exits 2 before anything is written. A reload with an unknown step keeps the old configuration (`config reload failed: …`). `orch doctor` loads no plugins and does not check step kinds.
+**Plugin step names.** The configuration loads before plugins do, so loading accepts every well-formed step name. `orch run` checks right after loading plugins that every step has a built-in or plugin step kind; an unknown one prints `orch run: [repos.<db>.pipeline] steps: unknown step <name!r> (no built-in or plugin step kind)` and exits 2 before anything is written. A reload with an unknown step keeps the old configuration (`config reload failed: …`). `orch doctor` loads no plugins; its `config` check warns about pipeline steps that do not resolve to a built-in step kind, so plugin step names appear as warnings.
 
 ### Placeholders
 
@@ -1198,6 +1198,7 @@ def trigger_ci(db, ticket, branch): ...
 |---|---|---|
 | `merged` | `db`, `ticket`, `branch` | after a merge into the ticket's base: the base branch, or the integration branch for a ticket of an integration change; after a change merge `ticket` is the epic (check `issue_type`) and `branch` the integration branch |
 | `ticket_done` | `db`, `ticket`, `role`, `result` | a work ticket passed its gate and was committed |
+| `closed_unchanged` | `db`, `ticket`, `target` | a work ticket passed its attempt gate with a branch equal to its target and was closed without review or merge |
 | `gate_flaky` | `db`, `ticket`, `command`, `output`, `tests` | a gate failed and passed on its `gate_rerun`; `output` is the first run's output tail; `tests` is the list of test ids named in the first run's output, possibly empty; a handler without `**kwargs` gets its TypeError logged |
 | `provider_paused` | `provider`, `cls`, `until`, `detail`, `db`, `ticket` | a `quota` or `network` failure paused a provider; `cls` is `quota` or `network`, `until` the end of the pause, `db`/`ticket` the run that failed |
 | `provider_resumed` | `provider`, `cls` | a pause ended by expiry (not by `orch unpause`); `cls` is `quota`, `network` or `manual` |

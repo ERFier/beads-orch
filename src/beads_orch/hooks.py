@@ -43,6 +43,7 @@ EVENTS = {
     "delegated",
     "notify",
     "ticket_done",
+    "closed_unchanged",
     "gate_flaky",
     "provider_paused",
     "provider_resumed",

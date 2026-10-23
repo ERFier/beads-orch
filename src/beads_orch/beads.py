@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from collections.abc import Iterable, Sequence
 from datetime import date
 
@@ -180,6 +181,72 @@ def closed_with_labels(db: str, lbls=UNMERGED_LABELS) -> list[dict]:
 def ready(db):
     d = bd(db, "ready", js=True) or []
     return d.get("issues", []) if isinstance(d, dict) else d
+
+
+def change_value_ok(v: str) -> bool:
+    """Whether `v` can be the value of a change label (REQ-39)."""
+    return bool(v) and "," not in v and all(c.isprintable() and not c.isspace() for c in v)
+
+
+def related(a: str, b: str) -> bool:
+    """Whether the ids are equal or one is a dotted ancestor of the other (ADR-0012)."""
+    return a == b or a.startswith(b + ".") or b.startswith(a + ".")
+
+
+def change_members(db: str, change: str) -> list[dict]:
+    """Rows of the open issues that carry the label `change:<change>`, in `bd list` order."""
+    return [x for x in open_issues(db) if has_label(db, x, f"change:{change}")]
+
+
+def blocks_ids(i: dict) -> list[str]:
+    """Ids of the `blocks` dependencies of issue `i`."""
+    deps = i.get("dependencies")
+    if not isinstance(deps, list):
+        return []
+    return [
+        d["id"]
+        for d in deps
+        if isinstance(d, dict)
+        and d.get("dependency_type") == "blocks"
+        and isinstance(d.get("id"), str)
+        and d["id"]
+    ]
+
+
+def open_blockers(db: str, i: dict) -> list[str]:
+    """Sorted ids of the `blocks` dependencies of `i` that are not closed."""
+    out = []
+    for d in i.get("dependencies") or []:
+        if not (isinstance(d, dict) and d.get("dependency_type") == "blocks"):
+            continue
+        bid = d.get("id")
+        if not isinstance(bid, str) or not bid:
+            continue
+        status = d.get("status") or issue(db, bid).get("status")
+        if status != "closed":
+            out.append(bid)
+    return sorted(out)
+
+
+def depends_transitively(db: str, tid: str, other: str, limit: int = 200) -> bool:
+    """Whether `tid` depends on `other` through `blocks`; True too once `limit` ids were seen."""
+    seen = {tid}
+    queue = [tid]
+    while queue:
+        x = queue.pop(0)
+        try:
+            deps = blocks_ids(issue(db, x))
+        except (RuntimeError, OSError, subprocess.SubprocessError, ValueError):
+            deps = []
+        for d in deps:
+            if d == other:
+                return True
+            if d not in seen:
+                seen.add(d)
+                queue.append(d)
+                if len(seen) >= limit:
+                    return True
+    return False
 
 
 def has_label(db, x, lb):

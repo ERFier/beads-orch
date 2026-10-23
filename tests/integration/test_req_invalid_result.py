@@ -8,10 +8,15 @@ import pytest
 
 
 def _hook(tmp_path, body: str):
-    """A FAKE_HOOK whose Python `body` builds `data` (bytes); it is written as the result file."""
+    """A FAKE_HOOK whose Python `body` builds `data` (bytes); it is written as the result file.
+
+    The hook also leaves a file behind so that a valid result is a branch with a change.
+    """
     hook = tmp_path / "hook.py"
     hook.write_text(
-        body + "\nopen('.orch-result.json', 'wb').write(data)\nEXIT = 0\n", encoding="utf-8"
+        body + "\nopen('.orch-result.json', 'wb').write(data)\nopen('change.txt', 'w').write('x')"
+        "\nEXIT = 0\n",
+        encoding="utf-8",
     )
     return hook
 
