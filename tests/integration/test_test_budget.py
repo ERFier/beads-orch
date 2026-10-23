@@ -489,6 +489,17 @@ def test_req179_e_failures_never_change_the_merge(bdlog, monkeypatch, case, fail
     assert merge(e) == (True, "", "")
     assert len(logged(e)) == failures
     assert len([c for c in e.bd if c[1] == "create"]) == creates
+    if case == "measured":
+        exceeded = [
+            c
+            for c in e.bd
+            if c[1] == "update"
+            and c[2] == "epic"
+            and "--append-notes" in c
+            and c[c.index("--append-notes") + 1].startswith("Test budget exceeded:")
+        ]
+        assert len(exceeded) == 1
+        assert not [x for x in written(e) if x.startswith("Test debt measured")]
     if case == "candidate-ids":
         (msg,) = line_logs(e, "candidate ids unreadable")
         assert msg == "epic: test budget: candidate ids unreadable, none skipped: ValueError: bad"
