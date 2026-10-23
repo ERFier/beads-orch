@@ -40,7 +40,7 @@ def _open_regular(path: Path) -> BinaryIO | None:
         )
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             return None
-        # Callers buffer this raw stream through _LimitedReader to bound read-ahead.
+        # Callers read through the bounded reader so read-ahead stays capped.
         stream = os.fdopen(fd, "rb", buffering=0)
         fd = None  # ownership transferred to stream
         return stream
@@ -82,12 +82,21 @@ def read_jsonl(path: Path, max_bytes: int = 50 * 2**20, max_line: int = 2**20) -
         stream = _open_regular(path)
         if stream is None:
             return
-        with stream, io.BufferedReader(_LimitedReader(stream, max_bytes), 65536) as buffered:
+        # buffer and read chunks scale with the limits, so small limits mean small peaks
+        buffer_size = max(1, min(65536, max(256, (max_line + 1) // 4), max_line + 1, max_bytes))
+        with stream, io.BufferedReader(_LimitedReader(stream, max_bytes), buffer_size) as buffered:
             remaining = max_bytes
             discarding = False
-            while remaining > 0:
-                line = buffered.readline(min(max_line + 1, remaining))
-                remaining -= len(line)
+            eof = False
+            while remaining > 0 and not eof:
+                line = bytearray()
+                while len(line) <= max_line and remaining > 0 and not line.endswith(b"\n"):
+                    chunk = buffered.readline(min(buffer_size, max_line + 1 - len(line), remaining))
+                    if not chunk:
+                        eof = True
+                        break
+                    remaining -= len(chunk)
+                    line += chunk
                 if not line:
                     break
                 overlong = len(line) > max_line
