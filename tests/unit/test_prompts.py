@@ -27,6 +27,21 @@ from tests.integration.test_prompts import (
     _raw,
 )
 
+REVIEW_COMPLETENESS = (
+    "Review the whole diff against the whole ticket on every run and report every finding at once: "
+    "blocking ones in `findings`, ordered by severity with the most severe first, and non-blocking "
+    "ones in `notes`. Do not stop at the first problem. A review is never only a check of earlier fixes."
+)
+SECURITY_REVIEW_COMPLETENESS = (
+    "Review the whole diff against the whole ticket on every run and report every finding at once, "
+    "blocking and non-blocking, in `findings`, ordered by severity from Critical to Info. Do not "
+    "stop at the first problem. A review is never only a check of earlier fixes."
+)
+REVIEW_HISTORY = (
+    "Commit messages, other tickets and their notes describe how the branch got here, not what to "
+    "check. Judge the current diff against the ticket."
+)
+
 
 def _render_in_process(tmp_path: Path, name: str) -> str:
     """Render a bundled prompt from a config written under tmp_path; no git, no process."""
@@ -260,6 +275,56 @@ def test_reviewers_put_environment_limits_in_notes(tmp_path, name):
     assert rendered.count(paragraph) == 1
     index = blocks.index(paragraph)
     assert "Do not run the full suite again" in blocks[index - 1]
+    assert raw.splitlines()[0] == FIRST_LINES[name]
+
+
+@pytest.mark.parametrize(
+    ("name", "paragraph"),
+    [
+        ("reviewer.md", REVIEW_COMPLETENESS),
+        ("security-review.md", SECURITY_REVIEW_COMPLETENESS),
+    ],
+)
+@pytest.mark.req("REQ-208")
+def test_req208_review_prompts_ask_for_a_complete_review(tmp_path, name, paragraph):
+    prompt = next(p for p in PROMPTS if p.name == name)
+    raw = _raw(prompt)
+    rendered = _render_in_process(tmp_path, name)
+    blocks = rendered.split("\n\n")
+    assert rendered.count(paragraph) == 1
+    assert paragraph in blocks
+    for phrase in (
+        "whole diff against the whole ticket",
+        "every finding at once",
+        "Do not stop at the first problem",
+        "never only a check of earlier fixes",
+    ):
+        assert phrase in paragraph
+    if name == "reviewer.md":
+        assert "`findings`" in paragraph and "`notes`" in paragraph
+    else:
+        assert "from Critical to Info" in paragraph
+    index = blocks.index(paragraph)
+    assert "Do not run the full suite again" in blocks[index + 2]
+    assert raw.splitlines()[0] == FIRST_LINES[name]
+
+
+@pytest.mark.parametrize("name", ["reviewer.md", "security-review.md"])
+@pytest.mark.req("REQ-209")
+def test_req209_review_prompts_judge_the_current_diff_not_the_history(tmp_path, name):
+    prompt = next(p for p in PROMPTS if p.name == name)
+    raw = _raw(prompt)
+    rendered = _render_in_process(tmp_path, name)
+    blocks = rendered.split("\n\n")
+    completeness = (
+        REVIEW_COMPLETENESS if name == "reviewer.md" else SECURITY_REVIEW_COMPLETENESS
+    )
+    assert rendered.count(REVIEW_HISTORY) == 1
+    index = blocks.index(REVIEW_HISTORY)
+    assert blocks[index - 1] == completeness
+    assert "Do not run the full suite again" in blocks[index + 1]
+    lowered = REVIEW_HISTORY.lower()
+    assert "round" not in lowered and "earlier review" not in lowered
     assert raw.splitlines()[0] == FIRST_LINES[name]
 
 
