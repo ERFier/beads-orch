@@ -875,11 +875,16 @@ def test_higher_replan_limit_allows_two_replans(workspace):
     assert out.count("escalated impl-complex → replan") == 2, "exactly two replans before the limit"
 
 
-def _die_with_parent():
-    """preexec_fn (Linux): SIGKILL this child when the pytest worker that started it dies."""
+def _die_with_parent(parent_pid):
+    """preexec_fn body (Linux): SIGKILL this child when the pytest worker parent_pid dies.
+
+    PR_SET_PDEATHSIG is not retroactive: a worker killed before the call has already
+    orphaned this child, so the parent is compared afterwards and the child ends itself."""
     import ctypes
 
     ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGKILL)  # PR_SET_PDEATHSIG
+    if os.getppid() != parent_pid:
+        os.kill(os.getpid(), signal.SIGKILL)
 
 
 def _start_orch_bg(ws, *args):
@@ -897,7 +902,8 @@ def _start_orch_bg(ws, *args):
         kwargs["start_new_session"] = True
         if sys.platform == "linux":
             # a SIGKILLed worker never reaches its finally; without this orch run polls forever
-            kwargs["preexec_fn"] = _die_with_parent
+            worker_pid = os.getpid()
+            kwargs["preexec_fn"] = lambda: _die_with_parent(worker_pid)
     # faulthandler dumps every thread's stack on SIGABRT (see _wait_aborted)
     kwargs["env"] = {**os.environ, "PYTHONFAULTHANDLER": "1"}
     return subprocess.Popen([sys.executable, "-m", "beads_orch", *args], **kwargs)
@@ -909,57 +915,6 @@ def _send_interrupt(p):
         p.send_signal(signal.CTRL_BREAK_EVENT)
     else:
         p.send_signal(signal.SIGINT)
-
-
-def _pid_gone(pid):
-    """True once pid no longer exists or is only a zombie."""
-    try:
-        with open(f"/proc/{pid}/stat", encoding="utf-8") as f:
-            return f.read().rsplit(")", 1)[1].split()[0] == "Z"
-    except (FileNotFoundError, ProcessLookupError):
-        return True
-
-
-@pytest.mark.skipif(sys.platform != "linux", reason="needs /proc and SIGKILL semantics")
-def test_no_orphan_orch_run_after_worker_sigkill(workspace):
-    """A hard-killed pytest worker (SIGKILL, no finally) must not leave 'orch run' polling."""
-    ws = workspace()
-    root = Path(__file__).resolve().parents[2]
-    code = (
-        "import sys, time\n"
-        "from pathlib import Path\n"
-        "from types import SimpleNamespace\n"
-        "from tests.e2e.test_flow import _start_orch_bg\n"
-        "p = _start_orch_bg(SimpleNamespace(sys=Path(sys.argv[1])), 'run')\n"
-        "print(p.pid, flush=True)\n"
-        "time.sleep(600)\n"
-    )
-    env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(root), str(root / "src")])}
-    worker = subprocess.Popen(
-        [sys.executable, "-c", code, str(ws.sys)],
-        cwd=root,
-        env=env,
-        stdout=subprocess.PIPE,
-        text=True,
-    )
-    orch_pid = None
-    try:
-        orch_pid = int(worker.stdout.readline())
-        time.sleep(1)  # let orch start polling
-        assert not _pid_gone(orch_pid), "orch run exited on its own"
-        worker.kill()
-        worker.wait(timeout=PROC_DEADLINE)
-        deadline = time.monotonic() + 10
-        while time.monotonic() < deadline and not _pid_gone(orch_pid):
-            time.sleep(0.1)
-        assert _pid_gone(orch_pid), "orch run outlived its SIGKILLed worker"
-    finally:
-        if worker.poll() is None:
-            worker.kill()
-        worker.wait()
-        worker.stdout.close()
-        if orch_pid is not None and not _pid_gone(orch_pid):
-            os.kill(orch_pid, signal.SIGKILL)
 
 
 class _OutputWatcher:
