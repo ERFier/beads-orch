@@ -23,13 +23,14 @@ Path(os.environ["PLUGIN_MARKER"]).write_text("imported")
 """
 
 
-def _orch(ws, *args, cwd=None):
+def _orch(ws, *args, cwd=None, stdin=None):
     r = subprocess.run(
         [sys.executable, "-m", "beads_orch", *args],
         cwd=cwd or ws.sys,
         capture_output=True,
         text=True,
         encoding="utf-8",
+        input=stdin,
     )
     return r
 
@@ -80,18 +81,38 @@ def test_req13_a_every_refused_command(workspace, tmp_path, monkeypatch, cmd):
     ws, marker, log = _guarded_workspace(workspace, tmp_path, monkeypatch)
     monkeypatch.setenv("ORCH_AGENT_CONFIG", str(ws.sys / "orch.toml"))
     args = {
-        "run": ["run", "--once"],
-        "plan": ["plan", "x"],
-        "approve": ["approve", "x"],
-        "answer": ["answer", "x", "y"],
-        "notify": ["notify"],
-        "secret": ["secret", "check"],
+        "run": [["run", "--once"]],
+        "plan": [["plan", "x"]],
+        "approve": [["approve", "x"]],
+        "answer": [["answer", "x", "y"]],
+        "notify": [["notify"]],
+        "secret": [
+            ["secret", "check"],
+            ["secret", "list"],
+            ["secret", "set", "ntfy-url"],
+            ["secret", "rm", "ntfy-url"],
+        ],
     }[cmd]
-    r = _orch(ws, *args)
-    # a parser error (also exit 2) would not carry the refusal message
-    assert r.returncode == 2, r.stderr
-    assert MESSAGE in r.stderr, r.stderr
+    # a fake keyring that leaves a marker on import shows that the refusal comes first
+    fake = tmp_path / "fakepkg"
+    (fake / "keyring").mkdir(parents=True)
+    keyring_marker = tmp_path / "keyring-marker"
+    (fake / "keyring" / "__init__.py").write_text(
+        "import os\nfrom pathlib import Path\n"
+        'Path(os.environ["KEYRING_MARKER"]).write_text("imported")\n'
+        "def get_password(*a):\n    return None\n"
+    )
+    monkeypatch.setenv("KEYRING_MARKER", str(keyring_marker))
+    path = os.pathsep.join(p for p in (str(fake), os.environ.get("PYTHONPATH", "")) if p)
+    monkeypatch.setenv("PYTHONPATH", path)
+    for argv in args:
+        r = _orch(ws, *argv, stdin="s3cr3t-value\n")
+        # a parser error (also exit 2) would not carry the refusal message
+        assert r.returncode == 2, (argv, r.stderr)
+        assert MESSAGE in r.stderr, (argv, r.stderr)
+        assert "s3cr3t-value" not in r.stdout + r.stderr
     assert not marker.exists()
+    assert not keyring_marker.exists()
     assert _bd_writes(log) == []
 
 
