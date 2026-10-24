@@ -15,6 +15,7 @@ DOC_ROOTS = ("docs", "openspec", "changelog.d")
 # ADR-0028 amendment (docs-only-gate); the checkout-reader guard checks these keys.
 READERS: dict[str, tuple[str, ...]] = {
     "tests/e2e/test_candidate_ranking.py": (),
+    "tests/e2e/test_flow.py": (),
     "tests/e2e/test_lock.py": (),
     "tests/e2e/test_pipeline_check_steps.py": (),
     "tests/e2e/test_preflight.py": (),
