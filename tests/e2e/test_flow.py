@@ -875,6 +875,18 @@ def test_higher_replan_limit_allows_two_replans(workspace):
     assert out.count("escalated impl-complex → replan") == 2, "exactly two replans before the limit"
 
 
+def _die_with_parent(parent_pid):
+    """preexec_fn body (Linux): SIGKILL this child when the pytest worker parent_pid dies.
+
+    PR_SET_PDEATHSIG is not retroactive: a worker killed before the call has already
+    orphaned this child, so the parent is compared afterwards and the child ends itself."""
+    import ctypes
+
+    ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGKILL)  # PR_SET_PDEATHSIG
+    if os.getppid() != parent_pid:
+        os.kill(os.getpid(), signal.SIGKILL)
+
+
 def _start_orch_bg(ws, *args):
     """Start orch in a background process in its own process group. Returns Popen."""
     kwargs = {
@@ -888,6 +900,10 @@ def _start_orch_bg(ws, *args):
         kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
     else:
         kwargs["start_new_session"] = True
+        if sys.platform == "linux":
+            # a SIGKILLed worker never reaches its finally; without this orch run polls forever
+            worker_pid = os.getpid()
+            kwargs["preexec_fn"] = lambda: _die_with_parent(worker_pid)
     # faulthandler dumps every thread's stack on SIGABRT (see _wait_aborted)
     kwargs["env"] = {**os.environ, "PYTHONFAULTHANDLER": "1"}
     return subprocess.Popen([sys.executable, "-m", "beads_orch", *args], **kwargs)
