@@ -12,6 +12,7 @@ from pathlib import Path
 
 from beads_orch.agents import render
 from beads_orch.config import C
+from tests.conftest import path_behind_fakes, write_failing_bd
 from tests.unit.test_req_agent_env import HOOK, PROMPTS, SRC
 
 
@@ -124,8 +125,10 @@ def _prepare(ws, tmp_path, monkeypatch, n=1):
             "-p",
             "1",
         )
+    # a failing bd in the venv must not shadow the fake bd, for ws.bd or for orch
+    write_failing_bd(venv / "bin")
     path = os.pathsep.join(
-        [str(venv / "bin"), str(scripts), os.environ["PATH"], "/opt/x-orch-test"]
+        [*path_behind_fakes(os.environ["PATH"], venv / "bin", scripts), "/opt/x-orch-test"]
     )
     env = os.environ | {
         "VIRTUAL_ENV": str(venv),
