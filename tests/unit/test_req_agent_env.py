@@ -171,3 +171,26 @@ def test_req205_d_children_start_through_sh():
     assert _violations(files) == [("new.py", "f", "os.execvp")]
     files["doctor.py"] = files["doctor.py"].replace("env=env,", "")
     assert ("doctor.py", "_shell_probe", "subprocess.run") in _violations(files)
+
+
+@pytest.mark.parametrize("scrub", [False, True])
+def test_req205_a_lowercase_prefix_and_reference_env_dropped_via_extra_env(
+    monkeypatch, tmp_path, scrub
+):
+    seen = {}
+
+    def fake_run(argv, **kw):
+        seen.update(kw["env"])
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    secrets.bind(lambda: {"notify": {"ntfy_token": {"secret": "ntfy-token", "env": "NTFY_TOK"}}})
+    monkeypatch.setattr(util.subprocess, "run", fake_run)
+    monkeypatch.setenv("HOME", "/h")
+    sh(
+        ["true"],
+        cwd=tmp_path,
+        scrub=tmp_path / "bin" if scrub else None,
+        extra_env={"orch_secret_lower": "a", "NTFY_TOK": "b", "KEEP": "1"},
+    )
+    assert "orch_secret_lower" not in seen and "NTFY_TOK" not in seen
+    assert seen["KEEP"] == "1" and seen["HOME"] == "/h"
