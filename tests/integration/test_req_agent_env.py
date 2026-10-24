@@ -7,7 +7,6 @@ import os
 import subprocess
 import sys
 import sysconfig
-import uuid
 from pathlib import Path
 
 from beads_orch import doctor

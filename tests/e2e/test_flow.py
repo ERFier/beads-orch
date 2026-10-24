@@ -26,9 +26,7 @@ from tests.integration import test_req_agent_env as agent_env_test
 
 def test_req12_b_agent_env_and_c_gate_env(workspace, monkeypatch, tmp_path):
     ws = workspace()
-    env, venv, scripts, out, gates, path = agent_env_test._prepare(
-        ws, tmp_path, monkeypatch, n=2
-    )
+    env, venv, scripts, out, gates, path = agent_env_test._prepare(ws, tmp_path, monkeypatch, n=2)
     agent_env_test._run_once(ws, env)
     dumps = [json.loads(x) for x in out.read_text(encoding="utf-8").splitlines()]
     assert len(dumps) >= 2
