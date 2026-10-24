@@ -22,7 +22,7 @@ from typing import NamedTuple
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
-from . import __version__, beads, gitops, secrets
+from . import __version__, beads, gitops
 from . import strategies as _strategies  # noqa: F401  (registers the strategies)
 from .config import (
     Config,
@@ -35,7 +35,7 @@ from .config import (
     tool_strategy,
 )
 from .hooks import BUILTIN_STEP_KINDS, STRATEGIES
-from .util import direct_url_editable, git, own_group, program_path, sh
+from .util import child_env, direct_url_editable, git, own_group, program_path, sh
 
 STATUSES = ("ok", "warn", "fail")
 SCOPES = ("host", "repo", "tool")
@@ -221,9 +221,7 @@ def _shell_probe(argv: list[str]) -> list[str]:
     with tempfile.TemporaryDirectory() as tmpdir:
         tmp = Path(tmpdir)
         (tmp / ".orch-preflight").touch()
-        env = os.environ.copy()
-        for k in secrets.child_env_drop(env):
-            env.pop(k, None)
+        env = child_env()
         r = subprocess.run(
             [*argv, "test -f .orch-preflight"],
             cwd=tmp,

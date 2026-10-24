@@ -65,8 +65,10 @@ def test_req12_b_agent_env_and_c_gate_env(workspace, monkeypatch, tmp_path):
 def test_req205_gate_and_agent_env_lack_secret_variables(workspace, monkeypatch, tmp_path):
     ws = workspace()
     env, _venv, _scripts, out, gates, _path = _prepare(ws, tmp_path, monkeypatch)
-    env = env | {"ORCH_SECRET_NTFY_URL": "s3cr3t"}
+    bd_log = tmp_path / "bd-log.jsonl"
+    env = env | {"ORCH_SECRET_NTFY_URL": "s3cr3t", "FAKE_BD_LOG": str(bd_log)}
     _run_once(ws, env)
+    assert "s3cr3t" not in (bd_log.read_text(encoding="utf-8") if bd_log.exists() else "")
     agent_dump = out.read_text(encoding="utf-8")
     gate_out = next(g for g in gates if g.exists()).read_text(encoding="utf-8")
     for text in (agent_dump, gate_out):
