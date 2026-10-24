@@ -29,6 +29,7 @@ from . import (
     flow,
     journal,
     pipeline,
+    secrets,
     speckit,
     specs,
     strategies,
@@ -57,6 +58,7 @@ from .config import (
     find_config,
     is_system_level,
     key,
+    own_agent_workspace,
     repo_path,
     root_of,
     tool_model,
@@ -1971,6 +1973,20 @@ def build_parser():
             "--repo", metavar="DB", help="the repo (default: the only one with a pipeline)"
         )
     x.set_defaults(f=cmd_pipeline)
+    x = sub.add_parser("secret", help="store and check the secrets orch.toml refers to")
+    ps = x.add_subparsers(
+        dest="action", required=True, metavar="ACTION", help="what to do with the secret"
+    )
+    y = ps.add_parser("set", help="store a secret in the keyring (value from stdin or a prompt)")
+    y.add_argument("name", metavar="NAME", help="the secret name")
+    y = ps.add_parser("check", help="show where each secret resolves from, never its value")
+    y.add_argument(
+        "names", nargs="*", metavar="NAME", help="secret names (default: those orch.toml uses)"
+    )
+    ps.add_parser("list", help="list the secret references of orch.toml and their sources")
+    y = ps.add_parser("rm", help="remove a secret from the keyring")
+    y.add_argument("name", metavar="NAME", help="the secret name")
+    x.set_defaults(f=cmd_secret)
     x = sub.add_parser("doctor", help="check this host, the configuration and the tools")
     x.add_argument("--gate", action="store_true", help="also run each repo's gate setup probe")
     x.add_argument("--live", action="store_true", help="also run each agent tool once (uses quota)")
@@ -2087,6 +2103,85 @@ def _doctor_line(line) -> None:
     if line.hint and line.status != "ok":
         text += f"  — hint: {line.hint}"
     print(text)
+
+
+def _secret_source(name: str) -> tuple[str, str | None]:
+    """(text, places) for one name: its source, or "missing (<places>)"."""
+    refs = {r.name: r for _, r in secrets.references(C.raw)}
+    ref = refs.get(name, secrets.Ref(name))
+    value = {"secret": name} if ref.env is None else {"secret": name, "env": ref.env}
+    try:
+        return secrets.source(value, None, C.keyring_service), None
+    except secrets.SecretError as e:
+        return f"missing ({e.places})", e.places
+
+
+def _secret_env_var(name: str) -> str:
+    for _, ref in secrets.references(C.raw):
+        if ref.name == name:
+            return ref.env or secrets.env_name(name)
+    return secrets.env_name(name)
+
+
+def _secret_value(service: str, name: str) -> str:
+    if sys.stdin.isatty():
+        return getpass.getpass(f"value for {service}/{name}: ")
+    value = sys.stdin.readline()
+    value = value.removesuffix("\n")
+    return value.removesuffix("\r")
+
+
+def cmd_secret(a) -> int:
+    """Set, check, list or remove secrets; no output ever contains a value."""
+    names = a.names if a.action == "check" else [getattr(a, "name", None)]
+    for name in names:
+        if name is not None and not secrets.NAME_RE.fullmatch(name):
+            print(
+                f"orch secret {a.action}: secret name must match [a-z0-9][a-z0-9-]{{0,62}}",
+                file=sys.stderr,
+            )
+            return 2
+    service = C.keyring_service
+    if a.action in ("set", "rm"):
+        if not secrets.has_keyring():
+            print(f"orch secret {a.action}: {secrets.EXTRA_HINT}", file=sys.stderr)
+            return 2
+        name = a.name
+        try:
+            if a.action == "set":
+                value = _secret_value(service, name)
+                if not value:
+                    print("orch secret set: empty value, nothing stored", file=sys.stderr)
+                    return 2
+                secrets.store(name, value, service)
+                print(f"stored {service}/{name}")
+                return 0
+            removed = secrets.remove(name, service)
+        except secrets.SecretError as e:
+            print(f"orch secret {a.action}: {e}", file=sys.stderr)
+            return 1
+        print(f"{'removed' if removed else 'no entry'} {service}/{name}")
+        var = _secret_env_var(name)
+        if os.environ.get(var):
+            print(f"note: {var} is set in the environment; orch secret rm cannot remove it")
+        return 0 if removed else 1
+    refs = secrets.references(C.raw)
+    if a.action == "list":
+        for key, ref in refs:
+            text, _ = _secret_source(ref.name)
+            print(f"{ref.name}  {secrets.key_text(key)}  {text}")
+        if not refs:
+            print("no secret references")
+        return 0
+    wanted = a.names or list(dict.fromkeys(ref.name for _, ref in refs))
+    code = 0
+    for name in wanted:
+        text, places = _secret_source(name)
+        print(f"{name}: {text}")
+        code = 1 if places is not None else code
+    if not wanted:
+        print("no secret references")
+    return code
 
 
 def cmd_doctor(a):
@@ -2268,7 +2363,9 @@ def cmd_complete(a):
         pass
 
 
-REFUSED_IN_AGENT_RUN = frozenset({"run", "plan", "approve", "answer", "notify", "unpause", "pause"})
+REFUSED_IN_AGENT_RUN = frozenset(
+    {"run", "plan", "approve", "answer", "notify", "unpause", "pause", "secret"}
+)
 REFUSED_ACTIONS_IN_AGENT_RUN = frozenset(
     {
         ("candidates", "rank"),
@@ -2281,17 +2378,6 @@ REFUSED_ACTIONS_IN_AGENT_RUN = frozenset(
     }
 )
 AGENT_RUN_REFUSAL = "dispatcher commands are not available inside an agent run"
-
-
-def own_agent_workspace(path: Path) -> bool:
-    """True when ORCH_AGENT_CONFIG names this very orch.toml (ADR-0007 Decision 4)."""
-    agent_config = os.environ.get("ORCH_AGENT_CONFIG")
-    if not agent_config:
-        return False
-    try:
-        return os.path.samefile(agent_config, path)
-    except OSError:
-        return False
 
 
 def main(argv=None):
