@@ -88,7 +88,7 @@ def test_req204_transport_failures_log_only_safe_details(
     assert all("s3cr3t" not in line for line in logs)
 
 
-def test_req206_unresolved_url_and_empty_url_log_notification_text(setup_notify) -> None:
+def test_req206_a_b_unresolved_url_and_empty_url_log_notification_text(setup_notify) -> None:
     _values, sent, logs = setup_notify
     C.notify = {"ntfy_url": {"secret": "ntfy-url"}}
 
@@ -100,8 +100,9 @@ def test_req206_unresolved_url_and_empty_url_log_notification_text(setup_notify)
 
     logs.clear()
     C.notify = {"ntfy_url": ""}
-    notify_module.notify("question open")
-    assert any("NOTIFY orch:" in line for line in logs)
+    notify_module.notify("question open", "t")
+    assert not sent
+    assert logs == ["NOTIFY t:\n    question open"]
 
 
 def test_literal_url_posts_with_title_and_tags_headers(setup_notify) -> None:
@@ -140,19 +141,23 @@ def test_req206_unresolved_reference_logged_at_start_of_run(
     assert "ntfy-url" in lines[0] and "[notify] ntfy_url" in lines[0]
 
 
-def test_req204_b_scheme_less_and_foreign_scheme_urls_are_not_sent(setup_notify) -> None:
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("s3cr3t", "ntfy_url must be http(s) — not sent"),
+        ("ftp://x/s3cr3t", "ntfy_url must be http(s), got ftp:… — not sent"),
+    ],
+)
+def test_req204_b_scheme_less_and_foreign_scheme_urls_are_not_sent(
+    setup_notify, url: str, expected: str
+) -> None:
     values, sent, logs = setup_notify
     C.notify = {"ntfy_url": {"secret": "ntfy-url"}}
+    values["test-service", "ntfy-url"] = url
 
-    values["test-service", "ntfy-url"] = "s3cr3t"
     notify_module.notify("hello")
-    assert "ntfy_url must be http(s) — not sent" in logs
 
-    logs.clear()
-    values["test-service", "ntfy-url"] = "ftp://x/s3cr3t"
-    notify_module.notify("hello")
-    assert "ntfy_url must be http(s), got ftp:… — not sent" in logs
-
+    assert expected in logs
     assert not sent
     assert all("s3cr3t" not in line for line in logs)
 
@@ -173,17 +178,7 @@ def test_req204_c_plugin_notify_handler_receives_only_text_and_title(
     assert not sent
 
 
-def test_req206_b_empty_url_logs_notification_without_sending(setup_notify) -> None:
-    _values, sent, logs = setup_notify
-    C.notify = {"ntfy_url": ""}
-
-    notify_module.notify("question open", "t")
-
-    assert not sent
-    assert logs == ["NOTIFY t:\n    question open"]
-
-
-@pytest.mark.parametrize("token", ["tk abc", "tk\r", "tk\x00", "tk\x7f", "tké", "tk ", "tk\u00a0"])
+@pytest.mark.parametrize("token", ["tk abc", "tk\r", "tk\x00", "tk\x7f", "tké", "tk ", "tk\u2028"])
 def test_req207_b_invalid_token_characters_are_not_sent_or_logged(setup_notify, token: str) -> None:
     values, sent, logs = setup_notify
     C.notify = {"ntfy_url": "https://ntfy.example/topic", "ntfy_token": {"secret": "ntfy-token"}}

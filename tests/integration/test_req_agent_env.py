@@ -159,6 +159,7 @@ _PROBE = (
 def test_req205_d_shell_probe_drops_secret_vars(monkeypatch):
     from beads_orch import secrets
 
+    monkeypatch.setattr(secrets, "_provider", secrets._provider)
     secrets.bind(lambda: {"notify": {"ntfy_token": {"secret": "ntfy-token", "env": "NTFY_TOKEN"}}})
     monkeypatch.setenv("ORCH_SECRET_NTFY_URL", "s3cr3t")
     monkeypatch.setenv("NTFY_TOKEN", "b")
