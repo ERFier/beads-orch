@@ -901,6 +901,57 @@ def _send_interrupt(p):
         p.send_signal(signal.SIGINT)
 
 
+def _pid_gone(pid):
+    """True once pid no longer exists or is only a zombie."""
+    try:
+        with open(f"/proc/{pid}/stat", encoding="utf-8") as f:
+            return f.read().rsplit(")", 1)[1].split()[0] == "Z"
+    except (FileNotFoundError, ProcessLookupError):
+        return True
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="needs /proc and SIGKILL semantics")
+def test_no_orphan_orch_run_after_worker_sigkill(workspace):
+    """A hard-killed pytest worker (SIGKILL, no finally) must not leave 'orch run' polling."""
+    ws = workspace()
+    root = Path(__file__).resolve().parents[2]
+    code = (
+        "import sys, time\n"
+        "from pathlib import Path\n"
+        "from types import SimpleNamespace\n"
+        "from tests.e2e.test_flow import _start_orch_bg\n"
+        "p = _start_orch_bg(SimpleNamespace(sys=Path(sys.argv[1])), 'run')\n"
+        "print(p.pid, flush=True)\n"
+        "time.sleep(600)\n"
+    )
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(root), str(root / "src")])}
+    worker = subprocess.Popen(
+        [sys.executable, "-c", code, str(ws.sys)],
+        cwd=root,
+        env=env,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    orch_pid = None
+    try:
+        orch_pid = int(worker.stdout.readline())
+        time.sleep(1)  # let orch start polling
+        assert not _pid_gone(orch_pid), "orch run exited on its own"
+        worker.kill()
+        worker.wait(timeout=PROC_DEADLINE)
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and not _pid_gone(orch_pid):
+            time.sleep(0.1)
+        assert _pid_gone(orch_pid), "orch run outlived its SIGKILLed worker"
+    finally:
+        if worker.poll() is None:
+            worker.kill()
+        worker.wait()
+        worker.stdout.close()
+        if orch_pid is not None and not _pid_gone(orch_pid):
+            os.kill(orch_pid, signal.SIGKILL)
+
+
 class _OutputWatcher:
     """Collect a background orch's stdout while it runs, so a test can wait for a log line."""
 
