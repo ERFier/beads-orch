@@ -13,6 +13,8 @@ import time
 import unicodedata
 from pathlib import Path
 
+from . import secrets
+
 SCRUBBED_VARS = ("ORCH_CONFIG", "VIRTUAL_ENV", "PYTHONHOME", "PYTHONPATH")
 
 
@@ -245,6 +247,8 @@ def sh(cmd, cwd, check=True, timeout=None, extra_env=None, group=False, scrub=No
     if scrub is not None:
         env = scrub_env(env, scrub)
     env.update(extra_env or {})
+    for k in secrets.child_env_drop(env):
+        env.pop(k, None)
     for key in unset:
         env.pop(key, None)
     if not group:

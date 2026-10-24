@@ -22,6 +22,7 @@ from . import (  # noqa: F401 - register the built-in kinds
     journal,
     kinds,
     pipeline,
+    secrets,
     specs,
 )
 from .agents import InstallChanged, write_agent_wrapper
@@ -835,6 +836,8 @@ def run(once=False, max_tickets=None):
     release = _acquire_lock(C.data / "orch.lock")
     try:
         preflight.check(C)
+        for line in secrets.unresolved(C.raw, C.keyring_service):
+            log(line)
         try:
             write_agent_wrapper(C.data / "bin")
         except ValueError as e:

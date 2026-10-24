@@ -6,6 +6,7 @@ import urllib.error
 
 import pytest
 
+from beads_orch import loop
 from beads_orch import notify as notify_module
 from beads_orch.config import C
 
@@ -109,3 +110,28 @@ def test_literal_url_posts_with_title_and_tags_headers(setup_notify) -> None:
     assert len(sent) == 1
     assert sent[0].get_header("Title") == "approval"
     assert sent[0].get_header("Tags") == "robot"
+
+
+def test_req206_unresolved_reference_logged_at_start_of_run(
+    setup_notify, monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    class Sentinel(Exception):
+        pass
+
+    def stop(_dir):
+        raise Sentinel
+
+    lines: list[str] = []
+    monkeypatch.setattr(C, "raw", {"notify": {"ntfy_url": {"secret": "ntfy-url"}}}, raising=False)
+    monkeypatch.setattr(C, "data", tmp_path, raising=False)
+    monkeypatch.setattr(loop, "log", lines.append)
+    monkeypatch.setattr(loop.signal, "signal", lambda *a: None)
+    monkeypatch.setattr(loop, "_acquire_lock", lambda path: lambda: None)
+    monkeypatch.setattr("beads_orch.preflight.check", lambda cfg: None)
+    monkeypatch.setattr(loop, "write_agent_wrapper", stop)
+
+    with pytest.raises(Sentinel):
+        loop.run(once=True)
+
+    assert len(lines) == 1
+    assert "ntfy-url" in lines[0] and "[notify] ntfy_url" in lines[0]

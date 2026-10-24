@@ -62,6 +62,18 @@ def test_req12_b_agent_env_and_c_gate_env(workspace, monkeypatch, tmp_path):
     assert "ORCH_AGENT_CONFIG" not in gate_env
 
 
+def test_req205_gate_and_agent_env_lack_secret_variables(workspace, monkeypatch, tmp_path):
+    ws = workspace()
+    env, _venv, _scripts, out, gates, _path = _prepare(ws, tmp_path, monkeypatch)
+    env = env | {"ORCH_SECRET_NTFY_URL": "s3cr3t"}
+    _run_once(ws, env)
+    agent_dump = out.read_text(encoding="utf-8")
+    gate_out = next(g for g in gates if g.exists()).read_text(encoding="utf-8")
+    for text in (agent_dump, gate_out):
+        assert "ORCH_SECRET_NTFY_URL" not in text
+        assert "s3cr3t" not in text
+
+
 def test_req12_pipx_path_unchanged_apart_from_data_bin(workspace, monkeypatch, tmp_path):
     ws = workspace()
     env, venv, scripts, out, gates, path = _prepare(ws, tmp_path, monkeypatch)
