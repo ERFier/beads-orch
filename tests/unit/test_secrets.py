@@ -210,21 +210,34 @@ def test_req200_dependency_contract():
     requirements = project["optional-dependencies"]["keyring"]
     assert requirements == ["keyring>=25,<27"]
     imports = []
+    dynamic = ("importlib.import_module", "import_module", "__import__", "importlib.__import__")
     for path in (ROOT / "src/beads_orch").rglob("*.py"):
         tree = ast.parse(path.read_text())
         parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
         for node in ast.walk(tree):
             is_keyring = (
-                isinstance(node, ast.Import)
-                and any(n.name.split(".")[0] == "keyring" for n in node.names)
-            ) or (
-                isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] == "keyring"
+                (
+                    isinstance(node, ast.Import)
+                    and any(n.name.split(".")[0] == "keyring" for n in node.names)
+                )
+                or (
+                    isinstance(node, ast.ImportFrom)
+                    and (node.module or "").split(".")[0] == "keyring"
+                )
+                or (
+                    isinstance(node, ast.Call)
+                    and ast.unparse(node.func) in dynamic
+                    and any(
+                        isinstance(a, ast.Constant) and str(a.value).split(".")[0] == "keyring"
+                        for a in node.args
+                    )
+                )
             )
             if is_keyring:
                 parent = parents[node]
                 while not isinstance(parent, (ast.FunctionDef, ast.Module)):
                     parent = parents[parent]
-                assert isinstance(parent, ast.FunctionDef) and parent.name == "_keyring"
+                assert isinstance(parent, ast.FunctionDef) and parent.name == "_keyring", path
                 imports.append(path.relative_to(ROOT).as_posix())
     assert imports == ["src/beads_orch/secrets.py"]
 
@@ -239,20 +252,6 @@ def test_req199_d_value_of_another_entry_never_in_text(fake_keyring, monkeypatch
         secrets.resolve(REF, secrets.URL_KEY)
     error = caught.value
     assert "s3cr3t" not in str(error) + repr(error) + str(error.places) + str(error.name)
-
-
-def test_req200_b_no_other_keyring_import_path():
-    for path in (ROOT / "src/beads_orch").rglob("*.py"):
-        if path.name == "secrets.py":
-            continue
-        for node in ast.walk(ast.parse(path.read_text())):
-            if isinstance(node, ast.Call):
-                target = ast.unparse(node.func)
-                if target in ("importlib.import_module", "import_module", "__import__"):
-                    assert not any(
-                        isinstance(a, ast.Constant) and str(a.value).split(".")[0] == "keyring"
-                        for a in node.args
-                    ), path
 
 
 def test_req200_d_keyring_untouched_at_import_load_and_drop(tmp_path, monkeypatch):
