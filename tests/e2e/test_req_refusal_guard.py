@@ -75,7 +75,7 @@ def test_req13_a_refused_with_own_config(workspace, tmp_path, monkeypatch):
     _assert_refused(ws, marker, log, cfg)
 
 
-@pytest.mark.parametrize("cmd", ["run", "plan", "approve", "answer", "notify"])
+@pytest.mark.parametrize("cmd", ["run", "plan", "approve", "answer", "notify", "secret"])
 def test_req13_a_every_refused_command(workspace, tmp_path, monkeypatch, cmd):
     ws, marker, log = _guarded_workspace(workspace, tmp_path, monkeypatch)
     monkeypatch.setenv("ORCH_AGENT_CONFIG", str(ws.sys / "orch.toml"))
@@ -85,6 +85,7 @@ def test_req13_a_every_refused_command(workspace, tmp_path, monkeypatch, cmd):
         "approve": ["approve", "x"],
         "answer": ["answer", "x", "y"],
         "notify": ["notify"],
+        "secret": ["secret", "check"],
     }[cmd]
     r = _orch(ws, *args)
     # a parser error (also exit 2) would not carry the refusal message
