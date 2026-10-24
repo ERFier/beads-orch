@@ -565,6 +565,32 @@ def review_note(tool: str) -> str:
     return f"Reviewed with {tool} ({', '.join(parts)})" if parts else f"Reviewed with {tool}"
 
 
+def review_prompt(
+    rc, db, refs, tid: str, impl: dict, st_impl: dict, *, rid: str, branch: str, base: str, path
+) -> str:
+    """Build the prompt of a review run, identically in every round.
+
+    Of the implementer's state this reads only ``gate_result(st_impl)``; the
+    ticket context gets an empty state, so findings, history and counts never
+    reach the reviewer (ADR-0036).
+    """
+    return (
+        render(
+            rc,
+            db,
+            refs,
+            TICKET=tid,
+            REVIEW=rid,
+            BRANCH=branch,
+            BASE=base,
+            GATE_RESULT=gate_result(st_impl),
+            RESULT_PATH=str(result_path(path)),
+        )
+        + "\n\n"
+        + ticket_context(db, impl, {})
+    )
+
+
 @kind("review")
 def process_review(db, i, role, rc, s):
     rid = i["id"]
@@ -594,20 +620,8 @@ def process_review(db, i, role, rc, s):
         return
     refs = reference_dirs(rc, db)
     set_status(db, rid, "in_progress")
-    prompt = (
-        render(
-            rc,
-            db,
-            refs,
-            TICKET=tid,
-            REVIEW=rid,
-            BRANCH=branch,
-            BASE=base,
-            GATE_RESULT=gate_result(st_impl),
-            RESULT_PATH=str(result_path(path)),
-        )
-        + "\n\n"
-        + ticket_context(db, impl, {})
+    prompt = review_prompt(
+        rc, db, refs, tid, impl, st_impl, rid=rid, branch=branch, base=base, path=path
     )
     ok, res, meta = run_agent(
         db,
