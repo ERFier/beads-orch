@@ -19,7 +19,9 @@ def setup_notify(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(C, "keyring_service", "test-service")
     monkeypatch.setattr(C, "notify", {}, raising=False)
     sent = []
-    monkeypatch.setattr(notify_module.urllib.request, "urlopen", lambda req, timeout: sent.append(req))
+    monkeypatch.setattr(
+        notify_module.urllib.request, "urlopen", lambda req, timeout: sent.append(req)
+    )
     logs = []
     monkeypatch.setattr(notify_module, "log", logs.append)
     monkeypatch.setattr(notify_module, "HOOKS", {})
