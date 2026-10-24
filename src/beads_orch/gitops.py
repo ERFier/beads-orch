@@ -207,15 +207,15 @@ def reference_dirs(rc, db):
 
 
 def commit_subject(db, path, i, st, reason=None, *, base: str | None = None):
-    """First commit on a branch: the ticket title. Later commits say why they exist."""
+    """First commit on a branch: the ticket title. Later commits: the reason, else
+    `Continue work on <id>`; never a review verdict (ADR-0036).
+    """
     rng = f"refs/heads/{base or base_of(db)}..HEAD"
     ahead = git("rev-list", "--count", rng, cwd=path, check=False).stdout.strip()
     if ahead in ("", "0"):
         return i.get("title", i["id"])
     if reason:
         return reason
-    if st.get("findings"):
-        return f"Address review findings for {i['id']}"
     return f"Continue work on {i['id']}"
 
 
