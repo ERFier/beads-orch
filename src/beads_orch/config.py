@@ -250,6 +250,18 @@ class Config:
 C = Config()
 secrets.bind(lambda: C.raw if C.loaded else {})
 
+
+def own_agent_workspace(path: Path) -> bool:
+    """True when ORCH_AGENT_CONFIG names this very orch.toml (ADR-0007 Decision 4)."""
+    agent_config = os.environ.get("ORCH_AGENT_CONFIG")
+    if not agent_config:
+        return False
+    try:
+        return os.path.samefile(agent_config, path)
+    except OSError:
+        return False
+
+
 # Checks run on a freshly loaded config before a reload replaces the current one;
 # `strategies` appends to it at import.
 POST_LOAD_CHECKS: list[Callable[[Config], None]] = []
