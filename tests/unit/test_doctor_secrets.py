@@ -7,8 +7,7 @@ import types
 
 import pytest
 
-from beads_orch import doctor
-from beads_orch import config
+from beads_orch import config, doctor
 from beads_orch.config import Config
 
 
@@ -28,7 +27,7 @@ def load(tmp_path, notify=""):
             '[notify]\nntfy_url = "https://ntfy.example/s3cr3t"\n',
             None,
             "warn",
-            "[notify] ntfy_url holds a literal value; use { secret = \"ntfy-url\" }",
+            '[notify] ntfy_url holds a literal value; use { secret = "ntfy-url" }',
             "orch secret set ntfy-url",
         ),
         (
@@ -75,7 +74,9 @@ def test_req203_secret_values_are_reported_without_disclosure(
     expected_calls = (
         [("workspace", "ntfy-url")]
         if lookup == "resolved"
-        else [("beads-orch", "ntfy-url")] if "secret =" in notify else []
+        else [("beads-orch", "ntfy-url")]
+        if "secret =" in notify
+        else []
     )
     assert calls == expected_calls
 

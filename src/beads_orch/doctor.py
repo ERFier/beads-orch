@@ -29,11 +29,11 @@ from .config import (
     all_dbs,
     base_of,
     catalog_roles,
+    own_agent_workspace,
     repo_path,
     role_description,
     role_tools,
     tool_strategy,
-    own_agent_workspace,
 )
 from .hooks import BUILTIN_STEP_KINDS, STRATEGIES
 from .util import child_env, direct_url_editable, git, own_group, program_path, sh
@@ -1005,13 +1005,13 @@ def _live(ctx: Context) -> list[Result]:
 
 
 def _check_secrets(ctx: Context) -> list[Result]:
-    assert ctx.cfg is not None
-    if own_agent_workspace(ctx.cfg.path):
+    cfg = ctx.cfg
+    if own_agent_workspace(cfg.path):
         return [Result("ok", "skipped in an agent run", "")]
 
     results: list[Result] = []
     for key in secrets.SECRET_KEYS:
-        value = ctx.cfg.raw.get(key[0], {}).get(key[1])
+        value = cfg.raw.get(key[0], {}).get(key[1])
         try:
             ref = secrets.parse_ref(value, key)
         except secrets.SecretError as e:
@@ -1019,7 +1019,7 @@ def _check_secrets(ctx: Context) -> list[Result]:
             continue
         if ref is not None:
             try:
-                source = secrets.source(value, key, ctx.cfg.keyring_service)
+                source = secrets.source(value, key, cfg.keyring_service)
             except secrets.SecretError as e:
                 variable = ref.env or secrets.env_name(ref.name)
                 results.append(
@@ -1035,10 +1035,11 @@ def _check_secrets(ctx: Context) -> list[Result]:
                 )
         elif isinstance(value, str) and value:
             suggested = key[1].replace("_", "-")
+            text = secrets.key_text(key)
             results.append(
                 Result(
                     "warn",
-                    f"{secrets.key_text(key)} holds a literal value; use {{ secret = \"{suggested}\" }}",
+                    f'{text} holds a literal value; use {{ secret = "{suggested}" }}',
                     f"orch secret set {suggested}",
                 )
             )
