@@ -21,6 +21,24 @@ pipx install "beads-orch @ git+ssh://git@github.com/<owner>/beads-orch.git@v0.1.
 orch --version
 ```
 
+To keep the ntfy topic URL out of the committed `orch.toml`, install with the keyring extra and use a reference:
+
+```bash
+pipx install "beads-orch[keyring] @ git+ssh://git@github.com/<owner>/beads-orch.git@v0.1.0"
+orch secret set ntfy-url        # reads the value from a prompt or stdin
+```
+
+```toml
+[notify]
+ntfy_url = { secret = "ntfy-url" }   # or { secret = "ntfy-url", env = "NTFY_URL" }
+```
+
+A reference resolves at each use, from the environment first, then from the keyring. `orch secret list`, `check` and `rm` show and remove them; no command prints a value.
+
+- Set `ORCH_SECRET_*` and the `env` variables of references only in the environment of the orch process (a service unit, an env file, `VAR=… orch run`), never in shell startup files (`~/.profile`, `~/.bashrc`), because the gate's login shell (`bash -lc`) and agents' own shells re-read them and undo the drop.
+- The keyring and orch's environment are readable by every process of the dispatcher's user, agents included, so the dispatcher's user (in its container or VM) should have a keyring with orch's secrets only.
+- Rollback: an older version reads a reference table as the `ntfy_url` value and fails in `notify`. Before a rollback, put a literal string back.
+
 Install the dispatcher you *run* from a tag, not editable from a checkout you let `orch` work on. Otherwise every merge changes the running dispatcher.
 
 ## Set up a workspace
@@ -60,6 +78,7 @@ orch questions / orch answer <id> A [--note ...] [--general]
 orch pending / orch approve <id> [<id> ...]    # record approval; orch run merges at its next pass
 orch pause <provider> [--for <duration> | --until <time>] | --all [--for <duration> | --until <time>]
 orch notify                                     # send a notification for open human questions
+orch secret set|check|list|rm [<name>]          # secrets for orch.toml references (keyring extra)
 orch status                                     # includes a "Tools:" block (tool, agent, provider, family, model) and a "Paused providers:" block while a provider is paused
 orch unpause [<provider>]                       # end a provider pause early (all providers without a name)
 orch expedite <ticket>|--change <name> [--repo <name>]   # run a ticket tree or an OpenSpec change first

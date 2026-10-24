@@ -655,7 +655,7 @@ Commands are templates with `{name}` placeholders, parsed like Python format str
 - The values come only from orch's own data. No ticket, candidate, proposal or agent text is ever a value.
 - **Values are not shell-quoted;** the rules above guarantee that no value contains a space, a quote, `$`, a backtick or a shell operator. Quote in the command where you need to (the `install` example quotes the whole URL).
 - A placeholder without a value in this run fails the step: `{<f>} has no value in this run` (for example `{tag}` without a `release` step before it). A repo path outside its rule fails with `repo path contains characters that are unsafe in a command`.
-- **No secrets in command strings.** orch journals the rendered command (`runs.jsonl`, cut at 2000 characters), and `orch.toml` is usually committed. Pass a secret through an environment variable of the orch process and name it in the command, for example `deploy --token "$DEPLOY_TOKEN"`; the gate shell expands it at run time, so only `$DEPLOY_TOKEN` is journalled. Never write a token, a password or a URL with credentials into `orch.toml`. Hold tickets mask URL credentials and the values of environment variables whose names contain `token`, `secret`, `passw`, `key`, `auth` or `cred`, but that is a safety net, not a reason to put secrets in commands.
+- **No secrets in command strings.** orch journals the rendered command (`runs.jsonl`, cut at 2000 characters), and `orch.toml` is usually committed. Pass a secret through an environment variable of the orch process and name it in the command, for example `deploy --token "$DEPLOY_TOKEN"`; the gate shell expands it at run time, so only `$DEPLOY_TOKEN` is journalled. Two kinds of names are removed from every child environment (agents, the gate, `gate_setup`, `command:` steps, `bd`, `git`): `ORCH_SECRET_*` names and the `env` names of secret references (ADR-0035), so `$DEPLOY_TOKEN` must not be named like either. Never write a token, a password or a URL with credentials into `orch.toml`. Hold tickets mask URL credentials and the values of environment variables whose names contain `token`, `secret`, `passw`, `key`, `auth` or `cred`, but that is a safety net, not a reason to put secrets in commands.
 
 ### Built-in step kinds
 
@@ -803,6 +803,18 @@ def deploy(ctx):
 5. Rollback: remove the table. Older versions ignore the state sections `pipeline` and `pipeline_requests` and the field `human_approval`, skip `pipeline` journal lines, reject `autonomy = 3`, and treat a `role:propose` ticket as a normal `work` ticket.
 
 Not BREAKING for `orch.toml` or result files: one optional table, one new allowed value (`autonomy = 3`, only with a pipeline), one new role of an existing kind, no new result-file field.
+
+## Secret keys (ADR-0035)
+
+A secret key is an `orch.toml` key that takes either a literal string or a reference table such as `{ secret = "ntfy-url" }` or `{ secret = "ntfy-token", env = "NTFY_TOKEN" }`. The value comes from the environment first, then from the system keyring (service `[secrets] keyring_service`, default `beads-orch`; the optional extra `beads-orch[keyring]`). Today the keys are `[notify] ntfy_url` and `[notify] ntfy_token`.
+
+A later change adds a key by appending `(section, key)` to `SECRET_KEYS` in `secrets.py`. The load check, `orch secret list` and `check`, the doctor check and the child-environment drop then cover it. Read the value at use, never at load:
+
+```python
+secrets.resolve(C.raw[section].get(key), (section, key), C.keyring_service)
+```
+
+Plugins do not get references: a plugin reads only literal values and never resolves a secret. `orch secret` (`set`, `check`, `list`, `rm`) is a dispatcher command and is refused inside an agent run.
 
 ## Tool keys `agent`, `provider`, `family` and `model` (`[tools.<name>]`)
 
@@ -1004,7 +1016,7 @@ Agents run in a scrubbed environment and call orch back through a generated wrap
 
 **The wrapper:** `<data_dir>/bin/orch-agent` is rewritten at every `orch run` start. It pins the package import path (`PYTHONPATH`) for its own process only, so the agent environment itself keeps no `PYTHONPATH`. It offers `ask`, `backlog` and `result`. Outside an agent run, `orch-agent` exits with a message pointing to `orch ask` and `orch backlog`. `ask` and `backlog` are idempotent: a replayed call with identical values reuses the existing open question or finding.
 
-**Refused commands:** inside an agent run against the same `orch.toml`, the dispatcher commands `run`, `plan`, `approve`, `answer` and `notify` refuse to act, and so do the writing actions of `orch candidates` (`rank`, `accept`, `pin`) and `orch pipeline` (`start`, `pause`, `resume`, `skip`).
+**Refused commands:** inside an agent run against the same `orch.toml`, the dispatcher commands `run`, `plan`, `approve`, `answer`, `notify` and `secret` (every action) refuse to act, and so do the writing actions of `orch candidates` (`rank`, `accept`, `pin`) and `orch pipeline` (`start`, `pause`, `resume`, `skip`).
 
 **Migration:** agents no longer get `ORCH_CONFIG`. Custom prompt lines such as `$ORCH ask ...` and `$ORCH backlog ...` keep working. Prompts that hard-code `python -m beads_orch` still work but reveal the install; use `$ORCH` instead.
 
