@@ -41,7 +41,11 @@ chore   = "chore"
 docs    = "docs"
 
 [notify]
-ntfy_url = ""   # e.g. "https://ntfy.sh/<secret-topic>"; empty = console only
+ntfy_url = ""   # empty = console only; better: { secret = "ntfy-url" } (orch secret set ntfy-url)
+# ntfy_token = { secret = "ntfy-token" }   # optional ntfy access token
+
+# [secrets]
+# keyring_service = "beads-orch"   # keyring service name; default beads-orch
 
 # ---------------------------------------------------------------- Repos
 # level:            "system" for the system repo, "repo" for project repos

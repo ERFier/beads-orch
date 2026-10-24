@@ -282,6 +282,22 @@ def install_fakes(bin_dir: Path, *, fallback: bool) -> None:
         maker.make(f.name)
 
 
+def path_behind_fakes(path: str, *behind: Path) -> list[str]:
+    """Split a workspace PATH and insert `behind` right after the fake dirs the fixture put first."""
+    entries = path.split(os.pathsep)
+    native = _native_bd_dir()
+    n = 2 if native is not None and len(entries) > 1 and entries[1] == str(native) else 1
+    return [*entries[:n], *map(str, behind), *entries[n:]]
+
+
+def write_failing_bd(directory: Path) -> None:
+    """Put a `bd` into directory that fails loudly, standing in for a real bd on PATH."""
+    directory.mkdir(parents=True, exist_ok=True)
+    script = directory / "bd"
+    script.write_text("#!/bin/sh\necho 'real bd must not run' >&2\nexit 1\n")
+    script.chmod(0o755)
+
+
 def git(*args, cwd):
     subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True)
 

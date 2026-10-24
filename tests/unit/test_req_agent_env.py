@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import os
 import re
+import subprocess
 import sysconfig
 from pathlib import Path
 
 import pytest
 
 import beads_orch
-from beads_orch.util import scrub_env
+from beads_orch import secrets, util
+from beads_orch.util import scrub_env, sh
 
 SRC = Path(beads_orch.__file__).parent
 PROMPTS = sorted((SRC / "prompts").glob("*.md"))
@@ -77,3 +79,52 @@ def test_req12_only_run_agent_passes_scrub():
             hits[f.name] = found
     assert list(hits) == ["agents.py"], hits
     assert len(hits["agents.py"]) == 1
+
+
+@pytest.mark.parametrize("scrub", [False, True])
+@pytest.mark.parametrize("extra", [False, True])
+def test_req12_d_secret_vars_dropped(monkeypatch, tmp_path, scrub, extra):
+    seen = {}
+
+    def fake_run(argv, **kw):
+        seen.update(kw["env"])
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(secrets, "_provider", secrets._provider)
+    secrets.bind(lambda: {"notify": {"ntfy_token": {"secret": "ntfy-token", "env": "NTFY_TOKEN"}}})
+    monkeypatch.setattr(util.subprocess, "run", fake_run)
+    monkeypatch.setenv("ORCH_SECRET_NTFY_URL", "a")
+    monkeypatch.setenv("NTFY_TOKEN", "b")
+    monkeypatch.setenv("HOME", "/h")
+    sh(
+        ["true"],
+        cwd=tmp_path,
+        scrub=tmp_path / "bin" if scrub else None,
+        extra_env={"ORCH_SECRET_NTFY_URL": "a", "NTFY_TOKEN": "b"} if extra else None,
+    )
+    assert seen["HOME"] == "/h"
+    assert "ORCH_SECRET_NTFY_URL" not in seen and "NTFY_TOKEN" not in seen
+
+
+@pytest.mark.parametrize("scrub", [False, True])
+def test_req205_a_lowercase_prefix_and_reference_env_dropped_via_extra_env(
+    monkeypatch, tmp_path, scrub
+):
+    seen = {}
+
+    def fake_run(argv, **kw):
+        seen.update(kw["env"])
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(secrets, "_provider", secrets._provider)
+    secrets.bind(lambda: {"notify": {"ntfy_token": {"secret": "ntfy-token", "env": "NTFY_TOK"}}})
+    monkeypatch.setattr(util.subprocess, "run", fake_run)
+    monkeypatch.setenv("HOME", "/h")
+    sh(
+        ["true"],
+        cwd=tmp_path,
+        scrub=tmp_path / "bin" if scrub else None,
+        extra_env={"orch_secret_lower": "a", "NTFY_TOK": "b", "KEEP": "1"},
+    )
+    assert "orch_secret_lower" not in seen and "NTFY_TOK" not in seen
+    assert seen["KEEP"] == "1" and seen["HOME"] == "/h"

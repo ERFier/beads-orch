@@ -10,6 +10,7 @@ import pytest
 
 from beads_orch.cli import detect_gate, toml_str
 from beads_orch.config import Config
+from beads_orch.doctor import Context, _check_secrets
 from tests.integration.test_init import _run_init, _scan_for_denylist
 
 
@@ -274,6 +275,28 @@ def test_templates_show_gate_scope_keys_commented(tmp_path, monkeypatch, workspa
         assert line in text
     assert "# integration_test_command" in text
     Config().load(path)
+
+
+@pytest.mark.parametrize("workspace", [False, True])
+def test_templates_show_secret_examples_and_doctor_check(tmp_path, monkeypatch, workspace):
+    path = _render(tmp_path, monkeypatch, workspace)
+    cfg = Config().load(path)
+    assert _check_secrets(Context(cfg, None, (), ())) == [("ok", "no secret references", "")]
+
+    text = path.read_text(encoding="utf-8")
+    ntfy_auth_line = '# ntfy_token = { secret = "ntfy-token" }   # optional ntfy access token'
+    secrets_line = "# [secrets]"
+    service_line = '# keyring_service = "beads-orch"   # keyring service name; default beads-orch'
+    assert ntfy_auth_line in text
+    assert secrets_line in text
+    assert service_line in text
+    text = text.replace(ntfy_auth_line, 'ntfy_token = { secret = "ntfy-token" }')
+    text = text.replace("# [secrets]", "[secrets]")
+    text = text.replace(service_line, 'keyring_service = "beads-orch"')
+    path.write_text(text, encoding="utf-8")
+    cfg = Config().load(path)
+    assert cfg.notify["ntfy_token"] == {"secret": "ntfy-token"}
+    assert cfg.keyring_service == "beads-orch"
 
 
 @pytest.mark.parametrize("workspace", [False, True])
