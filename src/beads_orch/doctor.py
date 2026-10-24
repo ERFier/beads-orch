@@ -1079,13 +1079,13 @@ _BUILTINS: tuple[Check, ...] = (
     ),
     Check("gate-shell", "host", _gate_shell, doc="The gate shell exists and keeps its cwd."),
     Check("roots", "host", _roots, doc="The worktree and snapshot roots are writable."),
-    Check("openspec", "host", _openspec, doc="openspec runs when a repo uses it."),
     Check(
         "secrets",
         "host",
         _check_secrets,
         doc="secret references in orch.toml resolve; secret keys hold no literal value",
     ),
+    Check("openspec", "host", _openspec, doc="openspec runs when a repo uses it."),
     Check(
         "windows-path",
         "host",
