@@ -150,9 +150,15 @@ def test_req203_c_d_every_printed_line_is_free_of_values_and_keyring_is_read_onl
     assert any(item.status == "warn" for item in result)
     for item in result:
         assert "s3cr3t" not in item.message + item.hint
-    cli.main(["--config", str(literal), "doctor", "--only", "secrets"])
-    out, err = capsys.readouterr()
-    assert "s3cr3t" not in out + err
-    assert "resolved-value" not in out + err
+    capsys.readouterr()
+    for config_path in (path, literal):
+        try:
+            cli.main(["--config", str(config_path), "doctor", "--only", "secrets"])
+        except SystemExit:
+            pass
+        out, err = capsys.readouterr()
+        assert out + err
+        for canary in ("env-canary", "resolved-value", "s3cr3t"):
+            assert canary not in out + err
     assert calls
     assert set(calls) == {"get_password"}

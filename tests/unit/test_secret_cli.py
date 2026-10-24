@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import getpass
 import io
+import os
+import shutil
 import sys
 import types
 
 import pytest
 
 from beads_orch import cli
+from tests.conftest import install_fakes
 
 BASE = """
 [workspace]
@@ -232,7 +235,13 @@ def test_req201_d_set_and_rm_touch_only_the_keyring(tmp_path, capsys, monkeypatc
     for name in ("state.json", "journal.jsonl", "orch.log"):
         (data / name).write_text("before " + name, encoding="utf-8")
     bd_log = tmp_path / "bd.log"
+    bin_dir = tmp_path / "fakebin"
+    bin_dir.mkdir()
+    install_fakes(bin_dir, fallback=True)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("BEADS_DIR", str(tmp_path / "beads" / ".beads"))
     monkeypatch.setenv("FAKE_BD_LOG", str(bd_log))
+    assert shutil.which("bd") == str(bin_dir / "bd")
     store[0][("beads-orch", "ntfy-url")] = "old"
     monkeypatch.setattr(sys, "stdin", Stdin("new-value\n"))
 
@@ -240,7 +249,7 @@ def test_req201_d_set_and_rm_touch_only_the_keyring(tmp_path, capsys, monkeypatc
         return {
             str(p.relative_to(tmp_path)): p.read_bytes()
             for p in tmp_path.rglob("*")
-            if p.is_file() and p.name != "orch.toml"
+            if p.is_file() and p.name != "orch.toml" and bin_dir not in p.parents
         }
 
     before = tree()
