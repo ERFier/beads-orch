@@ -10,6 +10,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -18,8 +19,44 @@ import pytest
 from beads_orch import specs as specs_mod  # noqa: E402
 from beads_orch.state import tstate  # noqa: E402
 from tests.conftest import PROC_DEADLINE, path_behind_fakes, write_failing_bd
+from tests.integration import test_req_agent_env as agent_env_test
 
 # ------------------------------------------------------------------ replans counter unit tests
+
+
+def test_req12_b_agent_env_and_c_gate_env(workspace, monkeypatch, tmp_path):
+    ws = workspace()
+    env, venv, scripts, out, gates, path = agent_env_test._prepare(
+        ws, tmp_path, monkeypatch, n=2
+    )
+    agent_env_test._run_once(ws, env)
+    dumps = [json.loads(x) for x in out.read_text(encoding="utf-8").splitlines()]
+    assert len(dumps) >= 2
+    data_bin = str(ws.sys / ".orchestra" / "bin")
+    expected = [data_bin] + [
+        e
+        for e in path.split(os.pathsep)
+        if e
+        and agent_env_test._real(e)
+        not in {agent_env_test._real(scripts), agent_env_test._real(venv / "bin")}
+    ]
+    for d in dumps:
+        for k in ("ORCH_CONFIG", "VIRTUAL_ENV", "PYTHONHOME", "PYTHONPATH"):
+            assert k not in d
+        assert d["FOO"] == "1"
+        assert d["PATH"].split(os.pathsep) == expected
+        assert agent_env_test._real(d["ORCH_AGENT_CONFIG"]) == agent_env_test._real(
+            ws.sys / "orch.toml"
+        )
+        assert d["ORCH_DB"] == "csaf-toolkit"
+        assert d["ORCH_TICKET"]
+        assert d["BEADS_DIR"]
+    ids = [d["ORCH_RUN_ID"] for d in dumps]
+    assert all(uuid.UUID(i).version == 4 and str(uuid.UUID(i)) == i for i in ids)
+    assert len(set(ids)) == len(ids)
+    gate_env = next(g for g in gates if g.exists()).read_text(encoding="utf-8")
+    assert f"VIRTUAL_ENV={venv}" in gate_env.splitlines()
+    assert "ORCH_AGENT_CONFIG" not in gate_env
 
 
 def _empty_state():
