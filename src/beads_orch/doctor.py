@@ -22,13 +22,14 @@ from typing import NamedTuple
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
-from . import __version__, beads, gitops
+from . import __version__, beads, gitops, secrets
 from . import strategies as _strategies  # noqa: F401  (registers the strategies)
 from .config import (
     Config,
     all_dbs,
     base_of,
     catalog_roles,
+    own_agent_workspace,
     repo_path,
     role_description,
     role_tools,
@@ -1003,6 +1004,48 @@ def _live(ctx: Context) -> list[Result]:
     return [Result("warn", f"ran but did not answer OK{f' ({word})' if word else ''}")]
 
 
+def _check_secrets(ctx: Context) -> list[Result]:
+    cfg = ctx.cfg
+    if own_agent_workspace(cfg.path):
+        return [Result("ok", "skipped in an agent run", "")]
+
+    results: list[Result] = []
+    for key in secrets.SECRET_KEYS:
+        value = cfg.raw.get(key[0], {}).get(key[1])
+        try:
+            ref = secrets.parse_ref(value, key)
+        except secrets.SecretError as e:
+            results.append(Result("fail", str(e), ""))
+            continue
+        if ref is not None:
+            try:
+                source = secrets.source(value, key, cfg.keyring_service)
+            except secrets.SecretError as e:
+                variable = ref.env or secrets.env_name(ref.name)
+                results.append(
+                    Result(
+                        "fail",
+                        str(e),
+                        f"orch secret set {ref.name} or export {variable}=…",
+                    )
+                )
+            else:
+                results.append(
+                    Result("ok", f"{secrets.key_text(key)}: secret '{ref.name}' from {source}", "")
+                )
+        elif isinstance(value, str) and value:
+            suggested = key[1].replace("_", "-")
+            text = secrets.key_text(key)
+            results.append(
+                Result(
+                    "warn",
+                    f'{text} holds a literal value; use {{ secret = "{suggested}" }}',
+                    f"orch secret set {suggested}",
+                )
+            )
+    return results or [Result("ok", "no secret references", "")]
+
+
 _BUILTINS: tuple[Check, ...] = (
     Check("python", "host", _python, needs_config=False, doc="Python is 3.11 or newer."),
     Check(
@@ -1036,6 +1079,12 @@ _BUILTINS: tuple[Check, ...] = (
     ),
     Check("gate-shell", "host", _gate_shell, doc="The gate shell exists and keeps its cwd."),
     Check("roots", "host", _roots, doc="The worktree and snapshot roots are writable."),
+    Check(
+        "secrets",
+        "host",
+        _check_secrets,
+        doc="secret references in orch.toml resolve; secret keys hold no literal value",
+    ),
     Check("openspec", "host", _openspec, doc="openspec runs when a repo uses it."),
     Check(
         "windows-path",
