@@ -259,7 +259,7 @@ def test_config_keyring_service_defaults_or_uses_configured_value(tmp_path, body
     assert cfg.keyring_service == service
 
 
-def test_req196_reload_switches_secret_env_reference(tmp_path):
+def test_req196_d_reload_switches_secret_env_reference(tmp_path):
     from beads_orch import secrets
 
     C.__init__()
@@ -313,19 +313,6 @@ def test_req196_c_reload_to_malformed_file_keeps_tables_and_drop(tmp_path, capsy
     assert "config reload failed:" in capsys.readouterr().out
     assert (C.raw, C.notify, C.secrets, C.keyring_service) == tables
     assert secrets.child_env_drop({"A_TOKEN": "a", "B_TOKEN": "b"}) == {"A_TOKEN"}
-
-
-def test_req196_d_reload_changes_drop_set_at_next_call(tmp_path):
-    from beads_orch import secrets
-
-    C.__init__()
-    p = tools_cfg(tmp_path, '\n[notify]\nntfy_token = { secret = "token", env = "A_TOKEN" }\n')
-    C.load(p)
-    env = {"A_TOKEN": "a", "B_TOKEN": "b"}
-    assert secrets.child_env_drop(env) == {"A_TOKEN"}
-    _reload_with(p, "A_TOKEN", "B_TOKEN")
-    dropped = secrets.child_env_drop(env)
-    assert "B_TOKEN" in dropped and "A_TOKEN" not in dropped
 
 
 def test_req197_d_reload_to_value_in_secret_hides_it_and_keeps_config(tmp_path, capsys):
