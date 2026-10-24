@@ -316,9 +316,7 @@ def test_req209_review_prompts_judge_the_current_diff_not_the_history(tmp_path, 
     raw = _raw(prompt)
     rendered = _render_in_process(tmp_path, name)
     blocks = rendered.split("\n\n")
-    completeness = (
-        REVIEW_COMPLETENESS if name == "reviewer.md" else SECURITY_REVIEW_COMPLETENESS
-    )
+    completeness = REVIEW_COMPLETENESS if name == "reviewer.md" else SECURITY_REVIEW_COMPLETENESS
     assert rendered.count(REVIEW_HISTORY) == 1
     index = blocks.index(REVIEW_HISTORY)
     assert blocks[index - 1] == completeness
