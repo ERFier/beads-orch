@@ -1699,17 +1699,18 @@ def test_agent_runs_in_scrubbed_environment(workspace, tmp_path, monkeypatch):
     scripts = sysconfig.get_path("scripts")
     monkeypatch.setenv("VIRTUAL_ENV", str(tmp_path / ".venv"))
     monkeypatch.setenv("ORCH_CONFIG", str(ws.sys / "orch.toml"))
-    others = os.environ["PATH"].split(os.pathsep)
-    monkeypatch.setenv("PATH", os.pathsep.join([scripts, str(venv_bin), *others]))
     dump = tmp_path / "env.json"
     hook = tmp_path / "hook.py"
     hook.write_text(f"import json, os\njson.dump(dict(os.environ), open({str(dump)!r}, 'w'))\n")
+    # create both tickets before PATH gains the scripts dir: a real bd there would shadow the fake
     _hooked_ticket(ws, hook)
+    _hooked_ticket(ws, hook)
+    others = os.environ["PATH"].split(os.pathsep)
+    monkeypatch.setenv("PATH", os.pathsep.join([scripts, str(venv_bin), *others]))
     ws.orch("run", "--max", "1")
     first = json.loads(dump.read_text())
     dump.unlink()
     # a second run of a new ticket gets a fresh run id
-    _hooked_ticket(ws, hook)
     ws.orch("run", "--max", "1")
     second = json.loads(dump.read_text())
 
@@ -2810,7 +2811,8 @@ def test_claude_code_strategy_builds_command_env_and_records_session(workspace, 
     assert state["tickets"][f"csaf-toolkit:{tid}"]["session"] == {"tool": "qwen", "id": sid}
 
 
-def test_generic_strategy_has_no_session_flags_or_env(workspace, tmp_path):
+def test_generic_strategy_has_no_session_flags_or_env(workspace, tmp_path, monkeypatch):
+    monkeypatch.delenv("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", raising=False)
     ws, hook, dump = _strategy_ws(workspace, tmp_path, "generic")
     tid = _hooked_ticket(ws, hook)
     out = ws.orch("run", "--max", "1")
