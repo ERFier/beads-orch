@@ -17,7 +17,7 @@ import pytest
 
 from beads_orch import specs as specs_mod  # noqa: E402
 from beads_orch.state import tstate  # noqa: E402
-from tests.conftest import PROC_DEADLINE
+from tests.conftest import PROC_DEADLINE, path_behind_fakes, write_failing_bd
 
 # ------------------------------------------------------------------ replans counter unit tests
 
@@ -1702,11 +1702,14 @@ def test_agent_runs_in_scrubbed_environment(workspace, tmp_path, monkeypatch):
     dump = tmp_path / "env.json"
     hook = tmp_path / "hook.py"
     hook.write_text(f"import json, os\njson.dump(dict(os.environ), open({str(dump)!r}, 'w'))\n")
-    # create both tickets before PATH gains the scripts dir: a real bd there would shadow the fake
-    _hooked_ticket(ws, hook)
-    _hooked_ticket(ws, hook)
+    # a real bd in the scripts dir or venv must not shadow the fake one, for ws.bd or for orch
+    write_failing_bd(venv_bin)
     others = os.environ["PATH"].split(os.pathsep)
-    monkeypatch.setenv("PATH", os.pathsep.join([scripts, str(venv_bin), *others]))
+    monkeypatch.setenv(
+        "PATH", os.pathsep.join(path_behind_fakes(os.environ["PATH"], Path(scripts), venv_bin))
+    )
+    _hooked_ticket(ws, hook)
+    _hooked_ticket(ws, hook)
     ws.orch("run", "--max", "1")
     first = json.loads(dump.read_text())
     dump.unlink()
