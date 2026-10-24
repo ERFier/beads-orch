@@ -1,1 +1,0 @@
-Secret references are available for `[notify] ntfy_url` and `ntfy_token`; values in the form `{ secret = "<name>" }` resolve from `ORCH_SECRET_<NAME>` or the system keyring with the optional `beads-orch[keyring]` extra. Use `orch secret set|check|list|rm` to manage secrets, and `orch doctor` now checks `secrets`; secret variables are removed from every child process.
