@@ -767,12 +767,29 @@ def test_worktree_default_base_is_base_of(repo, tmp_path, monkeypatch):
     assert g(path, "rev-parse", "HEAD").stdout == g(repo, "rev-parse", "develop").stdout
 
 
-def test_commit_subject_keyword(repo, monkeypatch):
+@pytest.mark.parametrize(
+    ("state", "reason", "base", "expected"),
+    [
+        ({"findings": "- a.py:3: missing assert → add it"}, None, None, "Continue work on t-1"),
+        ({}, "Complete tests after defect fix", None, "Complete tests after defect fix"),
+        ({"findings": "x"}, None, "feature/int", "The title"),
+    ],
+)
+def test_req211_commit_subject_carries_no_verdict(repo, monkeypatch, state, reason, base, expected):
     make_int(repo)
     g(repo, "checkout", "-q", "-B", "feature/y", "feature/int")
     i = {"id": "t-1", "title": "The title"}
-    assert gitops.commit_subject("db", str(repo), i, {}, base="feature/int") == "The title"
-    assert gitops.commit_subject("db", str(repo), i, {}) == "Continue work on t-1"
+    kwargs = {"base": base} if base is not None else {}
+    assert gitops.commit_subject("db", str(repo), i, state, reason, **kwargs) == expected
+
+
+def test_req211_b_no_review_verdict_in_the_sources():
+    package = Path(gitops.__file__).parent
+    assert all(
+        "Address review findings" not in path.read_text(encoding="utf-8")
+        for pattern in ("**/*.py", "**/*.md")
+        for path in package.glob(pattern)
+    )
 
 
 def test_send_back_stores_ticket_base(repo, sb):
