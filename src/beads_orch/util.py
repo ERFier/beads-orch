@@ -13,6 +13,8 @@ import time
 import unicodedata
 from pathlib import Path
 
+from . import secrets
+
 SCRUBBED_VARS = ("ORCH_CONFIG", "VIRTUAL_ENV", "PYTHONHOME", "PYTHONPATH")
 
 
@@ -45,12 +47,21 @@ def program_path(prog: str) -> str | None:
     return path
 
 
+def child_env(base=None):
+    """Return a copy of base (default os.environ) without the secret variables (REQ-205 d)."""
+    env = dict(os.environ if base is None else base)
+    for k in secrets.child_env_drop(env):
+        env.pop(k, None)
+    return env
+
+
 def _kill_tree(p: subprocess.Popen) -> None:
     """Kill p's process group/tree: SIGTERM then SIGKILL after 5 s on POSIX, taskkill on Windows."""
     if sys.platform == "win32":
         subprocess.run(
             ["taskkill", "/T", "/F", "/PID", str(p.pid)],
             capture_output=True,
+            env=child_env(),
         )
     else:
         import signal
@@ -151,7 +162,9 @@ def end_leftovers(
     only while it still exists, so a reaped leader's reused PID is never hit.
     """
     if sys.platform == "win32":
-        subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True)
+        subprocess.run(
+            ["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True, env=child_env()
+        )
         return []
     import signal
 
@@ -245,6 +258,7 @@ def sh(cmd, cwd, check=True, timeout=None, extra_env=None, group=False, scrub=No
     if scrub is not None:
         env = scrub_env(env, scrub)
     env.update(extra_env or {})
+    env = child_env(env)
     for key in unset:
         env.pop(key, None)
     if not group:

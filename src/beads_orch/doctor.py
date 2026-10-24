@@ -35,7 +35,7 @@ from .config import (
     tool_strategy,
 )
 from .hooks import BUILTIN_STEP_KINDS, STRATEGIES
-from .util import direct_url_editable, git, own_group, program_path, sh
+from .util import child_env, direct_url_editable, git, own_group, program_path, sh
 
 STATUSES = ("ok", "warn", "fail")
 SCOPES = ("host", "repo", "tool")
@@ -221,9 +221,11 @@ def _shell_probe(argv: list[str]) -> list[str]:
     with tempfile.TemporaryDirectory() as tmpdir:
         tmp = Path(tmpdir)
         (tmp / ".orch-preflight").touch()
+        env = child_env()
         r = subprocess.run(
             [*argv, "test -f .orch-preflight"],
             cwd=tmp,
+            env=env,
             capture_output=True,
             **own_group(),
         )
