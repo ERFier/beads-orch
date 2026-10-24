@@ -284,13 +284,13 @@ def test_templates_show_secret_examples_and_doctor_check(tmp_path, monkeypatch, 
     assert _check_secrets(Context(cfg, None, (), ())) == [("ok", "no secret references", "")]
 
     text = path.read_text(encoding="utf-8")
-    token_line = '# ntfy_token = { secret = "ntfy-token" }   # optional ntfy access token'
+    ntfy_auth_line = '# ntfy_token = { secret = "ntfy-token" }   # optional ntfy access token'
     secrets_line = "# [secrets]"
     service_line = '# keyring_service = "beads-orch"   # keyring service name; default beads-orch'
-    assert token_line in text
+    assert ntfy_auth_line in text
     assert secrets_line in text
     assert service_line in text
-    text = text.replace(token_line, 'ntfy_token = { secret = "ntfy-token" }')
+    text = text.replace(ntfy_auth_line, 'ntfy_token = { secret = "ntfy-token" }')
     text = text.replace("# [secrets]", "[secrets]")
     text = text.replace(service_line, 'keyring_service = "beads-orch"')
     path.write_text(text, encoding="utf-8")
