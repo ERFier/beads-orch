@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import getpass
 import io
 import sys
 import types
@@ -145,3 +146,155 @@ def test_req202_no_references(tmp_path, capsys, store, action):
 def test_secret_in_completion(capsys):
     cli.main(["completion", "bash"])
     assert "secret" in capsys.readouterr().out
+
+
+class Stdin(io.StringIO):
+    def __init__(self, text="", tty=False):
+        super().__init__(text)
+        self.tty = tty
+        self.reads = 0
+
+    def isatty(self):
+        return self.tty
+
+    def readline(self, *args):
+        self.reads += 1
+        return super().readline(*args)
+
+
+def recording(store):
+    """Wrap the fake keyring so every call is listed; returns the list."""
+    calls = []
+    module = store[1]
+    for fn in ("get_password", "set_password", "delete_password"):
+        inner = getattr(module, fn)
+        setattr(module, fn, lambda *a, _n=fn, _i=inner: (calls.append(_n), _i(*a))[1])
+    return calls
+
+
+def test_req201_a_tty_uses_getpass_not_readline(tmp_path, capsys, monkeypatch, store):
+    stdin = Stdin("never\n", tty=True)
+    monkeypatch.setattr(sys, "stdin", stdin)
+    prompts = []
+    monkeypatch.setattr(getpass, "getpass", lambda prompt="": prompts.append(prompt) or "hidden")
+    code, out, err = run(tmp_path, capsys, URL, "set", "ntfy-url")
+    assert (code, out, err) == (0, f"stored {LONG}\n", "")
+    assert len(prompts) == 1
+    assert stdin.reads == 0
+    assert store[0][("beads-orch", "ntfy-url")] == "hidden"
+
+
+def test_req201_a_value_argument_is_a_parser_error(tmp_path, capsys, monkeypatch, store):
+    stdin = Stdin("v\n")
+    monkeypatch.setattr(sys, "stdin", stdin)
+    code, out, err = run(tmp_path, capsys, URL, "set", "ntfy-url", "https://x")
+    assert code == 2
+    assert out == ""
+    assert "unrecognized arguments" in err
+    assert store[0] == {}
+    assert stdin.reads == 0
+
+
+def test_req201_a_only_one_line_is_read_and_nothing_else_stripped(
+    tmp_path, capsys, monkeypatch, store
+):
+    monkeypatch.setattr(sys, "stdin", Stdin(" a b \r\r\nsecond\n"))
+    code, out, err = run(tmp_path, capsys, URL, "set", "ntfy-url")
+    assert code == 0
+    assert store[0][("beads-orch", "ntfy-url")] == " a b \r"
+
+
+def test_req201_b_pasted_value_as_name_is_not_echoed(tmp_path, capsys, monkeypatch, store):
+    monkeypatch.setattr(sys, "stdin", Stdin("v\n"))
+    for action in ("set", "rm"):
+        code, out, err = run(tmp_path, capsys, URL, action, "https://ntfy.sh/s3cr3t")
+        assert code == 2
+        assert "s3cr3t" not in out + err
+        assert "[a-z0-9][a-z0-9-]{0,62}" in err
+    assert store[0] == {}
+
+
+def test_req201_b_missing_extra_leaves_stdin_unread(tmp_path, capsys, monkeypatch, store):
+    stdin = Stdin("v\n")
+    monkeypatch.setattr(sys, "stdin", stdin)
+    monkeypatch.setitem(sys.modules, "keyring", None)
+    code, out, err = run(tmp_path, capsys, URL, "set", "ntfy-url")
+    assert code == 2
+    assert err == f"orch secret set: {cli.secrets.EXTRA_HINT}\n"
+    assert stdin.reads == 0
+    assert stdin.tell() == 0
+
+
+@pytest.mark.parametrize("action", ["set", "rm"])
+def test_req201_d_set_and_rm_touch_only_the_keyring(tmp_path, capsys, monkeypatch, store, action):
+    data = tmp_path / ".orchestra"
+    data.mkdir()
+    for name in ("state.json", "journal.jsonl", "orch.log"):
+        (data / name).write_text("before " + name, encoding="utf-8")
+    bd_log = tmp_path / "bd.log"
+    monkeypatch.setenv("FAKE_BD_LOG", str(bd_log))
+    store[0][("beads-orch", "ntfy-url")] = "old"
+    monkeypatch.setattr(sys, "stdin", Stdin("new-value\n"))
+
+    def tree():
+        return {
+            str(p.relative_to(tmp_path)): p.read_bytes()
+            for p in tmp_path.rglob("*")
+            if p.is_file() and p.name != "orch.toml"
+        }
+
+    before = tree()
+    code, out, err = run(tmp_path, capsys, URL, action, "ntfy-url")
+    assert code == 0
+    assert "new-value" not in out + err
+    assert tree() == before
+    assert not bd_log.exists()
+    assert set(store[0].values()) <= {"new-value"}
+
+
+def test_req202_a_check_name_looks_up_only_that_name(tmp_path, capsys, monkeypatch, store):
+    calls = recording(store)
+    store[0][("beads-orch", "ntfy-url")] = "s3cr3t"
+    seen = []
+    real = store[1].get_password
+    store[1].get_password = lambda service, name: (
+        seen.append((service, name)),
+        real(service, name),
+    )[1]
+    monkeypatch.setenv("ORCH_SECRET_NTFY_URL", "envval")
+    monkeypatch.setenv("ORCH_SECRET_OTHER_NAME", "envother")
+    code, out, err = run(tmp_path, capsys, URL, "check", "other-name")
+    assert (code, out) == (0, "other-name: env ORCH_SECRET_OTHER_NAME\n")
+    assert seen == []
+    monkeypatch.delenv("ORCH_SECRET_OTHER_NAME")
+    code, out, err = run(tmp_path, capsys, URL, "check", "other-name")
+    assert code == 1
+    assert out.startswith("other-name: missing (") and "ORCH_SECRET_OTHER_NAME" in out
+    assert "ntfy" not in out
+    assert seen == [("beads-orch", "other-name")]
+    assert set(calls) == {"get_password"}
+
+
+def test_req202_b_list_does_not_print_literal_values(tmp_path, capsys, store):
+    store[0][("beads-orch", "ntfy-token")] = "k3y"
+    extra = '[notify]\nntfy_url = "https://x/s3cr3t"\nntfy_token = { secret = "ntfy-token" }\n'
+    code, out, err = run(tmp_path, capsys, extra, "list")
+    assert code == 0
+    assert out.splitlines() == ["ntfy-token  [notify] ntfy_token  keyring beads-orch/ntfy-token"]
+    assert "s3cr3t" not in out + err
+    code, out, err = run(tmp_path, capsys, extra, "check")
+    assert "s3cr3t" not in out + err
+
+
+@pytest.mark.parametrize("action", ["check", "list"])
+def test_req202_c_check_and_list_only_read_the_keyring(
+    tmp_path, capsys, monkeypatch, store, action
+):
+    calls = recording(store)
+    store[0][("beads-orch", "ntfy-url")] = "s3cr3t"
+    env_before = dict(sys.modules["os"].environ)
+    code, out, err = run(tmp_path, capsys, BOTH, action)
+    assert calls and set(calls) == {"get_password"}
+    assert store[0] == {("beads-orch", "ntfy-url"): "s3cr3t"}
+    assert dict(sys.modules["os"].environ) == env_before
+    assert "s3cr3t" not in out + err

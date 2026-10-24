@@ -7,7 +7,7 @@ import types
 
 import pytest
 
-from beads_orch import config, doctor
+from beads_orch import cli, config, doctor
 from beads_orch.config import Config
 
 
@@ -103,3 +103,56 @@ def test_req203_secret_check_is_skipped_in_agent_workspace(tmp_path, monkeypatch
 def test_secrets_check_is_registered_as_host_check():
     check = next(check for check in doctor.checks() if check.name == "secrets")
     assert check.scope == "host"
+
+
+def test_req203_c_d_every_printed_line_is_free_of_values_and_keyring_is_read_only(
+    tmp_path, capsys, monkeypatch
+):
+    calls = []
+    module = types.ModuleType("keyring")
+
+    def recorder(name):
+        def fn(*args):
+            calls.append(name)
+            return "resolved-value" if name == "get_password" else None
+
+        return fn
+
+    for name in ("get_password", "set_password", "delete_password", "get_credential"):
+        setattr(module, name, recorder(name))
+    monkeypatch.setitem(sys.modules, "keyring", module)
+    monkeypatch.delenv("ORCH_AGENT_CONFIG", raising=False)
+    monkeypatch.delenv("ORCH_SECRET_NTFY_TOKEN", raising=False)
+    monkeypatch.setenv("ORCH_SECRET_NTFY_URL", "env-canary")
+    path = tmp_path / "orch.toml"
+    path.write_text(
+        '[workspace]\nsystem_repo = "sys"\n[repos.sys]\npath = "sys"\n[roles]\n'
+        '[notify]\nntfy_url = { secret = "ntfy-url" }\nntfy_token = { secret = "ntfy-token" }\n',
+        encoding="utf-8",
+    )
+    cfg = Config().load(path)
+    monkeypatch.setattr(config, "C", cfg)
+    result = doctor._check_secrets(doctor.make_context(cfg))
+    for item in result:
+        text = item.message + item.hint
+        assert "env-canary" not in text
+        assert "resolved-value" not in text
+    literal = tmp_path / "literal.toml"
+    literal.write_text(
+        path.read_text(encoding="utf-8").replace(
+            'ntfy_url = { secret = "ntfy-url" }', 'ntfy_url = "https://x/s3cr3t"'
+        ),
+        encoding="utf-8",
+    )
+    cfg = Config().load(literal)
+    monkeypatch.setattr(config, "C", cfg)
+    result = doctor._check_secrets(doctor.make_context(cfg))
+    assert any(item.status == "warn" for item in result)
+    for item in result:
+        assert "s3cr3t" not in item.message + item.hint
+    cli.main(["--config", str(literal), "doctor", "--only", "secrets"])
+    out, err = capsys.readouterr()
+    assert "s3cr3t" not in out + err
+    assert "resolved-value" not in out + err
+    assert calls
+    assert set(calls) == {"get_password"}
