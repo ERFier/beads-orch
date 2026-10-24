@@ -210,23 +210,82 @@ def test_req200_dependency_contract():
     requirements = project["optional-dependencies"]["keyring"]
     assert requirements == ["keyring>=25,<27"]
     imports = []
+    dynamic = ("importlib.import_module", "import_module", "__import__", "importlib.__import__")
     for path in (ROOT / "src/beads_orch").rglob("*.py"):
         tree = ast.parse(path.read_text())
         parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
         for node in ast.walk(tree):
             is_keyring = (
-                isinstance(node, ast.Import)
-                and any(n.name.split(".")[0] == "keyring" for n in node.names)
-            ) or (
-                isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] == "keyring"
+                (
+                    isinstance(node, ast.Import)
+                    and any(n.name.split(".")[0] == "keyring" for n in node.names)
+                )
+                or (
+                    isinstance(node, ast.ImportFrom)
+                    and (node.module or "").split(".")[0] == "keyring"
+                )
+                or (
+                    isinstance(node, ast.Call)
+                    and ast.unparse(node.func) in dynamic
+                    and any(
+                        isinstance(a, ast.Constant) and str(a.value).split(".")[0] == "keyring"
+                        for a in node.args
+                    )
+                )
             )
             if is_keyring:
                 parent = parents[node]
                 while not isinstance(parent, (ast.FunctionDef, ast.Module)):
                     parent = parents[parent]
-                assert isinstance(parent, ast.FunctionDef) and parent.name == "_keyring"
+                assert isinstance(parent, ast.FunctionDef) and parent.name == "_keyring", path
                 imports.append(path.relative_to(ROOT).as_posix())
     assert imports == ["src/beads_orch/secrets.py"]
+
+
+def test_req199_d_value_of_another_entry_never_in_text(fake_keyring, monkeypatch):
+    _, entries, _ = fake_keyring
+    entries[SERVICE, "other-name"] = "s3cr3t"
+    entries["other-service", "ntfy-url"] = "s3cr3t"
+    monkeypatch.setenv("ORCH_SECRET_NTFY_URL", "")
+    monkeypatch.setenv("ORCH_SECRET_OTHER_NAME", "s3cr3t")
+    with pytest.raises(secrets.SecretError) as caught:
+        secrets.resolve(REF, secrets.URL_KEY)
+    error = caught.value
+    assert "s3cr3t" not in str(error) + repr(error) + str(error.places) + str(error.name)
+
+
+def test_req200_d_keyring_untouched_at_import_load_and_drop(tmp_path, monkeypatch):
+    import importlib
+    import importlib.abc
+
+    seen = []
+
+    class Recorder(importlib.abc.MetaPathFinder):
+        def find_spec(self, name, path=None, target=None):
+            if name.split(".")[0] == "keyring":
+                seen.append(name)
+            return None
+
+    for name in [m for m in sys.modules if m == "keyring" or m.startswith("keyring.")]:
+        monkeypatch.delitem(sys.modules, name)
+    monkeypatch.setattr(sys, "meta_path", [Recorder(), *sys.meta_path])
+    for name in [m for m in sys.modules if m == "beads_orch" or m.startswith("beads_orch.")]:
+        monkeypatch.delitem(sys.modules, name)
+    importlib.import_module("beads_orch")
+    config = importlib.import_module("beads_orch.config")
+    fresh = importlib.import_module("beads_orch.secrets")
+
+    path = tmp_path / "orch.toml"
+    path.write_text(
+        '[workspace]\nsystem_repo = "sys"\n[repos.sys]\npath = "sys"\n[roles]\n'
+        '[notify]\nntfy_url = { secret = "ntfy-url" }\n'
+        'ntfy_token = { secret = "ntfy-token", env = "NTFY_TOKEN" }\n',
+        encoding="utf-8",
+    )
+    config.Config().load(path)
+    fresh.child_env_drop({"ORCH_SECRET_X": "1", "NTFY_TOKEN": "2"})
+    assert seen == []
+    assert "keyring" not in sys.modules
 
 
 ENV_ERROR = "[notify] ntfy_token: env must match [A-Z_][A-Z0-9_]{0,127} and must not name a variable orch or its child processes use"
