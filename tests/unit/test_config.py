@@ -294,6 +294,53 @@ def test_req197_failed_secret_reload_keeps_old_reference_and_hides_bad_name(tmp_
     assert secrets.child_env_drop({"A_TOKEN": "a", "s3cr3t": "bad"}) == {"A_TOKEN"}
 
 
+def _reload_with(p, old, new):
+    mtime = os.stat(p).st_mtime_ns
+    p.write_text(p.read_text(encoding="utf-8").replace(old, new), encoding="utf-8")
+    os.utime(p, ns=(mtime + 10**9, mtime + 10**9))
+    C.reload_if_changed()
+
+
+def test_req196_c_reload_to_malformed_file_keeps_tables_and_drop(tmp_path, capsys):
+    from beads_orch import secrets
+
+    C.__init__()
+    p = tools_cfg(tmp_path, '\n[notify]\nntfy_token = { secret = "token", env = "A_TOKEN" }\n')
+    C.load(p)
+    tables = (C.raw, C.notify, C.secrets, C.keyring_service)
+    _reload_with(p, "[notify]", "[notify\n")
+
+    assert "config reload failed:" in capsys.readouterr().out
+    assert (C.raw, C.notify, C.secrets, C.keyring_service) == tables
+    assert secrets.child_env_drop({"A_TOKEN": "a", "B_TOKEN": "b"}) == {"A_TOKEN"}
+
+
+def test_req196_d_reload_changes_drop_set_at_next_call(tmp_path):
+    from beads_orch import secrets
+
+    C.__init__()
+    p = tools_cfg(tmp_path, '\n[notify]\nntfy_token = { secret = "token", env = "A_TOKEN" }\n')
+    C.load(p)
+    env = {"A_TOKEN": "a", "B_TOKEN": "b"}
+    assert secrets.child_env_drop(env) == {"A_TOKEN"}
+    _reload_with(p, "A_TOKEN", "B_TOKEN")
+    dropped = secrets.child_env_drop(env)
+    assert "B_TOKEN" in dropped and "A_TOKEN" not in dropped
+
+
+def test_req197_d_reload_to_value_in_secret_hides_it_and_keeps_config(tmp_path, capsys):
+    C.__init__()
+    p = tools_cfg(tmp_path, '\n[notify]\nntfy_url = { secret = "ntfy-url" }\n')
+    C.load(p)
+    tables = (C.raw, C.notify, C.secrets, C.keyring_service)
+    _reload_with(p, '"ntfy-url"', '"https://x/s3cr3t"')
+
+    output = capsys.readouterr().out
+    assert "config reload failed:" in output
+    assert "s3cr3t" not in output
+    assert (C.raw, C.notify, C.secrets, C.keyring_service) == tables
+
+
 @pytest.mark.parametrize(
     "cmd, expected",
     [
