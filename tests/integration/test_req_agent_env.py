@@ -10,6 +10,7 @@ import sysconfig
 import uuid
 from pathlib import Path
 
+from beads_orch import doctor
 from beads_orch.agents import render
 from beads_orch.config import C
 from tests.conftest import path_behind_fakes, write_failing_bd
@@ -61,6 +62,20 @@ def test_req12_b_agent_env_and_c_gate_env(workspace, monkeypatch, tmp_path):
     gate_env = next(g for g in gates if g.exists()).read_text(encoding="utf-8")
     assert f"VIRTUAL_ENV={venv}" in gate_env.splitlines()
     assert "ORCH_AGENT_CONFIG" not in gate_env
+
+
+def test_req205_gate_and_agent_env_lack_secret_variables(workspace, monkeypatch, tmp_path):
+    ws = workspace()
+    env, _venv, _scripts, out, gates, _path = _prepare(ws, tmp_path, monkeypatch)
+    bd_log = tmp_path / "bd-log.jsonl"
+    env = env | {"ORCH_SECRET_NTFY_URL": "s3cr3t", "FAKE_BD_LOG": str(bd_log)}
+    _run_once(ws, env)
+    assert "s3cr3t" not in (bd_log.read_text(encoding="utf-8") if bd_log.exists() else "")
+    agent_dump = out.read_text(encoding="utf-8")
+    gate_out = next(g for g in gates if g.exists()).read_text(encoding="utf-8")
+    for text in (agent_dump, gate_out):
+        assert "ORCH_SECRET_NTFY_URL" not in text
+        assert "s3cr3t" not in text
 
 
 def test_req12_pipx_path_unchanged_apart_from_data_bin(workspace, monkeypatch, tmp_path):
@@ -136,3 +151,49 @@ def _run_once(ws, env):
     )
     assert r.returncode == 0, r.stderr
     return r
+
+
+_PROBE = (
+    "import os, sys; "
+    "sys.exit(1 if 'ORCH_SECRET_NTFY_URL' in os.environ or 'NTFY_TOKEN' in os.environ else 0)"
+)
+
+
+def test_req205_d_shell_probe_drops_secret_vars(monkeypatch):
+    from beads_orch import secrets
+
+    monkeypatch.setattr(secrets, "_provider", secrets._provider)
+    secrets.bind(lambda: {"notify": {"ntfy_token": {"secret": "ntfy-token", "env": "NTFY_TOKEN"}}})
+    monkeypatch.setenv("ORCH_SECRET_NTFY_URL", "s3cr3t")
+    monkeypatch.setenv("NTFY_TOKEN", "b")
+
+    assert doctor._shell_probe([sys.executable, "-c", _PROBE]) == []
+    # a probe that exits 1 is reported, so the check above is not vacuous
+    assert doctor._shell_probe([sys.executable, "-c", "import sys; sys.exit(1)"])
+
+
+def test_req204_d_canary_url_reaches_no_file_or_bd_record(workspace, monkeypatch, tmp_path):
+    ws = workspace()
+    toml = ws.sys / "orch.toml"
+    toml.write_text(
+        toml.read_text(encoding="utf-8") + '\n[notify]\nntfy_url = { secret = "ntfy-url" }\n',
+        encoding="utf-8",
+    )
+    env, _venv, _scripts, _out, _gates, _path = _prepare(ws, tmp_path, monkeypatch)
+    bd_log = tmp_path / "bd-log.jsonl"
+    env = env | {
+        "ORCH_SECRET_NTFY_URL": "http://127.0.0.1:9/s3cr3tcanary",
+        "FAKE_BD_LOG": str(bd_log),
+    }
+    r = _run_once(ws, env)
+
+    assert "s3cr3tcanary" not in r.stdout + r.stderr
+    assert "s3cr3tcanary" not in (bd_log.read_text(encoding="utf-8") if bd_log.exists() else "")
+    roots = [ws.sys / ".orchestra", *ws.root.glob("*/.beads")]
+    checked = 0
+    for root in roots:
+        for f in root.rglob("*") if root.exists() else []:
+            if f.is_file():
+                checked += 1
+                assert b"s3cr3tcanary" not in f.read_bytes(), f
+    assert checked

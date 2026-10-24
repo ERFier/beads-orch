@@ -15,6 +15,7 @@ from collections.abc import Callable
 from importlib import resources
 from pathlib import Path
 
+from . import secrets
 from .util import log
 
 CONFIG_NAME = "orch.toml"
@@ -166,6 +167,7 @@ class Config:
     """Loaded once per process by `load()`; all modules read it through `C`."""
 
     loaded = False
+    keyring_service = secrets.DEFAULT_SERVICE
 
     def load(self, path: Path) -> Config:
         path = Path(path).resolve()
@@ -189,6 +191,12 @@ class Config:
         _check_summary_role(self.roles)
         _check_rank_roles(self.roles)
         self.notify = data.get("notify", {})
+        try:
+            secrets.check_tables(data)
+        except secrets.SecretError as e:
+            raise ConfigError(str(e)) from None
+        self.secrets = data.get("secrets", {})
+        self.keyring_service = secrets.keyring_service(data)
         self.plugins = data.get("plugins", {})
         self.system = self.workspace["system_repo"]
         self.pipelines = _check_pipelines(self.repos, self.roles)
@@ -240,6 +248,19 @@ class Config:
 
 
 C = Config()
+secrets.bind(lambda: C.raw if C.loaded else {})
+
+
+def own_agent_workspace(path: Path) -> bool:
+    """True when ORCH_AGENT_CONFIG names this very orch.toml (ADR-0007 Decision 4)."""
+    agent_config = os.environ.get("ORCH_AGENT_CONFIG")
+    if not agent_config:
+        return False
+    try:
+        return os.path.samefile(agent_config, path)
+    except OSError:
+        return False
+
 
 # Checks run on a freshly loaded config before a reload replaces the current one;
 # `strategies` appends to it at import.
