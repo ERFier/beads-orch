@@ -74,6 +74,7 @@ from .state import (
     questions_since_replan,
     record_answer,
     save_state,
+    triage_question,
     tstate,
 )
 from .strategies import effective_family, provider_of
@@ -108,9 +109,12 @@ def _replan_role(rc: dict) -> str | None:
 
 
 def notify_deferred(qs: Iterable[dict]) -> None:
-    """Notify the human of each deferred, unanswered question once; notify before saving."""
+    """Release each deferred, unanswered question: triage it, else notify the human once."""
     for q in qs:
         if q.get("notify_deferred") is True and not q.get("answer"):
+            if q.get("triage_role") and q.get("answerer") == "human":
+                triage_question(q, q["triage_role"])
+                continue
             notify(q_format(q), "New question for you")
             q["notify_deferred"] = False
             q_save(q)
@@ -742,6 +746,9 @@ def process_answer(db, i, role, rc, s):
         label_add(db, i["id"], "answer:human")
         q.update(answerer="human", opus_note=(res or {}).get("reason") or (res or {}).get("answer"))
         q_save(q)
+        if q.get("triage_role"):
+            why = one_line(q["opus_note"] or "answer run failed", 200)
+            log(f"{q['id']}: triage escalated to the human: {why}")
         set_status(db, i["id"], "open")
         notify(q_format(q), "New question for you")
         return

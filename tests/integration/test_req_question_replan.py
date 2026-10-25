@@ -12,6 +12,7 @@ from beads_orch.config import C
 from beads_orch.state import QUESTION_ROUTE_AT, load_state
 from tests.e2e.test_flow import _state_ticket
 from tests.integration.test_agentcli import run_agentcli
+from tests.integration.test_req_question_triage import HEADER, TRIAGE
 
 DB = "csaf-toolkit"
 SPY = """
@@ -274,3 +275,86 @@ def test_req14_e_replayed_question_keeps_the_deferral_and_makes_no_ticket(env, t
     qs = [q for q in questions(ws) if q["question"] == "Replay?"]
     assert len(qs) == 1 and qs[0]["notify_deferred"] is True
     assert len(sent(ws)) == QUESTION_ROUTE_AT - 1
+
+
+def enable_triage(ws):
+    ws.config = ws.sys / "orch.toml"
+    text = ws.config.read_text(encoding="utf-8")
+    ws.config.write_text(text.replace(HEADER, HEADER + TRIAGE, 1), encoding="utf-8")
+
+
+def test_replan_limit_reached_with_triage_goes_to_the_triage_role(env):
+    ws = env
+    hook = ws.sys / "stop.py"  # the fake stops asking once three questions are answered
+    hook.write_text(
+        "import re\nif len(re.findall(r'^- \\[\\S+, answered', p, re.M)) >= 3: EXIT = 0\n",
+        encoding="utf-8",
+    )
+    tid = ws.bd(
+        DB, "create", "Work", "-t", "task", "-l", "role:impl-simple", "-d",
+        f"FAKE_ASK: human\nFAKE_HOOK: {hook}\nTEST: true",
+    )["id"]  # fmt: skip
+    ask_and_answer(ws, QUESTION_ROUTE_AT - 1, answer_last=True)
+    f = ws.sys / ".orchestra" / "state.json"
+    data = json.loads(f.read_text())
+    data["tickets"][f"{DB}:{tid}"]["replans"] = 1
+    f.write_text(json.dumps(data))
+    enable_triage(ws)
+    out = ws.orch("run", "--once")
+    third = questions(ws)[2]
+    assert f"{third['id']}: question for the human on {tid} triaged to answer-opus" in out
+    st = _state_ticket(ws, DB, tid)  # not routed (the stopped fake only fails attempts)
+    assert st["replans"] == 1 and "Routed to replan: question 3 on this ticket" not in st["history"]
+    assert third["answer"] != "routed to replan: question 3 on this ticket"
+    labels = ws.issues(DB)[third["id"]]["labels"]
+    assert "role:answer-opus" in labels and "answer:human" not in labels
+    assert third["triage_role"] == "answer-opus" and not third["notify_deferred"]
+    assert len(sent(ws)) == QUESTION_ROUTE_AT - 1
+
+
+def test_route_questions_triages_the_deferred_question_when_the_limit_refuses(
+    env, tmp_path, monkeypatch
+):
+    ws = env
+    enable_triage(ws)
+    tid = ticket(ws, "human")
+    for n in range(QUESTION_ROUTE_AT - 1):
+        assert ask_human(ws, tmp_path, tid, f"Q{n}?").returncode == 0
+        for q in [q for q in questions(ws) if not q.get("answer")]:
+            ws.orch("answer", q["id"], "A")
+    assert ask_human(ws, tmp_path, tid, "Q2?").returncode == 0
+    calls, go = route(ws, tid, monkeypatch)
+    routed, s = go(entry={"replans": 1})
+    assert routed is False and role(ws, tid) == "impl-simple" and calls == []
+    third = questions(ws)[2]
+    labels = ws.issues(DB)[third["id"]]["labels"]
+    assert "role:answer-opus" in labels and "answer:human" not in labels
+    assert third["triage_role"] == "answer-opus" and not third["notify_deferred"]
+    assert not third.get("answer") and sent(ws) == []
+
+
+def test_deferred_triage_question_of_an_interrupted_run_is_triaged_once(env, tmp_path, monkeypatch):
+    ws = env
+    enable_triage(ws)
+    tid = ticket(ws, "human")
+    for n in range(QUESTION_ROUTE_AT - 1):
+        assert ask_human(ws, tmp_path, tid, f"Q{n}?").returncode == 0
+        for q in [q for q in questions(ws) if not q.get("answer")]:
+            ws.orch("answer", q["id"], "A")
+    assert ask_human(ws, tmp_path, tid, "Q2?").returncode == 0
+    (third,) = [q for q in questions(ws) if not q.get("answer")]
+    assert third["answerer"] == "human" and third["notify_deferred"] is True
+    C.__init__()
+    C.load(ws.sys / "orch.toml")
+    monkeypatch.chdir(ws.sys)
+    calls = []
+    monkeypatch.setattr(kinds, "notify", lambda text, title="orch": calls.append(text))
+    s = load_state()
+    loop.notify_human_tasks(s, {})
+    labels = ws.issues(DB)[third["id"]]["labels"]
+    assert "role:answer-opus" in labels and "answer:human" not in labels
+    q = next(q for q in questions(ws) if q["id"] == third["id"])
+    assert q["answerer"] == "opus" and q["asked_for"] == "human" and not q["notify_deferred"]
+    loop.notify_human_tasks(s, {})
+    assert calls == [] and sent(ws) == []
+    assert ws.issues(DB)[third["id"]]["labels"] == labels
