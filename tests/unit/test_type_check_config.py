@@ -38,23 +38,17 @@ UNTYPED_BASELINE: frozenset[str] = frozenset(
 
 ERROR_BASELINE: frozenset[str] = frozenset(
     {
-        "beads_orch.agentcli",
         "beads_orch.agents",
-        "beads_orch.approval",
         "beads_orch.candidates",
         "beads_orch.cli",
-        "beads_orch.doctor",
         "beads_orch.flow",
         "beads_orch.gitops",
         "beads_orch.journal",
         "beads_orch.kinds",
         "beads_orch.loop",
         "beads_orch.pipeline",
-        "beads_orch.secrets",
         "beads_orch.specs",
-        "beads_orch.state",
         "beads_orch.strategies",
-        "beads_orch.util",
     }
 )
 

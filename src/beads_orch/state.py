@@ -167,7 +167,7 @@ def pause_entries(s, now: datetime) -> dict[str, dict]:
         open_ended = cls == "manual" and raw.get("until") is None
         until = None
         try:
-            parsed = datetime.fromisoformat(raw.get("until"))
+            parsed = datetime.fromisoformat(str(raw.get("until")))
             if parsed.tzinfo is not None and parsed.utcoffset() is not None:
                 until = parsed
         except (TypeError, ValueError):
