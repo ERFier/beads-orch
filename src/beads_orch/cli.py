@@ -80,6 +80,7 @@ from .state import (
     clean_reason,
     dispatch_pause,
     load_state,
+    log,
     pause_end,
     pause_entries,
     q_all,
@@ -89,6 +90,7 @@ from .state import (
     q_save,
     questions_since_replan,
     record_answer,
+    reusable_answer,
     save_state,
 )
 from .util import git
@@ -233,6 +235,27 @@ def _defer_notification(db, tid, blocked) -> bool:
     return questions_since_replan(db, tid, st) + 1 >= QUESTION_ROUTE_AT
 
 
+def _reuse_answer(q, earlier, blocked):
+    """Answer a literal repeat from the earlier answer and tell the agent to continue."""
+    q["reused_from"] = earlier["id"]
+    q["id"] = bd_create(
+        q["db"],
+        f"Question: {q['question'][:60]}",
+        q_format({**q, "id": "new"}),
+        ["question"],
+        blocked.get("priority", 2),
+        root_of(q["blocks"]),
+    )
+    q_save(q)
+    record_answer(q, f"same as {earlier['id']}: {earlier['answer']}", by="orch")
+    log(f"{q['id']}: repeats {earlier['id']} on {q['blocks']}, answered from it")
+    text = one_line(" ".join(str(earlier["answer"]).split()), 500)
+    print(
+        f"Question {q['id']} repeats {earlier['id']}, already answered: {text}. "
+        "Continue with this answer; do not ask it again."
+    )
+
+
 def cmd_ask(a):
     db = agent_db(a)
     blocked = issue(db, a.blocks)
@@ -246,14 +269,23 @@ def cmd_ask(a):
         "options": {k.strip().upper(): v.strip() for k, v in options.items()},
         "suggest": a.suggest,
         "answerer": a.answerer,
+        "asked_for": a.answerer,
         "asked_at": time.strftime("%Y-%m-%d %H:%M"),
         "answer": None,
         "mirror": None,
     }
-    same = ("db", "blocks", "question", "context", "options", "suggest", "answerer")
+    same = ("db", "blocks", "question", "context", "options", "suggest")
     for old in q_open_for(db, a.blocks):
-        if all(old.get(k) == q[k] for k in same):
+        if all(old.get(k) == q[k] for k in same) and (
+            old.get("asked_for", old["answerer"]) == a.answerer
+        ):
             print(f"Question {old['id']} created. Stop working now.")  # idempotent replay
+            return
+    triage = C.roles.get(role_of(blocked) or "", {}).get("question_triage") or None
+    if triage:
+        earlier = reusable_answer(db, a.blocks, a.question)
+        if earlier:
+            _reuse_answer(q, earlier, blocked)
             return
     answerer = "opus" if a.answerer == "system" and db == C.system else a.answerer
     lbl = {
@@ -261,6 +293,12 @@ def cmd_ask(a):
         "human": "answer:human",
         "system": "answer:system",
     }[answerer]
+    deferred = answerer == "human" and _defer_notification(db, a.blocks, blocked)
+    if triage and answerer == "human":
+        q["triage_role"] = triage
+        if not deferred:  # triage instead of the human (Decision 3)
+            lbl = f"role:{triage}"
+            q["answerer"] = answerer = "opus"
     desc = q_format({**q, "id": "new"})
     q["id"] = bd_create(
         db,
@@ -280,9 +318,11 @@ def cmd_ask(a):
             blocked.get("priority", 2),
         )
         q["mirror"] = {"db": C.system, "id": mid}
-    if answerer == "human" and _defer_notification(db, a.blocks, blocked):
+    if deferred:
         q["notify_deferred"] = True
     q_save(q)
+    if q.get("triage_role") and answerer == "opus":
+        log(f"{q['id']}: question for the human on {a.blocks} triaged to {q['triage_role']}")
     if answerer == "human" and not q.get("notify_deferred"):
         notify(q_format(q), "New question for you")
     print(f"Question {q['id']} created. Stop working now.")
