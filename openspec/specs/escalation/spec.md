@@ -137,7 +137,7 @@ For a replan result, orch SHALL read `depends_on` as a list of ticket ids and ad
 - **THEN** the replan finishes as before
 
 ### Requirement: Repeated questions route the ticket to a replan
-After a work run that leaves an open question to the human, orch SHALL count the ticket's questions since its last replan (state `questions_at_replan`, absent = 0). From the third, when `escalate_to` from the current role reaches a role of kind `replan` and `replans < max_replans`, orch SHALL answer the question as routed to replan, move the ticket to that role and not notify the human. Otherwise a question whose role sets `question_triage` SHALL go to that role, and any other the human SHALL be notified once.
+After a work run that leaves an open question to the human, orch SHALL count the ticket's questions since its last replan (state `questions_at_replan`, absent = 0), questions that reused an earlier answer (`reused_from`) included. From the third, when `escalate_to` from the current role reaches a role of kind `replan` and `replans < max_replans`, orch SHALL answer the question as routed to replan, move the ticket to that role and not notify the human. Otherwise a question whose role sets `question_triage` SHALL go to that role, and any other the human SHALL be notified once.
 
 #### Scenario: Third human question
 - **WHEN** an `impl-complex` ticket that has two answered questions and no replan asks a third question with `--answerer human`
