@@ -149,9 +149,11 @@ Compatibility:
 - **The record decides, not the key.** The key applies only to changes planned after it is set (a finished folder planned again counts as new). A change already in progress when you turn it on stays on the base branch. Turning it off keeps a running change on its integration branch until its change merge.
 - **Rollback.** Older versions ignore the new state fields. An open integration branch then stays a normal branch with its merged tickets closed: merge it by hand (`git merge --no-ff feature/<change>` on the base branch) and close the epic.
 
+Independent of this key, every merge (also without it) is built without a working copy: a main checkout on another branch no longer holds a merge, and a checkout that has the target branch checked out is fast-forwarded when clean and holds the merge when it has tracked changes (see [architecture](architecture.md#merging-without-a-working-copy)).
+
 ### Resolving base conflicts with an agent (`integration_conflict_role`)
 
-`integration_conflict_role` is an optional per-repo key (string, default `""`; ADR-0038). With a role name, a base conflict on an integration branch is not a stop for you: orch creates one ticket `Merge <base> into <change branch>` below the epic with that role. The agent finishes the merge, a review checks it, and it enters the integration branch by the normal ticket merge. The key works without `integration_branches = true`, so a change already on an integration branch keeps it after you turn the key off.
+`integration_conflict_role` is an optional per-repo key (string, default `""`; ADR-0038). With a role name, a base conflict on an integration branch is not a stop for you: orch creates one ticket `Merge <base> into <change branch>` below the epic with that role. The agent finishes the merge, a review checks it, and it enters the integration branch by the normal ticket merge. The key does not need `integration_branches = true`: a change already on an integration branch keeps agent resolution after you turn `integration_branches` off.
 
 ```toml
 [repos.my-app]
@@ -175,8 +177,6 @@ escalate_to   = "impl-complex"
 - **Fallback to you.** If the ticket cannot be created, or you close it without a merge, the epic gets `needs-human` with the usual hand-merge text and no second ticket is created for that conflict. If you merge by hand while the ticket is open, orch closes it as not needed.
 - **Existing holds.** A conflict already held when you set the key stays with you until it is merged by hand.
 - **Rollback.** Remove the key. Close an open resolution ticket by hand; the hold goes back to the hand merge. Older versions ignore `conflict_ticket` and keep an open resolution ticket as an ordinary member of a held change.
-
-Independent of this key, every merge (also without it) is built without a working copy: a main checkout on another branch no longer holds a merge, and a checkout that has the target branch checked out is fast-forwarded when clean and holds the merge when it has tracked changes (see [architecture](architecture.md#merging-without-a-working-copy)).
 
 ## Gate scopes, changed paths and reports
 
