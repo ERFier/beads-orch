@@ -85,6 +85,7 @@ def _check_gate_keys(general: dict, repos: dict) -> None:
         for name in (
             "gate_setup",
             "attempt_test_command",
+            "attempt_check_command",
             "integration_test_command",
             "gate_rerun",
         ):
