@@ -163,3 +163,23 @@ def test_q_display_cannot_forge_header_or_answer_line(qs):
     assert [x for x in out.splitlines() if x.startswith("[")] == [out.splitlines()[0]]
     assert not any(x.startswith("  Answer") for x in out.splitlines())
     assert "\x1b" not in out
+
+
+def test_req215_reuse_counts_toward_questions_since_replan(qs):
+    _q("q1", "May I?", "A) yes")
+    _q("q2", "May I?", "same as q1: A) yes", by="orch", reused_from="q1")
+    _q("q3", "Other", None)
+    assert S.question_total("r", "t-1") == 3
+    assert S.questions_since_replan("r", "t-1", None) == 3
+    assert S.questions_since_replan("r", "t-1", {"questions_at_replan": 1}) == 2
+
+
+def test_req217_routed_to_replan_answer_is_listed_as_triaged(qs):
+    from beads_orch.cli import _triaged_answered
+
+    routed = _q(
+        "q3", "Again?", "routed to replan: question 3 on this ticket", by="orch",
+        triage_role="answer-opus",
+    )  # fmt: skip
+    human = _q("q1", "Once?", "A) yes", triage_role="answer-opus")
+    assert _triaged_answered([human, routed]) == [routed]

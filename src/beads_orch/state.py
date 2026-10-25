@@ -543,7 +543,8 @@ def record_answer(q, answer, by, note=None, general=False):
         bd_close(q["mirror"]["db"], q["mirror"]["id"], f"Answered ({by}): {text[:200]}")
     if general:
         add_pending_decision(q, text)
-    log(f"{q['id']} answered ({by}): {text}")
+    # a reused answer reaches the agent once, through cmd_ask's cleaned reuse line
+    log(f"{q['id']} answered ({by})" + ("" if q.get("reused_from") else f": {text}"))
     emit("answered", question=q, by=by)
 
 
