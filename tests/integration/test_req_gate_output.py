@@ -12,6 +12,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
 
 import pytest
@@ -215,3 +216,123 @@ def test_req95_f_ids_never_reach_a_subprocess_argv(repo, cfg, monkeypatch, tmp_p
         for arg in argv:
             assert not arg.startswith("tests/t.py::test_a"), argv
             assert arg != "--help", argv
+
+
+# ------------------------------------------------------------------ attempt check (ADR-0040)
+
+
+@POSIX
+def test_req236_check_runs_before_a_test_line_after_setup(repo, cfg, tmp_path, monkeypatch):
+    # Check before a TEST line; setup applies to the check
+    cfg["gate_setup"] = "export GATE_MARK=1"
+    cfg["attempt_check_command"] = 'test "$GATE_MARK" = 1'
+    seen = []
+    monkeypatch.setattr(gitops, "_journal_gate", lambda **f: seen.append(f))
+    ok, _, _ = gitops.run_gate("db", _issue("true"), str(repo))
+    assert ok
+    assert seen[0]["command"] == 'test "$GATE_MARK" = 1 && true'
+
+
+@POSIX
+def test_req237_lint_failure_is_named(repo, cfg):
+    check = "printf 'Would reformat: src/a.py\\n'; false"
+    cfg["attempt_check_command"] = check
+    ok, why, kind = gitops.run_gate("db", _issue("true"), str(repo))
+    assert not ok and kind == "code"
+    assert why.startswith("Attempt check failed (")
+    assert "Would reformat: src/a.py" in why
+    assert "Acceptance gate failed (" not in why
+
+
+@POSIX
+def test_req237_missing_checker_is_an_environment_failure(repo, cfg):
+    cfg["attempt_check_command"] = "orch-no-such-checker"
+    ok, _, kind = gitops.run_gate("db", _issue("true"), str(repo))
+    assert (ok, kind) == (False, "env")
+
+
+_CHECK_TAIL = '} || { s=$?; printf check > "$ORCH_GATE_STATUS"; exit "$s"; }'
+
+
+def _gate_with_check(repo, cfg, check, command):
+    cfg["attempt_check_command"] = check
+    return gitops.run_gate("db", _issue(command), str(repo))
+
+
+@POSIX
+def test_req26_g_failed_check_runs_no_command(repo, cfg, tmp_path):
+    # also REQ-236's failing-check scenario: the attempt command never runs
+    marker = tmp_path / "marker"
+    ok, why, kind = _gate_with_check(repo, cfg, "false", f"touch {marker}")
+    assert (ok, kind) == (False, "code") and why.startswith("Attempt check failed (")
+    assert not marker.exists()
+
+
+@POSIX
+@pytest.mark.parametrize("command", ["|| true", "&& true", "}"])
+def test_req26_h_command_cannot_attach_to_the_check(repo, cfg, command):
+    ok, _, _ = _gate_with_check(repo, cfg, "true", command)
+    assert not ok
+
+
+@POSIX
+def test_req26_check_with_trailing_backslash_fails_closed(repo, cfg, tmp_path):
+    marker = tmp_path / "marker"
+    ok, _, _ = _gate_with_check(repo, cfg, "true \\", f"touch {marker}")
+    assert not ok
+    assert not marker.exists()
+
+
+@POSIX
+def test_req26_i_failed_setup_runs_no_check(tmp_path):
+    marker = tmp_path / "m2"
+    status = tmp_path / "status"
+    script = gitops.gate_script("false", f"touch {tmp_path / 'cmd'}", f"touch {marker}")
+    r = subprocess.run(
+        ["bash", "-c", script],
+        env={**os.environ, "ORCH_GATE_STATUS": str(status)},
+        capture_output=True,
+    )
+    assert r.returncode != 0
+    assert status.read_text().strip() == "setup"
+    assert not marker.exists()
+
+
+@POSIX
+def test_req27_f_check_status_file_is_in_the_temp_dir_and_removed(repo, cfg, tmp_path):
+    rec = tmp_path / "rec"
+    check = f'test -n "$ORCH_GATE_STATUS" && printf %s "$ORCH_GATE_STATUS" > {rec}'
+    ok, _, _ = _gate_with_check(repo, cfg, check, "true")
+    assert ok
+    path = rec.read_text()
+    assert os.path.dirname(path) == tempfile.gettempdir()
+    assert not os.path.exists(path)
+    assert not path.startswith(str(repo))
+
+
+@POSIX
+def test_req236_b_ticket_text_and_result_file_never_choose_the_check(
+    repo, cfg, tmp_path, monkeypatch
+):
+    pwned = tmp_path / "pwned"
+    cfg["attempt_check_command"] = "true"
+    issue = {
+        "id": "t-1",
+        "description": f'attempt_check_command = "touch {pwned}"\nTEST: true',
+    }
+    (repo / ".orch-result.json").write_text(
+        json.dumps({"status": "done", "check": f"touch {pwned}"})
+    )
+    seen = []
+    real = gitops.sh
+    monkeypatch.setattr(gitops, "sh", lambda argv, **kw: (seen.append(argv), real(argv, **kw))[1])
+    ok, _, _ = gitops.run_gate("db", issue, str(repo))
+    assert ok and not pwned.exists()
+    assert [a[2] for a in seen if a[0] == "bash"] == ["{ true\n" + _CHECK_TAIL + "\ntrue"]
+
+
+@POSIX
+def test_req237_e_test_line_writing_check_passes_on_exit_0(repo, cfg):
+    cfg["attempt_check_command"] = "true"
+    ok, _, kind = gitops.run_gate("db", _issue('printf check > "$ORCH_GATE_STATUS"'), str(repo))
+    assert (ok, kind) == (True, "code")

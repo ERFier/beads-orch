@@ -133,7 +133,7 @@ def sync_with_base(
     return True
 
 
-def unmerged_paths(path: str) -> list[str]:
+def unmerged_paths(path: str | Path) -> list[str]:
     """Paths with unresolved merge conflicts, in order, without duplicates; [] on failure."""
     r = git("diff", "--name-only", "--diff-filter=U", cwd=path, check=False)
     if r.returncode:
@@ -171,7 +171,7 @@ def paths_text(paths: list[str]) -> str:
     return text
 
 
-def ensure_base(db: str, path: str, *, base: str | None = None) -> tuple[str, list[str]]:
+def ensure_base(db: str, path: str | Path, *, base: str | None = None) -> tuple[str, list[str]]:
     """("ok" | "merged" | "conflict", unmerged paths). Makes the branch contain the current base."""
     ref = f"refs/heads/{base or base_of(db)}"
     if git("merge-base", "--is-ancestor", ref, "HEAD", cwd=path, check=False).returncode == 0:
@@ -329,7 +329,20 @@ def shared_failure_fix(
     )
 
 
+def attempt_check(db: str) -> str:
+    """`attempt_check_command` of repo `db` when a non-empty string, else "" (ADR-0040)."""
+    check = C.repos[db].get("attempt_check_command")
+    return check if isinstance(check, str) and check else ""
+
+
 def test_cmd(i, db, merge=False, *, scope: str = "full"):
+    """The gate command text; an attempt gate with a check is `<check> && <command>`."""
+    selected = _selected_cmd(i, db, merge, scope=scope)
+    check = "" if merge or not selected else attempt_check(db)
+    return f"{check} && {selected}" if check else selected
+
+
+def _selected_cmd(i, db, merge=False, *, scope: str = "full") -> str:
     """Merge: the scope's command, else test_command, else the TEST: line.
 
     The scope's command is `integration_test_command` for scope "integration" when it is a
@@ -350,12 +363,20 @@ def test_cmd(i, db, merge=False, *, scope: str = "full"):
     return C.repos[db].get("test_command", "")
 
 
-def gate_script(setup: str, command: str) -> str:
-    """The script for the gate shell (ADR-0011 Decision 1); `command` if setup is empty."""
-    if not setup:
-        return command
-    fail = '} || { s=$?; printf setup > "$ORCH_GATE_STATUS"; exit "$s"; }'
-    return f"{{ {setup}\n{fail}\n{command}"
+def gate_script(setup: str, command: str, check: str = "") -> str:
+    """The script for the gate shell (ADR-0011 Decision 1, ADR-0040 Decision 2).
+
+    `command` alone when setup and check are empty; the setup and check blocks each report
+    their failure through ORCH_GATE_STATUS.
+    """
+    head = ""
+    if setup:
+        fail = '} || { s=$?; printf setup > "$ORCH_GATE_STATUS"; exit "$s"; }'
+        head = f"{{ {setup}\n{fail}\n"
+    if check:
+        fail = '} || { s=$?; printf check > "$ORCH_GATE_STATUS"; exit "$s"; }'
+        head += f"{{ {check}\n{fail}\n"
+    return head + command
 
 
 def _remove_status(status: str) -> None:
@@ -366,18 +387,23 @@ def _remove_status(status: str) -> None:
         log(f"gate status file not removed: {e}")
 
 
-def _setup_failed(status: str) -> bool:
-    """True when the status file holds exactly `setup`; any problem means False."""
+def _status_word(status: str) -> str:
+    """The stripped content of the status file; any problem means ""."""
     try:
         fd = os.open(status, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
         try:
             if not stat.S_ISREG(os.fstat(fd).st_mode):
-                return False
-            return os.read(fd, 64).decode("utf-8", errors="replace").strip() == "setup"
+                return ""
+            return os.read(fd, 64).decode("utf-8", errors="replace").strip()
         finally:
             os.close(fd)
     except OSError:
-        return False
+        return ""
+
+
+def _setup_failed(status: str) -> bool:
+    """True when the status file holds exactly `setup`; any problem means False."""
+    return _status_word(status) == "setup"
 
 
 def _as_text(value: object) -> str:
@@ -457,16 +483,20 @@ def _gate_once(
     timeout: int,
     *,
     env: Mapping[str, str] | None = None,
-) -> tuple[int | None, str, bool]:
-    """(returncode or None on timeout, stdout+stderr, setup_failed); temp status file removed."""
+    check: str = "",
+) -> tuple[int | None, str, bool, bool]:
+    """(returncode or None on timeout, stdout+stderr, setup_failed, check_failed).
+
+    The temp status file is removed.
+    """
     status = ""
     try:
         extra = dict(env or {})
-        if setup:
+        if setup or check:
             fd, status = tempfile.mkstemp(prefix="orch-gate-status-")
             os.close(fd)
             extra["ORCH_GATE_STATUS"] = status
-            script = gate_script(setup, command)
+            script = gate_script(setup, command, check)
         else:
             script = command
         r = sh(
@@ -477,13 +507,15 @@ def _gate_once(
             group=True,
             extra_env=extra or None,
         )
-        setup_failed = bool(r.returncode) and bool(setup) and _setup_failed(status)
+        word = _status_word(status) if status and r.returncode else ""
+        setup_failed = bool(setup) and word == "setup"
+        check_failed = bool(check) and word == "check"
     except subprocess.TimeoutExpired as e:
-        return None, _as_text(e.stdout) + _as_text(e.stderr), False
+        return None, _as_text(e.stdout) + _as_text(e.stderr), False, False
     finally:
         if status:
             _remove_status(status)
-    return r.returncode, r.stdout + r.stderr, setup_failed
+    return r.returncode, r.stdout + r.stderr, setup_failed, check_failed
 
 
 @dataclass(frozen=True)
@@ -497,7 +529,7 @@ class CommandRun:
 def run_command(db: str, path: Path, command: str, timeout: int) -> CommandRun:
     """Run an operator command with the repository's gate setup and shell (ADR-0026 D5)."""
     started = time.monotonic()
-    rc, output, setup_failed = _gate_once(
+    rc, output, setup_failed, _check_failed = _gate_once(
         db, str(path), C.repos[db].get("gate_setup", ""), command, timeout
     )
     return CommandRun(rc, output, setup_failed, time.monotonic() - started)
@@ -506,7 +538,7 @@ def run_command(db: str, path: Path, command: str, timeout: int) -> CommandRun:
 def probe_gate(db: str, cwd: str, command: str, timeout: int) -> tuple[int | None, bool]:
     """Run `command` like a gate of repo `db` in `cwd` (ADR-0023 D5); output dropped."""
     setup = C.repos[db].get("gate_setup", "")
-    rc, _out, setup_failed = _gate_once(db, cwd, setup, command, timeout)
+    rc, _out, setup_failed, _check_failed = _gate_once(db, cwd, setup, command, timeout)
     return rc, setup_failed
 
 
@@ -655,24 +687,29 @@ def _execute_gate(
     report: Callable[[GateRun], None] | None = None,
     *,
     files: GateFiles | None = None,
+    check: str = "",
+    command: str | None = None,
 ):
     """Run `cmd` through the gate shell, rerun once with `gate_rerun` (ADR-0013 Decision 3).
 
     Returns (ok, why, gate_kind, flaky); flaky is (first run's output tail, its test ids) when
     only the rerun passed, else None. `report` is called after each run and never changes the
-    return value (a failing `report` is logged and ignored).
+    return value (a failing `report` is logged and ignored). With `check`, the first run
+    executes `command` (default `cmd`) after the check; `cmd` is the composed text for reports.
     """
     setup = C.repos[db].get("gate_setup", "")
     timeout = C.general.get("timeout_s", 3600)
 
-    def once(command, rerun, more):
+    def once(command, rerun, more, check="", shown=None):
         t0, m0 = journal.now(), time.monotonic()
         env = None
         if files is not None:
             env = dict(files.env)
             if rerun:
                 env.pop("ORCH_GATE_REPORT", None)
-        rc, out, setup_failed = _gate_once(db, path, setup, command, timeout, env=env)
+        rc, out, setup_failed, check_failed = _gate_once(
+            db, path, setup, command, timeout, env=env, check=check
+        )
         end, seconds = journal.now(), time.monotonic() - m0
         kind = None
         if rc is None:
@@ -687,32 +724,37 @@ def _execute_gate(
                 report(
                     GateRun(
                         rerun,
-                        command,
+                        command if shown is None else shown,
                         t0,
                         end,
                         seconds,
                         outcome,
-                        more and outcome == "failed",
+                        more and outcome == "failed" and not check_failed,
                     )
                 )
             except Exception as e:  # noqa: BLE001 - a report must not change the gate result
                 log(f"gate: report failed: {type(e).__name__}")
-        return rc, out, setup_failed, kind
+        return rc, out, setup_failed, kind, check_failed
 
     rerun_cmd = C.repos[db].get("gate_rerun", "")
     has_rerun = isinstance(rerun_cmd, str) and bool(rerun_cmd)
-    rc, out, setup_failed, gate_kind = once(cmd, False, has_rerun)
+    rc, out, setup_failed, gate_kind, check_failed = once(
+        cmd if command is None else command, False, has_rerun, check, cmd
+    )
     if rc is None:
         why = f"Acceptance gate timed out ({cmd}) after {timeout} s; last output:\n{out[-2500:]}"
         return False, why, "code", None
     if rc == 0:
         return True, "", "code", None
+    if check_failed and gate_kind == "code":
+        why = f"Attempt check failed ({check}). Reproduce with: {check}.\n{out[-2500:]}"
+        return False, why, "code", None
     if setup_failed or gate_kind != "code" or not has_rerun:
         if setup_failed:
             return False, f"gate setup failed (exit {rc})\n{out[-2500:]}", gate_kind, None
         return False, _failed(cmd, out, out[-2500:]), gate_kind, None
     first = _failed(cmd, out, out[-1200:])
-    rc2, out2, setup_failed2, kind2 = once(rerun_cmd, True, False)
+    rc2, out2, setup_failed2, kind2, _ = once(rerun_cmd, True, False)
     if rc2 is None:
         return False, f"{first}\nRerun timed out ({rerun_cmd})", "code", None
     if rc2 == 0:
@@ -770,7 +812,7 @@ def gate_fingerprint(setup: str, command: str, scope: str = "full") -> str:
     return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
 
 
-def _head(path: str, rev: str = "HEAD") -> str:
+def _head(path: str | Path, rev: str = "HEAD") -> str:
     """`git rev-parse <rev>` in path; "" on any failure."""
     try:
         r = sh(["git", "rev-parse", rev], cwd=path, check=False)
@@ -857,7 +899,9 @@ def run_gate(
     if merge and scope not in ("integration", "full"):
         raise ValueError(f"unknown gate scope: {scope!r}")
     scope = scope if merge else "attempt"
-    cmd = test_cmd(i, db, merge=merge, scope=scope)
+    selected = _selected_cmd(i, db, merge=merge, scope=scope)
+    check = "" if merge or not selected else attempt_check(db)
+    cmd = f"{check} && {selected}" if check else selected
     track = st is not None and not merge
 
     def last(ok, rerun=False):
@@ -909,7 +953,7 @@ def run_gate(
             return [False, f"gate data files not created: {e}", "env", None]
         gate_report[:] = [files.report] if files.report else []
         try:
-            return _execute_gate(db, cmd, path, report, files=files)
+            return _execute_gate(db, cmd, path, report, files=files, check=check, command=selected)
         finally:
             remove_gate_files(files)
 
@@ -958,7 +1002,8 @@ def run_gate(
     result = tuple(result)
     last(result[0], rerun=flaky is not None)
     if flaky is not None:
-        _record_flaky(db, i, cmd, *flaky, st)
+        tail1, ids = flaky
+        _record_flaky(db, i, cmd, tail1, ids, st)
     elif result[0] and tree and (merge or gate_tree(path) == tree):
         st["gate_ok"] = {
             "tree": tree,
@@ -979,7 +1024,7 @@ def checkouts_of(db: str, target: str) -> list[Path]:
     r = git("worktree", "list", "--porcelain", "-z", cwd=repo_path(db), check=False)
     if r.returncode:
         raise RuntimeError(f"git worktree list failed: {r.stderr[-300:]}")
-    paths = []
+    paths: list[Path] = []
     for block in r.stdout.split("\0\0"):
         lines = block.split("\0")
         if "bare" in lines or "detached" in lines:
@@ -1094,7 +1139,7 @@ def merge_into(
     return _move_branch(db, target, r.stdout.strip(), old, msg=f"orch: merge {branch}")
 
 
-def _base_merge_on(rp: str, head: str, accepted: set[str], base: str) -> bool:
+def _base_merge_on(rp: str | Path, head: str, accepted: set[str], base: str) -> bool:
     """True when `head` is a merge of `base` onto an accepted head (REQ-130 a)."""
     try:
         r = git("rev-list", "--parents", "-n", "1", head, cwd=rp, check=False)
@@ -1486,7 +1531,7 @@ def _test_budget(db: str, tid: str, k: str, rec: dict, s: dict | None = None) ->
                 for x in open_issues(db)
                 if x.get("id") in own and has_label(db, x, TEST_DEBT_LABEL)
             ]
-            if paid:
+            if paid and pair is not None:
                 notes_append(db, tid, _measured_text(pair, res, est_s, added_s, noise_s))
                 log(f"{tid}: test debt measured for {', '.join(paid)}")
         except Exception as e:  # noqa: BLE001 - the note never changes the merge
@@ -1721,8 +1766,10 @@ def merge_or_hold(db, i, s):
         held, decision = hold_for_approval(db, i, s)
         if held:
             return
-    extra = {"decided": decided_tip(s, db, tid)} if decision is not None else {}
-    ok, why, kind = do_merge(db, tid, s, target, **extra)
+    if decision is not None:
+        ok, why, kind = do_merge(db, tid, s, target, decided=decided_tip(s, db, tid))
+    else:
+        ok, why, kind = do_merge(db, tid, s, target)
     if ok and decision is not None:
         log(f"{tid}: merged automatically, score {decision.score} < {decision.threshold}")
     elif not ok:
@@ -2113,7 +2160,7 @@ def release_gate(db: str, path: Path, ticket: str = "release") -> tuple[bool, st
     t0, m0 = journal.now(), time.monotonic()
     tests = None
     try:
-        rc, out, setup_failed = _gate_once(
+        rc, out, setup_failed, _check_failed = _gate_once(
             db, str(path), C.repos[db].get("gate_setup", ""), cmd, timeout, env=files.env
         )
         try:

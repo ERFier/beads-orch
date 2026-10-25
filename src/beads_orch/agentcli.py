@@ -100,7 +100,7 @@ def free_text_from_stdin(sub: str, a: argparse.Namespace) -> None:
         )
     if req in obj and not isinstance(obj[req], str):
         raise InputError(f'"{req}" must be a string')
-    if not obj.get(req, "").strip():  # type: ignore[union-attr]
+    if not str(obj.get(req, "")).strip():
         raise InputError(f'stdin needs a non-empty "{req}"')
     for k, kind in keys.items():
         if k not in obj:

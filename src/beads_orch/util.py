@@ -316,9 +316,9 @@ def sh(cmd, cwd, check=True, timeout=None, extra_env=None, group=False, scrub=No
         stdout = "".join(out_buf)
         stderr = "".join(err_buf)
         if isinstance(exc, subprocess.TimeoutExpired):
-            exc.stdout = stdout
-            exc.stderr = stderr
-            exc.leftovers = leftovers
+            exc.stdout = stdout  # type: ignore[assignment]
+            exc.stderr = stderr  # type: ignore[assignment]
+            exc.leftovers = leftovers  # type: ignore[attr-defined]
         raise
 
     leftovers = end_leftovers(p, run_id, label) if run_id else []
@@ -328,16 +328,16 @@ def sh(cmd, cwd, check=True, timeout=None, extra_env=None, group=False, scrub=No
         _kill_tree(p)
         stdout = "".join(out_buf)
         stderr = "".join(err_buf)
-        exc = subprocess.TimeoutExpired(cmd, timeout)
-        exc.stdout = stdout
-        exc.stderr = stderr
-        exc.leftovers = leftovers
-        raise exc
+        timed_out = subprocess.TimeoutExpired(cmd, timeout)
+        timed_out.stdout = stdout  # type: ignore[assignment]
+        timed_out.stderr = stderr  # type: ignore[assignment]
+        timed_out.leftovers = leftovers  # type: ignore[attr-defined]
+        raise timed_out
 
     stdout = "".join(out_buf)
     stderr = "".join(err_buf)
     result = subprocess.CompletedProcess(cmd, p.returncode, stdout, stderr)
-    result.leftovers = leftovers
+    result.leftovers = leftovers  # type: ignore[attr-defined]
     if check and p.returncode:
         raise subprocess.CalledProcessError(p.returncode, cmd, stdout, stderr)
     return result

@@ -17,6 +17,7 @@ import subprocess
 import sys
 import time
 import uuid
+from collections.abc import Sequence
 from datetime import UTC, date, datetime
 from importlib import resources
 from pathlib import Path, PurePosixPath
@@ -419,12 +420,12 @@ def _summary_lines(s: dict, db: str, tid: str, entry: dict) -> list[str]:
     t = tickets.get(key(db, tid)) if isinstance(tickets, dict) else None
     sm = t.get("approval_summary") if isinstance(t, dict) else None
     status = sm.get("status") if isinstance(sm, dict) else None
-    if status == "done" and isinstance(sm.get("text"), str):
+    if isinstance(sm, dict) and status == "done" and isinstance(sm.get("text"), str):
         return [
             "   Summary (agent-written, not used for the decision):",
             *(f"     {line}" for line in approval.clean(sm["text"]).split("\n")),
         ]
-    if status == "failed" or status == "skipped":
+    if isinstance(sm, dict) and (status == "failed" or status == "skipped"):
         reason = approval.clean(str(sm.get("reason") or "unknown")).replace("\n", " ")
         return [f"   No summary available ({reason})."]
     if status == "pending" or (status != "done" and entry["human"]):
@@ -624,7 +625,13 @@ def _pipeline_lines(
     cands: list[flow.Candidate] = []
     for db, rows in ready_by_db.items():
         cands += dispatchable(
-            db, rows, frozenset(active), until, s, lambda db=db: open_by_db.get(db, []), quiet=True
+            db,
+            rows,
+            frozenset(active),
+            until,
+            s,
+            lambda db=db: open_by_db.get(db, []),  # type: ignore[misc]
+            quiet=True,
         )
     marks = s.get("expedited")
     marks = [m for m in marks if flow.valid_mark(m)] if isinstance(marks, list) else []
@@ -633,16 +640,16 @@ def _pipeline_lines(
     if cands or waiting:
         parts = []
         for n, name in enumerate(flow.STAGES, 1):
-            rows = [
+            raw = [
                 c.issue.get("updated_at")
                 for c in cands
                 if flow.stage(c, s, open_by_db.get(c.db, [])) == n
             ]
-            part = f"{name} {len(rows)}"
-            if rows:
-                stamps = [_stamp(x) for x in rows]
-                oldest = min(range(len(rows)), key=lambda k: stamps[k])
-                part += f" (oldest {flow.age_text(rows[oldest], now)})"
+            part = f"{name} {len(raw)}"
+            if raw:
+                stamps = [_stamp(x) for x in raw]
+                oldest = min(range(len(raw)), key=lambda k: stamps[k])
+                part += f" (oldest {flow.age_text(raw[oldest], now)})"
             parts.append(part)
         lines.append("Pipeline: " + ", ".join(parts))
     if waiting:
@@ -849,7 +856,11 @@ def _journal_row(e: dict, n: int | None) -> tuple[str, str, str, str, str]:
     t = _journal_time(e.get("start"))
     start = f"{t.astimezone():%Y-%m-%d %H:%M:%S}" if t else "-"
     d = e.get("duration_s")
-    dur = d if type(d) in (int, float) and d == d and abs(d) != float("inf") else None
+    dur = (
+        d
+        if type(d) in (int, float) and d == d and abs(d) != float("inf")  # type: ignore[arg-type]
+        else None
+    )
     if e.get("type") == "gate":
         stage = s("stage")
         what = "rerun gate" if stage == "rerun" else f"{stage or '?'} gate"
@@ -863,7 +874,7 @@ def _journal_row(e: dict, n: int | None) -> tuple[str, str, str, str, str]:
     return tuple(one_line(c, 200) for c in cells)  # type: ignore[return-value]
 
 
-def _journal_table(rows: list[tuple[str, ...]]) -> list[str]:
+def _journal_table(rows: Sequence[tuple[str, ...]]) -> list[str]:
     head = ("#", "start", "what", "duration", "outcome")
     allrows = [head, *rows]
     w = [max(len(r[i]) for r in allrows) for i in range(5)]

@@ -13,7 +13,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
-from typing import BinaryIO
+from typing import Any, BinaryIO
 
 from . import config, hooks, util
 from .config import ConfigError
@@ -64,7 +64,7 @@ class _LimitedReader(io.RawIOBase):
     def readable(self) -> bool:
         return True
 
-    def readinto(self, buffer: bytearray) -> int:
+    def readinto(self, buffer: Any) -> int:  # a writable bytes-like buffer (`Buffer` is 3.12+)
         if self.remaining <= 0:
             return 0
         data = self.stream.read(min(len(buffer), self.remaining))

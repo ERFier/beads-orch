@@ -71,24 +71,34 @@ gate_setup   = ". .venv/bin/activate"
   dash, sh, zsh).
 - **Do not call `exit` in the setup.** An `exit 0` would end the shell and pass the
   gate without running the gate command.
-- **Do not use `ORCH_GATE_STATUS`.** orch sets it, only together with `gate_setup`, to
-  report a setup failure.
+- **Do not use `ORCH_GATE_STATUS`.** orch sets it when `gate_setup` or
+  `attempt_check_command` is set, to report a setup failure (`setup`) or a failing attempt
+  check (`check`).
 
 Migration: upgrade orch first, then, optionally, move environment setup out of
 `test_command` into `gate_setup`. Older orch versions ignore the key, so do not move the
 setup before every machine that runs the workspace has upgraded.
 
-## Gate stages, reuse and reruns (`attempt_test_command`, `reuse_gate_results`, `gate_rerun`)
+## Gate stages, reuse and reruns (`attempt_check_command`, `attempt_test_command`, `reuse_gate_results`, `gate_rerun`)
 
-Three optional per-repo keys make the acceptance gate cheaper without weakening it.
+Four optional per-repo keys run static checks before attempt gates and make the acceptance gate cheaper without weakening it.
 
 ```toml
 [repos.my-app]
-test_command         = "ruff check . && ruff format --check . && pytest"
-attempt_test_command = "pytest -m 'not e2e'"
+test_command          = "ruff check . && ruff format --check . && pytest"
+attempt_check_command = "ruff check . && ruff format --check ."
+attempt_test_command  = "pytest -m 'not e2e'"
 reuse_gate_results   = true
 gate_rerun           = "ruff check . && ruff format --check . && python -m pytest -q --lf --lfnf=none"
 ```
+
+**`attempt_check_command`** (string, default `""`). Before every attempt gate command—the
+ticket's `TEST:` line, else `attempt_test_command`, else `test_command`—orch runs this check
+after `gate_setup` in the same gate shell process. The command recorded in logs, the journal, `$GATE_RESULT` and the fingerprint is `<check> && <command>`. A failing check reports
+`Attempt check failed (<check>). Reproduce with: <check>.` and its output tail; it counts as
+a failed attempt and is never rerun. If the check cannot run (exit 127), the failure is
+classified as `env`. Merge, release and rerun gates do not run this check. Once this key is
+set, drop the same checks from `attempt_test_command`. Older orch versions ignore the key.
 
 **`attempt_test_command`** (string, default `""`). The attempt gate runs the ticket's
 `TEST:` line, else `attempt_test_command`, else `test_command`. The merge gate never uses

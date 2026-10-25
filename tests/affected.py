@@ -37,6 +37,7 @@ READERS: dict[str, tuple[str, ...]] = {
     "tests/integration/test_req_agent_stdin.py": (),
     "tests/integration/test_req_agent_stdin_replay.py": (),
     "tests/integration/test_req_agentcli.py": (),
+    "tests/integration/test_req_gate_reuse.py": (".gitignore",),
     "tests/integration/test_req_metrics.py": (),
     "tests/integration/test_req_result_file.py": (),
     "tests/integration/test_req_wrapper.py": (),

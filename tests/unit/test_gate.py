@@ -578,3 +578,129 @@ def test_gate_flaky_is_a_known_event():
     from beads_orch.hooks import on
 
     on("gate_flaky")(lambda **kw: None)
+
+
+# --- attempt check (ADR-0040) ---
+
+_CHECK_FAIL = '} || { s=$?; printf check > "$ORCH_GATE_STATUS"; exit "$s"; }'
+_SETUP_FAIL = '} || { s=$?; printf setup > "$ORCH_GATE_STATUS"; exit "$s"; }'
+
+
+def test_req236_a_script_with_check():
+    assert gate_script("export A=1", "x", "chk") == (
+        f"{{ export A=1\n{_SETUP_FAIL}\n{{ chk\n{_CHECK_FAIL}\nx"
+    )
+    assert gate_script("", "x", "chk") == f"{{ chk\n{_CHECK_FAIL}\nx"
+    # Key missing or empty
+    assert gate_script("export A=1", "x", "") == gate_script("export A=1", "x")
+    assert gate_script("", "x", "") == "x"
+
+
+def _check_repo(monkeypatch, **keys):
+    repo = {"test_command": "pytest", **keys}
+    monkeypatch.setattr(gitops.C, "repos", {"r": repo}, raising=False)
+
+
+@pytest.mark.parametrize(
+    ("keys", "line", "merge", "expected"),
+    [
+        (
+            {"attempt_check_command": "ruff check ."},
+            "TEST: pytest tests/test_a.py",
+            False,
+            "ruff check . && pytest tests/test_a.py",
+        ),
+        (
+            {"attempt_check_command": "ruff check .", "attempt_test_command": "pytest -m unit"},
+            "",
+            False,
+            "ruff check . && pytest -m unit",
+        ),
+        ({"attempt_check_command": "ruff check ."}, "", False, "ruff check . && pytest"),
+        ({"attempt_check_command": ""}, "TEST: x", False, "x"),
+        ({}, "TEST: x", False, "x"),
+        ({"attempt_check_command": 5}, "", False, "pytest"),
+        ({"attempt_check_command": "ruff check ."}, "", True, "pytest"),
+    ],
+)
+def test_req236_b_test_cmd_with_check(monkeypatch, keys, line, merge, expected):
+    _check_repo(monkeypatch, **keys)
+    assert gitops.test_cmd({"description": line}, "r", merge=merge) == expected
+
+
+def test_req236_b_all_commands_empty_gives_empty(monkeypatch):
+    monkeypatch.setattr(gitops.C, "repos", {"r": {"attempt_check_command": "chk"}}, raising=False)
+    assert gitops.test_cmd({"description": ""}, "r") == ""
+
+
+def _mark_check(kw):
+    open(kw["extra_env"]["ORCH_GATE_STATUS"], "w").write("check")
+    return _R(1, "", "lint bad")
+
+
+def test_req237_attempt_check_failure_runs_once(monkeypatch):
+    calls = _setup_gate(monkeypatch, [_mark_check])
+    gitops.C.repos["r"]["attempt_check_command"] = "ruff check ."
+    ok, why, kind = _go()
+    assert not ok and kind == "code"
+    assert why.startswith("Attempt check failed (ruff check .). Reproduce with: ruff check ..\n")
+    assert len([c for c in calls if c[0][0] == "bash"]) == 1
+
+
+def test_req237_command_fails_after_passing_check_reruns_without_check(monkeypatch):
+    calls = _setup_gate(monkeypatch, [_R(1, "bad"), _R(0)], setup="S")
+    gitops.C.repos["r"]["attempt_check_command"] = "chk"
+    assert _go() == (True, "", "code")
+    gate_calls = [c[0] for c in calls if c[0][0] == "bash"]
+    assert gate_calls == [
+        ["bash", "-lc", gate_script("S", "CMD", "chk")],
+        ["bash", "-lc", gate_script("S", "RERUN")],
+    ]
+
+
+def test_req236_tc4_attempt_check_ignores_env_ticket_and_state(monkeypatch):
+    monkeypatch.setattr(gitops.C, "repos", {"r": {}}, raising=False)
+    monkeypatch.setenv("attempt_check_command", "touch pwned")
+    monkeypatch.setenv("ORCH_ATTEMPT_CHECK_COMMAND", "touch pwned")
+    st = {"attempt_check_command": "touch pwned", "check": "touch pwned"}
+    issue = {"id": "t-1", "description": 'attempt_check_command = "touch pwned"\nTEST: x'}
+    assert gitops.attempt_check("r") == ""
+    assert gitops.test_cmd(issue, "r") == "x"
+    assert st == {"attempt_check_command": "touch pwned", "check": "touch pwned"}
+
+
+def _argv_spy(monkeypatch, tmp_path):
+    repo = {"gate_setup": "", "test_command": "CMD", "attempt_check_command": "CHK"}
+    monkeypatch.setattr(gitops.C, "repos", {"r": repo}, raising=False)
+    monkeypatch.setattr(gitops.C, "general", {"timeout_s": 7}, raising=False)
+    monkeypatch.setattr(gitops.C, "gate_shell", ["bash", "-lc"], raising=False)
+    calls = []
+
+    def fake(argv, **kw):
+        calls.append((argv, kw))
+        return _R(0, "")
+
+    monkeypatch.setattr(gitops, "sh", fake)
+    return calls
+
+
+def test_req236_tc6_run_command_sends_no_check(monkeypatch, tmp_path):
+    calls = _argv_spy(monkeypatch, tmp_path)
+    gitops.run_command("r", tmp_path, "OP", 5)
+    assert [c[0] for c in calls] == [["bash", "-lc", "OP"]]
+    assert not (calls[0][1].get("extra_env") or {}).get("ORCH_GATE_STATUS")
+
+
+def test_req236_tc6_probe_gate_sends_no_check(monkeypatch, tmp_path):
+    calls = _argv_spy(monkeypatch, tmp_path)
+    gitops.probe_gate("r", str(tmp_path), "PROBE", 5)
+    assert [c[0] for c in calls] == [["bash", "-lc", "PROBE"]]
+    assert not (calls[0][1].get("extra_env") or {}).get("ORCH_GATE_STATUS")
+
+
+def test_req236_tc6_release_gate_sends_no_check(monkeypatch, tmp_path):
+    calls = _argv_spy(monkeypatch, tmp_path)
+    gitops.release_gate("r", tmp_path)
+    gate = [c for c in calls if c[0][0] == "bash"]
+    assert [c[0] for c in gate] == [["bash", "-lc", "CMD"]]
+    assert not (gate[0][1].get("extra_env") or {}).get("ORCH_GATE_STATUS")

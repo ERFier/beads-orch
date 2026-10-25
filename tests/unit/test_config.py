@@ -112,6 +112,7 @@ def test_reload_keeps_max_sendbacks(tmp_path, capsys):
 
 BAD_GATE_VALUES = [
     ("attempt_test_command", '["pytest"]'),
+    ("attempt_check_command", '["ruff"]'),
     ("gate_rerun", "1"),
     ("reuse_gate_results", '"yes"'),
     ("integration_branches", '"yes"'),
@@ -127,8 +128,21 @@ def test_new_gate_keys_rejected_at_load(tmp_path, key, value):
 
 
 def test_new_gate_keys_accepted(tmp_path):
-    for repo in ("reuse_gate_results = false", "reuse_gate_results = true", 'gate_rerun = ""'):
+    for repo in (
+        "reuse_gate_results = false",
+        "reuse_gate_results = true",
+        'gate_rerun = ""',
+        'attempt_check_command = "c"',
+        'attempt_check_command = ""',
+    ):
         Config().load(write(tmp_path, repo=repo))
+
+
+@pytest.mark.parametrize("value", ['["ruff", "check", "."]', "1", "{ x = 1 }"])
+def test_req238_a_attempt_check_command_must_be_a_string(tmp_path, value):
+    p = write(tmp_path, repo=f"attempt_check_command = {value}")
+    with pytest.raises(ConfigError, match=r"\[repos\.sys\] attempt_check_command"):
+        Config().load(p)
 
 
 @pytest.mark.parametrize(("key", "value"), BAD_GATE_VALUES)

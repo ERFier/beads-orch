@@ -421,9 +421,8 @@ def _run_once(db, tid, tool, cwd, cmd, senv, snapshot, keep_role_labels, suffix,
         leftovers = r.leftovers
     except subprocess.TimeoutExpired as e:
         leftovers = getattr(e, "leftovers", [])
-        stdout = e.stdout or ""
-        if isinstance(stdout, bytes):
-            stdout = stdout.decode("utf-8", "replace")
+        partial = e.stdout or ""
+        stdout = partial.decode("utf-8", "replace") if isinstance(partial, bytes) else partial
         logf.write_text(f"TIMEOUT\n{stdout}", encoding="utf-8")
         ok = False
         timed_out = True
@@ -503,11 +502,11 @@ def _classify_run(db, tid, cwd, strategy, run):
         timed_out=run["timed_out"],
         worktree_changed=changed,
     )
-    detail = None
+    detail: str | None = None
     if res is None:
         n = C.general.get("timeout_s", 3600)
         if kind in ("quota", "network"):
-            detail = failure.detail
+            detail = failure.detail if failure is not None else None
         elif kind == "protocol":
             detail = run["result_error"]
         elif kind == "unfinished":
@@ -534,6 +533,7 @@ def _journal_run(db, tid, tool, strategy, role, attempt, session, cwd, run, kind
     if not journal.enabled():
         return
     try:
+        cls: str | None
         if run["timed_out"]:
             cls = "timeout"
         else:
@@ -624,13 +624,14 @@ def run_agent(
     for d in add_dirs if t.get("add_dir_flag") else ():
         add_flags += [t["add_dir_flag"], str(d)]
     result_path(cwd).unlink(missing_ok=True)
+    snapshot: tuple[str, str, frozenset[str]] | None
     try:
         snapshot = guarded_state(issue(db, tid), keep_role_labels, db)
     except (subprocess.CalledProcessError, OSError, ValueError):
         snapshot = None
         log(f"{tid}: could not snapshot the ticket; it will not be restored")
     else:
-        if s is not None:
+        if s is not None and snapshot is not None:
             approval.note_seen(s, db, tid, snapshot[2])
     starting = _starting(tool, strategy, session)
     run = _run_once(
