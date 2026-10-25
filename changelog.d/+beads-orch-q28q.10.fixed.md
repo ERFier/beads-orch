@@ -1,0 +1,1 @@
+The log line of a reused question answer no longer repeats the earlier answer, so the asking agent sees it once, on one line. A reused question keeps counting toward the third-question replan; this is now documented and tested.
