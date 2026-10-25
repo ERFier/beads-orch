@@ -9,6 +9,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from tests.conftest import PROC_DEADLINE, install_fakes
 from tests.integration.test_logs_metrics import (
     A1,
@@ -87,6 +89,76 @@ def test_req117_b_one_list_per_repo_and_option_parent(workspace, tmp_path, monke
     assert rows["p-9"][1] == "3"
     assert rows["q-1"][1] == "2"
     assert "--help" not in out
+
+
+def _body_bd(tmp_path, monkeypatch, body, log):
+    """A `bd` ahead of the fakes that answers `list --all` with the literal text `body`."""
+    d = tmp_path / "bodybin"
+    d.mkdir()
+    exe = d / "bd"
+    exe.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, sys\n"
+        f"open({str(log)!r}, 'a').write(json.dumps({{'argv': sys.argv[1:]}}) + '\\n')\n"
+        f"print({body!r})\n"
+    )
+    exe.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{d}{os.pathsep}{os.environ['PATH']}")
+
+
+def test_req234_c_no_journal_string_in_bd_argv(workspace, tmp_path, monkeypatch):
+    ws = workspace()
+    log = tmp_path / "bd.log"
+    _parent_bd(tmp_path, monkeypatch, {"p-1": "--help", "p-2": "p-9"}, log)
+    bad = ["--db=/tmp/x", "-x", "a b", "x\n", "--help"]
+    strings = [*bad, "nope", "gone-1", "p-1"]
+    for n, tickets in enumerate((bad, bad[:-1])):
+        es = [_agent(A1, 1, ticket=t) for t in tickets]
+        es.append(_agent(A1, 1, ticket="gone-1", repo="nope"))
+        es.append(_agent(A1, 1, ticket="p-1"))
+        es.append(_tests_gate(G2, ticket="p-1"))
+        _write(ws, es)
+        csv_dir = tmp_path / f"csv{n}"
+        for args in ((), ("--tests",), ("--csv", str(csv_dir))):
+            log.unlink(missing_ok=True)
+            rc, out = _metrics(ws, *args)
+            assert rc == 0 and "Traceback" not in out
+            calls = _bd_calls(log)
+            assert len(calls) <= 1
+            for argv in calls:
+                assert argv == ["list", "--all", "--limit", "0", *argv[4:]]
+                assert argv == calls[0]
+                assert not any(t in el for el in argv for t in strings)
+            assert any(ln.startswith("p-1 ") for ln in out.splitlines())
+            if n == 1:  # no journal ticket is named `--help`: the parent must not surface
+                assert "--help" not in out
+        if n == 1:
+            for f in csv_dir.iterdir():
+                assert "--help" not in f.read_text(encoding="utf-8")
+
+
+def test_req234_c_dict_form_list_groups(workspace, tmp_path, monkeypatch):
+    ws = workspace()
+    log = tmp_path / "bd.log"
+    body = json.dumps({"issues": [{"id": "p-1", "parent": "p-9"}]})
+    _body_bd(tmp_path, monkeypatch, body, log)
+    _write(ws, [_agent(A1, 1, ticket="p-1"), _agent(A1, 1, ticket="p-1")])
+    rc, out = _metrics(ws)
+    assert rc == 0 and len(_bd_calls(log)) == 1
+    assert [ln for ln in out.splitlines() if ln.startswith("p-9 ")][0].split()[1] == "2"
+
+
+@pytest.mark.parametrize("body", ["not json at all", json.dumps([1, "x", None])])
+def test_req234_c_unusable_list_maps_every_ticket_to_itself(workspace, tmp_path, monkeypatch, body):
+    ws = workspace()
+    log = tmp_path / "bd.log"
+    _body_bd(tmp_path, monkeypatch, body, log)
+    _write(ws, [_agent(A1, 1, ticket="p-1"), _agent(A1, 1, ticket="p-2")])
+    rc, out = _metrics(ws)
+    assert rc == 0 and "Traceback" not in out
+    assert len(_bd_calls(log)) == 1
+    for g in ("p-1 ", "p-2 "):
+        assert any(ln.startswith(g) for ln in out.splitlines())
 
 
 def test_req234_b_since_and_tests_one_call(workspace, tmp_path, monkeypatch):
