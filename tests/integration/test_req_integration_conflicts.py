@@ -206,7 +206,7 @@ def test_req229_the_change_merge_waits_while_the_resolution_ticket_is_open(ticke
 
 
 @pytest.mark.parametrize("mode", ["empty", "raises"])
-def test_a_bd_failure_keeps_the_episode_and_the_wait(tickets, monkeypatch, mode):
+def test_req228_a_bd_failure_keeps_the_episode_and_the_wait(tickets, monkeypatch, mode):
     conflicting_base(tickets)
     rec, s = tickets.record, tickets.state
     rec.update({"change_merge": "pending", "epic": "e-1"})

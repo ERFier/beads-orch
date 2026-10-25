@@ -2220,7 +2220,7 @@ def _end_episode(db: str, k: str, rec: dict, s: dict, contained: bool) -> None:
             remove_worktree(db, ct, known.get("branch") or branch_name(i))
         rec.pop("conflict_ticket", None)
     elif closed:
-        if str(i.get("close_reason") or "").startswith(f"Merged into {name}"):
+        if str(i.get("close_reason") or "") == f"Merged into {name}":
             # orch merged the resolution itself while the base moved on: merge the newer base next
             rec.pop("conflict", None)
             rec.pop("conflict_ticket", None)
