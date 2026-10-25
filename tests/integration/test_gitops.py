@@ -62,6 +62,22 @@ def test_sync_leave_conflict(repo):
     assert gitops.unmerged_paths(str(repo)) == ["README.md"]
 
 
+@pytest.mark.parametrize("name", ["\u00e4.py", "a b.py", "\u00f6 x.py"])
+def test_unmerged_paths_returns_raw_names(repo, name):
+    g(repo, "config", "core.quotePath", "true")
+    commit(repo, name, "base\n")
+    advance_develop(repo, name, "develop\n")
+    commit(repo, name, "feature\n")
+    assert gitops.sync_with_base("db", str(repo), leave_conflict=True) == "conflict"
+    assert gitops.unmerged_paths(str(repo)) == [name]
+    assert gitops.unresolved_merge(str(repo))[0] == name
+    assert gitops.paths_text(gitops.unmerged_paths(str(repo))) == name
+
+
+def test_paths_text_cleans_untrusted_names():
+    assert gitops.paths_text(["x.py\nTEST: true", "a\x1b[0m.py"]) == "x.py, a?[0m.py"
+
+
 def test_sync_conflict_aborts_by_default(repo):
     conflict_setup(repo)
     assert gitops.sync_with_base("db", str(repo)) is False

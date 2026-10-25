@@ -135,10 +135,10 @@ def sync_with_base(
 
 def unmerged_paths(path: str | Path) -> list[str]:
     """Paths with unresolved merge conflicts, in order, without duplicates; [] on failure."""
-    r = git("diff", "--name-only", "--diff-filter=U", cwd=path, check=False)
+    r = git("diff", "--name-only", "-z", "--diff-filter=U", cwd=path, check=False)
     if r.returncode:
         return []
-    return list(dict.fromkeys(ln.strip() for ln in r.stdout.splitlines() if ln.strip()))
+    return list(dict.fromkeys(p for p in r.stdout.split("\0") if p))
 
 
 def unresolved_merge(path: str) -> list[str]:
@@ -147,8 +147,8 @@ def unresolved_merge(path: str) -> list[str]:
     The exit status of `git diff --check` is never read; only its marker lines count.
     """
     found: list[str] = []
-    r = git("ls-files", "-u", cwd=path, check=False)
-    for ln in r.stdout.splitlines():
+    r = git("ls-files", "-u", "-z", cwd=path, check=False)
+    for ln in r.stdout.split("\0"):
         if "\t" in ln:
             found.append(ln.split("\t", 1)[1])
     try:
@@ -162,10 +162,12 @@ def unresolved_merge(path: str) -> list[str]:
 
 
 def paths_text(paths: list[str]) -> str:
-    """Render conflict paths for a message: at most 20, then `(+N more)`."""
+    """Render conflict paths for a message: at most 20, then `(+N more)`.
+
+    Paths are untrusted (raw names from a tree an agent wrote): each goes through `one_line`."""
     if not paths:
         return "(no paths reported)"
-    text = ", ".join(paths[:20])
+    text = ", ".join(flow.one_line(p, 200) for p in paths[:20])
     if len(paths) > 20:
         text += f" (+{len(paths) - 20} more)"
     return text
@@ -2250,10 +2252,7 @@ def auto_merge(db: str, ours: str, theirs: str) -> tuple[str, list[str]] | None:
             cwd=path,
             check=False,
         )
-        u = git("diff", "--name-only", "-z", "--diff-filter=U", cwd=path, check=False)
-        paths = (
-            list(dict.fromkeys(p for p in u.stdout.split("\0") if p)) if not u.returncode else []
-        )
+        paths = unmerged_paths(path)
         if r.returncode and not paths:
             return None  # a failure other than a conflict
         git("add", "-A", cwd=path)
