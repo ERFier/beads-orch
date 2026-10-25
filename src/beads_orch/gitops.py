@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import bisect
 import hashlib
 import json
 import os
@@ -155,10 +156,51 @@ def unresolved_merge(path: str) -> list[str]:
         c = git("diff", "--check", "HEAD", cwd=path, check=False)
     except (OSError, subprocess.SubprocessError):
         return list(dict.fromkeys(found))
-    for ln in c.stdout.splitlines():
-        if "leftover conflict marker" in ln:
-            found.append(ln.split(":", 1)[0])
+    found.extend(_marker_files(path, c.stdout))
     return list(dict.fromkeys(found))
+
+
+_MARKER_LINE = re.compile(r":\d+: leftover conflict marker$", re.M)
+
+
+def _marker_files(path: str, out: str) -> list[str]:
+    """File names of the `leftover conflict marker` lines of `git diff --check` output.
+
+    That output prints names unquoted, so a name may hold `:` or a newline, and it also prints
+    the offending content lines (`+...`). Only lines ending in `:<n>: leftover conflict marker`
+    count. The candidates are the names of `git diff --name-only -z HEAD`; a marker takes its
+    longest candidate, and only when that call failed is the text before the marker's line
+    number used as the name."""
+    if "leftover conflict marker" not in out:
+        return []
+    names: set[str] | None
+    try:
+        r = git("diff", "--name-only", "-z", "HEAD", cwd=path, check=False)
+        names = {n for n in r.stdout.split("\0") if n} if r.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError):
+        names = None
+    starts = [0] + [m.end() for m in re.finditer(r"\n", out)]
+    most = max((n.count("\n") for n in names), default=0) if names else 0
+    lengths = {len(n) for n in names} if names else set()
+    longest = max(lengths, default=0)
+    files: list[str] = []
+    for m in _MARKER_LINE.finditer(out):
+        k = max(bisect.bisect_right(starts, m.start()) - 1, 0)  # index of the marker's line
+        if names is None:
+            files.append(out[starts[k] : m.start()])
+            continue
+        hit = None
+        for back in range(min(most, k) + 1):  # more lines is a longer text: the last hit wins
+            n = m.start() - starts[k - back]
+            if n > longest:
+                break  # no candidate is that long
+            if n in lengths:
+                cand = out[starts[k - back] : m.start()]
+                if cand in names:
+                    hit = cand
+        if hit is not None:
+            files.append(hit)
+    return files
 
 
 def paths_text(paths: list[str]) -> str:
