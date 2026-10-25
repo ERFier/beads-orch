@@ -1156,6 +1156,11 @@ def do_merge(db, tid, s, target=None, *, decided: str | None = None, approved: b
         target = ticket_base(db, i, s)
     if not movable(db, target, s):
         raise ValueError(f"{target} is not a branch orch may move in {db}.")
+    if ce is not None:
+        ct = ce[1].get("conflict_ticket")
+        if ct and _ticket_open(db, ct):  # before the children check (ADR-0038 Decision 9)
+            why = f"Change {ce[0]} is resolving a base conflict in {ct}; the merge waits."
+            return False, why, "change"
     kids = open_descendants(tid, open_issues(db))
     if kids:
         return False, f"Open sub-tickets: {', '.join(kids)}. Close them before merging.", "children"
@@ -2157,6 +2162,50 @@ def _conflict_role(db: str) -> str:
         return ""
 
 
+def _ticket_open(db: str, tid: str) -> bool:
+    """Whether the ticket exists and is not closed."""
+    i = issue(db, tid)
+    return bool(i) and i.get("status") != "closed"
+
+
+def _end_episode(db: str, k: str, rec: dict, s: dict, contained: bool) -> None:
+    """End of a conflict episode in `check_changes` (ADR-0038 Decision 8).
+
+    `contained`: the integration branch contains the base again. The ticket then is not needed;
+    an open one (a hand merge) is closed with its open review, and orch's own worktree and branch
+    go. Otherwise a closed ticket with the conflict still there falls back to the human once.
+    """
+    ct, epic, name = rec.get("conflict_ticket"), rec["epic"], rec["integration_branch"]
+    if not ct:
+        if contained:
+            rec.pop("conflict_ticket", None)  # "" (fallen back) or absent: the episode is over
+        return
+    reviews = s.get("reviews") or {}
+    if contained:
+        base = base_of(db)
+        reason = f"Not needed: {name} contains {base} (merged by hand)"
+        if _ticket_open(db, ct):
+            for rk in [x for x, v in reviews.items() if v == ct and x.startswith(f"{db}:")]:
+                rid = rk.split(":", 1)[1]
+                if _ticket_open(db, rid):
+                    bd_close(db, rid, reason)
+                reviews.pop(rk, None)
+            bd_close(db, ct, reason)
+            known = (s.get("tickets") or {}).get(key(db, ct)) or {}
+            remove_worktree(db, ct, known.get("branch") or branch_name(issue(db, ct)))
+        rec.pop("conflict_ticket", None)
+    elif not _ticket_open(db, ct):
+        rec["conflict_ticket"] = ""  # no second ticket for this episode
+        base = base_of(db)
+        needs_human(
+            db,
+            epic,
+            f"Merging {base} into {name} conflicts in: {paths_text(rec.get('conflict') or [])}. "
+            f"Merge it into {name} by hand; orch continues when {name} contains {base}. "
+            f"Resolution ticket {ct} was closed without a merge.",
+        )
+
+
 def _create_resolution(
     db: str, k: str, rec: dict, role: str, base: str, name: str, paths: list[str]
 ) -> bool:
@@ -2229,6 +2278,9 @@ def sync_integration(db: str, k: str, rec: dict) -> tuple[str, list[str]]:
             git("merge", "--abort", cwd=path, check=False)
             if rec.get("conflict") != paths:
                 rec["conflict"] = paths
+                # A failed bd_create leaves conflict_ticket absent on purpose (the fallback
+                # needs-human below stands): a later pass with changed paths retries the
+                # ticket, and the episode end clears the hold and the label (ADR-0038).
                 role = _conflict_role(db)
                 if rec.get("conflict_ticket"):
                     return "conflict", paths  # the open resolution ticket owns the conflict
@@ -2270,7 +2322,7 @@ def check_changes(s: dict) -> None:
         db, epic = k.split(":", 1)[0], rec.get("epic")
         if db not in all_dbs() or not epic:
             continue
-        if rec.get("conflict"):
+        if rec.get("conflict") or rec.get("conflict_ticket") is not None:
             name = rec.get("integration_branch")
             if not name:
                 continue
@@ -2282,7 +2334,9 @@ def check_changes(s: dict) -> None:
                 cwd=repo_path(db),
                 check=False,
             )
-            if r.returncode == 0:
+            contained = r.returncode == 0
+            _end_episode(db, k, rec, s, contained)
+            if contained and rec.get("conflict"):
                 del rec["conflict"]
                 label_rm(db, epic, "needs-human")
                 log(f"{k}: base conflict resolved")
