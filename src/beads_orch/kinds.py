@@ -18,6 +18,7 @@ from .agents import InstallChanged, render, result_path, run_agent, ticket_conte
 from .beads import (
     bd_close,
     bd_create,
+    blocks_ids,
     change_value_ok,
     comment_add,
     dep_add,
@@ -109,6 +110,27 @@ def _replan_role(rc: dict) -> str | None:
         seen.add(r)
         r = C.roles[r].get("escalate_to")
     return None
+
+
+def complete_ask(q: dict, blocked: dict | None = None) -> None:
+    """Finish what a cut-off `orch ask` left undone: the block link and the system mirror.
+
+    Idempotent; every step checks first, so a replay or a later pass can call it freely.
+    """
+    db = q["db"]
+    blocked = blocked or issue(db, q["blocks"])
+    if q["id"] not in blocks_ids(blocked):
+        dep_add(db, q["blocks"], q["id"])
+    if q.get("asked_for") == "system" and db != C.system and not q.get("mirror"):
+        mid = bd_create(
+            C.system,
+            f"Question from {db}: {q['question'][:50]}",
+            q_format({**q, "id": "new"}),
+            ["question", "role:answer-system"],
+            blocked.get("priority", 2),
+        )
+        q["mirror"] = {"db": C.system, "id": mid}
+        q_save(q)
 
 
 def notify_deferred(qs: Iterable[dict]) -> None:
@@ -374,7 +396,9 @@ def process_work(db, i, role, rc, s):
         set_status(db, tid, "open")
         return
 
-    if q_open_for(db, tid):
+    if waiting := q_open_for(db, tid):
+        for q in waiting:
+            complete_ask(q)
         set_status(db, tid, "open")
         log(f"{tid}: waiting for an answer")
         return
@@ -802,7 +826,13 @@ def _file_new_threats(db, rid, tid, impl, res):
 def process_answer(db, i, role, rc, s):
     q = q_by_ticket(db, i["id"])
     if not q:
-        return needs_human(db, i["id"], "question file missing")
+        return needs_human(
+            db,
+            i["id"],
+            "question file missing (the ask was cut off before it was recorded); "
+            "read the question in this ticket, answer it in the ticket it blocks "
+            "and close this one",
+        )
     tool = _select_tool(s, db, i["id"], role, rc)
     if tool is None:
         return
@@ -948,7 +978,9 @@ def _process_meta(db, i, role, rc, s, kind_name):
     if handle_unavailable(db, tid, rc, s, meta, has_result=res is not None):
         return
 
-    if q_open_for(db, tid):
+    if waiting := q_open_for(db, tid):
+        for q in waiting:
+            complete_ask(q)
         set_status(db, tid, "open")
         log(f"{tid}: {kind_name} waiting for an answer")
         return
