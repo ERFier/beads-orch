@@ -807,6 +807,30 @@ def _exec_restart(s, restart, release, stopping=lambda: False):
     return release
 
 
+def _progress_mark(db: str, tid: str, i: dict, s: dict) -> str:
+    """What a handler can change on a ticket: status, labels and orch's entry (attempts, ...)."""
+    entry = (s.get("tickets") or {}).get(f"{db}:{tid}")
+    return json.dumps(
+        [i.get("status"), sorted(labels(i)), entry], sort_keys=True, default=str, ensure_ascii=True
+    )
+
+
+def _unchanged(pending: tuple[str, str, str], ready_by_db: dict, s: dict) -> bool:
+    """True when the ticket of the last dispatch is still ready with the same progress mark.
+
+    Uses the fresh ready rows, so it costs no extra bd call (`_full` reads only a thin row).
+    """
+    db, tid, before = pending
+    row = next((r for r in ready_by_db.get(db, []) if r.get("id") == tid), None)
+    if row is None:
+        return False  # closed, held or otherwise no longer ready: it moved on
+    try:
+        return _progress_mark(db, tid, _full(db, row), s) == before
+    except Exception as e:  # noqa: BLE001 - the guard must never stop the loop
+        log(f"{tid}: progress check failed: {type(e).__name__}")
+        return False
+
+
 def run(once=False, max_tickets=None):
     from . import preflight
     from .kinds import needs_human
@@ -877,6 +901,9 @@ def run(once=False, max_tickets=None):
 
         pipeline.note_start(s)
         done = 0
+        # Tickets whose last run in this pass changed nothing (see docs/architecture.md, loop).
+        stalled: set[tuple[str, str]] = set()
+        pending: tuple[str, str, str] | None = None  # the last dispatch, judged on the next read
         while max_tickets is None or done < max_tickets:
             C.reload_if_changed()
             s = load_state()
@@ -916,15 +943,24 @@ def run(once=False, max_tickets=None):
             ready_by_db = read_ready()
             notify_human_tasks(s, ready_by_db)
             save_state(s)
+            if pending is not None:
+                if _unchanged(pending, ready_by_db, s) and pending[:2] not in stalled:
+                    stalled.add(pending[:2])
+                    log(f"{pending[1]}: run changed nothing, skipped for the rest of this pass")
+                pending = None
             db, i, role = next_ticket(
                 frozenset(active),
                 paused_until,
                 s,
-                ready_by_db,
+                {
+                    d: [r for r in rs if (d, r.get("id")) not in stalled]
+                    for d, rs in ready_by_db.items()
+                },
                 open_by_db=open_by_db,
                 held=held,
             )
             if not i:
+                stalled.clear()  # a new pass may pick them again
                 if once or stop_requested[0]:
                     break
                 _wake.clear()
@@ -935,6 +971,11 @@ def run(once=False, max_tickets=None):
             rc = C.roles[role]
             proc = KINDS.get(rc.get("kind", ""))
             _current_tid[0] = i["id"]
+            try:
+                before = _progress_mark(db, i["id"], i, s)
+            except Exception as e:  # noqa: BLE001 - the guard must never stop the loop
+                log(f"{i['id']}: progress check failed: {type(e).__name__}")
+                before = ""
             try:
                 # Inside the try so a second interrupt right after the marker is written still
                 # restores the ticket and exits 130.
@@ -968,5 +1009,6 @@ def run(once=False, max_tickets=None):
             done += 1
             if stop_requested[0]:
                 break
+            pending = (db, i["id"], before)
     finally:
         release()
