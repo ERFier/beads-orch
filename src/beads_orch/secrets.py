@@ -62,7 +62,7 @@ def env_name(name: str) -> str:
     return ENV_PREFIX + name.upper().replace("-", "_")
 
 
-def parse_ref(value: object, key: Key) -> Ref | None:
+def parse_ref(value: object, key: Key | None) -> Ref | None:
     if value is None or isinstance(value, str):
         return None
     prefix = f"{key_text(key)}: " if key is not None else ""
@@ -96,20 +96,25 @@ def parse_ref(value: object, key: Key) -> Ref | None:
     return Ref(name, env)
 
 
+def _table(data: Mapping[str, object], section: str) -> Mapping[str, object]:
+    table = data.get(section, {})
+    return table if isinstance(table, dict) else {}
+
+
 def check_tables(data: Mapping[str, object]) -> None:
     for section in ("notify", "secrets"):
         if section in data and not isinstance(data[section], dict):
             raise SecretError(f"[{section}] must be a table")
     for key in SECRET_KEYS:
-        parse_ref(data.get(key[0], {}).get(key[1]), key)
+        parse_ref(_table(data, key[0]).get(key[1]), key)
     for section in dict.fromkeys(k[0] for k in SECRET_KEYS):
         allowed = [k[1] for k in SECRET_KEYS if k[0] == section]
-        for name, value in data.get(section, {}).items():
+        for name, value in _table(data, section).items():
             if name not in allowed and isinstance(value, dict):
                 raise SecretError(
                     f"[{section}] {name[:64]}: only {', '.join(allowed)} accept a secret reference"
                 )
-    table = data.get("secrets", {})
+    table = _table(data, "secrets")
     for name in table:
         if name != "keyring_service":
             raise SecretError(f"[secrets] {name[:64]}: unknown key (only keyring_service)")
@@ -119,13 +124,14 @@ def check_tables(data: Mapping[str, object]) -> None:
 
 
 def keyring_service(data: Mapping[str, object]) -> str:
-    return data.get("secrets", {}).get("keyring_service", DEFAULT_SERVICE)
+    service = _table(data, "secrets").get("keyring_service", DEFAULT_SERVICE)
+    return service if isinstance(service, str) else DEFAULT_SERVICE
 
 
 def references(data: Mapping[str, object]) -> list[tuple[Key, Ref]]:
     result = []
     for key in SECRET_KEYS:
-        ref = parse_ref(data.get(key[0], {}).get(key[1]), key)
+        ref = parse_ref(_table(data, key[0]).get(key[1]), key)
         if ref is not None:
             result.append((key, ref))
     return result
@@ -133,7 +139,7 @@ def references(data: Mapping[str, object]) -> list[tuple[Key, Ref]]:
 
 def resolve(value: object, key: Key | None, service: str = DEFAULT_SERVICE) -> str:
     ref = parse_ref(value, key)
-    return _lookup(ref, key, service)[0] if ref is not None else value or ""
+    return _lookup(ref, key, service)[0] if ref is not None else str(value or "")
 
 
 def source(value: object, key: Key | None, service: str = DEFAULT_SERVICE) -> str:
@@ -147,7 +153,7 @@ def unresolved(data: Mapping[str, object], service: str) -> list[str]:
     lines = []
     for key, ref in references(data):
         try:
-            source(data[key[0]][key[1]], key, service)
+            source(_table(data, key[0]).get(key[1]), key, service)
         except SecretError as e:
             lines.append(f"secret '{ref.name}' for {key_text(key)} does not resolve: {e.places}")
     return lines
@@ -200,7 +206,7 @@ def bind(provider: Callable[[], Mapping[str, object]]) -> None:
 
 def _keyring() -> types.ModuleType | None:
     try:
-        import keyring
+        import keyring  # type: ignore[import-not-found,unused-ignore]
     except ImportError:
         return None
     return keyring
