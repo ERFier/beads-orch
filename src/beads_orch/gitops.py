@@ -181,6 +181,8 @@ def _marker_files(path: str, out: str) -> list[str]:
         names = None
     starts = [0] + [m.end() for m in re.finditer(r"\n", out)]
     most = max((n.count("\n") for n in names), default=0) if names else 0
+    lengths = {len(n) for n in names} if names else set()
+    longest = max(lengths, default=0)
     files: list[str] = []
     for m in _MARKER_LINE.finditer(out):
         k = max(bisect.bisect_right(starts, m.start()) - 1, 0)  # index of the marker's line
@@ -189,9 +191,13 @@ def _marker_files(path: str, out: str) -> list[str]:
             continue
         hit = None
         for back in range(min(most, k) + 1):  # more lines is a longer text: the last hit wins
-            cand = out[starts[k - back] : m.start()]
-            if cand in names:
-                hit = cand
+            n = m.start() - starts[k - back]
+            if n > longest:
+                break  # no candidate is that long
+            if n in lengths:
+                cand = out[starts[k - back] : m.start()]
+                if cand in names:
+                    hit = cand
         if hit is not None:
             files.append(hit)
     return files
