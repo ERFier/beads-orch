@@ -899,9 +899,9 @@ question_triage = "answer-opus"    # a role of kind "answer" with the same level
 
 - The key is optional. A missing or empty value means off, with today's behaviour.
 - It is allowed only on roles of kind `work`, and it must name a role of kind `answer` with the same `level`. A wrong value is a configuration error that names `roles.<name>` and `question_triage`.
-- A question with `--answerer human` from a ticket of that role goes to the named answer role, which answers it or escalates it to the human with a reason. A literal repeat of an answered question on the same ticket is answered from the earlier answer without an agent run. The order is in the Repeated questions section of [architecture.md](architecture.md).
+- A question with `--answerer human` from a ticket of that role goes to the named answer role, which answers it or escalates it to the human with a reason. A literal repeat of an answered question on the same ticket is answered from the earlier answer without an agent run. The order is in the Repeated questions section of [architecture.md](architecture.md#send-backs-and-the-four-bounds).
 - Leave it off `arch`, `security-arch` and `propose`: their human questions are architecture, product and risk-acceptance decisions.
-- Audit what was answered without you with `orch questions --triaged` and the `Answered without you:` section of `orch status`.
+- Audit what was answered without you with `orch questions --triaged` (all of them) and the `Answered without you:` section of `orch status` (while the blocked ticket is open).
 
 ### The role catalog (ADR-0027)
 
