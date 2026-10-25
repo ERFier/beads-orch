@@ -82,9 +82,7 @@ def test_help_word_regex_is_linear_on_blank_lines():
     from tests.linearity import assert_linear
 
     pattern = re.compile(_HELP_WORD_RE.format("auth"), re.MULTILINE)
-    assert (
-        assert_linear(lambda t: pattern.search(t), lambda n: "\n" * n, 2 * 1024, 64 * 1024) is None
-    )
+    assert assert_linear(lambda t: pattern.search(t), lambda n: "\n" * n, 1024, 64 * 1024) is None
     assert re.search(_HELP_WORD_RE.format("auth"), "x\n  auth  y", re.MULTILINE)
     assert not re.search(_HELP_WORD_RE.format("auth"), "x\n\n\n  oauth", re.MULTILINE)
 
