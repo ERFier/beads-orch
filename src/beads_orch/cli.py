@@ -348,7 +348,46 @@ def cmd_backlog(a):
     print(nid)
 
 
+def _triaged_answered(questions: list[dict]) -> list[dict]:
+    """Answered questions that triage or reuse answered without the human, newest first."""
+    qs = [
+        q
+        for q in questions
+        if q.get("answer")
+        and (q.get("triage_role") or q.get("reused_from"))
+        and q.get("answered_by") != "human"
+    ]
+    return sorted(qs, key=lambda q: str(q.get("answered_at") or ""), reverse=True)
+
+
+def _triaged_text(q: dict) -> str:
+    """q_format of a question with every free-text field cleaned, plus its answer line."""
+    c = dict(q)
+    for k in ("id", "db", "blocks", "triage_role"):
+        c[k] = one_line(q.get(k), 80)
+    for k, n in (("question", 500), ("context", 500), ("suggest", 500), ("opus_note", 500)):
+        c[k] = one_line(q.get(k), n)
+    opts = q.get("options")
+    c["options"] = (
+        {one_line(k, 16): one_line(v, 200) for k, v in opts.items()}
+        if isinstance(opts, dict)
+        else {}
+    )
+    if isinstance(q.get("mirror"), dict):
+        c["mirror"] = {"id": one_line(q["mirror"].get("id"), 80)}
+    return (
+        f"{q_format(c)}\n  Answer ({one_line(q.get('answered_by'), 64)}, "
+        f"{one_line(q.get('answered_at'), 32)}): {one_line(q.get('answer'), 500)}"
+    )
+
+
 def cmd_questions(a):
+    if a.triaged:
+        print(
+            "\n\n".join(_triaged_text(q) for q in _triaged_answered(q_all()))
+            or "No triaged questions."
+        )
+        return
     qs = [q for q in q_all() if not q.get("answer") and (a.all or q.get("answerer") == "human")]
     print("\n\n".join(q_format(q) for q in qs) or "No open questions.")
 
@@ -544,7 +583,8 @@ def _inflight_lines(db: str, items: list[dict], s: dict, questions: list[dict]) 
             if ap:
                 lines.append(f"     {one_line(x['id'], 80)}: {_approved_text(ap)}")
     asks = [
-        f"     {one_line(q['blocks'], 80)}: {q['id']} ({q.get('answerer', '?')}) "
+        f"     {one_line(q['blocks'], 80)}: {q['id']} ({q.get('answerer', '?')}"
+        f"{', asked for human' if q.get('triage_role') else ''}) "
         f"{one_line(q.get('question'), 80)}"
         for q in questions
         if q.get("db") == db and q.get("blocks") and not q.get("answer")
@@ -659,6 +699,19 @@ def cmd_status(a):
                 print(f"     {x['id']}: {one_line(x.get('title', ''), 80)}")
         for line in _inflight_lines(db, items, s, questions):
             print(line)
+        open_ids = {x["id"] for x in items}
+        done = [
+            f"     {one_line(q['blocks'], 80)}: {one_line(q.get('id'), 80)} "
+            f"({one_line(q.get('answered_by'), 64)}"
+            + (f", repeats {one_line(q['reused_from'], 80)}" if q.get("reused_from") else "")
+            + f") {one_line(q.get('question'), 80)} → {one_line(q.get('answer'), 120)}"
+            for q in _triaged_answered(questions)
+            if q.get("db") == db and q.get("blocks") in open_ids
+        ]
+        if done:
+            print("   Answered without you:")
+            for line in done:
+                print(line)
     for line in _pipeline_lines(s, now, read_ready(), open_by_db):
         print(line)
     open_h = [q for q in questions if not q.get("answer") and q.get("answerer") == "human"]
@@ -1897,6 +1950,11 @@ def build_parser():
 
     x = sub.add_parser("questions", help="list open questions for a human")
     x.add_argument("--all", action="store_true", help="include questions for opus and system")
+    x.add_argument(
+        "--triaged",
+        action="store_true",
+        help="list questions answered without you (triaged or repeated), newest first",
+    )
     x.set_defaults(f=cmd_questions)
 
     x = sub.add_parser("answer", help="answer an open question")

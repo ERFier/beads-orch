@@ -282,3 +282,74 @@ def test_req190_a_hand_edited_state_fields_are_clean_and_cut_in_every_command(ws
     assert not _c_star(out), repr(out)
     assert f"unpaused codex (manual, set by {('x?[2J' + 'B' * 100)[:64]})" in out
     assert f"dispatch resumed (set by {('x?[2J' + 'D' * 100)[:64]})" in out
+
+
+_TRIAGED = {
+    "answerer": "opus",
+    "triage_role": "architect",
+    "answered_by": "architect",
+    "answered_at": "2026-10-25 10:00",
+}
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "Status after a triaged answer",
+        "Status while triage runs",
+        "Ticket closed",
+        "No triaged answers",
+    ],
+)
+def test_req217_status_lists_answers_given_without_the_human(ws, case):
+    t = _ticket(ws, "needs-human")
+    qid = _ticket(ws)
+    if case == "Status after a triaged answer":
+        _question(
+            ws, qid, blocks=t, question="Which?\x1b[2J\nsecond", answer="Use A\x07", **_TRIAGED
+        )
+    elif case == "Status while triage runs":
+        _question(ws, qid, blocks=t, question="Which?", answerer="opus", triage_role="architect")
+    elif case == "Ticket closed":
+        _question(ws, qid, blocks=t, question="Which?", answer="Use A", **_TRIAGED)
+        ws.bd(REPO, "close", t)
+    else:
+        _question(ws, qid, blocks=t, question="Which?", answerer="opus")
+    out = _status(ws)
+    _assert_clean(out)
+    if case == "Status after a triaged answer":
+        assert "   Answered without you:" in out
+        assert f"     {t}: {qid} (architect) Which??[2J → Use A?" in out.splitlines()
+        assert "second" not in out
+    elif case == "Status while triage runs":
+        assert f"     {t}: {qid} (opus, asked for human) Which?" in out.splitlines()
+        assert "Answered without you" not in out
+    else:
+        assert "Answered without you" not in out
+
+
+def test_req217_questions_triaged_lists_newest_first(ws):
+    t = _ticket(ws)
+    _question(ws, "q-old", blocks=t, question="Old?\x1b[2J", answer="A1", **_TRIAGED)
+    _question(
+        ws,
+        "q-new",
+        blocks=t,
+        question="New?",
+        answer="A2",
+        reused_from="q-old",
+        answerer="human",
+        answered_by="orch",
+        answered_at="2026-10-25 11:00",
+    )
+    _question(ws, "q-human", blocks=t, question="H?", answer="X", answered_by="human")
+    out = ws.orch("questions", "--triaged")
+    _assert_clean(out)
+    assert out.index("q-new") < out.index("q-old")
+    assert "q-human" not in out
+    assert "  Answer (orch, 2026-10-25 11:00): A2" in out
+    assert "  Answer (architect, 2026-10-25 10:00): A1" in out
+
+
+def test_req217_questions_triaged_empty(ws):
+    assert ws.orch("questions", "--triaged").strip() == "No triaged questions."
