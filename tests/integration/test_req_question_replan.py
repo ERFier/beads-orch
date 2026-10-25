@@ -283,46 +283,67 @@ def enable_triage(ws):
     ws.config.write_text(text.replace(HEADER, HEADER + TRIAGE, 1), encoding="utf-8")
 
 
-def triaged_third_question(ws, tmp_path, tid):
-    """Two answered questions, then a third one that the ask defers."""
-    for n in range(QUESTION_ROUTE_AT - 1):
-        r = ask_human(ws, tmp_path, tid, f"Q{n}?")
-        assert r.returncode == 0, r.stderr
-        for q in [q for q in questions(ws) if not q.get("answer")]:
-            ws.orch("answer", q["id"], "A")
-    assert ask_human(ws, tmp_path, tid, "Q2?").returncode == 0
-    (third,) = [q for q in questions(ws) if not q.get("answer")]
-    assert third["answerer"] == "human" and third["notify_deferred"] is True
-    return third
+def test_replan_limit_reached_with_triage_goes_to_the_triage_role(env):
+    ws = env
+    hook = ws.sys / "stop.py"  # the fake stops asking once three questions are answered
+    hook.write_text(
+        "import re\nif len(re.findall(r'^- \\[\\S+, answered', p, re.M)) >= 3: EXIT = 0\n",
+        encoding="utf-8",
+    )
+    tid = ws.bd(
+        DB, "create", "Work", "-t", "task", "-l", "role:impl-simple", "-d",
+        f"FAKE_ASK: human\nFAKE_HOOK: {hook}\nTEST: true",
+    )["id"]  # fmt: skip
+    ask_and_answer(ws, QUESTION_ROUTE_AT - 1, answer_last=True)
+    f = ws.sys / ".orchestra" / "state.json"
+    data = json.loads(f.read_text())
+    data["tickets"][f"{DB}:{tid}"]["replans"] = 1
+    f.write_text(json.dumps(data))
+    enable_triage(ws)
+    out = ws.orch("run", "--once")
+    third = questions(ws)[2]
+    assert f"{third['id']}: question for the human on {tid} triaged to answer-opus" in out
+    st = _state_ticket(ws, DB, tid)  # not routed (the stopped fake only fails attempts)
+    assert st["replans"] == 1 and "Routed to replan: question 3 on this ticket" not in st["history"]
+    assert third["answer"] != "routed to replan: question 3 on this ticket"
+    labels = ws.issues(DB)[third["id"]]["labels"]
+    assert "role:answer-opus" in labels and "answer:human" not in labels
+    assert third["triage_role"] == "answer-opus" and not third["notify_deferred"]
+    assert len(sent(ws)) == QUESTION_ROUTE_AT - 1
 
 
-def test_replan_limit_reached_with_triage_goes_to_the_triage_role(env, tmp_path):
+def test_route_questions_triages_the_deferred_question_when_the_limit_refuses(
+    env, tmp_path, monkeypatch
+):
     ws = env
     enable_triage(ws)
     tid = ticket(ws, "human")
-    state = ws.sys / ".orchestra" / "state.json"
-    state.parent.mkdir(exist_ok=True)
-    entry = dict(attempts=0, review_rounds=0, sendbacks=0, replans=1, history=[], findings=None)
-    entry["branch"] = None
-    state.write_text(
-        json.dumps({"tickets": {f"{DB}:{tid}": entry}, "index": {tid: DB}}), encoding="utf-8"
-    )
-    third = triaged_third_question(ws, tmp_path, tid)
-    out = ws.orch("run", "--once")
-    assert f"{third['id']}: question for the human on {tid} triaged to answer-opus" in out
-    assert role(ws, tid) == "impl-simple"
-    q = next(q for q in questions(ws) if q["id"] == third["id"])
-    labels = ws.issues(DB)[q["id"]]["labels"]
+    for n in range(QUESTION_ROUTE_AT - 1):
+        assert ask_human(ws, tmp_path, tid, f"Q{n}?").returncode == 0
+        for q in [q for q in questions(ws) if not q.get("answer")]:
+            ws.orch("answer", q["id"], "A")
+    assert ask_human(ws, tmp_path, tid, "Q2?").returncode == 0
+    calls, go = route(ws, tid, monkeypatch)
+    routed, s = go(entry={"replans": 1})
+    assert routed is False and role(ws, tid) == "impl-simple" and calls == []
+    third = questions(ws)[2]
+    labels = ws.issues(DB)[third["id"]]["labels"]
     assert "role:answer-opus" in labels and "answer:human" not in labels
-    assert q["triage_role"] == "answer-opus" and not q["notify_deferred"]
-    assert sent(ws) == []
+    assert third["triage_role"] == "answer-opus" and not third["notify_deferred"]
+    assert not third.get("answer") and sent(ws) == []
 
 
 def test_deferred_triage_question_of_an_interrupted_run_is_triaged_once(env, tmp_path, monkeypatch):
     ws = env
     enable_triage(ws)
     tid = ticket(ws, "human")
-    third = triaged_third_question(ws, tmp_path, tid)
+    for n in range(QUESTION_ROUTE_AT - 1):
+        assert ask_human(ws, tmp_path, tid, f"Q{n}?").returncode == 0
+        for q in [q for q in questions(ws) if not q.get("answer")]:
+            ws.orch("answer", q["id"], "A")
+    assert ask_human(ws, tmp_path, tid, "Q2?").returncode == 0
+    (third,) = [q for q in questions(ws) if not q.get("answer")]
+    assert third["answerer"] == "human" and third["notify_deferred"] is True
     C.__init__()
     C.load(ws.sys / "orch.toml")
     monkeypatch.chdir(ws.sys)

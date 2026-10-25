@@ -747,7 +747,8 @@ def process_answer(db, i, role, rc, s):
         q.update(answerer="human", opus_note=(res or {}).get("reason") or (res or {}).get("answer"))
         q_save(q)
         if q.get("triage_role"):
-            log(f"{q['id']}: triage escalated to the human: {one_line(q['opus_note'], 200)}")
+            why = one_line(q["opus_note"] or "answer run failed", 200)
+            log(f"{q['id']}: triage escalated to the human: {why}")
         set_status(db, i["id"], "open")
         notify(q_format(q), "New question for you")
         return

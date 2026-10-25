@@ -6,10 +6,9 @@ import json
 
 import pytest
 
+from tests.integration.test_req_question_replan import enable_triage
 from tests.integration.test_req_question_triage import (
     DB,
-    HEADER,
-    TRIAGE,
     ask,
     make_env,
     qfile,
@@ -53,6 +52,7 @@ def test_req214_triaged_question_is_answered_with_its_context(env):
     q = qfile(ws, second)
     assert q["answered_by"] == "architect" and q["triage_role"] == "answer-opus"
     assert notices(ws) == []
+    assert f"{tid}: ready to merge" in out  # the blocked ticket was dispatched again
     prompts = [p for p in map(json.loads, log.read_text().splitlines()) if "You answer" in p]
     assert len(prompts) == 1
     assert "Asked for: human (triaged to answer-opus)" in prompts[0]
@@ -81,8 +81,7 @@ def test_req215_b_repeat_is_reused_within_the_run_then_goes_to_triage(workspace,
     (first,) = all_questions(ws)
     assert first["question"] == "Same question?" and first["answerer"] == "human"
     ws.orch("answer", first["id"], "A")
-    text = ws.config.read_text(encoding="utf-8")
-    ws.config.write_text(text.replace(HEADER, HEADER + TRIAGE, 1), encoding="utf-8")
+    enable_triage(ws)
     out = ws.orch("run", "--once")
     assert "no result file" not in out and "waiting for an answer" not in out
     (second,) = [q for q in all_questions(ws) if q.get("reused_from")]
