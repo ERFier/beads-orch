@@ -139,7 +139,7 @@ What it does:
 - **One branch per change.** Before the first ticket of the change gets a worktree, orch creates `<feature prefix>/<folder name>` (for example `feature/add-login` for `openspec/changes/add-login`; the prefix is `[general] branch_prefixes.feature`, default `feature`) from the base branch. orch never checks it out in your main checkout. A folder name that gives no valid branch name, or an existing branch of that name that orch did not create, puts `needs-human` on the change's epic; remove the label after renaming the folder or the branch. If the name is still unusable then, the change uses the base branch.
 - **The ticket's base.** Every ticket of the change (also the archive ticket, replan sub-tickets and late children) starts from the integration branch, is kept up to date with it and merges into it. `$BASE` in its prompts names the integration branch.
 - **No approval per ticket.** A reviewed ticket merges into the integration branch after the full merge gate, even with `require_approval = true`.
-- **Following the base.** orch merges the base branch into the integration branch before each new ticket worktree, each ticket merge and the change merge, in a temporary worktree of its own. A conflict holds the whole change: the epic gets `needs-human` with the conflicting paths, and no ticket of the change is dispatched or merged. Merge the base branch into the integration branch by hand and commit there; orch continues by itself once the integration branch contains the base.
+- **Following the base.** orch merges the base branch into the integration branch before each new ticket worktree, each ticket merge and the change merge, in a temporary worktree of its own. A conflict holds the whole change: the epic gets `needs-human` with the conflicting paths, and no ticket of the change is dispatched or merged. Merge the base branch into the integration branch by hand and commit there; orch continues by itself once the integration branch contains the base. To let an agent do it, set `integration_conflict_role` (below).
 - **The change merge.** When the archive ticket is closed (OpenSpec; for Spec Kit when every ticket is closed), the epic becomes the merge unit. With `require_approval = true` it gets `ready-to-merge`; `orch approve <epic>` records approval, and `orch run` merges it at its next pass. Otherwise it merges at once. orch runs the full merge gate on the integration branch, merges it into the base branch with one merge commit, deletes the integration branch and closes the epic with `Change merged into <base>`. A failed gate sends nothing back: the epic keeps `ready-to-merge` and gets `needs-human`.
 - **Status.** `orch status` shows a `Changes:` block with each open change, its branch and whether it has open tickets, waits for approval or is held.
 
@@ -150,6 +150,33 @@ Compatibility:
 - **Rollback.** Older versions ignore the new state fields. An open integration branch then stays a normal branch with its merged tickets closed: merge it by hand (`git merge --no-ff feature/<change>` on the base branch) and close the epic.
 
 Independent of this key, every merge (also without it) is built without a working copy: a main checkout on another branch no longer holds a merge, and a checkout that has the target branch checked out is fast-forwarded when clean and holds the merge when it has tracked changes (see [architecture](architecture.md#merging-without-a-working-copy)).
+
+### Resolving base conflicts with an agent (`integration_conflict_role`)
+
+`integration_conflict_role` is an optional per-repo key (string, default `""`; ADR-0038). With a role name, a base conflict on an integration branch is not a stop for you: orch creates one ticket `Merge <base> into <change branch>` below the epic with that role. The agent finishes the merge, a review checks it, and it enters the integration branch by the normal ticket merge. The key does not need `integration_branches = true`: a change already on an integration branch keeps agent resolution after you turn `integration_branches` off.
+
+```toml
+[repos.my-app]
+integration_branches      = true
+integration_conflict_role = "merge-resolver"
+
+[roles.merge-resolver]
+kind          = "work"
+prompt        = "merge-resolver.md"   # bundled
+tools         = ["claude-sonnet"]
+review_role   = "review"
+escalate_to   = "impl-complex"
+```
+
+- **Checked at load.** The value must name a `[roles.*]` of kind `work`, the repo's `level`, a non-empty `review_role` and `run_tests` not `false`. Otherwise every `orch` command stops with exit 2 (on reload the previous configuration is kept). The review is always required. A `security-sensitive` ticket goes to `security_review_role`, but orch does not add that label itself.
+- **What the agent does.** Its branch starts from the integration branch, and the base branch is merged in with the conflict left in progress, like a base conflict of any ticket (ADR-0018). It edits the files, runs `git add` and does not commit; orch concludes the merge. The bundled prompt `merge-resolver.md` (role marker `**merge resolver**`) says so. Use your own prompt only if it keeps that contract.
+- **Hard cases are questions.** When both sides change behaviour incompatibly, the agent asks with `orch ask`: `--answerer opus` when specs, ADRs or decisions settle it, `--answerer human` for a product decision.
+- **Bounds.** The `[general]` keys `max_attempts`, `max_sendbacks` and `max_review_rounds` and the role's `escalate_to` apply, with `run_tests` and the merge gates as for any ticket. They end in `needs-human` on the resolution ticket, not on the epic. orch adds no new bound.
+- **Review.** The reviewer gets a `## Merge resolution` section: git's automatic merge as a tree, the command `git diff <tree> HEAD`, and the paths as `Conflicted:` and `Beyond the conflict:`. Paths beyond the conflict are logged.
+- **Hold.** Only the resolution ticket and its review run. The other tickets of the change stay held, and the change merge waits. `orch status` shows `held — base conflict in <paths>; resolving in <ticket>`.
+- **Fallback to you.** If the ticket cannot be created, or you close it without a merge, the epic gets `needs-human` with the usual hand-merge text and no second ticket is created for that conflict. If you merge by hand while the ticket is open, orch closes it as not needed.
+- **Existing holds.** A conflict already held when you set the key stays with you until it is merged by hand.
+- **Rollback.** Remove the key. Close an open resolution ticket by hand; the hold goes back to the hand merge. Older versions ignore `conflict_ticket` and keep an open resolution ticket as an ordinary member of a held change.
 
 ## Gate scopes, changed paths and reports
 
