@@ -218,7 +218,17 @@ Work packages map to `openspec/changes/type-check/tasks.md`.
 
 ## Measurements
 
-Measured in task 3.3.
+Measured in task 3.3 on 2026-10-25 (`nproc`: 12; mypy 2.4.0, compiled). Each command ran three times; elapsed wall time is in seconds. Cold mypy runs clear `.mypy_cache` immediately before invoking `mypy`.
+
+| Command | Median (s) | Three runs (s) |
+|---|---:|---|
+| `ruff check . && ruff format --check .` | 0.034 | 0.158, 0.031, 0.034 |
+| `rm -rf .mypy_cache && mypy` (cold) | 1.507 | 1.507, 1.453, 1.548 |
+| `mypy` (warm) | 0.123 | 0.113, 0.127, 0.123 |
+
+The temporary probe produced both expected findings: `f` was reported as `no-untyped-def` (“Function is missing a type annotation”), and `g` as `return-value` (“Incompatible return value type (got "str", expected "int")”). The probe file was deleted after the run.
+
+The attempt-gate median was **7.8 s** across **435** runs. Source: read-only `/workspaces/beads-orch/.orchestra/runs.jsonl`, records with `type == "gate"`, `stage == "attempt"`, `repo == "beads-orch"`, `duration_s` set, and `start` on or after 2026-10-18 (read 2026-10-25). The cold mypy median is below this median attempt gate.
 
 *Planning trial (2026-10-25, not the task 3.3 measurement):* `mypy --python-version 3.11 --check-untyped-defs src/beads_orch` with mypy 2.4.0 from `/usr/local/py-utils/bin/mypy` ran without configuration: 144 findings, 2.8 s cold.
 
