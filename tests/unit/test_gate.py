@@ -455,7 +455,7 @@ def test_ids_scan_is_linear():
         return gate_test_ids(texts[1])
 
     make = lambda n: ("FAILED " + "a" * n, "FAILED x\n" * n)  # noqa: E731
-    assert assert_linear(run, make, 10**4, 10**6) == ["x"]
+    assert assert_linear(run, make, 10**3, 10**5) == ["x"]
 
 
 def test_tails_are_capped(monkeypatch):

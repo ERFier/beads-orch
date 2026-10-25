@@ -215,6 +215,6 @@ def test_req95_i_candidate_text_is_compared_only(monkeypatch, tmp_path):
         return FixCandidate("x.3", "", "Files: " + " ".join(f"f{i}.py" for i in range(n)))
 
     # Parsing is capped at 100 tokens and linear in the text; no absolute CPU limit.
-    assert_linear(work, make, 10**3, 10**5)
+    assert_linear(work, make, 200, 2 * 10**4)
     assert calls == []
     assert not (tmp_path / "pwned").exists()

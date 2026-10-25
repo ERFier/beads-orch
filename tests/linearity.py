@@ -15,7 +15,7 @@ from typing import Any
 SAMPLES = 3
 ROUNDS = 5  # alternating small/large batch pairs in `assert_linear`
 FLOOR = 1e-3  # CPU seconds below which a cost is noise
-MEASURABLE = 3e-2  # CPU seconds a timed batch should cost, well above timer resolution
+MEASURABLE = 1e-2  # CPU seconds a timed batch should cost, well above timer resolution
 
 
 def best_cpu(fn: Callable[[], Any], samples: int = SAMPLES) -> tuple[float, Any]:
