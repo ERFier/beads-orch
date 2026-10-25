@@ -348,7 +348,10 @@ def _kill_tree(proc: subprocess.Popen, mark: str) -> None:
                 pass
         if not pids:
             break
-    proc.wait()
+    try:
+        proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        pass
 
 
 def run_with_deadline(cmd, *, timeout, what, cwd=None, env=None):
@@ -370,7 +373,15 @@ def run_with_deadline(cmd, *, timeout, what, cwd=None, env=None):
         out, err = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
         _kill_tree(proc, mark)
-        out, err = proc.communicate()
+        try:
+            out, err = proc.communicate(timeout=10)
+        except subprocess.TimeoutExpired as e2:  # a survivor still holds the pipes
+            out = (
+                (e2.stdout or b"").decode("utf-8", "replace") if e2.stdout else "output unavailable"
+            )
+            err = (
+                (e2.stderr or b"").decode("utf-8", "replace") if e2.stderr else "output unavailable"
+            )
         pytest.fail(
             f"{what} hung: no exit within {timeout} s; process tree killed.\n"
             f"stdout:\n{out}\nstderr:\n{err}",

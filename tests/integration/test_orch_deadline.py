@@ -45,9 +45,10 @@ def test_hang_fails_with_message_and_kills_grandchild(tmp_path):
     pidfile = tmp_path / "pid"
     t0 = time.monotonic()
     with pytest.raises(Failed) as e:
-        run_with_deadline([sys.executable, "-c", HANG, str(pidfile)], timeout=2, what="hang demo")
+        run_with_deadline([sys.executable, "-c", HANG, str(pidfile)], timeout=5, what="hang demo")
     assert time.monotonic() - t0 < 30
-    assert "hang demo hung: no exit within 2 s" in str(e.value)
+    assert "hang demo hung: no exit within 5 s" in str(e.value)
+    assert pidfile.exists(), "child did not start within the deadline"
     grandchild = int(pidfile.read_text())
     for _ in range(50):
         if not _alive(grandchild):
