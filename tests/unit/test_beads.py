@@ -197,3 +197,77 @@ def test_depends_transitively_limit_is_conservative(monkeypatch):
 def test_depends_transitively_issue_error_means_no_dependencies(monkeypatch):
     beads = _graph(monkeypatch, {"a": ["b"], "b": RuntimeError})
     assert not beads.depends_transitively("db", "a", "c")
+
+
+def _child_calls(monkeypatch, first_error=None, link=True):
+    from beads_orch import beads
+
+    creates, links, lines = [], [], []
+
+    def fake_create(db, title, desc, lbls, prio=2, parent=None, itype="task", inherit_labels=True):
+        creates.append({"parent": parent, "inherit": inherit_labels})
+        if len(creates) == 1 and first_error is not None:
+            raise first_error
+        return f"new{len(creates)}"
+
+    def fake_dep(db, blocked, blocker, dep_type=None):
+        links.append((blocked, blocker, dep_type))
+        if isinstance(link, Exception):
+            raise link
+        return link
+
+    monkeypatch.setattr(beads, "bd_create", fake_create)
+    monkeypatch.setattr(beads, "dep_add", fake_dep)
+    monkeypatch.setattr(beads, "log", lines.append)
+    return creates, links, lines
+
+
+def test_req247_fallback_exception_types(monkeypatch):
+    import subprocess
+
+    import pytest
+
+    from beads_orch import beads
+
+    for error in (RuntimeError("x"), OSError("x"), subprocess.SubprocessError("x")):
+        creates, links, lines = _child_calls(monkeypatch, error)
+        assert beads.create_child("db", "t", "d", [], 2, "p", "task", "f") == ("new2", False)
+        assert [c["parent"] for c in creates] == ["p", "f"]
+        assert links == [("new2", "p", "related")]
+        assert len(lines) == 1
+    creates, links, lines = _child_calls(monkeypatch, ValueError("x"))
+    with pytest.raises(ValueError):
+        beads.create_child("db", "t", "d", [], 2, "p", "task", "f")
+    assert len(creates) == 1 and links == [] and lines == []
+
+
+def test_req247_log_is_one_printable_line(monkeypatch):
+    from beads_orch import beads
+
+    _, _, lines = _child_calls(monkeypatch, RuntimeError("boom\x1b[31m red\nforged: line"))
+    beads.create_child("db", "Review: a\x1b[2Jb\nsecond", "d", [], 2, "p", "task", None)
+    (line,) = lines
+    assert "\n" not in line and "\x1b" not in line and line.isprintable()
+    assert line.startswith('p: child "Review: a?[2Jb" not created below p: boom?[31m red')
+    assert "forged" not in line and "second" not in line
+
+
+def test_req247_refused_related_link_is_logged(monkeypatch):
+    from beads_orch import beads
+
+    for link in (False, OSError("nope")):
+        _, links, lines = _child_calls(monkeypatch, RuntimeError("x"), link=link)
+        assert beads.create_child("db", "t", "d", [], 2, "p", "task", None) == ("new2", False)
+        assert links == [("new2", "p", "related")]
+        assert lines[-1] == "new2: could not add related link to p" and len(lines) == 2
+
+
+def test_req248_first_create_never_inherits_fallback_does(monkeypatch):
+    from beads_orch import beads
+
+    creates, links, _ = _child_calls(monkeypatch, RuntimeError("x"))
+    beads.create_child("db", "t", "d", [], 2, "p", "task", "f")
+    assert creates == [{"parent": "p", "inherit": False}, {"parent": "f", "inherit": True}]
+    creates, links, _ = _child_calls(monkeypatch)
+    assert beads.create_child("db", "t", "d", [], 2, "p", "task", "f") == ("new1", True)
+    assert creates == [{"parent": "p", "inherit": False}] and links == []
