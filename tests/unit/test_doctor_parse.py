@@ -77,14 +77,14 @@ def test_editable_text_windows_drive_path_is_checked(monkeypatch):
 
 def test_help_word_regex_is_linear_on_blank_lines():
     import re
-    import time
 
     from beads_orch.doctor import _HELP_WORD_RE
+    from tests.linearity import assert_linear
 
-    text = "\n" * (64 * 1024)
-    start = time.process_time()
-    assert re.search(_HELP_WORD_RE.format("auth"), text, re.MULTILINE) is None
-    assert time.process_time() - start < 5
+    pattern = re.compile(_HELP_WORD_RE.format("auth"), re.MULTILINE)
+    assert (
+        assert_linear(lambda t: pattern.search(t), lambda n: "\n" * n, 2 * 1024, 64 * 1024) is None
+    )
     assert re.search(_HELP_WORD_RE.format("auth"), "x\n  auth  y", re.MULTILINE)
     assert not re.search(_HELP_WORD_RE.format("auth"), "x\n\n\n  oauth", re.MULTILINE)
 

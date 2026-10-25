@@ -7,6 +7,7 @@ import pytest
 from beads_orch import gitops
 from beads_orch.config import C
 from beads_orch.gitops import FixCandidate
+from tests.linearity import assert_linear
 
 
 @pytest.mark.parametrize(
@@ -148,25 +149,36 @@ def test_test_line_matches_test_cmd(monkeypatch, description, expected):
 
 
 def test_req95_h_huge_first_line_is_linear():
-    import time
-
-    why = "Failing tests: " + "a" * 10**6
-    start = time.process_time()
-    assert gitops.finding_test_ids(why) == []
+    # Cost at two sizes, never an absolute CPU limit (see tests/linearity.py).
+    assert_linear(
+        lambda why: gitops.finding_test_ids(why),
+        lambda n: "Failing tests: " + "a" * n,
+        10**4,
+        10**6,
+    )
+    assert_linear(
+        lambda why: gitops.finding_test_ids(why),
+        lambda n: "x" * n + "\nFailing tests: a.py::t. Reproduce with: c.",
+        10**4,
+        10**6,
+    )
+    # Repeated markers without a closing ". Reproduce with: " must not rescan the line per marker.
+    assert_linear(
+        lambda why: gitops.finding_test_ids(why),
+        lambda n: ("Failing tests: " * (n // 15 + 1))[:n],
+        10**4,
+        10**6,
+    )
+    assert gitops.finding_test_ids("Failing tests: " + "a" * 10**6) == []
     assert (
         gitops.finding_test_ids("x" * 10**6 + "\nFailing tests: a.py::t. Reproduce with: c.") == []
     )
-    assert time.process_time() - start < 2
-    # Repeated markers without a closing ". Reproduce with: " must not rescan the line per marker.
-    start = time.process_time()
     assert gitops.finding_test_ids(("Failing tests: " * 66667)[: 10**6]) == []
-    assert time.process_time() - start < 2
 
 
 def test_req95_i_candidate_text_is_compared_only(monkeypatch, tmp_path):
     import builtins
     import subprocess
-    import time
 
     calls = []
     real_popen, real_open = subprocess.Popen, builtins.open
@@ -192,12 +204,17 @@ def test_req95_i_candidate_text_is_compared_only(monkeypatch, tmp_path):
     assert (
         gitops.shared_failure_fix(["tests/e2e/test_pause.py::t"], [], candidates[1:], []) == "x.2"
     )
-    big = FixCandidate("x.3", "", "Files: " + " ".join(f"f{i}.py" for i in range(10**5)))
-    start = time.process_time()
-    assert gitops.shared_failure_fix(["f150.py::t"], [], [big], []) is None
-    assert len(gitops.files_paths(big.description)) == 100
-    assert gitops.shared_failure_fix(["f100.py::t"], [], [big], []) is None
-    assert gitops.shared_failure_fix(["f99.py::t"], [], [big], []) == "x.3"
-    assert time.process_time() - start < 2
+
+    def work(big):
+        assert gitops.shared_failure_fix(["f150.py::t"], [], [big], []) is None
+        assert len(gitops.files_paths(big.description)) == 100
+        assert gitops.shared_failure_fix(["f100.py::t"], [], [big], []) is None
+        assert gitops.shared_failure_fix(["f99.py::t"], [], [big], []) == "x.3"
+
+    def make(n):
+        return FixCandidate("x.3", "", "Files: " + " ".join(f"f{i}.py" for i in range(n)))
+
+    # Parsing is capped at 100 tokens and linear in the text; no absolute CPU limit.
+    assert_linear(work, make, 10**3, 10**5)
     assert calls == []
     assert not (tmp_path / "pwned").exists()
