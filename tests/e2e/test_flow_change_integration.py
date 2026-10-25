@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 
 from tests.e2e.test_openspec import CHANGE, add_change
@@ -278,7 +279,16 @@ def test_agent_resolves_a_base_conflict_and_the_held_member_runs(workspace, monk
     rec = _state(ws)["specs"][KEY]
     ((tid, ticket),) = _resolution(ws).items()
     assert ticket["status"] == "closed" and "role:merge-resolve" in ticket["labels"]
+    assert ticket.get("close_reason") == f"Merged into {BRANCH}"
     assert "base conflict resolved" in out
+    # the hold: until the conflict is resolved only the resolution ticket and its review run
+    # (a whole episode and the held members fit in one pass, so the order is read from the log)
+    before = out.split("base conflict resolved")[0]
+    held = [i for i, st in members.items() if st != "closed"]
+    assert held and all(f"{i}: held by change" in before for i in held)
+    started = re.findall(rf"(\S+) \({REPO}\): starting", before)
+    assert len(started) == 2 and started[0] == tid and not set(started) & set(held)
+    assert re.findall(r"(\S+): merged into", before) == [tid]
     assert _contains_develop(ws)
     assert "conflict" not in rec
     assert _git(ws, "show", f"{BRANCH}:1.1.py").count("x") == 1 and "landed" in _git(
@@ -292,25 +302,29 @@ def test_agent_resolves_a_base_conflict_and_the_held_member_runs(workspace, monk
         [x for x in members.values() if x == "closed"]
     )
     assert "needs-human" not in ws.issues(REPO)[rec["epic"]]["labels"]
-    assert "needs-human" not in out
+    assert f"{rec['epic']}: needs human" not in out
 
 
 def test_resolver_out_of_attempts_leaves_the_change_held_without_escalation(workspace, monkeypatch):
     ws = workspace()
     _conflict_setup(ws, monkeypatch, "leave")
     members, branch = _member_states(ws), _rev(ws, BRANCH)
+    out = ""
     for _ in range(8):
-        ws.orch("run", "--once")
+        out += ws.orch("run", "--once")
         tickets = _resolution(ws)
         if tickets and any("needs-human" in x["labels"] for x in tickets.values()):
             break
     rec = _state(ws)["specs"][KEY]
     ((tid, ticket),) = _resolution(ws).items()
     assert "needs-human" in ticket["labels"] and ticket["status"] != "closed"
+    assert _state(ws)["tickets"][f"{REPO}:{tid}"]["attempts"] == 2
+    assert f"{tid}: needs human" in out
+    assert f"{rec['epic']}: needs human" not in out
     assert "needs-human" not in ws.issues(REPO)[rec["epic"]]["labels"]
     assert rec["conflict"]
-    for _ in range(2):
-        ws.orch("run", "--once")
+    out += ws.orch("run", "--once")
+    assert f"{rec['epic']}: needs human" not in out
     assert _member_states(ws) == members
     assert _rev(ws, BRANCH) == branch
     assert not _contains_develop(ws)
