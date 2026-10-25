@@ -863,7 +863,7 @@ A role is a `[roles.<name>]` table in `orch.toml` with these keys:
 - `kind` (a processor)
 - `tool` or `tools` (exclusive, see below)
 - `prompt`
-- optional: `reference` (`system`, `all`, `none`), `notes`, `review_role`, `escalate_to`, `run_tests`
+- optional: `reference` (`system`, `all`, `none`), `notes`, `review_role`, `escalate_to`, `run_tests`, `question_triage` (see [Question triage](#question-triage-adr-0037))
 - optional, for the role catalog (ADR-0027): `description` (a string of 1 to 500 characters without control characters or line breaks; default: the built-in text of `arch`, `security-arch`, `impl-simple`, `impl-complex`, `impl-codex`, `test` and `plan`, else the role is not listed), `plannable` (boolean, default `true`; `false` keeps the role out of `$ROLES`) and `cross_family` (boolean, only on kind `review`)
 
 A docs-writer role, for example, is a `work` kind with its own prompt:
@@ -886,6 +886,22 @@ The role `summary` (kind `summary`, ADR-0024) is special: its name is reserved, 
 The kind `rank` (ADR-0025) is configured as a role too: it takes read-only tools only and the system repo's level, see [Candidate ranking](#candidate-ranking-candidates-rolesrank).
 
 The role `propose` (ADR-0026) is an ordinary `work` role with the prompt `proposer.md`; the change pipeline creates its tickets, see [propose, approve-proposal and plan](#propose-approve-proposal-and-plan).
+
+### Question triage (ADR-0037)
+
+`question_triage = "<answer role>"` on a role of kind `work` sends the role's questions to the human through an answer role first:
+
+```toml
+[roles.impl-simple]
+# ...
+question_triage = "answer-opus"    # a role of kind "answer" with the same level
+```
+
+- The key is optional. A missing or empty value means off, with today's behaviour.
+- It is allowed only on roles of kind `work`, and it must name a role of kind `answer` with the same `level`. A wrong value is a configuration error that names `roles.<name>` and `question_triage`.
+- A question with `--answerer human` from a ticket of that role goes to the named answer role, which answers it or escalates it to the human with a reason. A literal repeat of an answered question on the same ticket is answered from the earlier answer without an agent run. The order is in the Repeated questions section of [architecture.md](architecture.md).
+- Leave it off `arch`, `security-arch` and `propose`: their human questions are architecture, product and risk-acceptance decisions.
+- Audit what was answered without you with `orch questions --triaged` and the `Answered without you:` section of `orch status`.
 
 ### The role catalog (ADR-0027)
 
@@ -1218,7 +1234,7 @@ def trigger_ci(db, ticket, branch): ...
 | `gate_flaky` | `db`, `ticket`, `command`, `output`, `tests` | a gate failed and passed on its `gate_rerun`; `output` is the first run's output tail; `tests` is the list of test ids named in the first run's output, possibly empty; a handler without `**kwargs` gets its TypeError logged |
 | `provider_paused` | `provider`, `cls`, `until`, `detail`, `db`, `ticket` | a `quota` or `network` failure paused a provider; `cls` is `quota` or `network`, `until` the end of the pause, `db`/`ticket` the run that failed |
 | `provider_resumed` | `provider`, `cls` | a pause ended by expiry (not by `orch unpause`); `cls` is `quota`, `network` or `manual` |
-| `answered` | `question`, `by` | a question was answered (human or agent) |
+| `answered` | `question`, `by` | a question was answered (human or agent); the question dict can carry `asked_for` (the `--answerer` the agent gave), `triage_role` (the answer role a human question was triaged to) and `reused_from` (the earlier question a repeat took its answer from, with `by` = `orch`) |
 | `needs_human` | `db`, `tid`, `why` | a ticket got `needs-human` |
 | `delegated` | `db`, `ticket`, `target`, `epic` | a work package became an epic in a repo |
 | `notify` | `text`, `title` | replaces ntfy when at least one hook is registered |
