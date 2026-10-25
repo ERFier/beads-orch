@@ -1,4 +1,4 @@
-"""REQ-221..REQ-225, REQ-227..REQ-229: the resolution ticket of a base conflict, its run and end.
+"""REQ-221..REQ-229: the resolution ticket of a base conflict, its run and end.
 
 Temporary git repositories and a recording stand-in for `bd create` (the fake `bd` has no part in
 `sync_integration` itself).
@@ -472,3 +472,23 @@ def test_req226_a_section_without_a_tree_says_so(merge, monkeypatch):
 
 def test_req226_other_tickets_get_no_section(merge):
     assert kinds.merge_resolution_section("db", "e-1.2", merge.state, base="x", path=merge.wt) == ""
+
+
+def test_req226_a_recorded_resolution_is_not_replayed_into_the_automatic_merge(run):
+    g(run.repo, "config", "rerere.enabled", "true")
+    run.go()  # the resolver's merge records the resolution under rr-cache
+    rr = run.repo / ".git" / "rr-cache"
+    before = sorted(p.name for p in rr.rglob("*"))
+    assert before
+    assert "Conflicted: a.py\n" in _section(run)
+    assert sorted(p.name for p in rr.rglob("*")) == before
+
+
+def test_req226_a_conflicted_non_ascii_path_is_listed_as_conflicted(merge):
+    g(merge.repo, "checkout", "-q", "feature/x")
+    commit(merge.repo, "\u00e4.py", "feature\n")
+    g(merge.repo, "checkout", "-q", "develop")
+    commit(merge.repo, "\u00e4.py", "base\n")
+    g(merge.repo, "checkout", "-q", "human")
+    tree, conflicted = gitops.auto_merge("db", "refs/heads/feature/x", "develop")
+    assert conflicted == ["a.py", "\u00e4.py"]  # raw, not core.quotePath's "\\303\\244.py"

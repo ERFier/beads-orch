@@ -2186,11 +2186,27 @@ def auto_merge(db: str, ours: str, theirs: str) -> tuple[str, list[str]] | None:
         if path.exists():
             git("worktree", "remove", "--force", str(path), cwd=rp, check=False)
             shutil.rmtree(path, ignore_errors=True)
-            git("worktree", "prune", cwd=rp, check=False)
+        git("worktree", "prune", cwd=rp, check=False)
         path.parent.mkdir(parents=True, exist_ok=True)
         git("worktree", "add", "--detach", str(path), ours, cwd=rp)
-        r = git("merge", "--no-commit", "--no-ff", theirs, cwd=path, check=False)
-        paths = unmerged_paths(path)
+        # rerere would replay a recorded resolution (and write rr-cache in the shared repo);
+        # the review needs the merge without it.
+        r = git(
+            "-c",
+            "rerere.enabled=false",
+            "-c",
+            "rerere.autoUpdate=false",
+            "merge",
+            "--no-commit",
+            "--no-ff",
+            theirs,
+            cwd=path,
+            check=False,
+        )
+        u = git("diff", "--name-only", "-z", "--diff-filter=U", cwd=path, check=False)
+        paths = (
+            list(dict.fromkeys(p for p in u.stdout.split("\0") if p)) if not u.returncode else []
+        )
         if r.returncode and not paths:
             return None  # a failure other than a conflict
         git("add", "-A", cwd=path)
