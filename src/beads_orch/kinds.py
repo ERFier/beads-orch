@@ -328,7 +328,8 @@ def process_work(db, i, role, rc, s):
     if got is None:
         return
     set_status(db, tid, "in_progress")
-    path, branch = got
+    worktree_path, branch = got
+    path = str(worktree_path)
     base = ticket_base(db, i, s)
     # A resolution ticket merges the base branch, not its integration branch (ADR-0038).
     merge_base = base_of(db) if resolution_of(db, tid, s) is not None else base
@@ -668,7 +669,8 @@ def process_review(db, i, role, rc, s):
         return needs_human(db, rid, "review without a known ticket")
     impl, st_impl = issue(db, tid), tstate(s, db, tid)
     base = ticket_base(db, impl, s)
-    path, branch = worktree(db, impl, st_impl, base=base)
+    worktree_path, branch = worktree(db, impl, st_impl, base=base)
+    path = str(worktree_path)
     tool = _select_tool(s, db, rid, role, rc, avoid_family=review_avoid_family(s, db, rc, tid))
     if tool is None:
         return
@@ -905,14 +907,14 @@ def process_rank(db, i, role, rc, s):
         except Exception as e:  # noqa: BLE001 - never fails the run
             log(f"candidates: level-2 apply failed: {type(e).__name__}")
         save_state(s)
-    n, m = len(ranking.batches), len(ranking.housekeeping)
+    batches, proposals = len(ranking.batches), len(ranking.housekeeping)
     try:
-        bd_close(db, tid, f"Ranked: {n} batches, {m} housekeeping proposals")
+        bd_close(db, tid, f"Ranked: {batches} batches, {proposals} housekeeping proposals")
     except (OSError, subprocess.SubprocessError, RuntimeError):
         return needs_human(db, tid, "rank stored, but closing the ranking ticket failed")
     s["candidates"]["open"] = None
     save_state(s)
-    log(f"{tid}: rank done, {n} batches, {m} proposals")
+    log(f"{tid}: rank done, {batches} batches, {proposals} proposals")
 
 
 # ------------------------------------------------------------------ plan / replan
