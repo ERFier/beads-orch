@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from beads_orch import candidates
+from beads_orch.specs import change_group as real_change_group
 from beads_orch.candidates import CandidatesError, RankInput, build_input, input_text, is_candidate
 
 NOW = datetime(2026, 10, 19, 9, 0, 0, tzinfo=UTC)
@@ -132,6 +133,61 @@ def test_req137_c_journal_only_metrics(world):
     ch = inp.doc["changes"][0]
     assert ch["runs"] == 1 and ch["agent_s"] == 5 and ch["gate_s"] == 2
     assert set(ch) == {"db", "name", "state", "epic", "runs", "agent_s", "gate_s", "cost_usd"}
+
+
+def test_req235_ranking_input_reuses_rows(world, monkeypatch):
+    w, jp = world
+    jp.write_text("")
+    calls = {"x": 0, "y": 0}
+    listed = {
+        "x": [
+            {"id": "x-2", "parent": "x-9"},
+            {"id": "x-3", "parent": "x-9"},
+            {"id": "x-4", "parent": "-x"},
+            {"id": "x-5", "parent": 5},
+        ],
+        "y": [{"id": "y-2", "parent": "y-9"}],
+    }
+
+    def all_issues(db):
+        calls[db] += 1
+        return listed[db]
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("change grouping made an extra Beads call")
+
+    monkeypatch.setattr(candidates, "all_dbs", lambda: ["x", "y"])
+    monkeypatch.setattr(candidates, "all_issues", all_issues)
+    monkeypatch.setattr(candidates.specs, "change_group", real_change_group)
+    monkeypatch.setattr(candidates.specs, "all_issues", unexpected)
+    monkeypatch.setattr(candidates.specs, "issue", unexpected)
+    monkeypatch.setattr(candidates.specs.C, "repos", {"x": {}, "y": {}}, raising=False)
+    w.lines = [
+        {"type": "agent", "repo": repo, "ticket": tid, "duration_s": 1}
+        for repo, tid in (
+            ("x", "x-2"),
+            ("x", "x-3"),
+            ("y", "y-2"),
+            ("x", "x-4"),
+            ("x", "x-5"),
+        )
+    ]
+    state = {
+        "specs": {
+            "x:openspec/changes/a": {"epic": "x-9"},
+            "y:openspec/changes/b": {"epic": "y-9"},
+            "x:openspec/changes/c": {"epic": "x-4"},
+            "x:openspec/changes/d": {"epic": "x-5"},
+        }
+    }
+
+    changes = build(w, state).doc["changes"]
+    assert calls == {"x": 1, "y": 1}
+    by_epic = {change["epic"]: change for change in changes}
+    assert by_epic["x-9"]["runs"] == 2
+    assert by_epic["y-9"]["runs"] == 1
+    assert by_epic["x-4"]["runs"] == 1
+    assert by_epic["x-5"]["runs"] == 1
 
 
 def test_req137_c_no_journal_no_metrics(world, monkeypatch):

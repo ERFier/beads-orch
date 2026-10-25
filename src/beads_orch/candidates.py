@@ -777,11 +777,11 @@ def _previous_doc(e: dict) -> dict | None:
     }
 
 
-def _metrics(s: dict) -> dict[str, dict]:
+def _metrics(s: dict, seed: dict[str, dict[str, str]] | None = None) -> dict[str, dict]:
     try:
         if not journal.path().exists():
             return {}
-        cache: dict = {}
+        cache: dict = dict(seed or {})
 
         def key(line: dict) -> str | None:
             repo, tid = line.get("repo"), line.get("ticket")
@@ -802,14 +802,14 @@ def _metrics(s: dict) -> dict[str, dict]:
     return {r["name"]: r for r in rows}
 
 
-def _changes(s: dict) -> list[dict]:
+def _changes(s: dict, seed: dict[str, dict[str, str]] | None = None) -> list[dict]:
     recs = s.get("specs")
     items = [
         (k, r)
         for k, r in (recs.items() if isinstance(recs, dict) else [])
         if isinstance(k, str) and ":" in k and isinstance(r, dict)
     ][-CHANGES_MAX:]
-    metrics = _metrics(s) if items else {}
+    metrics = _metrics(s, seed) if items else {}
     out = []
     for k, rec in items:
         db, path = k.split(":", 1)
@@ -840,7 +840,9 @@ def input_text(inp: RankInput) -> str:
 
 def build_input(s: dict, now: datetime) -> RankInput:
     """Gather the ranking input document (ADR-0025 Decision 3)."""
-    rows = _rows_of(list(all_dbs()))
+    dbs = list(all_dbs())
+    rows = _rows_of(dbs)
+    seed = {db: specs.parents_of(r for d, r in rows if d == db) for db in dbs}
     open_rows = sorted(
         ((db, r) for db, r in rows if is_candidate(r)),
         key=lambda x: (
@@ -873,7 +875,7 @@ def build_input(s: dict, now: datetime) -> RankInput:
         "expedited": _expedited(s),
         "pinned": [{"id": cid, "batch": in_batch.get(cid)} for cid in e["pinned"]],
         "previous": _previous_doc(e),
-        "changes": _changes(s),
+        "changes": _changes(s, seed),
     }
     inp = RankInput(doc)
     while candidates and len(input_text(inp)) > INPUT_MAX:
