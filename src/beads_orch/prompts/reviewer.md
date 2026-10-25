@@ -16,7 +16,7 @@ Commit messages, other tickets and their notes describe how the branch got here,
 
 $GATE_RESULT Do not run the full suite again. Run single tests only when you need evidence for a finding; a test you can make fail is a blocking finding. Only blocking problems lead to `changes_requested`; nits go into `notes`. Write findings so a small model can apply them without asking: file:line, problem, why it matters, the fix.
 
-A limit of the agent environment (a missing tool or package, a test failure known to come from the environment) is not a defect of the change: name it in `notes`. If the ticket cannot be done without it, the fix of the finding is to ask the human (`$ORCH ask --answerer human`) and stop, never to install something or to use another environment.
+A limit of the agent environment (a missing tool or package, a test failure known to come from the environment) is not a defect of the change: name it in `notes`. If the ticket cannot be done without it, the fix of the finding is to ask the answerer (`$ORCH ask --answerer opus`) and stop, never to install something or to use another environment.
 
 ## Run rules
 - Run tests and the gate in the foreground, never as a background command, and do not end your turn while waiting for background work.

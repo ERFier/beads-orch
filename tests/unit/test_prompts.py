@@ -267,8 +267,8 @@ def test_reviewers_put_environment_limits_in_notes(tmp_path, name):
     paragraph = (
         "A limit of the agent environment (a missing tool or package, a test failure known to "
         "come from the environment) is not a defect of the change: name it in `notes`. If the "
-        "ticket cannot be done without it, the fix of the finding is to ask the human "
-        "(`orch-agent ask --answerer human`) and stop, never to install something or to use "
+        "ticket cannot be done without it, the fix of the finding is to ask the answerer "
+        "(`orch-agent ask --answerer opus`) and stop, never to install something or to use "
         "another environment."
     )
     blocks = rendered.split("\n\n")
@@ -335,17 +335,22 @@ def test_worker_and_tester_carry_the_base_merge_rule(tmp_path, name):
 
 
 @pytest.mark.parametrize("name", ["worker.md", "tester.md"])
-def test_worker_and_tester_run_only_their_ticket_tests_and_ask_for_missing_tools(tmp_path, name):
+@pytest.mark.req("REQ-218")
+def test_req218_worker_and_tester_run_only_their_ticket_tests_and_ask_for_missing_tools(
+    tmp_path, name
+):
     rendered = _render_in_process(tmp_path, name)
     raw = _raw(next(p for p in PROMPTS if p.name == name))
     missing_tool_rules = (
         "- Never install into or change packages, venvs or tools outside your worktree.\n"
         "- If the ticket, a finding or the `TEST:` command needs a tool or package your "
-        "environment lacks, ask the human (`orch-agent ask --blocks x-1 --answerer human`) "
-        "and stop. Installing packages, creating a virtual environment or downloading from a "
+        "environment lacks, or a test fails because of the environment rather than your "
+        "change, ask the answerer (`orch-agent ask --blocks x-1 --answerer opus`) and stop. "
+        "Installing packages, creating a virtual environment or downloading from a "
         "package index is never the way out.\n"
     )
     assert rendered.count(missing_tool_rules) == 1
+    assert "--answerer human" not in missing_tool_rules
     assert "the dispatcher runs its gate after you" in rendered
     assert (
         "Do not run the whole test suite or the repo's full gate" in rendered
@@ -359,6 +364,36 @@ def test_worker_and_tester_run_only_their_ticket_tests_and_ask_for_missing_tools
             in rendered
         )
         assert "run the command from the `TEST:` line yourself" not in rendered
+
+
+@pytest.mark.parametrize("name", ["worker.md", "tester.md"])
+@pytest.mark.req("REQ-218")
+def test_req218_b_work_prompts_reserve_the_human_and_continue_after_a_reused_answer(tmp_path, name):
+    rendered = _render_in_process(tmp_path, name)
+    assert (
+        "`--answerer human` only for product, business, priority, outward-facing or security "
+        "risk-acceptance questions; an environment-caused test failure or a test-only scope "
+        "addition (a test-infrastructure file the ticket's tests need) is a question for "
+        "`--answerer opus`."
+    ) in rendered
+    assert (
+        "If `ask` prints an earlier answer instead of telling you to stop, continue with that "
+        "answer and do not ask again."
+    ) in rendered
+
+
+@pytest.mark.req("REQ-219")
+def test_req219_answerer_prompt_covers_questions_asked_for_the_human(tmp_path):
+    rendered = _render_in_process(tmp_path, "answerer.md")
+    raw = _raw(next(p for p in PROMPTS if p.name == "answerer.md"))
+    assert rendered.count("## Questions asked for the human") == 1
+    section = rendered.split("## Questions asked for the human\n")[1].split("\n## ")[0]
+    assert 'A question marked "Asked for: human"' in section
+    for text in ("test environment", "test scope", "name that answer's id", "`general: true`"):
+        assert text in section
+    assert "Escalate a product, business, priority, outward-facing" in section
+    assert "security risk-acceptance decision, with `reason`" in section
+    assert raw.splitlines()[0] == FIRST_LINES["answerer.md"]
 
 
 @pytest.mark.parametrize(
