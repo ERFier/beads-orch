@@ -209,11 +209,14 @@ elif "**repo architect**" in first and "refining" in first:
         res({"status": "done", "created": []})
 elif "**implementer**" in first:
     ask = re.search(r"FAKE_ASK:\s*(human|opus)\b", p)
-    if ask:  # one question to that answerer, numbered by the answered ones in the prompt, then stop
+    same = re.search(r"FAKE_ASK_SAME:\s*(human|opus)\b", p)
+    if ask or same:  # one question to that answerer, numbered by the answered ones in the prompt
         n = len(re.findall(r"^- \[\S+, answered", p, re.MULTILINE))
-        q = {"question": f"Question {n + 1}?", "option": ["A=yes", "B=no"], "suggest": "A"}
-        subprocess.run(orch + ["ask", "--blocks", ctid, "--answerer", ask.group(1)], input=json.dumps(q), text=True, check=True)
-        sys.exit(0)
+        text = "Same question?" if same else f"Question {n + 1}?"
+        q = {"question": text, "option": ["A=yes", "B=no"], "suggest": "A"}
+        r = subprocess.run(orch + ["ask", "--blocks", ctid, "--answerer", (same or ask).group(1)], input=json.dumps(q), text=True, capture_output=True, check=True)
+        if "Stop working now" in r.stdout:  # otherwise the answer came back: go on working
+            sys.exit(0)
     if "Add account deletion" in title and "Answered questions" not in p:
         q = {"question": "Soft or hard delete per contract?", "option": ["A=soft", "B=hard"], "suggest": "A"}
         subprocess.run(orch + ["ask", "--blocks", ctid, "--answerer", "system"], input=json.dumps(q), text=True, check=True)
@@ -294,6 +297,9 @@ elif "**change proposer**" in first:
         # no change(): the proposal files are the change, and orch refuses files outside them
         res({"status": "done", "summary": f"fake proposal {batch}"})
 elif "You answer a question" in first:
-    res({"status": "done", "option": "A", "answer": "per ADR-0001", "general": True, "escalate": False})
+    if "FAKE_ANSWER_ESCALATE" in p:
+        res({"status": "done", "escalate": True, "reason": "fake escalation"})
+    else:
+        res({"status": "done", "option": "A", "answer": "per ADR-0001", "general": True, "escalate": False})
 else:
     print("UNHANDLED:", first); sys.exit(1)
