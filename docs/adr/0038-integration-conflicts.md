@@ -21,11 +21,11 @@ All three were mechanical: both sides appended at the same place in a list file.
 - **Ticket attempts.** `process_work` calls `sync_with_base(..., leave_conflict=True)`. After the run `unresolved_merge` fails the attempt, `commit_all` concludes the merge while `MERGE_HEAD` exists, and `ensure_base` sends the ticket back if the base moved and conflicts. For a member, `ticket_base` is the integration branch, so the base branch itself is never merged in a ticket worktree.
 - **Member merge and reviews.** `do_merge` runs `ensure_base(target)`, the merge gate with `scope="integration"` and `merge_into`. A member's review ticket sits below the epic (`root_of`) and is held with the change. `specs._late_children` makes the change merge wait for every open descendant of the epic.
 
-This ADR records Decisions 1–10 of `openspec/changes/integration-conflicts/design.md`, their rejected alternatives, the invariants, the interaction with question triage and the risks. The requirement numbers are assigned here, in spec order, as the next free numbers after the parallel change `question-triage` (REQ-212 to REQ-219):
+This ADR records Decisions 1–10 of `openspec/changes/integration-conflicts/design.md`, their rejected alternatives, the invariants, the interaction with question triage and the risks. The requirement numbers are assigned here, in spec order, as the next free numbers after the parallel change `question-triage` (REQ-212 to REQ-219). The modified requirements keep their existing numbers and extend their existing tests:
 
 - `specs/integration-conflicts` (new; REQ-220 to REQ-231);
-- `specs/change-integration` (modified requirement "The integration branch follows the base branch"; REQ-232);
-- `specs/role-catalog` (modified requirement "Which roles the catalog lists"; REQ-233).
+- `specs/change-integration` (modified requirement "The integration branch follows the base branch"; REQ-105);
+- `specs/role-catalog` (modified requirement "Which roles the catalog lists"; REQ-162).
 
 **Contract changes:**
 
@@ -50,7 +50,7 @@ On a conflict with a configured role, `sync_integration` creates one ticket:
 
 The ticket is a normal member of the change: it is a descendant of the epic, `specs._late_children` makes the change merge wait for it, and `ticket_base` is the integration branch. Its description is orch's text only: the base, the integration branch, both head commit ids and the conflicted paths. Each path is cleaned with `one_line` and stands inline after orch's text, so no line starts with `TEST:`.
 
-*Rejected:* a direct agent run in `_change_worktree` whose result orch publishes with `_move_branch`. That worktree is temporary, created and removed in one call. A run there would need its own attempt counter, question handling, restart recovery, journal entries and review, which a ticket already has. Above all, orch would move the integration branch from agent output with no review and no gate.
+*Rejected:* a direct agent run in `_change_worktree` whose result orch publishes with `_move_branch`. That worktree is temporary, created and removed in one call. A run there would need its own attempt counter, question handling, restart recovery, journal entries and review, which a ticket already has. The ticket path reuses every bound and channel. Above all, orch would move the integration branch from agent output with no review and no gate.
 
 ### 2. The ticket branch starts from the integration branch; each attempt merges the base branch with the conflict left in progress (design Decision 2; REQ-224)
 
@@ -137,10 +137,10 @@ A later episode, after the hold cleared, may create a new ticket.
 
 *Rejected:* a separate status block. The Changes line already names the hold.
 
-### The modified requirements (REQ-232, REQ-233)
+### The modified requirements (REQ-105, REQ-162)
 
-- **REQ-232, "The integration branch follows the base branch".** A conflict goes to the human (`needs-human` on the epic with the paths) only while `integration_conflict_role` is empty. Otherwise it goes to a resolution ticket, and the epic gets no `needs-human`.
-- **REQ-233, "Which roles the catalog lists".** `$ROLES` leaves out every role named by a repo's `integration_conflict_role`, like the pipeline's `propose_role`.
+- **REQ-105, "The integration branch follows the base branch".** A conflict goes to the human (`needs-human` on the epic with the paths) only while `integration_conflict_role` is empty. Otherwise it goes to a resolution ticket, and the epic gets no `needs-human`.
+- **REQ-162, "Which roles the catalog lists".** `$ROLES` leaves out every role named by a repo's `integration_conflict_role`, like the pipeline's `propose_role`.
 
 ### Interaction with ADR-0037 (`question-triage`)
 
@@ -164,15 +164,16 @@ The resolver's semantic-conflict questions use the normal `orch ask` channel wit
 - **`auto_merge` differs from what the agent saw.** Both use the same `git merge` of the same commits with the repo's git config. If the base moved, `theirs` is the base commit the branch actually contains, so the tree matches the reviewed head.
 - **Unreferenced tree objects from `auto_merge`.** These are loose objects that `git gc` prunes. Nothing references them.
 - **A downgraded orch with an open resolution ticket.** It stays a held member (Invariants).
-- **Security.** No REQ in `docs/security/` changes. Agent output still reaches a shared branch only by a gated, reviewed merge.
+- **The resolver may change files outside the conflicted paths,** so agent code can reach the integration branch through a cleanly merged file. Accepted. Mitigations: the required review gets those paths listed separately against git's automatic merge, they are logged, the attempt and integration gates run, and the change merge follows `require_approval`. Follow-up: if it happens often, a candidate routes such resolutions to `security_review_role`.
+- **Security.** REQ-105 is amended (the epic gets `needs-human` only with an empty `integration_conflict_role`; the resolution ticket and its review pass the hold) and REQ-162 (f) is amended (roles named by `integration_conflict_role` are left out). The threat-model rows REQ-105, CI16 and RO4 follow in task 7.1 (ticket `beads-orch-7gdd.8`). Agent output still reaches a shared branch only by a gated, reviewed merge.
 
 ## Implementation guidance
 
 Work packages map to `openspec/changes/integration-conflicts/tasks.md`:
 
-- **Config key, reader and catalog exclusion** (REQ-220, REQ-233): task 2.1.
+- **Config key, reader and catalog exclusion** (REQ-220, REQ-162): task 2.1.
 - **Prompt and fake agent** (REQ-230): task 3.1.
-- **Resolution ticket, `resolution_of`, hold exemption** (REQ-221, REQ-222, REQ-223, REQ-232): task 4.1.
+- **Resolution ticket, `resolution_of`, hold exemption** (REQ-221, REQ-222, REQ-223, REQ-105): task 4.1.
 - **Merge source, commit subject, merge and episode handling** (REQ-224, REQ-225, REQ-227, REQ-228, REQ-229): the following gitops and kinds tickets.
 - **Review section and `auto_merge`** (REQ-226) and **`orch status`** (REQ-231): their tickets in `tasks.md`.
 - **Docs and the `added` fragment:** the last ticket.
