@@ -1,4 +1,4 @@
-"""REQ-221, REQ-222, REQ-223: the resolution ticket of a base conflict on an integration branch.
+"""REQ-221..REQ-223, REQ-227..REQ-229: the resolution ticket of a base conflict and its end.
 
 Temporary git repositories and a recording stand-in for `bd create` (the fake `bd` has no part in
 `sync_integration` itself).
@@ -131,6 +131,7 @@ def tickets(bd, monkeypatch):
             "labels": ["change:x"],
             "priority": 1,
             "status": bd.status.get(tid, "open"),
+            "close_reason": getattr(bd, "close_reason", ""),
         },
     )
     monkeypatch.setattr(gitops, "bd_close", lambda db, tid, why: bd.closed.append((tid, why)))
@@ -187,16 +188,54 @@ def test_req228_a_closed_resolution_ticket_falls_back_to_the_human_once(tickets)
     assert tickets.closed == []
 
 
-def test_req229_the_change_merge_waits_while_the_resolution_ticket_is_open(tickets):
+def test_req229_the_change_merge_waits_while_the_resolution_ticket_is_open(tickets, monkeypatch):
     conflicting_base(tickets)
     rec, s = tickets.record, tickets.state
     rec.update({"change_merge": "pending", "epic": "e-1"})
     gitops.sync_integration("db", KEY, rec)
-    monkey_issue = {"id": "e-1", "labels": ["ready-to-merge"]}
+    epic_issue = {"id": "e-1", "labels": ["ready-to-merge"]}
+    child = {"id": "e-1.1", "status": "open"}
+    monkeypatch.setattr(gitops, "open_issues", lambda db: [child])
     ok, why, kind = gitops.do_merge("db", "e-1", s)
     assert (ok, kind) == (False, "change")
     assert "e-1.1" in why
-    assert gitops.route_merge_failure("db", monkey_issue, s, why, kind) == "waiting"
+    assert gitops.route_merge_failure("db", epic_issue, s, why, kind) == "waiting"
     assert ("add", "db", "e-1", "ready-to-merge") in tickets.labels
     assert not [x for x in tickets.labels if x[0] == "add" and x[-1] == "needs-human"]
     assert tickets.notes == []
+
+
+@pytest.mark.parametrize("mode", ["empty", "raises"])
+def test_a_bd_failure_keeps_the_episode_and_the_wait(tickets, monkeypatch, mode):
+    conflicting_base(tickets)
+    rec, s = tickets.record, tickets.state
+    rec.update({"change_merge": "pending", "epic": "e-1"})
+    gitops.sync_integration("db", KEY, rec)
+
+    def broken(db, tid):
+        if tid == "e-1":
+            return {"id": "e-1", "labels": ["ready-to-merge"]}
+        if mode == "raises":
+            raise RuntimeError("bd down")
+        return {}
+
+    monkeypatch.setattr(gitops, "issue", broken)
+    monkeypatch.setattr(gitops, "open_issues", lambda db: [{"id": "e-1.1", "status": "open"}])
+    for _ in range(2):
+        gitops.check_changes(s)
+    assert rec["conflict_ticket"] == "e-1.1" and rec["conflict"] == ["a.py"]
+    assert tickets.notes == [] and tickets.closed == []
+    assert any("status unknown" in m for m in tickets.logs)
+    assert gitops.do_merge("db", "e-1", s)[2] == "change"
+    assert gitops.held_change("db", "e-1.1", s) is None
+
+
+def test_req228_a_resolution_merged_by_orch_while_the_base_moved_is_no_fallback(tickets):
+    conflicting_base(tickets)
+    rec, s = tickets.record, tickets.state
+    gitops.sync_integration("db", KEY, rec)
+    tickets.status["e-1.1"] = "closed"
+    tickets.close_reason = "Merged into feature/x"
+    gitops.check_changes(s)
+    assert tickets.notes == []
+    assert "conflict" not in rec and "conflict_ticket" not in rec

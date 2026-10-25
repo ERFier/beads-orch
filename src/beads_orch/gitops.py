@@ -1158,7 +1158,8 @@ def do_merge(db, tid, s, target=None, *, decided: str | None = None, approved: b
         raise ValueError(f"{target} is not a branch orch may move in {db}.")
     if ce is not None:
         ct = ce[1].get("conflict_ticket")
-        if ct and _ticket_open(db, ct):  # before the children check (ADR-0038 Decision 9)
+        # before the children check (ADR-0038 Decision 9); an unknown status keeps the wait
+        if ct and (_ticket(db, ct) or {}).get("status") != "closed":
             why = f"Change {ce[0]} is resolving a base conflict in {ct}; the merge waits."
             return False, why, "change"
     kids = open_descendants(tid, open_issues(db))
@@ -2162,10 +2163,20 @@ def _conflict_role(db: str) -> str:
         return ""
 
 
-def _ticket_open(db: str, tid: str) -> bool:
-    """Whether the ticket exists and is not closed."""
-    i = issue(db, tid)
-    return bool(i) and i.get("status") != "closed"
+def _ticket(db: str, tid: str) -> dict | None:
+    """The issue, or None when bd fails or returns nothing usable (the caller keeps its state)."""
+    try:
+        i = issue(db, tid)
+    except Exception:  # noqa: BLE001 - a bd failure never ends an episode or stops the loop
+        return None
+    return i if isinstance(i, dict) and i else None
+
+
+def _hand_merge_text(base: str, name: str, paths: list[str]) -> str:
+    return (
+        f"Merging {base} into {name} conflicts in: {paths_text(paths)}. "
+        f"Merge it into {name} by hand; orch continues when {name} contains {base}."
+    )
 
 
 def _end_episode(db: str, k: str, rec: dict, s: dict, contained: bool) -> None:
@@ -2173,35 +2184,54 @@ def _end_episode(db: str, k: str, rec: dict, s: dict, contained: bool) -> None:
 
     `contained`: the integration branch contains the base again. The ticket then is not needed;
     an open one (a hand merge) is closed with its open review, and orch's own worktree and branch
-    go. Otherwise a closed ticket with the conflict still there falls back to the human once.
+    go. Otherwise a ticket closed without its merge, with the conflict still there, falls back to
+    the human once; one orch merged itself (`Merged into <name>`) only drops the conflict, so the
+    next sync_integration merges the newer base. A bd failure keeps the state for the next pass.
     """
     ct, epic, name = rec.get("conflict_ticket"), rec["epic"], rec["integration_branch"]
     if not ct:
         if contained:
             rec.pop("conflict_ticket", None)  # "" (fallen back) or absent: the episode is over
         return
-    reviews = s.get("reviews") or {}
+    i = _ticket(db, ct)
+    if i is None:
+        log(f"{k}: resolution ticket {ct} status unknown; retried next pass")
+        return
+    closed = i.get("status") == "closed"
+    base = base_of(db)
     if contained:
-        base = base_of(db)
-        reason = f"Not needed: {name} contains {base} (merged by hand)"
-        if _ticket_open(db, ct):
-            for rk in [x for x, v in reviews.items() if v == ct and x.startswith(f"{db}:")]:
-                rid = rk.split(":", 1)[1]
-                if _ticket_open(db, rid):
-                    bd_close(db, rid, reason)
-                reviews.pop(rk, None)
-            bd_close(db, ct, reason)
+        if not closed:
+            reason = f"Not needed: {name} contains {base} (merged by hand)"
+            reviews = s.get("reviews") or {}
+            try:
+                for rk in [x for x, v in reviews.items() if v == ct and x.startswith(f"{db}:")]:
+                    rid = rk.split(":", 1)[1]
+                    r = _ticket(db, rid)
+                    if r is None:
+                        raise RuntimeError(f"review {rid} status unknown")
+                    if r.get("status") != "closed":
+                        bd_close(db, rid, reason)
+                    reviews.pop(rk, None)
+                bd_close(db, ct, reason)
+            except Exception as e:  # noqa: BLE001
+                log(f"{k}: resolution ticket {ct} not closed: {flow.one_line(str(e), 200)}")
+                return
             known = (s.get("tickets") or {}).get(key(db, ct)) or {}
-            remove_worktree(db, ct, known.get("branch") or branch_name(issue(db, ct)))
+            remove_worktree(db, ct, known.get("branch") or branch_name(i))
         rec.pop("conflict_ticket", None)
-    elif not _ticket_open(db, ct):
-        rec["conflict_ticket"] = ""  # no second ticket for this episode
-        base = base_of(db)
+    elif closed:
+        if str(i.get("close_reason") or "").startswith(f"Merged into {name}"):
+            # orch merged the resolution itself while the base moved on: merge the newer base next
+            rec.pop("conflict", None)
+            rec.pop("conflict_ticket", None)
+            log(f"{k}: resolution {ct} merged; the base moved, merging it again")
+            return
+        # "" = fallen back to the human: no second ticket for this episode
+        rec["conflict_ticket"] = ""
         needs_human(
             db,
             epic,
-            f"Merging {base} into {name} conflicts in: {paths_text(rec.get('conflict') or [])}. "
-            f"Merge it into {name} by hand; orch continues when {name} contains {base}. "
+            f"{_hand_merge_text(base, name, rec.get('conflict') or [])} "
             f"Resolution ticket {ct} was closed without a merge.",
         )
 
@@ -2278,9 +2308,6 @@ def sync_integration(db: str, k: str, rec: dict) -> tuple[str, list[str]]:
             git("merge", "--abort", cwd=path, check=False)
             if rec.get("conflict") != paths:
                 rec["conflict"] = paths
-                # A failed bd_create leaves conflict_ticket absent on purpose (the fallback
-                # needs-human below stands): a later pass with changed paths retries the
-                # ticket, and the episode end clears the hold and the label (ADR-0038).
                 role = _conflict_role(db)
                 if rec.get("conflict_ticket"):
                     return "conflict", paths  # the open resolution ticket owns the conflict
@@ -2290,12 +2317,10 @@ def sync_integration(db: str, k: str, rec: dict) -> tuple[str, list[str]]:
                     and _create_resolution(db, k, rec, role, base, name, paths)
                 ):
                     return "conflict", paths
-                needs_human(
-                    db,
-                    rec["epic"],
-                    f"Merging {base} into {name} conflicts in: {paths_text(paths)}. "
-                    f"Merge it into {name} by hand; orch continues when {name} contains {base}.",
-                )
+                # A failed bd_create leaves conflict_ticket absent on purpose (this fallback
+                # stands): a later pass with changed paths retries the ticket, and the episode
+                # end clears the hold and the label (ADR-0038).
+                needs_human(db, rec["epic"], _hand_merge_text(base, name, paths))
             return "conflict", paths
         new = git("rev-parse", "HEAD", cwd=path).stdout.strip()
         if rec.get("integration_branch") != name or rec.get("done") or not k.startswith(f"{db}:"):
