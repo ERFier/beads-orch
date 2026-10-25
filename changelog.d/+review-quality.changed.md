@@ -1,1 +1,0 @@
-Review prompts ask for a complete review of the current diff with all findings at once, ordered by severity, rather than judging the commit history. The reviewer's prompt is the same in every round. Later commits on a ticket branch are named `Continue work on <id>` or by their reason, including after a review requests changes.

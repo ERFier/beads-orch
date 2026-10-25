@@ -6,6 +6,13 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.27.0] - 2026-10-25
+
+### Changed
+
+- Review prompts ask for a complete review of the current diff with all findings at once, ordered by severity, rather than judging the commit history. The reviewer's prompt is the same in every round. Later commits on a ticket branch are named `Continue work on <id>` or by their reason, including after a review requests changes.
+
+
 ## [0.26.0] - 2026-10-24
 
 ### Added
