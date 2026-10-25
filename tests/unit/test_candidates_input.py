@@ -554,3 +554,25 @@ def test_req137_c_the_document_holds_only_the_decision_3_keys(world):
         "updated_at",
         "age_days",
     }
+
+
+def test_req235_empty_repo_is_listed_once_and_not_via_specs(world, monkeypatch):
+    w, jp = world
+    jp.write_text("")
+    calls: list[str] = []
+
+    def all_issues(db):
+        calls.append(db)
+        return []
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("change grouping made an extra Beads call")
+
+    monkeypatch.setattr(candidates, "all_issues", all_issues)
+    monkeypatch.setattr(candidates.specs, "change_group", real_change_group)
+    monkeypatch.setattr(candidates.specs, "all_issues", unexpected)
+    monkeypatch.setattr(candidates.specs.C, "repos", {"x": {}}, raising=False)
+    w.lines = [{"type": "agent", "repo": "x", "ticket": "x-2", "duration_s": 1}]
+    state = {"specs": {"x:openspec/changes/a": {"epic": "x-9"}}}
+    build(w, state)
+    assert calls == ["x"]

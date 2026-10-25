@@ -499,3 +499,34 @@ def test_change_display():
     assert specs.change_display("r", "r-2", s) == "r-2"
     assert specs.change_display("q", "r-1", s) == "r-1"
     assert specs.change_display("r", "r-1", {}) == "r-1"
+
+
+def test_change_group_failed_repo_is_not_retried_and_other_repo_still_groups(monkeypatch):
+    calls = []
+
+    def fake_all_issues(db):
+        calls.append(db)
+        if db == "r":
+            raise RuntimeError("bd down")
+        return [{"id": "q-1", "parent": "q-e"}]
+
+    monkeypatch.setattr(specs.C, "repos", {"r": {}, "q": {}}, raising=False)
+    monkeypatch.setattr(specs, "all_issues", fake_all_issues)
+    cache: dict = {}
+    assert specs.change_group("r", "r-1", cache, {}) == "r-1"
+    assert specs.change_group("q", "q-1", cache, {}) == "q-e"
+    assert specs.change_group("r", "r-2", cache, {}) == "r-2"
+    assert specs.change_group("r", "r-1", cache, {}) == "r-1"
+    assert calls == ["r", "q"]
+
+
+def test_change_group_ten_thousand_rows_one_call_last_duplicate_parent_wins(monkeypatch):
+    rows = [{"id": f"r-{i}", "parent": "r-e"} for i in range(10_000)]
+    rows += [{"id": "r-5", "parent": "r-late"}, {"id": "r-6", "parent": "-x"}]
+    calls = _group_env(monkeypatch, rows)
+    cache: dict = {}
+    got = [specs.change_group("r", f"r-{i}", cache, {}) for i in range(10_000)]
+    assert calls == ["r"]
+    assert got[5] == "r-late"  # a later valid parent overrides the earlier row
+    assert got[6] == "r-e"  # a later unusable parent is skipped, the earlier valid one stays
+    assert got[7] == "r-e" and got.count("r-e") == 9_999
