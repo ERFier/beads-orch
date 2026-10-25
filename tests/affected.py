@@ -30,6 +30,8 @@ READERS: dict[str, tuple[str, ...]] = {
     "tests/integration/test_e2e_marker.py": (),
     "tests/integration/test_extending.py": ("changelog.d/", "CHANGELOG.md"),
     "tests/integration/test_fake_agent.py": (),
+    "tests/integration/test_gitops.py": ("src/beads_orch/",),
+    "tests/integration/test_orch_bg_lifetime.py": (),
     "tests/integration/test_orch_stats.py": (),
     "tests/integration/test_prompts.py": (),
     "tests/integration/test_req_agent_stdin.py": (),

@@ -11,6 +11,10 @@ The repo's own model is in `$SECURITY_DIR/`.
 3. **The repo's rules** in the role notes below.
 4. **New threats**: does the change add a flow, store or interface that the DFD lacks, or a threat the STRIDE model lacks? List it under `new_threats`; set `"system": true` if it crosses repo or component boundaries. The dispatcher creates a ticket for the right security architect.
 
+Review the whole diff against the whole ticket on every run and report every finding at once, blocking and non-blocking, in `findings`, ordered by severity from Critical to Info. Do not stop at the first problem. A review is never only a check of earlier fixes.
+
+Commit messages, other tickets and their notes describe how the branch got here, not what to check. Judge the current diff against the ticket.
+
 $GATE_RESULT Do not run the full suite again. Run single tests only when you need evidence for a finding; a test you can make fail is a blocking finding.
 
 A limit of the agent environment (a missing tool or package, a test failure known to come from the environment) is not a defect of the change: name it in `notes`. If the ticket cannot be done without it, the fix of the finding is to ask the human (`$ORCH ask --answerer human`) and stop, never to install something or to use another environment.

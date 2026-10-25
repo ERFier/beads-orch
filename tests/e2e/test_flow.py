@@ -10,6 +10,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -18,8 +19,42 @@ import pytest
 from beads_orch import specs as specs_mod  # noqa: E402
 from beads_orch.state import tstate  # noqa: E402
 from tests.conftest import PROC_DEADLINE, path_behind_fakes, write_failing_bd
+from tests.integration import test_req_agent_env as agent_env_test
 
 # ------------------------------------------------------------------ replans counter unit tests
+
+
+def test_req12_b_agent_env_and_c_gate_env(workspace, monkeypatch, tmp_path):
+    ws = workspace()
+    env, venv, scripts, out, gates, path = agent_env_test._prepare(ws, tmp_path, monkeypatch, n=2)
+    agent_env_test._run_once(ws, env)
+    dumps = [json.loads(x) for x in out.read_text(encoding="utf-8").splitlines()]
+    assert len(dumps) >= 2
+    data_bin = str(ws.sys / ".orchestra" / "bin")
+    expected = [data_bin] + [
+        e
+        for e in path.split(os.pathsep)
+        if e
+        and agent_env_test._real(e)
+        not in {agent_env_test._real(scripts), agent_env_test._real(venv / "bin")}
+    ]
+    for d in dumps:
+        for k in ("ORCH_CONFIG", "VIRTUAL_ENV", "PYTHONHOME", "PYTHONPATH"):
+            assert k not in d
+        assert d["FOO"] == "1"
+        assert d["PATH"].split(os.pathsep) == expected
+        assert agent_env_test._real(d["ORCH_AGENT_CONFIG"]) == agent_env_test._real(
+            ws.sys / "orch.toml"
+        )
+        assert d["ORCH_DB"] == "csaf-toolkit"
+        assert d["ORCH_TICKET"]
+        assert d["BEADS_DIR"]
+    ids = [d["ORCH_RUN_ID"] for d in dumps]
+    assert all(uuid.UUID(i).version == 4 and str(uuid.UUID(i)) == i for i in ids)
+    assert len(set(ids)) == len(ids)
+    gate_env = next(g for g in gates if g.exists()).read_text(encoding="utf-8")
+    assert f"VIRTUAL_ENV={venv}" in gate_env.splitlines()
+    assert "ORCH_AGENT_CONFIG" not in gate_env
 
 
 def _empty_state():
@@ -840,6 +875,18 @@ def test_higher_replan_limit_allows_two_replans(workspace):
     assert out.count("escalated impl-complex → replan") == 2, "exactly two replans before the limit"
 
 
+def _die_with_parent(parent_pid):
+    """preexec_fn body (Linux): SIGKILL this child when the pytest worker parent_pid dies.
+
+    PR_SET_PDEATHSIG is not retroactive: a worker killed before the call has already
+    orphaned this child, so the parent is compared afterwards and the child ends itself."""
+    import ctypes
+
+    ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGKILL)  # PR_SET_PDEATHSIG
+    if os.getppid() != parent_pid:
+        os.kill(os.getpid(), signal.SIGKILL)
+
+
 def _start_orch_bg(ws, *args):
     """Start orch in a background process in its own process group. Returns Popen."""
     kwargs = {
@@ -853,6 +900,10 @@ def _start_orch_bg(ws, *args):
         kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
     else:
         kwargs["start_new_session"] = True
+        if sys.platform == "linux":
+            # a SIGKILLed worker never reaches its finally; without this orch run polls forever
+            worker_pid = os.getpid()
+            kwargs["preexec_fn"] = lambda: _die_with_parent(worker_pid)
     # faulthandler dumps every thread's stack on SIGABRT (see _wait_aborted)
     kwargs["env"] = {**os.environ, "PYTHONFAULTHANDLER": "1"}
     return subprocess.Popen([sys.executable, "-m", "beads_orch", *args], **kwargs)
