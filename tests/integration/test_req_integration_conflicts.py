@@ -1,4 +1,4 @@
-"""REQ-221, REQ-222, REQ-223: the resolution ticket of a base conflict on an integration branch.
+"""REQ-221..REQ-223, REQ-227..REQ-229: the resolution ticket of a base conflict and its end.
 
 Temporary git repositories and a recording stand-in for `bd create` (the fake `bd` has no part in
 `sync_integration` itself).
@@ -114,3 +114,128 @@ def test_req221_changed_paths_while_a_ticket_is_open_create_nothing_more(bd):
     rec["conflict"] = ["old.py"]
     assert gitops.sync_integration("db", KEY, rec) == ("conflict", ["a.py"])
     assert len(bd.created) == 1 and bd.notes == []
+
+
+@pytest.fixture
+def tickets(bd, monkeypatch):
+    """Ticket status model: `bd.status` maps id to open/closed; closes are recorded."""
+    bd.status = {"e-1": "open", "e-1.1": "open", "e-1.2": "open"}
+    bd.closed = []
+    bd.state.update({"index": {}, "tickets": {}, "reviews": {}})
+    monkeypatch.setattr(
+        gitops,
+        "issue",
+        lambda db, tid: {
+            "id": tid,
+            "title": "Merge develop into feature/x",
+            "labels": ["change:x"],
+            "priority": 1,
+            "status": bd.status.get(tid, "open"),
+            "close_reason": getattr(bd, "close_reason", ""),
+        },
+    )
+    monkeypatch.setattr(gitops, "bd_close", lambda db, tid, why: bd.closed.append((tid, why)))
+    monkeypatch.setattr(gitops, "all_dbs", lambda: ["db"])
+    return bd
+
+
+def test_req227_a_hand_merge_while_the_ticket_is_open_ends_the_episode(tickets):
+    conflicting_base(tickets)
+    rec, s = tickets.record, tickets.state
+    gitops.sync_integration("db", KEY, rec)
+    branch = "feature/e-1.1-merge-develop-into-feature-x"
+    wt = gitops.wt_path("db", "e-1.1")
+    wt.parent.mkdir(parents=True, exist_ok=True)
+    g(tickets.repo, "worktree", "add", "-q", "-b", branch, str(wt), "feature/x")
+    s["reviews"] = {"db:e-1.2": "e-1.1", "db:e-9": "db-9"}
+    g(tickets.repo, "checkout", "-q", "feature/x")
+    g(tickets.repo, "merge", "-q", "-X", "ours", "--no-edit", "develop")
+    g(tickets.repo, "checkout", "-q", "human")
+    gitops.check_changes(s)
+    reason = "Not needed: feature/x contains develop (merged by hand)"
+    assert sorted(tickets.closed) == [("e-1.1", reason), ("e-1.2", reason)]
+    assert s["reviews"] == {"db:e-9": "db-9"}
+    assert "conflict" not in rec and "conflict_ticket" not in rec
+    assert not wt.exists()
+    assert g(tickets.repo, "branch", "--list", branch) == ""
+    assert any("base conflict resolved" in m for m in tickets.logs)
+    # a later conflict is a new episode with a new ticket (REQ-221)
+    g(tickets.repo, "checkout", "-q", "develop")
+    commit(tickets.repo, "c.py", "base\n")
+    g(tickets.repo, "checkout", "-q", "feature/x")
+    commit(tickets.repo, "c.py", "feature\n")
+    g(tickets.repo, "checkout", "-q", "human")
+    assert gitops.sync_integration("db", KEY, rec)[0] == "conflict"
+    assert len(tickets.created) == 2 and rec["conflict_ticket"] == "e-1.2"
+
+
+def test_req228_a_closed_resolution_ticket_falls_back_to_the_human_once(tickets):
+    conflicting_base(tickets)
+    rec, s = tickets.record, tickets.state
+    gitops.sync_integration("db", KEY, rec)
+    tickets.status["e-1.1"] = "closed"
+    for _ in range(3):
+        gitops.check_changes(s)
+        gitops.sync_integration("db", KEY, rec)
+    assert rec["conflict_ticket"] == "" and rec["conflict"] == ["a.py"]
+    assert len(tickets.created) == 1
+    assert [n[1] for n in tickets.notes] == ["e-1"]
+    assert tickets.notes[0][2] == (
+        "Merging develop into feature/x conflicts in: a.py. "
+        "Merge it into feature/x by hand; orch continues when feature/x contains develop. "
+        "Resolution ticket e-1.1 was closed without a merge."
+    )
+    assert tickets.closed == []
+
+
+def test_req229_the_change_merge_waits_while_the_resolution_ticket_is_open(tickets, monkeypatch):
+    conflicting_base(tickets)
+    rec, s = tickets.record, tickets.state
+    rec.update({"change_merge": "pending", "epic": "e-1"})
+    gitops.sync_integration("db", KEY, rec)
+    epic_issue = {"id": "e-1", "labels": ["ready-to-merge"]}
+    child = {"id": "e-1.1", "status": "open"}
+    monkeypatch.setattr(gitops, "open_issues", lambda db: [child])
+    ok, why, kind = gitops.do_merge("db", "e-1", s)
+    assert (ok, kind) == (False, "change")
+    assert "e-1.1" in why
+    assert gitops.route_merge_failure("db", epic_issue, s, why, kind) == "waiting"
+    assert ("add", "db", "e-1", "ready-to-merge") in tickets.labels
+    assert not [x for x in tickets.labels if x[0] == "add" and x[-1] == "needs-human"]
+    assert tickets.notes == []
+
+
+@pytest.mark.parametrize("mode", ["empty", "raises"])
+def test_req228_a_bd_failure_keeps_the_episode_and_the_wait(tickets, monkeypatch, mode):
+    conflicting_base(tickets)
+    rec, s = tickets.record, tickets.state
+    rec.update({"change_merge": "pending", "epic": "e-1"})
+    gitops.sync_integration("db", KEY, rec)
+
+    def broken(db, tid):
+        if tid == "e-1":
+            return {"id": "e-1", "labels": ["ready-to-merge"]}
+        if mode == "raises":
+            raise RuntimeError("bd down")
+        return {}
+
+    monkeypatch.setattr(gitops, "issue", broken)
+    monkeypatch.setattr(gitops, "open_issues", lambda db: [{"id": "e-1.1", "status": "open"}])
+    for _ in range(2):
+        gitops.check_changes(s)
+    assert rec["conflict_ticket"] == "e-1.1" and rec["conflict"] == ["a.py"]
+    assert tickets.notes == [] and tickets.closed == []
+    assert any("status unknown" in m for m in tickets.logs)
+    assert gitops.do_merge("db", "e-1", s)[2] == "change"
+    assert gitops.held_change("db", "e-1.1", s) is None
+
+
+def test_req228_a_resolution_merged_by_orch_while_the_base_moved_is_no_fallback(tickets):
+    conflicting_base(tickets)
+    rec, s = tickets.record, tickets.state
+    gitops.sync_integration("db", KEY, rec)
+    tickets.status["e-1.1"] = "closed"
+    tickets.close_reason = "Merged into feature/x"
+    gitops.check_changes(s)
+    assert tickets.notes == []
+    assert "conflict" not in rec and "conflict_ticket" not in rec
