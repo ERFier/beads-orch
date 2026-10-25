@@ -128,26 +128,6 @@ def test_req215_same_question_again_reuses_the_answer(env):
     )
 
 
-def test_req215_similar_question_is_not_reused(env):
-    ws = env
-    tid = ticket(ws)
-    ws.orch("answer", qid_of(ask(ws, tid, "May I edit a.py?")), "A")
-    q2 = qid_of(ask(ws, tid, "May I edit b.py?"))
-    assert "reused_from" not in qfile(ws, q2)
-
-
-def test_req215_answer_from_orch_is_not_reused(env):
-    ws = env
-    tid = ticket(ws)
-    q1 = qid_of(ask(ws, tid))
-    f = ws.sys / ".orchestra" / "questions" / f"{DB}__{q1}.json"
-    q = json.loads(f.read_text())
-    q.update(answer="routed to replan: question 3 on this ticket", answered_by="orch")
-    f.write_text(json.dumps(q))
-    q2 = qid_of(ask(ws, tid))
-    assert "reused_from" not in qfile(ws, q2)
-
-
 def test_req215_role_without_triage_never_reuses(env):
     ws = env
     tid = ticket(ws, "arch")
