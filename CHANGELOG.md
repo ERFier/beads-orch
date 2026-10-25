@@ -6,6 +6,13 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.27.1] - 2026-10-25
+
+### Fixed
+
+- `orch metrics` and the ranking step read each repo's tickets once instead of one `bd show` per ticket, so they no longer stall for minutes on a busy machine. The output is unchanged.
+
+
 ## [0.27.0] - 2026-10-25
 
 ### Changed

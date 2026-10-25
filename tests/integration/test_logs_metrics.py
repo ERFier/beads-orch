@@ -244,8 +244,8 @@ def _usage(cost=0.5):
     return {"input": 10, "cached_input": 5, "cache_write": 1, "output": 7, "cost_usd": cost}
 
 
-def _parent_bd(tmp_path, monkeypatch, parents, log):
-    """A `bd` ahead of the fakes on PATH: `show` answers with a `parent` field (the fakes keep none)."""
+def _parent_bd(tmp_path, monkeypatch, parents, log, fail=False):
+    """A `bd` ahead of the fakes on PATH: `list --all` answers with `parent` fields (the fakes keep none)."""
     d = tmp_path / "parentbin"
     d.mkdir()
     exe = d / "bd"
@@ -254,19 +254,18 @@ def _parent_bd(tmp_path, monkeypatch, parents, log):
         "import json, sys\n"
         f"open({str(log)!r}, 'a').write(json.dumps({{'argv': sys.argv[1:]}}) + '\\n')\n"
         f"p = {parents!r}\n"
-        "if sys.argv[1] != 'show' or sys.argv[2] not in p:\n"
+        f"if {fail!r} or sys.argv[1] != 'list' or '--all' not in sys.argv:\n"
         "    sys.exit(1)\n"
-        "print(json.dumps([{'id': sys.argv[2], 'parent': p[sys.argv[2]]}]))\n"
+        "print(json.dumps([{'id': k, 'parent': v} for k, v in p.items()]))\n"
     )
     exe.chmod(0o755)
     monkeypatch.setenv("PATH", f"{d}{os.pathsep}{os.environ['PATH']}")
 
 
-def _bd_shows(log):
+def _bd_calls(log):
     if not log.exists():
         return []
-    rows = [json.loads(x)["argv"] for x in log.read_text().splitlines()]
-    return [r for r in rows if r[0] == "show"]
+    return [json.loads(x)["argv"] for x in log.read_text().splitlines()]
 
 
 def test_metrics_cost_per_change_and_total(workspace):
@@ -288,12 +287,15 @@ def test_metrics_cost_per_change_and_total(workspace):
     assert "Total: 22 runs, agent 3m30s, gate 1m00s, cost $10.00 (20/22 runs with usage)" in out
 
 
-def test_metrics_since(workspace):
+def test_metrics_since(workspace, tmp_path, monkeypatch):
     ws = workspace()
+    log = tmp_path / "bd.log"
+    _parent_bd(tmp_path, monkeypatch, {}, log)
     old, new = "2026-10-10T12:00:00+00:00", "2026-10-19T12:00:00+00:00"
     _write(ws, [_agent(old, 100, ticket="a.1"), _agent(new, 7, ticket="b.1"), _agent("junk", 1)])
     rc, out = _metrics(ws, "--since", "2026-10-17")
     assert rc == 0 and "b " in out and "a " not in out and "Total: 1 runs" in out
+    assert _bd_calls(log) == []
     rc, out = _metrics(ws)
     assert "Total: 3 runs" in out
     rc, out = _metrics(ws, "--since", "17.10.2026")
@@ -329,16 +331,21 @@ def test_metrics_parent_lookup_once(workspace, tmp_path, monkeypatch):
     assert [ln for ln in out.splitlines() if ln.startswith("epic-7 ")][0].split()[1] == "3"
     for g in ("bad-1 ", "np-1 ", "-x ", "gone-1 "):
         assert any(ln.startswith(g) for ln in out.splitlines())
-    shows = _bd_shows(log)
-    assert sorted(x[1] for x in shows) == ["bad-1", "np-1", "plain-1"]
+    calls = _bd_calls(log)
+    assert [c[:4] for c in calls] == [["list", "--all", "--limit", "0"]]
+    assert not any(c[0] == "show" for c in calls)
 
 
 def test_metrics_bd_failure_maps_to_self(workspace, tmp_path, monkeypatch):
     ws = workspace()
-    _parent_bd(tmp_path, monkeypatch, {}, tmp_path / "bd.log")
-    _write(ws, [_agent(A1, 1, ticket="plain-1")])
+    log = tmp_path / "bd.log"
+    _parent_bd(tmp_path, monkeypatch, {}, log, fail=True)
+    _write(ws, [_agent(A1, 1, ticket="plain-1"), _agent(A1, 1, ticket="plain-2")])
     rc, out = _metrics(ws)
-    assert rc == 0 and any(ln.startswith("plain-1 ") for ln in out.splitlines())
+    assert rc == 0
+    for g in ("plain-1 ", "plain-2 "):
+        assert any(ln.startswith(g) for ln in out.splitlines())
+    assert len(_bd_calls(log)) == 1
 
 
 def test_metrics_spec_label(workspace):
