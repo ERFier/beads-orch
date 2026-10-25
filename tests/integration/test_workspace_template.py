@@ -52,3 +52,15 @@ def test_plugin_files_build_per_test(workspace):
     ws = workspace(plugin_files=("plug.py",))
     assert "plug.py" in (ws.sys / "orch.toml").read_text()
     assert dict(TEMPLATE_BUILDS) == before
+
+
+@pytest.mark.req("REQ-220")
+def test_req220_e_templates_show_conflict_role_key_and_parse(workspace):
+    import tomllib
+    from importlib import resources
+
+    for name in ("orch.toml", "orch-workspace.toml"):
+        text = resources.files("beads_orch").joinpath(f"templates/{name}").read_text("utf-8")
+        assert '# integration_conflict_role = ""' in text
+    ws = workspace()
+    assert tomllib.loads((ws.sys / "orch.toml").read_text(encoding="utf-8"))["repos"]

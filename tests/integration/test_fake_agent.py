@@ -320,3 +320,105 @@ def test_ranker_result_file_is_written_verbatim(tmp_path):
     r, result = run_ranker(tmp_path, FAKE_RANK_RESULT=str(src))
     assert r.returncode == 0, r.stderr
     assert json.loads(result.read_text(encoding="utf-8")) == given
+
+
+RESOLVER = "You are the **merge resolver** for ticket t-1 in repo db.\n"
+
+
+def _git(cwd: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@x", *args],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        check=check,
+    )
+
+
+def _conflicted_merge(repo: Path) -> None:
+    """A repo whose merge of `side` into the current branch stops on a.txt (b.txt merges cleanly)."""
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    (repo / "a.txt").write_text("one\n", encoding="utf-8")
+    (repo / "b.txt").write_text("b\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "base")
+    _git(repo, "checkout", "-q", "-b", "side")
+    (repo / "a.txt").write_text("side\n", encoding="utf-8")
+    _git(repo, "commit", "-q", "-am", "side")
+    _git(repo, "checkout", "-q", "main")
+    (repo / "a.txt").write_text("main\n", encoding="utf-8")
+    _git(repo, "commit", "-q", "-am", "main")
+    assert _git(repo, "merge", "side", check=False).returncode != 0
+
+
+def run_resolver(tmp_path: Path, **extra: str) -> tuple[Path, Path, Path]:
+    """Run the fake resolver in a conflicted merge; return (repo, result file, ask-call log)."""
+    repo = tmp_path / "repo"
+    _conflicted_merge(repo)
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    calls = tmp_path / "calls"
+    stub = bindir / "orch-agent"
+    stub.write_text(f'#!/bin/sh\necho "$@" >> {calls}\ncat >> {calls}\n', encoding="utf-8")
+    stub.chmod(0o755)
+    result = tmp_path / ".orch-result.json"
+    env = {
+        **os.environ,
+        "ORCH_TICKET": "t-1",
+        "ORCH_DB": "db",
+        "PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}",
+    }
+    env.pop("ORCH_RESULT_FILE", None)
+    env.pop("FAKE_RESOLVER", None)
+    env.update(extra)
+    prompt = (
+        RESOLVER
+        + f"FAKE_RESULT_DIRECT\nwith your file-writing tool directly to `{result}` instead\n"
+    )
+    r = subprocess.run(
+        [sys.executable, FAKE, "-p", prompt],
+        env=env,
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert r.returncode == 0, r.stderr
+    return repo, result, calls
+
+
+def _unmerged(repo: Path) -> list[str]:
+    return _git(repo, "diff", "--name-only", "--diff-filter=U").stdout.split()
+
+
+def test_resolver_union_keeps_both_sides_without_markers_and_stages(tmp_path):
+    repo, result, _ = run_resolver(tmp_path)
+    text = (repo / "a.txt").read_text(encoding="utf-8")
+    assert "main\n" in text and "side\n" in text and "<<<<<<<" not in text and ">>>>>>>" not in text
+    assert _unmerged(repo) == []
+    assert (repo / ".git" / "MERGE_HEAD").exists()  # never commits, never aborts
+    assert json.loads(result.read_text(encoding="utf-8"))["status"] == "done"
+
+
+def test_resolver_leave_changes_nothing_and_reports_done(tmp_path):
+    repo, result, _ = run_resolver(tmp_path, FAKE_RESOLVER="leave")
+    assert _unmerged(repo) == ["a.txt"]
+    assert "<<<<<<<" in (repo / "a.txt").read_text(encoding="utf-8")
+    assert json.loads(result.read_text(encoding="utf-8"))["status"] == "done"
+
+
+def test_resolver_ask_files_one_human_question_and_stops(tmp_path):
+    repo, result, calls = run_resolver(tmp_path, FAKE_RESOLVER="ask")
+    text = calls.read_text(encoding="utf-8")
+    assert text.startswith("ask --blocks t-1 --answerer human\n")
+    assert text.count("ask --blocks") == 1
+    assert not result.exists()
+    assert _unmerged(repo) == ["a.txt"]
+
+
+def test_resolver_extra_appends_one_line_to_the_named_file(tmp_path):
+    repo, result, _ = run_resolver(tmp_path, FAKE_RESOLVER="extra", FAKE_RESOLVER_EXTRA="b.txt")
+    assert (repo / "b.txt").read_text(encoding="utf-8") == "b\nextra line by the resolver\n"
+    assert _unmerged(repo) == []
+    assert json.loads(result.read_text(encoding="utf-8"))["status"] == "done"

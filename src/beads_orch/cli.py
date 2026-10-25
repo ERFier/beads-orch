@@ -536,7 +536,11 @@ def _changes_lines(s: dict, open_by_db: dict[str, list[dict]] | None = None) -> 
         human = epic_issue is not None and has_label(db, epic_issue, "needs-human")
         ready = epic_issue is not None and has_label(db, epic_issue, "ready-to-merge")
         if rec.get("conflict"):
-            parts.append(f"held — base conflict in {paths_text(rec['conflict'])}")
+            text = f"held — base conflict in {paths_text(rec['conflict'])}"
+            ct = rec.get("conflict_ticket")
+            if isinstance(ct, str) and ct:
+                text += f"; resolving in {one_line(ct, 80)}"
+            parts.append(text)
         elif rec.get("blocked"):
             parts.append(f"held — {rec['blocked']}")
         elif rec.get("change_merge") == "pending":

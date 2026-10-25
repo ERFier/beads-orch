@@ -64,3 +64,31 @@ def test_req210_review_prompt_is_the_same_in_every_round(make_review_prompt, nam
     assert "## Earlier failed attempts" not in later
     assert "passed on rerun after a failure on abc1234" in later
     assert "# Ticket x-1: Fix the parser" in later
+
+
+def test_req226_merge_resolution_section_is_appended_and_equal_in_every_round(
+    make_review_prompt, monkeypatch
+):
+    section = "## Merge resolution\n\nConflicted: a.py\nBeyond the conflict: none\n"
+    plain = make_review_prompt("reviewer.md", {})
+    monkeypatch.setattr(kinds, "ticket_context", lambda *a: "CTX")
+    with_none = make_review_prompt("reviewer.md", {})
+
+    def build(state):
+        return kinds.review_prompt(
+            {"prompt": "reviewer.md"},
+            "csaf-toolkit",
+            (),
+            "x-1",
+            {"id": "x-1"},
+            state,
+            rid="x-1.r",
+            branch="b",
+            base="develop",
+            path=".",
+            merge_resolution=section,
+        )
+
+    assert build({}) == build({"findings": "- x", "review_rounds": 2, "attempts": 3})
+    assert build({}).endswith("CTX\n\n" + section)
+    assert with_none.endswith("CTX") and "## Merge resolution" not in plain

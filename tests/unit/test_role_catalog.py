@@ -10,6 +10,7 @@ from beads_orch.config import (
     DEFAULT_DESCRIPTIONS,
     _check_role_keys,
     catalog_roles,
+    conflict_roles,
     propose_roles,
     role_description,
 )
@@ -445,3 +446,14 @@ def test_req162_g_reload_adding_a_tool_shows_at_next_render(cfg, monkeypatch, tm
     with pytest.raises(Exception):  # noqa: B017, PT011
         cfg.load(tmp_path / "orch.toml")
     assert agents.render({"prompt": "y.md"}, "r", TICKET="r-1") == second
+
+
+@pytest.mark.req("REQ-162")
+def test_req162_h_merge_resolver_left_out(cfg, monkeypatch):
+    _programs(monkeypatch, {"claude", "qwen"})
+    cfg.roles["gone"]["review_role"] = "impl-simple"
+    assert "`role:gone`" in agents.role_catalog("r")
+    cfg.repos["r"]["integration_conflict_role"] = "gone"
+    assert "`role:gone`" not in agents.role_catalog("r")
+    assert conflict_roles(cfg) == frozenset({"gone"})
+    assert conflict_roles(_cfg({})) == frozenset()
