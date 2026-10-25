@@ -270,3 +270,55 @@ def test_req220_d_reload_keeps_previous_config(tmp_path, capsys):
     cfg.reload_if_changed()
     assert cfg.repos["sys"]["integration_conflict_role"] == "resolve"
     assert "config reload failed" in capsys.readouterr().out
+
+
+_TRIAGE_WORK = "[roles.w]\nkind = 'work'\nquestion_triage = {value}\n"
+_TRIAGE_ANSWER = "[roles.answer-opus]\nkind = 'answer'\n"
+
+
+@pytest.mark.parametrize(
+    ("roles", "expected"),
+    [
+        pytest.param("[roles.w]\nkind = 'work'\n", None, id="no-key"),
+        pytest.param(_TRIAGE_WORK.format(value="''"), "", id="empty-is-off"),
+        pytest.param(
+            _TRIAGE_ANSWER + _TRIAGE_WORK.format(value="'answer-opus'"), "answer-opus", id="valid"
+        ),
+    ],
+)
+def test_req212_question_triage_loads(tmp_path, roles, expected):
+    cfg = load(tmp_path, roles=roles)
+    assert cfg.roles["w"]["kind"] == "work"
+    assert cfg.roles["w"].get("question_triage") == expected
+
+
+@pytest.mark.parametrize(
+    ("roles", "named"),
+    [
+        pytest.param(
+            "[roles.rv]\nkind = 'review'\n" + _TRIAGE_WORK.format(value="'rv'"),
+            "w",
+            id="wrong-kind",
+        ),
+        pytest.param(
+            _TRIAGE_ANSWER + "[roles.rv]\nkind = 'review'\nquestion_triage = 'answer-opus'\n",
+            "rv",
+            id="key-on-review-role",
+        ),
+        pytest.param(
+            "[roles.rv]\nkind = 'review'\nquestion_triage = ''\n", "rv", id="empty-on-review-role"
+        ),
+        pytest.param(_TRIAGE_WORK.format(value="'nope'"), "w", id="unknown-role"),
+        pytest.param(
+            "[roles.answer-opus]\nkind = 'answer'\nlevel = 'system'\n"
+            + _TRIAGE_WORK.format(value="'answer-opus'"),
+            "w",
+            id="other-level",
+        ),
+        pytest.param(_TRIAGE_WORK.format(value="3"), "w", id="non-string"),
+    ],
+)
+def test_req212_question_triage_rejected(tmp_path, roles, named):
+    with pytest.raises(ConfigError) as e:
+        load(tmp_path, roles=roles)
+    assert f"[roles.{named}] question_triage" in str(e.value)

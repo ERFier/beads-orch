@@ -80,6 +80,7 @@ from .state import (
     clean_reason,
     dispatch_pause,
     load_state,
+    log,
     pause_end,
     pause_entries,
     q_all,
@@ -89,6 +90,7 @@ from .state import (
     q_save,
     questions_since_replan,
     record_answer,
+    reusable_answer,
     save_state,
 )
 from .util import git
@@ -233,6 +235,27 @@ def _defer_notification(db, tid, blocked) -> bool:
     return questions_since_replan(db, tid, st) + 1 >= QUESTION_ROUTE_AT
 
 
+def _reuse_answer(q, earlier, blocked):
+    """Answer a literal repeat from the earlier answer and tell the agent to continue."""
+    q["reused_from"] = earlier["id"]
+    q["id"] = bd_create(
+        q["db"],
+        f"Question: {q['question'][:60]}",
+        q_format({**q, "id": "new"}),
+        ["question"],
+        blocked.get("priority", 2),
+        root_of(q["blocks"]),
+    )
+    q_save(q)
+    record_answer(q, f"same as {earlier['id']}: {earlier['answer']}", by="orch")
+    log(f"{q['id']}: repeats {earlier['id']} on {q['blocks']}, answered from it")
+    text = one_line(" ".join(str(earlier["answer"]).split()), 500)
+    print(
+        f"Question {q['id']} repeats {earlier['id']}, already answered: {text}. "
+        "Continue with this answer; do not ask it again."
+    )
+
+
 def cmd_ask(a):
     db = agent_db(a)
     blocked = issue(db, a.blocks)
@@ -246,14 +269,23 @@ def cmd_ask(a):
         "options": {k.strip().upper(): v.strip() for k, v in options.items()},
         "suggest": a.suggest,
         "answerer": a.answerer,
+        "asked_for": a.answerer,
         "asked_at": time.strftime("%Y-%m-%d %H:%M"),
         "answer": None,
         "mirror": None,
     }
-    same = ("db", "blocks", "question", "context", "options", "suggest", "answerer")
+    same = ("db", "blocks", "question", "context", "options", "suggest")
     for old in q_open_for(db, a.blocks):
-        if all(old.get(k) == q[k] for k in same):
+        if all(old.get(k) == q[k] for k in same) and (
+            old.get("asked_for", old["answerer"]) == a.answerer
+        ):
             print(f"Question {old['id']} created. Stop working now.")  # idempotent replay
+            return
+    triage = C.roles.get(role_of(blocked) or "", {}).get("question_triage") or None
+    if triage:
+        earlier = reusable_answer(db, a.blocks, a.question)
+        if earlier:
+            _reuse_answer(q, earlier, blocked)
             return
     answerer = "opus" if a.answerer == "system" and db == C.system else a.answerer
     lbl = {
@@ -261,6 +293,12 @@ def cmd_ask(a):
         "human": "answer:human",
         "system": "answer:system",
     }[answerer]
+    deferred = answerer == "human" and _defer_notification(db, a.blocks, blocked)
+    if triage and answerer == "human":
+        q["triage_role"] = triage
+        if not deferred:  # triage instead of the human (Decision 3)
+            lbl = f"role:{triage}"
+            q["answerer"] = answerer = "opus"
     desc = q_format({**q, "id": "new"})
     q["id"] = bd_create(
         db,
@@ -280,9 +318,11 @@ def cmd_ask(a):
             blocked.get("priority", 2),
         )
         q["mirror"] = {"db": C.system, "id": mid}
-    if answerer == "human" and _defer_notification(db, a.blocks, blocked):
+    if deferred:
         q["notify_deferred"] = True
     q_save(q)
+    if q.get("triage_role") and answerer == "opus":
+        log(f"{q['id']}: question for the human on {a.blocks} triaged to {q['triage_role']}")
     if answerer == "human" and not q.get("notify_deferred"):
         notify(q_format(q), "New question for you")
     print(f"Question {q['id']} created. Stop working now.")
@@ -308,7 +348,50 @@ def cmd_backlog(a):
     print(nid)
 
 
+def _triaged_answered(questions: list[dict]) -> list[dict]:
+    """Answered questions that triage or reuse answered without the human, newest first."""
+    qs = [
+        q
+        for q in questions
+        if q.get("answer")
+        and (q.get("triage_role") or q.get("reused_from"))
+        and q.get("answered_by") != "human"
+    ]
+    return sorted(
+        qs,
+        key=lambda q: (str(q.get("answered_at") or ""), str(q.get("asked_at") or "")),
+        reverse=True,
+    )
+
+
+def _triaged_text(q: dict) -> str:
+    """q_format of a question with every free-text field cleaned, plus its answer line."""
+    c = dict(q)
+    for k in ("id", "db", "blocks", "triage_role"):
+        c[k] = one_line(q.get(k), 80)
+    for k, n in (("question", 500), ("context", 500), ("suggest", 500), ("opus_note", 500)):
+        c[k] = one_line(q.get(k), n)
+    opts = q.get("options")
+    c["options"] = (
+        {one_line(k, 16): one_line(v, 200) for k, v in opts.items()}
+        if isinstance(opts, dict)
+        else {}
+    )
+    if isinstance(q.get("mirror"), dict):
+        c["mirror"] = {"id": one_line(q["mirror"].get("id"), 80)}
+    return (
+        f"{q_format(c)}\n  Answer ({one_line(q.get('answered_by'), 64)}, "
+        f"{one_line(q.get('answered_at'), 32)}): {one_line(q.get('answer'), 500)}"
+    )
+
+
 def cmd_questions(a):
+    if a.triaged:
+        print(
+            "\n\n".join(_triaged_text(q) for q in _triaged_answered(q_all()))
+            or "No triaged questions."
+        )
+        return
     qs = [q for q in q_all() if not q.get("answer") and (a.all or q.get("answerer") == "human")]
     print("\n\n".join(q_format(q) for q in qs) or "No open questions.")
 
@@ -508,7 +591,8 @@ def _inflight_lines(db: str, items: list[dict], s: dict, questions: list[dict]) 
             if ap:
                 lines.append(f"     {one_line(x['id'], 80)}: {_approved_text(ap)}")
     asks = [
-        f"     {one_line(q['blocks'], 80)}: {q['id']} ({q.get('answerer', '?')}) "
+        f"     {one_line(q['blocks'], 80)}: {q['id']} ({q.get('answerer', '?')}"
+        f"{', asked for human' if q.get('triage_role') and q.get('answerer') != 'human' else ''}) "
         f"{one_line(q.get('question'), 80)}"
         for q in questions
         if q.get("db") == db and q.get("blocks") and not q.get("answer")
@@ -623,6 +707,19 @@ def cmd_status(a):
                 print(f"     {x['id']}: {one_line(x.get('title', ''), 80)}")
         for line in _inflight_lines(db, items, s, questions):
             print(line)
+        open_ids = {x["id"] for x in items}
+        done = [
+            f"     {one_line(q['blocks'], 80)}: {one_line(q.get('id'), 80)} "
+            f"({one_line(q.get('answered_by'), 64)}"
+            + (f", repeats {one_line(q['reused_from'], 80)}" if q.get("reused_from") else "")
+            + f") {one_line(q.get('question'), 80)} → {one_line(q.get('answer'), 120)}"
+            for q in _triaged_answered(questions)
+            if q.get("db") == db and isinstance(q.get("blocks"), str) and q["blocks"] in open_ids
+        ]
+        if done:
+            print("   Answered without you:")
+            for line in done:
+                print(line)
     for line in _pipeline_lines(s, now, read_ready(), open_by_db):
         print(line)
     open_h = [q for q in questions if not q.get("answer") and q.get("answerer") == "human"]
@@ -1861,6 +1958,11 @@ def build_parser():
 
     x = sub.add_parser("questions", help="list open questions for a human")
     x.add_argument("--all", action="store_true", help="include questions for opus and system")
+    x.add_argument(
+        "--triaged",
+        action="store_true",
+        help="list questions answered without you (triaged or repeated), newest first",
+    )
     x.set_defaults(f=cmd_questions)
 
     x = sub.add_parser("answer", help="answer an open question")

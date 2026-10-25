@@ -214,6 +214,7 @@ class Config:
         _check_test_budget(self.repos)
         _check_summary_role(self.roles)
         _check_rank_roles(self.roles)
+        _check_question_triage(self.roles)
         self.notify = data.get("notify", {})
         try:
             secrets.check_tables(data)
@@ -433,6 +434,35 @@ def _check_rank_roles(roles: dict) -> None:
         if isinstance(rc, dict) and rc.get("kind") == "rank":
             if "tool" not in rc and "tools" not in rc:
                 raise ConfigError(f'orch.toml: [roles.{name}] kind "rank" needs tool or tools')
+
+
+def _check_question_triage(roles: dict) -> None:
+    """`question_triage` names an answer role of the same level, on work roles only (ADR-0037)."""
+    for name, rc in roles.items():
+        if not isinstance(rc, dict) or "question_triage" not in rc:
+            continue
+        where = f"orch.toml: [roles.{name}] question_triage"
+        value = rc["question_triage"]
+        if rc.get("kind") != "work":
+            raise ConfigError(
+                f'{where} is only allowed on kind "work", got kind {rc.get("kind")!r}'
+            )
+        if value == "":
+            continue
+        if not isinstance(value, str):
+            raise ConfigError(f"{where} must be a string naming a role, got {value!r}")
+        target = roles.get(value)
+        if not isinstance(target, dict):
+            raise ConfigError(f"{where} names {value!r}, which is not a role")
+        if target.get("kind") != "answer":
+            raise ConfigError(
+                f'{where} names role {value!r} of kind {target.get("kind")!r}, not kind "answer"'
+            )
+        if target.get("level", "repo") != rc.get("level", "repo"):
+            raise ConfigError(
+                f"{where} names role {value!r} of level {target.get('level', 'repo')!r}, "
+                f"but roles.{name} has level {rc.get('level', 'repo')!r}"
+            )
 
 
 def _check_placeholders(where: str, key: str, template: str, allowed: tuple[str, ...]) -> None:

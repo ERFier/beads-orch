@@ -193,6 +193,7 @@ prompt = "worker.md"
 notes = "implementer"
 review_role = "review"
 escalate_to = "impl-complex"
+# question_triage = "answer-opus"   # answer human questions with this role first (ADR-0037)
 
 [roles.impl-codex]
 level = "repo"
@@ -203,6 +204,7 @@ prompt = "worker.md"
 notes = "implementer"
 review_role = "review"
 escalate_to = "impl-complex"
+# question_triage = "answer-opus"   # answer human questions with this role first (ADR-0037)
 
 [roles.impl-complex]
 level = "repo"
@@ -214,6 +216,7 @@ prompt = "worker.md"
 notes = "implementer"
 review_role = "review-opus"
 escalate_to = "replan"
+# question_triage = "answer-opus"   # answer human questions with this role first (ADR-0037)
 
 [roles.test]
 level = "repo"
