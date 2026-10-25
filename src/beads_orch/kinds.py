@@ -801,7 +801,13 @@ def _file_new_threats(db, rid, tid, impl, res):
 def process_answer(db, i, role, rc, s):
     q = q_by_ticket(db, i["id"])
     if not q:
-        return needs_human(db, i["id"], "question file missing")
+        return needs_human(
+            db,
+            i["id"],
+            "question file missing (the ask was cut off before it was recorded); "
+            "read the question in this ticket, answer it in the ticket it blocks "
+            "and close this one",
+        )
     tool = _select_tool(s, db, i["id"], role, rc)
     if tool is None:
         return

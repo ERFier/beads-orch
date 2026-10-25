@@ -309,6 +309,9 @@ def cmd_ask(a):
         blocked.get("priority", 2),
         root_of(a.blocks),
     )
+    if deferred:
+        q["notify_deferred"] = True
+    q_save(q)  # answerable from here on, even if the later steps are cut off
     dep_add(db, a.blocks, q["id"])
     if answerer == "system":
         mid = bd_create(
@@ -319,9 +322,7 @@ def cmd_ask(a):
             blocked.get("priority", 2),
         )
         q["mirror"] = {"db": C.system, "id": mid}
-    if deferred:
-        q["notify_deferred"] = True
-    q_save(q)
+        q_save(q)
     if q.get("triage_role") and answerer == "opus":
         log(f"{q['id']}: question for the human on {a.blocks} triaged to {q['triage_role']}")
     if answerer == "human" and not q.get("notify_deferred"):
@@ -400,7 +401,10 @@ def cmd_questions(a):
 def cmd_answer(a):
     q = q_by_any_id(a.qid)
     if not q:
-        sys.exit(f"No question {a.qid}.")
+        sys.exit(
+            f"No question {a.qid}. If it is a question ticket without a question file "
+            "(an ask cut off early), answer in the ticket it blocks and close the question ticket."
+        )
     if q.get("answer"):
         sys.exit(f"{a.qid} is already answered: {q['answer']}")
     record_answer(q, a.answer, "human", note=a.note, general=a.general)

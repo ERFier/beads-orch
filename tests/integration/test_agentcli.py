@@ -457,3 +457,18 @@ def test_replayed_ask_files_question_once(workspace, tmp_path, monkeypatch):
     other = dict(obj, suggest="B")
     run_agentcli(tmp_path, *args, data=json.dumps(other).encode(), config=config)
     assert len(creates(log)) == 2
+
+
+def test_ask_cut_off_at_dep_add_leaves_an_answerable_question(workspace, tmp_path, monkeypatch):
+    ws = workspace()
+    tid = ws.bd("csaf-toolkit", "create", "Worker task")["id"]
+    config, log, qdir = stdin_env(ws, tmp_path, monkeypatch)
+    monkeypatch.setenv("FAKE_BD_FAIL", "dep add")
+    args = ("ask", "--blocks", tid, "--question", "Which one?", "--answerer", "human")
+    r = run_agentcli(tmp_path, *args, config=config)
+    assert r.returncode != 0
+    files = list(qdir.glob("*.json"))
+    assert len(files) == 1
+    q = json.loads(files[0].read_text(encoding="utf-8"))
+    assert q["blocks"] == tid and not q["answer"]
+    assert q["id"] in ws.issues("csaf-toolkit")
