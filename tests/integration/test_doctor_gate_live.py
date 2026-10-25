@@ -152,6 +152,16 @@ def test_req121_b_unparsable_commands_run_nothing(app, tmp_path):
     assert not marker.exists()
 
 
+def test_req121_e_unparsable_attempt_check_runs_nothing(app, tmp_path):
+    for key in ("test_command", "integration_test_command", "attempt_test_command", "gate_rerun"):
+        C.repos["app"].pop(key, None)
+    marker = tmp_path / "m"
+    (line,) = _gate(attempt_check_command=f"FOO=1 $(touch {marker}) x")
+    assert line.status == "warn"
+    assert "cannot take the first program of attempt_check_command" in line.message
+    assert not marker.exists()
+
+
 def test_req121_c_gate_cwd_is_a_removed_temp_dir(app, tmp_path):
     out = tmp_path / "pwd"
     before = git("status", "--porcelain", cwd=app).stdout

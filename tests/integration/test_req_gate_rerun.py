@@ -277,3 +277,29 @@ def test_req49_h_command_failure_after_passing_check_reruns_once(repo, cfg, tmp_
     assert (ok, kind) == (True, "code")
     assert len(calls) == 2
     assert calls[1][0][1:] == ["-lc", "true"]
+
+
+@POSIX
+def test_req237_c_merge_gate_writing_check_is_an_ordinary_failure_with_one_rerun(
+    repo, cfg, monkeypatch
+):
+    cfg["gate_setup"] = "true"
+    cfg["gate_rerun"] = "true"
+    cfg["test_command"] = 'printf check > "$ORCH_GATE_STATUS"; exit 1'
+    calls = _popen_spy(monkeypatch)
+    ok, why, kind = gitops.run_gate("db", {"id": "t-1"}, str(repo), merge=True)
+    assert (ok, kind) == (True, "code") and why == ""
+    assert len(calls) == 2
+
+
+@POSIX
+def test_req237_e_test_line_writing_check_and_failing_is_a_check_failure(repo, cfg, monkeypatch):
+    cfg["attempt_check_command"] = "true"
+    calls = _popen_spy(monkeypatch)
+    st: dict = {}
+    ok, why, kind = gitops.run_gate(
+        "db", _issue('printf check > "$ORCH_GATE_STATUS"; exit 1'), str(repo), st=st
+    )
+    assert (ok, kind) == (False, "code") and why.startswith("Attempt check failed (")
+    assert len(calls) == 1
+    assert "gate_ok" not in st
