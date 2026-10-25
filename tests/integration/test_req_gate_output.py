@@ -234,15 +234,6 @@ def test_req236_check_runs_before_a_test_line_after_setup(repo, cfg, tmp_path, m
 
 
 @POSIX
-def test_req236_failing_check_stops_the_attempt_command(repo, cfg, tmp_path):
-    marker = tmp_path / "ran"
-    cfg["attempt_check_command"] = "false"
-    ok, _, kind = gitops.run_gate("db", _issue(f"touch {marker}"), str(repo))
-    assert (ok, kind) == (False, "code")
-    assert not marker.exists()
-
-
-@POSIX
 def test_req237_lint_failure_is_named(repo, cfg):
     check = "printf 'Would reformat: src/a.py\\n'; false"
     cfg["attempt_check_command"] = check
@@ -270,6 +261,7 @@ def _gate_with_check(repo, cfg, check, command):
 
 @POSIX
 def test_req26_g_failed_check_runs_no_command(repo, cfg, tmp_path):
+    # also REQ-236's failing-check scenario: the attempt command never runs
     marker = tmp_path / "marker"
     ok, why, kind = _gate_with_check(repo, cfg, "false", f"touch {marker}")
     assert (ok, kind) == (False, "code") and why.startswith("Attempt check failed (")
