@@ -74,6 +74,7 @@ from .gitops import (
     paths_text,
 )
 from .hooks import load_plugins
+from .kinds import complete_ask
 from .notify import notify
 from .state import (
     QUESTION_ROUTE_AT,
@@ -280,6 +281,7 @@ def cmd_ask(a):
         if all(old.get(k) == q[k] for k in same) and (
             old.get("asked_for", old["answerer"]) == a.answerer
         ):
+            complete_ask(old, blocked)  # a replay finishes a cut-off ask
             print(f"Question {old['id']} created. Stop working now.")  # idempotent replay
             return
     triage = C.roles.get(role_of(blocked) or "", {}).get("question_triage") or None
@@ -309,24 +311,16 @@ def cmd_ask(a):
         blocked.get("priority", 2),
         root_of(a.blocks),
     )
-    if deferred:
+    if answerer == "human":  # released by the loop if the ask is cut off before the notify
         q["notify_deferred"] = True
     q_save(q)  # answerable from here on, even if the later steps are cut off
-    dep_add(db, a.blocks, q["id"])
-    if answerer == "system":
-        mid = bd_create(
-            C.system,
-            f"Question from {db}: {a.question[:50]}",
-            desc,
-            ["question", "role:answer-system"],
-            blocked.get("priority", 2),
-        )
-        q["mirror"] = {"db": C.system, "id": mid}
-        q_save(q)
+    complete_ask(q, blocked)
     if q.get("triage_role") and answerer == "opus":
         log(f"{q['id']}: question for the human on {a.blocks} triaged to {q['triage_role']}")
-    if answerer == "human" and not q.get("notify_deferred"):
+    if answerer == "human" and not deferred:
         notify(q_format(q), "New question for you")
+        q["notify_deferred"] = False
+        q_save(q)
     print(f"Question {q['id']} created. Stop working now.")
 
 
