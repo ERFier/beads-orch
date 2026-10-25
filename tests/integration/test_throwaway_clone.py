@@ -261,7 +261,7 @@ def test_command_delegates_setup_path_timeout_and_measures_duration(clone_env, m
 
     def once(*args):
         calls.append(args)
-        return 3, "captured output", True
+        return 3, "captured output", True, False
 
     clock = iter([10.0, 12.5])
     monkeypatch.setattr(gitops, "_gate_once", once)

@@ -42,6 +42,12 @@ def test_req46_b_split_point_and_shell_arity_matter(cfg, monkeypatch):
     assert gitops.gate_fingerprint("", "x") != two
 
 
+def test_req46_d_check_part_of_the_command_changes_the_fingerprint(cfg):
+    assert gitops.gate_fingerprint("s", "ruff check . && c") != gitops.gate_fingerprint(
+        "s", "ruff format --check . && c"
+    )
+
+
 # ------------------------------------------------------------------ flow helpers
 
 
