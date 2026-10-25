@@ -200,39 +200,48 @@ _TRIAGE_ANSWER = "[roles.answer-opus]\nkind = 'answer'\n"
 
 
 @pytest.mark.parametrize(
-    "roles",
+    ("roles", "expected"),
     [
-        pytest.param("[roles.w]\nkind = 'work'\n", id="no-key"),
-        pytest.param(_TRIAGE_WORK.format(value="''"), id="empty-is-off"),
-        pytest.param(_TRIAGE_ANSWER + _TRIAGE_WORK.format(value="'answer-opus'"), id="valid"),
+        pytest.param("[roles.w]\nkind = 'work'\n", None, id="no-key"),
+        pytest.param(_TRIAGE_WORK.format(value="''"), "", id="empty-is-off"),
+        pytest.param(
+            _TRIAGE_ANSWER + _TRIAGE_WORK.format(value="'answer-opus'"), "answer-opus", id="valid"
+        ),
     ],
 )
-def test_req212_question_triage_loads(tmp_path, roles):
+def test_req212_question_triage_loads(tmp_path, roles, expected):
     cfg = load(tmp_path, roles=roles)
     assert cfg.roles["w"]["kind"] == "work"
+    assert cfg.roles["w"].get("question_triage") == expected
 
 
 @pytest.mark.parametrize(
-    "roles",
+    ("roles", "named"),
     [
         pytest.param(
-            "[roles.rv]\nkind = 'review'\n" + _TRIAGE_WORK.format(value="'rv'"), id="wrong-kind"
+            "[roles.rv]\nkind = 'review'\n" + _TRIAGE_WORK.format(value="'rv'"),
+            "w",
+            id="wrong-kind",
         ),
         pytest.param(
             _TRIAGE_ANSWER + "[roles.rv]\nkind = 'review'\nquestion_triage = 'answer-opus'\n",
+            "rv",
             id="key-on-review-role",
         ),
-        pytest.param(_TRIAGE_WORK.format(value="'nope'"), id="unknown-role"),
+        pytest.param(
+            "[roles.rv]\nkind = 'review'\nquestion_triage = ''\n", "rv", id="empty-on-review-role"
+        ),
+        pytest.param(_TRIAGE_WORK.format(value="'nope'"), "w", id="unknown-role"),
         pytest.param(
             "[roles.answer-opus]\nkind = 'answer'\nlevel = 'system'\n"
             + _TRIAGE_WORK.format(value="'answer-opus'"),
+            "w",
             id="other-level",
         ),
-        pytest.param(_TRIAGE_WORK.format(value="3"), id="non-string"),
+        pytest.param(_TRIAGE_WORK.format(value="3"), "w", id="non-string"),
     ],
 )
-def test_req212_question_triage_rejected(tmp_path, roles):
+def test_req212_question_triage_rejected(tmp_path, roles, named):
     with pytest.raises(ConfigError) as e:
         load(tmp_path, roles=roles)
-    assert "question_triage" in str(e.value)
-    assert ("roles.w]" in str(e.value)) or ("roles.rv]" in str(e.value))
+    assert f"[roles.{named}] question_triage" in str(e.value)
