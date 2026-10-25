@@ -193,3 +193,46 @@ def test_req161_c_cross_family_string_gives_type_message(tmp_path):
 @pytest.mark.req("REQ-161")
 def test_req161_c_empty_coauthor_loads(tmp_path):
     assert load(tmp_path, tools="[tools.t1]\ncoauthor = ''\n").tools["t1"]["coauthor"] == ""
+
+
+_TRIAGE_WORK = "[roles.w]\nkind = 'work'\nquestion_triage = {value}\n"
+_TRIAGE_ANSWER = "[roles.answer-opus]\nkind = 'answer'\n"
+
+
+@pytest.mark.parametrize(
+    "roles",
+    [
+        pytest.param("[roles.w]\nkind = 'work'\n", id="no-key"),
+        pytest.param(_TRIAGE_WORK.format(value="''"), id="empty-is-off"),
+        pytest.param(_TRIAGE_ANSWER + _TRIAGE_WORK.format(value="'answer-opus'"), id="valid"),
+    ],
+)
+def test_req212_question_triage_loads(tmp_path, roles):
+    cfg = load(tmp_path, roles=roles)
+    assert cfg.roles["w"]["kind"] == "work"
+
+
+@pytest.mark.parametrize(
+    "roles",
+    [
+        pytest.param(
+            "[roles.rv]\nkind = 'review'\n" + _TRIAGE_WORK.format(value="'rv'"), id="wrong-kind"
+        ),
+        pytest.param(
+            _TRIAGE_ANSWER + "[roles.rv]\nkind = 'review'\nquestion_triage = 'answer-opus'\n",
+            id="key-on-review-role",
+        ),
+        pytest.param(_TRIAGE_WORK.format(value="'nope'"), id="unknown-role"),
+        pytest.param(
+            "[roles.answer-opus]\nkind = 'answer'\nlevel = 'system'\n"
+            + _TRIAGE_WORK.format(value="'answer-opus'"),
+            id="other-level",
+        ),
+        pytest.param(_TRIAGE_WORK.format(value="3"), id="non-string"),
+    ],
+)
+def test_req212_question_triage_rejected(tmp_path, roles):
+    with pytest.raises(ConfigError) as e:
+        load(tmp_path, roles=roles)
+    assert "question_triage" in str(e.value)
+    assert ("roles.w]" in str(e.value)) or ("roles.rv]" in str(e.value))
