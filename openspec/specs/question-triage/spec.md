@@ -56,6 +56,14 @@ When a ticket in a triage role asks a question whose normalised text (Unicode NF
 - **THEN** the new question is closed with an answer by `orch` that names `q1` and contains `A) allow the entry`, its file has `reused_from` `q1`, and no notification is sent
 - **AND** `orch-agent ask` exits 0 and prints the earlier answer and that the agent continues with it, not `Stop working now`
 
+#### Scenario: Reuse is printed once
+- **WHEN** an answer is reused and the earlier answer has several lines
+- **THEN** the earlier answer appears in the output of `orch-agent ask` once, on one line, and the log line of the reuse does not repeat it
+
+#### Scenario: Reuse counts as a question
+- **WHEN** a question reused an earlier answer
+- **THEN** it still counts toward the ticket's questions since its last replan
+
 #### Scenario: Second repeat
 - **WHEN** the same question is asked a third time on `t` after its answer was already reused once
 - **THEN** it is not answered from `q1` and follows the normal path of its answerer
@@ -81,6 +89,10 @@ An `orch-agent ask` replayed with values identical to an open question on the sa
 #### Scenario: Status after a triaged answer
 - **WHEN** ticket `t` is open and its question `q` asked for the human was answered by `architect`
 - **THEN** `orch status` prints a line in the `Answered without you` section of `t`'s repo naming `t`, `q`, `architect`, the question and the answer
+
+#### Scenario: Routed to replan
+- **WHEN** a question with a `triage_role` was answered by `orch` as routed to replan
+- **THEN** it is listed like any other answer the human did not give
 
 #### Scenario: Status while triage runs
 - **WHEN** ticket `t` is blocked by triaged question `q` that is not answered yet

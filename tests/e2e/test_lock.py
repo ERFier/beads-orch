@@ -12,7 +12,12 @@ from pathlib import Path
 
 import pytest
 
-from tests.conftest import PROC_DEADLINE
+from tests.conftest import (
+    ORCH_DEADLINE,
+    ORCH_RUN_DEADLINE,
+    PROC_DEADLINE,
+    run_with_deadline,
+)
 
 # Force the subprocess to use this worktree's source tree, not the editable
 # install that may point to a different worktree.
@@ -27,15 +32,15 @@ def _env_with_src():
     return env
 
 
-def _orch(ws, *args, timeout=30):
-    return subprocess.run(
+def _orch(ws, *args, timeout=None):
+    if timeout is None:
+        timeout = ORCH_RUN_DEADLINE if args[:1] == ("run",) else ORCH_DEADLINE
+    return run_with_deadline(
         [sys.executable, "-m", "beads_orch", *args],
-        cwd=ws.root / "sys",
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        env=_env_with_src(),
         timeout=timeout,
+        what=f"orch {args}",
+        cwd=ws.root / "sys",
+        env=_env_with_src(),
     )
 
 
@@ -248,7 +253,7 @@ def test_killed_holder_next_start_succeeds(workspace):
     proc.kill()
     proc.wait(timeout=PROC_DEADLINE)
 
-    r = _orch(ws, "run", "--once", timeout=30)
+    r = _orch(ws, "run", "--once")
     assert r.returncode == 0
 
 
@@ -267,12 +272,12 @@ def test_leftover_files_never_block(workspace):
 
     # Empty leftover: file exists but is empty and not locked.
     lock_path.write_text("", encoding="utf-8")
-    r = _orch(ws, "run", "--once", timeout=30)
+    r = _orch(ws, "run", "--once")
     assert r.returncode == 0, f"empty leftover blocked start: {r.stdout + r.stderr}"
 
     # Garbled leftover: non-JSON content, not locked.
     lock_path.write_text("not valid json", encoding="utf-8")
-    r = _orch(ws, "run", "--once", timeout=30)
+    r = _orch(ws, "run", "--once")
     assert r.returncode == 0, f"garbled leftover blocked start: {r.stdout + r.stderr}"
 
     # Old-format leftover: valid JSON naming a dead PID, not locked.
@@ -280,7 +285,7 @@ def test_leftover_files_never_block(workspace):
     dummy.wait(timeout=PROC_DEADLINE)
     dead_pid = dummy.pid
     _write_lock(ws, dead_pid, socket.gethostname())
-    r = _orch(ws, "run", "--once", timeout=30)
+    r = _orch(ws, "run", "--once")
     assert r.returncode == 0, f"old-format leftover blocked start: {r.stdout + r.stderr}"
     assert "ended without cleanup" in r.stdout + r.stderr
 
@@ -350,12 +355,12 @@ def test_lock_file_kept_and_lockable_after_exit(workspace):
     lock_path = _lock_path(ws)
 
     assert not lock_path.exists()
-    r = _orch(ws, "run", "--once", timeout=30)
+    r = _orch(ws, "run", "--once")
     assert r.returncode == 0
     assert lock_path.exists(), "lock file must not be deleted on normal exit"
 
     # Lock is free: a second run must also succeed.
-    r2 = _orch(ws, "run", "--once", timeout=30)
+    r2 = _orch(ws, "run", "--once")
     assert r2.returncode == 0
 
 
@@ -364,12 +369,12 @@ def test_lock_clean_exit_no_ended_without_cleanup(workspace):
     ws = workspace()
     lock_path = _lock_path(ws)
 
-    r = _orch(ws, "run", "--once", timeout=30)
+    r = _orch(ws, "run", "--once")
     assert r.returncode == 0
     assert lock_path.exists()
     assert lock_path.read_text(encoding="utf-8") == ""
 
-    r2 = _orch(ws, "run", "--once", timeout=30)
+    r2 = _orch(ws, "run", "--once")
     assert r2.returncode == 0
     assert "ended without cleanup" not in r2.stdout + r2.stderr
 

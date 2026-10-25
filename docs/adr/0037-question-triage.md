@@ -103,7 +103,9 @@ For a ticket in a triage role, `cmd_ask` checks in this order:
 - creates the question ticket with only the label `question` and no dependency;
 - saves the record with `asked_for` and `reused_from`;
 - records `same as <old id>: <old answer>` by `orch` through `record_answer`;
-- logs `<qid>: repeats <old id> on <t>, answered from it`.
+- logs `<qid>: repeats <old id> on <t>, answered from it`. The `answered (orch)` line that `record_answer` logs for a reuse omits the answer text, so the agent, which sees the log on stdout, gets the earlier answer only once, through the printed reuse line (cleaned with `one_line`, one line, cut to 500 characters).
+
+**Counting.** A reused question stays in `question_total`, so it counts toward `questions_since_replan`. A literal repeat is a strong sign that the agent is stuck, which the third-question replan (ADR-0033) is for. `tests/unit/test_question_triage.py::test_req215_reuse_counts_toward_questions_since_replan` pins it.
 
 **Near repeats.** Such questions, like `uaiz.13`, are left to the triage answerer. It sees the ticket's answered questions and is told to reuse a matching answer and name its id.
 
@@ -129,6 +131,7 @@ For a ticket in a triage role, `cmd_ask` checks in this order:
 
 **`orch status`.**
 - It gets, per repo, a section `Answered without you:` with `<t>: <qid> (<answered_by>[, repeats <old>]) <question> → <answer>`. The section lists answered questions with `triage_role` or `reused_from` that the human did not answer, and whose blocked ticket is still open.
+- A question that orch answered as `routed to replan: question <n> on this ticket` and that has `triage_role` stays in the section and in `orch questions --triaged`: the view audits every answer the human did not give, a routing answer included (`test_req217_routed_to_replan_answer_is_listed_as_triaged`).
 - The waiting line of an open triaged question reads `(<answerer>, asked for human)`.
 - `Open questions for you` is unchanged.
 
