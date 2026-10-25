@@ -263,6 +263,7 @@ def run(tickets, monkeypatch):
     g(tickets.repo, "worktree", "add", "-q", "-b", BRANCH, str(wt), "feature/x")
     tickets.failed = []
     tickets.mode = "union"
+    tickets.after = None
     tickets.issue = {"id": "e-1.1", "title": "Merge develop into feature/x"}
 
     def run_agent(db, tool, prompt, cwd, tid, refs, **kw):
@@ -274,6 +275,8 @@ def run(tickets, monkeypatch):
         env = {**os.environ, "ORCH_TICKET": tid, "ORCH_DB": db, "FAKE_RESOLVER": tickets.mode}
         subprocess.run([sys.executable, FAKE, "-p", text], env=env, cwd=cwd, check=True)
         tickets.started = g(cwd, "rev-parse", "-q", "--verify", "MERGE_HEAD")
+        if tickets.after:
+            tickets.after(cwd)
         return True, json.loads(out.read_text(encoding="utf-8")), {"kind": "ok", "tool": "t"}
 
     stubs = {
@@ -310,6 +313,10 @@ def run(tickets, monkeypatch):
 def test_req224_every_attempt_starts_with_the_base_merge_in_progress(run):
     run.go()
     assert run.started == g(run.repo, "rev-parse", "develop")  # MERGE_HEAD is the base tip
+    finding = gitops.tstate(run.state, "db", "e-1.1")["findings"]
+    assert finding.startswith(
+        "A merge of `develop` into your branch is in progress with conflicts in: a.py."
+    )
     assert run.failed == ["stop here"]  # past ensure_base, so the merge was concluded
 
 
@@ -329,12 +336,30 @@ def test_req224_a_union_resolution_is_committed_as_the_base_merge(run):
 
 
 def test_req224_a_base_moving_during_the_run_is_a_send_back(run, monkeypatch):
-    sent = []
+    sent, seen = [], []
     monkeypatch.setattr(kinds, "send_back", lambda db, i, s, why, path: sent.append(why) or True)
-    monkeypatch.setattr(kinds, "ensure_base", lambda *a, **k: ("conflict", ["a.py"]))
+    monkeypatch.setattr(
+        kinds,
+        "ensure_base",
+        lambda db, path, **k: seen.append(k.get("base")) or ("conflict", ["a.py"]),
+    )
     run.go()
+    assert seen == ["develop"]
     assert sent == ["Merging develop into your branch conflicts after your run in: a.py."]
     assert any("merging develop conflicts after the run" in m for m in run.logs)
+
+
+def test_req224_the_merge_subject_needs_the_merge_to_be_in_progress(run):
+    def commit_then_edit(cwd):  # the agent concludes the merge itself, then edits more
+        g(cwd, "-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "--no-edit", "-q")
+        (Path(cwd) / "extra.py").write_text("more\n", encoding="utf-8")
+
+    run.after = commit_then_edit
+    run.go()
+    wt = str(run.wt)
+    assert g(wt, "log", "-1", "--format=%s") == "Continue work on e-1.1"
+    assert len(g(wt, "log", "-1", "--format=%P").split()) == 1
+    assert len(g(wt, "log", "-1", "--format=%P", "HEAD^").split()) == 2
 
 
 # ------------------------------------------------------------------ the merge (REQ-225)
@@ -382,3 +407,9 @@ def test_req225_a_failing_gate_sends_the_ticket_back_and_moves_nothing(merge):
     assert why == "After merging feature/x: red"
     assert g(merge.repo, "rev-parse", "feature/x") == before
     assert merge.record["conflict"] == ["a.py"] and merge.closed == []
+
+
+def test_req225_a_blocked_change_still_holds_the_resolution_merge(merge):
+    merge.record["blocked"] = True
+    assert gitops.do_merge("db", "e-1.1", merge.state)[2] == "change"
+    assert merge.gates == [] and merge.closed == []

@@ -421,7 +421,10 @@ def process_work(db, i, role, rc, s):
         return fail(db, i, role, rc, s, f"base merge not resolved: {paths_text(bad)}")
 
     reason = "Complete tests after defect fix" if role == "test" and st.get("had_defect") else None
-    if merge_base != base and merging:
+    if (
+        merge_base != base
+        and git("rev-parse", "-q", "--verify", "MERGE_HEAD", cwd=path, check=False).returncode == 0
+    ):
         # the concluded base merge, even when it is the branch's first commit
         subject = f"Merge branch '{merge_base}' into {base}"
     else:
