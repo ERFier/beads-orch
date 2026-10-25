@@ -51,8 +51,7 @@ FIRST_LINES = {
     "and batch the open OpenSpec candidates below and propose housekeeping. You change NOTHING.",
     "merge-resolver.md": "You are the **merge resolver** for ticket $TICKET in repo `$REPO`. You "
     "work in your own worktree on branch `$BRANCH`, where a merge of the base branch into `$BASE` "
-    "is in progress; you finish that merge and nothing else, except fixing review findings of "
-    "your own resolution.",
+    "is in progress; you finish that merge and nothing else.",
     "proposer.md": "You are the **change proposer** of $REPO (ticket $TICKET). You write one "
     "OpenSpec change (or Spec Kit feature) for the batch of candidates in the ticket, and "
     "nothing else.",
