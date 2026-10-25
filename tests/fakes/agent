@@ -239,11 +239,21 @@ elif "**merge resolver**" in first:
         for path in unmerged.splitlines():
             with open(path, encoding="utf-8") as fh:
                 lines = fh.read().splitlines(keepends=True)
-            keep = [l for l in lines if not re.match(r"(<{7}|={7}|>{7})(\s|$)", l)]
+            keep, in_base = [], False  # also drop the base part of diff3/zdiff3 conflicts
+            for l in lines:
+                if re.match(r"\|{7}(\s|$)", l):
+                    in_base = True
+                elif re.match(r"={7}(\s|$)", l):
+                    in_base = False
+                elif not in_base and not re.match(r"(<{7}|>{7})(\s|$)", l):
+                    keep.append(l)
             with open(path, "w", encoding="utf-8") as fh:
                 fh.write("".join(keep))
             subprocess.run(["git", "add", "--", path], check=True)
     if mode == "extra":  # one more line in a cleanly merged tracked file
+        if not os.environ.get("FAKE_RESOLVER_EXTRA"):
+            print("fake agent: FAKE_RESOLVER=extra needs FAKE_RESOLVER_EXTRA (a tracked file)", file=sys.stderr)
+            sys.exit(2)
         with open(os.environ["FAKE_RESOLVER_EXTRA"], "a", encoding="utf-8") as fh:
             fh.write("extra line by the resolver\n")
     res({"status": "done", "summary": f"resolver {mode}"})
