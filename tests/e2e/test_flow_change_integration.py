@@ -27,11 +27,20 @@ def _rev(ws, ref):
     return _git(ws, "rev-parse", ref)
 
 
-def _configure(ws, *, integration=True, approval=True, gate="true"):
-    """integration_branches on, and the fake agent wrapped to save each prompt it receives."""
+RESOLVER = '[roles.merge-resolve]\nlevel = "repo"\nkind = "work"\ntool = "fake"\n'
+RESOLVER += 'prompt = "merge-resolver.md"\nreview_role = "review"\n'
+
+
+def _configure(ws, *, integration=True, approval=True, gate="true", resolver=False):
+    """integration_branches on, and the fake agent wrapped to save each prompt it receives.
+    With resolver, a resolver role (reviewed by the fake code reviewer) is the repo's
+    integration_conflict_role."""
     path = ws.sys / "orch.toml"
     text = path.read_text(encoding="utf-8")
     key = "integration_branches = true\n" if integration else ""
+    if resolver:
+        key += 'integration_conflict_role = "merge-resolve"\n'
+        text += "\n" + RESOLVER
     text = text.replace(
         'require_approval = true\ntest_command = "true"\nadr_dir = "docs/adr"',
         f"require_approval = {str(approval).lower()}\n{key}test_command = {json.dumps(gate)}\n"
@@ -238,6 +247,74 @@ def test_conflicting_base_holds_the_change_until_the_human_merges_it(workspace, 
     assert "conflict" not in rec
     assert "needs-human" not in ws.issues(REPO)[rec["epic"]]["labels"]
     assert len([x for x in _states(ws) if x == "closed"]) > 1
+
+
+def _resolution(ws):
+    return _titled(ws, f"Merge develop into {BRANCH}")
+
+
+def _conflict_setup(ws, monkeypatch, mode):
+    monkeypatch.setenv("FAKE_RESOLVER", mode)
+    _configure(ws, resolver=True)
+    _plan(ws)
+    _drive_one_member(ws)
+    _land_on_develop(ws, "1.1.py", "1.2.py", "2.1.py")
+
+
+def test_agent_resolves_a_base_conflict_and_the_held_member_runs(workspace, monkeypatch):
+    ws = workspace()
+    _conflict_setup(ws, monkeypatch, "union")
+    members = _member_states(ws)
+    out = ""
+    for _ in range(12):
+        out += ws.orch("run", "--once")
+        rec = _state(ws)["specs"][KEY]
+        if (
+            _contains_develop(ws)
+            and "conflict" not in rec
+            and (len([x for x in _states(ws) if x == "closed"]) > 1)
+        ):
+            break
+    rec = _state(ws)["specs"][KEY]
+    ((tid, ticket),) = _resolution(ws).items()
+    assert ticket["status"] == "closed" and "role:merge-resolve" in ticket["labels"]
+    assert "base conflict resolved" in out
+    assert _contains_develop(ws)
+    assert "conflict" not in rec
+    assert _git(ws, "show", f"{BRANCH}:1.1.py").count("x") == 1 and "landed" in _git(
+        ws, "show", f"{BRANCH}:1.1.py"
+    )
+    assert (
+        f"Merge branch 'develop' into {BRANCH}"
+        in _git(ws, "log", "--format=%s", BRANCH).splitlines()
+    )
+    assert len([x for x in _states(ws) if x == "closed"]) > len(
+        [x for x in members.values() if x == "closed"]
+    )
+    assert "needs-human" not in ws.issues(REPO)[rec["epic"]]["labels"]
+    assert "needs-human" not in out
+
+
+def test_resolver_out_of_attempts_leaves_the_change_held_without_escalation(workspace, monkeypatch):
+    ws = workspace()
+    _conflict_setup(ws, monkeypatch, "leave")
+    members, branch = _member_states(ws), _rev(ws, BRANCH)
+    for _ in range(8):
+        ws.orch("run", "--once")
+        tickets = _resolution(ws)
+        if tickets and any("needs-human" in x["labels"] for x in tickets.values()):
+            break
+    rec = _state(ws)["specs"][KEY]
+    ((tid, ticket),) = _resolution(ws).items()
+    assert "needs-human" in ticket["labels"] and ticket["status"] != "closed"
+    assert "needs-human" not in ws.issues(REPO)[rec["epic"]]["labels"]
+    assert rec["conflict"]
+    for _ in range(2):
+        ws.orch("run", "--once")
+    assert _member_states(ws) == members
+    assert _rev(ws, BRANCH) == branch
+    assert not _contains_develop(ws)
+    assert len(_resolution(ws)) == 1
 
 
 def _epic(ws):
