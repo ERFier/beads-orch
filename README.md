@@ -74,7 +74,8 @@ orch plan --repo my-app --change add-json-export # plan an OpenSpec change
 orch plan --repo my-app --spec specs/003-export  # plan a Spec Kit feature folder
 orch run                                        # loop: polls every poll_s seconds when nothing is ready
 orch run --once                                 # one pass: stops instead of polling (tests, manual runs)
-orch questions / orch answer <id> A [--note ...] [--general]
+orch questions [--all | --triaged]              # open human questions; --triaged lists answers given without you
+orch answer <id> A [--note ...] [--general]
 orch pending / orch approve <id> [<id> ...]    # record approval; orch run merges at its next pass
 orch pause <provider> [--for <duration> | --until <time>] | --all [--for <duration> | --until <time>]
 orch notify                                     # send a notification for open human questions
@@ -127,6 +128,8 @@ orch passes data to the gate command in environment variables, never inside the 
 ## Roles
 
 Each `[roles.<name>]` in `orch.toml` says which kind of work a role does, which tools (agents) run it and with which prompt. The planner prompts list the configured roles themselves (`$ROLES`): every `work` or `plan` role of the repo's level with a `description` and at least one installed tool, with the tools' family and model. Set `description` on your own roles to have them offered, and `plannable = false` to keep one out of the list. The list is advice to the planner, not a permission check.
+
+A work role with `question_triage = "answer-opus"` has its questions to the human answered by that answer role first, and a literal repeat on the same ticket gets the earlier answer; only what the answer role escalates reaches you, and `orch questions --triaged` lists every answer given without you. See [Question triage](docs/extending.md#question-triage-adr-0037).
 
 A review role with `cross_family = true` prefers a reviewer of another model family than the implementer, for example codex for work written by Claude. It is a preference: when no other family is available the review runs in the same family and logs that. orch notes the reviewing tool on the review ticket, and the merge commit gets a `Reviewed-by:` trailer from that tool's `coauthor`. `orch doctor` warns about plannable roles without a description, single-family `cross_family` roles and escalations that only retry the same tools and prompt. See [The role catalog](docs/extending.md#the-role-catalog-adr-0027) and [Cross-family reviews](docs/extending.md#cross-family-reviews-cross_family-adr-0027).
 

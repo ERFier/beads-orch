@@ -54,7 +54,13 @@ _DIRECT_URL_MAX = 10
 LIVE_PROMPT = "Reply with OK."
 LIVE_TIMEOUT = 120
 GATE_TIMEOUT_MAX = 600
-_GATE_FIELDS = ("test_command", "integration_test_command", "attempt_test_command", "gate_rerun")
+_GATE_FIELDS = (
+    "test_command",
+    "integration_test_command",
+    "attempt_test_command",
+    "attempt_check_command",
+    "gate_rerun",
+)
 _ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _PROGRAM_RE = re.compile(r"^[A-Za-z0-9_./+][A-Za-z0-9_./+-]{0,199}$")
 _NT = os.name == "nt"
@@ -83,6 +89,20 @@ class Context:
     deep: bool = False  # --gate
     live: bool = False  # --live
     item: str | None = None  # the current repo db or tool name; None for host checks
+
+
+def _cfg(ctx: Context) -> Config:
+    """The loaded configuration; checks that need it are skipped without one."""
+    if ctx.cfg is None:
+        raise RuntimeError("check needs a loaded configuration")
+    return ctx.cfg
+
+
+def _item(ctx: Context) -> str:
+    """The current repo db or tool name; per-item checks always get one."""
+    if ctx.item is None:
+        raise RuntimeError("check needs an item")
+    return ctx.item
 
 
 @dataclass(frozen=True)
@@ -236,7 +256,7 @@ def _shell_probe(argv: list[str]) -> list[str]:
 
 
 def _programs(ctx: Context) -> list[Result]:
-    cfg = ctx.cfg
+    cfg = _cfg(ctx)
     # (program -> label) — dict preserves insertion order; first entry wins on dup.
     to_check: dict[str, str] = {"bd": "bd", "git": "git"}
     tool_first_role: dict[str, str] = {}
@@ -284,7 +304,7 @@ def _programs(ctx: Context) -> list[Result]:
 
 
 def _role_escalation(ctx: Context) -> list[Result]:
-    roles = ctx.cfg.roles
+    roles = _cfg(ctx).roles
     out: list[Result] = []
     for a, ra in roles.items():
         target = ra.get("escalate_to") if isinstance(ra, dict) else None
@@ -311,7 +331,7 @@ def _role_escalation(ctx: Context) -> list[Result]:
 
 
 def _role_catalog(ctx: Context) -> list[Result]:
-    cfg = ctx.cfg
+    cfg = _cfg(ctx)
     levels: list[str] = []
     for repo_cfg in cfg.repos.values():
         level = repo_cfg.get("level", "repo") if isinstance(repo_cfg, dict) else "repo"
@@ -352,7 +372,7 @@ def _role_catalog(ctx: Context) -> list[Result]:
 
 
 def _gate_shell(ctx: Context) -> list[Result]:
-    gate_shell = ctx.cfg.gate_shell
+    gate_shell = _cfg(ctx).gate_shell
     resolved = resolve_gate_shell(gate_shell)
     if resolved is None:
         return [
@@ -570,7 +590,10 @@ def _install(ctx: Context) -> list[Result]:
 
 
 def _version_tuple(v: str) -> tuple[int, ...]:
-    return tuple(int(x) for x in re.match(r"\d+(?:\.\d+)*", v).group(0).split("."))
+    m = re.match(r"\d+(?:\.\d+)*", v)
+    if m is None:
+        raise ValueError(f"not a version: {v[:40]!r}")
+    return tuple(int(x) for x in m.group(0).split("."))
 
 
 def _bd(ctx: Context) -> list[Result]:
@@ -602,7 +625,7 @@ def _stem(word: str) -> str:
 
 def _openspec(ctx: Context) -> list[Result]:
     first = ""
-    for repo_cfg in ctx.cfg.repos.values():
+    for repo_cfg in _cfg(ctx).repos.values():
         for field in ("openspec_archive", "openspec_validate"):
             words = str(repo_cfg.get(field, "") or "").split()
             if any(_stem(w) == "openspec" for w in words):
@@ -679,7 +702,7 @@ def _version_part(prog: str, argv: tuple[str, ...], name: str) -> list[Result]:
 
 
 def _beads_db(ctx: Context) -> list[Result]:
-    db = ctx.item
+    db = _item(ctx)
     path = repo_path(db)
     try:
         data = beads.bd(db, "list", "--limit", "1", js=True, check=False)
@@ -707,7 +730,7 @@ _RANK = {"ok": 0, "warn": 1, "fail": 2}
 
 
 def _tool(ctx: Context) -> list[Result]:
-    cmd = ctx.cfg.tools[ctx.item].get("cmd") or [""]
+    cmd = _cfg(ctx).tools[_item(ctx)].get("cmd") or [""]
     prog = str(cmd[0])
     path = resolve_program(prog)
     if path is None:
@@ -718,7 +741,7 @@ def _tool(ctx: Context) -> list[Result]:
                 f"install {prog} or add its directory to PATH",
             )
         ]
-    s = STRATEGIES[tool_strategy(ctx.item, ctx.cfg)]
+    s = STRATEGIES[tool_strategy(_item(ctx), _cfg(ctx))]
     stem = re.split(r"[/\\]", prog)[-1].lower()
     for ext in (".exe", ".cmd", ".bat"):
         if stem.endswith(ext):
@@ -815,8 +838,8 @@ def _writable(path: Path) -> bool:
 def _roots(ctx: Context) -> list[Result]:
     results = []
     for label, path, key in (
-        ("worktree", ctx.cfg.wt_root, "worktree_root"),
-        ("snapshot", ctx.cfg.snap, "snapshot_root"),
+        ("worktree", _cfg(ctx).wt_root, "worktree_root"),
+        ("snapshot", _cfg(ctx).snap, "snapshot_root"),
     ):
         if _writable(path):
             results.append(Result("ok", f"{label} root {path}"))
@@ -832,7 +855,7 @@ def _roots(ctx: Context) -> list[Result]:
 
 
 def _repo(ctx: Context) -> list[Result]:
-    db = ctx.item
+    db = _item(ctx)
     path = repo_path(db)
     base = base_of(db)
     if not path.exists():
@@ -877,8 +900,8 @@ def _first_program(command: str) -> str | None:
 
 
 def _gate(ctx: Context) -> list[Result]:
-    db = ctx.item
-    repo = ctx.cfg.repos[db]
+    db = _item(ctx)
+    repo = _cfg(ctx).repos[db]
     parts: list[tuple[str, str, str]] = []
     progs: list[str] = []
     seen: set[str] = set()
@@ -894,7 +917,7 @@ def _gate(ctx: Context) -> list[Result]:
             progs.append(prog)
     if not seen:
         return [Result("ok", "no gate command configured")]
-    timeout = min(ctx.cfg.general.get("timeout_s", 3600), GATE_TIMEOUT_MAX)
+    timeout = min(_cfg(ctx).general.get("timeout_s", 3600), GATE_TIMEOUT_MAX)
     found: list[str] = []
     with tempfile.TemporaryDirectory(prefix="orch-doctor-gate-", ignore_cleanup_errors=True) as tmp:
         for prog in progs:
@@ -922,11 +945,11 @@ def _gate(ctx: Context) -> list[Result]:
 
 
 def _gate_target(ctx: Context) -> list[Result]:
-    repo = ctx.cfg.repos[ctx.item]
+    repo = _cfg(ctx).repos[_item(ctx)]
     target = repo.get("gate_target_s")
     if target is None:
         return [Result("ok", "no gate target")]
-    if not ctx.cfg.general.get("journal", True):
+    if not _cfg(ctx).general.get("journal", True):
         return [
             Result(
                 "warn",
@@ -939,7 +962,7 @@ def _gate_target(ctx: Context) -> list[Result]:
 
 
 def _test_budget(ctx: Context) -> list[Result]:
-    repo = ctx.cfg.repos[ctx.item]
+    repo = _cfg(ctx).repos[_item(ctx)]
     seconds = repo.get("test_budget_s")
     e2e = repo.get("test_budget_e2e")
     if seconds is None and e2e is None:
@@ -947,7 +970,7 @@ def _test_budget(ctx: Context) -> list[Result]:
 
     problems = []
     hints = []
-    if not ctx.cfg.general.get("journal", True):
+    if not _cfg(ctx).general.get("journal", True):
         problems.append(
             "a test budget is set but [general] journal = false; the budget has no data"
         )
@@ -983,9 +1006,9 @@ def _live_word(s, stdout: str, stderr: str) -> str:
 
 
 def _live(ctx: Context) -> list[Result]:
-    tool = ctx.item
+    tool = _item(ctx)
     s = STRATEGIES[tool_strategy(tool, ctx.cfg)]
-    cmd = list(ctx.cfg.tools[tool].get("cmd") or [])
+    cmd = list(_cfg(ctx).tools[tool].get("cmd") or [])
     argv = s.command(cmd, LIVE_PROMPT, session=str(uuid.uuid4()), resume=False)
     with tempfile.TemporaryDirectory(prefix="orch-doctor-live-", ignore_cleanup_errors=True) as tmp:
         try:
@@ -1005,7 +1028,7 @@ def _live(ctx: Context) -> list[Result]:
 
 
 def _check_secrets(ctx: Context) -> list[Result]:
-    cfg = ctx.cfg
+    cfg = _cfg(ctx)
     if own_agent_workspace(cfg.path):
         return [Result("ok", "skipped in an agent run", "")]
 

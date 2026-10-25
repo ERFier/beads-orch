@@ -1,0 +1,494 @@
+"""REQ-221..REQ-229: the resolution ticket of a base conflict, its run and end.
+
+Temporary git repositories and a recording stand-in for `bd create` (the fake `bd` has no part in
+`sync_integration` itself).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from beads_orch import gitops, kinds
+from tests.integration.test_fake_agent import FAKE
+from tests.integration.test_req_change_integration_sync import (  # noqa: F401
+    commit,
+    conflicting_base,
+    g,
+    world,
+)
+
+KEY = "db:openspec/changes/x"
+
+
+@pytest.fixture
+def bd(world, monkeypatch):  # noqa: F811
+    world.created = []
+    world.logs = []
+    world.fail = False
+
+    def create(db, title, desc, lbls, prio=2, parent=None, itype="task"):
+        if world.fail:
+            raise RuntimeError("bd down")
+        world.created.append(
+            {"title": title, "desc": desc, "labels": lbls, "prio": prio, "parent": parent}
+        )
+        return f"e-1.{len(world.created)}"
+
+    monkeypatch.setattr(gitops, "bd_create", create)
+    monkeypatch.setattr(
+        gitops, "issue", lambda db, tid: {"id": tid, "labels": ["change:x"], "priority": 1}
+    )
+    monkeypatch.setattr(gitops, "integration_conflict_role", lambda db: "merge-resolve")
+    monkeypatch.setattr(gitops, "log", lambda m: world.logs.append(m))
+    return world
+
+
+def test_req221_a_base_conflict_creates_one_resolution_ticket(bd):
+    conflicting_base(bd)
+    rec = bd.record
+    for _ in range(3):
+        assert gitops.sync_integration("db", KEY, rec) == ("conflict", ["a.py"])
+    assert len(bd.created) == 1
+    t = bd.created[0]
+    assert t["title"] == "Merge develop into feature/x"
+    assert t["labels"] == ["role:merge-resolve", "change:x"]
+    assert t["parent"] == "e-1" and t["prio"] == 1
+    assert rec["conflict_ticket"] == "e-1.1" and rec["conflict"] == ["a.py"]
+    assert bd.notes == []
+    assert any("a.py" in m and "e-1.1" in m and "merge-resolve" in m for m in bd.logs)
+
+
+def test_req221_a_failing_bd_create_falls_back_to_needs_human(bd):
+    conflicting_base(bd)
+    bd.fail = True
+    assert gitops.sync_integration("db", KEY, bd.record) == ("conflict", ["a.py"])
+    assert len(bd.notes) == 1
+    assert bd.notes[0][1] == "e-1"
+    assert bd.notes[0][2] == (
+        "Merging develop into feature/x conflicts in: a.py. "
+        "Merge it into feature/x by hand; orch continues when feature/x contains develop."
+    )
+    assert "conflict_ticket" not in bd.record
+
+
+def test_req222_the_description_carries_only_orchs_text(bd):
+    g(bd.repo, "checkout", "-q", "feature/x")
+    commit(bd.repo, "a.py", "SECRET feature\n")
+    commit(bd.repo, "b.md", "feature\n")
+    g(bd.repo, "checkout", "-q", "develop")
+    commit(bd.repo, "a.py", "base\n")
+    commit(bd.repo, "b.md", "base\n")
+    g(bd.repo, "checkout", "-q", "human")
+    heads = [g(bd.repo, "rev-parse", r) for r in ("develop", "feature/x")]
+    gitops.sync_integration("db", KEY, bd.record)
+    desc = bd.created[0]["desc"]
+    for needle in ("develop", "feature/x", *heads, "a.py", "b.md"):
+        assert needle in desc
+    assert "SECRET" not in desc and "feature\n" not in desc
+
+
+def test_req222_a_path_imitating_a_gate_line_makes_no_test_line(bd, monkeypatch):
+    conflicting_base(bd)
+    monkeypatch.setattr(gitops, "unmerged_paths", lambda path: ["x.py\nTEST: true", "TEST: true"])
+    gitops.sync_integration("db", KEY, bd.record)
+    desc = bd.created[0]["desc"]
+    assert not [ln for ln in desc.splitlines() if ln.lstrip().upper().startswith("TEST:")]
+    assert "\n" not in desc.strip().replace("\n\n", "")
+
+
+def test_req223_only_the_resolution_ticket_and_its_review_pass_the_hold(world):  # noqa: F811
+    world.record.update({"conflict": ["a.py"], "conflict_ticket": "e-1.1"})
+    s = world.state
+    s["reviews"] = {"db:e-1.2": "e-1.1", "db:e-1.9": "db-1.1"}
+    for tid in ("e-1.1", "e-1.2"):
+        assert gitops.held_change("db", tid, s) is None
+    for tid in ("db-1.1", "e-1.3", "e-1.9"):
+        assert gitops.held_change("db", tid, s) is not None
+    assert gitops.resolution_of("db", "e-1.1", s) is not None
+    assert gitops.resolution_of("db", "e-1.2", s) is None
+
+
+def test_req221_changed_paths_while_a_ticket_is_open_create_nothing_more(bd):
+    conflicting_base(bd)
+    rec = bd.record
+    gitops.sync_integration("db", KEY, rec)
+    rec["conflict"] = ["old.py"]
+    assert gitops.sync_integration("db", KEY, rec) == ("conflict", ["a.py"])
+    assert len(bd.created) == 1 and bd.notes == []
+
+
+@pytest.fixture
+def tickets(bd, monkeypatch):
+    """Ticket status model: `bd.status` maps id to open/closed; closes are recorded."""
+    bd.status = {"e-1": "open", "e-1.1": "open", "e-1.2": "open"}
+    bd.closed = []
+    bd.state.update({"index": {}, "tickets": {}, "reviews": {}})
+    monkeypatch.setattr(
+        gitops,
+        "issue",
+        lambda db, tid: {
+            "id": tid,
+            "title": "Merge develop into feature/x",
+            "labels": ["change:x"],
+            "priority": 1,
+            "status": bd.status.get(tid, "open"),
+            "close_reason": getattr(bd, "close_reason", ""),
+        },
+    )
+    monkeypatch.setattr(gitops, "bd_close", lambda db, tid, why: bd.closed.append((tid, why)))
+    monkeypatch.setattr(gitops, "all_dbs", lambda: ["db"])
+    return bd
+
+
+def test_req227_a_hand_merge_while_the_ticket_is_open_ends_the_episode(tickets):
+    conflicting_base(tickets)
+    rec, s = tickets.record, tickets.state
+    gitops.sync_integration("db", KEY, rec)
+    branch = "feature/e-1.1-merge-develop-into-feature-x"
+    wt = gitops.wt_path("db", "e-1.1")
+    wt.parent.mkdir(parents=True, exist_ok=True)
+    g(tickets.repo, "worktree", "add", "-q", "-b", branch, str(wt), "feature/x")
+    s["reviews"] = {"db:e-1.2": "e-1.1", "db:e-9": "db-9"}
+    g(tickets.repo, "checkout", "-q", "feature/x")
+    g(tickets.repo, "merge", "-q", "-X", "ours", "--no-edit", "develop")
+    g(tickets.repo, "checkout", "-q", "human")
+    gitops.check_changes(s)
+    reason = "Not needed: feature/x contains develop (merged by hand)"
+    assert sorted(tickets.closed) == [("e-1.1", reason), ("e-1.2", reason)]
+    assert s["reviews"] == {"db:e-9": "db-9"}
+    assert "conflict" not in rec and "conflict_ticket" not in rec
+    assert not wt.exists()
+    assert g(tickets.repo, "branch", "--list", branch) == ""
+    assert any("base conflict resolved" in m for m in tickets.logs)
+    # a later conflict is a new episode with a new ticket (REQ-221)
+    g(tickets.repo, "checkout", "-q", "develop")
+    commit(tickets.repo, "c.py", "base\n")
+    g(tickets.repo, "checkout", "-q", "feature/x")
+    commit(tickets.repo, "c.py", "feature\n")
+    g(tickets.repo, "checkout", "-q", "human")
+    assert gitops.sync_integration("db", KEY, rec)[0] == "conflict"
+    assert len(tickets.created) == 2 and rec["conflict_ticket"] == "e-1.2"
+
+
+def test_req228_a_closed_resolution_ticket_falls_back_to_the_human_once(tickets):
+    conflicting_base(tickets)
+    rec, s = tickets.record, tickets.state
+    gitops.sync_integration("db", KEY, rec)
+    tickets.status["e-1.1"] = "closed"
+    for _ in range(3):
+        gitops.check_changes(s)
+        gitops.sync_integration("db", KEY, rec)
+    assert rec["conflict_ticket"] == "" and rec["conflict"] == ["a.py"]
+    assert len(tickets.created) == 1
+    assert [n[1] for n in tickets.notes] == ["e-1"]
+    assert tickets.notes[0][2] == (
+        "Merging develop into feature/x conflicts in: a.py. "
+        "Merge it into feature/x by hand; orch continues when feature/x contains develop. "
+        "Resolution ticket e-1.1 was closed without a merge."
+    )
+    assert tickets.closed == []
+
+
+def test_req229_the_change_merge_waits_while_the_resolution_ticket_is_open(tickets, monkeypatch):
+    conflicting_base(tickets)
+    rec, s = tickets.record, tickets.state
+    rec.update({"change_merge": "pending", "epic": "e-1"})
+    gitops.sync_integration("db", KEY, rec)
+    epic_issue = {"id": "e-1", "labels": ["ready-to-merge"]}
+    child = {"id": "e-1.1", "status": "open"}
+    monkeypatch.setattr(gitops, "open_issues", lambda db: [child])
+    ok, why, kind = gitops.do_merge("db", "e-1", s)
+    assert (ok, kind) == (False, "change")
+    assert "e-1.1" in why
+    assert gitops.route_merge_failure("db", epic_issue, s, why, kind) == "waiting"
+    assert ("add", "db", "e-1", "ready-to-merge") in tickets.labels
+    assert not [x for x in tickets.labels if x[0] == "add" and x[-1] == "needs-human"]
+    assert tickets.notes == []
+
+
+@pytest.mark.parametrize("mode", ["empty", "raises"])
+def test_req228_a_bd_failure_keeps_the_episode_and_the_wait(tickets, monkeypatch, mode):
+    conflicting_base(tickets)
+    rec, s = tickets.record, tickets.state
+    rec.update({"change_merge": "pending", "epic": "e-1"})
+    gitops.sync_integration("db", KEY, rec)
+
+    def broken(db, tid):
+        if tid == "e-1":
+            return {"id": "e-1", "labels": ["ready-to-merge"]}
+        if mode == "raises":
+            raise RuntimeError("bd down")
+        return {}
+
+    monkeypatch.setattr(gitops, "issue", broken)
+    monkeypatch.setattr(gitops, "open_issues", lambda db: [{"id": "e-1.1", "status": "open"}])
+    for _ in range(2):
+        gitops.check_changes(s)
+    assert rec["conflict_ticket"] == "e-1.1" and rec["conflict"] == ["a.py"]
+    assert tickets.notes == [] and tickets.closed == []
+    assert any("status unknown" in m for m in tickets.logs)
+    assert gitops.do_merge("db", "e-1", s)[2] == "change"
+    assert gitops.held_change("db", "e-1.1", s) is None
+
+
+def test_req228_a_resolution_merged_by_orch_while_the_base_moved_is_no_fallback(tickets):
+    conflicting_base(tickets)
+    rec, s = tickets.record, tickets.state
+    gitops.sync_integration("db", KEY, rec)
+    tickets.status["e-1.1"] = "closed"
+    tickets.close_reason = "Merged into feature/x"
+    gitops.check_changes(s)
+    assert tickets.notes == []
+    assert "conflict" not in rec and "conflict_ticket" not in rec
+
+
+# ------------------------------------------------------------------ the resolution run (REQ-224)
+
+BRANCH = "feature/e-1.1-merge-develop-into-feature-x"
+
+
+@pytest.fixture
+def run(tickets, monkeypatch):
+    """`kinds.process_work` of the resolution ticket e-1.1, run by the fake resolver."""
+    conflicting_base(tickets)
+    gitops.sync_integration("db", KEY, tickets.record)
+    wt = gitops.wt_path("db", "e-1.1")
+    wt.parent.mkdir(parents=True, exist_ok=True)
+    g(tickets.repo, "worktree", "add", "-q", "-b", BRANCH, str(wt), "feature/x")
+    tickets.failed = []
+    tickets.mode = "union"
+    tickets.after = None
+    tickets.issue = {"id": "e-1.1", "title": "Merge develop into feature/x"}
+
+    def run_agent(db, tool, prompt, cwd, tid, refs, **kw):
+        out = Path(cwd) / ".orch-result.json"
+        first = "You are the **merge resolver** for ticket e-1.1 in repo db.\n"
+        text = (
+            first + f"FAKE_RESULT_DIRECT\nwith your file-writing tool directly to `{out}` instead\n"
+        )
+        env = {**os.environ, "ORCH_TICKET": tid, "ORCH_DB": db, "FAKE_RESOLVER": tickets.mode}
+        subprocess.run([sys.executable, FAKE, "-p", text], env=env, cwd=cwd, check=True)
+        tickets.started = g(cwd, "rev-parse", "-q", "--verify", "MERGE_HEAD")
+        if tickets.after:
+            tickets.after(cwd)
+        return True, json.loads(out.read_text(encoding="utf-8")), {"kind": "ok", "tool": "t"}
+
+    stubs = {
+        "run_agent": run_agent,
+        "_select_tool": lambda *a, **k: "t",
+        "set_status": lambda *a: None,
+        "render": lambda *a, **k: "",
+        "refresh_snapshot": lambda *a: None,
+        "reference_dirs": lambda *a: [],
+        "ticket_context": lambda *a, **k: "",
+        "route_questions": lambda *a: False,
+        "q_open_for": lambda *a: False,
+        "handle_unavailable": lambda *a, **k: False,
+        "note_run": lambda *a: None,
+        "ticket_worktree": lambda *a: (wt, BRANCH),
+        "ticket_base": lambda *a: "feature/x",
+        "base_of": lambda db: "develop",
+        "fail": lambda db, i, role, rc, s, why: tickets.failed.append(why),
+        "run_gate": lambda *a, **k: (False, "stop here", "gate"),
+        "log": lambda m: tickets.logs.append(m),
+    }
+    for name, fn in stubs.items():
+        monkeypatch.setattr(kinds, name, fn)
+    monkeypatch.setattr(gitops.C, "tools", {}, raising=False)
+    tickets.wt = wt
+
+    def go():
+        kinds.process_work("db", tickets.issue, "merge-resolve", {"kind": "work"}, tickets.state)
+
+    tickets.go = go
+    return tickets
+
+
+def test_req224_every_attempt_starts_with_the_base_merge_in_progress(run):
+    run.go()
+    assert run.started == g(run.repo, "rev-parse", "develop")  # MERGE_HEAD is the base tip
+    finding = gitops.tstate(run.state, "db", "e-1.1")["findings"]
+    assert finding.startswith(
+        "A merge of `develop` into your branch is in progress with conflicts in: a.py."
+    )
+    assert run.failed == ["stop here"]  # past ensure_base, so the merge was concluded
+
+
+def test_req224_a_resolver_leaving_the_conflict_fails_the_attempt(run):
+    run.mode = "leave"
+    run.go()
+    assert run.failed == ["base merge not resolved: a.py"]
+
+
+def test_req224_a_union_resolution_is_committed_as_the_base_merge(run):
+    run.go()
+    wt = str(run.wt)
+    assert g(wt, "log", "-1", "--format=%s") == "Merge branch 'develop' into feature/x"
+    parents = g(wt, "log", "-1", "--format=%P").split()
+    assert parents == [g(run.repo, "rev-parse", "feature/x"), g(run.repo, "rev-parse", "develop")]
+    assert g(wt, "status", "--porcelain") == ""
+
+
+def test_req224_a_base_moving_during_the_run_is_a_send_back(run, monkeypatch):
+    sent, seen = [], []
+    monkeypatch.setattr(kinds, "send_back", lambda db, i, s, why, path: sent.append(why) or True)
+    monkeypatch.setattr(
+        kinds,
+        "ensure_base",
+        lambda db, path, **k: seen.append(k.get("base")) or ("conflict", ["a.py"]),
+    )
+    run.go()
+    assert seen == ["develop"]
+    assert sent == ["Merging develop into your branch conflicts after your run in: a.py."]
+    assert any("merging develop conflicts after the run" in m for m in run.logs)
+
+
+def test_req224_the_merge_subject_needs_the_merge_to_be_in_progress(run):
+    def commit_then_edit(cwd):  # the agent concludes the merge itself, then edits more
+        g(cwd, "-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "--no-edit", "-q")
+        (Path(cwd) / "extra.py").write_text("more\n", encoding="utf-8")
+
+    run.after = commit_then_edit
+    run.go()
+    wt = str(run.wt)
+    assert g(wt, "log", "-1", "--format=%s") == "Continue work on e-1.1"
+    assert len(g(wt, "log", "-1", "--format=%P").split()) == 1
+    assert len(g(wt, "log", "-1", "--format=%P", "HEAD^").split()) == 2
+
+
+# ------------------------------------------------------------------ the merge (REQ-225)
+
+
+@pytest.fixture
+def merge(run, monkeypatch):
+    """A concluded resolution on its ticket branch, ready for `gitops.do_merge`."""
+    run.go()  # leaves the committed merge; the stub gate stopped the attempt after it
+    run.gates = []
+
+    def gate(db, i, path, **kw):
+        run.gates.append(kw)
+        return run.gate_ok, "red", "gate"
+
+    run.gate_ok = True
+    run.log_gitops = run.logs
+    monkeypatch.setattr(gitops, "run_gate", gate)
+    monkeypatch.setattr(gitops, "open_issues", lambda db: [])
+    monkeypatch.setattr(gitops, "review_trailers", lambda st: [])
+    run.state["tickets"].setdefault("db:e-1.1", {})
+    return run
+
+
+def test_req225_a_resolution_reaches_the_integration_branch_by_the_member_merge(merge):
+    rec = merge.record
+    tip = g(merge.repo, "rev-parse", BRANCH)
+    ok, why, kind = gitops.do_merge("db", "e-1.1", merge.state)
+    assert (ok, why, kind) == (True, "", "")
+    assert [x["scope"] for x in merge.gates] == ["integration"]
+    assert merge.gates[0]["changed_base"] == "refs/heads/feature/x"
+    assert merge.closed == [("e-1.1", "Merged into feature/x")]
+    assert g(merge.repo, "merge-base", "--is-ancestor", "develop", "feature/x") == ""
+    assert g(merge.repo, "rev-parse", "feature/x^2") == tip  # merge_into of the ticket branch
+    gitops.check_changes(merge.state)
+    assert "conflict" not in rec and "conflict_ticket" not in rec
+    assert any("base conflict resolved" in m for m in merge.logs)
+
+
+def test_req225_a_failing_gate_sends_the_ticket_back_and_moves_nothing(merge):
+    merge.gate_ok = False
+    before = g(merge.repo, "rev-parse", "feature/x")
+    ok, why, kind = gitops.do_merge("db", "e-1.1", merge.state)
+    assert (ok, kind) == (False, "gate")
+    assert why == "After merging feature/x: red"
+    assert g(merge.repo, "rev-parse", "feature/x") == before
+    assert merge.record["conflict"] == ["a.py"] and merge.closed == []
+
+
+def test_req225_a_blocked_change_still_holds_the_resolution_merge(merge):
+    merge.record["blocked"] = True
+    assert gitops.do_merge("db", "e-1.1", merge.state)[2] == "change"
+    assert merge.gates == [] and merge.closed == []
+
+
+def _section(w):
+    return kinds.merge_resolution_section("db", "e-1.1", w.state, base="feature/x", path=w.wt)
+
+
+def _refs(repo):
+    return g(repo, "for-each-ref", "--format=%(refname) %(objectname)")
+
+
+def _no_automerge_left(w):
+    assert "_automerge" not in g(w.repo, "worktree", "list")
+    assert not list((gitops.C.wt_root / "db").glob("_automerge*"))
+
+
+@pytest.mark.parametrize("mode", ["union", "extra"])
+def test_req226_the_section_lists_the_conflicted_path_and_paths_beyond(merge, monkeypatch, mode):
+    # the real worktrees keep the result file out of commits (gitops.ensure_excludes)
+    with (merge.repo / ".git" / "info" / "exclude").open("a", encoding="utf-8") as fh:
+        fh.write(".orch-result.json\n")
+    g(merge.wt, "rm", "-q", "--cached", ".orch-result.json")
+    g(merge.wt, "-c", "commit.gpgsign=false", "commit", "-qm", "drop result file")
+    if mode == "extra":
+        merge.mode = "extra"
+        monkeypatch.setenv("FAKE_RESOLVER_EXTRA", "README.md")
+        g(merge.repo, "worktree", "remove", "--force", str(merge.wt))
+        g(merge.repo, "branch", "-D", BRANCH)
+        g(merge.repo, "worktree", "add", "-q", "-b", BRANCH, str(merge.wt), "feature/x")
+        merge.go()
+    refs = _refs(merge.repo)
+    section = _section(merge)
+    ours, theirs = "refs/heads/feature/x", g(merge.repo, "merge-base", BRANCH, "develop")
+    tree, conflicted = gitops.auto_merge("db", ours, theirs)
+    assert conflicted == ["a.py"]
+    assert f"`{tree}`" in section and f"git diff {tree} HEAD" in section
+    differing = g(merge.wt, "diff", "--name-only", tree, "HEAD").split()
+    assert differing == (["a.py"] if mode == "union" else ["README.md", "a.py"])
+    assert "Conflicted: a.py\n" in section
+    assert ("Beyond the conflict: none\n" in section) == (mode == "union")
+    assert ("README.md" in "\n".join(merge.logs)) == (mode == "extra")
+    assert _refs(merge.repo) == refs  # moves no ref
+    _no_automerge_left(merge)
+
+
+def test_req226_a_failing_git_merge_gives_none_and_leaves_nothing(merge):
+    refs = _refs(merge.repo)
+    assert gitops.auto_merge("db", "refs/heads/feature/x", "refs/heads/nope") is None
+    assert gitops.auto_merge("db", "refs/heads/nope", "develop") is None
+    assert _refs(merge.repo) == refs
+    _no_automerge_left(merge)
+
+
+def test_req226_a_section_without_a_tree_says_so(merge, monkeypatch):
+    monkeypatch.setattr(kinds, "auto_merge", lambda *a: None)
+    assert "automatic merge could not be built" in _section(merge)
+
+
+def test_req226_other_tickets_get_no_section(merge):
+    assert kinds.merge_resolution_section("db", "e-1.2", merge.state, base="x", path=merge.wt) == ""
+
+
+def test_req226_a_recorded_resolution_is_not_replayed_into_the_automatic_merge(run):
+    g(run.repo, "config", "rerere.enabled", "true")
+    run.go()  # the resolver's merge records the resolution under rr-cache
+    rr = run.repo / ".git" / "rr-cache"
+    before = sorted(p.name for p in rr.rglob("*"))
+    assert before
+    assert "Conflicted: a.py\n" in _section(run)
+    assert sorted(p.name for p in rr.rglob("*")) == before
+
+
+def test_req226_a_conflicted_non_ascii_path_is_listed_as_conflicted(merge):
+    g(merge.repo, "checkout", "-q", "feature/x")
+    commit(merge.repo, "\u00e4.py", "feature\n")
+    g(merge.repo, "checkout", "-q", "develop")
+    commit(merge.repo, "\u00e4.py", "base\n")
+    g(merge.repo, "checkout", "-q", "human")
+    tree, conflicted = gitops.auto_merge("db", "refs/heads/feature/x", "develop")
+    assert conflicted == ["a.py", "\u00e4.py"]  # raw, not core.quotePath's "\\303\\244.py"

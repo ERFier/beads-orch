@@ -6,6 +6,19 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.28.0] - 2026-10-25
+
+### Added
+
+- A base conflict on a change's integration branch can now be resolved by an agent instead of stopping the change for a hand merge. Set `[repos.<db>] integration_conflict_role` to a work role with a `review_role`: orch creates one ticket for the conflict, a review checks the resolution against git's automatic merge, and the change continues after the normal ticket merge. `orch status` shows `resolving in <ticket>` on the held change. Without the key nothing changes. See `docs/extending.md`.
+- Question triage: set `question_triage = "answer-opus"` on a work role and its questions to the human go to that answer role first. It answers questions about the environment and the test scope itself, and escalates the rest to you with a reason. A literal repeat of an answered question on the same ticket gets the earlier answer without a new run. `orch questions --triaged` and an `Answered without you:` section in `orch status` list every answer given without you. The option is off by default.
+- The optional key `[repos.<db>] attempt_check_command` runs a repo's static checks before every attempt gate command, including a ticket's `TEST:` line, and names them when they fail.
+
+### Changed
+
+- Work and review prompts send environment and test-scope questions to the agent answerer instead of the human.
+
+
 ## [0.27.1] - 2026-10-25
 
 ### Fixed

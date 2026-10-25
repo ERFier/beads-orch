@@ -158,7 +158,7 @@ The per-repo key `reuse_gate_results` SHALL default to `true`. With `false`, orc
 - **THEN** every `orch` command that loads the config exits non-zero naming `reuse_gate_results`
 
 ### Requirement: A failed gate is rerun once when the repo allows it
-When a repo sets `gate_rerun` to a non-empty string and a gate fails as a code failure, orch SHALL run `gate_setup` followed by `gate_rerun` once, in the same worktree and gate shell. A passing rerun SHALL make the gate count as passed; a failing rerun SHALL make it count as failed, reporting both outputs. Environment failures, setup failures and timeouts SHALL NOT be rerun. A non-string `gate_rerun` SHALL be rejected at config load.
+When a repo sets `gate_rerun` to a non-empty string and a gate fails as a code failure, orch SHALL run `gate_setup` followed by `gate_rerun` once, in the same worktree and gate shell. A passing rerun SHALL make the gate count as passed; a failing rerun SHALL make it count as failed, reporting both outputs. Environment failures, setup failures, failing attempt checks and timeouts SHALL NOT be rerun. A non-string `gate_rerun` SHALL be rejected at config load.
 
 #### Scenario: Flaky test at the attempt gate
 - **WHEN** `gate_rerun` is `pytest --lf`, the attempt gate fails on one test and the rerun passes
@@ -179,6 +179,14 @@ When a repo sets `gate_rerun` to a non-empty string and a gate fails as a code f
 #### Scenario: Environment failure
 - **WHEN** `gate_rerun` is set and the gate fails because `gate_setup` failed or the shell reports a command not found
 - **THEN** no rerun happens and the ticket is held for a human as today
+
+#### Scenario: Attempt check failure
+- **WHEN** `gate_rerun` is set and the attempt check fails as a code failure
+- **THEN** no rerun happens and the attempt counts as failed
+
+#### Scenario: Attempt command fails after a passing check
+- **WHEN** `gate_rerun` is set, the attempt check passes and the ticket's `TEST:` line then fails as a code failure
+- **THEN** `gate_rerun` runs once, as for a gate without an attempt check
 
 ### Requirement: Flaky gate passes are recorded
 When a gate passes only on its rerun, orch SHALL log that the gate was flaky, naming the test ids taken from the first run's output as defined in "Gate failures name the failing tests", and emit the hook event `gate_flaky` with the repo, the ticket, the gate command and the test ids. It SHALL also add an entry naming the flaky tests to the ticket's history. It SHALL also append the ticket id, the command, the test ids and the tail of the first run's output to the one open backlog ticket for flaky tests of that repo, creating that ticket when there is none.
@@ -267,3 +275,56 @@ For merge and release gates, but not for attempts or reruns, orch SHALL set `ORC
 #### Scenario: Broken report
 - **WHEN** the gate passes and writes a truncated XML file into `ORCH_GATE_REPORT`
 - **THEN** the gate counts as passed, and the log says the report was not read
+
+### Requirement: Attempt checks run before every attempt gate command
+When a repo sets `attempt_check_command` to a non-empty string, orch SHALL run it in every attempt gate after `gate_setup` and before the attempt command, in the same shell process. The attempt command SHALL NOT run when the check fails. Log, journal, `$GATE_RESULT` and reuse fingerprint SHALL use `<check> && <attempt command>` as the gate command. Merge, release and `gate_rerun` commands SHALL stay unchanged.
+
+#### Scenario: Check before a TEST line
+- **WHEN** a repo sets `attempt_check_command = "ruff check ."` and a ticket's description contains `TEST: pytest tests/test_a.py`
+- **THEN** the attempt gate runs `ruff check .` and then `pytest tests/test_a.py` in one gate shell process, and the journal's gate line names `ruff check . && pytest tests/test_a.py`
+
+#### Scenario: Check before attempt_test_command
+- **WHEN** a repo sets `attempt_check_command = "ruff check ."` and `attempt_test_command = "pytest -m unit"`, and a ticket has no `TEST:` line
+- **THEN** the attempt gate command is `ruff check . && pytest -m unit`
+
+#### Scenario: Setup applies to the check
+- **WHEN** `gate_setup` is `export GATE_MARK=1` and `attempt_check_command` is `test "$GATE_MARK" = 1`
+- **THEN** the check passes and the attempt command runs
+
+#### Scenario: Failing check stops the attempt command
+- **WHEN** `attempt_check_command` exits 1
+- **THEN** the ticket's `TEST:` line is not run and the attempt gate fails
+
+#### Scenario: Key missing or empty
+- **WHEN** a repo has no `attempt_check_command`, or sets it to `""`
+- **THEN** the shell receives exactly the script it received before this change, and the gate command text and fingerprint are unchanged
+
+#### Scenario: Merge gate unchanged
+- **WHEN** a repo sets `attempt_check_command` and `test_command = "pytest"`
+- **THEN** the merge gate runs `pytest` without the check
+
+#### Scenario: Changed check runs the gate again
+- **WHEN** an attempt gate passed on a tree, and `attempt_check_command` is changed in `orch.toml` before the next attempt gate on the same tree
+- **THEN** that attempt gate runs and is not reused
+
+### Requirement: A failing attempt check is named
+When the attempt check fails as a code failure, orch SHALL report `Attempt check failed (<check>). Reproduce with: <check>.` followed by the output tail, in the finding and the ticket history, and SHALL count a failed attempt gate. It SHALL NOT run `gate_rerun`. A check that fails as an environment failure SHALL be handled as an environment failure today, without counting an attempt.
+
+#### Scenario: Lint failure named
+- **WHEN** `attempt_check_command` is `ruff format --check .`, it exits 1 printing `Would reformat: src/a.py`, and the ticket has a `TEST:` line
+- **THEN** the gate failure starts with `Attempt check failed (ruff format --check .)`, contains `Would reformat: src/a.py`, and does not contain the `TEST:` command as the failing command
+
+#### Scenario: Missing checker is an environment failure
+- **WHEN** `attempt_check_command` is `mypy` and the gate shell reports `mypy: command not found` (exit 127)
+- **THEN** the failure is classified `env`, no attempt is counted, and the ticket is held as for other environment failures
+
+### Requirement: attempt_check_command is validated and probed
+The per-repo key `attempt_check_command` SHALL be optional. A value that is not a string SHALL be rejected at config load with a message naming the repo and the key. `orch doctor --gate` SHALL probe it like the other gate commands of the repo. Older orch versions ignore the key.
+
+#### Scenario: Non-string value
+- **WHEN** a repo sets `attempt_check_command = ["ruff", "check", "."]`
+- **THEN** every `orch` command that loads the config exits non-zero naming the repo and `attempt_check_command`
+
+#### Scenario: Doctor probes the check
+- **WHEN** a repo sets `attempt_check_command = "sh -c true"` and `orch doctor --gate` runs
+- **THEN** the gate line of that repo covers `attempt_check_command`

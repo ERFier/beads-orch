@@ -259,3 +259,29 @@ def test_req48_d_gate_that_writes_untracked_file_writes_no_record(repo, cfg, mon
     gitops.run_gate("db", _issue("true"), str(repo), merge=True, st=st)
     assert len(calls) == 2 and "gate_ok" not in st
     assert os.path.exists(repo / "artefact.txt")
+
+
+def test_req242_gate_tree_after_mypy_run(repo):
+    ignore_lines = (Path(__file__).resolve().parents[2] / ".gitignore").read_text().splitlines()
+    assert ".mypy_cache/" in ignore_lines
+    (repo / ".gitignore").write_text(ignore_lines[ignore_lines.index(".mypy_cache/")] + "\n")
+    _git(repo, "add", ".gitignore")
+    _git(repo, "commit", "-qm", "ignore mypy cache")
+    before = gitops.gate_tree(str(repo))
+    assert before is not None
+    (repo / ".mypy_cache").mkdir()
+    (repo / ".mypy_cache" / "x").write_text("cache\n")
+    assert gitops.gate_tree(str(repo)) == before
+
+
+def test_req236_changed_check_runs_the_gate_again(repo, cfg, monkeypatch):
+    calls = _spy(monkeypatch)
+    cfg["attempt_check_command"] = "true"
+    st: dict = {}
+    assert gitops.run_gate("db", _issue(), str(repo), st=st)[0] is True
+    assert len(calls) == 1 and "gate_ok" in st
+    assert gitops.run_gate("db", _issue(), str(repo), st=st)[0] is True
+    assert len(calls) == 1
+    cfg["attempt_check_command"] = ":"
+    assert gitops.run_gate("db", _issue(), str(repo), st=st)[0] is True
+    assert len(calls) == 2

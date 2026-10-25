@@ -193,3 +193,132 @@ def test_req161_c_cross_family_string_gives_type_message(tmp_path):
 @pytest.mark.req("REQ-161")
 def test_req161_c_empty_coauthor_loads(tmp_path):
     assert load(tmp_path, tools="[tools.t1]\ncoauthor = ''\n").tools["t1"]["coauthor"] == ""
+
+
+# ---------------------------------------------------- integration_conflict_role (REQ-220)
+
+CONFLICT_ROLES = """
+[roles.resolve]
+level = "repo"
+kind = "work"
+review_role = "review"
+[roles.review]
+level = "repo"
+kind = "review"
+run_tests = false
+[roles.noreview]
+level = "repo"
+kind = "work"
+review_role = ""
+[roles.notests]
+level = "repo"
+kind = "work"
+review_role = "review"
+run_tests = false
+[roles.sysrole]
+level = "system"
+kind = "work"
+review_role = "review"
+"""
+
+
+def conflict_cfg(tmp_path, key=None):
+    p = write(
+        tmp_path, repo="level = 'repo'\n" + (f"integration_conflict_role = {key}\n" if key else "")
+    )
+    p.write_text(p.read_text(encoding="utf-8") + CONFLICT_ROLES, encoding="utf-8")
+    return p
+
+
+@pytest.mark.req("REQ-220")
+def test_req220_a_key_absent_or_empty_gives_empty_string(tmp_path, monkeypatch):
+    from beads_orch import config
+
+    for key in (None, '""'):
+        cfg = Config().load(conflict_cfg(tmp_path, key))
+        monkeypatch.setattr(config, "C", cfg)
+        assert config.integration_conflict_role("sys") == ""
+
+
+@pytest.mark.req("REQ-220")
+def test_req220_b_valid_role_loads_and_is_read(tmp_path, monkeypatch):
+    from beads_orch import config
+
+    cfg = Config().load(conflict_cfg(tmp_path, '"resolve"'))
+    monkeypatch.setattr(config, "C", cfg)
+    assert config.integration_conflict_role("sys") == "resolve"
+
+
+@pytest.mark.req("REQ-220")
+@pytest.mark.parametrize(
+    "value", ["3", "true", '"ghost"', '"review"', '"sysrole"', '"noreview"', '"notests"']
+)
+def test_req220_c_bad_value_names_the_key(tmp_path, value):
+    with pytest.raises(ConfigError, match=r"\[repos\.sys\] integration_conflict_role"):
+        Config().load(conflict_cfg(tmp_path, value))
+
+
+@pytest.mark.req("REQ-220")
+def test_req220_d_reload_keeps_previous_config(tmp_path, capsys):
+    import os
+
+    p = conflict_cfg(tmp_path, '"resolve"')
+    cfg = Config().load(p)
+    old = os.stat(p).st_mtime_ns
+    conflict_cfg(tmp_path, '"ghost"')
+    os.utime(p, ns=(old + 10**9, old + 10**9))
+    cfg.reload_if_changed()
+    assert cfg.repos["sys"]["integration_conflict_role"] == "resolve"
+    assert "config reload failed" in capsys.readouterr().out
+
+
+_TRIAGE_WORK = "[roles.w]\nkind = 'work'\nquestion_triage = {value}\n"
+_TRIAGE_ANSWER = "[roles.answer-opus]\nkind = 'answer'\n"
+
+
+@pytest.mark.parametrize(
+    ("roles", "expected"),
+    [
+        pytest.param("[roles.w]\nkind = 'work'\n", None, id="no-key"),
+        pytest.param(_TRIAGE_WORK.format(value="''"), "", id="empty-is-off"),
+        pytest.param(
+            _TRIAGE_ANSWER + _TRIAGE_WORK.format(value="'answer-opus'"), "answer-opus", id="valid"
+        ),
+    ],
+)
+def test_req212_question_triage_loads(tmp_path, roles, expected):
+    cfg = load(tmp_path, roles=roles)
+    assert cfg.roles["w"]["kind"] == "work"
+    assert cfg.roles["w"].get("question_triage") == expected
+
+
+@pytest.mark.parametrize(
+    ("roles", "named"),
+    [
+        pytest.param(
+            "[roles.rv]\nkind = 'review'\n" + _TRIAGE_WORK.format(value="'rv'"),
+            "w",
+            id="wrong-kind",
+        ),
+        pytest.param(
+            _TRIAGE_ANSWER + "[roles.rv]\nkind = 'review'\nquestion_triage = 'answer-opus'\n",
+            "rv",
+            id="key-on-review-role",
+        ),
+        pytest.param(
+            "[roles.rv]\nkind = 'review'\nquestion_triage = ''\n", "rv", id="empty-on-review-role"
+        ),
+        pytest.param(_TRIAGE_WORK.format(value="'nope'"), "w", id="unknown-role"),
+        pytest.param(
+            "[roles.answer-opus]\nkind = 'answer'\nlevel = 'system'\n"
+            + _TRIAGE_WORK.format(value="'answer-opus'"),
+            "w",
+            id="other-level",
+        ),
+        pytest.param(_TRIAGE_WORK.format(value="3"), "w", id="non-string"),
+    ],
+)
+def test_req212_question_triage_rejected(tmp_path, roles, named):
+    with pytest.raises(ConfigError) as e:
+        load(tmp_path, roles=roles)
+    assert f"[roles.{named}] question_triage" in str(e.value)

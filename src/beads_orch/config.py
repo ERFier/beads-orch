@@ -85,6 +85,7 @@ def _check_gate_keys(general: dict, repos: dict) -> None:
         for name in (
             "gate_setup",
             "attempt_test_command",
+            "attempt_check_command",
             "integration_test_command",
             "gate_rerun",
         ):
@@ -125,6 +126,29 @@ def _check_gate_target(repos: dict, roles: dict) -> None:
             raise ConfigError(
                 f'orch.toml: [repos.{db}] gate_debt_role must name a role of kind "work" '
                 f"in [roles], got {role!r}"
+            )
+
+
+def _check_conflict_role(repos: dict, roles: dict) -> None:
+    """Validate integration_conflict_role of each repo (integration-conflicts)."""
+    for db, repo in repos.items():
+        if not isinstance(repo, dict) or "integration_conflict_role" not in repo:
+            continue
+        value = repo["integration_conflict_role"]
+        level = repo.get("level", "repo")
+        rc = roles.get(value) if isinstance(value, str) else None
+        if value != "" and not (
+            isinstance(rc, dict)
+            and rc.get("kind") == "work"
+            and rc.get("level", "repo") == level
+            and isinstance(rc.get("review_role"), str)
+            and rc["review_role"]
+            and rc.get("run_tests", True) is not False
+        ):
+            raise ConfigError(
+                f"orch.toml: [repos.{db}] integration_conflict_role {value!r} must name a "
+                f'[roles.*] with kind = "work", level {level!r}, a review_role and '
+                "run_tests not false"
             )
 
 
@@ -187,9 +211,11 @@ class Config:
         _check_role_tools(self.roles, self.tools)
         _check_role_keys(self.roles)
         _check_gate_target(self.repos, self.roles)
+        _check_conflict_role(self.repos, self.roles)
         _check_test_budget(self.repos)
         _check_summary_role(self.roles)
         _check_rank_roles(self.roles)
+        _check_question_triage(self.roles)
         self.notify = data.get("notify", {})
         try:
             secrets.check_tables(data)
@@ -409,6 +435,35 @@ def _check_rank_roles(roles: dict) -> None:
         if isinstance(rc, dict) and rc.get("kind") == "rank":
             if "tool" not in rc and "tools" not in rc:
                 raise ConfigError(f'orch.toml: [roles.{name}] kind "rank" needs tool or tools')
+
+
+def _check_question_triage(roles: dict) -> None:
+    """`question_triage` names an answer role of the same level, on work roles only (ADR-0037)."""
+    for name, rc in roles.items():
+        if not isinstance(rc, dict) or "question_triage" not in rc:
+            continue
+        where = f"orch.toml: [roles.{name}] question_triage"
+        value = rc["question_triage"]
+        if rc.get("kind") != "work":
+            raise ConfigError(
+                f'{where} is only allowed on kind "work", got kind {rc.get("kind")!r}'
+            )
+        if value == "":
+            continue
+        if not isinstance(value, str):
+            raise ConfigError(f"{where} must be a string naming a role, got {value!r}")
+        target = roles.get(value)
+        if not isinstance(target, dict):
+            raise ConfigError(f"{where} names {value!r}, which is not a role")
+        if target.get("kind") != "answer":
+            raise ConfigError(
+                f'{where} names role {value!r} of kind {target.get("kind")!r}, not kind "answer"'
+            )
+        if target.get("level", "repo") != rc.get("level", "repo"):
+            raise ConfigError(
+                f"{where} names role {value!r} of level {target.get('level', 'repo')!r}, "
+                f"but roles.{name} has level {rc.get('level', 'repo')!r}"
+            )
 
 
 def _check_placeholders(where: str, key: str, template: str, allowed: tuple[str, ...]) -> None:
@@ -659,10 +714,19 @@ def propose_roles(cfg: Config) -> frozenset[str]:
     return frozenset(p["propose_role"] for p in cfg.pipelines.values())
 
 
+def conflict_roles(cfg: Config) -> frozenset[str]:
+    """The integration_conflict_role of every repo that sets one."""
+    return frozenset(
+        r["integration_conflict_role"]
+        for r in getattr(cfg, "repos", {}).values()
+        if isinstance(r, dict) and r.get("integration_conflict_role")
+    )
+
+
 def catalog_roles(cfg: Config, level: str, *, described: bool = True) -> list[str]:
     """Role names meeting rules 1-5 for `level` (1-4 with described=False), in
     configuration order; never the program test."""
-    proposers = propose_roles(cfg)
+    proposers = propose_roles(cfg) | conflict_roles(cfg)
     names = []
     for name, rc in cfg.roles.items():
         if not isinstance(rc, dict):
@@ -722,6 +786,10 @@ def base_of(db: str) -> str:
 
 def integration_branches(db: str) -> bool:
     return C.repos[db].get("integration_branches", False) is True
+
+
+def integration_conflict_role(db: str) -> str:
+    return C.repos[db].get("integration_conflict_role", "")
 
 
 def level_of(db: str) -> str:

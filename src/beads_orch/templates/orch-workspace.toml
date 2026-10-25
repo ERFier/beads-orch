@@ -51,6 +51,7 @@ ntfy_url = ""   # empty = console only; better: { secret = "ntfy-url" } (orch se
 # level:            "system" for the system repo, "repo" for project repos
 # require_approval: true = stop at ready-to-merge until `orch approve` records an approval; `orch run` then merges it; false = merge after review; "policy" = rules and risk score of [repos.<db>.approval] decide per merge (ADR-0024)
 # integration_branches: true = one feature/<change> branch per planned change, merged once by `orch run` after `orch approve <epic>` (default false)
+# integration_conflict_role: work role (with review_role, run_tests on) that resolves a base/integration-branch conflict through a ticket; empty = merge by hand (default)
 # *_dir / *_file:   paths inside the repo, used in the prompts
 # role_notes_dir:   project-specific rules per role (<dir>/<notes>.md), appended to the prompt
 # test_command:     acceptance gate when a ticket has no TEST: line; empty = no gate
@@ -61,6 +62,7 @@ level            = "system"
 base_branch      = "main"
 require_approval = false
 # integration_branches = false   # true: one feature/<change> branch per planned change, one change merge
+# integration_conflict_role = ""   # work role that resolves a base-branch conflict on an integration branch; empty = merge by hand
 test_command     = ""
 adr_dir          = "adr"
 security_dir     = "security"
@@ -76,7 +78,9 @@ level            = "repo"
 base_branch      = "develop"
 require_approval = true
 # integration_branches = false   # true: one feature/<change> branch per planned change, one change merge
+# integration_conflict_role = ""   # work role that resolves a base-branch conflict on an integration branch; empty = merge by hand
 test_command     = "pytest"
+# attempt_check_command = "ruff check . && ruff format --check ."
 # integration_test_command = "pytest"   # ticket merges into an integration branch; default test_command
 # gate_target_s = 300   # file a gate-debt ticket when the median full merge gate exceeds 300 s
 # gate_target_window = 10   # number of full merge gates in the median
@@ -106,6 +110,7 @@ level            = "repo"
 base_branch      = "develop"
 require_approval = true
 # integration_branches = false   # true: one feature/<change> branch per planned change, one change merge
+# integration_conflict_role = ""   # work role that resolves a base-branch conflict on an integration branch; empty = merge by hand
 test_command     = "pytest"
 adr_dir          = "docs/adr"
 security_dir     = "docs/security"
@@ -122,6 +127,7 @@ notes = "Library consumed by my-app."
 # base_branch      = "develop"
 # require_approval = true
 # integration_branches = false   # true: one feature/<change> branch per planned change, one change merge
+# integration_conflict_role = ""   # work role that resolves a base-branch conflict on an integration branch; empty = merge by hand
 # test_command     = "ruff check . && ruff format --check . && pytest"
 # adr_dir          = "docs/adr"
 # security_dir     = "docs/security"
@@ -258,6 +264,7 @@ prompt = "worker.md"
 notes = "implementer"
 review_role = "review"
 escalate_to = "impl-complex"
+# question_triage = "answer-opus"   # answer human questions with this role first (ADR-0037)
 
 [roles.impl-codex]
 level = "repo"
@@ -268,6 +275,7 @@ prompt = "worker.md"
 notes = "implementer"
 review_role = "review"
 escalate_to = "impl-complex"
+# question_triage = "answer-opus"   # answer human questions with this role first (ADR-0037)
 
 [roles.impl-complex]
 level = "repo"
@@ -279,6 +287,7 @@ prompt = "worker.md"
 notes = "implementer"
 review_role = "review-opus"   # never reviewed by the model that wrote it
 escalate_to = "replan"
+# question_triage = "answer-opus"   # answer human questions with this role first (ADR-0037)
 
 [roles.test]
 level = "repo"

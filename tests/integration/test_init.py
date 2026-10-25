@@ -354,6 +354,7 @@ def test_template_mentions_gate_shell_and_loads(tmp_path, monkeypatch):
 def test_single_repo_template_mentions_gate_stage_keys(tmp_path, monkeypatch):
     _run_init(monkeypatch, tmp_path, workspace=False)
     text = (tmp_path / "orch.toml").read_text(encoding="utf-8")
+    assert "# attempt_check_command" in text
     assert "# attempt_test_command" in text
     assert "# reuse_gate_results" in text
     assert "# gate_rerun" in text

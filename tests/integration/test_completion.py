@@ -147,6 +147,7 @@ def test_options_choices_and_config_skipping(tmp_path):
         return r.stdout.split()
 
     assert "--gate" in reply("orch doctor --g", 2)
+    assert reply("orch questions --t", 2) == ["--triaged"]
     assert reply("orch completion ''", 2) == ["bash"]
     assert reply("orch --config x.toml comp", 3) == ["completion"]
     assert reply("orch --config ''", 2) == []

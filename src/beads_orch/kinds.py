@@ -36,6 +36,7 @@ from .config import C, all_dbs, base_of, is_system_level, key, repo_path, role_t
 from .flow import one_line
 from .gitops import (
     _head,
+    auto_merge,
     commit_all,
     commit_body,
     commit_subject,
@@ -50,6 +51,7 @@ from .gitops import (
     reference_dirs,
     refresh_snapshot,
     remove_worktree,
+    resolution_of,
     run_gate,
     send_back,
     summary_worktree,
@@ -74,6 +76,7 @@ from .state import (
     questions_since_replan,
     record_answer,
     save_state,
+    triage_question,
     tstate,
 )
 from .strategies import effective_family, provider_of
@@ -108,9 +111,12 @@ def _replan_role(rc: dict) -> str | None:
 
 
 def notify_deferred(qs: Iterable[dict]) -> None:
-    """Notify the human of each deferred, unanswered question once; notify before saving."""
+    """Release each deferred, unanswered question: triage it, else notify the human once."""
     for q in qs:
         if q.get("notify_deferred") is True and not q.get("answer"):
+            if q.get("triage_role") and q.get("answerer") == "human":
+                triage_question(q, q["triage_role"])
+                continue
             notify(q_format(q), "New question for you")
             q["notify_deferred"] = False
             q_save(q)
@@ -322,18 +328,21 @@ def process_work(db, i, role, rc, s):
     if got is None:
         return
     set_status(db, tid, "in_progress")
-    path, branch = got
+    worktree_path, branch = got
+    path = str(worktree_path)
     base = ticket_base(db, i, s)
-    merged = sync_with_base(db, path, base=base, leave_conflict=True)
+    # A resolution ticket merges the base branch, not its integration branch (ADR-0038).
+    merge_base = base_of(db) if resolution_of(db, tid, s) is not None else base
+    merged = sync_with_base(db, path, base=merge_base, leave_conflict=True)
     if merged == "conflict":
         note = (
-            f"A merge of `{base}` into your branch is in progress with conflicts in: "
+            f"A merge of `{merge_base}` into your branch is in progress with conflicts in: "
             f"{paths_text(unmerged_paths(path))}. Resolve them first: edit the files, remove "
             "the conflict markers, `git add` them. Do not commit and do not abort the merge; "
             "orch concludes it."
         )
     elif not merged:
-        note = f"Merging `{base}` into your branch did not complete."
+        note = f"Merging `{merge_base}` into your branch did not complete."
     else:
         note = ""
     if note:
@@ -418,11 +427,15 @@ def process_work(db, i, role, rc, s):
         return fail(db, i, role, rc, s, f"base merge not resolved: {paths_text(bad)}")
 
     reason = "Complete tests after defect fix" if role == "test" and st.get("had_defect") else None
-    commit_all(
-        path,
-        commit_subject(db, path, i, st, reason, base=base),
-        commit_body(tid, res, meta["tool"]),
-    )
+    if (
+        merge_base != base
+        and git("rev-parse", "-q", "--verify", "MERGE_HEAD", cwd=path, check=False).returncode == 0
+    ):
+        # the concluded base merge, even when it is the branch's first commit
+        subject = f"Merge branch '{merge_base}' into {base}"
+    else:
+        subject = commit_subject(db, path, i, st, reason, base=base)
+    commit_all(path, subject, commit_body(tid, res, meta["tool"]))
 
     sb = st.get("sent_back")
     if (
@@ -435,18 +448,18 @@ def process_work(db, i, role, rc, s):
         return fail(db, i, role, rc, s, "no change after send-back")
     st.pop("sent_back", None)
 
-    state, conflicts = ensure_base(db, path, base=base)
+    state, conflicts = ensure_base(db, path, base=merge_base)
     if state == "conflict":
         sent = send_back(
             db,
             i,
             s,
-            f"Merging {base} into your branch conflicts after your run in: "
+            f"Merging {merge_base} into your branch conflicts after your run in: "
             f"{paths_text(conflicts)}.",
             path,
         )
         log(
-            f"{tid}: merging {base} conflicts after the run, "
+            f"{tid}: merging {merge_base} conflicts after the run, "
             + ("sent back" if sent else "send-back limit reached")
         )
         set_status(db, tid, "open")
@@ -566,13 +579,25 @@ def review_note(tool: str) -> str:
 
 
 def review_prompt(
-    rc, db, refs, tid: str, impl: dict, st_impl: dict, *, rid: str, branch: str, base: str, path
+    rc,
+    db,
+    refs,
+    tid: str,
+    impl: dict,
+    st_impl: dict,
+    *,
+    rid: str,
+    branch: str,
+    base: str,
+    path,
+    merge_resolution: str = "",
 ) -> str:
     """Build the prompt of a review run, identically in every round.
 
     Of the implementer's state this reads only ``gate_result(st_impl)``; the
     ticket context gets an empty state, so findings, history and counts never
-    reach the reviewer (ADR-0036).
+    reach the reviewer (ADR-0036). `merge_resolution` is the `## Merge resolution` section of a
+    resolution ticket (ADR-0038), appended when not empty.
     """
     return (
         render(
@@ -588,6 +613,51 @@ def review_prompt(
         )
         + "\n\n"
         + ticket_context(db, impl, {})
+        + (f"\n\n{merge_resolution}" if merge_resolution else "")
+    )
+
+
+def _path_list(paths: list[str]) -> str:
+    """Paths cleaned with `one_line`, at most 20 shown (they come from agent-written trees)."""
+    return paths_text([one_line(p, 200) for p in paths]) if paths else "none"
+
+
+def merge_resolution_section(db, tid: str, s: dict, *, base: str, path) -> str:
+    """The `## Merge resolution` section of a resolution ticket's review; "" for any other.
+
+    Built from refs and commits only, so it is equal in every round for the same commit
+    (ADR-0036, ADR-0038 Decision 4). Paths beyond the conflict are logged.
+    """
+    if resolution_of(db, tid, s) is None:
+        return ""
+    head = git("merge-base", "HEAD", f"refs/heads/{base_of(db)}", cwd=path, check=False)
+    theirs = head.stdout.strip() if head.returncode == 0 else ""
+    built = auto_merge(db, f"refs/heads/{base}", theirs) if theirs else None
+    intro = (
+        f"This ticket merges `{base_of(db)}` into `{base}`. The commits of `{base_of(db)}` were "
+        "reviewed when they reached it; review only what the resolution adds to the merge.\n\n"
+    )
+    if built is None:
+        return (
+            "## Merge resolution\n\n"
+            + intro
+            + "The automatic merge could not be built. Review the full diff of the conflicted "
+            f"paths, with `git diff {base}...HEAD`.\n"
+        )
+    tree, conflicted = built
+    r = git("diff", "--name-only", "--no-renames", "-z", tree, "HEAD", cwd=path, check=False)
+    differing = [p for p in r.stdout.split("\0") if p] if r.returncode == 0 else []
+    beyond = [p for p in differing if p not in conflicted]
+    if beyond:
+        log(f"{tid}: the resolution changes paths beyond the conflict: {_path_list(beyond)}")
+    return (
+        "## Merge resolution\n\n"
+        + intro
+        + f"Git's automatic merge of the two sides, with conflict markers in the conflicted "
+        f"files, is the tree `{tree}`. Run `git diff {tree} HEAD` to see exactly what the "
+        "resolution changed.\n\n"
+        f"Conflicted: {_path_list([p for p in differing if p in conflicted])}\n"
+        f"Beyond the conflict: {_path_list(beyond)}\n"
     )
 
 
@@ -599,7 +669,8 @@ def process_review(db, i, role, rc, s):
         return needs_human(db, rid, "review without a known ticket")
     impl, st_impl = issue(db, tid), tstate(s, db, tid)
     base = ticket_base(db, impl, s)
-    path, branch = worktree(db, impl, st_impl, base=base)
+    worktree_path, branch = worktree(db, impl, st_impl, base=base)
+    path = str(worktree_path)
     tool = _select_tool(s, db, rid, role, rc, avoid_family=review_avoid_family(s, db, rc, tid))
     if tool is None:
         return
@@ -621,7 +692,17 @@ def process_review(db, i, role, rc, s):
     refs = reference_dirs(rc, db)
     set_status(db, rid, "in_progress")
     prompt = review_prompt(
-        rc, db, refs, tid, impl, st_impl, rid=rid, branch=branch, base=base, path=path
+        rc,
+        db,
+        refs,
+        tid,
+        impl,
+        st_impl,
+        rid=rid,
+        branch=branch,
+        base=base,
+        path=path,
+        merge_resolution=merge_resolution_section(db, tid, s, base=base, path=path),
     )
     ok, res, meta = run_agent(
         db,
@@ -742,6 +823,9 @@ def process_answer(db, i, role, rc, s):
         label_add(db, i["id"], "answer:human")
         q.update(answerer="human", opus_note=(res or {}).get("reason") or (res or {}).get("answer"))
         q_save(q)
+        if q.get("triage_role"):
+            why = one_line(q["opus_note"] or "answer run failed", 200)
+            log(f"{q['id']}: triage escalated to the human: {why}")
         set_status(db, i["id"], "open")
         notify(q_format(q), "New question for you")
         return
@@ -823,14 +907,14 @@ def process_rank(db, i, role, rc, s):
         except Exception as e:  # noqa: BLE001 - never fails the run
             log(f"candidates: level-2 apply failed: {type(e).__name__}")
         save_state(s)
-    n, m = len(ranking.batches), len(ranking.housekeeping)
+    batches, proposals = len(ranking.batches), len(ranking.housekeeping)
     try:
-        bd_close(db, tid, f"Ranked: {n} batches, {m} housekeeping proposals")
+        bd_close(db, tid, f"Ranked: {batches} batches, {proposals} housekeeping proposals")
     except (OSError, subprocess.SubprocessError, RuntimeError):
         return needs_human(db, tid, "rank stored, but closing the ranking ticket failed")
     s["candidates"]["open"] = None
     save_state(s)
-    log(f"{tid}: rank done, {n} batches, {m} proposals")
+    log(f"{tid}: rank done, {batches} batches, {proposals} proposals")
 
 
 # ------------------------------------------------------------------ plan / replan

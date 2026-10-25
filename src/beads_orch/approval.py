@@ -590,8 +590,14 @@ def evaluate(db: str, unit: Unit, s: dict, *, sticky: bool = False) -> tuple[Dec
     for t, names in inp.observed:
         note_seen(s, db, t, names)
     fp = fingerprint(tip, cfg)
-    same = bool(entry) and entry["human"] is False and not d.human and entry["score"] == d.score
-    if not same or entry["fingerprint"] != fp:
+    same = (
+        bool(entry)
+        and entry is not None
+        and entry["human"] is False
+        and not d.human
+        and entry["score"] == d.score
+    )
+    if not same or entry is None or entry["fingerprint"] != fp:
         tstate(s, db, unit.id)["approval"] = _to_entry(d, fp)
     return d, not same
 

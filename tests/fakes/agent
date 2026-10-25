@@ -209,11 +209,14 @@ elif "**repo architect**" in first and "refining" in first:
         res({"status": "done", "created": []})
 elif "**implementer**" in first:
     ask = re.search(r"FAKE_ASK:\s*(human|opus)\b", p)
-    if ask:  # one question to that answerer, numbered by the answered ones in the prompt, then stop
+    same = re.search(r"FAKE_ASK_SAME:\s*(human|opus)\b", p)
+    if ask or same:  # one question to that answerer, numbered by the answered ones in the prompt
         n = len(re.findall(r"^- \[\S+, answered", p, re.MULTILINE))
-        q = {"question": f"Question {n + 1}?", "option": ["A=yes", "B=no"], "suggest": "A"}
-        subprocess.run(orch + ["ask", "--blocks", ctid, "--answerer", ask.group(1)], input=json.dumps(q), text=True, check=True)
-        sys.exit(0)
+        text = "Same question?" if same else f"Question {n + 1}?"
+        q = {"question": text, "option": ["A=yes", "B=no"], "suggest": "A"}
+        r = subprocess.run(orch + ["ask", "--blocks", ctid, "--answerer", (same or ask).group(1)], input=json.dumps(q), text=True, capture_output=True, check=True)
+        if "Stop working now" in r.stdout:  # otherwise the answer came back: go on working
+            sys.exit(0)
     if "Add account deletion" in title and "Answered questions" not in p:
         q = {"question": "Soft or hard delete per contract?", "option": ["A=soft", "B=hard"], "suggest": "A"}
         subprocess.run(orch + ["ask", "--blocks", ctid, "--answerer", "system"], input=json.dumps(q), text=True, check=True)
@@ -228,6 +231,35 @@ elif "**implementer**" in first:
     if "Update readme" in title: open("README", "w").write("from ticket\n")
     change()
     res({"status": "done", "summary": f"implemented {title}"})
+elif "**merge resolver**" in first:
+    mode = os.environ.get("FAKE_RESOLVER", "union")  # union (default), leave, ask, extra
+    if mode == "ask":  # one blocking question to the human, then stop
+        q = {"question": "Which behaviour wins?", "option": ["A=base", "B=branch"], "suggest": "A"}
+        subprocess.run(orch + ["ask", "--blocks", ctid or tid, "--answerer", "human"], input=json.dumps(q), text=True, check=True)
+        sys.exit(0)
+    if mode in ("union", "extra"):  # keep both sides of every conflict, without markers
+        unmerged = subprocess.run(["git", "diff", "--name-only", "--diff-filter=U"], capture_output=True, text=True).stdout
+        for path in unmerged.splitlines():
+            with open(path, encoding="utf-8") as fh:
+                lines = fh.read().splitlines(keepends=True)
+            keep, in_base = [], False  # also drop the base part of diff3/zdiff3 conflicts
+            for l in lines:
+                if re.match(r"\|{7}(\s|$)", l):
+                    in_base = True
+                elif re.match(r"={7}(\s|$)", l):
+                    in_base = False
+                elif not in_base and not re.match(r"(<{7}|>{7})(\s|$)", l):
+                    keep.append(l)
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write("".join(keep))
+            subprocess.run(["git", "add", "--", path], check=True)
+    if mode == "extra":  # one more line in a cleanly merged tracked file
+        if not os.environ.get("FAKE_RESOLVER_EXTRA"):
+            print("fake agent: FAKE_RESOLVER=extra needs FAKE_RESOLVER_EXTRA (a tracked file)", file=sys.stderr)
+            sys.exit(2)
+        with open(os.environ["FAKE_RESOLVER_EXTRA"], "a", encoding="utf-8") as fh:
+            fh.write("extra line by the resolver\n")
+    res({"status": "done", "summary": f"resolver {mode}"})
 elif "**tester**" in first:
     if not os.path.exists("fix.py"):
         w("tests_new.py", "def test(): pass\n"); res({"status": "defect", "summary": "bug", "defects": ["delete.py:1 — expected 403"]})
@@ -294,6 +326,9 @@ elif "**change proposer**" in first:
         # no change(): the proposal files are the change, and orch refuses files outside them
         res({"status": "done", "summary": f"fake proposal {batch}"})
 elif "You answer a question" in first:
-    res({"status": "done", "option": "A", "answer": "per ADR-0001", "general": True, "escalate": False})
+    if "FAKE_ANSWER_ESCALATE" in p:
+        res({"status": "done", "escalate": True, "reason": "fake escalation"})
+    else:
+        res({"status": "done", "option": "A", "answer": "per ADR-0001", "general": True, "escalate": False})
 else:
     print("UNHANDLED:", first); sys.exit(1)

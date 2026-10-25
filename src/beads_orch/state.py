@@ -14,7 +14,7 @@ from collections.abc import Iterator, Mapping
 from datetime import UTC, datetime, timedelta
 from datetime import time as datetime_time
 
-from .beads import bd, bd_close, bd_create, issue, label_value
+from .beads import bd, bd_close, bd_create, issue, label_add, label_rm, label_value
 from .config import C, is_system_level, key, repo_path, root_of
 from .hooks import emit
 from .util import log
@@ -167,7 +167,7 @@ def pause_entries(s, now: datetime) -> dict[str, dict]:
         open_ended = cls == "manual" and raw.get("until") is None
         until = None
         try:
-            parsed = datetime.fromisoformat(raw.get("until"))
+            parsed = datetime.fromisoformat(str(raw.get("until")))
             if parsed.tzinfo is not None and parsed.utcoffset() is not None:
                 until = parsed
         except (TypeError, ValueError):
@@ -432,10 +432,53 @@ def q_by_any_id(tid):
     return next((q for q in q_all() if tid in (q["id"], (q.get("mirror") or {}).get("id"))), None)
 
 
+def normalise_question(text) -> str:
+    """Compare form of a question: NFKC, casefolded, one space, no trailing ?.! or spaces."""
+    t = unicodedata.normalize("NFKC", str(text or "")).casefold()
+    return re.sub(r"\s+", " ", t).strip().rstrip("?.! ").strip()
+
+
+def reusable_answer(db, tid, text):
+    """The newest answered question on this ticket with the same normalised text, or None.
+
+    Not eligible: answered by orch (routed to replan, earlier reuses) and answers that a
+    question already reused (`reused_from`).
+    """
+    want = normalise_question(text)
+    qs = [q for q in q_all() if q["db"] == db and q["blocks"] == tid]
+    taken = {q["reused_from"] for q in qs if q.get("reused_from")}
+    best = None
+    for q in qs:
+        if (
+            q.get("answer")
+            and q.get("answered_by") != "orch"
+            and q["id"] not in taken
+            and normalise_question(q.get("question")) == want
+            and (
+                best is None
+                or (q.get("answered_at") or "", q.get("asked_at") or "")
+                >= (best.get("answered_at") or "", best.get("asked_at") or "")
+            )
+        ):
+            best = q
+    return best
+
+
+def triage_question(q, role):
+    """Hand a human question to the answer role `role` instead of the human."""
+    label_rm(q["db"], q["id"], "answer:human")
+    label_add(q["db"], q["id"], f"role:{role}")
+    q.update(answerer="opus", triage_role=role, notify_deferred=False)
+    q_save(q)
+    log(f"{q['id']}: question for the human on {q['blocks']} triaged to {role}")
+
+
 def q_format(q):
     lines = [f"[{q['id']}] ({q['db']}, blocks {q['blocks']}) {q['question']}"]
     if q.get("mirror"):
         lines[0] += f"  [system: {q['mirror']['id']}]"
+    if q.get("triage_role"):
+        lines.append(f"  Asked for: human (triaged to {q['triage_role']})")
     if q.get("context"):
         lines.append(f"  Context: {q['context']}")
     for k, v in q.get("options", {}).items():

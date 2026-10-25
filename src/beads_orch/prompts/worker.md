@@ -27,7 +27,9 @@ $ORCH ask --blocks $TICKET --answerer opus <<'EOF'
  "suggest": "A"}
 EOF
 ```
-`--answerer human` only for product, business or priority questions; `--answerer system` if a contract or interface owned by another repo is affected.
+`--answerer human` only for product, business, priority, outward-facing or security risk-acceptance questions; an environment-caused test failure or a test-only scope addition (a test-infrastructure file the ticket's tests need) is a question for `--answerer opus`. `--answerer system` if a contract or interface owned by another repo is affected.
+
+If `ask` prints an earlier answer instead of telling you to stop, continue with that answer and do not ask again.
 
 If an answered question on the same point exists, name the ticket line or spec constraint that blocks it and include an option that relaxes or drops that constraint ("constraint is wrong → replan").
 
@@ -59,7 +61,7 @@ Check first with `bd memories <keyword>` and update an existing key instead of a
 - Finish only after your result was written (`$ORCH result` succeeded, or the file at `$RESULT_PATH` was written).
 - Never claim, close, reopen or relabel $TICKET unless this prompt tells you to.
 - Never install into or change packages, venvs or tools outside your worktree.
-- If the ticket, a finding or the `TEST:` command needs a tool or package your environment lacks, ask the human (`$ORCH ask --blocks $TICKET --answerer human`) and stop. Installing packages, creating a virtual environment or downloading from a package index is never the way out.
+- If the ticket, a finding or the `TEST:` command needs a tool or package your environment lacks, or a test fails because of the environment rather than your change, ask the answerer (`$ORCH ask --blocks $TICKET --answerer opus`) and stop. Installing packages, creating a virtual environment or downloading from a package index is never the way out.
 
 ## Finish
 As the last step, write your result with:

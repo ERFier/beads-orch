@@ -14,6 +14,7 @@ from collections.abc import Callable, Collection, Mapping
 from datetime import UTC, datetime
 from io import BytesIO
 from pathlib import Path
+from typing import Any
 
 from .config import C
 from .state import state_lock
@@ -188,7 +189,7 @@ def append_gate(
     """
     if not enabled():
         return False
-    line = {
+    line: dict[str, Any] = {
         "type": "gate",
         "ticket": _cut(ticket, _NAME),
         "repo": _cut(repo, _NAME),
@@ -235,7 +236,7 @@ def debt_window(lines: list[dict], repo: str, after: datetime | None, size: int)
         if line.get("outcome") != "passed":
             continue
         d = line.get("duration_s")
-        if type(d) not in (int, float) or not math.isfinite(d) or d < 0:
+        if type(d) not in (int, float) or not math.isfinite(d) or d < 0:  # type: ignore[arg-type, operator]
             continue
         start = _parse_time(line.get("start"))
         if start is None or (after is not None and start <= after):
@@ -281,7 +282,7 @@ def test_budget(
     reference = earlier[-1]
     added_tests = added_e2e = None
     est_s = None
-    summaries = [gate.get("tests"), reference.get("tests")]
+    summaries: list[Any] = [gate.get("tests"), reference.get("tests")]
     if all(
         isinstance(tests, dict)
         and isinstance(tests.get("count"), int)
@@ -326,7 +327,7 @@ def _budget_pick(
     earlier = [
         line
         for line in gates
-        if line["ticket"] not in change_tickets and _parse_time(line["start"]) < first
+        if line["ticket"] not in change_tickets and _parse_time(line["start"]) < first  # type: ignore[operator]
     ]
     return change[-1], earlier
 
@@ -350,8 +351,8 @@ def _estimate(gate_tests: dict, ref_tests: dict, duration_s: float) -> float | N
     try:
         gate_entries = _entries(gate_tests, "groups", 3)
         ref_entries = _entries(ref_tests, "groups", 3)
-        gate_by_name = {}
-        ref_by_name = {}
+        gate_by_name: dict[str, tuple[float, int]] = {}
+        ref_by_name: dict[str, tuple[float, int]] = {}
         for name, seconds, count in gate_entries:
             gate_by_name.setdefault(name, (seconds, count))
         for name, seconds, count in ref_entries:
@@ -680,7 +681,7 @@ def clean_usage(u: object) -> dict | None:
     out["models"] = sorted(set(models))[:_MAX_MODELS]
     c = u.get("cost_usd")
     ok = type(c) is int or (type(c) is float and math.isfinite(c))
-    out["cost_usd"] = c if ok and c >= 0 else None
+    out["cost_usd"] = c if ok and c >= 0 else None  # type: ignore[operator]
     return out
 
 
@@ -716,7 +717,7 @@ def _finite_or_none(v: float | None) -> float | None:
 
 def summarize(lines: list[dict], key: Callable[[dict], str | None], *, gates: bool) -> list[dict]:
     """Aggregate journal lines into one row per `key(line)`, sorted by first start."""
-    rows: dict[str, dict] = {}
+    rows: dict[str, dict[str, Any]] = {}
     for ln in lines:
         name = key(ln)
         if name is None:
@@ -761,7 +762,7 @@ def summarize(lines: list[dict], key: Callable[[dict], str | None], *, gates: bo
                 r[k] += v
         cost = u.get("cost_usd")
         if _num(cost):
-            r["cost_usd"] = (r["cost_usd"] or 0) + cost
+            r["cost_usd"] = (r["cost_usd"] or 0) + cost  # type: ignore[operator]
     return sorted(rows.values(), key=lambda r: (r["first"] is None, r["first"] or "", r["name"]))
 
 
@@ -807,7 +808,7 @@ def _entries(tests: object, key: str, width: int) -> list[tuple]:
     """The well-formed `[name, seconds(, count)]` entries of `tests[key]`; others are skipped."""
     if not isinstance(tests, dict) or not isinstance(tests.get(key), list):
         return []
-    out = []
+    out: list[tuple] = []
     for e in tests[key]:
         if not isinstance(e, list | tuple) or len(e) < width:
             continue
@@ -827,9 +828,9 @@ def _entries(tests: object, key: str, width: int) -> list[tuple]:
 def _ranked_rows(
     samples: dict[str, list[float]], counts: dict[str, int], label: str, limit: int | None
 ) -> list[dict]:
-    rows = []
+    rows: list[dict[str, Any]] = []
     for name, secs in samples.items():
-        row = {label: name, "mean": sum(x / len(secs) for x in secs)}
+        row: dict[str, Any] = {label: name, "mean": sum(x / len(secs) for x in secs)}
         if label == "test":
             row["max"] = max(secs)
         else:

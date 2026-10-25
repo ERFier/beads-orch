@@ -36,7 +36,7 @@ orch SHALL fill the placeholder `$ROLES` with one line per listed role, in confi
 - **THEN** its line does not contain `local model`
 
 ### Requirement: Which roles the catalog lists
-`$ROLES` SHALL list a role only when its kind is `work` or `plan`, its level equals the rendered repo's level, `plannable` is true, it is no repo's pipeline `propose_role`, it has a `description` or a bundled default, and the program of at least one of its tools resolves. Without any listed role it SHALL render `- (no plannable roles configured)`.
+`$ROLES` SHALL list a role only when its kind is `work` or `plan`, its level equals the rendered repo's level, `plannable` is true, it is no repo's pipeline `propose_role` and no repo's `integration_conflict_role`, it has a `description` or a bundled default, and the program of at least one of its tools resolves. Without any listed role it SHALL render `- (no plannable roles configured)`.
 
 #### Scenario: Review and replan roles left out
 - **WHEN** the configuration defines roles `review` (kind `review`) and `replan` (kind `replan`)
@@ -49,6 +49,10 @@ orch SHALL fill the placeholder `$ROLES` with one line per listed role, in confi
 #### Scenario: Proposer left out
 - **WHEN** a repo's pipeline uses `propose_role = "propose"` and role `propose` has kind `work`
 - **THEN** the rendered planner prompt does not contain `role:propose`
+
+#### Scenario: Merge resolver left out
+- **WHEN** a repo sets `integration_conflict_role = "merge-resolve"` and role `merge-resolve` has kind `work` and a `description`
+- **THEN** the rendered planner prompt does not contain `role:merge-resolve`
 
 #### Scenario: Tool program missing after a reload
 - **WHEN** a reload adds role `impl-codex` whose only tool's program does not resolve on `PATH`

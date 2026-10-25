@@ -50,9 +50,11 @@ ntfy_url = ""   # empty = console only; better: { secret = "ntfy-url" } (orch se
 # role_notes_dir:   project-specific rules per role (<dir>/<role>.md), appended to the prompt
 # test_command:     merge gate, and attempt gate when a ticket has no TEST: line and no attempt_test_command; empty = no gate
 # gate_setup:       shell lines run before every gate command, in the same shell (venv activation, exports); POSIX shell; never call exit
+# attempt_check_command: static check before every attempt gate command; never used at merge, release or rerun
 # attempt_test_command: attempt gate when a ticket has no TEST: line (faster subset); never used at merge
 # reuse_gate_results: skip a gate that already passed on the same tree and command (default true)
 # gate_rerun:       run once after a code failure; a pass counts as passed and is reported as flaky
+# integration_conflict_role: work role (with review_role, run_tests on) that resolves a conflict between the base and an integration branch through a ticket; empty = merge by hand (default)
 # integration_test_command: gate for ticket merges into a change's integration branch (default test_command)
 # gate_target_s:    file one gate-debt ticket when the median full merge gate exceeds this many seconds; off when unset
 # gate_target_window: number of full merge gates in that median (default 10)
@@ -67,9 +69,11 @@ level            = "repo"
 base_branch      = $base_branch
 require_approval = true
 # integration_branches = false   # true: one feature/<change> branch per planned change, one change merge
+# integration_conflict_role = ""   # work role that resolves a base-branch conflict on an integration branch; empty = merge by hand
 # set test_command to your acceptance gate (e.g. "pytest" or "ruff check . && pytest")
 test_command     = $test_command
 # gate_setup       = ". .venv/bin/activate"
+# attempt_check_command = "ruff check . && ruff format --check ."
 # attempt_test_command = "pytest -m 'not e2e'"
 # reuse_gate_results = true
 # gate_rerun = "pytest -q --lf --lfnf=none"
@@ -191,6 +195,7 @@ prompt = "worker.md"
 notes = "implementer"
 review_role = "review"
 escalate_to = "impl-complex"
+# question_triage = "answer-opus"   # answer human questions with this role first (ADR-0037)
 
 [roles.impl-codex]
 level = "repo"
@@ -201,6 +206,7 @@ prompt = "worker.md"
 notes = "implementer"
 review_role = "review"
 escalate_to = "impl-complex"
+# question_triage = "answer-opus"   # answer human questions with this role first (ADR-0037)
 
 [roles.impl-complex]
 level = "repo"
@@ -212,6 +218,7 @@ prompt = "worker.md"
 notes = "implementer"
 review_role = "review-opus"
 escalate_to = "replan"
+# question_triage = "answer-opus"   # answer human questions with this role first (ADR-0037)
 
 [roles.test]
 level = "repo"

@@ -168,3 +168,5 @@ Messages: `gate shell <prog>: not found` / `gate shell <resolved>: ignores worki
 
 3. Shorten the role note in `docs/agents/architect.md`: `TEST:` lines select tests; setup and `PYTHONPATH` come from `gate_setup`.
 4. **Rollback:** remove `gate_setup`/`gate_shell` and restore the old `test_command`; older orch versions ignore both keys.
+
+**Amendment 2026-10-25:** `ORCH_GATE_STATUS` is now also set when `attempt_check_command` is set, with the value `check` (ADR-0040).

@@ -56,10 +56,21 @@ def test_gate_tool_missing_in_the_gate_venv(app, tmp_path):
 def test_gate_programs_found_and_no_command(app):
     (line,) = _gate(test_command="sh -c true", gate_rerun="ls", attempt_test_command="sh x")
     assert (line.status, line.message) == ("ok", "sh, ls found")
-    for k in ("test_command", "gate_rerun", "attempt_test_command"):
+    for k in ("test_command", "gate_rerun", "attempt_test_command", "attempt_check_command"):
         C.repos["app"].pop(k, None)
     (line,) = doctor.run(make_context(C), only=["gate"], deep=True)
     assert (line.status, line.message) == ("ok", "no gate command configured")
+
+
+def test_req238_b_doctor_probes_attempt_check_command(app):
+    for key in ("test_command", "integration_test_command", "attempt_test_command", "gate_rerun"):
+        C.repos["app"].pop(key, None)
+    (line,) = _gate(attempt_check_command="sh -c true")
+    assert (line.status, line.message) == ("ok", "sh found")
+
+    (line,) = _gate(attempt_check_command="orch-no-such-checker")
+    assert line.status != "ok"
+    assert "orch-no-such-checker" in line.message
 
 
 def test_gate_setup_failed_and_timeout(app, monkeypatch):
@@ -138,6 +149,16 @@ def test_req121_b_unparsable_commands_run_nothing(app, tmp_path):
     assert line.status == "warn"
     assert "cannot take the first program of test_command" in line.message
     assert "cannot take the first program of gate_rerun" in line.message
+    assert not marker.exists()
+
+
+def test_req121_e_unparsable_attempt_check_runs_nothing(app, tmp_path):
+    for key in ("test_command", "integration_test_command", "attempt_test_command", "gate_rerun"):
+        C.repos["app"].pop(key, None)
+    marker = tmp_path / "m"
+    (line,) = _gate(attempt_check_command=f"FOO=1 $(touch {marker}) x")
+    assert line.status == "warn"
+    assert "cannot take the first program of attempt_check_command" in line.message
     assert not marker.exists()
 
 
@@ -343,7 +364,7 @@ def test_gate_duplicate_first_programs_are_probed_once(app, tmp_path):
 
 
 def test_gate_flag_free_run_skips_a_repo_without_commands(app):
-    for k in ("test_command", "gate_rerun", "attempt_test_command"):
+    for k in ("test_command", "gate_rerun", "attempt_test_command", "attempt_check_command"):
         C.repos["app"].pop(k, None)
     (line,) = doctor.run(make_context(C), only=["gate"], deep=True)
     assert line.message == "no gate command configured"
