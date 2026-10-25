@@ -6,8 +6,8 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from beads_orch import candidates
-from beads_orch.specs import change_group as real_change_group
 from beads_orch.candidates import CandidatesError, RankInput, build_input, input_text, is_candidate
+from beads_orch.specs import change_group as real_change_group
 
 NOW = datetime(2026, 10, 19, 9, 0, 0, tzinfo=UTC)
 KEYS = [
