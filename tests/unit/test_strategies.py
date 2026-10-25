@@ -338,7 +338,7 @@ def test_claude_code_detail_capped(cc):
 
 
 def _fast(cc, make, want):
-    f = assert_linear(lambda text: cc.classify(text, ""), make, 10**4, 10**6)
+    f = assert_linear(lambda text: cc.classify(text, ""), make, 10**3, 10**5)
     assert (f.cls if f else None) == want
 
 

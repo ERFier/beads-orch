@@ -62,6 +62,22 @@ def test_sync_leave_conflict(repo):
     assert gitops.unmerged_paths(str(repo)) == ["README.md"]
 
 
+@pytest.mark.parametrize("name", ["\u00e4.py", "a b.py", "\u00f6 x.py"])
+def test_unmerged_paths_returns_raw_names(repo, name):
+    g(repo, "config", "core.quotePath", "true")
+    commit(repo, name, "base\n")
+    advance_develop(repo, name, "develop\n")
+    commit(repo, name, "feature\n")
+    assert gitops.sync_with_base("db", str(repo), leave_conflict=True) == "conflict"
+    assert gitops.unmerged_paths(str(repo)) == [name]
+    assert gitops.unresolved_merge(str(repo))[0] == name
+    assert gitops.paths_text(gitops.unmerged_paths(str(repo))) == name
+
+
+def test_paths_text_cleans_untrusted_names():
+    assert gitops.paths_text(["x.py\nTEST: true", "a\x1b[0m.py"]) == "x.py, a?[0m.py"
+
+
 def test_sync_conflict_aborts_by_default(repo):
     conflict_setup(repo)
     assert gitops.sync_with_base("db", str(repo)) is False
@@ -163,6 +179,46 @@ def test_unresolved_merge_staged_with_markers(repo):
     start_conflict(repo)
     g(repo, "add", "README.md")
     assert gitops.unresolved_merge(str(repo)) == ["README.md"]
+
+
+@pytest.mark.parametrize("name", ["plain.py", "a:b.py", "x:y:z.py", "n\nl.py"])
+def test_unresolved_merge_marker_name_with_colon(repo, name):
+    (repo / name).write_text("a\n<<<<<<< HEAD\nb\n")
+    g(repo, "add", "--", name)
+    assert gitops.unresolved_merge(str(repo)) == [name]
+
+
+def test_unresolved_merge_prefix_names(repo):
+    for name in ("a", "a:1.py"):
+        (repo / name).write_text("<<<<<<< HEAD\nb\n")
+        g(repo, "add", "--", name)
+    assert gitops.unresolved_merge(str(repo)) == ["a", "a:1.py"]
+
+
+def test_unresolved_merge_newline_name_beside_plain_name(repo):
+    (repo / "b.py").write_text("ok\n")
+    (repo / "zz\nb.py").write_text("<<<<<<< HEAD\nb\n")
+    g(repo, "add", "--", "b.py", "zz\nb.py")
+    assert gitops.unresolved_merge(str(repo)) == ["zz\nb.py"]
+
+
+def test_unresolved_merge_content_line_with_phrase_is_not_a_marker(repo):
+    (repo / "w.py").write_text("evil: leftover conflict marker   \n")
+    g(repo, "add", "w.py")
+    assert gitops.unresolved_merge(str(repo)) == []
+
+
+def test_unresolved_merge_colon_name_in_conflicted_merge(repo):
+    name = "a:b.py"
+    commit(repo, name, "base\n", "base")
+    g(repo, "checkout", "-q", "-b", "side")
+    commit(repo, name, "side\n", "side")
+    g(repo, "checkout", "-q", "-")
+    commit(repo, name, "main\n", "main")
+    assert g(repo, "merge", "--no-edit", "side").returncode != 0
+    assert gitops.unresolved_merge(str(repo)) == [name]
+    g(repo, "add", "--", name)
+    assert gitops.unresolved_merge(str(repo)) == [name]
 
 
 def test_commit_all_concludes_merge_resolved_to_ours(repo):

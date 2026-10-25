@@ -74,6 +74,7 @@ from .gitops import (
     paths_text,
 )
 from .hooks import load_plugins
+from .kinds import complete_ask
 from .notify import notify
 from .state import (
     QUESTION_ROUTE_AT,
@@ -86,6 +87,7 @@ from .state import (
     pause_entries,
     q_all,
     q_by_any_id,
+    q_display,
     q_format,
     q_open_for,
     q_save,
@@ -280,6 +282,7 @@ def cmd_ask(a):
         if all(old.get(k) == q[k] for k in same) and (
             old.get("asked_for", old["answerer"]) == a.answerer
         ):
+            complete_ask(old, blocked)  # a replay finishes a cut-off ask
             print(f"Question {old['id']} created. Stop working now.")  # idempotent replay
             return
     triage = C.roles.get(role_of(blocked) or "", {}).get("question_triage") or None
@@ -309,23 +312,16 @@ def cmd_ask(a):
         blocked.get("priority", 2),
         root_of(a.blocks),
     )
-    dep_add(db, a.blocks, q["id"])
-    if answerer == "system":
-        mid = bd_create(
-            C.system,
-            f"Question from {db}: {a.question[:50]}",
-            desc,
-            ["question", "role:answer-system"],
-            blocked.get("priority", 2),
-        )
-        q["mirror"] = {"db": C.system, "id": mid}
-    if deferred:
+    if answerer == "human":  # released by the loop if the ask is cut off before the notify
         q["notify_deferred"] = True
-    q_save(q)
+    q_save(q)  # answerable from here on, even if the later steps are cut off
+    complete_ask(q, blocked)
     if q.get("triage_role") and answerer == "opus":
         log(f"{q['id']}: question for the human on {a.blocks} triaged to {q['triage_role']}")
-    if answerer == "human" and not q.get("notify_deferred"):
-        notify(q_format(q), "New question for you")
+    if answerer == "human" and not deferred:
+        notify(q_display(q), "New question for you")
+        q["notify_deferred"] = False
+        q_save(q)
     print(f"Question {q['id']} created. Stop working now.")
 
 
@@ -366,22 +362,9 @@ def _triaged_answered(questions: list[dict]) -> list[dict]:
 
 
 def _triaged_text(q: dict) -> str:
-    """q_format of a question with every free-text field cleaned, plus its answer line."""
-    c = dict(q)
-    for k in ("id", "db", "blocks", "triage_role"):
-        c[k] = one_line(q.get(k), 80)
-    for k, n in (("question", 500), ("context", 500), ("suggest", 500), ("opus_note", 500)):
-        c[k] = one_line(q.get(k), n)
-    opts = q.get("options")
-    c["options"] = (
-        {one_line(k, 16): one_line(v, 200) for k, v in opts.items()}
-        if isinstance(opts, dict)
-        else {}
-    )
-    if isinstance(q.get("mirror"), dict):
-        c["mirror"] = {"id": one_line(q["mirror"].get("id"), 80)}
+    """q_display of a question plus its cleaned answer line."""
     return (
-        f"{q_format(c)}\n  Answer ({one_line(q.get('answered_by'), 64)}, "
+        f"{q_display(q)}\n  Answer ({one_line(q.get('answered_by'), 64)}, "
         f"{one_line(q.get('answered_at'), 32)}): {one_line(q.get('answer'), 500)}"
     )
 
@@ -394,13 +377,16 @@ def cmd_questions(a):
         )
         return
     qs = [q for q in q_all() if not q.get("answer") and (a.all or q.get("answerer") == "human")]
-    print("\n\n".join(q_format(q) for q in qs) or "No open questions.")
+    print("\n\n".join(q_display(q) for q in qs) or "No open questions.")
 
 
 def cmd_answer(a):
     q = q_by_any_id(a.qid)
     if not q:
-        sys.exit(f"No question {a.qid}.")
+        sys.exit(
+            f"No question {a.qid}. If it is a question ticket without a question file "
+            "(an ask cut off early), answer in the ticket it blocks and close the question ticket."
+        )
     if q.get("answer"):
         sys.exit(f"{a.qid} is already answered: {q['answer']}")
     record_answer(q, a.answer, "human", note=a.note, general=a.general)
@@ -504,7 +490,7 @@ def cmd_approve(a):
 def cmd_notify(a):
     qs = [q for q in q_all() if not q.get("answer") and q.get("answerer") == "human"]
     if qs:
-        notify("\n\n".join(q_format(q) for q in qs), f"{len(qs)} open question(s)")
+        notify("\n\n".join(q_display(q) for q in qs), f"{len(qs)} open question(s)")
 
 
 def _local_until(until) -> str:

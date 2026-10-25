@@ -457,3 +457,52 @@ def test_replayed_ask_files_question_once(workspace, tmp_path, monkeypatch):
     other = dict(obj, suggest="B")
     run_agentcli(tmp_path, *args, data=json.dumps(other).encode(), config=config)
     assert len(creates(log)) == 2
+
+
+def test_ask_cut_off_at_dep_add_leaves_an_answerable_question(workspace, tmp_path, monkeypatch):
+    ws = workspace()
+    tid = ws.bd("csaf-toolkit", "create", "Worker task")["id"]
+    config, log, qdir = stdin_env(ws, tmp_path, monkeypatch)
+    monkeypatch.setenv("FAKE_BD_FAIL", "dep add")
+    args = ("ask", "--blocks", tid, "--question", "Which one?", "--answerer", "human")
+    r = run_agentcli(tmp_path, *args, config=config)
+    assert r.returncode != 0
+    files = list(qdir.glob("*.json"))
+    assert len(files) == 1
+    q = json.loads(files[0].read_text(encoding="utf-8"))
+    assert q["blocks"] == tid and not q["answer"]
+    assert q["id"] in ws.issues("csaf-toolkit")
+
+
+def _cut_off_ask(ws, tmp_path, monkeypatch, fail, answerer):
+    tid = ws.bd("csaf-toolkit", "create", "Worker task")["id"]
+    config, _, qdir = stdin_env(ws, tmp_path, monkeypatch)
+    args = ("ask", "--blocks", tid, "--question", "Which one?", "--answerer", answerer)
+    monkeypatch.setenv("FAKE_BD_FAIL", fail)
+    assert run_agentcli(tmp_path, *args, config=config).returncode != 0
+    monkeypatch.delenv("FAKE_BD_FAIL")
+    (path,) = qdir.glob("*.json")
+    return tid, args, config, path
+
+
+def test_replayed_cut_off_ask_adds_the_missing_link(workspace, tmp_path, monkeypatch):
+    ws = workspace()
+    tid, args, config, path = _cut_off_ask(ws, tmp_path, monkeypatch, "dep add", "human")
+    q = json.loads(path.read_text(encoding="utf-8"))
+    assert q["notify_deferred"] is True  # the loop releases the notification
+    assert q["id"] not in ws.issues("csaf-toolkit")[tid]["deps"]
+    r = run_agentcli(tmp_path, *args, config=config)
+    assert r.returncode == 0, r.stderr
+    assert q["id"] in ws.issues("csaf-toolkit")[tid]["deps"]
+    assert len(list(path.parent.glob("*.json"))) == 1
+
+
+def test_replayed_cut_off_system_ask_creates_the_mirror(workspace, tmp_path, monkeypatch):
+    ws = workspace()
+    _, args, config, path = _cut_off_ask(ws, tmp_path, monkeypatch, "Question from", "system")
+    assert json.loads(path.read_text(encoding="utf-8"))["mirror"] is None
+    r = run_agentcli(tmp_path, *args, config=config)
+    assert r.returncode == 0, r.stderr
+    q = json.loads(path.read_text(encoding="utf-8"))
+    mirror = ws.issues(q["mirror"]["db"])[q["mirror"]["id"]]
+    assert "role:answer-system" in mirror["labels"]

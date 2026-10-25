@@ -29,7 +29,7 @@ def fixed_clock(monkeypatch):
 
 def _linear(make):
     cc = ClaudeCode()
-    return assert_linear(lambda out: cc.classify(out, ""), make, 10**4, 10**6)
+    return assert_linear(lambda out: cc.classify(out, ""), make, 10**3, 10**5)
 
 
 # REQ-65

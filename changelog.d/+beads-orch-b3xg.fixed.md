@@ -1,0 +1,1 @@
+`orch questions` and the question notifications now clean agent-supplied question, context, suggestion and option text before printing it, as `orch questions --triaged` already did: control characters are masked and continuation lines are indented, so the full text stays and cannot forge a question header or an answer line.

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import bisect
 import hashlib
 import json
 import os
@@ -135,10 +136,10 @@ def sync_with_base(
 
 def unmerged_paths(path: str | Path) -> list[str]:
     """Paths with unresolved merge conflicts, in order, without duplicates; [] on failure."""
-    r = git("diff", "--name-only", "--diff-filter=U", cwd=path, check=False)
+    r = git("diff", "--name-only", "-z", "--diff-filter=U", cwd=path, check=False)
     if r.returncode:
         return []
-    return list(dict.fromkeys(ln.strip() for ln in r.stdout.splitlines() if ln.strip()))
+    return list(dict.fromkeys(p for p in r.stdout.split("\0") if p))
 
 
 def unresolved_merge(path: str) -> list[str]:
@@ -147,25 +148,68 @@ def unresolved_merge(path: str) -> list[str]:
     The exit status of `git diff --check` is never read; only its marker lines count.
     """
     found: list[str] = []
-    r = git("ls-files", "-u", cwd=path, check=False)
-    for ln in r.stdout.splitlines():
+    r = git("ls-files", "-u", "-z", cwd=path, check=False)
+    for ln in r.stdout.split("\0"):
         if "\t" in ln:
             found.append(ln.split("\t", 1)[1])
     try:
         c = git("diff", "--check", "HEAD", cwd=path, check=False)
     except (OSError, subprocess.SubprocessError):
         return list(dict.fromkeys(found))
-    for ln in c.stdout.splitlines():
-        if "leftover conflict marker" in ln:
-            found.append(ln.split(":", 1)[0])
+    found.extend(_marker_files(path, c.stdout))
     return list(dict.fromkeys(found))
 
 
+_MARKER_LINE = re.compile(r":\d+: leftover conflict marker$", re.M)
+
+
+def _marker_files(path: str, out: str) -> list[str]:
+    """File names of the `leftover conflict marker` lines of `git diff --check` output.
+
+    That output prints names unquoted, so a name may hold `:` or a newline, and it also prints
+    the offending content lines (`+...`). Only lines ending in `:<n>: leftover conflict marker`
+    count. The candidates are the names of `git diff --name-only -z HEAD`; a marker takes its
+    longest candidate, and only when that call failed is the text before the marker's line
+    number used as the name."""
+    if "leftover conflict marker" not in out:
+        return []
+    names: set[str] | None
+    try:
+        r = git("diff", "--name-only", "-z", "HEAD", cwd=path, check=False)
+        names = {n for n in r.stdout.split("\0") if n} if r.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError):
+        names = None
+    starts = [0] + [m.end() for m in re.finditer(r"\n", out)]
+    most = max((n.count("\n") for n in names), default=0) if names else 0
+    lengths = {len(n) for n in names} if names else set()
+    longest = max(lengths, default=0)
+    files: list[str] = []
+    for m in _MARKER_LINE.finditer(out):
+        k = max(bisect.bisect_right(starts, m.start()) - 1, 0)  # index of the marker's line
+        if names is None:
+            files.append(out[starts[k] : m.start()])
+            continue
+        hit = None
+        for back in range(min(most, k) + 1):  # more lines is a longer text: the last hit wins
+            n = m.start() - starts[k - back]
+            if n > longest:
+                break  # no candidate is that long
+            if n in lengths:
+                cand = out[starts[k - back] : m.start()]
+                if cand in names:
+                    hit = cand
+        if hit is not None:
+            files.append(hit)
+    return files
+
+
 def paths_text(paths: list[str]) -> str:
-    """Render conflict paths for a message: at most 20, then `(+N more)`."""
+    """Render conflict paths for a message: at most 20, then `(+N more)`.
+
+    Paths are untrusted (raw names from a tree an agent wrote): each goes through `one_line`."""
     if not paths:
         return "(no paths reported)"
-    text = ", ".join(paths[:20])
+    text = ", ".join(flow.one_line(p, 200) for p in paths[:20])
     if len(paths) > 20:
         text += f" (+{len(paths) - 20} more)"
     return text
@@ -2250,10 +2294,7 @@ def auto_merge(db: str, ours: str, theirs: str) -> tuple[str, list[str]] | None:
             cwd=path,
             check=False,
         )
-        u = git("diff", "--name-only", "-z", "--diff-filter=U", cwd=path, check=False)
-        paths = (
-            list(dict.fromkeys(p for p in u.stdout.split("\0") if p)) if not u.returncode else []
-        )
+        paths = unmerged_paths(path)
         if r.returncode and not paths:
             return None  # a failure other than a conflict
         git("add", "-A", cwd=path)
