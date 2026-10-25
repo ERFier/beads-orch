@@ -39,6 +39,7 @@ level            = "repo"
 base_branch      = "develop"
 require_approval = false   # temporarily off (2026-10-07): approved reviews merge automatically
 integration_branches = true   # one feature/<change> branch per planned change, merged once (ADR-0019)
+integration_conflict_role = "merge-resolve"   # base conflicts on feature/<change> go to a resolution ticket (ADR-0038)
 # The gate tests the worktree's code: dev tools only in this venv, the code via PYTHONPATH.
 # gate_setup runs before every gate command (TEST: line, attempt_test_command, test_command,
 # gate_rerun), in the same shell.
@@ -46,11 +47,11 @@ integration_branches = true   # one feature/<change> branch per planned change, 
 # install (the main checkout) instead of the worktree.
 gate_setup       = '. ~/.venvs/beads-orch-gate/bin/activate && export PYTHONPATH="$PWD/src"'
 # Merge gate: every tier in parallel (pytest-xdist), then the serial pass (ADR-0020).
-test_command     = 'ruff check . && ruff format --check . && python -m pytest -q -n auto -m "not serial" --junitxml="$ORCH_GATE_REPORT/par.xml" && python -m pytest -q -m serial --junitxml="$ORCH_GATE_REPORT/serial.xml"'
+test_command     = 'ruff check . && ruff format --check . && mypy && python -m pytest -q -n auto -m "not serial" --junitxml="$ORCH_GATE_REPORT/par.xml" && python -m pytest -q -m serial --junitxml="$ORCH_GATE_REPORT/serial.xml"'
 # Ticket merges into a feature/<change> branch: only the unit tier plus the integration/e2e
 # modules affected by the change (ORCH_GATE_CHANGED); the change merge into develop and the
 # release run test_command.
-integration_test_command = 'ruff check . && ruff format --check . && python -m pytest -q -n auto -m "not serial" --orch-affected --junitxml="$ORCH_GATE_REPORT/par.xml" && python -m pytest -q -m serial --orch-affected --junitxml="$ORCH_GATE_REPORT/serial.xml"'
+integration_test_command = 'ruff check . && ruff format --check . && mypy && python -m pytest -q -n auto -m "not serial" --orch-affected --junitxml="$ORCH_GATE_REPORT/par.xml" && python -m pytest -q -m serial --orch-affected --junitxml="$ORCH_GATE_REPORT/serial.xml"'
 # File a gate-debt ticket (role test) when the median full merge gate exceeds 5 minutes.
 gate_target_s    = 300
 # Test budget per change (ADR-0029): file a test-debt candidate when a change adds more than
@@ -58,9 +59,11 @@ gate_target_s    = 300
 test_budget_s    = 30
 test_budget_e2e  = 5
 # Attempt gate without a TEST: line: unit and integration tiers in parallel, then their serial tests; the merge gate runs every tier (ADR-0020).
-attempt_test_command = 'ruff check . && ruff format --check . && python -m pytest -q -n auto -m "(unit or integration) and not serial" && python -m pytest -q -m "(unit or integration) and serial"'
+# Static checks of every attempt gate, before the TEST: line or attempt_test_command (ADR-0040).
+attempt_check_command = 'ruff check . && ruff format --check . && mypy'
+attempt_test_command = 'python -m pytest -q -n auto -m "(unit or integration) and not serial" && python -m pytest -q -m "(unit or integration) and serial"'
 # A failed gate is rerun once with only the failed tests; a pass is reported as flaky (ADR-0013).
-gate_rerun       = 'ruff check . && ruff format --check . && python -m pytest -q --lf --lfnf=none'
+gate_rerun       = 'ruff check . && ruff format --check . && mypy && python -m pytest -q --lf --lfnf=none'
 adr_dir          = "docs/adr"
 security_dir     = "docs/security"
 schemas_dir      = ""
@@ -172,6 +175,7 @@ prompt = "worker.md"
 notes = "implementer"
 review_role = "review"
 escalate_to = "impl-complex"
+question_triage = "answer-opus"   # agent-answerable questions go to answer-opus (ADR-0037)
 
 [roles.impl-codex]
 level = "repo"
@@ -181,6 +185,7 @@ prompt = "worker.md"
 notes = "implementer"
 review_role = "review-opus"           # codex runs the Opus-class sol: review at least at that tier
 escalate_to = "impl-complex"
+question_triage = "answer-opus"   # agent-answerable questions go to answer-opus (ADR-0037)
 
 [roles.impl-complex]
 level = "repo"
@@ -190,6 +195,16 @@ prompt = "worker.md"
 notes = "implementer"
 review_role = "review-opus"
 escalate_to = "replan"
+question_triage = "answer-opus"   # agent-answerable questions go to answer-opus (ADR-0037)
+
+[roles.merge-resolve]
+level = "repo"
+kind = "work"
+tools = ["claude-sonnet", "codex-terra"]   # Sonnet class; edits files and runs git add
+prompt = "merge-resolver.md"
+notes = "implementer"
+review_role = "review-opus"
+escalate_to = ""                           # needs-human on the resolution ticket after max_attempts
 
 [roles.test]
 level = "repo"
@@ -199,6 +214,7 @@ prompt = "tester.md"
 notes = "tester"
 review_role = "review-opus"
 escalate_to = ""
+question_triage = "answer-opus"   # agent-answerable questions go to answer-opus (ADR-0037)
 
 [roles.review]
 level = "repo"
