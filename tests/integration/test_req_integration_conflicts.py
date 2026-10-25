@@ -1,4 +1,4 @@
-"""REQ-221..REQ-223, REQ-227..REQ-229: the resolution ticket of a base conflict and its end.
+"""REQ-221..REQ-225, REQ-227..REQ-229: the resolution ticket of a base conflict, its run and end.
 
 Temporary git repositories and a recording stand-in for `bd create` (the fake `bd` has no part in
 `sync_integration` itself).
@@ -6,9 +6,16 @@ Temporary git repositories and a recording stand-in for `bd create` (the fake `b
 
 from __future__ import annotations
 
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
 import pytest
 
-from beads_orch import gitops
+from beads_orch import gitops, kinds
+from tests.integration.test_fake_agent import FAKE
 from tests.integration.test_req_change_integration_sync import (  # noqa: F401
     commit,
     conflicting_base,
@@ -239,3 +246,139 @@ def test_req228_a_resolution_merged_by_orch_while_the_base_moved_is_no_fallback(
     gitops.check_changes(s)
     assert tickets.notes == []
     assert "conflict" not in rec and "conflict_ticket" not in rec
+
+
+# ------------------------------------------------------------------ the resolution run (REQ-224)
+
+BRANCH = "feature/e-1.1-merge-develop-into-feature-x"
+
+
+@pytest.fixture
+def run(tickets, monkeypatch):
+    """`kinds.process_work` of the resolution ticket e-1.1, run by the fake resolver."""
+    conflicting_base(tickets)
+    gitops.sync_integration("db", KEY, tickets.record)
+    wt = gitops.wt_path("db", "e-1.1")
+    wt.parent.mkdir(parents=True, exist_ok=True)
+    g(tickets.repo, "worktree", "add", "-q", "-b", BRANCH, str(wt), "feature/x")
+    tickets.failed = []
+    tickets.mode = "union"
+    tickets.issue = {"id": "e-1.1", "title": "Merge develop into feature/x"}
+
+    def run_agent(db, tool, prompt, cwd, tid, refs, **kw):
+        out = Path(cwd) / ".orch-result.json"
+        first = "You are the **merge resolver** for ticket e-1.1 in repo db.\n"
+        text = (
+            first + f"FAKE_RESULT_DIRECT\nwith your file-writing tool directly to `{out}` instead\n"
+        )
+        env = {**os.environ, "ORCH_TICKET": tid, "ORCH_DB": db, "FAKE_RESOLVER": tickets.mode}
+        subprocess.run([sys.executable, FAKE, "-p", text], env=env, cwd=cwd, check=True)
+        tickets.started = g(cwd, "rev-parse", "-q", "--verify", "MERGE_HEAD")
+        return True, json.loads(out.read_text(encoding="utf-8")), {"kind": "ok", "tool": "t"}
+
+    stubs = {
+        "run_agent": run_agent,
+        "_select_tool": lambda *a, **k: "t",
+        "set_status": lambda *a: None,
+        "render": lambda *a, **k: "",
+        "refresh_snapshot": lambda *a: None,
+        "reference_dirs": lambda *a: [],
+        "ticket_context": lambda *a, **k: "",
+        "route_questions": lambda *a: False,
+        "q_open_for": lambda *a: False,
+        "handle_unavailable": lambda *a, **k: False,
+        "note_run": lambda *a: None,
+        "ticket_worktree": lambda *a: (wt, BRANCH),
+        "ticket_base": lambda *a: "feature/x",
+        "base_of": lambda db: "develop",
+        "fail": lambda db, i, role, rc, s, why: tickets.failed.append(why),
+        "run_gate": lambda *a, **k: (False, "stop here", "gate"),
+        "log": lambda m: tickets.logs.append(m),
+    }
+    for name, fn in stubs.items():
+        monkeypatch.setattr(kinds, name, fn)
+    monkeypatch.setattr(gitops.C, "tools", {}, raising=False)
+    tickets.wt = wt
+
+    def go():
+        kinds.process_work("db", tickets.issue, "merge-resolve", {"kind": "work"}, tickets.state)
+
+    tickets.go = go
+    return tickets
+
+
+def test_req224_every_attempt_starts_with_the_base_merge_in_progress(run):
+    run.go()
+    assert run.started == g(run.repo, "rev-parse", "develop")  # MERGE_HEAD is the base tip
+    assert run.failed == ["stop here"]  # past ensure_base, so the merge was concluded
+
+
+def test_req224_a_resolver_leaving_the_conflict_fails_the_attempt(run):
+    run.mode = "leave"
+    run.go()
+    assert run.failed == ["base merge not resolved: a.py"]
+
+
+def test_req224_a_union_resolution_is_committed_as_the_base_merge(run):
+    run.go()
+    wt = str(run.wt)
+    assert g(wt, "log", "-1", "--format=%s") == "Merge branch 'develop' into feature/x"
+    parents = g(wt, "log", "-1", "--format=%P").split()
+    assert parents == [g(run.repo, "rev-parse", "feature/x"), g(run.repo, "rev-parse", "develop")]
+    assert g(wt, "status", "--porcelain") == ""
+
+
+def test_req224_a_base_moving_during_the_run_is_a_send_back(run, monkeypatch):
+    sent = []
+    monkeypatch.setattr(kinds, "send_back", lambda db, i, s, why, path: sent.append(why) or True)
+    monkeypatch.setattr(kinds, "ensure_base", lambda *a, **k: ("conflict", ["a.py"]))
+    run.go()
+    assert sent == ["Merging develop into your branch conflicts after your run in: a.py."]
+    assert any("merging develop conflicts after the run" in m for m in run.logs)
+
+
+# ------------------------------------------------------------------ the merge (REQ-225)
+
+
+@pytest.fixture
+def merge(run, monkeypatch):
+    """A concluded resolution on its ticket branch, ready for `gitops.do_merge`."""
+    run.go()  # leaves the committed merge; the stub gate stopped the attempt after it
+    run.gates = []
+
+    def gate(db, i, path, **kw):
+        run.gates.append(kw)
+        return run.gate_ok, "red", "gate"
+
+    run.gate_ok = True
+    run.log_gitops = run.logs
+    monkeypatch.setattr(gitops, "run_gate", gate)
+    monkeypatch.setattr(gitops, "open_issues", lambda db: [])
+    monkeypatch.setattr(gitops, "review_trailers", lambda st: [])
+    run.state["tickets"].setdefault("db:e-1.1", {})
+    return run
+
+
+def test_req225_a_resolution_reaches_the_integration_branch_by_the_member_merge(merge):
+    rec = merge.record
+    tip = g(merge.repo, "rev-parse", BRANCH)
+    ok, why, kind = gitops.do_merge("db", "e-1.1", merge.state)
+    assert (ok, why, kind) == (True, "", "")
+    assert [x["scope"] for x in merge.gates] == ["integration"]
+    assert merge.gates[0]["changed_base"] == "refs/heads/feature/x"
+    assert merge.closed == [("e-1.1", "Merged into feature/x")]
+    assert g(merge.repo, "merge-base", "--is-ancestor", "develop", "feature/x") == ""
+    assert g(merge.repo, "rev-parse", "feature/x^2") == tip  # merge_into of the ticket branch
+    gitops.check_changes(merge.state)
+    assert "conflict" not in rec and "conflict_ticket" not in rec
+    assert any("base conflict resolved" in m for m in merge.logs)
+
+
+def test_req225_a_failing_gate_sends_the_ticket_back_and_moves_nothing(merge):
+    merge.gate_ok = False
+    before = g(merge.repo, "rev-parse", "feature/x")
+    ok, why, kind = gitops.do_merge("db", "e-1.1", merge.state)
+    assert (ok, kind) == (False, "gate")
+    assert why == "After merging feature/x: red"
+    assert g(merge.repo, "rev-parse", "feature/x") == before
+    assert merge.record["conflict"] == ["a.py"] and merge.closed == []

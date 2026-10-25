@@ -1168,7 +1168,9 @@ def do_merge(db, tid, s, target=None, *, decided: str | None = None, approved: b
     if ce is not None:
         return _merge_change(db, tid, s, i, *ce, decided=decided, approved=approved)
     found = change_of(db, tid, s, held=True)
-    if found is not None:
+    # the resolution ticket's own merge ends the conflict, so the hold and the base sync, which
+    # would only report that conflict again, do not apply to it (ADR-0038 Decision 3)
+    if found is not None and resolution_of(db, tid, s) is None:
         k, rec = found
         if rec.get("conflict") or rec.get("blocked"):
             return False, f"Change {k} is held; the merge waits.", "change"

@@ -50,6 +50,7 @@ from .gitops import (
     reference_dirs,
     refresh_snapshot,
     remove_worktree,
+    resolution_of,
     run_gate,
     send_back,
     summary_worktree,
@@ -324,16 +325,18 @@ def process_work(db, i, role, rc, s):
     set_status(db, tid, "in_progress")
     path, branch = got
     base = ticket_base(db, i, s)
-    merged = sync_with_base(db, path, base=base, leave_conflict=True)
+    # A resolution ticket merges the base branch, not its integration branch (ADR-0038).
+    merge_base = base_of(db) if resolution_of(db, tid, s) is not None else base
+    merged = sync_with_base(db, path, base=merge_base, leave_conflict=True)
     if merged == "conflict":
         note = (
-            f"A merge of `{base}` into your branch is in progress with conflicts in: "
+            f"A merge of `{merge_base}` into your branch is in progress with conflicts in: "
             f"{paths_text(unmerged_paths(path))}. Resolve them first: edit the files, remove "
             "the conflict markers, `git add` them. Do not commit and do not abort the merge; "
             "orch concludes it."
         )
     elif not merged:
-        note = f"Merging `{base}` into your branch did not complete."
+        note = f"Merging `{merge_base}` into your branch did not complete."
     else:
         note = ""
     if note:
@@ -418,11 +421,12 @@ def process_work(db, i, role, rc, s):
         return fail(db, i, role, rc, s, f"base merge not resolved: {paths_text(bad)}")
 
     reason = "Complete tests after defect fix" if role == "test" and st.get("had_defect") else None
-    commit_all(
-        path,
-        commit_subject(db, path, i, st, reason, base=base),
-        commit_body(tid, res, meta["tool"]),
-    )
+    if merge_base != base and merging:
+        # the concluded base merge, even when it is the branch's first commit
+        subject = f"Merge branch '{merge_base}' into {base}"
+    else:
+        subject = commit_subject(db, path, i, st, reason, base=base)
+    commit_all(path, subject, commit_body(tid, res, meta["tool"]))
 
     sb = st.get("sent_back")
     if (
@@ -435,18 +439,18 @@ def process_work(db, i, role, rc, s):
         return fail(db, i, role, rc, s, "no change after send-back")
     st.pop("sent_back", None)
 
-    state, conflicts = ensure_base(db, path, base=base)
+    state, conflicts = ensure_base(db, path, base=merge_base)
     if state == "conflict":
         sent = send_back(
             db,
             i,
             s,
-            f"Merging {base} into your branch conflicts after your run in: "
+            f"Merging {merge_base} into your branch conflicts after your run in: "
             f"{paths_text(conflicts)}.",
             path,
         )
         log(
-            f"{tid}: merging {base} conflicts after the run, "
+            f"{tid}: merging {merge_base} conflicts after the run, "
             + ("sent back" if sent else "send-back limit reached")
         )
         set_status(db, tid, "open")
