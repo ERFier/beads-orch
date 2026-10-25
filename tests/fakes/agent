@@ -2,7 +2,9 @@
 """Fake coding agent for the tests: recognises the role by the prompt's first line."""
 import sys, re, json, subprocess, os, time, shutil, runpy, tempfile
 p = sys.argv[sys.argv.index("-p") + 1]
-store = os.path.join(tempfile.gettempdir(), "orch-fake-sessions")
+# The suite points the session store into its own basetemp (tests/conftest.py); the fallback
+# lies in the run's temp dir, which orch removes after the run (ADR-0041).
+store = os.environ.get("ORCH_TEST_FAKE_SESSIONS") or os.path.join(tempfile.gettempdir(), "orch-fake-sessions")
 def flag(name):
     i = sys.argv.index(name) + 1 if name in sys.argv else 0
     return sys.argv[i] if i and i < len(sys.argv) else None

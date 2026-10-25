@@ -5,12 +5,16 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import sysconfig
 import threading
 import time
 import unicodedata
+import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from . import secrets
@@ -341,6 +345,137 @@ def sh(cmd, cwd, check=True, timeout=None, extra_env=None, group=False, scrub=No
     if check and p.returncode:
         raise subprocess.CalledProcessError(p.returncode, cmd, stdout, stderr)
     return result
+
+
+TEMP_VARS = ("TMPDIR", "TEMP", "TMP")
+_live_runs: set[str] = set()
+_live_lock = threading.Lock()
+
+
+def make_run_temp(root: Path, label: str) -> Path | None:
+    """Create a fresh per-run directory `<root>/<label>-<hex>` with a `tmp` child (ADR-0041).
+
+    The run's child gets `<dir>/tmp` as TMPDIR, TEMP and TMP (`temp_env`); orch's own files of
+    the run go next to it. The directory counts as in use until `remove_run_temp`. None, logged,
+    when it cannot be created: the run then inherits orch's temp dir.
+    """
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        d = root / f"{label}-{uuid.uuid4().hex[:16]}"
+        d.mkdir(mode=0o700)
+        (d / "tmp").mkdir(mode=0o700)
+    except OSError as e:
+        log(f"per-run temp dir not created under {root}: {e}")
+        return None
+    with _live_lock:
+        _live_runs.add(str(d))
+    return d
+
+
+def temp_env(d: Path | None) -> dict[str, str]:
+    """TMPDIR, TEMP and TMP pointing at the run's `tmp` directory; {} for None."""
+    return {} if d is None else dict.fromkeys(TEMP_VARS, str(d / "tmp"))
+
+
+def remove_run_temp(d: Path | None) -> None:
+    """Remove a per-run directory; a failed removal is logged, never raised."""
+    if d is None:
+        return
+    try:
+        remove_tree(d)
+    finally:
+        with _live_lock:
+            _live_runs.discard(str(d))
+
+
+@contextmanager
+def run_temp(root: Path, label: str) -> Iterator[Path | None]:
+    """`make_run_temp` for the block, removed in a finally (also after a timeout or interrupt)."""
+    d = make_run_temp(root, label)
+    try:
+        yield d
+    finally:
+        remove_run_temp(d)
+
+
+def _make_writable(path: Path) -> None:
+    """Give the owner write access below `path` so a read-only tree can be removed."""
+    for top, dirs, files in os.walk(path):
+        for name in dirs + files:
+            p = os.path.join(top, name)
+            try:
+                if not os.path.islink(p):
+                    os.chmod(p, os.lstat(p).st_mode | stat.S_IWUSR | stat.S_IRUSR | stat.S_IXUSR)
+            except OSError:
+                pass
+
+
+def remove_tree(path: Path) -> bool:
+    """Remove `path` (directory, file or link, never followed); True when it is gone.
+
+    A read-only tree (git objects, Windows) gets one retry after `_make_writable`. A failure is
+    logged, never raised.
+    """
+    for retry in (False, True):
+        try:
+            if path.is_symlink() or not path.is_dir():
+                path.unlink(missing_ok=True)
+            else:
+                shutil.rmtree(path)
+            return True
+        except FileNotFoundError:
+            return True
+        except OSError as e:
+            if retry:
+                log(f"temp dir not removed: {path}: {e}")
+                return False
+            try:
+                os.chmod(path, stat.S_IRWXU)
+            except OSError:
+                pass
+            _make_writable(path)
+    return False
+
+
+def sweep_run_temps(root: Path) -> tuple[int, int]:
+    """Remove every entry of `root` that no run of this process uses; (removed, failed).
+
+    Only `root` itself is read, never the system temp dir; a missing root is (0, 0).
+    """
+    try:
+        entries = list(os.scandir(root))
+    except OSError:
+        return 0, 0
+    removed = failed = 0
+    for entry in entries:
+        path = Path(entry.path)
+        with _live_lock:
+            if str(path) in _live_runs:
+                continue
+        if remove_tree(path):
+            removed += 1
+        else:
+            failed += 1
+    return removed, failed
+
+
+def temp_usage(root: Path, limit: int = 200_000) -> tuple[int, int, bool]:
+    """(entries of `root`, bytes below it, complete); stops counting after `limit` files."""
+    try:
+        entries = list(os.scandir(root))
+    except OSError:
+        return 0, 0, True
+    size = seen = 0
+    for top, dirs, files in os.walk(root):
+        for name in dirs + files:
+            seen += 1
+            if seen > limit:
+                return len(entries), size, False
+            try:
+                size += os.lstat(os.path.join(top, name)).st_size
+            except OSError:
+                pass
+    return len(entries), size, True
 
 
 def git(*args, cwd, check=True, timeout=None):

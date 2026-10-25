@@ -192,6 +192,7 @@ class Config:
 
     loaded = False
     keyring_service = secrets.DEFAULT_SERVICE
+    tmp_root: Path | None = None  # set by load(); None: per-run dirs go to the system temp dir
 
     def load(self, path: Path) -> Config:
         path = Path(path).resolve()
@@ -235,6 +236,8 @@ class Config:
         self.root = (self.home / ws.get("root", "..")).resolve()
         self.wt_root = self.root / ws.get("worktree_root", ".orch-worktrees")
         self.snap = self.root / ws.get("snapshot_root", ".orch-snapshot")
+        # Per-run temp dirs of gates and agents, outside every worktree (ADR-0041).
+        self.tmp_root = self.root / ws.get("temp_root", ".orch-tmp")
         self.data = self.home / ws.get("data_dir", ".orchestra")
         self.qdir = self.data / "questions"
         self.logs = self.data / "logs"

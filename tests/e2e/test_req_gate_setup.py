@@ -43,6 +43,14 @@ def _gate_env(monkeypatch, setup, timeout=None):
         gitops.C, "general", {"timeout_s": timeout} if timeout else {}, raising=False
     )
     monkeypatch.setattr(gitops.C, "gate_shell", ["bash", "-lc"], raising=False)
+    # No loaded temp_root: per-run dirs go to tempfile.gettempdir() (ADR-0041).
+    monkeypatch.setattr(gitops.C, "tmp_root", None, raising=False)
+
+
+def _no_run_temps(ws):
+    """No per-run temp dir is left under the workspace's temp_root (ADR-0041)."""
+    root = ws.root / ".orch-tmp"
+    assert not root.exists() or list(root.iterdir()) == []
 
 
 def _tmpdir(monkeypatch, tmp_path):
@@ -114,8 +122,11 @@ def test_req27_a_status_file_in_tempdir_not_worktree(monkeypatch, tmp_path):
     ok, _, _ = gitops.run_gate("r", _issue(f'printf %s "$ORCH_GATE_STATUS" > {rec}'), wt)
     assert ok
     p = rec.read_text()
-    assert os.path.dirname(p) == str(d)
+    # ADR-0041: in the run's own dir below the temp root, removed with it.
+    run_dir = os.path.dirname(p)
+    assert os.path.dirname(run_dir) == str(d) and os.path.basename(run_dir).startswith("gate-")
     assert os.path.basename(p).startswith("orch-gate-status-")
+    assert list(d.iterdir()) == []
     assert not os.path.abspath(p).startswith(str(wt))
     tracked = subprocess.run(
         ["git", "ls-files", "-o", "--exclude-standard"], cwd=wt, capture_output=True, text=True
@@ -154,7 +165,7 @@ def test_req27_c_status_file_removed(monkeypatch, tmp_path, setup, command, time
     start = time.monotonic()
     gitops.run_gate("r", _issue(command), tmp_path)
     assert time.monotonic() - start < 20
-    assert not list(d.glob("orch-gate-status-*"))
+    assert list(d.iterdir()) == []  # status file and its run dir gone (ADR-0041)
 
 
 def test_req27_d_no_setup_no_file_no_env(monkeypatch, tmp_path):
@@ -325,7 +336,8 @@ def test_req29_b_fifo_does_not_block(workspace, tmpdir_env):
     assert time.monotonic() - start < 5 + 25  # whole run; the read itself must not hang
     assert "gate setup failed" not in out
     assert _attempts(ws, tid) >= 1
-    assert not list(tmpdir_env.glob("orch-gate-status-*"))
+    assert not list(tmpdir_env.rglob("orch-gate-status-*"))
+    _no_run_temps(ws)
 
 
 @POSIX
@@ -339,7 +351,7 @@ def test_req29_b_run_gate_returns_within_5s(monkeypatch, tmp_path):
     )
     assert time.monotonic() - start < 30  # the status read itself must not hang
     assert (ok, kind) == (False, "code")
-    assert not list(d.glob("orch-gate-status-*"))
+    assert list(d.iterdir()) == []  # status file and its run dir gone (ADR-0041)
 
 
 def test_req29_c_directory_at_path_logs_removal(workspace, tmpdir_env):
@@ -359,7 +371,8 @@ def test_req29_d_symlink_target_untouched(workspace, tmpdir_env, tmp_path):
     tid, out = _failing_gate(ws, f'rm "$ORCH_GATE_STATUS" && ln -s {target} "$ORCH_GATE_STATUS"')
     assert target.read_text() == "keep"
     assert "Traceback" not in out
-    assert not list(tmpdir_env.glob("orch-gate-status-*"))
+    assert not list(tmpdir_env.rglob("orch-gate-status-*"))
+    _no_run_temps(ws)
     assert _attempts(ws, tid) >= 1
 
 
@@ -374,7 +387,8 @@ def test_req30_a_failing_setup_holds_without_attempt(workspace, tmpdir_env):
     assert "gate setup failed (exit 1)" in out
     assert "needs-human" in _labels(ws, tid)
     assert _attempts(ws, tid) == 0
-    assert not list(tmpdir_env.glob("orch-gate-status-*"))
+    assert not list(tmpdir_env.rglob("orch-gate-status-*"))
+    _no_run_temps(ws)
 
 
 def test_req30_b_exit_status_named(workspace, tmpdir_env):

@@ -40,6 +40,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(C, "gate_shell", ["bash", "-lc"], raising=False)
     monkeypatch.setattr(C, "general", {"journal": False}, raising=False)
     monkeypatch.setattr(C, "wt_root", tmp_path / "wt", raising=False)
+    monkeypatch.setattr(C, "tmp_root", tmp_path / "ws-tmp", raising=False)
     monkeypatch.delenv("ORCH_GATE_CHANGED", raising=False)
     monkeypatch.delenv("ORCH_GATE_SCOPE", raising=False)
     return repo
@@ -72,9 +73,12 @@ def test_changed_paths_are_file_content_only(env, tmp_path):
     assert (out / "scope").read_text().strip() == "full"
     assert not (env / "pwned").exists()
     path = (out / "path").read_text().strip()
-    assert Path(path).parent == Path(tempfile.gettempdir())
+    # ADR-0041: in the gate's own per-run dir under temp_root, removed with it.
+    assert Path(path).parent.parent == C.tmp_root
+    assert Path(path).parent.name.startswith("files-")
     assert (out / "mode").read_text().strip() == "600"
     assert not os.path.exists(path)
+    assert list(C.tmp_root.iterdir()) == []
 
 
 @pytest.mark.req("REQ-170")
@@ -299,13 +303,14 @@ def test_req170_d_file_location_and_mode(env, tmp_path):
     f = gitops.gate_files(str(env), "full", changed=True, changed_base="develop", report=False)
     try:
         p = Path(f.changed)
-        assert p.parent == Path(tempfile.gettempdir())
+        assert p.parent.parent == C.tmp_root and p.parent.name.startswith("files-")
         assert stat.S_IMODE(p.stat().st_mode) == 0o600
         wt = env.resolve()
         assert wt not in p.resolve().parents
     finally:
         gitops.remove_gate_files(f)
     assert not os.path.exists(f.changed)
+    assert list(C.tmp_root.iterdir()) == []
 
 
 @pytest.mark.req("REQ-170")

@@ -69,7 +69,7 @@ def test_run_gate_setup_failure_is_env_and_file_removed(monkeypatch, tmp_path):
     ok, why, kind = gitops.run_gate("r", _issue("true"), tmp_path)
     assert (ok, kind) == (False, "env")
     assert why.startswith("gate setup failed (exit 1)")
-    assert not list(tmp_path.glob("orch-gate-status-*"))
+    assert list(tmp_path.iterdir()) == []  # status file and its run dir gone (ADR-0041)
 
 
 def test_run_gate_command_failure_after_setup_is_code(monkeypatch, tmp_path):
@@ -78,7 +78,7 @@ def test_run_gate_command_failure_after_setup_is_code(monkeypatch, tmp_path):
     ok, why, kind = gitops.run_gate("r", _issue("false"), tmp_path)
     assert (ok, kind) == (False, "code")
     assert why.startswith("Acceptance gate failed")
-    assert not list(tmp_path.glob("orch-gate-status-*"))
+    assert list(tmp_path.iterdir()) == []  # status file and its run dir gone (ADR-0041)
 
 
 # --- gate shell ---
