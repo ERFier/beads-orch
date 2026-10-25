@@ -181,6 +181,13 @@ def test_unresolved_merge_staged_with_markers(repo):
     assert gitops.unresolved_merge(str(repo)) == ["README.md"]
 
 
+@pytest.mark.parametrize("name", ["plain.py", "a:b.py", "x:y:z.py", "n\nl.py"])
+def test_unresolved_merge_marker_name_with_colon(repo, name):
+    (repo / name).write_text("a\n<<<<<<< HEAD\nb\n")
+    g(repo, "add", "--", name)
+    assert gitops.unresolved_merge(str(repo)) == [name]
+
+
 def test_commit_all_concludes_merge_resolved_to_ours(repo):
     start_conflict(repo)
     (repo / "README.md").write_text("feature\n")

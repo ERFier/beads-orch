@@ -155,10 +155,34 @@ def unresolved_merge(path: str) -> list[str]:
         c = git("diff", "--check", "HEAD", cwd=path, check=False)
     except (OSError, subprocess.SubprocessError):
         return list(dict.fromkeys(found))
-    for ln in c.stdout.splitlines():
-        if "leftover conflict marker" in ln:
-            found.append(ln.split(":", 1)[0])
+    found.extend(_marker_files(path, c.stdout))
     return list(dict.fromkeys(found))
+
+
+def _marker_files(path: str, out: str) -> list[str]:
+    """File names of the `leftover conflict marker` lines of `git diff --check` output.
+
+    That output prints names unquoted, so a name may hold `:` or a newline. The candidates are
+    the names of `git diff --name-only -z HEAD`; a line takes its longest candidate, and only a
+    line without one is cut at its first colon."""
+    r = git("diff", "--name-only", "-z", "HEAD", cwd=path, check=False)
+    names = [n for n in r.stdout.split("\0") if n] if r.returncode == 0 else []
+    hits: dict[int, tuple[int, str]] = {}  # line start -> (end of the marker prefix, name)
+    for name in names:
+        for m in re.finditer(r"^" + re.escape(name) + r":\d+: leftover conflict marker", out, re.M):
+            if m.start() not in hits or len(name) > len(hits[m.start()][1]):
+                hits[m.start()] = (m.end(), name)
+    files: list[str] = []
+    pos = 0
+    for ln in out.splitlines(keepends=True):
+        start, pos = pos, pos + len(ln)
+        if any(s < start < e for s, (e, _) in hits.items()):
+            continue  # the tail of a name that holds a newline
+        if start in hits:
+            files.append(hits[start][1])
+        elif "leftover conflict marker" in ln:
+            files.append(ln.split(":", 1)[0])
+    return files
 
 
 def paths_text(paths: list[str]) -> str:
