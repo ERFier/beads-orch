@@ -72,8 +72,10 @@ A test named `test_req<n>_...` gets the marker `req("REQ-<n>")` automatically. `
 
 A test that cannot share the machine with others (it holds a global lock or a fixed port, or it is sensitive to load) carries `serial`. The parallel run has two passes: `pytest -n auto -m "not serial"`, then `pytest -m serial`. Do not assert on wall-clock time below 5 seconds; parallel runs make such tests flaky.
 
+The contributor gate checks formatting and types with `ruff check . && ruff format --check . && mypy`, followed by the test suite. The two mypy baseline lists are the untyped and error module lists in `pyproject.toml`'s `[[tool.mypy.overrides]]` tables. `tests/unit/test_type_check_config.py` freezes them as `UNTYPED_BASELINE` and `ERROR_BASELINE`; the lists and frozen sets may only shrink. Reviewers reject baseline growth. This repo's `orch.toml` does not run mypy yet: it is added to the gate commands after the release, once the gate environment has mypy installed.
+
 This repo's gate commands in `orch.toml` use the same split:
 
-- `test_command` runs ruff, then the whole suite as the two passes above.
-- `attempt_test_command` does the same for `(unit or integration)` only, so the e2e tier waits for the merge gate.
-- `gate_rerun` re-runs ruff and only the tests that failed last time (`pytest --lf --lfnf=none`).
+- `test_command` runs ruff, then the whole suite as the two passes above; it will also run mypy after the release.
+- `attempt_test_command` does the same for `(unit or integration)` only, so the e2e tier waits for the merge gate; mypy is added after the release.
+- `gate_rerun` re-runs ruff and only the tests that failed last time (`pytest --lf --lfnf=none`); mypy is added after the release.
