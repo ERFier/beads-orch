@@ -19,6 +19,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import PurePosixPath
+from typing import TypeGuard
 
 from . import candidates, config, hooks
 from .agents import install_fingerprint
@@ -208,11 +209,11 @@ def _defaults() -> dict:
     }
 
 
-def _is_str_list(v: object) -> bool:
+def _is_str_list(v: object) -> TypeGuard[list[str]]:
     return isinstance(v, list) and all(isinstance(x, str) for x in v)
 
 
-def _is_int(v: object) -> bool:
+def _is_int(v: object) -> TypeGuard[int]:
     return isinstance(v, int) and not isinstance(v, bool)
 
 
@@ -342,10 +343,10 @@ def _entry(s, db: str) -> dict:
             steps = raw.get("steps")
             if not _is_str_list(steps):
                 malformed = "steps"
-            elif not (_is_int(raw.get("index")) and 0 <= raw["index"] <= len(steps)):
+            elif not (_is_int(index := raw.get("index")) and 0 <= index <= len(steps)):
                 malformed = "index"
             else:
-                out["steps"], out["index"] = list(steps), raw["index"]
+                out["steps"], out["index"] = list(steps), index
         else:
             if _is_str_list(raw.get("steps")):
                 out["steps"] = list(raw["steps"])
@@ -379,7 +380,7 @@ def next_batch(s: dict, db: str, *, live: bool) -> tuple[str | None, list[str]]:
     if not ranking["ticket"]:
         return None, ["no candidate ranking yet"]
 
-    lines = []
+    lines: list[str] = []
     for row in candidates.rows(ranking, s.get("expedited", [])):
         if not row.key.startswith("batch:"):
             continue
@@ -1604,7 +1605,8 @@ hooks.step_kind("release", builtin=True)(_release)
 
 def _chosen_batch(ctx: StepContext) -> tuple[str | None, Outcome | None]:
     e, db = ctx.entry, ctx.db
-    batch, lines = e["batch"], []
+    batch = e["batch"]
+    lines: list[str] = []
     if not batch:  # the entry of this tick may not be in the state yet
         try:
             batch, lines = next_batch(ctx.s, db, live=True)
@@ -1734,10 +1736,10 @@ def _propose(ctx: StepContext) -> Outcome:
         batch, out = _chosen_batch(ctx)
         if out is not None:
             return out
-        out = _create_proposal(ctx, batch)
+        out = _create_proposal(ctx, batch)  # type: ignore[arg-type]  # `out` None means a batch
         if out is not None:
             return out
-        return Outcome("wait", f"waiting for proposal {e['proposal']['ticket']}")
+        return Outcome("wait", f"waiting for proposal {ctx.entry['proposal']['ticket']}")
     tid = e["proposal"]["ticket"]
     e["ticket"] = tid
     state = _proposal_state(ctx)

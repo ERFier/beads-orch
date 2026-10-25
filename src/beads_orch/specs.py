@@ -120,7 +120,7 @@ def on_base(ref: Ref) -> str | None:
 
 
 def title_of(ref: Ref) -> str:
-    fmt = FORMATS[format_on_base(ref)]
+    fmt = FORMATS[format_on_base(ref)]  # type: ignore[index]  # callers checked `on_base`
     text = git(
         "show", f"{base_of(ref.repo)}:{ref.path}/{fmt.MARKER}", cwd=repo_path(ref.repo), check=False
     ).stdout
@@ -352,6 +352,7 @@ def accepted_issues(s, ref: Ref, db: str, ids: Iterable[str]) -> dict[str, dict]
     """The issues of `ids` that may be labelled, linked and recorded for this folder (REQ-38)."""
     out: dict[str, dict] = {}
     for tid in clean_ids(ids):
+        reason: str | None
         try:
             i = issue(db, tid)
         except Exception:  # noqa: BLE001 - REQ-38: a failing show rejects the id
@@ -593,7 +594,7 @@ def plan_change(s: dict, db: str, folder: str, intro: str = "") -> str:
     if why:
         raise PlanError(why)
     title, fmt = title_of(ref), format_on_base(ref)
-    fresh = {"tickets": {}, "format": fmt}
+    fresh: dict = {"tickets": {}, "format": fmt}
     if integration_branches(db):  # `record_plan` sees this placeholder as an existing record
         fresh["integration"] = True
     entry = s.setdefault("specs", {}).setdefault(ref.key, fresh)
