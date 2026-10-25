@@ -187,7 +187,7 @@ Work packages map to `openspec/changes/sendback-integrity/tasks.md`. Packages 2.
 # gitops.py
 def sync_with_base(db: str, path: str, *, leave_conflict: bool = False) -> bool | str: ...
 def ensure_base(db: str, path: str) -> tuple[str, list[str]]: ...  # "ok" | "merged" | "conflict"
-def unmerged_paths(path: str) -> list[str]: ...  # git diff --name-only -z --diff-filter=U (raw names, NUL-separated)
+def unmerged_paths(path: str) -> list[str]: ...  # git diff --name-only -z --diff-filter=U
 def unresolved_merge(
     path: str,
 ) -> list[str]: ...  # ls-files -u paths + leftover-marker files; [] = resolved
