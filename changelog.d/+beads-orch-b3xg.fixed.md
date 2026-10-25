@@ -1,0 +1,1 @@
+`orch questions` and the question notifications now clean agent-supplied question, context, suggestion and option text (control characters and newlines) before printing it, as `orch questions --triaged` already did.

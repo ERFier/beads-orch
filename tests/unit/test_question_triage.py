@@ -97,3 +97,53 @@ def test_req213_q_format_asked_for():
     assert "Asked for" not in S.q_format(q)
     q["triage_role"] = "answer-opus"
     assert "  Asked for: human (triaged to answer-opus)" in S.q_format(q).splitlines()
+
+
+_EVIL = "Q\x1b[31mred\x1b[0m\rovr\nsecond line"
+
+
+def _evil_question():
+    return _q(
+        "q7",
+        _EVIL,
+        context=_EVIL,
+        suggest=_EVIL,
+        options={"A": _EVIL, "B\x1b": "ok"},
+        answerer="human",
+    )
+
+
+def _assert_clean(out):
+    assert "\x1b" not in out
+    assert "\r" not in out
+    assert "second line" not in out
+    assert out.splitlines()[0].startswith("[q7] (r, blocks t-1) Q?[31mred")
+
+
+def test_q_display_cleans_every_free_text_field(qs):
+    out = S.q_display(_evil_question())
+    _assert_clean(out)
+    assert "  A) Q?[31mred" in out
+    assert len(out.splitlines()) == 5  # header, context, 2 options, suggested
+
+
+def test_orch_questions_prints_cleaned_text(qs, capsys):
+    from argparse import Namespace
+
+    from beads_orch import cli
+
+    _evil_question()
+    cli.cmd_questions(Namespace(triaged=False, all=False))
+    _assert_clean(capsys.readouterr().out)
+
+
+def test_orch_notify_text_is_cleaned(qs, monkeypatch):
+    from argparse import Namespace
+
+    from beads_orch import cli
+
+    _evil_question()
+    sent = []
+    monkeypatch.setattr(cli, "notify", lambda text, title="": sent.append(text))
+    cli.cmd_notify(Namespace())
+    _assert_clean(sent[0])

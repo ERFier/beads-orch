@@ -16,6 +16,7 @@ from datetime import time as datetime_time
 
 from .beads import bd, bd_close, bd_create, issue, label_add, label_rm, label_value
 from .config import C, is_system_level, key, repo_path, root_of
+from .flow import one_line
 from .hooks import emit
 from .util import log
 
@@ -488,6 +489,29 @@ def q_format(q):
     if q.get("opus_note"):
         lines.append(f"  Note from the answering agent: {q['opus_note']}")
     return "\n".join(lines)
+
+
+def q_clean(q: Mapping) -> dict:
+    """Copy of a question with every free-text field cleaned for a terminal or log."""
+    c = dict(q)
+    for k in ("id", "db", "blocks", "triage_role"):
+        c[k] = one_line(q.get(k), 80)
+    for k in ("question", "context", "suggest", "opus_note"):
+        c[k] = one_line(q.get(k), 500)
+    opts = q.get("options")
+    c["options"] = (
+        {one_line(k, 16): one_line(v, 200) for k, v in opts.items()}
+        if isinstance(opts, dict)
+        else {}
+    )
+    if isinstance(q.get("mirror"), dict):
+        c["mirror"] = {"id": one_line(q["mirror"].get("id"), 80)}
+    return c
+
+
+def q_display(q: Mapping) -> str:
+    """q_format of a cleaned question: the text to print, never the stored one."""
+    return q_format(q_clean(q))
 
 
 def record_answer(q, answer, by, note=None, general=False):

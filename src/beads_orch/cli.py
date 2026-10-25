@@ -86,6 +86,7 @@ from .state import (
     pause_entries,
     q_all,
     q_by_any_id,
+    q_display,
     q_format,
     q_open_for,
     q_save,
@@ -325,7 +326,7 @@ def cmd_ask(a):
     if q.get("triage_role") and answerer == "opus":
         log(f"{q['id']}: question for the human on {a.blocks} triaged to {q['triage_role']}")
     if answerer == "human" and not q.get("notify_deferred"):
-        notify(q_format(q), "New question for you")
+        notify(q_display(q), "New question for you")
     print(f"Question {q['id']} created. Stop working now.")
 
 
@@ -366,22 +367,9 @@ def _triaged_answered(questions: list[dict]) -> list[dict]:
 
 
 def _triaged_text(q: dict) -> str:
-    """q_format of a question with every free-text field cleaned, plus its answer line."""
-    c = dict(q)
-    for k in ("id", "db", "blocks", "triage_role"):
-        c[k] = one_line(q.get(k), 80)
-    for k, n in (("question", 500), ("context", 500), ("suggest", 500), ("opus_note", 500)):
-        c[k] = one_line(q.get(k), n)
-    opts = q.get("options")
-    c["options"] = (
-        {one_line(k, 16): one_line(v, 200) for k, v in opts.items()}
-        if isinstance(opts, dict)
-        else {}
-    )
-    if isinstance(q.get("mirror"), dict):
-        c["mirror"] = {"id": one_line(q["mirror"].get("id"), 80)}
+    """q_display of a question plus its cleaned answer line."""
     return (
-        f"{q_format(c)}\n  Answer ({one_line(q.get('answered_by'), 64)}, "
+        f"{q_display(q)}\n  Answer ({one_line(q.get('answered_by'), 64)}, "
         f"{one_line(q.get('answered_at'), 32)}): {one_line(q.get('answer'), 500)}"
     )
 
@@ -394,7 +382,7 @@ def cmd_questions(a):
         )
         return
     qs = [q for q in q_all() if not q.get("answer") and (a.all or q.get("answerer") == "human")]
-    print("\n\n".join(q_format(q) for q in qs) or "No open questions.")
+    print("\n\n".join(q_display(q) for q in qs) or "No open questions.")
 
 
 def cmd_answer(a):
@@ -504,7 +492,7 @@ def cmd_approve(a):
 def cmd_notify(a):
     qs = [q for q in q_all() if not q.get("answer") and q.get("answerer") == "human"]
     if qs:
-        notify("\n\n".join(q_format(q) for q in qs), f"{len(qs)} open question(s)")
+        notify("\n\n".join(q_display(q) for q in qs), f"{len(qs)} open question(s)")
 
 
 def _local_until(until) -> str:
