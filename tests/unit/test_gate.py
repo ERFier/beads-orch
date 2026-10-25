@@ -656,3 +656,51 @@ def test_req237_command_fails_after_passing_check_reruns_without_check(monkeypat
         ["bash", "-lc", gate_script("S", "CMD", "chk")],
         ["bash", "-lc", gate_script("S", "RERUN")],
     ]
+
+
+def test_req236_tc4_attempt_check_ignores_env_ticket_and_state(monkeypatch):
+    monkeypatch.setattr(gitops.C, "repos", {"r": {}}, raising=False)
+    monkeypatch.setenv("attempt_check_command", "touch pwned")
+    monkeypatch.setenv("ORCH_ATTEMPT_CHECK_COMMAND", "touch pwned")
+    st = {"attempt_check_command": "touch pwned", "check": "touch pwned"}
+    issue = {"id": "t-1", "description": 'attempt_check_command = "touch pwned"\nTEST: x'}
+    assert gitops.attempt_check("r") == ""
+    assert gitops.test_cmd(issue, "r") == "x"
+    assert st == {"attempt_check_command": "touch pwned", "check": "touch pwned"}
+
+
+def _argv_spy(monkeypatch, tmp_path):
+    repo = {"gate_setup": "", "test_command": "CMD", "attempt_check_command": "CHK"}
+    monkeypatch.setattr(gitops.C, "repos", {"r": repo}, raising=False)
+    monkeypatch.setattr(gitops.C, "general", {"timeout_s": 7}, raising=False)
+    monkeypatch.setattr(gitops.C, "gate_shell", ["bash", "-lc"], raising=False)
+    calls = []
+
+    def fake(argv, **kw):
+        calls.append((argv, kw))
+        return _R(0, "")
+
+    monkeypatch.setattr(gitops, "sh", fake)
+    return calls
+
+
+def test_req236_tc6_run_command_sends_no_check(monkeypatch, tmp_path):
+    calls = _argv_spy(monkeypatch, tmp_path)
+    gitops.run_command("r", tmp_path, "OP", 5)
+    assert [c[0] for c in calls] == [["bash", "-lc", "OP"]]
+    assert not (calls[0][1].get("extra_env") or {}).get("ORCH_GATE_STATUS")
+
+
+def test_req236_tc6_probe_gate_sends_no_check(monkeypatch, tmp_path):
+    calls = _argv_spy(monkeypatch, tmp_path)
+    gitops.probe_gate("r", str(tmp_path), "PROBE", 5)
+    assert [c[0] for c in calls] == [["bash", "-lc", "PROBE"]]
+    assert not (calls[0][1].get("extra_env") or {}).get("ORCH_GATE_STATUS")
+
+
+def test_req236_tc6_release_gate_sends_no_check(monkeypatch, tmp_path):
+    calls = _argv_spy(monkeypatch, tmp_path)
+    gitops.release_gate("r", tmp_path)
+    gate = [c for c in calls if c[0][0] == "bash"]
+    assert [c[0] for c in gate] == [["bash", "-lc", "CMD"]]
+    assert not (gate[0][1].get("extra_env") or {}).get("ORCH_GATE_STATUS")
