@@ -1,0 +1,99 @@
+"""Unit tests for the question-triage helpers in state.py (REQ-213, REQ-215)."""
+
+from __future__ import annotations
+
+import pytest
+
+from beads_orch import state as S
+from beads_orch.config import C
+
+
+@pytest.fixture
+def qs(tmp_path, monkeypatch):
+    monkeypatch.setattr(C, "qdir", tmp_path / "questions", raising=False)
+    calls = []
+    monkeypatch.setattr(S, "label_add", lambda db, t, lb: calls.append(("add", db, t, lb)))
+    monkeypatch.setattr(S, "label_rm", lambda db, t, lb: calls.append(("rm", db, t, lb)))
+    logs = []
+    monkeypatch.setattr(S, "log", logs.append)
+    return calls, logs
+
+
+def _q(qid, text, answer=None, by="human", at="2026-10-25 10:00", **kw):
+    q = {"id": qid, "db": "r", "blocks": "t-1", "question": text, "asked_at": at, "answer": answer}
+    if answer:
+        q.update(answered_by=by, answered_at=at)
+    q.update(kw)
+    S.q_save(q)
+    return q
+
+
+def test_req215_normalise():
+    assert S.normalise_question("  May  we\tedit A.py?! ") == S.normalise_question(
+        "may we edit a.py"
+    )
+
+
+@pytest.mark.parametrize(
+    ("scenario", "earlier", "asked", "expect"),
+    [
+        (
+            "Same question asked again",
+            {"question": "May this ticket also change tests/affected.py?", "by": "human"},
+            "  may this  ticket also change TESTS/affected.py ",
+            "q1",
+        ),
+        (
+            "Second repeat",
+            {"question": "Same?", "by": "human", "reused": True},
+            "Same?",
+            None,
+        ),
+        (
+            "Similar but different question",
+            {"question": "May I edit a.py?", "by": "human"},
+            "May I edit b.py?",
+            None,
+        ),
+        (
+            "Earlier answer from orch",
+            {"question": "Same?", "by": "orch"},
+            "Same?",
+            None,
+        ),
+    ],
+)
+def test_req215_reusable_answer(qs, scenario, earlier, asked, expect):
+    _q("q1", earlier["question"], answer="A) yes", by=earlier["by"])
+    if earlier.get("reused"):
+        _q("q2", earlier["question"], answer="same as q1", by="orch", reused_from="q1")
+    found = S.reusable_answer("r", "t-1", asked)
+    assert (found["id"] if found else None) == expect, scenario
+
+
+def test_req215_reusable_answer_newest_and_scoped(qs):
+    _q("q1", "Same?", answer="old", at="2026-10-25 09:00")
+    _q("q2", "Same?", answer="new", at="2026-10-25 11:00")
+    _q("q3", "Same?", answer="other ticket", at="2026-10-25 12:00", blocks="t-2")
+    _q("q4", "Same?")
+    assert S.reusable_answer("r", "t-1", "Same?")["id"] == "q2"
+    assert S.reusable_answer("other", "t-1", "Same?") is None
+
+
+def test_req213_triage_question(qs):
+    calls, logs = qs
+    q = _q("q9", "No pip?", answerer="human", notify_deferred=True)
+    S.triage_question(q, "answer-opus")
+    assert calls == [("rm", "r", "q9", "answer:human"), ("add", "r", "q9", "role:answer-opus")]
+    saved = S.q_by_any_id("q9")
+    assert saved["answerer"] == "opus"
+    assert saved["triage_role"] == "answer-opus"
+    assert saved["notify_deferred"] is False
+    assert logs == ["q9: question for the human on t-1 triaged to answer-opus"]
+
+
+def test_req213_q_format_asked_for():
+    q = {"id": "q1", "db": "r", "blocks": "t-1", "question": "Why?"}
+    assert "Asked for" not in S.q_format(q)
+    q["triage_role"] = "answer-opus"
+    assert "  Asked for: human (triaged to answer-opus)" in S.q_format(q).splitlines()
