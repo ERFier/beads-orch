@@ -54,7 +54,13 @@ _DIRECT_URL_MAX = 10
 LIVE_PROMPT = "Reply with OK."
 LIVE_TIMEOUT = 120
 GATE_TIMEOUT_MAX = 600
-_GATE_FIELDS = ("test_command", "integration_test_command", "attempt_test_command", "gate_rerun")
+_GATE_FIELDS = (
+    "test_command",
+    "integration_test_command",
+    "attempt_test_command",
+    "attempt_check_command",
+    "gate_rerun",
+)
 _ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _PROGRAM_RE = re.compile(r"^[A-Za-z0-9_./+][A-Za-z0-9_./+-]{0,199}$")
 _NT = os.name == "nt"
