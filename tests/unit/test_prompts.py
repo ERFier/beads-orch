@@ -350,7 +350,8 @@ def test_req218_worker_and_tester_run_only_their_ticket_tests_and_ask_for_missin
         "package index is never the way out.\n"
     )
     assert rendered.count(missing_tool_rules) == 1
-    assert "--answerer human" not in missing_tool_rules
+    run_rules = rendered.split("## Run rules", 1)[1].split("\n## ", 1)[0]
+    assert "--answerer human" not in run_rules
     assert "the dispatcher runs its gate after you" in rendered
     assert (
         "Do not run the whole test suite or the repo's full gate" in rendered

@@ -143,7 +143,7 @@ Dependency direction: `secrets` sits below `config`/`util`. It imports only the 
 | Per-ticket attempts, branch, findings, review mapping, work packages | `.orchestra/state.json` |
 | Reviewing tool, `review_tool` per ticket: the tool that ran the approving review; set on approval, removed when a new review ticket is created, on `changes_requested` and at a send-back; read only by `gitops.review_trailers`, which ignores a value that is not a configured tool | `.orchestra/state.json`; older versions ignore it |
 | Per-ticket send-backs: the count (`sendbacks`, never reset) and the tree and base at the last one (`sent_back`, absent until a send-back) | `.orchestra/state.json` |
-| Questions and answers; `notify_deferred` is `true` on a human question whose notification waits for the end of the run, because it may route the ticket to a replan (cleared when sent or routed) | `.orchestra/questions/<db>__<id>.json`; older versions ignore it |
+| Questions and answers; `notify_deferred` is `true` on a human question whose notification waits for the end of the run, because it may route the ticket to a replan (cleared when sent or routed); `asked_for` is the `--answerer` the agent gave, `triage_role` the answer role a human question was triaged to (ADR-0037), `reused_from` the id of the earlier question whose answer a repeat took over | `.orchestra/questions/<db>__<id>.json`; older versions ignore these fields |
 | Questions already asked when the last replan finished, `questions_at_replan` (a malformed value counts as 0): from the `state.QUESTION_ROUTE_AT = 3`rd question since then, a ticket whose open questions all go to a human is routed to the replan role (while `max_replans` allows) instead of notifying | `.orchestra/state.json`; older versions ignore it |
 | General answers not yet documented | `.orchestra/decisions/<db>.jsonl` |
 | Planned spec folders (tasks, base commit, task → ticket) | `specs` in `.orchestra/state.json` |
@@ -559,6 +559,15 @@ orch routes open human questions to a reachable replan role instead of notifying
 provided `replans < max_replans`; it records the question count at the replan. Otherwise the
 deferred notification is sent once after the work run. `orch-agent ask` only records the
 question and deferral; the loop performs routing.
+
+**Question triage (ADR-0037).** A role of kind `work` with `question_triage = "<answer role>"` has its questions to the human answered by that answer role first. The order in `orch-agent ask` for such a ticket:
+
+1. An identical open question (same `asked_for`, even after triage or escalation changed `answerer`) is a replay: it prints the existing question and stops.
+2. A literal repeat on the same ticket, for any `--answerer`, is answered at once from the earlier answer. Texts match after NFKC, case folding, collapsed whitespace and removing trailing `?`, `.` and `!`. The earlier question must be answered by someone other than orch, and one answer is reused only once. The new question closes with `answered_by = "orch"` and `reused_from`, and `ask` prints the earlier answer and tells the agent to continue with it. A near repeat is left to the answer role, which sees the ticket's answered questions.
+3. For a `--answerer human` question that is deferred for replan routing (the third since the last replan), the question stays with the human and keeps `triage_role`. If the ticket is routed to a replan, nothing is triaged. Otherwise `notify_deferred` hands the question to triage instead of notifying.
+4. Otherwise a `--answerer human` question gets `role:<answer role>` instead of `answer:human`, `answerer = "opus"` and `triage_role`, and no notification goes out; questions for `opus` or `system` are unchanged.
+
+The answer role answers or escalates as for any question. An escalation or a failed answer run makes it a human question again with the agent's reason (or answer) as `opus_note`, logs `triage escalated to the human` and notifies as usual. Answers given without the human send no notification. `orch status` lists them under `Answered without you:` while the blocked ticket is open, and `orch questions --triaged` lists all of them. An open triaged question shows `, asked for human` after its answerer on the `Waiting for an answer:` line of `orch status`; without `question_triage` nothing changes.
 
 **The four bounds** keep every ticket from looping (ADR-0006 Decision 2, ADR-0018 Decision 5):
 
