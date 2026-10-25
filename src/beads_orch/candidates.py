@@ -6,9 +6,11 @@ import copy
 import json
 import re
 import subprocess
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import PurePosixPath
+from typing import TypeGuard
 
 from . import journal, specs
 from .approval import clean
@@ -60,7 +62,7 @@ CUT_NOTE = " [cut by orch]"
 _warned_versions: set[str] = set()
 
 
-def id_ok(x: object) -> bool:
+def id_ok(x: object) -> TypeGuard[str]:
     return isinstance(x, str) and ID_RE.fullmatch(x) is not None and not x.startswith("-")
 
 
@@ -926,16 +928,16 @@ def rows(e: dict, expedited: list) -> list[Row]:
     ]
     batches = e["batches"]
     idx = [_mark_index(b, e["where"], marks) for b in batches]
-    expd = sorted((i for i in range(len(batches)) if idx[i] is not None), key=lambda i: idx[i])
+    expd = sorted((i for i in range(len(batches)) if idx[i] is not None), key=lambda i: idx[i] or 0)
     pinned = e["pinned"]
     pidx = [_pin_index(b, pinned) for b in batches]
     pin = sorted(
         (i for i in range(len(batches)) if idx[i] is None and pidx[i] is not None),
-        key=lambda i: pidx[i],
+        key=lambda i: pidx[i] or 0,
     )
     chosen = set(expd) | set(pin)
     order = expd + pin + [i for i in range(len(batches)) if i not in chosen]
-    out = []
+    out: list[Row] = []
     for i in order:
         b = batches[i]
         key = "batch:" + b["name"]
@@ -975,7 +977,7 @@ def _when(v: object) -> str:
     return t.astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC") if t else _s(v, 40)
 
 
-def _ids_text(ids: object, pinned: object = ()) -> str:
+def _ids_text(ids: object, pinned: Collection[object] = ()) -> str:
     if not isinstance(ids, list):
         return ""
     return ", ".join(_s(i, 200) + (" (pinned)" if i in pinned else "") for i in ids)

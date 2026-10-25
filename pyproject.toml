@@ -84,15 +84,7 @@ disallow_untyped_defs = false
 disallow_incomplete_defs = false
 
 [[tool.mypy.overrides]]
-module = [
-    "beads_orch.agents",
-    "beads_orch.candidates",
-    "beads_orch.gitops",
-    "beads_orch.loop",
-    "beads_orch.pipeline",
-    "beads_orch.specs",
-    "beads_orch.strategies",
-]
+module = []
 ignore_errors = true
 
 [tool.ruff.format]

@@ -13,6 +13,7 @@ import threading
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
+from functools import partial
 
 from . import (  # noqa: F401 - register the built-in kinds
     approval,
@@ -443,24 +444,24 @@ def next_ticket(
         return open_by_db[db]
 
     limit = C.general.get("wip_limit", 2)
-    held: list[bool] = []
+    waits: list[bool] = []
 
     def wip() -> bool:
         global _WIP
         if limit == 0:
             return False
-        if not held:
+        if not waits:
             waiting = flow.waiting({d: _open(d) for d in all_dbs()}, has_label)
-            held.append(len(waiting) > limit)
-            if not held[0]:
+            waits.append(len(waiting) > limit)
+            if not waits[0]:
                 _WIP = None
             elif tuple(waiting) != _WIP:
                 _WIP = tuple(waiting)
                 log(f"new work waits for {len(waiting)} tickets in review or merge")
-        return held[0]
+        return waits[0]
 
     for db, rows in ready_by_db.items():
-        cands = dispatchable(db, rows, paused, paused_until, s, lambda db=db: _open(db))
+        cands = dispatchable(db, rows, paused, paused_until, s, partial(_open, db))
         # nothing to order: skip reading the open tickets unless the hold may drop the lone row
         if len(cands) == 1 and (
             limit == 0 or cands[0].kind == "review" or is_epic(cands[0].issue) or not wip()
@@ -655,8 +656,10 @@ def _merge_pending_ready(s):
                 held, decision = hold_for_approval(db, i, s, sticky=True)
                 if held:
                     continue
-            extra = {"decided": decided_tip(s, db, tid)} if decision is not None else {}
-            ok, why, kind = do_merge(db, tid, s, target, **extra)
+            if decision is not None:
+                ok, why, kind = do_merge(db, tid, s, target, decided=decided_tip(s, db, tid))
+            else:
+                ok, why, kind = do_merge(db, tid, s, target)
             if ok and decision is not None:
                 log(f"{tid}: merged automatically, score {decision.score} < {decision.threshold}")
             elif not ok:
@@ -721,6 +724,8 @@ def _gate_debt_one(s: dict, db: str, lines: list[dict]) -> None:
     if entry is not None:
         filed = entry.get("filed") if isinstance(entry, dict) else None
         try:
+            if not isinstance(filed, str):
+                raise TypeError("filed is not a string")
             after = datetime.fromisoformat(filed)
             if after.tzinfo is None:
                 raise ValueError
@@ -759,7 +764,7 @@ def _gate_debt(s: dict) -> None:
             st = journal.path().stat()
             sig = (st.st_size, st.st_mtime_ns, C._mtime_ns)
         except OSError:
-            sig = (None, None, C._mtime_ns)
+            sig = (-1, -1, C._mtime_ns)
         if sig == _debt_seen:
             return
         lines = journal.read()

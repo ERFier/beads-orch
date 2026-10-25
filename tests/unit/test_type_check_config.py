@@ -36,17 +36,7 @@ UNTYPED_BASELINE: frozenset[str] = frozenset(
     }
 )
 
-ERROR_BASELINE: frozenset[str] = frozenset(
-    {
-        "beads_orch.agents",
-        "beads_orch.candidates",
-        "beads_orch.gitops",
-        "beads_orch.loop",
-        "beads_orch.pipeline",
-        "beads_orch.specs",
-        "beads_orch.strategies",
-    }
-)
+ERROR_BASELINE: frozenset[str] = frozenset()
 
 
 def baseline_problems(listed: list[str], frozen: frozenset[str], existing: set[str]) -> list[str]:
@@ -148,14 +138,18 @@ def test_req240_b_no_bare_ignore_comments():
     assert not problems, "\n".join(problems)
 
 
-@pytest.mark.parametrize("frozen", [UNTYPED_BASELINE, ERROR_BASELINE])
+@pytest.mark.parametrize(
+    "frozen", [baseline for baseline in (UNTYPED_BASELINE, ERROR_BASELINE) if baseline]
+)
 def test_req241_a_removed_module_passes(frozen):
     listed = sorted(frozen)
     listed.pop()
     assert baseline_problems(listed, frozen, set(frozen)) == []
 
 
-@pytest.mark.parametrize("frozen", [UNTYPED_BASELINE, ERROR_BASELINE])
+@pytest.mark.parametrize(
+    "frozen", [baseline for baseline in (UNTYPED_BASELINE, ERROR_BASELINE) if baseline]
+)
 def test_req241_b_added_module_names_problem(frozen):
     module = "beads_orch.new_module"
     assert baseline_problems([module], frozen, {module}) == [
@@ -163,7 +157,9 @@ def test_req241_b_added_module_names_problem(frozen):
     ]
 
 
-@pytest.mark.parametrize("frozen", [UNTYPED_BASELINE, ERROR_BASELINE])
+@pytest.mark.parametrize(
+    "frozen", [baseline for baseline in (UNTYPED_BASELINE, ERROR_BASELINE) if baseline]
+)
 def test_req241_c_stale_module_names_problem(frozen):
     module = sorted(frozen)[0]
     assert baseline_problems([module], frozen, set()) == [

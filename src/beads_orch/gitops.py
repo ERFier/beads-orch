@@ -133,7 +133,7 @@ def sync_with_base(
     return True
 
 
-def unmerged_paths(path: str) -> list[str]:
+def unmerged_paths(path: str | Path) -> list[str]:
     """Paths with unresolved merge conflicts, in order, without duplicates; [] on failure."""
     r = git("diff", "--name-only", "--diff-filter=U", cwd=path, check=False)
     if r.returncode:
@@ -171,7 +171,7 @@ def paths_text(paths: list[str]) -> str:
     return text
 
 
-def ensure_base(db: str, path: str, *, base: str | None = None) -> tuple[str, list[str]]:
+def ensure_base(db: str, path: str | Path, *, base: str | None = None) -> tuple[str, list[str]]:
     """("ok" | "merged" | "conflict", unmerged paths). Makes the branch contain the current base."""
     ref = f"refs/heads/{base or base_of(db)}"
     if git("merge-base", "--is-ancestor", ref, "HEAD", cwd=path, check=False).returncode == 0:
@@ -812,7 +812,7 @@ def gate_fingerprint(setup: str, command: str, scope: str = "full") -> str:
     return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
 
 
-def _head(path: str, rev: str = "HEAD") -> str:
+def _head(path: str | Path, rev: str = "HEAD") -> str:
     """`git rev-parse <rev>` in path; "" on any failure."""
     try:
         r = sh(["git", "rev-parse", rev], cwd=path, check=False)
@@ -1002,7 +1002,8 @@ def run_gate(
     result = tuple(result)
     last(result[0], rerun=flaky is not None)
     if flaky is not None:
-        _record_flaky(db, i, cmd, *flaky, st)
+        tail1, ids = flaky
+        _record_flaky(db, i, cmd, tail1, ids, st)
     elif result[0] and tree and (merge or gate_tree(path) == tree):
         st["gate_ok"] = {
             "tree": tree,
@@ -1023,7 +1024,7 @@ def checkouts_of(db: str, target: str) -> list[Path]:
     r = git("worktree", "list", "--porcelain", "-z", cwd=repo_path(db), check=False)
     if r.returncode:
         raise RuntimeError(f"git worktree list failed: {r.stderr[-300:]}")
-    paths = []
+    paths: list[Path] = []
     for block in r.stdout.split("\0\0"):
         lines = block.split("\0")
         if "bare" in lines or "detached" in lines:
@@ -1138,7 +1139,7 @@ def merge_into(
     return _move_branch(db, target, r.stdout.strip(), old, msg=f"orch: merge {branch}")
 
 
-def _base_merge_on(rp: str, head: str, accepted: set[str], base: str) -> bool:
+def _base_merge_on(rp: str | Path, head: str, accepted: set[str], base: str) -> bool:
     """True when `head` is a merge of `base` onto an accepted head (REQ-130 a)."""
     try:
         r = git("rev-list", "--parents", "-n", "1", head, cwd=rp, check=False)
@@ -1530,7 +1531,7 @@ def _test_budget(db: str, tid: str, k: str, rec: dict, s: dict | None = None) ->
                 for x in open_issues(db)
                 if x.get("id") in own and has_label(db, x, TEST_DEBT_LABEL)
             ]
-            if paid:
+            if paid and pair is not None:
                 notes_append(db, tid, _measured_text(pair, res, est_s, added_s, noise_s))
                 log(f"{tid}: test debt measured for {', '.join(paid)}")
         except Exception as e:  # noqa: BLE001 - the note never changes the merge
@@ -1765,8 +1766,10 @@ def merge_or_hold(db, i, s):
         held, decision = hold_for_approval(db, i, s)
         if held:
             return
-    extra = {"decided": decided_tip(s, db, tid)} if decision is not None else {}
-    ok, why, kind = do_merge(db, tid, s, target, **extra)
+    if decision is not None:
+        ok, why, kind = do_merge(db, tid, s, target, decided=decided_tip(s, db, tid))
+    else:
+        ok, why, kind = do_merge(db, tid, s, target)
     if ok and decision is not None:
         log(f"{tid}: merged automatically, score {decision.score} < {decision.threshold}")
     elif not ok:
