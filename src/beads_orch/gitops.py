@@ -43,7 +43,17 @@ from .beads import (
     set_role,
     set_status,
 )
-from .config import C, _bad_chars, all_dbs, base_of, is_system_level, key, repo_path, root_of
+from .config import (
+    C,
+    _bad_chars,
+    all_dbs,
+    base_of,
+    integration_conflict_role,
+    is_system_level,
+    key,
+    repo_path,
+    root_of,
+)
 from .failures import classify_gate
 from .hooks import emit
 from .notify import notify
@@ -1889,7 +1899,18 @@ def change_of(db: str, tid: str, s: dict, held: bool = False) -> tuple[str, dict
 def held_change(db: str, tid: str, s: dict) -> tuple[str, dict] | None:
     """The record (key, rec) when `tid` is a member of a change in conflict or blocked."""
     found = change_of(db, tid, s, held=True)
-    if found is not None and (found[1].get("conflict") or found[1].get("blocked")):
+    if found is None or not (found[1].get("conflict") or found[1].get("blocked")):
+        return None
+    ct = found[1].get("conflict_ticket")
+    if ct and (tid == ct or (s.get("reviews") or {}).get(key(db, tid)) == ct):
+        return None  # the resolution ticket and its review pass the hold (ADR-0038)
+    return found
+
+
+def resolution_of(db: str, tid: str, s: dict) -> tuple[str, dict] | None:
+    """The record (key, rec) whose resolution ticket is `tid`, else None."""
+    found = change_of(db, tid, s, held=True)
+    if found is not None and tid and found[1].get("conflict_ticket") == tid:
         return found
     return None
 
@@ -1914,7 +1935,7 @@ def ticket_worktree(db: str, i: dict, s: dict) -> tuple[Path, str] | None:
     if held_change(db, tid, s) is not None:
         return None
     found = change_of(db, tid, s)
-    if found is not None and not wt_path(db, tid).exists():
+    if found is not None and not wt_path(db, tid).exists() and resolution_of(db, tid, s) is None:
         k, rec = found
         if not ensure_integration(db, k, rec):
             return None
@@ -2128,6 +2149,53 @@ def _change_worktree(db: str, name: str) -> Path:
     return path
 
 
+def _conflict_role(db: str) -> str:
+    """The repo's `integration_conflict_role`; "" when it is unset or no config is loaded."""
+    try:
+        return integration_conflict_role(db)
+    except (AttributeError, KeyError):
+        return ""
+
+
+def _create_resolution(
+    db: str, k: str, rec: dict, role: str, base: str, name: str, paths: list[str]
+) -> bool:
+    """Create the one resolution ticket of a conflict episode; False when bd_create fails.
+
+    The description is orch's text only: paths are cleaned and stay inline (ADR-0038)."""
+    rp = repo_path(db)
+    shown = paths_text([flow.one_line(p, 200) for p in paths])
+    try:
+        heads = [
+            git("rev-parse", f"refs/heads/{ref}", cwd=rp).stdout.strip() for ref in (base, name)
+        ]
+        epic = issue(db, rec["epic"])
+        lbls = [f"role:{role}"]
+        change = label_value(epic, "change:")
+        if change is not None:
+            lbls.append(f"change:{change}")
+        prio = epic.get("priority", 2)
+        desc = (
+            f"Merging {flow.one_line(base, 200)} ({heads[0]}) into "
+            f"{flow.one_line(name, 200)} ({heads[1]}) conflicts in: {shown}."
+        )
+        tid = bd_create(
+            db,
+            f"Merge {base} into {name}",
+            desc,
+            lbls,
+            prio if isinstance(prio, int) and not isinstance(prio, bool) else 2,
+            rec["epic"],
+            "task",
+        )
+    except Exception as e:  # noqa: BLE001
+        log(f"{k}: resolution ticket not created: {type(e).__name__}: {flow.one_line(str(e), 200)}")
+        return False
+    rec["conflict_ticket"] = tid
+    log(f"{k}: base conflict in {shown} \u2192 {tid} ({role})")
+    return True
+
+
 def sync_integration(db: str, k: str, rec: dict) -> tuple[str, list[str]]:
     """Merge the base in a detached worktree, publishing only to this open record's branch."""
     base, name = base_of(db), rec["integration_branch"]
@@ -2161,6 +2229,15 @@ def sync_integration(db: str, k: str, rec: dict) -> tuple[str, list[str]]:
             git("merge", "--abort", cwd=path, check=False)
             if rec.get("conflict") != paths:
                 rec["conflict"] = paths
+                role = _conflict_role(db)
+                if rec.get("conflict_ticket"):
+                    return "conflict", paths  # the open resolution ticket owns the conflict
+                if (
+                    role
+                    and "conflict_ticket" not in rec
+                    and _create_resolution(db, k, rec, role, base, name, paths)
+                ):
+                    return "conflict", paths
                 needs_human(
                     db,
                     rec["epic"],
