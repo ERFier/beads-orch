@@ -215,3 +215,45 @@ def test_req95_f_ids_never_reach_a_subprocess_argv(repo, cfg, monkeypatch, tmp_p
         for arg in argv:
             assert not arg.startswith("tests/t.py::test_a"), argv
             assert arg != "--help", argv
+
+
+# ------------------------------------------------------------------ attempt check (ADR-0040)
+
+
+@POSIX
+def test_req236_check_runs_before_a_test_line_after_setup(repo, cfg, tmp_path, monkeypatch):
+    # Check before a TEST line; setup applies to the check
+    cfg["gate_setup"] = "export GATE_MARK=1"
+    cfg["attempt_check_command"] = 'test "$GATE_MARK" = 1'
+    seen = []
+    monkeypatch.setattr(gitops, "_journal_gate", lambda **f: seen.append(f))
+    ok, _, _ = gitops.run_gate("db", _issue("true"), str(repo))
+    assert ok
+    assert seen[0]["command"] == 'test "$GATE_MARK" = 1 && true'
+
+
+@POSIX
+def test_req236_failing_check_stops_the_attempt_command(repo, cfg, tmp_path):
+    marker = tmp_path / "ran"
+    cfg["attempt_check_command"] = "false"
+    ok, _, kind = gitops.run_gate("db", _issue(f"touch {marker}"), str(repo))
+    assert (ok, kind) == (False, "code")
+    assert not marker.exists()
+
+
+@POSIX
+def test_req237_lint_failure_is_named(repo, cfg):
+    check = "printf 'Would reformat: src/a.py\\n'; false"
+    cfg["attempt_check_command"] = check
+    ok, why, kind = gitops.run_gate("db", _issue("true"), str(repo))
+    assert not ok and kind == "code"
+    assert why.startswith("Attempt check failed (")
+    assert "Would reformat: src/a.py" in why
+    assert "Acceptance gate failed (" not in why
+
+
+@POSIX
+def test_req237_missing_checker_is_an_environment_failure(repo, cfg):
+    cfg["attempt_check_command"] = "orch-no-such-checker"
+    ok, _, kind = gitops.run_gate("db", _issue("true"), str(repo))
+    assert (ok, kind) == (False, "env")

@@ -254,3 +254,26 @@ def test_req48_a_pass_on_rerun_writes_no_record_and_next_gate_runs(repo, cfg, tm
     assert gitops.run_gate("db", _issue(cmd), str(repo), st=st) == (True, "", "code")
     assert len(counter.read_text().splitlines()) == 2  # same tree, not skipped
     assert "gate_ok" in st
+
+
+# ------------------------------------------------------------------ attempt check (ADR-0040)
+
+
+@POSIX
+def test_req49_g_check_failure_starts_no_rerun(repo, cfg, monkeypatch):
+    cfg["attempt_check_command"] = "false"
+    calls = _popen_spy(monkeypatch)
+    ok, why, kind = gitops.run_gate("db", _issue("true"), str(repo))
+    assert (ok, kind) == (False, "code") and why.startswith("Attempt check failed (")
+    assert len(calls) == 1
+
+
+@POSIX
+def test_req49_h_command_failure_after_passing_check_reruns_once(repo, cfg, tmp_path, monkeypatch):
+    cfg["attempt_check_command"] = "true"
+    cfg["gate_rerun"] = "true"
+    calls = _popen_spy(monkeypatch)
+    ok, _, kind = gitops.run_gate("db", _issue(_once_fail(tmp_path)), str(repo))
+    assert (ok, kind) == (True, "code")
+    assert len(calls) == 2
+    assert calls[1][0][1:] == ["-lc", "true"]

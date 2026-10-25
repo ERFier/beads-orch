@@ -272,3 +272,16 @@ def test_req242_gate_tree_after_mypy_run(repo):
     (repo / ".mypy_cache").mkdir()
     (repo / ".mypy_cache" / "x").write_text("cache\n")
     assert gitops.gate_tree(str(repo)) == before
+
+
+def test_req236_changed_check_runs_the_gate_again(repo, cfg, monkeypatch):
+    calls = _spy(monkeypatch)
+    cfg["attempt_check_command"] = "true"
+    st: dict = {}
+    assert gitops.run_gate("db", _issue(), str(repo), st=st)[0] is True
+    assert len(calls) == 1 and "gate_ok" in st
+    assert gitops.run_gate("db", _issue(), str(repo), st=st)[0] is True
+    assert len(calls) == 1
+    cfg["attempt_check_command"] = ":"
+    assert gitops.run_gate("db", _issue(), str(repo), st=st)[0] is True
+    assert len(calls) == 2
