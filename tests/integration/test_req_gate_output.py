@@ -276,10 +276,25 @@ def test_req26_h_command_cannot_attach_to_the_check(repo, cfg, command):
 
 
 @POSIX
-def test_req26_i_check_with_trailing_backslash_fails_closed(repo, cfg, tmp_path):
+def test_req26_check_with_trailing_backslash_fails_closed(repo, cfg, tmp_path):
     marker = tmp_path / "marker"
     ok, _, _ = _gate_with_check(repo, cfg, "true \\", f"touch {marker}")
     assert not ok
+    assert not marker.exists()
+
+
+@POSIX
+def test_req26_i_failed_setup_runs_no_check(tmp_path):
+    marker = tmp_path / "m2"
+    status = tmp_path / "status"
+    script = gitops.gate_script("false", f"touch {tmp_path / 'cmd'}", f"touch {marker}")
+    r = subprocess.run(
+        ["bash", "-c", script],
+        env={**os.environ, "ORCH_GATE_STATUS": str(status)},
+        capture_output=True,
+    )
+    assert r.returncode != 0
+    assert status.read_text().strip() == "setup"
     assert not marker.exists()
 
 

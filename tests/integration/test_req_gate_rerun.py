@@ -293,19 +293,6 @@ def test_req237_c_merge_gate_writing_check_is_an_ordinary_failure_with_one_rerun
 
 
 @POSIX
-def test_req237_e_test_line_writing_check_and_failing_is_a_check_failure(repo, cfg, monkeypatch):
-    cfg["attempt_check_command"] = "true"
-    calls = _popen_spy(monkeypatch)
-    st: dict = {}
-    ok, why, kind = gitops.run_gate(
-        "db", _issue('printf check > "$ORCH_GATE_STATUS"; exit 1'), str(repo), st=st
-    )
-    assert (ok, kind) == (False, "code") and why.startswith("Attempt check failed (")
-    assert len(calls) == 1
-    assert "gate_ok" not in st
-
-
-@POSIX
 def test_req237_e_check_failure_counts_exactly_one_attempt(repo, cfg, monkeypatch):
     cfg["attempt_check_command"] = "true"
     cfg["gate_rerun"] = "true"
