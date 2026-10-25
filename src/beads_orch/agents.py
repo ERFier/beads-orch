@@ -600,7 +600,7 @@ def run_agent(
 
     The run and its continuation run share one temp dir under `[workspace] temp_root`, passed
     only as TMPDIR, TEMP and TMP and removed afterwards, also after a timeout or an interrupt
-    (ADR-0041). Returns (ok, res, meta) as `_run_agent` describes.
+    (ADR-0042). Returns (ok, res, meta) as `_run_agent` describes.
     """
     with run_temp(run_root(), "agent") as run_dir:
         return _run_agent(
@@ -623,7 +623,7 @@ def _run_agent(
     s=None,
     temp: dict[str, str] | None = None,
 ):
-    """One `run_agent` call; `temp` holds TMPDIR, TEMP and TMP of the run (ADR-0041).
+    """One `run_agent` call; `temp` holds TMPDIR, TEMP and TMP of the run (ADR-0042).
 
     Returns (ok, res, meta) where meta["kind"] is the class of the last run (see
     failures.classify_agent); a "protocol" or "unfinished" first run gets one free rerun

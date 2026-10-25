@@ -832,24 +832,30 @@ def _unchanged(pending: tuple[str, str, str], ready_by_db: dict, s: dict) -> boo
 
 
 def _sweep_temp() -> None:
-    """Remove per-run temp dirs a killed run left under `[workspace] temp_root` (ADR-0041).
+    """Remove per-run temp dirs a killed run left under `[workspace] temp_root` (ADR-0042).
 
-    Runs at startup under the workspace lock, so no run of this process uses any of them; the
-    system temp dir is never read. Never raises.
+    Runs at startup, when no run of this process exists; dirs of another live orch process and
+    entries not named like a run dir are kept. The system temp dir is never read. Never raises.
     """
     root = C.tmp_root
     if root is None:
         return
     try:
-        removed, failed = sweep_run_temps(root)
+        sw = sweep_run_temps(root)
     except Exception as e:  # noqa: BLE001 - a sweep must never stop the start
         log(f"temp sweep failed: {type(e).__name__}")
         return
-    if removed or failed:
+    if sw.removed or sw.failed:
         log(
-            f"removed {removed} stale temp dir(s) under {root}"
-            + (f", {failed} left" if failed else "")
+            f"removed {sw.removed} stale temp dir(s) under {root}"
+            + (f", {sw.failed} left" if sw.failed else "")
         )
+    if sw.busy:
+        log(f"kept {sw.busy} temp dir(s) of another running orch under {root}")
+    if sw.foreign:
+        shown = ", ".join(one_line(n, 60) for n in sw.foreign[:5])
+        more = f" and {len(sw.foreign) - 5} more" if len(sw.foreign) > 5 else ""
+        log(f"kept {len(sw.foreign)} entries under {root} not made by orch: {shown}{more}")
 
 
 def run(once=False, max_tickets=None):

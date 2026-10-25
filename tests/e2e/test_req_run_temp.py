@@ -3,7 +3,7 @@
 One `orch run --once` pass with the fake agent: the agent and the gate each see TMPDIR, TEMP
 and TMP in their own directory under `<root>/.orch-tmp`, nothing is left there or in orch's
 own temp dir afterwards, and a directory a killed run left behind is removed at startup
-without following a link out of the root (ADR-0041, beads-orch-12f6).
+without following a link out of the root (ADR-0042, beads-orch-12f6).
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ import pytest
 
 from tests.unit.test_req_agent_env import HOOK
 
+DEAD = 4194305  # above Linux's PID_MAX_LIMIT (2**22): never a live process
 POSIX = pytest.mark.skipif(sys.platform == "win32", reason="POSIX permissions and symlinks")
 
 
@@ -28,8 +29,9 @@ def test_req251_agent_and_gate_runs_have_own_temp_dirs_and_req253_sweep(
     system.mkdir()
     monkeypatch.setenv("TMPDIR", str(system))
     root = ws.root / ".orch-tmp"
-    # What a killed run leaves: a read-only tree, a stray file and a link out of the root.
-    stale = root / "gate-0123456789abcdef"
+    # What a killed run (of a gone process) leaves: a read-only tree and a run-dir-named link
+    # out of the root; and a stray entry orch did not make, which the sweep keeps.
+    stale = root / f"gate-{DEAD}-0123456789abcdef"
     (stale / "tmp" / "pytest-of-x").mkdir(parents=True)
     (stale / "tmp" / "pytest-of-x" / "f").write_text("x")
     (stale / "tmp" / "pytest-of-x").chmod(0o500)
@@ -37,7 +39,7 @@ def test_req251_agent_and_gate_runs_have_own_temp_dirs_and_req253_sweep(
     keep = tmp_path / "keep"
     keep.mkdir()
     (keep / "file").write_text("keep")
-    (root / "link").symlink_to(keep, target_is_directory=True)
+    (root / f"agent-{DEAD}-fedcba9876543210").symlink_to(keep, target_is_directory=True)
 
     agent_env = tmp_path / "agent-env.jsonl"
     gate_env = tmp_path / "gate-env.txt"
@@ -58,8 +60,10 @@ def test_req251_agent_and_gate_runs_have_own_temp_dirs_and_req253_sweep(
     )
     out = ws.orch("run", "--once")
 
-    assert f"removed 3 stale temp dir(s) under {root}" in out
+    assert f"removed 2 stale temp dir(s) under {root}" in out
+    assert f"kept 1 entries under {root} not made by orch: stray" in out
     assert (keep / "file").read_text() == "keep"
+    assert (root / "stray").read_text() == "x"
     env = json.loads(agent_env.read_text(encoding="utf-8").splitlines()[0])
     agent_tmp = Path(env["TMPDIR"])
     assert env["TEMP"] == env["TMP"] == str(agent_tmp)
@@ -70,5 +74,5 @@ def test_req251_agent_and_gate_runs_have_own_temp_dirs_and_req253_sweep(
     assert Path(gate_tmp).parent != agent_tmp.parent
     worktrees = ws.root / ".orch-worktrees"
     assert not str(agent_tmp).startswith(str(worktrees))
-    assert list(root.iterdir()) == []
+    assert [p.name for p in root.iterdir()] == ["stray"]
     assert list(system.iterdir()) == []

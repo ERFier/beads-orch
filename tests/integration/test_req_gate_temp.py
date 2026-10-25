@@ -2,7 +2,7 @@
 
 The gate gets TMPDIR, TEMP and TMP pointing into a fresh directory under `[workspace]
 temp_root`, only through the environment; the directory and orch's own gate files in it are
-gone after the run, also when the gate is killed at its deadline (ADR-0041, beads-orch-12f6).
+gone after the run, also when the gate is killed at its deadline (ADR-0042, beads-orch-12f6).
 """
 
 from __future__ import annotations

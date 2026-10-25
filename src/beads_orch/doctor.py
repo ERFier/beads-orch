@@ -855,7 +855,7 @@ def _roots(ctx: Context) -> list[Result]:
 
 
 def _temp(ctx: Context) -> list[Result]:
-    """Writability of `[workspace] temp_root` and what it holds; read-only (ADR-0041)."""
+    """Writability of `[workspace] temp_root` and what it holds; read-only (ADR-0042)."""
     root = getattr(_cfg(ctx), "tmp_root", None)
     if not isinstance(root, Path):
         return []
@@ -1128,7 +1128,7 @@ _BUILTINS: tuple[Check, ...] = (
         "temp",
         "host",
         _temp,
-        doc="The per-run temp root is writable; its entries and size (ADR-0041).",
+        doc="The per-run temp root is writable; its entries and size (ADR-0042).",
     ),
     Check(
         "secrets",

@@ -304,7 +304,7 @@ def test_req27_f_check_status_file_is_in_the_temp_dir_and_removed(repo, cfg, tmp
     ok, _, _ = _gate_with_check(repo, cfg, check, "true")
     assert ok
     path = rec.read_text()
-    # ADR-0041: in the run's own temp dir under temp_root, removed with it.
+    # ADR-0042: in the run's own temp dir under temp_root, removed with it.
     run_dir = os.path.dirname(path)
     assert os.path.dirname(run_dir) == str(gitops.run_root())
     assert os.path.basename(run_dir).startswith("gate-")

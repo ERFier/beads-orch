@@ -43,12 +43,12 @@ def _gate_env(monkeypatch, setup, timeout=None):
         gitops.C, "general", {"timeout_s": timeout} if timeout else {}, raising=False
     )
     monkeypatch.setattr(gitops.C, "gate_shell", ["bash", "-lc"], raising=False)
-    # No loaded temp_root: per-run dirs go to tempfile.gettempdir() (ADR-0041).
+    # No loaded temp_root: per-run dirs go to tempfile.gettempdir() (ADR-0042).
     monkeypatch.setattr(gitops.C, "tmp_root", None, raising=False)
 
 
 def _no_run_temps(ws):
-    """No per-run temp dir is left under the workspace's temp_root (ADR-0041)."""
+    """No per-run temp dir is left under the workspace's temp_root (ADR-0042)."""
     root = ws.root / ".orch-tmp"
     assert not root.exists() or list(root.iterdir()) == []
 
@@ -122,7 +122,7 @@ def test_req27_a_status_file_in_tempdir_not_worktree(monkeypatch, tmp_path):
     ok, _, _ = gitops.run_gate("r", _issue(f'printf %s "$ORCH_GATE_STATUS" > {rec}'), wt)
     assert ok
     p = rec.read_text()
-    # ADR-0041: in the run's own dir below the temp root, removed with it.
+    # ADR-0042: in the run's own dir below the temp root, removed with it.
     run_dir = os.path.dirname(p)
     assert os.path.dirname(run_dir) == str(d) and os.path.basename(run_dir).startswith("gate-")
     assert os.path.basename(p).startswith("orch-gate-status-")
@@ -165,7 +165,7 @@ def test_req27_c_status_file_removed(monkeypatch, tmp_path, setup, command, time
     start = time.monotonic()
     gitops.run_gate("r", _issue(command), tmp_path)
     assert time.monotonic() - start < 20
-    assert list(d.iterdir()) == []  # status file and its run dir gone (ADR-0041)
+    assert list(d.iterdir()) == []  # status file and its run dir gone (ADR-0042)
 
 
 def test_req27_d_no_setup_no_file_no_env(monkeypatch, tmp_path):
@@ -351,7 +351,7 @@ def test_req29_b_run_gate_returns_within_5s(monkeypatch, tmp_path):
     )
     assert time.monotonic() - start < 30  # the status read itself must not hang
     assert (ok, kind) == (False, "code")
-    assert list(d.iterdir()) == []  # status file and its run dir gone (ADR-0041)
+    assert list(d.iterdir()) == []  # status file and its run dir gone (ADR-0042)
 
 
 def test_req29_c_directory_at_path_logs_removal(workspace, tmpdir_env):

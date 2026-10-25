@@ -73,7 +73,7 @@ def test_changed_paths_are_file_content_only(env, tmp_path):
     assert (out / "scope").read_text().strip() == "full"
     assert not (env / "pwned").exists()
     path = (out / "path").read_text().strip()
-    # ADR-0041: in the gate's own per-run dir under temp_root, removed with it.
+    # ADR-0042: in the gate's own per-run dir under temp_root, removed with it.
     assert Path(path).parent.parent == C.tmp_root
     assert Path(path).parent.name.startswith("files-")
     assert (out / "mode").read_text().strip() == "600"

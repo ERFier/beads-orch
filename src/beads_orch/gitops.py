@@ -463,7 +463,7 @@ class GateFiles(NamedTuple):
     env: dict[str, str]  # ORCH_GATE_SCOPE, and ORCH_GATE_CHANGED / ORCH_GATE_REPORT when made
     changed: str  # path of the changed-paths file, "" when none
     report: str  # path of the report directory, "" when none
-    run_dir: str = ""  # the per-run directory holding both (ADR-0041), "" when none
+    run_dir: str = ""  # the per-run directory holding both (ADR-0042), "" when none
 
 
 def run_root() -> Path:
@@ -493,7 +493,7 @@ def gate_files(
 ) -> GateFiles:
     """Create the gate's data files (ADR-0028 Decisions 2 and 4); a git failure writes `*`.
 
-    Both go into one per-run directory under `run_root()` (ADR-0041), removed with them.
+    Both go into one per-run directory under `run_root()` (ADR-0042), removed with them.
     """
     env = {"ORCH_GATE_SCOPE": scope}
     changed_path = report_path = ""
@@ -552,7 +552,7 @@ def _gate_once(
     """(returncode or None on timeout, stdout+stderr, setup_failed, check_failed).
 
     The run gets its own temp dir under `run_root()` as TMPDIR, TEMP and TMP, only through the
-    environment, so neither the command text nor the reuse fingerprint changes (ADR-0041). It
+    environment, so neither the command text nor the reuse fingerprint changes (ADR-0042). It
     holds the status file and is removed afterwards, also after a timeout or an interrupt.
     """
     status = ""
@@ -841,7 +841,7 @@ def gate_tree(path: str) -> str | None:
     """`git add -A` + `git write-tree` in path on a temporary index; None when either fails.
 
     The worktree's real index stays unchanged (ADR-0013 Decision 2); the temporary index lives
-    in a per-run directory under `run_root()`, outside the worktree (ADR-0041).
+    in a per-run directory under `run_root()`, outside the worktree (ADR-0042).
     """
     with run_temp(run_root(), "index") as run_dir:
         return _gate_tree(path, None if run_dir is None else str(run_dir))

@@ -31,7 +31,7 @@ def _gate_env(monkeypatch, setup):
     monkeypatch.setattr(gitops.C, "repos", {"r": {"gate_setup": setup}}, raising=False)
     monkeypatch.setattr(gitops.C, "general", {}, raising=False)
     monkeypatch.setattr(gitops.C, "gate_shell", ["bash", "-lc"], raising=False)
-    # No loaded temp_root: per-run dirs go to tempfile.gettempdir() (ADR-0041).
+    # No loaded temp_root: per-run dirs go to tempfile.gettempdir() (ADR-0042).
     monkeypatch.setattr(gitops.C, "tmp_root", None, raising=False)
 
 
@@ -55,7 +55,7 @@ def test_run_gate_without_setup_argv_exact(monkeypatch, tmp_path):
     assert gitops.run_gate("r", _issue("pytest"), tmp_path) == (True, "", "code")
     assert calls[0][0] == [*gitops.C.gate_shell, "pytest"]
     env = calls[0][1].get("extra_env")
-    # ADR-0041: the run's own temp dir, only through the environment, removed afterwards.
+    # ADR-0042: the run's own temp dir, only through the environment, removed afterwards.
     tmp = Path(env["TMPDIR"])
     assert env == {"ORCH_GATE_SCOPE": "attempt"} | dict.fromkeys(
         ("TMPDIR", "TEMP", "TMP"), str(tmp)
@@ -78,7 +78,7 @@ def test_run_gate_timeout_removes_file(monkeypatch, tmp_path):
     monkeypatch.setattr(gitops, "sh", boom)
     ok, why, kind = gitops.run_gate("r", _issue("true"), tmp_path)
     assert (ok, kind) == (False, "code") and "timed out" in why
-    # The status file lives in the run's own dir, and both are gone (ADR-0041).
+    # The status file lives in the run's own dir, and both are gone (ADR-0042).
     assert seen[0].parent.parent == tmp_path and seen[0].parent.name.startswith("gate-")
     assert list(tmp_path.iterdir()) == []
 

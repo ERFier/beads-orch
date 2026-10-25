@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -16,6 +17,7 @@ import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import NamedTuple
 
 from . import secrets
 
@@ -352,16 +354,23 @@ _live_runs: set[str] = set()
 _live_lock = threading.Lock()
 
 
+RUN_LABELS = ("gate", "agent", "files", "index")
+RUN_DIR_RE = re.compile(r"(gate|agent|files|index)-([0-9]{1,10})-[0-9a-f]{16}")
+
+
 def make_run_temp(root: Path, label: str) -> Path | None:
-    """Create a fresh per-run directory `<root>/<label>-<hex>` with a `tmp` child (ADR-0041).
+    """Create a fresh per-run directory `<root>/<label>-<pid>-<hex>` with a `tmp` child.
 
     The run's child gets `<dir>/tmp` as TMPDIR, TEMP and TMP (`temp_env`); orch's own files of
-    the run go next to it. The directory counts as in use until `remove_run_temp`. None, logged,
-    when it cannot be created: the run then inherits orch's temp dir.
+    the run go next to it. The directory counts as in use until `remove_run_temp`; the pid lets
+    another orch process's sweep skip it (ADR-0042). None, logged, when it cannot be created:
+    the run then inherits orch's temp dir.
     """
+    if label not in RUN_LABELS:
+        raise ValueError(f"unknown run temp label: {label!r}")
     try:
         root.mkdir(parents=True, exist_ok=True)
-        d = root / f"{label}-{uuid.uuid4().hex[:16]}"
+        d = root / f"{label}-{os.getpid()}-{uuid.uuid4().hex[:16]}"
         d.mkdir(mode=0o700)
         (d / "tmp").mkdir(mode=0o700)
     except OSError as e:
@@ -426,7 +435,8 @@ def remove_tree(path: Path) -> bool:
         except FileNotFoundError:
             return True
         except OSError as e:
-            if retry:
+            if retry or path.is_symlink():
+                # Never chmod or walk through a link: that would touch its target.
                 log(f"temp dir not removed: {path}: {e}")
                 return False
             try:
@@ -437,26 +447,76 @@ def remove_tree(path: Path) -> bool:
     return False
 
 
-def sweep_run_temps(root: Path) -> tuple[int, int]:
-    """Remove every entry of `root` that no run of this process uses; (removed, failed).
+def pid_alive(pid: int) -> bool:
+    """True while a process with this id exists; never signals it (POSIX and Windows)."""
+    if pid <= 0:
+        return False
+    if sys.platform == "win32":
+        import ctypes
 
-    Only `root` itself is read, never the system temp dir; a missing root is (0, 0).
+        kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined,unused-ignore]
+        handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return False
+        try:
+            code = ctypes.c_ulong()
+            ok = kernel32.GetExitCodeProcess(handle, ctypes.byref(code))
+            return bool(ok) and code.value == 259  # STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+class Sweep(NamedTuple):
+    """What `sweep_run_temps` did with the entries of the root."""
+
+    removed: int  # stale run dirs removed
+    failed: int  # stale run dirs whose removal failed (logged)
+    busy: int  # run dirs of another live orch process, kept
+    foreign: list[str]  # entries not named like a run dir, kept untouched
+
+
+def sweep_run_temps(root: Path) -> Sweep:
+    """Remove the stale run dirs of `root` (ADR-0042 Decision 4).
+
+    Only entries named `<label>-<pid>-<hex>` (`RUN_DIR_RE`) are candidates. One is stale when
+    no run of this process uses it and its pid is this process (an exec'd orch keeps its pid
+    but has no runs) or no live process. Everything else is kept and reported. Only `root`
+    itself is read, never the system temp dir; a missing root sweeps nothing.
     """
     try:
-        entries = list(os.scandir(root))
+        entries = sorted(os.scandir(root), key=lambda e: e.name)
     except OSError:
-        return 0, 0
-    removed = failed = 0
+        return Sweep(0, 0, 0, [])
+    removed = failed = busy = 0
+    foreign: list[str] = []
+    me = os.getpid()
     for entry in entries:
+        m = RUN_DIR_RE.fullmatch(entry.name)
+        if m is None:
+            foreign.append(entry.name)
+            continue
         path = Path(entry.path)
         with _live_lock:
             if str(path) in _live_runs:
                 continue
+        pid = int(m.group(2))
+        if pid != me and pid_alive(pid):
+            busy += 1
+            continue
         if remove_tree(path):
             removed += 1
         else:
             failed += 1
-    return removed, failed
+    return Sweep(removed, failed, busy, foreign)
 
 
 def temp_usage(root: Path, limit: int = 200_000) -> tuple[int, int, bool]:
