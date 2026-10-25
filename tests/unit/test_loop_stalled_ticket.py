@@ -110,3 +110,40 @@ def test_a_counted_attempt_is_progress(world):
     behaviour["a-2"] = lambda i, s: rows["a-2"].update(status="closed")
     loop.run(once=True)
     assert runs == ["a-1", "a-1", "a-1", "a-2"]
+
+
+SHOWN = {
+    "id": "a-1",
+    "title": "T",
+    "status": "open",
+    "issue_type": "task",
+    "labels": ["role:r"],
+    "description": "TEST: true",
+}
+
+
+@pytest.mark.parametrize("thin", [True, False], ids=["thin ready row", "full ready row"])
+def test_the_mark_is_equal_across_real_next_ticket_full_and_a_reloaded_state(monkeypatch, thin):
+    """The guard compares the picked issue before the run with `_full(row)` after it: the two
+    must agree on real data (a ready row or bd show output; in-memory or reloaded state.json)."""
+    import json
+
+    monkeypatch.setattr(C, "roles", {"r": {"kind": "k", "level": "repo"}}, raising=False)
+    monkeypatch.setattr(C, "general", {"wip_limit": 0}, raising=False)
+    monkeypatch.setattr(loop, "level_of", lambda db: "repo")
+    monkeypatch.setattr(loop, "all_dbs", lambda: ["a"])
+    monkeypatch.setattr(loop, "open_issues", lambda db: [])
+    monkeypatch.setattr(loop, "issue", lambda db, tid: dict(SHOWN))
+    monkeypatch.setattr(loop, "log", lambda m: None)
+    ready = {"a": [{"id": "a-1", "title": "T"} if thin else dict(SHOWN)]}
+    s = {"tickets": {"a:a-1": {"attempts": 2, "stages": ("x", 1), "n": None}}}
+
+    db, i, role = loop.next_ticket(s=s, ready_by_db=ready)
+    assert (db, i["id"], role) == ("a", "a-1", "r")
+    before = loop._progress_mark(db, "a-1", i, s)
+
+    reloaded = json.loads(json.dumps(s))
+    assert loop._unchanged((db, "a-1", before), ready, reloaded) is True
+    reloaded["tickets"]["a:a-1"]["attempts"] = 3
+    assert loop._unchanged((db, "a-1", before), ready, reloaded) is False
+    assert loop._unchanged((db, "a-1", before), {"a": []}, s) is False

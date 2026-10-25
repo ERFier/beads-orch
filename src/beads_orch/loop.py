@@ -815,6 +815,22 @@ def _progress_mark(db: str, tid: str, i: dict, s: dict) -> str:
     )
 
 
+def _unchanged(pending: tuple[str, str, str], ready_by_db: dict, s: dict) -> bool:
+    """True when the ticket of the last dispatch is still ready with the same progress mark.
+
+    Uses the fresh ready rows, so it costs no extra bd call (`_full` reads only a thin row).
+    """
+    db, tid, before = pending
+    row = next((r for r in ready_by_db.get(db, []) if r.get("id") == tid), None)
+    if row is None:
+        return False  # closed, held or otherwise no longer ready: it moved on
+    try:
+        return _progress_mark(db, tid, _full(db, row), s) == before
+    except Exception as e:  # noqa: BLE001 - the guard must never stop the loop
+        log(f"{tid}: progress check failed: {type(e).__name__}")
+        return False
+
+
 def run(once=False, max_tickets=None):
     from . import preflight
     from .kinds import needs_human
@@ -887,6 +903,7 @@ def run(once=False, max_tickets=None):
         done = 0
         # Tickets whose last run in this pass changed nothing (see docs/architecture.md, loop).
         stalled: set[tuple[str, str]] = set()
+        pending: tuple[str, str, str] | None = None  # the last dispatch, judged on the next read
         while max_tickets is None or done < max_tickets:
             C.reload_if_changed()
             s = load_state()
@@ -926,6 +943,11 @@ def run(once=False, max_tickets=None):
             ready_by_db = read_ready()
             notify_human_tasks(s, ready_by_db)
             save_state(s)
+            if pending is not None:
+                if _unchanged(pending, ready_by_db, s) and pending[:2] not in stalled:
+                    stalled.add(pending[:2])
+                    log(f"{pending[1]}: run changed nothing, skipped for the rest of this pass")
+                pending = None
             db, i, role = next_ticket(
                 frozenset(active),
                 paused_until,
@@ -949,7 +971,11 @@ def run(once=False, max_tickets=None):
             rc = C.roles[role]
             proc = KINDS.get(rc.get("kind", ""))
             _current_tid[0] = i["id"]
-            before = _progress_mark(db, i["id"], i, s)
+            try:
+                before = _progress_mark(db, i["id"], i, s)
+            except Exception as e:  # noqa: BLE001 - the guard must never stop the loop
+                log(f"{i['id']}: progress check failed: {type(e).__name__}")
+                before = ""
             try:
                 # Inside the try so a second interrupt right after the marker is written still
                 # restores the ticket and exits 130.
@@ -983,12 +1009,6 @@ def run(once=False, max_tickets=None):
             done += 1
             if stop_requested[0]:
                 break
-            try:
-                after = _progress_mark(db, i["id"], issue(db, i["id"]), load_state())
-            except Exception:  # noqa: BLE001 - the guard must never stop the loop
-                after = None
-            if after == before and (db, i["id"]) not in stalled:
-                stalled.add((db, i["id"]))
-                log(f"{i['id']}: run changed nothing, skipped for the rest of this pass")
+            pending = (db, i["id"], before)
     finally:
         release()
