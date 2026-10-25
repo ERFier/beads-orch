@@ -74,7 +74,9 @@ def assert_linear(
         t, out = best_cpu(partial(_batch, f_large, reps_large), 1)
         c_large = min(c_large, t / reps_large)
     limit = (large / small) ** 1.5 * c_small
-    assert c_large < limit, f"cost grew {c_large:.3f}s vs {c_small:.3f}s, limit {limit:.3f}s"
+    assert c_large < limit, (
+        f"cost grew {c_large:.3g}s vs {c_small:.3g}s per call (ratio {c_large / max(c_small, 1e-12):.0f}), limit {limit:.3g}s"
+    )
     return out
 
 
@@ -87,5 +89,5 @@ def assert_not_slower(
     """
     c_base, _ = best_cpu(lambda: [baseline() for _ in range(repeat)])
     c_run, out = best_cpu(lambda: [run() for _ in range(repeat)])
-    assert c_run < factor * max(c_base, FLOOR), f"crafted input {c_run:.3f}s vs {c_base:.3f}s"
+    assert c_run < factor * max(c_base, FLOOR), f"crafted input {c_run:.3g}s vs {c_base:.3g}s"
     return out[0]
