@@ -22,6 +22,7 @@ from typing import NamedTuple
 
 from . import gitops, openspec, speckit
 from .beads import (
+    all_issues,
     bd_close,
     bd_create,
     change_value_ok,
@@ -516,27 +517,39 @@ def sync_specs(s):
         log(f"{k}: all tickets done → archive ticket {aid}")
 
 
+def parents_of(rows: Iterable[object]) -> dict[str, str]:
+    """`{ticket: parent}` of the rows with a usable id and parent; every other row is skipped."""
+    out: dict[str, str] = {}
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get("id"), str):
+            continue
+        parent = row.get("parent")
+        if (
+            isinstance(parent, str)
+            and gitops._ID_OK.fullmatch(parent)
+            and not parent.startswith("-")
+        ):
+            out[row["id"]] = parent
+    return out
+
+
 def change_group(repo: str, tid: str, cache: dict, s: dict) -> str:
-    """The change or epic a journal line's ticket belongs to (ADR-0022 Decision 6)."""
+    """The change or epic a journal line's ticket belongs to (ADR-0022 Decision 6, ADR-0039).
+
+    One `bd list` per repo and cache; the cache holds `repo -> {ticket: parent}`.
+    """
     root = root_of(tid)
     if root is not None:
         return root
     ok = repo in C.repos and gitops._ID_OK.fullmatch(tid) is not None and not tid.startswith("-")
     if not ok:
         return tid
-    if (repo, tid) not in cache:
-        parent = None
+    if repo not in cache:
         try:
-            parent = issue(repo, tid).get("parent")
-        except (OSError, ValueError, subprocess.SubprocessError):
-            parent = None  # a bd failure maps the ticket to itself
-        okp = (
-            isinstance(parent, str)
-            and gitops._ID_OK.fullmatch(parent)
-            and not parent.startswith("-")
-        )
-        cache[(repo, tid)] = parent if okp else tid
-    return cache[(repo, tid)]
+            cache[repo] = parents_of(all_issues(repo))
+        except (RuntimeError, OSError, ValueError, subprocess.SubprocessError):
+            cache[repo] = {}  # a bd failure maps every ticket of the repo to itself
+    return cache[repo].get(tid, tid)
 
 
 def change_display(repo: str, group: str, s: dict) -> str:

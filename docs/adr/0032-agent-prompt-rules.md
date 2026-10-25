@@ -1,6 +1,6 @@
 # ADR-0032: Agent prompt rules for test scope, environment limits and claimed savings
 
-Status: Accepted · Date: 2026-10-22 · Builds on ADR-0007 (agent confinement, scrubbed environment, `orch-agent`), ADR-0013 (gate stages, `$GATE_RESULT`), ADR-0017 (result path in the prompt), ADR-0028 (gate scope, how often the full suite runs), ADR-0029 (test rules in the prompts; format) and ADR-0031 (the test debt of `short-commands`, where the unmeasured saving of `beads-orch-a3mn` happened)
+Status: Accepted · Date: 2026-10-22 · Builds on ADR-0007 (agent confinement, scrubbed environment, `orch-agent`), ADR-0013 (gate stages, `$GATE_RESULT`), ADR-0017 (result path in the prompt), ADR-0028 (gate scope, how often the full suite runs), ADR-0029 (test rules in the prompts; format) and ADR-0031 (the test debt of `short-commands`, where the unmeasured saving of `beads-orch-a3mn` happened) · Amended by ADR-0037 (Decisions 2 and 3: environment questions go to `--answerer opus`)
 
 ## Context
 
