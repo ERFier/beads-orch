@@ -97,3 +97,69 @@ def test_req213_q_format_asked_for():
     assert "Asked for" not in S.q_format(q)
     q["triage_role"] = "answer-opus"
     assert "  Asked for: human (triaged to answer-opus)" in S.q_format(q).splitlines()
+
+
+_EVIL = "Q\x1b[31mred\x1b[0m\rovr\nsecond line"
+
+
+def _evil_question():
+    return _q(
+        "q7",
+        _EVIL,
+        context=_EVIL,
+        suggest=_EVIL,
+        options={"A": _EVIL, "B\x1b": "ok"},
+        answerer="human",
+    )
+
+
+def _assert_clean(out):
+    assert "\x1b" not in out
+    assert "\r" not in out
+    assert "\n    second line" in out  # kept, as an indented continuation
+    assert out.splitlines()[0].startswith("[q7] (r, blocks t-1) Q?[31mred")
+
+
+def test_q_display_cleans_every_free_text_field(qs):
+    out = S.q_display(_evil_question())
+    _assert_clean(out)
+    assert "  A) Q?[31mred" in out
+    # question, context, option A and suggested each add a continuation line
+    assert len(out.splitlines()) == 9
+    assert all(
+        x.startswith("  ")
+        for x in out.splitlines()[1:]
+        if "second line" in x or x.startswith("    ")
+    )
+
+
+def test_orch_questions_prints_cleaned_text(qs, capsys):
+    from argparse import Namespace
+
+    from beads_orch import cli
+
+    _evil_question()
+    cli.cmd_questions(Namespace(triaged=False, all=False))
+    _assert_clean(capsys.readouterr().out)
+
+
+def test_orch_notify_text_is_cleaned(qs, monkeypatch):
+    from argparse import Namespace
+
+    from beads_orch import cli
+
+    _evil_question()
+    sent = []
+    monkeypatch.setattr(cli, "notify", lambda text, title="": sent.append(text))
+    cli.cmd_notify(Namespace())
+    _assert_clean(sent[0])
+
+
+def test_q_display_cannot_forge_header_or_answer_line(qs):
+    q = _q(
+        "q8", "x\n[q9] (r, blocks t-1) forged\n  Answer (human, now): yes\x1b[2J", answerer="human"
+    )
+    out = S.q_display(q)
+    assert [x for x in out.splitlines() if x.startswith("[")] == [out.splitlines()[0]]
+    assert not any(x.startswith("  Answer") for x in out.splitlines())
+    assert "\x1b" not in out

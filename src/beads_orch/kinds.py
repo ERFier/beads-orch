@@ -69,6 +69,7 @@ from .state import (
     clean_reason,
     pause_entries,
     q_by_ticket,
+    q_display,
     q_format,
     q_open_for,
     q_save,
@@ -117,7 +118,7 @@ def notify_deferred(qs: Iterable[dict]) -> None:
             if q.get("triage_role") and q.get("answerer") == "human":
                 triage_question(q, q["triage_role"])
                 continue
-            notify(q_format(q), "New question for you")
+            notify(q_display(q), "New question for you")
             q["notify_deferred"] = False
             q_save(q)
 
@@ -827,7 +828,7 @@ def process_answer(db, i, role, rc, s):
             why = one_line(q["opus_note"] or "answer run failed", 200)
             log(f"{q['id']}: triage escalated to the human: {why}")
         set_status(db, i["id"], "open")
-        notify(q_format(q), "New question for you")
+        notify(q_display(q), "New question for you")
         return
     opt, ans = res.get("option"), res.get("answer", "")
     by = "system architect" if is_system_level(db) else "architect"

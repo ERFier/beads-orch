@@ -16,6 +16,7 @@ from datetime import time as datetime_time
 
 from .beads import bd, bd_close, bd_create, issue, label_add, label_rm, label_value
 from .config import C, is_system_level, key, repo_path, root_of
+from .flow import one_line
 from .hooks import emit
 from .util import log
 
@@ -488,6 +489,44 @@ def q_format(q):
     if q.get("opus_note"):
         lines.append(f"  Note from the answering agent: {q['opus_note']}")
     return "\n".join(lines)
+
+
+def _q_text(text: object) -> str:
+    """Multi-line untrusted text made printable; continuation lines are indented.
+
+    Newlines stay, tabs become spaces, CR is dropped, other non-printables become ?. The indent
+    keeps agent text from forging a `[id] (...)` header or an `Answer (...)` line.
+    """
+    out = []
+    for c in "" if text is None else str(text):
+        if c == "\n":
+            out.append("\n    ")
+        elif c == "\t":
+            out.append(" ")
+        elif c != "\r":
+            out.append(c if c.isprintable() else "?")
+    return "".join(out)
+
+
+def q_clean(q: Mapping) -> dict:
+    """Copy of a question with every agent-supplied field cleaned for a terminal or log."""
+    c = dict(q)
+    for k in ("id", "db", "blocks", "triage_role"):
+        c[k] = one_line(q.get(k), 80)
+    for k in ("question", "context", "suggest", "opus_note"):
+        c[k] = _q_text(q.get(k))
+    opts = q.get("options")
+    c["options"] = (
+        {one_line(k, 16): _q_text(v) for k, v in opts.items()} if isinstance(opts, dict) else {}
+    )
+    if isinstance(q.get("mirror"), dict):
+        c["mirror"] = {"id": one_line(q["mirror"].get("id"), 80)}
+    return c
+
+
+def q_display(q: Mapping) -> str:
+    """q_format of a cleaned question: the text to print, never the stored one."""
+    return q_format(q_clean(q))
 
 
 def record_answer(q, answer, by, note=None, general=False):
