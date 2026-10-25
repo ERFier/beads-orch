@@ -8,7 +8,8 @@ from collections.abc import Iterable, Sequence
 from datetime import date
 
 from .config import all_dbs, repo_path
-from .util import sh
+from .flow import one_line
+from .util import log, sh
 
 HOLD_LABELS = frozenset({"awaiting-review", "needs-human", "ready-to-merge", "awaiting-repo"})
 
@@ -52,13 +53,44 @@ def role_of(i):
     return label_value(i, "role:")
 
 
-def bd_create(db, title, desc, lbls, prio=2, parent=None, itype="task"):
+def bd_create(
+    db, title, desc, lbls, prio=2, parent=None, itype="task", inherit_labels: bool = True
+):
     args = ["create", title, "-t", itype, "-d", desc, "-p", str(prio)]
     if lbls:
         args += ["-l", ",".join(lbls)]
     if parent:
         args += ["--parent", parent]
+    if not inherit_labels:
+        args.append("--no-inherit-labels")
     return one(bd(db, *args, js=True))["id"]
+
+
+def create_child(
+    db: str,
+    title: str,
+    desc: str,
+    lbls: list[str],
+    prio: int,
+    parent: str,
+    itype: str,
+    fallback_parent: str | None,
+) -> tuple[str, bool]:
+    """Create below a parent, falling back per ADR-0041 Decision 3 (REQ-247/REQ-248)."""
+    try:
+        return bd_create(db, title, desc, lbls, prio, parent, itype, inherit_labels=False), True
+    except (RuntimeError, OSError, subprocess.SubprocessError) as error:
+        log(
+            f'{parent}: child "{one_line(title, 60)}" not created below {parent}: '
+            f"{one_line(error, 200)}"
+        )
+    new = bd_create(db, title, desc, lbls, prio, fallback_parent, itype)
+    try:
+        if not dep_add(db, new, parent, "related"):
+            log(f"{new}: could not add related link to {parent}")
+    except (RuntimeError, OSError, subprocess.SubprocessError):
+        log(f"{new}: could not add related link to {parent}")
+    return new, False
 
 
 def set_status(db, tid, s):

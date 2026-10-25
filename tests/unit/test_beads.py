@@ -47,6 +47,29 @@ def test_comment_add_passes_body_as_one_argument(monkeypatch):
     assert calls == [("db", "comments", "add", "x.2", text)]
 
 
+def test_req248_no_inherit_labels_argv(monkeypatch):
+    from beads_orch import beads
+
+    calls = []
+    monkeypatch.setattr(beads, "bd", lambda db, *args, **kw: calls.append(args) or {"id": "x"})
+    assert beads.bd_create("db", "title", "desc", ["a"], parent="p") == "x"
+    assert calls[-1] == ("create", "title", "-t", "task", "-d", "desc", "-p", "2", "-l", "a", "--parent", "p")
+    assert beads.bd_create("db", "title", "desc", [], parent="p", inherit_labels=False) == "x"
+    assert calls[-1] == (
+        "create",
+        "title",
+        "-t",
+        "task",
+        "-d",
+        "desc",
+        "-p",
+        "2",
+        "--parent",
+        "p",
+        "--no-inherit-labels",
+    )
+
+
 def test_all_issues_keeps_closed_rows(monkeypatch):
     from beads_orch import beads
 
