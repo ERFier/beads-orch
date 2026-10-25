@@ -95,6 +95,33 @@ def test_held_conflict_needs_human_and_blocked(workspace):
     ]
 
 
+def test_status_during_a_resolution(workspace):
+    ws = workspace()
+    a = _epic(ws, "a")
+    b = _epic(ws, "b")
+    _specs(
+        ws,
+        {
+            f"{REPO}:changes/a": {
+                "integration_branch": "feature/a",
+                "epic": a,
+                "conflict": ["a.py"],
+                "conflict_ticket": "t-1",
+            },
+            f"{REPO}:changes/b": {
+                "integration_branch": "feature/b",
+                "epic": b,
+                "conflict": ["b.py"],
+                "conflict_ticket": "",
+            },
+        },
+    )
+    assert _changes(ws.orch("status")) == [
+        f"  feature/a  change a (epic {a}): held — base conflict in a.py; resolving in t-1",
+        f"  feature/b  change b (epic {b}): held — base conflict in b.py",
+    ]
+
+
 def test_parts_joined(workspace):
     ws = workspace()
     epic = _epic(ws, "x", children=3)
