@@ -108,7 +108,7 @@ The bundled `merge-resolver.md` (first line contains `**merge resolver**`) tells
 - change other files only when the merged code needs it, and name them in its summary;
 - ask when both sides change behaviour incompatibly: `--answerer opus` when the specs, ADRs or decisions of the two changes decide which behaviour wins, `--answerer human` only for a product decision.
 
-It reports `failed` when it cannot proceed. The ticket then waits, or counts a failed attempt, through the existing paths. The bounds are the role's `max_attempts` with its `escalate_to` chain, `max_sendbacks` and `max_review_rounds`. They end in `needs-human` on the resolution ticket, never on the epic. The first line is recorded in `FIRST_LINES`, and the fake agent recognises it with `FAKE_RESOLVER` (`union` default, `leave`, `ask`, `extra`).
+It reports `failed` when it cannot proceed. The ticket then waits, or counts a failed attempt, through the existing paths. The bounds are the `[general]` keys `max_attempts`, `max_sendbacks` and `max_review_rounds` with the role's `escalate_to` chain. They end in `needs-human` on the resolution ticket, never on the epic. The first line is recorded in `FIRST_LINES`, and the fake agent recognises it with `FAKE_RESOLVER` (`union` default, `leave`, `ask`, `extra`).
 
 *Rejected:*
 - a result status `semantic` (a result-file contract change for a case the question channel already carries);

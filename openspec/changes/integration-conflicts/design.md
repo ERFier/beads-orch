@@ -101,7 +101,7 @@ The key defaults to `""`, which is exactly today's hand-merge path. The key is a
 
 ### 7. Semantic conflicts are questions; bounds are the existing per-ticket bounds
 
-The resolver asks when both sides change behaviour incompatibly. It uses `--answerer opus` when the specs, ADRs or decisions of the two changes decide which behaviour wins, and `--answerer human` only for a product decision. It reports `failed` when it cannot proceed. The ticket then waits, or counts a failed attempt, through the existing paths. The bounds are the role's `max_attempts` with its `escalate_to` chain, `max_sendbacks` and `max_review_rounds`. They end in `needs-human` on the resolution ticket, never on the epic. orch adds no new key, no result-file status and no hook event.
+The resolver asks when both sides change behaviour incompatibly. It uses `--answerer opus` when the specs, ADRs or decisions of the two changes decide which behaviour wins, and `--answerer human` only for a product decision. It reports `failed` when it cannot proceed. The ticket then waits, or counts a failed attempt, through the existing paths. The bounds are the `[general]` keys `max_attempts`, `max_sendbacks` and `max_review_rounds` with the role's `escalate_to` chain. They end in `needs-human` on the resolution ticket, never on the epic. orch adds no new key, no result-file status and no hook event.
 
 *Rejected:*
 - a result status `semantic` (a result-file contract change for a case the question channel already carries);
