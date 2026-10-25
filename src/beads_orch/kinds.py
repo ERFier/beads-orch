@@ -36,6 +36,7 @@ from .config import C, all_dbs, base_of, is_system_level, key, repo_path, role_t
 from .flow import one_line
 from .gitops import (
     _head,
+    auto_merge,
     commit_all,
     commit_body,
     commit_subject,
@@ -573,13 +574,25 @@ def review_note(tool: str) -> str:
 
 
 def review_prompt(
-    rc, db, refs, tid: str, impl: dict, st_impl: dict, *, rid: str, branch: str, base: str, path
+    rc,
+    db,
+    refs,
+    tid: str,
+    impl: dict,
+    st_impl: dict,
+    *,
+    rid: str,
+    branch: str,
+    base: str,
+    path,
+    merge_resolution: str = "",
 ) -> str:
     """Build the prompt of a review run, identically in every round.
 
     Of the implementer's state this reads only ``gate_result(st_impl)``; the
     ticket context gets an empty state, so findings, history and counts never
-    reach the reviewer (ADR-0036).
+    reach the reviewer (ADR-0036). `merge_resolution` is the `## Merge resolution` section of a
+    resolution ticket (ADR-0038), appended when not empty.
     """
     return (
         render(
@@ -595,6 +608,51 @@ def review_prompt(
         )
         + "\n\n"
         + ticket_context(db, impl, {})
+        + (f"\n\n{merge_resolution}" if merge_resolution else "")
+    )
+
+
+def _path_list(paths: list[str]) -> str:
+    """Paths cleaned with `one_line`, at most 20 shown (they come from agent-written trees)."""
+    return paths_text([one_line(p, 200) for p in paths]) if paths else "none"
+
+
+def merge_resolution_section(db, tid: str, s: dict, *, base: str, path) -> str:
+    """The `## Merge resolution` section of a resolution ticket's review; "" for any other.
+
+    Built from refs and commits only, so it is equal in every round for the same commit
+    (ADR-0036, ADR-0038 Decision 4). Paths beyond the conflict are logged.
+    """
+    if resolution_of(db, tid, s) is None:
+        return ""
+    head = git("merge-base", "HEAD", f"refs/heads/{base_of(db)}", cwd=path, check=False)
+    theirs = head.stdout.strip() if head.returncode == 0 else ""
+    built = auto_merge(db, f"refs/heads/{base}", theirs) if theirs else None
+    intro = (
+        f"This ticket merges `{base_of(db)}` into `{base}`. The commits of `{base_of(db)}` were "
+        "reviewed when they reached it; review only what the resolution adds to the merge.\n\n"
+    )
+    if built is None:
+        return (
+            "## Merge resolution\n\n"
+            + intro
+            + "The automatic merge could not be built. Review the full diff of the conflicted "
+            f"paths, with `git diff {base}...HEAD`.\n"
+        )
+    tree, conflicted = built
+    r = git("diff", "--name-only", "--no-renames", "-z", tree, "HEAD", cwd=path, check=False)
+    differing = [p for p in r.stdout.split("\0") if p] if r.returncode == 0 else []
+    beyond = [p for p in differing if p not in conflicted]
+    if beyond:
+        log(f"{tid}: the resolution changes paths beyond the conflict: {_path_list(beyond)}")
+    return (
+        "## Merge resolution\n\n"
+        + intro
+        + f"Git's automatic merge of the two sides, with conflict markers in the conflicted "
+        f"files, is the tree `{tree}`. Run `git diff {tree} HEAD` to see exactly what the "
+        "resolution changed.\n\n"
+        f"Conflicted: {_path_list([p for p in differing if p in conflicted])}\n"
+        f"Beyond the conflict: {_path_list(beyond)}\n"
     )
 
 
@@ -628,7 +686,17 @@ def process_review(db, i, role, rc, s):
     refs = reference_dirs(rc, db)
     set_status(db, rid, "in_progress")
     prompt = review_prompt(
-        rc, db, refs, tid, impl, st_impl, rid=rid, branch=branch, base=base, path=path
+        rc,
+        db,
+        refs,
+        tid,
+        impl,
+        st_impl,
+        rid=rid,
+        branch=branch,
+        base=base,
+        path=path,
+        merge_resolution=merge_resolution_section(db, tid, s, base=base, path=path),
     )
     ok, res, meta = run_agent(
         db,

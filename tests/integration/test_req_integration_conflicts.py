@@ -413,3 +413,62 @@ def test_req225_a_blocked_change_still_holds_the_resolution_merge(merge):
     merge.record["blocked"] = True
     assert gitops.do_merge("db", "e-1.1", merge.state)[2] == "change"
     assert merge.gates == [] and merge.closed == []
+
+
+def _section(w):
+    return kinds.merge_resolution_section("db", "e-1.1", w.state, base="feature/x", path=w.wt)
+
+
+def _refs(repo):
+    return g(repo, "for-each-ref", "--format=%(refname) %(objectname)")
+
+
+def _no_automerge_left(w):
+    assert "_automerge" not in g(w.repo, "worktree", "list")
+    assert not list((gitops.C.wt_root / "db").glob("_automerge*"))
+
+
+@pytest.mark.parametrize("mode", ["union", "extra"])
+def test_req226_the_section_lists_the_conflicted_path_and_paths_beyond(merge, monkeypatch, mode):
+    # the real worktrees keep the result file out of commits (gitops.ensure_excludes)
+    with (merge.repo / ".git" / "info" / "exclude").open("a", encoding="utf-8") as fh:
+        fh.write(".orch-result.json\n")
+    g(merge.wt, "rm", "-q", "--cached", ".orch-result.json")
+    g(merge.wt, "-c", "commit.gpgsign=false", "commit", "-qm", "drop result file")
+    if mode == "extra":
+        merge.mode = "extra"
+        monkeypatch.setenv("FAKE_RESOLVER_EXTRA", "README.md")
+        g(merge.repo, "worktree", "remove", "--force", str(merge.wt))
+        g(merge.repo, "branch", "-D", BRANCH)
+        g(merge.repo, "worktree", "add", "-q", "-b", BRANCH, str(merge.wt), "feature/x")
+        merge.go()
+    refs = _refs(merge.repo)
+    section = _section(merge)
+    ours, theirs = "refs/heads/feature/x", g(merge.repo, "merge-base", BRANCH, "develop")
+    tree, conflicted = gitops.auto_merge("db", ours, theirs)
+    assert conflicted == ["a.py"]
+    assert f"`{tree}`" in section and f"git diff {tree} HEAD" in section
+    differing = g(merge.wt, "diff", "--name-only", tree, "HEAD").split()
+    assert differing == (["a.py"] if mode == "union" else ["README.md", "a.py"])
+    assert "Conflicted: a.py\n" in section
+    assert ("Beyond the conflict: none\n" in section) == (mode == "union")
+    assert ("README.md" in "\n".join(merge.logs)) == (mode == "extra")
+    assert _refs(merge.repo) == refs  # moves no ref
+    _no_automerge_left(merge)
+
+
+def test_req226_a_failing_git_merge_gives_none_and_leaves_nothing(merge):
+    refs = _refs(merge.repo)
+    assert gitops.auto_merge("db", "refs/heads/feature/x", "refs/heads/nope") is None
+    assert gitops.auto_merge("db", "refs/heads/nope", "develop") is None
+    assert _refs(merge.repo) == refs
+    _no_automerge_left(merge)
+
+
+def test_req226_a_section_without_a_tree_says_so(merge, monkeypatch):
+    monkeypatch.setattr(kinds, "auto_merge", lambda *a: None)
+    assert "automatic merge could not be built" in _section(merge)
+
+
+def test_req226_other_tickets_get_no_section(merge):
+    assert kinds.merge_resolution_section("db", "e-1.2", merge.state, base="x", path=merge.wt) == ""
