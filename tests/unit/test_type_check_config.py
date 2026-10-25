@@ -40,11 +40,7 @@ ERROR_BASELINE: frozenset[str] = frozenset(
     {
         "beads_orch.agents",
         "beads_orch.candidates",
-        "beads_orch.cli",
-        "beads_orch.flow",
         "beads_orch.gitops",
-        "beads_orch.journal",
-        "beads_orch.kinds",
         "beads_orch.loop",
         "beads_orch.pipeline",
         "beads_orch.specs",

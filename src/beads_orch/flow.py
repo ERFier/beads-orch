@@ -15,7 +15,8 @@ class Candidate(NamedTuple):
     issue: dict  # the full row (loop._full)
     role: str
     kind: str  # C.roles[role].get("kind", "")
-    index: int  # position in this db's bd ready list
+    # position in this db's bd ready list
+    index: int  # type: ignore[assignment]
     spec_key: str | None  # specs.spec_ref(issue, db).key, or None
 
 
@@ -156,7 +157,8 @@ def prune(
     """Return new kept and removed lists for finished or invalid expedite marks."""
     if not isinstance(expedited, list):
         return [], [expedited]
-    kept, removed = [], []
+    kept: list[dict] = []
+    removed: list[dict] = []
     for mark in expedited:
         if not valid_mark(mark):
             removed.append(mark)
@@ -196,7 +198,7 @@ def check_change_name(name: str) -> str:
     return name
 
 
-def one_line(text: str, n: int = 80) -> str:
+def one_line(text: object, n: int = 80) -> str:
     """Return the first line of untrusted text, made printable and cut to n characters."""
     if text is None:
         return ""
