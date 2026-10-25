@@ -1,6 +1,6 @@
 # Tasks
 
-Each task is one ticket. "Files" lists what it touches. "Test" is the ticket's `TEST:` command. Requirement numbers (`REQ-<n>`) are assigned in the ADR (task 1.1) as the next free numbers after the parallel change `question-triage`. The tests below use the names `test_req<n>_…` from there.
+Each task is one ticket. "Files" lists what it touches. "Test" is the ticket's `TEST:` command. Requirement numbers (`REQ-<n>`) are assigned in the ADR (task 1.1) as the next free numbers after the parallel change `question-triage`, which uses REQ-212 to REQ-219: start at REQ-220. The tests below use the names `test_req<n>_…` from there.
 
 ## 1. Decision record
 
