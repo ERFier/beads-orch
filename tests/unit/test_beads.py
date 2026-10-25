@@ -53,7 +53,20 @@ def test_req248_no_inherit_labels_argv(monkeypatch):
     calls = []
     monkeypatch.setattr(beads, "bd", lambda db, *args, **kw: calls.append(args) or {"id": "x"})
     assert beads.bd_create("db", "title", "desc", ["a"], parent="p") == "x"
-    assert calls[-1] == ("create", "title", "-t", "task", "-d", "desc", "-p", "2", "-l", "a", "--parent", "p")
+    assert calls[-1] == (
+        "create",
+        "title",
+        "-t",
+        "task",
+        "-d",
+        "desc",
+        "-p",
+        "2",
+        "-l",
+        "a",
+        "--parent",
+        "p",
+    )
     assert beads.bd_create("db", "title", "desc", [], parent="p", inherit_labels=False) == "x"
     assert calls[-1] == (
         "create",
