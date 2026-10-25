@@ -317,12 +317,19 @@ def test_req217_status_lists_answers_given_without_the_human(ws, case):
         _question(ws, qid, blocks=t, question="Which?", answerer="opus")
     out = _status(ws)
     _assert_clean(out)
+    tri = ws.orch("questions", "--triaged")
+    if case == "Ticket closed":
+        assert qid in tri
+        _assert_clean(tri)
+    elif case == "No triaged answers":
+        assert tri.strip() == "No triaged questions."
     if case == "Status after a triaged answer":
         assert "   Answered without you:" in out
         assert f"     {t}: {qid} (architect) Which??[2J → Use A?" in out.splitlines()
         assert "second" not in out
     elif case == "Status while triage runs":
         assert f"     {t}: {qid} (opus, asked for human) Which?" in out.splitlines()
+        assert "(human, asked for human)" not in out
         assert "Answered without you" not in out
     else:
         assert "Answered without you" not in out
@@ -342,14 +349,23 @@ def test_req217_questions_triaged_lists_newest_first(ws):
         answered_by="orch",
         answered_at="2026-10-25 11:00",
     )
+    for n in ("q-tie-a", "q-tie-b"):  # same minute: the later asked_at comes first
+        _question(
+            ws,
+            n,
+            blocks=t,
+            question=n,
+            answer="A",
+            reused_from="q-old",
+            answered_by="orch",
+            answered_at="2026-10-25 09:00",
+            asked_at="2026-10-25 08:5" + ("1" if n == "q-tie-a" else "2"),
+        )
     _question(ws, "q-human", blocks=t, question="H?", answer="X", answered_by="human")
     out = ws.orch("questions", "--triaged")
     _assert_clean(out)
     assert out.index("q-new") < out.index("q-old")
     assert "q-human" not in out
+    assert out.index("q-tie-b") < out.index("q-tie-a")
     assert "  Answer (orch, 2026-10-25 11:00): A2" in out
     assert "  Answer (architect, 2026-10-25 10:00): A1" in out
-
-
-def test_req217_questions_triaged_empty(ws):
-    assert ws.orch("questions", "--triaged").strip() == "No triaged questions."

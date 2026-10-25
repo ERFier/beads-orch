@@ -357,7 +357,11 @@ def _triaged_answered(questions: list[dict]) -> list[dict]:
         and (q.get("triage_role") or q.get("reused_from"))
         and q.get("answered_by") != "human"
     ]
-    return sorted(qs, key=lambda q: str(q.get("answered_at") or ""), reverse=True)
+    return sorted(
+        qs,
+        key=lambda q: (str(q.get("answered_at") or ""), str(q.get("asked_at") or "")),
+        reverse=True,
+    )
 
 
 def _triaged_text(q: dict) -> str:
@@ -584,7 +588,7 @@ def _inflight_lines(db: str, items: list[dict], s: dict, questions: list[dict]) 
                 lines.append(f"     {one_line(x['id'], 80)}: {_approved_text(ap)}")
     asks = [
         f"     {one_line(q['blocks'], 80)}: {q['id']} ({q.get('answerer', '?')}"
-        f"{', asked for human' if q.get('triage_role') else ''}) "
+        f"{', asked for human' if q.get('triage_role') and q.get('answerer') != 'human' else ''}) "
         f"{one_line(q.get('question'), 80)}"
         for q in questions
         if q.get("db") == db and q.get("blocks") and not q.get("answer")
@@ -706,7 +710,7 @@ def cmd_status(a):
             + (f", repeats {one_line(q['reused_from'], 80)}" if q.get("reused_from") else "")
             + f") {one_line(q.get('question'), 80)} → {one_line(q.get('answer'), 120)}"
             for q in _triaged_answered(questions)
-            if q.get("db") == db and q.get("blocks") in open_ids
+            if q.get("db") == db and isinstance(q.get("blocks"), str) and q["blocks"] in open_ids
         ]
         if done:
             print("   Answered without you:")
