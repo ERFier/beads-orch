@@ -72,6 +72,8 @@ A test named `test_req<n>_...` gets the marker `req("REQ-<n>")` automatically. `
 
 A test that cannot share the machine with others (it holds a global lock or a fixed port, or it is sensitive to load) carries `serial`. The parallel run has two passes: `pytest -n auto -m "not serial"`, then `pytest -m serial`. Do not assert on wall-clock time below 5 seconds; parallel runs make such tests flaky.
 
+`Workspace.orch` in an e2e or integration test has a deadline, so a hung orch pass fails that test with a clear message instead of hanging the session and the merge gate: `ORCH_DEADLINE` (120 s) for a single command, `ORCH_RUN_DEADLINE` (900 s) for `orch run`, both in `tests/conftest.py`. Pass `timeout=` to override it for one call. On a hang the test kills orch's process group and every process that inherited the call's `BEADS_ORCH_TEST_TREE` marker, which also catches the agents, gate and `bd` calls that orch starts in sessions of their own. A test that starts `orch` on its own should use `run_with_deadline` from the same file.
+
 The contributor gate checks formatting and types with `ruff check . && ruff format --check . && mypy`, followed by the test suite. The two mypy baseline lists are the untyped and error module lists in `pyproject.toml`'s `[[tool.mypy.overrides]]` tables. `tests/unit/test_type_check_config.py` freezes them as `UNTYPED_BASELINE` and `ERROR_BASELINE`; the lists and frozen sets may only shrink. Reviewers reject baseline growth. This repo's `orch.toml` does not run mypy yet: it is added to the gate commands after the release, once the gate environment has mypy installed.
 
 This repo's gate commands in `orch.toml` use the same split:
