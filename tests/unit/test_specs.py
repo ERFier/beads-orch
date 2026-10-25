@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import subprocess
+
 import pytest
 
 from beads_orch import specs
@@ -414,45 +416,79 @@ def test_merged_change_is_finished_by_the_next_pass(monkeypatch):
 def _group_env(monkeypatch, result):
     calls = []
 
-    def fake_issue(db, tid):
-        calls.append((db, tid))
+    def fake_all_issues(db):
+        calls.append(db)
         if isinstance(result, Exception):
             raise result
         return result
 
-    monkeypatch.setattr(specs.C, "repos", {"r": {}}, raising=False)
-    monkeypatch.setattr(specs, "issue", fake_issue)
+    monkeypatch.setattr(specs.C, "repos", {"r": {}, "q": {}}, raising=False)
+    monkeypatch.setattr(specs, "all_issues", fake_all_issues)
     return calls
 
 
 def test_change_group_hierarchical_id_is_its_root(monkeypatch):
-    calls = _group_env(monkeypatch, {"parent": "x"})
+    calls = _group_env(monkeypatch, [{"id": "r-1", "parent": "x"}])
     assert specs.change_group("r", "r-1.2.3", {}, {}) == "r-1"
     assert calls == []
 
 
 def test_change_group_uses_parent_and_caches(monkeypatch):
-    calls = _group_env(monkeypatch, {"parent": "r-epic"})
+    calls = _group_env(monkeypatch, [{"id": "r-9", "parent": "r-epic"}])
     cache: dict = {}
     assert specs.change_group("r", "r-9", cache, {}) == "r-epic"
     assert specs.change_group("r", "r-9", cache, {}) == "r-epic"
-    assert calls == [("r", "r-9")]
+    assert calls == ["r"]
 
 
-@pytest.mark.parametrize("parent", [None, "-x", "bad id", 5])
+def test_req234_a_one_list_per_repo(monkeypatch):
+    calls = _group_env(
+        monkeypatch,
+        [
+            {"id": "r-1", "parent": "r-e1"},
+            {"id": "r-2", "parent": "r-e1"},
+            {"id": "r-3", "parent": "r-e2"},
+            {"id": "q-1", "parent": "q-e"},
+        ],
+    )
+    cache: dict = {}
+    got = [
+        specs.change_group(r, t, cache, {})
+        for r, t in [("r", "r-1"), ("r", "r-2"), ("r", "r-3"), ("q", "q-1")]
+    ]
+    assert got == ["r-e1", "r-e1", "r-e2", "q-e"]
+    assert calls == ["r", "q"]
+
+
+@pytest.mark.parametrize("parent", [None, "-x", "bad id", 5, "missing"])
 def test_change_group_unusable_parent_maps_to_itself(monkeypatch, parent):
-    _group_env(monkeypatch, {"parent": parent})
+    row = {"id": "r-9"} if parent == "missing" else {"id": "r-9", "parent": parent}
+    _group_env(monkeypatch, [row])
     assert specs.change_group("r", "r-9", {}, {}) == "r-9"
 
 
-def test_change_group_bd_failure_maps_to_itself(monkeypatch):
-    _group_env(monkeypatch, OSError("no bd"))
-    assert specs.change_group("r", "r-9", {}, {}) == "r-9"
+def test_change_group_skips_non_dict_rows_and_unlisted_tickets(monkeypatch):
+    _group_env(monkeypatch, ["junk", 5, {"id": 7, "parent": "r-e"}, {"id": "r-1", "parent": "r-e"}])
+    cache: dict = {}
+    assert specs.change_group("r", "r-1", cache, {}) == "r-e"
+    assert specs.change_group("r", "r-2", cache, {}) == "r-2"
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [RuntimeError("x"), OSError("no bd"), ValueError("x"), subprocess.CalledProcessError(1, "bd")],
+)
+def test_change_group_bd_failure_maps_to_itself(monkeypatch, exc):
+    calls = _group_env(monkeypatch, exc)
+    cache: dict = {}
+    assert specs.change_group("r", "r-9", cache, {}) == "r-9"
+    assert specs.change_group("r", "r-8", cache, {}) == "r-8"
+    assert calls == ["r"]
 
 
 @pytest.mark.parametrize("repo,tid", [("other", "r-9"), ("r", "-x"), ("r", "a b")])
 def test_change_group_unknown_repo_or_bad_id_makes_no_call(monkeypatch, repo, tid):
-    calls = _group_env(monkeypatch, {"parent": "r-epic"})
+    calls = _group_env(monkeypatch, [{"id": "r-9", "parent": "r-epic"}])
     assert specs.change_group(repo, tid, {}, {}) == tid
     assert calls == []
 

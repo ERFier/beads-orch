@@ -14,11 +14,13 @@ from tests.integration.test_logs_metrics import (
     A1,
     A2,
     G1,
+    G2,
     _agent,
-    _bd_shows,
+    _bd_calls,
     _gate,
     _metrics,
     _parent_bd,
+    _tests_gate,
     _usage,
     _write,
 )
@@ -58,7 +60,7 @@ def test_req117_a_unchecked_ids_never_reach_bd(workspace, tmp_path, monkeypatch)
     _write(ws, es)
     rc, out = _metrics(ws)
     assert rc == 0 and "Traceback" not in out
-    assert _bd_shows(log) == []
+    assert _bd_calls(log) == []
     assert not log.exists() or all("/tmp/x" not in ln for ln in log.read_text().splitlines())
     assert _bad_chars(out) == []
     lines = out.splitlines()
@@ -69,7 +71,7 @@ def test_req117_a_unchecked_ids_never_reach_bd(workspace, tmp_path, monkeypatch)
     assert len(names) == 5
 
 
-def test_req117_b_one_show_per_plain_id_and_option_parent(workspace, tmp_path, monkeypatch):
+def test_req117_b_one_list_per_repo_and_option_parent(workspace, tmp_path, monkeypatch):
     ws = workspace()
     log = tmp_path / "bd.log"
     _parent_bd(tmp_path, monkeypatch, {"p-1": "p-9", "q-1": "--help"}, log)
@@ -78,12 +80,39 @@ def test_req117_b_one_show_per_plain_id_and_option_parent(workspace, tmp_path, m
     _write(ws, es)
     rc, out = _metrics(ws)
     assert rc == 0
-    shows = _bd_shows(log)
-    assert sorted(x[1] for x in shows) == ["p-1", "q-1"]
+    calls = _bd_calls(log)
+    assert [c[:4] for c in calls] == [["list", "--all", "--limit", "0"]]
+    assert not any(c[0] == "show" for c in calls)
     rows = {ln.split()[0]: ln.split() for ln in out.splitlines()[1:3] if ln.strip()}
     assert rows["p-9"][1] == "3"
     assert rows["q-1"][1] == "2"
     assert "--help" not in out
+
+
+def test_req234_b_since_and_tests_one_call(workspace, tmp_path, monkeypatch):
+    ws = workspace()
+    log = tmp_path / "bd.log"
+    _parent_bd(tmp_path, monkeypatch, {"p-1": "p-9"}, log)
+    es = [_agent(A1, 1, ticket="p-1"), _agent(A1, 1, ticket="q-1"), _tests_gate(G2, ticket="p-1")]
+    _write(ws, es)
+
+    def names(out):
+        lines = out.splitlines()
+        change = lines[: lines.index("") if "" in lines else len(lines)]
+        return [ln.split("  ")[0].strip() for ln in change[1:]]
+
+    rc, plain = _metrics(ws)
+    assert rc == 0
+    for args in (("--since", "2000-01-01"), ("--tests",)):
+        log.unlink(missing_ok=True)
+        rc, out = _metrics(ws, *args)
+        assert rc == 0
+        calls = _bd_calls(log)
+        assert len(calls) <= 1 and not any(c[0] == "show" for c in calls)
+        if args[0] == "--since":
+            assert names(out) == names(plain)
+        else:
+            assert "p-9" in out
 
 
 def test_req117_c_csv_cells_are_formula_guarded(workspace, tmp_path):
