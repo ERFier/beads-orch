@@ -288,7 +288,7 @@ Fixed here:
   No result-file field, hook event, prompt placeholder or kind is added. `$BASE` keeps its name and now means the ticket's base.
 - **Hooks:** no new event. The `merged` event keeps its kwargs and goes through `hooks.emit`, so a plugin hook still cannot stop the loop.
 - **No new dependency** (ADR-0004): git plumbing through `util.git`, plus `pathlib`.
-- **Out of scope** (proposal): risk-based approval rules (`beads-orch-xfl`); a ticket that resolves a base conflict on the integration branch (for now a human resolves it); integration branches for delegated multi-repo work packages; pushing.
+- **Out of scope** (proposal): risk-based approval rules (`beads-orch-xfl`); a ticket that resolves a base conflict on the integration branch (for now a human resolves it) — amended by ADR-0038, which adds the opt-in `integration_conflict_role` for it; integration branches for delegated multi-repo work packages; pushing.
 
 ## Implementation guidance
 
