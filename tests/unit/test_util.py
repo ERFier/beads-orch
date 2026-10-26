@@ -390,3 +390,86 @@ def test_req261_priority_cannot_be_set(monkeypatch, capsys, tmp_path, kw, calls)
     if calls:
         assert seen[0][1:] == (4242, 10)
         assert "priority not lowered for t-1: denied" in lines[0]
+
+
+class _NicePopen:
+    """Popen stand-in: records the pid and whether the child already ended."""
+
+    pid = 4242
+    returncode = 0
+    stdout = stderr = None
+    ended = False
+
+    def __init__(self, cmd, **kw):
+        pass
+
+    def wait(self, timeout=None):
+        type(self).ended = True
+        return 0
+
+
+def _nice_calls(monkeypatch, **kw):
+    """Run `util.sh` with a recording `os.setpriority`; return (calls, ended_at_call)."""
+    calls, ended = [], []
+    _NicePopen.ended = False
+    monkeypatch.setattr(
+        os, "setpriority", lambda *a: (calls.append(a), ended.append(_NicePopen.ended))
+    )
+    monkeypatch.setattr(subprocess, "Popen", _NicePopen)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0))
+    monkeypatch.setattr(util, "_drain", lambda stream, buf: None)
+    monkeypatch.setattr(util, "end_leftovers", lambda *a: [])
+    util.sh(["git", "status"], cwd=pathlib.Path("."), label="t-1", **kw)
+    return calls, ended
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX only")
+def test_req261_setpriority_targets_the_new_group(monkeypatch):
+    calls, ended = _nice_calls(monkeypatch, group=True, nice=10)
+    assert calls == [(os.PRIO_PGRP, _NicePopen.pid, 10)]
+    assert ended == [False]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX only")
+@pytest.mark.parametrize(
+    "kw",
+    [
+        {"group": False, "nice": 10},
+        {"group": True, "nice": None},
+        {"group": True, "nice": 0},
+        {"group": True},
+    ],
+)
+def test_req261_setpriority_is_not_called_without_a_lowering_group(monkeypatch, kw):
+    assert _nice_calls(monkeypatch, **kw)[0] == []
+
+
+def test_req261_setpriority_never_called_on_windows(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(util, "own_group", lambda: {})
+    monkeypatch.setattr(util, "resolve", lambda cmd: cmd)
+    assert _nice_calls(monkeypatch, group=True, nice=10)[0] == []
+
+
+def test_req260_agent_env_has_no_worker_count(monkeypatch, tmp_path):
+    """The agent run gets the profile's nice but never ORCH_GATE_WORKERS (ADR-0045 D6, OH11)."""
+    from types import SimpleNamespace
+
+    from beads_orch import agents, schedule
+
+    cfg = SimpleNamespace(
+        logs=tmp_path / "logs", general={}, data=tmp_path, path=tmp_path / "orch.toml"
+    )
+    monkeypatch.setattr(agents, "C", cfg)
+    monkeypatch.setattr(agents, "install_fingerprint", lambda: "fp")
+    monkeypatch.setattr(agents, "_check_install", lambda *a: None)
+    monkeypatch.setattr(agents, "bd_env", lambda db: {})
+    monkeypatch.setattr(agents, "log", lambda m: None)
+    monkeypatch.setattr(schedule, "current", lambda: schedule.Active(gate_workers=2, nice=10))
+    seen = {}
+    done = subprocess.CompletedProcess(["a"], 0, "", "")
+    done.leftovers = []
+    monkeypatch.setattr(agents, "sh", lambda cmd, **kw: (seen.update(kw), done)[1])
+    agents._run_once("db", "db-1", "tool", tmp_path, ["agent"], {}, None, frozenset(), "", "go")
+    assert seen["nice"] == 10
+    assert "ORCH_GATE_WORKERS" not in seen["extra_env"]
