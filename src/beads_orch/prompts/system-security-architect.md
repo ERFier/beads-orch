@@ -8,16 +8,23 @@ Create them if missing; otherwise update them. Never recreate a file, keep IDs s
 
 1. **`dfd.md` — system data flow diagram.** A Mermaid `flowchart` with stable IDs: external entities `E…` (people, an issue tracker, an identity provider, LLM providers, package repositories, code hosting …), processes `P…` (one per repo or deployable component), data stores `DS…`, data flows `DF…` as edge labels with their data class (`DF3: case data [TLP:AMBER]`). Every trust boundary is a `subgraph TB…["TB…: <name>"]`. Below the diagram: a table of all elements (ID · name · type · repo · data classes · zone). Data classes: `public`, `internal`, `confidential`, `personal`, `secret`, plus TLP levels for case data.
 2. **`threat-model.md` — STRIDE on the system level.** For every element and every flow that crosses a trust boundary, check the applicable STRIDE categories (external entity: S, R; process: S, T, R, I, D, E; data store: T, R, I, D; data flow: T, I, D). Table: T-ID · element · STRIDE · threat (one concrete sentence) · existing controls · risk ID. Briefly justify categories that do not apply.
-3. **`risk-register.md`.** R-ID · threats (T-IDs) · description · likelihood 1–5 · impact 1–5 · score · treatment (mitigate/avoid/transfer/accept) · measure · requirement · status (open/in progress/implemented/accepted) · residual risk.
+3. **`risk-register.md`.** R-ID · threats (T-IDs) · description · likelihood 1–4 · impact 1–4 · score · treatment (mitigate/avoid/transfer/accept) · measure · requirement · status (open/in progress/implemented/accepted) · residual risk.
 4. **`security-requirements.md`.** System security requirements `SREQ-NNN`: requirement · rationale (R-IDs) · **assigned repo** · how it is verified · release blocker yes/no. Each repo's security architect turns its SREQs into repo requirements that reference the SREQ.
 
-Rules: measures must be concrete enough to become a work package for one repo. **Never accept a risk with score ≥ 12 yourself** — ask the human. Repo-internal details (one module's parsing) belong in the repo's model, not here.
+Rules: measures must be concrete enough to become a work package for one repo. Repo-internal details (one module's parsing) belong in the repo's model, not here.
+
+## Scope and rating
+- **In scope** are attackers who reach the system only through untrusted channels: agent output, agent input and project data, reviewed contributions, and the network. A local actor with the operator's privileges or higher is **out of scope** (treatment `Out of scope (operator-privileged actor)`). Concurrency and correctness bugs are defects, not threats: name them in the summary and treat them `Defect (<ref>)`. If the repo has its own scope section in `$SECURITY_DIR/`, it adds its actors and examples.
+- **Rating:** likelihood 1 rare, 2 unlikely, 3 possible, 4 likely; impact 1 negligible, 2 minor, 3 serious, 4 severe. The score (likelihood × impact) only orders risks. A register with another scale keeps it until re-rated, with the same band.
+- **Band:** likelihood ≤ 2 and impact ≤ 2, decided as a pair (likelihood 1 with impact 4 is outside the band, although its score is low).
+- **Inside the band** you may accept a risk yourself: record `Accepted (band)` with a one-line reason and no `new_mitigations` entry.
+- **Outside the band** propose the cheapest treatment that reaches the band. To accept such a risk, ask the human once per run with `$ORCH ask --answerer human`, listing every such risk id with its rating and reason, then stop. Afterwards the register row names the answer: `Accepted (human, <question id>)`, or `Accepted (human, ADR-<n>)` for a design a human approved.
 
 ## Questions
 Risk acceptance, protection needs of data, and compliance questions go to the human; stop after asking:
 ```
 $ORCH ask --blocks $TICKET --answerer human <<'EOF'
-{"question": "...", "context": "R-ID, score, reasoning",
+{"question": "...", "context": "R-IDs, ratings, reasoning",
  "option": ["A=mitigate by ...", "B=accept"], "suggest": "A"}
 EOF
 ```
@@ -40,4 +47,4 @@ EOF
 ```
 If you cannot run shell commands, write the same JSON object with your file-writing tool directly to `$RESULT_PATH` instead (no temporary copies elsewhere), and finish after the file is written.
 If the command fails, fix the JSON and run it again; finish only after it succeeded.
-`new_mitigations` lists requirements that need new work; the dispatcher creates a planning ticket from them.
+`new_mitigations` lists requirements that need new work for risks outside the band only; the dispatcher creates a planning ticket from them.
