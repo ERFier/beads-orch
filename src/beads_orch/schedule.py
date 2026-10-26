@@ -36,6 +36,10 @@ class Profile:
     hold: tuple[str, ...] = ()
     gate_workers: int | None = None
     nice: int | None = None
+    max_parallel: int | None = None
+    max_gates: int | None = None
+    memory_reserve_mb: int | None = None
+    cpu_target: int | None = None
 
 
 @dataclass(frozen=True)
@@ -67,6 +71,10 @@ class Active:
     nice: int | None = None
     until: datetime | None = None
     next_window: str | None = None
+    max_parallel: int = 1
+    max_gates: int = 1
+    memory_reserve_mb: int | None = None
+    cpu_target: int | None = None
 
 
 def _selection(settings: Settings, instant: datetime) -> tuple[str | None, Profile | None]:
@@ -145,6 +153,10 @@ def active(settings: Settings | None, now: datetime) -> Active:
             profile.nice if profile else None,
             until,
             next_window,
+            profile.max_parallel if profile and profile.max_parallel is not None else 1,
+            profile.max_gates if profile and profile.max_gates is not None else 1,
+            profile.memory_reserve_mb if profile else None,
+            profile.cpu_target if profile else None,
         )
     except (ValueError, OverflowError):
         # Even a datetime at the calendar's limits must not break a loop pass.
@@ -163,6 +175,14 @@ def _label(window: str | None, profile: Profile | None, *, details: bool = False
             limits.append(f"gate_workers {profile.gate_workers}")
         if profile.nice is not None:
             limits.append(f"nice {profile.nice}")
+        if profile.max_parallel is not None:
+            limits.append(f"max_parallel {profile.max_parallel}")
+        if profile.max_gates is not None:
+            limits.append(f"max_gates {profile.max_gates}")
+        if profile.memory_reserve_mb is not None:
+            limits.append(f"memory_reserve_mb {profile.memory_reserve_mb}")
+        if profile.cpu_target is not None:
+            limits.append(f"cpu_target {profile.cpu_target} %")
     suffix = f": {'; '.join(limits)}" if limits else ""
     return f"{name} (profile {profile.name}{suffix})"
 
@@ -238,9 +258,16 @@ def _integer(table: dict[str, object], name: str, path: Path, key: str) -> int |
     if name not in table:
         return None
     value = table[name]
-    minimum, maximum = (1, None) if name == "gate_workers" else (0, 19)
+    minimum, maximum = {
+        "gate_workers": (1, None),
+        "max_parallel": (1, None),
+        "max_gates": (1, None),
+        "memory_reserve_mb": (0, None),
+        "cpu_target": (10, 100),
+        "nice": (0, 19),
+    }[name]
     if type(value) is not int or value < minimum or (maximum is not None and value > maximum):
-        bounds = "at least 1" if maximum is None else "between 0 and 19"
+        bounds = f"at least {minimum}" if maximum is None else f"between {minimum} and {maximum}"
         raise ScheduleError(path, f"{key}.{name}", f"expected an integer {bounds}")
     return value
 
@@ -299,7 +326,20 @@ def load(path: Path) -> Settings | None:
         key = f"profiles.{name}"
         _name(name, path, key)
         table = _table(value, path, key)
-        _known(table, ("hold", "gate_workers", "nice"), path, key)
+        _known(
+            table,
+            (
+                "hold",
+                "gate_workers",
+                "nice",
+                "max_parallel",
+                "max_gates",
+                "memory_reserve_mb",
+                "cpu_target",
+            ),
+            path,
+            key,
+        )
         hold = _strings(table.get("hold", []), path, f"{key}.hold")
         if any(kind not in KINDS for kind in hold) or len(set(hold)) != len(hold):
             raise ScheduleError(
@@ -310,6 +350,10 @@ def load(path: Path) -> Settings | None:
             tuple(hold),
             _integer(table, "gate_workers", path, key),
             _integer(table, "nice", path, key),
+            _integer(table, "max_parallel", path, key),
+            _integer(table, "max_gates", path, key),
+            _integer(table, "memory_reserve_mb", path, key),
+            _integer(table, "cpu_target", path, key),
         )
     default_profile = None
     if "default_profile" in schedule:
