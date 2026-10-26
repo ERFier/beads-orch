@@ -3714,6 +3714,7 @@ def test_notify_and_next_ticket_use_the_ready_rows_without_bd_show(monkeypatch):
     monkeypatch.setattr(loop, "issue", lambda db, tid: shown.append(tid) or {**row, "id": tid})
     sent = []
     monkeypatch.setattr(loop, "notify", lambda *a: sent.append(a[0]))
+    monkeypatch.setattr(loop, "q_all", lambda: [])
     s = {"notified": []}
     loop.notify_human_tasks(s, {"db": [row, bare]})
     assert shown == ["x-2"] and len(sent) == 2
