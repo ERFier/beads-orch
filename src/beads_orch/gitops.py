@@ -11,6 +11,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import threading
 import time
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
@@ -539,6 +540,16 @@ def _remove_gate_files(f: GateFiles) -> None:
             log(f"gate report directory not removed: {e}")
 
 
+_gate_readings = threading.local()  # (peak_rss_mb, cpu_s) of this thread's last _gate_once
+
+
+def _take_readings() -> tuple[float | None, float | None]:
+    """The readings of the last `_gate_once` of this thread, cleared by the read."""
+    got = getattr(_gate_readings, "value", None) or (None, None)
+    _gate_readings.value = None
+    return got
+
+
 def _gate_once(
     db: str,
     path: str,
@@ -563,6 +574,7 @@ def _gate_once(
     from . import schedule  # lazy: agentcli must not import it (REQ-255)
 
     status = ""
+    _gate_readings.value = None
     run_dir = make_run_temp(run_root(), "gate")
     try:
         extra = dict(env or {}) | temp_env(run_dir)
@@ -586,10 +598,15 @@ def _gate_once(
             extra_env=extra or None,
             nice=act.nice,
         )
+        _gate_readings.value = (
+            getattr(r, "peak_rss_mb", None),
+            getattr(r, "cpu_s", None),
+        )
         word = _status_word(status) if status and r.returncode else ""
         setup_failed = bool(setup) and word == "setup"
         check_failed = bool(check) and word == "check"
     except subprocess.TimeoutExpired as e:
+        _gate_readings.value = (getattr(e, "peak_rss_mb", None), None)
         return None, _as_text(e.stdout) + _as_text(e.stderr), False, False
     finally:
         try:
@@ -762,6 +779,8 @@ class GateRun(NamedTuple):
     seconds: float  # time.monotonic() difference
     outcome: str  # "passed" | "failed" | "timeout" | "env"
     more: bool  # a rerun follows this run
+    peak_rss_mb: float | None = None  # measured by orch (REQ-273), never from agent output
+    cpu_s: float | None = None
 
 
 def _execute_gate(
@@ -795,6 +814,7 @@ def _execute_gate(
             db, path, setup, command, timeout, env=env, check=check
         )
         end, seconds = journal.now(), time.monotonic() - m0
+        peak_rss_mb, cpu_s = _take_readings()
         kind = None
         if rc is None:
             outcome = "timeout"
@@ -814,6 +834,8 @@ def _execute_gate(
                         seconds,
                         outcome,
                         more and outcome == "failed" and not check_failed,
+                        peak_rss_mb,
+                        cpu_s,
                     )
                 )
             except Exception as e:  # noqa: BLE001 - a report must not change the gate result
@@ -1034,6 +1056,8 @@ def run_gate(
             flaky=run.rerun and run.outcome == "passed",
             scope=scope,
             tests=tests if isinstance(tests, dict) else None,
+            peak_rss_mb=run.peak_rss_mb,
+            cpu_s=run.cpu_s,
         )
 
     def execute():
@@ -1084,6 +1108,7 @@ def run_gate(
             outcome="reused",
             flaky=False,
             scope=scope,
+            resources=False,
         )
         last(True)
         return True, "", "code"
@@ -2262,6 +2287,7 @@ def release_gate(db: str, path: Path, ticket: str = "release") -> tuple[bool, st
     finally:
         remove_gate_files(files)
     seconds = time.monotonic() - m0
+    peak_rss_mb, cpu_s = _take_readings()
     if rc is None:
         outcome, why = "timeout", f"release gate timed out after {timeout} s"
     elif rc == 0:
@@ -2283,6 +2309,8 @@ def release_gate(db: str, path: Path, ticket: str = "release") -> tuple[bool, st
         flaky=False,
         scope="full",
         tests=tests if isinstance(tests, dict) else None,
+        peak_rss_mb=peak_rss_mb,
+        cpu_s=cpu_s,
     )
     return not why, why, out[-2500:]
 
