@@ -290,3 +290,66 @@ def test_emit_from_two_threads_never_interleaves_a_hook(monkeypatch: pytest.Monk
     first.join()
     second.join()
     assert events == ["in", "out", "in", "out"]
+
+
+def test_req270_claim_does_not_nest_the_state_lock(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from beads_orch import kinds, state
+    from beads_orch.state import q_save
+
+    monkeypatch.setattr(C, "data", tmp_path / "data", raising=False)
+    monkeypatch.setattr(C, "qdir", tmp_path / "questions", raising=False)
+    real = state._acquire_lock
+
+    def acquire(lock_path):  # a nested take fails at once instead of after 10 s
+        if Path(lock_path).exists():
+            raise TimeoutError(f"nested take of {lock_path}")
+        return real(lock_path)
+
+    monkeypatch.setattr(state, "_acquire_lock", acquire)
+    q = {"id": "q1", "db": "r", "blocks": "t-1", "question": "Why?", "answer": None}
+    q_save(q)
+    kinds.set_notify_deferred(q, True)
+    assert kinds.q_by_ticket("r", "q1")["notify_deferred"] is True
+    claimed = kinds.claim_deferred(q)
+    assert claimed is not None and claimed["notify_deferred"] is False
+    assert kinds.claim_deferred(q) is None  # not ours any more
+    assert not (C.data / "state.lock").exists()
+
+
+def test_req270_log_lines_of_two_threads_stay_whole(monkeypatch: pytest.MonkeyPatch) -> None:
+    import threading
+    import time
+
+    from beads_orch import util
+
+    chunks: list[str] = []
+
+    class Slow:
+        def write(self, text: str) -> int:
+            chunks.append(text)
+            time.sleep(0.0005)  # hands the other thread a turn between two writes of a line
+            return len(text)
+
+        def flush(self) -> None:
+            pass
+
+    monkeypatch.setattr(sys, "stdout", Slow())
+
+    def spam(ch: str) -> None:
+        for _ in range(40):
+            util.log(ch * 200)
+
+    threads = [threading.Thread(target=spam, args=(ch,)) for ch in "ab"]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    lines = "".join(chunks).split("\n")
+    assert lines.pop() == ""
+    assert len(lines) == 80
+    assert all(
+        line.startswith("[orch ") and set(line.split("] ", 1)[1]) in ({"a"}, {"b"})
+        for line in lines
+    )
