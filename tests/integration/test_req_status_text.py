@@ -10,6 +10,9 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from beads_orch import cli, schedule
+from beads_orch.config import C
+
 REPO = "csaf-toolkit"
 BAD = re.compile(r"[\x00-\x09\x0b-\x1f\x7f]")
 
@@ -369,3 +372,55 @@ def test_req217_questions_triaged_lists_newest_first(ws):
     assert out.index("q-tie-b") < out.index("q-tie-a")
     assert "  Answer (orch, 2026-10-25 11:00): A2" in out
     assert "  Answer (architect, 2026-10-25 10:00): A1" in out
+
+
+_OFFICE = (
+    '[schedule]\ntimezone = "Europe/Berlin"\n'
+    '[schedule.windows.office]\ndays = ["mon", "tue", "wed", "thu", "fri"]\n'
+    'from = "08:00"\nto = "18:00"\nprofile = "office"\n'
+    '[profiles.office]\nhold = ["merges", "pipeline"]\ngate_workers = 2\nnice = 10\n'
+)
+
+
+def _machine(monkeypatch, tmp_path, text):
+    path = tmp_path / "machine.toml"
+    if text is not None:
+        path.write_text(text, encoding="utf-8")
+    monkeypatch.setenv("ORCH_MACHINE_CONFIG", str(path))
+    return path
+
+
+def test_req262_status_inside_a_window(ws, monkeypatch, tmp_path, capsys):
+    from zoneinfo import ZoneInfo
+
+    _machine(monkeypatch, tmp_path, _OFFICE)
+    monday = datetime(2026, 10, 26, 10, 0, tzinfo=ZoneInfo("Europe/Berlin"))
+    monkeypatch.setattr(schedule, "now", lambda: monday)
+    # in this process: the injected clock does not reach a spawned `orch status`
+    saved = dict(C.__dict__)
+    try:
+        cli.main(["--config", str(ws.sys / "orch.toml"), "status"])
+    finally:
+        C.__dict__.clear()
+        C.__dict__.update(saved)
+    out = capsys.readouterr().out
+    assert "Schedule (" in out and "Europe/Berlin" in out
+    assert "now: office (profile office: hold merges, pipeline" in out
+    assert "next: Mon 18:00" in out
+    assert "merges held by schedule" in out
+    _assert_clean(out)
+
+
+def test_req262_status_none_and_invalid(ws, monkeypatch, tmp_path):
+    path = _machine(monkeypatch, tmp_path, None)
+    assert f"Schedule: none ({path} not found)" in _status(ws)
+    path.write_text(_OFFICE.replace("nice = 10", "nice = 25"), encoding="utf-8")
+    out = _status(ws)
+    assert "Schedule: invalid (" in out and "nice" in out
+
+
+def test_req262_status_key_with_escape(ws, monkeypatch, tmp_path):
+    _machine(monkeypatch, tmp_path, _OFFICE + '"bad\\u001b[31mkey" = 1\n')
+    out = _status(ws)
+    assert "Schedule: invalid (" in out
+    _assert_clean(out)

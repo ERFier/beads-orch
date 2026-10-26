@@ -80,3 +80,18 @@ def test_registered_after_openspec_before_repo():
     names = [c.name for c in doctor._BUILTINS]
     assert names.index("windows-path") == names.index("openspec") + 1
     assert names[names.index("windows-path") + 1] == "repo"
+
+
+def test_req262_nice_warns_on_windows(tmp_path, monkeypatch):
+    path = tmp_path / "machine.toml"
+    path.write_text(
+        '[schedule]\ntimezone = "UTC"\n'
+        '[schedule.windows.a]\ndays = ["mon"]\nfrom = "08:00"\nto = "09:00"\nprofile = "slow"\n'
+        "[profiles.slow]\nnice = 5\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("ORCH_MACHINE_CONFIG", str(path))
+    monkeypatch.setattr(doctor.sys, "platform", "win32")
+    results = doctor._machine_settings(ctx())
+    assert [r.status for r in results] == ["ok", "warn"]
+    assert "nice has no effect on Windows: profiles slow" in results[1].message
