@@ -402,6 +402,8 @@ def _run_once(db, tid, tool, cwd, cmd, senv, snapshot, keep_role_labels, suffix,
     start = journal.now()
     m0 = time.monotonic()
     try:
+        from . import schedule  # lazy: agentcli must not import it (REQ-255)
+
         r = sh(
             cmd,
             cwd=cwd,
@@ -412,6 +414,7 @@ def _run_once(db, tid, tool, cwd, cmd, senv, snapshot, keep_role_labels, suffix,
             scrub=C.data / "bin",
             run_id=run_id,
             label=tid,
+            nice=schedule.current().nice,
         )
         logf.write_text(r.stdout + "\n--- stderr ---\n" + r.stderr, encoding="utf-8")
         ok = r.returncode == 0
