@@ -1,0 +1,262 @@
+"""The loop runs its work as jobs in a worker pool (ADR-0046 Decisions 1 to 3, REQ-263/264).
+
+The tool command and the merge gate are test-written wrappers that append start and end events
+and wait for marker files the test creates, so concurrency shows in the order of the events,
+never in durations.
+"""
+
+from __future__ import annotations
+
+import re
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from tests.conftest import PROC_DEADLINE
+from tests.e2e.test_flow import _OutputWatcher, _start_orch_bg
+
+DB = "csaf-toolkit"
+WAIT_S = 60  # fails a hang; nothing is timed
+
+AGENT_WRAPPER = """\
+import os, sys, time
+tid = os.environ["ORCH_TICKET"]
+def log(what):
+    with open({events!r}, "a", encoding="utf-8") as f:
+        f.write(what + " " + tid + "\\n")
+log("start")
+deadline = time.monotonic() + 120
+while not os.path.exists(os.path.join({go!r}, tid)) and time.monotonic() < deadline:
+    time.sleep(0.05)
+log("end")
+os.execvp("agent", ["agent", *sys.argv[1:]])
+"""
+
+# A merge gate: with `hold` it stays 1.5 s inside the gate so an overlapping gate would show in
+# the events; with a marker it waits for the file the test creates.
+GATE_WRAPPER = """\
+import os, subprocess, sys, time
+who = subprocess.run(["git", "log", "-1", "--format=%s"], capture_output=True, text=True).stdout
+def log(what):
+    with open({events!r}, "a", encoding="utf-8") as f:
+        f.write(what + " " + who.strip().replace(" ", "_") + "\\n")
+log("gate-start")
+if {marker!r}:
+    deadline = time.monotonic() + 120
+    while not os.path.exists({marker!r}) and time.monotonic() < deadline:
+        time.sleep(0.05)
+else:
+    time.sleep(1.5)
+log("gate-end")
+"""
+
+
+@pytest.fixture(autouse=True)
+def _no_leftovers():
+    procs: list[subprocess.Popen] = []
+    yield procs
+    for p in procs:
+        if p.poll() is None:
+            p.kill()
+        p.communicate()
+    assert not [t for t in threading.enumerate() if t.name.startswith("orch-job-")]
+
+
+def _settings(tmp_path, monkeypatch, max_parallel, *, max_gates=None, profile="p"):
+    path = tmp_path / "machine.toml"
+    gates = f"max_gates = {max_gates}\n" if max_gates else ""
+    path.write_text(
+        f'[schedule]\ndefault_profile = "{profile}"\n'
+        f"[profiles.{profile}]\nmax_parallel = {max_parallel}\n{gates}",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("ORCH_MACHINE_CONFIG", str(path))
+    return path
+
+
+def _wrap_tool(ws, tmp_path):
+    events, go = tmp_path / "events", tmp_path / "go"
+    go.mkdir()
+    script = tmp_path / "wrap_agent.py"
+    script.write_text(AGENT_WRAPPER.format(events=str(events), go=str(go)), encoding="utf-8")
+    toml = ws.sys / "orch.toml"
+    text = toml.read_text(encoding="utf-8")
+    old = '[tools.qwen]\ncmd = ["agent", "-p", "{prompt}"]'
+    assert old in text
+    new = f'[tools.qwen]\ncmd = ["{sys.executable}", "{script}", "-p", "{{prompt}}"]'
+    toml.write_text(text.replace(old, new), encoding="utf-8")
+    return events, go
+
+
+def _events(path: Path) -> list[str]:
+    try:
+        return path.read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        return []
+
+
+def _wait(cond, p, what, out=None):
+    deadline = time.monotonic() + WAIT_S
+    while time.monotonic() < deadline:
+        if cond():
+            return
+        if p.poll() is not None:
+            break
+        time.sleep(0.05)
+    extra = out.text() + out.err_text() if out is not None and p.poll() is not None else ""
+    raise AssertionError(f"{what} did not happen (orch exit {p.poll()}):\n{extra}")
+
+
+def _ticket(ws, title, db=DB):
+    return ws.bd(
+        db, "create", title, "-t", "task", "-l", "role:impl-simple", "-d", "TEST: true", "-p", "1"
+    )["id"]
+
+
+def _go(go: Path, *tids):
+    for tid in tids:
+        (go / tid).write_text("", encoding="utf-8")
+
+
+def _finish(p, out):
+    deadline = time.monotonic() + PROC_DEADLINE
+    while p.poll() is None and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert p.poll() == 0, f"orch exited {p.poll()}:\n{out.text()}\n{out.err_text()}"
+
+
+def test_req263_two_tickets_at_once(workspace, tmp_path, monkeypatch, _no_leftovers):
+    ws = workspace()
+    _settings(tmp_path, monkeypatch, 2)
+    events, go = _wrap_tool(ws, tmp_path)
+    a, b = _ticket(ws, "A"), _ticket(ws, "B")
+    p = _start_orch_bg(ws, "run", "--once")
+    _no_leftovers.append(p)
+    out = _OutputWatcher(p)
+    # B's agent starts while A's still waits on its marker.
+    _wait(lambda: {f"start {a}", f"start {b}"} <= set(_events(events)), p, "both agents start", out)
+    assert not any(e.startswith("end") for e in _events(events))
+    _go(go, a, b)
+    _finish(p, out)
+    assert sorted(_events(events)) == sorted([f"start {a}", f"start {b}", f"end {a}", f"end {b}"])
+
+
+def test_req263_default_stays_serial(workspace, tmp_path, monkeypatch, _no_leftovers):
+    ws = workspace()
+    monkeypatch.delenv("ORCH_MACHINE_CONFIG", raising=False)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "no-config"))
+    events, go = _wrap_tool(ws, tmp_path)
+    a, b = _ticket(ws, "A"), _ticket(ws, "B")
+    p = _start_orch_bg(ws, "run", "--once")
+    _no_leftovers.append(p)
+    out = _OutputWatcher(p)
+    _wait(lambda: any(e.startswith("start") for e in _events(events)), p, "first start", out)
+    first = _events(events)[0].split()[1]
+    other = b if first == a else a
+    _go(go, a, b)
+    _finish(p, out)
+    assert _events(events) == [f"start {first}", f"end {first}", f"start {other}", f"end {other}"]
+
+
+def test_req263_limit_lowered_while_jobs_run(workspace, tmp_path, monkeypatch, _no_leftovers):
+    ws = workspace()
+    settings = _settings(tmp_path, monkeypatch, 2)
+    events, go = _wrap_tool(ws, tmp_path)
+    for t in ("A", "B"):
+        _ticket(ws, t)
+    c = _ticket(ws, "C")
+    p = _start_orch_bg(ws, "run", "--once")
+    _no_leftovers.append(p)
+    out = _OutputWatcher(p)
+    _wait(lambda: len(_events(events)) == 2, p, "two agents start", out)
+    started = [e.split()[1] for e in _events(events)]
+    assert c not in started
+    # A new profile name is logged at the top of the next pass, which one ended job triggers.
+    settings.write_text(
+        '[schedule]\ndefault_profile = "slow"\n[profiles.slow]\nmax_parallel = 1\n',
+        encoding="utf-8",
+    )
+    first, second = started
+    _go(go, first)
+    out.wait_for("profile slow", timeout=WAIT_S)
+    assert f"end {second}" not in _events(events)
+    _go(go, second, c)
+    _finish(p, out)
+    ev = _events(events)
+    # Both running jobs finished; the third started only after one of them was left.
+    assert ev.index(f"start {c}") > ev.index(f"end {second}")
+    assert ev.index(f"start {c}") > ev.index(f"end {first}")
+
+
+def test_req264_ticket_not_started_twice(workspace, tmp_path, monkeypatch, _no_leftovers):
+    ws = workspace()
+    _settings(tmp_path, monkeypatch, 2)
+    events, go = _wrap_tool(ws, tmp_path)
+    a = _ticket(ws, "A")
+    p = _start_orch_bg(ws, "run", "--once")
+    _no_leftovers.append(p)
+    out = _OutputWatcher(p)
+    _wait(lambda: f"start {a}" in _events(events), p, "A starts", out)
+    # While A's job runs the loop passes over A's still-ready row and a free slot.
+    _go(go, a)
+    _finish(p, out)
+    assert _events(events) == [f"start {a}", f"end {a}"]
+
+
+def _two_ready_to_merge(ws, tickets):
+    """Run the tickets to ready-to-merge and approve them, serially and without wrappers."""
+    ws.orch("run", "--once")
+    ids = ws.approve_all()
+    assert len(ids) == tickets, ids
+    return ids
+
+
+def _wrap_gate(ws, tmp_path, marker=""):
+    events = tmp_path / "gate-events"
+    script = tmp_path / "wrap_gate.py"
+    script.write_text(GATE_WRAPPER.format(events=str(events), marker=marker), encoding="utf-8")
+    toml = ws.sys / "orch.toml"
+    text = toml.read_text(encoding="utf-8")
+    text = re.sub(r'test_command = "true"', f'test_command = "{sys.executable} {script}"', text)
+    toml.write_text(text, encoding="utf-8")
+    return events
+
+
+def test_req264_merges_into_one_target_in_order(workspace, tmp_path, monkeypatch, _no_leftovers):
+    ws = workspace()
+    for t in ("A", "B"):
+        _ticket(ws, t)
+    ids = _two_ready_to_merge(ws, 2)
+    _settings(tmp_path, monkeypatch, 2, max_gates=2)
+    events = _wrap_gate(ws, tmp_path)
+    p = _start_orch_bg(ws, "run", "--once")
+    _no_leftovers.append(p)
+    out = _OutputWatcher(p)
+    _finish(p, out)
+    ev = [e.split()[0] for e in _events(events)]
+    assert ev.count("gate-start") >= 2, (ev, ids)
+    # Gates of the two merges into one target never overlap.
+    assert ev == ["gate-start", "gate-end"] * (len(ev) // 2)
+
+
+def test_req264_merges_into_different_targets_at_once(
+    workspace, tmp_path, monkeypatch, _no_leftovers
+):
+    ws = workspace()
+    _ticket(ws, "A", DB)
+    _ticket(ws, "B", "csaf-pipeline")
+    _two_ready_to_merge(ws, 2)
+    _settings(tmp_path, monkeypatch, 2, max_gates=2)
+    marker = tmp_path / "gate-go"
+    events = _wrap_gate(ws, tmp_path, str(marker))
+    p = _start_orch_bg(ws, "run", "--once")
+    _no_leftovers.append(p)
+    out = _OutputWatcher(p)
+    _wait(lambda: len(_events(events)) >= 2, p, "two gates start", out)
+    assert [e.split()[0] for e in _events(events)[:2]] == ["gate-start", "gate-start"]
+    marker.write_text("", encoding="utf-8")
+    _finish(p, out)

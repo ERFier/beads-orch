@@ -129,3 +129,82 @@ def test_req108_d_expedite_does_not_skip_a_hold_for_other_rows():
     result = order(rows, {}, [], marks, Mock(return_value=True))
     assert [c.issue["id"] for c in result] == ["t2"]
     assert flow.expedite_rank(rows[1], marks, {}) == 0
+
+
+@pytest.fixture
+def serial_loop(monkeypatch, tmp_path):
+    """`loop.run` with every pass step replaced by a recorder, at the default max_parallel = 1."""
+    import signal
+
+    from beads_orch import loop
+    from beads_orch import preflight as pf
+    from beads_orch.config import C
+
+    calls: list[str] = []
+    st: dict = {"tickets": {}}
+    rows = {"a-9": {"id": "a-9", "status": "open", "labels": ["role:r"], "issue_type": "task"}}
+    queues = [
+        [("a", "develop", [{"id": "a-1"}]), ("a", "main", [{"id": "a-2"}])],
+    ]
+
+    def proc(db, i, role, rc, s):
+        calls.append(f"ticket {i['id']}")
+        rows[i["id"]]["status"] = "closed"
+
+    monkeypatch.setattr(C, "data", tmp_path, raising=False)
+    monkeypatch.setattr(C, "reload_if_changed", lambda: None, raising=False)
+    monkeypatch.setattr(C, "pipelines", {}, raising=False)
+    monkeypatch.setattr(C, "raw", {}, raising=False)
+    monkeypatch.setattr(C, "roles", {"r": {"kind": "k"}}, raising=False)
+    monkeypatch.setattr(loop, "KINDS", {"k": proc})
+    monkeypatch.setattr(loop, "log", lambda m: None)
+    monkeypatch.setattr(pf, "check", lambda c: None)
+    monkeypatch.setattr(loop.secrets, "unresolved", lambda raw, service: [])
+    monkeypatch.setattr(loop, "write_agent_wrapper", lambda p: None)
+    monkeypatch.setattr(loop, "load_plugins", lambda: None)
+    monkeypatch.setattr(loop, "ensure_excludes", lambda: None)
+    monkeypatch.setattr(loop, "_orphaned_in_progress", lambda skip_tid=None: [])
+    monkeypatch.setattr(loop, "load_state", lambda: st)
+    monkeypatch.setattr(loop, "save_state", lambda s: None)
+    monkeypatch.setattr(loop, "_expire_pauses", lambda s, n: None)
+    monkeypatch.setattr(loop, "pause_entries", lambda s, n: {})
+    monkeypatch.setattr(loop, "_log_dispatch_hold", lambda *a, **k: None)
+    for name in ("sync_work_packages", "check_changes", "_prune_expedited", "_rank_triggers"):
+        monkeypatch.setattr(loop, name, lambda *a, **k: None)
+    monkeypatch.setattr(loop, "_merge_queues", lambda s: queues.pop(0) if queues else [])
+    monkeypatch.setattr(loop, "_merge_queue", lambda s, db, t, r: calls.append(f"merge {db}:{t}"))
+    monkeypatch.setattr(loop, "_gate_debt", lambda s: calls.append("gate-debt"))
+    monkeypatch.setattr(loop, "_summarize_waiting", lambda *a, **k: calls.append("summary"))
+    monkeypatch.setattr(loop.specs, "sync_specs", lambda s: None)
+    monkeypatch.setattr(
+        loop, "read_ready", lambda: {"a": [dict(r) for r in rows.values() if r["status"] == "open"]}
+    )
+    monkeypatch.setattr(loop, "notify_human_tasks", lambda *a: None)
+    monkeypatch.setattr(loop, "issue", lambda db, tid: dict(rows[tid]))
+    monkeypatch.setattr(
+        loop,
+        "next_ticket",
+        lambda *a, **k: next((("a", r, "r") for r in a[3]["a"]), (None, None, None)),
+    )
+    monkeypatch.setattr(loop.pipeline, "pipeline_repos", lambda: ["a"])
+    monkeypatch.setattr(
+        loop.pipeline, "tick_repo", lambda s, db, now, **k: calls.append(f"pipeline {db}")
+    )
+    monkeypatch.setattr(loop.pipeline, "note_start", lambda s: None)
+    old = signal.getsignal(signal.SIGINT)
+    yield loop, calls
+    signal.signal(signal.SIGINT, old)
+
+
+def test_req263_serial_pass_offers_jobs_in_the_serial_loops_order(serial_loop):
+    loop, calls = serial_loop
+    loop.run(once=True)
+    first_pass = calls[: calls.index("ticket a-9") + 1]
+    assert first_pass == [
+        "merge a:develop",
+        "merge a:main",
+        "gate-debt",
+        "summary",
+        "pipeline a",
+        "ticket a-9",
+    ]

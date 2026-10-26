@@ -66,7 +66,7 @@ def world(monkeypatch, tmp_path):
     monkeypatch.setattr(loop, "notify_human_tasks", lambda *a: None)
     monkeypatch.setattr(loop, "issue", lambda db, tid: dict(rows[tid]))
     monkeypatch.setattr(loop, "next_ticket", pick)
-    monkeypatch.setattr(loop.pipeline, "tick", lambda *a, **k: None)
+    monkeypatch.setattr(loop.pipeline, "pipeline_repos", lambda: [])
     monkeypatch.setattr(loop.pipeline, "note_start", lambda s: None)
     old = signal.getsignal(signal.SIGINT)
     yield rows, st, runs, logs, behaviour

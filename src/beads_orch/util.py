@@ -191,6 +191,22 @@ def kill_registered() -> int:
     return len(runs)
 
 
+_abort = threading.Event()
+
+
+def abort_registered() -> int:
+    """Second interrupt: kill every registered group; running `sh` calls raise KeyboardInterrupt.
+
+    Each worker thread then runs its own interrupt path (restore the ticket, end leftovers).
+    """
+    _abort.set()
+    return kill_registered()
+
+
+def clear_abort() -> None:
+    _abort.clear()
+
+
 def _reap(run: _Run) -> float | None:
     """Poll the leader; once it ended, reap it, set returncode and unregister.
 
@@ -461,6 +477,8 @@ def sh(cmd, cwd, check=True, timeout=None, extra_env=None, group=False, scrub=No
                     raise subprocess.TimeoutExpired(cmd, timeout)
                 slice_t = min(0.1, remaining)
             cpu = _reap(run)
+            if _abort.is_set():
+                raise KeyboardInterrupt
             if cpu != -1.0:
                 break
             cpu = None

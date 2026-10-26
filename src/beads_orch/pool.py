@@ -50,6 +50,7 @@ class Job:
     tid: str | None
     thread: threading.Thread
     error: BaseException | None = None
+    result: object = None
     done: threading.Event = field(default_factory=threading.Event)
 
 
@@ -86,7 +87,7 @@ class Pool:
         self,
         kind: str,
         keys: Iterable[str],
-        fn: Callable[[Job], None],
+        fn: Callable[[Job], object],
         *,
         job_id: str,
         db: str | None = None,
@@ -100,7 +101,7 @@ class Pool:
 
             def run() -> None:
                 try:
-                    fn(job)
+                    job.result = fn(job)
                 except BaseException as exc:  # noqa: BLE001 - workers report all failures as data
                     job.error = exc
                 finally:
@@ -200,7 +201,10 @@ class Estimates:
         except OSError:
             stamp = None
         if not self._loaded or stamp != self._stamp:
-            self._lines = journal.read(self.path)
+            try:
+                self._lines = journal.read(self.path)
+            except Exception:  # noqa: BLE001 - an unreadable journal means no estimate
+                self._lines = []
             self._stamp = stamp
             self._loaded = True
         return estimate(self._lines, work, repo, tool)
