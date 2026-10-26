@@ -2,13 +2,24 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from dataclasses import replace
+from datetime import UTC, date, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
 
-from beads_orch.schedule import Profile, ScheduleError, Settings, Window, load, settings_path
+from beads_orch.schedule import (
+    Active,
+    Profile,
+    ScheduleError,
+    Settings,
+    Window,
+    active,
+    describe,
+    load,
+    settings_path,
+)
 
 EXAMPLE = """\
 [schedule]
@@ -255,3 +266,150 @@ def test_req256_key_with_escape_is_printable(tmp_path):
     assert message.startswith(f"{path}: schedule.a?[2Jb:")
     assert message.isprintable()
     assert "\x1b" not in message
+
+
+@pytest.fixture
+def office_settings(tmp_path):
+    path = tmp_path / "machine.toml"
+    path.write_text(EXAMPLE, encoding="utf-8")
+    return load(path)
+
+
+@pytest.mark.parametrize(
+    ("case", "instant", "window", "profile", "until", "next_window"),
+    [
+        ("inside", "2026-10-20T09:30", "office", "office", "2026-10-20T18:00", None),
+        ("end-exclusive", "2026-10-20T18:00", None, "off", "2026-10-21T08:00", "office"),
+        ("overnight", "2026-10-24T05:59", "night", "office", "2026-10-24T06:00", None),
+        ("overnight-end", "2026-10-24T06:00", None, "off", "2026-10-30T22:00", "night"),
+        ("skipped", "2026-12-24T10:00", None, "off", "2026-12-25T08:00", "office"),
+        ("overlap", "2026-10-20T09:30", "office", "office", "2026-10-20T18:00", "second"),
+    ],
+)
+def test_req257_window_selection(
+    office_settings, case, instant, window, profile, until, next_window
+):
+    settings = office_settings
+    if case.startswith("overnight"):
+        settings = replace(
+            settings,
+            windows=(Window("night", frozenset({4}), 1320, 360, "office", frozenset()),),
+        )
+    elif case == "overlap":
+        settings = replace(
+            settings,
+            windows=settings.windows
+            + (Window("second", frozenset(range(5)), 540, 1200, "off", frozenset()),),
+        )
+    act = active(settings, datetime.fromisoformat(instant).replace(tzinfo=settings.tz))
+    expected_profile = settings.profiles[profile]
+    assert act == Active(
+        window,
+        expected_profile,
+        frozenset(expected_profile.hold),
+        expected_profile.gate_workers,
+        expected_profile.nice,
+        datetime.fromisoformat(until).replace(tzinfo=settings.tz),
+        next_window,
+    )
+    # Inputs in a different zone still select the same instant and local edges.
+    assert (
+        active(
+            settings, datetime.fromisoformat(instant).replace(tzinfo=settings.tz).astimezone(UTC)
+        )
+        == act
+    )
+
+
+def test_req257_system_zone_when_timezone_absent(tmp_path, monkeypatch):
+    from beads_orch import schedule
+
+    zone = ZoneInfo("Asia/Tokyo")
+
+    class LocalDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 10, 20, 9, 30, tzinfo=zone)
+
+        def astimezone(self, tz=None):
+            return super().astimezone(zone if tz is None else tz)
+
+    monkeypatch.setattr(schedule, "datetime", LocalDatetime)
+    path = tmp_path / "machine.toml"
+    path.write_text(EXAMPLE.replace('timezone = "Europe/Berlin"\n', ""), encoding="utf-8")
+    settings = load(path)
+    assert settings.tz == zone
+    act = active(settings, datetime(2026, 10, 20, 0, 30, tzinfo=UTC))
+    assert act.window == "office"
+    assert act.until == datetime(2026, 10, 20, 18, tzinfo=zone)
+
+
+@pytest.mark.parametrize("day", ["2026-03-29", "2026-10-25"])
+@pytest.mark.parametrize(("hour", "window", "until_hour"), [(0, None, 8), (8, "office", 18)])
+def test_req257_dst_change_day_europe_berlin(office_settings, day, hour, window, until_hour):
+    settings = replace(
+        office_settings,
+        windows=(replace(office_settings.windows[0], days=frozenset(range(7))),),
+    )
+    instant = datetime.fromisoformat(day).replace(hour=hour, tzinfo=settings.tz)
+    act = active(settings, instant)
+    assert act.window == window
+    expected = instant.replace(hour=until_hour)
+    assert act.until == expected
+    assert act.until.astimezone(UTC) == expected.astimezone(UTC)
+    assert act.next_window == ("office" if window is None else None)
+
+
+def test_req257_no_switch_within_8_days(office_settings):
+    settings = replace(
+        office_settings,
+        windows=(Window("always", frozenset(range(7)), 0, 1440, "office", frozenset()),),
+    )
+    act = active(settings, datetime(2026, 10, 20, 9, 30, tzinfo=settings.tz))
+    assert act.window == "always"
+    assert act.until is None
+    assert act.next_window is None
+    assert describe(settings, act, path=settings.path)[2] == "  next: none within 8 days"
+
+
+def test_req257_no_settings():
+    assert active(None, datetime(2026, 10, 20, tzinfo=UTC)) == Active()
+
+
+def test_req262_describe_example(office_settings):
+    path = Path("/home/u/.config/orch/machine.toml")
+    act = active(office_settings, datetime(2026, 10, 19, 9, 30, tzinfo=office_settings.tz))
+    assert describe(office_settings, act, path=path) == [
+        "Schedule (/home/u/.config/orch/machine.toml, Europe/Berlin):",
+        "  now: office (profile office: hold merges, pipeline; gate_workers 2; nice 10)",
+        "  next: Mon 18:00 → no window (profile off)",
+    ]
+
+
+@pytest.mark.parametrize("default", [None, "off"])
+def test_req262_describe_outside_window(office_settings, default):
+    settings = replace(office_settings, default_profile=default)
+    act = active(settings, datetime(2026, 10, 20, 18, tzinfo=settings.tz))
+    profile_text = "profile off" if default else "no profile"
+    assert describe(settings, act, path=settings.path)[1] == f"  now: no window ({profile_text})"
+
+
+@pytest.mark.parametrize(
+    ("path", "error", "expected"),
+    [
+        ("/config/machine.toml", None, "Schedule: none (/config/machine.toml not found)"),
+        ("/config/\x1b.toml", None, "Schedule: none (/config/?.toml not found)"),
+        (
+            "/config/machine.toml",
+            "/config/machine.toml: schedule.timezone: unknown zone",
+            "Schedule: invalid (/config/machine.toml: schedule.timezone: unknown zone)",
+        ),
+        (
+            "/config/machine.toml",
+            "/config/\x1b.toml: schedule.\x1b: bad\nvalue",
+            "Schedule: invalid (/config/?.toml: schedule.?: bad?value)",
+        ),
+    ],
+)
+def test_req262_describe_missing_invalid(path, error, expected):
+    assert describe(None, Active(), path=Path(path), error=error) == [expected]
