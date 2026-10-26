@@ -426,7 +426,7 @@ def test_req259_merges_held(workspace, tmp_path, monkeypatch):
     assert ws.issues("csaf-toolkit")[first]["status"] == "closed"
 
 
-def test_req259_pipeline_held(workspace, tmp_path, monkeypatch):
+def test_req259_pipeline_held_writes_nothing(workspace, tmp_path, monkeypatch):
     from tests.integration.test_pipeline_cli import REPO, _entry, _put, _setup
     from tests.integration.test_pipeline_cli import _state as pipe_state
 
@@ -435,11 +435,15 @@ def test_req259_pipeline_held(workspace, tmp_path, monkeypatch):
     ws.orch("run", "--once")  # first sight: the pipeline primes its state
     _put(ws, pipeline=_entry(steps=["human:review"], index=0, state="running", ticket=None))
     before = json.dumps(pipe_state(ws)["pipeline"], sort_keys=True)
+    ids = set(ws.issues(REPO))
     write(["pipeline"])
     for _ in range(3):
         ws.orch("run", "--once")
     assert json.dumps(pipe_state(ws)["pipeline"], sort_keys=True) == before
-    assert not [i for i in ws.issues(REPO).values() if "human-task" in i["labels"]]
+    issues = ws.issues(REPO)
+    assert set(issues) == ids  # no hold ticket
+    assert not [i for i in issues.values() if "human-task" in i["labels"]]
+    assert not [i for i in issues.values() if "held" in (i.get("labels") or [])]
     write([], "# lifted\n")
     ws.orch("run", "--once")
     assert [i for i in ws.issues(REPO).values() if "human-task" in i["labels"]]
@@ -498,39 +502,23 @@ def test_req259_held_merge_keeps_approval_exactly(workspace, tmp_path, monkeypat
     ws = workspace()
     _require_approval(ws)
     write = _machine(tmp_path, monkeypatch)
-    first, second, dump = _approved(ws, tmp_path)
-    write(["merges"])
-    ws.orch("run", "--once")  # the second ticket starts; the held merge leaves the approval alone
+    hook = tmp_path / "hook.py"
+    hook.write_text(RECORD.format(dump=str(tmp_path / "dump.jsonl")), encoding="utf-8")
+    first = _toolkit_ticket(ws, "Approved", hook)
+    ws.orch("run", "--once")
+    ws.orch("approve", first)
     key = f"csaf-toolkit:{first}"
     issue = ws.issues("csaf-toolkit")[first]
     assert issue["status"] != "closed" and "ready-to-merge" in issue["labels"]
     approval = json.loads(_state(ws).read_text(encoding="utf-8"))["approvals"][key]
-    before = (issue, _heads(ws), sorted(ws.issues("csaf-toolkit")))
+    before = (issue, _heads(ws), sorted(ws.issues("csaf-toolkit")))  # taken before any held pass
+    write(["merges"])
     for _ in range(3):
         assert f"{first}: merged" not in ws.orch("run", "--once")
-    issues = ws.issues("csaf-toolkit")
-    assert (issues[first], _heads(ws), sorted(issues)) == before
-    assert json.loads(_state(ws).read_text(encoding="utf-8"))["approvals"][key] == approval
+        issues = ws.issues("csaf-toolkit")
+        assert (issues[first], _heads(ws), sorted(issues)) == before
+        assert json.loads(_state(ws).read_text(encoding="utf-8"))["approvals"][key] == approval
     assert "held" not in issues[first]["labels"]
-
-
-def test_req259_pipeline_hold_writes_nothing(workspace, tmp_path, monkeypatch):
-    from tests.integration.test_pipeline_cli import REPO, _entry, _put, _setup
-    from tests.integration.test_pipeline_cli import _state as pipe_state
-
-    ws = _setup(workspace, steps=["human:review"])
-    write = _machine(tmp_path, monkeypatch)
-    ws.orch("run", "--once")
-    _put(ws, pipeline=_entry(steps=["human:review"], index=0, state="running", ticket=None))
-    state = json.dumps(pipe_state(ws)["pipeline"], sort_keys=True)
-    ids = set(ws.issues(REPO))
-    write(["pipeline"])
-    for _ in range(3):
-        ws.orch("run", "--once")
-    assert json.dumps(pipe_state(ws)["pipeline"], sort_keys=True) == state
-    issues = ws.issues(REPO)
-    assert set(issues) == ids  # no hold ticket
-    assert not [i for i in issues.values() if "held" in (i.get("labels") or [])]
 
 
 def test_req259_hold_logged_once_per_change(workspace, tmp_path, monkeypatch):
