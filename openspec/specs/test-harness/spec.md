@@ -250,3 +250,33 @@ An e2e round loop SHALL merge approvals in its next `orch run --once` pass only 
 #### Scenario: Workspace cycle keeps its merge pass
 - **WHEN** `tests/e2e/test_openspec.py::test_change_is_planned_built_and_archived` drives planning, implementation and archiving through `Workspace.cycle`
 - **THEN** each round with approvals keeps its separate merge pass, the archive closes and the change is merged into the living specs
+
+### Requirement: Change ticket tree checks are shown at the lowest tier
+The finding text, the 20-id cap and the attempt count of a plan with tickets outside its change ticket SHALL be tested in process against `kinds._spec_gap` and `specs.outside_tree`. `tests/e2e` SHALL keep one flow that sends such a plan back and passes it on the next attempt, and one flow for a record of an earlier version. Every REQ id and every `ticket-tree` scenario SHALL keep at least one test.
+
+#### Scenario: Outside tickets in one flow
+- **WHEN** the e2e flow plans a change whose planner first creates its own epic, then closes it and plans below the change ticket
+- **THEN** the first attempt is sent back with a finding naming the change ticket and the outside ids, and the second attempt passes with the change ticket as the record's epic
+
+#### Scenario: Finding and attempts in process
+- **WHEN** the unit test calls `kinds._spec_gap` with 25 outside ids, first at attempt 0 and then at attempt 1 with `max_attempts` 2
+- **THEN** the finding names 20 ids and `… and 5 more`, the first call sets the ticket open without `needs-human`, and the second calls `needs-human` with the outside-tree reason
+
+#### Scenario: E2e count of the change ticket tree
+- **WHEN** `tests/e2e` is collected after this change
+- **THEN** it holds two of the five e2e tests that `change-ticket-tree` added, and `pytest --req-report` lists every REQ id it listed before
+
+### Requirement: Requirement ids of tests resolve
+A unit test SHALL read `docs/security/threat-model.md` and the test sources as text, in process, and SHALL fail naming the id when an id from a `test_req<n>` name or a `req("REQ-n")` marker has neither a REQ table row nor a "Requirement index" line, when a `merged` line names a REQ without a row, or when a `spec` line names a capability without `openspec/specs/<capability>/spec.md`.
+
+#### Scenario: Test id without row or index line
+- **WHEN** a test named `test_req999_x` exists and REQ-999 has no row and no index line
+- **THEN** the guard test fails and names REQ-999
+
+#### Scenario: Moved id
+- **WHEN** a row is replaced by a `spec` index line for an existing capability
+- **THEN** the guard test passes and the tests of that id keep their `req` marker
+
+#### Scenario: Index line to a missing target
+- **WHEN** an index line says `merged` into a REQ that has no row, or `spec` with a capability that has no spec file
+- **THEN** the guard test fails and names the index line's id

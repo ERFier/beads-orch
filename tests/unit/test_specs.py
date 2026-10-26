@@ -535,6 +535,7 @@ def test_change_group_ten_thousand_rows_one_call_last_duplicate_parent_wins(monk
 def test_req245_outside_tree():
     acc = dict.fromkeys(["x-c", "x-c.1", "x-c.1.2", "x-e", "x-c1"], {})
     assert specs.outside_tree(acc, "x-c") == ["x-c1", "x-e"]
+    assert "x-z" not in specs.outside_tree(acc, "x-c")
 
 
 def test_req245_a_outside_tree_makes_no_bd_call(monkeypatch):

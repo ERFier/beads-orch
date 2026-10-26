@@ -4,7 +4,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import beads, cli, specs
+from beads_orch import beads, cli, kinds, specs
+from beads_orch.config import C
 
 
 def fake_git(tree=(), listing=()):
@@ -107,6 +108,36 @@ def test_req244_plan_change_unchanged_and_replan(env, monkeypatch):
     monkeypatch.setattr(specs, "issue", lambda db, i: {"status": "closed"})
     specs.plan_change(s, "r", "openspec/changes/x")
     assert env[1][0].startswith("Change x") and env[2][3] == "x-c"
+
+
+@pytest.mark.parametrize("before", [0, 1])
+def test_req245_b_c_spec_gap_outside_finding_and_attempts(monkeypatch, before):
+    tid = "x-c.4"
+    s = {"index": {}, "tickets": {f"x:{tid}": {"attempts": before}}}
+    outside = [f"x-o{n:02d}" for n in range(25)]
+    status_calls = []
+    human_calls = []
+    monkeypatch.setattr(kinds, "set_status", lambda *a: status_calls.append(a))
+    monkeypatch.setattr(kinds, "needs_human", lambda *a, **k: human_calls.append(a), raising=False)
+    monkeypatch.setattr(kinds, "log", lambda *a, **k: None)
+    monkeypatch.setattr(C, "general", {"max_attempts": 2}, raising=False)
+
+    kinds._spec_gap("x", {"id": tid}, "plan", {}, s, {}, specs.Gap([], [], [], outside, "x-c"), [])
+
+    st = s["tickets"][f"x:{tid}"]
+    assert st["attempts"] == before + 1
+    assert st["findings"].startswith(
+        "These tickets are not below the change ticket x-c: "
+        + ", ".join(outside[:20])
+        + ", … and 5 more"
+    )
+    assert "--parent x-c" in st["findings"]
+    assert not any(ticket in st["findings"] for ticket in outside[20:])
+    assert status_calls == [("x", tid, "open")]
+    if before == 0:
+        assert human_calls == []
+    else:
+        assert human_calls == [("x", tid, "plan keeps tickets outside the change ticket x-c")]
 
 
 KEY = "r:openspec/changes/x"

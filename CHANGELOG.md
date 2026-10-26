@@ -6,6 +6,13 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.30.0] - 2026-10-26
+
+### Changed
+
+- Security agents follow a fixed threat-model scope, rate risks 1–4, accept only low risks themselves and ask the human for every other acceptance. Security reviews report new threats only above the acceptance band, with the rating in the text, and report concurrency and correctness bugs as findings.
+
+
 ## [0.29.0] - 2026-10-26
 
 ### Added

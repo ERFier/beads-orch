@@ -521,79 +521,21 @@ else:
 """
 
 
-def test_req245_planner_creates_its_own_epic(workspace, tmp_path):
+def test_req245_outside_tickets_closed_next_attempt(workspace, tmp_path):
     ws = workspace()
     tid, _ = _plan(ws, tmp_path, _outside_body(tmp_path / "marker"))
     findings = _sent_back(ws, tid)
+    # Covers "Planner creates its own epic" and "Outside tickets closed on the next attempt".
     outside = (tmp_path / "marker").read_text(encoding="utf-8")
     change = tid.split(".")[0]
     assert f"These tickets are not below the change ticket {change}: {outside}" in findings
     assert f"--parent {change}" in findings
-
-
-def test_req245_outside_tickets_closed_next_attempt(workspace, tmp_path):
-    ws = workspace()
-    tid, _ = _plan(ws, tmp_path, _outside_body(tmp_path / "marker"))
-    _sent_back(ws, tid)
     out = ws.orch("run", "--max", "1")
     assert "Traceback" not in out
     st, _ = plan_state(ws, tid)
     rec = _state(ws)["specs"][KEY]
     assert rec["commit"] and st["attempts"] == 1
     assert rec["epic"] == rec["change_ticket"] == tid.split(".")[0]
-
-
-def test_req245_c_finding_lists_twenty_ids_and_a_count(workspace, tmp_path):
-    ws = workspace()
-    body = """
-C = tid.split(".")[0]
-o = [mk("Own " + str(n), "x") for n in range(25)]
-bad = mk("Closed own", "x")
-bd("close", bad)
-json.dump({"accepted": o, "rejected": bad}, open(@MARK@, "w"))
-finish(o + [bad] + full(C), ("1.1", "1.2", "2.1"))
-""".replace("@MARK@", repr(str(tmp_path / "ids.json")))
-    tid, out = _plan(ws, tmp_path, body)
-    findings = _sent_back(ws, tid)
-    made = json.loads((tmp_path / "ids.json").read_text(encoding="utf-8"))
-    accepted, rejected = set(made["accepted"]), made["rejected"]
-    assert len(accepted) == 25
-    change = tid.split(".")[0]
-    listed = re.search(rf"not below the change ticket {change}: (.*?)\. Create every", findings)
-    assert listed and listed.group(1).endswith(", … and 5 more")
-    ids = listed.group(1).removesuffix(", … and 5 more").split(", ")
-    assert len(ids) == 20 and ids == sorted(ids) and set(ids) <= accepted
-    assert rejected not in listed.group(1)
-    assert f"created id {rejected!r} not accepted: closed" in out
-
-
-def test_req245_max_attempts_with_outside_tickets_is_needs_human(workspace, tmp_path):
-    ws = workspace()
-    marker = tmp_path / "marker.json"
-    body = f"""
-import os
-C = tid.split(".")[0]
-if not os.path.exists({str(marker)!r}):
-    o = bd("create", "Own epic", "-t", "epic", "-d", "x")["id"]
-    created = [o, *full(o)]
-    json.dump(created, open({str(marker)!r}, "w"))
-else:
-    created = json.load(open({str(marker)!r}))
-finish(created, ("1.1", "1.2", "2.1"))
-"""
-    tid, _ = _plan(ws, tmp_path, body)
-    _sent_back(ws, tid)
-    out = ws.orch("run", "--max", "1")
-    assert "Traceback" not in out
-    change = tid.split(".")[0]
-    assert re.search(
-        rf"{re.escape(tid)}: needs human — plan keeps tickets outside the change ticket "
-        rf"{re.escape(change)}$",
-        out,
-        re.M,
-    )
-    assert "needs-human" in ws.issues("csaf-toolkit")[tid]["labels"]
-    assert not _state(ws)["specs"][KEY].get("commit")
 
 
 def test_req245_e_req250_a_record_without_change_ticket(workspace, tmp_path, monkeypatch):

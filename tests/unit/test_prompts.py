@@ -286,6 +286,64 @@ def test_reviewers_put_environment_limits_in_notes(tmp_path, name):
     assert raw.splitlines()[0] == FIRST_LINES[name]
 
 
+@pytest.mark.parametrize("name", ["security-architect.md", "system-security-architect.md"])
+def test_security_architect_prompts_carry_scope_scale_and_band(tmp_path, name):
+    prompt = next(p for p in PROMPTS if p.name == name)
+    rendered = _render_in_process(tmp_path, name)
+    for text in (
+        "agent output, agent input and project data, reviewed contributions, and the network",
+        "operator's privileges or higher is **out of scope**",
+        "Concurrency and correctness bugs are defects, not threats",
+        "likelihood 1 rare, 2 unlikely, 3 possible, 4 likely",
+        "impact 1 negligible, 2 minor, 3 serious, 4 severe",
+        "likelihood ≤ 2 and impact ≤ 2",
+        "Accepted (band)",
+        "--answerer human",
+        "Accepted (human,",
+    ):
+        assert text in rendered
+    assert "1–5" not in rendered
+    assert "score ≥ 12" not in rendered
+    assert _raw(prompt).splitlines()[0] == FIRST_LINES[name]
+
+
+def test_security_review_prompt_does_not_chain(tmp_path):
+    prompt = next(p for p in PROMPTS if p.name == "security-review.md")
+    rendered = _render_in_process(tmp_path, "security-review.md")
+    for text in (
+        "agent output, agent input and project data, reviewed contributions, and the network",
+        "operator's privileges or higher is **out of scope**",
+        "likelihood ≤ 2 and impact ≤ 2",
+        "only if it is in scope and rated above the band, and write the rating into the text",
+        "name it in `notes` as accepted",
+        "a concurrency or correctness bug in the change",
+        "never a new threat",
+        "do not report again a risk that the change mitigates, unless the mitigation is clearly "
+        "broken; then the finding says exactly what is broken",
+    ):
+        assert text in rendered
+    assert rendered.count(SECURITY_REVIEW_COMPLETENESS) == 1
+    assert (
+        '"new_threats": [{"threat": "<element/flow>: <threat, STRIDE category>", "system": false}],'
+        in rendered
+    )
+    assert _raw(prompt).splitlines()[0] == FIRST_LINES["security-review.md"]
+
+
+def test_security_architect_prompt_names_complete_assessments(tmp_path):
+    rendered = _render_in_process(tmp_path, "security-architect.md")
+    for text in (
+        "no new requirement; covered by REQ-x (case y)",
+        "accepted risk, rated L/I",
+        "only for a new trust-boundary crossing or a new class of untrusted input",
+        "lettered case to an existing REQ",
+        "go to the OpenSpec specs",
+        "only for a DFD element or flow the change adds",
+        "assessment entry: change, crossings touched, threats rated, REQs touched, outcome",
+    ):
+        assert text in rendered
+
+
 @pytest.mark.parametrize(
     ("name", "paragraph"),
     [
