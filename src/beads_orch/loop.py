@@ -618,9 +618,11 @@ def _merge_approved(s, db, x, e, tried):
         log(f"{tid}: approval removed, sent back")
 
 
-def _merge_pending_ready(s):
-    """Merge approved ready-to-merge units, then those the approval mode allows, and members of
-    an integration change in any repo (their merge needs no approval)."""
+def _merge_queues(s) -> list[tuple[str, str, list[dict]]]:
+    """Clean the approvals and return the merge queues (db, target, rows) in pass order.
+
+    The caller saves the state before it merges, so a dropped approval stays dropped.
+    """
     dbs = all_dbs()
     if "approvals" in s:
         if not isinstance(s["approvals"], dict):
@@ -629,48 +631,65 @@ def _merge_pending_ready(s):
         for k in [k for k in s["approvals"] if k.split(":", 1)[0] not in dbs or ":" not in k]:
             del s["approvals"][k]
             log(f"approvals: removed entry {one_line(k, 80)} (unknown repo)")
+    queues: list[tuple[str, str, list[dict]]] = []
     for db in dbs:
         rows = [x for x in open_issues(db) if has_label(db, x, "ready-to-merge")]
-        tried: set[str] = set()
         if isinstance(s.get("approvals"), dict):
             _clean_approvals(s, db, rows)
-            for x in rows:
-                e = approval_of(s, db, x["id"])
-                if e is not None:
-                    _merge_approved(s, db, x, e, tried)
-        mode = approval.mode(db)
+        by_target: dict[str, list[dict]] = {}
         for x in rows:
-            tid = x["id"]
-            if tid in tried:
+            by_target.setdefault(ticket_base(db, x, s), []).append(x)
+        queues.extend((db, target, group) for target, group in by_target.items())
+    return queues
+
+
+def _merge_queue(s, db: str, target: str, rows: list[dict]) -> None:
+    """Merge the approved units of one target queue, then those the approval mode allows."""
+    tried: set[str] = set()
+    if isinstance(s.get("approvals"), dict):
+        for x in rows:
+            e = approval_of(s, db, x["id"])
+            if e is not None:
+                _merge_approved(s, db, x, e, tried)
+    mode = approval.mode(db)
+    for x in rows:
+        tid = x["id"]
+        if tid in tried:
+            continue
+        if approval.forced(s, db, tid):
+            continue
+        on_base = target == base_of(db)
+        if on_base and mode is True:
+            continue
+        if mode == "policy" and on_base:
+            entry = approval.stored(s, db, tid)
+            if entry is not None and entry["human"] is True:
                 continue
-            if approval.forced(s, db, tid):
+        i = issue(db, tid)
+        if "needs-human" in labels(i) or held_change(db, tid, s) is not None:
+            continue
+        if _merge_blocked(db, i):
+            continue
+        decision = None
+        if on_base and mode == "policy":
+            held, decision = hold_for_approval(db, i, s, sticky=True)
+            if held:
                 continue
-            target = ticket_base(db, x, s)
-            on_base = target == base_of(db)
-            if on_base and mode is True:
-                continue
-            if mode == "policy" and on_base:
-                entry = approval.stored(s, db, tid)
-                if entry is not None and entry["human"] is True:
-                    continue
-            i = issue(db, tid)
-            if "needs-human" in labels(i) or held_change(db, tid, s) is not None:
-                continue
-            if _merge_blocked(db, i):
-                continue
-            decision = None
-            if on_base and mode == "policy":
-                held, decision = hold_for_approval(db, i, s, sticky=True)
-                if held:
-                    continue
-            if decision is not None:
-                ok, why, kind = do_merge(db, tid, s, target, decided=decided_tip(s, db, tid))
-            else:
-                ok, why, kind = do_merge(db, tid, s, target)
-            if ok and decision is not None:
-                log(f"{tid}: merged automatically, score {decision.score} < {decision.threshold}")
-            elif not ok:
-                route_merge_failure(db, i, s, why, kind)
+        if decision is not None:
+            ok, why, kind = do_merge(db, tid, s, target, decided=decided_tip(s, db, tid))
+        else:
+            ok, why, kind = do_merge(db, tid, s, target)
+        if ok and decision is not None:
+            log(f"{tid}: merged automatically, score {decision.score} < {decision.threshold}")
+        elif not ok:
+            route_merge_failure(db, i, s, why, kind)
+
+
+def _merge_pending_ready(s):
+    """Merge approved ready-to-merge units, then those the approval mode allows, and members of
+    an integration change in any repo (their merge needs no approval)."""
+    for q in _merge_queues(s):
+        _merge_queue(s, *q)
 
 
 DEBT_LABEL = "gate-debt"
@@ -1003,7 +1022,10 @@ def run(once=False, max_tickets=None):
             _prune_expedited(s, open_by_db)
             save_state(s)
             if "merges" not in act.hold:
-                _merge_pending_ready(s)
+                queues = _merge_queues(s)
+                save_state(s)
+                for q in queues:
+                    _merge_queue(s, *q)
             _gate_debt(s)
             save_state(s)
             _summarize_waiting(

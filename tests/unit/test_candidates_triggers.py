@@ -66,8 +66,9 @@ def test_req145_c_a_stop_request_skips_the_step(monkeypatch, tmp_path):
     monkeypatch.setattr(loop, "save_state", lambda s: None)
     monkeypatch.setattr(loop, "_expire_pauses", lambda s, n: None)
     monkeypatch.setattr(loop, "pause_entries", lambda s, n: {})
-    for name in ("sync_work_packages", "check_changes", "_prune_expedited", "_merge_pending_ready"):
+    for name in ("sync_work_packages", "check_changes", "_prune_expedited"):
         monkeypatch.setattr(loop, name, lambda *a, **k: None)
+    monkeypatch.setattr(loop, "_merge_queues", lambda s: [])
     monkeypatch.setattr(loop.specs, "sync_specs", lambda s: None)
     monkeypatch.setattr(loop, "read_ready", lambda: {})
     monkeypatch.setattr(loop, "notify_human_tasks", lambda *a: None)

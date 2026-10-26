@@ -56,8 +56,9 @@ def world(monkeypatch, tmp_path):
     monkeypatch.setattr(loop, "save_state", lambda s: None)
     monkeypatch.setattr(loop, "_expire_pauses", lambda s, n: None)
     monkeypatch.setattr(loop, "pause_entries", lambda s, n: {})
-    for name in ("sync_work_packages", "check_changes", "_prune_expedited", "_merge_pending_ready"):
+    for name in ("sync_work_packages", "check_changes", "_prune_expedited"):
         monkeypatch.setattr(loop, name, lambda *a, **k: None)
+    monkeypatch.setattr(loop, "_merge_queues", lambda s: [])
     for name in ("_gate_debt", "_summarize_waiting", "_rank_triggers", "_log_dispatch_hold"):
         monkeypatch.setattr(loop, name, lambda *a, **k: None)
     monkeypatch.setattr(loop.specs, "sync_specs", lambda s: None)

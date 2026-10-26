@@ -933,6 +933,28 @@ def _tick_repo(
             save_state(s)
 
 
+def pipeline_repos() -> list[str]:
+    """The repos with a pipeline, in the loop's repo order."""
+    return [db for db in all_dbs() if db in C.pipelines]
+
+
+def tick_repo(
+    s,
+    db: str,
+    now: datetime,
+    *,
+    started_at: datetime | None,
+    halt: Callable[[], None],
+    stopping: Callable[[], bool] = lambda: False,
+) -> Restart | None:
+    """One step of the pipeline of db; never raises (REQ-158 (g))."""
+    try:
+        return _tick_repo(s, db, now, started_at, halt, stopping)
+    except Exception as ex:  # noqa: BLE001 - the pipeline must never stop the loop
+        log(f"pipeline {db}: tick failed: {type(ex).__name__}")
+        return None
+
+
 def tick(
     s,
     now: datetime,
@@ -951,14 +973,8 @@ def tick(
         halted[0] = True
         halt()
 
-    for db in all_dbs():
-        if db not in C.pipelines:
-            continue
-        try:
-            restart = _tick_repo(s, db, now, started_at, _halt, stopping)
-        except Exception as ex:  # noqa: BLE001 - the pipeline must never stop the loop
-            log(f"pipeline {db}: tick failed: {type(ex).__name__}")
-            continue
+    for db in pipeline_repos():
+        restart = tick_repo(s, db, now, started_at=started_at, halt=_halt, stopping=stopping)
         if halted[0]:
             return None
         if restart is not None:
