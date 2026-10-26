@@ -56,6 +56,7 @@ def _configure(ws, first="", second=""):
 
 
 def _mask(text, ids):
+    text = re.sub(r"\b(agent|gate|files|index)-\d+-[0-9a-f]{16}\b", r"\1-<run>", text)
     text = re.sub(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", "<uuid>", text)
     for i in ids:
         text = text.replace(i, "<tid>")
