@@ -59,7 +59,7 @@ from .failures import classify_gate
 from .hooks import emit
 from .notify import notify
 from .state import OID_RE, tstate
-from .util import git, log, sh
+from .util import git, log, make_run_temp, remove_run_temp, run_temp, sh, temp_env
 
 RESULT_NAME = ".orch-result.json"  # always in the agent's working directory
 
@@ -463,6 +463,13 @@ class GateFiles(NamedTuple):
     env: dict[str, str]  # ORCH_GATE_SCOPE, and ORCH_GATE_CHANGED / ORCH_GATE_REPORT when made
     changed: str  # path of the changed-paths file, "" when none
     report: str  # path of the report directory, "" when none
+    run_dir: str = ""  # the per-run directory holding both (ADR-0042), "" when none
+
+
+def run_root() -> Path:
+    """Where per-run temp dirs go: `[workspace] temp_root`, or the system temp dir unloaded."""
+    root = getattr(C, "tmp_root", None)
+    return root if isinstance(root, Path) else Path(tempfile.gettempdir())
 
 
 def _changed_paths(path: str, changed_base: str | None) -> bytes:
@@ -484,29 +491,42 @@ def _changed_paths(path: str, changed_base: str | None) -> bytes:
 def gate_files(
     path: str, scope: str, *, changed: bool, changed_base: str | None, report: bool
 ) -> GateFiles:
-    """Create the gate's data files (ADR-0028 Decisions 2 and 4); a git failure writes `*`."""
+    """Create the gate's data files (ADR-0028 Decisions 2 and 4); a git failure writes `*`.
+
+    Both go into one per-run directory under `run_root()` (ADR-0042), removed with them.
+    """
     env = {"ORCH_GATE_SCOPE": scope}
     changed_path = report_path = ""
     data = b""
     if changed:
         data = _changed_paths(path, changed_base) if changed_base != "" else b""
+    run_dir = make_run_temp(run_root(), "files") if changed or report else None
+    where = None if run_dir is None else str(run_dir)
     try:
         if changed:
-            fd, changed_path = tempfile.mkstemp(prefix="orch-gate-changed-")
+            fd, changed_path = tempfile.mkstemp(prefix="orch-gate-changed-", dir=where)
             with os.fdopen(fd, "wb") as f:
                 f.write(data)
             env["ORCH_GATE_CHANGED"] = changed_path
         if report:
-            report_path = tempfile.mkdtemp(prefix="orch-gate-report-")
+            report_path = tempfile.mkdtemp(prefix="orch-gate-report-", dir=where)
             env["ORCH_GATE_REPORT"] = report_path
     except OSError:
-        remove_gate_files(GateFiles(env, changed_path, report_path))
+        remove_gate_files(GateFiles(env, changed_path, report_path, where or ""))
         raise
-    return GateFiles(env, changed_path, report_path)
+    return GateFiles(env, changed_path, report_path, where or "")
 
 
 def remove_gate_files(f: GateFiles) -> None:
-    """Remove both; a failed removal is logged, never raised."""
+    """Remove both and their per-run directory; a failed removal is logged, never raised."""
+    try:
+        _remove_gate_files(f)
+    finally:
+        if f.run_dir:
+            remove_run_temp(Path(f.run_dir))
+
+
+def _remove_gate_files(f: GateFiles) -> None:
     if f.changed:
         try:
             Path(f.changed).unlink(missing_ok=True)
@@ -531,13 +551,17 @@ def _gate_once(
 ) -> tuple[int | None, str, bool, bool]:
     """(returncode or None on timeout, stdout+stderr, setup_failed, check_failed).
 
-    The temp status file is removed.
+    The run gets its own temp dir under `run_root()` as TMPDIR, TEMP and TMP, only through the
+    environment, so neither the command text nor the reuse fingerprint changes (ADR-0042). It
+    holds the status file and is removed afterwards, also after a timeout or an interrupt.
     """
     status = ""
+    run_dir = make_run_temp(run_root(), "gate")
     try:
-        extra = dict(env or {})
+        extra = dict(env or {}) | temp_env(run_dir)
         if setup or check:
-            fd, status = tempfile.mkstemp(prefix="orch-gate-status-")
+            where = None if run_dir is None else str(run_dir)
+            fd, status = tempfile.mkstemp(prefix="orch-gate-status-", dir=where)
             os.close(fd)
             extra["ORCH_GATE_STATUS"] = status
             script = gate_script(setup, command, check)
@@ -557,8 +581,11 @@ def _gate_once(
     except subprocess.TimeoutExpired as e:
         return None, _as_text(e.stdout) + _as_text(e.stderr), False, False
     finally:
-        if status:
-            _remove_status(status)
+        try:
+            if status:
+                _remove_status(status)
+        finally:
+            remove_run_temp(run_dir)
     return r.returncode, r.stdout + r.stderr, setup_failed, check_failed
 
 
@@ -813,15 +840,21 @@ def _execute_gate(
 def gate_tree(path: str) -> str | None:
     """`git add -A` + `git write-tree` in path on a temporary index; None when either fails.
 
-    The worktree's real index stays unchanged (ADR-0013 Decision 2).
+    The worktree's real index stays unchanged (ADR-0013 Decision 2); the temporary index lives
+    in a per-run directory under `run_root()`, outside the worktree (ADR-0042).
     """
+    with run_temp(run_root(), "index") as run_dir:
+        return _gate_tree(path, None if run_dir is None else str(run_dir))
+
+
+def _gate_tree(path: str, where: str | None) -> str | None:
     tmp = ""
     try:
         r = sh(["git", "rev-parse", "--git-path", "index"], cwd=path, check=False)
         idx = r.stdout.strip()
         if r.returncode or not idx:
             return None
-        fd, tmp = tempfile.mkstemp(prefix="orch-gate-index-")
+        fd, tmp = tempfile.mkstemp(prefix="orch-gate-index-", dir=where)
         os.close(fd)
         src = os.path.join(path, idx)
         if os.path.exists(src):

@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import re
 import string
+import tempfile
 import tomllib
 import unicodedata
 from collections.abc import Callable
@@ -16,7 +17,7 @@ from importlib import resources
 from pathlib import Path
 
 from . import secrets
-from .util import log
+from .util import RUN_DIR_RE, log
 
 CONFIG_NAME = "orch.toml"
 DEFAULT_GATE_SHELL: list[str] = ["bash", "-lc"]
@@ -174,6 +175,42 @@ def _check_test_budget(repos: dict) -> None:
                 )
 
 
+def _check_temp_root(cfg: Config) -> None:
+    """`temp_root` must not hold anything but orch's run dirs (ADR-0042 Decision 3).
+
+    orch sweeps it at startup, so it must not equal or contain the workspace root, the system
+    repo, the worktree, snapshot or data directory, a repo, or the system temp dir. A system
+    temp dir inside one of its run dirs is a run's own TMPDIR and allowed.
+    """
+    if cfg.tmp_root is None:
+        return
+    tmp = Path(os.path.realpath(cfg.tmp_root))
+    others = {
+        "[workspace] root": cfg.root,
+        "the system repo": cfg.home,
+        "[workspace] worktree_root": cfg.wt_root,
+        "[workspace] snapshot_root": cfg.snap,
+        "[workspace] data_dir": cfg.data,
+        "the system temp dir": Path(tempfile.gettempdir()),
+    }
+    for db, repo in cfg.repos.items():
+        if isinstance(repo, dict) and isinstance(repo.get("path"), str):
+            others[f"repo {db}"] = cfg.root / repo["path"]
+    for name, other in others.items():
+        real = Path(os.path.realpath(other))
+        if not real.is_relative_to(tmp):
+            continue
+        rel = real.relative_to(tmp).parts
+        if name == "the system temp dir" and rel and RUN_DIR_RE.fullmatch(rel[0]):
+            # A gate's or agent's own TMPDIR (<run dir>/tmp): an orch command started inside a
+            # run, such as `orch-agent ask`, loads the same configuration there.
+            continue
+        raise ConfigError(
+            f"orch.toml: [workspace] temp_root {cfg.tmp_root} must not be or contain {name}; "
+            "orch removes its entries at startup. Use a directory of its own."
+        )
+
+
 def _check_workspace_structure(system: str, repos: dict) -> None:
     """A repo-level system repo means single-repo mode: no other repo allowed (ADR-0014)."""
     entry = repos.get(system)
@@ -192,6 +229,7 @@ class Config:
 
     loaded = False
     keyring_service = secrets.DEFAULT_SERVICE
+    tmp_root: Path | None = None  # set by load(); None: per-run dirs go to the system temp dir
 
     def load(self, path: Path) -> Config:
         path = Path(path).resolve()
@@ -235,7 +273,15 @@ class Config:
         self.root = (self.home / ws.get("root", "..")).resolve()
         self.wt_root = self.root / ws.get("worktree_root", ".orch-worktrees")
         self.snap = self.root / ws.get("snapshot_root", ".orch-snapshot")
+        # Per-run temp dirs of gates and agents, outside every worktree (ADR-0042).
+        temp_root = ws.get("temp_root", ".orch-tmp")
+        if not isinstance(temp_root, str) or not temp_root.strip():
+            raise ConfigError(
+                f"orch.toml: [workspace] temp_root must be a non-empty string, got {temp_root!r}"
+            )
+        self.tmp_root = self.root / temp_root
         self.data = self.home / ws.get("data_dir", ".orchestra")
+        _check_temp_root(self)
         self.qdir = self.data / "questions"
         self.logs = self.data / "logs"
         self.pending = self.data / "decisions"

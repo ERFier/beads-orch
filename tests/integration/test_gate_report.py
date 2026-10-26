@@ -116,7 +116,10 @@ def test_report_dir_is_outside_the_worktree_and_removed(env):
     merge_gate(repo, f'echo "$ORCH_GATE_REPORT" > {out}')
     d = out.read_text().strip()
     assert d and not d.startswith(str(repo)) and "orch-gate-report-" in d
-    assert not os.path.exists(d)
+    # ADR-0042: inside the gate's per-run dir under temp_root, removed with it.
+    run_dir = os.path.dirname(d)
+    assert os.path.dirname(run_dir) == str(gitops.run_root())
+    assert not os.path.exists(run_dir)
 
 
 def test_release_gate_journals_tests(env):

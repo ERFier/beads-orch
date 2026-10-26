@@ -81,6 +81,26 @@ def _quiet_git_environ(env: dict[str, str]) -> dict[str, str]:
 # Every git call of the suite and every orch process it starts inherits this environment.
 os.environ.update(_quiet_git_environ(dict(os.environ)))
 
+# The fake agent's session store (tests/fakes/agent); set per session by `_fake_session_store`.
+FAKE_SESSIONS = "ORCH_TEST_FAKE_SESSIONS"
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _fake_session_store(tmp_path_factory):
+    """Keep the fake agent's sessions in this session's basetemp, never in the system temp dir.
+
+    Every orch process and fake agent the suite starts inherits the variable; pytest removes
+    the basetemp with its old runs (beads-orch-12f6).
+    """
+    old = os.environ.get(FAKE_SESSIONS)
+    store = tmp_path_factory.mktemp("fake-sessions")
+    os.environ[FAKE_SESSIONS] = str(store)
+    yield store
+    if old is None:
+        os.environ.pop(FAKE_SESSIONS, None)
+    else:
+        os.environ[FAKE_SESSIONS] = old
+
 
 def _manifest_binary_hashes(manifest: Path) -> dict[str, str] | None:
     """Return {relpath: sha256} from the 'binary <relpath> <sha256>' lines of SOURCE.sha256, or None if the manifest is unreadable."""

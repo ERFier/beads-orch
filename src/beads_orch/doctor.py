@@ -36,7 +36,7 @@ from .config import (
     tool_strategy,
 )
 from .hooks import BUILTIN_STEP_KINDS, STRATEGIES
-from .util import child_env, direct_url_editable, git, own_group, program_path, sh
+from .util import child_env, direct_url_editable, git, own_group, program_path, sh, temp_usage
 
 STATUSES = ("ok", "warn", "fail")
 SCOPES = ("host", "repo", "tool")
@@ -854,6 +854,28 @@ def _roots(ctx: Context) -> list[Result]:
     return results
 
 
+def _temp(ctx: Context) -> list[Result]:
+    """Writability of `[workspace] temp_root` and what it holds; read-only (ADR-0042)."""
+    root = getattr(_cfg(ctx), "tmp_root", None)
+    if not isinstance(root, Path):
+        return []
+    if not _writable(root):
+        return [
+            Result(
+                "fail",
+                f"temp root {root} is not writable",
+                "fix the permissions or set [workspace] temp_root",
+            )
+        ]
+    entries, size, complete = temp_usage(root)
+    more = "" if complete else " or more"
+    mib = size / (1024 * 1024)
+    text = f"temp root {root}: {entries} entries, {mib:.1f} MiB{more}"
+    if entries:
+        text += " (in use by a running orch, else removed at the next `orch run` start)"
+    return [Result("ok", text)]
+
+
 def _repo(ctx: Context) -> list[Result]:
     db = _item(ctx)
     path = repo_path(db)
@@ -1102,6 +1124,12 @@ _BUILTINS: tuple[Check, ...] = (
     ),
     Check("gate-shell", "host", _gate_shell, doc="The gate shell exists and keeps its cwd."),
     Check("roots", "host", _roots, doc="The worktree and snapshot roots are writable."),
+    Check(
+        "temp",
+        "host",
+        _temp,
+        doc="The per-run temp root is writable; its entries and size (ADR-0042).",
+    ),
     Check(
         "secrets",
         "host",
