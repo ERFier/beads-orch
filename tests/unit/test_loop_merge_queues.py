@@ -1,0 +1,103 @@
+"""The loop's merge pass in one queue per (repo, target); the cleanup is saved first."""
+
+from __future__ import annotations
+
+import copy
+import signal
+from datetime import UTC, datetime
+
+import pytest
+
+from beads_orch import approval, loop, pipeline
+from beads_orch import preflight as pf
+from beads_orch.config import C
+
+TIP = "a" * 40
+
+
+def test_req264_merge_queues_per_target(monkeypatch):
+    rows = [
+        {"id": "t-1", "labels": ["ready-to-merge"]},
+        {"id": "t-2", "labels": ["ready-to-merge"]},
+        {"id": "t-3", "labels": ["ready-to-merge"]},
+    ]
+    targets = {"t-1": "feat/x", "t-2": "main", "t-3": "feat/x"}
+    monkeypatch.setattr(loop, "all_dbs", lambda: ["a"])
+    monkeypatch.setattr(loop, "open_issues", lambda db: rows)
+    monkeypatch.setattr(loop, "ticket_base", lambda db, x, s: targets[x["id"]])
+    queues = loop._merge_queues({"approvals": {}})
+    assert [(db, t, [x["id"] for x in r]) for db, t, r in queues] == [
+        ("a", "feat/x", ["t-1", "t-3"]),
+        ("a", "main", ["t-2"]),
+    ]
+
+
+@pytest.fixture
+def world(monkeypatch, tmp_path):
+    st: dict = {"tickets": {}}
+    saved: list[dict] = []
+    logs: list[str] = []
+    rows = [{"id": "a-1", "status": "open", "labels": ["ready-to-merge"], "issue_type": "task"}]
+    monkeypatch.setattr(C, "data", tmp_path, raising=False)
+    monkeypatch.setattr(C, "reload_if_changed", lambda: None, raising=False)
+    monkeypatch.setattr(C, "pipelines", {}, raising=False)
+    monkeypatch.setattr(C, "raw", {}, raising=False)
+    monkeypatch.setattr(C, "roles", {}, raising=False)
+    monkeypatch.setattr(loop, "log", logs.append)
+    monkeypatch.setattr(pf, "check", lambda c: None)
+    monkeypatch.setattr(loop.secrets, "unresolved", lambda raw, service: [])
+    monkeypatch.setattr(loop, "write_agent_wrapper", lambda p: None)
+    monkeypatch.setattr(loop, "load_plugins", lambda: None)
+    monkeypatch.setattr(loop, "ensure_excludes", lambda: None)
+    monkeypatch.setattr(loop, "_orphaned_in_progress", lambda skip_tid=None: [])
+    monkeypatch.setattr(loop, "load_state", lambda: st)
+    monkeypatch.setattr(loop, "save_state", lambda s: saved.append(copy.deepcopy(s)))
+    monkeypatch.setattr(loop, "_expire_pauses", lambda s, n: None)
+    monkeypatch.setattr(loop, "pause_entries", lambda s, n: {})
+    for name in ("sync_work_packages", "check_changes", "_prune_expedited"):
+        monkeypatch.setattr(loop, name, lambda *a, **k: None)
+    for name in ("_gate_debt", "_summarize_waiting", "_rank_triggers", "_log_dispatch_hold"):
+        monkeypatch.setattr(loop, name, lambda *a, **k: None)
+    monkeypatch.setattr(loop.specs, "sync_specs", lambda s: None)
+    monkeypatch.setattr(loop, "read_ready", lambda: {})
+    monkeypatch.setattr(loop, "notify_human_tasks", lambda *a: None)
+    monkeypatch.setattr(loop, "next_ticket", lambda *a, **k: (None, None, None))
+    monkeypatch.setattr(loop.pipeline, "tick", lambda *a, **k: None)
+    monkeypatch.setattr(loop.pipeline, "note_start", lambda s: None)
+    monkeypatch.setattr(loop, "open_issues", lambda db: [dict(r) for r in rows])
+    monkeypatch.setattr(loop, "has_label", lambda db, x, lab: lab in x["labels"])
+    monkeypatch.setattr(loop, "all_dbs", lambda: ["a"])
+    monkeypatch.setattr(loop, "ticket_base", lambda db, x, s: "main")
+    monkeypatch.setattr(loop, "base_of", lambda db: "main")
+    monkeypatch.setattr(approval, "mode", lambda db: True)
+    monkeypatch.setattr(approval, "forced", lambda s, db, tid: False)
+
+    def boom(*a, **k):
+        raise AssertionError("must not merge")
+
+    monkeypatch.setattr(loop, "do_merge", boom)
+    old = signal.getsignal(signal.SIGINT)
+    yield st, saved, logs
+    signal.signal(signal.SIGINT, old)
+
+
+def test_approval_cleanup_saved_before_merges(world):
+    st, saved, logs = world
+    st["approvals"] = {"a:b-1": {"by": "me", "at": "2026-10-26T10:00:00Z", "tip": TIP}}
+    loop.run(once=True)
+    assert any("a:b-1" not in s["approvals"] for s in saved)
+    assert "a:b-1" not in st["approvals"]
+    assert logs.count("b-1: approval removed, no longer ready to merge") == 1
+
+
+def test_tick_repo_never_raises(monkeypatch):
+    logs: list[str] = []
+
+    def boom(*a, **k):
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(pipeline, "_tick_repo", boom)
+    monkeypatch.setattr(pipeline, "log", logs.append)
+    now = datetime.now(UTC)
+    assert pipeline.tick_repo({}, "sys", now, started_at=now, halt=lambda: None) is None
+    assert logs == ["pipeline sys: tick failed: RuntimeError"]
