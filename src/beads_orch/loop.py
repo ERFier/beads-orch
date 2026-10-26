@@ -63,12 +63,16 @@ from .hooks import KINDS, emit, load_plugins
 from .kinds import NO_CHANGE_REASON, choose_tool, notify_deferred
 from .notify import notify
 from .state import (
+    add_run,
     approval_of,
     clean_reason,
+    current_job,
     dispatch_pause,
     load_state,
     pause_entries,
     q_all,
+    remove_run,
+    runs,
     save_state,
     valid_approval,
 )
@@ -104,6 +108,7 @@ def _pid_alive(pid: int) -> bool:
 
 def _orphaned_in_progress(skip_tid=None, open_by_db=None):
     """Return (db, tid) pairs for in_progress tickets with a role: label and no hold label."""
+    skip = {skip_tid} if isinstance(skip_tid, str) else set(skip_tid or ())
     result = []
     for db in all_dbs():
         rows = open_by_db[db] if open_by_db and db in open_by_db else open_issues(db)
@@ -115,7 +120,7 @@ def _orphaned_in_progress(skip_tid=None, open_by_db=None):
                 continue
             if HOLD_LABELS & i_labels:
                 continue
-            if i["id"] == skip_tid:
+            if i["id"] in skip:
                 continue
             result.append((db, i["id"]))
     return result
@@ -950,25 +955,31 @@ def run(once=False, max_tickets=None):
 
         # Startup: recover a ticket left by a dead run; list other possibly-orphaned tickets.
         s = load_state()
-        running = s.get("running")
-        marker_tid = running.get("tid") if isinstance(running, dict) else None
-        if isinstance(running, dict):
-            # We hold the lock and only the lock holder writes the marker, so it is stale.
+        recovered: set[str] = set()
+        stale = list(runs(s).items())
+        old = s.get("running")
+        if isinstance(old, dict):
+            stale.append(("running", old))
+        for stale_id, entry in stale:
+            # We hold the lock and only the lock holder writes entries, so they are stale.
             # The PID is kept for diagnosis only: PIDs are reused, so it proves nothing.
-            rdb = running.get("db")
-            if marker_tid and rdb:
-                mi = issue(rdb, marker_tid)
+            rdb, rtid = entry.get("db"), entry.get("tid")
+            if rtid and rdb:
+                recovered.add(rtid)
+                mi = issue(rdb, rtid)
                 if mi.get("status") != "closed" and not (HOLD_LABELS & set(labels(mi))):
-                    set_status(rdb, marker_tid, "open")
-                    pid = running.get("pid")
-                    log(f"recovered interrupted run: {marker_tid} (marker pid {pid})")
+                    set_status(rdb, rtid, "open")
+                    log(f"recovered interrupted run: {rtid}")
+            remove_run(s, stale_id)
+        if stale:
             s.pop("running", None)
             save_state(s)
-        for odb, otid in _orphaned_in_progress(skip_tid=marker_tid):
+        for odb, otid in _orphaned_in_progress(skip_tid=recovered):
             log(f"possibly orphaned in_progress: {otid} ({odb})")
 
         pipeline.note_start(s)
         done = 0
+        job_counter = 0
         # Tickets whose last run in this pass changed nothing (see docs/architecture.md, loop).
         stalled: set[tuple[str, str]] = set()
         pending: tuple[str, str, str] | None = None  # the last dispatch, judged on the next read
@@ -1042,6 +1053,7 @@ def run(once=False, max_tickets=None):
                 continue
             if stop_requested[0]:
                 break
+            job_id: str | None = None
             rc = C.roles[role]
             proc = KINDS.get(rc.get("kind", ""))
             _current_tid[0] = i["id"]
@@ -1053,13 +1065,22 @@ def run(once=False, max_tickets=None):
             try:
                 # Inside the try so a second interrupt right after the marker is written still
                 # restores the ticket and exits 130.
-                s["running"] = {
-                    "db": db,
-                    "tid": i["id"],
-                    "pid": os.getpid(),
-                    "started": time.strftime("%Y-%m-%dT%H:%M:%S"),
-                }
+                job_counter += 1
+                job_id = f"{os.getpid()}-{job_counter}"
+                add_run(
+                    s,
+                    job_id,
+                    {
+                        "kind": "ticket",
+                        "db": db,
+                        "tid": i["id"],
+                        "pid": os.getpid(),
+                        "started": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                        "merging": None,
+                    },
+                )
                 save_state(s)
+                current_job.set(job_id)
                 if not proc:
                     needs_human(db, i["id"], f"no processor for kind {rc.get('kind')!r}")
                 else:
@@ -1078,7 +1099,9 @@ def run(once=False, max_tickets=None):
                 needs_human(db, i["id"], "dispatcher error, see log")
             finally:
                 _current_tid[0] = None
-                s.pop("running", None)
+                current_job.set(None)
+                if job_id is not None:
+                    remove_run(s, job_id)
                 save_state(s)
             done += 1
             if stop_requested[0]:

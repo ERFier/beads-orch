@@ -1,4 +1,4 @@
-"""The running marker names the ticket being merged (ADR-0021 Decision 6)."""
+"""The job's runs entry names the ticket being merged (ADR-0021 Decision 6)."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import copy
 
 import pytest
 
-from beads_orch import kinds
+from beads_orch import kinds, state
 
 SENTINEL = object()
 
@@ -16,7 +16,7 @@ def calls(monkeypatch):
     seen = {"saves": 0, "during": None}
 
     def merge(db, impl, s):
-        seen["during"] = copy.deepcopy(s.get("running"))
+        seen["during"] = copy.deepcopy(s.get("runs", {}).get("j-1"))
         return SENTINEL
 
     monkeypatch.setattr(kinds, "merge_or_hold", merge)
@@ -24,8 +24,18 @@ def calls(monkeypatch):
     return seen
 
 
+ENTRY = {"kind": "ticket", "db": "d", "tid": "r", "pid": 1, "started": "x", "merging": None}
+
+
+@pytest.fixture(autouse=True)
+def job():
+    token = state.current_job.set("j-1")
+    yield
+    state.current_job.reset(token)
+
+
 def _state():
-    return {"running": {"db": "d", "tid": "r", "pid": 1, "started": "x"}}
+    return {"runs": {"j-1": dict(ENTRY)}}
 
 
 def test_marker_set_during_merge_and_cleared(calls):
@@ -33,7 +43,7 @@ def test_marker_set_during_merge_and_cleared(calls):
     assert kinds._merge_with_marker("d", {"id": "t"}, s) is SENTINEL
     assert calls["during"]["step"] == "merge"
     assert calls["during"]["merging"] == "t"
-    assert s["running"] == {"db": "d", "tid": "r", "pid": 1, "started": "x"}
+    assert s["runs"]["j-1"] == ENTRY
     assert calls["saves"] == 2
 
 
@@ -45,8 +55,7 @@ def test_marker_cleared_when_merge_raises(calls, monkeypatch):
     s = _state()
     with pytest.raises(RuntimeError):
         kinds._merge_with_marker("d", {"id": "t"}, s)
-    assert "step" not in s["running"]
-    assert "merging" not in s["running"]
+    assert s["runs"]["j-1"] == ENTRY
     assert calls["saves"] == 2
 
 
