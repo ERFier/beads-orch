@@ -521,20 +521,15 @@ else:
 """
 
 
-def test_req245_planner_creates_its_own_epic(workspace, tmp_path):
+def test_req245_outside_tickets_closed_next_attempt(workspace, tmp_path):
     ws = workspace()
     tid, _ = _plan(ws, tmp_path, _outside_body(tmp_path / "marker"))
     findings = _sent_back(ws, tid)
+    # Covers "Planner creates its own epic" and "Outside tickets closed on the next attempt".
     outside = (tmp_path / "marker").read_text(encoding="utf-8")
     change = tid.split(".")[0]
     assert f"These tickets are not below the change ticket {change}: {outside}" in findings
     assert f"--parent {change}" in findings
-
-
-def test_req245_outside_tickets_closed_next_attempt(workspace, tmp_path):
-    ws = workspace()
-    tid, _ = _plan(ws, tmp_path, _outside_body(tmp_path / "marker"))
-    _sent_back(ws, tid)
     out = ws.orch("run", "--max", "1")
     assert "Traceback" not in out
     st, _ = plan_state(ws, tid)
