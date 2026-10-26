@@ -10,7 +10,8 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from beads_orch import schedule
+from beads_orch import cli, schedule
+from beads_orch.config import C
 
 REPO = "csaf-toolkit"
 BAD = re.compile(r"[\x00-\x09\x0b-\x1f\x7f]")
@@ -389,13 +390,20 @@ def _machine(monkeypatch, tmp_path, text):
     return path
 
 
-def test_req262_status_inside_a_window(ws, monkeypatch, tmp_path):
+def test_req262_status_inside_a_window(ws, monkeypatch, tmp_path, capsys):
     from zoneinfo import ZoneInfo
 
     _machine(monkeypatch, tmp_path, _OFFICE)
     monday = datetime(2026, 10, 26, 10, 0, tzinfo=ZoneInfo("Europe/Berlin"))
     monkeypatch.setattr(schedule, "now", lambda: monday)
-    out = _status(ws)
+    # in this process: the injected clock does not reach a spawned `orch status`
+    saved = dict(C.__dict__)
+    try:
+        cli.main(["--config", str(ws.sys / "orch.toml"), "status"])
+    finally:
+        C.__dict__.clear()
+        C.__dict__.update(saved)
+    out = capsys.readouterr().out
     assert "Schedule (" in out and "Europe/Berlin" in out
     assert "now: office (profile office: hold merges, pipeline" in out
     assert "next: Mon 18:00" in out
