@@ -20,7 +20,7 @@ from pathlib import Path, PurePosixPath
 from string import Template
 from typing import NamedTuple
 
-from . import gitops, openspec, speckit
+from . import gitops, openspec, pool, speckit
 from .beads import (
     all_issues,
     bd_close,
@@ -86,8 +86,8 @@ def spec_ref(i, db) -> Ref | None:
         return None
 
 
-def snapshot_dir(ref: Ref) -> Path:
-    return C.snap / ref.repo / ref.path
+def snapshot_dir(ref: Ref, root: Path | None = None) -> Path:
+    return (C.snap if root is None else root) / ref.repo / ref.path
 
 
 def format_of_folder(folder: Path) -> str | None:
@@ -162,8 +162,8 @@ def changed_since(ref: Ref, rec) -> str:
     ).stdout
 
 
-def delta(ref: Ref, rec):
-    now = tasks_of(snapshot_dir(ref))
+def delta(ref: Ref, rec, root: Path | None = None):
+    now = tasks_of(snapshot_dir(ref, root))
     before = rec.get("tasks", {})
     added = [t for t in now if t not in before]
     removed = [t for t in before if t not in now]
@@ -171,8 +171,8 @@ def delta(ref: Ref, rec):
     return added, changed, removed
 
 
-def _delta_section(ref: Ref, rec) -> str:
-    added, changed, removed = delta(ref, rec)
+def _delta_section(ref: Ref, rec, root: Path | None = None) -> str:
+    added, changed, removed = delta(ref, rec, root)
     rows = []
     for tid, tasks in sorted(recorded_tasks(rec, known_ids(ref, rec)).items()):
         i = issue(ref.repo, tid)
@@ -193,20 +193,20 @@ def _delta_section(ref: Ref, rec) -> str:
     )
 
 
-def prompt_section(ref: Ref, s, db) -> str:
+def prompt_section(ref: Ref, s, db, root: Path | None = None) -> str:
     """The format's input section; plus the delta if `db` owns the folder and planned it before.
 
     A repo architect refining a work package from another repo's folder never gets the delta:
     the owner's planner already planned that delta into work packages.
     """
-    folder = snapshot_dir(ref)
+    folder = snapshot_dir(ref, root)
     fmt = format_of_folder(folder)
     if not fmt:
         return f"\n## Spec input\n\nThe folder `{folder}` is missing or of an unknown format.\n"
     text = FORMATS[fmt].prompt_section(ref, folder)
     rec = record(s, ref) if ref.repo == db else None
     if rec:
-        text += "\n" + _delta_section(ref, rec)
+        text += "\n" + _delta_section(ref, rec, root)
     return text
 
 
@@ -491,6 +491,8 @@ def sync_specs(s):
     ticket once; when that is closed too, close the epic. A folder with an epic additionally
     waits while the epic has an open descendant other than its archive ticket.
     """
+    if pool.slot0_leased():  # the folder reads use slot 0; they run at the next pass (REQ-269)
+        return
     cache: dict[str, list[dict]] = {}
     for k, rec in (s.get("specs") or {}).items():
         if rec.get("done") or rec.get("open_plan") or not rec.get("tickets"):
