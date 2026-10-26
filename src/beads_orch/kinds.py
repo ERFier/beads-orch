@@ -18,8 +18,10 @@ from .agents import InstallChanged, render, result_path, run_agent, ticket_conte
 from .beads import (
     bd_close,
     bd_create,
+    blocks_ids,
     change_value_ok,
     comment_add,
+    create_child,
     dep_add,
     depends_transitively,
     issue,
@@ -69,6 +71,7 @@ from .state import (
     clean_reason,
     pause_entries,
     q_by_ticket,
+    q_display,
     q_format,
     q_open_for,
     q_save,
@@ -110,6 +113,27 @@ def _replan_role(rc: dict) -> str | None:
     return None
 
 
+def complete_ask(q: dict, blocked: dict | None = None) -> None:
+    """Finish what a cut-off `orch ask` left undone: the block link and the system mirror.
+
+    Idempotent; every step checks first, so a replay or a later pass can call it freely.
+    """
+    db = q["db"]
+    blocked = blocked or issue(db, q["blocks"])
+    if q["id"] not in blocks_ids(blocked):
+        dep_add(db, q["blocks"], q["id"])
+    if q.get("asked_for") == "system" and db != C.system and not q.get("mirror"):
+        mid = bd_create(
+            C.system,
+            f"Question from {db}: {q['question'][:50]}",
+            q_format({**q, "id": "new"}),
+            ["question", "role:answer-system"],
+            blocked.get("priority", 2),
+        )
+        q["mirror"] = {"db": C.system, "id": mid}
+        q_save(q)
+
+
 def notify_deferred(qs: Iterable[dict]) -> None:
     """Release each deferred, unanswered question: triage it, else notify the human once."""
     for q in qs:
@@ -117,7 +141,7 @@ def notify_deferred(qs: Iterable[dict]) -> None:
             if q.get("triage_role") and q.get("answerer") == "human":
                 triage_question(q, q["triage_role"])
                 continue
-            notify(q_format(q), "New question for you")
+            notify(q_display(q), "New question for you")
             q["notify_deferred"] = False
             q_save(q)
 
@@ -256,6 +280,8 @@ def _select_tool(s, db, tid, role, rc, *, avoid_family: str | None = None):
 
 
 NETWORK_STEPS = (1, 2, 5, 15)  # minutes
+# The close reason of a ticket whose branch has the base's tree; the gate-debt check reads it.
+NO_CHANGE_REASON = "no change: already on "
 
 
 def handle_unavailable(db, tid, rc, s, meta, *, has_result=False):
@@ -373,7 +399,9 @@ def process_work(db, i, role, rc, s):
         set_status(db, tid, "open")
         return
 
-    if q_open_for(db, tid):
+    if waiting := q_open_for(db, tid):
+        for q in waiting:
+            complete_ask(q)
         set_status(db, tid, "open")
         log(f"{tid}: waiting for an answer")
         return
@@ -388,19 +416,21 @@ def process_work(db, i, role, rc, s):
     res = res or {}
     if res.get("status") == "defect":  # the tester found a bug in production code
         commit_all(path, commit_subject(db, path, i, st), commit_body(tid, res, meta["tool"]))
-        fix = bd_create(
+        fix, below = create_child(
             db,
             f"Fix defect found by {tid}"[:72],
             "The tester found defects. Make the new tests pass without weakening them."
             "\n\n"
             + "\n".join(f"- {d}" for d in res.get("defects", []))
             + f"\n\nTests are on branch {branch}.",
-            ["role:impl-complex"],
+            ["role:impl-complex", *_change_labels(i)],
             i.get("priority", 2),
-            root_of(tid),
+            tid,
             "bug",
+            root_of(tid),
         )
-        dep_add(db, tid, fix)
+        if not below:
+            dep_add(db, tid, fix)
         st["had_defect"] = True
         set_status(db, tid, "open")
         log(f"{tid}: defects reported → {fix}")
@@ -487,7 +517,7 @@ def process_work(db, i, role, rc, s):
     if rc.get("run_tests", True):
         tree = _head(path, "HEAD^{tree}")
         if tree and tree == _head(path, f"refs/heads/{base}^{{tree}}"):
-            reason = f"no change: already on {base}"
+            reason = f"{NO_CHANGE_REASON}{base}"
             if summary := clean_reason(res.get("summary")):
                 reason += f" — {summary}"
             bd_close(db, tid, reason)
@@ -502,13 +532,15 @@ def process_work(db, i, role, rc, s):
     if review_role and "security-sensitive" in labels(i):
         review_role = C.general.get("security_review_role", "security-review")
     if review_role:
-        rid = bd_create(
+        rid, _ = create_child(
             db,
             f"Review {i.get('title', '')}"[:72],
             f"Review of {tid} on branch {branch}.\n\nImplementer ({role}): "
             f"{res.get('summary', '-')}",
-            [f"role:{review_role}", "review"],
+            [f"role:{review_role}", "review", *_change_labels(i)],
             i.get("priority", 2),
+            tid,
+            "task",
             root_of(tid),
         )
         s["reviews"][key(db, rid)] = tid
@@ -518,6 +550,11 @@ def process_work(db, i, role, rc, s):
         log(f"{tid}: done, review {rid} ({review_role})")
     else:
         merge_or_hold(db, i, s)
+
+
+def _change_labels(i) -> list[str]:
+    v = label_value(i, "change:")
+    return [f"change:{v}"] if v is not None and change_value_ok(v) else []
 
 
 def _plan_mitigations(db, i, res):
@@ -801,7 +838,13 @@ def _file_new_threats(db, rid, tid, impl, res):
 def process_answer(db, i, role, rc, s):
     q = q_by_ticket(db, i["id"])
     if not q:
-        return needs_human(db, i["id"], "question file missing")
+        return needs_human(
+            db,
+            i["id"],
+            "question file missing (the ask was cut off before it was recorded); "
+            "read the question in this ticket, answer it in the ticket it blocks "
+            "and close this one",
+        )
     tool = _select_tool(s, db, i["id"], role, rc)
     if tool is None:
         return
@@ -827,7 +870,7 @@ def process_answer(db, i, role, rc, s):
             why = one_line(q["opus_note"] or "answer run failed", 200)
             log(f"{q['id']}: triage escalated to the human: {why}")
         set_status(db, i["id"], "open")
-        notify(q_format(q), "New question for you")
+        notify(q_display(q), "New question for you")
         return
     opt, ans = res.get("option"), res.get("answer", "")
     by = "system architect" if is_system_level(db) else "architect"
@@ -947,7 +990,9 @@ def _process_meta(db, i, role, rc, s, kind_name):
     if handle_unavailable(db, tid, rc, s, meta, has_result=res is not None):
         return
 
-    if q_open_for(db, tid):
+    if waiting := q_open_for(db, tid):
+        for q in waiting:
+            complete_ask(q)
         set_status(db, tid, "open")
         log(f"{tid}: {kind_name} waiting for an answer")
         return
@@ -1107,6 +1152,15 @@ def _spec_gap(db, i, role, rc, s, res, gap, created):
             "These Spec tasks: lines are invalid (a line holds task ids of tasks.md separated by "
             f"commas, or none (reason); an epic gets no line): {lines}."
         )
+    if gap.outside:
+        ids = ", ".join(gap.outside[:20])
+        if len(gap.outside) > 20:
+            ids += f", … and {len(gap.outside) - 20} more"
+        change = gap.change
+        parts.append(
+            f"These tickets are not below the change ticket {change}: {ids}. Create every "
+            f"ticket with --parent {change}, and close the ones outside with bd close."
+        )
     parts.append(
         f"Tickets you already created (do not create them again): {', '.join(created) or 'none'}. "
         "Report all task IDs again in the result, including those covered before."
@@ -1120,10 +1174,17 @@ def _spec_gap(db, i, role, rc, s, res, gap, created):
             f"{tid}: plan has invalid Spec tasks lines on {', '.join(b[0] for b in gap.bad)} "
             f"(attempt {st['attempts']})"
         )
+    if gap.outside:
+        log(
+            f"{tid}: plan keeps tickets outside the change ticket {gap.change}: "
+            f"{', '.join(gap.outside[:20])} (attempt {st['attempts']})"
+        )
     why = (
         f"plan keeps missing spec tasks {what}"
         if gap.missing
         else f"plan keeps invalid Spec tasks lines on {', '.join(b[0] for b in gap.bad)}"
+        if gap.bad
+        else f"plan keeps tickets outside the change ticket {gap.change}"
     )
     if st["attempts"] >= C.general.get("max_attempts", 2):
         set_status(db, tid, "open")

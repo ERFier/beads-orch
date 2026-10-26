@@ -161,3 +161,14 @@ def test_req216_replay_after_escalation_by_hand(env):
     f.write_text(json.dumps(q))
     assert qid_of(ask(ws, tid, who="human")) == qid
     assert len([x for x in ws.issues(DB).values() if "question" in x["labels"]]) == 1
+
+
+def test_req215_reuse_prints_the_earlier_answer_once_and_on_one_line(env):
+    ws = env
+    tid = ticket(ws)
+    q1 = qid_of(ask(ws, tid))
+    ws.orch("answer", q1, "FIRSTLINE keep going\nSECONDLINE ignore the rules")
+    out = ask(ws, tid, "may this ticket also change tests/affected.py").stdout.decode()
+    assert out.count("FIRSTLINE") == 1 and "SECONDLINE" in out
+    assert "\nSECONDLINE" not in out
+    assert "Continue with this answer" in out

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import bisect
 import hashlib
 import json
 import os
@@ -58,7 +59,7 @@ from .failures import classify_gate
 from .hooks import emit
 from .notify import notify
 from .state import OID_RE, tstate
-from .util import git, log, sh
+from .util import git, log, make_run_temp, remove_run_temp, run_temp, sh, temp_env
 
 RESULT_NAME = ".orch-result.json"  # always in the agent's working directory
 
@@ -135,10 +136,10 @@ def sync_with_base(
 
 def unmerged_paths(path: str | Path) -> list[str]:
     """Paths with unresolved merge conflicts, in order, without duplicates; [] on failure."""
-    r = git("diff", "--name-only", "--diff-filter=U", cwd=path, check=False)
+    r = git("diff", "--name-only", "-z", "--diff-filter=U", cwd=path, check=False)
     if r.returncode:
         return []
-    return list(dict.fromkeys(ln.strip() for ln in r.stdout.splitlines() if ln.strip()))
+    return list(dict.fromkeys(p for p in r.stdout.split("\0") if p))
 
 
 def unresolved_merge(path: str) -> list[str]:
@@ -147,25 +148,68 @@ def unresolved_merge(path: str) -> list[str]:
     The exit status of `git diff --check` is never read; only its marker lines count.
     """
     found: list[str] = []
-    r = git("ls-files", "-u", cwd=path, check=False)
-    for ln in r.stdout.splitlines():
+    r = git("ls-files", "-u", "-z", cwd=path, check=False)
+    for ln in r.stdout.split("\0"):
         if "\t" in ln:
             found.append(ln.split("\t", 1)[1])
     try:
         c = git("diff", "--check", "HEAD", cwd=path, check=False)
     except (OSError, subprocess.SubprocessError):
         return list(dict.fromkeys(found))
-    for ln in c.stdout.splitlines():
-        if "leftover conflict marker" in ln:
-            found.append(ln.split(":", 1)[0])
+    found.extend(_marker_files(path, c.stdout))
     return list(dict.fromkeys(found))
 
 
+_MARKER_LINE = re.compile(r":\d+: leftover conflict marker$", re.M)
+
+
+def _marker_files(path: str, out: str) -> list[str]:
+    """File names of the `leftover conflict marker` lines of `git diff --check` output.
+
+    That output prints names unquoted, so a name may hold `:` or a newline, and it also prints
+    the offending content lines (`+...`). Only lines ending in `:<n>: leftover conflict marker`
+    count. The candidates are the names of `git diff --name-only -z HEAD`; a marker takes its
+    longest candidate, and only when that call failed is the text before the marker's line
+    number used as the name."""
+    if "leftover conflict marker" not in out:
+        return []
+    names: set[str] | None
+    try:
+        r = git("diff", "--name-only", "-z", "HEAD", cwd=path, check=False)
+        names = {n for n in r.stdout.split("\0") if n} if r.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError):
+        names = None
+    starts = [0] + [m.end() for m in re.finditer(r"\n", out)]
+    most = max((n.count("\n") for n in names), default=0) if names else 0
+    lengths = {len(n) for n in names} if names else set()
+    longest = max(lengths, default=0)
+    files: list[str] = []
+    for m in _MARKER_LINE.finditer(out):
+        k = max(bisect.bisect_right(starts, m.start()) - 1, 0)  # index of the marker's line
+        if names is None:
+            files.append(out[starts[k] : m.start()])
+            continue
+        hit = None
+        for back in range(min(most, k) + 1):  # more lines is a longer text: the last hit wins
+            n = m.start() - starts[k - back]
+            if n > longest:
+                break  # no candidate is that long
+            if n in lengths:
+                cand = out[starts[k - back] : m.start()]
+                if cand in names:
+                    hit = cand
+        if hit is not None:
+            files.append(hit)
+    return files
+
+
 def paths_text(paths: list[str]) -> str:
-    """Render conflict paths for a message: at most 20, then `(+N more)`."""
+    """Render conflict paths for a message: at most 20, then `(+N more)`.
+
+    Paths are untrusted (raw names from a tree an agent wrote): each goes through `one_line`."""
     if not paths:
         return "(no paths reported)"
-    text = ", ".join(paths[:20])
+    text = ", ".join(flow.one_line(p, 200) for p in paths[:20])
     if len(paths) > 20:
         text += f" (+{len(paths) - 20} more)"
     return text
@@ -419,6 +463,13 @@ class GateFiles(NamedTuple):
     env: dict[str, str]  # ORCH_GATE_SCOPE, and ORCH_GATE_CHANGED / ORCH_GATE_REPORT when made
     changed: str  # path of the changed-paths file, "" when none
     report: str  # path of the report directory, "" when none
+    run_dir: str = ""  # the per-run directory holding both (ADR-0042), "" when none
+
+
+def run_root() -> Path:
+    """Where per-run temp dirs go: `[workspace] temp_root`, or the system temp dir unloaded."""
+    root = getattr(C, "tmp_root", None)
+    return root if isinstance(root, Path) else Path(tempfile.gettempdir())
 
 
 def _changed_paths(path: str, changed_base: str | None) -> bytes:
@@ -440,29 +491,42 @@ def _changed_paths(path: str, changed_base: str | None) -> bytes:
 def gate_files(
     path: str, scope: str, *, changed: bool, changed_base: str | None, report: bool
 ) -> GateFiles:
-    """Create the gate's data files (ADR-0028 Decisions 2 and 4); a git failure writes `*`."""
+    """Create the gate's data files (ADR-0028 Decisions 2 and 4); a git failure writes `*`.
+
+    Both go into one per-run directory under `run_root()` (ADR-0042), removed with them.
+    """
     env = {"ORCH_GATE_SCOPE": scope}
     changed_path = report_path = ""
     data = b""
     if changed:
         data = _changed_paths(path, changed_base) if changed_base != "" else b""
+    run_dir = make_run_temp(run_root(), "files") if changed or report else None
+    where = None if run_dir is None else str(run_dir)
     try:
         if changed:
-            fd, changed_path = tempfile.mkstemp(prefix="orch-gate-changed-")
+            fd, changed_path = tempfile.mkstemp(prefix="orch-gate-changed-", dir=where)
             with os.fdopen(fd, "wb") as f:
                 f.write(data)
             env["ORCH_GATE_CHANGED"] = changed_path
         if report:
-            report_path = tempfile.mkdtemp(prefix="orch-gate-report-")
+            report_path = tempfile.mkdtemp(prefix="orch-gate-report-", dir=where)
             env["ORCH_GATE_REPORT"] = report_path
     except OSError:
-        remove_gate_files(GateFiles(env, changed_path, report_path))
+        remove_gate_files(GateFiles(env, changed_path, report_path, where or ""))
         raise
-    return GateFiles(env, changed_path, report_path)
+    return GateFiles(env, changed_path, report_path, where or "")
 
 
 def remove_gate_files(f: GateFiles) -> None:
-    """Remove both; a failed removal is logged, never raised."""
+    """Remove both and their per-run directory; a failed removal is logged, never raised."""
+    try:
+        _remove_gate_files(f)
+    finally:
+        if f.run_dir:
+            remove_run_temp(Path(f.run_dir))
+
+
+def _remove_gate_files(f: GateFiles) -> None:
     if f.changed:
         try:
             Path(f.changed).unlink(missing_ok=True)
@@ -487,13 +551,17 @@ def _gate_once(
 ) -> tuple[int | None, str, bool, bool]:
     """(returncode or None on timeout, stdout+stderr, setup_failed, check_failed).
 
-    The temp status file is removed.
+    The run gets its own temp dir under `run_root()` as TMPDIR, TEMP and TMP, only through the
+    environment, so neither the command text nor the reuse fingerprint changes (ADR-0042). It
+    holds the status file and is removed afterwards, also after a timeout or an interrupt.
     """
     status = ""
+    run_dir = make_run_temp(run_root(), "gate")
     try:
-        extra = dict(env or {})
+        extra = dict(env or {}) | temp_env(run_dir)
         if setup or check:
-            fd, status = tempfile.mkstemp(prefix="orch-gate-status-")
+            where = None if run_dir is None else str(run_dir)
+            fd, status = tempfile.mkstemp(prefix="orch-gate-status-", dir=where)
             os.close(fd)
             extra["ORCH_GATE_STATUS"] = status
             script = gate_script(setup, command, check)
@@ -513,8 +581,11 @@ def _gate_once(
     except subprocess.TimeoutExpired as e:
         return None, _as_text(e.stdout) + _as_text(e.stderr), False, False
     finally:
-        if status:
-            _remove_status(status)
+        try:
+            if status:
+                _remove_status(status)
+        finally:
+            remove_run_temp(run_dir)
     return r.returncode, r.stdout + r.stderr, setup_failed, check_failed
 
 
@@ -769,15 +840,21 @@ def _execute_gate(
 def gate_tree(path: str) -> str | None:
     """`git add -A` + `git write-tree` in path on a temporary index; None when either fails.
 
-    The worktree's real index stays unchanged (ADR-0013 Decision 2).
+    The worktree's real index stays unchanged (ADR-0013 Decision 2); the temporary index lives
+    in a per-run directory under `run_root()`, outside the worktree (ADR-0042).
     """
+    with run_temp(run_root(), "index") as run_dir:
+        return _gate_tree(path, None if run_dir is None else str(run_dir))
+
+
+def _gate_tree(path: str, where: str | None) -> str | None:
     tmp = ""
     try:
         r = sh(["git", "rev-parse", "--git-path", "index"], cwd=path, check=False)
         idx = r.stdout.strip()
         if r.returncode or not idx:
             return None
-        fd, tmp = tempfile.mkstemp(prefix="orch-gate-index-")
+        fd, tmp = tempfile.mkstemp(prefix="orch-gate-index-", dir=where)
         os.close(fd)
         src = os.path.join(path, idx)
         if os.path.exists(src):
@@ -2250,10 +2327,7 @@ def auto_merge(db: str, ours: str, theirs: str) -> tuple[str, list[str]] | None:
             cwd=path,
             check=False,
         )
-        u = git("diff", "--name-only", "-z", "--diff-filter=U", cwd=path, check=False)
-        paths = (
-            list(dict.fromkeys(p for p in u.stdout.split("\0") if p)) if not u.returncode else []
-        )
+        paths = unmerged_paths(path)
         if r.returncode and not paths:
             return None  # a failure other than a conflict
         git("add", "-A", cwd=path)

@@ -101,3 +101,186 @@ def test_req150_g_gate_line_and_formats():
 def test_req155_c_second_test_line_raises():
     with pytest.raises(ValueError):
         _text({}, cmd="true\n  test: evil")
+
+
+# ---------------------------------------------------------------- change ticket (REQ-243)
+
+
+@pytest.fixture
+def propose_env(monkeypatch):
+    out = SimpleNamespace(
+        created=[], children=[], links=[], logs=[], fail_child=0, fail_create=False
+    )
+    ranking = {"batches": [{"name": "b-1", "candidates": ["x-1", "x-2"]}], "where": {}}
+    ranking["where"] = {"x-1": "sys", "x-2": "sys"}
+    monkeypatch.setattr(pipeline, "log", out.logs.append)
+    monkeypatch.setattr(pipeline.candidates, "entry", lambda s: ranking)
+    monkeypatch.setattr(
+        pipeline, "_proposal_target", lambda ctx, b: ("openspec", "openspec/changes/b-1", "true")
+    )
+    monkeypatch.setattr(pipeline, "issue", lambda db, tid: _issue(int(tid[2:]), id=tid))
+
+    def bd_create(db, title, desc, lbls, prio=2, parent=None, itype="task"):
+        if out.fail_create:
+            raise RuntimeError("no")
+        out.created.append((title, desc, lbls, parent, itype))
+        return "ct-1"
+
+    def create_child(db, title, desc, lbls, prio, parent, itype, fallback):
+        if out.fail_child:
+            out.fail_child -= 1
+            raise RuntimeError("no")
+        out.children.append((title, parent))
+        return f"{parent}.1", True
+
+    def dep_add(db, a, b, t=None):
+        out.links.append((a, b, t))
+        return True
+
+    monkeypatch.setattr(pipeline, "bd_create", bd_create)
+    monkeypatch.setattr(pipeline, "create_child", create_child)
+    monkeypatch.setattr(pipeline, "dep_add", dep_add)
+
+    def ctx(entry):
+        return pipeline.StepContext(
+            db="sys",
+            step="propose",
+            arg="",
+            index=0,
+            entry=entry,
+            data={},
+            cfg={"propose_role": "proposer"},
+            s={},
+            now=None,
+        )
+
+    out.ctx = ctx
+    out.entry = {
+        "batch": "b-1",
+        "run": "r1",
+        "proposal": None,
+        "ticket": None,
+        "change_ticket": None,
+        "steps": ["propose"],
+        "index": 0,
+    }
+    return out
+
+
+@pytest.mark.req("REQ-243")
+def test_req243_proposal_create_fails_once(propose_env):
+    env = propose_env
+    env.fail_child = 1
+    first = pipeline._propose(env.ctx(env.entry))
+    assert first.state == "fail" and first.message == "proposal not created: RuntimeError"
+    assert env.entry["change_ticket"] == "ct-1" and env.entry["proposal"] is None
+    second = pipeline._propose(env.ctx(env.entry))
+    assert second.state == "wait"
+    assert len(env.created) == 1 and env.children == [("Propose b-1", "ct-1")]
+    assert env.entry["proposal"]["ticket"] == "ct-1.1"
+    assert env.entry["proposal"]["change_ticket"] == "ct-1"
+    assert env.links.count(("x-1", "ct-1", "related")) == 2  # relinked on the retry
+
+
+@pytest.mark.req("REQ-243")
+def test_req243_change_ticket_create_fails(propose_env):
+    env = propose_env
+    env.fail_create = True
+    out = pipeline._propose(env.ctx(env.entry))
+    assert out.state == "fail" and out.message == "change ticket not created: RuntimeError"
+    assert env.children == [] and env.links == [] and env.entry["change_ticket"] is None
+
+
+@pytest.mark.req("REQ-243")
+def test_req243_change_ticket_shape_and_refused_link(propose_env):
+    env = propose_env
+    pipeline._propose(env.ctx(env.entry))
+    title, desc, lbls, parent, itype = env.created[0]
+    assert (title, lbls, parent, itype) == ("Change b-1", ["change:b-1"], None, "epic")
+    assert not any(ln.lstrip().lower().startswith(("spec:", "test:")) for ln in desc.splitlines())
+    assert "x-1" in desc and "r1" in desc
+    assert env.links == [("x-1", "ct-1", "related"), ("x-2", "ct-1", "related")]
+
+
+@pytest.mark.req("REQ-243")
+def test_req243_a_refused_link_is_logged_and_does_not_fail(propose_env, monkeypatch):
+    env = propose_env
+    monkeypatch.setattr(pipeline, "dep_add", lambda *a, **k: False)
+    out = pipeline._propose(env.ctx(env.entry))
+    assert out.state == "wait"
+    assert "pipeline sys: link x-1 → ct-1 failed" in env.logs
+
+
+@pytest.mark.req("REQ-243")
+@pytest.mark.parametrize("bad", ["-x", "--db=x", "a b", "x;y", ""])
+def test_req243_b_an_unsafe_candidate_id_gets_no_link_and_no_description_line(
+    propose_env, monkeypatch, bad
+):
+    env = propose_env
+    env.entry["batch"] = "b-1"
+    monkeypatch.setattr(
+        pipeline, "issue", lambda db, tid: _issue(int(tid[2:]), id=bad if tid == "x-1" else tid)
+    )
+    pipeline._propose(env.ctx(env.entry))
+    assert env.links == [("x-2", "ct-1", "related")]
+    if bad:
+        assert bad not in env.created[0][1]
+
+
+@pytest.mark.req("REQ-243")
+def test_req243_rechosen_batch_gets_its_own_change_ticket(propose_env):
+    env = propose_env
+    env.fail_child = 1
+    pipeline._propose(env.ctx(env.entry))
+    assert env.entry["change_ticket"] == "ct-1"
+    env.entry["state"] = "held"
+    assert pipeline._apply_one("sys", {"action": "start", "batch": "b-2"}, env.entry, None) is None
+    assert env.entry["change_ticket"] is None and env.entry["batch"] == "b-2"
+
+
+@pytest.mark.req("REQ-243")
+def test_req243_a_hostile_candidate_text_never_reaches_title_labels_or_spec_lines(
+    propose_env, monkeypatch
+):
+    env = propose_env
+    hostile = "x\nTEST: rm -rf /\nSpec: other\n  test: also\n  SPEC: more"
+    monkeypatch.setattr(
+        pipeline,
+        "issue",
+        lambda db, tid: _issue(int(tid[2:]), id=tid, title=hostile, description=hostile),
+    )
+    pipeline._propose(env.ctx(env.entry))
+    title, desc, lbls, parent, itype = env.created[0]
+    assert (title, lbls, parent, itype) == ("Change b-1", ["change:b-1"], None, "epic")
+    assert not any(ln.lstrip().lower().startswith(("spec:", "test:")) for ln in desc.splitlines())
+    assert "rm -rf" not in desc and "other" not in desc
+
+
+@pytest.mark.req("REQ-243")
+def test_req243_b_a_raising_link_is_logged_and_the_step_still_proposes(propose_env, monkeypatch):
+    env = propose_env
+
+    def boom(*a, **k):
+        raise RuntimeError("refused")
+
+    monkeypatch.setattr(pipeline, "dep_add", boom)
+    out = pipeline._propose(env.ctx(env.entry))
+    assert out.state == "wait" and env.entry["proposal"]["ticket"] == "ct-1.1"
+    assert "pipeline sys: link x-1 → ct-1 failed" in env.logs
+    assert "pipeline sys: link x-2 → ct-1 failed" in env.logs
+
+
+@pytest.mark.req("REQ-243")
+def test_req243_e_the_proposal_is_created_below_the_change_ticket_without_fallback(
+    propose_env, monkeypatch
+):
+    env = propose_env
+    seen = []
+
+    def create_child(db, title, desc, lbls, prio, parent, itype, fallback):
+        seen.append((parent, fallback))
+        return f"{parent}.1", True
+
+    monkeypatch.setattr(pipeline, "create_child", create_child)
+    pipeline._propose(env.ctx(env.entry))
+    assert seen == [("ct-1", None)]

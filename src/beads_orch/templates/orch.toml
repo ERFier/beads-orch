@@ -9,6 +9,7 @@ root          = ".."              # relative to this repo's directory; keep it r
 system_repo   = $repo            # this repo is the whole workspace
 worktree_root = ".orch-worktrees"
 snapshot_root = ".orch-snapshot"
+# temp_root   = ".orch-tmp"      # per-run temp dirs of gates and agents, outside every worktree
 # prompts_dir = "orch-prompts"   # optional: `orch prompts --copy <name>` copies a bundled prompt here
 
 [plugins]

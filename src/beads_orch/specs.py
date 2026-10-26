@@ -26,6 +26,7 @@ from .beads import (
     bd_close,
     bd_create,
     change_value_ok,
+    create_child,
     dep_add,
     is_epic,
     issue,
@@ -225,9 +226,16 @@ class Gap(NamedTuple):
     missing: list[str]
     claims: list[str]
     bad: list[tuple[str, str, str]]  # ticket id, quoted line, reason
+    outside: list[str] = []  # accepted ticket ids that are not below the change ticket
+    change: str = ""  # the change ticket `outside` is measured against
 
     def __bool__(self) -> bool:
-        return bool(self.missing or self.bad)
+        return bool(self.missing or self.bad or self.outside)
+
+
+def outside_tree(acc: dict[str, dict], change_ticket: str) -> list[str]:
+    """The accepted ids that are neither `change_ticket` nor below it (strings only)."""
+    return sorted(t for t in acc if t != change_ticket and not t.startswith(change_ticket + "."))
 
 
 def coverage(ref: Ref, db: str, res: dict, s: dict, acc: dict[str, dict]) -> Gap:
@@ -262,7 +270,11 @@ def coverage(ref: Ref, db: str, res: dict, s: dict, acc: dict[str, dict]) -> Gap
         missing = [t for t in added + changed if t not in accounted]
         missing += [t for t in removed if t not in accounted | _ids(res, "spec_tasks_withdrawn")]
     claimed = _ids(res, "spec_tasks_covered")
-    return Gap(missing, [t for t in missing if t in claimed], bad)
+    change = (s.get("specs", {}).get(ref.key) or {}).get("change_ticket")
+    if not isinstance(change, str) or not change:
+        return Gap(missing, [t for t in missing if t in claimed], bad)
+    outside = outside_tree(acc, change)
+    return Gap(missing, [t for t in missing if t in claimed], bad, outside, change)
 
 
 class TasksLineError(ValueError):
@@ -421,7 +433,9 @@ def record_plan(s, ref: Ref, db, plan_tid, acc: dict[str, dict]):
         if tasks:
             rec["tickets"][tid] = tasks
     roots = Counter(root_of(t) for t in rec["tickets"] if root_of(t))
-    if roots:
+    if rec.get("change_ticket"):
+        rec["epic"] = rec["change_ticket"]
+    elif roots:
         rec["epic"] = roots.most_common(1)[0][0]
     if rec.get("open_plan") == plan_tid:
         rec.pop("open_plan")
@@ -513,6 +527,7 @@ def sync_specs(s):
             3,
             rec.get("epic"),
             "chore",
+            inherit_labels=False,
         )
         rec["archive_ticket"] = aid
         log(f"{k}: all tickets done → archive ticket {aid}")
@@ -583,7 +598,30 @@ def repo_format(db: str) -> str | None:
     return None
 
 
-def plan_change(s: dict, db: str, folder: str, intro: str = "") -> str:
+def _change_ticket(db: str, ref: Ref, given: str | None) -> str:
+    """The open `given` change ticket, or a new epic `Change <name>` for the folder."""
+    if (
+        isinstance(given, str)
+        and gitops._ID_OK.fullmatch(given)
+        and not given.startswith("-")
+        and issue(db, given).get("status") not in (None, "closed")
+    ):
+        return given
+    name = PurePosixPath(ref.path).name
+    return bd_create(
+        db,
+        f"Change {name}",
+        f"The change ticket of the spec folder {name}: every ticket planned for it lives below.",
+        [f"change:{name}"] if change_value_ok(name) else [],
+        2,
+        None,
+        "epic",
+    )
+
+
+def plan_change(
+    s: dict, db: str, folder: str, intro: str = "", change_ticket: str | None = None
+) -> str:
     """Open the `Plan:`/`Replan:` ticket for a spec folder in state `s`; return its id."""
     role = "system-plan" if is_system_level(db) else "plan"
     try:
@@ -613,8 +651,16 @@ def plan_change(s: dict, db: str, folder: str, intro: str = "") -> str:
         parent = epic if epic and issue(db, epic).get("status") not in (None, "closed") else None
     else:
         verb = "Plan"
+    if not parent:
+        entry["change_ticket"] = entry["epic"] = _change_ticket(db, ref, change_ticket)
     lead = intro + "\n\n" if intro else ""
     body = f"{lead}{verb} the {fmt} folder {title}.\n\nSpec: {ref.path}"
-    tid = bd_create(db, f"{verb}: {title[:64]}", body, lbls, 1, parent)
+    ptitle = f"{verb}: {title[:64]}"
+    if entry.get("change_ticket"):
+        tid, _ = create_child(
+            db, ptitle, body, lbls, 1, parent or entry["change_ticket"], "task", None
+        )
+    else:
+        tid = bd_create(db, ptitle, body, lbls, 1, parent)
     entry["open_plan"] = tid
     return tid

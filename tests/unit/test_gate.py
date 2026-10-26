@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -30,6 +31,8 @@ def _gate_env(monkeypatch, setup):
     monkeypatch.setattr(gitops.C, "repos", {"r": {"gate_setup": setup}}, raising=False)
     monkeypatch.setattr(gitops.C, "general", {}, raising=False)
     monkeypatch.setattr(gitops.C, "gate_shell", ["bash", "-lc"], raising=False)
+    # No loaded temp_root: per-run dirs go to tempfile.gettempdir() (ADR-0042).
+    monkeypatch.setattr(gitops.C, "tmp_root", None, raising=False)
 
 
 def _issue(cmd):
@@ -51,20 +54,33 @@ def test_run_gate_without_setup_argv_exact(monkeypatch, tmp_path):
     monkeypatch.setattr(gitops.tempfile, "mkstemp", no_mkstemp)
     assert gitops.run_gate("r", _issue("pytest"), tmp_path) == (True, "", "code")
     assert calls[0][0] == [*gitops.C.gate_shell, "pytest"]
-    assert calls[0][1].get("extra_env") == {"ORCH_GATE_SCOPE": "attempt"}
+    env = calls[0][1].get("extra_env")
+    # ADR-0042: the run's own temp dir, only through the environment, removed afterwards.
+    tmp = Path(env["TMPDIR"])
+    assert env == {"ORCH_GATE_SCOPE": "attempt"} | dict.fromkeys(
+        ("TMPDIR", "TEMP", "TMP"), str(tmp)
+    )
+    assert tmp.parent.parent == gitops.run_root() and tmp.parent.name.startswith("gate-")
+    assert not tmp.parent.exists()
 
 
 def test_run_gate_timeout_removes_file(monkeypatch, tmp_path):
     _gate_env(monkeypatch, "true")
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
 
+    seen = []
+
     def boom(argv, **kw):
+        seen.append(Path(kw["extra_env"]["ORCH_GATE_STATUS"]))
+        assert seen[0].exists()
         raise subprocess.TimeoutExpired(argv, 1)
 
     monkeypatch.setattr(gitops, "sh", boom)
     ok, why, kind = gitops.run_gate("r", _issue("true"), tmp_path)
     assert (ok, kind) == (False, "code") and "timed out" in why
-    assert not list(tmp_path.glob("orch-gate-status-*"))
+    # The status file lives in the run's own dir, and both are gone (ADR-0042).
+    assert seen[0].parent.parent == tmp_path and seen[0].parent.name.startswith("gate-")
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_run_gate_mkstemp_oserror_propagates(monkeypatch, tmp_path):
@@ -448,21 +464,14 @@ def test_ids_capped_deduplicated_and_line_anchored():
 
 
 def test_ids_scan_is_linear():
-    import time
+    from tests.linearity import assert_linear
 
-    def cost(n):
-        # best of three CPU-time samples; a ratio between sizes needs no absolute limit
-        best = float("inf")
-        for _ in range(3):
-            t0 = time.process_time()
-            assert gate_test_ids("FAILED " + "a" * n) == []
-            assert gate_test_ids("FAILED x\n" * n) == ["x"]
-            best = min(best, time.process_time() - t0)
-        return best
+    def run(texts):
+        assert gate_test_ids(texts[0]) == []
+        return gate_test_ids(texts[1])
 
-    small, large = cost(10**5), cost(10**6)
-    # linear growth gives about 10, quadratic about 100
-    assert large < 30 * max(small, 1e-3)
+    make = lambda n: ("FAILED " + "a" * n, "FAILED x\n" * n)  # noqa: E731
+    assert assert_linear(run, make, 10**3, 10**5) == ["x"]
 
 
 def test_tails_are_capped(monkeypatch):

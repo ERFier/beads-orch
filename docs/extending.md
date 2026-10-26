@@ -52,6 +52,32 @@ is used the shell must be POSIX-compatible. An invalid value stops every `orch` 
 with exit 2 (on reload the previous configuration is kept). Preflight resolves and probes
 the shell and logs `preflight: gate shell is <resolved>`.
 
+## Per-run temp dirs (`[workspace] temp_root`, ADR-0042)
+
+Every gate run (attempt, merge and release gates, each rerun, pipeline `command:` steps, the
+`orch doctor --gate` probe) and every agent run gets its own empty directory, and its process
+gets that directory's `tmp/` child as `TMPDIR`, `TEMP` and `TMP`. orch's own gate files
+(`ORCH_GATE_STATUS`, `ORCH_GATE_CHANGED`, `ORCH_GATE_REPORT`) live next to it. The directory is
+removed after the run, also when the run is killed at `timeout_s`, so a pytest basetemp or a
+tool cache never outlives its gate. Directories that a killed orch left are removed at the next
+`orch run` start, and `orch doctor` shows the root's entries and size (check `temp`).
+
+| Key | Default | Description |
+|---|---|---|
+| `temp_root` | `".orch-tmp"` | Directory of the per-run temp dirs, relative to `[workspace] root` like `worktree_root` and `snapshot_root` |
+
+`temp_root` is optional and backwards compatible: without it, orch uses `<root>/.orch-tmp`.
+Keep it outside every worktree and every repo checkout: a gate's tree id (gate reuse) includes
+every untracked file of its worktree. At startup orch removes the run dirs in it
+(`<gate|agent|files|index>-<pid>-<16 hex>`) whose orch process is gone, keeps run dirs of a
+running orch and keeps (and logs) every entry with another name. A `temp_root` that is not a
+non-empty string, or that equals or contains `[workspace] root`, the system repo,
+`worktree_root`, `snapshot_root`, `data_dir`, a repo or the system temp dir (for example `"/tmp"`
+or `"."`), stops every `orch` command with exit 2 naming the key (on reload the previous
+configuration is kept). Give every workspace its own directory.
+Gate commands and `gate_setup` need no change; a `TEST:` line or a test that hard-codes `/tmp`
+still writes there. An agent tool with its own sandbox must allow writes to `$TMPDIR`.
+
 ## Gate setup (`[repos.<db>] gate_setup`)
 
 `gate_setup` is an optional per-repo key: shell lines that run before every gate
@@ -312,11 +338,11 @@ With `gate_target_s` set and the journal on, the loop checks each such repo afte
 2. the median duration of the last `gate_target_window` of them exceeds `gate_target_s`;
 3. no open issue of the repo has the label `gate-debt`, whoever created it.
 
-The ticket is `Reduce gate time of <repo>` (P2, task) with the labels `gate-debt` and `role:<gate_debt_role>`. Its description states the median and target, then includes the configured full merge gate (`gate_setup`, when set, followed by `test_command`) in an indented command block. It asks the role to run that command on the base commit and its change back to back in the worktree, and report both wall times and test counts. Times are comparable only when measured the same way; after merge, `orch metrics --tests` is authoritative. It also asks to merge duplicate-behaviour tests, demote or remove tests while keeping every spec scenario and requirement id covered at least once. It ends with the newest `tests` summary of the window as an indented JSON block, labelled as data, not instructions; without one it says that a gate command can write JUnit XML into `$ORCH_GATE_REPORT`. The description has no `TEST:` line (a test name stays inside an escaped JSON string), so the ticket's gate is the repo's `attempt_test_command` or `test_command`. orch logs `<repo>: filed <tid> (median gate <m> s > target <t> s)` and records the ticket and time in the state section `gate_debt`, so the same gates never file a second ticket: after the ticket is closed, a new one needs `gate_target_window` new full merge gates first. Integration, attempt, rerun, release and reused gates never count.
+The ticket is `Reduce gate time of <repo>` (P2, task) with the labels `gate-debt` and `role:<gate_debt_role>`. Its description starts with the line `## Gate debt` (`loop.DEBT_HEADING`); a description that starts with that line puts the bundled tester prompt into its gate-debt mode (a heading further down does not). It states the median and target. It asks to merge duplicate-behaviour tests, demote or remove tests while keeping every spec scenario and requirement id covered at least once, to change tests only and to run the changed test files and the unit tier, not the full merge gate: orch measures the gate after the merge (`orch metrics --tests`), and the review judges the change by the coverage it keeps and the per-file durations, not by a measured gate time. It asks to report which tests were merged, demoted or removed, for each the test that still covers its requirement id or scenario, and the estimated saving per file. When the previous debt ticket orch filed was closed without a change (close reason `no change: already on <base>`), one line names that ticket. It ends with the newest `tests` summary of the window as an indented JSON block, labelled as data, not instructions; without one it says that a gate command can write JUnit XML into `$ORCH_GATE_REPORT`. The description has no `TEST:` line (a test name stays inside an escaped JSON string), so the ticket's gate is the repo's `attempt_test_command` or `test_command`. orch logs `<repo>: filed <tid> (median gate <m> s > target <t> s)` and records the ticket and time in the state section `gate_debt`, so the same gates never file a second ticket: after the ticket is closed, a new one needs `gate_target_window` new full merge gates first. Integration, attempt, rerun, release and reused gates never count.
 
 A failure (a failing `bd`, an unreadable journal, a malformed state entry) is logged as `<repo>: gate debt check failed: …` and retried on the next pass; it never stops the loop and never skips another repo.
 
-The reviewer prompt judges a change that removes, merges or moves tests by whether every spec scenario and requirement id is still covered, not by the number of tests.
+The reviewer prompt judges a change that removes, merges or moves tests by whether every spec scenario and requirement id is still covered, not by the number of tests; for a ticket whose description starts with the line `## Gate debt` it never asks for a measured gate time, and it treats a `test_req<n>_` id or spec scenario left without a test after a removal, merge or rename as a blocking finding. A custom `gate_debt_role` with its own prompt should key on the same first line.
 
 **Doctor.** The repo check `gate-target` warns when `gate_target_s` is set while `[general] journal = false` (the check then has no data) and otherwise reports `gate target <t> s over <w> gates` or `no gate target`. It never fails.
 
@@ -766,7 +792,7 @@ The bundled `proposer.md` starts with `You are the **change proposer** of $REPO`
 
 **Choosing the batch.** At autonomy 0 to 2 the batch comes only from `orch pipeline start BATCH`; until then `propose` waits with `waiting for orch pipeline start <batch>`. At [autonomy 3](#autonomy-3) orch takes it from the ranking.
 
-**The proposal ticket** `Propose <batch>` (labels `role:<propose_role>` and `branch:docs`, P2, `task`) goes into the repo:
+**The proposal ticket** `Propose <batch>` (labels `role:<propose_role>` and `branch:docs`, P2, `task`) goes into the repo below the batch's change ticket `Change <batch>` (an epic labelled `change:<batch>`, with the batch's candidates linked `related`; ADR-0041):
 
 - its folder is `openspec/changes/<batch>` when the repo has `openspec/`, else `specs/<batch>` when it has `.specify/`; neither, or a folder that exists on the base already, holds the step;
 - its first `TEST:` line is `validate_command` with `{change}` = the batch name, so the proposal's gate validates it;
@@ -775,7 +801,7 @@ The bundled `proposer.md` starts with `You are the **change proposer** of $REPO`
 
 **`human_approval`.** When `approve-proposal` comes later in the steps, orch writes `human_approval = "approve-proposal"` into the proposal ticket's state entry. Its merge then waits for `orch approve` whatever `require_approval` says (logged `<tid>: ready to merge, waiting for approval (pipeline step approve-proposal)`, no policy decision, no summary), and `orch run` merges it after approval is recorded. A `ready-to-merge` label written by someone else cannot shorten this. `propose` is done once the proposal is reviewed and waits at `ready-to-merge`; `approve-proposal` then waits for `orch approve <tid>` and the merge by `orch run`. Without `approve-proposal` in `steps` the proposal merges under the repo's normal approval rules, and `propose` waits for the merge itself. A proposal closed without its folder on the base holds the step.
 
-**`plan`** plans the merged folder as `orch plan --change <batch>` (or `--spec specs/<batch>`) does, with the intro `Planned by the change pipeline of <db> (run <run>, batch <batch>).`, and appends `Planned in <folder>: plan ticket <tid> (change pipeline run <run>)` to the notes of each of the batch's candidates. It does not wait for the planning: the planned change, once finished, starts the next run.
+**`plan`** plans the merged folder as `orch plan --change <batch>` (or `--spec specs/<batch>`) does, with the intro `Planned by the change pipeline of <db> (run <run>, batch <batch>).` and the plan ticket below the change ticket, where the planner puts every ticket it creates, and appends `Planned in <folder>: plan ticket <tid> (change pipeline run <run>)` to the notes of each of the batch's candidates. It does not wait for the planning: the planned change, once finished, starts the next run.
 
 ### Autonomy 3
 
@@ -1064,6 +1090,7 @@ Agents run in a scrubbed environment and call orch back through a generated wrap
 - `ORCH_RUN_ID`: identifies the run.
 - `ORCH_RESULT_FILE`: the absolute path of the result file orch reads after the run (`<run directory>/.orch-result.json`). `orch-agent result` writes there from any working directory. orch never reads the variable back.
 - `PATH`, with `<data_dir>/bin` first.
+- `TMPDIR`, `TEMP` and `TMP`: the run's own temp dir below `[workspace] temp_root`, shared with its continuation run and removed afterwards ([Per-run temp dirs](#per-run-temp-dirs-workspace-temp_root-adr-0042)). The agent's own test runs inherit it.
 
 **Variables orch scrubs:** `ORCH_CONFIG`, `VIRTUAL_ENV`, `PYTHONHOME` and `PYTHONPATH` are removed. The interpreter's scripts directory (and the active venv's `bin`) is removed from `PATH`. An agent therefore neither sees the `orch.toml` path nor gets orch's Python environment.
 

@@ -45,3 +45,15 @@ def test_gate_rerun_reruns_only_failures_serially(repo):
     assert "--lfnf=none" in cmd.split()
     assert "-n" not in cmd.split()
     assert "xdist" not in cmd
+
+
+def test_attempt_check_command_runs_the_static_checks(repo):
+    assert repo["attempt_check_command"] == "ruff check . && ruff format --check . && mypy"
+    assert "ruff" not in repo["attempt_test_command"]
+
+
+@pytest.mark.parametrize(
+    "key", ["attempt_check_command", "test_command", "integration_test_command", "gate_rerun"]
+)
+def test_gate_commands_run_mypy(repo, key):
+    assert "mypy" in [p.strip() for p in repo[key].split("&&")]

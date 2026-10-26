@@ -74,5 +74,5 @@
 sync:
     remote: "git+ssh://git@github.com/tommylehmann/beads-orch.git"
 export:
-    auto: true
+    auto: false
     interval: 10m

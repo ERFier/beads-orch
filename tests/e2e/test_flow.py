@@ -119,6 +119,14 @@ def test_full_flow_from_system_plan_to_merged_work(workspace):
     leftover = [ws.issues("csaf-toolkit")[i] for i in ws.open_ids("csaf-toolkit")]
     assert [x["labels"] for x in leftover] == [["backlog"]]  # the implementer's finding
 
+    # REQ-246: each review sits below the ticket it reviews, and both are closed
+    toolkit = ws.issues("csaf-toolkit")
+    reviews = [i for i, x in toolkit.items() if "review" in x["labels"]]
+    assert reviews
+    for rid in reviews:
+        reviewed = rid.rsplit(".", 1)[0]
+        assert toolkit[rid]["status"] == toolkit[reviewed]["status"] == "closed"
+
     subjects = log(ws, "csaf-toolkit", "log", "--no-merges", "--format=%s", "develop").splitlines()
     # commits made within the same second have no stable order, so compare as a set
     assert set(subjects) >= {
@@ -2179,7 +2187,9 @@ def test_gate_setup_failure_holds_needs_human_without_attempt(workspace, monkeyp
     assert "gate setup failed (exit 1)" in out
     assert "needs-human" in ws.issues("csaf-toolkit")[tid]["labels"]
     assert _state_ticket(ws, "csaf-toolkit", tid)["attempts"] == 0
-    assert not list(tmpdir.glob("orch-gate-status-*"))
+    # ADR-0042: nothing in orch's temp dir, and every per-run dir under temp_root removed.
+    assert list(tmpdir.iterdir()) == []
+    assert list((ws.root / ".orch-tmp").iterdir()) == []
 
 
 def test_gate_command_failure_after_setup_counts_attempt(workspace, monkeypatch, tmp_path):
@@ -2192,7 +2202,8 @@ def test_gate_command_failure_after_setup_counts_attempt(workspace, monkeypatch,
     ws.orch("run", "--max", "1")
     assert "needs-human" not in ws.issues("csaf-toolkit")[tid]["labels"]
     assert _state_ticket(ws, "csaf-toolkit", tid)["attempts"] >= 1
-    assert not list(tmpdir.glob("orch-gate-status-*"))
+    assert list(tmpdir.iterdir()) == []
+    assert list((ws.root / ".orch-tmp").iterdir()) == []
 
 
 def _set_toolkit_keys(ws, keys):
@@ -2541,7 +2552,8 @@ def test_plan_integrity_end_to_end(workspace, monkeypatch):
     assert ws.issues(repo)[plan_id]["title"] == "Plan: plan-integrity"
     ws.orch("run", "--max", "1")  # the plan run
     tickets = {x["title"]: x["id"] for x in by_title("Implement spec task")}
-    epic = next(i for i, x in ws.issues(repo).items() if x["title"] == "Spec feature")
+    epic = plan_id.split(".")[0]  # the change ticket is the epic of the plan
+    assert ws.issues(repo)[epic]["title"] == "Change plan-integrity"
     assert {plan_id, epic, *tickets.values()} <= set(labelled())
 
     late = ws.bd(repo, "create", "Late", "-t", "task", "--parent", epic, "-d", "x")["id"]

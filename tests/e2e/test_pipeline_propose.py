@@ -153,6 +153,15 @@ def test_human_chooses_the_batch_then_proposal_waits_for_approve_then_plan(
     assert _entry(ws)["proposal"]["candidates"] == [a, b]
     assert _state(ws)["tickets"][f"{REPO}:{tid}"]["human_approval"] == "approve-proposal"
 
+    # Batch with two candidates: one change ticket, both candidates related, proposal below it
+    ct = _entry(ws)["change_ticket"]
+    assert tid.startswith(f"{ct}.") and _entry(ws)["proposal"]["change_ticket"] == ct
+    assert ws.issues(REPO)[ct]["title"] == "Change role-routing"
+    related = ws.bd(REPO, "show", ct)
+    related = related[0] if isinstance(related, list) else related
+    linked = {d["id"] for d in related["dependents"] if d["dependency_type"] == "related"}
+    assert {a, b} <= linked
+
     _pump(ws, lambda: "ready-to-merge" in _labels(ws, tid))
     ws.orch("run", "--once")
     assert not any(x["title"].startswith("Plan:") for x in ws.issues(REPO).values())
@@ -171,6 +180,14 @@ def test_human_chooses_the_batch_then_proposal_waits_for_approve_then_plan(
     assert "Planned in" not in notes[b]
     assert _entry(ws)["plan"] == plan_id
     assert _entry(ws)["proposed"][0]["change"] == "role-routing"
+
+    # Plan below the change ticket
+    assert plan_id.startswith(f"{ct}.")
+    rec = _state(ws)["specs"][f"{REPO}:{folder}"]
+    assert rec["epic"] == rec["change_ticket"] == ct
+    assert _entry(ws)["proposed"][0]["change_ticket"] == ct
+    below = [i for i in ws.issues(REPO) if i != ct and i not in (a, b)]
+    assert below and all(i.startswith(f"{ct}.") for i in below)
 
 
 def test_level_3_proposes_the_top_batch_without_a_request(workspace, monkeypatch):

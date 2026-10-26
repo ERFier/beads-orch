@@ -27,6 +27,13 @@ SRC = Path(__file__).resolve().parents[1] / "src"
 # not to time the work, so it is far above what a loaded machine (12 workers) needs.
 PROC_DEADLINE = 60
 
+# Default deadline of `Workspace.orch`, which exists to fail a hung e2e test instead of hanging the
+# test session and the merge gate. A single orch command (approve, pending, status, ...) takes
+# seconds; `run` is a loop pass that runs the fake agents and the gate, so it gets far more. The
+# slowest whole e2e tests need about 70 s for dozens of passes. Override per call with `timeout=`.
+ORCH_DEADLINE = 120
+ORCH_RUN_DEADLINE = 900
+
 
 def _pinned_pythonpath(existing: str | None, cwd: str) -> str:
     """Return PYTHONPATH with this checkout's src first (test-harness spec, gate-correctness)."""
@@ -73,6 +80,26 @@ def _quiet_git_environ(env: dict[str, str]) -> dict[str, str]:
 
 # Every git call of the suite and every orch process it starts inherits this environment.
 os.environ.update(_quiet_git_environ(dict(os.environ)))
+
+# The fake agent's session store (tests/fakes/agent); set per session by `_fake_session_store`.
+FAKE_SESSIONS = "ORCH_TEST_FAKE_SESSIONS"
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _fake_session_store(tmp_path_factory):
+    """Keep the fake agent's sessions in this session's basetemp, never in the system temp dir.
+
+    Every orch process and fake agent the suite starts inherits the variable; pytest removes
+    the basetemp with its old runs (beads-orch-12f6).
+    """
+    old = os.environ.get(FAKE_SESSIONS)
+    store = tmp_path_factory.mktemp("fake-sessions")
+    os.environ[FAKE_SESSIONS] = str(store)
+    yield store
+    if old is None:
+        os.environ.pop(FAKE_SESSIONS, None)
+    else:
+        os.environ[FAKE_SESSIONS] = old
 
 
 def _manifest_binary_hashes(manifest: Path) -> dict[str, str] | None:
@@ -302,6 +329,90 @@ def git(*args, cwd):
     subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True)
 
 
+TREE_MARK = "BEADS_ORCH_TEST_TREE"
+
+
+def _marked_pids(mark: str) -> list[int]:
+    """PIDs of our own processes whose environment holds TREE_MARK=<mark> (Linux; else none)."""
+    needle = f"{TREE_MARK}={mark}".encode()
+    found = []
+    for entry in Path("/proc").glob("[0-9]*"):
+        try:
+            if entry.stat().st_uid == os.getuid() and needle in (
+                entry / "environ"
+            ).read_bytes().split(b"\0"):
+                found.append(int(entry.name))
+        except OSError:
+            continue
+    return found
+
+
+def _kill_tree(proc: subprocess.Popen, mark: str) -> None:
+    """SIGKILL proc's group and every process that inherited the mark, even from other sessions.
+
+    orch starts agents, the gate, bd and git in sessions of their own, so a group kill alone would
+    leave them running; the unique mark in the environment finds exactly what this run started.
+    """
+    import signal
+
+    for _ in range(3):  # a killed parent may have spawned once more before it died
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        pids = _marked_pids(mark)
+        for pid in pids:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+        if not pids:
+            break
+    try:
+        proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def run_with_deadline(cmd, *, timeout, what, cwd=None, env=None):
+    """subprocess.run(capture_output, text) that fails the test with a clear message on a hang."""
+    import uuid
+
+    mark = uuid.uuid4().hex
+    proc = subprocess.Popen(
+        cmd,
+        cwd=cwd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        env=(os.environ if env is None else env) | {TREE_MARK: mark},
+        start_new_session=True,
+    )
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _kill_tree(proc, mark)
+        try:
+            out, err = proc.communicate(timeout=10)
+        except subprocess.TimeoutExpired as e2:  # a survivor still holds the pipes
+            out = (
+                (e2.stdout or b"").decode("utf-8", "replace") if e2.stdout else "output unavailable"
+            )
+            err = (
+                (e2.stderr or b"").decode("utf-8", "replace") if e2.stderr else "output unavailable"
+            )
+        pytest.fail(
+            f"{what} hung: no exit within {timeout} s; process tree killed.\n"
+            f"stdout:\n{out}\nstderr:\n{err}",
+            pytrace=False,
+        )
+    except BaseException:
+        _kill_tree(proc, mark)
+        raise
+    return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+
+
 # What `orch run --once` prints when it finds nothing to do.
 IDLE_LINE = re.compile(r"^\[orch [\d:]+\] (plugin file .* loaded|preflight: .*)$")
 
@@ -311,13 +422,15 @@ class Workspace:
         self.root = root
         self.sys = sys_repo or root / "sys"
 
-    def orch(self, *args, check=True):
-        r = subprocess.run(
+    def orch(self, *args, check=True, timeout=None):
+        """Run `orch <args>` in the system repo; fail the test (not hang it) after `timeout` s."""
+        if timeout is None:
+            timeout = ORCH_RUN_DEADLINE if args[:1] == ("run",) else ORCH_DEADLINE
+        r = run_with_deadline(
             [sys.executable, "-m", "beads_orch", *args],
+            timeout=timeout,
+            what=f"orch {args}",
             cwd=self.sys,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
         )
         if check and r.returncode:
             raise AssertionError(f"orch {args} failed:\n{r.stdout}\n{r.stderr}")

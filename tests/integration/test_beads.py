@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from datetime import date
 
 from beads_orch import beads
@@ -82,6 +83,69 @@ def test_flaky_note_uses_the_lowest_id(workspace, monkeypatch):
     low = sorted([a, b])[0]
     assert flaky_note(DB, "x-1", "pytest", "a") == low
     assert _notes(ws, low) and not _notes(ws, max(a, b))
+
+
+def _creates(log):
+    rows = [json.loads(x)["argv"] for x in log.read_text(encoding="utf-8").splitlines()]
+    return [a for a in rows if a[:1] == ["create"]]
+
+
+def test_req247_refused_parent_falls_back(workspace, monkeypatch, capsys, tmp_path):
+    ws = workspace()
+    _load(ws)
+    parent = bd_create(DB, "parent", "d", [], itype="epic")
+    fallback = bd_create(DB, "fallback", "d", [], itype="epic")
+    log = tmp_path / "bd.log"
+    monkeypatch.setenv("FAKE_BD_LOG", str(log))
+    monkeypatch.setenv("FAKE_BD_FAIL", f"--parent {parent}")
+    child, below = beads.create_child(DB, "child title", "d", [], 2, parent, "task", fallback)
+    first, second = _creates(log)
+    assert first[first.index("--parent") + 1] == parent and "--no-inherit-labels" in first
+    assert second[second.index("--parent") + 1] == fallback
+    assert "--no-inherit-labels" not in second
+    assert not below
+    assert child.startswith(fallback + ".")
+    assert any(
+        dep.get("id") == parent and dep.get("dependency_type") == "related"
+        for dep in beads.issue(DB, child).get("dependencies", [])
+    )
+    assert f'{parent}: child "child title" not created below {parent}:' in capsys.readouterr().out
+
+
+def test_req247_child_below_parent(workspace):
+    ws = workspace()
+    _load(ws)
+    parent = bd_create(DB, "parent", "d", [], itype="epic")
+    child, below = beads.create_child(DB, "child title", "d", [], 2, parent, "task", None)
+    assert below
+    assert child.startswith(parent + ".")
+
+
+def test_req247_top_level_fallback_is_related(workspace, monkeypatch, tmp_path):
+    ws = workspace()
+    _load(ws)
+    parent = bd_create(DB, "parent", "d", [], itype="epic")
+    log = tmp_path / "bd.log"
+    monkeypatch.setenv("FAKE_BD_LOG", str(log))
+    monkeypatch.setenv("FAKE_BD_FAIL", f"--parent {parent}")
+    child, below = beads.create_child(DB, "child title", "d", [], 2, parent, "task", None)
+    assert not below and "." not in child
+    (_, second) = _creates(log)
+    assert "--parent" not in second and "--no-inherit-labels" not in second
+    assert any(
+        dep.get("id") == parent and dep.get("dependency_type") == "related"
+        for dep in beads.issue(DB, child).get("dependencies", [])
+    )
+
+
+def test_create_child_fallback_create_failure_raises(workspace, monkeypatch):
+    _load(workspace())
+    parent = bd_create(DB, "parent", "d", [], itype="epic")
+    monkeypatch.setenv("FAKE_BD_FAIL", "child title")
+    import pytest
+
+    with pytest.raises(subprocess.SubprocessError):
+        beads.create_child(DB, "child title", "d", [], 2, parent, "task", None)
 
 
 def test_flaky_note_keeps_the_last_2000_characters(workspace):
