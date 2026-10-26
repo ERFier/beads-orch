@@ -56,11 +56,15 @@ The `restart-self` step SHALL wait until no ticket is running, then re-execute o
 - **THEN** orch first finishes that ticket, then restarts, and the next step runs in the new process
 
 ### Requirement: Proposing the next batch
-The `propose` step SHALL take the next batch, run the `propose` role with the batch's candidates as untrusted input, and merge the resulting change folder through the normal ticket flow (validation with the repo's validate command, review, merge gate). `approve-proposal` SHALL wait for `orch approve` on the proposal ticket unless removed from `steps`. `plan` SHALL plan the merged change and note the plan ticket on the batch's candidates.
+The `propose` step SHALL take the next batch, create its change ticket, and run the `propose` role with the candidates as untrusted input in a proposal ticket below it, merging the folder through the normal ticket flow (validate command, review, merge gate). `approve-proposal` SHALL wait for `orch approve` on the proposal ticket unless removed from `steps`. `plan` SHALL plan the merged change below the change ticket and note the plan ticket on the batch's candidates.
 
 #### Scenario: Proposal waits for approval
 - **WHEN** the propose step has merged change `y` and `approve-proposal` is the next step
 - **THEN** no plan ticket exists until the user runs `orch approve` on the proposal ticket
+
+#### Scenario: Plan below the change ticket
+- **WHEN** the user runs `orch approve` on the merged proposal of change `y` and the `plan` step runs
+- **THEN** the plan ticket and the proposal ticket are both children of the change ticket `Change y`
 
 ### Requirement: Which batch comes next
 With `[candidates] autonomy = 3`, `propose` SHALL take the first batch of the stored ranking, after pins and expedited roots. Otherwise it SHALL wait until the user runs `orch pipeline start <batch>`. A batch whose candidates are all closed or that is blocked SHALL be skipped with a log line.
