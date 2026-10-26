@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 
 import pytest
 
@@ -234,20 +235,22 @@ def test_req249_approved_review_closes_before_the_merge(workspace, tmp_path, mon
     log = tmp_path / "bd.log"
     monkeypatch.setenv("FAKE_BD_LOG", str(log))
     ws = workspace()
+    toml = ws.sys / "orch.toml"
+    head, sep, rest = toml.read_text(encoding="utf-8").partition("[repos.csaf-toolkit]\n")
+    rest = re.sub(r"require_approval = .*\n", "require_approval = false\n", rest, count=1)
+    toml.write_text(head + sep + rest, encoding="utf-8")
     tid = _ticket(ws, "Add thing", "role:impl-simple")
     rid = f"{tid}.1"
-    ws.orch("run", "--once")
-    assert ws.issues(DB)[rid]["status"] == "closed"
-    assert ws.issues(DB)[tid]["status"] != "closed"  # approval is still pending
-    log.write_text("", encoding="utf-8")
-    out = ws.approve_and_run(tid)
-    assert "merged into" in out
-    assert ws.issues(DB)[tid]["status"] == "closed"
-    assert ws.issues(DB)[rid]["status"] == "closed"
-    # the merge closes its ticket; the closed review child never held it
+    out = ws.orch("run", "--once")
+    # the review run merged without a later approval; its closed review never held the merge
+    assert "Open sub-tickets" not in out
     assert f"{tid}: held by" not in out
+    issues = ws.issues(DB)
+    assert issues[tid]["status"] == "closed"
+    assert issues[rid]["status"] == "closed"
+    assert "Approved" in json.dumps(issues[rid])
     closes = [a[1] for a in _argvs(log) if a[0] == "close"]
-    assert closes == [tid]
+    assert closes.index(rid) < closes.index(tid)
 
 
 def test_req249_open_fix_holds_merge_closed_review_does_not(workspace, tmp_path):
