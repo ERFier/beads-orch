@@ -9,6 +9,11 @@ from beads_orch.config import C
 from tests.integration.test_prompts import FIRST_LINES, PROMPTS, _raw
 
 DB = "db"
+# The mode trigger in tester.md and reviewer.md, keyed on the description's position.
+TRIGGER = (
+    "If the ticket description (the text right after the heading `# Ticket $TICKET: …` below) "
+    f"starts with the line `{loop.DEBT_HEADING}`, "
+)
 LAST = {
     "ticket": "t2",
     "start": "2026-01-01T00:02:00+00:00",
@@ -57,9 +62,7 @@ def test_tester_prompt_has_the_gate_debt_mode_and_keeps_its_first_line():
     assert raw.splitlines()[0] == FIRST_LINES["tester.md"]
     assert raw.count("\n## Gate-debt tickets\n") == 1
     section = raw.split("\n## Gate-debt tickets\n", 1)[1].split("\n## ", 1)[0]
-    assert section.startswith(
-        f"If the ticket description starts with the line `{loop.DEBT_HEADING}`, "
-    )
+    assert section.startswith(TRIGGER)
     assert "`## Gate debt` section" not in raw
     for text in (
         "Merge tests that check the same behaviour",
@@ -83,7 +86,7 @@ def test_reviewer_prompt_asks_no_measured_gate_time_for_gate_debt():
     raw = _raw(next(p for p in PROMPTS if p.name == "reviewer.md"))
     assert raw.splitlines()[0] == FIRST_LINES["reviewer.md"]
     check = raw.split("\n4. **Tests**", 1)[1].split("\n5. ", 1)[0]
-    assert f"When the ticket description starts with the line `{loop.DEBT_HEADING}`," in check
+    assert TRIGGER + "judge the change by the coverage it keeps" in check
     assert "`## Gate debt` section" not in raw
     assert "never ask for a measured gate time" in check
     assert (

@@ -8,6 +8,8 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from beads_orch import gitops, journal, loop
+from beads_orch.agents import render, ticket_context
+from beads_orch.beads import issue
 from beads_orch.config import C
 
 DB = "csaf-toolkit"
@@ -103,6 +105,20 @@ def test_refile_after_no_change_close_names_the_previous_ticket(env):
     tid, new = _refile(env, s, "no change: already on develop — nothing to reduce")
     assert f"The previous gate-debt ticket {tid} closed without a change" in new["description"]
     assert s["gate_debt"][DB]["ticket"] == new["id"]
+
+
+def test_tester_prompt_of_a_debt_ticket_starts_its_description_with_the_heading(env):
+    fill()
+    loop._gate_debt({})
+    (t,) = debt_tickets(env)
+    tid = t["id"]
+    prompt = (
+        render({"prompt": "tester.md"}, DB, TICKET=tid, RESULT_PATH="/r.json")
+        + "\n\n"
+        + ticket_context(DB, issue(DB, tid), {})
+    )
+    assert f"# Ticket {tid}: Reduce gate time of {DB}\n\n## Gate debt\n" in prompt
+    assert f"the heading `# Ticket {tid}: …` below) starts with the line `## Gate debt`" in prompt
 
 
 @pytest.mark.parametrize("reason", [None, "Merged into develop"])

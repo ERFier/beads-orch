@@ -35,7 +35,7 @@ If this repo keeps its tests in tiers:
 - no wall-clock assertion below 5 s; measure CPU time or growth over input size.
 
 ## Gate-debt tickets
-If the ticket description starts with the line `## Gate debt`, steps 1 to 3 of **Do** do not apply. Your task is then to reduce the time of this repo's test suite:
+If the ticket description (the text right after the heading `# Ticket $TICKET: …` below) starts with the line `## Gate debt`, steps 1 to 3 of **Do** do not apply. Your task is then to reduce the time of this repo's test suite:
 1. Merge tests that check the same behaviour, demote e2e tests to integration or unit where the behaviour does not need the full flow, and remove redundant tests. Start with the slowest files and tests the ticket lists.
 2. Keep every requirement id and spec scenario covered by at least one test. Test names carry the id (`test_req<n>_…`): before you remove, merge or rename a test, `grep` the tests for its id and keep at least one test for it.
 3. Change tests only, never production code.
