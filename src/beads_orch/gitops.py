@@ -19,7 +19,7 @@ from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
-from . import approval, flow, journal, schedule
+from . import approval, flow, journal
 from .beads import (
     all_issues,
     bd_close,
@@ -560,6 +560,8 @@ def _gate_once(
     environment, so neither the command text nor the reuse fingerprint changes (ADR-0042). It
     holds the status file and is removed afterwards, also after a timeout or an interrupt.
     """
+    from . import schedule  # lazy: agentcli must not import it (REQ-255)
+
     status = ""
     run_dir = make_run_temp(run_root(), "gate")
     try:

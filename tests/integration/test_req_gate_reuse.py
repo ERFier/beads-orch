@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch import gitops
+from beads_orch import gitops, schedule
 from beads_orch.config import C
 
 
@@ -289,11 +289,11 @@ def test_req236_changed_check_runs_the_gate_again(repo, cfg, monkeypatch):
 
 def test_req260_reuse_across_switch(repo, cfg, monkeypatch):
     calls = _spy(monkeypatch)
-    monkeypatch.setattr(gitops.schedule, "current", lambda: gitops.schedule.Active())
+    monkeypatch.setattr(schedule, "current", lambda: schedule.Active())
     st: dict = {}
     assert gitops.run_gate("db", _issue(), str(repo), st=st)[0] is True
     recorded = dict(st["last_gate"])
-    monkeypatch.setattr(gitops.schedule, "current", lambda: gitops.schedule.Active(gate_workers=2))
+    monkeypatch.setattr(schedule, "current", lambda: schedule.Active(gate_workers=2))
     assert gitops.run_gate("db", _issue(), str(repo), st=st)[0] is True
     assert len(calls) == 1
     assert st["last_gate"]["command"] == recorded["command"]

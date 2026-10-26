@@ -16,7 +16,7 @@ import time
 
 import pytest
 
-from beads_orch import gitops
+from beads_orch import gitops, schedule
 from beads_orch.config import C
 
 POSIX = pytest.mark.skipif(sys.platform == "win32", reason="POSIX only")
@@ -345,14 +345,14 @@ def test_req237_e_test_line_writing_check_passes_on_exit_0(repo, cfg):
 
 def _gate_text(repo, cmd, act, monkeypatch):
     """Output of a failing gate `cmd` run through `run_gate` under the active profile `act`."""
-    monkeypatch.setattr(gitops.schedule, "current", lambda: act)
+    monkeypatch.setattr(schedule, "current", lambda: act)
     return gitops.run_gate("db", _issue(f"{cmd}; exit 1"), str(repo))[1]
 
 
 def test_req260_gate_reads_worker_count(repo, cfg, monkeypatch):
     cmd = 'echo "w=${ORCH_GATE_WORKERS:-auto}"'
-    assert "w=2" in _gate_text(repo, cmd, gitops.schedule.Active(gate_workers=2), monkeypatch)
-    assert "w=auto" in _gate_text(repo, cmd, gitops.schedule.Active(), monkeypatch)
+    assert "w=2" in _gate_text(repo, cmd, schedule.Active(gate_workers=2), monkeypatch)
+    assert "w=auto" in _gate_text(repo, cmd, schedule.Active(), monkeypatch)
 
 
 NICE_CMD = f'{sys.executable} -c "import os; print(os.getpriority(os.PRIO_PROCESS, 0))"'
@@ -360,13 +360,13 @@ NICE_CMD = f'{sys.executable} -c "import os; print(os.getpriority(os.PRIO_PROCES
 
 @POSIX
 def test_req261_gate_and_child_niceness(repo, cfg, monkeypatch):
-    out = _gate_text(repo, NICE_CMD, gitops.schedule.Active(nice=10), monkeypatch)
+    out = _gate_text(repo, NICE_CMD, schedule.Active(nice=10), monkeypatch)
     assert out.strip().splitlines()[-1] == "10"
 
 
 @POSIX
 def test_req261_next_gate_after_switch(repo, cfg, monkeypatch):
-    first = _gate_text(repo, NICE_CMD, gitops.schedule.Active(), monkeypatch)
+    first = _gate_text(repo, NICE_CMD, schedule.Active(), monkeypatch)
     assert first.strip().splitlines()[-1] == "0"
-    second = _gate_text(repo, NICE_CMD, gitops.schedule.Active(nice=10), monkeypatch)
+    second = _gate_text(repo, NICE_CMD, schedule.Active(nice=10), monkeypatch)
     assert second.strip().splitlines()[-1] == "10"

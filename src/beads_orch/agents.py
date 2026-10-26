@@ -16,7 +16,7 @@ from string import Template
 
 import beads_orch
 
-from . import approval, hooks, journal, schedule, strategies
+from . import approval, hooks, journal, strategies
 from .beads import (
     HOLD_LABELS,
     bd,
@@ -402,6 +402,8 @@ def _run_once(db, tid, tool, cwd, cmd, senv, snapshot, keep_role_labels, suffix,
     start = journal.now()
     m0 = time.monotonic()
     try:
+        from . import schedule  # lazy: agentcli must not import it (REQ-255)
+
         r = sh(
             cmd,
             cwd=cwd,
