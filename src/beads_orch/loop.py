@@ -948,9 +948,6 @@ def _run_ticket_job(db: str, i: dict, role: str, job_id: str) -> str | None:
             needs_human(db, i["id"], f"no processor for kind {rc.get('kind')!r}")
         else:
             proc(db, i, role, rc, s)
-    except KeyboardInterrupt:
-        save_state(s)  # keep what the processor recorded so far, as the serial loop did
-        raise
     except InstallChanged as e:
         set_status(db, i["id"], "open")
         log(str(e))
@@ -961,7 +958,8 @@ def _run_ticket_job(db: str, i: dict, role: str, job_id: str) -> str | None:
         needs_human(db, i["id"], "dispatcher error, see log")
     finally:
         current_job.set(None)
-        s = load_state()
+        # Save the job's own copy: the processor's changes are only persisted here, and
+        # save_state merges per entry, so the removal does not clobber other jobs.
         remove_run(s, job_id)
         save_state(s)
     return None
