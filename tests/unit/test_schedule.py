@@ -447,7 +447,13 @@ def test_req258_switch_logged_once(loop_schedule):
     switches = [line for line in lines if "office" in line]
     assert len(switches) == 1
     assert switches[0].endswith("office (profile office) until Tue 18:00")
-    assert len(lines) == 2
+    assert lines[2:] == ["schedule: holding merges, pipeline"]
+    schedule.update(_at(20, 19))  # after the window: the hold ends once
+    schedule.update(_at(20, 20))
+    assert lines[3:] == [
+        "schedule: no window (profile off) until Wed 08:00",
+        "schedule: hold ended",
+    ]
 
 
 def test_req258_file_edited_while_running(loop_schedule):

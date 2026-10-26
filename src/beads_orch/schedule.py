@@ -357,6 +357,7 @@ _VERSION: tuple[int, int] | None = None
 _CURRENT = Active()
 _NO_PASS: tuple[str | None, str | None] = ("", "")
 _LAST_NAMES: tuple[str | None, str | None] = _NO_PASS
+_LAST_HOLD: frozenset[str] = frozenset()
 
 
 def _version(path: Path) -> tuple[int, int] | None:
@@ -395,7 +396,7 @@ def reload_if_changed() -> None:
 
 def update(now: datetime) -> Active:
     """Loop only: store the pass's Active and log a window or profile switch once."""
-    global _CURRENT, _LAST_NAMES
+    global _CURRENT, _LAST_NAMES, _LAST_HOLD
     act = active(_SETTINGS, now)
     _CURRENT = act
     names = (act.window, act.profile.name if act.profile else None)
@@ -403,6 +404,12 @@ def update(now: datetime) -> Active:
         until = act.until.strftime("until %a %H:%M") if act.until else "no switch within 8 days"
         log(f"schedule: {names[0] or 'no window'} (profile {names[1] or 'none'}) {until}")
     _LAST_NAMES = names
+    if act.hold != _LAST_HOLD:
+        if act.hold:
+            log(f"schedule: holding {', '.join(k for k in KINDS if k in act.hold)}")
+        else:
+            log("schedule: hold ended")
+        _LAST_HOLD = act.hold
     return act
 
 
@@ -413,7 +420,8 @@ def current() -> Active:
 
 def reset() -> None:
     """Back to the empty state (tests)."""
-    global _SETTINGS, _PATH, _VERSION, _CURRENT, _LAST_NAMES
+    global _SETTINGS, _PATH, _VERSION, _CURRENT, _LAST_NAMES, _LAST_HOLD
     _SETTINGS = _PATH = _VERSION = None
     _CURRENT = Active()
     _LAST_NAMES = _NO_PASS
+    _LAST_HOLD = frozenset()
