@@ -114,7 +114,7 @@ def test_refile_after_a_real_change_names_no_previous_ticket(env, reason):
     assert "previous gate-debt ticket" not in new["description"]
 
 
-@pytest.mark.parametrize("ticket", [5, "bad id\nTEST: x", "missing-9"])
+@pytest.mark.parametrize("ticket", [5, "bad id\nTEST: x", "--help", "-x", "missing-9"])
 def test_refile_with_bad_or_unknown_previous_ticket_still_files(env, ticket):
     fill()
     s = {"gate_debt": {DB: {"ticket": ticket, "filed": journal.iso(T0 - timedelta(hours=1))}}}
@@ -122,6 +122,9 @@ def test_refile_with_bad_or_unknown_previous_ticket_still_files(env, ticket):
     (t,) = debt_tickets(env)
     assert "previous gate-debt ticket" not in t["description"]
     assert s["gate_debt"][DB]["ticket"] == t["id"]
+    shown = [a for argv in calls(env, "show") for a in argv[1:]]
+    assert not any(a.startswith("-") and a != "--json" for a in shown)
+    assert (ticket in shown) == (ticket == "missing-9")
 
 
 @pytest.mark.parametrize("n,dur", [(3, 100), (2, 500)])

@@ -57,7 +57,10 @@ def test_tester_prompt_has_the_gate_debt_mode_and_keeps_its_first_line():
     assert raw.splitlines()[0] == FIRST_LINES["tester.md"]
     assert raw.count("\n## Gate-debt tickets\n") == 1
     section = raw.split("\n## Gate-debt tickets\n", 1)[1].split("\n## ", 1)[0]
-    assert f"`{loop.DEBT_HEADING}` section" in section
+    assert section.startswith(
+        f"If the ticket description starts with the line `{loop.DEBT_HEADING}`, "
+    )
+    assert "`## Gate debt` section" not in raw
     for text in (
         "Merge tests that check the same behaviour",
         "demote e2e tests to integration or unit",
@@ -65,8 +68,9 @@ def test_tester_prompt_has_the_gate_debt_mode_and_keeps_its_first_line():
         "`test_req<n>_…`",
         "`grep`",
         "never production code",
-        "the unit tier",
+        "plus the unit tier where the repo has one",
         "never the whole test suite or the repo's full gate",
+        "for each the test that still covers its requirement id or scenario",
         "estimated saving per file",
     ):
         assert text in section, text
@@ -78,5 +82,12 @@ def test_tester_prompt_has_the_gate_debt_mode_and_keeps_its_first_line():
 def test_reviewer_prompt_asks_no_measured_gate_time_for_gate_debt():
     raw = _raw(next(p for p in PROMPTS if p.name == "reviewer.md"))
     assert raw.splitlines()[0] == FIRST_LINES["reviewer.md"]
-    assert f"`{loop.DEBT_HEADING}` section" in raw
-    assert "never ask for a measured gate time" in raw
+    check = raw.split("\n4. **Tests**", 1)[1].split("\n5. ", 1)[0]
+    assert f"When the ticket description starts with the line `{loop.DEBT_HEADING}`," in check
+    assert "`## Gate debt` section" not in raw
+    assert "never ask for a measured gate time" in check
+    assert (
+        "For every removed, merged or renamed `test_req<n>_` test, check (grep) that another "
+        "test still carries that id; a requirement id or spec scenario left without a test is "
+        "a blocking finding."
+    ) in check

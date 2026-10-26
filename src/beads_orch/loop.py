@@ -670,7 +670,7 @@ def _merge_pending_ready(s):
 DEBT_LABEL = "gate-debt"
 # The fixed heading of the debt ticket's description; the tester's gate-debt mode keys on it.
 DEBT_HEADING = "## Gate debt"
-_DEBT_ID_RE = re.compile(r"[A-Za-z0-9_.-]{1,200}")
+_DEBT_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,199}")  # never an option like --help
 _NO_TESTS_LINE = (
     "No gate in the window reported per-test data; a gate command can write JUnit XML into "
     "the directory named by ORCH_GATE_REPORT."
