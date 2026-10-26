@@ -137,6 +137,7 @@ Details and rationale: [ADR-0011](adr/0011-gate-setup-and-gate-shell.md), [ADR-0
 | `loop.py` | the main loop |
 | `flow.py` | dispatch order (ADR-0021): `Candidate`, stages, `order`; pure functions over rows and state, stdlib plus `config`, no process; used by `loop`, `state` (`one_line`, for `q_display`), `beads` (`one_line`, for `create_child`'s log line) and `cli` |
 | `schedule.py` | office hours (ADR-0045): the one reader of the machine-local `machine.toml`; `settings_path` (location rules), `load` and its checks (`ScheduleError` `<file>: <key>: <problem>`), `Settings`/`Window`/`Profile`/`Active`, the pure `active(settings, now)` (first matching window, next switch within 8 days), `describe` (status and doctor text), the loop's per-pass state (`start`, `reload_if_changed`, `update`, `current`) and the clock `now`; stdlib plus `flow` (`one_line`) and `util` (`log`); used by `loop`, `cli` (`orch status`), `doctor` (`machine-settings`), `gitops` and `agents` (`current()`, imported lazily) |
+| `pool.py` | worker pool: estimates, admission, snapshot slots, jobs (ADR-0046) |
 | `cli.py` | `orch` commands |
 | `agentcli.py` | the `orch-agent` subcommands `ask`, `backlog`, `result`; loads the run's config from `ORCH_AGENT_CONFIG`; delegates to `cli.cmd_ask`/`cmd_backlog` (ADR-0007); free text also from stdin (ADR-0008) |
 
