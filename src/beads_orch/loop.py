@@ -917,9 +917,58 @@ def _sweep_temp() -> None:
         log(f"kept {len(sw.foreign)} entries under {root} not made by orch: {shown}{more}")
 
 
+def _run_ticket_job(db: str, i: dict, role: str, job_id: str) -> str | None:
+    """Run one ticket's processor with its own state copy; "install-changed" means stop the loop.
+
+    The `runs` entry exists from the start of the job to its end (ADR-0046). A
+    KeyboardInterrupt propagates after the entry is removed; the caller reopens the ticket.
+    """
+    from .kinds import needs_human
+
+    s = load_state()
+    try:
+        # Inside the try so a second interrupt right after the entry is written still removes it.
+        add_run(
+            s,
+            job_id,
+            {
+                "kind": "ticket",
+                "db": db,
+                "tid": i["id"],
+                "pid": os.getpid(),
+                "started": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                "merging": None,
+            },
+        )
+        save_state(s)
+        current_job.set(job_id)
+        rc = C.roles[role]
+        proc = KINDS.get(rc.get("kind", ""))
+        if not proc:
+            needs_human(db, i["id"], f"no processor for kind {rc.get('kind')!r}")
+        else:
+            proc(db, i, role, rc, s)
+    except KeyboardInterrupt:
+        save_state(s)  # keep what the processor recorded so far, as the serial loop did
+        raise
+    except InstallChanged as e:
+        set_status(db, i["id"], "open")
+        log(str(e))
+        needs_human(db, i["id"], str(e))
+        return "install-changed"
+    except subprocess.CalledProcessError as e:
+        log(f"{i['id']}: error in {e.cmd}: {e.stderr}")
+        needs_human(db, i["id"], "dispatcher error, see log")
+    finally:
+        current_job.set(None)
+        s = load_state()
+        remove_run(s, job_id)
+        save_state(s)
+    return None
+
+
 def run(once=False, max_tickets=None):
     from . import preflight
-    from .kinds import needs_human
 
     # Graceful shutdown on SIGINT / SIGBREAK (REQ-9, ADR-0006 Decision 5).
     # First interrupt: set stop_requested, wake the idle sleep, log, finish current ticket.
@@ -1075,9 +1124,8 @@ def run(once=False, max_tickets=None):
                 continue
             if stop_requested[0]:
                 break
-            job_id: str | None = None
-            rc = C.roles[role]
-            proc = KINDS.get(rc.get("kind", ""))
+            job_counter += 1
+            job_id = f"{os.getpid()}-{job_counter}"
             _current_tid[0] = i["id"]
             try:
                 before = _progress_mark(db, i["id"], i, s)
@@ -1085,46 +1133,16 @@ def run(once=False, max_tickets=None):
                 log(f"{i['id']}: progress check failed: {type(e).__name__}")
                 before = ""
             try:
-                # Inside the try so a second interrupt right after the marker is written still
-                # restores the ticket and exits 130.
-                job_counter += 1
-                job_id = f"{os.getpid()}-{job_counter}"
-                add_run(
-                    s,
-                    job_id,
-                    {
-                        "kind": "ticket",
-                        "db": db,
-                        "tid": i["id"],
-                        "pid": os.getpid(),
-                        "started": time.strftime("%Y-%m-%dT%H:%M:%S"),
-                        "merging": None,
-                    },
-                )
-                save_state(s)
-                current_job.set(job_id)
-                if not proc:
-                    needs_human(db, i["id"], f"no processor for kind {rc.get('kind')!r}")
-                else:
-                    proc(db, i, role, rc, s)
+                if _run_ticket_job(db, i, role, job_id) == "install-changed":
+                    stop_requested[0] = True
             except KeyboardInterrupt:
                 set_status(db, i["id"], "open")
+                s = load_state()
+                remove_run(s, job_id)
                 save_state(s)
                 raise SystemExit(130) from None
-            except InstallChanged as e:
-                set_status(db, i["id"], "open")
-                log(str(e))
-                needs_human(db, i["id"], str(e))
-                stop_requested[0] = True
-            except subprocess.CalledProcessError as e:
-                log(f"{i['id']}: error in {e.cmd}: {e.stderr}")
-                needs_human(db, i["id"], "dispatcher error, see log")
             finally:
                 _current_tid[0] = None
-                current_job.set(None)
-                if job_id is not None:
-                    remove_run(s, job_id)
-                save_state(s)
             done += 1
             if stop_requested[0]:
                 break
