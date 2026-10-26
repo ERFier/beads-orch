@@ -1,0 +1,1 @@
+An optional machine-local `machine.toml` schedules office and off hours; its profiles hold tickets, merges or pipeline steps, limit gate workers through `ORCH_GATE_WORKERS` and lower the priority of agents and gates; `orch status` and `orch doctor` show the active window.
