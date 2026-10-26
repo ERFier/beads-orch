@@ -3975,6 +3975,36 @@ Four properties matter:
 
 ## Security requirements
 
+### Requirement index
+
+An id with class `security` has its row below; every other id resolves through this table.
+
+| ID | class | where |
+|---|---|---|
+| REQ-208 | spec | agent-prompt-rules: Every review is complete |
+| REQ-209 | spec | agent-prompt-rules: Reviews judge the current diff, not the history |
+| REQ-210 | spec | review-independence: The review prompt does not depend on the round |
+| REQ-211 | spec | review-independence: Commit subjects carry no review verdict |
+| REQ-212 | spec | question-triage: Question triage is configured per work role |
+| REQ-213 | spec | question-triage: A human question from a triage role goes to the answer role first |
+| REQ-214 | spec | question-triage: The triage answer is recorded or escalated with a reason |
+| REQ-215 | spec | question-triage: A literal repeat on the same ticket reuses the earlier answer |
+| REQ-216 | spec | question-triage: A replayed ask matches what the agent asked for |
+| REQ-217 | spec | question-triage: Answers given without the human are visible |
+| REQ-218 | spec | agent-prompt-rules: Agents ask instead of changing their environment; Work prompts reserve the human for decisions only a human makes; Work prompts continue after a reused answer |
+| REQ-219 | spec | agent-prompt-rules: The answerer prompt covers questions asked for the human |
+| REQ-220 | spec | integration-conflicts: Conflict resolution is opt-in per repo |
+| REQ-221 | spec | integration-conflicts: A base conflict creates one resolution ticket |
+| REQ-222 | spec | integration-conflicts: The resolution ticket carries only orch's text |
+| REQ-223 | spec | integration-conflicts: Only the resolution ticket and its review pass the hold |
+| REQ-224 | spec | integration-conflicts: Every attempt starts with the base merge in progress |
+| REQ-225 | spec | integration-conflicts: A resolution reaches the integration branch only by the member merge |
+| REQ-226 | spec | integration-conflicts: The review compares the resolution with the automatic merge |
+| REQ-227 | spec | integration-conflicts: The human resolves only what the agent cannot |
+| REQ-228 | spec | integration-conflicts: A closed resolution falls back to the human |
+| REQ-229 | spec | integration-conflicts: The change merge waits for an open resolution ticket |
+| REQ-230 | spec | integration-conflicts: The bundled merge resolver prompt |
+
 System derivation: these refine the system requirement that **test tooling must not expand the dispatcher's trust surface** and that the **integrity of the reviewed-content boundary is verifiable** (system DFD, test trust boundary; confirm the exact `SREQ-*` against the system security model). They also follow the non-negotiables in AGENTS.md ("Tests are offline"; committed fakes are "trusted only as far as review goes").
 
 **REQ-5..REQ-10** instead refine the **environment-failures** and **dispatcher-lifecycle** capabilities (ADR-0006, loop-safeguards): the system requirement that the dispatcher's loop stays safe and bounded — untrusted gate/agent output, PATH contents, concurrent commands, a second instance or an interrupt must not cause a wrong attempt/escalation/reopen, a lost or truncated state entry, a double instance, a surviving process tree, or an auto-merge of unreviewed work. Each row names the capability it derives from; confirm the exact `SREQ-*` against the system security model. They also honour the AGENTS.md non-negotiables ("No `shell=True`", "Agent output is untrusted data", "The dispatcher never pushes … never merges without the approval rules", "Tests are offline"). None relies on `shell=True`, pushing, or an online test.
