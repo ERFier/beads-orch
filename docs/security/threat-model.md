@@ -4279,6 +4279,18 @@ An id with class `security` has its row below; every other id resolves through t
 | REQ-260 | spec | office-hours: A profile limits gate workers |
 | REQ-261 | spec | office-hours: A profile lowers the priority of agents and gates |
 | REQ-262 | spec | office-hours: Status and doctor show the schedule |
+| REQ-263 | spec | parallel-dispatch: Work runs as jobs in a worker pool |
+| REQ-264 | spec | parallel-dispatch: A job owns its ticket, target branch or pipeline |
+| REQ-265 | spec | parallel-dispatch: Gates and tools have their own limits |
+| REQ-266 | spec | parallel-dispatch: Resource needs are estimated from the journal |
+| REQ-267 | spec | parallel-dispatch: Admission control keeps the machine inside its limits |
+| REQ-268 | spec | parallel-dispatch: A waiting start is logged once per reason |
+| REQ-269 | spec | parallel-dispatch: Each reader run has its own snapshot slot |
+| REQ-270 | spec | parallel-dispatch: orch's bd calls run one at a time per database |
+| REQ-271 | spec | parallel-dispatch: A ticket whose run changed nothing waits until idle |
+| REQ-272 | spec | parallel-dispatch: Restarts and job failures wait for running jobs |
+| REQ-273 | spec | run-journal: Agent and gate lines record resource use |
+| REQ-274 | spec | status-report: Running jobs and waiting starts are shown |
 
 System derivation: these refine the system requirement that **test tooling must not expand the dispatcher's trust surface** and that the **integrity of the reviewed-content boundary is verifiable** (system DFD, test trust boundary; confirm the exact `SREQ-*` against the system security model). They also follow the non-negotiables in AGENTS.md ("Tests are offline"; committed fakes are "trusted only as far as review goes").
 
