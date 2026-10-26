@@ -505,6 +505,37 @@ def test_running_marker_without_step_loads(st):
     assert got["tid"] == "a-1" and got["pid"] == 1
 
 
+def test_old_running_marker_is_kept_by_a_save(st):
+    marker = {"db": "a", "tid": "a-1", "pid": 1, "started": "x"}
+    _write(st, {"running": marker})
+    s = load_state()
+    save_state(s)
+    assert _disk(st)["running"] == marker
+
+
+def test_req264_runs_entries_of_two_state_copies_are_both_kept(st):
+    from beads_orch.state import add_run, remove_run, runs
+
+    s1, s2 = load_state(), load_state()
+    add_run(s1, "1-1", {"kind": "ticket", "db": "a", "tid": "a-1", "pid": 1, "merging": None})
+    add_run(s2, "1-2", {"kind": "ticket", "db": "a", "tid": "a-2", "pid": 1, "merging": None})
+    save_state(s1)
+    save_state(s2)
+    assert set(_disk(st)["runs"]) == {"1-1", "1-2"}
+    s3 = load_state()
+    assert set(runs(s3)) == {"1-1", "1-2"}
+    remove_run(s1, "1-1")
+    save_state(s1)
+    assert set(_disk(st)["runs"]) == {"1-2"}
+
+
+def test_runs_skips_malformed_entries():
+    from beads_orch.state import runs
+
+    s = {"runs": {"a": {"tid": "x", "db": "d"}, "b": "junk", "c": {"tid": 5}}}
+    assert set(runs(s)) == {"a"}
+
+
 # ------------------------------------------------------------------ approvals (ADR-0030)
 
 _TIP = "a" * 40

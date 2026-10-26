@@ -1052,7 +1052,7 @@ def _wait_state_mtime_after(ws, after_mtime, timeout=30):
 
 
 def _wait_running_marker(ws, p, timeout=60):
-    """Poll until state.json has a 'running' entry (orch has dispatched a ticket to the agent).
+    """Poll until state.json has a `runs` entry (orch has dispatched a ticket to the agent).
 
     Fails at once with orch's output if orch exits first, and kills it on timeout.
     """
@@ -1065,7 +1065,7 @@ def _wait_running_marker(ws, p, timeout=60):
         if path.exists():
             try:
                 s = json.loads(path.read_text(encoding="utf-8"))
-                if s.get("running"):
+                if s.get("runs"):
                     return
             except (json.JSONDecodeError, OSError):
                 pass
@@ -1478,9 +1478,9 @@ def test_sigint_two_clears_running_marker(workspace):
     state_file = ws.sys / ".orchestra" / "state.json"
     assert state_file.exists(), "state.json must exist after abort"
     state = json.loads(state_file.read_text(encoding="utf-8"))
-    assert "running" not in state, (
-        "'running' marker must be cleared from state.json after exit-130 abort; "
-        "a stale marker would cause a spurious recovery log on the next start"
+    assert not state.get("runs") and "running" not in state, (
+        "the runs entry must be cleared from state.json after exit-130 abort; "
+        "a stale entry would cause a spurious recovery log on the next start"
     )
 
 
@@ -1511,19 +1511,20 @@ def test_orphaned_in_progress_shown_in_orch_status(workspace):
 # ------------------------------------------------------------------ recovery edge cases (beads-orch-782.27)
 
 
-def _seed_running_marker(ws, db, tid, pid):
-    """Write state.json with a running marker for (db, tid, pid) and an empty ticket table."""
+def _seed_running_marker(ws, db, tid, pid, runs=False):
+    """Write state.json with a running marker (or, with runs, a `runs` entry) for (db, tid, pid)
+    and an empty ticket table."""
+    entry = {"db": db, "tid": tid, "pid": pid, "started": "2026-01-01T00:00:00"}
     state_dir = ws.root / "sys" / ".orchestra"
     state_dir.mkdir(exist_ok=True)
     (state_dir / "state.json").write_text(
         json.dumps(
             {
-                "running": {
-                    "db": db,
-                    "tid": tid,
-                    "pid": pid,
-                    "started": "2026-01-01T00:00:00",
-                },
+                **(
+                    {"runs": {f"{pid}-1": {"kind": "ticket", "merging": None, **entry}}}
+                    if runs
+                    else {"running": entry}
+                ),
                 "tickets": {},
                 "index": {},
                 "reviews": {},
@@ -1533,6 +1534,33 @@ def _seed_running_marker(ws, db, tid, pid):
         ),
         encoding="utf-8",
     )
+
+
+def _interrupted_ticket(ws):
+    blocker = ws.bd("csaf-toolkit", "create", "Blocker", "-t", "task", "-d", "x", "-p", "2")["id"]
+    t1 = ws.bd(
+        "csaf-toolkit", "create", "Interrupted task", "-t", "task", "-l", "role:arch",
+        "-d", "TEST: true", "-p", "1",
+    )["id"]  # fmt: skip
+    ws.bd("csaf-toolkit", "dep", "add", t1, blocker)
+    ws.bd("csaf-toolkit", "update", t1, "--status", "in_progress")
+    return t1
+
+
+@pytest.mark.parametrize("runs", [False, True], ids=["older-orch-marker", "runs-entry"])
+def test_recovery_marker_of_an_older_orch(workspace, runs):
+    """A written `running` marker (older orch) and a killed run's `runs` entry are recovered."""
+    ws = workspace()
+    t1 = _interrupted_ticket(ws)
+    _seed_running_marker(ws, "csaf-toolkit", t1, 999999, runs=runs)
+
+    out = ws.orch("run", "--once")
+
+    assert ws.issues("csaf-toolkit")[t1]["status"] == "open"
+    assert f"recovered interrupted run: {t1}" in out
+    assert "possibly orphaned in_progress: " + t1 not in out
+    state = json.loads(_orch_state_path(ws).read_text(encoding="utf-8"))
+    assert not state.get("runs") and "running" not in state
 
 
 def test_recovery_skipped_for_ticket_with_hold_label(workspace):
@@ -1674,7 +1702,7 @@ def test_approve_during_run_keeps_both_state_changes(workspace):
     assert f"csaf-toolkit:{a}" in state["tickets"], "A's record was lost by run's save"
     assert f"csaf-toolkit:{b}" in state["tickets"], "B's record was lost"
     assert state["index"][a] == "csaf-toolkit" and state["index"][b] == "csaf-toolkit"
-    assert not state.get("running"), state.get("running")
+    assert not state.get("runs") and "running" not in state, state.get("runs")
     assert f"{a}: merged into" in ws.orch("run", "--once")  # the approval survived run's save
     assert ws.issues("csaf-toolkit")[a]["status"] == "closed"  # A's merge happened
     toolkit = ws.root / "csaf-toolkit"

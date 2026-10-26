@@ -70,6 +70,7 @@ from .notify import notify
 from .state import (
     QUESTION_ROUTE_AT,
     clean_reason,
+    current_job,
     pause_entries,
     q_by_ticket,
     q_display,
@@ -80,6 +81,7 @@ from .state import (
     question_total,
     questions_since_replan,
     record_answer,
+    runs,
     save_state,
     state_lock,
     triage_question,
@@ -618,18 +620,19 @@ def _plan_mitigations(db, i, res):
 
 
 def _merge_with_marker(db: str, impl: dict, s: dict):
-    """Name the merged ticket in the running marker while the merge runs (ADR-0021 Decision 6)."""
-    running = s.get("running")
-    if isinstance(running, dict):
-        running["step"] = "merge"
-        running["merging"] = impl["id"]
+    """Name the merged ticket in the job's runs entry while the merge runs (ADR-0021 Decision 6)."""
+    job_id = current_job.get()
+    run = runs(s).get(job_id) if job_id else None
+    if run is not None:
+        run["step"] = "merge"
+        run["merging"] = impl["id"]
         save_state(s)
     try:
         return merge_or_hold(db, impl, s)
     finally:
-        if isinstance(running, dict):
-            running.pop("step", None)
-            running.pop("merging", None)
+        if run is not None:
+            run.pop("step", None)
+            run["merging"] = None
             save_state(s)
 
 
