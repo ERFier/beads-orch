@@ -9,6 +9,7 @@ import time
 
 import pytest
 
+from beads_orch import util
 from beads_orch.util import sh
 
 pytestmark = pytest.mark.serial
@@ -100,3 +101,58 @@ def test_group_kills_grandchild_on_timeout(tmp_path):
     assert pid_file.exists(), "child script did not record the grandchild PID before the timeout"
     gc_pid = int(pid_file.read_text().strip())
     assert not _pid_alive(gc_pid), f"grandchild PID {gc_pid} was not killed after timeout"
+
+
+@pytest.mark.skipif(not os.path.isdir("/proc"), reason="needs /proc")
+def test_req273_gate_on_linux(tmp_path):
+    marker = tmp_path / "done"
+    script = (
+        "import os, time\n"
+        "b = bytearray(200 * 1024 * 1024)\n"
+        "for i in range(0, len(b), 4096): b[i] = 1\n"
+        f"open({str(tmp_path / 'ready')!r}, 'w').close()\n"
+        f"while not os.path.exists({str(marker)!r}): time.sleep(0.05)\n"
+    )
+    ready = tmp_path / "ready"
+
+    def release():
+        while not ready.exists():
+            time.sleep(0.05)
+        for run in list(util._groups.values()):  # a sample while the child holds the memory
+            run.sample()
+        marker.touch()
+
+    import threading
+
+    t = threading.Thread(target=release, daemon=True)
+    t.start()
+    r = sh([sys.executable, "-c", script], cwd=str(tmp_path), group=True)
+    t.join(timeout=5)
+    assert r.peak_rss_mb >= 150  # type: ignore[attr-defined]
+    busy = "x = 0\nfor i in range(3_000_000): x += i * i\n"
+    r = sh([sys.executable, "-c", busy], cwd=str(tmp_path), group=True)
+    assert r.cpu_s > 0  # type: ignore[attr-defined]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups")
+def test_req273_registry_is_empty_after_every_exit(tmp_path):
+    sh([sys.executable, "-c", "pass"], cwd=str(tmp_path), group=True)
+    assert util._groups == {}
+    with pytest.raises(subprocess.TimeoutExpired) as ei:
+        sh([sys.executable, "-c", "import time; time.sleep(60)"], cwd=str(tmp_path),
+           group=True, timeout=0.5)  # fmt: skip
+    assert ei.value.cpu_s is None  # type: ignore[attr-defined]
+    assert util._groups == {}
+
+    def interrupt(*a, **k):
+        raise KeyboardInterrupt
+
+    orig = util._reap
+    util._reap = interrupt  # type: ignore[assignment]
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            sh([sys.executable, "-c", "import time; time.sleep(60)"], cwd=str(tmp_path),
+               group=True)  # fmt: skip
+    finally:
+        util._reap = orig
+    assert util._groups == {}

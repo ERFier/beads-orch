@@ -395,6 +395,7 @@ def _run_once(db, tid, tool, cwd, cmd, senv, snapshot, keep_role_labels, suffix,
     )
     exc = None
     leftovers = []
+    peak_rss_mb = cpu_s = None
     returncode = -1
     stdout = stderr = ""
     timed_out = False
@@ -422,8 +423,10 @@ def _run_once(db, tid, tool, cwd, cmd, senv, snapshot, keep_role_labels, suffix,
         stdout = r.stdout
         stderr = r.stderr
         leftovers = r.leftovers
+        peak_rss_mb, cpu_s = r.peak_rss_mb, r.cpu_s
     except subprocess.TimeoutExpired as e:
         leftovers = getattr(e, "leftovers", [])
+        peak_rss_mb = getattr(e, "peak_rss_mb", None)
         partial = e.stdout or ""
         stdout = partial.decode("utf-8", "replace") if isinstance(partial, bytes) else partial
         logf.write_text(f"TIMEOUT\n{stdout}", encoding="utf-8")
@@ -474,6 +477,8 @@ def _run_once(db, tid, tool, cwd, cmd, senv, snapshot, keep_role_labels, suffix,
         "seconds": seconds,
         "timed_out": timed_out,
         "leftovers": leftovers,
+        "peak_rss_mb": peak_rss_mb,
+        "cpu_s": cpu_s,
         "restored": restored,
         "start": start,
         "end": end,
@@ -575,6 +580,8 @@ def _journal_run(db, tid, tool, strategy, role, attempt, session, cwd, run, kind
             log=run["log"],
             transcript=str(transcript) if transcript else None,
             usage=usage,
+            peak_rss_mb=run.get("peak_rss_mb"),
+            cpu_s=run.get("cpu_s"),
         )
     except Exception as e:  # noqa: BLE001 - the journal must not change a run's outcome
         log(f"{tid}: journal failed: {type(e).__name__}")
