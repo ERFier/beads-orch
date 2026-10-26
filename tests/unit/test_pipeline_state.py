@@ -1000,7 +1000,7 @@ def test_req160_e_one_run_with_all_five_outcomes_has_five_journal_and_log_lines(
 
 
 @pytest.mark.req("REQ-243")
-@pytest.mark.parametrize("bad", [None, "-x", 7, "a b", ["c-1"]])
+@pytest.mark.parametrize("bad", [None, "-x", "--db=x", 7, 1, "a b", "x y", "", ["c-1"]])
 def test_req243_change_ticket_loads_only_a_plain_id(env, bad):
     prop = {"ticket": "p-1", "change": "c", "folder": "f", "candidates": [], "change_ticket": bad}
     raw = {
@@ -1034,3 +1034,51 @@ def test_req243_a_valid_change_ticket_is_kept_everywhere(env):
     e = pipeline.entry({"pipeline": {"sys": raw}}, "sys")
     assert e["change_ticket"] == "ct-1" and e["proposal"]["change_ticket"] == "ct-1"
     assert e["proposed"][0]["change_ticket"] == "ct-1"
+
+
+@pytest.mark.req("REQ-243")
+def test_req243_c_a_new_run_resets_change_ticket_with_batch_and_proposal(env):
+    prop = {
+        "ticket": "p-1",
+        "change": "c",
+        "folder": "f",
+        "candidates": [],
+        "change_ticket": "ct-1",
+    }
+    old = {"batch": "old", "change_ticket": "ct-1", "proposal": prop, "index": 3}
+    fresh = pipeline.entry({"pipeline": {"sys": old}}, "sys")
+    assert fresh["change_ticket"] == "ct-1" and fresh["proposal"]["change_ticket"] == "ct-1"
+    pipeline._begin(fresh, "sys", "sys:openspec/changes/one", 0, NOW)
+    assert fresh["batch"] is None and fresh["proposal"] is None
+    assert fresh["change_ticket"] is None
+    # `start` on an idle entry begins a new run with the requested batch and no old ticket
+    register("propose", lambda ctx: pipeline.Outcome("wait", "w"))
+    C.pipelines["sys"]["steps"] = ["propose"]
+    s = {"pipeline": {"sys": dict(old, state="done", steps=["propose"], seen=[])}}
+    s["pipeline_requests"] = {rkey(): req("start", batch="next-one")}
+    tick(s)
+    e = s["pipeline"]["sys"]
+    assert e["batch"] == "next-one" and e["proposal"] is None and e["change_ticket"] is None
+
+
+@pytest.mark.req("REQ-250")
+def test_req250_b_an_entry_without_change_ticket_plans_with_none(env, monkeypatch):
+    calls = []
+    monkeypatch.setattr(pipeline, "plan_change", lambda *a, **k: calls.append(k) or "pl-1")
+    monkeypatch.setattr(pipeline, "is_candidate", lambda i: False)
+    raw = {
+        "proposal": {
+            "ticket": "p-1",
+            "change": "c",
+            "folder": "openspec/changes/c",
+            "candidates": [],
+        },
+        "batch": "c",
+    }
+    e = pipeline.entry({"pipeline": {"sys": raw}}, "sys")
+    assert e["change_ticket"] is None
+    ctx = pipeline.StepContext(
+        db="sys", step="plan", arg="", index=0, entry=e, data={}, cfg={}, s={}, now=NOW
+    )
+    out = pipeline._plan(ctx)
+    assert out.state == "done" and len(calls) == 1 and calls[0]["change_ticket"] is None
