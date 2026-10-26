@@ -71,7 +71,7 @@ from .state import (
     valid_approval,
 )
 from .strategies import provider_of
-from .util import log
+from .util import log, sweep_run_temps
 
 # Windows: lock a byte far beyond the JSON content so the payload at offset 0 is readable.
 _LOCK_OFFSET = 1 << 20
@@ -831,6 +831,33 @@ def _unchanged(pending: tuple[str, str, str], ready_by_db: dict, s: dict) -> boo
         return False
 
 
+def _sweep_temp() -> None:
+    """Remove per-run temp dirs a killed run left under `[workspace] temp_root` (ADR-0042).
+
+    Runs at startup, when no run of this process exists; dirs of another live orch process and
+    entries not named like a run dir are kept. The system temp dir is never read. Never raises.
+    """
+    root = C.tmp_root
+    if root is None:
+        return
+    try:
+        sw = sweep_run_temps(root)
+    except Exception as e:  # noqa: BLE001 - a sweep must never stop the start
+        log(f"temp sweep failed: {type(e).__name__}")
+        return
+    if sw.removed or sw.failed:
+        log(
+            f"removed {sw.removed} stale temp dir(s) under {root}"
+            + (f", {sw.failed} left" if sw.failed else "")
+        )
+    if sw.busy:
+        log(f"kept {sw.busy} temp dir(s) of another running orch under {root}")
+    if sw.foreign:
+        shown = ", ".join(one_line(n, 60) for n in sw.foreign[:5])
+        more = f" and {len(sw.foreign) - 5} more" if len(sw.foreign) > 5 else ""
+        log(f"kept {len(sw.foreign)} entries under {root} not made by orch: {shown}{more}")
+
+
 def run(once=False, max_tickets=None):
     from . import preflight
     from .kinds import needs_human
@@ -879,6 +906,7 @@ def run(once=False, max_tickets=None):
             print(f"orch run: {e}", file=sys.stderr)
             raise SystemExit(2) from None
         ensure_excludes()
+        _sweep_temp()
 
         # Startup: recover a ticket left by a dead run; list other possibly-orphaned tickets.
         s = load_state()

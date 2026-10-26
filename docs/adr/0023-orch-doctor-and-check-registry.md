@@ -436,7 +436,7 @@ A duplicate or invalid registration raises `ValueError` while the plugin loads. 
   - Beads: only `bd version` and `bd list --limit 1`.
   - git: only `git --version`, `git rev-parse`; no worktree, branch, ref or config change.
   - orch's state: no `state.json`, questions, decisions, journal, logs or agent wrapper written, and no data directory created.
-  - It creates only temporary directories under the system temp directory and removes them (`gate-shell` probe, `--gate`, `--live`).
+  - It creates only temporary directories under the system temp directory and removes them (`gate-shell` probe, `--gate`, `--live`). (Amended by ADR-0042: the `--gate` probe runs through `gitops.probe_gate`, whose gate shell also gets its own per-run directory below `[workspace] temp_root`, created if missing and removed after the probe; the `temp` check only reads that root.)
   - What `gate_setup` (with `--gate`) and the agent tool (with `--live`) write is their own doing, as in a gate or an agent run.
 - **`orch completion`** writes nothing. **`orch __complete`** writes only the `approve` cache file (Decision 6).
 - **Never:** fixing problems, installing tools, editing `PATH`, deleting stale installs, contacting a remote, checking container images.

@@ -52,6 +52,32 @@ is used the shell must be POSIX-compatible. An invalid value stops every `orch` 
 with exit 2 (on reload the previous configuration is kept). Preflight resolves and probes
 the shell and logs `preflight: gate shell is <resolved>`.
 
+## Per-run temp dirs (`[workspace] temp_root`, ADR-0042)
+
+Every gate run (attempt, merge and release gates, each rerun, pipeline `command:` steps, the
+`orch doctor --gate` probe) and every agent run gets its own empty directory, and its process
+gets that directory's `tmp/` child as `TMPDIR`, `TEMP` and `TMP`. orch's own gate files
+(`ORCH_GATE_STATUS`, `ORCH_GATE_CHANGED`, `ORCH_GATE_REPORT`) live next to it. The directory is
+removed after the run, also when the run is killed at `timeout_s`, so a pytest basetemp or a
+tool cache never outlives its gate. Directories that a killed orch left are removed at the next
+`orch run` start, and `orch doctor` shows the root's entries and size (check `temp`).
+
+| Key | Default | Description |
+|---|---|---|
+| `temp_root` | `".orch-tmp"` | Directory of the per-run temp dirs, relative to `[workspace] root` like `worktree_root` and `snapshot_root` |
+
+`temp_root` is optional and backwards compatible: without it, orch uses `<root>/.orch-tmp`.
+Keep it outside every worktree and every repo checkout: a gate's tree id (gate reuse) includes
+every untracked file of its worktree. At startup orch removes the run dirs in it
+(`<gate|agent|files|index>-<pid>-<16 hex>`) whose orch process is gone, keeps run dirs of a
+running orch and keeps (and logs) every entry with another name. A `temp_root` that is not a
+non-empty string, or that equals or contains `[workspace] root`, the system repo,
+`worktree_root`, `snapshot_root`, `data_dir`, a repo or the system temp dir (for example `"/tmp"`
+or `"."`), stops every `orch` command with exit 2 naming the key (on reload the previous
+configuration is kept). Give every workspace its own directory.
+Gate commands and `gate_setup` need no change; a `TEST:` line or a test that hard-codes `/tmp`
+still writes there. An agent tool with its own sandbox must allow writes to `$TMPDIR`.
+
 ## Gate setup (`[repos.<db>] gate_setup`)
 
 `gate_setup` is an optional per-repo key: shell lines that run before every gate
@@ -1064,6 +1090,7 @@ Agents run in a scrubbed environment and call orch back through a generated wrap
 - `ORCH_RUN_ID`: identifies the run.
 - `ORCH_RESULT_FILE`: the absolute path of the result file orch reads after the run (`<run directory>/.orch-result.json`). `orch-agent result` writes there from any working directory. orch never reads the variable back.
 - `PATH`, with `<data_dir>/bin` first.
+- `TMPDIR`, `TEMP` and `TMP`: the run's own temp dir below `[workspace] temp_root`, shared with its continuation run and removed afterwards ([Per-run temp dirs](#per-run-temp-dirs-workspace-temp_root-adr-0042)). The agent's own test runs inherit it.
 
 **Variables orch scrubs:** `ORCH_CONFIG`, `VIRTUAL_ENV`, `PYTHONHOME` and `PYTHONPATH` are removed. The interpreter's scripts directory (and the active venv's `bin`) is removed from `PATH`. An agent therefore neither sees the `orch.toml` path nor gets orch's Python environment.
 
