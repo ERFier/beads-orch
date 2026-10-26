@@ -543,6 +543,16 @@ def _remove_gate_files(f: GateFiles) -> None:
 _gate_readings = threading.local()  # (peak_rss_mb, cpu_s) of this thread's last _gate_once
 
 
+_gate_started = threading.local()  # (start, monotonic) after admission of this thread's last gate
+
+
+def _take_started(default: tuple[datetime, float]) -> tuple[datetime, float]:
+    """When the last `_gate_once` of this thread's process started (after admission), once."""
+    got = getattr(_gate_started, "value", None) or default
+    _gate_started.value = None
+    return got
+
+
 def _take_readings() -> tuple[float | None, float | None]:
     """The readings of the last `_gate_once` of this thread, cleared by the read."""
     got = getattr(_gate_readings, "value", None) or (None, None)
@@ -594,6 +604,7 @@ def _gate_once(
 
     status = ""
     _gate_readings.value = None
+    _gate_started.value = None
     run_dir = make_run_temp(run_root(), "gate")
     try:
         extra = dict(env or {}) | temp_env(run_dir)
@@ -614,6 +625,7 @@ def _gate_once(
             else nullcontext()
         )
         with admitted:
+            _gate_started.value = (journal.now(), time.monotonic())
             r = sh(
                 [*C.gate_shell, script],
                 cwd=path,
@@ -662,6 +674,7 @@ def run_command(db: str, path: Path, command: str, timeout: int, ticket: str = "
         stage="pipeline",
         ticket=ticket,
     )
+    _t0, started = _take_started((journal.now(), started))
     return CommandRun(rc, output, setup_failed, time.monotonic() - started)
 
 
@@ -854,6 +867,7 @@ def _execute_gate(
             stage="rerun" if rerun else stage,
             ticket=ticket,
         )
+        t0, m0 = _take_started((t0, m0))  # the wait for admission is not run time
         end, seconds = journal.now(), time.monotonic() - m0
         peak_rss_mb, cpu_s = _take_readings()
         kind = None
@@ -2344,6 +2358,7 @@ def release_gate(db: str, path: Path, ticket: str = "release") -> tuple[bool, st
             log(f"{ticket}: gate report: {problem}")
     finally:
         remove_gate_files(files)
+    t0, m0 = _take_started((t0, m0))  # the wait for admission is not run time
     seconds = time.monotonic() - m0
     peak_rss_mb, cpu_s = _take_readings()
     if rc is None:

@@ -410,6 +410,8 @@ def _run_once(db, tid, tool, cwd, cmd, senv, snapshot, keep_role_labels, suffix,
             label=f"{tid}: agent run",
             tool_limit=C.tools[tool].get("max_parallel"),
         ):
+            # the wait for admission is not run time (it would lower the core estimate)
+            t0, start, m0 = time.time(), journal.now(), time.monotonic()
             r = sh(
                 cmd,
                 cwd=cwd,

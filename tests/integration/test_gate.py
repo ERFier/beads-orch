@@ -549,3 +549,48 @@ def test_req265_second_gate_waits_for_the_first(monkeypatch, tmp_path):
         for t in threads:
             if t.is_alive():
                 t.join(30)
+
+
+def test_req267_waiting_gate_duration_excludes_the_wait(monkeypatch, tmp_path):
+    import threading
+    import time
+
+    from beads_orch import pool, schedule
+
+    _gate_env(monkeypatch, "")
+    monkeypatch.setattr(pool.journal, "path", lambda: tmp_path / "journal.jsonl")
+    monkeypatch.setattr(pool.util, "log", lambda *a, **k: None)
+    adm = pool.Admission(limits=lambda: schedule.Active(max_parallel=2, max_gates=1))
+    pool.install(adm)
+    events = tmp_path / "events"
+    runs = []
+
+    def gate(name):
+        gitops._execute_gate("r", _gate_script(tmp_path, name), str(tmp_path), runs.append)
+
+    threads = [threading.Thread(target=gate, args=(n,)) for n in "ab"]
+    try:
+        threads[0].start()
+        deadline = time.monotonic() + 30
+        while not events.exists():
+            assert time.monotonic() < deadline
+            time.sleep(0.02)
+        threads[1].start()
+        with adm.condition:
+            while not adm._waiting:
+                adm.condition.wait(0.05)
+        released = journal.now()  # before the first gate ends, so before the second starts
+        (tmp_path / "go-a").write_text("")
+        (tmp_path / "go-b").write_text("")
+        for t in threads:
+            t.join(30)
+    finally:
+        (tmp_path / "go-a").write_text("")
+        (tmp_path / "go-b").write_text("")
+        pool.uninstall()
+        for t in threads:
+            if t.is_alive():
+                t.join(30)
+    second = [r for r in runs if "go-b" in r.command]
+    assert len(second) == 1
+    assert second[0].start >= released
