@@ -212,17 +212,19 @@ def test_req243_a_refused_link_is_logged_and_does_not_fail(propose_env, monkeypa
 
 
 @pytest.mark.req("REQ-243")
-def test_req243_option_like_candidate_id_gets_no_link_and_no_description_line(
-    propose_env, monkeypatch
+@pytest.mark.parametrize("bad", ["-x", "--db=x", "a b", "x;y", ""])
+def test_req243_b_an_unsafe_candidate_id_gets_no_link_and_no_description_line(
+    propose_env, monkeypatch, bad
 ):
     env = propose_env
     env.entry["batch"] = "b-1"
     monkeypatch.setattr(
-        pipeline, "issue", lambda db, tid: _issue(int(tid[2:]), id="-x" if tid == "x-1" else tid)
+        pipeline, "issue", lambda db, tid: _issue(int(tid[2:]), id=bad if tid == "x-1" else tid)
     )
     pipeline._propose(env.ctx(env.entry))
     assert env.links == [("x-2", "ct-1", "related")]
-    assert "-x" not in env.created[0][1]
+    if bad:
+        assert bad not in env.created[0][1]
 
 
 @pytest.mark.req("REQ-243")
@@ -252,18 +254,6 @@ def test_req243_a_hostile_candidate_text_never_reaches_title_labels_or_spec_line
     assert (title, lbls, parent, itype) == ("Change b-1", ["change:b-1"], None, "epic")
     assert not any(ln.lstrip().lower().startswith(("spec:", "test:")) for ln in desc.splitlines())
     assert "rm -rf" not in desc and "other" not in desc
-
-
-@pytest.mark.req("REQ-243")
-@pytest.mark.parametrize("bad", ["-x", "--db=x", "a b", "x;y", ""])
-def test_req243_b_an_unsafe_candidate_id_gets_no_dep_add(propose_env, monkeypatch, bad):
-    env = propose_env
-    monkeypatch.setattr(
-        pipeline, "issue", lambda db, tid: _issue(int(tid[2:]), id=bad if tid == "x-1" else tid)
-    )
-    pipeline._propose(env.ctx(env.entry))
-    assert env.links == [("x-2", "ct-1", "related")]
-    assert all(a == "x-2" for a, _, _ in env.links)
 
 
 @pytest.mark.req("REQ-243")
