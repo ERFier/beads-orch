@@ -78,22 +78,26 @@ def test_plan_change_system_and_integration_flags(env, monkeypatch):
     ("folder", "text"),
     [("/abs", "relative path"), ("openspec/changes/none", "has no")],
 )
-def test_plan_change_rejects_bad_folder(env, folder, text):
+def test_req244_plan_change_rejects_bad_folder(env, folder, text):
+    s: dict = {}
     with pytest.raises(specs.PlanError, match=text):
-        specs.plan_change({}, "r", folder)
+        specs.plan_change(s, "r", folder)
+    assert env.calls == [] and "change_ticket" not in s.get("specs", {}).get(f"r:{folder}", {})
 
 
-def test_plan_change_open_plan_refused(env):
+def test_req244_plan_change_open_plan_refused(env):
     s = {"specs": {"r:openspec/changes/x": {"open_plan": "t-0"}}}
     with pytest.raises(specs.PlanError, match="already has an open planning ticket: t-0"):
         specs.plan_change(s, "r", "openspec/changes/x")
+    assert env.calls == [] and "change_ticket" not in s["specs"]["r:openspec/changes/x"]
 
 
-def test_plan_change_unchanged_and_replan(env, monkeypatch):
+def test_req244_plan_change_unchanged_and_replan(env, monkeypatch):
     s = {"specs": {"r:openspec/changes/x": {"commit": "abcdef0123456789", "epic": "e-1"}}}
     monkeypatch.setattr(specs, "changed_since", lambda ref, r: " \n")
     with pytest.raises(specs.PlanError, match="has not changed since it was planned"):
         specs.plan_change(s, "r", "openspec/changes/x")
+    assert env.calls == [] and "change_ticket" not in s["specs"]["r:openspec/changes/x"]
     monkeypatch.setattr(specs, "changed_since", lambda ref, r: "diff")
     monkeypatch.setattr(specs, "issue", lambda db, i: {"status": "open"})
     assert specs.plan_change(s, "r", "openspec/changes/x") == "t-1"
@@ -151,22 +155,6 @@ def test_req244_hostile_given_ticket_never_reaches_bd(env, monkeypatch, given):
     assert [c[1] for c in env.calls] == ["Change x", "Plan: x"]
     assert not any(given in c for c in env.calls)
     assert s["specs"][KEY]["change_ticket"] == "x-c" and env[1][3] == "x-c"
-
-
-@pytest.mark.parametrize("case", ["off_base", "open_plan", "unchanged"])
-def test_req244_plan_error_creates_nothing(env, monkeypatch, case):
-    s: dict = {}
-    folder = "openspec/changes/x"
-    if case == "off_base":
-        folder = "openspec/changes/none"
-    elif case == "open_plan":
-        s = {"specs": {KEY: {"open_plan": "t-0"}}}
-    else:
-        s = {"specs": {KEY: {"commit": "abcdef0123456789", "epic": "x-c"}}}
-        monkeypatch.setattr(specs, "changed_since", lambda ref, r: "")
-    with pytest.raises(specs.PlanError):
-        specs.plan_change(s, "r", folder)
-    assert env.calls == [] and "change_ticket" not in s.get("specs", {}).get(KEY, {})
 
 
 def test_req250_record_from_earlier_version(env, monkeypatch):
