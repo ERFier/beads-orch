@@ -42,6 +42,21 @@ def _is_proposal_set(node: ast.expr) -> bool:
     )
 
 
+def _is_change_set(node: ast.expr) -> bool:
+    """`[f"change:<batch>"] if change_value_ok(<batch>) else []`, on the change ticket."""
+    if not (isinstance(node, ast.IfExp) and isinstance(node.orelse, ast.List)):
+        return False
+    body = node.body
+    if not (isinstance(body, ast.List) and len(body.elts) == 1 and not node.orelse.elts):
+        return False
+    label = body.elts[0]
+    return (
+        isinstance(label, ast.JoinedStr)
+        and isinstance(label.values[0], ast.Constant)
+        and label.values[0].value == "change:"
+    )
+
+
 @pytest.mark.req("REQ-157")
 def test_req157_f_bd_create_only_takes_the_three_label_sets_and_no_parent():
     calls = [n for n in ast.walk(_tree()) if isinstance(n, ast.Call) and _name(n) == "bd_create"]
@@ -52,7 +67,7 @@ def test_req157_f_bd_create_only_takes_the_three_label_sets_and_no_parent():
         if isinstance(lbls, ast.List) and all(isinstance(x, ast.Constant) for x in lbls.elts):
             assert [x.value for x in lbls.elts] in (HOLD, HUMAN), ast.unparse(call)
         else:
-            assert _is_proposal_set(lbls), ast.unparse(call)
+            assert _is_proposal_set(lbls) or _is_change_set(lbls), ast.unparse(call)
         parent = _arg(call, 5, "parent")
         assert isinstance(parent, ast.Constant) and parent.value is None, ast.unparse(call)
 

@@ -997,3 +997,40 @@ def test_req160_e_one_run_with_all_five_outcomes_has_five_journal_and_log_lines(
     assert s["pipeline"]["sys"]["restart"]["from_pid"]
     pipeline.note_start(s)
     assert any("pipeline sys: restarted (pid " in m for m in env.logs)
+
+
+@pytest.mark.req("REQ-243")
+@pytest.mark.parametrize("bad", [None, "-x", 7, "a b", ["c-1"]])
+def test_req243_change_ticket_loads_only_a_plain_id(env, bad):
+    prop = {"ticket": "p-1", "change": "c", "folder": "f", "candidates": [], "change_ticket": bad}
+    raw = {
+        "change_ticket": bad,
+        "proposal": prop,
+        "proposed": [{"change": "c", "candidates": [], "change_ticket": bad}],
+    }
+    e = pipeline.entry({"pipeline": {"sys": raw}}, "sys")
+    assert e["change_ticket"] is None and e["proposal"]["change_ticket"] is None
+    assert e["proposed"][0]["change_ticket"] is None
+    no_field = {"proposal": {k: v for k, v in prop.items() if k != "change_ticket"}}
+    assert (
+        pipeline.entry({"pipeline": {"sys": no_field}}, "sys")["proposal"]["change_ticket"] is None
+    )
+
+
+@pytest.mark.req("REQ-243")
+def test_req243_a_valid_change_ticket_is_kept_everywhere(env):
+    prop = {
+        "ticket": "p-1",
+        "change": "c",
+        "folder": "f",
+        "candidates": [],
+        "change_ticket": "ct-1",
+    }
+    raw = {
+        "change_ticket": "ct-1",
+        "proposal": prop,
+        "proposed": [{"change": "c", "candidates": [], "change_ticket": "ct-1"}],
+    }
+    e = pipeline.entry({"pipeline": {"sys": raw}}, "sys")
+    assert e["change_ticket"] == "ct-1" and e["proposal"]["change_ticket"] == "ct-1"
+    assert e["proposed"][0]["change_ticket"] == "ct-1"
