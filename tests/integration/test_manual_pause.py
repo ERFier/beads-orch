@@ -499,17 +499,18 @@ def test_req259_held_merge_keeps_approval_exactly(workspace, tmp_path, monkeypat
     _require_approval(ws)
     write = _machine(tmp_path, monkeypatch)
     first, second, dump = _approved(ws, tmp_path)
-    ws.orch("run", "--once")  # the second ticket starts and is not part of the comparison
     write(["merges"])
-    before = (ws.issues("csaf-toolkit")[first], _heads(ws), sorted(ws.issues("csaf-toolkit")))
-    state_before = json.loads(_state(ws).read_text(encoding="utf-8")).get("tickets", {})
+    ws.orch("run", "--once")  # the second ticket starts; the held merge leaves the approval alone
+    key = f"csaf-toolkit:{first}"
+    issue = ws.issues("csaf-toolkit")[first]
+    assert issue["status"] != "closed" and "ready-to-merge" in issue["labels"]
+    approval = json.loads(_state(ws).read_text(encoding="utf-8"))["approvals"][key]
+    before = (issue, _heads(ws), sorted(ws.issues("csaf-toolkit")))
     for _ in range(3):
         assert f"{first}: merged" not in ws.orch("run", "--once")
     issues = ws.issues("csaf-toolkit")
     assert (issues[first], _heads(ws), sorted(issues)) == before
-    state_after = json.loads(_state(ws).read_text(encoding="utf-8")).get("tickets", {})
-    key = f"csaf-toolkit:{first}"
-    assert state_after.get(key) == state_before.get(key)
+    assert json.loads(_state(ws).read_text(encoding="utf-8"))["approvals"][key] == approval
     assert "held" not in issues[first]["labels"]
 
 
