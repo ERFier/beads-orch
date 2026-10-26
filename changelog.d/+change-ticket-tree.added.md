@@ -1,1 +1,0 @@
-Each change gets one change ticket `Change <batch>` (or `Change <folder>` for `orch plan --change`/`--spec`) with its proposal, plan, planned tickets and archive ticket below it, and its candidates linked.
