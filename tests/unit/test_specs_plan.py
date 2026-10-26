@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import beads, specs
+from beads_orch import beads, cli, specs
 
 
 def fake_git(tree=(), listing=()):
@@ -78,22 +78,26 @@ def test_plan_change_system_and_integration_flags(env, monkeypatch):
     ("folder", "text"),
     [("/abs", "relative path"), ("openspec/changes/none", "has no")],
 )
-def test_plan_change_rejects_bad_folder(env, folder, text):
+def test_req244_plan_change_rejects_bad_folder(env, folder, text):
+    s: dict = {}
     with pytest.raises(specs.PlanError, match=text):
-        specs.plan_change({}, "r", folder)
+        specs.plan_change(s, "r", folder)
+    assert env.calls == [] and "change_ticket" not in s.get("specs", {}).get(f"r:{folder}", {})
 
 
-def test_plan_change_open_plan_refused(env):
+def test_req244_plan_change_open_plan_refused(env):
     s = {"specs": {"r:openspec/changes/x": {"open_plan": "t-0"}}}
     with pytest.raises(specs.PlanError, match="already has an open planning ticket: t-0"):
         specs.plan_change(s, "r", "openspec/changes/x")
+    assert env.calls == [] and "change_ticket" not in s["specs"]["r:openspec/changes/x"]
 
 
-def test_plan_change_unchanged_and_replan(env, monkeypatch):
+def test_req244_plan_change_unchanged_and_replan(env, monkeypatch):
     s = {"specs": {"r:openspec/changes/x": {"commit": "abcdef0123456789", "epic": "e-1"}}}
     monkeypatch.setattr(specs, "changed_since", lambda ref, r: " \n")
     with pytest.raises(specs.PlanError, match="has not changed since it was planned"):
         specs.plan_change(s, "r", "openspec/changes/x")
+    assert env.calls == [] and "change_ticket" not in s["specs"]["r:openspec/changes/x"]
     monkeypatch.setattr(specs, "changed_since", lambda ref, r: "diff")
     monkeypatch.setattr(specs, "issue", lambda db, i: {"status": "open"})
     assert specs.plan_change(s, "r", "openspec/changes/x") == "t-1"
@@ -140,6 +144,19 @@ def test_req244_unchanged_folder_creates_nothing(env, monkeypatch):
     assert env.calls == []
 
 
+@pytest.mark.parametrize("given", ["-x", "--db=y", 7])
+def test_req244_hostile_given_ticket_never_reaches_bd(env, monkeypatch, given):
+    def no_show(db, i):
+        raise AssertionError(f"bd show {i!r}")
+
+    monkeypatch.setattr(specs, "issue", no_show)
+    s: dict = {}
+    specs.plan_change(s, "r", "openspec/changes/x", change_ticket=given)
+    assert [c[1] for c in env.calls] == ["Change x", "Plan: x"]
+    assert not any(given in c for c in env.calls)
+    assert s["specs"][KEY]["change_ticket"] == "x-c" and env[1][3] == "x-c"
+
+
 def test_req250_record_from_earlier_version(env, monkeypatch):
     s = {"specs": {KEY: {"commit": "abcdef0123456789", "epic": "x-e"}}}
     monkeypatch.setattr(specs, "changed_since", lambda ref, r: "diff")
@@ -147,6 +164,7 @@ def test_req250_record_from_earlier_version(env, monkeypatch):
     specs.plan_change(s, "r", "openspec/changes/x")
     assert [c[1] for c in env.calls] == ["Replan: x"] and env[0][3] == "x-e"
     assert "change_ticket" not in s["specs"][KEY]
+    assert not any(c[0] == "update" for c in env.calls)  # REQ-250 (c): no re-parenting
 
 
 @pytest.mark.parametrize(
@@ -156,3 +174,27 @@ def test_req250_record_from_earlier_version(env, monkeypatch):
 def test_repo_format(env, monkeypatch, listing, expected):
     monkeypatch.setattr(specs, "git", fake_git(listing=listing))
     assert specs.repo_format("r") == expected
+
+
+def test_req244_d_free_text_plan_creates_no_change_ticket(monkeypatch, capsys):
+    created = []
+
+    def bd_create(db, title, desc, labels, prio, **kw):
+        created.append((db, title, desc, labels, prio, kw))
+        return "t-9"
+
+    def no_plan_change(*a, **kw):
+        raise AssertionError("plan_change called")
+
+    monkeypatch.setattr(cli, "bd_create", bd_create)
+    monkeypatch.setattr(specs, "plan_change", no_plan_change)
+    monkeypatch.setattr(cli.C, "repos", {"r": {}}, raising=False)
+    monkeypatch.setattr(cli.C, "system", "r", raising=False)
+    monkeypatch.setattr(cli, "is_system_level", lambda db: False)
+    args = SimpleNamespace(file=None, text="Add an export", repo="r", spec=None, change=None)
+    cli.cmd_plan(args)
+    assert [c[:5] for c in created] == [
+        ("r", "Plan: Add an export", "Add an export", ["role:plan"], 1)
+    ]
+    assert created[0][5].get("parent") is None  # top level, no change ticket
+    assert capsys.readouterr().out.strip() == "t-9"
