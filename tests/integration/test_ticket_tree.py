@@ -34,13 +34,16 @@ def test_req246_review_of_top_level_ticket(workspace):
     assert reviews[f"{tid}.1"]["description"].startswith(f"Review of {tid} on branch ")
 
 
-def test_req246_defect_fix_below_tester_ticket(workspace):
+def test_req246_defect_fix_below_tester_ticket(workspace, tmp_path, monkeypatch):
+    log = tmp_path / "bd.log"
+    monkeypatch.setenv("FAKE_BD_LOG", str(log))
     ws = workspace()
     tid = _ticket(ws, "Test thing", "role:test")
     ws.orch("run", "--once")
     fix = f"{tid}.1"
     assert "role:impl-complex" in ws.issues(DB)[fix]["labels"]
     assert ws.issues(DB)[tid]["deps"] == []  # no blocks edge: the parent link holds it
+    assert not [a for a in _argvs(log) if a[:2] == ["dep", "add"] and tid in a and fix in a]
     held = ws.orch("run", "--once")
     assert f"{tid}: held by open sub-tickets: {fix}" in held
     assert f"{tid}: defects reported" not in held
@@ -65,7 +68,10 @@ def test_req247_review_below_refused_parent(workspace, monkeypatch):
     ws = workspace()
     tid = _ticket(ws, "Add thing", "role:impl-simple")
     monkeypatch.setenv("FAKE_BD_FAIL", f"--parent {tid}")
-    ws.orch("run", "--once")
+    out = ws.orch("run", "--once")
+    lines = [x for x in out.splitlines() if "not created below" in x]
+    assert len(lines) == 1
+    assert f'{tid}: child "Review Add thing" not created below {tid}:' in lines[0]
     issues = ws.issues(DB)
     (rid,) = [i for i, x in issues.items() if "review" in x["labels"]]
     assert not rid.startswith(tid + ".")
@@ -76,7 +82,9 @@ def test_req247_review_below_refused_parent(workspace, monkeypatch):
     assert "awaiting-review" not in issues[tid]["labels"]
 
 
-def test_req247_fallback_fix_keeps_blocks_dependency(workspace, monkeypatch):
+def test_req247_fallback_fix_keeps_blocks_dependency(workspace, tmp_path, monkeypatch):
+    log = tmp_path / "bd.log"
+    monkeypatch.setenv("FAKE_BD_LOG", str(log))
     ws = workspace()
     tid = _ticket(ws, "Test thing", "role:test")
     monkeypatch.setenv("FAKE_BD_FAIL", f"--parent {tid}")
@@ -84,6 +92,8 @@ def test_req247_fallback_fix_keeps_blocks_dependency(workspace, monkeypatch):
     (fix,) = [i for i, x in ws.issues(DB).items() if "role:impl-complex" in x["labels"]]
     assert not fix.startswith(tid + ".")
     assert ws.issues(DB)[tid]["deps"] == [fix]
+    blocks = [a for a in _argvs(log) if a[:2] == ["dep", "add"] and "--type" not in a]
+    assert blocks == [["dep", "add", tid, fix]]
 
 
 def test_req249_replan_after_review_rounds(workspace, monkeypatch):
@@ -98,6 +108,14 @@ def test_req249_replan_after_review_rounds(workspace, monkeypatch):
     assert subs and all(issues[s]["status"] != "closed" for s in subs)
     held = ws.orch("run", "--once")
     assert f"{tid}: held by open sub-tickets: {', '.join(sorted(subs))}" in held
+    for sub in subs:
+        ws.bd(DB, "close", sub)
+    before = len(reviews)
+    out = ws.orch("run", "--once")
+    assert f"{tid}: held by" not in out
+    assert "role:impl-complex" in ws.issues(DB)[tid]["labels"]
+    assert len(_children(ws, tid, "review")) >= before
+    assert all(x["status"] == "closed" for x in _children(ws, tid, "review").values())
 
 
 def _argvs(log):
@@ -133,18 +151,35 @@ def test_req248_invalid_change_label_is_not_copied(workspace, tmp_path, monkeypa
 def test_req248_planted_hold_labels_are_not_passed(workspace, tmp_path, monkeypatch, planted):
     log = tmp_path / "bd.log"
     monkeypatch.setenv("FAKE_BD_LOG", str(log))
+    hook = tmp_path / "plant.py"
+    # the agent plants the label on its own ticket; a review's prompt names a dotted id
+    hook.write_text(
+        "import subprocess\n"
+        "if '.' not in tid:\n"
+        f"    subprocess.run(['bd', 'label', 'add', tid, {planted!r}], check=True)\n",
+        encoding="utf-8",
+    )
     ws = workspace()
-    _ticket(ws, "Add thing", f"role:impl-simple,security-sensitive,branch:docs,{planted}")
-    _ticket(ws, "Test thing", f"role:test,security-sensitive,branch:docs,{planted}")
+    extra = "security-sensitive,branch:docs,change:tree"
+    body = f"TEST: true\nFAKE_HOOK: {hook}\n"
+    work = _ticket(ws, "Add thing", f"role:impl-simple,{extra}", body)
+    tester = _ticket(ws, "Test thing", f"role:test,{extra}", body)
     ws.orch("run", "--once")
-    created = _creates(log, "Review ") + _creates(log, "Fix defect")
-    for argv in created:
-        assert "--no-inherit-labels" in argv
-        assert not {"needs-human", "ready-to-merge", "security-sensitive", "branch:docs"} & set(
-            _labels_of(argv)
-        )
-        assert [x for x in _labels_of(argv) if x.startswith("role:")] != []
-        assert len([x for x in _labels_of(argv) if x.startswith("role:")]) == 1
+    for tid in (work, tester):  # the plant reached the fake bd before the children were created
+        assert ["label", "add", tid, planted] in _argvs(log)
+    (review,) = [a for a in _creates(log, "Review ") if f"Review of {work}" in a[a.index("-d") + 1]]
+    (fix,) = _creates(log, "Fix defect")
+    assert f"found by {tester}" in fix[1]
+    argvs = _argvs(log)
+    for tid, child in ((work, review), (tester, fix)):
+        assert argvs.index(["label", "add", tid, planted]) < argvs.index(child)
+        assert "--no-inherit-labels" in child
+    assert _labels_of(review) == ["role:security-review", "review", "change:tree"]
+    assert _labels_of(fix) == ["role:impl-complex", "change:tree"]
+
+
+def _question_creates(log):
+    return [a for a in _argvs(log) if a[0] == "create" and "question" in _labels_of(a)]
 
 
 def test_req246_req248_question_and_mitigation_plan_keep_today_argv(
@@ -167,61 +202,32 @@ def test_req246_req248_question_and_mitigation_plan_keep_today_argv(
         "-d",
         "TEST: true",
     )["id"]
-    asker = _ticket(ws, "Ask thing", "role:impl-simple", "FAKE_ASK: human\nTEST: true")
     ws.orch("run", "--once")
     (plan,) = _creates(log, "Plan security measures from ")
     assert plan[1] == f"Plan security measures from {sec}"
     assert "--no-inherit-labels" not in plan
     assert plan[plan.index("--parent") + 1] == epic
-    questions = [
-        a
-        for a in _argvs(log)
-        if a[0] == "create" and "question" in " ".join(_labels_of(a)) + a[1].lower()
-    ]
-    assert questions, f"no question create logged for {asker}"
-    for argv in questions:
-        assert "--no-inherit-labels" not in argv
-        assert not any(x.startswith("--parent") for x in argv) or argv[
-            argv.index("--parent") + 1
-        ] in (
-            asker,
-            None,
-        )
 
 
-def test_req246_req247_dep_add_only_for_fallback_fix(workspace, tmp_path, monkeypatch):
+@pytest.mark.parametrize("below_epic", [True, False])
+def test_req246_req248_question_keeps_root_parent(workspace, tmp_path, monkeypatch, below_epic):
     log = tmp_path / "bd.log"
     monkeypatch.setenv("FAKE_BD_LOG", str(log))
     ws = workspace()
-    tid = _ticket(ws, "Test thing", "role:test")
+    args = ["-l", "role:impl-simple", "-d", "FAKE_ASK: human\nTEST: true"]
+    epic = ws.bd(DB, "create", "Epic", "-t", "epic")["id"] if below_epic else None
+    if epic:
+        args += ["--parent", epic]
+    asker = ws.bd(DB, "create", "Ask thing", "-t", "task", *args)["id"]
     ws.orch("run", "--once")
-    fix = f"{tid}.1"
-    deps = [a for a in _argvs(log) if a[:2] == ["dep", "add"]]
-    assert not [a for a in deps if tid in a and fix in a]
-    log.write_text("", encoding="utf-8")
-    tid2 = _ticket(ws, "Test other", "role:test")
-    monkeypatch.setenv("FAKE_BD_FAIL", f"--parent {tid2}")
-    ws.orch("run", "--once")
-    (fix2,) = [
-        i
-        for i, x in ws.issues(DB).items()
-        if i.startswith("csaf")
-        and "role:impl-complex" in x["labels"]
-        and i != fix
-        and not i.startswith(tid + ".")
-    ]
-    deps2 = [a for a in _argvs(log) if a[:2] == ["dep", "add"] and a[2:4] == [tid2, fix2]]
-    assert len(deps2) == 1
-
-
-def test_req247_refused_parent_logs_one_line_naming_parent(workspace, monkeypatch):
-    ws = workspace()
-    tid = _ticket(ws, "Add thing", "role:impl-simple")
-    monkeypatch.setenv("FAKE_BD_FAIL", f"--parent {tid}")
-    out = ws.orch("run", "--once")
-    lines = [x for x in out.splitlines() if "not created below" in x]
-    assert len(lines) == 1
-    assert f'{tid}: child "Review Add thing" not created below {tid}:' in lines[0]
+    (qid,) = [i for i, x in ws.issues(DB).items() if "question" in x["labels"]]
+    (question,) = [a for a in _question_creates(log) if any(asker in x for x in a)]
+    assert "--no-inherit-labels" not in question
+    if epic:
+        assert question[question.index("--parent") + 1] == epic
+    else:
+        assert "--parent" not in question
+    assert not qid.startswith(asker + ".")
 
 
 def test_req249_approved_review_closes_before_the_merge(workspace, tmp_path, monkeypatch):
@@ -229,14 +235,19 @@ def test_req249_approved_review_closes_before_the_merge(workspace, tmp_path, mon
     monkeypatch.setenv("FAKE_BD_LOG", str(log))
     ws = workspace()
     tid = _ticket(ws, "Add thing", "role:impl-simple")
-    ws.orch("run", "--once")
     rid = f"{tid}.1"
+    ws.orch("run", "--once")
     assert ws.issues(DB)[rid]["status"] == "closed"
+    assert ws.issues(DB)[tid]["status"] != "closed"  # approval is still pending
+    log.write_text("", encoding="utf-8")
+    out = ws.approve_and_run(tid)
+    assert "merged into" in out
+    assert ws.issues(DB)[tid]["status"] == "closed"
+    assert ws.issues(DB)[rid]["status"] == "closed"
+    # the merge closes its ticket; the closed review child never held it
+    assert f"{tid}: held by" not in out
     closes = [a[1] for a in _argvs(log) if a[0] == "close"]
-    assert rid in closes
-    assert tid not in closes or closes.index(rid) < closes.index(tid)
-    held = ws.orch("run", "--once")
-    assert f"{tid}: held by" not in held
+    assert closes == [tid]
 
 
 def test_req249_open_fix_holds_merge_closed_review_does_not(workspace, tmp_path):
