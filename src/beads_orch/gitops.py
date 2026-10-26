@@ -19,7 +19,7 @@ from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
-from . import approval, flow, journal
+from . import approval, flow, journal, schedule
 from .beads import (
     all_issues,
     bd_close,
@@ -548,8 +548,13 @@ def _gate_once(
     *,
     env: Mapping[str, str] | None = None,
     check: str = "",
+    profile: bool = True,
 ) -> tuple[int | None, str, bool, bool]:
     """(returncode or None on timeout, stdout+stderr, setup_failed, check_failed).
+
+    `profile`: the active schedule profile adds ORCH_GATE_WORKERS to the environment and lowers
+    the priority of the process group (ADR-0045 D6, D7); only the environment, so the
+    fingerprint and the recorded command stay as they are.
 
     The run gets its own temp dir under `run_root()` as TMPDIR, TEMP and TMP, only through the
     environment, so neither the command text nor the reuse fingerprint changes (ADR-0042). It
@@ -559,6 +564,9 @@ def _gate_once(
     run_dir = make_run_temp(run_root(), "gate")
     try:
         extra = dict(env or {}) | temp_env(run_dir)
+        act = schedule.current() if profile else schedule.Active()
+        if act.gate_workers is not None:
+            extra["ORCH_GATE_WORKERS"] = str(act.gate_workers)
         if setup or check:
             where = None if run_dir is None else str(run_dir)
             fd, status = tempfile.mkstemp(prefix="orch-gate-status-", dir=where)
@@ -574,6 +582,7 @@ def _gate_once(
             timeout=timeout,
             group=True,
             extra_env=extra or None,
+            nice=act.nice,
         )
         word = _status_word(status) if status and r.returncode else ""
         setup_failed = bool(setup) and word == "setup"
@@ -609,7 +618,9 @@ def run_command(db: str, path: Path, command: str, timeout: int) -> CommandRun:
 def probe_gate(db: str, cwd: str, command: str, timeout: int) -> tuple[int | None, bool]:
     """Run `command` like a gate of repo `db` in `cwd` (ADR-0023 D5); output dropped."""
     setup = C.repos[db].get("gate_setup", "")
-    rc, _out, setup_failed, _check_failed = _gate_once(db, cwd, setup, command, timeout)
+    rc, _out, setup_failed, _check_failed = _gate_once(
+        db, cwd, setup, command, timeout, profile=False
+    )
     return rc, setup_failed
 
 

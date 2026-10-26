@@ -16,7 +16,7 @@ from string import Template
 
 import beads_orch
 
-from . import approval, hooks, journal, strategies
+from . import approval, hooks, journal, schedule, strategies
 from .beads import (
     HOLD_LABELS,
     bd,
@@ -412,6 +412,7 @@ def _run_once(db, tid, tool, cwd, cmd, senv, snapshot, keep_role_labels, suffix,
             scrub=C.data / "bin",
             run_id=run_id,
             label=tid,
+            nice=schedule.current().nice,
         )
         logf.write_text(r.stdout + "\n--- stderr ---\n" + r.stderr, encoding="utf-8")
         ok = r.returncode == 0

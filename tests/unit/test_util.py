@@ -344,3 +344,49 @@ def test_doctor_resolve_program_returns_program_path(monkeypatch):
     assert doctor.resolve_program("tool") == util.program_path("tool") == "/opt/bin/tool"
     monkeypatch.setattr(shutil, "which", lambda name: None)
     assert doctor.resolve_program("tool") is None
+
+
+# ---------------------------------------------------------------------------
+# sh(nice=) — priority of the child's process group (ADR-0045 D7)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX only")
+@pytest.mark.parametrize(
+    ("kw", "calls"),
+    [
+        ({"group": True, "nice": 10}, 1),
+        ({"group": True, "nice": None}, 0),
+        ({"group": False, "nice": 10}, 0),
+    ],
+)
+def test_req261_priority_cannot_be_set(monkeypatch, capsys, tmp_path, kw, calls):
+    seen = []
+
+    def deny(*args):
+        seen.append(args)
+        raise OSError("denied")
+
+    class FakePopen:
+        returncode = 0
+        pid = 4242
+        stdout = stderr = None
+
+        def __init__(self, cmd, **kw):
+            pass
+
+        def wait(self, timeout=None):
+            return 0
+
+    monkeypatch.setattr(os, "setpriority", deny)
+    monkeypatch.setattr(subprocess, "Popen", FakePopen)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0))
+    monkeypatch.setattr(util, "_drain", lambda stream, buf: None)
+    monkeypatch.setattr(util, "end_leftovers", lambda *a: [])
+    r = util.sh(["git", "status"], cwd=tmp_path, label="t-1", **kw)
+    assert r.returncode == 0 and len(seen) == calls
+    lines = [ln for ln in capsys.readouterr().out.splitlines() if "priority not lowered" in ln]
+    assert len(lines) == calls
+    if calls:
+        assert seen[0][1:] == (4242, 10)
+        assert "priority not lowered for t-1: denied" in lines[0]

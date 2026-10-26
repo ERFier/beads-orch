@@ -285,3 +285,15 @@ def test_req236_changed_check_runs_the_gate_again(repo, cfg, monkeypatch):
     cfg["attempt_check_command"] = ":"
     assert gitops.run_gate("db", _issue(), str(repo), st=st)[0] is True
     assert len(calls) == 2
+
+
+def test_req260_reuse_across_switch(repo, cfg, monkeypatch):
+    calls = _spy(monkeypatch)
+    monkeypatch.setattr(gitops.schedule, "current", lambda: gitops.schedule.Active())
+    st: dict = {}
+    assert gitops.run_gate("db", _issue(), str(repo), st=st)[0] is True
+    recorded = dict(st["last_gate"])
+    monkeypatch.setattr(gitops.schedule, "current", lambda: gitops.schedule.Active(gate_workers=2))
+    assert gitops.run_gate("db", _issue(), str(repo), st=st)[0] is True
+    assert len(calls) == 1
+    assert st["last_gate"]["command"] == recorded["command"]
