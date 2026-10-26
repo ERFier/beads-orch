@@ -22,7 +22,7 @@ from typing import NamedTuple
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
-from . import __version__, beads, gitops, schedule, secrets
+from . import __version__, beads, gitops, secrets
 from . import strategies as _strategies  # noqa: F401  (registers the strategies)
 from .config import (
     Config,
@@ -878,6 +878,8 @@ def _temp(ctx: Context) -> list[Result]:
 
 def _machine_settings(ctx: Context) -> list[Result]:
     """The machine-local schedule file, loaded read-only (ADR-0045, ADR-0030)."""
+    from . import schedule  # lazy: agentcli imports doctor via cli (REQ-255)
+
     path = schedule.settings_path()
     try:
         st = schedule.load(path)

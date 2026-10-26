@@ -30,7 +30,6 @@ from . import (
     flow,
     journal,
     pipeline,
-    schedule,
     secrets,
     speckit,
     specs,
@@ -770,6 +769,8 @@ def cmd_status(a):
                 f"  {one_line(provider, 64)}  {one_line(e['cls'], 64)}  until "
                 f"{e['until'].astimezone():%Y-%m-%d %H:%M} (local)  {clean_reason(e['detail'])}"
             )
+    from . import schedule  # lazy: agentcli imports cli and must not load schedule (REQ-255)
+
     path = schedule.settings_path()
     try:
         st = schedule.load(path)
