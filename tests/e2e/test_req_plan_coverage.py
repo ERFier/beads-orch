@@ -541,3 +541,84 @@ def test_req245_outside_tickets_closed_next_attempt(workspace, tmp_path):
     rec = _state(ws)["specs"][KEY]
     assert rec["commit"] and st["attempts"] == 1
     assert rec["epic"] == rec["change_ticket"] == tid.split(".")[0]
+
+
+def test_req245_c_finding_lists_twenty_ids_and_a_count(workspace, tmp_path):
+    ws = workspace()
+    body = """
+C = tid.split(".")[0]
+o = [mk("Own " + str(n), "x") for n in range(25)]
+finish(o + full(C), ("1.1", "1.2", "2.1"))
+"""
+    tid, _ = _plan(ws, tmp_path, body)
+    findings = _sent_back(ws, tid)
+    change = tid.split(".")[0]
+    listed = re.search(rf"not below the change ticket {change}: (.*?)\. Create every", findings)
+    assert listed and listed.group(1).endswith(", … and 5 more")
+    ids = listed.group(1).removesuffix(", … and 5 more").split(", ")
+    tickets = ws.issues("csaf-toolkit")
+    outside = [i for i in tickets if i != change and not i.startswith(change + ".")]
+    assert len(ids) == 20 and ids == sorted(ids) and set(ids) <= set(outside)
+    assert not any(i.startswith(change + ".") or i in (change, tid) for i in ids)
+
+
+def test_req245_max_attempts_with_outside_tickets_is_needs_human(workspace, tmp_path):
+    ws = workspace()
+    marker = tmp_path / "marker.json"
+    body = f"""
+import os
+C = tid.split(".")[0]
+if not os.path.exists({str(marker)!r}):
+    o = bd("create", "Own epic", "-t", "epic", "-d", "x")["id"]
+    created = [o, *full(o)]
+    json.dump(created, open({str(marker)!r}, "w"))
+else:
+    created = json.load(open({str(marker)!r}))
+finish(created, ("1.1", "1.2", "2.1"))
+"""
+    tid, _ = _plan(ws, tmp_path, body)
+    _sent_back(ws, tid)
+    out = ws.orch("run", "--max", "1")
+    assert "Traceback" not in out
+    change = tid.split(".")[0]
+    assert f"plan keeps tickets outside the change ticket {change}" in out
+    assert "needs-human" in ws.issues("csaf-toolkit")[tid]["labels"]
+    assert not _state(ws)["specs"][KEY].get("commit")
+
+
+def test_req245_e_req250_a_record_without_change_ticket(workspace, tmp_path, monkeypatch):
+    log = tmp_path / "bd.log"
+    monkeypatch.setenv("FAKE_BD_LOG", str(log))
+    ws = workspace()
+
+    def earlier_version():
+        state = _state(ws)
+        state["specs"][KEY].pop("change_ticket")
+        _save_state(ws, state)
+
+    body = """
+e = bd("create", "Planner epic", "-t", "epic", "-d", "x")["id"]
+finish([e, *full(e)], ("1.1", "1.2", "2.1"))
+"""
+    tid, _ = _plan(ws, tmp_path, body, prepare=earlier_version)
+    tickets = ws.issues("csaf-toolkit")
+    assert tickets[tid]["status"] == "closed"
+    rec = _state(ws)["specs"][KEY]
+    epic = next(i for i, x in tickets.items() if x["title"] == "Planner epic")
+    assert rec["epic"] == epic and "change_ticket" not in rec and rec["commit"]
+    assert [tid, "related"] in tickets[epic].get("links", [])
+    assert not [
+        c for c in _bd_calls(log) if c["argv"][:1] == ["update"] and "--parent" in c["argv"]
+    ]
+
+
+def test_req244_d_free_text_plan_creates_no_change_ticket(workspace, tmp_path, monkeypatch):
+    log = tmp_path / "bd.log"
+    monkeypatch.setenv("FAKE_BD_LOG", str(log))
+    ws = workspace()
+    tid = ws.orch("plan", "--repo", "csaf-toolkit", "Add an export").strip()
+    created = [c["argv"] for c in _bd_calls(log) if c["argv"][:1] == ["create"]]
+    assert len(created) == 1 and created[0][1] == "Plan: Add an export"
+    assert "--parent" not in created[0] and "epic" not in created[0]
+    assert [x["title"] for x in ws.issues("csaf-toolkit").values()] == ["Plan: Add an export"]
+    assert tid in ws.issues("csaf-toolkit")
