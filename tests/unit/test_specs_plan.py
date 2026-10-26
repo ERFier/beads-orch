@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import specs
+from beads_orch import beads, specs
 
 
 def fake_git(tree=(), listing=()):
@@ -24,20 +24,34 @@ def fake_git(tree=(), listing=()):
     return run
 
 
+class Created(list):
+    calls: list
+
+
 @pytest.fixture
 def env(monkeypatch):
-    created = []
+    created = Created()
     monkeypatch.setattr(specs, "git", fake_git(tree={"openspec/changes/x/proposal.md"}))
     monkeypatch.setattr(specs, "base_of", lambda db: "develop")
     monkeypatch.setattr(specs, "repo_path", lambda db: "/nowhere")
     monkeypatch.setattr(specs, "integration_branches", lambda db: False)
     monkeypatch.setattr(specs, "is_system_level", lambda db: False)
 
-    def create(db, title, desc, lbls, prio=2, parent=None, itype="task"):
-        created.append((title, desc, lbls, parent))
-        return "t-1"
+    def fake_bd(db, *args, js=False):
+        assert args[0] == "create"
+        flags = args[2:]
 
-    monkeypatch.setattr(specs, "bd_create", create)
+        def opt(name):
+            return flags[flags.index(name) + 1] if name in flags else None
+
+        lbls = (opt("-l") or "").split(",") if opt("-l") else []
+        created.append((args[1], opt("-d"), lbls, opt("--parent")))
+        calls.append(args)
+        return [{"id": "x-c" if args[1].startswith("Change ") else "t-1"}]
+
+    calls: list = []
+    created.calls = calls
+    monkeypatch.setattr(beads, "bd", fake_bd)
     return created
 
 
@@ -46,9 +60,9 @@ def test_plan_change_creates_ticket_and_sets_open_plan(env):
     assert specs.plan_change(s, "r", "openspec/changes/x", intro="Hello") == "t-1"
     key = "r:openspec/changes/x"
     assert s["specs"][key]["open_plan"] == "t-1"
-    title, desc, lbls, parent = env[0]
+    title, desc, lbls, parent = env[1]
     assert title.startswith("Plan: x") and desc.startswith("Hello\n\nPlan the openspec folder")
-    assert lbls == ["role:plan", "spec", "spec:openspec"] and parent is None
+    assert lbls == ["role:plan", "spec", "spec:openspec"] and parent == "x-c"
 
 
 def test_plan_change_system_and_integration_flags(env, monkeypatch):
@@ -57,7 +71,7 @@ def test_plan_change_system_and_integration_flags(env, monkeypatch):
     s: dict = {}
     specs.plan_change(s, "r", "openspec/changes/x")
     assert s["specs"]["r:openspec/changes/x"]["integration"] is True
-    assert env[0][2][0] == "role:system-plan" and env[0][1].startswith("Plan the")
+    assert env[1][2][0] == "role:system-plan" and env[1][1].startswith("Plan the")
 
 
 @pytest.mark.parametrize(
@@ -76,8 +90,7 @@ def test_plan_change_open_plan_refused(env):
 
 
 def test_plan_change_unchanged_and_replan(env, monkeypatch):
-    rec = {"commit": "abcdef0123456789", "epic": "e-1"}
-    s = {"specs": {"r:openspec/changes/x": {"commit": rec["commit"], "epic": "e-1"}}}
+    s = {"specs": {"r:openspec/changes/x": {"commit": "abcdef0123456789", "epic": "e-1"}}}
     monkeypatch.setattr(specs, "changed_since", lambda ref, r: " \n")
     with pytest.raises(specs.PlanError, match="has not changed since it was planned"):
         specs.plan_change(s, "r", "openspec/changes/x")
@@ -89,7 +102,51 @@ def test_plan_change_unchanged_and_replan(env, monkeypatch):
     s["specs"]["r:openspec/changes/x"].pop("open_plan")
     monkeypatch.setattr(specs, "issue", lambda db, i: {"status": "closed"})
     specs.plan_change(s, "r", "openspec/changes/x")
-    assert env[1][3] is None
+    assert env[1][0].startswith("Change x") and env[2][3] == "x-c"
+
+
+KEY = "r:openspec/changes/x"
+
+
+def test_req244_plan_by_hand_creates_change_ticket(env):
+    s: dict = {}
+    assert specs.plan_change(s, "r", "openspec/changes/x") == "t-1"
+    change, plan = env.calls
+    assert change[1] == "Change x" and "epic" in change and "change:x" in change
+    assert "--parent" not in change
+    assert plan[plan.index("--parent") + 1] == "x-c" and "--no-inherit-labels" in plan
+    assert s["specs"][KEY]["change_ticket"] == s["specs"][KEY]["epic"] == "x-c"
+
+
+def test_req244_pipeline_plan_uses_open_given_ticket(env, monkeypatch):
+    monkeypatch.setattr(specs, "issue", lambda db, i: {"status": "open"})
+    s: dict = {}
+    specs.plan_change(s, "r", "openspec/changes/x", change_ticket="x-given")
+    assert [c[1] for c in env.calls] == ["Plan: x"] and env[0][3] == "x-given"
+    assert s["specs"][KEY]["change_ticket"] == "x-given"
+
+
+def test_req244_closed_given_ticket_is_replaced(env, monkeypatch):
+    monkeypatch.setattr(specs, "issue", lambda db, i: {"status": "closed"})
+    specs.plan_change({}, "r", "openspec/changes/x", change_ticket="x-given")
+    assert env[0][0] == "Change x" and env[1][3] == "x-c"
+
+
+def test_req244_unchanged_folder_creates_nothing(env, monkeypatch):
+    s = {"specs": {KEY: {"commit": "abcdef0123456789", "epic": "x-c", "change_ticket": "x-c"}}}
+    monkeypatch.setattr(specs, "changed_since", lambda ref, r: "")
+    with pytest.raises(specs.PlanError):
+        specs.plan_change(s, "r", "openspec/changes/x", change_ticket="x-other")
+    assert env.calls == []
+
+
+def test_req250_record_from_earlier_version(env, monkeypatch):
+    s = {"specs": {KEY: {"commit": "abcdef0123456789", "epic": "x-e"}}}
+    monkeypatch.setattr(specs, "changed_since", lambda ref, r: "diff")
+    monkeypatch.setattr(specs, "issue", lambda db, i: {"status": "open"})
+    specs.plan_change(s, "r", "openspec/changes/x")
+    assert [c[1] for c in env.calls] == ["Replan: x"] and env[0][3] == "x-e"
+    assert "change_ticket" not in s["specs"][KEY]
 
 
 @pytest.mark.parametrize(

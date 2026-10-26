@@ -2552,7 +2552,8 @@ def test_plan_integrity_end_to_end(workspace, monkeypatch):
     assert ws.issues(repo)[plan_id]["title"] == "Plan: plan-integrity"
     ws.orch("run", "--max", "1")  # the plan run
     tickets = {x["title"]: x["id"] for x in by_title("Implement spec task")}
-    epic = next(i for i, x in ws.issues(repo).items() if x["title"] == "Spec feature")
+    epic = plan_id.split(".")[0]  # the change ticket is the epic of the plan
+    assert ws.issues(repo)[epic]["title"] == "Change plan-integrity"
     assert {plan_id, epic, *tickets.values()} <= set(labelled())
 
     late = ws.bd(repo, "create", "Late", "-t", "task", "--parent", epic, "-d", "x")["id"]

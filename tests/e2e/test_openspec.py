@@ -192,10 +192,14 @@ def test_openspec_epic_spec_tasks_line_sends_the_plan_back(workspace, monkeypatc
     ws = workspace()
     add_change(ws)
     tid = ws.orch("plan", "--repo", "csaf-toolkit", "--change", "add-json-export").strip()
+    epic = ws.issues("csaf-toolkit")[tid.split(".")[0]]  # the change ticket is the plan's epic
+    db = ws.root / "csaf-toolkit" / ".beads" / "db.json"
+    data = json.loads(db.read_text(encoding="utf-8"))
+    data["i"][epic["id"]]["description"] += "\nSpec tasks: 1.1, 1.2, 2.1"
+    db.write_text(json.dumps(data), encoding="utf-8")
     ws.orch("run", "--max", "1")
     assert ws.issues("csaf-toolkit")[tid]["status"] == "open"
     st, specs_state = plan_state(ws, tid)
-    epic = next(x for x in ws.issues("csaf-toolkit").values() if x["title"] == "Spec feature")
     assert (
         epic["id"] in st["findings"]
         and "(an epic gets no Spec tasks line)" not in ""

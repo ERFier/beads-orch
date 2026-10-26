@@ -1152,6 +1152,15 @@ def _spec_gap(db, i, role, rc, s, res, gap, created):
             "These Spec tasks: lines are invalid (a line holds task ids of tasks.md separated by "
             f"commas, or none (reason); an epic gets no line): {lines}."
         )
+    if gap.outside:
+        ids = ", ".join(gap.outside[:20])
+        if len(gap.outside) > 20:
+            ids += f", … and {len(gap.outside) - 20} more"
+        change = gap.change
+        parts.append(
+            f"These tickets are not below the change ticket {change}: {ids}. Create every "
+            f"ticket with --parent {change}, and close the ones outside with bd close."
+        )
     parts.append(
         f"Tickets you already created (do not create them again): {', '.join(created) or 'none'}. "
         "Report all task IDs again in the result, including those covered before."
@@ -1165,10 +1174,17 @@ def _spec_gap(db, i, role, rc, s, res, gap, created):
             f"{tid}: plan has invalid Spec tasks lines on {', '.join(b[0] for b in gap.bad)} "
             f"(attempt {st['attempts']})"
         )
+    if gap.outside:
+        log(
+            f"{tid}: plan keeps tickets outside the change ticket {gap.change}: "
+            f"{', '.join(gap.outside[:20])} (attempt {st['attempts']})"
+        )
     why = (
         f"plan keeps missing spec tasks {what}"
         if gap.missing
         else f"plan keeps invalid Spec tasks lines on {', '.join(b[0] for b in gap.bad)}"
+        if gap.bad
+        else f"plan keeps tickets outside the change ticket {gap.change}"
     )
     if st["attempts"] >= C.general.get("max_attempts", 2):
         set_status(db, tid, "open")

@@ -530,3 +530,8 @@ def test_change_group_ten_thousand_rows_one_call_last_duplicate_parent_wins(monk
     assert got[5] == "r-late"  # a later valid parent overrides the earlier row
     assert got[6] == "r-e"  # a later unusable parent is skipped, the earlier valid one stays
     assert got[7] == "r-e" and got.count("r-e") == 9_999
+
+
+def test_req245_outside_tree():
+    acc = dict.fromkeys(["x-c", "x-c.1", "x-c.1.2", "x-e", "x-c1"], {})
+    assert specs.outside_tree(acc, "x-c") == ["x-c1", "x-e"]

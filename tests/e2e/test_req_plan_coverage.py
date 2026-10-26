@@ -27,7 +27,7 @@ def bd(*x):
     r = subprocess.run(["bd", *x, "--json"], capture_output=True, text=True)
     return json.loads(r.stdout or "null")
 def epic():
-    return bd("create", "Spec feature", "-t", "epic", "-d", "x")["id"]
+    return bd("create", "Spec feature", "-t", "epic", "-d", "x", "--parent", tid.split(".")[0])["id"]
 def mk(title, line, typ="task", labels="role:impl-simple", parent=None):
     a = ["create", title, "-t", typ, "-l", labels, "-d", "Spec: " + ref + "\\n" + line + "\\nTEST: true"]
     if parent:
@@ -175,9 +175,10 @@ def test_req35_d_epic_with_a_line_sends_the_plan_back(workspace, monkeypatch):
     ws = workspace()
     add_change(ws)
     tid = ws.orch("plan", "--repo", "csaf-toolkit", "--change", "add-json-export").strip()
+    epic = ws.issues("csaf-toolkit")[tid.split(".")[0]]  # the change ticket is the plan's epic
+    _edit_db(ws, lambda d: d["i"][epic["id"]].update(description="x\nSpec tasks: 1.1, 1.2, 2.1"))
     ws.orch("run", "--max", "1")
     findings = _sent_back(ws, tid)
-    epic = next(x for x in ws.issues("csaf-toolkit").values() if x["title"] == "Spec feature")
     assert f'{epic["id"]}: "1.1, 1.2, 2.1" (an epic gets no Spec tasks line)' in findings
 
 
@@ -498,3 +499,45 @@ finish(["csaf-toolkit-s"] + t, ("1.1", "1.2", "2.1"))
     calls = [c["argv"] for c in _bd_calls(log) if "csaf-toolkit-s" in c["argv"]]
     assert calls and all(c[0] == "show" for c in calls)
     assert not any("csaf-toolkit-s1x" in c["argv"] for c in _bd_calls(log))
+
+
+# ------------------------------------------------------------------ REQ-245 change ticket tree
+
+
+def _outside_body(marker):
+    return f"""
+import os
+C = tid.split(".")[0]
+if not os.path.exists({str(marker)!r}):
+    o = bd("create", "Own epic", "-t", "epic", "-d", "x")["id"]
+    open({str(marker)!r}, "w").write(o)
+    finish([o, *full(o)], ("1.1", "1.2", "2.1"))
+else:
+    o = open({str(marker)!r}).read()
+    for i in sorted((x["id"] for x in bd("list", "--all") or []), reverse=True):
+        if i == o or i.startswith(o + "."):
+            bd("close", i)
+    finish(full(C), ("1.1", "1.2", "2.1"))
+"""
+
+
+def test_req245_planner_creates_its_own_epic(workspace, tmp_path):
+    ws = workspace()
+    tid, _ = _plan(ws, tmp_path, _outside_body(tmp_path / "marker"))
+    findings = _sent_back(ws, tid)
+    outside = (tmp_path / "marker").read_text(encoding="utf-8")
+    change = tid.split(".")[0]
+    assert f"These tickets are not below the change ticket {change}: {outside}" in findings
+    assert f"--parent {change}" in findings
+
+
+def test_req245_outside_tickets_closed_next_attempt(workspace, tmp_path):
+    ws = workspace()
+    tid, _ = _plan(ws, tmp_path, _outside_body(tmp_path / "marker"))
+    _sent_back(ws, tid)
+    out = ws.orch("run", "--max", "1")
+    assert "Traceback" not in out
+    st, _ = plan_state(ws, tid)
+    rec = _state(ws)["specs"][KEY]
+    assert rec["commit"] and st["attempts"] == 1
+    assert rec["epic"] == rec["change_ticket"] == tid.split(".")[0]
