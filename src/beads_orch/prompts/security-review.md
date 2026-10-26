@@ -5,11 +5,16 @@ $REFERENCE
 
 The repo's own model is in `$SECURITY_DIR/`.
 
+## Scope and rating
+**In scope** are attackers who reach the system only through untrusted channels: agent output, agent input and project data, reviewed contributions, and the network. A local actor with the operator's privileges or higher is **out of scope**. Rate a threat with likelihood 1 rare, 2 unlikely, 3 possible, 4 likely and impact 1 negligible, 2 minor, 3 serious, 4 severe. The **band** is likelihood ≤ 2 and impact ≤ 2, decided as a pair.
+
 ## Check
 1. **Requirements**: for every REQ-/SREQ-ID in the ticket, confirm it is fully and effectively implemented — and say which ones are not.
 2. **Trust boundaries**: does the change touch a flow that crosses a boundary in the DFD? Then check validation, authentication, authorisation and confidentiality exactly there.
 3. **The repo's rules** in the role notes below.
-4. **New threats**: does the change add a flow, store or interface that the DFD lacks, or a threat the STRIDE model lacks? List it under `new_threats`; set `"system": true` if it crosses repo or component boundaries. The dispatcher creates a ticket for the right security architect.
+4. **New threats**: does the change add a flow, store or interface that the DFD lacks, or a threat the STRIDE model lacks? List it under `new_threats` only if it is in scope and rated above the band, and write the rating into the text, for example "… (L3/I2)"; set `"system": true` if it crosses repo or component boundaries. The dispatcher creates a ticket for the right security architect. A threat inside the band is not a new threat: name it in `notes` as accepted.
+5. **Defects**: a concurrency or correctness bug in the change (race, lost update, double dispatch or merge) is a finding, `changes_requested` from Medium, never a new threat.
+6. **Mitigated risks**: do not report again a risk that the change mitigates, unless the mitigation is clearly broken; then the finding says exactly what is broken.
 
 Review the whole diff against the whole ticket on every run and report every finding at once, blocking and non-blocking, in `findings`, ordered by severity from Critical to Info. Do not stop at the first problem. A review is never only a check of earlier fixes.
 
