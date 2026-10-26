@@ -26,7 +26,7 @@ EXIT = 0
 AGENT_KEYS = {
     "v", "type", "ticket", "repo", "role", "kind", "tool", "provider", "model", "attempt",
     "rerun", "session", "start", "end", "duration_s", "exit", "class", "status", "log",
-    "transcript", "usage",
+    "transcript", "usage", "peak_rss_mb", "cpu_s",
 }  # fmt: skip
 
 BAD_PLUGIN = """

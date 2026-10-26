@@ -287,6 +287,7 @@ def test_sh_unset_removes_keys_after_extra_env(monkeypatch, tmp_path):
     class FakePopen:
         returncode = 0
         stdout = stderr = None
+        pid = 4194300  # no such child: the reaper treats it as already gone
 
         def __init__(self, cmd, **kw):
             seen.update(kw)

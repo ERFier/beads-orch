@@ -423,7 +423,7 @@ def _run_once(db, tid, tool, cwd, cmd, senv, snapshot, keep_role_labels, suffix,
         stdout = r.stdout
         stderr = r.stderr
         leftovers = r.leftovers
-        peak_rss_mb, cpu_s = r.peak_rss_mb, r.cpu_s
+        peak_rss_mb, cpu_s = getattr(r, "peak_rss_mb", None), getattr(r, "cpu_s", None)
     except subprocess.TimeoutExpired as e:
         leftovers = getattr(e, "leftovers", [])
         peak_rss_mb = getattr(e, "peak_rss_mb", None)
