@@ -112,6 +112,7 @@ notes = ""
 #   provider tools of one provider pause together; default anthropic for claude-code, else the tool name
 #   family   informational model family; default claude for claude-code
 #   model    informational model name; no default
+#   max_parallel = 1   # optional: agent runs of this tool at once (ADR-0046)
 
 [tools.claude-opus]
 cmd = ["claude", "-p", "{prompt}", "--model", "opus",

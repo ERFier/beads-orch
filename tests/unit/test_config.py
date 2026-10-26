@@ -469,6 +469,33 @@ def test_bad_agent_provider_rejected(tmp_path, key, value):
         Config().load(p)
 
 
+@pytest.mark.parametrize("value", ["0", "-1", "1.5", '"2"', "true"])
+def test_req265_invalid_tool_limit(tmp_path, value):
+    p = tools_cfg(tmp_path, f"\n[tools.t]\ncmd = [\"x\"]\nmax_parallel = {value}\n")
+    with pytest.raises(ConfigError, match=r"tools\.t\.max_parallel"):
+        Config().load(p)
+
+
+def test_req265_valid_tool_limit(tmp_path):
+    p = tools_cfg(tmp_path, '\n[tools.t]\ncmd = ["x"]\nmax_parallel = 2\n')
+    cfg = Config().load(p)
+    assert cfg.tools["t"]["max_parallel"] == 2
+
+
+def test_req265_reload_keeps_old_config_on_bad_tool_limit(tmp_path, capsys):
+    p = tools_cfg(tmp_path, '\n[tools.t]\ncmd = ["x"]\nmax_parallel = 2\n')
+    cfg = Config().load(p)
+    old_tools = cfg.tools.copy()
+    p.write_text(
+        p.read_text(encoding="utf-8").replace("max_parallel = 2", "max_parallel = 0"),
+        encoding="utf-8",
+    )
+    os.utime(p, ns=(1, cfg._mtime_ns + 10**9))
+    cfg.reload_if_changed()
+    assert "config reload failed" in capsys.readouterr().out
+    assert cfg.tools == old_tools
+
+
 def test_reload_runs_post_load_checks(tmp_path, capsys, monkeypatch):
     p = write(tmp_path)
     cfg = Config().load(p)
