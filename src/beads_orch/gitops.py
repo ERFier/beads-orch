@@ -236,26 +236,59 @@ def remove_worktree(db, tid, branch):
         git("branch", "-D", branch, cwd=rp, check=False)
 
 
-def refresh_snapshot(dbs):
-    C.snap.mkdir(parents=True, exist_ok=True)
+def refresh_snapshot(dbs, root=None):
+    root = C.snap if root is None else root
+    root.mkdir(parents=True, exist_ok=True)
     for db in dbs:
-        path, rp = C.snap / db, repo_path(db)
+        path, rp = root / db, repo_path(db)
         if not path.exists():
             git("worktree", "prune", cwd=rp, check=False)
             git("worktree", "add", "--detach", str(path), base_of(db), cwd=rp)
         else:
             git("checkout", "-f", "--detach", base_of(db), cwd=path)
             git("clean", "-fd", cwd=path)
-    return [C.snap / d for d in dbs]
+    return [root / d for d in dbs]
 
 
-def reference_dirs(rc, db):
+@contextmanager
+def snapshot_lease(dbs) -> Iterator[Path]:
+    """Lease a snapshot slot, reset `dbs` in it and yield its root for the run's duration."""
+    with pool.lease_snapshot_slot(_max_slots()) as k:
+        root = pool.slot_root(C.snap, k)
+        refresh_snapshot(dbs, root)
+        yield root
+
+
+def _max_slots() -> int:
+    from . import schedule  # lazy: agentcli must not import it (REQ-255)
+
+    return schedule.current().max_parallel
+
+
+def reference_dbs(rc, db):
+    """The repos whose snapshots a run of role config `rc` in `db` reads."""
     ref = rc.get("reference", "system")
     if ref == "all":
-        return refresh_snapshot(all_dbs())
+        return all_dbs()
     if ref == "system" and is_system_level(C.system) and db != C.system:
-        return refresh_snapshot([C.system])
+        return [C.system]
     return []
+
+
+@contextmanager
+def reference_lease(rc, db) -> Iterator[tuple[Path, list[Path]]]:
+    """The snapshot root and reference dirs of a run; no slot is leased without references."""
+    dbs = reference_dbs(rc, db)
+    if not dbs:
+        yield C.snap, []
+        return
+    with snapshot_lease(dbs) as root:
+        yield root, [root / d for d in dbs]
+
+
+def reference_dirs(rc, db, root=None):
+    dbs = reference_dbs(rc, db)
+    return refresh_snapshot(dbs, root) if dbs else []
 
 
 # ------------------------------------------------------------------ commits

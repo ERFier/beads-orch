@@ -68,13 +68,14 @@ def worktree_changed(cwd) -> bool:
         return False
 
 
-def repos_overview():
+def repos_overview(snap=None):
+    snap = C.snap if snap is None else snap
     rows = []
     for d, r in C.repos.items():
         setup = f"setup `{r['gate_setup']}`, " if r.get("gate_setup") else ""
         rows.append(
             f"- `{d}` ({r.get('level', 'repo')}, base `{r.get('base_branch', 'main')}`, "
-            f"read-only copy `{C.snap / d}`, {setup}gate `{r.get('test_command') or '–'}`): "
+            f"read-only copy `{snap / d}`, {setup}gate `{r.get('test_command') or '–'}`): "
             f"{r.get('notes', '')}"
         )
     return "\n".join(rows)
@@ -128,8 +129,9 @@ def role_catalog(db: str) -> str:
     return "\n".join(lines) or "- (no plannable roles configured)"
 
 
-def render(rc, db, refs=(), **kw):
+def render(rc, db, refs=(), snap=None, **kw):
     """Fill a role prompt. Placeholders are documented in docs/extending.md."""
+    snap = C.snap if snap is None else snap
     r, sysr = C.repos[db], C.repos[C.system]
     tid = kw.get("TICKET", "")
     frag_dir = r.get("changelog_dir", "")
@@ -149,10 +151,10 @@ def render(rc, db, refs=(), **kw):
             else "(this repo has no changelog fragments)"
         ),
         REFERENCE="\n".join(f"- `{p}`" for p in refs) or "- (none)",
-        REPOS=repos_overview(),
-        SNAPSHOT=str(C.snap),
+        REPOS=repos_overview(snap),
+        SNAPSHOT=str(snap),
         SYSTEM_REPO=C.system,
-        SYSTEM_DIR=str(C.snap / C.system),
+        SYSTEM_DIR=str(snap / C.system),
         SYS_ADR=sysr.get("adr_dir", ""),
         SYS_SECURITY=sysr.get("security_dir", ""),
         SYS_CONTRACTS=sysr.get("contracts_file", ""),

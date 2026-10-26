@@ -8,7 +8,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from statistics import mean
@@ -322,3 +322,40 @@ def write_waiting(path: Path) -> None:
     adm = _admission
     if adm is not None:
         adm.write_waiting(path)
+
+
+_slots_cond = threading.Condition()
+_slots_leased: set[int] = set()
+
+
+@contextmanager
+def _lease(max_slots: int) -> Iterator[int]:
+    with _slots_cond:
+        while True:
+            free = [k for k in range(max(1, max_slots)) if k not in _slots_leased]
+            if free:
+                k = free[0]
+                _slots_leased.add(k)
+                break
+            _slots_cond.wait()
+    try:
+        yield k
+    finally:
+        with _slots_cond:
+            _slots_leased.discard(k)
+            _slots_cond.notify_all()
+
+
+def lease_snapshot_slot(max_slots: int) -> AbstractContextManager[int]:
+    """Lease the lowest free snapshot slot below max_slots; blocks while none is free."""
+    return _lease(max_slots)
+
+
+def slot_root(root: Path, k: int) -> Path:
+    """The snapshot root of slot k: `root` for slot 0, `root/.slot-<k>` otherwise."""
+    return root if k == 0 else root / f".slot-{k}"
+
+
+def slot0_leased() -> bool:
+    with _slots_cond:
+        return 0 in _slots_leased
