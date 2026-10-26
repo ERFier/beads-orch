@@ -279,6 +279,8 @@ def _select_tool(s, db, tid, role, rc, *, avoid_family: str | None = None):
 
 
 NETWORK_STEPS = (1, 2, 5, 15)  # minutes
+# The close reason of a ticket whose branch has the base's tree; the gate-debt check reads it.
+NO_CHANGE_REASON = "no change: already on "
 
 
 def handle_unavailable(db, tid, rc, s, meta, *, has_result=False):
@@ -512,7 +514,7 @@ def process_work(db, i, role, rc, s):
     if rc.get("run_tests", True):
         tree = _head(path, "HEAD^{tree}")
         if tree and tree == _head(path, f"refs/heads/{base}^{{tree}}"):
-            reason = f"no change: already on {base}"
+            reason = f"{NO_CHANGE_REASON}{base}"
             if summary := clean_reason(res.get("summary")):
                 reason += f" — {summary}"
             bd_close(db, tid, reason)

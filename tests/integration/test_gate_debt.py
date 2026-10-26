@@ -82,19 +82,46 @@ def test_req174_c_over_target_files_one_ticket(env):
     assert len(calls(env, "create")) == 1
 
 
-@pytest.mark.parametrize(
-    ("setup", "expected"),
-    [(None, "    pytest -q"), (". .venv/bin/activate", "    . .venv/bin/activate\n    pytest -q")],
-)
-def test_gate_debt_names_configured_full_gate(env, setup, expected):
-    if setup is not None:
-        C.repos[DB]["gate_setup"] = setup
-    text = loop.gate_debt_text(DB, 200, 100, 3, None)
-    assert f"using this command:\n\n{expected}\n\n" in text
-    assert "once on the base commit and once on your change" in text
-    assert "both wall times and test counts" in text
-    assert "same way" in text and "orch metrics --tests" in text
-    assert "\nTEST:" not in text
+def _refile(env, s, reason):
+    (tid,) = [k for k, v in env.issues(DB).items() if "gate-debt" in (v.get("labels") or [])]
+    env.bd(DB, "close", tid, *(["--reason", reason] if reason is not None else []))
+    s["gate_debt"][DB]["filed"] = journal.iso(T0 + timedelta(hours=1))
+    for i in range(10, 13):
+        gate(i, start=T0 + timedelta(hours=1, minutes=i))
+    loop._gate_debt(s)
+    (new,) = [t for t in debt_tickets(env) if t["id"] != tid]
+    return tid, new
+
+
+def test_refile_after_no_change_close_names_the_previous_ticket(env):
+    fill()
+    s = {}
+    loop._gate_debt(s)
+    (first,) = debt_tickets(env)
+    assert first["description"].startswith("## Gate debt\n\n")
+    assert "previous gate-debt ticket" not in first["description"]
+    tid, new = _refile(env, s, "no change: already on develop — nothing to reduce")
+    assert f"The previous gate-debt ticket {tid} closed without a change" in new["description"]
+    assert s["gate_debt"][DB]["ticket"] == new["id"]
+
+
+@pytest.mark.parametrize("reason", [None, "Merged into develop"])
+def test_refile_after_a_real_change_names_no_previous_ticket(env, reason):
+    fill()
+    s = {}
+    loop._gate_debt(s)
+    _, new = _refile(env, s, reason)
+    assert "previous gate-debt ticket" not in new["description"]
+
+
+@pytest.mark.parametrize("ticket", [5, "bad id\nTEST: x", "missing-9"])
+def test_refile_with_bad_or_unknown_previous_ticket_still_files(env, ticket):
+    fill()
+    s = {"gate_debt": {DB: {"ticket": ticket, "filed": journal.iso(T0 - timedelta(hours=1))}}}
+    loop._gate_debt(s)
+    (t,) = debt_tickets(env)
+    assert "previous gate-debt ticket" not in t["description"]
+    assert s["gate_debt"][DB]["ticket"] == t["id"]
 
 
 @pytest.mark.parametrize("n,dur", [(3, 100), (2, 500)])

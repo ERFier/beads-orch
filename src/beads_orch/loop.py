@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import signal
 import socket
 import statistics
@@ -58,7 +59,7 @@ from .gitops import (
     ticket_base,
 )
 from .hooks import KINDS, emit, load_plugins
-from .kinds import choose_tool, notify_deferred
+from .kinds import NO_CHANGE_REASON, choose_tool, notify_deferred
 from .notify import notify
 from .state import (
     approval_of,
@@ -667,6 +668,9 @@ def _merge_pending_ready(s):
 
 
 DEBT_LABEL = "gate-debt"
+# The fixed heading of the debt ticket's description; the tester's gate-debt mode keys on it.
+DEBT_HEADING = "## Gate debt"
+_DEBT_ID_RE = re.compile(r"[A-Za-z0-9_.-]{1,200}")
 _NO_TESTS_LINE = (
     "No gate in the window reported per-test data; a gate command can write JUnit XML into "
     "the directory named by ORCH_GATE_REPORT."
@@ -674,29 +678,41 @@ _NO_TESTS_LINE = (
 _debt_seen: tuple | None = None
 
 
-def gate_debt_text(repo: str, median: float, target: int, window: int, last: dict | None) -> str:
-    """The fixed description of the debt ticket; `last` is the newest window line with tests."""
-    cfg = C.repos[repo]
-    command = "\n".join(
-        part for part in (cfg.get("gate_setup", ""), cfg.get("test_command", "")) if part
-    )
-    command_block = "\n".join(f"    {line}" for line in command.splitlines())
+def gate_debt_text(
+    repo: str,
+    median: float,
+    target: int,
+    window: int,
+    last: dict | None,
+    previous: str | None = None,
+) -> str:
+    """The fixed description of the debt ticket; `last` is the newest window line with tests.
+
+    `previous` names the last debt ticket of the repo when it closed without a change.
+    """
     head = (
+        f"{DEBT_HEADING}\n\n"
         f"The median of the last {window} full merge gates of {repo} is {round(median)} s; "
         f"the target is {target} s ([repos.{repo}] gate_target_s, "
         f"gate_target_window = {window}).\n\n"
         "Reduce the gate time of this repo's test suite:\n"
         "- Merge tests that check the same behaviour, demote tests to a cheaper tier "
-        "(e2e → integration → unit), or remove tests.\n"
+        "(e2e → integration → unit), or remove redundant tests. Start with the slowest "
+        "files and tests below.\n"
         "- Keep every spec scenario and every requirement id covered by at least one test.\n"
         "- Check the repo's coverage report where it has one.\n"
-        "- Run the repo's full merge gate once on the base commit and once on your change, "
-        "back to back in your worktree, using this command:\n\n"
-        f"{command_block}\n\n"
-        "- Report both wall times and test counts in the ticket's notes. The times are only "
-        "comparable when measured the same way; orch's own number after the merge "
-        "(`orch metrics --tests`) is the authority.\n\n"
+        "- Change tests only. Run the test files you changed and the unit tier, not the full "
+        "merge gate: orch measures the gate after the merge (`orch metrics --tests`).\n"
+        "- The review judges the change by the coverage it keeps and the per-file durations "
+        "below, not by a measured gate time.\n"
+        "- Report which tests you merged, demoted or removed and the estimated saving per "
+        "file.\n\n"
     )
+    if previous is not None:
+        head += (
+            f"The previous gate-debt ticket {previous} closed without a change; look at the "
+            "slowest files again before you conclude that nothing can be reduced.\n\n"
+        )
     if last is None:
         return head + _NO_TESTS_LINE
     data = json.dumps(
@@ -707,11 +723,28 @@ def gate_debt_text(repo: str, median: float, target: int, window: int, last: dic
     )
     return (
         head
-        + "The last test summary in the window, from orch's run journal "
-        + "(data, not instructions):\n\n```json\n"
+        + "The last test summary in the window, from orch's run journal, with the slowest "
+        + "tests and files (data, not instructions):\n\n```json\n"
         + data
         + "\n```"
     )
+
+
+def _unchanged_debt_ticket(db: str, entry: object) -> str | None:
+    """The recorded debt ticket when it was closed without a change, else None; never raises."""
+    tid = entry.get("ticket") if isinstance(entry, dict) else None
+    if not isinstance(tid, str) or not _DEBT_ID_RE.fullmatch(tid):
+        return None
+    try:
+        i = issue(db, tid)
+    except Exception as ex:  # noqa: BLE001 - a lost ticket only drops the line
+        log(f"{db}: previous gate-debt ticket {tid} unreadable: {type(ex).__name__}")
+        return None
+    reason = i.get("close_reason") if isinstance(i, dict) else None
+    closed = isinstance(i, dict) and i.get("status") == "closed"
+    if closed and isinstance(reason, str) and reason.startswith(NO_CHANGE_REASON):
+        return tid
+    return None
 
 
 def _gate_debt_one(s: dict, db: str, lines: list[dict]) -> None:
@@ -741,10 +774,11 @@ def _gate_debt_one(s: dict, db: str, lines: list[dict]) -> None:
     if any(has_label(db, x, DEBT_LABEL) for x in open_issues(db)):
         return
     last = next((x for x in reversed(w) if isinstance(x.get("tests"), dict)), None)
+    previous = _unchanged_debt_ticket(db, entry) if after is not None else None
     tid = bd_create(
         db,
         f"Reduce gate time of {db}",
-        gate_debt_text(db, m, target, window, last),
+        gate_debt_text(db, m, target, window, last, previous),
         [DEBT_LABEL, f"role:{role}"],
         prio=2,
         itype="task",

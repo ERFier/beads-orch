@@ -260,6 +260,8 @@ A line from an older orch has no `scope`; it can never be `integration`, because
 
 ### 6. Gate target and the debt ticket (design Decision 6)
 
+*Amended by beads-orch-h4ie (see the amendment at the end): the description opens with `## Gate debt`, no longer asks to run the full merge gate, and names a previous debt ticket that closed without a change.*
+
 **Keys.** `gate_target_s` (integer ≥ 1) turns the check on for a repo. `gate_target_window` (integer ≥ 1, default 10) sets how many gates count. `gate_debt_role` (default `test`) names the role of the ticket; it must be a configured role of kind `work` when `gate_target_s` is set.
 
 **Placement.** No new module. The pure parts are in `journal.py`, the Beads writes in `loop.py`:
@@ -551,3 +553,22 @@ Rejected alternatives:
 Consequence: a docs-only ticket runs ruff, the unit tier and the modules that read its paths. Today the only such module is `tests/integration/test_extending.py`, for `changelog.d/` and `CHANGELOG.md`. The change touches only `tests/affected.py`, tests and docs. It adds no `orch.toml` key, state field, command, result field, hook event, kind or module, and it is not BREAKING. The full `test_command` still runs at the change merge, at standalone merges and at the release, before anything reaches a base branch. A stale table entry only makes a module run more often: slower, never less safe.
 
 Measurement: the measured numbers are in the "Measurements" section of the change's `design.md` (task 4.1).
+
+## Amendment (beads-orch-h4ie): a gate-debt mode for the tester, no measured gate times
+
+Context: the debt ticket's text and the role's prompt contradicted each other. `beads-orch-3m81` (role `test`) read the tester prompt's "write tests only", "add tests only for real gaps" and "never the whole test suite or the repo's full gate", concluded that merging or removing tests was not its job and that it may not run the full gate the ticket asked for, changed nothing, and orch closed it `no change: already on develop`. The earlier `beads-orch-xygf` went to a human because reviews asked for before/after full-gate times that an agent cannot measure reliably on a shared machine.
+
+Decision:
+
+- The work stays with the role `gate_debt_role` (default `test`): it changes only tests. The tester prompt gets a section `## Gate-debt tickets`. When the ticket description has a `## Gate debt` section, its normal steps 1–3 do not apply: it merges tests that check the same behaviour, demotes e2e tests to integration or unit, and removes redundant tests; it keeps every requirement id and spec scenario covered (it greps for the `test_req<n>_` id before removing a test); it changes no production code; it runs the changed test files plus the unit tier, never the full gate; and its result `summary` lists the merged, demoted and removed tests with the estimated saving per file. The prompt's first line is unchanged.
+- `gate_debt_text` (signature now `gate_debt_text(repo, median, target, window, last, previous=None)`) opens with the fixed heading `loop.DEBT_HEADING = "## Gate debt"`. It no longer includes the configured full merge gate command or asks for two gate runs and their wall times. It says that orch measures after the merge (`orch metrics --tests`) and that the review judges the change by the coverage it keeps and the per-file durations in the ticket, not by a measured gate time. The journal block (data, not instructions) is unchanged and carries the slowest tests and files.
+- The reviewer prompt's test check adds: for a ticket with a `## Gate debt` section, judge coverage kept and per-file durations; never ask for a measured gate time.
+- No silent no-op cycle. The refiling rule is unchanged (a new window of full merge gates after `filed`). When orch files the next debt ticket and the recorded `gate_debt[<db>].ticket` (a string matching `[A-Za-z0-9_.-]{1,200}`) is closed with a close reason starting `no change: already on ` (`kinds.NO_CHANGE_REASON`, the reason orch writes when a branch has the base's tree), the description gets one line before the data block: `The previous gate-debt ticket <id> closed without a change; look at the slowest files again before you conclude that nothing can be reduced.` The lookup is one `bd show`; a failure is logged (`<db>: previous gate-debt ticket <id> unreadable: <ExceptionType>`) and only drops the line. No new state field: the close reason in Beads is the record.
+
+Consequences: a ticket text that an agent writes with a `## Gate debt` heading puts the tester into pruning mode; the reviewer still judges coverage, so this is the existing R-136 risk (pruning lowers coverage), not a new one. The line about the previous ticket names only an id orch recorded and a fixed sentence; the close reason itself never reaches the ticket text.
+
+Rejected alternatives:
+
+- Routing `gate_debt_role` to a work role with the implementer prompt. Gate-debt work changes only tests; the implementer prompt's rules (changelog, docs, production code) do not fit and the tester's tier rules do.
+- Keeping the before/after gate runs. Wall times on the shared machine vary by more than the saving, reviews then asked for numbers no agent can deliver (`xygf`), and orch already measures after the merge.
+- A new state field marking the unchanged close. The close reason already says it; a second record could disagree with Beads.
