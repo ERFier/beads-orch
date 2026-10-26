@@ -86,3 +86,35 @@ The change touches only tests and docs. No code under `src/beads_orch` changes. 
 - `tests/e2e/test_req_plan_coverage.py::test_req245_c_finding_lists_twenty_ids_and_a_count` — collected.
 - `tests/e2e/test_req_plan_coverage.py::test_req245_max_attempts_with_outside_tickets_is_needs_human` — collected.
 - `tests/e2e/test_req_plan_coverage.py::test_req245_e_req250_a_record_without_change_ticket` — collected.
+
+### After (task 6.1)
+
+- REQ report:
+  ```text
+  REQ-245 7
+  REQ-248 5
+  REQ-250 2
+  ```
+- All 234 REQ ids listed before are still listed; none lost its last test.
+- E2E tests collected: 842 (three fewer than the 845-test baseline). The three removed ids are `test_req245_planner_creates_its_own_epic`, `test_req245_c_finding_lists_twenty_ids_and_a_count`, and `test_req245_max_attempts_with_outside_tickets_is_needs_human`; the two kept ids, `test_req245_outside_tickets_closed_next_attempt` and `test_req245_e_req250_a_record_without_change_ticket`, are still collected. The “two fewer” wording in Decision 5, tasks.md 6.1 and the ticket is an arithmetic slip; the spec scenario’s two of five kept means three fewer, which is what was checked.
+- Ticket-tree scenarios map to these existing test node ids:
+
+  | Scenario | Test node id |
+  | --- | --- |
+  | Batch with two candidates | `tests/unit/test_pipeline_proposal.py::test_req243_change_ticket_shape_and_refused_link` |
+  | Proposal create fails once | `tests/unit/test_pipeline_proposal.py::test_req243_proposal_create_fails_once` |
+  | Change ticket create fails | `tests/unit/test_pipeline_proposal.py::test_req243_change_ticket_create_fails` |
+  | Pipeline plan | `tests/unit/test_specs_plan.py::test_req244_pipeline_plan_uses_open_given_ticket` |
+  | Plan by hand | `tests/unit/test_specs_plan.py::test_req244_plan_by_hand_creates_change_ticket` |
+  | Unchanged folder | `tests/unit/test_specs_plan.py::test_req244_unchanged_folder_creates_nothing` |
+  | Free-text plan | `tests/unit/test_specs_plan.py::test_req244_d_free_text_plan_creates_no_change_ticket` |
+  | Planner creates its own epic | `tests/e2e/test_req_plan_coverage.py::test_req245_outside_tickets_closed_next_attempt` |
+  | Outside tickets closed on the next attempt | `tests/e2e/test_req_plan_coverage.py::test_req245_outside_tickets_closed_next_attempt` |
+  | Change ticket listed as created | `tests/unit/test_specs.py::test_req245_outside_tree` |
+  | Two review rounds | `tests/integration/test_ticket_tree.py::test_req249_replan_after_review_rounds` |
+  | Review of a top-level ticket | `tests/integration/test_ticket_tree.py::test_req246_review_of_top_level_ticket` |
+  | Defect found by the tester | `tests/integration/test_ticket_tree.py::test_req246_defect_fix_below_tester_ticket` |
+  | Review below a refused parent | `tests/integration/test_ticket_tree.py::test_req247_review_below_refused_parent` |
+  | Review of a labelled work ticket | `tests/integration/test_ticket_tree.py::test_req248_planted_hold_labels_are_not_passed` |
+  | Replan after review rounds | `tests/integration/test_ticket_tree.py::test_req249_replan_after_review_rounds` |
+  | Record from an earlier version | `tests/unit/test_specs_plan.py::test_req250_record_from_earlier_version` |
