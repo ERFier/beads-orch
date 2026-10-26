@@ -7,9 +7,9 @@ import os
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import AbstractContextManager, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from statistics import mean
 from typing import TYPE_CHECKING
@@ -24,6 +24,125 @@ def _current_limits() -> schedule.Active:
     from . import schedule  # lazy: agentcli must not import it (REQ-255)
 
     return schedule.current()
+
+
+SUMMARY_KEY = "summary"
+
+
+def ticket_key(db: str, tid: str) -> str:
+    return f"ticket:{db}:{tid}"
+
+
+def target_key(db: str, branch: str) -> str:
+    return f"target:{db}:{branch}"
+
+
+def pipeline_key(db: str) -> str:
+    return f"pipeline:{db}"
+
+
+@dataclass
+class Job:
+    id: str
+    kind: str
+    keys: frozenset[str]
+    db: str | None
+    tid: str | None
+    thread: threading.Thread
+    error: BaseException | None = None
+    done: threading.Event = field(default_factory=threading.Event)
+
+
+class Pool:
+    """Own job keys and threads within one scheduler process."""
+
+    def __init__(self, *, max_parallel: Callable[[], int] | None = None) -> None:
+        self._limit = max_parallel if max_parallel is not None else self._default_limit
+        self._condition = threading.Condition()
+        self._owned: set[str] = set()
+        self._jobs: list[Job] = []
+        self._ended: list[Job] = []
+        self.failed: list[Job] = []
+        self.interrupted: set[str] = set()
+
+    @staticmethod
+    def _default_limit() -> int:
+        return _current_limits().max_parallel
+
+    @property
+    def owned(self) -> set[str]:
+        with self._condition:
+            return self._owned.copy()
+
+    def running(self) -> list[Job]:
+        with self._condition:
+            return [j for j in self._jobs if j.thread.is_alive() and not j.done.is_set()]
+
+    def free_slots(self) -> int:
+        with self._condition:
+            return max(0, self._limit() - len(self.running()))
+
+    def start(
+        self,
+        kind: str,
+        keys: Iterable[str],
+        fn: Callable[[Job], None],
+        *,
+        job_id: str,
+        db: str | None = None,
+        tid: str | None = None,
+    ) -> Job | None:
+        keys = frozenset(keys)
+        with self._condition:
+            if self._owned.intersection(keys) or self.free_slots() == 0:
+                return None
+            self._owned.update(keys)
+
+            def run() -> None:
+                try:
+                    fn(job)
+                except BaseException as exc:  # noqa: BLE001 - workers report all failures as data
+                    job.error = exc
+                finally:
+                    with self._condition:
+                        if job.error is not None:
+                            self.failed.append(job)
+                        self._owned.difference_update(job.keys)
+                        self._ended.append(job)
+                        job.done.set()
+                        self._condition.notify_all()
+
+            thread = threading.Thread(target=run, name=f"orch-job-{job_id}", daemon=True)
+            job = Job(job_id, kind, keys, db, tid, thread)
+            try:
+                thread.start()
+            except BaseException:
+                self._owned.difference_update(keys)
+                raise
+            # Completion also takes the condition, so registration always precedes it.
+            self._jobs.append(job)
+            return job
+
+    def wait(self, timeout: float | None) -> list[Job]:
+        """Collect completed jobs once, joining their threads before returning."""
+        with self._condition:
+            self._condition.wait_for(lambda: bool(self._ended), timeout=timeout)
+            ended, self._ended = self._ended, []
+            for job in ended:
+                self._jobs.remove(job)
+        for job in ended:
+            job.thread.join()
+        return ended
+
+    def stop(self, timeout: float) -> list[Job]:
+        """Join started jobs up to one overall deadline, without interrupting them."""
+        deadline = time.monotonic() + timeout
+        with self._condition:
+            jobs = self._jobs.copy()
+        for job in jobs:
+            if job.thread.ident is not None:
+                job.thread.join(timeout=max(0, deadline - time.monotonic()))
+        return [job for job in jobs if job.thread.is_alive()]
 
 
 ESTIMATE_WINDOW = 10
