@@ -276,3 +276,7 @@ Error paths: missing file → `None`; not a regular file, unreadable, `tomllib.T
 ## Migration
 
 Nothing to migrate. Workspaces without a settings file behave as before; a machine opts in by creating the file. A repo that wants fewer gate workers in a window changes its gate command to read `ORCH_GATE_WORKERS`, for example `pytest -n "${ORCH_GATE_WORKERS:-auto}"`.
+
+## Amendment (2026-10-26, beads-orch-56qk.5 plan)
+
+The Requirement index lines REQ-255..262 are added before implementation, and the requirement-index guard accepts capabilities of open changes (`openspec/changes/*/specs/<capability>/spec.md`), because the living spec exists only after the archive and every merge into the integration branch runs the full gate; this replaces the Docs paragraph's statement that the lines are "added once `openspec/specs/office-hours/spec.md` exists".

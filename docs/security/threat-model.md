@@ -4073,7 +4073,7 @@ Four properties matter:
 - **The reuse fingerprint does not change.** `ORCH_GATE_WORKERS` reaches the gate only through the environment, like the temp dirs of ADR-0042, so a gate that passed with 12 workers is not repeated with 2, and the variable cannot make a failing tree count as passed.
 - **A broken file never stops a running loop.** On reload the last valid settings stay; at `orch run` start exit 2 is intended, like a `ConfigError` of `orch.toml`.
 
-**Implementation status (checked against the code on this branch, 2026-10-26).** Not implemented: `src/beads_orch/schedule.py` does not exist, and `loop.py`, `gitops.py`, `util.py`, `cli.py` and `doctor.py` have no schedule code. The controls below are the design of ADR-0045 and the spec requirements REQ-255 to REQ-262 (class `spec`). Their Requirement index lines are added once `openspec/specs/office-hours/spec.md` exists, because `tests/unit/test_req_index.py` resolves `spec` lines only against living specs (ADR-0045 Docs); a `test_req255_…` … `test_req262_…` test therefore lands in the same change as the living spec and its index line. No `security` REQ is derived here: no surface adds a new trust-boundary crossing or a new class of untrusted input (see "Trust zone of D-MS").
+**Implementation status (checked against the code on this branch, 2026-10-26).** Not implemented: `src/beads_orch/schedule.py` does not exist, and `loop.py`, `gitops.py`, `util.py`, `cli.py` and `doctor.py` have no schedule code. The controls below are the design of ADR-0045 and the spec requirements REQ-255 to REQ-262 (class `spec`). Their Requirement index lines are in the index; `tests/unit/test_req_index.py` resolves `spec` lines against living specs and the specs of open changes, so the `test_req255_…` … `test_req262_…` tests pass before the change is archived. No `security` REQ is derived here: no surface adds a new trust-boundary crossing or a new class of untrusted input (see "Trust zone of D-MS").
 
 ### STRIDE — office-hours surfaces
 
@@ -4271,6 +4271,14 @@ An id with class `security` has its row below; every other id resolves through t
 | REQ-249 | spec | ticket-tree: Closed children never hold their ticket |
 | REQ-250 | spec | ticket-tree: Earlier changes keep their shape |
 | REQ-252 | merged | into REQ-47, case (j) |
+| REQ-255 | spec | office-hours: Machine settings come from a machine-local file |
+| REQ-256 | spec | office-hours: The settings file is checked |
+| REQ-257 | spec | office-hours: One window and one profile are active at a time |
+| REQ-258 | spec | office-hours: Profile switches apply at the next loop pass |
+| REQ-259 | spec | office-hours: A profile holds kinds of work |
+| REQ-260 | spec | office-hours: A profile limits gate workers |
+| REQ-261 | spec | office-hours: A profile lowers the priority of agents and gates |
+| REQ-262 | spec | office-hours: Status and doctor show the schedule |
 
 System derivation: these refine the system requirement that **test tooling must not expand the dispatcher's trust surface** and that the **integrity of the reviewed-content boundary is verifiable** (system DFD, test trust boundary; confirm the exact `SREQ-*` against the system security model). They also follow the non-negotiables in AGENTS.md ("Tests are offline"; committed fakes are "trusted only as far as review goes").
 
