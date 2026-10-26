@@ -297,3 +297,16 @@ def test_req260_reuse_across_switch(repo, cfg, monkeypatch):
     assert gitops.run_gate("db", _issue(), str(repo), st=st)[0] is True
     assert len(calls) == 1
     assert st["last_gate"]["command"] == recorded["command"]
+
+
+def test_req260_fingerprint_and_command_unchanged(repo, cfg, monkeypatch):
+    journalled = []
+    monkeypatch.setattr(gitops, "_journal_gate", lambda **kw: journalled.append(kw["command"]))
+    seen = []
+    for workers in (None, 2):
+        monkeypatch.setattr(schedule, "current", lambda w=workers: schedule.Active(gate_workers=w))
+        st: dict = {}
+        assert gitops.run_gate("db", _issue(), str(repo), st=st)[0] is True
+        seen.append((st["gate_ok"]["fingerprint"], st["last_gate"]["command"]))
+    assert seen[0] == seen[1]
+    assert journalled[0] == journalled[1] == seen[0][1]

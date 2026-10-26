@@ -390,3 +390,111 @@ def test_req261_priority_cannot_be_set(monkeypatch, capsys, tmp_path, kw, calls)
     if calls:
         assert seen[0][1:] == (4242, 10)
         assert "priority not lowered for t-1: denied" in lines[0]
+
+
+class _NicePopen:
+    """Popen stand-in: records the pid and whether the child already ended."""
+
+    pid = 4242
+    returncode = 0
+    stdout = stderr = None
+    ended = False
+
+    def __init__(self, cmd, **kw):
+        pass
+
+    def wait(self, timeout=None):
+        type(self).ended = True
+        return 0
+
+
+def _nice_calls(monkeypatch, **kw):
+    """Run `util.sh` with a recording `os.setpriority`; return (calls, ended_at_call)."""
+    calls, ended = [], []
+    _NicePopen.ended = False
+    monkeypatch.setattr(
+        os,
+        "setpriority",
+        lambda *a: (calls.append(a), ended.append(_NicePopen.ended)),
+        raising=False,
+    )
+    monkeypatch.setattr(subprocess, "Popen", _NicePopen)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0))
+    monkeypatch.setattr(util, "_drain", lambda stream, buf: None)
+    monkeypatch.setattr(util, "end_leftovers", lambda *a: [])
+    util.sh(["git", "status"], cwd=pathlib.Path("."), label="t-1", **kw)
+    return calls, ended
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX only")
+def test_req261_setpriority_targets_the_new_group(monkeypatch):
+    calls, ended = _nice_calls(monkeypatch, group=True, nice=10)
+    assert calls == [(os.PRIO_PGRP, _NicePopen.pid, 10)]
+    assert ended == [False]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX only")
+@pytest.mark.parametrize(
+    "kw",
+    [
+        {"group": True, "nice": 0},
+        {"group": True},
+    ],
+)
+def test_req261_setpriority_is_not_called_without_a_lowering_group(monkeypatch, kw):
+    assert _nice_calls(monkeypatch, **kw)[0] == []
+
+
+def test_req261_setpriority_never_called_on_windows(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(util, "own_group", lambda: {})
+    monkeypatch.setattr(util, "resolve", lambda cmd: cmd)
+    assert _nice_calls(monkeypatch, group=True, nice=10)[0] == []
+
+
+def test_req260_agent_env_has_no_worker_count(monkeypatch, tmp_path):
+    """`run_agent` under a gate_workers=2, nice=10 profile: nice yes, ORCH_GATE_WORKERS never."""
+    from types import SimpleNamespace
+
+    from beads_orch import agents, config, schedule
+
+    class Strat:
+        name = "spy"
+        sessions = False
+
+        def env(self):
+            return {}
+
+        def command(self, cmd, prompt, session, resume):
+            return list(cmd)
+
+    cfg = SimpleNamespace(
+        logs=tmp_path / "logs",
+        general={},
+        data=tmp_path,
+        path=tmp_path / "orch.toml",
+        tools={"t": {"cmd": ["agent"]}},
+        tmp_root=tmp_path / "tmp",
+        orch_cmd="orch",
+    )
+    monkeypatch.setattr(agents, "C", cfg)
+    monkeypatch.setattr(config, "C", cfg)
+    monkeypatch.setitem(agents.hooks.STRATEGIES, "spy", Strat())
+    monkeypatch.setattr(agents, "tool_strategy", lambda tool: "spy")
+    monkeypatch.setattr(agents, "issue", lambda db, tid: {})
+    monkeypatch.setattr(agents, "guarded_state", lambda *a: ("s", "s", frozenset()))
+    monkeypatch.setattr(agents, "restore_ticket", lambda *a: None)
+    monkeypatch.setattr(agents, "_starting", lambda *a: "starting")
+    monkeypatch.setattr(agents, "install_fingerprint", lambda: "fp")
+    monkeypatch.setattr(agents, "bd_env", lambda db: {})
+    monkeypatch.setattr(agents, "_classify_run", lambda *a: ("done", None, None))
+    monkeypatch.setattr(agents, "_journal_run", lambda *a: None)
+    monkeypatch.setattr(agents, "log", lambda m: None)
+    monkeypatch.setattr(schedule, "current", lambda: schedule.Active(gate_workers=2, nice=10))
+    seen = []
+    done = subprocess.CompletedProcess(["a"], 0, "", "")
+    done.leftovers = []
+    monkeypatch.setattr(agents, "sh", lambda cmd, **kw: (seen.append(kw), done)[1])
+    agents.run_agent("db", "t", "go", tmp_path, "db-1")
+    assert seen and all(kw["nice"] == 10 for kw in seen)
+    assert all("ORCH_GATE_WORKERS" not in kw["extra_env"] for kw in seen)
