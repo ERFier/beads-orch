@@ -8,6 +8,8 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
+# Office hours (ADR-0045): the machine profile's gate_workers reaches the gates as ORCH_GATE_WORKERS.
+WORKERS = '-n "${ORCH_GATE_WORKERS:-auto}"'
 
 
 @pytest.fixture(scope="module")
@@ -23,7 +25,7 @@ def _pytest_runs(cmd: str) -> list[str]:
 def test_test_command_runs_parallel_then_serial_without_tier_filter(repo):
     runs = _pytest_runs(repo["test_command"])
     assert len(runs) == 2
-    assert "-n auto" in runs[0] and '-m "not serial"' in runs[0]
+    assert WORKERS in runs[0] and '-m "not serial"' in runs[0]
     assert "-n" not in runs[1].split() and "-m serial" in runs[1]
     for r in runs:
         for tier in ("unit", "integration", "e2e"):
@@ -33,7 +35,7 @@ def test_test_command_runs_parallel_then_serial_without_tier_filter(repo):
 def test_attempt_test_command_selects_unit_and_integration(repo):
     runs = _pytest_runs(repo["attempt_test_command"])
     assert len(runs) == 2
-    assert '-n auto -m "(unit or integration) and not serial"' in runs[0]
+    assert f'{WORKERS} -m "(unit or integration) and not serial"' in runs[0]
     assert runs[1].endswith('-m "(unit or integration) and serial"')
     assert "-n" not in runs[1].split()
     assert "e2e" not in repo["attempt_test_command"]
@@ -45,6 +47,12 @@ def test_gate_rerun_reruns_only_failures_serially(repo):
     assert "--lfnf=none" in cmd.split()
     assert "-n" not in cmd.split()
     assert "xdist" not in cmd
+
+
+def test_integration_test_command_takes_the_gate_workers(repo):
+    runs = _pytest_runs(repo["integration_test_command"])
+    assert WORKERS in runs[0] and '-m "not serial"' in runs[0]
+    assert "-n" not in runs[1].split()
 
 
 def test_attempt_check_command_runs_the_static_checks(repo):
