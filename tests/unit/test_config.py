@@ -471,7 +471,7 @@ def test_bad_agent_provider_rejected(tmp_path, key, value):
 
 @pytest.mark.parametrize("value", ["0", "-1", "1.5", '"2"', "true"])
 def test_req265_invalid_tool_limit(tmp_path, value):
-    p = tools_cfg(tmp_path, f"\n[tools.t]\ncmd = [\"x\"]\nmax_parallel = {value}\n")
+    p = tools_cfg(tmp_path, f'\n[tools.t]\ncmd = ["x"]\nmax_parallel = {value}\n')
     with pytest.raises(ConfigError, match=r"tools\.t\.max_parallel"):
         Config().load(p)
 

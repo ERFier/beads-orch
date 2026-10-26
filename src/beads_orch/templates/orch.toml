@@ -112,13 +112,13 @@ notes = ""
 #   provider tools of one provider pause together; default anthropic for claude-code, else the tool name
 #   family   informational model family; default claude for claude-code
 #   model    informational model name; no default
-#   max_parallel = 1   # optional: agent runs of this tool at once (ADR-0046)
 
 [tools.claude-opus]
 cmd = ["claude", "-p", "{prompt}", "--model", "opus",
        "--permission-mode", "acceptEdits", "--allowedTools", "Bash,Read,Edit,Write,Glob,Grep"]
 add_dir_flag = "--add-dir"
 coauthor = "Claude Opus <noreply@anthropic.com>"
+# max_parallel = 1   # optional: agent runs of this tool at once (ADR-0046)
 # agent = "claude-code"  # strategy; default claude-code for a claude program, else generic
 # provider = "anthropic" # tools of one provider pause together
 # family = "claude"      # informational, shown in the start line and `orch status`
