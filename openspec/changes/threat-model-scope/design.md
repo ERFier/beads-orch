@@ -252,3 +252,8 @@ After consolidation (2026-10-26, be8b5d2 with the change of task 5.3):
 - Bytes: file 1,218,242; requirements section 304,634; risk register 155,733.
 - Requirement index: 155 lines: 119 `spec`, 24 `merged`, 12 `obsolete` (REQ-1..REQ-120: 59, 18, 4; REQ-121..REQ-254: 60, 6, 8, including the never-assigned ids REQ-192..REQ-195, REQ-232 and REQ-233).
 - Rows kept as functional: 2 (REQ-91, REQ-254).
+
+Register after re-rating (2026-10-26, cb46f8f with the change of task 6.2):
+- Threat model: 170 R-* rows (R-1..R-173; R-166..R-168 were never assigned), none deleted.
+- Bytes: risk register 166,540.
+- Rows per treatment over R-1..R-173: 74 `Accepted (band)`, 61 `Accepted (human, <ref>)` (ADRs and the questions `beads-orch-mz64.14` and `beads-orch-mz64.15`), 31 `Resolved`, 3 `Defect (<ref>)`, 1 `Out of scope (operator-privileged actor)`, 0 `Mitigate`.
