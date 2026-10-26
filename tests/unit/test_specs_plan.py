@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import beads, specs
+from beads_orch import beads, cli, specs
 
 
 def fake_git(tree=(), listing=()):
@@ -186,3 +186,26 @@ def test_req250_record_from_earlier_version(env, monkeypatch):
 def test_repo_format(env, monkeypatch, listing, expected):
     monkeypatch.setattr(specs, "git", fake_git(listing=listing))
     assert specs.repo_format("r") == expected
+
+
+def test_req244_d_free_text_plan_creates_no_change_ticket(monkeypatch, capsys):
+    created = []
+
+    def bd_create(db, title, desc, labels, prio, **kw):
+        created.append((db, title, desc, labels, prio, kw))
+        return "t-9"
+
+    def no_plan_change(*a, **kw):
+        raise AssertionError("plan_change called")
+
+    monkeypatch.setattr(cli, "bd_create", bd_create)
+    monkeypatch.setattr(specs, "plan_change", no_plan_change)
+    monkeypatch.setattr(cli.C, "repos", {"r": {}}, raising=False)
+    monkeypatch.setattr(cli.C, "system", "r", raising=False)
+    monkeypatch.setattr(cli, "is_system_level", lambda db: False)
+    args = SimpleNamespace(file=None, text="Add an export", repo="r", spec=None, change=None)
+    cli.cmd_plan(args)
+    assert [c[:5] for c in created] == [
+        ("r", "Plan: Add an export", "Add an export", ["role:plan"], 1)
+    ]
+    assert capsys.readouterr().out.strip() == "t-9"
