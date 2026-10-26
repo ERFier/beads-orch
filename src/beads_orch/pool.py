@@ -2,10 +2,18 @@
 
 from __future__ import annotations
 
+import json
+import os
+import tempfile
+import threading
+import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from statistics import mean
 
-from . import journal
+from . import journal, schedule, util
 
 ESTIMATE_WINDOW = 10
 ESTIMATE_MARGIN = 1.25
@@ -66,3 +74,240 @@ class Estimates:
             self._stamp = stamp
             self._loaded = True
         return estimate(self._lines, work, repo, tool)
+
+
+@dataclass(frozen=True)
+class Need:
+    work: str
+    repo: str
+    tool: str
+    gate: bool
+    mem_mb: float | None
+    cores: float | None
+
+
+@dataclass(frozen=True)
+class Readings:
+    mem_available_mb: float | None
+    swap_used_mb: float | None
+    load1: float | None
+    cpus: int
+
+
+def read_readings(proc_root: Path = Path("/proc")) -> Readings:
+    """Read supported host counters; unavailable counters do not prevent admission."""
+    values: dict[str, float] = {}
+    try:
+        lines = (proc_root / "meminfo").read_text().splitlines()
+    except (OSError, UnicodeError):
+        lines = []
+    for line in lines:
+        key, _, raw = line.partition(":")
+        if key not in ("MemAvailable", "SwapTotal", "SwapFree"):
+            continue
+        try:
+            number, unit = raw.split()
+            if unit == "kB":
+                values[key] = int(number) / 1024
+        except ValueError:
+            continue
+    swap = (
+        values["SwapTotal"] - values["SwapFree"]
+        if "SwapTotal" in values and "SwapFree" in values
+        else None
+    )
+    try:
+        load = os.getloadavg()[0]
+    except (OSError, AttributeError):
+        load = None
+    return Readings(values.get("MemAvailable"), swap, load, os.cpu_count() or 1)
+
+
+@dataclass(eq=False)
+class _Start:
+    need: Need
+    label: str
+    tool_limit: int | None
+    thread_id: int
+    reason: str = ""
+
+
+class Admission:
+    """Admission within one orch process, independent of scheduler job slots."""
+
+    def __init__(
+        self,
+        *,
+        readings: Callable[[], Readings] = read_readings,
+        limits: Callable[[], schedule.Active] = schedule.current,
+        clock: Callable[[], float] = time.monotonic,
+        waiting_path: Path | None = None,
+        rss: Callable[[int], float | None] = util.current_rss_mb,
+    ) -> None:
+        self.readings = readings
+        self.limits = limits
+        self.clock = clock
+        self.waiting_path = waiting_path
+        self.rss = rss
+        self.condition = threading.Condition()
+        self._waiting: list[_Start] = []
+        self._running: list[_Start] = []
+        self._swap: float | None = None
+
+    def slots_free(self, running_jobs: int) -> bool:
+        return running_jobs < self.limits().max_parallel
+
+    def _reason(self, start: _Start, limits: schedule.Active, r: Readings, swap: bool) -> str:
+        need = start.need
+        if need.gate and sum(s.need.gate for s in self._running) >= limits.max_gates:
+            return f"max_gates {limits.max_gates} reached"
+        if not need.gate and start.tool_limit is not None:
+            count = sum(not s.need.gate and s.need.tool == need.tool for s in self._running)
+            if count >= start.tool_limit:
+                return f"tool {need.tool} at max_parallel {start.tool_limit}"
+        if not self._running:
+            return ""
+        if limits.memory_reserve_mb is None and limits.cpu_target is None:
+            return ""
+        if need.mem_mb is None or need.cores is None:
+            return "no estimate yet, waits until nothing else runs"
+        if limits.memory_reserve_mb is not None:
+            if r.mem_available_mb is not None:
+                headroom = sum(
+                    max(0, s.need.mem_mb - (self.rss(s.thread_id) or 0))
+                    for s in self._running
+                    if s.need.mem_mb is not None
+                )
+                free = r.mem_available_mb - headroom
+                if free - need.mem_mb < limits.memory_reserve_mb:
+                    return (
+                        f"memory: need {need.mem_mb:g} MB, free {free:g} MB "
+                        f"above reserve {limits.memory_reserve_mb} MB"
+                    )
+            if swap:
+                return "swap use growing"
+        if limits.cpu_target is not None and r.load1 is not None:
+            busy = max(r.load1, sum(s.need.cores or 0 for s in self._running))
+            if busy + need.cores > r.cpus * limits.cpu_target / 100:
+                return (
+                    f"cpu: busy {busy:.1f} of {r.cpus} cores, need {need.cores:.1f}, "
+                    f"target {limits.cpu_target} %"
+                )
+        return ""
+
+    @contextmanager
+    def admit(self, need: Need, label: str, *, tool_limit: int | None = None) -> Iterator[None]:
+        start = _Start(need, label, tool_limit, threading.get_ident())
+        try:
+            with self.condition:
+                self._waiting.append(start)
+                while True:
+                    limits, readings = self.limits(), self.readings()
+                    swap = (
+                        readings.swap_used_mb is not None
+                        and self._swap is not None
+                        and readings.swap_used_mb - self._swap > SWAP_GROWTH_MB
+                    )
+                    self._swap = readings.swap_used_mb
+                    reasons = [self._reason(s, limits, readings, swap) for s in self._waiting]
+                    first = next(
+                        (s for s, reason in zip(self._waiting, reasons, strict=True) if not reason),
+                        None,
+                    )
+                    for s, reason in zip(self._waiting, reasons, strict=True):
+                        if s is not first and not reason:
+                            reason = "waiting for earlier start"
+                        if reason and reason != s.reason:
+                            util.log(f"{s.label} waits: {reason}")
+                        s.reason = reason
+                    if first is start:
+                        self._waiting.remove(start)
+                        self._running.append(start)
+                        self._write_waiting()
+                        self.condition.notify_all()
+                        break
+                    self._write_waiting()
+                    deadline = self.clock() + SAMPLE_INTERVAL_S
+                    self.condition.wait(timeout=max(0, deadline - self.clock()))
+            yield
+        finally:
+            with self.condition:
+                if start in self._waiting:
+                    self._waiting.remove(start)
+                if start in self._running:
+                    self._running.remove(start)
+                self._write_waiting()
+                self.condition.notify_all()
+
+    def _write_waiting(self) -> None:
+        if self.waiting_path is not None:
+            self.write_waiting(self.waiting_path)
+
+    def write_waiting(self, path: Path) -> None:
+        """Atomically publish the queue only when its contents change."""
+        with self.condition:
+            rows = [
+                dict(
+                    label=s.label,
+                    work=s.need.work,
+                    reason=s.reason,
+                    mem_mb=s.need.mem_mb,
+                    cores=s.need.cores,
+                )
+                for s in self._waiting
+            ]
+            text = json.dumps(rows, indent=2) + "\n"
+            try:
+                if path.read_text(encoding="utf-8") == text:
+                    return
+            except (OSError, UnicodeError):
+                pass
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=path.parent, delete=False
+            ) as f:
+                temp = Path(f.name)
+                try:
+                    f.write(text)
+                    f.close()
+                    os.replace(temp, path)
+                finally:
+                    temp.unlink(missing_ok=True)
+
+
+def read_waiting(path: Path) -> list[dict]:
+    try:
+        rows = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return []
+    return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+
+
+_admission: Admission | None = None
+
+
+def install(adm: Admission) -> None:
+    global _admission
+    _admission = adm
+
+
+def uninstall() -> None:
+    global _admission
+    _admission = None
+
+
+@contextmanager
+def admit(need: Need, label: str, *, tool_limit: int | None = None) -> Iterator[None]:
+    adm = _admission
+    if adm is None:
+        yield
+    else:
+        with adm.admit(need, label, tool_limit=tool_limit):
+            yield
+
+
+def write_waiting(path: Path) -> None:
+    """Publish the installed pool's waiting list, if admission is active."""
+    adm = _admission
+    if adm is not None:
+        adm.write_waiting(path)

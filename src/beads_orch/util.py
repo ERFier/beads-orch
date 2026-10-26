@@ -99,9 +99,12 @@ class _Run:
         self.p = p
         self.proc_root = proc_root
         self.peak: int | None = None
+        self.thread_id = threading.get_ident()
+        self.latest: int | None = None
 
     def sample(self) -> None:
         rss = group_rss(self.p.pid, self.proc_root)
+        self.latest = rss
         if rss is not None and (self.peak is None or rss > self.peak):
             self.peak = rss
 
@@ -109,6 +112,15 @@ class _Run:
 _groups: dict[int, _Run] = {}
 _groups_lock = threading.Lock()
 _sampler: threading.Thread | None = None
+
+
+def current_rss_mb(thread_id: int) -> float | None:
+    """Latest RSS sum of groups registered by this thread; None without samples."""
+    with _groups_lock:
+        samples = [run.latest for run in _groups.values() if run.thread_id == thread_id]
+    if not samples or any(sample is None for sample in samples):
+        return None
+    return sum(sample for sample in samples if sample is not None) / 1048576
 
 
 def group_rss(pgid: int, proc_root: Path = Path("/proc")) -> int | None:
