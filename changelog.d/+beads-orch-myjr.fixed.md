@@ -1,1 +1,0 @@
-A ticket whose run changes nothing (a handler that returns "retry" without a state change) is no longer picked again forever within one pass, which blocked every other repo at full CPU. orch logs it once and skips it for the rest of the pass; the next pass picks it again.

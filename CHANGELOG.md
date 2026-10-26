@@ -6,6 +6,28 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.29.0] - 2026-10-26
+
+### Added
+
+- Each change gets one change ticket `Change <batch>` (or `Change <folder>` for `orch plan --change`/`--spec`) with its proposal, plan, planned tickets and archive ticket below it, and its candidates linked.
+
+### Changed
+
+- Gate-debt tickets now do work instead of closing as no-ops: the ticket description opens with a `## Gate debt` heading, and the bundled tester prompt has a gate-debt mode for it (merge, demote or remove tests while keeping every requirement id and spec scenario covered, run only the changed test files and the unit tier, report the estimated saving per file). The description no longer asks the agent to run the full merge gate twice and report wall times; orch measures after the merge, and the reviewer judges coverage and per-file durations instead. When the previous gate-debt ticket closed without a change, the next one names it.
+- The planner now creates every ticket below the change ticket, plans with tickets outside it are sent back, and reviews and defect fixes are created below their ticket.
+
+### Fixed
+
+- A leftover conflict marker in a file whose name contains a colon (for example `a:b.py`) or a newline is now reported under its full name instead of being cut at the first colon.
+- A ticket whose run changes nothing (a handler that returns "retry" without a state change) is no longer picked again forever within one pass, which blocked every other repo at full CPU. orch logs it once and skips it for the rest of the pass; the next pass picks it again.
+- An `orch ask` that is cut off after it created the question ticket no longer leaves a question nobody can answer: the question is recorded right after the ticket is created, and the next pass or a replay of the ask completes it (block link, system mirror ticket, human notification). The `needs-human` text and the `orch answer` error now say how to resolve an older ticket without a question file.
+- Conflicting file names with non-ASCII characters (for example `ä.py`) now appear as written in conflict findings, resolution tickets and needs-human text instead of as git's octal-escaped form.
+- Gates and agents no longer fill the system temp dir: every gate run and every agent run gets its own temp dir as `TMPDIR`, `TEMP` and `TMP`, below the new optional key `[workspace] temp_root` (default `<root>/.orch-tmp`, outside every worktree), and orch's own gate files live there too. The directory is removed after the run, also when the gate is killed at its deadline, so pytest basetemps of killed gates no longer stay for three days; what a killed orch leaves is removed at the next `orch run` start (only orch's own run dirs of finished processes; other entries are kept and logged, and a `temp_root` that would contain the workspace, a repo or the system temp dir is rejected at load), and the new `orch doctor` check `temp` shows the root's entries and size. Gate reuse is unchanged (ADR-0042).
+- The log line of a reused question answer no longer repeats the earlier answer, so the asking agent sees it once, on one line. A reused question keeps counting toward the third-question replan; this is now documented and tested.
+- `orch questions` and the question notifications now clean agent-supplied question, context, suggestion and option text before printing it, as `orch questions --triaged` already did: control characters are masked and continuation lines are indented, so the full text stays and cannot forge a question header or an answer line.
+
+
 ## [0.28.0] - 2026-10-25
 
 ### Added
