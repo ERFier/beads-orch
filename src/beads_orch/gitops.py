@@ -665,6 +665,7 @@ class CommandRun:
 def run_command(db: str, path: Path, command: str, timeout: int, ticket: str = "") -> CommandRun:
     """Run an operator command with the repository's gate setup and shell (ADR-0026 D5)."""
     started = time.monotonic()
+    _gate_started.value = None
     rc, output, setup_failed, _check_failed = _gate_once(
         db,
         str(path),

@@ -15,7 +15,11 @@ from beads_orch import agents, doctor, secrets
 def test_agent_timeout_log_keeps_partial_output_as_text(partial, tmp_path, monkeypatch):
     """A timed-out run logs `TIMEOUT` and the partial output, bytes or text, never raises."""
     cfg = SimpleNamespace(
-        logs=tmp_path / "logs", general={}, data=tmp_path, path=tmp_path / "orch.toml"
+        logs=tmp_path / "logs",
+        general={},
+        data=tmp_path,
+        path=tmp_path / "orch.toml",
+        tools={"tool": {}},
     )
     monkeypatch.setattr(agents, "C", cfg)
     monkeypatch.setattr(agents, "install_fingerprint", lambda: "fp")

@@ -12,8 +12,19 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from statistics import mean
+from typing import TYPE_CHECKING
 
-from . import journal, schedule, util
+from . import journal, util
+
+if TYPE_CHECKING:
+    from . import schedule
+
+
+def _current_limits() -> schedule.Active:
+    from . import schedule  # lazy: agentcli must not import it (REQ-255)
+
+    return schedule.current()
+
 
 ESTIMATE_WINDOW = 10
 ESTIMATE_MARGIN = 1.25
@@ -139,7 +150,7 @@ class Admission:
         self,
         *,
         readings: Callable[[], Readings] = read_readings,
-        limits: Callable[[], schedule.Active] = schedule.current,
+        limits: Callable[[], schedule.Active] = _current_limits,
         clock: Callable[[], float] = time.monotonic,
         waiting_path: Path | None = None,
         rss: Callable[[int], float | None] = util.current_rss_mb,
