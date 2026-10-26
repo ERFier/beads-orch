@@ -11,8 +11,10 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import textwrap
 from pathlib import Path
 
@@ -110,6 +112,21 @@ kinds.render = _render_then_raise
 """
 
 
+# The hook path travels in the ticket title, which orch cuts to TITLE_MAX (120) characters before
+# it reaches $UNIT_TICKETS. Inside an orch gate, tmp_path lies below the gate's long per-run TMPDIR
+# (ADR-0042), so the hook goes to a short directory of its own.
+_HOOK_DIRS: list[Path] = []
+
+
+@pytest.fixture(autouse=True)
+def _short_hook_dir():
+    d = Path(tempfile.mkdtemp(prefix="hk", dir="/tmp"))
+    _HOOK_DIRS.append(d)
+    yield
+    _HOOK_DIRS.remove(d)
+    shutil.rmtree(d, ignore_errors=True)
+
+
 class Case:
     """One workspace with a ticket whose summarizer is steered by a hook script."""
 
@@ -131,7 +148,7 @@ class Case:
             "bd": str(self.ws.root / REPO / ".beads" / "db.json"),
             "snap": str(self.snap_path),
         }
-        hook = tmp_path / "hook.py"
+        hook = _HOOK_DIRS[-1] / "hook.py"
         hook.write_text(
             HOOK_HEAD.format(
                 ctx=json.dumps(ctx), body=textwrap.indent(textwrap.dedent(body), "    ")
