@@ -24,6 +24,7 @@ from . import (  # noqa: F401 - register the built-in kinds
     journal,
     kinds,
     pipeline,
+    schedule,
     secrets,
     specs,
 )
@@ -939,6 +940,11 @@ def run(once=False, max_tickets=None):
         except ConfigError as e:
             print(f"orch run: {e}", file=sys.stderr)
             raise SystemExit(2) from None
+        try:
+            schedule.start()
+        except schedule.ScheduleError as e:
+            print(f"orch run: {e}", file=sys.stderr)
+            raise SystemExit(2) from None
         ensure_excludes()
         _sweep_temp()
 
@@ -968,6 +974,8 @@ def run(once=False, max_tickets=None):
         pending: tuple[str, str, str] | None = None  # the last dispatch, judged on the next read
         while max_tickets is None or done < max_tickets:
             C.reload_if_changed()
+            schedule.reload_if_changed()
+            act = schedule.update(datetime.now(UTC))  # noqa: F841 - the holds of 3.2 use it
             s = load_state()
             now = datetime.now(UTC)
             _expire_pauses(s, now)

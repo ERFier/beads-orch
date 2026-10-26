@@ -442,3 +442,16 @@ def test_req189_f_reason_with_escape_and_newline_is_one_clean_line_in_log_and_st
         "a[31mbFORGED: dispatch resumed"
     ]
     assert "\x1b" not in status and "\r" not in status
+
+
+def test_req258_broken_file_at_startup_exits_2(workspace, tmp_path, monkeypatch):
+    settings = tmp_path / "machine.toml"
+    settings.write_text("[profiles.office]\nnice = 25\n", encoding="utf-8")
+    monkeypatch.setenv("ORCH_MACHINE_CONFIG", str(settings))
+    ws = workspace()
+    before = ws.issues("csaf-toolkit")
+    out = _run(ws, "run", "--once")
+    assert out.returncode == 2
+    assert str(settings) in out.stderr and "nice" in out.stderr
+    assert ws.issues("csaf-toolkit") == before
+    assert not (ws.sys / ".orchestra" / "runs").exists()
