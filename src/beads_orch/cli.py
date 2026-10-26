@@ -74,7 +74,7 @@ from .gitops import (
     paths_text,
 )
 from .hooks import load_plugins
-from .kinds import complete_ask
+from .kinds import claim_deferred, complete_ask, set_notify_deferred
 from .notify import notify
 from .state import (
     QUESTION_ROUTE_AT,
@@ -313,15 +313,15 @@ def cmd_ask(a):
         root_of(a.blocks),
     )
     if answerer == "human":  # released by the loop if the ask is cut off before the notify
-        q["notify_deferred"] = True
-    q_save(q)  # answerable from here on, even if the later steps are cut off
+        set_notify_deferred(q, True)  # saves the question under the state lock
+    else:
+        q_save(q)  # answerable from here on, even if the later steps are cut off
     complete_ask(q, blocked)
     if q.get("triage_role") and answerer == "opus":
         log(f"{q['id']}: question for the human on {a.blocks} triaged to {q['triage_role']}")
     if answerer == "human" and not deferred:
-        notify(q_display(q), "New question for you")
-        q["notify_deferred"] = False
-        q_save(q)
+        if claim_deferred(q) is not None:  # the loop may have released it already
+            notify(q_display(q), "New question for you")
     print(f"Question {q['id']} created. Stop working now.")
 
 

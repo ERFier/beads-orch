@@ -24,8 +24,12 @@ from . import secrets
 SCRUBBED_VARS = ("ORCH_CONFIG", "VIRTUAL_ENV", "PYTHONHOME", "PYTHONPATH")
 
 
+_log_lock = threading.Lock()
+
+
 def log(msg: str) -> None:
-    print(f"[orch {time.strftime('%H:%M:%S')}] {msg}", flush=True)
+    with _log_lock:  # lines of different threads never interleave
+        print(f"[orch {time.strftime('%H:%M:%S')}] {msg}", flush=True)
 
 
 def resolve(cmd: list[str]) -> list[str]:

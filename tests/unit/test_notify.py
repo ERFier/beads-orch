@@ -224,3 +224,69 @@ def test_req207_d_notify_module_starts_no_process() -> None:
             assert not (isinstance(f, ast.Attribute) and f.attr in {"sh", "run", "Popen"})
     assert "subprocess" not in imported
     assert "sh" not in imported
+
+
+def test_req270_notification_claimed_once(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import threading
+
+    from beads_orch import kinds
+    from beads_orch.state import q_save
+
+    monkeypatch.setattr(C, "data", tmp_path / "data", raising=False)
+    monkeypatch.setattr(C, "qdir", tmp_path / "questions", raising=False)
+    q = {"id": "q1", "db": "r", "blocks": "t-1", "question": "Why?", "answer": None}
+    q_save({**q, "notify_deferred": True})
+    sent: list[str] = []
+    monkeypatch.setattr(kinds, "notify", lambda text, title="": sent.append(text))
+    barrier = threading.Barrier(2)
+
+    def run() -> None:
+        barrier.wait()
+        kinds.notify_deferred([{**q, "notify_deferred": True}])
+
+    threads = [threading.Thread(target=run) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert len(sent) == 1
+    assert kinds.q_by_ticket("r", "q1")["notify_deferred"] is False
+
+
+def test_emit_with_raising_hook_returns_and_logs(monkeypatch: pytest.MonkeyPatch) -> None:
+    logs: list[str] = []
+    monkeypatch.setattr(hooks_module, "log", logs.append)
+
+    def boom(**kw):
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(hooks_module, "HOOKS", {"ticket_done": [boom, lambda **kw: 7]})
+    assert hooks_module.emit("ticket_done") == [7]
+    assert len(logs) == 1 and "boom" in logs[0]
+
+
+def test_emit_from_two_threads_never_interleaves_a_hook(monkeypatch: pytest.MonkeyPatch) -> None:
+    import threading
+
+    events: list[str] = []
+    inside = threading.Event()
+    release = threading.Event()
+
+    def slow(**kw):
+        events.append("in")
+        inside.set()
+        release.wait(5)
+        events.append("out")
+
+    monkeypatch.setattr(hooks_module, "HOOKS", {"ticket_done": [slow]})
+    first = threading.Thread(target=hooks_module.emit, args=("ticket_done",))
+    second = threading.Thread(target=hooks_module.emit, args=("ticket_done",))
+    first.start()
+    assert inside.wait(5)
+    second.start()
+    # the second emit is blocked on the lock until the first hook returns
+    release.set()
+    first.join()
+    second.join()
+    assert events == ["in", "out", "in", "out"]

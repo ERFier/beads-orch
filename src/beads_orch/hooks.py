@@ -9,6 +9,7 @@ from __future__ import annotations
 import importlib
 import importlib.util
 import re
+import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -106,14 +107,18 @@ def on(event: str):
     return deco
 
 
+_emit_lock = threading.RLock()
+
+
 def emit(event: str, **kw) -> list:
     """Call all hooks of an event. A failing hook is logged and never stops the dispatcher."""
     results = []
-    for fn in HOOKS.get(event, []):
-        try:
-            results.append(fn(**kw))
-        except Exception as e:  # noqa: BLE001 - plugins must not break the loop
-            log(f"hook {fn.__name__} for {event} failed: {e!r}")
+    with _emit_lock:  # plugins see one event at a time; re-entrant for a hook that emits
+        for fn in HOOKS.get(event, []):
+            try:
+                results.append(fn(**kw))
+            except Exception as e:  # noqa: BLE001 - plugins must not break the loop
+                log(f"hook {fn.__name__} for {event} failed: {e!r}")
     return results
 
 

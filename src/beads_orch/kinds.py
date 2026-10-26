@@ -6,6 +6,7 @@ Plugins add kinds the same way (docs/extending.md).
 
 from __future__ import annotations
 
+import json
 import subprocess
 from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
@@ -72,6 +73,7 @@ from .state import (
     pause_entries,
     q_by_ticket,
     q_display,
+    q_file,
     q_format,
     q_open_for,
     q_save,
@@ -79,6 +81,7 @@ from .state import (
     questions_since_replan,
     record_answer,
     save_state,
+    state_lock,
     triage_question,
     tstate,
 )
@@ -134,16 +137,44 @@ def complete_ask(q: dict, blocked: dict | None = None) -> None:
         q_save(q)
 
 
+def set_notify_deferred(q: dict, value: bool) -> None:
+    """Set `notify_deferred` on the question and save it, under the state lock.
+
+    The state lock is not re-entrant: nothing in here calls `save_state` (ADR-0046 PD5)."""
+    with state_lock():
+        q["notify_deferred"] = value
+        q_save(q)
+
+
+def claim_deferred(q: dict) -> dict | None:
+    """Claim a question's deferred notification: the fresh question, or None if not ours.
+
+    Under the state lock the question file is re-read, `notify_deferred` must still be true and
+    the question unanswered; it is then set to false and saved. Only the claimer sends."""
+    with state_lock():
+        try:
+            fresh = json.loads(q_file(q["db"], q["id"]).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if fresh.get("notify_deferred") is not True or fresh.get("answer"):
+            return None
+        fresh["notify_deferred"] = False
+        q_save(fresh)
+    q["notify_deferred"] = False
+    return fresh
+
+
 def notify_deferred(qs: Iterable[dict]) -> None:
     """Release each deferred, unanswered question: triage it, else notify the human once."""
     for q in qs:
         if q.get("notify_deferred") is True and not q.get("answer"):
-            if q.get("triage_role") and q.get("answerer") == "human":
-                triage_question(q, q["triage_role"])
+            claimed = claim_deferred(q)
+            if claimed is None:
                 continue
-            notify(q_display(q), "New question for you")
-            q["notify_deferred"] = False
-            q_save(q)
+            if claimed.get("triage_role") and claimed.get("answerer") == "human":
+                triage_question(claimed, claimed["triage_role"])
+                continue
+            notify(q_display(claimed), "New question for you")
 
 
 def route_questions(db: str, i: dict, role: str, rc: dict, s: dict) -> bool:

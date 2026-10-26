@@ -1254,6 +1254,20 @@ def ref_dir(db: str) -> Path:
     return git_dir if git_dir.is_dir() else Path(repo_path(db))
 
 
+_branch_locks: dict[tuple[str, str], threading.Lock] = {}
+_branch_locks_guard = threading.Lock()
+
+
+def _branch_lock(db: str, branch: str) -> threading.Lock:
+    """In-process lock of one (repo, branch); innermost, never held while taking another lock.
+
+    It only orders threads of this process; the compare-and-swap of `_move_branch` still guards
+    against moves by other processes."""
+    key = (str(repo_path(db)), branch)
+    with _branch_locks_guard:
+        return _branch_locks.setdefault(key, threading.Lock())
+
+
 def _move_branch(
     db: str, target: str, new: str, old: str, *, msg: str = ""
 ) -> tuple[bool, str, str]:
@@ -1320,6 +1334,11 @@ def merge_into(
     kept = [t for t in trailers if isinstance(t, str) and t and not _bad_chars(t)]
     if len(kept) != len(trailers):
         log(f"{branch}: dropped a malformed merge trailer")
+    with _branch_lock(db, target):
+        return _merge_into_locked(db, branch, target, kept)
+
+
+def _merge_into_locked(db: str, branch: str, target: str, kept: list[str]) -> tuple[bool, str, str]:
     rp = ref_dir(db)
     commits = []
     for name in (target, branch):
@@ -2619,7 +2638,8 @@ def sync_integration(db: str, k: str, rec: dict) -> tuple[str, list[str]]:
             label_rm(db, rec["epic"], "needs-human")
             log(f"{k}: base conflict resolved")
         return "ok", []
-    old = git("rev-parse", name_ref, cwd=rp).stdout.strip()
+    with _branch_lock(db, name):
+        old = git("rev-parse", name_ref, cwd=rp).stdout.strip()
     path = _change_worktree(db, name)
     try:
         if path.exists():
@@ -2658,7 +2678,8 @@ def sync_integration(db: str, k: str, rec: dict) -> tuple[str, list[str]]:
         new = git("rev-parse", "HEAD", cwd=path).stdout.strip()
         if rec.get("integration_branch") != name or rec.get("done") or not k.startswith(f"{db}:"):
             raise ValueError(f"Integration branch is not movable: {name}")
-        ok, kind, why = _move_branch(db, name, new, old, msg=f"orch: merge {base} into {name}")
+        with _branch_lock(db, name):
+            ok, kind, why = _move_branch(db, name, new, old, msg=f"orch: merge {base} into {name}")
         if ok:
             return "merged", []
         if kind == "env":
