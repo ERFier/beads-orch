@@ -201,7 +201,10 @@ class Estimates:
         except OSError:
             stamp = None
         if not self._loaded or stamp != self._stamp:
-            self._lines = journal.read(self.path)
+            try:
+                self._lines = journal.read(self.path)
+            except Exception:  # noqa: BLE001 - an unreadable journal means no estimate
+                self._lines = []
             self._stamp = stamp
             self._loaded = True
         return estimate(self._lines, work, repo, tool)

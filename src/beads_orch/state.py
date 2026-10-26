@@ -331,6 +331,8 @@ def save_state(s):
         # Per-entry merge for dict sections.
         for section in _DICT_SECTIONS:
             base_sec = _section(base, section)
+            if isinstance(s, dict) and section not in s:
+                s[section] = {}  # adopted disk entries need a real section to land in
             s_sec = _section(s, section)
             disk_sec = _section(disk, section)
             if not isinstance(merged.get(section), dict):

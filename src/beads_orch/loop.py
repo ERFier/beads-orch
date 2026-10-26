@@ -1104,12 +1104,15 @@ def run(once=False, max_tickets=None):
             """Take over the ended jobs: log failures, note stops, restarts and ticket marks."""
             ended = jobs.wait(timeout)
             for job in ended:
+                if isinstance(job.error, KeyboardInterrupt):
+                    if job.kind == "ticket" and job.db and job.tid:
+                        set_status(job.db, job.tid, "open")
+                    raise job.error  # an interrupt raised inside a job is the scheduler's
                 if job.tid in _current_tid:
                     _current_tid.remove(job.tid)
                 err = job.error
                 if err is not None:
-                    if not isinstance(err, KeyboardInterrupt):
-                        log(f"{job.kind} job {job.id} failed: {type(err).__name__}: {err}")
+                    log(f"{job.kind} job {job.id} failed: {type(err).__name__}: {err}")
                 elif job.result == "install-changed":
                     stop_requested[0] = True
                 elif isinstance(job.result, pipeline.Restart):
