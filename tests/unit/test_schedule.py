@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import os
+import sys
 from dataclasses import replace
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -497,3 +499,215 @@ def test_req258_deeply_nested_file_is_a_schedule_error(loop_schedule):
     assert len([line for line in lines if "schedule reload failed" in line]) == 1
     with pytest.raises(schedule.ScheduleError):
         schedule.start()
+
+
+@pytest.mark.parametrize(
+    ("text", "key"),
+    [
+        ('[profiles.p]\ngate_workers = "2; rm -rf ~"\n', "profiles.p.gate_workers"),
+        ("[profiles.p]\ngate_workers = 1e9\n", "profiles.p.gate_workers"),
+        ("[profiles.p]\ngate_workers = true\n", "profiles.p.gate_workers"),
+        ("[profiles.p]\nnice = 1.5\n", "profiles.p.nice"),
+        ('[profiles.p]\nhold = "merges"\n', "profiles.p.hold"),
+        ('[profiles.p]\nhold = ["tickets; x"]\n', "profiles.p.hold"),
+        (
+            '[profiles.p]\n[schedule.windows."../x"]\ndays = ["mon"]\nfrom = "01:00"\n'
+            'to = "02:00"\nprofile = "p"\n',
+            "schedule.windows.../x",
+        ),
+        ('[schedule]\ntimezone = "/etc/localtime"\n', "schedule.timezone"),
+        ('[schedule]\ntimezone = "../../etc/passwd"\n', "schedule.timezone"),
+        ('[schedule]\ntimezone = ""\n', "schedule.timezone"),
+    ],
+    ids=[
+        "workers-shell",
+        "workers-float",
+        "workers-bool",
+        "nice-float",
+        "hold-string",
+        "hold-injection",
+        "window-name-traversal",
+        "timezone-absolute",
+        "timezone-traversal",
+        "timezone-empty",
+    ],
+)
+def test_req256_crafted_values_rejected(tmp_path, text, key):
+    path = tmp_path / "machine.toml"
+    path.write_text(text, encoding="utf-8")
+    with pytest.raises(ScheduleError) as caught:
+        load(path)
+    assert str(caught.value).startswith(f"{path}: {key}:")
+
+
+def _bad_directory(path):
+    path.unlink()
+    path.mkdir()
+
+
+def _bad_fifo(path):
+    path.unlink()
+    os.mkfifo(path)
+
+
+def _bad_unreadable(path):
+    path.write_text(EXAMPLE.replace("nice = 10", "nice = 3"), encoding="utf-8")
+    path.chmod(0)
+
+
+@pytest.mark.parametrize(
+    "breaker",
+    [
+        pytest.param(_bad_directory, id="directory"),
+        pytest.param(
+            _bad_fifo,
+            id="fifo",
+            marks=pytest.mark.skipif(sys.platform == "win32", reason="no FIFOs"),
+        ),
+        pytest.param(
+            _bad_unreadable,
+            id="unreadable",
+            marks=pytest.mark.skipif(
+                sys.platform == "win32" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+                reason="permissions are not enforced",
+            ),
+        ),
+    ],
+)
+def test_req258_reload_survives_bad_paths(loop_schedule, breaker):
+    path, lines = loop_schedule
+    schedule.start()
+    schedule.update(_at(20, 9))
+    breaker(path)
+    schedule.reload_if_changed()
+    assert schedule.update(_at(20, 9)).profile == schedule.current().profile
+    assert schedule.current().profile is not None
+    assert schedule.current().profile.name == "office"
+    failed = [line for line in lines if "schedule reload failed" in line]
+    assert len(failed) == 1 and str(path) in failed[0]
+    schedule.reload_if_changed()
+    assert len([line for line in lines if "schedule reload failed" in line]) == 1
+    if path.is_dir():
+        path.rmdir()
+    else:
+        path.chmod(0o600)
+        path.unlink()
+    path.write_text(EXAMPLE.replace("nice = 10", "nice = 7"), encoding="utf-8")
+    schedule.reload_if_changed()
+    assert schedule.update(_at(20, 9)).nice == 7
+
+
+def test_req258_reload_of_empty_file_is_an_empty_schedule(loop_schedule):
+    path, lines = loop_schedule
+    schedule.start()
+    schedule.update(_at(20, 9))
+    path.write_text("", encoding="utf-8")
+    schedule.reload_if_changed()
+    assert schedule.update(_at(20, 9)) == Active()
+    assert not [line for line in lines if "reload failed" in line]
+    path.write_text(EXAMPLE, encoding="utf-8")
+    schedule.reload_if_changed()
+    assert schedule.update(_at(20, 9)).nice == 10
+
+
+CROSSING = """\
+[schedule]
+timezone = "{zone}"
+default_profile = "off"
+
+[schedule.windows.night]
+days = ["fri", "sat", "sun"]
+from = "22:00"
+to = "06:00"
+profile = "a"
+
+[schedule.windows.day]
+days = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+from = "00:00"
+to = "24:00"
+profile = "b"
+
+[schedule.windows.early]
+days = ["sun"]
+from = "01:30"
+to = "03:30"
+profile = "a"
+
+[schedule.windows.late]
+days = ["sat"]
+from = "02:00"
+to = "02:30"
+profile = "b"
+skip_dates = ["2026-03-29"]
+
+[profiles.a]
+hold = ["merges"]
+nice = 5
+
+[profiles.b]
+gate_workers = 1
+
+[profiles.off]
+"""
+
+
+@pytest.mark.parametrize(
+    ("zone", "change"),
+    [
+        ("Europe/Berlin", date(2026, 3, 29)),
+        ("Europe/Berlin", date(2026, 10, 25)),
+        ("America/New_York", date(2026, 3, 8)),
+        ("America/New_York", date(2026, 11, 1)),
+    ],
+)
+def test_req257_active_never_raises(tmp_path, zone, change):
+    path = tmp_path / "machine.toml"
+    path.write_text(CROSSING.format(zone=zone), encoding="utf-8")
+    settings = load(path)
+    assert settings is not None
+    start = datetime(change.year, change.month, change.day, tzinfo=UTC) - timedelta(days=4)
+    for step in range(8 * 48):
+        assert isinstance(active(settings, start + timedelta(minutes=30 * step)), Active)
+
+
+def test_req255_working_directory_file_is_ignored(tmp_path, monkeypatch):
+    work = tmp_path / "work"
+    (work / "ws").mkdir(parents=True)
+    for folder in (work, work / "ws"):
+        (folder / "machine.toml").write_text(EXAMPLE, encoding="utf-8")
+    home = tmp_path / "home"
+    monkeypatch.chdir(work)
+    monkeypatch.setattr(Path, "home", lambda: home)
+    envs: list[dict[str, str]] = [
+        {},
+        {"ORCH_MACHINE_CONFIG": ""},
+        {"XDG_CONFIG_HOME": ""},
+        {"XDG_CONFIG_HOME": str(tmp_path / "xdg")},
+        {"APPDATA": str(tmp_path / "appdata")},
+    ]
+    for env in envs:
+        for windows in (False, True):
+            if windows and "APPDATA" not in env:
+                continue
+            found = settings_path(env, windows=windows).resolve()
+            assert found.parent.parent != work
+            assert work not in found.parents
+            assert found.name == "machine.toml" and found.parent.name == "orch"
+
+
+def test_req255_current_is_empty_outside_run(loop_schedule):
+    schedule.start()
+    assert schedule.update(_at(20, 9)) != Active()
+    schedule.reset()
+    assert schedule.current() == Active()
+
+
+def test_req258_reload_failed_line_is_printable(loop_schedule):
+    path, lines = loop_schedule
+    schedule.start()
+    path.write_text('[schedule]\n"a\\u001b[2Jb" = 1\n', encoding="utf-8")
+    schedule.reload_if_changed()
+    failed = [line for line in lines if "schedule reload failed" in line]
+    assert len(failed) == 1
+    assert "\x1b" not in failed[0] and failed[0].isprintable()
+    assert "schedule.a?[2Jb" in failed[0]
