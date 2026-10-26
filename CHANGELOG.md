@@ -6,6 +6,13 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.31.0] - 2026-10-26
+
+### Added
+
+- An optional machine-local `machine.toml` schedules office and off hours; its profiles hold tickets, merges or pipeline steps, limit gate workers through `ORCH_GATE_WORKERS` and lower the priority of agents and gates; `orch status` and `orch doctor` show the active window.
+
+
 ## [0.30.0] - 2026-10-26
 
 ### Changed
