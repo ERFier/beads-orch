@@ -9,10 +9,12 @@ import sys
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import date, datetime, tzinfo
+from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from pathlib import Path
 from typing import cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from . import flow
 
 KINDS = ("tickets", "merges", "pipeline")
 NAME_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,39}")
@@ -53,6 +55,144 @@ class Settings:
     default_profile: str | None
     windows: tuple[Window, ...]
     profiles: Mapping[str, Profile]
+
+
+@dataclass(frozen=True)
+class Active:
+    window: str | None = None
+    profile: Profile | None = None
+    hold: frozenset[str] = frozenset()
+    gate_workers: int | None = None
+    nice: int | None = None
+    until: datetime | None = None
+    next_window: str | None = None
+
+
+def _selection(settings: Settings, instant: datetime) -> tuple[str | None, Profile | None]:
+    local = instant.astimezone(settings.tz)
+    minute = local.hour * 60 + local.minute
+    for window in settings.windows:
+        start_day = local.date()
+        if window.end < window.start:
+            if minute < window.end:
+                start_day -= timedelta(days=1)
+            elif minute < window.start:
+                continue
+        elif not window.start <= minute < window.end:
+            continue
+        if start_day.weekday() in window.days and start_day not in window.skip_dates:
+            return window.name, settings.profiles[window.profile]
+    return None, settings.profiles.get(settings.default_profile or "")
+
+
+def _edges(edge: datetime) -> set[datetime]:
+    """Include both folds and any intervening clock jump at a wall-clock edge."""
+    candidates = {edge.replace(fold=fold).astimezone(UTC) for fold in (0, 1)}
+    if len(candidates) == 2:
+        low, high = sorted(candidates)
+        offset = low.astimezone(edge.tzinfo).utcoffset()
+        # A jump can itself enter or leave a window whose edge is skipped or
+        # repeated. Find that instant as well as the two edge occurrences.
+        while high - low > timedelta(seconds=1):
+            middle = low + timedelta(seconds=int((high - low).total_seconds()) // 2)
+            if middle.astimezone(edge.tzinfo).utcoffset() == offset:
+                low = middle
+            else:
+                high = middle
+        candidates.add(high)
+    return candidates
+
+
+def active(settings: Settings | None, now: datetime) -> Active:
+    """Select the current window and its next change, without I/O or a clock read."""
+    if settings is None or now.tzinfo is None:
+        return Active()
+    try:
+        local = now.astimezone(settings.tz)
+        instant = now.astimezone(UTC)
+        window, profile = _selection(settings, local)
+        limit = (local + timedelta(days=8)).astimezone(UTC)
+        edges: set[datetime] = set()
+        # Include yesterday's overnight window and the last day's start edges.
+        for offset in range(-1, 9):
+            day = local.date() + timedelta(days=offset)
+            for item in settings.windows:
+                if day.weekday() not in item.days or day in item.skip_dates:
+                    continue
+                midnight = datetime.combine(day, time(), settings.tz)
+                end = item.end + (1440 if item.end < item.start else 0)
+                for minute in (item.start, end):
+                    edge = midnight + timedelta(minutes=minute)
+                    # Compare instants in UTC, including both occurrences of a
+                    # repeated wall-clock edge on an autumn DST change day.
+                    for candidate in _edges(edge):
+                        if instant < candidate <= limit:
+                            edges.add(candidate)
+        until = None
+        next_window = None
+        for edge in sorted(edges):
+            following_window, following_profile = _selection(settings, edge)
+            if (following_window, following_profile) != (window, profile):
+                until = edge.astimezone(settings.tz)
+                next_window = following_window
+                break
+        return Active(
+            window,
+            profile,
+            frozenset(profile.hold) if profile else frozenset(),
+            profile.gate_workers if profile else None,
+            profile.nice if profile else None,
+            until,
+            next_window,
+        )
+    except (ValueError, OverflowError):
+        # Even a datetime at the calendar's limits must not break a loop pass.
+        return Active()
+
+
+def _label(window: str | None, profile: Profile | None, *, details: bool = False) -> str:
+    name = window or "no window"
+    if profile is None:
+        return f"{name} (no profile)"
+    limits = []
+    if details:
+        if profile.hold:
+            limits.append(f"hold {', '.join(profile.hold)}")
+        if profile.gate_workers is not None:
+            limits.append(f"gate_workers {profile.gate_workers}")
+        if profile.nice is not None:
+            limits.append(f"nice {profile.nice}")
+    suffix = f": {'; '.join(limits)}" if limits else ""
+    return f"{name} (profile {profile.name}{suffix})"
+
+
+def describe(
+    settings: Settings | None, act: Active, *, path: Path, error: str | None = None
+) -> list[str]:
+    """Format printable schedule status lines for status and doctor."""
+
+    def clean(text: str) -> str:
+        return flow.one_line("".join(ch if ch.isprintable() else "?" for ch in text), len(text))
+
+    if error is not None:
+        return [f"Schedule: invalid ({clean(error)})"]
+    if settings is None:
+        return [f"Schedule: none ({clean(str(path))} not found)"]
+    next_text = "none within 8 days"
+    if act.until is not None:
+        _, next_profile = _selection(settings, act.until)
+        when = act.until.astimezone(settings.tz).strftime("%a %H:%M")
+        next_text = f"{when} → {_label(act.next_window, next_profile)}"
+    return [
+        f"Schedule ({clean(str(path))}, {clean(settings.tz_name)}):",
+        f"  now: {_label(act.window, act.profile, details=True)}",
+        f"  next: {next_text}",
+    ]
+
+
+def now() -> datetime:
+    """The replaceable clock shared by status and doctor."""
+    return datetime.now(UTC)
 
 
 def settings_path(env: Mapping[str, str] | None = None, *, windows: bool | None = None) -> Path:
