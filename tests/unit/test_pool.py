@@ -407,3 +407,73 @@ def test_req267_load_unavailable(tmp_path, monkeypatch, missing):
         monkeypatch.setattr(os, "getloadavg", unavailable, raising=False)
     monkeypatch.setattr(os, "cpu_count", lambda: None)
     assert pool.read_readings(tmp_path) == pool.Readings(None, None, None, 1)
+
+
+def _hold_job(started, release):
+    def fn(job):
+        started.set()
+        assert release.wait(60)
+        return job.id
+
+    return fn
+
+
+def test_req263_start_refuses_owned_key_and_full_pool():
+    import threading
+
+    p = pool.Pool(max_parallel=lambda: 2)
+    started, release = threading.Event(), threading.Event()
+    a = p.start("ticket", {pool.ticket_key("d", "1")}, _hold_job(started, release), job_id="a")
+    assert a is not None and started.wait(60)
+    fn = _hold_job(threading.Event(), release)
+    # an owned key is refused although a slot is free
+    assert (
+        p.start("merge", {pool.target_key("d", "main"), pool.ticket_key("d", "1")}, fn, job_id="x")
+        is None
+    )
+    assert pool.target_key("d", "main") not in p.owned
+    b = p.start("ticket", {pool.ticket_key("d", "2")}, fn, job_id="b")
+    assert b is not None
+    # no slot is free: a free key is refused
+    assert p.free_slots() == 0
+    assert p.start("ticket", {pool.ticket_key("d", "3")}, fn, job_id="c") is None
+    release.set()
+    ended = {j.id for j in p.wait(60)} | {j.id for j in p.wait(60)}
+    assert ended == {"a", "b"}
+    assert p.owned == set()
+
+
+def test_req264_pipeline_key_blocks_same_repo_only():
+    import threading
+
+    p = pool.Pool(max_parallel=lambda: 3)
+    release = threading.Event()
+    started = threading.Event()
+    assert p.start("pipeline", {pool.pipeline_key("a")}, _hold_job(started, release), job_id="1")
+    assert started.wait(60)
+    fn = _hold_job(threading.Event(), release)
+    assert p.start("pipeline", {pool.pipeline_key("a")}, fn, job_id="2") is None
+    assert p.start("pipeline", {pool.pipeline_key("b")}, fn, job_id="3") is not None
+    release.set()
+    got = []
+    while len(got) < 2:
+        got += p.wait(60)
+    assert p.owned == set()
+
+
+def test_req263_keys_are_freed_after_an_exception_in_fn():
+    p = pool.Pool(max_parallel=lambda: 1)
+    key = {pool.ticket_key("d", "1")}
+
+    def boom(job):
+        raise ValueError("boom")
+
+    job = p.start("ticket", key, boom, job_id="1")
+    assert job is not None
+    (ended,) = p.wait(60)
+    assert isinstance(ended.error, ValueError) and p.failed == [ended]
+    assert not ended.thread.is_alive()
+    assert p.owned == set() and p.free_slots() == 1
+    again = p.start("ticket", key, lambda j: "ok", job_id="2")
+    assert again is not None
+    assert p.wait(60)[0].result == "ok"

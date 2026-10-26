@@ -260,3 +260,55 @@ def test_req264_merges_into_different_targets_at_once(
     assert [e.split()[0] for e in _events(events)[:2]] == ["gate-start", "gate-start"]
     marker.write_text("", encoding="utf-8")
     _finish(p, out)
+
+
+def _hold_profile(ws, settings):
+    settings.write_text(
+        '[schedule]\ndefault_profile = "hold"\n'
+        '[profiles.hold]\nmax_parallel = 2\nhold = ["tickets"]\n',
+        encoding="utf-8",
+    )
+
+
+def _pause_all(ws, settings):
+    ws.orch("pause", "--all")
+
+
+@pytest.mark.parametrize("how", [_pause_all, _hold_profile], ids=["pause-all", "profile-hold"])
+def test_req263_hold_stops_new_starts_not_the_running_job(
+    workspace, tmp_path, monkeypatch, _no_leftovers, how
+):
+    ws = workspace()
+    settings = _settings(tmp_path, monkeypatch, 2)
+    events, go = _wrap_tool(ws, tmp_path)
+    a = _ticket(ws, "A")
+    p = _start_orch_bg(ws, "run", "--once")
+    _no_leftovers.append(p)
+    out = _OutputWatcher(p)
+    _wait(lambda: f"start {a}" in _events(events), p, "A starts", out)
+    how(ws, settings)
+    b = _ticket(ws, "B")
+    _go(go, a, b)
+    _finish(p, out)
+    # A ran to its end; B, ready while the hold applied and a slot was free, never started.
+    assert _events(events) == [f"start {a}", f"end {a}"]
+
+
+def test_req263_wip_limit_does_not_count_running_ticket_jobs(
+    workspace, tmp_path, monkeypatch, _no_leftovers
+):
+    ws = workspace()
+    cfg = ws.sys / "orch.toml"
+    cfg.write_text(
+        cfg.read_text().replace("max_attempts = 2\n", "max_attempts = 2\nwip_limit = 1\n"),
+        encoding="utf-8",
+    )
+    _settings(tmp_path, monkeypatch, 2)
+    events, go = _wrap_tool(ws, tmp_path)
+    a, b = _ticket(ws, "A"), _ticket(ws, "B")
+    p = _start_orch_bg(ws, "run", "--once")
+    _no_leftovers.append(p)
+    out = _OutputWatcher(p)
+    _wait(lambda: {f"start {a}", f"start {b}"} <= set(_events(events)), p, "both start", out)
+    _go(go, a, b)
+    _finish(p, out)
