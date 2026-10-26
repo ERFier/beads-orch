@@ -245,3 +245,10 @@ Baseline (2026-10-26, a745fa9):
 - Threat model: 224 REQ rows; 170 R-* rows.
 - Bytes: file 1,367,239; requirements section 453,631; risk register 155,733.
 - Requirement index: 23 `spec` rows.
+
+After consolidation (2026-10-26, be8b5d2 with the change of task 5.3):
+- `--req-report`: 234 id lines, the same ids as the baseline.
+- Threat model: 99 REQ rows (39 of REQ-1..REQ-120, 60 of REQ-121..REQ-254); 170 R-* rows.
+- Bytes: file 1,218,242; requirements section 304,634; risk register 155,733.
+- Requirement index: 155 lines: 119 `spec`, 24 `merged`, 12 `obsolete` (REQ-1..REQ-120: 59, 18, 4; REQ-121..REQ-254: 60, 6, 8, including the never-assigned ids REQ-192..REQ-195, REQ-232 and REQ-233).
+- Rows kept as functional: 2 (REQ-91, REQ-254).
