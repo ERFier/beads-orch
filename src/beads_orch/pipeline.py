@@ -821,6 +821,8 @@ def _apply_one(db: str, r: dict, e: dict, now: datetime) -> str | None:
             return "the run is past propose"
         if not active:
             _begin(e, db, None, pidx, now)
+        if e["batch"] != r.get("batch"):
+            e["change_ticket"] = None  # the change ticket belongs to its batch
         e["batch"] = r.get("batch")
         if e["batch"]:
             log(f"pipeline {db}: batch {e['batch']} chosen")
@@ -1635,6 +1637,7 @@ def _chosen_batch(ctx: StepContext) -> tuple[str | None, Outcome | None]:
         return None, Outcome("fail", "batch name is not a valid change name")
     if e["batch"] != batch:
         e["batch"] = batch
+        e["change_ticket"] = None  # the change ticket belongs to its batch
         log(f"pipeline {db}: batch {batch} chosen")
     return batch, None
 
@@ -1689,11 +1692,12 @@ def _create_proposal(ctx: StepContext, batch: str) -> Outcome | None:
     text = proposal_text(
         db=db, run=e["run"] or "", batch=batch, fmt=fmt, folder=folder, test_cmd=cmd, doc=doc
     )
+    linkable = [cid for cid in kept if _id_or_none(cid) is not None]
     if e["change_ticket"] is None:
         # Candidate text stays out of the description, which must hold no `Spec:`/`TEST:` line.
         desc = (
             f"The change ticket of batch {batch}: pipeline run {e['run'] or ''}, "
-            f"spec folder {folder}.\nCandidates: {', '.join(kept) or 'none'}."
+            f"spec folder {folder}.\nCandidates: {', '.join(linkable) or 'none'}."
         )
         try:
             e["change_ticket"] = bd_create(
@@ -1708,9 +1712,7 @@ def _create_proposal(ctx: StepContext, batch: str) -> Outcome | None:
         except Exception as ex:  # noqa: BLE001 - becomes a hold, retried after resume
             return Outcome("fail", f"change ticket not created: {type(ex).__name__}")
     change_ticket = e["change_ticket"]
-    for cid in kept:
-        if _id_or_none(cid) is None:
-            continue
+    for cid in linkable:
         try:
             linked = dep_add(db, cid, change_ticket, "related")
         except Exception:  # noqa: BLE001 - a refused link does not fail the step

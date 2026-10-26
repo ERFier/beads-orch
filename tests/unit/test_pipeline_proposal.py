@@ -209,3 +209,28 @@ def test_req243_a_refused_link_is_logged_and_does_not_fail(propose_env, monkeypa
     out = pipeline._propose(env.ctx(env.entry))
     assert out.state == "wait"
     assert "pipeline sys: link x-1 → ct-1 failed" in env.logs
+
+
+@pytest.mark.req("REQ-243")
+def test_req243_option_like_candidate_id_gets_no_link_and_no_description_line(
+    propose_env, monkeypatch
+):
+    env = propose_env
+    env.entry["batch"] = "b-1"
+    monkeypatch.setattr(
+        pipeline, "issue", lambda db, tid: _issue(int(tid[2:]), id="-x" if tid == "x-1" else tid)
+    )
+    pipeline._propose(env.ctx(env.entry))
+    assert env.links == [("x-2", "ct-1", "related")]
+    assert "-x" not in env.created[0][1]
+
+
+@pytest.mark.req("REQ-243")
+def test_req243_rechosen_batch_gets_its_own_change_ticket(propose_env):
+    env = propose_env
+    env.fail_child = 1
+    pipeline._propose(env.ctx(env.entry))
+    assert env.entry["change_ticket"] == "ct-1"
+    env.entry["state"] = "held"
+    assert pipeline._apply_one("sys", {"action": "start", "batch": "b-2"}, env.entry, None) is None
+    assert env.entry["change_ticket"] is None and env.entry["batch"] == "b-2"
