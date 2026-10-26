@@ -249,7 +249,7 @@ def scrub_env(env: dict[str, str], bin_dir: Path) -> dict[str, str]:
 # fmt: off
 # `scrub=` stays on the `def sh(` line: tests/test_req_agent_env.py finds scrub= call sites by text.
 def sh(cmd, cwd, check=True, timeout=None, extra_env=None, group=False, scrub=None,
-       run_id=None, label="", unset=()):
+       run_id=None, label="", unset=(), nice=None):
 # fmt: on
     """Run cmd and capture its output.
 
@@ -258,6 +258,8 @@ def sh(cmd, cwd, check=True, timeout=None, extra_env=None, group=False, scrub=No
     run_id, label: (group=True) end the run's leftover processes after the child ended and
     attach them as `leftovers` to the result or to a raised TimeoutExpired.
     unset: environment keys removed from the child environment after extra_env is applied.
+    nice: (group=True, POSIX) priority of the child's process group, set right after the start
+    (ADR-0045 D7); a failure is logged and the run continues.
     """
     cmd = resolve(cmd)
     env = os.environ.copy()
@@ -290,6 +292,11 @@ def sh(cmd, cwd, check=True, timeout=None, extra_env=None, group=False, scrub=No
         **own_group(),
     }
     p = subprocess.Popen(cmd, **popen_kwargs)
+    if nice and sys.platform != "win32" and hasattr(os, "setpriority"):
+        try:
+            os.setpriority(os.PRIO_PGRP, p.pid, nice)
+        except OSError as e:
+            log(f"priority not lowered for {label or cmd[0]}: {e}")
 
     out_buf: list[str] = []
     err_buf: list[str] = []

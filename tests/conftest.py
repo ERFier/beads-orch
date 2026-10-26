@@ -510,13 +510,16 @@ class Workspace:
 
 
 @pytest.fixture(autouse=True)
-def _scrub_orch_env(monkeypatch):
+def _scrub_orch_env(monkeypatch, tmp_path_factory):
     """Drop inherited ORCH_* variables, so a run under an orch gate or agent changes no result.
 
     ORCH_TEST_* are the suite's own switches (e.g. ORCH_TEST_FAKE_BD) and stay.
     """
     for name in [k for k in os.environ if k.startswith("ORCH_") and not k.startswith("ORCH_TEST_")]:
         monkeypatch.delenv(name)
+    monkeypatch.setenv(
+        "ORCH_MACHINE_CONFIG", str(tmp_path_factory.getbasetemp() / "no-machine.toml")
+    )
 
 
 TEMPLATE_BUILDS: collections.Counter = collections.Counter()

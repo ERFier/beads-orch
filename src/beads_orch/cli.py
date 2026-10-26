@@ -769,6 +769,18 @@ def cmd_status(a):
                 f"  {one_line(provider, 64)}  {one_line(e['cls'], 64)}  until "
                 f"{e['until'].astimezone():%Y-%m-%d %H:%M} (local)  {clean_reason(e['detail'])}"
             )
+    from . import schedule  # lazy: agentcli imports cli and must not load schedule (REQ-255)
+
+    path = schedule.settings_path()
+    try:
+        st = schedule.load(path)
+    except schedule.ScheduleError as e:
+        print("\n".join(schedule.describe(None, schedule.Active(), path=path, error=str(e))))
+    else:
+        act = schedule.active(st, schedule.now()) if st is not None else schedule.Active()
+        print("\n".join(schedule.describe(st, act, path=path)))
+        if "merges" in act.hold:
+            print("  merges held by schedule")
     changes = _changes_lines(s, open_by_db)
     if changes:
         print("Changes:")

@@ -867,6 +867,100 @@ def deploy(ctx):
 
 Not BREAKING for `orch.toml` or result files: one optional table, one new allowed value (`autonomy = 3`, only with a pipeline), one new role of an existing kind, no new result-file field.
 
+## Office hours (machine-local `machine.toml`, ADR-0045)
+
+orch can leave more of the machine to your own work at set times. The schedule belongs to the machine, not to the workspace, so it lives in an optional TOML file outside every repo and never in `orch.toml` (a `[schedule]` table there is not read). orch reads the first file that applies:
+
+1. `$ORCH_MACHINE_CONFIG` when it is set and non-empty;
+2. else on Windows `%APPDATA%\orch\machine.toml`;
+3. else `$XDG_CONFIG_HOME/orch/machine.toml`, or `~/.config/orch/machine.toml` when `XDG_CONFIG_HOME` is unset or empty.
+
+Without the file nothing changes: no window, no profile, no hold, no limit. Every workspace orch runs on the machine shares the file, and a workspace that moves to another host picks up that host's schedule without an edit. A path that exists but is not a readable regular file is an error, like a bad key.
+
+```toml
+[schedule]
+timezone = "Europe/Berlin"     # optional IANA name; default: the system's local zone
+default_profile = "off"        # optional; outside every window
+
+[schedule.windows.office]
+days = ["mon", "tue", "wed", "thu", "fri"]
+from = "08:00"
+to = "18:00"
+profile = "office"             # optional; default: the window's name
+skip_dates = ["2026-12-24"]    # optional; ISO dates on which the window does not start
+
+[profiles.office]
+hold = ["merges", "pipeline"]
+gate_workers = 2
+nice = 10
+
+[profiles.off]                 # empty: no limits
+```
+
+### Windows
+
+- Window and profile names match `[a-z0-9][a-z0-9_-]{0,39}`. A window's `profile` and `default_profile` must name a defined profile.
+- `days` is a non-empty list of `mon` … `sun` without repeats. `from` and `to` are `HH:MM` from `00:00` to `23:59` and must differ; `to` may also be `24:00` (the end of the day).
+- **First match wins.** At an instant, the active window is the first window in file order that contains it; overlapping windows are allowed. Outside every window the profile is `default_profile`, or none without it.
+- **The end is exclusive.** A window covers `[from, to)`: `08:00`–`18:00` is no longer active at 18:00.
+- **Across midnight.** When `to` is earlier than `from`, the window crosses midnight and belongs to the day it starts on: `days = ["fri"]`, `from = "22:00"`, `to = "06:00"` covers Friday 22:00 to Saturday 06:00.
+- **`skip_dates` name start days.** A listed date stops the window from starting that day; a window crossing midnight that started the evening before still runs into that date.
+- **Wall-clock times.** Times are read in the schedule's zone. On a daylight-saving change day a window is an hour shorter or longer; its edges stay at the written local times.
+- **Windows and `tzdata`.** On Windows without the `tzdata` package `ZoneInfo` knows no zone, so any `timezone` key fails with a message naming it. Install `tzdata` yourself, or leave the key out to use the system's local zone.
+
+Unknown keys in `[schedule]`, a window or a profile are rejected, so a typo never silently means "no limit".
+
+### Profiles
+
+A profile has three optional keys; one without keys is valid and means "no limits".
+
+| Key | Value | Effect |
+|---|---|---|
+| `hold` | distinct work kinds from `tickets`, `merges`, `pipeline`; default empty | the loop skips that kind of work while the profile is active |
+| `gate_workers` | an integer ≥ 1 (not a boolean); default unset | gates get `ORCH_GATE_WORKERS=<n>` |
+| `nice` | an integer 0–19 (not a boolean); default unset | agent runs and gates start with that niceness (POSIX) |
+
+The work kinds:
+
+- **`tickets`:** no ticket start and no agent run of the loop, the approval summary included; the same scope as `orch pause --all`.
+- **`merges`:** the merge pass is skipped, approved merges included. Approvals stay stored and are merged at the first pass without the hold; `orch status` shows `merges held by schedule`.
+- **`pipeline`:** no pipeline step starts in any repo. Pipeline entries keep their state; no hold ticket is made.
+
+The gate-debt check, the expedite pruning, the notification of human tasks and `orch` commands outside the loop are never held. Each hold is logged once when it starts (`schedule: holding merges, pipeline`) and once when it ends (`schedule: hold ended`).
+
+`nice` lowers the priority of the whole process group of an agent run or a gate right after it starts, so the processes it forks inherit it; on Linux the I/O priority follows the niceness. If the priority cannot be set, orch logs `priority not lowered for <label>: <error>` and the run continues at normal priority. orch itself and its short `git` and `bd` calls keep their priority. On Windows `nice` has no effect and `orch doctor` warns.
+
+### Gate workers: `ORCH_GATE_WORKERS`
+
+When the active profile sets `gate_workers`, orch adds `ORCH_GATE_WORKERS=<n>` to the environment of every gate it starts: attempt gates, `gate_rerun`, merge gates, release gates and pipeline `command:` steps. orch never rewrites the command text; a repo opts in by reading the variable, for example in `orch.toml`:
+
+```toml
+test_command = 'python -m pytest -q -n "${ORCH_GATE_WORKERS:-auto}"'
+```
+
+Without the key the variable is absent, so the expression gives `auto`. The variable reaches the gate only through its environment: the gate script, the journal's `command`, `last_gate.command` and the reuse fingerprint stay unchanged, so a gate that passed with 12 workers is not repeated with 2. Agents and `orch doctor --gate` probes never get it.
+
+### Switches and reloads
+
+At the start of every loop pass, right after `orch.toml`'s own reload, `orch run` re-reads the file when its modification time or size changed (or it appeared or vanished), picks the active window and applies its profile to every hold, gate and agent start of that pass. Work that already runs finishes with the profile it started with; nothing is stopped or re-niced at a switch. When the window or profile changes, and at the first pass, orch logs one line such as `schedule: office (profile office) until Mon 18:00`.
+
+- **At start:** an invalid file stops `orch run` with `orch run: <file>: <key>: <problem>` and exit 2 before anything is dispatched, like a bad `orch.toml`.
+- **On reload:** an invalid file is logged once per file version (`schedule reload failed: <file>: <key>: <problem>`) and the last valid settings stay. A file removed while orch runs means "no schedule".
+
+`orch status` prints the schedule after the pauses, and the `orch doctor` host check `machine-settings` shows the same text, fails on an invalid file and passes with `no settings file (<path>)` without one. Both only read the file:
+
+```
+Schedule (/home/u/.config/orch/machine.toml, Europe/Berlin):
+  now: office (profile office: hold merges, pipeline; gate_workers 2; nice 10)
+  next: Mon 18:00 → no window (profile off)
+```
+
+Without a file the block is `Schedule: none (<path> not found)`; with an invalid one `Schedule: invalid (<file>: <key>: <problem>)`.
+
+### Migration
+
+Nothing to migrate: no `orch.toml` key, state field, result-file field, event or kind is added. A machine opts in by creating the file. A repo that wants fewer gate workers in a window changes its gate commands to read `ORCH_GATE_WORKERS`, as above. Not BREAKING for `orch.toml` or result files.
+
 ## Secret keys (ADR-0035)
 
 A secret key is an `orch.toml` key that takes either a literal string or a reference table such as `{ secret = "ntfy-url" }` or `{ secret = "ntfy-token", env = "NTFY_TOKEN" }`. The value comes from the environment first, then from the system keyring (service `[secrets] keyring_service`, default `beads-orch`; the optional extra `beads-orch[keyring]`). Today the keys are `[notify] ntfy_url` and `[notify] ntfy_token`.
@@ -1303,7 +1397,7 @@ def trigger_ci(db, ticket, branch): ...
 | `delegated` | `db`, `ticket`, `target`, `epic` | a work package became an epic in a repo |
 | `notify` | `text`, `title` | replaces ntfy when at least one hook is registered |
 
-**Pauses, `orch pause` and `orch unpause`.** `orch pause <provider> [--for DURATION | --until TIME] [--reason TEXT]` records an open-ended or time-limited manual pause for one configured provider. `orch pause --all` records a workspace dispatch pause that prevents new tickets and agent runs from starting; merges continue. The top-level `dispatch_pause` state field stores `by`, `since`, `until` (which may be null) and `reason`. Provider pause entries store class `manual` with `by`, `since`, and `until = null` for an open-ended pause. `orch unpause [<provider>]` removes the pause of one provider; without a provider it removes every provider pause and the dispatch pause. It prints `unpaused <provider>` or `dispatch resumed` (or `nothing paused`). Manual pauses do not end automatically when `until` is null. Two limits apply to quota pauses: the reset time is capped at 8 days, and on Windows without the `tzdata` package `ZoneInfo` fails for every zone, so every quota pause is one hour. That is safe and keeps the package stdlib-only (ADR-0004); install `tzdata` yourself if you want exact reset times there.
+**Pauses, `orch pause` and `orch unpause`.** `orch pause <provider> [--for DURATION | --until TIME] [--reason TEXT]` records an open-ended or time-limited manual pause for one configured provider. `orch pause --all` records a workspace dispatch pause that prevents new tickets and agent runs from starting; merges continue. The top-level `dispatch_pause` state field stores `by`, `since`, `until` (which may be null) and `reason`. Provider pause entries store class `manual` with `by`, `since`, and `until = null` for an open-ended pause. `orch unpause [<provider>]` removes the pause of one provider; without a provider it removes every provider pause and the dispatch pause. It prints `unpaused <provider>` or `dispatch resumed` (or `nothing paused`). Manual pauses do not end automatically when `until` is null. Two limits apply to quota pauses: the reset time is capped at 8 days, and on Windows without the `tzdata` package `ZoneInfo` fails for every zone, so every quota pause is one hour. That is safe and keeps the package stdlib-only (ADR-0004); install `tzdata` yourself if you want exact reset times there. `orch pause --all` and the profile holds of [office hours](#office-hours-machine-local-machinetoml-adr-0045) combine: a kind of work is held when either holds it, so a pause holds tickets in off hours and a profile can hold merges while no pause is set.
 
 Hooks run in the dispatcher process with the operator's rights. An exception in a hook is logged and ignored, so the loop keeps going.
 
