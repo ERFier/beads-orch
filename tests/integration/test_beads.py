@@ -1,7 +1,11 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
+import sys
+import threading
+import time
 from datetime import date
 
 from beads_orch import beads
@@ -166,3 +170,46 @@ def test_flaky_note_stores_hostile_tails_verbatim(workspace, tmp_path, monkeypat
     assert _notes(ws, nid).endswith(f"\n```\n{tail}\n```")
     assert not (tmp_path / "pwned").exists()
     assert not (ws.root / DB / "pwned").exists()
+
+
+WRAPPER = """#!{python}
+import os, sys, time
+log = os.environ["BD_LOG"]
+with open(log, "a") as f:
+    f.write("start " + os.environ["BEADS_DIR"] + "\\n")
+first = not os.path.exists(log + ".first")
+if first:
+    open(log + ".first", "w").close()
+    deadline = time.time() + 5  # a second start shows an overlap; the bound only ends the wait
+    while time.time() < deadline and open(log).read().count("start") < 2:
+        time.sleep(0.02)
+with open(log, "a") as f:
+    f.write("end " + os.environ["BEADS_DIR"] + "\\n")
+"""
+
+
+def _wrapper_events(tmp_path, monkeypatch, dbs):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(parents=True)
+    wrapper = bin_dir / "bd"
+    wrapper.write_text(WRAPPER.format(python=sys.executable))
+    wrapper.chmod(0o755)
+    log = tmp_path / "bd.log"
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("BD_LOG", str(log))
+    threads = [threading.Thread(target=beads.bd, args=(db, "list")) for db in dbs]
+    for t in threads:
+        t.start()
+        while not log.exists():  # the first call is open before the second thread starts
+            time.sleep(0.01)
+    for t in threads:
+        t.join()
+    return [line.split()[0] for line in log.read_text().splitlines()]
+
+
+def test_req270_two_jobs_write_one_database(workspace, tmp_path, monkeypatch):
+    _load(workspace())
+    one_db = _wrapper_events(tmp_path / "same", monkeypatch, [DB, DB])
+    assert one_db == ["start", "end", "start", "end"]
+    two_dbs = _wrapper_events(tmp_path / "other", monkeypatch, [DB, "csaf-pipeline"])
+    assert two_dbs == ["start", "start", "end", "end"]
