@@ -193,9 +193,14 @@ def test_run_gate_passes_shell_to_classify_gate(monkeypatch, tmp_path):
 
 
 def test_no_orch_variable_is_inherited():
-    # The autouse scrub in conftest keeps outer orch variables out of every test.
-    leaked = [k for k in os.environ if k.startswith("ORCH_") and not k.startswith("ORCH_TEST_")]
+    # The autouse scrub in conftest drops outer orch variables and points ORCH_MACHINE_CONFIG
+    # at a file that never exists.
+    own = ("ORCH_TEST_", "ORCH_MACHINE_CONFIG")
+    leaked = [k for k in os.environ if k.startswith("ORCH_") and not k.startswith(own)]
     assert leaked == []
+    machine = os.environ["ORCH_MACHINE_CONFIG"]
+    assert machine.endswith("no-machine.toml")
+    assert not Path(machine).exists()
 
 
 def _tc(monkeypatch, repo):
