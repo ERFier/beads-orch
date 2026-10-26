@@ -114,6 +114,7 @@ def test_req249_replan_after_review_rounds(workspace, monkeypatch):
     before = len(reviews)
     out = ws.orch("run", "--once")
     assert f"{tid}: held by" not in out
+    assert f"{tid} ({DB}): starting" in out  # dispatch resumes once the replan children close
     assert "role:impl-complex" in ws.issues(DB)[tid]["labels"]
     assert len(_children(ws, tid, "review")) >= before
     assert all(x["status"] == "closed" for x in _children(ws, tid, "review").values())
