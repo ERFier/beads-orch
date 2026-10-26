@@ -45,6 +45,15 @@ def problems(model: str, test_sources: dict[str, str], spec_dirs: set[str]) -> l
     return failures
 
 
+def spec_dirs(root: Path) -> set[str]:
+    """Return living and open-change capability names."""
+    living = {path.parent.name for path in (root / "openspec/specs").glob("*/spec.md")}
+    open_changes = {
+        path.parent.name for path in (root / "openspec/changes").glob("*/specs/*/spec.md")
+    }
+    return living | open_changes
+
+
 def test_req_index_resolves_in_this_repo():
     root = Path(__file__).resolve().parents[2]
     model = (root / "docs/security/threat-model.md").read_text(encoding="utf-8")
@@ -52,8 +61,19 @@ def test_req_index_resolves_in_this_repo():
         str(path.relative_to(root)): path.read_text(encoding="utf-8")
         for path in (root / "tests").rglob("*.py")
     }
-    spec_dirs = {path.parent.name for path in (root / "openspec/specs").glob("*/spec.md")}
-    assert problems(model, sources, spec_dirs) == []
+    assert problems(model, sources, spec_dirs(root)) == []
+
+
+def test_spec_dirs_include_open_changes(tmp_path):
+    for relative in (
+        "openspec/specs/a/spec.md",
+        "openspec/changes/c1/specs/b/spec.md",
+        "openspec/changes/archive/old/specs/z/spec.md",
+    ):
+        path = tmp_path / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("", encoding="utf-8")
+    assert spec_dirs(tmp_path) == {"a", "b"}
 
 
 @pytest.mark.parametrize(
