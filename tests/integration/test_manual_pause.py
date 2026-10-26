@@ -318,12 +318,36 @@ def _toolkit_ticket(ws, title, hook):
     )["id"]  # fmt: skip
 
 
-def test_dispatch_pause_holds_starts_but_merges_continue(workspace, tmp_path):
-    ws = workspace()
+def _machine(tmp_path, monkeypatch):
+    """A machine.toml with one window over every day; returns a function to rewrite its hold."""
+    path = tmp_path / "machine.toml"
+
+    def write(kinds, pad=""):
+        path.write_text(
+            '[schedule]\ntimezone = "UTC"\n'
+            '[schedule.windows.all]\ndays = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]\n'
+            'from = "00:00"\nto = "24:00"\n'
+            f"[profiles.all]\nhold = {json.dumps(kinds)}\n{pad}",
+            encoding="utf-8",
+        )
+
+    write([])
+    monkeypatch.setenv("ORCH_MACHINE_CONFIG", str(path))
+    return write
+
+
+def _require_approval(ws):
     toml = ws.sys / "orch.toml"
     head, sep, rest = toml.read_text(encoding="utf-8").partition("[repos.csaf-toolkit]\n")
     rest = re.sub(r"require_approval = .*\n", "require_approval = true\n", rest, count=1)
     toml.write_text(head + sep + rest, encoding="utf-8")
+
+
+@pytest.mark.parametrize("source", ["pause-all", "profile"])
+def test_req259_tickets_held(workspace, tmp_path, monkeypatch, source):
+    ws = workspace()
+    _require_approval(ws)
+    write = _machine(tmp_path, monkeypatch)
     dump = tmp_path / "dump.jsonl"
     hook = tmp_path / "hook.py"
     hook.write_text(RECORD.format(dump=str(dump)), encoding="utf-8")
@@ -331,31 +355,38 @@ def test_dispatch_pause_holds_starts_but_merges_continue(workspace, tmp_path):
     ws.orch("run", "--once")
     assert "ready-to-merge" in ws.issues("csaf-toolkit")[first]["labels"]
     second = _toolkit_ticket(ws, "Waiting", hook)
-    r = _run(ws, "pause", "--all", "--reason", "maintenance")
-    assert r.returncode == 0, r.stderr
-    assert r.stdout.strip() == "dispatch paused until orch unpause"
+    if source == "pause-all":
+        r = _run(ws, "pause", "--all", "--reason", "maintenance")
+        assert r.returncode == 0, r.stderr
+        assert r.stdout.strip() == "dispatch paused until orch unpause"
+    else:
+        write(["tickets"])
     ws.orch("approve", first)
     ran = len(_lines(dump))
     p = _start_orch_bg(ws, "run")
     out = _OutputWatcher(p)
     try:
         out.wait_for(f"{first}: merged into csaf-toolkit/")
-        out.wait_for("dispatch paused by")
+        out.wait_for("dispatch paused by" if source == "pause-all" else "schedule: holding tickets")
         time.sleep(3)  # several passes at poll_s = 1
         issues = ws.issues("csaf-toolkit")
         assert issues[first]["status"] == "closed" and issues[second]["status"] == "open"
         assert len(_lines(dump)) == ran
-        lock = _state(ws).with_name("state.lock")  # the loop's save must not interleave
-        fd = _acquire_lock(lock)
-        try:
-            state = json.loads(_state(ws).read_text(encoding="utf-8"))
-            state.pop("dispatch_pause")  # what `orch unpause` does (task 4.3)
-            tmp = _state(ws).with_suffix(".tmp")
-            tmp.write_text(json.dumps(state), encoding="utf-8")
-            os.replace(tmp, _state(ws))
-        finally:
-            _release_lock(lock, fd)
-        out.wait_for("dispatch resumed")
+        if source == "pause-all":
+            lock = _state(ws).with_name("state.lock")  # the loop's save must not interleave
+            fd = _acquire_lock(lock)
+            try:
+                state = json.loads(_state(ws).read_text(encoding="utf-8"))
+                state.pop("dispatch_pause")  # what `orch unpause` does (task 4.3)
+                tmp = _state(ws).with_suffix(".tmp")
+                tmp.write_text(json.dumps(state), encoding="utf-8")
+                os.replace(tmp, _state(ws))
+            finally:
+                _release_lock(lock, fd)
+            out.wait_for("dispatch resumed")
+        else:
+            write([], "# lifted\n")  # another size: the loop reloads on (mtime, size)
+            out.wait_for("schedule: hold ended")
         deadline = time.monotonic() + PROC_DEADLINE
         while second not in [r["ticket"] for r in _lines(dump)]:
             assert time.monotonic() < deadline, out.text()
@@ -364,8 +395,54 @@ def test_dispatch_pause_holds_starts_but_merges_continue(workspace, tmp_path):
         _send_interrupt(p)
         p.wait(timeout=PROC_DEADLINE)
     text = out.text()
-    assert text.count("dispatch paused by") == 1 and ": maintenance" in text
-    assert text.count("dispatch resumed") == 1
+    if source == "pause-all":
+        assert text.count("dispatch paused by") == 1 and ": maintenance" in text
+        assert text.count("dispatch resumed") == 1
+    else:
+        assert text.count("schedule: holding tickets") == 1
+        assert text.count("schedule: hold ended") == 1
+
+
+def test_req259_merges_held(workspace, tmp_path, monkeypatch):
+    ws = workspace()
+    _require_approval(ws)
+    write = _machine(tmp_path, monkeypatch)
+    dump = tmp_path / "dump.jsonl"
+    hook = tmp_path / "hook.py"
+    hook.write_text(RECORD.format(dump=str(dump)), encoding="utf-8")
+    first = _toolkit_ticket(ws, "Approved", hook)
+    ws.orch("run", "--once")
+    assert "ready-to-merge" in ws.issues("csaf-toolkit")[first]["labels"]
+    ws.orch("approve", first)
+    second = _toolkit_ticket(ws, "Ready", hook)
+    write(["merges"])
+    for _ in range(3):
+        assert f"{first}: merged" not in ws.orch("run", "--once")
+    issues = ws.issues("csaf-toolkit")
+    assert issues[first]["status"] != "closed" and "ready-to-merge" in issues[first]["labels"]
+    assert second in [r["ticket"] for r in _lines(dump)]
+    write([], "# lifted\n")
+    assert f"{first}: merged into csaf-toolkit/" in ws.orch("run", "--once")
+    assert ws.issues("csaf-toolkit")[first]["status"] == "closed"
+
+
+def test_req259_pipeline_held(workspace, tmp_path, monkeypatch):
+    from tests.integration.test_pipeline_cli import REPO, _entry, _put, _setup
+    from tests.integration.test_pipeline_cli import _state as pipe_state
+
+    ws = _setup(workspace, steps=["human:review"])
+    write = _machine(tmp_path, monkeypatch)
+    ws.orch("run", "--once")  # first sight: the pipeline primes its state
+    _put(ws, pipeline=_entry(steps=["human:review"], index=0, state="running", ticket=None))
+    before = json.dumps(pipe_state(ws)["pipeline"], sort_keys=True)
+    write(["pipeline"])
+    for _ in range(3):
+        ws.orch("run", "--once")
+    assert json.dumps(pipe_state(ws)["pipeline"], sort_keys=True) == before
+    assert not [i for i in ws.issues(REPO).values() if "human-task" in i["labels"]]
+    write([], "# lifted\n")
+    ws.orch("run", "--once")
+    assert [i for i in ws.issues(REPO).values() if "human-task" in i["labels"]]
 
 
 def _hold(**kw):

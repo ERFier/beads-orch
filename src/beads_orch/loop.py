@@ -975,13 +975,14 @@ def run(once=False, max_tickets=None):
         while max_tickets is None or done < max_tickets:
             C.reload_if_changed()
             schedule.reload_if_changed()
-            act = schedule.update(datetime.now(UTC))  # noqa: F841 - the holds of 3.2 use it
+            act = schedule.update(datetime.now(UTC))
             s = load_state()
             now = datetime.now(UTC)
             _expire_pauses(s, now)
             dp = dispatch_pause(s, now)
-            held = dp is not None and dp["active"]
-            _log_dispatch_hold(dp if held else None)
+            paused = dp is not None and dp["active"]
+            _log_dispatch_hold(dp if paused else None)
+            held = paused or "tickets" in act.hold
             active = {p: e for p, e in pause_entries(s, now).items() if e["active"]}
             paused_until = {p: _until_text(e["until"]) for p, e in active.items()}
             sync_work_packages(s)
@@ -990,7 +991,8 @@ def run(once=False, max_tickets=None):
             open_by_db: dict[str, list[dict]] = {}
             _prune_expedited(s, open_by_db)
             save_state(s)
-            _merge_pending_ready(s)
+            if "merges" not in act.hold:
+                _merge_pending_ready(s)
             _gate_debt(s)
             save_state(s)
             _summarize_waiting(
@@ -1001,13 +1003,15 @@ def run(once=False, max_tickets=None):
             )
             if not stop_requested[0]:
                 _rank_triggers(s, now)
-                restart = pipeline.tick(
-                    s,
-                    now,
-                    started_at=started_at,
-                    halt=lambda: stop_requested.__setitem__(0, True),
-                    stopping=lambda: stop_requested[0],
-                )
+                restart = None
+                if "pipeline" not in act.hold:
+                    restart = pipeline.tick(
+                        s,
+                        now,
+                        started_at=started_at,
+                        halt=lambda: stop_requested.__setitem__(0, True),
+                        stopping=lambda: stop_requested[0],
+                    )
                 if restart is not None:
                     release = _exec_restart(s, restart, release, lambda: stop_requested[0])
             ready_by_db = read_ready()
