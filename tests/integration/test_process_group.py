@@ -156,3 +156,94 @@ def test_req273_registry_is_empty_after_every_exit(tmp_path):
     finally:
         util._reap = orig
     assert util._groups == {}
+
+
+def _fake_proc(root, pid, pgrp, rss_pages, *, statm=True, stat=None):
+    d = root / str(pid)
+    d.mkdir()
+    (d / "stat").write_text(stat if stat is not None else f"{pid} (x y) S 1 {pgrp} {pgrp} 0\n")
+    if statm:
+        (d / "statm").write_text(f"100 {rss_pages} 5 0 0 0 0\n")
+
+
+def test_req273_sampler_skips_unreadable_vanished_and_garbage(tmp_path):
+    page = os.sysconf("SC_PAGE_SIZE")
+    root = tmp_path / "proc"
+    root.mkdir()
+    _fake_proc(root, 10, 10, 3)
+    _fake_proc(root, 11, 10, 4)
+    _fake_proc(root, 12, 10, 100, statm=False)  # unreadable statm
+    _fake_proc(root, 13, 10, 100, stat="garbage")  # garbage stat line
+    (root / "14").mkdir()  # vanished: no stat file
+    (root / "self").mkdir()  # not a pid
+    _fake_proc(root, 15, 99, 100)  # another group
+    assert util.group_rss(10, root) == 7 * page
+    assert util.group_rss(10, tmp_path / "missing") is None
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups")
+def test_req273_pd2_child_leaving_the_group_is_not_counted(tmp_path):
+    ready, marker = tmp_path / "ready", tmp_path / "go"
+    child = (
+        "import os, time\n"
+        "os.setsid()\n"
+        "b = bytearray(150 * 1024 * 1024)\n"
+        "for i in range(0, len(b), 4096): b[i] = 1\n"
+        f"open({str(ready)!r}, 'w').close()\n"
+        f"while not os.path.exists({str(marker)!r}): time.sleep(0.05)\n"
+    )
+    parent = (
+        "import subprocess, sys, os, time\n"
+        f"subprocess.Popen([sys.executable, '-c', {child!r}])\n"
+        f"while not os.path.exists({str(ready)!r}): time.sleep(0.05)\n"
+        "time.sleep(0.3)\n"
+    )
+
+    def release():
+        while not ready.exists():
+            time.sleep(0.05)
+        for run in list(util._groups.values()):
+            run.sample()
+        marker.touch()
+
+    import threading
+
+    t = threading.Thread(target=release, daemon=True)
+    t.start()
+    r = sh([sys.executable, "-c", parent], cwd=str(tmp_path), group=True)
+    t.join(timeout=5)
+    marker.touch()
+    assert r.peak_rss_mb is not None  # type: ignore[attr-defined]
+    assert r.peak_rss_mb < 100  # type: ignore[attr-defined]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups")
+def test_req273_pd6_kill_registered_only_touches_live_entries(tmp_path):
+    assert util.kill_registered() == 0
+    r = sh([sys.executable, "-c", "pass"], cwd=str(tmp_path), group=True)
+    assert r.returncode == 0
+    assert util.kill_registered() == 0  # reaped entry is gone: nothing killed
+
+    started = tmp_path / "started"
+    out: dict = {}
+
+    def run():
+        out["r"] = sh(
+            [sys.executable, "-c",
+             f"import time; open({str(started)!r}, 'w').close(); time.sleep(60)"],
+            cwd=str(tmp_path), group=True, check=False)  # fmt: skip
+
+    import threading
+
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    deadline = time.monotonic() + 30
+    while not started.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert util.kill_registered() == 1
+    t.join(timeout=30)
+    assert not t.is_alive()
+    assert out["r"].returncode != 0
+    assert out["r"].cpu_s is None
+    assert util._groups == {}
+    assert util.kill_registered() == 0
