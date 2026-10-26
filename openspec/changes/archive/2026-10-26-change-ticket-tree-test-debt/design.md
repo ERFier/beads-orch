@@ -71,4 +71,50 @@ The change touches only tests and docs. No code under `src/beads_orch` changes. 
 
 ## Measurements
 
-(filled in by the integration task: the REQ report and e2e count before and after, and the scenario-to-test map of `ticket-tree`)
+### Before (task 2.1)
+
+- REQ report:
+  ```text
+  REQ-245 8
+  REQ-248 6
+  REQ-250 2
+  ```
+- REQ ids listed (234): REQ-4, REQ-10, REQ-11, REQ-12, REQ-13, REQ-14, REQ-15, REQ-16, REQ-17, REQ-18, REQ-19, REQ-20, REQ-21, REQ-22, REQ-24, REQ-25, REQ-26, REQ-27, REQ-28, REQ-29, REQ-30, REQ-31, REQ-32, REQ-33, REQ-34, REQ-35, REQ-36, REQ-37, REQ-38, REQ-39, REQ-40, REQ-41, REQ-42, REQ-43, REQ-44, REQ-45, REQ-46, REQ-47, REQ-48, REQ-49, REQ-50, REQ-51, REQ-52, REQ-53, REQ-55, REQ-56, REQ-57, REQ-58, REQ-59, REQ-60, REQ-61, REQ-62, REQ-64, REQ-65, REQ-66, REQ-67, REQ-68, REQ-69, REQ-70, REQ-71, REQ-72, REQ-73, REQ-74, REQ-75, REQ-76, REQ-77, REQ-78, REQ-79, REQ-80, REQ-81, REQ-82, REQ-83, REQ-85, REQ-86, REQ-87, REQ-88, REQ-89, REQ-90, REQ-91, REQ-93, REQ-94, REQ-95, REQ-96, REQ-97, REQ-98, REQ-99, REQ-100, REQ-101, REQ-102, REQ-103, REQ-104, REQ-105, REQ-106, REQ-107, REQ-108, REQ-109, REQ-110, REQ-111, REQ-112, REQ-113, REQ-114, REQ-115, REQ-116, REQ-117, REQ-118, REQ-119, REQ-120, REQ-121, REQ-122, REQ-123, REQ-124, REQ-125, REQ-126, REQ-127, REQ-128, REQ-129, REQ-130, REQ-131, REQ-132, REQ-133, REQ-134, REQ-135, REQ-136, REQ-137, REQ-138, REQ-139, REQ-140, REQ-141, REQ-142, REQ-143, REQ-144, REQ-145, REQ-146, REQ-147, REQ-148, REQ-149, REQ-150, REQ-151, REQ-152, REQ-153, REQ-154, REQ-155, REQ-156, REQ-157, REQ-158, REQ-159, REQ-160, REQ-161, REQ-162, REQ-163, REQ-164, REQ-165, REQ-166, REQ-167, REQ-168, REQ-169, REQ-170, REQ-171, REQ-172, REQ-173, REQ-174, REQ-175, REQ-176, REQ-177, REQ-178, REQ-179, REQ-180, REQ-181, REQ-182, REQ-183, REQ-184, REQ-185, REQ-186, REQ-187, REQ-188, REQ-189, REQ-190, REQ-191, REQ-196, REQ-197, REQ-198, REQ-199, REQ-200, REQ-201, REQ-202, REQ-203, REQ-204, REQ-205, REQ-206, REQ-207, REQ-208, REQ-209, REQ-210, REQ-211, REQ-212, REQ-213, REQ-214, REQ-215, REQ-216, REQ-217, REQ-218, REQ-219, REQ-220, REQ-221, REQ-222, REQ-223, REQ-224, REQ-225, REQ-226, REQ-227, REQ-228, REQ-229, REQ-230, REQ-234, REQ-235, REQ-236, REQ-237, REQ-238, REQ-239, REQ-240, REQ-241, REQ-242, REQ-243, REQ-244, REQ-245, REQ-246, REQ-247, REQ-248, REQ-249, REQ-250, REQ-251, REQ-252, REQ-253, REQ-254.
+- E2E tests collected: 845.
+- `tests/e2e/test_req_plan_coverage.py::test_req245_planner_creates_its_own_epic` — collected.
+- `tests/e2e/test_req_plan_coverage.py::test_req245_outside_tickets_closed_next_attempt` — collected.
+- `tests/e2e/test_req_plan_coverage.py::test_req245_c_finding_lists_twenty_ids_and_a_count` — collected.
+- `tests/e2e/test_req_plan_coverage.py::test_req245_max_attempts_with_outside_tickets_is_needs_human` — collected.
+- `tests/e2e/test_req_plan_coverage.py::test_req245_e_req250_a_record_without_change_ticket` — collected.
+
+### After (task 6.1)
+
+- REQ report:
+  ```text
+  REQ-245 7
+  REQ-248 5
+  REQ-250 2
+  ```
+- All 234 REQ ids listed before are still listed; none lost its last test.
+- E2E tests collected: 842 (three fewer than the 845-test baseline). The three removed ids are `test_req245_planner_creates_its_own_epic`, `test_req245_c_finding_lists_twenty_ids_and_a_count`, and `test_req245_max_attempts_with_outside_tickets_is_needs_human`; the two kept ids, `test_req245_outside_tickets_closed_next_attempt` and `test_req245_e_req250_a_record_without_change_ticket`, are still collected. The “two fewer” wording in Decision 5, tasks.md 6.1 and the ticket is an arithmetic slip; the spec scenario’s two of five kept means three fewer, which is what was checked.
+- Ticket-tree scenarios map to these existing test node ids:
+
+  | Scenario | Test node id |
+  | --- | --- |
+  | Batch with two candidates | `tests/unit/test_pipeline_proposal.py::test_req243_change_ticket_shape_and_refused_link` |
+  | Proposal create fails once | `tests/unit/test_pipeline_proposal.py::test_req243_proposal_create_fails_once` |
+  | Change ticket create fails | `tests/unit/test_pipeline_proposal.py::test_req243_change_ticket_create_fails` |
+  | Pipeline plan | `tests/unit/test_specs_plan.py::test_req244_pipeline_plan_uses_open_given_ticket` |
+  | Plan by hand | `tests/unit/test_specs_plan.py::test_req244_plan_by_hand_creates_change_ticket` |
+  | Unchanged folder | `tests/unit/test_specs_plan.py::test_req244_unchanged_folder_creates_nothing` |
+  | Free-text plan | `tests/unit/test_specs_plan.py::test_req244_d_free_text_plan_creates_no_change_ticket` |
+  | Planner creates its own epic | `tests/e2e/test_req_plan_coverage.py::test_req245_outside_tickets_closed_next_attempt` |
+  | Outside tickets closed on the next attempt | `tests/e2e/test_req_plan_coverage.py::test_req245_outside_tickets_closed_next_attempt` |
+  | Change ticket listed as created | `tests/unit/test_specs.py::test_req245_outside_tree` |
+  | Two review rounds | `tests/integration/test_ticket_tree.py::test_req249_replan_after_review_rounds` |
+  | Review of a top-level ticket | `tests/integration/test_ticket_tree.py::test_req246_review_of_top_level_ticket` |
+  | Defect found by the tester | `tests/integration/test_ticket_tree.py::test_req246_defect_fix_below_tester_ticket` |
+  | Review below a refused parent | `tests/integration/test_ticket_tree.py::test_req247_review_below_refused_parent` |
+  | Review of a labelled work ticket | `tests/integration/test_ticket_tree.py::test_req248_planted_hold_labels_are_not_passed` |
+  | Replan after review rounds | `tests/integration/test_ticket_tree.py::test_req249_replan_after_review_rounds` |
+  | Record from an earlier version | `tests/unit/test_specs_plan.py::test_req250_record_from_earlier_version` |

@@ -21,11 +21,6 @@ def _children(ws, tid, label):
     }
 
 
-def _create_argv(log):
-    rows = [json.loads(x)["argv"] for x in log.read_text(encoding="utf-8").splitlines()]
-    return [a for a in rows if a[0] == "create" and "-l" in a and "review" in a[a.index("-l") + 1]]
-
-
 def test_req246_review_of_top_level_ticket(workspace):
     ws = workspace()
     tid = _ticket(ws, "Add thing", "role:impl-simple")
@@ -51,18 +46,6 @@ def test_req246_defect_fix_below_tester_ticket(workspace, tmp_path, monkeypatch)
     ws.bd(DB, "close", fix)
     again = ws.orch("run", "--once")
     assert f"{tid}: defects reported → {tid}.2" in again
-
-
-def test_req248_review_of_labelled_work_ticket(workspace, tmp_path, monkeypatch):
-    log = tmp_path / "bd.log"
-    monkeypatch.setenv("FAKE_BD_LOG", str(log))
-    ws = workspace()
-    _ticket(ws, "Add thing", "role:impl-simple,branch:docs,security-sensitive,change:tree")
-    ws.orch("run", "--once")
-    (argv,) = _create_argv(log)
-    assert "--no-inherit-labels" in argv
-    labels = argv[argv.index("-l") + 1].split(",")
-    assert labels == ["role:security-review", "review", "change:tree"]
 
 
 def test_req247_review_below_refused_parent(workspace, monkeypatch):
@@ -159,6 +142,7 @@ def test_req248_invalid_change_label_is_not_copied(workspace, tmp_path, monkeypa
 
 @pytest.mark.parametrize("planted", ["needs-human", "ready-to-merge"])
 def test_req248_planted_hold_labels_are_not_passed(workspace, tmp_path, monkeypatch, planted):
+    # This also covers the ticket-tree scenario "Review of a labelled work ticket".
     log = tmp_path / "bd.log"
     monkeypatch.setenv("FAKE_BD_LOG", str(log))
     hook = tmp_path / "plant.py"
