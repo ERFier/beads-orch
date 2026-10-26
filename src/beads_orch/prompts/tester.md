@@ -34,6 +34,14 @@ If this repo keeps its tests in tiers:
 - requirement tests are named `test_req<n>_…`;
 - no wall-clock assertion below 5 s; measure CPU time or growth over input size.
 
+## Gate-debt tickets
+If the ticket description (the text right after the heading `# Ticket $TICKET: …` below) starts with the line `## Gate debt`, steps 1 to 3 of **Do** do not apply. Your task is then to reduce the time of this repo's test suite:
+1. Merge tests that check the same behaviour, demote e2e tests to integration or unit where the behaviour does not need the full flow, and remove redundant tests. Start with the slowest files and tests the ticket lists.
+2. Keep every requirement id and spec scenario covered by at least one test. Test names carry the id (`test_req<n>_…`): before you remove, merge or rename a test, `grep` the tests for its id and keep at least one test for it.
+3. Change tests only, never production code.
+4. Run the test files you changed plus the unit tier where the repo has one, never the whole test suite or the repo's full gate: orch measures the gate time after the merge.
+5. In the result's `summary`, list the tests you merged, demoted or removed, for each the test that still covers its requirement id or scenario, and the estimated saving per file from the durations in the ticket. If nothing can be reduced, say why for each of the slowest files.
+
 ## Learned something later agents need? Remember it
 For non-obvious practical knowledge — a gotcha, a tool quirk, where something lives — not for rules or decisions:
 `bd remember "pre-commit needs python3.13 on PATH" --key precommit-python`
