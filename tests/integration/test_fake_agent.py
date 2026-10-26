@@ -6,12 +6,15 @@ import json
 import os
 import subprocess
 import sys
-import tempfile
 import uuid
 from pathlib import Path
 
 FAKE = str(Path(__file__).parents[1] / "fakes" / "agent")
-STORE = Path(tempfile.gettempdir()) / "orch-fake-sessions"
+
+
+def store() -> Path:
+    """The fake agent's session store: the suite's own (conftest `_fake_session_store`)."""
+    return Path(os.environ["ORCH_TEST_FAKE_SESSIONS"])
 
 
 def run(*args: str) -> subprocess.CompletedProcess[str]:
@@ -30,9 +33,9 @@ def test_session_id_stores_prompt():
     try:
         r = run("-p", "mystery role\nmore", "--session-id", s)
         assert r.returncode == 1 and "UNHANDLED: mystery role" in r.stdout
-        assert (STORE / s).read_text(encoding="utf-8") == "mystery role\nmore"
+        assert (store() / s).read_text(encoding="utf-8") == "mystery role\nmore"
     finally:
-        (STORE / s).unlink(missing_ok=True)
+        (store() / s).unlink(missing_ok=True)
 
 
 def test_resume_reloads_stored_prompt():
@@ -42,7 +45,18 @@ def test_resume_reloads_stored_prompt():
         r = run("-p", "continue", "--resume", s)
         assert "UNHANDLED: mystery role" in r.stdout
     finally:
-        (STORE / s).unlink(missing_ok=True)
+        (store() / s).unlink(missing_ok=True)
+
+
+def test_req254_store_follows_the_suite_variable_not_the_temp_dir(tmp_path, monkeypatch):
+    own, system = tmp_path / "own", tmp_path / "system"
+    system.mkdir()
+    monkeypatch.setenv("ORCH_TEST_FAKE_SESSIONS", str(own))
+    monkeypatch.setenv("TMPDIR", str(system))
+    s = sid()
+    run("-p", "mystery role\nmore", "--session-id", s)
+    assert (own / s).read_text(encoding="utf-8") == "mystery role\nmore"
+    assert list(system.iterdir()) == []
 
 
 def test_resume_unknown_session():
@@ -56,8 +70,8 @@ def test_no_flags_writes_nothing():
     s = sid()
     r = run("-p", "mystery role")
     assert r.returncode == 1
-    assert not (STORE / s).exists()
-    assert not any(STORE.glob("*")) or all(p.name != s for p in STORE.iterdir())
+    assert not (store() / s).exists()
+    assert not any(store().glob("*")) or all(p.name != s for p in store().iterdir())
 
 
 ANSWERER = "You answer a question for the team.\nFAKE_RESULT_DIRECT\n"
@@ -109,7 +123,7 @@ def test_direct_resume_repair_message_wins_over_stored_prompt(tmp_path):
         assert new.exists() and not stored.exists()
         assert not calls.exists()
     finally:
-        (STORE / s).unlink(missing_ok=True)
+        (store() / s).unlink(missing_ok=True)
 
 
 def test_direct_previous_run_section(tmp_path):
