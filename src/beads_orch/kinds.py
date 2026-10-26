@@ -21,6 +21,7 @@ from .beads import (
     blocks_ids,
     change_value_ok,
     comment_add,
+    create_child,
     dep_add,
     depends_transitively,
     issue,
@@ -415,19 +416,21 @@ def process_work(db, i, role, rc, s):
     res = res or {}
     if res.get("status") == "defect":  # the tester found a bug in production code
         commit_all(path, commit_subject(db, path, i, st), commit_body(tid, res, meta["tool"]))
-        fix = bd_create(
+        fix, below = create_child(
             db,
             f"Fix defect found by {tid}"[:72],
             "The tester found defects. Make the new tests pass without weakening them."
             "\n\n"
             + "\n".join(f"- {d}" for d in res.get("defects", []))
             + f"\n\nTests are on branch {branch}.",
-            ["role:impl-complex"],
+            ["role:impl-complex", *_change_labels(i)],
             i.get("priority", 2),
-            root_of(tid),
+            tid,
             "bug",
+            root_of(tid),
         )
-        dep_add(db, tid, fix)
+        if not below:
+            dep_add(db, tid, fix)
         st["had_defect"] = True
         set_status(db, tid, "open")
         log(f"{tid}: defects reported → {fix}")
@@ -529,13 +532,15 @@ def process_work(db, i, role, rc, s):
     if review_role and "security-sensitive" in labels(i):
         review_role = C.general.get("security_review_role", "security-review")
     if review_role:
-        rid = bd_create(
+        rid, _ = create_child(
             db,
             f"Review {i.get('title', '')}"[:72],
             f"Review of {tid} on branch {branch}.\n\nImplementer ({role}): "
             f"{res.get('summary', '-')}",
-            [f"role:{review_role}", "review"],
+            [f"role:{review_role}", "review", *_change_labels(i)],
             i.get("priority", 2),
+            tid,
+            "task",
             root_of(tid),
         )
         s["reviews"][key(db, rid)] = tid
@@ -545,6 +550,11 @@ def process_work(db, i, role, rc, s):
         log(f"{tid}: done, review {rid} ({review_role})")
     else:
         merge_or_hold(db, i, s)
+
+
+def _change_labels(i) -> list[str]:
+    v = label_value(i, "change:")
+    return [f"change:{v}"] if v is not None and change_value_ok(v) else []
 
 
 def _plan_mitigations(db, i, res):
@@ -1142,6 +1152,15 @@ def _spec_gap(db, i, role, rc, s, res, gap, created):
             "These Spec tasks: lines are invalid (a line holds task ids of tasks.md separated by "
             f"commas, or none (reason); an epic gets no line): {lines}."
         )
+    if gap.outside:
+        ids = ", ".join(gap.outside[:20])
+        if len(gap.outside) > 20:
+            ids += f", … and {len(gap.outside) - 20} more"
+        change = gap.change
+        parts.append(
+            f"These tickets are not below the change ticket {change}: {ids}. Create every "
+            f"ticket with --parent {change}, and close the ones outside with bd close."
+        )
     parts.append(
         f"Tickets you already created (do not create them again): {', '.join(created) or 'none'}. "
         "Report all task IDs again in the result, including those covered before."
@@ -1155,10 +1174,17 @@ def _spec_gap(db, i, role, rc, s, res, gap, created):
             f"{tid}: plan has invalid Spec tasks lines on {', '.join(b[0] for b in gap.bad)} "
             f"(attempt {st['attempts']})"
         )
+    if gap.outside:
+        log(
+            f"{tid}: plan keeps tickets outside the change ticket {gap.change}: "
+            f"{', '.join(gap.outside[:20])} (attempt {st['attempts']})"
+        )
     why = (
         f"plan keeps missing spec tasks {what}"
         if gap.missing
         else f"plan keeps invalid Spec tasks lines on {', '.join(b[0] for b in gap.bad)}"
+        if gap.bad
+        else f"plan keeps tickets outside the change ticket {gap.change}"
     )
     if st["attempts"] >= C.general.get("max_attempts", 2):
         set_status(db, tid, "open")
