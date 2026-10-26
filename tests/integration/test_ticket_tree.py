@@ -97,10 +97,16 @@ def test_req247_fallback_fix_keeps_blocks_dependency(workspace, tmp_path, monkey
     assert blocks == [["dep", "add", tid, fix]]
 
 
-def test_req249_replan_after_review_rounds(workspace, monkeypatch):
+def test_req249_replan_after_review_rounds(workspace, tmp_path, monkeypatch):
     monkeypatch.setenv("FAKE_REPLAN_SPLIT", "1")
+    starts = tmp_path / "starts.log"
+    hook = tmp_path / "count.py"  # the only undotted ticket is the parent
+    hook.write_text(
+        f"if '.' not in tid:\n    open({str(starts)!r}, 'a').write('x')\n", encoding="utf-8"
+    )
     ws = workspace()
-    tid = _ticket(ws, "Add thing", "role:impl-complex", BODY + "REVIEW: changes_requested")
+    body = BODY + f"REVIEW: changes_requested\nFAKE_HOOK: {hook}\n"
+    tid = _ticket(ws, "Add thing", "role:impl-complex", body)
     ws.orch("run", "--max", "7")
     issues = ws.issues(DB)
     reviews = _children(ws, tid, "review")
@@ -112,7 +118,9 @@ def test_req249_replan_after_review_rounds(workspace, monkeypatch):
     for sub in subs:
         ws.bd(DB, "close", sub)
     before = len(reviews)
+    runs = len(starts.read_text(encoding="utf-8"))
     out = ws.orch("run", "--once")
+    assert len(starts.read_text(encoding="utf-8")) > runs  # the parent's agent ran again
     assert f"{tid}: held by" not in out
     assert f"{tid} ({DB}): starting" in out  # dispatch resumes once the replan children close
     assert "role:impl-complex" in ws.issues(DB)[tid]["labels"]
