@@ -162,8 +162,9 @@ def changed_since(ref: Ref, rec) -> str:
     ).stdout
 
 
-def delta(ref: Ref, rec, root: Path | None = None):
-    now = tasks_of(snapshot_dir(ref, root))
+def delta(ref: Ref, rec, root: Path | None = None, now: dict[str, str] | None = None):
+    if now is None:
+        now = tasks_of(snapshot_dir(ref, root))
     before = rec.get("tasks", {})
     added = [t for t in now if t not in before]
     removed = [t for t in before if t not in now]
@@ -174,7 +175,7 @@ def delta(ref: Ref, rec, root: Path | None = None):
 def _delta_section(ref: Ref, rec, root: Path | None = None) -> str:
     added, changed, removed = delta(ref, rec, root)
     rows = []
-    for tid, tasks in sorted(recorded_tasks(rec, known_ids(ref, rec)).items()):
+    for tid, tasks in sorted(recorded_tasks(rec, known_ids(ref, rec, root)).items()):
         i = issue(ref.repo, tid)
         rows.append(
             f"- {tid} [{i.get('status', '?')}] {i.get('title', '')} — tasks: "
@@ -238,11 +239,27 @@ def outside_tree(acc: dict[str, dict], change_ticket: str) -> list[str]:
     return sorted(t for t in acc if t != change_ticket and not t.startswith(change_ticket + "."))
 
 
-def coverage(ref: Ref, db: str, res: dict, s: dict, acc: dict[str, dict]) -> Gap:
-    """The gaps of a plan, derived from the `Spec tasks:` lines of its accepted, worked tickets."""
+def folder_view(ref: Ref, root: Path | None = None) -> tuple[str | None, dict[str, str]]:
+    """Format and tasks of the folder in the snapshot slot at `root`; read while it is leased."""
+    folder = snapshot_dir(ref, root)
+    return format_of_folder(folder), tasks_of(folder)
+
+
+def coverage(
+    ref: Ref,
+    db: str,
+    res: dict,
+    s: dict,
+    acc: dict[str, dict],
+    view: tuple[str | None, dict[str, str]] | None = None,
+) -> Gap:
+    """The gaps of a plan, derived from the `Spec tasks:` lines of its accepted, worked tickets.
+
+    `view` is the planner's own slot (`folder_view`); without it slot 0 is read.
+    """
     if ref.repo != db:
         return Gap([], [], [])
-    now = tasks_of(snapshot_dir(ref))
+    now = view[1] if view else tasks_of(snapshot_dir(ref))
     covered: set[str] = set()
     bad: list[tuple[str, str, str]] = []
     for tid, i in acc.items():
@@ -263,7 +280,7 @@ def coverage(ref: Ref, db: str, res: dict, s: dict, acc: dict[str, dict]) -> Gap
     if not rec:
         missing = [t for t in now if t not in covered | _ids(res, "spec_tasks_skipped")]
     else:
-        added, changed, removed = delta(ref, rec)
+        added, changed, removed = delta(ref, rec, now=now)
         for tasks in recorded_tasks(rec, now).values():
             covered.update(t for t in tasks if t not in changed)
         accounted = covered | _ids(res, "spec_tasks_skipped")
@@ -313,9 +330,9 @@ def recorded_tasks(rec: dict, known: Collection[str]) -> dict[str, list[str]]:
     return {tid: [t for t in tasks if t in known] for tid, tasks in rec.get("tickets", {}).items()}
 
 
-def known_ids(ref: Ref, rec: dict | None) -> set[str]:
+def known_ids(ref: Ref, rec: dict | None, root: Path | None = None) -> set[str]:
     """Task ids of the current tasks.md plus those of the last plan (removed tasks stay)."""
-    return set(tasks_of(snapshot_dir(ref))) | set((rec or {}).get("tasks", {}))
+    return set(tasks_of(snapshot_dir(ref, root))) | set((rec or {}).get("tasks", {}))
 
 
 def ticket_tasks(db, tid, known: Collection[str]) -> list[str]:
@@ -402,7 +419,7 @@ def label_change(db: str, label: str, issues: dict[str, dict], plan_tid: str | N
                 log(f"{tid}: could not add related link to {plan_tid}: {e}")
 
 
-def record_plan(s, ref: Ref, db, plan_tid, acc: dict[str, dict]):
+def record_plan(s, ref: Ref, db, plan_tid, acc: dict[str, dict], view=None):
     """Remember what was planned, so the next plan of this folder is a delta."""
     if ref.repo != db:
         return
@@ -418,8 +435,10 @@ def record_plan(s, ref: Ref, db, plan_tid, acc: dict[str, dict]):
         for stale in ("integration_branch", "conflict", "blocked", "change_merge"):
             rec.pop(stale, None)
     rec.pop("done", None)  # a revised, already finished folder is open again
-    rec["format"] = format_of_folder(snapshot_dir(ref))
-    rec["tasks"] = tasks_of(snapshot_dir(ref))
+    rec["format"], rec["tasks"] = view or (
+        format_of_folder(snapshot_dir(ref)),
+        tasks_of(snapshot_dir(ref)),
+    )
     rec["commit"] = base_commit(ref.repo)
     rec["tickets"] = recorded_tasks(rec, rec["tasks"])  # REQ-37: only task keys are kept
     for tid, i in acc.items():

@@ -975,6 +975,7 @@ def _process_meta(db, i, role, rc, s, kind_name):
         return
     set_status(db, tid, "in_progress")
     ref = specs.spec_ref(i, db)
+    view = None
     with snapshot_lease(all_dbs()) as snap:
         prompt = render(rc, db, snap=snap, TICKET=tid, DB=db, RESULT_PATH=str(result_path(snap)))
         if ref:
@@ -991,6 +992,8 @@ def _process_meta(db, i, role, rc, s, kind_name):
             attempt=st.get("attempts", 0) + 1,
             s=s,
         )
+        if ref and kind_name == "plan":
+            view = specs.folder_view(ref, snap)  # the planner's own slot, read while leased
     note_run(st, meta)
     if handle_unavailable(db, tid, rc, s, meta, has_result=res is not None):
         return
@@ -1030,7 +1033,7 @@ def _process_meta(db, i, role, rc, s, kind_name):
         )
         if ref and ref.repo == db:
             acc = specs.accepted_issues(s, ref, db, created)
-    gap = specs.coverage(ref, db, res, s, acc) if ref and kind_name == "plan" else None
+    gap = specs.coverage(ref, db, res, s, acc, view) if ref and kind_name == "plan" else None
     if gap:
         return _spec_gap(db, i, role, rc, s, res, gap, created)
     if kind_name == "plan":
@@ -1042,7 +1045,7 @@ def _process_meta(db, i, role, rc, s, kind_name):
             else:
                 log(f"{ref.key}: no change label for folder name {PurePosixPath(ref.path).name!r}")
         if ref:
-            specs.record_plan(s, ref, db, tid, acc)
+            specs.record_plan(s, ref, db, tid, acc, view)
         bd_close(db, tid, f"Planned: {', '.join(created)}")
     else:
         remove_worktree(db, tid, st.get("branch"))

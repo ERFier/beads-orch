@@ -1082,3 +1082,30 @@ def test_req269_third_lease_waits_for_a_free_slot():
     t.join(10)
     assert events == ["third:0", "third:end"]
     assert not pool.slot0_leased()
+
+
+def test_req269_plan_reads_its_own_slot(snap_repo, monkeypatch):
+    from beads_orch import specs
+
+    monkeypatch.setattr(gitops, "_max_slots", lambda: 2)
+    ref = specs.Ref("repo", "openspec/changes/x")
+
+    def put(root: Path, task: str) -> None:
+        folder = specs.snapshot_dir(ref, root)
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "proposal.md").write_text("p")
+        (folder / "tasks.md").write_text(f"- [ ] {task} work\n")
+
+    with gitops.snapshot_lease(["repo"]) as first, gitops.snapshot_lease(["repo"]) as second:
+        put(first, "1.1")  # slot 0, held by another run, has other tasks
+        put(second, "2.1")
+        view = specs.folder_view(ref, second)
+    assert set(view[1]) == {"2.1"}
+    acc = {"x.1": {"description": "Spec tasks: 2.1", "labels": ["role:impl-simple"]}}
+    gap = specs.coverage(ref, "repo", {}, {}, acc, view)
+    assert gap.bad == [] and gap.missing == []
+    s: dict = {}
+    monkeypatch.setattr(specs, "integration_branches", lambda db: False)
+    monkeypatch.setattr(specs, "base_commit", lambda repo: "c0ffee")
+    specs.record_plan(s, ref, "repo", "p", {}, view)
+    assert set(s["specs"][ref.key]["tasks"]) == {"2.1"}
