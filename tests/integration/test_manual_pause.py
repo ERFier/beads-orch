@@ -473,7 +473,9 @@ def test_req258_startup_error_dispatches_nothing_for_unreadable_path(
 
 
 def test_req255_agentcli_does_not_import_schedule():
-    src = os.path.join(os.path.dirname(os.path.dirname(__file__)), "..", "src")
+    import beads_orch
+
+    src = os.path.dirname(next(iter(beads_orch.__path__)))
     code = (
         "import sys; sys.path.insert(0, sys.argv[1]); import beads_orch.agentcli; "
         "sys.exit(1 if 'beads_orch.schedule' in sys.modules else 0)"
