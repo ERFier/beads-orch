@@ -15,6 +15,7 @@ from typing import cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from . import flow
+from .util import log
 
 KINDS = ("tickets", "merges", "pipeline")
 NAME_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,39}")
@@ -346,3 +347,71 @@ def load(path: Path) -> Settings | None:
             )
         )
     return Settings(path, tz, tz_name, default_profile, tuple(windows), profiles)
+
+
+_SETTINGS: Settings | None = None
+_PATH: Path | None = None
+_VERSION: tuple[int, int] | None = None
+_CURRENT = Active()
+_NO_PASS: tuple[str | None, str | None] = ("", "")
+_LAST_NAMES: tuple[str | None, str | None] = _NO_PASS
+
+
+def _version(path: Path) -> tuple[int, int] | None:
+    try:
+        info = path.stat()
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return (-1, -1)
+    return (info.st_mtime_ns, info.st_size)
+
+
+def start(path: Path | None = None) -> None:
+    """Load the machine settings at `orch run` start; raises ScheduleError."""
+    global _SETTINGS, _PATH, _VERSION
+    target = path if path is not None else settings_path()
+    version = _version(target)
+    settings = load(target)
+    _SETTINGS, _PATH, _VERSION = settings, target, version
+
+
+def reload_if_changed() -> None:
+    """Re-load after a change of (mtime_ns, size) or of presence; never raises."""
+    global _SETTINGS, _VERSION
+    if _PATH is None:
+        return
+    version = _version(_PATH)
+    if version == _VERSION:
+        return
+    _VERSION = version
+    try:
+        _SETTINGS = load(_PATH)
+    except ScheduleError as exc:
+        log(f"schedule reload failed: {exc}")
+
+
+def update(now: datetime) -> Active:
+    """Loop only: store the pass's Active and log a window or profile switch once."""
+    global _CURRENT, _LAST_NAMES
+    act = active(_SETTINGS, now)
+    _CURRENT = act
+    names = (act.window, act.profile.name if act.profile else None)
+    if names != _LAST_NAMES and (_SETTINGS is not None or _LAST_NAMES != _NO_PASS):
+        until = act.until.strftime("until %a %H:%M") if act.until else "no switch within 8 days"
+        log(f"schedule: {names[0] or 'no window'} (profile {names[1] or 'none'}) {until}")
+    _LAST_NAMES = names
+    return act
+
+
+def current() -> Active:
+    """The pass's Active; `Active()` outside `orch run`."""
+    return _CURRENT
+
+
+def reset() -> None:
+    """Back to the empty state (tests)."""
+    global _SETTINGS, _PATH, _VERSION, _CURRENT, _LAST_NAMES
+    _SETTINGS = _PATH = _VERSION = None
+    _CURRENT = Active()
+    _LAST_NAMES = _NO_PASS

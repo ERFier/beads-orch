@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from beads_orch import schedule
 from beads_orch.schedule import (
     Active,
     Profile,
@@ -413,3 +414,71 @@ def test_req262_describe_outside_window(office_settings, default):
 )
 def test_req262_describe_missing_invalid(path, error, expected):
     assert describe(None, Active(), path=Path(path), error=error) == [expected]
+
+
+@pytest.fixture
+def loop_schedule(tmp_path, monkeypatch):
+    path = tmp_path / "machine.toml"
+    path.write_text(EXAMPLE, encoding="utf-8")
+    monkeypatch.setenv("ORCH_MACHINE_CONFIG", str(path))
+    lines: list[str] = []
+    monkeypatch.setattr(schedule, "log", lines.append)
+    schedule.reset()
+    yield path, lines
+    schedule.reset()
+
+
+def _at(day: int, hour: int) -> datetime:
+    return datetime(2026, 10, day, hour, 0, tzinfo=ZoneInfo("Europe/Berlin"))
+
+
+def test_req258_current_before_update_is_empty(loop_schedule):
+    assert schedule.current() == Active()
+
+
+def test_req258_switch_logged_once(loop_schedule):
+    _, lines = loop_schedule
+    schedule.start()
+    schedule.update(_at(20, 7))
+    for hour in (9, 10, 11):
+        schedule.update(_at(20, hour))
+    switches = [line for line in lines if "office" in line]
+    assert len(switches) == 1
+    assert switches[0].endswith("office (profile office) until Tue 18:00")
+    assert len(lines) == 2
+
+
+def test_req258_file_edited_while_running(loop_schedule):
+    path, _ = loop_schedule
+    schedule.start()
+    assert schedule.update(_at(20, 9)).nice == 10
+    path.write_text(EXAMPLE.replace("nice = 10", "nice = 5\n"), encoding="utf-8")
+    schedule.reload_if_changed()
+    assert schedule.update(_at(20, 9)).nice == 5
+
+
+def test_req258_broken_file_on_reload_keeps_last_valid(loop_schedule):
+    path, lines = loop_schedule
+    schedule.start()
+    schedule.update(_at(20, 9))
+    path.write_text("[schedule\n", encoding="utf-8")
+    schedule.reload_if_changed()
+    schedule.update(_at(20, 9))
+    assert schedule.current().profile is not None
+    assert schedule.current().profile.name == "office"
+    failed = [line for line in lines if "schedule reload failed" in line]
+    assert len(failed) == 1 and str(path) in failed[0]
+    before = list(lines)
+    schedule.reload_if_changed()
+    schedule.update(_at(20, 10))
+    assert lines == before
+
+
+def test_req258_removed_file_means_no_schedule(loop_schedule):
+    path, _ = loop_schedule
+    schedule.start()
+    schedule.update(_at(20, 9))
+    path.unlink()
+    schedule.reload_if_changed()
+    assert schedule.update(_at(20, 9)) == Active()
+    assert schedule.current() == Active()
