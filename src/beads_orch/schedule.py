@@ -273,7 +273,7 @@ def load(path: Path) -> Settings | None:
             data = tomllib.load(stream)
     except FileNotFoundError:
         return None
-    except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError) as exc:
+    except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError, RecursionError) as exc:
         raise ScheduleError(path, "file", str(exc)) from exc
 
     schedule = _table(data.get("schedule", {}), path, "schedule")

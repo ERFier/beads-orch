@@ -482,3 +482,18 @@ def test_req258_removed_file_means_no_schedule(loop_schedule):
     schedule.reload_if_changed()
     assert schedule.update(_at(20, 9)) == Active()
     assert schedule.current() == Active()
+
+
+def test_req258_deeply_nested_file_is_a_schedule_error(loop_schedule):
+    path, lines = loop_schedule
+    nested = "x=" + "[" * 5000 + "]" * 5000
+    schedule.start()
+    schedule.update(_at(20, 9))
+    path.write_text(nested, encoding="utf-8")
+    schedule.reload_if_changed()
+    schedule.update(_at(20, 9))
+    assert schedule.current().profile is not None
+    assert schedule.current().profile.name == "office"
+    assert len([line for line in lines if "schedule reload failed" in line]) == 1
+    with pytest.raises(schedule.ScheduleError):
+        schedule.start()
