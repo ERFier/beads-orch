@@ -426,7 +426,7 @@ def test_req259_merges_held(workspace, tmp_path, monkeypatch):
     assert ws.issues("csaf-toolkit")[first]["status"] == "closed"
 
 
-def test_req259_pipeline_held(workspace, tmp_path, monkeypatch):
+def test_req259_pipeline_held_writes_nothing(workspace, tmp_path, monkeypatch):
     from tests.integration.test_pipeline_cli import REPO, _entry, _put, _setup
     from tests.integration.test_pipeline_cli import _state as pipe_state
 
@@ -435,14 +435,151 @@ def test_req259_pipeline_held(workspace, tmp_path, monkeypatch):
     ws.orch("run", "--once")  # first sight: the pipeline primes its state
     _put(ws, pipeline=_entry(steps=["human:review"], index=0, state="running", ticket=None))
     before = json.dumps(pipe_state(ws)["pipeline"], sort_keys=True)
+    ids = set(ws.issues(REPO))
     write(["pipeline"])
     for _ in range(3):
         ws.orch("run", "--once")
     assert json.dumps(pipe_state(ws)["pipeline"], sort_keys=True) == before
-    assert not [i for i in ws.issues(REPO).values() if "human-task" in i["labels"]]
+    issues = ws.issues(REPO)
+    assert set(issues) == ids  # no hold ticket
+    assert not [i for i in issues.values() if "human-task" in i["labels"]]
+    assert not [i for i in issues.values() if "held" in (i.get("labels") or [])]
     write([], "# lifted\n")
     ws.orch("run", "--once")
     assert [i for i in ws.issues(REPO).values() if "human-task" in i["labels"]]
+
+
+def _approved(ws, tmp_path):
+    """Two tickets: the first approved and ready to merge, the second waiting to start."""
+    dump = tmp_path / "dump.jsonl"
+    hook = tmp_path / "hook.py"
+    hook.write_text(RECORD.format(dump=str(dump)), encoding="utf-8")
+    first = _toolkit_ticket(ws, "Approved", hook)
+    ws.orch("run", "--once")
+    assert "ready-to-merge" in ws.issues("csaf-toolkit")[first]["labels"]
+    ws.orch("approve", first)
+    second = _toolkit_ticket(ws, "Ready", hook)
+    return first, second, dump
+
+
+def _heads(ws):
+    repo = ws.root / "csaf-toolkit"
+    out = subprocess.run(
+        ["git", "for-each-ref", "--format=%(refname) %(objectname)"],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    )
+    return out.stdout
+
+
+def test_req259_holds_combine_with_pause_all(workspace, tmp_path, monkeypatch):
+    ws = workspace()
+    _require_approval(ws)
+    write = _machine(tmp_path, monkeypatch)
+    first, second, dump = _approved(ws, tmp_path)
+    ran = len(_lines(dump))
+    write(["merges"])
+    assert _run(ws, "pause", "--all").returncode == 0
+    for _ in range(2):
+        assert f"{first}: merged" not in ws.orch("run", "--once")
+    issues = ws.issues("csaf-toolkit")
+    assert issues[first]["status"] != "closed" and issues[second]["status"] == "open"
+    assert len(_lines(dump)) == ran
+    assert _run(ws, "unpause").returncode == 0
+    assert f"{first}: merged" not in ws.orch("run", "--once")
+    issues = ws.issues("csaf-toolkit")
+    assert issues[first]["status"] != "closed"
+    assert second in [r["ticket"] for r in _lines(dump)]
+    write([], "# lifted\n")
+    assert f"{first}: merged into csaf-toolkit/" in ws.orch("run", "--once")
+    assert ws.issues("csaf-toolkit")[first]["status"] == "closed"
+
+
+def test_req259_held_merge_keeps_approval_exactly(workspace, tmp_path, monkeypatch):
+    ws = workspace()
+    _require_approval(ws)
+    write = _machine(tmp_path, monkeypatch)
+    hook = tmp_path / "hook.py"
+    hook.write_text(RECORD.format(dump=str(tmp_path / "dump.jsonl")), encoding="utf-8")
+    first = _toolkit_ticket(ws, "Approved", hook)
+    ws.orch("run", "--once")
+    ws.orch("approve", first)
+    key = f"csaf-toolkit:{first}"
+    issue = ws.issues("csaf-toolkit")[first]
+    assert issue["status"] != "closed" and "ready-to-merge" in issue["labels"]
+    approval = json.loads(_state(ws).read_text(encoding="utf-8"))["approvals"][key]
+    before = (issue, _heads(ws), sorted(ws.issues("csaf-toolkit")))  # taken before any held pass
+    write(["merges"])
+    for _ in range(3):
+        assert f"{first}: merged" not in ws.orch("run", "--once")
+        issues = ws.issues("csaf-toolkit")
+        assert (issues[first], _heads(ws), sorted(issues)) == before
+        assert json.loads(_state(ws).read_text(encoding="utf-8"))["approvals"][key] == approval
+    assert "held" not in issues[first]["labels"]
+
+
+def test_req259_hold_logged_once_per_change(workspace, tmp_path, monkeypatch):
+    ws = workspace()
+    write = _machine(tmp_path, monkeypatch)
+    write(["merges"])
+    p = _start_orch_bg(ws, "run")
+    out = _OutputWatcher(p)
+    try:
+        out.wait_for("schedule: holding merges")
+        time.sleep(5)  # five passes at poll_s = 1
+        write(["merges", "pipeline"])
+        out.wait_for("schedule: holding merges, pipeline")
+        write([], "# lifted\n")
+        out.wait_for("schedule: hold ended")
+        time.sleep(2)
+    finally:
+        _send_interrupt(p)
+        p.wait(timeout=PROC_DEADLINE)
+    marks = [m for m in re.findall(r"schedule: (holding [a-z, ]+|hold ended)", out.text())]
+    assert [m.strip() for m in marks] == [
+        "holding merges",
+        "holding merges, pipeline",
+        "hold ended",
+    ]
+
+
+def test_req259_gate_debt_and_notifications_not_held(workspace, tmp_path, monkeypatch):
+    from beads_orch import journal
+    from beads_orch.config import C
+
+    ws = workspace()
+    path = ws.sys / "orch.toml"
+    text = path.read_text(encoding="utf-8")
+    old = 'test_command = "true"\n'
+    assert old in text
+    path.write_text(
+        text.replace(old, old + "gate_target_s = 1\ngate_target_window = 1\n", 1),
+        encoding="utf-8",
+    )
+    write = _machine(tmp_path, monkeypatch)
+    write(["tickets", "merges", "pipeline"])
+    C.__init__()
+    C.load(path)
+    start = datetime.now(UTC) - timedelta(minutes=5)
+    assert journal.append_gate(
+        ticket="t1",
+        repo="csaf-toolkit",
+        stage="merge",
+        rerun_of=None,
+        command="true",
+        start=start,
+        end=start + timedelta(seconds=200),
+        duration_s=200,
+        outcome="passed",
+        flaky=False,
+        scope="full",
+    )
+    ws.orch("run", "--once")
+    debt = [i for i in ws.issues("csaf-toolkit").values() if "gate-debt" in (i.get("labels") or [])]
+    assert len(debt) == 1
 
 
 def _hold(**kw):
