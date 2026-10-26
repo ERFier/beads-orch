@@ -240,8 +240,8 @@ Filled by task 5.1 (baseline) and at the end of tasks 5.3 and 6.2 (after):
 - bytes of the file, the requirements section and the register;
 - rows per index class.
 
-Baseline (2026-10-26, 4aaa2e3):
-- `--req-report`: 210 id lines.
+Baseline (2026-10-26, a745fa9):
+- `--req-report`: 234 id lines.
 - Threat model: 224 REQ rows; 170 R-* rows.
-- Bytes: file 1,367,239; requirements section 453,631; risk register 155,732.
+- Bytes: file 1,367,239; requirements section 453,631; risk register 155,733.
 - Requirement index: 23 `spec` rows.
