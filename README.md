@@ -146,6 +146,10 @@ orch pipeline skip STEP [--repo DB]             # continue after a held step
 
 The commands of a pipeline (`command:<name>` steps, `version_command`) come from your `orch.toml` only and run with the dispatcher's rights and environment, through the gate shell like the gate. They carry the same accepted risk as the `TEST:` line and need the same container or VM (see [Security assumptions](#security-assumptions)). The steps, keys and `[candidates] autonomy = 3` are in [Change pipeline](docs/extending.md#change-pipeline-reposdbpipeline).
 
+## Office hours
+
+An optional machine-local `machine.toml` (`~/.config/orch/machine.toml`, `%APPDATA%\orch\machine.toml` on Windows, or the file named by `ORCH_MACHINE_CONFIG`) sets time windows with resource profiles, so orch leaves more of the machine to your own work during office hours. A profile can hold new tickets, merges or pipeline steps, limit gate workers through `ORCH_GATE_WORKERS` (read by your gate command, for example `pytest -n "${ORCH_GATE_WORKERS:-auto}"`) and lower the priority of agents and gates; switches apply at the next loop pass and running work finishes. `orch status` and `orch doctor` show the active window; without the file nothing changes. See [Office hours](docs/extending.md#office-hours-machine-local-machinetoml-adr-0045).
+
 ## Check the host: `orch doctor`
 
 `orch doctor` checks whether orch can run on this host and workspace and prints one line per check (`ok`, `warn` or `fail`, with a hint for each failure), then a summary. It covers the programs `orch` needs (`git`, `bd`, the tools your roles use, `openspec`), the gate shell, the configuration, each repo's path and base branch, and the login state of the agent tools. Run it after install and whenever something fails at start-up. A broken `orch.toml` is a `fail` line, not a crash.

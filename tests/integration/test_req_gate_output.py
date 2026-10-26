@@ -16,7 +16,7 @@ import time
 
 import pytest
 
-from beads_orch import gitops
+from beads_orch import gitops, schedule
 from beads_orch.config import C
 
 POSIX = pytest.mark.skipif(sys.platform == "win32", reason="POSIX only")
@@ -338,3 +338,78 @@ def test_req237_e_test_line_writing_check_passes_on_exit_0(repo, cfg):
     cfg["attempt_check_command"] = "true"
     ok, _, kind = gitops.run_gate("db", _issue('printf check > "$ORCH_GATE_STATUS"'), str(repo))
     assert (ok, kind) == (True, "code")
+
+
+# ------------------------------------------------------------------ REQ-260, REQ-261
+
+
+def _gate_text(repo, cmd, act, monkeypatch):
+    """Output of a failing gate `cmd` run through `run_gate` under the active profile `act`."""
+    monkeypatch.setattr(schedule, "current", lambda: act)
+    return gitops.run_gate("db", _issue(f"{cmd}; exit 1"), str(repo))[1]
+
+
+def test_req260_gate_reads_worker_count(repo, cfg, monkeypatch):
+    cmd = 'echo "w=${ORCH_GATE_WORKERS:-auto}"'
+    assert "w=2" in _gate_text(repo, cmd, schedule.Active(gate_workers=2), monkeypatch)
+    assert "w=auto" in _gate_text(repo, cmd, schedule.Active(), monkeypatch)
+
+
+NICE_CMD = f'{sys.executable} -c "import os; print(os.getpriority(os.PRIO_PROCESS, 0))"'
+
+
+@POSIX
+def test_req261_gate_and_child_niceness(repo, cfg, monkeypatch):
+    out = _gate_text(repo, NICE_CMD, schedule.Active(nice=10), monkeypatch)
+    assert out.strip().splitlines()[-1] == "10"
+
+
+@POSIX
+def test_req261_next_gate_after_switch(repo, cfg, monkeypatch):
+    first = _gate_text(repo, NICE_CMD, schedule.Active(), monkeypatch)
+    assert first.strip().splitlines()[-1] == "0"
+    second = _gate_text(repo, NICE_CMD, schedule.Active(nice=10), monkeypatch)
+    assert second.strip().splitlines()[-1] == "10"
+
+
+def _sh_spy(monkeypatch):
+    """Record the kwargs and argv of every gate-shell `gitops.sh` call."""
+    seen = []
+    real = gitops.sh
+
+    def spy(cmd, **kw):
+        if os.path.basename(cmd[0]) == "bash":
+            seen.append((list(cmd), kw))
+        return real(cmd, **kw)
+
+    monkeypatch.setattr(gitops, "sh", spy)
+    return seen
+
+
+@POSIX
+def test_req261_orch_keeps_its_priority(repo, cfg, monkeypatch):
+    before = os.getpriority(os.PRIO_PROCESS, 0)
+    out = _gate_text(repo, NICE_CMD, schedule.Active(nice=10), monkeypatch)
+    assert out.strip().splitlines()[-1] == "10"
+    assert os.getpriority(os.PRIO_PROCESS, 0) == before
+
+
+@POSIX
+def test_req260_probe_gate_gets_no_profile(repo, cfg, monkeypatch):
+    seen = _sh_spy(monkeypatch)
+    monkeypatch.setattr(schedule, "current", lambda: schedule.Active(gate_workers=2, nice=10))
+    cmd = f'echo "w=${{ORCH_GATE_WORKERS:-unset}}"; {NICE_CMD}'
+    rc, _setup_failed = gitops.probe_gate("db", str(repo), cmd, 10)
+    assert rc == 0
+    [(_, kw)] = seen
+    assert "ORCH_GATE_WORKERS" not in (kw["extra_env"] or {})
+    assert kw["nice"] is None
+
+
+def test_req260_worker_count_is_a_plain_integer(repo, cfg, monkeypatch):
+    seen = _sh_spy(monkeypatch)
+    _gate_text(repo, "true", schedule.Active(gate_workers=2), monkeypatch)
+    [(argv, kw)] = seen
+    assert kw["extra_env"]["ORCH_GATE_WORKERS"] == "2"
+    assert type(kw["extra_env"]["ORCH_GATE_WORKERS"]) is str
+    assert not any("ORCH_GATE_WORKERS" in a for a in argv)

@@ -206,6 +206,7 @@ def test_roots_file_ancestor_is_not_writable(workspace):
 def test_checks_registered_in_table_order():
     names = [c.name for c in doctor.checks()]
     assert names.index("gate-shell") < names.index("roots") < names.index("repo")
+    assert names.index("machine-settings") == names.index("temp") + 1
 
 
 def _script(directory, name, body):
@@ -524,3 +525,32 @@ def test_req120_g_bd_is_only_called_with_list(workspace, tmp_path, monkeypatch):
         _lines(ctx, name)
     calls = [json.loads(x)["argv"] for x in log.read_text().splitlines()]
     assert calls and all(c[0] == "list" for c in calls)
+
+
+def _machine_lines(ctx):
+    return list(doctor.run(ctx, only=["machine-settings"]))
+
+
+def test_req262_doctor_invalid_file(workspace, monkeypatch, tmp_path):
+    ws, ctx = _ctx(workspace)
+    path = tmp_path / "machine.toml"
+    path.write_text(
+        '[schedule.windows.a]\ndays = ["mon"]\nfrom = "08:00"\nto = "09:00"\nprofile = "p"\n'
+        "[profiles.p]\nnice = 25\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("ORCH_MACHINE_CONFIG", str(path))
+    files = lambda: sorted(p for p in ws.sys.rglob("*") if p.is_file() and ".git" not in p.parts)  # noqa: E731
+    before = [(p, p.read_bytes()) for p in files()]
+    (line,) = _machine_lines(ctx)
+    assert line.status == "fail" and "nice" in line.message
+    assert [(p, p.read_bytes()) for p in files()] == before
+
+
+def test_req262_doctor_without_file(workspace, monkeypatch, tmp_path):
+    _, ctx = _ctx(workspace)
+    path = tmp_path / "absent.toml"
+    monkeypatch.setenv("ORCH_MACHINE_CONFIG", str(path))
+    (line,) = _machine_lines(ctx)
+    assert line.status == "ok"
+    assert f"no settings file ({path})" in line.message
