@@ -22,7 +22,7 @@ from typing import NamedTuple
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
-from . import __version__, beads, gitops, secrets
+from . import __version__, beads, gitops, schedule, secrets
 from . import strategies as _strategies  # noqa: F401  (registers the strategies)
 from .config import (
     Config,
@@ -876,6 +876,30 @@ def _temp(ctx: Context) -> list[Result]:
     return [Result("ok", text)]
 
 
+def _machine_settings(ctx: Context) -> list[Result]:
+    """The machine-local schedule file, loaded read-only (ADR-0045, ADR-0030)."""
+    path = schedule.settings_path()
+    try:
+        st = schedule.load(path)
+    except schedule.ScheduleError as e:
+        return [Result("fail", str(e), "fix or remove the file")]
+    if st is None:
+        return [Result("ok", f"no settings file ({path})")]
+    lines = schedule.describe(st, schedule.active(st, schedule.now()), path=path)
+    results = [Result("ok", "; ".join(line.strip() for line in lines[1:]))]
+    if sys.platform == "win32":
+        names = sorted(p.name for p in st.profiles.values() if p.nice is not None)
+        if names:
+            results.append(
+                Result(
+                    "warn",
+                    "nice has no effect on Windows: profiles " + ", ".join(names),
+                    "remove nice or ignore",
+                )
+            )
+    return results
+
+
 def _repo(ctx: Context) -> list[Result]:
     db = _item(ctx)
     path = repo_path(db)
@@ -1129,6 +1153,13 @@ _BUILTINS: tuple[Check, ...] = (
         "host",
         _temp,
         doc="The per-run temp root is writable; its entries and size (ADR-0042).",
+    ),
+    Check(
+        "machine-settings",
+        "host",
+        _machine_settings,
+        needs_config=False,
+        doc="machine-local schedule and profiles",
     ),
     Check(
         "secrets",
