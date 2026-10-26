@@ -275,6 +275,8 @@ def load(path: Path) -> Settings | None:
         return None
     except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError, RecursionError) as exc:
         raise ScheduleError(path, "file", str(exc)) from exc
+    if not data:
+        raise ScheduleError(path, "file", "the settings file is empty")
 
     schedule = _table(data.get("schedule", {}), path, "schedule")
     _known(schedule, ("timezone", "default_profile", "windows"), path, "schedule")

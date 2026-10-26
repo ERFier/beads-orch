@@ -455,3 +455,32 @@ def test_req258_broken_file_at_startup_exits_2(workspace, tmp_path, monkeypatch)
     assert str(settings) in out.stderr and "nice" in out.stderr
     assert ws.issues("csaf-toolkit") == before
     assert not (ws.sys / ".orchestra" / "runs").exists()
+
+
+def test_req258_startup_error_dispatches_nothing_for_unreadable_path(
+    workspace, tmp_path, monkeypatch
+):
+    settings = tmp_path / "machine.toml"
+    settings.mkdir()
+    monkeypatch.setenv("ORCH_MACHINE_CONFIG", str(settings))
+    ws = workspace()
+    before = ws.issues("csaf-toolkit")
+    out = _run(ws, "run", "--once")
+    assert out.returncode == 2
+    assert str(settings) in out.stderr
+    assert ws.issues("csaf-toolkit") == before
+    assert not (ws.sys / ".orchestra" / "runs").exists()
+
+
+def test_req255_agentcli_does_not_import_schedule():
+    import beads_orch
+
+    src = os.path.dirname(next(iter(beads_orch.__path__)))
+    code = (
+        "import sys; sys.path.insert(0, sys.argv[1]); import beads_orch.agentcli; "
+        "sys.exit(1 if 'beads_orch.schedule' in sys.modules else 0)"
+    )
+    done = subprocess.run(
+        [sys.executable, "-I", "-c", code, os.path.abspath(src)], capture_output=True, text=True
+    )
+    assert done.returncode == 0, done.stderr
