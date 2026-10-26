@@ -208,4 +208,5 @@ def test_req244_d_free_text_plan_creates_no_change_ticket(monkeypatch, capsys):
     assert [c[:5] for c in created] == [
         ("r", "Plan: Add an export", "Add an export", ["role:plan"], 1)
     ]
+    assert created[0][5].get("parent") is None  # top level, no change ticket
     assert capsys.readouterr().out.strip() == "t-9"
