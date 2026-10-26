@@ -45,9 +45,9 @@ from .config import (
 )
 from .failures import classify_agent
 from .flow import one_line
-from .gitops import RESULT_NAME, files_paths, id_order, test_line
+from .gitops import RESULT_NAME, files_paths, id_order, run_root, test_line
 from .state import decisions_text, memories_text, q_all, q_open_for
-from .util import direct_url_editable, git, log, program_path, sh
+from .util import direct_url_editable, git, log, program_path, run_temp, sh, temp_env
 
 GIT_CHECK_TIMEOUT_S = 30
 
@@ -598,6 +598,33 @@ def run_agent(
 ):
     """Run one headless agent. Its only structured output is the result file, read as data.
 
+    The run and its continuation run share one temp dir under `[workspace] temp_root`, passed
+    only as TMPDIR, TEMP and TMP and removed afterwards, also after a timeout or an interrupt
+    (ADR-0042). Returns (ok, res, meta) as `_run_agent` describes.
+    """
+    with run_temp(run_root(), "agent") as run_dir:
+        return _run_agent(
+            db, tool, prompt, cwd, tid, add_dirs, keep_role_labels=keep_role_labels,
+            role=role, attempt=attempt, s=s, temp=temp_env(run_dir),
+        )  # fmt: skip
+
+
+def _run_agent(
+    db,
+    tool,
+    prompt,
+    cwd,
+    tid,
+    add_dirs=(),
+    *,
+    keep_role_labels=False,
+    role=None,
+    attempt=None,
+    s=None,
+    temp: dict[str, str] | None = None,
+):
+    """One `run_agent` call; `temp` holds TMPDIR, TEMP and TMP of the run (ADR-0042).
+
     Returns (ok, res, meta) where meta["kind"] is the class of the last run (see
     failures.classify_agent); a "protocol" or "unfinished" first run gets one free rerun
     (ADR-0015 Decision 3) and meta["continued"] names the first class. Callers route
@@ -609,7 +636,7 @@ def run_agent(
     session = str(uuid.uuid4())
     try:
         cmd = strategy.command(t["cmd"], prompt, session, False)
-        senv = _strategy_env(strategy)
+        senv = _strategy_env(strategy) | (temp or {})
     except Exception as e:  # noqa: BLE001 - a plugin strategy must not stop the loop
         log(f"{tid}: strategy {strategy.name} failed: {type(e).__name__}")
         meta = {"kind": "tool", "tool": tool, "provider": strategies.provider_of(tool)}

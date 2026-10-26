@@ -2179,7 +2179,9 @@ def test_gate_setup_failure_holds_needs_human_without_attempt(workspace, monkeyp
     assert "gate setup failed (exit 1)" in out
     assert "needs-human" in ws.issues("csaf-toolkit")[tid]["labels"]
     assert _state_ticket(ws, "csaf-toolkit", tid)["attempts"] == 0
-    assert not list(tmpdir.glob("orch-gate-status-*"))
+    # ADR-0042: nothing in orch's temp dir, and every per-run dir under temp_root removed.
+    assert list(tmpdir.iterdir()) == []
+    assert list((ws.root / ".orch-tmp").iterdir()) == []
 
 
 def test_gate_command_failure_after_setup_counts_attempt(workspace, monkeypatch, tmp_path):
@@ -2192,7 +2194,8 @@ def test_gate_command_failure_after_setup_counts_attempt(workspace, monkeypatch,
     ws.orch("run", "--max", "1")
     assert "needs-human" not in ws.issues("csaf-toolkit")[tid]["labels"]
     assert _state_ticket(ws, "csaf-toolkit", tid)["attempts"] >= 1
-    assert not list(tmpdir.glob("orch-gate-status-*"))
+    assert list(tmpdir.iterdir()) == []
+    assert list((ws.root / ".orch-tmp").iterdir()) == []
 
 
 def _set_toolkit_keys(ws, keys):

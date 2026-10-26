@@ -8,12 +8,14 @@
 #     my-lib/         ← library repo with its own .beads/
 #     .orch-worktrees/  ← <repo>/<ticket>: one worktree + branch per ticket
 #     .orch-snapshot/   ← read-only state of all repos for planning and answering roles
+#     .orch-tmp/        ← per-run temp dirs of gates and agents, removed after each run
 
 [workspace]
 root          = ".."              # relative to the system repo; keep it relative (README, Security assumptions)
 system_repo   = "my-system"      # key in [repos] below
 worktree_root = ".orch-worktrees"
 snapshot_root = ".orch-snapshot"
+# temp_root   = ".orch-tmp"      # per-run temp dirs of gates and agents, outside every worktree
 # prompts_dir = "orch-prompts"   # optional overrides; `orch prompts --copy <name>` copies a bundled one there
 
 [plugins]
