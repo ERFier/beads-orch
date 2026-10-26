@@ -24,7 +24,16 @@ from typing import TypeGuard
 from . import candidates, config, hooks
 from .agents import install_fingerprint
 from .approval import clean
-from .beads import bd_close, bd_create, issue, labels, notes_append
+from .beads import (
+    bd_close,
+    bd_create,
+    change_value_ok,
+    create_child,
+    dep_add,
+    issue,
+    labels,
+    notes_append,
+)
 from .candidates import CUT_NOTE, NAME_RE, TEXT_MAX, TITLE_MAX, is_candidate
 from .config import PIPELINE_DEFAULTS, C, Config, ConfigError, all_dbs, base_of, repo_path
 from .flow import check_change_name, one_line
@@ -196,6 +205,7 @@ def _defaults() -> dict:
         "ticket": None,
         "hold": None,
         "batch": None,
+        "change_ticket": None,
         "proposal": None,
         "plan": None,
         "version": None,
@@ -265,6 +275,7 @@ def _proposal_of(v: object) -> dict | None:
         "change": v["change"],
         "folder": v["folder"],
         "candidates": list(v["candidates"]),
+        "change_ticket": _id_or_none(v.get("change_ticket")),
     }
 
 
@@ -285,6 +296,7 @@ def _proposed_of(v: object) -> list[dict]:
         ):
             proposed = copy.deepcopy(x)
             proposed["ticket"] = _id_or_none(x.get("ticket"))
+            proposed["change_ticket"] = _id_or_none(x.get("change_ticket"))
             proposed["candidates"] = [tid for tid in x["candidates"] if _id_or_none(tid)]
             out.append(proposed)
     return out[-PROPOSED_MAX:]
@@ -322,6 +334,7 @@ def _entry(s, db: str) -> dict:
         out["message"] = one_line(clean(raw["message"]), MESSAGE_MAX)
     out["ticket"] = _id_or_none(raw.get("ticket"))
     out["hold"] = _hold_of(raw.get("hold"))
+    out["change_ticket"] = _id_or_none(raw.get("change_ticket"))
     out["proposal"] = _proposal_of(raw.get("proposal"))
     if isinstance(raw.get("release"), dict) and _json_ok(raw["release"]):
         out["release"] = copy.deepcopy(raw["release"])
@@ -543,6 +556,7 @@ def _begin(e: dict, db: str, change: str | None, at_index: int, now: datetime) -
         ticket=None,
         hold=None,
         batch=None,
+        change_ticket=None,
         proposal=None,
         plan=None,
         version=None,
@@ -1675,22 +1689,57 @@ def _create_proposal(ctx: StepContext, batch: str) -> Outcome | None:
     text = proposal_text(
         db=db, run=e["run"] or "", batch=batch, fmt=fmt, folder=folder, test_cmd=cmd, doc=doc
     )
+    if e["change_ticket"] is None:
+        # Candidate text stays out of the description, which must hold no `Spec:`/`TEST:` line.
+        desc = (
+            f"The change ticket of batch {batch}: pipeline run {e['run'] or ''}, "
+            f"spec folder {folder}.\nCandidates: {', '.join(kept) or 'none'}."
+        )
+        try:
+            e["change_ticket"] = bd_create(
+                db,
+                f"Change {batch}",
+                desc,
+                [f"change:{batch}"] if change_value_ok(batch) else [],
+                2,
+                None,
+                "epic",
+            )
+        except Exception as ex:  # noqa: BLE001 - becomes a hold, retried after resume
+            return Outcome("fail", f"change ticket not created: {type(ex).__name__}")
+    change_ticket = e["change_ticket"]
+    for cid in kept:
+        if _id_or_none(cid) is None:
+            continue
+        try:
+            linked = dep_add(db, cid, change_ticket, "related")
+        except Exception:  # noqa: BLE001 - a refused link does not fail the step
+            linked = False
+        if not linked:
+            log(f"pipeline {db}: link {cid} → {change_ticket} failed")
     try:
-        tid = bd_create(
+        tid, _ = create_child(
             db,
             f"Propose {batch}",
             text,
             [f"role:{ctx.cfg['propose_role']}", "branch:docs"],
             2,
-            None,
+            change_ticket,
             "task",
+            None,
         )
     except Exception as ex:  # noqa: BLE001 - becomes a hold, retried after resume
         return Outcome("fail", f"proposal not created: {type(ex).__name__}")
     if "approve-proposal" in e["steps"][e["index"] + 1 :]:
         tstate(ctx.s, db, tid)["human_approval"] = "approve-proposal"
     e["ticket"] = tid
-    e["proposal"] = {"ticket": tid, "change": batch, "folder": folder, "candidates": kept}
+    e["proposal"] = {
+        "ticket": tid,
+        "change": batch,
+        "folder": folder,
+        "candidates": kept,
+        "change_ticket": change_ticket,
+    }
     return None
 
 
@@ -1724,6 +1773,7 @@ def _note_proposed(ctx: StepContext) -> None:
             "batch": e["batch"] or p["change"],
             "candidates": list(p["candidates"]),
             "ticket": p["ticket"],
+            "change_ticket": p.get("change_ticket"),
             "at": iso(ctx.now),
         },
     ][-PROPOSED_MAX:]
@@ -1777,7 +1827,7 @@ def _plan(ctx: StepContext) -> Outcome:
     batch = e["batch"] or p["change"]
     intro = f"Planned by the change pipeline of {db} (run {e['run']}, batch {batch})."
     try:
-        tid = plan_change(ctx.s, db, folder, intro=intro)
+        tid = plan_change(ctx.s, db, folder, intro=intro, change_ticket=e["change_ticket"])
     except PlanError as ex:
         return Outcome("fail", one_line(clean(str(ex)), 250))
     note = f"Planned in {folder}: plan ticket {tid} (change pipeline run {e['run']})"
