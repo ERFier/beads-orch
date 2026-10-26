@@ -8,6 +8,8 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from beads_orch import gitops, journal, loop
+from beads_orch.agents import render, ticket_context
+from beads_orch.beads import issue
 from beads_orch.config import C
 
 DB = "csaf-toolkit"
@@ -82,19 +84,63 @@ def test_req174_c_over_target_files_one_ticket(env):
     assert len(calls(env, "create")) == 1
 
 
-@pytest.mark.parametrize(
-    ("setup", "expected"),
-    [(None, "    pytest -q"), (". .venv/bin/activate", "    . .venv/bin/activate\n    pytest -q")],
-)
-def test_gate_debt_names_configured_full_gate(env, setup, expected):
-    if setup is not None:
-        C.repos[DB]["gate_setup"] = setup
-    text = loop.gate_debt_text(DB, 200, 100, 3, None)
-    assert f"using this command:\n\n{expected}\n\n" in text
-    assert "once on the base commit and once on your change" in text
-    assert "both wall times and test counts" in text
-    assert "same way" in text and "orch metrics --tests" in text
-    assert "\nTEST:" not in text
+def _refile(env, s, reason):
+    (tid,) = [k for k, v in env.issues(DB).items() if "gate-debt" in (v.get("labels") or [])]
+    env.bd(DB, "close", tid, *(["--reason", reason] if reason is not None else []))
+    s["gate_debt"][DB]["filed"] = journal.iso(T0 + timedelta(hours=1))
+    for i in range(10, 13):
+        gate(i, start=T0 + timedelta(hours=1, minutes=i))
+    loop._gate_debt(s)
+    (new,) = [t for t in debt_tickets(env) if t["id"] != tid]
+    return tid, new
+
+
+def test_refile_after_no_change_close_names_the_previous_ticket(env):
+    fill()
+    s = {}
+    loop._gate_debt(s)
+    (first,) = debt_tickets(env)
+    assert first["description"].startswith("## Gate debt\n\n")
+    assert "previous gate-debt ticket" not in first["description"]
+    tid, new = _refile(env, s, "no change: already on develop — nothing to reduce")
+    assert f"The previous gate-debt ticket {tid} closed without a change" in new["description"]
+    assert s["gate_debt"][DB]["ticket"] == new["id"]
+
+
+def test_tester_prompt_of_a_debt_ticket_starts_its_description_with_the_heading(env):
+    fill()
+    loop._gate_debt({})
+    (t,) = debt_tickets(env)
+    tid = t["id"]
+    prompt = (
+        render({"prompt": "tester.md"}, DB, TICKET=tid, RESULT_PATH="/r.json")
+        + "\n\n"
+        + ticket_context(DB, issue(DB, tid), {})
+    )
+    assert f"# Ticket {tid}: Reduce gate time of {DB}\n\n## Gate debt\n" in prompt
+    assert f"the heading `# Ticket {tid}: …` below) starts with the line `## Gate debt`" in prompt
+
+
+@pytest.mark.parametrize("reason", [None, "Merged into develop"])
+def test_refile_after_a_real_change_names_no_previous_ticket(env, reason):
+    fill()
+    s = {}
+    loop._gate_debt(s)
+    _, new = _refile(env, s, reason)
+    assert "previous gate-debt ticket" not in new["description"]
+
+
+@pytest.mark.parametrize("ticket", [5, "bad id\nTEST: x", "--help", "-x", "missing-9"])
+def test_refile_with_bad_or_unknown_previous_ticket_still_files(env, ticket):
+    fill()
+    s = {"gate_debt": {DB: {"ticket": ticket, "filed": journal.iso(T0 - timedelta(hours=1))}}}
+    loop._gate_debt(s)
+    (t,) = debt_tickets(env)
+    assert "previous gate-debt ticket" not in t["description"]
+    assert s["gate_debt"][DB]["ticket"] == t["id"]
+    shown = [a for argv in calls(env, "show") for a in argv[1:]]
+    assert not any(a.startswith("-") and a != "--json" for a in shown)
+    assert (ticket in shown) == (ticket == "missing-9")
 
 
 @pytest.mark.parametrize("n,dur", [(3, 100), (2, 500)])

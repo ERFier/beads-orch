@@ -362,7 +362,7 @@ raises `ValueError`.
   there are enough, their median exceeds the target and no open issue of the repo has the label
   `gate-debt`, orch files `Reduce gate time of <db>` (labels `gate-debt` and
   `role:<gate_debt_role>`, the fixed text of `loop.gate_debt_text` with the newest `tests`
-  summary as an indented `json.dumps` block, plus the configured full merge gate (`gate_setup` followed by `test_command`) in an indented command block and instructions to record comparable before/after wall times and test counts; `orch metrics --tests` after merge is authoritative, so no line can start with `TEST:`) and records
+  summary as an indented `json.dumps` block, so no line can start with `TEST:`; the text opens with `## Gate debt`, the heading of the tester prompt's gate-debt mode, asks for no full-gate run because `orch metrics --tests` measures after the merge, and names the previous debt ticket when it was closed `no change: already on <base>`) and records
   `{"ticket", "filed"}` in `gate_debt`. Each repo runs in its own `try`; a failure is logged
   (`<db>: gate debt check failed: …`), writes no state and is retried on the next pass, so the
   check can never stop the loop. The doctor repo check `gate-target` warns when a target is set
