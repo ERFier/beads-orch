@@ -140,12 +140,17 @@ def test_req253_pid_alive():
     assert not util.pid_alive(2**64)
 
 
-def test_req253_run_dir_names_cap_the_pid_at_seven_digits(tmp_path):
-    assert util.RUN_DIR_RE.fullmatch("gate-4194304-0123456789abcdef")
-    assert not util.RUN_DIR_RE.fullmatch("gate-99999999-0123456789abcdef")
-    (tmp_path / "gate-9999999999-0123456789abcdef").mkdir()
+def test_req253_run_dir_names_take_any_32_bit_pid(tmp_path):
+    assert util.RUN_DIR_RE.fullmatch(
+        "gate-4294967295-0123456789abcdef"
+    )  # a Windows pid above 10**7
+    assert not util.RUN_DIR_RE.fullmatch("gate-99999999999-0123456789abcdef")
+    assert util.RUN_DIR_RE.fullmatch(util.make_run_temp(tmp_path, "agent").name)
+    (tmp_path / "gate-9999999999-0123456789abcdef").mkdir()  # pid_alive: OverflowError, no process
+    (tmp_path / "gate-99999999999-0123456789abcdef").mkdir()
     sw = util.sweep_run_temps(tmp_path)
-    assert sw.foreign == ["gate-9999999999-0123456789abcdef"] and sw.removed == 0
+    assert sw.foreign == ["gate-99999999999-0123456789abcdef"] and sw.removed >= 1
+    assert not (tmp_path / "gate-9999999999-0123456789abcdef").exists()
 
 
 def test_req253_doctor_reports_entries_and_size(tmp_path):

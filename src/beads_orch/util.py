@@ -355,7 +355,7 @@ _live_lock = threading.Lock()
 
 
 RUN_LABELS = ("gate", "agent", "files", "index")
-RUN_DIR_RE = re.compile(r"(gate|agent|files|index)-([0-9]{1,7})-[0-9a-f]{16}")
+RUN_DIR_RE = re.compile(r"(gate|agent|files|index)-([0-9]{1,10})-[0-9a-f]{16}")
 
 
 def make_run_temp(root: Path, label: str) -> Path | None:
