@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import re
+
+import pytest
 
 DB = "csaf-toolkit"
 BODY = "TEST: true\n"
@@ -32,13 +35,16 @@ def test_req246_review_of_top_level_ticket(workspace):
     assert reviews[f"{tid}.1"]["description"].startswith(f"Review of {tid} on branch ")
 
 
-def test_req246_defect_fix_below_tester_ticket(workspace):
+def test_req246_defect_fix_below_tester_ticket(workspace, tmp_path, monkeypatch):
+    log = tmp_path / "bd.log"
+    monkeypatch.setenv("FAKE_BD_LOG", str(log))
     ws = workspace()
     tid = _ticket(ws, "Test thing", "role:test")
     ws.orch("run", "--once")
     fix = f"{tid}.1"
     assert "role:impl-complex" in ws.issues(DB)[fix]["labels"]
     assert ws.issues(DB)[tid]["deps"] == []  # no blocks edge: the parent link holds it
+    assert not [a for a in _argvs(log) if a[:2] == ["dep", "add"] and tid in a and fix in a]
     held = ws.orch("run", "--once")
     assert f"{tid}: held by open sub-tickets: {fix}" in held
     assert f"{tid}: defects reported" not in held
@@ -63,7 +69,10 @@ def test_req247_review_below_refused_parent(workspace, monkeypatch):
     ws = workspace()
     tid = _ticket(ws, "Add thing", "role:impl-simple")
     monkeypatch.setenv("FAKE_BD_FAIL", f"--parent {tid}")
-    ws.orch("run", "--once")
+    out = ws.orch("run", "--once")
+    lines = [x for x in out.splitlines() if "not created below" in x]
+    assert len(lines) == 1
+    assert f'{tid}: child "Review Add thing" not created below {tid}:' in lines[0]
     issues = ws.issues(DB)
     (rid,) = [i for i, x in issues.items() if "review" in x["labels"]]
     assert not rid.startswith(tid + ".")
@@ -74,7 +83,9 @@ def test_req247_review_below_refused_parent(workspace, monkeypatch):
     assert "awaiting-review" not in issues[tid]["labels"]
 
 
-def test_req247_fallback_fix_keeps_blocks_dependency(workspace, monkeypatch):
+def test_req247_fallback_fix_keeps_blocks_dependency(workspace, tmp_path, monkeypatch):
+    log = tmp_path / "bd.log"
+    monkeypatch.setenv("FAKE_BD_LOG", str(log))
     ws = workspace()
     tid = _ticket(ws, "Test thing", "role:test")
     monkeypatch.setenv("FAKE_BD_FAIL", f"--parent {tid}")
@@ -82,12 +93,20 @@ def test_req247_fallback_fix_keeps_blocks_dependency(workspace, monkeypatch):
     (fix,) = [i for i, x in ws.issues(DB).items() if "role:impl-complex" in x["labels"]]
     assert not fix.startswith(tid + ".")
     assert ws.issues(DB)[tid]["deps"] == [fix]
+    blocks = [a for a in _argvs(log) if a[:2] == ["dep", "add"] and "--type" not in a]
+    assert blocks == [["dep", "add", tid, fix]]
 
 
-def test_req249_replan_after_review_rounds(workspace, monkeypatch):
+def test_req249_replan_after_review_rounds(workspace, tmp_path, monkeypatch):
     monkeypatch.setenv("FAKE_REPLAN_SPLIT", "1")
+    starts = tmp_path / "starts.log"
+    hook = tmp_path / "count.py"  # the only undotted ticket is the parent
+    hook.write_text(
+        f"if '.' not in tid:\n    open({str(starts)!r}, 'a').write('x')\n", encoding="utf-8"
+    )
     ws = workspace()
-    tid = _ticket(ws, "Add thing", "role:impl-complex", BODY + "REVIEW: changes_requested")
+    body = BODY + f"REVIEW: changes_requested\nFAKE_HOOK: {hook}\n"
+    tid = _ticket(ws, "Add thing", "role:impl-complex", body)
     ws.orch("run", "--max", "7")
     issues = ws.issues(DB)
     reviews = _children(ws, tid, "review")
@@ -96,3 +115,160 @@ def test_req249_replan_after_review_rounds(workspace, monkeypatch):
     assert subs and all(issues[s]["status"] != "closed" for s in subs)
     held = ws.orch("run", "--once")
     assert f"{tid}: held by open sub-tickets: {', '.join(sorted(subs))}" in held
+    for sub in subs:
+        ws.bd(DB, "close", sub)
+    before = len(reviews)
+    runs = len(starts.read_text(encoding="utf-8"))
+    out = ws.orch("run", "--once")
+    assert len(starts.read_text(encoding="utf-8")) > runs  # the parent's agent ran again
+    assert f"{tid}: held by" not in out
+    assert f"{tid} ({DB}): starting" in out  # dispatch resumes once the replan children close
+    assert "role:impl-complex" in ws.issues(DB)[tid]["labels"]
+    assert len(_children(ws, tid, "review")) >= before
+    assert all(x["status"] == "closed" for x in _children(ws, tid, "review").values())
+
+
+def _argvs(log):
+    return [json.loads(x)["argv"] for x in log.read_text(encoding="utf-8").splitlines()]
+
+
+def _creates(log, title_prefix):
+    return [a for a in _argvs(log) if a[0] == "create" and a[1].startswith(title_prefix)]
+
+
+def _labels_of(argv):
+    return argv[argv.index("-l") + 1].split(",") if "-l" in argv else []
+
+
+def test_req248_invalid_change_label_is_not_copied(workspace, tmp_path, monkeypatch):
+    log = tmp_path / "bd.log"
+    monkeypatch.setenv("FAKE_BD_LOG", str(log))
+    ws = workspace()
+    review_of = _ticket(ws, "Add thing", "role:impl-simple,change:a b")
+    fix_of = _ticket(ws, "Test thing", "role:test,change:a b")
+    ws.orch("run", "--once")
+    (review,) = [
+        a for a in _creates(log, "Review ") if f"Review of {review_of}" in a[a.index("-d") + 1]
+    ]
+    (fix,) = _creates(log, "Fix defect")
+    assert f"found by {fix_of}" in fix[1]
+    assert _labels_of(review) == ["role:review", "review"]
+    assert _labels_of(fix) == ["role:impl-complex"]
+    assert not any("change:" in x for x in review + fix)
+
+
+@pytest.mark.parametrize("planted", ["needs-human", "ready-to-merge"])
+def test_req248_planted_hold_labels_are_not_passed(workspace, tmp_path, monkeypatch, planted):
+    log = tmp_path / "bd.log"
+    monkeypatch.setenv("FAKE_BD_LOG", str(log))
+    hook = tmp_path / "plant.py"
+    # the agent plants the label on its own ticket; a review's prompt names a dotted id
+    hook.write_text(
+        "import subprocess\n"
+        "if '.' not in tid:\n"
+        f"    subprocess.run(['bd', 'label', 'add', tid, {planted!r}], check=True)\n",
+        encoding="utf-8",
+    )
+    ws = workspace()
+    extra = "security-sensitive,branch:docs,change:tree"
+    body = f"TEST: true\nFAKE_HOOK: {hook}\n"
+    work = _ticket(ws, "Add thing", f"role:impl-simple,{extra}", body)
+    tester = _ticket(ws, "Test thing", f"role:test,{extra}", body)
+    ws.orch("run", "--once")
+    for tid in (work, tester):  # the plant reached the fake bd before the children were created
+        assert ["label", "add", tid, planted] in _argvs(log)
+    (review,) = [a for a in _creates(log, "Review ") if f"Review of {work}" in a[a.index("-d") + 1]]
+    (fix,) = _creates(log, "Fix defect")
+    assert f"found by {tester}" in fix[1]
+    argvs = _argvs(log)
+    for tid, child in ((work, review), (tester, fix)):
+        assert argvs.index(["label", "add", tid, planted]) < argvs.index(child)
+        assert "--no-inherit-labels" in child
+    assert _labels_of(review) == ["role:security-review", "review", "change:tree"]
+    assert _labels_of(fix) == ["role:impl-complex", "change:tree"]
+
+
+def _question_creates(log):
+    return [a for a in _argvs(log) if a[0] == "create" and "question" in _labels_of(a)]
+
+
+def test_req246_req248_question_and_mitigation_plan_keep_today_argv(
+    workspace, tmp_path, monkeypatch
+):
+    log = tmp_path / "bd.log"
+    monkeypatch.setenv("FAKE_BD_LOG", str(log))
+    ws = workspace()
+    epic = ws.bd("sys", "create", "Epic", "-t", "epic")["id"]
+    sec = ws.bd(
+        "sys",
+        "create",
+        "Model it",
+        "-t",
+        "task",
+        "-l",
+        "role:system-security-arch",
+        "--parent",
+        epic,
+        "-d",
+        "TEST: true",
+    )["id"]
+    ws.orch("run", "--once")
+    (plan,) = _creates(log, "Plan security measures from ")
+    assert plan[1] == f"Plan security measures from {sec}"
+    assert "--no-inherit-labels" not in plan
+    assert plan[plan.index("--parent") + 1] == epic
+
+
+@pytest.mark.parametrize("below_epic", [True, False])
+def test_req246_req248_question_keeps_root_parent(workspace, tmp_path, monkeypatch, below_epic):
+    log = tmp_path / "bd.log"
+    monkeypatch.setenv("FAKE_BD_LOG", str(log))
+    ws = workspace()
+    args = ["-l", "role:impl-simple", "-d", "FAKE_ASK: human\nTEST: true"]
+    epic = ws.bd(DB, "create", "Epic", "-t", "epic")["id"] if below_epic else None
+    if epic:
+        args += ["--parent", epic]
+    asker = ws.bd(DB, "create", "Ask thing", "-t", "task", *args)["id"]
+    ws.orch("run", "--once")
+    (qid,) = [i for i, x in ws.issues(DB).items() if "question" in x["labels"]]
+    (question,) = [a for a in _question_creates(log) if any(asker in x for x in a)]
+    assert "--no-inherit-labels" not in question
+    if epic:
+        assert question[question.index("--parent") + 1] == epic
+    else:
+        assert "--parent" not in question
+    assert not qid.startswith(asker + ".")
+
+
+def test_req249_approved_review_closes_before_the_merge(workspace, tmp_path, monkeypatch):
+    log = tmp_path / "bd.log"
+    monkeypatch.setenv("FAKE_BD_LOG", str(log))
+    ws = workspace()
+    toml = ws.sys / "orch.toml"
+    head, sep, rest = toml.read_text(encoding="utf-8").partition("[repos.csaf-toolkit]\n")
+    rest = re.sub(r"require_approval = .*\n", "require_approval = false\n", rest, count=1)
+    toml.write_text(head + sep + rest, encoding="utf-8")
+    tid = _ticket(ws, "Add thing", "role:impl-simple")
+    rid = f"{tid}.1"
+    out = ws.orch("run", "--once")
+    # the review run merged without a later approval; its closed review never held the merge
+    assert "Open sub-tickets" not in out
+    assert f"{tid}: held by" not in out
+    issues = ws.issues(DB)
+    assert issues[tid]["status"] == "closed"
+    assert issues[rid]["status"] == "closed"
+    assert "Approved" in json.dumps(issues[rid])
+    closes = [a[1] for a in _argvs(log) if a[0] == "close"]
+    assert closes.index(rid) < closes.index(tid)
+
+
+def test_req249_open_fix_holds_merge_closed_review_does_not(workspace, tmp_path):
+    ws = workspace()
+    tid = _ticket(ws, "Test thing", "role:test")
+    ws.orch("run", "--once")
+    fix = f"{tid}.1"
+    ws.bd(DB, "label", "add", tid, "ready-to-merge")
+    out = ws.approve_and_run(tid)
+    assert "merged into" not in out
+    assert ws.issues(DB)[tid]["status"] != "closed"
+    assert fix in out
