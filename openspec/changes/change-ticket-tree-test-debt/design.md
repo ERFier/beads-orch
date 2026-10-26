@@ -115,6 +115,6 @@ The change touches only tests and docs. No code under `src/beads_orch` changes. 
   | Review of a top-level ticket | `tests/integration/test_ticket_tree.py::test_req246_review_of_top_level_ticket` |
   | Defect found by the tester | `tests/integration/test_ticket_tree.py::test_req246_defect_fix_below_tester_ticket` |
   | Review below a refused parent | `tests/integration/test_ticket_tree.py::test_req247_review_below_refused_parent` |
-  | Review of a labelled work ticket | `tests/integration/test_ticket_tree.py::test_req248_invalid_change_label_is_not_copied` |
+  | Review of a labelled work ticket | `tests/integration/test_ticket_tree.py::test_req248_planted_hold_labels_are_not_passed` |
   | Replan after review rounds | `tests/integration/test_ticket_tree.py::test_req249_replan_after_review_rounds` |
   | Record from an earlier version | `tests/unit/test_specs_plan.py::test_req250_record_from_earlier_version` |
