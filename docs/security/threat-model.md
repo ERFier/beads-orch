@@ -1,27 +1,70 @@
 # Threat model (initial)
 
-Status: Draft · to be completed by the security architect as DFD, STRIDE table, requirements and risk register. The sections below are complete for the **committed test-fake binaries** (`tests/fakes/bin/**`); the rest of the model is still a control summary.
+Status: Draft · to be completed by the security architect as DFD, STRIDE table, requirements and risk register. The sections below are complete for the **committed test-fake binaries** (`tests/fakes/bin/**`); the rest of the model is still a control summary. The section "Scope and risk acceptance" is binding (ADR-0044).
 
-## Scope and risk acceptance (binding, interim rules of 2026-10-08)
+## Scope and risk acceptance
 
-These rules apply to every threat-model update and every security review from now on. A proper threat-modelling process (attacker profiles, rating scale, acceptance authority, re-rating of the existing register) is tracked as the candidate `beads-orch` "threat-model-scope"; until it lands, these rules decide.
+These rules bind every threat-model update and every security review of this repo. They are this repo's form of ADR-0044 (Decisions 1–5); the bundled security prompts carry the same rules without the examples below.
 
-**Who we defend against**
+**Who we defend against.** The scope turns on privileges, not on the deployment; the actor list is the same everywhere:
 
-- **In scope:** an attacker who only reaches orch through untrusted channels:
-  - agent output (result files, ticket text, memories, answers);
-  - agent input (project code and data the agents read);
-  - repository content that arrives through review (pull requests, merged branches);
-  - anything that comes over the network.
-- **Out of scope:** a **local, authenticated actor running with the operator's privileges or higher**. That covers other processes of the same user, an administrator or root, and malware on the machine. Such an actor can already change `orch.toml`, the installed dispatcher, PATH, the working copy and the Beads database directly, so no control in orch can stop it. Do not record threats, requirements or measures whose attacker is such an actor. Examples: PATH hijacking by the operator's own environment, local tampering with the working copy outside of review, or a racing process started by the operator with intent.
+| Actor | Reaches orch through | In scope |
+|---|---|---|
+| A1 manipulated agent | result files, ticket text, memories, answers, commits in its worktree | yes |
+| A2 author of project data | code, issues and data the agents read (prompt injection) | yes |
+| A3 contributor | repository content that arrives through review (pull requests, merged branches, committed test fakes) | yes, as far as review lets it pass |
+| A4 network peer | anything over the network (model APIs, ntfy, package indexes) | yes |
+| A5 other local user without the operator's privileges | files and directories orch creates (`.orchestra/`, `.orch-tmp/`, worktrees, gate files) | yes, rated by the deployment |
+| A6 local actor with the operator's privileges or higher (same user, administrator, root, malware) | `orch.toml`, the install, PATH, the working copy, the Beads database | **no** |
 
-**Rating and treatment**
+A6 has already won: it can change `orch.toml`, the installed dispatcher, PATH, the working copy and the Beads database directly, so no control in orch can stop it. Record no threat, requirement or measure whose attacker is A6, for example PATH hijacking by the operator's own environment, local tampering with the working copy outside of review, or a racing process the operator started with intent. A prompt-injected agent (A2 through A1) is in scope as agent output. Agent confinement lowers the likelihood that an agent reaches outside its worktree; it does not change the scope.
 
-- Rate every threat with a **likelihood** (1 = rare, 2 = unlikely, 3 = possible, 4 = likely) and an **impact** (1 = negligible, 2 = minor, 3 = serious, 4 = severe).
-- **Likelihood ≤ 2 and impact ≤ 2: accept.** Record it in the risk register with treatment **Accepted** and a one-line reason. Create no requirement, measure, `new_mitigations` entry or ticket for it.
-- **Everything else:** propose a treatment (mitigate, transfer or accept). Prefer the cheapest measure that brings it to the accepted band. When a measure would need new tickets, say so in the summary, so a human can decide whether the work is worth it. Do not chain follow-ups: a review of a mitigation must not reopen the same risk unless the mitigation is clearly broken.
+**The deployment sets the likelihood of A5**, not the scope:
 
-**Correctness is not a threat category.** Real concurrency and correctness bugs are fixed whoever triggers them, because they will happen eventually without an attacker. Examples: races that let two dispatchers run, lost state updates, double dispatch or double merge. Report them as defects of the change under review (review findings or a bug ticket), not as threat-model updates.
+| Deployment | A5 likelihood |
+|---|---|
+| The README's container or VM with only the workspace mounted | 1 rare |
+| A single-user laptop | 2 unlikely |
+| A shared CI host | 3 possible |
+
+**Rating.** Rate every threat with a likelihood and an impact, 1–4 each. One orch example per level:
+
+| Level | Likelihood | Example | Impact | Example |
+|---|---|---|---|---|
+| 1 | rare: needs several independent mistakes, or an actor the deployment excludes | A5 reads a gate file under `.orch-tmp/` in the README's container | negligible: a log line or an extra event | an agent's answer adds a spurious line to the run log |
+| 2 | unlikely: needs one unusual configuration or a deliberate, crafted input that review should catch | an absolute `[workspace] root` lets an agent's copy of `orch.toml` point at the real repos (R-14) | minor: wasted runs or human time, a wrong status a human can fix, no wrong merge | a malformed result file sends a ticket to `needs-human` |
+| 3 | possible: an agent or project data can trigger it in normal use | prompt-injected project data makes an agent write extra fields or control characters into its result file | serious: unreviewed code merged, a wrong branch move, secrets readable by an agent, work silently lost | a gate passes on a planted `TEST:` line and unreviewed code reaches `develop` |
+| 4 | likely: it has happened, or normal use triggers it | a ticket line starting with `Test:` became the gate command (beads-orch-08l.27, 2026-10-16) | severe: code execution outside the agent boundary, a push or tag, a base branch moved without approval, credentials leaked off the host | a tampered committed test fake runs on every contributor machine (R-1) |
+
+Likelihood and impact are decided **as a pair**. The score `L×I` stays in the register for ordering only and decides nothing.
+
+**Who may accept which risk**
+
+- **The band, likelihood ≤ 2 and impact ≤ 2:** a security agent accepts the risk itself. It records the treatment `Accepted (band)` with a one-line reason and creates no requirement, measure, `new_mitigations` entry or ticket for it. L1×I4 is outside the band.
+- **Everything else:** the agent proposes the cheapest treatment that brings the risk into the band (mitigate, transfer or avoid). It puts into `new_mitigations` only work a human would plausibly want for that risk, and names in its summary the risks that would need new tickets.
+- **Every other acceptance is a human decision.** An agent that wants to accept a risk outside the band asks the human once per run with `orch ask --answerer human`, listing every such R-id with its rating and reason, with options to accept all or to name the ones to mitigate; then it stops. A risk accepted in a design that a human approved is accepted by that ADR.
+- **No chains:** a review of a mitigation does not reopen the same risk unless the mitigation is clearly broken, and then the finding says exactly what is broken.
+
+**Decisions live in the register row.** There is no separate record and no new column: the treatment cell of the `R-*` row names the outcome and who decided, and the residual cell keeps the reason. The treatments are exactly:
+
+- `Accepted (band)`
+- `Accepted (human, <question id>)`
+- `Accepted (human, ADR-<n>)`
+- `Mitigate`
+- `Resolved`
+- `Out of scope (operator-privileged actor)`
+- `Defect (<ref>)`, pointing at the bug ticket or naming the review finding
+
+**Correctness is not a threat category.** Real concurrency and correctness bugs are fixed whoever triggers them, because they will happen eventually without an attacker. Examples: races that let two dispatchers run, lost state updates, double dispatch or double merge. Report them as defects of the change under review (a review finding or a bug ticket, treatment `Defect (<ref>)`), not as threat-model updates.
+
+**Assessment outcomes.** The security architect assesses a change against this model and records one of these outcomes, each of which is complete:
+
+- covered by REQ-x (case y);
+- accepted risk, rated L/I;
+- a new lettered case of an existing REQ;
+- a new REQ, only for a new trust-boundary crossing or a new class of untrusted input, and the summary names that crossing.
+
+Functional, UX, logging, configuration-validation and correctness rules are not security requirements; they belong in the OpenSpec specs of the change. Full STRIDE rows are written only for a DFD element or flow the change adds; otherwise the assessment entry names the change, the crossings touched, the threats rated, the REQs touched and the outcome.
 
 ### Implementation status of the test-fake controls (as of beads-orch-e2i)
 
