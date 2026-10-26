@@ -307,6 +307,29 @@ def test_security_architect_prompts_carry_scope_scale_and_band(tmp_path, name):
     assert _raw(prompt).splitlines()[0] == FIRST_LINES[name]
 
 
+def test_security_review_prompt_does_not_chain(tmp_path):
+    prompt = next(p for p in PROMPTS if p.name == "security-review.md")
+    rendered = _render_in_process(tmp_path, "security-review.md")
+    for text in (
+        "agent output, agent input and project data, reviewed contributions, and the network",
+        "operator's privileges or higher is **out of scope**",
+        "likelihood ≤ 2 and impact ≤ 2",
+        "only if it is in scope and rated above the band, and write the rating into the text",
+        "name it in `notes` as accepted",
+        "a concurrency or correctness bug in the change",
+        "never a new threat",
+        "do not report again a risk that the change mitigates, unless the mitigation is clearly "
+        "broken; then the finding says exactly what is broken",
+    ):
+        assert text in rendered
+    assert rendered.count(SECURITY_REVIEW_COMPLETENESS) == 1
+    assert (
+        '"new_threats": [{"threat": "<element/flow>: <threat, STRIDE category>", "system": false}],'
+        in rendered
+    )
+    assert _raw(prompt).splitlines()[0] == FIRST_LINES["security-review.md"]
+
+
 def test_security_architect_prompt_names_complete_assessments(tmp_path):
     rendered = _render_in_process(tmp_path, "security-architect.md")
     for text in (
