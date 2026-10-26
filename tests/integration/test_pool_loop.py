@@ -7,6 +7,7 @@ never in durations.
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import sys
@@ -263,15 +264,20 @@ def test_req264_merges_into_different_targets_at_once(
 
 
 def _hold_profile(ws, settings):
-    settings.write_text(
+    # Replace the file atomically: a reload must never read a half-written profile.
+    tmp = settings.with_name("machine.toml.new")
+    tmp.write_text(
         '[schedule]\ndefault_profile = "hold"\n'
         '[profiles.hold]\nmax_parallel = 2\nhold = ["tickets"]\n',
         encoding="utf-8",
     )
+    os.replace(tmp, settings)
+    return "holding tickets"
 
 
 def _pause_all(ws, settings):
     ws.orch("pause", "--all")
+    return "dispatch paused"
 
 
 @pytest.mark.parametrize("how", [_pause_all, _hold_profile], ids=["pause-all", "profile-hold"])
@@ -286,7 +292,8 @@ def test_req263_hold_stops_new_starts_not_the_running_job(
     _no_leftovers.append(p)
     out = _OutputWatcher(p)
     _wait(lambda: f"start {a}" in _events(events), p, "A starts", out)
-    how(ws, settings)
+    # B is created only once a pass logged the hold: a pass already under way would offer it.
+    out.wait_for(how(ws, settings), timeout=WAIT_S)
     b = _ticket(ws, "B")
     _go(go, a, b)
     _finish(p, out)
@@ -312,3 +319,52 @@ def test_req263_wip_limit_does_not_count_running_ticket_jobs(
     _wait(lambda: {f"start {a}", f"start {b}"} <= set(_events(events)), p, "both start", out)
     _go(go, a, b)
     _finish(p, out)
+
+
+def test_req264_ticket_merged_by_a_merge_job_is_not_started_or_merged_again(
+    workspace, tmp_path, monkeypatch, _no_leftovers
+):
+    ws = workspace()
+    a = _ticket(ws, "A")
+    assert _two_ready_to_merge(ws, 1) == [a]
+    _settings(tmp_path, monkeypatch, 3, max_gates=2)
+    marker = tmp_path / "gate-go"
+    gates = _wrap_gate(ws, tmp_path, str(marker))
+    events, go = _wrap_tool(ws, tmp_path)
+    p = _start_orch_bg(ws, "run", "--once")
+    _no_leftovers.append(p)
+    out = _OutputWatcher(p)
+    _wait(lambda: any(e.startswith("gate-start") for e in _events(gates)), p, "gate starts", out)
+    # A free slot and a second ticket: the loop keeps passing while the merge job holds A.
+    c = _ticket(ws, "C")
+    _wait(lambda: f"start {c}" in _events(events), p, "C starts beside the merge", out)
+    _go(go, c)
+    _wait(lambda: f"end {c}" in _events(events), p, "C ends", out)
+    marker.write_text("", encoding="utf-8")
+    _finish(p, out)
+    assert not any(e.endswith(f" {a}") for e in _events(events))
+    assert [e.split()[0] for e in _events(gates)].count("gate-start") == 1
+
+
+def test_req263_wip_limit_holds_back_a_start_while_tickets_wait_in_review(
+    workspace, tmp_path, monkeypatch, _no_leftovers
+):
+    ws = workspace()
+    cfg = ws.sys / "orch.toml"
+    cfg.write_text(
+        cfg.read_text().replace("max_attempts = 2\n", "max_attempts = 2\nwip_limit = 1\n"),
+        encoding="utf-8",
+    )
+    r1, r2 = _ticket(ws, "R1"), _ticket(ws, "R2")
+    ws.orch("run", "--once")  # both now wait for review: more than wip_limit
+    pending = ws.orch("pending")
+    assert r1 in pending and r2 in pending
+    _settings(tmp_path, monkeypatch, 2)
+    events, go = _wrap_tool(ws, tmp_path)
+    b = _ticket(ws, "B")
+    p = _start_orch_bg(ws, "run", "--once")
+    _no_leftovers.append(p)
+    out = _OutputWatcher(p)
+    _finish(p, out)
+    # A slot was free all along, yet B is held back by the two tickets waiting in review.
+    assert not any(e.endswith(f" {b}") for e in _events(events))

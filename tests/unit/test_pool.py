@@ -438,8 +438,10 @@ def test_req263_start_refuses_owned_key_and_full_pool():
     assert p.free_slots() == 0
     assert p.start("ticket", {pool.ticket_key("d", "3")}, fn, job_id="c") is None
     release.set()
-    ended = {j.id for j in p.wait(60)} | {j.id for j in p.wait(60)}
-    assert ended == {"a", "b"}
+    got = []
+    while len(got) < 2:
+        got += p.wait(60)
+    assert {j.id for j in got} == {"a", "b"}
     assert p.owned == set()
 
 
@@ -477,3 +479,27 @@ def test_req263_keys_are_freed_after_an_exception_in_fn():
     again = p.start("ticket", key, lambda j: "ok", job_id="2")
     assert again is not None
     assert p.wait(60)[0].result == "ok"
+
+
+def test_req264_merge_job_owns_its_tickets_and_target():
+    import threading
+
+    p = pool.Pool(max_parallel=lambda: 3)
+    started, release = threading.Event(), threading.Event()
+    keys = {pool.target_key("d", "main"), pool.ticket_key("d", "1")}
+    assert p.start("merge", keys, _hold_job(started, release), job_id="m")
+    assert started.wait(60)
+    fn = _hold_job(threading.Event(), release)
+    # the merged ticket is not offered as a ticket job, the target takes no second merge
+    assert p.start("ticket", {pool.ticket_key("d", "1")}, fn, job_id="t") is None
+    other = {pool.target_key("d", "main"), pool.ticket_key("d", "2")}
+    assert p.start("merge", other, fn, job_id="m2") is None
+    assert pool.ticket_key("d", "2") not in p.owned
+    # another target with another ticket is free
+    free = {pool.target_key("d", "dev"), pool.ticket_key("d", "3")}
+    assert p.start("merge", free, fn, job_id="m3") is not None
+    release.set()
+    got = []
+    while len(got) < 2:
+        got += p.wait(60)
+    assert p.owned == set()
