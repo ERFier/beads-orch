@@ -16,7 +16,7 @@ from string import Template
 
 import beads_orch
 
-from . import approval, hooks, journal, strategies
+from . import approval, hooks, journal, pool, strategies
 from .beads import (
     HOLD_LABELS,
     bd,
@@ -45,7 +45,7 @@ from .config import (
 )
 from .failures import classify_agent
 from .flow import one_line
-from .gitops import RESULT_NAME, files_paths, id_order, run_root, test_line
+from .gitops import RESULT_NAME, files_paths, id_order, pool_need, run_root, test_line
 from .state import decisions_text, memories_text, q_all, q_open_for
 from .util import direct_url_editable, git, log, program_path, run_temp, sh, temp_env
 
@@ -370,7 +370,7 @@ def _starting(tool: str, strategy, session: str) -> str:
     return f"starting {tool}{label}" + (f" (session {session})" if strategy.sessions else "")
 
 
-def _run_once(db, tid, tool, cwd, cmd, senv, snapshot, keep_role_labels, suffix, starting):
+def _run_once(db, tid, tool, cwd, cmd, senv, snapshot, keep_role_labels, suffix, starting, kind=""):
     """One actual agent run: result file, own run id and log, restore, install check, result."""
     rf = result_path(cwd)
     rf.unlink(missing_ok=True)
@@ -405,18 +405,25 @@ def _run_once(db, tid, tool, cwd, cmd, senv, snapshot, keep_role_labels, suffix,
     try:
         from . import schedule  # lazy: agentcli must not import it (REQ-255)
 
-        r = sh(
-            cmd,
-            cwd=cwd,
-            check=False,
-            timeout=C.general.get("timeout_s", 3600),
-            extra_env=env,
-            group=True,
-            scrub=C.data / "bin",
-            run_id=run_id,
-            label=tid,
-            nice=schedule.current().nice,
-        )
+        with pool.admit(
+            pool_need(kind, db, tool, gate=False),
+            label=f"{tid}: agent run",
+            tool_limit=C.tools[tool].get("max_parallel"),
+        ):
+            # the wait for admission is not run time (it would lower the core estimate)
+            t0, start, m0 = time.time(), journal.now(), time.monotonic()
+            r = sh(
+                cmd,
+                cwd=cwd,
+                check=False,
+                timeout=C.general.get("timeout_s", 3600),
+                extra_env=env,
+                group=True,
+                scrub=C.data / "bin",
+                run_id=run_id,
+                label=tid,
+                nice=schedule.current().nice,
+            )
         logf.write_text(r.stdout + "\n--- stderr ---\n" + r.stderr, encoding="utf-8")
         ok = r.returncode == 0
         returncode = r.returncode
@@ -671,8 +678,11 @@ def _run_agent(
         if s is not None and snapshot is not None:
             approval.note_seen(s, db, tid, snapshot[2])
     starting = _starting(tool, strategy, session)
+    role_cfg = C.roles.get(role) if role else None
+    work = role_cfg.get("kind") if isinstance(role_cfg, dict) else None
+    work = work if isinstance(work, str) else ""
     run = _run_once(
-        db, tid, tool, cwd, cmd + add_flags, senv, snapshot, keep_role_labels, "", starting
+        db, tid, tool, cwd, cmd + add_flags, senv, snapshot, keep_role_labels, "", starting, work
     )
     kind, failure, detail = _classify_run(db, tid, cwd, strategy, run)
     jsession = session if strategy.sessions else None
@@ -700,7 +710,7 @@ def _run_agent(
             first, run1 = kind, run
             run = _run_once(
                 db, tid, tool, cwd, cmd2 + add_flags, senv, snapshot, keep_role_labels,
-                "__rerun", starting,
+                "__rerun", starting, work,
             )  # fmt: skip
             kind, failure, detail = _classify_run(db, tid, cwd, strategy, run)
             jsession = session if strategy.sessions else None

@@ -14,13 +14,13 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
-from contextlib import AbstractContextManager, contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
-from . import approval, flow, journal
+from . import approval, flow, journal, pool
 from .beads import (
     all_issues,
     bd_close,
@@ -543,11 +543,35 @@ def _remove_gate_files(f: GateFiles) -> None:
 _gate_readings = threading.local()  # (peak_rss_mb, cpu_s) of this thread's last _gate_once
 
 
+_gate_started = threading.local()  # (start, monotonic) after admission of this thread's last gate
+
+
+def _take_started(default: tuple[datetime, float]) -> tuple[datetime, float]:
+    """When the last `_gate_once` of this thread's process started (after admission), once."""
+    got = getattr(_gate_started, "value", None) or default
+    _gate_started.value = None
+    return got
+
+
 def _take_readings() -> tuple[float | None, float | None]:
     """The readings of the last `_gate_once` of this thread, cleared by the read."""
     got = getattr(_gate_readings, "value", None) or (None, None)
     _gate_readings.value = None
     return got
+
+
+_estimates: pool.Estimates | None = None
+
+
+def pool_need(work: str, db: str, tool: str, *, gate: bool) -> pool.Need:
+    """The admission need of one start, with memory and cores from the journal's history."""
+    global _estimates
+    if pool._admission is None:  # outside `orch run` nothing waits, so nothing is estimated
+        return pool.Need(work=work, repo=db, tool=tool, gate=gate, mem_mb=None, cores=None)
+    if _estimates is None or _estimates.path != journal.path():
+        _estimates = pool.Estimates()
+    mem, cores = _estimates.estimate(work, db, tool)
+    return pool.Need(work=work, repo=db, tool=tool, gate=gate, mem_mb=mem, cores=cores)
 
 
 def _gate_once(
@@ -560,8 +584,13 @@ def _gate_once(
     env: Mapping[str, str] | None = None,
     check: str = "",
     profile: bool = True,
+    stage: str = "",
+    ticket: str = "",
 ) -> tuple[int | None, str, bool, bool]:
     """(returncode or None on timeout, stdout+stderr, setup_failed, check_failed).
+
+    With a `stage` (attempt, rerun, merge, release, pipeline) the process start waits for
+    `pool.admit` as a gate (ADR-0046 D3); without one, as for `probe_gate`, it starts at once.
 
     `profile`: the active schedule profile adds ORCH_GATE_WORKERS to the environment and lowers
     the priority of the process group (ADR-0045 D6, D7); only the environment, so the
@@ -575,6 +604,7 @@ def _gate_once(
 
     status = ""
     _gate_readings.value = None
+    _gate_started.value = None
     run_dir = make_run_temp(run_root(), "gate")
     try:
         extra = dict(env or {}) | temp_env(run_dir)
@@ -589,15 +619,22 @@ def _gate_once(
             script = gate_script(setup, command, check)
         else:
             script = command
-        r = sh(
-            [*C.gate_shell, script],
-            cwd=path,
-            check=False,
-            timeout=timeout,
-            group=True,
-            extra_env=extra or None,
-            nice=act.nice,
+        admitted = (
+            pool.admit(pool_need(stage, db, "", gate=True), label=f"{ticket or db}: {stage} gate")
+            if stage
+            else nullcontext()
         )
+        with admitted:
+            _gate_started.value = (journal.now(), time.monotonic())
+            r = sh(
+                [*C.gate_shell, script],
+                cwd=path,
+                check=False,
+                timeout=timeout,
+                group=True,
+                extra_env=extra or None,
+                nice=act.nice,
+            )
         _gate_readings.value = (
             getattr(r, "peak_rss_mb", None),
             getattr(r, "cpu_s", None),
@@ -625,12 +662,20 @@ class CommandRun:
     duration_s: float
 
 
-def run_command(db: str, path: Path, command: str, timeout: int) -> CommandRun:
+def run_command(db: str, path: Path, command: str, timeout: int, ticket: str = "") -> CommandRun:
     """Run an operator command with the repository's gate setup and shell (ADR-0026 D5)."""
     started = time.monotonic()
+    _gate_started.value = None
     rc, output, setup_failed, _check_failed = _gate_once(
-        db, str(path), C.repos[db].get("gate_setup", ""), command, timeout
+        db,
+        str(path),
+        C.repos[db].get("gate_setup", ""),
+        command,
+        timeout,
+        stage="pipeline",
+        ticket=ticket,
     )
+    _t0, started = _take_started((journal.now(), started))
     return CommandRun(rc, output, setup_failed, time.monotonic() - started)
 
 
@@ -792,6 +837,8 @@ def _execute_gate(
     files: GateFiles | None = None,
     check: str = "",
     command: str | None = None,
+    stage: str = "attempt",
+    ticket: str = "",
 ):
     """Run `cmd` through the gate shell, rerun once with `gate_rerun` (ADR-0013 Decision 3).
 
@@ -811,8 +858,17 @@ def _execute_gate(
             if rerun:
                 env.pop("ORCH_GATE_REPORT", None)
         rc, out, setup_failed, check_failed = _gate_once(
-            db, path, setup, command, timeout, env=env, check=check
+            db,
+            path,
+            setup,
+            command,
+            timeout,
+            env=env,
+            check=check,
+            stage="rerun" if rerun else stage,
+            ticket=ticket,
         )
+        t0, m0 = _take_started((t0, m0))  # the wait for admission is not run time
         end, seconds = journal.now(), time.monotonic() - m0
         peak_rss_mb, cpu_s = _take_readings()
         kind = None
@@ -1067,7 +1123,17 @@ def run_gate(
             return [False, f"gate data files not created: {e}", "env", None]
         gate_report[:] = [files.report] if files.report else []
         try:
-            return _execute_gate(db, cmd, path, report, files=files, check=check, command=selected)
+            return _execute_gate(
+                db,
+                cmd,
+                path,
+                report,
+                files=files,
+                check=check,
+                command=selected,
+                stage=stage,
+                ticket=str(tid),
+            )
         finally:
             remove_gate_files(files)
 
@@ -2276,7 +2342,14 @@ def release_gate(db: str, path: Path, ticket: str = "release") -> tuple[bool, st
     tests = None
     try:
         rc, out, setup_failed, _check_failed = _gate_once(
-            db, str(path), C.repos[db].get("gate_setup", ""), cmd, timeout, env=files.env
+            db,
+            str(path),
+            C.repos[db].get("gate_setup", ""),
+            cmd,
+            timeout,
+            env=files.env,
+            stage="release",
+            ticket=ticket,
         )
         try:
             tests, problem = journal.junit_summary(Path(files.report))
@@ -2286,6 +2359,7 @@ def release_gate(db: str, path: Path, ticket: str = "release") -> tuple[bool, st
             log(f"{ticket}: gate report: {problem}")
     finally:
         remove_gate_files(files)
+    t0, m0 = _take_started((t0, m0))  # the wait for admission is not run time
     seconds = time.monotonic() - m0
     peak_rss_mb, cpu_s = _take_readings()
     if rc is None:

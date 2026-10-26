@@ -336,7 +336,7 @@ def jr(cfg, monkeypatch, tmp_path):
             clock = types.SimpleNamespace(monotonic=lambda: self.ticks.pop(0))
             monkeypatch.setattr(gitops, "time", clock)  # only gitops sees the fake clock
 
-            def once(db, path, setup, command, timeout, *, env=None, check=""):
+            def once(db, path, setup, command, timeout, *, env=None, check="", **kw):
                 self.commands.append(command)
                 reply = self.replies.pop(0)
                 return reply if len(reply) == 4 else (*reply, False)
@@ -477,3 +477,120 @@ def test_probe_gate_returns_no_output(monkeypatch, tmp_path):
 def test_probe_gate_timeout(monkeypatch, tmp_path):
     _gate_env(monkeypatch, "")
     assert gitops.probe_gate("r", str(tmp_path), "sleep 5", 1) == (None, False)
+
+
+# --- pool admission of gates (ADR-0046 D3, REQ-265) ---
+
+
+def _gate_script(tmp_path, name):
+    events = tmp_path / "events"
+    return (
+        f'echo "start {name}" >> {events}; '
+        f"while [ ! -e {tmp_path}/go-{name} ]; do sleep 0.05; done; "
+        f'echo "end {name}" >> {events}'
+    )
+
+
+def test_req265_gate_outside_orch_run_starts_without_waiting(monkeypatch, tmp_path):
+    from beads_orch import pool
+
+    _gate_env(monkeypatch, "")
+    pool.uninstall()
+    (tmp_path / "go-a").write_text("")
+    rc, *_ = gitops._gate_once(
+        "r", str(tmp_path), "", _gate_script(tmp_path, "a"), 60, stage="attempt", ticket="r-1"
+    )
+    assert rc == 0
+    assert (tmp_path / "events").read_text().split("\n")[:-1] == ["start a", "end a"]
+
+
+def test_req265_second_gate_waits_for_the_first(monkeypatch, tmp_path):
+    import threading
+    import time
+
+    from beads_orch import pool, schedule
+
+    _gate_env(monkeypatch, "")
+    monkeypatch.setattr(pool.journal, "path", lambda: tmp_path / "journal.jsonl")
+    monkeypatch.setattr(pool.util, "log", lambda *a, **k: None)
+    adm = pool.Admission(limits=lambda: schedule.Active(max_parallel=2, max_gates=1))
+    pool.install(adm)
+    events = tmp_path / "events"
+
+    def gate(name, stage):
+        gitops._gate_once(
+            "r", str(tmp_path), "", _gate_script(tmp_path, name), 60, stage=stage, ticket=name
+        )
+
+    threads = [
+        threading.Thread(target=gate, args=("a", "attempt")),
+        threading.Thread(target=gate, args=("b", "merge")),
+    ]
+    try:
+        threads[0].start()
+        deadline = time.monotonic() + 30
+        while not events.exists():
+            assert time.monotonic() < deadline
+            time.sleep(0.02)
+        threads[1].start()
+        with adm.condition:
+            while not adm._waiting:
+                adm.condition.wait(0.05)
+        assert events.read_text().split("\n")[:-1] == ["start a"]
+        (tmp_path / "go-a").write_text("")
+        (tmp_path / "go-b").write_text("")
+        for t in threads:
+            t.join(30)
+        assert events.read_text().split("\n")[:-1] == ["start a", "end a", "start b", "end b"]
+    finally:
+        (tmp_path / "go-a").write_text("")
+        (tmp_path / "go-b").write_text("")
+        pool.uninstall()
+        for t in threads:
+            if t.is_alive():
+                t.join(30)
+
+
+def test_req267_waiting_gate_duration_excludes_the_wait(monkeypatch, tmp_path):
+    import threading
+    import time
+
+    from beads_orch import pool, schedule
+
+    _gate_env(monkeypatch, "")
+    monkeypatch.setattr(pool.journal, "path", lambda: tmp_path / "journal.jsonl")
+    monkeypatch.setattr(pool.util, "log", lambda *a, **k: None)
+    adm = pool.Admission(limits=lambda: schedule.Active(max_parallel=2, max_gates=1))
+    pool.install(adm)
+    events = tmp_path / "events"
+    runs = []
+
+    def gate(name):
+        gitops._execute_gate("r", _gate_script(tmp_path, name), str(tmp_path), runs.append)
+
+    threads = [threading.Thread(target=gate, args=(n,)) for n in "ab"]
+    try:
+        threads[0].start()
+        deadline = time.monotonic() + 30
+        while not events.exists():
+            assert time.monotonic() < deadline
+            time.sleep(0.02)
+        threads[1].start()
+        with adm.condition:
+            while not adm._waiting:
+                adm.condition.wait(0.05)
+        released = journal.now()  # before the first gate ends, so before the second starts
+        (tmp_path / "go-a").write_text("")
+        (tmp_path / "go-b").write_text("")
+        for t in threads:
+            t.join(30)
+    finally:
+        (tmp_path / "go-a").write_text("")
+        (tmp_path / "go-b").write_text("")
+        pool.uninstall()
+        for t in threads:
+            if t.is_alive():
+                t.join(30)
+    second = [r for r in runs if "go-b" in r.command]
+    assert len(second) == 1
+    assert second[0].start >= released

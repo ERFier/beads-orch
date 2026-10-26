@@ -1167,7 +1167,7 @@ def _command(ctx: StepContext) -> Outcome:
     timeout = ctx.cfg.get("timeout_s") or C.general.get("timeout_s", 3600)
     before = _fingerprint()
     with throwaway_clone(db, "_pipeline-" + slug(ctx.arg), tip) as path:
-        run = run_command(db, path, cmd, timeout)
+        run = run_command(db, path, cmd, timeout, ticket=ctx.arg)
     if _fingerprint() != before:
         e["installed"] = True
         log(f"pipeline {db}: {step} changed orch's installation")
@@ -1332,7 +1332,7 @@ def _release_version(ctx: StepContext, commit: str, base: str, rb: str) -> dict 
             return _fail(str(ex))
         start = datetime.now(UTC)
         with throwaway_clone(db, "_release-version", commit) as path:
-            run = run_command(db, path, cmd, _timeout(ctx))
+            run = run_command(db, path, cmd, _timeout(ctx), ticket=ctx.arg)
         _journal_command(ctx, "version", cmd, run.rc, start)
         if run.setup_failed or run.rc is None or run.rc != 0:
             why = "gate_setup failed" if run.setup_failed else "timed out"
@@ -1432,7 +1432,7 @@ def _release_commit(ctx: StepContext, rel: dict, directory: str, filename: str) 
         date = datetime.now(UTC).strftime("%Y-%m-%d")
         cmd = f"towncrier build --yes --version {version} --date {date}"
         start = datetime.now(UTC)
-        run = run_command(db, path, cmd, _timeout(ctx))
+        run = run_command(db, path, cmd, _timeout(ctx), ticket=ctx.arg)
         _journal_command(ctx, "towncrier", cmd, run.rc, start)
         if run.setup_failed:
             return _fail("gate_setup failed", run.output)
