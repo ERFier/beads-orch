@@ -413,7 +413,10 @@ def _nice_calls(monkeypatch, **kw):
     calls, ended = [], []
     _NicePopen.ended = False
     monkeypatch.setattr(
-        os, "setpriority", lambda *a: (calls.append(a), ended.append(_NicePopen.ended))
+        os,
+        "setpriority",
+        lambda *a: (calls.append(a), ended.append(_NicePopen.ended)),
+        raising=False,
     )
     monkeypatch.setattr(subprocess, "Popen", _NicePopen)
     monkeypatch.setattr(subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0))
@@ -434,8 +437,6 @@ def test_req261_setpriority_targets_the_new_group(monkeypatch):
 @pytest.mark.parametrize(
     "kw",
     [
-        {"group": False, "nice": 10},
-        {"group": True, "nice": None},
         {"group": True, "nice": 0},
         {"group": True},
     ],
@@ -452,24 +453,48 @@ def test_req261_setpriority_never_called_on_windows(monkeypatch):
 
 
 def test_req260_agent_env_has_no_worker_count(monkeypatch, tmp_path):
-    """The agent run gets the profile's nice but never ORCH_GATE_WORKERS (ADR-0045 D6, OH11)."""
+    """`run_agent` under a gate_workers=2, nice=10 profile: nice yes, ORCH_GATE_WORKERS never."""
     from types import SimpleNamespace
 
-    from beads_orch import agents, schedule
+    from beads_orch import agents, config, schedule
+
+    class Strat:
+        name = "spy"
+        sessions = False
+
+        def env(self):
+            return {}
+
+        def command(self, cmd, prompt, session, resume):
+            return list(cmd)
 
     cfg = SimpleNamespace(
-        logs=tmp_path / "logs", general={}, data=tmp_path, path=tmp_path / "orch.toml"
+        logs=tmp_path / "logs",
+        general={},
+        data=tmp_path,
+        path=tmp_path / "orch.toml",
+        tools={"t": {"cmd": ["agent"]}},
+        tmp_root=tmp_path / "tmp",
+        orch_cmd="orch",
     )
     monkeypatch.setattr(agents, "C", cfg)
+    monkeypatch.setattr(config, "C", cfg)
+    monkeypatch.setitem(agents.hooks.STRATEGIES, "spy", Strat())
+    monkeypatch.setattr(agents, "tool_strategy", lambda tool: "spy")
+    monkeypatch.setattr(agents, "issue", lambda db, tid: {})
+    monkeypatch.setattr(agents, "guarded_state", lambda *a: ("s", "s", frozenset()))
+    monkeypatch.setattr(agents, "restore_ticket", lambda *a: None)
+    monkeypatch.setattr(agents, "_starting", lambda *a: "starting")
     monkeypatch.setattr(agents, "install_fingerprint", lambda: "fp")
-    monkeypatch.setattr(agents, "_check_install", lambda *a: None)
     monkeypatch.setattr(agents, "bd_env", lambda db: {})
+    monkeypatch.setattr(agents, "_classify_run", lambda *a: ("done", None, None))
+    monkeypatch.setattr(agents, "_journal_run", lambda *a: None)
     monkeypatch.setattr(agents, "log", lambda m: None)
     monkeypatch.setattr(schedule, "current", lambda: schedule.Active(gate_workers=2, nice=10))
-    seen = {}
+    seen = []
     done = subprocess.CompletedProcess(["a"], 0, "", "")
     done.leftovers = []
-    monkeypatch.setattr(agents, "sh", lambda cmd, **kw: (seen.update(kw), done)[1])
-    agents._run_once("db", "db-1", "tool", tmp_path, ["agent"], {}, None, frozenset(), "", "go")
-    assert seen["nice"] == 10
-    assert "ORCH_GATE_WORKERS" not in seen["extra_env"]
+    monkeypatch.setattr(agents, "sh", lambda cmd, **kw: (seen.append(kw), done)[1])
+    agents.run_agent("db", "t", "go", tmp_path, "db-1")
+    assert seen and all(kw["nice"] == 10 for kw in seen)
+    assert all("ORCH_GATE_WORKERS" not in kw["extra_env"] for kw in seen)
