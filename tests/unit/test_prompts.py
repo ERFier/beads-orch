@@ -105,6 +105,14 @@ def test_planner_fallback_rule_is_rendered_before_commands(tmp_path):
     assert raw.splitlines()[0] == FIRST_LINES[name]
 
 
+@pytest.mark.req("REQ-245")
+def test_req245_b_planner_parent_rule(tmp_path, monkeypatch):
+    monkeypatch.setattr(agents, "root_of", lambda _: "change-epic")
+    rendered = _render_in_process(tmp_path, "planner.md")
+    assert "Create every ticket with `--parent change-epic`" in rendered
+    assert "If the ticket belongs to a work package" not in rendered
+
+
 @pytest.mark.parametrize("prompt", PROMPTS, ids=lambda p: p.name)
 def test_result_writing_prompts_carry_the_rules(tmp_path, prompt):
     raw = _raw(prompt)
