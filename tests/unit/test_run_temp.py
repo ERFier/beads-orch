@@ -135,6 +135,17 @@ def test_req253_pid_alive():
     assert util.pid_alive(os.getpid())
     assert not util.pid_alive(DEAD)
     assert not util.pid_alive(0)
+    # Ids the platform cannot represent: no process, never an exception into the sweep.
+    assert not util.pid_alive(9_999_999_999)
+    assert not util.pid_alive(2**64)
+
+
+def test_req253_run_dir_names_cap_the_pid_at_seven_digits(tmp_path):
+    assert util.RUN_DIR_RE.fullmatch("gate-4194304-0123456789abcdef")
+    assert not util.RUN_DIR_RE.fullmatch("gate-99999999-0123456789abcdef")
+    (tmp_path / "gate-9999999999-0123456789abcdef").mkdir()
+    sw = util.sweep_run_temps(tmp_path)
+    assert sw.foreign == ["gate-9999999999-0123456789abcdef"] and sw.removed == 0
 
 
 def test_req253_doctor_reports_entries_and_size(tmp_path):

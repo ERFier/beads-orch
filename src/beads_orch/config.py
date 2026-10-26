@@ -17,7 +17,7 @@ from importlib import resources
 from pathlib import Path
 
 from . import secrets
-from .util import log
+from .util import RUN_DIR_RE, log
 
 CONFIG_NAME = "orch.toml"
 DEFAULT_GATE_SHELL: list[str] = ["bash", "-lc"]
@@ -179,7 +179,8 @@ def _check_temp_root(cfg: Config) -> None:
     """`temp_root` must not hold anything but orch's run dirs (ADR-0042 Decision 3).
 
     orch sweeps it at startup, so it must not equal or contain the workspace root, the system
-    repo, the worktree, snapshot or data directory, a repo, or the system temp dir.
+    repo, the worktree, snapshot or data directory, a repo, or the system temp dir. A system
+    temp dir inside one of its run dirs is a run's own TMPDIR and allowed.
     """
     if cfg.tmp_root is None:
         return
@@ -196,11 +197,18 @@ def _check_temp_root(cfg: Config) -> None:
         if isinstance(repo, dict) and isinstance(repo.get("path"), str):
             others[f"repo {db}"] = cfg.root / repo["path"]
     for name, other in others.items():
-        if Path(os.path.realpath(other)).is_relative_to(tmp):
-            raise ConfigError(
-                f"orch.toml: [workspace] temp_root {cfg.tmp_root} must not be or contain {name}; "
-                "orch removes its entries at startup. Use a directory of its own."
-            )
+        real = Path(os.path.realpath(other))
+        if not real.is_relative_to(tmp):
+            continue
+        rel = real.relative_to(tmp).parts
+        if name == "the system temp dir" and rel and RUN_DIR_RE.fullmatch(rel[0]):
+            # A gate's or agent's own TMPDIR (<run dir>/tmp): an orch command started inside a
+            # run, such as `orch-agent ask`, loads the same configuration there.
+            continue
+        raise ConfigError(
+            f"orch.toml: [workspace] temp_root {cfg.tmp_root} must not be or contain {name}; "
+            "orch removes its entries at startup. Use a directory of its own."
+        )
 
 
 def _check_workspace_structure(system: str, repos: dict) -> None:

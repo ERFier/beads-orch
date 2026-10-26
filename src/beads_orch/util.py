@@ -355,7 +355,7 @@ _live_lock = threading.Lock()
 
 
 RUN_LABELS = ("gate", "agent", "files", "index")
-RUN_DIR_RE = re.compile(r"(gate|agent|files|index)-([0-9]{1,10})-[0-9a-f]{16}")
+RUN_DIR_RE = re.compile(r"(gate|agent|files|index)-([0-9]{1,7})-[0-9a-f]{16}")
 
 
 def make_run_temp(root: Path, label: str) -> Path | None:
@@ -448,9 +448,19 @@ def remove_tree(path: Path) -> bool:
 
 
 def pid_alive(pid: int) -> bool:
-    """True while a process with this id exists; never signals it (POSIX and Windows)."""
+    """True while a process with this id exists; never signals it (POSIX and Windows).
+
+    An id out of the platform's range (OverflowError, ValueError) counts as no process.
+    """
     if pid <= 0:
         return False
+    try:
+        return _pid_alive(pid)
+    except (OverflowError, ValueError):
+        return False
+
+
+def _pid_alive(pid: int) -> bool:
     if sys.platform == "win32":
         import ctypes
 
