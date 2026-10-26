@@ -792,7 +792,7 @@ The bundled `proposer.md` starts with `You are the **change proposer** of $REPO`
 
 **Choosing the batch.** At autonomy 0 to 2 the batch comes only from `orch pipeline start BATCH`; until then `propose` waits with `waiting for orch pipeline start <batch>`. At [autonomy 3](#autonomy-3) orch takes it from the ranking.
 
-**The proposal ticket** `Propose <batch>` (labels `role:<propose_role>` and `branch:docs`, P2, `task`) goes into the repo:
+**The proposal ticket** `Propose <batch>` (labels `role:<propose_role>` and `branch:docs`, P2, `task`) goes into the repo below the batch's change ticket `Change <batch>` (an epic labelled `change:<batch>`, with the batch's candidates linked `related`; ADR-0041):
 
 - its folder is `openspec/changes/<batch>` when the repo has `openspec/`, else `specs/<batch>` when it has `.specify/`; neither, or a folder that exists on the base already, holds the step;
 - its first `TEST:` line is `validate_command` with `{change}` = the batch name, so the proposal's gate validates it;
@@ -801,7 +801,7 @@ The bundled `proposer.md` starts with `You are the **change proposer** of $REPO`
 
 **`human_approval`.** When `approve-proposal` comes later in the steps, orch writes `human_approval = "approve-proposal"` into the proposal ticket's state entry. Its merge then waits for `orch approve` whatever `require_approval` says (logged `<tid>: ready to merge, waiting for approval (pipeline step approve-proposal)`, no policy decision, no summary), and `orch run` merges it after approval is recorded. A `ready-to-merge` label written by someone else cannot shorten this. `propose` is done once the proposal is reviewed and waits at `ready-to-merge`; `approve-proposal` then waits for `orch approve <tid>` and the merge by `orch run`. Without `approve-proposal` in `steps` the proposal merges under the repo's normal approval rules, and `propose` waits for the merge itself. A proposal closed without its folder on the base holds the step.
 
-**`plan`** plans the merged folder as `orch plan --change <batch>` (or `--spec specs/<batch>`) does, with the intro `Planned by the change pipeline of <db> (run <run>, batch <batch>).`, and appends `Planned in <folder>: plan ticket <tid> (change pipeline run <run>)` to the notes of each of the batch's candidates. It does not wait for the planning: the planned change, once finished, starts the next run.
+**`plan`** plans the merged folder as `orch plan --change <batch>` (or `--spec specs/<batch>`) does, with the intro `Planned by the change pipeline of <db> (run <run>, batch <batch>).` and the plan ticket below the change ticket, where the planner puts every ticket it creates, and appends `Planned in <folder>: plan ticket <tid> (change pipeline run <run>)` to the notes of each of the batch's candidates. It does not wait for the planning: the planned change, once finished, starts the next run.
 
 ### Autonomy 3
 
