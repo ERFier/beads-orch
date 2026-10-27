@@ -6,6 +6,13 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.35.0] - 2026-10-27
+
+### Added
+
+- `orch ids` and `orch-agent ids` reserve ADR, requirement, risk and other sequential ids across every local branch, and the bundled prompts use them, so parallel changes no longer pick the same number.
+
+
 ## [0.34.2] - 2026-10-27
 
 ### Fixed
