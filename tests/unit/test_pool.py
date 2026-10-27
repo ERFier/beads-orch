@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 
@@ -503,3 +504,31 @@ def test_req264_merge_job_owns_its_tickets_and_target():
     while len(got) < 2:
         got += p.wait(60)
     assert p.owned == set()
+
+
+def test_req272_waiting_start_is_cancelled_even_if_another_start_rewrites_its_reason(harness):
+    h = harness()
+    stop = []
+    h.adm.stopping = lambda: bool(stop)
+    need = _need(gate=False, tool="claude-opus")
+    body, outcome = [], []
+
+    def run_b():
+        try:
+            with h.adm.admit(need, "B: agent run", tool_limit=1):
+                body.append("B")
+        except pool.StartCancelled:
+            outcome.append("cancelled")
+
+    with h.adm.admit(need, "A: agent run", tool_limit=1):
+        t = h.threading.Thread(target=run_b)
+        t.start()
+        h.waiting()
+        with h.adm.condition:
+            stop.append(True)
+    # A released its slot; C (A's gate) recomputes the queue, possibly before B resumes
+    with contextlib.suppress(pool.StartCancelled), h.adm.admit(_need(), "A: attempt gate"):
+        pass
+    t.join(timeout=5)
+    assert not t.is_alive()
+    assert outcome == ["cancelled"] and body == []

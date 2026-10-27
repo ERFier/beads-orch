@@ -345,9 +345,10 @@ class Admission:
         try:
             with self.condition:
                 self._waiting.append(start)
+                waited = False  # local: other threads rewrite start.reason
                 while True:
                     # only a start that already waited is dropped; one that is free goes on
-                    if start.reason and self.stopping():
+                    if waited and self.stopping():
                         util.log(f"{label}: not started, stop requested")
                         raise StartCancelled(label)
                     limits, readings = self.limits(), self.readings()
@@ -375,6 +376,7 @@ class Admission:
                         self.condition.notify_all()
                         break
                     self._write_waiting()
+                    waited = True
                     deadline = self.clock() + SAMPLE_INTERVAL_S
                     self.condition.wait(timeout=max(0, deadline - self.clock()))
             yield
