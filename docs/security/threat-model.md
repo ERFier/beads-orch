@@ -4520,6 +4520,9 @@ An id with class `security` has its row below; every other id resolves through t
 | REQ-282 | spec | agent-prompt-rules: The answerer prompt covers limit stops |
 | REQ-283 | spec | run-journal: Gate lines record the gate profile |
 | REQ-284 | spec | test-budget: The budget compares wall time only between like gates |
+| REQ-285 | spec | change-pipeline: The merge back follows a moved base |
+| REQ-286 | spec | change-pipeline: A change without fragments releases nothing |
+| REQ-287 | spec | change-pipeline: A skipped release keeps its tag |
 
 System derivation: these refine the system requirement that **test tooling must not expand the dispatcher's trust surface** and that the **integrity of the reviewed-content boundary is verifiable** (system DFD, test trust boundary; confirm the exact `SREQ-*` against the system security model). They also follow the non-negotiables in AGENTS.md ("Tests are offline"; committed fakes are "trusted only as far as review goes").
 
