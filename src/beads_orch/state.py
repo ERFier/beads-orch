@@ -583,10 +583,7 @@ def record_answer(q, answer, by, note=None, general=False):
     if general:
         add_pending_decision(q, text)
     # a reused answer reaches the agent once, through cmd_ask's cleaned reuse line
-    log(
-        f"{q['id']} answered ({by})"
-        + ("" if q.get("reused_from") else f": {one_line(text, 500)}")
-    )
+    log(f"{q['id']} answered ({by})" + ("" if q.get("reused_from") else f": {one_line(text, 500)}"))
     emit("answered", question=q, by=by)
 
 
