@@ -360,3 +360,27 @@ def test_req127_d_rule_strings_from_config():
     assert d.rules == ("adr-dir:docs/adr",)
     assert all("rm -rf" not in r for r in d.rules)
     assert approval.decide is decide
+
+
+@pytest.mark.req("REQ-275")
+@pytest.mark.parametrize("path", ["prompts/\x1b[2J.md", "prompts/../etc/x", "prompts/a/../b.md"])
+def test_req275_rule_carries_no_diff_text(path):
+    d = decide(inp([(path, 1)]), pol(loaded=(("dir", "prompts"),)))
+    assert d.rules == ("loaded-file:prompts",)
+    assert d.human
+    assert "contract-files" in dict(d.contributions)
+
+
+@pytest.mark.req("REQ-275")
+def test_req275_fingerprint_changes_with_loaded():
+    plain = approval.fingerprint("tip", pol(loaded=()))
+    loaded = approval.fingerprint("tip", pol(loaded=(("file", "plugins/a.py"),)))
+    assert plain["tip"] == loaded["tip"]
+    assert plain["config"] != loaded["config"]
+
+
+@pytest.mark.req("REQ-275")
+def test_req275_path_and_loaded_file_follow_rules_order():
+    cfg = pol(paths=("plugins/*",), loaded=(("file", "plugins/a.py"),))
+    d = decide(inp([("plugins/a.py", 1)]), cfg)
+    assert d.rules == ("path:plugins/*", "loaded-file:plugins/a.py")
