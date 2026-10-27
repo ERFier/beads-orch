@@ -290,7 +290,13 @@ def debt_window(lines: list[dict], repo: str, after: datetime | None, size: int)
         if start is None or (after is not None and start <= after):
             continue
         out.append(line)
-    return out[-size:] if size > 0 else []
+    if not out or size <= 0:
+        return []
+    profile = gate_profile(out[-1])
+    if profile is None:
+        return []
+    matching = [line for line in out if gate_profile(line) == profile]
+    return matching[-size:]
 
 
 def _budget_gate(line: object, repo: str) -> bool:
