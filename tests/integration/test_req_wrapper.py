@@ -81,7 +81,7 @@ def test_req15_a_wrapper_bytes_and_help(workspace):
     )
     assert h.returncode == 0, h.stderr
     choices = h.stdout.split("{", 1)[1].split("}", 1)[0]
-    assert sorted(choices.split(",")) == ["ask", "backlog", "result"]
+    assert sorted(choices.split(",")) == ["ask", "backlog", "ids", "result"]
 
 
 @pytest.mark.skipif(WINDOWS, reason="a quote in a POSIX path; the symlink fixture is POSIX")
@@ -184,7 +184,7 @@ def test_req15_e_agent_env_has_no_pythonpath(workspace, tmp_path):
     assert "PYTHONPATH" not in d["env"]
     assert d["rc"] == 0, d["err"]
     choices = d["help"].split("{", 1)[1].split("}", 1)[0]
-    assert sorted(choices.split(",")) == ["ask", "backlog", "result"]
+    assert sorted(choices.split(",")) == ["ask", "backlog", "ids", "result"]
 
 
 @pytest.mark.skipif(WINDOWS, reason="symlinks need privileges on Windows")

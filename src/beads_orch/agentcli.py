@@ -14,7 +14,7 @@ from . import cli, hooks, util
 from .config import C, ConfigError
 from .gitops import RESULT_NAME
 
-SUBCOMMANDS = ("ask", "backlog", "result")
+SUBCOMMANDS = ("ask", "backlog", "ids", "result")
 OUTSIDE_RUN = (
     "orch-agent is only available inside agent runs started by orch; "
     "humans use `orch ask` or `orch backlog`."
@@ -126,6 +126,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="cmd", required=True)
     cli.add_ask_args(sub.add_parser("ask"), free_text_required=False)
     cli.add_backlog_args(sub.add_parser("backlog"), free_text_required=False)
+    cli.add_ids_args(sub.add_parser("ids"))
     x = sub.add_parser("result")
     x.add_argument("--status")
     x.add_argument("--summary")
@@ -201,6 +202,12 @@ def main(argv: list[str] | None = None) -> None:
     try:
         if a.cmd == "result":
             cmd_result(a)
+        elif a.cmd == "ids":
+            C.load(Path(os.environ["ORCH_AGENT_CONFIG"]))
+            hooks.load_plugins()
+            a.repo = os.environ.get("ORCH_DB") or ""
+            a.owner = os.environ.get("ORCH_TICKET") or "unknown"
+            cli.cmd_ids(a)
         else:
             free_text_from_stdin(a.cmd, a)
             C.load(Path(os.environ["ORCH_AGENT_CONFIG"]))
