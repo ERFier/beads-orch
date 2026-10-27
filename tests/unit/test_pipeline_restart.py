@@ -441,3 +441,92 @@ def test_req272_one_job_crashes(two_slots, monkeypatch):
     assert ("a-1", "open") in set_to
     assert "recovered interrupted run: a-1" in logs
     assert not st.get("runs")
+
+
+@pytest.mark.req("REQ-272")
+def test_req272_failed_jobs_entries_of_closed_or_held_tickets_are_not_reopened(
+    two_slots, monkeypatch
+):
+    rows, st, runs, logs, behaviour = two_slots
+    both_started, closed = threading.Event(), threading.Event()
+    set_to = []
+    monkeypatch.setattr(loop, "set_status", lambda db, tid, status: set_to.append((tid, status)))
+
+    def a(i, s):  # the agent's work was done and closed; the job then fails
+        rows["a-1"]["status"] = "in_progress"
+        both_started.wait(30)
+        rows["a-1"]["status"] = "closed"
+        closed.set()
+        raise RuntimeError("boom")
+
+    def b(i, s):  # handed to review (held), then fails
+        rows["a-2"].update(status="in_progress", labels=["role:r", "awaiting-review"])
+        both_started.set()
+        assert closed.wait(30)
+        raise ValueError("boom")
+
+    behaviour["a-1"], behaviour["a-2"] = a, b
+    with pytest.raises(SystemExit) as ex:
+        loop.run()
+    assert ex.value.code == 1
+    assert {e["tid"] for e in st["runs"].values()} == {"a-1", "a-2"}  # both entries kept
+    assert "a-1: job failed: RuntimeError" in logs and "a-2: job failed: ValueError" in logs
+
+    loop.run(once=True)
+    assert set_to == []  # neither the closed nor the held ticket is reopened
+    assert not [x for x in logs if x.startswith("recovered interrupted run")]
+    assert not st.get("runs")  # the entries are removed all the same
+    assert runs == ["a-1", "a-2"]
+    assert not [x for x in threading.enumerate() if x.name.startswith("orch-job-")]
+
+
+@pytest.mark.req("REQ-272")
+def test_req272_restart_waits_for_two_running_tickets(two_slots, monkeypatch, tmp_path):
+    rows, st, runs, logs, behaviour = two_slots
+    settings = tmp_path / "machine.toml"
+    settings.write_text(
+        '[schedule]\ndefault_profile = "p"\n[profiles.p]\nmax_parallel = 3\n', encoding="utf-8"
+    )
+    monkeypatch.setenv("ORCH_MACHINE_CONFIG", str(settings))
+    monkeypatch.setattr(C, "general", {"poll_s": 0.05}, raising=False)
+    both, go = threading.Barrier(3, timeout=30), threading.Event()
+    execs: list[list[str]] = []
+
+    def work(tid):
+        def run(i, s):
+            rows[tid]["status"] = "in_progress"
+            both.wait()  # the third party is the test's pipeline stand-in below
+            assert go.wait(30)
+            rows[tid]["status"] = "closed"
+
+        return run
+
+    behaviour["a-1"], behaviour["a-2"] = work("a-1"), work("a-2")
+    monkeypatch.setattr(loop.pipeline, "pipeline_repos", lambda: ["p"])
+
+    def restart_job(*a):
+        both.wait()  # offered while both tickets run
+        return pipeline.Restart(["py"], "p")
+
+    monkeypatch.setattr(loop, "_run_pipeline_job", restart_job, raising=True)
+    wait = loop.pool.Pool.wait
+
+    def wait_and_release(self, timeout):
+        ended = wait(self, timeout)
+        if any(isinstance(j.result, pipeline.Restart) for j in ended):
+            go.set()  # the two tickets may end now; the restart is known
+        return ended
+
+    monkeypatch.setattr(loop.pool.Pool, "wait", wait_and_release)
+
+    def fake_exec(s, restart, release, stopping=lambda: False):
+        execs.append([t for t, r in rows.items() if r["status"] == "closed"])
+        raise SystemExit(0)
+
+    monkeypatch.setattr(loop, "_exec_restart", fake_exec)
+    with pytest.raises(SystemExit) as ex:
+        loop.run()
+    assert ex.value.code == 0
+    assert execs == [["a-1", "a-2"]]  # once, after both ended
+    assert runs == ["a-1", "a-2"]
+    assert not [x for x in threading.enumerate() if x.name.startswith("orch-job-")]

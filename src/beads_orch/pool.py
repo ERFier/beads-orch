@@ -106,7 +106,7 @@ class Pool:
                     job.error = exc
                 finally:
                     with self._condition:
-                        if job.error is not None:
+                        if job.error is not None and not isinstance(job.error, StartCancelled):
                             self.failed.append(job)
                         self._owned.difference_update(job.keys)
                         self._ended.append(job)
@@ -257,6 +257,14 @@ def read_readings(proc_root: Path = Path("/proc")) -> Readings:
     return Readings(values.get("MemAvailable"), swap, load, os.cpu_count() or 1)
 
 
+class StartCancelled(BaseException):
+    """A start waiting for admission was dropped because a stop was requested.
+
+    A BaseException so processors' `except Exception` blocks cannot swallow it; the scheduler
+    reopens the job's ticket (ADR-0046).
+    """
+
+
 @dataclass(eq=False)
 class _Start:
     need: Need
@@ -277,7 +285,9 @@ class Admission:
         clock: Callable[[], float] = time.monotonic,
         waiting_path: Path | None = None,
         rss: Callable[[int], float | None] = util.current_rss_mb,
+        stopping: Callable[[], bool] = lambda: False,
     ) -> None:
+        self.stopping = stopping
         self.readings = readings
         self.limits = limits
         self.clock = clock
@@ -335,7 +345,12 @@ class Admission:
         try:
             with self.condition:
                 self._waiting.append(start)
+                waited = False  # local: other threads rewrite start.reason
                 while True:
+                    # only a start that already waited is dropped; one that is free goes on
+                    if waited and self.stopping():
+                        util.log(f"{label}: not started, stop requested")
+                        raise StartCancelled(label)
                     limits, readings = self.limits(), self.readings()
                     swap = (
                         readings.swap_used_mb is not None
@@ -361,6 +376,7 @@ class Admission:
                         self.condition.notify_all()
                         break
                     self._write_waiting()
+                    waited = True
                     deadline = self.clock() + SAMPLE_INTERVAL_S
                     self.condition.wait(timeout=max(0, deadline - self.clock()))
             yield
