@@ -4546,6 +4546,10 @@ An id with class `security` has its row below; every other id resolves through t
 | REQ-285 | spec | change-pipeline: The merge back follows a moved base |
 | REQ-286 | spec | change-pipeline: A change without fragments releases nothing |
 | REQ-287 | spec | change-pipeline: A skipped release keeps its tag |
+| REQ-288 | spec | id-allocation: Ids are reserved across every local branch |
+| REQ-289 | spec | id-allocation: A reservation holds until the base branch passes it |
+| REQ-290 | spec | id-allocation: A reservation request is checked before anything is read |
+| REQ-291 | spec | id-allocation: Prompts reserve ids before they write them |
 
 System derivation: these refine the system requirement that **test tooling must not expand the dispatcher's trust surface** and that the **integrity of the reviewed-content boundary is verifiable** (system DFD, test trust boundary; confirm the exact `SREQ-*` against the system security model). They also follow the non-negotiables in AGENTS.md ("Tests are offline"; committed fakes are "trusted only as far as review goes").
 
