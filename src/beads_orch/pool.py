@@ -160,6 +160,7 @@ def estimate(
     profile: tuple[int | None, int] | None = None,
 ) -> tuple[float | None, float | None]:
     """Estimate memory (MB) and CPU (cores) from the last ten measured runs of a key."""
+
     def collect(*, match_profile: bool) -> list[tuple[float, float]]:
         samples: list[tuple[float, float]] = []
         for line in reversed(lines):
@@ -175,12 +176,14 @@ def estimate(
                     continue
             else:
                 continue
-            peak, cpu, duration = (
-                line.get(k) for k in ("peak_rss_mb", "cpu_s", "duration_s")
-            )
+            peak, cpu, duration = (line.get(k) for k in ("peak_rss_mb", "cpu_s", "duration_s"))
             if any(isinstance(v, bool) or not isinstance(v, int | float) for v in (peak, cpu)):
                 continue
-            if isinstance(duration, bool) or not isinstance(duration, int | float) or not duration > 0:
+            if (
+                isinstance(duration, bool)
+                or not isinstance(duration, int | float)
+                or not duration > 0
+            ):
                 continue
             samples.append((peak, cpu / duration))
             if len(samples) == ESTIMATE_WINDOW:
