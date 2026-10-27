@@ -1,0 +1,1 @@
+The test budget's wall delta and noise, the gate-debt median, the `orch metrics` gate medians and the gate admission estimates compare only gates with the same worker count and niceness; gate lines record `gate_workers` and `nice`; older lines count as `workers auto, nice 0`.

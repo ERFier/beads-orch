@@ -976,7 +976,7 @@ When the active profile sets `gate_workers`, orch adds `ORCH_GATE_WORKERS=<n>` t
 test_command = 'python -m pytest -q -n "${ORCH_GATE_WORKERS:-auto}"'
 ```
 
-Without the key the variable is absent, so the expression gives `auto`. The variable reaches the gate only through its environment: the gate script, the journal's `command`, `last_gate.command` and the reuse fingerprint stay unchanged, so a gate that passed with 12 workers is not repeated with 2. Agents and `orch doctor --gate` probes never get it.
+Without the key the variable is absent, so the expression gives `auto`. Each gate line in the run journal records `gate_workers` and `nice`; older lines count as workers `auto`, nice `0` (ADR-0049). The variable reaches the gate only through its environment: the gate script, the journal's `command`, `last_gate.command` and the reuse fingerprint stay unchanged, so a gate that passed with 12 workers is not repeated with 2. Agents and `orch doctor --gate` probes never get it.
 
 ### Switches and reloads
 
