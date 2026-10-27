@@ -400,7 +400,7 @@ def test_towncrier_timeout_and_setup_failure(env, monkeypatch):
             gitops.CommandRun(1, "no setup", True, 1.0),
         ]
     )
-    monkeypatch.setattr(pipeline, "run_command", lambda *a: next(runs))
+    monkeypatch.setattr(pipeline, "run_command", lambda *a, **k: next(runs))
     held(run(env), "towncrier timed out after 60 s")
     held(run(env), "gate_setup failed")
 

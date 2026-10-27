@@ -6,6 +6,7 @@ Plugins add kinds the same way (docs/extending.md).
 
 from __future__ import annotations
 
+import json
 import subprocess
 from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
@@ -50,12 +51,12 @@ from .gitops import (
     note_gate_commit,
     notify_ready,
     paths_text,
-    reference_dirs,
-    refresh_snapshot,
+    reference_lease,
     remove_worktree,
     resolution_of,
     run_gate,
     send_back,
+    snapshot_lease,
     summary_worktree,
     sync_with_base,
     ticket_base,
@@ -69,16 +70,20 @@ from .notify import notify
 from .state import (
     QUESTION_ROUTE_AT,
     clean_reason,
+    current_job,
     pause_entries,
     q_by_ticket,
     q_display,
+    q_file,
     q_format,
     q_open_for,
     q_save,
     question_total,
     questions_since_replan,
     record_answer,
+    runs,
     save_state,
+    state_lock,
     triage_question,
     tstate,
 )
@@ -134,16 +139,44 @@ def complete_ask(q: dict, blocked: dict | None = None) -> None:
         q_save(q)
 
 
+def set_notify_deferred(q: dict, value: bool) -> None:
+    """Set `notify_deferred` on the question and save it, under the state lock.
+
+    The state lock is not re-entrant: nothing in here calls `save_state` (ADR-0046 PD5)."""
+    with state_lock():
+        q["notify_deferred"] = value
+        q_save(q)
+
+
+def claim_deferred(q: dict) -> dict | None:
+    """Claim a question's deferred notification: the fresh question, or None if not ours.
+
+    Under the state lock the question file is re-read, `notify_deferred` must still be true and
+    the question unanswered; it is then set to false and saved. Only the claimer sends."""
+    with state_lock():
+        try:
+            fresh = json.loads(q_file(q["db"], q["id"]).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if fresh.get("notify_deferred") is not True or fresh.get("answer"):
+            return None
+        fresh["notify_deferred"] = False
+        q_save(fresh)
+    q["notify_deferred"] = False
+    return fresh
+
+
 def notify_deferred(qs: Iterable[dict]) -> None:
     """Release each deferred, unanswered question: triage it, else notify the human once."""
     for q in qs:
         if q.get("notify_deferred") is True and not q.get("answer"):
-            if q.get("triage_role") and q.get("answerer") == "human":
-                triage_question(q, q["triage_role"])
+            claimed = claim_deferred(q)
+            if claimed is None:
                 continue
-            notify(q_display(q), "New question for you")
-            q["notify_deferred"] = False
-            q_save(q)
+            if claimed.get("triage_role") and claimed.get("answerer") == "human":
+                triage_question(claimed, claimed["triage_role"])
+                continue
+            notify(q_display(claimed), "New question for you")
 
 
 def route_questions(db: str, i: dict, role: str, rc: dict, s: dict) -> bool:
@@ -374,23 +407,24 @@ def process_work(db, i, role, rc, s):
     if note:
         old = st.get("findings")
         st["findings"] = note + (f"\n\n{old}" if old else "")
-    refs = reference_dirs(rc, db)
-    prompt = (
-        render(
-            rc,
-            db,
-            refs,
-            TICKET=tid,
-            BRANCH=branch,
-            BASE=base,
-            RESULT_PATH=str(result_path(path)),
+    with reference_lease(rc, db) as (snap, refs):
+        prompt = (
+            render(
+                rc,
+                db,
+                refs,
+                snap,
+                TICKET=tid,
+                BRANCH=branch,
+                BASE=base,
+                RESULT_PATH=str(result_path(path)),
+            )
+            + "\n\n"
+            + ticket_context(db, i, st)
         )
-        + "\n\n"
-        + ticket_context(db, i, st)
-    )
-    ok, res, meta = run_agent(
-        db, tool, prompt, path, tid, refs, role=role, attempt=st.get("attempts", 0) + 1, s=s
-    )
+        ok, res, meta = run_agent(
+            db, tool, prompt, path, tid, refs, role=role, attempt=st.get("attempts", 0) + 1, s=s
+        )
     note_run(st, meta)
     routed = route_questions(db, i, role, rc, s)
     if handle_unavailable(db, tid, rc, s, meta, has_result=res is not None):
@@ -586,18 +620,19 @@ def _plan_mitigations(db, i, res):
 
 
 def _merge_with_marker(db: str, impl: dict, s: dict):
-    """Name the merged ticket in the running marker while the merge runs (ADR-0021 Decision 6)."""
-    running = s.get("running")
-    if isinstance(running, dict):
-        running["step"] = "merge"
-        running["merging"] = impl["id"]
+    """Name the merged ticket in the job's runs entry while the merge runs (ADR-0021 Decision 6)."""
+    job_id = current_job.get()
+    run = runs(s).get(job_id) if job_id else None
+    if run is not None:
+        run["step"] = "merge"
+        run["merging"] = impl["id"]
         save_state(s)
     try:
         return merge_or_hold(db, impl, s)
     finally:
-        if isinstance(running, dict):
-            running.pop("step", None)
-            running.pop("merging", None)
+        if run is not None:
+            run.pop("step", None)
+            run["merging"] = None
             save_state(s)
 
 
@@ -628,6 +663,7 @@ def review_prompt(
     base: str,
     path,
     merge_resolution: str = "",
+    snap=None,
 ) -> str:
     """Build the prompt of a review run, identically in every round.
 
@@ -641,6 +677,7 @@ def review_prompt(
             rc,
             db,
             refs,
+            snap,
             TICKET=tid,
             REVIEW=rid,
             BRANCH=branch,
@@ -726,32 +763,33 @@ def process_review(db, i, role, rc, s):
             log(f"{tid}: {base} conflicts with the branch, sent back before review")
         set_status(db, tid, "open")
         return
-    refs = reference_dirs(rc, db)
     set_status(db, rid, "in_progress")
-    prompt = review_prompt(
-        rc,
-        db,
-        refs,
-        tid,
-        impl,
-        st_impl,
-        rid=rid,
-        branch=branch,
-        base=base,
-        path=path,
-        merge_resolution=merge_resolution_section(db, tid, s, base=base, path=path),
-    )
-    ok, res, meta = run_agent(
-        db,
-        tool,
-        prompt,
-        path,
-        rid,
-        refs,
-        role=role,
-        attempt=tstate(s, db, rid).get("attempts", 0) + 1,
-        s=s,
-    )
+    with reference_lease(rc, db) as (snap, refs):
+        prompt = review_prompt(
+            rc,
+            db,
+            refs,
+            tid,
+            impl,
+            st_impl,
+            rid=rid,
+            branch=branch,
+            base=base,
+            path=path,
+            merge_resolution=merge_resolution_section(db, tid, s, base=base, path=path),
+            snap=snap,
+        )
+        ok, res, meta = run_agent(
+            db,
+            tool,
+            prompt,
+            path,
+            rid,
+            refs,
+            role=role,
+            attempt=tstate(s, db, rid).get("attempts", 0) + 1,
+            s=s,
+        )
     note_run(tstate(s, db, rid), meta)
     unavailable = handle_unavailable(db, rid, rc, s, meta, has_result=res is not None)
     git("reset", "--hard", cwd=path, check=False)  # reviewers never change code
@@ -849,16 +887,16 @@ def process_answer(db, i, role, rc, s):
     if tool is None:
         return
     set_status(db, i["id"], "in_progress")
-    refresh_snapshot(all_dbs())
     blocked = issue(q["db"], q["blocks"])
-    prompt = (
-        render(rc, db, RESULT_PATH=str(result_path(C.snap)))
-        + "\n\n## Question\n"
-        + q_format(q)
-        + f"\n\n## Ticket it blocks ({q['db']})\n"
-        + ticket_context(q["db"], blocked, {})
-    )
-    ok, res, meta = run_agent(db, tool, prompt, C.snap, i["id"], role=role, s=s)
+    with snapshot_lease(all_dbs()) as snap:
+        prompt = (
+            render(rc, db, snap=snap, RESULT_PATH=str(result_path(snap)))
+            + "\n\n## Question\n"
+            + q_format(q)
+            + f"\n\n## Ticket it blocks ({q['db']})\n"
+            + ticket_context(q["db"], blocked, {})
+        )
+        ok, res, meta = run_agent(db, tool, prompt, snap, i["id"], role=role, s=s)
     if handle_unavailable(db, i["id"], rc, s, meta, has_result=res is not None):
         return
     if not ok or not res or res.get("escalate"):
@@ -909,22 +947,23 @@ def process_rank(db, i, role, rc, s):
             "trigger": "adopted",
         }
     set_status(db, tid, "in_progress")
-    refresh_snapshot(all_dbs())
     try:
         inp = candidates.build_input(s, now)
     except candidates.CandidatesError as e:
         return _rank_fail(db, tid, f"rank input unavailable: {e}")
-    prompt = render(
-        rc,
-        db,
-        TICKET=tid,
-        DB=db,
-        RESULT_PATH=str(result_path(C.snap)),
-        RANK_INPUT=candidates.input_text(inp),
-    )
-    ok, res, meta = run_agent(
-        db, tool, prompt, C.snap, tid, role=role, attempt=st.get("attempts", 0) + 1, s=s
-    )
+    with snapshot_lease(all_dbs()) as snap:
+        prompt = render(
+            rc,
+            db,
+            snap=snap,
+            TICKET=tid,
+            DB=db,
+            RESULT_PATH=str(result_path(snap)),
+            RANK_INPUT=candidates.input_text(inp),
+        )
+        ok, res, meta = run_agent(
+            db, tool, prompt, snap, tid, role=role, attempt=st.get("attempts", 0) + 1, s=s
+        )
     note_run(st, meta)
     if handle_unavailable(db, tid, rc, s, meta, has_result=res is not None):
         return
@@ -969,23 +1008,26 @@ def _process_meta(db, i, role, rc, s, kind_name):
     if tool is None:
         return
     set_status(db, tid, "in_progress")
-    refresh_snapshot(all_dbs())
     ref = specs.spec_ref(i, db)
-    prompt = render(rc, db, TICKET=tid, DB=db, RESULT_PATH=str(result_path(C.snap)))
-    if ref:
-        prompt += "\n" + specs.prompt_section(ref, s, db)
-    prompt += "\n\n" + ticket_context(db, i, st, change_tickets=(kind_name == "replan"))
-    ok, res, meta = run_agent(
-        db,
-        tool,
-        prompt,
-        C.snap,
-        tid,
-        keep_role_labels=(kind_name == "replan"),
-        role=role,
-        attempt=st.get("attempts", 0) + 1,
-        s=s,
-    )
+    view = None
+    with snapshot_lease(all_dbs()) as snap:
+        prompt = render(rc, db, snap=snap, TICKET=tid, DB=db, RESULT_PATH=str(result_path(snap)))
+        if ref:
+            prompt += "\n" + specs.prompt_section(ref, s, db, snap)
+        prompt += "\n\n" + ticket_context(db, i, st, change_tickets=(kind_name == "replan"))
+        ok, res, meta = run_agent(
+            db,
+            tool,
+            prompt,
+            snap,
+            tid,
+            keep_role_labels=(kind_name == "replan"),
+            role=role,
+            attempt=st.get("attempts", 0) + 1,
+            s=s,
+        )
+        if ref and kind_name == "plan":
+            view = specs.folder_view(ref, snap)  # the planner's own slot, read while leased
     note_run(st, meta)
     if handle_unavailable(db, tid, rc, s, meta, has_result=res is not None):
         return
@@ -1025,7 +1067,7 @@ def _process_meta(db, i, role, rc, s, kind_name):
         )
         if ref and ref.repo == db:
             acc = specs.accepted_issues(s, ref, db, created)
-    gap = specs.coverage(ref, db, res, s, acc) if ref and kind_name == "plan" else None
+    gap = specs.coverage(ref, db, res, s, acc, view) if ref and kind_name == "plan" else None
     if gap:
         return _spec_gap(db, i, role, rc, s, res, gap, created)
     if kind_name == "plan":
@@ -1037,7 +1079,7 @@ def _process_meta(db, i, role, rc, s, kind_name):
             else:
                 log(f"{ref.key}: no change label for folder name {PurePosixPath(ref.path).name!r}")
         if ref:
-            specs.record_plan(s, ref, db, tid, acc)
+            specs.record_plan(s, ref, db, tid, acc, view)
         bd_close(db, tid, f"Planned: {', '.join(created)}")
     else:
         remove_worktree(db, tid, st.get("branch"))
@@ -1316,13 +1358,16 @@ def summarize(db: str, tid: str, s: dict) -> None:
 def _run_summary(db, tid, s, rc, tool, sm) -> None:
     unit = merge_unit(db, issue(db, tid), s)
     tip = sm["tip"]
-    refs = reference_dirs(rc, db)
-    with summary_worktree(db, unit, tip) as cwd:
+    with (
+        reference_lease(rc, db) as (snap, refs),
+        summary_worktree(db, unit, tip) as cwd,
+    ):
         values = _summary_inputs(db, unit, tip, approval.stored(s, db, tid))
         prompt = render(
             rc,
             db,
             refs,
+            snap,
             TICKET=tid,
             BRANCH=unit.branch,
             BASE=base_of(db),

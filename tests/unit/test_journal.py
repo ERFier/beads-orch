@@ -146,11 +146,11 @@ T0 = datetime(2026, 10, 17, 12, 0, 0, tzinfo=UTC)
 AGENT_KEYS = [
     "v", "type", "ticket", "repo", "role", "kind", "tool", "provider", "model", "attempt",
     "rerun", "session", "start", "end", "duration_s", "exit", "class", "status", "log",
-    "transcript", "usage",
+    "transcript", "usage", "peak_rss_mb", "cpu_s",
 ]  # fmt: skip
 GATE_KEYS = [
     "v", "type", "ticket", "repo", "stage", "rerun_of", "command", "start", "end",
-    "duration_s", "outcome", "flaky", "scope",
+    "duration_s", "outcome", "flaky", "scope", "peak_rss_mb", "cpu_s",
 ]  # fmt: skip
 
 
@@ -187,15 +187,16 @@ def test_agent_line_without_usage(jd):
     assert _agent(usage=None) is True
     assert _agent(usage={"input": True}) is True
     for e in journal.read():
-        assert list(e) == AGENT_KEYS[:-1]
+        assert list(e) == [k for k in AGENT_KEYS if k != "usage"]
 
 
 def test_gate_line_roundtrip(jd):
     assert _gate() is True
-    assert _gate(duration_s=None, outcome="reused") is True
+    assert _gate(duration_s=None, outcome="reused", resources=False) is True
     a, b = journal.read()
     assert list(a) == GATE_KEYS and a["duration_s"] == 1.3
     assert b["duration_s"] is None
+    assert list(b) == GATE_KEYS[:-2]
 
 
 def test_strings_are_cut(jd):
@@ -398,3 +399,37 @@ def test_summarize_ignores_pipeline_lines():
         assert journal.summarize(extra, _by_change, gates=gates) == journal.summarize(
             base, _by_change, gates=gates
         )
+
+
+def test_req273_platform_without_readings(jd):
+    assert _agent(peak_rss_mb=None, cpu_s=None) is True
+    assert _gate(peak_rss_mb=None, cpu_s=None) is True
+    assert _agent(peak_rss_mb=312.4, cpu_s=2.26) is True
+    a, g, m = journal.read()
+    assert (a["peak_rss_mb"], a["cpu_s"], g["peak_rss_mb"], g["cpu_s"]) == (None,) * 4
+    assert (m["peak_rss_mb"], m["cpu_s"]) == (312, 2.3)
+
+
+def test_req273_fields_are_numbers_only(jd):
+    _gate(peak_rss_mb=1234.6, cpu_s=0.04)
+    _gate(peak_rss_mb="1234", cpu_s="9")
+    _agent(peak_rss_mb=True, cpu_s=-1)
+    _agent(peak_rss_mb=float("nan"), cpu_s=float("nan"))
+    g1, g2, a1, a2 = journal.read()
+    assert (g1["peak_rss_mb"], g1["cpu_s"]) == (1235, 0.0)
+    assert isinstance(g1["peak_rss_mb"], int)
+    assert (g2["peak_rss_mb"], g2["cpu_s"]) == (None, None)
+    assert (a1["peak_rss_mb"], a1["cpu_s"]) == (None, None)
+    assert a2["peak_rss_mb"] is None and a2["cpu_s"] is None
+
+
+def test_req273_line_from_older_orch(jd):
+    old = {"v": 1, "type": "gate", "ticket": "t", "repo": "r", "stage": "attempt",
+           "command": "x", "start": "2026-10-17T12:00:00+00:00",
+           "end": "2026-10-17T12:00:01+00:00", "duration_s": 1.0, "outcome": "passed",
+           "flaky": False, "scope": "attempt"}  # fmt: skip
+    (jd / "runs.jsonl").write_text(json.dumps(old) + "\n", encoding="utf-8")
+    _gate()
+    a, b = journal.read()
+    assert a.get("peak_rss_mb") is None and a.get("cpu_s") is None
+    assert "peak_rss_mb" not in a and b["peak_rss_mb"] is None

@@ -933,6 +933,28 @@ def _tick_repo(
             save_state(s)
 
 
+def pipeline_repos() -> list[str]:
+    """The repos with a pipeline, in the loop's repo order."""
+    return [db for db in all_dbs() if db in C.pipelines]
+
+
+def tick_repo(
+    s,
+    db: str,
+    now: datetime,
+    *,
+    started_at: datetime | None,
+    halt: Callable[[], None],
+    stopping: Callable[[], bool] = lambda: False,
+) -> Restart | None:
+    """One step of the pipeline of db; never raises (REQ-158 (g))."""
+    try:
+        return _tick_repo(s, db, now, started_at, halt, stopping)
+    except Exception as ex:  # noqa: BLE001 - the pipeline must never stop the loop
+        log(f"pipeline {db}: tick failed: {type(ex).__name__}")
+        return None
+
+
 def tick(
     s,
     now: datetime,
@@ -951,14 +973,8 @@ def tick(
         halted[0] = True
         halt()
 
-    for db in all_dbs():
-        if db not in C.pipelines:
-            continue
-        try:
-            restart = _tick_repo(s, db, now, started_at, _halt, stopping)
-        except Exception as ex:  # noqa: BLE001 - the pipeline must never stop the loop
-            log(f"pipeline {db}: tick failed: {type(ex).__name__}")
-            continue
+    for db in pipeline_repos():
+        restart = tick_repo(s, db, now, started_at=started_at, halt=_halt, stopping=stopping)
         if halted[0]:
             return None
         if restart is not None:
@@ -1167,7 +1183,7 @@ def _command(ctx: StepContext) -> Outcome:
     timeout = ctx.cfg.get("timeout_s") or C.general.get("timeout_s", 3600)
     before = _fingerprint()
     with throwaway_clone(db, "_pipeline-" + slug(ctx.arg), tip) as path:
-        run = run_command(db, path, cmd, timeout)
+        run = run_command(db, path, cmd, timeout, ticket=ctx.arg)
     if _fingerprint() != before:
         e["installed"] = True
         log(f"pipeline {db}: {step} changed orch's installation")
@@ -1332,7 +1348,7 @@ def _release_version(ctx: StepContext, commit: str, base: str, rb: str) -> dict 
             return _fail(str(ex))
         start = datetime.now(UTC)
         with throwaway_clone(db, "_release-version", commit) as path:
-            run = run_command(db, path, cmd, _timeout(ctx))
+            run = run_command(db, path, cmd, _timeout(ctx), ticket=ctx.arg)
         _journal_command(ctx, "version", cmd, run.rc, start)
         if run.setup_failed or run.rc is None or run.rc != 0:
             why = "gate_setup failed" if run.setup_failed else "timed out"
@@ -1432,7 +1448,7 @@ def _release_commit(ctx: StepContext, rel: dict, directory: str, filename: str) 
         date = datetime.now(UTC).strftime("%Y-%m-%d")
         cmd = f"towncrier build --yes --version {version} --date {date}"
         start = datetime.now(UTC)
-        run = run_command(db, path, cmd, _timeout(ctx))
+        run = run_command(db, path, cmd, _timeout(ctx), ticket=ctx.arg)
         _journal_command(ctx, "towncrier", cmd, run.rc, start)
         if run.setup_failed:
             return _fail("gate_setup failed", run.output)

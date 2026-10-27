@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import threading
 from collections.abc import Iterable, Sequence
 from datetime import date
 
@@ -18,13 +19,26 @@ def bd_env(db: str) -> dict[str, str]:
     return {"BEADS_DIR": str(repo_path(db) / ".beads")}
 
 
+# Lock order (ADR-0046 Decisions 2, 11, 12): the state lock is the outermost and is never taken
+# again inside itself. The bd lock of a database and the branch lock of a (repo, branch) are
+# innermost: held around one subprocess or one ref read and move, never while taking another lock.
+_db_locks: dict[str, threading.Lock] = {}
+_db_locks_guard = threading.Lock()
+
+
+def _db_lock(db: str) -> threading.Lock:
+    with _db_locks_guard:
+        return _db_locks.setdefault(db, threading.Lock())
+
+
 def bd(db, *args, js=False, check=True):
-    r = sh(
-        ["bd", *args] + (["--json"] if js else []),
-        cwd=repo_path(db),
-        check=check,
-        extra_env=bd_env(db),
-    )
+    with _db_lock(db):  # one bd call at a time per database
+        r = sh(
+            ["bd", *args] + (["--json"] if js else []),
+            cwd=repo_path(db),
+            check=check,
+            extra_env=bd_env(db),
+        )
     if not js:
         return r.stdout
     out = r.stdout.strip()

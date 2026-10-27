@@ -16,7 +16,7 @@ from string import Template
 
 import beads_orch
 
-from . import approval, hooks, journal, strategies
+from . import approval, hooks, journal, pool, strategies
 from .beads import (
     HOLD_LABELS,
     bd,
@@ -45,7 +45,7 @@ from .config import (
 )
 from .failures import classify_agent
 from .flow import one_line
-from .gitops import RESULT_NAME, files_paths, id_order, run_root, test_line
+from .gitops import RESULT_NAME, files_paths, id_order, pool_need, run_root, test_line
 from .state import decisions_text, memories_text, q_all, q_open_for
 from .util import direct_url_editable, git, log, program_path, run_temp, sh, temp_env
 
@@ -68,13 +68,14 @@ def worktree_changed(cwd) -> bool:
         return False
 
 
-def repos_overview():
+def repos_overview(snap=None):
+    snap = C.snap if snap is None else snap
     rows = []
     for d, r in C.repos.items():
         setup = f"setup `{r['gate_setup']}`, " if r.get("gate_setup") else ""
         rows.append(
             f"- `{d}` ({r.get('level', 'repo')}, base `{r.get('base_branch', 'main')}`, "
-            f"read-only copy `{C.snap / d}`, {setup}gate `{r.get('test_command') or '–'}`): "
+            f"read-only copy `{snap / d}`, {setup}gate `{r.get('test_command') or '–'}`): "
             f"{r.get('notes', '')}"
         )
     return "\n".join(rows)
@@ -128,8 +129,9 @@ def role_catalog(db: str) -> str:
     return "\n".join(lines) or "- (no plannable roles configured)"
 
 
-def render(rc, db, refs=(), **kw):
+def render(rc, db, refs=(), snap=None, **kw):
     """Fill a role prompt. Placeholders are documented in docs/extending.md."""
+    snap = C.snap if snap is None else snap
     r, sysr = C.repos[db], C.repos[C.system]
     tid = kw.get("TICKET", "")
     frag_dir = r.get("changelog_dir", "")
@@ -149,10 +151,10 @@ def render(rc, db, refs=(), **kw):
             else "(this repo has no changelog fragments)"
         ),
         REFERENCE="\n".join(f"- `{p}`" for p in refs) or "- (none)",
-        REPOS=repos_overview(),
-        SNAPSHOT=str(C.snap),
+        REPOS=repos_overview(snap),
+        SNAPSHOT=str(snap),
         SYSTEM_REPO=C.system,
-        SYSTEM_DIR=str(C.snap / C.system),
+        SYSTEM_DIR=str(snap / C.system),
         SYS_ADR=sysr.get("adr_dir", ""),
         SYS_SECURITY=sysr.get("security_dir", ""),
         SYS_CONTRACTS=sysr.get("contracts_file", ""),
@@ -370,7 +372,7 @@ def _starting(tool: str, strategy, session: str) -> str:
     return f"starting {tool}{label}" + (f" (session {session})" if strategy.sessions else "")
 
 
-def _run_once(db, tid, tool, cwd, cmd, senv, snapshot, keep_role_labels, suffix, starting):
+def _run_once(db, tid, tool, cwd, cmd, senv, snapshot, keep_role_labels, suffix, starting, kind=""):
     """One actual agent run: result file, own run id and log, restore, install check, result."""
     rf = result_path(cwd)
     rf.unlink(missing_ok=True)
@@ -395,6 +397,7 @@ def _run_once(db, tid, tool, cwd, cmd, senv, snapshot, keep_role_labels, suffix,
     )
     exc = None
     leftovers = []
+    peak_rss_mb = cpu_s = None
     returncode = -1
     stdout = stderr = ""
     timed_out = False
@@ -404,26 +407,35 @@ def _run_once(db, tid, tool, cwd, cmd, senv, snapshot, keep_role_labels, suffix,
     try:
         from . import schedule  # lazy: agentcli must not import it (REQ-255)
 
-        r = sh(
-            cmd,
-            cwd=cwd,
-            check=False,
-            timeout=C.general.get("timeout_s", 3600),
-            extra_env=env,
-            group=True,
-            scrub=C.data / "bin",
-            run_id=run_id,
-            label=tid,
-            nice=schedule.current().nice,
-        )
+        with pool.admit(
+            pool_need(kind, db, tool, gate=False),
+            label=f"{tid}: agent run",
+            tool_limit=C.tools[tool].get("max_parallel"),
+        ):
+            # the wait for admission is not run time (it would lower the core estimate)
+            t0, start, m0 = time.time(), journal.now(), time.monotonic()
+            r = sh(
+                cmd,
+                cwd=cwd,
+                check=False,
+                timeout=C.general.get("timeout_s", 3600),
+                extra_env=env,
+                group=True,
+                scrub=C.data / "bin",
+                run_id=run_id,
+                label=tid,
+                nice=schedule.current().nice,
+            )
         logf.write_text(r.stdout + "\n--- stderr ---\n" + r.stderr, encoding="utf-8")
         ok = r.returncode == 0
         returncode = r.returncode
         stdout = r.stdout
         stderr = r.stderr
         leftovers = r.leftovers
+        peak_rss_mb, cpu_s = getattr(r, "peak_rss_mb", None), getattr(r, "cpu_s", None)
     except subprocess.TimeoutExpired as e:
         leftovers = getattr(e, "leftovers", [])
+        peak_rss_mb = getattr(e, "peak_rss_mb", None)
         partial = e.stdout or ""
         stdout = partial.decode("utf-8", "replace") if isinstance(partial, bytes) else partial
         logf.write_text(f"TIMEOUT\n{stdout}", encoding="utf-8")
@@ -433,7 +445,7 @@ def _run_once(db, tid, tool, cwd, cmd, senv, snapshot, keep_role_labels, suffix,
         logf.write_text(f"TOOL ERROR\n{e}", encoding="utf-8")
         ok = False
         exc = e
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, pool.StartCancelled):
         # REQ-21 also covers an interrupt: sh has ended the leftovers; restore, then re-raise.
         note = restore_ticket(db, tid, snapshot, keep_role_labels) if snapshot else None
         if note:
@@ -474,6 +486,8 @@ def _run_once(db, tid, tool, cwd, cmd, senv, snapshot, keep_role_labels, suffix,
         "seconds": seconds,
         "timed_out": timed_out,
         "leftovers": leftovers,
+        "peak_rss_mb": peak_rss_mb,
+        "cpu_s": cpu_s,
         "restored": restored,
         "start": start,
         "end": end,
@@ -575,6 +589,8 @@ def _journal_run(db, tid, tool, strategy, role, attempt, session, cwd, run, kind
             log=run["log"],
             transcript=str(transcript) if transcript else None,
             usage=usage,
+            peak_rss_mb=run.get("peak_rss_mb"),
+            cpu_s=run.get("cpu_s"),
         )
     except Exception as e:  # noqa: BLE001 - the journal must not change a run's outcome
         log(f"{tid}: journal failed: {type(e).__name__}")
@@ -664,8 +680,11 @@ def _run_agent(
         if s is not None and snapshot is not None:
             approval.note_seen(s, db, tid, snapshot[2])
     starting = _starting(tool, strategy, session)
+    role_cfg = C.roles.get(role) if role else None
+    work = role_cfg.get("kind") if isinstance(role_cfg, dict) else None
+    work = work if isinstance(work, str) else ""
     run = _run_once(
-        db, tid, tool, cwd, cmd + add_flags, senv, snapshot, keep_role_labels, "", starting
+        db, tid, tool, cwd, cmd + add_flags, senv, snapshot, keep_role_labels, "", starting, work
     )
     kind, failure, detail = _classify_run(db, tid, cwd, strategy, run)
     jsession = session if strategy.sessions else None
@@ -693,7 +712,7 @@ def _run_agent(
             first, run1 = kind, run
             run = _run_once(
                 db, tid, tool, cwd, cmd2 + add_flags, senv, snapshot, keep_role_labels,
-                "__rerun", starting,
+                "__rerun", starting, work,
             )  # fmt: skip
             kind, failure, detail = _classify_run(db, tid, cwd, strategy, run)
             jsession = session if strategy.sessions else None

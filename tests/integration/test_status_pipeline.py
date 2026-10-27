@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 
+import pytest
+
 from beads_orch import cli
 from beads_orch.config import C
 
@@ -122,19 +124,19 @@ def test_running_merge_marker(workspace):
     ws = workspace()
     _running(ws, step="merge", merging="t1")
     out = ws.orch("status")
-    assert f"Running: r1 merging t1 ({REPO}) since 2026-10-17T10:00:00" in out.splitlines()
+    assert "  running merge r1 since 10:00, merging t1" in out.splitlines()
 
 
 def test_running_older_marker(workspace):
     ws = workspace()
     _running(ws)
     out = ws.orch("status")
-    assert f"Running: r1 ({REPO}) since 2026-10-17T10:00:00" in out.splitlines()
+    assert "  running ticket r1 since 10:00" in out.splitlines()
 
 
 def test_no_running_marker(workspace):
     ws = workspace()
-    assert "Running:" not in ws.orch("status")
+    assert "Jobs: none" in ws.orch("status").splitlines()
 
 
 NOW = datetime(2026, 10, 17, 12, 0, tzinfo=UTC)
@@ -263,18 +265,32 @@ def test_malformed_expedited_state_is_survived(workspace, monkeypatch, tmp_path)
     assert verbs and verbs <= {"list", "ready", "show"}
 
 
-def test_running_ticket_is_not_listed_as_orphaned(workspace):
+@pytest.mark.parametrize("shape", ["legacy", "runs", "mixed"])
+def test_running_ticket_is_not_listed_as_orphaned(workspace, shape):
     ws = workspace()
     t = _ticket(ws, "role:impl-simple")
+    r = _ticket(ws, "role:impl-simple")
     u = _ticket(ws, "role:impl-simple")
-    ws.bd(REPO, "update", t, "--status", "in_progress")
-    ws.bd(REPO, "update", u, "--status", "in_progress")
-    _state(ws, running={"db": REPO, "tid": t, "pid": 1, "started": "2026-10-17T10:00:00"})
+    for x in (t, r, u):
+        ws.bd(REPO, "update", x, "--status", "in_progress")
+    marker = {"db": REPO, "tid": t, "pid": 1, "started": "2026-10-17T10:00:00"}
+    run = {"kind": "ticket", "db": REPO, "tid": r, "started": "2026-10-17T10:05:00"}
+    if shape == "legacy":
+        _state(ws, running=marker)
+        shown = [t]
+    elif shape == "runs":
+        _state(ws, runs={"1-1": run})
+        shown = [r]
+    else:
+        _state(ws, running=marker, runs={"1-1": run})
+        shown = [t, r]
     out = ws.orch("status")
-    assert f"Running: {t} ({REPO}) since 2026-10-17T10:00:00" in out.splitlines()
-    assert "Possibly orphaned in_progress:" in out.splitlines()
-    assert f"   {u} ({REPO})" in out.splitlines()
-    assert f"   {t} ({REPO})" not in out.splitlines()
+    lines = out.splitlines()
+    for x in shown:
+        assert any(f"ticket {x} " in ln and "since 10:" in ln for ln in lines)
+        assert f"   {x} ({REPO})" not in lines
+    assert "Possibly orphaned in_progress:" in lines
+    assert f"   {u} ({REPO})" in lines
 
 
 def test_status_reads_labels_from_list_rows(workspace, monkeypatch, tmp_path):

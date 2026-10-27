@@ -12,6 +12,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 from collections.abc import Callable
 from datetime import UTC, datetime
 from functools import partial
@@ -24,6 +25,7 @@ from . import (  # noqa: F401 - register the built-in kinds
     journal,
     kinds,
     pipeline,
+    pool,
     schedule,
     secrets,
     specs,
@@ -63,17 +65,21 @@ from .hooks import KINDS, emit, load_plugins
 from .kinds import NO_CHANGE_REASON, choose_tool, notify_deferred
 from .notify import notify
 from .state import (
+    add_run,
     approval_of,
     clean_reason,
+    current_job,
     dispatch_pause,
     load_state,
     pause_entries,
     q_all,
+    remove_run,
+    runs,
     save_state,
     valid_approval,
 )
 from .strategies import provider_of
-from .util import log, sweep_run_temps
+from .util import abort_registered, clear_abort, log, sweep_run_temps
 
 # Windows: lock a byte far beyond the JSON content so the payload at offset 0 is readable.
 _LOCK_OFFSET = 1 << 20
@@ -104,6 +110,7 @@ def _pid_alive(pid: int) -> bool:
 
 def _orphaned_in_progress(skip_tid=None, open_by_db=None):
     """Return (db, tid) pairs for in_progress tickets with a role: label and no hold label."""
+    skip = {skip_tid} if isinstance(skip_tid, str) else set(skip_tid or ())
     result = []
     for db in all_dbs():
         rows = open_by_db[db] if open_by_db and db in open_by_db else open_issues(db)
@@ -115,7 +122,7 @@ def _orphaned_in_progress(skip_tid=None, open_by_db=None):
                 continue
             if HOLD_LABELS & i_labels:
                 continue
-            if i["id"] == skip_tid:
+            if i["id"] in skip:
                 continue
             result.append((db, i["id"]))
     return result
@@ -613,9 +620,11 @@ def _merge_approved(s, db, x, e, tried):
         log(f"{tid}: approval removed, sent back")
 
 
-def _merge_pending_ready(s):
-    """Merge approved ready-to-merge units, then those the approval mode allows, and members of
-    an integration change in any repo (their merge needs no approval)."""
+def _merge_queues(s) -> list[tuple[str, str, list[dict]]]:
+    """Clean the approvals and return the merge queues (db, target, rows) in pass order.
+
+    The caller saves the state before it merges, so a dropped approval stays dropped.
+    """
     dbs = all_dbs()
     if "approvals" in s:
         if not isinstance(s["approvals"], dict):
@@ -624,48 +633,65 @@ def _merge_pending_ready(s):
         for k in [k for k in s["approvals"] if k.split(":", 1)[0] not in dbs or ":" not in k]:
             del s["approvals"][k]
             log(f"approvals: removed entry {one_line(k, 80)} (unknown repo)")
+    queues: list[tuple[str, str, list[dict]]] = []
     for db in dbs:
         rows = [x for x in open_issues(db) if has_label(db, x, "ready-to-merge")]
-        tried: set[str] = set()
         if isinstance(s.get("approvals"), dict):
             _clean_approvals(s, db, rows)
-            for x in rows:
-                e = approval_of(s, db, x["id"])
-                if e is not None:
-                    _merge_approved(s, db, x, e, tried)
-        mode = approval.mode(db)
+        by_target: dict[str, list[dict]] = {}
         for x in rows:
-            tid = x["id"]
-            if tid in tried:
+            by_target.setdefault(ticket_base(db, x, s), []).append(x)
+        queues.extend((db, target, group) for target, group in by_target.items())
+    return queues
+
+
+def _merge_queue(s, db: str, target: str, rows: list[dict]) -> None:
+    """Merge the approved units of one target queue, then those the approval mode allows."""
+    tried: set[str] = set()
+    if isinstance(s.get("approvals"), dict):
+        for x in rows:
+            e = approval_of(s, db, x["id"])
+            if e is not None:
+                _merge_approved(s, db, x, e, tried)
+    mode = approval.mode(db)
+    for x in rows:
+        tid = x["id"]
+        if tid in tried:
+            continue
+        if approval.forced(s, db, tid):
+            continue
+        on_base = target == base_of(db)
+        if on_base and mode is True:
+            continue
+        if mode == "policy" and on_base:
+            entry = approval.stored(s, db, tid)
+            if entry is not None and entry["human"] is True:
                 continue
-            if approval.forced(s, db, tid):
+        i = issue(db, tid)
+        if "needs-human" in labels(i) or held_change(db, tid, s) is not None:
+            continue
+        if _merge_blocked(db, i):
+            continue
+        decision = None
+        if on_base and mode == "policy":
+            held, decision = hold_for_approval(db, i, s, sticky=True)
+            if held:
                 continue
-            target = ticket_base(db, x, s)
-            on_base = target == base_of(db)
-            if on_base and mode is True:
-                continue
-            if mode == "policy" and on_base:
-                entry = approval.stored(s, db, tid)
-                if entry is not None and entry["human"] is True:
-                    continue
-            i = issue(db, tid)
-            if "needs-human" in labels(i) or held_change(db, tid, s) is not None:
-                continue
-            if _merge_blocked(db, i):
-                continue
-            decision = None
-            if on_base and mode == "policy":
-                held, decision = hold_for_approval(db, i, s, sticky=True)
-                if held:
-                    continue
-            if decision is not None:
-                ok, why, kind = do_merge(db, tid, s, target, decided=decided_tip(s, db, tid))
-            else:
-                ok, why, kind = do_merge(db, tid, s, target)
-            if ok and decision is not None:
-                log(f"{tid}: merged automatically, score {decision.score} < {decision.threshold}")
-            elif not ok:
-                route_merge_failure(db, i, s, why, kind)
+        if decision is not None:
+            ok, why, kind = do_merge(db, tid, s, target, decided=decided_tip(s, db, tid))
+        else:
+            ok, why, kind = do_merge(db, tid, s, target)
+        if ok and decision is not None:
+            log(f"{tid}: merged automatically, score {decision.score} < {decision.threshold}")
+        elif not ok:
+            route_merge_failure(db, i, s, why, kind)
+
+
+def _merge_pending_ready(s):
+    """Merge approved ready-to-merge units, then those the approval mode allows, and members of
+    an integration change in any repo (their merge needs no approval)."""
+    for q in _merge_queues(s):
+        _merge_queue(s, *q)
 
 
 DEBT_LABEL = "gate-debt"
@@ -893,16 +919,118 @@ def _sweep_temp() -> None:
         log(f"kept {len(sw.foreign)} entries under {root} not made by orch: {shown}{more}")
 
 
+def _run_ticket_fn(db: str, i: dict, role: str, job: pool.Job) -> str | None:
+    return _run_ticket_job(db, i, role, job.id)
+
+
+def _run_ticket_job(db: str, i: dict, role: str, job_id: str) -> str | None:
+    """Run one ticket's processor with its own state copy; "install-changed" means stop the loop.
+
+    The `runs` entry exists from the start of the job to its end (ADR-0046). A
+    KeyboardInterrupt propagates after the entry is removed; the caller reopens the ticket.
+    """
+    from .kinds import needs_human
+
+    s = load_state()
+    failed = False
+    try:
+        # Inside the try so a second interrupt right after the entry is written still removes it.
+        add_run(
+            s,
+            job_id,
+            {
+                "kind": "ticket",
+                "db": db,
+                "tid": i["id"],
+                "pid": os.getpid(),
+                "started": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                "merging": None,
+            },
+        )
+        save_state(s)
+        current_job.set(job_id)
+        rc = C.roles[role]
+        proc = KINDS.get(rc.get("kind", ""))
+        if not proc:
+            needs_human(db, i["id"], f"no processor for kind {rc.get('kind')!r}")
+        else:
+            proc(db, i, role, rc, s)
+    except InstallChanged as e:
+        set_status(db, i["id"], "open")
+        log(str(e))
+        needs_human(db, i["id"], str(e))
+        return "install-changed"
+    except subprocess.CalledProcessError as e:
+        log(f"{i['id']}: error in {e.cmd}: {e.stderr}")
+        needs_human(db, i["id"], "dispatcher error, see log")
+    except Exception:
+        failed = True  # the entry stays: the next start recovers the ticket (ADR-0046 Decision 9)
+        raise
+    finally:
+        current_job.set(None)
+        # Save the job's own copy: the processor's changes are only persisted here, and
+        # save_state merges per entry, so the removal does not clobber other jobs.
+        if not failed:
+            remove_run(s, job_id)
+        save_state(s)
+    return None
+
+
+def _run_merge_job(db: str, target: str, rows: list[dict], job: pool.Job) -> None:
+    """Merge one (repo, target) queue with its own state copy."""
+    s = load_state()
+    try:
+        _merge_queue(s, db, target, rows)
+    finally:
+        save_state(s)
+
+
+def _run_summary_job(
+    stop: Callable[[], bool], halt: Callable[[], None], held: bool, job: pool.Job
+) -> None:
+    s = load_state()
+    try:
+        _summarize_waiting(s, stop, halt, held=held)
+    finally:
+        save_state(s)
+
+
+def _run_pipeline_job(
+    db: str,
+    now: datetime,
+    started_at: datetime,
+    halt: Callable[[], None],
+    stopping: Callable[[], bool],
+    job: pool.Job,
+) -> pipeline.Restart | None:
+    s = load_state()
+    try:
+        return pipeline.tick_repo(s, db, now, started_at=started_at, halt=halt, stopping=stopping)
+    finally:
+        save_state(s)
+
+
+JOIN_S = 3600.0  # a job still running after an error is waited for, not abandoned
+SLICE_S = 0.25  # the scheduler wakes at least this often to see an interrupt
+
+
 def run(once=False, max_tickets=None):
     from . import preflight
-    from .kinds import needs_human
 
     # Graceful shutdown on SIGINT / SIGBREAK (REQ-9, ADR-0006 Decision 5).
     # First interrupt: set stop_requested, wake the idle sleep, log, finish current ticket.
     # Second interrupt: raise KeyboardInterrupt so the ticket is aborted and orch exits 130.
     stop_requested = [False]
     started_at = datetime.now(UTC)
-    _current_tid: list = [None]
+    jobs = pool.Pool()
+
+    def _running_names() -> list[str]:
+        """Ticket or target of every running job, for the stop message."""
+        names = []
+        for j in jobs.running():
+            names.append(j.tid or ", ".join(sorted(j.keys)))
+        return names
+
     _wake = threading.Event()
 
     def _on_interrupt(signum, frame):
@@ -910,7 +1038,7 @@ def run(once=False, max_tickets=None):
             raise KeyboardInterrupt
         stop_requested[0] = True
         _wake.set()
-        tid = _current_tid[0]
+        tid = ", ".join(_running_names())
         # No print here: the handler runs between bytecodes, possibly inside a print/flush of
         # the same BufferedWriter, which raises "reentrant call". os.write bypasses the buffer.
         msg = f"stopping after {tid}" if tid else "stopping"
@@ -950,139 +1078,260 @@ def run(once=False, max_tickets=None):
 
         # Startup: recover a ticket left by a dead run; list other possibly-orphaned tickets.
         s = load_state()
-        running = s.get("running")
-        marker_tid = running.get("tid") if isinstance(running, dict) else None
-        if isinstance(running, dict):
-            # We hold the lock and only the lock holder writes the marker, so it is stale.
+        recovered: set[str] = set()
+        stale = list(runs(s).items())
+        old = s.get("running")
+        if isinstance(old, dict):
+            stale.append(("running", old))
+        for stale_id, entry in stale:
+            # We hold the lock and only the lock holder writes entries, so they are stale.
             # The PID is kept for diagnosis only: PIDs are reused, so it proves nothing.
-            rdb = running.get("db")
-            if marker_tid and rdb:
-                mi = issue(rdb, marker_tid)
+            rdb, rtid = entry.get("db"), entry.get("tid")
+            if rtid and rdb:
+                recovered.add(rtid)
+                mi = issue(rdb, rtid)
                 if mi.get("status") != "closed" and not (HOLD_LABELS & set(labels(mi))):
-                    set_status(rdb, marker_tid, "open")
-                    pid = running.get("pid")
-                    log(f"recovered interrupted run: {marker_tid} (marker pid {pid})")
+                    set_status(rdb, rtid, "open")
+                    log(f"recovered interrupted run: {rtid}")
+            remove_run(s, stale_id)
+        if stale:
             s.pop("running", None)
             save_state(s)
-        for odb, otid in _orphaned_in_progress(skip_tid=marker_tid):
+        for odb, otid in _orphaned_in_progress(skip_tid=recovered):
             log(f"possibly orphaned in_progress: {otid} ({odb})")
 
         pipeline.note_start(s)
+        clear_abort()
+        pool.install(
+            pool.Admission(waiting_path=C.data / "pool.json", stopping=lambda: stop_requested[0])
+        )
         done = 0
-        # Tickets whose last run in this pass changed nothing (see docs/architecture.md, loop).
+        job_counter = 0
+        # Tickets whose last run changed nothing: skipped until idle (docs/architecture.md, loop).
         stalled: set[tuple[str, str]] = set()
-        pending: tuple[str, str, str] | None = None  # the last dispatch, judged on the next read
-        while max_tickets is None or done < max_tickets:
-            C.reload_if_changed()
-            schedule.reload_if_changed()
-            act = schedule.update(datetime.now(UTC))
-            s = load_state()
-            now = datetime.now(UTC)
-            _expire_pauses(s, now)
-            dp = dispatch_pause(s, now)
-            paused = dp is not None and dp["active"]
-            _log_dispatch_hold(dp if paused else None)
-            held = paused or "tickets" in act.hold
-            active = {p: e for p, e in pause_entries(s, now).items() if e["active"]}
-            paused_until = {p: _until_text(e["until"]) for p, e in active.items()}
-            sync_work_packages(s)
-            specs.sync_specs(s)
-            check_changes(s)
-            open_by_db: dict[str, list[dict]] = {}
-            _prune_expedited(s, open_by_db)
-            save_state(s)
-            if "merges" not in act.hold:
-                _merge_pending_ready(s)
-            _gate_debt(s)
-            save_state(s)
-            _summarize_waiting(
-                s,
-                lambda: stop_requested[0],
-                lambda: stop_requested.__setitem__(0, True),
-                held=held,
-            )
-            if not stop_requested[0]:
-                _rank_triggers(s, now)
-                restart = None
-                if "pipeline" not in act.hold:
-                    restart = pipeline.tick(
-                        s,
-                        now,
-                        started_at=started_at,
-                        halt=lambda: stop_requested.__setitem__(0, True),
-                        stopping=lambda: stop_requested[0],
-                    )
-                if restart is not None:
-                    release = _exec_restart(s, restart, release, lambda: stop_requested[0])
-            ready_by_db = read_ready()
-            notify_human_tasks(s, ready_by_db)
-            save_state(s)
-            if pending is not None:
-                if _unchanged(pending, ready_by_db, s) and pending[:2] not in stalled:
-                    stalled.add(pending[:2])
-                    log(f"{pending[1]}: run changed nothing, skipped for the rest of this pass")
-                pending = None
-            db, i, role = next_ticket(
-                frozenset(active),
-                paused_until,
-                s,
-                {
-                    d: [r for r in rs if (d, r.get("id")) not in stalled]
-                    for d, rs in ready_by_db.items()
-                },
-                open_by_db=open_by_db,
-                held=held,
-            )
-            if not i:
-                stalled.clear()  # a new pass may pick them again
-                if once or stop_requested[0]:
+        # Ended ticket jobs, judged on the next read of the ready rows.
+        pending: list[tuple[str, str, str]] = []
+        marks: dict[str, tuple[str, str, str]] = {}  # job id -> (db, tid, mark before)
+        restarts: list[pipeline.Restart] = []
+        interrupted = False
+        failed_exit = False
+
+        def collect(timeout: float) -> int:
+            """Take over the ended jobs: log failures, note stops, restarts and ticket marks."""
+            ended = jobs.wait(timeout)
+            for job in ended:
+                if isinstance(job.error, KeyboardInterrupt):
+                    if job.kind == "ticket" and job.db and job.tid:
+                        set_status(job.db, job.tid, "open")
+                    raise job.error  # an interrupt raised inside a job is the scheduler's
+                err = job.error
+                if isinstance(err, pool.StartCancelled):
+                    # waiting for admission when the stop came: it never started; reopen it
+                    if job.kind == "ticket" and job.db and job.tid:
+                        set_status(job.db, job.tid, "open")
+                    err = None
+                if err is not None:
+                    name = job.tid or job.kind
+                    log(f"{name}: job failed: {type(err).__name__}")
+                    log("".join(traceback.format_exception(err)).rstrip())
+                    stop_requested[0] = True
+                    _wake.set()
+                elif job.result == "install-changed":
+                    stop_requested[0] = True
+                elif isinstance(job.result, pipeline.Restart):
+                    restarts.append(job.result)
+                mark = marks.pop(job.id, None)
+                if mark is not None and not stop_requested[0]:
+                    pending.append(mark)
+            if ended:
+                save_state(s)  # adopt what the jobs saved
+            return len(ended)
+
+        def drain() -> None:
+            collect(0)
+            while jobs.running():
+                collect(SLICE_S)
+            collect(0)
+
+        def idle_wait(limit: float) -> None:
+            _wake.clear()
+            end = time.monotonic() + limit
+            while not _wake.is_set() and not stop_requested[0]:
+                left = end - time.monotonic()
+                if left <= 0 or collect(min(left, SLICE_S)):
                     break
-                _wake.clear()
-                _wake.wait(C.general.get("poll_s", 30))
-                continue
-            if stop_requested[0]:
-                break
-            rc = C.roles[role]
-            proc = KINDS.get(rc.get("kind", ""))
-            _current_tid[0] = i["id"]
-            try:
-                before = _progress_mark(db, i["id"], i, s)
-            except Exception as e:  # noqa: BLE001 - the guard must never stop the loop
-                log(f"{i['id']}: progress check failed: {type(e).__name__}")
-                before = ""
-            try:
-                # Inside the try so a second interrupt right after the marker is written still
-                # restores the ticket and exits 130.
-                s["running"] = {
-                    "db": db,
-                    "tid": i["id"],
-                    "pid": os.getpid(),
-                    "started": time.strftime("%Y-%m-%dT%H:%M:%S"),
-                }
+
+        def offer(kind, keys, fn, *, db=None, tid=None, mark=None):
+            nonlocal job_counter
+            job_counter += 1
+            job = jobs.start(kind, keys, fn, job_id=f"{os.getpid()}-{job_counter}", db=db, tid=tid)
+            if job is None:
+                return None
+            if mark is not None:
+                marks[job.id] = mark
+            if schedule.current().max_parallel == 1:
+                drain()  # one job at a time: today's order
+            return job
+
+        try:
+            while (max_tickets is None or done < max_tickets) and not stop_requested[0]:
+                C.reload_if_changed()
+                schedule.reload_if_changed()
+                act = schedule.update(datetime.now(UTC))
+                s = load_state()
+                now = datetime.now(UTC)
+                _expire_pauses(s, now)
+                dp = dispatch_pause(s, now)
+                paused = dp is not None and dp["active"]
+                _log_dispatch_hold(dp if paused else None)
+                held = paused or "tickets" in act.hold
+                active = {p: e for p, e in pause_entries(s, now).items() if e["active"]}
+                paused_until = {p: _until_text(e["until"]) for p, e in active.items()}
+                sync_work_packages(s)
+                specs.sync_specs(s)
+                check_changes(s)
+                open_by_db: dict[str, list[dict]] = {}
+                _prune_expedited(s, open_by_db)
                 save_state(s)
-                if not proc:
-                    needs_human(db, i["id"], f"no processor for kind {rc.get('kind')!r}")
-                else:
-                    proc(db, i, role, rc, s)
-            except KeyboardInterrupt:
-                set_status(db, i["id"], "open")
+                if "merges" not in act.hold and not restarts:
+                    queues = _merge_queues(s)
+                    save_state(s)
+                    for db, target, rows in queues:
+                        keys = {pool.target_key(db, target)}
+                        keys.update(pool.ticket_key(db, x["id"]) for x in rows)
+                        offer("merge", keys, partial(_run_merge_job, db, target, rows), db=db)
+                _gate_debt(s)
                 save_state(s)
-                raise SystemExit(130) from None
-            except InstallChanged as e:
-                set_status(db, i["id"], "open")
-                log(str(e))
-                needs_human(db, i["id"], str(e))
-                stop_requested[0] = True
-            except subprocess.CalledProcessError as e:
-                log(f"{i['id']}: error in {e.cmd}: {e.stderr}")
-                needs_human(db, i["id"], "dispatcher error, see log")
-            finally:
-                _current_tid[0] = None
-                s.pop("running", None)
+                if not restarts:
+                    offer(
+                        "summary",
+                        {pool.SUMMARY_KEY},
+                        partial(
+                            _run_summary_job,
+                            lambda: stop_requested[0],
+                            lambda: stop_requested.__setitem__(0, True),
+                            held,
+                        ),
+                    )
+                if not stop_requested[0]:
+                    _rank_triggers(s, now)
+                    if "pipeline" not in act.hold:
+                        for db in pipeline.pipeline_repos():
+                            if stop_requested[0] or restarts:
+                                break
+                            offer(
+                                "pipeline",
+                                {pool.pipeline_key(db)},
+                                partial(
+                                    _run_pipeline_job,
+                                    db,
+                                    now,
+                                    started_at,
+                                    lambda: stop_requested.__setitem__(0, True),
+                                    lambda: stop_requested[0],
+                                ),
+                                db=db,
+                            )
+                    if restarts:
+                        drain()  # an exec would end the other jobs
+                        release = _exec_restart(
+                            s, restarts.pop(0), release, lambda: stop_requested[0]
+                        )
+                        restarts.clear()
+                collect(0)  # judge jobs that ended since the last pass against fresh rows
+                ready_by_db = read_ready()
+                notify_human_tasks(s, ready_by_db)
                 save_state(s)
-            done += 1
-            if stop_requested[0]:
-                break
-            pending = (db, i["id"], before)
+                for pdb, ptid, pbefore in pending:
+                    if (
+                        _unchanged((pdb, ptid, pbefore), ready_by_db, s)
+                        and (pdb, ptid) not in stalled
+                    ):
+                        stalled.add((pdb, ptid))
+                        log(f"{ptid}: run changed nothing, skipped until idle")
+                pending.clear()
+                started = False
+                while (
+                    (max_tickets is None or done < max_tickets)
+                    and not stop_requested[0]
+                    and not restarts
+                    and jobs.free_slots()
+                ):
+                    owned = jobs.owned
+                    # An ended ticket job is judged at the next read: no re-pick from stale rows.
+                    unjudged = {m[:2] for m in marks.values()} | {m[:2] for m in pending}
+                    db, i, role = next_ticket(
+                        frozenset(active),
+                        paused_until,
+                        s,
+                        {
+                            d: [
+                                r
+                                for r in rs
+                                if (d, r.get("id")) not in stalled
+                                and (d, r.get("id")) not in unjudged
+                                and pool.ticket_key(d, str(r.get("id"))) not in owned
+                            ]
+                            for d, rs in ready_by_db.items()
+                        },
+                        open_by_db=open_by_db,
+                        held=held,
+                    )
+                    if not i:
+                        break
+                    try:
+                        before = _progress_mark(db, i["id"], i, s)
+                    except Exception as e:  # noqa: BLE001 - the guard must never stop the loop
+                        log(f"{i['id']}: progress check failed: {type(e).__name__}")
+                        before = ""
+                    job = offer(
+                        "ticket",
+                        {pool.ticket_key(db, i["id"])},
+                        partial(_run_ticket_fn, db, i, role),
+                        db=db,
+                        tid=i["id"],
+                        mark=(db, i["id"], before),
+                    )
+                    if job is None:
+                        break
+                    started = True
+                    done += 1
+                    if schedule.current().max_parallel == 1:
+                        break  # one job per pass, as before
+                if started and schedule.current().max_parallel == 1 and not jobs.running():
+                    continue
+                if jobs.running():
+                    idle_wait(C.general.get("poll_s", 30))
+                    continue
+                if not started:
+                    collect(0)
+                    if pending or jobs.running():
+                        continue  # a completion found now needs a fresh read first
+                    stalled.clear()  # idle: no job runs and nothing started, so retry them
+                    if once or stop_requested[0]:
+                        break
+                    idle_wait(C.general.get("poll_s", 30))
+            drain()
+            if jobs.failed:
+                failed_exit = True
+        except KeyboardInterrupt:
+            interrupted = True
+            running = jobs.running()
+            abort_registered()
+            jobs.stop(JOIN_S)
+            s = load_state()
+            for job in running:
+                if job.kind == "ticket" and job.db and job.tid:
+                    set_status(job.db, job.tid, "open")
+                remove_run(s, job.id)
+            save_state(s)
+        if interrupted:
+            raise SystemExit(130)
+        if failed_exit:
+            raise SystemExit(1)
     finally:
-        release()
+        try:
+            jobs.stop(JOIN_S)
+        finally:
+            pool.uninstall()
+            release()

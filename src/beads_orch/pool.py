@@ -1,0 +1,500 @@
+"""Worker-pool resource estimates from the run journal (ADR-0046)."""
+
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+import threading
+import time
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import AbstractContextManager, contextmanager
+from dataclasses import dataclass, field
+from pathlib import Path
+from statistics import mean
+from typing import TYPE_CHECKING
+
+from . import journal, util
+
+if TYPE_CHECKING:
+    from . import schedule
+
+
+def _current_limits() -> schedule.Active:
+    from . import schedule  # lazy: agentcli must not import it (REQ-255)
+
+    return schedule.current()
+
+
+SUMMARY_KEY = "summary"
+
+
+def ticket_key(db: str, tid: str) -> str:
+    return f"ticket:{db}:{tid}"
+
+
+def target_key(db: str, branch: str) -> str:
+    return f"target:{db}:{branch}"
+
+
+def pipeline_key(db: str) -> str:
+    return f"pipeline:{db}"
+
+
+@dataclass
+class Job:
+    id: str
+    kind: str
+    keys: frozenset[str]
+    db: str | None
+    tid: str | None
+    thread: threading.Thread
+    error: BaseException | None = None
+    result: object = None
+    done: threading.Event = field(default_factory=threading.Event)
+
+
+class Pool:
+    """Own job keys and threads within one scheduler process."""
+
+    def __init__(self, *, max_parallel: Callable[[], int] | None = None) -> None:
+        self._limit = max_parallel if max_parallel is not None else self._default_limit
+        self._condition = threading.Condition()
+        self._owned: set[str] = set()
+        self._jobs: list[Job] = []
+        self._ended: list[Job] = []
+        self.failed: list[Job] = []
+        self.interrupted: set[str] = set()
+
+    @staticmethod
+    def _default_limit() -> int:
+        return _current_limits().max_parallel
+
+    @property
+    def owned(self) -> set[str]:
+        with self._condition:
+            return self._owned.copy()
+
+    def running(self) -> list[Job]:
+        with self._condition:
+            return [j for j in self._jobs if j.thread.is_alive() and not j.done.is_set()]
+
+    def free_slots(self) -> int:
+        with self._condition:
+            return max(0, self._limit() - len(self.running()))
+
+    def start(
+        self,
+        kind: str,
+        keys: Iterable[str],
+        fn: Callable[[Job], object],
+        *,
+        job_id: str,
+        db: str | None = None,
+        tid: str | None = None,
+    ) -> Job | None:
+        keys = frozenset(keys)
+        with self._condition:
+            if self._owned.intersection(keys) or self.free_slots() == 0:
+                return None
+            self._owned.update(keys)
+
+            def run() -> None:
+                try:
+                    job.result = fn(job)
+                except BaseException as exc:  # noqa: BLE001 - workers report all failures as data
+                    job.error = exc
+                finally:
+                    with self._condition:
+                        if job.error is not None and not isinstance(job.error, StartCancelled):
+                            self.failed.append(job)
+                        self._owned.difference_update(job.keys)
+                        self._ended.append(job)
+                        job.done.set()
+                        self._condition.notify_all()
+
+            thread = threading.Thread(target=run, name=f"orch-job-{job_id}", daemon=True)
+            job = Job(job_id, kind, keys, db, tid, thread)
+            try:
+                thread.start()
+            except BaseException:
+                self._owned.difference_update(keys)
+                raise
+            # Completion also takes the condition, so registration always precedes it.
+            self._jobs.append(job)
+            return job
+
+    def wait(self, timeout: float | None) -> list[Job]:
+        """Collect completed jobs once, joining their threads before returning."""
+        with self._condition:
+            self._condition.wait_for(lambda: bool(self._ended), timeout=timeout)
+            ended, self._ended = self._ended, []
+            for job in ended:
+                self._jobs.remove(job)
+        for job in ended:
+            job.thread.join()
+        return ended
+
+    def stop(self, timeout: float) -> list[Job]:
+        """Join started jobs up to one overall deadline, without interrupting them."""
+        deadline = time.monotonic() + timeout
+        with self._condition:
+            jobs = self._jobs.copy()
+        for job in jobs:
+            if job.thread.ident is not None:
+                job.thread.join(timeout=max(0, deadline - time.monotonic()))
+        return [job for job in jobs if job.thread.is_alive()]
+
+
+ESTIMATE_WINDOW = 10
+ESTIMATE_MARGIN = 1.25
+SAMPLE_INTERVAL_S = 2.0
+SWAP_GROWTH_MB = 64
+
+
+def estimate(
+    lines: list[dict], work: str, repo: str, tool: str
+) -> tuple[float | None, float | None]:
+    """Estimate memory (MB) and CPU (cores) from the last ten measured runs of a key."""
+    samples: list[tuple[float, float]] = []
+    for line in reversed(lines):
+        if line.get("repo") != repo:
+            continue
+        if line.get("type") == "agent":
+            if line.get("kind") != work or line.get("tool") != tool:
+                continue
+        elif line.get("type") == "gate":
+            if line.get("stage") != work or tool != "":
+                continue
+        else:
+            continue
+        peak, cpu, duration = (line.get(k) for k in ("peak_rss_mb", "cpu_s", "duration_s"))
+        if any(isinstance(v, bool) or not isinstance(v, int | float) for v in (peak, cpu)):
+            continue
+        if isinstance(duration, bool) or not isinstance(duration, int | float) or not duration > 0:
+            continue
+        samples.append((peak, cpu / duration))
+        if len(samples) == ESTIMATE_WINDOW:
+            break
+    if not samples:
+        return None, None
+    return (
+        mean(peak for peak, _ in samples) * ESTIMATE_MARGIN,
+        mean(cpu for _, cpu in samples) * ESTIMATE_MARGIN,
+    )
+
+
+class Estimates:
+    """Reuse journal lines across keys until the file's size or nanosecond mtime changes."""
+
+    def __init__(self, path: Path | None = None) -> None:
+        self.path = path if path is not None else journal.path()
+        self._stamp: tuple[int, int] | None = None
+        self._loaded = False
+        self._lines: list[dict] = []
+
+    def estimate(self, work: str, repo: str, tool: str) -> tuple[float | None, float | None]:
+        """Read changed history through the journal reader and estimate one key."""
+        try:
+            stat = self.path.stat()
+            stamp = (stat.st_size, stat.st_mtime_ns)
+        except OSError:
+            stamp = None
+        if not self._loaded or stamp != self._stamp:
+            try:
+                self._lines = journal.read(self.path)
+            except Exception:  # noqa: BLE001 - an unreadable journal means no estimate
+                self._lines = []
+            self._stamp = stamp
+            self._loaded = True
+        return estimate(self._lines, work, repo, tool)
+
+
+@dataclass(frozen=True)
+class Need:
+    work: str
+    repo: str
+    tool: str
+    gate: bool
+    mem_mb: float | None
+    cores: float | None
+
+
+@dataclass(frozen=True)
+class Readings:
+    mem_available_mb: float | None
+    swap_used_mb: float | None
+    load1: float | None
+    cpus: int
+
+
+def read_readings(proc_root: Path = Path("/proc")) -> Readings:
+    """Read supported host counters; unavailable counters do not prevent admission."""
+    values: dict[str, float] = {}
+    try:
+        lines = (proc_root / "meminfo").read_text().splitlines()
+    except (OSError, UnicodeError):
+        lines = []
+    for line in lines:
+        key, _, raw = line.partition(":")
+        if key not in ("MemAvailable", "SwapTotal", "SwapFree"):
+            continue
+        try:
+            number, unit = raw.split()
+            if unit == "kB":
+                values[key] = int(number) / 1024
+        except ValueError:
+            continue
+    swap = (
+        values["SwapTotal"] - values["SwapFree"]
+        if "SwapTotal" in values and "SwapFree" in values
+        else None
+    )
+    try:
+        load = os.getloadavg()[0]
+    except (OSError, AttributeError):
+        load = None
+    return Readings(values.get("MemAvailable"), swap, load, os.cpu_count() or 1)
+
+
+class StartCancelled(BaseException):
+    """A start waiting for admission was dropped because a stop was requested.
+
+    A BaseException so processors' `except Exception` blocks cannot swallow it; the scheduler
+    reopens the job's ticket (ADR-0046).
+    """
+
+
+@dataclass(eq=False)
+class _Start:
+    need: Need
+    label: str
+    tool_limit: int | None
+    thread_id: int
+    reason: str = ""
+
+
+class Admission:
+    """Admission within one orch process, independent of scheduler job slots."""
+
+    def __init__(
+        self,
+        *,
+        readings: Callable[[], Readings] = read_readings,
+        limits: Callable[[], schedule.Active] = _current_limits,
+        clock: Callable[[], float] = time.monotonic,
+        waiting_path: Path | None = None,
+        rss: Callable[[int], float | None] = util.current_rss_mb,
+        stopping: Callable[[], bool] = lambda: False,
+    ) -> None:
+        self.stopping = stopping
+        self.readings = readings
+        self.limits = limits
+        self.clock = clock
+        self.waiting_path = waiting_path
+        self.rss = rss
+        self.condition = threading.Condition()
+        self._waiting: list[_Start] = []
+        self._running: list[_Start] = []
+        self._swap: float | None = None
+
+    def slots_free(self, running_jobs: int) -> bool:
+        return running_jobs < self.limits().max_parallel
+
+    def _reason(self, start: _Start, limits: schedule.Active, r: Readings, swap: bool) -> str:
+        need = start.need
+        if need.gate and sum(s.need.gate for s in self._running) >= limits.max_gates:
+            return f"max_gates {limits.max_gates} reached"
+        if not need.gate and start.tool_limit is not None:
+            count = sum(not s.need.gate and s.need.tool == need.tool for s in self._running)
+            if count >= start.tool_limit:
+                return f"tool {need.tool} at max_parallel {start.tool_limit}"
+        if not self._running:
+            return ""
+        if limits.memory_reserve_mb is None and limits.cpu_target is None:
+            return ""
+        if need.mem_mb is None or need.cores is None:
+            return "no estimate yet, waits until nothing else runs"
+        if limits.memory_reserve_mb is not None:
+            if r.mem_available_mb is not None:
+                headroom = sum(
+                    max(0, s.need.mem_mb - (self.rss(s.thread_id) or 0))
+                    for s in self._running
+                    if s.need.mem_mb is not None
+                )
+                free = r.mem_available_mb - headroom
+                if free - need.mem_mb < limits.memory_reserve_mb:
+                    return (
+                        f"memory: need {need.mem_mb:g} MB, free {free:g} MB "
+                        f"above reserve {limits.memory_reserve_mb} MB"
+                    )
+            if swap:
+                return "swap use growing"
+        if limits.cpu_target is not None and r.load1 is not None:
+            busy = max(r.load1, sum(s.need.cores or 0 for s in self._running))
+            if busy + need.cores > r.cpus * limits.cpu_target / 100:
+                return (
+                    f"cpu: busy {busy:.1f} of {r.cpus} cores, need {need.cores:.1f}, "
+                    f"target {limits.cpu_target} %"
+                )
+        return ""
+
+    @contextmanager
+    def admit(self, need: Need, label: str, *, tool_limit: int | None = None) -> Iterator[None]:
+        start = _Start(need, label, tool_limit, threading.get_ident())
+        try:
+            with self.condition:
+                self._waiting.append(start)
+                waited = False  # local: other threads rewrite start.reason
+                while True:
+                    # only a start that already waited is dropped; one that is free goes on
+                    if waited and self.stopping():
+                        util.log(f"{label}: not started, stop requested")
+                        raise StartCancelled(label)
+                    limits, readings = self.limits(), self.readings()
+                    swap = (
+                        readings.swap_used_mb is not None
+                        and self._swap is not None
+                        and readings.swap_used_mb - self._swap > SWAP_GROWTH_MB
+                    )
+                    self._swap = readings.swap_used_mb
+                    reasons = [self._reason(s, limits, readings, swap) for s in self._waiting]
+                    first = next(
+                        (s for s, reason in zip(self._waiting, reasons, strict=True) if not reason),
+                        None,
+                    )
+                    for s, reason in zip(self._waiting, reasons, strict=True):
+                        if s is not first and not reason:
+                            reason = "waiting for earlier start"
+                        if reason and reason != s.reason:
+                            util.log(f"{s.label} waits: {reason}")
+                        s.reason = reason
+                    if first is start:
+                        self._waiting.remove(start)
+                        self._running.append(start)
+                        self._write_waiting()
+                        self.condition.notify_all()
+                        break
+                    self._write_waiting()
+                    waited = True
+                    deadline = self.clock() + SAMPLE_INTERVAL_S
+                    self.condition.wait(timeout=max(0, deadline - self.clock()))
+            yield
+        finally:
+            with self.condition:
+                if start in self._waiting:
+                    self._waiting.remove(start)
+                if start in self._running:
+                    self._running.remove(start)
+                self._write_waiting()
+                self.condition.notify_all()
+
+    def _write_waiting(self) -> None:
+        if self.waiting_path is not None:
+            self.write_waiting(self.waiting_path)
+
+    def write_waiting(self, path: Path) -> None:
+        """Atomically publish the queue only when its contents change."""
+        with self.condition:
+            rows = [
+                dict(
+                    label=s.label,
+                    work=s.need.work,
+                    reason=s.reason,
+                    mem_mb=s.need.mem_mb,
+                    cores=s.need.cores,
+                )
+                for s in self._waiting
+            ]
+            text = json.dumps(rows, indent=2) + "\n"
+            try:
+                if path.read_text(encoding="utf-8") == text:
+                    return
+            except (OSError, UnicodeError):
+                pass
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=path.parent, delete=False
+            ) as f:
+                temp = Path(f.name)
+                try:
+                    f.write(text)
+                    f.close()
+                    os.replace(temp, path)
+                finally:
+                    temp.unlink(missing_ok=True)
+
+
+def read_waiting(path: Path) -> list[dict]:
+    try:
+        rows = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return []
+    return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+
+
+_admission: Admission | None = None
+
+
+def install(adm: Admission) -> None:
+    global _admission
+    _admission = adm
+
+
+def uninstall() -> None:
+    global _admission
+    _admission = None
+
+
+@contextmanager
+def admit(need: Need, label: str, *, tool_limit: int | None = None) -> Iterator[None]:
+    adm = _admission
+    if adm is None:
+        yield
+    else:
+        with adm.admit(need, label, tool_limit=tool_limit):
+            yield
+
+
+def write_waiting(path: Path) -> None:
+    """Publish the installed pool's waiting list, if admission is active."""
+    adm = _admission
+    if adm is not None:
+        adm.write_waiting(path)
+
+
+_slots_cond = threading.Condition()
+_slots_leased: set[int] = set()
+
+
+@contextmanager
+def _lease(max_slots: int) -> Iterator[int]:
+    with _slots_cond:
+        while True:
+            free = [k for k in range(max(1, max_slots)) if k not in _slots_leased]
+            if free:
+                k = free[0]
+                _slots_leased.add(k)
+                break
+            _slots_cond.wait()
+    try:
+        yield k
+    finally:
+        with _slots_cond:
+            _slots_leased.discard(k)
+            _slots_cond.notify_all()
+
+
+def lease_snapshot_slot(max_slots: int) -> AbstractContextManager[int]:
+    """Lease the lowest free snapshot slot below max_slots; blocks while none is free."""
+    return _lease(max_slots)
+
+
+def slot_root(root: Path, k: int) -> Path:
+    """The snapshot root of slot k: `root` for slot 0, `root/.slot-<k>` otherwise."""
+    return root if k == 0 else root / f".slot-{k}"
+
+
+def slot0_leased() -> bool:
+    with _slots_cond:
+        return 0 in _slots_leased

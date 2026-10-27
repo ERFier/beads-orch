@@ -24,8 +24,12 @@ from . import secrets
 SCRUBBED_VARS = ("ORCH_CONFIG", "VIRTUAL_ENV", "PYTHONHOME", "PYTHONPATH")
 
 
+_log_lock = threading.Lock()
+
+
 def log(msg: str) -> None:
-    print(f"[orch {time.strftime('%H:%M:%S')}] {msg}", flush=True)
+    with _log_lock:  # lines of different threads never interleave
+        print(f"[orch {time.strftime('%H:%M:%S')}] {msg}", flush=True)
 
 
 def resolve(cmd: list[str]) -> list[str]:
@@ -87,6 +91,157 @@ def _kill_tree(p: subprocess.Popen) -> None:
                 os.killpg(pgid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
+
+
+SAMPLE_INTERVAL_S = 2.0
+
+
+class _Run:
+    """A registered running process group: its leader and the peak RSS seen so far (bytes)."""
+
+    def __init__(self, p: subprocess.Popen, proc_root: Path) -> None:
+        self.p = p
+        self.proc_root = proc_root
+        self.peak: int | None = None
+        self.thread_id = threading.get_ident()
+        self.latest: int | None = None
+
+    def sample(self) -> None:
+        rss = group_rss(self.p.pid, self.proc_root)
+        self.latest = rss
+        if rss is not None and (self.peak is None or rss > self.peak):
+            self.peak = rss
+
+
+_groups: dict[int, _Run] = {}
+_groups_lock = threading.Lock()
+_sampler: threading.Thread | None = None
+
+
+def current_rss_mb(thread_id: int) -> float | None:
+    """Latest RSS sum of groups registered by this thread; None without samples."""
+    with _groups_lock:
+        samples = [run.latest for run in _groups.values() if run.thread_id == thread_id]
+    if not samples or any(sample is None for sample in samples):
+        return None
+    return sum(sample for sample in samples if sample is not None) / 1048576
+
+
+def group_rss(pgid: int, proc_root: Path = Path("/proc")) -> int | None:
+    """Sum of the resident set sizes (bytes) of all processes in group pgid; None without /proc.
+
+    Unreadable or vanished entries are skipped.
+    """
+    try:
+        entries = list(proc_root.iterdir())
+    except OSError:
+        return None
+    try:
+        page = os.sysconf("SC_PAGE_SIZE")
+    except (ValueError, OSError, AttributeError):
+        page = 4096
+    total = 0
+    for entry in entries:
+        if not entry.name.isdigit():
+            continue
+        try:
+            fields = (entry / "stat").read_text(errors="replace").rpartition(")")[2].split()
+            if int(fields[2]) != pgid:
+                continue
+            total += int((entry / "statm").read_text().split()[1]) * page
+        except (OSError, ValueError, IndexError):
+            continue
+    return total
+
+
+def _sample_loop() -> None:
+    while True:
+        time.sleep(SAMPLE_INTERVAL_S)
+        with _groups_lock:
+            runs = list(_groups.values())
+        for run in runs:
+            run.sample()
+
+
+def register(p: subprocess.Popen, proc_root: Path = Path("/proc")) -> _Run:
+    """Register p's process group, sample it once and start the sampler thread if needed."""
+    global _sampler
+    run = _Run(p, proc_root)
+    with _groups_lock:
+        _groups[p.pid] = run
+        if _sampler is None or not _sampler.is_alive():
+            _sampler = threading.Thread(target=_sample_loop, daemon=True, name="rss-sampler")
+            _sampler.start()
+    run.sample()
+    return run
+
+
+def unregister(run: _Run) -> None:
+    with _groups_lock:
+        if _groups.get(run.p.pid) is run:
+            del _groups[run.p.pid]
+
+
+def kill_registered() -> int:
+    """Kill every registered process group under the registry lock; return how many."""
+    with _groups_lock:
+        runs = list(_groups.values())
+        for run in runs:
+            _kill_tree(run.p)
+    return len(runs)
+
+
+_abort = threading.Event()
+
+
+def abort_registered() -> int:
+    """Second interrupt: kill every registered group; running `sh` calls raise KeyboardInterrupt.
+
+    Each worker thread then runs its own interrupt path (restore the ticket, end leftovers).
+    """
+    _abort.set()
+    return kill_registered()
+
+
+def clear_abort() -> None:
+    _abort.clear()
+
+
+def _reap(run: _Run) -> float | None:
+    """Poll the leader; once it ended, reap it, set returncode and unregister.
+
+    Returns the CPU seconds (user + system, leader and its waited-for descendants), or -1.0
+    while the leader still runs. None on Windows (reaped by Popen.wait there).
+    """
+    p = run.p
+    if sys.platform == "win32":
+        try:
+            p.wait(timeout=0.1)
+        except subprocess.TimeoutExpired:
+            return -1.0
+        unregister(run)
+        return None
+    waitid = getattr(os, "waitid", None)
+    if waitid is not None:
+        try:
+            if waitid(os.P_PID, p.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None:
+                run.sample()  # last look before the leader is reaped
+        except ChildProcessError:
+            pass
+    with _groups_lock:
+        try:
+            pid, status, usage = os.wait4(p.pid, os.WNOHANG)
+        except ChildProcessError:
+            pid, status, usage = p.pid, 0, None
+        if pid == 0:
+            return -1.0
+        if usage is not None:
+            p.returncode = os.waitstatus_to_exitcode(status)
+        elif p.returncode is None:
+            p.returncode = 0
+        if _groups.get(p.pid) is run:
+            del _groups[p.pid]
+    return None if usage is None else usage.ru_utime + usage.ru_stime
 
 
 def find_marked(
@@ -246,6 +401,10 @@ def scrub_env(env: dict[str, str], bin_dir: Path) -> dict[str, str]:
     return out
 
 
+def _peak_mb(run: _Run) -> int | None:
+    return None if run.peak is None else round(run.peak / 1048576)
+
+
 # fmt: off
 # `scrub=` stays on the `def sh(` line: tests/test_req_agent_env.py finds scrub= call sites by text.
 def sh(cmd, cwd, check=True, timeout=None, extra_env=None, group=False, scrub=None,
@@ -292,6 +451,8 @@ def sh(cmd, cwd, check=True, timeout=None, extra_env=None, group=False, scrub=No
         **own_group(),
     }
     p = subprocess.Popen(cmd, **popen_kwargs)
+    run = register(p)
+    cpu: float | None = None
     if nice and sys.platform != "win32" and hasattr(os, "setpriority"):
         try:
             os.setpriority(os.PRIO_PGRP, p.pid, nice)
@@ -315,14 +476,16 @@ def sh(cmd, cwd, check=True, timeout=None, extra_env=None, group=False, scrub=No
                 if remaining <= 0:
                     raise subprocess.TimeoutExpired(cmd, timeout)
                 slice_t = min(0.1, remaining)
-            try:
-                p.wait(timeout=slice_t)
+            cpu = _reap(run)
+            if _abort.is_set():
+                raise KeyboardInterrupt
+            if cpu != -1.0:
                 break
-            except subprocess.TimeoutExpired:
-                if deadline is not None and time.monotonic() >= deadline:
-                    raise subprocess.TimeoutExpired(cmd, timeout) from None
+            cpu = None
+            time.sleep(slice_t)
     except (subprocess.TimeoutExpired, KeyboardInterrupt) as exc:
         _kill_tree(p)
+        unregister(run)
         leftovers = end_leftovers(p, run_id, label) if run_id else []
         out_t.join(timeout=5)
         err_t.join(timeout=5)
@@ -332,6 +495,8 @@ def sh(cmd, cwd, check=True, timeout=None, extra_env=None, group=False, scrub=No
             exc.stdout = stdout  # type: ignore[assignment]
             exc.stderr = stderr  # type: ignore[assignment]
             exc.leftovers = leftovers  # type: ignore[attr-defined]
+            exc.peak_rss_mb = _peak_mb(run)  # type: ignore[attr-defined]
+            exc.cpu_s = None  # type: ignore[attr-defined]
         raise
 
     leftovers = end_leftovers(p, run_id, label) if run_id else []
@@ -345,12 +510,16 @@ def sh(cmd, cwd, check=True, timeout=None, extra_env=None, group=False, scrub=No
         timed_out.stdout = stdout  # type: ignore[assignment]
         timed_out.stderr = stderr  # type: ignore[assignment]
         timed_out.leftovers = leftovers  # type: ignore[attr-defined]
+        timed_out.peak_rss_mb = _peak_mb(run)  # type: ignore[attr-defined]
+        timed_out.cpu_s = None  # type: ignore[attr-defined]
         raise timed_out
 
     stdout = "".join(out_buf)
     stderr = "".join(err_buf)
     result = subprocess.CompletedProcess(cmd, p.returncode, stdout, stderr)
     result.leftovers = leftovers  # type: ignore[attr-defined]
+    result.peak_rss_mb = _peak_mb(run)  # type: ignore[attr-defined]
+    result.cpu_s = None if cpu is None else round(cpu, 1)  # type: ignore[attr-defined]
     if check and p.returncode:
         raise subprocess.CalledProcessError(p.returncode, cmd, stdout, stderr)
     return result

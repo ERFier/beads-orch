@@ -505,6 +505,37 @@ def test_running_marker_without_step_loads(st):
     assert got["tid"] == "a-1" and got["pid"] == 1
 
 
+def test_old_running_marker_is_kept_by_a_save(st):
+    marker = {"db": "a", "tid": "a-1", "pid": 1, "started": "x"}
+    _write(st, {"running": marker})
+    s = load_state()
+    save_state(s)
+    assert _disk(st)["running"] == marker
+
+
+def test_req264_runs_entries_of_two_state_copies_are_both_kept(st):
+    from beads_orch.state import add_run, remove_run, runs
+
+    s1, s2 = load_state(), load_state()
+    add_run(s1, "1-1", {"kind": "ticket", "db": "a", "tid": "a-1", "pid": 1, "merging": None})
+    add_run(s2, "1-2", {"kind": "ticket", "db": "a", "tid": "a-2", "pid": 1, "merging": None})
+    save_state(s1)
+    save_state(s2)
+    assert set(_disk(st)["runs"]) == {"1-1", "1-2"}
+    s3 = load_state()
+    assert set(runs(s3)) == {"1-1", "1-2"}
+    remove_run(s1, "1-1")
+    save_state(s1)
+    assert set(_disk(st)["runs"]) == {"1-2"}
+
+
+def test_runs_skips_malformed_entries():
+    from beads_orch.state import runs
+
+    s = {"runs": {"a": {"tid": "x", "db": "d"}, "b": "junk", "c": {"tid": 5}}}
+    assert set(runs(s)) == {"a"}
+
+
 # ------------------------------------------------------------------ approvals (ADR-0030)
 
 _TIP = "a" * 40
@@ -617,3 +648,42 @@ def test_req14_e_questions_since_replan(st, monkeypatch, at, want):
     assert state_mod.question_total("d", "t") == 3
     assert state_mod.questions_since_replan("d", "t", entry) == want
     assert state_mod.questions_since_replan("d", "t", None) == 3
+
+
+def test_req264_tickets_entries_of_two_state_copies_are_both_kept_and_runs_end_empty(st):
+    import threading
+
+    from beads_orch.state import add_run, remove_run
+
+    s1, s2 = load_state(), load_state()
+    for s, n in ((s1, 1), (s2, 2)):
+        add_run(
+            s,
+            f"1-{n}",
+            {"kind": "merge", "db": "a", "tid": f"a-{n}", "pid": 1, "merging": f"a-{n}"},
+        )
+        s.setdefault("tickets", {})[f"a:a-{n}"] = {"branch": f"b{n}"}
+    barrier = threading.Barrier(2)
+
+    def both_save(states):
+        def save(s):
+            barrier.wait(60)
+            save_state(s)
+
+        threads = [threading.Thread(target=save, args=(s,)) for s in states]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(60)
+            assert not t.is_alive()
+
+    both_save([s1, s2])
+    disk = _disk(st)
+    assert set(disk["runs"]) == {"1-1", "1-2"}
+    assert disk["runs"]["1-2"]["merging"] == "a-2"
+    assert set(disk["tickets"]) == {"a:a-1", "a:a-2"}
+    remove_run(s1, "1-1")
+    remove_run(s2, "1-2")
+    both_save([s1, s2])
+    assert _disk(st)["runs"] == {}
+    assert set(_disk(st)["tickets"]) == {"a:a-1", "a:a-2"}

@@ -287,6 +287,7 @@ def test_sh_unset_removes_keys_after_extra_env(monkeypatch, tmp_path):
     class FakePopen:
         returncode = 0
         stdout = stderr = None
+        pid = 4194300  # no such child: the reaper treats it as already gone
 
         def __init__(self, cmd, **kw):
             seen.update(kw)
@@ -498,3 +499,37 @@ def test_req260_agent_env_has_no_worker_count(monkeypatch, tmp_path):
     agents.run_agent("db", "t", "go", tmp_path, "db-1")
     assert seen and all(kw["nice"] == 10 for kw in seen)
     assert all("ORCH_GATE_WORKERS" not in kw["extra_env"] for kw in seen)
+
+
+def test_req267_current_rss_by_registering_thread(monkeypatch, tmp_path):
+    import threading
+    from types import SimpleNamespace
+
+    # Keep register's sampler idle: this test drives samples directly, without processes.
+    monkeypatch.setattr(util, "_sampler", SimpleNamespace(is_alive=lambda: True))
+    latest = {101: 4 * 1048576, 102: 2 * 1048576}
+    monkeypatch.setattr(util, "group_rss", lambda pid, root: latest[pid])
+    registered = []
+
+    def register():
+        for pid in latest:
+            registered.append(util.register(SimpleNamespace(pid=pid), tmp_path))
+
+    t = threading.Thread(target=register)
+    t.start()
+    t.join(timeout=5)
+    assert not t.is_alive()
+    try:
+        assert len(registered) == 2
+        assert util.current_rss_mb(t.ident) == 6
+        assert util.current_rss_mb(threading.get_ident()) is None
+        latest[101] = 1048576
+        registered[0].sample()
+        assert util.current_rss_mb(t.ident) == 3  # latest, not peak
+        latest[101] = None
+        registered[0].sample()
+        assert util.current_rss_mb(t.ident) is None
+    finally:
+        for run in registered:
+            util.unregister(run)
+    assert util.current_rss_mb(t.ident) is None

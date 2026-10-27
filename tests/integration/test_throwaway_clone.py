@@ -259,8 +259,9 @@ def test_command_delegates_setup_path_timeout_and_measures_duration(clone_env, m
     config.repos["db"]["gate_setup"] = "operator setup"
     calls = []
 
-    def once(*args):
+    def once(*args, **kw):
         calls.append(args)
+        assert kw["stage"] == "pipeline"
         return 3, "captured output", True, False
 
     clock = iter([10.0, 12.5])

@@ -889,6 +889,22 @@ def _machine_settings(ctx: Context) -> list[Result]:
         return [Result("ok", f"no settings file ({path})")]
     lines = schedule.describe(st, schedule.active(st, schedule.now()), path=path)
     results = [Result("ok", "; ".join(line.strip() for line in lines[1:]))]
+    from . import pool  # lazy, like schedule
+
+    readings = pool.read_readings()
+    for key, missing, source in (
+        ("memory_reserve_mb", readings.mem_available_mb is None, "/proc/meminfo"),
+        ("cpu_target", readings.load1 is None, "os.getloadavg"),
+    ):
+        names = sorted(p.name for p in st.profiles.values() if getattr(p, key) is not None)
+        if names and missing:
+            results.append(
+                Result(
+                    "warn",
+                    f"{key} is set but {source} is not available: profiles " + ", ".join(names),
+                    f"remove {key} or ignore; the limit is not applied without the reading",
+                )
+            )
     if sys.platform == "win32":
         names = sorted(p.name for p in st.profiles.values() if p.nice is not None)
         if names:

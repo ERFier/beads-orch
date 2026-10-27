@@ -375,6 +375,11 @@ def _check_tool_keys(tools: dict) -> None:
                 raise ConfigError(
                     f"orch.toml: [tools.{name}] {key} must be a non-empty string, got {t[key]!r}"
                 )
+        if "max_parallel" in t and not _is_int(t["max_parallel"], 1):
+            raise ConfigError(
+                f"orch.toml: tools.{name}.max_parallel must be an integer of at least 1, "
+                f"got {t['max_parallel']!r}"
+            )
         strategy = _strategy_name(t)
         if strategy == "codex":
             for c in t.get("cmd") or []:

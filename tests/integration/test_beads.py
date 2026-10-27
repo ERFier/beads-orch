@@ -1,8 +1,15 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
+import sys
+import threading
+import time
 from datetime import date
+from types import SimpleNamespace
+
+import pytest
 
 from beads_orch import beads
 from beads_orch.beads import bd_create, flaky_note
@@ -166,3 +173,143 @@ def test_flaky_note_stores_hostile_tails_verbatim(workspace, tmp_path, monkeypat
     assert _notes(ws, nid).endswith(f"\n```\n{tail}\n```")
     assert not (tmp_path / "pwned").exists()
     assert not (ws.root / DB / "pwned").exists()
+
+
+WRAPPER = """#!{python}
+import os, sys, time
+log = os.environ["BD_LOG"]
+with open(log, "a") as f:
+    f.write("start " + os.environ["BEADS_DIR"] + "\\n")
+first = not os.path.exists(log + ".first")
+if first:
+    open(log + ".first", "w").close()
+    deadline = time.time() + 5  # a second start shows an overlap; the bound only ends the wait
+    while time.time() < deadline and open(log).read().count("start") < 2:
+        time.sleep(0.02)
+with open(log, "a") as f:
+    f.write("end " + os.environ["BEADS_DIR"] + "\\n")
+"""
+
+
+def _wrapper_events(tmp_path, monkeypatch, dbs):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(parents=True)
+    wrapper = bin_dir / "bd"
+    wrapper.write_text(WRAPPER.format(python=sys.executable))
+    wrapper.chmod(0o755)
+    log = tmp_path / "bd.log"
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("BD_LOG", str(log))
+    threads = [threading.Thread(target=beads.bd, args=(db, "list")) for db in dbs]
+    for t in threads:
+        t.start()
+        while not log.exists():  # the first call is open before the second thread starts
+            time.sleep(0.01)
+    for t in threads:
+        t.join()
+    return [line.split()[0] for line in log.read_text().splitlines()]
+
+
+def test_req270_two_jobs_write_one_database(workspace, tmp_path, monkeypatch):
+    _load(workspace())
+    one_db = _wrapper_events(tmp_path / "same", monkeypatch, [DB, DB])
+    assert one_db == ["start", "end", "start", "end"]
+    two_dbs = _wrapper_events(tmp_path / "other", monkeypatch, [DB, "csaf-pipeline"])
+    assert two_dbs == ["start", "start", "end", "end"]
+
+
+def _next_call_proceeds(*args):
+    done = []
+    t = threading.Thread(target=lambda: done.append(beads.bd(DB, *args)))
+    t.start()
+    t.join(10)
+    assert not t.is_alive(), "the database lock was not released"
+    return done[0]
+
+
+def test_req270_failed_bd_call_releases_the_database_lock(workspace, monkeypatch):
+    ws = workspace()
+    _load(ws)
+    tid = ws.bd(DB, "create", "Task")["id"]
+    with monkeypatch.context() as m:  # non-zero exit with check=True
+        m.setenv("FAKE_BD_FAIL", "show")
+        try:
+            beads.bd(DB, "show", tid)
+        except subprocess.CalledProcessError:
+            pass
+        else:
+            raise AssertionError("the failing call did not raise")
+    assert tid in _next_call_proceeds("show", tid)
+    real = beads.sh
+
+    def timeout(*args, **kw):
+        raise subprocess.TimeoutExpired(args[0], 1)
+
+    monkeypatch.setattr(beads, "sh", timeout)
+    try:
+        beads.bd(DB, "show", tid)
+    except subprocess.TimeoutExpired:
+        pass
+    else:
+        raise AssertionError("the timed-out call did not raise")
+    monkeypatch.setattr(beads, "sh", real)
+    assert tid in _next_call_proceeds("show", tid)
+
+
+def _ask_args(tid, **kw):
+    return SimpleNamespace(
+        db=DB, blocks=tid, question="Which one?", context="", option=[], suggest=None,
+        answerer="human", **kw,
+    )  # fmt: skip
+
+
+def _ask_with_loop_release(ws, monkeypatch, *, loop_before_claim: bool):
+    """Run `cmd_ask` with `kinds.notify_deferred` of the loop between flag set and claim."""
+    from beads_orch import cli, kinds
+
+    sent: list[str] = []
+    monkeypatch.setattr(cli, "notify", lambda text, title="": sent.append(text))
+    monkeypatch.setattr(kinds, "notify", lambda text, title="": sent.append(text))
+    tid = ws.bd(DB, "create", "Worker task")["id"]
+    real = cli.complete_ask
+
+    def complete(q, blocked=None):
+        real(q, blocked)
+        if loop_before_claim:  # the loop reads the flag the ask set and releases it
+            kinds.notify_deferred([dict(q, notify_deferred=True)])
+
+    monkeypatch.setattr(cli, "complete_ask", complete)
+    cli.cmd_ask(_ask_args(tid))
+    if not loop_before_claim:  # the loop's next pass holds a copy read before the ask claimed
+        (path,) = C.qdir.glob("*.json")
+        q = json.loads(path.read_text(encoding="utf-8"))
+        kinds.notify_deferred([dict(q, notify_deferred=True)])
+    (path,) = C.qdir.glob("*.json")
+    return sent, json.loads(path.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("loop_first", [True, False])
+def test_req270_ask_and_loop_notify_a_question_once(workspace, monkeypatch, loop_first):
+    ws = workspace()
+    _load(ws)
+    sent, q = _ask_with_loop_release(ws, monkeypatch, loop_before_claim=loop_first)
+    assert len(sent) == 1 and "Which one?" in sent[0]
+    assert q["notify_deferred"] is False
+
+
+def test_req270_question_answered_before_the_claim_is_not_notified(workspace, monkeypatch):
+    from beads_orch import kinds
+
+    ws = workspace()
+    _load(ws)
+    sent: list[str] = []
+    monkeypatch.setattr(kinds, "notify", lambda text, title="": sent.append(text))
+    q = {"id": "q-1", "db": DB, "blocks": "t-1", "question": "Why?", "answer": None}
+    kinds.set_notify_deferred(q, True)
+    stale = dict(q)  # the loop read this copy before the answer arrived
+    (path,) = C.qdir.glob("*.json")
+    on_disk = json.loads(path.read_text(encoding="utf-8"))
+    path.write_text(json.dumps({**on_disk, "answer": "A"}), encoding="utf-8")
+    kinds.notify_deferred([stale])
+    assert sent == []
+    assert json.loads(path.read_text(encoding="utf-8"))["notify_deferred"] is True

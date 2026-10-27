@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import subprocess
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import gitops
+from beads_orch import gitops, pool
+from beads_orch.agents import result_path
+from beads_orch.config import C
 
 
 def g(cwd: Path, *args: str) -> subprocess.CompletedProcess:
@@ -1023,3 +1026,86 @@ def test_summary_worktree_leaves_concurrent_ref_changes_alone(repo, tmp_path, mo
     assert g(repo, "rev-parse", "develop").stdout.strip() == new
     assert g(repo, "rev-parse", "user-work").stdout.strip() == new
     assert g(repo, "rev-parse", "--verify", "evil").returncode != 0
+
+
+@pytest.fixture
+def snap_repo(repo, tmp_path, monkeypatch):
+    monkeypatch.setattr(C, "snap", tmp_path / "snap", raising=False)
+    monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
+    return repo
+
+
+def test_req269_two_readers_at_once(snap_repo, monkeypatch):
+    monkeypatch.setattr(gitops, "_max_slots", lambda: 2)
+    with gitops.snapshot_lease(["repo"]) as first, gitops.snapshot_lease(["repo"]) as second:
+        assert first == C.snap
+        assert second == C.snap / ".slot-1"
+        assert (first / "repo").is_dir() and (second / "repo").is_dir()
+        (first / "repo" / "stray.txt").write_text("x")
+        gitops.refresh_snapshot(["repo"], second)
+        assert (first / "repo" / "stray.txt").exists()
+        assert not (second / "repo" / "stray.txt").exists()
+        assert result_path(first) != result_path(second)
+
+
+def test_req269_serial_paths_unchanged(snap_repo, monkeypatch):
+    monkeypatch.setattr(gitops, "_max_slots", lambda: 1)
+    with gitops.snapshot_lease(["repo"]) as root:
+        assert root == C.snap
+        assert result_path(root) == result_path(C.snap)
+        assert (root / "repo" / "README.md").is_file()
+    with gitops.snapshot_lease(["repo"]) as again:
+        assert again == C.snap
+
+
+def test_req269_third_lease_waits_for_a_free_slot():
+    events: list[str] = []
+    entered = threading.Event()
+    release = threading.Event()
+
+    def hold(name: str) -> None:
+        with pool.lease_snapshot_slot(2) as k:
+            events.append(f"{name}:{k}")
+            entered.set()
+            release.wait(10)
+            events.append(f"{name}:end")
+
+    with pool.lease_snapshot_slot(2) as a, pool.lease_snapshot_slot(2) as b:
+        assert (a, b) == (0, 1)
+        t = threading.Thread(target=hold, args=("third",))
+        t.start()
+        assert not entered.wait(0.2)
+        assert events == []
+        assert pool.slot0_leased()
+    assert entered.wait(10)
+    release.set()
+    t.join(10)
+    assert events == ["third:0", "third:end"]
+    assert not pool.slot0_leased()
+
+
+def test_req269_plan_reads_its_own_slot(snap_repo, monkeypatch):
+    from beads_orch import specs
+
+    monkeypatch.setattr(gitops, "_max_slots", lambda: 2)
+    ref = specs.Ref("repo", "openspec/changes/x")
+
+    def put(root: Path, task: str) -> None:
+        folder = specs.snapshot_dir(ref, root)
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "proposal.md").write_text("p")
+        (folder / "tasks.md").write_text(f"- [ ] {task} work\n")
+
+    with gitops.snapshot_lease(["repo"]) as first, gitops.snapshot_lease(["repo"]) as second:
+        put(first, "1.1")  # slot 0, held by another run, has other tasks
+        put(second, "2.1")
+        view = specs.folder_view(ref, second)
+    assert set(view[1]) == {"2.1"}
+    acc = {"x.1": {"description": "Spec tasks: 2.1", "labels": ["role:impl-simple"]}}
+    gap = specs.coverage(ref, "repo", {}, {}, acc, view)
+    assert gap.bad == [] and gap.missing == []
+    s: dict = {}
+    monkeypatch.setattr(specs, "integration_branches", lambda db: False)
+    monkeypatch.setattr(specs, "base_commit", lambda repo: "c0ffee")
+    specs.record_plan(s, ref, "repo", "p", {}, view)
+    assert set(s["specs"][ref.key]["tasks"]) == {"2.1"}
