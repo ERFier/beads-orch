@@ -213,3 +213,30 @@ def test_req276_approve_prints_the_tip(ws):
         f"{tid}: already approved by {entry['by']} at {entry['at']} (tip {tip12}); "
         "orch run merges it at its next pass." in again
     )
+
+
+@pytest.mark.req("REQ-276")
+def test_req276_approve_on_a_moved_branch_stores_the_new_tip(ws):
+    tid = _ticket(ws, ["ready-to-merge"])
+    repo = ws.root / DB
+    old = _git(repo, "rev-parse", BRANCH)
+    assert f"approved at {old[:12]};" in ws.orch("approve", tid)
+    tree = _git(repo, "rev-parse", f"{BRANCH}^{{tree}}")
+    new = _git(
+        repo,
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.com",
+        "commit-tree",
+        tree,
+        "-p",
+        BRANCH,
+        "-m",
+        "move",
+    )
+    _git(repo, "update-ref", f"refs/heads/{BRANCH}", new)
+    out = ws.orch("approve", tid)
+    assert f"{tid}: approved at {new[:12]};" in out
+    assert "already approved" not in out
+    assert _read(ws)["approvals"][f"{DB}:{tid}"]["tip"] == new
