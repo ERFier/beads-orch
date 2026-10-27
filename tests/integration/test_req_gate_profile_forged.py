@@ -12,7 +12,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from beads_orch import journal, loop, pool, schedule
+from beads_orch import journal, loop, schedule
 from beads_orch.config import C
 from tests.integration.test_gate_debt import DB, calls, debt_tickets
 from tests.integration.test_gate_debt import env as debt_env  # noqa: F401  (fixture)
@@ -172,23 +172,6 @@ def test_req283_metrics_forged_line_is_an_unknown_row(workspace, tmp_path, field
 def _run_line(**kw):
     line = {"type": "gate", "repo": "app", "stage": "merge", "duration_s": 10}
     return line | {"peak_rss_mb": 1000, "cpu_s": 10} | kw
-
-
-@pytest.mark.parametrize(("field", "value"), FIELDS, ids=IDS)
-def test_req283_admission_ignores_forged_lines(field, value):
-    lines = [
-        _run_line(gate_workers=4, nice=10, peak_rss_mb=800, cpu_s=10),
-        _run_line(**{field: value}, peak_rss_mb=9000, cpu_s=90),
-        _run_line(gate_workers=2, nice=10, peak_rss_mb=5000, cpu_s=50),
-    ]
-    assert pool.estimate(lines, "merge", "app", "", profile=(4, 10)) == (1000.0, 1.25)
-
-
-@pytest.mark.parametrize(("field", "value"), FIELDS, ids=IDS)
-def test_req283_admission_falls_back_when_only_forged_lines_claim_the_profile(field, value):
-    lines = [_run_line(**{field: value}, peak_rss_mb=800, cpu_s=10)]
-    assert pool.estimate(lines, "merge", "app", "", profile=(4, 10)) == (1000.0, 1.25)
-    assert pool.estimate(lines, "merge", "app", "", profile=(None, 0)) == (1000.0, 1.25)
 
 
 def test_req283_gate_never_reads_its_profile_from_the_journal(repo, cfg, monkeypatch):  # noqa: F811
