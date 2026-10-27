@@ -217,3 +217,23 @@ def test_req217_routed_to_replan_answer_is_listed_as_triaged(qs):
     )  # fmt: skip
     human = _q("q1", "Once?", "A) yes", triage_role="answer-opus")
     assert _triaged_answered([human, routed]) == [routed]
+
+
+@pytest.mark.req("REQ-281")
+def test_req281_answer_resets_only_the_counter_of_the_stopped_ticket(qs, monkeypatch):
+    from beads_orch import kinds
+
+    monkeypatch.setattr(kinds, "record_answer", lambda *a, **kw: None)
+    monkeypatch.setattr(kinds, "is_system_level", lambda db: False)
+    monkeypatch.setattr(kinds, "log", lambda *a: None)
+
+    def entry():
+        return {
+            "attempts": 3, "review_rounds": 2, "replans": 1, "findings": "f", "history": ["h"],
+        }  # fmt: skip
+
+    s = {"tickets": {"r:t-1": entry(), "r:t-2": entry()}, "index": {}}
+    q = _q("q1", "Stopped", stop="attempts")
+    kinds._answer_stop(q, {"status": "done", "option": "", "answer": "hint", "general": True}, s)
+    assert s["tickets"]["r:t-1"] == {**entry(), "attempts": 0}
+    assert s["tickets"]["r:t-2"] == entry()
