@@ -12,6 +12,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 from collections.abc import Callable
 from datetime import UTC, datetime
 from functools import partial
@@ -931,6 +932,7 @@ def _run_ticket_job(db: str, i: dict, role: str, job_id: str) -> str | None:
     from .kinds import needs_human
 
     s = load_state()
+    failed = False
     try:
         # Inside the try so a second interrupt right after the entry is written still removes it.
         add_run(
@@ -961,11 +963,15 @@ def _run_ticket_job(db: str, i: dict, role: str, job_id: str) -> str | None:
     except subprocess.CalledProcessError as e:
         log(f"{i['id']}: error in {e.cmd}: {e.stderr}")
         needs_human(db, i["id"], "dispatcher error, see log")
+    except Exception:
+        failed = True  # the entry stays: the next start recovers the ticket (ADR-0046 Decision 9)
+        raise
     finally:
         current_job.set(None)
         # Save the job's own copy: the processor's changes are only persisted here, and
         # save_state merges per entry, so the removal does not clobber other jobs.
-        remove_run(s, job_id)
+        if not failed:
+            remove_run(s, job_id)
         save_state(s)
     return None
 
@@ -1016,7 +1022,15 @@ def run(once=False, max_tickets=None):
     # Second interrupt: raise KeyboardInterrupt so the ticket is aborted and orch exits 130.
     stop_requested = [False]
     started_at = datetime.now(UTC)
-    _current_tid: list[str] = []  # tickets of the running ticket jobs, for the stop message
+    jobs = pool.Pool()
+
+    def _running_names() -> list[str]:
+        """Ticket or target of every running job, for the stop message."""
+        names = []
+        for j in jobs.running():
+            names.append(j.tid or ", ".join(sorted(j.keys)))
+        return names
+
     _wake = threading.Event()
 
     def _on_interrupt(signum, frame):
@@ -1024,7 +1038,7 @@ def run(once=False, max_tickets=None):
             raise KeyboardInterrupt
         stop_requested[0] = True
         _wake.set()
-        tid = ", ".join(_current_tid)
+        tid = ", ".join(_running_names())
         # No print here: the handler runs between bytecodes, possibly inside a print/flush of
         # the same BufferedWriter, which raises "reentrant call". os.write bypasses the buffer.
         msg = f"stopping after {tid}" if tid else "stopping"
@@ -1039,7 +1053,6 @@ def run(once=False, max_tickets=None):
         signal.signal(signal.SIGBREAK, _on_interrupt)
 
     release = _acquire_lock(C.data / "orch.lock")
-    jobs = pool.Pool()
     try:
         preflight.check(C)
         for line in secrets.unresolved(C.raw, C.keyring_service):
@@ -1099,6 +1112,7 @@ def run(once=False, max_tickets=None):
         marks: dict[str, tuple[str, str, str]] = {}  # job id -> (db, tid, mark before)
         restarts: list[pipeline.Restart] = []
         interrupted = False
+        failed_exit = False
 
         def collect(timeout: float) -> int:
             """Take over the ended jobs: log failures, note stops, restarts and ticket marks."""
@@ -1108,11 +1122,13 @@ def run(once=False, max_tickets=None):
                     if job.kind == "ticket" and job.db and job.tid:
                         set_status(job.db, job.tid, "open")
                     raise job.error  # an interrupt raised inside a job is the scheduler's
-                if job.tid in _current_tid:
-                    _current_tid.remove(job.tid)
                 err = job.error
                 if err is not None:
-                    log(f"{job.kind} job {job.id} failed: {type(err).__name__}: {err}")
+                    name = job.tid or job.kind
+                    log(f"{name}: job failed: {type(err).__name__}")
+                    log("".join(traceback.format_exception(err)).rstrip())
+                    stop_requested[0] = True
+                    _wake.set()
                 elif job.result == "install-changed":
                     stop_requested[0] = True
                 elif isinstance(job.result, pipeline.Restart):
@@ -1144,8 +1160,6 @@ def run(once=False, max_tickets=None):
             job = jobs.start(kind, keys, fn, job_id=f"{os.getpid()}-{job_counter}", db=db, tid=tid)
             if job is None:
                 return None
-            if tid is not None:
-                _current_tid.append(tid)
             if mark is not None:
                 marks[job.id] = mark
             if schedule.current().max_parallel == 1:
@@ -1172,7 +1186,7 @@ def run(once=False, max_tickets=None):
                 open_by_db: dict[str, list[dict]] = {}
                 _prune_expedited(s, open_by_db)
                 save_state(s)
-                if "merges" not in act.hold:
+                if "merges" not in act.hold and not restarts:
                     queues = _merge_queues(s)
                     save_state(s)
                     for db, target, rows in queues:
@@ -1181,16 +1195,17 @@ def run(once=False, max_tickets=None):
                         offer("merge", keys, partial(_run_merge_job, db, target, rows), db=db)
                 _gate_debt(s)
                 save_state(s)
-                offer(
-                    "summary",
-                    {pool.SUMMARY_KEY},
-                    partial(
-                        _run_summary_job,
-                        lambda: stop_requested[0],
-                        lambda: stop_requested.__setitem__(0, True),
-                        held,
-                    ),
-                )
+                if not restarts:
+                    offer(
+                        "summary",
+                        {pool.SUMMARY_KEY},
+                        partial(
+                            _run_summary_job,
+                            lambda: stop_requested[0],
+                            lambda: stop_requested.__setitem__(0, True),
+                            held,
+                        ),
+                    )
                 if not stop_requested[0]:
                     _rank_triggers(s, now)
                     if "pipeline" not in act.hold:
@@ -1232,6 +1247,7 @@ def run(once=False, max_tickets=None):
                 while (
                     (max_tickets is None or done < max_tickets)
                     and not stop_requested[0]
+                    and not restarts
                     and jobs.free_slots()
                 ):
                     owned = jobs.owned
@@ -1289,6 +1305,8 @@ def run(once=False, max_tickets=None):
                         break
                     idle_wait(C.general.get("poll_s", 30))
             drain()
+            if jobs.failed:
+                failed_exit = True
         except KeyboardInterrupt:
             interrupted = True
             running = jobs.running()
@@ -1302,6 +1320,8 @@ def run(once=False, max_tickets=None):
             save_state(s)
         if interrupted:
             raise SystemExit(130)
+        if failed_exit:
+            raise SystemExit(1)
     finally:
         try:
             jobs.stop(JOIN_S)
