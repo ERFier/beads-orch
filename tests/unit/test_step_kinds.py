@@ -4,6 +4,7 @@ import json
 
 import pytest
 
+from beads_orch import agents as _agents
 from beads_orch import hooks
 from beads_orch.config import C
 from beads_orch.state import load_state, save_state
@@ -76,3 +77,140 @@ def test_pipeline_requests_merges_per_key(tmp_path, monkeypatch):
     save_state(s2)
     result = json.loads((tmp_path / "state.json").read_text(encoding="utf-8"))
     assert result["pipeline_requests"] == {"a": {"v": 1}, "b": {"v": 2}}
+
+
+# ---------------------------------------------------------------- close during an agent run
+
+
+_REAL_RAN_DURING = _agents.ran_during
+
+
+class _Pl:
+    """A pipeline `human:check` step followed by a counting step, with a fake `bd`."""
+
+    def __init__(self, monkeypatch, ran):
+        from datetime import UTC, datetime
+
+        from beads_orch import pipeline
+
+        self.pl, self.now = pipeline, datetime(2026, 10, 19, 12, tzinfo=UTC)
+        self.logs, self.notes, self.runs = [], [], []
+        self.issue = {"id": "h-1", "status": "open"}
+        self.ran = ran
+        monkeypatch.setattr(pipeline, "log", self.logs.append)
+        monkeypatch.setattr(pipeline, "save_state", lambda s: None)
+        monkeypatch.setattr(pipeline, "append_pipeline", lambda **kw: None)
+        monkeypatch.setattr(pipeline, "issue", lambda db, tid: self.issue)
+        monkeypatch.setattr(pipeline, "bd_close", lambda *a: None)
+        monkeypatch.setattr(pipeline, "notify", lambda t, title="orch": self.notes.append(t))
+        monkeypatch.setattr(pipeline.agents, "ran_during", lambda t: self.ran)
+        monkeypatch.setattr(pipeline, "all_dbs", lambda: ["sys"])
+        monkeypatch.setattr(pipeline, "base_of", lambda db: "main")
+        monkeypatch.setattr(pipeline, "repo_path", lambda db: "/nowhere")
+        monkeypatch.setattr(
+            C, "pipelines", {"sys": {"steps": ["human:check", "next"]}}, raising=False
+        )
+        monkeypatch.setattr(hooks, "STEP_KINDS", {})
+        hooks.step_kind("human:", builtin=True)(pipeline._human)
+        hooks.step_kind("next")(lambda ctx: self.runs.append(1) or pipeline.Outcome("done"))
+        self.s = {
+            "pipeline": {
+                "sys": {
+                    "v": 1,
+                    "run": "r1",
+                    "steps": ["human:check", "next"],
+                    "index": 0,
+                    "state": "waiting",
+                    "ticket": "h-1",
+                }
+            }
+        }
+
+    @property
+    def e(self):
+        return self.s["pipeline"]["sys"]
+
+    def tick(self):
+        self.pl.tick(self.s, self.now, started_at=self.now, halt=lambda: None)
+
+    def request(self, action):
+        self.pl._apply_one("sys", {"action": action}, self.e, self.now)
+
+
+@pytest.mark.req("REQ-277")
+@pytest.mark.parametrize(
+    ("ran", "closed_at", "waits"),
+    [
+        (True, "2026-10-19T12:00:00Z", True),  # Agent closes the human task
+        (False, "2026-10-19T12:00:00Z", False),  # Human closes between agent runs
+        (None, None, True),  # missing closed_at, real ran_during
+        (None, "not a time", True),  # unparsable closed_at, real ran_during
+    ],
+)
+def test_req277_close_during_an_agent_run(monkeypatch, ran, closed_at, waits):
+    from beads_orch import agents
+
+    p = _Pl(monkeypatch, bool(ran))
+    if ran is None:
+        agents._reset_runs(p.now, [])
+        monkeypatch.setattr(p.pl.agents, "ran_during", _REAL_RAN_DURING)
+    p.issue = {"id": "h-1", "status": "closed"}
+    if closed_at is not None:
+        p.issue["closed_at"] = closed_at
+    p.tick()
+    p.tick()
+    p.tick()
+    if waits:
+        assert p.e["index"] == 0 and p.runs == []
+        assert p.e["close_check"] == {"ticket": "h-1", "state": "unconfirmed"}
+        assert sum("was closed while an agent run was running" in x for x in p.logs) == 1
+        assert len(p.notes) == 1 and "orch pipeline resume sys" in p.notes[0]
+    else:
+        assert p.e["state"] == "done" and p.runs == [1] and p.e["close_check"] is None
+
+
+@pytest.mark.req("REQ-277")
+def test_req277_close_before_orch_started_waits(monkeypatch):
+    from datetime import timedelta
+
+    from beads_orch import agents
+
+    p = _Pl(monkeypatch, False)
+    monkeypatch.setattr(p.pl.agents, "ran_during", _REAL_RAN_DURING)
+    agents._reset_runs(p.now, [])
+    before = (p.now - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    p.issue = {"id": "h-1", "status": "closed", "closed_at": before}
+    p.tick()
+    assert p.e["index"] == 0 and p.runs == []
+    assert p.e["close_check"]["state"] == "unconfirmed"
+
+
+@pytest.mark.req("REQ-278")
+def test_req278_resume_confirms(monkeypatch):
+    p = _Pl(monkeypatch, True)
+    p.issue = {"id": "h-1", "status": "closed", "closed_at": "2026-10-19T12:00:00Z"}
+    p.tick()
+    assert p.runs == []
+    p.request("resume")  # Human confirms
+    assert p.e["close_check"] == {"ticket": "h-1", "state": "confirmed"}
+    p.tick()
+    assert p.e["close_check"] is None and p.e["index"] == 1
+    p.tick()
+    p.tick()
+    assert p.runs == [1] and p.e["state"] == "done"
+
+
+@pytest.mark.req("REQ-278")
+def test_req278_reopened_ticket_clears_the_check(monkeypatch):
+    p = _Pl(monkeypatch, True)
+    p.issue = {"id": "h-1", "status": "closed", "closed_at": "2026-10-19T12:00:00Z"}
+    p.tick()
+    assert p.e["close_check"] is not None
+    p.issue = {"id": "h-1", "status": "open"}  # reopened
+    p.tick()
+    assert p.e["close_check"] is None and p.runs == []
+    p.ran = False
+    p.issue = {"id": "h-1", "status": "closed", "closed_at": "2026-10-19T12:30:00Z"}
+    p.tick()
+    p.tick()
+    assert p.runs == [1] and p.e["state"] == "done"

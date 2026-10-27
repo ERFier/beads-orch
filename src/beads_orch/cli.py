@@ -1671,6 +1671,8 @@ _PL_REQ_KEYS = ("action", "batch", "step", "at")
 def _pl_info(e: dict, step: str, status: str | None) -> str:
     if status == "held":
         h = e["hold"]
+        if h and e["close_check"] and e["close_check"]["state"] == "unconfirmed":
+            return _pl_text(e["message"])
         if h:
             return (
                 f"{_pl_text(h['reason'])} → ticket {h['ticket']}"
