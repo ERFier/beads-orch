@@ -167,7 +167,7 @@ def test_req289_dispatcher_save_keeps_reservations(st):
     [
         *[(p, "1", p) for p in ("req-", "REQ-;x", "ABCDEFGHI", "", "-e")],
         ("--open-files-in-pager=touch x", "1", "open-files-in-page"),
-        *[("REQ-", c, "--count") for c in ("0", "21", "x", "-1")],
+        *[("REQ-", c, "--count") for c in ("0", "21", "x", "-1", "1" * 5000)],
     ],
 )
 def test_req290_invalid_input_exits_2_before_scan(st, monkeypatch, capsys, prefix, count, named):

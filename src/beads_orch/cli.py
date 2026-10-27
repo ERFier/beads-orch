@@ -358,7 +358,10 @@ def cmd_ids(a: argparse.Namespace) -> None:
             file=sys.stderr,
         )
         raise SystemExit(2)
-    if not (count.isascii() and count.isdigit() and 1 <= int(count) <= 20):
+    digits = count.lstrip("0")
+    if not (
+        count.isascii() and count.isdigit() and len(digits) <= 2 and 1 <= int(digits or "0") <= 20
+    ):
         print(f"{cmd}: --count must be an integer from 1 to 20", file=sys.stderr)
         raise SystemExit(2)
     repo = getattr(a, "repo", None)
