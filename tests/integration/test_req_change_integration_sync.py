@@ -447,9 +447,10 @@ def test_req105_unit_busy_integration_branch_skips_the_dispatch_sync(world, monk
 
         assert gitops.ticket_worktree("db", {"id": "db-1.1"}, world.state) is not None
         assert created == ["feature/x", "feature/x"]
-        assert g(world.repo, "rev-parse", "develop") in g(
-            world.repo, "log", "--format=%H", "feature/x"
-        ).splitlines()
+        assert (
+            g(world.repo, "rev-parse", "develop")
+            in g(world.repo, "log", "--format=%H", "feature/x").splitlines()
+        )
     finally:
         pool.uninstall_pool()
 
