@@ -6,9 +6,9 @@ use temporary git repositories with every `util.git` call of `gitops` recorded.
 
 from __future__ import annotations
 
-from copy import deepcopy
 import re
 import subprocess
+from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
 
