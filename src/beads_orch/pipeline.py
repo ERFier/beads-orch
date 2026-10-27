@@ -21,7 +21,7 @@ from datetime import UTC, datetime
 from pathlib import PurePosixPath
 from typing import TypeGuard
 
-from . import candidates, config, hooks
+from . import agents, candidates, config, hooks
 from .agents import install_fingerprint
 from .approval import clean
 from .beads import (
@@ -57,6 +57,7 @@ from .gitops import (
     throwaway_clone,
 )
 from .journal import append_pipeline, iso
+from .notify import notify
 from .specs import PlanError, Ref, on_base, plan_change, repo_format
 from .state import save_state, tstate
 from .util import git, log
@@ -204,6 +205,7 @@ def _defaults() -> dict:
         "message": "",
         "ticket": None,
         "hold": None,
+        "close_check": None,
         "batch": None,
         "change_ticket": None,
         "proposal": None,
@@ -258,6 +260,17 @@ def _hold_of(v: object) -> dict | None:
         "since": v["since"],
         "reason": v["reason"],
     }
+
+
+def _close_check_of(v: object) -> dict | None:
+    if not isinstance(v, dict):
+        return None
+    ticket = v.get("ticket")
+    if not isinstance(ticket, str) or _id_or_none(ticket) is None:
+        return None
+    if v.get("state") not in ("unconfirmed", "confirmed"):
+        return None
+    return {"ticket": ticket, "state": v["state"]}
 
 
 def _proposal_of(v: object) -> dict | None:
@@ -334,6 +347,7 @@ def _entry(s, db: str) -> dict:
         out["message"] = one_line(clean(raw["message"]), MESSAGE_MAX)
     out["ticket"] = _id_or_none(raw.get("ticket"))
     out["hold"] = _hold_of(raw.get("hold"))
+    out["close_check"] = _close_check_of(raw.get("close_check"))
     out["change_ticket"] = _id_or_none(raw.get("change_ticket"))
     out["proposal"] = _proposal_of(raw.get("proposal"))
     if isinstance(raw.get("release"), dict) and _json_ok(raw["release"]):
@@ -502,6 +516,42 @@ def _close_quietly(db: str, tid: str | None, reason: str, *, only_open: bool = F
         log(f"pipeline {db}: ticket {tid} not closed: {type(ex).__name__}")
 
 
+def _closed_at(row: object) -> datetime | None:
+    """`closed_at` of a `bd show` row as an aware UTC time; None when missing or unreadable."""
+    try:
+        if not isinstance(row, dict) or not isinstance(row.get("closed_at"), str):
+            return None
+        t = datetime.fromisoformat(row["closed_at"].strip())
+        return t.replace(tzinfo=UTC) if t.tzinfo is None else t.astimezone(UTC)
+    except Exception:  # noqa: BLE001 - an unreadable time counts as unknown
+        return None
+
+
+def _close_needs_confirm(db: str, e: dict, tid: str, closed_at: datetime | None) -> bool:
+    """Whether a close of `tid` must wait for `orch pipeline resume` (REQ-277, REQ-278)."""
+    cc = e["close_check"]
+    named = cc is not None and cc["ticket"] == tid
+    if named and cc["state"] == "confirmed":
+        e["close_check"] = None
+        return False
+    if not agents.ran_during(closed_at):
+        return False
+    text = (
+        f"{tid} was closed while an agent run was running; "
+        f"run orch pipeline resume {db} to accept it"
+    )
+    first = not (named and cc["state"] == "unconfirmed")
+    e["close_check"] = {"ticket": tid, "state": "unconfirmed"}
+    e["message"] = _msg(text)
+    if first:
+        log(f"pipeline {db}: {text}")
+        try:
+            notify(f"pipeline {db}: {text}", "orch pipeline")
+        except Exception as ex:  # noqa: BLE001 - a failed notification never stops the pipeline
+            log(f"pipeline {db}: notification failed: {type(ex).__name__}")
+    return True
+
+
 def _check_hold(db: str, e: dict, now: datetime) -> None:
     """A held repo: make a missing hold ticket, or resume when the ticket is closed or gone."""
     h = e["hold"]
@@ -514,8 +564,14 @@ def _check_hold(db: str, e: dict, now: datetime) -> None:
         i = issue(db, h["ticket"])
     except Exception:  # noqa: BLE001 - a bd failure keeps the hold
         return
-    if not isinstance(i, dict) or (i and i.get("status") != "closed"):
+    if not isinstance(i, dict):
         return
+    if i and i.get("status") != "closed":
+        e["close_check"] = None
+        return
+    if _close_needs_confirm(db, e, h["ticket"], _closed_at(i)):
+        return
+    e["close_check"] = None
     log(f"pipeline {db}: hold ticket {h['ticket']} closed; resuming at {h['step']}")
     _journal_now(db, e, h["step"], "resume", now)
     e["state"], e["hold"] = "running", None
@@ -794,6 +850,9 @@ def _apply_one(db: str, r: dict, e: dict, now: datetime) -> str | None:
                 _close_quietly(db, e["hold"]["ticket"], "Resumed with orch pipeline resume")
             e["state"], e["hold"] = "running", None
             e["since"] = iso(now)
+            e["close_check"] = None
+        elif e["close_check"] and e["close_check"]["state"] == "unconfirmed":
+            e["close_check"]["state"] = "confirmed"
         _journal_now(db, e, step, "resume", now)
     elif action == "skip":
         step = r.get("step")
@@ -808,6 +867,7 @@ def _apply_one(db: str, r: dict, e: dict, now: datetime) -> str | None:
         if step.startswith("human:"):
             _close_quietly(db, e["ticket"], reason, only_open=True)
         e["hold"] = None
+        e["close_check"] = None
         _advance(e, db, now)
         _journal_now(db, e, step, "skip", now)
     else:
@@ -1114,7 +1174,11 @@ def _human(ctx: StepContext) -> Outcome:
     except Exception:  # noqa: BLE001 - keep waiting
         return Outcome("wait", f"waiting for {tid}")
     if isinstance(i, dict) and i and i.get("status") != "closed":
+        e["close_check"] = None
         return Outcome("wait", f"waiting for {tid}")
+    if _close_needs_confirm(db, e, tid, _closed_at(i)):
+        return Outcome("wait", e["message"])
+    e["close_check"] = None
     return Outcome("done", f"{tid} closed")
 
 

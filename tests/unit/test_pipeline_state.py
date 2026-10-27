@@ -18,7 +18,9 @@ NEVER = {"started_at": NOW, "halt": lambda: None}
 
 @pytest.fixture
 def env(monkeypatch):
-    out = SimpleNamespace(logs=[], journal=[], saved=[], git_rc=0, created=[], closed=[], issues={})
+    out = SimpleNamespace(
+        logs=[], journal=[], saved=[], git_rc=0, created=[], closed=[], issues={}, notes=[]
+    )
     monkeypatch.setattr(pipeline, "log", out.logs.append)
     monkeypatch.setattr(pipeline, "save_state", lambda s: out.saved.append(1))
     monkeypatch.setattr(pipeline, "append_pipeline", lambda **kw: out.journal.append(kw))
@@ -27,6 +29,8 @@ def env(monkeypatch):
     monkeypatch.setattr(pipeline, "repo_path", lambda db: "/nowhere")
     monkeypatch.setattr(pipeline, "_warned_version", set())
     monkeypatch.setattr(hooks, "STEP_KINDS", {})
+    monkeypatch.setattr(pipeline.agents, "ran_during", lambda t: False)
+    monkeypatch.setattr(pipeline, "notify", lambda text, title="orch": out.notes.append(text))
 
     def bd_create(db, title, desc, lbls, prio=2, parent=None, itype="task"):
         out.created.append((db, title, desc, lbls, prio, parent, itype))
@@ -1082,3 +1086,14 @@ def test_req250_b_an_entry_without_change_ticket_plans_with_none(env, monkeypatc
     )
     out = pipeline._plan(ctx)
     assert out.state == "done" and len(calls) == 1 and calls[0]["change_ticket"] is None
+
+
+@pytest.mark.req("REQ-278")
+def test_req278_close_check_round_trip(env):
+    good = {"ticket": "a-1", "state": "confirmed"}
+    s = running(close_check=good)
+    assert pipeline.entry(s, "sys")["close_check"] == good
+    for bad in ("x", {"ticket": 1, "state": "confirmed"}, {"ticket": "a-1", "state": "ok"}):
+        assert pipeline.entry(running(close_check=bad), "sys")["close_check"] is None
+    assert pipeline.entry(running(), "sys")["close_check"] is None
+    assert pipeline.entry({}, "sys") == pipeline._defaults()
