@@ -1,1 +1,0 @@
-`orch run` can run several tickets, merges and pipeline steps at once; `max_parallel`, `max_gates`, `memory_reserve_mb` and `cpu_target` in a `machine.toml` profile and `[tools.<name>] max_parallel` limit them; the journal records peak memory and CPU time; `orch status` shows running jobs and waiting starts.

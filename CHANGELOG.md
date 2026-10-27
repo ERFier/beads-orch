@@ -6,6 +6,17 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.32.0] - 2026-10-27
+
+### Added
+
+- `orch run` can run several tickets, merges and pipeline steps at once; `max_parallel`, `max_gates`, `memory_reserve_mb` and `cpu_target` in a `machine.toml` profile and `[tools.<name>] max_parallel` limit them; the journal records peak memory and CPU time; `orch status` shows running jobs and waiting starts.
+
+### Fixed
+
+- After the first interrupt, a job still waiting for admission is no longer started when a slot frees; its ticket is reopened.
+
+
 ## [0.31.0] - 2026-10-26
 
 ### Added
