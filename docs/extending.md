@@ -422,7 +422,7 @@ Validation:
 
 Labels are written by planner agents and can be removed by any agent with `bd`. Code that must always be seen by a human therefore belongs in `paths`, not behind a label. Recommended patterns for files that orch or the gate loads or runs:
 
-- plugin modules (`src/<pkg>/plugins/*`) and `prompts_dir` (`prompts/*`);
+- plugin modules imported by name (`[plugins] modules`, e.g. `src/<pkg>/plugins/*`); `[plugins] files` and `prompts_dir` inside the repo already wait through the built-in `loaded-file` rule (below);
 - role notes (`docs/agents/*`);
 - `AGENTS.md`, `CLAUDE.md` and `.gitattributes`;
 - `tests/fakes/*`;
@@ -450,9 +450,12 @@ Under `"policy"` orch decides per merge into the base branch. A merge needs a hu
 | `diff-size:<n>><max>` | added plus deleted lines exceed `max_diff_lines` |
 | `adr-dir:<dir>`, `security-dir:<dir>`, `schemas-dir:<dir>` | a changed file is below the repo's `adr_dir`, `security_dir` or `schemas_dir` |
 | `orch-toml:<file>` | `orch.toml`, or the loaded configuration file if it lies in the repo, changed |
+| `loaded-file:<path>` | a `[plugins] files` entry changed, or a file below `[workspace] prompts_dir` (ADR-0047). Both are resolved from the directory of `orch.toml`, like orch loads them, and count only when they lie inside the repo |
 | `inputs-unavailable:<reason>` | an input could not be gathered (no branch, git failed); the decision fails closed to "human" |
 
 Rule texts are built from configuration values, never from a path of the diff.
+
+`loaded-file` is built in and has no switch: it only adds waits, whatever `paths` says. A plugin file or prompt directory outside the repo gets no rule, like the configuration file outside it. It does not cover `[plugins] modules` (an import name has no path in the repo), `AGENTS.md`, `CLAUDE.md`, role notes, `.gitattributes`, tests and test fakes, CI files or gate scripts: list those in `paths` (recommended patterns above). After the upgrade, a repo with plugin files or `prompts_dir` inside it decides its stored units once more at the next pass, because the policy changed.
 
 The score is the sum of nine factors; a factor adds nothing when it does not apply:
 
@@ -460,7 +463,7 @@ The score is the sum of nine factors; a factor adds nothing when it does not app
 |---|---|
 | `labels` | 40 when a label rule matched |
 | `paths` | 30 when a path rule matched |
-| `contract-files` | 25 when an `adr-dir`, `security-dir`, `schemas-dir` or `orch-toml` rule matched |
+| `contract-files` | 25 when an `adr-dir`, `security-dir`, `schemas-dir`, `orch-toml` or `loaded-file` rule matched |
 | `dependency-manifest` | 20 when a dependency manifest changed (`pyproject.toml`, `package.json`, `go.mod`, lock files, `requirements*.txt` and others) |
 | `diff-size` | 1 per 25 changed lines, at most 30 |
 | `review-rounds` | 5 per review round, at most 15 |
@@ -480,9 +483,28 @@ Worked examples with the defaults (`threshold = 40`):
 
 - A policy decision is stored in `.orchestra/state.json` under the ticket as `approval` (`human`, `score`, `threshold`, `rules`, `contributions`, the branch tip and a hash of the policy it was made for). A decision for a human is **sticky**: a waiting merge stays waiting while the tip and the policy are unchanged, and the loop does not decide again. A new tip (another commit on the branch) or a changed policy decides again. An automatic decision is always recomputed.
 - An explicit approval is stored in the `approvals` state section under `<db>:<id>` as `{"by", "at", "tip"}`. `orch approve <id>` records approval for the current branch tip; `orch run` checks that tip and performs the merge at its next pass. If the branch moved after approval, the merge waits with kind `approval-moved` until it is approved again. The loop removes malformed approvals and approvals for tickets that are no longer ready to merge.
+- `orch approve` shows the tip it bound, as its first 12 hex characters (ADR-0047), so you can compare it with the commit you reviewed:
+
+  ```text
+  $ orch approve bo-42
+  bo-42: approved at 3f9c2a7e5b10; orch run merges it at its next pass.
+  $ orch approve bo-42
+  bo-42: already approved by alice at 2026-10-27T09:12:03Z (tip 3f9c2a7e5b10); orch run merges it at its next pass.
+  ```
+
+  `orch status` and `orch pending` show a recorded approval as `approved by <by> at <at> (tip <tip12>), merges at the next pass of orch run`.
 - A failed input never merges: the unit waits as a human decision with `inputs-unavailable:<reason>`, and the next poll retries.
 - Log lines: `<tid>: ready to merge, waiting for approval (score 52/40; rules: label:security-sensitive)` and `<tid>: merged automatically, score 7 < 40`.
-- `orch pending` prints under each waiting row `score <n>/<threshold>; rules: …; top: <factor> <points>, …`, then the review summary (below) or `Summary not written yet.` / `No summary available (<reason>).`. `orch status` prints the same score line under `Ready to merge:` for each waiting ticket.
+- `orch pending` prints right below every `ready-to-merge` row the branch tip read now, `   tip <tip12>`, or `   tip unreadable` when git cannot read it; it writes nothing. When it differs from the tip of the approval line, the branch moved after the approval, and the loop drops the approval at its next pass:
+
+  ```text
+  $ orch pending
+  bo-42 (my-app): Add the export endpoint
+     tip 8d01be44c2fa
+     approved by alice at 2026-10-27T09:12:03Z (tip 3f9c2a7e5b10), merges at the next pass of orch run
+  ```
+
+- `orch pending` also prints under each waiting row `score <n>/<threshold>; rules: …; top: <factor> <points>, …`, then the review summary (below) or `Summary not written yet.` / `No summary available (<reason>).`. `orch status` prints the same score line under `Ready to merge:` for each waiting ticket.
 - The notification for a human decision is `<tid> (<db>): <title>`, the score and rules line, up to three lines of the summary (or `no summary available`) and `→ orch approve <tid>`. For a change the first line is `change <name> ready`.
 - Repos with `true` or `false` print none of these lines.
 
@@ -727,7 +749,7 @@ Commands are templates with `{name}` placeholders, parsed like Python format str
 | `close-candidates` | closes the candidates the finished change covers (below) | never | `closed <n> candidates[, skipped <m>]` or `no candidates named` |
 | `release` | version, gate, changelog, release branch merge, tag, merge back (see [The release](#the-release)) | never | `released v<version>` |
 | `command:<name>` | runs `commands.<name>` (see [Command steps](#command-steps)) | never | exit 0 |
-| `human:<name>` | creates one ticket `Pipeline of <db>: <name>` labelled `human-task` (P2, `task`) with the `human.<name>` text | until the ticket is closed | `<tid> closed` |
+| `human:<name>` | creates one ticket `Pipeline of <db>: <name>` labelled `human-task` (P2, `task`) with the `human.<name>` text | until the ticket is closed; a close that needs confirmation waits for `orch pipeline resume` (below) | `<tid> closed` |
 | `restart-self` | re-executes orch between ticket runs (see [restart-self](#restart-self)) | never | `already running the new process`, or the restart |
 | `propose` | creates the proposal ticket for the next batch (see [Proposals](#propose-approve-proposal-and-plan)) | until the proposal is merged, or reviewed when `approve-proposal` follows | `proposal <tid> merged` |
 | `approve-proposal` | keeps the proposal's merge waiting for an approval recorded by `orch approve` | until the proposal is merged | `approval recorded with orch approve` |
@@ -741,6 +763,14 @@ Commands are templates with `{name}` placeholders, parsed like Python format str
 - **retry:** close the hold ticket, or run `orch pipeline resume`; the step runs again;
 - **continue after it:** `orch pipeline skip <step>`;
 - a hold counts no attempt, touches no other ticket and never stops the loop. Other tickets keep running.
+
+**A close during an agent run waits for a human (ADR-0047).** Any agent with `bd` could close a `human:` ticket or a hold ticket. So when the waited-on human task or hold ticket is closed, orch reads its `closed_at` and does not advance or resume when the close happened:
+
+- while an agent run of this `orch run` was running (one-second margin; with several workers, runs overlap most of the time);
+- before this `orch run` started;
+- at a time orch cannot read (`closed_at` missing or malformed, or the ticket is gone).
+
+The run then waits, and orch logs once, notifies once and shows in `orch pipeline`: `pipeline <db>: <tid> was closed while an agent run was running; run orch pipeline resume <db> to accept it`. Run `orch pipeline resume --repo <db>` to accept the close; the run continues at the next pass. `orch pipeline skip <step>` continues after the step instead, and a ticket reopened in Beads waits as before. The pipeline entry keeps this in the `close_check` key of `state.json` (`null`, or `{"ticket", "state"}` with `unconfirmed` or `confirmed`). A close after `orch run` started and outside every agent run advances as before; with serial dispatch, a human closing a task between two runs sees no change.
 
 Log lines: `pipeline <db>: run <run> started for change <name>`, `pipeline <db>: <step> done[: <message>]`, `pipeline <db>: <step> waiting: <message>` (only when the message changes), `pipeline <db>: held at <step>: <message>`, `pipeline <db>: run <run> finished`. Each `done`, `fail`, `skip`, `resume` and `restart` also appends a journal line of type `pipeline` (repo, run, change, step, outcome, the rendered command and exit code for commands, times); `orch metrics` ignores them.
 
@@ -828,7 +858,7 @@ orch pipeline skip STEP [--repo DB]
 
 - **The bare form** shows, per repo, the run, each step with its status and message, a hold with its ticket and the two ways on, the next batch, the queued changes and the pending requests. It writes nothing. `--json` prints `{"v": 1, "autonomy": n, "repos": [...]}` with the same data for scripts and plugins.
 - **`start BATCH`** chooses a batch of the current ranking. With a run before `propose`, the run's `propose` uses it; without a run, a run starts at the first `propose` step. Refused when the run has a proposal already.
-- **`pause` / `resume`** stop and continue running steps. `resume` also retries a held step and closes its hold ticket.
+- **`pause` / `resume`** stop and continue running steps. `resume` also retries a held step and closes its hold ticket, and accepts a close of a human task or hold ticket that waits for confirmation (see [Outcomes](#built-in-step-kinds)).
 - **`skip STEP`** continues after the current step `STEP`, closing its hold ticket and its open human task. Not for `propose` or `approve-proposal` while the proposal ticket is open (`close proposal <tid> first`).
 - **`--repo`** defaults to the only repo with a pipeline (for `start`: the repo of the batch's candidates); with several, pass it.
 - **Requests.** The writing forms do not change the run: they record a request that `orch run` applies at its next pass (`Requested <action> for the pipeline of <db>; orch run applies it at its next pass.`), logged `pipeline <db>: request <action> applied` or `refused: <why>`.
