@@ -94,6 +94,7 @@ OLD_RULES = (
     "security-dir",
     "schemas-dir",
     "orch-toml",
+    "loaded-file",
     "inputs-unavailable",
 )
 OLD_FACTORS = (
@@ -169,6 +170,38 @@ def test_seen_only_name_not_configured_gives_no_rule():
 def test_rules_and_factors_are_unchanged():
     assert approval.RULES == OLD_RULES
     assert FACTORS == OLD_FACTORS
+
+
+@pytest.mark.req("REQ-275")
+@pytest.mark.parametrize(
+    ("loaded", "path", "rule"),
+    [
+        (("file", "plugins/notify_team.py"), "plugins/notify_team.py", "loaded-file:plugins/notify_team.py"),
+        (("dir", "prompts"), "prompts/worker.md", "loaded-file:prompts"),
+    ],
+    ids=("Plugin file changed", "Prompt override changed"),
+)
+def test_req275_loaded_file_rule(loaded, path, rule):
+    d = decide(inp([(path, 3)]), pol(loaded=(loaded,)))
+    assert d.human
+    assert d.rules == (rule,)
+    assert "contract-files" in dict(d.contributions)
+
+
+def test_req275_loaded_file_matches_exact_files_and_directories():
+    file_cfg = pol(loaded=(("file", "plugins/notify_team.py"),))
+    dir_cfg = pol(loaded=(("dir", "prompts"),))
+    baseline = decide(inp([("src/x.py", 1)]), pol())
+    assert decide(inp([("src/x.py", 1)]), file_cfg) == baseline
+    assert decide(inp([("plugins/notify_team.py.bak", 1)]), file_cfg).rules == ()
+    assert decide(inp([("prompts2/x.md", 1)]), dir_cfg).rules == ()
+    two = decide(inp([("prompts/a.md", 1), ("prompts/b.md", 1)]), dir_cfg)
+    assert two.rules == ("loaded-file:prompts",)
+    ordered = decide(
+        inp([("orch.toml", 1), ("plugins/notify_team.py", 1)]),
+        pol(loaded=(("file", "plugins/notify_team.py"),)),
+    )
+    assert ordered.rules == ("orch-toml:orch.toml", "loaded-file:plugins/notify_team.py")
 
 
 def test_path_rule_config_order_and_star_crosses_slash():
