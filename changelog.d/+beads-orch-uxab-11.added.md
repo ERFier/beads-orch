@@ -1,0 +1,1 @@
+`orch ids` and `orch-agent ids` reserve ADR, requirement, risk and other sequential ids across every local branch, and the bundled prompts use them, so parallel changes no longer pick the same number.
