@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 import subprocess
+from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -411,6 +412,47 @@ def test_req105_unit_clean_base_change_is_in_the_branch_before_the_next_worktree
     monkeypatch.setattr(gitops, "worktree", fake)
     assert gitops.ticket_worktree("db", {"id": "db-1.1"}, world.state) is not None
     assert created == ["db-1.1"]
+
+
+def test_req105_unit_busy_integration_branch_skips_the_dispatch_sync(world, monkeypatch):
+    from beads_orch import pool
+
+    advance_base(world)
+    monkeypatch.setattr(gitops, "tstate", lambda s, db, tid: {})
+    created: list[str] = []
+    logs: list[str] = []
+    monkeypatch.setattr(gitops, "log", logs.append)
+
+    def fake(db, i, st, base=None):
+        created.append(base)
+        return world.wt_root / "db" / i["id"], "feature/m"
+
+    monkeypatch.setattr(gitops, "worktree", fake)
+    p = pool.Pool()
+    pool.install_pool(p)
+    try:
+        branch_tip = g(world.repo, "rev-parse", "feature/x")
+        record_before = deepcopy(world.state)
+        with p.claim({"target:db:feature/x"}, wait=False, stopping=lambda: False) as owned:
+            assert owned
+            assert gitops.ticket_worktree("db", {"id": "db-1.1"}, world.state) is not None
+            assert g(world.repo, "rev-parse", "feature/x") == branch_tip
+            assert world.state == record_before
+            assert not any(
+                "orch: merge develop into feature/x" in line
+                for line in g(world.repo, "log", "--format=%s", "feature/x").splitlines()
+            )
+        assert logs == ["db-1.1: feature/x is merging; base merge left to its merges"]
+        assert created == ["feature/x"]
+
+        assert gitops.ticket_worktree("db", {"id": "db-1.1"}, world.state) is not None
+        assert created == ["feature/x", "feature/x"]
+        assert (
+            g(world.repo, "rev-parse", "develop")
+            in g(world.repo, "log", "--format=%H", "feature/x").splitlines()
+        )
+    finally:
+        pool.uninstall_pool()
 
 
 def test_req105_unit_hold_clears_once_base_is_an_ancestor(world, monkeypatch):

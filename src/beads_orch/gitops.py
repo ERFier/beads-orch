@@ -2336,8 +2336,12 @@ def ticket_worktree(db: str, i: dict, s: dict) -> tuple[Path, str] | None:
         k, rec = found
         if not ensure_integration(db, k, rec):
             return None
-        if sync_integration(db, k, rec)[0] in ("conflict", "retry"):
-            return None
+        branch = ticket_base(db, i, s)
+        with pool.claim({pool.target_key(db, branch)}, wait=False) as ok:
+            if ok and sync_integration(db, k, rec)[0] in ("conflict", "retry"):
+                return None
+        if not ok:
+            log(f"{tid}: {branch} is merging; base merge left to its merges")
     return worktree(db, i, st, base=ticket_base(db, i, s))
 
 
