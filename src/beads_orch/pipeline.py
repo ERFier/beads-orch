@@ -1239,6 +1239,16 @@ def _command(ctx: StepContext) -> Outcome:
     template = ctx.cfg.get("commands", {}).get(ctx.arg)
     if not isinstance(template, str):
         return Outcome("fail", f"no command {ctx.arg} configured")
+    if e.get("nothing_released"):
+        try:
+            names = {name for _, name, _, _ in string.Formatter().parse(template) if name}
+        except ValueError:
+            pass
+        else:
+            if names & {"version", "tag"}:
+                message = f"{step} skipped: nothing released in this run"
+                log(f"pipeline {db}: {message}")
+                return Outcome("done", message)
     try:
         cmd = render(template, values(ctx))
     except ValueError as ex:
@@ -2017,6 +2027,10 @@ def _restart_self(ctx: StepContext) -> Outcome:
     e, db = ctx.entry, ctx.db
     if ctx.stopping():
         return Outcome("wait", "stop requested")
+    if e.get("nothing_released") and not e.get("installed"):
+        message = "restart-self skipped: nothing installed in this run"
+        log(f"pipeline {db}: {message}")
+        return Outcome("done", message)
     try:
         since = datetime.fromisoformat(e["since"])
     except (TypeError, ValueError):
