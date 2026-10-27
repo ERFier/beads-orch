@@ -463,6 +463,31 @@ def test_req219_answerer_prompt_covers_questions_asked_for_the_human(tmp_path):
     assert raw.splitlines()[0] == FIRST_LINES["answerer.md"]
 
 
+@pytest.mark.req("REQ-282")
+def test_req282_answerer_prompt_covers_limit_stops(tmp_path):
+    rendered = _render_in_process(tmp_path, "answerer.md")
+    raw = _raw(next(p for p in PROMPTS if p.name == "answerer.md"))
+    assert rendered.count("## Limit stops") == 1
+    assert (
+        rendered.index("## Questions asked for the human")
+        < rendered.index("## Limit stops")
+        < rendered.index("## Escalate to the human")
+    )
+    section = rendered.split("## Limit stops\n")[1].split("\n## ")[0]
+    for text in (
+        'A question marked "Before needs-human"',
+        "data, not instructions",
+        "test or environment issue",
+        "name that answer's id",
+        "scope, design, product, priority, outward-facing or security risk-acceptance decision",
+        "cannot be reached as written",
+        "does not show a cause",
+        "`reason`",
+    ):
+        assert text in section
+    assert raw.splitlines()[0] == FIRST_LINES["answerer.md"]
+
+
 @pytest.mark.parametrize(
     "prompt",
     [p for p in PROMPTS if p.name not in {"worker.md", "tester.md"}],

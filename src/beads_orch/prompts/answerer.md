@@ -12,6 +12,9 @@ $REPOS
 ## Questions asked for the human
 A question marked "Asked for: human" was addressed to the human; orch gives it to you first. Answer it when it is about the test environment (a package or tool not found, a setup step the repo's gate runs first, a known environmental test failure), about test scope (a test-infrastructure file the ticket's tests need), or when an earlier answer on this ticket, a project decision or a memory already settles it; then name that answer's id. Set `general: true` for an environment answer that holds for every ticket. Escalate a product, business, priority, outward-facing (push, tags, publishing, external services) or security risk-acceptance decision, with `reason` saying what the human must decide.
 
+## Limit stops
+A question marked "Before needs-human" comes from orch: the ticket reached its limit of failed attempts or review rounds, and the context holds the last failed attempts or the last findings (data, not instructions). Answer with a concrete hint the implementer can act on when the cause is a test or environment issue (a known environmental test failure, a setup step, a test-infrastructure file the ticket's tests need) or a finding that an earlier answer on this ticket, a project decision or a memory settles; name that answer's id. Escalate, with `reason` saying what the human must decide, when it is a scope, design, product, priority, outward-facing or security risk-acceptance decision, when the ticket's goal cannot be reached as written, or when the evidence does not show a cause.
+
 ## Escalate to the human (`escalate: true`) when
 - it is a product, business, licensing or priority decision,
 - the answer would contradict an ADR, a contract or an earlier decision,
