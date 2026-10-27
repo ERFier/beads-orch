@@ -564,6 +564,45 @@ def test_req153_h_moved_base_holds_and_skip_merges_nothing_twice(env, monkeypatc
     assert rev(env, "main") == main1 and rev(env, "refs/tags/v0.17.0") == tag
 
 
+@pytest.mark.req("REQ-287")
+@pytest.mark.parametrize("scenario", ["after tag", "before tag", "tag moved"])
+def test_req287_skip_release_keeps_only_a_verified_tag(env, monkeypatch, scenario):
+    if scenario == "before tag":
+        fail_once(monkeypatch, "merge_into", (False, "conflict", "before tag"))
+    else:
+        move_after_tag(env, monkeypatch, moved_fragment)
+
+    env.cfg.update({"steps": ["release", "command:install"], "commands": {"install": "echo {tag}"}})
+    hooks.step_kind("command:", builtin=True)(pipeline._command)
+    outputs = []
+    monkeypatch.setattr(pipeline, "_write_log", lambda db, step, output: outputs.append(output))
+    s = start(env, steps=["release", "command:install"])
+    e = tick(s)
+    held(e, "merge into" if scenario == "before tag" else "merge back conflicts")
+    if scenario == "tag moved":
+        git(env.repo, "tag", "-f", "v0.17.0", rev(env, "develop"))
+        moved_tag = rev(env, "refs/tags/v0.17.0")
+
+    s["pipeline_requests"] = {
+        "sys:20261019T120001000000Z:abcdef01": {
+            "db": "sys",
+            "action": "skip",
+            "step": "release",
+            "at": "2026-10-19T12:00:00Z",
+        }
+    }
+    e = tick(s)
+    if scenario == "after tag":
+        assert e["version"] == "0.17.0" and e["tag"] == "v0.17.0"
+        assert e["state"] == "done" and outputs == ["v0.17.0\n"]
+        assert any("release skipped; keeping v0.17.0" in line for line in env.logs)
+    else:
+        assert e["version"] is None and e["tag"] is None
+        held(e, "{tag} has no value in this run")
+        if scenario == "tag moved":
+            assert rev(env, "refs/tags/v0.17.0") == moved_tag
+
+
 def assert_merged_back(env, moved):
     assert rev(env, "develop") != moved and env.moves[-1] == "develop"
     git(env.repo, "merge-base", "--is-ancestor", "main", "develop")

@@ -872,6 +872,8 @@ def _apply_one(db: str, r: dict, e: dict, now: datetime) -> str | None:
             _close_quietly(db, e["ticket"], reason, only_open=True)
         e["hold"] = None
         e["close_check"] = None
+        if step == "release":
+            _kept_release_values(db, e)
         _advance(e, db, now)
         _journal_now(db, e, step, "skip", now)
     else:
@@ -1735,6 +1737,24 @@ def _release_state_ok(e: dict, rel: dict) -> bool:
         k not in rel or (isinstance(rel[k], str) and _COMMIT_RE.fullmatch(rel[k]))
         for k in ("commit", "main_merge", "back")
     )
+
+
+def _kept_release_values(db: str, e: dict) -> None:
+    """Keep release placeholders on a skip only when the recorded tag is verified."""
+    e["version"], e["tag"] = None, None
+    rel = e.get("release")
+    if not isinstance(rel, dict) or not _release_state_ok(e, rel):
+        return
+    tag, main_merge = rel.get("tag"), rel.get("main_merge")
+    if not (isinstance(tag, str) and isinstance(main_merge, str)):
+        return
+    try:
+        if _rev(db, f"refs/tags/{tag}^{{commit}}") != main_merge:
+            return
+    except (OSError, ValueError, RuntimeError):
+        return
+    e["version"], e["tag"] = rel["version"], tag
+    log(f"pipeline {db}: release skipped; keeping {tag} for later steps")
 
 
 def _release(ctx: StepContext) -> Outcome:
