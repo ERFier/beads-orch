@@ -109,9 +109,7 @@ def test_req174_c_ticket_names_the_profile(env):
     loop._gate_debt({})
     (ticket,) = debt_tickets(env)
     assert "full merge gates of csaf-toolkit with workers 4, nice 10 is" in ticket["description"]
-    assert any(
-        "median gate 200 s > target 100 s, workers 4, nice 10)" in line for line in env.logs
-    )
+    assert any("median gate 200 s > target 100 s, workers 4, nice 10)" in line for line in env.logs)
 
 
 def _refile(env, s, reason):
