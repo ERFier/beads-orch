@@ -1249,7 +1249,7 @@ Prompts are `string.Template` texts. Placeholders:
 | `$TICKET`, `$EPIC`, `$BRANCH`, `$REVIEW` | the ticket, its epic, the worktree branch, the review ticket |
 | `$GATE_RESULT` | review prompts only: orch's attempt-gate result for the reviewed ticket (command, short commit, passed directly or on rerun), or that no gate ran |
 | `$REPO`, `$BASE`, `$LEVEL` | the ticket's database, the ticket's base (the change's integration branch for a ticket of an integration change, else the repo's base branch), `system`/`repo` |
-| `$ORCH` | `orch-agent`, the command agents use to call back (`ask`, `backlog`, `result`); see Agent environment |
+| `$ORCH` | `orch-agent`, the command agents use to call back (`ask`, `backlog`, `ids`, `result`); see Agent environment |
 | `$RESULT_FILE` | the result file name (in the working directory) |
 | `$RESULT_PATH` | the absolute path of the run's result file, the same value as `ORCH_RESULT_FILE`; chosen by orch from the run's working directory |
 | `$ADR_DIR`, `$SECURITY_DIR`, `$SCHEMAS_DIR`, `$DECISIONS`, `$CHANGELOG` | repo paths from `orch.toml`; `$CHANGELOG` is this ticket's fragment path |
@@ -1286,7 +1286,7 @@ Agents run in a scrubbed environment and call orch back through a generated wrap
 
 **Variables orch scrubs:** `ORCH_CONFIG`, `VIRTUAL_ENV`, `PYTHONHOME` and `PYTHONPATH` are removed. The interpreter's scripts directory (and the active venv's `bin`) is removed from `PATH`. An agent therefore neither sees the `orch.toml` path nor gets orch's Python environment.
 
-**The wrapper:** `<data_dir>/bin/orch-agent` is rewritten at every `orch run` start. It pins the package import path (`PYTHONPATH`) for its own process only, so the agent environment itself keeps no `PYTHONPATH`. It offers `ask`, `backlog` and `result`. Outside an agent run, `orch-agent` exits with a message pointing to `orch ask` and `orch backlog`. `ask` and `backlog` are idempotent: a replayed call with identical values reuses the existing open question or finding.
+**The wrapper:** `<data_dir>/bin/orch-agent` is rewritten at every `orch run` start. It pins the package import path (`PYTHONPATH`) for its own process only, so the agent environment itself keeps no `PYTHONPATH`. It offers `ask`, `backlog`, `ids` and `result`. Outside an agent run, `orch-agent` exits with a message pointing to `orch ask` and `orch backlog`. `ask` and `backlog` are idempotent: a replayed call with identical values reuses the existing open question or finding.
 
 **Refused commands:** inside an agent run against the same `orch.toml`, the dispatcher commands `run`, `plan`, `approve`, `answer`, `notify` and `secret` (every action) refuse to act, and so do the writing actions of `orch candidates` (`rank`, `accept`, `pin`) and `orch pipeline` (`start`, `pause`, `resume`, `skip`).
 
@@ -1315,6 +1315,14 @@ orch-agent result --status done --summary "Added the parser and two tests"
 - **Hand-written files:** custom prompts may still write `$RESULT_FILE` or `$RESULT_PATH` by hand. If orch cannot read such a file, it logs `result file invalid: …` with the reason instead of a generic "agent run failed". `$RESULT_PATH` has no default: a custom prompt rendered by a custom call path keeps it literal.
 - **Migration:** additive. Custom prompts keep `$RESULT_FILE` and `$ORCH result`; users of `orch prompts --copy` can add the file-tool fallback sentence using `$RESULT_PATH`.
 - **Fields:** the other result fields (for example the answerer's `option`, `answer`, `general`, `escalate`, `reason`) are described by each role's prompt; the answerer result carries `"status": "done"`.
+
+### Allocating sequential ids (ADR-0051)
+
+Use `orch ids <prefix> [--count <n>] [--repo <db>]` to reserve ids for a human, or `orch-agent ids <prefix> [--count <n>]` from an agent run. Prefixes match `[A-Z]{1,8}-?`; `--count` is 1–20 and defaults to 1. `orch ids` defaults to the only configured repo and accepts `--repo` when the workspace has more than one repo. The agent command uses the run's repo and ticket as the reservation owner.
+
+The command scans every local branch (`refs/heads/*`) in the configured `adr_dir`, `security_dir` and `decisions_file`; for `ADR-`, ADR file names in `adr_dir` count too. Only numbers with one to six digits count. Each printed id is reserved in the `ids` section of `state.json` until the base branch contains an id at least that high for the same repo and prefix. Padding follows the highest id found, except `ADR-` ids start at `0001`. Bad input or a repo without id paths exits 2; git or lock failures exit 1. There is no `orch.toml` key to configure.
+
+The bundled prompts reserve ids before writing ADR, requirement, risk or other sequential ids. Workspaces with custom prompts (including prompts copied with `orch prompts --copy`) should add the same rule: call `$ORCH ids <prefix> [--count <n>]` when ids are needed, and use the returned ids rather than choosing numbers from the current branch.
 
 ### orch-agent ask and backlog
 
