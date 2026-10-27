@@ -200,3 +200,86 @@ def test_req290_command_repo_selection_errors(workspace, args):
     assert r.stderr.startswith("orch ids: ")
     assert r.stdout == ""
     assert not state.exists()
+
+
+SEED = {
+    "ids": {"csaf-toolkit:REQ-2": {"ticket": "t", "at": "then"}},
+    "tickets": {"csaf-toolkit:x": {"state": "open"}},
+    "notified": ["n1"],
+    "running": "marker",
+}
+
+
+@pytest.mark.parametrize(
+    "prefix", ["--open-files-in-pager=touch x", "-e", "REQ-;x", "--x", "R.*", "REQ-$(id)"]
+)
+def test_req14_f_option_like_prefixes_change_nothing(workspace, prefix):
+    ws, repo, state = ids_ws(workspace)
+    state.parent.mkdir(exist_ok=True)
+    state.write_text(json.dumps(SEED), encoding="utf-8")
+    before = state.read_bytes()
+    r = run_ids(ws, prefix, "--repo", "csaf-toolkit", check=False)
+    assert r.returncode == 2
+    assert r.stdout == ""
+    assert state.read_bytes() == before
+    assert not (ws.sys / "x").exists() and not (repo / "x").exists()
+
+
+@pytest.mark.parametrize("count", ["21", "0", "x", "-1"])
+def test_req14_f_bad_counts_change_nothing(workspace, count):
+    ws, _, state = ids_ws(workspace)
+    state.parent.mkdir(exist_ok=True)
+    state.write_text(json.dumps(SEED), encoding="utf-8")
+    before = state.read_bytes()
+    r = run_ids(ws, "REQ-", f"--count={count}", "--repo", "csaf-toolkit", check=False)
+    assert r.returncode == 2
+    assert r.stdout == ""
+    assert state.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    "escaped",
+    [
+        "\x1b[31mREQ-3 \x1b[31m REQ-5",
+        pytest.param(
+            "\x1b[31mREQ-5",
+            marks=pytest.mark.xfail(
+                strict=True,
+                reason="git grep -w ignores an id glued to an ESC sequence (the m of ESC[31m is a "
+                "word character), so REQ-5 is not counted and REQ-1 is allocated",
+            ),
+        ),
+    ],
+)
+def test_req290_command_hostile_branch_content_yields_only_the_number(workspace, escaped):
+    ws, repo, state = ids_ws(workspace)
+    commit(repo, "feature/a", "docs/decisions.md", "REQ-1234567 REQ-0000005\n")
+    commit(repo, "feature/b", "docs/security/model.md", escaped + "\n")
+    r = run_ids(ws, "REQ-", "--repo", "csaf-toolkit")
+    assert r.stdout == "REQ-6\n"
+    assert r.stderr == ""
+    assert "\x1b" not in r.stdout + r.stderr
+
+
+def test_req290_command_only_ids_changes_in_state(workspace):
+    ws, _, state = ids_ws(workspace)
+    state.parent.mkdir(exist_ok=True)
+    state.write_text(json.dumps(SEED), encoding="utf-8")
+    run_ids(ws, "REQ-", "--repo", "csaf-toolkit")
+    after = json.loads(state.read_text(encoding="utf-8"))
+    assert after.pop("ids").keys() == {"csaf-toolkit:REQ-2", "csaf-toolkit:REQ-3"}
+    assert after == {k: v for k, v in SEED.items() if k != "ids"}
+
+
+def test_req290_command_number_at_the_bound_is_refused_every_time(workspace):
+    ws, repo, state = ids_ws(workspace)
+    commit(repo, "feature/a", "docs/decisions.md", "REQ-999999\n")
+    errors = []
+    for _ in range(2):
+        r = run_ids(ws, "REQ-", "--repo", "csaf-toolkit", check=False)
+        assert r.returncode == 1
+        assert r.stdout == ""
+        errors.append(r.stderr)
+    assert errors[0] == errors[1] != ""
+    assert "no REQ- ids of 6 digits left in csaf-toolkit" in errors[0]
+    assert not state.exists()
