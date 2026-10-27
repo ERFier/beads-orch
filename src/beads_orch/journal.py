@@ -334,6 +334,9 @@ def test_budget(
         return None
     gate, earlier = picked
     reference = earlier[-1]
+    profile = gate_profile(gate)
+    like = [] if profile is None else [x for x in earlier if gate_profile(x) == profile]
+    wall_ref = like[-1] if like else None
     added_tests = added_e2e = None
     est_s = None
     summaries: list[Any] = [gate.get("tests"), reference.get("tests")]
@@ -353,8 +356,10 @@ def test_budget(
         est_s = _estimate(summaries[0], summaries[1], gate["duration_s"])
     return {
         "gate_s": round(gate["duration_s"], 1),
-        "added_s": round(gate["duration_s"] - reference["duration_s"], 1),
-        "noise_s": _noise(earlier),
+        "added_s": None
+        if wall_ref is None
+        else round(gate["duration_s"] - wall_ref["duration_s"], 1),
+        "noise_s": _noise(like),
         "est_s": est_s,
         "added_tests": added_tests,
         "added_e2e": added_e2e,
@@ -362,7 +367,23 @@ def test_budget(
         "gate_start": gate["start"],
         "ref_ticket": reference["ticket"],
         "ref_start": reference["start"],
+        "profile": None if profile is None else {"gate_workers": profile[0], "nice": profile[1]},
+        "like_gates": len(like),
+        "wall_ref_ticket": None if wall_ref is None else wall_ref["ticket"],
+        "wall_ref_start": None if wall_ref is None else wall_ref["start"],
     }
+
+
+def budget_suffix(res: dict) -> str:
+    """` (<profile_text>; <k> earlier like gates)` of a budget result; a record without the new
+    keys reads as unknown profile and like-gate count (ADR-0049 Decision 3)."""
+    prof = res.get("profile")
+    profile: Profile | None = None
+    if isinstance(prof, dict):
+        profile = gate_profile(prof)
+    k = res.get("like_gates")
+    count = str(k) if isinstance(k, int) and not isinstance(k, bool) else "?"
+    return f" ({profile_text(profile)}; {count} earlier like gates)"
 
 
 NOISE_GATES = 10
@@ -1022,6 +1043,7 @@ def _budget_rows(
                         "added_e2e",
                     )
                 },
+                "suffix": "" if result is None else budget_suffix(result),
             }
         )
     return rows
