@@ -1671,6 +1671,8 @@ _PL_REQ_KEYS = ("action", "batch", "step", "at")
 def _pl_info(e: dict, step: str, status: str | None) -> str:
     if status == "held":
         h = e["hold"]
+        if h and e["close_check"] and e["close_check"]["state"] == "unconfirmed":
+            return _pl_text(e["message"])
         if h:
             return (
                 f"{_pl_text(h['reason'])} → ticket {h['ticket']}"
@@ -1837,7 +1839,8 @@ def _pipeline_refusal(a, s, db: str) -> str | None:
     e = pipeline.entry(s, db)
     if a.action == "start" and "propose" not in C.pipelines[db]["steps"]:
         return f"orch pipeline start: the pipeline of {_pl_text(db, 80)} has no propose step"
-    if a.action == "resume" and not (e["paused"] or e["state"] == "held"):
+    confirming = (e["close_check"] or {}).get("state") == "unconfirmed"
+    if a.action == "resume" and not (e["paused"] or e["state"] == "held" or confirming):
         return (
             f"orch pipeline resume: the pipeline of {_pl_text(db, 80)} is neither paused nor held"
         )

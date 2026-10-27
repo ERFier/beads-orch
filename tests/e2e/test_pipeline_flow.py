@@ -129,10 +129,16 @@ def test_req157_steps_after_a_change_close_its_candidates_then_wait_for_a_human(
     assert task["description"].endswith("Look at the result.\n\nClose this ticket when done.")
     assert e["state"] == "waiting" and e["index"] == 1 and e["ticket"] == tid
 
-    ws.bd(REPO, "close", tid)
+    ws.bd(REPO, "close", tid)  # before this orch process started: a human accepts it by resume
     ws.orch("run", "--once")
     e = _state(ws)["pipeline"][REPO]
-    assert e["state"] == "done" and e["index"] == 2
+    assert e["state"] == "waiting" and e["index"] == 1
+    assert e["close_check"] == {"ticket": tid, "state": "unconfirmed"}
+    assert f"orch pipeline resume {REPO}" in e["message"]
+    _request(ws, "resume", 1)
+    ws.orch("run", "--once")
+    e = _state(ws)["pipeline"][REPO]
+    assert e["state"] == "done" and e["index"] == 2 and e["close_check"] is None
 
 
 @pytest.mark.req("REQ-157")
@@ -200,10 +206,15 @@ def test_req158_a_a_failing_step_makes_one_hold_ticket_and_a_closed_one_retries(
     assert hold["status"] == "open" and not hold["assignee"]
     assert hid not in _state(ws).get("tickets", {}).get(REPO, {})
 
-    ws.bd(REPO, "close", hid)
+    ws.bd(REPO, "close", hid)  # before this orch process started: a human accepts it by resume
     ws.orch("run", "--once")
     e = _state(ws)["pipeline"][REPO]
-    assert e["state"] == "done" and e["hold"] is None
+    assert e["state"] == "held" and e["close_check"] == {"ticket": hid, "state": "unconfirmed"}
+    assert f"orch pipeline resume {REPO}" in e["message"]
+    _request(ws, "resume", 1)
+    ws.orch("run", "--once")
+    e = _state(ws)["pipeline"][REPO]
+    assert e["state"] == "done" and e["hold"] is None and e["close_check"] is None
     assert len(_titled(ws, f"Pipeline of {REPO} held at flaky")) == 1
 
 
