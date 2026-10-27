@@ -576,6 +576,9 @@ def _remove_gate_files(f: GateFiles) -> None:
 _gate_readings = threading.local()  # (peak_rss_mb, cpu_s) of this thread's last _gate_once
 
 
+_gate_profile = threading.local()  # (gate_workers, nice) of this thread's last _gate_once
+
+
 _gate_started = threading.local()  # (start, monotonic) after admission of this thread's last gate
 
 
@@ -590,6 +593,13 @@ def _take_readings() -> tuple[float | None, float | None]:
     """The readings of the last `_gate_once` of this thread, cleared by the read."""
     got = getattr(_gate_readings, "value", None) or (None, None)
     _gate_readings.value = None
+    return got
+
+
+def _take_profile() -> tuple[int | None, int]:
+    """The (gate_workers, nice) of the last `_gate_once` of this thread, cleared by the read."""
+    got = getattr(_gate_profile, "value", None) or (None, 0)
+    _gate_profile.value = None
     return got
 
 
@@ -637,11 +647,13 @@ def _gate_once(
 
     status = ""
     _gate_readings.value = None
+    _gate_profile.value = None
     _gate_started.value = None
     run_dir = make_run_temp(run_root(), "gate")
     try:
         extra = dict(env or {}) | temp_env(run_dir)
         act = schedule.current() if profile else schedule.Active()
+        _gate_profile.value = (act.gate_workers, act.nice or 0)
         if act.gate_workers is not None:
             extra["ORCH_GATE_WORKERS"] = str(act.gate_workers)
         if setup or check:
@@ -859,6 +871,8 @@ class GateRun(NamedTuple):
     more: bool  # a rerun follows this run
     peak_rss_mb: float | None = None  # measured by orch (REQ-273), never from agent output
     cpu_s: float | None = None
+    gate_workers: int | None = None  # the profile of this run (ADR-0049), as asked for
+    nice: int = 0
 
 
 def _execute_gate(
@@ -904,6 +918,7 @@ def _execute_gate(
         t0, m0 = _take_started((t0, m0))  # the wait for admission is not run time
         end, seconds = journal.now(), time.monotonic() - m0
         peak_rss_mb, cpu_s = _take_readings()
+        gate_workers, nice = _take_profile()
         kind = None
         if rc is None:
             outcome = "timeout"
@@ -925,6 +940,8 @@ def _execute_gate(
                         more and outcome == "failed" and not check_failed,
                         peak_rss_mb,
                         cpu_s,
+                        gate_workers,
+                        nice,
                     )
                 )
             except Exception as e:  # noqa: BLE001 - a report must not change the gate result
@@ -1147,6 +1164,8 @@ def run_gate(
             tests=tests if isinstance(tests, dict) else None,
             peak_rss_mb=run.peak_rss_mb,
             cpu_s=run.cpu_s,
+            gate_workers=run.gate_workers,
+            nice=run.nice,
         )
 
     def execute():
@@ -1195,6 +1214,9 @@ def run_gate(
             "with the same tree and command"
         )
         at = journal.now()
+        from . import schedule  # lazy: agentcli must not import it (REQ-255)
+
+        reused = schedule.current()
         _journal_gate(
             ticket=str(tid),
             repo=db,
@@ -1208,6 +1230,8 @@ def run_gate(
             flaky=False,
             scope=scope,
             resources=False,
+            gate_workers=reused.gate_workers,
+            nice=reused.nice or 0,
         )
         last(True)
         return True, "", "code"
@@ -2414,6 +2438,7 @@ def release_gate(db: str, path: Path, ticket: str = "release") -> tuple[bool, st
     t0, m0 = _take_started((t0, m0))  # the wait for admission is not run time
     seconds = time.monotonic() - m0
     peak_rss_mb, cpu_s = _take_readings()
+    gate_workers, nice = _take_profile()
     if rc is None:
         outcome, why = "timeout", f"release gate timed out after {timeout} s"
     elif rc == 0:
@@ -2437,6 +2462,8 @@ def release_gate(db: str, path: Path, ticket: str = "release") -> tuple[bool, st
         tests=tests if isinstance(tests, dict) else None,
         peak_rss_mb=peak_rss_mb,
         cpu_s=cpu_s,
+        gate_workers=gate_workers,
+        nice=nice,
     )
     return not why, why, out[-2500:]
 
