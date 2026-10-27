@@ -9,10 +9,12 @@ from __future__ import annotations
 
 import json
 import sys
-import threading
 from datetime import datetime
 
+import pytest
+
 from beads_orch import journal
+from tests.conftest import ORCH_RUN_DEADLINE, run_with_deadline
 from tests.e2e.test_openspec import git
 
 REPO = "csaf-toolkit"
@@ -30,6 +32,24 @@ if "Implement spec task" in prompt:
     while len(os.listdir({started!r})) < 2 and time.monotonic() < deadline:
         time.sleep(0.05)
 os.execvp("agent", ["agent", *sys.argv[1:]])
+"""
+
+# Runs the real CLI in the child process and checks, after it returned and before the process
+# exits, that no pool thread of orch is left alive.
+LAUNCHER = """\
+import sys, threading
+from beads_orch.cli import main
+
+code = 0
+try:
+    code = main(sys.argv[1:]) or 0
+except SystemExit as e:
+    code = e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
+left = [t.name for t in threading.enumerate() if t.name.startswith("orch-job-")]
+if left:
+    print("pool threads left: " + ", ".join(left), file=sys.stderr)
+    code = code or 97
+sys.exit(code)
 """
 
 
@@ -57,6 +77,8 @@ def _add_changes(ws):
 def _configure(ws, tmp_path, monkeypatch):
     started = tmp_path / "started"
     started.mkdir()
+    launcher = tmp_path / "launch_orch.py"
+    launcher.write_text(LAUNCHER, encoding="utf-8")
     script = tmp_path / "wrap_agent.py"
     script.write_text(WRAPPER.format(started=str(started)), encoding="utf-8")
     toml = ws.sys / "orch.toml"
@@ -81,6 +103,18 @@ def _configure(ws, tmp_path, monkeypatch):
         encoding="utf-8",
     )
     monkeypatch.setenv("ORCH_MACHINE_CONFIG", str(machine))
+    return launcher
+
+
+def _run_once(ws, launcher):
+    r = run_with_deadline(
+        [sys.executable, str(launcher), "run", "--once"],
+        timeout=ORCH_RUN_DEADLINE,
+        what="orch run --once",
+        cwd=ws.sys,
+    )
+    if r.returncode:
+        pytest.fail(f"orch run --once failed ({r.returncode}):\n{r.stdout}\n{r.stderr}")
 
 
 def _when(line, key):
@@ -90,12 +124,12 @@ def _when(line, key):
 def test_req263_two_changes_at_once(workspace, tmp_path, monkeypatch):
     ws = workspace()
     _add_changes(ws)
-    _configure(ws, tmp_path, monkeypatch)
+    launcher = _configure(ws, tmp_path, monkeypatch)
     for name in CHANGES:
         ws.orch("plan", "--repo", REPO, "--change", name)
 
     for _ in range(12):
-        ws.orch("run", "--once")
+        _run_once(ws, launcher)
         ws.approve_all(merge=True)
         if not ws.open_ids(REPO):
             break
@@ -114,11 +148,13 @@ def test_req263_two_changes_at_once(workspace, tmp_path, monkeypatch):
     # in the wrapper is what makes the runs overlap
     assert _when(second, "start") <= _when(first, "end")
 
+    # every gate that ran (attempt and merge gates; a reused result ran nothing), in start order
     gates = sorted(
-        (x for x in lines if x["type"] == "gate" and x["stage"] == "merge"),
+        (x for x in lines if x["type"] == "gate" and x["outcome"] != "reused"),
         key=lambda x: _when(x, "start"),
     )
-    assert len(gates) >= 2
+    assert {x["ticket"] for x in gates} >= set(members)
+    # journal times have a resolution of one second, so equal times count
     for before, after in zip(gates, gates[1:], strict=False):
         assert _when(after, "start") >= _when(before, "end")
 
@@ -130,4 +166,3 @@ def test_req263_two_changes_at_once(workspace, tmp_path, monkeypatch):
 
     state = json.loads((ws.sys / ".orchestra" / "state.json").read_text(encoding="utf-8"))
     assert not state.get("runs")
-    assert not [t for t in threading.enumerate() if t.name.startswith("orch-job-")]
