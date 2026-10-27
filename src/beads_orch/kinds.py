@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import time
 from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from pathlib import PurePosixPath
@@ -69,9 +70,11 @@ from .hooks import emit, kind
 from .notify import notify
 from .state import (
     QUESTION_ROUTE_AT,
+    STOP_CAUSES,
     clean_reason,
     current_job,
     pause_entries,
+    q_all,
     q_by_ticket,
     q_display,
     q_file,
@@ -93,18 +96,87 @@ from .util import git, log
 # ------------------------------------------------------------------ escalation
 
 
-def escalate(db, tid, role, rc, st, why):
+STOP_WHY = {"attempts": "too many failed attempts", "review-rounds": "too many review rounds"}
+STOP_COUNTER = {"attempts": "attempts", "review-rounds": "review_rounds"}
+CONTEXT_MAX = 4000
+
+
+def _earlier_stop(db: str, tid: str, cause: str) -> str | None:
+    """Id of the newest question file of a triaged stop of this cause on the ticket, else None."""
+    found = [
+        q
+        for q in q_all()
+        if q.get("db") == db and q.get("blocks") == tid and q.get("stop") == cause
+    ]
+    return max(found, key=lambda q: q.get("asked_at") or "")["id"] if found else None
+
+
+def triage_stop(db: str, tid: str, role: str, rc: dict, st: dict, cause: str, why: str) -> bool:
+    """Send a limit stop to the role's question_triage role; False means needs_human runs."""
+    triage = rc.get("question_triage")
+    if not rc.get("needs_human_triage") or not triage or _earlier_stop(db, tid, cause):
+        return False
+    if cause == "review-rounds":
+        context = str(st.get("findings") or "")
+    else:
+        context = "\n\n".join(str(h) for h in (st.get("history") or [])[-2:])
+    q = {
+        "id": None,
+        "db": db,
+        "blocks": tid,
+        "question": (
+            f"orch would set needs-human on {tid}: {why}. Is the cause a decision for the "
+            "human, or a test or environment issue the implementer can fix with a hint?"
+        ),
+        "context": context[:CONTEXT_MAX],
+        "options": {},
+        "suggest": "",
+        "answerer": "opus",
+        "asked_for": "human",
+        "triage_role": triage,
+        "stop": cause,
+        "asked_at": time.strftime("%Y-%m-%d %H:%M"),
+        "answer": None,
+        "mirror": None,
+    }
+    try:
+        blocked = issue(db, tid)
+        q["id"] = bd_create(
+            db,
+            f"Question: {q['question'][:60]}",
+            q_format({**q, "id": "new"}),
+            ["question", f"role:{triage}"],
+            blocked.get("priority", 2),
+            root_of(tid),
+        )
+        q_save(q)
+        complete_ask(q, blocked)
+    except Exception as e:  # noqa: BLE001 - the stop is never lost: needs_human runs instead
+        log(f"{tid}: triage of the {cause} stop failed ({type(e).__name__}), needs-human")
+        return False
+    log(f"{tid}: {why}, triaged to {triage} as {q['id']}")
+    return True
+
+
+def _stop_human(db, tid, role, rc, st, cause, why, reason):
+    if triage_stop(db, tid, role, rc, st, cause, why):
+        return
+    earlier = _earlier_stop(db, tid, cause)
+    needs_human(db, tid, reason + (f" (after triage {earlier})" if earlier else ""))
+
+
+def escalate(db, tid, role, rc, st, why, cause):
     nxt = rc.get("escalate_to", "")
     if nxt:
         if C.roles.get(nxt, {}).get("kind") == "replan" and st.get("replans", 0) >= C.general.get(
             "max_replans", 1
         ):
-            return needs_human(db, tid, "replan limit reached")
+            return _stop_human(db, tid, role, rc, st, cause, why, "replan limit reached")
         set_role(db, tid, role, nxt)
         st.update(attempts=0, review_rounds=0)
         log(f"{tid}: escalated {role} → {nxt} ({why})")
     else:
-        needs_human(db, tid, why)
+        _stop_human(db, tid, role, rc, st, cause, why, why)
 
 
 def _replan_role(rc: dict) -> str | None:
@@ -220,7 +292,7 @@ def fail(db, i, role, rc, s, reason):
     st["history"].append(f"Attempt with {role}: {_bound(reason)}")
     log(f"{tid}: failed attempt {st['attempts']} ({role})")
     if st["attempts"] >= C.general.get("max_attempts", 2):
-        escalate(db, tid, role, rc, st, "too many failed attempts")
+        escalate(db, tid, role, rc, st, "too many failed attempts", "attempts")
     set_status(db, tid, "open")
 
 
@@ -843,7 +915,15 @@ def process_review(db, i, role, rc, s):
     impl_role = role_of(impl)
     log(f"{tid}: review requests changes (round {st_impl['review_rounds']})")
     if st_impl["review_rounds"] > C.general.get("max_review_rounds", 2) and impl_role:
-        escalate(db, tid, impl_role, C.roles[impl_role], st_impl, "too many review rounds")
+        escalate(
+            db,
+            tid,
+            impl_role,
+            C.roles[impl_role],
+            st_impl,
+            "too many review rounds",
+            "review-rounds",
+        )
     set_status(db, tid, "open")
 
 
@@ -899,6 +979,8 @@ def process_answer(db, i, role, rc, s):
         ok, res, meta = run_agent(db, tool, prompt, snap, i["id"], role=role, s=s)
     if handle_unavailable(db, i["id"], rc, s, meta, has_result=res is not None):
         return
+    if q.get("stop") in STOP_CAUSES:
+        return _answer_stop(q, res if ok else None, s)
     if not ok or not res or res.get("escalate"):
         label_rm(db, i["id"], f"role:{role}")
         label_add(db, i["id"], "answer:human")
@@ -913,6 +995,24 @@ def process_answer(db, i, role, rc, s):
     opt, ans = res.get("option"), res.get("answer", "")
     by = "system architect" if is_system_level(db) else "architect"
     record_answer(q, opt or ans, by, note=ans if opt else None, general=bool(res.get("general")))
+
+
+def _answer_stop(q: dict, res: dict | None, s) -> None:
+    """Turn the answer to a limit-stop question into a counter reset or needs-human."""
+    cause, tid, qdb = q["stop"], q["blocks"], q["db"]
+    if not res or res.get("escalate"):
+        reason = one_line((res or {}).get("reason") or (res or {}).get("answer") or "", 200)
+        reason = reason or "answer run failed"
+        needs_human(qdb, tid, f"{STOP_WHY[cause]}; triage: {reason}")
+        record_answer(q, f"escalated to the human: {reason}", "orch")
+        log(f"{q['id']}: triage escalated to the human: {reason}")
+        return
+    opt, ans = res.get("option"), res.get("answer", "")
+    by = "system architect" if is_system_level(qdb) else "architect"
+    record_answer(q, opt or ans, by, note=ans if opt else None, general=False)
+    counter = STOP_COUNTER[cause]
+    tstate(s, qdb, tid)[counter] = 0
+    log(f"{tid}: triage answered the {cause} stop ({q['id']}), {counter} reset")
 
 
 # ------------------------------------------------------------------ rank
