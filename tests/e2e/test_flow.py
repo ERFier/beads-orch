@@ -974,9 +974,14 @@ def _interrupt_twice(p, out):
 ABORT_BUDGET_S = 60
 
 
-def _wait_agent_started(out, timeout=60):
-    """Wait until orch logged that it starts the agent (the marker alone comes earlier)."""
-    out.wait_for("): starting ", timeout)
+def _wait_agent_started(out, timeout=60, count=1):
+    """Wait until orch logged that it starts `count` agents (the marker alone comes earlier)."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if sum("): starting " in line for line in list(out.lines)) >= count:
+            return
+        time.sleep(0.1)
+    raise TimeoutError(f"{count} agents not started within {timeout}s:\n{''.join(out.lines)}")
 
 
 def _wait_aborted(p, out, timeout=ABORT_BUDGET_S):
@@ -1051,8 +1056,8 @@ def _wait_state_mtime_after(ws, after_mtime, timeout=30):
     raise TimeoutError(f"state.json not updated within {timeout}s")
 
 
-def _wait_running_marker(ws, p, timeout=60):
-    """Poll until state.json has a `runs` entry (orch has dispatched a ticket to the agent).
+def _wait_running_marker(ws, p, timeout=60, entries=1):
+    """Poll until state.json has `entries` `runs` entries (orch has dispatched a ticket to the agent).
 
     Fails at once with orch's output if orch exits first, and kills it on timeout.
     """
@@ -1065,7 +1070,7 @@ def _wait_running_marker(ws, p, timeout=60):
         if path.exists():
             try:
                 s = json.loads(path.read_text(encoding="utf-8"))
-                if s.get("runs"):
+                if len(s.get("runs") or {}) >= entries:
                     return
             except (json.JSONDecodeError, OSError):
                 pass
@@ -1135,36 +1140,51 @@ def test_sigint_one_finishes_ticket_exits_0(workspace):
         "CTRL_BREAK_EVENTs are coalesced; the abort path requires POSIX signal semantics."
     ),
 )
-def test_sigint_two_aborts_ticket_exits_130(workspace):
-    """Second interrupt: agent killed, ticket stays open with attempts==0, orch exits 130."""
+@pytest.mark.parametrize("jobs", [1, 2])
+def test_sigint_two_aborts_ticket_exits_130(workspace, tmp_path, monkeypatch, jobs):
+    """Second interrupt: every agent killed, every ticket open with attempts==0, exit 130."""
     ws = workspace()
-    tid = ws.bd(
-        "csaf-toolkit",
-        "create",
-        "Sleep task",
-        "-t",
-        "task",
-        "-l",
-        "role:impl-simple",
-        "-d",
-        "TEST: true\nFAKE_SLEEP: 10",
-        "-p",
-        "0",
-    )["id"]
+    if jobs > 1:
+        settings = tmp_path / "machine.toml"
+        settings.write_text(
+            f'[schedule]\ndefault_profile = "p"\n[profiles.p]\nmax_parallel = {jobs}\n',
+            encoding="utf-8",
+        )
+        monkeypatch.setenv("ORCH_MACHINE_CONFIG", str(settings))
+    tids = [
+        ws.bd(
+            "csaf-toolkit",
+            "create",
+            f"Sleep task {n}",
+            "-t",
+            "task",
+            "-l",
+            "role:impl-simple",
+            "-d",
+            "TEST: true\nFAKE_SLEEP: 10",
+            "-p",
+            "0",
+        )["id"]
+        for n in range(jobs)
+    ]
 
     p = _start_orch_bg(ws, "run")
     out = _OutputWatcher(p)
-    _wait_running_marker(ws, p)
-    _wait_agent_started(out)  # the marker comes before claim, worktree and agent start
+    _wait_running_marker(ws, p, entries=jobs)
+    _wait_agent_started(out, count=jobs)  # the marker comes before claim, worktree, agent start
     _interrupt_twice(p, out)
 
     _wait_aborted(p, out)
     stdout, stderr = out.text(), out.err_text()
     assert p.returncode == 130, f"orch exited {p.returncode}:\n{stdout}\n{stderr}"
-    i = ws.issues("csaf-toolkit")[tid]
-    assert i["status"] == "open"
-    st = _state_ticket(ws, "csaf-toolkit", tid)
-    assert st is not None and st["attempts"] == 0
+    stopping = next(x for x in stdout.splitlines() if "] stopping after" in x)
+    assert all(tid in stopping for tid in tids)
+    for tid in tids:
+        assert ws.issues("csaf-toolkit")[tid]["status"] == "open"
+        st = _state_ticket(ws, "csaf-toolkit", tid)
+        assert st is not None and st["attempts"] == 0
+    state = json.loads(_orch_state_path(ws).read_text(encoding="utf-8"))
+    assert not state.get("runs")
 
 
 def test_config_reload_merges_pending_ready_to_merge(workspace):
@@ -1511,7 +1531,7 @@ def test_orphaned_in_progress_shown_in_orch_status(workspace):
 # ------------------------------------------------------------------ recovery edge cases (beads-orch-782.27)
 
 
-def _seed_running_marker(ws, db, tid, pid, runs=False):
+def _seed_running_marker(ws, db, tid, pid, runs=False, extra=()):
     """Write state.json with a running marker (or, with runs, a `runs` entry) for (db, tid, pid)
     and an empty ticket table."""
     entry = {"db": db, "tid": tid, "pid": pid, "started": "2026-01-01T00:00:00"}
@@ -1521,7 +1541,12 @@ def _seed_running_marker(ws, db, tid, pid, runs=False):
         json.dumps(
             {
                 **(
-                    {"runs": {f"{pid}-1": {"kind": "ticket", "merging": None, **entry}}}
+                    {
+                        "runs": {
+                            f"{pid}-{n}": {"kind": "ticket", "merging": None, **{**entry, "tid": x}}
+                            for n, x in enumerate([tid, *extra], 1)
+                        }
+                    }
                     if runs
                     else {"running": entry}
                 ),
@@ -1561,6 +1586,27 @@ def test_recovery_marker_of_an_older_orch(workspace, runs):
     assert "possibly orphaned in_progress: " + t1 not in out
     state = json.loads(_orch_state_path(ws).read_text(encoding="utf-8"))
     assert not state.get("runs") and "running" not in state
+
+
+def test_recovery_of_a_kill_with_two_jobs(workspace):
+    """Killed with two jobs: both `runs` entries are recovered at the next start."""
+    ws = workspace()
+    t1 = _interrupted_ticket(ws)
+    t2 = ws.bd(
+        "csaf-toolkit", "create", "Second task", "-t", "task", "-l", "role:arch",
+        "-d", "TEST: true", "-p", "1",
+    )["id"]  # fmt: skip
+    ws.bd("csaf-toolkit", "dep", "add", t2, ws.bd("csaf-toolkit", "create", "B2", "-d", "x")["id"])
+    ws.bd("csaf-toolkit", "update", t2, "--status", "in_progress")
+    _seed_running_marker(ws, "csaf-toolkit", t1, 999999, runs=True, extra=[t2])
+
+    out = ws.orch("run", "--once")
+
+    for t in (t1, t2):
+        assert ws.issues("csaf-toolkit")[t]["status"] == "open"
+        assert f"recovered interrupted run: {t}" in out
+    state = json.loads(_orch_state_path(ws).read_text(encoding="utf-8"))
+    assert not state.get("runs")
 
 
 def test_recovery_skipped_for_ticket_with_hold_label(workspace):
