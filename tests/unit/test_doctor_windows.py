@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch import doctor
+from beads_orch import doctor, pool
 from beads_orch.doctor import Context, Result
 
 GIT_BIN = r"C:\Program Files\Git\bin"
@@ -95,3 +95,38 @@ def test_req262_nice_warns_on_windows(tmp_path, monkeypatch):
     results = doctor._machine_settings(ctx())
     assert [r.status for r in results] == ["ok", "warn"]
     assert "nice has no effect on Windows: profiles slow" in results[1].message
+
+
+def _machine(tmp_path, monkeypatch, profile):
+    path = tmp_path / "machine.toml"
+    path.write_text(
+        '[schedule]\ntimezone = "UTC"\ndefault_profile = "p"\n'
+        '[schedule.windows.a]\ndays = ["mon"]\nfrom = "08:00"\nto = "09:00"\nprofile = "p"\n'
+        f"[profiles.p]\n{profile}\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("ORCH_MACHINE_CONFIG", str(path))
+
+
+def test_req262_limits_shown(tmp_path, monkeypatch):
+    _machine(tmp_path, monkeypatch, "max_parallel = 2\nmax_gates = 1")
+    monkeypatch.setattr(doctor.sys, "platform", "linux")
+    (r,) = doctor._machine_settings(ctx())
+    assert r.status == "ok"
+    assert "max_parallel 2" in r.message and "max_gates 1" in r.message
+
+
+@pytest.mark.parametrize(
+    ("line", "readings", "named"),
+    [
+        ("memory_reserve_mb = 512", pool.Readings(None, None, 0.5, 4), "memory_reserve_mb"),
+        ("cpu_target = 80", pool.Readings(1024.0, 0.0, None, 4), "cpu_target"),
+    ],
+)
+def test_req262_reserve_without_readings(tmp_path, monkeypatch, line, readings, named):
+    _machine(tmp_path, monkeypatch, line)
+    monkeypatch.setattr(doctor.sys, "platform", "linux")
+    monkeypatch.setattr(pool, "read_readings", lambda: readings)
+    results = doctor._machine_settings(ctx())
+    assert [r.status for r in results] == ["ok", "warn"]
+    assert named in results[1].message
