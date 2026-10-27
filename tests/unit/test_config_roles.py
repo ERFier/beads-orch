@@ -322,3 +322,66 @@ def test_req212_question_triage_rejected(tmp_path, roles, named):
     with pytest.raises(ConfigError) as e:
         load(tmp_path, roles=roles)
     assert f"[roles.{named}] question_triage" in str(e.value)
+
+
+@pytest.mark.req("REQ-279")
+@pytest.mark.parametrize(
+    ("roles", "expected", "error_role"),
+    [
+        pytest.param(
+            "[roles.test]\nkind = 'work'\nneeds_human_triage = true\n",
+            None,
+            "test",
+            id="missing-question-triage",
+        ),
+        pytest.param(
+            "[roles.test]\nkind = 'work'\nquestion_triage = ''\nneeds_human_triage = true\n",
+            None,
+            "test",
+            id="empty-question-triage",
+        ),
+        pytest.param(
+            "[roles.impl-simple]\nkind = 'work'\nquestion_triage = 'answer-opus'\n"
+            "needs_human_triage = 'yes'\n" + _TRIAGE_ANSWER,
+            None,
+            "impl-simple",
+            id="not-boolean",
+        ),
+        pytest.param(
+            "[roles.review]\nkind = 'review'\nneeds_human_triage = true\n",
+            None,
+            "review",
+            id="not-work-role",
+        ),
+        pytest.param(
+            _TRIAGE_ANSWER
+            + "[roles.test]\nkind = 'work'\nquestion_triage = 'answer-opus'\n"
+            "needs_human_triage = true\n",
+            True,
+            None,
+            id="true",
+        ),
+        pytest.param(
+            _TRIAGE_ANSWER
+            + "[roles.test]\nkind = 'work'\nquestion_triage = 'answer-opus'\n"
+            "needs_human_triage = false\n",
+            False,
+            None,
+            id="false",
+        ),
+        pytest.param(
+            _TRIAGE_ANSWER + "[roles.test]\nkind = 'work'\nquestion_triage = 'answer-opus'\n",
+            None,
+            None,
+            id="no-key",
+        ),
+    ],
+)
+def test_req279_needs_human_triage_validation(tmp_path, roles, expected, error_role):
+    if error_role:
+        with pytest.raises(ConfigError) as error:
+            load(tmp_path, roles=roles)
+        assert f"[roles.{error_role}] needs_human_triage" in str(error.value)
+    else:
+        cfg = load(tmp_path, roles=roles)
+        assert cfg.roles["test"].get("needs_human_triage") is expected
