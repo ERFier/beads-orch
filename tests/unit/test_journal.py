@@ -150,7 +150,7 @@ AGENT_KEYS = [
 ]  # fmt: skip
 GATE_KEYS = [
     "v", "type", "ticket", "repo", "stage", "rerun_of", "command", "start", "end",
-    "duration_s", "outcome", "flaky", "scope", "peak_rss_mb", "cpu_s",
+    "duration_s", "outcome", "flaky", "scope", "gate_workers", "nice", "peak_rss_mb", "cpu_s",
 ]  # fmt: skip
 
 
@@ -191,12 +191,44 @@ def test_agent_line_without_usage(jd):
 
 
 def test_gate_line_roundtrip(jd):
-    assert _gate() is True
+    assert _gate(gate_workers=4, nice=10) is True
     assert _gate(duration_s=None, outcome="reused", resources=False) is True
     a, b = journal.read()
     assert list(a) == GATE_KEYS and a["duration_s"] == 1.3
+    assert (a["gate_workers"], a["nice"]) == (4, 10)
     assert b["duration_s"] is None
+    assert (b["gate_workers"], b["nice"]) == (None, 0)
     assert list(b) == GATE_KEYS[:-2]
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        ({"gate_workers": 4, "nice": 10}, (4, 10)),
+        ({}, (None, 0)),
+        ({"gate_workers": None, "nice": 0}, (None, 0)),
+        ({"gate_workers": True}, None),
+        ({"gate_workers": "4"}, None),
+        ({"gate_workers": 0}, None),
+        ({"nice": 40}, None),
+        ({"nice": -1}, None),
+        ({"nice": False}, None),
+    ],
+)
+def test_req283_gate_profile(line, expected):
+    assert journal.gate_profile(line) == expected
+
+
+@pytest.mark.parametrize(
+    ("profile", "expected"),
+    [
+        ((4, 10), "workers 4, nice 10"),
+        ((None, 0), "workers auto, nice 0"),
+        (None, "unknown"),
+    ],
+)
+def test_req283_profile_text(profile, expected):
+    assert journal.profile_text(profile) == expected
 
 
 def test_strings_are_cut(jd):

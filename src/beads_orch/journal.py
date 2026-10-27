@@ -35,6 +35,8 @@ _COUNT_KEYS = USAGE_KEYS[:4]
 _MAX_TOKEN_COUNT = 10**15
 _STATUS_RE = re.compile(r"[a-z_]{1,32}")
 
+Profile = tuple[int | None, int]
+
 
 def path() -> Path:
     return C.data / FILE_NAME
@@ -197,6 +199,8 @@ def append_gate(
     outcome: str,
     flaky: bool,
     scope: str,
+    gate_workers: int | None = None,
+    nice: int = 0,
     tests: dict | None = None,
     peak_rss_mb: float | None = None,
     cpu_s: float | None = None,
@@ -221,12 +225,35 @@ def append_gate(
         "outcome": _cut(outcome, _NAME),
         "flaky": flaky,
         "scope": _cut(scope, _NAME),
+        "gate_workers": gate_workers,
+        "nice": nice,
     }
     if isinstance(tests, dict):
         line["tests"] = tests
     if resources:
         line.update(_resources(peak_rss_mb, cpu_s))
     return append(line)
+
+
+def gate_profile(line: dict) -> Profile | None:
+    """Read a gate profile, accepting older lines without profile fields (ADR-0049)."""
+    workers = line.get("gate_workers")
+    nice = line.get("nice", 0)
+    if workers is not None and (
+        isinstance(workers, bool) or not isinstance(workers, int) or workers < 1
+    ):
+        return None
+    if isinstance(nice, bool) or not isinstance(nice, int) or not 0 <= nice <= 19:
+        return None
+    return workers, nice
+
+
+def profile_text(profile: Profile | None) -> str:
+    """Format a gate profile for display."""
+    if profile is None:
+        return "unknown"
+    workers, nice = profile
+    return f"workers {workers if workers is not None else 'auto'}, nice {nice}"
 
 
 def gate_scope(line: dict) -> str | None:
