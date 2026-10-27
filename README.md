@@ -150,6 +150,10 @@ The commands of a pipeline (`command:<name>` steps, `version_command`) come from
 
 An optional machine-local `machine.toml` (`~/.config/orch/machine.toml`, `%APPDATA%\orch\machine.toml` on Windows, or the file named by `ORCH_MACHINE_CONFIG`) sets time windows with resource profiles, so orch leaves more of the machine to your own work during office hours. A profile can hold new tickets, merges or pipeline steps, limit gate workers through `ORCH_GATE_WORKERS` (read by your gate command, for example `pytest -n "${ORCH_GATE_WORKERS:-auto}"`) and lower the priority of agents and gates; switches apply at the next loop pass and running work finishes. `orch status` and `orch doctor` show the active window; without the file nothing changes. See [Office hours](docs/extending.md#office-hours-machine-local-machinetoml-adr-0045).
 
+## Parallel runs
+
+By default `orch run` does one thing at a time. A profile in `machine.toml` can let it run several tickets, merges and pipeline steps at once: `max_parallel` sets the number of jobs, `max_gates` the number of gates (both default 1), and `memory_reserve_mb` and `cpu_target` make each agent run or gate wait until the machine has room for it, estimated from the memory and CPU time the journal recorded for earlier runs. `[tools.<name>] max_parallel` in `orch.toml` limits the concurrent runs of one tool. `orch status` lists running jobs and waiting starts with their reasons. See [Parallel runs](docs/extending.md#parallel-runs-max_parallel-max_gates-memory_reserve_mb-cpu_target-adr-0046).
+
 ## Check the host: `orch doctor`
 
 `orch doctor` checks whether orch can run on this host and workspace and prints one line per check (`ok`, `warn` or `fail`, with a hint for each failure), then a summary. It covers the programs `orch` needs (`git`, `bd`, the tools your roles use, `openspec`), the gate shell, the configuration, each repo's path and base branch, and the login state of the agent tools. Run it after install and whenever something fails at start-up. A broken `orch.toml` is a `fail` line, not a crash.
