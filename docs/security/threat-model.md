@@ -4423,6 +4423,10 @@ An id with class `security` has its row below; every other id resolves through t
 | REQ-276 | spec | merge-approval: The approved tip is shown |
 | REQ-277 | spec | change-pipeline: A close during an agent run waits for a human |
 | REQ-278 | spec | change-pipeline: orch pipeline resume confirms a close |
+| REQ-279 | spec | question-triage: Needs-human triage is configured per work role |
+| REQ-280 | spec | question-triage: A limit stop goes to the triage answer role first, once per ticket and cause |
+| REQ-281 | spec | question-triage: The triage answer of a stop resets its limit or hands the ticket to the human |
+| REQ-282 | spec | agent-prompt-rules: The answerer prompt covers limit stops |
 
 System derivation: these refine the system requirement that **test tooling must not expand the dispatcher's trust surface** and that the **integrity of the reviewed-content boundary is verifiable** (system DFD, test trust boundary; confirm the exact `SREQ-*` against the system security model). They also follow the non-negotiables in AGENTS.md ("Tests are offline"; committed fakes are "trusted only as far as review goes").
 
