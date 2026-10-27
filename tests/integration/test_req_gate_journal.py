@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 
-from beads_orch import gitops, journal
+import pytest
+
+from beads_orch import gitops, journal, schedule
 from tests.integration.test_gate import cfg, jr, repo  # noqa: F401 - fixtures
 
 GATE_KEYS = {
@@ -21,6 +23,8 @@ GATE_KEYS = {
     "outcome",
     "flaky",
     "scope",
+    "gate_workers",
+    "nice",
 }
 RUN_KEYS = GATE_KEYS | {"peak_rss_mb", "cpu_s"}
 
@@ -196,3 +200,74 @@ def test_req273_reused_gate_has_no_resource_fields(repo, cfg, jr):  # noqa: F811
     assert reused["outcome"] == "reused"
     assert "peak_rss_mb" not in reused and "cpu_s" not in reused
     assert "peak_rss_mb" in ran and "cpu_s" in ran
+
+
+# ------------------------------------------------------------------ REQ-283
+
+
+_REAL_ONCE = gitops._gate_once
+
+
+def _profile_lines(monkeypatch, acts, run):
+    """Gate lines of `run()` with the real `_gate_once`; each of its runs sees the next `acts`."""
+    seen: list = []
+    monkeypatch.setattr(gitops, "_journal_gate", lambda **f: seen.append(f))
+    calls = iter(acts)
+    real = _REAL_ONCE
+
+    def once(*a, **k):
+        act = next(calls)
+        monkeypatch.setattr(schedule, "current", lambda: act)
+        return real(*a, **k)
+
+    monkeypatch.setattr(gitops, "_gate_once", once)
+    run()
+    return seen
+
+
+@pytest.mark.parametrize(
+    ("act", "workers", "nice"),
+    [
+        (schedule.Active(gate_workers=4, nice=10), 4, 10),
+        (schedule.Active(), None, 0),
+    ],
+)
+def test_req283_gate_line_profile(repo, cfg, monkeypatch, act, workers, nice):  # noqa: F811
+    def run():
+        gitops.run_gate("db", _issue("true"), str(repo))
+
+    (line,) = _profile_lines(monkeypatch, [act], run)
+    (plain,) = _profile_lines(monkeypatch, [schedule.Active()], run)
+    assert (line["gate_workers"], line["nice"]) == (workers, nice)
+    assert line["command"] == plain["command"]
+
+
+def test_req283_reused_gate_line_profile(repo, cfg, jr, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(schedule, "current", lambda: schedule.Active(gate_workers=4))
+    st: dict = {}
+    jr.script([(0, "", False)], seconds=(1,))
+    gitops.run_gate("db", _issue(), str(repo), st=st)
+    gitops.run_gate("db", _issue(), str(repo), st=st)
+    ran, reused = jr.journal()
+    assert reused["outcome"] == "reused"
+    assert (reused["gate_workers"], reused["nice"]) == (4, 0)
+    assert "peak_rss_mb" not in reused and "cpu_s" not in reused
+
+
+def test_req283_rerun_line_records_its_own_profile(repo, cfg, monkeypatch):  # noqa: F811
+    cfg["gate_rerun"] = "true"
+    acts = [schedule.Active(gate_workers=2), schedule.Active(gate_workers=3, nice=5)]
+
+    def run():
+        gitops.run_gate("db", _issue("false"), str(repo))
+
+    first, second = _profile_lines(monkeypatch, acts, run)
+    assert (first["stage"], first["gate_workers"], first["nice"]) == ("attempt", 2, 0)
+    assert (second["stage"], second["gate_workers"], second["nice"]) == ("rerun", 3, 5)
+
+
+def test_req283_release_gate_line_profile(repo, cfg, monkeypatch):  # noqa: F811
+    cfg["test_command"] = "true"
+    act = schedule.Active(gate_workers=4, nice=10)
+    (line,) = _profile_lines(monkeypatch, [act], lambda: gitops.release_gate("db", repo, "rel"))
+    assert (line["stage"], line["gate_workers"], line["nice"]) == ("release", 4, 10)

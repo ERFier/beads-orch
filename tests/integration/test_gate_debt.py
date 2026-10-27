@@ -35,7 +35,18 @@ def env(workspace, monkeypatch, tmp_path):
     return ws
 
 
-def gate(i, dur=200, *, stage="merge", scope="full", outcome="passed", tests=None, start=None):
+def gate(
+    i,
+    dur=200,
+    *,
+    stage="merge",
+    scope="full",
+    outcome="passed",
+    tests=None,
+    start=None,
+    gate_workers=None,
+    nice=0,
+):
     start = start or T0 + timedelta(minutes=i)
     journal.append_gate(
         ticket=f"t{i}",
@@ -50,6 +61,8 @@ def gate(i, dur=200, *, stage="merge", scope="full", outcome="passed", tests=Non
         flaky=False,
         scope=scope,
         tests=tests,
+        gate_workers=gate_workers,
+        nice=nice,
     )
 
 
@@ -82,6 +95,21 @@ def test_req174_c_over_target_files_one_ticket(env):
     assert any("filed" in x and "median gate 200 s > target 100 s" in x for x in env.logs)
     loop._gate_debt(s)
     assert len(calls(env, "create")) == 1
+
+
+def test_req174_c_gates_of_another_profile_do_not_count(env):
+    fill(gate_workers=None, nice=0)
+    gate(3, dur=10, gate_workers=4, nice=10)
+    loop._gate_debt({})
+    assert not calls(env, "create")
+
+
+def test_req174_c_ticket_names_the_profile(env):
+    fill(gate_workers=4, nice=10)
+    loop._gate_debt({})
+    (ticket,) = debt_tickets(env)
+    assert "full merge gates of csaf-toolkit with workers 4, nice 10 is" in ticket["description"]
+    assert any("median gate 200 s > target 100 s, workers 4, nice 10)" in line for line in env.logs)
 
 
 def _refile(env, s, reason):
@@ -203,6 +231,7 @@ def test_req174_c_debt_window_filters_bad_lines():
         base | {"duration_s": 5},
         ok | {"repo": "other"},
         ok | {"type": "run"},
+        ok | {"nice": 40},
     ]
     after = datetime(2025, 12, 31, tzinfo=UTC)
     assert journal.debt_window([*bad, ok, naive], "r", after, 5) == [ok, naive]

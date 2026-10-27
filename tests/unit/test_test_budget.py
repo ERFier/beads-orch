@@ -23,6 +23,10 @@ _RESULT = {
     "gate_start": _GATE_START,
     "ref_ticket": "other",
     "ref_start": _REF_START,
+    "profile": {"gate_workers": None, "nice": 0},
+    "like_gates": 1,
+    "wall_ref_ticket": "other",
+    "wall_ref_start": _REF_START,
 }
 _NO_COUNTS = _RESULT | {"est_s": None, "added_tests": None, "added_e2e": None}
 
@@ -42,6 +46,10 @@ def _budget_line(ticket="change", **fields):
             "groups": [["tests/e2e", 100.0 if reference else 120.0, 980 if reference else 1000]],
         },
     } | fields
+
+
+_P410 = {"gate_workers": 4, "nice": 10}
+_PROFILE410 = {"gate_workers": 4, "nice": 10}
 
 
 def _started(line, hour, minute=0):
@@ -107,6 +115,9 @@ def _started(line, hour, minute=0):
             | {
                 "ref_ticket": "older",
                 "ref_start": "2026-10-20T09:00:00+00:00",
+                "like_gates": 2,
+                "wall_ref_ticket": "older",
+                "wall_ref_start": "2026-10-20T09:00:00+00:00",
                 "added_s": 160.0,
                 "added_tests": 0,
                 "added_e2e": 0,
@@ -136,7 +147,11 @@ def _started(line, hour, minute=0):
                 _budget_line(start="2026-10-20T12:00:00"),
             ],
             _RESULT
-            | {"ref_start": "2026-10-20T13:00:00+04:00", "gate_start": "2026-10-20T12:00:00"},
+            | {
+                "ref_start": "2026-10-20T13:00:00+04:00",
+                "wall_ref_start": "2026-10-20T13:00:00+04:00",
+                "gate_start": "2026-10-20T12:00:00",
+            },
             id="compare-parsed-offsets-and-naive-time",
         ),
         pytest.param(
@@ -184,7 +199,7 @@ def _started(line, hour, minute=0):
                 _budget_line("other"),
                 _budget_line(),
             ],
-            _RESULT,
+            _RESULT | {"like_gates": 2},
             id="mixed-json-values",
         ),
         *[
@@ -252,6 +267,9 @@ def _started(line, hour, minute=0):
                 "est_s": 0.0,
                 "ref_ticket": "prior-9",
                 "ref_start": "2026-10-20T01:09:00+00:00",
+                "like_gates": 10,
+                "wall_ref_ticket": "prior-9",
+                "wall_ref_start": "2026-10-20T01:09:00+00:00",
             },
             id="noise-last-ten-prior-gates",
         ),
@@ -261,7 +279,14 @@ def _started(line, hour, minute=0):
                 _started(_budget_line("other", duration_s=420), 2),
                 _budget_line(),
             ],
-            _RESULT | {"ref_start": "2026-10-20T02:00:00+00:00", "noise_s": None, "added_s": 40},
+            _RESULT
+            | {
+                "ref_start": "2026-10-20T02:00:00+00:00",
+                "wall_ref_start": "2026-10-20T02:00:00+00:00",
+                "like_gates": 2,
+                "noise_s": None,
+                "added_s": 40,
+            },
             id="noise-under-minimum",
         ),
         pytest.param(
@@ -280,8 +305,34 @@ def _started(line, hour, minute=0):
                 "noise_s": 59.3,
                 "added_s": 20,
                 "ref_start": "2026-10-20T03:00:00+00:00",
+                "wall_ref_start": "2026-10-20T03:00:00+00:00",
+                "like_gates": 3,
             },
             id="noise-excludes-change-failed-integration-and-other-repo",
+        ),
+        pytest.param(
+            [
+                *[
+                    _started(_budget_line(f"like-{n}", duration_s=400 + n * 20, **_P410), 1 + n)
+                    for n in range(3)
+                ],
+                _started(_budget_line("foreign-a", duration_s=900), 5),
+                _started(_budget_line("foreign-b", duration_s=1500, gate_workers=2), 6),
+                _budget_line("other", duration_s=900),
+                _budget_line(**_P410),
+            ],
+            _RESULT
+            | {
+                "added_s": 20.0,
+                "noise_s": 59.3,
+                "added_tests": 100,
+                "ref_start": _REF_START,
+                "profile": _PROFILE410,
+                "like_gates": 3,
+                "wall_ref_ticket": "like-2",
+                "wall_ref_start": "2026-10-20T03:00:00+00:00",
+            },
+            id="gates-of-another-profile",
         ),
         pytest.param(
             [
@@ -388,6 +439,10 @@ def test_req180_test_budget(lines, expected):
             "gate_start",
             "ref_ticket",
             "ref_start",
+            "profile",
+            "like_gates",
+            "wall_ref_ticket",
+            "wall_ref_start",
         ]
     if expected is None:
         assert pair is None
@@ -480,3 +535,74 @@ def test_test_budget_is_not_in_preflight_fail_set(monkeypatch):
     monkeypatch.setattr(preflight, "_run", lambda cfg, only: selected.extend(only) or [])
     preflight.check(object())
     assert selected == ["programs", "gate-shell"]
+
+
+@pytest.mark.parametrize(
+    ("lines", "expected"),
+    [
+        pytest.param(
+            [
+                *[_started(_budget_line(f"old-{n}", duration_s=500 + n), 1, n) for n in range(10)],
+                _budget_line("other", duration_s=539.1),
+                _budget_line(duration_s=929.9, **_P410),
+            ],
+            {
+                "added_s": None,
+                "noise_s": None,
+                "like_gates": 0,
+                "profile": _PROFILE410,
+                "wall_ref_ticket": None,
+                "wall_ref_start": None,
+            },
+            id="reference-from-another-profile",
+        ),
+        pytest.param(
+            [
+                _started(_budget_line("like", duration_s=899.9, **_P410), 1),
+                _budget_line("other"),
+                _budget_line(duration_s=929.9, **_P410),
+            ],
+            {
+                "added_s": 30.0,
+                "noise_s": None,
+                "like_gates": 1,
+                "profile": _PROFILE410,
+                "wall_ref_ticket": "like",
+                "wall_ref_start": "2026-10-20T01:00:00+00:00",
+            },
+            id="like-reference-before-another-profile",
+        ),
+        pytest.param(
+            [_budget_line("other"), _budget_line()],
+            {
+                "added_s": 60.0,
+                "noise_s": None,
+                "like_gates": 1,
+                "profile": {"gate_workers": None, "nice": 0},
+                "wall_ref_ticket": "other",
+                "wall_ref_start": _REF_START,
+            },
+            id="older-lines",
+        ),
+        pytest.param(
+            [_budget_line("other"), _budget_line(nice=99)],
+            {
+                "added_s": None,
+                "noise_s": None,
+                "like_gates": 0,
+                "profile": None,
+                "wall_ref_ticket": None,
+                "wall_ref_start": None,
+            },
+            id="unknown-profile-matches-nothing",
+        ),
+    ],
+)
+def test_req284_like_gates(lines, expected):
+    actual = journal.test_budget(lines, "r", {"change"}, "tests/e2e")
+    assert actual is not None
+    assert {k: actual[k] for k in expected} == expected
+    # counts and the estimate keep R as their reference
+    assert (actual["added_tests"], actual["added_e2e"]) == (100, 20)
+    assert actual["est_s"] is not None
+    assert actual["ref_ticket"] == "other"

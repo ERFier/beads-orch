@@ -1,6 +1,6 @@
 # ADR-0046: Parallel dispatch: jobs in a worker pool with limits per machine, gate and tool
 
-Status: Accepted · Date: 2026-10-26 · Candidate `beads-orch-dxl` · Spec `openspec/changes/parallel-dispatch` · Builds on ADR-0045 (machine-local profiles; Decision 3 left `max_parallel`, a memory reserve and a CPU target to `beads-orch-dxl`), ADR-0042 (per-run temp dirs, startup sweep), ADR-0030 (short commands read-only, holds), ADR-0026 (pipeline steps, the release restart), ADR-0019 (integration branches, `merge_into` compare-and-swap), ADR-0015 (provider pauses), ADR-0004 and ADR-0035 (standard library only: no `psutil`), ADR-0044 (risk rating and acceptance band)
+Status: Accepted · Date: 2026-10-26 · Candidate `beads-orch-dxl` · Spec `openspec/changes/parallel-dispatch` · Amended by ADR-0049 (Decision 6: gate estimates prefer like gates) · Builds on ADR-0045 (machine-local profiles; Decision 3 left `max_parallel`, a memory reserve and a CPU target to `beads-orch-dxl`), ADR-0042 (per-run temp dirs, startup sweep), ADR-0030 (short commands read-only, holds), ADR-0026 (pipeline steps, the release restart), ADR-0019 (integration branches, `merge_into` compare-and-swap), ADR-0015 (provider pauses), ADR-0004 and ADR-0035 (standard library only: no `psutil`), ADR-0044 (risk rating and acceptance band)
 
 ## Context
 

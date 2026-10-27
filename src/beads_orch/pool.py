@@ -153,29 +153,46 @@ SWAP_GROWTH_MB = 64
 
 
 def estimate(
-    lines: list[dict], work: str, repo: str, tool: str
+    lines: list[dict],
+    work: str,
+    repo: str,
+    tool: str,
+    profile: tuple[int | None, int] | None = None,
 ) -> tuple[float | None, float | None]:
     """Estimate memory (MB) and CPU (cores) from the last ten measured runs of a key."""
-    samples: list[tuple[float, float]] = []
-    for line in reversed(lines):
-        if line.get("repo") != repo:
-            continue
-        if line.get("type") == "agent":
-            if line.get("kind") != work or line.get("tool") != tool:
+
+    def collect(*, match_profile: bool) -> list[tuple[float, float]]:
+        samples: list[tuple[float, float]] = []
+        for line in reversed(lines):
+            if line.get("repo") != repo:
                 continue
-        elif line.get("type") == "gate":
-            if line.get("stage") != work or tool != "":
+            if line.get("type") == "agent":
+                if line.get("kind") != work or line.get("tool") != tool:
+                    continue
+            elif line.get("type") == "gate":
+                if line.get("stage") != work or tool != "":
+                    continue
+                if match_profile and journal.gate_profile(line) != profile:
+                    continue
+            else:
                 continue
-        else:
-            continue
-        peak, cpu, duration = (line.get(k) for k in ("peak_rss_mb", "cpu_s", "duration_s"))
-        if any(isinstance(v, bool) or not isinstance(v, int | float) for v in (peak, cpu)):
-            continue
-        if isinstance(duration, bool) or not isinstance(duration, int | float) or not duration > 0:
-            continue
-        samples.append((peak, cpu / duration))
-        if len(samples) == ESTIMATE_WINDOW:
-            break
+            peak, cpu, duration = (line.get(k) for k in ("peak_rss_mb", "cpu_s", "duration_s"))
+            if any(isinstance(v, bool) or not isinstance(v, int | float) for v in (peak, cpu)):
+                continue
+            if (
+                isinstance(duration, bool)
+                or not isinstance(duration, int | float)
+                or not duration > 0
+            ):
+                continue
+            samples.append((peak, cpu / duration))
+            if len(samples) == ESTIMATE_WINDOW:
+                break
+        return samples
+
+    samples = collect(match_profile=profile is not None and tool == "")
+    if not samples and profile is not None and tool == "":
+        samples = collect(match_profile=False)
     if not samples:
         return None, None
     return (
@@ -193,7 +210,13 @@ class Estimates:
         self._loaded = False
         self._lines: list[dict] = []
 
-    def estimate(self, work: str, repo: str, tool: str) -> tuple[float | None, float | None]:
+    def estimate(
+        self,
+        work: str,
+        repo: str,
+        tool: str,
+        profile: tuple[int | None, int] | None = None,
+    ) -> tuple[float | None, float | None]:
         """Read changed history through the journal reader and estimate one key."""
         try:
             stat = self.path.stat()
@@ -207,7 +230,7 @@ class Estimates:
                 self._lines = []
             self._stamp = stamp
             self._loaded = True
-        return estimate(self._lines, work, repo, tool)
+        return estimate(self._lines, work, repo, tool, profile)
 
 
 @dataclass(frozen=True)

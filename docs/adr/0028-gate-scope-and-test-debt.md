@@ -1,6 +1,6 @@
 # ADR-0028: Gate scopes and test debt
 
-Status: Accepted · Date: 2026-10-20 · Builds on ADR-0004 (stdlib-only runtime package), ADR-0011 (gate shell, `gate_setup`, `ORCH_GATE_STATUS`), ADR-0013 (gate stages, reuse fingerprint, `gate_rerun`), ADR-0019 (integration branches, the change merge), ADR-0020 (test tiers, the parallel suite), ADR-0022 (run journal, `orch metrics`), ADR-0023 (doctor check registry), ADR-0026 (release gate; format), ADR-0027 (format)
+Status: Accepted · Date: 2026-10-20 · Amended by ADR-0049 (Decision 4: the debt window holds only gates with the profile of the newest counted gate) · Builds on ADR-0004 (stdlib-only runtime package), ADR-0011 (gate shell, `gate_setup`, `ORCH_GATE_STATUS`), ADR-0013 (gate stages, reuse fingerprint, `gate_rerun`), ADR-0019 (integration branches, the change merge), ADR-0020 (test tiers, the parallel suite), ADR-0022 (run journal, `orch metrics`), ADR-0023 (doctor check registry), ADR-0026 (release gate; format), ADR-0027 (format)
 
 ## Context
 

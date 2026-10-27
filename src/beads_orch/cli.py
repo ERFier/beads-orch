@@ -1097,10 +1097,11 @@ def _grid(head: list[str], rows: list[list[str]]) -> list[str]:
 
 def _scope_table(rows: list[dict]) -> list[str]:
     return _grid(
-        ["scope", "gates", "reused", "gate time", "median"],
+        ["scope", "profile", "gates", "reused", "gate time", "median"],
         [
             [
                 r["scope"],
+                r["profile"],
                 str(r["gates"]),
                 str(r["reused"]),
                 journal.duration_text(r["gate_s"]),
@@ -1158,7 +1159,7 @@ def _metrics_tests(a, lines, change, history=None) -> None:
     if t["budget"]:
         num = lambda v, f: "-" if v is None else format(v, f)  # noqa: E731
         out += [""] + _grid(
-            ["change", "gate_s", "added_s", "noise_s", "est_s", "added_tests", "added_e2e"],
+            ["change", "gate_s", "added_s", "noise_s", "est_s", "added_tests", "added_e2e", "like"],
             [
                 [
                     r["change"],
@@ -1168,6 +1169,7 @@ def _metrics_tests(a, lines, change, history=None) -> None:
                     num(r["est_s"], "+.1f"),
                     num(r["added_tests"], "+d"),
                     num(r["added_e2e"], "+d"),
+                    r["suffix"].strip(" ()") or "-",
                 ]
                 for r in t["budget"]
             ],
@@ -1288,9 +1290,17 @@ def cmd_metrics(a):
                 _write_csv(
                     a.csv,
                     "scope",
-                    ["scope", "gates", "reused", "gate_s", "median_s"],
+                    ["scope", "gate_workers", "nice", "gates", "reused", "gate_s", "median_s"],
                     [
-                        [r["scope"], r["gates"], r["reused"], r["gate_s"], _opt(r["median_s"])]
+                        [
+                            r["scope"],
+                            _opt(r["gate_workers"]),
+                            _opt(r["nice"]),
+                            r["gates"],
+                            r["reused"],
+                            r["gate_s"],
+                            _opt(r["median_s"]),
+                        ]
                         for r in scope
                     ],
                 )
