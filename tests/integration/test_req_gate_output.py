@@ -366,10 +366,11 @@ def test_req261_gate_and_child_niceness(repo, cfg, monkeypatch):
 
 @POSIX
 def test_req261_next_gate_after_switch(repo, cfg, monkeypatch):
+    base = os.getpriority(os.PRIO_PROCESS, 0)
     first = _gate_text(repo, NICE_CMD, schedule.Active(), monkeypatch)
-    assert first.strip().splitlines()[-1] == "0"
+    assert first.strip().splitlines()[-1] == str(base)
     second = _gate_text(repo, NICE_CMD, schedule.Active(nice=10), monkeypatch)
-    assert second.strip().splitlines()[-1] == "10"
+    assert second.strip().splitlines()[-1] == str(max(base, 10))
 
 
 def _sh_spy(monkeypatch):

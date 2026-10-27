@@ -254,6 +254,7 @@ class Config:
         _check_summary_role(self.roles)
         _check_rank_roles(self.roles)
         _check_question_triage(self.roles)
+        _check_needs_human_triage(self.roles)
         self.notify = data.get("notify", {})
         try:
             secrets.check_tables(data)
@@ -515,6 +516,23 @@ def _check_question_triage(roles: dict) -> None:
                 f"{where} names role {value!r} of level {target.get('level', 'repo')!r}, "
                 f"but roles.{name} has level {rc.get('level', 'repo')!r}"
             )
+
+
+def _check_needs_human_triage(roles: dict) -> None:
+    """Validate `needs_human_triage` on work roles with question_triage (ADR-0048)."""
+    for name, rc in roles.items():
+        if not isinstance(rc, dict) or "needs_human_triage" not in rc:
+            continue
+        where = f"orch.toml: [roles.{name}] needs_human_triage"
+        value = rc["needs_human_triage"]
+        if not isinstance(value, bool):
+            raise ConfigError(f"{where} must be true or false, got {value!r}")
+        if rc.get("kind") != "work":
+            raise ConfigError(
+                f'{where} is only allowed on kind "work", got kind {rc.get("kind")!r}'
+            )
+        if not rc.get("question_triage"):
+            raise ConfigError(f"{where} needs a non-empty question_triage on the same role")
 
 
 def _check_placeholders(where: str, key: str, template: str, allowed: tuple[str, ...]) -> None:
