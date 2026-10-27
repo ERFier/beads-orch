@@ -354,16 +354,14 @@ def test_req212_question_triage_rejected(tmp_path, roles, named):
             id="not-work-role",
         ),
         pytest.param(
-            _TRIAGE_ANSWER
-            + "[roles.test]\nkind = 'work'\nquestion_triage = 'answer-opus'\n"
+            _TRIAGE_ANSWER + "[roles.test]\nkind = 'work'\nquestion_triage = 'answer-opus'\n"
             "needs_human_triage = true\n",
             True,
             None,
             id="true",
         ),
         pytest.param(
-            _TRIAGE_ANSWER
-            + "[roles.test]\nkind = 'work'\nquestion_triage = 'answer-opus'\n"
+            _TRIAGE_ANSWER + "[roles.test]\nkind = 'work'\nquestion_triage = 'answer-opus'\n"
             "needs_human_triage = false\n",
             False,
             None,
