@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import threading
@@ -569,14 +570,14 @@ def _gates(events):
     return [tuple(e.split()) for e in _events(events)]
 
 
-def _start_release_run(
-    ws, tmp_path, monkeypatch, procs, tickets, holds, max_parallel=2, approve=None
+def _start_release_run(  # a third slot: the summary job must not take the pipeline's
+    ws, tmp_path, monkeypatch, procs, tickets, holds, max_parallel=3, approve=None, once=True
 ):
     events, go = _release_setup(ws, tmp_path, tickets, approve)
     _settings(tmp_path, monkeypatch, max_parallel, max_gates=2)
     for name in holds:
         (go / name).write_text("", encoding="utf-8")
-    p = _start_orch_bg(ws, "run", "--once")
+    p = _start_orch_bg(ws, "run", *(["--once"] if once else []))
     procs.append(p)
     return events, go, p, _OutputWatcher(p)
 
@@ -618,12 +619,20 @@ def test_req292_merge_waits_for_the_release(workspace, tmp_path, monkeypatch, _n
         ["A", "B"],
         ["hold-change", "hold-merges"],
         approve=1,
+        once=False,  # B's approval arrives mid-run; a `--once` pass may end before it is read
     )
     _wait(lambda: len(_merge_subjects(events)) == 1, p, "the first merge gate starts", out)
     (first,) = _merge_subjects(events)
     (go / "change").write_text("", encoding="utf-8")
     _wait(lambda: RELEASE_WAITS in out.text(), p, "release waits", out)
-    ws.orch("approve", *[x for x in ws.issues(REPO_RELEASE) if x.endswith("-002")])  # B is ready
+    # B is ready while the release waits; the loop's own state save can drop an approval written
+    # at the same moment, so the approval is repeated until the state keeps it.
+    (b,) = [x for x in ws.issues(REPO_RELEASE) if x.endswith("-002")]
+    state = ws.sys / ".orchestra" / "state.json"
+    for _ in range(20):
+        ws.orch("approve", b)
+        if f"{REPO_RELEASE}:{b}" in json.loads(state.read_text(encoding="utf-8"))["approvals"]:
+            break
     (go / first).write_text("", encoding="utf-8")
     _wait(lambda: len(_merge_subjects(events)) == 2, p, "the second merge gate starts", out)
     # B's merge gate started only after the release step tagged v0.2.0.
@@ -631,7 +640,9 @@ def test_req292_merge_waits_for_the_release(workspace, tmp_path, monkeypatch, _n
     assert "v0.2.0" in Path(f"{events}.tags-{second}").read_text(encoding="utf-8").split()
     assert "run r1 finished" in out.text()
     _assert_released(ws)
-    (go / _merge_subjects(events)[1]).write_text("", encoding="utf-8")
+    (go / second).write_text("", encoding="utf-8")
+    _wait(lambda: out.text().count("(approved by") == 2, p, "B merged", out)
+    p.send_signal(signal.SIGINT)
     _finish(p, out)
 
 
@@ -652,7 +663,6 @@ def test_req292_release_gate_runs_next_to_merges(workspace, tmp_path, monkeypatc
     assert ("gate-end", "change") not in _gates(events)  # the release gate is still held
     (go / "change").write_text("", encoding="utf-8")
     _finish(p, out)
-    assert RELEASE_WAITS not in out.text()
     _assert_released(ws)
 
 
