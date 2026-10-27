@@ -98,7 +98,7 @@ def test_approve_records_tip_and_changes_nothing_else(ws, case):
     refs = _git(repo, "for-each-ref", "refs/heads")
     first = ws.orch("approve", tid) if case == "repeat" else ""
     if case == "repeat":
-        assert f"{tid}: approved;" in first
+        assert f"{tid}: approved at " in first
     ws.log.unlink(missing_ok=True)
     before = _read(ws).get("approvals", {})
     out = ws.orch("approve", tid)
@@ -116,11 +116,11 @@ def test_approve_records_tip_and_changes_nothing_else(ws, case):
     assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", entry["at"])
     assert entry["tip"] == _git(repo, "rev-parse", BRANCH) and len(entry["tip"]) == 40
     if case == "repeat":
-        assert f"{tid}: already approved by {entry['by']} at {entry['at']};" in out
+        assert f"{tid}: already approved by {entry['by']} at {entry['at']} (tip " in out
         assert entries == before
         assert not [v for v in _verbs(ws) if v[0] in WRITE_VERBS]
         return
-    assert f"{tid}: approved; orch run merges it at its next pass." in out
+    assert f"{tid}: approved at {entry['tip'][:12]}; orch run merges it at its next pass." in out
     removed = [v for v in _verbs(ws) if v[0] == "label"]
     writes = [v for v in _verbs(ws) if v[0] in WRITE_VERBS]
     assert writes == removed == ([["label", "remove"]] if case == "held" else [])
@@ -155,7 +155,7 @@ def test_req184_b_one_rev_parse_of_refs_heads(ws, inproc, capsys):
     assert [c for c in inproc if c[:2] == ["git", "rev-parse"]] == [
         ["git", "rev-parse", f"refs/heads/{BRANCH}^{{commit}}"]
     ]
-    assert f"{tid}: approved;" in capsys.readouterr().out
+    assert f"{tid}: approved at " in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("branch", ["a..b", "-x"])
@@ -199,3 +199,17 @@ def test_req184_c_label_rm_raising_keeps_entry(ws, inproc, monkeypatch):
     with pytest.raises(RuntimeError):
         _approve(tid)
     assert _read(ws)["approvals"][f"{DB}:{tid}"]["tip"] == _git(ws.root / DB, "rev-parse", BRANCH)
+
+
+@pytest.mark.req("REQ-276")
+def test_req276_approve_prints_the_tip(ws):
+    tid = _ticket(ws, ["ready-to-merge"])
+    tip12 = _git(ws.root / DB, "rev-parse", BRANCH)[:12]
+    first = ws.orch("approve", tid)
+    assert f"{tid}: approved at {tip12}; orch run merges it at its next pass." in first
+    entry = _read(ws)["approvals"][f"{DB}:{tid}"]
+    again = ws.orch("approve", tid)
+    assert (
+        f"{tid}: already approved by {entry['by']} at {entry['at']} (tip {tip12}); "
+        "orch run merges it at its next pass." in again
+    )

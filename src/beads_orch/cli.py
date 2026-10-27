@@ -395,8 +395,8 @@ def cmd_answer(a):
 def _approved_text(ap: dict) -> str:
     """The approval line of `orch status` and `orch pending` (ADR-0030 Decision 6)."""
     return (
-        f"approved by {one_line(ap['by'], 64)} at {one_line(ap['at'], 64)}, "
-        "merges at the next pass of orch run"
+        f"approved by {one_line(ap['by'], 64)} at {one_line(ap['at'], 64)} "
+        f"(tip {ap['tip'][:12]}), merges at the next pass of orch run"
     )
 
 
@@ -427,6 +427,11 @@ def cmd_pending(a):
             if not has_label(db, x, "ready-to-merge"):
                 continue
             rows.append(f"{one_line(x['id'], 80)} ({db}): {approval.clean(x.get('title', ''))}")
+            try:
+                now_tip = approval_tip(db, x["id"], x, s)
+            except (ConfigError, OSError, subprocess.SubprocessError):
+                now_tip = None
+            rows.append(f"   tip {now_tip[:12]}" if now_tip else "   tip unreadable")
             entry = approval.stored(s, db, x["id"])
             ap = approval_of(s, db, x["id"])
             if ap:
@@ -448,6 +453,7 @@ def cmd_approve(a):
     s = load_state()
     approved: list[str] = []
     held: list[tuple[str, str]] = []
+    tips: dict[str, str] = {}
     stored = False
     for tid in a.ids:
         db = find_db(tid, s)
@@ -464,7 +470,10 @@ def cmd_approve(a):
         old = approval_of(s, db, tid)
         if old and old["tip"] == tip:
             by, at = one_line(old["by"], 64), one_line(old["at"], 64)
-            print(f"{tid}: already approved by {by} at {at}; orch run merges it at its next pass.")
+            print(
+                f"{tid}: already approved by {by} at {at} (tip {tip[:12]}); "
+                "orch run merges it at its next pass."
+            )
             continue
         try:
             by = one_line(getpass.getuser(), 64) or "unknown"
@@ -477,6 +486,7 @@ def cmd_approve(a):
         }
         stored = True
         approved.append(tid)
+        tips[tid] = tip
         if "needs-human" in lb:
             held.append((db, tid))
     if stored:
@@ -484,7 +494,7 @@ def cmd_approve(a):
     for db, tid in held:
         label_rm(db, tid, "needs-human")
     for tid in approved:
-        print(f"{tid}: approved; orch run merges it at its next pass.")
+        print(f"{tid}: approved at {tips[tid][:12]}; orch run merges it at its next pass.")
 
 
 def cmd_notify(a):
