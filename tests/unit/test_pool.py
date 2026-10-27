@@ -770,3 +770,97 @@ def test_req292_module_claim_installed_and_not():
     assert p.owned == set()
     with pool.claim(["k"], wait=False):
         assert p.owned == set()
+
+
+def test_req292_no_deadlock_between_a_merge_job_and_the_release():
+    p = pool.Pool(max_parallel=lambda: 4)
+    release = threading.Event()
+    job = _hold(p, ["A"], release)
+    waiting, held, leave = threading.Event(), threading.Event(), threading.Event()
+    results: list[bool] = []
+
+    def run():
+        with p.claim(
+            ["A", "B"], wait=True, stopping=lambda: False, on_wait=lambda busy: waiting.set()
+        ) as got:
+            results.append(got)
+            assert p.owned == {"A", "B"}
+            held.set()
+            leave.wait(10)
+
+    t = threading.Thread(target=run)
+    t.start()
+    assert waiting.wait(10)
+    # the wanted B is not handed to a second job while the claim waits for A
+    assert p.start("t", ["B"], lambda j: None, job_id="jb") is None
+    release.set()
+    assert held.wait(10) and job.done.is_set()
+    leave.set()
+    t.join(10)
+    job.thread.join(10)
+    assert not t.is_alive() and not job.thread.is_alive()
+    assert results == [True] and p.owned == set() and not p._wanted
+
+
+def test_req292_start_never_takes_a_wanted_key_until_the_claim_ended():
+    p = pool.Pool(max_parallel=lambda: 4)
+    release = threading.Event()
+    job = _hold(p, ["A"], release)
+    waiting, held, leave = threading.Event(), threading.Event(), threading.Event()
+
+    def run():
+        with p.claim(
+            ["A", "B"],
+            wait=True,
+            stopping=lambda: False,
+            on_wait=lambda busy: waiting.set(),
+        ):
+            held.set()
+            leave.wait(10)
+
+    t = threading.Thread(target=run)
+    t.start()
+    assert waiting.wait(10)
+    release.set()
+    assert job.done.wait(10)
+    # A's job ended, but the claim wants A and B until it ends
+    for key in ("B", "A"):
+        assert p.start("t", [key], lambda j: None, job_id=f"j{key}") is None
+    assert held.wait(10)
+    for key in ("B", "A"):
+        assert p.start("t", [key], lambda j: None, job_id=f"j{key}") is None
+    leave.set()
+    t.join(10)
+    again = p.start("t", ["A", "B"], lambda j: None, job_id="after")
+    assert again is not None
+    again.done.wait(10)
+
+
+def test_req292_on_wait_runs_outside_the_pools_condition():
+    p = pool.Pool(max_parallel=lambda: 4)
+    release = threading.Event()
+    job = _hold(p, ["A"], release)
+    seen: list[tuple[set[str], int]] = []
+    probed = threading.Event()
+
+    def probe():
+        seen.append((p.owned, p.free_slots()))
+        probed.set()
+
+    def on_wait(busy):
+        other = threading.Thread(target=probe)
+        other.start()
+        assert probed.wait(10)  # blocks forever if on_wait held the condition
+        other.join(10)
+        release.set()
+
+    def run():
+        with p.claim(["A"], wait=True, stopping=lambda: False, on_wait=on_wait):
+            pass
+
+    t = threading.Thread(target=run)
+    t.start()
+    t.join(20)
+    assert not t.is_alive()
+    assert seen and seen[0][0] == {"A"}
+    job.done.wait(10)

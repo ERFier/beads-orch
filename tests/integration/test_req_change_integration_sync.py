@@ -502,3 +502,54 @@ def test_edge_symlinked_change_worktree_is_refused_and_not_removed(world, tmp_pa
     assert not world.rec.named("update-ref")
     assert (outside / "keep.txt").read_text() == "keep"
     assert world.notes == []
+
+
+def test_req105_unit_member_merge_syncs_the_base_before_its_gate(world, monkeypatch):
+    from beads_orch import pool
+
+    advance_base(world)
+    tip = g(world.repo, "rev-parse", "feature/x")
+    g(world.repo, "checkout", "-q", "develop")
+    g(world.repo, "branch", "-f", "feature/m", "feature/x")
+    g(world.repo, "checkout", "-q", "feature/m")
+    commit(world.repo, "m.py", "member\n")
+    g(world.repo, "checkout", "-q", "human")
+    wt = world.wt_root / "wt"
+    g(world.repo, "worktree", "add", "-q", str(wt), "feature/m")
+    monkeypatch.setattr(gitops, "issue", lambda db, tid: {"id": tid})
+    monkeypatch.setattr(gitops, "tstate", lambda s, db, tid: {})
+    monkeypatch.setattr(gitops, "open_issues", lambda db: [])
+    monkeypatch.setattr(gitops, "worktree", lambda db, i, st, base=None: (str(wt), "feature/m"))
+    monkeypatch.setattr(gitops, "bd_close", lambda *a: None)
+    seen: list[bool] = []
+
+    def gate(*a, **k):
+        # the gate runs on a branch that already contains the base
+        seen.append(
+            subprocess.run(
+                ["git", "merge-base", "--is-ancestor", "develop", "HEAD"], cwd=wt
+            ).returncode
+            == 0
+        )
+        return True, "", "code"
+
+    monkeypatch.setattr(gitops, "run_gate", gate)
+    p = pool.Pool()
+    pool.install_pool(p)
+    try:
+        with p.claim({"target:db:feature/x"}, wait=False, stopping=lambda: False) as owned:
+            assert owned
+            assert gitops.ticket_worktree("db", {"id": "db-1.1"}, world.state) is not None
+            # the skipped dispatch sync merged nothing untested into the integration branch
+            assert g(world.repo, "rev-parse", "feature/x") == tip
+        assert gitops.do_merge("db", "db-1.1", world.state, "feature/x")[0] is True
+    finally:
+        pool.uninstall_pool()
+    assert seen == [True]
+    assert gitops.sync_integration("db", "db:openspec/changes/x", world.record)[0] != "conflict"
+    assert (
+        subprocess.run(
+            ["git", "merge-base", "--is-ancestor", "develop", "feature/x"], cwd=world.repo
+        ).returncode
+        == 0
+    )
