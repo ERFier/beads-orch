@@ -151,6 +151,16 @@ def test_release_value_command_is_skipped_when_nothing_was_released(env, templat
 
 
 @pytest.mark.req("REQ-286")
+@pytest.mark.parametrize("forged", ["true", 1])
+def test_req286_forged_nothing_released_does_not_skip_a_tag_command(env, forged):
+    e = run(env, "echo {tag}", nothing_released=forged)
+    assert (
+        e["state"] == "done" and e["message"] != "command:x skipped: nothing released in this run"
+    )
+    assert len(gate_calls(env)) == 1 and env.journal[-1]["command"].endswith("echo v0.17.0")
+
+
+@pytest.mark.req("REQ-286")
 def test_command_without_release_values_runs_when_nothing_was_released(env):
     e = run(env, "echo {change}", nothing_released=True)
     assert e["state"] == "done" and e["index"] == 1
