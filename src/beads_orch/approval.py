@@ -234,11 +234,7 @@ def policy(db: str) -> Policy:
         files.append(rel)
     root = repo_path(db).resolve()
     loaded: list[tuple[str, str]] = []
-    entries = [
-        ("file", C.home / f)
-        for f in C.plugins.get("files", [])
-        if isinstance(f, str)
-    ]
+    entries = [("file", C.home / f) for f in C.plugins.get("files", []) if isinstance(f, str)]
     if C.prompts_dir is not None:
         entries.append(("dir", C.prompts_dir))
     for kind, path in entries:

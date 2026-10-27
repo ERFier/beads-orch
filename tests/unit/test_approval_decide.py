@@ -176,7 +176,11 @@ def test_rules_and_factors_are_unchanged():
 @pytest.mark.parametrize(
     ("loaded", "path", "rule"),
     [
-        (("file", "plugins/notify_team.py"), "plugins/notify_team.py", "loaded-file:plugins/notify_team.py"),
+        (
+            ("file", "plugins/notify_team.py"),
+            "plugins/notify_team.py",
+            "loaded-file:plugins/notify_team.py",
+        ),
         (("dir", "prompts"), "prompts/worker.md", "loaded-file:prompts"),
     ],
     ids=("Plugin file changed", "Prompt override changed"),
