@@ -366,7 +366,9 @@ def test_req127_d_rule_strings_from_config():
 @pytest.mark.parametrize("path", ["prompts/\x1b[2J.md", "prompts/../etc/x", "prompts/a/../b.md"])
 def test_req275_rule_carries_no_diff_text(path):
     d = decide(inp([(path, 1)]), pol(loaded=(("dir", "prompts"),)))
-    assert d.rules in ((), ("loaded-file:prompts",))
+    assert d.rules == ("loaded-file:prompts",)
+    assert d.human
+    assert "contract-files" in dict(d.contributions)
 
 
 @pytest.mark.req("REQ-275")
