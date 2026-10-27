@@ -338,6 +338,47 @@ def test_req217_status_lists_answers_given_without_the_human(ws, case):
         assert "Answered without you" not in out
 
 
+@pytest.mark.req("REQ-281")
+@pytest.mark.parametrize("case", ["cleared", "escalated", "open"])
+def test_req281_b_status_after_a_cleared_stop(ws, case):
+    t = _ticket(ws, "needs-human")
+    qid = _ticket(ws)
+    stop = {
+        "stop": "attempts",
+        "question": "Stop?",
+        "context": "ctx\x1b[31m red\rback",
+        "asked_for": "human",
+    }
+    if case == "cleared":
+        _question(ws, qid, blocks=t, answer="Go on", **stop, **_TRIAGED)
+    elif case == "escalated":
+        _question(
+            ws,
+            qid,
+            blocks=t,
+            **stop,
+            **(_TRIAGED | {"answered_by": "orch", "answer": "escalated to the human: too big"}),
+        )
+    else:
+        _question(ws, qid, blocks=t, answerer="opus", triage_role="architect", **stop)
+    out = _status(ws)
+    tri = ws.orch("questions", "--triaged")
+    for text in (out, tri):
+        _assert_clean(text)
+        assert "\r" not in text
+    if case == "open":
+        assert f"     {t}: {qid} (opus, asked for human) Stop?" in out.splitlines()
+        assert "Answered without you" not in out
+        assert qid not in tri
+        return
+    assert "   Answered without you:" in out
+    assert any(x.startswith(f"     {t}: {qid} ") for x in out.splitlines())
+    assert qid in tri
+    if case == "escalated":
+        assert "escalated to the human: too big" in tri
+    assert "ctx?[31m red?back" in tri or "\x1b" not in tri
+
+
 def test_req217_questions_triaged_lists_newest_first(ws):
     t = _ticket(ws)
     _question(ws, "q-old", blocks=t, question="Old?\x1b[2J", answer="A1", **_TRIAGED)
