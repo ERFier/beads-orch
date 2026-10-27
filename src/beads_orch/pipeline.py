@@ -214,6 +214,7 @@ def _defaults() -> dict:
         "version": None,
         "tag": None,
         "release": None,
+        "nothing_released": False,
         "installed": False,
         "restart": None,
         "paused": False,
@@ -353,6 +354,7 @@ def _entry(s, db: str) -> dict:
     out["proposal"] = _proposal_of(raw.get("proposal"))
     if isinstance(raw.get("release"), dict) and _json_ok(raw["release"]):
         out["release"] = copy.deepcopy(raw["release"])
+    out["nothing_released"] = raw.get("nothing_released") is True
     out["restart"] = _restart_of(raw.get("restart"))
     out["installed"] = raw.get("installed") is True
     out["paused"] = raw.get("paused") is True
@@ -619,6 +621,7 @@ def _begin(e: dict, db: str, change: str | None, at_index: int, now: datetime) -
         version=None,
         tag=None,
         release=None,
+        nothing_released=False,
         installed=False,
         restart=None,
         data={},
@@ -1432,7 +1435,8 @@ def _release_version(ctx: StepContext, commit: str, base: str, rb: str) -> dict 
                 names.append(name.rsplit("/", 1)[-1])
         types = fragment_types(names)
         if not types:
-            return _fail(f"no changelog fragment in {directory}; nothing to release")
+            ctx.entry["nothing_released"] = True
+            return Outcome("done", f"nothing to release: no changelog fragment in {directory}")
         r = git("tag", "--merged", f"refs/heads/{base}", "--list", "v*", cwd=rp, check=False)
         prev = last_release((r.stdout or "").split())
         if prev is None:

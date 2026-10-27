@@ -242,7 +242,6 @@ def test_missing_release_branch(env):
             lambda r: commit(r, {"pyproject.toml": "[project]\nname='x'\n"}, "c"),
             "needs a towncrier",
         ),
-        (lambda r: commit(r, {"changelog.d/+c.added.md": None}, "c"), "no changelog fragment in"),
         (lambda r: git(r, "tag", "-d", "v0.16.0"), "no release tag vX.Y.Z reachable"),
     ],
 )
@@ -251,6 +250,35 @@ def test_version_failures(env, setup, text):
     git(env.repo, "branch", "-f", "develop", "HEAD")
     env.tip = rev(env, "develop")
     held(run(env), text)
+
+
+@pytest.mark.req("REQ-286")
+def test_req286_no_fragments_completes_without_release_side_effects(env):
+    commit(env.repo, {"changelog.d/+c.added.md": None}, "c")
+    git(env.repo, "branch", "-f", "develop", "HEAD")
+    env.tip = rev(env, "develop")
+
+    e = run(env)
+
+    assert e["state"] == "done"
+    assert e["message"] == "nothing to release: no changelog fragment in changelog.d"
+    assert e["nothing_released"] is True
+    assert e["release"] is None and e["version"] is None and e["tag"] is None
+    assert env.gates == [] and env.moves == []
+    assert git(env.repo, "tag", "-l") == "v0.16.0"
+    assert git(env.repo, "branch", "--list", "chore/*") == ""
+
+
+def test_version_command_runs_when_there_are_no_fragments(env):
+    commit(env.repo, {"changelog.d/+c.added.md": None}, "c")
+    git(env.repo, "branch", "-f", "develop", "HEAD")
+    env.tip = rev(env, "develop")
+    env.cfg["version_command"] = "printf '0.17.0'"
+
+    e = run(env)
+
+    assert env.journal[0]["command"] == "printf '0.17.0'"
+    assert e["nothing_released"] is False
 
 
 @pytest.mark.req("REQ-153")
