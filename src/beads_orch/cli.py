@@ -56,6 +56,7 @@ from .config import (
     C,
     ConfigError,
     all_dbs,
+    base_of,
     find_config,
     is_system_level,
     key,
@@ -343,6 +344,53 @@ def cmd_backlog(a):
     if a.from_:  # non-blocking link: "found this while working on X"
         dep_add(db, nid, a.from_, "discovered-from")
     print(nid)
+
+
+def cmd_ids(a: argparse.Namespace) -> None:
+    from . import gitops, state
+
+    cmd = "orch-agent ids" if getattr(a, "owner", None) else "orch ids"
+    prefix, count = a.prefix, a.count
+    if not state.ID_PREFIX_RE.fullmatch(prefix):
+        print(
+            f"{cmd}: invalid prefix {one_line(prefix, 20)!r}: "
+            "use 1–8 capital letters and an optional -",
+            file=sys.stderr,
+        )
+        raise SystemExit(2)
+    if not (count.isascii() and count.isdigit() and 1 <= int(count) <= 20):
+        print(f"{cmd}: --count must be an integer from 1 to 20", file=sys.stderr)
+        raise SystemExit(2)
+    repo = getattr(a, "repo", None)
+    if repo is None and len(C.repos) == 1:
+        repo = next(iter(C.repos))
+    elif repo is None:
+        print(f"{cmd}: --repo is needed in a workspace with several repos", file=sys.stderr)
+        raise SystemExit(2)
+    if repo not in C.repos:
+        print(f"{cmd}: unknown repo {one_line(repo, 64)!r}", file=sys.stderr)
+        raise SystemExit(2)
+    owner = getattr(a, "owner", None) or "human"
+    try:
+        per_ref, found = gitops.id_scan(repo, prefix)
+        base_found = per_ref.get(f"refs/heads/{base_of(repo)}")
+        ids = state.reserve_ids(
+            repo,
+            prefix,
+            int(count),
+            owner,
+            found,
+            base_found,
+            datetime.now(UTC).isoformat(timespec="seconds"),
+        )
+    except ValueError as e:
+        print(f"{cmd}: {e}", file=sys.stderr)
+        raise SystemExit(2) from None
+    except (RuntimeError, TimeoutError) as e:
+        print(f"{cmd}: {e}", file=sys.stderr)
+        raise SystemExit(1) from None
+    for i in ids:
+        print(i)
 
 
 def _triaged_answered(questions: list[dict]) -> list[dict]:
@@ -1957,6 +2005,11 @@ def add_ask_args(x: argparse.ArgumentParser, *, free_text_required: bool = True)
     x.add_argument("--db", help="repo of the ticket (default: found by id)")
 
 
+def add_ids_args(x: argparse.ArgumentParser) -> None:
+    x.add_argument("prefix", help="id prefix, e.g. ADR-, REQ- or R-")
+    x.add_argument("--count", default="1", help="how many ids to reserve (1–20)")
+
+
 def add_backlog_args(x: argparse.ArgumentParser, *, free_text_required: bool = True) -> None:
     x.add_argument("--title", required=free_text_required, help="ticket title")
     x.add_argument(
@@ -2043,6 +2096,11 @@ def build_parser():
     x = sub.add_parser("backlog", help="file an out-of-scope finding as a backlog ticket")
     add_backlog_args(x)
     x.set_defaults(f=cmd_backlog)
+
+    x = sub.add_parser("ids", help="reserve the next free ids of a prefix such as ADR-, REQ-")
+    add_ids_args(x)
+    x.add_argument("--repo", help="repo to reserve in (default: the only repo)")
+    x.set_defaults(f=cmd_ids)
 
     x = sub.add_parser("questions", help="list open questions for a human")
     x.add_argument("--all", action="store_true", help="include questions for opus and system")

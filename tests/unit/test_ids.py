@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 from contextlib import contextmanager
 
 import pytest
 
-from beads_orch import state
+from beads_orch import cli, gitops, state
 from beads_orch.config import C
 from beads_orch.gitops import adr_file_number, parse_id_lines
 from beads_orch.state import IdNumber, load_state, reserve_ids, save_state
@@ -159,3 +160,26 @@ def test_req289_dispatcher_save_keeps_reservations(st):
     save_state(s)
     assert disk(st)["ids"] == {"db:REQ-1": {"ticket": "human", "at": "now"}}
     assert disk(st)["tickets"]["db:x"] == {}
+
+
+@pytest.mark.parametrize(
+    "prefix,count,named",
+    [
+        *[(p, "1", p) for p in ("req-", "REQ-;x", "ABCDEFGHI", "", "-e")],
+        ("--open-files-in-pager=touch x", "1", "open-files-in-page"),
+        *[("REQ-", c, "--count") for c in ("0", "21", "x", "-1")],
+    ],
+)
+def test_req290_invalid_input_exits_2_before_scan(st, monkeypatch, capsys, prefix, count, named):
+    def forbidden(*args):
+        pytest.fail("id_scan must not run")
+
+    monkeypatch.setattr(gitops, "id_scan", forbidden)
+    args = argparse.Namespace(prefix=prefix, count=count, repo="db", owner=None)
+    with pytest.raises(SystemExit) as exit_:
+        cli.cmd_ids(args)
+    assert exit_.value.code == 2
+    err = capsys.readouterr().err
+    assert err.startswith("orch ids: ")
+    assert named in err
+    assert not st.exists()

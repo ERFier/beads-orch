@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+import json
+import shutil
+import subprocess
+import sys
+
 import pytest
 
 from beads_orch import gitops
@@ -89,3 +94,109 @@ def test_req290_unreadable_branches(repo, monkeypatch):
     message = str(error.value)
     assert message.startswith("ids: cannot read the branches of db: ")
     assert len(message.splitlines()) == 1
+
+
+def ids_ws(workspace):
+    ws = workspace()
+    repo = ws.root / "csaf-toolkit"
+    for branch in ("feature/a", "feature/b"):
+        git("branch", branch, cwd=repo)
+    return ws, repo, ws.sys / ".orchestra" / "state.json"
+
+
+def run_ids(ws, *args, check=True):
+    r = subprocess.run(
+        [sys.executable, "-m", "beads_orch", "ids", *args],
+        cwd=ws.sys,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+    )
+    if check and r.returncode:
+        raise AssertionError(f"orch ids {args} failed:\n{r.stdout}\n{r.stderr}")
+    return r
+
+
+def test_req288_command_id_on_another_branch(workspace):
+    ws, repo, _ = ids_ws(workspace)
+    commit(repo, "develop", "docs/decisions.md", "REQ-12\n")
+    commit(repo, "feature/a", "docs/security/model.md", "REQ-13\n")
+    commit(repo, "feature/b", "openspec/x.md", "REQ-999\n")
+    r = run_ids(ws, "REQ-", "--count", "2", "--repo", "csaf-toolkit")
+    assert r.stdout.splitlines() == ["REQ-14", "REQ-15"]
+
+
+def test_req288_command_adr_padding_from_file_name(workspace):
+    ws, repo, _ = ids_ws(workspace)
+    commit(repo, "feature/a", "docs/adr/0007-x.md", "No id here.\n")
+    assert run_ids(ws, "ADR-", "--repo", "csaf-toolkit").stdout == "ADR-0008\n"
+
+
+def test_req288_concurrent_calls_get_distinct_ids(workspace):
+    ws, repo, _ = ids_ws(workspace)
+    commit(repo, "develop", "docs/decisions.md", "R-4\n")
+    cmd = [
+        sys.executable,
+        "-m",
+        "beads_orch",
+        "ids",
+        "R-",
+        "--count",
+        "3",
+        "--repo",
+        "csaf-toolkit",
+    ]
+    procs = [
+        subprocess.Popen(cmd, cwd=ws.sys, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        for _ in range(2)
+    ]
+    outs = [p.communicate(timeout=60) for p in procs]
+    assert [p.returncode for p in procs] == [0, 0]
+    got = sorted(int(line[2:]) for out, _ in outs for line in out.splitlines())
+    assert got == [5, 6, 7, 8, 9, 10]
+
+
+def test_req289_command_proposal_ids_stay_reserved_until_merged(workspace):
+    ws, repo, _ = ids_ws(workspace)
+    assert run_ids(ws, "ADR-", "--repo", "csaf-toolkit").stdout == "ADR-0001\n"
+    commit(repo, "develop", "docs/adr/0050-x.md", "x\n")
+    assert run_ids(ws, "ADR-", "--repo", "csaf-toolkit").stdout == "ADR-0051\n"
+    assert run_ids(ws, "ADR-", "--repo", "csaf-toolkit").stdout == "ADR-0052\n"
+    commit(repo, "develop", "docs/adr/0052-y.md", "y\n")
+    assert run_ids(ws, "ADR-", "--repo", "csaf-toolkit").stdout == "ADR-0053\n"
+    state = json.loads((ws.sys / ".orchestra" / "state.json").read_text())
+    assert [k for k in state["ids"] if k.startswith("csaf-toolkit:ADR-")] == [
+        "csaf-toolkit:ADR-0053"
+    ]
+
+
+def test_req290_command_repo_without_id_paths(workspace):
+    ws, _, state = ids_ws(workspace)
+    r = run_ids(ws, "REQ-", "--repo", "csaf-pipeline", check=False)
+    assert r.returncode == 2
+    assert r.stderr.strip() == (
+        "orch ids: repo csaf-pipeline configures no adr_dir, security_dir or decisions_file"
+    )
+    assert r.stdout == ""
+    assert not state.exists()
+
+
+def test_req290_command_unreadable_branches(workspace):
+    ws, repo, state = ids_ws(workspace)
+    shutil.rmtree(repo / ".git")
+    r = run_ids(ws, "REQ-", "--repo", "csaf-toolkit", check=False)
+    assert r.returncode == 1
+    assert "ids: cannot read the branches of csaf-toolkit: " in r.stderr
+    assert r.stdout == ""
+    assert not state.exists()
+
+
+@pytest.mark.parametrize("args", [["REQ-"], ["REQ-", "--repo", "nope"]])
+def test_req290_command_repo_selection_errors(workspace, args):
+    ws, _, state = ids_ws(workspace)
+    r = run_ids(ws, *args, check=False)
+    assert r.returncode == 2
+    assert r.stderr.startswith("orch ids: ")
+    assert r.stdout == ""
+    assert not state.exists()
