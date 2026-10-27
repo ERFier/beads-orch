@@ -673,6 +673,63 @@ def _stamp(ts) -> datetime:
     return then if then.tzinfo else then.replace(tzinfo=UTC)
 
 
+def _job_lines(s) -> tuple[list[str], set[str]]:
+    """The Jobs block body for `orch status` and the tickets those jobs own (read-only)."""
+    from . import pool, state
+
+    entries = list(state.runs(s).items())
+    marker = s.get("running")
+    tids = {str(e["tid"]) for _, e in entries if e.get("tid")}
+    if isinstance(marker, dict) and marker.get("tid"):
+        if str(marker["tid"]) not in tids:
+            entries.append(
+                ("running", {**marker, "kind": marker.get("step") or "ticket", "step": None})
+            )
+        tids.add(str(marker["tid"]))
+        if marker.get("merging"):
+            tids.add(str(marker["merging"]))
+    tids |= {str(e["merging"]) for _, e in entries if e.get("merging")}
+    out = []
+    for jid, e in entries:
+        branch = f"{e.get('db', '?')}/{e['branch']}" if e.get("branch") else None
+        target = e.get("tid") or branch or e.get("db") or "?"
+        who = ", ".join(one_line(e[k], 40) for k in ("role", "tool") if e.get(k))
+        started = str(e.get("started") or "?")
+        try:
+            started = f"{datetime.fromisoformat(started):%H:%M}"
+        except ValueError:
+            pass
+        line = f"  {one_line(jid, 40)} {one_line(e.get('kind') or '?', 20)} {one_line(target, 80)}"
+        if who:
+            line += f" ({who})"
+        line += f" since {one_line(started, 32)}"
+        where = [one_line(e[k], 80) for k in ("step", "what") if e.get(k)]
+        if e.get("merging"):
+            where.append(f"merging {one_line(e['merging'], 80)}")
+        if where:
+            line += ", " + ", ".join(where)
+        out.append(line)
+    if not out:
+        return [], tids
+    waiting = pool.read_waiting(C.data / "pool.json")
+    if waiting:
+        out.append("Waiting:")
+    for w in waiting:
+        line = (
+            f"  {one_line(w.get('label'), 80)} {one_line(w.get('work'), 40)}: "
+            f"{one_line(w.get('reason'), 120)}"
+        )
+        est = []
+        for field, unit in (("mem_mb", "MB"), ("cores", "cores")):
+            val = w.get(field)
+            if isinstance(val, int | float) and not isinstance(val, bool):
+                est.append(f"{one_line(format(val, 'g'), 20)} {unit}")
+        if est:
+            line += f" (est. {', '.join(est)})"
+        out.append(line)
+    return out, tids
+
+
 def cmd_status(a):
     from .loop import _orphaned_in_progress, read_ready
 
@@ -717,15 +774,8 @@ def cmd_status(a):
         print(line)
     open_h = [q for q in questions if not q.get("answer") and q.get("answerer") == "human"]
     print(f"Open questions for you: {len(open_h)}")
-    running = s.get("running")
-    running_tid = None
-    if isinstance(running, dict) and running.get("tid"):
-        running_tid = running["tid"]
-        where = f"{running['tid']}"
-        if running.get("step") == "merge" and running.get("merging"):
-            where += f" merging {running['merging']}"
-        print(f"Running: {where} ({running.get('db', '?')}) since {running.get('started', '?')}")
-    orphans = _orphaned_in_progress(skip_tid=running_tid, open_by_db=open_by_db)
+    job_lines, job_tids = _job_lines(s)
+    orphans = _orphaned_in_progress(skip_tid=job_tids, open_by_db=open_by_db)
     if orphans:
         print("Possibly orphaned in_progress:")
         for odb, otid in orphans:
@@ -772,15 +822,21 @@ def cmd_status(a):
     from . import schedule  # lazy: agentcli imports cli and must not load schedule (REQ-255)
 
     path = schedule.settings_path()
+    act = schedule.Active()
     try:
         st = schedule.load(path)
     except schedule.ScheduleError as e:
-        print("\n".join(schedule.describe(None, schedule.Active(), path=path, error=str(e))))
+        print("\n".join(schedule.describe(None, act, path=path, error=str(e))))
     else:
         act = schedule.active(st, schedule.now()) if st is not None else schedule.Active()
         print("\n".join(schedule.describe(st, act, path=path)))
         if "merges" in act.hold:
             print("  merges held by schedule")
+    if job_lines:
+        print(f"Jobs (max_parallel {act.max_parallel}, max_gates {act.max_gates}):")
+        print("\n".join(job_lines))
+    else:
+        print("Jobs: none")
     changes = _changes_lines(s, open_by_db)
     if changes:
         print("Changes:")
