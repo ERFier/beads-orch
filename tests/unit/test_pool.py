@@ -636,7 +636,7 @@ def test_req292_claim_busy_no_wait_yields_false():
         with p.claim(["k", "x"], wait=False, stopping=lambda: False) as got:
             assert got is False
             assert p.owned == {"k"}
-            assert p._wanted == set()
+            assert not p._wanted
     finally:
         release.set()
         job.done.wait(10)
@@ -657,7 +657,7 @@ def test_req292_claim_waits_for_job_and_blocks_start():
         waiting.set()
 
     def run():
-        with p.claim(["k"], wait=True, stopping=lambda: False, on_wait=on_wait) as got:
+        with p.claim(["k", "x"], wait=True, stopping=lambda: False, on_wait=on_wait) as got:
             results.append(got)
             held.set()
             leave.wait(10)
@@ -666,15 +666,17 @@ def test_req292_claim_waits_for_job_and_blocks_start():
     t.start()
     assert waiting.wait(10)
     assert p.start("t", ["k"], lambda j: None, job_id="j2") is None
+    assert p.start("t", ["x"], lambda j: None, job_id="j2x") is None
     release.set()
     assert held.wait(10)
     assert job.done.is_set()
     assert p.start("t", ["k"], lambda j: None, job_id="j3") is None
+    assert p.start("t", ["x"], lambda j: None, job_id="j3x") is None
     leave.set()
     t.join(10)
     assert results == [True]
     assert calls == [{"k"}]
-    assert p.owned == set() and p._wanted == set()
+    assert p.owned == set() and not p._wanted
 
 
 def test_req292_claim_stopping_yields_false_and_frees():
@@ -692,16 +694,66 @@ def test_req292_claim_stopping_yields_false_and_frees():
     t.start()
     t.join(10)
     assert results == [False]
-    assert p._wanted == set() and p.owned == {"k"}
+    assert not p._wanted and p.owned == {"k"}
     release.set()
     job.done.wait(10)
+
+
+def test_req292_claim_stop_after_owner_ends_yields_false():
+    p = pool.Pool(max_parallel=lambda: 2)
+    release = threading.Event()
+    job = _hold(p, ["k"], release)
+    stop = threading.Event()
+    results: list[bool] = []
+
+    def on_wait(busy):
+        release.set()
+        assert job.done.wait(10)
+        stop.set()
+
+    def run():
+        with p.claim(["k"], wait=True, stopping=stop.is_set, on_wait=on_wait) as got:
+            results.append(got)
+
+    t = threading.Thread(target=run)
+    t.start()
+    t.join(10)
+    assert results == [False]
+    assert not p._wanted and p.owned == set()
+
+
+def test_req292_overlapping_claims_keep_wanted_until_last_ends():
+    p = pool.Pool(max_parallel=lambda: 4)
+    release = threading.Event()
+    job = _hold(p, ["k"], release)
+    stop = threading.Event()
+    waiting = [threading.Event(), threading.Event()]
+    stops = [stop.is_set, lambda: False]
+    done: list[threading.Thread] = []
+
+    def run(i):
+        with p.claim(["k", "x"], wait=True, stopping=stops[i], on_wait=lambda b: waiting[i].set()):
+            pass
+
+    for i in range(2):
+        t = threading.Thread(target=run, args=(i,))
+        t.start()
+        done.append(t)
+        assert waiting[i].wait(10)
+    stop.set()
+    done[0].join(10)
+    assert p.start("t", ["x"], lambda j: None, job_id="jx") is None
+    release.set()
+    job.done.wait(10)
+    done[1].join(10)
+    assert not p._wanted and p.owned == set()
 
 
 def test_req292_claim_exception_frees_keys():
     p = pool.Pool(max_parallel=lambda: 2)
     with pytest.raises(RuntimeError), p.claim(["k"], wait=False, stopping=lambda: False):
         raise RuntimeError("boom")
-    assert p.owned == set() and p._wanted == set()
+    assert p.owned == set() and not p._wanted
 
 
 def test_req292_module_claim_installed_and_not():

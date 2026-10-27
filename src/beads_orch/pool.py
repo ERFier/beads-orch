@@ -63,7 +63,7 @@ class Pool:
         self._limit = max_parallel if max_parallel is not None else self._default_limit
         self._condition = threading.Condition()
         self._owned: set[str] = set()
-        self._wanted: set[str] = set()
+        self._wanted: dict[str, int] = {}
         self._jobs: list[Job] = []
         self._ended: list[Job] = []
         self.failed: list[Job] = []
@@ -96,6 +96,8 @@ class Pool:
             with self._condition:
                 while True:
                     busy = set(self._owned.intersection(keys))
+                    if wanted and stopping():
+                        break
                     if not busy:
                         self._owned.update(keys)
                         owned = True
@@ -103,7 +105,8 @@ class Pool:
                     if not wait or stopping():
                         break
                     if not wanted:
-                        self._wanted.update(keys)
+                        for key in keys:
+                            self._wanted[key] = self._wanted.get(key, 0) + 1
                         wanted = True
                     if not notified:
                         notified = True
@@ -121,7 +124,11 @@ class Pool:
                 if owned:
                     self._owned.difference_update(keys)
                 if wanted:
-                    self._wanted.difference_update(keys)
+                    for key in keys:
+                        if self._wanted[key] <= 1:
+                            del self._wanted[key]
+                        else:
+                            self._wanted[key] -= 1
                 self._condition.notify_all()
 
     def running(self) -> list[Job]:
@@ -146,7 +153,7 @@ class Pool:
         with self._condition:
             if (
                 self._owned.intersection(keys)
-                or self._wanted.intersection(keys)
+                or keys.intersection(self._wanted)
                 or self.free_slots() == 0
             ):
                 return None
