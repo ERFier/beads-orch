@@ -27,6 +27,8 @@ An assessment without new requirements is complete. Complete outcomes are "no ne
 - **Inside the band** you may accept a risk yourself: record `Accepted (band)` with a one-line reason and no `new_mitigations` entry.
 - **Outside the band** propose the cheapest treatment that reaches the band. To accept such a risk, ask the human once per run with `$ORCH ask --answerer human`, listing every such risk id with its rating and reason, then stop. Afterwards the register row names the answer: `Accepted (human, <question id>)`, or `Accepted (human, ADR-<n>)` for a design a human approved.
 
+**Sequential ids.** Take every new `REQ-`, risk (`R-`), DFD or STRIDE row id you write into `$SECURITY_DIR` or `$ADR_DIR` from `$ORCH ids <prefix> --count <n>` (for example `$ORCH ids REQ- --count 3`) and write exactly the printed ids. Keep the ids your ticket or change already names.
+
 ## Questions
 ```
 $ORCH ask --blocks $TICKET --answerer human <<'EOF'
