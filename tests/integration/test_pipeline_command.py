@@ -139,6 +139,44 @@ def test_placeholders_are_substituted_and_nothing_else(env, tmp_path):
     assert not any(kw.get("shell") for _, kw in env.popen)
 
 
+@pytest.mark.req("REQ-286")
+@pytest.mark.parametrize("template", ["echo {tag}", "echo {version}"])
+def test_release_value_command_is_skipped_when_nothing_was_released(env, template):
+    e = run(env, template, nothing_released=True)
+    message = "command:x skipped: nothing released in this run"
+    assert e["state"] == "done" and e["index"] == 1 and e["message"] == message
+    assert gate_calls(env) == [] and len(env.journal) == 1
+    assert env.journal[0]["outcome"] == "done" and env.journal[0]["command"] is None
+    assert f"pipeline sys: {message}" in env.logs
+
+
+@pytest.mark.req("REQ-286")
+@pytest.mark.parametrize("forged", ["true", 1])
+def test_req286_forged_nothing_released_does_not_skip_a_tag_command(env, forged):
+    e = run(env, "echo {tag}", nothing_released=forged)
+    assert (
+        e["state"] == "done" and e["message"] != "command:x skipped: nothing released in this run"
+    )
+    assert len(gate_calls(env)) == 1 and env.journal[-1]["command"].endswith("echo v0.17.0")
+
+
+@pytest.mark.req("REQ-286")
+@pytest.mark.parametrize("forged", ["true", 1])
+def test_req286_forged_nothing_released_without_a_tag_still_holds(env, forged):
+    e = run(env, "echo {tag}", nothing_released=forged, tag=None, version=None)
+    assert e["state"] == "held" and "{tag} has no value in this run" in e["message"]
+    assert gate_calls(env) == []
+
+
+@pytest.mark.req("REQ-286")
+def test_command_without_release_values_runs_when_nothing_was_released(env):
+    e = run(env, "echo {change}", nothing_released=True)
+    assert e["state"] == "done" and e["index"] == 1
+    assert len(gate_calls(env)) == 1
+    assert env.journal[-1]["outcome"] == "done"
+    assert env.journal[-1]["command"].endswith("echo my-change")
+
+
 @pytest.mark.req("REQ-150")
 def test_ticket_and_candidate_text_never_reaches_the_command(env, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)

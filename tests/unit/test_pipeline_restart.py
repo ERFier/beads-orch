@@ -77,6 +77,24 @@ def test_a_b_restart_advances_saves_and_returns_the_fixed_argv(env, monkeypatch)
     assert "--config=/tmp/x" not in r.argv
 
 
+@pytest.mark.req("REQ-286")
+def test_restart_self_is_skipped_only_when_nothing_was_released_and_nothing_installed(env):
+    _, e, r = tick(env, ["restart-self", "other"], nothing_released=True, installed=False)
+    message = "restart-self skipped: nothing installed in this run"
+    assert r is None and e["state"] == "running" and e["index"] == 1
+    assert e["message"] == message and e["restart"] is None
+    assert f"pipeline sys: {message}" in env.logs
+    assert [(j["step"], j["outcome"]) for j in env.journal] == [("restart-self", "done")]
+
+
+@pytest.mark.req("REQ-286")
+def test_restart_self_still_restarts_when_install_was_done(env):
+    _, e, r = tick(env, ["restart-self", "other"], nothing_released=True, installed=True)
+    assert r is not None and r.db == "sys" and e["index"] == 1
+    assert e["restart"] is not None
+    assert [(j["step"], j["outcome"]) for j in env.journal] == [("restart-self", "restart")]
+
+
 @pytest.mark.req("REQ-154")
 def test_d_restart_at_the_last_step_finishes_the_run(env):
     _, e, r = tick(env, ["restart-self"])
