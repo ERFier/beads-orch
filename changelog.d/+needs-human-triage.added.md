@@ -1,1 +1,0 @@
-Needs-human triage: a work role with `question_triage` can set `needs_human_triage = true`, so a ticket that reaches `max_attempts` or `max_review_rounds` goes to the triage answer role first, once per ticket and cause; its answer resets that limit, an escalation sets `needs-human` with the reason.
