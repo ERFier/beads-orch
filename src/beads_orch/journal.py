@@ -116,6 +116,17 @@ def _cut(v: object, n: int) -> str | None:
     return v[:n] if isinstance(v, str) else None
 
 
+def _measured(v: object, digits: int) -> float | int | None:
+    if isinstance(v, bool) or not isinstance(v, int | float) or v != v or v < 0:
+        return None
+    return round(v, digits) if digits else round(v)
+
+
+def _resources(peak_rss_mb: object, cpu_s: object) -> dict:
+    """The measured-resources keys of a line (REQ-273): numbers only, null where unmeasured."""
+    return {"peak_rss_mb": _measured(peak_rss_mb, 0), "cpu_s": _measured(cpu_s, 1)}
+
+
 def append_agent(
     *,
     ticket: str,
@@ -137,6 +148,9 @@ def append_agent(
     log: str | None,
     transcript: str | None,
     usage: dict | None,
+    peak_rss_mb: float | None = None,
+    cpu_s: float | None = None,
+    resources: bool = True,
 ) -> bool:
     """Append one agent line (ADR-0022 Decision 2); False when the journal is off or failed."""
     if not enabled():
@@ -165,6 +179,8 @@ def append_agent(
     cleaned = clean_usage(usage)
     if cleaned is not None:
         d["usage"] = cleaned
+    if resources:
+        d.update(_resources(peak_rss_mb, cpu_s))
     return append(d)
 
 
@@ -182,6 +198,9 @@ def append_gate(
     flaky: bool,
     scope: str,
     tests: dict | None = None,
+    peak_rss_mb: float | None = None,
+    cpu_s: float | None = None,
+    resources: bool = True,
 ) -> bool:
     """Append one gate line (ADR-0022 Decision 2, ADR-0028 Decision 5).
 
@@ -205,6 +224,8 @@ def append_gate(
     }
     if isinstance(tests, dict):
         line["tests"] = tests
+    if resources:
+        line.update(_resources(peak_rss_mb, cpu_s))
     return append(line)
 
 

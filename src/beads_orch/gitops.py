@@ -11,15 +11,16 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import threading
 import time
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
-from contextlib import AbstractContextManager, contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
-from . import approval, flow, journal
+from . import approval, flow, journal, pool
 from .beads import (
     all_issues,
     bd_close,
@@ -235,26 +236,59 @@ def remove_worktree(db, tid, branch):
         git("branch", "-D", branch, cwd=rp, check=False)
 
 
-def refresh_snapshot(dbs):
-    C.snap.mkdir(parents=True, exist_ok=True)
+def refresh_snapshot(dbs, root=None):
+    root = C.snap if root is None else root
+    root.mkdir(parents=True, exist_ok=True)
     for db in dbs:
-        path, rp = C.snap / db, repo_path(db)
+        path, rp = root / db, repo_path(db)
         if not path.exists():
             git("worktree", "prune", cwd=rp, check=False)
             git("worktree", "add", "--detach", str(path), base_of(db), cwd=rp)
         else:
             git("checkout", "-f", "--detach", base_of(db), cwd=path)
             git("clean", "-fd", cwd=path)
-    return [C.snap / d for d in dbs]
+    return [root / d for d in dbs]
 
 
-def reference_dirs(rc, db):
+@contextmanager
+def snapshot_lease(dbs) -> Iterator[Path]:
+    """Lease a snapshot slot, reset `dbs` in it and yield its root for the run's duration."""
+    with pool.lease_snapshot_slot(_max_slots()) as k:
+        root = pool.slot_root(C.snap, k)
+        refresh_snapshot(dbs, root)
+        yield root
+
+
+def _max_slots() -> int:
+    from . import schedule  # lazy: agentcli must not import it (REQ-255)
+
+    return schedule.current().max_parallel
+
+
+def reference_dbs(rc, db):
+    """The repos whose snapshots a run of role config `rc` in `db` reads."""
     ref = rc.get("reference", "system")
     if ref == "all":
-        return refresh_snapshot(all_dbs())
+        return all_dbs()
     if ref == "system" and is_system_level(C.system) and db != C.system:
-        return refresh_snapshot([C.system])
+        return [C.system]
     return []
+
+
+@contextmanager
+def reference_lease(rc, db) -> Iterator[tuple[Path, list[Path]]]:
+    """The snapshot root and reference dirs of a run; no slot is leased without references."""
+    dbs = reference_dbs(rc, db)
+    if not dbs:
+        yield C.snap, []
+        return
+    with snapshot_lease(dbs) as root:
+        yield root, [root / d for d in dbs]
+
+
+def reference_dirs(rc, db, root=None):
+    dbs = reference_dbs(rc, db)
+    return refresh_snapshot(dbs, root) if dbs else []
 
 
 # ------------------------------------------------------------------ commits
@@ -539,6 +573,40 @@ def _remove_gate_files(f: GateFiles) -> None:
             log(f"gate report directory not removed: {e}")
 
 
+_gate_readings = threading.local()  # (peak_rss_mb, cpu_s) of this thread's last _gate_once
+
+
+_gate_started = threading.local()  # (start, monotonic) after admission of this thread's last gate
+
+
+def _take_started(default: tuple[datetime, float]) -> tuple[datetime, float]:
+    """When the last `_gate_once` of this thread's process started (after admission), once."""
+    got = getattr(_gate_started, "value", None) or default
+    _gate_started.value = None
+    return got
+
+
+def _take_readings() -> tuple[float | None, float | None]:
+    """The readings of the last `_gate_once` of this thread, cleared by the read."""
+    got = getattr(_gate_readings, "value", None) or (None, None)
+    _gate_readings.value = None
+    return got
+
+
+_estimates: pool.Estimates | None = None
+
+
+def pool_need(work: str, db: str, tool: str, *, gate: bool) -> pool.Need:
+    """The admission need of one start, with memory and cores from the journal's history."""
+    global _estimates
+    if pool._admission is None:  # outside `orch run` nothing waits, so nothing is estimated
+        return pool.Need(work=work, repo=db, tool=tool, gate=gate, mem_mb=None, cores=None)
+    if _estimates is None or _estimates.path != journal.path():
+        _estimates = pool.Estimates()
+    mem, cores = _estimates.estimate(work, db, tool)
+    return pool.Need(work=work, repo=db, tool=tool, gate=gate, mem_mb=mem, cores=cores)
+
+
 def _gate_once(
     db: str,
     path: str,
@@ -549,8 +617,13 @@ def _gate_once(
     env: Mapping[str, str] | None = None,
     check: str = "",
     profile: bool = True,
+    stage: str = "",
+    ticket: str = "",
 ) -> tuple[int | None, str, bool, bool]:
     """(returncode or None on timeout, stdout+stderr, setup_failed, check_failed).
+
+    With a `stage` (attempt, rerun, merge, release, pipeline) the process start waits for
+    `pool.admit` as a gate (ADR-0046 D3); without one, as for `probe_gate`, it starts at once.
 
     `profile`: the active schedule profile adds ORCH_GATE_WORKERS to the environment and lowers
     the priority of the process group (ADR-0045 D6, D7); only the environment, so the
@@ -563,6 +636,8 @@ def _gate_once(
     from . import schedule  # lazy: agentcli must not import it (REQ-255)
 
     status = ""
+    _gate_readings.value = None
+    _gate_started.value = None
     run_dir = make_run_temp(run_root(), "gate")
     try:
         extra = dict(env or {}) | temp_env(run_dir)
@@ -577,19 +652,31 @@ def _gate_once(
             script = gate_script(setup, command, check)
         else:
             script = command
-        r = sh(
-            [*C.gate_shell, script],
-            cwd=path,
-            check=False,
-            timeout=timeout,
-            group=True,
-            extra_env=extra or None,
-            nice=act.nice,
+        admitted = (
+            pool.admit(pool_need(stage, db, "", gate=True), label=f"{ticket or db}: {stage} gate")
+            if stage
+            else nullcontext()
+        )
+        with admitted:
+            _gate_started.value = (journal.now(), time.monotonic())
+            r = sh(
+                [*C.gate_shell, script],
+                cwd=path,
+                check=False,
+                timeout=timeout,
+                group=True,
+                extra_env=extra or None,
+                nice=act.nice,
+            )
+        _gate_readings.value = (
+            getattr(r, "peak_rss_mb", None),
+            getattr(r, "cpu_s", None),
         )
         word = _status_word(status) if status and r.returncode else ""
         setup_failed = bool(setup) and word == "setup"
         check_failed = bool(check) and word == "check"
     except subprocess.TimeoutExpired as e:
+        _gate_readings.value = (getattr(e, "peak_rss_mb", None), None)
         return None, _as_text(e.stdout) + _as_text(e.stderr), False, False
     finally:
         try:
@@ -608,12 +695,20 @@ class CommandRun:
     duration_s: float
 
 
-def run_command(db: str, path: Path, command: str, timeout: int) -> CommandRun:
+def run_command(db: str, path: Path, command: str, timeout: int, ticket: str = "") -> CommandRun:
     """Run an operator command with the repository's gate setup and shell (ADR-0026 D5)."""
     started = time.monotonic()
+    _gate_started.value = None
     rc, output, setup_failed, _check_failed = _gate_once(
-        db, str(path), C.repos[db].get("gate_setup", ""), command, timeout
+        db,
+        str(path),
+        C.repos[db].get("gate_setup", ""),
+        command,
+        timeout,
+        stage="pipeline",
+        ticket=ticket,
     )
+    _t0, started = _take_started((journal.now(), started))
     return CommandRun(rc, output, setup_failed, time.monotonic() - started)
 
 
@@ -762,6 +857,8 @@ class GateRun(NamedTuple):
     seconds: float  # time.monotonic() difference
     outcome: str  # "passed" | "failed" | "timeout" | "env"
     more: bool  # a rerun follows this run
+    peak_rss_mb: float | None = None  # measured by orch (REQ-273), never from agent output
+    cpu_s: float | None = None
 
 
 def _execute_gate(
@@ -773,6 +870,8 @@ def _execute_gate(
     files: GateFiles | None = None,
     check: str = "",
     command: str | None = None,
+    stage: str = "attempt",
+    ticket: str = "",
 ):
     """Run `cmd` through the gate shell, rerun once with `gate_rerun` (ADR-0013 Decision 3).
 
@@ -792,9 +891,19 @@ def _execute_gate(
             if rerun:
                 env.pop("ORCH_GATE_REPORT", None)
         rc, out, setup_failed, check_failed = _gate_once(
-            db, path, setup, command, timeout, env=env, check=check
+            db,
+            path,
+            setup,
+            command,
+            timeout,
+            env=env,
+            check=check,
+            stage="rerun" if rerun else stage,
+            ticket=ticket,
         )
+        t0, m0 = _take_started((t0, m0))  # the wait for admission is not run time
         end, seconds = journal.now(), time.monotonic() - m0
+        peak_rss_mb, cpu_s = _take_readings()
         kind = None
         if rc is None:
             outcome = "timeout"
@@ -814,6 +923,8 @@ def _execute_gate(
                         seconds,
                         outcome,
                         more and outcome == "failed" and not check_failed,
+                        peak_rss_mb,
+                        cpu_s,
                     )
                 )
             except Exception as e:  # noqa: BLE001 - a report must not change the gate result
@@ -1034,6 +1145,8 @@ def run_gate(
             flaky=run.rerun and run.outcome == "passed",
             scope=scope,
             tests=tests if isinstance(tests, dict) else None,
+            peak_rss_mb=run.peak_rss_mb,
+            cpu_s=run.cpu_s,
         )
 
     def execute():
@@ -1043,7 +1156,17 @@ def run_gate(
             return [False, f"gate data files not created: {e}", "env", None]
         gate_report[:] = [files.report] if files.report else []
         try:
-            return _execute_gate(db, cmd, path, report, files=files, check=check, command=selected)
+            return _execute_gate(
+                db,
+                cmd,
+                path,
+                report,
+                files=files,
+                check=check,
+                command=selected,
+                stage=stage,
+                ticket=str(tid),
+            )
         finally:
             remove_gate_files(files)
 
@@ -1084,6 +1207,7 @@ def run_gate(
             outcome="reused",
             flaky=False,
             scope=scope,
+            resources=False,
         )
         last(True)
         return True, "", "code"
@@ -1128,6 +1252,20 @@ def ref_dir(db: str) -> Path:
     """Directory for ref-only git calls: the git dir, so the main checkout is never a cwd."""
     git_dir = Path(repo_path(db)) / ".git"
     return git_dir if git_dir.is_dir() else Path(repo_path(db))
+
+
+_branch_locks: dict[tuple[str, str], threading.Lock] = {}
+_branch_locks_guard = threading.Lock()
+
+
+def _branch_lock(db: str, branch: str) -> threading.Lock:
+    """In-process lock of one (repo, branch); innermost, never held while taking another lock.
+
+    It only orders threads of this process; the compare-and-swap of `_move_branch` still guards
+    against moves by other processes."""
+    key = (str(repo_path(db)), branch)
+    with _branch_locks_guard:
+        return _branch_locks.setdefault(key, threading.Lock())
 
 
 def _move_branch(
@@ -1196,6 +1334,11 @@ def merge_into(
     kept = [t for t in trailers if isinstance(t, str) and t and not _bad_chars(t)]
     if len(kept) != len(trailers):
         log(f"{branch}: dropped a malformed merge trailer")
+    with _branch_lock(db, target):
+        return _merge_into_locked(db, branch, target, kept)
+
+
+def _merge_into_locked(db: str, branch: str, target: str, kept: list[str]) -> tuple[bool, str, str]:
     rp = ref_dir(db)
     commits = []
     for name in (target, branch):
@@ -2251,7 +2394,14 @@ def release_gate(db: str, path: Path, ticket: str = "release") -> tuple[bool, st
     tests = None
     try:
         rc, out, setup_failed, _check_failed = _gate_once(
-            db, str(path), C.repos[db].get("gate_setup", ""), cmd, timeout, env=files.env
+            db,
+            str(path),
+            C.repos[db].get("gate_setup", ""),
+            cmd,
+            timeout,
+            env=files.env,
+            stage="release",
+            ticket=ticket,
         )
         try:
             tests, problem = journal.junit_summary(Path(files.report))
@@ -2261,7 +2411,9 @@ def release_gate(db: str, path: Path, ticket: str = "release") -> tuple[bool, st
             log(f"{ticket}: gate report: {problem}")
     finally:
         remove_gate_files(files)
+    t0, m0 = _take_started((t0, m0))  # the wait for admission is not run time
     seconds = time.monotonic() - m0
+    peak_rss_mb, cpu_s = _take_readings()
     if rc is None:
         outcome, why = "timeout", f"release gate timed out after {timeout} s"
     elif rc == 0:
@@ -2283,6 +2435,8 @@ def release_gate(db: str, path: Path, ticket: str = "release") -> tuple[bool, st
         flaky=False,
         scope="full",
         tests=tests if isinstance(tests, dict) else None,
+        peak_rss_mb=peak_rss_mb,
+        cpu_s=cpu_s,
     )
     return not why, why, out[-2500:]
 
@@ -2484,7 +2638,8 @@ def sync_integration(db: str, k: str, rec: dict) -> tuple[str, list[str]]:
             label_rm(db, rec["epic"], "needs-human")
             log(f"{k}: base conflict resolved")
         return "ok", []
-    old = git("rev-parse", name_ref, cwd=rp).stdout.strip()
+    with _branch_lock(db, name):
+        old = git("rev-parse", name_ref, cwd=rp).stdout.strip()
     path = _change_worktree(db, name)
     try:
         if path.exists():
@@ -2523,7 +2678,8 @@ def sync_integration(db: str, k: str, rec: dict) -> tuple[str, list[str]]:
         new = git("rev-parse", "HEAD", cwd=path).stdout.strip()
         if rec.get("integration_branch") != name or rec.get("done") or not k.startswith(f"{db}:"):
             raise ValueError(f"Integration branch is not movable: {name}")
-        ok, kind, why = _move_branch(db, name, new, old, msg=f"orch: merge {base} into {name}")
+        with _branch_lock(db, name):
+            ok, kind, why = _move_branch(db, name, new, old, msg=f"orch: merge {base} into {name}")
         if ok:
             return "merged", []
         if kind == "env":

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import contextlib
 import json
+from contextlib import nullcontext
+from pathlib import Path
 
 import pytest
 
@@ -181,7 +183,7 @@ def test_req38_h_other_kinds_ignore_depends_on(env, monkeypatch, kind):
 
     monkeypatch.setattr(kinds, "run_agent", run_agent)
     monkeypatch.setattr(kinds, "render", lambda *a, **k: "")
-    monkeypatch.setattr(kinds, "refresh_snapshot", lambda *a: None)
+    monkeypatch.setattr(kinds, "snapshot_lease", lambda *a, **k: nullcontext(Path("/snap")))
     monkeypatch.setattr(kinds, "ticket_context", lambda *a, **k: "")
     monkeypatch.setattr(kinds, "q_open_for", lambda *a: False)
     monkeypatch.setattr(kinds, "handle_unavailable", lambda *a, **k: False)
@@ -196,7 +198,7 @@ def test_req38_h_other_kinds_ignore_depends_on(env, monkeypatch, kind):
         monkeypatch.setattr(kinds, "ticket_worktree", lambda *a: (str(ws.sys), "b"))
         monkeypatch.setattr(kinds, "ticket_base", lambda *a: "main")
         monkeypatch.setattr(kinds, "sync_with_base", lambda *a, **k: True)
-        monkeypatch.setattr(kinds, "reference_dirs", lambda *a: [])
+        monkeypatch.setattr(kinds, "reference_lease", lambda *a, **k: nullcontext(("/snap", [])))
         monkeypatch.setattr(kinds, "commit_all", lambda *a, **k: None)
         monkeypatch.setattr(kinds, "run_gate", lambda *a, **k: (False, ""), raising=False)
         with contextlib.suppress(Exception):  # only the dep and log lines matter after the run

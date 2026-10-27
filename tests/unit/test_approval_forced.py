@@ -87,7 +87,7 @@ def test_merge_pending_ready_skips_forced(monkeypatch):
         raise AssertionError("must not merge")
 
     monkeypatch.setattr(loop, "do_merge", boom)
-    monkeypatch.setattr(loop, "ticket_base", boom)
+    monkeypatch.setattr(loop, "ticket_base", lambda db, x, s: "main")
     loop._merge_pending_ready(state())
 
 

@@ -99,7 +99,47 @@ def test_req255_schedule_in_orch_toml_is_not_read(tmp_path, monkeypatch):
         ("[schedule]\nunknown = 1", "schedule.unknown", ""),
         (EXAMPLE.replace("days =", "unknown = 1\ndays ="), "schedule.windows.office.unknown", ""),
         (EXAMPLE.replace("hold =", "unknown = 1\nhold ="), "profiles.office.unknown", ""),
-        (EXAMPLE.replace("hold =", "max_parallel = 2\nhold ="), "profiles.office.max_parallel", ""),
+        (EXAMPLE.replace("hold =", "max_paralel = 2\nhold ="), "profiles.office.max_paralel", ""),
+        (
+            EXAMPLE.replace("hold =", "max_parallel = 0\nhold ="),
+            "profiles.office.max_parallel",
+            "at least 1",
+        ),
+        (
+            EXAMPLE.replace("hold =", "max_gates = 0\nhold ="),
+            "profiles.office.max_gates",
+            "at least 1",
+        ),
+        (
+            EXAMPLE.replace("hold =", "memory_reserve_mb = -1\nhold ="),
+            "profiles.office.memory_reserve_mb",
+            "at least 0",
+        ),
+        (
+            EXAMPLE.replace("hold =", "cpu_target = 9\nhold ="),
+            "profiles.office.cpu_target",
+            "between 10 and 100",
+        ),
+        (
+            EXAMPLE.replace("hold =", "cpu_target = 101\nhold ="),
+            "profiles.office.cpu_target",
+            "between 10 and 100",
+        ),
+        (
+            EXAMPLE.replace("hold =", "cpu_target = 150\nhold ="),
+            "profiles.office.cpu_target",
+            "between 10 and 100",
+        ),
+        (
+            EXAMPLE.replace("hold =", "max_parallel = true\nhold ="),
+            "profiles.office.max_parallel",
+            "at least 1",
+        ),
+        (
+            EXAMPLE.replace("hold =", "max_parallel = 1.5\nhold ="),
+            "profiles.office.max_parallel",
+            "at least 1",
+        ),
         (EXAMPLE.replace("windows.office", "windows.Bad"), "schedule.windows.Bad", ""),
         (EXAMPLE.replace("profiles.office", "profiles.Bad"), "profiles.Bad", ""),
         (
@@ -181,7 +221,15 @@ def test_req255_schedule_in_orch_toml_is_not_read(tmp_path, monkeypatch):
         "schedule-key",
         "window-key",
         "profile-key",
-        "max-parallel",
+        "profile-key-typo",
+        "parallel-zero",
+        "gates-zero",
+        "memory-negative",
+        "cpu-low",
+        "cpu-high",
+        "cpu-150",
+        "parallel-bool",
+        "parallel-float",
         "window-name",
         "profile-name",
         "weekday",
@@ -258,6 +306,31 @@ def test_req256_valid_file_loads(tmp_path):
         local = datetime.now().astimezone()
         assert settings.tz == local.tzinfo
         assert settings.tz_name == (local.tzname() or "local")
+
+
+@pytest.mark.parametrize(
+    ("max_parallel", "max_gates", "memory_reserve_mb", "cpu_target"),
+    [(2, 1, 512, 90), (1, 1, 0, 10), (1, 1, 0, 100)],
+)
+def test_req256_parallel_limits_accepted(
+    tmp_path, max_parallel, max_gates, memory_reserve_mb, cpu_target
+):
+    path = tmp_path / "machine.toml"
+    limits = {
+        "max_parallel": max_parallel,
+        "max_gates": max_gates,
+        "memory_reserve_mb": memory_reserve_mb,
+        "cpu_target": cpu_target,
+    }
+    text = "".join(f"{key} = {value}\n" for key, value in limits.items())
+    path.write_text(EXAMPLE.replace("hold =", text + "hold ="), encoding="utf-8")
+    settings = load(path)
+    assert settings is not None
+    act = active(settings, datetime(2026, 10, 20, 9, 30, tzinfo=settings.tz))
+    assert act.profile == settings.profiles["office"]
+    for key, value in limits.items():
+        assert getattr(settings.profiles["office"], key) == value
+        assert getattr(act, key) == value
 
 
 def test_req256_key_with_escape_is_printable(tmp_path):
@@ -377,6 +450,8 @@ def test_req257_no_switch_within_8_days(office_settings):
 
 def test_req257_no_settings():
     assert active(None, datetime(2026, 10, 20, tzinfo=UTC)) == Active()
+    assert Active().max_parallel == 1
+    assert Active().max_gates == 1
 
 
 def test_req262_describe_example(office_settings):
@@ -387,6 +462,25 @@ def test_req262_describe_example(office_settings):
         "  now: office (profile office: hold merges, pipeline; gate_workers 2; nice 10)",
         "  next: Mon 18:00 → no window (profile off)",
     ]
+
+
+@pytest.mark.parametrize("resources", [False, True])
+def test_req262_describe_limits_shown(office_settings, resources):
+    profile = replace(
+        office_settings.profiles["office"],
+        max_parallel=2,
+        max_gates=1,
+        memory_reserve_mb=512 if resources else None,
+        cpu_target=90 if resources else None,
+    )
+    settings = replace(office_settings, profiles={**office_settings.profiles, "office": profile})
+    act = active(settings, datetime(2026, 10, 19, 9, 30, tzinfo=settings.tz))
+    limits = "max_parallel 2; max_gates 1"
+    if resources:
+        limits += "; memory_reserve_mb 512; cpu_target 90 %"
+    assert describe(settings, act, path=settings.path)[1] == (
+        f"  now: office (profile office: hold merges, pipeline; gate_workers 2; nice 10; {limits})"
+    )
 
 
 @pytest.mark.parametrize("default", [None, "off"])

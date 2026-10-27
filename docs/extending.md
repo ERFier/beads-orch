@@ -894,7 +894,11 @@ hold = ["merges", "pipeline"]
 gate_workers = 2
 nice = 10
 
-[profiles.off]                 # empty: no limits
+[profiles.off]
+max_parallel = 2               # jobs at once (ADR-0046); default 1
+max_gates = 1                  # gates at once; default 1
+memory_reserve_mb = 512        # admission keeps this much memory free; default off
+cpu_target = 90                # admission keeps busy cores within 90 %; default off
 ```
 
 ### Windows
@@ -912,13 +916,17 @@ Unknown keys in `[schedule]`, a window or a profile are rejected, so a typo neve
 
 ### Profiles
 
-A profile has three optional keys; one without keys is valid and means "no limits".
+A profile has seven optional keys; one without keys is valid and means "no limits" (one job at a time).
 
 | Key | Value | Effect |
 |---|---|---|
 | `hold` | distinct work kinds from `tickets`, `merges`, `pipeline`; default empty | the loop skips that kind of work while the profile is active |
 | `gate_workers` | an integer ≥ 1 (not a boolean); default unset | gates get `ORCH_GATE_WORKERS=<n>` |
 | `nice` | an integer 0–19 (not a boolean); default unset | agent runs and gates start with that niceness (POSIX) |
+| `max_parallel` | an integer ≥ 1 (not a boolean); default 1 | jobs that run at once; see [Parallel runs](#parallel-runs-max_parallel-max_gates-memory_reserve_mb-cpu_target-adr-0046) |
+| `max_gates` | an integer ≥ 1 (not a boolean); default 1 | gates that run at once, of every kind |
+| `memory_reserve_mb` | an integer ≥ 0 (not a boolean); default off | memory admission keeps this many MB available (Linux) |
+| `cpu_target` | an integer 10–100 (not a boolean), a percentage; default off | CPU admission keeps busy cores within this share of the cores (POSIX) |
 
 The work kinds:
 
@@ -957,9 +965,50 @@ Schedule (/home/u/.config/orch/machine.toml, Europe/Berlin):
 
 Without a file the block is `Schedule: none (<path> not found)`; with an invalid one `Schedule: invalid (<file>: <key>: <problem>)`.
 
+### Parallel runs (`max_parallel`, `max_gates`, `memory_reserve_mb`, `cpu_target`, ADR-0046)
+
+`orch run` runs its work as **jobs** in a pool of worker threads: a `ticket` job runs one ticket's processor, a `merge` job the merges into one target branch, a `summary` job the approval summary and a `pipeline` job one step of a repo's change pipeline. A job owns its ticket, target branch or pipeline, so no second job starts on them. Four profile keys limit the pool; a switch to another profile applies to starts from the next pass on, and nothing running is stopped.
+
+- **`max_parallel`** (default 1): jobs at once. With 1, or without the file, orch runs one job at a time in the serial order (the merge pass, the summary, the pipeline step, one ticket) and uses today's snapshot paths.
+- **`max_gates`** (default 1): gates at once, of every kind (attempt, rerun, merge, release, pipeline `command:` steps). A gate over the limit waits inside its job, which keeps its slot. `orch doctor --gate` is not counted.
+- **`memory_reserve_mb`** (default off; Linux): while another agent run or gate of orch runs, a start begins only if `MemAvailable` from `/proc/meminfo`, minus the unused part of the running starts' estimates and minus its own estimate, stays at or above the reserve, and swap use did not grow by more than 64 MB since the last check.
+- **`cpu_target`** (default off; POSIX): while another start runs, a start begins only if the busy cores (the larger of the 1-minute load average and the running starts' estimates) plus its own estimate stay within this percentage of `os.cpu_count()`.
+
+With neither `memory_reserve_mb` nor `cpu_target` only the count limits apply. With them, a start's **estimate** is the mean `peak_rss_mb` and cores (`cpu_s / duration_s`) of the last ten [journal lines](#journal-fields-peak_rss_mb-and-cpu_s) of the same work (the role kind, or the gate stage), repo and tool, times 1.25; a start without such lines waits until nothing else runs. A start with nothing else running always begins, even when it is larger than the machine. A check whose reading is missing (no `/proc`, no `os.getloadavg`) is skipped, and `orch doctor`'s `machine-settings` warns about it. Waiting starts are served first in, first out.
+
+A waiting start logs one line when it starts to wait and again only when its reason changes, for example `app-14: attempt gate waits: max_gates 1 reached` or `app-12: agent run waits: tool claude-opus at max_parallel 1`. The reasons: `max_gates <n> reached`, `tool <name> at max_parallel <n>`, `memory: need <n> MB, free <n> MB above reserve <n> MB`, `swap use growing`, `cpu: busy <x> of <n> cores, need <x>, target <n> %`, `no estimate yet, waits until nothing else runs` and `waiting for earlier start` (another start asked first). A ticket that cannot start because all job slots are taken is not logged.
+
+`orch status` prints a `Jobs` block after the schedule:
+
+```
+Jobs (max_parallel 2, max_gates 1):
+  4711-3 ticket app-12 since 09:12
+  4711-5 ticket app-9 since 09:20, merge, merging app-9
+Waiting:
+  app-14: attempt gate attempt: max_gates 1 reached (est. 1400 MB, 9.6 cores)
+```
+
+- **The header** shows the limits of the active profile.
+- **A `Jobs` line** is the job id (`<orch pid>-<n>`), the kind, the ticket, the time it started and, while a ticket job merges its approved ticket, `merge, merging <ticket>`. It is read from `runs` in `state.json`; a `running` marker left by an older orch shows as one job named `running`. Merge, summary and pipeline jobs do not write `runs` entries and are not listed.
+- **A `Waiting` line** is a start that waits in admission: its label (`<ticket>: <stage> gate` or `<ticket>: agent run`), its work (the gate stage or role kind), the reason and, when known, its estimate. It is read from `<data>/pool.json`, which `orch run` rewrites when the list changes.
+- **`Jobs: none`** means no recorded job runs (or `orch run` is not running).
+
+`orch status` only reads both files. The `now:` line of the schedule block and the `machine-settings` check also show the limits, for example `now: off (profile off: max_parallel 2; max_gates 1; memory_reserve_mb 512; cpu_target 90 %)`.
+
+A start on Windows or macOS has no memory reading, so only the count limits and (on macOS) the CPU check apply there.
+
+### Journal fields `peak_rss_mb` and `cpu_s`
+
+Every agent line and every gate line of the run journal (`runs.jsonl`) that orch ran gets two numbers it measures itself (ADR-0046):
+
+- **`peak_rss_mb`:** the largest sum of the resident set sizes of all processes in the run's process group, sampled every 2 s from `/proc/<pid>/stat` and `/proc/<pid>/statm`, in MB, rounded to a whole number. `null` where `/proc` is missing (Windows, macOS).
+- **`cpu_s`:** user plus system CPU time of the group's leader and its waited-for descendants, from `os.wait4`, in seconds with one decimal. `null` on Windows and for a run killed before it was reaped.
+
+A reused gate line has neither field (absent, not `null`). A line without them, for example from an older orch, counts as `null`; readers that do not know the fields ignore them. A process that leaves the group (`setsid`, a daemon) is not counted. The fields feed the admission estimates above; `orch metrics` does not show them yet.
+
 ### Migration
 
-Nothing to migrate: no `orch.toml` key, state field, result-file field, event or kind is added. A machine opts in by creating the file. A repo that wants fewer gate workers in a window changes its gate commands to read `ORCH_GATE_WORKERS`, as above. Not BREAKING for `orch.toml` or result files.
+Nothing to migrate: no `orch.toml` key, state field, result-file field, event or kind is added by ADR-0045. A machine opts in by creating the file. ADR-0046 adds the profile keys `max_parallel`, `max_gates`, `memory_reserve_mb` and `cpu_target`, the state field `runs` and the file `<data>/pool.json`; without them orch runs one job at a time as before. A repo that wants fewer gate workers in a window changes its gate commands to read `ORCH_GATE_WORKERS`, as above. Not BREAKING for `orch.toml` or result files.
 
 ## Secret keys (ADR-0035)
 
@@ -975,12 +1024,13 @@ Plugins do not get references: a plugin reads only literal values and never reso
 
 ## Tool keys `agent`, `provider`, `family` and `model` (`[tools.<name>]`)
 
-Besides `cmd`, `add_dir_flag` and `coauthor`, a tool takes four optional keys (ADR-0015, ADR-0016):
+Besides `cmd`, `add_dir_flag` and `coauthor`, a tool takes four optional keys (ADR-0015, ADR-0016), and the limit `max_parallel` (ADR-0046):
 
 - `agent`: a registered strategy name. Default: `claude-code` when the base name of `cmd[0]` is `claude` or `claude.exe`, else `generic`. The strategy builds the command line (session flags), fixes the environment and classifies runs without a readable result. Set `agent = "generic"` to opt a `claude` tool out of the `claude-code` behaviour.
 - `provider`: the name under which tools share a pause. When one tool hits a quota or network failure, all tools of the same provider pause together. Default: `anthropic` for `claude-code`, else the tool's name.
 - `family`: the model family, for example `claude`, `gpt` or `qwen`. Default: the strategy's `default_family` (`claude-code` → `claude`, `codex` → `gpt`), else unset.
 - `model`: the model name, for example `opus`. No default.
+- `max_parallel`: agent runs of this tool at once in `orch run` (ADR-0046), an integer ≥ 1 (not a boolean); default: no limit. An agent run over the limit waits inside its job (`<ticket>: agent run waits: tool <name> at max_parallel <n>`). Set it where the tool's account limits concurrent runs; the account is shared by every machine of the workspace, so the key lives in `orch.toml`, not in a [machine profile](#parallel-runs-max_parallel-max_gates-memory_reserve_mb-cpu_target-adr-0046). Any other value stops `orch run` with `orch.toml: tools.<name>.max_parallel must be an integer of at least 1, got <value>` (exit 2); a reload with a bad value logs the error and keeps the old config.
 
 `family` and `model` are informational, with one exception: a review role with `cross_family = true` uses the family to prefer a reviewer of another family (see [Cross-family reviews](#cross-family-reviews-cross_family-adr-0027)). Otherwise no dispatch decision depends on them (tool choice, pauses, retries and merges ignore them). Both also appear in the role catalog `$ROLES`. They appear in the start line `starting <tool> [<family>/<model>] (session <uuid>)` and in the `Tools:` block of `orch status`, one line per tool with the columns name, agent, provider, family, model (`-` when unset) and `paused` while its provider is paused:
 
@@ -997,6 +1047,7 @@ agent = "claude-code"     # the default for a claude program
 provider = "anthropic"    # the default for claude-code
 family = "claude"         # the default for claude-code; informational
 model = "sonnet"          # informational
+# max_parallel = 2        # agent runs of this tool at once; default: no limit
 ```
 
 ### The `codex` strategy and its trust model (ADR-0016)

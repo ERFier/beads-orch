@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import copy
 import json
 import os
@@ -33,6 +34,7 @@ _DICT_SECTIONS = (
     "pipeline",
     "pipeline_requests",
     "approvals",
+    "runs",
 )
 
 OID_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
@@ -95,6 +97,34 @@ def _section(d, name: str) -> dict:
     """The dict section `name` of `d`, or {} when it is missing or not a dict."""
     sec = d.get(name) if isinstance(d, dict) else None
     return sec if isinstance(sec, dict) else {}
+
+
+current_job: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "current_job", default=None
+)
+
+
+def add_run(s, job_id: str, entry: dict) -> None:
+    """Record a running job in s["runs"] (written by the next save_state)."""
+    if not isinstance(s.get("runs"), dict):
+        s["runs"] = {}
+    s["runs"][job_id] = entry
+
+
+def remove_run(s, job_id: str) -> None:
+    """Drop a job from s["runs"]; a missing entry is fine."""
+    if isinstance(s.get("runs"), dict):
+        s["runs"].pop(job_id, None)
+
+
+def runs(s) -> dict[str, dict]:
+    """The well-formed entries of s["runs"]: dicts whose tid and db are a str or None."""
+    return {
+        k: e
+        for k, e in _section(s, "runs").items()
+        if isinstance(e, dict)
+        and all(e.get(f) is None or isinstance(e.get(f), str) for f in ("tid", "db"))
+    }
 
 
 def valid_approval(e: object) -> bool:
@@ -301,6 +331,8 @@ def save_state(s):
         # Per-entry merge for dict sections.
         for section in _DICT_SECTIONS:
             base_sec = _section(base, section)
+            if isinstance(s, dict) and section not in s:
+                s[section] = {}  # adopted disk entries need a real section to land in
             s_sec = _section(s, section)
             disk_sec = _section(disk, section)
             if not isinstance(merged.get(section), dict):

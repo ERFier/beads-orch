@@ -336,7 +336,7 @@ def jr(cfg, monkeypatch, tmp_path):
             clock = types.SimpleNamespace(monotonic=lambda: self.ticks.pop(0))
             monkeypatch.setattr(gitops, "time", clock)  # only gitops sees the fake clock
 
-            def once(db, path, setup, command, timeout, *, env=None, check=""):
+            def once(db, path, setup, command, timeout, *, env=None, check="", **kw):
                 self.commands.append(command)
                 reply = self.replies.pop(0)
                 return reply if len(reply) == 4 else (*reply, False)
@@ -477,3 +477,305 @@ def test_probe_gate_returns_no_output(monkeypatch, tmp_path):
 def test_probe_gate_timeout(monkeypatch, tmp_path):
     _gate_env(monkeypatch, "")
     assert gitops.probe_gate("r", str(tmp_path), "sleep 5", 1) == (None, False)
+
+
+# --- pool admission of gates (ADR-0046 D3, REQ-265) ---
+
+
+def _gate_script(tmp_path, name):
+    events = tmp_path / "events"
+    return (
+        f'echo "start {name}" >> {events}; '
+        f"while [ ! -e {tmp_path}/go-{name} ]; do sleep 0.05; done; "
+        f'echo "end {name}" >> {events}'
+    )
+
+
+def test_req265_gate_outside_orch_run_starts_without_waiting(monkeypatch, tmp_path):
+    from beads_orch import pool
+
+    _gate_env(monkeypatch, "")
+    pool.uninstall()
+    (tmp_path / "go-a").write_text("")
+    rc, *_ = gitops._gate_once(
+        "r", str(tmp_path), "", _gate_script(tmp_path, "a"), 60, stage="attempt", ticket="r-1"
+    )
+    assert rc == 0
+    assert (tmp_path / "events").read_text().split("\n")[:-1] == ["start a", "end a"]
+
+
+def test_req265_second_gate_waits_for_the_first(monkeypatch, tmp_path):
+    import threading
+    import time
+
+    from beads_orch import pool, schedule
+
+    _gate_env(monkeypatch, "")
+    monkeypatch.setattr(pool.journal, "path", lambda: tmp_path / "journal.jsonl")
+    monkeypatch.setattr(pool.util, "log", lambda *a, **k: None)
+    adm = pool.Admission(limits=lambda: schedule.Active(max_parallel=2, max_gates=1))
+    pool.install(adm)
+    events = tmp_path / "events"
+
+    def gate(name, stage):
+        gitops._gate_once(
+            "r", str(tmp_path), "", _gate_script(tmp_path, name), 60, stage=stage, ticket=name
+        )
+
+    threads = [
+        threading.Thread(target=gate, args=("a", "attempt")),
+        threading.Thread(target=gate, args=("b", "merge")),
+    ]
+    try:
+        threads[0].start()
+        deadline = time.monotonic() + 30
+        while not events.exists():
+            assert time.monotonic() < deadline
+            time.sleep(0.02)
+        threads[1].start()
+        with adm.condition:
+            while not adm._waiting:
+                adm.condition.wait(0.05)
+        assert events.read_text().split("\n")[:-1] == ["start a"]
+        (tmp_path / "go-a").write_text("")
+        (tmp_path / "go-b").write_text("")
+        for t in threads:
+            t.join(30)
+        assert events.read_text().split("\n")[:-1] == ["start a", "end a", "start b", "end b"]
+    finally:
+        (tmp_path / "go-a").write_text("")
+        (tmp_path / "go-b").write_text("")
+        pool.uninstall()
+        for t in threads:
+            if t.is_alive():
+                t.join(30)
+
+
+def test_req267_waiting_gate_duration_excludes_the_wait(monkeypatch, tmp_path):
+    import threading
+    import time
+
+    from beads_orch import pool, schedule
+
+    _gate_env(monkeypatch, "")
+    monkeypatch.setattr(pool.journal, "path", lambda: tmp_path / "journal.jsonl")
+    monkeypatch.setattr(pool.util, "log", lambda *a, **k: None)
+    adm = pool.Admission(limits=lambda: schedule.Active(max_parallel=2, max_gates=1))
+    pool.install(adm)
+    events = tmp_path / "events"
+    runs = []
+
+    def gate(name):
+        gitops._execute_gate("r", _gate_script(tmp_path, name), str(tmp_path), runs.append)
+
+    threads = [threading.Thread(target=gate, args=(n,)) for n in "ab"]
+    try:
+        threads[0].start()
+        deadline = time.monotonic() + 30
+        while not events.exists():
+            assert time.monotonic() < deadline
+            time.sleep(0.02)
+        threads[1].start()
+        with adm.condition:
+            while not adm._waiting:
+                adm.condition.wait(0.05)
+        released = journal.now()  # before the first gate ends, so before the second starts
+        (tmp_path / "go-a").write_text("")
+        (tmp_path / "go-b").write_text("")
+        for t in threads:
+            t.join(30)
+    finally:
+        (tmp_path / "go-a").write_text("")
+        (tmp_path / "go-b").write_text("")
+        pool.uninstall()
+        for t in threads:
+            if t.is_alive():
+                t.join(30)
+    second = [r for r in runs if "go-b" in r.command]
+    assert len(second) == 1
+    assert second[0].start >= released
+
+
+# --- pool admission edge cases (ADR-0046 D3, D6; REQ-265, REQ-267) ---
+
+
+def _install_pool(monkeypatch, tmp_path, max_gates=1):
+    from beads_orch import pool, schedule
+
+    _gate_env(monkeypatch, "")
+    monkeypatch.setattr(pool.journal, "path", lambda: tmp_path / "journal.jsonl")
+    monkeypatch.setattr(pool.util, "log", lambda *a, **k: None)
+    adm = pool.Admission(limits=lambda: schedule.Active(max_parallel=4, max_gates=max_gates))
+    pool.install(adm)
+    return adm
+
+
+def _in_thread(fn, *args):
+    import threading
+
+    box = {}
+
+    def run():
+        try:
+            box["value"] = fn(*args)
+        except BaseException as e:  # noqa: BLE001 - re-checked by the test
+            box["error"] = e
+
+    t = threading.Thread(target=run)
+    t.start()
+    return t, box
+
+
+def _wait_events(tmp_path, count):
+    import time
+
+    events = tmp_path / "events"
+    deadline = time.monotonic() + 30
+    while not events.exists() or len(events.read_text().split("\n")[:-1]) < count:
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+
+
+def _wait_queued(adm):
+    with adm.condition:
+        while not adm._waiting:
+            adm.condition.wait(0.05)
+
+
+def _release(tmp_path, *names):
+    for n in names:
+        (tmp_path / f"go-{n}").write_text("")
+
+
+def _hold_first_gate(adm, tmp_path):
+    """Start gate `a` (attempt) and wait until it runs and holds the only gate slot."""
+    t, box = _in_thread(
+        lambda: gitops._gate_once(
+            "r", str(tmp_path), "", _gate_script(tmp_path, "a"), 60, stage="attempt", ticket="a"
+        )
+    )
+    _wait_events(tmp_path, 1)
+    return t
+
+
+def _events(tmp_path):
+    return (tmp_path / "events").read_text().split("\n")[:-1]
+
+
+def test_req265_probe_gate_never_waits_at_max_gates(monkeypatch, tmp_path):
+    from beads_orch import pool
+
+    adm = _install_pool(monkeypatch, tmp_path)
+    first = _hold_first_gate(adm, tmp_path)
+    try:
+        rc, setup_failed = gitops.probe_gate("r", str(tmp_path), "echo probe >> events", 60)
+        assert (rc, setup_failed) == (0, False)
+        assert _events(tmp_path) == ["start a", "probe"]
+        assert not adm._waiting
+    finally:
+        _release(tmp_path, "a")
+        first.join(30)
+        pool.uninstall()
+
+
+def _second_gate(kind, tmp_path):
+    script = _gate_script(tmp_path, "b")
+    if kind == "pipeline":
+        return lambda: gitops.run_command("r", tmp_path, script, 60, ticket="b")
+    return lambda: gitops._gate_once("r", str(tmp_path), "", script, 60, stage=kind, ticket="b")
+
+
+@pytest.mark.parametrize("kind", ["attempt", "rerun", "merge", "release", "pipeline"])
+def test_req265_every_gate_kind_counts_against_max_gates(monkeypatch, tmp_path, kind):
+    from beads_orch import pool
+
+    adm = _install_pool(monkeypatch, tmp_path)
+    first = _hold_first_gate(adm, tmp_path)
+    second, _ = _in_thread(_second_gate(kind, tmp_path))
+    try:
+        _wait_queued(adm)
+        assert _events(tmp_path) == ["start a"]
+        _release(tmp_path, "a", "b")
+        first.join(30)
+        second.join(30)
+        assert _events(tmp_path) == ["start a", "end a", "start b", "end b"]
+    finally:
+        _release(tmp_path, "a", "b")
+        pool.uninstall()
+        first.join(30)
+        second.join(30)
+
+
+def _assert_next_gate_runs(adm, tmp_path):
+    assert not adm._running and not adm._waiting
+    _release(tmp_path, "n")
+    t, box = _in_thread(
+        lambda: gitops._gate_once(
+            "r", str(tmp_path), "", _gate_script(tmp_path, "n"), 60, stage="merge", ticket="n"
+        )
+    )
+    t.join(30)
+    assert not t.is_alive()
+    assert box["value"][0] == 0
+    assert _events(tmp_path) == ["start n", "end n"]
+
+
+def test_req265_timed_out_gate_releases_its_admission(monkeypatch, tmp_path):
+    from beads_orch import pool
+
+    adm = _install_pool(monkeypatch, tmp_path)
+    try:
+        rc, *_ = gitops._gate_once(
+            "r", str(tmp_path), "", "sleep 60", 1, stage="attempt", ticket="slow"
+        )
+        assert rc is None
+        _assert_next_gate_runs(adm, tmp_path)
+    finally:
+        pool.uninstall()
+
+
+def test_req265_raising_gate_releases_its_admission(monkeypatch, tmp_path):
+    from beads_orch import pool
+
+    adm = _install_pool(monkeypatch, tmp_path)
+    real = gitops.sh
+
+    def boom(*a, **k):
+        monkeypatch.setattr(gitops, "sh", real)
+        raise OSError("no shell")
+
+    monkeypatch.setattr(gitops, "sh", boom)
+    try:
+        with pytest.raises(OSError, match="no shell"):
+            gitops._gate_once("r", str(tmp_path), "", "true", 60, stage="attempt", ticket="x")
+        _assert_next_gate_runs(adm, tmp_path)
+    finally:
+        pool.uninstall()
+
+
+def test_req265_recorded_command_and_fingerprint_do_not_depend_on_admission(monkeypatch, tmp_path):
+    from beads_orch import pool
+
+    real = gitops.sh
+
+    def run_once(with_pool):
+        seen, runs = [], []
+
+        def spy(argv, **kw):
+            seen.append(argv)
+            return real(argv, **kw)
+
+        monkeypatch.setattr(gitops, "sh", spy)
+        if with_pool:
+            _install_pool(monkeypatch, tmp_path)
+        else:
+            _gate_env(monkeypatch, "")
+            pool.uninstall()
+        try:
+            ok, *_ = gitops._execute_gate("r", "echo hi", str(tmp_path), runs.append)
+        finally:
+            pool.uninstall()
+        assert ok
+        return seen, [r.command for r in runs], gitops.gate_fingerprint("", "echo hi")
+
+    assert run_once(False) == run_once(True)

@@ -1,0 +1,534 @@
+"""Resource estimates and journal caching (REQ-266)."""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+
+import pytest
+
+from beads_orch import journal, pool
+
+
+def _gate(**overrides):
+    return {
+        "type": "gate",
+        "repo": "app",
+        "stage": "merge",
+        "peak_rss_mb": 1000,
+        "cpu_s": 4,
+        "duration_s": 2,
+        **overrides,
+    }
+
+
+def _write(tmp_path, lines):
+    path = tmp_path / "runs.jsonl"
+    path.write_text(
+        "".join(json.dumps({"v": 1, **line}) + "\n" for line in lines), encoding="utf-8"
+    )
+    return path
+
+
+@pytest.mark.parametrize("agent", [False, True], ids=["gate", "agent"])
+def test_req266_estimate_from_history(tmp_path, agent):
+    key = {"type": "agent", "kind": "implement", "tool": "codex"} if agent else {}
+    lines = [
+        _gate(peak_rss_mb=1000, cpu_s=2, duration_s=2, **key),
+        _gate(peak_rss_mb=1200, cpu_s=8, duration_s=4, **key),
+        _gate(peak_rss_mb=1400, cpu_s=24, duration_s=8, **key),
+    ]
+    path = _write(tmp_path, lines)
+    work, tool = ("implement", "codex") if agent else ("merge", "")
+    assert pool.estimate(journal.read(path), work, "app", tool) == (1500, 2.5)
+
+
+def test_req266_window_of_ten(tmp_path):
+    lines = [_gate(peak_rss_mb=n * 100, cpu_s=n * 2) for n in range(1, 13)]
+    path = _write(tmp_path, lines)
+    assert pool.estimate(journal.read(path), "merge", "app", "") == (937.5, 9.375)
+
+
+def test_req266_other_keys_ignored(tmp_path):
+    valid = _gate(type="agent", kind="implement", tool="codex")
+    bad = {**valid, "peak_rss_mb": 9000, "cpu_s": 100}
+    invalid = [
+        {**bad, "repo": "other"},
+        {**bad, "tool": "claude"},
+        {**bad, "kind": "review"},
+        _gate(stage="attempt", peak_rss_mb=9000, cpu_s=100),
+        _gate(stage="implement", peak_rss_mb=9000, cpu_s=100),
+        {**bad, "type": "pipeline"},
+        {k: v for k, v in valid.items() if k not in ("peak_rss_mb", "cpu_s")},
+    ]
+    for field in ("peak_rss_mb", "cpu_s", "duration_s"):
+        invalid.extend({**bad, field: value} for value in (None, True, "1000"))
+    invalid.append({**bad, "duration_s": 0})
+    path = _write(tmp_path, [valid, _gate(), *invalid])
+    lines = journal.read(path)
+    assert pool.estimate(lines, "implement", "app", "codex") == (1250, 2.5)
+    assert pool.estimate(lines, "merge", "app", "") == (1250, 2.5)
+    assert pool.estimate(lines, "merge", "app", "codex") == (None, None)
+
+
+def test_req266_no_history(tmp_path):
+    path = _write(
+        tmp_path, [{"type": "agent", "repo": "app", "kind": "implement", "tool": "codex"}]
+    )
+    assert pool.estimate(journal.read(path), "implement", "app", "codex") == (None, None)
+
+
+@pytest.mark.parametrize("change", ["size", "mtime"])
+def test_req266_cache_reads_once(tmp_path, monkeypatch, change):
+    path = _write(tmp_path, [_gate()])
+    read = journal.read
+    reads = []
+
+    def counted_read(path):
+        reads.append(path)
+        return read(path)
+
+    monkeypatch.setattr(journal, "read", counted_read)
+    cache = pool.Estimates(path)
+    assert cache.estimate("merge", "app", "") == (1250, 2.5)
+    assert cache.estimate("implement", "app", "codex") == (None, None)
+    assert reads == [path]
+
+    before = path.stat()
+    if change == "size":
+        _write(tmp_path, [_gate(), _gate(peak_rss_mb=1400)])
+        os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+        expected = (1500, 2.5)
+    else:
+        _write(tmp_path, [_gate(peak_rss_mb=1400)])
+        assert path.stat().st_size == before.st_size
+        os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns + 1_000_000_000))
+        expected = (1750, 2.5)
+    assert cache.estimate("merge", "app", "") == expected
+    assert cache.estimate("merge", "app", "") == expected
+    assert reads == [path, path]
+
+
+# Admission tests synchronize on the condition and events, never elapsed time.
+class _Harness:
+    def __init__(self, monkeypatch, tmp_path, **limits):
+        import threading
+
+        from beads_orch import schedule
+
+        self.threading = threading
+        self.limits = schedule.Active(max_parallel=2, **limits)
+        self.reading = pool.Readings(1800, 0, 0, 12)
+        self.samples = {}
+        self.calls = 0
+        self.now = 0
+        self.logs = []
+        self.threads = []
+        self.errors = []
+        self.path = tmp_path / "pool.json"
+        self.adm = pool.Admission(
+            readings=self.read,
+            limits=lambda: self.limits,
+            clock=lambda: self.now,
+            waiting_path=self.path,
+            rss=lambda tid: self.samples.get(tid),
+        )
+        monkeypatch.setattr(pool.util, "log", self.logs.append)
+
+    def read(self):
+        self.calls += 1
+        self.adm.condition.notify_all()
+        return self.reading
+
+    def start(self, need, label="B: attempt gate", **kw):
+        entered, release = self.threading.Event(), self.threading.Event()
+
+        def run():
+            try:
+                with self.adm.admit(need, label, **kw):
+                    entered.set()
+                    release.wait()
+            except Exception as e:  # noqa: BLE001 - report worker failures to the test
+                self.errors.append(e)
+
+        t = self.threading.Thread(target=run)
+        self.threads.append((t, release))
+        t.start()
+        return entered, release
+
+    def waiting(self, count=1):
+        with self.adm.condition:
+            assert self.adm.condition.wait_for(
+                lambda: len(pool.read_waiting(self.path)) == count, timeout=5
+            )
+
+    def recheck(self, **reading):
+        from dataclasses import replace
+
+        with self.adm.condition:
+            self.reading = replace(self.reading, **reading)
+            self.now += pool.SAMPLE_INTERVAL_S
+            before = self.calls
+            self.adm.condition.notify_all()
+            assert self.adm.condition.wait_for(lambda: self.calls > before, timeout=5)
+
+    def close(self):
+        # Unblock every waiter even when an assertion failed.
+        from beads_orch import schedule
+
+        with self.adm.condition:
+            self.limits = schedule.Active(max_parallel=2, max_gates=100)
+            for start in self.adm._waiting:
+                start.tool_limit = None
+            self.adm.condition.notify_all()
+        for _, release in self.threads:
+            release.set()
+        for t, _ in self.threads:
+            t.join(timeout=5)
+            assert not t.is_alive()
+        assert not self.errors
+
+
+@pytest.fixture
+def harness(monkeypatch, tmp_path):
+    made = []
+
+    def create(**limits):
+        h = _Harness(monkeypatch, tmp_path, **limits)
+        made.append(h)
+        return h
+
+    yield create
+    for h in made:
+        h.close()
+
+
+def _need(mem=1500, cores=3, gate=True, tool=""):
+    return pool.Need("attempt" if gate else "implement", "app", tool, gate, mem, cores)
+
+
+def test_req267_memory_would_not_fit(harness):
+    h = harness(memory_reserve_mb=512)
+    with h.adm.admit(_need(mem=1000, gate=False), "A: agent run"):
+        entered, _ = h.start(_need())
+        h.waiting()
+        assert not entered.is_set()
+        assert "free 800 MB" in h.logs[0]  # full running estimate reserved without RSS
+        h.samples[h.threading.get_ident()] = 1000
+        h.recheck(mem_available_mb=2200)
+        assert entered.wait(5)
+
+
+@pytest.mark.parametrize("unknown", [False, True])
+def test_req267_nothing_else_runs(harness, unknown):
+    h = harness(memory_reserve_mb=512, cpu_target=90)
+    h.reading = pool.Readings(0, 1000, 100, 1)
+    with h.adm.admit(_need(mem=None if unknown else 9000), "A: merge gate"):
+        assert len(h.adm._running) == 1
+    assert h.adm._running == []
+    assert h.logs == []
+
+
+def test_req267_unknown_need_waits(harness):
+    h = harness(memory_reserve_mb=512)
+    with h.adm.admit(_need(mem=0, gate=False), "A: agent run"):
+        entered, _ = h.start(_need(mem=None, cores=None))
+        h.waiting()
+        assert not entered.is_set()
+        assert h.logs == ["B: attempt gate waits: no estimate yet, waits until nothing else runs"]
+    assert entered.wait(5)
+
+
+def test_req267_platform_without_readings(harness):
+    h = harness(memory_reserve_mb=512, cpu_target=90)
+    h.reading = pool.Readings(None, None, None, 1)
+    with h.adm.admit(_need(gate=False), "A: agent run"):
+        with h.adm.admit(_need(), "B: attempt gate"):
+            assert len(h.adm._running) == 2
+    assert h.logs == []
+
+
+@pytest.mark.parametrize("load, running", [(10.5, 1), (0, 10.5)])
+def test_req267_cpu_check(harness, load, running):
+    h = harness(cpu_target=90)
+    h.reading = pool.Readings(None, None, load, 12)
+    with h.adm.admit(_need(cores=running, gate=False), "A: agent run"):
+        entered, _ = h.start(_need())
+        h.waiting()
+        assert not entered.is_set()
+        assert h.logs == [
+            "B: attempt gate waits: cpu: busy 10.5 of 12 cores, need 3.0, target 90 %"
+        ]
+    assert entered.wait(5)
+
+
+def test_req267_swap_growth(harness):
+    h = harness(memory_reserve_mb=512)
+    with h.adm.admit(_need(mem=0, gate=False), "A: agent run"):
+        h.reading = pool.Readings(10000, 65, 0, 12)
+        entered, _ = h.start(_need())
+        h.waiting()
+        assert not entered.is_set()
+        assert h.logs == ["B: attempt gate waits: swap use growing"]
+        h.recheck(swap_used_mb=129)  # growth of exactly 64 MB is allowed
+        assert entered.wait(5)
+
+
+def test_req265_second_gate_waits(harness):
+    h = harness(max_gates=1)
+    with h.adm.admit(_need(), "A: merge gate"):
+        entered, _ = h.start(_need())
+        h.waiting()
+        assert not entered.is_set()
+        assert h.logs == ["B: attempt gate waits: max_gates 1 reached"]
+    assert entered.wait(5)
+
+
+def test_req265_tool_limit(harness):
+    h = harness()
+    need = _need(gate=False, tool="claude-opus")
+    with h.adm.admit(need, "A: agent run", tool_limit=1):
+        entered, _ = h.start(need, "B: agent run", tool_limit=1)
+        h.waiting()
+        assert not entered.is_set()
+        assert h.logs == ["B: agent run waits: tool claude-opus at max_parallel 1"]
+    assert entered.wait(5)
+
+
+def test_req268_gate_waits_for_memory(harness):
+    h = harness(memory_reserve_mb=512, cpu_target=90)
+    with h.adm.admit(_need(mem=0, gate=False), "A: agent run"):
+        entered, _ = h.start(_need())
+        h.waiting()
+        before = h.path.stat().st_mtime_ns
+        for _ in range(3):
+            h.recheck()
+        assert h.logs == [
+            "B: attempt gate waits: memory: need 1500 MB, free 1800 MB above reserve 512 MB"
+        ]
+        assert not entered.is_set()
+        assert h.path.stat().st_mtime_ns == before
+        assert pool.read_waiting(h.path) == [
+            dict(
+                label="B: attempt gate",
+                work="attempt",
+                reason=h.logs[0].split(" waits: ")[1],
+                mem_mb=1500,
+                cores=3,
+            )
+        ]
+        h.recheck(mem_available_mb=10000, load1=11)
+        assert len(h.logs) == 2 and "cpu:" in h.logs[1]
+        h.recheck(load1=0)
+        assert entered.wait(5)
+        with h.adm.condition:
+            assert pool.read_waiting(h.path) == []
+
+
+def test_req268_fifo(harness):
+    h = harness(max_gates=1)
+    with h.adm.admit(_need(), "A: merge gate"):
+        first, release = h.start(_need(), "B: attempt gate")
+        h.waiting()
+        second, _ = h.start(_need(), "C: merge gate")
+        h.waiting(2)
+    assert first.wait(5)
+    assert not second.is_set()
+    release.set()
+    assert second.wait(5)
+
+
+def test_req267_admission_off_by_default(harness):
+    h = harness()
+    pool.uninstall()
+    with pool.admit(_need(mem=None), "A", tool_limit=0):
+        assert h.adm._running == []
+    pool.install(h.adm)
+    try:
+        with pool.admit(_need(), "B"):
+            assert len(h.adm._running) == 1
+    finally:
+        pool.uninstall()
+
+
+def test_req267_checks_disabled(harness):
+    h = harness(max_gates=2)
+    with h.adm.admit(_need(), "A"):
+        with h.adm.admit(_need(mem=None, cores=None), "B"):
+            assert len(h.adm._running) == 2
+
+
+def test_req263_job_slots(harness):
+    from beads_orch import schedule
+
+    h = harness()
+    assert h.adm.slots_free(1)
+    assert not h.adm.slots_free(2)
+    h.limits = schedule.Active(max_parallel=1)
+    assert not h.adm.slots_free(1)
+
+
+@pytest.mark.parametrize("text", [None, "garbage", "{}", '[{}, 1, "bad"]', "["])
+def test_req268_read_waiting(tmp_path, text):
+    path = tmp_path / "pool.json"
+    if text is not None:
+        path.write_text(text)
+    assert pool.read_waiting(path) == ([{}] if text == '[{}, 1, "bad"]' else [])
+
+
+@pytest.mark.parametrize(
+    "meminfo",
+    [
+        None,
+        "bad",
+        "MemAvailable: invalid kB\nSwapTotal: 2 kB",
+        "MemAvailable: 1843200 kB\nSwapTotal: 2048 kB\nSwapFree: 1024 kB",
+    ],
+)
+def test_req267_read_readings(tmp_path, monkeypatch, meminfo):
+    if meminfo is not None:
+        (tmp_path / "meminfo").write_text(meminfo)
+    monkeypatch.setattr(os, "getloadavg", lambda: (2.5, 0, 0), raising=False)
+    monkeypatch.setattr(os, "cpu_count", lambda: 12)
+    r = pool.read_readings(tmp_path)
+    valid = meminfo is not None and "1843200" in meminfo
+    assert r == pool.Readings(1800 if valid else None, 1 if valid else None, 2.5, 12)
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_req267_load_unavailable(tmp_path, monkeypatch, missing):
+    if missing:
+        monkeypatch.delattr(os, "getloadavg", raising=False)
+    else:
+
+        def unavailable():
+            raise OSError("unsupported")
+
+        monkeypatch.setattr(os, "getloadavg", unavailable, raising=False)
+    monkeypatch.setattr(os, "cpu_count", lambda: None)
+    assert pool.read_readings(tmp_path) == pool.Readings(None, None, None, 1)
+
+
+def _hold_job(started, release):
+    def fn(job):
+        started.set()
+        assert release.wait(60)
+        return job.id
+
+    return fn
+
+
+def test_req263_start_refuses_owned_key_and_full_pool():
+    import threading
+
+    p = pool.Pool(max_parallel=lambda: 2)
+    started, release = threading.Event(), threading.Event()
+    a = p.start("ticket", {pool.ticket_key("d", "1")}, _hold_job(started, release), job_id="a")
+    assert a is not None and started.wait(60)
+    fn = _hold_job(threading.Event(), release)
+    # an owned key is refused although a slot is free
+    assert (
+        p.start("merge", {pool.target_key("d", "main"), pool.ticket_key("d", "1")}, fn, job_id="x")
+        is None
+    )
+    assert pool.target_key("d", "main") not in p.owned
+    b = p.start("ticket", {pool.ticket_key("d", "2")}, fn, job_id="b")
+    assert b is not None
+    # no slot is free: a free key is refused
+    assert p.free_slots() == 0
+    assert p.start("ticket", {pool.ticket_key("d", "3")}, fn, job_id="c") is None
+    release.set()
+    got = []
+    while len(got) < 2:
+        got += p.wait(60)
+    assert {j.id for j in got} == {"a", "b"}
+    assert p.owned == set()
+
+
+def test_req264_pipeline_key_blocks_same_repo_only():
+    import threading
+
+    p = pool.Pool(max_parallel=lambda: 3)
+    release = threading.Event()
+    started = threading.Event()
+    assert p.start("pipeline", {pool.pipeline_key("a")}, _hold_job(started, release), job_id="1")
+    assert started.wait(60)
+    fn = _hold_job(threading.Event(), release)
+    assert p.start("pipeline", {pool.pipeline_key("a")}, fn, job_id="2") is None
+    assert p.start("pipeline", {pool.pipeline_key("b")}, fn, job_id="3") is not None
+    release.set()
+    got = []
+    while len(got) < 2:
+        got += p.wait(60)
+    assert p.owned == set()
+
+
+def test_req263_keys_are_freed_after_an_exception_in_fn():
+    p = pool.Pool(max_parallel=lambda: 1)
+    key = {pool.ticket_key("d", "1")}
+
+    def boom(job):
+        raise ValueError("boom")
+
+    job = p.start("ticket", key, boom, job_id="1")
+    assert job is not None
+    (ended,) = p.wait(60)
+    assert isinstance(ended.error, ValueError) and p.failed == [ended]
+    assert not ended.thread.is_alive()
+    assert p.owned == set() and p.free_slots() == 1
+    again = p.start("ticket", key, lambda j: "ok", job_id="2")
+    assert again is not None
+    assert p.wait(60)[0].result == "ok"
+
+
+def test_req264_merge_job_owns_its_tickets_and_target():
+    import threading
+
+    p = pool.Pool(max_parallel=lambda: 3)
+    started, release = threading.Event(), threading.Event()
+    keys = {pool.target_key("d", "main"), pool.ticket_key("d", "1")}
+    assert p.start("merge", keys, _hold_job(started, release), job_id="m")
+    assert started.wait(60)
+    fn = _hold_job(threading.Event(), release)
+    # the merged ticket is not offered as a ticket job, the target takes no second merge
+    assert p.start("ticket", {pool.ticket_key("d", "1")}, fn, job_id="t") is None
+    other = {pool.target_key("d", "main"), pool.ticket_key("d", "2")}
+    assert p.start("merge", other, fn, job_id="m2") is None
+    assert pool.ticket_key("d", "2") not in p.owned
+    # another target with another ticket is free
+    free = {pool.target_key("d", "dev"), pool.ticket_key("d", "3")}
+    assert p.start("merge", free, fn, job_id="m3") is not None
+    release.set()
+    got = []
+    while len(got) < 2:
+        got += p.wait(60)
+    assert p.owned == set()
+
+
+def test_req272_waiting_start_is_cancelled_even_if_another_start_rewrites_its_reason(harness):
+    h = harness()
+    stop = []
+    h.adm.stopping = lambda: bool(stop)
+    need = _need(gate=False, tool="claude-opus")
+    body, outcome = [], []
+
+    def run_b():
+        try:
+            with h.adm.admit(need, "B: agent run", tool_limit=1):
+                body.append("B")
+        except pool.StartCancelled:
+            outcome.append("cancelled")
+
+    with h.adm.admit(need, "A: agent run", tool_limit=1):
+        t = h.threading.Thread(target=run_b)
+        t.start()
+        h.waiting()
+        with h.adm.condition:
+            stop.append(True)
+    # A released its slot; C (A's gate) recomputes the queue, possibly before B resumes
+    with contextlib.suppress(pool.StartCancelled), h.adm.admit(_need(), "A: attempt gate"):
+        pass
+    t.join(timeout=5)
+    assert not t.is_alive()
+    assert outcome == ["cancelled"] and body == []

@@ -11,6 +11,7 @@ import json
 import os
 import subprocess
 import sys
+from contextlib import nullcontext
 
 import pytest
 
@@ -307,7 +308,7 @@ def test_req237_e_check_failure_counts_exactly_one_attempt(repo, cfg, monkeypatc
     monkeypatch.setattr(kinds, "ticket_base", lambda *a: "main")
     monkeypatch.setattr(kinds, "resolution_of", lambda *a: None)
     monkeypatch.setattr(kinds, "sync_with_base", lambda *a, **k: True)
-    monkeypatch.setattr(kinds, "reference_dirs", lambda *a: [])
+    monkeypatch.setattr(kinds, "reference_lease", lambda *a, **k: nullcontext(("/snap", [])))
     monkeypatch.setattr(kinds, "render", lambda *a, **k: "p")
     monkeypatch.setattr(kinds, "ticket_context", lambda *a: "")
     monkeypatch.setattr(

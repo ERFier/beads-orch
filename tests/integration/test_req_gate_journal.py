@@ -22,6 +22,7 @@ GATE_KEYS = {
     "flaky",
     "scope",
 }
+RUN_KEYS = GATE_KEYS | {"peak_rss_mb", "cpu_s"}
 
 
 def _issue(cmd="CMD"):
@@ -115,7 +116,7 @@ def test_req111_c_gate_line_keys_are_the_gate_set(jr, cfg):  # noqa: F811
     lines = [json.loads(x) for x in raw.splitlines()]
     assert len(lines) == 2
     for ln in lines:
-        assert set(ln) == GATE_KEYS and ln["type"] == "gate" and ln["v"] == 1
+        assert set(ln) == RUN_KEYS and ln["type"] == "gate" and ln["v"] == 1
         assert ln["stage"] in {"attempt", "merge", "rerun"}
         assert ln["outcome"] in {"passed", "failed", "timeout", "env", "reused"}
 
@@ -184,3 +185,14 @@ def test_gate_scenario_journal_off(jr, cfg):  # noqa: F811
         "t-1: merge gate passed in 312 s",
     ]
     assert not journal.path().exists()
+
+
+def test_req273_reused_gate_has_no_resource_fields(repo, cfg, jr):  # noqa: F811
+    st: dict = {}
+    jr.script([(0, "", False)], seconds=(1,))
+    gitops.run_gate("db", _issue(), str(repo), st=st)
+    gitops.run_gate("db", _issue(), str(repo), st=st)
+    ran, reused = jr.journal()
+    assert reused["outcome"] == "reused"
+    assert "peak_rss_mb" not in reused and "cpu_s" not in reused
+    assert "peak_rss_mb" in ran and "cpu_s" in ran

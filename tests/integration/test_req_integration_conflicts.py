@@ -10,6 +10,7 @@ import json
 import os
 import subprocess
 import sys
+from contextlib import nullcontext
 from pathlib import Path
 
 import pytest
@@ -284,8 +285,8 @@ def run(tickets, monkeypatch):
         "_select_tool": lambda *a, **k: "t",
         "set_status": lambda *a: None,
         "render": lambda *a, **k: "",
-        "refresh_snapshot": lambda *a: None,
-        "reference_dirs": lambda *a: [],
+        "snapshot_lease": lambda *a, **k: nullcontext(Path("/snap")),
+        "reference_lease": lambda *a, **k: nullcontext(("/snap", [])),
         "ticket_context": lambda *a, **k: "",
         "route_questions": lambda *a: False,
         "q_open_for": lambda *a: False,
