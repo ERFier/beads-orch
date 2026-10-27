@@ -466,7 +466,11 @@ class Workspace:
 
     def approve_all(self, *, merge=False):
         out = self.orch("pending")
-        ids = [line.split()[0] for line in out.splitlines() if "(" in line and ":" in line]
+        ids = [
+            line.split()[0]
+            for line in out.splitlines()
+            if "(" in line and ":" in line and not line.startswith(" ")
+        ]
         if ids:
             self.orch("approve", *ids)
             if merge:

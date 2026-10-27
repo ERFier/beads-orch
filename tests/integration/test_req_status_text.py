@@ -274,7 +274,7 @@ def test_req190_a_hand_edited_state_fields_are_clean_and_cut_in_every_command(ws
     assert hold.startswith("Dispatch paused by " + ("x?[2J" + "D" * 100)[:64] + " since ")
     assert len(hold.split(": ", 1)[1]) == 200
     approved = next(x for x in pending.splitlines() if "approved by" in x)
-    assert approved.strip().startswith("approved by " + ("x?[2J" + "A" * 100)[:64] + " at S,")
+    assert approved.strip().startswith("approved by " + ("x?[2J" + "A" * 100)[:64] + " at S (tip ")
     # the loop's log line (`orch run`) and `orch unpause` print the same fields
     out = ws.orch("run", "--once")
     assert not _c_star(out), repr(out)
