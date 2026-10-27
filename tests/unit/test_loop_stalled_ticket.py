@@ -156,6 +156,43 @@ def test_req271_retry_without_progress(world, monkeypatch):
     assert logs.count(line) == 1
 
 
+@pytest.mark.parametrize("advances", [True, False], ids=["progress", "unchanged"])
+def test_req271_a_job_that_ended_before_the_idle_check_is_still_judged(
+    world, monkeypatch, advances
+):
+    """Jobs that finish as they start (parallel pool) are collected and judged, not dropped."""
+    rows, st, runs, logs, behaviour = world
+    monkeypatch.setattr(C, "general", {"poll_s": 1}, raising=False)
+    monkeypatch.setattr(schedule, "_CURRENT", schedule.Active(max_parallel=3))
+    monkeypatch.setattr(schedule, "update", lambda now: schedule.current())
+    real_start = loop.pool.Pool.start
+
+    def start(self, *a, **k):
+        job = real_start(self, *a, **k)
+        if job is not None:
+            job.done.wait(10)  # the job has ended before the scheduler looks at it again
+        return job
+
+    monkeypatch.setattr(loop.pool.Pool, "start", start)
+    steps = ["x", "y"]
+
+    def advance(i, s):
+        rows["a-1"]["labels"] = ["role:r", steps.pop(0)] if steps else []
+        if not steps:
+            rows["a-1"]["status"] = "closed"
+
+    behaviour["a-1"] = advance if advances else (lambda i, s: None)
+    behaviour["a-2"] = lambda i, s: rows["a-2"].update(status="closed")
+    loop.run(once=True)
+    line = "a-1: run changed nothing, skipped until idle"
+    if advances:
+        assert sorted(runs) == ["a-1", "a-1", "a-2"]  # both jobs start in pass 1
+        assert line not in logs
+    else:
+        assert sorted(runs) == ["a-1", "a-2"]
+        assert logs.count(line) == 1
+
+
 SHOWN = {
     "id": "a-1",
     "title": "T",

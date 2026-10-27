@@ -1216,6 +1216,7 @@ def run(once=False, max_tickets=None):
                             s, restarts.pop(0), release, lambda: stop_requested[0]
                         )
                         restarts.clear()
+                collect(0)  # judge jobs that ended since the last pass against fresh rows
                 ready_by_db = read_ready()
                 notify_human_tasks(s, ready_by_db)
                 save_state(s)
@@ -1280,6 +1281,9 @@ def run(once=False, max_tickets=None):
                     idle_wait(C.general.get("poll_s", 30))
                     continue
                 if not started:
+                    collect(0)
+                    if pending or jobs.running():
+                        continue  # a completion found now needs a fresh read first
                     stalled.clear()  # idle: no job runs and nothing started, so retry them
                     if once or stop_requested[0]:
                         break
