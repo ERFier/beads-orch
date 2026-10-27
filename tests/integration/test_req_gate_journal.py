@@ -21,6 +21,8 @@ GATE_KEYS = {
     "outcome",
     "flaky",
     "scope",
+    "gate_workers",
+    "nice",
 }
 RUN_KEYS = GATE_KEYS | {"peak_rss_mb", "cpu_s"}
 
