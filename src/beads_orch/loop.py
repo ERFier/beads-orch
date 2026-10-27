@@ -712,14 +712,17 @@ def gate_debt_text(
     window: int,
     last: dict | None,
     previous: str | None = None,
+    profile: tuple[int | None, int] | None = None,
 ) -> str:
     """The fixed description of the debt ticket; `last` is the newest window line with tests.
 
     `previous` names the last debt ticket of the repo when it closed without a change.
     """
+    profile_phrase = f" with {journal.profile_text(profile)}" if profile is not None else ""
     head = (
         f"{DEBT_HEADING}\n\n"
-        f"The median of the last {window} full merge gates of {repo} is {round(median)} s; "
+        f"The median of the last {window} full merge gates of {repo}{profile_phrase} is "
+        f"{round(median)} s; "
         f"the target is {target} s ([repos.{repo}] gate_target_s, "
         f"gate_target_window = {window}).\n\n"
         "Reduce the gate time of this repo's test suite:\n"
@@ -805,13 +808,16 @@ def _gate_debt_one(s: dict, db: str, lines: list[dict]) -> None:
     tid = bd_create(
         db,
         f"Reduce gate time of {db}",
-        gate_debt_text(db, m, target, window, last, previous),
+        gate_debt_text(db, m, target, window, last, previous, journal.gate_profile(w[-1])),
         [DEBT_LABEL, f"role:{role}"],
         prio=2,
         itype="task",
     )
     s.setdefault("gate_debt", {})[db] = {"ticket": tid, "filed": journal.iso(journal.now())}
-    log(f"{db}: filed {tid} (median gate {round(m)} s > target {target} s)")
+    log(
+        f"{db}: filed {tid} (median gate {round(m)} s > target {target} s, "
+        f"{journal.profile_text(journal.gate_profile(w[-1]))})"
+    )
 
 
 def _gate_debt(s: dict) -> None:
