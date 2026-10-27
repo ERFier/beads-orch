@@ -9,8 +9,10 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from string import Template
 
@@ -50,6 +52,58 @@ from .state import decisions_text, memories_text, q_all, q_open_for
 from .util import direct_url_editable, git, log, program_path, run_temp, sh, temp_env
 
 GIT_CHECK_TIMEOUT_S = 30
+
+_RUNS_LOCK = threading.Lock()
+_RUNS: list[list[datetime | None]] = []
+_PROCESS_START: datetime = datetime.now(UTC)
+_KEEP = timedelta(days=8)
+_MARGIN = timedelta(seconds=1)
+
+
+def ran_during(t: datetime | None) -> bool:
+    """Whether a timestamp may fall within an agent run of this process."""
+    try:
+        if t is None:
+            return True
+        if t.tzinfo is None:
+            t = t.replace(tzinfo=UTC)
+        else:
+            t = t.astimezone(UTC)
+        with _RUNS_LOCK:
+            if _PROCESS_START.tzinfo is None:
+                process_start = _PROCESS_START.replace(tzinfo=UTC)
+            else:
+                process_start = _PROCESS_START.astimezone(UTC)
+            if t < process_start:
+                return True
+            for start, end in _RUNS:
+                if start is None:
+                    continue
+                if start.tzinfo is None:
+                    start = start.replace(tzinfo=UTC)
+                else:
+                    start = start.astimezone(UTC)
+                if end is None:
+                    if t >= start - _MARGIN:
+                        return True
+                else:
+                    if end.tzinfo is None:
+                        end = end.replace(tzinfo=UTC)
+                    else:
+                        end = end.astimezone(UTC)
+                    if start - _MARGIN <= t <= end + _MARGIN:
+                        return True
+        return False
+    except Exception:  # noqa: BLE001 - timestamps fail closed for the pipeline check
+        return True
+
+
+def _reset_runs(start: datetime, runs: list[tuple[datetime, datetime | None]]) -> None:
+    """Replace process run history for isolated tests."""
+    global _PROCESS_START, _RUNS
+    with _RUNS_LOCK:
+        _PROCESS_START = start
+        _RUNS = [[run_start, end] for run_start, end in runs]
 
 
 def worktree_changed(cwd) -> bool:
@@ -621,11 +675,22 @@ def run_agent(
     only as TMPDIR, TEMP and TMP and removed afterwards, also after a timeout or an interrupt
     (ADR-0042). Returns (ok, res, meta) as `_run_agent` describes.
     """
-    with run_temp(run_root(), "agent") as run_dir:
-        return _run_agent(
-            db, tool, prompt, cwd, tid, add_dirs, keep_role_labels=keep_role_labels,
-            role=role, attempt=attempt, s=s, temp=temp_env(run_dir),
-        )  # fmt: skip
+    now = datetime.now(UTC)
+    entry: list[datetime | None] = [now, None]
+    with _RUNS_LOCK:
+        _RUNS[:] = [
+            old for old in _RUNS if old[1] is None or old[1] >= now - _KEEP
+        ]
+        _RUNS.append(entry)
+    try:
+        with run_temp(run_root(), "agent") as run_dir:
+            return _run_agent(
+                db, tool, prompt, cwd, tid, add_dirs, keep_role_labels=keep_role_labels,
+                role=role, attempt=attempt, s=s, temp=temp_env(run_dir),
+            )  # fmt: skip
+    finally:
+        with _RUNS_LOCK:
+            entry[1] = datetime.now(UTC)
 
 
 def _run_agent(

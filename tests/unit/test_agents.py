@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -9,6 +11,69 @@ import pytest
 import beads_orch
 from beads_orch import agents, config
 from beads_orch.config import Config
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (None, True),
+        (datetime(2025, 1, 1, 11, tzinfo=UTC), True),
+        (datetime(2025, 1, 1, 12, 30, tzinfo=UTC), True),
+        (datetime(2025, 1, 1, 13, 0, 1, tzinfo=UTC), True),
+        (datetime(2025, 1, 1, 13, 0, 2, tzinfo=UTC), False),
+        (datetime(2025, 1, 1, 14, 30, tzinfo=UTC), True),
+        (datetime(2025, 1, 1, 13, 30, tzinfo=UTC), False),
+        (datetime(2025, 1, 1, 12, 30), True),
+    ],
+)
+@pytest.mark.req("REQ-277")
+def test_req277_ran_during(value, expected):
+    process_start = datetime(2025, 1, 1, 12, tzinfo=UTC)
+    agents._reset_runs(
+        process_start,
+        [
+            (datetime(2025, 1, 1, 12, 30, tzinfo=UTC), datetime(2025, 1, 1, 13, tzinfo=UTC)),
+            (datetime(2025, 1, 1, 14, tzinfo=UTC), None),
+        ],
+    )
+    assert agents.ran_during(value) is expected
+
+
+@pytest.mark.req("REQ-277")
+def test_req277_run_records_end_after_an_exception(tmp_path, monkeypatch):
+    @contextmanager
+    def temp_context(*args):
+        yield tmp_path
+
+    monkeypatch.setattr(agents, "run_temp", temp_context)
+    monkeypatch.setattr(agents, "run_root", lambda: tmp_path)
+    monkeypatch.setattr(agents, "temp_env", lambda path: {})
+    agents._reset_runs(datetime.now(UTC), [])
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("agent failed")
+
+    monkeypatch.setattr(agents, "_run_agent", fail)
+    with pytest.raises(RuntimeError, match="agent failed"):
+        agents.run_agent("r", "t", "p", tmp_path, "r-1")
+    assert len(agents._RUNS) == 1
+    assert agents._RUNS[-1][1] is not None
+
+
+@pytest.mark.parametrize("age_days,kept", [(9, False), (7, True)])
+def test_req277_run_prunes_old_intervals(tmp_path, monkeypatch, age_days, kept):
+    @contextmanager
+    def temp_context(*args):
+        yield tmp_path
+
+    monkeypatch.setattr(agents, "run_temp", temp_context)
+    monkeypatch.setattr(agents, "run_root", lambda: tmp_path)
+    monkeypatch.setattr(agents, "temp_env", lambda path: {})
+    now = datetime.now(UTC)
+    agents._reset_runs(now - timedelta(days=20), [(now - timedelta(days=age_days), now - timedelta(days=age_days))])
+    monkeypatch.setattr(agents, "_run_agent", lambda *args, **kwargs: (True, {}, {}))
+    agents.run_agent("r", "t", "p", tmp_path, "r-1")
+    assert any(run[0] < now for run in agents._RUNS) is kept
 
 TOML = """
 [workspace]
