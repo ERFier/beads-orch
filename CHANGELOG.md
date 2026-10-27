@@ -6,6 +6,17 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.33.0] - 2026-10-27
+
+### Added
+
+- Under `require_approval = "policy"`, a change to a `[plugins] files` entry or a file below `prompts_dir` inside the repo always waits for a human (rule `loaded-file:<path>`), whatever `paths` says; `orch approve`, `orch pending` and `orch status` show the approved tip as its first 12 hex characters, and `orch pending` shows the current tip (`tip <tip12>` or `tip unreadable`) below every `ready-to-merge` row.
+
+### Changed
+
+- A pipeline `human:` task or hold ticket closed during an agent run, before `orch run` started or at an unreadable time no longer advances or resumes the pipeline: it waits for `orch pipeline resume <repo>`, and orch logs, notifies and shows `pipeline <repo>: <id> was closed while an agent run was running; run orch pipeline resume <repo> to accept it`. `orch approve` now prints `<id>: approved at <tip12>; orch run merges it at its next pass.` or `<id>: already approved by <by> at <at> (tip <tip12>); orch run merges it at its next pass.`, and the approval line of `orch status` and `orch pending` is `approved by <by> at <at> (tip <tip12>), merges at the next pass of orch run`; scripts that match the old lines must be updated.
+
+
 ## [0.32.0] - 2026-10-27
 
 ### Added

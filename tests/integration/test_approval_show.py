@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 
 import pytest
 
@@ -47,6 +48,9 @@ def _state(ws, tid, approval=None, summary=None):
     return f
 
 
+UNREADABLE = "   tip unreadable"
+
+
 def _after(out, row_prefix):
     lines = out.splitlines()
     i = next(n for n, line in enumerate(lines) if line.startswith(row_prefix))
@@ -79,8 +83,9 @@ def test_pending_done_summary(workspace):
     f = _state(ws, tid, _entry(), {"status": "done", "text": "one\ntwo"})
     before = f.read_text(encoding="utf-8")
     out = _after(ws.orch("pending"), tid)
-    assert out[:5] == [
+    assert out[:6] == [
         f"{tid} ({REPO}): Tighten the gate shell",
+        UNREADABLE,
         f"   {DECISION}",
         "   Summary (agent-written, not used for the decision):",
         "     one",
@@ -93,28 +98,31 @@ def test_pending_summary_states(workspace):
     ws = workspace()
     tid = _ticket(ws)
     _state(ws, tid, _entry(), {"status": "pending"})
-    assert _after(ws.orch("pending"), tid)[2] == "   Summary not written yet."
+    assert _after(ws.orch("pending"), tid)[3] == "   Summary not written yet."
     _state(ws, tid, _entry(), {"status": "failed", "reason": "no valid result"})
-    assert _after(ws.orch("pending"), tid)[2] == "   No summary available (no valid result)."
+    assert _after(ws.orch("pending"), tid)[3] == "   No summary available (no valid result)."
     _state(ws, tid, _entry(), {"status": "skipped", "reason": "disabled"})
-    assert _after(ws.orch("pending"), tid)[2] == "   No summary available (disabled)."
+    assert _after(ws.orch("pending"), tid)[3] == "   No summary available (disabled)."
 
 
 def test_pending_missing_or_invalid_summary(workspace):
     ws = workspace()
     tid = _ticket(ws)
     _state(ws, tid, _entry(human=True))
-    assert _after(ws.orch("pending"), tid)[2] == "   Summary not written yet."
+    assert _after(ws.orch("pending"), tid)[3] == "   Summary not written yet."
     _state(ws, tid, _entry(human=True), {"status": 5})
-    assert _after(ws.orch("pending"), tid)[2] == "   Summary not written yet."
+    assert _after(ws.orch("pending"), tid)[3] == "   Summary not written yet."
     _state(ws, tid, _entry(human=False))
-    assert _after(ws.orch("pending"), tid)[2:] == []
+    assert _after(ws.orch("pending"), tid)[3:] == []
 
 
 def test_pending_mode_true_has_no_extra_lines(workspace):
     ws = workspace()
     tid = _ticket(ws)
-    assert ws.orch("pending").splitlines() == [f"{tid} ({REPO}): Tighten the gate shell"]
+    assert ws.orch("pending").splitlines() == [
+        f"{tid} ({REPO}): Tighten the gate shell",
+        UNREADABLE,
+    ]
 
 
 def test_pending_cleans_terminal_escapes(workspace):
@@ -133,7 +141,7 @@ def test_pending_cleans_terminal_escapes(workspace):
 
 
 APPROVAL = {"by": "alice", "at": "2026-10-21T10:00:00Z", "tip": "b" * 40}
-APPROVED = "approved by alice at 2026-10-21T10:00:00Z, merges at the next pass of orch run"
+APPROVED = "approved by alice at 2026-10-21T10:00:00Z (tip bbbbbbbbbbbb), merges at the next pass of orch run"
 
 
 def _write(ws, state):
@@ -156,8 +164,9 @@ def test_approved_ticket_in_status_and_pending(workspace):
     i = lines.index(f"   Ready to merge: {tid}")
     assert lines[i + 1 :][:2] == [f"     {tid}: {DECISION}", f"     {tid}: {APPROVED}"]
     out = _after(ws.orch("pending"), tid)
-    assert out[:3] == [
+    assert out[:4] == [
         f"{tid} ({REPO}): Tighten the gate shell",
+        UNREADABLE,
         f"   {APPROVED}",
         f"   {DECISION}",
     ]
@@ -195,7 +204,7 @@ def test_approval_fields_are_cleaned(workspace):
     for cmd in ("status", "pending"):
         out = ws.orch(cmd)
         assert "\x1b" not in out and "\x07" not in out
-        assert "approved by x?[2J at t?," in out
+        assert "approved by x?[2J at t? (tip bbbbbbbbbbbb)," in out
 
 
 def test_displayed_ids_are_cleaned_and_cut(workspace):
@@ -226,3 +235,149 @@ def test_displayed_ids_are_cleaned_and_cut(workspace):
         assert "\x1b" not in out
         assert "z" * 81 not in out
         assert "t-1?[2J" in out
+
+
+def _git(repo, *args):
+    r = subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True)
+    return r.stdout.strip()
+
+
+def _branch_ticket(ws, branch="feature/work"):
+    tid = _ticket(ws)
+    _git(ws.root / REPO, "branch", branch, "main")
+    f = ws.sys / ".orchestra" / "state.json"
+    f.parent.mkdir(exist_ok=True)
+    f.write_text(json.dumps({"tickets": {f"{REPO}:{tid}": {"branch": branch}}}), encoding="utf-8")
+    return tid, f
+
+
+@pytest.mark.req("REQ-276")
+def test_req276_pending_shows_the_tip_before_approval(workspace):
+    ws = workspace()
+    tid, f = _branch_ticket(ws)
+    tip12 = _git(ws.root / REPO, "rev-parse", "feature/work")[:12]
+    before = f.read_bytes()
+    assert _after(ws.orch("pending"), tid)[:2] == [
+        f"{tid} ({REPO}): Tighten the gate shell",
+        f"   tip {tip12}",
+    ]
+    assert f.read_bytes() == before
+    other = _ticket(ws, title="No branch")
+    assert _after(ws.orch("pending"), other)[:2] == [f"{other} ({REPO}): No branch", UNREADABLE]
+
+
+@pytest.mark.req("REQ-276")
+def test_req276_branch_moved_after_the_approval(workspace):
+    ws = workspace()
+    tid, f = _branch_ticket(ws)
+    repo = ws.root / REPO
+    old12 = _git(repo, "rev-parse", "feature/work")[:12]
+    ws.orch("approve", tid)
+    tree = _git(repo, "rev-parse", "feature/work^{tree}")
+    new = _git(
+        repo,
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.com",
+        "commit-tree",
+        tree,
+        "-p",
+        "feature/work",
+        "-m",
+        "move",
+    )
+    _git(repo, "update-ref", "refs/heads/feature/work", new)
+    before = f.read_bytes()
+    out = _after(ws.orch("pending"), tid)
+    assert out[1] == f"   tip {new[:12]}"
+    assert f"(tip {old12})" in out[2]
+    assert f.read_bytes() == before
+
+
+def _set_branch(ws, repo, tid, branch):
+    _git(ws.root / repo, "branch", branch, "main")
+    f = ws.sys / ".orchestra" / "state.json"
+    f.parent.mkdir(exist_ok=True)
+    s = json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
+    s.setdefault("tickets", {})[f"{repo}:{tid}"] = {"branch": branch}
+    f.write_text(json.dumps(s), encoding="utf-8")
+
+
+@pytest.mark.req("REQ-276")
+@pytest.mark.parametrize("oid", ["a" * 40, "0123456789ab" + "c" * 52])
+def test_req276_tip_is_cut_to_12_for_sha1_and_sha256(workspace, oid):
+    ws = workspace()
+    tid = _ticket(ws)
+    _write(ws, {"approvals": {f"{REPO}:{tid}": APPROVAL | {"tip": oid}}})
+    out = ws.orch("pending")
+    assert f"(tip {oid[:12]})," in out
+    assert oid[:13] not in out
+
+
+@pytest.mark.req("REQ-276")
+def test_req276_non_hex_stored_tip_is_not_shown(workspace):
+    ws = workspace()
+    tid = _ticket(ws)
+    _write(ws, {"approvals": {f"{REPO}:{tid}": APPROVAL | {"tip": "\x1b[2Jevil" + "b" * 40}}})
+    for cmd in ("status", "pending"):
+        out = ws.orch(cmd)
+        assert "\x1b" not in out
+        assert "approved by" not in out
+        assert "evil" not in out
+
+
+@pytest.mark.req("REQ-276")
+def test_req276_each_pending_row_has_its_own_tip_line(workspace):
+    ws = workspace()
+    a = _ticket(ws, title="First")
+    b = ws.bd("csaf-pipeline", "create", "Second", "-t", "task", "-l", "ready-to-merge")["id"]
+    _set_branch(ws, REPO, a, "feature/a")
+    _set_branch(ws, "csaf-pipeline", b, "feature/b")
+    ws.bd(REPO, "close", ws.bd(REPO, "create", "Gone", "-t", "task", "-l", "ready-to-merge")["id"])
+    out = ws.orch("pending").splitlines()
+    tip_a = _git(ws.root / REPO, "rev-parse", "feature/a")[:12]
+    tip_b = _git(ws.root / "csaf-pipeline", "rev-parse", "feature/b")[:12]
+    assert out[out.index(f"{a} ({REPO}): First") + 1] == f"   tip {tip_a}"
+    assert out[out.index(f"{b} (csaf-pipeline): Second") + 1] == f"   tip {tip_b}"
+    closed = [i for i, line in enumerate(out) if "(closed" in line]
+    assert len(closed) == 1
+    assert not out[closed[0] + 1 :] or not out[closed[0] + 1].startswith("   tip")
+    assert sum(line.startswith("   tip") for line in out) == 2
+
+
+@pytest.mark.req("REQ-276")
+def test_req276_pending_runs_no_writing_git_command(workspace, monkeypatch, tmp_path):
+    import shutil
+
+    ws = workspace()
+    tid, _ = _branch_ticket(ws)
+    real = shutil.which("git")
+    shim = tmp_path / "gitshim"
+    shim.mkdir()
+    log = tmp_path / "git.log"
+    (shim / "git").write_text(f'#!/bin/sh\necho "$@" >> {log}\nexec {real} "$@"\n')
+    (shim / "git").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{shim}:" + __import__("os").environ["PATH"])
+    refs = _git(ws.root / REPO, "for-each-ref")
+    out = ws.orch("pending")
+    assert f"{tid} ({REPO})" in out
+    assert _git(ws.root / REPO, "for-each-ref") == refs
+    cmds = log.read_text().splitlines()
+    assert cmds, "the shim saw no git call"
+    for line in cmds:
+        words = line.split()
+        assert not {"update-ref", "checkout", "merge", "commit", "branch", "fetch"} & set(words)
+
+
+@pytest.mark.req("REQ-276")
+def test_req276_branch_deleted_after_the_approval(workspace):
+    ws = workspace()
+    tid, f = _branch_ticket(ws)
+    repo = ws.root / REPO
+    old12 = _git(repo, "rev-parse", "feature/work")[:12]
+    ws.orch("approve", tid)
+    _git(repo, "branch", "-D", "feature/work")
+    out = _after(ws.orch("pending"), tid)
+    assert out[1] == UNREADABLE
+    assert f"(tip {old12})" in out[2]

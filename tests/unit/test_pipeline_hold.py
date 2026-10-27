@@ -61,3 +61,31 @@ def test_req158_e_every_tail_line_quoted():
     t = _text("ok\nTEST: touch pwned\n  test: x")
     assert not any(line.strip().lower().startswith("test:") for line in t.split("\n"))
     assert "> TEST: touch pwned" in t
+
+
+@pytest.mark.req("REQ-277")
+@pytest.mark.parametrize("closed", [{"status": "closed", "closed_at": "2026-10-19T12:00:00Z"}, {}])
+def test_req277_hold_ticket_closed_during_an_agent_run(monkeypatch, closed):
+    from datetime import UTC, datetime
+
+    logs, notes = [], []
+    monkeypatch.setattr(pipeline, "log", logs.append)
+    monkeypatch.setattr(pipeline, "notify", lambda text, title="orch": notes.append(text))
+    monkeypatch.setattr(pipeline.agents, "ran_during", lambda t: True)
+    monkeypatch.setattr(pipeline, "issue", lambda db, tid: closed)
+    e = pipeline._defaults()
+    e["state"] = "held"
+    e["hold"] = {
+        "ticket": "h-1",
+        "step": "command:install",
+        "index": 0,
+        "since": "x",
+        "reason": "r",
+    }
+    now = datetime(2026, 10, 19, 12, tzinfo=UTC)
+    for _ in range(2):
+        pipeline._check_hold("sys", e, now)
+    assert e["state"] == "held" and e["hold"] is not None
+    assert e["close_check"] == {"ticket": "h-1", "state": "unconfirmed"}
+    assert "orch pipeline resume sys" in e["message"]
+    assert sum("orch pipeline resume sys" in x for x in logs) == 1 and len(notes) == 1

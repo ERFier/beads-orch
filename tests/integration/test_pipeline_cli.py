@@ -337,3 +337,25 @@ def test_display_is_allowed_in_an_agent_run(workspace):
     env = {AGENT: str(ws.sys / "orch.toml")}
     assert _run(ws, "pipeline", env=env)[0] == 0
     assert _run(ws, "pipeline", "--json", env=env)[0] == 0
+
+
+@pytest.mark.req("REQ-278")
+def test_req278_confirmation_from_an_agent_run_is_refused(workspace):
+    ws = _setup(workspace)
+    _put(ws, pipeline=_entry(close_check={"ticket": "p", "state": "unconfirmed"}))
+    before = _file(ws).read_bytes()
+    code, _, _ = _run(ws, "pipeline", "resume", env={AGENT: str(ws.sys / "orch.toml")})
+    assert code == 2
+    assert _file(ws).read_bytes() == before
+
+
+@pytest.mark.req("REQ-278")
+def test_req278_resume_accepted_for_an_unconfirmed_close(workspace):
+    ws = _setup(workspace)
+    _put(ws, pipeline=_entry(close_check={"ticket": "p", "state": "unconfirmed"}))
+    assert _run(ws, "pipeline", "resume")[0] == 0
+    assert [r["action"] for r in _requests(ws).values()] == ["resume"]
+    _put(ws, pipeline=_entry(), pipeline_requests={})
+    code, _, err = _run(ws, "pipeline", "resume")
+    assert code == 1 and "neither paused nor held" in err
+    assert _requests(ws) == {}

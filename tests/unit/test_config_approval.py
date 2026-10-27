@@ -6,6 +6,7 @@ import os
 
 import pytest
 
+from beads_orch import approval
 from beads_orch.config import APPROVAL_DEFAULTS, Config, ConfigError
 
 
@@ -127,3 +128,80 @@ def test_reload_keeps_old_repos(tmp_path, capsys):
     cfg.reload_if_changed()
     assert cfg.repos["sys"]["require_approval"] is False
     assert "config reload failed" in capsys.readouterr().out
+
+
+@pytest.mark.req("REQ-275")
+def test_req275_policy_loaded_entries(tmp_path, monkeypatch):
+    (tmp_path / "sys").mkdir()
+    path = tmp_path / "orch.toml"
+    path.write_text(
+        '[workspace]\nroot = "."\nsystem_repo = "sys"\nprompts_dir = "sys/prompts"\n'
+        '[repos.sys]\npath = "sys"\n[roles]\n'
+        '[plugins]\nfiles = ["sys/plugins/notify_team.py"]\n',
+        encoding="utf-8",
+    )
+    cfg = Config().load(path)
+    monkeypatch.setattr("beads_orch.config.C", cfg)
+    monkeypatch.setattr(approval, "C", cfg)
+    assert approval.policy("sys").loaded == (
+        ("file", "plugins/notify_team.py"),
+        ("dir", "prompts"),
+    )
+
+    path.write_text(
+        '[workspace]\nroot = "."\nsystem_repo = "sys"\n'
+        '[repos.sys]\npath = "sys"\n[roles]\n'
+        '[plugins]\nfiles = ["plugins/x.py"]\n',
+        encoding="utf-8",
+    )
+    cfg = Config().load(path)
+    monkeypatch.setattr("beads_orch.config.C", cfg)
+    monkeypatch.setattr(approval, "C", cfg)
+    assert approval.policy("sys").loaded == ()
+
+
+def _policy(tmp_path, monkeypatch, plugins=(), prompts=None):
+    (tmp_path / "sys").mkdir(exist_ok=True)
+    path = tmp_path / "orch.toml"
+    head = '[workspace]\nroot = "."\nsystem_repo = "sys"\n'
+    if prompts is not None:
+        head += f'prompts_dir = "{prompts}"\n'
+    files = ", ".join(f'"{p}"' for p in plugins)
+    path.write_text(
+        f'{head}[repos.sys]\npath = "sys"\n[roles]\n[plugins]\nfiles = [{files}]\n',
+        encoding="utf-8",
+    )
+    cfg = Config().load(path)
+    monkeypatch.setattr("beads_orch.config.C", cfg)
+    monkeypatch.setattr(approval, "C", cfg)
+    return approval.policy("sys").loaded
+
+
+@pytest.mark.req("REQ-275")
+def test_req275_plugin_entry_escaping_the_repo_is_left_out(tmp_path, monkeypatch):
+    outside = tmp_path / "outside.py"
+    loaded = _policy(
+        tmp_path, monkeypatch, ["sys/../outside.py", str(outside), "sys/plugins/in.py"]
+    )
+    assert loaded == (("file", "plugins/in.py"),)
+
+
+@pytest.mark.req("REQ-275")
+def test_req275_plugin_entry_is_normalized(tmp_path, monkeypatch):
+    loaded = _policy(tmp_path, monkeypatch, ["sys/./plugins/a.py", "sys/plugins/../plugins/a.py"])
+    assert loaded == (("file", "plugins/a.py"),)
+
+
+@pytest.mark.req("REQ-275")
+def test_req275_prompts_dir_trailing_slash_and_unset(tmp_path, monkeypatch):
+    assert _policy(tmp_path, monkeypatch, prompts="sys/prompts/") == (("dir", "prompts"),)
+    assert _policy(tmp_path, monkeypatch) == ()
+
+
+@pytest.mark.req("REQ-275")
+def test_req275_symlinked_plugin_to_outside_follows_resolve(tmp_path, monkeypatch):
+    (tmp_path / "sys" / "plugins").mkdir(parents=True)
+    target = tmp_path / "elsewhere.py"
+    target.write_text("", encoding="utf-8")
+    (tmp_path / "sys" / "plugins" / "link.py").symlink_to(target)
+    assert _policy(tmp_path, monkeypatch, ["sys/plugins/link.py"]) == ()
