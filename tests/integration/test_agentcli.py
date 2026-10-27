@@ -543,3 +543,49 @@ def test_agent_ids_unknown_db(workspace, tmp_path):
     assert r.returncode == 2
     assert r.stderr.decode().startswith("orch-agent ids: ")
     assert not (ws.sys / ".orchestra" / "state.json").exists()
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ("--open-files-in-pager=touch x",),
+        ("-e",),
+        ("REQ-;x",),
+        ("REQ-", "--count", "21"),
+        ("REQ-", "--count", "-1"),
+    ],
+)
+def test_req14_f_agent_ids_invalid_input_changes_nothing(workspace, tmp_path, args):
+    ws = workspace()
+    state = ws.sys / ".orchestra" / "state.json"
+    state.parent.mkdir(exist_ok=True)
+    state.write_text('{"ids": {}, "notified": ["n"]}', encoding="utf-8")
+    before = state.read_bytes()
+    r = run_agentcli(tmp_path, "ids", *args, config=ws.sys / "orch.toml")
+    assert r.returncode == 2
+    assert r.stdout == b""
+    assert state.read_bytes() == before
+    assert not (tmp_path / "x").exists() and not (ws.sys / "x").exists()
+
+
+@pytest.mark.parametrize("db", ["", "nope"])
+def test_req14_f_agent_ids_without_a_usable_db_changes_nothing(workspace, tmp_path, db):
+    ws = workspace()
+    r = run_agentcli(tmp_path, "ids", "REQ-", config=ws.sys / "orch.toml", db=db)
+    assert r.returncode == 2
+    assert r.stderr.decode().startswith("orch-agent ids: ")
+    assert not (ws.sys / ".orchestra" / "state.json").exists()
+    assert not (ws.sys / ".orchestra" / "state.lock").exists()
+
+
+def test_req14_f_agent_ids_outside_a_run_changes_nothing(workspace, tmp_path):
+    ws = workspace()
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    r = run_agentcli(cwd, "ids", "REQ-", config=None)
+    assert r.returncode == 2
+    assert r.stderr.decode().strip() == agentcli.OUTSIDE_RUN
+    assert r.stdout == b""
+    assert not (ws.sys / ".orchestra" / "state.json").exists()
+    assert not (ws.sys / ".orchestra" / "state.lock").exists()
+    assert list(cwd.iterdir()) == []

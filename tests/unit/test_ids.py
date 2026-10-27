@@ -183,3 +183,70 @@ def test_req290_invalid_input_exits_2_before_scan(st, monkeypatch, capsys, prefi
     assert err.startswith("orch ids: ")
     assert named in err
     assert not st.exists()
+
+
+@pytest.mark.parametrize("prefix", ["--x", "R.*", "REQ-$(id)", "REQ-`id`", "REQ- x"])
+def test_req14_f_option_and_metacharacter_prefixes_start_no_process(st, monkeypatch, prefix):
+    calls = []
+    monkeypatch.setattr(gitops, "git", lambda *a, **k: calls.append(a))
+    write(st, {"ids": {"db:REQ-2": {}}})
+    before = st.read_bytes()
+    args = argparse.Namespace(prefix=prefix, count="1", repo="db", owner=None)
+    with pytest.raises(SystemExit) as exit_:
+        cli.cmd_ids(args)
+    assert exit_.value.code == 2
+    assert calls == []
+    assert st.read_bytes() == before
+
+
+@pytest.mark.parametrize("ids", [[], "x", None, 5])
+def test_req289_non_object_ids_section_survives_load_and_save(st, ids):
+    write(st, {"ids": ids})
+    s = load_state()
+    s["tickets"]["db:x"] = {}
+    save_state(s)
+    assert disk(st)["ids"] == {}
+    assert reserve_ids("db", "REQ-", 1, "human", None, None, "now") == ["REQ-1"]
+
+
+@pytest.mark.parametrize("value", [None, 5, "x", [], {"ticket": 3}])
+def test_req289_odd_reservation_values_never_lower_a_number(st, value):
+    write(st, {"ids": {"db:REQ-x": value, "db:REQ-7": value, "db:REQ-3": {}}})
+    assert reserve_ids("db", "REQ-", 1, "human", None, None, "now") == ["REQ-8"]
+    ids = disk(st)["ids"]
+    assert ids["db:REQ-x"] == value
+    assert ids["db:REQ-7"] == value
+
+
+def test_req290_scan_runs_outside_the_state_lock(st, monkeypatch):
+    seen = []
+
+    def scan(db, prefix):
+        seen.append((C.data / "state.lock").exists())
+        return {}, None
+
+    monkeypatch.setattr(gitops, "id_scan", scan)
+    monkeypatch.setattr(C, "repos", {"db": {"base_branch": "develop"}}, raising=False)
+    cli.cmd_ids(argparse.Namespace(prefix="REQ-", count="1", repo="db", owner=None))
+    assert seen == [False]
+
+
+def test_req290_git_stderr_control_characters_become_one_clean_line(st, monkeypatch, capsys):
+    class Failed:
+        returncode = 128
+        stdout = ""
+        stderr = "fatal: a\x1b[2Jb\x07\nsecond"
+
+    monkeypatch.setattr(
+        C, "repos", {"db": {"adr_dir": "docs/adr", "base_branch": "develop"}}, raising=False
+    )
+    monkeypatch.setattr(gitops, "repo_path", lambda db: st.parent)
+    monkeypatch.setattr(gitops, "git", lambda *a, **k: Failed())
+    with pytest.raises(SystemExit) as exit_:
+        cli.cmd_ids(argparse.Namespace(prefix="REQ-", count="1", repo="db", owner=None))
+    assert exit_.value.code == 1
+    err = capsys.readouterr().err
+    assert len(err.splitlines()) == 1
+    assert "second" not in err
+    assert all(ch.isprintable() or ch == "\n" for ch in err)
+    assert not st.exists()
