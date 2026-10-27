@@ -122,19 +122,19 @@ def test_running_merge_marker(workspace):
     ws = workspace()
     _running(ws, step="merge", merging="t1")
     out = ws.orch("status")
-    assert f"Running: r1 merging t1 ({REPO}) since 2026-10-17T10:00:00" in out.splitlines()
+    assert "  running merge r1 since 10:00, merging t1" in out.splitlines()
 
 
 def test_running_older_marker(workspace):
     ws = workspace()
     _running(ws)
     out = ws.orch("status")
-    assert f"Running: r1 ({REPO}) since 2026-10-17T10:00:00" in out.splitlines()
+    assert "  running ticket r1 since 10:00" in out.splitlines()
 
 
 def test_no_running_marker(workspace):
     ws = workspace()
-    assert "Running:" not in ws.orch("status")
+    assert "Jobs: none" in ws.orch("status").splitlines()
 
 
 NOW = datetime(2026, 10, 17, 12, 0, tzinfo=UTC)
@@ -271,7 +271,7 @@ def test_running_ticket_is_not_listed_as_orphaned(workspace):
     ws.bd(REPO, "update", u, "--status", "in_progress")
     _state(ws, running={"db": REPO, "tid": t, "pid": 1, "started": "2026-10-17T10:00:00"})
     out = ws.orch("status")
-    assert f"Running: {t} ({REPO}) since 2026-10-17T10:00:00" in out.splitlines()
+    assert f"  running ticket {t} since 10:00" in out.splitlines()
     assert "Possibly orphaned in_progress:" in out.splitlines()
     assert f"   {u} ({REPO})" in out.splitlines()
     assert f"   {t} ({REPO})" not in out.splitlines()

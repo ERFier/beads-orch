@@ -424,3 +424,66 @@ def test_req262_status_key_with_escape(ws, monkeypatch, tmp_path):
     out = _status(ws)
     assert "Schedule: invalid (" in out
     _assert_clean(out)
+
+
+def _pool(ws, rows):
+    f = ws.sys / ".orchestra" / "pool.json"
+    f.parent.mkdir(exist_ok=True)
+    f.write_text(json.dumps(rows), encoding="utf-8")
+
+
+def test_req274_two_jobs_and_a_waiting_gate(ws):
+    _state(
+        ws,
+        runs={
+            "4711-3": {
+                "kind": "ticket",
+                "db": REPO,
+                "tid": "app-12",
+                "role": "implementer",
+                "tool": "claude-opus",
+                "started": "2026-10-27T09:12:00",
+                "step": "agent run",
+            },
+            "4711-5": {
+                "kind": "merge",
+                "db": REPO,
+                "branch": "develop",
+                "started": "2026-10-27T09:20:00",
+                "merging": "app-9",
+            },
+        },
+    )
+    _pool(ws, [{"label": "app-14", "work": "attempt gate", "reason": "max_gates 1 reached"}])
+    lines = _status(ws).splitlines()
+    assert "Jobs (max_parallel 1, max_gates 1):" in lines
+    assert "  4711-3 ticket app-12 (implementer, claude-opus) since 09:12, agent run" in lines
+    assert f"  4711-5 merge {REPO}/develop since 09:20, merging app-9" in lines
+    assert "Waiting:" in lines
+    assert "  app-14 attempt gate: max_gates 1 reached" in lines
+
+
+def test_req274_no_job_runs(ws):
+    _pool(ws, [{"label": "app-14", "work": "attempt gate", "reason": "max_gates 1 reached"}])
+    out = _status(ws)
+    assert "Jobs: none" in out.splitlines()
+    assert "Waiting:" not in out
+
+
+def test_req274_no_raw_control_characters(ws):
+    _state(
+        ws,
+        runs={
+            "1-\x1b[31m1": {
+                "kind": "ticket",
+                "db": REPO,
+                "tid": "t\x1b[2J",
+                "tool": "to\x1bol",
+                "started": "x\x1b",
+            }
+        },
+    )
+    _pool(ws, [{"label": "a", "work": "gate", "reason": "why\x1b[0m"}])
+    out = _status(ws)
+    assert "Jobs (" in out and "Waiting:" in out
+    _assert_clean(out)
