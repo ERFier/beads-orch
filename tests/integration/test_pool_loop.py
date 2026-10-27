@@ -18,7 +18,15 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import PROC_DEADLINE
-from tests.e2e.test_flow import _OutputWatcher, _start_orch_bg
+from tests.e2e.test_flow import (
+    _alive,
+    _interrupt_twice,
+    _OutputWatcher,
+    _send_interrupt,
+    _start_orch_bg,
+    _wait_aborted,
+    _wait_gone,
+)
 
 DB = "csaf-toolkit"
 WAIT_S = 60  # fails a hang; nothing is timed
@@ -30,6 +38,8 @@ def log(what):
     with open({events!r}, "a", encoding="utf-8") as f:
         f.write(what + " " + tid + "\\n")
 log("start")
+with open({events!r} + ".pid-" + tid, "w", encoding="utf-8") as f:
+    f.write(str(os.getpid()))
 deadline = time.monotonic() + 120
 while not os.path.exists(os.path.join({go!r}, tid)) and time.monotonic() < deadline:
     time.sleep(0.05)
@@ -46,6 +56,8 @@ def log(what):
     with open({events!r}, "a", encoding="utf-8") as f:
         f.write(what + " " + who.strip().replace(" ", "_") + "\\n")
 log("gate-start")
+with open({events!r} + ".pid", "w", encoding="utf-8") as f:
+    f.write(str(os.getpid()))
 if {marker!r}:
     deadline = time.monotonic() + 120
     while not os.path.exists({marker!r}) and time.monotonic() < deadline:
@@ -368,3 +380,102 @@ def test_req263_wip_limit_holds_back_a_start_while_tickets_wait_in_review(
     _finish(p, out)
     # A slot was free all along, yet B is held back by the two tickets waiting in review.
     assert not any(e.endswith(f" {b}") for e in _events(events))
+
+
+def _tool_limit(ws, limit):
+    toml = ws.sys / "orch.toml"
+    text = toml.read_text(encoding="utf-8")
+    old = "[tools.qwen]\n"
+    assert old in text
+    toml.write_text(text.replace(old, f"{old}max_parallel = {limit}\n", 1), encoding="utf-8")
+
+
+def test_req272_first_interrupt_with_a_start_waiting_for_admission(
+    workspace, tmp_path, monkeypatch, _no_leftovers
+):
+    ws = workspace()
+    _settings(tmp_path, monkeypatch, 2)
+    events, go = _wrap_tool(ws, tmp_path)
+    _tool_limit(ws, 1)  # the second ticket's job waits inside its admission
+    a = _ticket(ws, "A")
+    b = _ticket(ws, "B")
+    p = _start_orch_bg(ws, "run")
+    _no_leftovers.append(p)
+    out = _OutputWatcher(p)
+    _wait(lambda: any("waits: tool" in x for x in out.lines), p, "one start waits", out)
+    first = _events(events)
+    assert len(first) == 1 and first[0].startswith("start "), first
+    running, waiting = first[0].split()[1], a if first[0].split()[1] == b else b
+    _send_interrupt(p)
+    out.wait_for("] stopping")
+    stopping = next(x for x in out.lines if "] stopping after" in x)
+    assert running in stopping and waiting in stopping, stopping  # every running job is named
+    _go(go, running, waiting)
+    _finish(p, out)
+    # The waiting start never started its agent.
+    assert _events(events) == [f"start {running}", f"end {running}"]
+
+
+def _develop(ws, db=DB):
+    return subprocess.run(
+        ["git", "rev-parse", "develop"],
+        cwd=ws.root / db,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+
+
+def _pid(path: Path) -> int:
+    return int(path.read_text(encoding="utf-8"))
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the abort path needs POSIX signal semantics")
+def test_req272_second_interrupt_in_a_merge_gate_leaves_the_target_unmoved(
+    workspace, tmp_path, monkeypatch, _no_leftovers
+):
+    ws = workspace()
+    a = _ticket(ws, "A")
+    assert _two_ready_to_merge(ws, 1) == [a]
+    before = _develop(ws)
+    marker = tmp_path / "gate-go"
+    _wrap_gate(ws, tmp_path, str(marker))
+    p = _start_orch_bg(ws, "run")
+    _no_leftovers.append(p)
+    out = _OutputWatcher(p)
+    pidfile = tmp_path / "gate-events.pid"
+    _wait(lambda: pidfile.exists() and pidfile.stat().st_size > 0, p, "gate runs", out)
+    pid = _pid(pidfile)
+    _interrupt_twice(p, out)
+    _wait_aborted(p, out)
+    assert p.returncode == 130, out.text() + out.err_text()
+    assert _wait_gone(pid)  # the registered gate group was killed
+    assert _develop(ws) == before
+    assert ws.issues(DB)[a]["status"] != "closed"
+    # The merge runs again at the next start.
+    marker.write_text("", encoding="utf-8")
+    ws.orch("run", "--once")
+    assert ws.issues(DB)[a]["status"] == "closed"
+    assert _develop(ws) != before
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the abort path needs POSIX signal semantics")
+def test_req272_second_interrupt_leaves_no_agent_process_alive(
+    workspace, tmp_path, monkeypatch, _no_leftovers
+):
+    ws = workspace()
+    _settings(tmp_path, monkeypatch, 2)
+    events, go = _wrap_tool(ws, tmp_path)
+    tids = [_ticket(ws, "A"), _ticket(ws, "B")]
+    p = _start_orch_bg(ws, "run")
+    _no_leftovers.append(p)
+    out = _OutputWatcher(p)
+    pidfiles = [Path(f"{events}.pid-{t}") for t in tids]
+    _wait(lambda: all(f.exists() and f.stat().st_size for f in pidfiles), p, "both run", out)
+    pids = [_pid(f) for f in pidfiles]
+    assert all(_alive(x) for x in pids)
+    _interrupt_twice(p, out)
+    _wait_aborted(p, out)
+    assert p.returncode == 130, out.text() + out.err_text()
+    assert all(_wait_gone(x) for x in pids)
+    assert [ws.issues(DB)[t]["status"] for t in tids] == ["open", "open"]
