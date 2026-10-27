@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import signal
+import threading
 
 import pytest
 
-from beads_orch import loop
+from beads_orch import loop, schedule
 from beads_orch import preflight as pf
 from beads_orch.config import C
 
@@ -73,13 +74,13 @@ def world(monkeypatch, tmp_path):
     signal.signal(signal.SIGINT, old)
 
 
-def test_a_retry_without_a_state_change_is_skipped_for_the_rest_of_the_pass(world):
+def test_a_retry_without_a_state_change_is_skipped_until_idle(world):
     rows, st, runs, logs, behaviour = world
     behaviour["a-1"] = lambda i, s: None  # "retry": nothing changes
     behaviour["a-2"] = lambda i, s: rows["a-2"].update(status="closed")
     loop.run(once=True)
     assert runs == ["a-1", "a-2"]
-    assert logs.count("a-1: run changed nothing, skipped for the rest of this pass") == 1
+    assert logs.count("a-1: run changed nothing, skipped until idle") == 1
 
 
 def test_a_ticket_that_advances_is_picked_again_in_the_same_pass(world):
@@ -111,6 +112,85 @@ def test_a_counted_attempt_is_progress(world):
     behaviour["a-2"] = lambda i, s: rows["a-2"].update(status="closed")
     loop.run(once=True)
     assert runs == ["a-1", "a-1", "a-1", "a-2"]
+
+
+def test_req271_retry_without_progress(world, monkeypatch):
+    """A's job changes nothing while B's job runs: A waits until B ended, the line is logged once."""
+    rows, st, runs, logs, behaviour = world
+    monkeypatch.setattr(C, "general", {"poll_s": 1}, raising=False)
+    monkeypatch.setattr(schedule, "_CURRENT", schedule.Active(max_parallel=3))
+    monkeypatch.setattr(schedule, "update", lambda now: schedule.current())
+    second_read, skipped = threading.Event(), threading.Event()
+    reads: list[int] = []
+    real_read = loop.read_ready
+
+    def read():
+        reads.append(1)
+        if len(reads) == 2:  # both jobs (plus the summary job) started in pass 1 and still run
+            second_read.set()
+        return real_read()
+
+    monkeypatch.setattr(loop, "read_ready", read)
+    seen: list[list[str]] = []
+    line = "a-1: run changed nothing, skipped until idle"
+    real_log = loop.log
+
+    def log(msg):
+        real_log(msg)
+        if msg == line:
+            skipped.set()
+
+    monkeypatch.setattr(loop, "log", log)
+
+    def run_a(i, s):
+        second_read.wait(10)  # A ends only after the loop read the rows with both jobs running
+
+    def run_b(i, s):
+        skipped.wait(10)
+        seen.append(list(runs))  # what ran while B was still running
+        rows["a-2"]["status"] = "closed"
+
+    behaviour["a-1"], behaviour["a-2"] = run_a, run_b
+    loop.run(once=True)
+    assert seen[0] == ["a-1", "a-2"]  # A was not started again while B ran
+    assert logs.count(line) == 1
+
+
+@pytest.mark.parametrize("advances", [True, False], ids=["progress", "unchanged"])
+def test_req271_a_job_that_ended_before_the_idle_check_is_still_judged(
+    world, monkeypatch, advances
+):
+    """Jobs that finish as they start (parallel pool) are collected and judged, not dropped."""
+    rows, st, runs, logs, behaviour = world
+    monkeypatch.setattr(C, "general", {"poll_s": 1}, raising=False)
+    monkeypatch.setattr(schedule, "_CURRENT", schedule.Active(max_parallel=3))
+    monkeypatch.setattr(schedule, "update", lambda now: schedule.current())
+    real_start = loop.pool.Pool.start
+
+    def start(self, *a, **k):
+        job = real_start(self, *a, **k)
+        if job is not None:
+            job.done.wait(10)  # the job has ended before the scheduler looks at it again
+        return job
+
+    monkeypatch.setattr(loop.pool.Pool, "start", start)
+    steps = ["x", "y"]
+
+    def advance(i, s):
+        rows["a-1"]["labels"] = ["role:r", steps.pop(0)] if steps else []
+        if not steps:
+            rows["a-1"]["status"] = "closed"
+
+    behaviour["a-1"] = advance if advances else (lambda i, s: None)
+    behaviour["a-2"] = lambda i, s: rows["a-2"].update(status="closed")
+    loop.run(once=True)
+    line = "a-1: run changed nothing, skipped until idle"
+    if advances:
+        assert sorted(runs) == ["a-1", "a-1", "a-2"]  # both jobs start in pass 1
+        assert line not in logs
+    else:
+        assert sorted(runs) == ["a-1", "a-2"]
+        assert logs.count(line) == 1
 
 
 SHOWN = {

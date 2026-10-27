@@ -1092,7 +1092,7 @@ def run(once=False, max_tickets=None):
         pool.install(pool.Admission(waiting_path=C.data / "pool.json"))
         done = 0
         job_counter = 0
-        # Tickets whose last run in this pass changed nothing (see docs/architecture.md, loop).
+        # Tickets whose last run changed nothing: skipped until idle (docs/architecture.md, loop).
         stalled: set[tuple[str, str]] = set()
         # Ended ticket jobs, judged on the next read of the ready rows.
         pending: list[tuple[str, str, str]] = []
@@ -1216,6 +1216,7 @@ def run(once=False, max_tickets=None):
                             s, restarts.pop(0), release, lambda: stop_requested[0]
                         )
                         restarts.clear()
+                collect(0)  # judge jobs that ended since the last pass against fresh rows
                 ready_by_db = read_ready()
                 notify_human_tasks(s, ready_by_db)
                 save_state(s)
@@ -1225,7 +1226,7 @@ def run(once=False, max_tickets=None):
                         and (pdb, ptid) not in stalled
                     ):
                         stalled.add((pdb, ptid))
-                        log(f"{ptid}: run changed nothing, skipped for the rest of this pass")
+                        log(f"{ptid}: run changed nothing, skipped until idle")
                 pending.clear()
                 started = False
                 while (
@@ -1234,6 +1235,8 @@ def run(once=False, max_tickets=None):
                     and jobs.free_slots()
                 ):
                     owned = jobs.owned
+                    # An ended ticket job is judged at the next read: no re-pick from stale rows.
+                    unjudged = {m[:2] for m in marks.values()} | {m[:2] for m in pending}
                     db, i, role = next_ticket(
                         frozenset(active),
                         paused_until,
@@ -1243,6 +1246,7 @@ def run(once=False, max_tickets=None):
                                 r
                                 for r in rs
                                 if (d, r.get("id")) not in stalled
+                                and (d, r.get("id")) not in unjudged
                                 and pool.ticket_key(d, str(r.get("id"))) not in owned
                             ]
                             for d, rs in ready_by_db.items()
@@ -1277,7 +1281,10 @@ def run(once=False, max_tickets=None):
                     idle_wait(C.general.get("poll_s", 30))
                     continue
                 if not started:
-                    stalled.clear()  # a new pass may pick them again
+                    collect(0)
+                    if pending or jobs.running():
+                        continue  # a completion found now needs a fresh read first
+                    stalled.clear()  # idle: no job runs and nothing started, so retry them
                     if once or stop_requested[0]:
                         break
                     idle_wait(C.general.get("poll_s", 30))
