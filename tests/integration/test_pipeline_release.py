@@ -572,9 +572,7 @@ def test_req287_skip_release_keeps_only_a_verified_tag(env, monkeypatch, scenari
     else:
         move_after_tag(env, monkeypatch, moved_fragment)
 
-    env.cfg.update(
-        {"steps": ["release", "command:install"], "commands": {"install": "echo {tag}"}}
-    )
+    env.cfg.update({"steps": ["release", "command:install"], "commands": {"install": "echo {tag}"}})
     hooks.step_kind("command:", builtin=True)(pipeline._command)
     outputs = []
     monkeypatch.setattr(pipeline, "_write_log", lambda db, step, output: outputs.append(output))
@@ -587,7 +585,10 @@ def test_req287_skip_release_keeps_only_a_verified_tag(env, monkeypatch, scenari
 
     s["pipeline_requests"] = {
         "sys:20261019T120001000000Z:abcdef01": {
-            "db": "sys", "action": "skip", "step": "release", "at": "2026-10-19T12:00:00Z"
+            "db": "sys",
+            "action": "skip",
+            "step": "release",
+            "at": "2026-10-19T12:00:00Z",
         }
     }
     e = tick(s)
