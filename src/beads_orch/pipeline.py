@@ -1794,6 +1794,9 @@ def _release_steps(ctx: StepContext) -> Outcome:
     def on_wait(busy: set[str]) -> None:
         branch = base if base_key in busy else rb
         waited.append(branch)
+        # persist the recorded release before a long wait, so a hard kill resumes from it
+        _put(ctx.s, db, e)
+        save_state(ctx.s)
         log(f"pipeline {db}: release waits for the merge queue of {one_line(clean(branch), 200)}")
 
     with pool.claim(

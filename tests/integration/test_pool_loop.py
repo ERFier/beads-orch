@@ -492,6 +492,9 @@ who = who.strip().replace(" ", "_").replace("/", "_")
 def log(what):
     with open({events!r}, "a", encoding="utf-8") as f:
         f.write(what + " " + who + "\\n")
+tags = subprocess.run(["git", "tag", "-l"], capture_output=True, text=True).stdout.split()
+with open({events!r} + ".tags-" + who, "w", encoding="utf-8") as f:
+    f.write(" ".join(tags))
 log("gate-start")
 held = os.path.exists(os.path.join({go!r}, "hold-" + who))
 if held or (who != "change" and os.path.exists(os.path.join({go!r}, "hold-merges"))):
@@ -623,7 +626,9 @@ def test_req292_merge_waits_for_the_release(workspace, tmp_path, monkeypatch, _n
     ws.orch("approve", *[x for x in ws.issues(REPO_RELEASE) if x.endswith("-002")])  # B is ready
     (go / first).write_text("", encoding="utf-8")
     _wait(lambda: len(_merge_subjects(events)) == 2, p, "the second merge gate starts", out)
-    # B's merge started only after the release step ended.
+    # B's merge gate started only after the release step tagged v0.2.0.
+    second = _merge_subjects(events)[1]
+    assert "v0.2.0" in Path(f"{events}.tags-{second}").read_text(encoding="utf-8").split()
     assert "run r1 finished" in out.text()
     _assert_released(ws)
     (go / _merge_subjects(events)[1]).write_text("", encoding="utf-8")

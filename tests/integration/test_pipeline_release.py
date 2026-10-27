@@ -176,7 +176,11 @@ def git_words(env):
 
 
 @pytest.mark.req("REQ-292")
-def test_req292_stop_while_waiting_keeps_the_recorded_release(env):
+def test_req292_stop_while_waiting_keeps_the_recorded_release(env, monkeypatch):
+    saved: list[dict] = []
+    monkeypatch.setattr(
+        pipeline, "save_state", lambda s: saved.append(dict(s["pipeline"]["sys"]["release"]))
+    )
     p = pool.Pool(max_parallel=lambda: 2)
     hold = threading.Event()
     key = pool.target_key("sys", "develop")
@@ -192,6 +196,8 @@ def test_req292_stop_while_waiting_keeps_the_recorded_release(env):
         pipeline.tick(s, NOW, started_at=NOW, halt=lambda: None, stopping=stop)
         e = s["pipeline"]["sys"]
         assert env.logs.count(waits) == 1
+        # the release was saved before the wait, so a hard kill resumes from it
+        assert saved and "commit" in saved[0] and "version" in saved[0]
         assert e["state"] == "waiting", e
         assert e["message"] == "release waits for the merge queue of develop"
         assert [rev(env, r) for r in refs] == before
