@@ -1671,7 +1671,8 @@ def test_debt_text(
         f"{est_s} s estimated gate time (budget {_fmt_budget(budget_s)}, "
         f"[repos.{db}] test_budget_s), "
         f"{added_e2e} e2e tests (budget {_fmt_budget(budget_e2e)}, "
-        f"[repos.{db}] test_budget_e2e); wall {added_s} s, noise {noise_s} s.\n\n"
+        f"[repos.{db}] test_budget_e2e); wall {added_s} s, noise {noise_s} s"
+        f"{journal.budget_suffix(res)}.\n\n"
         "This candidate asks for a change that pays this test debt:\n"
         "- Merge, parametrize, demote (e2e → integration → unit) or remove the tests the change "
         "added beyond one test per behaviour.\n"
@@ -1690,10 +1691,25 @@ def _budget_failed(tid: str, e: Exception) -> None:
 
 
 def _measured_text(
-    pair: tuple[dict, dict], res: dict, est_s: str, added_s: str, noise_s: str
+    pair: tuple[dict, dict],
+    earlier: list[dict],
+    res: dict,
+    est_s: str,
+    added_s: str,
+    noise_s: str,
 ) -> str:
     """The `Test debt measured` note (ADR-0034 Decision 4): numbers and checked ids only."""
     gate, ref = pair
+    wall_ref = next(
+        (
+            x
+            for x in earlier
+            if res.get("wall_ref_ticket") is not None
+            and x.get("ticket") == res.get("wall_ref_ticket")
+            and x.get("start") == res.get("wall_ref_start")
+        ),
+        None,
+    )
 
     def count(line: dict) -> str:
         tests = line.get("tests")
@@ -1715,9 +1731,11 @@ def _measured_text(
         indent=1,
         sort_keys=True,
     )
+    before = "-" if wall_ref is None else f"{wall_ref['duration_s']:.1f} s ({ident(wall_ref)})"
     return (
-        f"Test debt measured: gate {ref['duration_s']:.1f} s ({ident(ref)}) -> "
-        f"{gate['duration_s']:.1f} s ({ident(gate)}), wall {added_s} s, noise {noise_s} s; "
+        f"Test debt measured: gate {before} -> "
+        f"{gate['duration_s']:.1f} s ({ident(gate)}), wall {added_s} s, noise {noise_s} s"
+        f"{journal.budget_suffix(res)}; "
         f"tests {count(ref)} -> {count(gate)}; estimated {est_s} s\n\n"
         f"```json\n{block}\n```"
     )
@@ -1731,6 +1749,7 @@ def _test_budget(db: str, tid: str, k: str, rec: dict, s: dict | None = None) ->
         lines = journal.read()
         group = C.repos[db].get("test_budget_e2e_group", "tests/e2e")
         pair = journal.budget_gates(lines, db, {tid})
+        earlier = (journal._budget_pick(lines, db, {tid}) or ({}, []))[1]
         res = journal.test_budget(lines, db, {tid}, group)
         rec["test_budget"] = res if res is not None else {}
         if res is None:
@@ -1741,7 +1760,7 @@ def _test_budget(db: str, tid: str, k: str, rec: dict, s: dict | None = None) ->
         noise_s = _fmt_budget(res["noise_s"], ".1f")
         log(
             f"{tid}: test budget {est_s} s estimated gate time, {added_e2e} e2e tests; "
-            f"wall {added_s} s, noise {noise_s} s"
+            f"wall {added_s} s, noise {noise_s} s{journal.budget_suffix(res)}"
         )
         budget_s = C.repos[db].get("test_budget_s")
         budget_e2e = C.repos[db].get("test_budget_e2e")
@@ -1754,7 +1773,7 @@ def _test_budget(db: str, tid: str, k: str, rec: dict, s: dict | None = None) ->
             f"Test budget exceeded: {est_s} s estimated gate time "
             f"(budget {_fmt_budget(budget_s)}), "
             f"{added_e2e} e2e tests (budget {_fmt_budget(budget_e2e)}); "
-            f"wall {added_s} s, noise {noise_s} s"
+            f"wall {added_s} s, noise {noise_s} s{journal.budget_suffix(res)}"
         )
         tests = pair[0].get("tests") if pair else None
         tests = tests if isinstance(tests, dict) else {}
@@ -1795,7 +1814,7 @@ def _test_budget(db: str, tid: str, k: str, rec: dict, s: dict | None = None) ->
                 if x.get("id") in own and has_label(db, x, TEST_DEBT_LABEL)
             ]
             if paid and pair is not None:
-                notes_append(db, tid, _measured_text(pair, res, est_s, added_s, noise_s))
+                notes_append(db, tid, _measured_text(pair, earlier, res, est_s, added_s, noise_s))
                 log(f"{tid}: test debt measured for {', '.join(paid)}")
         except Exception as e:  # noqa: BLE001 - the note never changes the merge
             _budget_failed(tid, e)

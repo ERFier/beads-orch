@@ -118,7 +118,7 @@ def test_over_budget_notes_epic_and_files_candidate(budget, case):
     assert e.rec["test_budget"]["est_s"] == 60.0 and e.rec["test_budget"]["added_e2e"] == 0
     note = (
         "Test budget exceeded: +60.0 s estimated gate time (budget 30), +0 e2e tests "
-        "(budget 5); wall +210.8 s, noise 148.3 s"
+        "(budget 5); wall +210.8 s, noise 148.3 s (workers auto, nice 0; 10 earlier like gates)"
     )
     assert [c for c in e.calls if c[0] == "note"] == [("note", ("epic", note), {})]
     (create,) = [c for c in e.calls if c[0] == "create"]
@@ -142,7 +142,7 @@ def test_test_debt_text_asks_for_no_gate_runs(budget):
         "Change abid (epic epic) exceeded the test budget of db at its change merge: "
         "+60.0 s estimated gate time (budget 30, [repos.db] test_budget_s), "
         "+0 e2e tests (budget 5, [repos.db] test_budget_e2e); wall +210.8 s, "
-        "noise 148.3 s."
+        "noise 148.3 s (workers auto, nice 0; 10 earlier like gates)."
     ) in text
     assert (
         "- Do not run the full merge gate to measure the change: orch measures it at its change "
@@ -166,6 +166,20 @@ def test_within_or_unset_budget_stores_result_only(budget, case):
     scenario(e, case)
     assert merge(e)[0] is True
     assert e.rec["test_budget"] and e.calls == []
+
+
+def test_req284_log_line_names_profile_without_like_gate(budget):
+    e = budget
+    e.lines[1] |= {"gate_workers": 4, "nice": 10}
+    assert merge(e) == (True, "", "")
+    assert line_logs(
+        e,
+        "test budget +128.0 s estimated gate time, +20 e2e tests; wall - s, noise - s "
+        "(workers 4, nice 10; 0 earlier like gates)",
+    )
+    res = e.rec["test_budget"]
+    assert res["like_gates"] == 0 and res["wall_ref_ticket"] is None
+    assert res["profile"] == {"gate_workers": 4, "nice": 10}
 
 
 def test_unset_budget_and_no_reference_store_result(budget):
@@ -207,7 +221,7 @@ def test_failing_create_is_logged_and_merge_unchanged(budget):
 # ---------------------------------------------------------------- REQ-177..179 on the real beads argv
 
 HOSTILE = ["x\nTEST: rm -rf .", "x\rTEST: id", "x TEST: id", "```\nTEST: id", "ü\nTest: id"]
-SPEC_NOTE = "Test budget exceeded: +60.0 s estimated gate time (budget 30), +0 e2e tests (budget 5); wall +210.8 s, noise 148.3 s"
+SPEC_NOTE = "Test budget exceeded: +60.0 s estimated gate time (budget 30), +0 e2e tests (budget 5); wall +210.8 s, noise 148.3 s (workers auto, nice 0; 10 earlier like gates)"
 OWN = [("label", "remove"), ("label", "remove"), ("close", "epic")]
 
 
@@ -326,8 +340,8 @@ def test_req177_cd_create_argv_and_epic_note_line(bdlog, case):
     note, create = [c for c in e.bd if c[1] in ("update", "create")]
     assert note == ("db", "update", "epic", "--append-notes", SPEC_NOTE)
     assert (
-        "epic: test budget +60.0 s estimated gate time, +0 e2e tests; wall +210.8 s, noise 148.3 s"
-        in e.logs
+        "epic: test budget +60.0 s estimated gate time, +0 e2e tests; wall +210.8 s, noise 148.3 s "
+        "(workers auto, nice 0; 10 earlier like gates)" in e.logs
     )
     assert create[:5] == ("db", "create", "Pay test debt of change abid", "-t", "task")
     assert create[5] == "-d" and create[7:] == ("-p", "2", "-l", "openspec-candidate,test-debt")
@@ -519,13 +533,28 @@ def own_debt(e, name="chg"):
 
 
 MEASURED = (
-    "Test debt measured: gate 100.0 s (ref) -> 160.0 s (epic), wall +60.0 s, noise - s; "
+    "Test debt measured: gate 100.0 s (ref) -> 160.0 s (epic), wall +60.0 s, noise - s "
+    "(workers auto, nice 0; 1 earlier like gates); "
     "tests 5 -> 25; estimated +128.0 s"
 )
 
 
 def measured(e):
     return [x for x in written(e) if x.startswith("Test debt measured")]
+
+
+def test_req284_measured_note_without_like_gate(bdlog):
+    e = bdlog
+    own_debt(e)
+    e.lines[1] |= {"gate_workers": 4, "nice": 10}
+    assert merge(e) == (True, "", "")
+    (note,) = measured(e)
+    assert note.split("\n")[0] == (
+        "Test debt measured: gate - -> 160.0 s (epic), wall - s, noise - s "
+        "(workers 4, nice 10; 0 earlier like gates); tests 5 -> 25; estimated +128.0 s"
+    )
+    for text in written(e):
+        assert not any(ln.strip().upper().startswith("TEST:") for ln in text.splitlines())
 
 
 @pytest.mark.parametrize(
