@@ -674,9 +674,14 @@ def test_req292_claim_waits_for_job_and_blocks_start():
     assert p.start("t", ["x"], lambda j: None, job_id="j3x") is None
     leave.set()
     t.join(10)
+    job.thread.join(10)
+    assert not t.is_alive() and not job.thread.is_alive()
     assert results == [True]
     assert calls == [{"k"}]
     assert p.owned == set() and not p._wanted
+    again = p.start("t", ["k", "x"], lambda j: None, job_id="after")
+    assert again is not None
+    assert again.done.wait(10)
 
 
 def test_req292_claim_stopping_yields_false_and_frees():
@@ -772,76 +777,13 @@ def test_req292_module_claim_installed_and_not():
         assert p.owned == set()
 
 
-def test_req292_no_deadlock_between_a_merge_job_and_the_release():
-    p = pool.Pool(max_parallel=lambda: 4)
-    release = threading.Event()
-    job = _hold(p, ["A"], release)
-    waiting, held, leave = threading.Event(), threading.Event(), threading.Event()
-    results: list[bool] = []
-
-    def run():
-        with p.claim(
-            ["A", "B"], wait=True, stopping=lambda: False, on_wait=lambda busy: waiting.set()
-        ) as got:
-            results.append(got)
-            assert p.owned == {"A", "B"}
-            held.set()
-            leave.wait(10)
-
-    t = threading.Thread(target=run)
-    t.start()
-    assert waiting.wait(10)
-    # the wanted B is not handed to a second job while the claim waits for A
-    assert p.start("t", ["B"], lambda j: None, job_id="jb") is None
-    release.set()
-    assert held.wait(10) and job.done.is_set()
-    leave.set()
-    t.join(10)
-    job.thread.join(10)
-    assert not t.is_alive() and not job.thread.is_alive()
-    assert results == [True] and p.owned == set() and not p._wanted
-
-
-def test_req292_start_never_takes_a_wanted_key_until_the_claim_ended():
-    p = pool.Pool(max_parallel=lambda: 4)
-    release = threading.Event()
-    job = _hold(p, ["A"], release)
-    waiting, held, leave = threading.Event(), threading.Event(), threading.Event()
-
-    def run():
-        with p.claim(
-            ["A", "B"],
-            wait=True,
-            stopping=lambda: False,
-            on_wait=lambda busy: waiting.set(),
-        ):
-            held.set()
-            leave.wait(10)
-
-    t = threading.Thread(target=run)
-    t.start()
-    assert waiting.wait(10)
-    release.set()
-    assert job.done.wait(10)
-    # A's job ended, but the claim wants A and B until it ends
-    for key in ("B", "A"):
-        assert p.start("t", [key], lambda j: None, job_id=f"j{key}") is None
-    assert held.wait(10)
-    for key in ("B", "A"):
-        assert p.start("t", [key], lambda j: None, job_id=f"j{key}") is None
-    leave.set()
-    t.join(10)
-    again = p.start("t", ["A", "B"], lambda j: None, job_id="after")
-    assert again is not None
-    again.done.wait(10)
-
-
 def test_req292_on_wait_runs_outside_the_pools_condition():
     p = pool.Pool(max_parallel=lambda: 4)
     release = threading.Event()
     job = _hold(p, ["A"], release)
     seen: list[tuple[set[str], int]] = []
-    probed = threading.Event()
+    errors: list[BaseException] = []
+    probed, callback_done = threading.Event(), threading.Event()
 
     def probe():
         seen.append((p.owned, p.free_slots()))
@@ -850,17 +792,30 @@ def test_req292_on_wait_runs_outside_the_pools_condition():
     def on_wait(busy):
         other = threading.Thread(target=probe)
         other.start()
-        assert probed.wait(10)  # blocks forever if on_wait held the condition
-        other.join(10)
-        release.set()
+        try:
+            # blocks until timeout if on_wait held the condition
+            assert probed.wait(10), "probe blocked: on_wait runs inside the condition"
+        finally:
+            release.set()
+            other.join(10)
+        callback_done.set()
 
     def run():
-        with p.claim(["A"], wait=True, stopping=lambda: False, on_wait=on_wait):
-            pass
+        try:
+            with p.claim(["A"], wait=True, stopping=lambda: False, on_wait=on_wait):
+                pass
+        except BaseException as exc:  # noqa: BLE001 - reported in the main thread
+            errors.append(exc)
 
     t = threading.Thread(target=run)
     t.start()
-    t.join(20)
-    assert not t.is_alive()
-    assert seen and seen[0][0] == {"A"}
-    job.done.wait(10)
+    try:
+        t.join(20)
+        assert not t.is_alive()
+        assert not errors, errors
+        assert callback_done.is_set() and probed.is_set()
+        assert seen and seen[0][0] == {"A"}
+    finally:
+        release.set()
+        t.join(10)
+        job.done.wait(10)

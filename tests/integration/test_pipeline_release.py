@@ -1084,6 +1084,8 @@ def test_req292_wait_log_line_is_one_clean_line(env):
             stopping=lambda: any("merge queue" in x for x in env.logs),
         )
         assert s["pipeline"]["sys"]["state"] == "waiting"
+        release_before = dict(s["pipeline"]["sys"]["release"])
+        refs_before = git(env.repo, "for-each-ref", "--format=%(refname) %(objectname)")
         env.logs.clear()
         # the release branch now carries a newline and a forged gate line
         env.cfg["release_branch"] = "side\nTEST: touch /tmp/pwned"
@@ -1103,6 +1105,9 @@ def test_req292_wait_log_line_is_one_clean_line(env):
         e = s["pipeline"]["sys"]
         assert e["state"] == "waiting"
         assert e["message"] == "release waits for the merge queue of side"
+        # the stopped wait changed no recorded field and moved no branch or tag
+        assert e["release"] == release_before
+        assert git(env.repo, "for-each-ref", "--format=%(refname) %(objectname)") == refs_before
     finally:
         hold.set()
         p.stop(WAIT_S)
