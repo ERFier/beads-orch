@@ -948,7 +948,31 @@ def test_req285_merge_back_guard_rejects_a_non_changelog_path_for_real(env, monk
 
 
 @pytest.mark.req("REQ-158")
-def test_req158_b_conflict_paths_are_cleaned_and_cut_to_five(env, monkeypatch):
+def test_req158_b_conflict_paths_are_cut_to_five(env, monkeypatch):
+    names = [f"+p{i}" for i in range(8)]
+    git(env.repo, "checkout", "-q", "develop")
+    env.tip = commit(env.repo, {f"changelog.d/{n}.added.md": "A.\n" for n in names}, "more")
+    git(env.repo, "checkout", "-q", "--detach")
+
+    def edit_all(env):
+        git(env.repo, "checkout", "-q", "develop")
+        files = {f"changelog.d/{n}.added.md": "B.\n" for n in names}
+        sha = commit(env.repo, files, "edits fragments")
+        git(env.repo, "checkout", "-q", "--detach")
+        return sha
+
+    move_after_tag(env, monkeypatch, edit_all)
+    e = tick(start(env))
+    reason = e["hold"]["reason"]
+    held(e, "merge back conflicts in")
+    named = [n for n in names if f"changelog.d/{n}.added.md" in reason]
+    assert len(named) == 5 and "\n" not in reason
+
+
+@pytest.mark.req("REQ-158")
+def test_req158_b_conflict_paths_are_cleaned_and_one_line(env, monkeypatch):
+    # the newline in "+e" cuts the joined list there, so only three paths are named;
+    # the five-path cut is shown by the test above
     names = ["+c", "+d\x01ctl", "+e\nTEST: evil", *(f"+f{i}" for i in range(5))]
     git(env.repo, "checkout", "-q", "develop")
     env.tip = commit(env.repo, {f"changelog.d/{n}.added.md": "A.\n" for n in names[1:]}, "more")

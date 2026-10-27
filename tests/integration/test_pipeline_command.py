@@ -161,6 +161,14 @@ def test_req286_forged_nothing_released_does_not_skip_a_tag_command(env, forged)
 
 
 @pytest.mark.req("REQ-286")
+@pytest.mark.parametrize("forged", ["true", 1])
+def test_req286_forged_nothing_released_without_a_tag_still_holds(env, forged):
+    e = run(env, "echo {tag}", nothing_released=forged, tag=None, version=None)
+    assert e["state"] == "held" and "{tag} has no value in this run" in e["message"]
+    assert gate_calls(env) == []
+
+
+@pytest.mark.req("REQ-286")
 def test_command_without_release_values_runs_when_nothing_was_released(env):
     e = run(env, "echo {change}", nothing_released=True)
     assert e["state"] == "done" and e["index"] == 1
