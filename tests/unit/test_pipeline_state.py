@@ -127,7 +127,7 @@ def test_entry_keeps_valid_fields_and_drops_wrong_types(env):
 
 @pytest.mark.parametrize(
     ("raw_value", "expected"),
-    [(None, False), ("yes", False), (1, False), (True, True)],
+    [(None, False), ("yes", False), ("true", False), (1, False), (True, True)],
 )
 def test_nothing_released_loads_only_true_boolean(env, raw_value, expected):
     raw = {"v": 1}
