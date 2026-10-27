@@ -434,11 +434,16 @@ def q_all():
 
 
 QUESTION_ROUTE_AT = 3
+STOP_CAUSES = ("attempts", "review-rounds")
 
 
 def question_total(db: str, tid: str) -> int:
-    """Questions in q_all() with this db and blocks, answered or not."""
-    return sum(1 for q in q_all() if q["db"] == db and q["blocks"] == tid)
+    """Agent-asked questions in q_all() with this db and blocks, answered or not."""
+    return sum(
+        1
+        for q in q_all()
+        if q["db"] == db and q["blocks"] == tid and q.get("stop") not in STOP_CAUSES
+    )
 
 
 def questions_since_replan(db: str, tid: str, st: Mapping | None) -> int:
@@ -512,6 +517,8 @@ def q_format(q):
         lines[0] += f"  [system: {q['mirror']['id']}]"
     if q.get("triage_role"):
         lines.append(f"  Asked for: human (triaged to {q['triage_role']})")
+    if q.get("stop") in STOP_CAUSES:
+        lines.append(f"  Before needs-human: {q['stop']} limit on {q['blocks']}")
     if q.get("context"):
         lines.append(f"  Context: {q['context']}")
     for k, v in q.get("options", {}).items():
@@ -576,7 +583,10 @@ def record_answer(q, answer, by, note=None, general=False):
     if general:
         add_pending_decision(q, text)
     # a reused answer reaches the agent once, through cmd_ask's cleaned reuse line
-    log(f"{q['id']} answered ({by})" + ("" if q.get("reused_from") else f": {text}"))
+    log(
+        f"{q['id']} answered ({by})"
+        + ("" if q.get("reused_from") else f": {one_line(text, 500)}")
+    )
     emit("answered", question=q, by=by)
 
 
