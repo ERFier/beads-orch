@@ -78,16 +78,23 @@ def test_question_and_backlog_use_run_db(workspace, tmp_path, monkeypatch):
     [
         ("ask", "--blocks", "task", "--question", "Question"),
         ("backlog", "--title", "Finding"),
+        ("ids", "ADR-"),
         ("result", "--status", "done"),
     ],
 )
 def test_outside_run_has_no_effects(workspace, tmp_path, config, args):
     ws = workspace()
-    r = run_agentcli(tmp_path, *args, config=config)
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    r = run_agentcli(cwd, *args, config=config)
     assert r.returncode == 2
     assert r.stderr.decode().strip() == agentcli.OUTSIDE_RUN
     assert all(ws.issues(repo) == {} for repo in ("sys", "csaf-toolkit", "csaf-pipeline"))
-    assert not (tmp_path / ".orch-result.json").exists()
+    assert not (cwd / ".orch-result.json").exists()
+    assert r.stdout == b""
+    assert not (ws.sys / ".orchestra" / "state.json").exists()
+    assert not (ws.sys / ".orchestra" / "state.lock").exists()
+    assert list(cwd.iterdir()) == []
 
 
 @pytest.mark.parametrize("config", [None, "unused"])
@@ -506,3 +513,80 @@ def test_replayed_cut_off_system_ask_creates_the_mirror(workspace, tmp_path, mon
     q = json.loads(path.read_text(encoding="utf-8"))
     mirror = ws.issues(q["mirror"]["db"])[q["mirror"]["id"]]
     assert "role:answer-system" in mirror["labels"]
+
+
+def test_agent_reserves_ids(workspace):
+    ws = workspace()
+    repo = ws.root / "csaf-toolkit"
+    subdir = repo / "tests"
+    subdir.mkdir()
+    state = ws.sys / ".orchestra" / "state.json"
+    r = run_agentcli(
+        subdir, "ids", "ADR-", config=ws.sys / "orch.toml", extra_env={"ORCH_TICKET": "csaf-1"}
+    )
+    assert r.returncode == 0, r.stderr
+    lines = r.stdout.decode().splitlines()
+    assert len(lines) == 1 and lines[0].startswith("ADR-")
+    ids = json.loads(state.read_text())["ids"]
+    assert ids[f"csaf-toolkit:{lines[0]}"]["ticket"] == "csaf-1"
+    human = subprocess.run(
+        [sys.executable, "-m", "beads_orch", "ids", "--repo", "csaf-toolkit", "ADR-"],
+        cwd=ws.sys,
+        env=os.environ | {"PYTHONPATH": SRC},
+        capture_output=True,
+        text=True,
+    )
+    assert human.returncode == 0, human.stderr
+    assert human.stdout.strip() != lines[0]
+    ids = json.loads(state.read_text())["ids"]
+    assert ids[f"csaf-toolkit:{human.stdout.strip()}"]["ticket"] == "human"
+
+
+@pytest.mark.parametrize("seeded", [False, True])
+@pytest.mark.parametrize("db", ["", "nope"])
+def test_req14_f_agent_ids_unknown_db(workspace, tmp_path, db, seeded):
+    ws = workspace()
+    state = ws.sys / ".orchestra" / "state.json"
+    if seeded:
+        state.parent.mkdir(exist_ok=True)
+        state.write_text('{"ids": {}, "notified": ["n"]}', encoding="utf-8")
+    before = state.read_bytes() if seeded else None
+    r = run_agentcli(tmp_path, "ids", "REQ-", config=ws.sys / "orch.toml", db=db)
+    assert r.returncode == 2
+    assert r.stderr.decode().startswith("orch-agent ids: ")
+    assert r.stdout == b""
+    assert not (ws.sys / ".orchestra" / "state.lock").exists()
+    if seeded:
+        assert state.read_bytes() == before
+    else:
+        assert not state.exists()
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        *[
+            (p,)
+            for p in (
+                "--open-files-in-pager=touch x",
+                "-e",
+                "REQ-;x",
+                "--x",
+                "R.*",
+                "REQ-$(id)",
+            )
+        ],
+        *[("REQ-", "--count", c) for c in ("21", "0", "x", "-1")],
+    ],
+)
+def test_req14_f_agent_ids_invalid_input_changes_nothing(workspace, tmp_path, args):
+    ws = workspace()
+    state = ws.sys / ".orchestra" / "state.json"
+    state.parent.mkdir(exist_ok=True)
+    state.write_text('{"ids": {}, "notified": ["n"]}', encoding="utf-8")
+    before = state.read_bytes()
+    r = run_agentcli(tmp_path, "ids", *args, config=ws.sys / "orch.toml")
+    assert r.returncode == 2
+    assert r.stdout == b""
+    assert state.read_bytes() == before
+    assert not (tmp_path / "x").exists() and not (ws.sys / "x").exists()

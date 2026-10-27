@@ -62,7 +62,7 @@ def test_cwd_modules_not_imported(workspace, tmp_path):
     _plant(cwd, markers)
     r = _run_wrapper(ws, cwd)
     assert r.returncode == 0, r.stderr
-    assert _subcommands(r) == ["ask", "backlog", "result"]
+    assert _subcommands(r) == ["ask", "backlog", "ids", "result"]
     assert list(markers.iterdir()) == []
 
 
@@ -75,4 +75,4 @@ def test_cwd_beads_orch_package_not_imported(workspace, tmp_path):
     (cwd / "beads_orch" / "agentcli.py").write_text("raise SystemExit(3)\n", encoding="utf-8")
     r = _run_wrapper(ws, cwd)
     assert r.returncode == 0, r.stderr
-    assert _subcommands(r) == ["ask", "backlog", "result"]
+    assert _subcommands(r) == ["ask", "backlog", "ids", "result"]

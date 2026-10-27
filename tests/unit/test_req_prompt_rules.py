@@ -114,3 +114,31 @@ def test_ask_rule_in_every_prompt_with_ask(prompt):
         "tester.md",
         "worker.md",
     }
+
+
+ID_PROMPTS = [
+    "proposer.md",
+    "architect.md",
+    "security-architect.md",
+    "system-architect.md",
+    "system-security-architect.md",
+    "worker.md",
+    "merge-resolver.md",
+]
+
+
+@pytest.mark.parametrize("name", ID_PROMPTS)
+def test_req291_prompts_reserve_ids_with_orch_ids(name):
+    assert "$ORCH ids" in _raw(PROMPT_DIR / name)
+
+
+def test_req291_openspec_input_copies_named_ids_verbatim():
+    assert "copy them into the tickets verbatim" in _raw(PROMPT_DIR / "openspec-input.md")
+
+
+def test_req291_merge_resolver_renumbers_only_the_merged_in_side():
+    assert "renumber only that side" in _raw(PROMPT_DIR / "merge-resolver.md")
+
+
+def test_req291_planner_has_no_id_rule():
+    assert "$ORCH ids" not in _raw(PROMPT_DIR / "planner.md")

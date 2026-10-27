@@ -12,6 +12,7 @@ import subprocess
 import time
 import unicodedata
 from collections.abc import Iterator, Mapping
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from datetime import time as datetime_time
 
@@ -35,9 +36,18 @@ _DICT_SECTIONS = (
     "pipeline_requests",
     "approvals",
     "runs",
+    "ids",
 )
 
 OID_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+ID_PREFIX_RE = re.compile(r"[A-Z]{1,8}-?")
+
+
+@dataclass(frozen=True)
+class IdNumber:
+    value: int
+    width: int
+
 
 PAUSE_STEPS_MAX = 3
 PAUSE_HORIZON = timedelta(days=8, hours=1)
@@ -313,6 +323,54 @@ def state_lock() -> Iterator[None]:
         yield
     finally:
         _release_lock(lock_path, fd)
+
+
+def reserve_ids(
+    db: str,
+    prefix: str,
+    count: int,
+    owner: str,
+    found: IdNumber | None,
+    base_found: IdNumber | None,
+    now: str,
+) -> list[str]:
+    """Read, prune, choose and record ids in one state lock hold (ADR-0051)."""
+    with state_lock():
+        try:
+            disk = json.loads(C.state_file.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            disk = {}
+        except (OSError, ValueError) as exc:
+            raise RuntimeError(
+                f"ids: cannot read {C.state_file.name}: {clean_reason(str(exc))}"
+            ) from None
+        if not isinstance(disk, dict):
+            raise RuntimeError(f"ids: cannot read {C.state_file.name}: expected an object")
+        ids = _section(disk, "ids").copy()
+        highest = found
+        pattern = re.compile(re.escape(f"{db}:{prefix}") + r"(\d{1,6})")
+        for key in list(ids):
+            match = pattern.fullmatch(key)
+            if match is None:
+                continue
+            digits = match[1]
+            number = IdNumber(int(digits), len(digits))
+            if base_found is not None and number.value <= base_found.value:
+                del ids[key]
+            elif highest is None or number.value > highest.value:
+                highest = number
+        start = highest.value + 1 if highest is not None else 1
+        width = highest.width if highest is not None else (4 if prefix == "ADR-" else 1)
+        if start + count - 1 > 999999:
+            raise RuntimeError(f"ids: no {prefix} ids of 6 digits left in {db}")
+        printed = [f"{prefix}{number:0{width}d}" for number in range(start, start + count)]
+        for id_ in printed:
+            ids[f"{db}:{id_}"] = {"ticket": owner, "at": now}
+        disk["ids"] = ids
+        tmp = C.state_file.with_name("state.json.tmp")
+        tmp.write_text(json.dumps(disk, indent=2, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, C.state_file)
+        return printed
 
 
 def save_state(s):

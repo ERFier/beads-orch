@@ -1,0 +1,258 @@
+"""Pure id parsing and locked reservation arithmetic (ADR-0051)."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import subprocess
+from contextlib import contextmanager
+
+import pytest
+
+from beads_orch import cli, gitops, state
+from beads_orch.config import C
+from beads_orch.gitops import adr_file_number, parse_id_lines
+from beads_orch.state import IdNumber, load_state, reserve_ids, save_state
+
+
+def test_parse_id_lines_per_ref_maximum():
+    assert parse_id_lines(
+        "refs/heads/develop:docs/a:REQ-12\n"
+        "refs/heads/develop:docs/a:REQ-40\n"
+        "refs/heads/develop:docs/a:REQ-9\n"
+        "refs/heads/feature/x:docs/a:REQ-0050\n",
+        "REQ-",
+    ) == {"refs/heads/develop": IdNumber(40, 2), "refs/heads/feature/x": IdNumber(50, 4)}
+
+
+def test_req290_inflated_number_on_a_branch():
+    assert parse_id_lines(
+        "refs/heads/x:docs/a:REQ-1234567\n"
+        "refs/heads/x:docs/a:REQ-12a\n"
+        "refs/heads/x:docs/a:REQ-40\n",
+        "REQ-",
+    ) == {"refs/heads/x": IdNumber(40, 2)}
+
+
+def test_parse_id_lines_control_bytes_yield_only_number():
+    assert parse_id_lines("refs/heads/x:docs/\x1b[31m\x07:REQ-40\n", "REQ-") == {
+        "refs/heads/x": IdNumber(40, 2)
+    }
+
+
+@pytest.mark.parametrize(
+    "path,expected",
+    [("docs/adr/0007-x.md", IdNumber(7, 4)), ("1234567-x.md", None)],
+)
+def test_adr_file_number(path, expected):
+    assert adr_file_number(path) == expected
+
+
+@pytest.fixture
+def st(tmp_path, monkeypatch):
+    monkeypatch.setattr(C, "data", tmp_path, raising=False)
+    monkeypatch.setattr(C, "state_file", tmp_path / "state.json", raising=False)
+    return C.state_file
+
+
+def write(st, data):
+    st.write_text(json.dumps(data), encoding="utf-8")
+
+
+def disk(st):
+    return json.loads(st.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize(
+    "found,reserved,expected",
+    [
+        (IdNumber(40, 2), "db:REQ-30", ["REQ-41", "REQ-42"]),
+        (IdNumber(40, 2), "db:REQ-50", ["REQ-51", "REQ-52"]),
+    ],
+)
+def test_req288_next_number_above_scan_and_reservations(st, found, reserved, expected):
+    write(st, {"ids": {reserved: {"ticket": "old", "at": "then"}}})
+    assert reserve_ids("db", "REQ-", 2, "ticket", found, None, "now") == expected
+    for id_ in expected:
+        assert disk(st)["ids"][f"db:{id_}"] == {"ticket": "ticket", "at": "now"}
+
+
+@pytest.mark.parametrize(
+    "prefix,found,reservations,expected",
+    [
+        ("REQ-", IdNumber(50, 4), {}, "REQ-0051"),
+        ("REQ-", None, {"db:REQ-0050": {}}, "REQ-0051"),
+        ("REQ-", IdNumber(287, 3), {}, "REQ-288"),
+        ("REQ-", None, {}, "REQ-1"),
+        ("ADR-", None, {}, "ADR-0001"),
+    ],
+)
+def test_req288_padding(st, prefix, found, reservations, expected):
+    write(st, {"ids": reservations})
+    assert reserve_ids("db", prefix, 1, "human", found, None, "now") == [expected]
+
+
+def test_req289_pruning_only_matching_repo_and_prefix(st):
+    kept = {"other:REQ-2": {}, "db:R-2": {}, "db:REQ-9": {}}
+    write(st, {"ids": {"db:REQ-2": {}, "db:REQ-5": {}, **kept}})
+    assert reserve_ids("db", "REQ-", 1, "human", IdNumber(5, 1), IdNumber(5, 1), "now") == [
+        "REQ-10"
+    ]
+    assert disk(st)["ids"] == {**kept, "db:REQ-10": {"ticket": "human", "at": "now"}}
+
+
+def test_req289_malformed_keys_ignored_and_kept(st):
+    kept = {"x": {}, "db:REQ-1234567": {}, "other:REQ-9": {}}
+    write(st, {"ids": kept})
+    assert reserve_ids("db", "REQ-", 1, "human", None, IdNumber(10, 2), "now") == ["REQ-1"]
+    assert disk(st)["ids"] == {**kept, "db:REQ-1": {"ticket": "human", "at": "now"}}
+
+
+def test_req289_non_object_reservation_still_counts(st):
+    write(st, {"ids": {"db:REQ-0050": "damaged"}})
+    assert reserve_ids("db", "REQ-", 1, "human", None, None, "now") == ["REQ-0051"]
+    assert disk(st)["ids"]["db:REQ-0050"] == "damaged"
+
+
+def test_non_dict_ids_section_reads_as_empty(st):
+    write(st, {"ids": "damaged"})
+    assert reserve_ids("db", "REQ-", 1, "human", None, None, "now") == ["REQ-1"]
+
+
+@pytest.mark.parametrize("found,count", [(999999, 1), (999990, 20)])
+def test_req290_overflow_leaves_state_identical(st, found, count):
+    write(st, {"ids": {"db:REQ-2": {}}, "tickets": {"x": {}}})
+    before = st.read_bytes()
+    with pytest.raises(RuntimeError, match="ids: no REQ- ids of 6 digits left in db"):
+        reserve_ids("db", "REQ-", count, "human", IdNumber(found, 6), IdNumber(2, 1), "now")
+    assert st.read_bytes() == before
+
+
+def test_reservation_changes_only_ids_under_one_lock(st, monkeypatch):
+    original = {name: {"untouched": [1, None]} for name in state._DICT_SECTIONS if name != "ids"}
+    original.update({"unknown": [1, 2], "running": "marker", "notified": ["x"]})
+    write(st, original)
+    real_lock = state.state_lock
+    holds = []
+
+    @contextmanager
+    def lock():
+        assert not holds
+        with real_lock():
+            holds.append(True)
+            yield
+
+    def forbidden(*args):
+        pytest.fail("save_state must not run during reservation")
+
+    monkeypatch.setattr(state, "state_lock", lock)
+    monkeypatch.setattr(state, "save_state", forbidden)
+    reserve_ids("db", "REQ-", 1, "human", None, None, "now")
+    result = disk(st)
+    result.pop("ids")
+    assert result == original
+    assert holds == [True]
+
+
+def test_req289_dispatcher_save_keeps_reservations(st):
+    s = load_state()
+    reserve_ids("db", "REQ-", 1, "human", None, None, "now")
+    s["tickets"]["db:x"] = {}
+    save_state(s)
+    assert disk(st)["ids"] == {"db:REQ-1": {"ticket": "human", "at": "now"}}
+    assert disk(st)["tickets"]["db:x"] == {}
+
+
+@pytest.mark.parametrize("seeded", [False, True])
+@pytest.mark.parametrize(
+    "prefix,count,named",
+    [
+        *[
+            (p, "1", p)
+            for p in ("req-", "REQ-;x", "ABCDEFGHI", "", "-e", "--x", "R.*", "REQ-$(id)")
+            + ("REQ-`id`", "REQ- x")
+        ],
+        ("--open-files-in-pager=touch x", "1", "open-files-in-page"),
+        *[("REQ-", c, "--count") for c in ("0", "21", "x", "-1", "1" * 5000)],
+    ],
+)
+def test_req290_invalid_input_exits_2_before_scan(
+    st, monkeypatch, capsys, prefix, count, named, seeded
+):
+    calls = []
+
+    def forbidden(*args):
+        pytest.fail("id_scan must not run")
+
+    monkeypatch.setattr(gitops, "id_scan", forbidden)
+    monkeypatch.setattr(gitops, "git", lambda *a, **k: calls.append(a))
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: calls.append(a))
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: calls.append(a))
+    if seeded:
+        write(st, {"ids": {"db:REQ-2": {}}, "notified": ["n"]})
+    before = st.read_bytes() if seeded else None
+    args = argparse.Namespace(prefix=prefix, count=count, repo="db", owner=None)
+    with pytest.raises(SystemExit) as exit_:
+        cli.cmd_ids(args)
+    assert exit_.value.code == 2
+    err = capsys.readouterr().err
+    assert err.startswith("orch ids: ")
+    assert named in err
+    assert calls == []
+    if seeded:
+        assert st.read_bytes() == before
+    else:
+        assert not st.exists()
+
+
+@pytest.mark.parametrize("ids", [[], "x", None, 5])
+def test_req289_non_object_ids_section_survives_load_and_save(st, ids):
+    write(st, {"ids": ids})
+    s = load_state()
+    s["tickets"]["db:x"] = {}
+    save_state(s)
+    assert disk(st)["ids"] == {}
+    assert reserve_ids("db", "REQ-", 1, "human", None, None, "now") == ["REQ-1"]
+
+
+@pytest.mark.parametrize("value", [None, 5, "x", [], {"ticket": 3}])
+def test_req289_odd_reservation_values_never_lower_a_number(st, value):
+    write(st, {"ids": {"db:REQ-x": value, "db:REQ-7": value, "db:REQ-3": {}}})
+    assert reserve_ids("db", "REQ-", 1, "human", None, None, "now") == ["REQ-8"]
+    ids = disk(st)["ids"]
+    assert ids["db:REQ-x"] == value
+    assert ids["db:REQ-7"] == value
+
+
+def test_req290_scan_runs_outside_the_state_lock(st, monkeypatch):
+    seen = []
+
+    def scan(db, prefix):
+        seen.append((C.data / "state.lock").exists())
+        return {}, None
+
+    monkeypatch.setattr(gitops, "id_scan", scan)
+    monkeypatch.setattr(C, "repos", {"db": {"base_branch": "develop"}}, raising=False)
+    cli.cmd_ids(argparse.Namespace(prefix="REQ-", count="1", repo="db", owner=None))
+    assert seen == [False]
+
+
+def test_req290_git_stderr_control_characters_become_one_clean_line(st, monkeypatch, capsys):
+    class Failed:
+        returncode = 128
+        stdout = ""
+        stderr = "fatal: a\x1b[2Jb\x07\nsecond"
+
+    monkeypatch.setattr(
+        C, "repos", {"db": {"adr_dir": "docs/adr", "base_branch": "develop"}}, raising=False
+    )
+    monkeypatch.setattr(gitops, "repo_path", lambda db: st.parent)
+    monkeypatch.setattr(gitops, "git", lambda *a, **k: Failed())
+    with pytest.raises(SystemExit) as exit_:
+        cli.cmd_ids(argparse.Namespace(prefix="REQ-", count="1", repo="db", owner=None))
+    assert exit_.value.code == 1
+    err = capsys.readouterr().err
+    assert len(err.splitlines()) == 1
+    assert "second" not in err
+    assert all(ch.isprintable() or ch == "\n" for ch in err)
+    assert not st.exists()
