@@ -674,3 +674,33 @@ def test_req292_one_job_at_a_time_never_waits(workspace, tmp_path, monkeypatch, 
     _finish(p, out)
     assert "release waits for the merge queue" not in out.text()
     _assert_released(ws)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the abort path needs POSIX signal semantics")
+def test_req292_second_interrupt_while_the_release_waits_moves_nothing(
+    workspace, tmp_path, monkeypatch, _no_leftovers
+):
+    ws = workspace()
+    events, go, p, out = _start_release_run(
+        ws, tmp_path, monkeypatch, _no_leftovers, ["A"], ["hold-change", "hold-merges"]
+    )
+    _wait(lambda: len(_merge_subjects(events)) == 1, p, "the merge gate starts", out)
+    (go / "change").write_text("", encoding="utf-8")
+    _wait(lambda: RELEASE_WAITS in out.text(), p, "release waits", out)
+    refs = ("main", "develop", "refs/tags/v0.1.0")
+    before = [_toolkit(ws, "rev-parse", r) for r in refs]
+    _interrupt_twice(p, out)
+    _wait_aborted(p, out)
+    assert p.returncode == 130, out.text() + out.err_text()
+    assert [_toolkit(ws, "rev-parse", r) for r in refs] == before
+    assert _toolkit(ws, "tag", "-l") == "v0.1.0"
+    state = json.loads((ws.sys / ".orchestra" / "state.json").read_text(encoding="utf-8"))
+    rel = state["pipeline"][REPO_RELEASE]["release"]
+    assert "commit" in rel and "main_merge" not in rel and "tag" not in rel
+    # the next run resumes the recorded release instead of starting another
+    for hold in go.glob("hold-*"):
+        hold.unlink()
+    ws.orch("run", "--once")
+    _assert_released(ws)
+    state = json.loads((ws.sys / ".orchestra" / "state.json").read_text(encoding="utf-8"))
+    assert state["pipeline"][REPO_RELEASE]["release"]["commit"] == rel["commit"]

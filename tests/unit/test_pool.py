@@ -674,9 +674,14 @@ def test_req292_claim_waits_for_job_and_blocks_start():
     assert p.start("t", ["x"], lambda j: None, job_id="j3x") is None
     leave.set()
     t.join(10)
+    job.thread.join(10)
+    assert not t.is_alive() and not job.thread.is_alive()
     assert results == [True]
     assert calls == [{"k"}]
     assert p.owned == set() and not p._wanted
+    again = p.start("t", ["k", "x"], lambda j: None, job_id="after")
+    assert again is not None
+    assert again.done.wait(10)
 
 
 def test_req292_claim_stopping_yields_false_and_frees():
@@ -770,3 +775,47 @@ def test_req292_module_claim_installed_and_not():
     assert p.owned == set()
     with pool.claim(["k"], wait=False):
         assert p.owned == set()
+
+
+def test_req292_on_wait_runs_outside_the_pools_condition():
+    p = pool.Pool(max_parallel=lambda: 4)
+    release = threading.Event()
+    job = _hold(p, ["A"], release)
+    seen: list[tuple[set[str], int]] = []
+    errors: list[BaseException] = []
+    probed, callback_done = threading.Event(), threading.Event()
+
+    def probe():
+        seen.append((p.owned, p.free_slots()))
+        probed.set()
+
+    def on_wait(busy):
+        other = threading.Thread(target=probe)
+        other.start()
+        try:
+            # blocks until timeout if on_wait held the condition
+            assert probed.wait(10), "probe blocked: on_wait runs inside the condition"
+        finally:
+            release.set()
+            other.join(10)
+        callback_done.set()
+
+    def run():
+        try:
+            with p.claim(["A"], wait=True, stopping=lambda: False, on_wait=on_wait):
+                pass
+        except BaseException as exc:  # noqa: BLE001 - reported in the main thread
+            errors.append(exc)
+
+    t = threading.Thread(target=run)
+    t.start()
+    try:
+        t.join(20)
+        assert not t.is_alive()
+        assert not errors, errors
+        assert callback_done.is_set() and probed.is_set()
+        assert seen and seen[0][0] == {"A"}
+    finally:
+        release.set()
+        t.join(10)
+        job.done.wait(10)

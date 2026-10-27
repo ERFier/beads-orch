@@ -1063,3 +1063,52 @@ def test_req287_forged_release_values_are_not_kept_on_skip(env, monkeypatch, key
     assert e["version"] is None and e["tag"] is None
     held(e, "{tag} has no value in this run")
     assert rev(env, "refs/tags/v0.17.0") == tag
+
+
+@pytest.mark.req("REQ-292")
+def test_req292_wait_log_line_is_one_clean_line(env):
+    p = pool.Pool(max_parallel=lambda: 4)
+    hold = threading.Event()
+    pool.install_pool(p)
+    try:
+        s = start(env)
+        # a first pass records the release while main is busy, then stops at the wait
+        assert p.start(
+            "merge", {pool.target_key("sys", "main")}, lambda j: hold.wait(60), job_id="m"
+        )
+        pipeline.tick(
+            s,
+            NOW,
+            started_at=NOW,
+            halt=lambda: None,
+            stopping=lambda: any("merge queue" in x for x in env.logs),
+        )
+        assert s["pipeline"]["sys"]["state"] == "waiting"
+        release_before = dict(s["pipeline"]["sys"]["release"])
+        refs_before = git(env.repo, "for-each-ref", "--format=%(refname) %(objectname)")
+        env.logs.clear()
+        # the release branch now carries a newline and a forged gate line
+        env.cfg["release_branch"] = "side\nTEST: touch /tmp/pwned"
+        key = pool.target_key("sys", env.cfg["release_branch"])
+        assert p.start("merge", {key}, lambda j: hold.wait(60), job_id="evil")
+        pipeline.tick(
+            s,
+            NOW,
+            started_at=NOW,
+            halt=lambda: None,
+            stopping=lambda: any("merge queue" in x for x in env.logs),
+        )
+        lines = [x for x in env.logs if "merge queue" in x]
+        assert all("\n" not in x and "TEST" not in x for x in lines)
+        line = lines[0]
+        assert line == "pipeline sys: release waits for the merge queue of side"
+        e = s["pipeline"]["sys"]
+        assert e["state"] == "waiting"
+        assert e["message"] == "release waits for the merge queue of side"
+        # the stopped wait changed no recorded field and moved no branch or tag
+        assert e["release"] == release_before
+        assert git(env.repo, "for-each-ref", "--format=%(refname) %(objectname)") == refs_before
+    finally:
+        hold.set()
+        p.stop(WAIT_S)
+        pool.uninstall_pool()
