@@ -240,7 +240,7 @@ def gate_profile(line: dict) -> Profile | None:
     workers = line.get("gate_workers")
     nice = line.get("nice", 0)
     if workers is not None and (
-        isinstance(workers, bool) or not isinstance(workers, int) or workers < 1
+        isinstance(workers, bool) or not isinstance(workers, int) or not 1 <= workers <= 4096
     ):
         return None
     if isinstance(nice, bool) or not isinstance(nice, int) or not 0 <= nice <= 19:
