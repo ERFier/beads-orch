@@ -267,6 +267,7 @@ notes = "implementer"
 review_role = "review"
 escalate_to = "impl-complex"
 # question_triage = "answer-opus"   # answer human questions with this role first (ADR-0037)
+# needs_human_triage = true      # limit stops go to the question_triage role first (ADR-0048)
 
 [roles.impl-codex]
 level = "repo"
@@ -278,6 +279,7 @@ notes = "implementer"
 review_role = "review"
 escalate_to = "impl-complex"
 # question_triage = "answer-opus"   # answer human questions with this role first (ADR-0037)
+# needs_human_triage = true      # limit stops go to the question_triage role first (ADR-0048)
 
 [roles.impl-complex]
 level = "repo"
@@ -290,6 +292,7 @@ notes = "implementer"
 review_role = "review-opus"   # never reviewed by the model that wrote it
 escalate_to = "replan"
 # question_triage = "answer-opus"   # answer human questions with this role first (ADR-0037)
+# needs_human_triage = true      # limit stops go to the question_triage role first (ADR-0048)
 
 [roles.test]
 level = "repo"

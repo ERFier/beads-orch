@@ -99,6 +99,16 @@ def test_req213_q_format_asked_for():
     assert "  Asked for: human (triaged to answer-opus)" in S.q_format(q).splitlines()
 
 
+def test_req280_q_format_before_needs_human_line():
+    q = {"id": "q1", "db": "r", "blocks": "t-1", "question": "Why?"}
+    for stop in ("attempts", "review-rounds"):
+        q["stop"] = stop
+        assert f"  Before needs-human: {stop} limit on t-1" in S.q_format(q).splitlines()
+    for stop in ("other", None):
+        q.pop("stop", None) if stop is None else q.update(stop=stop)
+        assert not any("Before needs-human" in line for line in S.q_format(q).splitlines())
+
+
 _EVIL = "Q\x1b[31mred\x1b[0m\rovr\nsecond line"
 
 
@@ -174,6 +184,30 @@ def test_req215_reuse_counts_toward_questions_since_replan(qs):
     assert S.questions_since_replan("r", "t-1", {"questions_at_replan": 1}) == 2
 
 
+def test_req280_stop_question_and_replan_routing(qs):
+    _q("q1", "Stopped", stop="attempts")
+    _q("q2", "Asked one")
+    _q("q3", "Asked two")
+    assert S.question_total("r", "t-1") == 2
+    assert S.questions_since_replan("r", "t-1", None) == 2
+    _q("q4", "Unknown stop", stop="other")
+    assert S.question_total("r", "t-1") == 3
+    assert S.questions_since_replan("r", "t-1", None) == 3
+
+
+def test_req280_record_answer_logs_cleaned_text(qs, monkeypatch):
+    _, logs = qs
+    monkeypatch.setattr(S, "bd_close", lambda *args: None)
+    monkeypatch.setattr(S, "emit", lambda *args, **kwargs: None)
+    answer = "yes\x1b[2J\nand more"
+    q = _q("q1", "Why?")
+    S.record_answer(q, answer, "human")
+    assert len(logs) == 1
+    assert "\x1b" not in logs[0]
+    assert "\n" not in logs[0]
+    assert S.q_by_any_id("q1")["answer"] == answer
+
+
 def test_req217_routed_to_replan_answer_is_listed_as_triaged(qs):
     from beads_orch.cli import _triaged_answered
 
@@ -183,3 +217,38 @@ def test_req217_routed_to_replan_answer_is_listed_as_triaged(qs):
     )  # fmt: skip
     human = _q("q1", "Once?", "A) yes", triage_role="answer-opus")
     assert _triaged_answered([human, routed]) == [routed]
+
+
+@pytest.mark.req("REQ-281")
+def test_req281_answer_resets_only_the_counter_of_the_stopped_ticket(qs, monkeypatch):
+    from beads_orch import kinds
+
+    monkeypatch.setattr(kinds, "record_answer", lambda *a, **kw: None)
+    monkeypatch.setattr(kinds, "is_system_level", lambda db: False)
+    monkeypatch.setattr(kinds, "log", lambda *a: None)
+
+    def entry():
+        return {
+            "attempts": 3, "review_rounds": 2, "replans": 1, "findings": "f", "history": ["h"],
+        }  # fmt: skip
+
+    s = {"tickets": {"r:t-1": entry(), "r:t-2": entry()}, "index": {}}
+    q = _q("q1", "Stopped", stop="attempts")
+    kinds._answer_stop(q, {"status": "done", "option": "", "answer": "hint", "general": True}, s)
+    assert s["tickets"]["r:t-1"] == {**entry(), "attempts": 0}
+    assert s["tickets"]["r:t-2"] == entry()
+
+
+@pytest.mark.req("REQ-280")
+def test_req280_earlier_stop_file_uses_up_the_triage_at_the_limit(qs, monkeypatch):
+    from beads_orch import kinds
+
+    held, created = [], []
+    monkeypatch.setattr(kinds, "needs_human", lambda db, tid, why: held.append((tid, why)))
+    monkeypatch.setattr(kinds, "bd_create", lambda *a, **kw: created.append(a))
+    monkeypatch.setattr(kinds, "log", lambda *a: None)
+    _q("csaf-earlier", "Stopped", answer=None, stop="attempts")
+    rc = {"question_triage": "answer-opus", "needs_human_triage": True}
+    kinds.escalate("r", "t-1", "test", rc, {"attempts": 2}, "too many failed attempts", "attempts")
+    assert held == [("t-1", "too many failed attempts (after triage csaf-earlier)")]
+    assert created == [] and [q["id"] for q in S.q_all()] == ["csaf-earlier"]

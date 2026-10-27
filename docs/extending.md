@@ -1101,7 +1101,7 @@ A role is a `[roles.<name>]` table in `orch.toml` with these keys:
 - `kind` (a processor)
 - `tool` or `tools` (exclusive, see below)
 - `prompt`
-- optional: `reference` (`system`, `all`, `none`), `notes`, `review_role`, `escalate_to`, `run_tests`, `question_triage` (see [Question triage](#question-triage-adr-0037))
+- optional: `reference` (`system`, `all`, `none`), `notes`, `review_role`, `escalate_to`, `run_tests`, `question_triage` (see [Question triage](#question-triage-adr-0037)), `needs_human_triage` (see [Needs-human triage](#needs-human-triage-adr-0048))
 - optional, for the role catalog (ADR-0027): `description` (a string of 1 to 500 characters without control characters or line breaks; default: the built-in text of `arch`, `security-arch`, `impl-simple`, `impl-complex`, `impl-codex`, `test` and `plan`, else the role is not listed), `plannable` (boolean, default `true`; `false` keeps the role out of `$ROLES`) and `cross_family` (boolean, only on kind `review`)
 
 A docs-writer role, for example, is a `work` kind with its own prompt:
@@ -1140,6 +1140,21 @@ question_triage = "answer-opus"    # a role of kind "answer" with the same level
 - A question with `--answerer human` from a ticket of that role goes to the named answer role, which answers it or escalates it to the human with a reason. A literal repeat of an answered question on the same ticket is answered from the earlier answer without an agent run. The order is in the Repeated questions section of [architecture.md](architecture.md#send-backs-and-the-four-bounds).
 - Leave it off `arch`, `security-arch` and `propose`: their human questions are architecture, product and risk-acceptance decisions.
 - Audit what was answered without you with `orch questions --triaged` (all of them) and the `Answered without you:` section of `orch status` (while the blocked ticket is open).
+
+#### Needs-human triage (ADR-0048)
+
+`needs_human_triage = true` on the same role also sends its limit stops (too many failed attempts, too many review rounds) to the `question_triage` answer role before the ticket gets `needs-human`:
+
+```toml
+[roles.impl-simple]
+# ...
+question_triage = "answer-opus"
+needs_human_triage = true          # needs question_triage on the same role
+```
+
+- The key is optional; missing or `false` means off. It must be `true` or `false`, is allowed only on roles of kind `work`, and needs a non-empty `question_triage` on the same role. A wrong value is a configuration error that names `roles.<name>` and `needs_human_triage`.
+- At a limit stop, orch asks the answer role a fixed question with the ticket's findings or last two failed attempts as context. An answer resets only the counter that was hit and the ticket runs again with the answer as a hint; an escalation or a failed answer run sets `needs-human` with the reason `<why>; triage: <reason>`. Each ticket gets at most one triage per cause; the next stop of that cause goes to you with `(after triage <qid>)`. The flow is in [architecture.md](architecture.md#send-backs-and-the-four-bounds).
+- Leave it off `arch`, `security-arch` and `propose`, as for `question_triage`. Audit cleared stops with `orch questions --triaged`.
 
 ### The role catalog (ADR-0027)
 
@@ -1473,7 +1488,7 @@ def trigger_ci(db, ticket, branch): ...
 | `gate_flaky` | `db`, `ticket`, `command`, `output`, `tests` | a gate failed and passed on its `gate_rerun`; `output` is the first run's output tail; `tests` is the list of test ids named in the first run's output, possibly empty; a handler without `**kwargs` gets its TypeError logged |
 | `provider_paused` | `provider`, `cls`, `until`, `detail`, `db`, `ticket` | a `quota` or `network` failure paused a provider; `cls` is `quota` or `network`, `until` the end of the pause, `db`/`ticket` the run that failed |
 | `provider_resumed` | `provider`, `cls` | a pause ended by expiry (not by `orch unpause`); `cls` is `quota`, `network` or `manual` |
-| `answered` | `question`, `by` | a question was answered (human or agent); the question dict can carry `asked_for` (the `--answerer` the agent gave), `triage_role` (the answer role a human question was triaged to) and `reused_from` (the earlier question a repeat took its answer from, with `by` = `orch`) |
+| `answered` | `question`, `by` | a question was answered (human or agent); the question dict can carry `asked_for` (the `--answerer` the agent gave), `triage_role` (the answer role a human question was triaged to) and `reused_from` (the earlier question a repeat took its answer from, with `by` = `orch`), and `stop` (`attempts` or `review-rounds`) on a limit stop triaged before `needs-human` (ADR-0048) |
 | `needs_human` | `db`, `tid`, `why` | a ticket got `needs-human` |
 | `delegated` | `db`, `ticket`, `target`, `epic` | a work package became an epic in a repo |
 | `notify` | `text`, `title` | replaces ntfy when at least one hook is registered |

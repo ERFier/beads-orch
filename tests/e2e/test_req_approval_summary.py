@@ -689,6 +689,15 @@ def test_req133_a_every_summary_outcome_keeps_the_unit_waiting_until_approve(
     out = ""
     for _ in range(5):
         out += c.ws.orch("run", "--once", check=name != "interrupted")
+    if name == "quota":  # REQ-133 c: a quota summary pauses nothing and counts no attempt
+        snap = c.snap
+        assert _summary(c.ws, c.tid)["reason"] == "agent run failed (quota)"
+        assert not _state(c.ws).get("paused") and not snap["paused"]
+        assert c.entry.get("attempts") == snap["ticket"].get("attempts")
+        assert sorted(c.issue["labels"]) == snap["labels"]
+        assert c.issue["status"] == snap["status"]
+        assert "provider paused" not in out and "paused until" not in out
+        assert "paused" not in c.ws.orch("status").lower()
     if line:
         assert out.count(f"{c.tid}: {line}\n") == 1, out
         assert len(re.findall(rf"{re.escape(c.tid)}: summary (?:done|failed|skipped)", out)) == 1
@@ -722,25 +731,6 @@ def test_req133_a_an_interrupted_run_stays_pending_and_the_loop_exits_130(worksp
         for _ in range(5)
     ]  # fmt: skip
     assert codes[-1] in (130, -2) and _summary(c.ws, c.tid)["status"] == "pending"
-    _waiting(c)
-
-
-# ------------------------------------------------------------------ REQ-133 (c)
-
-
-def test_req133_c_a_quota_summary_pauses_nothing_and_counts_no_attempt(workspace, tmp_path):
-    c = Case(workspace, tmp_path, QUOTA_BODY, table=QUOTA_TOOL + SUMTOOL_ROLE)
-    out = c.passes(5)
-    snap = c.snap
-    assert _summary(c.ws, c.tid)["reason"] == "agent run failed (quota)"
-    st = _state(c.ws)
-    assert not st.get("paused") and not snap["paused"]
-    assert c.entry.get("attempts") == snap["ticket"].get("attempts")
-    assert sorted(c.issue["labels"]) == snap["labels"]
-    assert c.issue["status"] == snap["status"]
-    assert "provider paused" not in out and "paused until" not in out
-    status = c.ws.orch("status")
-    assert "paused" not in status.lower()
     _waiting(c)
 
 

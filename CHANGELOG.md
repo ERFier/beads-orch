@@ -6,6 +6,13 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.34.0] - 2026-10-27
+
+### Added
+
+- Needs-human triage: a work role with `question_triage` can set `needs_human_triage = true`, so a ticket that reaches `max_attempts` or `max_review_rounds` goes to the triage answer role first, once per ticket and cause; its answer resets that limit, an escalation sets `needs-human` with the reason.
+
+
 ## [0.33.0] - 2026-10-27
 
 ### Added

@@ -1,6 +1,6 @@
 # ADR-0037: Question triage — environment and test-scope questions go to the agent answerer first
 
-Status: Accepted · Date: 2026-10-25 · Amends ADR-0032 Decisions 2 and 3 (who the missing-tool and environment-limit rules send the agent to) · Builds on ADR-0008 (`orch-agent ask` on stdin, idempotent replay), ADR-0015 (answer runs, continuation of a run without a result), ADR-0022 (run journal), ADR-0033 (third-question replan routing, deferred notifications) and the project decision of 2026-10-24 (orch supervises itself)
+Status: Accepted · Date: 2026-10-25 · Amends ADR-0032 Decisions 2 and 3 (who the missing-tool and environment-limit rules send the agent to) · Builds on ADR-0008 (`orch-agent ask` on stdin, idempotent replay), ADR-0015 (answer runs, continuation of a run without a result), ADR-0022 (run journal), ADR-0033 (third-question replan routing, deferred notifications) and the project decision of 2026-10-24 (orch supervises itself) · Amended by ADR-0048 (Decision 8, part 4: needs-human triage)
 
 ## Context
 

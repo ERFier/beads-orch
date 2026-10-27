@@ -137,11 +137,10 @@ def test_req99_a_always_failing_merge_gate_is_bound_at_three(workspace, tmp_path
 
 # ---------------------------------------------------------------- (b)
 
+# the full value matrix is a unit test (tests/unit/test_config.py::test_bad_max_sendbacks_rejected)
 BAD = [
     pytest.param("0", id="zero"),
-    pytest.param("-1", id="negative"),
     pytest.param('"3"', id="string"),
-    pytest.param("3.5", id="float"),
     pytest.param("true", id="bool"),
 ]
 
