@@ -79,6 +79,50 @@ def test_req266_no_history(tmp_path):
     assert pool.estimate(journal.read(path), "implement", "app", "codex") == (None, None)
 
 
+def test_req266_gate_estimate_prefers_active_profile(tmp_path):
+    active = [
+        _gate(gate_workers=4, nice=10, peak_rss_mb=1000, cpu_s=4, duration_s=2),
+        _gate(gate_workers=4, nice=10, peak_rss_mb=1200, cpu_s=4, duration_s=2),
+        _gate(gate_workers=4, nice=10, cpu_s=True),
+        _gate(gate_workers=4, nice=10, cpu_s="4"),
+    ]
+    other = [
+        _gate(peak_rss_mb=1000, cpu_s=12, duration_s=2),
+        _gate(peak_rss_mb=1200, cpu_s=12, duration_s=2),
+    ]
+    lines = journal.read(_write(tmp_path, other + active))
+    assert pool.estimate(lines, "merge", "app", "", (4, 10)) == (1375, 2.5)
+    assert pool.estimate(lines, "merge", "app", "", (2, 5)) == pool.estimate(
+        lines, "merge", "app", ""
+    )
+
+
+def test_req266_agent_estimate_ignores_profile(tmp_path):
+    valid = {
+        "type": "agent",
+        "repo": "app",
+        "kind": "implement",
+        "tool": "codex",
+        "peak_rss_mb": 1000,
+        "cpu_s": 4,
+        "duration_s": 2,
+    }
+    lines = journal.read(_write(tmp_path, [valid]))
+    expected = pool.estimate(lines, "implement", "app", "codex")
+    assert expected == (1250, 2.5)
+    assert pool.estimate(lines, "implement", "app", "codex", (4, 10)) == expected
+
+
+def test_req266_gate_estimate_skips_invalid_cpu_samples(tmp_path):
+    active = _gate(gate_workers=4, nice=10, cpu_s=4, duration_s=2)
+    invalid = [
+        _gate(gate_workers=4, nice=10, cpu_s=True),
+        _gate(gate_workers=4, nice=10, cpu_s="4"),
+    ]
+    lines = journal.read(_write(tmp_path, [active, *invalid]))
+    assert pool.estimate(lines, "merge", "app", "", (4, 10)) == (1250, 2.5)
+
+
 @pytest.mark.parametrize("change", ["size", "mtime"])
 def test_req266_cache_reads_once(tmp_path, monkeypatch, change):
     path = _write(tmp_path, [_gate()])
@@ -532,3 +576,31 @@ def test_req272_waiting_start_is_cancelled_even_if_another_start_rewrites_its_re
     t.join(timeout=5)
     assert not t.is_alive()
     assert outcome == ["cancelled"] and body == []
+
+
+ESC = "\u001b[31m10"
+FORGED = [True, "4", 10**30, ESC]
+FIELDS = [(f, v) for f in ("gate_workers", "nice") for v in FORGED]
+IDS = [f"{f}-{type(v).__name__}" for f, v in FIELDS]
+
+
+def _run_line(**kw):
+    line = {"type": "gate", "repo": "app", "stage": "merge", "duration_s": 10}
+    return line | {"peak_rss_mb": 1000, "cpu_s": 10} | kw
+
+
+@pytest.mark.parametrize(("field", "value"), FIELDS, ids=IDS)
+def test_req283_admission_ignores_forged_lines(field, value):
+    lines = [
+        _run_line(gate_workers=4, nice=10, peak_rss_mb=800, cpu_s=10),
+        _run_line(**{field: value}, peak_rss_mb=9000, cpu_s=90),
+        _run_line(gate_workers=2, nice=10, peak_rss_mb=5000, cpu_s=50),
+    ]
+    assert pool.estimate(lines, "merge", "app", "", profile=(4, 10)) == (1000.0, 1.25)
+
+
+@pytest.mark.parametrize(("field", "value"), FIELDS, ids=IDS)
+def test_req283_admission_falls_back_when_only_forged_lines_claim_the_profile(field, value):
+    lines = [_run_line(**{field: value}, peak_rss_mb=800, cpu_s=10)]
+    assert pool.estimate(lines, "merge", "app", "", profile=(4, 10)) == (1000.0, 1.25)
+    assert pool.estimate(lines, "merge", "app", "", profile=(None, 0)) == (1000.0, 1.25)

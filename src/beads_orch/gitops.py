@@ -576,6 +576,9 @@ def _remove_gate_files(f: GateFiles) -> None:
 _gate_readings = threading.local()  # (peak_rss_mb, cpu_s) of this thread's last _gate_once
 
 
+_gate_profile = threading.local()  # (gate_workers, nice) of this thread's last _gate_once
+
+
 _gate_started = threading.local()  # (start, monotonic) after admission of this thread's last gate
 
 
@@ -593,6 +596,13 @@ def _take_readings() -> tuple[float | None, float | None]:
     return got
 
 
+def _take_profile() -> tuple[int | None, int]:
+    """The (gate_workers, nice) of the last `_gate_once` of this thread, cleared by the read."""
+    got = getattr(_gate_profile, "value", None) or (None, 0)
+    _gate_profile.value = None
+    return got
+
+
 _estimates: pool.Estimates | None = None
 
 
@@ -603,7 +613,13 @@ def pool_need(work: str, db: str, tool: str, *, gate: bool) -> pool.Need:
         return pool.Need(work=work, repo=db, tool=tool, gate=gate, mem_mb=None, cores=None)
     if _estimates is None or _estimates.path != journal.path():
         _estimates = pool.Estimates()
-    mem, cores = _estimates.estimate(work, db, tool)
+    profile = None
+    if gate:
+        from . import schedule  # lazy: agentcli must not import it (REQ-255)
+
+        act = schedule.current()
+        profile = (act.gate_workers, act.nice or 0)
+    mem, cores = _estimates.estimate(work, db, tool, profile)
     return pool.Need(work=work, repo=db, tool=tool, gate=gate, mem_mb=mem, cores=cores)
 
 
@@ -637,11 +653,13 @@ def _gate_once(
 
     status = ""
     _gate_readings.value = None
+    _gate_profile.value = None
     _gate_started.value = None
     run_dir = make_run_temp(run_root(), "gate")
     try:
         extra = dict(env or {}) | temp_env(run_dir)
         act = schedule.current() if profile else schedule.Active()
+        _gate_profile.value = (act.gate_workers, act.nice or 0)
         if act.gate_workers is not None:
             extra["ORCH_GATE_WORKERS"] = str(act.gate_workers)
         if setup or check:
@@ -859,6 +877,8 @@ class GateRun(NamedTuple):
     more: bool  # a rerun follows this run
     peak_rss_mb: float | None = None  # measured by orch (REQ-273), never from agent output
     cpu_s: float | None = None
+    gate_workers: int | None = None  # the profile of this run (ADR-0049), as asked for
+    nice: int = 0
 
 
 def _execute_gate(
@@ -904,6 +924,7 @@ def _execute_gate(
         t0, m0 = _take_started((t0, m0))  # the wait for admission is not run time
         end, seconds = journal.now(), time.monotonic() - m0
         peak_rss_mb, cpu_s = _take_readings()
+        gate_workers, nice = _take_profile()
         kind = None
         if rc is None:
             outcome = "timeout"
@@ -925,6 +946,8 @@ def _execute_gate(
                         more and outcome == "failed" and not check_failed,
                         peak_rss_mb,
                         cpu_s,
+                        gate_workers,
+                        nice,
                     )
                 )
             except Exception as e:  # noqa: BLE001 - a report must not change the gate result
@@ -1147,6 +1170,8 @@ def run_gate(
             tests=tests if isinstance(tests, dict) else None,
             peak_rss_mb=run.peak_rss_mb,
             cpu_s=run.cpu_s,
+            gate_workers=run.gate_workers,
+            nice=run.nice,
         )
 
     def execute():
@@ -1195,6 +1220,9 @@ def run_gate(
             "with the same tree and command"
         )
         at = journal.now()
+        from . import schedule  # lazy: agentcli must not import it (REQ-255)
+
+        reused = schedule.current()
         _journal_gate(
             ticket=str(tid),
             repo=db,
@@ -1208,6 +1236,8 @@ def run_gate(
             flaky=False,
             scope=scope,
             resources=False,
+            gate_workers=reused.gate_workers,
+            nice=reused.nice or 0,
         )
         last(True)
         return True, "", "code"
@@ -1641,7 +1671,8 @@ def test_debt_text(
         f"{est_s} s estimated gate time (budget {_fmt_budget(budget_s)}, "
         f"[repos.{db}] test_budget_s), "
         f"{added_e2e} e2e tests (budget {_fmt_budget(budget_e2e)}, "
-        f"[repos.{db}] test_budget_e2e); wall {added_s} s, noise {noise_s} s.\n\n"
+        f"[repos.{db}] test_budget_e2e); wall {added_s} s, noise {noise_s} s"
+        f"{journal.budget_suffix(res)}.\n\n"
         "This candidate asks for a change that pays this test debt:\n"
         "- Merge, parametrize, demote (e2e → integration → unit) or remove the tests the change "
         "added beyond one test per behaviour.\n"
@@ -1660,10 +1691,25 @@ def _budget_failed(tid: str, e: Exception) -> None:
 
 
 def _measured_text(
-    pair: tuple[dict, dict], res: dict, est_s: str, added_s: str, noise_s: str
+    pair: tuple[dict, dict],
+    earlier: list[dict],
+    res: dict,
+    est_s: str,
+    added_s: str,
+    noise_s: str,
 ) -> str:
     """The `Test debt measured` note (ADR-0034 Decision 4): numbers and checked ids only."""
     gate, ref = pair
+    wall_ref = next(
+        (
+            x
+            for x in earlier
+            if res.get("wall_ref_ticket") is not None
+            and x.get("ticket") == res.get("wall_ref_ticket")
+            and x.get("start") == res.get("wall_ref_start")
+        ),
+        None,
+    )
 
     def count(line: dict) -> str:
         tests = line.get("tests")
@@ -1685,9 +1731,11 @@ def _measured_text(
         indent=1,
         sort_keys=True,
     )
+    before = "-" if wall_ref is None else f"{wall_ref['duration_s']:.1f} s ({ident(wall_ref)})"
     return (
-        f"Test debt measured: gate {ref['duration_s']:.1f} s ({ident(ref)}) -> "
-        f"{gate['duration_s']:.1f} s ({ident(gate)}), wall {added_s} s, noise {noise_s} s; "
+        f"Test debt measured: gate {before} -> "
+        f"{gate['duration_s']:.1f} s ({ident(gate)}), wall {added_s} s, noise {noise_s} s"
+        f"{journal.budget_suffix(res)}; "
         f"tests {count(ref)} -> {count(gate)}; estimated {est_s} s\n\n"
         f"```json\n{block}\n```"
     )
@@ -1701,6 +1749,7 @@ def _test_budget(db: str, tid: str, k: str, rec: dict, s: dict | None = None) ->
         lines = journal.read()
         group = C.repos[db].get("test_budget_e2e_group", "tests/e2e")
         pair = journal.budget_gates(lines, db, {tid})
+        earlier = (journal._budget_pick(lines, db, {tid}) or ({}, []))[1]
         res = journal.test_budget(lines, db, {tid}, group)
         rec["test_budget"] = res if res is not None else {}
         if res is None:
@@ -1711,7 +1760,7 @@ def _test_budget(db: str, tid: str, k: str, rec: dict, s: dict | None = None) ->
         noise_s = _fmt_budget(res["noise_s"], ".1f")
         log(
             f"{tid}: test budget {est_s} s estimated gate time, {added_e2e} e2e tests; "
-            f"wall {added_s} s, noise {noise_s} s"
+            f"wall {added_s} s, noise {noise_s} s{journal.budget_suffix(res)}"
         )
         budget_s = C.repos[db].get("test_budget_s")
         budget_e2e = C.repos[db].get("test_budget_e2e")
@@ -1724,7 +1773,7 @@ def _test_budget(db: str, tid: str, k: str, rec: dict, s: dict | None = None) ->
             f"Test budget exceeded: {est_s} s estimated gate time "
             f"(budget {_fmt_budget(budget_s)}), "
             f"{added_e2e} e2e tests (budget {_fmt_budget(budget_e2e)}); "
-            f"wall {added_s} s, noise {noise_s} s"
+            f"wall {added_s} s, noise {noise_s} s{journal.budget_suffix(res)}"
         )
         tests = pair[0].get("tests") if pair else None
         tests = tests if isinstance(tests, dict) else {}
@@ -1765,7 +1814,7 @@ def _test_budget(db: str, tid: str, k: str, rec: dict, s: dict | None = None) ->
                 if x.get("id") in own and has_label(db, x, TEST_DEBT_LABEL)
             ]
             if paid and pair is not None:
-                notes_append(db, tid, _measured_text(pair, res, est_s, added_s, noise_s))
+                notes_append(db, tid, _measured_text(pair, earlier, res, est_s, added_s, noise_s))
                 log(f"{tid}: test debt measured for {', '.join(paid)}")
         except Exception as e:  # noqa: BLE001 - the note never changes the merge
             _budget_failed(tid, e)
@@ -2414,6 +2463,7 @@ def release_gate(db: str, path: Path, ticket: str = "release") -> tuple[bool, st
     t0, m0 = _take_started((t0, m0))  # the wait for admission is not run time
     seconds = time.monotonic() - m0
     peak_rss_mb, cpu_s = _take_readings()
+    gate_workers, nice = _take_profile()
     if rc is None:
         outcome, why = "timeout", f"release gate timed out after {timeout} s"
     elif rc == 0:
@@ -2437,6 +2487,8 @@ def release_gate(db: str, path: Path, ticket: str = "release") -> tuple[bool, st
         tests=tests if isinstance(tests, dict) else None,
         peak_rss_mb=peak_rss_mb,
         cpu_s=cpu_s,
+        gate_workers=gate_workers,
+        nice=nice,
     )
     return not why, why, out[-2500:]
 

@@ -6,6 +6,14 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.34.1] - 2026-10-27
+
+### Fixed
+
+- A journal gate line with an absurd `gate_workers` value now reads as an unknown profile instead of being shown as a profile.
+- The test budget's wall delta and noise, the gate-debt median, the `orch metrics` gate medians and the gate admission estimates compare only gates with the same worker count and niceness; gate lines record `gate_workers` and `nice`; older lines count as `workers auto, nice 0`.
+
+
 ## [0.34.0] - 2026-10-27
 
 ### Added

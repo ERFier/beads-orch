@@ -1,6 +1,6 @@
 # ADR-0034: The test budget estimates test cost from counts; orch measures test-debt changes
 
-Status: Accepted · Date: 2026-10-23 · Amends ADR-0029 Decision 5 (two result keys), Decision 6 (the exceed rule, the candidate choice, the step order), Decision 7 (the epic note, the candidate text, a second note) and Decision 9 (two `budget` columns) · Builds on ADR-0004 (stdlib-only runtime package), ADR-0019 (the change merge), ADR-0025 (candidates), ADR-0026 (change pipeline, `close-candidates`), ADR-0028 (the `tests` summary, `gate-debt`), ADR-0032 (planner measuring-step rule), ADR-0029 (format)
+Status: Accepted · Date: 2026-10-23 · Amended by ADR-0049 (Decision 3: added_s and noise_s from like gates) · Amends ADR-0029 Decision 5 (two result keys), Decision 6 (the exceed rule, the candidate choice, the step order), Decision 7 (the epic note, the candidate text, a second note) and Decision 9 (two `budget` columns) · Builds on ADR-0004 (stdlib-only runtime package), ADR-0019 (the change merge), ADR-0025 (candidates), ADR-0026 (change pipeline, `close-candidates`), ADR-0028 (the `tests` summary, `gate-debt`), ADR-0032 (planner measuring-step rule), ADR-0029 (format)
 
 ## Context
 

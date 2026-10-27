@@ -270,6 +270,7 @@ def test_req181_budget_table(run, tmp_path):
         "est_s": 9.2,
         "added_tests": 100,
         "added_e2e": 20,
+        "suffix": " (workers auto, nice 0; 1 earlier like gates)",
     }
     assert rows["b.1"]["gate_s"] is None and rows["b.1"]["added_e2e"] is None
     assert rows[evil]["added_s"] == -65.0
@@ -290,9 +291,11 @@ def test_req181_budget_table(run, tmp_path):
         "est_s",
         "added_tests",
         "added_e2e",
+        "like",
     ]
-    assert lines[i + 2].split() == ["a", "460.0", "+60.0", "-", "+9.2", "+100", "+20"]
-    assert any(ln.split() == ["b", "-", "-", "-", "-", "-", "-"] for ln in lines)
+    assert lines[i + 2].split()[:7] == ["a", "460.0", "+60.0", "-", "+9.2", "+100", "+20"]
+    assert lines[i + 2].endswith("workers auto, nice 0; 1 earlier like gates")
+    assert any(ln.split() == ["b", "-", "-", "-", "-", "-", "-", "-"] for ln in lines)
     assert "\x1b" not in out and "\u202e" not in out and 'HYPERLINK("http://x")?' in out
     with open(tmp_path / "metrics-budget.csv", encoding="utf-8", newline="") as f:
         csv_rows = list(csv.reader(f))
@@ -322,7 +325,8 @@ def test_req181_budget_table(run, tmp_path):
     est_csv = tmp_path / "estimate"
     est_out = run([*earlier, reference, estimated], csv=est_csv)
     assert any(
-        ln.split() == ["est", "32.0", "+22.0", "148.3", "-3.2", "-1", "+0"]
+        ln.split()[:7] == ["est", "32.0", "+22.0", "148.3", "-3.2", "-1", "+0"]
+        and ln.endswith("workers auto, nice 0; 4 earlier like gates")
         for ln in est_out.splitlines()
     ), est_out
     with open(est_csv / "metrics-budget.csv", encoding="utf-8", newline="") as f:

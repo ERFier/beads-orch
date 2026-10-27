@@ -1,6 +1,6 @@
 # ADR-0029: Test rules and the test budget
 
-Status: Accepted · Date: 2026-10-20 · Amended by ADR-0034 (Decisions 5–7 and 9: the estimate `est_s`, the noise `noise_s`, the candidate choice, the `Test debt measured` note, the candidate text, two `budget` columns) · Builds on ADR-0004 (stdlib-only runtime package), ADR-0019 (integration branches, the change merge), ADR-0020 (test tiers), ADR-0022 (run journal, `orch metrics`), ADR-0023 (doctor check registry), ADR-0025 (candidate ranking), ADR-0027 (role catalog), ADR-0028 (gate scopes, the `tests` summary, `gate-debt`, the reviewer coverage sentence; format)
+Status: Accepted · Date: 2026-10-20 · Amended by ADR-0034 (Decisions 5–7 and 9: the estimate `est_s`, the noise `noise_s`, the candidate choice, the `Test debt measured` note, the candidate text, two `budget` columns) and ADR-0049 (Decision 3: the wall delta `added_s` and the noise `noise_s` from like gates) · Builds on ADR-0004 (stdlib-only runtime package), ADR-0019 (integration branches, the change merge), ADR-0020 (test tiers), ADR-0022 (run journal, `orch metrics`), ADR-0023 (doctor check registry), ADR-0025 (candidate ranking), ADR-0027 (role catalog), ADR-0028 (gate scopes, the `tests` summary, `gate-debt`, the reviewer coverage sentence; format)
 
 ## Context
 

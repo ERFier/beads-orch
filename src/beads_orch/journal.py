@@ -35,6 +35,8 @@ _COUNT_KEYS = USAGE_KEYS[:4]
 _MAX_TOKEN_COUNT = 10**15
 _STATUS_RE = re.compile(r"[a-z_]{1,32}")
 
+Profile = tuple[int | None, int]
+
 
 def path() -> Path:
     return C.data / FILE_NAME
@@ -197,6 +199,8 @@ def append_gate(
     outcome: str,
     flaky: bool,
     scope: str,
+    gate_workers: int | None = None,
+    nice: int = 0,
     tests: dict | None = None,
     peak_rss_mb: float | None = None,
     cpu_s: float | None = None,
@@ -221,12 +225,35 @@ def append_gate(
         "outcome": _cut(outcome, _NAME),
         "flaky": flaky,
         "scope": _cut(scope, _NAME),
+        "gate_workers": gate_workers,
+        "nice": nice,
     }
     if isinstance(tests, dict):
         line["tests"] = tests
     if resources:
         line.update(_resources(peak_rss_mb, cpu_s))
     return append(line)
+
+
+def gate_profile(line: dict) -> Profile | None:
+    """Read a gate profile, accepting older lines without profile fields (ADR-0049)."""
+    workers = line.get("gate_workers")
+    nice = line.get("nice", 0)
+    if workers is not None and (
+        isinstance(workers, bool) or not isinstance(workers, int) or not 1 <= workers <= 4096
+    ):
+        return None
+    if isinstance(nice, bool) or not isinstance(nice, int) or not 0 <= nice <= 19:
+        return None
+    return workers, nice
+
+
+def profile_text(profile: Profile | None) -> str:
+    """Format a gate profile for display."""
+    if profile is None:
+        return "unknown"
+    workers, nice = profile
+    return f"workers {workers if workers is not None else 'auto'}, nice {nice}"
 
 
 def gate_scope(line: dict) -> str | None:
@@ -263,7 +290,13 @@ def debt_window(lines: list[dict], repo: str, after: datetime | None, size: int)
         if start is None or (after is not None and start <= after):
             continue
         out.append(line)
-    return out[-size:] if size > 0 else []
+    if not out or size <= 0:
+        return []
+    profile = gate_profile(out[-1])
+    if profile is None:
+        return []
+    matching = [line for line in out if gate_profile(line) == profile]
+    return matching[-size:]
 
 
 def _budget_gate(line: object, repo: str) -> bool:
@@ -301,6 +334,9 @@ def test_budget(
         return None
     gate, earlier = picked
     reference = earlier[-1]
+    profile = gate_profile(gate)
+    like = [] if profile is None else [x for x in earlier if gate_profile(x) == profile]
+    wall_ref = like[-1] if like else None
     added_tests = added_e2e = None
     est_s = None
     summaries: list[Any] = [gate.get("tests"), reference.get("tests")]
@@ -320,8 +356,10 @@ def test_budget(
         est_s = _estimate(summaries[0], summaries[1], gate["duration_s"])
     return {
         "gate_s": round(gate["duration_s"], 1),
-        "added_s": round(gate["duration_s"] - reference["duration_s"], 1),
-        "noise_s": _noise(earlier),
+        "added_s": None
+        if wall_ref is None
+        else round(gate["duration_s"] - wall_ref["duration_s"], 1),
+        "noise_s": _noise(like),
         "est_s": est_s,
         "added_tests": added_tests,
         "added_e2e": added_e2e,
@@ -329,7 +367,23 @@ def test_budget(
         "gate_start": gate["start"],
         "ref_ticket": reference["ticket"],
         "ref_start": reference["start"],
+        "profile": None if profile is None else {"gate_workers": profile[0], "nice": profile[1]},
+        "like_gates": len(like),
+        "wall_ref_ticket": None if wall_ref is None else wall_ref["ticket"],
+        "wall_ref_start": None if wall_ref is None else wall_ref["start"],
     }
+
+
+def budget_suffix(res: dict) -> str:
+    """` (<profile_text>; <k> earlier like gates)` of a budget result; a record without the new
+    keys reads as unknown profile and like-gate count (ADR-0049 Decision 3)."""
+    prof = res.get("profile")
+    profile: Profile | None = None
+    if isinstance(prof, dict):
+        profile = gate_profile(prof)
+    k = res.get("like_gates")
+    count = str(k) if isinstance(k, int) and not isinstance(k, bool) else "?"
+    return f" ({profile_text(profile)}; {count} earlier like gates)"
 
 
 NOISE_GATES = 10
@@ -795,15 +849,20 @@ def _median(times: list[float]) -> float | None:
 
 
 def scope_rows(lines: list[dict]) -> list[dict]:
-    """One row per gate scope in `SCOPES` order: gates, reused, total and median seconds."""
-    acc: dict[str, dict] = {}
+    """One row per gate scope and profile: gates, reused, total and median seconds.
+
+    Rows follow `SCOPES` order; within a scope auto workers come first, then workers and nice,
+    an unknown profile last (ADR-0049 Decision 5)."""
+    acc: dict[tuple[str, Profile | None], dict] = {}
     for ln in lines:
         if ln.get("type") != "gate":
             continue
         scope = gate_scope(ln)
         if scope is None:
             continue
-        r = acc.setdefault(scope, {"gates": 0, "reused": 0, "gate_s": 0, "times": []})
+        r = acc.setdefault(
+            (scope, gate_profile(ln)), {"gates": 0, "reused": 0, "gate_s": 0, "times": []}
+        )
         r["gates"] += 1
         dur = ln.get("duration_s")
         reused = ln.get("outcome") == "reused"
@@ -812,16 +871,26 @@ def scope_rows(lines: list[dict]) -> list[dict]:
             r["gate_s"] += dur
             if not reused:
                 r["times"].append(dur)
+
+    def order(key: tuple[str, Profile | None]) -> tuple:
+        scope, prof = key
+        if prof is None:
+            return (SCOPES.index(scope), 1, 0, 0)
+        workers, nice = prof
+        return (SCOPES.index(scope), 0, 0 if workers is None else workers, nice)
+
     return [
         {
-            "scope": s,
-            "gates": acc[s]["gates"],
-            "reused": acc[s]["reused"],
-            "gate_s": _finite_or_none(acc[s]["gate_s"]),
-            "median_s": _finite_or_none(_median(acc[s]["times"])),
+            "scope": scope,
+            "profile": profile_text(prof),
+            "gate_workers": None if prof is None else prof[0],
+            "nice": None if prof is None else prof[1],
+            "gates": r["gates"],
+            "reused": r["reused"],
+            "gate_s": _finite_or_none(r["gate_s"]),
+            "median_s": _finite_or_none(_median(r["times"])),
         }
-        for s in SCOPES
-        if s in acc
+        for (scope, prof), r in sorted(acc.items(), key=lambda kv: order(kv[0]))
     ]
 
 
@@ -974,6 +1043,7 @@ def _budget_rows(
                         "added_e2e",
                     )
                 },
+                "suffix": "" if result is None else budget_suffix(result),
             }
         )
     return rows
