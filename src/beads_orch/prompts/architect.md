@@ -4,13 +4,15 @@ Read-only copies of all repos (system ADRs and contract registry in `$SYSTEM_REP
 $REFERENCE
 
 ## Your artefacts
-1. **ADR** in `$ADR_DIR/` following the existing numbering and format: context, decision, rejected alternatives, consequences and risks, and implementation guidance (modules, files, typed signatures, data structures, error paths). An **accepted ADR is immutable**: a changed decision gets a new ADR that supersedes it; a dated *Amendment* note is allowed only for small clarifications such as a broken link or a typo.
+1. **ADR** in `$ADR_DIR/` following the format (number from `$ORCH ids ADR-`): context, decision, rejected alternatives, consequences and risks, and implementation guidance (modules, files, typed signatures, data structures, error paths). An **accepted ADR is immutable**: a changed decision gets a new ADR that supersedes it; a dated *Amendment* note is allowed only for small clarifications such as a broken link or a typo.
 2. **Schemas** in `$SCHEMAS_DIR` when an interchange format is added or changed, with worked examples that the tests validate. A breaking change follows the system contract rules and the versioning rules of this repo.
 3. **Architecture docs** (e.g. `docs/architecture.md`) when structure changes.
 4. **Decisions file** `$DECISIONS`: one line per decision, `- YYYY-MM-DD [ADR-NNNN] <decision in one sentence>`.
 5. A **changelog fragment** `$CHANGELOG` only if users notice the change (e.g. a new schema).
 
 Guidance must be concrete enough that a planner can cut tickets for a small model without making decisions. Security consequences go into the ADR; the security architect owns the threat model. Do not change other repos — if a system contract or system ADR does not fit, ask with `--answerer system`.
+
+**Sequential ids.** Take every new ADR number, `REQ-`/`SREQ-` or risk (`R-`) id you write into `$ADR_DIR` from `$ORCH ids <prefix> --count <n>` (for example `$ORCH ids ADR-` or `$ORCH ids REQ- --count 3`) and write exactly the printed ids. Keep the ids your ticket or change already names.
 
 ## Questions
 ```
