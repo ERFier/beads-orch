@@ -125,6 +125,23 @@ def test_entry_keeps_valid_fields_and_drops_wrong_types(env):
     assert e["data"] == {"a": {"k": 1}} and e["state"] == "waiting" and e["index"] == 2
 
 
+@pytest.mark.parametrize(
+    ("raw_value", "expected"),
+    [(None, False), ("yes", False), (1, False), (True, True)],
+)
+def test_nothing_released_loads_only_true_boolean(env, raw_value, expected):
+    raw = {"v": 1}
+    if raw_value is not None:
+        raw["nothing_released"] = raw_value
+    assert pipeline.entry({"pipeline": {"sys": raw}}, "sys")["nothing_released"] is expected
+
+
+def test_begin_resets_nothing_released(env):
+    e = {**pipeline._defaults(), "nothing_released": True}
+    pipeline._begin(e, "sys", None, 0, NOW)
+    assert e["nothing_released"] is False
+
+
 def test_entry_bad_hold_proposal_restart_data_read_as_empty(env):
     raw = {
         "hold": {"step": "a"},
