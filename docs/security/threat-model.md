@@ -4490,6 +4490,8 @@ An id with class `security` has its row below; every other id resolves through t
 | REQ-280 | spec | question-triage: A limit stop goes to the triage answer role first, once per ticket and cause |
 | REQ-281 | spec | question-triage: The triage answer of a stop resets its limit or hands the ticket to the human |
 | REQ-282 | spec | agent-prompt-rules: The answerer prompt covers limit stops |
+| REQ-283 | spec | run-journal: Gate lines record the gate profile |
+| REQ-284 | spec | test-budget: The budget compares wall time only between like gates |
 
 System derivation: these refine the system requirement that **test tooling must not expand the dispatcher's trust surface** and that the **integrity of the reviewed-content boundary is verifiable** (system DFD, test trust boundary; confirm the exact `SREQ-*` against the system security model). They also follow the non-negotiables in AGENTS.md ("Tests are offline"; committed fakes are "trusted only as far as review goes").
 
