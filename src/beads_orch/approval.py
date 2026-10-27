@@ -31,6 +31,7 @@ RULES = (
     "security-dir",
     "schemas-dir",
     "orch-toml",
+    "loaded-file",
     "inputs-unavailable",
 )
 FACTORS = (
@@ -140,6 +141,9 @@ class Policy:
     contract_dirs: tuple[tuple[str, str], ...]
     # "orch.toml", plus the loaded orch.toml's repo-relative path if inside the repo
     config_files: tuple[str, ...]
+    # ("file", path) per [plugins] files entry, ("dir", path) for prompts_dir; repo-relative,
+    # inside the repo only
+    loaded: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -228,6 +232,23 @@ def policy(db: str) -> Policy:
         rel = None
     if rel and rel not in files:
         files.append(rel)
+    root = repo_path(db).resolve()
+    loaded: list[tuple[str, str]] = []
+    entries = [("file", C.home / f) for f in C.plugins.get("files", []) if isinstance(f, str)]
+    if C.prompts_dir is not None:
+        entries.append(("dir", C.prompts_dir))
+    for kind, path in entries:
+        try:
+            resolved = path.resolve()
+        except OSError:
+            continue
+        try:
+            relative = resolved.relative_to(root).as_posix()
+        except ValueError:
+            continue
+        entry = (kind, relative)
+        if entry not in loaded:
+            loaded.append(entry)
     return Policy(
         threshold=cfg["threshold"],
         labels=tuple(cfg["labels"]),
@@ -235,6 +256,7 @@ def policy(db: str) -> Policy:
         max_diff_lines=cfg["max_diff_lines"],
         contract_dirs=tuple(dirs),
         config_files=tuple(files),
+        loaded=tuple(loaded),
     )
 
 
@@ -444,6 +466,14 @@ def decide(inputs: Inputs, cfg: Policy) -> Decision:
     for entry in cfg.config_files:
         if entry in paths:
             rules.append(f"orch-toml:{entry}")
+            contract = True
+    for kind, p in cfg.loaded:
+        matched = (kind == "file" and p in paths) or (
+            kind == "dir" and any(_in_dir(path, p) for path in paths)
+        )
+        rule = f"loaded-file:{p}"
+        if matched and rule not in rules:
+            rules.append(rule)
             contract = True
     w = WEIGHTS
     points = {

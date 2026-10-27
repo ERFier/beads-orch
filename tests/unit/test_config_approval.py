@@ -6,6 +6,7 @@ import os
 
 import pytest
 
+from beads_orch import approval
 from beads_orch.config import APPROVAL_DEFAULTS, Config, ConfigError
 
 
@@ -127,3 +128,33 @@ def test_reload_keeps_old_repos(tmp_path, capsys):
     cfg.reload_if_changed()
     assert cfg.repos["sys"]["require_approval"] is False
     assert "config reload failed" in capsys.readouterr().out
+
+
+@pytest.mark.req("REQ-275")
+def test_req275_policy_loaded_entries(tmp_path, monkeypatch):
+    (tmp_path / "sys").mkdir()
+    path = tmp_path / "orch.toml"
+    path.write_text(
+        '[workspace]\nroot = "."\nsystem_repo = "sys"\nprompts_dir = "sys/prompts"\n'
+        '[repos.sys]\npath = "sys"\n[roles]\n'
+        '[plugins]\nfiles = ["sys/plugins/notify_team.py"]\n',
+        encoding="utf-8",
+    )
+    cfg = Config().load(path)
+    monkeypatch.setattr("beads_orch.config.C", cfg)
+    monkeypatch.setattr(approval, "C", cfg)
+    assert approval.policy("sys").loaded == (
+        ("file", "plugins/notify_team.py"),
+        ("dir", "prompts"),
+    )
+
+    path.write_text(
+        '[workspace]\nroot = "."\nsystem_repo = "sys"\n'
+        '[repos.sys]\npath = "sys"\n[roles]\n'
+        '[plugins]\nfiles = ["plugins/x.py"]\n',
+        encoding="utf-8",
+    )
+    cfg = Config().load(path)
+    monkeypatch.setattr("beads_orch.config.C", cfg)
+    monkeypatch.setattr(approval, "C", cfg)
+    assert approval.policy("sys").loaded == ()
