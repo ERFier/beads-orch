@@ -4403,6 +4403,10 @@ An id with class `security` has its row below; every other id resolves through t
 | REQ-272 | spec | parallel-dispatch: Restarts and job failures wait for running jobs |
 | REQ-273 | spec | run-journal: Agent and gate lines record resource use |
 | REQ-274 | spec | status-report: Running jobs and waiting starts are shown |
+| REQ-275 | spec | merge-approval: Files orch loads always need a human |
+| REQ-276 | spec | merge-approval: The approved tip is shown |
+| REQ-277 | spec | change-pipeline: A close during an agent run waits for a human |
+| REQ-278 | spec | change-pipeline: orch pipeline resume confirms a close |
 
 System derivation: these refine the system requirement that **test tooling must not expand the dispatcher's trust surface** and that the **integrity of the reviewed-content boundary is verifiable** (system DFD, test trust boundary; confirm the exact `SREQ-*` against the system security model). They also follow the non-negotiables in AGENTS.md ("Tests are offline"; committed fakes are "trusted only as far as review goes").
 
