@@ -70,10 +70,13 @@ def test_req277_run_prunes_old_intervals(tmp_path, monkeypatch, age_days, kept):
     monkeypatch.setattr(agents, "run_root", lambda: tmp_path)
     monkeypatch.setattr(agents, "temp_env", lambda path: {})
     now = datetime.now(UTC)
-    agents._reset_runs(now - timedelta(days=20), [(now - timedelta(days=age_days), now - timedelta(days=age_days))])
+    agents._reset_runs(
+        now - timedelta(days=20), [(now - timedelta(days=age_days), now - timedelta(days=age_days))]
+    )
     monkeypatch.setattr(agents, "_run_agent", lambda *args, **kwargs: (True, {}, {}))
     agents.run_agent("r", "t", "p", tmp_path, "r-1")
     assert any(run[0] < now for run in agents._RUNS) is kept
+
 
 TOML = """
 [workspace]

@@ -678,9 +678,7 @@ def run_agent(
     now = datetime.now(UTC)
     entry: list[datetime | None] = [now, None]
     with _RUNS_LOCK:
-        _RUNS[:] = [
-            old for old in _RUNS if old[1] is None or old[1] >= now - _KEEP
-        ]
+        _RUNS[:] = [old for old in _RUNS if old[1] is None or old[1] >= now - _KEEP]
         _RUNS.append(entry)
     try:
         with run_temp(run_root(), "agent") as run_dir:
