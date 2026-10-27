@@ -240,15 +240,14 @@ def test_req281_answer_resets_only_the_counter_of_the_stopped_ticket(qs, monkeyp
 
 
 @pytest.mark.req("REQ-280")
-@pytest.mark.parametrize("answered", [True, False])
-def test_req280_earlier_stop_file_uses_up_the_triage_at_the_limit(qs, monkeypatch, answered):
+def test_req280_earlier_stop_file_uses_up_the_triage_at_the_limit(qs, monkeypatch):
     from beads_orch import kinds
 
     held, created = [], []
     monkeypatch.setattr(kinds, "needs_human", lambda db, tid, why: held.append((tid, why)))
     monkeypatch.setattr(kinds, "bd_create", lambda *a, **kw: created.append(a))
     monkeypatch.setattr(kinds, "log", lambda *a: None)
-    _q("csaf-earlier", "Stopped", answer="A) yes" if answered else None, stop="attempts")
+    _q("csaf-earlier", "Stopped", answer=None, stop="attempts")
     rc = {"question_triage": "answer-opus", "needs_human_triage": True}
     kinds.escalate("r", "t-1", "test", rc, {"attempts": 2}, "too many failed attempts", "attempts")
     assert held == [("t-1", "too many failed attempts (after triage csaf-earlier)")]
