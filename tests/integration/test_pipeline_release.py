@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import subprocess
+import threading
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import gitops, hooks, pipeline
+from beads_orch import gitops, hooks, pipeline, pool
 
 NOW = datetime(2026, 10, 19, 12, 0, tzinfo=UTC)
+WAIT_S = 30  # fails a hang; nothing is timed
 NEVER = {"started_at": NOW, "halt": lambda: None}
 PYPROJECT = '[tool.towncrier]\ndirectory = "changelog.d"\n'
 FAKE_TOWNCRIER = """#!/bin/bash
@@ -171,6 +173,40 @@ def worktrees(env):
 
 def git_words(env):
     return [a[0] for a in env.calls if a]
+
+
+@pytest.mark.req("REQ-292")
+def test_req292_stop_while_waiting_keeps_the_recorded_release(env):
+    p = pool.Pool(max_parallel=lambda: 2)
+    hold = threading.Event()
+    key = pool.target_key("sys", "develop")
+    assert p.start("merge", {key}, lambda job: hold.wait(60), job_id="owner") is not None
+    pool.install_pool(p)
+    refs = ("main", "develop", "refs/tags/v0.16.0")
+    try:
+        before = [rev(env, r) for r in refs]
+        s = start(env)
+        waits = "pipeline sys: release waits for the merge queue of develop"
+        # the stop request arrives while the release waits, after its one log line
+        stop = lambda: waits in env.logs  # noqa: E731
+        pipeline.tick(s, NOW, started_at=NOW, halt=lambda: None, stopping=stop)
+        e = s["pipeline"]["sys"]
+        assert env.logs.count(waits) == 1
+        assert e["state"] == "waiting", e
+        assert e["message"] == "release waits for the merge queue of develop"
+        assert [rev(env, r) for r in refs] == before
+        assert git(env.repo, "tag", "-l") == "v0.16.0"
+        rel = dict(e["release"])
+        assert "commit" in rel and "main_merge" not in rel and "tag" not in rel
+        hold.set()
+        p.wait(WAIT_S)
+        e = tick(s)
+        assert e["state"] == "done" and e["message"] == "released v0.17.0"
+        assert e["release"]["commit"] == rel["commit"]
+    finally:
+        hold.set()
+        p.stop(WAIT_S)
+        pool.uninstall_pool()
 
 
 @pytest.mark.req("REQ-153")

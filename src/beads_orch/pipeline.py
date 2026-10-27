@@ -21,7 +21,7 @@ from datetime import UTC, datetime
 from pathlib import PurePosixPath
 from typing import TypeGuard
 
-from . import agents, candidates, config, hooks
+from . import agents, candidates, config, hooks, pool
 from .agents import install_fingerprint
 from .approval import clean
 from .beads import (
@@ -1788,15 +1788,31 @@ def _release_steps(ctx: StepContext) -> Outcome:
     if "commit" not in rel:
         if (out := _release_commit(ctx, rel, directory, filename)) is not None:
             return out
-    if (
-        "main_merge" not in rel
-        and (out := _release_merge(ctx, rel, rb, directory, filename)) is not None
-    ):
-        return out
-    if "tag" not in rel and (out := _release_tag(ctx, rel)) is not None:
-        return out
-    if (out := _release_back(ctx, rel, base, rb, directory, filename)) is not None:
-        return out
+    base_key = pool.target_key(db, base)
+    waited: list[str] = []
+
+    def on_wait(busy: set[str]) -> None:
+        branch = base if base_key in busy else rb
+        waited.append(branch)
+        log(f"pipeline {db}: release waits for the merge queue of {one_line(clean(branch), 200)}")
+
+    with pool.claim(
+        {pool.target_key(db, rb), base_key}, wait=True, stopping=ctx.stopping, on_wait=on_wait
+    ) as ok:
+        if not ok:
+            branch = waited[0] if waited else base
+            return Outcome(
+                "wait", f"release waits for the merge queue of {one_line(clean(branch), 200)}"
+            )
+        if (
+            "main_merge" not in rel
+            and (out := _release_merge(ctx, rel, rb, directory, filename)) is not None
+        ):
+            return out
+        if "tag" not in rel and (out := _release_tag(ctx, rel)) is not None:
+            return out
+        if (out := _release_back(ctx, rel, base, rb, directory, filename)) is not None:
+            return out
     e["version"], e["tag"] = rel["version"], rel["tag"]
     return Outcome("done", f"released v{rel['version']}")
 

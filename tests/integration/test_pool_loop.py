@@ -7,6 +7,7 @@ never in durations.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -27,6 +28,7 @@ from tests.e2e.test_flow import (
     _wait_aborted,
     _wait_gone,
 )
+from tests.integration.test_pipeline_release import FAKE_TOWNCRIER, PYPROJECT
 
 DB = "csaf-toolkit"
 WAIT_S = 60  # fails a hang; nothing is timed
@@ -479,3 +481,181 @@ def test_req272_second_interrupt_leaves_no_agent_process_alive(
     assert p.returncode == 130, out.text() + out.err_text()
     assert all(_wait_gone(x) for x in pids)
     assert [ws.issues(DB)[t]["status"] for t in tids] == ["open", "open"]
+
+
+# A gate that logs its commit subject and waits for `go/<subject>` when the test made
+# `hold-<subject>` in `go`, or `hold-merges` and the subject is not the release gate's ("change").
+SUBJECT_GATE = """\
+import os, subprocess, time
+who = subprocess.run(["git", "log", "-1", "--format=%s"], capture_output=True, text=True).stdout
+who = who.strip().replace(" ", "_").replace("/", "_")
+def log(what):
+    with open({events!r}, "a", encoding="utf-8") as f:
+        f.write(what + " " + who + "\\n")
+log("gate-start")
+held = os.path.exists(os.path.join({go!r}, "hold-" + who))
+if held or (who != "change" and os.path.exists(os.path.join({go!r}, "hold-merges"))):
+    deadline = time.monotonic() + 120
+    while not os.path.exists(os.path.join({go!r}, who)) and time.monotonic() < deadline:
+        time.sleep(0.05)
+log("gate-end")
+"""
+REPO_RELEASE = "csaf-toolkit"
+RELEASE_WAITS = f"pipeline {REPO_RELEASE}: release waits for the merge queue of develop"
+
+
+def _toolkit(ws, *args):
+    return subprocess.run(
+        ["git", *args], cwd=ws.root / REPO_RELEASE, capture_output=True, text=True, check=True
+    ).stdout.strip()
+
+
+def _release_setup(ws, tmp_path, tickets, approve=None):
+    """Tickets ready to merge plus a pipeline entry about to release; gates log by subject."""
+    bindir = tmp_path / "bin"
+    tc = bindir / "towncrier"
+    tc.write_text(FAKE_TOWNCRIER, encoding="utf-8")
+    tc.chmod(0o755)
+    repo = ws.root / REPO_RELEASE
+    _toolkit(ws, "tag", "-a", "v0.1.0", "-m", "old", "main")
+    (repo / "pyproject.toml").write_text(PYPROJECT, encoding="utf-8")
+    (repo / "changelog.d").mkdir()
+    (repo / "changelog.d" / "+c.added.md").write_text("A feature.\n", encoding="utf-8")
+    _toolkit(ws, "add", ".")
+    _toolkit(ws, "commit", "-qm", "change")
+    toml = ws.sys / "orch.toml"
+    toml.write_text(
+        toml.read_text(encoding="utf-8")
+        + f'\n[repos.{REPO_RELEASE}.pipeline]\nsteps = ["release"]\n'
+        + 'release_branch = "main"\n',
+        encoding="utf-8",
+    )
+    ids = [_ticket(ws, t) for t in tickets]
+    ws.orch("run", "--once")
+    ws.orch("approve", *ids[: len(ids) if approve is None else approve])
+    path = ws.sys / ".orchestra" / "state.json"
+    s = json.loads(path.read_text(encoding="utf-8"))
+    s["pipeline"][REPO_RELEASE].update(
+        run="r1",
+        steps=["release"],
+        index=0,
+        state="running",
+        name="my-change",
+        commit=_toolkit(ws, "rev-parse", "develop"),
+    )
+    path.write_text(json.dumps(s), encoding="utf-8")
+    events, go = tmp_path / "gate-events", tmp_path / "gate-go"
+    go.mkdir()
+    script = tmp_path / "wrap_gate.py"
+    script.write_text(SUBJECT_GATE.format(events=str(events), go=str(go)), encoding="utf-8")
+    text = toml.read_text(encoding="utf-8")
+    text = re.sub(
+        r'(\[repos.csaf-toolkit\]\n(?:.*\n)*?)test_command = "true"',
+        lambda m: (
+            m.group(1) + f'gate_setup = "export PATH={bindir}:$PATH"\n'
+            f'test_command = "{sys.executable} {script}"'
+        ),
+        text,
+        count=1,
+    )
+    toml.write_text(text, encoding="utf-8")
+    return events, go
+
+
+def _gates(events):
+    return [tuple(e.split()) for e in _events(events)]
+
+
+def _start_release_run(
+    ws, tmp_path, monkeypatch, procs, tickets, holds, max_parallel=2, approve=None
+):
+    events, go = _release_setup(ws, tmp_path, tickets, approve)
+    _settings(tmp_path, monkeypatch, max_parallel, max_gates=2)
+    for name in holds:
+        (go / name).write_text("", encoding="utf-8")
+    p = _start_orch_bg(ws, "run", "--once")
+    procs.append(p)
+    return events, go, p, _OutputWatcher(p)
+
+
+def _merge_subjects(events):
+    return list(dict.fromkeys(w for k, w in _gates(events) if k == "gate-start" and w != "change"))
+
+
+def _assert_released(ws):
+    assert _toolkit(ws, "tag", "-l") == "v0.1.0\nv0.2.0"
+    _toolkit(ws, "merge-base", "--is-ancestor", "main", "develop")
+    assert _toolkit(ws, "rev-parse", "v0.2.0^{commit}") == _toolkit(ws, "rev-parse", "main")
+
+
+def test_req292_release_waits_for_a_merge_gate(workspace, tmp_path, monkeypatch, _no_leftovers):
+    ws = workspace()
+    events, go, p, out = _start_release_run(
+        ws, tmp_path, monkeypatch, _no_leftovers, ["A"], ["hold-change", "hold-merges"]
+    )
+    _wait(lambda: len(_merge_subjects(events)) == 1, p, "the merge gate starts", out)
+    (merge_subject,) = _merge_subjects(events)
+    (go / "change").write_text("", encoding="utf-8")
+    _wait(lambda: RELEASE_WAITS in out.text(), p, "release waits", out)
+    assert _toolkit(ws, "tag", "-l") == "v0.1.0"  # nothing is tagged while the merge gate runs
+    (go / merge_subject).write_text("", encoding="utf-8")
+    _finish(p, out)
+    assert out.text().count(RELEASE_WAITS) == 1
+    assert _gates(events).count(("gate-start", merge_subject)) == 1
+    _assert_released(ws)
+
+
+def test_req292_merge_waits_for_the_release(workspace, tmp_path, monkeypatch, _no_leftovers):
+    ws = workspace()
+    events, go, p, out = _start_release_run(
+        ws,
+        tmp_path,
+        monkeypatch,
+        _no_leftovers,
+        ["A", "B"],
+        ["hold-change", "hold-merges"],
+        approve=1,
+    )
+    _wait(lambda: len(_merge_subjects(events)) == 1, p, "the first merge gate starts", out)
+    (first,) = _merge_subjects(events)
+    (go / "change").write_text("", encoding="utf-8")
+    _wait(lambda: RELEASE_WAITS in out.text(), p, "release waits", out)
+    ws.orch("approve", *[x for x in ws.issues(REPO_RELEASE) if x.endswith("-002")])  # B is ready
+    (go / first).write_text("", encoding="utf-8")
+    _wait(lambda: len(_merge_subjects(events)) == 2, p, "the second merge gate starts", out)
+    # B's merge started only after the release step ended.
+    assert "run r1 finished" in out.text()
+    _assert_released(ws)
+    (go / _merge_subjects(events)[1]).write_text("", encoding="utf-8")
+    _finish(p, out)
+
+
+def test_req292_release_gate_runs_next_to_merges(workspace, tmp_path, monkeypatch, _no_leftovers):
+    ws = workspace()
+    events, go, p, out = _start_release_run(
+        ws, tmp_path, monkeypatch, _no_leftovers, ["A"], ["hold-change"]
+    )
+    _wait(
+        lambda: (
+            ("gate-start", "change") in _gates(events)
+            and any(k == "gate-end" and w != "change" for k, w in _gates(events))
+        ),
+        p,
+        "the release gate starts and a merge gate ends",
+        out,
+    )
+    assert ("gate-end", "change") not in _gates(events)  # the release gate is still held
+    (go / "change").write_text("", encoding="utf-8")
+    _finish(p, out)
+    assert RELEASE_WAITS not in out.text()
+    _assert_released(ws)
+
+
+def test_req292_one_job_at_a_time_never_waits(workspace, tmp_path, monkeypatch, _no_leftovers):
+    ws = workspace()
+    events, go, p, out = _start_release_run(
+        ws, tmp_path, monkeypatch, _no_leftovers, ["A"], [], max_parallel=1
+    )
+    _finish(p, out)
+    assert "release waits for the merge queue" not in out.text()
+    _assert_released(ws)
