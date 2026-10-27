@@ -65,7 +65,7 @@ def test_req14_b_unknown_subcommand(workspace, tmp_path):
     r = run_agent(tmp_path, "frobnicate", config=ws.sys / "orch.toml", log=log)
     err = r.stderr.decode()
     assert r.returncode != 0
-    assert all(name in err for name in ("ask", "backlog", "result"))
+    assert all(name in err for name in ("ask", "backlog", "ids", "result"))
     assert not log.exists() or log.read_text() == ""
     assert not (tmp_path / ".orch-result.json").exists()
     assert ws.issues("csaf-toolkit") == {}

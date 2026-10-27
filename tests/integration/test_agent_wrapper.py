@@ -32,7 +32,7 @@ def test_wrapper_help_without_pythonpath(workspace):
     r = subprocess.run([str(exe), "--help"], capture_output=True, text=True, env=env, cwd=ws.root)
     assert r.returncode == 0, r.stderr
     first = r.stdout.split("{", 1)[1].split("}", 1)[0]
-    assert sorted(first.split(",")) == ["ask", "backlog", "result"]
+    assert sorted(first.split(",")) == ["ask", "backlog", "ids", "result"]
 
 
 def test_stale_wrapper_replaced(workspace):

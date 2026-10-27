@@ -85,7 +85,7 @@ def test_req79_c_orch_agent_lists_exactly_ask_backlog_result(workspace, tmp_path
     )
     assert r.returncode == 0, r.stderr
     line = next(x for x in r.stdout.splitlines() if x.strip().startswith("{"))
-    assert set(line.strip().strip("{}").split(",")) == {"ask", "backlog", "result"}
+    assert set(line.strip().strip("{}").split(",")) == {"ask", "backlog", "ids", "result"}
     assert "unpause" not in r.stdout
 
 
