@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import subprocess
 from contextlib import contextmanager
 
 import pytest
@@ -162,19 +163,34 @@ def test_req289_dispatcher_save_keeps_reservations(st):
     assert disk(st)["tickets"]["db:x"] == {}
 
 
+@pytest.mark.parametrize("seeded", [False, True])
 @pytest.mark.parametrize(
     "prefix,count,named",
     [
-        *[(p, "1", p) for p in ("req-", "REQ-;x", "ABCDEFGHI", "", "-e")],
+        *[
+            (p, "1", p)
+            for p in ("req-", "REQ-;x", "ABCDEFGHI", "", "-e", "--x", "R.*", "REQ-$(id)")
+            + ("REQ-`id`", "REQ- x")
+        ],
         ("--open-files-in-pager=touch x", "1", "open-files-in-page"),
         *[("REQ-", c, "--count") for c in ("0", "21", "x", "-1", "1" * 5000)],
     ],
 )
-def test_req290_invalid_input_exits_2_before_scan(st, monkeypatch, capsys, prefix, count, named):
+def test_req290_invalid_input_exits_2_before_scan(
+    st, monkeypatch, capsys, prefix, count, named, seeded
+):
+    calls = []
+
     def forbidden(*args):
         pytest.fail("id_scan must not run")
 
     monkeypatch.setattr(gitops, "id_scan", forbidden)
+    monkeypatch.setattr(gitops, "git", lambda *a, **k: calls.append(a))
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: calls.append(a))
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: calls.append(a))
+    if seeded:
+        write(st, {"ids": {"db:REQ-2": {}}, "notified": ["n"]})
+    before = st.read_bytes() if seeded else None
     args = argparse.Namespace(prefix=prefix, count=count, repo="db", owner=None)
     with pytest.raises(SystemExit) as exit_:
         cli.cmd_ids(args)
@@ -182,21 +198,11 @@ def test_req290_invalid_input_exits_2_before_scan(st, monkeypatch, capsys, prefi
     err = capsys.readouterr().err
     assert err.startswith("orch ids: ")
     assert named in err
-    assert not st.exists()
-
-
-@pytest.mark.parametrize("prefix", ["--x", "R.*", "REQ-$(id)", "REQ-`id`", "REQ- x"])
-def test_req14_f_option_and_metacharacter_prefixes_start_no_process(st, monkeypatch, prefix):
-    calls = []
-    monkeypatch.setattr(gitops, "git", lambda *a, **k: calls.append(a))
-    write(st, {"ids": {"db:REQ-2": {}}})
-    before = st.read_bytes()
-    args = argparse.Namespace(prefix=prefix, count="1", repo="db", owner=None)
-    with pytest.raises(SystemExit) as exit_:
-        cli.cmd_ids(args)
-    assert exit_.value.code == 2
     assert calls == []
-    assert st.read_bytes() == before
+    if seeded:
+        assert st.read_bytes() == before
+    else:
+        assert not st.exists()
 
 
 @pytest.mark.parametrize("ids", [[], "x", None, 5])

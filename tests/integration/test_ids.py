@@ -237,10 +237,24 @@ def test_req14_f_bad_counts_change_nothing(workspace, count):
     assert state.read_bytes() == before
 
 
-def test_req290_command_hostile_branch_content_yields_only_the_number(workspace):
+@pytest.mark.parametrize(
+    "escaped",
+    [
+        "\x1b[31mREQ-3 \x1b[31m REQ-5",
+        pytest.param(
+            "\x1b[31mREQ-5",
+            marks=pytest.mark.xfail(
+                strict=True,
+                reason="git grep -w ignores an id glued to an ESC sequence (the m of ESC[31m is a "
+                "word character), so REQ-5 is not counted and REQ-1 is allocated",
+            ),
+        ),
+    ],
+)
+def test_req290_command_hostile_branch_content_yields_only_the_number(workspace, escaped):
     ws, repo, state = ids_ws(workspace)
     commit(repo, "feature/a", "docs/decisions.md", "REQ-1234567 REQ-0000005\n")
-    commit(repo, "feature/b", "docs/security/model.md", "\x1b[31mREQ-3 \x1b[31m REQ-5\n")
+    commit(repo, "feature/b", "docs/security/model.md", escaped + "\n")
     r = run_ids(ws, "REQ-", "--repo", "csaf-toolkit")
     assert r.stdout == "REQ-6\n"
     assert r.stderr == ""
