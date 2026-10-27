@@ -217,3 +217,38 @@ def test_req217_routed_to_replan_answer_is_listed_as_triaged(qs):
     )  # fmt: skip
     human = _q("q1", "Once?", "A) yes", triage_role="answer-opus")
     assert _triaged_answered([human, routed]) == [routed]
+
+
+@pytest.mark.req("REQ-281")
+def test_req281_answer_resets_only_the_counter_of_the_stopped_ticket(qs, monkeypatch):
+    from beads_orch import kinds
+
+    monkeypatch.setattr(kinds, "record_answer", lambda *a, **kw: None)
+    monkeypatch.setattr(kinds, "is_system_level", lambda db: False)
+    monkeypatch.setattr(kinds, "log", lambda *a: None)
+
+    def entry():
+        return {
+            "attempts": 3, "review_rounds": 2, "replans": 1, "findings": "f", "history": ["h"],
+        }  # fmt: skip
+
+    s = {"tickets": {"r:t-1": entry(), "r:t-2": entry()}, "index": {}}
+    q = _q("q1", "Stopped", stop="attempts")
+    kinds._answer_stop(q, {"status": "done", "option": "", "answer": "hint", "general": True}, s)
+    assert s["tickets"]["r:t-1"] == {**entry(), "attempts": 0}
+    assert s["tickets"]["r:t-2"] == entry()
+
+
+@pytest.mark.req("REQ-280")
+def test_req280_earlier_stop_file_uses_up_the_triage_at_the_limit(qs, monkeypatch):
+    from beads_orch import kinds
+
+    held, created = [], []
+    monkeypatch.setattr(kinds, "needs_human", lambda db, tid, why: held.append((tid, why)))
+    monkeypatch.setattr(kinds, "bd_create", lambda *a, **kw: created.append(a))
+    monkeypatch.setattr(kinds, "log", lambda *a: None)
+    _q("csaf-earlier", "Stopped", answer=None, stop="attempts")
+    rc = {"question_triage": "answer-opus", "needs_human_triage": True}
+    kinds.escalate("r", "t-1", "test", rc, {"attempts": 2}, "too many failed attempts", "attempts")
+    assert held == [("t-1", "too many failed attempts (after triage csaf-earlier)")]
+    assert created == [] and [q["id"] for q in S.q_all()] == ["csaf-earlier"]
