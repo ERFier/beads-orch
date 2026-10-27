@@ -1,0 +1,133 @@
+"""REQ-263 to REQ-265 end to end: two changes of one repo run at once (parallel-dispatch 7.1).
+
+The implement runs rendezvous through marker files the test-written agent wrapper creates, so the
+overlap and the gate order show in the order of the journal's start and end times, never in
+durations.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+import threading
+from datetime import datetime
+
+from beads_orch import journal
+from tests.e2e.test_openspec import git
+
+REPO = "csaf-toolkit"
+CHANGES = ("alpha", "beta")
+
+# Each implement run announces itself and waits until the other one has too, so the runs can
+# only finish if they overlap (the wait is a deadline against a hang, not a timing).
+WRAPPER = """\
+import os, sys, time
+prompt = sys.argv[2]
+if "Implement spec task" in prompt:
+    mine = os.path.join({started!r}, os.environ["ORCH_TICKET"])
+    open(mine, "w").close()
+    deadline = time.monotonic() + 120
+    while len(os.listdir({started!r})) < 2 and time.monotonic() < deadline:
+        time.sleep(0.05)
+os.execvp("agent", ["agent", *sys.argv[1:]])
+"""
+
+
+def _add_changes(ws):
+    d = ws.root / REPO
+    (d / "openspec/specs/export").mkdir(parents=True)
+    (d / "openspec/specs/export/spec.md").write_text(
+        "# export\n\n### Requirement: CSV export\nThe system SHALL export cases as CSV.\n"
+    )
+    for name in CHANGES:
+        c = d / "openspec/changes" / name
+        (c / f"specs/{name}").mkdir(parents=True)
+        (c / "proposal.md").write_text(f"# Proposal: {name}\n\n## Why\nNeeded.\n")
+        (c / "design.md").write_text("# Design\nKeep it small.\n")
+        (c / "tasks.md").write_text(f"# Tasks\n\n## 1. Work\n- [ ] 1.1 Do {name}\n")
+        (c / f"specs/{name}/spec.md").write_text(
+            f"## ADDED Requirements\n\n### Requirement: {name} export\n"
+            f"The system SHALL export {name}.\n\n#### Scenario: {name}\n"
+            "- WHEN exported\n- THEN it works\n"
+        )
+    git(ws, REPO, "add", ".")
+    git(ws, REPO, "commit", "-qm", "Propose two changes")
+
+
+def _configure(ws, tmp_path, monkeypatch):
+    started = tmp_path / "started"
+    started.mkdir()
+    script = tmp_path / "wrap_agent.py"
+    script.write_text(WRAPPER.format(started=str(started)), encoding="utf-8")
+    toml = ws.sys / "orch.toml"
+    text = toml.read_text(encoding="utf-8")
+    text = text.replace(
+        'require_approval = true\ntest_command = "true"',
+        'require_approval = true\nintegration_branches = true\ntest_command = "true"',
+        1,
+    )
+    for tool in ("fake", "qwen"):
+        old = f'[tools.{tool}]\ncmd = ["agent", "-p", "{{prompt}}"]'
+        assert old in text
+        text = text.replace(
+            old, f'[tools.{tool}]\ncmd = ["{sys.executable}", "{script}", "-p", "{{prompt}}"]'
+        )
+    toml.write_text(text, encoding="utf-8")
+    git(ws, "sys", "add", ".")
+    git(ws, "sys", "commit", "-qm", "Configure")
+    machine = tmp_path / "machine.toml"
+    machine.write_text(
+        '[schedule]\ndefault_profile = "p"\n[profiles.p]\nmax_parallel = 2\nmax_gates = 1\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("ORCH_MACHINE_CONFIG", str(machine))
+
+
+def _when(line, key):
+    return datetime.fromisoformat(line[key])
+
+
+def test_req263_two_changes_at_once(workspace, tmp_path, monkeypatch):
+    ws = workspace()
+    _add_changes(ws)
+    _configure(ws, tmp_path, monkeypatch)
+    for name in CHANGES:
+        ws.orch("plan", "--repo", REPO, "--change", name)
+
+    for _ in range(12):
+        ws.orch("run", "--once")
+        ws.approve_all(merge=True)
+        if not ws.open_ids(REPO):
+            break
+
+    issues = ws.issues(REPO)
+    members = {i: x for i, x in issues.items() if x["title"].startswith("Implement spec task")}
+    assert len(members) == 2
+    assert all(x["status"] == "closed" for x in members.values())
+    assert ws.open_ids(REPO) == []
+
+    lines = journal.read(ws.sys / ".orchestra" / journal.FILE_NAME)
+    agents = [x for x in lines if x["type"] == "agent" and x["ticket"] in members]
+    assert sorted(x["ticket"] for x in agents) == sorted(members)
+    first, second = sorted(agents, key=lambda x: _when(x, "start"))
+    # journal times have a resolution of one second, so equal times count; the marker rendezvous
+    # in the wrapper is what makes the runs overlap
+    assert _when(second, "start") <= _when(first, "end")
+
+    gates = sorted(
+        (x for x in lines if x["type"] == "gate" and x["stage"] == "merge"),
+        key=lambda x: _when(x, "start"),
+    )
+    assert len(gates) >= 2
+    for before, after in zip(gates, gates[1:], strict=False):
+        assert _when(after, "start") >= _when(before, "end")
+
+    # each member merged into its change's integration branch; the change then landed on develop
+    history = git(ws, REPO, "log", "--format=%s", "develop")
+    for name in CHANGES:
+        assert f"into feature/{name}" in history
+        assert f"Merge branch 'feature/{name}'" in history
+
+    state = json.loads((ws.sys / ".orchestra" / "state.json").read_text(encoding="utf-8"))
+    assert not state.get("runs")
+    assert not [t for t in threading.enumerate() if t.name.startswith("orch-job-")]
