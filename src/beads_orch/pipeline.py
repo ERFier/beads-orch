@@ -55,6 +55,7 @@ from .gitops import (
     tag_exists,
     test_cmd,
     throwaway_clone,
+    unmerged_paths,
 )
 from .journal import append_pipeline, iso
 from .notify import notify
@@ -213,6 +214,7 @@ def _defaults() -> dict:
         "version": None,
         "tag": None,
         "release": None,
+        "nothing_released": False,
         "installed": False,
         "restart": None,
         "paused": False,
@@ -352,6 +354,7 @@ def _entry(s, db: str) -> dict:
     out["proposal"] = _proposal_of(raw.get("proposal"))
     if isinstance(raw.get("release"), dict) and _json_ok(raw["release"]):
         out["release"] = copy.deepcopy(raw["release"])
+    out["nothing_released"] = raw.get("nothing_released") is True
     out["restart"] = _restart_of(raw.get("restart"))
     out["installed"] = raw.get("installed") is True
     out["paused"] = raw.get("paused") is True
@@ -618,6 +621,7 @@ def _begin(e: dict, db: str, change: str | None, at_index: int, now: datetime) -
         version=None,
         tag=None,
         release=None,
+        nothing_released=False,
         installed=False,
         restart=None,
         data={},
@@ -868,6 +872,8 @@ def _apply_one(db: str, r: dict, e: dict, now: datetime) -> str | None:
             _close_quietly(db, e["ticket"], reason, only_open=True)
         e["hold"] = None
         e["close_check"] = None
+        if step == "release":
+            _kept_release_values(db, e)
         _advance(e, db, now)
         _journal_now(db, e, step, "skip", now)
     else:
@@ -1235,6 +1241,16 @@ def _command(ctx: StepContext) -> Outcome:
     template = ctx.cfg.get("commands", {}).get(ctx.arg)
     if not isinstance(template, str):
         return Outcome("fail", f"no command {ctx.arg} configured")
+    if e.get("nothing_released"):
+        try:
+            names = {name for _, name, _, _ in string.Formatter().parse(template) if name}
+        except ValueError:
+            pass
+        else:
+            if names & {"version", "tag"}:
+                message = f"{step} skipped: nothing released in this run"
+                log(f"pipeline {db}: {message}")
+                return Outcome("done", message)
     try:
         cmd = render(template, values(ctx))
     except ValueError as ex:
@@ -1431,7 +1447,8 @@ def _release_version(ctx: StepContext, commit: str, base: str, rb: str) -> dict 
                 names.append(name.rsplit("/", 1)[-1])
         types = fragment_types(names)
         if not types:
-            return _fail(f"no changelog fragment in {directory}; nothing to release")
+            ctx.entry["nothing_released"] = True
+            return Outcome("done", f"nothing to release: no changelog fragment in {directory}")
         r = git("tag", "--merged", f"refs/heads/{base}", "--list", "v*", cwd=rp, check=False)
         prev = last_release((r.stdout or "").split())
         if prev is None:
@@ -1608,22 +1625,99 @@ def _release_tag(ctx: StepContext, rel: dict) -> Outcome | None:
     return None
 
 
-def _release_back(ctx: StepContext, rel: dict, base: str, rb: str) -> Outcome | None:
-    """Step 5: merge the release branch back into the base."""
+def _is_ancestor(db: str, old: str, new: str) -> bool:
+    r = git("merge-base", "--is-ancestor", old, new, cwd=ref_dir(db), check=False)
+    return r.returncode == 0
+
+
+def _merge_base_into_release(
+    ctx: StepContext, rel: dict, base: str, directory: str, filename: str
+) -> Outcome | None:
+    """Step 5, part 3: fast-forward B to main_merge, merge the base, guard, set `release.back`."""
+    db, branch, main_merge = ctx.db, rel["branch"], rel["main_merge"]
+    ref = f"refs/heads/{branch}"
+    tip = _rev(db, ref)
+    if rel.get("back") is not None:
+        if tip != rel["back"]:
+            return _moved(ref, rel["back"], tip)
+    elif tip == rel["commit"]:
+        # a fast-forward: the release commit is a parent of the release merge
+        r = git("update-ref", ref, main_merge, tip, cwd=ref_dir(db), check=False)
+        if r.returncode:
+            return _fail(f"git update-ref failed: {(r.stderr or '').strip()[-200:]}")
+        tip = main_merge
+    elif tip != main_merge:
+        return _moved(ref, rel["commit"], tip)
+    old = _rev(db, f"refs/heads/{base}")
+    if old is None:
+        return _fail(f"branch {base} not found")
+    reuse = tuple(x for x in (main_merge, rel.get("back")) if isinstance(x, str))
+    with release_worktree(db, rel["version"], branch, rel["commit"], reuse) as path:
+        r = git(
+            "-c",
+            "core.hooksPath=/dev/null",
+            "merge",
+            "--no-edit",
+            f"refs/heads/{base}",
+            cwd=path,
+            check=False,
+        )
+        if r.returncode:
+            paths = unmerged_paths(path)
+            git("merge", "--abort", cwd=path, check=False)
+            shown = one_line(clean(", ".join(paths[:5])), 250)
+            return _fail(
+                f"{base} moved since the release and the merge back conflicts in {shown}; "
+                f"merge {branch} into {base} by hand, then orch pipeline skip release"
+            )
+        r = git("rev-parse", "HEAD", cwd=path, check=False)
+        head = (r.stdout or "").strip()
+        if not _COMMIT_RE.fullmatch(head):
+            return _fail("git rev-parse HEAD failed after the merge back")
+        bad = _diff_violation(db, old, head, directory, filename)
+        if bad is not None:
+            git("update-ref", ref, tip, head, cwd=path, check=False)
+            if bad.startswith("!"):
+                return _fail(bad[1:])
+            return _fail(f"merge back changes {bad} outside the changelog")
+        rel["back"] = head
+    return None
+
+
+def _release_back(
+    ctx: StepContext, rel: dict, base: str, rb: str, directory: str, filename: str
+) -> Outcome | None:
+    """Step 5: merge the release branch back into the base (a moved base is merged in first)."""
     db = ctx.db
     tip = _rev(db, f"refs/heads/{rb}")
     if tip != rel["main_merge"]:
         return _moved(f"refs/heads/{rb}", rel["main_merge"], tip)
     if not movable(db, base, ctx.s):
         return _fail(f"{base} is not a branch orch may move")
-    ok, kind, why = merge_into(db, rb, base)
+    base_ref = f"refs/heads/{base}"
+    back = rel.get("back")
+    if back is None and _is_ancestor(db, base_ref, f"refs/heads/{rb}"):
+        ok, kind, why = merge_into(db, rb, base)
+        if ok:
+            return None
+        if kind == "conflict":
+            return _fail(
+                f"{base} moved since the release; merge {rb} into {base} by hand, "
+                "then orch pipeline skip release"
+            )
+        return _fail(f"merge into {base} failed ({kind}): {why}")
+    if back is None or not _is_ancestor(db, base_ref, back):
+        if (out := _merge_base_into_release(ctx, rel, base, directory, filename)) is not None:
+            return out
+    branch = rel["branch"]
+    tip = _rev(db, f"refs/heads/{branch}")
+    if tip != rel["back"]:
+        return _moved(f"refs/heads/{branch}", rel["back"], tip)
+    ok, kind, why = merge_into(db, branch, base)
     if ok:
         return None
-    if kind == "conflict":
-        return _fail(
-            f"{base} moved since the release; merge {rb} into {base} by hand, "
-            "then orch pipeline skip release"
-        )
+    if kind == "conflict" and not _is_ancestor(db, base_ref, rel["back"]):
+        return Outcome("wait", f"{base} moved during the merge back; merging again")
     return _fail(f"merge into {base} failed ({kind}): {why}")
 
 
@@ -1641,8 +1735,26 @@ def _release_state_ok(e: dict, rel: dict) -> bool:
         return False
     return all(
         k not in rel or (isinstance(rel[k], str) and _COMMIT_RE.fullmatch(rel[k]))
-        for k in ("commit", "main_merge")
+        for k in ("commit", "main_merge", "back")
     )
+
+
+def _kept_release_values(db: str, e: dict) -> None:
+    """Keep release placeholders on a skip only when the recorded tag is verified."""
+    e["version"], e["tag"] = None, None
+    rel = e.get("release")
+    if not isinstance(rel, dict) or not _release_state_ok(e, rel):
+        return
+    tag, main_merge = rel.get("tag"), rel.get("main_merge")
+    if not (isinstance(tag, str) and isinstance(main_merge, str)):
+        return
+    try:
+        if _rev(db, f"refs/tags/{tag}^{{commit}}") != main_merge:
+            return
+    except (OSError, ValueError, RuntimeError):
+        return
+    e["version"], e["tag"] = rel["version"], tag
+    log(f"pipeline {db}: release skipped; keeping {tag} for later steps")
 
 
 def _release(ctx: StepContext) -> Outcome:
@@ -1669,11 +1781,10 @@ def _release_steps(ctx: StepContext) -> Outcome:
         rel = e["release"] = first
     if not _release_state_ok(e, rel):
         return _fail("state entry malformed: release")
-    if "commit" not in rel or "main_merge" not in rel:
-        try:
-            directory, filename = _towncrier_paths(db, commit)
-        except ValueError as ex:
-            return _fail(one_line(clean(str(ex)), 200))
+    try:
+        directory, filename = _towncrier_paths(db, commit)
+    except ValueError as ex:
+        return _fail(one_line(clean(str(ex)), 200))
     if "commit" not in rel:
         if (out := _release_commit(ctx, rel, directory, filename)) is not None:
             return out
@@ -1684,7 +1795,7 @@ def _release_steps(ctx: StepContext) -> Outcome:
         return out
     if "tag" not in rel and (out := _release_tag(ctx, rel)) is not None:
         return out
-    if (out := _release_back(ctx, rel, base, rb)) is not None:
+    if (out := _release_back(ctx, rel, base, rb, directory, filename)) is not None:
         return out
     e["version"], e["tag"] = rel["version"], rel["tag"]
     return Outcome("done", f"released v{rel['version']}")
@@ -1936,6 +2047,10 @@ def _restart_self(ctx: StepContext) -> Outcome:
     e, db = ctx.entry, ctx.db
     if ctx.stopping():
         return Outcome("wait", "stop requested")
+    if e.get("nothing_released") and not e.get("installed"):
+        message = "restart-self skipped: nothing installed in this run"
+        log(f"pipeline {db}: {message}")
+        return Outcome("done", message)
     try:
         since = datetime.fromisoformat(e["since"])
     except (TypeError, ValueError):

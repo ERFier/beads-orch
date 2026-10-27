@@ -6,6 +6,15 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.34.2] - 2026-10-27
+
+### Fixed
+
+- A ticket merged into the base during a release no longer holds the pipeline at the merge back unless it conflicts.
+  A change without changelog fragments passes `release`, `command:` steps that use `{version}` or `{tag}` and `restart-self` without a hold.
+  `orch pipeline skip release` keeps a tag the release already created.
+
+
 ## [0.34.1] - 2026-10-27
 
 ### Fixed

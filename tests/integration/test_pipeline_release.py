@@ -242,7 +242,6 @@ def test_missing_release_branch(env):
             lambda r: commit(r, {"pyproject.toml": "[project]\nname='x'\n"}, "c"),
             "needs a towncrier",
         ),
-        (lambda r: commit(r, {"changelog.d/+c.added.md": None}, "c"), "no changelog fragment in"),
         (lambda r: git(r, "tag", "-d", "v0.16.0"), "no release tag vX.Y.Z reachable"),
     ],
 )
@@ -251,6 +250,35 @@ def test_version_failures(env, setup, text):
     git(env.repo, "branch", "-f", "develop", "HEAD")
     env.tip = rev(env, "develop")
     held(run(env), text)
+
+
+@pytest.mark.req("REQ-286")
+def test_req286_no_fragments_completes_without_release_side_effects(env):
+    commit(env.repo, {"changelog.d/+c.added.md": None}, "c")
+    git(env.repo, "branch", "-f", "develop", "HEAD")
+    env.tip = rev(env, "develop")
+
+    e = run(env)
+
+    assert e["state"] == "done"
+    assert e["message"] == "nothing to release: no changelog fragment in changelog.d"
+    assert e["nothing_released"] is True
+    assert e["release"] is None and e["version"] is None and e["tag"] is None
+    assert env.gates == [] and env.moves == []
+    assert git(env.repo, "tag", "-l") == "v0.16.0"
+    assert git(env.repo, "branch", "--list", "chore/*") == ""
+
+
+def test_version_command_runs_when_there_are_no_fragments(env):
+    commit(env.repo, {"changelog.d/+c.added.md": None}, "c")
+    git(env.repo, "branch", "-f", "develop", "HEAD")
+    env.tip = rev(env, "develop")
+    env.cfg["version_command"] = "printf '0.17.0'"
+
+    e = run(env)
+
+    assert env.journal[0]["command"] == "printf '0.17.0'"
+    assert e["nothing_released"] is False
 
 
 @pytest.mark.req("REQ-153")
@@ -304,6 +332,7 @@ def test_req153_d_stored_branch_must_match(env):
         {"version": "0.17.0", "branch": "chore/release-0.17.0", "tag": "v9.9.9"},
         {"version": "x", "branch": "chore/release-x"},
         {"version": "0.17.0", "branch": "chore/release-0.17.0", "commit": "zz"},
+        {"version": "0.17.0", "branch": "chore/release-0.17.0", "back": "zz"},
     ):
         held(run(env, release=bad), "state entry malformed: release")
     held(
@@ -483,26 +512,39 @@ def fail_once(monkeypatch, name, result):
     monkeypatch.setattr(pipeline, name, fn)
 
 
-@pytest.mark.req("REQ-153")
-def test_req153_h_moved_base_holds_and_skip_merges_nothing_twice(env):
-    s = start(env)
-    # step 1-4 run; develop moves before step 5 by hooking the tag creation
+def move_after_tag(env, monkeypatch, mover=moved_develop):
+    """develop moves after step 4 (the tag), so step 5 meets a moved base."""
     real = pipeline.create_tag
 
     def tag_and_move(*a):
         real(*a)
-        moved_develop(env)
+        mover(env)
 
-    pipeline.create_tag = tag_and_move
-    try:
-        e = tick(s)
-    finally:
-        pipeline.create_tag = real
-    msg = "develop moved since the release; merge main into develop by hand, then orch pipeline skip release"
-    held(e, msg)
-    assert "merge" not in git_words(env) and env.moves == ["main"]
+    monkeypatch.setattr(pipeline, "create_tag", tag_and_move)
+
+
+def moved_fragment(env):
+    git(env.repo, "checkout", "-q", "develop")
+    sha = commit(env.repo, {"changelog.d/+c.added.md": "A changed feature.\n"}, "edits fragment")
+    git(env.repo, "checkout", "-q", "--detach")
+    return sha
+
+
+@pytest.mark.req("REQ-153")
+def test_req153_h_moved_base_holds_and_skip_merges_nothing_twice(env, monkeypatch):
+    move_after_tag(env, monkeypatch, moved_fragment)
+    s = start(env)
+    e = tick(s)
+    held(
+        e,
+        "develop moved since the release and the merge back conflicts in "
+        "changelog.d/+c.added.md; merge chore/release-0.17.0 into develop by hand, "
+        "then orch pipeline skip release",
+    )
+    assert env.moves == ["main"] and not worktrees(env)
     main1, tag = rev(env, "main"), rev(env, "refs/tags/v0.17.0")
     assert e["release"]["tag"] == "v0.17.0" and e["release"]["main_merge"] == main1
+    assert "back" not in e["release"]
     # a human merges main into develop, then skips the step
     dev = rev(env, "develop")
     tree = git(env.repo, "rev-parse", "develop^{tree}")
@@ -520,6 +562,150 @@ def test_req153_h_moved_base_holds_and_skip_merges_nothing_twice(env):
     assert e["state"] == "done"
     assert env.moves == ["main"] and rev(env, "develop") == merged
     assert rev(env, "main") == main1 and rev(env, "refs/tags/v0.17.0") == tag
+
+
+@pytest.mark.req("REQ-287")
+@pytest.mark.parametrize("scenario", ["after tag", "before tag", "tag moved"])
+def test_req287_skip_release_keeps_only_a_verified_tag(env, monkeypatch, scenario):
+    if scenario == "before tag":
+        fail_once(monkeypatch, "merge_into", (False, "conflict", "before tag"))
+    else:
+        move_after_tag(env, monkeypatch, moved_fragment)
+
+    env.cfg.update({"steps": ["release", "command:install"], "commands": {"install": "echo {tag}"}})
+    hooks.step_kind("command:", builtin=True)(pipeline._command)
+    outputs = []
+    monkeypatch.setattr(pipeline, "_write_log", lambda db, step, output: outputs.append(output))
+    s = start(env, steps=["release", "command:install"])
+    e = tick(s)
+    held(e, "merge into" if scenario == "before tag" else "merge back conflicts")
+    if scenario == "tag moved":
+        git(env.repo, "tag", "-f", "v0.17.0", rev(env, "develop"))
+        moved_tag = rev(env, "refs/tags/v0.17.0")
+
+    s["pipeline_requests"] = {
+        "sys:20261019T120001000000Z:abcdef01": {
+            "db": "sys",
+            "action": "skip",
+            "step": "release",
+            "at": "2026-10-19T12:00:00Z",
+        }
+    }
+    e = tick(s)
+    if scenario == "after tag":
+        assert e["version"] == "0.17.0" and e["tag"] == "v0.17.0"
+        assert e["state"] == "done" and outputs == ["v0.17.0\n"]
+        assert any("release skipped; keeping v0.17.0" in line for line in env.logs)
+    else:
+        assert e["version"] is None and e["tag"] is None
+        held(e, "{tag} has no value in this run")
+        if scenario == "tag moved":
+            assert rev(env, "refs/tags/v0.17.0") == moved_tag
+
+
+def assert_merged_back(env, moved):
+    assert rev(env, "develop") != moved and env.moves[-1] == "develop"
+    git(env.repo, "merge-base", "--is-ancestor", "main", "develop")
+    git(env.repo, "merge-base", "--is-ancestor", moved, "develop")
+    assert git(env.repo, "show", "develop:other.txt") == "o"
+    changed = git(env.repo, "diff", "--name-status", "--no-renames", moved, "develop")
+    assert sorted(changed.splitlines()) == ["A\tNEWS.rst", "D\tchangelog.d/+c.added.md"]
+
+
+@pytest.mark.req("REQ-285")
+def test_req285_ticket_merged_during_the_release(env, monkeypatch):
+    moved = []
+    move_after_tag(env, monkeypatch, lambda env: moved.append(moved_develop(env)))
+    e = run(env)
+    assert e["state"] == "done" and e["message"] == "released v0.17.0"
+    assert e["release"]["back"] == rev(env, "chore/release-0.17.0")
+    assert_merged_back(env, moved[0])
+    assert not worktrees(env)
+
+
+@pytest.mark.req("REQ-285")
+def test_req285_conflict_in_the_merge_back_holds_and_changes_nothing(env, monkeypatch):
+    move_after_tag(env, monkeypatch, moved_fragment)
+    e = tick(start(env))
+    held(e, "merge chore/release-0.17.0 into develop by hand, then orch pipeline skip release")
+    assert "changelog.d/+c.added.md" in e["hold"]["reason"]
+    assert env.moves == ["main"]
+    assert git(env.repo, "log", "-1", "--format=%s", "develop") == "edits fragment"
+    assert git(env.repo, "rev-parse", "v0.17.0^{commit}") == rev(env, "main")
+    assert not worktrees(env)
+
+
+@pytest.mark.req("REQ-285")
+def test_req285_base_moves_again_before_the_merge(env, monkeypatch):
+    moved = []
+    move_after_tag(env, monkeypatch, lambda env: moved.append(moved_develop(env)))
+    real = pipeline.merge_into
+    calls = []
+
+    def move_then_merge(db, branch, target):
+        calls.append(target)
+        if target == "develop" and calls.count("develop") == 1:
+            git(env.repo, "checkout", "-q", "develop")
+            moved.append(commit(env.repo, {"more.txt": "m\n"}, "merged again"))
+            git(env.repo, "checkout", "-q", "--detach")
+        return real(db, branch, target)
+
+    monkeypatch.setattr(pipeline, "merge_into", move_then_merge)
+    s = start(env)
+    e = tick(s)
+    assert e["state"] == "waiting" and e["message"] == (
+        "develop moved during the merge back; merging again"
+    )
+    back1 = e["release"]["back"]
+    e = tick(s)
+    assert e["state"] == "done"
+    assert e["release"]["back"] != back1
+    git(env.repo, "merge-base", "--is-ancestor", moved[1], "develop")
+    assert git(env.repo, "show", "develop:more.txt") == "m"
+    assert env.moves[-1] == "develop"
+
+
+@pytest.mark.req("REQ-285")
+def test_req285_planted_merge_hooks_do_not_run(env, monkeypatch):
+    markers = []
+
+    def move_and_plant(env):
+        sha = moved_develop(env)  # its own commit would run the hooks, so plant them after it
+        for name in ("post-merge", "pre-merge-commit", "prepare-commit-msg"):
+            marker = env.repo / f"ran-{name}"
+            markers.append(marker)
+            hook = env.repo / ".git/hooks" / name
+            hook.write_text(f"#!/bin/sh\ntouch {marker}\n")
+            hook.chmod(0o755)
+        return sha
+
+    move_after_tag(env, monkeypatch, move_and_plant)
+    assert run(env)["state"] == "done"
+    assert len(markers) == 3 and not any(m.exists() for m in markers)
+
+
+@pytest.mark.req("REQ-285")
+@pytest.mark.parametrize(
+    ("verdict", "message"),
+    [
+        ("src/evil.py", "merge back changes src/evil.py outside the changelog"),
+        ("!git diff failed: boom", "git diff failed: boom"),
+    ],
+)
+def test_req285_merge_back_diff_violation_resets_the_branch(env, monkeypatch, verdict, message):
+    move_after_tag(env, monkeypatch)
+    real = pipeline._diff_violation
+    monkeypatch.setattr(
+        pipeline,
+        "_diff_violation",
+        lambda db, old, *a: real(db, old, *a) if old == env.tip else verdict,
+    )
+    e = tick(start(env))
+    held(e, message)
+    assert rev(env, "chore/release-0.17.0") == e["release"]["main_merge"]
+    assert rev(env, "chore/release-0.17.0") == rev(env, "main")
+    assert env.moves == ["main"] and "back" not in e["release"] and not worktrees(env)
+    assert git(env.repo, "log", "-1", "--format=%s", "develop") == "merged meanwhile"
 
 
 @pytest.mark.req("REQ-153")
@@ -697,3 +883,141 @@ def test_req150_f_towncrier_call_is_built_only_from_version_and_date(env):
     run(env)
     [cmd] = [j["command"] for j in env.journal if (j.get("command") or "").startswith("towncrier")]
     assert re.fullmatch(r"towncrier build --yes --version 0\.17\.0 --date \d{4}-\d\d-\d\d", cmd)
+
+
+def moved_to_side_commit(env):
+    """develop is rewound to a commit beside the one the release started from."""
+    first = rev(env, "v0.16.0^{commit}")
+    git(env.repo, "checkout", "-q", "-b", "side", first)
+    side = commit(env.repo, {"other.txt": "o\n"}, "side")
+    git(env.repo, "checkout", "-q", "--detach")
+    git(env.repo, "branch", "-f", "develop", side)
+    return side
+
+
+def held_back(env, monkeypatch, fail_with=(False, "env", "boom")):
+    """Run to step 5 with a moved develop, so `release.back` is set, and hold at the last merge."""
+    real = pipeline.merge_into
+
+    def merge(db, branch, target):
+        return fail_with if target == "develop" else real(db, branch, target)
+
+    move_after_tag(env, monkeypatch)
+    monkeypatch.setattr(pipeline, "merge_into", merge)
+    s = start(env)
+    return s, tick(s)
+
+
+@pytest.mark.req("REQ-285")
+def test_req285_non_conflict_failure_after_the_merge_back_holds(env, monkeypatch):
+    s, e = held_back(env, monkeypatch)
+    held(e, "merge into develop failed (env): boom")
+    assert e["release"]["back"] == rev(env, "chore/release-0.17.0")
+    assert env.moves == ["main"] and not worktrees(env)
+
+
+@pytest.mark.req("REQ-153")
+@pytest.mark.parametrize("forged", [None, "main"])
+def test_req153_forged_release_back_is_checked_against_the_branch_tip(env, monkeypatch, forged):
+    s, e = held_back(env, monkeypatch)
+    main, develop, tag = rev(env, "main"), rev(env, "develop"), rev(env, "refs/tags/v0.17.0")
+    e["release"]["back"] = main if forged else "not-a-commit"
+    e = resume(s)
+    if forged:
+        held(e, "moved since the release commit")
+    else:
+        held(e, "state entry malformed: release")
+    assert rev(env, "main") == main and rev(env, "develop") == develop
+    assert rev(env, "refs/tags/v0.17.0") == tag and env.moves == ["main"]
+
+
+@pytest.mark.req("REQ-285")
+def test_req285_merge_back_guard_rejects_a_non_changelog_path_for_real(env, monkeypatch):
+    """No patching: the release branch carries src/x.py from the merged change, the base is
+    rewound beside it, so the clean merge result adds src/x.py relative to the merged base."""
+    git(env.repo, "checkout", "-q", "develop")
+    env.tip = commit(env.repo, {"src/x.py": "y = 1\n"}, "adds source")
+    git(env.repo, "checkout", "-q", "--detach")
+    move_after_tag(env, monkeypatch, moved_to_side_commit)
+    e = tick(start(env))
+    held(e, "merge back changes src/x.py outside the changelog")
+    assert rev(env, "chore/release-0.17.0") == e["release"]["main_merge"] == rev(env, "main")
+    assert "back" not in e["release"] and env.moves == ["main"] and not worktrees(env)
+    assert git(env.repo, "log", "-1", "--format=%s", "develop") == "side"
+    assert rev(env, "refs/tags/v0.17.0^{commit}") == rev(env, "main")
+
+
+@pytest.mark.req("REQ-158")
+def test_req158_b_conflict_paths_are_cut_to_five(env, monkeypatch):
+    names = [f"+p{i}" for i in range(8)]
+    git(env.repo, "checkout", "-q", "develop")
+    env.tip = commit(env.repo, {f"changelog.d/{n}.added.md": "A.\n" for n in names}, "more")
+    git(env.repo, "checkout", "-q", "--detach")
+
+    def edit_all(env):
+        git(env.repo, "checkout", "-q", "develop")
+        files = {f"changelog.d/{n}.added.md": "B.\n" for n in names}
+        sha = commit(env.repo, files, "edits fragments")
+        git(env.repo, "checkout", "-q", "--detach")
+        return sha
+
+    move_after_tag(env, monkeypatch, edit_all)
+    e = tick(start(env))
+    reason = e["hold"]["reason"]
+    held(e, "merge back conflicts in")
+    named = [n for n in names if f"changelog.d/{n}.added.md" in reason]
+    assert len(named) == 5 and "\n" not in reason
+
+
+@pytest.mark.req("REQ-158")
+def test_req158_b_conflict_paths_are_cleaned_and_one_line(env, monkeypatch):
+    # the newline in "+e" cuts the joined list there, so only three paths are named;
+    # the five-path cut is shown by the test above
+    names = ["+c", "+d\x01ctl", "+e\nTEST: evil", *(f"+f{i}" for i in range(5))]
+    git(env.repo, "checkout", "-q", "develop")
+    env.tip = commit(env.repo, {f"changelog.d/{n}.added.md": "A.\n" for n in names[1:]}, "more")
+    git(env.repo, "checkout", "-q", "--detach")
+
+    def edit_all(env):
+        git(env.repo, "checkout", "-q", "develop")
+        files = {f"changelog.d/{n}.added.md": "B.\n" for n in names}
+        sha = commit(env.repo, files, "edits fragments")
+        git(env.repo, "checkout", "-q", "--detach")
+        return sha
+
+    move_after_tag(env, monkeypatch, edit_all)
+    e = tick(start(env))
+    reason = e["hold"]["reason"]
+    held(e, "merge back conflicts in")
+    assert "\n" not in reason and "\x01" not in reason and "TEST:" not in reason
+    assert "+d?ctl" in reason and "+f0" not in reason
+    assert not any(ln.lower().startswith("test:") for t in env.created for ln in t[1].splitlines())
+
+
+@pytest.mark.req("REQ-287")
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [("tag", "v0.99.0"), ("version", "0.99.0"), ("version", "latest")],
+)
+def test_req287_forged_release_values_are_not_kept_on_skip(env, monkeypatch, key, value):
+    env.cfg.update({"steps": ["release", "command:install"], "commands": {"install": "echo {tag}"}})
+    hooks.step_kind("command:", builtin=True)(pipeline._command)
+    monkeypatch.setattr(pipeline, "_write_log", lambda db, step, output: None)
+    move_after_tag(env, monkeypatch, moved_fragment)
+    s = start(env, steps=["release", "command:install"])
+    e = tick(s)
+    held(e, "merge back conflicts")
+    tag = rev(env, "refs/tags/v0.17.0")
+    e["release"][key] = value
+    s["pipeline_requests"] = {
+        "sys:20261019T120001000000Z:abcdef01": {
+            "db": "sys",
+            "action": "skip",
+            "step": "release",
+            "at": "2026-10-19T12:00:00Z",
+        }
+    }
+    e = tick(s)
+    assert e["version"] is None and e["tag"] is None
+    held(e, "{tag} has no value in this run")
+    assert rev(env, "refs/tags/v0.17.0") == tag
