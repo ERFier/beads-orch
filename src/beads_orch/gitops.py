@@ -59,7 +59,7 @@ from .config import (
 from .failures import classify_gate
 from .hooks import emit
 from .notify import notify
-from .state import OID_RE, tstate
+from .state import OID_RE, IdNumber, tstate
 from .util import git, log, make_run_temp, remove_run_temp, run_temp, sh, temp_env
 
 RESULT_NAME = ".orch-result.json"  # always in the agent's working directory
@@ -1276,6 +1276,64 @@ def checkouts_of(db: str, target: str) -> list[Path]:
         if f"branch refs/heads/{target}" in lines:
             paths.extend(Path(line[9:]) for line in lines if line.startswith("worktree "))
     return paths
+
+
+def parse_id_lines(stdout: str, prefix: str) -> dict[str, IdNumber]:
+    """Parse grep output into per-ref maxima, retaining only bounded numbers."""
+    found: dict[str, IdNumber] = {}
+    for line in stdout.splitlines():
+        location, sep, id_ = line.rpartition(":")
+        ref, ref_sep, _ = location.partition(":")
+        if not sep or not ref_sep or not id_.startswith(prefix):
+            continue
+        digits = id_[len(prefix) :]
+        if re.fullmatch(r"\d{1,6}", digits) is None:
+            continue
+        number = IdNumber(int(digits), len(digits))
+        if ref not in found or number.value > found[ref].value:
+            found[ref] = number
+    return found
+
+
+def adr_file_number(path: str) -> IdNumber | None:
+    """The bounded leading number of an ADR file name, if any."""
+    match = re.match(r"(\d{1,6})(?!\d)", PurePosixPath(path).name)
+    return IdNumber(int(match[1]), len(match[1])) if match else None
+
+
+def id_scan(db: str, prefix: str) -> tuple[dict[str, IdNumber], IdNumber | None]:
+    """Scan every local head in the configured id paths, outside the state lock."""
+    repo = C.repos[db]
+    paths = [
+        p for p in (repo.get("adr_dir"), repo.get("security_dir"), repo.get("decisions_file")) if p
+    ]
+    if not paths:
+        raise ValueError(f"repo {db} configures no adr_dir, security_dir or decisions_file")
+    cwd = ref_dir(db)
+
+    def read(*args: str) -> str:
+        result = git(*args, cwd=cwd, check=False)
+        if result.returncode != 0 and not (args[0] == "grep" and result.returncode == 1):
+            raise RuntimeError(
+                f"ids: cannot read the branches of {db}: "
+                f"{flow.one_line(approval.clean(result.stderr), 200)}"
+            )
+        return result.stdout if result.returncode == 0 else ""
+
+    refs = read("for-each-ref", "--format=%(refname)", "refs/heads/").splitlines()
+    if not refs:
+        return {}, None
+    found = parse_id_lines(
+        read("grep", "-o", "-w", "-E", "-e", f"{prefix}[0-9]+", *refs, "--", *paths),
+        prefix,
+    )
+    if prefix == "ADR-" and repo.get("adr_dir"):
+        for line in read("grep", "-l", "-e", "", *refs, "--", repo["adr_dir"]).splitlines():
+            ref, sep, path = line.partition(":")
+            number = adr_file_number(path) if sep else None
+            if number is not None and (ref not in found or number.value > found[ref].value):
+                found[ref] = number
+    return found, max(found.values(), key=lambda number: number.value, default=None)
 
 
 def ref_dir(db: str) -> Path:
