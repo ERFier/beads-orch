@@ -613,7 +613,13 @@ def pool_need(work: str, db: str, tool: str, *, gate: bool) -> pool.Need:
         return pool.Need(work=work, repo=db, tool=tool, gate=gate, mem_mb=None, cores=None)
     if _estimates is None or _estimates.path != journal.path():
         _estimates = pool.Estimates()
-    mem, cores = _estimates.estimate(work, db, tool)
+    profile = None
+    if gate:
+        from . import schedule  # lazy: agentcli must not import it (REQ-255)
+
+        act = schedule.current()
+        profile = (act.gate_workers, act.nice or 0)
+    mem, cores = _estimates.estimate(work, db, tool, profile)
     return pool.Need(work=work, repo=db, tool=tool, gate=gate, mem_mb=mem, cores=cores)
 
 
