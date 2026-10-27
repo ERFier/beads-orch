@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import threading
 
 import pytest
 
@@ -604,3 +605,116 @@ def test_req283_admission_falls_back_when_only_forged_lines_claim_the_profile(fi
     lines = [_run_line(**{field: value}, peak_rss_mb=800, cpu_s=10)]
     assert pool.estimate(lines, "merge", "app", "", profile=(4, 10)) == (1000.0, 1.25)
     assert pool.estimate(lines, "merge", "app", "", profile=(None, 0)) == (1000.0, 1.25)
+
+
+def _hold(p, keys, release):
+    started = threading.Event()
+
+    def fn(job):
+        started.set()
+        release.wait(10)
+
+    job = p.start("t", keys, fn, job_id="j")
+    assert job is not None
+    assert started.wait(10)
+    return job
+
+
+def test_req292_claim_free_keys_owned_inside_only():
+    p = pool.Pool(max_parallel=lambda: 2)
+    with p.claim(["k"], wait=False, stopping=lambda: False) as got:
+        assert got is True
+        assert p.owned == {"k"}
+    assert p.owned == set()
+
+
+def test_req292_claim_busy_no_wait_yields_false():
+    p = pool.Pool(max_parallel=lambda: 2)
+    release = threading.Event()
+    job = _hold(p, ["k"], release)
+    try:
+        with p.claim(["k", "x"], wait=False, stopping=lambda: False) as got:
+            assert got is False
+            assert p.owned == {"k"}
+            assert p._wanted == set()
+    finally:
+        release.set()
+        job.done.wait(10)
+
+
+def test_req292_claim_waits_for_job_and_blocks_start():
+    p = pool.Pool(max_parallel=lambda: 4)
+    release = threading.Event()
+    job = _hold(p, ["k"], release)
+    waiting = threading.Event()
+    calls: list[set[str]] = []
+    results: list[bool] = []
+    held = threading.Event()
+    leave = threading.Event()
+
+    def on_wait(busy):
+        calls.append(busy)
+        waiting.set()
+
+    def run():
+        with p.claim(["k"], wait=True, stopping=lambda: False, on_wait=on_wait) as got:
+            results.append(got)
+            held.set()
+            leave.wait(10)
+
+    t = threading.Thread(target=run)
+    t.start()
+    assert waiting.wait(10)
+    assert p.start("t", ["k"], lambda j: None, job_id="j2") is None
+    release.set()
+    assert held.wait(10)
+    assert job.done.is_set()
+    assert p.start("t", ["k"], lambda j: None, job_id="j3") is None
+    leave.set()
+    t.join(10)
+    assert results == [True]
+    assert calls == [{"k"}]
+    assert p.owned == set() and p._wanted == set()
+
+
+def test_req292_claim_stopping_yields_false_and_frees():
+    p = pool.Pool(max_parallel=lambda: 2)
+    release = threading.Event()
+    job = _hold(p, ["k"], release)
+    stop = threading.Event()
+    results: list[bool] = []
+
+    def run():
+        with p.claim(["k"], wait=True, stopping=stop.is_set, on_wait=lambda b: stop.set()) as got:
+            results.append(got)
+
+    t = threading.Thread(target=run)
+    t.start()
+    t.join(10)
+    assert results == [False]
+    assert p._wanted == set() and p.owned == {"k"}
+    release.set()
+    job.done.wait(10)
+
+
+def test_req292_claim_exception_frees_keys():
+    p = pool.Pool(max_parallel=lambda: 2)
+    with pytest.raises(RuntimeError), p.claim(["k"], wait=False, stopping=lambda: False):
+        raise RuntimeError("boom")
+    assert p.owned == set() and p._wanted == set()
+
+
+def test_req292_module_claim_installed_and_not():
+    with pool.claim(["k"], wait=False) as got:
+        assert got is True
+    p = pool.Pool(max_parallel=lambda: 2)
+    pool.install_pool(p)
+    try:
+        with pool.claim(["k"], wait=False) as got:
+            assert got is True
+            assert p.owned == {"k"}
+    finally:
+        pool.uninstall_pool()
+    assert p.owned == set()
+    with pool.claim(["k"], wait=False):
+        assert p.owned == set()

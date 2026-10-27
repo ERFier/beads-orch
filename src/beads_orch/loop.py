@@ -1111,6 +1111,7 @@ def run(once=False, max_tickets=None):
         pool.install(
             pool.Admission(waiting_path=C.data / "pool.json", stopping=lambda: stop_requested[0])
         )
+        pool.install_pool(jobs)
         done = 0
         job_counter = 0
         # Tickets whose last run changed nothing: skipped until idle (docs/architecture.md, loop).
@@ -1339,5 +1340,8 @@ def run(once=False, max_tickets=None):
         try:
             jobs.stop(JOIN_S)
         finally:
-            pool.uninstall()
+            try:
+                pool.uninstall()
+            finally:
+                pool.uninstall_pool()
             release()

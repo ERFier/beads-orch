@@ -28,6 +28,8 @@ def _current_limits() -> schedule.Active:
 
 SUMMARY_KEY = "summary"
 
+CLAIM_SLICE_S = 0.25  # equal to loop.SLICE_S; pool must not import loop
+
 
 def ticket_key(db: str, tid: str) -> str:
     return f"ticket:{db}:{tid}"
@@ -61,6 +63,7 @@ class Pool:
         self._limit = max_parallel if max_parallel is not None else self._default_limit
         self._condition = threading.Condition()
         self._owned: set[str] = set()
+        self._wanted: set[str] = set()
         self._jobs: list[Job] = []
         self._ended: list[Job] = []
         self.failed: list[Job] = []
@@ -74,6 +77,52 @@ class Pool:
     def owned(self) -> set[str]:
         with self._condition:
             return self._owned.copy()
+
+    @contextmanager
+    def claim(
+        self,
+        keys: Iterable[str],
+        *,
+        wait: bool,
+        stopping: Callable[[], bool],
+        on_wait: Callable[[set[str]], None] | None = None,
+    ) -> Iterator[bool]:
+        """Own keys for the block; yield False when they stayed busy or stopping became true."""
+        keys = frozenset(keys)
+        owned = False
+        wanted = False
+        notified = False
+        try:
+            with self._condition:
+                while True:
+                    busy = set(self._owned.intersection(keys))
+                    if not busy:
+                        self._owned.update(keys)
+                        owned = True
+                        break
+                    if not wait or stopping():
+                        break
+                    if not wanted:
+                        self._wanted.update(keys)
+                        wanted = True
+                    if not notified:
+                        notified = True
+                        if on_wait is not None:
+                            self._condition.release()
+                            try:
+                                on_wait(busy)
+                            finally:
+                                self._condition.acquire()
+                            continue
+                    self._condition.wait(CLAIM_SLICE_S)
+            yield owned
+        finally:
+            with self._condition:
+                if owned:
+                    self._owned.difference_update(keys)
+                if wanted:
+                    self._wanted.difference_update(keys)
+                self._condition.notify_all()
 
     def running(self) -> list[Job]:
         with self._condition:
@@ -95,7 +144,11 @@ class Pool:
     ) -> Job | None:
         keys = frozenset(keys)
         with self._condition:
-            if self._owned.intersection(keys) or self.free_slots() == 0:
+            if (
+                self._owned.intersection(keys)
+                or self._wanted.intersection(keys)
+                or self.free_slots() == 0
+            ):
                 return None
             self._owned.update(keys)
 
@@ -457,6 +510,7 @@ def read_waiting(path: Path) -> list[dict]:
 
 
 _admission: Admission | None = None
+_pool: Pool | None = None
 
 
 def install(adm: Admission) -> None:
@@ -467,6 +521,33 @@ def install(adm: Admission) -> None:
 def uninstall() -> None:
     global _admission
     _admission = None
+
+
+def install_pool(p: Pool) -> None:
+    global _pool
+    _pool = p
+
+
+def uninstall_pool() -> None:
+    global _pool
+    _pool = None
+
+
+@contextmanager
+def claim(
+    keys: Iterable[str],
+    *,
+    wait: bool,
+    stopping: Callable[[], bool] = lambda: False,
+    on_wait: Callable[[set[str]], None] | None = None,
+) -> Iterator[bool]:
+    """Pool.claim on the installed pool; True without owning anything when none is installed."""
+    p = _pool
+    if p is None:
+        yield True
+        return
+    with p.claim(keys, wait=wait, stopping=stopping, on_wait=on_wait) as got:
+        yield got
 
 
 @contextmanager
