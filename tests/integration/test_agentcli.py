@@ -78,6 +78,7 @@ def test_question_and_backlog_use_run_db(workspace, tmp_path, monkeypatch):
     [
         ("ask", "--blocks", "task", "--question", "Question"),
         ("backlog", "--title", "Finding"),
+        ("ids", "ADR-"),
         ("result", "--status", "done"),
     ],
 )
@@ -88,6 +89,7 @@ def test_outside_run_has_no_effects(workspace, tmp_path, config, args):
     assert r.stderr.decode().strip() == agentcli.OUTSIDE_RUN
     assert all(ws.issues(repo) == {} for repo in ("sys", "csaf-toolkit", "csaf-pipeline"))
     assert not (tmp_path / ".orch-result.json").exists()
+    assert not (ws.sys / ".orchestra" / "state.json").exists()
 
 
 @pytest.mark.parametrize("config", [None, "unused"])
@@ -506,3 +508,38 @@ def test_replayed_cut_off_system_ask_creates_the_mirror(workspace, tmp_path, mon
     q = json.loads(path.read_text(encoding="utf-8"))
     mirror = ws.issues(q["mirror"]["db"])[q["mirror"]["id"]]
     assert "role:answer-system" in mirror["labels"]
+
+
+def test_agent_reserves_ids(workspace):
+    ws = workspace()
+    repo = ws.root / "csaf-toolkit"
+    subdir = repo / "tests"
+    subdir.mkdir()
+    state = ws.sys / ".orchestra" / "state.json"
+    r = run_agentcli(
+        subdir, "ids", "ADR-", config=ws.sys / "orch.toml", extra_env={"ORCH_TICKET": "csaf-1"}
+    )
+    assert r.returncode == 0, r.stderr
+    lines = r.stdout.decode().splitlines()
+    assert len(lines) == 1 and lines[0].startswith("ADR-")
+    ids = json.loads(state.read_text())["ids"]
+    assert ids[f"csaf-toolkit:{lines[0]}"]["ticket"] == "csaf-1"
+    human = subprocess.run(
+        [sys.executable, "-m", "beads_orch", "ids", "--repo", "csaf-toolkit", "ADR-"],
+        cwd=ws.sys,
+        env=os.environ | {"PYTHONPATH": SRC},
+        capture_output=True,
+        text=True,
+    )
+    assert human.returncode == 0, human.stderr
+    assert human.stdout.strip() != lines[0]
+    ids = json.loads(state.read_text())["ids"]
+    assert ids[f"csaf-toolkit:{human.stdout.strip()}"]["ticket"] == "human"
+
+
+def test_agent_ids_unknown_db(workspace, tmp_path):
+    ws = workspace()
+    r = run_agentcli(tmp_path, "ids", "ADR-", config=ws.sys / "orch.toml", db="nope")
+    assert r.returncode == 2
+    assert r.stderr.decode().startswith("orch-agent ids: ")
+    assert not (ws.sys / ".orchestra" / "state.json").exists()
