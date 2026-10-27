@@ -393,7 +393,7 @@ def test_metrics_csv(workspace, tmp_path):
     ]
     for n in names:
         with open(out_dir / n, encoding="utf-8", newline="") as f:
-            want = ["scope", "gates", "reused", "gate_s", "median_s"]
+            want = ["scope", "gate_workers", "nice", "gates", "reused", "gate_s", "median_s"]
             assert next(csv.reader(f)) == (want if n == "metrics-scope.csv" else head)
     with open(out_dir / "metrics-ticket.csv", encoding="utf-8", newline="") as f:
         rows = {r["name"]: r for r in csv.DictReader(f)}
@@ -431,10 +431,52 @@ def test_metrics_scope_table(workspace):
     assert rc == 0
     lines = out.splitlines()
     i = next(i for i, ln in enumerate(lines) if ln.startswith("scope"))
-    assert lines[i].split() == ["scope", "gates", "reused", "gate", "time", "median"]
-    assert lines[i + 1].split() == ["attempt", "1", "0", "1m00s", "1m00s"]
-    assert lines[i + 2].split() == ["full", "2", "1", "1m05s", "1m00s"]
+    assert lines[i].split() == ["scope", "profile", "gates", "reused", "gate", "time", "median"]
+    prof = ["workers", "auto,", "nice", "0"]
+    assert lines[i + 1].split() == ["attempt", *prof, "1", "0", "1m00s", "1m00s"]
+    assert lines[i + 2].split() == ["full", *prof, "2", "1", "1m05s", "1m00s"]
     assert lines.index(next(ln for ln in lines if ln.startswith("Total:"))) > i
+
+
+def test_metrics_scope_per_profile(workspace, tmp_path):
+    ws = workspace()
+    G3 = "2026-10-01T10:30:00+00:00"
+    _write(
+        ws,
+        [
+            _gate(G1, 960, "merge", scope="full", gate_workers=4, nice=10),
+            _gate(G2, 520, "merge", scope="full", gate_workers=None, nice=0),
+            _gate(G3, 100, "merge", scope="full", gate_workers=4, nice=40),
+        ],
+    )
+    out_dir = tmp_path / "csv"
+    rc, out = _metrics(ws, "--csv", str(out_dir))
+    assert rc == 0
+    lines = out.splitlines()
+    i = next(i for i, ln in enumerate(lines) if ln.startswith("scope"))
+    assert lines[i + 1].split() == [
+        "full",
+        "workers",
+        "auto,",
+        "nice",
+        "0",
+        "1",
+        "0",
+        "8m40s",
+        "8m40s",
+    ]
+    assert lines[i + 2].split()[:6] == ["full", "workers", "4,", "nice", "10", "1"]
+    assert lines[i + 2].split()[-1] == "16m00s"
+    assert lines[i + 3].split()[:2] == ["full", "unknown"]
+    import csv
+
+    with open(out_dir / "metrics-scope.csv", encoding="utf-8", newline="") as f:
+        rows = list(csv.DictReader(f))
+    assert [(r["gate_workers"], r["nice"], r["median_s"]) for r in rows] == [
+        ("", "0", "520"),
+        ("4", "10", "960"),
+        ("", "", "100"),
+    ]
 
 
 def test_metrics_tests_option(workspace, tmp_path):

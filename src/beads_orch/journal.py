@@ -828,15 +828,20 @@ def _median(times: list[float]) -> float | None:
 
 
 def scope_rows(lines: list[dict]) -> list[dict]:
-    """One row per gate scope in `SCOPES` order: gates, reused, total and median seconds."""
-    acc: dict[str, dict] = {}
+    """One row per gate scope and profile: gates, reused, total and median seconds.
+
+    Rows follow `SCOPES` order; within a scope auto workers come first, then workers and nice,
+    an unknown profile last (ADR-0049 Decision 5)."""
+    acc: dict[tuple[str, Profile | None], dict] = {}
     for ln in lines:
         if ln.get("type") != "gate":
             continue
         scope = gate_scope(ln)
         if scope is None:
             continue
-        r = acc.setdefault(scope, {"gates": 0, "reused": 0, "gate_s": 0, "times": []})
+        r = acc.setdefault(
+            (scope, gate_profile(ln)), {"gates": 0, "reused": 0, "gate_s": 0, "times": []}
+        )
         r["gates"] += 1
         dur = ln.get("duration_s")
         reused = ln.get("outcome") == "reused"
@@ -845,16 +850,26 @@ def scope_rows(lines: list[dict]) -> list[dict]:
             r["gate_s"] += dur
             if not reused:
                 r["times"].append(dur)
+
+    def order(key: tuple[str, Profile | None]) -> tuple:
+        scope, prof = key
+        if prof is None:
+            return (SCOPES.index(scope), 1, 0, 0)
+        workers, nice = prof
+        return (SCOPES.index(scope), 0, 0 if workers is None else workers, nice)
+
     return [
         {
-            "scope": s,
-            "gates": acc[s]["gates"],
-            "reused": acc[s]["reused"],
-            "gate_s": _finite_or_none(acc[s]["gate_s"]),
-            "median_s": _finite_or_none(_median(acc[s]["times"])),
+            "scope": scope,
+            "profile": profile_text(prof),
+            "gate_workers": None if prof is None else prof[0],
+            "nice": None if prof is None else prof[1],
+            "gates": r["gates"],
+            "reused": r["reused"],
+            "gate_s": _finite_or_none(r["gate_s"]),
+            "median_s": _finite_or_none(_median(r["times"])),
         }
-        for s in SCOPES
-        if s in acc
+        for (scope, prof), r in sorted(acc.items(), key=lambda kv: order(kv[0]))
     ]
 
 
