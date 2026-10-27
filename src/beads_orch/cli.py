@@ -679,9 +679,15 @@ def _job_lines(s) -> tuple[list[str], set[str]]:
 
     entries = list(state.runs(s).items())
     marker = s.get("running")
-    if isinstance(marker, dict) and marker.get("tid") and not entries:
-        entries = [("running", {**marker, "kind": marker.get("step") or "ticket", "step": None})]
     tids = {str(e["tid"]) for _, e in entries if e.get("tid")}
+    if isinstance(marker, dict) and marker.get("tid"):
+        if str(marker["tid"]) not in tids:
+            entries.append(
+                ("running", {**marker, "kind": marker.get("step") or "ticket", "step": None})
+            )
+        tids.add(str(marker["tid"]))
+        if marker.get("merging"):
+            tids.add(str(marker["merging"]))
     tids |= {str(e["merging"]) for _, e in entries if e.get("merging")}
     out = []
     for jid, e in entries:
@@ -709,10 +715,18 @@ def _job_lines(s) -> tuple[list[str], set[str]]:
     if waiting:
         out.append("Waiting:")
     for w in waiting:
-        out.append(
+        line = (
             f"  {one_line(w.get('label'), 80)} {one_line(w.get('work'), 40)}: "
             f"{one_line(w.get('reason'), 120)}"
         )
+        est = []
+        for field, unit in (("mem_mb", "MB"), ("cores", "cores")):
+            val = w.get(field)
+            if isinstance(val, int | float) and not isinstance(val, bool):
+                est.append(f"{one_line(format(val, 'g'), 20)} {unit}")
+        if est:
+            line += f" (est. {', '.join(est)})"
+        out.append(line)
     return out, tids
 
 

@@ -454,13 +454,24 @@ def test_req274_two_jobs_and_a_waiting_gate(ws):
             },
         },
     )
-    _pool(ws, [{"label": "app-14", "work": "attempt gate", "reason": "max_gates 1 reached"}])
+    _pool(
+        ws,
+        [
+            {
+                "label": "app-14",
+                "work": "attempt gate",
+                "reason": "max_gates 1 reached",
+                "mem_mb": 1400,
+                "cores": 9.6,
+            }
+        ],
+    )
     lines = _status(ws).splitlines()
     assert "Jobs (max_parallel 1, max_gates 1):" in lines
     assert "  4711-3 ticket app-12 (implementer, claude-opus) since 09:12, agent run" in lines
     assert f"  4711-5 merge {REPO}/develop since 09:20, merging app-9" in lines
     assert "Waiting:" in lines
-    assert "  app-14 attempt gate: max_gates 1 reached" in lines
+    assert "  app-14 attempt gate: max_gates 1 reached (est. 1400 MB, 9.6 cores)" in lines
 
 
 def test_req274_no_job_runs(ws):
