@@ -445,7 +445,7 @@ def _run_once(db, tid, tool, cwd, cmd, senv, snapshot, keep_role_labels, suffix,
         logf.write_text(f"TOOL ERROR\n{e}", encoding="utf-8")
         ok = False
         exc = e
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, pool.StartCancelled):
         # REQ-21 also covers an interrupt: sh has ended the leftovers; restore, then re-raise.
         note = restore_ticket(db, tid, snapshot, keep_role_labels) if snapshot else None
         if note:

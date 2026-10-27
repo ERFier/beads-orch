@@ -1102,7 +1102,9 @@ def run(once=False, max_tickets=None):
 
         pipeline.note_start(s)
         clear_abort()
-        pool.install(pool.Admission(waiting_path=C.data / "pool.json"))
+        pool.install(
+            pool.Admission(waiting_path=C.data / "pool.json", stopping=lambda: stop_requested[0])
+        )
         done = 0
         job_counter = 0
         # Tickets whose last run changed nothing: skipped until idle (docs/architecture.md, loop).
@@ -1123,6 +1125,11 @@ def run(once=False, max_tickets=None):
                         set_status(job.db, job.tid, "open")
                     raise job.error  # an interrupt raised inside a job is the scheduler's
                 err = job.error
+                if isinstance(err, pool.StartCancelled):
+                    # waiting for admission when the stop came: it never started; reopen it
+                    if job.kind == "ticket" and job.db and job.tid:
+                        set_status(job.db, job.tid, "open")
+                    err = None
                 if err is not None:
                     name = job.tid or job.kind
                     log(f"{name}: job failed: {type(err).__name__}")
