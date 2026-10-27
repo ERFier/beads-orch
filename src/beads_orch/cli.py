@@ -1097,10 +1097,11 @@ def _grid(head: list[str], rows: list[list[str]]) -> list[str]:
 
 def _scope_table(rows: list[dict]) -> list[str]:
     return _grid(
-        ["scope", "gates", "reused", "gate time", "median"],
+        ["scope", "profile", "gates", "reused", "gate time", "median"],
         [
             [
                 r["scope"],
+                r["profile"],
                 str(r["gates"]),
                 str(r["reused"]),
                 journal.duration_text(r["gate_s"]),
@@ -1288,9 +1289,17 @@ def cmd_metrics(a):
                 _write_csv(
                     a.csv,
                     "scope",
-                    ["scope", "gates", "reused", "gate_s", "median_s"],
+                    ["scope", "gate_workers", "nice", "gates", "reused", "gate_s", "median_s"],
                     [
-                        [r["scope"], r["gates"], r["reused"], r["gate_s"], _opt(r["median_s"])]
+                        [
+                            r["scope"],
+                            _opt(r["gate_workers"]),
+                            _opt(r["nice"]),
+                            r["gates"],
+                            r["reused"],
+                            r["gate_s"],
+                            _opt(r["median_s"]),
+                        ]
                         for r in scope
                     ],
                 )
