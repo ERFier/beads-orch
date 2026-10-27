@@ -1,6 +1,6 @@
 # ADR-0050: Release step holds — the merge back follows a moved base, an empty release passes, a skipped release keeps its tag
 
-Status: Accepted · Date: 2026-10-27 · Candidates beads-orch-gjf0, beads-orch-hbro · Spec openspec/changes/release-step-holds · Amends ADR-0026 (Decision 6) · Builds on ADR-0019 (merge_into, ensure_base)
+Status: Accepted · Date: 2026-10-27 · Candidates beads-orch-gjf0, beads-orch-hbro · Spec openspec/changes/release-step-holds · Amends ADR-0026 (Decision 6) · Amended by ADR-0052 (steps 3–5 of release run under the claim; the rejected "hold ticket merges into the base while the release runs" is narrowed to steps 3–5) · Builds on ADR-0019 (merge_into, ensure_base)
 
 ## Context
 
