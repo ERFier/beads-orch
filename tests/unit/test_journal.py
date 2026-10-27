@@ -213,6 +213,19 @@ def test_gate_line_roundtrip(jd):
         ({"nice": 40}, None),
         ({"nice": -1}, None),
         ({"nice": False}, None),
+        ({"gate_workers": 10**30}, None),
+        ({"nice": 10**30}, None),
+        ({"gate_workers": 4.0}, None),
+        ({"nice": 4.0}, None),
+        ({"nice": 19}, (None, 19)),
+        ({"nice": 20}, None),
+        ({"gate_workers": -1}, None),
+        ({"gate_workers": {"n": 4}}, None),
+        ({"gate_workers": [4]}, None),
+        ({"nice": {"n": 4}}, None),
+        ({"nice": [4]}, None),
+        ({"gate_workers": "\u001b[2J"}, None),
+        ({"nice": "\u001b[2J"}, None),
     ],
 )
 def test_req283_gate_profile(line, expected):
@@ -229,6 +242,13 @@ def test_req283_gate_profile(line, expected):
 )
 def test_req283_profile_text(profile, expected):
     assert journal.profile_text(profile) == expected
+
+
+def test_req283_forged_profiles_show_as_unknown():
+    forged = [True, "4", 10**30, 4.0, -1, {}, [], "\u001b[2J"]
+    for field in ("gate_workers", "nice"):
+        for v in forged:
+            assert journal.profile_text(journal.gate_profile({field: v})) == "unknown"
 
 
 def test_strings_are_cut(jd):
