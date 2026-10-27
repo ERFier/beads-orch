@@ -79,6 +79,50 @@ def test_req266_no_history(tmp_path):
     assert pool.estimate(journal.read(path), "implement", "app", "codex") == (None, None)
 
 
+def test_req266_gate_estimate_prefers_active_profile(tmp_path):
+    active = [
+        _gate(gate_workers=4, nice=10, peak_rss_mb=1000, cpu_s=4, duration_s=2),
+        _gate(gate_workers=4, nice=10, peak_rss_mb=1200, cpu_s=4, duration_s=2),
+        _gate(gate_workers=4, nice=10, cpu_s=True),
+        _gate(gate_workers=4, nice=10, cpu_s="4"),
+    ]
+    other = [
+        _gate(peak_rss_mb=1000, cpu_s=12, duration_s=2),
+        _gate(peak_rss_mb=1200, cpu_s=12, duration_s=2),
+    ]
+    lines = journal.read(_write(tmp_path, other + active))
+    assert pool.estimate(lines, "merge", "app", "", (4, 10)) == (1375, 2.5)
+    assert pool.estimate(lines, "merge", "app", "", (2, 5)) == pool.estimate(
+        lines, "merge", "app", ""
+    )
+
+
+def test_req266_agent_estimate_ignores_profile(tmp_path):
+    valid = {
+        "type": "agent",
+        "repo": "app",
+        "kind": "implement",
+        "tool": "codex",
+        "peak_rss_mb": 1000,
+        "cpu_s": 4,
+        "duration_s": 2,
+    }
+    lines = journal.read(_write(tmp_path, [valid]))
+    expected = pool.estimate(lines, "implement", "app", "codex")
+    assert expected == (1250, 2.5)
+    assert pool.estimate(lines, "implement", "app", "codex", (4, 10)) == expected
+
+
+def test_req266_gate_estimate_skips_invalid_cpu_samples(tmp_path):
+    active = _gate(gate_workers=4, nice=10, cpu_s=4, duration_s=2)
+    invalid = [
+        _gate(gate_workers=4, nice=10, cpu_s=True),
+        _gate(gate_workers=4, nice=10, cpu_s="4"),
+    ]
+    lines = journal.read(_write(tmp_path, [active, *invalid]))
+    assert pool.estimate(lines, "merge", "app", "", (4, 10)) == (1250, 2.5)
+
+
 @pytest.mark.parametrize("change", ["size", "mtime"])
 def test_req266_cache_reads_once(tmp_path, monkeypatch, change):
     path = _write(tmp_path, [_gate()])
