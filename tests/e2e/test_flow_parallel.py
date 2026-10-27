@@ -130,7 +130,8 @@ def test_req263_two_changes_at_once(workspace, tmp_path, monkeypatch):
 
     for _ in range(12):
         _run_once(ws, launcher)
-        ws.approve_all(merge=True)
+        if ws.approve_all():
+            _run_once(ws, launcher)
         if not ws.open_ids(REPO):
             break
 
@@ -138,6 +139,13 @@ def test_req263_two_changes_at_once(workspace, tmp_path, monkeypatch):
     members = {i: x for i, x in issues.items() if x["title"].startswith("Implement spec task")}
     assert len(members) == 2
     assert all(x["status"] == "closed" for x in members.values())
+    # each member's merge went to the integration branch of its own change
+    by_change = {}
+    for x in members.values():
+        (name,) = [n for n in CHANGES if f"openspec/changes/{n}" in x["description"]]
+        by_change[name] = x
+        assert x.get("close_reason") == f"Merged into feature/{name}"
+    assert sorted(by_change) == sorted(CHANGES)
     assert ws.open_ids(REPO) == []
 
     lines = journal.read(ws.sys / ".orchestra" / journal.FILE_NAME)
