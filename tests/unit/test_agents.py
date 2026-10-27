@@ -500,3 +500,55 @@ def test_req131_c_every_run_agent_call_in_kinds_passes_s():
     assert len(calls) == 6
     for c in calls:
         assert any(k.arg == "s" for k in c.keywords)
+
+
+@pytest.mark.req("REQ-277")
+def test_req277_ran_during_aware_non_utc_and_non_datetime():
+    from datetime import timezone
+
+    start = datetime(2025, 1, 1, 12, tzinfo=UTC)
+    agents._reset_runs(
+        start, [(datetime(2025, 1, 1, 12, 30, tzinfo=UTC), datetime(2025, 1, 1, 13, tzinfo=UTC))]
+    )
+    plus2 = timezone(timedelta(hours=2))
+    assert agents.ran_during(datetime(2025, 1, 1, 14, 45, tzinfo=plus2)) is True  # 12:45 UTC
+    assert agents.ran_during(datetime(2025, 1, 1, 16, 0, tzinfo=plus2)) is False  # 14:00 UTC
+    assert agents.ran_during(datetime(2025, 1, 1, 13, 45, tzinfo=plus2)) is True  # 11:45, early
+    for bad in (5, "2025-01-01T16:00:00Z", object()):
+        assert agents.ran_during(bad) is True  # type: ignore[arg-type]
+
+
+@pytest.mark.req("REQ-277")
+def test_req277_concurrent_runs_all_record_start_and_end(tmp_path, monkeypatch):
+    import threading
+    import time
+
+    @contextmanager
+    def temp_context(*args):
+        yield tmp_path
+
+    monkeypatch.setattr(agents, "run_temp", temp_context)
+    monkeypatch.setattr(agents, "run_root", lambda: tmp_path)
+    monkeypatch.setattr(agents, "temp_env", lambda path: {})
+    agents._reset_runs(datetime.now(UTC) - timedelta(hours=1), [])
+    inside = threading.Barrier(5)
+    during: list[bool] = []
+
+    def slow(*args, **kwargs):
+        inside.wait(timeout=10)  # all five are running at once
+        during.append(agents.ran_during(datetime.now(UTC)))
+        time.sleep(0.05)
+        return (True, {}, {})
+
+    monkeypatch.setattr(agents, "_run_agent", slow)
+    threads = [
+        threading.Thread(target=agents.run_agent, args=("r", "t", "p", tmp_path, f"r-{n}"))
+        for n in range(5)
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=20)
+    assert during == [True] * 5
+    assert len(agents._RUNS) == 5
+    assert all(s is not None and e is not None and s <= e for s, e in agents._RUNS)
