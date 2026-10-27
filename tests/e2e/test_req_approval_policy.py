@@ -246,7 +246,8 @@ def _drop_branch(ws, tid):
 # ------------------------------------------------------------------ REQ-126
 
 
-@pytest.mark.parametrize("value", ['"sometimes"', '"true"', "1", "0", '""'])
+# the full value matrix is a unit test (tests/unit/test_config_approval.py::test_bad_require_approval)
+@pytest.mark.parametrize("value", ['"sometimes"', "0"])
 def test_req126_a_an_invalid_require_approval_exits_2_before_any_bd_write(
     workspace, tmp_path, monkeypatch, value
 ):
