@@ -4318,7 +4318,7 @@ ADR-0049 and `openspec/changes/gate-profile-journal/design.md` (Decisions 1–7,
 
 ### Requirement ↔ test mapping (gate-profile-journal)
 
-REQ-283 and REQ-284 are the two ADDED requirements of the change's delta specs (class `spec`, ADR-0049 "Requirement numbers"); their index lines are already in the Requirement index. Planned tests (`openspec/changes/gate-profile-journal/tasks.md`); implementation status **planned** (the plan's docs ticket updates it):
+REQ-283 and REQ-284 are the two ADDED requirements of the change's delta specs (class `spec`, ADR-0049 "Requirement numbers"); their index lines are already in the Requirement index. Implementation status **implemented**: `tests/unit/test_journal.py`, `tests/integration/test_req_gate_journal.py`, `tests/unit/test_test_budget.py`, `tests/integration/test_test_budget.py`, `tests/unit/test_gate_debt_text.py`, `tests/integration/test_gate_debt.py`, `tests/integration/test_logs_metrics.py`, `tests/unit/test_pool.py`, and `tests/integration/test_req_gate_profile_forged.py` cover the mapping below.
 
 - REQ-283 (`gate_profile`, `profile_text`; missing fields, malformed `true`, `"4"`, `0`, `nice` 40, -1, `false`) ↔ `tests/unit/test_journal.py`; the gate-line fields (office-hours profile, no profile, reused gate) ↔ `tests/integration/test_req_gate_journal.py`
 - REQ-284 (like reference, counts keep their reference, older lines) ↔ `tests/unit/test_test_budget.py`, `tests/integration/test_test_budget.py`
