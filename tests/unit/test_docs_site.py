@@ -529,6 +529,9 @@ def test_req303_active_html_found(text: str) -> None:
         "`example\n# Heading\n<img onerror=x>\n`",
         "`example\n- item\n<img onerror=x>\n`",
         "`example\n> quote\n<img onerror=x>\n`",
+        "    ```\n\n<img onerror=x>\n",
+        "`example\n===\n<img onerror=x>\n`",
+        "`example\n---\n<img onerror=x>\n`",
     ],
 )
 def test_req303_active_html_reported_at_line_3(text: str) -> None:
@@ -549,6 +552,7 @@ def test_req303_active_html_reported_at_line_3(text: str) -> None:
         "Wrapped: `<iframe>` `<object>` `<embed>` `<img onerror=x>` `[a](javascript:x)`\n"
         "`{eval-rst}` `<script>`",
         "````md\n```{raw} html\n```\n<script>\n````",
+        "> ```html\n> <script>alert(1)</script>\n> ```",
         "<img title=\"onerror=x\" alt='a > b'>",
         "```{raw} html```",
         "Para `first\nsecond\nthird` end.",
@@ -557,6 +561,11 @@ def test_req303_active_html_reported_at_line_3(text: str) -> None:
 )
 def test_req303_active_html_ignores_code(text: str) -> None:
     assert active_html(text) == []
+
+
+def test_req303_scanning_resumes_after_blockquote_fence() -> None:
+    text = "> ```html\n> <script>alert(1)</script>\n> ```\n\n<img onerror=x>\n"
+    assert [number for number, _ in active_html(text)] == [5]
 
 
 def test_req302_build_outputs_ignored() -> None:
