@@ -23,7 +23,7 @@ table has one row for it, not one per name.
 | `human-task` | The ticket is yours: orch notifies you about it. The label alone does not stop dispatch; a ticket with a role still gets an agent, so leave the role label off. | orch (pipeline), planner, human | orch (loop, specs, cli) | yes, to mark a ticket as yours; remove its `role:` label or add `needs-human` to keep agents off it | yes, once an agent may take the ticket |
 | `backlog` | A finding that an agent filed with `orch backlog`; it needs a role before orch runs it. The label alone does not stop dispatch: a ticket that has a role and this label is dispatched. | orch (cli, beads) | orch (beads) | yes, to mark a ticket as a finding; to park it, remove its `role:` label or add `needs-human` | yes |
 | `openspec-candidate` | A proposed OpenSpec change that waits for you to pick it; it has no role, so orch never dispatches it. The label alone does not stop dispatch. | orch (candidates), human | orch (candidates) | yes, to offer a ticket as a candidate; remove its `role:` labels first | yes, to drop it from the ranking |
-| `security-sensitive` | The ticket touches security-relevant code; the merge approval policy asks a human and the review uses the security review role. | planner, human, config (`APPROVAL_DEFAULTS`) | orch (approval, kinds) | yes, to make orch ask a human before the merge | yes, but orch keeps counting a label it has seen (`orch approve` overrides it) |
+| `security-sensitive` | The ticket touches security-relevant code. It selects the security review role when a review is configured. Under `require_approval = policy` it makes orch ask a human before the merge when it is in `approval.labels` (it is in the defaults). With `require_approval = false` the label adds no human approval. | planner, human, config (`APPROVAL_DEFAULTS`) | orch (approval, kinds) | yes, to select the security review; it asks for merge approval only under the policy above | yes, but under that policy orch keeps counting a label it has seen (`orch approve` overrides it) |
 | `question` | The ticket holds a question that an agent asked with `orch ask`. | orch (cli, kinds) | human | no, orch sets it with the ask | no |
 | `review` | The ticket is a review of another ticket's branch. | orch (kinds) | human | no, orch sets it when it creates the review | no |
 | `answer:human` | The question waits for a human; no role is attached. | orch (cli, kinds) | orch (state) | no, orch sets it when the answerer is a human | no, record the answer with `orch answer`, which closes the question; the closed ticket may keep the label, and orch removes it when it reroutes the question to an answer role |
@@ -39,7 +39,7 @@ table has one row for it, not one per name.
 | `flaky` | A convention for a ticket about an unreliable test; orch does not read it. | human | none | yes, as a mark for yourself | yes |
 | `defect` | A convention for a ticket about a bug found by a tester; orch does not read it. | human | none | yes, as a mark for yourself | yes |
 | `test-debt` | The ticket records test debt of a change; orch reuses an open one instead of filing another. | orch (gitops) | orch (gitops) | yes, to mark a ticket as test debt | yes, once the debt is paid |
-| `gate-debt` | The ticket records a failing gate; orch files at most one open ticket of this label per repo. | orch (loop) | orch (loop) | yes, to mark a ticket as gate debt | yes, once the gate passes |
+| `gate-debt` | The ticket records gate-duration debt: orch files it when the median duration of the successful full merge gates exceeds `gate_target_s` over `gate_target_window` gates; at most one open ticket of this label per repo. | orch (loop) | orch (loop) | yes, to mark a ticket as gate debt | yes, once the gate duration debt is paid (the gate is faster than the target again) |
 
 `label:<n>` in an approval decision is a display form of the policy's matched labels and not a
 Beads label. `hk:<n>` is a ranking key of the candidates and not a label.
@@ -60,5 +60,5 @@ Beads label. `hk:<n>` is a ranking key of the candidates and not a label.
 | `task` | `[general.branch_prefixes] task`, default `feature` | nothing |
 | `bug` | `[general.branch_prefixes] bug`, default `fix` | nothing |
 | `feature` | `[general.branch_prefixes] feature`, default `feature` | nothing |
-| `epic` | none of its own, the prefix of the default `feature` applies | a change's epic is not held by its open sub-tickets and takes no `Spec:` tasks line; a change merges as a unit through its epic |
+| `epic` | `[general.branch_prefixes] epic`, default `feature` (the literal `feature` when the `epic` key is absent, not the value configured for the `feature` type) | a change's epic is not held by its open sub-tickets and takes no `Spec:` tasks line; a change merges as a unit through its epic |
 | `chore` | `[general.branch_prefixes] chore`, default `chore` | nothing |
