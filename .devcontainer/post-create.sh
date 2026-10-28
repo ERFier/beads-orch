@@ -65,13 +65,14 @@ else
   echo "origin has no refs/dolt/data: run 'bd dolt push' on the host, then rerun beads-orch-post-create" >&2
 fi
 
-# One venv with the dev tools only, as test_command in orch.toml expects. The
-# code under test comes from the checkout via PYTHONPATH, never from the venv.
+# One venv with the dev and docs tools, as test_command and the strict docs
+# build expect. The code under test comes from the checkout via PYTHONPATH.
 [ -x "$VIRTUAL_ENV/bin/python" ] || python -m venv "$VIRTUAL_ENV"
 "$VIRTUAL_ENV/bin/pip" install --upgrade pip
 python - <<'PY' | xargs "$VIRTUAL_ENV/bin/pip" install
 import tomllib
-print("\n".join(tomllib.load(open("pyproject.toml", "rb"))["project"]["optional-dependencies"]["dev"]))
+extras = tomllib.load(open("pyproject.toml", "rb"))["project"]["optional-dependencies"]
+print("\n".join([*extras["dev"], *extras.get("docs", [])]))
 PY
 
 # The dispatcher itself comes from a release tag, as on the host, so work in
