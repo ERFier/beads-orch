@@ -397,36 +397,94 @@ ACTIVE_HTML = re.compile(
     re.I,
 )
 FENCE = re.compile(r"^\s*(`{3,}|~{3,}|:{3,})(.*)$")
-RAW_DIRECTIVE = re.compile(r"^\s*\{(?:raw|eval-rst)\}", re.I)
-CODE_SPAN = re.compile(r"(`+)(?!`).*?(?<!`)\1(?!`)")
+DIRECTIVE = re.compile(r"^\s*\{([^}\s]+)\}", re.I)
+RAW_DIRECTIVES = {"raw", "eval-rst"}
+LITERAL_DIRECTIVES = {"code-block", "code", "sourcecode", "literalinclude", "math", "mermaid"}
+BACKTICKS = re.compile(r"`+")
+
+
+def mask(text: str, start: int, end: int) -> str:
+    """text with [start, end) blanked, newlines kept so line numbers stay."""
+    return text[:start] + re.sub(r"[^\n]", " ", text[start:end]) + text[end:]
+
+
+def mask_code_spans(text: str) -> str:
+    """Blank inline code spans: a backtick run closes at the next run of equal length.
+
+    A span ends at a blank line, and one opened in a table row ends with that row.
+    """
+    runs = list(BACKTICKS.finditer(text))
+    i = 0
+    while i < len(runs):
+        opener = runs[i]
+        row = text[text.rfind("\n", 0, opener.start()) + 1 :].lstrip().startswith("|")
+        for j in range(i + 1, len(runs)):
+            closer = runs[j]
+            between = text[opener.end() : closer.start()]
+            if "\n\n" in between or (row and "\n" in between):
+                break
+            if len(closer[0]) == len(opener[0]):
+                text = mask(text, opener.start(), closer.end())
+                i = j
+                break
+        i += 1
+    return text
 
 
 def active_html(text: str) -> list[tuple[int, str]]:
-    """Line numbers and lines of active HTML or raw directives outside code."""
+    """Line numbers and lines of active HTML or raw directives outside code.
+
+    Literal code (plain fences, code-block like directives) and code spans are ignored;
+    the bodies of other directives such as {note} are rendered Markdown and are scanned.
+    """
+    lines = text.splitlines()
     found = []
-    fence = ""
-    for number, line in enumerate(text.splitlines(), 1):
+    kept = []
+    stack: list[tuple[str, int, bool]] = []
+    for number, line in enumerate(lines, 1):
         opening = FENCE.match(line)
-        if fence:
-            if opening and opening[1][0] == fence[0] and len(opening[1]) >= len(fence):
-                if not opening[2].strip():
-                    fence = ""
-            continue
+        if stack:
+            char, size, literal = stack[-1]
+            if (
+                opening
+                and opening[1][0] == char
+                and len(opening[1]) >= size
+                and not opening[2].strip()
+            ):
+                stack.pop()
+                kept.append("")
+                continue
+            if literal:
+                kept.append("")
+                continue
         if opening:
-            if RAW_DIRECTIVE.match(opening[2]):
+            directive = DIRECTIVE.match(opening[2])
+            name = directive[1].lower() if directive else ""
+            if name in RAW_DIRECTIVES:
                 found.append((number, line.strip()))
-            if opening[1][0] != ":":
-                fence = opening[1]
+            literal = name in RAW_DIRECTIVES | LITERAL_DIRECTIVES or (
+                opening[1][0] != ":" and not directive
+            )
+            stack.append((opening[1][0], len(opening[1]), literal))
+            kept.append("")
             continue
-        if ACTIVE_HTML.search(CODE_SPAN.sub("", line)):
-            found.append((number, line.strip()))
-    return found
+        kept.append(line)
+    masked = mask_code_spans("\n".join(kept))
+    for m in ACTIVE_HTML.finditer(masked):
+        number = masked.count("\n", 0, m.start()) + 1
+        found.append((number, lines[number - 1].strip()))
+    return sorted(set(found))
+
+
+def site_pages(conf: dict[str, Any]) -> list[str]:
+    """included_files plus the root page, which the navigation helper leaves out."""
+    return sorted({*included_files(conf), conf["root_doc"] + ".md"})
 
 
 def test_req303_no_active_html() -> None:
     findings = {
         rel: hits
-        for rel in included_files(load_conf())
+        for rel in site_pages(load_conf())
         if (hits := active_html((ROOT / rel).read_text(encoding="utf-8")))
     }
     assert findings == {}
@@ -444,12 +502,17 @@ def test_req303_no_active_html() -> None:
         "```{raw} html\n<b>x</b>\n```",
         "```{eval-rst}\n.. raw:: html\n```",
         ":::{raw} html\nx\n:::",
+        "```{note}\n<script>alert(1)</script>\n```",
+        ":::{warning}\n[a](javascript:x)\n:::",
+        "<img\n  src=x\n  onerror=alert(1)>",
+        "| a |\n| `odd | <script> |",
     ],
 )
 def test_req303_active_html_found(text: str) -> None:
     found = active_html("intro\n" + text)
     assert found
-    assert found[0][0] == 2
+    assert found[0][0] >= 2
+    assert found[0][0] == 2 or text.startswith(("```{note}", ":::{warning}", "| a"))
 
 
 @pytest.mark.parametrize(
@@ -460,6 +523,12 @@ def test_req303_active_html_found(text: str) -> None:
         "~~~\n[a](javascript:x)\n~~~",
         "Use `<script>` and ``<iframe src=x>`` or `javascript:` here.",
         "Plain <b>bold</b> and a `{raw}` directive.",
+        "An example `first\n[a](javascript:alert(1)) last` here.",
+        "An example ``foo`<script>` bar.",
+        "```{code-block} html\n<script>x</script>\n```",
+        "Wrapped: `<iframe>` `<object>` `<embed>` `<img onerror=x>` `[a](javascript:x)`\n"
+        "`{eval-rst}` `<script>`",
+        "````md\n```{raw} html\n```\n<script>\n````",
     ],
 )
 def test_req303_active_html_ignores_code(text: str) -> None:
@@ -474,7 +543,7 @@ def test_req302_build_outputs_ignored() -> None:
 
 
 def test_role_notes_local_links() -> None:
-    pages = set(included_files(load_conf()))
+    pages = set(site_pages(load_conf()))
     url = re.compile(
         r"https://github\.com/tommylehmann/beads-orch/(?:tree|blob)/[^/\s)]+/([^)\s#]+)"
     )
@@ -485,3 +554,10 @@ def test_role_notes_local_links() -> None:
             if target in pages or f"{target}/index.md" in pages or f"{target}/README.md" in pages:
                 bad.append(f"{note.name}: {target}")
     assert bad == []
+
+
+def test_req303_root_page_is_scanned(tmp_path: Path) -> None:
+    conf = load_conf()
+    root = conf["root_doc"] + ".md"
+    assert root in site_pages(conf)
+    assert root not in included_files(conf)
