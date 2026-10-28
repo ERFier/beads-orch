@@ -372,7 +372,8 @@ SECRETS = "the workflow uses a secrets. expression"
 PERSIST = "actions/checkout does not set persist-credentials: false"
 
 
-KEY_LINE = re.compile(r"^( *)([\w.-]+|\"[^\"]*\"|'[^']*'):(?:[ ]+(.*?))?[ ]*$")
+KEY_LINE = re.compile(r"^( *)([\w.-]+|\"[^\"]*\"|'[^']*')[ ]*:(?:[ ]+(.*?))?[ ]*$")
+UNPARSED = "\0unparsed"
 FALSE_VALUE = re.compile(r"^[\"']?false[\"']?[ ]*(?:#.*)?$")
 READ_ENTRY = re.compile(r"^ +[\w-]+:[ ]+(?:read|none)[ ]*(?:#.*)?$")
 
@@ -409,6 +410,8 @@ def _direct_keys(lines: list[str], start: int, end: int, indent: int) -> dict[st
             continue
         found = KEY_LINE.match(line)
         if found is None:
+            if not line.lstrip().startswith("- "):
+                keys.setdefault(UNPARSED, (line, i))
             continue
         value = found.group(3) or ""
         name = found.group(2)
@@ -440,13 +443,17 @@ def workflow_problems(text: str) -> list[str]:
     for ref in re.findall(r"^\s*(?:-\s*)?uses:\s*(\S*)", text, re.M):
         if not re.search(r"@[0-9a-f]{40}$", ref):
             problems.append(UNPINNED)
-    if re.search(r"^\s+pull_request_target\s*:", text, re.M):
-        problems.append(TARGET)
-    if not re.search(r"^  pull_request:", text, re.M):
-        problems.append(NO_PR)
     top = _direct_keys(lines, 0, len(lines), 0)
+    on = top.get("on")
+    triggers: dict[str, tuple[str, int]] = {}
+    if on is not None:
+        triggers = _direct_keys(lines, on[1] + 1, _span_end(lines, on[1], 0), 2)
+    if "pull_request_target" in triggers or UNPARSED in triggers or (on and "target" in on[0]):
+        problems.append(TARGET)
+    if "pull_request" not in triggers:
+        problems.append(NO_PR)
     perms = top.get("permissions")
-    if perms is None or not _only_read_entries(lines, perms, 0):
+    if UNPARSED in top or perms is None or not _only_read_entries(lines, perms, 0):
         problems.append(WORKFLOW_PERMS)
     else:
         entries = _direct_keys(lines, perms[1] + 1, _span_end(lines, perms[1], 0), 2)
@@ -459,8 +466,14 @@ def workflow_problems(text: str) -> list[str]:
     build_write = False
     for name, (_, idx) in job_keys.items():
         end = _span_end(lines, idx, 2)
-        job_perms = _direct_keys(lines, idx + 1, end, 4).get("permissions")
-        if name != "deploy" and job_perms and not _only_read_entries(lines, job_perms, 4):
+        if name == UNPARSED:
+            build_write = True
+            continue
+        fields = _direct_keys(lines, idx + 1, end, 4)
+        job_perms = fields.get("permissions")
+        if name == "deploy":
+            continue
+        if UNPARSED in fields or (job_perms and not _only_read_entries(lines, job_perms, 4)):
             build_write = True
     if build_write:
         problems.append(BUILD_WRITE)
@@ -562,6 +575,21 @@ def test_req304_workflow() -> None:
             "  build:\n    runs-on: ubuntu-latest\n",
             '  build:\n    runs-on: ubuntu-latest\n    "permissions": write-all\n',
             BUILD_WRITE,
+        ),
+        (
+            "  build:\n    runs-on: ubuntu-latest\n",
+            "  build:\n    runs-on: ubuntu-latest\n    permissions : write-all\n",
+            BUILD_WRITE,
+        ),
+        (
+            "  workflow_dispatch:\n",
+            '  "pull_request_target":\n  workflow_dispatch:\n',
+            TARGET,
+        ),
+        (
+            "  workflow_dispatch:\n",
+            "  'pull_request_target' :\n  workflow_dispatch:\n",
+            TARGET,
         ),
         (
             "          persist-credentials: false\n",
