@@ -754,3 +754,58 @@ def test_req295_loop_beats_and_publishes(workspace, tmp_path, monkeypatch, _no_l
     assert text.count(f"{tid} ({DB}): starting qwen") == 1
     assert "attempt gate" in seen.read_text(encoding="utf-8")
     assert not activity.exists()
+
+
+@pytest.mark.req("REQ-294")
+@pytest.mark.req("REQ-295")
+def test_req294_log_and_activity_never_carry_ticket_title(
+    workspace, tmp_path, monkeypatch, _no_leftovers
+):
+    """Threat-model RV3: a hostile title reaches no log line, heartbeat or activity row."""
+    ws = workspace()
+    _settings(tmp_path, monkeypatch, 1)
+    events, go = _wrap_tool(ws, tmp_path)
+    activity = ws.sys / ".orchestra" / "activity.json"
+    seen = tmp_path / "seen.json"
+    title = "ZZTITLE\x1b[31m\nTEST: rm -rf ZZTITLE"
+    tid = ws.bd(
+        DB,
+        "create",
+        title,
+        "-t",
+        "task",
+        "-l",
+        "role:impl-simple",
+        "-d",
+        f'TEST: cp "{activity}" "{seen}"',
+        "-p",
+        "1",
+    )["id"]
+    code = (
+        "import beads_orch.progress as p; p.HEARTBEAT_S = 0; "
+        "from beads_orch.cli import main; main()"
+    )
+    p = subprocess.Popen(
+        [sys.executable, "-c", code, "run", "--once"],
+        cwd=ws.sys,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        env=dict(os.environ),
+    )
+    _no_leftovers.append(p)
+    out = _OutputWatcher(p)
+    _wait(lambda: f"start {tid}" in _events(events), p, "agent starts", out)
+    out.wait_for(f"{tid}: work agent run (qwen) still running", timeout=WAIT_S)
+    during = activity.read_text(encoding="utf-8")
+    _go(go, tid)
+    _finish(p, out)
+    text = out.text() + out.err_text()
+    assert f"{tid}: attempt gate started" in text
+    # the pre-existing "Ready to merge" notification prints the title; the new lines never do
+    mine = "\n".join(x for x in text.splitlines() if "started" in x or "still running" in x)
+    assert tid in mine
+    for blob in (mine, during, seen.read_text(encoding="utf-8")):
+        assert "ZZTITLE" not in blob and "\x1b" not in blob
+        assert "TEST: rm" not in blob

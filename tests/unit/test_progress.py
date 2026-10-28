@@ -197,3 +197,112 @@ def test_activity_file_estimate_failure(isolated, monkeypatch):
     with progress.phase("s", "w", expect=progress.estimate("gate", "app", {})):
         assert next(iter(progress._phases.values()))[0].expect is None
     assert progress._phases == {}
+
+
+def test_req294_subject_and_what_are_one_printable_line(isolated, tmp_path):
+    path = tmp_path / "activity.json"
+    progress.install(path)
+    with progress.phase("app-1\x1b[31m‮\nTEST: rm", "gate\x07\r\nmore"):
+        row = json.loads(path.read_text())["phases"][0]
+    assert (row["subject"], row["what"]) == ("app-1?[31m?", "gate?")
+    assert isolated == ["app-1?[31m?: gate? started"]
+
+
+def test_req294_failing_log_leaves_the_body_alone(isolated, monkeypatch, tmp_path):
+    def broken(text):
+        raise OSError("log closed")
+
+    monkeypatch.setattr(progress, "log", broken)
+    monkeypatch.setattr(progress.os, "replace", broken)
+    monkeypatch.setattr(journal, "enabled", broken)
+    progress.install(tmp_path / "activity.json")
+    ran = []
+    with progress.phase("s", "w", expect=progress.estimate("gate", "app", {})):
+        progress.beat(300)
+        ran.append(1)
+    assert ran == [1] and progress._phases == {}
+    assert progress._warned == {
+        "activity file not written",
+        "heartbeat failed",
+        "phase failed",
+    }
+
+
+def test_activity_install_replaces_a_planted_link(isolated, tmp_path):
+    victim = tmp_path / "victim.txt"
+    victim.write_text("keep")
+    path = tmp_path / "activity.json"
+    path.symlink_to(victim)
+    progress.install(path)
+    assert victim.read_text() == "keep"
+    assert not path.is_symlink()
+    assert json.loads(path.read_text())["v"] == 1
+    with progress.phase("s", "w", announce=False):
+        pass
+    assert victim.read_text() == "keep"
+
+
+def test_activity_install_over_a_directory_does_not_raise(isolated, tmp_path):
+    path = tmp_path / "activity.json"
+    path.mkdir()
+    progress.install(path)
+    with progress.phase("s", "w", announce=False):
+        pass
+    assert path.is_dir() and isolated == ["progress: activity file not written: IsADirectoryError"]
+
+
+@pytest.mark.parametrize(
+    "doc",
+    [
+        {"v": 2, "pid": 42, "phases": [{}]},
+        {"v": "1", "pid": 42, "phases": [{}]},
+        pytest.param(
+            {"v": True, "pid": 42, "phases": [{}]},
+            marks=pytest.mark.xfail(
+                reason="beads-orch-rlw4.12: read_activity accepts v=true, as True == 1",
+                strict=False,
+            ),
+        ),
+        {"v": 1, "pid": "42", "phases": [{}]},
+        {"v": 1, "pid": 42.0, "phases": [{}]},
+        {"v": 1, "pid": True, "phases": [{}]},
+        {"v": 1, "pid": None, "phases": [{}]},
+        {"v": 1, "pid": [42], "phases": [{}]},
+        {"v": 1, "pid": 2**200, "phases": [{}]},
+        {"v": 1, "pid": 42, "phases": {}},
+        {"v": 1, "pid": 42, "phases": "x"},
+        [1],
+    ],
+)
+def test_activity_forged_documents_are_ignored(isolated, tmp_path, doc):
+    path = tmp_path / "activity.json"
+    path.write_text(json.dumps(doc))
+    calls = []
+
+    def alive(pid):
+        calls.append(pid)
+        if not isinstance(pid, int) or isinstance(pid, bool):
+            raise TypeError(pid)
+        return pid == 42
+
+    assert progress.read_activity(path, alive=alive) == []
+
+
+def test_activity_forged_rows_are_filtered(isolated, tmp_path):
+    path = tmp_path / "activity.json"
+    path.write_text(json.dumps({"v": 1, "pid": 42, "phases": [1, "x", None, {"a": 1}]}))
+    assert progress.read_activity(path, alive=lambda pid: True) == [{"a": 1}]
+
+
+def test_activity_huge_file_and_links_do_not_raise(isolated, tmp_path):
+    huge = tmp_path / "huge.json"
+    huge.write_text('{"v": 1, "pid": 42, "phases": []}' + " " * 5_000_000)
+    assert progress.read_activity(huge, alive=lambda pid: True) == []
+    huge.write_text('{"v": 1, "pid": 42, "phases": [{"a": 1}]' + " " * 5_000_000 + "}")
+    assert progress.read_activity(huge, alive=lambda pid: True) == [{"a": 1}]
+    other = tmp_path / "other.txt"
+    other.write_text("not json")
+    for name, target in (("file", other), ("dir", tmp_path), ("dangling", tmp_path / "none")):
+        link = tmp_path / f"link-{name}"
+        link.symlink_to(target)
+        assert progress.read_activity(link, alive=lambda pid: True) == []

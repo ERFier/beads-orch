@@ -1176,3 +1176,32 @@ def test_req298_failing_notification_leaves_the_release_done(env, monkeypatch):
     e = run(env)
     assert e["state"] == "done" and e["message"] == "released v0.17.0"
     assert "pipeline sys: notification failed: OSError" in env.logs
+
+
+@pytest.mark.req("REQ-297")
+@pytest.mark.req("REQ-299")
+def test_req299_failing_activity_writer_and_estimate_leave_the_release_done(
+    env, monkeypatch, tmp_path
+):
+    """Threat-model RV4: a raising writer, estimate and heartbeat never change the outcome."""
+    from beads_orch import journal, progress
+
+    lines = one_log(env, monkeypatch)
+    monkeypatch.setattr(pipeline, "notify", lambda *a: None)
+
+    def broken(*a, **kw):
+        raise OSError("down")
+
+    monkeypatch.setattr(progress.os, "replace", broken)
+    monkeypatch.setattr(journal, "enabled", broken)
+    monkeypatch.setattr(progress, "_warned", set())
+    progress.install(tmp_path / "activity.json")
+    try:
+        e = run(env)
+        progress.beat(10**9)
+    finally:
+        progress.uninstall()
+    assert e["state"] == "done" and e["message"] == "released v0.17.0"
+    assert lines.count("progress: activity file not written: OSError") == 1
+    assert not any(x.startswith("progress: heartbeat failed") for x in lines)
+    assert not (tmp_path / "activity.json").exists()
