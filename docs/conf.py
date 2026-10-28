@@ -17,6 +17,7 @@ include_patterns = [
     "CONTRIBUTING.md",
     "CHANGELOG.md",
     "AGENTS.md",
+    "docs/*.md",
     "docs/**/*.md",
     "openspec/specs/*/spec.md",
 ]
