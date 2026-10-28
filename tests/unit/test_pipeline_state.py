@@ -1114,3 +1114,14 @@ def test_req278_close_check_round_trip(env):
         assert pipeline.entry(running(close_check=bad), "sys")["close_check"] is None
     assert pipeline.entry(running(), "sys")["close_check"] is None
     assert pipeline.entry({}, "sys") == pipeline._defaults()
+
+
+@pytest.mark.req("REQ-293")
+def test_req293_closed_candidate_pin_dropped(env):
+    env.issues.update({"x-3": cand(), "x-5": cand(status="closed")})
+    s = close_run(env, proposed=[{"change": "chg", "candidates": ["x-3", "x-5"]}])
+    s["candidates"] = {"v": 1, "pins": ["x-3", "x-5"]}
+    tick(s)
+    assert [c[0] for c in env.closed] == ["x-3"]
+    assert s["candidates"]["pins"] == ["x-5"]
+    assert [m for m in env.logs if "used up" in m] == ["candidates: pin of x-3 used up (closed)"]
