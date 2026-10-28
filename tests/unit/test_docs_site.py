@@ -144,13 +144,13 @@ def reference_definitions(text: str) -> dict[str, str]:
 
 
 LINK = re.compile(r"(?<!!)\[[^\]]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
+REF = re.compile(r"!?\[([^\]]+)\](?:\[([^\]]*)\]|(?![\[(:]))")
 
 
 def relative_links(path: Path) -> list[tuple[int, str]]:
     """Line and file part of every relative Markdown link on a page (URLs, anchors skipped)."""
     text = path.read_text()
     defs = reference_definitions(text)
-    links = re.compile(LINK.pattern + r"|!?\[([^\]]+)\](?:\[([^\]]*)\]|(?![\[(:]))")
     found = []
     in_fence = False
     for number, line in enumerate(text.splitlines(), 1):
@@ -159,14 +159,15 @@ def relative_links(path: Path) -> list[tuple[int, str]]:
         if in_fence:
             continue
         line = re.sub(r"`[^`]*`", "", line)
-        for match in links.finditer(line):
+        hits = [(match.start(), match[1]) for match in LINK.finditer(line)]
+        for match in REF.finditer(line):
             if match[0].startswith("!"):
                 continue
-            target = match[1]
-            if target is None:
-                target = defs.get(link_label(match[3] or match[2]))
+            target = defs.get(link_label(match[2] or match[1]))
             if target is None:
                 continue
+            hits.append((match.start(), target))
+        for _, target in sorted(hits, key=lambda hit: hit[0]):
             if target.startswith(("http://", "https://", "mailto:", "#")):
                 continue
             file_part = target.split("#", 1)[0]
@@ -281,6 +282,7 @@ def test_req306_reference_definitions(text: str, expected: dict[str, str]) -> No
         ("# T\n[x](missing.md#sec)\n", ["page.md:2: missing.md"]),
         ("# T\n[x](#anchor) [y](https://example.org/a.md)\n", []),
         ("# T\n[m](mailto:a@b.c) [ok](page.md#t)\n", []),
+        ("# T\n- [x][link](missing.md)\n", ["page.md:2: missing.md"]),
         ("# T\n[Missing][target]\n\n[target]: missing.md\n", ["page.md:2: missing.md"]),
         ("# T\n[Target][]\n\n[target]: missing.md#s\n", ["page.md:2: missing.md"]),
         ("# T\nSee [target].\n\n[target]: missing.md\n", ["page.md:2: missing.md"]),
