@@ -1011,6 +1011,13 @@ def test_req307_label_reference() -> None:
     tables = parse_tables(PAGE.read_text(encoding="utf-8"))
     assert tables["Labels"][0] == LABEL_COLUMNS
     assert set(tables) >= {"Labels", "Dependency types", "Ticket types"}
+    assert tables["Dependency types"][0] == ["Type", "Meaning", "Created by", "What orch reads"]
+    assert tables["Ticket types"][0] == ["Type", "Branch prefix", "What orch does differently"]
+    for title in ("Dependency types", "Ticket types"):
+        header, table_rows = tables[title]
+        assert table_rows != [], title
+        for table_row in table_rows:
+            assert len(table_row) == len(header), (title, table_row)
     body = tables["Labels"][1]
     for row in body:
         assert len(row) == len(LABEL_COLUMNS), row
