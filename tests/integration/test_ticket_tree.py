@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 
 import pytest
 
@@ -98,6 +99,17 @@ def test_req249_replan_after_review_rounds(workspace, tmp_path, monkeypatch):
     assert subs and all(issues[s]["status"] != "closed" for s in subs)
     held = ws.orch("run", "--once")
     assert f"{tid}: held by open sub-tickets: {', '.join(sorted(subs))}" in held
+    repo = ws.root / DB
+    kept = subprocess.run(
+        ["git", "for-each-ref", "--format=%(refname) %(objectname)", f"refs/orch/replanned/{tid}/"],
+        cwd=repo, capture_output=True, text=True, check=True,
+    ).stdout.split()  # fmt: skip
+    assert kept[0] == f"refs/orch/replanned/{tid}/1"  # the parent's tip survives its branch
+    base = subprocess.run(
+        ["git", "rev-list", "--count", f"develop..{kept[1]}"],
+        cwd=repo, capture_output=True, text=True, check=True,
+    ).stdout.strip()  # fmt: skip
+    assert int(base) >= 1
     for sub in subs:
         ws.bd(DB, "close", sub)
     before = len(reviews)
@@ -256,3 +268,88 @@ def test_req249_open_fix_holds_merge_closed_review_does_not(workspace, tmp_path)
     assert "merged into" not in out
     assert ws.issues(DB)[tid]["status"] != "closed"
     assert fix in out
+
+
+def _repo(tmp_path, monkeypatch):
+    """A temp repo `develop` + branch `feature/x` with one commit, wired as repo `r`."""
+    from beads_orch import gitops
+
+    def g(*a):
+        subprocess.run(["git", *a], cwd=tmp_path, check=True, capture_output=True)
+
+    g("init", "-q", "-b", "develop")
+    for k, v in (("user.name", "t"), ("user.email", "t@example.com")):
+        g("config", k, v)
+    g("commit", "-q", "--allow-empty", "-m", "base")
+    g("checkout", "-q", "-b", "feature/x")
+    g("commit", "-q", "--allow-empty", "-m", "work")
+    monkeypatch.setattr(gitops, "ref_dir", lambda db: tmp_path)
+    monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
+    return gitops, g
+
+
+def test_replan_failed_ref_write_raises_and_keeps_branch(tmp_path, monkeypatch):
+    gitops, _ = _repo(tmp_path, monkeypatch)
+    real = gitops.git
+
+    def failing(*a, **k):
+        if a[0] == "update-ref":
+            return subprocess.CompletedProcess(a, 1, "", "cannot lock ref")
+        return real(*a, **k)
+
+    monkeypatch.setattr(gitops, "git", failing)
+    with pytest.raises(gitops.KeepError):
+        gitops.keep_replanned("r", "t-1", "feature/x")
+    assert gitops.git("rev-parse", "--verify", "refs/heads/feature/x", cwd=tmp_path).stdout
+
+
+def test_replan_failed_enumeration_raises_and_keeps_earlier_tips(tmp_path, monkeypatch):
+    gitops, g = _repo(tmp_path, monkeypatch)
+    assert gitops.keep_replanned("r", "t-1", "feature/x") == "refs/orch/replanned/t-1/1"
+    g("commit", "-q", "--allow-empty", "-m", "second attempt")
+    before = gitops.replanned_refs("r", "t-1")
+    real = gitops.git
+
+    def failing(*a, **k):
+        if a[0] == "for-each-ref":
+            return subprocess.CompletedProcess(a, 128, "", "fatal")
+        return real(*a, **k)
+
+    monkeypatch.setattr(gitops, "git", failing)
+    with pytest.raises(gitops.KeepError):
+        gitops.keep_replanned("r", "t-1", "feature/x")
+    monkeypatch.setattr(gitops, "git", real)
+    assert gitops.replanned_refs("r", "t-1") == before
+
+
+def test_replan_missing_or_empty_branch_keeps_nothing(tmp_path, monkeypatch):
+    gitops, g = _repo(tmp_path, monkeypatch)
+    assert gitops.keep_replanned("r", "t-1", "feature/nope") is None
+    g("branch", "empty", "develop")
+    assert gitops.keep_replanned("r", "t-1", "empty") is None
+    assert gitops.replanned_refs("r", "t-1") == []
+
+
+@pytest.mark.parametrize(
+    ("rows", "pruned"),
+    [
+        ([("t-1", "closed"), ("t-1.1", "closed")], True),
+        ([("t-1", "closed"), ("t-1.1", "open")], False),
+        ([("t-9", "closed")], False),  # ticket not found: keep
+        (None, False),  # status unreadable: keep
+    ],
+)
+def test_replanned_refs_pruned_when_tree_closed_without_merge(tmp_path, monkeypatch, rows, pruned):
+    gitops, g = _repo(tmp_path, monkeypatch)
+    assert gitops.keep_replanned("r", "t-1", "feature/x") == "refs/orch/replanned/t-1/1"
+    g("update-ref", "refs/orch-rescue/t-1", "feature/x")
+
+    def issues(db):
+        if rows is None:
+            raise RuntimeError("bd down")
+        return [{"id": i, "status": st} for i, st in rows]
+
+    monkeypatch.setattr(gitops, "all_issues", issues)
+    gitops.prune_closed_replanned("r")
+    assert bool(gitops.replanned_refs("r", "t-1")) is not pruned
+    assert gitops.git("rev-parse", "--verify", "refs/orch-rescue/t-1", cwd=tmp_path).stdout
