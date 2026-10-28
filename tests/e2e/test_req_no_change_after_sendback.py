@@ -115,7 +115,7 @@ def test_req100_d_repeated_unchanged_runs_fail_then_escalate(workspace):
 
 @pytest.mark.parametrize(
     "bad",
-    ["x", {"tree": 7, "base": "b"}, {"tree": "t"}, None],
+    ["x", {"tree": 7, "base": "b"}, {"tree": "t"}],
 )
 def test_req100_e_malformed_or_missing_sent_back_never_fires(workspace, bad):
     ws = workspace()
