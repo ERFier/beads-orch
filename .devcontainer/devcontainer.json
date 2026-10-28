@@ -51,6 +51,11 @@
     "PATH": "/home/vscode/.venvs/beads-orch-gate/bin:${containerEnv:PATH}"
   },
   "remoteUser": "vscode",
+  // Keep vscode at uid 1000, the owner the image gives the volume mount points. On
+  // Linux hosts the default changes it to the host user's uid, and vscode then can't
+  // write its own volumes (the clone fails with Permission denied). Only named volumes
+  // are mounted, so nothing needs the host uid.
+  "updateRemoteUserUID": false,
   // Closing the VS Code window must not stop the container (and orch with it).
   "shutdownAction": "none",
   "postCreateCommand": "beads-orch-post-create",
