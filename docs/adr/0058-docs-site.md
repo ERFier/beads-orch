@@ -280,7 +280,7 @@ The change is not BREAKING for `orch.toml`, `state.json`, result files or the jo
 | **Upper bounds age.** `<10`, `<6` and `<2027` will need raising. | A build failure after a raise shows up in the workflow and the gate. |
 | **Edits to `docs/agents/*.md` change agent prompts** (`role_notes_dir`). | Only link targets change there; link text and sentences stay. |
 
-Gate cost: to be measured (task 7.1).
+Gate cost: 32.0 s median of three strict builds from a clean docs/_build in the gate venv (2026-10-28, Sphinx 9.0.4).
 
 Security (the threat-model assessment is a separate ticket of the security architect):
 

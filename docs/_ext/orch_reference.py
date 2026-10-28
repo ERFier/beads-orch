@@ -171,5 +171,8 @@ def _builder_inited(app: Any) -> None:
 
 
 def setup(app: Any) -> dict[str, Any]:
+    from pygments.lexers.special import TextLexer
+
+    app.add_lexer("mermaid", TextLexer)
     app.connect("builder-inited", _builder_inited)
     return {"parallel_read_safe": True}
