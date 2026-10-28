@@ -12,17 +12,20 @@ import pytest
 from beads_orch import cli, gitops, state
 from beads_orch.config import C
 from beads_orch.gitops import adr_file_number, parse_id_lines
-from beads_orch.state import IdNumber, load_state, reserve_ids, save_state
+from beads_orch.state import IdNumber, counted_top, load_state, reserve_ids, save_state
 
 
-def test_parse_id_lines_per_ref_maximum():
+def test_parse_id_lines_per_ref_numbers():
     assert parse_id_lines(
         "refs/heads/develop:docs/a:REQ-12\n"
         "refs/heads/develop:docs/a:REQ-40\n"
         "refs/heads/develop:docs/a:REQ-9\n"
         "refs/heads/feature/x:docs/a:REQ-0050\n",
         "REQ-",
-    ) == {"refs/heads/develop": IdNumber(40, 2), "refs/heads/feature/x": IdNumber(50, 4)}
+    ) == {
+        "refs/heads/develop": {IdNumber(12, 2), IdNumber(40, 2), IdNumber(9, 1)},
+        "refs/heads/feature/x": {IdNumber(50, 4)},
+    }
 
 
 def test_req290_inflated_number_on_a_branch():
@@ -31,12 +34,12 @@ def test_req290_inflated_number_on_a_branch():
         "refs/heads/x:docs/a:REQ-12a\n"
         "refs/heads/x:docs/a:REQ-40\n",
         "REQ-",
-    ) == {"refs/heads/x": IdNumber(40, 2)}
+    ) == {"refs/heads/x": {IdNumber(40, 2)}}
 
 
 def test_parse_id_lines_control_bytes_yield_only_number():
     assert parse_id_lines("refs/heads/x:docs/\x1b[31m\x07:REQ-40\n", "REQ-") == {
-        "refs/heads/x": IdNumber(40, 2)
+        "refs/heads/x": {IdNumber(40, 2)}
     }
 
 
@@ -66,36 +69,77 @@ def disk(st):
 @pytest.mark.parametrize(
     "found,reserved,expected",
     [
-        (IdNumber(40, 2), "db:REQ-30", ["REQ-41", "REQ-42"]),
-        (IdNumber(40, 2), "db:REQ-50", ["REQ-51", "REQ-52"]),
+        ([IdNumber(40, 2)], "db:REQ-30", ["REQ-41", "REQ-42"]),
+        ([IdNumber(40, 2)], "db:REQ-50", ["REQ-51", "REQ-52"]),
     ],
 )
 def test_req288_next_number_above_scan_and_reservations(st, found, reserved, expected):
     write(st, {"ids": {reserved: {"ticket": "old", "at": "then"}}})
-    assert reserve_ids("db", "REQ-", 2, "ticket", found, None, "now") == expected
+    assert reserve_ids("db", "REQ-", 2, "ticket", found, (), "now") == expected
     for id_ in expected:
         assert disk(st)["ids"][f"db:{id_}"] == {"ticket": "ticket", "at": "now"}
 
 
 @pytest.mark.parametrize(
+    "numbers,expected",
+    [
+        ([], None),
+        ([12, 40, 42, 50, 52], 52),
+        ([*range(1, 293), 999, 999999], 292),
+        ([40, 140], 140),
+        ([40, 141], 40),
+        ([150], None),
+        ([100, 200], 200),
+    ],
+)
+def test_req288_counted_top(numbers, expected):
+    top = counted_top(IdNumber(n, 1) for n in numbers)
+    assert (top.value if top else None) == expected
+
+
+def test_req288_counted_top_keeps_the_width_of_the_first():
+    assert counted_top([IdNumber(50, 4), IdNumber(50, 2)]) == IdNumber(50, 4)
+
+
+def test_req288_reservations_join_the_count(st):
+    write(st, {"ids": {f"db:REQ-{n}": {} for n in range(41, 61)}})
+    found = [IdNumber(40, 2), IdNumber(141, 3)]
+    assert reserve_ids("db", "REQ-", 1, "human", found, (), "now") == ["REQ-142"]
+
+
+def test_req288_far_reservation_is_ignored_and_kept(st):
+    write(st, {"ids": {"db:REQ-500": {}}})
+    found = [IdNumber(n, 2) for n in range(1, 41)]
+    assert reserve_ids("db", "REQ-", 1, "human", found, (), "now") == ["REQ-41"]
+    assert "db:REQ-500" in disk(st)["ids"]
+
+
+def test_req289_example_id_on_the_base_keeps_reservations(st):
+    write(st, {"ids": {"db:REQ-293": {}}})
+    base = [IdNumber(n, 3) for n in (*range(1, 293), 999999)]
+    assert reserve_ids("db", "REQ-", 1, "human", base, base, "now") == ["REQ-294"]
+    assert "db:REQ-293" in disk(st)["ids"]
+
+
+@pytest.mark.parametrize(
     "prefix,found,reservations,expected",
     [
-        ("REQ-", IdNumber(50, 4), {}, "REQ-0051"),
-        ("REQ-", None, {"db:REQ-0050": {}}, "REQ-0051"),
-        ("REQ-", IdNumber(287, 3), {}, "REQ-288"),
-        ("REQ-", None, {}, "REQ-1"),
-        ("ADR-", None, {}, "ADR-0001"),
+        ("REQ-", [IdNumber(50, 4)], {}, "REQ-0051"),
+        ("REQ-", [], {"db:REQ-0050": {}}, "REQ-0051"),
+        ("REQ-", [IdNumber(n, 3) for n in range(1, 288)], {}, "REQ-288"),
+        ("REQ-", [], {}, "REQ-1"),
+        ("ADR-", [], {}, "ADR-0001"),
     ],
 )
 def test_req288_padding(st, prefix, found, reservations, expected):
     write(st, {"ids": reservations})
-    assert reserve_ids("db", prefix, 1, "human", found, None, "now") == [expected]
+    assert reserve_ids("db", prefix, 1, "human", found, (), "now") == [expected]
 
 
 def test_req289_pruning_only_matching_repo_and_prefix(st):
     kept = {"other:REQ-2": {}, "db:R-2": {}, "db:REQ-9": {}}
     write(st, {"ids": {"db:REQ-2": {}, "db:REQ-5": {}, **kept}})
-    assert reserve_ids("db", "REQ-", 1, "human", IdNumber(5, 1), IdNumber(5, 1), "now") == [
+    assert reserve_ids("db", "REQ-", 1, "human", [IdNumber(5, 1)], [IdNumber(5, 1)], "now") == [
         "REQ-10"
     ]
     assert disk(st)["ids"] == {**kept, "db:REQ-10": {"ticket": "human", "at": "now"}}
@@ -104,27 +148,28 @@ def test_req289_pruning_only_matching_repo_and_prefix(st):
 def test_req289_malformed_keys_ignored_and_kept(st):
     kept = {"x": {}, "db:REQ-1234567": {}, "other:REQ-9": {}}
     write(st, {"ids": kept})
-    assert reserve_ids("db", "REQ-", 1, "human", None, IdNumber(10, 2), "now") == ["REQ-1"]
+    assert reserve_ids("db", "REQ-", 1, "human", (), [IdNumber(10, 2)], "now") == ["REQ-1"]
     assert disk(st)["ids"] == {**kept, "db:REQ-1": {"ticket": "human", "at": "now"}}
 
 
 def test_req289_non_object_reservation_still_counts(st):
     write(st, {"ids": {"db:REQ-0050": "damaged"}})
-    assert reserve_ids("db", "REQ-", 1, "human", None, None, "now") == ["REQ-0051"]
+    assert reserve_ids("db", "REQ-", 1, "human", (), (), "now") == ["REQ-0051"]
     assert disk(st)["ids"]["db:REQ-0050"] == "damaged"
 
 
 def test_non_dict_ids_section_reads_as_empty(st):
     write(st, {"ids": "damaged"})
-    assert reserve_ids("db", "REQ-", 1, "human", None, None, "now") == ["REQ-1"]
+    assert reserve_ids("db", "REQ-", 1, "human", (), (), "now") == ["REQ-1"]
 
 
 @pytest.mark.parametrize("found,count", [(999999, 1), (999990, 20)])
 def test_req290_overflow_leaves_state_identical(st, found, count):
     write(st, {"ids": {"db:REQ-2": {}}, "tickets": {"x": {}}})
     before = st.read_bytes()
+    numbers = [IdNumber(n, 6) for n in (*range(100, found, 100), found)]
     with pytest.raises(RuntimeError, match="ids: no REQ- ids of 6 digits left in db"):
-        reserve_ids("db", "REQ-", count, "human", IdNumber(found, 6), IdNumber(2, 1), "now")
+        reserve_ids("db", "REQ-", count, "human", numbers, [IdNumber(2, 1)], "now")
     assert st.read_bytes() == before
 
 
@@ -147,7 +192,7 @@ def test_reservation_changes_only_ids_under_one_lock(st, monkeypatch):
 
     monkeypatch.setattr(state, "state_lock", lock)
     monkeypatch.setattr(state, "save_state", forbidden)
-    reserve_ids("db", "REQ-", 1, "human", None, None, "now")
+    reserve_ids("db", "REQ-", 1, "human", (), (), "now")
     result = disk(st)
     result.pop("ids")
     assert result == original
@@ -156,7 +201,7 @@ def test_reservation_changes_only_ids_under_one_lock(st, monkeypatch):
 
 def test_req289_dispatcher_save_keeps_reservations(st):
     s = load_state()
-    reserve_ids("db", "REQ-", 1, "human", None, None, "now")
+    reserve_ids("db", "REQ-", 1, "human", (), (), "now")
     s["tickets"]["db:x"] = {}
     save_state(s)
     assert disk(st)["ids"] == {"db:REQ-1": {"ticket": "human", "at": "now"}}
@@ -212,13 +257,13 @@ def test_req289_non_object_ids_section_survives_load_and_save(st, ids):
     s["tickets"]["db:x"] = {}
     save_state(s)
     assert disk(st)["ids"] == {}
-    assert reserve_ids("db", "REQ-", 1, "human", None, None, "now") == ["REQ-1"]
+    assert reserve_ids("db", "REQ-", 1, "human", (), (), "now") == ["REQ-1"]
 
 
 @pytest.mark.parametrize("value", [None, 5, "x", [], {"ticket": 3}])
 def test_req289_odd_reservation_values_never_lower_a_number(st, value):
     write(st, {"ids": {"db:REQ-x": value, "db:REQ-7": value, "db:REQ-3": {}}})
-    assert reserve_ids("db", "REQ-", 1, "human", None, None, "now") == ["REQ-8"]
+    assert reserve_ids("db", "REQ-", 1, "human", (), (), "now") == ["REQ-8"]
     ids = disk(st)["ids"]
     assert ids["db:REQ-x"] == value
     assert ids["db:REQ-7"] == value
@@ -229,7 +274,7 @@ def test_req290_scan_runs_outside_the_state_lock(st, monkeypatch):
 
     def scan(db, prefix):
         seen.append((C.data / "state.lock").exists())
-        return {}, None
+        return {}
 
     monkeypatch.setattr(gitops, "id_scan", scan)
     monkeypatch.setattr(C, "repos", {"db": {"base_branch": "develop"}}, raising=False)

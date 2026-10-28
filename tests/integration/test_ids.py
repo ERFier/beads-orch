@@ -54,35 +54,26 @@ def test_req288_id_on_another_branch(repo):
     commit(repo, "develop", "docs/decisions.md", "REQ-12 REQ-40\n")
     commit(repo, "feature/one", "docs/security/model.md", "REQ-50 REQ-0052\n")
     commit(repo, "docs/two", "docs/adr/0001-x.md", "REQ-42\n")
-    assert gitops.id_scan("db", "REQ-") == (
-        {
-            "refs/heads/develop": IdNumber(40, 2),
-            "refs/heads/feature/one": IdNumber(52, 4),
-            "refs/heads/docs/two": IdNumber(42, 2),
-        },
-        IdNumber(52, 4),
-    )
+    assert gitops.id_scan("db", "REQ-") == {
+        "refs/heads/develop": {IdNumber(12, 2), IdNumber(40, 2)},
+        "refs/heads/feature/one": {IdNumber(50, 2), IdNumber(52, 4)},
+        "refs/heads/docs/two": {IdNumber(42, 2)},
+    }
 
 
 def test_req288_adr_file_name_without_id_text(repo):
     commit(repo, "feature/one", "docs/adr/0007-x.md", "A decision without an id.\n")
-    assert gitops.id_scan("db", "ADR-") == (
-        {"refs/heads/feature/one": IdNumber(7, 4)},
-        IdNumber(7, 4),
-    )
+    assert gitops.id_scan("db", "ADR-") == {"refs/heads/feature/one": {IdNumber(7, 4)}}
 
 
 def test_req288_ids_outside_configured_paths_are_ignored(repo):
     commit(repo, "feature/one", "openspec/changes/example.md", "REQ-999\n")
     commit(repo, "develop", "docs/decisions.md", "REQ-40\n")
-    assert gitops.id_scan("db", "REQ-") == (
-        {"refs/heads/develop": IdNumber(40, 2)},
-        IdNumber(40, 2),
-    )
+    assert gitops.id_scan("db", "REQ-") == {"refs/heads/develop": {IdNumber(40, 2)}}
 
 
 def test_scan_no_match_anywhere(repo):
-    assert gitops.id_scan("db", "REQ-") == ({}, None)
+    assert gitops.id_scan("db", "REQ-") == {}
 
 
 def test_req290_unreadable_branches(repo, monkeypatch):
@@ -125,6 +116,23 @@ def test_req288_command_id_on_another_branch(workspace):
     commit(repo, "feature/b", "openspec/x.md", "REQ-999\n")
     r = run_ids(ws, "REQ-", "--count", "2", "--repo", "csaf-toolkit")
     assert r.stdout.splitlines() == ["REQ-14", "REQ-15"]
+
+
+def test_req288_example_ids_beyond_the_sequence(workspace):
+    ws, repo, _ = ids_ws(workspace)
+    sequence = " ".join(f"REQ-{n}" for n in range(1, 293))
+    commit(repo, "develop", "docs/decisions.md", sequence + "\n")
+    commit(repo, "develop", "docs/adr/0001-x.md", "REQ-999 REQ-999999\n")
+    git("branch", "-f", "main", "develop", cwd=repo)
+    assert run_ids(ws, "REQ-", "--repo", "csaf-toolkit").stdout == "REQ-293\n"
+
+
+@pytest.mark.parametrize("second,expected", [(140, "REQ-141"), (141, "REQ-41")])
+def test_req288_gap_bounds(workspace, second, expected):
+    ws, repo, _ = ids_ws(workspace)
+    commit(repo, "feature/a", "docs/decisions.md", "REQ-40\n")
+    commit(repo, "feature/b", "docs/decisions.md", f"REQ-{second}\n")
+    assert run_ids(ws, "REQ-", "--repo", "csaf-toolkit").stdout == expected + "\n"
 
 
 def test_req288_command_adr_padding_from_file_name(workspace):
@@ -273,7 +281,8 @@ def test_req290_command_only_ids_changes_in_state(workspace):
 
 def test_req290_command_number_at_the_bound_is_refused_every_time(workspace):
     ws, repo, state = ids_ws(workspace)
-    commit(repo, "feature/a", "docs/decisions.md", "REQ-999999\n")
+    numbers = [*range(100, 999901, 100), 999999]
+    commit(repo, "feature/a", "docs/decisions.md", " ".join(f"REQ-{n}" for n in numbers) + "\n")
     errors = []
     for _ in range(2):
         r = run_ids(ws, "REQ-", "--repo", "csaf-toolkit", check=False)

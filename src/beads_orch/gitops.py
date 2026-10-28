@@ -1278,9 +1278,9 @@ def checkouts_of(db: str, target: str) -> list[Path]:
     return paths
 
 
-def parse_id_lines(stdout: str, prefix: str) -> dict[str, IdNumber]:
-    """Parse grep output into per-ref maxima, retaining only bounded numbers."""
-    found: dict[str, IdNumber] = {}
+def parse_id_lines(stdout: str, prefix: str) -> dict[str, set[IdNumber]]:
+    """Parse grep output into the distinct bounded numbers per ref."""
+    found: dict[str, set[IdNumber]] = {}
     for line in stdout.splitlines():
         location, sep, id_ = line.rpartition(":")
         ref, ref_sep, _ = location.partition(":")
@@ -1289,9 +1289,7 @@ def parse_id_lines(stdout: str, prefix: str) -> dict[str, IdNumber]:
         digits = id_[len(prefix) :]
         if re.fullmatch(r"\d{1,6}", digits) is None:
             continue
-        number = IdNumber(int(digits), len(digits))
-        if ref not in found or number.value > found[ref].value:
-            found[ref] = number
+        found.setdefault(ref, set()).add(IdNumber(int(digits), len(digits)))
     return found
 
 
@@ -1301,7 +1299,7 @@ def adr_file_number(path: str) -> IdNumber | None:
     return IdNumber(int(match[1]), len(match[1])) if match else None
 
 
-def id_scan(db: str, prefix: str) -> tuple[dict[str, IdNumber], IdNumber | None]:
+def id_scan(db: str, prefix: str) -> dict[str, set[IdNumber]]:
     """Scan every local head in the configured id paths, outside the state lock."""
     repo = C.repos[db]
     paths = [
@@ -1322,7 +1320,7 @@ def id_scan(db: str, prefix: str) -> tuple[dict[str, IdNumber], IdNumber | None]
 
     refs = read("for-each-ref", "--format=%(refname)", "refs/heads/").splitlines()
     if not refs:
-        return {}, None
+        return {}
     found = parse_id_lines(
         read("grep", "-o", "-w", "-E", "-e", f"{prefix}[0-9]+", *refs, "--", *paths),
         prefix,
@@ -1331,9 +1329,9 @@ def id_scan(db: str, prefix: str) -> tuple[dict[str, IdNumber], IdNumber | None]
         for line in read("grep", "-l", "-e", "", *refs, "--", repo["adr_dir"]).splitlines():
             ref, sep, path = line.partition(":")
             number = adr_file_number(path) if sep else None
-            if number is not None and (ref not in found or number.value > found[ref].value):
-                found[ref] = number
-    return found, max(found.values(), key=lambda number: number.value, default=None)
+            if number is not None:
+                found.setdefault(ref, set()).add(number)
+    return found
 
 
 def ref_dir(db: str) -> Path:
