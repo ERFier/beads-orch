@@ -18,6 +18,7 @@ from tests.docs_labels import (
     local_bindings,
     module_bindings,
     scan_dir,
+    scan_text,
 )
 
 
@@ -766,4 +767,173 @@ def test_req308_scan(
     scan = scan_dir(tmp_path, CLI_SITES)
     assert scan.labels == labels
     assert scan.deps == deps
+    assert scan.errors() == errors
+
+
+def _e(n: int, c: str) -> str:
+    return f"standin:{n}: cannot resolve labels of {c}"
+
+
+_NONE: dict[str, str] = {}
+_PRE = "bd_create(db, 't', 'd', "
+
+FAIL_CLOSED = [
+    pytest.param(
+        f"def f(db, a):\n    {_PRE}a or ['x'])\n", _NONE, [_e(2, "bd_create")], None, id="boolop"
+    ),
+    pytest.param(
+        f"def f(db, other):\n    {_PRE}['a'] + other)\n",
+        _NONE,
+        [_e(2, "bd_create")],
+        None,
+        id="binop",
+    ),
+    pytest.param(
+        "LABELS = ['a', 'b']\ndef f(db, t):\n    label_add(db, t, LABELS[0])\n",
+        {"a": "standin:1", "b": "standin:1"},
+        [_e(3, "label_add")],
+        None,
+        id="subscript",
+    ),
+    pytest.param(
+        f"class C:\n    def f(self, db):\n        {_PRE}self.labels)\n",
+        _NONE,
+        [_e(3, "bd_create")],
+        None,
+        id="attribute",
+    ),
+    pytest.param(
+        f"def f(db, y):\n    {_PRE}[x for x in y])\n",
+        _NONE,
+        [_e(2, "bd_create")],
+        None,
+        id="comprehension",
+    ),
+    pytest.param(
+        f"async def f(db, g):\n    {_PRE}await g())\n",
+        _NONE,
+        [_e(2, "bd_create")],
+        None,
+        id="await",
+    ),
+    pytest.param(
+        f"def h(x=None):\n    return ['a']\ndef f(db):\n    {_PRE}h(x=1))\n",
+        {"a": "standin:4"},
+        [],
+        None,
+        id="helper-with-keywords",
+    ),
+    pytest.param(
+        f"@deco\ndef h():\n    return ['a']\ndef f(db):\n    {_PRE}h())\n",
+        _NONE,
+        [_e(5, "bd_create")],
+        None,
+        id="decorated-helper",
+    ),
+    pytest.param(
+        f"def h(n):\n    return h(n - 1)\ndef f(db):\n    {_PRE}h(1))\n",
+        _NONE,
+        [_e(4, "bd_create")],
+        None,
+        id="self-recursion",
+    ),
+    pytest.param(
+        f"def f(db):\n    g = lambda: ['a']\n    {_PRE}g())\n",
+        _NONE,
+        [_e(3, "bd_create")],
+        None,
+        id="lambda-called",
+    ),
+    pytest.param(
+        f"def h():\n    return k()\ndef k():\n    return h()\ndef f(db):\n    {_PRE}h())\n",
+        _NONE,
+        [_e(6, "bd_create")],
+        None,
+        id="mutual-recursion",
+    ),
+    pytest.param(
+        f"def f(db):\n    a = b\n    b = c\n    c = a\n    {_PRE}a)\n",
+        _NONE,
+        [_e(5, "bd_create")],
+        None,
+        id="alias-cycle-three",
+    ),
+    pytest.param(
+        f"def f(db):\n    class K:\n        labels = ['x']\n    {_PRE}labels)\n",
+        _NONE,
+        [_e(4, "bd_create")],
+        None,
+        id="nested-class-body",
+    ),
+    pytest.param(
+        "def f(db, s):\n    labels = ['a']\n    def g():\n        nonlocal labels\n"
+        f"        labels = s\n    g()\n    {_PRE}labels)\n",
+        {"a": "standin:7"},
+        [_e(7, "bd_create")],
+        None,
+        id="nonlocal-rebind",
+    ),
+    pytest.param(
+        f"def f(db):\n    labels = ['a']\n    del labels\n    {_PRE}labels)\n",
+        {"a": "standin:4"},
+        [_e(4, "bd_create")],
+        None,
+        id="del-in-site",
+    ),
+    pytest.param(
+        "LABELS = ['a']\ntry:\n    import x\nexcept ImportError:\n    LABELS = other()\n"
+        f"def f(db):\n    {_PRE}LABELS)\n",
+        {"a": "standin:1"},
+        [_e(5, "LABELS"), _e(7, "bd_create")],
+        None,
+        id="module-try-rebind",
+    ),
+    pytest.param(
+        "def f(db, t, x):\n    label_add(db, t, lb=x)\n",
+        _NONE,
+        [_e(2, "label_add")],
+        None,
+        id="label-keyword-only",
+    ),
+    pytest.param(
+        "def f(db, t):\n    label_add(db, t, lb='parked')\n",
+        {"parked": "standin:2"},
+        [],
+        None,
+        id="label-keyword-constant",
+    ),
+    pytest.param(
+        "def f(db, x):\n    create_child(db, 't', 'd', **{'lbls': x})\n",
+        _NONE,
+        [_e(2, "create_child")],
+        None,
+        id="starstar-dict-name",
+    ),
+    pytest.param(
+        "def f(a, b, k):\n    dep_add(a, b, 'c', dep_type=k)\n",
+        _NONE,
+        [_e(2, "dep_add")],
+        None,
+        id="dep-type-not-constant",
+    ),
+    pytest.param(
+        f"def f(db, x):\n    {_PRE}x)\ndef g(db, x):\n    {_PRE}x)\n",
+        {"a": "standin:2"},
+        [_e(4, "bd_create")],
+        {("standin", "f"): (("a",), "stand-in reason")},
+        id="known-site-other-function",
+    ),
+]
+
+
+@pytest.mark.parametrize(("source", "labels", "errors", "sites"), FAIL_CLOSED)
+def test_req308_scan_fail_closed(
+    source: str,
+    labels: dict[str, str],
+    errors: list[str],
+    sites: KnownSites | None,
+) -> None:
+    scan = scan_text(source, "standin", sites or {})
+    assert scan.labels == labels
+    assert scan.deps == {}
     assert scan.errors() == errors
