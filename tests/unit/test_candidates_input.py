@@ -356,6 +356,7 @@ def test_req137_a_fixed_data_and_keys(world, monkeypatch):
             "batches": [{"name": "doctor", "candidates": ["x-3"], "size": "S"}],
         },
     }
+    w.rows = [row(3), row(8)]
     doc = build(w, s).doc
     assert list(doc) == KEYS and doc["v"] == 1 and doc["now"] == "2026-10-19T09:00:00Z"
     assert doc["autonomy"] == 0
@@ -369,6 +370,72 @@ def test_req137_a_fixed_data_and_keys(world, monkeypatch):
         "batches": [{"name": "doctor", "candidates": ["x-3"], "size": "S"}],
     }
     assert build(w).doc["previous"] is None
+
+
+def test_req293_ranking_input_leaves_out_spent_pins(world, monkeypatch):
+    w, _ = world
+    calls = []
+    real = candidates.all_issues
+    monkeypatch.setattr(candidates, "all_issues", lambda db: calls.append(db) or real(db))
+    w.rows = [row(3, status="closed"), row(7)]
+    base = build(w)
+    base_calls = len(calls)
+    s = {"candidates": {"v": 1, "pins": ["x-3", "x-7"]}}
+    inp = build(w, s)
+    assert inp.doc["pinned"] == [{"id": "x-7", "batch": None}]
+    assert inp.spent == (("x-3", "closed"),)
+    assert len(calls) == 2 * base_calls and base.spent == ()
+    w.rows = [row(3, labels=("openspec-candidate", "role:worker")), row(7)]
+    assert build(w, s).spent == (("x-3", "not a candidate"),)
+
+
+def test_req293_held_pin_is_kept_by_the_ranking_input(world):
+    w, _ = world
+    w.rows = [row(1, labels=("openspec-candidate", "needs-human"))]
+    inp = build(w, {"candidates": {"v": 1, "pins": ["x-1"]}})
+    assert inp.spent == () and inp.doc["pinned"] == [{"id": "x-1", "batch": None}]
+
+
+def test_req293_role_label_ends_a_pin_in_the_ranking_input(world):
+    w, _ = world
+    w.rows = [row(1, labels=("openspec-candidate", "role:worker"))]
+    inp = build(w, {"candidates": {"v": 1, "pins": ["x-1"]}})
+    assert inp.spent == (("x-1", "not a candidate"),) and inp.doc["pinned"] == []
+
+
+def test_req293_hostile_pins_stay_out_of_the_ranking_input(world, monkeypatch):
+    w, _ = world
+    shown = []
+    monkeypatch.setattr(candidates, "issue", lambda db, tid: shown.append(tid) or {"title": "t"})
+    w.rows = [row(3, status="closed")]
+    s = {"candidates": {"v": 1, "pins": ["-h", "x-1;rm", "x 2", "x-3"]}}
+    inp = build(w, s)
+    assert inp.spent == (("x-3", "closed"),) and inp.doc["pinned"] == []
+    assert not [t for t in shown if not candidates.id_ok(t)]
+    assert not any(bad in input_text(inp) for bad in ("-h", "rm", "x 2"))
+
+
+def test_req293_ranking_input_is_idempotent_and_keeps_pin_order(world):
+    w, _ = world
+    w.rows = [row(1), row(2, status="closed"), row(3)]
+    s = {"candidates": {"v": 1, "pins": ["x-1", "x-2", "x-3"]}}
+    first = build(w, s)
+    assert first.spent == (("x-2", "closed"),)
+    assert [p["id"] for p in first.doc["pinned"]] == ["x-1", "x-3"]
+    assert candidates.drop_pins(s, first.spent) == ["candidates: pin of x-2 used up (closed)"]
+    again = build(w, s)
+    assert again.spent == () and again.doc["pinned"] == first.doc["pinned"]
+    assert candidates.drop_pins(s, again.spent) == []
+    assert s["candidates"]["pins"] == ["x-1", "x-3"]
+
+
+def test_req293_pin_open_in_another_repo_is_kept_by_the_ranking_input(world, monkeypatch):
+    w, _ = world
+    monkeypatch.setattr(candidates, "all_dbs", lambda: ["x", "y"])
+    per_db = {"x": [row(1, status="closed")], "y": [row(1)]}
+    monkeypatch.setattr(candidates, "all_issues", lambda db: per_db[db])
+    inp = build(w, {"candidates": {"v": 1, "pins": ["x-1"]}})
+    assert inp.spent == () and inp.doc["pinned"] == [{"id": "x-1", "batch": None}]
 
 
 def test_req144_e_autonomy_read_from_config(world, monkeypatch):
