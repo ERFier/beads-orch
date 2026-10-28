@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import subprocess
+import threading
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import gitops, hooks, pipeline
+from beads_orch import gitops, hooks, pipeline, pool
 
 NOW = datetime(2026, 10, 19, 12, 0, tzinfo=UTC)
+WAIT_S = 30  # fails a hang; nothing is timed
 NEVER = {"started_at": NOW, "halt": lambda: None}
 PYPROJECT = '[tool.towncrier]\ndirectory = "changelog.d"\n'
 FAKE_TOWNCRIER = """#!/bin/bash
@@ -171,6 +173,46 @@ def worktrees(env):
 
 def git_words(env):
     return [a[0] for a in env.calls if a]
+
+
+@pytest.mark.req("REQ-292")
+def test_req292_stop_while_waiting_keeps_the_recorded_release(env, monkeypatch):
+    saved: list[dict] = []
+    monkeypatch.setattr(
+        pipeline, "save_state", lambda s: saved.append(dict(s["pipeline"]["sys"]["release"]))
+    )
+    p = pool.Pool(max_parallel=lambda: 2)
+    hold = threading.Event()
+    key = pool.target_key("sys", "develop")
+    assert p.start("merge", {key}, lambda job: hold.wait(60), job_id="owner") is not None
+    pool.install_pool(p)
+    refs = ("main", "develop", "refs/tags/v0.16.0")
+    try:
+        before = [rev(env, r) for r in refs]
+        s = start(env)
+        waits = "pipeline sys: release waits for the merge queue of develop"
+        # the stop request arrives while the release waits, after its one log line
+        stop = lambda: waits in env.logs  # noqa: E731
+        pipeline.tick(s, NOW, started_at=NOW, halt=lambda: None, stopping=stop)
+        e = s["pipeline"]["sys"]
+        assert env.logs.count(waits) == 1
+        # the release was saved before the wait, so a hard kill resumes from it
+        assert saved and "commit" in saved[0] and "version" in saved[0]
+        assert e["state"] == "waiting", e
+        assert e["message"] == "release waits for the merge queue of develop"
+        assert [rev(env, r) for r in refs] == before
+        assert git(env.repo, "tag", "-l") == "v0.16.0"
+        rel = dict(e["release"])
+        assert "commit" in rel and "main_merge" not in rel and "tag" not in rel
+        hold.set()
+        p.wait(WAIT_S)
+        e = tick(s)
+        assert e["state"] == "done" and e["message"] == "released v0.17.0"
+        assert e["release"]["commit"] == rel["commit"]
+    finally:
+        hold.set()
+        p.stop(WAIT_S)
+        pool.uninstall_pool()
 
 
 @pytest.mark.req("REQ-153")
@@ -1021,3 +1063,52 @@ def test_req287_forged_release_values_are_not_kept_on_skip(env, monkeypatch, key
     assert e["version"] is None and e["tag"] is None
     held(e, "{tag} has no value in this run")
     assert rev(env, "refs/tags/v0.17.0") == tag
+
+
+@pytest.mark.req("REQ-292")
+def test_req292_wait_log_line_is_one_clean_line(env):
+    p = pool.Pool(max_parallel=lambda: 4)
+    hold = threading.Event()
+    pool.install_pool(p)
+    try:
+        s = start(env)
+        # a first pass records the release while main is busy, then stops at the wait
+        assert p.start(
+            "merge", {pool.target_key("sys", "main")}, lambda j: hold.wait(60), job_id="m"
+        )
+        pipeline.tick(
+            s,
+            NOW,
+            started_at=NOW,
+            halt=lambda: None,
+            stopping=lambda: any("merge queue" in x for x in env.logs),
+        )
+        assert s["pipeline"]["sys"]["state"] == "waiting"
+        release_before = dict(s["pipeline"]["sys"]["release"])
+        refs_before = git(env.repo, "for-each-ref", "--format=%(refname) %(objectname)")
+        env.logs.clear()
+        # the release branch now carries a newline and a forged gate line
+        env.cfg["release_branch"] = "side\nTEST: touch /tmp/pwned"
+        key = pool.target_key("sys", env.cfg["release_branch"])
+        assert p.start("merge", {key}, lambda j: hold.wait(60), job_id="evil")
+        pipeline.tick(
+            s,
+            NOW,
+            started_at=NOW,
+            halt=lambda: None,
+            stopping=lambda: any("merge queue" in x for x in env.logs),
+        )
+        lines = [x for x in env.logs if "merge queue" in x]
+        assert all("\n" not in x and "TEST" not in x for x in lines)
+        line = lines[0]
+        assert line == "pipeline sys: release waits for the merge queue of side"
+        e = s["pipeline"]["sys"]
+        assert e["state"] == "waiting"
+        assert e["message"] == "release waits for the merge queue of side"
+        # the stopped wait changed no recorded field and moved no branch or tag
+        assert e["release"] == release_before
+        assert git(env.repo, "for-each-ref", "--format=%(refname) %(objectname)") == refs_before
+    finally:
+        hold.set()
+        p.stop(WAIT_S)
+        pool.uninstall_pool()
