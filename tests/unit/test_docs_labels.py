@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import re
 import sys
 import textwrap
 from pathlib import Path
@@ -17,8 +18,10 @@ from tests.docs_labels import (
     is_generator,
     local_bindings,
     module_bindings,
+    parse_tables,
     scan_dir,
     scan_text,
+    spans,
 )
 
 
@@ -929,3 +932,116 @@ def test_req308_scan_fail_closed(
     assert scan.labels == labels
     assert scan.deps == {}
     assert scan.errors() == errors
+
+
+ROOT = Path(__file__).resolve().parents[2]
+PAGE = ROOT / "docs" / "reference" / "labels.md"
+CODE = ROOT / "src" / "beads_orch"
+
+_BATCH = "the `batch:` labels are written only through candidates._add_label"
+# (module, function) -> (labels or prefixes, reason); explicit, no wildcard (ADR-0058 Decision 8).
+KNOWN_SITES: KnownSites = {
+    ("agents", "restore_ticket"): (
+        ("role:", "awaiting-review", "needs-human", "ready-to-merge", "awaiting-repo"),
+        "puts back the guarded labels an agent changed; configured approval labels join them",
+    ),
+    ("beads", "create_child"): (
+        ("role:", "review", "change:"),
+        "the labels are the caller's list: a role, `review` and the change label",
+    ),
+    ("candidates", "<module>"): (("batch:",), "_BATCH_LABEL is the regex of a batch label"),
+    ("candidates", "_add_label"): (("batch:",), _BATCH),
+    ("candidates", "_apply_batch"): (("batch:",), "removes the batch labels of other batches"),
+    ("candidates", "_stale"): (("batch:",), "removes the batch labels of candidates left out"),
+    ("cli", "cmd_ask"): (
+        ("question", "role:", "answer:human", "answer:system"),
+        "the answerer picks a role label or an answer label out of a fixed dict",
+    ),
+    ("cli", "has"): (
+        ("awaiting-review", "ready-to-merge", "awaiting-repo", "needs-human", "human-task"),
+        "the local helper of the status and inflight listings, called with these labels",
+    ),
+    ("kinds", "process_work"): (("change:",), "the children carry the change label of the ticket"),
+    ("kinds", "_process_meta"): (("change:",), "the label comes from specs.change_label"),
+    ("pipeline", "_create_proposal"): (("change:",), "the change ticket's `change:<batch>`"),
+    ("specs", "label_change"): (("change:",), "the caller passes a `change:<name>` label"),
+    ("specs", "sync_specs"): (("change:",), "the archive ticket gets the change label"),
+    ("specs", "_change_ticket"): (("change:",), "the change ticket gets `change:<name>`"),
+    ("state", "add_pending_decision"): (("change:",), "the decision ticket joins the change"),
+}
+
+# Names a LABEL-named constant holds that are not Beads labels: module -> names.
+NOT_BEADS_LABELS = {"util": ("gate", "agent", "files", "index")}  # util.RUN_LABELS
+
+# Label row -> (Human may set, Human may remove), as read from the code (task 4.1).
+PINNED_CELLS = {
+    "awaiting-review": (
+        "no, orch sets it when it creates the review",
+        "no, orch removes it when the review ends",
+    ),
+    "needs-human": (
+        "yes, to stop orch from picking the ticket up",
+        "yes, to retry after you fixed the cause; a held merge also needs `orch approve`",
+    ),
+    "ready-to-merge": (
+        "no, never a substitute for `orch approve`",
+        "no, orch removes it when the merge is done",
+    ),
+    "awaiting-repo": (
+        "no, orch sets it when it delegates",
+        "no, orch removes it when the repo's epic is done",
+    ),
+    "role:<name>": (
+        "yes, to route a ticket to a role",
+        "yes, to take a ticket away from orch; not during an agent run, orch restores it",
+    ),
+}
+
+
+def _label_rows() -> dict[str, list[str]]:
+    tables = parse_tables(PAGE.read_text(encoding="utf-8"))
+    rows: dict[str, list[str]] = {}
+    for row in tables["Labels"][1]:
+        for span in spans(row[0]):
+            rows.setdefault(span, row)
+    return rows
+
+
+def test_req307_label_reference() -> None:
+    tables = parse_tables(PAGE.read_text(encoding="utf-8"))
+    assert tables["Labels"][0] == LABEL_COLUMNS
+    assert set(tables) >= {"Labels", "Dependency types", "Ticket types"}
+    assert tables["Dependency types"][0] == ["Type", "Meaning", "Created by", "What orch reads"]
+    assert tables["Ticket types"][0] == ["Type", "Branch prefix", "What orch does differently"]
+    for title in ("Dependency types", "Ticket types"):
+        header, table_rows = tables[title]
+        assert table_rows != [], title
+        for table_row in table_rows:
+            assert len(table_row) == len(header), (title, table_row)
+    body = tables["Labels"][1]
+    for row in body:
+        assert len(row) == len(LABEL_COLUMNS), row
+        assert len(spans(row[0])) >= 1, row
+        for cell in row[-2:]:
+            assert re.fullmatch(r"(yes|no)(, .+)?", cell), (row[0], cell)
+    rows = _label_rows()
+    assert "needs-human" in rows
+    assert [r for r in body if "`change:<name>`" in r[0]] != []
+    assert len([r for r in body if any(s.startswith("change:") for s in spans(r[0]))]) == 1
+    meaning = rows["needs-human"][1]
+    assert "orch sets it when a ticket needs a human" in meaning
+    assert "orch skips the ticket" in meaning
+    for label, cells in PINNED_CELLS.items():
+        assert tuple(rows[label][-2:]) == cells, label
+    text = PAGE.read_text(encoding="utf-8")
+    assert "label:<n>" in text
+    assert "hk:<n>" in text
+
+
+def test_req308_labels_match_code() -> None:
+    scan = scan_dir(CODE, KNOWN_SITES)
+    for module, names in NOT_BEADS_LABELS.items():
+        for name in names:
+            assert scan.labels.pop(name, "").startswith(module + ":"), name
+    assert check_page(scan, PAGE.read_text(encoding="utf-8")) == []
+    assert scan.used_sites == set(KNOWN_SITES)
