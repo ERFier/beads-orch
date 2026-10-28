@@ -21,9 +21,9 @@ the result with an acceptance gate and merges after approval. It never pushes. S
 /docs/guide/questions
 /docs/guide/approvals
 /docs/guide/changes
+/docs/specs
 /docs/guide/candidates
 /docs/guide/operations
-/docs/specs
 ```
 
 ```{toctree}

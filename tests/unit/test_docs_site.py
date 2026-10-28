@@ -257,16 +257,14 @@ def test_req306_navigation() -> None:
     assert uncovered(["docs/new.md"], trees) == ["docs/new.md"]
     workflows = next(t["entries"] for t in trees if t["caption"] == "Workflows")
     assert workflows == [
-        f"docs/guide/{name}"
-        for name in (
-            "ticket-life",
-            "questions",
-            "approvals",
-            "changes",
-            "candidates",
-            "operations",
-        )
-    ] + ["docs/specs"]
+        "docs/guide/ticket-life",
+        "docs/guide/questions",
+        "docs/guide/approvals",
+        "docs/guide/changes",
+        "docs/specs",
+        "docs/guide/candidates",
+        "docs/guide/operations",
+    ]
     getting_started = next(t["entries"] for t in trees if t["caption"] == "Getting started")
     assert getting_started == ["README", "docs/guide/getting-started"]
     assert [m for page in link_checked_pages() for m in missing_links(page)] == []
