@@ -10,12 +10,19 @@ the result with an acceptance gate and merges after approval. It never pushes. S
 :hidden:
 
 /README
+/docs/guide/getting-started
 ```
 
 ```{toctree}
 :caption: Workflows
 :hidden:
 
+/docs/guide/ticket-life
+/docs/guide/questions
+/docs/guide/approvals
+/docs/guide/changes
+/docs/guide/candidates
+/docs/guide/operations
 /docs/specs
 ```
 
