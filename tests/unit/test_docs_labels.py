@@ -5,16 +5,19 @@ from __future__ import annotations
 import ast
 import sys
 import textwrap
+from pathlib import Path
 
 import pytest
 
 from tests.docs_labels import (
     LABEL_COLUMNS,
+    KnownSites,
     Scan,
     check_page,
     is_generator,
     local_bindings,
     module_bindings,
+    scan_dir,
 )
 
 
@@ -239,3 +242,511 @@ def test_req308_bindings_fail_closed(scope: str, body: str, expected: object) ->
         [ast.unparse(e) for e in got.mutated],
         got.opaque,
     ) == expected
+
+
+CLI_SITES: KnownSites = {
+    ("cli", "cmd_ask"): (
+        ("role:", "answer:human", "answer:system"),
+        "the label of the answerer comes from a dict and, for a triage role, an f-string",
+    ),
+}
+
+STAND_INS = [
+    pytest.param(
+        "def f(db, t):\n    label_add(db, t, 'parked')\n",
+        {"parked": "standin:2"},
+        {},
+        [],
+        id="constant-with-file-and-line",
+    ),
+    pytest.param(
+        "def f(db, t, r):\n    label_add(db, t, f'role:{r}')\n",
+        {"role:": "standin:2"},
+        {},
+        [],
+        id="f-string-prefix",
+    ),
+    pytest.param(
+        "def f(db, c):\n    lbls = ['a']\n    lbls.append(f'change:{c}')\n"
+        "    return bd_create(db, 't', 'd', lbls)\n",
+        {"a": "standin:4", "change:": "standin:4"},
+        {},
+        [],
+        id="local-list-with-append",
+    ),
+    pytest.param(
+        "def f(db):\n    return bd_create(db, 't', 'd', other.labels())\n",
+        {},
+        {},
+        ["standin:2: cannot resolve labels of bd_create"],
+        id="call-of-another-module",
+    ),
+    pytest.param(
+        "def f(db, a, b, c):\n    dep_add(a, b, c)\n    dep_add(a, b, c, 'related')\n",
+        {},
+        {"blocks": "standin:2", "related": "standin:3"},
+        [],
+        id="dependency-without-type-is-blocks",
+    ),
+    pytest.param(
+        "def f(db, t, lb):\n    def g():\n        lb = ['parked']\n    label_add(db, t, lb)\n",
+        {},
+        {},
+        ["standin:4: cannot resolve labels of label_add"],
+        id="nested-assignment-does-not-leak",
+    ),
+    pytest.param(
+        "def h():\n    def g():\n        return ['parked']\n    return []\n"
+        "def f(db, t):\n    label_add(db, t, h())\n",
+        {},
+        {},
+        [],
+        id="nested-return-does-not-leak",
+    ),
+    pytest.param(
+        "OTHER = EXTRA_LABEL = 'parked'\ndef f(db, t):\n    label_add(db, t, EXTRA_LABEL)\n",
+        {"parked": "standin:1"},
+        {},
+        [],
+        id="chained-module-assignment",
+    ),
+    pytest.param(
+        "def f(db, supplied):\n    supplied.append('parked')\n"
+        "    bd_create(db, 't', 'd', supplied)\n",
+        {"parked": "standin:3"},
+        {},
+        ["standin:3: cannot resolve labels of bd_create"],
+        id="mutated-parameter-list",
+    ),
+    pytest.param(
+        "def f(db, kwargs):\n    bd_create(db, 't', 'd', **kwargs)\n",
+        {},
+        {},
+        ["standin:2: cannot resolve labels of bd_create"],
+        id="keyword-unpacking",
+    ),
+    pytest.param(
+        "def f(db, args):\n    bd_create(db, *args)\n",
+        {},
+        {},
+        ["standin:2: cannot resolve labels of bd_create"],
+        id="starred-positional",
+    ),
+    pytest.param(
+        "def f(db, t):\n    label_add(db, t, *['parked'])\n",
+        {"parked": "standin:2"},
+        {},
+        [],
+        id="literal-unpacking",
+    ),
+    pytest.param(
+        "def f(db, kw):\n    bd_create(db, 't', 'd', lbls=['x'], **kw)\n",
+        {"x": "standin:2"},
+        {},
+        [],
+        id="explicit-keyword-beside-unpacking",
+    ),
+    pytest.param(
+        "def f(db, a, rest):\n    dep_add(a, *rest)\n",
+        {},
+        {},
+        ["standin:2: cannot resolve labels of dep_add"],
+        id="dependency-type-from-unpacking",
+    ),
+    pytest.param(
+        "BASE = ['known']\ndef f(db, supplied):\n    BASE.extend(supplied)\n"
+        "    bd_create(db, 't', 'd', BASE)\n",
+        {"known": "standin:4"},
+        {},
+        ["standin:4: cannot resolve labels of bd_create"],
+        id="mutated-module-constant",
+    ),
+    pytest.param(
+        "def f(db, supplied):\n    supplied = [*supplied, 'parked']\n"
+        "    bd_create(db, 't', 'd', supplied)\n",
+        {"parked": "standin:3"},
+        {},
+        ["standin:3: cannot resolve labels of bd_create"],
+        id="rebound-parameter",
+    ),
+    pytest.param(
+        "def f(db):\n    lbls = ['a']\n    lbls = [*lbls, 'b']\n    bd_create(db, 't', 'd', lbls)\n",
+        {"a": "standin:4", "b": "standin:4"},
+        {},
+        [],
+        id="self-built-list",
+    ),
+    pytest.param(
+        "BASE = ['known']\ndef f(db):\n    BASE.extend(BASE)\n    bd_create(db, 't', 'd', BASE)\n",
+        {"known": "standin:4"},
+        {},
+        [],
+        id="self-mutation-of-constant",
+    ),
+    pytest.param(
+        "labels = ['known']\n"
+        "f = lambda db, supplied: ((labels := supplied), bd_create(db, 't', 'd', labels))\n",
+        {},
+        {},
+        ["standin:2: cannot resolve labels of bd_create"],
+        id="lambda-walrus-rebinds-module-labels",
+    ),
+    pytest.param(
+        "labels = ['known']\n"
+        "f = lambda db, supplied: (labels.extend(supplied), bd_create(db, 't', 'd', labels))\n",
+        {"known": "standin:2"},
+        {},
+        ["standin:2: cannot resolve labels of bd_create"],
+        id="lambda-extend-mutates-module-labels",
+    ),
+    pytest.param(
+        "labels = ['known']\ndef g(x):\n    labels.append(x)\n"
+        "def f(db):\n    bd_create(db, 't', 'd', labels)\n",
+        {"known": "standin:5"},
+        {},
+        ["standin:5: cannot resolve labels of bd_create"],
+        id="closure-append-of-unknown-fails-closed",
+    ),
+    pytest.param(
+        "labels = ['known']\ndef g(x):\n    labels.append('parked')\n"
+        "def f(db):\n    bd_create(db, 't', 'd', labels)\n",
+        {"known": "standin:5", "parked": "standin:5"},
+        {},
+        ["standin:5: cannot resolve labels of bd_create"],
+        id="closure-append-keeps-resolvable-values",
+    ),
+    pytest.param(
+        "labels = ['known']\ngs = [lambda x: labels.append(x) for _ in rows]\n"
+        "def f(db):\n    bd_create(db, 't', 'd', labels)\n",
+        {"known": "standin:4"},
+        {},
+        ["standin:4: cannot resolve labels of bd_create"],
+        id="closure-lambda-in-module-comprehension",
+    ),
+    pytest.param(
+        "labels = ['known']\ndef f(db):\n    gs = [lambda x: labels.append(x) for _ in rows]\n"
+        "    bd_create(db, 't', 'd', labels)\n",
+        {"known": "standin:4"},
+        {},
+        ["standin:4: cannot resolve labels of bd_create"],
+        id="closure-lambda-in-local-comprehension",
+    ),
+    pytest.param(
+        "labels = ['known']\n"
+        "g = lambda supplied: labels.extend(['parked', supplied])\n"
+        "def f(db):\n    bd_create(db, 't', 'd', labels)\n",
+        {"known": "standin:4", "parked": "standin:4"},
+        {},
+        ["standin:4: cannot resolve labels of bd_create"],
+        id="closure-lambda-keeps-resolvable-siblings",
+    ),
+    pytest.param(
+        "x = 'other'\nlabels = ['known']\ndef g():\n    def h():\n        x = 'parked'\n"
+        "        labels.append(x)\ndef f(db):\n    bd_create(db, 't', 'd', labels)\n",
+        {"known": "standin:8", "parked": "standin:8"},
+        {},
+        ["standin:8: cannot resolve labels of bd_create"],
+        id="closure-append-resolves-in-its-own-scope",
+    ),
+    pytest.param(
+        "labels = ['known']\n"
+        "f = lambda db, s: ([labels := s for _ in s], bd_create(db, 't', 'd', labels))\n",
+        {},
+        {},
+        ["standin:2: cannot resolve labels of bd_create"],
+        id="comprehension-walrus-in-lambda",
+    ),
+    pytest.param(
+        "def f(db, flag):\n    bd_create(db, 't', 'd', ['known'] if flag else ['other'])\n",
+        {},
+        {},
+        ["standin:2: cannot resolve labels of bd_create"],
+        id="conditional-expression-is-unresolved",
+    ),
+    pytest.param(
+        "def f(db):\n    a = b\n    b = a\n    bd_create(db, 't', 'd', a)\n",
+        {},
+        {},
+        ["standin:4: cannot resolve labels of bd_create"],
+        id="indirect-alias-cycle",
+    ),
+    pytest.param(
+        "supplied = ['known']\nasync def f(db, supplied):\n    bd_create(db, 't', 'd', supplied)\n",
+        {},
+        {},
+        ["standin:3: cannot resolve labels of bd_create"],
+        id="async-parameter-shadows-constant",
+    ),
+    pytest.param(
+        "def f(db):\n    bd_create(db, 't', 'd', **{'lbls': ['known'], 'lbls': ['other']})\n",
+        {"other": "standin:2"},
+        {},
+        [],
+        id="duplicate-keyword-last-wins",
+    ),
+    pytest.param(
+        "def f(db, a, b):\n    dep_add(a, b, **{'dep_type': 'x', 'dep_type': 'related'})\n",
+        {},
+        {"related": "standin:2"},
+        [],
+        id="duplicate-dependency-keyword-last-wins",
+    ),
+    pytest.param(
+        "def labels():\n    return ['known']\n"
+        "def f(db, labels):\n    bd_create(db, 't', 'd', labels())\n",
+        {},
+        {},
+        ["standin:4: cannot resolve labels of bd_create"],
+        id="parameter-shadows-function",
+    ),
+    pytest.param(
+        "A_LABEL, B_LABEL = ('a', 'b')\n",
+        {"a": "standin:1", "b": "standin:1"},
+        {},
+        [],
+        id="module-literal-unpacking",
+    ),
+    pytest.param(
+        "A_LABEL, B_LABEL = load()\n",
+        {},
+        {},
+        [
+            "standin:1: cannot resolve labels of A_LABEL",
+            "standin:1: cannot resolve labels of B_LABEL",
+        ],
+        id="module-unresolved-unpacking",
+    ),
+    pytest.param(
+        "labels = ['known']\ndef f(db):\n    from other import labels\n"
+        "    bd_create(db, 't', 'd', labels)\n",
+        {},
+        {},
+        ["standin:4: cannot resolve labels of bd_create"],
+        id="import-shadows-module-constant",
+    ),
+    pytest.param(
+        "labels = ['known']\ndef f(db):\n    def labels():\n        return ['known']\n"
+        "    bd_create(db, 't', 'd', labels)\n",
+        {},
+        {},
+        ["standin:5: cannot resolve labels of bd_create"],
+        id="local-def-shadows-module-constant",
+    ),
+    pytest.param(
+        "labels = ['known']\ndef f(db, rows):\n    for labels in rows:\n"
+        "        bd_create(db, 't', 'd', labels)\n",
+        {},
+        {},
+        ["standin:4: cannot resolve labels of bd_create"],
+        id="loop-target-shadows-module-constant",
+    ),
+    pytest.param(
+        "def frozenset(values):\n    return ['undocumented']\n"
+        "def f(db):\n    bd_create(db, 't', 'd', frozenset({'known'}))\n",
+        {"undocumented": "standin:4"},
+        {},
+        [],
+        id="module-function-shadows-constructor",
+    ),
+    pytest.param(
+        "def f(db, frozenset):\n    bd_create(db, 't', 'd', frozenset({'known'}))\n",
+        {},
+        {},
+        ["standin:2: cannot resolve labels of bd_create"],
+        id="parameter-shadows-constructor",
+    ),
+    pytest.param(
+        "def labels():\n    yield 'undocumented'\n"
+        "def f(db):\n    bd_create(db, 't', 'd', labels())\n",
+        {},
+        {},
+        ["standin:4: cannot resolve labels of bd_create"],
+        id="generator-helper",
+    ),
+    pytest.param(
+        "def helper():\n    pass\ndef f(db):\n    bd_create(db, 't', 'd', helper())\n",
+        {},
+        {},
+        ["standin:4: cannot resolve labels of bd_create"],
+        id="helper-without-return",
+    ),
+    pytest.param(
+        "BASE = ['known']\ndef g():\n    global BASE\n    BASE = ['x']\n"
+        "def f(db):\n    bd_create(db, 't', 'd', BASE)\n",
+        {},
+        {},
+        ["standin:6: cannot resolve labels of bd_create"],
+        id="constant-written-by-global",
+    ),
+    pytest.param(
+        "labels = ['known']\nf = lambda labels: bd_create(db, 't', 'd', labels)\n",
+        {},
+        {},
+        ["standin:2: cannot resolve labels of bd_create"],
+        id="module-lambda-parameter-shadows-constant",
+    ),
+    pytest.param(
+        "labels = ['known']\nrows = [bd_create(db, 't', 'd', labels) for labels in supplied]\n",
+        {},
+        {},
+        ["standin:2: cannot resolve labels of bd_create"],
+        id="module-comprehension-target-shadows-constant",
+    ),
+    pytest.param(
+        "frozenset = make()\nbd_create(db, 't', 'd', frozenset({'known'}))\n",
+        {},
+        {},
+        ["standin:2: cannot resolve labels of bd_create"],
+        id="module-shadowed-constructor",
+    ),
+    pytest.param(
+        "labels = ['known']\nclass C:\n    labels = supplied\n"
+        "    bd_create(db, 't', 'd', labels)\n",
+        {},
+        {},
+        ["standin:4: cannot resolve labels of bd_create"],
+        id="class-body-name-shadows-constant",
+    ),
+    pytest.param(
+        "def labels():\n    return ['known']\nfrom other import *\n"
+        "def f(db):\n    bd_create(db, 't', 'd', labels())\n",
+        {},
+        {},
+        ["standin:5: cannot resolve labels of bd_create"],
+        id="wildcard-import-shadows-helper",
+    ),
+    pytest.param(
+        "APPROVAL_DEFAULTS = {'labels': ['known'], **supplied}\n",
+        {"known": "config:1"},
+        {},
+        ["config:1: cannot resolve labels of APPROVAL_DEFAULTS"],
+        id="approval-defaults-dict-expansion",
+    ),
+    pytest.param(
+        "APPROVAL_DEFAULTS = load()\n",
+        {},
+        {},
+        ["config:1: cannot resolve labels of APPROVAL_DEFAULTS"],
+        id="approval-defaults-opaque-assignment",
+    ),
+    pytest.param(
+        "def f(db):\n    bd_create(db, 't', 'd', list(*['ab']))\n",
+        {},
+        {},
+        ["standin:2: cannot resolve labels of bd_create"],
+        id="starred-constructor-argument",
+    ),
+    pytest.param(
+        "def f(db, args):\n    bd_create(db, *args, lbls=['known'])\n",
+        {},
+        {},
+        ["standin:2: cannot resolve labels of bd_create"],
+        id="starred-positional-beside-keyword",
+    ),
+    pytest.param(
+        "def f(db, kw):\n    bd_create(db, 't', 'd', **kw, **{'lbls': ['known']})\n",
+        {},
+        {},
+        ["standin:2: cannot resolve labels of bd_create"],
+        id="keyword-unpacking-before-literal-mapping",
+    ),
+    pytest.param(
+        "def f(db, a, args):\n    dep_add(a, *args, dep_type='related')\n",
+        {},
+        {},
+        ["standin:2: cannot resolve labels of dep_add"],
+        id="dependency-starred-beside-keyword",
+    ),
+    pytest.param(
+        "def f(db, a, b, kw):\n    dep_add(a, b, **kw, **{'dep_type': 'related'})\n",
+        {},
+        {},
+        ["standin:2: cannot resolve labels of dep_add"],
+        id="dependency-unpacking-before-literal-mapping",
+    ),
+    pytest.param(
+        "def outer(db, supplied):\n    def inner(x=bd_create(db, 't', 'd', supplied)):\n"
+        "        supplied = ['known']\n",
+        {},
+        {},
+        ["standin:2: cannot resolve labels of bd_create"],
+        id="default-runs-in-enclosing-scope",
+    ),
+    pytest.param(
+        "OPEN = ['known']\n\ndef f(db, x=bd_create(db, 't', 'd', OPEN)):\n    pass\n",
+        {"known": "standin:3"},
+        {},
+        [],
+        id="module-constant-in-function-default",
+    ),
+    pytest.param(
+        "OPEN = ['known']\n\ndef f(db, items):\n"
+        "    return [OPEN for OPEN in bd_create(db, 't', 'd', OPEN)]\n",
+        {"known": "standin:4"},
+        {},
+        [],
+        id="comprehension-first-iterable-in-enclosing-scope",
+    ),
+    pytest.param(
+        "def f(db, a, b, c, suffix):\n    dep_add(a, b, c, f'related:{suffix}')\n",
+        {},
+        {},
+        ["standin:2: cannot resolve labels of dep_add"],
+        id="dependency-f-string",
+    ),
+    pytest.param(
+        "def f(db, a, b, c):\n    dep_add(a, b, c, ['related'])\n",
+        {},
+        {},
+        ["standin:2: cannot resolve labels of dep_add"],
+        id="dependency-collection",
+    ),
+]
+
+
+KNOWN_SITE = pytest.param(
+    "def cmd_ask(db, t, lbl):\n    label_add(db, t, ['question', lbl, 'probe'])\n",
+    {
+        "question": "cli:2",
+        "probe": "cli:2",
+        "role:": "cli:2",
+        "answer:human": "cli:2",
+        "answer:system": "cli:2",
+    },
+    {},
+    [],
+    id="known-site-keeps-resolved-literals",
+)
+
+
+STARRED_SITE = pytest.param(
+    "def cmd_ask(db, t):\n    label_add(db, t, ['question', *'xy', 'probe'])\n",
+    {
+        "question": "cli:2",
+        "probe": "cli:2",
+        "role:": "cli:2",
+        "answer:human": "cli:2",
+        "answer:system": "cli:2",
+    },
+    {},
+    [],
+    id="known-site-keeps-literals-beside-unresolved-star",
+)
+
+
+@pytest.mark.parametrize(
+    ("source", "labels", "deps", "errors"), [*STAND_INS, KNOWN_SITE, STARRED_SITE]
+)
+def test_req308_scan(
+    tmp_path: Path,
+    source: str,
+    labels: dict[str, str],
+    deps: dict[str, str],
+    errors: list[str],
+) -> None:
+    module = "cli" if "cmd_ask" in source else "config" if "APPROVAL" in source else "standin"
+    (tmp_path / f"{module}.py").write_text(source, encoding="utf-8")
+    scan = scan_dir(tmp_path, CLI_SITES)
+    assert scan.labels == labels
+    assert scan.deps == deps
+    assert scan.errors() == errors
