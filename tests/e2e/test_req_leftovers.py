@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 import time
@@ -336,7 +337,9 @@ def test_req22_summary_lists_20_and_counts_the_rest(workspace, tmp_path, monkeyp
     assert text.startswith("Ended 25 leftover process(es)")
     assert text.count("worker-") == 20
     assert text.endswith("; and 5 more")
-    assert "worker-19" in text and "worker-20" not in text
+    # /proc order is not pid order, so only the count of listed entries is fixed
+    listed = {int(n) for n in re.findall(r"worker-(\d+)", text)}
+    assert len(listed) == 20 and listed <= set(range(25))
 
 
 def test_req22_each_run_gets_a_fresh_run_id(workspace, tmp_path, monkeypatch):

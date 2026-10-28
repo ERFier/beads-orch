@@ -307,9 +307,10 @@ def test_req114_open_errors_close_descriptor(tmp_path, monkeypatch, operation):
         closed.append(fd)
         real_close(fd)
 
-    monkeypatch.setattr(s.os, "close", close)
-    monkeypatch.setattr(s.os, operation, fail)
-    assert s._open_regular(path) is None
+    with monkeypatch.context() as patch:  # undone before any fixture teardown reads os.fstat
+        patch.setattr(s.os, "close", close)
+        patch.setattr(s.os, operation, fail)
+        assert s._open_regular(path) is None
     assert len(closed) == (1 if operation in ("fstat", "fdopen") else 0)
 
 
@@ -322,9 +323,10 @@ def test_req114_open_checks_descriptor_and_flags(tmp_path, monkeypatch):
         opened.append(flags)
         return real_open(path, flags)
 
-    monkeypatch.setattr(s.os, "open", tracked_open)
-    monkeypatch.setattr(s.os, "fstat", lambda _: SimpleNamespace(st_mode=stat.S_IFIFO))
-    assert s._open_regular(path) is None
+    with monkeypatch.context() as patch:  # undone before any fixture teardown reads os.fstat
+        patch.setattr(s.os, "open", tracked_open)
+        patch.setattr(s.os, "fstat", lambda _: SimpleNamespace(st_mode=stat.S_IFIFO))
+        assert s._open_regular(path) is None
     assert opened == [
         os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
     ]
