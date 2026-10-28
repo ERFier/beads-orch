@@ -704,3 +704,53 @@ def test_req292_second_interrupt_while_the_release_waits_moves_nothing(
     _assert_released(ws)
     state = json.loads((ws.sys / ".orchestra" / "state.json").read_text(encoding="utf-8"))
     assert state["pipeline"][REPO_RELEASE]["release"]["commit"] == rel["commit"]
+
+
+def test_req295_loop_beats_and_publishes(workspace, tmp_path, monkeypatch, _no_leftovers):
+    """The loop beats for the agent phase, publishes the gate phase, and removes the file."""
+    ws = workspace()
+    _settings(tmp_path, monkeypatch, 1)
+    events, go = _wrap_tool(ws, tmp_path)
+    activity = ws.sys / ".orchestra" / "activity.json"
+    seen = tmp_path / "seen.json"
+    tid = ws.bd(
+        DB,
+        "create",
+        "A",
+        "-t",
+        "task",
+        "-l",
+        "role:impl-simple",
+        "-d",
+        f'TEST: cp "{activity}" "{seen}"',
+        "-p",
+        "1",
+    )["id"]
+    code = (
+        "import beads_orch.progress as p; p.HEARTBEAT_S = 0; "
+        "from beads_orch.cli import main; main()"
+    )
+    p = subprocess.Popen(
+        [sys.executable, "-c", code, "run", "--once"],
+        cwd=ws.sys,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        env=dict(os.environ),
+    )
+    _no_leftovers.append(p)
+    out = _OutputWatcher(p)
+    _wait(lambda: f"start {tid}" in _events(events), p, "agent starts", out)
+    want = f"{tid}: work agent run (qwen) still running"
+    out.wait_for(want, timeout=WAIT_S)
+    assert activity.exists()
+    assert "agent run (qwen)" in activity.read_text(encoding="utf-8")
+    _go(go, tid)
+    _finish(p, out)
+    text = out.text()
+    assert f"{tid}: attempt gate started" in text
+    assert text.count(f"{tid}: attempt gate started") == 1
+    assert text.count(f"{tid} ({DB}): starting qwen") == 1
+    assert "attempt gate" in seen.read_text(encoding="utf-8")
+    assert not activity.exists()

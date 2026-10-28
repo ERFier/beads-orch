@@ -20,7 +20,7 @@ from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
-from . import approval, flow, journal, pool
+from . import approval, flow, journal, pool, progress
 from .beads import (
     all_issues,
     bd_close,
@@ -675,7 +675,17 @@ def _gate_once(
             if stage
             else nullcontext()
         )
-        with admitted:
+        shown = (
+            progress.phase(
+                ticket or db,
+                f"{stage} gate",
+                expect=progress.estimate("gate", db, {"stage": stage, "outcome": "passed"}),
+                announce=False,
+            )
+            if stage
+            else nullcontext()
+        )
+        with admitted, shown:
             _gate_started.value = (journal.now(), time.monotonic())
             r = sh(
                 [*C.gate_shell, script],

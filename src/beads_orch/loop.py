@@ -26,6 +26,7 @@ from . import (  # noqa: F401 - register the built-in kinds
     kinds,
     pipeline,
     pool,
+    progress,
     schedule,
     secrets,
     specs,
@@ -1112,6 +1113,7 @@ def run(once=False, max_tickets=None):
             pool.Admission(waiting_path=C.data / "pool.json", stopping=lambda: stop_requested[0])
         )
         pool.install_pool(jobs)
+        progress.install(C.data / "activity.json")
         done = 0
         job_counter = 0
         # Tickets whose last run changed nothing: skipped until idle (docs/architecture.md, loop).
@@ -1125,6 +1127,7 @@ def run(once=False, max_tickets=None):
 
         def collect(timeout: float) -> int:
             """Take over the ended jobs: log failures, note stops, restarts and ticket marks."""
+            progress.beat()
             ended = jobs.wait(timeout)
             for job in ended:
                 if isinstance(job.error, KeyboardInterrupt):
@@ -1341,7 +1344,10 @@ def run(once=False, max_tickets=None):
             jobs.stop(JOIN_S)
         finally:
             try:
-                pool.uninstall()
+                progress.uninstall()
             finally:
-                pool.uninstall_pool()
+                try:
+                    pool.uninstall()
+                finally:
+                    pool.uninstall_pool()
             release()
