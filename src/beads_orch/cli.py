@@ -8,6 +8,7 @@ import csv
 import getpass
 import io
 import json
+import math
 import os
 import re
 import signal
@@ -18,7 +19,7 @@ import sys
 import time
 import uuid
 from collections.abc import Sequence
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from importlib import resources
 from pathlib import Path, PurePosixPath
 
@@ -30,6 +31,7 @@ from . import (
     flow,
     journal,
     pipeline,
+    progress,
     secrets,
     speckit,
     specs,
@@ -792,6 +794,54 @@ def _job_lines(s) -> tuple[list[str], set[str]]:
     return out, tids
 
 
+def _activity_lines(now: datetime) -> list[str]:
+    """Format the live activity file as printable status lines."""
+    rows = progress.read_activity(C.data / "activity.json")
+    if not rows:
+        return []
+    out = ["Activity:"]
+    for row in rows:
+        try:
+            since_value = row.get("since")
+            if not isinstance(since_value, str):
+                continue
+            since = datetime.fromisoformat(since_value)
+            if since.tzinfo is None or since.utcoffset() is None:
+                continue
+            depth = row.get("depth")
+            if isinstance(depth, bool) or not isinstance(depth, int) or depth < 0:
+                continue
+            subject, what = one_line(row.get("subject")), one_line(row.get("what"))
+            local_since = since.astimezone()
+            elapsed = journal.duration_text((now.astimezone() - local_since).total_seconds())
+            line = (
+                f"{' ' * (2 + 2 * depth)}{subject}: {what} since "
+                f"{one_line(local_since.strftime('%H:%M'))} ({one_line(elapsed)})"
+            )
+            expect = row.get("expect_s")
+            if (
+                isinstance(expect, int | float)
+                and not isinstance(expect, bool)
+                and math.isfinite(expect)
+            ):
+                try:
+                    expected_end = (
+                        (since + timedelta(seconds=expect)).astimezone().strftime("%H:%M")
+                    )
+                    line += (
+                        f", usually {one_line(journal.duration_text(expect))}, "
+                        f"expected end {one_line(expected_end)}"
+                    )
+                except (OverflowError, TypeError, ValueError):
+                    line += ", no estimate"
+            else:
+                line += ", no estimate"
+            out.append(line)
+        except (OverflowError, TypeError, ValueError):
+            continue
+    return out if len(out) > 1 else []
+
+
 def cmd_status(a):
     from .loop import _orphaned_in_progress, read_ready
 
@@ -899,6 +949,9 @@ def cmd_status(a):
         print("\n".join(job_lines))
     else:
         print("Jobs: none")
+    activity_lines = _activity_lines(now)
+    if activity_lines:
+        print("\n".join(activity_lines))
     changes = _changes_lines(s, open_by_db)
     if changes:
         print("Changes:")

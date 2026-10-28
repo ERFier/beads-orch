@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import unicodedata
 from datetime import UTC, datetime, timedelta
@@ -471,6 +472,81 @@ def _pool(ws, rows):
     f = ws.sys / ".orchestra" / "pool.json"
     f.parent.mkdir(exist_ok=True)
     f.write_text(json.dumps(rows), encoding="utf-8")
+
+
+def _activity(ws, phases, *, pid=None):
+    f = ws.sys / ".orchestra" / "activity.json"
+    f.parent.mkdir(exist_ok=True)
+    f.write_text(
+        json.dumps({"v": 1, "pid": os.getpid() if pid is None else pid, "phases": phases}),
+        encoding="utf-8",
+    )
+    return f
+
+
+def test_req299_activity_block(ws):
+    since = datetime.fromisoformat("2026-10-28T09:15:00+00:00")
+    _activity(
+        ws,
+        [
+            {
+                "subject": "pipeline app",
+                "what": "release",
+                "depth": 0,
+                "since": since.isoformat(),
+                "expect_s": None,
+            },
+            {
+                "subject": "pipeline app",
+                "what": "release: release gate and changelog on chore/release-0.19.0",
+                "depth": 1,
+                "since": since.isoformat(),
+                "expect_s": 720,
+            },
+            {
+                "subject": "bad\x1b[31m\nsubject",
+                "what": "step",
+                "depth": 0,
+                "since": since.isoformat(),
+                "expect_s": "bad",
+            },
+        ],
+    )
+    out = _status(ws)
+    _assert_clean(out)
+    assert "Activity:\n  pipeline app: release since 09:15 (" in out
+    assert (
+        "    pipeline app: release: release gate and changelog on chore/release-0.19.0 "
+        "since 09:15 ("
+    ) in out
+    assert ", usually 12m00s, expected end 09:27" in out
+    assert "  bad?[31m: step since 09:15 (" in out
+
+
+@pytest.mark.parametrize("source", ["dead-pid", "missing", "empty-phases"])
+def test_req299_no_activity(ws, source):
+    baseline = _status(ws)
+    f = ws.sys / ".orchestra" / "activity.json"
+    if source == "dead-pid":
+        _activity(
+            ws,
+            [
+                {
+                    "subject": "stale",
+                    "what": "step",
+                    "depth": 0,
+                    "since": "2026-10-28T09:15:00+00:00",
+                }
+            ],
+            pid=2**62,
+        )
+    elif source == "empty-phases":
+        _activity(ws, [])
+    else:
+        f.unlink(missing_ok=True)
+    out = _status(ws)
+    assert "Activity:" not in out
+    assert out == baseline
 
 
 def test_req274_two_jobs_and_a_waiting_gate(ws):
