@@ -39,6 +39,7 @@ from .beads import (
 from .config import C, all_dbs, base_of, is_system_level, key, repo_path, role_tools, root_of
 from .flow import one_line
 from .gitops import (
+    KeepError,
     _head,
     auto_merge,
     commit_all,
@@ -1134,6 +1135,13 @@ def _process_meta(db, i, role, rc, s, kind_name):
     tool = _select_tool(s, db, tid, role, rc)
     if tool is None:
         return
+    kept = None
+    if kind_name == "replan":
+        try:
+            kept = keep_replanned(db, tid, st.get("branch"), ticket_base(db, i, s))
+        except KeepError as e:  # the branch stays: nothing is replanned over unkept work
+            st["history"].append(f"Replan not started: {e}")
+            return needs_human(db, tid, f"replan not started, the branch is kept: {e}")
     set_status(db, tid, "in_progress")
     ref = specs.spec_ref(i, db)
     view = None
@@ -1142,18 +1150,16 @@ def _process_meta(db, i, role, rc, s, kind_name):
         if ref:
             prompt += "\n" + specs.prompt_section(ref, s, db, snap)
         prompt += "\n\n" + ticket_context(db, i, st, change_tickets=(kind_name == "replan"))
-        if kind_name == "replan":
-            kept = keep_replanned(db, tid, st.get("branch"), ticket_base(db, i, s))
-            if kept:
-                prompt += (
-                    "\n\n## Earlier attempt of this ticket\n"
-                    "The branch of this ticket is deleted when this replan finishes, so a "
-                    "sub-ticket's branch does not contain its commits. They are kept at "
-                    f"`{kept}` (a git ref in the repo, not a branch). Never plan a sub-ticket "
-                    "as 'extend the existing ...' without saying so: write into its description "
-                    f"'the earlier attempt is at {kept}; take what this ticket names from it' "
-                    "and name the files or commits to take."
-                )
+        if kept:
+            prompt += (
+                "\n\n## Earlier attempt of this ticket\n"
+                "The branch of this ticket is deleted when this replan finishes, so a "
+                "sub-ticket's branch does not contain its commits. They are kept at "
+                f"`{kept}` (a git ref in the repo, not a branch). Never plan a sub-ticket "
+                "as 'extend the existing ...' without saying so: write into its description "
+                f"'the earlier attempt is at {kept}; take what this ticket names from it' "
+                "and name the files or commits to take."
+            )
         ok, res, meta = run_agent(
             db,
             tool,

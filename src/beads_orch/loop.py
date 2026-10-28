@@ -59,6 +59,7 @@ from .gitops import (
     held_change,
     hold_for_approval,
     paths_text,
+    prune_closed_replanned,
     rebound_tip,
     route_merge_failure,
     ticket_base,
@@ -421,6 +422,16 @@ def dispatchable(
                 flow.Candidate(db, i, role, rc.get("kind", ""), index, ref.key if ref else None)
             )
     return cands
+
+
+def _prune_replanned_refs() -> None:
+    """Delete the kept tips of closed ticket trees (ADR-0058); never stops the loop."""
+    for db in C.repos:
+        try:
+            for ref in prune_closed_replanned(db):
+                log(f"{ref}: ticket tree closed, kept tip removed")
+        except Exception as e:  # noqa: BLE001
+            log(f"replanned refs of {db} not pruned: {type(e).__name__}")
 
 
 def _prune_expedited(s: dict, open_by_db: dict[str, list[dict]]) -> None:
@@ -1246,6 +1257,7 @@ def run(once=False, max_tickets=None):
                 check_changes(s)
                 open_by_db: dict[str, list[dict]] = {}
                 _prune_expedited(s, open_by_db)
+                _prune_replanned_refs()
                 save_state(s)
                 if "merges" not in act.hold and not restarts:
                     queues = _merge_queues(s)
