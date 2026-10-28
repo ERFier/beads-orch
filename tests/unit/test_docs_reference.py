@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import importlib.util
+import re
 import string
 import tomllib
 from pathlib import Path
@@ -152,3 +154,93 @@ def test_write_generated_rewrites_on_change(
     assert (out_dir / "cli.md").read_text(encoding="utf-8") == contents["cli.md"]
     for name in ("configuration.md", "prompts.md"):
         assert (out_dir / name).stat().st_mtime_ns == mtimes[name]
+
+
+@pytest.mark.parametrize(
+    ("raw", "escaped"),
+    [
+        ("\\[", "\\\\\\["),
+        ("[x](y)", "\\[x\\](y)"),
+        ("a|b", "a\\|b"),
+        ("<script>", "\\<script\\>"),
+        ("`", "\\`"),
+        ("# title", "\\# title"),
+        ("text\n  ::: {note}", "text\n  \\::: {note}"),
+        ("plain text, 1 + 1 = 2.", "plain text, 1 + 1 = 2."),
+    ],
+)
+def test_req309_md_escape_cases(raw: str, escaped: str) -> None:
+    assert reference.md_escape(raw) == escaped
+
+
+def unescaped_pipes(line: str) -> int:
+    return len(re.findall(r"(?<!\\)\|", line))
+
+
+def test_req309_cli_stand_in_help_opens_no_link_or_fence() -> None:
+    stand_in = argparse.ArgumentParser()
+    stand_in.add_argument("--x", help="[click](javascript:x)\n:::{raw} html")
+    output = reference.cli_markdown(stand_in)
+    assert "[click](" not in output
+    assert "\\[click\\](javascript:x)" in output
+    assert not [line for line in output.splitlines() if line.lstrip().startswith(":::")]
+
+
+def test_req310_config_stand_in_comment_keeps_three_columns() -> None:
+    output = reference.config_markdown({"e": "[s]\na = 1 # x | y <b>bold</b>\nb = 2\n"})
+    rows = [
+        line for line in output.splitlines() if line.startswith("| a ") or line.startswith("| b ")
+    ]
+    assert len(rows) == 2
+    assert all(unescaped_pipes(row) == 5 for row in rows)
+    assert "<b>" not in output and "\\<b\\>" in output
+
+
+def test_req311_prompt_stand_in_first_line_stays_text() -> None:
+    output = reference.prompts_markdown({"x.md": "Role $TICKET `x`\nbody"})
+    assert "| x.md | Role $TICKET \\`x\\` |" in output
+
+
+def test_req311_generator_reach_is_read_only() -> None:
+    tree = ast.parse((ROOT / "docs/_ext/orch_reference.py").read_text(encoding="utf-8"))
+    banned_modules = {"subprocess", "socket", "urllib", "http", "requests", "ftplib", "smtplib"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            func = node.func
+            name = func.id if isinstance(func, ast.Name) else getattr(func, "attr", "")
+            assert name != "main" and not name.startswith("cmd_"), name
+            if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
+                assert func.value.id not in banned_modules
+                assert not (func.value.id == "os" and func.attr == "system")
+        if isinstance(node, ast.Import | ast.ImportFrom):
+            names = [a.name for a in node.names]
+            if isinstance(node, ast.ImportFrom):
+                names.append(node.module or "")
+            assert not {n.split(".")[0] for n in names} & (banned_modules | {"os"})
+    for node in tree.body:
+        if isinstance(node, ast.Import | ast.ImportFrom):
+            names = [a.name for a in node.names] + [getattr(node, "module", None) or ""]
+            assert not any(n.split(".")[0] == "sphinx" for n in names)
+
+
+def test_req311_write_generated_stays_in_out_dir(tmp_path: Path) -> None:
+    parent = tmp_path / "parent"
+    parent.mkdir()
+    out_dir = parent / "out"
+    before = sorted(parent.rglob("*"))
+    assert before == []
+    reference.write_generated(out_dir)
+    assert sorted(p.relative_to(parent).as_posix() for p in parent.rglob("*")) == [
+        "out",
+        "out/cli.md",
+        "out/configuration.md",
+        "out/prompts.md",
+    ]
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["parent"]
+
+
+def test_req309_setup_connects_only_builder_inited() -> None:
+    calls: list[str] = []
+    app = SimpleNamespace(connect=lambda event, fn: calls.append(event))
+    assert reference.setup(app) == {"parallel_read_safe": True}
+    assert calls == ["builder-inited"]
