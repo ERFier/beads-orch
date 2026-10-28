@@ -357,28 +357,100 @@ SHA_USES = re.compile(r"^\s*(?:-\s*)?uses:\s*\S+@[0-9a-f]{40}\s+#\s*v\d", re.M)
 BUILD_CMD = "python -m sphinx -W --keep-going -b html -c docs ."
 
 
+DEPLOY_IF = (
+    "vars.DOCS_PAGES == 'true' && (github.event_name == 'push' "
+    "&& github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')"
+)
+WRITE_SCOPE = re.compile(r"^\s*(?:pages|id-token):\s*write\b", re.M)
+UNPINNED = "a uses: is not pinned to a 40-hex SHA"
+TARGET = "the trigger is pull_request_target"
+WORKFLOW_PERMS = "the workflow-level permissions is not only contents: read"
+BUILD_WRITE = "pages: write or id-token: write outside the deploy job"
+DEPLOY_COND = "the deploy if: is not push to main or workflow_dispatch"
+SECRETS = "the workflow uses a secrets. expression"
+PERSIST = "actions/checkout does not set persist-credentials: false"
+
+
+def workflow_problems(text: str) -> list[str]:
+    """Return the permission and pin problems of a docs workflow, read as text."""
+    problems: list[str] = []
+    for line in re.findall(r"^\s*(?:-\s*)?uses:.*$", text, re.M):
+        if not re.search(r"@[0-9a-f]{40}(\s|$)", line):
+            problems.append(UNPINNED)
+    if re.search(r"^\s+pull_request_target\s*:", text, re.M):
+        problems.append(TARGET)
+    top = re.search(r"^permissions:\n((?:[ ]+.*\n)*)", text, re.M)
+    if top is None or top.group(1).split() != ["contents:", "read"]:
+        problems.append(WORKFLOW_PERMS)
+    head, _, deploy = text.partition("\n  deploy:\n")
+    build = head.partition("\njobs:")[2]
+    if WRITE_SCOPE.search(build):
+        problems.append(BUILD_WRITE)
+    cond = re.search(r"^    if: (.*)$", deploy, re.M)
+    if cond is None or cond.group(1) != DEPLOY_IF:
+        problems.append(DEPLOY_COND)
+    if re.search(r"\$\{\{[^}]*\bsecrets\.", text):
+        problems.append(SECRETS)
+    for step in text.split("\n      - "):
+        if "actions/checkout@" in step and "persist-credentials: false" not in step:
+            problems.append(PERSIST)
+    return problems
+
+
+def workflow_text() -> str:
+    return (ROOT / ".github" / "workflows" / "docs.yml").read_text(encoding="utf-8")
+
+
 def test_req304_workflow() -> None:
-    text = (ROOT / ".github" / "workflows" / "docs.yml").read_text(encoding="utf-8")
+    text = workflow_text()
+    assert workflow_problems(text) == []
     assert re.search(r"^on:\n  pull_request:\n    branches: \[develop, main\]", text, re.M)
     assert re.search(r"^  push:\n    branches: \[develop, main\]", text, re.M)
     assert re.search(r"^  workflow_dispatch:", text, re.M)
-    assert "pull_request_target" not in text
-    assert "secrets." not in text
-    uses = re.findall(r"^\s*(?:-\s*)?uses:.*$", text, re.M)
-    assert len(uses) == 5
-    assert len(SHA_USES.findall(text)) == len(uses)
-    assert "persist-credentials: false" in text
-    head, _, deploy = text.partition("\n  deploy:\n")
-    assert re.search(r"^permissions:\n  contents: read\n", head, re.M)
-    assert "pages: write" not in head and "id-token: write" not in head
+    assert len(re.findall(r"^\s*(?:-\s*)?uses:.*$", text, re.M)) == 5
+    assert SHA_USES.findall(text)
+    _, _, deploy = text.partition("\n  deploy:\n")
     assert "pages: write" in deploy and "id-token: write" in deploy
-    cond = re.search(r"^    if: (.*)$", deploy, re.M)
-    assert cond is not None
-    assert cond.group(1) == (
-        "vars.DOCS_PAGES == 'true' && (github.event_name == 'push' "
-        "&& github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')"
-    )
     assert "needs: build" in deploy
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "problem"),
+    [
+        (
+            "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1",
+            "actions/checkout@v4",
+            UNPINNED,
+        ),
+        ("  workflow_dispatch:\n", "  pull_request_target:\n  workflow_dispatch:\n", TARGET),
+        (
+            "permissions:\n  contents: read\njobs:",
+            "permissions:\n  contents: write\njobs:",
+            WORKFLOW_PERMS,
+        ),
+        (
+            "permissions:\n  contents: read\njobs:",
+            "permissions:\n  contents: read\n  pages: write\njobs:",
+            WORKFLOW_PERMS,
+        ),
+        (
+            "  build:\n    runs-on: ubuntu-latest\n",
+            "  build:\n    runs-on: ubuntu-latest\n    permissions:\n      pages: write\n",
+            BUILD_WRITE,
+        ),
+        (
+            "github.ref == 'refs/heads/main' ||",
+            "(github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop') ||",
+            DEPLOY_COND,
+        ),
+        ("${{ steps.deployment.outputs.page_url }}", "${{ secrets.X }}", SECRETS),
+        ("        with:\n          persist-credentials: false\n", "", PERSIST),
+    ],
+)
+def test_req304_workflow_stand_ins(old: str, new: str, problem: str) -> None:
+    text = workflow_text()
+    assert text.count(old) == 1
+    assert workflow_problems(text.replace(old, new)) == [problem]
 
 
 def test_req303_same_command() -> None:
