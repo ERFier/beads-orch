@@ -18,7 +18,7 @@ from string import Template
 
 import beads_orch
 
-from . import approval, hooks, journal, pool, strategies
+from . import approval, hooks, journal, pool, progress, strategies
 from .beads import (
     HOLD_LABELS,
     bd,
@@ -468,18 +468,24 @@ def _run_once(db, tid, tool, cwd, cmd, senv, snapshot, keep_role_labels, suffix,
         ):
             # the wait for admission is not run time (it would lower the core estimate)
             t0, start, m0 = time.time(), journal.now(), time.monotonic()
-            r = sh(
-                cmd,
-                cwd=cwd,
-                check=False,
-                timeout=C.general.get("timeout_s", 3600),
-                extra_env=env,
-                group=True,
-                scrub=C.data / "bin",
-                run_id=run_id,
-                label=tid,
-                nice=schedule.current().nice,
-            )
+            with progress.phase(
+                tid,
+                f"{kind} agent run ({tool})",
+                expect=progress.estimate("agent", db, {"kind": kind, "tool": tool}),
+                announce=False,
+            ):
+                r = sh(
+                    cmd,
+                    cwd=cwd,
+                    check=False,
+                    timeout=C.general.get("timeout_s", 3600),
+                    extra_env=env,
+                    group=True,
+                    scrub=C.data / "bin",
+                    run_id=run_id,
+                    label=tid,
+                    nice=schedule.current().nice,
+                )
         logf.write_text(r.stdout + "\n--- stderr ---\n" + r.stderr, encoding="utf-8")
         ok = r.returncode == 0
         returncode = r.returncode
