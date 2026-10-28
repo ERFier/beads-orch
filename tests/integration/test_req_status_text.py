@@ -486,6 +486,8 @@ def _activity(ws, phases, *, pid=None):
 
 def test_req299_activity_block(ws):
     since = datetime.fromisoformat("2026-10-28T09:15:00+00:00")
+    hhmm = since.astimezone().strftime("%H:%M")
+    expected_end = (since + timedelta(seconds=720)).astimezone().strftime("%H:%M")
     _activity(
         ws,
         [
@@ -514,13 +516,13 @@ def test_req299_activity_block(ws):
     )
     out = _status(ws)
     _assert_clean(out)
-    assert "Activity:\n  pipeline app: release since 09:15 (" in out
+    assert f"Activity:\n  pipeline app: release since {hhmm} (" in out
     assert (
         "    pipeline app: release: release gate and changelog on chore/release-0.19.0 "
-        "since 09:15 ("
+        f"since {hhmm} ("
     ) in out
-    assert ", usually 12m00s, expected end 09:27" in out
-    assert "  bad?[31m: step since 09:15 (" in out
+    assert f", usually 12m00s, expected end {expected_end}" in out
+    assert f"  bad?[31m: step since {hhmm} (" in out
 
 
 @pytest.mark.parametrize("source", ["dead-pid", "missing", "empty-phases"])
