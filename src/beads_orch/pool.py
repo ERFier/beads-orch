@@ -270,14 +270,8 @@ class Estimates:
         self._loaded = False
         self._lines: list[dict] = []
 
-    def estimate(
-        self,
-        work: str,
-        repo: str,
-        tool: str,
-        profile: tuple[int | None, int] | None = None,
-    ) -> tuple[float | None, float | None]:
-        """Read changed history through the journal reader and estimate one key."""
+    def lines(self) -> list[dict]:
+        """Read history again only when its size or nanosecond mtime changed."""
         try:
             stat = self.path.stat()
             stamp = (stat.st_size, stat.st_mtime_ns)
@@ -290,7 +284,17 @@ class Estimates:
                 self._lines = []
             self._stamp = stamp
             self._loaded = True
-        return estimate(self._lines, work, repo, tool, profile)
+        return self._lines
+
+    def estimate(
+        self,
+        work: str,
+        repo: str,
+        tool: str,
+        profile: tuple[int | None, int] | None = None,
+    ) -> tuple[float | None, float | None]:
+        """Read changed history through the journal reader and estimate one key."""
+        return estimate(self.lines(), work, repo, tool, profile)
 
 
 @dataclass(frozen=True)
