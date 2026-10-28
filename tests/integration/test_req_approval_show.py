@@ -14,6 +14,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import pytest
 
 from beads_orch import gitops
+from beads_orch import notify as notify_module
 from beads_orch.config import C
 
 REPO = "csaf-toolkit"
@@ -84,6 +85,7 @@ class _Ntfy:
 
 @pytest.fixture
 def notify_env(workspace, monkeypatch):
+    monkeypatch.setattr(notify_module, "HOOKS", {})
     ws = workspace()
     monkeypatch.chdir(ws.sys)
     C.__init__()
