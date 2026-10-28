@@ -27,6 +27,18 @@ def load_conf() -> dict[str, Any]:
     return runpy.run_path(str(ROOT / "docs" / "conf.py"))
 
 
+def snapshot_repo() -> dict[str, bytes | None]:
+    """Every repository path with its content (None for a directory), caches left out."""
+    skip = {".git", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".venv"}
+    snap: dict[str, bytes | None] = {}
+    for path in ROOT.rglob("*"):
+        if skip & set(path.relative_to(ROOT).parts):
+            continue
+        rel = path.relative_to(ROOT).as_posix()
+        snap[rel] = path.read_bytes() if path.is_file() else None
+    return snap
+
+
 def glob_to_regex(pattern: str) -> re.Pattern[str]:
     """Translate a Sphinx-style pattern: ``**`` crosses directories, ``*`` does not."""
     out = ""
@@ -102,7 +114,11 @@ def undeclared_upper_bounds(table: dict[str, list[str]]) -> list[str]:
 
 
 def test_req302_sources(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    before = snapshot_repo()
+    monkeypatch.chdir(tmp_path)
     conf = load_conf()
+    assert snapshot_repo() == before
+    assert list(tmp_path.iterdir()) == []
     assert conf["root_doc"] == "docs/index"
     assert conf["include_patterns"] == [
         "README.md",
@@ -120,12 +136,6 @@ def test_req302_sources(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None
         "openspec/changes/x/spec.md",
     ):
         assert not matches(rel, inc) or matches(rel, exc), rel
-    monkeypatch.chdir(tmp_path)
-    before = sorted(p.relative_to(ROOT) for p in ROOT.rglob("*") if ".git" not in p.parts)
-    load_conf()
-    after = sorted(p.relative_to(ROOT) for p in ROOT.rglob("*") if ".git" not in p.parts)
-    assert before == after
-    assert list(tmp_path.iterdir()) == []
 
 
 def test_req303_strict_offline() -> None:
