@@ -375,8 +375,8 @@ def test_req304_workflow() -> None:
     cond = re.search(r"^    if: (.*)$", deploy, re.M)
     assert cond is not None
     assert cond.group(1) == (
-        "(github.event_name == 'push' && github.ref == 'refs/heads/main') "
-        "|| github.event_name == 'workflow_dispatch'"
+        "vars.DOCS_PAGES == 'true' && (github.event_name == 'push' "
+        "&& github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')"
     )
     assert "needs: build" in deploy
 

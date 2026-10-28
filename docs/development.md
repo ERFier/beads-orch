@@ -100,6 +100,6 @@ Strict means `-W`: every warning is an error, so a broken link, a missing page o
 
 The CLI, configuration and prompt references are generated at build time from the code (the argument parser, the `orch.toml` keys and the bundled prompts), so they cannot drift from it. The label check compares the label reference with the labels the code uses and warns when they differ.
 
-`.github/workflows/docs.yml` builds the site for every pull request and for pushes to `develop` and `main`, and deploys it to GitHub Pages only for a push to `main` or a manual run. `.readthedocs.yaml` builds the same site on ReadTheDocs without a `sphinx:` key.
+Until GitHub Pages is enabled, read the site locally with the build command above. `.github/workflows/docs.yml` builds the site for every pull request and for pushes to `develop` and `main`; it deploys to GitHub Pages only when the repository variable `DOCS_PAGES` is `true` and the event is a push to `main` or a manual run. `.readthedocs.yaml` builds the same site on ReadTheDocs without a `sphinx:` key.
 
-When enabling GitHub Pages, a human limits the deployment branches of the `github-pages` environment to `main`. The ReadTheDocs project gets no secret environment variable.
+To publish, enable Pages with **GitHub Actions** as the source, limit the `github-pages` environment to `main`, and set the repository variable `DOCS_PAGES` to `true`. The ReadTheDocs project gets no secret environment variable.

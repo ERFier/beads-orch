@@ -27,15 +27,19 @@ The build command SHALL be `python -m sphinx -W --keep-going -b html -c docs . <
 - **THEN** the build passes
 
 ### Requirement: GitHub Pages and ReadTheDocs use the same build
-`.github/workflows/docs.yml` SHALL run the build command on pull requests and pushes to `develop` and `main`, and deploy to GitHub Pages only for a push to `main` or a manual run. Every action SHALL be pinned to a 40-hex commit SHA, and only the deploy job SHALL have `pages: write`. `.readthedocs.yaml` SHALL run the same command through `build.commands`. orch SHALL never push or publish.
+`.github/workflows/docs.yml` SHALL run the build command on pull requests and pushes to `develop` and `main`, and deploy to GitHub Pages only when the repository variable `DOCS_PAGES` is `true` and the event is a push to `main` or a manual run. Every action SHALL be pinned to a 40-hex commit SHA, and only the deploy job SHALL have `pages: write`. `.readthedocs.yaml` SHALL run the same command through `build.commands`. orch SHALL never push or publish.
 
 #### Scenario: Pull request
 - **WHEN** a pull request targets `develop`
 - **THEN** the workflow builds the site strictly and does not deploy
 
-#### Scenario: Release on main
-- **WHEN** a human pushes `main`
+#### Scenario: Pages deployment enabled
+- **WHEN** `DOCS_PAGES` is `true` and a human pushes `main` or manually runs the workflow
 - **THEN** the workflow builds the site and deploys it to GitHub Pages
+
+#### Scenario: Pages deployment disabled
+- **WHEN** `DOCS_PAGES` is not `true`
+- **THEN** the workflow still builds the site and skips deployment
 
 #### Scenario: ReadTheDocs
 - **WHEN** ReadTheDocs builds the project
