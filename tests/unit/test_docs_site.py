@@ -255,6 +255,27 @@ def test_req306_navigation() -> None:
     assert [t["caption"] for t in trees] == CAPTIONS
     assert uncovered(included_files(conf), trees) == []
     assert uncovered(["docs/new.md"], trees) == ["docs/new.md"]
+    workflows = next(t["entries"] for t in trees if t["caption"] == "Workflows")
+    assert workflows == [
+        "docs/guide/ticket-life",
+        "docs/guide/questions",
+        "docs/guide/approvals",
+        "docs/guide/changes",
+        "docs/specs",
+        "docs/guide/candidates",
+        "docs/guide/operations",
+    ]
+    getting_started = next(t["entries"] for t in trees if t["caption"] == "Getting started")
+    assert getting_started == ["README", "docs/guide/getting-started"]
+    assert [m for page in link_checked_pages() for m in missing_links(page)] == []
+
+
+def test_req306_approvals_page_links() -> None:
+    targets = [target for _, target in relative_links(ROOT / "docs" / "guide" / "approvals.md")]
+    assert "../extending.md" in targets
+    assert "../adr/0024-approval-policy-and-risk-score.md" in targets
+    text = (ROOT / "docs" / "guide" / "approvals.md").read_text()
+    assert "../extending.md#merge-approval-" in text
 
 
 @pytest.mark.parametrize(
