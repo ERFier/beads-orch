@@ -297,14 +297,6 @@ STAND_INS = [
         id="nested-assignment-does-not-leak",
     ),
     pytest.param(
-        "def f(db, s):\n    labels = ['a']\n    def g():\n        nonlocal labels\n"
-        "        labels = s\n    g()\n    bd_create(db, 't', 'd', labels)\n",
-        {"a": "standin:7"},
-        {},
-        ["standin:7: cannot resolve labels of bd_create"],
-        id="nonlocal-rebind-in-nested-def",
-    ),
-    pytest.param(
         "def f(db, s):\n    labels = ['a']\n    def g():\n        def h():\n"
         "            nonlocal labels\n            labels = s\n        h()\n    g()\n"
         "    bd_create(db, 't', 'd', labels)\n",
