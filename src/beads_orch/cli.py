@@ -30,6 +30,7 @@ from . import (
     doctor,
     flow,
     journal,
+    kinds,
     pipeline,
     progress,
     secrets,
@@ -97,6 +98,7 @@ from .state import (
     questions_since_replan,
     record_answer,
     reusable_answer,
+    runs,
     save_state,
 )
 from .util import git
@@ -1050,6 +1052,208 @@ def _journal_table(rows: Sequence[tuple[str, ...]]) -> list[str]:
     return [
         "  ".join(c.ljust(w[i]) if i < 4 else c for i, c in enumerate(r)).rstrip() for r in allrows
     ]
+
+
+QUEUE_REASONS = {
+    "label": "held by label",
+    "not-open": "not open",
+    "provider-paused": "provider paused",
+    "sub-tickets": "open sub-tickets",
+    "change-held": "change held",
+}
+
+
+def _queue_detail(reason: str, detail: str) -> str:
+    """One detail text; lists are cleaned id by id so a long list is not cut (RV8)."""
+    if reason in ("sub-tickets", "label", "blocked"):
+        return ", ".join(one_line(x, 200) for x in detail.split(", "))
+    return one_line(detail, 400)
+
+
+def _queue_waiting(db, rows, ready_ids, ordered, skipped, s, questions, wip_text):
+    """`(id, role, reason, detail)` per open ticket of a role of this level not in the order."""
+    from .beads import open_blockers
+    from .config import level_of
+
+    why = {tid: (r, d) for tid, r, d in skipped}
+    job_of = {e["tid"]: job for job, e in runs(s).items() if e.get("db") == db and e.get("tid")}
+    out = []
+    for i in rows:
+        role = role_of(i)
+        rc = C.roles.get(role) if role else None
+        tid = i.get("id")
+        if rc is None or rc.get("level", "repo") != level_of(db) or tid in ordered:
+            continue
+        if tid in why:
+            reason, detail = why[tid]
+        elif tid in ready_ids:
+            reason, detail = "wip", wip_text
+        elif i.get("status") == "in_progress":
+            reason, detail = "in-progress", job_of.get(tid, "")
+        elif asked := [
+            q
+            for q in questions
+            if q.get("db") == db and q.get("blocks") == tid and not q.get("answer")
+        ]:
+            reason, detail = "question", f"{asked[0].get('id')} ({asked[0].get('answerer')})"
+        elif blockers := open_blockers(db, i if "dependencies" in i else issue(db, tid)):
+            reason, detail = "blocked", ", ".join(blockers)
+        else:
+            reason, detail = "not-ready", ""
+        out.append((tid, role, reason, detail))
+    return out
+
+
+def _queue_reason_text(reason: str, detail: str) -> str:
+    text = _queue_detail(reason, detail)
+    if reason == "wip":
+        return f"{text} in review or merge"
+    if reason == "in-progress":
+        return "in progress" + (f" (job {text})" if text else "")
+    if reason == "question":
+        return f"waiting for an answer {text}"
+    if reason == "blocked":
+        return f"blocked by {text}"
+    if reason == "not-ready":
+        return "not ready in Beads"
+    return f"{QUEUE_REASONS[reason]}: {text}" if text else QUEUE_REASONS[reason]
+
+
+def cmd_queue(a):
+    """Print the dispatch order and, with --all, why other tickets wait; writes nothing."""
+    from . import schedule  # lazy: agentcli imports cli and must not load schedule (REQ-255)
+    from .beads import ready
+    from .loop import AGENTLESS_KINDS, _until_text, dispatch_order, read_ready
+
+    if a.repo is not None and a.repo not in C.repos:
+        print(
+            f"queue: unknown repo {one_line(a.repo, 64)!r}; repos: "
+            + ", ".join(one_line(d, 64) for d in all_dbs()),
+            file=sys.stderr,
+        )
+        return 2
+    s = load_state()
+    now = datetime.now(UTC)
+    ready_by_db = {a.repo: ready(a.repo)} if a.repo else read_ready()
+    dp = dispatch_pause(s, now)
+    dp = dp if dp is not None and dp["active"] else None
+    held_by_schedule = False
+    try:
+        st = schedule.load(schedule.settings_path())
+        held_by_schedule = st is not None and "tickets" in schedule.active(st, schedule.now()).hold
+    except schedule.ScheduleError:
+        pass
+    active = {p: e for p, e in pause_entries(s, now).items() if e["active"]}
+    paused_until = {p: _until_text(e["until"]) for p, e in active.items()}
+    open_by_db: dict[str, list[dict]] = {}
+    skipped: list[tuple[str, str, str]] = []
+    order: dict[str, list] = {db: [] for db in ready_by_db}
+    for db, c in dispatch_order(
+        frozenset(active),
+        paused_until,
+        s,
+        ready_by_db,
+        open_by_db=open_by_db,
+        quiet=True,
+        skipped=skipped,
+    ):
+        order[db].append(c)
+    marks: list[dict] = s["expedited"] if isinstance(s.get("expedited"), list) else []
+    questions = q_all() if a.all else []
+    out_repos = []
+    for db, cands in order.items():
+        if db not in open_by_db:
+            open_by_db[db] = open_issues(db)
+        nexts = []
+        for c in cands:
+            rc = C.roles[c.role]
+            tid = c.issue["id"]
+            if rc.get("kind") in AGENTLESS_KINDS:
+                tool = "-"
+            else:
+                impl = s["reviews"].get(key(db, tid)) if rc.get("kind") == "review" else None
+                avoid = kinds.review_avoid_family(s, db, rc, impl) if impl else None
+                tool = kinds.pick_tool(s, db, tid, rc, avoid_family=avoid) or "no tool"
+            rank = flow.expedite_rank(c, marks, s)
+            nexts.append(
+                {
+                    "id": tid,
+                    "role": c.role,
+                    "tool": tool,
+                    "stage": flow.STAGES[flow.stage(c, s, open_by_db[db]) - 1],
+                    "expedited": marks[rank]["id"] if rank < len(marks) else None,
+                    "position": c.index + 1,
+                }
+            )
+        waiting = []
+        if a.all:
+            for d in all_dbs():
+                if d not in open_by_db:
+                    open_by_db[d] = open_issues(d)
+            held = len(flow.waiting(open_by_db, has_label))
+            waiting = _queue_waiting(
+                db,
+                open_by_db[db],
+                {r.get("id") for r in ready_by_db[db]},
+                {c.issue["id"] for c in cands},
+                [e for e in skipped if any(r.get("id") == e[0] for r in ready_by_db[db])],
+                s,
+                questions,
+                f"{held}/{C.general.get('wip_limit', 2)}",
+            )
+        out_repos.append((db, nexts, waiting))
+    if a.json:
+        doc = {
+            "v": 1,
+            "held": (
+                {
+                    "by": dp["by"],
+                    "until": dp["until"].isoformat() if dp["until"] else None,
+                    "reason": dp["reason"],
+                }
+                if dp
+                else {"schedule": "tickets"}
+                if held_by_schedule
+                else None
+            ),
+            "repos": [
+                {
+                    "repo": db,
+                    "next": [{**n, "expedited": n["expedited"] is not None} for n in nexts],
+                    "waiting": [
+                        {"id": t, "role": r, "reason": why, "detail": d} for t, r, why, d in waiting
+                    ],
+                }
+                for db, nexts, waiting in out_repos
+            ],
+        }
+        print(json.dumps(doc))
+        return 0
+    if dp:
+        print(
+            f"dispatch paused by {one_line(dp['by'], 64)} until {_until_text(dp['until'])}: "
+            "nothing starts"
+        )
+    if held_by_schedule:
+        print("tickets held by schedule: nothing starts")
+    for db, nexts, waiting in out_repos:
+        print(f"== {one_line(db, 64)}")
+        for n, x in enumerate(nexts, 1):
+            reasons = []
+            if x["expedited"] is not None:
+                reasons.append(f"expedited {one_line(x['expedited'], 80)}")
+            reasons += [f"stage {x['stage']}", f"bd ready #{x['position']}"]
+            print(
+                f"{n}. {one_line(x['id'], 80)} {one_line(x['role'], 64)} "
+                f"{one_line(x['tool'], 64)}: {', '.join(reasons)}"
+            )
+        if not nexts:
+            print("nothing to start")
+        if a.all:
+            print("Waiting:")
+            for t, r, why, d in waiting:
+                print(f"  {one_line(t, 80)} {one_line(r, 64)}: {_queue_reason_text(why, d)}")
+    return 0
 
 
 def cmd_logs(a):
@@ -2217,6 +2421,13 @@ def build_parser():
     sub.add_parser(
         "status", help="show the dispatcher's state, tickets in review and running steps"
     ).set_defaults(f=cmd_status)
+    x = sub.add_parser(
+        "queue", help="show which tickets orch run starts next and, with --all, why others wait"
+    )
+    x.add_argument("--repo", metavar="DB", help="only this repo")
+    x.add_argument("--all", action="store_true", help="also list the tickets that wait, with why")
+    x.add_argument("--json", action="store_true", help="print one JSON document")
+    x.set_defaults(f=cmd_queue)
     x = sub.add_parser("logs", help="list a ticket's journaled runs or print one run's log")
     x.add_argument("ticket", help="ticket id")
     x.add_argument("--repo", help="repo of the ticket")
@@ -2355,6 +2566,7 @@ COMPLETE_KINDS = {
     ("pause", "provider"): "providers",
     ("unpause", "provider"): "paused",
     ("prompts", "--copy"): "prompts",
+    ("queue", "--repo"): "repos",
     ("plan", "--change"): "changes",
     ("expedite", "--change"): "changes",
     ("unexpedite", "--change"): "changes",
@@ -2666,6 +2878,8 @@ def _complete_values(kind: str) -> list[str]:
             for k, e in pause_entries(load_state(), now).items()
             if e["until"] is None or e["until"] > now
         ]
+    elif kind == "repos":
+        out = sorted(all_dbs())
     elif kind == "changes":
         names: set[str] = set()
         for db in all_dbs():

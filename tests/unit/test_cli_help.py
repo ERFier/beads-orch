@@ -134,3 +134,10 @@ def test_pipeline_command_and_actions_have_help():
         assert not blank(row)
         assert [a.dest for a in child._actions if blank(a.help) and a.dest != "help"] == []
         assert "--repo" in [o for a in child._actions for o in a.option_strings]
+
+
+def test_queue_command_and_options_have_help():
+    queue = subparsers_action(build_parser()).choices["queue"]
+    options = {o for a in queue._actions for o in a.option_strings}
+    assert {"--repo", "--all", "--json"} <= options
+    assert missing_help(build_parser()) == []
