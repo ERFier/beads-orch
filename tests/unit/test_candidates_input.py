@@ -356,6 +356,7 @@ def test_req137_a_fixed_data_and_keys(world, monkeypatch):
             "batches": [{"name": "doctor", "candidates": ["x-3"], "size": "S"}],
         },
     }
+    w.rows = [row(3), row(8)]
     doc = build(w, s).doc
     assert list(doc) == KEYS and doc["v"] == 1 and doc["now"] == "2026-10-19T09:00:00Z"
     assert doc["autonomy"] == 0
@@ -369,6 +370,23 @@ def test_req137_a_fixed_data_and_keys(world, monkeypatch):
         "batches": [{"name": "doctor", "candidates": ["x-3"], "size": "S"}],
     }
     assert build(w).doc["previous"] is None
+
+
+def test_req293_ranking_input_leaves_out_spent_pins(world, monkeypatch):
+    w, _ = world
+    calls = []
+    real = candidates.all_issues
+    monkeypatch.setattr(candidates, "all_issues", lambda db: calls.append(db) or real(db))
+    w.rows = [row(3, status="closed"), row(7)]
+    base = build(w)
+    base_calls = len(calls)
+    s = {"candidates": {"v": 1, "pins": ["x-3", "x-7"]}}
+    inp = build(w, s)
+    assert inp.doc["pinned"] == [{"id": "x-7", "batch": None}]
+    assert inp.spent == (("x-3", "closed"),)
+    assert len(calls) == 2 * base_calls and base.spent == ()
+    w.rows = [row(3, labels=("openspec-candidate", "role:worker")), row(7)]
+    assert build(w, s).spent == (("x-3", "not a candidate"),)
 
 
 def test_req144_e_autonomy_read_from_config(world, monkeypatch):

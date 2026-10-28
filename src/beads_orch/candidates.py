@@ -6,7 +6,7 @@ import copy
 import json
 import re
 import subprocess
-from collections.abc import Collection
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import PurePosixPath
@@ -73,6 +73,7 @@ def iso(now: datetime) -> str:
 @dataclass(frozen=True)
 class RankInput:
     doc: dict  # the input document handed to the ranking agent
+    spent: tuple[tuple[str, str], ...] = ()  # (id, reason) of pins used up, in pin order
 
 
 @dataclass(frozen=True)
@@ -210,6 +211,38 @@ def _pins(raw: dict, dropped: list[str] | None = None) -> list[str]:
         elif dropped is not None:
             dropped.append(name)
     return list(dict.fromkeys(out))
+
+
+def pin_spent(cid: str, issues: Iterable[object]) -> str | None:
+    """Why the pin of `cid` is used up, or None while it still holds (ADR-0056 Decision 2)."""
+    mine = [i for i in issues if isinstance(i, dict) and i.get("id") == cid]
+    open_ = [i for i in mine if i.get("status") != "closed"]
+    for i in open_:
+        lbls = labels(i)
+        if (
+            isinstance(lbls, list)
+            and LABEL in lbls
+            and not any(isinstance(x, str) and x.startswith("role:") for x in lbls)
+        ):
+            return None
+    if open_:
+        return "not a candidate"
+    return "closed" if mine else "not found"
+
+
+def drop_pins(s: dict, spent: Iterable[tuple[str, str]]) -> list[str]:
+    """Remove used-up pins from the state; one log line per pin that was dropped."""
+    raw = s.get("candidates")
+    if not isinstance(raw, dict) or ("v" in raw and (type(raw["v"]) is not int or raw["v"] != 1)):
+        return []
+    pins = _pins(raw)
+    reasons = {cid: why for cid, why in spent if cid in pins}
+    if not reasons:
+        return []
+    raw["v"] = 1
+    raw["pins"] = [c for c in pins if c not in reasons]
+    raw["pinned"] = []
+    return [f"candidates: pin of {c} used up ({reasons[c]})" for c in pins if c in reasons]
 
 
 def entry(s: object) -> dict:
@@ -867,6 +900,14 @@ def build_input(s: dict, now: datetime) -> RankInput:
     in_batch = {cid: b["name"] for b in reversed(e["batches"]) for cid in b["candidates"]}
     cfg = getattr(C, "candidates", {})
     autonomy = cfg.get("autonomy", 0) if isinstance(cfg, dict) else 0
+    spent: list[tuple[str, str]] = []
+    live: list[str] = []
+    for cid in e["pinned"]:
+        why = pin_spent(cid, [r for _, r in rows if r.get("id") == cid])
+        if why is None:
+            live.append(cid)
+        else:
+            spent.append((cid, why))
     doc = {
         "v": 1,
         "now": iso(now),
@@ -875,11 +916,11 @@ def build_input(s: dict, now: datetime) -> RankInput:
         "omitted": omitted,
         "closed_recently": _closed(rows, now),
         "expedited": _expedited(s),
-        "pinned": [{"id": cid, "batch": in_batch.get(cid)} for cid in e["pinned"]],
+        "pinned": [{"id": cid, "batch": in_batch.get(cid)} for cid in live],
         "previous": _previous_doc(e),
         "changes": _changes(s, seed),
     }
-    inp = RankInput(doc)
+    inp = RankInput(doc, spent=tuple(spent))
     while candidates and len(input_text(inp)) > INPUT_MAX:
         last = candidates.pop()
         if len(omitted) < OMITTED_MAX:
