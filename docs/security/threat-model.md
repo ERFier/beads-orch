@@ -4753,6 +4753,16 @@ An id with class `security` has its row below; every other id resolves through t
 | REQ-299 | spec | status-report: The current activity is shown |
 | REQ-300 | spec | dispatch-queue: orch queue shows the dispatch order |
 | REQ-301 | spec | dispatch-queue: orch queue shows why tickets wait |
+| REQ-302 | spec | docs-site: The site builds from the existing Markdown |
+| REQ-303 | spec | docs-site: The build is strict and offline |
+| REQ-304 | spec | docs-site: GitHub Pages and ReadTheDocs use the same build |
+| REQ-305 | spec | docs-site: Docs tools are a pinned extra |
+| REQ-306 | spec | docs-site: The site has the agreed sections |
+| REQ-307 | spec | docs-site: The label reference describes every label |
+| REQ-308 | spec | docs-site: The label reference is checked against the code |
+| REQ-309 | spec | docs-site: The CLI reference is generated |
+| REQ-310 | spec | docs-site: The configuration reference is generated |
+| REQ-311 | spec | docs-site: The prompt and role reference is generated |
 
 System derivation: these refine the system requirement that **test tooling must not expand the dispatcher's trust surface** and that the **integrity of the reviewed-content boundary is verifiable** (system DFD, test trust boundary; confirm the exact `SREQ-*` against the system security model). They also follow the non-negotiables in AGENTS.md ("Tests are offline"; committed fakes are "trusted only as far as review goes").
 
