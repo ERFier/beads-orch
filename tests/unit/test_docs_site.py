@@ -351,3 +351,39 @@ def test_req306_link_check_reports_missing(tmp_path: Path, body: str, reported: 
     page = tmp_path / "page.md"
     page.write_text(body)
     assert missing_links(page) == reported
+
+
+SHA_USES = re.compile(r"^\s*(?:-\s*)?uses:\s*\S+@[0-9a-f]{40}\s+#\s*v\d", re.M)
+BUILD_CMD = "python -m sphinx -W --keep-going -b html -c docs ."
+
+
+def test_req304_workflow() -> None:
+    text = (ROOT / ".github" / "workflows" / "docs.yml").read_text(encoding="utf-8")
+    assert re.search(r"^on:\n  pull_request:\n    branches: \[develop, main\]", text, re.M)
+    assert re.search(r"^  push:\n    branches: \[develop, main\]", text, re.M)
+    assert re.search(r"^  workflow_dispatch:", text, re.M)
+    assert "pull_request_target" not in text
+    assert "secrets." not in text
+    uses = re.findall(r"^\s*(?:-\s*)?uses:.*$", text, re.M)
+    assert len(uses) == 5
+    assert len(SHA_USES.findall(text)) == len(uses)
+    assert "persist-credentials: false" in text
+    head, _, deploy = text.partition("\n  deploy:\n")
+    assert re.search(r"^permissions:\n  contents: read\n", head, re.M)
+    assert "pages: write" not in head and "id-token: write" not in head
+    assert "pages: write" in deploy and "id-token: write" in deploy
+    cond = re.search(r"^    if: (.*)$", deploy, re.M)
+    assert cond is not None
+    assert cond.group(1) == (
+        "(github.event_name == 'push' && github.ref == 'refs/heads/main') "
+        "|| github.event_name == 'workflow_dispatch'"
+    )
+    assert "needs: build" in deploy
+
+
+def test_req303_same_command() -> None:
+    for rel in (".github/workflows/docs.yml", ".readthedocs.yaml", "docs/development.md"):
+        assert BUILD_CMD in (ROOT / rel).read_text(encoding="utf-8"), rel
+    rtd = (ROOT / ".readthedocs.yaml").read_text(encoding="utf-8")
+    assert not re.search(r"^\s*sphinx:", rtd, re.M)
+    assert "commands:" in rtd
