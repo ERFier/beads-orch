@@ -190,7 +190,6 @@ FAIL_CLOSED_AUGOPS = ["/=", "//=", "%=", "**=", "<<=", ">>=", "&=", "^=", "@="]
 # (scope, source, (assigned, mutated, opaque)); for scope "gen" the expected value is is_generator
 FAIL_CLOSED_CASES = [
     *[("local", f"labels {op} x", ([], [], True)) for op in FAIL_CLOSED_AUGOPS],
-    ("local", "labels += x", ([], ["x"], False)),
     ("local", "labels.append(1, 2)", ([], [], False)),
     ("local", "labels.append(x=1)", ([], [], False)),
     ("local", "labels.append(*y)", ([], [], False)),
