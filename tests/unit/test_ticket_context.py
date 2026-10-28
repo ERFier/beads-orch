@@ -2,9 +2,16 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
+import json
+import runpy
+import sys
+from pathlib import Path
+
 import pytest
 
-from beads_orch import agents
+from beads_orch import agents, beads
 
 HEADING = "## Open tickets of this change"
 
@@ -15,16 +22,14 @@ def _row(tid, title="T", desc="", labels=("change:c",)):
 
 @pytest.fixture
 def ctx(monkeypatch):
-    def run(rows, *, ready_ids=(), change_tickets=True, labels=("change:c",), notes=None):
+    def run(rows, *, ready_ids=(), change_tickets=True, labels=("change:c",), issue_row=None):
         monkeypatch.setattr(agents, "change_members", lambda db, v: rows)
         monkeypatch.setattr(agents, "ready", lambda db: [{"id": r} for r in ready_ids])
         monkeypatch.setattr(agents, "issue", lambda db, tid: {})
         monkeypatch.setattr(agents, "q_all", lambda: [])
         monkeypatch.setattr(agents, "decisions_text", lambda db: "")
         monkeypatch.setattr(agents, "memories_text", lambda db: "")
-        i = {"id": "x-1.2", "title": "me", "description": "", "labels": list(labels)}
-        if notes is not None:
-            i["notes"] = notes
+        i = issue_row or {"id": "x-1.2", "title": "me", "description": "", "labels": list(labels)}
         return agents.ticket_context("db", i, {}, change_tickets=change_tickets)
 
     return run
@@ -87,11 +92,42 @@ def test_req38_i_unusable_change_label_gives_no_section(ctx, value):
     assert HEADING not in ctx([_row("x-5")], labels=(f"change:{value}",))
 
 
-def test_ticket_notes_reach_the_prompt_but_not_parent_notes(ctx):
-    parent = {"id": "x-1", "notes": "parent decision"}
-    out = ctx([parent], change_tickets=False, notes="my decision")
-    assert "## Ticket notes\nmy decision" in out
-    assert out.index("## Ticket notes") > out.index("# Ticket x-1.2")
+def _fake_bd(monkeypatch, tmp_path):
+    """Run the Python fake `bd` in-process (a unit test may not start one)."""
+    fake = Path(__file__).parents[1] / "fakes" / "bd"
+    monkeypatch.setenv("BEADS_DIR", str(tmp_path / "proj" / ".beads"))
+
+    def bd(db, *args, js=False, check=True):
+        monkeypatch.setattr(sys, "argv", ["bd", *args])
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), contextlib.suppress(SystemExit):
+            try:
+                runpy.run_path(str(fake), run_name="__main__")
+            finally:  # the fake releases its lock file at process exit only
+                (tmp_path / "proj" / ".beads" / "db.lock").unlink(missing_ok=True)
+        return json.loads(buf.getvalue()) if js else buf.getvalue()
+
+    monkeypatch.setattr(beads, "bd", bd)
+
+
+@pytest.mark.parametrize("change_tickets", [False, True])
+def test_ticket_notes_reach_the_prompt_but_not_parent_notes(
+    ctx, monkeypatch, tmp_path, change_tickets
+):
+    _fake_bd(monkeypatch, tmp_path)
+    parent = beads.bd_create("db", "epic", "epic text", ["change:c"], itype="epic")
+    child = beads.bd_create("db", "child", "child text", ["change:c"], parent=parent)
+    beads.notes_append("db", parent, "parent decision")
+    beads.notes_append("db", child, "my decision")
+    out = ctx(
+        [_row(parent, "epic"), _row(child, "child")],
+        change_tickets=change_tickets,
+        issue_row=beads.issue("db", child),
+    )
+    assert f"# Ticket {child}: child\n\nchild text\n\n## Ticket notes\nmy decision" in out
     assert "parent decision" not in out
     for empty in (None, "", "  \n"):
-        assert "## Ticket notes" not in ctx([parent], change_tickets=False, notes=empty)
+        i = {**beads.issue("db", child), "notes": empty}
+        assert "## Ticket notes" not in ctx([_row(parent)], issue_row=i)
+    i = {k: v for k, v in beads.issue("db", child).items() if k != "notes"}
+    assert "## Ticket notes" not in ctx([_row(parent)], issue_row=i)
