@@ -4662,6 +4662,7 @@ An id with class `security` has its row below; every other id resolves through t
 | REQ-290 | spec | id-allocation: A reservation request is checked before anything is read |
 | REQ-291 | spec | id-allocation: Prompts reserve ids before they write them |
 | REQ-292 | spec | parallel-dispatch: A job claims a target before it moves it |
+| REQ-293 | spec | candidate-ranking: A pin ends when it is used up |
 
 System derivation: these refine the system requirement that **test tooling must not expand the dispatcher's trust surface** and that the **integrity of the reviewed-content boundary is verifiable** (system DFD, test trust boundary; confirm the exact `SREQ-*` against the system security model). They also follow the non-negotiables in AGENTS.md ("Tests are offline"; committed fakes are "trusted only as far as review goes").
 
