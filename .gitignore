@@ -17,3 +17,7 @@ dist/
 
 # OpenSpec CLI lock, left behind by an interrupted archive
 .openspec-archive.lock
+
+# Documentation site build output (ADR-0058)
+docs/_build/
+docs/reference/generated/

@@ -1,0 +1,167 @@
+"""The documentation site configuration, extra and navigation (ADR-0058)."""
+
+from __future__ import annotations
+
+import ast
+import re
+import runpy
+import tomllib
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+CAPTIONS = [
+    "Getting started",
+    "Workflows",
+    "Architecture",
+    "Dependencies",
+    "Ideas and decisions",
+    "Reference",
+    "Contributing",
+]
+
+
+def load_conf() -> dict[str, Any]:
+    return runpy.run_path(str(ROOT / "docs" / "conf.py"))
+
+
+def glob_to_regex(pattern: str) -> re.Pattern[str]:
+    """Translate a Sphinx-style pattern: ``**`` crosses directories, ``*`` does not."""
+    out = ""
+    i = 0
+    while i < len(pattern):
+        if pattern.startswith("**/", i):
+            out += "(?:.*/)?"
+            i += 3
+        elif pattern.startswith("**", i):
+            out += ".*"
+            i += 2
+        elif pattern[i] == "*":
+            out += "[^/]*"
+            i += 1
+        else:
+            out += re.escape(pattern[i])
+            i += 1
+    return re.compile(out + r"\Z")
+
+
+def matches(path: str, patterns: list[str]) -> bool:
+    return any(glob_to_regex(p).match(path) for p in patterns)
+
+
+def included_files(conf: dict[str, Any]) -> list[str]:
+    """Repo-relative paths of every file the site builds, the root page excluded."""
+    found = []
+    for path in sorted(ROOT.rglob("*.md")):
+        rel = path.relative_to(ROOT).as_posix()
+        if rel.startswith((".git/", "node_modules/")) or "/.git/" in rel:
+            continue
+        if matches(rel, conf["include_patterns"]) and not matches(rel, conf["exclude_patterns"]):
+            if rel != conf["root_doc"] + ".md":
+                found.append(rel)
+    return found
+
+
+def parse_toctrees(text: str) -> list[dict[str, Any]]:
+    """The MyST toctree blocks of a page: caption, glob flag and entries."""
+    trees = []
+    for m in re.finditer(r"^```\{toctree\}\n(.*?)^```$", text, re.S | re.M):
+        caption, is_glob, entries = "", False, []
+        for line in m.group(1).splitlines():
+            line = line.strip()
+            if line.startswith(":caption:"):
+                caption = line.removeprefix(":caption:").strip()
+            elif line == ":glob:":
+                is_glob = True
+            elif line and not line.startswith(":"):
+                entries.append(line.lstrip("/"))
+        trees.append({"caption": caption, "glob": is_glob, "entries": entries})
+    return trees
+
+
+def uncovered(files: list[str], trees: list[dict[str, Any]]) -> list[str]:
+    docnames = {t_entry for t in trees for t_entry in t["entries"] if not t["glob"]}
+    globs = [e for t in trees if t["glob"] for e in t["entries"]]
+    missing = []
+    for rel in files:
+        doc = rel.removesuffix(".md")
+        if doc not in docnames and not matches(doc, globs):
+            missing.append(rel)
+    return missing
+
+
+def undeclared_upper_bounds(table: dict[str, list[str]]) -> list[str]:
+    return [
+        f"{extra}: {entry}"
+        for extra, entries in table.items()
+        for entry in entries
+        if ">=" not in entry or "<" not in entry
+    ]
+
+
+def test_req302_sources(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    conf = load_conf()
+    assert conf["root_doc"] == "docs/index"
+    assert conf["include_patterns"] == [
+        "README.md",
+        "CONTRIBUTING.md",
+        "CHANGELOG.md",
+        "AGENTS.md",
+        "docs/**/*.md",
+        "openspec/specs/*/spec.md",
+    ]
+    assert conf["exclude_patterns"] == ["docs/_build/**", "openspec/changes/**"]
+    inc, exc = conf["include_patterns"], conf["exclude_patterns"]
+    for rel in (
+        "CLAUDE.md",
+        "openspec/changes/docs-site/proposal.md",
+        "openspec/changes/x/spec.md",
+    ):
+        assert not matches(rel, inc) or matches(rel, exc), rel
+    monkeypatch.chdir(tmp_path)
+    before = sorted(p.relative_to(ROOT) for p in ROOT.rglob("*") if ".git" not in p.parts)
+    load_conf()
+    after = sorted(p.relative_to(ROOT) for p in ROOT.rglob("*") if ".git" not in p.parts)
+    assert before == after
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_req303_strict_offline() -> None:
+    conf = load_conf()
+    assert conf["suppress_warnings"] == ["myst.header"]
+    assert not any("intersphinx" in name for name in conf["extensions"])
+
+
+@pytest.mark.parametrize(
+    ("table", "reported"),
+    [
+        ({"docs": ["sphinx>=8,<10"]}, []),
+        ({"docs": ["sphinx>=8", "furo>=1,<2"]}, ["docs: sphinx>=8"]),
+    ],
+)
+def test_req305_docs_extra(table: dict[str, list[str]], reported: list[str]) -> None:
+    assert undeclared_upper_bounds(table) == reported
+    data = tomllib.loads((ROOT / "pyproject.toml").read_text())
+    docs = data["project"]["optional-dependencies"]["docs"]
+    assert undeclared_upper_bounds({"docs": docs}) == []
+    assert data["project"]["dependencies"] == []
+    banned = {"sphinx", "myst_parser", "furo"}
+    for path in (ROOT / "src" / "beads_orch").rglob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text())):
+            names: list[str] = []
+            if isinstance(node, ast.Import):
+                names = [a.name for a in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                names = [node.module]
+            for name in names:
+                assert name.split(".")[0] not in banned, f"{path}: {name}"
+
+
+def test_req306_navigation() -> None:
+    conf = load_conf()
+    trees = parse_toctrees((ROOT / "docs" / "index.md").read_text())
+    assert [t["caption"] for t in trees] == CAPTIONS
+    assert uncovered(included_files(conf), trees) == []
+    assert uncovered(["docs/new.md"], trees) == ["docs/new.md"]
