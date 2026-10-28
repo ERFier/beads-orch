@@ -208,3 +208,108 @@ def test_req263_serial_pass_offers_jobs_in_the_serial_loops_order(serial_loop):
         "pipeline a",
         "ticket a-9",
     ]
+
+
+@pytest.fixture
+def order_loop(monkeypatch):
+    """`loop.dispatch_order` over two repos with stand-ins for config, bd and the memos."""
+    from beads_orch import loop
+    from beads_orch.config import C
+
+    monkeypatch.setattr(C, "roles", {"r": {"level": "repo", "kind": "work"}}, raising=False)
+    monkeypatch.setattr(C, "general", {"wip_limit": 1}, raising=False)
+    monkeypatch.setattr(loop, "all_dbs", lambda: ["a", "b"])
+    monkeypatch.setattr(loop, "level_of", lambda db: "repo")
+    monkeypatch.setattr(loop, "role_of", lambda i: i.get("role", "r"))
+    monkeypatch.setattr(loop, "is_epic", lambda i: False)
+    monkeypatch.setattr(loop, "held_change", lambda db, tid, s: None)
+    monkeypatch.setattr(loop, "log", lambda m: logged.append(m))
+    logged: list[str] = []
+    opened: list[str] = []
+
+    def open_issues(db):
+        opened.append(db)
+        return []
+
+    monkeypatch.setattr(loop, "open_issues", open_issues)
+    monkeypatch.setattr(loop, "_HELD", {})
+    monkeypatch.setattr(loop, "_CHANGE_HELD", {})
+    monkeypatch.setattr(loop, "_WAITING", {})
+    monkeypatch.setattr(loop, "_WIP", None)
+    return loop, logged, opened
+
+
+def row(tid, status="open", labels=(), **fields):
+    return {
+        "id": tid,
+        "status": status,
+        "labels": list(labels),
+        "issue_type": "task",
+        **fields,
+    }
+
+
+def test_req300_dispatch_order_lazy(order_loop):
+    loop, _, opened = order_loop
+    loop.C.general["wip_limit"] = 0  # a WIP check would read every repo, in next_ticket too
+    ready = {"a": [row("a-1"), row("a-2")], "b": [row("b-1")]}
+    first = next(loop.dispatch_order(frozenset(), None, {}, ready, open_by_db={}))
+    assert (first[0], first[1].issue["id"]) == ("a", "a-1")
+    assert opened == ["a"]  # same as next_ticket: the second repo is never read
+    opened.clear()
+    assert loop.next_ticket(ready_by_db=ready, s={})[:2] == ("a", ready["a"][0])
+    assert opened == ["a"]
+
+
+def test_req300_quiet_order(order_loop):
+    loop, logged, _ = order_loop
+    ready = {"a": [row("a-1"), row("a-2")], "b": [row("b-1")]}
+    loop._HELD[("a", "x")] = ("k",)
+    loop._CHANGE_HELD[("a", "y")] = "c"
+    loop._WAITING[("p",)] = ("1",)
+    loop._WIP = ("w",)
+    before = (dict(loop._HELD), dict(loop._CHANGE_HELD), dict(loop._WAITING), loop._WIP)
+    list(loop.dispatch_order(frozenset(), None, {}, ready, open_by_db={}, quiet=True))
+    assert logged == []
+    assert (loop._HELD, loop._CHANGE_HELD, loop._WAITING, loop._WIP) == before
+
+
+@pytest.mark.parametrize(
+    ("case", "expected"),
+    [
+        ("label", ("t", "label", "needs-human")),
+        ("not-open", ("t", "not-open", "closed")),
+        ("provider-paused", ("t", "provider-paused", "pa until 10:00, pb until 11:00")),
+        ("sub-tickets", ("t", "sub-tickets", ", ".join(f"t.{n}" for n in range(1, 21)))),
+        ("change-held", ("t", "change-held", "chg: conflict")),
+    ],
+)
+def test_req301_skipped_reasons(order_loop, monkeypatch, case, expected):
+    loop, _, _ = order_loop
+    extra = {"label": {"labels": ["needs-human"]}, "not-open": {"status": "closed"}}
+    monkeypatch.setattr(loop, "labels", lambda i: i["labels"])
+    if case == "provider-paused":
+        monkeypatch.setitem(loop.C.roles["r"], "tools", ["x", "y"])
+        monkeypatch.setattr(loop, "role_tools", lambda rc: rc["tools"])
+        monkeypatch.setattr(loop, "choose_tool", lambda tools, paused: None)
+        monkeypatch.setattr(loop, "provider_of", lambda name: {"x": "pa", "y": "pb"}[name])
+    if case == "sub-tickets":
+        monkeypatch.setattr(
+            loop, "open_descendants", lambda tid, rows: [f"t.{n}" for n in range(1, 26)]
+        )
+    if case == "change-held":
+        monkeypatch.setattr(loop, "held_change", lambda db, tid, s: ("chg", {"conflict": True}))
+    rows = [row("t", **extra.get(case, {})), row("n", role="none", status="closed")]
+    skipped: list[tuple[str, str, str]] = []
+    cands = loop.dispatchable(
+        "a",
+        rows,
+        frozenset({"pa", "pb"}),
+        {"pa": "10:00", "pb": "11:00"},
+        {},
+        lambda: [],
+        quiet=True,
+        skipped=skipped,
+    )
+    assert cands == []
+    assert skipped == [expected]  # the row without a role of this level appends nothing
