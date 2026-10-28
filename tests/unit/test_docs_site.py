@@ -158,8 +158,6 @@ def relative_links(path: Path) -> list[tuple[int, str]]:
             in_fence = not in_fence
         if in_fence:
             continue
-        if re.match(r"^ {0,3}\[((?:\\.|[^\]\\])+)\]:", line):
-            continue
         line = re.sub(r"`[^`]*`", "", line)
         for match in links.finditer(line):
             if match[0].startswith("!"):
@@ -290,6 +288,7 @@ def test_req306_reference_definitions(text: str, expected: dict[str, str]) -> No
         ("# T\n[a][w] [b][h]\n\n[w]: https://example.org/x.md\n[h]: #anchor\n", []),
         ("# T\n- [x] done [nolabel]\n", []),
         ("# T\n`[a][t]`\n\n[t]: missing.md\n", []),
+        ("# T\n[^1]: See [x](missing.md).\n", ["page.md:2: missing.md"]),
         ("# T\n[missing][undefined] [collapsed][]\n", []),
         ("# T\n![a][t] ![t][] ![t]\n\n[t]: missing.md\n", []),
         ("# T\n```\n[a][t]\n```\n\n[t]: missing.md\n", []),
