@@ -182,3 +182,60 @@ def test_req308_bindings_generator(body: str, expected: bool) -> None:
     func = ast.parse(src).body[0]
     assert isinstance(func, ast.AsyncFunctionDef)
     assert is_generator(func) is expected
+
+
+FAIL_CLOSED_AUGOPS = ["-=", "*=", "/=", "//=", "%=", "**=", "<<=", ">>=", "&=", "^=", "|=", "@="]
+
+# (scope, source, (assigned, mutated, opaque)); for scope "gen" the expected value is is_generator
+FAIL_CLOSED_CASES = [
+    *[("local", f"labels {op} x", ([], [], True)) for op in FAIL_CLOSED_AUGOPS],
+    ("local", "labels += x", ([], ["x"], False)),
+    ("local", "labels.append(1, 2)", ([], [], False)),
+    ("local", "labels.append(x=1)", ([], [], False)),
+    ("local", "labels.append(*y)", ([], [], False)),
+    ("local", "labels.extend(*y)", ([], [], False)),
+    ("local", "labels.extend(x=y)", ([], [], False)),
+    ("local", "labels.insert(0, 1)", ([], [], False)),
+    ("local", "labels.__iadd__([1])", ([], [], False)),
+    ("local", "labels.x = 1", ([], [], False)),
+    ("local", "@(labels := d)\ndef g(): pass", ([], [], True)),
+    ("local", "def g(a=(labels := 1)): pass", ([], [], True)),
+    ("local", "class C((labels := B)): pass", ([], [], True)),
+    ("local", "lambda a=(labels := 1): a", ([], [], True)),
+    ("local", "[x for x in y if (labels := x)]", ([], [], True)),
+    ("local", "[[x for x in y if (labels := x)] for z in w]", ([], [], True)),
+    ("local", "async for labels in y: pass", ([], [], True)),
+    ("local", "async with a as labels: pass", ([], [], True)),
+    ("local", "(a, (labels, b)) = x", ([], [], True)),
+    ("local", "(a, (labels, b)) = (1, ([2], 3))", (["[2]"], [], False)),
+    ("local", "def g():\n    for labels in y: pass", ([], [], False)),
+    ("local", "try:\n    pass\nexcept* E as labels:\n    pass", ([], [], True)),
+    ("local", "match x:\n    case C(x=labels): pass", ([], [], True)),
+    ("module", "for labels in y: pass", ([], [], True)),
+    ("module", "with a as labels: pass", ([], [], True)),
+    ("module", "labels = [1]\nlabels.append(2)", (["[1]"], ["[2]"], False)),
+    ("module", "from m import *", ([], [], True)),
+    ("gen", "lambda: (yield 1)", False),
+    ("gen", "(x for x in (yield))", True),
+    ("gen", "[(yield x) for x in y]", False),
+    ("gen", "(lambda: (yield x))", False),
+    ("gen", "async def g():\n    await x\n    yield 1", False),
+]
+
+
+@pytest.mark.parametrize(("scope", "body", "expected"), FAIL_CLOSED_CASES)
+def test_req308_bindings_fail_closed(scope: str, body: str, expected: object) -> None:
+    if scope == "module":
+        got = module_bindings(ast.parse(body), "labels")
+    else:
+        func = ast.parse("async def f():\n" + textwrap.indent(body, "    ") + "\n").body[0]
+        assert isinstance(func, ast.AsyncFunctionDef)
+        if scope == "gen":
+            assert is_generator(func) is expected
+            return
+        got = local_bindings(func, "labels")
+    assert (
+        [ast.unparse(e) for e in got.assigned],
+        [ast.unparse(e) for e in got.mutated],
+        got.opaque,
+    ) == expected
