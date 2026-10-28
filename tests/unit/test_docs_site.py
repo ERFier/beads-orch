@@ -362,7 +362,6 @@ DEPLOY_IF = (
     "vars.DOCS_PAGES == 'true' && (github.event_name == 'push' "
     "&& github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')"
 )
-WRITE_SCOPE = re.compile(r"^\s*(?:pages|id-token):\s*write\b", re.M)
 UNPINNED = "a uses: is not pinned to a 40-hex SHA"
 TARGET = "the trigger is pull_request_target"
 NO_PR = "the trigger pull_request is missing"
@@ -373,9 +372,68 @@ SECRETS = "the workflow uses a secrets. expression"
 PERSIST = "actions/checkout does not set persist-credentials: false"
 
 
+KEY_LINE = re.compile(r"^( *)([\w.-]+|\"[^\"]*\"|'[^']*'):(?:[ ]+(.*?))?[ ]*$")
+FALSE_VALUE = re.compile(r"^[\"']?false[\"']?[ ]*(?:#.*)?$")
+READ_ENTRY = re.compile(r"^ +[\w-]+:[ ]+(?:read|none)[ ]*(?:#.*)?$")
+
+
+def _indent(line: str) -> int:
+    return len(line) - len(line.lstrip(" "))
+
+
+def _significant(line: str) -> bool:
+    return bool(line.strip()) and not line.lstrip().startswith("#")
+
+
+def _span_end(lines: list[str], start: int, indent: int) -> int:
+    """Index of the first significant line after start that is indented at or below indent."""
+    for i in range(start + 1, len(lines)):
+        if _significant(lines[i]) and _indent(lines[i]) <= indent:
+            return i
+    return len(lines)
+
+
+def _direct_keys(lines: list[str], start: int, end: int, indent: int) -> dict[str, tuple[str, int]]:
+    """Keys of the mapping whose entries sit at exactly indent, block scalars skipped."""
+    keys: dict[str, tuple[str, int]] = {}
+    skip_above: int | None = None
+    for i in range(start, end):
+        line = lines[i]
+        if not line.strip():
+            continue
+        if skip_above is not None:
+            if _indent(line) > skip_above:
+                continue
+            skip_above = None
+        if not _significant(line) or _indent(line) != indent:
+            continue
+        found = KEY_LINE.match(line)
+        if found is None:
+            continue
+        value = found.group(3) or ""
+        keys.setdefault(found.group(2), (value, i))
+        if value.startswith(("|", ">")):
+            skip_above = indent
+    return keys
+
+
+def _only_read_entries(lines: list[str], key: tuple[str, int], indent: int) -> bool:
+    """True when the permissions key is a block mapping of read/none entries only."""
+    value, idx = key
+    if value:
+        return False
+    body = [x for x in lines[idx + 1 : _span_end(lines, idx, indent)] if _significant(x)]
+    return bool(body) and all(_indent(x) == indent + 2 and READ_ENTRY.match(x) for x in body)
+
+
 def workflow_problems(text: str) -> list[str]:
-    """Return the permission and pin problems of a docs workflow, read as text."""
+    """Return the permission and pin problems of a docs workflow, read as text.
+
+    The permissions and persist-credentials checks fail closed: a form the line scan does not
+    support (inline mapping, shorthand, block scalar) counts as the problem.
+    """
     problems: list[str] = []
+    lines = text.split("\n")
     for ref in re.findall(r"^\s*(?:-\s*)?uses:\s*(\S*)", text, re.M):
         if not re.search(r"@[0-9a-f]{40}$", ref):
             problems.append(UNPINNED)
@@ -383,30 +441,53 @@ def workflow_problems(text: str) -> list[str]:
         problems.append(TARGET)
     if not re.search(r"^  pull_request:", text, re.M):
         problems.append(NO_PR)
-    top = re.search(r"^permissions:\n((?:[ ]+.*\n)*)", text, re.M)
-    if top is None or top.group(1).split() != ["contents:", "read"]:
+    top = _direct_keys(lines, 0, len(lines), 0)
+    perms = top.get("permissions")
+    if perms is None or not _only_read_entries(lines, perms, 0):
         problems.append(WORKFLOW_PERMS)
-    jobs_text = text.partition("\njobs:\n")[2]
-    heads = list(re.finditer(r"^  ([\w-]+):\s*$", jobs_text, re.M))
-    blocks = {
-        h.group(1): jobs_text[h.end() : heads[i + 1].start() if i + 1 < len(heads) else None]
-        for i, h in enumerate(heads)
-    }
-    if any(WRITE_SCOPE.search(block) for name, block in blocks.items() if name != "deploy"):
+    else:
+        entries = _direct_keys(lines, perms[1] + 1, _span_end(lines, perms[1], 0), 2)
+        if {k: v[0] for k, v in entries.items()} != {"contents": "read"}:
+            problems.append(WORKFLOW_PERMS)
+    jobs = top.get("jobs")
+    job_keys: dict[str, tuple[str, int]] = {}
+    if jobs is not None:
+        job_keys = _direct_keys(lines, jobs[1] + 1, _span_end(lines, jobs[1], 0), 2)
+    build_write = False
+    for name, (_, idx) in job_keys.items():
+        end = _span_end(lines, idx, 2)
+        job_perms = _direct_keys(lines, idx + 1, end, 4).get("permissions")
+        if name != "deploy" and job_perms and not _only_read_entries(lines, job_perms, 4):
+            build_write = True
+    if build_write:
         problems.append(BUILD_WRITE)
-    cond = re.search(r"^    if: (.*)$", blocks.get("deploy", ""), re.M)
-    if cond is None or cond.group(1) != DEPLOY_IF:
+    deploy = job_keys.get("deploy")
+    cond = None
+    if deploy is not None:
+        cond = _direct_keys(lines, deploy[1] + 1, _span_end(lines, deploy[1], 2), 4).get("if")
+    if cond is None or cond[0] != DEPLOY_IF:
         problems.append(DEPLOY_COND)
     if re.search(r"\$\{\{[^}]*\bsecrets\.", text):
         problems.append(SECRETS)
-    for step in text.split("\n      - "):
-        if not re.search(r"^[\s-]*uses:\s*actions/checkout@", step, re.M):
+    for i, line in enumerate(lines):
+        item = re.match(r"^( *)- ", line)
+        if item is None:
             continue
-        if not re.search(
-            r"^\s+with:[ ]*\n(?:\s+(?!persist-credentials:)\S.*\n)*?\s+persist-credentials: false[ ]*$",
-            step,
-            re.M,
-        ):
+        dash = len(item.group(1))
+        step = list(lines)
+        step[i] = " " * (dash + 2) + line[dash + 2 :]
+        keys = _direct_keys(step, i, _span_end(lines, i, dash), dash + 2)
+        if not keys.get("uses", ("", 0))[0].startswith("actions/checkout@"):
+            continue
+        with_key = keys.get("with")
+        if with_key is None or with_key[0]:
+            problems.append(PERSIST)
+            continue
+        inputs = _direct_keys(
+            lines, with_key[1] + 1, _span_end(lines, with_key[1], dash + 2), dash + 4
+        )
+        persist = inputs.get("persist-credentials")
+        if persist is None or not FALSE_VALUE.match(persist[0]):
             problems.append(PERSIST)
     return problems
 
@@ -463,6 +544,21 @@ def test_req304_workflow() -> None:
             "  build:\n    runs-on: ubuntu-latest\n",
             "  build:\n    runs-on: ubuntu-latest\n    permissions:\n      pages: write\n",
             BUILD_WRITE,
+        ),
+        (
+            "  build:\n    runs-on: ubuntu-latest\n",
+            "  build:\n    runs-on: ubuntu-latest\n    permissions: {pages: write}\n",
+            BUILD_WRITE,
+        ),
+        (
+            "  build:\n    runs-on: ubuntu-latest\n",
+            "  build:\n    runs-on: ubuntu-latest\n    permissions: write-all\n",
+            BUILD_WRITE,
+        ),
+        (
+            "          persist-credentials: false\n",
+            "          unused-input: |\n            persist-credentials: false\n",
+            PERSIST,
         ),
         (
             "github.ref == 'refs/heads/main' ||",
