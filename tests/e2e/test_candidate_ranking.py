@@ -229,9 +229,10 @@ def test_req138_b_no_candidate_write_and_no_git_after_the_run(
     assert any(
         a[0] == "close" and a[-1] == "Ranked: 1 batches, 0 housekeeping proposals" for a in writes
     )
-    # git only refreshes the snapshot before the agent run: no merge, commit, branch or push
+    # git only refreshes the snapshot before the agent run and lists the kept replan tips
+    # (read-only for-each-ref, ADR-0058): no merge, commit, branch or push
     sub = {x.split()[0] for x in glog.read_text(encoding="utf-8").splitlines()}
-    assert sub <= {"rev-parse", "worktree"}, sub
+    assert sub <= {"rev-parse", "worktree", "for-each-ref"}, sub
     for x in glog.read_text(encoding="utf-8").splitlines():
         if x.startswith("worktree add"):
             assert ".orch-snapshot" in x

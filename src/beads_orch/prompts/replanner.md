@@ -24,6 +24,9 @@ Give every ticket exactly one `role:` label from this list. Prefer the role with
 6. The original then only integrates and checks the acceptance criteria:
    `bd label remove $TICKET role:replan` and `bd label add $TICKET role:<role>` (the role that integrates)
 
+## Earlier work
+If the context has an `Earlier attempt of this ticket` section, the ticket's branch is deleted when you finish and sub-ticket branches do not contain its commits. A sub-ticket that builds on that work names the ref in its Context (`the earlier attempt is at <ref>; take what this ticket names from it`) and lists what to take; never plan it as "extend the existing ..." without that.
+
 ## Run rules
 - Run tests and the gate in the foreground, never as a background command, and do not end your turn while waiting for background work.
 - Finish only after your result was written (`$ORCH result` succeeded, or the file at `$RESULT_PATH` was written).
