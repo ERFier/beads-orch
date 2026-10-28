@@ -1029,6 +1029,20 @@ Waiting:
 
 A start on Windows or macOS has no memory reading, so only the count limits and (on macOS) the CPU check apply there.
 
+### Runtime progress and the dispatch queue (ADR-0057)
+
+`orch status` adds an `Activity:` block after `Jobs` when `orch run` has active phases. Each line is indented by two spaces plus two per nesting level and shows `<subject>: <what> since <HH:MM> (<elapsed>)`, followed by `, usually <duration>, expected end <HH:MM>` when a journal estimate exists, or `, no estimate`. With no active phase the block is omitted, preserving idle status output. It reads `<data>/activity.json` only while the recorded process is alive; the file is written by `orch run`, removed when it exits, and is not a `state.json` field.
+
+Long phases announce their start as `<subject>: <what> started (usually <duration>)` when an estimate exists. The innermost active phase on each thread logs a heartbeat every five minutes: `<subject>: <what> still running after <elapsed> (since <HH:MM:SS>, usually <duration>)`, or `no estimate` in place of the estimate. Estimates are medians of up to ten recent matching successful journal entries, and are display-only. Pipeline step starts use `pipeline <db>: <step> started`; release sub-step starts include `pipeline <db>: release: version started`, `release: release gate and changelog on <branch> started`, `release: merge into <branch> started`, `release: tag v<version> started`, and `release: merge back into <branch> started`. Immediately before the release gate, orch sends `pipeline <db>: release <version> started: running the release gate` through the existing `orch pipeline` notification; notification failure is logged and does not change the release outcome.
+
+### `orch queue` (ADR-0057)
+
+`orch queue [--repo DB] [--all] [--json]` is read-only and reports the dispatch order derived from Beads and current state. Each repo section lists `<n>. <id> <role> <tool>: <reasons>`; reasons show an expedite mark when present, the stage, and the row's `bd ready` position. Dispatch and schedule holds are printed before the order, which remains visible. `--repo` limits the report to one configured repo.
+
+`--all` adds `Waiting:` rows for open tickets of that repo's role level that are not in the order. The first applicable reason is used: `label`, `not-open`, `provider-paused`, `sub-tickets`, or `change-held` from dispatch filtering; `wip` with `<n>/<limit> in review or merge`; `in-progress` with an optional job id; `question` with question id and answerer; `blocked` with blocker ids; or `not-ready` (`not ready in Beads`). These are the JSON reason codes; text renders them as held by label, not open, provider paused, open sub-tickets, change held, `<n>/<limit> in review or merge`, in progress, waiting for an answer, blocked by, or not ready in Beads.
+
+`--json` prints a versioned document (`"v": 1`) with `held` and per-repo `next` and `waiting` arrays. A next row has `id`, `role`, `tool`, `stage`, boolean `expedited`, and `position`. A waiting row has `id`, `role`, `reason`, and `detail`. `held` is null, a dispatch-pause object (`by`, `until`, `reason`), or `{"schedule":"tickets"}`. The queue is a point-in-time calculation in its own process: in-memory sets of an already running `orch run` are not visible, so the display can briefly differ from what that process would pick. Its `wip` reason counts tickets carrying `awaiting-review` or `ready-to-merge`; the waiting label reasons are `ready-to-merge` and `awaiting-review`.
+
 ### Journal fields `peak_rss_mb` and `cpu_s`
 
 Every agent line and every gate line of the run journal (`runs.jsonl`) that orch ran gets two numbers it measures itself (ADR-0046):
