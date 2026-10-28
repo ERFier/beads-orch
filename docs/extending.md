@@ -1526,7 +1526,7 @@ Hooks run in the dispatcher process with the operator's rights. An exception in 
 beads-orch is developed with its own workflow. Add it to your workspace like any project repo; run `orch init --workspace` in the system repo and the generated skeleton's `orch.toml` contains a commented `[repos.beads-orch]` block. For a single-repo setup, run `orch init` inside the beads-orch checkout to get a single-repo config. Then:
 
 1. `bd init` in your beads-orch checkout (on `develop`).
-2. `orch plan --repo beads-orch "Add a hook for …"`. The repo architect reads [AGENTS.md](../AGENTS.md), [docs/agents/](agents/) and this file, and cuts tickets.
+2. `orch plan --repo beads-orch "Add a hook for …"`. The repo architect reads [AGENTS.md](../AGENTS.md), [docs/agents/](https://github.com/tommylehmann/beads-orch/tree/develop/docs/agents) and this file, and cuts tickets.
 3. Agents work in worktrees; the gate is `ruff check . && ruff format --check . && pytest`. The tests run the whole flow with fake `bd` and fake agents, so a change that breaks the dispatcher fails its own gate.
 4. After `orch approve`, release a new tag and update the installed dispatcher (`pipx install --force …@vX.Y.Z`), by hand or with the [change pipeline](#change-pipeline-reposdbpipeline) (`release`, `command:install`, `restart-self`).
 

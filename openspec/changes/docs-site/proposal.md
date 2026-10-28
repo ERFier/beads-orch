@@ -28,7 +28,7 @@ Candidates: beads-orch-vhku
 
 - **A Sphinx site built from the existing Markdown.**
   - Sphinx with MyST-Parser and the Furo theme. The configuration is `docs/conf.py`, and the source directory is the repo root.
-  - `include_patterns` selects the existing files where they are: `README.md`, `CONTRIBUTING.md`, `CHANGELOG.md`, `AGENTS.md`, `docs/**/*.md` and `openspec/specs/*/spec.md`. Nothing is copied.
+  - `include_patterns` selects the existing files where they are: `README.md`, `CONTRIBUTING.md`, `CHANGELOG.md`, `AGENTS.md`, `docs/*.md`, `docs/**/*.md` and `openspec/specs/*/spec.md`. Nothing is copied.
   - The new page `docs/index.md` is the root and holds the navigation.
 - **One build command** for the gate, GitHub Pages, ReadTheDocs and local use: `python -m sphinx -W --keep-going -b html -c docs . <out>`.
   - It is strict: any warning fails the build. That covers a broken link, a missing anchor, a page that is not in the navigation and a missing include.

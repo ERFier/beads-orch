@@ -206,6 +206,7 @@ def test_req302_sources(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None
         "CONTRIBUTING.md",
         "CHANGELOG.md",
         "AGENTS.md",
+        "docs/*.md",
         "docs/**/*.md",
         "openspec/specs/*/spec.md",
     ]

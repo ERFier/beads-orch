@@ -76,7 +76,7 @@ Rejected:
 `docs/conf.py` holds the whole configuration. The build runs with `-c docs` and source directory `.`.
 
 - `root_doc = "docs/index"`.
-- `include_patterns = ["README.md", "CONTRIBUTING.md", "CHANGELOG.md", "AGENTS.md", "docs/**/*.md", "openspec/specs/*/spec.md"]`.
+- `include_patterns = ["README.md", "CONTRIBUTING.md", "CHANGELOG.md", "AGENTS.md", "docs/*.md", "docs/**/*.md", "openspec/specs/*/spec.md"]`.
 - `exclude_patterns = ["docs/_build/**", "openspec/changes/**"]`.
 - `conf.py` puts `<root>/src` and `docs/_ext` at the front of `sys.path`, so that the generated pages describe the checked-out code and not an installed `beads_orch`.
 
