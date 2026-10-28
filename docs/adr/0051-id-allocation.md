@@ -1,6 +1,6 @@
 # ADR-0051: Id allocation — agents reserve sequential ids across every local branch
 
-Status: Accepted · Date: 2026-10-27 · Candidate beads-orch-zavs · Spec openspec/changes/id-allocation · Builds on ADR-0046 (parallel dispatch), ADR-0019 (integration branches), ADR-0044 (ids are never reused)
+Status: Accepted · Date: 2026-10-27 · Candidate beads-orch-zavs · Spec openspec/changes/id-allocation · Builds on ADR-0046 (parallel dispatch), ADR-0019 (integration branches), ADR-0044 (ids are never reused) · Amended by ADR-0055 (Decisions 2 and 3)
 
 ## Context
 
