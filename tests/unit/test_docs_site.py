@@ -395,104 +395,85 @@ TAG = r"<[a-z/][^\s/>]*(?P<attrs>(?:\"[^\"]*\"|'[^']*'|[^>\"'])*)>?"
 HTML_TAG = re.compile(TAG, re.I)
 QUOTED = re.compile(r"\"[^\"]*\"|'[^']*'")
 EVENT_ATTR = re.compile(r"(?:^|[\s\"'/])on[a-z]+\s*=", re.I)
-SCAN = re.compile(rf"(?P<tag>{TAG})|(?P<esc>\\+)?(?P<run>`+)", re.I)
-FENCE = re.compile(r"^\s*(`{3,}|~{3,}|:{3,})(.*)$")
-DIRECTIVE = re.compile(r"^\s*\{([^}\s]+)\}", re.I)
+DIRECTIVE = re.compile(r"^\s*\{([^}\s]+)\}")
 RAW_DIRECTIVES = {"raw", "eval-rst"}
 LITERAL_DIRECTIVES = {"code-block", "code", "sourcecode", "literalinclude", "math", "mermaid"}
-BACKTICKS = re.compile(r"`+")
-BLOCK_START = re.compile(r"^ {0,3}(?:#{1,6}(?:\s|$)|[-*+](?:\s|$)|\d{1,9}[.)](?:\s|$)|>)")
+JAVASCRIPT_URL = re.compile(r"^\s*javascript:", re.I)
 
 
-def mask(text: str, start: int, end: int) -> str:
-    """text with [start, end) blanked, newlines kept so line numbers stay."""
-    return text[:start] + re.sub(r"[^\n]", " ", text[start:end]) + text[end:]
+def myst_parser() -> Any:
+    """MyST's Markdown parser with this site's settings, as Sphinx builds it.
 
-
-def mask_code_spans(text: str) -> str:
-    """Blank inline code spans: a backtick run closes at the next run of equal length.
-
-    A span ends at a blank line or at a line that starts another block (heading,
-    list item, quote), and one opened in a table row ends with that row.
-    A backslash-escaped backtick opens nothing, and backticks inside an HTML tag
-    (for example in an attribute value) neither open nor close a span.
+    Skips the calling test without the docs extra (user decision of 2026-10-28 on
+    beads-orch-16b7.19: the parser decides what is code, not a hand-written scanner).
     """
-    pos = 0
-    while m := SCAN.search(text, pos):
-        pos = m.end()
-        if m["tag"] or not m["run"]:
-            continue
-        start, size = m.start("run"), len(m["run"])
-        if m["esc"] and len(m["esc"]) % 2:
-            start, size = start + 1, size - 1
-            if not size:
-                continue
-        opener_end = start + size
-        closer = re.compile(rf"(?<!`)`{{{size}}}(?!`)").search(text, opener_end)
-        if not closer:
-            continue
-        between = text[opener_end : closer.start()]
-        row = text[text.rfind("\n", 0, start) + 1 :].lstrip().startswith("|")
-        if "\n\n" in between or (row and "\n" in between):
-            continue
-        if any(BLOCK_START.match(part) for part in text[opener_end : closer.end()].split("\n")[1:]):
-            continue
-        text = mask(text, start, closer.end())
-        pos = closer.end()
-    return text
+    pytest.importorskip("myst_parser", reason="needs the docs extra")
+    from markdown_it.renderer import RendererHTML
+    from myst_parser.config.main import MdParserConfig
+    from myst_parser.parsers.mdit import create_md_parser
+
+    conf = load_conf()
+    config = MdParserConfig(
+        enable_extensions=set(conf.get("myst_enable_extensions", [])),
+        heading_anchors=conf.get("myst_heading_anchors", 0),
+    )
+    return create_md_parser(config, RendererHTML)
+
+
+def active_in_html(html: str) -> list[int]:
+    """Offsets of active HTML in raw HTML: a dangerous tag, javascript: or an on...= attribute."""
+    hits = [m.start() for m in ACTIVE_HTML.finditer(html)]
+    hits += [
+        m.start()
+        for m in HTML_TAG.finditer(html)
+        if EVENT_ATTR.search(QUOTED.sub('""', m["attrs"]))
+    ]
+    return hits
+
+
+def active_lines(md: Any, text: str) -> list[int]:
+    """1-based lines of active HTML or raw directives in the tokens MyST makes of text.
+
+    Code spans, plain fences and code-like directives are never scanned; the bodies of
+    other directives such as {note} are Markdown again and are parsed in turn.
+    """
+    found = []
+    for token in md.parse(text):
+        first = token.map[0] + 1 if token.map else 1
+        if token.type == "html_block":
+            found += [
+                first + token.content.count("\n", 0, at) for at in active_in_html(token.content)
+            ]
+        elif token.type in ("fence", "colon_fence"):
+            directive = DIRECTIVE.match(token.info)
+            name = directive[1].lower() if directive else ""
+            if name in RAW_DIRECTIVES:
+                found.append(first)
+            elif directive and name not in LITERAL_DIRECTIVES:
+                found += [first + line for line in active_lines(md, token.content)]
+        elif token.type == "inline":
+            line = first
+            for child in token.children or []:
+                if child.type in ("softbreak", "hardbreak"):
+                    line += 1
+                elif child.type == "html_inline":
+                    found += [
+                        line + child.content.count("\n", 0, at)
+                        for at in active_in_html(child.content)
+                    ]
+                elif child.type == "text" and "javascript:" in child.content.lower():
+                    found.append(line)  # markdown-it refuses javascript: links, but fail closed
+                elif child.type in ("link_open", "image"):
+                    url = str(child.attrs.get("href") or child.attrs.get("src") or "")
+                    if JAVASCRIPT_URL.match(url):
+                        found.append(line)
+    return found
 
 
 def active_html(text: str) -> list[tuple[int, str]]:
-    """Line numbers and lines of active HTML or raw directives outside code.
-
-    Literal code (plain fences, code-block like directives) and code spans are ignored;
-    the bodies of other directives such as {note} are rendered Markdown and are scanned.
-    """
+    """Line numbers and lines of active HTML or raw directives outside code."""
     lines = text.splitlines()
-    found = []
-    kept = []
-    stack: list[tuple[str, int, bool]] = []
-    for number, line in enumerate(lines, 1):
-        opening = FENCE.match(line)
-        if opening and opening[1][0] == "`" and "`" in opening[2]:
-            opening = None
-        if stack:
-            char, size, literal = stack[-1]
-            if (
-                opening
-                and opening[1][0] == char
-                and len(opening[1]) >= size
-                and not opening[2].strip()
-            ):
-                stack.pop()
-                kept.append("")
-                continue
-            if literal:
-                kept.append("")
-                continue
-        if opening:
-            directive = DIRECTIVE.match(opening[2])
-            name = directive[1].lower() if directive else ""
-            if name in RAW_DIRECTIVES:
-                found.append((number, line.strip()))
-            literal = name in RAW_DIRECTIVES | LITERAL_DIRECTIVES or (
-                opening[1][0] != ":" and not directive
-            )
-            stack.append((opening[1][0], len(opening[1]), literal))
-            kept.append("")
-            continue
-        kept.append(line)
-    masked = mask_code_spans("\n".join(kept))
-    hits = [m.start() for m in ACTIVE_HTML.finditer(masked)]
-    hits += [
-        m.start()
-        for m in HTML_TAG.finditer(masked)
-        if EVENT_ATTR.search(QUOTED.sub('""', m["attrs"]))
-    ]
-    for hit in hits:
-        number = masked.count("\n", 0, hit) + 1
-        found.append((number, lines[number - 1].strip()))
-    return sorted(set(found))
+    return sorted({(n, lines[n - 1].strip()) for n in active_lines(myst_parser(), text)})
 
 
 def site_pages(conf: dict[str, Any]) -> list[str]:
