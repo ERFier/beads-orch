@@ -358,28 +358,268 @@ SHA_USES = re.compile(r"^\s*(?:-\s*)?uses:\s*\S+@[0-9a-f]{40}\s+#\s*v\d", re.M)
 BUILD_CMD = "python -m sphinx -W --keep-going -b html -c docs ."
 
 
+DEPLOY_IF = (
+    "vars.DOCS_PAGES == 'true' && (github.event_name == 'push' "
+    "&& github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')"
+)
+UNPINNED = "a uses: is not pinned to a 40-hex SHA"
+TARGET = "the trigger is pull_request_target"
+NO_PR = "the trigger pull_request is missing"
+WORKFLOW_PERMS = "the workflow-level permissions is not only contents: read"
+BUILD_WRITE = "pages: write or id-token: write outside the deploy job"
+DEPLOY_COND = "the deploy if: is not push to main or workflow_dispatch"
+SECRETS = "the workflow uses a secrets. expression"
+PERSIST = "actions/checkout does not set persist-credentials: false"
+
+
+KEY_LINE = re.compile(r"^( *)([\w.-]+|\"[^\"]*\"|'[^']*')[ ]*:(?:[ ]+(.*?))?[ ]*$")
+UNPARSED = "\0unparsed"
+FALSE_VALUE = re.compile(r"^[\"']?false[\"']?[ ]*(?:#.*)?$")
+READ_ENTRY = re.compile(r"^ +[\w-]+:[ ]+(?:read|none)[ ]*(?:#.*)?$")
+
+
+def _indent(line: str) -> int:
+    return len(line) - len(line.lstrip(" "))
+
+
+def _significant(line: str) -> bool:
+    return bool(line.strip()) and not line.lstrip().startswith("#")
+
+
+def _span_end(lines: list[str], start: int, indent: int) -> int:
+    """Index of the first significant line after start that is indented at or below indent."""
+    for i in range(start + 1, len(lines)):
+        if _significant(lines[i]) and _indent(lines[i]) <= indent:
+            return i
+    return len(lines)
+
+
+def _direct_keys(lines: list[str], start: int, end: int, indent: int) -> dict[str, tuple[str, int]]:
+    """Keys of the mapping whose entries sit at exactly indent, block scalars skipped."""
+    keys: dict[str, tuple[str, int]] = {}
+    skip_above: int | None = None
+    for i in range(start, end):
+        line = lines[i]
+        if not line.strip():
+            continue
+        if skip_above is not None:
+            if _indent(line) > skip_above:
+                continue
+            skip_above = None
+        if not _significant(line) or _indent(line) != indent:
+            continue
+        found = KEY_LINE.match(line)
+        if found is None:
+            if not line.lstrip().startswith("- "):
+                keys.setdefault(UNPARSED, (line, i))
+            continue
+        value = found.group(3) or ""
+        name = found.group(2)
+        if name[0] in "\"'":
+            name = name[1:-1]
+        keys.setdefault(name, (value, i))
+        if value.startswith(("|", ">")):
+            skip_above = indent
+    return keys
+
+
+def _only_read_entries(lines: list[str], key: tuple[str, int], indent: int) -> bool:
+    """True when the permissions key is a block mapping of read/none entries only."""
+    value, idx = key
+    if value:
+        return False
+    body = [x for x in lines[idx + 1 : _span_end(lines, idx, indent)] if _significant(x)]
+    return bool(body) and all(_indent(x) == indent + 2 and READ_ENTRY.match(x) for x in body)
+
+
+def workflow_problems(text: str) -> list[str]:
+    """Return the permission and pin problems of a docs workflow, read as text.
+
+    The permissions and persist-credentials checks fail closed: a form the line scan does not
+    support (inline mapping, shorthand, block scalar) counts as the problem.
+    """
+    problems: list[str] = []
+    lines = text.split("\n")
+    for ref in re.findall(r"^\s*(?:-\s*)?uses:\s*(\S*)", text, re.M):
+        if not re.search(r"@[0-9a-f]{40}$", ref):
+            problems.append(UNPINNED)
+    top = _direct_keys(lines, 0, len(lines), 0)
+    on = top.get("on")
+    triggers: dict[str, tuple[str, int]] = {}
+    if on is not None:
+        triggers = _direct_keys(lines, on[1] + 1, _span_end(lines, on[1], 0), 2)
+    if "pull_request_target" in triggers or UNPARSED in triggers or (on and "target" in on[0]):
+        problems.append(TARGET)
+    if "pull_request" not in triggers:
+        problems.append(NO_PR)
+    perms = top.get("permissions")
+    if UNPARSED in top or perms is None or not _only_read_entries(lines, perms, 0):
+        problems.append(WORKFLOW_PERMS)
+    else:
+        entries = _direct_keys(lines, perms[1] + 1, _span_end(lines, perms[1], 0), 2)
+        if {k: v[0] for k, v in entries.items()} != {"contents": "read"}:
+            problems.append(WORKFLOW_PERMS)
+    jobs = top.get("jobs")
+    job_keys: dict[str, tuple[str, int]] = {}
+    if jobs is not None:
+        job_keys = _direct_keys(lines, jobs[1] + 1, _span_end(lines, jobs[1], 0), 2)
+    build_write = jobs is not None and bool(jobs[0])
+    for name, (value, idx) in job_keys.items():
+        end = _span_end(lines, idx, 2)
+        if name == UNPARSED or (name != "deploy" and value):
+            build_write = True
+            continue
+        fields = _direct_keys(lines, idx + 1, end, 4)
+        job_perms = fields.get("permissions")
+        if name == "deploy":
+            continue
+        if UNPARSED in fields or (job_perms and not _only_read_entries(lines, job_perms, 4)):
+            build_write = True
+    if build_write:
+        problems.append(BUILD_WRITE)
+    deploy = job_keys.get("deploy")
+    cond = None
+    if deploy is not None:
+        cond = _direct_keys(lines, deploy[1] + 1, _span_end(lines, deploy[1], 2), 4).get("if")
+    if cond is None or cond[0] != DEPLOY_IF:
+        problems.append(DEPLOY_COND)
+    if re.search(r"\$\{\{[^}]*\bsecrets\.", text):
+        problems.append(SECRETS)
+    for i, line in enumerate(lines):
+        item = re.match(r"^( *)- ", line)
+        if item is None:
+            continue
+        dash = len(item.group(1))
+        step = list(lines)
+        step[i] = " " * (dash + 2) + line[dash + 2 :]
+        keys = _direct_keys(step, i, _span_end(lines, i, dash), dash + 2)
+        if not keys.get("uses", ("", 0))[0].startswith("actions/checkout@"):
+            continue
+        with_key = keys.get("with")
+        if with_key is None or with_key[0]:
+            problems.append(PERSIST)
+            continue
+        inputs = _direct_keys(
+            lines, with_key[1] + 1, _span_end(lines, with_key[1], dash + 2), dash + 4
+        )
+        persist = inputs.get("persist-credentials")
+        if persist is None or not FALSE_VALUE.match(persist[0]):
+            problems.append(PERSIST)
+    return problems
+
+
+def workflow_text() -> str:
+    return (ROOT / ".github" / "workflows" / "docs.yml").read_text(encoding="utf-8")
+
+
 def test_req304_workflow() -> None:
-    text = (ROOT / ".github" / "workflows" / "docs.yml").read_text(encoding="utf-8")
+    text = workflow_text()
+    assert workflow_problems(text) == []
     assert re.search(r"^on:\n  pull_request:\n    branches: \[develop, main\]", text, re.M)
     assert re.search(r"^  push:\n    branches: \[develop, main\]", text, re.M)
     assert re.search(r"^  workflow_dispatch:", text, re.M)
-    assert "pull_request_target" not in text
-    assert "secrets." not in text
-    uses = re.findall(r"^\s*(?:-\s*)?uses:.*$", text, re.M)
-    assert len(uses) == 5
-    assert len(SHA_USES.findall(text)) == len(uses)
-    assert "persist-credentials: false" in text
-    head, _, deploy = text.partition("\n  deploy:\n")
-    assert re.search(r"^permissions:\n  contents: read\n", head, re.M)
-    assert "pages: write" not in head and "id-token: write" not in head
+    assert len(re.findall(r"^\s*(?:-\s*)?uses:.*$", text, re.M)) == 5
+    assert len(SHA_USES.findall(text)) == len(re.findall(r"^\s*(?:-\s*)?uses:.*$", text, re.M))
+    _, _, deploy = text.partition("\n  deploy:\n")
     assert "pages: write" in deploy and "id-token: write" in deploy
-    cond = re.search(r"^    if: (.*)$", deploy, re.M)
-    assert cond is not None
-    assert cond.group(1) == (
-        "vars.DOCS_PAGES == 'true' && (github.event_name == 'push' "
-        "&& github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')"
-    )
     assert "needs: build" in deploy
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "problem"),
+    [
+        (
+            "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1",
+            "actions/checkout@v4",
+            UNPINNED,
+        ),
+        (
+            "actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0",
+            "actions/setup-python@v4  # previously @6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+            UNPINNED,
+        ),
+        ("  pull_request:\n    branches: [develop, main]\n", "", NO_PR),
+        (
+            "actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346  # v5.0.1\n",
+            "actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346  # v5.0.1\n"
+            "  extra:\n    runs-on: ubuntu-latest\n    permissions:\n      id-token: write\n",
+            BUILD_WRITE,
+        ),
+        (
+            "actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346  # v5.0.1\n",
+            "actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346  # v5.0.1\n"
+            "  extra: {runs-on: ubuntu-latest, permissions: {pages: write}, steps: [{run: echo hi}]}\n",
+            BUILD_WRITE,
+        ),
+        ("  workflow_dispatch:\n", "  pull_request_target:\n  workflow_dispatch:\n", TARGET),
+        (
+            "permissions:\n  contents: read\njobs:",
+            "permissions:\n  contents: write\njobs:",
+            WORKFLOW_PERMS,
+        ),
+        (
+            "permissions:\n  contents: read\njobs:",
+            "permissions:\n  contents: read\n  pages: write\njobs:",
+            WORKFLOW_PERMS,
+        ),
+        (
+            "  build:\n    runs-on: ubuntu-latest\n",
+            "  build:\n    runs-on: ubuntu-latest\n    permissions:\n      pages: write\n",
+            BUILD_WRITE,
+        ),
+        (
+            "  build:\n    runs-on: ubuntu-latest\n",
+            "  build:\n    runs-on: ubuntu-latest\n    permissions: {pages: write}\n",
+            BUILD_WRITE,
+        ),
+        (
+            "  build:\n    runs-on: ubuntu-latest\n",
+            "  build:\n    runs-on: ubuntu-latest\n    permissions: write-all\n",
+            BUILD_WRITE,
+        ),
+        (
+            "  build:\n    runs-on: ubuntu-latest\n",
+            '  build:\n    runs-on: ubuntu-latest\n    "permissions": write-all\n',
+            BUILD_WRITE,
+        ),
+        (
+            "  build:\n    runs-on: ubuntu-latest\n",
+            "  build:\n    runs-on: ubuntu-latest\n    permissions : write-all\n",
+            BUILD_WRITE,
+        ),
+        (
+            "  workflow_dispatch:\n",
+            '  "pull_request_target":\n  workflow_dispatch:\n',
+            TARGET,
+        ),
+        (
+            "  workflow_dispatch:\n",
+            "  'pull_request_target' :\n  workflow_dispatch:\n",
+            TARGET,
+        ),
+        (
+            "          persist-credentials: false\n",
+            "          unused-input: |\n            persist-credentials: false\n",
+            PERSIST,
+        ),
+        (
+            "github.ref == 'refs/heads/main' ||",
+            "(github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop') ||",
+            DEPLOY_COND,
+        ),
+        ("${{ steps.deployment.outputs.page_url }}", "${{ secrets.X }}", SECRETS),
+        ("        with:\n          persist-credentials: false\n", "", PERSIST),
+        (
+            "          persist-credentials: false\n",
+            "          # persist-credentials: false\n          fetch-depth: 1\n",
+            PERSIST,
+        ),
+    ],
+)
+def test_req304_workflow_stand_ins(old: str, new: str, problem: str) -> None:
+    text = workflow_text()
+    assert text.count(old) == 1
+    assert workflow_problems(text.replace(old, new)) == [problem]
 
 
 def test_req303_same_command() -> None:
