@@ -1316,11 +1316,11 @@ orch-agent result --status done --summary "Added the parser and two tests"
 - **Migration:** additive. Custom prompts keep `$RESULT_FILE` and `$ORCH result`; users of `orch prompts --copy` can add the file-tool fallback sentence using `$RESULT_PATH`.
 - **Fields:** the other result fields (for example the answerer's `option`, `answer`, `general`, `escalate`, `reason`) are described by each role's prompt; the answerer result carries `"status": "done"`.
 
-### Allocating sequential ids (ADR-0051)
+### Allocating sequential ids (ADR-0051, ADR-0055)
 
 Use `orch ids <prefix> [--count <n>] [--repo <db>]` to reserve ids for a human, or `orch-agent ids <prefix> [--count <n>]` from an agent run. Prefixes match `[A-Z]{1,8}-?`; `--count` is 1–20 and defaults to 1. `orch ids` defaults to the only configured repo and accepts `--repo` when the workspace has more than one repo. The agent command uses the run's repo and ticket as the reservation owner.
 
-The command scans every local branch (`refs/heads/*`) in the configured `adr_dir`, `security_dir` and `decisions_file`; for `ADR-`, ADR file names in `adr_dir` count too. Only numbers with one to six digits count. Each printed id is reserved in the `ids` section of `state.json` until the base branch contains an id at least that high for the same repo and prefix. Padding follows the highest id found, except `ADR-` ids start at `0001`. Bad input or a repo without id paths exits 2; git or lock failures exit 1. There is no `orch.toml` key to configure.
+The command scans every local branch (`refs/heads/*`) in the configured `adr_dir`, `security_dir` and `decisions_file`; for `ADR-`, ADR file names in `adr_dir` count too. Only numbers with one to six digits count. Ids found on branches and live reservations count upwards from 0 until the first number more than 100 above the previous one; for example, `REQ-999999` in a document is ignored when it is beyond that gap. A printed id never equals an id found on a branch. Padding follows the highest counted id, except `ADR-` ids start at `0001`. Each printed id is reserved in the `ids` section of `state.json` until the counted ids on the base branch reach it. A workspace whose ids start above 100 gets low ids first. Bad input or a repo without id paths exits 2; git or lock failures exit 1. There is no `orch.toml` key to configure.
 
 The bundled prompts reserve ids before writing ADR, requirement, risk or other sequential ids. Workspaces with custom prompts (including prompts copied with `orch prompts --copy`) should add the same rule: call `$ORCH ids <prefix> [--count <n>]` when ids are needed, and use the returned ids rather than choosing numbers from the current branch.
 

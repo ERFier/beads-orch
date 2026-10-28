@@ -375,8 +375,9 @@ def cmd_ids(a: argparse.Namespace) -> None:
         raise SystemExit(2)
     owner = getattr(a, "owner", None) or "human"
     try:
-        per_ref, found = gitops.id_scan(repo, prefix)
-        base_found = per_ref.get(f"refs/heads/{base_of(repo)}")
+        per_ref = gitops.id_scan(repo, prefix)
+        found = set().union(*per_ref.values())
+        base_found = per_ref.get(f"refs/heads/{base_of(repo)}", set())
         ids = state.reserve_ids(
             repo,
             prefix,
