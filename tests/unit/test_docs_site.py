@@ -143,6 +143,56 @@ def reference_definitions(text: str) -> dict[str, str]:
     return found
 
 
+LINK = re.compile(r"(?<!!)\[[^\]]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
+REF = re.compile(r"!?\[([^\]]+)\](?:\[([^\]]*)\]|(?![\[(:]))")
+
+
+def relative_links(path: Path) -> list[tuple[int, str]]:
+    """Line and file part of every relative Markdown link on a page (URLs, anchors skipped)."""
+    text = path.read_text()
+    defs = reference_definitions(text)
+    found = []
+    in_fence = False
+    for number, line in enumerate(text.splitlines(), 1):
+        if line.lstrip().startswith("```"):
+            in_fence = not in_fence
+        if in_fence:
+            continue
+        line = re.sub(r"`[^`]*`", "", line)
+        hits = [(match.start(), match[1]) for match in LINK.finditer(line)]
+        for match in REF.finditer(line):
+            if match[0].startswith("!"):
+                continue
+            target = defs.get(link_label(match[2] or match[1]))
+            if target is None:
+                continue
+            hits.append((match.start(), target))
+        for _, target in sorted(hits, key=lambda hit: hit[0]):
+            if target.startswith(("http://", "https://", "mailto:", "#")):
+                continue
+            file_part = target.split("#", 1)[0]
+            if file_part:
+                found.append((number, file_part))
+    return found
+
+
+def missing_links(path: Path) -> list[str]:
+    return [
+        f"{path.name}:{number}: {target}"
+        for number, target in relative_links(path)
+        if not (
+            ROOT / target.lstrip("/") if target.startswith("/") else path.parent / target
+        ).exists()
+    ]
+
+
+def link_checked_pages() -> list[Path]:
+    pages = [ROOT / "docs" / "index.md"]
+    for sub in ("guide", "reference"):
+        pages += sorted((ROOT / "docs" / sub).rglob("*.md"))
+    return pages
+
+
 def test_req302_sources(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     before = snapshot_repo()
     monkeypatch.chdir(tmp_path)
@@ -223,3 +273,34 @@ def test_req306_navigation() -> None:
 )
 def test_req306_reference_definitions(text: str, expected: dict[str, str]) -> None:
     assert reference_definitions(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("body", "reported"),
+    [
+        ("# T\n\n[x](missing.md)\n", ["page.md:3: missing.md"]),
+        ("# T\n[x](missing.md#sec)\n", ["page.md:2: missing.md"]),
+        ("# T\n[x](#anchor) [y](https://example.org/a.md)\n", []),
+        ("# T\n[m](mailto:a@b.c) [ok](page.md#t)\n", []),
+        ("# T\n- [x][link](missing.md)\n", ["page.md:2: missing.md"]),
+        ("# T\n[Missing][target]\n\n[target]: missing.md\n", ["page.md:2: missing.md"]),
+        ("# T\n[Target][]\n\n[target]: missing.md#s\n", ["page.md:2: missing.md"]),
+        ("# T\nSee [target].\n\n[target]: missing.md\n", ["page.md:2: missing.md"]),
+        ("# T\n[ok][p]\n\n[p]: page.md\n", []),
+        ("# T\n[a][w] [b][h]\n\n[w]: https://example.org/x.md\n[h]: #anchor\n", []),
+        ("# T\n- [x] done [nolabel]\n", []),
+        ("# T\n`[a][t]`\n\n[t]: missing.md\n", []),
+        ("# T\n[^1]: See [x](missing.md).\n", ["page.md:2: missing.md"]),
+        ("# T\n[missing][undefined] [collapsed][]\n", []),
+        ("# T\n![a][t] ![t][] ![t]\n\n[t]: missing.md\n", []),
+        ("# T\n```\n[a][t]\n```\n\n[t]: missing.md\n", []),
+        (
+            "# T\n[a][t] [b](second.md) [t]\n\n[t]: first.md\n",
+            ["page.md:2: first.md", "page.md:2: second.md", "page.md:2: first.md"],
+        ),
+    ],
+)
+def test_req306_link_check_reports_missing(tmp_path: Path, body: str, reported: list[str]) -> None:
+    page = tmp_path / "page.md"
+    page.write_text(body)
+    assert missing_links(page) == reported
