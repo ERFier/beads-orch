@@ -15,7 +15,7 @@ def _row(tid, title="T", desc="", labels=("change:c",)):
 
 @pytest.fixture
 def ctx(monkeypatch):
-    def run(rows, *, ready_ids=(), change_tickets=True, labels=("change:c",)):
+    def run(rows, *, ready_ids=(), change_tickets=True, labels=("change:c",), notes=None):
         monkeypatch.setattr(agents, "change_members", lambda db, v: rows)
         monkeypatch.setattr(agents, "ready", lambda db: [{"id": r} for r in ready_ids])
         monkeypatch.setattr(agents, "issue", lambda db, tid: {})
@@ -23,6 +23,8 @@ def ctx(monkeypatch):
         monkeypatch.setattr(agents, "decisions_text", lambda db: "")
         monkeypatch.setattr(agents, "memories_text", lambda db: "")
         i = {"id": "x-1.2", "title": "me", "description": "", "labels": list(labels)}
+        if notes is not None:
+            i["notes"] = notes
         return agents.ticket_context("db", i, {}, change_tickets=change_tickets)
 
     return run
@@ -83,3 +85,13 @@ def test_req38_i_member_text_stays_inside_its_line(ctx):
 @pytest.mark.parametrize("value", ["a,b", "a b", "a\x1bb", ""])
 def test_req38_i_unusable_change_label_gives_no_section(ctx, value):
     assert HEADING not in ctx([_row("x-5")], labels=(f"change:{value}",))
+
+
+def test_ticket_notes_reach_the_prompt_but_not_parent_notes(ctx):
+    parent = {"id": "x-1", "notes": "parent decision"}
+    out = ctx([parent], change_tickets=False, notes="my decision")
+    assert "## Ticket notes\nmy decision" in out
+    assert out.index("## Ticket notes") > out.index("# Ticket x-1.2")
+    assert "parent decision" not in out
+    for empty in (None, "", "  \n"):
+        assert "## Ticket notes" not in ctx([parent], change_tickets=False, notes=empty)
