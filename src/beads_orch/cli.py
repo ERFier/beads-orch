@@ -1567,10 +1567,38 @@ def _ranking_needs_human(o: dict | None) -> bool:
         return False
 
 
+def _spent_pins(e: dict) -> list[tuple[str, str]]:
+    """Pins outside the stored batches that Beads shows as used up, with the reason."""
+    spent: list[tuple[str, str]] = []
+    for cid in candidates.missing_pinned(e):
+        found: list[dict] = []
+        failed = False
+        for db in all_dbs():
+            try:
+                i = issue(db, cid)
+            except (OSError, subprocess.SubprocessError, ValueError, RuntimeError):
+                failed = True  # a repo that does not hold the id fails like an unreadable one
+                continue
+            if isinstance(i, dict) and i:
+                found.append(i)
+        if failed and not found:
+            continue  # nothing read anywhere: the pin is kept
+        reason = candidates.pin_spent(cid, found)
+        if reason is not None:
+            spent.append((cid, reason))
+    return spent
+
+
 def _candidates_show(a) -> int:
     s = load_state()
     candidates.open_ticket(s)  # drops a closed ticket from the entry
     e = candidates.entry(s)
+    lines = candidates.drop_pins(s, _spent_pins(e))
+    with contextlib.redirect_stdout(sys.stderr) if a.json else contextlib.nullcontext():
+        for line in lines:
+            log(line)  # on stderr with --json, so stdout stays one JSON document
+    if lines:
+        e = candidates.entry(s)
     marks = candidates._expedited(s)
     rs = candidates.rows(e, marks)
     autonomy = C.candidates["autonomy"]
@@ -1584,6 +1612,8 @@ def _candidates_show(a) -> int:
             s["candidates"] = {}
         s["candidates"]["v"] = 1
         s["candidates"]["shown"] = candidates.shown_binding(e, rs)
+        save_state(s)
+    elif lines:
         save_state(s)
     return 0
 
