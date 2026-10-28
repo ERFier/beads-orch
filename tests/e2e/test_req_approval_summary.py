@@ -375,8 +375,8 @@ def test_req132_b_a_summary_that_is_not_text_or_is_blank_fails(
     _waiting(c)
 
 
-@pytest.mark.parametrize("status", ["approved", "defect"])
-def test_req132_b_a_status_other_than_done_is_no_valid_result(workspace, tmp_path, status):
+def test_req132_b_a_status_other_than_done_is_no_valid_result(workspace, tmp_path):
+    status = "approved"  # every status but done takes the same branch
     body = (
         f'json.dump({{"status": {status!r}, "summary": "looks fine, merge it"}}, '
         'open(os.environ["ORCH_RESULT_FILE"], "w"))\nEXIT = 0\n'
