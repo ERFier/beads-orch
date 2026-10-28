@@ -1704,7 +1704,6 @@ def do_merge(db, tid, s, target=None, *, decided: str | None = None, approved: b
     label_rm(db, tid, "needs-human")
     bd_close(db, tid, f"Merged into {target}")
     remove_worktree(db, tid, branch)
-    prune_replanned(db, tid)
     log(f"{tid}: merged into {db}/{target}")
     emit("merged", db=db, ticket=i, branch=branch)
     return True, "", ""
@@ -2955,3 +2954,14 @@ def check_changes(s: dict) -> None:
                 label_rm(db, epic, "needs-human")
                 del rec["integration"]
                 log(f"{k}: no integration branch; the change uses {base_of(db)}")
+    _prune_replanned_refs()
+
+
+def _prune_replanned_refs() -> None:
+    """Delete the kept tips of closed ticket trees (ADR-0058); never stops the loop."""
+    for db in all_dbs():
+        try:
+            for ref in prune_closed_replanned(db):
+                log(f"{ref}: ticket tree closed, kept tip removed")
+        except Exception as e:  # noqa: BLE001
+            log(f"replanned refs of {db} not pruned: {type(e).__name__}")
