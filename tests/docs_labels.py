@@ -293,8 +293,14 @@ def _closure_writes(root: ast.AST, name: str, result: Bindings, own: ast.AST | N
                 if isinstance(child, ast.Lambda):
                     binds = name in _lambda_params(child)
                 else:
-                    local = local_bindings(child, name)
-                    binds = bool(local.assigned or local.opaque)
+                    if any(
+                        isinstance(n, ast.Nonlocal) and name in n.names for n in ast.walk(child)
+                    ):
+                        result.closed = True  # a nonlocal rebinds the enclosing scope's name
+                        binds = True
+                    else:
+                        local = local_bindings(child, name)
+                        binds = bool(local.assigned or local.opaque)
                 if binds:
                     for part in _outer_parts(child):
                         visit_node(part, chain)
