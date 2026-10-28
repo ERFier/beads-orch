@@ -36,13 +36,13 @@ The installed `orch` never runs the code in progress; it is reinstalled from a t
 VS Code and the devcontainer CLI share the container when they open the same host folder: both find it by that folder's path. Always open the same folder; a second folder (another worktree, say) gets a second container on the same workspace volume. Closing VS Code leaves the container running (`shutdownAction` is `none`), but not the processes in its terminals, so run the dispatcher in tmux:
 
 ```bash
-tmux new -s orch 'orch run'   # detach with Ctrl-b d
-tmux attach -t orch           # later, from VS Code or devcontainer exec
+tmux new -s orch '. ~/.config/orch/secrets.env; orch run'   # detach with Ctrl-b d
+tmux attach -t orch                                       # later, from VS Code or devcontainer exec
 ```
 
 A container restart (rebuild, `podman machine stop`, a host reboot) stops `orch`; start it again and it recovers interrupted tickets.
 
-Logins and sessions of Claude Code, Codex and opencode live in the volumes `beads-orch-claude`, `beads-orch-codex`, `beads-orch-opencode-config` and `beads-orch-opencode-data`, so they survive a rebuild. Removing the volumes (`docker volume rm …`) resets the container completely; uncommitted or unpushed work in `beads-orch-workspace` is lost with it.
+Logins and sessions of Claude Code, Codex and opencode live in the volumes `beads-orch-claude`, `beads-orch-codex`, `beads-orch-opencode-config` and `beads-orch-opencode-data`, so they survive a rebuild. orch's files outside the repo live in the volume `beads-orch-config` at `~/.config/orch` (mode 700): the machine settings `machine.toml` (schedule and profiles, ADR-0045) and, by convention, `secrets.env`, a file of `export ORCH_SECRET_…=…` lines (mode 600) that the tmux command above sources before `orch run`, since orch reads secrets from environment variables or a keyring (ADR-0035), not from files. Both belong to the machine, not the repo: on a new machine the volume starts empty, so write `machine.toml` for its memory and cores and create `secrets.env` again. Removing the volumes (`docker volume rm …`) resets the container completely; uncommitted or unpushed work in `beads-orch-workspace` is lost with it.
 
 `scripts/orch_stats.py` reads orch's run logs, the agents' transcripts and the Beads database and prints statistics per epic, day, model and run kind (duration, retries, tokens, cost, test time). Snapshots and what changed between them are kept in [run-statistics.md](run-statistics.md).
 

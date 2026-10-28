@@ -41,6 +41,8 @@ RUN install -d -o vscode -g vscode \
       /home/vscode/.codex \
       /home/vscode/.config /home/vscode/.config/opencode /home/vscode/.config/gh \
       /home/vscode/.local /home/vscode/.local/share /home/vscode/.local/share/opencode
+# Mount point of beads-orch-config; it holds secrets.env, so only vscode may read it.
+RUN install -d -m 700 -o vscode -g vscode /home/vscode/.config/orch
 
 # Lives in the image because the workspace volume is still empty when it runs.
 COPY --chmod=755 post-create.sh /usr/local/bin/beads-orch-post-create

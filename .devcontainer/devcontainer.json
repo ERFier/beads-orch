@@ -30,6 +30,8 @@
   "mounts": [
     // Logins, settings and sessions of gh and the agents survive a rebuild.
     "source=beads-orch-gh,target=/home/vscode/.config/gh,type=volume",
+    // orch's machine settings (machine.toml) and the sourced secrets.env, outside the repo.
+    "source=beads-orch-config,target=/home/vscode/.config/orch,type=volume",
     "source=beads-orch-claude,target=/home/vscode/.claude,type=volume",
     "source=beads-orch-codex,target=/home/vscode/.codex,type=volume",
     "source=beads-orch-opencode-config,target=/home/vscode/.config/opencode,type=volume",
