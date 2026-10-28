@@ -7,6 +7,17 @@ set -euo pipefail
 ws="$PWD"
 repo="${BEADS_ORCH_REPO:-https://github.com/tommylehmann/beads-orch.git}"
 git config --global --add safe.directory "$ws"
+# The named volumes keep the owner they got when they were created. When that is
+# not vscode's uid (a volume created by a container whose vscode had another uid,
+# e.g. before updateRemoteUserUID was turned off), vscode cannot write them and the
+# clone or the gh login fails with Permission denied: give them back to vscode.
+for d in /workspaces /workspaces/beads-orch "$HOME/.config/gh" "$HOME/.config/orch" \
+         "$HOME/.claude" "$HOME/.codex" "$HOME/.config/opencode" "$HOME/.local/share/opencode"; do
+  if [ -d "$d" ] && [ "$(stat -c %u "$d")" != "$(id -u)" ]; then
+    echo "post-create: $d belongs to uid $(stat -c %u "$d"), giving it to $(id -un)" >&2
+    sudo chown -R "$(id -u):$(id -g)" "$d"
+  fi
+done
 # Without a gh login there is nothing to clone with: stop right away with
 # instructions instead of installing for minutes first. The container is still
 # usable; rerunning this script after the login does the rest.
