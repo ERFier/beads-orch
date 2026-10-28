@@ -11,7 +11,7 @@ import re
 import subprocess
 import time
 import unicodedata
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from datetime import time as datetime_time
@@ -47,6 +47,24 @@ ID_PREFIX_RE = re.compile(r"[A-Z]{1,8}-?")
 class IdNumber:
     value: int
     width: int
+
+
+ID_GAP = 100
+
+
+def counted_top(numbers: Iterable[IdNumber]) -> IdNumber | None:
+    """The highest number reached counting up from 0 without a gap above ID_GAP (ADR-0055)."""
+    first: dict[int, IdNumber] = {}
+    for number in numbers:
+        first.setdefault(number.value, number)
+    top: IdNumber | None = None
+    previous = 0
+    for value in sorted(first):
+        if value - previous > ID_GAP:
+            break
+        top = first[value]
+        previous = value
+    return top
 
 
 PAUSE_STEPS_MAX = 3
@@ -330,8 +348,8 @@ def reserve_ids(
     prefix: str,
     count: int,
     owner: str,
-    found: IdNumber | None,
-    base_found: IdNumber | None,
+    found: Iterable[IdNumber],
+    base_found: Iterable[IdNumber],
     now: str,
 ) -> list[str]:
     """Read, prune, choose and record ids in one state lock hold (ADR-0051)."""
@@ -347,7 +365,8 @@ def reserve_ids(
         if not isinstance(disk, dict):
             raise RuntimeError(f"ids: cannot read {C.state_file.name}: expected an object")
         ids = _section(disk, "ids").copy()
-        highest = found
+        base_top = counted_top(base_found)
+        remaining: list[IdNumber] = []
         pattern = re.compile(re.escape(f"{db}:{prefix}") + r"(\d{1,6})")
         for key in list(ids):
             match = pattern.fullmatch(key)
@@ -355,10 +374,11 @@ def reserve_ids(
                 continue
             digits = match[1]
             number = IdNumber(int(digits), len(digits))
-            if base_found is not None and number.value <= base_found.value:
+            if base_top is not None and number.value <= base_top.value:
                 del ids[key]
-            elif highest is None or number.value > highest.value:
-                highest = number
+            else:
+                remaining.append(number)
+        highest = counted_top([*found, *remaining])
         start = highest.value + 1 if highest is not None else 1
         width = highest.width if highest is not None else (4 if prefix == "ADR-" else 1)
         if start + count - 1 > 999999:
