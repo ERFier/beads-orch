@@ -257,6 +257,9 @@ def _change_tickets_section(db, i) -> str | None:
 
 def ticket_context(db, i, st, *, change_tickets: bool = False):
     parts = [f"# Ticket {i['id']}: {i.get('title', '')}\n\n{i.get('description', '')}"]
+    notes = i.get("notes")
+    if isinstance(notes, str) and notes.strip():
+        parts.append("## Ticket notes\n" + notes)
     answered = sorted(
         (q for q in q_all() if q["db"] == db and q["blocks"] == i["id"] and q.get("answer")),
         key=lambda q: (q.get("answered_at") or q.get("asked_at") or "", q["id"]),
