@@ -116,6 +116,33 @@ def undeclared_upper_bounds(table: dict[str, list[str]]) -> list[str]:
     ]
 
 
+def link_label(label: str) -> str:
+    return " ".join(label.split()).casefold()
+
+
+def reference_definitions(text: str) -> dict[str, str]:
+    """Destination of every link reference definition, keyed by its normalised label."""
+    definition = re.compile(
+        r"^ {0,3}\[((?:\\.|[^\]\\])+)\]:[ \t]*(<[^>]*>|\S+?)"
+        r"(?:[ \t]+(?:\"[^\"]*\"|'[^']*'|\([^)]*\)))?[ \t]*$"
+    )
+    found: dict[str, str] = {}
+    in_fence = False
+    for line in text.splitlines():
+        if line.lstrip().startswith("```"):
+            in_fence = not in_fence
+        if in_fence:
+            continue
+        match = definition.fullmatch(line)
+        if match is None or match[1].startswith("^"):
+            continue
+        destination = match[2]
+        if destination.startswith("<") and destination.endswith(">"):
+            destination = destination[1:-1]
+        found.setdefault(link_label(match[1]), destination)
+    return found
+
+
 def test_req302_sources(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     before = snapshot_repo()
     monkeypatch.chdir(tmp_path)
@@ -178,3 +205,21 @@ def test_req306_navigation() -> None:
     assert [t["caption"] for t in trees] == CAPTIONS
     assert uncovered(included_files(conf), trees) == []
     assert uncovered(["docs/new.md"], trees) == ["docs/new.md"]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("[target]: missing.md", {"target": "missing.md"}),
+        ('  [Two  Words]: <a b.md> "T"', {"two words": "a b.md"}),
+        ("[x]: y.md 'T'", {"x": "y.md"}),
+        ("[x]: y.md (T)", {"x": "y.md"}),
+        ("[a]: first.md\n[a]: second.md", {"a": "first.md"}),
+        ("```\n[x]: y.md\n```", {}),
+        ("    [x]: y.md", {}),
+        ("[^1]: note", {}),
+        ("text [x]: y.md", {}),
+    ],
+)
+def test_req306_reference_definitions(text: str, expected: dict[str, str]) -> None:
+    assert reference_definitions(text) == expected
