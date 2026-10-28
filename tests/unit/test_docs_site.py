@@ -375,8 +375,8 @@ PERSIST = "actions/checkout does not set persist-credentials: false"
 def workflow_problems(text: str) -> list[str]:
     """Return the permission and pin problems of a docs workflow, read as text."""
     problems: list[str] = []
-    for line in re.findall(r"^\s*(?:-\s*)?uses:.*$", text, re.M):
-        if not re.search(r"@[0-9a-f]{40}(\s|$)", line):
+    for ref in re.findall(r"^\s*(?:-\s*)?uses:\s*(\S*)", text, re.M):
+        if not re.search(r"@[0-9a-f]{40}$", ref):
             problems.append(UNPINNED)
     if re.search(r"^\s+pull_request_target\s*:", text, re.M):
         problems.append(TARGET)
@@ -399,7 +399,13 @@ def workflow_problems(text: str) -> list[str]:
     if re.search(r"\$\{\{[^}]*\bsecrets\.", text):
         problems.append(SECRETS)
     for step in text.split("\n      - "):
-        if "actions/checkout@" in step and "persist-credentials: false" not in step:
+        if not re.search(r"^[\s-]*uses:\s*actions/checkout@", step, re.M):
+            continue
+        if not re.search(
+            r"^\s+with:[ ]*\n(?:\s+(?!persist-credentials:)\S.*\n)*?\s+persist-credentials: false[ ]*$",
+            step,
+            re.M,
+        ):
             problems.append(PERSIST)
     return problems
 
@@ -427,6 +433,11 @@ def test_req304_workflow() -> None:
         (
             "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1",
             "actions/checkout@v4",
+            UNPINNED,
+        ),
+        (
+            "actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0",
+            "actions/setup-python@v4  # previously @6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
             UNPINNED,
         ),
         ("  pull_request:\n    branches: [develop, main]\n", "", NO_PR),
@@ -459,6 +470,11 @@ def test_req304_workflow() -> None:
         ),
         ("${{ steps.deployment.outputs.page_url }}", "${{ secrets.X }}", SECRETS),
         ("        with:\n          persist-credentials: false\n", "", PERSIST),
+        (
+            "          persist-credentials: false\n",
+            "          # persist-credentials: false\n          fetch-depth: 1\n",
+            PERSIST,
+        ),
     ],
 )
 def test_req304_workflow_stand_ins(old: str, new: str, problem: str) -> None:
