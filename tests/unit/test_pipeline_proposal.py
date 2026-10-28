@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
@@ -284,3 +285,26 @@ def test_req243_e_the_proposal_is_created_below_the_change_ticket_without_fallba
     monkeypatch.setattr(pipeline, "create_child", create_child)
     pipeline._propose(env.ctx(env.entry))
     assert seen == [("ct-1", None)]
+
+
+@pytest.mark.req("REQ-293")
+@pytest.mark.parametrize(
+    ("state", "pins"), [("merged", ["x-7"]), ("ready", ["x-7"]), ("open", ["x-3", "x-7"])]
+)
+def test_req293_proposed_pin_dropped(propose_env, monkeypatch, state, pins):
+    env = propose_env
+    monkeypatch.setattr(pipeline, "_proposal_state", lambda ctx: state)
+    env.entry["proposed"] = []
+    env.entry["proposal"] = {
+        "ticket": "x-20",
+        "change": "b-1",
+        "folder": "openspec/changes/b-1",
+        "candidates": ["x-3"],
+    }
+    ctx = env.ctx(env.entry)
+    ctx.now = datetime(2026, 10, 28, tzinfo=UTC)
+    ctx.s["candidates"] = {"v": 1, "pins": ["x-3", "x-7"]}
+    pipeline._propose(ctx)
+    assert ctx.s["candidates"]["pins"] == pins
+    line = "candidates: pin of x-3 used up (proposed in x-20)"
+    assert (line in env.logs) is (state != "open")
