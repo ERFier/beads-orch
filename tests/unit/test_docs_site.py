@@ -463,10 +463,10 @@ def workflow_problems(text: str) -> list[str]:
     job_keys: dict[str, tuple[str, int]] = {}
     if jobs is not None:
         job_keys = _direct_keys(lines, jobs[1] + 1, _span_end(lines, jobs[1], 0), 2)
-    build_write = False
-    for name, (_, idx) in job_keys.items():
+    build_write = jobs is not None and bool(jobs[0])
+    for name, (value, idx) in job_keys.items():
         end = _span_end(lines, idx, 2)
-        if name == UNPARSED:
+        if name == UNPARSED or (name != "deploy" and value):
             build_write = True
             continue
         fields = _direct_keys(lines, idx + 1, end, 4)
@@ -543,6 +543,12 @@ def test_req304_workflow() -> None:
             "actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346  # v5.0.1\n",
             "actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346  # v5.0.1\n"
             "  extra:\n    runs-on: ubuntu-latest\n    permissions:\n      id-token: write\n",
+            BUILD_WRITE,
+        ),
+        (
+            "actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346  # v5.0.1\n",
+            "actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346  # v5.0.1\n"
+            "  extra: {runs-on: ubuntu-latest, permissions: {pages: write}, steps: [{run: echo hi}]}\n",
             BUILD_WRITE,
         ),
         ("  workflow_dispatch:\n", "  pull_request_target:\n  workflow_dispatch:\n", TARGET),
