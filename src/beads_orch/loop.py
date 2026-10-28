@@ -58,6 +58,7 @@ from .gitops import (
     ensure_excludes,
     held_change,
     hold_for_approval,
+    paths_text,
     rebound_tip,
     route_merge_failure,
     ticket_base,
@@ -360,10 +361,10 @@ def dispatchable(
         mine = role in C.roles and C.roles[role].get("level", "repo") == level_of(db)
         if status != "open" or hold:
             if skipped is not None and mine:
-                if status != "open":
-                    skipped.append((i["id"], "not-open", str(status)))
-                else:
+                if hold:
                     skipped.append((i["id"], "label", ", ".join(sorted(hold))))
+                else:
+                    skipped.append((i["id"], "not-open", str(status)))
             continue
         if mine:
             rc = C.roles[role]
@@ -403,7 +404,11 @@ def dispatchable(
             held = held_change(db, i["id"], s) if s is not None else None
             if held is not None:
                 if skipped is not None:
-                    why = "conflict" if held[1].get("conflict") else "blocked"
+                    rec = held[1]
+                    if rec.get("conflict"):
+                        why = f"base conflict in {paths_text(rec['conflict'])}"
+                    else:
+                        why = one_line(str(rec.get("blocked")), 200)
                     skipped.append((i["id"], "change-held", f"{held[0]}: {why}"))
                 if not quiet and _CHANGE_HELD.get((db, i["id"])) != held[0]:
                     _CHANGE_HELD[(db, i["id"])] = held[0]

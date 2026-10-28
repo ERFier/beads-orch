@@ -281,12 +281,18 @@ def test_req300_quiet_order(order_loop):
         ("not-open", ("t", "not-open", "closed")),
         ("provider-paused", ("t", "provider-paused", "pa until 10:00, pb until 11:00")),
         ("sub-tickets", ("t", "sub-tickets", ", ".join(f"t.{n}" for n in range(1, 21)))),
-        ("change-held", ("t", "change-held", "chg: conflict")),
+        ("label-and-closed", ("t", "label", "needs-human")),
+        ("change-blocked", ("t", "change-held", "chg: branch x exists and orch did not create it")),
+        ("change-conflict", ("t", "change-held", "chg: base conflict in a.py, b/c.py")),
     ],
 )
 def test_req301_skipped_reasons(order_loop, monkeypatch, case, expected):
     loop, _, _ = order_loop
-    extra = {"label": {"labels": ["needs-human"]}, "not-open": {"status": "closed"}}
+    extra = {
+        "label": {"labels": ["needs-human"]},
+        "not-open": {"status": "closed"},
+        "label-and-closed": {"labels": ["needs-human"], "status": "closed"},
+    }
     monkeypatch.setattr(loop, "labels", lambda i: i["labels"])
     if case == "provider-paused":
         monkeypatch.setitem(loop.C.roles["r"], "tools", ["x", "y"])
@@ -297,8 +303,12 @@ def test_req301_skipped_reasons(order_loop, monkeypatch, case, expected):
         monkeypatch.setattr(
             loop, "open_descendants", lambda tid, rows: [f"t.{n}" for n in range(1, 26)]
         )
-    if case == "change-held":
-        monkeypatch.setattr(loop, "held_change", lambda db, tid, s: ("chg", {"conflict": True}))
+    recs = {
+        "change-blocked": {"blocked": "branch x exists and orch did not create it"},
+        "change-conflict": {"conflict": ["a.py", "b/c.py"], "blocked": "ignored"},
+    }
+    if case in recs:
+        monkeypatch.setattr(loop, "held_change", lambda db, tid, s: ("chg", recs[case]))
     rows = [row("t", **extra.get(case, {})), row("n", role="none", status="closed")]
     skipped: list[tuple[str, str, str]] = []
     cands = loop.dispatchable(
