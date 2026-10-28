@@ -47,6 +47,7 @@ the result with an acceptance gate and merges after approval. It never pushes. S
 :hidden:
 :glob:
 
+/docs/reference/labels
 /docs/reference/cli
 /docs/reference/configuration
 /docs/reference/prompts
