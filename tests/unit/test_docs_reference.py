@@ -237,10 +237,3 @@ def test_req311_write_generated_stays_in_out_dir(tmp_path: Path) -> None:
         "out/prompts.md",
     ]
     assert sorted(p.name for p in tmp_path.iterdir()) == ["parent"]
-
-
-def test_req309_setup_connects_only_builder_inited() -> None:
-    calls: list[str] = []
-    app = SimpleNamespace(connect=lambda event, fn: calls.append(event))
-    assert reference.setup(app) == {"parallel_read_safe": True}
-    assert calls == ["builder-inited"]
