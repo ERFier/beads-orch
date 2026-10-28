@@ -137,10 +137,14 @@ def test_write_generated_rewrites_on_change(
         if name == "main" or name.startswith("cmd_"):
             monkeypatch.setattr(cli, name, forbidden)
     connected = {}
+    lexers = {}
     app = SimpleNamespace(
-        srcdir=str(tmp_path), connect=lambda event, fn: connected.update({event: fn})
+        srcdir=str(tmp_path),
+        connect=lambda event, fn: connected.update({event: fn}),
+        add_lexer=lambda name, lexer: lexers.update({name: lexer}),
     )
     assert reference.setup(app) == {"parallel_read_safe": True}
+    assert [(name, lexer.__name__) for name, lexer in lexers.items()] == [("mermaid", "TextLexer")]
     assert set(connected) == {"builder-inited"}
     connected["builder-inited"](app)
     out_dir = tmp_path / "docs/reference/generated"
