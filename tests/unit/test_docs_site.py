@@ -401,6 +401,7 @@ DIRECTIVE = re.compile(r"^\s*\{([^}\s]+)\}", re.I)
 RAW_DIRECTIVES = {"raw", "eval-rst"}
 LITERAL_DIRECTIVES = {"code-block", "code", "sourcecode", "literalinclude", "math", "mermaid"}
 BACKTICKS = re.compile(r"`+")
+BLOCK_START = re.compile(r"^ {0,3}(?:#{1,6}(?:\s|$)|[-*+](?:\s|$)|\d{1,9}[.)](?:\s|$)|>)")
 
 
 def mask(text: str, start: int, end: int) -> str:
@@ -411,7 +412,8 @@ def mask(text: str, start: int, end: int) -> str:
 def mask_code_spans(text: str) -> str:
     """Blank inline code spans: a backtick run closes at the next run of equal length.
 
-    A span ends at a blank line, and one opened in a table row ends with that row.
+    A span ends at a blank line or at a line that starts another block (heading,
+    list item, quote), and one opened in a table row ends with that row.
     A backslash-escaped backtick opens nothing, and backticks inside an HTML tag
     (for example in an attribute value) neither open nor close a span.
     """
@@ -433,6 +435,8 @@ def mask_code_spans(text: str) -> str:
         row = text[text.rfind("\n", 0, start) + 1 :].lstrip().startswith("|")
         if "\n\n" in between or (row and "\n" in between):
             continue
+        if any(BLOCK_START.match(part) for part in text[opener_end : closer.end()].split("\n")[1:]):
+            continue
         text = mask(text, start, closer.end())
         pos = closer.end()
     return text
@@ -450,6 +454,8 @@ def active_html(text: str) -> list[tuple[int, str]]:
     stack: list[tuple[str, int, bool]] = []
     for number, line in enumerate(lines, 1):
         opening = FENCE.match(line)
+        if opening and opening[1][0] == "`" and "`" in opening[2]:
+            opening = None
         if stack:
             char, size, literal = stack[-1]
             if (
@@ -538,6 +544,19 @@ def test_req303_active_html_found(text: str) -> None:
 @pytest.mark.parametrize(
     "text",
     [
+        "```example`text\n\n<img onerror=x>\n",
+        "`example\n# Heading\n<img onerror=x>\n`",
+        "`example\n- item\n<img onerror=x>\n`",
+        "`example\n> quote\n<img onerror=x>\n`",
+    ],
+)
+def test_req303_active_html_reported_at_line_3(text: str) -> None:
+    assert [number for number, _ in active_html(text)] == [3]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
         "```\n<script>x</script>\n<img onerror=x>\n```",
         "````text\n```{raw} html\n```\n````",
         "~~~\n[a](javascript:x)\n~~~",
@@ -550,6 +569,8 @@ def test_req303_active_html_found(text: str) -> None:
         "`{eval-rst}` `<script>`",
         "````md\n```{raw} html\n```\n<script>\n````",
         "<img title=\"onerror=x\" alt='a > b'>",
+        "```{raw} html```",
+        "Para `first\nsecond\nthird` end.",
         '`<a title="`">` and <b title="x">',
     ],
 )
