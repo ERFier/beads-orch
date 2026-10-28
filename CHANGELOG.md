@@ -6,6 +6,13 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.35.3] - 2026-10-28
+
+### Fixed
+
+- A pin now ends when its candidate is closed, stops being a candidate or its change is proposed; `orch candidates` no longer reports closed pinned candidates as missing.
+
+
 ## [0.35.2] - 2026-10-28
 
 ### Fixed
