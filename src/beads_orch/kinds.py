@@ -1117,7 +1117,11 @@ def _earlier_attempt(db: str, tid: str) -> str:
     parent = tid
     while "." in parent:
         parent = parent.rsplit(".", 1)[0]
-        for ref, sha in replanned_refs(db, parent):
+        try:
+            kept = replanned_refs(db, parent)
+        except KeepError:  # unreadable refs: no section, the prompt still works
+            continue
+        for ref, sha in kept:
             lines.append(f"- {parent}: `{ref}` ({sha[:12]})")
     if not lines:
         return ""

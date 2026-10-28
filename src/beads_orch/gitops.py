@@ -239,6 +239,14 @@ def remove_worktree(db, tid, branch):
 REPLANNED_REFS = "refs/orch/replanned"
 
 
+class KeepError(RuntimeError):
+    """The tip of a replanned ticket's branch could not be kept; its branch must stay."""
+
+
+def _err(r) -> str:
+    return (r.stderr or "").strip()
+
+
 def replanned_refs(db: str, tid: str) -> list[tuple[str, str]]:
     """(ref, sha) of the kept tips of a replanned ticket, oldest first; never a branch or tag."""
     r = git(
@@ -248,13 +256,11 @@ def replanned_refs(db: str, tid: str) -> list[tuple[str, str]]:
         cwd=ref_dir(db),
         check=False,
     )
+    if r.returncode:
+        raise KeepError(f"git for-each-ref of the kept tips of {tid} failed: {_err(r)}")
     rows = [line.split() for line in r.stdout.splitlines() if line.strip()]
     found = [(a, b) for a, b in rows if a.rsplit("/", 1)[1].isdigit()]
     return sorted(found, key=lambda x: int(x[0].rsplit("/", 1)[1]))
-
-
-class KeepError(RuntimeError):
-    """The tip of a replanned ticket's branch could not be kept; its branch must stay."""
 
 
 def keep_replanned(db: str, tid: str, branch: str | None, base: str | None = None) -> str | None:
@@ -285,7 +291,7 @@ def keep_replanned(db: str, tid: str, branch: str | None, base: str | None = Non
         if kept_sha == sha:
             return name
     ref = f"{REPLANNED_REFS}/{tid}/{int(kept[-1][0].rsplit('/', 1)[1]) + 1 if kept else 1}"
-    r = git("update-ref", ref, sha, cwd=rd, check=False)
+    r = git("update-ref", ref, sha, "0" * len(sha), cwd=rd, check=False)  # never overwrites
     if r.returncode:
         raise KeepError(f"git update-ref {ref} failed: {(r.stderr or '').strip()}")
     return ref
@@ -293,7 +299,11 @@ def keep_replanned(db: str, tid: str, branch: str | None, base: str | None = Non
 
 def prune_replanned(db: str, tid: str) -> None:
     """Delete the kept tips of a ticket whose tree is merged."""
-    for name, _ in replanned_refs(db, tid):
+    try:
+        refs = replanned_refs(db, tid)
+    except KeepError:
+        return  # unreadable refs stay
+    for name, _ in refs:
         git("update-ref", "-d", name, cwd=ref_dir(db), check=False)
 
 
@@ -320,7 +330,10 @@ def prune_closed_replanned(db: str) -> list[str]:
         if any(x.get("id") == root for x in tree) and all(
             x.get("status") == "closed" for x in tree
         ):
-            gone += [name for name, _ in replanned_refs(db, root)]
+            try:
+                gone += [name for name, _ in replanned_refs(db, root)]
+            except KeepError:
+                continue
             prune_replanned(db, root)
     return gone
 

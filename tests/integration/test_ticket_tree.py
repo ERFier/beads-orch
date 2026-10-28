@@ -303,6 +303,25 @@ def test_replan_failed_ref_write_raises_and_keeps_branch(tmp_path, monkeypatch):
     assert gitops.git("rev-parse", "--verify", "refs/heads/feature/x", cwd=tmp_path).stdout
 
 
+def test_replan_failed_enumeration_raises_and_keeps_earlier_tips(tmp_path, monkeypatch):
+    gitops, g = _repo(tmp_path, monkeypatch)
+    assert gitops.keep_replanned("r", "t-1", "feature/x") == "refs/orch/replanned/t-1/1"
+    g("commit", "-q", "--allow-empty", "-m", "second attempt")
+    before = gitops.replanned_refs("r", "t-1")
+    real = gitops.git
+
+    def failing(*a, **k):
+        if a[0] == "for-each-ref":
+            return subprocess.CompletedProcess(a, 128, "", "fatal")
+        return real(*a, **k)
+
+    monkeypatch.setattr(gitops, "git", failing)
+    with pytest.raises(gitops.KeepError):
+        gitops.keep_replanned("r", "t-1", "feature/x")
+    monkeypatch.setattr(gitops, "git", real)
+    assert gitops.replanned_refs("r", "t-1") == before
+
+
 def test_replan_missing_or_empty_branch_keeps_nothing(tmp_path, monkeypatch):
     gitops, g = _repo(tmp_path, monkeypatch)
     assert gitops.keep_replanned("r", "t-1", "feature/nope") is None
