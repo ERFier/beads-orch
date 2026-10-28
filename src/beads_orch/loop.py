@@ -13,7 +13,7 @@ import sys
 import threading
 import time
 import traceback
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from functools import partial
 
@@ -58,6 +58,7 @@ from .gitops import (
     ensure_excludes,
     held_change,
     hold_for_approval,
+    paths_text,
     rebound_tip,
     route_merge_failure,
     ticket_base,
@@ -344,18 +345,28 @@ def dispatchable(
     opened: Callable[[], list[dict]],
     *,
     quiet: bool = False,
+    skipped: list[tuple[str, str, str]] | None = None,
 ) -> list[flow.Candidate]:
     """Return every row of *db* that passes the dispatch filters, as candidates.
 
-    With *quiet* nothing is logged and the log-once memos stay untouched.
+    With *quiet* nothing is logged and the log-once memos stay untouched. A *skipped* list
+    receives `(id, reason, detail)` for each filtered row that has a role of this level.
     """
     cands: list[flow.Candidate] = []
     for index, r in enumerate(rows):
         i = _full(db, r)
-        if i.get("status", "open") != "open" or HOLD_LABELS & set(labels(i)):
-            continue
+        status = i.get("status", "open")
+        hold = HOLD_LABELS & set(labels(i))
         role = role_of(i)
-        if role in C.roles and C.roles[role].get("level", "repo") == level_of(db):
+        mine = role in C.roles and C.roles[role].get("level", "repo") == level_of(db)
+        if status != "open" or hold:
+            if skipped is not None and mine:
+                if hold:
+                    skipped.append((i["id"], "label", ", ".join(sorted(hold))))
+                else:
+                    skipped.append((i["id"], "not-open", str(status)))
+            continue
+        if mine:
             rc = C.roles[role]
             tools = role_tools(rc)
             if (
@@ -363,9 +374,12 @@ def dispatchable(
                 and tools
                 and choose_tool(tools, paused) is None
             ):
+                provs = tuple(dict.fromkeys(provider_of(x) for x in tools))
+                untils = tuple((paused_until or {}).get(p, "") for p in provs)
+                if skipped is not None:
+                    shown = ", ".join(f"{p} until {u}" for p, u in zip(provs, untils, strict=True))
+                    skipped.append((i["id"], "provider-paused", shown))
                 if not quiet:
-                    provs = tuple(dict.fromkeys(provider_of(x) for x in tools))
-                    untils = tuple((paused_until or {}).get(p, "") for p in provs)
                     if _WAITING.get(provs) != untils:
                         _WAITING[provs] = untils
                         shown = ", ".join(
@@ -376,6 +390,8 @@ def dispatchable(
             if not is_epic(i):
                 kids = open_descendants(i["id"], opened())
                 if kids:
+                    if skipped is not None:
+                        skipped.append((i["id"], "sub-tickets", ", ".join(kids[:20])))
                     if not quiet and _HELD.get((db, i["id"])) != tuple(kids):
                         _HELD[(db, i["id"])] = tuple(kids)
                         shown = ", ".join(kids[:20])
@@ -387,6 +403,13 @@ def dispatchable(
                     _HELD.pop((db, i["id"]), None)
             held = held_change(db, i["id"], s) if s is not None else None
             if held is not None:
+                if skipped is not None:
+                    rec = held[1]
+                    if rec.get("conflict"):
+                        why = f"base conflict in {paths_text(rec['conflict'])}"
+                    else:
+                        why = one_line(str(rec.get("blocked")), 200)
+                    skipped.append((i["id"], "change-held", f"{held[0]}: {why}"))
                 if not quiet and _CHANGE_HELD.get((db, i["id"])) != held[0]:
                     _CHANGE_HELD[(db, i["id"])] = held[0]
                     log(f"{i['id']}: held by change {held[0]}")
@@ -432,21 +455,20 @@ def _prune_expedited(s: dict, open_by_db: dict[str, list[dict]]) -> None:
     save_state(s)
 
 
-def next_ticket(
-    paused: frozenset[str] = frozenset(),
-    paused_until: dict | None = None,
-    s: dict | None = None,
-    ready_by_db: dict[str, list[dict]] | None = None,
+def dispatch_order(
+    paused: frozenset[str],
+    paused_until: dict | None,
+    s: dict | None,
+    ready_by_db: dict[str, list[dict]],
     *,
-    open_by_db: dict[str, list[dict]] | None = None,
-    held: bool = False,
-):
-    if held:
-        return None, None, None
-    if ready_by_db is None:
-        ready_by_db = read_ready()
-    if open_by_db is None:
-        open_by_db = {}
+    open_by_db: dict[str, list[dict]],
+    quiet: bool = False,
+    skipped: list[tuple[str, str, str]] | None = None,
+) -> Iterator[tuple[str, flow.Candidate]]:
+    """Yield `(db, candidate)` in dispatch order, reading one repo's tickets at a time.
+
+    With *quiet* nothing is logged and `_WIP` and the other log-once memos stay untouched.
+    """
 
     def _open(db: str) -> list[dict]:
         if db not in open_by_db:
@@ -463,7 +485,9 @@ def next_ticket(
         if not waits:
             waiting = flow.waiting({d: _open(d) for d in all_dbs()}, has_label)
             waits.append(len(waiting) > limit)
-            if not waits[0]:
+            if quiet:
+                pass
+            elif not waits[0]:
                 _WIP = None
             elif tuple(waiting) != _WIP:
                 _WIP = tuple(waiting)
@@ -471,16 +495,36 @@ def next_ticket(
         return waits[0]
 
     for db, rows in ready_by_db.items():
-        cands = dispatchable(db, rows, paused, paused_until, s, partial(_open, db))
+        cands = dispatchable(
+            db, rows, paused, paused_until, s, partial(_open, db), quiet=quiet, skipped=skipped
+        )
         # nothing to order: skip reading the open tickets unless the hold may drop the lone row
         if len(cands) == 1 and (
             limit == 0 or cands[0].kind == "review" or is_epic(cands[0].issue) or not wip()
         ):
-            return db, cands[0].issue, cands[0].role
-        if cands:
+            yield db, cands[0]
+        elif cands:
             ordered = flow.order(cands, s or {}, _open(db), (s or {}).get("expedited") or [], wip)
-            if ordered:
-                return db, ordered[0].issue, ordered[0].role
+            yield from ((db, c) for c in ordered)
+
+
+def next_ticket(
+    paused: frozenset[str] = frozenset(),
+    paused_until: dict | None = None,
+    s: dict | None = None,
+    ready_by_db: dict[str, list[dict]] | None = None,
+    *,
+    open_by_db: dict[str, list[dict]] | None = None,
+    held: bool = False,
+):
+    if held:
+        return None, None, None
+    if ready_by_db is None:
+        ready_by_db = read_ready()
+    if open_by_db is None:
+        open_by_db = {}
+    for db, c in dispatch_order(paused, paused_until, s, ready_by_db, open_by_db=open_by_db):
+        return db, c.issue, c.role
     return None, None, None
 
 
