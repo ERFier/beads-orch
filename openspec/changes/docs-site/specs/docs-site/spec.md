@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: The site builds from the existing Markdown
-The repo SHALL build a documentation site with Sphinx and MyST-Parser, configured only in `docs/conf.py`, with the repo root as source directory. The root Markdown files, `docs/**/*.md` and `openspec/specs/*/spec.md` SHALL be pages at their own paths, and no source file SHALL be copied or included into another page. `CLAUDE.md` and `openspec/changes/` SHALL stay out.
+The repo SHALL build a documentation site with Sphinx and MyST-Parser, configured only in `docs/conf.py`, with the repo root as source directory. The root Markdown files, `docs/*.md` and `docs/**/*.md` and `openspec/specs/*/spec.md` SHALL be pages at their own paths, and no source file SHALL be copied or included into another page. `CLAUDE.md` and `openspec/changes/` SHALL stay out.
 
 #### Scenario: Existing file is a page
 - **WHEN** the site is built

@@ -35,7 +35,7 @@ ruff check . && ruff format --check . && mypy
 towncrier build --draft --version X.Y.Z
 ```
 
-Role-specific rules: [docs/agents/](docs/agents/). Claude Code specifics: [CLAUDE.md](CLAUDE.md).
+Role-specific rules: [docs/agents/](https://github.com/tommylehmann/beads-orch/tree/develop/docs/agents). Claude Code specifics: [CLAUDE.md](https://github.com/tommylehmann/beads-orch/blob/develop/CLAUDE.md).
 
 <!-- BEGIN BEADS INTEGRATION v:1 profile:minimal hash:1105d646 -->
 ## Beads Issue Tracker
