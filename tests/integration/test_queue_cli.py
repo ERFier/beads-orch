@@ -1,0 +1,244 @@
+"""orch queue (ADR-0057 Decision 8): the dispatch order and the waiting reasons, read-only."""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from beads_orch import cli, loop
+from beads_orch.config import C
+from beads_orch.state import load_state
+
+REPO = "csaf-toolkit"
+READ_ONLY = {"list", "ready", "show", "memories", "comments"}
+
+
+@pytest.fixture
+def ws(workspace, monkeypatch, tmp_path):
+    w = workspace(plugin_files=["plugins/spy.py"])
+    (w.sys / "plugins").mkdir()
+    (w.sys / "plugins" / "spy.py").write_text(
+        "from beads_orch.hooks import EVENTS, on\n\n"
+        "for _e in EVENTS:\n"
+        f"    on(_e)(lambda **kw: open({str(tmp_path / 'hook-ran')!r}, 'a').write('x'))\n"
+    )
+    w.log = tmp_path / "bd.log"
+    monkeypatch.setenv("FAKE_BD_LOG", str(w.log))
+    w.spy = tmp_path / "hook-ran"
+    return w
+
+
+def mk(ws, role="impl-simple", *labels, repo=REPO):
+    lbls = ",".join(([f"role:{role}"] if role else []) + list(labels))
+    return ws.bd(repo, "create", "T", "-t", "task", "-l", lbls, "-p", "1")["id"]
+
+
+def state_file(ws):
+    return ws.sys / ".orchestra" / "state.json"
+
+
+def seed(ws, **fields):
+    state_file(ws).parent.mkdir(exist_ok=True)
+    state_file(ws).write_text(json.dumps(fields))
+
+
+def queue(ws, *args):
+    """The output without the plugin-load log line of the spy plugin."""
+    out = ws.orch("queue", "--repo", REPO, *args)
+    return "".join(x for x in out.splitlines(keepends=True) if not x.startswith("[orch "))
+
+
+def doc_of(ws, *args):
+    """The document of `orch queue --json`."""
+    return json.loads(queue(ws, *args, "--json"))
+
+
+def ordered(ws):
+    doc = doc_of(ws)
+    return [n["id"] for n in doc["repos"][0]["next"]]
+
+
+def test_req300_queue_order(ws):
+    plain = mk(ws)
+    marked = mk(ws)
+    redo = mk(ws)
+    agentless = mk(ws, "spec-archive")
+    seed(
+        ws,
+        expedited=[{"db": REPO, "kind": "ticket", "id": marked, "since": "2026-10-28"}],
+        tickets={f"{REPO}:{redo}": {"attempts": 1}},
+    )
+    out = queue(ws)
+    lines = [x for x in out.splitlines() if x[:1].isdigit()]
+    assert lines[0] == f"1. {marked} impl-simple qwen: expedited {marked}, stage new, bd ready #2"
+    assert lines[1] == f"2. {redo} impl-simple qwen: stage rework, bd ready #3"
+    assert lines[2:] == [
+        f"3. {plain} impl-simple qwen: stage new, bd ready #1",
+        f"4. {agentless} spec-archive -: stage new, bd ready #4",
+    ]
+
+
+def test_req300_queue_matches_loop(ws, monkeypatch):
+    ids = [mk(ws) for _ in range(3)] + [mk(ws, "review")]
+    seed(
+        ws,
+        expedited=[{"db": REPO, "kind": "ticket", "id": ids[2], "since": "2026-10-28"}],
+        tickets={f"{REPO}:{ids[1]}": {"sendbacks": 1}},
+    )
+    printed = ordered(ws)
+    monkeypatch.chdir(ws.sys)
+    C.load(ws.sys / "orch.toml")
+    s = load_state()
+    rows = {REPO: loop.ready(REPO)}
+    picks = []
+    while True:
+        db, i, _role = loop.next_ticket(s=s, ready_by_db=rows, open_by_db={})
+        if not i:
+            break
+        picks.append(i["id"])
+        rows[db] = [r for r in rows[db] if r["id"] != i["id"]]
+    assert printed == picks and len(picks) == 4
+
+
+def test_req300_queue_header(ws, monkeypatch, tmp_path):
+    t = mk(ws)
+    until = datetime.now(UTC) + timedelta(hours=2)
+    seed(
+        ws,
+        dispatch_pause={
+            "by": "alice",
+            "since": "2026-10-28T08:00:00Z",
+            "until": until.isoformat(),
+            "reason": "",
+        },
+    )
+    out = queue(ws).splitlines()
+    pause = f"dispatch paused by alice until {until.astimezone():%H:%M}: nothing starts"
+    assert out[0] == pause
+    assert out.index(pause) < next(i for i, x in enumerate(out) if x.startswith("1. "))
+    assert t in out[2]
+    seed(ws)
+    machine = tmp_path / "machine.toml"
+    machine.write_text(
+        '[schedule]\ndefault_profile = "all"\n\n[profiles.all]\nhold = ["tickets"]\n'
+    )
+    monkeypatch.setenv("ORCH_MACHINE_CONFIG", str(machine))
+    out = queue(ws)
+    assert out.splitlines()[0] == "tickets held by schedule: nothing starts"
+    assert doc_of(ws)["held"] == {"schedule": "tickets"}
+
+
+def test_req300_queue_read_only(ws):
+    mk(ws)
+    waiting = mk(ws, None)
+    seed(ws, expedited=[])
+    qdir = ws.sys / ".orchestra" / "questions"
+    qdir.mkdir()
+    (qdir / f"{REPO}__q1.json").write_text(
+        json.dumps({"id": "q1", "db": REPO, "blocks": waiting, "answerer": "human"})
+    )
+    (ws.sys / ".orchestra" / "orch.lock").write_text("held by another process")
+    watched = [*ws.sys.glob(".orchestra/**/*")]
+    before = {p: p.read_bytes() for p in watched if p.is_file()}
+    ws.log.unlink(missing_ok=True)
+    out = ws.orch("queue", "--all")
+    assert "1. " in out
+    assert {p: p.read_bytes() for p in watched if p.is_file()} == before
+    assert sorted(ws.sys.glob(".orchestra/**/*")) == sorted(watched)
+    verbs = {json.loads(x)["argv"][0] for x in ws.log.read_text().splitlines()}
+    assert verbs and verbs <= READ_ONLY
+    assert not ws.spy.exists()
+
+
+def run_with_skips(ws, monkeypatch, capsys, skips, *args):
+    """cli.main with dispatch_order reporting `skips` for the ticket ids it names."""
+
+    def fake(*a, skipped=None, **kw):
+        skipped.extend(skips)
+        return iter(())
+
+    monkeypatch.chdir(ws.sys)
+    monkeypatch.setattr(loop, "dispatch_order", fake)
+    cli.main(["queue", "--repo", REPO, *args])
+    return capsys.readouterr().out
+
+
+def test_req301_queue_json(ws, monkeypatch, capsys):
+    t = mk(ws)
+    out = run_with_skips(
+        ws, monkeypatch, capsys, [(t, "change-held", "x:\x1b[31m conflict")], "--all", "--json"
+    )
+    assert "\x1b" not in out and "\\u001b" in out
+    doc = json.loads(next(x for x in out.splitlines() if x[:1] == "{"))
+    assert doc["v"] == 1 and doc["held"] is None
+    (row,) = doc["repos"][0]["waiting"]
+    assert (row["id"], row["reason"], row["detail"]) == (t, "change-held", "x:\x1b[31m conflict")
+
+
+def test_req301_queue_text_cleans_and_keeps_long_lists(ws, monkeypatch, capsys):
+    t = mk(ws)
+    kids = [f"{REPO}-{'k' * 30}.{n}" for n in range(20)]
+    out = run_with_skips(ws, monkeypatch, capsys, [(t, "sub-tickets", ", ".join(kids))], "--all")
+    assert ", ".join(kids) in out
+    out = run_with_skips(ws, monkeypatch, capsys, [(t, "change-held", "a\x1b[2Jb")], "--all")
+    assert "\x1b" not in out and "change held: a?[2Jb" in out
+
+
+@pytest.mark.parametrize(
+    "reason,expect",
+    [
+        ("label", "held by label: awaiting-review"),
+        ("wip", "3/2 in review or merge"),
+        ("blocked", "blocked by {blocker}"),
+        ("question", "waiting for an answer q20 (human)"),
+        ("in-progress", "in progress (job 1-7)"),
+        ("not-ready", "not ready in Beads"),
+    ],
+)
+def test_req301_queue_all_reasons(ws, reason, expect):
+    blocker = mk(ws, None)
+    extra: list[str] = []
+    state: dict = {}
+    if reason == "label":
+        extra = ["awaiting-review"]
+    t = mk(ws, "impl-simple", *extra)
+    if reason == "wip":
+        for _ in range(3):
+            mk(ws, None, "awaiting-review")
+    if reason == "blocked":
+        ws.bd(REPO, "dep", "add", t, blocker)
+    if reason == "question":
+        ws.bd(REPO, "update", t, "--status", "blocked")
+        qdir = ws.sys / ".orchestra" / "questions"
+        qdir.mkdir(parents=True)
+        (qdir / f"{REPO}__q20.json").write_text(
+            json.dumps({"id": "q20", "db": REPO, "blocks": t, "answerer": "human"})
+        )
+    if reason == "in-progress":
+        ws.bd(REPO, "update", t, "--status", "in_progress")
+        state = {"runs": {"1-7": {"tid": t, "db": REPO}}}
+    if reason == "not-ready":
+        ws.bd(REPO, "update", t, "--status", "blocked")
+    seed(ws, **state)
+    out = queue(ws, "--all")
+    assert f"{t} impl-simple: {expect.format(blocker=blocker)}" in out
+    if reason == "wip":
+        assert not any(x[:1].isdigit() for x in out.splitlines())
+
+
+def test_req301_queue_provider_paused(ws):
+    t = mk(ws)
+    until = datetime.now(UTC) + timedelta(hours=3)
+    seed(ws, paused={"qwen": {"cls": "manual", "until": until.isoformat(), "detail": ""}})
+    out = queue(ws, "--all")
+    assert f"{t} impl-simple: provider paused: qwen until {until.astimezone():%H:%M}" in out
+    waiting = doc_of(ws, "--all")["repos"][0]["waiting"]
+    assert [w["reason"] for w in waiting] == ["provider-paused"]
+
+
+def test_queue_unknown_repo_exits_2(ws):
+    out = ws.orch("queue", "--repo", "nope", check=False)
+    assert "unknown repo 'nope'" in out and REPO in out
+    assert "csaf-toolkit" in out and "sys" in out
