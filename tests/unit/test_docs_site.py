@@ -411,7 +411,10 @@ def _direct_keys(lines: list[str], start: int, end: int, indent: int) -> dict[st
         if found is None:
             continue
         value = found.group(3) or ""
-        keys.setdefault(found.group(2), (value, i))
+        name = found.group(2)
+        if name[0] in "\"'":
+            name = name[1:-1]
+        keys.setdefault(name, (value, i))
         if value.startswith(("|", ">")):
             skip_above = indent
     return keys
@@ -553,6 +556,11 @@ def test_req304_workflow() -> None:
         (
             "  build:\n    runs-on: ubuntu-latest\n",
             "  build:\n    runs-on: ubuntu-latest\n    permissions: write-all\n",
+            BUILD_WRITE,
+        ),
+        (
+            "  build:\n    runs-on: ubuntu-latest\n",
+            '  build:\n    runs-on: ubuntu-latest\n    "permissions": write-all\n',
             BUILD_WRITE,
         ),
         (
