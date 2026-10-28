@@ -68,7 +68,10 @@ def included_files(conf: dict[str, Any]) -> list[str]:
     found = []
     for path in sorted(ROOT.rglob("*.md")):
         rel = path.relative_to(ROOT).as_posix()
-        if rel.startswith((".git/", "node_modules/")) or "/.git/" in rel:
+        if (
+            rel.startswith((".git/", "node_modules/", "docs/reference/generated/"))
+            or "/.git/" in rel
+        ):
             continue
         if matches(rel, conf["include_patterns"]) and not matches(rel, conf["exclude_patterns"]):
             if rel != conf["root_doc"] + ".md":

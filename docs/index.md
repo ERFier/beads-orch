@@ -47,6 +47,9 @@ the result with an acceptance gate and merges after approval. It never pushes. S
 :hidden:
 :glob:
 
+/docs/reference/cli
+/docs/reference/configuration
+/docs/reference/prompts
 /docs/extending
 /openspec/specs/*/spec
 ```
