@@ -370,3 +370,32 @@ def test_unreadable_installation_counts_as_changed(env, monkeypatch):
     monkeypatch.setattr(pipeline, "install_fingerprint", broken)
     e = run(env, "true")
     assert e["installed"] is True
+
+
+@pytest.mark.req("REQ-297")
+def test_req297_command_step_start_line(env, monkeypatch):
+    from beads_orch import progress
+
+    lines: list[str] = []
+    monkeypatch.setattr(pipeline, "log", lines.append)
+    monkeypatch.setattr(progress, "log", lines.append)
+    waits = [3]
+
+    def slow(ctx):
+        if waits[0]:
+            waits[0] -= 1
+            return pipeline.Outcome("wait", "not yet")
+        return pipeline._command(ctx)
+
+    monkeypatch.setattr(hooks, "STEP_KINDS", {})
+    hooks.step_kind("command:", builtin=True)(slow)
+    s: dict = {"specs": {}}  # non-empty, so `run` keeps it
+    assert run(env, "true", state=s)["state"] == "waiting"
+    for _ in range(3):  # later ticks of the waiting step do not announce it again
+        pipeline.tick(s, NOW, **NEVER)
+    assert s["pipeline"]["sys"]["state"] == "done" and waits == [0]
+    starts = [i for i, x in enumerate(lines) if x.startswith("pipeline sys: command:x started")]
+    exited = next(
+        i for i, x in enumerate(lines) if x.startswith("pipeline sys: command:x exited 0")
+    )
+    assert len(starts) == 1 and starts[0] < exited
