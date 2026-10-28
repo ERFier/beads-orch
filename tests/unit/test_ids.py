@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import random
 import subprocess
 from contextlib import contextmanager
 
@@ -301,3 +302,53 @@ def test_req290_git_stderr_control_characters_become_one_clean_line(st, monkeypa
     assert "second" not in err
     assert all(ch.isprintable() or ch == "\n" for ch in err)
     assert not st.exists()
+
+
+def test_req288_counted_top_chain_of_exact_steps_counts_through():
+    top = counted_top(IdNumber(n, 4) for n in range(100, 1001, 100))
+    assert top == IdNumber(1000, 4)
+
+
+def test_req288_counted_top_step_of_101_stops_the_chain():
+    top = counted_top(IdNumber(n, 3) for n in (100, 200, 301, 400))
+    assert top == IdNumber(200, 3)
+
+
+def test_req288_counted_top_ignores_input_order():
+    numbers = [IdNumber(n, 2) for n in (30, 10, 20, 500, 40)]
+    shuffled = numbers[::-1]
+    assert counted_top(numbers) == counted_top(shuffled) == IdNumber(40, 2)
+
+
+def test_req289_forged_far_reservation_never_raises_or_refuses(st):
+    write(st, {"ids": {"db:REQ-999999": {"ticket": "forged", "at": "then"}}})
+    found = [IdNumber(n, 2) for n in range(1, 41)]
+    assert reserve_ids("db", "REQ-", 20, "human", found, (), "now") == [
+        f"REQ-{n}" for n in range(41, 61)
+    ]
+    assert disk(st)["ids"]["db:REQ-999999"] == {"ticket": "forged", "at": "then"}
+
+
+def test_req288_printed_ids_never_collide_with_found_numbers(st):
+    rng = random.Random(176)  # noqa: S311 - seeded test data
+    for _ in range(60):
+        write(st, {})
+        values = {rng.randint(1, 60) for _ in range(rng.randint(1, 25))}
+        values |= {rng.randint(150, 999999) for _ in range(rng.randint(0, 5))}
+        found = [IdNumber(v, 3) for v in values]
+        seen: set[str] = set()
+        for _ in range(2):
+            printed = reserve_ids("db", "REQ-", rng.randint(1, 20), "t", found, (), "now")
+            assert not seen & set(printed)
+            seen |= set(printed)
+            assert not {int(i[4:]) for i in printed} & values
+
+
+@pytest.mark.parametrize("reserved,expected", [(25, "REQ-31"), (5, "REQ-31"), (10, "REQ-31")])
+def test_req289_pruning_never_reprints_a_dropped_reservation(st, reserved, expected):
+    write(st, {"ids": {f"db:REQ-{reserved}": {}}})
+    base = [IdNumber(n, 2) for n in (*range(1, 11), 500)]
+    found = [IdNumber(n, 2) for n in range(1, 31)]
+    assert reserve_ids("db", "REQ-", 1, "t", found, base, "now") == [expected]
+    kept = f"db:REQ-{reserved}" in disk(st)["ids"]
+    assert kept is (reserved > 10)

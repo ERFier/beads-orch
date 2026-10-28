@@ -292,3 +292,16 @@ def test_req290_command_number_at_the_bound_is_refused_every_time(workspace):
     assert errors[0] == errors[1] != ""
     assert "no REQ- ids of 6 digits left in csaf-toolkit" in errors[0]
     assert not state.exists()
+
+
+def test_req288_hostile_branch_ids_do_not_move_the_sequence(workspace):
+    ws, repo, _ = ids_ws(workspace)
+    commit(repo, "develop", "docs/decisions.md", " ".join(f"REQ-{n}" for n in range(1, 6)) + "\n")
+    for n in range(1, 4):
+        commit(repo, "develop", f"docs/adr/{n:04d}-real.md", "A decision.\n")
+    commit(repo, "feature/a", "docs/security/model.md", "REQ-999999\n")
+    commit(repo, "feature/a", "docs/adr/999999-x.md", "ADR-999999\n")
+    req = run_ids(ws, "REQ-", "--repo", "csaf-toolkit")
+    adr = run_ids(ws, "ADR-", "--repo", "csaf-toolkit")
+    assert (req.stdout, req.stderr) == ("REQ-6\n", "")
+    assert (adr.stdout, adr.stderr) == ("ADR-0004\n", "")
