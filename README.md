@@ -204,6 +204,7 @@ Read this before you run `orch` on a workspace. The full threat model is in [doc
 
 ## Documentation
 
+- [Documentation site](https://tommylehmann.github.io/beads-orch/): the same pages built with Sphinx; [docs/index.md](docs/index.md) is the entry point in the repository
 - [docs/architecture.md](docs/architecture.md): how it works (flow, modules, state, security model)
 - [docs/specs.md](docs/specs.md): OpenSpec or Spec Kit for specification and design, orch for everything after (including delta plans and archiving)
 - [docs/extending.md](docs/extending.md): new roles, custom prompts, plugin kinds and hooks, and developing `orch` with `orch`

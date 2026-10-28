@@ -81,3 +81,25 @@ This repo's gate commands in `orch.toml` use the same split:
 - `test_command` runs ruff, then the whole suite as the two passes above; it will also run mypy after the release.
 - `attempt_test_command` does the same for `(unit or integration)` only, so the e2e tier waits for the merge gate; mypy is added after the release.
 - `gate_rerun` re-runs ruff and only the tests that failed last time (`pytest --lf --lfnf=none`); mypy is added after the release.
+
+## Documentation site
+
+The site is built with Sphinx from the Markdown in `docs/`, `README.md` and the other existing pages. Install the tools with the `docs` extra:
+
+```bash
+pip install -e ".[docs]"
+```
+
+Build it with the same command that GitHub Actions and ReadTheDocs run (the output goes to `docs/_build/html` locally):
+
+```bash
+python -m sphinx -W --keep-going -b html -c docs . docs/_build/html
+```
+
+Strict means `-W`: every warning is an error, so a broken link, a missing page or a failed check fails the build. `--keep-going` collects all warnings instead of stopping at the first one.
+
+The CLI, configuration and prompt references are generated at build time from the code (the argument parser, the `orch.toml` keys and the bundled prompts), so they cannot drift from it. The label check compares the label reference with the labels the code uses and warns when they differ.
+
+`.github/workflows/docs.yml` builds the site for every pull request and for pushes to `develop` and `main`, and deploys it to GitHub Pages only for a push to `main` or a manual run. `.readthedocs.yaml` builds the same site on ReadTheDocs without a `sphinx:` key.
+
+When enabling GitHub Pages, a human limits the deployment branches of the `github-pages` environment to `main`. The ReadTheDocs project gets no secret environment variable.
