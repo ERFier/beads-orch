@@ -6,6 +6,13 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.35.1] - 2026-10-28
+
+### Fixed
+
+- With max_parallel above 1, the release step and the start of a change's ticket no longer move a branch under a running merge, so those merges no longer repeat their merge gate.
+
+
 ## [0.35.0] - 2026-10-27
 
 ### Added
