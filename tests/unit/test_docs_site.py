@@ -388,3 +388,100 @@ def test_req303_same_command() -> None:
     rtd = (ROOT / ".readthedocs.yaml").read_text(encoding="utf-8")
     assert not re.search(r"^\s*sphinx:", rtd, re.M)
     assert "commands:" in rtd
+
+
+ACTIVE_HTML = re.compile(
+    r"<\s*(?:script|iframe|object|embed)\b"
+    r"|<[a-z][^<>]*\son[a-z]+\s*="
+    r"|javascript:",
+    re.I,
+)
+FENCE = re.compile(r"^\s*(`{3,}|~{3,}|:{3,})(.*)$")
+RAW_DIRECTIVE = re.compile(r"^\s*\{(?:raw|eval-rst)\}", re.I)
+CODE_SPAN = re.compile(r"(`+)(?!`).*?(?<!`)\1(?!`)")
+
+
+def active_html(text: str) -> list[tuple[int, str]]:
+    """Line numbers and lines of active HTML or raw directives outside code."""
+    found = []
+    fence = ""
+    for number, line in enumerate(text.splitlines(), 1):
+        opening = FENCE.match(line)
+        if fence:
+            if opening and opening[1][0] == fence[0] and len(opening[1]) >= len(fence):
+                if not opening[2].strip():
+                    fence = ""
+            continue
+        if opening:
+            if RAW_DIRECTIVE.match(opening[2]):
+                found.append((number, line.strip()))
+            if opening[1][0] != ":":
+                fence = opening[1]
+            continue
+        if ACTIVE_HTML.search(CODE_SPAN.sub("", line)):
+            found.append((number, line.strip()))
+    return found
+
+
+def test_req303_no_active_html() -> None:
+    findings = {
+        rel: hits
+        for rel in included_files(load_conf())
+        if (hits := active_html((ROOT / rel).read_text(encoding="utf-8")))
+    }
+    assert findings == {}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "<script>alert(1)</script>",
+        "<IFRAME src=x>",
+        "<object data=x>",
+        "<embed src=x>",
+        "<img onerror=x>",
+        "[a](javascript:alert(1))",
+        "```{raw} html\n<b>x</b>\n```",
+        "```{eval-rst}\n.. raw:: html\n```",
+        ":::{raw} html\nx\n:::",
+    ],
+)
+def test_req303_active_html_found(text: str) -> None:
+    found = active_html("intro\n" + text)
+    assert found
+    assert found[0][0] == 2
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "```\n<script>x</script>\n<img onerror=x>\n```",
+        "````text\n```{raw} html\n```\n````",
+        "~~~\n[a](javascript:x)\n~~~",
+        "Use `<script>` and ``<iframe src=x>`` or `javascript:` here.",
+        "Plain <b>bold</b> and a `{raw}` directive.",
+    ],
+)
+def test_req303_active_html_ignores_code(text: str) -> None:
+    assert active_html(text) == []
+
+
+def test_req302_build_outputs_ignored() -> None:
+    lines = {
+        line.strip() for line in (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
+    }
+    assert {"docs/_build/", "docs/reference/generated/"} <= lines
+
+
+def test_role_notes_local_links() -> None:
+    pages = set(included_files(load_conf()))
+    url = re.compile(
+        r"https://github\.com/tommylehmann/beads-orch/(?:tree|blob)/[^/\s)]+/([^)\s#]+)"
+    )
+    bad = []
+    for note in sorted((ROOT / "docs" / "agents").glob("*.md")):
+        for target in url.findall(note.read_text(encoding="utf-8")):
+            target = target.rstrip("/")
+            if target in pages or f"{target}/index.md" in pages or f"{target}/README.md" in pages:
+                bad.append(f"{note.name}: {target}")
+    assert bad == []
