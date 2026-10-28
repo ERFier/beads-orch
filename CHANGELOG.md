@@ -6,6 +6,13 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.35.2] - 2026-10-28
+
+### Fixed
+
+- `orch ids` and `orch-agent ids` no longer fail with `no REQ- ids of 6 digits left` or jump because of example ids such as `REQ-999999` in the docs; ids more than 100 above the rest are ignored.
+
+
 ## [0.35.1] - 2026-10-28
 
 ### Fixed
