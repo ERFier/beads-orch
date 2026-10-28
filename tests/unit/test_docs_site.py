@@ -390,12 +390,12 @@ def test_req303_same_command() -> None:
     assert "commands:" in rtd
 
 
-ACTIVE_HTML = re.compile(
-    r"<\s*(?:script|iframe|object|embed)\b"
-    r"|<[a-z][^<>]*\son[a-z]+\s*="
-    r"|javascript:",
-    re.I,
-)
+ACTIVE_HTML = re.compile(r"<\s*(?:script|iframe|object|embed)\b|javascript:", re.I)
+TAG = r"<[a-z/][^\s/>]*(?P<attrs>(?:\"[^\"]*\"|'[^']*'|[^>\"'])*)>?"
+HTML_TAG = re.compile(TAG, re.I)
+QUOTED = re.compile(r"\"[^\"]*\"|'[^']*'")
+EVENT_ATTR = re.compile(r"(?:^|[\s\"'/])on[a-z]+\s*=", re.I)
+SCAN = re.compile(rf"(?P<tag>{TAG})|(?P<esc>\\+)?(?P<run>`+)", re.I)
 FENCE = re.compile(r"^\s*(`{3,}|~{3,}|:{3,})(.*)$")
 DIRECTIVE = re.compile(r"^\s*\{([^}\s]+)\}", re.I)
 RAW_DIRECTIVES = {"raw", "eval-rst"}
@@ -412,22 +412,29 @@ def mask_code_spans(text: str) -> str:
     """Blank inline code spans: a backtick run closes at the next run of equal length.
 
     A span ends at a blank line, and one opened in a table row ends with that row.
+    A backslash-escaped backtick opens nothing, and backticks inside an HTML tag
+    (for example in an attribute value) neither open nor close a span.
     """
-    runs = list(BACKTICKS.finditer(text))
-    i = 0
-    while i < len(runs):
-        opener = runs[i]
-        row = text[text.rfind("\n", 0, opener.start()) + 1 :].lstrip().startswith("|")
-        for j in range(i + 1, len(runs)):
-            closer = runs[j]
-            between = text[opener.end() : closer.start()]
-            if "\n\n" in between or (row and "\n" in between):
-                break
-            if len(closer[0]) == len(opener[0]):
-                text = mask(text, opener.start(), closer.end())
-                i = j
-                break
-        i += 1
+    pos = 0
+    while m := SCAN.search(text, pos):
+        pos = m.end()
+        if m["tag"] or not m["run"]:
+            continue
+        start, size = m.start("run"), len(m["run"])
+        if m["esc"] and len(m["esc"]) % 2:
+            start, size = start + 1, size - 1
+            if not size:
+                continue
+        opener_end = start + size
+        closer = re.compile(rf"(?<!`)`{{{size}}}(?!`)").search(text, opener_end)
+        if not closer:
+            continue
+        between = text[opener_end : closer.start()]
+        row = text[text.rfind("\n", 0, start) + 1 :].lstrip().startswith("|")
+        if "\n\n" in between or (row and "\n" in between):
+            continue
+        text = mask(text, start, closer.end())
+        pos = closer.end()
     return text
 
 
@@ -470,8 +477,14 @@ def active_html(text: str) -> list[tuple[int, str]]:
             continue
         kept.append(line)
     masked = mask_code_spans("\n".join(kept))
-    for m in ACTIVE_HTML.finditer(masked):
-        number = masked.count("\n", 0, m.start()) + 1
+    hits = [m.start() for m in ACTIVE_HTML.finditer(masked)]
+    hits += [
+        m.start()
+        for m in HTML_TAG.finditer(masked)
+        if EVENT_ATTR.search(QUOTED.sub('""', m["attrs"]))
+    ]
+    for hit in hits:
+        number = masked.count("\n", 0, hit) + 1
         found.append((number, lines[number - 1].strip()))
     return sorted(set(found))
 
@@ -506,6 +519,11 @@ def test_req303_no_active_html() -> None:
         ":::{warning}\n[a](javascript:x)\n:::",
         "<img\n  src=x\n  onerror=alert(1)>",
         "| a |\n| `odd | <script> |",
+        '<img title=">" onerror=alert(1)>',
+        "<img title='<' onerror=alert(1)>",
+        '<img\n  title=">"\n  onerror=alert(1)>',
+        "`<script>alert(1)</script>`".replace("`", "\\`"),
+        '<img title="`" onerror=alert(1) data-x="`">',
     ],
 )
 def test_req303_active_html_found(text: str) -> None:
@@ -513,6 +531,8 @@ def test_req303_active_html_found(text: str) -> None:
     assert found
     assert found[0][0] >= 2
     assert found[0][0] == 2 or text.startswith(("```{note}", ":::{warning}", "| a"))
+    if text.startswith("<img\n  title="):
+        assert found[0][0] == 2
 
 
 @pytest.mark.parametrize(
@@ -529,6 +549,8 @@ def test_req303_active_html_found(text: str) -> None:
         "Wrapped: `<iframe>` `<object>` `<embed>` `<img onerror=x>` `[a](javascript:x)`\n"
         "`{eval-rst}` `<script>`",
         "````md\n```{raw} html\n```\n<script>\n````",
+        "<img title=\"onerror=x\" alt='a > b'>",
+        '`<a title="`">` and <b title="x">',
     ],
 )
 def test_req303_active_html_ignores_code(text: str) -> None:
@@ -542,18 +564,59 @@ def test_req302_build_outputs_ignored() -> None:
     assert {"docs/_build/", "docs/reference/generated/"} <= lines
 
 
+ROLE_URL = re.compile(
+    r"https://github\.com/tommylehmann/beads-orch/(?:tree|blob)/[^/\s)<>]+/([^)\s#?<>]+)"
+)
+
+
+def network_site_links(text: str, pages: set[str]) -> list[str]:
+    """Repo paths in github.com tree/blob URLs that are pages of the site.
+
+    Bare, angle-bracket and reference-definition destinations all match; the
+    brackets, query and fragment are not part of the path.
+    """
+    bad = []
+    for target in ROLE_URL.findall(text):
+        target = target.rstrip("/")
+        if target in pages or f"{target}/index.md" in pages or f"{target}/README.md" in pages:
+            bad.append(target)
+    return bad
+
+
 def test_role_notes_local_links() -> None:
     pages = set(site_pages(load_conf()))
-    url = re.compile(
-        r"https://github\.com/tommylehmann/beads-orch/(?:tree|blob)/[^/\s)]+/([^)\s#]+)"
-    )
-    bad = []
-    for note in sorted((ROOT / "docs" / "agents").glob("*.md")):
-        for target in url.findall(note.read_text(encoding="utf-8")):
-            target = target.rstrip("/")
-            if target in pages or f"{target}/index.md" in pages or f"{target}/README.md" in pages:
-                bad.append(f"{note.name}: {target}")
+    bad = [
+        f"{note.name}: {target}"
+        for note in sorted((ROOT / "docs" / "agents").glob("*.md"))
+        for target in network_site_links(note.read_text(encoding="utf-8"), pages)
+    ]
     assert bad == []
+
+
+STAND_IN_PAGES = {"docs/agents/implementer.md", "docs/guide/index.md"}
+GH = "https://github.com/tommylehmann/beads-orch"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (f"[r]({GH}/blob/develop/docs/agents/implementer.md)", ["docs/agents/implementer.md"]),
+        (f"[r](<{GH}/blob/develop/docs/agents/implementer.md>)", ["docs/agents/implementer.md"]),
+        (f"[r]: <{GH}/blob/develop/docs/agents/implementer.md>", ["docs/agents/implementer.md"]),
+        (f"[r]({GH}/blob/develop/docs/agents/implementer.md#top)", ["docs/agents/implementer.md"]),
+        (
+            f"[r]({GH}/blob/develop/docs/agents/implementer.md?plain=1)",
+            ["docs/agents/implementer.md"],
+        ),
+        (f"[g](<{GH}/tree/develop/docs/guide/>)", ["docs/guide"]),
+        (f"[g]({GH}/tree/develop/docs/guide)", ["docs/guide"]),
+        (f"[c](<{GH}/blob/develop/src/beads_orch/cli.py>)", []),
+        (f"[c]({GH}/tree/develop/docs/other)", []),
+        ("[l](implementer.md)", []),
+    ],
+)
+def test_role_notes_network_links_found(text: str, expected: list[str]) -> None:
+    assert network_site_links(text, STAND_IN_PAGES) == expected
 
 
 def test_req303_root_page_is_scanned(tmp_path: Path) -> None:
