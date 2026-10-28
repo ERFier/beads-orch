@@ -274,10 +274,10 @@ def test_req306_navigation() -> None:
 def test_req306_ideas_link_adrs() -> None:
     text = (ROOT / "docs" / "ideas.md").read_text()
     paragraphs = [p for p in re.split(r"\n\s*\n", text) if p.strip()]
-    body = [p for p in paragraphs if not p.lstrip().startswith("#")][1:]
+    body = [p for p in paragraphs if not p.lstrip().startswith("#")]
     sections = [p for p in paragraphs if p.lstrip().startswith("## ")]
     assert len(sections) == 10
-    assert len(body) == 10
+    assert len(body) == 11
     for paragraph in body:
         assert re.search(r"\]\(adr/\d{4}-[^)\s]+\.md\)", paragraph), paragraph[:40]
 

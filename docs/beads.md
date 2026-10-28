@@ -1,14 +1,14 @@
 # How orch uses Beads
 
-orch keeps no ticket store of its own. Every ticket, question, review and finding is an issue in a [Beads](https://github.com/gastownhall/beads) database, and every `bd` call goes through one module, `beads.py`. This page follows the path from a repo to its tickets; the sections it links to hold the details.
+orch keeps no ticket store of its own. Every ticket, question, review and finding is an issue in a Beads database, and every `bd` call goes through one module, `beads.py`. This page follows the path from a repo to its tickets; the sections it links to hold the details.
 
 ## One database per repo
 
-Each repo in `orch.toml` has its own Beads database, and the loop reads them one after the other, the system repo first. The order holds per repo, so a busy repo cannot starve another. In single-repo mode the one database plays both levels. See [Flow](architecture.md#flow) for the loop and its single-repo mode.
+Each repo in `orch.toml` has its own Beads database, and the loop reads them one after the other, the system repo first. Dispatch ordering applies within each repo, and repos are considered in configured order, so an earlier repo can take precedence over a later one. In single-repo mode the one database plays both levels. See [Flow](architecture.md#flow) for the loop and its single-repo mode.
 
 ## Roles decide who works on a ticket
 
-A ticket without a `role:` label is never dispatched; the label routes it to a role of `orch.toml`, and the role names the tool and the prompt. [Prompt reference](reference/prompts.md) lists the bundled prompts, and [Role catalog and cross-family reviews](architecture.md#role-catalog-and-cross-family-review) explains how roles pair up.
+A ticket without a `role:` label is never dispatched; the label routes it to a role of `orch.toml`, and the role names the tool and the prompt. [Prompt reference](reference/prompts.md) lists the bundled prompts, and [Role catalog and cross-family reviews](architecture.md#role-catalog-and-cross-family-reviews) explains how roles pair up.
 
 ## Holds keep orch away from a ticket
 
