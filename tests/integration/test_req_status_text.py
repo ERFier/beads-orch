@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import unicodedata
 from datetime import UTC, datetime, timedelta
@@ -473,6 +474,83 @@ def _pool(ws, rows):
     f.write_text(json.dumps(rows), encoding="utf-8")
 
 
+def _activity(ws, phases, *, pid=None):
+    f = ws.sys / ".orchestra" / "activity.json"
+    f.parent.mkdir(exist_ok=True)
+    f.write_text(
+        json.dumps({"v": 1, "pid": os.getpid() if pid is None else pid, "phases": phases}),
+        encoding="utf-8",
+    )
+    return f
+
+
+def test_req299_activity_block(ws):
+    since = datetime.fromisoformat("2026-10-28T09:15:00+00:00")
+    hhmm = since.astimezone().strftime("%H:%M")
+    expected_end = (since + timedelta(seconds=720)).astimezone().strftime("%H:%M")
+    _activity(
+        ws,
+        [
+            {
+                "subject": "pipeline app",
+                "what": "release",
+                "depth": 0,
+                "since": since.isoformat(),
+                "expect_s": None,
+            },
+            {
+                "subject": "pipeline app",
+                "what": "release: release gate and changelog on chore/release-0.19.0",
+                "depth": 1,
+                "since": since.isoformat(),
+                "expect_s": 720,
+            },
+            {
+                "subject": "bad\x1b[31m\nsubject",
+                "what": "step",
+                "depth": 0,
+                "since": since.isoformat(),
+                "expect_s": "bad",
+            },
+        ],
+    )
+    out = _status(ws)
+    _assert_clean(out)
+    assert f"Activity:\n  pipeline app: release since {hhmm} (" in out
+    assert (
+        "    pipeline app: release: release gate and changelog on chore/release-0.19.0 "
+        f"since {hhmm} ("
+    ) in out
+    assert f", usually 12m00s, expected end {expected_end}" in out
+    assert f"  bad?[31m: step since {hhmm} (" in out
+
+
+@pytest.mark.parametrize("source", ["dead-pid", "missing", "empty-phases"])
+def test_req299_no_activity(ws, source):
+    baseline = _status(ws)
+    f = ws.sys / ".orchestra" / "activity.json"
+    if source == "dead-pid":
+        _activity(
+            ws,
+            [
+                {
+                    "subject": "stale",
+                    "what": "step",
+                    "depth": 0,
+                    "since": "2026-10-28T09:15:00+00:00",
+                }
+            ],
+            pid=2**62,
+        )
+    elif source == "empty-phases":
+        _activity(ws, [])
+    else:
+        f.unlink(missing_ok=True)
+    out = _status(ws)
+    assert "Activity:" not in out
+    assert out == baseline
+
+
 def test_req274_two_jobs_and_a_waiting_gate(ws):
     _state(
         ws,
@@ -539,3 +617,82 @@ def test_req274_no_raw_control_characters(ws):
     out = _status(ws)
     assert "Jobs (" in out and "Waiting:" in out
     _assert_clean(out)
+
+
+_SINCE = "2026-10-28T09:15:00+00:00"
+
+
+def _row(**fields):
+    return {"subject": "s", "what": "w", "depth": 0, "since": _SINCE, "expect_s": None} | fields
+
+
+@pytest.mark.req("REQ-299")
+@pytest.mark.parametrize(
+    "row,shown",
+    [
+        (_row(subject="a\x1b[31m‮\x07", what="x\ry\x00"), "  a?[31m??: x since"),
+        (_row(depth=-1), None),
+        (_row(depth=True), None),
+        (_row(depth="1"), None),
+        (_row(depth=2.0), None),
+        (_row(since=5), None),
+        (_row(since="not a time"), None),
+        (_row(since="2026-10-28T09:15:00"), None),
+        (_row(since="2026-10-28T09:15:00+00:00\x1b[2J"), None),
+        (_row(expect_s=float("inf")), ", no estimate"),
+        (_row(expect_s=float("nan")), ", no estimate"),
+        (_row(expect_s=1e300), ", no estimate"),
+        (_row(expect_s=-1e300), ", no estimate"),
+        (_row(expect_s=True), ", no estimate"),
+        (_row(expect_s=[1]), ", no estimate"),
+        (_row(subject=["x"], what={"a": 1}), "  ['x']: {'a': 1} since"),
+        (_row(subject=None, what=None), ":  since 09:15"),
+        (_row(depth=5000), "  " * 5001 + "s: w since"),
+    ],
+)
+def test_req299_forged_row_is_printed_clean_or_skipped(ws, row, shown):
+    _activity(ws, [row])
+    out = _status(ws)
+    _assert_clean(out)
+    assert "‮" not in out
+    if shown is None:
+        assert "Activity:" not in out
+    else:
+        assert "Activity:" in out and shown in out
+    assert "Traceback" not in out
+
+
+@pytest.mark.req("REQ-299")
+@pytest.mark.parametrize("forge", ["pid-str", "pid-bool", "pid-null", "v2", "huge", "symlink"])
+def test_req299_forged_file_is_ignored(ws, forge, tmp_path):
+    baseline = _status(ws)
+    f = _activity(ws, [_row()])
+    doc = json.loads(f.read_text(encoding="utf-8"))
+    if forge == "pid-str":
+        f.write_text(json.dumps(doc | {"pid": str(os.getpid())}), encoding="utf-8")
+    elif forge == "pid-bool":
+        f.write_text(json.dumps(doc | {"pid": True}), encoding="utf-8")
+    elif forge == "pid-null":
+        f.write_text(json.dumps(doc | {"pid": None}), encoding="utf-8")
+    elif forge == "v2":
+        f.write_text(json.dumps(doc | {"v": 2}), encoding="utf-8")
+    elif forge == "huge":
+        f.write_text("[" * 200_000, encoding="utf-8")
+    else:
+        elsewhere = tmp_path / "elsewhere.txt"
+        elsewhere.write_text("not json", encoding="utf-8")
+        f.unlink()
+        f.symlink_to(elsewhere)
+    out = _status(ws)
+    assert out == baseline and "Activity:" not in out
+
+
+@pytest.mark.req("REQ-299")
+@pytest.mark.xfail(
+    reason="beads-orch-rlw4.12: a huge activity depth makes orch status build a huge indent",
+    strict=False,
+)
+def test_req299_huge_depth_does_not_crash_status(ws):
+    _activity(ws, [_row(depth=10**12)])
+    out = _status(ws, check=False)
+    assert "Traceback" not in out and "MemoryError" not in out

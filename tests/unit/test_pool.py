@@ -138,6 +138,7 @@ def test_req266_cache_reads_once(tmp_path, monkeypatch, change):
     cache = pool.Estimates(path)
     assert cache.estimate("merge", "app", "") == (1250, 2.5)
     assert cache.estimate("implement", "app", "codex") == (None, None)
+    assert cache.lines() == read(path)
     assert reads == [path]
 
     before = path.stat()
@@ -152,6 +153,7 @@ def test_req266_cache_reads_once(tmp_path, monkeypatch, change):
         expected = (1750, 2.5)
     assert cache.estimate("merge", "app", "") == expected
     assert cache.estimate("merge", "app", "") == expected
+    assert cache.lines() == read(path)
     assert reads == [path, path]
 
 
