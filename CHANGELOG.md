@@ -6,6 +6,13 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.36.0] - 2026-10-28
+
+### Added
+
+- orch logs the start of pipeline steps and release sub-steps, a heartbeat every 5 minutes with an estimate, shows the current activity in orch status, and adds orch queue.
+
+
 ## [0.35.3] - 2026-10-28
 
 ### Fixed

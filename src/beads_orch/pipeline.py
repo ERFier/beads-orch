@@ -21,7 +21,7 @@ from datetime import UTC, datetime
 from pathlib import PurePosixPath
 from typing import TypeGuard
 
-from . import agents, candidates, config, hooks, pool
+from . import agents, candidates, config, hooks, pool, progress
 from .agents import install_fingerprint
 from .approval import clean
 from .beads import (
@@ -790,7 +790,13 @@ def _step_once(
     ctx = StepContext(
         db, step, arg, e["index"], e, data, C.pipelines[db], s, now, started_at, stopping
     )
-    out = run_step(ctx)
+    with progress.phase(
+        f"pipeline {db}",
+        step,
+        expect=progress.estimate("pipeline", db, {"step": step, "outcome": "done"}),
+        announce=e["state"] == "running",
+    ):
+        out = run_step(ctx)
     if not data and e["data"].get(step) is data:
         del e["data"][step]
     if isinstance(out, _Restart):
@@ -1525,6 +1531,11 @@ def _release_commit(ctx: StepContext, rel: dict, directory: str, filename: str) 
     reuse = tuple(x for x in (e["commit"], rel.get("commit")) if isinstance(x, str))
     version = rel["version"]
     with release_worktree(db, version, rel["branch"], e["commit"], reuse) as path:
+        text = f"pipeline {db}: release {version} started: running the release gate"
+        try:
+            notify(text, "orch pipeline")
+        except Exception as ex:  # noqa: BLE001 - a failed notification never stops the release
+            log(f"pipeline {db}: notification failed: {type(ex).__name__}")
         ok, why, out = release_gate(db, path, f"release-{version}")
         if not ok:
             return _fail(why, out)
@@ -1777,7 +1788,8 @@ def _release_steps(ctx: StepContext) -> Outcome:
         return _fail("no release_branch configured")
     rel = e["release"] if isinstance(e["release"], dict) else {}
     if "version" not in rel:
-        first = _release_version(ctx, commit, base, rb)
+        with progress.phase(f"pipeline {db}", "release: version"):
+            first = _release_version(ctx, commit, base, rb)
         if isinstance(first, Outcome):
             return first
         rel = e["release"] = first
@@ -1788,7 +1800,13 @@ def _release_steps(ctx: StepContext) -> Outcome:
     except ValueError as ex:
         return _fail(one_line(clean(str(ex)), 200))
     if "commit" not in rel:
-        if (out := _release_commit(ctx, rel, directory, filename)) is not None:
+        with progress.phase(
+            f"pipeline {db}",
+            f"release: release gate and changelog on {rel['branch']}",
+            expect=progress.estimate("gate", db, {"stage": "release", "outcome": "passed"}),
+        ):
+            out = _release_commit(ctx, rel, directory, filename)
+        if out is not None:
             return out
     base_key = pool.target_key(db, base)
     waited: list[str] = []
@@ -1809,14 +1827,19 @@ def _release_steps(ctx: StepContext) -> Outcome:
             return Outcome(
                 "wait", f"release waits for the merge queue of {one_line(clean(branch), 200)}"
             )
-        if (
-            "main_merge" not in rel
-            and (out := _release_merge(ctx, rel, rb, directory, filename)) is not None
-        ):
-            return out
-        if "tag" not in rel and (out := _release_tag(ctx, rel)) is not None:
-            return out
-        if (out := _release_back(ctx, rel, base, rb, directory, filename)) is not None:
+        if "main_merge" not in rel:
+            with progress.phase(f"pipeline {db}", f"release: merge into {rb}"):
+                out = _release_merge(ctx, rel, rb, directory, filename)
+            if out is not None:
+                return out
+        if "tag" not in rel:
+            with progress.phase(f"pipeline {db}", f"release: tag v{rel['version']}"):
+                out = _release_tag(ctx, rel)
+            if out is not None:
+                return out
+        with progress.phase(f"pipeline {db}", f"release: merge back into {base}"):
+            out = _release_back(ctx, rel, base, rb, directory, filename)
+        if out is not None:
             return out
     e["version"], e["tag"] = rel["version"], rel["tag"]
     return Outcome("done", f"released v{rel['version']}")
