@@ -188,6 +188,7 @@ def missing_links(path: Path) -> list[str]:
 
 def link_checked_pages() -> list[Path]:
     pages = [ROOT / "docs" / "index.md"]
+    pages += [ROOT / "docs" / name for name in ("beads.md", "dependencies.md", "ideas.md")]
     for sub in ("guide", "reference"):
         pages += sorted((ROOT / "docs" / sub).rglob("*.md"))
     return pages
@@ -268,6 +269,31 @@ def test_req306_navigation() -> None:
     getting_started = next(t["entries"] for t in trees if t["caption"] == "Getting started")
     assert getting_started == ["README", "docs/guide/getting-started"]
     assert [m for page in link_checked_pages() for m in missing_links(page)] == []
+
+
+def test_req306_ideas_link_adrs() -> None:
+    text = (ROOT / "docs" / "ideas.md").read_text()
+    paragraphs = [p for p in re.split(r"\n\s*\n", text) if p.strip()]
+    body = [p for p in paragraphs if not p.lstrip().startswith("#")][1:]
+    sections = [p for p in paragraphs if p.lstrip().startswith("## ")]
+    assert len(sections) == 10
+    assert len(body) == 10
+    for paragraph in body:
+        assert re.search(r"\]\(adr/\d{4}-[^)\s]+\.md\)", paragraph), paragraph[:40]
+
+
+def test_req305_dependencies_versions() -> None:
+    text = (ROOT / "docs" / "dependencies.md").read_text()
+    pyproject = (ROOT / "pyproject.toml").read_text()
+    go_mod = (ROOT / "tests" / "fakes" / "bd-go" / "go.mod").read_text()
+    bounds = re.findall(r"(?:>=|<)\d+(?:\.\d+)*", text)
+    assert bounds
+    for bound in bounds:
+        assert bound in pyproject, bound
+    go_versions = re.findall(r"\bgo ?\d+(?:\.\d+)+", text)
+    assert go_versions
+    for version in go_versions:
+        assert version.replace(" ", "") in go_mod.replace(" ", ""), version
 
 
 def test_req306_approvals_page_links() -> None:

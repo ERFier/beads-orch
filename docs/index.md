@@ -31,6 +31,7 @@ the result with an acceptance gate and merges after approval. It never pushes. S
 :hidden:
 
 /docs/architecture
+/docs/beads
 /docs/security/threat-model
 /docs/run-statistics
 ```
@@ -38,6 +39,8 @@ the result with an acceptance gate and merges after approval. It never pushes. S
 ```{toctree}
 :caption: Dependencies
 :hidden:
+
+/docs/dependencies
 ```
 
 ```{toctree}
@@ -45,6 +48,7 @@ the result with an acceptance gate and merges after approval. It never pushes. S
 :hidden:
 :glob:
 
+/docs/ideas
 /docs/decisions
 /docs/adr/*
 ```
@@ -58,6 +62,7 @@ the result with an acceptance gate and merges after approval. It never pushes. S
 /docs/reference/cli
 /docs/reference/configuration
 /docs/reference/prompts
+/docs/reference/result-file
 /docs/extending
 /openspec/specs/*/spec
 ```
