@@ -368,3 +368,90 @@ def test_req146_c_forged_entry_reaches_neither_entry_nor_rows():
     for bad in ("role:x", "--all", "-x", "rm -rf", "nope", "hk:01"):
         assert bad not in text
     assert [r.key for r in cand.rows(e, [])] == ["batch:good", "hk:0"]
+
+
+def _iss(**kw):
+    return {"id": "x-1", "status": "open", "labels": ["openspec-candidate"], **kw}
+
+
+@pytest.mark.parametrize(
+    ("issues", "want"),
+    [
+        ([_iss()], None),
+        ([_iss(labels=["openspec-candidate", "needs-human"])], None),
+        ([_iss(issue_type="epic")], None),
+        ([_iss(status="closed")], "closed"),
+        ([_iss(labels=[])], "not a candidate"),
+        ([_iss(labels=["openspec-candidate", "role:worker"])], "not a candidate"),
+        ([], "not found"),
+        ([_iss(id="x-2")], "not found"),
+        ([_iss(status="closed"), _iss()], None),
+    ],
+)
+def test_req293_pin_spent(issues, want):
+    assert cand.pin_spent("x-1", issues) == want
+
+
+def test_req293_drop_pins():
+    s = {"candidates": {"v": 1, "pins": ["x-3", "x-7", "x-9"], "pinned": ["junk"]}}
+    got = cand.drop_pins(s, [("x-7", "closed"), ("x-5", "closed")])
+    assert got == ["candidates: pin of x-7 used up (closed)"]
+    assert s["candidates"]["pins"] == ["x-3", "x-9"]
+    assert s["candidates"]["pinned"] == [] and s["candidates"]["v"] == 1
+    before = json.dumps(s)
+    assert cand.drop_pins(s, [("x-5", "closed")]) == []
+    assert json.dumps(s) == before
+    legacy = {
+        "candidates": {
+            "pinned": ["doctor"],
+            "batches": [{"name": "doctor", "candidates": ["x-1", "x-2"], "size": "S"}],
+        }
+    }
+    assert cand.drop_pins(legacy, [("x-1", "not found")]) == [
+        "candidates: pin of x-1 used up (not found)"
+    ]
+    assert legacy["candidates"]["pins"] == ["x-2"] and legacy["candidates"]["pinned"] == []
+
+
+def test_req293_hostile_pins_never_reach_issue_or_the_log(monkeypatch):
+    from beads_orch import cli
+
+    seen = []
+
+    def issue(db, tid):
+        seen.append((db, tid))
+        return {"id": tid, "status": "closed", "labels": ["openspec-candidate"]}
+
+    monkeypatch.setattr(cli, "all_dbs", lambda: ["x", "y"])
+    monkeypatch.setattr(cli, "issue", issue)
+    s = {"candidates": {"v": 1, "pins": ["-h", "x-1;rm", "x 2", "x-3"]}}
+    spent = cli._spent_pins(cand.entry(s))
+    assert spent == [("x-3", "closed")]
+    assert seen == [("x", "x-3"), ("y", "x-3")]
+    hostile = [(c, "closed") for c in ("-h", "x-1;rm", "x 2")]
+    lines = cand.drop_pins(s, hostile + spent)
+    assert lines == ["candidates: pin of x-3 used up (closed)"]
+    assert s["candidates"]["pins"] == []
+    assert not any(bad in "\n".join(lines) for bad in ("-h", ";rm", "x 2"))
+
+
+def test_req293_drop_pins_keeps_order_and_is_idempotent():
+    s = {"candidates": {"v": 1, "pins": ["x-1", "x-2", "x-3"]}}
+    spent = [("x-2", "closed")]
+    assert cand.drop_pins(s, spent) == ["candidates: pin of x-2 used up (closed)"]
+    assert s["candidates"]["pins"] == ["x-1", "x-3"]
+    assert cand.drop_pins(s, spent) == []
+    assert s["candidates"]["pins"] == ["x-1", "x-3"]
+
+
+def test_req293_view_keeps_pin_open_in_another_repo(monkeypatch):
+    from beads_orch import cli
+
+    by_db = {
+        "x": {"id": "x-1", "status": "closed", "labels": ["openspec-candidate"]},
+        "y": {"id": "x-1", "status": "open", "labels": ["openspec-candidate"]},
+    }
+    monkeypatch.setattr(cli, "all_dbs", lambda: ["x", "y"])
+    monkeypatch.setattr(cli, "issue", lambda db, tid: by_db[db])
+    e = cand.entry({"candidates": {"v": 1, "pins": ["x-1"]}})
+    assert cli._spent_pins(e) == []

@@ -1114,3 +1114,42 @@ def test_req278_close_check_round_trip(env):
         assert pipeline.entry(running(close_check=bad), "sys")["close_check"] is None
     assert pipeline.entry(running(), "sys")["close_check"] is None
     assert pipeline.entry({}, "sys") == pipeline._defaults()
+
+
+@pytest.mark.req("REQ-293")
+def test_req293_closed_candidate_pin_dropped(env):
+    env.issues.update({"x-3": cand(), "x-5": cand(status="closed")})
+    s = close_run(env, proposed=[{"change": "chg", "candidates": ["x-3", "x-5"]}])
+    s["candidates"] = {"v": 1, "pins": ["x-3", "x-5"]}
+    tick(s)
+    assert [c[0] for c in env.closed] == ["x-3"]
+    assert s["candidates"]["pins"] == ["x-5"]
+    assert [m for m in env.logs if "used up" in m] == ["candidates: pin of x-3 used up (closed)"]
+
+
+@pytest.mark.req("REQ-293")
+def test_req293_held_candidate_pin_kept_by_close_candidates(env):
+    env.issues["x-3"] = cand("needs-human")
+    s = close_run(env, proposed=[{"change": "chg", "candidates": ["x-3"]}])
+    s["candidates"] = {"v": 1, "pins": ["x-3"]}
+    tick(s)
+    assert env.closed == [] and s["candidates"]["pins"] == ["x-3"]
+    assert not [m for m in env.logs if "used up" in m]
+    assert [m for m in env.logs if "x-3 skipped" in m]
+
+
+@pytest.mark.req("REQ-293")
+def test_req293_close_candidates_keeps_pin_order_and_resume_is_idempotent(env):
+    env.issues.update({"x-2": cand(), "x-1": cand(), "x-3": cand()})
+    proposed = [{"change": "chg", "candidates": ["x-2"]}]
+    s = close_run(env, proposed=proposed)
+    s["candidates"] = {"v": 1, "pins": ["x-1", "x-2", "x-3", "-h", "x-4;rm"]}
+    tick(s)
+    assert s["candidates"]["pins"] == ["x-1", "x-3"]
+    assert [m for m in env.logs if "used up" in m] == ["candidates: pin of x-2 used up (closed)"]
+    env.logs.clear()
+    env.issues["x-2"] = cand(status="closed")
+    s["pipeline"]["sys"].update(state="running", index=0)
+    tick(s)
+    assert s["candidates"]["pins"] == ["x-1", "x-3"]
+    assert not [m for m in env.logs if "used up" in m or "-h" in m or "rm" in m]

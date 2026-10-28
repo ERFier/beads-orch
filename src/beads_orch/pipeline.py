@@ -1210,6 +1210,8 @@ def _close_candidates(ctx: StepContext) -> Outcome:
         except Exception:  # noqa: BLE001 - a resume retries; the closes are idempotent
             return Outcome("fail", f"bd failed for {tid}")
         closed += 1
+        for line in candidates.drop_pins(ctx.s, [(tid, "closed")]):
+            log(line)
     return Outcome(
         "done", f"closed {closed} candidates" + (f", skipped {skipped}" if skipped else "")
     )
@@ -1989,6 +1991,9 @@ def _note_proposed(ctx: StepContext) -> None:
             "at": iso(ctx.now),
         },
     ][-PROPOSED_MAX:]
+    spent = [(c, f"proposed in {p['ticket']}") for c in p["candidates"]]
+    for line in candidates.drop_pins(ctx.s, spent):
+        log(line)
 
 
 def _propose(ctx: StepContext) -> Outcome:

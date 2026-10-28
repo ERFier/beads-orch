@@ -677,3 +677,101 @@ def test_req147_b_json_parses_and_holds_cleaned_strings(ws):
     for r in d["rows"]:
         for v in r.values():
             assert not (isinstance(v, str) and ("\x1b" in v or "\r" in v))
+
+
+def _pinned_outside(ws, *, labels="openspec-candidate"):
+    """A real candidate pinned although no stored batch holds it."""
+    cid = ws.bd(SYS, "create", "cand", "-t", "task", "-l", labels)["id"]
+    _put(ws, _ranking(pins=[cid]))
+    return cid
+
+
+def _shows(ws):
+    rows = [json.loads(x)["argv"] for x in ws.log.read_text().splitlines()]
+    return [a for a in rows if a and a[0] == "show"]
+
+
+@pytest.mark.parametrize(
+    ("how", "reason"),
+    [("label", "not a candidate"), ("close", "closed")],
+)
+def test_req293_view_drops_spent_pin(ws, how, reason):
+    cid = _pinned_outside(ws)
+    if how == "label":
+        ws.bd(SYS, "label", "remove", cid, "openspec-candidate")
+    else:
+        ws.bd(SYS, "close", cid)
+    code, out, err = _run(ws, "candidates")
+    assert code == 0
+    assert f"candidates: pin of {cid} used up ({reason})" in out
+    assert f"pinned candidate {cid} is not in this ranking" not in out
+    assert cid not in _cand(ws)["pins"]
+    _, out, _ = _run(ws, "candidates", "--json")
+    assert cid not in json.loads(out)["missing_pinned"]
+
+
+def test_req293_view_json_logs_to_stderr(ws):
+    cid = _pinned_outside(ws)
+    ws.bd(SYS, "close", cid)
+    code, out, err = _run(ws, "candidates", "--json")
+    assert code == 0 and json.loads(out)["missing_pinned"] == []
+    assert f"candidates: pin of {cid} used up (closed)" in err
+
+
+def test_req293_view_keeps_unranked_open_pin(ws):
+    cid = _pinned_outside(ws)
+    code, out, _ = _run(ws, "candidates")
+    assert code == 0 and "used up" not in out
+    assert f"   pinned candidate {cid} is not in this ranking" in out.splitlines()
+    assert _cand(ws)["pins"] == [cid]
+
+
+def test_req293_view_keeps_pin_when_bd_fails(ws):
+    _put(ws, _ranking(pins=["sys-77"]))
+    code, out, _ = _run(ws, "candidates")
+    assert code == 0 and "used up" not in out
+    assert _cand(ws)["pins"] == ["sys-77"]
+
+
+def test_req293_view_keeps_held_pin(ws):
+    cid = _pinned_outside(ws, labels="openspec-candidate,needs-human")
+    code, out, _ = _run(ws, "candidates")
+    assert code == 0 and "used up" not in out
+    assert _cand(ws)["pins"] == [cid]
+
+
+def test_req293_view_reads_no_pin_inside_a_batch(ws):
+    _put(ws, _ranking(pins=["sys-3"]))
+    code, _, _ = _run(ws, "candidates")
+    assert code == 0
+    assert not ws.log.exists() or not [a for a in _shows(ws) if "sys-3" in a]
+
+
+def test_req293_view_never_shows_hostile_pins_to_bd_or_the_log(ws):
+    cid = _pinned_outside(ws)
+    ws.bd(SYS, "close", cid)
+    _put(ws, _ranking(pins=["-h", "x-1;rm", "x 2", cid]))
+    code, out, err = _run(ws, "candidates")
+    assert code == 0
+    assert f"candidates: pin of {cid} used up (closed)" in out
+    assert out.count("used up") == 1
+    shown = [a for a in _shows(ws)]
+    assert shown and all(a[1] == cid for a in shown)
+    for bad in ("-h", "x-1;rm", "x 2"):
+        assert bad not in out and bad not in err
+    assert _cand(ws)["pins"] == []
+
+
+def test_req293_view_keeps_pin_order_and_is_idempotent(ws):
+    ids = [
+        ws.bd(SYS, "create", f"c{n}", "-t", "task", "-l", "openspec-candidate")["id"]
+        for n in range(3)
+    ]
+    ws.bd(SYS, "close", ids[1])
+    _put(ws, _ranking(pins=ids))
+    _, out, _ = _run(ws, "candidates")
+    assert out.count(f"candidates: pin of {ids[1]} used up (closed)") == 1
+    assert _cand(ws)["pins"] == [ids[0], ids[2]]
+    code, out, _ = _run(ws, "candidates")
+    assert code == 0 and "used up" not in out
+    assert _cand(ws)["pins"] == [ids[0], ids[2]]

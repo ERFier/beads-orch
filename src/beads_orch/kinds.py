@@ -1051,6 +1051,11 @@ def process_rank(db, i, role, rc, s):
         inp = candidates.build_input(s, now)
     except candidates.CandidatesError as e:
         return _rank_fail(db, tid, f"rank input unavailable: {e}")
+    spent_lines = candidates.drop_pins(s, inp.spent)
+    for line in spent_lines:
+        log(line)
+    if spent_lines:
+        save_state(s)
     with snapshot_lease(all_dbs()) as snap:
         prompt = render(
             rc,
