@@ -184,7 +184,8 @@ def test_req308_bindings_generator(body: str, expected: bool) -> None:
     assert is_generator(func) is expected
 
 
-FAIL_CLOSED_AUGOPS = ["-=", "*=", "/=", "//=", "%=", "**=", "<<=", ">>=", "&=", "^=", "|=", "@="]
+# -=, *= and |= are already in LOCAL_CASES
+FAIL_CLOSED_AUGOPS = ["/=", "//=", "%=", "**=", "<<=", ">>=", "&=", "^=", "@="]
 
 # (scope, source, (assigned, mutated, opaque)); for scope "gen" the expected value is is_generator
 FAIL_CLOSED_CASES = [
@@ -218,7 +219,7 @@ FAIL_CLOSED_CASES = [
     ("gen", "lambda: (yield 1)", False),
     ("gen", "(x for x in (yield))", True),
     ("gen", "[(yield x) for x in y]", False),
-    ("gen", "(lambda: (yield x))", False),
+    ("gen", "([(yield x) for x in y] for z in w)", False),
     ("gen", "async def g():\n    await x\n    yield 1", False),
 ]
 
