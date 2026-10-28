@@ -236,6 +236,56 @@ def remove_worktree(db, tid, branch):
         git("branch", "-D", branch, cwd=rp, check=False)
 
 
+REPLANNED_REFS = "refs/orch/replanned"
+
+
+def replanned_refs(db: str, tid: str) -> list[tuple[str, str]]:
+    """(ref, sha) of the kept tips of a replanned ticket, oldest first; never a branch or tag."""
+    r = git(
+        "for-each-ref",
+        "--format=%(refname) %(objectname)",
+        f"{REPLANNED_REFS}/{tid}/",
+        cwd=ref_dir(db),
+        check=False,
+    )
+    rows = [line.split() for line in r.stdout.splitlines() if line.strip()]
+    found = [(a, b) for a, b in rows if a.rsplit("/", 1)[1].isdigit()]
+    return sorted(found, key=lambda x: int(x[0].rsplit("/", 1)[1]))
+
+
+def keep_replanned(db: str, tid: str, branch: str | None, base: str | None = None) -> str | None:
+    """Keep the tip of a replanned ticket's branch as `refs/orch/replanned/<tid>/<n>` (ADR-0058).
+
+    Nothing is kept when the branch is missing or has no commit over its base. The same tip is
+    kept once. The ref is never pushed and is not a branch; returns the ref or None."""
+    if not branch:
+        return None
+    rd = ref_dir(db)
+    tip = git("rev-parse", "--verify", "--quiet", f"refs/heads/{branch}", cwd=rd, check=False)
+    if tip.returncode or not tip.stdout.strip():
+        return None
+    sha = tip.stdout.strip()
+    over = git(
+        "rev-list", "--count", f"refs/heads/{base or base_of(db)}..{sha}", cwd=rd, check=False
+    )
+    if over.returncode or over.stdout.strip() in ("", "0"):
+        return None
+    kept = replanned_refs(db, tid)
+    for name, kept_sha in kept:
+        if kept_sha == sha:
+            return name
+    ref = f"{REPLANNED_REFS}/{tid}/{int(kept[-1][0].rsplit('/', 1)[1]) + 1 if kept else 1}"
+    if git("update-ref", ref, sha, cwd=rd, check=False).returncode:
+        return None
+    return ref
+
+
+def prune_replanned(db: str, tid: str) -> None:
+    """Delete the kept tips of a ticket whose tree is merged."""
+    for name, _ in replanned_refs(db, tid):
+        git("update-ref", "-d", name, cwd=ref_dir(db), check=False)
+
+
 def refresh_snapshot(dbs, root=None):
     root = C.snap if root is None else root
     root.mkdir(parents=True, exist_ok=True)
@@ -1602,6 +1652,7 @@ def do_merge(db, tid, s, target=None, *, decided: str | None = None, approved: b
     label_rm(db, tid, "needs-human")
     bd_close(db, tid, f"Merged into {target}")
     remove_worktree(db, tid, branch)
+    prune_replanned(db, tid)
     log(f"{tid}: merged into {db}/{target}")
     emit("merged", db=db, ticket=i, branch=branch)
     return True, "", ""

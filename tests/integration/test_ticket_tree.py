@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 
 import pytest
 
@@ -98,6 +99,17 @@ def test_req249_replan_after_review_rounds(workspace, tmp_path, monkeypatch):
     assert subs and all(issues[s]["status"] != "closed" for s in subs)
     held = ws.orch("run", "--once")
     assert f"{tid}: held by open sub-tickets: {', '.join(sorted(subs))}" in held
+    repo = ws.root / DB
+    kept = subprocess.run(
+        ["git", "for-each-ref", "--format=%(refname) %(objectname)", f"refs/orch/replanned/{tid}/"],
+        cwd=repo, capture_output=True, text=True, check=True,
+    ).stdout.split()  # fmt: skip
+    assert kept[0] == f"refs/orch/replanned/{tid}/1"  # the parent's tip survives its branch
+    base = subprocess.run(
+        ["git", "rev-list", "--count", f"develop..{kept[1]}"],
+        cwd=repo, capture_output=True, text=True, check=True,
+    ).stdout.strip()  # fmt: skip
+    assert int(base) >= 1
     for sub in subs:
         ws.bd(DB, "close", sub)
     before = len(reviews)
