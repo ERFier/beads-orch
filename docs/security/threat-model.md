@@ -4234,7 +4234,7 @@ flowchart LR
 
 Data classes: limits, counts, job ids, ticket ids, tool and role names, the readings and the waiting reasons are TLP:CLEAR operational data; nothing new leaves the machine. The result file in a slot (F554) is agent output and stays untrusted as before (REQ-17).
 
-**Trust zones.** The scheduler, the workers, the pool, the registry and the locks share orch's process and its zone; threads add no trust boundary. D-pool is written only by orch and read only by `orch status`; like D4, its only untrusted writer is an agent acting outside its confinement with the operator's uid. D46 is the kernel's view of processes that include the agent's: the numbers are shaped by what the agent runs but are measured by orch, never parsed from agent text (ADR-0046 Invariants). No surface adds a new trust-boundary crossing or a new class of untrusted input, so no `security` REQ is derived; the controls are the spec requirements REQ-263 to REQ-274 (class `spec`). (amended by ADR-0052) Claims and wanted keys live in the pool's memory inside the claiming job; they are not written to `runs` or D-pool, and their keys come from configured repo and branch names, never from agent output, so they add no element, flow or crossing (REQ-292).
+**Trust zones.** The scheduler, the workers, the pool, the registry and the locks share orch's process and its zone; threads add no trust boundary. D-pool is written only by orch and read only by `orch status`; like D4, its only untrusted writer is an agent acting outside its confinement with the operator's uid. D46 is the kernel's view of processes that include the agent's: the numbers are shaped by what the agent runs but are measured by orch, never parsed from agent text (ADR-0046 Invariants). No surface adds a new trust-boundary crossing or a new class of untrusted input, so no `security` REQ is derived; the controls are the spec requirements REQ-263 to REQ-274 (class `spec`). (amended by ADR-0052) Claims and wanted keys live in the pool's memory inside the claiming job; they are not written to `runs` or D-pool, and their keys come from configured repo and branch names, never from agent output, so they add no element, flow or crossing (REQ-292). (amended by ADR-0057) `<data>/activity.json` is written only by `orch run` (atomic rewrite at phase start and end, emptied at start, removed at end), read only by `orch status` while the pid it names is alive, and holds no ticket or agent text (subjects are checked ids, repo, step, stage, tool names and versions).
 
 Three properties matter:
 
@@ -4663,6 +4663,14 @@ An id with class `security` has its row below; every other id resolves through t
 | REQ-291 | spec | id-allocation: Prompts reserve ids before they write them |
 | REQ-292 | spec | parallel-dispatch: A job claims a target before it moves it |
 | REQ-293 | spec | candidate-ranking: A pin ends when it is used up |
+| REQ-294 | spec | progress-lines: Long phases log their start |
+| REQ-295 | spec | progress-lines: Running phases log a heartbeat |
+| REQ-296 | spec | progress-lines: Estimates come from the journal |
+| REQ-297 | spec | change-pipeline: Steps and release sub-steps log their start |
+| REQ-298 | spec | change-pipeline: The release start is notified |
+| REQ-299 | spec | status-report: The current activity is shown |
+| REQ-300 | spec | dispatch-queue: orch queue shows the dispatch order |
+| REQ-301 | spec | dispatch-queue: orch queue shows why tickets wait |
 
 System derivation: these refine the system requirement that **test tooling must not expand the dispatcher's trust surface** and that the **integrity of the reviewed-content boundary is verifiable** (system DFD, test trust boundary; confirm the exact `SREQ-*` against the system security model). They also follow the non-negotiables in AGENTS.md ("Tests are offline"; committed fakes are "trusted only as far as review goes").
 
