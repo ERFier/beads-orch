@@ -242,3 +242,63 @@ def test_queue_unknown_repo_exits_2(ws):
     out = ws.orch("queue", "--repo", "nope", check=False)
     assert "unknown repo 'nope'" in out and REPO in out
     assert "csaf-toolkit" in out and "sys" in out
+
+
+def test_req300_queue_leaves_pool_and_memos_alone(ws, monkeypatch, capsys):
+    """Threat-model RV8/RV9: in-process, no memo moves, pool.json is untouched, bd only reads."""
+    from beads_orch.cli import REFUSED_IN_AGENT_RUN
+
+    assert "queue" not in REFUSED_IN_AGENT_RUN
+    for _ in range(3):
+        mk(ws, None, "awaiting-review")
+    mk(ws)
+    mk(ws, None)
+    seed(ws, expedited=[])
+    pool = ws.sys / ".orchestra" / "pool.json"
+    pool.write_text('[{"label": "x", "work": "gate", "reason": "r"}]')
+    before = {p: p.read_bytes() for p in ws.sys.glob(".orchestra/**/*") if p.is_file()}
+    monkeypatch.chdir(ws.sys)
+    monkeypatch.setattr(loop, "_WIP", ("keep",))
+    for name in ("_HELD", "_CHANGE_HELD", "_WAITING"):
+        monkeypatch.setattr(loop, name, {("a", "b"): "memo"} if name != "_WAITING" else {})
+    memos = (loop._WIP, dict(loop._HELD), dict(loop._CHANGE_HELD), dict(loop._WAITING))
+    ws.log.unlink(missing_ok=True)
+    cli.main(["queue", "--all"])
+    capsys.readouterr()
+    assert (loop._WIP, loop._HELD, loop._CHANGE_HELD, loop._WAITING) == memos
+    assert {p: p.read_bytes() for p in ws.sys.glob(".orchestra/**/*") if p.is_file()} == before
+    verbs = {json.loads(x)["argv"][0] for x in ws.log.read_text().splitlines()}
+    assert verbs and verbs <= READ_ONLY
+
+
+def test_req301_queue_hostile_values_stay_one_printable_line(ws, monkeypatch, capsys):
+    t = mk(ws)
+    hostile = "a\x1b[31m‮\r\nb c\x00"
+    skips = [(t, "change-held", hostile)]
+    text = run_with_skips(ws, monkeypatch, capsys, skips, "--all")
+    assert "\x1b" not in text and "‮" not in text and " " not in text
+    assert "\r" not in text and "\x00" not in text
+    assert "change held: a?[31m?" in text
+    text = run_with_skips(
+        ws, monkeypatch, capsys, [(t, "sub-tickets", f"k\x1b[2J, {hostile}")], "--all"
+    )
+    assert not any(c in text for c in "\x1b‮ \r\x00")
+    js = run_with_skips(ws, monkeypatch, capsys, skips, "--all", "--json")
+    assert all(ord(c) < 0x7F and (c >= " " or c == "\n") for c in js)
+    assert json.loads(js.splitlines()[-1])["repos"][0]["waiting"][0]["detail"] == hostile
+
+
+def test_req301_queue_hostile_question_and_json_stay_escaped(ws):
+    t = mk(ws)
+    ws.bd(REPO, "update", t, "--status", "blocked")
+    qdir = ws.sys / ".orchestra" / "questions"
+    qdir.mkdir(parents=True)
+    (qdir / f"{REPO}__q1.json").write_text(
+        json.dumps({"id": "q\x1b[31m1", "db": REPO, "blocks": t, "answerer": "hu‮man\r"})
+    )
+    out = queue(ws, "--all")
+    assert not any(c in out for c in "\x1b‮\r")
+    assert f"{t} impl-simple: waiting for an answer q?[31m1 (hu?man" in out
+    raw = queue(ws, "--all", "--json")
+    assert all(ord(c) < 0x7F and (c >= " " or c == "\n") for c in raw)
+    assert "\\u001b" in raw and "\\u202e" in raw

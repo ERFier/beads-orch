@@ -617,3 +617,82 @@ def test_req274_no_raw_control_characters(ws):
     out = _status(ws)
     assert "Jobs (" in out and "Waiting:" in out
     _assert_clean(out)
+
+
+_SINCE = "2026-10-28T09:15:00+00:00"
+
+
+def _row(**fields):
+    return {"subject": "s", "what": "w", "depth": 0, "since": _SINCE, "expect_s": None} | fields
+
+
+@pytest.mark.req("REQ-299")
+@pytest.mark.parametrize(
+    "row,shown",
+    [
+        (_row(subject="a\x1b[31m‮\x07", what="x\ry\x00"), "  a?[31m??: x since"),
+        (_row(depth=-1), None),
+        (_row(depth=True), None),
+        (_row(depth="1"), None),
+        (_row(depth=2.0), None),
+        (_row(since=5), None),
+        (_row(since="not a time"), None),
+        (_row(since="2026-10-28T09:15:00"), None),
+        (_row(since="2026-10-28T09:15:00+00:00\x1b[2J"), None),
+        (_row(expect_s=float("inf")), ", no estimate"),
+        (_row(expect_s=float("nan")), ", no estimate"),
+        (_row(expect_s=1e300), ", no estimate"),
+        (_row(expect_s=-1e300), ", no estimate"),
+        (_row(expect_s=True), ", no estimate"),
+        (_row(expect_s=[1]), ", no estimate"),
+        (_row(subject=["x"], what={"a": 1}), "  ['x']: {'a': 1} since"),
+        (_row(subject=None, what=None), ":  since 09:15"),
+        (_row(depth=5000), "  " * 5001 + "s: w since"),
+    ],
+)
+def test_req299_forged_row_is_printed_clean_or_skipped(ws, row, shown):
+    _activity(ws, [row])
+    out = _status(ws)
+    _assert_clean(out)
+    assert "‮" not in out
+    if shown is None:
+        assert "Activity:" not in out
+    else:
+        assert "Activity:" in out and shown in out
+    assert "Traceback" not in out
+
+
+@pytest.mark.req("REQ-299")
+@pytest.mark.parametrize("forge", ["pid-str", "pid-bool", "pid-null", "v2", "huge", "symlink"])
+def test_req299_forged_file_is_ignored(ws, forge, tmp_path):
+    baseline = _status(ws)
+    f = _activity(ws, [_row()])
+    doc = json.loads(f.read_text(encoding="utf-8"))
+    if forge == "pid-str":
+        f.write_text(json.dumps(doc | {"pid": str(os.getpid())}), encoding="utf-8")
+    elif forge == "pid-bool":
+        f.write_text(json.dumps(doc | {"pid": True}), encoding="utf-8")
+    elif forge == "pid-null":
+        f.write_text(json.dumps(doc | {"pid": None}), encoding="utf-8")
+    elif forge == "v2":
+        f.write_text(json.dumps(doc | {"v": 2}), encoding="utf-8")
+    elif forge == "huge":
+        f.write_text("[" * 200_000, encoding="utf-8")
+    else:
+        elsewhere = tmp_path / "elsewhere.txt"
+        elsewhere.write_text("not json", encoding="utf-8")
+        f.unlink()
+        f.symlink_to(elsewhere)
+    out = _status(ws)
+    assert out == baseline and "Activity:" not in out
+
+
+@pytest.mark.req("REQ-299")
+@pytest.mark.xfail(
+    reason="beads-orch-rlw4.12: a huge activity depth makes orch status build a huge indent",
+    strict=False,
+)
+def test_req299_huge_depth_does_not_crash_status(ws):
+    _activity(ws, [_row(depth=10**12)])
+    out = _status(ws, check=False)
+    assert "Traceback" not in out and "MemoryError" not in out
