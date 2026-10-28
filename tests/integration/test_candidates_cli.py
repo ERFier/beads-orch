@@ -745,3 +745,33 @@ def test_req293_view_reads_no_pin_inside_a_batch(ws):
     code, _, _ = _run(ws, "candidates")
     assert code == 0
     assert not ws.log.exists() or not [a for a in _shows(ws) if "sys-3" in a]
+
+
+def test_req293_view_never_shows_hostile_pins_to_bd_or_the_log(ws):
+    cid = _pinned_outside(ws)
+    ws.bd(SYS, "close", cid)
+    _put(ws, _ranking(pins=["-h", "x-1;rm", "x 2", cid]))
+    code, out, err = _run(ws, "candidates")
+    assert code == 0
+    assert f"candidates: pin of {cid} used up (closed)" in out
+    assert out.count("used up") == 1
+    shown = [a for a in _shows(ws)]
+    assert shown and all(a[1] == cid for a in shown)
+    for bad in ("-h", "x-1;rm", "x 2"):
+        assert bad not in out and bad not in err
+    assert _cand(ws)["pins"] == []
+
+
+def test_req293_view_keeps_pin_order_and_is_idempotent(ws):
+    ids = [
+        ws.bd(SYS, "create", f"c{n}", "-t", "task", "-l", "openspec-candidate")["id"]
+        for n in range(3)
+    ]
+    ws.bd(SYS, "close", ids[1])
+    _put(ws, _ranking(pins=ids))
+    _, out, _ = _run(ws, "candidates")
+    assert out.count(f"candidates: pin of {ids[1]} used up (closed)") == 1
+    assert _cand(ws)["pins"] == [ids[0], ids[2]]
+    code, out, _ = _run(ws, "candidates")
+    assert code == 0 and "used up" not in out
+    assert _cand(ws)["pins"] == [ids[0], ids[2]]
