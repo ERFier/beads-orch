@@ -364,6 +364,7 @@ DEPLOY_IF = (
 WRITE_SCOPE = re.compile(r"^\s*(?:pages|id-token):\s*write\b", re.M)
 UNPINNED = "a uses: is not pinned to a 40-hex SHA"
 TARGET = "the trigger is pull_request_target"
+NO_PR = "the trigger pull_request is missing"
 WORKFLOW_PERMS = "the workflow-level permissions is not only contents: read"
 BUILD_WRITE = "pages: write or id-token: write outside the deploy job"
 DEPLOY_COND = "the deploy if: is not push to main or workflow_dispatch"
@@ -379,14 +380,20 @@ def workflow_problems(text: str) -> list[str]:
             problems.append(UNPINNED)
     if re.search(r"^\s+pull_request_target\s*:", text, re.M):
         problems.append(TARGET)
+    if not re.search(r"^  pull_request:", text, re.M):
+        problems.append(NO_PR)
     top = re.search(r"^permissions:\n((?:[ ]+.*\n)*)", text, re.M)
     if top is None or top.group(1).split() != ["contents:", "read"]:
         problems.append(WORKFLOW_PERMS)
-    head, _, deploy = text.partition("\n  deploy:\n")
-    build = head.partition("\njobs:")[2]
-    if WRITE_SCOPE.search(build):
+    jobs_text = text.partition("\njobs:\n")[2]
+    heads = list(re.finditer(r"^  ([\w-]+):\s*$", jobs_text, re.M))
+    blocks = {
+        h.group(1): jobs_text[h.end() : heads[i + 1].start() if i + 1 < len(heads) else None]
+        for i, h in enumerate(heads)
+    }
+    if any(WRITE_SCOPE.search(block) for name, block in blocks.items() if name != "deploy"):
         problems.append(BUILD_WRITE)
-    cond = re.search(r"^    if: (.*)$", deploy, re.M)
+    cond = re.search(r"^    if: (.*)$", blocks.get("deploy", ""), re.M)
     if cond is None or cond.group(1) != DEPLOY_IF:
         problems.append(DEPLOY_COND)
     if re.search(r"\$\{\{[^}]*\bsecrets\.", text):
@@ -408,7 +415,7 @@ def test_req304_workflow() -> None:
     assert re.search(r"^  push:\n    branches: \[develop, main\]", text, re.M)
     assert re.search(r"^  workflow_dispatch:", text, re.M)
     assert len(re.findall(r"^\s*(?:-\s*)?uses:.*$", text, re.M)) == 5
-    assert SHA_USES.findall(text)
+    assert len(SHA_USES.findall(text)) == len(re.findall(r"^\s*(?:-\s*)?uses:.*$", text, re.M))
     _, _, deploy = text.partition("\n  deploy:\n")
     assert "pages: write" in deploy and "id-token: write" in deploy
     assert "needs: build" in deploy
@@ -421,6 +428,13 @@ def test_req304_workflow() -> None:
             "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1",
             "actions/checkout@v4",
             UNPINNED,
+        ),
+        ("  pull_request:\n    branches: [develop, main]\n", "", NO_PR),
+        (
+            "actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346  # v5.0.1\n",
+            "actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346  # v5.0.1\n"
+            "  extra:\n    runs-on: ubuntu-latest\n    permissions:\n      id-token: write\n",
+            BUILD_WRITE,
         ),
         ("  workflow_dispatch:\n", "  pull_request_target:\n  workflow_dispatch:\n", TARGET),
         (
