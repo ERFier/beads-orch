@@ -550,11 +550,18 @@ def test_req258_switch_logged_once(loop_schedule):
     ]
 
 
+def _bump_mtime(path):
+    """Edits within one filesystem timestamp tick with equal size share a version; separate them."""
+    st = path.stat()
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 2_000_000_000))
+
+
 def test_req258_file_edited_while_running(loop_schedule):
     path, _ = loop_schedule
     schedule.start()
     assert schedule.update(_at(20, 9)).nice == 10
     path.write_text(EXAMPLE.replace("nice = 10", "nice = 5\n"), encoding="utf-8")
+    _bump_mtime(path)
     schedule.reload_if_changed()
     assert schedule.update(_at(20, 9)).nice == 5
 
@@ -690,6 +697,7 @@ def test_req258_reload_survives_bad_paths(loop_schedule, breaker):
         path.chmod(0o600)
         path.unlink()
     path.write_text(EXAMPLE.replace("nice = 10", "nice = 7"), encoding="utf-8")
+    _bump_mtime(path)
     schedule.reload_if_changed()
     assert schedule.update(_at(20, 9)).nice == 7
 
