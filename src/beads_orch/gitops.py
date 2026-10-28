@@ -236,6 +236,108 @@ def remove_worktree(db, tid, branch):
         git("branch", "-D", branch, cwd=rp, check=False)
 
 
+REPLANNED_REFS = "refs/orch/replanned"
+
+
+class KeepError(RuntimeError):
+    """The tip of a replanned ticket's branch could not be kept; its branch must stay."""
+
+
+def _err(r) -> str:
+    return (r.stderr or "").strip()
+
+
+def replanned_refs(db: str, tid: str) -> list[tuple[str, str]]:
+    """(ref, sha) of the kept tips of a replanned ticket, oldest first; never a branch or tag."""
+    r = git(
+        "for-each-ref",
+        "--format=%(refname) %(objectname)",
+        f"{REPLANNED_REFS}/{tid}/",
+        cwd=ref_dir(db),
+        check=False,
+    )
+    if r.returncode:
+        raise KeepError(f"git for-each-ref of the kept tips of {tid} failed: {_err(r)}")
+    rows = [line.split() for line in r.stdout.splitlines() if line.strip()]
+    found = [(a, b) for a, b in rows if a.rsplit("/", 1)[1].isdigit()]
+    return sorted(found, key=lambda x: int(x[0].rsplit("/", 1)[1]))
+
+
+def keep_replanned(db: str, tid: str, branch: str | None, base: str | None = None) -> str | None:
+    """Keep the tip of a replanned ticket's branch as `refs/orch/replanned/<tid>/<n>` (ADR-0058).
+
+    Nothing is kept (None) when the branch is missing or has no commit over its base. The same
+    tip is kept once. The ref is never pushed and is not a branch. Raises KeepError when git
+    cannot show that nothing needs keeping or cannot write the ref."""
+    if not branch:
+        return None
+    rd = ref_dir(db)
+    tip = git("rev-parse", "--verify", "--quiet", f"refs/heads/{branch}", cwd=rd, check=False)
+    if tip.returncode == 1 and not tip.stdout.strip():
+        return None  # --quiet: exit 1 is "no such branch"
+    if tip.returncode or not tip.stdout.strip():
+        raise KeepError(f"git rev-parse of {branch} failed: {(tip.stderr or '').strip()}")
+    sha = tip.stdout.strip()
+    over = git(
+        "rev-list", "--count", f"refs/heads/{base or base_of(db)}..{sha}", cwd=rd, check=False
+    )
+    if over.returncode or not over.stdout.strip().isdigit():
+        why = (over.stderr or "").strip()
+        raise KeepError(f"git rev-list over the base of {branch} failed: {why}")
+    if over.stdout.strip() == "0":
+        return None
+    kept = replanned_refs(db, tid)
+    for name, kept_sha in kept:
+        if kept_sha == sha:
+            return name
+    ref = f"{REPLANNED_REFS}/{tid}/{int(kept[-1][0].rsplit('/', 1)[1]) + 1 if kept else 1}"
+    r = git("update-ref", ref, sha, "0" * len(sha), cwd=rd, check=False)  # never overwrites
+    if r.returncode:
+        raise KeepError(f"git update-ref {ref} failed: {(r.stderr or '').strip()}")
+    return ref
+
+
+def prune_replanned(db: str, tid: str) -> None:
+    """Delete the kept tips of a ticket whose tree is merged."""
+    try:
+        refs = replanned_refs(db, tid)
+    except KeepError:
+        return  # unreadable refs stay
+    for name, _ in refs:
+        git("update-ref", "-d", name, cwd=ref_dir(db), check=False)
+
+
+def prune_closed_replanned(db: str) -> list[str]:
+    """Delete the kept tips of every replanned ticket whose tree (itself and its sub-tickets)
+    is closed, merged or not; returns the deleted refs. A tree with open work, a ticket that is
+    not found and a repo whose tickets cannot be read keep their refs. Only refs/orch/replanned."""
+    rd = ref_dir(db)
+    r = git("for-each-ref", "--format=%(refname)", f"{REPLANNED_REFS}/", cwd=rd, check=False)
+    roots = set()
+    for line in r.stdout.splitlines():
+        parts = line.strip().split("/")
+        if len(parts) == 5:  # refs/orch/replanned/<tid>/<n>
+            roots.add(parts[3])
+    if not roots:
+        return []
+    try:
+        rows = all_issues(db)
+    except Exception:  # noqa: BLE001 - unreadable status keeps the refs
+        return []
+    gone: list[str] = []
+    for root in sorted(roots):
+        tree = [x for x in rows if x.get("id") == root or str(x.get("id")).startswith(root + ".")]
+        if any(x.get("id") == root for x in tree) and all(
+            x.get("status") == "closed" for x in tree
+        ):
+            try:
+                gone += [name for name, _ in replanned_refs(db, root)]
+            except KeepError:
+                continue
+            prune_replanned(db, root)
+    return gone
+
+
 def refresh_snapshot(dbs, root=None):
     root = C.snap if root is None else root
     root.mkdir(parents=True, exist_ok=True)
@@ -2852,3 +2954,14 @@ def check_changes(s: dict) -> None:
                 label_rm(db, epic, "needs-human")
                 del rec["integration"]
                 log(f"{k}: no integration branch; the change uses {base_of(db)}")
+    _prune_replanned_refs()
+
+
+def _prune_replanned_refs() -> None:
+    """Delete the kept tips of closed ticket trees (ADR-0058); never stops the loop."""
+    for db in all_dbs():
+        try:
+            for ref in prune_closed_replanned(db):
+                log(f"{ref}: ticket tree closed, kept tip removed")
+        except Exception as e:  # noqa: BLE001
+            log(f"replanned refs of {db} not pruned: {type(e).__name__}")

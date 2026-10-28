@@ -39,6 +39,7 @@ from .beads import (
 from .config import C, all_dbs, base_of, is_system_level, key, repo_path, role_tools, root_of
 from .flow import one_line
 from .gitops import (
+    KeepError,
     _head,
     auto_merge,
     commit_all,
@@ -46,6 +47,7 @@ from .gitops import (
     commit_subject,
     ensure_base,
     gate_result,
+    keep_replanned,
     merge_or_hold,
     merge_unit,
     needs_human,
@@ -54,6 +56,7 @@ from .gitops import (
     paths_text,
     reference_lease,
     remove_worktree,
+    replanned_refs,
     resolution_of,
     run_gate,
     send_back,
@@ -493,6 +496,7 @@ def process_work(db, i, role, rc, s):
             )
             + "\n\n"
             + ticket_context(db, i, st)
+            + _earlier_attempt(db, tid)
         )
         ok, res, meta = run_agent(
             db, tool, prompt, path, tid, refs, role=role, attempt=st.get("attempts", 0) + 1, s=s
@@ -1107,11 +1111,41 @@ def process_rank(db, i, role, rc, s):
 # ------------------------------------------------------------------ plan / replan
 
 
+def _earlier_attempt(db: str, tid: str) -> str:
+    """Prompt section naming the kept tips of the replanned ancestors of `tid` (ADR-0058)."""
+    lines = []
+    parent = tid
+    while "." in parent:
+        parent = parent.rsplit(".", 1)[0]
+        try:
+            kept = replanned_refs(db, parent)
+        except KeepError:  # unreadable refs: no section, the prompt still works
+            continue
+        for ref, sha in kept:
+            lines.append(f"- {parent}: `{ref}` ({sha[:12]})")
+    if not lines:
+        return ""
+    return (
+        "\n\n## Earlier attempt\n"
+        "An ancestor of this ticket was replanned. Its branch is gone, but its last commits are "
+        "kept under these git refs (a ref, not a branch; never pushed). Take what this ticket "
+        "names from it, for example `git cherry-pick <sha>` or `git checkout <ref> -- <path>`; "
+        "your branch does not contain that work:\n" + "\n".join(lines)
+    )
+
+
 def _process_meta(db, i, role, rc, s, kind_name):
     tid, st = i["id"], tstate(s, db, i["id"])
     tool = _select_tool(s, db, tid, role, rc)
     if tool is None:
         return
+    kept = None
+    if kind_name == "replan":
+        try:
+            kept = keep_replanned(db, tid, st.get("branch"), ticket_base(db, i, s))
+        except KeepError as e:  # the branch stays: nothing is replanned over unkept work
+            st["history"].append(f"Replan not started: {e}")
+            return needs_human(db, tid, f"replan not started, the branch is kept: {e}")
     set_status(db, tid, "in_progress")
     ref = specs.spec_ref(i, db)
     view = None
@@ -1120,6 +1154,16 @@ def _process_meta(db, i, role, rc, s, kind_name):
         if ref:
             prompt += "\n" + specs.prompt_section(ref, s, db, snap)
         prompt += "\n\n" + ticket_context(db, i, st, change_tickets=(kind_name == "replan"))
+        if kept:
+            prompt += (
+                "\n\n## Earlier attempt of this ticket\n"
+                "The branch of this ticket is deleted when this replan finishes, so a "
+                "sub-ticket's branch does not contain its commits. They are kept at "
+                f"`{kept}` (a git ref in the repo, not a branch). Never plan a sub-ticket "
+                "as 'extend the existing ...' without saying so: write into its description "
+                f"'the earlier attempt is at {kept}; take what this ticket names from it' "
+                "and name the files or commits to take."
+            )
         ok, res, meta = run_agent(
             db,
             tool,

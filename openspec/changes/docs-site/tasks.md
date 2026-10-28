@@ -2,7 +2,7 @@
 
 Each task is one ticket. "Files" lists what it touches, and "TEST" is the ticket's gate command. The ADDED requirements have the reserved ids REQ-302 to REQ-311, and the ADR has the reserved number ADR-0058; keep them.
 
-All new tests are unit tier: file reads, `ast`, `tomllib` and in-process calls of pure functions. They need neither Sphinx nor the network. There is no new integration or e2e test, and `tests/fakes/` does not change. No existing test changes its expectations, and none is weakened.
+All new tests are unit tier: file reads, `ast`, `tomllib` and in-process calls of pure functions. They need neither Sphinx nor the network, with one exception: the active-HTML check of task 6.2 parses the sources with MyST's own Markdown parser (`myst_parser`, from the `docs` extra) so that the parser, not a hand-written scanner, decides what is code; it is skipped without the `docs` extra (human decision of 2026-10-28 on beads-orch-16b7.19). There is no new integration or e2e test, and `tests/fakes/` does not change. No existing test changes its expectations, and none is weakened.
 
 Only tasks 6.2 and 7.1 run Sphinx. They need the `docs` extra in the gate venv (see Workflow follow-up). If `python -m sphinx --version` fails there, ask with `orch-agent ask --answerer human` to install it, and stop. Never install it yourself.
 

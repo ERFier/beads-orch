@@ -628,3 +628,250 @@ def test_req303_same_command() -> None:
     rtd = (ROOT / ".readthedocs.yaml").read_text(encoding="utf-8")
     assert not re.search(r"^\s*sphinx:", rtd, re.M)
     assert "commands:" in rtd
+
+
+ACTIVE_HTML = re.compile(r"<\s*(?:script|iframe|object|embed)\b|javascript:", re.I)
+TAG = r"<[a-z/][^\s/>]*(?P<attrs>(?:\"[^\"]*\"|'[^']*'|[^>\"'])*)>?"
+HTML_TAG = re.compile(TAG, re.I)
+QUOTED = re.compile(r"\"[^\"]*\"|'[^']*'")
+EVENT_ATTR = re.compile(r"(?:^|[\s\"'/])on[a-z]+\s*=", re.I)
+DIRECTIVE = re.compile(r"^\s*\{([^}\s]+)\}")
+RAW_DIRECTIVES = {"raw", "eval-rst"}
+LITERAL_DIRECTIVES = {"code-block", "code", "sourcecode", "literalinclude", "math", "mermaid"}
+JAVASCRIPT_URL = re.compile(r"^\s*javascript:", re.I)
+
+
+def myst_parser() -> Any:
+    """MyST's Markdown parser with this site's settings, as Sphinx builds it.
+
+    Skips the calling test without the docs extra (user decision of 2026-10-28 on
+    beads-orch-16b7.19: the parser decides what is code, not a hand-written scanner).
+    """
+    pytest.importorskip("myst_parser", reason="needs the docs extra")
+    from markdown_it.renderer import RendererHTML
+    from myst_parser.config.main import MdParserConfig
+    from myst_parser.parsers.mdit import create_md_parser
+
+    conf = load_conf()
+    config = MdParserConfig(
+        enable_extensions=set(conf.get("myst_enable_extensions", [])),
+        heading_anchors=conf.get("myst_heading_anchors", 0),
+    )
+    return create_md_parser(config, RendererHTML)
+
+
+def active_in_html(html: str) -> list[int]:
+    """Offsets of active HTML in raw HTML: a dangerous tag, javascript: or an on...= attribute."""
+    hits = [m.start() for m in ACTIVE_HTML.finditer(html)]
+    hits += [
+        m.start()
+        for m in HTML_TAG.finditer(html)
+        if EVENT_ATTR.search(QUOTED.sub('""', m["attrs"]))
+    ]
+    return hits
+
+
+def active_lines(md: Any, text: str) -> list[int]:
+    """1-based lines of active HTML or raw directives in the tokens MyST makes of text.
+
+    Code spans, plain fences and code-like directives are never scanned; the bodies of
+    other directives such as {note} are Markdown again and are parsed in turn.
+    """
+    found = []
+    for token in md.parse(text):
+        first = token.map[0] + 1 if token.map else 1
+        if token.type == "html_block":
+            found += [
+                first + token.content.count("\n", 0, at) for at in active_in_html(token.content)
+            ]
+        elif token.type in ("fence", "colon_fence"):
+            directive = DIRECTIVE.match(token.info)
+            name = directive[1].lower() if directive else ""
+            if name in RAW_DIRECTIVES:
+                found.append(first)
+            elif directive and name not in LITERAL_DIRECTIVES:
+                found += [first + line for line in active_lines(md, token.content)]
+        elif token.type == "inline":
+            line = first
+            for child in token.children or []:
+                if child.type in ("softbreak", "hardbreak"):
+                    line += 1
+                elif child.type == "html_inline":
+                    found += [
+                        line + child.content.count("\n", 0, at)
+                        for at in active_in_html(child.content)
+                    ]
+                elif child.type == "text" and "javascript:" in child.content.lower():
+                    found.append(line)  # markdown-it refuses javascript: links, but fail closed
+                elif child.type in ("link_open", "image"):
+                    url = str(child.attrs.get("href") or child.attrs.get("src") or "")
+                    if JAVASCRIPT_URL.match(url):
+                        found.append(line)
+    return found
+
+
+def active_html(text: str) -> list[tuple[int, str]]:
+    """Line numbers and lines of active HTML or raw directives outside code."""
+    lines = text.splitlines()
+    return sorted({(n, lines[n - 1].strip()) for n in active_lines(myst_parser(), text)})
+
+
+def site_pages(conf: dict[str, Any]) -> list[str]:
+    """included_files plus the root page, which the navigation helper leaves out."""
+    return sorted({*included_files(conf), conf["root_doc"] + ".md"})
+
+
+def test_req303_no_active_html() -> None:
+    findings = {
+        rel: hits
+        for rel in site_pages(load_conf())
+        if (hits := active_html((ROOT / rel).read_text(encoding="utf-8")))
+    }
+    assert findings == {}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "<script>alert(1)</script>",
+        "<IFRAME src=x>",
+        "<object data=x>",
+        "<embed src=x>",
+        "<img onerror=x>",
+        "[a](javascript:alert(1))",
+        "```{raw} html\n<b>x</b>\n```",
+        "```{eval-rst}\n.. raw:: html\n```",
+        ":::{raw} html\nx\n:::",
+        "```{note}\n<script>alert(1)</script>\n```",
+        ":::{warning}\n[a](javascript:x)\n:::",
+        "<img\n  src=x\n  onerror=alert(1)>",
+        "| a |\n| `odd | <script> |",
+        '<img title=">" onerror=alert(1)>',
+        "<img title='<' onerror=alert(1)>",
+        '<img\n  title=">"\n  onerror=alert(1)>',
+        "`<script>alert(1)</script>`".replace("`", "\\`"),
+        '<img title="`" onerror=alert(1) data-x="`">',
+    ],
+)
+def test_req303_active_html_found(text: str) -> None:
+    found = active_html("intro\n" + text)
+    assert found
+    assert found[0][0] >= 2
+    assert found[0][0] == 2 or text.startswith(("```{note}", ":::{warning}", "| a"))
+    if text.startswith("<img\n  title="):
+        assert found[0][0] == 2
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "```example`text\n\n<img onerror=x>\n",
+        "`example\n# Heading\n<img onerror=x>\n`",
+        "`example\n- item\n<img onerror=x>\n`",
+        "`example\n> quote\n<img onerror=x>\n`",
+        "    ```\n\n<img onerror=x>\n",
+        "`example\n===\n<img onerror=x>\n`",
+        "`example\n---\n<img onerror=x>\n`",
+    ],
+)
+def test_req303_active_html_reported_at_line_3(text: str) -> None:
+    assert [number for number, _ in active_html(text)] == [3]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "```\n<script>x</script>\n<img onerror=x>\n```",
+        "````text\n```{raw} html\n```\n````",
+        "~~~\n[a](javascript:x)\n~~~",
+        "Use `<script>` and ``<iframe src=x>`` or `javascript:` here.",
+        "Plain <b>bold</b> and a `{raw}` directive.",
+        "An example `first\n[a](javascript:alert(1)) last` here.",
+        "An example ``foo`<script>` bar.",
+        "```{code-block} html\n<script>x</script>\n```",
+        "Wrapped: `<iframe>` `<object>` `<embed>` `<img onerror=x>` `[a](javascript:x)`\n"
+        "`{eval-rst}` `<script>`",
+        "````md\n```{raw} html\n```\n<script>\n````",
+        "> ```html\n> <script>alert(1)</script>\n> ```",
+        "<img title=\"onerror=x\" alt='a > b'>",
+        "```{raw} html```",
+        "Para `first\nsecond\nthird` end.",
+        '`<a title="`">` and <b title="x">',
+    ],
+)
+def test_req303_active_html_ignores_code(text: str) -> None:
+    assert active_html(text) == []
+
+
+def test_req303_scanning_resumes_after_blockquote_fence() -> None:
+    text = "> ```html\n> <script>alert(1)</script>\n> ```\n\n<img onerror=x>\n"
+    assert [number for number, _ in active_html(text)] == [5]
+
+
+def test_req302_build_outputs_ignored() -> None:
+    lines = {
+        line.strip() for line in (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
+    }
+    assert {"docs/_build/", "docs/reference/generated/"} <= lines
+
+
+ROLE_URL = re.compile(
+    r"https://github\.com/tommylehmann/beads-orch/(?:tree|blob)/[^/\s)<>]+/([^)\s#?<>]+)"
+)
+
+
+def network_site_links(text: str, pages: set[str]) -> list[str]:
+    """Repo paths in github.com tree/blob URLs that are pages of the site.
+
+    Bare, angle-bracket and reference-definition destinations all match; the
+    brackets, query and fragment are not part of the path.
+    """
+    bad = []
+    for target in ROLE_URL.findall(text):
+        target = target.rstrip("/")
+        if target in pages or f"{target}/index.md" in pages or f"{target}/README.md" in pages:
+            bad.append(target)
+    return bad
+
+
+def test_role_notes_local_links() -> None:
+    pages = set(site_pages(load_conf()))
+    bad = [
+        f"{note.name}: {target}"
+        for note in sorted((ROOT / "docs" / "agents").glob("*.md"))
+        for target in network_site_links(note.read_text(encoding="utf-8"), pages)
+    ]
+    assert bad == []
+
+
+STAND_IN_PAGES = {"docs/agents/implementer.md", "docs/guide/index.md"}
+GH = "https://github.com/tommylehmann/beads-orch"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (f"[r]({GH}/blob/develop/docs/agents/implementer.md)", ["docs/agents/implementer.md"]),
+        (f"[r](<{GH}/blob/develop/docs/agents/implementer.md>)", ["docs/agents/implementer.md"]),
+        (f"[r]: <{GH}/blob/develop/docs/agents/implementer.md>", ["docs/agents/implementer.md"]),
+        (f"[r]({GH}/blob/develop/docs/agents/implementer.md#top)", ["docs/agents/implementer.md"]),
+        (
+            f"[r]({GH}/blob/develop/docs/agents/implementer.md?plain=1)",
+            ["docs/agents/implementer.md"],
+        ),
+        (f"[g](<{GH}/tree/develop/docs/guide/>)", ["docs/guide"]),
+        (f"[g]({GH}/tree/develop/docs/guide)", ["docs/guide"]),
+        (f"[c](<{GH}/blob/develop/src/beads_orch/cli.py>)", []),
+        (f"[c]({GH}/tree/develop/docs/other)", []),
+        ("[l](implementer.md)", []),
+    ],
+)
+def test_role_notes_network_links_found(text: str, expected: list[str]) -> None:
+    assert network_site_links(text, STAND_IN_PAGES) == expected
+
+
+def test_req303_root_page_is_scanned(tmp_path: Path) -> None:
+    conf = load_conf()
+    root = conf["root_doc"] + ".md"
+    assert root in site_pages(conf)
+    assert root not in included_files(conf)
