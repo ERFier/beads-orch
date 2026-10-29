@@ -654,3 +654,45 @@ def test_req336_metrics_host_table_and_csv(workspace, tmp_path):
     assert rows[1][:4] == ["a", "Xeon", "2048", "4"] and rows[2][:4] == ["unknown", "", "", ""]
     with open(out_dir / "metrics-scope.csv", encoding="utf-8", newline="") as f:
         assert next(csv.reader(f))[:3] == ["scope", "host", "gate_workers"]
+
+
+@pytest.mark.req("REQ-336")
+@pytest.mark.parametrize("host", ["a", "unknown"])
+def test_req336_metrics_host_tests_budget_uses_only_the_selected_host(workspace, host):
+    ws = workspace()
+    other = "b" if host == "a" else "a"
+
+    def gate(start, dur, h, n):
+        t = {"slowest": [["t/a.py::x", 1.0]], "files": [["t/a.py", 1.0, n]], "groups": []}
+        kw = {} if h == "unknown" else {"host": h}
+        return _gate(start, dur, "merge", scope="full", cpus=4, tests=t, **kw) | {
+            "ticket": "ref" if start < G1 else T
+        }
+
+    _write(
+        ws,
+        [
+            gate("2026-10-16T10:00:00+00:00", 8, host, 5),
+            gate(G1, 10, host, 7),
+            gate(G2, 99, other, 50),
+        ],
+    )
+    rc, out = _metrics(ws, "--host", host, "--tests", "--since", "2026-10-17")
+    assert rc == 0, out
+    row = next(ln for ln in out.splitlines() if ln.startswith("csaf-toolkit-1") and "+2.0" in ln)
+    assert row.split()[1:3] == ["10.0", "+2.0"]
+    assert "99.0" not in out
+    assert ("host a" in row) == (host == "a")
+    assert f"host {other}" not in out
+
+
+@pytest.mark.req("REQ-336")
+def test_req336_metrics_host_controls_never_reach_terminal_or_csv(workspace, tmp_path):
+    ws = workspace()
+    bad = "2026-10-17T12:00:00\x1b[2J\x07"
+    _write(ws, [_host_gate(bad, 60, "a", cpu_model="Xe\x1bon")])
+    d = tmp_path / "csv"
+    rc, out = _metrics(ws, "--csv", str(d))
+    assert rc == 0, out
+    text = out + (d / "metrics-hosts.csv").read_text(encoding="utf-8")
+    assert "\x1b" not in text and "\x07" not in text

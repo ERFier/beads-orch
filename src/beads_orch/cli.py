@@ -1572,6 +1572,7 @@ def cmd_metrics(a):
         lines = kept
     if a.host is not None:
         lines = journal.host_filter(lines, a.host)
+        history = journal.host_filter(history, a.host)
         if not lines:
             print(f"no journal lines for host {a.host}")
             return 0
@@ -1668,7 +1669,8 @@ def cmd_metrics(a):
                     [
                         [
                             r["host"],
-                            *[_opt(r[k]) for k in ("cpu_model", "mem_mb", "cpus", "first", "last")],
+                            *[_opt(r[k]) for k in ("cpu_model", "mem_mb", "cpus")],
+                            *[one_line(_opt(r[k]), 300) for k in ("first", "last")],
                             r["runs"],
                             r["gates"],
                         ]
