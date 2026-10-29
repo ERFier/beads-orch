@@ -696,3 +696,57 @@ def test_req336_metrics_host_controls_never_reach_terminal_or_csv(workspace, tmp
     assert rc == 0, out
     text = out + (d / "metrics-hosts.csv").read_text(encoding="utf-8")
     assert "\x1b" not in text and "\x07" not in text
+
+
+@pytest.mark.req("REQ-334")
+def test_req334_hj1_metrics_csv_shows_only_the_hashed_host(workspace, tmp_path):
+    import hashlib
+
+    ws = workspace()
+    raw_id, hostname = "0123456789abcdef0123456789abcdef", "alices-laptop.example"
+    hashed = hashlib.sha256(b"beads-orch host\0" + raw_id.encode()).hexdigest()[:12]
+    _write(
+        ws,
+        [_agent(A1, 10, host=hashed), _host_gate(G1, 60, hashed, cpu_model="Xeon", mem_mb=2048)],
+    )
+    out_dir = tmp_path / "csv"
+    rc, out = _metrics(ws, "--csv", str(out_dir))
+    assert rc == 0, out
+    everything = out + (ws.sys / ".orchestra" / "runs.jsonl").read_text(encoding="utf-8")
+    everything += "".join(p.read_text(encoding="utf-8") for p in out_dir.glob("*.csv"))
+    assert hashed in out and hashed in everything
+    for secret in (raw_id, hostname, "alices-laptop"):
+        assert secret not in everything
+
+
+@pytest.mark.req("REQ-336")
+def test_req336_hj3_hostile_journal_values_reach_no_terminal_or_csv(workspace, tmp_path):
+    import csv
+
+    ws = workspace()
+    nasty = "Xe\x1b[31mon\x00\r\x9b2J\u2028"
+    _write(
+        ws,
+        [
+            _host_gate(G1, 60, "ok-host", cpu_model="Xeon \x1b[2J"),
+            _host_gate(G2, 60, "bad\x1b[2Jhost\x07", cpu_model=nasty),
+            _host_gate(G2, 61, "-cmd|calc", cpu_model="=SUM(1)"),
+            _agent(A1, 10, host="\u202ehost\r\n"),
+        ],
+    )
+    d = tmp_path / "csv"
+    rc, out = _metrics(ws, "--csv", str(d))
+    assert rc == 0, out
+    texts = [out] + [p.read_text(encoding="utf-8") for p in sorted(d.glob("*.csv"))]
+    for text in texts:
+        for ch in text:
+            assert ch in "\n\r" or (ord(ch) >= 32 and not 0x7F <= ord(ch) <= 0x9F), repr(ch)
+        assert "\u2028" not in text and "\u202e" not in text
+    with open(d / "metrics-hosts.csv", encoding="utf-8", newline="") as f:
+        rows = list(csv.reader(f))
+    assert "\r" not in "".join(c for r in rows for c in r)
+    hosts = {r[0]: r for r in rows[1:]}
+    assert "unknown" in hosts and not any("\x1b" in h for h in hosts)
+    for name, row in hosts.items():
+        assert not name.startswith(("=", "+", "@")), name
+        assert not row[1].startswith(("=", "+", "-", "@")), row

@@ -12,7 +12,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from beads_orch import journal, loop, schedule
+from beads_orch import journal, loop, pool, schedule
 from beads_orch.config import C
 from tests.integration.test_gate_debt import DB, calls, debt_tickets
 from tests.integration.test_gate_debt import env as debt_env  # noqa: F401  (fixture)
@@ -217,3 +217,89 @@ def test_req335_debt_forged_host_or_cpus_matches_no_profile(debt_env, forged):  
     loop._gate_debt({})
     assert not calls(debt_env, "create")
     assert "\u001b" not in "".join(debt_env.logs)
+
+
+FORGED_HOSTS = ["h" * 65, "../x", "unknown host", "un known", ["b"], {"b": 1}]
+FORGED_CPUS = [0, 4097, -1, "6", True, 6.0]
+FORGED_LINES = [{"host": h, "cpus": 6} for h in FORGED_HOSTS] + [
+    {"host": "b", "cpus": c} for c in FORGED_CPUS
+]
+FORGED_IDS = [repr(f) for f in FORGED_LINES]
+
+
+def _full(i, **kw):
+    return _debt_line(i, **kw) | {"ticket": f"t{i}", "tests": None}
+
+
+@pytest.mark.parametrize("forged", FORGED_LINES, ids=FORGED_IDS)
+def test_req335_hj2_forged_host_or_cpus_has_no_profile(forged):
+    assert journal.gate_profile({"nice": 0, **forged}) is None
+    assert journal.profile_text(journal.gate_profile(forged)) == "unknown"
+
+
+@pytest.mark.parametrize("forged", FORGED_LINES, ids=FORGED_IDS)
+def test_req335_hj2_forged_line_joins_no_comparison(forged):
+    like = [_full(i, host="b", cpus=6) for i in range(3)]
+    bad = _full(5, **forged)
+    # debt window: a forged line is dropped from the like set and never makes the window
+    assert journal.debt_window([*like, bad], DB, None, 10) == []
+    window = journal.debt_window([like[0], bad, *like[1:]], DB, None, 10)
+    assert [x["ticket"] for x in window] == ["t0", "t1", "t2"]
+    window = journal.debt_window([bad, *like], DB, None, 10)
+    assert [x["ticket"] for x in window] == ["t0", "t1", "t2"]
+    # test budget: neither as the change's gate (no profile) nor as an earlier "like" gate
+    gate = _full(9, host="b", cpus=6)
+    res = journal.test_budget([bad, like[0], gate], DB, ["t9"], "tests/e2e")
+    assert res["like_gates"] == 1 and res["wall_ref_ticket"] == "t0"
+    res = journal.test_budget([like[0], bad | {"ticket": "c"}], DB, ["c"], "tests/e2e")
+    assert res["profile"] is None and res["like_gates"] == 0 and res["added_s"] is None
+    # admission estimate: only the true like gate gives samples
+    measured = {"stage": "merge", "peak_rss_mb": 9000, "cpu_s": 90, "duration_s": 3}
+    good = {"type": "gate", "repo": DB, "host": "b", "cpus": 6, "nice": 0} | measured
+    forged_line = {"type": "gate", "repo": DB, "nice": 0, **forged} | measured
+    good = good | {"peak_rss_mb": 1000, "cpu_s": 3, "duration_s": 3}
+    assert pool.estimate([forged_line, good], "merge", DB, "", ("b", 6, 0)) == (1250.0, 1.25)
+
+
+@pytest.mark.req("REQ-335")
+def test_req335_hj2_metrics_shows_forged_hosts_as_unknown(workspace, tmp_path):
+    ws = workspace()
+    forged = [{"host": "b", "cpus": c} for c in FORGED_CPUS] + [
+        {"host": h} for h in FORGED_HOSTS if isinstance(h, str)
+    ]
+    entries = [_gate(G1, 100, "merge", scope="full", host="b", cpus=6)]
+    entries += [_gate(G2, 200, "merge", scope="full", **f) for f in forged]
+    _write(ws, entries)
+    rc, out = _metrics(ws, "--csv", str(tmp_path / "csv"))
+    assert rc == 0, out
+    lines = out.splitlines()
+    scope = lines[next(i for i, ln in enumerate(lines) if ln.startswith("scope")) :]
+    rows = [ln.split() for ln in scope if ln.startswith("full")]
+    assert rows[-1][1:3] == ["-", "unknown"]
+    assert sum("unknown" in r for r in rows) == 1
+    for bad in ("../x", "un known", "unknown host", "h" * 65):
+        assert bad not in out
+        assert bad not in (tmp_path / "csv" / "metrics-scope.csv").read_text(encoding="utf-8")
+
+
+@pytest.mark.req("REQ-337")
+@pytest.mark.parametrize("name", [None, "alpha", "beta"])
+def test_req337_hj5_renaming_the_host_changes_no_merge_outcome(bdlog, tmp_path, monkeypatch, name):  # noqa: F811
+    path = tmp_path / "machine.toml"
+    if name is not None:
+        path.write_text(f'[host]\nname = "{name}"\n', encoding="utf-8")
+    monkeypatch.setenv("ORCH_MACHINE_CONFIG", str(path))
+    schedule.reset()
+    try:
+        if name is not None:
+            assert schedule.host_info().host == name  # the rename took effect for new lines
+        e = bdlog
+        assert merge(e) == (True, "", "")
+        res = e.rec["test_budget"]
+        # the journal lines read back carry no host: the decision is the same for every name
+        assert res["profile"] == {"host": None, "gate_workers": None, "nice": 0}
+        assert (res["like_gates"], res["gate_s"], res["wall_ref_ticket"]) == (1, 160.0, "ref")
+        assert e.closed and e.rec["done"] is True
+        assert not any("alpha" in t or "beta" in t for t in written(e))
+    finally:
+        schedule.reset()
