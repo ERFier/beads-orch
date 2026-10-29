@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import subprocess
+import time
 
 import pytest
 
@@ -230,6 +231,53 @@ def test_req328_other_none_reason_is_not_bad(folder):
         {},
         {"x.1": ticket("Spec tasks: none (architect-added; defines the schema)", "human-task")},
     )
+    assert gap.bad == []
+
+
+@pytest.mark.req("REQ-328")
+def test_req328_epic_check_comes_before_follow_up_check(folder):
+    acc = {"x": ticket("Spec tasks: none (workflow follow-up)", kind="epic")}
+    gap = specs.coverage(folder, "db", {}, {}, acc)
+    assert [b[0] for b in gap.bad] == ["x"]
+    assert gap.bad[0][2] == "an epic gets no Spec tasks line"
+
+
+@pytest.mark.req("REQ-328")
+def test_req328_words_outside_the_spec_tasks_reason_are_not_bad(folder):
+    desc = "Workflow follow-up notes\n\nSpec tasks: 2.1\n\nThis is not the workflow follow-up."
+    acc = {"x.1": ticket(desc, "role:impl-simple"), "x.2": ticket("Spec tasks: 1.1", "human-task")}
+    gap = specs.coverage(folder, "db", {}, {}, acc)
+    assert gap.bad == [] and gap.missing == []
+
+
+@pytest.mark.req("REQ-328")
+def test_req328_hostile_reason_is_quoted_and_state_untouched(folder):
+    reason = "workflow follow-up\x1b[31m " + "x" * 5000
+    s: dict = {}
+    acc = {"x.1": ticket(f"Spec tasks: none ({reason})", "human-task")}
+    gap = specs.coverage(folder, "db", {}, s, acc)
+    assert len(gap.bad) == 1
+    tid, quoted, why = gap.bad[0]
+    assert tid == "x.1" and why == specs.FOLLOW_UP_BAD
+    assert len(quoted) <= 200 and all(c.isprintable() for c in quoted)
+    assert quoted == specs.quote_line(f"none ({reason})")
+    assert s == {}
+
+
+@pytest.mark.parametrize("line", ["none (workflowfollow-up)", "none (follow-up of 3.2)", "none"])
+@pytest.mark.req("REQ-328")
+def test_req328_near_misses_stay_accepted(folder, line):
+    gap = specs.coverage(folder, "db", {}, {}, {"x.1": ticket(f"Spec tasks: {line}", "human-task")})
+    assert gap.bad == []
+
+
+@pytest.mark.req("REQ-328")
+def test_req328_long_adversarial_reason_is_linear(folder):
+    line = "none (" + "workflow-follow" * (100000 // 15) + ")"
+    acc = {"x.1": ticket(f"Spec tasks: {line}", "human-task")}
+    start = time.perf_counter()
+    gap = specs.coverage(folder, "db", {}, {}, acc)
+    assert time.perf_counter() - start < 1
     assert gap.bad == []
 
 
