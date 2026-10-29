@@ -268,8 +268,8 @@ def _ask_with_loop_release(ws, monkeypatch, *, loop_before_claim: bool):
     from beads_orch import cli, kinds
 
     sent: list[str] = []
-    monkeypatch.setattr(cli, "notify", lambda text, title="": sent.append(text))
-    monkeypatch.setattr(kinds, "notify", lambda text, title="": sent.append(text))
+    monkeypatch.setattr(cli, "notify_event", lambda name, text, **k: sent.append(text))
+    monkeypatch.setattr(kinds, "notify_event", lambda name, text, **k: sent.append(text))
     tid = ws.bd(DB, "create", "Worker task")["id"]
     real = cli.complete_ask
 
@@ -303,7 +303,7 @@ def test_req270_question_answered_before_the_claim_is_not_notified(workspace, mo
     ws = workspace()
     _load(ws)
     sent: list[str] = []
-    monkeypatch.setattr(kinds, "notify", lambda text, title="": sent.append(text))
+    monkeypatch.setattr(kinds, "notify_event", lambda name, text, **k: sent.append(text))
     q = {"id": "q-1", "db": DB, "blocks": "t-1", "question": "Why?", "answer": None}
     kinds.set_notify_deferred(q, True)
     stale = dict(q)  # the loop read this copy before the answer arrived

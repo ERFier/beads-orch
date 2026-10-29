@@ -234,7 +234,7 @@ def test_req106_g_held_member_moves_no_branch(world):
 
 
 def test_req106_h_second_failure_without_candidate_is_sent_back(world, monkeypatch):
-    for name in ("label_rm", "set_status", "notify"):
+    for name in ("label_rm", "set_status", "notify_event"):
         monkeypatch.setattr(gitops, name, lambda *a, **k: None)
     monkeypatch.setattr(gitops, "wt_path", lambda db, tid: world.repo)
     assert world.route() == "waiting"

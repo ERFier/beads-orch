@@ -88,7 +88,7 @@ def test_policy_security_sensitive_ticket_waits_notifies_once_and_approve_merges
     sent = _notes(notes)
     assert len(sent) == 1 and sent[0]["title"] == "Ready to merge"
     assert sent[0]["text"].splitlines() == [
-        f"{tid} ({REPO}): Update readme",
+        f"{tid} Update readme ({REPO})",
         "score 40/40; rules: label:security-sensitive",
         "no summary available",
         f"→ orch approve {tid}",
