@@ -172,6 +172,8 @@ orch doctor --live          # also send one prompt per agent tool; this costs to
 
 ## Shell completion
 
+With `bash-completion` 2.x loaded, completion works right after installing with `pip`, `pip --user` or `pipx`: the wheel ships `share/bash-completion/completions/orch`. Use the manual setup below for bash without `bash-completion`, for zsh, or for a venv whose `bin` is not on `$PATH`. An existing profile line keeps working.
+
 ```bash
 source <(orch completion bash)                      # bash, for this shell
 echo 'source <(orch completion bash)' >> ~/.bashrc  # bash, for every shell
