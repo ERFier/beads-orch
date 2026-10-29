@@ -811,8 +811,8 @@ def pool_need(work: str, db: str, tool: str, *, gate: bool) -> pool.Need:
 
         act = schedule.current()
         profile = (
-            schedule.host_info().host,
-            act.gate_workers or schedule.usable_cpus(),
+            _safe(lambda: schedule.host_info().host),
+            act.gate_workers or _safe(schedule.usable_cpus),
             act.nice or 0,
         )
     mem, cores = _estimates.estimate(work, db, tool, profile)

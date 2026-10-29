@@ -287,9 +287,14 @@ def gate_profile(line: dict) -> Profile | None:
     host = line.get("host")
     if host is not None and (not isinstance(host, str) or _HOST_RE.fullmatch(host) is None):
         return None
+    cpus = line.get("cpus")
+    if cpus is not None and (
+        isinstance(cpus, bool) or not isinstance(cpus, int) or not 1 <= cpus <= 4096
+    ):
+        return None
     workers = line.get("gate_workers")
     if workers is None:
-        workers = line.get("cpus")
+        workers = cpus
     nice = line.get("nice", 0)
     if workers is not None and (
         isinstance(workers, bool) or not isinstance(workers, int) or not 1 <= workers <= 4096

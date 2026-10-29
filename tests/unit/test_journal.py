@@ -655,6 +655,12 @@ def _full_gate(i=0, ticket=None, **extra):
         pytest.param({"host": "b", "cpus": 0}, None, "unknown", id="cpus-zero"),
         pytest.param({"host": "b", "cpus": 4097}, None, "unknown", id="cpus-large"),
         pytest.param({"host": "b", "cpus": "6"}, None, "unknown", id="cpus-str"),
+        pytest.param(
+            {"host": "b", "gate_workers": 6, "cpus": True}, None, "unknown", id="workers-cpus-bool"
+        ),
+        pytest.param(
+            {"host": "b", "gate_workers": 6, "cpus": "6"}, None, "unknown", id="workers-cpus-str"
+        ),
     ],
 )
 def test_req335_profile(line, expected, text):

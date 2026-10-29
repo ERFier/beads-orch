@@ -196,13 +196,21 @@ def test_req283_gate_never_reads_its_profile_from_the_journal(repo, cfg, monkeyp
     assert not any("99" in a for a in argv2)
 
 
-HOSTILE = [("host", 42), ("host", "a b"), ("host", ESC), ("cpus", True), ("cpus", "6")]
+HOSTILE = [
+    {"host": 42},
+    {"host": "a b"},
+    {"host": ESC},
+    {"cpus": True},
+    {"cpus": "6"},
+    {"gate_workers": 6, "cpus": True},
+    {"gate_workers": 6, "cpus": "6"},
+]
 
 
 @pytest.mark.req("REQ-335")
-@pytest.mark.parametrize(("field", "value"), HOSTILE, ids=[f"{f}-{v!r}" for f, v in HOSTILE])
-def test_req335_debt_forged_host_or_cpus_matches_no_profile(debt_env, field, value):  # noqa: F811
-    _write_journal([*[_debt_line(i) for i in range(3)], _debt_line(3, **{field: value})])
+@pytest.mark.parametrize("forged", HOSTILE, ids=[repr(f) for f in HOSTILE])
+def test_req335_debt_forged_host_or_cpus_matches_no_profile(debt_env, forged):  # noqa: F811
+    _write_journal([*[_debt_line(i) for i in range(3)], _debt_line(3, **forged)])
     loop._gate_debt({})
     assert not calls(debt_env, "create") and not debt_tickets(debt_env)
     _write_journal([_debt_line(4, host="b", cpus=6)])
