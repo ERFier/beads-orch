@@ -235,3 +235,88 @@ def test_repo_shaped_config_is_ok(tmp_path):
     )
     got = coverage(load_context(tmp_path, roles=PROPOSE + RANK, extra=extra))
     assert [line.status for line in got] == ["ok"]
+
+
+PLUGIN_REMOTE_CACHE = """
+from beads_orch import hooks
+
+hooks.register_feature(
+    hooks.Feature("remote-cache", "1.0", ("tools.cache",), docs="docs/cache.md", summary="cache")
+)
+"""
+
+PLUGIN_DUPLICATE = """
+from beads_orch import hooks
+
+hooks.register_feature(
+    hooks.Feature("candidate-ranking", "9.9", ("tools.x",), docs="docs/x.md", summary="x")
+)
+"""
+
+PLUGIN_RAISING = """
+from beads_orch import hooks
+
+
+def boom(cfg):
+    raise RuntimeError("plugin boom")
+
+
+hooks.register_feature(
+    hooks.Feature(
+        "flaky-cache", "1.0", ("tools.cache",), docs="docs/cache.md", summary="c", configured=boom
+    )
+)
+"""
+
+
+@pytest.fixture
+def plugin_doctor(tmp_path, capsys):
+    """Run `orch doctor --only config-coverage` with one plugin file; restore global state."""
+    from beads_orch import cli
+    from beads_orch.config import C
+
+    saved = (list(hooks.FEATURES), hooks._loaded, dict(vars(C)))
+
+    def go(source, check="config-coverage"):
+        (tmp_path / "plugin.py").write_text(source, encoding="utf-8")
+        path = tmp_path / "orch.toml"
+        path.write_text(BASE + '[plugins]\nfiles = ["plugin.py"]\n[roles]\n', encoding="utf-8")
+        hooks._loaded = False
+        code = 0
+        try:
+            cli.main(["--config", str(path), "doctor", "--only", check])
+        except SystemExit as e:
+            code = e.code or 0
+        return code, capsys.readouterr().out
+
+    yield go
+    hooks.FEATURES[:] = saved[0]
+    hooks._loaded = saved[1]
+    vars(C).clear()
+    vars(C).update(saved[2])
+
+
+def test_req338_plugin_feature(plugin_doctor):
+    code, out = plugin_doctor(PLUGIN_REMOTE_CACHE)
+    [line] = [ln for ln in out.splitlines() if "remote-cache" in ln]
+    assert line.startswith("warn") and "config-coverage" in line
+    assert code == 0
+
+
+def test_req338_plugin_duplicate_builtin(plugin_doctor):
+    code, out = plugin_doctor(PLUGIN_DUPLICATE, "config")
+    [line] = [ln for ln in out.splitlines() if ln.startswith("fail")]
+    assert "plugin loading failed: ValueError" in line and "candidate-ranking" in line
+    assert code == 1
+    assert [f.name for f in hooks.features()].count("candidate-ranking") == 1
+    assert next(f for f in hooks.features() if f.name == "candidate-ranking").since != "9.9"
+
+
+def test_req340_plugin_raising(plugin_doctor):
+    code, out = plugin_doctor(PLUGIN_RAISING)
+    lines = out.splitlines()
+    [flaky] = [ln for ln in lines if "flaky-cache" in ln]
+    assert flaky.startswith("warn") and "RuntimeError: plugin boom" in flaky
+    assert any("candidate-ranking" in ln and ln.startswith("warn") for ln in lines)
+    assert not any(ln.startswith("fail") for ln in lines)
+    assert code == 0
