@@ -19,6 +19,7 @@ from .util import log
 
 KINDS = ("tickets", "merges", "pipeline")
 NAME_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,39}")
+HOST_NAME_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 
 
@@ -60,6 +61,7 @@ class Settings:
     default_profile: str | None
     windows: tuple[Window, ...]
     profiles: Mapping[str, Profile]
+    host_name: str | None = None
 
 
 @dataclass(frozen=True)
@@ -300,10 +302,28 @@ def load(path: Path) -> Settings | None:
             data = tomllib.load(stream)
     except FileNotFoundError:
         return None
-    except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError, RecursionError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:
         raise ScheduleError(path, "file", str(exc)) from exc
     if not data:
         raise ScheduleError(path, "file", "the settings file is empty")
+
+    host_name = None
+    if "host" in data:
+        host = _table(data["host"], path, "host")
+        _known(host, ("name",), path, "host")
+        if "name" in host:
+            value = host["name"]
+            if (
+                not isinstance(value, str)
+                or HOST_NAME_RE.fullmatch(value) is None
+                or value == "unknown"
+            ):
+                raise ScheduleError(
+                    path,
+                    "host.name",
+                    "expected 1–64 letters, digits, '.', '_' or '-', not 'unknown'",
+                )
+            host_name = value
 
     schedule = _table(data.get("schedule", {}), path, "schedule")
     _known(schedule, ("timezone", "default_profile", "windows"), path, "schedule")
@@ -392,7 +412,7 @@ def load(path: Path) -> Settings | None:
                 frozenset(skip_dates),
             )
         )
-    return Settings(path, tz, tz_name, default_profile, tuple(windows), profiles)
+    return Settings(path, tz, tz_name, default_profile, tuple(windows), profiles, host_name)
 
 
 _SETTINGS: Settings | None = None
