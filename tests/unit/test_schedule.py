@@ -524,6 +524,23 @@ def test_req262_describe_missing_invalid(path, error, expected, no_host):
     assert describe(None, Active(), path=Path(path), error=error) == [expected, "host unknown"]
 
 
+def test_req337_status_host(tmp_path, monkeypatch):
+    monkeypatch.setattr(schedule.socket, "gethostname", lambda: "96897809c8ff")
+    path = tmp_path / "machine.toml"
+    lines = describe(None, Active(), path=path)
+    assert len(lines[-1].split()[1]) == 12
+    assert "from hostname" in lines[-1]
+    assert "96897809c8ff" not in lines[-1]
+
+    path.write_text('[host]\nname = "xeon-vm"\n', encoding="utf-8")
+    settings = load(path)
+    assert settings is not None
+    assert (
+        describe(settings, active(settings, schedule.now()), path=path)[-1]
+        == "host xeon-vm (named)"
+    )
+
+
 @pytest.fixture
 def loop_schedule(tmp_path, monkeypatch):
     path = tmp_path / "machine.toml"
