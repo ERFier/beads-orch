@@ -1251,13 +1251,13 @@ _BUILTINS: tuple[Check, ...] = (
         _check_secrets,
         doc="secret references in orch.toml resolve; secret keys hold no literal value",
     ),
-    Check("openspec", "host", _openspec, doc="openspec runs when a repo uses it."),
     Check(
         "prompts-dir",
         "host",
         _prompts_dir,
         doc="prompts_dir copies match the bundled prompts.",
     ),
+    Check("openspec", "host", _openspec, doc="openspec runs when a repo uses it."),
     Check(
         "windows-path",
         "host",
