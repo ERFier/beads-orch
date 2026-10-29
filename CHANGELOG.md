@@ -6,6 +6,18 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.41.0] - 2026-10-29
+
+### Added
+
+- Added an architecture overview page to the docs; it is the first entry in the Architecture section of the documentation navigation.
+- Journal lines record the host, and gate lines the usable CPUs, CPU model and memory; like-gate comparisons no longer mix machines, `orch metrics --host` filters by host, and `machine.toml` can name the host with `[host] name`.
+
+### Fixed
+
+- The documentation site now draws the Mermaid diagrams of the architecture and threat-model pages instead of showing their source text.
+
+
 ## [0.40.0] - 2026-10-29
 
 ### Added
