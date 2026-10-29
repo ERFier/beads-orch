@@ -61,8 +61,8 @@ The dev tools, including pytest-xdist for the parallel run, come with the `dev` 
 The tests sit in three tiers, one directory each. The tier marker (`unit`, `integration`, `e2e`) comes from the directory, so a test file never sets `pytestmark` for its tier.
 
 - `tests/unit`: in-process tests that start no process. A guard fails any test that does, with the message `unit tests may not start processes; move this test to tests/integration`.
-- `tests/integration`: tests that use processes, git, the fakes or locks but run no loop passes.
-- `tests/e2e`: tests that drive `Workspace.cycle`, call `orch run` or start concurrent orch processes.
+- `tests/integration`: tests that use processes, git, the fakes or locks; they may run single `orch run` passes that show one loop rule.
+- `tests/e2e`: lifecycle flows over several passes, or concurrent orch processes.
 
 `pytest` runs everything serially, including the end-to-end flow. `pytest -m "not e2e"` leaves out the e2e tier, which is the fast selection while you iterate. `--strict-markers` is on, so a misspelt marker fails collection.
 
@@ -70,7 +70,7 @@ The tests sit in three tiers, one directory each. The tier marker (`unit`, `inte
 
 A test named `test_req<n>_...` gets the marker `req("REQ-<n>")` automatically. `pytest --collect-only -q -m req --req-report` prints one line per REQ id with its test count. It is a report, not a gate.
 
-A test that cannot share the machine with others (it holds a global lock or a fixed port, or it is sensitive to load) carries `serial`. The parallel run has two passes: `pytest -n auto -m "not serial"`, then `pytest -m serial`. Do not assert on wall-clock time below 5 seconds; parallel runs make such tests flaky.
+A test that cannot share the machine with others (it holds a global lock or a fixed port, or it is sensitive to load) carries `serial`. The parallel run has two passes: `pytest -n auto -m "not serial"`, then `pytest -m serial`. Do not assert on wall-clock time below 5 seconds; parallel runs make such tests flaky. A helper process a test races against holds its state until the test releases it (for example by closing its stdin), never for a fixed time.
 
 `Workspace.orch` in an e2e or integration test has a deadline, so a hung orch pass fails that test with a clear message instead of hanging the session and the merge gate: `ORCH_DEADLINE` (120 s) for a single command, `ORCH_RUN_DEADLINE` (900 s) for `orch run`, both in `tests/conftest.py`. Pass `timeout=` to override it for one call. On a hang the test kills orch's process group and every process that inherited the call's `BEADS_ORCH_TEST_TREE` marker, which also catches the agents, gate and `bd` calls that orch starts in sessions of their own. A test that starts `orch` on its own should use `run_with_deadline` from the same file.
 
