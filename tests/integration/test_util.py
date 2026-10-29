@@ -6,6 +6,7 @@ import os
 import stat
 import subprocess
 import sys
+import uuid
 
 import pytest
 
@@ -119,6 +120,7 @@ def test_sh_without_run_id_has_no_leftover_scan(tmp_path):
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="/proc is Linux only")
 def test_sh_reports_leftovers_on_timeout_and_exit(tmp_path):
+    rid = f"r-{os.getpid()}-{uuid.uuid4().hex[:8]}"
     spawn = (
         "import subprocess,sys;"
         "subprocess.Popen(['sleep','600'],start_new_session=True,"
@@ -128,8 +130,8 @@ def test_sh_reports_leftovers_on_timeout_and_exit(tmp_path):
         [sys.executable, "-c", spawn],
         cwd=tmp_path,
         group=True,
-        extra_env={"ORCH_RUN_ID": "r-1"},
-        run_id="r-1",
+        extra_env={"ORCH_RUN_ID": f"{rid}-1"},
+        run_id=f"{rid}-1",
         label="t-1",
     )
     assert [c for _, c in r.leftovers] == ["sleep 600"]
@@ -139,8 +141,8 @@ def test_sh_reports_leftovers_on_timeout_and_exit(tmp_path):
             cwd=tmp_path,
             group=True,
             timeout=4,  # generous: the child must have spawned before it expires
-            extra_env={"ORCH_RUN_ID": "r-2"},
-            run_id="r-2",
+            extra_env={"ORCH_RUN_ID": f"{rid}-2"},
+            run_id=f"{rid}-2",
             label="t-1",
         )
     assert [c for _, c in ei.value.leftovers] == ["sleep 600"]
