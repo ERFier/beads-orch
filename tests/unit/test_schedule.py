@@ -308,6 +308,36 @@ def test_req256_valid_file_loads(tmp_path):
         assert settings.tz_name == (local.tzname() or "local")
 
 
+def test_req346_profile_notify_settings_load(tmp_path):
+    path = tmp_path / "machine.toml"
+    path.write_text("[profiles.night.notify.info]\nenabled = false\n", encoding="utf-8")
+
+    settings = load(path)
+
+    assert settings is not None
+    assert settings.profiles["night"].notify == {"info": {"enabled": False}}
+
+
+def test_req346_profile_without_notify_is_empty(tmp_path):
+    path = tmp_path / "machine.toml"
+    path.write_text('[profiles.night]\nhold = ["merges"]\n', encoding="utf-8")
+
+    settings = load(path)
+
+    assert settings is not None
+    assert settings.profiles["night"].notify == {}
+
+
+def test_req346_unknown_profile_notify_event_names_file_and_key(tmp_path):
+    path = tmp_path / "machine.toml"
+    path.write_text("[profiles.night.notify.merge-blokced]\nenabled = false\n", encoding="utf-8")
+
+    with pytest.raises(ScheduleError) as caught:
+        load(path)
+
+    assert str(caught.value).startswith(f"{path}: profiles.night.notify.merge-blokced:")
+
+
 @pytest.mark.parametrize(
     ("max_parallel", "max_gates", "memory_reserve_mb", "cpu_target"),
     [(2, 1, 512, 90), (1, 1, 0, 10), (1, 1, 0, 100)],

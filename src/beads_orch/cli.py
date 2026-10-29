@@ -79,7 +79,7 @@ from .gitops import (
 )
 from .hooks import load_plugins
 from .kinds import claim_deferred, complete_ask, set_notify_deferred
-from .notify import notify
+from .notify import event as notify_event
 from .state import (
     QUESTION_ROUTE_AT,
     approval_of,
@@ -326,7 +326,12 @@ def cmd_ask(a):
         log(f"{q['id']}: question for the human on {a.blocks} triaged to {q['triage_role']}")
     if answerer == "human" and not deferred:
         if claim_deferred(q) is not None:  # the loop may have released it already
-            notify(q_display(q), "New question for you")
+            notify_event(
+                "question",
+                q_display(q),
+                db=q["db"],
+                subject=key(q["db"], q["blocks"]),
+            )
     print(f"Question {q['id']} created. Stop working now.")
 
 
@@ -556,7 +561,10 @@ def cmd_approve(a):
 def cmd_notify(a):
     qs = [q for q in q_all() if not q.get("answer") and q.get("answerer") == "human"]
     if qs:
-        notify("\n\n".join(q_display(q) for q in qs), f"{len(qs)} open question(s)")
+        notify_event(
+            "question",
+            f"{len(qs)} open question(s)\n\n" + "\n\n".join(q_display(q) for q in qs),
+        )
 
 
 def _local_until(until) -> str:

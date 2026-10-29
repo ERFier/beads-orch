@@ -10,13 +10,13 @@ import stat
 import sys
 import tomllib
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from pathlib import Path
 from typing import cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from . import flow
+from . import config, flow
 from .util import log
 
 KINDS = ("tickets", "merges", "pipeline")
@@ -47,6 +47,7 @@ class Profile:
     max_gates: int | None = None
     memory_reserve_mb: int | None = None
     cpu_target: int | None = None
+    notify: Mapping[str, Mapping[str, object]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -380,6 +381,7 @@ def load(path: Path) -> Settings | None:
                 "max_gates",
                 "memory_reserve_mb",
                 "cpu_target",
+                "notify",
             ),
             path,
             key,
@@ -389,6 +391,11 @@ def load(path: Path) -> Settings | None:
             raise ScheduleError(
                 path, f"{key}.hold", "expected distinct tickets, merges or pipeline"
             )
+        notify = table.get("notify", {})
+        problems = config.check_notify_table(notify, f"{key}.notify")
+        if problems:
+            notify_key, problem = problems[0].split(": ", 1)
+            raise ScheduleError(path, notify_key, problem)
         profiles[name] = Profile(
             name,
             tuple(hold),
@@ -398,6 +405,7 @@ def load(path: Path) -> Settings | None:
             _integer(table, "max_gates", path, key),
             _integer(table, "memory_reserve_mb", path, key),
             _integer(table, "cpu_target", path, key),
+            notify=cast(Mapping[str, Mapping[str, object]], notify),
         )
     default_profile = None
     if "default_profile" in schedule:

@@ -79,7 +79,8 @@ from .gitops import (
     worktree,
 )
 from .hooks import emit, kind
-from .notify import notify
+from .notify import event as notify_event
+from .notify import safe, ticket_text
 from .state import (
     QUESTION_ROUTE_AT,
     STOP_CAUSES,
@@ -260,7 +261,12 @@ def notify_deferred(qs: Iterable[dict]) -> None:
             if claimed.get("triage_role") and claimed.get("answerer") == "human":
                 triage_question(claimed, claimed["triage_role"])
                 continue
-            notify(q_display(claimed), "New question for you")
+            notify_event(
+                "question",
+                q_display(claimed),
+                db=claimed.get("db"),
+                subject=key(str(claimed.get("db")), str(claimed.get("blocks"))),
+            )
 
 
 def route_questions(db: str, i: dict, role: str, rc: dict, s: dict) -> bool:
@@ -443,7 +449,12 @@ def handle_unavailable(db, tid, rc, s, meta, *, has_result=False):
     if not (old and old["active"]):
         s["paused"][provider]["notified"] = True
         try:
-            notify(f"{provider} paused until {shown}: {detail}", "Provider paused")
+            notify_event(
+                "provider-paused",
+                f"{one_line(provider, 100)} paused until {shown}: {one_line(detail, 300)}",
+                db=db,
+                subject=provider,
+            )
         except Exception as e:  # noqa: BLE001 - a notification must not undo the pause
             log(f"notify for the {provider} pause failed: {e!r}")
         emit(
@@ -1003,7 +1014,12 @@ def process_answer(db, i, role, rc, s):
             why = one_line(q["opus_note"] or "answer run failed", 200)
             log(f"{q['id']}: triage escalated to the human: {why}")
         set_status(db, i["id"], "open")
-        notify(q_display(q), "New question for you")
+        notify_event(
+            "question",
+            q_display(q),
+            db=q.get("db"),
+            subject=key(str(q.get("db")), str(q.get("blocks"))),
+        )
         return
     opt, ans = res.get("option"), res.get("answer", "")
     by = "system architect" if is_system_level(db) else "architect"
@@ -1115,6 +1131,13 @@ def process_rank(db, i, role, rc, s):
     s["candidates"]["open"] = None
     save_state(s)
     log(f"{tid}: rank done, {batches} batches, {proposals} proposals")
+    first = safe(ranking.batches[0]["name"], 100) if ranking.batches else "none"
+    notify_event(
+        "ranking",
+        f"{ticket_text(db, tid)} ranked: {batches} batches, first {first}",
+        db=db,
+        subject=f"{db}:{tid}",
+    )
 
 
 # ------------------------------------------------------------------ plan / replan

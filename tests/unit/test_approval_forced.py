@@ -50,7 +50,7 @@ def held(monkeypatch):
 
     monkeypatch.setattr(approval, "evaluate", boom)
     monkeypatch.setattr(gitops, "label_add", lambda db, tid, lab: out["labels"].append(lab))
-    monkeypatch.setattr(gitops, "notify", lambda *a, **k: out["notes"].append(a[0]))
+    monkeypatch.setattr(gitops, "notify_event", lambda *a, **k: out["notes"].append(a[1]))
     monkeypatch.setattr(gitops, "log", out["logs"].append)
     monkeypatch.setattr(gitops, "change_epic", lambda *a: None)
     return out

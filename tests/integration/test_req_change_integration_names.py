@@ -208,7 +208,7 @@ def _hooks(monkeypatch, labels):
     """Record labels and do_merge targets of merge_or_hold."""
     merged: list[str] = []
     monkeypatch.setattr(gitops, "label_add", lambda db, tid, lb: labels.append((tid, lb)))
-    monkeypatch.setattr(gitops, "notify", lambda *a, **k: None)
+    monkeypatch.setattr(gitops, "notify_event", lambda *a, **k: None)
     monkeypatch.setattr(
         gitops, "do_merge", lambda db, tid, s, target: merged.append(target) or (True, "", "")
     )

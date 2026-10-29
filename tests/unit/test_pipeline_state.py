@@ -30,7 +30,7 @@ def env(monkeypatch):
     monkeypatch.setattr(pipeline, "_warned_version", set())
     monkeypatch.setattr(hooks, "STEP_KINDS", {})
     monkeypatch.setattr(pipeline.agents, "ran_during", lambda t: False)
-    monkeypatch.setattr(pipeline, "notify", lambda text, title="orch": out.notes.append(text))
+    monkeypatch.setattr(pipeline, "notify_event", lambda n, text, **k: out.notes.append(text))
 
     def bd_create(db, title, desc, lbls, prio=2, parent=None, itype="task"):
         out.created.append((db, title, desc, lbls, prio, parent, itype))

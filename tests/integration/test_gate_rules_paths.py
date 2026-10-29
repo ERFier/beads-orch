@@ -53,7 +53,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(
         gitops, "issue", lambda db, tid: {"id": tid, "labels": [], "description": ""}
     )
-    for name in ("emit", "notify", "bd_close", "label_add", "label_rm"):
+    for name in ("emit", "notify_event", "bd_close", "label_add", "label_rm"):
         monkeypatch.setattr(gitops, name, lambda *a, **k: None)
     rec = {
         "epic": "epic",

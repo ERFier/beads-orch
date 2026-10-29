@@ -88,7 +88,7 @@ def test_policy_security_sensitive_ticket_waits_notifies_once_and_approve_merges
     sent = _notes(notes)
     assert len(sent) == 1 and sent[0]["title"] == "Ready to merge"
     assert sent[0]["text"].splitlines() == [
-        f"{tid} ({REPO}): Update readme",
+        f"{tid} Update readme ({REPO})",
         "score 40/40; rules: label:security-sensitive",
         "no summary available",
         f"→ orch approve {tid}",
@@ -114,7 +114,11 @@ def test_policy_change_with_a_sensitive_ticket_waits_for_approve_of_the_epic(wor
     _passes(ws, 2)
     assert _rev(ws, "develop") == develop
     assert _entry(ws, eid)["approval"]["human"] is True
-    sent = [n for n in _notes(notes) if f"{eid} ({REPO}): change" in n["text"]]
+    sent = [
+        n
+        for n in _notes(notes)
+        if n["text"].startswith(f"{eid} ") and f"({REPO}): change" in n["text"]
+    ]
     assert len(sent) == 1
     assert ws.approve_and_run(eid)
     assert ws.issues(REPO)[eid]["status"] == "closed"

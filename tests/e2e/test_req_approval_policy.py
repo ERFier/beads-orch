@@ -314,7 +314,7 @@ def test_req126_d_bool_modes_behave_as_before_and_leave_no_policy_trace(
         assert not [x for x in out.splitlines() if "(score" in x]
         sent = _notes(tmp_path)
         assert [(n["title"], n["text"]) for n in sent] == [
-            ("Ready to merge", f"{tid} ({REPO}): Update readme\n→ orch approve {tid}")
+            ("Ready to merge", f"{tid} Update readme ({REPO})\n→ orch approve {tid}")
         ]
         out += ws.approve_and_run(tid)
     else:

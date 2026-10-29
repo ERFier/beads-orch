@@ -17,7 +17,7 @@ The `orch.toml` keys `[notify] ntfy_url` and `[notify] ntfy_token` SHALL accept 
 - **THEN** notifications go to that URL as before
 
 ### Requirement: Malformed references fail at load
-Loading SHALL fail, naming the `orch.toml` key, for a reference table with another key, a missing or malformed `secret`, a malformed `env`, a table as the value of any other `[notify]` key, or a `[secrets]` key other than `keyring_service`.
+Loading SHALL fail, naming the `orch.toml` key, for a reference table with another key, a missing or malformed `secret`, a malformed `env`, a table as the value of any other `[notify]` key except `events`, or a `[secrets]` key other than `keyring_service`. The tables below `[notify.events]` are event settings, never secret references.
 
 #### Scenario: Bad name
 - **WHEN** `orch.toml` has `ntfy_url = { secret = "Ntfy URL" }`
@@ -26,6 +26,14 @@ Loading SHALL fail, naming the `orch.toml` key, for a reference table with anoth
 #### Scenario: Extra key in the table
 - **WHEN** `orch.toml` has `ntfy_url = { secret = "ntfy-url", value = "x" }`
 - **THEN** loading fails with a message naming `[notify] ntfy_url`
+
+#### Scenario: Event settings are not a reference
+- **WHEN** `orch.toml` has `[notify.events.info] enabled = false`
+- **THEN** the configuration loads and no secret is read
+
+#### Scenario: Table under another notify key
+- **WHEN** `orch.toml` has `ntfy_topic = { secret = "topic" }` under `[notify]`
+- **THEN** loading fails with a message naming `[notify] ntfy_topic`
 
 ### Requirement: A reference resolves from the environment, then the keyring
 orch SHALL resolve a reference when it uses the value, never at load and without caching it. It SHALL use, in this order, the variable named by `env` or else `ORCH_SECRET_<NAME>` (the name upper-cased with `-` replaced by `_`), then the keyring entry with service `[secrets] keyring_service` (default `beads-orch`) and user name `<name>`. An empty value SHALL count as missing.

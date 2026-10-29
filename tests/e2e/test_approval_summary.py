@@ -48,7 +48,7 @@ def test_summary_runs_once_and_is_shown_commented_and_notified(workspace, tmp_pa
     assert comment.startswith("Review summary (agent-written, not used for the approval decision)")
     (sent,) = _notes(notes)
     assert sent["text"].splitlines() == [
-        f"{tid} ({REPO}): Update readme",
+        f"{tid} Update readme ({REPO})",
         "score 40/40; rules: label:security-sensitive",
         f"Changed: fake change of {tid}",
         "Risk: none found",
