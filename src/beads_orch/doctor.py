@@ -24,8 +24,8 @@ from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
 from . import __version__, beads, gitops, secrets
-from . import strategies as _strategies  # noqa: F401  (registers the strategies)
 from . import pipeline as _pipeline  # noqa: F401  (registers the built-in features)
+from . import strategies as _strategies  # noqa: F401  (registers the strategies)
 from .config import (
     Config,
     all_dbs,
@@ -421,7 +421,9 @@ def _config_coverage(ctx: Context) -> list[Result]:
 
             configured_count += 1
             problems = [] if feature.check is None else feature.check(cfg)
-            if not isinstance(problems, list) or any(not isinstance(problem, str) for problem in problems):
+            if not isinstance(problems, list) or any(
+                not isinstance(problem, str) for problem in problems
+            ):
                 out.append(
                     Result(
                         "warn",

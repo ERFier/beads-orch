@@ -15,9 +15,7 @@ def feature_context(tmp_path):
     hooks.FEATURES.clear()
     config_path = tmp_path / "orch.toml"
     config_path.write_text(
-        '[workspace]\nsystem_repo = "sys"\n'
-        '[repos.sys]\npath = "sys"\nlevel = "system"\n'
-        '[roles]\n',
+        '[workspace]\nsystem_repo = "sys"\n[repos.sys]\npath = "sys"\nlevel = "system"\n[roles]\n',
         encoding="utf-8",
     )
     cfg = Config().load(config_path)
@@ -60,17 +58,28 @@ def test_req339_ok_counts(feature_context):
 
 def test_req339_never_fail(feature_context):
     add_feature("missing")
-    add_feature("inconsistent", keys=("roles",), configured=lambda cfg: True, check=lambda cfg: ["bad"])
+    add_feature(
+        "inconsistent", keys=("roles",), configured=lambda cfg: True, check=lambda cfg: ["bad"]
+    )
     add_feature("raising", configured=lambda cfg: (_ for _ in ()).throw(RuntimeError("boom")))
     got = run(feature_context, only=["config-coverage"])
     assert all(line.status in {"ok", "warn"} for line in got)
-    assert all(line.status in {"ok", "warn"} for line in doctor.run(feature_context, only=["config-coverage"]))
+    assert all(
+        line.status in {"ok", "warn"}
+        for line in doctor.run(feature_context, only=["config-coverage"])
+    )
 
 
 def test_req340_check_problems(feature_context):
     checked = []
-    add_feature("configured", configured=lambda cfg: True, check=lambda cfg: checked.append(True) or ["one", "two"])
-    add_feature("not-configured", configured=lambda cfg: False, check=lambda cfg: pytest.fail("called"))
+    add_feature(
+        "configured",
+        configured=lambda cfg: True,
+        check=lambda cfg: checked.append(True) or ["one", "two"],
+    )
+    add_feature(
+        "not-configured", configured=lambda cfg: False, check=lambda cfg: pytest.fail("called")
+    )
     got = run(feature_context, only=["config-coverage"])
     assert [line.message for line in got] == [
         "configured: one",
