@@ -755,3 +755,10 @@ def test_req183_c_where_tests_go_blocks_equal_and_fail_when_the_line_is_removed(
 @pytest.mark.parametrize("prompt", PROMPTS, ids=lambda p: p.name)
 def test_req183_d_first_line_is_the_one_the_fake_agent_matches(prompt):
     assert _raw(prompt).splitlines()[0] == FIRST_LINES[prompt.name]
+
+
+@pytest.mark.parametrize("name", ["worker.md", "tester.md"])
+def test_worker_and_tester_prompts_name_the_repos_gate_setup(tmp_path: Path, name: str):
+    text = _render_in_process(tmp_path, name)
+    assert "gate setup, `" in text
+    assert "$GATE_SETUP" not in text
