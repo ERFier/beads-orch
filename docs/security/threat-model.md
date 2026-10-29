@@ -4657,6 +4657,42 @@ ADR-0062 and `openspec/changes/workflow-followups/design.md` (Decisions 2, 3, 4,
 
 REQ-326..REQ-329 are the four ADDED requirements of the change's delta specs (class `spec`, ADR-0062); their index lines are already in the Requirement index. Implementation status **planned**. REQ-326 ↔ `tests/unit/test_pipeline_follow_up.py` (`test_req326_section`, `test_req326_text`) and `tests/integration/test_pipeline_follow_up.py` (`test_req326_follow_up_after_release`, `test_req326_skips`, `test_req326_archive_at_change_merge`, `test_req326_create_fails`, `test_req326_no_change_ticket`); REQ-327 ↔ `tests/unit/test_config_pipeline.py` (`test_req327_follow_up_needs_release`); REQ-328 ↔ `tests/unit/test_specs.py` (`test_req328_follow_up_ticket_is_bad`) and `tests/unit/test_prompts.py` (`test_req328_planner_rule`); REQ-329 ↔ `tests/unit/test_proposer_prompt.py` (`test_req329_proposer_rule`). CP39 ↔ `test_req326_text` (scenario "Hostile section text") and `test_req326_archive_at_change_merge`. This ticket adds no `security` REQ and no index line.
 
+## Prompt-show assessment (ADR-0063)
+
+ADR-0063 and `openspec/changes/prompt-show/design.md` (Decisions 1–7, "Invariants", "Consequences and risks") let an operator see the assembled prompt of a role or of a ticket's next run. Assessment: **change** a read-only action `orch prompts show [<role>] [--repo DB] [--ticket ID] [--json]` of the existing `orch prompts` command (REQ-330, REQ-331), built from part lists (`agents.render_parts`, `agents.ticket_context_parts`, `kinds.work_prompt_parts`, `kinds.meta_prompt_parts`) that the run joins for its own prompt (REQ-332); and a doctor check `prompts-dir` (scope `host`) that compares each `prompts_dir` copy with the bundled prompt of the same name (REQ-333). **Crossings touched** the Beads reads of a ticket's next prompt (D2: `bd show`, the change-member list for a replan, `bd memories`), the role notes and `prompts_dir` files (reviewed repo content or operator files, AP8), the decisions file and `git for-each-ref` for kept replan refs, and the terminal output to the operator (E2), the same reads `kinds` already makes for a run's prompt and the same output path as `orch queue` (P149, F581). **No new trust-boundary crossing, no new class of untrusted input, no new `security` REQ, no new `R-` id**: every text `show` prints already reaches an agent prompt today, and `show` is a read-only CLI reader in the operator zone like P149, with no new store or flow to another zone. The controls are the spec requirements **REQ-330 to REQ-333** (class `spec`, index lines added by this ticket). The new behaviour gets the STRIDE rows **PS1–PS5**.
+
+**Threats rated**:
+
+- (a) **Hostile text in the terminal (PS1, T, I).** Ticket title and description, notes, answers, findings, memories, decisions, role notes and a `prompts_dir` copy can hold ESC, CR, U+2028 or a line that looks like a source header `── <n>. <source> ──`. In the text form every content line goes through `approval.clean` (non-printables masked, CR dropped, tabs to spaces; U+2028 and U+0085 are not printable, so they are masked) and gets the gutter `│ `, so no content line can start a header or move the cursor; the source header itself is also cleaned. `--json` goes through `json.dumps`, whose default `ensure_ascii=True` escapes every control and non-ASCII character. Disclosure: `show` prints only what the run would send to an agent of that role, to the operator who already reads Beads. Rated **L1 × I1**, no risk row.
+- (b) **State or loop changes (PS2, T, E).** `show` loads the configuration and `state.json` and saves neither; it takes no `orch.lock`, snapshot or reference lease, writes nothing to Beads or git and emits no hook or notification (Decision 6). `--ticket` passes `_check_ticket_id` (the `_ID_OK` pattern, no leading `-`) before any `bd` call, and the id is one element of an argument list; no ticket text becomes an argument, a path or a command. Rated **L1 × I1**, no risk row.
+- (c) **A view that differs from the run (PS3, T).** If the shown prompt differs from the sent one, a reviewer could approve a prompt no agent gets (or miss a hostile section the agent does get). `render`, `ticket_context` and the kinds' assembly join the same part lists `show` prints; `--ticket` refuses kinds other than `work`, `plan` and `replan`; run-time values stay literal `$NAME` placeholders and are named. The equality tests of REQ-332 pin this. Drift is a correctness defect the tests catch, not an attacker's lever. Rated **L1 × I1**, no risk row.
+- (d) **An agent runs `show` (PS4, S, I).** An agent can run `orch prompts show` from its shell. It learns only what it can already read: `bd show`, the repo files and `state.json` (RV9, the same reasoning as `orch queue`), and it writes nothing. It is not added to `REFUSED_IN_AGENT_RUN` (Decision 6). Rated **L1 × I1**, no risk row.
+- (e) **A FIFO or a huge file in `prompts_dir` (PS5, D).** The doctor check reads each copy with `_read_regular` (`O_NONBLOCK`, regular files only, at most 1 MiB + 1 byte), so a FIFO or a huge file gives `warn` and never blocks `orch doctor`. `show` reads a copy through `render` as the run does, so a FIFO there already blocks the run; `prompts_dir` is operator configuration (A6), and a hostile file there needs the operator's uid (the R-35 class). Rated **L1 × I1**, no risk row.
+
+**REQs touched** REQ-330..REQ-333 (class `spec`, index lines added here, titles of ADR-0063 "Requirement numbers"); REQ-300 and REQ-301 (named through RV7–RV9 as the pattern, unchanged); no new `security` REQ. **Outcome** new STRIDE rows PS1–PS5; no new DFD id, no new `R-` id, no row of another section changed. No rating gets worse, no new risk lies outside the band, no human question.
+
+### STRIDE — prompt-show surfaces
+
+| # | Element | Cat. | Threat | Control | L × I | Residual → risk |
+|---|---|---|---|---|---|---|
+| PS1 | `orch prompts show` output to E2 | **T, I** | Ticket text, notes, memories, role notes or a `prompts_dir` copy carry control characters or a forged source header into the terminal | `approval.clean`, the gutter `│ ` on every content line, `json.dumps` for `--json` (**REQ-331**, **REQ-332**) | 1 × 1 = 1 | — |
+| PS2 | `orch prompts show` | **T, E** | `show` changes state or the loop (writes `state.json`, Beads, git or a snapshot, takes `orch.lock` or a lease, emits a hook), or ticket text becomes a `bd` option | read-only process; the id checked by `_check_ticket_id` and given to `bd` only as an argument (**REQ-332**, test `test_req332_read_only`) | 1 × 1 = 1 | — |
+| PS3 | `orch prompts show`, `kinds` prompt assembly | **T** | The shown prompt differs from the run's, so a reviewer approves a prompt no agent gets | one part list for both; equality tests (**REQ-332**: `test_req332_render_parts_join`, `test_req332_ticket_context_parts_join`, `test_req332_kind_prompt_unchanged`, `test_req332_same_as_run`) | 1 × 1 = 1 | Defect class, covered by REQ-332 |
+| PS4 | `orch prompts show` in an agent shell | **S, I** | An agent runs `show` from its shell | it learns only what it can already read (`bd show`, the repo files, `state.json`); not refused, like `orch queue` (RV9) | 1 × 1 = 1 | — |
+| PS5 | `orch doctor` check `prompts-dir` | **D** | A FIFO or a huge file in `prompts_dir` blocks or slows `orch doctor` | `_read_regular` with a 1 MiB limit (**REQ-333**, test `test_req333_prompts_dir`, scenario "Unreadable copy") | 1 × 1 = 1 | — |
+
+Not applicable: R for `show` (it writes nothing, so there is nothing to repudiate); I for `prompts-dir` beyond its message (it prints only file names, the version and the bundled path, TLP:CLEAR); E for `prompts-dir` (no subprocess, no write). E2 is the operator (A6) for S and R.
+
+**Defects for the implementation plan** (correctness and checks for the plan's `role:test` ticket, not threats):
+
+1. The text form splits the part text on `\n` only after `approval.clean`, so every line, including the last one without a newline, gets `│ `; `test_req331_output_form` also checks a part ending without a newline and an empty part.
+2. `--json` keeps the default `ensure_ascii=True` of `json.dumps` (as RV7, defect 4 of ADR-0057).
+3. `_check_ticket_id` runs before any `bd` call, the configuration aside; an id starting with `-` exits 1 with no `bd` call in the fake `bd` log.
+
+### Requirement ↔ test mapping (prompt-show)
+
+REQ-330..REQ-333 are the four ADDED requirements of the change's delta specs (class `spec`, ADR-0063); their index lines are in the Requirement index. Implementation status **planned**. REQ-330 ↔ `tests/unit/test_agents.py` (`test_req330_run_time_placeholders`, task 2.1) and `tests/unit/test_prompt_show.py` (`test_req330_role`); REQ-331 ↔ `tests/unit/test_prompt_show.py` (`test_req331_output_form`) and `tests/integration/test_prompt_show_cli.py` (`test_req331_ticket`); REQ-332 ↔ `tests/unit/test_agents.py` (`test_req332_render_parts_join`), `tests/unit/test_ticket_context.py` (`test_req332_ticket_context_parts_join`), `tests/unit/test_prompt_parts.py` (`test_req332_kind_prompt_unchanged`) and `tests/integration/test_prompt_show_cli.py` (`test_req332_same_as_run`, `test_req332_read_only`); REQ-333 ↔ `tests/unit/test_doctor_prompts_dir.py` (`test_req333_prompts_dir`). PS1 ↔ `test_req331_output_form`; PS2 ↔ `test_req332_read_only`; PS3 ↔ the four REQ-332 equality tests; PS5 ↔ `test_req333_prompts_dir`. This ticket adds no `security` REQ.
+
 ## Security requirements
 
 ### Requirement index
@@ -4885,6 +4921,10 @@ An id with class `security` has its row below; every other id resolves through t
 | REQ-327 | spec | change-pipeline: The follow-up step comes after the release step |
 | REQ-328 | spec | spec-planning: The Workflow follow-up gets no ticket in a plan |
 | REQ-329 | spec | spec-planning: A needed orch.toml change is a numbered task |
+| REQ-330 | spec | prompt-show: orch prompts show prints a role's prompt with the source of each part |
+| REQ-331 | spec | prompt-show: orch prompts show --ticket prints the prompt of the ticket's next run |
+| REQ-332 | spec | prompt-show: The shown prompt is the run's prompt, read-only |
+| REQ-333 | spec | workspace-doctor: Doctor warns about a prompts_dir copy that differs from the bundled prompt |
 
 System derivation: these refine the system requirement that **test tooling must not expand the dispatcher's trust surface** and that the **integrity of the reviewed-content boundary is verifiable** (system DFD, test trust boundary; confirm the exact `SREQ-*` against the system security model). They also follow the non-negotiables in AGENTS.md ("Tests are offline"; committed fakes are "trusted only as far as review goes").
 
