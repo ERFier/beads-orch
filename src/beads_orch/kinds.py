@@ -606,7 +606,7 @@ def process_work(db, i, role, rc, s):
         return
 
     if rc.get("run_tests", True):
-        ok, why, gate_kind = run_gate(db, i, path, st=st)
+        ok, why, gate_kind = run_gate(db, i, path, st=st, changed_base=f"refs/heads/{merge_base}")
         if not ok:
             if gate_kind == "env":
                 cause = why
