@@ -1723,7 +1723,7 @@ from beads_orch.config import C
 
 @hooks.channel("chat")
 def chat(n) -> bool:
-    token = secrets.resolve(C.notify.get("chat_token"), "chat-token", C.keyring_service)
+    token = secrets.resolve({"secret": "chat-token"}, None, C.keyring_service)
     ...  # post n.title and n.text
     return True
 ```
@@ -1731,7 +1731,7 @@ def chat(n) -> bool:
 - The function takes one `notify.Notification` (frozen dataclass: `event`, `group`, `priority` 1..5, `title`, `text`, `db`, `subject`) and returns `True` only when it sent. A return of anything else counts as not sent, and when no channel sent, orch logs the notification to the console.
 - A channel must not raise; orch catches an exception anyway, logs `notify: channel <name> failed: <type>` and goes on.
 - It escapes markup itself: `title` and `text` are cleaned plain text, not escaped for your target format.
-- It reads its secrets with `secrets.resolve`, never from `os.environ` directly, so a reference table and the keyring work.
+- It reads its secrets with `secrets.resolve`, never from `os.environ` directly. The example above looks up the secret `chat-token`: `orch secret set chat-token` stores it in the keyring, and `ORCH_SECRET_CHAT_TOKEN` supplies it through the environment. `[notify]` accepts a secret reference table only for `ntfy_url` and `ntfy_token`, so a plugin does not put one under its own `[notify]` key.
 - `ntfy` and `hook` are built in and cannot be replaced; a second plugin channel of the same name replaces the first. Names match `[a-z][a-z0-9-]{0,39}`.
 - To send an event from a plugin, call `notify.event(name, text, db=..., subject=..., title=...)` with a name of the [catalogue](#notifications); an unknown name is sent as `message`. It never raises.
 
