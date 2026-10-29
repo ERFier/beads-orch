@@ -4,4 +4,6 @@ Keep `docs/security/` current: turn the initial threat model into a DFD with tru
 
 The scope, rating, acceptance and review rules are in the bundled prompt; this repo's actors and examples are in "Scope and risk acceptance" at the top of `docs/security/threat-model.md`.
 
+The model files are `docs/security/threat-model.md` (scope, trust boundaries, STRIDE and assessments, main threats), `docs/security/security-requirements.md` (Requirement index and REQ table), `docs/security/risk-register.md` and `docs/security/dfd.md` (data-flow diagrams). Add new REQ rows and index lines only to `docs/security/security-requirements.md`.
+
 - If an answered question on the same point exists, name the ticket line or spec constraint that blocks it and include an option that relaxes or drops that constraint ("constraint is wrong → replan").

@@ -60,6 +60,15 @@ def _render_in_process(tmp_path: Path, name: str, gate_setup: str = "") -> str:
     return render({"prompt": name}, "csaf-toolkit", TICKET="x-1", RESULT_PATH=RESULT_PATH)
 
 
+def test_security_architect_prompt_names_model_files(tmp_path):
+    rendered = _render_in_process(tmp_path, "security-architect.md")
+    for name in ("dfd.md", "threat-model.md", "security-requirements.md", "risk-register.md"):
+        assert f"`{name}`" in rendered
+    assert "Use the existing files and their ID schemes" in rendered
+    raw = _raw(next(p for p in PROMPTS if p.name == "security-architect.md"))
+    assert raw.splitlines()[0] == FIRST_LINES["security-architect.md"]
+
+
 def test_the_recorded_prompts_are_the_bundled_ones():
     assert {p.name for p in PROMPTS} == set(FIRST_LINES)
 

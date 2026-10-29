@@ -7,20 +7,17 @@ from pathlib import Path
 
 import pytest
 
+ROW_PATTERN = r"^\| \*\*(REQ-\d+)\*\*"
+INDEX_PATTERN = r"^\| (REQ-\d+) \| (security|spec|merged|obsolete) \| ([^\n|]+) \|$"
 
-def problems(model: str, test_sources: dict[str, str], spec_dirs: set[str]) -> list[str]:
+
+def problems(requirements: str, test_sources: dict[str, str], spec_dirs: set[str]) -> list[str]:
     """Return failures by id, reading Markdown and Python as text only."""
-    section = re.search(r"^## Security requirements\s*\n(.*?)(?=^## |\Z)", model, re.M | re.S)
-    requirements = section.group(1) if section else ""
-    rows = set(re.findall(r"^\| \*\*(REQ-\d+)\*\*", requirements, re.M))
+    rows = set(re.findall(ROW_PATTERN, requirements, re.M))
     index_section = re.search(
-        r"^### Requirement index\s*\n(.*?)(?=^#{1,3} |\Z)", requirements, re.M | re.S
+        r"^## Requirement index\s*\n(.*?)(?=^#{1,2} |\Z)", requirements, re.M | re.S
     )
-    index = re.findall(
-        r"^\| (REQ-\d+) \| (security|spec|merged|obsolete) \| ([^\n|]+) \|$",
-        index_section.group(1) if index_section else "",
-        re.M,
-    )
+    index = re.findall(INDEX_PATTERN, index_section.group(1) if index_section else "", re.M)
     indexed = {rid for rid, _, _ in index}
     failures = []
     for rid, kind, where in index:
@@ -45,6 +42,20 @@ def problems(model: str, test_sources: dict[str, str], spec_dirs: set[str]) -> l
     return failures
 
 
+def misplaced(security_dir: Path, requirements_name: str = "security-requirements.md") -> list[str]:
+    """Return the other Markdown files of the directory that hold REQ rows or index lines."""
+    found = []
+    for path in sorted(security_dir.glob("*.md")):
+        if path.name == requirements_name:
+            continue
+        text = path.read_text(encoding="utf-8")
+        if re.search(ROW_PATTERN, text, re.M) or re.search(
+            r"^\| REQ-\d+ \| (security|spec|merged|obsolete) \|", text, re.M
+        ):
+            found.append(f"{path.name}: holds REQ rows or index lines")
+    return found
+
+
 def spec_dirs(root: Path) -> set[str]:
     """Return living and open-change capability names."""
     living = {path.parent.name for path in (root / "openspec/specs").glob("*/spec.md")}
@@ -56,12 +67,13 @@ def spec_dirs(root: Path) -> set[str]:
 
 def test_req_index_resolves_in_this_repo():
     root = Path(__file__).resolve().parents[2]
-    model = (root / "docs/security/threat-model.md").read_text(encoding="utf-8")
+    requirements = (root / "docs/security/security-requirements.md").read_text(encoding="utf-8")
     sources = {
         str(path.relative_to(root)): path.read_text(encoding="utf-8")
         for path in (root / "tests").rglob("*.py")
     }
-    assert problems(model, sources, spec_dirs(root)) == []
+    assert problems(requirements, sources, spec_dirs(root)) == []
+    assert misplaced(root / "docs/security") == []
 
 
 def test_spec_dirs_include_open_changes(tmp_path):
@@ -100,17 +112,34 @@ def test_spec_dirs_include_open_changes(tmp_path):
     ],
 )
 def test_index_resolution_scenarios(index_line, source, spec_dirs, offending_id):
-    model = (
-        "## Security requirements\n\n### Requirement index\n\n"
+    requirements = (
+        "# Security requirements\n\n## Requirement index\n\n"
         "| ID | class | where |\n|---|---|---|\n"
         f"{index_line}\n"
-        "\n| ID | Requirement | Security test case | Blocks release |\n"
+        "\n## Security requirements\n\n"
+        "| ID | Requirement | Security test case | Blocks release |\n"
         "|---|---|---|---|\n"
-        "\n## Risk register\n"
     )
-    found = problems(model, {"tests/test_example.py": source}, spec_dirs)
+    found = problems(requirements, {"tests/test_example.py": source}, spec_dirs)
     if offending_id is None:
         assert found == []
     else:
         assert len(found) == 1
         assert found[0].startswith(f"{offending_id}:")
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        # Split the synthetic ids so the repo scan does not treat them as real tags.
+        "| **" + "REQ-999** | x |",
+        "| " + "REQ-999 | spec | x |",
+    ],
+    ids=["row", "index-line"],
+)
+def test_requirement_line_outside_the_requirements_file(tmp_path, line):
+    (tmp_path / "security-requirements.md").write_text("# Security requirements\n", "utf-8")
+    (tmp_path / "threat-model.md").write_text(f"# Threat model\n\n{line}\n", "utf-8")
+    found = misplaced(tmp_path)
+    assert len(found) == 1
+    assert found[0].startswith("threat-model.md:")

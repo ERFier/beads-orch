@@ -346,7 +346,7 @@ The reviewer prompt judges a change that removes, merges or moves tests by wheth
 
 **Doctor.** The repo check `gate-target` warns when `gate_target_s` is set while `[general] journal = false` (the check then has no data) and otherwise reports `gate target <t> s over <w> gates` or `no gate target`. It never fails.
 
-**Accepted limits.** An agent with `bd` access can keep the debt ticket from being filed by creating any open issue labelled `gate-debt`, or close the real one (R-135 in [security/threat-model.md](security/threat-model.md), accepted): the check is advice, not a guard. The JUnit summary in the ticket is agent-influenced text that the role's agent reads.
+**Accepted limits.** An agent with `bd` access can keep the debt ticket from being filed by creating any open issue labelled `gate-debt`, or close the real one (R-135 in [security/risk-register.md](security/risk-register.md), accepted): the check is advice, not a guard. The JUnit summary in the ticket is agent-influenced text that the role's agent reads.
 
 ### The test budget (ADR-0029)
 
@@ -1672,7 +1672,7 @@ doctor.register(doctor.Check("remote-access", "repo", remote_access, doc="remote
 - `ctx` is a `doctor.Context` with `cfg`, `config_error`, `repos`, `tools`, `deep`, `live` and `item`.
 - **Registration.** A duplicate name, an invalid name, scope or flag raises `ValueError` while the plugin loads; `orch doctor` reports it as a `fail` of the `config` check. The names of the built-in checks are reserved. Built-ins register first, so plugin checks run after them.
 - **Containment.** A plugin check runs only in `orch doctor`, never in preflight (`orch run`) or the loop, so a plugin can still never stop the loop. An exception inside a check, or a return value that is not a list of `Result` with a valid status and string message and hint, becomes a `fail` line and the next check runs. Every message and hint has its non-printable characters replaced and is cut in length.
-- **Read-only and bounded.** A plugin check must be read-only: it writes nothing to Beads, git or orch's state. It must also bound its own run time (pass a timeout to every subprocess or request). orch cannot interrupt a check that hangs, and a `BaseException` such as `SystemExit` is not contained (R-83 in [security/threat-model.md](security/threat-model.md), accepted).
+- **Read-only and bounded.** A plugin check must be read-only: it writes nothing to Beads, git or orch's state. It must also bound its own run time (pass a timeout to every subprocess or request). orch cannot interrupt a check that hangs, and a `BaseException` such as `SystemExit` is not contained (R-83 in [security/risk-register.md](security/risk-register.md), accepted).
 - The built-in `prompts-dir` host check warns when a file in `prompts_dir` differs from its bundled prompt or cannot be read; it reports `ok` when copies match.
 - **Older versions.** A plugin that calls `doctor.register` fails to import on a version without `beads_orch.doctor`. A plugin that must also run there guards the import:
 
