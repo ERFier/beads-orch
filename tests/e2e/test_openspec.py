@@ -326,33 +326,44 @@ def test_failing_label_add_is_logged_and_the_plan_still_closes(workspace, monkey
     assert "Traceback" not in out
 
 
-def test_sent_back_archive_ticket_retries_from_the_fixed_base(workspace, tmp_path):
+def test_sent_back_archive_ticket_retries_from_the_fixed_integration_branch(workspace, tmp_path):
     ws = workspace()
     add_change(ws)
+    repo, branch = ws.root / "csaf-toolkit", "feature/add-json-export"
     marker = tmp_path / "failed-once"
+    # The first archived candidate fails the merge gate and, as the fix made in between, commits
+    # FIX.md to the integration branch; a candidate without FIX.md can never pass afterwards.
+    fixer = tmp_path / "fix.sh"
+    fixer.write_text(
+        f"set -e; export GIT_INDEX_FILE={tmp_path}/idx; cd {repo}\n"
+        f"git read-tree refs/heads/{branch}\n"
+        "blob=$(echo fix | git hash-object -w --stdin)\n"
+        "git update-index --add --cacheinfo 100644,$blob,FIX.md\n"
+        'commit=$(git commit-tree "$(git write-tree)" -p refs/heads/' + branch + " -m Fix)\n"
+        f"git update-ref refs/heads/{branch} $commit\n",
+        encoding="utf-8",
+    )
     gate = (
-        "ls openspec/changes/archive/*-add-json-export >/dev/null 2>&1 "
-        f"&& ! test -f {marker} && {{ touch {marker}; exit 1; }}; true"
+        "if ls openspec/changes/archive/*-add-json-export >/dev/null 2>&1; then "
+        f"test -f FIX.md || {{ test -f {marker} || {{ touch {marker}; bash {fixer}; }}; exit 1; }}; "
+        "fi"
     )
     config = ws.root / "sys" / "orch.toml"
     config.write_text(
         config.read_text(encoding="utf-8").replace(
-            'test_command = "true"', f"test_command = '{gate}'"
+            'test_command = "true"', f"integration_branches = true\ntest_command = '{gate}'"
         ),
         encoding="utf-8",
     )
     ws.orch("plan", "--repo", "csaf-toolkit", "--change", "add-json-export")
-    for _ in range(8):
-        ws.orch("run", "--once")
-        if marker.exists():
+    out = ""
+    for _ in range(10):
+        out += ws.orch("run", "--once")
+        if not ws.approve_all(merge=True) and archives(ws)[0]["status"] == "closed":
             break
-        ws.approve_all(merge=True)
     assert marker.exists()
-    (ws.root / "csaf-toolkit" / "FIX.md").write_text("fix on the base\n")
-    git(ws, "csaf-toolkit", "add", "FIX.md")
-    git(ws, "csaf-toolkit", "commit", "-qm", "Fix on the base")
-
-    ws.cycle(8)
+    assert "sent back — After merging" in out, out
+    assert "sent back, archiving again" in out, out
     archive = archives(ws)[0]
     assert archive["status"] == "closed" and "needs-human" not in archive["labels"]
     tree = git(ws, "csaf-toolkit", "ls-tree", "-r", "--name-only", "develop")
