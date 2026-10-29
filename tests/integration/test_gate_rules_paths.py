@@ -1,0 +1,206 @@
+"""Gate rule choice with hostile paths and git edges (ADR-0061, REQ-31 (f), REQ-322, REQ-323)."""
+
+from __future__ import annotations
+
+import inspect
+import subprocess
+from types import SimpleNamespace
+
+import pytest
+
+from beads_orch import gitops, kinds
+from beads_orch.gitops import C
+
+
+def g(repo, *args):
+    r = subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, check=False)
+    assert r.returncode == 0, r.stderr
+    return r.stdout.strip()
+
+
+def rule(name, paths, command, stages=None):
+    r = {"name": name, "paths": paths, "command": command}
+    if stages is not None:
+        r["stages"] = stages
+    return r
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    g(repo, "init", "-q", "-b", "develop")
+    g(repo, "config", "user.name", "T")
+    g(repo, "config", "user.email", "t@example.com")
+    g(repo, "config", "commit.gpgsign", "false")
+    (repo / "README.md").write_text("one\n")
+    g(repo, "add", "README.md")
+    g(repo, "commit", "-qm", "init")
+    g(repo, "branch", "feature/x")  # the integration branch
+    marker = tmp_path / "marker"
+    cmds = {"test_command": f"echo full >> {marker}", "gate_rules": []}
+    monkeypatch.setattr(C, "repos", {"db": cmds}, raising=False)
+    monkeypatch.setattr(C, "gate_shell", ["bash", "-lc"], raising=False)
+    monkeypatch.setattr(C, "general", {"journal": False}, raising=False)
+    monkeypatch.setattr(C, "wt_root", tmp_path / "wt", raising=False)
+    monkeypatch.setenv("MARK", str(marker))
+    lines: list[str] = []
+    monkeypatch.setattr(gitops, "log", lambda msg, *a, **k: lines.append(str(msg)))
+    monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
+    monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
+    monkeypatch.setattr(gitops, "wt_path", lambda db, tid: tmp_path / "wt" / db / tid)
+    monkeypatch.setattr(gitops, "open_issues", lambda db: [])
+    monkeypatch.setattr(
+        gitops, "issue", lambda db, tid: {"id": tid, "labels": [], "description": ""}
+    )
+    for name in ("emit", "notify", "bd_close", "label_add", "label_rm"):
+        monkeypatch.setattr(gitops, name, lambda *a, **k: None)
+    rec = {
+        "epic": "epic",
+        "integration": True,
+        "integration_branch": "feature/x",
+        "tickets": {"t1": {}},
+        "change_merge": "pending",
+    }
+    s = {"specs": {"db:x": rec}, "index": {}, "tickets": {}, "reviews": {}, "wps": {}}
+    return SimpleNamespace(
+        repo=repo, marker=marker, cmds=cmds, s=s, lines=lines, tmp=tmp_path, mp=monkeypatch
+    )
+
+
+def ticket(e, tid, files, parent="develop", checkout=False):
+    """A branch feature/<tid> off `parent` that adds `files`; `checkout` leaves it checked out."""
+    g(e.repo, "checkout", "-q", "-b", f"feature/{tid}", parent)
+    for name in files:
+        (e.repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (e.repo / name).write_text("x\n")
+        g(e.repo, "add", "--", name)
+    g(e.repo, "commit", "-qm", tid)
+    if not checkout:
+        g(e.repo, "checkout", "-q", "develop")
+
+
+def ran(e):
+    return e.marker.read_text().split() if e.marker.exists() else []
+
+
+def attempt(e, base="refs/heads/develop"):
+    return gitops.run_gate("db", {"id": "t", "description": ""}, e.repo, st={}, changed_base=base)
+
+
+def spy_sh(e):
+    """Record every gitops.sh call; return the list of (argv, extra_env)."""
+    calls: list = []
+    real = gitops.sh
+
+    def spy(cmd, *a, **k):
+        calls.append((list(cmd), dict(k.get("extra_env") or {})))
+        return real(cmd, *a, **k)
+
+    e.mp.setattr(gitops, "sh", spy)
+    return calls
+
+
+HOSTILE = [
+    "a\nb.md",
+    "\x1b[31m.md",
+    "a b.md",
+    "a b.md",
+    "-rf",
+    "$(touch pwned).md",
+]
+
+
+@pytest.mark.req("REQ-31")
+@pytest.mark.parametrize("name", HOSTILE)
+def test_req31_f_hostile_paths_never_reach_the_gate(env, name):
+    env.cmds["gate_rules"] = [rule("docs", ["docs/**"], f"echo docs >> {env.marker}")]
+    calls = spy_sh(env)
+    ticket(env, "t2", ["docs/" + name], checkout=True)
+    assert attempt(env)[0]
+    assert ran(env) == ["docs"]
+    gate_calls = [c for c in calls if c[0][: len(C.gate_shell)] == C.gate_shell]
+    assert len(gate_calls) == 1
+    argv, genv = gate_calls[0]
+    assert name not in " ".join(argv) and name not in "".join(genv.values())
+    assert name not in "".join(genv)
+    assert not list(env.tmp.rglob("pwned"))
+    chosen = [x for x in env.lines if "gate rules" in x]
+    assert chosen == ["t: gate rules docs chosen for 1 changed paths"]
+    # the same name outside docs/: the reason is one printable line, at most 200 characters
+    env.lines.clear()
+    ticket(env, "t3", [name], checkout=True)
+    assert attempt(env)[0]
+    assert ran(env) == ["docs", "full"]
+    (line,) = [x for x in env.lines if "gate rules not used" in x]
+    prefix = "t: gate rules not used: "
+    reason = line[len(prefix) :]
+    assert len(line.splitlines()) == 1 and line.isprintable()
+    assert reason.endswith(" matches no rule")
+    assert len(reason[: -len(" matches no rule")]) <= 200
+
+
+@pytest.mark.req("REQ-31")
+def test_req31_f_long_path_is_cut(env):
+    env.cmds["gate_rules"] = [rule("docs", ["docs/**"], "true")]
+    ticket(env, "t2", ["x" * 250], checkout=True)
+    assert attempt(env)[0]
+    (line,) = [x for x in env.lines if "gate rules not used" in x]
+    assert len(line[len("t: gate rules not used: ") : -len(" matches no rule")]) == 200
+
+
+def test_changed_paths_parsing(env):
+    ticket(env, "t2", ["a\nb", "c.md", "docs/-x"], checkout=True)
+    repo = str(env.repo)
+    assert gitops.changed_paths(repo, "refs/heads/develop") == ("a\nb", "c.md", "docs/-x")
+    assert gitops.changed_paths(repo, "refs/heads/missing") is None
+    assert gitops.changed_paths(repo, None) is None
+    assert gitops.changed_paths(str(env.tmp), "refs/heads/develop") is None  # not a repo
+    g(env.repo, "checkout", "-q", "develop")
+    assert gitops.changed_paths(repo, "refs/heads/develop") == ()
+    # an empty record and a trailing NUL are dropped
+    env.mp.setattr(gitops, "sh", lambda *a, **k: SimpleNamespace(returncode=0, stdout="a\0\0b\0"))
+    assert gitops.changed_paths(repo, "refs/heads/develop") == ("a", "b")
+    env.mp.setattr(gitops, "sh", lambda *a, **k: SimpleNamespace(returncode=128, stdout="a\0"))
+    assert gitops.changed_paths(repo, "refs/heads/develop") is None
+
+
+def test_missing_ref_log_reason_differs_from_no_paths(env):
+    env.cmds["gate_rules"] = [rule("docs", ["docs/**"], "true")]
+    ticket(env, "t2", ["docs/a.md"], checkout=True)
+    assert attempt(env, "refs/heads/missing")[0]
+    assert "t: gate rules not used: changed paths unknown" in env.lines
+    env.lines.clear()
+    assert attempt(env, "refs/heads/feature/t2")[0]
+    assert "t: gate rules not used: no changed paths" in env.lines
+
+
+@pytest.mark.req("REQ-31")
+def test_req31_f_attempt_diff_uses_full_ref(env):
+    env.cmds["gate_rules"] = [rule("docs", ["docs/**"], f"echo docs >> {env.marker}")]
+    ticket(env, "t2", ["docs/a.md"], checkout=True)
+    g(env.repo, "tag", "develop", "HEAD")  # a short `develop` would name this tag, an empty diff
+    calls = spy_sh(env)
+    assert attempt(env)[0]
+    diffs = [c[0] for c in calls if c[0][:2] == ["git", "diff"]]
+    assert any("refs/heads/develop...HEAD" in a for d in diffs for a in d)
+    assert not any("develop...HEAD" in a and "refs/heads/" not in a for d in diffs for a in d)
+    assert ran(env) == ["docs"]
+    assert "t: gate rules docs chosen for 1 changed paths" in env.lines
+    # the work kind hands the full ref to the gate, and only after commit_all
+    src = inspect.getsource(kinds.process_work)
+    assert 'changed_base=f"refs/heads/{merge_base}"' in src
+    assert src.index("commit_all(path, subject") < src.index("run_gate(db, i, path, st=st")
+
+
+@pytest.mark.req("REQ-31")
+def test_req31_f_choice_ignores_changed_file(env):
+    rewrite = f"printf 'src/x.py\\0' > \"$ORCH_GATE_CHANGED\" && echo docs >> {env.marker}"
+    env.cmds["gate_rules"] = [rule("docs", ["docs/**"], rewrite)]
+    ticket(env, "t2", ["docs/a.md"], checkout=True)
+    i = {"id": "t2", "description": ""}
+    for _ in range(2):
+        assert gitops.run_gate("db", i, env.repo, merge=True, changed_base="refs/heads/develop")[0]
+    assert ran(env) == ["docs", "docs"]
+    chosen = [x for x in env.lines if "gate rules" in x]
+    assert chosen == ["t2: gate rules docs chosen for 1 changed paths"] * 2
