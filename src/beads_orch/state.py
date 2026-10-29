@@ -393,6 +393,22 @@ def reserve_ids(
         return printed
 
 
+def _merge_fields(base, mine, disk):
+    """Field-level three-way merge of one record: mine wins on fields it changed, disk's other
+    changes (including a removed field) survive. Non-dict records: mine wins whole."""
+    if not (isinstance(base, dict) and isinstance(mine, dict) and isinstance(disk, dict)):
+        return mine
+    out = {}
+    for f in list(base) + [f for f in mine if f not in base] + [f for f in disk if f not in base]:
+        if f in out:
+            continue
+        mine_changed = (f in mine) != (f in base) or (f in mine and mine[f] != base[f])
+        src = mine if mine_changed else disk
+        if f in src:
+            out[f] = copy.deepcopy(src[f])
+    return out
+
+
 def save_state(s):
     C.data.mkdir(parents=True, exist_ok=True)
     lock_path = C.data / "state.lock"
@@ -433,6 +449,8 @@ def save_state(s):
                     continue
                 if disk_changed:
                     log(f"state: concurrent change to {section}[{k!r}]; s wins")
+                    if section == "specs" and in_s and in_disk and in_base:
+                        s_sec[k] = _merge_fields(base_sec[k], s_sec[k], disk_sec[k])
                 if in_s:
                     merged_sec[k] = s_sec[k]
                 else:
