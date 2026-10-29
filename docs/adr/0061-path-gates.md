@@ -188,7 +188,7 @@ This change adds one `orch.toml` key (`gate_rules`) and one optional journal fie
 | **Saving not measured.** The 472 s shows the cost of today's full gate on a docs-only merge, not of a docs rule. | The Workflow follow-up measures it and records it here as an amendment. If there is no saving, the rule is removed; the default is unchanged. |
 | **A flaky rule gate** fails without a rerun. | Accepted; rule gates are expected to be short and deterministic. The journal's `rules` field makes such failures visible for a later decision. |
 
-Measured saving: to be measured (workflow follow-up).
+Measured saving: see the amendment of 2026-10-29 below.
 
 Security (the threat-model assessment is a separate ticket of the security architect, role `security-arch`): the security rule is REQ-31 (f) — rules and their commands come only from the loaded `orch.toml`, paths only from `git diff` against the target computed by orch, compared and logged after `one_line` and never part of a command or argument; any uncovered path, an empty change or a failed diff runs the stage's command; the release gate always runs `test_command`; a rule gate runs no `gate_rerun`. Its test cases are the hostile-path, release and rerun scenarios of the delta spec. STRIDE row G33 (named G28 in the design; G28 was taken), P5 `run_gate`, rule choice, **T**, folding into R-28; the security-arch ticket confirms the id. This ADR's ticket adds only the four Requirement index lines REQ-322..REQ-325.
 
@@ -243,3 +243,21 @@ For this repo (`tasks.md` "Workflow follow-up", an amendment of this ADR):
 - A markdown linter for the docs rule needs a tool decision first (ADR-0004 dev-tool rules).
 - Measure the gate duration (from `orch metrics` or `runs.jsonl`, lines with `rules`) of the next change's proposal and archive merges against the 472 s of `beads-orch-xygp`, and write the numbers into this ADR as an amendment. If there is no saving, remove the rule.
 - The backlog ticket `beads-orch-43qf` (named gate steps) stays open.
+
+## Amendment (2026-10-29, beads-orch-1ojq: measured saving)
+
+The `docs` rule of the Workflow follow-up is in this repo's `orch.toml` since the release of path-gates (0.38.0). It differs from the suggested rule in one point: the unit tier runs with `-n "${ORCH_GATE_WORKERS:-auto}"` like the other gate commands, because its scope has no `serial` tests and one process would take several minutes. Its command is `ruff check .`, then pytest over `tests/unit` and `tests/integration/test_extending.py` (the only doc reader in `tests/affected.py`'s reader table), then the strict docs build of ADR-0058. `orch doctor --gate` passes.
+
+Measured on the next change, workflow-followups, and the one after it (journal lines with `rules: ["docs"]`, all passed, first runs, workers auto, nice 0, a 6-core host):
+
+| Gate | Stage | Duration |
+|---|---|---|
+| proposal merge `beads-orch-7761.1` | base (scope `full`) | 48.8 s |
+| archive merge `beads-orch-7761.18` | integration | 48.2 s |
+| decision document merge `beads-orch-c58l` | base (scope `full`) | 67.9 s |
+| proposal merge `beads-orch-opdc.1` (prompt-show) | base (scope `full`) | 48.0 s |
+| other docs-only merges (`7761.3`, `7761.4`, `7761.17`, `opdc.3`, `opdc.4`) | integration | 45.5 to 49.8 s |
+
+Against the 472 s of `beads-orch-xygp`, a docs-only proposal or archive merge now gates in about 48 s, a saving of about 90 % (about 7 minutes per merge). For comparison, the full gates of the same day without a rule took 450 to 475 s (the change merge of workflow-followups, which touched `src/`, 452 s), so the reference still holds on this host. Every merge with a path under `src/` or `tests/` fell back to the stage's command, as Decision 4 requires. The rule stays.
+
+Open point: the rule's command writes no JUnit report, so a rule gate logs `gate report: no JUnit files` and its journal line has no test counts; a failing docs gate cannot name its tests. Adding `--junitxml="$ORCH_GATE_REPORT/par.xml"` to the rule's pytest call in `orch.toml` closes it; that is operator configuration and needs no change here.
