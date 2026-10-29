@@ -1708,7 +1708,7 @@ def cmd_pause(a) -> int:
 
 
 def _check_ticket_id(tid: str) -> None:
-    if not _ID_OK.fullmatch(tid) or tid.startswith("-"):
+    if not _ID_OK.fullmatch(tid) or tid.startswith(("-", ".", "/")) or ".." in tid:
         print(f"invalid ticket id: {tid!r}")
         raise SystemExit(1)
 
