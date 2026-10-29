@@ -694,3 +694,100 @@ def test_req190_c_orch_pause_completes_the_providers_value(tmp_path):
     r = run_bash(script, tmp_path, {"PATH": f"{bindir}:{os.environ['PATH']}"})
     assert r.returncode == 0, r.stderr
     assert r.stdout.split() == ["alpha", "zeta"]
+
+
+# ------------------------------------------------------------------ bash-completion loader (ADR-0068)
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+LOADER = REPO_ROOT / "completions" / "bash" / "orch"
+BASH_COMPLETION = Path("/usr/share/bash-completion/bash_completion")
+
+
+def write_stand_in(bin_dir: Path) -> Path:
+    """A `bin_dir/orch` that runs this checkout's orch."""
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    stand_in = bin_dir / "orch"
+    stand_in.write_text(
+        "#!/bin/sh\n"
+        f"PYTHONPATH={REPO_ROOT / 'src'} exec {sys.executable} "
+        '-c "import sys; from beads_orch.cli import main; sys.exit(main())" "$@"\n',
+        encoding="utf-8",
+    )
+    stand_in.chmod(0o755)
+    return stand_in
+
+
+def _bash_dirs() -> str:
+    return os.pathsep.join(sorted({str(Path(BASH).parent), "/usr/bin", "/bin"}))  # type: ignore[arg-type]
+
+
+@needs_bash
+def test_req354_loader_same_as_manual(tmp_path):
+    write_stand_in(tmp_path / "bin")
+    path = {"PATH": f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}"}
+    manual = run_bash("source <(orch completion bash); complete -p orch", tmp_path, path)
+    loaded = run_bash(f"set -- orch; . {LOADER}; complete -p orch", tmp_path, path)
+    assert manual.returncode == 0, manual.stderr
+    assert loaded.returncode == 0, loaded.stderr
+    assert loaded.stdout == manual.stdout != ""
+    assert loaded.stderr == ""
+    r = run_bash(
+        f"set -- orch; . {LOADER}; COMP_WORDS=(orch ap); COMP_CWORD=1; _orch; "
+        "printf '%s\\n' \"${COMPREPLY[@]}\"",
+        tmp_path,
+        path,
+    )
+    assert r.stdout.split() == ["approve"]
+
+
+@needs_bash
+def test_req354_typed_path_not_run(tmp_path):
+    write_stand_in(tmp_path / "bin")
+    typed = tmp_path / "orch"
+    typed.write_text(f"#!/bin/sh\ntouch {tmp_path / 'marker'}\n", encoding="utf-8")
+    typed.chmod(0o755)
+    path = {"PATH": f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}"}
+    r = run_bash(f"set -- ./orch; . {LOADER}; complete -p orch", tmp_path, path)
+    assert r.returncode == 0, r.stderr
+    assert not (tmp_path / "marker").exists()
+
+
+@needs_bash
+@pytest.mark.parametrize("mode", ["missing", "failing"])
+def test_req354_missing_or_failing_orch(tmp_path, mode):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    if mode == "failing":
+        failing = bin_dir / "orch"
+        failing.write_text("#!/bin/sh\necho boom >&2\nexit 2\n", encoding="utf-8")
+        failing.chmod(0o755)
+    path = {"PATH": f"{bin_dir}{os.pathsep}{_bash_dirs()}"}
+    r = run_bash(f"set -- orch; . {LOADER}", tmp_path, path)
+    assert r.stdout == "" and r.stderr == ""
+    r = run_bash(f"set -- orch; . {LOADER}; complete -p orch", tmp_path, path)
+    assert r.returncode != 0
+
+
+@needs_bash
+@pytest.mark.skipif(not BASH_COMPLETION.exists(), reason="bash-completion not installed")
+def test_req353_found_by_bash_completion(tmp_path):
+    venv = tmp_path / "venv"
+    stand_in = write_stand_in(venv / "bin")
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / "orch").symlink_to(stand_in)
+    loader_dir = venv / "share" / "bash-completion" / "completions"
+    loader_dir.mkdir(parents=True)
+    shutil.copy(LOADER, loader_dir / "orch")
+    env = {
+        "PATH": f"{tmp_path / 'bin'}{os.pathsep}{_bash_dirs()}",
+        "XDG_DATA_DIRS": str(tmp_path / "xdg"),
+    }
+    script = (
+        f". {BASH_COMPLETION}; "
+        "if declare -F _comp_load >/dev/null; then _comp_load orch; "
+        "else __load_completion orch; fi; "
+        "COMP_WORDS=(orch ap); COMP_CWORD=1; _orch; "
+        "printf '%s\\n' \"${COMPREPLY[@]}\""
+    )
+    r = run_bash(script, tmp_path, env)
+    assert r.stdout.split() == ["approve"], r.stderr
