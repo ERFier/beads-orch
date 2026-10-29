@@ -1,6 +1,6 @@
 # ADR-0020: Test tiers and a parallel suite
 
-Status: Accepted · Date: 2026-10-15 · Builds on ADR-0004 (stdlib only at runtime, dev tools in the `dev` extra), ADR-0011 (merge gate), ADR-0013 (gate reuse by tree), ADR-0018 (failing test ids from `FAILED`/`ERROR` lines)
+Status: Accepted · Date: 2026-10-15 · Amended: 2026-10-29 (loop passes in integration tests; see the Amendment section at the end) · Builds on ADR-0004 (stdlib only at runtime, dev tools in the `dev` extra), ADR-0011 (merge gate), ADR-0013 (gate reuse by tree), ADR-0018 (failing test ids from `FAILED`/`ERROR` lines)
 
 ## Context
 
@@ -131,3 +131,25 @@ Work packages map to `openspec/changes/test-tiers/tasks.md`. All are test-infras
 2. Before the merge gate with `-n auto` runs, the user installs `pytest-xdist` into `~/.venvs/beads-orch-gate` (human-task ticket).
 3. Other workspaces: nothing to do.
 4. Rollback: revert the change merge.
+
+## Amendment (2026-10-29, test-harness-hygiene: loop passes in integration tests)
+
+Candidate `beads-orch-cbds`; OpenSpec change `test-harness-hygiene`, design Decision 4.
+
+**Observation.** Decision 2 and the tier lines in the docs say that `tests/integration` runs no loop passes and that `tests/e2e` holds every test that calls `orch run`. The suite does not follow that wording: on `develop` (159cb84), 27 files under `tests/integration` hold 109 calls of `orch run --once`/`--max` or of a background `orch run` that the test interrupts, among them `test_manual_pause`, `test_pool_loop`, `test_ticket_tree`, `test_req_question_triage_flow` and `test_req_empty_branch`. Four of these files also use `approve_and_run` or `approve_all`. `beads-orch-cbds` counted 13 such files when it was filed. This repo's e2e budget is `test_budget_e2e = 5` (ADR-0029), and ADR-0031 left the move or rewrite of these files as a separate item. The tests sit in the right tier for what they show, one rule of one loop pass; the wording is wrong.
+
+**New rule.** The tiers are:
+
+- **Unit** (unchanged): in-process; a test SHALL NOT start a process, and the guard of Decision 2 stays.
+- **Integration**: a test MAY start processes, git, the fakes and locks. It MAY run `orch run --once`, `orch run --max <n>` or a background `orch run` that it interrupts, when the behaviour it shows is one rule of a loop pass. Examples that belong here: a gate result, a hold or pause, a config reload, a merge mechanic (`merge_into`, an integration branch, a conflict), the scrubbed agent environment, a stop on Ctrl+C or on `--max`.
+- **E2E**: a test drives `orch` against a temporary workspace and takes a ticket or a change through several stages of its lifecycle (dispatch, review, approval, merge, archive), or starts several concurrent orch processes. Examples that belong here: the flow of `tests/e2e/test_flow.py` from dispatch to merge, a change from plan to archive, two orch processes competing for the workspace lock.
+
+The `e2e` marker means "every test in `tests/e2e`"; it no longer describes e2e as "the tests that drive loop passes". The same change adds a harness rule: a helper process that a test races against (for example a lock holder) holds its state until the test releases it, for example by closing its stdin, never for a fixed time.
+
+**Rejected alternatives.**
+
+- **Moving the 27 files to `tests/e2e`.** Far beyond `test_budget_e2e = 5`, and it would put single-rule tests into the tier that should stay small.
+- **Rewriting them as in-process loop calls** like `tests/integration/test_approval_merge.py`. 109 calls, many of them showing process behaviour (signals, locks, the scrubbed agent environment, background runs); a rewrite of a large share of the suite with a risk to coverage, not hygiene.
+- **A guard that integration tests use no `approve_and_run`/`approve_all`/`cycle`.** Four integration files use them today, so the guard would need moves this change does not make. The boundary stays a judgement, applied by the "Where tests go" block and the tester's and reviewer's checks.
+
+**Consequences.** No test file moves between tiers and no assertion changes. The "Where tests go" block of the bundled prompts stays unchanged: it already says integration only when the behaviour needs a real process, git or a fake, and e2e only for loop behaviour no lower tier can show, which fits the new rule. `docs/development.md`, `docs/agents/implementer.md` and `docs/agents/tester.md` follow the new tier lines. No `orch.toml` key, result-file field, event, kind or prompt placeholder changes; `tests/fakes/` is unchanged; nothing is BREAKING and no workspace needs a migration.
