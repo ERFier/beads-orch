@@ -320,7 +320,7 @@ def test_req346_profile_notify_settings_load(tmp_path):
 
 def test_req346_profile_without_notify_is_empty(tmp_path):
     path = tmp_path / "machine.toml"
-    path.write_text("[profiles.night]\nhold = [\"merges\"]\n", encoding="utf-8")
+    path.write_text('[profiles.night]\nhold = ["merges"]\n', encoding="utf-8")
 
     settings = load(path)
 
@@ -330,9 +330,7 @@ def test_req346_profile_without_notify_is_empty(tmp_path):
 
 def test_req346_unknown_profile_notify_event_names_file_and_key(tmp_path):
     path = tmp_path / "machine.toml"
-    path.write_text(
-        "[profiles.night.notify.merge-blokced]\nenabled = false\n", encoding="utf-8"
-    )
+    path.write_text("[profiles.night.notify.merge-blokced]\nenabled = false\n", encoding="utf-8")
 
     with pytest.raises(ScheduleError) as caught:
         load(path)
