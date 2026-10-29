@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from beads_orch import journal, state
+from beads_orch import journal, pool, state
 from beads_orch.config import C
 
 
@@ -655,6 +655,12 @@ def _full_gate(i=0, ticket=None, **extra):
         pytest.param({"host": "b", "cpus": 0}, None, "unknown", id="cpus-zero"),
         pytest.param({"host": "b", "cpus": 4097}, None, "unknown", id="cpus-large"),
         pytest.param({"host": "b", "cpus": "6"}, None, "unknown", id="cpus-str"),
+        pytest.param({"host": "../x", "cpus": 6}, None, "unknown", id="host-path"),
+        pytest.param({"host": "unknown host"}, None, "unknown", id="host-unknown-space"),
+        pytest.param({"host": ["b"], "cpus": 6}, None, "unknown", id="host-list"),
+        pytest.param({"host": {"b": 1}, "cpus": 6}, None, "unknown", id="host-dict"),
+        pytest.param({"host": "b", "cpus": -1}, None, "unknown", id="cpus-negative"),
+        pytest.param({"host": "b", "cpus": 6.0}, None, "unknown", id="cpus-float"),
         pytest.param(
             {"host": "b", "gate_workers": 6, "cpus": True}, None, "unknown", id="workers-cpus-bool"
         ),
@@ -667,6 +673,40 @@ def test_req335_profile(line, expected, text):
     profile = journal.gate_profile(line)
     assert profile == expected
     assert journal.profile_text(profile) == text
+
+
+FORGED_HOSTS = ["h" * 65, "../x", "unknown host", "un known", ["b"], {"b": 1}]
+FORGED_CPUS = [0, 4097, -1, "6", True, 6.0]
+FORGED_LINES = [{"host": h, "cpus": 6} for h in FORGED_HOSTS] + [
+    {"host": "b", "cpus": c} for c in FORGED_CPUS
+]
+
+
+@pytest.mark.req("REQ-335")
+@pytest.mark.parametrize("forged", FORGED_LINES, ids=[repr(f) for f in FORGED_LINES])
+def test_req335_hj2_forged_line_joins_no_comparison(forged):
+    def full(i, **kw):
+        return _full_gate(i, **kw) | {"tests": None}
+
+    like = [full(i, host="b", cpus=6) for i in range(3)]
+    bad = full(5, **forged)
+    # debt window: a forged line is dropped from the like set and never makes the window
+    assert journal.debt_window([*like, bad], "r", None, 10) == []
+    window = journal.debt_window([like[0], bad, *like[1:]], "r", None, 10)
+    assert [x["ticket"] for x in window] == ["t0", "t1", "t2"]
+    window = journal.debt_window([bad, *like], "r", None, 10)
+    assert [x["ticket"] for x in window] == ["t0", "t1", "t2"]
+    # test budget: neither as the change's gate (no profile) nor as an earlier "like" gate
+    gate = full(9, host="b", cpus=6)
+    res = journal.test_budget([bad, like[0], gate], "r", ["t9"], "tests/e2e")
+    assert res["like_gates"] == 1 and res["wall_ref_ticket"] == "t0"
+    res = journal.test_budget([like[0], bad | {"ticket": "c"}], "r", ["c"], "tests/e2e")
+    assert res["profile"] is None and res["like_gates"] == 0 and res["added_s"] is None
+    # admission estimate: only the true like gate gives samples
+    measured = {"type": "gate", "repo": "r", "stage": "merge", "duration_s": 3}
+    good = measured | {"host": "b", "cpus": 6, "nice": 0, "peak_rss_mb": 1000, "cpu_s": 3}
+    hostile = measured | {"nice": 0, "peak_rss_mb": 9000, "cpu_s": 90} | forged
+    assert pool.estimate([hostile, good], "merge", "r", "", ("b", 6, 0)) == (1250.0, 1.25)
 
 
 @pytest.mark.req("REQ-335")

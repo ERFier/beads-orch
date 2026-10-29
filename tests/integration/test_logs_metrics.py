@@ -698,25 +698,73 @@ def test_req336_metrics_host_controls_never_reach_terminal_or_csv(workspace, tmp
     assert "\x1b" not in text and "\x07" not in text
 
 
-@pytest.mark.req("REQ-334")
-def test_req334_hj1_metrics_csv_shows_only_the_hashed_host(workspace, tmp_path):
-    import hashlib
+RAW_ID = "0123456789abcdef0123456789abcdef"
+HOSTNAME = "alices-laptop.example"
 
+
+@pytest.fixture
+def host_sources(tmp_path, monkeypatch):
+    """A machine-id file and a host name that must never appear in any output."""
+    from beads_orch import schedule
+
+    schedule.reset()
+    (tmp_path / "machine-id").write_text(RAW_ID + "\n", encoding="utf-8")
+    monkeypatch.setattr(schedule, "MACHINE_ID_FILES", (tmp_path / "machine-id",))
+    monkeypatch.setattr(schedule.socket, "gethostname", lambda: HOSTNAME)
+    monkeypatch.setenv("ORCH_MACHINE_CONFIG", str(tmp_path / "machine.toml"))
+    yield schedule
+    schedule.reset()
+
+
+@pytest.mark.req("REQ-334")
+@pytest.mark.parametrize("source", ["machine-id", "hostname"])
+def test_req334_hj1_no_raw_host_value_in_journal_status_doctor_or_csv(
+    workspace, host_sources, tmp_path, monkeypatch, capsys, source
+):
+    import argparse
+    import hashlib
+    from datetime import UTC
+
+    from beads_orch import agents, cli, doctor, gitops
+    from beads_orch.config import C
+    from beads_orch.doctor import make_context
+
+    if source == "hostname":
+        monkeypatch.setattr(host_sources, "MACHINE_ID_FILES", (tmp_path / "absent",))
+    raw = RAW_ID if source == "machine-id" else HOSTNAME
+    hashed = hashlib.sha256(b"beads-orch host\0" + raw.encode()).hexdigest()[:12]
     ws = workspace()
-    raw_id, hostname = "0123456789abcdef0123456789abcdef", "alices-laptop.example"
-    hashed = hashlib.sha256(b"beads-orch host\0" + raw_id.encode()).hexdigest()[:12]
-    _write(
-        ws,
-        [_agent(A1, 10, host=hashed), _host_gate(G1, 60, hashed, cpu_model="Xeon", mem_mb=2048)],
-    )
+    C.load(ws.sys / "orch.toml")
+    t = datetime.now(UTC)
+    run = {
+        "res": {"status": "done"}, "timed_out": False, "exc": None, "returncode": 0,
+        "log": None, "start": t, "end": t, "duration_s": 1.0,
+    }  # fmt: skip
+    # the production writers: the agent line (agents) and the gate line (gitops)
+    agents._journal_run("csaf-toolkit", T, "fake", object(), "implementer", 1, "s", None,
+                        run, "agent", False)  # fmt: skip
+    gitops._journal_gate(
+        ticket=T, repo="csaf-toolkit", stage="merge", rerun_of=None, command="pytest", start=t,
+        end=t, duration_s=1.0, outcome="passed", flaky=False, scope="full", cpus=4,
+    )  # fmt: skip
+    cli.cmd_status(argparse.Namespace())
+    status = capsys.readouterr().out
+    (check,) = doctor.run(make_context(C), only=["machine-settings"])
+    assert (ws.sys / ".orchestra" / "runs.jsonl").is_file()
     out_dir = tmp_path / "csv"
-    rc, out = _metrics(ws, "--csv", str(out_dir))
-    assert rc == 0, out
-    everything = out + (ws.sys / ".orchestra" / "runs.jsonl").read_text(encoding="utf-8")
-    everything += "".join(p.read_text(encoding="utf-8") for p in out_dir.glob("*.csv"))
-    assert hashed in out and hashed in everything
-    for secret in (raw_id, hostname, "alices-laptop"):
-        assert secret not in everything
+    rc, metrics = _metrics(ws, "--csv", str(out_dir))
+    assert rc == 0, metrics
+    journal_text = (ws.sys / ".orchestra" / "runs.jsonl").read_text(encoding="utf-8")
+    lines = [json.loads(x) for x in journal_text.splitlines()]
+    assert [ln["host"] for ln in lines] == [hashed, hashed]
+    assert hashed != hashlib.sha256(raw.encode()).hexdigest()[:12]  # the prefix matters
+    csvs = "".join(p.read_text(encoding="utf-8") for p in sorted(out_dir.glob("*.csv")))
+    assert hashed in status and hashed in check.message and hashed in csvs
+    host_rows = (out_dir / "metrics-hosts.csv").read_text(encoding="utf-8")
+    assert hashed in host_rows and hashed in metrics
+    for text in (journal_text, status, check.message, metrics, csvs):
+        for secret in (RAW_ID, HOSTNAME, "alices-laptop"):
+            assert secret not in text
 
 
 @pytest.mark.req("REQ-336")
