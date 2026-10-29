@@ -341,6 +341,16 @@ ENV_ERROR = "[notify] ntfy_token: env must match [A-Z_][A-Z0-9_]{0,127} and must
             {"notify": {"other": {}}},
             "[notify] other: only ntfy_url, ntfy_token accept a secret reference",
         ),
+        pytest.param(
+            {"notify": {"ntfy_topic": {"secret": "topic"}}},
+            "[notify] ntfy_topic: only ntfy_url, ntfy_token accept a secret reference",
+            id="Table under another notify key",
+        ),
+        pytest.param(
+            {"notify": {"events": {"info": {"enabled": False}}}},
+            None,
+            id="Event settings are not a reference",
+        ),
         (
             {"notify": {"x" * 80: {}}},
             "[notify] " + "x" * 64 + ": only ntfy_url, ntfy_token accept a secret reference",
@@ -361,7 +371,25 @@ ENV_ERROR = "[notify] ntfy_token: env must match [A-Z_][A-Z0-9_]{0,127} and must
         ],
     ],
 )
-def test_req197_load_texts(data, message):
+def test_req197_load_texts(data, message, tmp_path, fake_keyring, monkeypatch):
+    if message is None:
+        from beads_orch.config import Config
+
+        def unexpected_read(*args, **kwargs):
+            pytest.fail("event settings must not read a secret")
+
+        monkeypatch.setattr(secrets, "resolve", unexpected_read)
+        secrets.check_tables(data)
+        assert secrets.references(data) == []
+        path = tmp_path / "orch.toml"
+        path.write_text(
+            '[workspace]\nsystem_repo = "sys"\n[repos.sys]\npath = "sys"\n[roles]\n'
+            "[notify.events.info]\nenabled = false\n",
+            encoding="utf-8",
+        )
+        assert Config().load(path).notify == data["notify"]
+        assert fake_keyring[2] == []
+        return
     with pytest.raises(secrets.SecretError) as caught:
         secrets.check_tables(data)
     assert str(caught.value) == message

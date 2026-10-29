@@ -65,7 +65,8 @@ from .gitops import (
 )
 from .hooks import KINDS, emit, load_plugins
 from .kinds import NO_CHANGE_REASON, choose_tool, notify_deferred
-from .notify import notify
+from .notify import event as notify_event
+from .notify import safe, ticket_text
 from .state import (
     add_run,
     approval_of,
@@ -276,9 +277,11 @@ def notify_human_tasks(s, ready_by_db: dict[str, list[dict]] | None = None):
                 "human-task" in (labels(r) if "labels" in r else labels(issue(db, r["id"])))
                 and key(db, r["id"]) not in s["notified"]
             ):
-                notify(
-                    f"{r['id']} ({db}): {r.get('title', '')}\nClose it with bd when done.",
-                    "Task for you",
+                notify_event(
+                    "human-task",
+                    f"{ticket_text(db, r['id'], r.get('title'))}\nClose it with bd when done.",
+                    db=db,
+                    subject=key(db, r["id"]),
                 )
                 s["notified"].append(key(db, r["id"]))
 
@@ -304,6 +307,7 @@ def _expire_pauses(s, now) -> None:
         for k in [k for k in _WAITING if p in k]:
             del _WAITING[k]
         emit("provider_resumed", provider=p, cls=e["cls"])
+        notify_event("provider-resumed", f"{safe(p, 100)} available again", subject=safe(p, 100))
 
 
 def _log_dispatch_hold(dp: dict | None) -> None:
@@ -650,10 +654,12 @@ def _merge_approved(s, db, x, e, tried):
         approvals.pop(k, None)
         msg = f"{tid}: approval void, the branch moved after the approval; run orch approve again."
         log(msg)
-        notify(
-            f"{tid} ({db}): approval void, the branch moved after the approval; "
-            "run orch approve again.",
-            "Approval void",
+        notify_event(
+            "approval-void",
+            f"{ticket_text(db, tid, x.get('title'))}: approval void, "
+            "the branch moved after the approval; run orch approve again.",
+            db=db,
+            subject=key(db, tid),
         )
     elif outcome == "waiting":
         e["tip"] = rebound_tip(db, tid, x, s, e["tip"])
@@ -1003,17 +1009,17 @@ def _run_ticket_job(db: str, i: dict, role: str, job_id: str) -> str | None:
         rc = C.roles[role]
         proc = KINDS.get(rc.get("kind", ""))
         if not proc:
-            needs_human(db, i["id"], f"no processor for kind {rc.get('kind')!r}")
+            needs_human(db, i["id"], f"no processor for kind {rc.get('kind')!r}", i.get("title"))
         else:
             proc(db, i, role, rc, s)
     except InstallChanged as e:
         set_status(db, i["id"], "open")
         log(str(e))
-        needs_human(db, i["id"], str(e))
+        needs_human(db, i["id"], str(e), i.get("title"))
         return "install-changed"
     except subprocess.CalledProcessError as e:
         log(f"{i['id']}: error in {e.cmd}: {e.stderr}")
-        needs_human(db, i["id"], "dispatcher error, see log")
+        needs_human(db, i["id"], "dispatcher error, see log", i.get("title"))
     except Exception:
         failed = True  # the entry stays: the next start recovers the ticket (ADR-0046 Decision 9)
         raise

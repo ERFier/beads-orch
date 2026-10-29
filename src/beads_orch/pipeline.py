@@ -21,7 +21,7 @@ from datetime import UTC, datetime
 from pathlib import PurePosixPath
 from typing import TypeGuard
 
-from . import agents, candidates, config, hooks, pool, progress
+from . import __version__, agents, candidates, config, hooks, pool, progress
 from .agents import install_fingerprint
 from .approval import clean
 from .beads import (
@@ -58,7 +58,8 @@ from .gitops import (
     unmerged_paths,
 )
 from .journal import append_pipeline, iso
-from .notify import notify
+from .notify import event as notify_event
+from .notify import safe
 from .specs import PlanError, Ref, on_base, plan_change, repo_format
 from .state import save_state, tstate
 from .util import git, log
@@ -551,7 +552,12 @@ def _close_needs_confirm(db: str, e: dict, tid: str, closed_at: datetime | None)
     if first:
         log(f"pipeline {db}: {text}")
         try:
-            notify(f"pipeline {db}: {text}", "orch pipeline")
+            notify_event(
+                "pipeline-close-check",
+                f"pipeline {safe(db, 100)}: {safe(text, 300)}",
+                db=db,
+                subject=db,
+            )
         except Exception as ex:  # noqa: BLE001 - a failed notification never stops the pipeline
             log(f"pipeline {db}: notification failed: {type(ex).__name__}")
     return True
@@ -584,6 +590,20 @@ def _check_hold(db: str, e: dict, now: datetime) -> None:
 
 
 # ---------------------------------------------------------------- starting a run
+
+
+def _info(name: str, text: str, db: str) -> None:
+    """Send an info event for the pipeline of `db`; a notification never changes a run."""
+    try:
+        notify_event(name, f"pipeline {safe(db, 100)}: {text}", db=db, subject=db)
+    except Exception as ex:  # noqa: BLE001 - a failed notification never stops the pipeline
+        log(f"pipeline {db}: notification failed: {type(ex).__name__}")
+
+
+def _of_change(e: dict) -> str:
+    """The change a run works on, for an info text; empty when it has none."""
+    name = e.get("name") or e.get("change")
+    return f"change {safe(name, 100)}" if name else ""
 
 
 def _begin(e: dict, db: str, change: str | None, at_index: int, now: datetime) -> None:
@@ -630,9 +650,11 @@ def _begin(e: dict, db: str, change: str | None, at_index: int, now: datetime) -
     )
     if change:
         log(f"pipeline {db}: run {e['run']} started for change {name or '?'}")
+        _info("pipeline-started", f"run {e['run']} started for change {safe(name or '?', 100)}", db)
     else:
         step = steps[at_index] if at_index < len(steps) else "the end"
         log(f"pipeline {db}: run {e['run']} started at {step} by orch pipeline start")
+        _info("pipeline-started", f"run {e['run']} started by orch pipeline start", db)
     if commit is None:
         _set_hold(
             e,
@@ -803,6 +825,10 @@ def _advance(e: dict, db: str, now: datetime) -> None:
     e["state"] = "done" if e["index"] >= len(e["steps"]) else "running"
     if e["state"] == "done":
         log(f"pipeline {db}: run {e['run']} finished")
+        change = _of_change(e)
+        _info(
+            "pipeline-finished", f"run {e['run']} finished" + (f", {change}" if change else ""), db
+        )
 
 
 def _step_once(
@@ -836,6 +862,14 @@ def _step_once(
     if out.state == "done":
         e["message"] = msg
         log(f"pipeline {db}: {step} done" + (f": {msg}" if msg else ""))
+        change = _of_change(e)
+        _info(
+            "pipeline-step",
+            f"{safe(step, 100)} done"
+            + (f", {change}" if change else "")
+            + (f": {safe(msg, 300)}" if msg else ""),
+            db,
+        )
         _journal(db, e, step, "done", now, end, out)
         _advance(e, db, now)
     elif out.state == "wait":
@@ -1561,9 +1595,13 @@ def _release_commit(ctx: StepContext, rel: dict, directory: str, filename: str) 
     reuse = tuple(x for x in (e["commit"], rel.get("commit")) if isinstance(x, str))
     version = rel["version"]
     with release_worktree(db, version, rel["branch"], e["commit"], reuse) as path:
-        text = f"pipeline {db}: release {version} started: running the release gate"
+        change = f"change {safe(e['change'], 100)}, " if e.get("change") else ""
+        text = (
+            f"pipeline {safe(db, 100)}: {change}release {safe(version, 100)} started: "
+            "running the release gate"
+        )
         try:
-            notify(text, "orch pipeline")
+            notify_event("release-started", text, db=db, subject=db)
         except Exception as ex:  # noqa: BLE001 - a failed notification never stops the release
             log(f"pipeline {db}: notification failed: {type(ex).__name__}")
         ok, why, out = release_gate(db, path, f"release-{version}")
@@ -1872,6 +1910,13 @@ def _release_steps(ctx: StepContext) -> Outcome:
         if out is not None:
             return out
     e["version"], e["tag"] = rel["version"], rel["tag"]
+    change = _of_change(e)
+    _info(
+        "released",
+        f"released v{safe(rel['version'], 100)}, tag {safe(rel['tag'], 100)}"
+        + (f", {change}" if change else ""),
+        db,
+    )
     return Outcome("done", f"released v{rel['version']}")
 
 
@@ -1972,7 +2017,24 @@ def _chosen_batch(ctx: StepContext) -> tuple[str | None, Outcome | None]:
         e["batch"] = batch
         e["change_ticket"] = None  # the change ticket belongs to its batch
         log(f"pipeline {db}: batch {batch} chosen")
+        _info("batch-chosen", _batch_text(ctx, batch), db)
     return batch, None
+
+
+def _batch_text(ctx: StepContext, batch: str) -> str:
+    """Name a chosen batch with the ids and titles of its candidates in the stored ranking."""
+    ids: list[str] = []
+    for b in candidates.entry(ctx.s)["batches"]:
+        if b["name"] == batch:
+            ids = list(b["candidates"])
+    parts = []
+    for tid in ids:
+        try:
+            title = (issue(ctx.db, tid) or {}).get("title")
+        except (OSError, subprocess.SubprocessError, ValueError, RuntimeError):
+            title = None
+        parts.append(f"{safe(tid, 100)} {safe(title)}" if title else safe(tid, 100))
+    return f"batch {safe(batch, 100)} chosen: " + (", ".join(parts) or "no candidates")
 
 
 def _folder_exists(db: str, folder: str) -> bool:
@@ -2202,6 +2264,12 @@ def _restart_self(ctx: StepContext) -> Outcome:
         since = None
     if ctx.started_at is not None and since is not None:
         if ctx.started_at.replace(microsecond=0) > since:
+            try:
+                notify_event(
+                    "restarted", f"orch restarted, running {__version__}", db=db, subject=db
+                )
+            except Exception as ex:  # noqa: BLE001 - a failed notification never stops the run
+                log(f"pipeline {db}: notification failed: {type(ex).__name__}")
             return Outcome("done", "already running the new process")
     _advance(e, db, ctx.now)
     e["restart"] = {"from_pid": os.getpid(), "at": iso(ctx.now)}

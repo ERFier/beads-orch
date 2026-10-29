@@ -1127,7 +1127,7 @@ def one_log(env, monkeypatch):
 @pytest.mark.req("REQ-297")
 def test_req297_release_start_lines(env, monkeypatch):
     lines = one_log(env, monkeypatch)
-    monkeypatch.setattr(pipeline, "notify", lambda *a: None)
+    monkeypatch.setattr(pipeline, "notify_event", lambda *a, **k: None)
     e = run(env)
     assert e["state"] == "done"
     wanted = [
@@ -1147,7 +1147,7 @@ def test_req297_release_start_lines(env, monkeypatch):
 def test_req297_release_resume_start_lines(env, monkeypatch):
     """A resume after a hold with the release commit recorded skips the gate sub-step."""
     lines = one_log(env, monkeypatch)
-    monkeypatch.setattr(pipeline, "notify", lambda *a: None)
+    monkeypatch.setattr(pipeline, "notify_event", lambda *a, **k: None)
     fail_once(monkeypatch, "merge_into", (False, "conflict", "target moved: x"))
     s = start(env)
     held(tick(s), "merge into main failed (conflict)")
@@ -1160,19 +1160,28 @@ def test_req297_release_resume_start_lines(env, monkeypatch):
 @pytest.mark.req("REQ-298")
 def test_req298_release_notification(env, monkeypatch):
     sent: list[tuple] = []
-    monkeypatch.setattr(pipeline, "notify", lambda *a: sent.append(a))
+    monkeypatch.setattr(pipeline, "notify_event", lambda *a, **k: sent.append(a))
     assert run(env)["state"] == "done"
     assert sent == [
-        ("pipeline sys: release 0.17.0 started: running the release gate", "orch pipeline")
+        (
+            "release-started",
+            "pipeline sys: release 0.17.0 started: running the release gate",
+        ),
+        ("released", "pipeline sys: released v0.17.0, tag v0.17.0, change my-change"),
+        (
+            "pipeline-step",
+            "pipeline sys: release done, change my-change: released v0.17.0",
+        ),
+        ("pipeline-finished", "pipeline sys: run r1 finished, change my-change"),
     ]
 
 
 @pytest.mark.req("REQ-298")
 def test_req298_failing_notification_leaves_the_release_done(env, monkeypatch):
-    def boom(*a):
+    def boom(*a, **k):
         raise OSError("no bus")
 
-    monkeypatch.setattr(pipeline, "notify", boom)
+    monkeypatch.setattr(pipeline, "notify_event", boom)
     e = run(env)
     assert e["state"] == "done" and e["message"] == "released v0.17.0"
     assert "pipeline sys: notification failed: OSError" in env.logs
@@ -1187,7 +1196,7 @@ def test_req299_failing_activity_writer_and_estimate_leave_the_release_done(
     from beads_orch import journal, progress
 
     lines = one_log(env, monkeypatch)
-    monkeypatch.setattr(pipeline, "notify", lambda *a: None)
+    monkeypatch.setattr(pipeline, "notify_event", lambda *a, **k: None)
 
     def broken(*a, **kw):
         raise OSError("down")

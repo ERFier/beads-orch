@@ -96,7 +96,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(gitops, "bd_close", lambda db, tid, why: log.closes.append(why))
     monkeypatch.setattr(gitops, "label_add", lambda db, tid, lab: log.labels_added.append(lab))
     monkeypatch.setattr(gitops, "label_rm", lambda db, tid, lab: log.labels_removed.append(lab))
-    monkeypatch.setattr(gitops, "notify", lambda *a, **k: log.notes.append(a))
+    monkeypatch.setattr(gitops, "notify_event", lambda *a, **k: log.notes.append(a))
     monkeypatch.setattr(gitops, "set_status", lambda db, tid, st: log.status.append(st))
     monkeypatch.setattr(gitops, "set_role", lambda *a: log.status.append(("role", *a)))
     monkeypatch.setattr(gitops, "run_gate", lambda *a, **k: (True, "", "code"))
@@ -469,7 +469,7 @@ def test_req99a_always_timing_out_merge_gate_is_bound_at_three(env, monkeypatch)
     assert env.log.labels_removed[-1] == "ready-to-merge"
     assert env.log.status.count("open") == 3, "a fourth reopen"
     assert gitops.tstate(env.s, "db", "t-1")["sendbacks"] == 3
-    assert any("send-back limit reached:" in n[0] and "timed out" in n[0] for n in env.log.notes)
+    assert any("send-back limit reached:" in n[1] and "timed out" in n[1] for n in env.log.notes)
     assert g(env.repo, "rev-parse", "develop") == env.old
     assert env.log.closes == [] and not env.rec.commands("update-ref")
 

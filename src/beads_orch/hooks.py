@@ -13,7 +13,7 @@ import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from .config import C, Config
 from .util import log
@@ -38,6 +38,9 @@ BUILTIN_STEP_KINDS = frozenset(
         "human:",
     }
 )
+CHANNELS: dict[str, Callable[[Any], object]] = {}
+BUILTIN_CHANNELS = frozenset({"ntfy", "hook"})
+CHANNEL_NAME_RE = re.compile(r"[a-z][a-z0-9-]{0,39}")
 STEP_KIND_RE = re.compile(r"[a-z][a-z0-9-]{0,39}:?")
 FEATURE_NAME_RE = re.compile(r"^[a-z][a-z0-9-]{0,39}$")
 FEATURE_SINCE_RE = re.compile(r"^\d{1,4}\.\d{1,4}(\.\d{1,6})?$")
@@ -152,6 +155,26 @@ def step_kind(name: str, *, builtin: bool = False):
         if name in STEP_KINDS and not builtin:
             log(f"pipeline: step kind {name} replaced")
         STEP_KINDS[name] = fn
+        return fn
+
+    return deco
+
+
+def channel(name: str, *, builtin: bool = False):
+    """Register a notification channel: `fn(notification) -> bool` (True when it sent).
+
+    `ntfy` and `hook` are reserved for notify.py (`builtin=True`); a second plugin
+    registration of the same name replaces the first.
+    """
+    if not CHANNEL_NAME_RE.fullmatch(name):
+        raise ValueError(f"bad channel name {name!r}")
+    if name in BUILTIN_CHANNELS and not builtin:
+        raise ValueError(f"channel {name} is built in")
+
+    def deco(fn):
+        if name in CHANNELS and not builtin:
+            log(f"notify: channel {name} replaced")
+        CHANNELS[name] = fn
         return fn
 
     return deco

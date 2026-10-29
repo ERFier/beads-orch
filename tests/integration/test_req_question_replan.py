@@ -134,7 +134,7 @@ def test_questions_to_an_agent_answerer_are_not_routed(env, tmp_path, monkeypatc
     C.load(ws.sys / "orch.toml")
     monkeypatch.chdir(ws.sys)
     calls = []
-    monkeypatch.setattr(kinds, "notify", lambda text, title="orch": calls.append(text))
+    monkeypatch.setattr(kinds, "notify_event", lambda name, text, **k: calls.append(text))
     s = load_state()
     item = ws.bd(DB, "show", tid)[0]
     assert not kinds.route_questions(DB, item, "impl-simple", C.roles["impl-simple"], s)
@@ -154,7 +154,7 @@ def test_deferred_question_of_an_interrupted_run_is_notified_once(env, monkeypat
     C.load(ws.sys / "orch.toml")
     monkeypatch.chdir(ws.sys)
     calls = []
-    monkeypatch.setattr(kinds, "notify", lambda text, title="orch": calls.append(text))
+    monkeypatch.setattr(kinds, "notify_event", lambda name, text, **k: calls.append(text))
     s = load_state()
     loop.notify_human_tasks(s, {})
     loop.notify_human_tasks(s, {})
@@ -194,7 +194,7 @@ def route(ws, tid, monkeypatch):
     C.load(ws.sys / "orch.toml")
     monkeypatch.chdir(ws.sys)
     calls = []
-    monkeypatch.setattr(kinds, "notify", lambda text, title="orch": calls.append(text))
+    monkeypatch.setattr(kinds, "notify_event", lambda name, text, **k: calls.append(text))
     s = load_state()
     item = ws.bd(DB, "show", tid)[0]
 
@@ -348,7 +348,7 @@ def test_deferred_triage_question_of_an_interrupted_run_is_triaged_once(env, tmp
     C.load(ws.sys / "orch.toml")
     monkeypatch.chdir(ws.sys)
     calls = []
-    monkeypatch.setattr(kinds, "notify", lambda text, title="orch": calls.append(text))
+    monkeypatch.setattr(kinds, "notify_event", lambda name, text, **k: calls.append(text))
     s = load_state()
     loop.notify_human_tasks(s, {})
     labels = ws.issues(DB)[third["id"]]["labels"]
