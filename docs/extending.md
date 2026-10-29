@@ -1345,6 +1345,12 @@ Security: list only tools with the same capabilities and data permissions; alter
 
 Set `[workspace] prompts_dir = "orch-prompts"`, then run `orch prompts --copy worker.md` (or `all`) and edit the copies. A prompt in `prompts_dir` overrides the bundled one of the same name; new names are simply new prompts.
 
+Use `orch prompts show <role> [--repo DB]` to print the prompt parts for a role, or `orch prompts show --ticket ID` to see the prompt the ticket's next run gets. `--ticket` covers roles of kind `work`, `plan` and `replan`; `--repo DB` can also be supplied with `--ticket` to check that repo matches. Each part starts with a numbered header such as `── 1. bundled prompts/worker.md ──`; a `placeholders:` line lists values for that part when present, and each prompt line is prefixed with `│ `. Untrusted text is cleaned before display. The final `run time:` line lists runtime-only placeholders used by the displayed prompt, or `(none)`; these are `$BRANCH`, `$RESULT_PATH`, `$REFERENCE`, `$SNAPSHOT` and `$SYSTEM_DIR`. Add `--json` for the parts as one JSON document. The command is read-only.
+
+A prompt copied into `prompts_dir` does not receive later bundled prompt changes. `orch doctor` warns when a copy differs from its bundled prompt; review the copy and update it if you want the bundled changes.
+
+**Migration: none.**
+
 Prompts are `string.Template` texts. Placeholders:
 
 | Placeholder | Value |
@@ -1573,6 +1579,7 @@ doctor.register(doctor.Check("remote-access", "repo", remote_access, doc="remote
 - **Registration.** A duplicate name, an invalid name, scope or flag raises `ValueError` while the plugin loads; `orch doctor` reports it as a `fail` of the `config` check. The names of the built-in checks are reserved. Built-ins register first, so plugin checks run after them.
 - **Containment.** A plugin check runs only in `orch doctor`, never in preflight (`orch run`) or the loop, so a plugin can still never stop the loop. An exception inside a check, or a return value that is not a list of `Result` with a valid status and string message and hint, becomes a `fail` line and the next check runs. Every message and hint has its non-printable characters replaced and is cut in length.
 - **Read-only and bounded.** A plugin check must be read-only: it writes nothing to Beads, git or orch's state. It must also bound its own run time (pass a timeout to every subprocess or request). orch cannot interrupt a check that hangs, and a `BaseException` such as `SystemExit` is not contained (R-83 in [security/threat-model.md](security/threat-model.md), accepted).
+- The built-in `prompts-dir` host check warns when a file in `prompts_dir` differs from its bundled prompt or cannot be read; it reports `ok` when copies match.
 - **Older versions.** A plugin that calls `doctor.register` fails to import on a version without `beads_orch.doctor`. A plugin that must also run there guards the import:
 
   ```python
