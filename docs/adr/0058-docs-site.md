@@ -329,3 +329,9 @@ For this repo (`tasks.md` "Workflow follow-up"):
 - In the GitHub repository settings, a human sets Pages → Source to "GitHub Actions" and imports the project on ReadTheDocs. orch does neither.
 - After the release that contains the change: check that the workflow deployed the site from `main`, that ReadTheDocs built it, and that the label reference lists every label seen in `bd list --label` output of this repo.
 - File a backlog ticket for a central `orch.toml` key table in `config.py`, so that the configuration reference can cover keys that no template mentions.
+
+## Amendment (2026-10-29, beads-orch-ilyn: Mermaid diagrams)
+
+The `docs` extra gains a fourth package, `sphinxcontrib-mermaid>=1,<3`. MyST treated a `mermaid` fence as a code block in an unknown language, so the site showed `docs/architecture.md` and `docs/security/threat-model.md` diagrams as plain text, and the strict build did not warn about it. `docs/conf.py` loads `sphinxcontrib.mermaid` and sets `myst_fence_as_directive = ["mermaid"]`; the Markdown stays unchanged, so GitHub still renders the fences. The diagrams are drawn in the browser by mermaid.js, so `sphinx-build` stays offline; viewing them loads mermaid.js from a CDN unless configured otherwise. `beads_orch` imports nothing new (`sphinxcontrib` joins the banned imports of the test).
+
+Rejected: rendering to SVG at build time with mermaid-cli, which needs Node, and ADR-0004 and ADR-0035 allow non-Python tools only for test fakes.

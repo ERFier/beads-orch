@@ -36,7 +36,7 @@ pip install -e ".[dev]"
 
 ## Documentation tools
 
-The `docs` extra builds this site: `sphinx>=8.1,<10`, `myst-parser>=4,<6` and `furo>=2024.8.6,<2027`.
+The `docs` extra builds this site: `sphinx>=8.1,<10`, `myst-parser>=4,<6`, `furo>=2024.8.6,<2027` and `sphinxcontrib-mermaid>=1,<3` (draws the Mermaid diagrams, see ADR-0058).
 
 ```console
 pip install -e ".[docs]"

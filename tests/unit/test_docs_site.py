@@ -226,6 +226,25 @@ def test_req303_strict_offline() -> None:
     assert not any("intersphinx" in name for name in conf["extensions"])
 
 
+def test_req303_mermaid_fences_rendered() -> None:
+    conf = load_conf()
+    fence = re.compile(r"^ *(`{3,}|~{3,}) *\{?mermaid\}?\s*$", re.MULTILINE)
+    pages = [
+        rel
+        for path in ROOT.rglob("*.md")
+        if not {".git", ".venv", "_build"} & set(path.relative_to(ROOT).parts)
+        for rel in [path.relative_to(ROOT).as_posix()]
+        if matches(rel, conf["include_patterns"]) and not matches(rel, conf["exclude_patterns"])
+        if fence.search(path.read_text())
+    ]
+    assert "docs/architecture.md" in pages
+    assert "sphinxcontrib.mermaid" in conf["extensions"]
+    assert "mermaid" in conf["myst_fence_as_directive"]
+    docs = tomllib.loads((ROOT / "pyproject.toml").read_text())
+    extra = docs["project"]["optional-dependencies"]["docs"]
+    assert any(e.startswith("sphinxcontrib-mermaid") for e in extra)
+
+
 @pytest.mark.parametrize(
     ("table", "reported"),
     [
@@ -239,7 +258,7 @@ def test_req305_docs_extra(table: dict[str, list[str]], reported: list[str]) -> 
     docs = data["project"]["optional-dependencies"]["docs"]
     assert undeclared_upper_bounds({"docs": docs}) == []
     assert data["project"]["dependencies"] == []
-    banned = {"sphinx", "myst_parser", "furo"}
+    banned = {"sphinx", "sphinxcontrib", "myst_parser", "furo"}
     for path in (ROOT / "src" / "beads_orch").rglob("*.py"):
         for node in ast.walk(ast.parse(path.read_text())):
             names: list[str] = []
