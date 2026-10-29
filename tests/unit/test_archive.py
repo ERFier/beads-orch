@@ -5,28 +5,58 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from beads_orch import archive
 
 
-def test_sent_back_archive_ticket_drops_branch_and_worktree(monkeypatch, tmp_path):
+def setup(monkeypatch, tmp_path, fail):
+    """Patch git; `fail` is the set of git subcommands that fail and leave their target behind."""
     wt = tmp_path / "wt"
     wt.mkdir()
     calls = []
+
+    def fake_git(*a, **k):
+        calls.append(a)
+        if a[0] in fail:
+            return SimpleNamespace(returncode=1, stderr="locked")
+        if a[0] == "worktree" and a[1] == "remove":
+            wt.rmdir()
+        if a[0] == "rev-parse":  # the branch is gone unless its deletion failed
+            return SimpleNamespace(returncode=0 if "branch" in fail else 1, stderr="")
+        return SimpleNamespace(returncode=0, stderr="")
+
     monkeypatch.setattr(archive, "repo_path", lambda db: Path("/repo"))
     monkeypatch.setattr(archive, "wt_path", lambda db, tid: wt)
     monkeypatch.setattr(archive, "log", lambda *a: None)
-    monkeypatch.setattr(
-        archive, "git", lambda *a, **k: calls.append(a) or SimpleNamespace(returncode=0)
-    )
+    monkeypatch.setattr(archive, "git", fake_git)
     s = {"index": {}, "tickets": {}}
     st = archive.tstate(s, "r", "r-1")
     st.update(branch="feature/r-1", sent_back={"tree": "t", "base": "b"})
+    return s, st, wt, calls
 
-    archive._drop_sent_back("r", "r-1", s)
+
+def test_sent_back_archive_ticket_drops_branch_and_worktree(monkeypatch, tmp_path):
+    s, st, wt, calls = setup(monkeypatch, tmp_path, set())
+    assert archive._drop_sent_back("r", "r-1", s)
     assert ("worktree", "remove", "--force", str(wt)) in calls
     assert ("branch", "-D", "feature/r-1") in calls
     assert "sent_back" not in st
 
     calls.clear()
-    archive._drop_sent_back("r", "r-1", s)  # nothing sent back: leaves everything alone
+    assert archive._drop_sent_back("r", "r-1", s)  # nothing sent back: leaves everything alone
     assert calls == []
+
+
+@pytest.mark.parametrize("failing", ["worktree", "branch"])
+def test_failed_cleanup_keeps_the_marker_and_stops_the_pass(monkeypatch, tmp_path, failing):
+    s, st, wt, calls = setup(monkeypatch, tmp_path, {failing})
+    assert not archive._drop_sent_back("r", "r-1", s)
+    assert "sent_back" in st
+
+    reached = []
+    monkeypatch.setattr(archive, "spec_ref", lambda i, db: SimpleNamespace(repo="r", path="p/x"))
+    monkeypatch.setattr(archive.openspec, "change_name", lambda p: "x")
+    monkeypatch.setattr(archive, "ticket_worktree", lambda *a: reached.append(1))
+    archive.process_archive("r", {"id": "r-1"}, None, None, s)
+    assert reached == [] and "sent_back" in st

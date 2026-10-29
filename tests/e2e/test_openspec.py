@@ -324,3 +324,36 @@ def test_failing_label_add_is_logged_and_the_plan_still_closes(workspace, monkey
     assert f"{tid}: could not add label change:add-json-export" in out, out
     assert ws.issues("csaf-toolkit")[tid]["status"] == "closed"
     assert "Traceback" not in out
+
+
+def test_sent_back_archive_ticket_retries_from_the_fixed_base(workspace, tmp_path):
+    ws = workspace()
+    add_change(ws)
+    marker = tmp_path / "failed-once"
+    gate = (
+        "ls openspec/changes/archive/*-add-json-export >/dev/null 2>&1 "
+        f"&& ! test -f {marker} && {{ touch {marker}; exit 1; }}; true"
+    )
+    config = ws.root / "sys" / "orch.toml"
+    config.write_text(
+        config.read_text(encoding="utf-8").replace(
+            'test_command = "true"', f"test_command = '{gate}'"
+        ),
+        encoding="utf-8",
+    )
+    ws.orch("plan", "--repo", "csaf-toolkit", "--change", "add-json-export")
+    for _ in range(8):
+        ws.orch("run", "--once")
+        if marker.exists():
+            break
+        ws.approve_all(merge=True)
+    assert marker.exists()
+    (ws.root / "csaf-toolkit" / "FIX.md").write_text("fix on the base\n")
+    git(ws, "csaf-toolkit", "add", "FIX.md")
+    git(ws, "csaf-toolkit", "commit", "-qm", "Fix on the base")
+
+    ws.cycle(8)
+    archive = archives(ws)[0]
+    assert archive["status"] == "closed" and "needs-human" not in archive["labels"]
+    tree = git(ws, "csaf-toolkit", "ls-tree", "-r", "--name-only", "develop")
+    assert "-add-json-export/proposal.md" in tree and "FIX.md" in tree
