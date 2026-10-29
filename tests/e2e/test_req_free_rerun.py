@@ -417,11 +417,11 @@ def test_req73_a_timeout_with_a_changed_worktree_is_unfinished_and_rerun_once(wo
         "    __import__('time').sleep(60)\n"
         "EXIT = 0\n"
     )
-    ws, hook, dump = _setup(workspace, tmp_path, "generic", body=body, timeout=6)
+    ws, hook, dump = _setup(workspace, tmp_path, "generic", body=body, timeout=3)
     tid = _ticket(ws, hook)
     out = ws.orch("run", "--max", "1")
     assert len(_runs(dump, tid)) == 2
-    assert f"{tid}: unfinished — timeout after 6 s, worktree changed" in out
+    assert f"{tid}: unfinished — timeout after 3 s, worktree changed" in out
     st = _state(ws, tid)
     assert st["attempts"] == 1
     assert any("no result file" in h for h in st["history"]), st["history"]
@@ -429,19 +429,19 @@ def test_req73_a_timeout_with_a_changed_worktree_is_unfinished_and_rerun_once(wo
 
 def test_req73_b_timeout_without_changes_is_agent_and_not_rerun(workspace, tmp_path):
     ws, hook, dump = _setup(
-        workspace, tmp_path, "generic", body="__import__('time').sleep(30)\n", timeout=6
+        workspace, tmp_path, "generic", body="__import__('time').sleep(30)\n", timeout=3
     )
     tid = _ticket(ws, hook)
     out = ws.orch("run", "--max", "1")
     assert len(_runs(dump, tid)) == 1
-    assert f"{tid}: agent — timeout after 6 s" in out
+    assert f"{tid}: agent — timeout after 3 s" in out
     assert _state(ws, tid)["attempts"] == 1
 
 
 def test_req73_c_plan_run_in_a_foreign_git_repo_is_agent_and_not_rerun(workspace, tmp_path):
     log, plugin = _spy(tmp_path)
     ws, hook, dump = _setup(
-        workspace, tmp_path, "generic", plugin=plugin, body=TOUCH_AND_SLEEP, timeout=6
+        workspace, tmp_path, "generic", plugin=plugin, body=TOUCH_AND_SLEEP, timeout=3
     )
     tid = _ticket(ws, hook, role="plan")
     out = ws.orch("run", "--max", "1")
@@ -454,7 +454,7 @@ def test_req73_c_plan_run_in_a_foreign_git_repo_is_agent_and_not_rerun(workspace
         ["git", "rev-parse", "--show-toplevel"], cwd=cwd, capture_output=True, text=True
     ).stdout.strip()
     assert os.path.realpath(top) != os.path.realpath(cwd)
-    assert f"{tid}: agent — timeout after 6 s" in out
+    assert f"{tid}: agent — timeout after 3 s" in out
     assert "worktree changed" not in out
     assert "plan failed" in out  # a failed plan run goes to a human, with no rerun
     assert "needs-human" in ws.issues("csaf-toolkit")[tid]["labels"]
@@ -465,12 +465,12 @@ def test_req73_c_plan_run_in_a_foreign_git_repo_is_agent_and_not_rerun(workspace
 def test_req73_d_an_oserror_from_git_means_not_changed(workspace, tmp_path):
     log, plugin = _spy(tmp_path, behaviour='raise OSError("no git")')
     ws, hook, dump = _setup(
-        workspace, tmp_path, "generic", plugin=plugin, body=TOUCH_AND_SLEEP, timeout=6
+        workspace, tmp_path, "generic", plugin=plugin, body=TOUCH_AND_SLEEP, timeout=3
     )
     tid = _ticket(ws, hook)
     out = ws.orch("run", "--max", "1")
     assert len(_runs(dump, tid)) == 1
-    assert f"{tid}: agent — timeout after 6 s" in out
+    assert f"{tid}: agent — timeout after 3 s" in out
     assert "worktree changed" not in out
     assert _state(ws, tid)["attempts"] == 1
     assert log.exists()  # the check was attempted
@@ -481,7 +481,7 @@ def test_req73_e_both_git_calls_are_argument_lists_with_the_run_cwd_and_a_timeou
 ):
     log, plugin = _spy(tmp_path)
     ws, hook, dump = _setup(
-        workspace, tmp_path, "generic", plugin=plugin, body=TOUCH_AND_SLEEP, timeout=6
+        workspace, tmp_path, "generic", plugin=plugin, body=TOUCH_AND_SLEEP, timeout=3
     )
     tid = _ticket(ws, hook)
     ws.orch("run", "--max", "1")
