@@ -74,6 +74,22 @@ def test_same_entry_concurrent_change_later_wins_and_logged(st, capsys):
     assert "concurrent" in capsys.readouterr().out.lower()
 
 
+def test_concurrent_spec_record_change_keeps_cleared_open_plan(st):
+    """The plan path pops open_plan; a stale copy changing another field must not restore it."""
+    key = "db:openspec/changes/x"
+    s0 = load_state()
+    s0.setdefault("specs", {})[key] = {"tickets": ["a"], "open_plan": "p3"}
+    save_state(s0)
+    plan_path = load_state()
+    merge_path = load_state()
+    plan_path["specs"][key].pop("open_plan")
+    merge_path["specs"][key]["tickets"] = ["a", "b"]
+    save_state(plan_path)
+    save_state(merge_path)
+    result = json.loads((st / "state.json").read_text(encoding="utf-8"))
+    assert result["specs"][key] == {"tickets": ["a", "b"]}
+
+
 # ------------------------------------------------------------------ lock tests
 
 
