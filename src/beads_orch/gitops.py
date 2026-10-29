@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import bisect
+import fnmatch
 import hashlib
 import json
 import os
@@ -46,6 +47,7 @@ from .beads import (
     set_status,
 )
 from .config import (
+    GATE_STAGES,
     C,
     _bad_chars,
     all_dbs,
@@ -541,6 +543,65 @@ def _selected_cmd(i, db, merge=False, *, scope: str = "full") -> str:
     if not merge and isinstance(attempt, str) and attempt:
         return attempt
     return C.repos[db].get("test_command", "")
+
+
+def glob_match(pattern: str, path: str) -> bool:
+    """Match segment globs iteratively in O(pattern segments * path segments)."""
+    patterns = pattern.split("/")
+    segments = path.split("/")
+    reachable = {0}
+    for part in patterns:
+        if not reachable:
+            return False
+        if part == "**":
+            # Zero or more segments from any reachable index covers this entire suffix.
+            reachable = set(range(min(reachable), len(segments) + 1))
+        else:
+            reachable = {
+                index + 1
+                for index in reachable
+                if index < len(segments) and fnmatch.fnmatchcase(segments[index], part)
+            }
+    return len(segments) in reachable
+
+
+class RuleChoice(NamedTuple):
+    names: tuple[str, ...]
+    command: str
+    reason: str
+
+
+def compose(commands: Sequence[str]) -> str:
+    """Keep one command verbatim, or guard each of several commands in order."""
+    if len(commands) == 1:
+        return commands[0]
+    return " && ".join("{ " + command + "\n}" for command in commands)
+
+
+def choose_rules(rules: Sequence[Mapping], stage: str, paths: tuple[str, ...] | None) -> RuleChoice:
+    """Choose validated rules only when they cover every changed path."""
+    eligible = [rule for rule in rules if stage in rule.get("stages", GATE_STAGES)]
+    if not eligible:
+        return RuleChoice((), "", "")
+    if paths is None:
+        return RuleChoice((), "", "changed paths unknown")
+    if not paths:
+        return RuleChoice((), "", "no changed paths")
+
+    matched = [False] * len(eligible)
+    for path in paths:
+        covered = False
+        for index, rule in enumerate(eligible):
+            if any(glob_match(pattern, path) for pattern in rule["paths"]):
+                matched[index] = True
+                covered = True
+        if not covered:
+            return RuleChoice((), "", f"{flow.one_line(path, 200)} matches no rule")
+
+    chosen = [rule for rule, used in zip(eligible, matched, strict=True) if used]
+    names = tuple(rule["name"] for rule in chosen)
+    commands = list(dict.fromkeys(rule["command"] for rule in chosen))
+    return RuleChoice(names, compose(commands), "")
 
 
 def gate_script(setup: str, command: str, check: str = "") -> str:
