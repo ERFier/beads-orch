@@ -8,7 +8,7 @@ import urllib.request
 
 from . import secrets
 from .config import C
-from .hooks import HOOKS, emit
+from .hooks import HOOKS, Feature, emit, has_key, register_feature
 from .util import log
 
 _SCHEME_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]{0,15}")
@@ -73,3 +73,15 @@ def notify(text: str, title: str = "orch") -> None:
         if isinstance(e, urllib.error.HTTPError):
             message += f" (HTTP {e.code})"
         log(message)
+
+
+register_feature(
+    Feature(
+        "notifications",
+        "0.1.0",
+        ("notify.ntfy_url",),
+        docs="README.md, [notify]",
+        summary="orch sends ntfy notifications when a ticket needs you",
+        configured=lambda cfg: has_key(cfg.raw, "notify.ntfy_url") or bool(HOOKS.get("notify")),
+    )
+)

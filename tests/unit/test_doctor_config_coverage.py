@@ -117,3 +117,121 @@ def test_registered_after_role_catalog():
     names = [check.name for check in doctor._BUILTINS]
     assert names.index("config-coverage") == names.index("role-catalog") + 1
     assert next(check for check in doctor._BUILTINS if check.name == "config-coverage").doc
+
+
+BASE = '[workspace]\nsystem_repo = "sys"\n[repos.sys]\npath = "sys"\nlevel = "system"\n'
+
+
+TOOL = '[tools.t]\ncmd = ["claude"]\nagent = "generic"\n'
+PROPOSE = '[roles.propose]\nkind = "work"\nlevel = "repo"\ntool = "t"\n'
+RANK = '[roles.rank]\nkind = "rank"\ntool = "t"\n'
+
+
+def load_context(tmp_path, body="", roles="[roles]\n", extra=""):
+    path = tmp_path / "orch.toml"
+    path.write_text(BASE + extra + TOOL + roles + body, encoding="utf-8")
+    return Context(cfg=Config().load(path), config_error=None, repos=(), tools=())
+
+
+def coverage(ctx):
+    return run(ctx, only=["config-coverage"])
+
+
+def names(lines, name):
+    return [line for line in lines if name in line.message]
+
+
+def test_req341_registered():
+    import beads_orch.doctor  # noqa: F401
+
+    got = [f.name for f in hooks.features()]
+    for name in (
+        "candidate-ranking",
+        "change-pipeline",
+        "follow-up",
+        "gate-scope",
+        "notifications",
+    ):
+        assert name in got
+
+
+def test_req341_since_in_changelog():
+    import pathlib
+
+    text = (pathlib.Path(__file__).parents[2] / "CHANGELOG.md").read_text(encoding="utf-8")
+    builtin = {
+        "candidate-ranking",
+        "change-pipeline",
+        "follow-up",
+        "gate-scope",
+        "notifications",
+    }
+    for f in hooks.features():
+        if f.name in builtin:
+            assert f"## [{f.since}]" in text
+
+
+def test_req339_missing_rank_role(tmp_path):
+    got = coverage(load_context(tmp_path))
+    [line] = names(got, "candidate-ranking")
+    assert line.status == "warn" and "0.16.0" in line.message and "roles.rank" in line.hint
+    assert all(line.status != "fail" for line in got)
+    [line] = names(got, "change-pipeline")
+    assert line.status == "warn" and "0.17.0" in line.message
+    assert "repos.*.pipeline" in line.hint
+
+
+def test_req339_gate_scope_not_applicable(tmp_path):
+    ctx = load_context(tmp_path)
+    assert not names(coverage(ctx), "gate-scope")
+    extra = '[repos.a]\npath = "a"\nintegration_branches = true\n[repos.b]\npath = "b"\n'
+    ctx = load_context(tmp_path, extra=extra)
+    [line] = names(coverage(ctx), "gate-scope")
+    assert line.status == "warn"
+    empty = '[repos.a]\npath = "a"\nintegration_branches = true\nintegration_test_command = ""\n'
+    assert not names(coverage(load_context(tmp_path, extra=empty)), "gate-scope")
+
+
+def test_req340_propose_without_ranking(tmp_path):
+    extra = '[repos.app]\npath = "app"\n[repos.app.pipeline]\nsteps = ["propose"]\n'
+    got = coverage(load_context(tmp_path, roles=PROPOSE, extra=extra))
+    [line] = names(got, "change-pipeline")
+    assert line.status == "warn" and "app" in line.message and "rank role" in line.message
+
+
+def test_req341_release_without_follow_up(tmp_path):
+    extra = '[repos.app]\npath = "app"\n[repos.app.pipeline]\nsteps = ["release"]\nrelease_branch = "release"\n'
+    [line] = names(coverage(load_context(tmp_path, extra=extra)), "follow-up")
+    assert "0.39.0" in line.message and "repos.*.pipeline.steps" in line.hint
+    extra = '[repos.app]\npath = "app"\n[repos.app.pipeline]\nsteps = ["release", "follow-up"]\nrelease_branch = "release"\n'
+    assert not names(coverage(load_context(tmp_path, extra=extra)), "follow-up")
+
+
+def test_req341_notify_hook_counts(tmp_path):
+    ctx = load_context(tmp_path)
+    assert names(coverage(ctx), "notifications")
+    saved = dict(hooks.HOOKS)
+    try:
+        hooks.HOOKS["notify"] = [lambda *a, **k: None]
+        assert not names(coverage(ctx), "notifications")
+    finally:
+        hooks.HOOKS.clear()
+        hooks.HOOKS.update(saved)
+
+
+def test_req341_rank_role_other_kind(tmp_path):
+    ctx = load_context(tmp_path, roles='[roles.rank]\nkind = "work"\ntool = "t"\n')
+    [line] = names(coverage(ctx), "candidate-ranking")
+    assert "role rank has kind work" in line.message and 'kind "rank"' in line.message
+
+
+def test_repo_shaped_config_is_ok(tmp_path):
+    extra = (
+        '[notify]\nntfy_url = "https://ntfy.example/x"\n'
+        '[repos.app]\npath = "app"\nintegration_branches = true\n'
+        'integration_test_command = "true"\n'
+        '[repos.app.pipeline]\nsteps = ["propose", "release", "follow-up"]\n'
+        'release_branch = "release"\n'
+    )
+    got = coverage(load_context(tmp_path, roles=PROPOSE + RANK, extra=extra))
+    assert [line.status for line in got] == ["ok"]

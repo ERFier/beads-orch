@@ -12,7 +12,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import PurePosixPath
 from typing import TypeGuard
 
-from . import journal, specs
+from . import hooks, journal, specs
 from .approval import clean
 from .beads import (
     HOLD_LABELS,
@@ -26,7 +26,7 @@ from .beads import (
     labels,
     notes_append,
 )
-from .config import C, all_dbs
+from .config import C, Config, all_dbs
 from .flow import one_line, valid_mark
 from .state import save_state
 from .util import log
@@ -1417,3 +1417,34 @@ def apply(s: dict, keys: list[str], *, stale: bool, path: str) -> list[tuple[str
         except _ERRORS as x:
             log(f"candidates: stale batch labels failed: {type(x).__name__}")
     return out
+
+
+def _rank_role(cfg: Config) -> dict | None:
+    name = cfg.candidates.get("role") if isinstance(cfg.candidates, dict) else None
+    role = cfg.roles.get(name) if isinstance(cfg.roles, dict) and isinstance(name, str) else None
+    return role if isinstance(role, dict) else None
+
+
+def _ranking_configured(cfg: Config) -> bool:
+    return _rank_role(cfg) is not None
+
+
+def _ranking_check(cfg: Config) -> list[str]:
+    role = _rank_role(cfg)
+    if role is None or role.get("kind") == "rank":
+        return []
+    name = cfg.candidates.get("role")
+    return [f'role {name} has kind {role.get("kind")}; orch candidates needs kind "rank"']
+
+
+hooks.register_feature(
+    hooks.Feature(
+        "candidate-ranking",
+        "0.16.0",
+        ("roles.rank", "candidates.role"),
+        docs="docs/extending.md, Candidate ranking ([candidates], [roles.rank])",
+        summary="orch candidates ranks spec candidates with a role of kind rank",
+        configured=_ranking_configured,
+        check=_ranking_check,
+    )
+)

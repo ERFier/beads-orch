@@ -2211,3 +2211,59 @@ def _restart_self(ctx: StepContext) -> Outcome:
 
 
 hooks.step_kind("restart-self", builtin=True)(_restart_self)
+
+
+def _pipeline_steps(cfg: Config) -> dict[str, list[str]]:
+    out: dict[str, list[str]] = {}
+    pipelines = cfg.pipelines if isinstance(cfg.pipelines, dict) else {}
+    for db, pipeline in pipelines.items():
+        steps = pipeline.get("steps") if isinstance(pipeline, dict) else None
+        if isinstance(steps, list):
+            out[str(db)] = [s for s in steps if isinstance(s, str)]
+    return out
+
+
+def _pipeline_check(cfg: Config) -> list[str]:
+    name = cfg.candidates.get("role") if isinstance(cfg.candidates, dict) else None
+    role = cfg.roles.get(name) if isinstance(cfg.roles, dict) and isinstance(name, str) else None
+    if isinstance(role, dict) and role.get("kind") == "rank":
+        return []
+    return [
+        f"[repos.{db}.pipeline] has a propose step, "
+        "but no rank role ranks the candidates it proposes from"
+        for db, steps in _pipeline_steps(cfg).items()
+        if "propose" in steps
+    ]
+
+
+def _release_applies(cfg: Config) -> bool:
+    return any("release" in steps for steps in _pipeline_steps(cfg).values())
+
+
+def _release_configured(cfg: Config) -> bool:
+    return all(
+        "follow-up" in steps for steps in _pipeline_steps(cfg).values() if "release" in steps
+    )
+
+
+hooks.register_feature(
+    hooks.Feature(
+        "change-pipeline",
+        "0.17.0",
+        ("repos.*.pipeline",),
+        docs="docs/extending.md, Change pipeline ([repos.<db>.pipeline])",
+        summary="a repo runs its changes through a configured pipeline of steps",
+        check=_pipeline_check,
+    )
+)
+hooks.register_feature(
+    hooks.Feature(
+        "follow-up",
+        "0.39.0",
+        ("repos.*.pipeline.steps",),
+        docs="docs/extending.md, Built-in step kinds",
+        summary="a pipeline that releases also lists the follow-up step after release",
+        applies=_release_applies,
+        configured=_release_configured,
+    )
+)
