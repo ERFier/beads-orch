@@ -1,0 +1,4 @@
+# bash-completion loader for orch (ADR-0068).
+# bash-completion sources this file on the first Tab after `orch`;
+# it loads the completion that the orch on the PATH renders.
+eval -- "$(command orch completion bash 2>/dev/null)"
