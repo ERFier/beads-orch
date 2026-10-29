@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
+import socket
 import stat
 import sys
 import tomllib
@@ -19,6 +21,11 @@ from .util import log
 
 KINDS = ("tickets", "merges", "pipeline")
 NAME_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,39}")
+HOST_NAME_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")
+MACHINE_ID_FILES = (Path("/etc/machine-id"), Path("/var/lib/dbus/machine-id"))
+CPUINFO_PATH = Path("/proc/cpuinfo")
+MEMINFO_PATH = Path("/proc/meminfo")
+_CPUINFO_LIMIT = 256 * 1024
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 
 
@@ -60,6 +67,15 @@ class Settings:
     default_profile: str | None
     windows: tuple[Window, ...]
     profiles: Mapping[str, Profile]
+    host_name: str | None = None
+
+
+@dataclass(frozen=True)
+class HostInfo:
+    host: str | None
+    source: str
+    cpu_model: str | None
+    mem_mb: int | None
 
 
 @dataclass(frozen=True)
@@ -195,10 +211,11 @@ def describe(
     def clean(text: str) -> str:
         return flow.one_line("".join(ch if ch.isprintable() else "?" for ch in text), len(text))
 
+    host = _host_line(settings.host_name if settings is not None else None)
     if error is not None:
-        return [f"Schedule: invalid ({clean(error)})"]
+        return [f"Schedule: invalid ({clean(error)})", host]
     if settings is None:
-        return [f"Schedule: none ({clean(str(path))} not found)"]
+        return [f"Schedule: none ({clean(str(path))} not found)", host]
     next_text = "none within 8 days"
     if act.until is not None:
         _, next_profile = _selection(settings, act.until)
@@ -208,7 +225,16 @@ def describe(
         f"Schedule ({clean(str(path))}, {clean(settings.tz_name)}):",
         f"  now: {_label(act.window, act.profile, details=True)}",
         f"  next: {next_text}",
+        host,
     ]
+
+
+def _host_line(name: str | None) -> str:
+    host, source = _host_id(name)
+    if host is None:
+        return "host unknown"
+    text = {"named": "named", "machine-id": "from machine id"}.get(source, "from hostname")
+    return f"host {host} ({text})"
 
 
 def now() -> datetime:
@@ -300,10 +326,28 @@ def load(path: Path) -> Settings | None:
             data = tomllib.load(stream)
     except FileNotFoundError:
         return None
-    except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError, RecursionError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:
         raise ScheduleError(path, "file", str(exc)) from exc
     if not data:
         raise ScheduleError(path, "file", "the settings file is empty")
+
+    host_name = None
+    if "host" in data:
+        host = _table(data["host"], path, "host")
+        _known(host, ("name",), path, "host")
+        if "name" in host:
+            value = host["name"]
+            if (
+                not isinstance(value, str)
+                or HOST_NAME_RE.fullmatch(value) is None
+                or value == "unknown"
+            ):
+                raise ScheduleError(
+                    path,
+                    "host.name",
+                    "expected 1–64 letters, digits, '.', '_' or '-', not 'unknown'",
+                )
+            host_name = value
 
     schedule = _table(data.get("schedule", {}), path, "schedule")
     _known(schedule, ("timezone", "default_profile", "windows"), path, "schedule")
@@ -392,7 +436,7 @@ def load(path: Path) -> Settings | None:
                 frozenset(skip_dates),
             )
         )
-    return Settings(path, tz, tz_name, default_profile, tuple(windows), profiles)
+    return Settings(path, tz, tz_name, default_profile, tuple(windows), profiles, host_name)
 
 
 _SETTINGS: Settings | None = None
@@ -462,9 +506,113 @@ def current() -> Active:
     return _CURRENT
 
 
+def _hash(value: str) -> str:
+    return hashlib.sha256(b"beads-orch host\0" + value.encode()).hexdigest()[:12]
+
+
+def _configured_name() -> str | None:
+    """The `[host] name` of the settings this process loaded, else of one fresh load."""
+    try:
+        settings = _SETTINGS if _PATH is not None else load(settings_path())
+    except (ScheduleError, OSError, ValueError, KeyError, RuntimeError):
+        return None
+    return settings.host_name if settings is not None else None
+
+
+def _fallback_id() -> tuple[str | None, str]:
+    for item in MACHINE_ID_FILES:
+        try:
+            if not stat.S_ISREG(item.stat().st_mode):
+                continue
+            with item.open("rb") as stream:
+                line = stream.readline(65).decode("ascii", "replace").rstrip("\n")
+        except OSError:
+            continue
+        if re.fullmatch(r"[0-9a-fA-F]{32}", line):
+            return _hash(line), "machine-id"
+    try:
+        hostname = socket.gethostname()
+        if hostname:
+            return _hash(hostname), "hostname"
+    except (OSError, UnicodeError):
+        pass
+    return None, "none"
+
+
+def _host_id(name: str | None) -> tuple[str | None, str]:
+    global _FALLBACK
+    if name:
+        return name, "named"
+    if _FALLBACK is None:
+        _FALLBACK = _fallback_id()
+    return _FALLBACK
+
+
+def _cpu_model() -> str | None:
+    if not sys.platform.startswith("linux"):
+        return None
+    try:
+        total = 0
+        with CPUINFO_PATH.open("rb") as stream:
+            while total < _CPUINFO_LIMIT:
+                raw = stream.readline(_CPUINFO_LIMIT - total)
+                if not raw:
+                    break
+                total += len(raw)
+                key, sep, value = raw.decode("utf-8", "replace").partition(":")
+                if sep and key.strip() == "model name":
+                    text = "".join(ch for ch in value.strip() if ch.isprintable())
+                    return text[:100] or None
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _mem_mb() -> int | None:
+    if not sys.platform.startswith("linux"):
+        return None
+    try:
+        with MEMINFO_PATH.open("rb") as stream:
+            for raw in stream:
+                if raw.startswith(b"MemTotal:"):
+                    fields = raw.decode("ascii", "replace").split()
+                    return round(int(fields[1]) / 1024)
+    except (OSError, ValueError, IndexError, OverflowError):
+        pass
+    return None
+
+
+_HARDWARE: tuple[str | None, int | None] | None = None
+_FALLBACK: tuple[str | None, str] | None = None
+
+
+def host_info() -> HostInfo:
+    """Host id and hardware readings; never raises. Readings are cached, the name is not."""
+    global _HARDWARE
+    host, source = _host_id(_configured_name())
+    if _HARDWARE is None:
+        _HARDWARE = (_cpu_model(), _mem_mb())
+    return HostInfo(host, source, *_HARDWARE)
+
+
+def usable_cpus() -> int | None:
+    """CPUs this process may use, or None."""
+    try:
+        if (count := getattr(os, "process_cpu_count", None)) is not None:
+            value = count()
+        elif hasattr(os, "sched_getaffinity"):
+            value = len(os.sched_getaffinity(0))
+        else:
+            value = os.cpu_count()
+    except OSError:
+        return None
+    return value if isinstance(value, int) and value >= 1 else None
+
+
 def reset() -> None:
     """Back to the empty state (tests)."""
-    global _SETTINGS, _PATH, _VERSION, _CURRENT, _LAST_NAMES, _LAST_HOLD
+    global _SETTINGS, _PATH, _VERSION, _CURRENT, _LAST_NAMES, _LAST_HOLD, _HARDWARE, _FALLBACK
+    _HARDWARE = _FALLBACK = None
     _SETTINGS = _PATH = _VERSION = None
     _CURRENT = Active()
     _LAST_NAMES = _NO_PASS

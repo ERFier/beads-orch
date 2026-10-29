@@ -19,7 +19,7 @@ from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 from . import approval, flow, journal, pool, progress
 from .beads import (
@@ -767,7 +767,7 @@ def _remove_gate_files(f: GateFiles) -> None:
 _gate_readings = threading.local()  # (peak_rss_mb, cpu_s) of this thread's last _gate_once
 
 
-_gate_profile = threading.local()  # (gate_workers, nice) of this thread's last _gate_once
+_gate_profile = threading.local()  # (gate_workers, nice, cpus) of this thread's last _gate_once
 
 
 _gate_started = threading.local()  # (start, monotonic) after admission of this thread's last gate
@@ -787,9 +787,10 @@ def _take_readings() -> tuple[float | None, float | None]:
     return got
 
 
-def _take_profile() -> tuple[int | None, int]:
-    """The (gate_workers, nice) of the last `_gate_once` of this thread, cleared by the read."""
-    got = getattr(_gate_profile, "value", None) or (None, 0)
+def _take_profile() -> tuple[int | None, int, int | None]:
+    """The (gate_workers, nice, cpus) of the last `_gate_once` of this thread, cleared by the
+    read."""
+    got = getattr(_gate_profile, "value", None) or (None, 0, None)
     _gate_profile.value = None
     return got
 
@@ -809,7 +810,11 @@ def pool_need(work: str, db: str, tool: str, *, gate: bool) -> pool.Need:
         from . import schedule  # lazy: agentcli must not import it (REQ-255)
 
         act = schedule.current()
-        profile = (act.gate_workers, act.nice or 0)
+        profile = (
+            _safe(lambda: schedule.host_info().host),
+            act.gate_workers or _safe(schedule.usable_cpus),
+            act.nice or 0,
+        )
     mem, cores = _estimates.estimate(work, db, tool, profile)
     return pool.Need(work=work, repo=db, tool=tool, gate=gate, mem_mb=mem, cores=cores)
 
@@ -850,7 +855,7 @@ def _gate_once(
     try:
         extra = dict(env or {}) | temp_env(run_dir)
         act = schedule.current() if profile else schedule.Active()
-        _gate_profile.value = (act.gate_workers, act.nice or 0)
+        _gate_profile.value = (act.gate_workers, act.nice or 0, _safe(schedule.usable_cpus))
         if act.gate_workers is not None:
             extra["ORCH_GATE_WORKERS"] = str(act.gate_workers)
         if setup or check:
@@ -1080,6 +1085,7 @@ class GateRun(NamedTuple):
     cpu_s: float | None = None
     gate_workers: int | None = None  # the profile of this run (ADR-0049), as asked for
     nice: int = 0
+    cpus: int | None = None  # the CPUs orch could use when the gate started (ADR-0064)
 
 
 def _execute_gate(
@@ -1127,7 +1133,7 @@ def _execute_gate(
         t0, m0 = _take_started((t0, m0))  # the wait for admission is not run time
         end, seconds = journal.now(), time.monotonic() - m0
         peak_rss_mb, cpu_s = _take_readings()
-        gate_workers, nice = _take_profile()
+        gate_workers, nice, cpus = _take_profile()
         kind = None
         if rc is None:
             outcome = "timeout"
@@ -1151,6 +1157,7 @@ def _execute_gate(
                         cpu_s,
                         gate_workers,
                         nice,
+                        cpus,
                     )
                 )
             except Exception as e:  # noqa: BLE001 - a report must not change the gate result
@@ -1301,10 +1308,30 @@ def _record_flaky(db, i, cmd, tail1, ids, st=None):
         log(f"{tid}: could not record flaky gate: {e}")
 
 
-def _journal_gate(**fields) -> None:
-    """journal.append_gate that can never raise into the gate (ADR-0022 Decision 1)."""
+def _safe(fn: Callable[[], Any]) -> Any:
+    """`fn()`, or None when it raises: a host reading never fails a gate (ADR-0064)."""
     try:
-        journal.append_gate(**fields)
+        return fn()
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _journal_gate(*, cpus: int | None = None, **fields) -> None:
+    """journal.append_gate that can never raise into the gate (ADR-0022 Decision 1).
+
+    Adds `host`, `cpu_model` and `mem_mb` of `schedule.host_info()` (ADR-0064).
+    """
+    try:
+        from . import schedule  # lazy: agentcli must not import it (REQ-255)
+
+        info = _safe(schedule.host_info)
+        journal.append_gate(
+            cpus=cpus,
+            host=getattr(info, "host", None),
+            cpu_model=getattr(info, "cpu_model", None),
+            mem_mb=getattr(info, "mem_mb", None),
+            **fields,
+        )
     except Exception as e:  # noqa: BLE001
         log(f"journal: gate line failed: {type(e).__name__}")
 
@@ -1398,6 +1425,7 @@ def run_gate(
             cpu_s=run.cpu_s,
             gate_workers=run.gate_workers,
             nice=run.nice,
+            cpus=run.cpus,
             rules=rule_names if not run.rerun else None,
         )
 
@@ -1470,6 +1498,7 @@ def run_gate(
             resources=False,
             gate_workers=reused.gate_workers,
             nice=reused.nice or 0,
+            cpus=_safe(schedule.usable_cpus),
             rules=rule_names,
         )
         last(True)
@@ -2756,7 +2785,7 @@ def release_gate(db: str, path: Path, ticket: str = "release") -> tuple[bool, st
     t0, m0 = _take_started((t0, m0))  # the wait for admission is not run time
     seconds = time.monotonic() - m0
     peak_rss_mb, cpu_s = _take_readings()
-    gate_workers, nice = _take_profile()
+    gate_workers, nice, cpus = _take_profile()
     if rc is None:
         outcome, why = "timeout", f"release gate timed out after {timeout} s"
     elif rc == 0:
@@ -2782,6 +2811,7 @@ def release_gate(db: str, path: Path, ticket: str = "release") -> tuple[bool, st
         cpu_s=cpu_s,
         gate_workers=gate_workers,
         nice=nice,
+        cpus=cpus,
     )
     return not why, why, out[-2500:]
 

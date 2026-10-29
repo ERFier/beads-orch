@@ -11,6 +11,14 @@ python scripts/orch_stats.py --repo . --out /tmp/orch-stats # CSV: runs, tickets
 
 For times and cost straight from the run journal, use `orch metrics [--since DATE] [--csv DIR]`. The script prefers journal lines (`<data_dir>/runs.jsonl`): it matches transcripts by start time and reconstructs only runs that have no journal `usage`, so older runs still appear.
 
+Journal agent and gate lines include `host`. Gate lines also record `cpus`, `cpu_model` and `mem_mb`; these readings are repeated on reused gate lines. orch writes the configured `[host] name` when present. Otherwise it hashes the machine id, or the hostname if there is no machine id, with an orch-specific SHA-256 prefix and keeps 12 hex digits. The raw machine id and hostname are never written. Use `[host] name` for a stable id when the hostname changes, as it does when this dev container is rebuilt.
+
+Gate comparisons match the host as well as niceness and effective workers: `gate_workers` when configured, otherwise `cpus`. This keeps gates from different machines out of the same median. Profile text includes `, host <h>` when the host is known; older journal lines without `host` remain together as an unknown-host group and stay apart from named or hashed hosts.
+
+Use `orch metrics --host <h|unknown>` to filter journal lines and the metrics tables to one host, or to lines without a valid host. The host table reports each host's newest gate hardware readings, first and last run, agent run count and gate count. `--csv` writes `metrics-hosts.csv` with columns `host, cpu_model, mem_mb, cpus, first, last, runs, gates`. The scope table and `metrics-scope.csv` include `host`; its columns are `scope, host, gate_workers, nice, gates, reused, gate_s, median_s`.
+
+Migration: none.
+
 The runs of 2026-10-06 to 2026-10-10 ran on a Windows host; their transcripts are only there. They were collected there with `--out` and are kept in [run-statistics/runs-windows-2026-10-06..10.csv](https://github.com/tommylehmann/beads-orch/blob/develop/docs/run-statistics/runs-windows-2026-10-06..10.csv). Pass that file on every update so those runs keep their tokens and test time:
 
 ```bash
