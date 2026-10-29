@@ -179,7 +179,7 @@ def test_req284_log_line_names_profile_without_like_gate(budget):
     )
     res = e.rec["test_budget"]
     assert res["like_gates"] == 0 and res["wall_ref_ticket"] is None
-    assert res["profile"] == {"gate_workers": 4, "nice": 10}
+    assert res["profile"] == {"host": None, "gate_workers": 4, "nice": 10}
 
 
 def test_unset_budget_and_no_reference_store_result(budget):

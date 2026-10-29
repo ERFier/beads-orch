@@ -35,7 +35,8 @@ _COUNT_KEYS = USAGE_KEYS[:4]
 _MAX_TOKEN_COUNT = 10**15
 _STATUS_RE = re.compile(r"[a-z_]{1,32}")
 
-Profile = tuple[int | None, int]
+Profile = tuple[str | None, int | None, int]
+_HOST_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")
 
 
 def path() -> Path:
@@ -279,8 +280,21 @@ def _rule_gate(line: dict) -> bool:
 
 
 def gate_profile(line: dict) -> Profile | None:
-    """Read a gate profile, accepting older lines without profile fields (ADR-0049)."""
+    """Read a gate profile: host, effective workers and nice (ADR-0064 Decision 3).
+
+    Older lines without the new fields read as no host, automatic workers (ADR-0049); a
+    malformed `host`, `gate_workers`, `cpus` or `nice` gives None, which matches no profile."""
+    host = line.get("host")
+    if host is not None and (not isinstance(host, str) or _HOST_RE.fullmatch(host) is None):
+        return None
+    cpus = line.get("cpus")
+    if cpus is not None and (
+        isinstance(cpus, bool) or not isinstance(cpus, int) or not 1 <= cpus <= 4096
+    ):
+        return None
     workers = line.get("gate_workers")
+    if workers is None:
+        workers = cpus
     nice = line.get("nice", 0)
     if workers is not None and (
         isinstance(workers, bool) or not isinstance(workers, int) or not 1 <= workers <= 4096
@@ -288,15 +302,16 @@ def gate_profile(line: dict) -> Profile | None:
         return None
     if isinstance(nice, bool) or not isinstance(nice, int) or not 0 <= nice <= 19:
         return None
-    return workers, nice
+    return host, workers, nice
 
 
 def profile_text(profile: Profile | None) -> str:
     """Format a gate profile for display."""
     if profile is None:
         return "unknown"
-    workers, nice = profile
-    return f"workers {workers if workers is not None else 'auto'}, nice {nice}"
+    host, workers, nice = profile
+    text = f"workers {workers if workers is not None else 'auto'}, nice {nice}"
+    return text if host is None else f"{text}, host {host}"
 
 
 def gate_scope(line: dict) -> str | None:
@@ -411,7 +426,9 @@ def test_budget(
         "gate_start": gate["start"],
         "ref_ticket": reference["ticket"],
         "ref_start": reference["start"],
-        "profile": None if profile is None else {"gate_workers": profile[0], "nice": profile[1]},
+        "profile": None
+        if profile is None
+        else {"host": profile[0], "gate_workers": profile[1], "nice": profile[2]},
         "like_gates": len(like),
         "wall_ref_ticket": None if wall_ref is None else wall_ref["ticket"],
         "wall_ref_start": None if wall_ref is None else wall_ref["start"],
@@ -919,16 +936,23 @@ def scope_rows(lines: list[dict]) -> list[dict]:
     def order(key: tuple[str, Profile | None]) -> tuple:
         scope, prof = key
         if prof is None:
-            return (SCOPES.index(scope), 1, 0, 0)
-        workers, nice = prof
-        return (SCOPES.index(scope), 0, 0 if workers is None else workers, nice)
+            return (SCOPES.index(scope), 1, (0, ""), 0, 0)
+        host, workers, nice = prof
+        return (
+            SCOPES.index(scope),
+            0,
+            (0, "") if host is None else (1, host),
+            0 if workers is None else workers,
+            nice,
+        )
 
     return [
         {
             "scope": scope,
             "profile": profile_text(prof),
-            "gate_workers": None if prof is None else prof[0],
-            "nice": None if prof is None else prof[1],
+            "host": None if prof is None else prof[0],
+            "gate_workers": None if prof is None else prof[1],
+            "nice": None if prof is None else prof[2],
             "gates": r["gates"],
             "reused": r["reused"],
             "gate_s": _finite_or_none(r["gate_s"]),

@@ -85,7 +85,7 @@ def test_req283_budget_forged_earlier_gate_is_no_wall_reference(bdlog, field, va
     e.lines[0][field] = value
     assert merge(e) == (True, "", "")
     res = e.rec["test_budget"]
-    assert res["profile"] == {"gate_workers": None, "nice": 0}
+    assert res["profile"] == {"host": None, "gate_workers": None, "nice": 0}
     assert res["like_gates"] == 0 and res["wall_ref_ticket"] is None
     assert res["wall_ref_start"] is None and res["added_s"] is None
     assert res["ref_ticket"] == "ref"  # the test-count reference is not profile bound
@@ -194,3 +194,26 @@ def test_req283_gate_never_reads_its_profile_from_the_journal(repo, cfg, monkeyp
     assert kw1["extra_env"]["ORCH_GATE_WORKERS"] == kw2["extra_env"]["ORCH_GATE_WORKERS"] == "4"
     assert kw1["nice"] == kw2["nice"]
     assert not any("99" in a for a in argv2)
+
+
+HOSTILE = [
+    {"host": 42},
+    {"host": "a b"},
+    {"host": ESC},
+    {"cpus": True},
+    {"cpus": "6"},
+    {"gate_workers": 6, "cpus": True},
+    {"gate_workers": 6, "cpus": "6"},
+]
+
+
+@pytest.mark.req("REQ-335")
+@pytest.mark.parametrize("forged", HOSTILE, ids=[repr(f) for f in HOSTILE])
+def test_req335_debt_forged_host_or_cpus_matches_no_profile(debt_env, forged):  # noqa: F811
+    _write_journal([*[_debt_line(i) for i in range(3)], _debt_line(3, **forged)])
+    loop._gate_debt({})
+    assert not calls(debt_env, "create") and not debt_tickets(debt_env)
+    _write_journal([_debt_line(4, host="b", cpus=6)])
+    loop._gate_debt({})
+    assert not calls(debt_env, "create")
+    assert "\u001b" not in "".join(debt_env.logs)

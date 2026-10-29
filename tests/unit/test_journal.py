@@ -279,9 +279,9 @@ def test_req325_field_cut(jd):
 @pytest.mark.parametrize(
     ("line", "expected"),
     [
-        ({"gate_workers": 4, "nice": 10}, (4, 10)),
-        ({}, (None, 0)),
-        ({"gate_workers": None, "nice": 0}, (None, 0)),
+        ({"gate_workers": 4, "nice": 10}, (None, 4, 10)),
+        ({}, (None, None, 0)),
+        ({"gate_workers": None, "nice": 0}, (None, None, 0)),
         ({"gate_workers": True}, None),
         ({"gate_workers": "4"}, None),
         ({"gate_workers": 0}, None),
@@ -292,7 +292,7 @@ def test_req325_field_cut(jd):
         ({"nice": 10**30}, None),
         ({"gate_workers": 4.0}, None),
         ({"nice": 4.0}, None),
-        ({"nice": 19}, (None, 19)),
+        ({"nice": 19}, (None, None, 19)),
         ({"nice": 20}, None),
         ({"gate_workers": -1}, None),
         ({"gate_workers": {"n": 4}}, None),
@@ -310,8 +310,9 @@ def test_req283_gate_profile(line, expected):
 @pytest.mark.parametrize(
     ("profile", "expected"),
     [
-        ((4, 10), "workers 4, nice 10"),
-        ((None, 0), "workers auto, nice 0"),
+        ((None, 4, 10), "workers 4, nice 10"),
+        ((None, None, 0), "workers auto, nice 0"),
+        (("b", 6, 0), "workers 6, nice 0, host b"),
         (None, "unknown"),
     ],
 )
@@ -609,4 +610,107 @@ def test_req334_older_line(jd):
     (jd / "runs.jsonl").write_text(json.dumps(old) + "\n", encoding="utf-8")
     (line,) = journal.read()
     assert line.get("host") is None and line.get("cpus") is None
-    assert journal.gate_profile(line) == (None, 0)
+    assert journal.gate_profile(line) == (None, None, 0)
+
+
+def _full_gate(i=0, ticket=None, **extra):
+    return {
+        "type": "gate", "repo": "r", "ticket": ticket or f"t{i}", "stage": "merge",
+        "scope": "full", "outcome": "passed", "duration_s": 400.0 + i,
+        "start": f"2026-10-20T01:{i:02d}:00+00:00",
+    } | extra  # fmt: skip
+
+
+@pytest.mark.req("REQ-335")
+@pytest.mark.parametrize(
+    ("line", "expected", "text"),
+    [
+        pytest.param(
+            {"host": "b", "gate_workers": 6, "nice": 0},
+            ("b", 6, 0),
+            "workers 6, nice 0, host b",
+            id="set-workers",
+        ),
+        pytest.param(
+            {"host": "b", "cpus": 6, "nice": 0},
+            ("b", 6, 0),
+            "workers 6, nice 0, host b",
+            id="automatic-workers",
+        ),
+        pytest.param({"host": "b", "cpus": 6}, ("b", 6, 0), "workers 6, nice 0, host b", id="x"),
+        pytest.param(
+            {"host": "b", "cpus": 8}, ("b", 8, 0), "workers 8, nice 0, host b", id="resized"
+        ),
+        pytest.param({"host": "b"}, ("b", None, 0), "workers auto, nice 0, host b", id="no-cpus"),
+        pytest.param(
+            {"host": None, "cpus": None}, (None, None, 0), "workers auto, nice 0", id="null"
+        ),
+        pytest.param({}, (None, None, 0), "workers auto, nice 0", id="no-host"),
+        pytest.param({"host": 42}, None, "unknown", id="host-int"),
+        pytest.param({"host": "a b"}, None, "unknown", id="host-space"),
+        pytest.param({"host": "a\u001b[2J"}, None, "unknown", id="host-control"),
+        pytest.param({"host": ""}, None, "unknown", id="host-empty"),
+        pytest.param({"host": "h" * 65}, None, "unknown", id="host-long"),
+        pytest.param({"host": "b", "cpus": True}, None, "unknown", id="cpus-bool"),
+        pytest.param({"host": "b", "cpus": 0}, None, "unknown", id="cpus-zero"),
+        pytest.param({"host": "b", "cpus": 4097}, None, "unknown", id="cpus-large"),
+        pytest.param({"host": "b", "cpus": "6"}, None, "unknown", id="cpus-str"),
+        pytest.param(
+            {"host": "b", "gate_workers": 6, "cpus": True}, None, "unknown", id="workers-cpus-bool"
+        ),
+        pytest.param(
+            {"host": "b", "gate_workers": 6, "cpus": "6"}, None, "unknown", id="workers-cpus-str"
+        ),
+    ],
+)
+def test_req335_profile(line, expected, text):
+    profile = journal.gate_profile(line)
+    assert profile == expected
+    assert journal.profile_text(profile) == text
+
+
+@pytest.mark.req("REQ-335")
+def test_req335_set_and_automatic_workers_are_one_profile():
+    assert journal.gate_profile({"host": "b", "gate_workers": 6}) == journal.gate_profile(
+        {"host": "b", "cpus": 6}
+    )
+    assert journal.gate_profile({"host": "b", "cpus": 6}) != journal.gate_profile(
+        {"host": "b", "cpus": 8}
+    )
+
+
+@pytest.mark.req("REQ-335")
+def test_req335_budget_move():
+    lines = [_full_gate(0, "other", host="a", cpus=6), _full_gate(1, "change", host="b", cpus=6)]
+    res = journal.test_budget(lines, "r", ["change"], "tests/e2e")
+    assert res["profile"] == {"host": "b", "gate_workers": 6, "nice": 0}
+    assert res["like_gates"] == 0 and res["added_s"] is None and res["noise_s"] is None
+    assert journal.budget_suffix(res) == " (workers 6, nice 0, host b; 0 earlier like gates)"
+    old = {"profile": {"gate_workers": 4, "nice": 10}, "like_gates": 2}
+    assert journal.budget_suffix(old) == " (workers 4, nice 10; 2 earlier like gates)"
+
+
+@pytest.mark.req("REQ-335")
+def test_req335_debt_window_upgrade():
+    old = [_full_gate(i) for i in range(10)]
+    new = _full_gate(10, host="b", cpus=6)
+    assert journal.debt_window([*old, new], "r", None, 10) == [new]
+    assert journal.debt_window(old, "r", None, 10) == old
+    res = journal.test_budget([*old, new], "r", ["t10"], "tests/e2e")
+    assert res["like_gates"] == 0
+
+
+@pytest.mark.req("REQ-335")
+def test_req335_scope_rows_key_and_order_by_host():
+    lines = [
+        _full_gate(0, host="b", cpus=6),
+        _full_gate(1),
+        _full_gate(2, host="a", cpus=8),
+        _full_gate(3, host="a", cpus=4),
+        _full_gate(4, host="b!"),
+    ]
+    rows = journal.scope_rows(lines)
+    assert [(r["host"], r["gate_workers"]) for r in rows] == [
+        (None, None), ("a", 4), ("a", 8), ("b", 6), (None, None),
+    ]  # fmt: skip
+    assert [r["profile"] for r in rows][-1] == "unknown"

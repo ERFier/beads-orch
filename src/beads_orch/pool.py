@@ -217,7 +217,7 @@ def estimate(
     work: str,
     repo: str,
     tool: str,
-    profile: tuple[int | None, int] | None = None,
+    profile: journal.Profile | None = None,
 ) -> tuple[float | None, float | None]:
     """Estimate memory (MB) and CPU (cores) from the last ten measured runs of a key."""
 
@@ -291,7 +291,7 @@ class Estimates:
         work: str,
         repo: str,
         tool: str,
-        profile: tuple[int | None, int] | None = None,
+        profile: journal.Profile | None = None,
     ) -> tuple[float | None, float | None]:
         """Read changed history through the journal reader and estimate one key."""
         return estimate(self.lines(), work, repo, tool, profile)

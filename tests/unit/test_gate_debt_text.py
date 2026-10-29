@@ -51,7 +51,7 @@ def test_debt_text_keeps_the_journal_data_block():
 
 
 def test_req174_debt_text_names_profile():
-    text = loop.gate_debt_text(DB, 200, 100, 3, LAST, profile=(4, 10))
+    text = loop.gate_debt_text(DB, 200, 100, 3, LAST, profile=(None, 4, 10))
     assert "full merge gates of db with workers 4, nice 10 is" in text
     assert "full merge gates of db is" in loop.gate_debt_text(DB, 200, 100, 3, LAST)
 
