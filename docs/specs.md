@@ -82,6 +82,8 @@ When every recorded ticket of a change is closed and no other ticket below the c
 
 The living specs are therefore only updated after review, like code. The change's epic is closed after the archive ticket is merged and nothing else below the epic is open. For Spec Kit, the epic closes when all tickets are merged and nothing below it is open. While orch waits, it logs which tickets it waits for. Folders without an epic, and Beads configurations without hierarchical ids (where no id matches the epic's prefix), keep the old rule: only the recorded tickets count.
 
+After the release, the optional `follow-up` pipeline step reads `## Workflow follow-up` from the archived `tasks.md` at the change merge commit and creates one standalone human task related to the change ticket. The step does not wait for that task to close.
+
 ## Branches
 
 Both tools work on their own branch. Planners read the base branch, so merge the folder first. In git-flow repos, do the spec work on a `docs/` branch and merge it into `develop` with `--no-ff`. `orch plan` refuses a folder that is not on the base branch yet.
@@ -91,3 +93,5 @@ Both tools work on their own branch. Planners read the base branch, so merge the
 **Spec Kit.** `orch spec-constitution --repo <repo>` prints a short constitution that points to `AGENTS.md`, `DEVELOPMENT.md`, `CONTRIBUTING.md` and the ADRs instead of restating them.
 
 **OpenSpec** writes its own agent instructions. Check them once against your `AGENTS.md`, and make sure nothing tells agents to run `/opsx:apply` or `/opsx:archive`.
+
+The `## Workflow follow-up` section is guidance for a human after the change is released; it does not get its own ticket during planning. A plan that files the workflow follow-up as a ticket of the change is sent back.
