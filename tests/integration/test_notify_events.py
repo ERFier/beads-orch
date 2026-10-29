@@ -70,3 +70,48 @@ def test_req352_change_merged(merge_env, recorded, monkeypatch):  # noqa: F811
     assert len(merged) == 1
     assert "feature/x" in merged[0].text and "Add login" in merged[0].text
     assert merged[0].subject == "db:epic"
+
+
+BOOM_PLUGIN = """
+from pathlib import Path
+from beads_orch.hooks import channel
+
+@channel("boom")
+def boom(n):
+    with open(Path(__file__).with_name("boom.log"), "a") as f:
+        f.write(n.event + "\\n")
+    raise RuntimeError("secret channel failure " + n.text)
+"""
+
+
+@pytest.mark.req("REQ-348")
+def test_req348_loop_survives_raising_channel(workspace):
+    ws = workspace(
+        plugin_files=["plugins/boom.py"],
+        extra_roles=(
+            '\n[roles.mystery]\nlevel = "repo"\nkind = "nope"\n\n[notify]\nchannels = ["boom"]\n'
+        ),
+    )
+    (ws.sys / "plugins").mkdir()
+    (ws.sys / "plugins" / "boom.py").write_text(BOOM_PLUGIN)
+    tid = ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Mystery",
+        "-t",
+        "task",
+        "-l",
+        "role:mystery",
+        "-d",
+        "x",
+        "-p",
+        "1",
+    )["id"]
+    result = ws.orch("run", "--once")
+    # the ticket was processed and the channel was called for its notification ...
+    assert "needs-human" in ws.issues("csaf-toolkit")[tid]["labels"]
+    assert "needs-human" in (ws.sys / "plugins" / "boom.log").read_text(encoding="utf-8")
+    # ... and the failure was logged by type only
+    out = result
+    assert "channel boom failed: RuntimeError" in out
+    assert "secret channel failure" not in out
