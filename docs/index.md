@@ -30,6 +30,7 @@ the result with an acceptance gate and merges after approval. It never pushes. S
 :caption: Architecture
 :hidden:
 
+/docs/overview
 /docs/architecture
 /docs/beads
 /docs/security/threat-model
