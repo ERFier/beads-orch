@@ -45,5 +45,7 @@ rules:
       integration task that runs the merge gate and
       openspec validate <change> --strict.
     - Every task says how it is verified, with the test tier.
-    - End with a "Workflow follow-up" section of plain bullets (candidates to
-      close, orch.toml changes for this repo, checks after release).
+    - End with a "Workflow follow-up" section of plain bullets that keeps only
+      what comes after the release, including checks, measurements and orch.toml changes
+      that use what the change adds. A needed orch.toml change the installed
+      orch already understands is a numbered task of tasks.md.

@@ -51,6 +51,11 @@ from .util import git, log
 SPEC_LINE = re.compile(r"^Spec:\s*(?:(?P<repo>[\w.-]+):)?(?P<path>[^\s:]+)\s*$", re.MULTILINE)
 TASKS_LINE = re.compile(r"^Spec tasks:\s*(?P<ids>.+)$", re.MULTILINE)
 FORMATS = {"openspec": openspec, "speckit": speckit}  # checked in this order
+FOLLOW_UP_REASON = re.compile(r"workflow[ -]follow-?ups?", re.IGNORECASE)
+FOLLOW_UP_BAD = (
+    "the Workflow follow-up of tasks.md gets no ticket; orch creates it after the release "
+    "(pipeline step follow-up)"
+)
 
 
 class Ref(NamedTuple):
@@ -268,6 +273,10 @@ def coverage(
             continue
         if is_epic(i):
             bad.append((tid, quote_line(line), "an epic gets no Spec tasks line"))
+            continue
+        match = re.fullmatch(r"none \((.*)\)", line.strip(), re.DOTALL)
+        if match and FOLLOW_UP_REASON.search(match.group(1)):
+            bad.append((tid, quote_line(line), FOLLOW_UP_BAD))
             continue
         try:
             ids = parse_tasks_line(line, now)
