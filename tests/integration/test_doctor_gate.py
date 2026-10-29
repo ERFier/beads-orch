@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from unittest.mock import Mock
 
 import pytest
 
@@ -39,6 +40,25 @@ def test_req176_d_gate_integration_command_program_is_found(app):
 
 def test_gate_integration_command_equal_to_test_command_is_probed_once(app):
     (line,) = _gate(test_command="ls -q", integration_test_command="ls -q")
+    assert (line.status, line.message) == ("ok", "ls found")
+
+
+def test_req324_doctor_probes_rule(app):
+    (line,) = _gate(
+        test_command="true", gate_rules=[{"name": "docs", "command": "missing-tool docs"}]
+    )
+    assert (line.status, line.message) == (
+        "fail",
+        "missing-tool not found after gate_setup (gate_rules[docs])",
+    )
+
+
+def test_req324_doctor_rule_equal_to_test_command_probed_once(app, monkeypatch):
+    probe = Mock(wraps=doctor.gitops.probe_gate)
+    monkeypatch.setattr(doctor.gitops, "probe_gate", probe)
+    (line,) = _gate(test_command="ls -q", gate_rules=[{"name": "docs", "command": "ls -q"}])
+    probe.assert_called_once()
+    assert probe.call_args.args[2] == "command -v ls >/dev/null"
     assert (line.status, line.message) == ("ok", "ls found")
 
 
