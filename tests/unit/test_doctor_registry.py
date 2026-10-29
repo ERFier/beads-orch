@@ -215,6 +215,12 @@ def test_programs_and_gate_shell_are_registered_host_checks():
         assert c.doc
 
 
+def test_prompts_dir_is_registered_host_check():
+    c = _builtin("prompts-dir")
+    assert (c.scope, c.needs_config, c.flag) == ("host", True, None)
+    assert c.doc
+
+
 def test_programs_missing_bd_fails_with_hint(monkeypatch):
     import shutil
 
