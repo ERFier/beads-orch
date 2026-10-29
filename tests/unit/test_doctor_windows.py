@@ -121,6 +121,7 @@ def test_req262_limits_shown(tmp_path, monkeypatch):
     [
         ("memory_reserve_mb = 512", pool.Readings(None, None, 0.5, 4), "memory_reserve_mb"),
         ("cpu_target = 80", pool.Readings(1024.0, 0.0, None, 4), "cpu_target"),
+        ("gate_cpu_target = 60", pool.Readings(1024.0, 0.0, None, 4), "gate_cpu_target"),
     ],
 )
 def test_req262_reserve_without_readings(tmp_path, monkeypatch, line, readings, named):
@@ -130,3 +131,4 @@ def test_req262_reserve_without_readings(tmp_path, monkeypatch, line, readings, 
     results = doctor._machine_settings(ctx())
     assert [r.status for r in results] == ["ok", "warn"]
     assert named in results[1].message
+    assert "profiles p" in results[1].message
