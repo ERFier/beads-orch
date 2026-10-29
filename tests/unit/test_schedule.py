@@ -130,6 +130,14 @@ def test_req255_schedule_in_orch_toml_is_not_read(tmp_path, monkeypatch):
             "profiles.office.cpu_target",
             "between 10 and 100",
         ),
+        (EXAMPLE.replace("hold =", "gate_cpu_target = 9\nhold ="), "profiles.office.gate_cpu_target", "between 10 and 100"),
+        (EXAMPLE.replace("hold =", "gate_cpu_target = 101\nhold ="), "profiles.office.gate_cpu_target", "between 10 and 100"),
+        (EXAMPLE.replace("hold =", "gate_cpu_target = true\nhold ="), "profiles.office.gate_cpu_target", "between 10 and 100"),
+        (
+            EXAMPLE.replace("hold =", "cpu_target = 80\ngate_cpu_target = 90\nhold ="),
+            "profiles.office.gate_cpu_target",
+            "80",
+        ),
         (
             EXAMPLE.replace("hold =", "max_parallel = true\nhold ="),
             "profiles.office.max_parallel",
@@ -228,6 +236,10 @@ def test_req255_schedule_in_orch_toml_is_not_read(tmp_path, monkeypatch):
         "cpu-low",
         "cpu-high",
         "cpu-150",
+        "gate-cpu-low",
+        "gate-cpu-high",
+        "gate-cpu-bool",
+        "gate-cpu-above-cpu",
         "parallel-bool",
         "parallel-float",
         "window-name",
@@ -339,11 +351,11 @@ def test_req346_unknown_profile_notify_event_names_file_and_key(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("max_parallel", "max_gates", "memory_reserve_mb", "cpu_target"),
-    [(2, 1, 512, 90), (1, 1, 0, 10), (1, 1, 0, 100)],
+    ("max_parallel", "max_gates", "memory_reserve_mb", "cpu_target", "gate_cpu_target"),
+    [(2, 1, 512, 90, 60), (1, 1, 0, 10, None), (1, 1, 0, 100, None)],
 )
 def test_req256_parallel_limits_accepted(
-    tmp_path, max_parallel, max_gates, memory_reserve_mb, cpu_target
+    tmp_path, max_parallel, max_gates, memory_reserve_mb, cpu_target, gate_cpu_target
 ):
     path = tmp_path / "machine.toml"
     limits = {
@@ -351,8 +363,11 @@ def test_req256_parallel_limits_accepted(
         "max_gates": max_gates,
         "memory_reserve_mb": memory_reserve_mb,
         "cpu_target": cpu_target,
+        "gate_cpu_target": gate_cpu_target,
     }
-    text = "".join(f"{key} = {value}\n" for key, value in limits.items())
+    text = "".join(
+        f"{key} = {value}\n" for key, value in limits.items() if value is not None
+    )
     path.write_text(EXAMPLE.replace("hold =", text + "hold ="), encoding="utf-8")
     settings = load(path)
     assert settings is not None
@@ -361,6 +376,26 @@ def test_req256_parallel_limits_accepted(
     for key, value in limits.items():
         assert getattr(settings.profiles["office"], key) == value
         assert getattr(act, key) == value
+
+
+@pytest.mark.parametrize(
+    ("cpu_target", "gate_cpu_target"), [(None, 60), (60, 60)]
+)
+def test_req256_gate_cpu_target_without_or_equal_cpu_target_loads(
+    tmp_path, cpu_target, gate_cpu_target
+):
+    path = tmp_path / "machine.toml"
+    values = f"gate_cpu_target = {gate_cpu_target}\n"
+    if cpu_target is not None:
+        values = f"cpu_target = {cpu_target}\n" + values
+    path.write_text(EXAMPLE.replace("hold =", values + "hold ="), encoding="utf-8")
+
+    settings = load(path)
+
+    assert settings is not None
+    profile = settings.profiles["office"]
+    assert profile.cpu_target == cpu_target
+    assert profile.gate_cpu_target == gate_cpu_target
 
 
 def test_req256_key_with_escape_is_printable(tmp_path):
@@ -514,12 +549,13 @@ def test_req262_describe_limits_shown(office_settings, resources):
         max_gates=1,
         memory_reserve_mb=512 if resources else None,
         cpu_target=90 if resources else None,
+        gate_cpu_target=60 if resources else None,
     )
     settings = replace(office_settings, profiles={**office_settings.profiles, "office": profile})
     act = active(settings, datetime(2026, 10, 19, 9, 30, tzinfo=settings.tz))
     limits = "max_parallel 2; max_gates 1"
     if resources:
-        limits += "; memory_reserve_mb 512; cpu_target 90 %"
+        limits += "; memory_reserve_mb 512; cpu_target 90 %; gate_cpu_target 60 %"
     assert describe(settings, act, path=settings.path)[1] == (
         f"  now: office (profile office: hold merges, pipeline; gate_workers 2; nice 10; {limits})"
     )

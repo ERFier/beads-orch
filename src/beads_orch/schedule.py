@@ -47,6 +47,7 @@ class Profile:
     max_gates: int | None = None
     memory_reserve_mb: int | None = None
     cpu_target: int | None = None
+    gate_cpu_target: int | None = None
     notify: Mapping[str, Mapping[str, object]] = field(default_factory=dict)
 
 
@@ -92,6 +93,7 @@ class Active:
     max_gates: int = 1
     memory_reserve_mb: int | None = None
     cpu_target: int | None = None
+    gate_cpu_target: int | None = None
 
 
 def _selection(settings: Settings, instant: datetime) -> tuple[str | None, Profile | None]:
@@ -174,6 +176,7 @@ def active(settings: Settings | None, now: datetime) -> Active:
             profile.max_gates if profile and profile.max_gates is not None else 1,
             profile.memory_reserve_mb if profile else None,
             profile.cpu_target if profile else None,
+            profile.gate_cpu_target if profile else None,
         )
     except (ValueError, OverflowError):
         # Even a datetime at the calendar's limits must not break a loop pass.
@@ -200,6 +203,8 @@ def _label(window: str | None, profile: Profile | None, *, details: bool = False
             limits.append(f"memory_reserve_mb {profile.memory_reserve_mb}")
         if profile.cpu_target is not None:
             limits.append(f"cpu_target {profile.cpu_target} %")
+        if profile.gate_cpu_target is not None:
+            limits.append(f"gate_cpu_target {profile.gate_cpu_target} %")
     suffix = f": {'; '.join(limits)}" if limits else ""
     return f"{name} (profile {profile.name}{suffix})"
 
@@ -291,6 +296,7 @@ def _integer(table: dict[str, object], name: str, path: Path, key: str) -> int |
         "max_gates": (1, None),
         "memory_reserve_mb": (0, None),
         "cpu_target": (10, 100),
+        "gate_cpu_target": (10, 100),
         "nice": (0, 19),
     }[name]
     if type(value) is not int or value < minimum or (maximum is not None and value > maximum):
@@ -381,6 +387,7 @@ def load(path: Path) -> Settings | None:
                 "max_gates",
                 "memory_reserve_mb",
                 "cpu_target",
+                "gate_cpu_target",
                 "notify",
             ),
             path,
@@ -396,6 +403,18 @@ def load(path: Path) -> Settings | None:
         if problems:
             notify_key, problem = problems[0].split(": ", 1)
             raise ScheduleError(path, notify_key, problem)
+        cpu_target = _integer(table, "cpu_target", path, key)
+        gate_cpu_target = _integer(table, "gate_cpu_target", path, key)
+        if (
+            cpu_target is not None
+            and gate_cpu_target is not None
+            and gate_cpu_target > cpu_target
+        ):
+            raise ScheduleError(
+                path,
+                f"{key}.gate_cpu_target",
+                f"expected an integer between 10 and {cpu_target}",
+            )
         profiles[name] = Profile(
             name,
             tuple(hold),
@@ -404,7 +423,8 @@ def load(path: Path) -> Settings | None:
             _integer(table, "max_parallel", path, key),
             _integer(table, "max_gates", path, key),
             _integer(table, "memory_reserve_mb", path, key),
-            _integer(table, "cpu_target", path, key),
+            cpu_target,
+            gate_cpu_target,
             notify=cast(Mapping[str, Mapping[str, object]], notify),
         )
     default_profile = None
