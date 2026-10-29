@@ -183,6 +183,12 @@ Baseline at the task's base (measured on the file at `HEAD`): `threat-model.md` 
 
 After: `threat-model.md` 959,168 bytes, 4,853 lines, 0 `R-` rows; `risk-register.md` 182,058 bytes, 181 lines, 175 `R-` rows (same as before). Line check: no lost line apart from the promoted heading `## Risk register` (now the title `# Risk register`); the only new lines are that title and the "Files of this model" list line for `risk-register.md`.
 
+### Task 3.3 (data-flow move)
+
+Baseline at the task's base (measured on the file at `HEAD`): `threat-model.md` 959,168 bytes, 4,853 lines, 29 Mermaid blocks (`risk-register.md` and `security-requirements.md` 0 each); data-flow parts as in the proposal (25 `### Data flow …` subsections 172,202 bytes, the test-fake section 3,645, the three loose Mermaid blocks 4,720).
+
+After: `threat-model.md` 780,597 bytes, 2,950 lines, 0 Mermaid blocks; `dfd.md` 181,801 bytes, 2,019 lines, 29 Mermaid blocks; `security-requirements.md` 315,988 bytes, 523 lines, 0; `risk-register.md` 182,058 bytes, 181 lines, 0. Line check: no lost line; the only new lines are the title `# Data flow diagrams`, the "Files of this model" list line for `dfd.md`, the 29 `Data flow:` link lines (each slug matches a `##` heading of `dfd.md`) and the 28 `##` group headings of `dfd.md` (copies of the change section headings, `## Needs-human-triage surfaces (ADR-0048)` promoted from `###`).
+
 ## Open Questions
 
 None.
