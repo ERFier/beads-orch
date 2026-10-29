@@ -116,6 +116,34 @@ def test_literal_url_posts_with_title_and_tags_headers(setup_notify) -> None:
     assert sent[0].get_header("Tags") == "robot"
 
 
+@pytest.mark.parametrize(
+    ("priority", "expected"),
+    [(1, "1"), (2, "2"), (3, None), (4, "4"), (5, "5")],
+    ids=["min", "low", "default", "high", "urgent"],
+)
+def test_req350_priority(setup_notify, priority: int, expected: str | None) -> None:
+    _values, sent, _logs = setup_notify
+    C.notify = {"ntfy_url": "https://ntfy.example/topic"}
+
+    notification = notify_module.Notification(
+        "message", "action", priority, "title", "hello", None, None
+    )
+    assert notify_module._ntfy(notification)
+
+    assert sent[0].get_header("Priority") == expected
+
+
+def test_req350_default_event_priorities(setup_notify) -> None:
+    _values, sent, _logs = setup_notify
+    C.notify = {"ntfy_url": "https://ntfy.example/topic", "channels": ["ntfy"]}
+
+    notify_module.event("released", "released")
+    notify_module.event("question", "question")
+
+    assert sent[0].get_header("Priority") == "2"
+    assert sent[1].get_header("Priority") is None
+
+
 def test_req206_unresolved_reference_logged_at_start_of_run(
     setup_notify, monkeypatch: pytest.MonkeyPatch, tmp_path
 ) -> None:

@@ -10,7 +10,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from . import secrets
-from .config import NOTIFY_EVENTS, NOTIFY_PRIORITIES, C
+from .config import NOTIFY_EVENTS, NOTIFY_PRIORITIES, C, Config
 from .hooks import CHANNELS, HOOKS, Feature, channel, emit, has_key, register_feature
 from .util import log
 
@@ -72,6 +72,8 @@ def _ntfy(n: Notification) -> bool:
         return False
 
     headers = {"Title": n.title, "Tags": "robot"}
+    if n.priority != 3:
+        headers["Priority"] = str(n.priority)
     if token:
         headers["Authorization"] = f"Bearer {token}"
     req = urllib.request.Request(  # noqa: S310 - scheme checked above
@@ -193,13 +195,41 @@ def notify(text: str, title: str = "orch") -> None:
     event("message", text, title=title)
 
 
+def _feature_check(cfg: Config) -> list[str]:
+    notify = cfg.raw.get("notify")
+    if not isinstance(notify, Mapping):
+        return []
+    names: list[str] = []
+    channels = notify.get("channels")
+    if isinstance(channels, list):
+        names.extend(name for name in channels if isinstance(name, str))
+    events = notify.get("events")
+    if isinstance(events, Mapping):
+        for table in events.values():
+            if not isinstance(table, Mapping):
+                continue
+            channels = table.get("channels")
+            if isinstance(channels, list):
+                names.extend(name for name in channels if isinstance(name, str))
+    problems: list[str] = []
+    seen: set[str] = set()
+    for name in names:
+        if name not in seen and name not in CHANNELS:
+            problems.append(f"channel {name} is not registered")
+        seen.add(name)
+    return problems
+
+
 register_feature(
     Feature(
         "notifications",
         "0.1.0",
-        ("notify.ntfy_url",),
+        ("notify.ntfy_url", "notify.channels"),
         docs="README.md, [notify]",
-        summary="orch sends ntfy notifications when a ticket needs you",
-        configured=lambda cfg: has_key(cfg.raw, "notify.ntfy_url") or bool(HOOKS.get("notify")),
+        summary="orch sends notifications to channels such as ntfy",
+        configured=lambda cfg: has_key(cfg.raw, "notify.ntfy_url")
+        or has_key(cfg.raw, "notify.channels")
+        or bool(HOOKS.get("notify")),
+        check=_feature_check,
     )
 )
