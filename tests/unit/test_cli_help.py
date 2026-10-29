@@ -141,3 +141,13 @@ def test_queue_command_and_options_have_help():
     options = {o for a in queue._actions for o in a.option_strings}
     assert {"--repo", "--all", "--json"} <= options
     assert missing_help(build_parser()) == []
+
+
+def test_prompts_show_action_and_options_have_help():
+    prompts = subparsers_action(build_parser()).choices["prompts"]
+    actions = next(a for a in prompts._actions if isinstance(a, argparse._SubParsersAction))
+    assert not actions.required
+    show = actions.choices["show"]
+    assert not blank({c.dest: c.help for c in actions._choices_actions}["show"])
+    assert {"--repo", "--ticket", "--json"} <= {o for a in show._actions for o in a.option_strings}
+    assert [a.dest for a in show._actions if blank(a.help) and a.dest != "help"] == []
