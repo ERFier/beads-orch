@@ -57,6 +57,7 @@ ntfy_url = ""   # empty = console only; better: { secret = "ntfy-url" } (orch se
 # gate_rerun:       run once after a code failure; a pass counts as passed and is reported as flaky
 # integration_conflict_role: work role (with review_role, run_tests on) that resolves a conflict between the base and an integration branch through a ticket; empty = merge by hand (default)
 # integration_test_command: gate for ticket merges into a change's integration branch (default test_command)
+# gate_rules:      [[repos.<db>.gate_rules]] tables: gate command chosen by changed paths when every path is covered; the release always runs test_command (ADR-0061)
 # gate_target_s:    file one gate-debt ticket when the median full merge gate exceeds this many seconds; off when unset
 # gate_target_window: number of full merge gates in that median (default 10)
 # gate_debt_role:   role of the gate-debt ticket (default test)
@@ -95,6 +96,11 @@ role_notes_dir   = "docs/agents"
 # openspec_archive  = "openspec archive {name} --yes"
 # openspec_validate = "openspec validate --all"
 notes = ""
+# [[repos.$repo.gate_rules]]   # gate command by changed paths; keep after all plain keys of the repo table (ADR-0061)
+# name    = "docs"
+# paths   = ["docs/**", "*.md"]
+# command = "make docs"
+# stages  = ["integration", "base"]   # optional; default attempt, integration, base
 
 # [repos.$repo.approval]          # used only with require_approval = "policy"; validated in every mode
 # threshold      = 40             # a merge needs a human at or above this score

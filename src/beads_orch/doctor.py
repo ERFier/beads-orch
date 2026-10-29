@@ -979,6 +979,26 @@ def _gate(ctx: Context) -> list[Result]:
             parts.append(("warn", f"cannot take the first program of {field}", ""))
         elif prog not in progs:
             progs.append(prog)
+    rule_labels: dict[str, list[str]] = {}
+    for rule in repo.get("gate_rules") or []:
+        if not isinstance(rule, dict):
+            continue
+        command = rule.get("command")
+        if not isinstance(command, str) or not command:
+            continue
+        label = f"gate_rules[{rule.get('name')}]"
+        prog = _first_program(command)
+        if prog is not None:
+            labels = rule_labels.setdefault(prog, [])
+            if label not in labels:
+                labels.append(label)
+        if command in seen:
+            continue
+        seen.add(command)
+        if prog is None:
+            parts.append(("warn", f"cannot take the first program of {label}", ""))
+        elif prog not in progs:
+            progs.append(prog)
     if not seen:
         return [Result("ok", "no gate command configured")]
     timeout = min(_cfg(ctx).general.get("timeout_s", 3600), GATE_TIMEOUT_MAX)
@@ -996,7 +1016,10 @@ def _gate(ctx: Context) -> list[Result]:
                 break
             if rc != 0:
                 hint = f"install {prog} into the environment that gate_setup activates"
-                parts.append(("fail", f"{prog} not found after gate_setup", hint))
+                message = f"{prog} not found after gate_setup"
+                if prog in rule_labels:
+                    message += f" ({', '.join(rule_labels[prog])})"
+                parts.append(("fail", message, hint))
             else:
                 found.append(prog)
     if found:

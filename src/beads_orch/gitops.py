@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import bisect
+import fnmatch
 import hashlib
 import json
 import os
@@ -46,6 +47,7 @@ from .beads import (
     set_status,
 )
 from .config import (
+    GATE_STAGES,
     C,
     _bad_chars,
     all_dbs,
@@ -543,6 +545,65 @@ def _selected_cmd(i, db, merge=False, *, scope: str = "full") -> str:
     return C.repos[db].get("test_command", "")
 
 
+def glob_match(pattern: str, path: str) -> bool:
+    """Match segment globs iteratively in O(pattern segments * path segments)."""
+    patterns = pattern.split("/")
+    segments = path.split("/")
+    reachable = {0}
+    for part in patterns:
+        if not reachable:
+            return False
+        if part == "**":
+            # Zero or more segments from any reachable index covers this entire suffix.
+            reachable = set(range(min(reachable), len(segments) + 1))
+        else:
+            reachable = {
+                index + 1
+                for index in reachable
+                if index < len(segments) and fnmatch.fnmatchcase(segments[index], part)
+            }
+    return len(segments) in reachable
+
+
+class RuleChoice(NamedTuple):
+    names: tuple[str, ...]
+    command: str
+    reason: str
+
+
+def compose(commands: Sequence[str]) -> str:
+    """Keep one command verbatim, or guard each of several commands in order."""
+    if len(commands) == 1:
+        return commands[0]
+    return " && ".join("{ " + command + "\n}" for command in commands)
+
+
+def choose_rules(rules: Sequence[Mapping], stage: str, paths: tuple[str, ...] | None) -> RuleChoice:
+    """Choose validated rules only when they cover every changed path."""
+    eligible = [rule for rule in rules if stage in rule.get("stages", GATE_STAGES)]
+    if not eligible:
+        return RuleChoice((), "", "")
+    if paths is None:
+        return RuleChoice((), "", "changed paths unknown")
+    if not paths:
+        return RuleChoice((), "", "no changed paths")
+
+    matched = [False] * len(eligible)
+    for path in paths:
+        covered = False
+        for index, rule in enumerate(eligible):
+            if any(glob_match(pattern, path) for pattern in rule["paths"]):
+                matched[index] = True
+                covered = True
+        if not covered:
+            return RuleChoice((), "", f"{flow.one_line(path, 200)} matches no rule")
+
+    chosen = [rule for rule, used in zip(eligible, matched, strict=True) if used]
+    names = tuple(rule["name"] for rule in chosen)
+    commands = list(dict.fromkeys(rule["command"] for rule in chosen))
+    return RuleChoice(names, compose(commands), "")
+
+
 def gate_script(setup: str, command: str, check: str = "") -> str:
     """The script for the gate shell (ADR-0011 Decision 1, ADR-0040 Decision 2).
 
@@ -608,10 +669,10 @@ def run_root() -> Path:
     return root if isinstance(root, Path) else Path(tempfile.gettempdir())
 
 
-def _changed_paths(path: str, changed_base: str | None) -> bytes:
-    """NUL-separated changed paths against `changed_base`; `*\0` when git cannot tell."""
+def changed_paths(path: str, changed_base: str | None) -> tuple[str, ...] | None:
+    """The paths changed against `changed_base` by git's own diff; None when git cannot tell."""
     if changed_base is None:
-        return b"*\0"
+        return None
     try:
         r = sh(
             ["git", "diff", "--name-only", "-z", "--no-renames", "--no-ext-diff"]
@@ -620,22 +681,50 @@ def _changed_paths(path: str, changed_base: str | None) -> bytes:
             check=False,
         )
     except (OSError, subprocess.SubprocessError):
+        return None
+    if r.returncode:
+        return None
+    return tuple(p for p in r.stdout.split("\0") if p)
+
+
+def _changed_paths(path: str, changed_base: str | None) -> bytes:
+    """NUL-separated changed paths against `changed_base`; `*\0` when git cannot tell."""
+    return _changed_bytes(changed_paths(path, changed_base))
+
+
+def _changed_bytes(paths: tuple[str, ...] | None) -> bytes:
+    if paths is None:
         return b"*\0"
-    return b"*\0" if r.returncode else r.stdout.encode("utf-8", errors="replace")
+    return "".join(p + "\0" for p in paths).encode("utf-8", errors="replace")
+
+
+_NOT_COMPUTED: tuple[str, ...] = ("<not computed>",)  # sentinel, compared by identity
 
 
 def gate_files(
-    path: str, scope: str, *, changed: bool, changed_base: str | None, report: bool
+    path: str,
+    scope: str,
+    *,
+    changed: bool,
+    changed_base: str | None,
+    report: bool,
+    paths: tuple[str, ...] | None = _NOT_COMPUTED,
 ) -> GateFiles:
     """Create the gate's data files (ADR-0028 Decisions 2 and 4); a git failure writes `*`.
 
     Both go into one per-run directory under `run_root()` (ADR-0042), removed with them.
+    `paths` is the diff run_gate already computed; left out, it is computed here.
     """
     env = {"ORCH_GATE_SCOPE": scope}
     changed_path = report_path = ""
     data = b""
     if changed:
-        data = _changed_paths(path, changed_base) if changed_base != "" else b""
+        if changed_base == "":
+            data = b""
+        elif paths is _NOT_COMPUTED:
+            data = _changed_paths(path, changed_base)
+        else:
+            data = _changed_bytes(paths)
     run_dir = make_run_temp(run_root(), "files") if changed or report else None
     where = None if run_dir is None else str(run_dir)
     try:
@@ -1004,13 +1093,15 @@ def _execute_gate(
     command: str | None = None,
     stage: str = "attempt",
     ticket: str = "",
+    rerun: bool = True,
 ):
     """Run `cmd` through the gate shell, rerun once with `gate_rerun` (ADR-0013 Decision 3).
 
     Returns (ok, why, gate_kind, flaky); flaky is (first run's output tail, its test ids) when
-    only the rerun passed, else None. `report` is called after each run and never changes the
-    return value (a failing `report` is logged and ignored). With `check`, the first run
-    executes `command` (default `cmd`) after the check; `cmd` is the composed text for reports.
+    only the rerun passed, else None. `rerun=False` runs no `gate_rerun`. `report` is called
+    after each run and never changes the return value (a failing `report` is logged and
+    ignored). With `check`, the first run executes `command` (default `cmd`) after the check;
+    `cmd` is the composed text for reports.
     """
     setup = C.repos[db].get("gate_setup", "")
     timeout = C.general.get("timeout_s", 3600)
@@ -1067,7 +1158,7 @@ def _execute_gate(
         return rc, out, setup_failed, kind, check_failed
 
     rerun_cmd = C.repos[db].get("gate_rerun", "")
-    has_rerun = isinstance(rerun_cmd, str) and bool(rerun_cmd)
+    has_rerun = rerun and isinstance(rerun_cmd, str) and bool(rerun_cmd)
     rc, out, setup_failed, gate_kind, check_failed = once(
         cmd if command is None else command, False, has_rerun, check, cmd
     )
@@ -1230,7 +1321,8 @@ def run_gate(
     recorded in st["gate_ok"] (ADR-0013 Decisions 2 and 6).
     `scope` and `changed_base` apply to merge gates only; an attempt gate is always scope
     "attempt". A merge scope other than "integration" or "full" raises ValueError.
-    `changed_base` names the ref the changed-paths file (ORCH_GATE_CHANGED) is taken against.
+    `changed_base` names the ref the changed-paths file (ORCH_GATE_CHANGED, merge gates only)
+    and the choice by `gate_rules` are taken against (ADR-0061); an attempt gate gets no file.
     """
     if merge and scope not in ("integration", "full"):
         raise ValueError(f"unknown gate scope: {scope!r}")
@@ -1238,6 +1330,28 @@ def run_gate(
     selected = _selected_cmd(i, db, merge=merge, scope=scope)
     check = "" if merge or not selected else attempt_check(db)
     cmd = f"{check} && {selected}" if check else selected
+    rule_stage = "attempt" if not merge else ("integration" if scope == "integration" else "base")
+    rules = C.repos[db].get("gate_rules") or []
+    paths: tuple[str, ...] | None = _NOT_COMPUTED
+    by_rules = False
+    rule_names: tuple[str, ...] | None = None
+    rule_note = ""
+    if any(rule_stage in r.get("stages", GATE_STAGES) for r in rules) and (
+        merge or _test_line_entry(i) is None
+    ):
+        paths = () if changed_base == "" else changed_paths(path, changed_base)
+        choice = choose_rules(rules, rule_stage, paths)
+        if choice.command:
+            by_rules = True
+            rule_names = tuple(choice.names)
+            selected = choice.command
+            check = "" if merge else attempt_check(db)
+            cmd = f"{check} && {selected}" if check else selected
+            rule_note = (
+                f"gate rules {', '.join(choice.names)} chosen for {len(paths or ())} changed paths"
+            )
+        elif choice.reason:
+            rule_note = f"gate rules not used: {choice.reason}"
     track = st is not None and not merge
 
     def last(ok, rerun=False):
@@ -1284,11 +1398,14 @@ def run_gate(
             cpu_s=run.cpu_s,
             gate_workers=run.gate_workers,
             nice=run.nice,
+            rules=rule_names if not run.rerun else None,
         )
 
     def execute():
         try:
-            files = gate_files(path, scope, changed=merge, changed_base=changed_base, report=merge)
+            files = gate_files(
+                path, scope, changed=merge, changed_base=changed_base, report=merge, paths=paths
+            )
         except OSError as e:
             return [False, f"gate data files not created: {e}", "env", None]
         gate_report[:] = [files.report] if files.report else []
@@ -1303,10 +1420,13 @@ def run_gate(
                 command=selected,
                 stage=stage,
                 ticket=str(tid),
+                rerun=not by_rules,
             )
         finally:
             remove_gate_files(files)
 
+    if rule_note:
+        log(f"{tid}: {rule_note}")
     if st is None:
         log(f"{tid}: {stage} gate started")
         *result, flaky = execute()
@@ -1350,6 +1470,7 @@ def run_gate(
             resources=False,
             gate_workers=reused.gate_workers,
             nice=reused.nice or 0,
+            rules=rule_names,
         )
         last(True)
         return True, "", "code"
