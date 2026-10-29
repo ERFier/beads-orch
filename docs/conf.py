@@ -23,9 +23,10 @@ include_patterns = [
 ]
 exclude_patterns = ["docs/_build/**", "openspec/changes/**"]
 
-extensions = ["myst_parser", "orch_reference"]
+extensions = ["myst_parser", "sphinxcontrib.mermaid", "orch_reference"]
 myst_enable_extensions = ["colon_fence", "deflist"]
 myst_heading_anchors = 4
+myst_fence_as_directive = ["mermaid"]
 suppress_warnings = ["myst.header"]
 
 html_theme = "furo"
