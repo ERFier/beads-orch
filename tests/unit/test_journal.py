@@ -146,11 +146,12 @@ T0 = datetime(2026, 10, 17, 12, 0, 0, tzinfo=UTC)
 AGENT_KEYS = [
     "v", "type", "ticket", "repo", "role", "kind", "tool", "provider", "model", "attempt",
     "rerun", "session", "start", "end", "duration_s", "exit", "class", "status", "log",
-    "transcript", "usage", "peak_rss_mb", "cpu_s",
+    "transcript", "host", "usage", "peak_rss_mb", "cpu_s",
 ]  # fmt: skip
 GATE_KEYS = [
     "v", "type", "ticket", "repo", "stage", "rerun_of", "command", "start", "end",
-    "duration_s", "outcome", "flaky", "scope", "gate_workers", "nice", "peak_rss_mb", "cpu_s",
+    "duration_s", "outcome", "flaky", "scope", "gate_workers", "nice", "host",
+    "cpus", "cpu_model", "mem_mb", "peak_rss_mb", "cpu_s",
 ]  # fmt: skip
 
 
@@ -198,7 +199,7 @@ def test_gate_line_roundtrip(jd):
     assert (a["gate_workers"], a["nice"]) == (4, 10)
     assert b["duration_s"] is None
     assert (b["gate_workers"], b["nice"]) == (None, 0)
-    assert list(b) == GATE_KEYS[:-2]
+    assert list(b) == GATE_KEYS[:-2]  # no resource fields
 
 
 @pytest.mark.req("REQ-325")
@@ -210,7 +211,8 @@ def test_req325_field(jd):
         '{"v":1,"type":"gate","ticket":"t-1","repo":"r","stage":"attempt","rerun_of":null,'
         '"command":"pytest","start":"2026-10-17T12:00:00+00:00",'
         '"end":"2026-10-17T12:00:00+00:00","duration_s":1.3,"outcome":"passed","flaky":false,'
-        '"scope":"attempt","gate_workers":null,"nice":0}'
+        '"scope":"attempt","gate_workers":null,"nice":0,"host":null,"cpus":null,'
+        '"cpu_model":null,"mem_mb":null}'
     )
     assert "rules" not in plain and ruled["rules"] == ["docs", "code"]
     assert list(ruled).index("rules") == list(ruled).index("nice") + 1
@@ -558,3 +560,53 @@ def test_req273_line_from_older_orch(jd):
     a, b = journal.read()
     assert a.get("peak_rss_mb") is None and a.get("cpu_s") is None
     assert "peak_rss_mb" not in a and b["peak_rss_mb"] is None
+
+
+@pytest.mark.req("REQ-334")
+@pytest.mark.parametrize(
+    ("kind", "over", "want"),
+    [
+        ("agent", {"host": "xeon-vm"}, {"host": "xeon-vm"}),
+        (
+            "gate",
+            {"host": "ab12cd34ef56", "cpus": 8, "cpu_model": "Xeon 6", "mem_mb": 16000},
+            {"host": "ab12cd34ef56", "cpus": 8, "cpu_model": "Xeon 6", "mem_mb": 16000},
+        ),
+        (
+            "gate",
+            {"outcome": "reused", "resources": False, "host": "h", "cpus": 4,
+             "cpu_model": "m", "mem_mb": 2},
+            {"host": "h", "cpus": 4, "cpu_model": "m", "mem_mb": 2},
+        ),
+        (
+            "gate",
+            {"host": "h", "cpus": 2, "cpu_model": None, "mem_mb": None},
+            {"host": "h", "cpus": 2, "cpu_model": None, "mem_mb": None},
+        ),
+        (
+            "gate",
+            {"host": "bad host/\n", "cpus": True, "cpu_model": "x" * 101, "mem_mb": 0},
+            {"host": None, "cpus": None, "cpu_model": None, "mem_mb": None},
+        ),
+        ("gate", {"cpu_model": "a\x1bb", "cpus": 1.5}, {"cpu_model": None, "cpus": None}),
+        ("agent", {}, {"host": None}),
+    ],
+)  # fmt: skip
+def test_req334_line_fields(jd, kind, over, want):
+    assert (_agent if kind == "agent" else _gate)(**over) is True
+    (e,) = journal.read()
+    assert {k: e[k] for k in want} == want
+    if kind == "gate" and over.get("outcome") == "reused":
+        assert "peak_rss_mb" not in e
+
+
+@pytest.mark.req("REQ-334")
+def test_req334_older_line(jd):
+    old = {"v": 1, "type": "gate", "ticket": "t", "repo": "r", "stage": "attempt",
+           "command": "x", "start": "2026-10-17T12:00:00+00:00",
+           "end": "2026-10-17T12:00:01+00:00", "duration_s": 1.0, "outcome": "passed",
+           "flaky": False, "scope": "attempt"}  # fmt: skip
+    (jd / "runs.jsonl").write_text(json.dumps(old) + "\n", encoding="utf-8")
+    (line,) = journal.read()
+    assert line.get("host") is None and line.get("cpus") is None
+    assert journal.gate_profile(line) == (None, 0)

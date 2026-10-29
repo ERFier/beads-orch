@@ -25,6 +25,10 @@ GATE_KEYS = {
     "scope",
     "gate_workers",
     "nice",
+    "host",
+    "cpus",
+    "cpu_model",
+    "mem_mb",
 }
 RUN_KEYS = GATE_KEYS | {"peak_rss_mb", "cpu_s"}
 
@@ -271,3 +275,20 @@ def test_req283_release_gate_line_profile(repo, cfg, monkeypatch):  # noqa: F811
     act = schedule.Active(gate_workers=4, nice=10)
     (line,) = _profile_lines(monkeypatch, [act], lambda: gitops.release_gate("db", repo, "rel"))
     assert (line["stage"], line["gate_workers"], line["nice"]) == ("release", 4, 10)
+
+
+@pytest.mark.req("REQ-334")
+@pytest.mark.parametrize("named", [True, False])
+def test_req334_gate_line_host(repo, cfg, tmp_path, monkeypatch, named):  # noqa: F811
+    machine = tmp_path / "machine.toml"
+    machine.write_text('[host]\nname = "xeon-vm"\n' if named else "", encoding="utf-8")
+    monkeypatch.setenv("ORCH_MACHINE_CONFIG", str(machine))
+    monkeypatch.setattr("socket.gethostname", lambda: "secret-box-7")
+    schedule.reset()
+    monkeypatch.setattr(gitops.C, "data", tmp_path / "data", raising=False)
+    assert gitops.run_gate("db", _issue("true"), str(repo))[0] is True
+    (line,) = (r for r in journal.read() if r["type"] == "gate")
+    assert isinstance(line["cpus"], int) and line["cpus"] >= 1
+    if named:
+        assert line["host"] == "xeon-vm"
+    assert "secret-box-7" not in journal.path().read_text()

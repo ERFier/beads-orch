@@ -756,6 +756,12 @@ def _journal_run(db, tid, tool, strategy, role, attempt, session, cwd, run, kind
         if run["timed_out"] or run["exc"] is not None or run["log"] is None:
             rc = None
         r = C.roles.get(role) if role else None
+        try:
+            from . import schedule  # lazy: agentcli must not import it (REQ-255)
+
+            host = schedule.host_info().host
+        except Exception:  # noqa: BLE001 - a host reading never fails a run
+            host = None
         journal.append_agent(
             ticket=tid,
             repo=db,
@@ -778,6 +784,7 @@ def _journal_run(db, tid, tool, strategy, role, attempt, session, cwd, run, kind
             usage=usage,
             peak_rss_mb=run.get("peak_rss_mb"),
             cpu_s=run.get("cpu_s"),
+            host=host,
         )
     except Exception as e:  # noqa: BLE001 - the journal must not change a run's outcome
         log(f"{tid}: journal failed: {type(e).__name__}")
