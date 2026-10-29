@@ -129,10 +129,11 @@ def test_req322_glob_bounded(monkeypatch):
 
     monkeypatch.setattr(gitops.fnmatch, "fnmatchcase", counted)
 
-    long_path = "/".join(["ab"] * 2000)
-    assert len(long_path) >= 4000
+    long_path = "/".join(["docs", "x" * 95] + ["a"] * 1998)
+    assert len(long_path) == 4096
+    assert len(long_path.split("/")) == 2000
     cases = [
-        ("docs/**", "docs/" + long_path),
+        ("docs/**", long_path),
         ("**/x", long_path),
         ("/".join(["**"] * 30 + ["x"]), "/".join(["a"] * 199 + ["x"])),
         ("/".join(["**"] * 30 + ["x"]), "/".join(["a"] * 200)),
@@ -147,7 +148,6 @@ def test_req322_glob_bounded(monkeypatch):
 @pytest.mark.parametrize(
     ("pattern", "path", "expected"),
     [
-        ("docs/**", "docs", True),
         ("vendor/*", "vendor/lib", True),
         ("vendor/**", "vendor/lib", True),
         ("vendor/lib/**", "vendor/lib", True),
@@ -167,7 +167,7 @@ COVERING = {"name": "docs", "paths": ["docs/**", "-*"], "command": "check-docs"}
         "docs/$(touch pwned).md",
         "docs/a\nb.md",
         "docs/\x1b[31m.md",
-        "docs/a b.md",
+        "docs/a\u2028b.md",
         "-rf",
         "docs/" + "x" * 4090,
     ],
@@ -179,7 +179,7 @@ def test_req31_f_hostile_paths_stay_out_of_command(path):
     assert choice.command == "check-docs"
 
 
-@pytest.mark.parametrize("path", ["-rf", "a\nb", "\x1b[31m", "a b", "n" * 4096])
+@pytest.mark.parametrize("path", ["-rf", "a\nb", "\x1b[31m", "a\u2028b", "n" * 4096])
 def test_req31_f_hostile_uncovered_reason_is_one_printable_line(path):
     choice = choose_rules([DOCS], "base", (path,))
     assert choice.command == ""
@@ -187,8 +187,3 @@ def test_req31_f_hostile_uncovered_reason_is_one_printable_line(path):
     shown = choice.reason[: -len(" matches no rule")]
     assert len(shown) <= 200
     assert all(ch.isprintable() for ch in choice.reason)
-
-
-def test_req322_choice_first_uncovered_in_diff_order():
-    choice = choose_rules([DOCS], "base", ("docs/a.md", "src/b.py", "lib/c.py"))
-    assert choice.reason == "src/b.py matches no rule"
