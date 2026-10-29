@@ -4853,6 +4853,10 @@ An id with class `security` has its row below; every other id resolves through t
 | REQ-323 | spec | acceptance-gate: A changed path without a rule keeps the stage's command |
 | REQ-324 | spec | acceptance-gate: gate_rules is validated and probed |
 | REQ-325 | spec | run-journal: Gate lines name the rules that chose their command |
+| REQ-326 | spec | change-pipeline: The follow-up step creates the Workflow follow-up after the release |
+| REQ-327 | spec | change-pipeline: The follow-up step comes after the release step |
+| REQ-328 | spec | spec-planning: The Workflow follow-up gets no ticket in a plan |
+| REQ-329 | spec | spec-planning: A needed orch.toml change is a numbered task |
 
 System derivation: these refine the system requirement that **test tooling must not expand the dispatcher's trust surface** and that the **integrity of the reviewed-content boundary is verifiable** (system DFD, test trust boundary; confirm the exact `SREQ-*` against the system security model). They also follow the non-negotiables in AGENTS.md ("Tests are offline"; committed fakes are "trusted only as far as review goes").
 
