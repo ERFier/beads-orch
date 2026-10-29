@@ -129,6 +129,27 @@ def _resources(peak_rss_mb: object, cpu_s: object) -> dict:
     return {"peak_rss_mb": _measured(peak_rss_mb, 0), "cpu_s": _measured(cpu_s, 1)}
 
 
+_HOST_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")
+
+
+def _host(value: object) -> str | None:
+    """A host id (ADR-0064): 1 to 64 of letters, digits, `.`, `_`, `-`, else None."""
+    return value if isinstance(value, str) and _HOST_RE.fullmatch(value) else None
+
+
+def _count(value: object) -> int | None:
+    """An integer >= 1 (not a bool), else None."""
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        return None
+    return value
+
+
+def _cpu_model(value: object) -> str | None:
+    """A non-empty string of at most 100 printable characters, else None."""
+    ok = isinstance(value, str) and 1 <= len(value) <= 100 and value.isprintable()
+    return value if ok and isinstance(value, str) else None
+
+
 def append_agent(
     *,
     ticket: str,
@@ -153,6 +174,7 @@ def append_agent(
     peak_rss_mb: float | None = None,
     cpu_s: float | None = None,
     resources: bool = True,
+    host: str | None = None,
 ) -> bool:
     """Append one agent line (ADR-0022 Decision 2); False when the journal is off or failed."""
     if not enabled():
@@ -177,6 +199,7 @@ def append_agent(
         "status": _cut(status, _NAME),
         "log": _cut(log, _PATH),
         "transcript": _cut(transcript, _PATH),
+        "host": _host(host),
     }
     cleaned = clean_usage(usage)
     if cleaned is not None:
@@ -206,6 +229,10 @@ def append_gate(
     cpu_s: float | None = None,
     resources: bool = True,
     rules: tuple[str, ...] | None = None,
+    host: str | None = None,
+    cpus: int | None = None,
+    cpu_model: str | None = None,
+    mem_mb: int | None = None,
 ) -> bool:
     """Append one gate line (ADR-0022 Decision 2, ADR-0028 Decision 5).
 
@@ -231,6 +258,12 @@ def append_gate(
     }
     if rules is not None:
         line["rules"] = [_cut(n, _NAME) for n in rules]
+    line |= {
+        "host": _host(host),
+        "cpus": _count(cpus),
+        "cpu_model": _cpu_model(cpu_model),
+        "mem_mb": _count(mem_mb),
+    }
     if isinstance(tests, dict):
         line["tests"] = tests
     if resources:
