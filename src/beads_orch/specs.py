@@ -514,9 +514,14 @@ def sync_specs(s):
         return
     cache: dict[str, list[dict]] = {}
     for k, rec in (s.get("specs") or {}).items():
-        if rec.get("done") or rec.get("open_plan") or not rec.get("tickets"):
+        if rec.get("done") or not rec.get("tickets"):
             continue
         repo, path = k.split(":", 1)
+        if rec.get("open_plan"):
+            if not _closed(repo, rec["open_plan"]):
+                continue
+            log(f"{k}: open planning ticket {rec['open_plan']} is closed; clearing open_plan")
+            rec.pop("open_plan")
         epic = rec.get("epic")
         if not all(_closed(repo, t) for t in rec["tickets"] if t != epic):
             continue

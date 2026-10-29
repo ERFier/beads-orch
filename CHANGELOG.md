@@ -6,6 +6,17 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.38.0] - 2026-10-29
+
+### Added
+
+- Gate rules in `orch.toml` choose the gate command by the paths a merge or attempt changes; any uncovered path keeps the full gate, and the release always runs `test_command`.
+
+### Fixed
+
+- A concurrent state save no longer restores a cleared `open_plan` on a spec record, and a record whose `open_plan` ticket is already closed is repaired, so a change no longer waits forever for its archive ticket.
+
+
 ## [0.37.0] - 2026-10-29
 
 ### Added

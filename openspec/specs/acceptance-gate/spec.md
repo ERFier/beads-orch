@@ -6,7 +6,7 @@ Defines how orch composes and runs the acceptance gate for a ticket: the command
 ## Requirements
 
 ### Requirement: Attempt gate command
-After a work run, orch SHALL run the ticket's `TEST:` line as the gate command when the description has one. Otherwise it SHALL run the repo's `attempt_test_command` when that is set and not empty, and otherwise the repo's `test_command`. When all three are missing or empty, there SHALL be no gate and the run counts as passed, as before. A role with `run_tests = false` SHALL skip this gate.
+After a work run, orch SHALL run the ticket's `TEST:` line as the gate command when the description has one. Otherwise it SHALL run the command chosen by gate rules of stage `attempt` when they apply, else the repo's `attempt_test_command` when that is set and not empty, else its `test_command`. When all are missing or empty, there SHALL be no gate and the run counts as passed. A role with `run_tests = false` SHALL skip this gate.
 
 #### Scenario: TEST line present
 - **WHEN** a ticket's description contains `TEST: pytest tests/test_a.py`, the repo's `attempt_test_command` is `pytest -m "not e2e"` and its `test_command` is `pytest`
@@ -23,6 +23,14 @@ After a work run, orch SHALL run the ticket's `TEST:` line as the gate command w
 #### Scenario: attempt_test_command not a string
 - **WHEN** a repo sets `attempt_test_command = ["pytest"]`
 - **THEN** every `orch` command that loads the config exits non-zero naming `attempt_test_command`
+
+#### Scenario: Gate rule at the attempt gate
+- **WHEN** a ticket without a `TEST:` line changed only `docs/a.md`, the repo's `attempt_test_command` is `pytest -m unit`, and a rule `docs` with `paths = ["docs/**"]`, `command = "make docs"` and the default stages exists
+- **THEN** the attempt gate runs `make docs`
+
+#### Scenario: TEST line wins over a gate rule
+- **WHEN** the same ticket's description contains `TEST: pytest tests/test_a.py`
+- **THEN** the attempt gate runs `pytest tests/test_a.py`
 
 ### Requirement: Gate setup runs before every gate command
 When a repo sets `gate_setup`, orch SHALL run it before each gate command for that repo (attempt and merge), in the same shell process, so that environment changes it makes (for example an activated venv or an exported variable) apply to the gate command. The gate command SHALL NOT run when the setup fails. Without `gate_setup`, or with an empty value, the gate command SHALL run exactly as before.
@@ -44,11 +52,12 @@ When a repo sets `gate_setup`, orch SHALL run it before each gate command for th
 - **THEN** the gate command is not run and the gate fails
 
 ### Requirement: Merge gate runs the repo's full gate
-Before merging, orch SHALL run `gate_setup` and then the merge gate command, regardless of the ticket's `TEST:` line and of `attempt_test_command`.
-- Ticket merges into the base branch, change merges and the release use `test_command` (scope `full`).
-- A ticket merge into an integration branch uses `integration_test_command`, else `test_command` (scope `integration`).
-- An empty command falls back to the `TEST:` line, and when that is empty too there is no gate.
-- Reuse follows "A gate already passed on the same tree is not repeated".
+Before merging, orch SHALL run `gate_setup` and the merge gate command, whatever the `TEST:` line and `attempt_test_command` say.
+- Base-branch ticket merges, change merges, release: `test_command` (scope `full`).
+- Integration-branch ticket merge: `integration_test_command`, else `test_command`.
+- Applying gate rules of stage `integration` or `base` replace these; never at the release.
+- Empty: the `TEST:` line, else no gate.
+- Reuse: "A gate already passed on the same tree is not repeated".
 
 #### Scenario: Narrowed TEST line
 - **WHEN** a ticket's `TEST:` line is `pytest tests/test_a.py`, the repo's `test_command` is `pytest`, and the ticket is merged
@@ -81,6 +90,10 @@ Before merging, orch SHALL run `gate_setup` and then the merge gate command, reg
 #### Scenario: No integration_test_command
 - **WHEN** a repo with integration branches sets only `test_command = "pytest"`
 - **THEN** every merge gate runs `pytest`, as before this change
+
+#### Scenario: Docs-only ticket merge into the base branch
+- **WHEN** a repo sets `test_command = "pytest"` and a rule `docs` with `paths = ["openspec/**"]`, `command = "make docs"` and `stages = ["base"]`, and a standalone ticket that changed only `openspec/changes/x/proposal.md` merges into the base branch
+- **THEN** the merge gate runs `make docs`
 
 ### Requirement: Configurable gate shell
 orch SHALL run every gate command, including its setup, through the argument list `[general] gate_shell` with the composed command appended as the last argument. The default SHALL be `["bash", "-lc"]`. orch SHALL NOT pass the gate command through `shell=True` or any other shell than the configured one. A `gate_shell` that is not a non-empty list of strings SHALL be rejected at config load with a message naming the key.
@@ -328,3 +341,72 @@ The per-repo key `attempt_check_command` SHALL be optional. A value that is not 
 #### Scenario: Doctor probes the check
 - **WHEN** a repo sets `attempt_check_command = "sh -c true"` and `orch doctor --gate` runs
 - **THEN** the gate line of that repo covers `attempt_check_command`
+
+### Requirement: Gate rules choose gate commands by changed paths
+A repo MAY set `[[repos.<db>.gate_rules]]`, each with `name`, `paths` (globs), `command` and optional `stages` (`attempt`, `integration`, `base`; default all). For a gate of stage S, orch SHALL take the changed paths from git against the gate's target. When every path matches a glob of a rule of S, the gate SHALL run, in one gate run, the commands of the matching rules of S in config order, each once, and log `<ticket>: gate rules <names> chosen for <n> changed paths`.
+
+#### Scenario: Two rules cover the change
+- **WHEN** a ticket merge changed `docs/a.md` and `src/b.py`, and the rules `docs` (`paths = ["docs/**"]`, `command = "make docs"`) and `code` (`paths = ["src/**"]`, `command = "pytest"`) apply to stage `base`
+- **THEN** one gate runs `make docs` and then `pytest`, the run fails when either fails, and the log names `gate rules docs, code chosen for 2 changed paths`
+
+#### Scenario: Glob stays within a segment
+- **WHEN** a rule has `paths = ["docs/*.md"]` and a ticket changed only `docs/sub/a.md`
+- **THEN** the rule does not cover the change and the stage's command runs
+
+#### Scenario: Stage not listed
+- **WHEN** a rule `docs` has `stages = ["integration"]` and a docs-only ticket merges into the base branch
+- **THEN** the merge gate runs `test_command`
+
+#### Scenario: Rule commands do not regroup
+- **WHEN** two rules match and the first command is `false || true`
+- **THEN** the second command still runs only after the first block succeeded, and both run in one gate shell process
+
+#### Scenario: Hostile path name
+- **WHEN** a docs rule covers `docs/**` and the ticket adds `docs/$(touch pwned).md`
+- **THEN** the docs rule's command runs, the gate command text contains no part of the path, and no file `pwned` is created
+
+#### Scenario: Different rules, different record
+- **WHEN** a rule gate passed on a tree, and later a gate of the same stage runs `test_command` on the same tree
+- **THEN** the later gate runs and is not reused
+
+### Requirement: A changed path without a rule keeps the stage's command
+The stage's command SHALL run as without rules when any changed path matches no rule of the stage, when the change has no paths, or when git cannot tell what changed; orch SHALL log `gate rules not used: <reason>` with the first uncovered path cleaned to one line. The release gate SHALL always run `test_command`. A gate chosen by rules SHALL NOT run `gate_rerun`. Without `gate_rules`, every gate SHALL run exactly as before.
+
+#### Scenario: One uncovered path
+- **WHEN** a docs rule covers `docs/**` and a ticket merge changed `docs/a.md` and `src/b.py`
+- **THEN** the merge gate runs the stage's command and the log has `gate rules not used: src/b.py matches no rule`
+
+#### Scenario: Diff fails
+- **WHEN** the repo has rules and `git diff` against the target fails
+- **THEN** the merge gate runs the stage's command, `ORCH_GATE_CHANGED` holds `*`, and the log has `gate rules not used: changed paths unknown`
+
+#### Scenario: Release stays full
+- **WHEN** a rule with `paths = ["**"]` and `stages = ["base"]` exists and the pipeline's release step runs its gate
+- **THEN** the release gate runs `test_command`
+
+#### Scenario: No rerun of a rule gate
+- **WHEN** the repo sets `gate_rerun = "pytest --lf"` and a gate chosen by rules fails as a code failure
+- **THEN** `pytest --lf` does not run and the gate fails
+
+#### Scenario: No rules
+- **WHEN** a repo has no `gate_rules`
+- **THEN** every gate's command, script, fingerprint and journal line are the same as before this change
+
+### Requirement: gate_rules is validated and probed
+`gate_rules` SHALL be optional. Config load SHALL reject a value that is not a list of tables; a rule with a missing, empty or ill-typed `name`, `paths` or `command`; a name that is not `[a-z0-9][a-z0-9-]{0,31}` or repeats; an unknown stage or key; and a glob that is empty, starts with `/`, contains `\`, an empty, `.` or `..` segment, or `**` inside a segment. Messages SHALL name the repo and the key. `orch doctor --gate` SHALL probe each rule's command.
+
+#### Scenario: Glob escapes the repo
+- **WHEN** a rule has `paths = ["../x/**"]`
+- **THEN** every `orch` command that loads the config exits non-zero naming the repo and `paths`
+
+#### Scenario: Unknown stage
+- **WHEN** a rule has `stages = ["release"]`
+- **THEN** config load fails naming `stages`
+
+#### Scenario: Invalid rule on reload
+- **WHEN** `orch run` is running and `orch.toml` gains a rule without `command`
+- **THEN** the loop logs `config reload failed` naming `command` and keeps the previous rules
+
+#### Scenario: Doctor probes a rule
+- **WHEN** a rule's command is `missing-tool docs` and `orch doctor --gate` runs
+- **THEN** the gate check of that repo fails naming the rule and `missing-tool`

@@ -375,6 +375,19 @@ def _finishing(monkeypatch, rec):
     return rec, s, calls
 
 
+def test_open_plan_naming_a_closed_ticket_is_cleared_and_the_change_proceeds(monkeypatch):
+    rec, _, calls = _finishing(monkeypatch, {"open_plan": "p3", "archive_ticket": "a"})
+    assert "open_plan" not in rec and rec["done"] is True
+    assert calls == [("close", ("db", "e", "Change archived; living specs updated"))]
+
+
+def test_open_plan_naming_an_open_ticket_still_blocks(monkeypatch):
+    monkeypatch.setattr(specs, "_closed", lambda repo, tid: False)
+    s = {"specs": {"db:p": {"tickets": ["t"], "open_plan": "p3"}}}
+    specs.sync_specs(s)
+    assert s["specs"]["db:p"]["open_plan"] == "p3"
+
+
 def test_integration_record_without_a_branch_finishes_as_before(monkeypatch):
     rec, _, calls = _finishing(monkeypatch, {"integration": True})
     assert rec["done"] is True

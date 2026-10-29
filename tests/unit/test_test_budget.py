@@ -606,3 +606,10 @@ def test_req284_like_gates(lines, expected):
     assert (actual["added_tests"], actual["added_e2e"]) == (100, 20)
     assert actual["est_s"] is not None
     assert actual["ref_ticket"] == "other"
+
+
+@pytest.mark.req("REQ-325")
+def test_req325_budget():
+    ref = _budget_line("other")
+    assert journal.test_budget([ref, _budget_line(rules=["docs"])], "r", {"change"}, "") is None
+    assert journal.test_budget([ref, _budget_line(rules=[])], "r", {"change"}, "") is not None

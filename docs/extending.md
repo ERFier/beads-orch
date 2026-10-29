@@ -385,6 +385,87 @@ Nothing to migrate: without the new keys every gate runs the same command as bef
 5. **This repo:** its workflow follow-up sets `test_budget_s = 30` and `test_budget_e2e = 5` in `[repos.beads-orch]`.
 6. The change is not BREAKING for `orch.toml` or result files: it adds optional repo keys, one record field, one label, one metrics table and one doctor check, with no result-file field.
 
+## Gate rules (`[[repos.<db>.gate_rules]]`, ADR-0061)
+
+A gate rule chooses the gate command by the paths a gate's diff changes. A change that touches only documentation can run the documentation build instead of the whole suite, and anything a rule does not cover keeps the command it had before.
+
+```toml
+[[repos.app.gate_rules]]
+name    = "docs"
+paths   = ["docs/**", "openspec/**", "changelog.d/**", "*.md"]
+command = "python -m sphinx -W -b html -c docs . \"$ORCH_GATE_REPORT/site\""
+stages  = ["integration", "base"]   # optional; default all three
+```
+
+Put the rule tables after all plain keys of the `[repos.<db>]` table. The key is optional, and a repo without it behaves exactly as before.
+
+| Key | Type, default | Meaning |
+|---|---|---|
+| `name` | required, `[a-z0-9][a-z0-9-]{0,31}`, unique in the repo | named in the log lines and the journal |
+| `paths` | required, non-empty list of globs | the paths the rule covers |
+| `command` | required, non-empty string | the gate command for those paths |
+| `stages` | non-empty list without duplicates, default all three | the gates the rule applies to |
+
+Any other key, and a `gate_rules` value that is not a list of tables, stops every `orch` command with exit 2 and a message naming the repo, the rule and the key; on reload the previous configuration is kept.
+
+### Stages
+
+| Stage | Gate |
+|---|---|
+| `attempt` | the attempt gate |
+| `integration` | a ticket merge into a change's integration branch (scope `integration`) |
+| `base` | a ticket merge or the change merge into the base branch (scope `full`), but not the release |
+
+The stage names follow the gate target, not `ORCH_GATE_SCOPE`, because a narrowed gate is not "full". `ORCH_GATE_SCOPE` keeps its value for a rule gate: a `base` rule gate still has scope `full`.
+
+### Glob syntax
+
+A glob is matched against git's repository-relative path with `/` separators, case-sensitively, anchored at both ends. A segment `**` matches zero or more path segments; every other segment matches exactly one path segment, and `*`, `?` and `[...]` never cross a `/`.
+
+| Glob | Matches | Does not match |
+|---|---|---|
+| `docs/**` | `docs` itself, `docs/a.md`, `docs/x/y.md` | `a/docs/a.md` |
+| `docs/*.md` | `docs/a.md` | `docs/x/a.md`, `a/docs/a.md` |
+| `*.md` | `README.md` (root only) | `docs/a.md` |
+| `**/conf.py` | `conf.py`, `docs/conf.py`, `a/b/conf.py` | `docs/conf.pyc` |
+
+A glob is rejected at load when it is empty or starts with `/`, contains `\`, an empty segment (`a//b`, a trailing `/`) or a `.` or `..` segment, or has `**` inside a segment (`a**`). There are no negated patterns and no regular expressions.
+
+### Choosing the command
+
+For a gate of one stage, orch considers the rules that name the stage, in config order, and the paths the gate's diff changes. The paths come from git only: the same diff as `ORCH_GATE_CHANGED` for merge gates, and `<merge base>...HEAD` after the commit for an attempt gate. Ticket text, labels and result files never select a path, a rule or a stage.
+
+- **All covered:** the rules apply only when every changed path matches at least one glob of at least one of those rules. The gate command is then the commands of the rules that match at least one path, in config order, each once. Several commands run in one gate shell as `{ <c1>` newline `} && { <c2>` newline `}`, so a `||`, `;` or comment in one cannot regroup another.
+- **Fallbacks:** when a path matches no rule, when there are no changed paths, or when git cannot tell, the stage's command runs exactly as without rules.
+- **Attempt gate:** a ticket's `TEST:` line wins, and rules are consulted only when the ticket has none. `attempt_check_command` is still run first, so the attempt command is `<check> && <rule command>`.
+- **Merge gates:** rules replace the scope's command, `test_command` and the `TEST:` fallback.
+- **Release:** the release gate never consults rules and always runs `test_command`.
+- **`gate_rerun`:** a gate whose command was chosen by rules runs no `gate_rerun`, because the rerun is written for the stage's command.
+- **Reuse:** the composed text is the gate command in the log, the journal and the reuse fingerprint, so a rule gate and a full gate on the same tree never reuse each other's record, and an edited rule command runs again.
+
+A rule command runs like any gate command: after `gate_setup`, with `ORCH_GATE_CHANGED` and `ORCH_GATE_REPORT` for merge gates, under the gate timeout.
+
+### Log lines and the journal field `rules`
+
+```text
+<ticket>: gate rules docs, lint chosen for 3 changed paths
+<ticket>: gate rules not used: src/app.py matches no rule
+<ticket>: gate rules not used: no changed paths
+<ticket>: gate rules not used: changed paths unknown
+```
+
+The first line is logged before `<stage> gate started`; the others only when rules exist for the stage but do not apply. A gate line of the journal whose command was chosen by rules gets the optional field `rules`, the rule names in config order. Lines of the stage's command have no such field. The gate-debt window (`gate_target_s`) and the test budget skip lines with `rules`, so a short docs gate never lowers the measured full-gate time.
+
+`orch doctor --gate` probes every rule command after `gate_setup` and names a missing program as `gate_rules[<name>]`.
+
+### Tests that read documentation
+
+A rule replaces the whole suite for the paths it covers. If a test reads files under a covered path (a link check, a doc-reference test), put that test into the rule's command, or leave the path out of the rule's `paths`; otherwise a change to that path no longer runs it before merging.
+
+### Migration
+
+Migration: none. The key is optional and older orch versions ignore it and the journal field. To roll back, remove the rules.
+
 ## Merge approval (`[repos.<db>] require_approval`, `[repos.<db>.approval]`)
 
 `require_approval` decides whether a merge into the base branch waits for a human (ADR-0024). It takes three values; a missing key means `true`:

@@ -205,6 +205,7 @@ def append_gate(
     peak_rss_mb: float | None = None,
     cpu_s: float | None = None,
     resources: bool = True,
+    rules: tuple[str, ...] | None = None,
 ) -> bool:
     """Append one gate line (ADR-0022 Decision 2, ADR-0028 Decision 5).
 
@@ -228,11 +229,20 @@ def append_gate(
         "gate_workers": gate_workers,
         "nice": nice,
     }
+    if rules is not None:
+        line["rules"] = [_cut(n, _NAME) for n in rules]
     if isinstance(tests, dict):
         line["tests"] = tests
     if resources:
         line.update(_resources(peak_rss_mb, cpu_s))
     return append(line)
+
+
+def _rule_gate(line: dict) -> bool:
+    """Whether a gate line ran a command chosen by gate rules (ADR-0061): `rules` is a
+    non-empty list of strings; any other value counts as a missing field."""
+    rules = line.get("rules")
+    return isinstance(rules, list) and bool(rules) and all(isinstance(n, str) for n in rules)
 
 
 def gate_profile(line: dict) -> Profile | None:
@@ -281,7 +291,7 @@ def debt_window(lines: list[dict], repo: str, after: datetime | None, size: int)
             continue
         if line.get("stage") != "merge" or gate_scope(line) != "full":
             continue
-        if line.get("outcome") != "passed":
+        if line.get("outcome") != "passed" or _rule_gate(line):
             continue
         d = line.get("duration_s")
         if type(d) not in (int, float) or not math.isfinite(d) or d < 0:  # type: ignore[arg-type, operator]
@@ -308,6 +318,7 @@ def _budget_gate(line: object, repo: str) -> bool:
         and line.get("stage") == "merge"
         and gate_scope(line) == "full"
         and line.get("outcome") == "passed"
+        and not _rule_gate(line)
         and _fin(line.get("duration_s"))
         and line["duration_s"] >= 0
         and isinstance(line.get("ticket"), str)
