@@ -681,7 +681,7 @@ A base conflict of an integration change is resolved differently: with `integrat
 
 ## Security model
 
-See [security/threat-model.md](security/threat-model.md). In short:
+See the [threat model](security/threat-model.md), [security requirements](security/security-requirements.md), [risk register](security/risk-register.md) and [data-flow diagrams](security/dfd.md). In short:
 - **Trusted:** `orch.toml` and plugins (the operator's).
 - **Machine settings (ADR-0045, ADR-0064):** the machine-local `machine.toml` (`ORCH_MACHINE_CONFIG`, `%APPDATA%\orch\machine.toml` or `~/.config/orch/machine.toml`) is operator configuration like `orch.toml`. It holds names, times, numbers and work kinds from fixed sets, no command, no path that is run and no prompt text; every value is checked by `schedule.load`, unknown keys are rejected, `nice` is 0–19 (only lowering), and `ORCH_GATE_WORKERS` is an integer orch formats itself and passes only in the gate environment, outside the reuse fingerprint. The optional `[host] name` is the operator's host label. Without it, orch records a prefixed SHA-256 hash of the machine id, or of the hostname when no machine id is available; it never records either raw value. Host and hardware readings use no subprocess. A hold delays work but never merges, approves or moves a branch. Only `orch run`, `orch status` and `orch doctor` read the file; `orch-agent` never does.
 - **Partly trusted:** prompts and role notes, which are reviewed in their repos.
@@ -713,4 +713,4 @@ cmd.exe batch-argument rules, enabling argument injection. `preflight.check` log
 this is detected (not a failure); the recommended mitigation is to configure a native executable
 instead. Residual protection: Python 3.11.9+/3.12.3+ rejects unsafe arguments to batch files
 (`subprocess` raises `ValueError`). See R-3 in
-[security/threat-model.md](security/threat-model.md).
+[security/risk-register.md](security/risk-register.md).
