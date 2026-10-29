@@ -201,6 +201,36 @@ def test_gate_line_roundtrip(jd):
     assert list(b) == GATE_KEYS[:-2]
 
 
+@pytest.mark.req("REQ-325")
+def test_req325_field(jd):
+    assert _gate(resources=False) is True
+    assert _gate(resources=False, rules=("docs", "code")) is True
+    plain, ruled = (json.loads(x) for x in (jd / "runs.jsonl").read_text().splitlines())
+    assert (jd / "runs.jsonl").read_text().splitlines()[0] == (
+        '{"v":1,"type":"gate","ticket":"t-1","repo":"r","stage":"attempt","rerun_of":null,'
+        '"command":"pytest","start":"2026-10-17T12:00:00+00:00",'
+        '"end":"2026-10-17T12:00:00+00:00","duration_s":1.3,"outcome":"passed","flaky":false,'
+        '"scope":"attempt","gate_workers":null,"nice":0}'
+    )
+    assert "rules" not in plain and ruled["rules"] == ["docs", "code"]
+    assert list(ruled).index("rules") == list(ruled).index("nice") + 1
+
+
+@pytest.mark.req("REQ-325")
+def test_req325_debt_window():
+    def gate(duration, **extra):
+        return {
+            "type": "gate", "repo": "r", "stage": "merge", "scope": "full",
+            "outcome": "passed", "duration_s": duration, "start": "2026-10-20T01:00:00+00:00",
+        } | extra  # fmt: skip
+
+    full = [gate(400.0) for _ in range(5)]
+    lines = [x for pair in zip(full, [gate(20.0, rules=["docs"])] * 5, strict=True) for x in pair]
+    assert journal.debt_window(lines, "r", None, 10) == full
+    forged = [gate(20.0, rules=r) for r in (True, "docs", [], [1])]
+    assert journal.debt_window(forged, "r", None, 10) == forged
+
+
 @pytest.mark.parametrize(
     ("line", "expected"),
     [
