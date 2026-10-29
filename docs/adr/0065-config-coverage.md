@@ -1,6 +1,6 @@
 # ADR-0065: `orch doctor` reports opt-in features that `orch.toml` does not set up
 
-Status: Accepted · Date: 2026-10-29 · Candidate `beads-orch-pgi3` · Spec `openspec/changes/config-coverage` · Amends ADR-0023 (a new built-in check `config-coverage`, a feature registry for plugins) · Builds on ADR-0044 Decision 5 (functional rules go to OpenSpec specs)
+Status: Accepted · Date: 2026-10-29 · Candidate `beads-orch-pgi3` · Spec `openspec/changes/config-coverage` · Amends ADR-0023 (a new built-in check `config-coverage`, a feature registry for plugins) · Builds on ADR-0044 Decision 5 (functional rules go to OpenSpec specs) · Amended by ADR-0067 (the `notifications` feature counts `[notify] channels` and checks channel names)
 
 ## Context
 
