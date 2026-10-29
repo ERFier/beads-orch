@@ -1,0 +1,80 @@
+from __future__ import annotations
+
+from dataclasses import replace
+
+import pytest
+
+from beads_orch import hooks
+
+
+@pytest.fixture(autouse=True)
+def registry():
+    saved = list(hooks.FEATURES)
+    hooks.FEATURES.clear()
+    yield
+    hooks.FEATURES[:] = saved
+
+
+def feature(name: str = "sample", **kw) -> hooks.Feature:
+    values = {
+        "name": name,
+        "since": "1.2",
+        "keys": ("roles.rank",),
+        "docs": "docs",
+        "summary": "summary",
+    }
+    values.update(kw)
+    return hooks.Feature(**values)
+
+
+def test_req338_register_keeps_order_and_copy():
+    first = hooks.register_feature(feature("first"))
+    second = hooks.register_feature(feature("second"))
+    result = hooks.features()
+    assert result == [first, second]
+    result.clear()
+    assert hooks.features() == [first, second]
+
+
+def test_req338_duplicate():
+    first = hooks.register_feature(feature())
+    with pytest.raises(ValueError, match="feature 'sample'.*already registered"):
+        hooks.register_feature(feature())
+    assert hooks.features() == [first]
+
+
+@pytest.mark.parametrize(
+    ("changes", "field"),
+    [
+        ({"name": "Bad Name"}, "name"),
+        ({"since": "soon"}, "since"),
+        ({"since": ""}, "since"),
+        ({"keys": ("roles..rank",)}, "keys"),
+        ({"keys": ()}, "keys"),
+        ({"keys": tuple(f"key{i}" for i in range(9))}, "keys"),
+        ({"docs": ""}, "docs"),
+        ({"docs": "line\nbreak"}, "docs"),
+        ({"summary": ""}, "summary"),
+        ({"check": 3}, "check"),
+    ],
+)
+def test_req338_malformed(changes, field):
+    with pytest.raises(ValueError, match=rf"feature .*: {field}"):
+        hooks.register_feature(replace(feature(), **changes))
+    assert hooks.features() == []
+
+
+@pytest.mark.parametrize(
+    ("raw", "path", "expected"),
+    [
+        ({"roles": {"rank": "x"}}, "roles.rank", True),
+        ({}, "roles.rank", False),
+        ({"repos": {"a": {"pipeline": {}}, "b": {}}}, "repos.*.pipeline", True),
+        ({"repos": {"a": {"pipeline": {"steps": []}}}}, "repos.*.pipeline.steps", True),
+        ({"notify": {"ntfy_url": "url"}}, "notify.ntfy_url.x", False),
+        ({}, "*", False),
+        ({"roles": {"enabled": False}}, "roles.enabled", True),
+    ],
+)
+def test_req338_has_key(raw, path, expected):
+    assert hooks.has_key(raw, path) is expected

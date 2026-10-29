@@ -24,6 +24,7 @@ from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
 from . import __version__, beads, gitops, secrets
+from . import pipeline as _pipeline  # noqa: F401  (registers the built-in features)
 from . import strategies as _strategies  # noqa: F401  (registers the strategies)
 from .config import (
     Config,
@@ -36,7 +37,7 @@ from .config import (
     role_tools,
     tool_strategy,
 )
-from .hooks import BUILTIN_STEP_KINDS, STRATEGIES
+from .hooks import BUILTIN_STEP_KINDS, STRATEGIES, features, has_key
 from .util import child_env, direct_url_editable, git, own_group, program_path, sh, temp_usage
 
 STATUSES = ("ok", "warn", "fail")
@@ -370,6 +371,85 @@ def _role_catalog(ctx: Context) -> list[Result]:
                 )
             )
     return out or [Result("ok", "every plannable role has a description", "")]
+
+
+def _config_coverage(ctx: Context) -> list[Result]:
+    cfg = _cfg(ctx)
+    out: list[Result] = []
+    configured_count = 0
+    not_applicable_count = 0
+    for feature in features():
+        try:
+            applies = True if feature.applies is None else feature.applies(cfg)
+            if type(applies) is not bool:
+                out.append(
+                    Result(
+                        "warn",
+                        f"{feature.name}: feature check returned an invalid result",
+                        f"see {feature.docs}",
+                    )
+                )
+                continue
+            if not applies:
+                not_applicable_count += 1
+                continue
+
+            configured = (
+                any(has_key(cfg.raw, key) for key in feature.keys)
+                if feature.configured is None
+                else feature.configured(cfg)
+            )
+            if type(configured) is not bool:
+                out.append(
+                    Result(
+                        "warn",
+                        f"{feature.name}: feature check returned an invalid result",
+                        f"see {feature.docs}",
+                    )
+                )
+                continue
+            if not configured:
+                keys = " or ".join(feature.keys)
+                out.append(
+                    Result(
+                        "warn",
+                        f"{feature.name} (since {feature.since}) is not set up: {feature.summary}",
+                        f"add {keys}; see {feature.docs}",
+                    )
+                )
+                continue
+
+            configured_count += 1
+            problems = [] if feature.check is None else feature.check(cfg)
+            if not isinstance(problems, list) or any(
+                not isinstance(problem, str) for problem in problems
+            ):
+                out.append(
+                    Result(
+                        "warn",
+                        f"{feature.name}: feature check returned an invalid result",
+                        f"see {feature.docs}",
+                    )
+                )
+                continue
+            out.extend(
+                Result("warn", f"{feature.name}: {problem}", f"see {feature.docs}")
+                for problem in problems
+            )
+        except Exception as e:  # noqa: BLE001 - feature checks must not stop doctor
+            out.append(
+                Result(
+                    "warn",
+                    f"{feature.name}: feature check raised {type(e).__name__}: {e}",
+                    f"see {feature.docs}",
+                )
+            )
+    return out or [
+        Result(
+            "ok",
+            f"{configured_count} features set up, {not_applicable_count} not applicable",
+        )
+    ]
 
 
 def _gate_shell(ctx: Context) -> list[Result]:
@@ -1231,6 +1311,12 @@ _BUILTINS: tuple[Check, ...] = (
         "host",
         _role_catalog,
         doc="Plannable roles have a description; cross_family review roles span families.",
+    ),
+    Check(
+        "config-coverage",
+        "host",
+        _config_coverage,
+        doc="Opt-in features of this orch are set up in orch.toml.",
     ),
     Check("gate-shell", "host", _gate_shell, doc="The gate shell exists and keeps its cwd."),
     Check("roots", "host", _roots, doc="The worktree and snapshot roots are writable."),

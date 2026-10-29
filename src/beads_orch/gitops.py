@@ -49,6 +49,7 @@ from .beads import (
 from .config import (
     GATE_STAGES,
     C,
+    Config,
     _bad_chars,
     all_dbs,
     base_of,
@@ -59,7 +60,7 @@ from .config import (
     root_of,
 )
 from .failures import classify_gate
-from .hooks import emit
+from .hooks import Feature, emit, register_feature
 from .notify import notify
 from .state import OID_RE, IdNumber, tstate
 from .util import git, log, make_run_temp, remove_run_temp, run_temp, sh, temp_env
@@ -3116,3 +3117,27 @@ def _prune_replanned_refs() -> None:
                 log(f"{ref}: ticket tree closed, kept tip removed")
         except Exception as e:  # noqa: BLE001
             log(f"replanned refs of {db} not pruned: {type(e).__name__}")
+
+
+def _integration_repos(cfg: Config) -> list[dict]:
+    repos = cfg.repos if isinstance(cfg.repos, dict) else {}
+    return [
+        r for r in repos.values() if isinstance(r, dict) and r.get("integration_branches") is True
+    ]
+
+
+def _gate_scope_configured(cfg: Config) -> bool:
+    return all("integration_test_command" in r for r in _integration_repos(cfg))
+
+
+register_feature(
+    Feature(
+        "gate-scope",
+        "0.19.0",
+        ("repos.*.integration_test_command",),
+        docs="docs/extending.md, Gate scopes",
+        summary="a repo with integration branches gates them with integration_test_command",
+        applies=lambda cfg: bool(_integration_repos(cfg)),
+        configured=_gate_scope_configured,
+    )
+)

@@ -11,10 +11,11 @@ import importlib.util
 import re
 import threading
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from .config import C
+from .config import C, Config
 from .util import log
 
 if TYPE_CHECKING:
@@ -38,6 +39,24 @@ BUILTIN_STEP_KINDS = frozenset(
     }
 )
 STEP_KIND_RE = re.compile(r"[a-z][a-z0-9-]{0,39}:?")
+FEATURE_NAME_RE = re.compile(r"^[a-z][a-z0-9-]{0,39}$")
+FEATURE_SINCE_RE = re.compile(r"^\d{1,4}\.\d{1,4}(\.\d{1,6})?$")
+FEATURE_KEY_RE = re.compile(r"^(?:[A-Za-z0-9_-]+|\*)(?:\.(?:[A-Za-z0-9_-]+|\*)){0,5}$")
+
+
+@dataclass(frozen=True)
+class Feature:
+    name: str
+    since: str
+    keys: tuple[str, ...]
+    docs: str
+    summary: str
+    applies: Callable[[Config], bool] | None = None
+    configured: Callable[[Config], bool] | None = None
+    check: Callable[[Config], list[str]] | None = None
+
+
+FEATURES: list[Feature] = []
 EVENTS = {
     "merged",
     "answered",
@@ -51,6 +70,58 @@ EVENTS = {
     "provider_resumed",
 }
 _loaded = False
+
+
+def register_feature(feature: Feature) -> Feature:
+    """Register a descriptor for a user configurable feature."""
+    name = feature.name
+    if not isinstance(name, str) or not FEATURE_NAME_RE.fullmatch(name):
+        raise ValueError(f"feature {name!r}: name does not match {FEATURE_NAME_RE.pattern}")
+    if not isinstance(feature.since, str) or not FEATURE_SINCE_RE.fullmatch(feature.since):
+        raise ValueError(f"feature {name!r}: since does not match {FEATURE_SINCE_RE.pattern}")
+    if (
+        not isinstance(feature.keys, tuple)
+        or not 1 <= len(feature.keys) <= 8
+        or any(
+            not isinstance(key, str) or not FEATURE_KEY_RE.fullmatch(key) for key in feature.keys
+        )
+    ):
+        raise ValueError(f"feature {name!r}: keys must be a tuple of 1..8 valid paths")
+    for field in ("docs", "summary"):
+        value = getattr(feature, field)
+        if not isinstance(value, str) or not 1 <= len(value) <= 200 or not value.isprintable():
+            raise ValueError(f"feature {name!r}: {field} must be 1..200 printable characters")
+    for field in ("applies", "configured", "check"):
+        value = getattr(feature, field)
+        if value is not None and not callable(value):
+            raise ValueError(f"feature {name!r}: {field} must be callable or None")
+    if any(existing.name == name for existing in FEATURES):
+        raise ValueError(f"feature {name!r} is already registered")
+    FEATURES.append(feature)
+    return feature
+
+
+def features() -> list[Feature]:
+    """Return a copy of the feature registry."""
+    return list(FEATURES)
+
+
+def has_key(raw: dict, path: str) -> bool:
+    """Return whether a dotted TOML path reaches any value in raw."""
+    values: list[object] = [raw]
+    for part in path.split("."):
+        next_values: list[object] = []
+        for value in values:
+            if not isinstance(value, dict):
+                continue
+            if part == "*":
+                next_values.extend(value.values())
+            elif part in value:
+                next_values.append(value[part])
+        values = next_values
+        if not values:
+            return False
+    return bool(values)
 
 
 def kind(name: str):

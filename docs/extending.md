@@ -1305,6 +1305,8 @@ Alternatives to a read-only review tool must be read-only: every tool a review r
 - `role-escalation` warns when a role's `escalate_to` names a role with the same tools (same order), the same `prompt` and the same `notes` (unset and `""` count as equal): `escalation from <a> to <b> is only a retry: same tools, prompt and notes`. Give the target another tool, prompt or notes, or change `escalate_to`.
 - `role-catalog` warns about a plannable `work` or `plan` role of a repo's level without a description (`role <r> is plannable but has no description; the planner prompts leave it out`) and about a `cross_family` review role whose tools all have the same family (`review role <r> has cross_family = true, but all its tools are of family <f>`).
 
+`config-coverage` reports opt-in features that `orch.toml` does not set up. A missing feature is reported as `<name> (since <since>) is not set up: <summary>`, with a hint to add one of its keys and see its documentation; a feature-specific problem is reported as `<name>: <problem>`, with a documentation hint. The check only warns and never makes `orch doctor` fail. Its built-in features are candidate ranking, the change pipeline, the `follow-up` step, gate scopes and notifications.
+
 **Validation** (exit code 2 at start; a reload keeps the previous configuration):
 
 - `description` that is not a string of 1 to 500 characters, or contains a control character or line break;
@@ -1618,6 +1620,31 @@ def trigger_ci(db, ticket, branch): ...
 **Pauses, `orch pause` and `orch unpause`.** `orch pause <provider> [--for DURATION | --until TIME] [--reason TEXT]` records an open-ended or time-limited manual pause for one configured provider. `orch pause --all` records a workspace dispatch pause that prevents new tickets and agent runs from starting; merges continue. The top-level `dispatch_pause` state field stores `by`, `since`, `until` (which may be null) and `reason`. Provider pause entries store class `manual` with `by`, `since`, and `until = null` for an open-ended pause. `orch unpause [<provider>]` removes the pause of one provider; without a provider it removes every provider pause and the dispatch pause. It prints `unpaused <provider>` or `dispatch resumed` (or `nothing paused`). Manual pauses do not end automatically when `until` is null. Two limits apply to quota pauses: the reset time is capped at 8 days, and on Windows without the `tzdata` package `ZoneInfo` fails for every zone, so every quota pause is one hour. That is safe and keeps the package stdlib-only (ADR-0004); install `tzdata` yourself if you want exact reset times there. `orch pause --all` and the profile holds of [office hours](#office-hours-machine-local-machinetoml-adr-0045) combine: a kind of work is held when either holds it, so a pause holds tickets in off hours and a profile can hold merges while no pause is set.
 
 Hooks run in the dispatcher process with the operator's rights. An exception in a hook is logged and ignored, so the loop keeps going.
+
+### Plugin features
+
+A plugin can register a feature for an opt-in `orch.toml` setting that leaves a function of orch off when it is absent. `Feature` has `name` (lowercase name), `since` (version), `keys` (one to eight dotted `orch.toml` paths), `docs` (documentation pointer), and `summary` (what the feature does). Optional `applies(Config) -> bool`, `configured(Config) -> bool` and `check(Config) -> list[str]` callbacks select where it applies, how it is enabled and which inconsistent settings to report. Registration rejects duplicate names and malformed descriptors with `ValueError`.
+
+Use one of three patterns: rely on the default `configured` check, which considers the feature set up when any declared key exists; provide `applies` when the feature is relevant only to some configurations; or provide `configured` and `check` when setup or consistency needs custom logic. `check` runs only after the feature is applicable and configured.
+
+```python
+from beads_orch import hooks
+
+
+hooks.register_feature(
+    hooks.Feature(
+        name="remote-cache",
+        since="1.2.0",
+        keys=("tools.cache",),
+        docs='"Remote cache" in the plugin guide',
+        summary="remote cache support",
+    )
+)
+```
+
+When a change adds an opt-in `orch.toml` setting without which an orch function stays off, register a `Feature` in the module that implements it. This also applies to plugin features. There is no automatic guard.
+
+Migration: none.
 
 ## 4. Changing orch itself — with orch
 
