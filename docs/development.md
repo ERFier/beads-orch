@@ -98,6 +98,8 @@ python -m sphinx -W --keep-going -b html -c docs . docs/_build/html
 
 Strict means `-W`: every warning is an error, so a broken link, a missing page or a failed check fails the build. `--keep-going` collects all warnings instead of stopping at the first one.
 
+The Mermaid diagrams are drawn in the browser by mermaid.js, so the build itself stays offline. Viewing the diagrams loads mermaid.js from a CDN unless `docs/conf.py` sets `mermaid_version` or `mermaid_js_url` otherwise.
+
 The CLI, configuration and prompt references are generated at build time from the code (the argument parser, the `orch.toml` keys and the bundled prompts), so they cannot drift from it. The label check compares the label reference with the labels the code uses and warns when they differ.
 
 Until GitHub Pages is enabled, read the site locally with the build command above. `.github/workflows/docs.yml` builds the site for every pull request and for pushes to `develop` and `main`; it deploys to GitHub Pages only when the repository variable `DOCS_PAGES` is `true` and the event is a push to `main` or a manual run. `.readthedocs.yaml` builds the same site on ReadTheDocs without a `sphinx:` key.
