@@ -282,7 +282,7 @@ def sb(repo, monkeypatch):
     }
     monkeypatch.setattr(gitops, "label_rm", lambda db, t, lb: calls["label_rm"].append(lb))
     monkeypatch.setattr(gitops, "label_add", lambda db, t, lb: calls["label_add"].append(lb))
-    monkeypatch.setattr(gitops, "notify", lambda msg, title="": calls["notify"].append(msg))
+    monkeypatch.setattr(gitops, "notify_event", lambda name, msg, **k: calls["notify"].append(msg))
     monkeypatch.setattr(gitops, "set_status", lambda db, t, v: calls["status"].append(v))
     monkeypatch.setattr(gitops, "set_role", lambda db, t, a, b: calls["role"].append((a, b)))
     monkeypatch.setattr(gitops, "emit", lambda *a, **k: None)

@@ -61,7 +61,8 @@ from .config import (
 )
 from .failures import classify_gate
 from .hooks import Feature, emit, register_feature
-from .notify import notify
+from .notify import event as notify_event
+from .notify import safe, ticket_text
 from .state import OID_RE, IdNumber, tstate
 from .util import git, log, make_run_temp, remove_run_temp, run_temp, sh, temp_env
 
@@ -2179,8 +2180,14 @@ def hold_after_env_fault(db, tid, why, kind):
     """Keep ready-to-merge and add needs-human for an env/checkout merge fault."""
     label_add(db, tid, "ready-to-merge")
     label_add(db, tid, "needs-human")
-    head = f"{tid} ({db}) merge blocked ({kind}): re-run `orch approve {tid}`."
-    notify(f"{head}\n{why[-300:]}", "Merge blocked (env)")
+    head = f"{ticket_text(db, tid, _title_of(db, tid))} merge blocked ({kind}): "
+    head += f"re-run `orch approve {tid}`."
+    notify_event(
+        "merge-blocked-env",
+        f"{head}\n{approval.clean(why[-300:])}",
+        db=db,
+        subject=key(db, tid),
+    )
     log(f"{tid}: merge blocked ({kind}), held for human — {why[-300:]}")
 
 
@@ -2244,9 +2251,20 @@ def hold_for_approval(
     name = PurePosixPath(ce[0].split(":", 1)[1]).name if ce is not None else ""
     if decision is None:
         if ce is not None:
-            notify(f"{tid} ({db}): change {name} ready → orch approve {tid}", "Ready to merge")
+            text = f"{ticket_text(db, tid, i.get('title'))}: change {safe(name, 100)} ready"
+            notify_event(
+                "ready-to-merge",
+                f"{text} → orch approve {tid}",
+                db=db,
+                subject=key(db, tid),
+            )
         else:
-            notify(f"{tid} ({db}): {i.get('title', '')}\n→ orch approve {tid}", "Ready to merge")
+            notify_event(
+                "ready-to-merge",
+                f"{ticket_text(db, tid, i.get('title'))}\n→ orch approve {tid}",
+                db=db,
+                subject=key(db, tid),
+            )
         why = f" (pipeline step {forced})" if forced else ""
         log(f"{tid}: ready to merge, waiting for approval{why}")
     elif new:
@@ -2291,13 +2309,11 @@ def notify_ready(db: str, i: dict, s: dict) -> None:
     tid = i["id"]
     ce = change_epic(db, tid, s)
     name = PurePosixPath(ce[0].split(":", 1)[1]).name if ce is not None else ""
-    what = (
-        f"change {approval.clean(name)} ready"
-        if ce is not None
-        else approval.clean(i.get("title", ""))
-    )
     entry = approval.stored(s, db, tid)
-    lines = [f"{tid} ({db}): {what}"]
+    if ce is not None:
+        lines = [f"{ticket_text(db, tid, i.get('title'))}: change {safe(name, 100)} ready"]
+    else:
+        lines = [ticket_text(db, tid, i.get("title"))]
     if entry:
         lines.append(approval.decision_text(entry).split("; top:")[0])
     sm = tstate(s, db, tid).get("approval_summary")
@@ -2309,7 +2325,12 @@ def notify_ready(db: str, i: dict, s: dict) -> None:
     )
     lines += first or ["no summary available"]
     lines.append(f"→ orch approve {tid}")
-    notify("\n".join(approval.clean(x) for x in lines), "Ready to merge")
+    notify_event(
+        "ready-to-merge",
+        "\n".join(approval.clean(x) for x in lines),
+        db=db,
+        subject=key(db, tid),
+    )
 
 
 @contextmanager
@@ -2450,9 +2471,23 @@ def route_merge_failure(db, i, s, why, kind) -> str:
     return "sent back"
 
 
-def needs_human(db, tid, why):
+def _title_of(db: str, tid: str) -> str | None:
+    try:
+        title = issue(db, tid).get("title")
+    except Exception:  # noqa: BLE001 - the title is optional in a notification
+        return None
+    return title if isinstance(title, str) else None
+
+
+def needs_human(db, tid, why, title: str | None = None):
     label_add(db, tid, "needs-human")
-    notify(f"{tid} ({db}): {why}", "Ticket needs you")
+    shown = title if title is not None else _title_of(db, tid)
+    notify_event(
+        "needs-human",
+        f"{ticket_text(db, tid, shown)}: {approval.clean(why)}",
+        db=db,
+        subject=key(db, tid),
+    )
     log(f"{tid}: needs human — {why}")
     emit("needs_human", db=db, tid=tid, why=why)
 
@@ -2469,7 +2504,7 @@ def send_back(db: str, i: dict, s: dict, why: str, path: str | None = None) -> b
     limit = C.general.get("max_sendbacks", 3)
     if not isinstance(count, int) or isinstance(count, bool) or count < 0 or count >= limit:
         label_rm(db, tid, "ready-to-merge")
-        needs_human(db, tid, f"send-back limit reached: {first}")
+        needs_human(db, tid, f"send-back limit reached: {first}", i.get("title"))
         return False
     st["sendbacks"] = count + 1
     p = path or wt_path(db, tid)
@@ -2491,7 +2526,12 @@ def reopen_after_merge_failure(db, i, s, why):
     if role and role.startswith("impl-") and role != "impl-complex":
         set_role(db, tid, role, "impl-complex")
     set_status(db, tid, "open")
-    notify(f"{tid} ({db}) sent back: {why[:300]}", "Merge blocked")
+    notify_event(
+        "merge-blocked",
+        f"{ticket_text(db, tid, i.get('title'))} sent back: {approval.clean(why[:300])}",
+        db=db,
+        subject=key(db, tid),
+    )
     log(f"{tid}: sent back — {why.splitlines()[0]}")
 
 

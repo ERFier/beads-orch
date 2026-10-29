@@ -58,7 +58,8 @@ from .gitops import (
     unmerged_paths,
 )
 from .journal import append_pipeline, iso
-from .notify import notify
+from .notify import event as notify_event
+from .notify import safe
 from .specs import PlanError, Ref, on_base, plan_change, repo_format
 from .state import save_state, tstate
 from .util import git, log
@@ -551,7 +552,12 @@ def _close_needs_confirm(db: str, e: dict, tid: str, closed_at: datetime | None)
     if first:
         log(f"pipeline {db}: {text}")
         try:
-            notify(f"pipeline {db}: {text}", "orch pipeline")
+            notify_event(
+                "pipeline-close-check",
+                f"pipeline {safe(db, 100)}: {safe(text, 300)}",
+                db=db,
+                subject=db,
+            )
         except Exception as ex:  # noqa: BLE001 - a failed notification never stops the pipeline
             log(f"pipeline {db}: notification failed: {type(ex).__name__}")
     return True
@@ -1561,9 +1567,13 @@ def _release_commit(ctx: StepContext, rel: dict, directory: str, filename: str) 
     reuse = tuple(x for x in (e["commit"], rel.get("commit")) if isinstance(x, str))
     version = rel["version"]
     with release_worktree(db, version, rel["branch"], e["commit"], reuse) as path:
-        text = f"pipeline {db}: release {version} started: running the release gate"
+        change = f"change {safe(e['change'], 100)}, " if e.get("change") else ""
+        text = (
+            f"pipeline {safe(db, 100)}: {change}release {safe(version, 100)} started: "
+            "running the release gate"
+        )
         try:
-            notify(text, "orch pipeline")
+            notify_event("release-started", text, db=db, subject=db)
         except Exception as ex:  # noqa: BLE001 - a failed notification never stops the release
             log(f"pipeline {db}: notification failed: {type(ex).__name__}")
         ok, why, out = release_gate(db, path, f"release-{version}")
