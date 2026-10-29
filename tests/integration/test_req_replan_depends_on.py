@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from beads_orch import kinds, specs
+from beads_orch.agents import Part
 from beads_orch.config import C
 from tests.e2e.test_flow import _state_ticket
 
@@ -183,6 +184,8 @@ def test_req38_h_other_kinds_ignore_depends_on(env, monkeypatch, kind):
 
     monkeypatch.setattr(kinds, "run_agent", run_agent)
     monkeypatch.setattr(kinds, "render", lambda *a, **k: "")
+    monkeypatch.setattr(kinds, "render_parts", lambda *a, **k: [Part("", "role-prompt", "")])
+    monkeypatch.setattr(kinds, "ticket_context_parts", lambda *a, **k: [Part("", "ticket", "")])
     monkeypatch.setattr(kinds, "snapshot_lease", lambda *a, **k: nullcontext(Path("/snap")))
     monkeypatch.setattr(kinds, "ticket_context", lambda *a, **k: "")
     monkeypatch.setattr(kinds, "q_open_for", lambda *a: False)
