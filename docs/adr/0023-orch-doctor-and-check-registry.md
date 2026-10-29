@@ -1,6 +1,6 @@
 # ADR-0023: `orch doctor`, the check registry, help texts and bash completion
 
-Status: Accepted · Date: 2026-10-17 · Builds on ADR-0004 (stdlib-only runtime package), ADR-0007 (agent-facing command, refusals in an agent run), ADR-0011 (gate setup, gate shell, preflight), ADR-0015 (strategies), ADR-0016 (tool lists, Codex)
+Status: Accepted · Date: 2026-10-17 · Builds on ADR-0004 (stdlib-only runtime package), ADR-0007 (agent-facing command, refusals in an agent run), ADR-0011 (gate setup, gate shell, preflight), ADR-0015 (strategies), ADR-0016 (tool lists, Codex) · Amended by ADR-0065 (check `config-coverage`, feature registry)
 
 ## Context
 

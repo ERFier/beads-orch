@@ -29,6 +29,12 @@ doctor.register(doctor.Check("remote-access", "repo", _remote, doc="Each repo's 
 doctor.register(doctor.Check("raiser", "host", _boom, doc="Always raises."))
 """
 
+# Sets up the opt-in features so `config-coverage` has nothing to warn about (ADR-0065).
+HEALTHY_ROLES = (
+    '\n[roles.rank]\nlevel = "system"\nkind = "rank"\ntool = "fake"\nprompt = "ranker.md"\n'
+)
+HEALTHY_TOML = '\n[repos.csaf-toolkit.pipeline]\nsteps = ["close-candidates"]\n\n[notify]\nntfy_url = { secret = "ntfy-url" }\n'
+
 
 def run(ws, *args, env=None, cwd=None, config=None):
     cmd = [sys.executable, "-m", "beads_orch", *(["--config", config] if config else []), *args]
@@ -56,8 +62,10 @@ def plugin_ws(workspace):
 
 
 def test_healthy_workspace(workspace):
-    ws = workspace()
-    code, out, _ = run(ws, "doctor")
+    ws = workspace(extra_roles=HEALTHY_ROLES)
+    toml = ws.sys / "orch.toml"
+    toml.write_text(toml.read_text(encoding="utf-8") + HEALTHY_TOML, encoding="utf-8")
+    code, out, _ = run(ws, "doctor", env={"ORCH_SECRET_NTFY_URL": "http://127.0.0.1:9/orch-test"})
     rows = lines_of(out)
     # `install` warns in a dev checkout: the orch on PATH is not this source tree's version.
     # `role-catalog` warns: the fixture's system roles have no description (ADR-0027 D4).

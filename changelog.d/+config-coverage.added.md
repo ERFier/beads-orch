@@ -1,0 +1,1 @@
+`orch doctor` warns about features of the installed orch that `orch.toml` does not set up (check `config-coverage`): candidate ranking, the change pipeline, the `follow-up` step, gate scopes and notifications; plugins can register their own features with `hooks.register_feature`.
