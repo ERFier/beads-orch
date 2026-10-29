@@ -673,9 +673,7 @@ def follow_up_section(text: str) -> str | None:
     return "\n".join(lines).strip() or None
 
 
-def follow_up_text(
-    name: str, tag: str, run: str, path: str, commit: str, section: str
-) -> str:
+def follow_up_text(name: str, tag: str, run: str, path: str, commit: str, section: str) -> str:
     """Describe a released change's follow-up as bounded, quoted untrusted text."""
     block = "\n".join("> " + line if line else ">" for line in clean(section).split("\n"))
     if len(block) > FOLLOW_UP_MAX:

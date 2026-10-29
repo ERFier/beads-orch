@@ -10,7 +10,10 @@ from beads_orch.candidates import CUT_NOTE
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
-        ("## 7. Integration\n- Done\n\n## Workflow follow-up\n\n- Check release\n", "- Check release"),
+        (
+            "## 7. Integration\n- Done\n\n## Workflow follow-up\n\n- Check release\n",
+            "- Check release",
+        ),
         ("## Workflow follow-up\n- Check\n## Notes\nOther", "- Check"),
         ("## Workflow follow-up\n- Check\n### Detail\nKeep", "- Check\n### Detail\nKeep"),
         ("## workflow follow-up  \n- Check", "- Check"),
