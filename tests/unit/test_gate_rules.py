@@ -26,6 +26,9 @@ from beads_orch.gitops import RuleChoice, choose_rules, glob_match
         ("docs/[ab].md", "docs/b.md", True),
         ("docs/[ab].md", "docs/a/b.md", False),
         ("docs/**", "Docs/a.md", False),
+        ("**/x", "docs/" + "a/" * 2000 + "x", True),
+        ("docs/**", "docs/" + "a/" * 2000 + "x", True),
+        ("**/x", "docs/" + "a/" * 2000 + "y", False),
     ],
 )
 def test_req322_glob(pattern, path, expected):

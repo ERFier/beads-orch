@@ -18,7 +18,6 @@ from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from functools import cache
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
@@ -547,23 +546,23 @@ def _selected_cmd(i, db, merge=False, *, scope: str = "full") -> str:
 
 
 def glob_match(pattern: str, path: str) -> bool:
-    """Match a whole repository-relative path with memoised segment globs."""
+    """Match segment globs iteratively in O(pattern segments * path segments)."""
     patterns = pattern.split("/")
     segments = path.split("/")
-
-    @cache
-    def match(pi: int, si: int) -> bool:
-        if pi == len(patterns):
-            return si == len(segments)
-        if patterns[pi] == "**":
-            return match(pi + 1, si) or (si < len(segments) and match(pi, si + 1))
-        return (
-            si < len(segments)
-            and fnmatch.fnmatchcase(segments[si], patterns[pi])
-            and match(pi + 1, si + 1)
-        )
-
-    return match(0, 0)
+    reachable = {0}
+    for part in patterns:
+        if not reachable:
+            return False
+        if part == "**":
+            # Zero or more segments from any reachable index covers this entire suffix.
+            reachable = set(range(min(reachable), len(segments) + 1))
+        else:
+            reachable = {
+                index + 1
+                for index in reachable
+                if index < len(segments) and fnmatch.fnmatchcase(segments[index], part)
+            }
+    return len(segments) in reachable
 
 
 class RuleChoice(NamedTuple):
