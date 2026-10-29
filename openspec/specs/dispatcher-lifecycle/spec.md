@@ -17,7 +17,7 @@ Defines how the dispatcher starts, stops and recovers: one running loop per work
 - **THEN** `orch run` logs a warning, takes over the lock and starts
 
 ### Requirement: Graceful shutdown
-On the first interrupt (Ctrl+C or SIGINT), `orch run` SHALL let every running job finish, start no further job, and exit, logging that it will stop and naming the running tickets. On a second interrupt it SHALL stop every running agent and gate, set each running job's ticket back to `open` without counting an attempt, save its state and exit. Agent and gate processes SHALL NOT receive the console's interrupt themselves.
+On the first interrupt (Ctrl+C or SIGINT), `orch run` SHALL let every running job finish, start no further job, and exit, logging that it will stop and naming the running tickets. On a second interrupt it SHALL stop every running agent and gate, set each running job's ticket back to `open` without counting an attempt, save its state and exit. Agent and gate processes SHALL NOT receive the console's interrupt themselves. The interrupt handler SHALL NOT wait for a lock that the interrupted thread may hold. It SHALL take no lock that is not re-entrant, so an interrupt that arrives while the main thread holds the lock of an event the loop uses still takes effect.
 
 #### Scenario: One Ctrl+C
 - **WHEN** the user presses Ctrl+C once while an agent works on a ticket
@@ -31,6 +31,11 @@ On the first interrupt (Ctrl+C or SIGINT), `orch run` SHALL let every running jo
 #### Scenario: Two Ctrl+C with two jobs
 - **WHEN** the user presses Ctrl+C twice while ticket jobs A and B run agents
 - **THEN** both agent processes are stopped, A and B are `open` with unchanged attempt counts, and orch exits
+
+#### Scenario: Interrupt while the loop's event lock is held
+- **WHEN** the first interrupt arrives while ticket job A runs and the main thread holds the lock of the loop's wake event
+- **THEN** the handler returns without waiting for that lock and logs `stopping after A`
+- **AND** orch lets A finish, dispatches no further ticket and exits
 
 ### Requirement: Recovery of an interrupted ticket
 orch SHALL record in its state every job it runs, with its ticket, and clear the record when the job ends. When `orch run` starts and finds records left by a process that no longer runs, including a single `running` marker of an older orch, it SHALL set each recorded ticket back to `open` without counting an attempt, unless the ticket is closed or carries a hold label. It SHALL log "recovered interrupted run" for each.

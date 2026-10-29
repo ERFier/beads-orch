@@ -1069,7 +1069,8 @@ def run(once=False, max_tickets=None):
     from . import preflight
 
     # Graceful shutdown on SIGINT / SIGBREAK (REQ-9, ADR-0006 Decision 5).
-    # First interrupt: set stop_requested, wake the idle sleep, log, finish current ticket.
+    # First interrupt: set stop_requested, log, finish current ticket (idle_wait sees the flag
+    # within one collect slice).
     # Second interrupt: raise KeyboardInterrupt so the ticket is aborted and orch exits 130.
     stop_requested = [False]
     started_at = datetime.now(UTC)
@@ -1087,8 +1088,10 @@ def run(once=False, max_tickets=None):
     def _on_interrupt(signum, frame):
         if stop_requested[0]:
             raise KeyboardInterrupt
+        # The handler runs between bytecodes of the main thread, which may hold the lock of an
+        # event: it sets plain values, calls os.write and takes only re-entrant locks
+        # (Pool._condition). Never Event.set/clear, Lock.acquire or print (ADR-0006).
         stop_requested[0] = True
-        _wake.set()
         tid = ", ".join(_running_names())
         # No print here: the handler runs between bytecodes, possibly inside a print/flush of
         # the same BufferedWriter, which raises "reentrant call". os.write bypasses the buffer.
