@@ -21,7 +21,9 @@ def test_req353_build_mapping() -> None:
 
 def test_req353_loader_text() -> None:
     loader = (ROOT / "completions/bash/orch").read_text()
-    lines = [line for line in loader.splitlines() if line.strip() and not line.lstrip().startswith("#")]
+    lines = [
+        line for line in loader.splitlines() if line.strip() and not line.lstrip().startswith("#")
+    ]
 
     assert not loader.startswith("#!")
     assert lines == ['eval -- "$(command orch completion bash 2>/dev/null)"']
