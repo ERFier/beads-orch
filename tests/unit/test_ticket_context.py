@@ -131,3 +131,63 @@ def test_ticket_notes_reach_the_prompt_but_not_parent_notes(
         assert "## Ticket notes" not in ctx([_row(parent)], issue_row=i)
     i = {k: v for k, v in beads.issue("db", child).items() if k != "notes"}
     assert "## Ticket notes" not in ctx([_row(parent)], issue_row=i)
+
+
+@pytest.mark.parametrize(
+    ("issue", "st", "answers", "dec", "mem", "change", "kinds"),
+    [
+        ({}, {}, [], "", "", False, ["ticket"]),
+        ({"notes": "n"}, {}, [], "", "", False, ["ticket", "ticket-notes"]),
+        ({}, {}, [{"answer": "a"}], "", "", False, ["ticket", "answers"]),
+        ({}, {"findings": "f"}, [], "", "", False, ["ticket", "findings"]),
+        ({}, {"history": ["h1", "h2", "h3"]}, [], "", "", False, ["ticket", "history"]),
+        ({}, {}, [], "", "", True, ["ticket", "change-tickets"]),
+        ({}, {}, [], "d", "", False, ["ticket", "decisions"]),
+        ({}, {}, [], "", "m", False, ["ticket", "memory"]),
+        (
+            {"notes": "n"},
+            {"findings": "f", "history": ["h"]},
+            [{"answer": "a"}],
+            "d",
+            "m",
+            True,
+            [
+                "ticket",
+                "ticket-notes",
+                "answers",
+                "findings",
+                "history",
+                "change-tickets",
+                "decisions",
+                "memory",
+            ],
+        ),
+    ],
+)
+def test_req332_ticket_context_parts_join(monkeypatch, issue, st, answers, dec, mem, change, kinds):
+    q = [
+        {"id": "q-1", "db": "db", "blocks": "x-1.2", "question": "Q?", "asked_at": "t", **a}
+        for a in answers
+    ]
+    monkeypatch.setattr(agents, "change_members", lambda db, v: [_row("x-9", "late")])
+    monkeypatch.setattr(agents, "ready", lambda db: [])
+    monkeypatch.setattr(agents, "issue", lambda db, tid: {})
+    monkeypatch.setattr(agents, "q_all", lambda: q)
+    monkeypatch.setattr(agents, "decisions_text", lambda db: dec)
+    monkeypatch.setattr(agents, "memories_text", lambda db: mem)
+    monkeypatch.setattr(agents, "C", type("C", (), {"repos": {"db": {"decisions_file": "D.md"}}}))
+    i = {"id": "x-1.2", "title": "me", "description": "body", "labels": ["change:c"], **issue}
+    parts = agents.ticket_context_parts("db", i, st, change_tickets=change)
+    assert [p.kind for p in parts] == kinds
+    assert "".join(p.text for p in parts) == agents.ticket_context(
+        "db", i, st, change_tickets=change
+    )
+    assert not parts[0].text.startswith("\n\n")
+    assert all(p.text.startswith("\n\n") for p in parts[1:])
+    assert parts[0].source == "ticket x-1.2 (Beads, untrusted)"
+    if dec:
+        assert [p.source for p in parts if p.kind == "decisions"] == ["project decisions D.md"]
+    if change:
+        assert [p.source for p in parts if p.kind == "change-tickets"] == [
+            "open tickets of change:c (Beads, untrusted)"
+        ]

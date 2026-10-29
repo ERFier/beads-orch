@@ -126,6 +126,69 @@ def test_custom_prompt_from_an_earlier_version_renders_as_orch_agent(cfg):
     assert out.startswith('orch-agent backlog --from r-7 --title "x"')
 
 
+# --- render_parts (REQ-330, REQ-332) ----------------------------------------------------------
+
+
+def _bundled(name):
+    from importlib import resources
+
+    return resources.files("beads_orch").joinpath("prompts", name).read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("prompt", "copy", "notes", "suffix"),
+    [
+        ("worker.md", None, False, "bundled prompts/worker.md (orch {v})"),
+        ("worker.md", "same", False, "(copy; same as bundled)"),
+        ("worker.md", "edited", False, "(copy; differs from the bundled prompt of orch {v})"),
+        ("worker.md", None, True, "bundled prompts/worker.md (orch {v})"),
+        ("planner.md", None, False, "bundled prompts/planner.md (orch {v})"),
+        ("mine.md", "own $ROLES $TICKET", False, "(no bundled prompt of this name)"),
+    ],
+)
+def test_req332_render_parts_join(cfg, tmp_path, prompt, copy, notes, suffix):
+    if copy == "same":
+        (cfg.prompts_dir / prompt).write_text(_bundled(prompt))
+    elif copy == "edited":
+        (cfg.prompts_dir / prompt).write_text(_bundled(prompt) + "\nextra")
+    elif copy:
+        (cfg.prompts_dir / prompt).write_text(copy)
+    rc = {"prompt": prompt}
+    if notes:
+        cfg.repos["r"]["role_notes_dir"] = "notes"
+        repo = config.repo_path("r")
+        (repo / "notes").mkdir(parents=True)
+        (repo / "notes" / "impl.md").write_text("- be nice\n")
+        rc["notes"] = "impl"
+    parts = agents.render_parts(rc, "r", TICKET="r-1")
+    assert "".join(p.text for p in parts) == agents.render(rc, "r", TICKET="r-1")
+    assert [p.kind for p in parts] == ["role-prompt"] + ["role-notes"] * notes
+    assert parts[0].source.endswith(suffix.format(v=beads_orch.__version__))
+    if notes:
+        assert parts[1].text.startswith("\n\n## Project-specific rules for this role (r)\n\n")
+        assert parts[1].source == f"role notes {repo}/notes/impl.md"
+    if prompt == "mine.md":
+        assert parts[0].placeholders == {"ROLES": "orch.toml [roles]", "TICKET": "ticket"}
+
+
+def test_req330_run_time_placeholders(cfg):
+    cfg.repos["r"]["notes"] = "Python service"
+    run_time = frozenset({"BRANCH", "RESULT_PATH", "REFERENCE", "SNAPSHOT", "SYSTEM_DIR"})
+    (cfg.prompts_dir / "rt.md").write_text(
+        "$BRANCH|$RESULT_PATH|$REFERENCE|$SNAPSHOT|$SYSTEM_DIR|$REPOS|$ORCH"
+    )
+    (part,) = agents.render_parts(
+        {"prompt": "rt.md"}, "r", run_time=run_time, BRANCH="b", RESULT_PATH="/x"
+    )
+    head, repos = part.text.split("|$SNAPSHOT/r", 1)[0], part.text
+    assert head.startswith("$BRANCH|$RESULT_PATH|$REFERENCE|$SNAPSHOT|$SYSTEM_DIR|")
+    assert "`$SNAPSHOT/r`" in repos and str(cfg.snap) not in repos
+    assert "orch-agent" in repos.rsplit("|", 1)[1]
+    assert "Python service" in part.text
+    assert part.placeholders["REPOS"] == "orch.toml [repos.*] notes and the other repo keys"
+    assert part.placeholders["BRANCH"] == "run time"
+
+
 # --- result_path and $RESULT_PATH (ADR-0017) -------------------------------------------------
 
 
