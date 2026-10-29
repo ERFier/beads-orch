@@ -2251,7 +2251,7 @@ hooks.register_feature(
         "change-pipeline",
         "0.17.0",
         ("repos.*.pipeline",),
-        docs="docs/extending.md, Change pipeline ([repos.<db>.pipeline])",
+        docs="docs/extending.md, Change pipeline (`[repos.<db>.pipeline]`)",
         summary="a repo runs its changes through a configured pipeline of steps",
         check=_pipeline_check,
     )
