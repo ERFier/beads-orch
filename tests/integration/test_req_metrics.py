@@ -213,7 +213,7 @@ def test_req117_c_csv_cells_are_formula_guarded(workspace, tmp_path):
     assert "'+1" in {r["name"] for r in seen["metrics-tool.csv"]}
 
 
-def test_req117_d_csv_target_must_be_a_directory_and_only_five_files(workspace, tmp_path):
+def test_req117_d_csv_target_must_be_a_directory_and_only_six_files(workspace, tmp_path):
     ws = workspace()
     _write(ws, [_agent(A1, 1, ticket="x.1", tool="../../evil", role="a/b")])
     blocker = tmp_path / "plain"
@@ -224,7 +224,7 @@ def test_req117_d_csv_target_must_be_a_directory_and_only_five_files(workspace, 
     d = tmp_path / "dir"
     rc, out = _metrics(ws, "--csv", str(d))
     assert rc == 0
-    assert sorted(p.name for p in d.iterdir()) == NAMES
+    assert sorted(p.name for p in d.iterdir()) == sorted([*NAMES, "metrics-hosts.csv"])
     assert not (tmp_path / "evil").exists()
 
 

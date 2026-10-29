@@ -157,8 +157,8 @@ def test_req283_metrics_forged_line_is_an_unknown_row(workspace, tmp_path, field
     assert rc == 0 and "\u001b" not in out
     lines = out.splitlines()
     i = next(i for i, ln in enumerate(lines) if ln.startswith("scope"))
-    assert lines[i + 1].split()[:5] == ["full", "workers", "auto,", "nice", "0"]
-    assert lines[i + 2].split()[:2] == ["full", "unknown"]
+    assert lines[i + 1].split()[:6] == ["full", "-", "workers", "auto,", "nice", "0"]
+    assert lines[i + 2].split()[:3] == ["full", "-", "unknown"]
     raw = (out_dir / "metrics-scope.csv").read_text(encoding="utf-8")
     assert "\u001b" not in raw
     with open(out_dir / "metrics-scope.csv", encoding="utf-8", newline="") as f:

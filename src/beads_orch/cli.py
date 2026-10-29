@@ -1548,11 +1548,12 @@ def _metrics_tests(a, lines, change, history=None) -> None:
 
 
 def cmd_metrics(a):
-    if a.host is not None and (
-        a.host != journal.UNKNOWN_HOST and journal._HOST_RE.fullmatch(a.host) is None
+    host = getattr(a, "host", None)
+    if host is not None and (
+        host != journal.UNKNOWN_HOST and journal._HOST_RE.fullmatch(host) is None
     ):
         print(
-            f"orch metrics: --host takes a host id or 'unknown', not {one_line(a.host, 80)!r}",
+            f"orch metrics: --host takes a host id or 'unknown', not {one_line(host, 80)!r}",
             file=sys.stderr,
         )
         return 2
@@ -1570,11 +1571,11 @@ def cmd_metrics(a):
             if t is not None and t.astimezone().date() >= a.since:
                 kept.append(e)
         lines = kept
-    if a.host is not None:
-        lines = journal.host_filter(lines, a.host)
-        history = journal.host_filter(history, a.host)
+    if host is not None:
+        lines = journal.host_filter(lines, host)
+        history = journal.host_filter(history, host)
         if not lines:
-            print(f"no journal lines for host {a.host}")
+            print(f"no journal lines for host {host}")
             return 0
     s = load_state()
     cache: dict = {}
