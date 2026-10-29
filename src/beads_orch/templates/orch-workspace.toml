@@ -45,6 +45,10 @@ docs    = "docs"
 [notify]
 ntfy_url = ""   # empty = console only; better: { secret = "ntfy-url" } (orch secret set ntfy-url)
 # ntfy_token = { secret = "ntfy-token" }   # optional ntfy access token
+# channels = ["ntfy"]   # channels for every event: ntfy, hook or a plugin channel
+
+# [notify.events.info]   # finished work is reported as low-priority info events
+# enabled = false       # uncomment to keep orch silent about it
 
 # [secrets]
 # keyring_service = "beads-orch"   # keyring service name; default beads-orch

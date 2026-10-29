@@ -1037,7 +1037,7 @@ Unknown keys in `[schedule]`, a window or a profile are rejected, so a typo neve
 
 ### Profiles
 
-A profile has seven optional keys; one without keys is valid and means "no limits" (one job at a time).
+A profile has eight optional keys; one without keys is valid and means "no limits" (one job at a time).
 
 | Key | Value | Effect |
 |---|---|---|
@@ -1048,6 +1048,17 @@ A profile has seven optional keys; one without keys is valid and means "no limit
 | `max_gates` | an integer ≥ 1 (not a boolean); default 1 | gates that run at once, of every kind |
 | `memory_reserve_mb` | an integer ≥ 0 (not a boolean); default off | memory admission keeps this many MB available (Linux) |
 | `cpu_target` | an integer 10–100 (not a boolean), a percentage; default off | CPU admission keeps busy cores within this share of the cores (POSIX) |
+| `notify` | tables `[profiles.<name>.notify.<name>]`, each `<name>` a group (`action`, `info`) or an event of the [catalogue](#notifications); same keys as `[notify.events.<name>]`; default none | notification settings while the profile is active, the top layer of [Notifications](#notifications) |
+
+Off-hours example: keep the quiet info events off at the office and let only urgent ones through at night (`machine.toml`):
+
+```toml
+[profiles.night.notify.info]
+enabled = false
+
+[profiles.night.notify.needs-human]
+priority = "urgent"
+```
 
 The work kinds:
 
@@ -1144,6 +1155,86 @@ A reused gate line has neither field (absent, not `null`). A line without them, 
 ### Migration
 
 Nothing to migrate: no `orch.toml` key, state field, result-file field, event or kind is added by ADR-0045. A machine opts in by creating the file. ADR-0046 adds the profile keys `max_parallel`, `max_gates`, `memory_reserve_mb` and `cpu_target`, the state field `runs` and the file `<data>/pool.json`; without them orch runs one job at a time as before. A repo that wants fewer gate workers in a window changes its gate commands to read `ORCH_GATE_WORKERS`, as above. Not BREAKING for `orch.toml` or result files.
+
+## Notifications
+
+orch sends every notification as a typed **event**. Each event has a group, a title and settings; the settings decide whether it is sent, with which ntfy priority, through which channels and how often.
+
+### The catalogue
+
+| Group | Event | Title |
+|---|---|---|
+| `action` | `question` | New question for you |
+| `action` | `human-task` | Task for you |
+| `action` | `needs-human` | Ticket needs you |
+| `action` | `ready-to-merge` | Ready to merge |
+| `action` | `merge-blocked` | Merge blocked |
+| `action` | `merge-blocked-env` | Merge blocked (env) |
+| `action` | `approval-void` | Approval void |
+| `action` | `provider-paused` | Provider paused |
+| `action` | `pipeline-close-check` | Pipeline close needs confirmation |
+| `action` | `message` | orch (also `orch notify` and any text without a type) |
+| `info` | `pipeline-started` | Pipeline started |
+| `info` | `pipeline-finished` | Pipeline finished |
+| `info` | `pipeline-step` | Pipeline step (off by default) |
+| `info` | `release-started` | Release gate started |
+| `info` | `released` | Released |
+| `info` | `restarted` | Restarted |
+| `info` | `change-merged` | Change merged |
+| `info` | `ranking` | Ranking |
+| `info` | `batch-chosen` | Batch chosen |
+| `info` | `provider-resumed` | Provider resumed |
+| `info` | `gate-flaky` | Gate flaky |
+
+`action` events ask for you; `info` events report finished work and are low priority. Besides the events above, orch now reports runs, releases, change merges and rankings as `info` events.
+
+### Settings
+
+```toml
+[notify]
+ntfy_url = { secret = "ntfy-url" }
+channels = ["ntfy", "hook"]          # default: ["hook"] when a notify hook is registered, else ["ntfy"]
+
+[notify.events.info]                 # a group: action or info
+priority = "min"
+
+[notify.events.needs-human]          # one event of the catalogue
+priority = "urgent"
+channels = ["ntfy"]
+repeat_minutes = 60
+
+[notify.events.pipeline-step]
+enabled = true
+```
+
+`[notify.events.<name>]` takes `<name>` a group or an event, and these keys: `enabled` (boolean), `priority` (`min`, `low`, `default`, `high`, `urgent`), `channels` (a list of channel names) and `repeat_minutes` (an integer 0..10080). An unknown event, key or value is a load error.
+
+**Layers.** The settings of an event are built from the layers below; a later layer overrides a key of an earlier one:
+
+1. the built-in default: enabled (except `pipeline-step`), priority `default` for `action` and `low` for `info`, `repeat_minutes` 0, and the channels of `[notify] channels`;
+2. `[notify.events.<group>]` in `orch.toml`;
+3. `[notify.events.<event>]` in `orch.toml`;
+4. `[profiles.<name>.notify.<group>]` of the active [office-hours profile](#profiles) in `machine.toml`;
+5. `[profiles.<name>.notify.<event>]` of the active profile.
+
+A notification that is off is logged as `notify: <event> off (<layer>)`, naming the layer that last set `enabled`.
+
+**`repeat_minutes`.** With a value above 0, a notification of an event for the same subject (a ticket, for instance) is dropped when one was sent within that many minutes (`notify: <event> repeat for <subject> dropped`). It counts only notifications that a channel sent.
+
+**ntfy priority.** The `ntfy` channel sends `min` to `urgent` as the ntfy priorities 1 to 5 in the `Priority` header; `default` (3) sends no header.
+
+**Console fallback.** When no channel sent (none configured, none registered, or each returned false), orch logs the notification to the console as `NOTIFY <title>:` with the text indented.
+
+**Keep today's silence.** Before this change finished work was not announced. To keep that, set:
+
+```toml
+[notify.events.info]
+enabled = false
+```
+
+`orch doctor` (check `config-coverage`) warns about a channel name that no plugin registered.
+
+**Migration: none.** Existing `[notify] ntfy_url`, `ntfy_token` and `notify` hooks work unchanged. **Rollback:** an older orch ignores `[notify] channels`, but refuses `[notify.events]` in `orch.toml` (a table under `[notify]`, ADR-0035) and a `machine.toml` profile with a `notify` table (unknown key); remove both before a rollback.
 
 ## Secret keys (ADR-0035)
 
@@ -1615,11 +1706,34 @@ def trigger_ci(db, ticket, branch): ...
 | `answered` | `question`, `by` | a question was answered (human or agent); the question dict can carry `asked_for` (the `--answerer` the agent gave), `triage_role` (the answer role a human question was triaged to) and `reused_from` (the earlier question a repeat took its answer from, with `by` = `orch`), and `stop` (`attempts` or `review-rounds`) on a limit stop triaged before `needs-human` (ADR-0048) |
 | `needs_human` | `db`, `tid`, `why` | a ticket got `needs-human` |
 | `delegated` | `db`, `ticket`, `target`, `epic` | a work package became an epic in a repo |
-| `notify` | `text`, `title` | replaces ntfy when at least one hook is registered |
+| `notify` | `text`, `title` | the built-in channel hook `hook`: it replaces ntfy as the default channel when at least one hook is registered, and runs when `hook` is named in `channels` |
 
 **Pauses, `orch pause` and `orch unpause`.** `orch pause <provider> [--for DURATION | --until TIME] [--reason TEXT]` records an open-ended or time-limited manual pause for one configured provider. `orch pause --all` records a workspace dispatch pause that prevents new tickets and agent runs from starting; merges continue. The top-level `dispatch_pause` state field stores `by`, `since`, `until` (which may be null) and `reason`. Provider pause entries store class `manual` with `by`, `since`, and `until = null` for an open-ended pause. `orch unpause [<provider>]` removes the pause of one provider; without a provider it removes every provider pause and the dispatch pause. It prints `unpaused <provider>` or `dispatch resumed` (or `nothing paused`). Manual pauses do not end automatically when `until` is null. Two limits apply to quota pauses: the reset time is capped at 8 days, and on Windows without the `tzdata` package `ZoneInfo` fails for every zone, so every quota pause is one hour. That is safe and keeps the package stdlib-only (ADR-0004); install `tzdata` yourself if you want exact reset times there. `orch pause --all` and the profile holds of [office hours](#office-hours-machine-local-machinetoml-adr-0045) combine: a kind of work is held when either holds it, so a pause holds tickets in off hours and a profile can hold merges while no pause is set.
 
 Hooks run in the dispatcher process with the operator's rights. An exception in a hook is logged and ignored, so the loop keeps going.
+
+### Plugin notification channels
+
+A channel delivers one notification. Register it with `hooks.channel`, then name it in `[notify] channels` or in the `channels` of an event:
+
+```python
+from beads_orch import hooks, secrets
+from beads_orch.config import C
+
+
+@hooks.channel("chat")
+def chat(n) -> bool:
+    token = secrets.resolve({"secret": "chat-token"}, None, C.keyring_service)
+    ...  # post n.title and n.text
+    return True
+```
+
+- The function takes one `notify.Notification` (frozen dataclass: `event`, `group`, `priority` 1..5, `title`, `text`, `db`, `subject`) and returns `True` only when it sent. A return of anything else counts as not sent, and when no channel sent, orch logs the notification to the console.
+- A channel must not raise; orch catches an exception anyway, logs `notify: channel <name> failed: <type>` and goes on.
+- It escapes markup itself: `title` and `text` are cleaned plain text, not escaped for your target format.
+- It reads its secrets with `secrets.resolve`, never from `os.environ` directly. The example above looks up the secret `chat-token`: `orch secret set chat-token` stores it in the keyring, and `ORCH_SECRET_CHAT_TOKEN` supplies it through the environment. `[notify]` accepts a secret reference table only for `ntfy_url` and `ntfy_token`, so a plugin does not put one under its own `[notify]` key.
+- `ntfy` and `hook` are built in and cannot be replaced; a second plugin channel of the same name replaces the first. Names match `[a-z][a-z0-9-]{0,39}`.
+- To send an event from a plugin, call `notify.event(name, text, db=..., subject=..., title=...)` with a name of the [catalogue](#notifications); an unknown name is sent as `message`. It never raises.
 
 ### Plugin features
 
