@@ -56,11 +56,11 @@ def _write_lock(ws, pid, host, start="2026-01-01T00:00:00"):
 
 
 # Holder script: acquires the OS lock via _acquire_lock, reports "acquired" on stdout,
-# sleeps ~1 s so the caller can test against a live lock, then releases and exits 0.
+# holds the lock until the parent closes stdin, then releases and exits 0.
 # sys.stdout is redirected to sys.stderr during _acquire_lock so log() calls don't
 # pollute the pipe the parent reads for the "acquired" signal.
 _HOLDER_SCRIPT = """\
-import os, sys, time
+import os, sys
 from pathlib import Path
 
 _orig_stdout = sys.stdout
@@ -75,7 +75,7 @@ sys.stdout = _orig_stdout
 # python.exe creates an intermediate process before running the interpreter.
 sys.stdout.write(f"acquired {os.getpid()}\\n")
 sys.stdout.flush()
-time.sleep(1.0)
+sys.stdin.read()
 release()
 sys.exit(0)
 """
@@ -84,7 +84,7 @@ sys.exit(0)
 # "acquired" without writing any JSON content.  Used to test the "holder has not
 # written its details yet" scenario — a second start should report "unknown".
 _BARE_LOCK_SCRIPT = """\
-import os, sys, time
+import os, sys
 
 LOCK_OFFSET = 1 << 20
 lock_path = sys.argv[1]
@@ -104,7 +104,7 @@ else:
 
 sys.stdout.write("acquired\\n")
 sys.stdout.flush()
-time.sleep(5.0)
+sys.stdin.read()
 
 if sys.platform == "win32":
     import msvcrt as _m
@@ -170,6 +170,7 @@ def test_second_start_names_holder(workspace):
         [sys.executable, "-c", _HOLDER_SCRIPT, str(lock_path)],
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
+        stdin=subprocess.PIPE,
         text=True,
         encoding="utf-8",
         env=_env_with_src(),
@@ -189,6 +190,7 @@ def test_second_start_names_holder(workspace):
         assert holder_pid in combined
         assert socket.gethostname() in combined
     finally:
+        proc.stdin.close()
         try:
             proc.wait(timeout=PROC_DEADLINE)
         except subprocess.TimeoutExpired:
@@ -209,6 +211,7 @@ def test_held_empty_file_reports_unknown(workspace):
         [sys.executable, "-c", _BARE_LOCK_SCRIPT, str(lock_path)],
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
+        stdin=subprocess.PIPE,
         text=True,
         encoding="utf-8",
     )
@@ -222,6 +225,7 @@ def test_held_empty_file_reports_unknown(workspace):
         assert r.returncode == 2
         assert "unknown" in combined
     finally:
+        proc.stdin.close()
         try:
             proc.wait(timeout=PROC_DEADLINE)
         except subprocess.TimeoutExpired:
@@ -242,6 +246,7 @@ def test_killed_holder_next_start_succeeds(workspace):
         [sys.executable, "-c", _HOLDER_SCRIPT, str(lock_path)],
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
+        stdin=subprocess.PIPE,
         text=True,
         encoding="utf-8",
         env=_env_with_src(),
@@ -252,6 +257,7 @@ def test_killed_holder_next_start_succeeds(workspace):
     # Kill without any cleanup — the OS releases the file lock on process death.
     proc.kill()
     proc.wait(timeout=PROC_DEADLINE)
+    proc.stdin.close()
 
     r = _orch(ws, "run", "--once")
     assert r.returncode == 0
