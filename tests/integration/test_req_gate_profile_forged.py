@@ -12,17 +12,26 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from beads_orch import journal, loop, schedule
+from beads_orch import gitops, journal, loop, schedule
 from beads_orch.config import C
 from tests.integration.test_gate_debt import DB, calls, debt_tickets
 from tests.integration.test_gate_debt import env as debt_env  # noqa: F401  (fixture)
 from tests.integration.test_logs_metrics import G1, G2, _gate, _metrics, _write
+from tests.integration.test_req_approval_head import (
+    DB as APPROVAL_DB,
+)
+from tests.integration.test_req_approval_head import (
+    _commit_on_branch,
+    _entry,
+)
+from tests.integration.test_req_approval_head import env as approval_env  # noqa: F401  (fixture)
 from tests.integration.test_req_gate_output import (  # noqa: F401  (fixtures)
     _gate_text,
     _sh_spy,
     cfg,
-    repo,
+    repo,  # noqa: F811
 )
+from tests.integration.test_req_merge_mechanics import g
 from tests.integration.test_test_budget import (  # noqa: F401  (fixtures)
     bdlog,
     budget,
@@ -217,3 +226,131 @@ def test_req335_debt_forged_host_or_cpus_matches_no_profile(debt_env, forged):  
     loop._gate_debt({})
     assert not calls(debt_env, "create")
     assert "\u001b" not in "".join(debt_env.logs)
+
+
+FORGED_HOSTS = ["h" * 65, "../x", "unknown host", "un known", ["b"], {"b": 1}]
+FORGED_CPUS = [0, 4097, -1, "6", True, 6.0]
+
+
+@pytest.mark.req("REQ-335")
+def test_req335_hj2_metrics_shows_forged_hosts_as_unknown(workspace, tmp_path):
+    ws = workspace()
+    forged = [{"host": "b", "cpus": c} for c in FORGED_CPUS] + [{"host": h} for h in FORGED_HOSTS]
+    entries = [_gate(G1, 100, "merge", scope="full", host="b", cpus=6)]
+    entries += [_gate(G2, 200, "merge", scope="full", **f) for f in forged]
+    _write(ws, entries)
+    csv_dir = tmp_path / "csv"
+    rc, out = _metrics(ws, "--csv", str(csv_dir))
+    assert rc == 0, out
+    lines = out.splitlines()
+    scope = lines[next(i for i, ln in enumerate(lines) if ln.startswith("scope")) :]
+    rows = [ln.split() for ln in scope if ln.startswith("full")]
+    # exactly the valid baseline profile and one unknown profile holding every forged gate
+    assert len(rows) == 2 and rows[0][1:8] == ["b", "workers", "6,", "nice", "0,", "host", "b"]
+    assert rows[0][8] == "1" and rows[1][1:3] == ["-", "unknown"] and rows[1][3] == str(len(forged))
+    with open(csv_dir / "metrics-scope.csv", encoding="utf-8", newline="") as f:
+        csv_rows = list(csv.DictReader(f))
+    assert len(csv_rows) == 2
+    unknown = [r for r in csv_rows if r["host"] in ("", "unknown")]
+    assert len(unknown) == 1 and unknown[0]["gates"] == str(len(forged))
+    for bad in ("../x", "un known", "unknown host", "h" * 65):
+        assert bad not in out
+        assert bad not in (csv_dir / "metrics-scope.csv").read_text(encoding="utf-8")
+
+
+def _issue(cmd):
+    return {"id": "t-1", "description": f"TEST: {cmd}"}
+
+
+@pytest.mark.req("REQ-337")
+def test_req337_hj5_renaming_the_host_changes_only_the_host_of_new_lines(
+    repo,  # noqa: F811
+    cfg,  # noqa: F811
+    tmp_path,
+    monkeypatch,
+):
+    from beads_orch import approval
+    from tests.unit.test_approval_decide import inp, pol
+
+    machine = tmp_path / "machine.toml"
+    monkeypatch.setenv("ORCH_MACHINE_CONFIG", str(machine))
+    monkeypatch.setattr(C, "data", tmp_path / "data", raising=False)
+    monkeypatch.setitem(C.general, "journal", True)
+    cmds = ("true", "echo boom; exit 1")
+    cases = {  # an approval-required and a held-back-for-nothing change
+        "required": inp([("docs/adr/0001.md", 10)], labels=["security-sensitive"]),
+        "automatic": inp([("README.md", 5)]),
+    }
+
+    def run(name):
+        machine.write_text(f'[host]\nname = "{name}"\n', encoding="utf-8")
+        schedule.reset()
+        journal.path().unlink(missing_ok=True)
+        gates = [gitops.run_gate("db", _issue(cmd), str(repo), merge=True, st={}) for cmd in cmds]
+        lines = [ln for ln in journal.read() if ln["type"] == "gate"]
+        decisions = {k: approval.decide(v, pol()) for k, v in cases.items()}
+        return gates, lines, decisions
+
+    try:
+        gates_a, lines_a, decisions_a = run("alpha")
+        gates_b, lines_b, decisions_b = run("beta")
+    finally:
+        schedule.reset()
+    # the same gate results and approval decisions under both names
+    assert [g[0] for g in gates_a] == [True, False]
+    assert gates_a == gates_b
+    assert decisions_a == decisions_b
+    assert decisions_a["required"].human is True and decisions_a["automatic"].human is False
+    # the rename shows in the new lines' host and nowhere else
+    assert (
+        [ln["outcome"] for ln in lines_a]
+        == ["passed", "failed"]
+        == [ln["outcome"] for ln in lines_b]
+    )
+    assert {ln["host"] for ln in lines_a} == {"alpha"} and {ln["host"] for ln in lines_b} == {
+        "beta"
+    }
+    volatile = {"host", "start", "end", "duration_s", "peak_rss_mb", "cpu_s"}
+    strip = lambda lines: [{k: v for k, v in ln.items() if k not in volatile} for ln in lines]  # noqa: E731
+    assert strip(lines_a) == strip(lines_b)
+
+
+@pytest.mark.req("REQ-337")
+def test_req337_hj5_merge_or_hold_is_the_same_under_both_host_names(approval_env, monkeypatch):  # noqa: F811
+    """The production merge-or-hold path decides alike whatever `[host] name` says."""
+    ae = approval_env
+    machine = ae.tmp / "machine.toml"
+    monkeypatch.setenv("ORCH_MACHINE_CONFIG", str(machine))
+    files = {"auto": "README", "human": "docs/adr/0099-x.md"}  # automatic merge, ADR hold
+
+    def run(name):
+        machine.write_text(f'[host]\nname = "{name}"\n', encoding="utf-8")
+        schedule.reset()
+        before = len(ae.merges)
+        seen = {}
+        for kind, path in files.items():
+            tid = ae.ws.bd(
+                APPROVAL_DB, "create", f"{kind} {name}", "-t", "task", "-l", "role:impl-simple"
+            )["id"]
+            branch = f"feature/{kind}-{name}"
+            g(ae.repo, "branch", branch, "develop")
+            _commit_on_branch(ae.repo, branch, ae.tmp / f"seed-{kind}-{name}", path, f"{name}\n")
+            gitops.tstate(ae.s, APPROVAL_DB, tid)["branch"] = branch
+            gitops.merge_or_hold(APPROVAL_DB, gitops.issue(APPROVAL_DB, tid), ae.s)
+            entry = _entry(ae, tid)
+            seen[kind] = (
+                "ready-to-merge" in gitops.issue(APPROVAL_DB, tid)["labels"],
+                entry["human"],
+                entry["score"],
+                sorted(entry["rules"]),
+                [m[0] for m in ae.merges[before:]].count(branch),
+            )
+        return seen
+
+    try:
+        alpha, beta = run("alpha"), run("beta")
+    finally:
+        schedule.reset()
+    assert alpha == beta
+    assert alpha["auto"][:2] == (False, False) and alpha["auto"][4] == 1  # merged
+    assert alpha["human"][:2] == (True, True) and alpha["human"][4] == 0  # held for approval
