@@ -7,6 +7,17 @@ set -euo pipefail
 ws="$PWD"
 repo="${BEADS_ORCH_REPO:-https://github.com/tommylehmann/beads-orch.git}"
 git config --global --add safe.directory "$ws"
+# The named volumes keep the owner they got when they were created. When that is
+# not vscode's uid (a volume created by a container whose vscode had another uid,
+# e.g. before updateRemoteUserUID was turned off), vscode cannot write them and the
+# clone or the gh login fails with Permission denied: give them back to vscode.
+for d in /workspaces /workspaces/beads-orch "$HOME/.config/gh" "$HOME/.config/orch" \
+         "$HOME/.claude" "$HOME/.codex" "$HOME/.config/opencode" "$HOME/.local/share/opencode"; do
+  if [ -d "$d" ] && [ "$(stat -c %u "$d")" != "$(id -u)" ]; then
+    echo "post-create: $d belongs to uid $(stat -c %u "$d"), giving it to $(id -un)" >&2
+    sudo chown -R "$(id -u):$(id -g)" "$d"
+  fi
+done
 # Without a gh login there is nothing to clone with: stop right away with
 # instructions instead of installing for minutes first. The container is still
 # usable; rerunning this script after the login does the rest.
@@ -54,13 +65,14 @@ else
   echo "origin has no refs/dolt/data: run 'bd dolt push' on the host, then rerun beads-orch-post-create" >&2
 fi
 
-# One venv with the dev tools only, as test_command in orch.toml expects. The
-# code under test comes from the checkout via PYTHONPATH, never from the venv.
+# One venv with the dev and docs tools, as test_command and the strict docs
+# build expect. The code under test comes from the checkout via PYTHONPATH.
 [ -x "$VIRTUAL_ENV/bin/python" ] || python -m venv "$VIRTUAL_ENV"
 "$VIRTUAL_ENV/bin/pip" install --upgrade pip
 python - <<'PY' | xargs "$VIRTUAL_ENV/bin/pip" install
 import tomllib
-print("\n".join(tomllib.load(open("pyproject.toml", "rb"))["project"]["optional-dependencies"]["dev"]))
+extras = tomllib.load(open("pyproject.toml", "rb"))["project"]["optional-dependencies"]
+print("\n".join([*extras["dev"], *extras.get("docs", [])]))
 PY
 
 # The dispatcher itself comes from a release tag, as on the host, so work in

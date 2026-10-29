@@ -1271,6 +1271,8 @@ Prompts are `string.Template` texts. Placeholders:
 | `$ROLES` | the roles a planner may use at the ticket's level, one line per role in the order of `[roles]`, joined by newlines: ``- `role:<name>` – <description> (tools: <tool> (<family>, <model>), …)``. Only roles with a description, kind `work` or `plan`, not `plannable = false`, not a pipeline's `propose_role`, and at least one available tool (no `cmd`, or its program resolves) are listed; family and model appear only when set. Without any such role: `- (no plannable roles configured)`. Computed only when the prompt uses it, never cached |
 | `$REFERENCE`, `$REPOS`, `$SNAPSHOT` | read-only directories, the repo overview, the snapshot root |
 
+The ticket section of every role's prompt (`agents.ticket_context`) holds the title and description, then, when the ticket's own notes field is not empty, `## Ticket notes` with that text, then answered questions, findings, earlier attempts, decisions and memories. Notes of the parent, epic or change ticket and `bd` comments are not added.
+
 `proposer.md` (the change proposer of the change pipeline) uses only the placeholders of `worker.md`; the batch's candidates are in its ticket text.
 
 `ranker.md` (the candidate ranker, kind `rank`) adds `$RANK_INPUT`, one JSON document of the open candidates and their context, see [Candidate ranking](#candidate-ranking-candidates-rolesrank).
@@ -1526,7 +1528,7 @@ Hooks run in the dispatcher process with the operator's rights. An exception in 
 beads-orch is developed with its own workflow. Add it to your workspace like any project repo; run `orch init --workspace` in the system repo and the generated skeleton's `orch.toml` contains a commented `[repos.beads-orch]` block. For a single-repo setup, run `orch init` inside the beads-orch checkout to get a single-repo config. Then:
 
 1. `bd init` in your beads-orch checkout (on `develop`).
-2. `orch plan --repo beads-orch "Add a hook for …"`. The repo architect reads [AGENTS.md](../AGENTS.md), [docs/agents/](agents/) and this file, and cuts tickets.
+2. `orch plan --repo beads-orch "Add a hook for …"`. The repo architect reads [AGENTS.md](../AGENTS.md), [docs/agents/](https://github.com/tommylehmann/beads-orch/tree/develop/docs/agents) and this file, and cuts tickets.
 3. Agents work in worktrees; the gate is `ruff check . && ruff format --check . && pytest`. The tests run the whole flow with fake `bd` and fake agents, so a change that breaks the dispatcher fails its own gate.
 4. After `orch approve`, release a new tag and update the installed dispatcher (`pipx install --force …@vX.Y.Z`), by hand or with the [change pipeline](#change-pipeline-reposdbpipeline) (`release`, `command:install`, `restart-self`).
 

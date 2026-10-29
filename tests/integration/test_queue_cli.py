@@ -7,7 +7,8 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from beads_orch import cli, loop
+from beads_orch import cli, hooks, loop
+from beads_orch import notify as notify_module
 from beads_orch.config import C
 from beads_orch.state import load_state
 
@@ -17,6 +18,11 @@ READ_ONLY = {"list", "ready", "show", "memories", "comments"}
 
 @pytest.fixture
 def ws(workspace, monkeypatch, tmp_path):
+    # cli.main in-process loads the spy plugin; keep its hooks out of other tests' process
+    fresh: dict = {}
+    monkeypatch.setattr(hooks, "HOOKS", fresh)
+    monkeypatch.setattr(notify_module, "HOOKS", fresh)
+    monkeypatch.setattr(hooks, "_loaded", False)
     w = workspace(plugin_files=["plugins/spy.py"])
     (w.sys / "plugins").mkdir()
     (w.sys / "plugins" / "spy.py").write_text(

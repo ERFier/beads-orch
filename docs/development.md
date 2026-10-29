@@ -4,7 +4,7 @@ One way to work on beads-orch: the dev container the maintainer uses. Nothing in
 
 ## Dev container
 
-`.devcontainer/` sets up everything for working on this repo: Python 3.11 with the dev tools in the gate venv `orch.toml` expects, `orch` installed with pipx from the newest release tag (or `ORCH_VERSION`), Go pinned to `tests/fakes/bd-go/go.mod`, the real `bd` CLI, `openspec`, Claude Code, Codex and opencode. Open a checkout in VS Code and choose **Reopen in Container**, or, without VS Code:
+`.devcontainer/` sets up everything for working on this repo: Python 3.11 with the `dev` and `docs` extras installed in the gate venv `orch.toml` expects, `orch` installed with pipx from the newest release tag (or `ORCH_VERSION`), Go pinned to `tests/fakes/bd-go/go.mod`, the real `bd` CLI, `openspec`, Claude Code, Codex and opencode. Open a checkout in VS Code and choose **Reopen in Container**, or, without VS Code:
 
 ```bash
 npm install -g @devcontainers/cli
@@ -36,13 +36,13 @@ The installed `orch` never runs the code in progress; it is reinstalled from a t
 VS Code and the devcontainer CLI share the container when they open the same host folder: both find it by that folder's path. Always open the same folder; a second folder (another worktree, say) gets a second container on the same workspace volume. Closing VS Code leaves the container running (`shutdownAction` is `none`), but not the processes in its terminals, so run the dispatcher in tmux:
 
 ```bash
-tmux new -s orch 'orch run'   # detach with Ctrl-b d
-tmux attach -t orch           # later, from VS Code or devcontainer exec
+tmux new -s orch '. ~/.config/orch/secrets.env; orch run'   # detach with Ctrl-b d
+tmux attach -t orch                                       # later, from VS Code or devcontainer exec
 ```
 
 A container restart (rebuild, `podman machine stop`, a host reboot) stops `orch`; start it again and it recovers interrupted tickets.
 
-Logins and sessions of Claude Code, Codex and opencode live in the volumes `beads-orch-claude`, `beads-orch-codex`, `beads-orch-opencode-config` and `beads-orch-opencode-data`, so they survive a rebuild. Removing the volumes (`docker volume rm …`) resets the container completely; uncommitted or unpushed work in `beads-orch-workspace` is lost with it.
+Logins and sessions of Claude Code, Codex and opencode live in the volumes `beads-orch-claude`, `beads-orch-codex`, `beads-orch-opencode-config` and `beads-orch-opencode-data`, so they survive a rebuild. orch's files outside the repo live in the volume `beads-orch-config` at `~/.config/orch` (mode 700): the machine settings `machine.toml` (schedule and profiles, ADR-0045) and, by convention, `secrets.env`, a file of `export ORCH_SECRET_…=…` lines (mode 600) that the tmux command above sources before `orch run`, since orch reads secrets from environment variables or a keyring (ADR-0035), not from files. Both belong to the machine, not the repo: on a new machine the volume starts empty, so write `machine.toml` for its memory and cores and create `secrets.env` again. The user `vscode` keeps uid 1000 on every host (`updateRemoteUserUID` is off), the owner the image gives the mount points; `beads-orch-post-create` gives any volume that belongs to another uid back to `vscode`. Removing the volumes (`docker volume rm …`) resets the container completely; uncommitted or unpushed work in `beads-orch-workspace` is lost with it.
 
 `scripts/orch_stats.py` reads orch's run logs, the agents' transcripts and the Beads database and prints statistics per epic, day, model and run kind (duration, retries, tokens, cost, test time). Snapshots and what changed between them are kept in [run-statistics.md](run-statistics.md).
 
@@ -81,3 +81,25 @@ This repo's gate commands in `orch.toml` use the same split:
 - `test_command` runs ruff, then the whole suite as the two passes above; it will also run mypy after the release.
 - `attempt_test_command` does the same for `(unit or integration)` only, so the e2e tier waits for the merge gate; mypy is added after the release.
 - `gate_rerun` re-runs ruff and only the tests that failed last time (`pytest --lf --lfnf=none`); mypy is added after the release.
+
+## Documentation site
+
+The site is built with Sphinx from the Markdown in `docs/`, `README.md` and the other existing pages. Install the tools with the `docs` extra:
+
+```bash
+pip install -e ".[docs]"
+```
+
+Build it with the same command that GitHub Actions and ReadTheDocs run (the output goes to `docs/_build/html` locally):
+
+```bash
+python -m sphinx -W --keep-going -b html -c docs . docs/_build/html
+```
+
+Strict means `-W`: every warning is an error, so a broken link, a missing page or a failed check fails the build. `--keep-going` collects all warnings instead of stopping at the first one.
+
+The CLI, configuration and prompt references are generated at build time from the code (the argument parser, the `orch.toml` keys and the bundled prompts), so they cannot drift from it. The label check compares the label reference with the labels the code uses and warns when they differ.
+
+Until GitHub Pages is enabled, read the site locally with the build command above. `.github/workflows/docs.yml` builds the site for every pull request and for pushes to `develop` and `main`; it deploys to GitHub Pages only when the repository variable `DOCS_PAGES` is `true` and the event is a push to `main` or a manual run. `.readthedocs.yaml` builds the same site on ReadTheDocs without a `sphinx:` key.
+
+To publish, enable Pages with **GitHub Actions** as the source, limit the `github-pages` environment to `main`, and set the repository variable `DOCS_PAGES` to `true`. The ReadTheDocs project gets no secret environment variable.

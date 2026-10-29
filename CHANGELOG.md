@@ -6,6 +6,19 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.37.0] - 2026-10-29
+
+### Added
+
+- A documentation site built with Sphinx from the existing Markdown for GitHub Pages and ReadTheDocs, with a label reference checked against the code and generated CLI, configuration and prompt references; install the tools with the `docs` extra.
+
+### Fixed
+
+- A replan now keeps the replanned ticket's commits under `refs/orch/replanned/<ticket>/<n>` and tells the replanner and the sub-tickets, instead of dropping them with the branch.
+- An agent now gets the ticket's own notes (for example a decision set with `bd update --notes`) in its prompt under `## Ticket notes`, right after the description; notes of the parent, epic or change ticket and comments stay out.
+- The docs workflow deploys to GitHub Pages only when the `DOCS_PAGES` repository variable is `true`.
+
+
 ## [0.36.0] - 2026-10-28
 
 ### Added
