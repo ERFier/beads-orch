@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import ast
+from argparse import Namespace
+from contextlib import contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import gitops, loop, schedule
+from beads_orch import cli, gitops, kinds, loop, pipeline, schedule
 from beads_orch import notify as notify_module
 from beads_orch.config import C
 from beads_orch.notify import Notification
@@ -52,22 +56,116 @@ def _human_task():
     loop.notify_human_tasks({"notified": []}, {"app": [row]})
 
 
+def _question():
+    return {"id": "q1", "db": "app", "blocks": "app-7", "question": "Which?", "answerer": "human"}
+
+
+def _cmd_notify():
+    cli.cmd_notify(Namespace())
+
+
+def _ready_without_summary():
+    gitops.notify_ready("app", {"id": "app-7", "title": "Fix login"}, {"tickets": {}, "index": {}})
+
+
+def _approval_void(monkeypatch):
+    monkeypatch.setattr(loop, "held_change", lambda *a: None)
+    monkeypatch.setattr(loop, "_merge_blocked", lambda *a: False)
+    monkeypatch.setattr(loop, "ticket_base", lambda *a: "develop")
+    monkeypatch.setattr(loop, "issue", lambda db, tid: {"id": tid})
+    monkeypatch.setattr(loop, "do_merge", lambda *a, **k: (False, "moved", "approval-moved"))
+    monkeypatch.setattr(loop, "route_merge_failure", lambda *a: "waiting")
+    monkeypatch.setattr(loop, "log", lambda *a: None)
+    x = {"id": "app-7", "title": "Fix login"}
+    s = {"approvals": {"app:app-7": {"tip": "abc"}}}
+    loop._merge_approved(s, "app", x, s["approvals"]["app:app-7"], set())
+
+
+def _provider_paused(monkeypatch):
+    monkeypatch.setattr(kinds, "set_status", lambda *a: None)
+    monkeypatch.setattr(kinds, "emit", lambda *a, **k: None)
+    monkeypatch.setattr(kinds, "log", lambda *a: None)
+    meta = {"provider": "claude", "kind": "quota", "detail": "limit"}
+    kinds.handle_unavailable("app", "app-7", 1, {"paused": {}}, meta)
+
+
+def _close_check(monkeypatch):
+    monkeypatch.setattr(pipeline.agents, "ran_during", lambda t: True)
+    monkeypatch.setattr(pipeline, "log", lambda *a: None)
+    e = {"close_check": None}
+    pipeline._close_needs_confirm("app", e, "app-7", datetime.now(UTC))
+
+
+def _release_started(monkeypatch):
+    @contextmanager
+    def worktree(*a, **k):
+        yield Path(".")
+
+    class Stop(Exception):
+        pass
+
+    def stop(*a, **k):
+        raise Stop
+
+    monkeypatch.setattr(pipeline, "test_cmd", lambda *a, **k: "true")
+    monkeypatch.setattr(pipeline, "release_worktree", worktree)
+    monkeypatch.setattr(pipeline, "release_gate", stop)
+    ctx = SimpleNamespace(entry={"commit": "c", "change": "add-x"}, db="app")
+    with pytest.raises(Stop):
+        pipeline._release_commit(ctx, {"version": "1.2.3", "branch": "release/1.2.3"}, ".", "f")
+
+
 @pytest.mark.req("REQ-342")
 @pytest.mark.parametrize(
-    ("call", "event"),
+    ("call", "event", "db", "subject", "named"),
     [
-        (_needs_human, "needs-human"),
-        (_merge_failure, "merge-blocked"),
-        (_env_fault, "merge-blocked-env"),
-        (_human_task, "human-task"),
+        (lambda m: _needs_human(), "needs-human", "app", "app:app-7", True),
+        (lambda m: _merge_failure(), "merge-blocked", "app", "app:app-7", True),
+        (lambda m: _env_fault(), "merge-blocked-env", "app", "app:app-7", True),
+        (lambda m: _human_task(), "human-task", "app", "app:app-7", True),
+        (lambda m: _cmd_notify(), "question", None, None, False),
+        (lambda m: _ready_without_summary(), "ready-to-merge", "app", "app:app-7", True),
+        (_approval_void, "approval-void", "app", "app:app-7", True),
+        (_provider_paused, "provider-paused", "app", "claude", False),
+        (_close_check, "pipeline-close-check", "app", "app", False),
+        (_release_started, "release-started", "app", "app", False),
     ],
-    ids=["needs-human", "sent-back-ticket", "env-fault", "human-task"],
+    ids=[
+        "needs-human",
+        "sent-back-ticket",
+        "env-fault",
+        "human-task",
+        "cmd-notify",
+        "ready-to-merge",
+        "approval-void",
+        "provider-paused",
+        "pipeline-close-check",
+        "release-started",
+    ],
 )
-def test_req342_events_of_callers(sent, monkeypatch, call, event):
+def test_req342_events_of_callers(sent, monkeypatch, call, event, db, subject, named):
     monkeypatch.setattr(loop, "q_all", lambda: [])
-    call()
-    assert [(n.event, n.db, n.subject) for n in sent] == [(event, "app", "app:app-7")]
-    assert "app-7 Fix login (app)" in sent[0].text
+    monkeypatch.setattr(cli, "q_all", lambda: [_question()])
+    monkeypatch.setattr(cli, "q_display", lambda q: "Which?")
+    call(monkeypatch)
+    assert [(n.event, n.db, n.subject) for n in sent] == [(event, db, subject)]
+    if named:
+        assert "app-7 Fix login (app)" in sent[0].text
+
+
+@pytest.mark.req("REQ-342")
+def test_req342_release_started_names_the_change(sent, monkeypatch):
+    _release_started(monkeypatch)
+    assert "change add-x, release 1.2.3" in sent[0].text
+
+
+@pytest.mark.req("REQ-343")
+def test_req343_orch_notify_keeps_the_fixed_title_and_counts(sent, monkeypatch):
+    monkeypatch.setattr(cli, "q_all", lambda: [_question()])
+    monkeypatch.setattr(cli, "q_display", lambda q: "Which?")
+    _cmd_notify()
+    (n,) = sent
+    assert n.title == "New question for you" and n.text.startswith("1 open question(s)")
 
 
 @pytest.mark.req("REQ-343")

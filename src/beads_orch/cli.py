@@ -563,8 +563,7 @@ def cmd_notify(a):
     if qs:
         notify_event(
             "question",
-            "\n\n".join(q_display(q) for q in qs),
-            title=f"{len(qs)} open question(s)",
+            f"{len(qs)} open question(s)\n\n" + "\n\n".join(q_display(q) for q in qs),
         )
 
 

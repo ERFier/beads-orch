@@ -162,7 +162,9 @@ def test_orch_notify_text_is_cleaned(qs, monkeypatch):
     sent = []
     monkeypatch.setattr(cli, "notify_event", lambda name, text, **k: sent.append(text))
     cli.cmd_notify(Namespace())
-    _assert_clean(sent[0])
+    head, body = sent[0].split("\n\n", 1)
+    assert head == "1 open question(s)"
+    _assert_clean(body)
 
 
 def test_q_display_cannot_forge_header_or_answer_line(qs):

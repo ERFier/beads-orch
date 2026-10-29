@@ -655,8 +655,8 @@ def _merge_approved(s, db, x, e, tried):
         log(msg)
         notify_event(
             "approval-void",
-            f"{ticket_text(db, tid)}: approval void, the branch moved after the approval; "
-            "run orch approve again.",
+            f"{ticket_text(db, tid, x.get('title'))}: approval void, "
+            "the branch moved after the approval; run orch approve again.",
             db=db,
             subject=key(db, tid),
         )

@@ -2311,7 +2311,7 @@ def notify_ready(db: str, i: dict, s: dict) -> None:
     name = PurePosixPath(ce[0].split(":", 1)[1]).name if ce is not None else ""
     entry = approval.stored(s, db, tid)
     if ce is not None:
-        lines = [f"{ticket_text(db, tid)}: change {safe(name, 100)} ready"]
+        lines = [f"{ticket_text(db, tid, i.get('title'))}: change {safe(name, 100)} ready"]
     else:
         lines = [ticket_text(db, tid, i.get("title"))]
     if entry:
