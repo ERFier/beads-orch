@@ -233,6 +233,15 @@ def test_input_prompts_state_the_spec_tasks_grammar(tmp_path, name):
     assert "human-task" in rendered
 
 
+@pytest.mark.req("REQ-328")
+def test_req328_planner_rule(tmp_path):
+    rendered = _render_in_process(tmp_path, "openspec-input.md")
+    assert (
+        "The section 'Workflow follow-up' of tasks.md gets no ticket; orch creates it as a human "
+        "task after the release (pipeline step `follow-up`)."
+    ) in rendered
+
+
 def test_no_bundled_prompt_adds_the_change_label():
     for p in PROMPTS:
         assert "bd label add change:" not in p.read_text()
