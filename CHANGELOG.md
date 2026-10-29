@@ -6,6 +6,13 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.43.0] - 2026-10-29
+
+### Added
+
+- Notifications are typed events with per-event settings in [notify.events], per-window settings in machine.toml profiles and several channels at once; orch now also reports runs, releases, change merges and rankings as low-priority info events, which [notify.events.info] enabled = false turns off.
+
+
 ## [0.42.0] - 2026-10-29
 
 ### Added
