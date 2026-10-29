@@ -6,6 +6,13 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.39.0] - 2026-10-29
+
+### Added
+
+- A new pipeline step `follow-up` turns the Workflow follow-up of a released OpenSpec change into one standalone human task, and a plan that files it as a ticket of the change is sent back.
+
+
 ## [0.38.0] - 2026-10-29
 
 ### Added
