@@ -177,6 +177,12 @@ Baseline at the task's base (measured on the file at `HEAD`): `threat-model.md` 
 
 After: `threat-model.md` 1,141,159 bytes, 5,034 lines; `security-requirements.md` 315,988 bytes, 523 lines. Line check: no lost line; the only new lines are the "Files of this model" title and its list line. The `--req-report` id lines equal the baseline (only the collected-test count grew from 7270 to 7272 by the two new guard cases).
 
+### Task 3.2 (risk register move)
+
+Baseline at the task's base (measured on the file at `HEAD`): `threat-model.md` 1,141,159 bytes, 5,034 lines; 175 `| **R-n**` rows (all in the "Risk register" section).
+
+After: `threat-model.md` 959,168 bytes, 4,853 lines, 0 `R-` rows; `risk-register.md` 182,058 bytes, 181 lines, 175 `R-` rows (same as before). Line check: no lost line apart from the promoted heading `## Risk register` (now the title `# Risk register`); the only new lines are that title and the "Files of this model" list line for `risk-register.md`.
+
 ## Open Questions
 
 None.
