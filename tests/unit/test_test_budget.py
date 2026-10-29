@@ -23,7 +23,7 @@ _RESULT = {
     "gate_start": _GATE_START,
     "ref_ticket": "other",
     "ref_start": _REF_START,
-    "profile": {"gate_workers": None, "nice": 0},
+    "profile": {"host": None, "gate_workers": None, "nice": 0},
     "like_gates": 1,
     "wall_ref_ticket": "other",
     "wall_ref_start": _REF_START,
@@ -49,7 +49,7 @@ def _budget_line(ticket="change", **fields):
 
 
 _P410 = {"gate_workers": 4, "nice": 10}
-_PROFILE410 = {"gate_workers": 4, "nice": 10}
+_PROFILE410 = {"host": None, "gate_workers": 4, "nice": 10}
 
 
 def _started(line, hour, minute=0):
@@ -578,7 +578,7 @@ def test_test_budget_is_not_in_preflight_fail_set(monkeypatch):
                 "added_s": 60.0,
                 "noise_s": None,
                 "like_gates": 1,
-                "profile": {"gate_workers": None, "nice": 0},
+                "profile": {"host": None, "gate_workers": None, "nice": 0},
                 "wall_ref_ticket": "other",
                 "wall_ref_start": _REF_START,
             },

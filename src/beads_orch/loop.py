@@ -757,7 +757,7 @@ def gate_debt_text(
     window: int,
     last: dict | None,
     previous: str | None = None,
-    profile: tuple[int | None, int] | None = None,
+    profile: journal.Profile | None = None,
 ) -> str:
     """The fixed description of the debt ticket; `last` is the newest window line with tests.
 

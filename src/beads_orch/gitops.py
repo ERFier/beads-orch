@@ -810,7 +810,11 @@ def pool_need(work: str, db: str, tool: str, *, gate: bool) -> pool.Need:
         from . import schedule  # lazy: agentcli must not import it (REQ-255)
 
         act = schedule.current()
-        profile = (act.gate_workers, act.nice or 0)
+        profile = (
+            schedule.host_info().host,
+            act.gate_workers or schedule.usable_cpus(),
+            act.nice or 0,
+        )
     mem, cores = _estimates.estimate(work, db, tool, profile)
     return pool.Need(work=work, repo=db, tool=tool, gate=gate, mem_mb=mem, cores=cores)
 

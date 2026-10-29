@@ -92,8 +92,8 @@ def test_req266_gate_estimate_prefers_active_profile(tmp_path):
         _gate(peak_rss_mb=1200, cpu_s=12, duration_s=2),
     ]
     lines = journal.read(_write(tmp_path, other + active))
-    assert pool.estimate(lines, "merge", "app", "", (4, 10)) == (1375, 2.5)
-    assert pool.estimate(lines, "merge", "app", "", (2, 5)) == pool.estimate(
+    assert pool.estimate(lines, "merge", "app", "", (None, 4, 10)) == (1375, 2.5)
+    assert pool.estimate(lines, "merge", "app", "", (None, 2, 5)) == pool.estimate(
         lines, "merge", "app", ""
     )
 
@@ -121,7 +121,7 @@ def test_req266_gate_estimate_skips_invalid_cpu_samples(tmp_path):
         _gate(gate_workers=4, nice=10, cpu_s="4"),
     ]
     lines = journal.read(_write(tmp_path, [active, *invalid]))
-    assert pool.estimate(lines, "merge", "app", "", (4, 10)) == (1250, 2.5)
+    assert pool.estimate(lines, "merge", "app", "", (None, 4, 10)) == (1250, 2.5)
 
 
 @pytest.mark.parametrize("change", ["size", "mtime"])
@@ -599,14 +599,14 @@ def test_req283_admission_ignores_forged_lines(field, value):
         _run_line(**{field: value}, peak_rss_mb=9000, cpu_s=90),
         _run_line(gate_workers=2, nice=10, peak_rss_mb=5000, cpu_s=50),
     ]
-    assert pool.estimate(lines, "merge", "app", "", profile=(4, 10)) == (1000.0, 1.25)
+    assert pool.estimate(lines, "merge", "app", "", profile=(None, 4, 10)) == (1000.0, 1.25)
 
 
 @pytest.mark.parametrize(("field", "value"), FIELDS, ids=IDS)
 def test_req283_admission_falls_back_when_only_forged_lines_claim_the_profile(field, value):
     lines = [_run_line(**{field: value}, peak_rss_mb=800, cpu_s=10)]
-    assert pool.estimate(lines, "merge", "app", "", profile=(4, 10)) == (1000.0, 1.25)
-    assert pool.estimate(lines, "merge", "app", "", profile=(None, 0)) == (1000.0, 1.25)
+    assert pool.estimate(lines, "merge", "app", "", profile=(None, 4, 10)) == (1000.0, 1.25)
+    assert pool.estimate(lines, "merge", "app", "", profile=(None, None, 0)) == (1000.0, 1.25)
 
 
 def _hold(p, keys, release):
@@ -821,3 +821,14 @@ def test_req292_on_wait_runs_outside_the_pools_condition():
         release.set()
         t.join(10)
         job.done.wait(10)
+
+
+@pytest.mark.req("REQ-335")
+def test_req335_estimate_host():
+    on_a = _gate(host="a", cpus=6, peak_rss_mb=2000, cpu_s=4, duration_s=2)
+    on_b = _gate(host="b", cpus=6, peak_rss_mb=1000, cpu_s=4, duration_s=2)
+    assert pool.estimate([on_a, on_b], "merge", "app", "", ("b", 6, 0)) == (1250.0, 2.5)
+    # no like line on host b: the last ten of any profile (ADR-0049 Decision 6)
+    assert pool.estimate([on_a], "merge", "app", "", ("b", 6, 0)) == (2500.0, 2.5)
+    assert pool.estimate([on_a], "merge", "app", "", ("a", 6, 0)) == (2500.0, 2.5)
+    assert pool.estimate([on_a, on_b], "merge", "app", "", ("a", 8, 0)) == (1875.0, 2.5)
