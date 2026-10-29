@@ -1,1 +1,0 @@
-A concurrent state save no longer restores a cleared `open_plan` on a spec record, and a record whose `open_plan` ticket is already closed is repaired, so a change no longer waits forever for its archive ticket.
