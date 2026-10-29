@@ -207,6 +207,32 @@ def test_prose_line_and_epic_line_are_bad(folder):
     assert gap
 
 
+@pytest.mark.parametrize(
+    "line",
+    [
+        "none (workflow follow-up of tasks.md)",
+        "none (Workflow follow-up)",
+        "none (workflow followups)",
+    ],
+)
+@pytest.mark.req("REQ-328")
+def test_req328_follow_up_ticket_is_bad(folder, line):
+    gap = specs.coverage(folder, "db", {}, {}, {"x.1": ticket(f"Spec tasks: {line}", "human-task")})
+    assert gap.bad == [("x.1", line, specs.FOLLOW_UP_BAD)]
+
+
+@pytest.mark.req("REQ-328")
+def test_req328_other_none_reason_is_not_bad(folder):
+    gap = specs.coverage(
+        folder,
+        "db",
+        {},
+        {},
+        {"x.1": ticket("Spec tasks: none (architect-added; defines the schema)", "human-task")},
+    )
+    assert gap.bad == []
+
+
 def test_unchanged_delta_with_recorded_ticket_has_no_gap(folder, monkeypatch):
     rec = {"tasks": TASKS, "tickets": {"x.1": ["1.1", "2.1"]}, "commit": "c"}
     monkeypatch.setattr(specs, "record", lambda _s, _r: rec)
