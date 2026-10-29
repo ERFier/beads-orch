@@ -6,6 +6,13 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.42.0] - 2026-10-29
+
+### Added
+
+- `orch doctor` warns about features of the installed orch that `orch.toml` does not set up (check `config-coverage`): candidate ranking, the change pipeline, the `follow-up` step, gate scopes and notifications; plugins can register their own features with `hooks.register_feature`.
+
+
 ## [0.41.1] - 2026-10-29
 
 ### Fixed
