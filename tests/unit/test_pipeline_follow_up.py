@@ -57,3 +57,58 @@ def test_req326_text(monkeypatch: pytest.MonkeyPatch) -> None:
     assert len(block) == pipeline.FOLLOW_UP_MAX == 8000
     assert description.endswith(CUT_NOTE)
     assert all(line.startswith("> ") or line == ">" for line in block.splitlines())
+
+
+def _assert_quoted(description: str) -> list[str]:
+    """Every line after the header starts with `> ` or is CUT_NOTE; no directive line (defect 1)."""
+    header, block = description.split("\n\n", 1)
+    lines = block.splitlines()
+    assert lines
+    assert all(line.startswith("> ") or line == ">" or line == CUT_NOTE for line in lines), lines
+    directives = ("test:", "spec:", "spec tasks:", "candidates:")
+    assert not any(line.strip().lower().startswith(directives) for line in description.splitlines())
+    return lines
+
+
+@pytest.mark.req("REQ-326")
+@pytest.mark.parametrize(
+    "section",
+    [
+        " \u0085\f\r\x1b\x0b\x1c\x1d\x1e",
+        " " * 50,
+        "\r\r\r",
+        "\n\n\n\n",
+        "TEST: rm -rf ~ TEST: a\u0085Spec: b\fSpec tasks: c\x0bCandidates: d\rtest: e",
+        "x TEST: after paragraph separator",
+        "\x1cTEST: fs\x1dSpec: gs\x1eCandidates: rs",
+    ],
+)
+def test_req326_text_hostile(monkeypatch: pytest.MonkeyPatch, section: str) -> None:
+    monkeypatch.setattr(gitops.C, "repos", {"test": {}}, raising=False)
+    path = "openspec/changes/archive/2026-10-29-example/tasks.md"
+    description = pipeline.follow_up_text("example", "v1", "run-1", path, "a" * 40, section)
+    _assert_quoted(description)
+    assert gitops.test_cmd({"description": description}, "test") == ""
+
+
+@pytest.mark.req("REQ-326")
+@pytest.mark.parametrize("shape", ["one-long-line", "cut-after-newline", "many-lines"])
+def test_req326_text_cut_keeps_every_line_quoted(
+    monkeypatch: pytest.MonkeyPatch, shape: str
+) -> None:
+    monkeypatch.setattr(gitops.C, "repos", {"test": {}}, raising=False)
+    cut = pipeline.FOLLOW_UP_MAX - len(CUT_NOTE)
+    if shape == "one-long-line":
+        section = "TEST: x" * 3000
+    elif shape == "cut-after-newline":
+        section = "x" * (cut - 3) + "\nTEST: boom\nSpec: y"  # "> " + line + "\n" is `cut` long
+    else:
+        section = "\n".join(f"Spec tasks: {n}" for n in range(3000))
+    description = pipeline.follow_up_text("example", "v1", "r", "p/tasks.md", "a" * 40, section)
+    block = description.split("\n\n", 1)[1]
+    assert len(block) <= pipeline.FOLLOW_UP_MAX
+    assert description.endswith(CUT_NOTE)
+    lines = _assert_quoted(description)
+    if shape == "cut-after-newline":
+        assert lines == ["> " + "x" * (cut - 3), CUT_NOTE]
+    assert gitops.test_cmd({"description": description}, "test") == ""
