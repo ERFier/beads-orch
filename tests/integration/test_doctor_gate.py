@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import os
+import tempfile
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -74,7 +77,20 @@ def test_req324_doctor_never_runs_rule_command(app, tmp_path, monkeypatch, comma
     probe = Mock(wraps=doctor.gitops.probe_gate)
     monkeypatch.setattr(doctor.gitops, "probe_gate", probe)
     monkeypatch.chdir(tmp_path)
+    probe_dirs: list[str] = []
+    found_in_probe_dir: list[str] = []
+
+    class Watched(tempfile.TemporaryDirectory):  # type: ignore[type-arg]
+        def __exit__(self, *exc):
+            probe_dirs.append(self.name)
+            found_in_probe_dir.extend(str(p) for p in Path(self.name).rglob("pwned"))
+            return super().__exit__(*exc)
+
+    monkeypatch.setattr(doctor, "tempfile", SimpleNamespace(TemporaryDirectory=Watched))
     _gate(test_command="true", gate_rules=[{"name": "docs", "command": command}])
+    assert len(probe_dirs) == 1
+    assert {call.args[1] for call in probe.call_args_list} == set(probe_dirs)
+    assert found_in_probe_dir == []
     scripts = [call.args[2] for call in probe.call_args_list]
     expected = ["command -v true >/dev/null"]
     if program is not None:
