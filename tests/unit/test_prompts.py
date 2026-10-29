@@ -43,13 +43,18 @@ REVIEW_HISTORY = (
 )
 
 
-def _render_in_process(tmp_path: Path, name: str) -> str:
+def _render_in_process(tmp_path: Path, name: str, gate_setup: str = "") -> str:
     """Render a bundled prompt from a config written under tmp_path; no git, no process."""
     ws = tmp_path / "sys"
     ws.mkdir()
-    (ws / "orch.toml").write_text(
-        CONFIG.replace("{plugin_files}", "[]") + roles_toml(), encoding="utf-8"
-    )
+    config = CONFIG.replace("{plugin_files}", "[]")
+    if gate_setup:
+        config = config.replace(
+            'test_command = "true"\nadr_dir = "docs/adr"',
+            f'test_command = "true"\ngate_setup = {json.dumps(gate_setup)}\nadr_dir = "docs/adr"',
+            1,
+        )
+    (ws / "orch.toml").write_text(config + roles_toml(), encoding="utf-8")
     C.__init__()
     C.load(ws / "orch.toml")
     return render({"prompt": name}, "csaf-toolkit", TICKET="x-1", RESULT_PATH=RESULT_PATH)
@@ -764,3 +769,20 @@ def test_req183_c_where_tests_go_blocks_equal_and_fail_when_the_line_is_removed(
 @pytest.mark.parametrize("prompt", PROMPTS, ids=lambda p: p.name)
 def test_req183_d_first_line_is_the_one_the_fake_agent_matches(prompt):
     assert _raw(prompt).splitlines()[0] == FIRST_LINES[prompt.name]
+
+
+@pytest.mark.parametrize("name", ["worker.md", "tester.md"])
+@pytest.mark.parametrize(
+    ("setup", "shown"),
+    [
+        ('. ~/.venvs/gate/bin/activate && export PYTHONPATH="$PWD/src"', None),
+        ("", "(none)"),
+    ],
+    ids=["configured", "unset"],
+)
+def test_worker_and_tester_prompts_name_the_repos_gate_setup(
+    tmp_path: Path, name: str, setup: str, shown: str | None
+):
+    text = _render_in_process(tmp_path, name, gate_setup=setup)
+    assert f"gate setup, `{shown or setup}`" in text
+    assert "$GATE_SETUP" not in text
