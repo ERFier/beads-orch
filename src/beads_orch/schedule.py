@@ -405,11 +405,7 @@ def load(path: Path) -> Settings | None:
             raise ScheduleError(path, notify_key, problem)
         cpu_target = _integer(table, "cpu_target", path, key)
         gate_cpu_target = _integer(table, "gate_cpu_target", path, key)
-        if (
-            cpu_target is not None
-            and gate_cpu_target is not None
-            and gate_cpu_target > cpu_target
-        ):
+        if cpu_target is not None and gate_cpu_target is not None and gate_cpu_target > cpu_target:
             raise ScheduleError(
                 path,
                 f"{key}.gate_cpu_target",

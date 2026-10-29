@@ -130,9 +130,21 @@ def test_req255_schedule_in_orch_toml_is_not_read(tmp_path, monkeypatch):
             "profiles.office.cpu_target",
             "between 10 and 100",
         ),
-        (EXAMPLE.replace("hold =", "gate_cpu_target = 9\nhold ="), "profiles.office.gate_cpu_target", "between 10 and 100"),
-        (EXAMPLE.replace("hold =", "gate_cpu_target = 101\nhold ="), "profiles.office.gate_cpu_target", "between 10 and 100"),
-        (EXAMPLE.replace("hold =", "gate_cpu_target = true\nhold ="), "profiles.office.gate_cpu_target", "between 10 and 100"),
+        (
+            EXAMPLE.replace("hold =", "gate_cpu_target = 9\nhold ="),
+            "profiles.office.gate_cpu_target",
+            "between 10 and 100",
+        ),
+        (
+            EXAMPLE.replace("hold =", "gate_cpu_target = 101\nhold ="),
+            "profiles.office.gate_cpu_target",
+            "between 10 and 100",
+        ),
+        (
+            EXAMPLE.replace("hold =", "gate_cpu_target = true\nhold ="),
+            "profiles.office.gate_cpu_target",
+            "between 10 and 100",
+        ),
         (
             EXAMPLE.replace("hold =", "cpu_target = 80\ngate_cpu_target = 90\nhold ="),
             "profiles.office.gate_cpu_target",
@@ -365,9 +377,7 @@ def test_req256_parallel_limits_accepted(
         "cpu_target": cpu_target,
         "gate_cpu_target": gate_cpu_target,
     }
-    text = "".join(
-        f"{key} = {value}\n" for key, value in limits.items() if value is not None
-    )
+    text = "".join(f"{key} = {value}\n" for key, value in limits.items() if value is not None)
     path.write_text(EXAMPLE.replace("hold =", text + "hold ="), encoding="utf-8")
     settings = load(path)
     assert settings is not None
@@ -378,9 +388,7 @@ def test_req256_parallel_limits_accepted(
         assert getattr(act, key) == value
 
 
-@pytest.mark.parametrize(
-    ("cpu_target", "gate_cpu_target"), [(None, 60), (60, 60)]
-)
+@pytest.mark.parametrize(("cpu_target", "gate_cpu_target"), [(None, 60), (60, 60)])
 def test_req256_gate_cpu_target_without_or_equal_cpu_target_loads(
     tmp_path, cpu_target, gate_cpu_target
 ):
