@@ -406,6 +406,35 @@ def test_req256_gate_cpu_target_without_or_equal_cpu_target_loads(
     assert profile.gate_cpu_target == gate_cpu_target
 
 
+@pytest.mark.parametrize(
+    "value", ['"60"', "60.5", "-1", "-60"], ids=["str", "float", "neg", "neg60"]
+)
+def test_req256_gate_cpu_target_non_integer_or_negative_rejected(tmp_path, value):
+    path = tmp_path / "machine.toml"
+    path.write_text(
+        EXAMPLE.replace("hold =", f"gate_cpu_target = {value}\nhold ="), encoding="utf-8"
+    )
+    with pytest.raises(ScheduleError) as caught:
+        load(path)
+    assert "profiles.office.gate_cpu_target" in str(caught.value)
+
+
+def test_req256_gate_cpu_target_check_holds_per_profile(tmp_path):
+    path = tmp_path / "machine.toml"
+    text = EXAMPLE.replace("hold =", "cpu_target = 50\nhold =") + (
+        "\n[profiles.other]\nmax_parallel = 1\ngate_cpu_target = 90\n"
+    )
+    path.write_text(text, encoding="utf-8")
+
+    settings = load(path)
+
+    assert settings is not None
+    assert settings.profiles["office"].cpu_target == 50
+    assert settings.profiles["office"].gate_cpu_target is None
+    assert settings.profiles["other"].cpu_target is None
+    assert settings.profiles["other"].gate_cpu_target == 90
+
+
 def test_req256_key_with_escape_is_printable(tmp_path):
     path = tmp_path / "machine.toml"
     path.write_text('[schedule]\n"a\\u001b[2Jb" = 1', encoding="utf-8")
