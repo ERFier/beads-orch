@@ -160,7 +160,7 @@ def test_orch_notify_text_is_cleaned(qs, monkeypatch):
 
     _evil_question()
     sent = []
-    monkeypatch.setattr(cli, "notify", lambda text, title="": sent.append(text))
+    monkeypatch.setattr(cli, "notify_event", lambda name, text, **k: sent.append(text))
     cli.cmd_notify(Namespace())
     _assert_clean(sent[0])
 

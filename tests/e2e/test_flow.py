@@ -3429,7 +3429,7 @@ def test_network_pause_while_active_keeps_no_new_notification(monkeypatch):
 
     notes = []
     monkeypatch.setattr(kinds, "set_status", lambda *a, **k: None)
-    monkeypatch.setattr(kinds, "notify", lambda *a, **k: notes.append(a))
+    monkeypatch.setattr(kinds, "notify_event", lambda *a, **k: notes.append(a))
     until = datetime.now(UTC) + timedelta(hours=1)
     s = {
         "paused": {
@@ -3759,7 +3759,7 @@ def test_notify_and_next_ticket_use_the_ready_rows_without_bd_show(monkeypatch):
     shown = []
     monkeypatch.setattr(loop, "issue", lambda db, tid: shown.append(tid) or {**row, "id": tid})
     sent = []
-    monkeypatch.setattr(loop, "notify", lambda *a: sent.append(a[0]))
+    monkeypatch.setattr(loop, "notify_event", lambda *a, **k: sent.append(a[1]))
     monkeypatch.setattr(loop, "q_all", lambda: [])
     s = {"notified": []}
     loop.notify_human_tasks(s, {"db": [row, bare]})

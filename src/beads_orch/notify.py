@@ -10,7 +10,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from . import secrets
+from .approval import clean
 from .config import NOTIFY_EVENTS, NOTIFY_PRIORITIES, C
+from .flow import one_line
 from .hooks import CHANNELS, HOOKS, Feature, channel, emit, has_key, register_feature
 from .util import log
 
@@ -18,6 +20,29 @@ _SCHEME_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]{0,15}")
 _last_sent: dict[tuple[str, str], float] = {}
 _now = time.monotonic
 _unknown_logged: set[str] = set()
+TITLE_LIMIT = 80
+NAME_LIMIT = 100
+TEXT_LIMIT = 2000
+
+
+def safe(text: object, limit: int = TITLE_LIMIT) -> str:
+    """One printable line of untrusted text, cut at limit characters."""
+    return one_line(clean(str(text)), limit)
+
+
+def cut_text(text: str) -> str:
+    """Cut the whole notification text at TEXT_LIMIT characters with CUT_NOTE."""
+    from .candidates import CUT_NOTE  # candidates reaches this module through gitops
+
+    return text if len(text) <= TEXT_LIMIT else text[: TEXT_LIMIT - len(CUT_NOTE)] + CUT_NOTE
+
+
+def ticket_text(db: str, tid: str, title: str | None = None) -> str:
+    """Name a ticket as `<id> <title> (<db>)`; the title is left out when it is missing."""
+    head = safe(tid, NAME_LIMIT)
+    where = f"({safe(db, NAME_LIMIT)})"
+    shown = safe(title) if title else ""
+    return f"{head} {shown} {where}" if shown else f"{head} {where}"
 
 
 @dataclass(frozen=True)
@@ -169,6 +194,7 @@ def event(
             log(f"notify: unknown event {name[:60]!r}, sent as message")
             name = "message"
         group, catalogue_title = NOTIFY_EVENTS[name]
+        text = cut_text(text)
         enabled, priority, channels, repeat_minutes, where = settings(name)
         if not enabled:
             log(f"notify: {name} off ({where})" + (f" for {subject}" if subject else ""))

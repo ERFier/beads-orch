@@ -102,7 +102,7 @@ class _Pl:
         monkeypatch.setattr(pipeline, "append_pipeline", lambda **kw: None)
         monkeypatch.setattr(pipeline, "issue", lambda db, tid: self.issue)
         monkeypatch.setattr(pipeline, "bd_close", lambda *a: None)
-        monkeypatch.setattr(pipeline, "notify", lambda t, title="orch": self.notes.append(t))
+        monkeypatch.setattr(pipeline, "notify_event", lambda n, t, **k: self.notes.append(t))
         monkeypatch.setattr(pipeline.agents, "ran_during", lambda t: self.ran)
         monkeypatch.setattr(pipeline, "all_dbs", lambda: ["sys"])
         monkeypatch.setattr(pipeline, "base_of", lambda db: "main")

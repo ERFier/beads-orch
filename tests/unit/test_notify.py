@@ -237,7 +237,7 @@ def test_req270_notification_claimed_once(tmp_path, monkeypatch: pytest.MonkeyPa
     q = {"id": "q1", "db": "r", "blocks": "t-1", "question": "Why?", "answer": None}
     q_save({**q, "notify_deferred": True})
     sent: list[str] = []
-    monkeypatch.setattr(kinds, "notify", lambda text, title="": sent.append(text))
+    monkeypatch.setattr(kinds, "notify_event", lambda name, text, **k: sent.append(text))
     barrier = threading.Barrier(2)
 
     def run() -> None:
