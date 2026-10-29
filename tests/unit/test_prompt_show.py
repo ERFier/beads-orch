@@ -150,3 +150,12 @@ def test_req331_output_form(ws, capsys, monkeypatch):
     assert data["ticket"] == "app-12" and data["kind"] == "work" and data["v"] == 1
     assert data["parts"][1]["text"] == "\n\n" + hostile
     assert data["run_time"] == ["$BRANCH"]
+
+
+def test_req331_role_without_run_time_placeholder(ws, capsys):
+    (ws.prompts_dir / "worker.md").write_text("You are a worker on $REPO.\n")
+    rc, out, err = _show(capsys, "worker", "--repo", "app", "--json")
+    assert rc == 0, err
+    assert json.loads(out)["run_time"] == []
+    rc, out, _ = _show(capsys, "worker", "--repo", "app")
+    assert out.splitlines()[-1] == "run time: (none)"

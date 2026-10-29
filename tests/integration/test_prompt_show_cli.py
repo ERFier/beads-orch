@@ -8,7 +8,7 @@ import sys
 
 import pytest
 
-from beads_orch import kinds
+from beads_orch import cli, kinds
 from beads_orch.beads import issue
 from beads_orch.config import Config
 from beads_orch.state import _acquire_lock, _release_lock, load_state
@@ -205,3 +205,148 @@ def test_req332_read_only(ws):
     assert out.startswith("── 1.")
     assert (state / "state.json").read_bytes() == before_state
     assert _tree(ws) == before
+
+
+def _show_env(ws, *args, env=None):
+    import os
+
+    r = subprocess.run(
+        [sys.executable, "-m", "beads_orch", "prompts", "show", *args],
+        cwd=ws.sys,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=os.environ | (env or {}),
+    )
+    return r.returncode, r.stdout, r.stderr
+
+
+def _bd_calls(log):
+    if not log.exists():
+        return []
+    return [json.loads(x)["argv"] for x in log.read_text().splitlines() if x.strip()]
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "--help",
+        "-x",
+        "app-12;rm",
+        "../x",
+    ],
+)
+def test_req332_invalid_ticket_id_reaches_no_bd(ws, monkeypatch, tmp_path, bad):
+    log = tmp_path / "bd.log"
+    monkeypatch.setenv("FAKE_BD_LOG", str(log))
+    rc, out, err = _show_env(ws, f"--ticket={bad}")
+    assert rc == 1 and "invalid ticket id" in out + err
+    assert _bd_calls(log) == []
+
+
+def test_req332_ticket_id_is_one_argv_element(ws, monkeypatch, tmp_path):
+    log = tmp_path / "bd.log"
+    monkeypatch.setenv("FAKE_BD_LOG", str(log))
+    tid = "csaf-toolkit-nope.1[x]:y"
+    rc, _, err = _show_env(ws, f"--ticket={tid}")
+    assert rc == 2 and "is in no repo" in err
+    calls = [c for c in _bd_calls(log) if tid in " ".join(c)]
+    assert calls and all(c.count(tid) == 1 and tid in c for c in calls)
+
+
+def _snapshot(ws):
+    files = {
+        str(p): p.read_bytes()
+        for p in sorted(ws.root.rglob("*"))
+        if p.is_file() and ".git" not in p.relative_to(ws.root).parts
+    }
+    return files, _tree(ws)[1]
+
+
+def test_req332_show_in_agent_run_is_not_refused_and_writes_nothing(ws, monkeypatch, tmp_path):
+    tid = _ticket(ws, "noter")
+    state = ws.sys / ".orchestra"
+    state.mkdir(exist_ok=True)
+    (state / "state.json").write_text(json.dumps({"index": {tid: REPO}}))
+    log = tmp_path / "bd.log"
+    monkeypatch.setenv("FAKE_BD_LOG", str(log))
+    before = _snapshot(ws)
+    env = {"ORCH_AGENT_CONFIG": str(ws.sys / "orch.toml")}
+    for args in (("--ticket", tid), ("noter", "--repo", REPO, "--json")):
+        rc, out, err = _show_env(ws, *args, env=env)
+        assert rc == 0 and out.startswith(("── 1.", "{")), err
+    assert _snapshot(ws) == before
+    assert all(c[0] in ("show", "list", "memories", "kv") or "--json" in c for c in _bd_calls(log))
+
+
+def _parts_json(ws, tid):
+    rc, out, err = _show(ws, "--ticket", tid, "--json")
+    assert rc == 0, err
+    return json.loads(out)["parts"]
+
+
+def test_req332_replan_with_change_section_equals_run_parts(ws, inproc):
+    first = ws.bd(REPO, "create", "Other", "-t", "task", "-l", "change:c1", "-d", "other\nTEST: x")
+    tid = ws.bd(REPO, "create", "R", "-t", "task", "-l", "role:replan,change:c1", "-d", "Redo")[
+        "id"
+    ]
+    parts = _parts_json(ws, tid)
+    section = [p for p in parts if p["kind"] == "change-tickets"]
+    assert len(section) == 1 and first["id"] in section[0]["text"]
+    state = load_state()
+    from beads_orch import specs
+    from beads_orch.state import tstate
+
+    i = issue(REPO, tid)
+    expect = kinds.meta_prompt_parts(
+        REPO,
+        i,
+        tstate(state, REPO, tid),
+        inproc.roles["replan"],
+        state,
+        "replan",
+        snap=inproc.snap,
+        ref=specs.spec_ref(i, REPO),
+        run_time=frozenset(cli.PROMPT_RUN_TIME),
+        TICKET=tid,
+        DB=REPO,
+    )
+    assert [p["text"] for p in parts] == [p.text for p in expect]
+    assert [p["source"] for p in parts] == [p.source for p in expect]
+    assert "".join(p["text"] for p in parts) == "".join(p.text for p in expect)
+
+
+def test_req332_work_with_kept_ancestor_refs_equals_run_parts(ws, inproc):
+    from beads_orch import gitops as g
+    from beads_orch.state import tstate
+
+    parent = _ticket(ws, "noter")
+    kid = ws.bd(
+        REPO, "create", "K", "-t", "task", "-l", "role:noter", "-d", "Kid", "--parent", parent
+    )
+    tid = kid["id"]
+    repo = ws.root / REPO
+    sha = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True, check=True
+    ).stdout.strip()
+    subprocess.run(
+        ["git", "update-ref", f"refs/orch/replanned/{parent}/1", sha], cwd=repo, check=True
+    )
+    parts = _parts_json(ws, tid)
+    earlier = [p for p in parts if p["kind"] == "earlier-attempt"]
+    assert len(earlier) == 1 and sha[:12] in earlier[0]["text"] and parent in earlier[0]["text"]
+    state = load_state()
+    i = issue(REPO, tid)
+    expect = kinds.work_prompt_parts(
+        REPO,
+        i,
+        tstate(state, REPO, tid),
+        inproc.roles["noter"],
+        refs=(),
+        snap=inproc.snap,
+        run_time=frozenset(cli.PROMPT_RUN_TIME),
+        TICKET=tid,
+        BASE=g.ticket_base(REPO, i, state),
+    )
+    assert [p["text"] for p in parts] == [p.text for p in expect]
+    assert [p["kind"] for p in parts] == [p.kind for p in expect]
