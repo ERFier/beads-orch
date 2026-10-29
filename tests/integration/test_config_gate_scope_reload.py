@@ -63,3 +63,23 @@ def test_req176_b_orch_run_exits_2_with_empty_bd_log(workspace, tmp_path, monkey
     assert r.returncode == 2, r.stdout + r.stderr
     assert key in r.stderr and "csaf-toolkit" in r.stderr
     assert not calls.exists() or calls.read_text() == ""
+
+
+def test_req324_reload_keeps_rules(tmp_path, capsys):
+    rule = 'gate_rules = [{ name = "docs", paths = ["docs/**"], command = "check-docs" }]'
+    path = write(tmp_path, repo=rule)
+    cfg = Config().load(path)
+    old_repos = dict(cfg.repos)
+    path.write_text(
+        path.read_text(encoding="utf-8").replace(', command = "check-docs"', ""),
+        encoding="utf-8",
+    )
+    t = path.stat().st_mtime_ns + 10**9
+    os.utime(path, ns=(t, t))
+    cfg.reload_if_changed()
+    out = capsys.readouterr().out
+    assert out.count("config reload failed") == 1
+    assert "[repos.sys] gate_rules[0] command" in out
+    assert "config reloaded" not in out
+    assert cfg.repos == old_repos
+    assert cfg.repos["sys"]["gate_rules"][0]["command"] == "check-docs"

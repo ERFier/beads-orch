@@ -21,6 +21,7 @@ from .util import RUN_DIR_RE, log
 
 CONFIG_NAME = "orch.toml"
 DEFAULT_GATE_SHELL: list[str] = ["bash", "-lc"]
+GATE_STAGES = ("attempt", "integration", "base")
 APPROVAL_DEFAULTS: dict = {
     "threshold": 40,
     "labels": ["security-sensitive"],
@@ -104,6 +105,76 @@ def _check_gate_keys(general: dict, repos: dict) -> None:
                 f"orch.toml: [repos.{db}] integration_branches must be a boolean, "
                 f"got {repo['integration_branches']!r}"
             )
+
+
+def glob_problem(pattern: object) -> str | None:
+    """Return the reason a repo-relative glob is invalid, or None."""
+    if not isinstance(pattern, str):
+        return "not a string"
+    if not pattern:
+        return "empty"
+    if pattern.startswith("/"):
+        return "starts with /"
+    if "\\" in pattern:
+        return "contains \\"
+    segments = pattern.split("/")
+    if "" in segments:
+        return "empty segment"
+    if any(segment in (".", "..") for segment in segments):
+        return ". or .. segment"
+    if any("**" in segment and segment != "**" for segment in segments):
+        return "** inside a segment"
+    return None
+
+
+def _check_gate_rules(repos: dict) -> None:
+    """Validate gate rules without changing their configured values."""
+    for db, repo in repos.items():
+        if not isinstance(repo, dict) or "gate_rules" not in repo:
+            continue
+        rules = repo["gate_rules"]
+        if not isinstance(rules, list) or not all(isinstance(rule, dict) for rule in rules):
+            raise ConfigError(
+                f"orch.toml: [repos.{db}] gate_rules must be a list of tables, got {rules!r}"
+            )
+        names: set[str] = set()
+        for n, rule in enumerate(rules):
+            prefix = f"orch.toml: [repos.{db}] gate_rules[{n}]"
+            for key in rule:
+                if key not in ("name", "paths", "command", "stages"):
+                    raise ConfigError(f"{prefix} {key} is unknown, got {rule[key]!r}")
+            name = rule.get("name")
+            if not isinstance(name, str) or re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", name) is None:
+                raise ConfigError(
+                    f"{prefix} name must match [a-z0-9][a-z0-9-]{{0,31}}, got {name!r}"
+                )
+            if name in names:
+                raise ConfigError(f"{prefix} name must be unique within the repo, got {name!r}")
+            names.add(name)
+            paths = rule.get("paths")
+            if not isinstance(paths, list) or not paths:
+                raise ConfigError(
+                    f"{prefix} paths must be a non-empty list of strings, got {paths!r}"
+                )
+            for pattern in paths:
+                problem = glob_problem(pattern)
+                if problem is not None:
+                    raise ConfigError(f"{prefix} paths glob {problem}, got {pattern!r}")
+            command = rule.get("command")
+            if not isinstance(command, str) or not command:
+                raise ConfigError(f"{prefix} command must be a non-empty string, got {command!r}")
+            if "stages" in rule:
+                stages = rule["stages"]
+                if (
+                    not isinstance(stages, list)
+                    or not stages
+                    or any(stage not in GATE_STAGES for stage in stages)
+                    or len(set(stages)) != len(stages)
+                ):
+                    raise ConfigError(
+                        f"{prefix} stages must be a non-empty list of distinct members of "
+                        f"{GATE_STAGES!r}, got {stages!r}"
+                    )
 
 
 def _check_gate_target(repos: dict, roles: dict) -> None:
@@ -241,6 +312,7 @@ class Config:
         self.repos = data["repos"]
         _check_general(self.general)
         _check_gate_keys(self.general, self.repos)
+        _check_gate_rules(self.repos)
         _check_approval(self.repos)
         self.gate_shell = list(self.general.get("gate_shell", DEFAULT_GATE_SHELL))
         self.roles = data["roles"]
