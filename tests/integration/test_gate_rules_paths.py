@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import inspect
 import subprocess
 from types import SimpleNamespace
 
@@ -177,20 +176,69 @@ def test_missing_ref_log_reason_differs_from_no_paths(env):
 
 @pytest.mark.req("REQ-31")
 def test_req31_f_attempt_diff_uses_full_ref(env):
+    """process_work commits the agent's change, then diffs against refs/heads/<merge_base>."""
     env.cmds["gate_rules"] = [rule("docs", ["docs/**"], f"echo docs >> {env.marker}")]
     ticket(env, "t2", ["docs/a.md"], checkout=True)
     g(env.repo, "tag", "develop", "HEAD")  # a short `develop` would name this tag, an empty diff
-    calls = spy_sh(env)
-    assert attempt(env)[0]
-    diffs = [c[0] for c in calls if c[0][:2] == ["git", "diff"]]
-    assert any("refs/heads/develop...HEAD" in a for d in diffs for a in d)
-    assert not any("develop...HEAD" in a and "refs/heads/" not in a for d in diffs for a in d)
+    mp, repo = env.mp, env.repo
+    mp.setattr(C, "tools", {}, raising=False)
+    seen: dict = {}
+
+    def agent(*a, **k):
+        (repo / "docs").mkdir(exist_ok=True)
+        (repo / "docs" / "new.md").write_text("new\n")  # left uncommitted on purpose
+        assert g(repo, "status", "--porcelain")
+        return True, {"status": "done", "summary": "s"}, {"kind": "ok", "tool": "t"}
+
+    real = gitops.sh
+
+    def spy(cmd, *a, **k):
+        if list(cmd[:2]) == ["git", "diff"]:
+            seen.setdefault("diffs", []).append(list(cmd))
+            seen["head_has_file"] = g(repo, "ls-tree", "-r", "--name-only", "HEAD")
+            seen["status"] = g(repo, "status", "--porcelain")
+        return real(cmd, *a, **k)
+
+    mp.setattr(gitops, "sh", spy)
+    from contextlib import nullcontext
+
+    stubs = {
+        "_select_tool": lambda *a, **k: "t",
+        "ticket_worktree": lambda *a, **k: (repo, "feature/t2"),
+        "set_status": lambda *a, **k: None,
+        "ticket_base": lambda *a, **k: "develop",
+        "resolution_of": lambda *a, **k: None,
+        "base_of": lambda db: "develop",
+        "sync_with_base": lambda *a, **k: True,
+        "reference_lease": lambda *a, **k: nullcontext((None, [])),
+        "render": lambda *a, **k: "p",
+        "ticket_context": lambda *a, **k: "",
+        "_earlier_attempt": lambda *a, **k: "",
+        "run_agent": agent,
+        "note_run": lambda *a, **k: None,
+        "route_questions": lambda *a, **k: False,
+        "handle_unavailable": lambda *a, **k: False,
+        "q_open_for": lambda *a, **k: [],
+        "ensure_base": lambda *a, **k: ("ok", []),
+        "note_gate_commit": lambda *a, **k: None,
+        "_plan_mitigations": lambda *a, **k: None,
+        "merge_or_hold": lambda *a, **k: seen.update(merged=True),
+        "emit": lambda *a, **k: None,
+        "log": lambda *a, **k: None,
+    }
+    for n, v in stubs.items():
+        mp.setattr(kinds, n, v)
+    i = {"id": "t2", "title": "T", "description": "", "labels": []}
+    kinds.process_work("db", i, "impl", {"run_tests": True, "review_role": ""}, env.s)
+    assert seen.get("merged")
+    assert any("refs/heads/develop...HEAD" in a for d in seen["diffs"] for a in d)
+    assert not any(
+        "develop...HEAD" in a and "refs/heads/" not in a for d in seen["diffs"] for a in d
+    )
+    assert "docs/new.md" in seen["head_has_file"].splitlines()  # committed before the diff
+    assert seen["status"] == ""
     assert ran(env) == ["docs"]
-    assert "t: gate rules docs chosen for 1 changed paths" in env.lines
-    # the work kind hands the full ref to the gate, and only after commit_all
-    src = inspect.getsource(kinds.process_work)
-    assert 'changed_base=f"refs/heads/{merge_base}"' in src
-    assert src.index("commit_all(path, subject") < src.index("run_gate(db, i, path, st=st")
+    assert "t2: gate rules docs chosen for 2 changed paths" in env.lines
 
 
 @pytest.mark.req("REQ-31")
