@@ -6,6 +6,13 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.41.1] - 2026-10-29
+
+### Fixed
+
+- `orch run` no longer hangs when Ctrl+C arrives while the loop is between two waits.
+
+
 ## [0.41.0] - 2026-10-29
 
 ### Added
