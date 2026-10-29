@@ -41,7 +41,7 @@ def test_builtin_name_needs_builtin_flag():
 
 
 @pytest.mark.req("REQ-149")
-@pytest.mark.parametrize("name", ["command:", "human:", "plan"])
+@pytest.mark.parametrize("name", ["command:", "human:", "plan", "follow-up"])
 def test_other_builtin_names_refused(name):
     with pytest.raises(ValueError, match="is built in"):
         hooks.step_kind(name)
