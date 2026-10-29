@@ -535,7 +535,10 @@ def test_req337_status_host(tmp_path, monkeypatch):
     path.write_text('[host]\nname = "xeon-vm"\n', encoding="utf-8")
     settings = load(path)
     assert settings is not None
-    assert describe(settings, active(settings, schedule.now()), path=path)[-1] == "host xeon-vm (named)"
+    assert (
+        describe(settings, active(settings, schedule.now()), path=path)[-1]
+        == "host xeon-vm (named)"
+    )
 
 
 @pytest.fixture
