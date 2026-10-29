@@ -1,0 +1,194 @@
+"""The `follow-up` pipeline step (ADR-0062, REQ-326) on a temporary git repo and the fake bd."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from datetime import UTC, datetime
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from beads_orch import beads, gitops, hooks, pipeline
+from tests.conftest import install_fakes
+
+NOW = datetime(2026, 10, 29, 12, 0, tzinfo=UTC)
+NEVER = {"started_at": NOW, "halt": lambda: None}
+TASKS = "## 1. Work\n\n- [x] 1.1 Do it\n\n## Workflow follow-up\n\n- Measure the docs gate\n"
+NAME = "my-change"
+ARCHIVE = f"openspec/changes/archive/2026-10-28-{NAME}"
+
+
+def git(path: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", *args], cwd=path, check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+def commit(repo: Path, files: dict[str, str], msg: str) -> str:
+    for name, text in files.items():
+        p = repo / name
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text)
+        git(repo, "add", name)
+    git(repo, "commit", "-qm", msg)
+    return git(repo, "rev-parse", "HEAD")
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "develop")
+    git(repo, "config", "user.name", "Test")
+    git(repo, "config", "user.email", "test@example.invalid")
+    git(repo, "config", "commit.gpgsign", "false")
+    tip = commit(repo, {f"{ARCHIVE}/tasks.md": TASKS, "openspec/config.yaml": "x\n"}, "archive")
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    install_fakes(bindir, fallback=True)
+    monkeypatch.setenv("PATH", f"{bindir}:/usr/bin:/bin")
+    out = SimpleNamespace(repo=repo, tip=tip, logs=[])
+    config = SimpleNamespace(
+        wt_root=tmp_path / "wt",
+        repos={"sys": {}},
+        gate_shell=["bash", "-c"],
+        logs=tmp_path / "logs",
+        general={"timeout_s": 60},
+        pipelines={"sys": {"steps": ["follow-up"]}},
+    )
+    for mod in (gitops, pipeline):
+        monkeypatch.setattr(mod, "C", config)
+    for mod in (gitops, pipeline, beads):
+        monkeypatch.setattr(mod, "repo_path", lambda db: repo)
+    import beads_orch.specs as specs
+
+    monkeypatch.setattr(specs, "repo_path", lambda db: repo)
+    for mod in (gitops, pipeline, specs):
+        monkeypatch.setattr(mod, "base_of", lambda db: "develop")
+    monkeypatch.setattr(pipeline, "log", out.logs.append)
+    monkeypatch.setattr(pipeline, "save_state", lambda s: None)
+    monkeypatch.setattr(pipeline, "all_dbs", lambda: ["sys"])
+    monkeypatch.setattr(pipeline, "append_pipeline", lambda **kw: None)
+    monkeypatch.setattr(hooks, "STEP_KINDS", {})
+    hooks.step_kind("follow-up", builtin=True)(pipeline._follow_up)
+    return out
+
+
+def start(env, change_ticket="chg-1", **entry):
+    e = {
+        "v": 1,
+        "seen": [],
+        "run": "r1",
+        "steps": ["follow-up"],
+        "index": 0,
+        "state": "running",
+        "name": NAME,
+        "change": f"openspec/changes/{NAME}",
+        "commit": env.tip,
+        "tag": "v1.0.0",
+    }
+    e.update(entry)
+    s: dict = {"pipeline": {"sys": e}, "specs": {}}
+    if e["change"]:
+        s["specs"][e["change"]] = {"change_ticket": change_ticket}
+    return s
+
+
+def tick(s):
+    pipeline.tick(s, NOW, **NEVER)
+    return s["pipeline"]["sys"]
+
+
+def tickets(env):
+    db = env.repo / ".beads" / "db.json"
+    if not db.exists():
+        return []
+    d = json.loads(db.read_text())
+    return list(d["i"].values())
+
+
+def shown(tid):
+    return beads.issue("sys", tid)
+
+
+@pytest.mark.req("REQ-326")
+def test_req326_follow_up_after_release(env):
+    env_chg = beads.bd_create("sys", "change", "d", [], 2, None, "epic")
+    e = tick(start(env, change_ticket=env_chg))
+    assert e["state"] == "done" and e["index"] == 1
+    tid = e["message"].removeprefix("created ")
+    i = shown(tid)
+    assert "human-task" in beads.labels(i)
+    assert not i.get("parent")
+    assert not any(lb.startswith("change:") for lb in beads.labels(i))
+    assert "> - Measure the docs gate" in i["description"]
+    assert i["title"] == f"Workflow follow-up of {NAME} (v1.0.0)"
+    assert any(
+        d.get("id") == env_chg or d.get("depends_on_id") == env_chg
+        for d in (i.get("dependencies") or [])
+    ), i
+
+
+@pytest.mark.req("REQ-326")
+@pytest.mark.parametrize(
+    ("entry", "message", "spec"),
+    [
+        ({"tag": None}, "follow-up skipped: nothing released in this run", "openspec"),
+        ({"name": None, "change": None}, "follow-up skipped: no change in this run", "openspec"),
+        ({}, "follow-up skipped: not an OpenSpec change", "speckit"),
+        ({}, "follow-up: no Workflow follow-up in tasks.md", "nosection"),
+        ({}, f"follow-up: no archived tasks.md of {NAME}", "noarchive"),
+    ],
+)
+def test_req326_skips(env, entry, message, spec):
+    if spec == "speckit":
+        git(env.repo, "rm", "-rq", "openspec")
+        env.tip = commit(env.repo, {".specify/x": "x\n"}, "speckit")
+    elif spec == "nosection":
+        env.tip = commit(env.repo, {f"{ARCHIVE}/tasks.md": "## 1. Work\n- [x] a\n"}, "n")
+    elif spec == "noarchive":
+        git(env.repo, "rm", "-rq", ARCHIVE)
+        env.tip = commit(env.repo, {"other.txt": "x\n"}, "gone")
+    e = tick(start(env, **entry))
+    assert e["state"] == "done" and e["message"] == message
+    assert f"pipeline sys: {message}" in env.logs
+    assert tickets(env) == []
+
+
+@pytest.mark.req("REQ-326")
+def test_req326_archive_at_change_merge(env):
+    commit(env.repo, {f"{ARCHIVE}/tasks.md": TASKS.replace("docs gate", "LATER EDIT")}, "later")
+    e = tick(start(env))
+    i = shown(e["message"].removeprefix("created "))
+    assert "Measure the docs gate" in i["description"] and "LATER EDIT" not in i["description"]
+
+
+@pytest.mark.req("REQ-326")
+def test_req326_create_fails(env, monkeypatch):
+    real = pipeline.bd_create
+
+    def boom(*a, **kw):
+        raise RuntimeError("bd down")
+
+    monkeypatch.setattr(pipeline, "bd_create", boom)
+    s = start(env)
+    e = tick(s)
+    assert e["state"] == "held" and e["index"] == 0
+    assert "follow-up ticket not created: RuntimeError" in e["hold"]["reason"]
+    monkeypatch.setattr(pipeline, "bd_create", real)
+    held = [t for t in tickets(env)]
+    e["state"], e["hold"] = "running", None
+    e = tick(s)
+    assert e["state"] == "done"
+    new = [t for t in tickets(env) if "Workflow follow-up of" in t["title"]]
+    assert len(new) == 1 and len(tickets(env)) == len(held) + 1
+
+
+@pytest.mark.req("REQ-326")
+def test_req326_no_change_ticket(env):
+    e = tick(start(env, change_ticket=None))
+    assert e["state"] == "done" and e["message"].startswith("created ")
+    assert not (shown(e["message"].removeprefix("created ")).get("dependencies") or [])
+    assert not any("not added" in x for x in env.logs)
