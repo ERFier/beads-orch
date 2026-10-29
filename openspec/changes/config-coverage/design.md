@@ -45,12 +45,12 @@ ADR-0044 Decision 5 puts functional rules into OpenSpec specs. The ADDED require
 ```python
 @dataclass(frozen=True)
 class Feature:
-    name: str                       # FEATURE_NAME_RE, the pattern of doctor.NAME_RE
-    since: str                      # the version that added it, FEATURE_SINCE_RE
-    keys: tuple[str, ...]           # 1..8 orch.toml paths that turn it on, FEATURE_KEY_RE
-    docs: str                       # 1..200 printable characters: where it is documented
-    summary: str                    # 1..200 printable characters: what it does
-    applies: Callable[[Config], bool] | None = None     # None: always
+    name: str  # FEATURE_NAME_RE, the pattern of doctor.NAME_RE
+    since: str  # the version that added it, FEATURE_SINCE_RE
+    keys: tuple[str, ...]  # 1..8 orch.toml paths that turn it on, FEATURE_KEY_RE
+    docs: str  # 1..200 printable characters: where it is documented
+    summary: str  # 1..200 printable characters: what it does
+    applies: Callable[[Config], bool] | None = None  # None: always
     configured: Callable[[Config], bool] | None = None  # None: has_key(cfg.raw, k) for a k in keys
     check: Callable[[Config], list[str]] | None = None  # consistency problems
 ```
