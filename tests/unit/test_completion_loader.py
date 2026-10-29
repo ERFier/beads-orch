@@ -7,7 +7,6 @@ from pathlib import Path
 
 from beads_orch.cli import HIDDEN_COMMANDS, build_parser
 
-
 ROOT = Path(__file__).resolve().parents[2]
 
 
