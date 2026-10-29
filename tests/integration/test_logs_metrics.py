@@ -777,8 +777,10 @@ def test_req336_hj3_hostile_journal_values_reach_no_terminal_or_csv(workspace, t
         ws,
         [
             _host_gate(G1, 60, "ok-host", cpu_model="Xeon \x1b[2J"),
-            _host_gate(G2, 60, "bad\x1b[2Jhost\x07", cpu_model=nasty),
-            _host_gate(G2, 61, "-cmd|calc", cpu_model="=SUM(1)"),
+            _host_gate(G2, 60, "nasty-host", cpu_model=nasty),
+            _host_gate(G2, 61, "formula-host", cpu_model="=SUM(1)"),
+            _host_gate(G2, 62, "bad\x1b[2Jhost\x07", cpu_model=nasty),
+            _host_gate(G2, 63, "-cmd|calc", cpu_model="=SUM(1)"),
             _agent(A1, 10, host="\u202ehost\r\n"),
         ],
     )
@@ -794,7 +796,11 @@ def test_req336_hj3_hostile_journal_values_reach_no_terminal_or_csv(workspace, t
         rows = list(csv.reader(f))
     assert "\r" not in "".join(c for r in rows for c in r)
     hosts = {r[0]: r for r in rows[1:]}
-    assert "unknown" in hosts and not any("\x1b" in h for h in hosts)
+    assert {"ok-host", "nasty-host", "formula-host", "unknown"} <= set(hosts)
+    assert not any("\x1b" in h for h in hosts)
+    assert hosts["nasty-host"][1] == ""  # a model with control characters is dropped, not shown
+    assert hosts["ok-host"][1] == ""  # so is the earlier one that holds an ESC sequence
+    assert "nasty-host" in out and "formula-host" in out and "Xe" not in out
     for name, row in hosts.items():
         assert not name.startswith(("=", "+", "@")), name
         assert not row[1].startswith(("=", "+", "-", "@")), row
