@@ -275,12 +275,12 @@ def test_timeout_real_process_keeps_output(monkeypatch):
     import time
 
     monkeypatch.setattr(gitops.C, "repos", {"r": {}}, raising=False)
-    monkeypatch.setattr(gitops.C, "general", {"timeout_s": 10}, raising=False)
+    monkeypatch.setattr(gitops.C, "general", {"timeout_s": 3}, raising=False)
     monkeypatch.setattr(gitops.C, "gate_shell", ["bash", "-c"], raising=False)
     t0 = time.monotonic()
     ok, why, kind = gitops._execute_gate("r", "echo MARK; sleep 60", ".")[:3]
     assert time.monotonic() - t0 < 30
-    assert (ok, kind) == (False, "code") and "MARK" in why and "after 10 s" in why
+    assert (ok, kind) == (False, "code") and "MARK" in why and "after 3 s" in why
 
 
 # --- flaky recording (ADR-0013 Decision 4, REQ-51) ---

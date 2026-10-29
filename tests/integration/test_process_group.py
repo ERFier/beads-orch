@@ -76,7 +76,7 @@ def test_group_timeout_carries_output(tmp_path):
         "time.sleep(600)\n"
     )
     with pytest.raises(subprocess.TimeoutExpired) as exc_info:
-        sh([sys.executable, "-c", script], cwd=str(tmp_path), timeout=10, group=True)
+        sh([sys.executable, "-c", script], cwd=str(tmp_path), timeout=3, group=True)
     exc = exc_info.value
     assert exc.stdout is not None, "TimeoutExpired.stdout must be set"
     assert "before_timeout" in exc.stdout
@@ -95,7 +95,7 @@ def test_group_kills_grandchild_on_timeout(tmp_path):
         "time.sleep(600)\n"
     )
     with pytest.raises(subprocess.TimeoutExpired):
-        sh([sys.executable, "-c", script], cwd=tmp_path, timeout=10, group=True)
+        sh([sys.executable, "-c", script], cwd=tmp_path, timeout=3, group=True)
     # Brief pause so the OS can finish reaping the killed processes.
     time.sleep(0.5)
     assert pid_file.exists(), "child script did not record the grandchild PID before the timeout"

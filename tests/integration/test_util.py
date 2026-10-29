@@ -138,7 +138,7 @@ def test_sh_reports_leftovers_on_timeout_and_exit(tmp_path):
             [sys.executable, "-c", spawn + ";import time;time.sleep(600)"],
             cwd=tmp_path,
             group=True,
-            timeout=10,  # generous: the child must have spawned before it expires
+            timeout=4,  # generous: the child must have spawned before it expires
             extra_env={"ORCH_RUN_ID": "r-2"},
             run_id="r-2",
             label="t-1",

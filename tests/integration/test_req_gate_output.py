@@ -141,12 +141,13 @@ def _alive(pid):
 
 @POSIX
 def test_req96_a_timeout_keeps_end_of_output_within_cap(repo, cfg):
+    C.general["timeout_s"] = 3
     cmd = f"{START}; {BIG}; {END}; sleep 60"
     start = time.monotonic()
     ok, why, kind = gitops.run_gate("db", _issue(cmd), str(repo))
     assert time.monotonic() - start < 40
     assert (ok, kind) == (False, "code")
-    assert why.startswith(HEAD) and cmd in why and "after 10 s" in why
+    assert why.startswith(HEAD) and cmd in why and "after 3 s" in why
     assert END_OUT in why and START_OUT not in why
     assert len(why.split("last output:\n", 1)[1]) <= 2500
 
@@ -162,6 +163,7 @@ def test_req96_b_silent_gate_reason_ends_with_last_output(repo, cfg):
 @POSIX
 def test_req96_c_one_gate_start_and_grandchild_gone(repo, cfg, monkeypatch, tmp_path):
     cfg["gate_rerun"] = "true"  # a timeout must not use it
+    C.general["timeout_s"] = 3
     pidfile = tmp_path / "pid"
     calls = _spy(monkeypatch)
     cmd = f"sleep 60 & echo $! > {pidfile}; wait"
