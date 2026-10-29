@@ -1020,6 +1020,7 @@ def _machine_settings(ctx: Context) -> list[Result]:
     for key, missing, source in (
         ("memory_reserve_mb", readings.mem_available_mb is None, "/proc/meminfo"),
         ("cpu_target", readings.load1 is None, "os.getloadavg"),
+        ("gate_cpu_target", readings.load1 is None, "os.getloadavg"),
     ):
         names = sorted(p.name for p in st.profiles.values() if getattr(p, key) is not None)
         if names and missing:
