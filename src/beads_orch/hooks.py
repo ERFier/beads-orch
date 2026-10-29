@@ -28,6 +28,7 @@ BUILTIN_STEP_KINDS = frozenset(
     {
         "close-candidates",
         "release",
+        "follow-up",
         "restart-self",
         "propose",
         "approve-proposal",
