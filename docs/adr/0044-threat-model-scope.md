@@ -1,6 +1,6 @@
 # ADR-0044: One threat-model scope, a 1–4 rating and a small acceptance band, carried by the bundled security prompts
 
-Status: Accepted · Date: 2026-10-26 · Candidate `beads-orch-bc2` · Builds on the interim rules of 2026-10-08 in `docs/security/threat-model.md` ("Scope and risk acceptance (binding, interim rules of 2026-10-08)"), ADR-0032 (agent prompt rules), ADR-0036 (complete reviews, `security-review.md`), ADR-0043 (a test that counts tests was rejected; Decision 10) and ADR-0030 (`orch-remote` is only a word there; Decision 1)
+Status: Accepted · Date: 2026-10-26 · Candidate `beads-orch-bc2` · Builds on the interim rules of 2026-10-08 in `docs/security/threat-model.md` ("Scope and risk acceptance (binding, interim rules of 2026-10-08)"), ADR-0032 (agent prompt rules), ADR-0036 (complete reviews, `security-review.md`), ADR-0043 (a test that counts tests was rejected; Decision 10) and ADR-0030 (`orch-remote` is only a word there; Decision 1) · Amended by ADR-0069 (the model in four files)
 
 ## Context
 
