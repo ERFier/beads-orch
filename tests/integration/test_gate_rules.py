@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import gitops
+from beads_orch import gitops, journal
 from beads_orch.gitops import C
 
 
@@ -271,3 +271,22 @@ def test_req323_no_rules(env):
         assert scripts[-1] == (selected, "")
         assert st["gate_ok"]["fingerprint"] == gitops.gate_fingerprint("", selected, scope)
     assert not any("gate rules" in line for line in env.lines)
+
+
+@pytest.mark.req("REQ-325")
+def test_req325_journaled(env, tmp_path):
+    env.mp.setattr(C, "data", tmp_path / "data", raising=False)
+    (tmp_path / "data").mkdir()
+    env.mp.setattr(C, "general", {"journal": True}, raising=False)
+    env.cmds["gate_rules"] = [rule("docs", ["openspec/**"], f"echo docs >> {env.marker}", ["base"])]
+    ticket(env, "t2", ["openspec/changes/x/proposal.md"])
+    ticket(env, "t3", ["src/a.py"])
+    assert merge(env, "t2", "develop")[0]
+    assert merge(env, "t3", "develop")[0]
+    gates = {x["ticket"]: x for x in journal.read() if x["type"] == "gate"}
+    assert (gates["t2"]["stage"], gates["t2"]["scope"], gates["t2"]["rules"]) == (
+        "merge",
+        "full",
+        ["docs"],
+    )
+    assert gates["t3"]["stage"] == "merge" and "rules" not in gates["t3"]

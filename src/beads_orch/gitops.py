@@ -1334,6 +1334,7 @@ def run_gate(
     rules = C.repos[db].get("gate_rules") or []
     paths: tuple[str, ...] | None = _NOT_COMPUTED
     by_rules = False
+    rule_names: tuple[str, ...] | None = None
     rule_note = ""
     if any(rule_stage in r.get("stages", GATE_STAGES) for r in rules) and (
         merge or _test_line_entry(i) is None
@@ -1342,6 +1343,7 @@ def run_gate(
         choice = choose_rules(rules, rule_stage, paths)
         if choice.command:
             by_rules = True
+            rule_names = tuple(choice.names)
             selected = choice.command
             check = "" if merge else attempt_check(db)
             cmd = f"{check} && {selected}" if check else selected
@@ -1396,6 +1398,7 @@ def run_gate(
             cpu_s=run.cpu_s,
             gate_workers=run.gate_workers,
             nice=run.nice,
+            rules=rule_names if not run.rerun else None,
         )
 
     def execute():
@@ -1467,6 +1470,7 @@ def run_gate(
             resources=False,
             gate_workers=reused.gate_workers,
             nice=reused.nice or 0,
+            rules=rule_names,
         )
         last(True)
         return True, "", "code"
