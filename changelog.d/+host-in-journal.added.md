@@ -1,1 +1,0 @@
-Journal lines record the host, and gate lines the usable CPUs, CPU model and memory; like-gate comparisons no longer mix machines, `orch metrics --host` filters by host, and `machine.toml` can name the host with `[host] name`.
