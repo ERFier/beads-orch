@@ -124,7 +124,7 @@ def test_handle_unavailable_keeps_active_manual_pause(monkeypatch):
     logs, statuses, sent = [], [], []
     monkeypatch.setattr(kinds, "set_status", lambda db, tid, st: statuses.append((tid, st)))
     monkeypatch.setattr(kinds, "log", logs.append)
-    monkeypatch.setattr(kinds, "notify", lambda *a, **k: sent.append(a))
+    monkeypatch.setattr(kinds, "notify_event", lambda *a, **k: sent.append(a))
     monkeypatch.setattr(kinds, "emit", lambda *a, **k: sent.append(a))
     until = (datetime.now(UTC) + timedelta(hours=1)).isoformat()
     entry = {

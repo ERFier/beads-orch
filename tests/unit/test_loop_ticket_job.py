@@ -23,7 +23,9 @@ def world(monkeypatch, tmp_path):
     monkeypatch.setattr(
         loop, "set_status", lambda db, tid, status: calls.append(("status", status))
     )
-    monkeypatch.setattr(kinds, "needs_human", lambda db, tid, why: calls.append(("nh", why)))
+    monkeypatch.setattr(
+        kinds, "needs_human", lambda db, tid, why, title=None: calls.append(("nh", why))
+    )
 
     def register(proc):
         monkeypatch.setattr(loop, "KINDS", {"k": proc})

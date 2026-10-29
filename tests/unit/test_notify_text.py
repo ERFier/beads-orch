@@ -1,0 +1,321 @@
+"""Every built-in notification is a typed event whose text names its subject (REQ-342, REQ-343)."""
+
+from __future__ import annotations
+
+import ast
+from argparse import Namespace
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from beads_orch import cli, gitops, kinds, loop, pipeline, schedule
+from beads_orch import notify as notify_module
+from beads_orch.config import C
+from beads_orch.notify import Notification
+from beads_orch.schedule import Active
+
+SRC = Path(__file__).resolve().parents[2] / "src" / "beads_orch"
+CUT = " [cut by orch]"
+
+
+@pytest.fixture
+def sent(monkeypatch: pytest.MonkeyPatch) -> list[Notification]:
+    out: list[Notification] = []
+    monkeypatch.setattr(C, "notify", {}, raising=False)
+    monkeypatch.setattr(schedule, "_CURRENT", Active())
+    monkeypatch.setattr(notify_module, "log", lambda *a: None)
+    monkeypatch.setattr(notify_module, "_last_sent", {})
+    monkeypatch.setattr(notify_module, "_send", lambda n, names: out.append(n) or True)
+    monkeypatch.setattr(gitops, "label_add", lambda *a: None)
+    monkeypatch.setattr(gitops, "label_rm", lambda *a: None)
+    monkeypatch.setattr(gitops, "set_status", lambda *a: None)
+    monkeypatch.setattr(gitops, "emit", lambda *a, **k: None)
+    monkeypatch.setattr(gitops, "log", lambda *a: None)
+    monkeypatch.setattr(gitops, "send_back", lambda *a, **k: True)
+    monkeypatch.setattr(gitops, "issue", lambda db, tid: {"id": tid, "title": "Fix login"})
+    return out
+
+
+def _needs_human():
+    gitops.needs_human("app", "app-7", "stuck")
+
+
+def _merge_failure():
+    gitops.reopen_after_merge_failure("app", {"id": "app-7", "title": "Fix login"}, {}, "boom")
+
+
+def _env_fault():
+    gitops.hold_after_env_fault("app", "app-7", "dirty checkout", "checkout")
+
+
+def _human_task():
+    row = {"id": "app-7", "title": "Fix login", "labels": ["human-task"]}
+    loop.notify_human_tasks({"notified": []}, {"app": [row]})
+
+
+def _question():
+    return {"id": "q1", "db": "app", "blocks": "app-7", "question": "Which?", "answerer": "human"}
+
+
+def _cmd_notify():
+    cli.cmd_notify(Namespace())
+
+
+def _ready_without_summary():
+    gitops.notify_ready("app", {"id": "app-7", "title": "Fix login"}, {"tickets": {}, "index": {}})
+
+
+def _approval_void(monkeypatch):
+    monkeypatch.setattr(loop, "held_change", lambda *a: None)
+    monkeypatch.setattr(loop, "_merge_blocked", lambda *a: False)
+    monkeypatch.setattr(loop, "ticket_base", lambda *a: "develop")
+    monkeypatch.setattr(loop, "issue", lambda db, tid: {"id": tid})
+    monkeypatch.setattr(loop, "do_merge", lambda *a, **k: (False, "moved", "approval-moved"))
+    monkeypatch.setattr(loop, "route_merge_failure", lambda *a: "waiting")
+    monkeypatch.setattr(loop, "log", lambda *a: None)
+    x = {"id": "app-7", "title": "Fix login"}
+    s = {"approvals": {"app:app-7": {"tip": "abc"}}}
+    loop._merge_approved(s, "app", x, s["approvals"]["app:app-7"], set())
+
+
+def _provider_paused(monkeypatch):
+    monkeypatch.setattr(kinds, "set_status", lambda *a: None)
+    monkeypatch.setattr(kinds, "emit", lambda *a, **k: None)
+    monkeypatch.setattr(kinds, "log", lambda *a: None)
+    meta = {"provider": "claude", "kind": "quota", "detail": "limit"}
+    kinds.handle_unavailable("app", "app-7", 1, {"paused": {}}, meta)
+
+
+def _close_check(monkeypatch):
+    monkeypatch.setattr(pipeline.agents, "ran_during", lambda t: True)
+    monkeypatch.setattr(pipeline, "log", lambda *a: None)
+    e = {"close_check": None}
+    pipeline._close_needs_confirm("app", e, "app-7", datetime.now(UTC))
+
+
+def _release_started(monkeypatch):
+    @contextmanager
+    def worktree(*a, **k):
+        yield Path(".")
+
+    class Stop(Exception):
+        pass
+
+    def stop(*a, **k):
+        raise Stop
+
+    monkeypatch.setattr(pipeline, "test_cmd", lambda *a, **k: "true")
+    monkeypatch.setattr(pipeline, "release_worktree", worktree)
+    monkeypatch.setattr(pipeline, "release_gate", stop)
+    ctx = SimpleNamespace(entry={"commit": "c", "change": "add-x"}, db="app")
+    with pytest.raises(Stop):
+        pipeline._release_commit(ctx, {"version": "1.2.3", "branch": "release/1.2.3"}, ".", "f")
+
+
+@pytest.mark.req("REQ-342")
+@pytest.mark.parametrize(
+    ("call", "event", "db", "subject", "named"),
+    [
+        (lambda m: _needs_human(), "needs-human", "app", "app:app-7", True),
+        (lambda m: _merge_failure(), "merge-blocked", "app", "app:app-7", True),
+        (lambda m: _env_fault(), "merge-blocked-env", "app", "app:app-7", True),
+        (lambda m: _human_task(), "human-task", "app", "app:app-7", True),
+        (lambda m: _cmd_notify(), "question", None, None, False),
+        (lambda m: _ready_without_summary(), "ready-to-merge", "app", "app:app-7", True),
+        (_approval_void, "approval-void", "app", "app:app-7", True),
+        (_provider_paused, "provider-paused", "app", "claude", False),
+        (_close_check, "pipeline-close-check", "app", "app", False),
+        (_release_started, "release-started", "app", "app", False),
+    ],
+    ids=[
+        "needs-human",
+        "sent-back-ticket",
+        "env-fault",
+        "human-task",
+        "cmd-notify",
+        "ready-to-merge",
+        "approval-void",
+        "provider-paused",
+        "pipeline-close-check",
+        "release-started",
+    ],
+)
+def test_req342_events_of_callers(sent, monkeypatch, call, event, db, subject, named):
+    monkeypatch.setattr(loop, "q_all", lambda: [])
+    monkeypatch.setattr(cli, "q_all", lambda: [_question()])
+    monkeypatch.setattr(cli, "q_display", lambda q: "Which?")
+    call(monkeypatch)
+    assert [(n.event, n.db, n.subject) for n in sent] == [(event, db, subject)]
+    if named:
+        assert "app-7 Fix login (app)" in sent[0].text
+
+
+@pytest.mark.req("REQ-342")
+def test_req342_release_started_names_the_change(sent, monkeypatch):
+    _release_started(monkeypatch)
+    assert "change add-x, release 1.2.3" in sent[0].text
+
+
+@pytest.mark.req("REQ-343")
+def test_req343_orch_notify_keeps_the_fixed_title_and_counts(sent, monkeypatch):
+    monkeypatch.setattr(cli, "q_all", lambda: [_question()])
+    monkeypatch.setattr(cli, "q_display", lambda q: "Which?")
+    _cmd_notify()
+    (n,) = sent
+    assert n.title == "New question for you" and n.text.startswith("1 open question(s)")
+
+
+@pytest.mark.req("REQ-343")
+@pytest.mark.parametrize(
+    ("title", "why", "check"),
+    [
+        ("Fix login", "stuck", lambda n: "app-7 Fix login (app)" in n.text),
+        (
+            "bad\x1b[31m" + "x" * 500 + "\nsecond line",
+            "stuck",
+            lambda n: n.text == "app-7 bad?[31m" + "x" * 72 + " (app): stuck",
+        ),
+        (
+            "Fix login",
+            "w" * 5000,
+            lambda n: len(n.text) == notify_module.TEXT_LIMIT and n.text.endswith(CUT),
+        ),
+    ],
+    ids=["names-the-title", "hostile-title", "long-why"],
+)
+def test_req343_text(sent, title, why, check):
+    gitops.needs_human("app", "app-7", why, title)
+    (n,) = sent
+    assert n.title == "Ticket needs you" and check(n)
+
+
+@pytest.mark.req("REQ-343")
+def test_req343_needs_human_leaves_out_title_when_read_fails(sent, monkeypatch):
+    def boom(db, tid):
+        raise RuntimeError("bd down")
+
+    monkeypatch.setattr(gitops, "issue", boom)
+    gitops.needs_human("app", "app-7", "stuck")
+    assert sent[0].text == "app-7 (app): stuck"
+
+
+@pytest.mark.req("REQ-342")
+def test_req342_no_untyped_callers():
+    offenders = []
+    for path in sorted(SRC.glob("*.py")):
+        if path.name == "notify.py":
+            continue
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.ImportFrom) and node.module == "notify":
+                if any(a.name == "notify" for a in node.names):
+                    offenders.append(path.name)
+            elif isinstance(node, ast.Call):
+                f = node.func
+                if (isinstance(f, ast.Name) and f.id == "notify") or (
+                    isinstance(f, ast.Attribute)
+                    and f.attr == "notify"
+                    and isinstance(f.value, ast.Name)
+                    and f.value.id in {"notify", "notify_module"}
+                ):
+                    offenders.append(path.name)
+    assert offenders == []
+
+
+def _ctx(entry=None):
+    s = {"candidates": {"batches": [{"name": "login", "candidates": ["app-3"]}]}}
+    return SimpleNamespace(s=s, db="app", entry=entry or {})
+
+
+@pytest.mark.req("REQ-352")
+def test_req352_batch_chosen(sent, monkeypatch):
+    monkeypatch.setattr(pipeline, "log", lambda *a: None)
+    monkeypatch.setattr(pipeline, "next_batch", lambda s, db, live: ("login", []))
+    monkeypatch.setattr(pipeline, "issue", lambda db, tid: {"id": tid, "title": "Add login"})
+    monkeypatch.setattr(
+        pipeline.candidates,
+        "entry",
+        lambda s: {"batches": [{"name": "login", "candidates": ["app-3"]}]},
+    )
+    ctx = SimpleNamespace(s={}, db="app", entry={"batch": None, "change_ticket": None})
+    assert pipeline._chosen_batch(ctx) == ("login", None)
+    (n,) = sent
+    assert (n.event, n.db, n.subject) == ("batch-chosen", "app", "app")
+    assert "login" in n.text and "app-3 Add login" in n.text
+
+
+@pytest.mark.req("REQ-352")
+def test_req352_ranking_sent_once(sent, monkeypatch):
+    ranking = SimpleNamespace(batches=[{"name": "login"}, {"name": "docs"}], housekeeping=[])
+    monkeypatch.setattr(kinds, "_select_tool", lambda *a: "claude")
+    monkeypatch.setattr(kinds, "log", lambda *a: None)
+    monkeypatch.setattr(kinds, "set_status", lambda *a: None)
+    monkeypatch.setattr(kinds, "bd_close", lambda *a: None)
+    monkeypatch.setattr(kinds, "save_state", lambda s: None)
+    monkeypatch.setattr(kinds, "snapshot_lease", lambda dbs: _lease())
+    monkeypatch.setattr(kinds, "all_dbs", lambda: ["app"])
+    monkeypatch.setattr(kinds, "render", lambda *a, **k: "prompt")
+    monkeypatch.setattr(kinds, "result_path", lambda snap: "r")
+    monkeypatch.setattr(kinds, "note_run", lambda *a: None)
+    monkeypatch.setattr(kinds, "handle_unavailable", lambda *a, **k: False)
+    monkeypatch.setattr(
+        kinds, "run_agent", lambda *a, **k: (True, {"status": "done"}, {"kind": "ok"})
+    )
+    monkeypatch.setattr(kinds, "tstate", lambda s, db, tid: {"attempts": 0, "history": []})
+    monkeypatch.setattr(kinds.candidates, "open_ticket", lambda s: None)
+    monkeypatch.setattr(kinds.candidates, "build_input", lambda s, now: SimpleNamespace(spent=[]))
+    monkeypatch.setattr(kinds.candidates, "drop_pins", lambda s, spent: [])
+    monkeypatch.setattr(kinds.candidates, "input_text", lambda inp: "")
+    monkeypatch.setattr(kinds.candidates, "validate", lambda res, inp: (ranking, []))
+    monkeypatch.setattr(kinds.candidates, "store", lambda *a: [])
+    monkeypatch.setattr(C, "candidates", {"autonomy": 1}, raising=False)
+    kinds.process_rank("app", {"id": "app-9"}, "rank", {}, {"candidates": {}})
+    (n,) = sent
+    assert (n.event, n.db, n.subject) == ("ranking", "app", "app:app-9")
+    assert "app-9" in n.text and "2 batches" in n.text and "login" in n.text
+
+
+@contextmanager
+def _lease():
+    yield None
+
+
+@pytest.mark.req("REQ-352")
+def test_req352_restarted_sent_once(sent, monkeypatch):
+    monkeypatch.setattr(pipeline, "log", lambda *a: None)
+    ctx = SimpleNamespace(
+        stopping=lambda: False,
+        entry={"since": "2026-10-19T12:00:00+00:00"},
+        db="app",
+        started_at=datetime(2026, 10, 19, 13, 0, tzinfo=UTC),
+    )
+    assert pipeline._restart_self(ctx).message == "already running the new process"
+    (n,) = sent
+    assert n.event == "restarted" and pipeline.__version__ in n.text
+
+
+@pytest.mark.req("REQ-352")
+def test_req352_provider_resumed_sent_once(sent, monkeypatch):
+    until = datetime(2026, 1, 1, tzinfo=UTC)
+    monkeypatch.setattr(loop, "log", lambda *a: None)
+    monkeypatch.setattr(loop, "emit", lambda *a, **k: None)
+    monkeypatch.setattr(
+        loop,
+        "pause_entries",
+        lambda s, now: {"claude": {"expired": False, "until": until, "cls": "quota"}},
+    )
+    loop._expire_pauses({"paused": {"claude": {}}}, datetime(2026, 2, 1, tzinfo=UTC))
+    (n,) = sent
+    assert (n.event, n.db, n.subject) == ("provider-resumed", None, "claude")
+    assert "claude" in n.text
+
+
+@pytest.mark.req("REQ-352")
+def test_req352_gate_flaky_sent_once(sent, monkeypatch):
+    monkeypatch.setattr(gitops, "flaky_note", lambda *a, **k: None)
+    gitops._record_flaky("app", {"id": "app-7", "title": "Fix login"}, "pytest", "t", ["a", "b"])
+    (n,) = sent
+    assert (n.event, n.db, n.subject) == ("gate-flaky", "app", "app:app-7")
+    assert "app-7 Fix login (app)" in n.text and "2 test" in n.text

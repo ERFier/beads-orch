@@ -30,7 +30,7 @@ def run(env, monkeypatch, capsys):  # noqa: F811
     """One `_merge_pending_ready` pass over a ready-to-merge ticket that holds an approval."""
     C.repos[DB]["require_approval"] = True
     notes = []
-    monkeypatch.setattr(loop, "notify", lambda *a, **k: notes.append(a))
+    monkeypatch.setattr(loop, "notify_event", lambda *a, **k: notes.append(a))
     tid, tip = _ticket(env)
     label_add(DB, tid, "ready-to-merge")
     env.s["approvals"] = {f"{DB}:{tid}": {"by": BY, "at": "2026-10-21T00:00:00Z", "tip": tip}}
@@ -78,7 +78,7 @@ def test_agent_commit_after_the_approval_voids_it(run):
     assert run.develop() == before and run.merges == []
     assert f"{run.tid}: approval void, the branch moved after the approval;" in out
     assert run.s["approvals"] == {} and "ready-to-merge" in run.labels()
-    assert [n[1] for n in run.notes] == ["Approval void"] and run.tid in run.notes[0][0]
+    assert [n[0] for n in run.notes] == ["approval-void"] and run.tid in run.notes[0][1]
 
 
 def test_gate_failure_sends_the_unit_back_and_removes_the_entry(run, monkeypatch):
@@ -108,7 +108,7 @@ def test_approved_merge_without_the_tip_is_a_value_error(run):
 def test_req185_a_member_merge_after_the_approval_voids_an_epic_approval(env, monkeypatch, capsys):  # noqa: F811
     C.repos[DB]["require_approval"] = True
     notes = []
-    monkeypatch.setattr(loop, "notify", lambda *a, **k: notes.append(a))
+    monkeypatch.setattr(loop, "notify_event", lambda *a, **k: notes.append(a))
     eid, branch, tip = _change(env)
     label_add(DB, eid, "ready-to-merge")
     env.s["approvals"] = {f"{DB}:{eid}": {"by": BY, "at": "2026-10-21T00:00:00Z", "tip": tip}}
@@ -120,7 +120,7 @@ def test_req185_a_member_merge_after_the_approval_voids_an_epic_approval(env, mo
     assert f"{eid}: approval void, the branch moved after the approval;" in out
     assert env.s["approvals"] == {}
     assert "ready-to-merge" in (gitops.issue(DB, eid).get("labels") or [])
-    assert [n[1] for n in notes] == ["Approval void"]
+    assert [n[0] for n in notes] == ["approval-void"]
 
 
 def test_req185_b_rebound_tip_ignores_a_head_that_is_not_a_base_merge_on_the_tip(run):

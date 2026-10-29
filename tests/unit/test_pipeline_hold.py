@@ -70,7 +70,7 @@ def test_req277_hold_ticket_closed_during_an_agent_run(monkeypatch, closed):
 
     logs, notes = [], []
     monkeypatch.setattr(pipeline, "log", logs.append)
-    monkeypatch.setattr(pipeline, "notify", lambda text, title="orch": notes.append(text))
+    monkeypatch.setattr(pipeline, "notify_event", lambda name, text, **k: notes.append(text))
     monkeypatch.setattr(pipeline.agents, "ran_during", lambda t: True)
     monkeypatch.setattr(pipeline, "issue", lambda db, tid: closed)
     e = pipeline._defaults()

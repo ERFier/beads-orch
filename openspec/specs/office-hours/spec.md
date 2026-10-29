@@ -21,7 +21,7 @@ orch SHALL read its schedule only from an optional TOML file: `$ORCH_MACHINE_CON
 - **THEN** no window is active
 
 ### Requirement: The settings file is checked
-orch SHALL reject a settings file with an unknown key in `[schedule]`, a window or a profile; a bad name, weekday, time, date or time zone; equal `from` and `to`; an undefined `profile` or `default_profile`; a `hold` entry outside `tickets`, `merges`, `pipeline` or repeated; a `gate_workers`, `max_parallel` or `max_gates` below 1; a `memory_reserve_mb` below 0; a `cpu_target` outside 10–100; or a `nice` outside 0–19. The message SHALL name the file and the key.
+orch SHALL reject a settings file with an unknown key in `[schedule]`, a window or a profile; a bad name, weekday, time, date or time zone; equal `from` and `to`; an undefined `profile` or `default_profile`; a `hold` entry outside `tickets`, `merges`, `pipeline` or repeated; a `gate_workers`, `max_parallel` or `max_gates` below 1; a `memory_reserve_mb` below 0; a `cpu_target` outside 10–100; a `nice` outside 0–19; or a profile `notify` table that fails the `[notify.events]` check. The message SHALL name the file and the key.
 
 #### Scenario: Unknown profile key
 - **WHEN** a profile sets `max_paralel = 2`
@@ -42,6 +42,14 @@ orch SHALL reject a settings file with an unknown key in `[schedule]`, a window 
 #### Scenario: CPU target out of range
 - **WHEN** a profile sets `cpu_target = 150`
 - **THEN** loading fails naming `profiles.<name>.cpu_target`
+
+#### Scenario: Notification settings in a profile
+- **WHEN** profile `night` sets `[profiles.night.notify.info] enabled = false`
+- **THEN** the file loads and the profile carries the table
+
+#### Scenario: Unknown event in a profile
+- **WHEN** profile `night` sets `[profiles.night.notify.merge-blokced] enabled = false`
+- **THEN** loading fails with a message naming the file and `profiles.night.notify.merge-blokced`
 
 ### Requirement: One window and one profile are active at a time
 At an instant, the active window SHALL be the first window in file order whose weekday, `skip_dates` and `[from, to)` range contain the instant's wall-clock time in the schedule's zone (default: the system zone). A window with `to` before `from` SHALL cross midnight and belong to its start day. The profile SHALL be the window's `profile` (default: its name); outside every window it SHALL be `default_profile` or none.

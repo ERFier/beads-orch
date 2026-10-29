@@ -1,6 +1,6 @@
 # ADR-0045: Office hours: a machine-local schedule of resource profiles
 
-Status: Accepted · Date: 2026-10-26 · Candidate `beads-orch-awqn` · Spec `openspec/changes/office-hours` · Builds on ADR-0030 (`orch pause --all`, the dispatch-hold scope, read-only short commands), ADR-0026 (pipeline steps, the `release` step), ADR-0042 (gate environment outside the reuse fingerprint), ADR-0023 (`orch doctor` checks), ADR-0004 (standard library only: `tomllib`, `zoneinfo`), ADR-0044 (risk rating and acceptance band)
+Status: Accepted · Date: 2026-10-26 · Candidate `beads-orch-awqn` · Spec `openspec/changes/office-hours` · Builds on ADR-0030 (`orch pause --all`, the dispatch-hold scope, read-only short commands), ADR-0026 (pipeline steps, the `release` step), ADR-0042 (gate environment outside the reuse fingerprint), ADR-0023 (`orch doctor` checks), ADR-0004 (standard library only: `tomllib`, `zoneinfo`), ADR-0044 (risk rating and acceptance band) · Amended by ADR-0067 (a profile's `notify` table of event settings)
 
 ## Context
 

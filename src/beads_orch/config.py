@@ -22,6 +22,32 @@ from .util import RUN_DIR_RE, log
 CONFIG_NAME = "orch.toml"
 DEFAULT_GATE_SHELL: list[str] = ["bash", "-lc"]
 GATE_STAGES = ("attempt", "integration", "base")
+NOTIFY_EVENTS: dict[str, tuple[str, str]] = {
+    "question": ("action", "New question for you"),
+    "human-task": ("action", "Task for you"),
+    "needs-human": ("action", "Ticket needs you"),
+    "ready-to-merge": ("action", "Ready to merge"),
+    "merge-blocked": ("action", "Merge blocked"),
+    "merge-blocked-env": ("action", "Merge blocked (env)"),
+    "approval-void": ("action", "Approval void"),
+    "provider-paused": ("action", "Provider paused"),
+    "pipeline-close-check": ("action", "Pipeline close needs confirmation"),
+    "message": ("action", "orch"),
+    "pipeline-started": ("info", "Pipeline started"),
+    "pipeline-finished": ("info", "Pipeline finished"),
+    "pipeline-step": ("info", "Pipeline step"),
+    "release-started": ("info", "Release gate started"),
+    "released": ("info", "Released"),
+    "restarted": ("info", "Restarted"),
+    "change-merged": ("info", "Change merged"),
+    "ranking": ("info", "Ranking"),
+    "batch-chosen": ("info", "Batch chosen"),
+    "provider-resumed": ("info", "Provider resumed"),
+    "gate-flaky": ("info", "Gate flaky"),
+}
+NOTIFY_GROUPS = ("action", "info")
+NOTIFY_PRIORITIES = {"min": 1, "low": 2, "default": 3, "high": 4, "urgent": 5}
+CHANNEL_RE = re.compile(r"[a-z][a-z0-9-]{0,39}")
 APPROVAL_DEFAULTS: dict = {
     "threshold": 40,
     "labels": ["security-sensitive"],
@@ -53,6 +79,47 @@ CANDIDATES_DEFAULTS: dict = {
 
 class ConfigError(ValueError):
     """orch.toml has a value of the wrong shape; the message names the key."""
+
+
+def _check_notify_channels(value: object, where: str) -> list[str]:
+    if (
+        not isinstance(value, list)
+        or any(not isinstance(name, str) or not CHANNEL_RE.fullmatch(name) for name in value)
+        or len(set(value)) != len(value)
+    ):
+        return [f"{where}: expected a list of distinct names matching [a-z][a-z0-9-]{{0,39}}"]
+    return []
+
+
+def check_notify_table(table: object, where: str) -> list[str]:
+    """Check event settings shared by workspace and machine configuration."""
+    if not isinstance(table, dict):
+        return [f"{where}: expected a table"]
+    problems: list[str] = []
+    for name, settings in table.items():
+        prefix = f"{where}.{str(name)[:64]}"
+        if name not in NOTIFY_EVENTS and name not in NOTIFY_GROUPS:
+            problems.append(f"{prefix}: unknown event")
+            continue
+        if not isinstance(settings, dict):
+            problems.append(f"{prefix}: expected a table")
+            continue
+        for key, value in settings.items():
+            path = f"{prefix}.{str(key)[:64]}"
+            if key == "enabled":
+                if not isinstance(value, bool):
+                    problems.append(f"{path}: expected a boolean")
+            elif key == "priority":
+                if not isinstance(value, str) or value not in NOTIFY_PRIORITIES:
+                    problems.append(f"{path}: expected one of {', '.join(NOTIFY_PRIORITIES)}")
+            elif key == "channels":
+                problems.extend(_check_notify_channels(value, path))
+            elif key == "repeat_minutes":
+                if type(value) is not int or not 0 <= value <= 10080:
+                    problems.append(f"{path}: expected an integer 0..10080")
+            else:
+                problems.append(f"{path}: unknown key")
+    return problems
 
 
 def _check_general(general: dict) -> None:
@@ -332,6 +399,15 @@ class Config:
             secrets.check_tables(data)
         except secrets.SecretError as e:
             raise ConfigError(str(e)) from None
+        notify_problems = []
+        if "channels" in self.notify:
+            notify_problems.extend(
+                _check_notify_channels(self.notify["channels"], "notify.channels")
+            )
+        if "events" in self.notify:
+            notify_problems.extend(check_notify_table(self.notify["events"], "notify.events"))
+        if notify_problems:
+            raise ConfigError(notify_problems[0])
         self.secrets = data.get("secrets", {})
         self.keyring_service = secrets.keyring_service(data)
         self.plugins = data.get("plugins", {})

@@ -219,6 +219,24 @@ def test_req341_notify_hook_counts(tmp_path):
         hooks.HOOKS.update(saved)
 
 
+def test_req350_notify_channels_count(tmp_path, monkeypatch):
+    monkeypatch.setitem(hooks.CHANNELS, "chat", lambda _notification: True)
+    extra = '[notify]\nchannels = ["chat"]\n'
+
+    assert not names(coverage(load_context(tmp_path, extra=extra)), "notifications")
+
+
+def test_req350_unregistered_notify_channel_warns(tmp_path):
+    extra = (
+        '[notify]\nntfy_url = "https://ntfy.example/x"\n'
+        '[notify.events.question]\nchannels = ["chta"]\n'
+    )
+
+    [line] = names(coverage(load_context(tmp_path, extra=extra)), "notifications")
+
+    assert line.status == "warn" and "chta" in line.message
+
+
 def test_req341_rank_role_other_kind(tmp_path):
     ctx = load_context(tmp_path, roles='[roles.rank]\nkind = "work"\ntool = "t"\n')
     [line] = names(coverage(ctx), "candidate-ranking")

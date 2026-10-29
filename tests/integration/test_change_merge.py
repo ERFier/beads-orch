@@ -60,7 +60,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(gitops, "open_issues", lambda db: [])
     monkeypatch.setattr(gitops, "label_rm", lambda db, tid, lab: e.labels.append(("rm", lab)))
     monkeypatch.setattr(gitops, "label_add", lambda db, tid, lab: e.labels.append(("add", lab)))
-    monkeypatch.setattr(gitops, "notify", lambda *a, **k: None)
+    monkeypatch.setattr(gitops, "notify_event", lambda *a, **k: None)
     monkeypatch.setattr(gitops, "log", e.logs.append)
     monkeypatch.setattr(gitops, "emit", lambda *a, **k: e.logs.append(("emit", a, k)))
     e.rec = {

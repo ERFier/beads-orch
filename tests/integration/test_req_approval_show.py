@@ -137,7 +137,7 @@ def test_req134_b_escapes_become_question_marks_everywhere(workspace, notify_env
         assert bad not in text
     assert "?" in text
     assert "second?]52;c;ZXZpbA==?line" in text
-    assert text.splitlines()[0] == f"{tid} ({REPO}): T?[31mred?]52;c;ZXZpbA==??"
+    assert text.splitlines()[0] == f"{tid} T?[31mred?]52;c;ZXZpbA==?? ({REPO})"
 
     ticket = _ticket(ws, EVIL_TITLE)
     _write_state(ws, ticket, EVIL_TEXT, rules=("r\x1b[2J\x1b]52;c;eA==\x07",))

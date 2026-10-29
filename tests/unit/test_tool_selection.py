@@ -154,6 +154,8 @@ def _loop(monkeypatch):
     monkeypatch.setattr(loop, "is_epic", lambda i: True)  # skip the open-descendant hold
     monkeypatch.setattr(loop, "provider_of", lambda name: TOOLS[name]["provider"])
     monkeypatch.setattr(loop, "_WAITING", {})
+    # The notifications of _expire_pauses depend on C.notify, which other test files set.
+    monkeypatch.setattr(loop, "notify_event", lambda *a, **k: None)
     return loop, role
 
 
