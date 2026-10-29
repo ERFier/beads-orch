@@ -107,6 +107,7 @@ HOSTILE = [
     "a b.md",
     "-rf",
     "$(touch pwned).md",
+    "x" * 250,
 ]
 
 
@@ -136,16 +137,10 @@ def test_req31_f_hostile_paths_never_reach_the_gate(env, name):
     reason = line[len(prefix) :]
     assert len(line.splitlines()) == 1 and line.isprintable()
     assert reason.endswith(" matches no rule")
-    assert len(reason[: -len(" matches no rule")]) <= 200
-
-
-@pytest.mark.req("REQ-31")
-def test_req31_f_long_path_is_cut(env):
-    env.cmds["gate_rules"] = [rule("docs", ["docs/**"], "true")]
-    ticket(env, "t2", ["x" * 250], checkout=True)
-    assert attempt(env)[0]
-    (line,) = [x for x in env.lines if "gate rules not used" in x]
-    assert len(line[len("t: gate rules not used: ") : -len(" matches no rule")]) == 200
+    shown = reason[: -len(" matches no rule")]
+    assert len(shown) <= 200
+    if len(name) > 200:
+        assert len(shown) == 200
 
 
 def test_changed_paths_parsing(env):
