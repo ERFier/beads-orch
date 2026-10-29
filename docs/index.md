@@ -34,6 +34,7 @@ the result with an acceptance gate and merges after approval. It never pushes. S
 /docs/architecture
 /docs/beads
 /docs/security/threat-model
+/docs/security/security-requirements
 /docs/run-statistics
 ```
 

@@ -171,6 +171,12 @@ Filled by tasks 3.1 to 3.3. For each, record:
 
 Baseline from the proposal (`c9c8abc`, 2026-10-29): file 1,458,092 bytes, 5,554 lines; "Security requirements" 317,078; "Risk register" 182,060; data-flow parts 180,567 (172,202 + 3,645 + 4,720).
 
+### Task 3.1 (requirements move)
+
+Baseline at the task's base (measured on the file at `HEAD`): `threat-model.md` 1,457,005 bytes, 5,554 lines; "Security requirements" 315,991 bytes; "Risk register" 182,060 bytes; data-flow parts as in the proposal (not touched by this task). `--req-report` lists 325 id lines (REQ-4 … REQ-354) before and after.
+
+After: `threat-model.md` 1,141,159 bytes, 5,034 lines; `security-requirements.md` 315,988 bytes, 523 lines. Line check: no lost line; the only new lines are the "Files of this model" title and its list line. The `--req-report` id lines equal the baseline (only the collected-test count grew from 7270 to 7272 by the two new guard cases).
+
 ## Open Questions
 
 None.
