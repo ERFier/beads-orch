@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import os
+import tempfile
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -60,6 +63,70 @@ def test_req324_doctor_rule_equal_to_test_command_probed_once(app, monkeypatch):
     probe.assert_called_once()
     assert probe.call_args.args[2] == "command -v ls >/dev/null"
     assert (line.status, line.message) == ("ok", "ls found")
+
+
+@pytest.mark.parametrize(
+    ("command", "program"),
+    [
+        ("touch pwned && make docs", "touch"),
+        ("$(touch pwned)", None),
+        ("make docs; touch pwned", "make"),
+    ],
+)
+def test_req324_doctor_never_runs_rule_command(app, tmp_path, monkeypatch, command, program):
+    probe = Mock(wraps=doctor.gitops.probe_gate)
+    monkeypatch.setattr(doctor.gitops, "probe_gate", probe)
+    monkeypatch.chdir(tmp_path)
+    probe_dirs: list[str] = []
+    found_in_probe_dir: list[str] = []
+
+    class Watched(tempfile.TemporaryDirectory):  # type: ignore[type-arg]
+        def __exit__(self, *exc):
+            probe_dirs.append(self.name)
+            found_in_probe_dir.extend(str(p) for p in Path(self.name).rglob("pwned"))
+            return super().__exit__(*exc)
+
+    monkeypatch.setattr(doctor, "tempfile", SimpleNamespace(TemporaryDirectory=Watched))
+    _gate(test_command="true", gate_rules=[{"name": "docs", "command": command}])
+    assert len(probe_dirs) == 1
+    assert {call.args[1] for call in probe.call_args_list} == set(probe_dirs)
+    assert found_in_probe_dir == []
+    scripts = [call.args[2] for call in probe.call_args_list]
+    expected = ["command -v true >/dev/null"]
+    if program is not None:
+        expected.append(f"command -v {program} >/dev/null")
+    assert scripts == expected
+    assert not list(tmp_path.rglob("pwned"))
+    assert not list(app.rglob("pwned"))
+
+
+@pytest.mark.parametrize("command", ["$(x)", '"a b"'])
+def test_req324_doctor_rule_without_program_warns(app, monkeypatch, command):
+    probe = Mock(wraps=doctor.gitops.probe_gate)
+    monkeypatch.setattr(doctor.gitops, "probe_gate", probe)
+    (line,) = _gate(test_command="", gate_rules=[{"name": "docs", "command": command}])
+    assert (line.status, line.message) == (
+        "warn",
+        "cannot take the first program of gate_rules[docs]",
+    )
+    probe.assert_not_called()
+
+
+def test_req324_doctor_two_rules_same_program(app, monkeypatch):
+    probe = Mock(wraps=doctor.gitops.probe_gate)
+    monkeypatch.setattr(doctor.gitops, "probe_gate", probe)
+    (line,) = _gate(
+        test_command="",
+        gate_rules=[
+            {"name": "docs", "command": "nomake-xyz docs"},
+            {"name": "lint", "command": "nomake-xyz lint"},
+        ],
+    )
+    probe.assert_called_once()
+    assert (line.status, line.message) == (
+        "fail",
+        "nomake-xyz not found after gate_setup (gate_rules[docs], gate_rules[lint])",
+    )
 
 
 @pytest.mark.req("REQ-170")
