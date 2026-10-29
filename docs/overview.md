@@ -22,7 +22,7 @@ the details, see [Architecture](/docs/architecture.md); for daily use, start wit
 - **The acceptance gate** is a command run by orch, not by the agent, that decides whether a
   result is good enough to go on.
 - **Review roles** are agents that check the work after the gate: code review, security
-  review and others. Their findings become tickets that send the work back for rework.
+  review and others. Their findings send the original ticket back for rework.
 - **OpenSpec changes** describe larger features as a proposal, design, specs and tasks that
   orch turns into tickets.
 - **The human** approves merges, answers questions that agents raise, and does the tasks
@@ -49,7 +49,7 @@ flowchart LR
     O -->|runs| G
     G -->|green| R
     G -.->|red: retry or rework| B
-    R -->|findings as tickets| B
+    R -->|findings: back for rework| B
     R -->|approved| H
     H -->|approval, answers, human tasks| B
     O -->|merge commit| BB
@@ -66,8 +66,8 @@ through these stages:
    starts the agent. The agent edits and tests inside the worktree and writes its result file.
 2. **Gate.** orch reads the result and runs the acceptance gate on the branch. A failure sends
    the ticket back to the agent, up to a limit; then it goes to a human.
-3. **Review.** A green gate creates review tickets. Reviewers raise findings, which come back
-   as rework tickets, or approve.
+3. **Review.** A green gate creates review tickets. Reviewers raise findings, which send the
+   original ticket back for rework, or approve.
 4. **Approval.** Approval rules in the configuration say when a human must confirm. Until
    then the ticket waits, and a limit on waiting tickets keeps new work from piling up.
 5. **Merge.** Once approved, orch merges the branch into its target and closes the ticket.
@@ -97,9 +97,10 @@ shows up as a ticket you act on; see [Questions](/docs/guide/questions.md),
 A **single ticket** follows the loop above and merges into its repo's base branch.
 
 An **OpenSpec change** is planned as a whole. It becomes an epic with its own integration
-branch. Its tickets (implementation, tests, reviews) merge into that branch one by one, and
-the change as a whole merges into the base branch after approval. The optional change
-pipeline then archives the change and can cut a release. See
+branch. Its implementation and test branches merge into that branch one by one, and review
+tickets check them. Before the whole-change approval, orch archives the completed change on
+the integration branch; the change as a whole then merges into the base branch. The optional
+change pipeline runs afterward and can release it. See
 [Changes](/docs/guide/changes.md) and [Specs](/docs/specs.md).
 
 ## Where to go next
