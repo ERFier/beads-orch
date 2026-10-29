@@ -4,7 +4,7 @@ One way to work on beads-orch: the dev container the maintainer uses. Nothing in
 
 ## Dev container
 
-`.devcontainer/` sets up everything for working on this repo: Python 3.11 with the dev tools in the gate venv `orch.toml` expects, `orch` installed with pipx from the newest release tag (or `ORCH_VERSION`), Go pinned to `tests/fakes/bd-go/go.mod`, the real `bd` CLI, `openspec`, Claude Code, Codex and opencode. Open a checkout in VS Code and choose **Reopen in Container**, or, without VS Code:
+`.devcontainer/` sets up everything for working on this repo: Python 3.11 with the `dev` and `docs` extras installed in the gate venv `orch.toml` expects, `orch` installed with pipx from the newest release tag (or `ORCH_VERSION`), Go pinned to `tests/fakes/bd-go/go.mod`, the real `bd` CLI, `openspec`, Claude Code, Codex and opencode. Open a checkout in VS Code and choose **Reopen in Container**, or, without VS Code:
 
 ```bash
 npm install -g @devcontainers/cli
@@ -81,3 +81,25 @@ This repo's gate commands in `orch.toml` use the same split:
 - `test_command` runs ruff, then the whole suite as the two passes above; it will also run mypy after the release.
 - `attempt_test_command` does the same for `(unit or integration)` only, so the e2e tier waits for the merge gate; mypy is added after the release.
 - `gate_rerun` re-runs ruff and only the tests that failed last time (`pytest --lf --lfnf=none`); mypy is added after the release.
+
+## Documentation site
+
+The site is built with Sphinx from the Markdown in `docs/`, `README.md` and the other existing pages. Install the tools with the `docs` extra:
+
+```bash
+pip install -e ".[docs]"
+```
+
+Build it with the same command that GitHub Actions and ReadTheDocs run (the output goes to `docs/_build/html` locally):
+
+```bash
+python -m sphinx -W --keep-going -b html -c docs . docs/_build/html
+```
+
+Strict means `-W`: every warning is an error, so a broken link, a missing page or a failed check fails the build. `--keep-going` collects all warnings instead of stopping at the first one.
+
+The CLI, configuration and prompt references are generated at build time from the code (the argument parser, the `orch.toml` keys and the bundled prompts), so they cannot drift from it. The label check compares the label reference with the labels the code uses and warns when they differ.
+
+Until GitHub Pages is enabled, read the site locally with the build command above. `.github/workflows/docs.yml` builds the site for every pull request and for pushes to `develop` and `main`; it deploys to GitHub Pages only when the repository variable `DOCS_PAGES` is `true` and the event is a push to `main` or a manual run. `.readthedocs.yaml` builds the same site on ReadTheDocs without a `sphinx:` key.
+
+To publish, enable Pages with **GitHub Actions** as the source, limit the `github-pages` environment to `main`, and set the repository variable `DOCS_PAGES` to `true`. The ReadTheDocs project gets no secret environment variable.

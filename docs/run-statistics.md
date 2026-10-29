@@ -11,7 +11,7 @@ python scripts/orch_stats.py --repo . --out /tmp/orch-stats # CSV: runs, tickets
 
 For times and cost straight from the run journal, use `orch metrics [--since DATE] [--csv DIR]`. The script prefers journal lines (`<data_dir>/runs.jsonl`): it matches transcripts by start time and reconstructs only runs that have no journal `usage`, so older runs still appear.
 
-The runs of 2026-10-06 to 2026-10-10 ran on a Windows host; their transcripts are only there. They were collected there with `--out` and are kept in [run-statistics/runs-windows-2026-10-06..10.csv](run-statistics/runs-windows-2026-10-06..10.csv). Pass that file on every update so those runs keep their tokens and test time:
+The runs of 2026-10-06 to 2026-10-10 ran on a Windows host; their transcripts are only there. They were collected there with `--out` and are kept in [run-statistics/runs-windows-2026-10-06..10.csv](https://github.com/tommylehmann/beads-orch/blob/develop/docs/run-statistics/runs-windows-2026-10-06..10.csv). Pass that file on every update so those runs keep their tokens and test time:
 
 ```bash
 python scripts/orch_stats.py --repo . --markdown \

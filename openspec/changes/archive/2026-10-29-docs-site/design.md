@@ -76,7 +76,7 @@ Rejected:
 `docs/conf.py` holds the whole configuration. The build runs with `-c docs` and source directory `.`.
 
 - `root_doc = "docs/index"`.
-- `include_patterns = ["README.md", "CONTRIBUTING.md", "CHANGELOG.md", "AGENTS.md", "docs/**/*.md", "openspec/specs/*/spec.md"]`.
+- `include_patterns = ["README.md", "CONTRIBUTING.md", "CHANGELOG.md", "AGENTS.md", "docs/*.md", "docs/**/*.md", "openspec/specs/*/spec.md"]`.
 - `exclude_patterns = ["docs/_build/**", "openspec/changes/**"]`.
 - `conf.py` puts `<root>/src` and `docs/_ext` at the front of `sys.path`, so that the generated pages describe the checked-out code and not an installed `beads_orch`.
 
@@ -112,7 +112,7 @@ Rejected:
 **`.github/workflows/docs.yml`:**
 - It runs on `pull_request` and `push` to `develop` and `main`, and on `workflow_dispatch`.
 - The job `build` sets up Python 3.12, runs `pip install ".[docs]"` and the build command into `_site`, and uploads `_site` with `actions/upload-pages-artifact`.
-- The job `deploy` needs `build` and runs only for `push` to `main` and `workflow_dispatch`. It deploys with `actions/deploy-pages`, with `permissions: pages: write, id-token: write` on that job only and the environment `github-pages`. The workflow default is `contents: read`.
+- The job `deploy` needs `build` and runs only when the repository variable `DOCS_PAGES` is `true` and the event is `push` to `main` or `workflow_dispatch`. The variable makes publishing opt-in while GitHub Pages is unavailable for this private repository. It deploys with `actions/deploy-pages`, with `permissions: pages: write, id-token: write` on that job only and the environment `github-pages`. The workflow default is `contents: read`.
 - Every action is pinned to a 40-hex commit SHA with the version in a comment, like `fake-bd-integrity.yml`.
 
 **`.readthedocs.yaml`:**
@@ -123,6 +123,8 @@ Rejected:
 - `sphinx.configuration` is not used, because it would make `docs/` the source directory.
 
 orch never runs either of them. Both run only on GitHub or ReadTheDocs after a human pushes. Enabling Pages ("GitHub Actions" as source) and importing the project on ReadTheDocs are human steps in the Workflow follow-up.
+
+To publish, enable Pages with **GitHub Actions** as the source, limit the `github-pages` environment to `main`, and set `DOCS_PAGES=true`.
 
 Rejected:
 - **Deploying from `develop`.** `main` is the release branch (`[repos.beads-orch.pipeline] release_branch = "main"`), so the site shows the released state.

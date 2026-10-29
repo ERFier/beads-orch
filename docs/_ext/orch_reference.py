@@ -1,0 +1,178 @@
+"""Generate reference includes from the parser and bundled resources, without Sphinx."""
+
+from __future__ import annotations
+
+import argparse
+import re
+from importlib import resources
+from pathlib import Path
+from typing import Any
+
+
+def md_escape(text: str) -> str:
+    """Escape resource text before inserting it into MyST Markdown."""
+    text = text.replace("\\", "\\\\")
+    for char in ("|", "<", ">", "`", "[", "]"):
+        text = text.replace(char, "\\" + char)
+    return re.sub(r"^(\s*)(#|:::)", r"\1\\\2", text, flags=re.MULTILINE)
+
+
+def cli_markdown(parser: argparse.ArgumentParser) -> str:
+    """Describe global arguments followed by sorted public command paths."""
+    from beads_orch.cli import HIDDEN_COMMANDS
+
+    def arguments(p: argparse.ArgumentParser) -> list[str]:
+        lines = []
+        for action in p._actions:
+            if isinstance(action, argparse._SubParsersAction) or action.help == argparse.SUPPRESS:
+                continue
+            label = ", ".join(action.option_strings) or str(action.metavar or action.dest)
+            help_text = p._get_formatter()._expand_help(action) if action.help else ""
+            lines.extend(
+                [md_escape(label), ":   " + md_escape(help_text).replace("\n", "\n    "), ""]
+            )
+        return lines
+
+    commands: dict[str, tuple[argparse.ArgumentParser, str]] = {}
+
+    def collect(p: argparse.ArgumentParser, prefix: str = "") -> None:
+        for action in p._actions:
+            if not isinstance(action, argparse._SubParsersAction):
+                continue
+            helps = {a.dest: a.help for a in action._choices_actions}
+            for name, child in action.choices.items():
+                if name in HIDDEN_COMMANDS:
+                    continue
+                path = f"{prefix} {name}".strip()
+                commands[path] = (child, helps.get(name, ""))
+                collect(child, path)
+
+    collect(parser)
+    lines = ["## Global options", "", md_escape(parser.description or ""), "", *arguments(parser)]
+    for name, (child, help_text) in sorted(commands.items()):
+        lines.extend(
+            [
+                "## " + md_escape(name),
+                "",
+                md_escape(child.format_usage().strip()),
+                "",
+                md_escape(help_text or ""),
+                "",
+                md_escape(child.description or ""),
+                "",
+                *arguments(child),
+                md_escape(child.epilog or ""),
+                "",
+            ]
+        )
+    return "\n".join(lines)
+
+
+def _comment(line: str) -> tuple[str, str]:
+    """Split a template line at a comment outside quoted strings."""
+    quote = ""
+    escaped = False
+    for i, char in enumerate(line):
+        if escaped:
+            escaped = False
+        elif char == "\\" and quote == '"':
+            escaped = True
+        elif quote:
+            if char == quote:
+                quote = ""
+        elif char in ("'", '"'):
+            quote = char
+        elif char == "#":
+            return line[:i].strip(), line[i + 1 :].strip()
+    return line.strip(), ""
+
+
+def config_markdown(templates: dict[str, str]) -> str:
+    """List template assignments by section, preserving placeholders and examples."""
+    lines: list[str] = []
+    for name, template in templates.items():
+        lines.extend(["## " + md_escape(name), ""])
+        section_optional = False
+        rows: list[list[str]] = []
+
+        def flush(rows: list[list[str]]) -> None:
+            for row in rows:
+                lines.append("| " + " | ".join(md_escape(cell) for cell in row) + " |")
+            rows.clear()
+
+        for raw in template.splitlines():
+            text = raw.strip()
+            optional = text.startswith("#")
+            if optional:
+                text = text[1:].strip()
+            code, comment = _comment(text)
+            if re.fullmatch(r"\[[^\]]+\]", code):
+                flush(rows)
+                section_optional = optional
+                lines.extend(
+                    [
+                        "",
+                        "### " + md_escape(code),
+                        "",
+                        "| Key | Default or example | Comment | Optional |",
+                        "| --- | --- | --- | --- |",
+                    ]
+                )
+            elif match := re.fullmatch(r"([\w-]+)\s*=\s*(.*)", code):
+                rows.append(
+                    [match[1], match[2], comment, "yes" if optional or section_optional else "no"]
+                )
+            elif code and not optional and rows:
+                rows[-1][1] += " " + code
+                if comment:
+                    rows[-1][2] += " " + comment
+        flush(rows)
+        lines.append("")
+    return "\n".join(lines)
+
+
+def prompts_markdown(prompts: dict[str, str]) -> str:
+    """List prompt role lines, leaving placeholder names literal."""
+    lines = ["| File | First line |", "| --- | --- |"]
+    for name, prompt in sorted(prompts.items()):
+        first = prompt.splitlines()[0] if prompt else ""
+        lines.append(f"| {md_escape(name)} | {md_escape(first or 'input fragment')} |")
+    return "\n".join(lines) + "\n"
+
+
+def write_generated(out_dir: Path) -> None:
+    """Read bundled sources and update only includes whose content has changed."""
+    from beads_orch import cli
+
+    package = resources.files("beads_orch")
+    templates = {
+        label: package.joinpath("templates", name).read_text(encoding="utf-8")
+        for label, name in (("single-repo", "orch.toml"), ("workspace", "orch-workspace.toml"))
+    }
+    prompts = {
+        p.name: p.read_text(encoding="utf-8")
+        for p in package.joinpath("prompts").iterdir()
+        if p.name.endswith(".md")
+    }
+    output = {
+        "cli.md": cli_markdown(cli.build_parser()),
+        "configuration.md": config_markdown(templates),
+        "prompts.md": prompts_markdown(prompts),
+    }
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for name, content in output.items():
+        path = out_dir / name
+        if not path.exists() or path.read_text(encoding="utf-8") != content:
+            path.write_text(content, encoding="utf-8")
+
+
+def _builder_inited(app: Any) -> None:
+    write_generated(Path(app.srcdir) / "docs" / "reference" / "generated")
+
+
+def setup(app: Any) -> dict[str, Any]:
+    from pygments.lexers.special import TextLexer
+
+    app.add_lexer("mermaid", TextLexer)
+    app.connect("builder-inited", _builder_inited)
+    return {"parallel_read_safe": True}
