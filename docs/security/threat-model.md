@@ -4816,6 +4816,10 @@ An id with class `security` has its row below; every other id resolves through t
 | REQ-309 | spec | docs-site: The CLI reference is generated |
 | REQ-310 | spec | docs-site: The configuration reference is generated |
 | REQ-311 | spec | docs-site: The prompt and role reference is generated |
+| REQ-322 | spec | acceptance-gate: Gate rules choose gate commands by changed paths |
+| REQ-323 | spec | acceptance-gate: A changed path without a rule keeps the stage's command |
+| REQ-324 | spec | acceptance-gate: gate_rules is validated and probed |
+| REQ-325 | spec | run-journal: Gate lines name the rules that chose their command |
 
 System derivation: these refine the system requirement that **test tooling must not expand the dispatcher's trust surface** and that the **integrity of the reviewed-content boundary is verifiable** (system DFD, test trust boundary; confirm the exact `SREQ-*` against the system security model). They also follow the non-negotiables in AGENTS.md ("Tests are offline"; committed fakes are "trusted only as far as review goes").
 
