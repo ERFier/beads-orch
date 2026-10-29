@@ -714,3 +714,43 @@ def test_req335_scope_rows_key_and_order_by_host():
         (None, None), ("a", 4), ("a", 8), ("b", 6), (None, None),
     ]  # fmt: skip
     assert [r["profile"] for r in rows][-1] == "unknown"
+
+
+@pytest.mark.req("REQ-336")
+def test_req336_host_rows():
+    lines = [_full_gate(i, host="a", cpus=6, cpu_model="X", mem_mb=100) for i in range(30)]
+    lines += [_full_gate(31, host="a", cpus=8, cpu_model="Y", mem_mb=200)]
+    lines += [
+        {"type": "agent", "host": "a", "start": f"2026-10-20T02:{i:02d}:00+00:00"}
+        for i in range(40)
+    ]
+    lines += [_full_gate(i, host="b", cpus=2) for i in range(5)]
+    lines += [{"type": "agent", "host": "b", "start": "2026-10-21T00:00:00+00:00"}] * 8
+    lines += [_full_gate(40), {"type": "agent", "host": "a b"}, {"type": "other", "host": "z"}]
+    rows = {r["host"]: r for r in journal.host_rows(lines)}
+    assert list(rows) == ["a", "b", "unknown"]
+    a = rows["a"]
+    assert (a["gates"], a["runs"], a["cpus"], a["cpu_model"], a["mem_mb"]) == (31, 40, 8, "Y", 200)
+    assert a["first"] == "2026-10-20T01:00:00+00:00" and a["last"] == "2026-10-20T02:39:00+00:00"
+    b = rows["b"]
+    assert (b["gates"], b["runs"], b["cpu_model"], b["mem_mb"]) == (5, 8, None, None)
+    assert b["last"] == "2026-10-21T00:00:00+00:00"
+    u = rows["unknown"]
+    assert (u["gates"], u["runs"], u["cpus"]) == (1, 1, None)
+    assert [len(journal.host_filter(lines, h)) for h in ("a", "b", "unknown", "c")] == [
+        71,
+        13,
+        2,
+        0,
+    ]
+
+
+@pytest.mark.req("REQ-336")
+def test_req336_scope_rows_per_host():
+    lines = [_full_gate(0, host="a", cpus=6, duration_s=490.0)]
+    lines += [_full_gate(1, host="b", cpus=6, duration_s=610.0)]
+    rows = journal.scope_rows(lines)
+    assert [(r["scope"], r["host"], r["median_s"]) for r in rows] == [
+        ("full", "a", 490.0),
+        ("full", "b", 610.0),
+    ]

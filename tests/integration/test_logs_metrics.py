@@ -374,7 +374,7 @@ def test_metrics_csv(workspace, tmp_path):
     assert rc == 0 and "Total: 2 runs" in out
     names = sorted(p.name for p in out_dir.iterdir())
     assert names == [
-        f"metrics-{n}.csv" for n in ("change", "day", "role", "scope", "ticket", "tool")
+        f"metrics-{n}.csv" for n in ("change", "day", "hosts", "role", "scope", "ticket", "tool")
     ]
     import csv
 
@@ -393,7 +393,18 @@ def test_metrics_csv(workspace, tmp_path):
     ]
     for n in names:
         with open(out_dir / n, encoding="utf-8", newline="") as f:
-            want = ["scope", "gate_workers", "nice", "gates", "reused", "gate_s", "median_s"]
+            want = [
+                "scope",
+                "host",
+                "gate_workers",
+                "nice",
+                "gates",
+                "reused",
+                "gate_s",
+                "median_s",
+            ]
+            if n == "metrics-hosts.csv":
+                continue
             assert next(csv.reader(f)) == (want if n == "metrics-scope.csv" else head)
     with open(out_dir / "metrics-ticket.csv", encoding="utf-8", newline="") as f:
         rows = {r["name"]: r for r in csv.DictReader(f)}
@@ -431,10 +442,19 @@ def test_metrics_scope_table(workspace):
     assert rc == 0
     lines = out.splitlines()
     i = next(i for i, ln in enumerate(lines) if ln.startswith("scope"))
-    assert lines[i].split() == ["scope", "profile", "gates", "reused", "gate", "time", "median"]
+    assert lines[i].split() == [
+        "scope",
+        "host",
+        "profile",
+        "gates",
+        "reused",
+        "gate",
+        "time",
+        "median",
+    ]
     prof = ["workers", "auto,", "nice", "0"]
-    assert lines[i + 1].split() == ["attempt", *prof, "1", "0", "1m00s", "1m00s"]
-    assert lines[i + 2].split() == ["full", *prof, "2", "1", "1m05s", "1m00s"]
+    assert lines[i + 1].split() == ["attempt", "-", *prof, "1", "0", "1m00s", "1m00s"]
+    assert lines[i + 2].split() == ["full", "-", *prof, "2", "1", "1m05s", "1m00s"]
     assert lines.index(next(ln for ln in lines if ln.startswith("Total:"))) > i
 
 
@@ -456,6 +476,7 @@ def test_metrics_scope_per_profile(workspace, tmp_path):
     i = next(i for i, ln in enumerate(lines) if ln.startswith("scope"))
     assert lines[i + 1].split() == [
         "full",
+        "-",
         "workers",
         "auto,",
         "nice",
@@ -465,9 +486,9 @@ def test_metrics_scope_per_profile(workspace, tmp_path):
         "8m40s",
         "8m40s",
     ]
-    assert lines[i + 2].split()[:6] == ["full", "workers", "4,", "nice", "10", "1"]
+    assert lines[i + 2].split()[:7] == ["full", "-", "workers", "4,", "nice", "10", "1"]
     assert lines[i + 2].split()[-1] == "16m00s"
-    assert lines[i + 3].split()[:2] == ["full", "unknown"]
+    assert lines[i + 3].split()[:3] == ["full", "-", "unknown"]
     import csv
 
     with open(out_dir / "metrics-scope.csv", encoding="utf-8", newline="") as f:
@@ -567,3 +588,69 @@ def test_req181_c_metrics_tests_csv_changes_no_state_and_reads_malformed_lines(
     assert (d / "runs.jsonl").read_bytes() == runs
     rows = [json.loads(x)["argv"] for x in log.read_text().splitlines()] if log.exists() else []
     assert all(r and r[0] in {"show", "list"} for r in rows)
+
+
+def _host_gate(start, dur, host, **kw):
+    return _gate(start, dur, "merge", scope="full", host=host, cpus=4, **kw)
+
+
+@pytest.mark.req("REQ-336")
+@pytest.mark.parametrize(
+    ("args", "rc", "must", "mustnot"),
+    [
+        pytest.param(
+            ["--host", "a", "--tests"], 0, ["t/a.py::x", "t/a.py"], ["host b"], id="filter-tests"
+        ),
+        pytest.param(["--host", "a"], 0, ["Total: 1 runs"], ["\nb "], id="filter"),
+        pytest.param(["--host", "unknown"], 0, ["Total: 1 runs"], ["\na "], id="unknown"),
+        pytest.param(["--host", "c"], 0, ["no journal lines for host c"], ["Total:"], id="none"),
+        pytest.param(["--host", "a b"], 2, ["--host"], ["Total:"], id="invalid"),
+    ],
+)
+def test_req336_metrics_host(workspace, args, rc, must, mustnot):
+    ws = workspace()
+    _write(
+        ws,
+        [
+            _agent(A1, 10, host="a"),
+            _host_gate(G1, 60, "a", tests={"slowest": [["t/a.py::x", 4.0]], "files": []}),
+            _tests_gate(G2, host="b"),
+            _agent(A1, 5),
+            _gate(G2, 5, "attempt"),
+        ],
+    )
+    code, out = _metrics(ws, *args)
+    assert code == rc
+    for m in must:
+        assert m in out
+    for m in mustnot:
+        assert m not in out
+
+
+@pytest.mark.req("REQ-336")
+def test_req336_metrics_host_table_and_csv(workspace, tmp_path):
+    import csv
+
+    ws = workspace()
+    _write(
+        ws,
+        [
+            _agent(A1, 10, host="a"),
+            _host_gate(G1, 60, "a", cpu_model="Xeon", mem_mb=2048),
+            _gate(G2, 5, "attempt"),
+        ],
+    )
+    out_dir = tmp_path / "csv"
+    rc, out = _metrics(ws, "--csv", str(out_dir))
+    assert rc == 0
+    lines = out.splitlines()
+    i = next(i for i, ln in enumerate(lines) if ln.startswith("host  "))
+    assert lines[i].split()[:3] == ["host", "cpu", "model"]
+    assert lines[i + 1].split()[:4] == ["a", "Xeon", "2048", "4"]
+    assert lines[i + 2].split()[:4] == ["unknown", "-", "-", "-"]
+    with open(out_dir / "metrics-hosts.csv", encoding="utf-8", newline="") as f:
+        rows = list(csv.reader(f))
+    assert rows[0] == ["host", "cpu_model", "mem_mb", "cpus", "first", "last", "runs", "gates"]
+    assert rows[1][:4] == ["a", "Xeon", "2048", "4"] and rows[2][:4] == ["unknown", "", "", ""]
+    with open(out_dir / "metrics-scope.csv", encoding="utf-8", newline="") as f:
+        assert next(csv.reader(f))[:3] == ["scope", "host", "gate_workers"]

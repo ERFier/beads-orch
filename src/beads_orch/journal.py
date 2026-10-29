@@ -133,6 +133,9 @@ def _resources(peak_rss_mb: object, cpu_s: object) -> dict:
 _HOST_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")
 
 
+UNKNOWN_HOST = "unknown"
+
+
 def _host(value: object) -> str | None:
     """A host id (ADR-0064): 1 to 64 of letters, digits, `.`, `_`, `-`, else None."""
     return value if isinstance(value, str) and _HOST_RE.fullmatch(value) else None
@@ -959,6 +962,54 @@ def scope_rows(lines: list[dict]) -> list[dict]:
             "median_s": _finite_or_none(_median(r["times"])),
         }
         for (scope, prof), r in sorted(acc.items(), key=lambda kv: order(kv[0]))
+    ]
+
+
+def host_filter(lines: list[dict], host: str) -> list[dict]:
+    """The lines whose valid `host` is `host`; `unknown` keeps those without a valid host."""
+    if host == UNKNOWN_HOST:
+        return [ln for ln in lines if _host(ln.get("host")) is None]
+    return [ln for ln in lines if _host(ln.get("host")) == host]
+
+
+def host_rows(lines: list[dict]) -> list[dict]:
+    """One row per host (`unknown` for lines without a valid one, last): the CPU model,
+    memory and `cpus` of its newest gate line, its first and last start, runs and gates."""
+    acc: dict[str, dict] = {}
+    for ln in lines:
+        kind = ln.get("type")
+        if kind not in ("agent", "gate"):
+            continue
+        name = _host(ln.get("host")) or UNKNOWN_HOST
+        r = acc.setdefault(
+            name,
+            {"first": None, "last": None, "runs": 0, "gates": 0, "newest": None, "newest_at": ""},
+        )
+        start = ln.get("start")
+        if isinstance(start, str):
+            if r["first"] is None or start < r["first"]:
+                r["first"] = start
+            if r["last"] is None or start > r["last"]:
+                r["last"] = start
+        if kind == "agent":
+            r["runs"] += 1
+            continue
+        r["gates"] += 1
+        at = start if isinstance(start, str) else ""
+        if r["newest"] is None or at >= r["newest_at"]:
+            r["newest"], r["newest_at"] = ln, at
+    return [
+        {
+            "host": name,
+            "cpu_model": _cpu_model(r["newest"].get("cpu_model")) if r["newest"] else None,
+            "mem_mb": _count(r["newest"].get("mem_mb")) if r["newest"] else None,
+            "cpus": _count(r["newest"].get("cpus")) if r["newest"] else None,
+            "first": r["first"],
+            "last": r["last"],
+            "runs": r["runs"],
+            "gates": r["gates"],
+        }
+        for name, r in sorted(acc.items(), key=lambda kv: (kv[0] == UNKNOWN_HOST, kv[0]))
     ]
 
 
