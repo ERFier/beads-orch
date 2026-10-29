@@ -6,6 +6,17 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.40.0] - 2026-10-29
+
+### Added
+
+- `orch prompts show` prints the prompt a role or a ticket's next run gets, each part with its source, and `orch doctor` warns about a `prompts_dir` copy that differs from the bundled prompt.
+
+### Fixed
+
+- `orch prompts show --ticket` now refuses a ticket id that starts with `.` or `/` or contains `..` with `invalid ticket id`, before any `bd` call.
+
+
 ## [0.39.0] - 2026-10-29
 
 ### Added
