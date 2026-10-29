@@ -1,5 +1,7 @@
 # Architecture
 
+For a high-level picture without implementation detail, read the [architecture overview](overview.md) first.
+
 ## Flow
 
 ```mermaid
