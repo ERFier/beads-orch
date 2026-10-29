@@ -739,7 +739,7 @@ The change pipeline runs a configured list of steps after each finished change o
 ```toml
 [repos.beads-orch.pipeline]
 steps = ["close-candidates", "release", "command:install", "restart-self",
-         "propose", "approve-proposal", "plan"]
+         "propose", "approve-proposal", "plan", "follow-up"]
 release_branch = "main"                       # default "main"
 # version_command = "scripts/next-version"    # prints X.Y.Z; default: from the fragment types
 # validate_command = "openspec validate {change} --strict"   # the proposal ticket's TEST: line
@@ -835,6 +835,7 @@ Commands are templates with `{name}` placeholders, parsed like Python format str
 | `propose` | creates the proposal ticket for the next batch (see [Proposals](#propose-approve-proposal-and-plan)) | until the proposal is merged, or reviewed when `approve-proposal` follows | `proposal <tid> merged` |
 | `approve-proposal` | keeps the proposal's merge waiting for an approval recorded by `orch approve` | until the proposal is merged | `approval recorded with orch approve` |
 | `plan` | plans the merged proposal like `orch plan --change` | never | `plan ticket <tid>` |
+| `follow-up` | creates one human task from `## Workflow follow-up` in the archived change's `tasks.md` | never | `follow-up ticket <tid>` or a skip reason |
 
 **Which candidates `close-candidates` closes.** For a change the pipeline proposed, the candidates orch stored when it proposed the change; agent text never adds ids. For a proposal written by hand, the ids on the first line `Candidates: <id>, <id>` of `proposal.md` (OpenSpec) or `spec.md` (Spec Kit) at the change's base commit, at most 50; other text is never scanned. Before each close orch reads the candidate again: it must be open, carry `openspec-candidate` and have no `role:` label, else it is skipped and logged. The reason is `Covered by change <name>, merged into <base> at <commit> (change pipeline run <run>)`. A `bd` failure holds the step; a retry closes the rest.
 
@@ -879,6 +880,12 @@ The `release` step is opt-in and for towncrier projects. It keeps its progress i
 If a release has already made its release merge and tag but cannot complete, `orch pipeline skip release` keeps that tag for later steps and logs `pipeline <db>: release skipped; keeping <tag> for later steps`. A skipped step logs `<step> skipped: nothing released in this run`; `restart-self` without an install logs `restart-self skipped: nothing installed in this run`.
 
 The release needs no `orch approve`: step 1 checked that the release branch is contained in the base, so the merges bring only the changelog; the human approved the change itself. **orch never pushes:** push the branches and the tag yourself. The release branch `chore/release-<version>` stays, like ticket branches.
+
+### Workflow follow-up
+
+Put `follow-up` after `release` in `steps`; configuration fails to load if it is present without an earlier `release`. After a successful release, the step reads the `## Workflow follow-up` section from the archived change's `tasks.md` at the change merge commit and creates one standalone `human-task` ticket named `Workflow follow-up of <change> (v<version>)`. The ticket has no parent or `change:` label, is related to the change ticket, and quotes the cleaned section with `> ` prefixes (cut at 8000 characters). The step does not wait for the ticket to close. If the run released nothing, the step skips with `follow-up skipped: nothing released in this run`; if the section is absent or empty, it skips with `follow-up skipped: no change in this run`; if the change is not an OpenSpec change, it skips with `follow-up skipped: not an OpenSpec change`.
+
+Migration: none.
 
 ### restart-self
 
