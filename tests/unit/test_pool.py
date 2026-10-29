@@ -347,6 +347,41 @@ def test_req355_only_gates(harness):
         assert h.logs == ["C: attempt gate waits: no estimate yet, waits until nothing else runs"]
 
 
+def test_req355_agent_never_reads_gate_key(harness):
+    h = harness(cpu_target=90, gate_cpu_target=10)
+    h.reading = pool.Readings(None, None, 1, 12)
+    with h.adm.admit(_need(cores=1), "A: merge gate"):
+        entered, _ = h.start(_need(cores=1, gate=False), "B: agent run")
+        assert entered.wait(5)
+        assert h.logs == []
+        h.reading = pool.Readings(None, None, 12, 12)
+        refused, _ = h.start(_need(cores=1, gate=False), "C: agent run")
+        h.waiting()
+        assert not refused.is_set()
+        assert h.logs == ["C: agent run waits: cpu: busy 12.0 of 12 cores, need 1.0, target 90 %"]
+
+
+def test_req355_only_gate_key_without_load_average(harness):
+    h = harness(gate_cpu_target=60)
+    h.reading = pool.Readings(None, None, None, 12)
+    with h.adm.admit(_need(cores=3, gate=False), "A: agent run"):
+        entered, _ = h.start(_need(cores=3), "B: attempt gate")
+        assert entered.wait(5)
+        assert h.logs == []
+
+
+def test_req355_memory_check_comes_before_gate_target(harness):
+    h = harness(memory_reserve_mb=512, gate_cpu_target=60)
+    h.reading = pool.Readings(1800, 0, 12, 12)  # load alone would refuse the gate too
+    with h.adm.admit(_need(mem=1000, cores=1, gate=False), "A: agent run"):
+        entered, _ = h.start(_need(cores=1), "B: attempt gate")
+        h.waiting()
+        assert not entered.is_set()
+        assert h.logs == [
+            "B: attempt gate waits: memory: need 1500 MB, free 800 MB above reserve 512 MB"
+        ]
+
+
 def test_req267_swap_growth(harness):
     h = harness(memory_reserve_mb=512)
     with h.adm.admit(_need(mem=0, gate=False), "A: agent run"):
