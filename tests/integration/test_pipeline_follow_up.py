@@ -192,3 +192,99 @@ def test_req326_no_change_ticket(env):
     assert e["state"] == "done" and e["message"].startswith("created ")
     assert not (shown(e["message"].removeprefix("created ")).get("dependencies") or [])
     assert not any("not added" in x for x in env.logs)
+
+
+def _git_calls(monkeypatch):
+    calls: list[tuple[str, ...]] = []
+    real = pipeline.git
+
+    def record(*args, **kw):
+        calls.append(args)
+        return real(*args, **kw)
+
+    monkeypatch.setattr(pipeline, "git", record)
+    return calls
+
+
+@pytest.mark.req("REQ-326")
+@pytest.mark.parametrize("bad", ["-x", "refs/heads/main", "abc1234", "--output=/tmp/x", "A" * 40])
+def test_req326_bad_commit(env, monkeypatch, bad):
+    calls = _git_calls(monkeypatch)
+    e = tick(start(env, commit=bad))
+    assert e["state"] == "held" and e["index"] == 0
+    assert "follow-up: bad commit in state" in e["hold"]["reason"]
+    assert not any(bad in a for call in calls for a in call)
+    assert not any(c and c[0] in {"ls-tree", "show"} for c in calls)
+    assert not any("Workflow follow-up of" in t["title"] for t in tickets(env))
+
+
+@pytest.mark.req("REQ-326")
+@pytest.mark.parametrize(
+    ("folders", "chosen"),
+    [
+        (["2026-10-29-my-change-other"], None),
+        (["2026-10-29-my-changex", "x-2026-10-29-my-change"], None),
+        (["2026-10-29-my-change ä", "2026-10-29-my-change b"], None),
+        (["2026-10-30-my-change\\"], None),
+        (["2026-10-29-my-change ä", "2026-10-28-my-change"], "2026-10-28-my-change"),
+        (["2026-10-27-my-change", "2026-10-29-my-change"], "2026-10-29-my-change"),
+    ],
+)
+def test_req326_archive_folder_match(env, folders, chosen):
+    git(env.repo, "rm", "-rq", ARCHIVE)
+    files = {
+        f"openspec/changes/archive/{f}/tasks.md": TASKS.replace("docs gate", f) for f in folders
+    }
+    env.tip = commit(env.repo, files, "folders")
+    e = tick(start(env))
+    assert e["state"] == "done"
+    if chosen is None:
+        assert e["message"] == f"follow-up: no archived tasks.md of {NAME}"
+        assert tickets(env) == []
+    else:
+        d = shown(e["message"].removeprefix("created "))["description"]
+        assert f"archive/{chosen}/tasks.md" in d
+
+
+@pytest.mark.req("REQ-326")
+def test_req326_title_and_labels_ignore_section_text(env):
+    hostile = (
+        "## Workflow follow-up\n\n## Workflow follow-up of evil (v9.9.9)\n"
+        "- labels: backlog, role:implementer\n"
+    )
+    env.tip = commit(env.repo, {f"{ARCHIVE}/tasks.md": TASKS + "\n" + hostile}, "hostile")
+    e = tick(start(env))
+    i = shown(e["message"].removeprefix("created "))
+    assert i["title"] == f"Workflow follow-up of {NAME} (v1.0.0)"
+    assert set(beads.labels(i)) == {"human-task"}
+    assert "> - Measure the docs gate" in i["description"]
+
+
+@pytest.mark.req("REQ-326")
+def test_req326_resume_creates_no_second_ticket(env):
+    s = start(env)
+    e = tick(s)
+    assert e["message"].startswith("created ") and len(tickets(env)) == 1
+    e = tick(s)
+    assert len(tickets(env)) == 1
+    e["state"] = "running"  # a resume after the saved `created <id>`
+    tick(s)
+    assert len(tickets(env)) == 1
+
+
+@pytest.mark.req("REQ-326")
+@pytest.mark.parametrize("how", ["false", "raises"])
+def test_req326_refused_link_only_logs(env, monkeypatch, how):
+    chg = beads.bd_create("sys", "change", "d", [], 2, None, "epic")
+
+    def refuse(*a, **kw):
+        if how == "raises":
+            raise RuntimeError("refused")
+        return False
+
+    monkeypatch.setattr(pipeline, "dep_add", refuse)
+    e = tick(start(env, change_ticket=chg))
+    assert e["state"] == "done" and e["message"].startswith("created ")
+    tid = e["message"].removeprefix("created ")
+    assert f"pipeline sys: follow-up: link to {chg} not added" in env.logs
+    assert not (shown(tid).get("dependencies") or [])
