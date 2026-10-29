@@ -194,12 +194,18 @@ FEATURE_KEY_RE = re.compile(r"^(?:[A-Za-z0-9_-]+|\*)(?:\.(?:[A-Za-z0-9_-]+|\*)){
 
 FEATURES: list[Feature] = []
 
-def register_feature(feature: Feature) -> Feature: ...  # ValueError naming the feature and the field
-def features() -> list[Feature]: ...                    # a copy, in registration order
-def has_key(raw: dict, path: str) -> bool: ...          # pure; "*" takes every value of a table
+
+def register_feature(
+    feature: Feature,
+) -> Feature: ...  # ValueError naming the feature and the field
+def features() -> list[Feature]: ...  # a copy, in registration order
+def has_key(raw: dict, path: str) -> bool: ...  # pure; "*" takes every value of a table
+
 
 # doctor.py
 from . import pipeline as _pipeline  # noqa: F401  (registers the built-in features)
+
+
 def _config_coverage(ctx: Context) -> list[Result]: ...  # Decisions 2 and 3; never "fail"
 ```
 
