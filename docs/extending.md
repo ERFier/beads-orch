@@ -1038,7 +1038,7 @@ Unknown keys in `[schedule]`, a window or a profile are rejected, so a typo neve
 
 ### Profiles
 
-A profile has eight optional keys; one without keys is valid and means "no limits" (one job at a time).
+A profile has nine optional keys; one without keys is valid and means "no limits" (one job at a time).
 
 | Key | Value | Effect |
 |---|---|---|
@@ -1101,7 +1101,7 @@ Without a file the block is `Schedule: none (<path> not found)`; with an invalid
 
 ### Parallel runs (`max_parallel`, `max_gates`, `memory_reserve_mb`, `cpu_target`, `gate_cpu_target`, ADR-0046)
 
-`orch run` runs its work as **jobs** in a pool of worker threads: a `ticket` job runs one ticket's processor, a `merge` job the merges into one target branch, a `summary` job the approval summary and a `pipeline` job one step of a repo's change pipeline. A job owns its ticket, target branch or pipeline, so no second job starts on them. Four profile keys limit the pool; a switch to another profile applies to starts from the next pass on, and nothing running is stopped.
+`orch run` runs its work as **jobs** in a pool of worker threads: a `ticket` job runs one ticket's processor, a `merge` job the merges into one target branch, a `summary` job the approval summary and a `pipeline` job one step of a repo's change pipeline. A job owns its ticket, target branch or pipeline, so no second job starts on them. Five profile keys limit the pool; a switch to another profile applies to starts from the next pass on, and nothing running is stopped.
 
 - **`max_parallel`** (default 1): jobs at once. With 1, or without the file, orch runs one job at a time in the serial order (the merge pass, the summary, the pipeline step, one ticket) and uses today's snapshot paths.
 - **`max_gates`** (default 1): gates at once, of every kind (attempt, rerun, merge, release, pipeline `command:` steps). A gate over the limit waits inside its job, which keeps its slot. `orch doctor --gate` is not counted.

@@ -154,7 +154,7 @@ An optional machine-local `machine.toml` (`~/.config/orch/machine.toml`, `%APPDA
 
 ## Parallel runs
 
-By default `orch run` does one thing at a time. A profile in `machine.toml` can let it run several tickets, merges and pipeline steps at once: `max_parallel` sets the number of jobs, `max_gates` the number of gates (both default 1), and `memory_reserve_mb` and `cpu_target` make each agent run or gate wait until the machine has room for it, estimated from the memory and CPU time the journal recorded for earlier runs. `[tools.<name>] max_parallel` in `orch.toml` limits the concurrent runs of one tool. `orch status` lists running jobs and waiting starts with their reasons. See [Parallel runs](docs/extending.md#parallel-runs-max_parallel-max_gates-memory_reserve_mb-cpu_target-adr-0046).
+By default `orch run` does one thing at a time. A profile in `machine.toml` can let it run several tickets, merges and pipeline steps at once: `max_parallel` sets the number of jobs, `max_gates` the number of gates (both default 1), and `memory_reserve_mb`, `cpu_target` and `gate_cpu_target` make agent runs and gates wait until the machine has room for them, estimated from the memory and CPU time the journal recorded for earlier runs. `[tools.<name>] max_parallel` in `orch.toml` limits the concurrent runs of one tool. `orch status` lists running jobs and waiting starts with their reasons. See [Parallel runs](docs/extending.md#parallel-runs-max_parallel-max_gates-memory_reserve_mb-cpu_target-gate_cpu_target-adr-0046).
 
 ## Check the host: `orch doctor`
 
