@@ -268,8 +268,9 @@ def test_req267_memory_would_not_fit(harness):
 
 
 @pytest.mark.parametrize("unknown", [False, True])
-def test_req267_nothing_else_runs(harness, unknown):
-    h = harness(memory_reserve_mb=512, cpu_target=90)
+@pytest.mark.parametrize("gate_cpu_target", [None, 10])
+def test_req267_nothing_else_runs(harness, unknown, gate_cpu_target):
+    h = harness(memory_reserve_mb=512, cpu_target=90, gate_cpu_target=gate_cpu_target)
     h.reading = pool.Readings(0, 1000, 100, 1)
     with h.adm.admit(_need(mem=None if unknown else 9000), "A: merge gate"):
         assert len(h.adm._running) == 1
@@ -308,6 +309,42 @@ def test_req267_cpu_check(harness, load, running):
             "B: attempt gate waits: cpu: busy 10.5 of 12 cores, need 3.0, target 90 %"
         ]
     assert entered.wait(5)
+
+
+def test_req355_gate_share(harness):
+    h = harness(cpu_target=90, gate_cpu_target=60, max_gates=2)
+    h.reading = pool.Readings(None, None, 3.5, 6)
+    with h.adm.admit(_need(cores=3.5), "A: merge gate"):
+        gate_entered, _ = h.start(_need(cores=1), "B: attempt gate")
+        h.waiting()
+        assert not gate_entered.is_set()
+        assert h.logs == [
+            "B: attempt gate waits: cpu: busy 3.5 of 6 cores, need 1.0, gate target 60 %"
+        ]
+        agent_entered, _ = h.start(_need(cores=0.4, gate=False), "C: agent run")
+        assert agent_entered.wait(5)
+        assert not gate_entered.is_set()
+
+
+def test_req355_unset_keeps_cpu_target(harness):
+    h = harness(cpu_target=90, max_gates=2)
+    h.reading = pool.Readings(None, None, 3.5, 6)
+    with h.adm.admit(_need(cores=3.5), "A: merge gate"):
+        entered, _ = h.start(_need(cores=1), "B: attempt gate")
+        assert entered.wait(5)
+        assert h.logs == []
+
+
+def test_req355_only_gates(harness):
+    h = harness(gate_cpu_target=60, max_gates=2)
+    h.reading = pool.Readings(None, None, 3.5, 6)
+    with h.adm.admit(_need(cores=3.5), "A: merge gate"):
+        agent_entered, _ = h.start(_need(mem=None, cores=None, gate=False), "B: agent run")
+        assert agent_entered.wait(5)
+        gate_entered, _ = h.start(_need(mem=None, cores=None), "C: attempt gate")
+        h.waiting()
+        assert not gate_entered.is_set()
+        assert h.logs == ["C: attempt gate waits: no estimate yet, waits until nothing else runs"]
 
 
 def test_req267_swap_growth(harness):
