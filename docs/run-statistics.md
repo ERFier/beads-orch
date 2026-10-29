@@ -39,6 +39,133 @@ Add a new dated section with the tables and what changed; keep the older ones.
 - **Between runs (h):** an epic's wall time in which none of its agent runs was active: orch's own work (attempt gate, merge gate, merges, archive), waiting for answers or approval, pauses and a stopped orch. orch does not log which.
 - **merges, gate_flaky, gate_skipped, sent_back, changes_requested, questions, defects_reported:** counts of orch's log lines per epic from `--orch-log` (`merged into`, `gate flaky`, `gate skipped`, `sent back`, `review requests changes`, `waiting for an answer`, `defects reported`). Empty without `--orch-log`; older epics show 0 when their lines are no longer in the saved copy.
 
+## Snapshot 2026-10-29 noon (orch 0.39.0; 34 changes since the last snapshot, released as 0.17.0 to 0.39.0)
+
+This snapshot catches up ten days without one. orch moved to a new machine on 2026-10-28 (about 11:30 UTC): the old machine was a notebook (Core i5-1235U, 6 GB for the Podman machine under WSL2), the new one a VM with 6 cores of a Xeon Gold 6542Y and 24 GB. Only the run journal (`runs.jsonl`) was moved, not the old run logs or agent transcripts, so this snapshot was built from the old machine's journal joined with the new one (`--data-dir` with both journals and the new `logs/`) and starts at the journal's first line, 2026-10-17; older epics are in the snapshots below. The merge, gate and send-back columns come from the new machine's console log only, so they are filled from `16b7` (docs-site) on.
+
+### By epic
+
+| epic | title | start | wall_h | between_runs_h | work_tickets | runs | continuations | retries | first_time_right | runs_per_ticket | reviews_per_ticket | agent_h | median_min_per_ticket | test_share | no_reply | cost_usd | output_mtok | token_coverage | merges | gate_flaky | gate_skipped | sent_back | changes_requested | questions | defects_reported |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| beads-orch-710q | Add orch doctor, CLI help and bash completion | 2026-10-17 | 9.6 | 7.8 | 26 | 66 | 0 | 8 | 22/26 | 1.31 | 1.15 | 1.8 | 1.8 | 149% | 0 | 29.71 | 0.51 | 66/66 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| beads-orch-aauo | Add an approval policy with rules, risk score and revie | 2026-10-18 | 19.5 | 16.5 | 37 | 97 | 0 | 15 | 29/37 | 1.41 | 1.14 | 3.0 | 2.0 | 142% | 0 | 50.58 | 0.85 | 97/97 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| beads-orch-4r02 | Rank and batch open candidates with a rank role | 2026-10-19 | 5.9 | 4.2 | 28 | 67 | 0 | 6 | 22/28 | 1.21 | 1.11 | 1.8 | 2.2 | 195% | 0 | 35.0 | 0.59 | 67/67 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| beads-orch-u7qf | Run a configured pipeline of steps between two changes | 2026-10-19 | 9.7 | 6.4 | 36 | 87 | 0 | 8 | 30/36 | 1.22 | 1.14 | 3.3 | 2.7 | 148% | 0 | 47.05 | 0.82 | 87/87 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| beads-orch-wcjw | Route planner roles from a catalog and reviews across m | 2026-10-20 | 5.7 | 4.1 | 21 | 45 | 0 | 2 | 19/21 | 1.1 | 0.95 | 1.6 | 2.4 | 228% | 0 | 21.59 | 0.32 | 45/45 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| beads-orch-2lj7 | Run a cheaper gate scope on integration branches and tr | 2026-10-20 | 7.9 | 5.3 | 30 | 77 | 0 | 16 | 23/30 | 1.53 | 1.0 | 2.6 | 2.8 | 180% | 0 | 31.18 | 0.49 | 73/77 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| beads-orch-z33i | Make agents write fewer tests and report each change's  | 2026-10-20 | 4.1 | 2.4 | 17 | 43 | 0 | 5 | 14/17 | 1.29 | 1.12 | 1.7 | 2.8 | 115% | 0 | 17.79 | 0.29 | 43/43 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| beads-orch-wcsz | Make orch approve record approvals and add orch pause | 2026-10-21 | 14.6 | 7.5 | 35 | 136 | 0 | 46 | 19/35 | 2.31 | 1.54 | 7.0 | 4.9 | 72% | 0 | 37.39 | 0.67 | 136/136 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| beads-orch-5qhn | Pay the test debt of change short-commands | 2026-10-21 | 15.8 | 11.6 | 8 | 25 | 1 | 8 | 5/8 | 2.0 | 1.0 | 4.3 | 2.2 | 27% | 0 | 8.65 | 0.19 | 25/25 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| beads-orch-5uxr | Keep agents to their ticket's tests and their environme | 2026-10-22 | 1.8 | 1.3 | 7 | 15 | 0 | 2 | 6/7 | 1.29 | 0.86 | 0.5 | 1.6 | 258% | 0 | 2.18 | 0.03 | 15/15 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| beads-orch-9fth | Let docs-only changes skip integration tests in the mer | 2026-10-22 | 9.1 | 8.1 | 5 | 13 | 0 | 3 | 4/5 | 1.6 | 1.0 | 1.1 | 2.1 | 77% | 0 | 2.69 | 0.04 | 13/13 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| beads-orch-5x0p | Close empty branches and reuse fix tickets for shared g | 2026-10-23 | 5.9 | 2.6 | 18 | 48 | 0 | 8 | 13/18 | 1.44 | 1.17 | 3.3 | 3.3 | 61% | 0 | 22.78 | 0.37 | 48/48 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| beads-orch-tygv | Measure test budgets from test counts, not wall time | 2026-10-23 | 3.4 | 2.0 | 13 | 40 | 0 | 8 | 8/13 | 1.62 | 1.38 | 1.3 | 4.0 | 115% | 0 | 12.26 | 0.24 | 40/40 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| beads-orch-33zs | Keep secrets out of orch.toml with references and an op | 2026-10-23 | 9.3 | 8.2 | 14 | 52 | 0 | 13 | 6/14 | 1.93 | 1.64 | 1.1 | 3.5 | 106% | 0 | 20.17 | 0.34 | 52/52 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| beads-orch-uaiz | Make every review complete and independent of its round | 2026-10-24 | 13.5 | 13.1 | 6 | 18 | 0 | 5 | 4/6 | 1.83 | 1.17 | 0.3 | 1.5 | 288% | 0 | 1.99 | 0.03 | 18/18 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| beads-orch-91jh | Group metrics runs with one bd list per repo | 2026-10-25 | 14.6 | 14.0 | 7 | 14 | 0 | 2 | 6/7 | 1.29 | 0.71 | 0.5 | 2.2 | 139% | 0 | 4.15 | 0.06 | 14/14 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| beads-orch-6qoo | Add attempt checks and a mypy type check | 2026-10-25 | 3.4 | 2.1 | 14 | 32 | 0 | 3 | 12/14 | 1.21 | 1.0 | 1.3 | 4.7 | 122% | 0 | 12.23 | 0.23 | 32/32 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| beads-orch-jnlm | Make each change and each ticket one ticket tree | 2026-10-25 | 5.4 | 3.4 | 17 | 54 | 0 | 14 | 10/17 | 1.82 | 1.29 | 2.1 | 2.9 | 115% | 0 | 18.06 | 0.3 | 54/54 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| beads-orch-j9cc | Change change-ticket-tree-test-debt | 2026-10-26 | 1.4 | 1.0 | 11 | 25 | 0 | 6 | 8/11 | 1.55 | 0.64 | 0.4 | 1.0 | 130% | 0 | 6.1 | 0.09 | 25/25 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| beads-orch-mz64 | Change threat-model-scope | 2026-10-26 | 2.9 | 2.0 | 12 | 22 | 0 | 3 | 8/12 | 1.25 | 0.5 | 0.9 | 3.0 | 68% | 0 | 17.44 | 0.28 | 21/22 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| beads-orch-56qk | Change office-hours | 2026-10-26 | 4.8 | 3.4 | 17 | 54 | 0 | 13 | 10/17 | 1.76 | 1.29 | 1.4 | 4.4 | 161% | 0 | 18.47 | 0.31 | 54/54 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| beads-orch-h3ll | Change parallel-dispatch | 2026-10-26 | 10.9 | 6.4 | 32 | 96 | 0 | 23 | 18/32 | 1.72 | 1.22 | 4.5 | 3.9 | 99% | 0 | 50.95 | 0.92 | 96/96 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| beads-orch-iklt | Change threat-model-measures | 2026-10-27 | 2.0 | 1.3 | 13 | 29 | 0 | 5 | 9/13 | 1.38 | 0.69 | 0.7 | 1.9 | 115% | 0 | 15.92 | 0.23 | 29/29 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| beads-orch-0zhg | Change needs-human-triage | 2026-10-27 | 3.7 | 2.8 | 15 | 40 | 0 | 11 | 10/15 | 1.73 | 0.8 | 0.9 | 1.5 | 219% | 0 | 13.33 | 0.22 | 40/40 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| beads-orch-n9u2 | Change gate-profile-journal | 2026-10-27 | 3.8 | 3.2 | 13 | 28 | 0 | 4 | 9/13 | 1.31 | 0.69 | 0.7 | 2.0 | 387% | 0 | 11.54 | 0.19 | 28/28 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| beads-orch-ioye | Change release-step-holds | 2026-10-27 | 2.4 | 1.7 | 10 | 21 | 0 | 2 | 8/10 | 1.2 | 0.7 | 0.6 | 2.5 | 215% | 0 | 11.02 | 0.19 | 21/21 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| beads-orch-uxab | Change id-allocation | 2026-10-27 | 2.2 | 1.5 | 11 | 24 | 0 | 2 | 9/11 | 1.18 | 0.82 | 0.7 | 2.9 | 153% | 0 | 12.15 | 0.21 | 24/24 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| beads-orch-y31a | Change merge-queue | 2026-10-27 | 2.7 | 1.5 | 9 | 26 | 0 | 7 | 4/9 | 1.78 | 0.89 | 1.2 | 2.8 | 84% | 0 | 11.71 | 0.2 | 26/26 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| beads-orch-607x | Change id-scan-examples | 2026-10-28 | 0.8 | 0.5 | 7 | 11 | 0 | 0 | 7/7 | 1.0 | 0.43 | 0.3 | 1.5 | 131% | 0 | 6.08 | 0.1 | 11/11 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| beads-orch-7aei | Change pin-lifetime | 2026-10-28 | 1.5 | 1.1 | 9 | 18 | 0 | 2 | 8/9 | 1.22 | 0.67 | 0.4 | 1.7 | 245% | 0 | 7.39 | 0.11 | 18/18 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| beads-orch-rlw4 | Change runtime-visibility | 2026-10-28 | 2.7 | 1.7 | 12 | 26 | 0 | 2 | 10/12 | 1.17 | 0.83 | 1.0 | 3.5 | 142% | 0 | 14.9 | 0.27 | 26/26 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| beads-orch-16b7 | Change docs-site | 2026-10-28 | 11.9 | 8.9 | 37 | 161 | 0 | 58 | 16/37 | 2.57 | 1.68 | 3.2 | 2.7 | 44% | 0 | 35.48 | 0.77 | 161/161 | 26 | 4 | 0 | 1 | 40 | 6 | 0 |
+| beads-orch-n32x | Change path-gates | 2026-10-29 | 1.6 | 1.0 | 14 | 37 | 0 | 5 | 10/14 | 1.36 | 1.14 | 0.8 | 2.2 | 132% | 0 | 13.06 | 0.23 | 37/37 | 15 | 0 | 0 | 0 | 5 | 0 | 0 |
+| beads-orch-7761 | Change workflow-followups | 2026-10-29 | 1.6 | 1.1 | 15 | 33 | 0 | 5 | 11/15 | 1.33 | 0.73 | 0.6 | 2.2 | 194% | 0 | 10.96 | 0.18 | 33/33 | 13 | 0 | 0 | 0 | 2 | 2 | 0 |
+| beads-orch-opdc | Change prompt-show | 2026-10-29 | 1.9 | 1.3 | 14 | 35 | 0 | 8 | 8/14 | 1.57 | 0.86 | 0.7 | 2.6 | 216% | 0 | 10.22 | 0.2 | 35/35 | 11 | 0 | 0 | 2 | 3 | 2 | 1 |
+
+### By day of first run
+
+| day | work_tickets | runs | continuations | retries | first_time_right | runs_per_ticket | reviews_per_ticket | agent_h | median_min_per_ticket | test_share | no_reply | cost_usd | output_mtok | token_coverage |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 2026-10-17 | 10 | 20 | 0 | 2 | 9/10 | 1.2 | 0.9 | 0.7 | 1.2 | 111% | 0 | 14.02 | 0.25 | 20/20 |
+| 2026-10-18 | 48 | 129 | 0 | 20 | 38/48 | 1.42 | 1.25 | 3.7 | 2.0 | 139% | 0 | 62.63 | 1.06 | 129/129 |
+| 2026-10-19 | 76 | 184 | 0 | 15 | 63/76 | 1.2 | 1.05 | 5.9 | 2.2 | 168% | 0 | 93.68 | 1.57 | 184/184 |
+| 2026-10-20 | 67 | 163 | 0 | 25 | 54/67 | 1.37 | 0.94 | 5.9 | 2.5 | 175% | 0 | 74.27 | 1.13 | 157/163 |
+| 2026-10-21 | 56 | 183 | 0 | 56 | 36/56 | 2.0 | 1.34 | 9.3 | 3.5 | 79% | 0 | 55.08 | 0.98 | 183/183 |
+| 2026-10-22 | 28 | 82 | 3 | 17 | 20/28 | 1.61 | 1.04 | 8.1 | 1.4 | 62% | 0 | 31.77 | 0.61 | 82/82 |
+| 2026-10-23 | 53 | 158 | 0 | 33 | 34/53 | 1.62 | 1.17 | 7.7 | 3.4 | 77% | 0 | 61.78 | 1.09 | 158/158 |
+| 2026-10-24 | 22 | 81 | 0 | 23 | 9/22 | 2.05 | 1.55 | 1.2 | 3.1 | 201% | 0 | 17.17 | 0.27 | 81/81 |
+| 2026-10-25 | 34 | 69 | 0 | 7 | 29/34 | 1.21 | 0.71 | 3.3 | 2.9 | 127% | 0 | 36.28 | 0.59 | 69/69 |
+| 2026-10-26 | 79 | 219 | 0 | 52 | 50/79 | 1.66 | 1.05 | 7.8 | 2.9 | 107% | 0 | 98.01 | 1.66 | 218/219 |
+| 2026-10-27 | 88 | 203 | 0 | 38 | 61/88 | 1.43 | 0.72 | 6.0 | 2.2 | 176% | 0 | 89.26 | 1.44 | 203/203 |
+| 2026-10-28 | 76 | 240 | 0 | 66 | 50/76 | 1.87 | 1.18 | 5.5 | 2.5 | 91% | 0 | 70.14 | 1.35 | 240/240 |
+| 2026-10-29 | 51 | 117 | 0 | 19 | 36/51 | 1.37 | 0.82 | 2.2 | 2.1 | 169% | 0 | 38.28 | 0.66 | 117/117 |
+
+### By tool and model
+
+| tool_model | runs | avg_min | cost_per_run | output_ktok_per_run | input_mtok_per_run | cache_hit | test_min_per_run |
+|---|---|---|---|---|---|---|---|
+| claude-opus (claude-opus-5-5) | 555 | 2.5 | 0.9 | 12.6 | 0.92 | 94% | 1.1 |
+| claude-opus-readonly (claude-opus-5-5) | 70 | 0.6 | 0.48 | 4.0 | 0.18 | 74% | 0.0 |
+| claude-sonnet (claude-sonnet-5-5) | 785 | 2.7 | 0.27 | 5.5 | 0.58 | 93% | 3.9 |
+| codex (gpt-6.1-sol) | 269 | 1.2 |  | 2.0 | 0.31 | 86% | 0.7 |
+| codex-luna (gpt-6-luna) | 162 | 1.4 |  | 2.9 | 0.51 | 93% | 5.0 |
+
+### By run kind
+
+| kind | runs | avg_min | test_min_per_run | cost_per_run |
+|---|---|---|---|---|
+| impl | 969 | 2.7 | 4.5 | 0.39 |
+| review | 711 | 0.9 | 0.0 | 0.39 |
+| plan | 68 | 5.3 | 0.0 | 1.63 |
+| arch | 91 | 4.3 | 3.4 | 1.56 |
+
+### Most runs per ticket
+
+| ticket | runs | review_runs | continuations | agent_min | tools | title |
+|---|---|---|---|---|---|---|
+| beads-orch-wcsz.38 | 9 | 7 | 0 | 57.5 | claude-opus claude-sonnet codex-luna | Move the OpenSpec, Spec Kit and completion e2e tests to the loop merge |
+| beads-orch-wcsz.4 | 8 | 4 | 0 | 18.6 | claude-opus claude-sonnet | Make orch approve record an approval bound to the branch tip |
+| beads-orch-16b7.16 | 7 | 7 | 0 | 10.7 | claude-sonnet | Test the permissions and pins of the docs workflow |
+| beads-orch-wcsz.23 | 7 | 4 | 0 | 68.1 | claude-opus claude-sonnet codex-luna | Update extending.md and REQ-33 for recorded approvals and pauses |
+| beads-orch-0zhg.12 | 7 | 3 | 0 | 4.0 | claude-opus claude-sonnet codex-luna | Add needs_human_triage to the orch.toml templates |
+| beads-orch-2lj7.13 | 7 | 1 | 0 | 4.5 | claude-opus claude-sonnet | Add the gate-target doctor check |
+| beads-orch-h3ll.19 | 6 | 5 | 0 | 97.8 | claude-opus claude-sonnet | Run loop work as jobs in a worker pool |
+| beads-orch-16b7.13 | 6 | 5 | 0 | 10.5 | claude-opus claude-sonnet | Add the Getting started and Workflows pages |
+| beads-orch-16b7.12.4.6.4 | 6 | 4 | 0 | 14.2 | claude-opus claude-sonnet codex-luna | Land the label resolver with the three review fixes |
+| beads-orch-wcsz.22 | 6 | 3 | 0 | 6.8 | claude-opus claude-sonnet codex-luna | Document recorded approvals and orch pause in README and architecture |
+
+### Reading
+
+Times from `runs.jsonl` (agent and gate lines since the `4r02` merge, 2026-10-19 09:05).
+
+- **34 changes in 10 days, 23 releases** (0.17.0 to 0.39.0, with five patch releases). **60.5 h of agent time, 81.5 h of gate time, $623 list price** for the Claude runs; Codex runs (431, now on two models, `gpt-6.1-sol` and `gpt-6-luna`) have no cost row.
+- **Cost per work ticket stays at about $0.75–1.30** for full changes (table below); small follow-up changes such as `uaiz`, `91jh` and `5uxr` cost $0.30–0.60 per ticket.
+- **First time right varies more than before:** 76–90 % for `u7qf`, `wcjw`, `2lj7` and `z33i`, but 43–58 % for `wcsz` (approve and pause, 46 retries), `33zs` (secrets), `h3ll` (parallel dispatch), `y31a` (merge queue) and `16b7` (docs-site: 58 retries and 40 rounds of requested changes, mostly reviews of the strict build and the workflow's permissions).
+- **Wall time per ticket fell** from about 13–16 min (`4r02`, `u7qf`, `2lj7`) to 6–8 min for the last three changes (`n32x`, `7761`, `opdc`), all on the new machine; `16b7`, the first change there, took 19 min per ticket because of its review rounds. Changes with long waits for a human (`5qhn`, `9fth`, `uaiz`, `91jh`) show over 100 min per ticket; that is waiting, not work.
+- **Gates cost more than agents:** 81.5 h against 60.5 h. Full merge and release gates had a median of 470–590 s on the old machine (up to 967 s on 2026-10-25), and about 450 s (p90 475 s) on the new one with 13 % more tests.
+- **The integration gate scope** (`2lj7`, 0.19.0) runs only the tests affected by a ticket: a median of 54–105 s per day from 2026-10-23 to 2026-10-28. For a ticket that touches the core modules the affected set is almost the whole suite (opdc and 7761 code tickets: 410–445 s), so on code-heavy changes the saving is small. Docs-only tickets now take 45–50 s under the `docs` gate rule (`n32x`, ADR-0061 amendment).
+- **No ticket needed more than 9 runs** (`wcsz.38`), against 46 for the worst ticket of the first week.
+
+**Trend over the larger changes (13 or more work tickets):**
+
+| change | orch | work tickets | wall min per ticket | first time right | cost per ticket |
+|---|---|---|---|---|---|
+| 4r02 | 0.15 | 28 | 13 | 78% | $1.25 |
+| u7qf | 0.16 | 36 | 16 | 83% | $1.31 |
+| 2lj7 | 0.18 | 30 | 16 | 76% | $1.04 |
+| wcsz | 0.20 | 35 | 25 | 54% | $1.07 |
+| 33zs | 0.25 | 14 | 40 | 42% | $1.44 |
+| h3ll | 0.31 | 32 | 20 | 56% | $1.59 |
+| 0zhg | 0.33 | 15 | 15 | 66% | $0.89 |
+| n9u2 | 0.34 | 13 | 18 | 69% | $0.89 |
+| 16b7 | 0.36 (new machine) | 37 | 19 | 43% | $0.96 |
+| n32x | 0.37 | 14 | 7 | 71% | $0.93 |
+| 7761 | 0.38 | 15 | 6 | 73% | $0.73 |
+| opdc | 0.39 | 14 | 8 | 57% | $0.73 |
+
+The next lever is still the gate: affected-test selection saves little on code changes, and the full gate runs at least twice per change (change merge and release).
+
 ## Snapshot 2026-10-19 morning (orch 0.15.0; candidate-ranking built, released as 0.16.0)
 
 ### By epic
