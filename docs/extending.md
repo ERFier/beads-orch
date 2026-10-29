@@ -786,6 +786,7 @@ Every message stops each `orch` command with exit 2; on reload the old configura
 | a step named twice | `<w> steps: step <name!r> appears twice` |
 | `command:<name>` without `commands.<name>` | `<w> steps: step <step!r> has no command; add <name> = "..." to [repos.<db>.pipeline.commands]` |
 | `approve-proposal` or `plan` without an earlier `propose` | `<w> steps: step <step!r> needs a propose step before it` |
+| `follow-up` without an earlier `release` | `<w> steps: step <step!r> needs a release step before it` |
 | `commands` or `human` not a table | `<w> commands must be a table, got <v!r>` (or `human`) |
 | a `commands` or `human` name not matching `[a-z0-9][a-z0-9_-]{0,39}` | `<w> commands: bad name <name!r>` (or `human`) |
 | a command that is not a non-empty string | `<w> commands.<name> must be a non-empty string, got <v!r>` |
@@ -835,7 +836,7 @@ Commands are templates with `{name}` placeholders, parsed like Python format str
 | `propose` | creates the proposal ticket for the next batch (see [Proposals](#propose-approve-proposal-and-plan)) | until the proposal is merged, or reviewed when `approve-proposal` follows | `proposal <tid> merged` |
 | `approve-proposal` | keeps the proposal's merge waiting for an approval recorded by `orch approve` | until the proposal is merged | `approval recorded with orch approve` |
 | `plan` | plans the merged proposal like `orch plan --change` | never | `plan ticket <tid>` |
-| `follow-up` | creates one human task from `## Workflow follow-up` in the archived change's `tasks.md` | never | `follow-up ticket <tid>` or a skip reason |
+| `follow-up` | creates one human task from `## Workflow follow-up` in the archived change's `tasks.md` | never | `created <tid>` or a skip/no-section message |
 
 **Which candidates `close-candidates` closes.** For a change the pipeline proposed, the candidates orch stored when it proposed the change; agent text never adds ids. For a proposal written by hand, the ids on the first line `Candidates: <id>, <id>` of `proposal.md` (OpenSpec) or `spec.md` (Spec Kit) at the change's base commit, at most 50; other text is never scanned. Before each close orch reads the candidate again: it must be open, carry `openspec-candidate` and have no `role:` label, else it is skipped and logged. The reason is `Covered by change <name>, merged into <base> at <commit> (change pipeline run <run>)`. A `bd` failure holds the step; a retry closes the rest.
 
@@ -883,7 +884,7 @@ The release needs no `orch approve`: step 1 checked that the release branch is c
 
 ### Workflow follow-up
 
-Put `follow-up` after `release` in `steps`; configuration fails to load if it is present without an earlier `release`. After a successful release, the step reads the `## Workflow follow-up` section from the archived change's `tasks.md` at the change merge commit and creates one standalone `human-task` ticket named `Workflow follow-up of <change> (v<version>)`. The ticket has no parent or `change:` label, is related to the change ticket, and quotes the cleaned section with `> ` prefixes (cut at 8000 characters). The step does not wait for the ticket to close. If the run released nothing, the step skips with `follow-up skipped: nothing released in this run`; if the section is absent or empty, it skips with `follow-up skipped: no change in this run`; if the change is not an OpenSpec change, it skips with `follow-up skipped: not an OpenSpec change`.
+Put `follow-up` after `release` in `steps`; configuration fails to load if it is present without an earlier `release`. After a successful release, the step reads the `## Workflow follow-up` section from the archived change's `tasks.md` at the change merge commit and creates one standalone `human-task` ticket named `Workflow follow-up of <change> (v<version>)`. The ticket has no parent or `change:` label, is related to the change ticket, and quotes the cleaned section with `> ` prefixes (cut at 8000 characters). The step does not wait for the ticket to close. If the run released nothing, the step skips with `follow-up skipped: nothing released in this run`; if the run has no change, it skips with `follow-up skipped: no change in this run`; if the change is not an OpenSpec change, it skips with `follow-up skipped: not an OpenSpec change`. If the archived `tasks.md` or its `## Workflow follow-up` section is missing, the step finishes without a ticket and logs `follow-up: no archived tasks.md of <change>` or `follow-up: no Workflow follow-up in tasks.md`, respectively.
 
 Migration: none.
 
@@ -970,7 +971,7 @@ def deploy(ctx):
 ```
 
 - **Names.** `[a-z][a-z0-9-]{0,39}`, optionally ending in `:`. A plain name (`deploy`) matches the step `deploy`; a prefix name (`deploy:`) matches every step `deploy:<arg>`. A bad name raises `ValueError` at import.
-- **Reserved names.** `close-candidates`, `release`, `restart-self`, `propose`, `approve-proposal`, `plan`, `command:` and `human:` are built in and cannot be replaced (`ValueError("step kind <name> is built in")`), unlike kinds: they keep invariants on branches, tags, restarts and proposals. A second registration of another name replaces the first and logs `pipeline: step kind <name> replaced`.
+- **Reserved names.** `close-candidates`, `release`, `follow-up`, `restart-self`, `propose`, `approve-proposal`, `plan`, `command:` and `human:` are built in and cannot be replaced (`ValueError("step kind <name> is built in")`), unlike kinds: they keep invariants on branches, tags, restarts and proposals. A second registration of another name replaces the first and logs `pipeline: step kind <name> replaced`.
 - **`StepContext`:** `db`, `step` (the full step name, `deploy:staging`), `arg` (`staging` for a prefix kind, else `""`), `index`, `entry` (the run's state entry; read it, do not write it), `data` (a dict kept per step in the run's state, the only part a plugin may write; JSON values only), `cfg` (the repo's validated pipeline table), `s` (the dispatcher state), `now`.
 - **`Outcome(state, message="", output="")`:** `state` is `"done"`, `"wait"` (called again next pass) or `"fail"` (hold); `message` is shown and logged, cleaned and cut at 300 characters; `output` goes, cut, into the hold ticket on `fail`.
 - **Containment.** An exception becomes a hold (`step <step> raised <type>: <text>`), as does a return value that is not a valid `Outcome` (`returned no valid outcome`) or `data` that is not JSON (`stored data that is not JSON`; the old data is kept). A step kind removed with its plugin holds with `no step kind for <step>`. A plugin step can never stop the loop; `KeyboardInterrupt` and `SystemExit` are not caught.
