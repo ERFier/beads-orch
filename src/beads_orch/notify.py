@@ -9,7 +9,7 @@ import urllib.request
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from . import schedule, secrets
+from . import secrets
 from .config import NOTIFY_EVENTS, NOTIFY_PRIORITIES, C
 from .hooks import CHANNELS, HOOKS, Feature, channel, emit, has_key, register_feature
 from .util import log
@@ -118,6 +118,8 @@ def settings(event: str) -> tuple[bool, int, list[str], int, str]:
     events = C.notify.get("events")
     if isinstance(events, Mapping):
         layers += [("orch.toml", events.get(group)), ("orch.toml", events.get(event))]
+    from . import schedule  # lazy: agentcli must not import schedule (REQ-255)
+
     profile = schedule.current().profile
     if profile is not None:
         layers += [(f"profile {profile.name}", profile.notify.get(x)) for x in (group, event)]
