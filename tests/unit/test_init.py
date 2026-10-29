@@ -309,3 +309,16 @@ def test_templates_gate_scope_keys_load_uncommented(tmp_path, monkeypatch, works
     cfg = Config()
     cfg.load(path)
     assert cfg.roles["test"]["kind"] == "work"
+
+
+@pytest.mark.parametrize("workspace", [False, True])
+def test_templates_notify_lines_load_uncommented(tmp_path, monkeypatch, workspace):
+    path = _render(tmp_path, monkeypatch, workspace)
+    text = path.read_text(encoding="utf-8")
+    for line in ('# channels = ["ntfy"]', "# [notify.events.info]", "# enabled = false"):
+        assert line in text
+        text = text.replace(line, line[2:], 1)
+    path.write_text(text, encoding="utf-8")
+    cfg = Config().load(path)
+    assert cfg.notify["channels"] == ["ntfy"]
+    assert cfg.notify["events"] == {"info": {"enabled": False}}

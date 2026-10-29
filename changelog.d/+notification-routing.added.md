@@ -1,0 +1,1 @@
+Notifications are typed events with per-event settings in [notify.events], per-window settings in machine.toml profiles and several channels at once; orch now also reports runs, releases, change merges and rankings as low-priority info events, which [notify.events.info] enabled = false turns off.

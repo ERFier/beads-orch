@@ -33,6 +33,8 @@ orch secret set ntfy-url        # reads the value from a prompt or stdin
 ntfy_url = { secret = "ntfy-url" }   # or { secret = "ntfy-url", env = "NTFY_URL" }
 ```
 
+Notifications are typed events. `[notify] channels` names the channels (`ntfy`, `hook` or a plugin's) and `[notify.events.<name>]` sets `enabled`, `priority`, `channels` and `repeat_minutes` per event or group (`action`, `info`); `machine.toml` profiles can override them. `[notify.events.info] enabled = false` keeps orch silent about finished work. See [Notifications](docs/extending.md#notifications).
+
 A reference resolves at each use, from the environment first, then from the keyring. `orch secret list`, `check` and `rm` show and remove them; no command prints a value.
 
 - Set `ORCH_SECRET_*` and the `env` variables of references only in the environment of the orch process (a service unit, an env file, `VAR=… orch run`), never in shell startup files (`~/.profile`, `~/.bashrc`), because the gate's login shell (`bash -lc`) and agents' own shells re-read them and undo the drop.
