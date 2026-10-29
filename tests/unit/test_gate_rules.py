@@ -116,3 +116,74 @@ def test_req322_choice(rules, stage, paths, expected):
     assert choice == expected
     assert "\n" not in choice.reason
     assert len(choice.reason) <= 200 + len(" matches no rule")
+
+
+def test_req322_glob_bounded(monkeypatch):
+    original = gitops.fnmatch.fnmatchcase
+    comparisons = 0
+
+    def counted(name, pattern):
+        nonlocal comparisons
+        comparisons += 1
+        return original(name, pattern)
+
+    monkeypatch.setattr(gitops.fnmatch, "fnmatchcase", counted)
+
+    long_path = "/".join(["docs", "x" * 95] + ["a"] * 1998)
+    assert len(long_path) == 4096
+    assert len(long_path.split("/")) == 2000
+    cases = [
+        ("docs/**", long_path),
+        ("**/x", long_path),
+        ("/".join(["**"] * 30 + ["x"]), "/".join(["a"] * 199 + ["x"])),
+        ("/".join(["**"] * 30 + ["x"]), "/".join(["a"] * 200)),
+    ]
+    for pattern, path in cases:
+        comparisons = 0
+        glob_match(pattern, path)
+        bound = (len(pattern.split("/")) + 1) * (len(path.split("/")) + 1)
+        assert comparisons <= bound
+
+
+@pytest.mark.parametrize(
+    ("pattern", "path", "expected"),
+    [
+        ("vendor/*", "vendor/lib", True),
+        ("vendor/**", "vendor/lib", True),
+        ("vendor/lib/**", "vendor/lib", True),
+        ("vendor/lib/*", "vendor/lib", False),
+    ],
+)
+def test_req322_glob_zero_segments(pattern, path, expected):
+    assert glob_match(pattern, path) is expected
+
+
+COVERING = {"name": "docs", "paths": ["docs/**", "-*"], "command": "check-docs"}
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "docs/$(touch pwned).md",
+        "docs/a\nb.md",
+        "docs/\x1b[31m.md",
+        "docs/a\u2028b.md",
+        "-rf",
+        "docs/" + "x" * 4090,
+    ],
+)
+def test_req31_f_hostile_paths_stay_out_of_command(path):
+    choice = choose_rules([COVERING], "base", (path,))
+    assert choice == RuleChoice(("docs",), "check-docs", "")
+    assert path not in choice.command
+    assert choice.command == "check-docs"
+
+
+@pytest.mark.parametrize("path", ["-rf", "a\nb", "\x1b[31m", "a\u2028b", "n" * 4096])
+def test_req31_f_hostile_uncovered_reason_is_one_printable_line(path):
+    choice = choose_rules([DOCS], "base", (path,))
+    assert choice.command == ""
+    assert choice.reason.endswith(" matches no rule")
+    shown = choice.reason[: -len(" matches no rule")]
+    assert len(shown) <= 200
+    assert all(ch.isprintable() for ch in choice.reason)
