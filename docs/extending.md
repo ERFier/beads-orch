@@ -1271,6 +1271,8 @@ Prompts are `string.Template` texts. Placeholders:
 | `$ROLES` | the roles a planner may use at the ticket's level, one line per role in the order of `[roles]`, joined by newlines: ``- `role:<name>` – <description> (tools: <tool> (<family>, <model>), …)``. Only roles with a description, kind `work` or `plan`, not `plannable = false`, not a pipeline's `propose_role`, and at least one available tool (no `cmd`, or its program resolves) are listed; family and model appear only when set. Without any such role: `- (no plannable roles configured)`. Computed only when the prompt uses it, never cached |
 | `$REFERENCE`, `$REPOS`, `$SNAPSHOT` | read-only directories, the repo overview, the snapshot root |
 
+The ticket section of every role's prompt (`agents.ticket_context`) holds the title and description, then, when the ticket's own notes field is not empty, `## Ticket notes` with that text, then answered questions, findings, earlier attempts, decisions and memories. Notes of the parent, epic or change ticket and `bd` comments are not added.
+
 `proposer.md` (the change proposer of the change pipeline) uses only the placeholders of `worker.md`; the batch's candidates are in its ticket text.
 
 `ranker.md` (the candidate ranker, kind `rank`) adds `$RANK_INPUT`, one JSON document of the open candidates and their context, see [Candidate ranking](#candidate-ranking-candidates-rolesrank).

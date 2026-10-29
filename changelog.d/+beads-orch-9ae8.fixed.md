@@ -1,0 +1,1 @@
+An agent now gets the ticket's own notes (for example a decision set with `bd update --notes`) in its prompt under `## Ticket notes`, right after the description; notes of the parent, epic or change ticket and comments stay out.
