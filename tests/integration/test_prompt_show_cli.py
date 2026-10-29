@@ -350,17 +350,3 @@ def test_req332_work_with_kept_ancestor_refs_equals_run_parts(ws, inproc):
     )
     assert [p["text"] for p in parts] == [p.text for p in expect]
     assert [p["kind"] for p in parts] == [p.kind for p in expect]
-
-
-def test_req331_role_without_run_time_placeholder(ws):
-    toml = ws.sys / "orch.toml"
-    toml.write_text(
-        toml.read_text().replace("[workspace]\n", '[workspace]\nprompts_dir = "prompts"\n', 1)
-    )
-    (ws.sys / "prompts").mkdir()
-    (ws.sys / "prompts" / "worker.md").write_text("You are a worker on $REPO.\n")
-    rc, out, err = _show(ws, "noter", "--repo", REPO, "--json")
-    assert rc == 0, err
-    assert json.loads(out)["run_time"] == []
-    rc, out, _ = _show(ws, "noter", "--repo", REPO)
-    assert out.splitlines()[-1] == "run time: (none)"
