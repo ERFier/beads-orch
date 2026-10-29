@@ -231,6 +231,49 @@ def test_req325_debt_window():
     assert journal.debt_window(forged, "r", None, 10) == forged
 
 
+def _merge_gate(**extra):
+    return {
+        "type": "gate", "repo": "r", "ticket": "t", "stage": "merge", "scope": "full", "outcome": "passed",
+        "duration_s": 400.0, "start": "2026-10-20T01:00:00+00:00",
+    } | extra  # fmt: skip
+
+
+@pytest.mark.req("REQ-325")
+@pytest.mark.parametrize("rules", [True, "docs", [], [1], None, {"a": 1}])
+def test_req325_malformed_rules_count(rules):
+    plain = _merge_gate()
+    forged = _merge_gate(rules=rules)
+    assert journal.debt_window([forged], "r", None, 10) == [forged]
+    assert journal.debt_window([plain], "r", None, 10) == [plain]
+    assert journal._budget_gate(forged, "r") is journal._budget_gate(plain, "r") is True
+
+
+@pytest.mark.req("REQ-325")
+@pytest.mark.parametrize("rules", [["docs"], ["docs", "code"]])
+def test_req325_wellformed_rules_skipped(rules):
+    line = _merge_gate(rules=rules)
+    assert journal.debt_window([line], "r", None, 10) == []
+    assert journal._budget_gate(line, "r") is False
+
+
+@pytest.mark.req("REQ-325")
+def test_req325_failed_rule_gate_not_in_window():
+    failed_rule = _merge_gate(rules=["docs"], outcome="failed")
+    failed_full = _merge_gate(outcome="failed")
+    assert journal.debt_window([failed_rule, failed_full], "r", None, 10) == []
+    passed = _merge_gate()
+    assert journal.debt_window([failed_rule, passed, failed_full], "r", None, 10) == [passed]
+
+
+@pytest.mark.req("REQ-325")
+def test_req325_field_cut(jd):
+    long = "x" * 300
+    assert _gate(resources=False, ticket=long, rules=("docs", long, "code")) is True
+    (line,) = journal.read()
+    assert len(line["rules"][1]) == len(line["ticket"]) < 300
+    assert line["rules"] == ["docs", line["ticket"], "code"]
+
+
 @pytest.mark.parametrize(
     ("line", "expected"),
     [
