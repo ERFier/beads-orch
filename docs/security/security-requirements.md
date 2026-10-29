@@ -253,6 +253,7 @@ An id with class `security` has its row below; every other id resolves through t
 | REQ-352 | spec | notifications: orch reports finished work as info events |
 | REQ-353 | spec | cli-help: The wheel ships a bash completion loader |
 | REQ-354 | spec | cli-help: The loader loads only the installed orch and stays silent |
+| REQ-355 | spec | parallel-dispatch: Gates have their own CPU share |
 
 System derivation: these refine the system requirement that **test tooling must not expand the dispatcher's trust surface** and that the **integrity of the reviewed-content boundary is verifiable** (system DFD, test trust boundary; confirm the exact `SREQ-*` against the system security model). They also follow the non-negotiables in AGENTS.md ("Tests are offline"; committed fakes are "trusted only as far as review goes").
 
