@@ -1406,15 +1406,36 @@ def _grid(head: list[str], rows: list[list[str]]) -> list[str]:
 
 def _scope_table(rows: list[dict]) -> list[str]:
     return _grid(
-        ["scope", "profile", "gates", "reused", "gate time", "median"],
+        ["scope", "host", "profile", "gates", "reused", "gate time", "median"],
         [
             [
                 r["scope"],
+                "-" if r["host"] is None else r["host"],
                 r["profile"],
                 str(r["gates"]),
                 str(r["reused"]),
                 journal.duration_text(r["gate_s"]),
                 journal.duration_text(r["median_s"]),
+            ]
+            for r in rows
+        ],
+    )
+
+
+def _host_table(rows: list[dict]) -> list[str]:
+    dash = lambda v: "-" if v is None else str(v)  # noqa: E731
+    return _grid(
+        ["host", "cpu model", "mem_mb", "cpus", "first", "last", "runs", "gates"],
+        [
+            [
+                r["host"],
+                dash(r["cpu_model"]),
+                dash(r["mem_mb"]),
+                dash(r["cpus"]),
+                dash(r["first"]),
+                dash(r["last"]),
+                str(r["runs"]),
+                str(r["gates"]),
             ]
             for r in rows
         ],
@@ -1527,6 +1548,15 @@ def _metrics_tests(a, lines, change, history=None) -> None:
 
 
 def cmd_metrics(a):
+    host = getattr(a, "host", None)
+    if host is not None and (
+        host != journal.UNKNOWN_HOST and journal._HOST_RE.fullmatch(host) is None
+    ):
+        print(
+            f"orch metrics: --host takes a host id or 'unknown', not {one_line(host, 80)!r}",
+            file=sys.stderr,
+        )
+        return 2
     jp = journal.path()
     if not jp.exists():
         print(f"No run journal yet ({one_line(str(jp), 4096)}).")
@@ -1541,6 +1571,12 @@ def cmd_metrics(a):
             if t is not None and t.astimezone().date() >= a.since:
                 kept.append(e)
         lines = kept
+    if host is not None:
+        lines = journal.host_filter(lines, host)
+        history = journal.host_filter(history, host)
+        if not lines:
+            print(f"no journal lines for host {host}")
+            return 0
     s = load_state()
     cache: dict = {}
     groups: dict = {}
@@ -1578,6 +1614,9 @@ def cmd_metrics(a):
         out += _metrics_table(title, rows) + [""]
     if scope:
         out += _scope_table(scope) + [""]
+    hosts = journal.host_rows(lines)
+    if hosts:
+        out += _host_table(hosts) + [""]
     agents = [e for e in lines if e.get("type") == "agent"]
     m = len(agents)
     n = sum(1 for e in agents if isinstance(e.get("usage"), dict))
@@ -1599,10 +1638,20 @@ def cmd_metrics(a):
                 _write_csv(
                     a.csv,
                     "scope",
-                    ["scope", "gate_workers", "nice", "gates", "reused", "gate_s", "median_s"],
+                    [
+                        "scope",
+                        "host",
+                        "gate_workers",
+                        "nice",
+                        "gates",
+                        "reused",
+                        "gate_s",
+                        "median_s",
+                    ],
                     [
                         [
                             r["scope"],
+                            _opt(r["host"]),
                             _opt(r["gate_workers"]),
                             _opt(r["nice"]),
                             r["gates"],
@@ -1611,6 +1660,22 @@ def cmd_metrics(a):
                             _opt(r["median_s"]),
                         ]
                         for r in scope
+                    ],
+                )
+            if hosts:
+                _write_csv(
+                    a.csv,
+                    "hosts",
+                    ["host", "cpu_model", "mem_mb", "cpus", "first", "last", "runs", "gates"],
+                    [
+                        [
+                            r["host"],
+                            *[_opt(r[k]) for k in ("cpu_model", "mem_mb", "cpus")],
+                            *[one_line(_opt(r[k]), 300) for k in ("first", "last")],
+                            r["runs"],
+                            r["gates"],
+                        ]
+                        for r in hosts
                     ],
                 )
         except OSError as e:
@@ -2633,6 +2698,11 @@ def build_parser():
         type=date.fromisoformat,
         metavar="YYYY-MM-DD",
         help="only runs since this day",
+    )
+    x.add_argument(
+        "--host",
+        metavar="HOST",
+        help="only lines of this host id, or 'unknown' for lines without one",
     )
     x.add_argument(
         "--csv", type=Path, metavar="DIR", help="also write the tables as CSV files into DIR"

@@ -35,7 +35,8 @@ _COUNT_KEYS = USAGE_KEYS[:4]
 _MAX_TOKEN_COUNT = 10**15
 _STATUS_RE = re.compile(r"[a-z_]{1,32}")
 
-Profile = tuple[int | None, int]
+Profile = tuple[str | None, int | None, int]
+_HOST_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")
 
 
 def path() -> Path:
@@ -129,6 +130,30 @@ def _resources(peak_rss_mb: object, cpu_s: object) -> dict:
     return {"peak_rss_mb": _measured(peak_rss_mb, 0), "cpu_s": _measured(cpu_s, 1)}
 
 
+_HOST_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")
+
+
+UNKNOWN_HOST = "unknown"
+
+
+def _host(value: object) -> str | None:
+    """A host id (ADR-0064): 1 to 64 of letters, digits, `.`, `_`, `-`, else None."""
+    return value if isinstance(value, str) and _HOST_RE.fullmatch(value) else None
+
+
+def _count(value: object) -> int | None:
+    """An integer >= 1 (not a bool), else None."""
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        return None
+    return value
+
+
+def _cpu_model(value: object) -> str | None:
+    """A non-empty string of at most 100 printable characters, else None."""
+    ok = isinstance(value, str) and 1 <= len(value) <= 100 and value.isprintable()
+    return value if ok and isinstance(value, str) else None
+
+
 def append_agent(
     *,
     ticket: str,
@@ -153,6 +178,7 @@ def append_agent(
     peak_rss_mb: float | None = None,
     cpu_s: float | None = None,
     resources: bool = True,
+    host: str | None = None,
 ) -> bool:
     """Append one agent line (ADR-0022 Decision 2); False when the journal is off or failed."""
     if not enabled():
@@ -177,6 +203,7 @@ def append_agent(
         "status": _cut(status, _NAME),
         "log": _cut(log, _PATH),
         "transcript": _cut(transcript, _PATH),
+        "host": _host(host),
     }
     cleaned = clean_usage(usage)
     if cleaned is not None:
@@ -206,6 +233,10 @@ def append_gate(
     cpu_s: float | None = None,
     resources: bool = True,
     rules: tuple[str, ...] | None = None,
+    host: str | None = None,
+    cpus: int | None = None,
+    cpu_model: str | None = None,
+    mem_mb: int | None = None,
 ) -> bool:
     """Append one gate line (ADR-0022 Decision 2, ADR-0028 Decision 5).
 
@@ -231,6 +262,12 @@ def append_gate(
     }
     if rules is not None:
         line["rules"] = [_cut(n, _NAME) for n in rules]
+    line |= {
+        "host": _host(host),
+        "cpus": _count(cpus),
+        "cpu_model": _cpu_model(cpu_model),
+        "mem_mb": _count(mem_mb),
+    }
     if isinstance(tests, dict):
         line["tests"] = tests
     if resources:
@@ -246,8 +283,21 @@ def _rule_gate(line: dict) -> bool:
 
 
 def gate_profile(line: dict) -> Profile | None:
-    """Read a gate profile, accepting older lines without profile fields (ADR-0049)."""
+    """Read a gate profile: host, effective workers and nice (ADR-0064 Decision 3).
+
+    Older lines without the new fields read as no host, automatic workers (ADR-0049); a
+    malformed `host`, `gate_workers`, `cpus` or `nice` gives None, which matches no profile."""
+    host = line.get("host")
+    if host is not None and (not isinstance(host, str) or _HOST_RE.fullmatch(host) is None):
+        return None
+    cpus = line.get("cpus")
+    if cpus is not None and (
+        isinstance(cpus, bool) or not isinstance(cpus, int) or not 1 <= cpus <= 4096
+    ):
+        return None
     workers = line.get("gate_workers")
+    if workers is None:
+        workers = cpus
     nice = line.get("nice", 0)
     if workers is not None and (
         isinstance(workers, bool) or not isinstance(workers, int) or not 1 <= workers <= 4096
@@ -255,15 +305,16 @@ def gate_profile(line: dict) -> Profile | None:
         return None
     if isinstance(nice, bool) or not isinstance(nice, int) or not 0 <= nice <= 19:
         return None
-    return workers, nice
+    return host, workers, nice
 
 
 def profile_text(profile: Profile | None) -> str:
     """Format a gate profile for display."""
     if profile is None:
         return "unknown"
-    workers, nice = profile
-    return f"workers {workers if workers is not None else 'auto'}, nice {nice}"
+    host, workers, nice = profile
+    text = f"workers {workers if workers is not None else 'auto'}, nice {nice}"
+    return text if host is None else f"{text}, host {host}"
 
 
 def gate_scope(line: dict) -> str | None:
@@ -378,7 +429,9 @@ def test_budget(
         "gate_start": gate["start"],
         "ref_ticket": reference["ticket"],
         "ref_start": reference["start"],
-        "profile": None if profile is None else {"gate_workers": profile[0], "nice": profile[1]},
+        "profile": None
+        if profile is None
+        else {"host": profile[0], "gate_workers": profile[1], "nice": profile[2]},
         "like_gates": len(like),
         "wall_ref_ticket": None if wall_ref is None else wall_ref["ticket"],
         "wall_ref_start": None if wall_ref is None else wall_ref["start"],
@@ -886,22 +939,77 @@ def scope_rows(lines: list[dict]) -> list[dict]:
     def order(key: tuple[str, Profile | None]) -> tuple:
         scope, prof = key
         if prof is None:
-            return (SCOPES.index(scope), 1, 0, 0)
-        workers, nice = prof
-        return (SCOPES.index(scope), 0, 0 if workers is None else workers, nice)
+            return (SCOPES.index(scope), 1, (0, ""), 0, 0)
+        host, workers, nice = prof
+        return (
+            SCOPES.index(scope),
+            0,
+            (0, "") if host is None else (1, host),
+            0 if workers is None else workers,
+            nice,
+        )
 
     return [
         {
             "scope": scope,
             "profile": profile_text(prof),
-            "gate_workers": None if prof is None else prof[0],
-            "nice": None if prof is None else prof[1],
+            "host": None if prof is None else prof[0],
+            "gate_workers": None if prof is None else prof[1],
+            "nice": None if prof is None else prof[2],
             "gates": r["gates"],
             "reused": r["reused"],
             "gate_s": _finite_or_none(r["gate_s"]),
             "median_s": _finite_or_none(_median(r["times"])),
         }
         for (scope, prof), r in sorted(acc.items(), key=lambda kv: order(kv[0]))
+    ]
+
+
+def host_filter(lines: list[dict], host: str) -> list[dict]:
+    """The lines whose valid `host` is `host`; `unknown` keeps those without a valid host."""
+    if host == UNKNOWN_HOST:
+        return [ln for ln in lines if _host(ln.get("host")) is None]
+    return [ln for ln in lines if _host(ln.get("host")) == host]
+
+
+def host_rows(lines: list[dict]) -> list[dict]:
+    """One row per host (`unknown` for lines without a valid one, last): the CPU model,
+    memory and `cpus` of its newest gate line, its first and last start, runs and gates."""
+    acc: dict[str, dict] = {}
+    for ln in lines:
+        kind = ln.get("type")
+        if kind not in ("agent", "gate"):
+            continue
+        name = _host(ln.get("host")) or UNKNOWN_HOST
+        r = acc.setdefault(
+            name,
+            {"first": None, "last": None, "runs": 0, "gates": 0, "newest": None, "newest_at": ""},
+        )
+        start = ln.get("start")
+        if isinstance(start, str):
+            if r["first"] is None or start < r["first"]:
+                r["first"] = start
+            if r["last"] is None or start > r["last"]:
+                r["last"] = start
+        if kind == "agent":
+            r["runs"] += 1
+            continue
+        r["gates"] += 1
+        at = start if isinstance(start, str) else ""
+        if r["newest"] is None or at >= r["newest_at"]:
+            r["newest"], r["newest_at"] = ln, at
+    return [
+        {
+            "host": name,
+            "cpu_model": _cpu_model(r["newest"].get("cpu_model")) if r["newest"] else None,
+            "mem_mb": _count(r["newest"].get("mem_mb")) if r["newest"] else None,
+            "cpus": _count(r["newest"].get("cpus")) if r["newest"] else None,
+            "first": r["first"],
+            "last": r["last"],
+            "runs": r["runs"],
+            "gates": r["gates"],
+        }
+        for name, r in sorted(acc.items(), key=lambda kv: (kv[0] == UNKNOWN_HOST, kv[0]))
     ]
 
 

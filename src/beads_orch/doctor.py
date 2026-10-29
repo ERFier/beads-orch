@@ -927,9 +927,11 @@ def _machine_settings(ctx: Context) -> list[Result]:
     try:
         st = schedule.load(path)
     except schedule.ScheduleError as e:
-        return [Result("fail", str(e), "fix or remove the file")]
+        host = schedule.describe(None, schedule.Active(), path=path)[-1]
+        return [Result("fail", f"{e}; {host}", "fix or remove the file")]
     if st is None:
-        return [Result("ok", f"no settings file ({path})")]
+        host = schedule.describe(None, schedule.Active(), path=path)[-1]
+        return [Result("ok", f"no settings file ({path}); {host}")]
     lines = schedule.describe(st, schedule.active(st, schedule.now()), path=path)
     results = [Result("ok", "; ".join(line.strip() for line in lines[1:]))]
     from . import pool  # lazy, like schedule

@@ -9,7 +9,7 @@ import stat
 
 import pytest
 
-from beads_orch import doctor
+from beads_orch import doctor, schedule
 from beads_orch.config import C
 from beads_orch.doctor import make_context
 from beads_orch.util import git
@@ -551,6 +551,19 @@ def test_req262_doctor_without_file(workspace, monkeypatch, tmp_path):
     _, ctx = _ctx(workspace)
     path = tmp_path / "absent.toml"
     monkeypatch.setenv("ORCH_MACHINE_CONFIG", str(path))
+    monkeypatch.setattr(schedule.socket, "gethostname", lambda: "96897809c8ff")
     (line,) = _machine_lines(ctx)
     assert line.status == "ok"
     assert f"no settings file ({path})" in line.message
+    assert "from hostname" in line.message
+    assert "96897809c8ff" not in line.message
+
+
+def test_req337_doctor_host_named(workspace, monkeypatch, tmp_path):
+    _, ctx = _ctx(workspace)
+    path = tmp_path / "machine.toml"
+    path.write_text('[host]\nname = "xeon-vm"\n', encoding="utf-8")
+    monkeypatch.setenv("ORCH_MACHINE_CONFIG", str(path))
+    (line,) = _machine_lines(ctx)
+    assert line.status == "ok"
+    assert "host xeon-vm (named)" in line.message

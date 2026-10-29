@@ -374,7 +374,7 @@ def test_metrics_csv(workspace, tmp_path):
     assert rc == 0 and "Total: 2 runs" in out
     names = sorted(p.name for p in out_dir.iterdir())
     assert names == [
-        f"metrics-{n}.csv" for n in ("change", "day", "role", "scope", "ticket", "tool")
+        f"metrics-{n}.csv" for n in ("change", "day", "hosts", "role", "scope", "ticket", "tool")
     ]
     import csv
 
@@ -393,7 +393,18 @@ def test_metrics_csv(workspace, tmp_path):
     ]
     for n in names:
         with open(out_dir / n, encoding="utf-8", newline="") as f:
-            want = ["scope", "gate_workers", "nice", "gates", "reused", "gate_s", "median_s"]
+            want = [
+                "scope",
+                "host",
+                "gate_workers",
+                "nice",
+                "gates",
+                "reused",
+                "gate_s",
+                "median_s",
+            ]
+            if n == "metrics-hosts.csv":
+                continue
             assert next(csv.reader(f)) == (want if n == "metrics-scope.csv" else head)
     with open(out_dir / "metrics-ticket.csv", encoding="utf-8", newline="") as f:
         rows = {r["name"]: r for r in csv.DictReader(f)}
@@ -431,10 +442,19 @@ def test_metrics_scope_table(workspace):
     assert rc == 0
     lines = out.splitlines()
     i = next(i for i, ln in enumerate(lines) if ln.startswith("scope"))
-    assert lines[i].split() == ["scope", "profile", "gates", "reused", "gate", "time", "median"]
+    assert lines[i].split() == [
+        "scope",
+        "host",
+        "profile",
+        "gates",
+        "reused",
+        "gate",
+        "time",
+        "median",
+    ]
     prof = ["workers", "auto,", "nice", "0"]
-    assert lines[i + 1].split() == ["attempt", *prof, "1", "0", "1m00s", "1m00s"]
-    assert lines[i + 2].split() == ["full", *prof, "2", "1", "1m05s", "1m00s"]
+    assert lines[i + 1].split() == ["attempt", "-", *prof, "1", "0", "1m00s", "1m00s"]
+    assert lines[i + 2].split() == ["full", "-", *prof, "2", "1", "1m05s", "1m00s"]
     assert lines.index(next(ln for ln in lines if ln.startswith("Total:"))) > i
 
 
@@ -456,6 +476,7 @@ def test_metrics_scope_per_profile(workspace, tmp_path):
     i = next(i for i, ln in enumerate(lines) if ln.startswith("scope"))
     assert lines[i + 1].split() == [
         "full",
+        "-",
         "workers",
         "auto,",
         "nice",
@@ -465,9 +486,9 @@ def test_metrics_scope_per_profile(workspace, tmp_path):
         "8m40s",
         "8m40s",
     ]
-    assert lines[i + 2].split()[:6] == ["full", "workers", "4,", "nice", "10", "1"]
+    assert lines[i + 2].split()[:7] == ["full", "-", "workers", "4,", "nice", "10", "1"]
     assert lines[i + 2].split()[-1] == "16m00s"
-    assert lines[i + 3].split()[:2] == ["full", "unknown"]
+    assert lines[i + 3].split()[:3] == ["full", "-", "unknown"]
     import csv
 
     with open(out_dir / "metrics-scope.csv", encoding="utf-8", newline="") as f:
@@ -567,3 +588,219 @@ def test_req181_c_metrics_tests_csv_changes_no_state_and_reads_malformed_lines(
     assert (d / "runs.jsonl").read_bytes() == runs
     rows = [json.loads(x)["argv"] for x in log.read_text().splitlines()] if log.exists() else []
     assert all(r and r[0] in {"show", "list"} for r in rows)
+
+
+def _host_gate(start, dur, host, **kw):
+    return _gate(start, dur, "merge", scope="full", host=host, cpus=4, **kw)
+
+
+@pytest.mark.req("REQ-336")
+@pytest.mark.parametrize(
+    ("args", "rc", "must", "mustnot"),
+    [
+        pytest.param(
+            ["--host", "a", "--tests"], 0, ["t/a.py::x", "t/a.py"], ["host b"], id="filter-tests"
+        ),
+        pytest.param(["--host", "a"], 0, ["Total: 1 runs"], ["\nb "], id="filter"),
+        pytest.param(["--host", "unknown"], 0, ["Total: 1 runs"], ["\na "], id="unknown"),
+        pytest.param(["--host", "c"], 0, ["no journal lines for host c"], ["Total:"], id="none"),
+        pytest.param(["--host", "a b"], 2, ["--host"], ["Total:"], id="invalid"),
+    ],
+)
+def test_req336_metrics_host(workspace, args, rc, must, mustnot):
+    ws = workspace()
+    _write(
+        ws,
+        [
+            _agent(A1, 10, host="a"),
+            _host_gate(G1, 60, "a", tests={"slowest": [["t/a.py::x", 4.0]], "files": []}),
+            _tests_gate(G2, host="b"),
+            _agent(A1, 5),
+            _gate(G2, 5, "attempt"),
+        ],
+    )
+    code, out = _metrics(ws, *args)
+    assert code == rc
+    for m in must:
+        assert m in out
+    for m in mustnot:
+        assert m not in out
+
+
+@pytest.mark.req("REQ-336")
+def test_req336_metrics_host_table_and_csv(workspace, tmp_path):
+    import csv
+
+    ws = workspace()
+    _write(
+        ws,
+        [
+            _agent(A1, 10, host="a"),
+            _host_gate(G1, 60, "a", cpu_model="Xeon", mem_mb=2048),
+            _gate(G2, 5, "attempt"),
+        ],
+    )
+    out_dir = tmp_path / "csv"
+    rc, out = _metrics(ws, "--csv", str(out_dir))
+    assert rc == 0
+    lines = out.splitlines()
+    i = next(i for i, ln in enumerate(lines) if ln.startswith("host  "))
+    assert lines[i].split()[:3] == ["host", "cpu", "model"]
+    assert lines[i + 1].split()[:4] == ["a", "Xeon", "2048", "4"]
+    assert lines[i + 2].split()[:4] == ["unknown", "-", "-", "-"]
+    with open(out_dir / "metrics-hosts.csv", encoding="utf-8", newline="") as f:
+        rows = list(csv.reader(f))
+    assert rows[0] == ["host", "cpu_model", "mem_mb", "cpus", "first", "last", "runs", "gates"]
+    assert rows[1][:4] == ["a", "Xeon", "2048", "4"] and rows[2][:4] == ["unknown", "", "", ""]
+    with open(out_dir / "metrics-scope.csv", encoding="utf-8", newline="") as f:
+        assert next(csv.reader(f))[:3] == ["scope", "host", "gate_workers"]
+
+
+@pytest.mark.req("REQ-336")
+@pytest.mark.parametrize("host", ["a", "unknown"])
+def test_req336_metrics_host_tests_budget_uses_only_the_selected_host(workspace, host):
+    ws = workspace()
+    other = "b" if host == "a" else "a"
+
+    def gate(start, dur, h, n):
+        t = {"slowest": [["t/a.py::x", 1.0]], "files": [["t/a.py", 1.0, n]], "groups": []}
+        kw = {} if h == "unknown" else {"host": h}
+        return _gate(start, dur, "merge", scope="full", cpus=4, tests=t, **kw) | {
+            "ticket": "ref" if start < G1 else T
+        }
+
+    _write(
+        ws,
+        [
+            gate("2026-10-16T10:00:00+00:00", 8, host, 5),
+            gate(G1, 10, host, 7),
+            gate(G2, 99, other, 50),
+        ],
+    )
+    rc, out = _metrics(ws, "--host", host, "--tests", "--since", "2026-10-17")
+    assert rc == 0, out
+    row = next(ln for ln in out.splitlines() if ln.startswith("csaf-toolkit-1") and "+2.0" in ln)
+    assert row.split()[1:3] == ["10.0", "+2.0"]
+    assert "99.0" not in out
+    assert ("host a" in row) == (host == "a")
+    assert f"host {other}" not in out
+
+
+@pytest.mark.req("REQ-336")
+def test_req336_metrics_host_controls_never_reach_terminal_or_csv(workspace, tmp_path):
+    ws = workspace()
+    bad = "2026-10-17T12:00:00\x1b[2J\x07"
+    _write(ws, [_host_gate(bad, 60, "a", cpu_model="Xe\x1bon")])
+    d = tmp_path / "csv"
+    rc, out = _metrics(ws, "--csv", str(d))
+    assert rc == 0, out
+    text = out + (d / "metrics-hosts.csv").read_text(encoding="utf-8")
+    assert "\x1b" not in text and "\x07" not in text
+
+
+RAW_ID = "0123456789abcdef0123456789abcdef"
+HOSTNAME = "alices-laptop.example"
+
+
+@pytest.fixture
+def host_sources(tmp_path, monkeypatch):
+    """A machine-id file and a host name that must never appear in any output."""
+    from beads_orch import schedule
+
+    schedule.reset()
+    (tmp_path / "machine-id").write_text(RAW_ID + "\n", encoding="utf-8")
+    monkeypatch.setattr(schedule, "MACHINE_ID_FILES", (tmp_path / "machine-id",))
+    monkeypatch.setattr(schedule.socket, "gethostname", lambda: HOSTNAME)
+    monkeypatch.setenv("ORCH_MACHINE_CONFIG", str(tmp_path / "machine.toml"))
+    yield schedule
+    schedule.reset()
+
+
+@pytest.mark.req("REQ-334")
+@pytest.mark.parametrize("source", ["machine-id", "hostname"])
+def test_req334_hj1_no_raw_host_value_in_journal_status_doctor_or_csv(
+    workspace, host_sources, tmp_path, monkeypatch, capsys, source
+):
+    import argparse
+    import hashlib
+    from datetime import UTC
+
+    from beads_orch import agents, cli, doctor, gitops
+    from beads_orch.config import C
+    from beads_orch.doctor import make_context
+
+    if source == "hostname":
+        monkeypatch.setattr(host_sources, "MACHINE_ID_FILES", (tmp_path / "absent",))
+    raw = RAW_ID if source == "machine-id" else HOSTNAME
+    hashed = hashlib.sha256(b"beads-orch host\0" + raw.encode()).hexdigest()[:12]
+    ws = workspace()
+    C.load(ws.sys / "orch.toml")
+    t = datetime.now(UTC)
+    run = {
+        "res": {"status": "done"}, "timed_out": False, "exc": None, "returncode": 0,
+        "log": None, "start": t, "end": t, "duration_s": 1.0,
+    }  # fmt: skip
+    # the production writers: the agent line (agents) and the gate line (gitops)
+    agents._journal_run("csaf-toolkit", T, "fake", object(), "implementer", 1, "s", None,
+                        run, "agent", False)  # fmt: skip
+    gitops._journal_gate(
+        ticket=T, repo="csaf-toolkit", stage="merge", rerun_of=None, command="pytest", start=t,
+        end=t, duration_s=1.0, outcome="passed", flaky=False, scope="full", cpus=4,
+    )  # fmt: skip
+    cli.cmd_status(argparse.Namespace())
+    status = capsys.readouterr().out
+    (check,) = doctor.run(make_context(C), only=["machine-settings"])
+    assert (ws.sys / ".orchestra" / "runs.jsonl").is_file()
+    out_dir = tmp_path / "csv"
+    rc, metrics = _metrics(ws, "--csv", str(out_dir))
+    assert rc == 0, metrics
+    journal_text = (ws.sys / ".orchestra" / "runs.jsonl").read_text(encoding="utf-8")
+    lines = [json.loads(x) for x in journal_text.splitlines()]
+    assert [ln["host"] for ln in lines] == [hashed, hashed]
+    assert hashed != hashlib.sha256(raw.encode()).hexdigest()[:12]  # the prefix matters
+    csvs = "".join(p.read_text(encoding="utf-8") for p in sorted(out_dir.glob("*.csv")))
+    assert hashed in status and hashed in check.message and hashed in csvs
+    host_rows = (out_dir / "metrics-hosts.csv").read_text(encoding="utf-8")
+    assert hashed in host_rows and hashed in metrics
+    for text in (journal_text, status, check.message, metrics, csvs):
+        for secret in (RAW_ID, HOSTNAME, "alices-laptop"):
+            assert secret not in text
+
+
+@pytest.mark.req("REQ-336")
+def test_req336_hj3_hostile_journal_values_reach_no_terminal_or_csv(workspace, tmp_path):
+    import csv
+
+    ws = workspace()
+    nasty = "Xe\x1b[31mon\x00\r\x9b2J\u2028"
+    _write(
+        ws,
+        [
+            _host_gate(G1, 60, "ok-host", cpu_model="Xeon \x1b[2J"),
+            _host_gate(G2, 60, "nasty-host", cpu_model=nasty),
+            _host_gate(G2, 61, "formula-host", cpu_model="=SUM(1)"),
+            _host_gate(G2, 62, "bad\x1b[2Jhost\x07", cpu_model=nasty),
+            _host_gate(G2, 63, "-cmd|calc", cpu_model="=SUM(1)"),
+            _agent(A1, 10, host="\u202ehost\r\n"),
+        ],
+    )
+    d = tmp_path / "csv"
+    rc, out = _metrics(ws, "--csv", str(d))
+    assert rc == 0, out
+    texts = [out] + [p.read_text(encoding="utf-8") for p in sorted(d.glob("*.csv"))]
+    for text in texts:
+        for ch in text:
+            assert ch in "\n\r" or (ord(ch) >= 32 and not 0x7F <= ord(ch) <= 0x9F), repr(ch)
+        assert "\u2028" not in text and "\u202e" not in text
+    with open(d / "metrics-hosts.csv", encoding="utf-8", newline="") as f:
+        rows = list(csv.reader(f))
+    assert "\r" not in "".join(c for r in rows for c in r)
+    hosts = {r[0]: r for r in rows[1:]}
+    assert {"ok-host", "nasty-host", "formula-host", "unknown"} <= set(hosts)
+    assert not any("\x1b" in h for h in hosts)
+    assert hosts["nasty-host"][1] == ""  # a model with control characters is dropped, not shown
+    assert hosts["ok-host"][1] == ""  # so is the earlier one that holds an ESC sequence
+    assert "nasty-host" in out and "formula-host" in out and "Xe" not in out
+    for name, row in hosts.items():
+        assert not name.startswith(("=", "+", "@")), name
+        assert not row[1].startswith(("=", "+", "-", "@")), row

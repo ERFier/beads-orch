@@ -454,13 +454,25 @@ def test_req257_no_settings():
     assert Active().max_gates == 1
 
 
-def test_req262_describe_example(office_settings):
+@pytest.fixture
+def no_host(tmp_path, monkeypatch):
+    """No host source: the describe host line is `host unknown`."""
+    schedule.reset()
+    missing = (tmp_path / "machine-id", tmp_path / "dbus-machine-id")
+    monkeypatch.setattr(schedule, "MACHINE_ID_FILES", missing)
+    monkeypatch.setattr(schedule.socket, "gethostname", lambda: "")
+    yield
+    schedule.reset()
+
+
+def test_req262_describe_example(office_settings, no_host):
     path = Path("/home/u/.config/orch/machine.toml")
     act = active(office_settings, datetime(2026, 10, 19, 9, 30, tzinfo=office_settings.tz))
     assert describe(office_settings, act, path=path) == [
         "Schedule (/home/u/.config/orch/machine.toml, Europe/Berlin):",
         "  now: office (profile office: hold merges, pipeline; gate_workers 2; nice 10)",
         "  next: Mon 18:00 → no window (profile off)",
+        "host unknown",
     ]
 
 
@@ -508,8 +520,25 @@ def test_req262_describe_outside_window(office_settings, default):
         ),
     ],
 )
-def test_req262_describe_missing_invalid(path, error, expected):
-    assert describe(None, Active(), path=Path(path), error=error) == [expected]
+def test_req262_describe_missing_invalid(path, error, expected, no_host):
+    assert describe(None, Active(), path=Path(path), error=error) == [expected, "host unknown"]
+
+
+def test_req337_status_host(tmp_path, monkeypatch):
+    monkeypatch.setattr(schedule.socket, "gethostname", lambda: "96897809c8ff")
+    path = tmp_path / "machine.toml"
+    lines = describe(None, Active(), path=path)
+    assert len(lines[-1].split()[1]) == 12
+    assert "from hostname" in lines[-1]
+    assert "96897809c8ff" not in lines[-1]
+
+    path.write_text('[host]\nname = "xeon-vm"\n', encoding="utf-8")
+    settings = load(path)
+    assert settings is not None
+    assert (
+        describe(settings, active(settings, schedule.now()), path=path)[-1]
+        == "host xeon-vm (named)"
+    )
 
 
 @pytest.fixture
