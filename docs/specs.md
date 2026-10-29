@@ -80,6 +80,8 @@ When every recorded ticket of a change is closed and no other ticket below the c
 4. Run `openspec validate --all` (configurable as `openspec_validate`).
 5. Commit as *Archive OpenSpec change \<name\>*, then merge through the normal approval.
 
+If the merge gate fails and orch sends the archive ticket back, the retry does not reuse the old branch. Orch removes the ticket's worktree and branch and archives again, deterministically, from the current tip of the ticket's target: the change's integration branch when `integration_branches` is on, else the configured base branch. A fix made there in the meantime is therefore picked up, and the ticket does not stop as needs-human because the change folder is already archived. If the cleanup fails, orch keeps the retry marker and tries again on the next pass.
+
 The living specs are therefore only updated after review, like code. The change's epic is closed after the archive ticket is merged and nothing else below the epic is open. For Spec Kit, the epic closes when all tickets are merged and nothing below it is open. While orch waits, it logs which tickets it waits for. Folders without an epic, and Beads configurations without hierarchical ids (where no id matches the epic's prefix), keep the old rule: only the recorded tickets count.
 
 After the release, the optional `follow-up` pipeline step reads `## Workflow follow-up` from the archived `tasks.md` at the change merge commit and creates one standalone human task related to the change ticket. The step does not wait for that task to close.
