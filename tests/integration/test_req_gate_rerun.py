@@ -16,6 +16,7 @@ from contextlib import nullcontext
 import pytest
 
 from beads_orch import gitops, kinds
+from beads_orch.agents import Part
 from beads_orch.config import C
 
 POSIX = pytest.mark.skipif(sys.platform == "win32", reason="POSIX only")
@@ -310,6 +311,8 @@ def test_req237_e_check_failure_counts_exactly_one_attempt(repo, cfg, monkeypatc
     monkeypatch.setattr(kinds, "sync_with_base", lambda *a, **k: True)
     monkeypatch.setattr(kinds, "reference_lease", lambda *a, **k: nullcontext(("/snap", [])))
     monkeypatch.setattr(kinds, "render", lambda *a, **k: "p")
+    monkeypatch.setattr(kinds, "render_parts", lambda *a, **k: [Part("", "role-prompt", "p")])
+    monkeypatch.setattr(kinds, "ticket_context_parts", lambda *a, **k: [Part("", "ticket", "")])
     monkeypatch.setattr(kinds, "ticket_context", lambda *a: "")
     monkeypatch.setattr(
         kinds, "run_agent", lambda *a, **k: (True, {"status": "done"}, {"kind": "ok", "tool": "t"})

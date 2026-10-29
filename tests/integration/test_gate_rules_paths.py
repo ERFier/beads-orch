@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from beads_orch import gitops, kinds
+from beads_orch.agents import Part
 from beads_orch.gitops import C
 
 
@@ -207,6 +208,8 @@ def test_req31_f_attempt_diff_uses_full_ref(env):
         "sync_with_base": lambda *a, **k: True,
         "reference_lease": lambda *a, **k: nullcontext((None, [])),
         "render": lambda *a, **k: "p",
+        "render_parts": lambda *a, **k: [Part("", "role-prompt", "p")],
+        "ticket_context_parts": lambda *a, **k: [Part("", "ticket", "")],
         "ticket_context": lambda *a, **k: "",
         "_earlier_attempt": lambda *a, **k: "",
         "run_agent": agent,

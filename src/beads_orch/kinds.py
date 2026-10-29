@@ -16,7 +16,16 @@ from pathlib import PurePosixPath
 from . import approval, candidates, specs
 from . import config as _config
 from . import strategies as _strategies
-from .agents import InstallChanged, render, result_path, run_agent, ticket_context
+from .agents import (
+    InstallChanged,
+    Part,
+    render,
+    render_parts,
+    result_path,
+    run_agent,
+    ticket_context,
+    ticket_context_parts,
+)
 from .beads import (
     bd_close,
     bd_create,
@@ -483,20 +492,20 @@ def process_work(db, i, role, rc, s):
         old = st.get("findings")
         st["findings"] = note + (f"\n\n{old}" if old else "")
     with reference_lease(rc, db) as (snap, refs):
-        prompt = (
-            render(
-                rc,
+        prompt = "".join(
+            p.text
+            for p in work_prompt_parts(
                 db,
-                refs,
-                snap,
+                i,
+                st,
+                rc,
+                refs=refs,
+                snap=snap,
                 TICKET=tid,
                 BRANCH=branch,
                 BASE=base,
                 RESULT_PATH=str(result_path(path)),
             )
-            + "\n\n"
-            + ticket_context(db, i, st)
-            + _earlier_attempt(db, tid)
         )
         ok, res, meta = run_agent(
             db, tool, prompt, path, tid, refs, role=role, attempt=st.get("attempts", 0) + 1, s=s
@@ -1134,6 +1143,64 @@ def _earlier_attempt(db: str, tid: str) -> str:
     )
 
 
+def meta_prompt_parts(
+    db,
+    i,
+    st,
+    rc,
+    s,
+    kind_name,
+    *,
+    snap,
+    ref=None,
+    kept=None,
+    run_time: frozenset[str] = frozenset(),
+    **kw,
+) -> list[Part]:
+    """The parts of a `plan`/`replan` prompt; `_process_meta` sends their plain concatenation."""
+    parts = render_parts(rc, db, snap=snap, run_time=run_time, **kw)
+    if ref:
+        if "SNAPSHOT" in run_time:
+            text = f"\n(filled at run time from {ref.key})"
+        else:
+            text = "\n" + specs.prompt_section(ref, s, db, snap)
+        parts.append(
+            Part(f"spec input {ref.key} (filled at run time from the snapshot)", "spec", text)
+        )
+    ctx = ticket_context_parts(db, i, st, change_tickets=(kind_name == "replan"))
+    parts.append(ctx[0]._replace(text="\n\n" + ctx[0].text))
+    parts.extend(ctx[1:])
+    if kept:
+        parts.append(
+            Part(
+                "earlier attempt ref (git)",
+                "earlier-attempt",
+                "\n\n## Earlier attempt of this ticket\n"
+                "The branch of this ticket is deleted when this replan finishes, so a "
+                "sub-ticket's branch does not contain its commits. They are kept at "
+                f"`{kept}` (a git ref in the repo, not a branch). Never plan a sub-ticket "
+                "as 'extend the existing ...' without saying so: write into its description "
+                f"'the earlier attempt is at {kept}; take what this ticket names from it' "
+                "and name the files or commits to take.",
+            )
+        )
+    return parts
+
+
+def work_prompt_parts(
+    db, i, st, rc, *, refs, snap, run_time: frozenset[str] = frozenset(), **kw
+) -> list[Part]:
+    """The parts of a `work` prompt; `_process_work` sends their plain concatenation."""
+    parts = render_parts(rc, db, refs, snap, run_time=run_time, **kw)
+    ctx = ticket_context_parts(db, i, st)
+    parts.append(ctx[0]._replace(text="\n\n" + ctx[0].text))
+    parts.extend(ctx[1:])
+    earlier = _earlier_attempt(db, i["id"])
+    if earlier:
+        parts.append(Part("earlier attempt refs (git)", "earlier-attempt", earlier))
+    return parts
+
+
 def _process_meta(db, i, role, rc, s, kind_name):
     tid, st = i["id"], tstate(s, db, i["id"])
     tool = _select_tool(s, db, tid, role, rc)
@@ -1150,20 +1217,23 @@ def _process_meta(db, i, role, rc, s, kind_name):
     ref = specs.spec_ref(i, db)
     view = None
     with snapshot_lease(all_dbs()) as snap:
-        prompt = render(rc, db, snap=snap, TICKET=tid, DB=db, RESULT_PATH=str(result_path(snap)))
-        if ref:
-            prompt += "\n" + specs.prompt_section(ref, s, db, snap)
-        prompt += "\n\n" + ticket_context(db, i, st, change_tickets=(kind_name == "replan"))
-        if kept:
-            prompt += (
-                "\n\n## Earlier attempt of this ticket\n"
-                "The branch of this ticket is deleted when this replan finishes, so a "
-                "sub-ticket's branch does not contain its commits. They are kept at "
-                f"`{kept}` (a git ref in the repo, not a branch). Never plan a sub-ticket "
-                "as 'extend the existing ...' without saying so: write into its description "
-                f"'the earlier attempt is at {kept}; take what this ticket names from it' "
-                "and name the files or commits to take."
+        prompt = "".join(
+            p.text
+            for p in meta_prompt_parts(
+                db,
+                i,
+                st,
+                rc,
+                s,
+                kind_name,
+                snap=snap,
+                ref=ref,
+                kept=kept,
+                TICKET=tid,
+                DB=db,
+                RESULT_PATH=str(result_path(snap)),
             )
+        )
         ok, res, meta = run_agent(
             db,
             tool,

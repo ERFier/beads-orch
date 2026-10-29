@@ -1708,7 +1708,7 @@ def cmd_pause(a) -> int:
 
 
 def _check_ticket_id(tid: str) -> None:
-    if not _ID_OK.fullmatch(tid) or tid.startswith("-"):
+    if not _ID_OK.fullmatch(tid) or tid.startswith(("-", ".", "/")) or ".." in tid:
         print(f"invalid ticket id: {tid!r}")
         raise SystemExit(1)
 
@@ -2250,6 +2250,8 @@ def cmd_pipeline(a) -> None:
 
 def cmd_prompts(a):
     """List bundled prompts, or copy them into the workspace's prompts_dir to customise."""
+    if getattr(a, "action", None) == "show":
+        return cmd_prompts_show(a)
     names = sorted(
         p.name
         for p in resources.files("beads_orch").joinpath("prompts").iterdir()
@@ -2271,6 +2273,196 @@ def cmd_prompts(a):
             encoding="utf-8",
         )
         print(f"copied {n}")
+
+
+PROMPT_RUN_TIME = ("BRANCH", "RESULT_PATH", "REFERENCE", "SNAPSHOT", "SYSTEM_DIR")
+
+
+def _show_role_error(a_role: str) -> str:
+    return f"prompts show: unknown role {one_line(a_role, 64)!r}; roles: " + ", ".join(
+        one_line(r, 64) for r in C.roles
+    )
+
+
+def _show_select_role(a) -> tuple[str, str] | int:
+    """Return (role, repo) for `prompts show <role> [--repo R]`, or the exit code."""
+    from .config import level_of
+    from .loop import AGENTLESS_KINDS
+
+    if a.role not in C.roles:
+        print(_show_role_error(a.role), file=sys.stderr)
+        return 2
+    rc = C.roles[a.role]
+    level = rc.get("level", "repo")
+    if rc.get("kind") in AGENTLESS_KINDS or not rc.get("prompt"):
+        print(f"prompts show: role {a.role} runs no agent", file=sys.stderr)
+        return 2
+    dbs = [d for d in all_dbs() if level_of(d) == level]
+    if a.repo is not None:
+        if a.repo not in C.repos:
+            print(
+                f"prompts show: unknown repo {one_line(a.repo, 64)!r}; repos: "
+                + ", ".join(one_line(d, 64) for d in all_dbs()),
+                file=sys.stderr,
+            )
+            return 2
+        if a.repo not in dbs:
+            print(
+                f"prompts show: role {a.role} does not run in repo {a.repo} (level {level})",
+                file=sys.stderr,
+            )
+            return 2
+        return a.role, a.repo
+    if len(dbs) != 1:
+        print(
+            f"prompts show: role {a.role} runs in several repos; pass --repo (one of "
+            + ", ".join(dbs)
+            + ")",
+            file=sys.stderr,
+        )
+        return 2
+    return a.role, dbs[0]
+
+
+def _show_select_ticket(a, s) -> tuple[str, str, dict] | int:
+    """Return (role, repo, issue) for `prompts show --ticket T`, or the exit code."""
+    from .config import level_of
+
+    _check_ticket_id(a.ticket)
+    tid = a.ticket
+    try:
+        db = find_db(tid, s)
+        i = issue(db, tid) if db else {}
+    except (OSError, subprocess.SubprocessError, RuntimeError) as e:
+        print(f"prompts show: cannot read ticket {tid}: {type(e).__name__}", file=sys.stderr)
+        return 1
+    if db is None or not i:
+        print(f"prompts show: ticket {tid} is in no repo of this workspace", file=sys.stderr)
+        return 2
+    role = role_of(i)
+    rc = C.roles.get(role) if role else None
+    if not role or rc is None or rc.get("level", "repo") != level_of(db):
+        print(f"prompts show: ticket {tid} has no role of repo {db}'s level", file=sys.stderr)
+        return 2
+    if rc.get("kind") not in ("work", "plan", "replan"):
+        print(
+            "prompts show: --ticket covers roles of kind work, plan and replan; "
+            f"run prompts show {role}",
+            file=sys.stderr,
+        )
+        return 2
+    for given, got, what in ((a.role, role, "role"), (a.repo, db, "repo")):
+        if given is not None and given != got:
+            print(
+                f"prompts show: {what} {one_line(given, 64)} differs from the {what} of ticket "
+                f"{tid}: {one_line(got, 64)}",
+                file=sys.stderr,
+            )
+            return 2
+    return role, db, i
+
+
+def _show_text(parts, run_time: list[str]) -> str:
+    lines = []
+    for n, p in enumerate(parts, 1):
+        source = approval.clean(p.source).replace("\n", " ")
+        lines.append(f"── {n}. {source} ──")
+        if p.placeholders:
+            lines.append(
+                "placeholders: "
+                + "; ".join(
+                    f"${k} = {approval.clean(v).replace(chr(10), ' ')}"
+                    for k, v in p.placeholders.items()
+                )
+            )
+        body = approval.clean(p.text).split("\n")
+        if body and body[-1] == "":
+            body.pop()
+        lines.extend(f"│ {line}" for line in body)
+    lines.append("run time: " + (", ".join(run_time) or "(none)"))
+    return "\n".join(lines)
+
+
+def cmd_prompts_show(a):
+    """Print the next-run prompt of a role or ticket part by part; writes nothing (ADR-0063)."""
+    from . import agents
+    from .state import tstate
+
+    if a.ticket is None and a.role is None:
+        print("prompts show: pass a role or --ticket", file=sys.stderr)
+        return 2
+    run_time = frozenset(PROMPT_RUN_TIME)
+    s = load_state()
+    ticket = None
+    if a.ticket is not None:
+        picked = _show_select_ticket(a, s)
+        if isinstance(picked, int):
+            return picked
+        role, db, ticket = picked
+        rc = C.roles[role]
+        kind = rc["kind"]
+        st = tstate(s, db, ticket["id"])
+        tid = ticket["id"]
+        try:
+            if kind == "work":
+                from .gitops import ticket_base
+
+                parts = kinds.work_prompt_parts(
+                    db,
+                    ticket,
+                    st,
+                    rc,
+                    refs=(),
+                    snap=C.snap,
+                    run_time=run_time,
+                    TICKET=tid,
+                    BASE=ticket_base(db, ticket, s),
+                )
+            else:
+                parts = kinds.meta_prompt_parts(
+                    db,
+                    ticket,
+                    st,
+                    rc,
+                    s,
+                    kind,
+                    snap=C.snap,
+                    ref=specs.spec_ref(ticket, db),
+                    run_time=run_time,
+                    TICKET=tid,
+                    DB=db,
+                )
+        except (OSError, subprocess.SubprocessError, RuntimeError) as e:
+            print(f"prompts show: cannot read ticket {tid}: {type(e).__name__}", file=sys.stderr)
+            return 1
+    else:
+        chosen = _show_select_role(a)
+        if isinstance(chosen, int):
+            return chosen
+        role, db = chosen
+        rc = C.roles[role]
+        kind = rc.get("kind", "work")
+        parts = agents.render_parts(rc, db, snap=C.snap, run_time=run_time)
+    head = parts[0].text if parts else ""
+    used = [f"${n}" for n in PROMPT_RUN_TIME if re.search(r"\$" + n + r"(?![A-Za-z0-9_])", head)]
+    if a.json:
+        print(
+            json.dumps(
+                {
+                    "v": 1,
+                    "role": role,
+                    "repo": db,
+                    "ticket": ticket["id"] if ticket else None,
+                    "kind": kind,
+                    "parts": [{"source": p.source, "kind": p.kind, "text": p.text} for p in parts],
+                    "placeholders": parts[0].placeholders if parts else {},
+                    "run_time": used,
+                }
+            )
+        )
+    else:
+        print(_show_text(parts, used))
+    return 0
 
 
 def add_ask_args(x: argparse.ArgumentParser, *, free_text_required: bool = True) -> None:
@@ -2556,6 +2748,14 @@ def build_parser():
         metavar="NAME|all",
         help="copy these prompts (or all) into the workspace for customisation",
     )
+    ps = x.add_subparsers(
+        dest="action", required=False, metavar="ACTION", help="without one: list or copy"
+    )
+    y = ps.add_parser("show", help="print the prompt a role or ticket gets, part by part")
+    y.add_argument("role", nargs="?", metavar="ROLE", help="a role of orch.toml [roles]")
+    y.add_argument("--repo", metavar="DB", help="the repo (default: the only one of the level)")
+    y.add_argument("--ticket", metavar="ID", help="show the next-run prompt of this ticket")
+    y.add_argument("--json", action="store_true", help="print the parts as one JSON object")
     x.set_defaults(f=cmd_prompts)
     return p
 

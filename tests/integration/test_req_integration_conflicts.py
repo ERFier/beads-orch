@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from beads_orch import gitops, kinds
+from beads_orch.agents import Part
 from tests.integration.test_fake_agent import FAKE
 from tests.integration.test_req_change_integration_sync import (  # noqa: F401
     commit,
@@ -285,6 +286,8 @@ def run(tickets, monkeypatch):
         "_select_tool": lambda *a, **k: "t",
         "set_status": lambda *a: None,
         "render": lambda *a, **k: "",
+        "render_parts": lambda *a, **k: [Part("", "role-prompt", "")],
+        "ticket_context_parts": lambda *a, **k: [Part("", "ticket", "")],
         "snapshot_lease": lambda *a, **k: nullcontext(Path("/snap")),
         "reference_lease": lambda *a, **k: nullcontext(("/snap", [])),
         "ticket_context": lambda *a, **k: "",
