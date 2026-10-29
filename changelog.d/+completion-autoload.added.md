@@ -1,0 +1,1 @@
+Bash tab completion for `orch` now works right after installing with pip or pipx where bash-completion is loaded: the wheel ships a loader at `share/bash-completion/completions/orch`. `source <(orch completion bash)` still works for other shells and setups.
