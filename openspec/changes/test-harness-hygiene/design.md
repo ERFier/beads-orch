@@ -89,4 +89,15 @@ The hang on Ctrl+C is the only user-visible effect. `changelog.d/+test-harness-h
 
 ## Measurements
 
-(Filled in by task 5.1: for each of the eight tests, the pass used, the number of runs and the failures, plus the `--req-report` comparison.)
+Measured on 2026-10-29 with the gate setup active, 6 CPUs, each group in a shell loop that counts failures.
+
+| Group | Pass | Runs | Failures |
+|---|---|---|---|
+| `test_req21_leftovers_then_restore_then_result`, `test_group_kills_grandchild_on_timeout` (3 s timeout), `test_req123_b_c_doctor_writes_nothing`, `test_req123_c_plain_doctor_leaves_tmpdir_and_data_dir_alone`, `test_body_removes_or_replaces_clone`, `test_invalid_toml_logs_error_and_loop_continues`, `tests/integration/test_manual_pause.py` (39 tests per run) | `python -m pytest -q -n auto -m "not serial"` | 20 in a row | 0 |
+| `tests/e2e/test_lock.py` (9 passed, 1 skipped per run) | `python -m pytest -q -m serial` | 20 in a row | 0 |
+
+No test needed a fix, so no group restarted.
+
+Collection comparison (`develop` against the branch):
+- `pytest --collect-only -q --req-report`: the 307 REQ rows (id and test count) are identical, so no REQ id loses its last test. Total collected: 7124 on `develop`, 7125 on the branch; the one extra test comes from another change already merged into the branch, not from this check.
+- `pytest --collect-only -q tests/e2e`: 838 tests on both.
