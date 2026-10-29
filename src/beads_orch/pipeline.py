@@ -76,6 +76,7 @@ PROPOSE_CHARS = 100_000
 FOLLOW_UP_MAX = 8000
 VERSION_RE = re.compile(r"\d+\.\d+\.\d+")
 REPO_PATH_RE = re.compile(r"[A-Za-z0-9_./:\\~+-]+")
+_ARCHIVE = "openspec/changes/archive/"
 _COMMIT_RE = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 _STR_FIELDS = (
     "run",
@@ -1874,10 +1875,78 @@ def _release_steps(ctx: StepContext) -> Outcome:
     return Outcome("done", f"released v{rel['version']}")
 
 
+def _follow_up_done(db: str, message: str) -> Outcome:
+    log(f"pipeline {db}: {message}")
+    return Outcome("done", message)
+
+
+def _follow_up_dir(db: str, commit: str, name: str) -> str | None:
+    """The last archive folder `<date>-<name>` at `commit`; git failures propagate."""
+    r = git("ls-tree", "--name-only", commit, "--", _ARCHIVE, cwd=repo_path(db))
+    pattern = re.compile(r"\d{4}-\d{2}-\d{2}-" + re.escape(name))
+    found = sorted(
+        last for line in r.stdout.split("\n") if pattern.fullmatch(last := line.rsplit("/", 1)[-1])
+    )
+    return found[-1] if found else None
+
+
+def _follow_up(ctx: StepContext) -> Outcome:
+    """`follow-up`: file the archived Workflow follow-up as one human task (ADR-0062)."""
+    e, db = ctx.entry, ctx.db
+    tag, name = e["tag"], e["name"]
+    if not tag:
+        return _follow_up_done(db, "follow-up skipped: nothing released in this run")
+    if name is None:
+        return _follow_up_done(db, "follow-up skipped: no change in this run")
+    if repo_format(db) != "openspec":
+        return _follow_up_done(db, "follow-up skipped: not an OpenSpec change")
+    commit = e["commit"]
+    if not (isinstance(commit, str) and _COMMIT_RE.fullmatch(commit)):
+        return _fail("follow-up: bad commit in state")
+    if not (isinstance(name, str) and isinstance(tag, str)):
+        return _fail("follow-up: bad change name in state")
+    try:
+        check_change_name(name)
+    except ValueError:
+        return _fail("follow-up: bad change name in state")
+    try:
+        folder = _follow_up_dir(db, commit, name)
+        path = f"{_ARCHIVE}{folder}/tasks.md"
+        listed = (
+            git("ls-tree", "--name-only", commit, "--", path, cwd=repo_path(db)) if folder else None
+        )
+        if listed is None or not listed.stdout.strip():
+            return _follow_up_done(db, f"follow-up: no archived tasks.md of {name}")
+        shown = git("show", f"{commit}:{path}", cwd=repo_path(db))
+    except (OSError, subprocess.SubprocessError) as ex:
+        return _fail(f"follow-up: git failed: {type(ex).__name__}")
+    section = follow_up_section(shown.stdout)
+    if section is None:
+        return _follow_up_done(db, "follow-up: no Workflow follow-up in tasks.md")
+    text = follow_up_text(name, tag, str(e["run"]), path, commit, section)
+    try:
+        tid = bd_create(
+            db, f"Workflow follow-up of {name} ({tag})", text, ["human-task"], 2, None, "task"
+        )
+    except Exception as ex:  # noqa: BLE001 - becomes a hold, retried after resume
+        return _fail(f"follow-up ticket not created: {type(ex).__name__}")
+    spec = ctx.s.get("specs", {}).get(e["change"]) if e["change"] else None
+    target = _id_or_none(spec.get("change_ticket")) if isinstance(spec, dict) else None
+    if target is not None:
+        try:
+            linked = dep_add(db, tid, target, "related")
+        except Exception:  # noqa: BLE001 - a refused link does not fail the step
+            linked = False
+        if not linked:
+            log(f"pipeline {db}: follow-up: link to {target} not added")
+    return _follow_up_done(db, f"created {tid}")
+
+
 hooks.step_kind("command:", builtin=True)(_command)
 hooks.step_kind("human:", builtin=True)(_human)
 hooks.step_kind("close-candidates", builtin=True)(_close_candidates)
 hooks.step_kind("release", builtin=True)(_release)
+hooks.step_kind("follow-up", builtin=True)(_follow_up)
 
 
 # ---------------------------------------------------------------- propose, approve-proposal, plan
