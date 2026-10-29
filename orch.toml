@@ -86,7 +86,7 @@ notes = "The dispatcher itself: a stdlib-only Python package. The running dispat
 [[repos.beads-orch.gate_rules]]
 name    = "docs"
 paths   = ["docs/**", "openspec/**", "changelog.d/**", "*.md"]
-command = 'ruff check . && python -m pytest -q -n "${ORCH_GATE_WORKERS:-auto}" tests/unit tests/integration/test_extending.py && python -m sphinx -W --keep-going -q -b html -c docs . "$ORCH_GATE_REPORT/site"'
+command = 'ruff check . && python -m pytest -q -n "${ORCH_GATE_WORKERS:-auto}" --junitxml="$ORCH_GATE_REPORT/par.xml" tests/unit tests/integration/test_extending.py && python -m sphinx -W --keep-going -q -b html -c docs . "$ORCH_GATE_REPORT/site"'
 stages  = ["integration", "base"]
 
 # ---------------------------------------------------------------- tools
@@ -286,7 +286,7 @@ kind = "openspec-archive"
 # orch pipeline start <batch> or, with [candidates] autonomy = 3, on its own.
 # approve-proposal was on for the first run only (2026-10-19/20).
 [repos.beads-orch.pipeline]
-steps = ["close-candidates", "release", "command:install", "restart-self",
+steps = ["close-candidates", "release", "command:install", "restart-self", "follow-up",
          "propose", "plan"]
 release_branch = "main"
 validate_command = "openspec validate {change} --strict"

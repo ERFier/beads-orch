@@ -17,6 +17,7 @@ import tempfile
 import uuid
 from collections.abc import Callable, Collection
 from dataclasses import dataclass
+from importlib import resources
 from pathlib import Path
 from typing import NamedTuple
 from urllib.parse import urlsplit
@@ -639,6 +640,48 @@ def _openspec(ctx: Context) -> list[Result]:
     return [Result("ok", f"{first} resolves; version not probed")]
 
 
+def _prompts_dir(ctx: Context) -> list[Result]:
+    prompts_dir = _cfg(ctx).prompts_dir
+    if prompts_dir is None or not prompts_dir.is_dir():
+        return [Result("ok", "no prompts_dir")]
+
+    results: list[Result] = []
+    matches = 0
+    bundled = resources.files("beads_orch").joinpath("prompts")
+    for path in sorted(prompts_dir.glob("*.md")):
+        name = path.name
+        bundled_path = bundled.joinpath(name)
+        if not bundled_path.is_file():
+            continue
+        data = _read_regular(path, 1 << 20)
+        if data is None or len(data) > 1 << 20:
+            results.append(
+                Result("warn", f"prompts_dir file {name} is not a readable regular file")
+            )
+            continue
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            results.append(
+                Result("warn", f"prompts_dir file {name} is not a readable regular file")
+            )
+            continue
+        bundled_text = bundled_path.read_text(encoding="utf-8")
+        if text != bundled_text:
+            results.append(
+                Result(
+                    "warn",
+                    f"prompts_dir copy {name} differs from the bundled prompt of orch "
+                    f"{__version__}; it gets no bundled changes",
+                    f"compare it with {bundled_path}, take what applies, or delete the copy "
+                    "to use the bundled prompt",
+                )
+            )
+        else:
+            matches += 1
+    return results or [Result("ok", f"{matches} copies match the bundled prompts")]
+
+
 _SEP = os.pathsep
 _norm = os.path.normcase
 
@@ -1207,6 +1250,12 @@ _BUILTINS: tuple[Check, ...] = (
         "host",
         _check_secrets,
         doc="secret references in orch.toml resolve; secret keys hold no literal value",
+    ),
+    Check(
+        "prompts-dir",
+        "host",
+        _prompts_dir,
+        doc="prompts_dir copies match the bundled prompts.",
     ),
     Check("openspec", "host", _openspec, doc="openspec runs when a repo uses it."),
     Check(
