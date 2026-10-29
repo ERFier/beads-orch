@@ -286,7 +286,7 @@ kind = "openspec-archive"
 # orch pipeline start <batch> or, with [candidates] autonomy = 3, on its own.
 # approve-proposal was on for the first run only (2026-10-19/20).
 [repos.beads-orch.pipeline]
-steps = ["close-candidates", "release", "command:install", "restart-self",
+steps = ["close-candidates", "release", "command:install", "restart-self", "follow-up",
          "propose", "plan"]
 release_branch = "main"
 validate_command = "openspec validate {change} --strict"
