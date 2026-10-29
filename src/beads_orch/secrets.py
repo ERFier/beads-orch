@@ -110,6 +110,8 @@ def check_tables(data: Mapping[str, object]) -> None:
     for section in dict.fromkeys(k[0] for k in SECRET_KEYS):
         allowed = [k[1] for k in SECRET_KEYS if k[0] == section]
         for name, value in _table(data, section).items():
+            if section == "notify" and name == "events":
+                continue
             if name not in allowed and isinstance(value, dict):
                 raise SecretError(
                     f"[{section}] {name[:64]}: only {', '.join(allowed)} accept a secret reference"
