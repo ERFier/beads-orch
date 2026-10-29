@@ -35,6 +35,13 @@ def test_prompt_names_data_folder_and_candidates_rules():
     assert "Candidates: <id>, <id>" in text
 
 
+def test_req329_proposer_rule():
+    text = PROMPT.read_text(encoding="utf-8")
+    assert "numbered task of `tasks.md`" in text
+    assert "keeps only what comes after the release" in text
+    assert "**Do not commit yourself.**" in text
+
+
 def test_prompt_uses_only_worker_placeholders():
     worker = (PROMPT.parent / "worker.md").read_text(encoding="utf-8")
     names = lambda t: set(re.findall(r"\$([A-Z_]+)", t))  # noqa: E731
