@@ -245,14 +245,23 @@ def test_req328_epic_check_comes_before_follow_up_check(folder):
 @pytest.mark.req("REQ-328")
 def test_req328_words_outside_the_spec_tasks_reason_are_not_bad(folder):
     desc = "Workflow follow-up notes\n\nSpec tasks: 2.1\n\nThis is not the workflow follow-up."
-    acc = {"x.1": ticket(desc, "role:impl-simple"), "x.2": ticket("Spec tasks: 1.1", "human-task")}
+    acc = {
+        "x.1": {**ticket(desc, "role:impl-simple"), "title": "Workflow follow-up"},
+        "x.2": ticket("Spec tasks: 1.1", "human-task"),
+    }
     gap = specs.coverage(folder, "db", {}, {}, acc)
     assert gap.bad == [] and gap.missing == []
 
 
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "workflow follow-up\x1b[31m\u2028" + "x" * 5000,
+        "\u2028\x1b[31m workflow follow-up " + "x" * 5000,
+    ],
+)
 @pytest.mark.req("REQ-328")
-def test_req328_hostile_reason_is_quoted_and_state_untouched(folder):
-    reason = "workflow follow-up\x1b[31m " + "x" * 5000
+def test_req328_hostile_reason_is_quoted_and_state_untouched(folder, reason):
     s: dict = {}
     acc = {"x.1": ticket(f"Spec tasks: none ({reason})", "human-task")}
     gap = specs.coverage(folder, "db", {}, s, acc)
