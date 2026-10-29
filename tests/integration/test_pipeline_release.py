@@ -1166,7 +1166,13 @@ def test_req298_release_notification(env, monkeypatch):
         (
             "release-started",
             "pipeline sys: release 0.17.0 started: running the release gate",
-        )
+        ),
+        ("released", "pipeline sys: released v0.17.0, tag v0.17.0, change my-change"),
+        (
+            "pipeline-step",
+            "pipeline sys: release done, change my-change: released v0.17.0",
+        ),
+        ("pipeline-finished", "pipeline sys: run r1 finished, change my-change"),
     ]
 
 

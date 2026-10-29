@@ -222,3 +222,100 @@ def test_req342_no_untyped_callers():
                 ):
                     offenders.append(path.name)
     assert offenders == []
+
+
+def _ctx(entry=None):
+    s = {"candidates": {"batches": [{"name": "login", "candidates": ["app-3"]}]}}
+    return SimpleNamespace(s=s, db="app", entry=entry or {})
+
+
+@pytest.mark.req("REQ-352")
+def test_req352_batch_chosen(sent, monkeypatch):
+    monkeypatch.setattr(pipeline, "log", lambda *a: None)
+    monkeypatch.setattr(pipeline, "next_batch", lambda s, db, live: ("login", []))
+    monkeypatch.setattr(pipeline, "issue", lambda db, tid: {"id": tid, "title": "Add login"})
+    monkeypatch.setattr(
+        pipeline.candidates,
+        "entry",
+        lambda s: {"batches": [{"name": "login", "candidates": ["app-3"]}]},
+    )
+    ctx = SimpleNamespace(s={}, db="app", entry={"batch": None, "change_ticket": None})
+    assert pipeline._chosen_batch(ctx) == ("login", None)
+    (n,) = sent
+    assert (n.event, n.db, n.subject) == ("batch-chosen", "app", "app")
+    assert "login" in n.text and "app-3 Add login" in n.text
+
+
+@pytest.mark.req("REQ-352")
+def test_req352_ranking_sent_once(sent, monkeypatch):
+    ranking = SimpleNamespace(batches=[{"name": "login"}, {"name": "docs"}], housekeeping=[])
+    monkeypatch.setattr(kinds, "_select_tool", lambda *a: "claude")
+    monkeypatch.setattr(kinds, "log", lambda *a: None)
+    monkeypatch.setattr(kinds, "set_status", lambda *a: None)
+    monkeypatch.setattr(kinds, "bd_close", lambda *a: None)
+    monkeypatch.setattr(kinds, "save_state", lambda s: None)
+    monkeypatch.setattr(kinds, "snapshot_lease", lambda dbs: _lease())
+    monkeypatch.setattr(kinds, "all_dbs", lambda: ["app"])
+    monkeypatch.setattr(kinds, "render", lambda *a, **k: "prompt")
+    monkeypatch.setattr(kinds, "result_path", lambda snap: "r")
+    monkeypatch.setattr(kinds, "note_run", lambda *a: None)
+    monkeypatch.setattr(kinds, "handle_unavailable", lambda *a, **k: False)
+    monkeypatch.setattr(
+        kinds, "run_agent", lambda *a, **k: (True, {"status": "done"}, {"kind": "ok"})
+    )
+    monkeypatch.setattr(kinds, "tstate", lambda s, db, tid: {"attempts": 0, "history": []})
+    monkeypatch.setattr(kinds.candidates, "open_ticket", lambda s: None)
+    monkeypatch.setattr(kinds.candidates, "build_input", lambda s, now: SimpleNamespace(spent=[]))
+    monkeypatch.setattr(kinds.candidates, "drop_pins", lambda s, spent: [])
+    monkeypatch.setattr(kinds.candidates, "input_text", lambda inp: "")
+    monkeypatch.setattr(kinds.candidates, "validate", lambda res, inp: (ranking, []))
+    monkeypatch.setattr(kinds.candidates, "store", lambda *a: [])
+    monkeypatch.setattr(C, "candidates", {"autonomy": 1}, raising=False)
+    kinds.process_rank("app", {"id": "app-9"}, "rank", {}, {"candidates": {}})
+    (n,) = sent
+    assert (n.event, n.db, n.subject) == ("ranking", "app", "app:app-9")
+    assert "app-9" in n.text and "2 batches" in n.text and "login" in n.text
+
+
+@contextmanager
+def _lease():
+    yield None
+
+
+@pytest.mark.req("REQ-352")
+def test_req352_restarted_sent_once(sent, monkeypatch):
+    monkeypatch.setattr(pipeline, "log", lambda *a: None)
+    ctx = SimpleNamespace(
+        stopping=lambda: False,
+        entry={"since": "2026-10-19T12:00:00+00:00"},
+        db="app",
+        started_at=datetime(2026, 10, 19, 13, 0, tzinfo=UTC),
+    )
+    assert pipeline._restart_self(ctx).message == "already running the new process"
+    (n,) = sent
+    assert n.event == "restarted" and pipeline.__version__ in n.text
+
+
+@pytest.mark.req("REQ-352")
+def test_req352_provider_resumed_sent_once(sent, monkeypatch):
+    until = datetime(2026, 1, 1, tzinfo=UTC)
+    monkeypatch.setattr(loop, "log", lambda *a: None)
+    monkeypatch.setattr(loop, "emit", lambda *a, **k: None)
+    monkeypatch.setattr(
+        loop,
+        "pause_entries",
+        lambda s, now: {"claude": {"expired": False, "until": until, "cls": "quota"}},
+    )
+    loop._expire_pauses({"paused": {"claude": {}}}, datetime(2026, 2, 1, tzinfo=UTC))
+    (n,) = sent
+    assert (n.event, n.db, n.subject) == ("provider-resumed", None, "claude")
+    assert "claude" in n.text
+
+
+@pytest.mark.req("REQ-352")
+def test_req352_gate_flaky_sent_once(sent, monkeypatch):
+    monkeypatch.setattr(gitops, "flaky_note", lambda *a, **k: None)
+    gitops._record_flaky("app", {"id": "app-7", "title": "Fix login"}, "pytest", "t", ["a", "b"])
+    (n,) = sent
+    assert (n.event, n.db, n.subject) == ("gate-flaky", "app", "app:app-7")
+    assert "app-7 Fix login (app)" in n.text and "2 test" in n.text

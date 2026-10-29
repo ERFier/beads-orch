@@ -66,7 +66,7 @@ from .gitops import (
 from .hooks import KINDS, emit, load_plugins
 from .kinds import NO_CHANGE_REASON, choose_tool, notify_deferred
 from .notify import event as notify_event
-from .notify import ticket_text
+from .notify import safe, ticket_text
 from .state import (
     add_run,
     approval_of,
@@ -307,6 +307,7 @@ def _expire_pauses(s, now) -> None:
         for k in [k for k in _WAITING if p in k]:
             del _WAITING[k]
         emit("provider_resumed", provider=p, cls=e["cls"])
+        notify_event("provider-resumed", f"{safe(p, 100)} available again", subject=safe(p, 100))
 
 
 def _log_dispatch_hold(dp: dict | None) -> None:

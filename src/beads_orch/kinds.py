@@ -80,6 +80,7 @@ from .gitops import (
 )
 from .hooks import emit, kind
 from .notify import event as notify_event
+from .notify import safe, ticket_text
 from .state import (
     QUESTION_ROUTE_AT,
     STOP_CAUSES,
@@ -1130,6 +1131,13 @@ def process_rank(db, i, role, rc, s):
     s["candidates"]["open"] = None
     save_state(s)
     log(f"{tid}: rank done, {batches} batches, {proposals} proposals")
+    first = safe(ranking.batches[0]["name"], 100) if ranking.batches else "none"
+    notify_event(
+        "ranking",
+        f"{ticket_text(db, tid)} ranked: {batches} batches, first {first}",
+        db=db,
+        subject=f"{db}:{tid}",
+    )
 
 
 # ------------------------------------------------------------------ plan / replan

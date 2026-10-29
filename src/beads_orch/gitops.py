@@ -1304,6 +1304,12 @@ def _record_flaky(db, i, cmd, tail1, ids, st=None):
         n = st.get("flaky_gates", 0)
         st["flaky_gates"] = (n if isinstance(n, int) and not isinstance(n, bool) else 0) + 1
     emit("gate_flaky", db=db, ticket=i, command=cmd, output=tail1, tests=list(ids))
+    notify_event(
+        "gate-flaky",
+        f"{ticket_text(db, str(tid), i.get('title'))}: gate flaky, {len(ids)} test(s)",
+        db=db,
+        subject=key(db, str(tid)),
+    )
     try:
         flaky_note(db, i["id"], cmd, tail1, tests=ids)
     except Exception as e:  # noqa: BLE001
@@ -1961,6 +1967,13 @@ def _merge_change(
     rec["done"] = True
     log(f"{tid}: change {name} merged into {db}/{base}")
     emit("merged", db=db, ticket=epic_issue, branch=name)
+    notify_event(
+        "change-merged",
+        f"change {safe(name, 100)} merged into {safe(base, 100)}: "
+        f"{ticket_text(db, tid, epic_issue.get('title'))}",
+        db=db,
+        subject=key(db, tid),
+    )
     return True, "", ""
 
 
