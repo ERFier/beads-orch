@@ -1,1 +1,0 @@
-A documentation site built with Sphinx from the existing Markdown for GitHub Pages and ReadTheDocs, with a label reference checked against the code and generated CLI, configuration and prompt references; install the tools with the `docs` extra.
