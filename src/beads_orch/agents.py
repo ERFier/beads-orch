@@ -196,7 +196,6 @@ def role_catalog(db: str) -> str:
 
 
 _REPO_KEY_NAMES = {
-    "REPO": "name",
     "BASE": "base_branch",
     "LEVEL": "level",
     "ADR_DIR": "adr_dir",
@@ -205,7 +204,6 @@ _REPO_KEY_NAMES = {
     "DECISIONS": "decisions_file",
 }
 _SYSTEM_KEY_NAMES = {
-    "SYSTEM_REPO": "path",
     "SYS_ADR": "adr_dir",
     "SYS_SECURITY": "security_dir",
     "SYS_CONTRACTS": "contracts_file",
@@ -224,6 +222,12 @@ def _placeholder_source(name: str, db: str, run_time: frozenset[str], kw: dict) 
         return "ticket"
     if name in ("ORCH", "RESULT_FILE"):
         return "orch"
+    if name == "REPO":
+        return f"orch.toml [repos.{db}] (table name)"
+    if name == "SYSTEM_REPO":
+        return "orch.toml [workspace] system_repo"
+    if name == "BASE" and "BASE" in kw:
+        return "ticket (integration branch)"
     if name in _REPO_KEY_NAMES:
         return f"orch.toml [repos.{db}] {_REPO_KEY_NAMES[name]}"
     if name in _SYSTEM_KEY_NAMES:
