@@ -143,7 +143,8 @@ def layout(level: dict) -> Layout:
                 walk(target)
         path.discard(node_id)
 
-    for node_id in nodes[:1] + nodes:
+    starts = [node["id"] for node in level["nodes"] if node["type"] == "start"]
+    for node_id in starts[:1] + nodes:
         if node_id not in seen:
             walk(node_id)
 
@@ -225,6 +226,8 @@ _BPMN_NS = {
 for _prefix, _uri in _BPMN_NS.items():
     ET.register_namespace(_prefix, _uri)
 
+_TARGET_NAMESPACE = "https://github.com/tommylehmann/beads-orch/flow"
+
 _BPMN_TYPES = {
     "start": "startEvent",
     "end": "endEvent",
@@ -251,7 +254,10 @@ def _bpmn(doc: dict) -> str:
         used.add(name)
         return name
 
-    root = ET.Element(_q("bpmn", "definitions"), {"id": make_id("definitions")})
+    root = ET.Element(
+        _q("bpmn", "definitions"),
+        {"id": make_id("definitions"), "targetNamespace": _TARGET_NAMESPACE},
+    )
     collaboration = ET.SubElement(root, _q("bpmn", "collaboration"), {"id": make_id("collab")})
     processes = []
     plane_items: list[ET.Element] = []

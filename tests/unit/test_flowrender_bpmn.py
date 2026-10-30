@@ -57,6 +57,7 @@ def test_req406_well_formed(doc):
     root = parse(render(doc, "bpmn"))
     level = doc["levels"][0]
     processes = list(root.iter(BPMN + "process"))
+    assert root.get("targetNamespace") == "https://github.com/tommylehmann/beads-orch/flow"
     assert len(processes) == 1
     assert processes[0].get("isExecutable") == "false"
     assert len(list(root.iter(BPMN + "participant"))) == 1
@@ -73,8 +74,11 @@ def test_req406_deterministic(doc):
     assert render(doc, "bpmn") == render(doc, "bpmn")
 
 
-def test_req406_loop_edges(doc):
+@pytest.mark.parametrize("first", [None, "attempt-gate"])
+def test_req406_loop_edges(doc, first):
     level = doc["levels"][0]
+    if first:
+        level["nodes"].sort(key=lambda node: node["id"] != first)
     positions, waypoints = layout(level)
     assert positions["implement"][0] > positions["dispatch"][0]
     lowest = max(y + h for _, y, _, h in positions.values())
