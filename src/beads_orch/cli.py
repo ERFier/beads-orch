@@ -2831,7 +2831,7 @@ def build_parser():
     x.add_argument("--json", action="store_true", help="print one JSON document")
     x.set_defaults(f=cmd_queue)
     x = sub.add_parser("logs", help="list a ticket's journaled runs or print one run's log")
-    _arg(x, "none", "ticket", help="ticket id")
+    _arg(x, "run-tickets", "ticket", help="ticket id")
     _arg(x, "repos", "--repo", help="repo of the ticket")
     g = x.add_mutually_exclusive_group()
     g.add_argument("--last", action="store_true", help="the ticket's last agent run")
@@ -2896,7 +2896,7 @@ def build_parser():
     ):
         x = sub.add_parser(name, help=text)
         g = x.add_mutually_exclusive_group(required=True)
-        _arg(g, "none", "ticket", nargs="?", help="root ticket id")
+        _arg(g, f"{name}-tickets", "ticket", nargs="?", help="root ticket id")
         _arg(g, "changes", "--change", metavar="NAME", help="OpenSpec change name")
         _arg(x, "repos", "--repo", help="repo of the ticket or change")
         x.set_defaults(f=fn)
@@ -2913,7 +2913,7 @@ def build_parser():
     y = cs.add_parser("pin", help="put the batches of these candidates first")
     _arg(
         y,
-        "none",
+        "candidates",
         "names",
         nargs="*",
         metavar="CANDIDATE",
@@ -2946,7 +2946,9 @@ def build_parser():
                 help="import this key",
             )
         elif name == "accept":
-            _arg(y, "none", "ids", nargs="+", metavar="ID", help="existing decision record ids")
+            _arg(
+                y, "decisions", "ids", nargs="+", metavar="ID", help="existing decision record ids"
+            )
         elif name == "retire":
             _arg(y, "none", "ids", nargs="+", metavar="ID", help="registered decision record ids")
             _arg(y, "none", "--by", metavar="ID", help="the decision record that replaces them")
@@ -2985,7 +2987,7 @@ def build_parser():
     y = ps.add_parser("check", help="show where each secret resolves from, never its value")
     _arg(
         y,
-        "none",
+        "candidates",
         "names",
         nargs="*",
         metavar="NAME",
@@ -3021,7 +3023,13 @@ def build_parser():
     y = ps.add_parser("show", help="print the prompt a role or ticket gets, part by part")
     _arg(y, "none", "role", nargs="?", metavar="ROLE", help="a role of orch.toml [roles]")
     _arg(y, "repos", "--repo", metavar="DB", help="the repo (default: the only one of the level)")
-    _arg(y, "none", "--ticket", metavar="ID", help="show the next-run prompt of this ticket")
+    _arg(
+        y,
+        "prompt-tickets",
+        "--ticket",
+        metavar="ID",
+        help="show the next-run prompt of this ticket",
+    )
     y.add_argument("--json", action="store_true", help="print the parts as one JSON object")
     x.set_defaults(f=cmd_prompts)
 
@@ -3236,10 +3244,10 @@ def cmd_doctor(a):
 
 
 COMPLETE_MAX_TITLE = 80
-APPROVE_CACHE = "completion-approve.json"
-APPROVE_CACHE_TTL = 10
-APPROVE_CACHE_MAX_BYTES = 1 << 20
-APPROVE_CACHE_MAX_IDS = 1000
+COMPLETE_MAX_TICKETS = 20
+COMPLETE_CACHE_TTL = 10
+COMPLETE_CACHE_MAX_BYTES = 1 << 20
+COMPLETE_CACHE_MAX_IDS = 1000
 _COMPLETION_VALUE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,199}$")
 
 
@@ -3260,9 +3268,9 @@ def _complete_title(text) -> str:
     return text
 
 
-def _approve_cache_read() -> list[str] | None:
-    """The cached ready-to-merge ids when the cache is valid and fresh, else None."""
-    path = C.data / APPROVE_CACHE
+def _cache_read(kind: str, repo: str | None = None) -> list[str] | None:
+    """The cached ids of `kind` when the cache is valid and fresh, else None."""
+    path = C.data / f"completion-{kind}.json"
     try:
         flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
         fd = os.open(path, flags)
@@ -3270,47 +3278,78 @@ def _approve_cache_read() -> list[str] | None:
         return None
     try:
         st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or st.st_size > APPROVE_CACHE_MAX_BYTES:
+        if not stat.S_ISREG(st.st_mode) or st.st_size > COMPLETE_CACHE_MAX_BYTES:
             return None
         with os.fdopen(fd, "rb", closefd=False) as f:
-            d = json.loads(f.read(APPROVE_CACHE_MAX_BYTES + 1))
+            d = json.loads(f.read(COMPLETE_CACHE_MAX_BYTES + 1))
     except (OSError, ValueError):
         return None
     finally:
         os.close(fd)
     if not isinstance(d, dict) or d.get("v") != 1 or d.get("config") != str(C.path):
         return None
+    if d.get("repo") != repo:
+        return None
     t, ids = d.get("time"), d.get("ids")
     if isinstance(t, bool) or not isinstance(t, (int, float)):
         return None
-    if not 0 <= time.time() - t < APPROVE_CACHE_TTL:
+    if not 0 <= time.time() - t < COMPLETE_CACHE_TTL:
         return None
     if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
         return None
     return _complete_word(ids)
 
 
-def _approve_cache_write(ids: list[str]) -> None:
+def _cache_write(kind: str, ids: list[str], repo: str | None = None) -> None:
     """Write the cache atomically; only into an existing data directory; errors are ignored."""
     if not C.data.is_dir():
         return
-    tmp = C.data / f"{APPROVE_CACHE}.{os.getpid()}.tmp"
+    name = f"completion-{kind}.json"
+    tmp = C.data / f"{name}.{os.getpid()}.tmp"
     body = {
         "v": 1,
         "config": str(C.path),
+        "repo": repo,
         "time": time.time(),
-        "ids": ids[:APPROVE_CACHE_MAX_IDS],
+        "ids": ids[:COMPLETE_CACHE_MAX_IDS],
     }
     try:
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(json.dumps(body))
-        os.replace(tmp, C.data / APPROVE_CACHE)
+        os.replace(tmp, C.data / name)
     except OSError:
         pass
 
 
-def _completer(needs_config: bool = True):
+def _complete_dbs(parsed_args) -> list[str]:
+    """The repos a ticket completion reads: the typed `--repo` when configured, else all."""
+    repo = getattr(parsed_args, "repo", None)
+    if repo is None:
+        return all_dbs()
+    return [repo] if repo in C.repos else []
+
+
+def _bd_ids(kind: str, parsed_args, rows_of) -> list[str]:
+    """Ids of `kind` from one cached `bd list` per repo: `rows_of(db)` gives (priority, id)."""
+    repo = getattr(parsed_args, "repo", None)
+    cached = _cache_read(kind, repo)
+    if cached is not None:
+        return cached
+    rows: list[tuple[int, str]] = []
+    for db in _complete_dbs(parsed_args):
+        rows += rows_of(db)
+    out = _complete_word(i for _, i in sorted(rows))[:COMPLETE_CACHE_MAX_IDS]
+    _cache_write(kind, out, repo)
+    return out
+
+
+def _priority(x) -> int:
+    p = x.get("priority")
+    return p if isinstance(p, int) and not isinstance(p, bool) else 4
+
+
+def _completer(needs_config: bool = True, with_args: bool = False):
     """A completer of `kind`: loads the config without plugins, honours a typed `--config`,
     returns validated words and `{}` on any error; it writes nothing to stderr (REQ-125 c)."""
 
@@ -3323,7 +3362,7 @@ def _completer(needs_config: bool = True):
                 ):
                     if needs_config:
                         C.load(find_config(getattr(parsed_args, "config", None)))
-                    return _complete_word(values())
+                    return _complete_word(values(parsed_args) if with_args else values())
             except (Exception, SystemExit):  # noqa: BLE001 - never fail a completion
                 return {}
 
@@ -3340,14 +3379,83 @@ def _complete_questions() -> list[str]:
 
 @_completer()
 def _complete_approve() -> list[str]:
-    cached = _approve_cache_read()
-    if cached is not None:
-        return cached
-    out = _complete_word(
-        x["id"] for db in all_dbs() for x in open_issues(db) if has_label(db, x, "ready-to-merge")
-    )[:APPROVE_CACHE_MAX_IDS]
-    _approve_cache_write(out)
-    return out
+    cached = _cache_read("approve")
+    if cached is None:
+        cached = _complete_word(
+            x["id"]
+            for db in all_dbs()
+            for x in open_issues(db)
+            if has_label(db, x, "ready-to-merge")
+        )[:COMPLETE_CACHE_MAX_IDS]
+        _cache_write("approve", cached)
+    return cached[:COMPLETE_MAX_TICKETS]
+
+
+@_completer(with_args=True)
+def _complete_prompt_tickets(parsed_args) -> list[str]:
+    return _bd_ids(
+        "prompt-tickets",
+        parsed_args,
+        lambda db: [(_priority(x), x["id"]) for x in open_issues(db) if role_of(x)],
+    )[:COMPLETE_MAX_TICKETS]
+
+
+@_completer(with_args=True)
+def _complete_run_tickets(parsed_args) -> list[str]:
+    repos = set(_complete_dbs(parsed_args))
+    last: dict[str, str] = {}
+    for e in journal.read():
+        t = e.get("ticket")
+        when = e.get("end") or e.get("start")
+        if e.get("type") == "agent" and isinstance(t, str) and isinstance(when, str):
+            if e.get("repo") in repos and when >= last.get(t, ""):
+                last[t] = when
+    return sorted(last, key=lambda t: last[t], reverse=True)[:COMPLETE_MAX_TICKETS]
+
+
+def _expedited_tickets(parsed_args) -> list[dict]:
+    repos = set(_complete_dbs(parsed_args))
+    return [
+        m
+        for m in _marks(load_state())
+        if isinstance(m, dict) and m.get("kind") == "ticket" and m.get("db") in repos
+    ]
+
+
+@_completer(with_args=True)
+def _complete_expedite_tickets(parsed_args) -> list[str]:
+    marked = {m.get("id") for m in _expedited_tickets(parsed_args)}
+    ids = _bd_ids(
+        "expedite-tickets",
+        parsed_args,
+        lambda db: [(_priority(x), x["id"]) for x in open_issues(db) if "." not in x["id"]],
+    )
+    return [i for i in ids if i not in marked][:COMPLETE_MAX_TICKETS]
+
+
+@_completer(with_args=True)
+def _complete_unexpedite_tickets(parsed_args) -> list[str]:
+    marks = _expedited_tickets(parsed_args)
+    return list(dict.fromkeys(m.get("id") for m in reversed(marks)))[:COMPLETE_MAX_TICKETS]
+
+
+@_completer(with_args=True)
+def _complete_candidates(parsed_args) -> list[str]:
+    return _bd_ids(
+        "candidates",
+        parsed_args,
+        lambda db: [(_priority(x), x["id"]) for x in open_issues(db) if candidates.is_candidate(x)],
+    )[:COMPLETE_MAX_TICKETS]
+
+
+@_completer(with_args=True)
+def _complete_decisions(parsed_args) -> list[str]:
+    s = load_state()
+
+    def rows_of(db: str) -> list[tuple[int, str]]:
+        return [(0, r) for r in decisions.records(db) if r not in decisions.registry(s, db)]
+
+    return _bd_ids("decisions", parsed_args, rows_of)[:COMPLETE_MAX_TICKETS]
 
 
 @_completer()
@@ -3400,6 +3508,12 @@ def _complete_repos() -> list[str]:
 _COMPLETERS = {
     "questions": _complete_questions,
     "approve": _complete_approve,
+    "prompt-tickets": _complete_prompt_tickets,
+    "run-tickets": _complete_run_tickets,
+    "expedite-tickets": _complete_expedite_tickets,
+    "unexpedite-tickets": _complete_unexpedite_tickets,
+    "candidates": _complete_candidates,
+    "decisions": _complete_decisions,
     "providers": _complete_providers,
     "paused": _complete_paused,
     "prompts": _complete_prompts,

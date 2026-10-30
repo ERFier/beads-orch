@@ -463,7 +463,7 @@ def test_req125_d_cache_is_cut_to_1000_ids(cws, monkeypatch):
     monkeypatch.setattr(cli, "all_dbs", lambda: ["db"])
     monkeypatch.chdir(cws.sys)
     out = cli._complete_approve(parsed_args=None)
-    assert len(out) == 1000 and out[-1] == "t999"
+    assert out == [f"t{i}" for i in range(20)]
     assert len(json.loads(cache_file(cws).read_text())["ids"]) == 1000
 
 
@@ -490,6 +490,140 @@ def test_req125_d_data_dir_gains_no_other_file_than_the_cache(cws):
     ):
         tab(cws, line)
     assert {p.name for p in cws.data.iterdir()} - before == {"completion-approve.json"}
+
+
+# ------------------------------------------------------------------ tickets per command (REQ-374)
+
+TOOLKIT, PIPELINE = "csaf-toolkit", "csaf-pipeline"
+
+
+def make(ws, repo, title, *labels, kind="task"):
+    args = ["create", title, "-t", kind]
+    if labels:
+        args += ["-l", ",".join(labels)]
+    return ws.bd(repo, *args)["id"]
+
+
+def put_runs(ws, *runs):
+    """runs: (ticket, repo, end) agent lines in the run journal."""
+    lines = [
+        {"v": 1, "type": "agent", "ticket": t, "repo": r, "start": e, "end": e} for t, r, e in runs
+    ]
+    (ws.data / "runs.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines))
+
+
+def test_req374_logs_offers_run_tickets_newest_first(cws):
+    now = datetime.now(UTC)
+    day = timedelta(days=1)
+    put_runs(
+        cws,
+        ("app-1", TOOLKIT, (now - day).isoformat(timespec="seconds")),
+        ("app-2", TOOLKIT, now.isoformat(timespec="seconds")),
+    )
+    make(cws, TOOLKIT, "never ran")
+    assert tab(cws, "orch logs ") == ["app-2", "app-1"]
+    assert "list" not in bd_verbs(cws)
+
+
+def test_req374_bound(cws):
+    for n in range(30):
+        make(cws, TOOLKIT, f"T{n}", "role:worker")
+    assert len(tab(cws, "orch prompts show --ticket ")) == 20
+
+
+def test_req374_ticket_without_a_role(cws):
+    with_role = make(cws, TOOLKIT, "has", "role:worker")
+    make(cws, TOOLKIT, "bare")
+    assert tab(cws, "orch prompts show --ticket ") == [with_role]
+
+
+def test_req374_repo_narrows_the_tickets(cws):
+    make(cws, TOOLKIT, "toolkit root")
+    lib = make(cws, PIPELINE, "pipeline root")
+    assert tab(cws, f"orch expedite --repo {PIPELINE} ") == [lib]
+
+
+def test_req374_one_bd_list_per_repo(cws):
+    make(cws, TOOLKIT, "root", "role:worker")
+    cws.log.unlink(missing_ok=True)
+    first = tab(cws, "orch expedite ")
+    assert tab(cws, "orch expedite ") == first
+    calls = [json.loads(x) for x in cws.log.read_text().splitlines()]
+    assert {c["argv"][0] for c in calls} == {"list"}
+    dirs = [c["beads_dir"] for c in calls]
+    assert len(dirs) == len(set(dirs)) == len(cli_repos(cws))
+
+
+def cli_repos(ws):
+    return ["sys", TOOLKIT, PIPELINE]
+
+
+def test_req374_unexpedite_offers_expedited(cws):
+    marks = [
+        {"db": TOOLKIT, "kind": "ticket", "id": "x-1", "since": "2026-01-01T00:00:00+00:00"},
+        {"db": TOOLKIT, "kind": "change", "id": "chg", "since": "2026-01-02T00:00:00+00:00"},
+        {"db": PIPELINE, "kind": "ticket", "id": "x-2", "since": "2026-01-03T00:00:00+00:00"},
+    ]
+    (cws.data / "state.json").write_text(json.dumps({"expedited": marks}))
+    assert tab(cws, "orch unexpedite ") == ["x-2", "x-1"]
+    assert tab(cws, f"orch unexpedite --repo {TOOLKIT} ") == ["x-1"]
+
+
+def test_req374_candidates_and_decision_records(cws):
+    cand = make(cws, TOOLKIT, "cand", "openspec-candidate")
+    make(cws, TOOLKIT, "work", "role:worker")
+    dec = make(cws, TOOLKIT, "dec", "decision", kind="decision")
+    reg = make(cws, TOOLKIT, "registered", "decision", kind="decision")
+    entry = {"sha": "a" * 64, "date": "2026-01-01", "areas": [], "scope": "base", "source": "t"}
+    (cws.data / "state.json").write_text(json.dumps({"decisions": {TOOLKIT: {reg: entry}}}))
+    assert tab(cws, "orch candidates pin ") == [cand]
+    assert tab(cws, f"orch decisions accept --repo {TOOLKIT} ") == [dec]
+
+
+def seeded(ws):
+    a = make(ws, TOOLKIT, "A", "role:worker")
+    c = make(ws, TOOLKIT, "C", "openspec-candidate")
+    d = make(ws, TOOLKIT, "D", "decision", kind="decision")
+    return {
+        "prompt-tickets": ("orch prompts show --ticket ", [a]),
+        "expedite-tickets": ("orch expedite ", sorted([a, c, d])),
+        "candidates": ("orch candidates pin ", [c]),
+        "decisions": (f"orch decisions accept --repo {TOOLKIT} ", [d]),
+    }
+
+
+KINDS = ["prompt-tickets", "expedite-tickets", "candidates", "decisions"]
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_req125_d_new_cache_files_are_hardened(cws, kind):
+    line, ids = seeded(cws)[kind]
+    path = cws.data / f"completion-{kind}.json"
+    assert tab(cws, line) == ids
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    repo = TOOLKIT if "--repo" in line else None
+    good = {"v": 1, "config": str((cws.sys / "orch.toml").resolve()), "repo": repo}
+    forged = good | {"time": time.time(), "ids": ["old"]}
+    path.write_text(json.dumps(forged))
+    assert tab(cws, line) == ["old"]  # a fresh cache is used
+    path.write_text(json.dumps(forged | {"config": "/else"}))
+    assert tab(cws, line) == ids  # per config
+    path.write_text(json.dumps(forged | {"pad": "p" * (5 << 20)}))
+    assert tab(cws, line) == ids  # oversized
+    path.unlink()
+    victim = cws.root / "victim"
+    victim.write_text("keep")
+    path.symlink_to(victim)
+    assert tab(cws, line) == ids  # symlink replaced, not written through
+    assert victim.read_text() == "keep" and not path.is_symlink()
+    path.unlink()
+    if hasattr(os, "mkfifo"):
+        os.mkfifo(path)
+        assert tab(cws, line) == ids  # FIFO ignored without blocking
+        path.unlink()
+    cws.data.rmdir() if not list(cws.data.iterdir()) else shutil.rmtree(cws.data)
+    assert tab(cws, line) == ids
+    assert not cws.data.exists()  # missing data directory stays absent
 
 
 @pytest.mark.parametrize("content", ["[", "{}", "null", "\x00\x01", '{"ids": '])
