@@ -44,5 +44,12 @@ RUN install -d -o vscode -g vscode \
 # Mount point of beads-orch-config; it holds secrets.env, so only vscode may read it.
 RUN install -d -m 700 -o vscode -g vscode /home/vscode/.config/orch
 
+# zsh (with oh-my-zsh from the base image) is vscode's login shell, so tmux and
+# new terminals start it; orch's gates keep their own `bash -lc` (gate_shell).
+# orch's completion is sourced after oh-my-zsh's compinit, at the end of ~/.zshrc.
+COPY orch-completion.zsh /etc/zsh/orch-completion.zsh
+RUN chsh -s /usr/bin/zsh vscode \
+    && echo 'source /etc/zsh/orch-completion.zsh' >> /home/vscode/.zshrc
+
 # Lives in the image because the workspace volume is still empty when it runs.
 COPY --chmod=755 post-create.sh /usr/local/bin/beads-orch-post-create
