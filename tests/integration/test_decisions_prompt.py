@@ -90,18 +90,23 @@ def test_req363_part(ws, monkeypatch, case):
         assert agents.ticket_context(DB, TICKET, {}).count("not readable") >= 1
     elif case == "Record created by an agent":
         assert "Imports run" not in decisions_text(DB, TICKET)
+        assert "Imports run" not in decisions_text(DB, {**TICKET, "labels": []})
     elif case == "Record edited after registration":
         _register(DB, rid, sha, adr="ADR-0001", areas=["import"])
+        reg = json.dumps(decisions.registry(load_state(), DB), sort_keys=True)
         _edit(ws, DB, rid, description="Edited text\n\nSource: x")
         assert "Edited" not in decisions_text(DB, TICKET)
         assert "Imports run" not in decisions_text(DB, TICKET)
         assert len([x for x in logs if "changed since it was recorded" in x]) == 1
+        assert json.dumps(decisions.registry(load_state(), DB), sort_keys=True) == reg
     elif case == "Label added by hand":
         _register(DB, rid, sha, adr="ADR-0001", areas=["import"])
         other = {**TICKET, "labels": ["area:ui"]}
+        reg = json.dumps(decisions.registry(load_state(), DB), sort_keys=True)
         _edit(ws, DB, rid, labels=["decision", "area:import", "area:ui"])
         assert "Imports run" not in decisions_text(DB, other)
         assert "Imports run" in decisions_text(DB, TICKET)
+        assert json.dumps(decisions.registry(load_state(), DB), sort_keys=True) == reg
     else:
         path = repo_path(DB) / C.repos[DB]["decisions_file"]
         path.parent.mkdir(parents=True, exist_ok=True)
