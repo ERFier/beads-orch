@@ -80,7 +80,28 @@ The guards map to code: `base-check` is `gitops.ensure_base`, `merge-gate` is `g
 
 ## Instance layer
 
-`instances` holds `{"id", "kind", "repo", "title", "status", "step"}`. `kind` is one of `ticket`, `change`, `review`, `question` or `work-package`. `step` links the instance to a node as `<level>:<node>`, for example `ticket:attempt-gate`. `relations` holds `{"from", "to", "rel"}` between instance ids. orch emits both lists empty; orch-graph ([`beads-orch-fep`](https://github.com/tommylehmann/beads-orch)) fills them, and its titles pass through `flow.one_line` and the same escaping as every label.
+`instances` and `relations` are lists of records. Every key below is required and is a non-null string.
+
+### Instance
+
+| Key | Type | Meaning |
+|---|---|---|
+| `id` | string | unique among the instances |
+| `kind` | string | one of `ticket`, `change`, `review`, `question` or `work-package` |
+| `repo` | string | the repo the instance belongs to |
+| `title` | string | display text |
+| `status` | string | the instance's status; no fixed enumeration in v1 |
+| `step` | string | links the instance to a node as `<level>:<node>`, for example `ticket:attempt-gate` |
+
+### Relation
+
+| Key | Type | Meaning |
+|---|---|---|
+| `from` | string | the id of an instance |
+| `to` | string | the id of an instance |
+| `rel` | string | the kind of relation; no fixed enumeration in v1 |
+
+orch emits both lists empty; orch-graph ([`beads-orch-fep`](https://github.com/tommylehmann/beads-orch)) fills them, and its titles pass through `flow.one_line` and the same escaping as every label.
 
 ## Validation rules
 
