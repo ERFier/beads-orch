@@ -194,3 +194,61 @@ def test_req385_bounds(case, tmp_path, monkeypatch):
         key = "extra_fingerprint"
     assert read_result(raw, report_dir) == expected
     assert logs and set(logs) == {f"gate: backend result: dropped {key}"}
+
+
+def _request(tmp_path, **kw):
+    base = dict(
+        repo="r", worktree=str(tmp_path), tree="", commit="", stage="attempt", selector="pytest",
+        check="", setup="", changed=None, report_dir="", env={}, timeout_s=60.0, resources={},
+        run_dir=str(tmp_path), options={},
+    )  # fmt: skip
+    return gatebackends.Request(**(base | kw))
+
+
+def test_req386_shell_registered():
+    from beads_orch import gitops  # noqa: F401
+
+    assert hooks.GATE_BACKENDS["shell"] is gatebackends.ShellBackend
+
+
+def test_req386_shell_argv(tmp_path, monkeypatch):
+    from beads_orch import gitops
+
+    monkeypatch.setattr(
+        gitops.C,
+        "gate_shell",
+        ["bash", "-lc"],
+        raising=False,
+    )
+    backend = gatebackends.ShellBackend({})
+    assert backend.argv(_request(tmp_path)) == ["bash", "-lc", "pytest"]
+    env: dict[str, str] = {}
+    req = _request(tmp_path, setup="make dev", check="ruff check .", env=env)
+    argv = backend.argv(req)
+    assert argv == ["bash", "-lc", gitops.gate_script("make dev", "pytest", "ruff check .")]
+    assert "ORCH_GATE_STATUS" in env and env["ORCH_GATE_STATUS"].startswith(str(tmp_path))
+
+
+@pytest.mark.parametrize(
+    ("rc", "word", "output", "status", "step", "step_status"),
+    [
+        (0, "", "ok", "pass", "command", "pass"),
+        (1, "setup", "boom", "env", "setup", "env"),
+        (1, "check", "lint", "fail", "check", "fail"),
+        (1, "", "FAILED tests/test_a.py::test_x - assert", "fail", "command", "fail"),
+        (127, "", "nope", "env", "command", "env"),
+    ],
+)
+def test_req386_shell_parse(tmp_path, monkeypatch, rc, word, output, status, step, step_status):
+    from beads_orch import gitops
+
+    monkeypatch.setattr(gitops.C, "gate_shell", ["bash", "-lc"], raising=False)
+    flag = tmp_path / "status"
+    flag.write_text(word)
+    req = _request(tmp_path, setup="s", check="c", env={"ORCH_GATE_STATUS": str(flag)})
+    raw = gatebackends.ShellBackend({}).parse(req, rc, output)
+    result = read_result(raw, "")
+    assert result.status == status
+    assert [(s.name, s.status) for s in result.steps] == [(step, step_status)]
+    if "FAILED" in output:
+        assert result.failed_tests == ("tests/test_a.py::test_x",)
