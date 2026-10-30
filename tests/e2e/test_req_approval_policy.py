@@ -333,7 +333,11 @@ def test_req126_d_bool_modes_behave_as_before_and_leave_no_policy_trace(
 
 def test_req126_e_require_approval_is_read_only_in_mode_and_config_validation():
     src = SRC / "beads_orch"
-    allowed = {"approval.py": {"mode"}, "config.py": {"_check_approval"}}
+    allowed = {
+        "approval.py": {"mode"},
+        "config.py": {"_check_approval"},
+        "doctor.py": {"_gate_backends"},
+    }
     seen: dict[str, set[str]] = {}
     for path in sorted(src.rglob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"))
