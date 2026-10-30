@@ -60,6 +60,8 @@ PIPELINE_PLACEHOLDERS: dict[str, tuple[str, ...]] = {
     "validate_command": ("change",),
 }
 PIPELINE_DEFAULTS: dict = {
+    "max_changes": 1,
+    "propose_early": False,
     "release_branch": "main",
     "validate_command": "openspec validate {change} --strict",
     "propose_role": "propose",
@@ -717,6 +719,8 @@ def _check_pipeline_table(db: str, repo: dict, roles: dict) -> dict:
     known = (
         "commands",
         "human",
+        "max_changes",
+        "propose_early",
         "propose_role",
         "release_branch",
         "steps",
@@ -785,6 +789,20 @@ def _check_pipeline_table(db: str, repo: dict, roles: dict) -> dict:
             )
     if "timeout_s" in table and not _is_int(table["timeout_s"], 1):
         raise ConfigError(f"{where} timeout_s must be an integer >= 1, got {table['timeout_s']!r}")
+    max_changes = table.get("max_changes", PIPELINE_DEFAULTS["max_changes"])
+    if not _is_int(max_changes, 1):
+        raise ConfigError(f"{where} max_changes must be an integer >= 1, got {max_changes!r}")
+    propose_early = table.get("propose_early", PIPELINE_DEFAULTS["propose_early"])
+    if not isinstance(propose_early, bool):
+        raise ConfigError(f"{where} propose_early must be a boolean, got {propose_early!r}")
+    if max_changes > 1 or propose_early:
+        if "plan" not in steps:
+            raise ConfigError(f"{where} max_changes and propose_early need a plan step")
+        if repo.get("integration_branches") is not True:
+            raise ConfigError(
+                f"{where} max_changes and propose_early need integration_branches = true "
+                f"in [repos.{db}]"
+            )
     merged = {**PIPELINE_DEFAULTS, **table}
     merged["steps"] = list(steps)
     merged["commands"] = dict(cmds)
