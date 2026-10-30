@@ -103,11 +103,10 @@ def create_child(
     metadata: dict | None = None,
 ) -> tuple[str, bool]:
     """Create below a parent, falling back per ADR-0041 Decision 3 (REQ-247/REQ-248)."""
+    extra: dict = {"metadata": metadata} if metadata else {}
     try:
         return (
-            bd_create(
-                db, title, desc, lbls, prio, parent, itype, inherit_labels=False, metadata=metadata
-            ),
+            bd_create(db, title, desc, lbls, prio, parent, itype, inherit_labels=False, **extra),
             True,
         )
     except (RuntimeError, OSError, subprocess.SubprocessError) as error:
@@ -115,7 +114,7 @@ def create_child(
             f'{parent}: child "{one_line(title, 60)}" not created below {parent}: '
             f"{one_line(error, 200)}"
         )
-    new = bd_create(db, title, desc, lbls, prio, fallback_parent, itype, metadata=metadata)
+    new = bd_create(db, title, desc, lbls, prio, fallback_parent, itype, **extra)
     try:
         if not dep_add(db, new, parent, "related"):
             log(f"{new}: could not add related link to {parent}")
