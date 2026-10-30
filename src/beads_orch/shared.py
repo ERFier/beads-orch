@@ -21,13 +21,30 @@ def _read(path: Path) -> str | None:
         return None
 
 
+def known_instance_id() -> str | None:
+    """The id `<data>/instance` already holds, or None; creates nothing (read-only commands)."""
+    data = getattr(C, "data", None)
+    if data is None:  # no workspace loaded
+        return None
+    key = str(data / "instance")
+    if key not in _cache:
+        found = _read(data / "instance")
+        if found is None or not INSTANCE_RE.match(found):
+            return None
+        _cache[key] = found
+    return _cache[key]
+
+
 def instance_id() -> str:
     """The id `orch-<12 hex>` in `<data>/instance`, created once and cached per process."""
-    path = C.data / "instance"
+    data = getattr(C, "data", None)
+    if data is None:  # no workspace loaded: an id for this process only
+        return _cache.setdefault("", "orch-" + secrets.token_hex(6))
+    path = data / "instance"
     key = str(path)
     if key in _cache:
         return _cache[key]
-    C.data.mkdir(parents=True, exist_ok=True)
+    data.mkdir(parents=True, exist_ok=True)
     found = _read(path)
     tmp = path.with_name(f"instance.{os.getpid()}.tmp")
     if found is None:

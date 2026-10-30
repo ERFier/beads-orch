@@ -11,7 +11,7 @@ from datetime import date
 
 from .config import all_dbs, repo_path
 from .flow import one_line
-from .shared import instance_id
+from .shared import instance_id, known_instance_id
 from .util import log, sh
 
 HOLD_LABELS = frozenset({"awaiting-review", "needs-human", "ready-to-merge", "awaiting-repo"})
@@ -19,7 +19,9 @@ HOLD_LABELS = frozenset({"awaiting-review", "needs-human", "ready-to-merge", "aw
 
 def bd_env(db: str) -> dict[str, str]:
     """Environment of orch's own `bd` calls; agents never get BEADS_ACTOR (REQ-413)."""
-    return {"BEADS_DIR": str(repo_path(db) / ".beads"), "BEADS_ACTOR": instance_id()}
+    env = {"BEADS_DIR": str(repo_path(db) / ".beads")}
+    actor = known_instance_id()  # no file is created for a read-only command; a claim creates it
+    return env | {"BEADS_ACTOR": actor} if actor else env
 
 
 # Lock order (ADR-0046 Decisions 2, 11, 12): the state lock is the outermost and is never taken
@@ -116,6 +118,7 @@ _no_claim_flag: set[str] = set()
 
 def claim(db: str, tid: str) -> str | None:
     """Set the ticket in_progress for this instance: None, or the assignee that holds it."""
+    instance_id()  # creates `<data>/instance` before bd_env reads it
     if db in _no_claim_flag:
         set_status(db, tid, "in_progress")
         return None
