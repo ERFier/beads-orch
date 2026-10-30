@@ -602,12 +602,11 @@ def process_work(db, i, role, rc, s):
         subject = commit_subject(db, path, i, st, reason, base=base)
     if decision:
         st["decision"] = decision
-    commit_all(
-        path,
-        subject,
-        commit_body(tid, res, meta["tool"], decision),
-        allow_empty=bool(decision),
-    )
+    body = commit_body(tid, res, meta["tool"], decision)
+    if decision:
+        commit_all(path, subject, body, allow_empty=True)
+    else:
+        commit_all(path, subject, body)
 
     sb = st.get("sent_back")
     if (
