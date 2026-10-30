@@ -425,6 +425,11 @@ def cmd_decisions(a: argparse.Namespace) -> int:
             finally:
                 if not a.dry_run:
                     save_state(s)
+        elif a.action == "retire":
+            try:
+                code = decisions.retire(s, a.repo, a.ids, a.by, a.reason)
+            finally:
+                save_state(s)
         else:
             code = decisions.accept(s, a.repo, a.ids)
             save_state(s)
@@ -2828,7 +2833,7 @@ def build_parser():
     )
     y.add_argument("--clear", action="store_true", help="remove all pins")
     x.set_defaults(f=cmd_candidates)
-    x = sub.add_parser("decisions", help="import, list and accept decision records")
+    x = sub.add_parser("decisions", help="import, list, accept and retire decision records")
     ds = x.add_subparsers(
         dest="action", required=True, metavar="ACTION", help="what to do with decision records"
     )
@@ -2836,6 +2841,7 @@ def build_parser():
         ("import", "import a decision log or ADR folder"),
         ("list", "list registered decision records and their states"),
         ("accept", "vouch for existing decision records"),
+        ("retire", "take registered decision records out of the prompt"),
     ):
         y = ds.add_parser(name, help=help_text)
         y.add_argument("--repo", required=True, metavar="DB", help="the repo database")
@@ -2847,6 +2853,10 @@ def build_parser():
             )
         elif name == "accept":
             y.add_argument("ids", nargs="+", metavar="ID", help="existing decision record ids")
+        elif name == "retire":
+            y.add_argument("ids", nargs="+", metavar="ID", help="registered decision record ids")
+            y.add_argument("--by", metavar="ID", help="the decision record that replaces them")
+            y.add_argument("--reason", required=True, help="why the records are retired")
     x.set_defaults(f=cmd_decisions)
     x = sub.add_parser("pipeline", help="show and control the change pipeline of each repo")
     x.add_argument("--json", action="store_true", help="print the pipelines as one JSON object")

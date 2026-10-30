@@ -11,6 +11,7 @@ import hashlib
 import re
 import subprocess
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date as _date
 from pathlib import Path
@@ -339,7 +340,13 @@ def ensure_record(db: str, tid: str, st: dict, change: str | None) -> None:
     d["record"], d["sha"] = rid, sha
 
 
-def supersede(s: dict, db: str, new: str, olds: list[str]) -> None:
+def supersede(
+    s: dict,
+    db: str,
+    new: str,
+    olds: list[str],
+    warn: Callable[[str, str], None] | None = None,
+) -> None:
     """Mark the records a new decision supersedes (ADR-0074 Decision 6); never raises on bd."""
     reg = registry(s, db)
     for old in olds:
@@ -359,9 +366,13 @@ def supersede(s: dict, db: str, new: str, olds: list[str]) -> None:
             linked = beads.dep_add(db, new, old, "supersedes")
         except Exception as e:  # noqa: BLE001
             log(f"decisions {db}: {new} not linked to {old}: {type(e).__name__}")
+            if warn is not None:
+                warn(old, f"link not written: {type(e).__name__}")
         else:
             if not linked:
                 log(f"decisions {db}: {new} not linked to {old}: bd refused")
+                if warn is not None:
+                    warn(old, "link not written: bd refused")
 
 
 def register_merged(s: dict, db: str, tid: str, st: dict, scope: str, target: str) -> None:
@@ -566,6 +577,61 @@ def accept(s: dict, db: str, ids: list[str]) -> int:
             scope="base",
             source="accept",
         )
+        print(rid)
+    return 0
+
+
+def retire(s: dict, db: str, ids: list[str], by: str | None, reason: str) -> int:
+    """Take registered decision records out of the prompt (ADR-0076); checks come before writes."""
+    from .state import clean_reason
+
+    cleaned = clean_reason(reason)
+    if not cleaned:
+        print("decisions retire: --reason is empty", file=sys.stderr)
+        return 2
+    reg = registry(s, db)
+
+    def why_not(rid: str) -> str | None:
+        entry = reg.get(rid)
+        if not _id_ok(rid) or entry is None:
+            return "not registered"
+        if entry.get("superseded_by") or entry.get("retired"):
+            return "already superseded or retired"
+        return None
+
+    seen: set[str] = set()
+    for rid in ids:
+        why = "repeated" if rid in seen else why_not(rid)
+        if why is not None:
+            print(f"decisions retire: {clean(rid)}: {why}", file=sys.stderr)
+            return 2
+        seen.add(rid)
+    if by is not None:
+        why = "is one of the ids" if by in seen else why_not(by)
+        if why is not None:
+            print(f"decisions retire: {clean(by)}: {why}", file=sys.stderr)
+            return 2
+    for rid in ids:
+        reg[rid]["retired"] = {"date": _today(), "reason": cleaned}
+    if by is not None:
+
+        def warn(rid: str, what: str) -> None:
+            print(f"decisions retire: {rid}: {what}", file=sys.stderr)
+
+        supersede(s, db, by, ids, warn=warn)
+    text = (
+        f"Superseded by {by} (orch decisions retire): {cleaned}"
+        if by is not None
+        else f"Retired (orch decisions retire): {cleaned}"
+    )
+    for rid in ids:
+        try:
+            beads.comment_add(db, rid, text)
+        except Exception as e:  # noqa: BLE001
+            print(
+                f"decisions retire: {rid}: comment not written: {type(e).__name__}", file=sys.stderr
+            )
+    for rid in ids:
         print(rid)
     return 0
 
