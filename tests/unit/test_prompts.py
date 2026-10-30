@@ -560,7 +560,10 @@ def test_test_tier_blocks_are_identical_in_worker_tester_and_proposer():
 def test_planner_points_test_lines_at_the_narrowest_tier(tmp_path):
     rendered = _render_in_process(tmp_path, "planner.md")
     assert "point `TEST:` at the narrowest tier directory or file" in rendered
-    assert "TEST: <tests to run for this ticket, e.g. pytest tests/test_x.py;" in rendered
+    assert (
+        "TEST: <tests to run for this ticket in the repo's test runner, e.g. pytest "
+        "tests/test_x.py, go test"
+    ) in rendered
 
 
 @pytest.mark.parametrize(
