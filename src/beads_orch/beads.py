@@ -123,6 +123,10 @@ def notes_append(db: str, tid: str, text: str) -> None:
     bd(db, "update", tid, "--append-notes", text)
 
 
+def title_set(db: str, tid: str, title: str, note: str) -> None:
+    bd(db, "update", tid, "--title", title, "--append-notes", note)
+
+
 def label_rm(db, tid, lb):
     bd(db, "label", "remove", tid, lb, check=False)
 

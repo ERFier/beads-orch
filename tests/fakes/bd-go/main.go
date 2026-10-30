@@ -572,6 +572,7 @@ func main() {
 			fmt.Fprintf(os.Stderr, "issue not found: %s\n", args[1])
 			exit(1)
 		}
+		issue.Title = opt(args, "--title", issue.Title)
 		issue.Status = opt(args, "--status", issue.Status)
 		issue.Assignee = opt(args, "--assignee", issue.Assignee)
 		for _, arg := range args {

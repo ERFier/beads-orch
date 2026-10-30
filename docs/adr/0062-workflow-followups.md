@@ -1,6 +1,6 @@
 # ADR-0062: The pipeline step `follow-up` files the Workflow follow-up after the release
 
-Status: Accepted · Date: 2026-10-29 · Candidate `beads-orch-5szx` · Spec `openspec/changes/workflow-followups` · Builds on ADR-0026 (change pipeline, step kinds), ADR-0012 (spec coverage), ADR-0041 (change ticket), ADR-0044 Decision 5 (functional rules in specs), ADR-0050 (release sub-steps, `nothing_released`, skip keeps tag)
+Status: Accepted · Date: 2026-10-29 · Candidate `beads-orch-5szx` · Spec `openspec/changes/workflow-followups` · Builds on ADR-0026 (change pipeline, step kinds), ADR-0012 (spec coverage), ADR-0041 (change ticket), ADR-0044 Decision 5 (functional rules in specs), ADR-0050 (release sub-steps, `nothing_released`, skip keeps tag) · Amended by ADR-0073 (filing at the change merge)
 
 ## Context
 

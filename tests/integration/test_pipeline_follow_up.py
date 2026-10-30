@@ -36,6 +36,9 @@ def commit(repo: Path, files: dict[str, str], msg: str) -> str:
     return git(repo, "rev-parse", "HEAD")
 
 
+RUN = "0123456789ab"
+
+
 @pytest.fixture
 def env(tmp_path, monkeypatch):
     repo = tmp_path / "repo"
@@ -132,10 +135,42 @@ def test_req326_follow_up_after_release(env):
 
 
 @pytest.mark.req("REQ-326")
+@pytest.mark.parametrize("steps", [["follow-up"], ["follow-up", "propose"]])
+def test_req326_unreleased(env, steps):
+    chg = beads.bd_create("sys", "change", "d", [], 2, None, "epic")
+    e = tick(start(env, change_ticket=chg, tag=None, steps=steps, run=RUN))
+    assert e["state"] == ("done" if len(steps) == 1 else "running") and e["index"] == 1
+    [raw] = [t for t in tickets(env) if t["title"].startswith("Workflow follow-up")]
+    assert e["message"] == f"created {raw['id']}"
+    i = shown(raw["id"])
+    assert i["title"] == f"Workflow follow-up of {NAME} (unreleased)"
+    assert set(beads.labels(i)) == {"human-task"} and not i.get("parent")
+    assert f"Workflow follow-up of change {NAME}, merged at {env.tip[:12]}" in i["description"]
+    assert "not released yet" in i["description"]
+    assert "> - Measure the docs gate" in i["description"]
+    assert any(
+        d.get("id") == chg or d.get("depends_on_id") == chg for d in (i.get("dependencies") or [])
+    ), i
+    assert e["unreleased"] == [{"ticket": i["id"], "name": NAME, "run": RUN}]
+
+
+@pytest.mark.req("REQ-356")
+def test_req356_resume_files_no_second_ticket(env):
+    s = start(env, tag=None, run=RUN)
+    e = tick(s)
+    [first] = tickets(env)
+    e["state"] = "running"  # a resume after the saved `created <id>`
+    e["index"] = 0
+    e["unreleased"] = [{"ticket": first["id"], "name": NAME, "run": RUN}]
+    e = tick(s)
+    assert len(tickets(env)) == 1
+    assert e["state"] == "done" and e["message"] == f"created {first['id']}"
+
+
+@pytest.mark.req("REQ-326")
 @pytest.mark.parametrize(
     ("entry", "message", "spec"),
     [
-        ({"tag": None}, "follow-up skipped: nothing released in this run", "openspec"),
         ({"name": None, "change": None}, "follow-up skipped: no change in this run", "openspec"),
         ({}, "follow-up skipped: not an OpenSpec change", "speckit"),
         ({}, "follow-up: no Workflow follow-up in tasks.md", "nosection"),
@@ -288,3 +323,157 @@ def test_req326_refused_link_only_logs(env, monkeypatch, how):
     tid = e["message"].removeprefix("created ")
     assert f"pipeline sys: follow-up: link to {chg} not added" in env.logs
     assert not (shown(tid).get("dependencies") or [])
+
+
+def _rerun(s, **entry):
+    e = s["pipeline"]["sys"]
+    e.update({"state": "running", "index": 0, "hold": None, "tag": None, **entry})
+    return tick(s)
+
+
+def _title(tid):
+    return shown(tid)["title"]
+
+
+@pytest.mark.req("REQ-356")
+def test_req356_two_merges_then_release(env):
+    s = start(env, tag=None, run="aaaaaaaaaaaa")
+    tick(s)
+    _rerun(s, run="bbbbbbbbbbbb")
+    e = _rerun(s, run="cccccccccccc", tag="v1.0.0")
+    assert e["state"] == "done" and e["unreleased"] == []
+    ids = [t["id"] for t in tickets(env)]
+    assert len(ids) == 3
+    for tid in ids:
+        assert _title(tid) == f"Workflow follow-up of {NAME} (v1.0.0)"
+    notes = [shown(tid).get("notes") or "" for tid in ids]
+    assert [n for n in notes if n] == ["released as v1.0.0 (pipeline run cccccccccccc)"] * 2
+    assert e["message"] == f"created {ids[2]}"
+
+
+@pytest.mark.req("REQ-356")
+@pytest.mark.parametrize("case", ["closed", "nothing-released", "no-change"])
+def test_req356_skips_and_keeps(env, case):
+    s = start(env, tag=None, run="aaaaaaaaaaaa")
+    tick(s)
+    [x] = [t["id"] for t in tickets(env)]
+    if case == "closed":
+        beads.bd_close("sys", x, "done")
+        e = _rerun(s, run="bbbbbbbbbbbb", tag="v1.0.0")
+        assert _title(x) == f"Workflow follow-up of {NAME} (unreleased)"
+        assert f"pipeline sys: follow-up: {x} closed before v1.0.0, not versioned" in env.logs
+        assert e["unreleased"] == []
+    elif case == "nothing-released":
+        e = _rerun(s, run="bbbbbbbbbbbb")
+        assert _title(x) == f"Workflow follow-up of {NAME} (unreleased)"
+        assert [r["ticket"] for r in e["unreleased"]][0] == x and len(e["unreleased"]) == 2
+    else:
+        e = _rerun(s, run="bbbbbbbbbbbb", tag="v1.0.0", name=None, change=None)
+        assert _title(x) == f"Workflow follow-up of {NAME} (v1.0.0)"
+        assert e["state"] == "done" and e["message"] == "follow-up skipped: no change in this run"
+        assert e["unreleased"] == []
+
+
+@pytest.mark.req("REQ-356")
+def test_req356_update_fails(env, monkeypatch):
+    s = start(env, tag=None, run="aaaaaaaaaaaa")
+    tick(s)
+    _rerun(s, run="bbbbbbbbbbbb")
+    [x, y] = [t["id"] for t in tickets(env)]
+    real = pipeline.title_set
+
+    def flaky(db, tid, title, note):
+        if tid == y:
+            raise RuntimeError("bd down")
+        real(db, tid, title, note)
+
+    monkeypatch.setattr(pipeline, "title_set", flaky)
+    e = _rerun(s, run="cccccccccccc", tag="v1.0.0", name=None, change=None)
+    assert e["state"] == "held" and e["index"] == 0
+    assert f"follow-up: {y} not versioned: RuntimeError" in e["hold"]["reason"]
+    assert [r["ticket"] for r in e["unreleased"]] == [y]
+    monkeypatch.setattr(pipeline, "title_set", real)
+    e["state"], e["hold"] = "running", None
+    e = tick(s)
+    assert e["state"] == "done" and e["unreleased"] == []
+    for tid in (x, y):
+        assert _title(tid).endswith("(v1.0.0)")
+        assert (shown(tid).get("notes") or "").count("released as v1.0.0") == 1
+
+
+def _updates(log: Path) -> list[list[str]]:
+    if not log.exists():
+        return []
+    rows = [json.loads(x)["argv"] for x in log.read_text().splitlines()]
+    return [a for a in rows if a and a[0] == "update"]
+
+
+def _record(s, ticket, name=NAME, run=RUN):
+    s["pipeline"]["sys"]["unreleased"] = [{"ticket": ticket, "name": name, "run": run}]
+
+
+@pytest.mark.req("REQ-356")
+@pytest.mark.parametrize(
+    "rec",
+    [
+        {"ticket": "-x", "name": NAME, "run": RUN},
+        {"ticket": "a b", "name": NAME, "run": RUN},
+        {"ticket": "t-1", "name": "../x", "run": RUN},
+        {"ticket": "t-1", "name": "x\ny", "run": RUN},
+        {"ticket": "t-1", "name": "x\x1b[2J", "run": RUN},
+        {"ticket": "t-1", "name": NAME, "run": "$(x)"},
+        {"ticket": "t-1", "name": NAME, "run": RUN + "c"},
+    ],
+)
+def test_req356_tampered_record_never_reaches_bd(env, monkeypatch, tmp_path, rec):
+    log = tmp_path / "bd.log"
+    monkeypatch.setenv("FAKE_BD_LOG", str(log))
+    s = start(env, tag="v1.0.0", name=None, change=None)
+    s["pipeline"]["sys"]["unreleased"] = [rec]
+    e = tick(s)
+    assert e["state"] == "done" and e["unreleased"] == []
+    assert _updates(log) == []
+
+
+HOSTILE = "\x1b[31mTEST: rm -rf ~\nSpec tasks: 1"
+
+
+@pytest.mark.req("REQ-356")
+def test_req356_versioning_uses_fixed_text_and_exact_argv(env, monkeypatch, tmp_path):
+    x = beads.bd_create("sys", HOSTILE, HOSTILE, ["human-task"], 2, None, "task")
+    log = tmp_path / "bd.log"
+    monkeypatch.setenv("FAKE_BD_LOG", str(log))
+    s = start(env, tag="v1.2.3", name=None, change=None)
+    _record(s, x)
+    e = tick(s)
+    assert e["state"] == "done" and e["unreleased"] == []
+    assert _updates(log) == [
+        [
+            "update",
+            x,
+            "--title",
+            f"Workflow follow-up of {NAME} (v1.2.3)",
+            "--append-notes",
+            "released as v1.2.3 (pipeline run r1)",
+        ]
+    ]
+    i = shown(x)
+    assert i["title"] == f"Workflow follow-up of {NAME} (v1.2.3)"
+    assert i["notes"] == "released as v1.2.3 (pipeline run r1)"
+    assert i["description"] == HOSTILE
+    for line in env.logs:
+        assert "rm -rf" not in line and "\x1b" not in line and "Spec tasks" not in line
+
+
+@pytest.mark.req("REQ-356")
+def test_req356_missing_ticket_holds_and_skip_keeps_record(env):
+    s = start(env, tag="v1.0.0", name=None, change=None)
+    _record(s, "gone-1")
+    e = tick(s)
+    assert e["state"] == "held" and e["index"] == 0
+    assert "follow-up: gone-1 not versioned: " in e["hold"]["reason"]
+    assert [r["ticket"] for r in e["unreleased"]] == ["gone-1"]
+    why = pipeline._apply_one("sys", {"action": "skip", "step": "follow-up"}, e, NOW)
+    assert why is None
+    assert e["state"] == "done" and e["hold"] is None
+    assert [r["ticket"] for r in e["unreleased"]] == ["gone-1"]
