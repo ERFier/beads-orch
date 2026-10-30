@@ -8,11 +8,12 @@ dynamic = ["version"]
 description = "Two-level dispatcher that routes Beads tickets across repos to coding agents"
 readme = "README.md"
 requires-python = ">=3.11"
-dependencies = []   # stdlib only; optional extras: ADR-0035
+dependencies = []   # stdlib only; optional extras: ADR-0035, ADR-0077
 
 [project.optional-dependencies]
-dev = ["distlib>=0.3.8,<1", "pytest>=8,<10", "pytest-xdist>=3.5,<4", "ruff>=0.6,<1", "towncrier>=24,<26", "mypy>=2.4,<3"]
+dev = ["distlib>=0.3.8,<1", "pytest>=8,<10", "pytest-xdist>=3.5,<4", "ruff>=0.6,<1", "towncrier>=24,<26", "mypy>=2.4,<3", "argcomplete>=3.5,<4"]
 keyring = ["keyring>=25,<27"]
+completion = ["argcomplete>=3.5,<4"]
 docs = [
     "sphinx>=8.1,<10",
     "myst-parser>=4,<6",

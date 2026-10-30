@@ -10,6 +10,26 @@ from beads_orch.cli import HIDDEN_COMMANDS, build_parser
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def test_req377_extra_in_build_config() -> None:
+    data = tomllib.loads((ROOT / "pyproject.toml").read_text())
+    project = data["project"]
+    extras = project["optional-dependencies"]
+    argcomplete = {
+        name: [requirement for requirement in requirements if "argcomplete" in requirement.lower()]
+        for name, requirements in extras.items()
+    }
+    argcomplete = {name: requirements for name, requirements in argcomplete.items() if requirements}
+
+    assert project["dependencies"] == []
+    assert argcomplete == {
+        "dev": ["argcomplete>=3.5,<4"],
+        "completion": ["argcomplete>=3.5,<4"],
+    }
+    assert all(
+        "<4" in requirement for requirements in argcomplete.values() for requirement in requirements
+    )
+
+
 def test_req353_build_mapping() -> None:
     data = tomllib.loads((ROOT / "pyproject.toml").read_text())
 
