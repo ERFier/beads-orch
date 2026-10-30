@@ -903,3 +903,24 @@ def test_req354_zsh_loader_offers_titles(tmp_path):
     )
     assert r.stdout.strip() == "_orch", r.stderr
     assert r.stderr == ""
+
+
+def test_req375_title_of_control_characters_only_offers_the_id_alone(cws):
+    t = make(cws, TOOLKIT, "\x1b[2J\t\x07", "role:worker")
+    env = {"_ARGCOMPLETE_SUPPRESS_SPACE": "1"}
+    got = tab(cws, "orch prompts show --ticket ", shell="zsh", env_extra=env)  # noqa: S604
+    assert got in ([t], [f"{t}:"])  # the id, with an empty description for zsh
+
+
+def test_req374_unconfigured_repo_does_not_narrow_and_is_silent(cws):
+    first = make(cws, TOOLKIT, "toolkit root")
+    second = make(cws, PIPELINE, "pipeline root")
+    got = tab(cws, "orch expedite --repo nope ")  # asserts empty stderr and exit 0
+    assert set(got) <= {first, second}
+
+
+@pytest.mark.parametrize("line", ["orch expedite ", "orch prompts show --ticket ", "orch logs "])
+def test_req125_c_ticket_completion_with_broken_config_is_silent(cws, line):
+    make(cws, TOOLKIT, "root", "role:worker")
+    (cws.sys / "orch.toml").write_text("[[[")
+    assert tab(cws, line) == []
