@@ -10,6 +10,24 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends tmux \
     && rm -rf /var/lib/apt/lists/*
 
+# Rootless Podman as the container engine (beads-orch-djv0): pasta for the
+# network, uidmap for the user namespace, podman-compose for service stacks.
+# No fuse-overlayfs: Podman would prefer it, but the storage volume supports
+# the kernel's overlay, and this container has no /dev/fuse. newuidmap and
+# newgidmap get file capabilities instead of setuid root: root here lacks
+# CAP_SYS_ADMIN, so only vscode (the owner of the new user namespace) may
+# write its id map (as in the quay.io/podman/stable image). The packages
+# create a machine id; drop it: this container has none (docs/development.md),
+# and orch's host id would otherwise switch to it.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+         podman crun passt uidmap netavark aardvark-dns podman-compose libcap2-bin \
+    && rm -rf /var/lib/apt/lists/* \
+    && chmod 0755 /usr/bin/newuidmap /usr/bin/newgidmap \
+    && setcap cap_setuid+ep /usr/bin/newuidmap \
+    && setcap cap_setgid+ep /usr/bin/newgidmap \
+    && rm -f /etc/machine-id /var/lib/dbus/machine-id
+
 # Real Beads CLI, for working with this repo's own tickets. The tests never
 # use it; they use the fakes in tests/fakes/. Bump version and checksums
 # together (checksums.txt of the GitHub release).
@@ -40,7 +58,9 @@ RUN install -d -o vscode -g vscode \
       /home/vscode/.claude \
       /home/vscode/.codex \
       /home/vscode/.config /home/vscode/.config/opencode /home/vscode/.config/gh \
-      /home/vscode/.local /home/vscode/.local/share /home/vscode/.local/share/opencode
+      /home/vscode/.config/git \
+      /home/vscode/.local /home/vscode/.local/share /home/vscode/.local/share/opencode \
+      /home/vscode/.local/share/containers
 # Mount point of beads-orch-config; it holds secrets.env, so only vscode may read it.
 RUN install -d -m 700 -o vscode -g vscode /home/vscode/.config/orch
 
