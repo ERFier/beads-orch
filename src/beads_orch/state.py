@@ -114,11 +114,15 @@ def pause_end(for_: str | None, until: str | None, now: datetime) -> datetime | 
     return end
 
 
+_DROPPED_CATEGORIES = frozenset({"Cc", "Cf", "Cn", "Co", "Cs", "Zl", "Zp"})
+
+
 def clean_reason(text: object) -> str:
-    """Remove Unicode C* characters, strip and cut to 200; None becomes empty."""
+    """Remove Unicode C* characters and the line and paragraph separators (Zl, Zp), strip and
+    cut to 200; None becomes empty."""
     if text is None:
         return ""
-    cleaned = "".join(c for c in str(text) if not unicodedata.category(c).startswith("C"))
+    cleaned = "".join(c for c in str(text) if unicodedata.category(c) not in _DROPPED_CATEGORIES)
     return cleaned.strip()[:200]
 
 

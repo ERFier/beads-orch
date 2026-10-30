@@ -343,3 +343,87 @@ def test_req372_recorded(workspace, monkeypatch, tmp_path, case):
         assert not decisions.select(
             decisions.registry(s, DB), rows, areas=set(), change=None, db=DB
         )
+
+
+def _retire_untouched(ws, log, before_state, result, needle):
+    assert result.returncode == 2, result.stderr
+    assert needle in result.stderr
+    now = (ws.sys / ".orchestra" / "state.json").read_text()
+    assert json.loads(now) == json.loads(before_state)
+    assert "comments" not in _bd_calls(log)
+
+
+@pytest.mark.parametrize("bad", ["-x", "a" * 201, "has space", "x;rm"])
+def test_req371_retire_refuses_malformed_ids_before_bd(workspace, monkeypatch, tmp_path, bad):
+    ws = workspace()
+    _accepted(ws)
+    log = tmp_path / "bd.log"
+    monkeypatch.setenv("FAKE_BD_LOG", str(log))
+    before = (ws.sys / ".orchestra" / "state.json").read_text()
+    log.unlink(missing_ok=True)
+    result = run(ws, "retire", "--reason", "x", "--", bad)
+    _retire_untouched(ws, log, before, result, "decisions retire: ")
+    assert not log.exists() or log.read_text() == ""
+
+
+def test_req371_retire_refuses_a_malformed_by_before_bd(workspace, monkeypatch, tmp_path):
+    ws = workspace()
+    a, _ = _accepted(ws)
+    log = tmp_path / "bd.log"
+    monkeypatch.setenv("FAKE_BD_LOG", str(log))
+    before = (ws.sys / ".orchestra" / "state.json").read_text()
+    log.unlink(missing_ok=True)
+    result = run(ws, "retire", a, "--by=-x", "--reason", "x")
+    _retire_untouched(ws, log, before, result, "decisions retire: -x: ")
+    assert not log.exists() or log.read_text() == ""
+
+
+def test_req371_retire_refuses_an_id_of_another_repos_registry(workspace, monkeypatch, tmp_path):
+    ws = workspace()
+    a, _ = _accepted(ws)
+    path = ws.sys / ".orchestra" / "state.json"
+    data = json.loads(path.read_text())
+    data["decisions"]["csaf-pipeline"] = {"other-1": dict(data["decisions"][DB][a])}
+    path.write_text(json.dumps(data))
+    log = tmp_path / "bd.log"
+    monkeypatch.setenv("FAKE_BD_LOG", str(log))
+    before = path.read_text()
+    log.unlink(missing_ok=True)
+    result = run(ws, "retire", "other-1", "--reason", "x")
+    _retire_untouched(ws, log, before, result, "decisions retire: other-1: not registered")
+    result = run(ws, "retire", a, "--by", "other-1", "--reason", "x")
+    _retire_untouched(ws, log, before, result, "decisions retire: other-1: not registered")
+    assert not log.exists() or log.read_text() == ""
+
+
+@pytest.mark.parametrize(
+    ("reason", "stored"),
+    [
+        ("one\u2028two", "onetwo"),
+        ("one\u0085two", "onetwo"),
+        ("  padded \x07 \t", "padded"),
+    ],
+)
+def test_req372_reason_cut_and_cleaned(workspace, reason, stored):
+    ws = workspace()
+    a, _ = _accepted(ws)
+    result = run(ws, "retire", a, "--reason", reason)
+    assert result.returncode == 0, result.stderr
+    assert reg(ws)[a]["retired"]["reason"] == stored
+    text = ws.issues(DB)[a]["comments"][-1]["text"]
+    assert text == f"Retired (orch decisions retire): {stored}"
+
+
+def test_req371_retired_ids_leave_the_next_prompt_part(workspace):
+    from beads_orch.state import decisions_text
+
+    ws = workspace()
+    a, b = _accepted(ws)
+    C.__init__()
+    C.load(ws.sys / "orch.toml")
+    ticket = {"id": "t-1", "title": "T", "description": "d", "labels": []}
+    before = decisions_text(DB, ticket)
+    assert f"({a})" in before and f"({b})" in before
+    assert run(ws, "retire", a, "--reason", "old").returncode == 0
+    after = decisions_text(DB, ticket)
+    assert a not in after and f"({b})" in after
