@@ -326,6 +326,65 @@ def test_req367_entry_in_flight(env, raw, kept, early, expected_early):
 
 @pytest.mark.req("REQ-367")
 @pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("name", "--all"),
+        ("name", "../x"),
+        ("name", "x\x1b[31m"),
+        ("name", "x‮"),
+        ("name", {"a": 1}),
+        ("plan", "-x"),
+        ("plan", {"a": 1}),
+        ("key", "app:openspec/changes/x"),
+        ("key", ["sys:x"]),
+        ("run", "a" * 13),
+        ("run", {"a": 1}),
+        ("change_ticket", {"a": 1}),
+        ("change_ticket", "--help"),
+    ],
+)
+def test_req367_hostile_in_flight_item_is_dropped(env, field, value):
+    raw = {"in_flight": [{**IN_FLIGHT, field: value}, IN_FLIGHT]}
+    e = pipeline.entry({"pipeline": {"sys": raw}}, "sys")
+    assert e["in_flight"] == [IN_FLIGHT]
+
+
+@pytest.mark.req("REQ-367")
+def test_req367_ten_thousand_in_flight_items_are_capped(env):
+    items = [{**IN_FLIGHT, "name": f"x{i}"} for i in range(10_000)]
+    items.insert(5, "junk")
+    e = pipeline.entry({"pipeline": {"sys": {"in_flight": items}}}, "sys")
+    assert [i["name"] for i in e["in_flight"]] == [f"x{i}" for i in range(9_980, 10_000)]
+
+
+@pytest.mark.req("REQ-368")
+@pytest.mark.parametrize("early", ["true", 1, {}, [], None, "True"])
+def test_req368_early_loads_only_the_boolean_true(env, early):
+    e = pipeline.entry({"pipeline": {"sys": {"early": early}}}, "sys")
+    assert e["early"] is False
+
+
+@pytest.mark.req("REQ-367")
+@pytest.mark.parametrize("in_flight", ["x", 5, {"name": "x"}, [None, 3, "x", []]])
+def test_req367_non_list_in_flight_loads_empty(env, in_flight):
+    e = pipeline.entry({"pipeline": {"sys": {"in_flight": in_flight}}}, "sys")
+    assert e["in_flight"] == []
+
+
+@pytest.mark.req("REQ-367")
+def test_req367_forged_change_ticket_never_reaches_issue(env, monkeypatch):
+    calls = []
+    monkeypatch.setattr(pipeline, "issue", lambda db, tid: calls.append(tid) or {})
+    forged = {**IN_FLIGHT, "change_ticket": "--help"}
+    s = {"specs": {IN_FLIGHT["key"]: {"done": False}}}
+    e = pipeline.entry({"pipeline": {"sys": {"in_flight": [forged, IN_FLIGHT]}}}, "sys")
+    pipeline._prune_in_flight(s, "sys", e, read_tickets=True)
+    assert calls == ["ct-1"]
+    assert e["in_flight"] == [IN_FLIGHT]
+
+
+@pytest.mark.req("REQ-367")
+@pytest.mark.parametrize(
     ("record", "read_tickets", "raises", "dropped"),
     [
         ({"done": True}, False, False, True),
