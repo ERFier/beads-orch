@@ -74,6 +74,7 @@ SECRET_ENV_RE = re.compile(r"(?i)token|secret|passw|key|auth|cred")
 _USERINFO_RE = re.compile(r"([A-Za-z][A-Za-z0-9+.-]{0,31}://)[^/@\s]{1,512}@")
 PROPOSED_MAX = 20
 UNRELEASED_MAX = 50
+IN_FLIGHT_MAX = 20
 PROPOSE_MAX = 50
 PROPOSE_CHARS = 100_000
 FOLLOW_UP_MAX = 8000
@@ -225,6 +226,8 @@ def _defaults() -> dict:
         "paused": False,
         "proposed": [],
         "unreleased": [],
+        "in_flight": [],
+        "early": False,
         "data": {},
     }
 
@@ -343,6 +346,32 @@ def _unreleased_of(v: object, db: str) -> list[dict]:
     return out[-UNRELEASED_MAX:]
 
 
+def _in_flight_of(v: object, db: str) -> list[dict]:
+    out = []
+    for x in v if isinstance(v, list) else []:
+        if not isinstance(x, dict):
+            continue
+        if not {"name", "key", "change_ticket", "plan", "run"} <= x.keys():
+            continue
+        name, key, run = x.get("name"), x.get("key"), x.get("run")
+        plan = _id_or_none(x.get("plan"))
+        change_ticket = _id_or_none(x.get("change_ticket"))
+        if not isinstance(name, str) or not isinstance(key, str) or not key.startswith(f"{db}:"):
+            continue
+        if plan is None or (x["change_ticket"] is not None and change_ticket is None):
+            continue
+        if not isinstance(run, str) or not re.fullmatch(r"[0-9a-f]{12}", run):
+            continue
+        try:
+            check_change_name(name)
+        except ValueError:
+            continue
+        out.append(
+            {"name": name, "key": key, "change_ticket": change_ticket, "plan": plan, "run": run}
+        )
+    return out[-IN_FLIGHT_MAX:]
+
+
 def entry(s, db: str) -> dict:
     """A normalised copy of `s["pipeline"][db]`; never raises (REQ-160 (a), (b))."""
     try:
@@ -386,6 +415,8 @@ def _entry(s, db: str) -> dict:
     out["paused"] = raw.get("paused") is True
     out["proposed"] = _proposed_of(raw.get("proposed"))
     out["unreleased"] = _unreleased_of(raw.get("unreleased"), db)
+    out["in_flight"] = _in_flight_of(raw.get("in_flight"), db)
+    out["early"] = raw.get("early") is True
     data = raw.get("data")
     if isinstance(data, dict) and all(isinstance(v, dict) for v in data.values()):
         if _json_ok(data):
@@ -670,6 +701,7 @@ def _begin(e: dict, db: str, change: str | None, at_index: int, now: datetime) -
         nothing_released=False,
         installed=False,
         restart=None,
+        early=False,
         data={},
     )
     if change:
@@ -1043,6 +1075,24 @@ def _start_condition(s, db: str, e: dict, now: datetime) -> None:
         _begin(e, db, e["queue"].pop(0), 0, now)
 
 
+def _prune_in_flight(s, db: str, e: dict, *, read_tickets: bool) -> None:
+    specs = s.get("specs")
+    kept = []
+    for item in e["in_flight"]:
+        record = specs.get(item["key"]) if isinstance(specs, dict) else None
+        drop = not isinstance(record, dict) or record.get("done") is True
+        if not drop and read_tickets and item["change_ticket"] is not None:
+            try:
+                drop = (issue(db, item["change_ticket"]) or {}).get("status") == "closed"
+            except Exception:  # noqa: BLE001 - a bd failure keeps the entry
+                drop = False
+        if drop:
+            log(f"pipeline {db}: change {item['name']} no longer in flight")
+        else:
+            kept.append(item)
+    e["in_flight"] = kept
+
+
 def _restart_argv() -> list[str]:
     """The same interpreter and arguments; nothing from state, tickets or config (REQ-154)."""
     return [sys.executable, "-P", "-m", "beads_orch", *sys.argv[1:]]
@@ -1080,6 +1130,7 @@ def _tick_repo(
     try:
         handled = _apply_requests(s, db, e, now)
         _start_condition(s, db, e, now)
+        _prune_in_flight(s, db, e, read_tickets=False)
         _check_hold(db, e, now)
         if e["paused"] or e["state"] in ("done", "held"):
             return None
