@@ -112,7 +112,7 @@ TICKET = Level(
             "approval",
             "merge",
             "no human needed",
-            "require_approval = false, clear policy decision, or integration member",
+            "approval off in config, clear policy decision, or integration member",
         ),
         Edge("approval", "human-approval", "human needed", "approval required"),
         Edge("human-approval", "merge", "orch approve", "human approved"),
