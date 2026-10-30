@@ -628,6 +628,7 @@ def test_req292_merge_waits_for_the_release(workspace, tmp_path, monkeypatch, _n
     _wait(lambda: out.text().count("(approved by") == 2, p, "B merged", out)
     p.send_signal(signal.SIGINT)
     _finish(p, out)
+    assert _gates(events).count(("gate-start", first)) == 1  # A merges without a second gate
 
 
 def test_req292_release_gate_runs_next_to_merges(workspace, tmp_path, monkeypatch, _no_leftovers):
