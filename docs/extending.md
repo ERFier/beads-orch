@@ -786,7 +786,7 @@ Every message stops each `orch` command with exit 2; on reload the old configura
 | a step named twice | `<w> steps: step <name!r> appears twice` |
 | `command:<name>` without `commands.<name>` | `<w> steps: step <step!r> has no command; add <name> = "..." to [repos.<db>.pipeline.commands]` |
 | `approve-proposal` or `plan` without an earlier `propose` | `<w> steps: step <step!r> needs a propose step before it` |
-| `follow-up` without an earlier `release` | `<w> steps: step <step!r> needs a release step before it` |
+| `release` listed after `follow-up` | `<w> steps: step 'follow-up' needs a release step before it` |
 | `commands` or `human` not a table | `<w> commands must be a table, got <v!r>` (or `human`) |
 | a `commands` or `human` name not matching `[a-z0-9][a-z0-9_-]{0,39}` | `<w> commands: bad name <name!r>` (or `human`) |
 | a command that is not a non-empty string | `<w> commands.<name> must be a non-empty string, got <v!r>` |
@@ -836,7 +836,7 @@ Commands are templates with `{name}` placeholders, parsed like Python format str
 | `propose` | creates the proposal ticket for the next batch (see [Proposals](#propose-approve-proposal-and-plan)) | until the proposal is merged, or reviewed when `approve-proposal` follows | `proposal <tid> merged` |
 | `approve-proposal` | keeps the proposal's merge waiting for an approval recorded by `orch approve` | until the proposal is merged | `approval recorded with orch approve` |
 | `plan` | plans the merged proposal like `orch plan --change` | never | `plan ticket <tid>` |
-| `follow-up` | creates one human task from `## Workflow follow-up` in the archived change's `tasks.md` | never | `created <tid>` or a skip/no-section message |
+| `follow-up` | files the `## Workflow follow-up` from the archived change's `tasks.md` as an `(unreleased)` ticket, versions open tickets at release and drops closed ones (ADR-0062, ADR-0073) | never | `created <tid>`, `released <tid>`, or a skip/no-section message |
 
 **Which candidates `close-candidates` closes.** For a change the pipeline proposed, the candidates orch stored when it proposed the change; agent text never adds ids. For a proposal written by hand, the ids on the first line `Candidates: <id>, <id>` of `proposal.md` (OpenSpec) or `spec.md` (Spec Kit) at the change's base commit, at most 50; other text is never scanned. Before each close orch reads the candidate again: it must be open, carry `openspec-candidate` and have no `role:` label, else it is skipped and logged. The reason is `Covered by change <name>, merged into <base> at <commit> (change pipeline run <run>)`. A `bd` failure holds the step; a retry closes the rest.
 
@@ -882,11 +882,11 @@ If a release has already made its release merge and tag but cannot complete, `or
 
 The release needs no `orch approve`: step 1 checked that the release branch is contained in the base, so the merges bring only the changelog; the human approved the change itself. **orch never pushes:** push the branches and the tag yourself. The release branch `chore/release-<version>` stays, like ticket branches.
 
-### Workflow follow-up
+### Workflow follow-up (ADR-0062, ADR-0073)
 
-Put `follow-up` after `release` in `steps`; configuration fails to load if it is present without an earlier `release`. After a successful release, the step reads the `## Workflow follow-up` section from the archived change's `tasks.md` at the change merge commit and creates one standalone `human-task` ticket named `Workflow follow-up of <change> (v<version>)`. The ticket has no parent or `change:` label, is related to the change ticket, and quotes the cleaned section with `> ` prefixes (cut at 8000 characters). The step does not wait for the ticket to close. If the run released nothing, the step skips with `follow-up skipped: nothing released in this run`; if the run has no change, it skips with `follow-up skipped: no change in this run`; if the change is not an OpenSpec change, it skips with `follow-up skipped: not an OpenSpec change`. If the archived `tasks.md` or its `## Workflow follow-up` section is missing, the step finishes without a ticket and logs `follow-up: no archived tasks.md of <change>` or `follow-up: no Workflow follow-up in tasks.md`, respectively.
+The `follow-up` step files the `## Workflow follow-up` section from the archived change's `tasks.md` at the change merge commit, even when the run has no `release` step. It creates one standalone `human-task` ticket named `Workflow follow-up of <change> (unreleased)`, with no parent or `change:` label, related to the change ticket, quoting the cleaned section with `> ` prefixes (cut at 8000 characters). The step records the ticket and versions each still-open one at the next release: its title becomes `Workflow follow-up of <change> (v<version>)` and its note is `released as v<version> (pipeline run <run>)`. Closed tickets are dropped with a log line and are never reopened. The step does not wait for tickets to close. Put `release` before `follow-up` only when both are listed; configuration fails to load with `steps: step 'follow-up' needs a release step before it` only when `release` is listed after `follow-up`. If the run has no change, it skips with `follow-up skipped: no change in this run`; if the change is not an OpenSpec change, it skips with `follow-up skipped: not an OpenSpec change`. If the archived `tasks.md` or its `## Workflow follow-up` section is missing, the step finishes without a ticket and logs `follow-up: no archived tasks.md of <change>` or `follow-up: no Workflow follow-up in tasks.md`, respectively.
 
-Migration: none.
+Migration: none. Before downgrading, remove `follow-up` from a `steps` list that does not contain `release`; older orch refuses that configuration at load (exit 2).
 
 ### restart-self
 
