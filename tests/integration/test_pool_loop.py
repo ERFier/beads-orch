@@ -592,23 +592,6 @@ def _assert_released(ws):
     assert _toolkit(ws, "rev-parse", "v0.2.0^{commit}") == _toolkit(ws, "rev-parse", "main")
 
 
-def test_req292_release_waits_for_a_merge_gate(workspace, tmp_path, monkeypatch, _no_leftovers):
-    ws = workspace()
-    events, go, p, out = _start_release_run(
-        ws, tmp_path, monkeypatch, _no_leftovers, ["A"], ["hold-change", "hold-merges"]
-    )
-    _wait(lambda: len(_merge_subjects(events)) == 1, p, "the merge gate starts", out)
-    (merge_subject,) = _merge_subjects(events)
-    (go / "change").write_text("", encoding="utf-8")
-    _wait(lambda: RELEASE_WAITS in out.text(), p, "release waits", out)
-    assert _toolkit(ws, "tag", "-l") == "v0.1.0"  # nothing is tagged while the merge gate runs
-    (go / merge_subject).write_text("", encoding="utf-8")
-    _finish(p, out)
-    assert out.text().count(RELEASE_WAITS) == 1
-    assert _gates(events).count(("gate-start", merge_subject)) == 1
-    _assert_released(ws)
-
-
 def test_req292_merge_waits_for_the_release(workspace, tmp_path, monkeypatch, _no_leftovers):
     ws = workspace()
     events, go, p, out = _start_release_run(
@@ -625,6 +608,7 @@ def test_req292_merge_waits_for_the_release(workspace, tmp_path, monkeypatch, _n
     (first,) = _merge_subjects(events)
     (go / "change").write_text("", encoding="utf-8")
     _wait(lambda: RELEASE_WAITS in out.text(), p, "release waits", out)
+    assert _toolkit(ws, "tag", "-l") == "v0.1.0"  # nothing is tagged while the merge gate runs
     # B is ready while the release waits; the loop's own state save can drop an approval written
     # at the same moment, so the approval is repeated until the state keeps it.
     (b,) = [x for x in ws.issues(REPO_RELEASE) if x.endswith("-002")]
@@ -644,6 +628,7 @@ def test_req292_merge_waits_for_the_release(workspace, tmp_path, monkeypatch, _n
     _wait(lambda: out.text().count("(approved by") == 2, p, "B merged", out)
     p.send_signal(signal.SIGINT)
     _finish(p, out)
+    assert _gates(events).count(("gate-start", first)) == 1  # A merges without a second gate
 
 
 def test_req292_release_gate_runs_next_to_merges(workspace, tmp_path, monkeypatch, _no_leftovers):

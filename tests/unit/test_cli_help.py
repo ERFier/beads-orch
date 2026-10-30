@@ -40,7 +40,20 @@ def missing_help(parser: argparse.ArgumentParser) -> list[str]:
 
 
 def test_every_command_and_argument_has_help():
-    assert missing_help(build_parser()) == []
+    parser = build_parser()
+    assert missing_help(parser) == []
+
+    def check_descriptions(parent: argparse.ArgumentParser, path: str = "orch") -> None:
+        for action in parent._actions:
+            if not isinstance(action, argparse._SubParsersAction):
+                continue
+            for name, child in action.choices.items():
+                if name in HIDDEN_COMMANDS:
+                    continue
+                assert not blank(child.description), f"{path} {name}: subcommand has no description"
+                check_descriptions(child, f"{path} {name}")
+
+    check_descriptions(parser)
 
 
 def test_option_without_help_is_named():
@@ -87,6 +100,13 @@ def test_help_output_has_description_and_flow():
         if action.dest == "approve"
     )
     assert "==SUPPRESS==" not in text
+
+
+def test_notify_help_explains_notification_use():
+    notify = subparsers_action(build_parser()).choices["notify"]
+    assert notify.description is not None
+    assert "configured notification channel" in notify.description
+    assert "orch run" in notify.description
 
 
 def test_hidden_command_has_no_help_row_and_is_not_in_usage():

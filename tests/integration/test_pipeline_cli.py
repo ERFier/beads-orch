@@ -136,6 +136,7 @@ def test_json_has_the_documented_keys(workspace):
         "db", "configured", "run", "change", "name", "started", "state", "paused", "index",
         "steps", "ticket", "hold", "batch", "proposal", "plan", "version", "tag",
         "next_batch", "queue", "requests",
+        "early", "max_changes", "in_flight",
     }  # fmt: skip
     assert repo["db"] == REPO and repo["configured"] is True and repo["ticket"] == "p"
     assert [x["status"] for x in repo["steps"]] == ["done", "done", "done", "waiting", None]
@@ -193,6 +194,52 @@ def test_display_writes_nothing(workspace):
     _run(ws, "pipeline")
     _run(ws, "pipeline", "--json")
     assert _file(ws).read_bytes() == before
+
+
+@pytest.mark.req("REQ-159")
+def test_req159_early_run_and_in_flight(workspace, monkeypatch, tmp_path):
+    ws = _setup(workspace, extra="max_changes = 1\n")
+    item = {
+        "name": "x",
+        "key": f"{REPO}:openspec/changes/x",
+        "change_ticket": "c",
+        "plan": "p",
+        "run": "123456789abc",
+    }
+    _put(
+        ws,
+        pipeline=_entry(
+            early=True,
+            change=None,
+            name=None,
+            index=4,
+            ticket=None,
+            proposal=None,
+            message="waiting for a change slot",
+            in_flight=[item, item | {"name": "\x1b[2J../x"}],
+        ),
+    )
+    before = _file(ws).read_bytes()
+    log = tmp_path / "bd.log"
+    monkeypatch.setenv("FAKE_BD_LOG", str(log))
+    code, out, _ = _run(ws, "pipeline")
+    assert code == 0
+    lines = out.splitlines()
+    assert lines[0] == (f"Pipeline of {REPO}: run 3f2a9c0d1e4b early, started 2026-10-19 10:00 UTC")
+    assert "plan               waiting   waiting for a change slot" in out
+    flight_line = "In flight (1 of 1): x (plan p)"
+    assert lines.index(flight_line) == 1 + len(STEPS)
+    assert lines[lines.index(flight_line) + 1].startswith("Next batch:")
+    assert "\x1b" not in out and "../x" not in out
+    code, out, _ = _run(ws, "pipeline", "--json")
+    assert code == 0
+    (repo,) = json.loads(out)["repos"]
+    assert repo["early"] is True
+    assert repo["max_changes"] == 1
+    assert repo["in_flight"] == [item]
+    assert _file(ws).read_bytes() == before
+    calls = [json.loads(x)["argv"] for x in log.read_text().splitlines()] if log.exists() else []
+    assert calls == []
 
 
 def test_no_pipeline_in_workspace(workspace):

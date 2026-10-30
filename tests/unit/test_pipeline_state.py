@@ -272,6 +272,166 @@ def test_req356_entry_unreleased_cap_and_begin(env):
 # ---------------------------------------------------------------- start condition
 
 
+IN_FLIGHT = {
+    "name": "x",
+    "key": "sys:openspec/changes/x",
+    "change_ticket": "ct-1",
+    "plan": "pl-1",
+    "run": RUN,
+}
+
+
+@pytest.mark.req("REQ-367")
+@pytest.mark.parametrize(
+    ("raw", "kept", "early", "expected_early"),
+    [
+        ({}, [], None, False),
+        ({"in_flight": [IN_FLIGHT]}, [IN_FLIGHT], True, True),
+        ({"in_flight": [{**IN_FLIGHT, "extra": 1}]}, [IN_FLIGHT], "true", False),
+        (
+            {"in_flight": [{**IN_FLIGHT, "change_ticket": None}]},
+            [{**IN_FLIGHT, "change_ticket": None}],
+            1,
+            False,
+        ),
+        *[
+            ({"in_flight": [{**IN_FLIGHT, field: value}]}, [], False, False)
+            for field, value in (
+                ("name", "../x"),
+                ("key", "app:openspec/changes/x"),
+                ("plan", "--all"),
+                ("change_ticket", "--all"),
+                ("run", "bad"),
+            )
+        ],
+        (
+            {"in_flight": [{**IN_FLIGHT, "name": f"x{i}"} for i in range(21)]},
+            [{**IN_FLIGHT, "name": f"x{i}"} for i in range(1, 21)],
+            True,
+            True,
+        ),
+    ],
+)
+def test_req367_entry_in_flight(env, raw, kept, early, expected_early):
+    raw = dict(raw)
+    if early is not None:
+        raw["early"] = early
+    e = pipeline.entry({"pipeline": {"sys": raw}}, "sys")
+    assert e["in_flight"] == kept
+    assert e["early"] is expected_early
+    pipeline._begin(e, "sys", None, 0, NOW)
+    assert e["in_flight"] == kept
+    assert e["early"] is False
+
+
+@pytest.mark.req("REQ-367")
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("name", "--all"),
+        ("name", "../x"),
+        ("name", "x\x1b[31m"),
+        ("name", "x‮"),
+        ("name", {"a": 1}),
+        ("plan", "-x"),
+        ("plan", {"a": 1}),
+        ("key", "app:openspec/changes/x"),
+        ("key", ["sys:x"]),
+        ("run", "a" * 13),
+        ("run", {"a": 1}),
+        ("change_ticket", {"a": 1}),
+        ("change_ticket", "--help"),
+    ],
+)
+def test_req367_hostile_in_flight_item_is_dropped(env, field, value):
+    raw = {"in_flight": [{**IN_FLIGHT, field: value}, IN_FLIGHT]}
+    e = pipeline.entry({"pipeline": {"sys": raw}}, "sys")
+    assert e["in_flight"] == [IN_FLIGHT]
+
+
+@pytest.mark.req("REQ-367")
+def test_req367_ten_thousand_in_flight_items_are_capped(env):
+    items = [{**IN_FLIGHT, "name": f"x{i}"} for i in range(10_000)]
+    items.insert(5, "junk")
+    e = pipeline.entry({"pipeline": {"sys": {"in_flight": items}}}, "sys")
+    assert [i["name"] for i in e["in_flight"]] == [f"x{i}" for i in range(9_980, 10_000)]
+
+
+@pytest.mark.req("REQ-368")
+@pytest.mark.parametrize("early", ["true", 1, {}, [], None, "True"])
+def test_req368_early_loads_only_the_boolean_true(env, early):
+    e = pipeline.entry({"pipeline": {"sys": {"early": early}}}, "sys")
+    assert e["early"] is False
+
+
+@pytest.mark.req("REQ-367")
+@pytest.mark.parametrize("in_flight", ["x", 5, {"name": "x"}, [None, 3, "x", []]])
+def test_req367_non_list_in_flight_loads_empty(env, in_flight):
+    e = pipeline.entry({"pipeline": {"sys": {"in_flight": in_flight}}}, "sys")
+    assert e["in_flight"] == []
+
+
+@pytest.mark.req("REQ-367")
+def test_req367_forged_change_ticket_never_reaches_issue(env, monkeypatch):
+    calls = []
+    monkeypatch.setattr(pipeline, "issue", lambda db, tid: calls.append(tid) or {})
+    forged = {**IN_FLIGHT, "change_ticket": "--help"}
+    s = {"specs": {IN_FLIGHT["key"]: {"done": False}}}
+    e = pipeline.entry({"pipeline": {"sys": {"in_flight": [forged, IN_FLIGHT]}}}, "sys")
+    pipeline._prune_in_flight(s, "sys", e, read_tickets=True)
+    assert calls == ["ct-1"]
+    assert e["in_flight"] == [IN_FLIGHT]
+
+
+@pytest.mark.req("REQ-367")
+@pytest.mark.parametrize(
+    ("record", "read_tickets", "raises", "dropped"),
+    [
+        ({"done": True}, False, False, True),
+        (None, False, False, True),
+        ({"done": False}, True, False, True),
+        ({"done": False}, False, False, False),
+        ({"done": False}, True, True, False),
+    ],
+)
+def test_req367_prune(env, monkeypatch, record, read_tickets, raises, dropped):
+    calls = []
+
+    def show(db, tid):
+        calls.append((db, tid))
+        if raises:
+            raise OSError("bd down")
+        return {"status": "closed"}
+
+    monkeypatch.setattr(pipeline, "issue", show)
+    s = {"specs": {} if record is None else {IN_FLIGHT["key"]: record}}
+    e = {**pipeline._defaults(), "in_flight": [dict(IN_FLIGHT)]}
+    pipeline._prune_in_flight(s, "sys", e, read_tickets=read_tickets)
+    assert e["in_flight"] == ([] if dropped else [IN_FLIGHT])
+    assert env.logs == (["pipeline sys: change x no longer in flight"] if dropped else [])
+    assert calls == ([("sys", "ct-1")] if read_tickets else [])
+
+
+@pytest.mark.req("REQ-367")
+@pytest.mark.parametrize("items", [[], [IN_FLIGHT]])
+def test_req367_tick_prunes_without_ticket_reads(env, monkeypatch, items):
+    def no_tickets(*args):
+        pytest.fail("tick pruning must not read tickets")
+
+    monkeypatch.setattr(pipeline, "issue", no_tickets)
+    e = {**pipeline._defaults(), "seen": [], "in_flight": items}
+    s = {"pipeline": {"sys": e}}
+    before = json.dumps(s, sort_keys=True)
+    tick(s)
+    assert s["pipeline"]["sys"]["in_flight"] == []
+    if items:
+        assert env.saved == [1]
+        assert env.logs == ["pipeline sys: change x no longer in flight"]
+    else:
+        assert json.dumps(s, sort_keys=True) == before
+        assert env.saved == []
+
+
 def spec_s(**done_flags):
     return {
         "specs": {f"sys:{k}": {"done": v} for k, v in done_flags.items()}
