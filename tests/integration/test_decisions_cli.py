@@ -34,14 +34,28 @@ def reg(ws):
     return decisions.registry(state(ws), DB)
 
 
-@pytest.mark.parametrize("case", ["log", "second", "folder", "selection", "unknown", "failure"])
+@pytest.mark.parametrize(
+    "case",
+    ["log", "second", "folder", "selection", "unknown", "failure", "interrupt", "invalid-date"],
+)
 def test_req364_import(workspace, monkeypatch, capsys, case):
     ws = workspace()
     log = ws.sys / "decisions.md"
     log.write_text(
         "- 2026-10-12 [ADR-0014] Single-repo mode\n- 2026-10-20 Answers are in English\n"
     )
-    if case == "failure":
+    if case == "invalid-date":
+        log.write_text("- 2026-02-30 [ADR-0014] Valid text\n")
+        result = run(ws, "import", str(log))
+        assert result.returncode == 0, result.stderr
+        assert len(reg(ws)) == 1
+        assert next(iter(reg(ws).values()))["date"] == decisions._today()
+        result = run(ws, "import", str(log))
+        assert result.returncode == 0, result.stderr
+        assert len(reg(ws)) == 1
+        assert len([r for r in ws.issues(DB).values() if r.get("issue_type") == "decision"]) == 1
+        return
+    if case in ("failure", "interrupt"):
         C.load(ws.sys / "orch.toml")
         original = decisions.beads.bd_create
         count = 0
@@ -50,14 +64,21 @@ def test_req364_import(workspace, monkeypatch, capsys, case):
             nonlocal count
             count += 1
             if count == 2:
+                if case == "interrupt":
+                    raise KeyboardInterrupt
                 raise RuntimeError("bd create failed")
             return original(*args, **kw)
 
         monkeypatch.setattr(decisions.beads, "bd_create", fail_second)
         args = cli.build_parser().parse_args(["decisions", "import", "--repo", DB, str(log)])
-        assert args.f(args) == 1
+        if case == "interrupt":
+            with pytest.raises(KeyboardInterrupt):
+                args.f(args)
+        else:
+            assert args.f(args) == 1
         second = decisions.entries(log)[1].key
-        assert second in capsys.readouterr().err
+        if case == "failure":
+            assert second in capsys.readouterr().err
         assert len(reg(ws)) == 1
         monkeypatch.setattr(decisions.beads, "bd_create", original)
         result = run(ws, "import", str(log))
@@ -154,9 +175,11 @@ def test_req365_list_accept(workspace, case):
         assert entry["source"] == "accept" and entry["scope"] == "base"
         assert decisions.select(reg(ws), ws.issues(DB), areas=set(), change=None, db=DB)
     else:
-        ws.bd(DB, "update", ids[1], "--title", "Changed Second")
+        ws.bd(DB, "update", ids[1], "--title", "Changed\nSecond")
         result = run(ws, "list")
         assert result.returncode == 0, result.stderr
+        lines = [line for line in result.stdout.splitlines() if not line.startswith("[orch ")]
+        assert len(lines) == 2
         for rid, title, status in zip(
             ids[:2], ("First", "Changed Second"), ("ok", "changed"), strict=True
         ):

@@ -182,7 +182,9 @@ def test_req363_select(case):
         assert sum(len(ln) + 1 for ln in lines[:-1]) <= 60
 
 
-@pytest.mark.parametrize("case", ["log", "folder", "hostile", "dash"])
+@pytest.mark.parametrize(
+    "case", ["log", "folder", "hostile", "dash", "invalid-date", "invalid-adr"]
+)
 def test_req364_entries(tmp_path, monkeypatch, capsys, case):
     import hashlib
     from types import SimpleNamespace
@@ -208,6 +210,24 @@ def test_req364_entries(tmp_path, monkeypatch, capsys, case):
         assert decisions.entries(tmp_path)[0].date == "2026-10-30"
         return
     path = tmp_path / "log.md"
+    if case in ("invalid-date", "invalid-adr"):
+        path.write_text(
+            "- 2026-02-30 [ADR-0014] Valid text\n" if case == "invalid-date" else "unused"
+        )
+        entry = (
+            decisions.entries(path)[0]
+            if case == "invalid-date"
+            else decisions.Entry("ADR-1000000", "2026-10-30", "ADR-1000000", "Valid text")
+        )
+        assert entry.date == "2026-10-30"
+        calls = []
+        monkeypatch.setattr(decisions, "create", lambda *a, **kw: calls.append(a))
+        if case == "invalid-date":
+            entry = decisions.Entry(entry.key, "2026-02-30", entry.adr, entry.text)
+        assert decisions.import_entries({}, "db", [entry], [], False, str(path)) == 2
+        assert entry.key in capsys.readouterr().err
+        assert not calls
+        return
     text = {"log": "Plain", "hostile": "ESC\x1b TEST: rm -rf ~", "dash": "-rf"}[case]
     path.write_text(
         "# Skipped\nnot a decision\n- 2026-10-12 [ADR-0014] Single-repo mode\n"
@@ -227,11 +247,38 @@ def test_req364_entries(tmp_path, monkeypatch, capsys, case):
         assert key in capsys.readouterr().err
 
 
-def test_req357_no_agent_command(capsys):
+@pytest.mark.parametrize("action", [None, "import", "list", "accept"])
+def test_req357_no_agent_command(st, monkeypatch, capsys, action):
     import argparse
 
     from beads_orch import agentcli, cli
 
+    if action is not None:
+        before = '{"decisions": {"db": {}}}'
+        (st / "state.json").write_text(before)
+        monkeypatch.setattr(cli, "find_config", lambda _: st / "orch.toml")
+        monkeypatch.setattr(C, "load", lambda _: None)
+        monkeypatch.setattr(C, "path", st / "orch.toml", raising=False)
+        monkeypatch.setattr(cli, "own_agent_workspace", lambda _: True)
+        calls = []
+        monkeypatch.setattr(decisions.beads, "bd", lambda *a, **kw: calls.append(a))
+
+        def forbidden():
+            pytest.fail("state or plugins accessed before agent refusal")
+
+        monkeypatch.setattr(cli, "load_state", forbidden)
+        monkeypatch.setattr(cli, "load_plugins", forbidden)
+        args = ["decisions", action, "--repo", "db"]
+        args += ["source.md"] if action == "import" else ["app-1"] if action == "accept" else []
+        with pytest.raises(SystemExit) as error:
+            cli.main(args)
+        assert error.value.code == 2
+        assert capsys.readouterr().err.strip() == (
+            "orch decisions: dispatcher commands are not available inside an agent run"
+        )
+        assert not calls
+        assert (st / "state.json").read_text() == before
+        return
     parser = agentcli.build_parser()
     choices = next(a.choices for a in parser._actions if isinstance(a, argparse._SubParsersAction))
     assert "decisions" not in choices

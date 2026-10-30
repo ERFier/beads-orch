@@ -418,12 +418,15 @@ def cmd_decisions(a: argparse.Namespace) -> int:
                 print(line)
             return 0
         if a.action == "import":
-            code = decisions.import_entries(
-                s, a.repo, decisions.entries(Path(a.path)), a.only, a.dry_run, a.path
-            )
+            try:
+                code = decisions.import_entries(
+                    s, a.repo, decisions.entries(Path(a.path)), a.only, a.dry_run, a.path
+                )
+            finally:
+                if not a.dry_run:
+                    save_state(s)
         else:
             code = decisions.accept(s, a.repo, a.ids)
-        if a.action != "import" or not a.dry_run:
             save_state(s)
         return code
     except (OSError, RuntimeError, subprocess.SubprocessError, ValueError) as error:
@@ -3238,7 +3241,7 @@ def cmd_complete(a):
 
 
 REFUSED_IN_AGENT_RUN = frozenset(
-    {"run", "plan", "approve", "answer", "notify", "unpause", "pause", "secret"}
+    {"run", "plan", "approve", "answer", "notify", "unpause", "pause", "secret", "decisions"}
 )
 REFUSED_ACTIONS_IN_AGENT_RUN = frozenset(
     {

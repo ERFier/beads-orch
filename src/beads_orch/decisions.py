@@ -419,8 +419,8 @@ def entries(path: Path) -> list[Entry]:
             try:
                 result = git("log", "-1", "--format=%cs", "--", file.name, cwd=file.parent)
                 if _DATE_RE.fullmatch(result.stdout.strip()):
-                    day = result.stdout.strip()
-            except (OSError, RuntimeError, subprocess.SubprocessError):
+                    day = _date.fromisoformat(result.stdout.strip()).isoformat()
+            except (OSError, RuntimeError, subprocess.SubprocessError, ValueError):
                 pass
             out.append(Entry(key, day, key, clean(f"{heading} see {file}")[:2000]))
         return out
@@ -431,7 +431,11 @@ def entries(path: Path) -> list[Entry]:
         day, adr = _today(), None
         dated = re.match(r"([0-9]{4}-[0-9]{2}-[0-9]{2}) ", text)
         if dated:
-            day, text = dated[1], text[dated.end() :]
+            text = text[dated.end() :]
+            try:
+                day = _date.fromisoformat(dated[1]).isoformat()
+            except ValueError:
+                pass  # an impossible date uses today, like an absent date
         tagged = re.match(r"\[(ADR-[0-9]{4,6})\] ", text)
         if tagged:
             adr, text = tagged[1], text[tagged.end() :]
@@ -464,6 +468,25 @@ def import_entries(
             continue
         if e.text.lstrip().startswith("-"):
             print(f"decisions import: {e.key}: text must not start with -", file=sys.stderr)
+            return 2
+        # Validate source metadata before creating a record that could not be registered.
+        if (
+            entry_ok(
+                "import",
+                {
+                    "sha": "0" * 64,
+                    "date": e.date,
+                    "adr": e.adr,
+                    "areas": [],
+                    "change": None,
+                    "scope": "base",
+                    "superseded_by": None,
+                    "source": f"import:{e.key}",
+                },
+            )
+            is None
+        ):
+            print(f"decisions import: {e.key}: invalid registry metadata", file=sys.stderr)
             return 2
         try:
             rid, sha = create(
@@ -525,8 +548,11 @@ def accept(s: dict, db: str, ids: list[str]) -> int:
 
 def list_lines(s: dict, db: str) -> list[str]:
     rows = records(db)
-    return [
-        f"{rid}  {e['date']}  {e.get('adr') or '-'}  {e['scope']}  "
-        f"{state_of(db, rid, e, rows.get(rid))}  {clean((rows.get(rid) or {}).get('title') or '')}"
-        for rid, e in registry(s, db).items()
-    ]
+    lines = []
+    for rid, e in registry(s, db).items():
+        title = " ".join(clean((rows.get(rid) or {}).get("title") or "").split())
+        lines.append(
+            f"{rid}  {e['date']}  {e.get('adr') or '-'}  {e['scope']}  "
+            f"{state_of(db, rid, e, rows.get(rid))}  {title}"
+        )
+    return lines
