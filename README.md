@@ -87,6 +87,7 @@ orch unpause [<provider>]                       # end a provider pause early (al
 orch expedite <ticket>|--change <name> [--repo <name>]   # run a ticket tree or an OpenSpec change first
 orch unexpedite <ticket>|--change <name> [--repo <name>]   # remove an expedite mark
 orch logs <ticket> [--repo <name>] [--last | --run <n>]   # find a ticket's runs and print a log with the transcript path
+orch gate run <ticket|branch> --stage <attempt|integration|base|release> [--backend <name>]...   # replay a stage's gate through its gate backends; writes no state
 orch metrics [--since <date>] [--csv <dir>] [--tests]   # time, tokens and cost per change, ticket, role, tool, day and gate scope; --tests: slowest tests
 orch candidates [--json]                       # show the stored ranking of open OpenSpec candidates
 orch candidates rank                            # create a ranking ticket (the `rank` role runs it)
