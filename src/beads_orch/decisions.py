@@ -69,6 +69,11 @@ def create(
     return rid, digest(row.get("title") or "", row.get("description") or "")
 
 
+def _change_ok(v: str) -> bool:
+    """A label value that is a plain folder name: no path separators, not `.` or `..`."""
+    return change_value_ok(v) and "/" not in v and "\\" not in v and v not in (".", "..")
+
+
 def entry_ok(rid: object, raw: object) -> dict | None:
     """The clean registry entry, or None when the id or any field is bad."""
     if not _id_ok(rid) or not isinstance(raw, dict):
@@ -90,10 +95,10 @@ def entry_ok(rid: object, raw: object) -> dict | None:
         isinstance(a, str) and AREA_RE.fullmatch(a) for a in areas
     ):
         return None
-    if change is not None and not (isinstance(change, str) and change_value_ok(change)):
+    if change is not None and not (isinstance(change, str) and _change_ok(change)):
         return None
     if scope != "base" and not (
-        isinstance(scope, str) and scope.startswith("change:") and change_value_ok(scope[7:])
+        isinstance(scope, str) and scope.startswith("change:") and _change_ok(scope[7:])
     ):
         return None
     if sup is not None and not _id_ok(sup):
@@ -404,7 +409,7 @@ def entries(path: Path) -> list[Entry]:
     if path.is_dir():
         for file in sorted(path.glob("*.md")):
             number = re.match(r"[0-9]+", file.name)
-            if number is None:
+            if number is None or not file.is_file():
                 continue
             key = f"ADR-{int(number[0]):04d}"
             heading = next(
