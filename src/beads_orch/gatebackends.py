@@ -3,13 +3,19 @@
 from __future__ import annotations
 
 import math
+import os
 import re
+import subprocess
+import tempfile
+import time
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
-from dataclasses import dataclass
+from contextlib import nullcontext
+from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
+from . import hooks
 from .util import log
 
 _ID_OK = re.compile(r"[A-Za-z0-9_./:\[\]-]{1,200}")
@@ -188,3 +194,138 @@ def read_result(raw: object, report_dir: str) -> Result:
         _dropped("extra_fingerprint")
         extra = ""
     return Result(status, tuple(steps), tuple(junit), tuple(failed_tests), output, extra)
+
+
+@hooks.gate_backend("shell", builtin=True)
+class ShellBackend(LocalBackend):
+    """Today's gate: the ticket's command in the configured gate shell (ADR-0079 Decision 3)."""
+
+    def argv(self, request: Request) -> list[str]:
+        from . import gitops
+
+        if not (request.setup or request.check):
+            return [*gitops.C.gate_shell, request.selector]
+        fd, status = tempfile.mkstemp(prefix="orch-gate-status-", dir=request.run_dir or None)
+        os.close(fd)
+        env: Any = request.env  # the runner's own dict, so the status path reaches the process
+        env["ORCH_GATE_STATUS"] = status
+        script = gitops.gate_script(request.setup, request.selector, request.check)
+        return [*gitops.C.gate_shell, script]
+
+    def parse(self, request: Request, rc: int | None, output: str) -> dict:
+        from . import gitops
+        from .failures import classify_gate
+
+        if rc is None:
+            return {"status": "timeout", "steps": [_step("command", "timeout")], "output": output}
+        if rc == 0:
+            return {"status": "pass", "steps": [_step("command", "pass")], "output": output}
+        status = request.env.get("ORCH_GATE_STATUS", "")
+        word = gitops._status_word(status) if status else ""
+        if request.setup and word == "setup":
+            name, state, kind = "setup", "env", "env"
+        elif request.check and word == "check":
+            name, state, kind = "check", "fail", "fail"
+        else:
+            env = classify_gate(rc, output, shell=gitops.C.gate_shell[0]) == "env"
+            name, state, kind = "command", "env" if env else "fail", "env" if env else "fail"
+        return {
+            "status": kind,
+            "steps": [_step(name, state)],
+            "failed_tests": gitops.gate_test_ids(output),
+            "output": output,
+        }
+
+
+def _step(name: str, status: str) -> dict:
+    return {"name": name, "status": status, "duration_s": None, "cache_hit": False}
+
+
+class LocalRun(NamedTuple):
+    rc: int | None
+    output: str
+    setup_failed: bool
+    check_failed: bool
+    word: str  # the status word of a failed run, "" when none
+
+
+def run_local(
+    backend: LocalBackend,
+    request: Request,
+    *,
+    db: str,
+    stage: str,
+    ticket: str,
+    profile: bool = True,
+) -> LocalRun:
+    """Run one local backend's argv as a gate process (the process part of `_gate_once`)."""
+    from . import gitops, journal, pool, progress, schedule
+    from .util import temp_env
+
+    gitops._gate_readings.value = None
+    gitops._gate_profile.value = None
+    gitops._gate_started.value = None
+    run_dir = gitops.make_run_temp(gitops.run_root(), "gate")
+    status = ""
+    try:
+        extra = dict(request.env) | temp_env(run_dir)
+        act = schedule.current() if profile else schedule.Active()
+        gitops._gate_profile.value = (
+            act.gate_workers,
+            act.nice or 0,
+            gitops._safe(schedule.usable_cpus),
+        )
+        if act.gate_workers is not None:
+            extra["ORCH_GATE_WORKERS"] = str(act.gate_workers)
+        request = replace(request, env=extra, run_dir="" if run_dir is None else str(run_dir))
+        argv = backend.argv(request)
+        status = extra.get("ORCH_GATE_STATUS", "")
+        if not isinstance(backend, ShellBackend):
+            argv = check_argv(argv)
+        admitted = (
+            pool.admit(
+                gitops.pool_need(stage, db, "", gate=True), label=f"{ticket or db}: {stage} gate"
+            )
+            if stage
+            else nullcontext()
+        )
+        shown = (
+            progress.phase(
+                ticket or db,
+                f"{stage} gate",
+                expect=progress.estimate("gate", db, {"stage": stage, "outcome": "passed"}),
+                announce=False,
+            )
+            if stage
+            else nullcontext()
+        )
+        with admitted, shown:
+            gitops._gate_started.value = (journal.now(), time.monotonic())
+            r = gitops.sh(
+                argv,
+                cwd=request.worktree,
+                check=False,
+                timeout=request.timeout_s,
+                group=True,
+                extra_env=extra or None,
+                nice=act.nice,
+            )
+        gitops._gate_readings.value = (
+            getattr(r, "peak_rss_mb", None),
+            getattr(r, "cpu_s", None),
+        )
+        word = gitops._status_word(status) if status and r.returncode else ""
+        setup_failed = bool(request.setup) and word == "setup"
+        check_failed = bool(request.check) and word == "check"
+    except subprocess.TimeoutExpired as e:
+        gitops._gate_readings.value = (getattr(e, "peak_rss_mb", None), None)
+        return LocalRun(
+            None, gitops._as_text(e.stdout) + gitops._as_text(e.stderr), False, False, ""
+        )
+    finally:
+        try:
+            if status:
+                gitops._remove_status(status)
+        finally:
+            gitops.remove_run_temp(run_dir)
+    return LocalRun(r.returncode, r.stdout + r.stderr, setup_failed, check_failed, word)
