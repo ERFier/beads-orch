@@ -29,6 +29,8 @@ table has one row for it, not one per name.
 | `answer:human` | The question waits for a human; no role is attached. | orch (cli, kinds) | orch (state) | no, orch sets it when the answerer is a human | no, record the answer with `orch answer`, which closes the question; the closed ticket may keep the label, and orch removes it when it reroutes the question to an answer role |
 | `answer:system` | The question was passed to the system repo's answerer; no role is attached, so orch does not dispatch it. | orch (cli) | human | no, orch sets it with the ask | no |
 | `change:<name>` | The ticket belongs to the change `<name>`; its epic and branch follow the change. | orch (specs, kinds, pipeline) | orch (agents, kinds, gitops, beads) | no, orch sets it when it plans the change | no |
+| `decision` | The ticket is a decision record (type `decision`, priority 4, no role, so orch never dispatches it). | orch (decisions) | orch (decisions) | no, orch sets it when it records a decision | no |
+| `area:<name>` | An area of a decision record, one label per area. | orch (decisions) | orch (decisions) | no, orch sets it when it records a decision | no |
 | `batch:<name>` | The candidate belongs to the ranked batch `<name>`. | orch (candidates) | orch (candidates) | no, the ranking sets it | no, the next ranking replaces it |
 | `spec` | The ticket plans a spec folder. | orch (specs) | human | no, orch sets it when it plans | no |
 | `spec:<format>` | The spec format of the folder, `openspec` or `speckit`. | orch (specs) | human | no, orch sets it when it plans | no |
