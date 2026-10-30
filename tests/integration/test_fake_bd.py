@@ -821,23 +821,26 @@ class TestFakeBdMetadataAndClaims:
         rows = json.loads(bd("list", "--json").stdout)
         assert rows[0]["metadata"] == {"orch": "v"}
 
-    def test_claim_uses_actor_and_repeats(self, bd):
-        actor = "orch-aaaaaaaaaaaa"
+    @pytest.mark.parametrize(
+        ("actor", "expected"), [(None, "fake"), ("orch-aaaaaaaaaaaa", "orch-aaaaaaaaaaaa")]
+    )
+    def test_claim_uses_actor_and_repeats(self, bd, actor, expected):
         assert bd("update", bd.iid, "--claim", actor=actor).returncode == 0
         shown = self._show(bd)
-        assert (shown["status"], shown["assignee"]) == ("in_progress", actor)
+        assert (shown["status"], shown["assignee"]) == ("in_progress", expected)
         assert bd("update", bd.iid, "--claim", actor=actor).returncode == 0
+        assert self._show(bd) == shown
 
-    def test_claim_by_other_actor_is_refused(self, bd):
+    @pytest.mark.parametrize(
+        "extra", [[], ["--status", "open"], ["--assignee", ""], ["--assignee="]]
+    )
+    def test_claim_by_other_actor_is_refused(self, bd, extra):
         bd("update", bd.iid, "--claim", actor="orch-aaaaaaaaaaaa")
-        r = bd("update", bd.iid, "--claim", actor="orch-bbbbbbbbbbbb")
+        before = self._show(bd)
+        r = bd("update", bd.iid, "--claim", *extra, actor="orch-bbbbbbbbbbbb")
         assert r.returncode == 1
         assert "already claimed by orch-aaaaaaaaaaaa" in r.stderr
-        assert self._show(bd)["assignee"] == "orch-aaaaaaaaaaaa"
-
-    def test_claim_without_actor_defaults_to_fake(self, bd):
-        bd("update", bd.iid, "--claim")
-        assert self._show(bd)["assignee"] == "fake"
+        assert self._show(bd) == before
 
     def test_empty_assignee_clears_and_help_lists_flags(self, bd):
         bd("update", bd.iid, "--claim")

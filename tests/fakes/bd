@@ -80,15 +80,16 @@ elif c == "update" and "--help" in a:
           "      --unset-metadata key       Remove a metadata key (repeatable)")
 elif c == "update":
     t = d["i"][a[1]]
+    actor = os.environ.get("BEADS_ACTOR") or "fake"
+    if ("--claim" in a and t["status"] == "in_progress"
+            and t.get("assignee") and t["assignee"] != actor):
+        print(f"already claimed by {t['assignee']}", file=sys.stderr); sys.exit(1)
     if "--title" in a: t["title"] = opt("--title")
     if "--status" in a: t["status"] = opt("--status")
     if "--assignee" in a: t["assignee"] = opt("--assignee")
     for arg in a:
         if arg.startswith("--assignee="): t["assignee"] = arg.split("=", 1)[1]
     if "--claim" in a:
-        actor = os.environ.get("BEADS_ACTOR") or "fake"
-        if t["status"] == "in_progress" and t["assignee"] and t["assignee"] != actor:
-            print(f"already claimed by {t['assignee']}", file=sys.stderr); sys.exit(1)
         t["assignee"] = actor; t["status"] = "in_progress"
     for n, arg in enumerate(a[:-1]):
         if arg == "--set-metadata":

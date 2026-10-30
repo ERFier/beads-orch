@@ -581,6 +581,15 @@ func main() {
 			fmt.Fprintf(os.Stderr, "issue not found: %s\n", args[1])
 			exit(1)
 		}
+		claim := hasFlag(args, "--claim")
+		actor := os.Getenv("BEADS_ACTOR")
+		if actor == "" {
+			actor = "fake"
+		}
+		if claim && issue.Status == "in_progress" && issue.Assignee != "" && issue.Assignee != actor {
+			fmt.Fprintf(os.Stderr, "already claimed by %s\n", issue.Assignee)
+			exit(1)
+		}
 		issue.Title = opt(args, "--title", issue.Title)
 		issue.Status = opt(args, "--status", issue.Status)
 		issue.Assignee = opt(args, "--assignee", issue.Assignee)
@@ -589,15 +598,7 @@ func main() {
 				issue.Assignee = strings.SplitN(arg, "=", 2)[1]
 			}
 		}
-		if hasFlag(args, "--claim") {
-			actor := os.Getenv("BEADS_ACTOR")
-			if actor == "" {
-				actor = "fake"
-			}
-			if issue.Status == "in_progress" && issue.Assignee != "" && issue.Assignee != actor {
-				fmt.Fprintf(os.Stderr, "already claimed by %s\n", issue.Assignee)
-				exit(1)
-			}
+		if claim {
 			issue.Assignee = actor
 			issue.Status = "in_progress"
 		}
