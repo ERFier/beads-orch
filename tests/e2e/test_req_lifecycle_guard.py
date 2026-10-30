@@ -73,7 +73,7 @@ def _alive(pid: int) -> bool:
 @pytest.mark.parametrize("assignee", ["", "alice"])
 def test_req20_a_close_and_claim_are_restored(workspace, tmp_path, monkeypatch, assignee):
     ws = workspace()
-    tid = _ticket(ws, tmp_path, "bd('update', tid, '--claim')\nbd('close', tid)")
+    tid = _ticket(ws, tmp_path, "bd('update', tid, '--assignee=fake')\nbd('close', tid)")
     if assignee:
         ws.bd("csaf-toolkit", "update", tid, f"--assignee={assignee}")
     calls = _record(monkeypatch, tmp_path)
@@ -203,7 +203,7 @@ def test_req20_d_other_ticket_closed_by_the_run_stays_closed(workspace, tmp_path
 
 def test_req20_e_assignee_force_is_one_argument(workspace, tmp_path, monkeypatch):
     ws = workspace()
-    tid = _ticket(ws, tmp_path, "bd('update', tid, '--claim')")
+    tid = _ticket(ws, tmp_path, "bd('update', tid, '--assignee=fake')")
     ws.bd("csaf-toolkit", "update", tid, "--assignee=--force")
     calls = _record(monkeypatch, tmp_path)
     ws.orch("run", "--once")

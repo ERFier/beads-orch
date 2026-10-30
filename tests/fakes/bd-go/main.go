@@ -16,20 +16,21 @@ import (
 // Issue fields are declared in the same order Python writes them so that
 // encoding/json (which respects declaration order) produces the right output.
 type Issue struct {
-	ID          string     `json:"id"`
-	Title       string     `json:"title"`
-	Desc        string     `json:"description"`
-	Priority    int        `json:"priority"`
-	IssueType   string     `json:"issue_type"`
-	Status      string     `json:"status"`
-	Assignee    string     `json:"assignee"`
-	Labels      []string   `json:"labels"`
-	Deps        []string   `json:"deps"`
-	Links       [][]string `json:"links,omitempty"`
-	Notes       string     `json:"notes,omitempty"`
-	Comments    []Comment  `json:"comments,omitempty"`
-	CloseReason *string    `json:"close_reason,omitempty"`
-	ClosedAt    string     `json:"closed_at,omitempty"`
+	ID          string            `json:"id"`
+	Title       string            `json:"title"`
+	Desc        string            `json:"description"`
+	Priority    int               `json:"priority"`
+	IssueType   string            `json:"issue_type"`
+	Status      string            `json:"status"`
+	Assignee    string            `json:"assignee"`
+	Labels      []string          `json:"labels"`
+	Deps        []string          `json:"deps"`
+	Links       [][]string        `json:"links,omitempty"`
+	Notes       string            `json:"notes,omitempty"`
+	Comments    []Comment         `json:"comments,omitempty"`
+	CloseReason *string           `json:"close_reason,omitempty"`
+	ClosedAt    string            `json:"closed_at,omitempty"`
+	Metadata    map[string]string `json:"metadata,omitempty"`
 }
 
 type Dependency struct {
@@ -567,9 +568,26 @@ func main() {
 			fmt.Fprintln(os.Stderr, "update: id required")
 			exit(1)
 		}
+		if args[1] == "--help" {
+			fmt.Println("Usage: bd update [id] [flags]\n\nFlags:\n" +
+				"      --assignee string       Assignee\n" +
+				"      --claim                 Atomically claim the issue for BEADS_ACTOR\n" +
+				"      --set-metadata key=value   Set a metadata key (repeatable)\n" +
+				"      --unset-metadata key       Remove a metadata key (repeatable)")
+			return
+		}
 		issue, ok := db.I.get(args[1])
 		if !ok {
 			fmt.Fprintf(os.Stderr, "issue not found: %s\n", args[1])
+			exit(1)
+		}
+		claim := hasFlag(args, "--claim")
+		actor := os.Getenv("BEADS_ACTOR")
+		if actor == "" {
+			actor = "fake"
+		}
+		if claim && issue.Status == "in_progress" && issue.Assignee != "" && issue.Assignee != actor {
+			fmt.Fprintf(os.Stderr, "already claimed by %s\n", issue.Assignee)
 			exit(1)
 		}
 		issue.Title = opt(args, "--title", issue.Title)
@@ -580,9 +598,24 @@ func main() {
 				issue.Assignee = strings.SplitN(arg, "=", 2)[1]
 			}
 		}
-		if hasFlag(args, "--claim") {
-			issue.Assignee = "fake"
+		if claim {
+			issue.Assignee = actor
 			issue.Status = "in_progress"
+		}
+		for n := 0; n+1 < len(args); n++ {
+			switch args[n] {
+			case "--set-metadata":
+				k, v, _ := strings.Cut(args[n+1], "=")
+				if issue.Metadata == nil {
+					issue.Metadata = map[string]string{}
+				}
+				issue.Metadata[k] = v
+			case "--unset-metadata":
+				delete(issue.Metadata, args[n+1])
+			}
+		}
+		if len(issue.Metadata) == 0 {
+			issue.Metadata = nil
 		}
 		if notes, ok := optMaybe(args, "--append-notes"); ok && notes != "" {
 			if issue.Notes == "" {

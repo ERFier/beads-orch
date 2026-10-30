@@ -72,14 +72,32 @@ elif c == "comments" and a[1:2] == ["add"]:
     comment = {"text": a[3]}
     d["i"][a[2]].setdefault("comments", []).append(comment)
     save(); out(comment)
+elif c == "update" and "--help" in a:
+    print("Usage: bd update [id] [flags]\n\nFlags:\n"
+          "      --assignee string       Assignee\n"
+          "      --claim                 Atomically claim the issue for BEADS_ACTOR\n"
+          "      --set-metadata key=value   Set a metadata key (repeatable)\n"
+          "      --unset-metadata key       Remove a metadata key (repeatable)")
 elif c == "update":
     t = d["i"][a[1]]
+    actor = os.environ.get("BEADS_ACTOR") or "fake"
+    if ("--claim" in a and t["status"] == "in_progress"
+            and t.get("assignee") and t["assignee"] != actor):
+        print(f"already claimed by {t['assignee']}", file=sys.stderr); sys.exit(1)
     if "--title" in a: t["title"] = opt("--title")
     if "--status" in a: t["status"] = opt("--status")
     if "--assignee" in a: t["assignee"] = opt("--assignee")
     for arg in a:
         if arg.startswith("--assignee="): t["assignee"] = arg.split("=", 1)[1]
-    if "--claim" in a: t["assignee"] = "fake"; t["status"] = "in_progress"
+    if "--claim" in a:
+        t["assignee"] = actor; t["status"] = "in_progress"
+    for n, arg in enumerate(a[:-1]):
+        if arg == "--set-metadata":
+            k, _, v = a[n+1].partition("=")
+            t.setdefault("metadata", {})[k] = v
+        elif arg == "--unset-metadata":
+            t.get("metadata", {}).pop(a[n+1], None)
+    if not t.get("metadata"): t.pop("metadata", None)
     if "--append-notes" in a and a.index("--append-notes") + 1 < len(a):
         v = opt("--append-notes")
         if v:
