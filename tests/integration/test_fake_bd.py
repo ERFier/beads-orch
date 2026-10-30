@@ -775,3 +775,74 @@ class TestFakeBdVersion:
         assert r.returncode == 0, r.stderr
         assert r.stdout == "bd version 1.3.1 (fake)\n"
         assert not log.exists()
+
+
+class TestFakeBdMetadataAndClaims:
+    """Both fakes store metadata and honour --claim with BEADS_ACTOR (ADR-0081)."""
+
+    @pytest.fixture(params=["python", "native"])
+    def bd(self, request, tmp_path):
+        if request.param == "python":
+            cmd = [sys.executable, str(_FAKES / "bd")]
+        else:
+            native = _native_bd_exe()
+            if native is None:
+                pytest.skip("no native bd binary for this platform")
+            cmd = [str(native)]
+        bd_dir = tmp_path / _PARITY_PREFIX / ".beads"
+        bd_dir.mkdir(parents=True)
+        base = {k: v for k, v in os.environ.items() if k != "BEADS_ACTOR"}
+        base["BEADS_DIR"] = str(bd_dir)
+
+        def run(*args, actor=None):
+            env = base | ({"BEADS_ACTOR": actor} if actor else {})
+            return subprocess.run(
+                [*cmd, *args], env=env, capture_output=True, text=True, encoding="utf-8"
+            )
+
+        iid = json.loads(run("create", "T").stdout)["id"]
+        run.iid = iid  # type: ignore[attr-defined]
+        return run
+
+    def _show(self, bd):
+        return json.loads(bd("show", bd.iid, "--json").stdout)[0]
+
+    def test_set_metadata_last_wins_and_unset_removes(self, bd):
+        i = bd.iid
+        assert bd("update", i, "--set-metadata", "orch=a=b").returncode == 0
+        assert self._show(bd)["metadata"] == {"orch": "a=b"}
+        bd("update", i, "--set-metadata", "orch=2", "--set-metadata", "x=1")
+        assert self._show(bd)["metadata"] == {"orch": "2", "x": "1"}
+        bd("update", i, "--unset-metadata", "orch", "--unset-metadata", "x")
+        assert "metadata" not in self._show(bd)
+
+    def test_list_rows_carry_metadata(self, bd):
+        bd("update", bd.iid, "--set-metadata", "orch=v")
+        rows = json.loads(bd("list", "--json").stdout)
+        assert rows[0]["metadata"] == {"orch": "v"}
+
+    def test_claim_uses_actor_and_repeats(self, bd):
+        actor = "orch-aaaaaaaaaaaa"
+        assert bd("update", bd.iid, "--claim", actor=actor).returncode == 0
+        shown = self._show(bd)
+        assert (shown["status"], shown["assignee"]) == ("in_progress", actor)
+        assert bd("update", bd.iid, "--claim", actor=actor).returncode == 0
+
+    def test_claim_by_other_actor_is_refused(self, bd):
+        bd("update", bd.iid, "--claim", actor="orch-aaaaaaaaaaaa")
+        r = bd("update", bd.iid, "--claim", actor="orch-bbbbbbbbbbbb")
+        assert r.returncode == 1
+        assert "already claimed by orch-aaaaaaaaaaaa" in r.stderr
+        assert self._show(bd)["assignee"] == "orch-aaaaaaaaaaaa"
+
+    def test_claim_without_actor_defaults_to_fake(self, bd):
+        bd("update", bd.iid, "--claim")
+        assert self._show(bd)["assignee"] == "fake"
+
+    def test_empty_assignee_clears_and_help_lists_flags(self, bd):
+        bd("update", bd.iid, "--claim")
+        bd("update", bd.iid, "--assignee", "")
+        assert self._show(bd)["assignee"] == ""
+        helptext = bd("update", "--help").stdout
+        assert "--set-metadata" in helptext
+        assert "--claim" in helptext
