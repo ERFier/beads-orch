@@ -33,6 +33,8 @@ from . import (
     decisions,
     doctor,
     flow,
+    flowdef,
+    flowrender,
     hooks,
     journal,
     kinds,
@@ -2546,6 +2548,26 @@ def _show_text(parts, run_time: list[str]) -> str:
     return "\n".join(lines)
 
 
+def cmd_flow(a):
+    return cmd_flow_show(a)
+
+
+def cmd_flow_show(a):
+    """Print orch's built-in flow from orch.toml alone: no state, lock, bd or process."""
+    repo = C.system if a.repo is None else a.repo
+    if repo not in all_dbs():
+        print(f"flow show: unknown repo {one_line(repo, 64)!r}", file=sys.stderr)
+        return 2
+    doc = flowdef.build(C, repo, [a.level] if a.level else None)
+    problems = flowdef.validate(doc)
+    if problems:
+        for p in problems:
+            print(f"flow show: {p}", file=sys.stderr)
+        return 1
+    print(flowrender.render(doc, a.format))
+    return 0
+
+
 def cmd_prompts_show(a):
     """Print the next-run prompt of a role or ticket part by part; writes nothing (ADR-0063)."""
     from . import agents
@@ -2644,7 +2666,9 @@ def _completes(action: argparse.Action, kind: str) -> argparse.Action:
     if kind == "path":
         PATH_ARGUMENTS.add(action)
     elif kind == "none":
-        action.completer = _complete_none  # type: ignore[attr-defined]
+        # fixed choices complete through argcomplete's own ChoicesCompleter
+        if action.choices is None:
+            action.completer = _complete_none  # type: ignore[attr-defined]
     else:
         action.completer = _COMPLETERS[kind]  # type: ignore[attr-defined]
     return action
@@ -3110,6 +3134,34 @@ def build_parser():
     )
     y.add_argument("--json", action="store_true", help="print the parts as one JSON object")
     x.set_defaults(f=cmd_prompts)
+
+    x = sub.add_parser("flow", help="print orch's built-in flow of tickets, changes and pipeline")
+    fs = x.add_subparsers(dest="action", required=True, metavar="ACTION", help="what to do")
+    y = fs.add_parser(
+        "show",
+        help="print the flow as text, Mermaid, DOT, BPMN or JSON",
+        description=(
+            "Read-only: reads orch.toml only, takes no lock, reads no state and starts no "
+            "process. Without --level every level prints: pipeline, change, ticket."
+        ),
+    )
+    _arg(y, "repos", "--repo", metavar="DB", help="the repo (default: the system repo)")
+    _arg(
+        y,
+        "none",
+        "--level",
+        choices=["pipeline", "change", "ticket"],
+        help="print only this level (default: all three)",
+    )
+    _arg(
+        y,
+        "none",
+        "--format",
+        choices=["text", "mermaid", "dot", "bpmn", "json"],
+        default="text",
+        help="output format (default: text)",
+    )
+    x.set_defaults(f=cmd_flow, skip_plugins=True)  # reads orch.toml only (ADR-0080)
 
     def set_subcommand_descriptions(parser: argparse.ArgumentParser) -> None:
         for action in parser._actions:
@@ -3823,12 +3875,13 @@ def main(argv=None):
         ):
             print(f"orch {a.cmd} {a.action}: {AGENT_RUN_REFUSAL}", file=sys.stderr)
             raise SystemExit(2)
-        load_plugins()  # hooks also fire for answer and approve
-        try:
-            strategies.validate_strategies(C)
-        except ConfigError as e:
-            print(e, file=sys.stderr)
-            raise SystemExit(2) from e
+        if not getattr(a, "skip_plugins", False):
+            load_plugins()  # hooks also fire for answer and approve
+            try:
+                strategies.validate_strategies(C)
+            except ConfigError as e:
+                print(e, file=sys.stderr)
+                raise SystemExit(2) from e
     rc = a.f(a)
     if isinstance(rc, int) and rc:
         raise SystemExit(rc)

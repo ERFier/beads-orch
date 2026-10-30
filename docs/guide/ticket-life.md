@@ -9,3 +9,5 @@ A plan becomes tickets, each ticket gets an agent run in its own worktree, orch 
 5. **Merge.** After approval orch merges without touching your checkout. See [Approvals](approvals.md), [Merging without a working copy](../architecture.md#merging-without-a-working-copy) and [ADR-0019](../adr/0019-integration-branches-and-merges-outside-the-checkout.md).
 
 Several tickets can run at once; see [The scheduler and the worker pool](../architecture.md#the-scheduler-and-the-worker-pool) and [ADR-0046](../adr/0046-parallel-dispatch.md). When something fails, see [Failure classification](../architecture.md#failure-classification).
+
+The ticket's path as a graph is generated from orch's own flow definition: see [The flow as data](../architecture.md#the-flow-as-data), and [the flow graph reference](../reference/flow-graph.md) for the `orch flow show` document.
