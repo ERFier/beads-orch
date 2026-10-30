@@ -146,6 +146,7 @@ def _run_review(
     monkeypatch.setitem(ns, "ensure_base", lambda *a, **k: ("ok", []))
     monkeypatch.setitem(ns, "reference_lease", lambda *a, **k: nullcontext(("/snap", [])))
     monkeypatch.setitem(ns, "set_status", lambda *a, **k: None)
+    monkeypatch.setitem(ns, "claimed", lambda *a, **k: True)
     monkeypatch.setitem(ns, "render", lambda *a, **k: "p")
     monkeypatch.setitem(ns, "ticket_context", lambda *a, **k: "")
     monkeypatch.setitem(ns, "result_path", lambda p: p)

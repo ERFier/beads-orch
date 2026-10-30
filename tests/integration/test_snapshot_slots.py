@@ -60,6 +60,7 @@ def _stub_processor_edges(monkeypatch, seen, answers):
     monkeypatch.setattr(kinds, "run_agent", run_agent)
     monkeypatch.setattr(kinds, "_select_tool", lambda *a, **k: "t")
     monkeypatch.setattr(kinds, "set_status", lambda *a, **k: None)
+    monkeypatch.setattr(kinds, "claimed", lambda *a, **k: True)
     monkeypatch.setattr(kinds, "handle_unavailable", lambda *a, **k: False)
     monkeypatch.setattr(kinds, "note_run", lambda *a, **k: None)
     monkeypatch.setattr(kinds, "issue", lambda db, tid: {"id": tid})

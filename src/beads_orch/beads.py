@@ -127,6 +127,7 @@ def claim(db: str, tid: str) -> str | None:
             ["bd", "update", tid, "--claim"], cwd=repo_path(db), check=False, extra_env=bd_env(db)
         )
     if r.returncode == 0:
+        _held.add((db, tid))
         return None
     err = (r.stderr or "") + (r.stdout or "")
     if "unknown flag" in err:
@@ -138,6 +139,7 @@ def claim(db: str, tid: str) -> str | None:
     if m:
         if m.group(1) == instance_id():  # a self-claim bd refuses: not another actor
             set_status(db, tid, "in_progress")
+            _held.add((db, tid))
             return None
         return m.group(1)
     holder = issue(db, tid).get("assignee") or ""
@@ -165,20 +167,22 @@ def claimed(db: str, tid: str) -> bool:
     return False
 
 
+_held: set[tuple[str, str]] = set()
+
+
 def _holds(db: str, tid: str) -> bool:
-    """Whether the ticket is in_progress under this instance's id (a person's never counts)."""
-    try:
-        held = issue(db, tid)
-    except (RuntimeError, OSError, subprocess.SubprocessError, ValueError):
-        return False
-    return held.get("status") == "in_progress" and held.get("assignee") == instance_id()
+    """Whether this process claimed the ticket (a person's assignee never counts)."""
+    return (db, tid) in _held
 
 
 def set_status(db, tid, s):
     args = ["update", tid, "--status", s]
-    if s != "in_progress" and _holds(db, tid):
+    release = s != "in_progress" and _holds(db, tid)
+    if release:
         args += ["--assignee", ""]
     bd(db, *args)
+    if release:
+        _held.discard((db, tid))
 
 
 def label_add(db, tid, lb):
@@ -202,8 +206,7 @@ def label_rm(db, tid, lb):
 
 
 def bd_close(db, tid, reason):
-    if _holds(db, tid):  # leaving in_progress: clear only orch's own assignee
-        bd(db, "update", tid, "--assignee", "")
+    _held.discard((db, tid))  # a closed ticket is no longer claimed; no extra bd write
     bd(db, "close", tid, "--reason", reason)
 
 
