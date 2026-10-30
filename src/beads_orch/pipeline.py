@@ -75,6 +75,7 @@ _USERINFO_RE = re.compile(r"([A-Za-z][A-Za-z0-9+.-]{0,31}://)[^/@\s]{1,512}@")
 PROPOSED_MAX = 20
 UNRELEASED_MAX = 50
 IN_FLIGHT_MAX = 20
+RELEASED_NAMES_MAX = 5
 PROPOSE_MAX = 50
 PROPOSE_CHARS = 100_000
 FOLLOW_UP_MAX = 8000
@@ -665,6 +666,21 @@ def _of_change(e: dict) -> str:
     """The change a run works on, for an info text; empty when it has none."""
     name = e.get("name") or e.get("change")
     return f"change {safe(name, 100)}" if name else ""
+
+
+def _released_changes(e: dict) -> str:
+    """The changes a release carries: recorded unreleased ones plus the run's own, bounded."""
+    names = [r["name"] for r in e.get("unreleased") or []]
+    own = e.get("name") or e.get("change")
+    if isinstance(own, str) and own and own not in names:
+        names.append(own)
+    if not names:
+        return ""
+    if len(names) == 1:
+        return f"change {safe(names[0], 100)}"
+    shown = ", ".join(safe(n, 100) for n in names[:RELEASED_NAMES_MAX])
+    more = len(names) - RELEASED_NAMES_MAX
+    return f"changes {shown}" + (f", +{more} more" if more > 0 else "")
 
 
 def _begin(
@@ -2050,7 +2066,7 @@ def _release_steps(ctx: StepContext) -> Outcome:
         if out is not None:
             return out
     e["version"], e["tag"] = rel["version"], rel["tag"]
-    change = _of_change(e)
+    change = _released_changes(e)
     _info(
         "released",
         f"released v{safe(rel['version'], 100)}, tag {safe(rel['tag'], 100)}"

@@ -1177,6 +1177,30 @@ def test_req298_release_notification(env, monkeypatch):
 
 
 @pytest.mark.req("REQ-298")
+@pytest.mark.parametrize(
+    "names, own, text",
+    [
+        (
+            ["gate-cpu-share", "completion-autoload"],
+            {},
+            "changes gate-cpu-share, completion-autoload, my-change",
+        ),
+        ([f"c{i}" for i in range(7)], {}, "changes c0, c1, c2, c3, c4, +3 more"),
+        (["only-one"], {"name": None, "change": None}, "change only-one"),
+    ],
+)
+def test_req298_release_notification_names_every_unreleased_change(
+    env, monkeypatch, names, own, text
+):
+    sent: list[tuple] = []
+    monkeypatch.setattr(pipeline, "notify_event", lambda *a, **k: sent.append(a))
+    recs = [{"ticket": f"beads-orch-a{i}", "name": x, "run": "a" * 12} for i, x in enumerate(names)]
+    assert run(env, unreleased=recs, **own)["state"] == "done"
+    released = [a[1] for a in sent if a[0] == "released"]
+    assert released == [f"pipeline sys: released v0.17.0, tag v0.17.0, {text}"]
+
+
+@pytest.mark.req("REQ-298")
 def test_req298_failing_notification_leaves_the_release_done(env, monkeypatch):
     def boom(*a, **k):
         raise OSError("no bus")
