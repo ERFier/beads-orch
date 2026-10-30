@@ -40,3 +40,30 @@ def test_req418_valid_entry_is_stripped():
     write, skipped = kinds.test_command_entries({"e.1": " `pytest -q` "}, OK)
     assert write == {"e.1": "pytest -q"} and skipped == []
     assert kinds.test_command_entries({"e.1": "x" * 2000}, OK)[0] == {"e.1": "x" * 2000}
+
+
+@pytest.mark.parametrize("value", ["--unset-metadata x", "-", "$(touch pwned)", "a=b 'c' `d` é✓"])
+def test_req418_awkward_values_pass_through_verbatim(value):
+    assert kinds.test_command_entries({"e.1": value}, OK) == ({"e.1": value}, [])
+
+
+@pytest.mark.parametrize("value", ["  ", "`", "``", " ` ` "])
+def test_req418_blank_after_stripping_is_rejected(value):
+    write, skipped = kinds.test_command_entries({"e.1": value}, OK)
+    assert write == {} and len(skipped) == 1
+
+
+def test_req418_length_boundary_counts_characters():
+    assert kinds.test_command_entries({"e.1": "é" * 2000}, OK)[0] == {"e.1": "é" * 2000}
+    assert kinds.test_command_entries({"e.1": "é" * 2001}, OK)[0] == {}
+
+
+@pytest.mark.parametrize("field", ["pytest", ["e.1"], 5, None, True], ids=repr)
+def test_req418_non_object_field_types(field):
+    assert kinds.test_command_entries(field, OK) == ({}, [("", "not an object")])
+
+
+@pytest.mark.parametrize("key", ["-x", "--unset-metadata", "e.1 ", "e.2"])
+def test_req418_keys_outside_the_accepted_set_are_skipped(key):
+    write, skipped = kinds.test_command_entries({key: "pytest"}, OK)
+    assert write == {} and [k for k, _ in skipped] == [key]

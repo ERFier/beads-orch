@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from beads_orch import gitops, kinds
@@ -77,3 +79,134 @@ def test_req418_result_without_field(env):
     kinds._write_test_commands(DB, run, {"status": "done"}, {e1})
     assert _meta(ws, e1) is None and ws.logs == []
     assert gitops.gate_command(ws.bd(DB, "show", e1)[0]) == ("pytest -q tests/a.py", "description")
+
+
+def test_req418_leading_dash_value_is_data_not_a_flag(env, tmp_path, monkeypatch):
+    ws = env
+    run = _create(ws, "Plan")
+    e1 = _create(ws, "Work", "--parent", run)
+    log = tmp_path / "bd.log"
+    monkeypatch.setenv("FAKE_BD_LOG", str(log))
+    kinds._write_test_commands(DB, run, {"test_commands": {e1: "--unset-metadata x"}}, {e1})
+    assert _meta(ws, e1) == "--unset-metadata x"
+    sets = [
+        json.loads(line)["argv"]
+        for line in log.read_text(encoding="utf-8").splitlines()
+        if "--set-metadata" in json.loads(line)["argv"]
+    ]
+    assert sets == [["update", e1, "--set-metadata", "test=--unset-metadata x"]]
+
+
+def test_req418_awkward_value_reads_back_and_is_not_executed(env, tmp_path):
+    ws = env
+    run = _create(ws, "Plan")
+    e1 = _create(ws, "Work", "--parent", run)
+    marker = tmp_path / "pwned"
+    cmd = f"echo a=b \"q\" 'r' $(touch {marker}) `touch {marker}` é✓"
+    kinds._write_test_commands(DB, run, {"test_commands": {e1: cmd}}, {e1})
+    assert _meta(ws, e1) == cmd and not marker.exists()
+
+
+def test_req418_length_boundary_is_written_or_rejected(env):
+    ws = env
+    run = _create(ws, "Plan")
+    a, b, c = (_create(ws, n, "--parent", run) for n in "abc")
+    cmds = {a: "x" * 2000, b: "x" * 2001, c: " ` ` "}
+    kinds._write_test_commands(DB, run, {"test_commands": cmds}, {a, b, c})
+    assert _meta(ws, a) == "x" * 2000
+    assert _meta(ws, b) is None and _meta(ws, c) is None
+    assert sum("ignored" in x for x in ws.logs) == 2
+
+
+def test_req418_keys_that_are_not_new_tickets_are_skipped(env):
+    ws = env
+    run = _create(ws, "Plan")
+    anc = _create(ws, "Epic")
+    child = _create(ws, "Child", "--parent", anc)
+    done = _create(ws, "Done", "--parent", child)
+    ws.bd(DB, "close", done)
+    good = _create(ws, "Good", "--parent", child)
+    big = "k" * 10240
+    cmds = {run: "pytest", anc: "pytest", done: "pytest", "-x": "pytest", big: "pytest", good: "ok"}
+    accepted = kinds._live_created(DB, child, [run, anc, done, "-x", good], True) | {good}
+    kinds._write_test_commands(DB, child, {"test_commands": cmds}, accepted)
+    assert _meta(ws, good) == "ok"
+    assert all(_meta(ws, t) is None for t in (run, anc, done))
+    assert not any(len(x) > 400 for x in ws.logs)
+    assert not any("pytest" in x for x in ws.logs)
+    assert sum("ignored" in x for x in ws.logs) == 5
+
+
+@pytest.mark.parametrize("field", ["pytest", ["x"], 5, None], ids=["str", "list", "int", "null"])
+def test_req418_non_object_field_logs_once_and_plan_closes(env, field):
+    ws = env
+    run = _create(ws, "Plan")
+    e1 = _create(ws, "Work")
+    kinds._write_test_commands(DB, run, {"test_commands": field}, {e1})
+    assert _meta(ws, e1) is None
+    assert ws.logs == [f"{run}: test_commands ignored: not an object"]
+    ws.bd(DB, "close", run)
+    assert ws.bd(DB, "show", run)[0]["status"] == "closed"
+
+
+def test_req418_failing_write_is_logged_and_other_entries_are_written(env, monkeypatch, capsys):
+    ws = env
+    run = _create(ws, "Plan")
+    e1, e2 = _create(ws, "A", "--parent", run), _create(ws, "B", "--parent", run)
+    monkeypatch.setenv("FAKE_BD_FAIL", "test=boom-cmd")
+    kinds._write_test_commands(
+        DB, run, {"test_commands": {e1: "boom-cmd", e2: "pytest -q"}}, {e1, e2}
+    )
+    assert _meta(ws, e1) is None and _meta(ws, e2) == "pytest -q"
+    assert f"{e1}: gate command written as TEST: line (write failed)" in capsys.readouterr().out
+
+
+def test_req418_raising_writer_never_propagates(env, monkeypatch):
+    ws = env
+    run = _create(ws, "Plan")
+    e1 = _create(ws, "A", "--parent", run)
+
+    def boom(*a):
+        raise RuntimeError("boom\nsecret")
+
+    monkeypatch.setattr(kinds, "write_gate_command", boom)
+    kinds._write_test_commands(DB, run, {"test_commands": {e1: "pytest"}}, {e1})
+    assert ws.logs == [f"{run}: test_commands not processed: boom"]
+
+
+def test_req418_metadata_support_is_probed_once_per_database(env, monkeypatch):
+    from beads_orch import beads
+
+    ws = env
+    beads._metadata_support.clear()
+    run = _create(ws, "Plan")
+    ids = [_create(ws, n, "--parent", run) for n in "abc"]
+    real, helps = beads.bd, []
+
+    def spy(db, *args, **kw):
+        if "--help" in args:
+            helps.append(args)
+        return real(db, *args, **kw)
+
+    monkeypatch.setattr(beads, "bd", spy)
+    kinds._write_test_commands(DB, run, {"test_commands": {i: "pytest" for i in ids}}, set(ids))
+    assert len(helps) == 2 and all(_meta(ws, i) == "pytest" for i in ids)
+    beads._metadata_support.clear()
+
+
+def test_req418_old_bd_probe_line_appears_once_for_several_writes(env, monkeypatch, capsys):
+    from beads_orch import beads
+
+    ws = env
+    beads._metadata_support.clear()
+    monkeypatch.setenv("ORCH_FAKE_BD_NO_METADATA", "1")
+    monkeypatch.setattr(kinds, "log", beads.log)
+    run = _create(ws, "Plan")
+    ids = [_create(ws, n, "--parent", run) for n in "ab"]
+    kinds._write_test_commands(DB, run, {"test_commands": {i: "make test" for i in ids}}, set(ids))
+    out = capsys.readouterr().out
+    assert out.count("bd has no issue metadata") == 1
+    assert all(
+        gitops.gate_command(ws.bd(DB, "show", i)[0]) == ("make test", "description") for i in ids
+    )
+    beads._metadata_support.clear()
