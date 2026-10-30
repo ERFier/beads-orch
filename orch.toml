@@ -291,7 +291,7 @@ kind = "openspec-archive"
 # run's release. Unreleased changelog fragments accumulate meanwhile. Since 0.44.0
 # (followup-at-release) "follow-up" stays: without a release it files an "(unreleased)"
 # ticket, and the next release versions it.
-steps = ["close-candidates", "follow-up", "propose", "plan"]
+steps = ["close-candidates", "release", "command:install", "restart-self", "follow-up", "propose", "plan"]
 release_branch = "main"
 validate_command = "openspec validate {change} --strict"
 
