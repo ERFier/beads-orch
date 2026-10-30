@@ -1237,7 +1237,8 @@ def _test_budget(ctx: Context) -> list[Result]:
         return [
             Result(
                 "warn",
-                "the newest full merge gate wrote no JUnit report; the test budget has no test data",
+                "the newest full merge gate wrote no JUnit report; "
+                "the test budget has no test data",
                 hint,
             )
         ]
