@@ -1033,6 +1033,12 @@ def finding_test_ids(why: str) -> list[str]:
     return ids
 
 
+def _stage_backends(db: str, stage: str) -> list[str]:
+    """The backend names of a gate stage; `["shell"]` when the config has no such setting."""
+    getter = getattr(C, "stage_backends", None)
+    return getter(db, stage) if getter else ["shell"]
+
+
 def _failed(cmd: str, out: str, tail: str) -> str:
     """Gate failure finding: failing test ids (display only), the reproduce command, the tail."""
     ids = gate_test_ids(out)
@@ -1088,7 +1094,7 @@ def _execute_gate(
     setup = C.repos[db].get("gate_setup", "")
     timeout = C.general.get("timeout_s", 3600)
     bstage = backend_stage or ("attempt" if stage == "attempt" else "base")
-    if C.stage_backends(db, bstage) != ["shell"]:
+    if _stage_backends(db, bstage) != ["shell"]:
         from . import schedule  # lazy: agentcli must not import it (REQ-255)
 
         act = schedule.current()
@@ -1427,7 +1433,7 @@ def run_gate(
         elif choice.reason:
             rule_note = f"gate rules not used: {choice.reason}"
     track = st is not None and not merge
-    plain = C.stage_backends(db, rule_stage) == ["shell"]
+    plain = _stage_backends(db, rule_stage) == ["shell"]
 
     def last(ok, rerun=False):
         if track:
@@ -2917,7 +2923,7 @@ def release_gate(db: str, path: Path, ticket: str = "release") -> tuple[bool, st
         files = gate_files(str(path), "full", changed=True, changed_base="", report=True)
     except OSError as e:
         return False, f"release gate data files not created: {e}", ""
-    if C.stage_backends(db, "release") != ["shell"]:
+    if _stage_backends(db, "release") != ["shell"]:
         return _release_backends(db, path, cmd, ticket, timeout, files)
     t0, m0 = journal.now(), time.monotonic()
     tests = None
