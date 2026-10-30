@@ -758,10 +758,32 @@ install = "pipx install --force 'beads-orch @ git+file://{repo}@{tag}'"
 
 - **A finished change starts a run.** A change counts as finished when its spec record in orch's state is `done`: every ticket, the archive ticket and every late child of the epic are closed, and with integration branches the change merge happened.
 - **First sight.** The first time orch sees a repo's pipeline it only records the changes that are already finished; configuring a pipeline later does not run it for old changes.
-- **One run at a time per repo.** A change that finishes while a run is active is queued, and each queued change gets its own run (and so its own `close-candidates`). `orch pipeline` shows the queue.
+- **One run at a time per repo.** Every run, including an early run, uses the repo's one run slot. A change that finishes while a run is active is queued, and each queued change gets its own run (and so its own `close-candidates`). `orch pipeline` shows the queue and changes in flight.
+- **Early runs.** With `propose_early = true`, autonomy 3, and `integration_branches = true`, `propose` can start a run for the next batch while other changes are in flight. It starts at `propose`, carries the `early` marker, and runs its `propose`, `approve-proposal` and `plan` steps as usual. A `plan` step waits for a free change slot when `max_changes` changes are in flight; it logs `waiting for a change slot: <n> of <max> in flight (<names>)`. The run started by `orch pipeline start BATCH` does not wait for a change slot. When an early run starts, orch logs `pipeline <db>: run <run> started early: <n> of <max> changes in flight`; when it ends first, it logs `pipeline <db>: early run <run> ended: change <name> finished first`. When any change leaves the in-flight set, orch logs `pipeline <db>: change <name> no longer in flight`.
+- **Batch choice.** A batch is skipped when an id named in its `blocked_by` list is open; orch reports `<id> named in blocked_by is open`.
+- **Status.** `orch pipeline` marks an early run as `run <run> early, started <time>` and shows `In flight (<n> of <max>): <name> (plan <id>), ...`. Its `--json` output includes `early`, `max_changes` and `in_flight`. `orch status` shows `Changes in flight: <db> <n>/<max> (<name>, ...)`.
 - **`orch pipeline start BATCH`** starts a run at the first `propose` step right away, without a finished change (see [Commands](#orch-pipeline)).
 - **The loop step.** Each loop pass, after the ranking triggers and before the ready read, orch runs **at most one step per repo**, then the pass dispatches its ticket as usual. A ticket a step creates (a proposal, a plan) can be dispatched in the same pass, and a waiting step never blocks dispatching. The one exception to one step per pass is `restart-self` right after a command that changed orch's installation. The step is skipped while orch is stopping; an error in it is logged (`pipeline <db>: tick failed: <type>`) and never stops the loop.
 - **The configured steps are copied at the start of a run.** A reload changes the next run, not this one. The other keys (commands, `release_branch`, `timeout_s`, …) are read when a step runs. Removing the table stops the repo's pipeline; `orch pipeline` then shows `not configured`.
+
+### Parallel changes
+
+For example, allow two planned changes in flight and propose the next batch while they are being worked:
+
+```toml
+[repos.my-app]
+integration_branches = true
+integration_conflict_role = "merge-resolver"  # recommended
+
+[repos.my-app.pipeline]
+max_changes = 2
+propose_early = true  # requires autonomy 3
+steps = ["close-candidates", "propose", "approve-proposal", "plan"]
+```
+
+An early run waits for `orch approve` at `approve-proposal` while a change merge is queued. The queued run, with its `close-candidates` and `release`, waits for that approval, as it waits today behind a merge run at `approve-proposal`. `orch pipeline` shows the queue. A repo that wants no such wait drops `approve-proposal` or keeps `propose_early = false`.
+
+Migration: none. Before a downgrade, remove `max_changes` and `propose_early` from `orch.toml`, because an older orch refuses unknown pipeline keys at load (exit 2). An older orch ignores the two state fields. An early run in progress then continues as a run started by `orch pipeline start`.
 
 ### Keys and validation
 
@@ -775,13 +797,15 @@ install = "pipx install --force 'beads-orch @ git+file://{repo}@{tag}'"
 | `validate_command` | non-empty string | `"openspec validate {change} --strict"` | The gate command (`TEST:` line) of a proposal ticket. Spec Kit repos must set it. |
 | `propose_role` | role name | `"propose"` | The role of the proposal ticket; checked only with a `propose` step. |
 | `timeout_s` | integer >= 1 | `[general] timeout_s` | Timeout of command steps, `version_command` and towncrier. |
+| `max_changes` | integer >= 1 (not a boolean) | `1` | Maximum number of planned changes in flight; requires `integration_branches = true` and a `plan` step when greater than 1. |
+| `propose_early` | boolean | `false` | Propose another change while changes are in flight; requires `integration_branches = true` and a `plan` step when true. |
 
 Every message stops each `orch` command with exit 2; on reload the old configuration is kept (`<w>` is `orch.toml: [repos.<db>.pipeline]`):
 
 | Condition | Message |
 |---|---|
 | not a table | `<w> must be a table, got <v!r>` |
-| an unknown key | `<w> unknown key <k!r>; known: commands, human, propose_role, release_branch, steps, timeout_s, validate_command, version_command` |
+| an unknown key | `<w> unknown key <k!r>; known: commands, human, max_changes, propose_early, propose_role, release_branch, steps, timeout_s, validate_command, version_command` |
 | `steps` missing, empty or not a list of strings | `<w> steps must be a non-empty list of step names, got <v!r>` |
 | a step name that is not `[a-z][a-z0-9-]{0,39}`, optionally followed by `:` and `[a-z0-9][a-z0-9_-]{0,39}` | `<w> steps: bad step name <name!r>` |
 | a step named twice | `<w> steps: step <name!r> appears twice` |
@@ -800,6 +824,10 @@ Every message stops each `orch` command with exit 2; on reload the old configura
 | an unbalanced `{` or `}` | `<w> <key>: bad placeholder syntax: <error>` |
 | with a `propose` step: `propose_role` is not a `[roles.*]` of kind `work` with the repo's level | `<w> propose_role <r!r> must name a [roles.*] with kind = "work" and level <l!r>` |
 | `timeout_s` not an integer >= 1 (a bool is not) | `<w> timeout_s must be an integer >= 1, got <v!r>` |
+| `max_changes` not an integer >= 1 (a bool is not) | `<w> max_changes must be an integer >= 1, got <v!r>` |
+| `propose_early` not a boolean | `<w> propose_early must be a boolean, got <v!r>` |
+| `max_changes` > 1 or `propose_early = true`, without a `plan` step | `<w> max_changes and propose_early need a plan step` |
+| `max_changes` > 1 or `propose_early = true`, without `integration_branches = true` | `<w> max_changes and propose_early need integration_branches = true in [repos.<db>]` |
 
 **Plugin step names.** The configuration loads before plugins do, so loading accepts every well-formed step name. `orch run` checks right after loading plugins that every step has a built-in or plugin step kind; an unknown one prints `orch run: [repos.<db>.pipeline] steps: unknown step <name!r> (no built-in or plugin step kind)` and exits 2 before anything is written. A reload with an unknown step keeps the old configuration (`config reload failed: …`). `orch doctor` loads no plugins; its `config` check warns about pipeline steps that do not resolve to a built-in step kind, so plugin step names appear as warnings.
 

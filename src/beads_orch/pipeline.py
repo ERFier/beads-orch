@@ -74,6 +74,7 @@ SECRET_ENV_RE = re.compile(r"(?i)token|secret|passw|key|auth|cred")
 _USERINFO_RE = re.compile(r"([A-Za-z][A-Za-z0-9+.-]{0,31}://)[^/@\s]{1,512}@")
 PROPOSED_MAX = 20
 UNRELEASED_MAX = 50
+IN_FLIGHT_MAX = 20
 RELEASED_NAMES_MAX = 5
 PROPOSE_MAX = 50
 PROPOSE_CHARS = 100_000
@@ -226,6 +227,8 @@ def _defaults() -> dict:
         "paused": False,
         "proposed": [],
         "unreleased": [],
+        "in_flight": [],
+        "early": False,
         "data": {},
     }
 
@@ -344,6 +347,32 @@ def _unreleased_of(v: object, db: str) -> list[dict]:
     return out[-UNRELEASED_MAX:]
 
 
+def _in_flight_of(v: object, db: str) -> list[dict]:
+    out = []
+    for x in v if isinstance(v, list) else []:
+        if not isinstance(x, dict):
+            continue
+        if not {"name", "key", "change_ticket", "plan", "run"} <= x.keys():
+            continue
+        name, key, run = x.get("name"), x.get("key"), x.get("run")
+        plan = _id_or_none(x.get("plan"))
+        change_ticket = _id_or_none(x.get("change_ticket"))
+        if not isinstance(name, str) or not isinstance(key, str) or not key.startswith(f"{db}:"):
+            continue
+        if plan is None or (x["change_ticket"] is not None and change_ticket is None):
+            continue
+        if not isinstance(run, str) or not re.fullmatch(r"[0-9a-f]{12}", run):
+            continue
+        try:
+            check_change_name(name)
+        except ValueError:
+            continue
+        out.append(
+            {"name": name, "key": key, "change_ticket": change_ticket, "plan": plan, "run": run}
+        )
+    return out[-IN_FLIGHT_MAX:]
+
+
 def entry(s, db: str) -> dict:
     """A normalised copy of `s["pipeline"][db]`; never raises (REQ-160 (a), (b))."""
     try:
@@ -387,6 +416,8 @@ def _entry(s, db: str) -> dict:
     out["paused"] = raw.get("paused") is True
     out["proposed"] = _proposed_of(raw.get("proposed"))
     out["unreleased"] = _unreleased_of(raw.get("unreleased"), db)
+    out["in_flight"] = _in_flight_of(raw.get("in_flight"), db)
+    out["early"] = raw.get("early") is True
     data = raw.get("data")
     if isinstance(data, dict) and all(isinstance(v, dict) for v in data.values()):
         if _json_ok(data):
@@ -482,6 +513,12 @@ def _batch_skip(db: str, batch: dict, where: dict, proposed: list, *, live: bool
                 and (issue(db, dep["id"]) or {}).get("status") != "closed"
             ):
                 return f"{tid} is blocked by {dep['id']}"
+    blocked_by = batch.get("blocked_by")
+    for bid in blocked_by if isinstance(blocked_by, list) else []:
+        if _id_or_none(bid):
+            i = issue(db, bid)
+            if i and i.get("status") != "closed":
+                return f"{bid} named in blocked_by is open"
     return None
 
 
@@ -646,7 +683,9 @@ def _released_changes(e: dict) -> str:
     return f"changes {shown}" + (f", +{more} more" if more > 0 else "")
 
 
-def _begin(e: dict, db: str, change: str | None, at_index: int, now: datetime) -> None:
+def _begin(
+    e: dict, db: str, change: str | None, at_index: int, now: datetime, *, early: bool = False
+) -> None:
     steps = list(C.pipelines[db]["steps"])
     name = None
     if change:
@@ -686,9 +725,17 @@ def _begin(e: dict, db: str, change: str | None, at_index: int, now: datetime) -
         nothing_released=False,
         installed=False,
         restart=None,
+        early=early,
         data={},
     )
-    if change:
+    if early:
+        text = (
+            f"run {e['run']} started early: {len(e['in_flight'])} of "
+            f"{C.pipelines[db].get('max_changes', 1)} changes in flight"
+        )
+        log(f"pipeline {db}: {text}")
+        _info("pipeline-started", text, db)
+    elif change:
         log(f"pipeline {db}: run {e['run']} started for change {name or '?'}")
         _info("pipeline-started", f"run {e['run']} started for change {safe(name or '?', 100)}", db)
     else:
@@ -1055,8 +1102,66 @@ def _start_condition(s, db: str, e: dict, now: datetime) -> None:
     new = [k for k in done_keys if k not in e["seen"]]
     e["queue"] += new
     e["seen"] = sorted(set(e["seen"]) | set(new))
+    if e["early"] and e["proposal"] is None and e["state"] in ("running", "waiting") and e["queue"]:
+        try:
+            name = check_change_name(e["queue"][0].rsplit("/", 1)[-1])
+        except ValueError:
+            name = "?"
+        log(f"pipeline {db}: early run {e['run']} ended: change {name} finished first")
+        e["state"] = "done"
     if e["state"] == "done" and e["queue"]:
         _begin(e, db, e["queue"].pop(0), 0, now)
+
+
+def _prune_in_flight(s, db: str, e: dict, *, read_tickets: bool) -> None:
+    specs = s.get("specs")
+    kept = []
+    for item in e["in_flight"]:
+        record = specs.get(item["key"]) if isinstance(specs, dict) else None
+        drop = not isinstance(record, dict) or record.get("done") is True
+        if not drop and read_tickets and item["change_ticket"] is not None:
+            try:
+                drop = (issue(db, item["change_ticket"]) or {}).get("status") == "closed"
+            except Exception:  # noqa: BLE001 - a bd failure keeps the entry
+                drop = False
+        if drop:
+            log(f"pipeline {db}: change {item['name']} no longer in flight")
+        else:
+            kept.append(item)
+    e["in_flight"] = kept
+
+
+def _early_start(s, db: str, e: dict, now: datetime) -> None:
+    """Start an early run at propose while changes are in flight (ADR-0075 Decision 4)."""
+    cfg = C.pipelines[db]
+    steps = cfg["steps"]
+    if (
+        e["state"] != "done"
+        or e["queue"]
+        or e["paused"]
+        or "propose" not in steps
+        or "plan" not in steps
+        or not e["in_flight"]
+        or C.candidates["autonomy"] != 3
+    ):
+        return
+
+    def slot() -> bool:
+        n, limit = len(e["in_flight"]), cfg.get("max_changes", 1)
+        return 1 <= n < limit or (n == limit and cfg.get("propose_early", False))
+
+    if not slot():
+        return
+    _prune_in_flight(s, db, e, read_tickets=True)
+    if not slot():
+        return
+    # The finished run's batch stays on the done entry; only a fresh ranking counts.
+    fresh = copy.deepcopy(s)
+    fresh["pipeline"] = {**(fresh.get("pipeline") or {}), db: {**entry(s, db), "batch": None}}
+    if next_batch(fresh, db, live=False)[0] is None:
+        return
+    _begin(e, db, None, steps.index("propose"), now, early=True)
+    _put(s, db, e)  # the first step of this tick must not see the finished run's batch
 
 
 def _restart_argv() -> list[str]:
@@ -1096,7 +1201,9 @@ def _tick_repo(
     try:
         handled = _apply_requests(s, db, e, now)
         _start_condition(s, db, e, now)
+        _prune_in_flight(s, db, e, read_tickets=False)
         _check_hold(db, e, now)
+        _early_start(s, db, e, now)
         if e["paused"] or e["state"] in ("done", "held"):
             return None
         if e["index"] >= len(e["steps"]):
@@ -2307,6 +2414,37 @@ def _approve_proposal(ctx: StepContext) -> Outcome:
     return Outcome("wait", f"waiting for orch approve {tid}")
 
 
+def _slot_wait(ctx: StepContext) -> Outcome | None:
+    """A wait outcome while `max_changes` planned changes are in flight, else None."""
+    e, db = ctx.entry, ctx.db
+    _prune_in_flight(ctx.s, db, e, read_tickets=True)
+    n = len(e["in_flight"])
+    limit = C.pipelines[db].get("max_changes", 1)
+    if n < limit:
+        return None
+    names = ", ".join(x["name"][:100] for x in e["in_flight"])
+    return Outcome("wait", f"waiting for a change slot: {n} of {limit} in flight ({names})")
+
+
+def _record_in_flight(ctx: StepContext, folder: str, tid: str) -> None:
+    e, db = ctx.entry, ctx.db
+    try:
+        name = check_change_name(folder.rsplit("/", 1)[-1])
+    except ValueError:
+        log(f"pipeline {db}: plan: {folder} is not tracked as in flight (bad change name)")
+        return
+    e["in_flight"].append(
+        {
+            "name": name,
+            "key": f"{db}:{folder}",
+            "change_ticket": e["change_ticket"],
+            "plan": tid,
+            "run": e["run"],
+        }
+    )
+    e["in_flight"] = e["in_flight"][-IN_FLIGHT_MAX:]
+
+
 def _plan(ctx: StepContext) -> Outcome:
     """`plan`: plan the merged change and note the plan ticket on its candidates."""
     e, db = ctx.entry, ctx.db
@@ -2316,6 +2454,10 @@ def _plan(ctx: StepContext) -> Outcome:
     folder = p["folder"]
     batch = e["batch"] or p["change"]
     intro = f"Planned by the change pipeline of {db} (run {e['run']}, batch {batch})."
+    if e["change"] or e["early"]:
+        waiting = _slot_wait(ctx)
+        if waiting is not None:
+            return waiting
     try:
         tid = plan_change(ctx.s, db, folder, intro=intro, change_ticket=e["change_ticket"])
     except PlanError as ex:
@@ -2331,6 +2473,7 @@ def _plan(ctx: StepContext) -> Outcome:
         except Exception as ex:  # noqa: BLE001 - a missing note does not fail the step
             log(f"pipeline {db}: plan: note on {cid} failed: {type(ex).__name__}")
     e["plan"] = tid
+    _record_in_flight(ctx, folder, tid)
     return Outcome("done", f"plan ticket {tid}")
 
 

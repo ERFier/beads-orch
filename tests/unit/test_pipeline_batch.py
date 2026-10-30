@@ -15,7 +15,7 @@ pytestmark = pytest.mark.req("REQ-156")
 
 
 def batch(name, *ids):
-    return {"name": name, "candidates": list(ids), "size": "S", "blocked_by": ["agent-1"]}
+    return {"name": name, "candidates": list(ids), "size": "S", "blocked_by": []}
 
 
 @pytest.fixture
@@ -208,6 +208,77 @@ def test_req156_g_live_skips_all_closed_and_blocked_and_reports_exhaustion(env):
     assert ("sys", "b-1") not in env.calls and ("sys", "agent-1") not in env.calls
     env.issues["b-3"] = {"status": "closed"}
     assert pipeline.next_batch(s, "sys", live=True) == ("blocked", expected[:1])
+
+
+@pytest.mark.parametrize(
+    ("blocked_status", "expected_batch", "expected_log"),
+    [
+        ("open", "c", ["pipeline sys: batch b skipped: x-9 named in blocked_by is open"]),
+        ("closed", "b", []),
+        ("missing", "b", []),
+    ],
+)
+def test_req156_g_blocked_by_open_closed_or_missing(
+    env, blocked_status, expected_batch, expected_log
+):
+    s = state(batch("b", "c-1"), batch("c", "c-2"))
+    s["candidates"]["batches"][0]["blocked_by"] = ["x-9"]
+    if blocked_status == "missing":
+        env.issues["x-9"] = None
+    else:
+        env.issues["x-9"] = {"status": blocked_status}
+
+    result = pipeline.next_batch(s, "sys", live=True)
+
+    assert result == (expected_batch, expected_log)
+    assert env.logs == expected_log
+
+
+def test_req156_g_blocked_by_invalid_id_is_not_read(env):
+    s = state(batch("b", "c-1"), batch("c", "c-2"))
+    s["candidates"]["batches"][0]["blocked_by"] = ["--all"]
+
+    assert pipeline.next_batch(s, "sys", live=True) == ("b", [])
+    assert ("sys", "--all") not in env.calls
+
+
+@pytest.mark.parametrize("bad", ["--all", "", None, "x" * 500, 7, ["x-1"]])
+def test_req156_g_blocked_by_bad_entries_are_not_read_and_do_not_skip(env, bad):
+    s = state(batch("b", "c-1"), batch("c", "c-2"))
+    s["candidates"]["batches"][0]["blocked_by"] = [bad]
+
+    assert pipeline.next_batch(s, "sys", live=True) == ("b", [])
+    assert {tid for _, tid in env.calls} <= {"c-1", "agent-1"}
+
+
+@pytest.mark.parametrize("junk", ["x-9", 5, {"x-9": 1}, None])
+def test_req156_g_blocked_by_non_list_is_ignored(env, junk):
+    env.issues["x-9"] = {"status": "open"}
+    s = state(batch("b", "c-1"))
+    s["candidates"]["batches"][0]["blocked_by"] = junk
+
+    assert pipeline.next_batch(s, "sys", live=True) == ("b", [])
+    assert ("sys", "x-9") not in env.calls
+
+
+def test_req156_g_blocked_by_bad_entries_do_not_hide_an_open_blocker(env):
+    env.issues["x-9"] = {"status": "open"}
+    s = state(batch("b", "c-1"), batch("c", "c-2"))
+    s["candidates"]["batches"][0]["blocked_by"] = ["--all", "", None, "x-9"]
+
+    assert pipeline.next_batch(s, "sys", live=True) == (
+        "c",
+        ["pipeline sys: batch b skipped: x-9 named in blocked_by is open"],
+    )
+    assert ("sys", "--all") not in env.calls and ("sys", "") not in env.calls
+
+
+def test_req156_g_blocked_by_is_not_read_when_not_live(env):
+    s = state(batch("b", "c-1"))
+    s["candidates"]["batches"][0]["blocked_by"] = ["x-9"]
+
+    assert pipeline.next_batch(s, "sys", live=False) == ("b", [])
+    assert ("sys", "x-9") not in env.calls
 
 
 @pytest.mark.parametrize("deps", [None, "junk", [], [{"dependency_type": "blocks", "id": "b-1"}]])
