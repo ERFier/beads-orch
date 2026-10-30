@@ -3104,7 +3104,7 @@ def cmd_gate_run(a):
             )
             return 2
     db, ticket, item, branch, path = None, "", {}, a.target, None
-    if "/" not in a.target:
+    if "/" not in a.target and _ID_OK.fullmatch(a.target):
         db = find_db(a.target, load_state())
     if db is not None:
         ticket, item = a.target, issue(db, a.target)
