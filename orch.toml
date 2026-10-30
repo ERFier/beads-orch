@@ -69,7 +69,6 @@ gate_rerun       = 'ruff check . && ruff format --check . && mypy && python -m p
 adr_dir          = "docs/adr"
 security_dir     = "docs/security"
 schemas_dir      = ""
-decisions_file   = "docs/decisions.md"
 contracts_file   = ""
 changelog_dir    = "changelog.d"
 role_notes_dir   = "docs/agents"
