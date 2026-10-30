@@ -13,7 +13,7 @@ from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from pathlib import PurePosixPath
 
-from . import approval, candidates, specs
+from . import approval, candidates, decisions, specs
 from . import config as _config
 from . import strategies as _strategies
 from .agents import (
@@ -577,6 +577,11 @@ def process_work(db, i, role, rc, s):
             or (meta.get("detail") if meta["kind"] == "unfinished" else None)
             or "agent run failed",
         )
+    st.pop("decision", None)
+    try:
+        decision = decisions.check(res, db, s)
+    except ValueError as e:
+        return fail(db, i, role, rc, s, str(e))
 
     # Marker lines only count while a base merge is involved: a lone `=======` underline in a
     # reST heading is legitimate content. Unmerged index entries always count.
@@ -595,7 +600,14 @@ def process_work(db, i, role, rc, s):
         subject = f"Merge branch '{merge_base}' into {base}"
     else:
         subject = commit_subject(db, path, i, st, reason, base=base)
-    commit_all(path, subject, commit_body(tid, res, meta["tool"]))
+    if decision:
+        st["decision"] = decision
+    commit_all(
+        path,
+        subject,
+        commit_body(tid, res, meta["tool"], decision),
+        allow_empty=bool(decision),
+    )
 
     sb = st.get("sent_back")
     if (
@@ -644,7 +656,7 @@ def process_work(db, i, role, rc, s):
 
     _plan_mitigations(db, i, res)
 
-    if rc.get("run_tests", True):
+    if rc.get("run_tests", True) and not st.get("decision"):
         tree = _head(path, "HEAD^{tree}")
         if tree and tree == _head(path, f"refs/heads/{base}^{{tree}}"):
             reason = f"{NO_CHANGE_REASON}{base}"
@@ -666,7 +678,8 @@ def process_work(db, i, role, rc, s):
             db,
             f"Review {i.get('title', '')}"[:72],
             f"Review of {tid} on branch {branch}.\n\nImplementer ({role}): "
-            f"{res.get('summary', '-')}",
+            f"{res.get('summary', '-')}"
+            + (f"\n\nDecision to record: {st['decision']['text']}" if st.get("decision") else ""),
             [f"role:{review_role}", "review", *_change_labels(i)],
             i.get("priority", 2),
             tid,

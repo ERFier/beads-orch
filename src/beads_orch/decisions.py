@@ -184,3 +184,62 @@ def state_of(db: str, rid: str, entry: dict, row: dict | None) -> str:
     if entry.get("superseded_by"):
         return f"superseded by {entry['superseded_by']}"
     return "ok"
+
+
+_TEXT_MAX = 600
+_LIST_MAX = 5
+
+
+def _text_of(raw: object) -> str:
+    if not isinstance(raw, str):
+        raise ValueError("decision: text must be a string")
+    text = clean(raw).strip()
+    if not text:
+        raise ValueError("decision: text is empty")
+    if "\n" in text:
+        raise ValueError("decision: text must be on one line")
+    if len(text) > _TEXT_MAX:
+        raise ValueError(f"decision: text is longer than {_TEXT_MAX} characters")
+    if text.startswith("-"):
+        raise ValueError("decision: text must not start with -")
+    return text
+
+
+def _list_of(raw: object, name: str) -> list[str]:
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise ValueError(f"decision: {name} must be a list")
+    if len(raw) > _LIST_MAX:
+        raise ValueError(f"decision: {name} has more than {_LIST_MAX} entries")
+    if not all(isinstance(x, str) for x in raw):
+        raise ValueError(f"decision: {name} must hold strings")
+    if len(set(raw)) != len(raw):
+        raise ValueError(f"decision: {name} has duplicates")
+    return list(raw)
+
+
+def check(res: dict, db: str, s: dict) -> dict | None:
+    """The checked `decision` of a done result, or None without the field; ValueError if bad."""
+    raw = res.get("decision")
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ValueError("decision: must be an object")
+    text = _text_of(raw.get("text"))
+    adr = raw.get("adr")
+    if adr is not None and not (isinstance(adr, str) and ADR_RE.fullmatch(adr)):
+        raise ValueError("decision: adr must look like ADR-0074")
+    areas = _list_of(raw.get("areas"), "areas")
+    for a in areas:
+        if not AREA_RE.fullmatch(a):
+            raise ValueError("decision: area names are lowercase letters, digits and -")
+    supersedes = _list_of(raw.get("supersedes"), "supersedes")
+    reg = registry(s, db)
+    for rid in supersedes:
+        entry = reg.get(rid)
+        if entry is None:
+            raise ValueError(f"decision: {clean(rid)[:60]} is not a registered decision")
+        if entry.get("superseded_by"):
+            raise ValueError(f"decision: {rid} is already superseded")
+    return {"text": text, "adr": adr, "areas": areas, "supersedes": supersedes}
