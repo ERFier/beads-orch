@@ -103,6 +103,13 @@ func optMaybe(args []string, flag string) (string, bool) {
 }
 
 // hasFlag reports whether flag appears anywhere in args.
+func firstArg(args []string) string {
+	if len(args) == 0 {
+		return ""
+	}
+	return args[0]
+}
+
 func hasFlag(args []string, flag string) bool {
 	for _, a := range args {
 		if a == flag {
@@ -481,6 +488,19 @@ func main() {
 		fmt.Println("bd version 1.3.1 (fake)")
 		exit(0)
 	}
+	// help is answered without a database, like `version`
+	if lines, ok := helpLines[firstArg(args)]; ok && hasFlag(args, "--help") {
+		fmt.Printf("Usage: bd %s [flags]\n\nFlags:\n", args[0])
+		for _, line := range lines {
+			if os.Getenv("ORCH_FAKE_BD_NO_METADATA") != "" && (strings.HasPrefix(line, "--metadata") ||
+				strings.HasPrefix(line, "--set-metadata") || strings.HasPrefix(line, "--unset-metadata")) {
+				continue
+			}
+			fmt.Println("  " + line)
+		}
+		return
+	}
+
 	bdir := os.Getenv("BEADS_DIR")
 	if bdir == "" {
 		fmt.Fprintln(os.Stderr, "BEADS_DIR not set")
@@ -535,18 +555,6 @@ func main() {
 			}
 		}
 	}
-	if lines, ok := helpLines[cmd]; ok && hasFlag(args, "--help") {
-		fmt.Printf("Usage: bd %s [flags]\n\nFlags:\n", cmd)
-		for _, line := range lines {
-			if noMetadata && (strings.HasPrefix(line, "--metadata") ||
-				strings.HasPrefix(line, "--set-metadata") || strings.HasPrefix(line, "--unset-metadata")) {
-				continue
-			}
-			fmt.Println("  " + line)
-		}
-		return
-	}
-
 	switch cmd {
 
 	case "create":
