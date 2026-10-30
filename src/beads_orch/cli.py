@@ -11,11 +11,13 @@ import json
 import math
 import os
 import re
+import shutil
 import signal
 import stat
 import string
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 from collections.abc import Sequence
@@ -30,6 +32,7 @@ from . import (
     decisions,
     doctor,
     flow,
+    hooks,
     journal,
     kinds,
     pipeline,
@@ -2930,6 +2933,33 @@ def build_parser():
     x.add_argument("--list", action="store_true", help="list the checks and exit")
     x.add_argument("--only", metavar="NAME", help="run only the check NAME")
     x.set_defaults(f=cmd_doctor, needs_config=False)
+    x = sub.add_parser("gate", help="replay a stage's gate for a ticket or branch")
+    gs = x.add_subparsers(
+        dest="action", required=True, metavar="ACTION", help="what to do with a gate"
+    )
+    y = gs.add_parser(
+        "run",
+        help="run the gate orch would run, and move nothing",
+        description="Run the gate orch would run for a stage, in the ticket's worktree or a "
+        "temporary detached worktree of the branch. It writes no state, journal line, ticket "
+        "change or ref. A remote backend runs only when named with --backend. Exit code: 0 "
+        "passed, 1 failed, 2 env, timeout or unavailable.",
+    )
+    y.add_argument("target", metavar="TICKET|BRANCH", help="a ticket id or a branch name")
+    y.add_argument(
+        "--stage",
+        required=True,
+        choices=GATE_STAGES_REPLAY,
+        help="the gate stage to replay",
+    )
+    y.add_argument(
+        "--backend",
+        action="append",
+        metavar="NAME",
+        help="run this gate backend instead of the stage's own; repeat to compare",
+    )
+    y.add_argument("--repo", metavar="DB", help="the repo of a branch (default: the only one)")
+    y.set_defaults(f=cmd_gate_run)
     x = sub.add_parser("completion", help="print a shell completion script")
     x.add_argument("shell", choices=["bash"], help="the shell to print the script for")
     x.set_defaults(f=cmd_completion, needs_config=False)
@@ -2978,6 +3008,8 @@ COMPLETE_KINDS = {
     ("queue", "--repo"): "repos",
     ("plan", "--change"): "changes",
     ("expedite", "--change"): "changes",
+    ("gate", "--backend"): "backends",
+    ("gate", "--repo"): "repos",
     ("unexpedite", "--change"): "changes",
 }
 _COMPLETION_WORD = re.compile(r"^-{0,2}[A-Za-z0-9][A-Za-z0-9_.-]*$")
@@ -3005,7 +3037,13 @@ def render_bash(parser: argparse.ArgumentParser) -> str:
         words: list[str] = []
         kinds: list[str] = []
         positional = ""
-        for x in sub.choices[name]._actions:
+        actions = list(sub.choices[name]._actions)
+        for x in list(actions):  # a command with ACTIONs: complete their options here too
+            if isinstance(x, argparse._SubParsersAction):
+                actions += [y for child in x.choices.values() for y in child._actions]
+        for x in actions:
+            if isinstance(x, argparse._HelpAction):
+                continue
             if x.option_strings:
                 words += x.option_strings
                 words += list(x.choices or ())
@@ -3027,6 +3065,106 @@ def render_bash(parser: argparse.ArgumentParser) -> str:
         .replace("@ORCH_COMMANDS@", _completion_words(commands))
         .replace("@ORCH_CASES@", "\n".join(arms))
     )
+
+
+GATE_STAGES_REPLAY = ("attempt", "integration", "base", "release")
+_STATUS_OF_OUTCOME = {"passed": "pass", "failed": "fail", "timeout": "timeout", "env": "env"}
+
+
+@contextlib.contextmanager
+def _replay_worktree(rp: Path, ref: str):
+    """A temporary detached worktree of `ref` under the run root, gone afterwards."""
+    from . import gitops
+
+    root = gitops.run_root()
+    root.mkdir(parents=True, exist_ok=True)
+    top = Path(tempfile.mkdtemp(prefix="orch-gate-run-", dir=root))
+    path = top / "wt"
+    try:
+        git("worktree", "add", "--quiet", "--detach", str(path), ref, cwd=rp)
+        yield path
+    finally:
+        git("worktree", "remove", "--force", str(path), cwd=rp, check=False)
+        shutil.rmtree(top, ignore_errors=True)
+        git("worktree", "prune", cwd=rp, check=False)
+
+
+def cmd_gate_run(a):
+    """Replay a stage's gate for a ticket or branch; moves nothing (ADR-0079 Decision 10)."""
+    from . import gitops
+    from .gatebackends import RemoteBackend
+    from .hooks import GATE_BACKENDS
+
+    names = list(a.backend or [])
+    for value in (a.target, *names):
+        if not value or value.startswith("-"):
+            print(
+                f"gate run: refused {one_line(value, 64)!r}: it must not start with '-'",
+                file=sys.stderr,
+            )
+            return 2
+    db, ticket, item, branch, path = None, "", {}, a.target, None
+    if "/" not in a.target:
+        db = find_db(a.target, load_state())
+    if db is not None:
+        ticket, item = a.target, issue(db, a.target)
+        rec = load_state()["tickets"].get(key(db, ticket)) or {}
+        branch = rec.get("branch") or gitops.branch_name(item)
+        if gitops.wt_path(db, ticket).is_dir():
+            path = gitops.wt_path(db, ticket)
+    else:
+        db = a.repo or (next(iter(C.repos)) if len(C.repos) == 1 else None)
+        if db is None or db not in C.repos:
+            print(
+                "gate run: name the repo with --repo; repos: " + ", ".join(all_dbs()),
+                file=sys.stderr,
+            )
+            return 2
+        if git("check-ref-format", "--branch", a.target, cwd=repo_path(db), check=False).returncode:
+            print(
+                f"gate run: {one_line(a.target, 64)!r} is neither a ticket nor a branch name",
+                file=sys.stderr,
+            )
+            return 2
+    rp = repo_path(db)
+    ref = f"refs/heads/{branch}"
+    if path is None and git("rev-parse", "-q", "--verify", ref, cwd=rp, check=False).returncode:
+        print(
+            f"gate run: no worktree or branch {one_line(str(branch), 64)!r} in {db}",
+            file=sys.stderr,
+        )
+        return 2
+    configured = C.stage_backends(db, a.stage)
+    if names:
+        runs = [[n] for n in names]
+    else:
+        keep = []
+        for n in configured:
+            if issubclass(GATE_BACKENDS.get(n) or object, RemoteBackend):
+                print(f"{n}: skipped (remote, name it with --backend)")
+            else:
+                keep.append(n)
+        runs = [keep] if keep else []
+    with contextlib.ExitStack() as stack:
+        where = path if path is not None else stack.enter_context(_replay_worktree(rp, ref))
+        done = gitops.replay_gate(db, item, where, a.stage, runs, ticket=ticket)
+    if done is None:
+        print(f"gate run: no gate command for stage {a.stage} in {db}", file=sys.stderr)
+        return 2
+    statuses: list[str] = []
+    for replay in done:
+        for run in replay.runs:
+            status = _STATUS_OF_OUTCOME.get(run.outcome, "env")
+            print(f"{run.backend or 'shell'}: {status} in {round(run.seconds)} s")
+            for step in run.steps or ():
+                if step.get("status") == "fail":
+                    print(f"  step {one_line(str(step.get('name')), 80)}: fail")
+        statuses.append(replay.done.result.status)
+    if len(names) >= 2:
+        print("backends agree" if len(set(statuses)) == 1 else "backends differ")
+    if any(x in ("env", "timeout", "unavailable") for x in statuses):
+        return 2
+    return 1 if "fail" in statuses else 0
 
 
 def cmd_completion(a):
@@ -3289,6 +3427,9 @@ def _complete_values(kind: str) -> list[str]:
         ]
     elif kind == "repos":
         out = sorted(all_dbs())
+    elif kind == "backends":
+        load_plugins()
+        out = sorted(hooks.GATE_BACKENDS)
     elif kind == "changes":
         names: set[str] = set()
         for db in all_dbs():
