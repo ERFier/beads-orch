@@ -1,0 +1,111 @@
+"""The project decisions part lists registered decision records (ADR-0074, REQ-363)."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from beads_orch import agents, decisions
+from beads_orch.config import C, repo_path
+from beads_orch.state import decisions_text, load_state, save_state
+
+DB = "csaf-toolkit"
+TICKET = {"id": "t-1", "title": "T", "description": "d", "labels": ["area:import"]}
+
+
+@pytest.fixture
+def ws(workspace):
+    ws = workspace()
+    C.__init__()
+    C.load(ws.sys / "orch.toml")
+    decisions._warned.clear()
+    return ws
+
+
+def _record(ws, db, text, **kw):
+    rid, sha = decisions.create(
+        db, text, source="ticket x", adr=kw.get("adr"), areas=kw.get("areas", []), change=None
+    )
+    return rid, sha
+
+
+def _register(db, rid, sha, **kw):
+    s = load_state()
+    decisions.register(
+        s,
+        db,
+        rid,
+        sha=sha,
+        date=kw.get("date", "2026-10-30"),
+        adr=kw.get("adr"),
+        areas=kw.get("areas", []),
+        change=None,
+        scope=kw.get("scope", "base"),
+        source="ticket:x",
+    )
+    save_state(s)
+
+
+def _edit(ws, db, rid, **fields):
+    f = ws.root / db / ".beads" / "db.json"
+    data = json.loads(f.read_text(encoding="utf-8"))
+    data["i"][rid].update(fields)
+    f.write_text(json.dumps(data), encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "System decisions",
+        "Records not readable",
+        "Record created by an agent",
+        "Record edited after registration",
+        "Label added by hand",
+        "File still read",
+    ],
+)
+def test_req363_part(ws, monkeypatch, case):
+    logs = []
+    monkeypatch.setattr(decisions, "log", logs.append)
+    rid, sha = _record(ws, DB, "Imports run in one process", areas=["import"], adr="ADR-0001")
+    if case == "System decisions":
+        srid, ssha = _record(ws, C.system, "System wide rule")
+        _register(C.system, srid, ssha)
+        _register(DB, rid, sha, adr="ADR-0001", areas=["import"])
+        text = decisions_text(DB, TICKET)
+        assert text.startswith("### System decisions\n- 2026-10-30 System wide rule (")
+        assert "### Decisions in csaf-toolkit\n- 2026-10-30 [ADR-0001] Imports run in one" in text
+        assert text.index("System decisions") < text.index("Decisions in csaf-toolkit")
+    elif case == "Records not readable":
+        _register(DB, rid, sha, adr="ADR-0001", areas=["import"])
+
+        def boom(db):
+            raise OSError("bd list failed")
+
+        monkeypatch.setattr(decisions, "records", boom)
+        text = decisions_text(DB, TICKET)
+        assert f"- (decision records of {DB} not readable)" in text
+        assert "Imports run" not in text
+        assert agents.ticket_context(DB, TICKET, {}).count("not readable") >= 1
+    elif case == "Record created by an agent":
+        assert "Imports run" not in decisions_text(DB, TICKET)
+    elif case == "Record edited after registration":
+        _register(DB, rid, sha, adr="ADR-0001", areas=["import"])
+        _edit(ws, DB, rid, description="Edited text\n\nSource: x")
+        assert "Edited" not in decisions_text(DB, TICKET)
+        assert "Imports run" not in decisions_text(DB, TICKET)
+        assert len([x for x in logs if "changed since it was recorded" in x]) == 1
+    elif case == "Label added by hand":
+        _register(DB, rid, sha, adr="ADR-0001", areas=["import"])
+        other = {**TICKET, "labels": ["area:ui"]}
+        _edit(ws, DB, rid, labels=["decision", "area:import", "area:ui"])
+        assert "Imports run" not in decisions_text(DB, other)
+        assert "Imports run" in decisions_text(DB, TICKET)
+    else:
+        path = repo_path(DB) / C.repos[DB]["decisions_file"]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("OLD" + "x" * 5000, encoding="utf-8")
+        text = decisions_text(DB, TICKET)
+        assert f"### Decisions in {DB} (decisions_file, deprecated)\n{'x' * 5000}" in text
+        assert "OLD" not in text

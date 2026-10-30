@@ -186,8 +186,53 @@ def state_of(db: str, rid: str, entry: dict, row: dict | None) -> str:
     return "ok"
 
 
+DECISIONS_MAX = 6000
+_LINE_TEXT_MAX = 400
 _TEXT_MAX = 600
 _LIST_MAX = 5
+
+
+def _line(rid: str, entry: dict, row: dict) -> str:
+    desc = row.get("description") or ""
+    text = " ".join(clean(desc.split("Source:")[0]).split())[:_LINE_TEXT_MAX]
+    adr = f" [{entry['adr']}]" if entry.get("adr") else ""
+    return f"- {entry['date']}{adr} {text} ({rid})"
+
+
+def select(
+    entries: dict[str, dict],
+    rows: dict[str, dict],
+    *,
+    areas: set[str],
+    change: str | None,
+    db: str,
+    limit: int = DECISIONS_MAX,
+) -> list[str]:
+    """The decision lines for a ticket: three groups, newest first, within `limit` characters."""
+    groups: list[list[tuple[str, str]]] = [[], [], []]
+    for rid, e in entries.items():
+        if state_of(db, rid, e, rows.get(rid)) != "ok":
+            continue
+        scope = e["scope"]
+        if scope == "base":
+            if not e["adr"]:
+                groups[0].append((rid, e["date"]))
+            elif areas & set(e["areas"]):
+                groups[1].append((rid, e["date"]))
+        elif change is not None and scope == f"change:{change}":
+            groups[2].append((rid, e["date"]))
+    order = [rid for g in groups for rid, _ in sorted(g, key=lambda x: (x[1], x[0]), reverse=True)]
+    out: list[str] = []
+    used = 0
+    for n, rid in enumerate(order):
+        line = _line(rid, entries[rid], rows[rid])
+        if used + len(line) + 1 > limit:
+            left = len(order) - n
+            out.append(f"- ({left} more decisions left out; orch decisions list --repo {db})")
+            break
+        out.append(line)
+        used += len(line) + 1
+    return out
 
 
 def _text_of(raw: object) -> str:

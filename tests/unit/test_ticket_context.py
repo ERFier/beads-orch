@@ -24,11 +24,11 @@ def _row(tid, title="T", desc="", labels=("change:c",)):
 def ctx(monkeypatch):
     def run(rows, *, ready_ids=(), change_tickets=True, labels=("change:c",), issue_row=None):
         monkeypatch.setattr(agents, "change_members", lambda db, v: rows)
-        monkeypatch.setattr(agents, "ready", lambda db: [{"id": r} for r in ready_ids])
+        monkeypatch.setattr(agents, "ready", lambda db, ticket=None: [{"id": r} for r in ready_ids])
         monkeypatch.setattr(agents, "issue", lambda db, tid: {})
         monkeypatch.setattr(agents, "q_all", lambda: [])
-        monkeypatch.setattr(agents, "decisions_text", lambda db: "")
-        monkeypatch.setattr(agents, "memories_text", lambda db: "")
+        monkeypatch.setattr(agents, "decisions_text", lambda db, ticket=None: "")
+        monkeypatch.setattr(agents, "memories_text", lambda db, ticket=None: "")
         i = issue_row or {"id": "x-1.2", "title": "me", "description": "", "labels": list(labels)}
         return agents.ticket_context("db", i, {}, change_tickets=change_tickets)
 
@@ -170,11 +170,11 @@ def test_req332_ticket_context_parts_join(monkeypatch, issue, st, answers, dec, 
         for a in answers
     ]
     monkeypatch.setattr(agents, "change_members", lambda db, v: [_row("x-9", "late")])
-    monkeypatch.setattr(agents, "ready", lambda db: [])
+    monkeypatch.setattr(agents, "ready", lambda db, ticket=None: [])
     monkeypatch.setattr(agents, "issue", lambda db, tid: {})
     monkeypatch.setattr(agents, "q_all", lambda: q)
-    monkeypatch.setattr(agents, "decisions_text", lambda db: dec)
-    monkeypatch.setattr(agents, "memories_text", lambda db: mem)
+    monkeypatch.setattr(agents, "decisions_text", lambda db, ticket=None: dec)
+    monkeypatch.setattr(agents, "memories_text", lambda db, ticket=None: mem)
     monkeypatch.setattr(agents, "C", type("C", (), {"repos": {"db": {"decisions_file": "D.md"}}}))
     i = {"id": "x-1.2", "title": "me", "description": "body", "labels": ["change:c"], **issue}
     parts = agents.ticket_context_parts("db", i, st, change_tickets=change)
@@ -186,7 +186,9 @@ def test_req332_ticket_context_parts_join(monkeypatch, issue, st, answers, dec, 
     assert all(p.text.startswith("\n\n") for p in parts[1:])
     assert parts[0].source == "ticket x-1.2 (Beads, untrusted)"
     if dec:
-        assert [p.source for p in parts if p.kind == "decisions"] == ["project decisions D.md"]
+        assert [p.source for p in parts if p.kind == "decisions"] == [
+            "project decisions (Beads decision records) and D.md"
+        ]
     if change:
         assert [p.source for p in parts if p.kind == "change-tickets"] == [
             "open tickets of change:c (Beads, untrusted)"

@@ -79,7 +79,7 @@ def _ticket(monkeypatch, *, notes="", findings=None):
     monkeypatch.setattr(cli, "load_state", lambda: state)
     monkeypatch.setattr(agents, "q_all", lambda: [])
     monkeypatch.setattr(agents, "memories_text", lambda db: "")
-    monkeypatch.setattr(agents, "decisions_text", lambda db: "")
+    monkeypatch.setattr(agents, "decisions_text", lambda db, ticket=None: "")
     if findings is not None:
 
         def tstate(s, db, tid):
@@ -176,7 +176,7 @@ def test_req331_source_header_is_cleaned(ws, capsys, monkeypatch):
         if getattr(mod, "__name__", "").startswith("beads_orch") and hasattr(mod, "C"):
             monkeypatch.setattr(mod, "C", c, raising=False)
     _ticket(monkeypatch)
-    monkeypatch.setattr(agents, "decisions_text", lambda db: "- decided")
+    monkeypatch.setattr(agents, "decisions_text", lambda db, ticket=None: "- decided")
     rc, out, _ = _run(capsys, "--ticket", "app-12")
     assert rc == 0
     assert not CONTROLS.search(out)

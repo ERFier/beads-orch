@@ -130,3 +130,53 @@ def test_req359_check(field, reason):
     with pytest.raises(ValueError) as e:
         decisions.check(res, "app", s)
     assert str(e.value).startswith(reason)
+
+
+def _rows(ids, **desc):
+    return {
+        i: {
+            "id": i,
+            "issue_type": "decision",
+            "title": i,
+            "description": desc.get(i, f"Text {i}") + "\n\nSource: x",
+        }
+        for i in ids
+    }
+
+
+def _entry(rows, rid, **kw):
+    r = rows[rid]
+    return good(sha=decisions.digest(r["title"], r["description"]), **kw)
+
+
+@pytest.mark.parametrize("case", ["no-adr", "area", "bound"])
+def test_req363_select(case):
+    ids = ["a", "b", "c", "d", "e", "f", "g"]
+    long = "word " * 200
+    rows = _rows(ids, a=long)
+    kw = {"areas": {"import"}, "change": "c1", "db": "db"}
+    ents = {
+        "a": _entry(rows, "a", adr=None, date="2026-10-01", areas=[]),
+        "b": _entry(rows, "b", adr=None, date="2026-10-05", areas=[]),
+        "c": _entry(rows, "c", adr="ADR-0001", date="2026-10-03", areas=["import"]),
+        "d": _entry(rows, "d", adr="ADR-0001", date="2026-10-04", areas=["ui"]),
+        "e": _entry(rows, "e", adr=None, date="2026-10-06", scope="change:c1"),
+        "f": _entry(rows, "f", adr=None, date="2026-10-07", scope="change:other"),
+        "g": _entry(rows, "g", adr=None, date="2026-10-08", superseded_by="b"),
+    }
+    rows["c"]["description"] = "edited"  # changed since it was recorded
+    ents["b"]["adr"] = None
+    if case == "no-adr":
+        lines = decisions.select({k: ents[k] for k in "abefg"}, rows, **kw)
+        assert [ln.rsplit("(", 1)[1] for ln in lines] == ["b)", "a)", "e)"]
+        assert lines[1] == f"- 2026-10-01 {long.strip()[:400]} (a)"
+        assert len(long.strip()[:400]) == 400
+    elif case == "area":
+        rows["c"]["description"] = "Text c\n\nSource: x"
+        ents["c"]["sha"] = decisions.digest("c", rows["c"]["description"])
+        lines = decisions.select({k: ents[k] for k in "cd"}, rows, **kw)
+        assert lines == ["- 2026-10-03 [ADR-0001] Text c (c)"]
+    else:
+        lines = decisions.select(ents, rows, **{**kw, "areas": set()}, limit=60)
+        assert lines[-1] == "- (2 more decisions left out; orch decisions list --repo db)"
+        assert sum(len(ln) + 1 for ln in lines[:-1]) <= 60

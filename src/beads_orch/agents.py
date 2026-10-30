@@ -398,10 +398,11 @@ def ticket_context_parts(db, i, st, *, change_tickets: bool = False) -> list[Par
         if section:
             v = label_value(i, "change:")
             add(f"open tickets of change:{v} (Beads, untrusted)", "change-tickets", section)
-    dec = decisions_text(db)
+    dec = decisions_text(db, i)
     if dec:
+        dfile = C.repos[db].get("decisions_file")
         add(
-            f"project decisions {C.repos[db].get('decisions_file', '')}",
+            "project decisions (Beads decision records)" + (f" and {dfile}" if dfile else ""),
             "decisions",
             "## Project decisions\n" + dec,
         )
