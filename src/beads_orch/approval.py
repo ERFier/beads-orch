@@ -209,9 +209,16 @@ def _numstat(text: str) -> tuple[FileStat, ...]:
 _OBJECT_ID = re.compile(r"^[0-9a-f]{40}([0-9a-f]{24})?$")
 
 
-def mode(db: str) -> Mode:
+def mode(db: str, cfg: Config | None = None) -> Mode:
     """The repo's `require_approval` value: True, False or "policy"."""
-    return C.repos[db].get("require_approval", True)
+    return (cfg or C).repos[db].get("require_approval", True)
+
+
+def unguarded_definitions(cfg: Config, db: str) -> tuple[str, ...]:
+    """Gate-definition globs of a repo whose `require_approval` is false (REQ-398)."""
+    if mode(db, cfg) is not False:
+        return ()
+    return gate_definitions(cfg, db)
 
 
 def gate_definitions(cfg: Config, db: str) -> tuple[str, ...]:

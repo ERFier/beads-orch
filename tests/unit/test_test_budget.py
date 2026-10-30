@@ -643,7 +643,8 @@ def test_req382_gate_rule_report_command(monkeypatch, tmp_path, rule, expected):
 def test_test_budget_follows_gate_target_in_registry():
     checks = {check.name: check for check in doctor._BUILTINS}
     names = [check.name for check in doctor._BUILTINS]
-    assert names.index("test-budget") == names.index("gate-target") + 1
+    assert names.index("test-budget") == names.index("gate-backends") + 1
+    assert names.index("gate-backends") == names.index("gate-target") + 1
     assert checks["test-budget"].scope == "repo"
 
 

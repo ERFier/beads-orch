@@ -1401,8 +1401,8 @@ def _gate_backends(ctx: Context) -> list[Result]:
                     )
     else:
         out.append(Result("ok", "shell (no gate_backends table)"))
-    globs = approval.gate_definitions(cfg, db)
-    if globs and repo.get("require_approval", True) is False:
+    globs = approval.unguarded_definitions(cfg, db)
+    if globs:
         shown = ", ".join(_clean(g, 60) for g in globs)
         out.append(
             Result(
