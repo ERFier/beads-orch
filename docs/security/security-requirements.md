@@ -271,6 +271,10 @@ An id with class `security` has its row below; every other id resolves through t
 | REQ-370 | spec | status-report: Changes in flight are shown |
 | REQ-371 | spec | decision-records: orch decisions retire takes registered records out of the prompt |
 | REQ-372 | spec | decision-records: A retirement is recorded with its reason |
+| REQ-379 | spec | workspace-init: orch init names the JUnit report |
+| REQ-380 | spec | bundled-content: Shipped gate examples name several languages |
+| REQ-381 | spec | acceptance-gate: The docs explain gates in other languages |
+| REQ-382 | spec | test-budget: Doctor warns when a budgeted repo writes no JUnit report |
 
 Requirement ↔ test mapping (followup-at-release, ADR-0073): REQ-356 is the ADDED requirement of the change's `change-pipeline` delta spec; REQ-326, REQ-327 and REQ-341 are MODIFIED there and keep their index lines. Implementation status **planned**. REQ-356 ↔ `tests/unit/test_pipeline_state.py` (`test_req356_entry_unreleased`), `tests/integration/test_pipeline_follow_up.py` (`test_req356_resume_files_no_second_ticket`, `test_req356_two_merges_then_release`, `test_req356_skips_and_keeps`, `test_req356_update_fails`) and `tests/unit/test_beads.py` (the `title_set` argument list); REQ-326 adds `test_req326_unreleased`; REQ-327 adds the "follow-up without release" case of `test_req327_follow_up_after_restart_self_loads`; REQ-341 adds `test_req341_follow_up_without_release` in `tests/unit/test_doctor_config_coverage.py`. The STRIDE row is CP39 in the threat model (Followup-at-release assessment).
 
