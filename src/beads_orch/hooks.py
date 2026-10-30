@@ -38,6 +38,9 @@ BUILTIN_STEP_KINDS = frozenset(
         "human:",
     }
 )
+GATE_BACKENDS: dict[str, type] = {}
+BUILTIN_GATE_BACKENDS = frozenset({"shell"})
+GATE_BACKEND_RE = re.compile(r"[a-z][a-z0-9-]{0,39}")
 CHANNELS: dict[str, Callable[[Any], object]] = {}
 BUILTIN_CHANNELS = frozenset({"ntfy", "hook"})
 CHANNEL_NAME_RE = re.compile(r"[a-z][a-z0-9-]{0,39}")
@@ -176,6 +179,25 @@ def channel(name: str, *, builtin: bool = False):
             log(f"notify: channel {name} replaced")
         CHANNELS[name] = fn
         return fn
+
+    return deco
+
+
+def gate_backend(name: str, *, builtin: bool = False):
+    """Register a backend class; shell is reserved for gatebackends.py.
+
+    A second plugin registration of the same name replaces the first.
+    """
+    if not GATE_BACKEND_RE.fullmatch(name):
+        raise ValueError(f"bad gate backend name {name!r}")
+    if name in BUILTIN_GATE_BACKENDS and not builtin:
+        raise ValueError(f"gate backend {name} is built in")
+
+    def deco(cls):
+        if name in GATE_BACKENDS and not builtin:
+            log(f"gate: backend {name} replaced")
+        GATE_BACKENDS[name] = cls
+        return cls
 
     return deco
 

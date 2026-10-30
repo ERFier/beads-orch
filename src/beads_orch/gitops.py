@@ -60,6 +60,7 @@ from .config import (
     root_of,
 )
 from .failures import classify_gate
+from .gatebackends import _ID_OK
 from .hooks import Feature, emit, register_feature
 from .notify import event as notify_event
 from .notify import safe, ticket_text
@@ -952,7 +953,6 @@ def probe_gate(db: str, cwd: str, command: str, timeout: int) -> tuple[int | Non
 
 
 _ID_LINE = re.compile(r"^(FAILED|ERROR) (\S+)", re.MULTILINE)
-_ID_OK = re.compile(r"[A-Za-z0-9_./:\[\]-]{1,200}")
 
 
 CANDIDATES_LINE_RE = re.compile(r"^Candidates:[ \t]*(?P<ids>[^\n]+)$", re.MULTILINE)
