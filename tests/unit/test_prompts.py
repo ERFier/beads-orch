@@ -574,7 +574,9 @@ def test_req380_planner_examples(tmp_path):
     for runner in ("pytest", "go test", "vitest", "cargo test", "mvn"):
         assert runner in test_line
     assert "never in a runner the repo does not use" in rendered
-    raw = resources.files("beads_orch").joinpath("prompts", "planner.md").read_text(encoding="utf-8")
+    raw = (
+        resources.files("beads_orch").joinpath("prompts", "planner.md").read_text(encoding="utf-8")
+    )
     assert raw.splitlines()[0] == (
         "You are the **repo architect** of `$REPO`, refining work into tickets for this repo "
         "(ticket $TICKET). You write no production code here; plain `bd` commands act on this "
