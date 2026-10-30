@@ -14,8 +14,9 @@ context: |
   - A change takes candidates (Beads tickets labelled openspec-candidate);
     name their ids in the proposal ("This change takes the candidates ...").
   - Each change records its decisions in one new ADR whose number, like the
-    change's requirement ids, is reserved with `orch-agent ids`, plus a line
-    in docs/decisions.md.
+    change's requirement ids, is reserved with `orch-agent ids`; report the
+    decision in the architect result field `decision` for orch to register as
+    a Beads decision record at the merge.
   - Backwards compatibility of orch.toml, state.json and the result-file
     fields matters to every workspace; a breaking change needs an ADR and a
     changed/removed changelog fragment.
