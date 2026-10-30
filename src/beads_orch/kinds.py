@@ -56,6 +56,7 @@ from .gitops import (
     commit_subject,
     ensure_base,
     gate_result,
+    gate_row,
     keep_replanned,
     merge_or_hold,
     merge_unit,
@@ -639,7 +640,7 @@ def process_work(db, i, role, rc, s):
     if rc.get("run_tests", True):
         # a bd list/ready row has no metadata; the gate reads the field from a bd show row
         ok, why, gate_kind = run_gate(
-            db, issue(db, tid), path, st=st, changed_base=f"refs/heads/{merge_base}"
+            db, gate_row(db, i), path, st=st, changed_base=f"refs/heads/{merge_base}"
         )
         if not ok:
             if gate_kind == "env":

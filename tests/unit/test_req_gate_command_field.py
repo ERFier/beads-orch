@@ -49,7 +49,7 @@ def test_req416_no_field(gate):
     commands, lines = gate(i)
     assert commands == ["pytest tests/test_b.py"]
     assert gitops.gate_command(i) == ("pytest tests/test_b.py", "description")
-    assert "t-1: attempt gate started (gate command from description)" in lines
+    assert "t-1: attempt gate started" in lines
 
 
 def test_req416_non_string_field(gate):
@@ -93,3 +93,21 @@ def test_req416_gate_rules_see_the_field(monkeypatch):
 def test_req416_gate_command_values(i, expected):
     assert gitops.gate_command(i) == expected
     assert gitops.test_line(i) == (expected[0] if expected else "")
+
+
+@pytest.mark.parametrize("fetched", ["raises", "empty", "other-id"])
+def test_req416_gate_row_falls_back_to_the_listed_row(monkeypatch, fetched):
+    def fake_issue(db, tid):
+        if fetched == "raises":
+            raise RuntimeError("bd down")
+        return {} if fetched == "empty" else {"id": "other", "metadata": {"test": "x"}}
+
+    monkeypatch.setattr(gitops, "issue", fake_issue)
+    row = {"id": "t-1", "description": "TEST: true"}
+    assert gitops.test_line(gitops.gate_row("db", row)) == "true"
+
+
+def test_req416_gate_row_uses_the_shown_row(monkeypatch):
+    shown = {"id": "t-1", "metadata": {"test": "make check"}, "description": ""}
+    monkeypatch.setattr(gitops, "issue", lambda db, tid: shown)
+    assert gitops.gate_command(gitops.gate_row("db", {"id": "t-1"})) == ("make check", "field")

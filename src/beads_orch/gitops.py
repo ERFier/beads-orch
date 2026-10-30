@@ -499,6 +499,17 @@ def test_line(i: dict) -> str:
     return found[0] if found is not None else ""
 
 
+def gate_row(db: str, i: dict) -> dict:
+    """`i` when it carries `metadata`, else its `bd show` row; `i` again if the fetch fails."""
+    if "metadata" in i:
+        return i
+    try:
+        row = issue(db, i["id"])
+    except Exception:  # noqa: BLE001 - a failing bd call never stops the loop
+        return i
+    return row if isinstance(row, dict) and row and row.get("id") == i["id"] else i
+
+
 def path_tokens(text: str) -> list[str]:
     """At most 100 distinct path tokens, for whole-token comparison only."""
     tokens: dict[str, None] = {}
@@ -1536,7 +1547,8 @@ def run_gate(
     tid = i.get("id")
     stage = "merge" if merge else "attempt"
     own = None if merge or by_rules else gate_command(i)
-    started = f"{tid}: {stage} gate started" + (f" (gate command from {own[1]})" if own else "")
+    from_field = own is not None and own[1] == "field"
+    started = f"{tid}: {stage} gate started" + (" (gate command from field)" if from_field else "")
     words = {"passed": "passed", "failed": "failed", "timeout": "timed out", "env": "failed (env)"}
 
     gate_report: list[str] = []
@@ -2714,8 +2726,7 @@ def _shared_fix(db: str, i: dict, s: dict, why: str) -> tuple[str, list[str]] | 
         rid = row.get("id")
         if not isinstance(rid, str) or not rid or rid.startswith("-") or related(tid, rid):
             continue
-        has = isinstance(row.get("description"), str) and "metadata" in row
-        d = row if has else issue(db, rid)
+        d = gate_row(db, row)
         cands.append(FixCandidate(rid, test_line(d), d.get("description") or ""))
     ready_order = [r["id"] for r in ready(db)]
     while True:
