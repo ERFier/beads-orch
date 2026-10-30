@@ -240,6 +240,18 @@ GOOD = {"ticket": "t-1", "name": "x", "run": RUN}
         ([{**GOOD, "run": 7}], []),
         ([{**GOOD, "run": "r1"}], []),
         (["bad", 3], []),
+        ([{**GOOD, "ticket": "-x"}], []),
+        ([{**GOOD, "ticket": "a b"}], []),
+        ([{**GOOD, "ticket": "a\nb"}], []),
+        ([{**GOOD, "name": "x\ny"}], []),
+        ([{**GOOD, "name": "x\x1b[2Jy"}], []),
+        ([{**GOOD, "name": "a b"}], []),
+        ([{**GOOD, "run": "$(x)"}], []),
+        ([{**GOOD, "run": RUN + "c"}], []),
+        ([{**GOOD, "run": RUN + "\n"}], []),
+        ([{**GOOD, "run": RUN.upper()}], []),
+        ([{"ticket": "t-1", "name": "x", "run": RUN, "a": "-x", "title": "--all"}], [GOOD]),
+        ([{**GOOD, "ticket": "-x"}, GOOD, {**GOOD, "name": "../x"}], [GOOD]),
     ],
 )
 def test_req356_entry_unreleased(env, raw, kept):
