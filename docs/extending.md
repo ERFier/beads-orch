@@ -354,8 +354,10 @@ go test "${pkgs[@]}"
 # Vitest: only the tests that import a changed file (checked against Vitest 3: vitest related)
 mapfile -d '' -t changed < "${ORCH_GATE_CHANGED:-/dev/null}"
 { [ "${#changed[@]}" -eq 0 ] || [ "${changed[0]}" = "*" ]; } && exec npx vitest run
-npx vitest related --run -- "${changed[@]}"
+npx vitest related --run "${changed[@]/#/./}"   # "./" + path: no argument starts with "-"
 ```
+
+Vitest differs from the other runners here: its command-line parser (cac) puts arguments after `--` into a separate list that `vitest related` does not read, so `vitest related --run -- <paths>` selects no tests and exits 0. The paths go as positional arguments instead, each prefixed `./` so none starts with `-`.
 
 ```bash
 # Jest: only the tests related to a changed file (checked against Jest 30: --findRelatedTests)
