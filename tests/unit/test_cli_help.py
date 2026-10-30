@@ -109,15 +109,15 @@ def test_notify_help_explains_notification_use():
     assert "orch run" in notify.description
 
 
-def test_hidden_command_has_no_help_row_and_is_not_in_usage():
+def test_no_hidden_command_exists_and_hidden_names_are_excluded():
     p = build_parser()
     sub = subparsers_action(p)
-    assert "__complete" in sub.choices
-    assert "__complete" in HIDDEN_COMMANDS
-    assert "__complete" not in [c.dest for c in sub._choices_actions]
+    assert HIDDEN_COMMANDS == frozenset()
+    assert "__complete" not in sub.choices
+    assert set(sub.choices) == {c.dest for c in sub._choices_actions}
     assert missing_help(p) == []
     text = p.format_help()
-    assert "__complete" not in text
+    assert not any(name in text for name in HIDDEN_COMMANDS)
     assert "==SUPPRESS==" not in text
 
 

@@ -1,28 +1,27 @@
-"""`orch completion bash` renders the script from the parser (ADR-0023 Decision 6, REQ-124)."""
+"""Tab completion runs through argcomplete from the parser (ADR-0077; REQ-124, REQ-125, REQ-373)."""
 
 from __future__ import annotations
 
+import json
 import os
+import re
 import shutil
+import stat
 import subprocess
 import sys
+import time
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import argcomplete
 import pytest
 
 from beads_orch import cli
-from beads_orch.cli import HIDDEN_COMMANDS, build_parser, render_bash
+from beads_orch.cli import HIDDEN_COMMANDS
 
 BASH = shutil.which("bash")
 needs_bash = pytest.mark.skipif(BASH is None, reason="bash not available")
-
-
-def subcommands(parser):
-    import argparse
-
-    sub = next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
-    return sub, [n for n in sub.choices if n not in HIDDEN_COMMANDS]
+ROOT = Path(cli.__file__).resolve().parents[1]
 
 
 def run_bash(script: str, tmp_path: Path, env_extra=None):
@@ -38,156 +37,8 @@ def run_bash(script: str, tmp_path: Path, env_extra=None):
     )
 
 
-def test_req124_a_script_lists_public_commands_and_avoids_eval_and_compgen():
-    parser = build_parser()
-    sub, names = subcommands(parser)
-    assert "__complete" in sub.choices
-    text = render_bash(parser)
-    words = text.split("'")[1::2]
-    for name in names:
-        assert f"        {name}) _orch_sub" in text
-    assert "__complete) " not in text
-    assert all("__complete" not in w.split() for w in words)
-    assert "eval" not in text
-    assert "compgen -W" not in text
-    assert "@ORCH_" not in text
-
-
-def test_req124_d_dynamic_values_are_read_literally():
-    text = render_bash(build_parser())
-    assert "printf -v q '%q' \"$line\"" in text
-    assert "command orch __complete" in text
-    assert "complete -o default -F _orch orch" in text
-
-
-@pytest.mark.parametrize("bad", ["a'b", "a b", "a;b", "a$b", "$(x)", ""])
-def test_req124_c_unsafe_subcommand_is_refused(bad):
-    parser = build_parser()
-    subcommands(parser)[0].add_parser(bad)
-    with pytest.raises(ValueError):
-        render_bash(parser)
-
-
-def test_req124_c_unsafe_option_is_refused():
-    parser = build_parser()
-    subcommands(parser)[0].choices["run"].add_argument("--x$y", action="store_true", help="x")
-    with pytest.raises(ValueError):
-        render_bash(parser)
-
-
-def test_req124_c_unsafe_top_option_choice_and_kind_are_refused(monkeypatch):
-    parser = build_parser()
-    parser.add_argument("--top;", help="x")
-    with pytest.raises(ValueError):
-        render_bash(parser)
-    parser = build_parser()
-    subcommands(parser)[0].choices["completion"].add_argument("--w", choices=["a b"], help="x")
-    with pytest.raises(ValueError):
-        render_bash(parser)
-    monkeypatch.setitem(cli.COMPLETE_KINDS, ("approve", "ids"), "a;b")
-    with pytest.raises(ValueError):
-        render_bash(build_parser())
-
-
-@needs_bash
-def test_subcommands_scenario(tmp_path):
-    (tmp_path / "c.bash").write_text(render_bash(build_parser()), encoding="utf-8")
-    r = run_bash(
-        "source c.bash; COMP_WORDS=(orch ap); COMP_CWORD=1; _orch; printf '%s\\n' \"${COMPREPLY[@]}\"",
-        tmp_path,
-    )
-    assert r.returncode == 0, r.stderr
-    assert r.stdout.split() == ["approve"]
-
-
-@needs_bash
-def test_candidates_completes_json_and_actions(tmp_path):
-    (tmp_path / "c.bash").write_text(render_bash(build_parser()), encoding="utf-8")
-
-    def reply(words: str) -> list[str]:
-        r = run_bash(
-            f"source c.bash; COMP_WORDS=({words}); COMP_CWORD=2; _orch; "
-            "printf '%s\\n' \"${COMPREPLY[@]}\"",
-            tmp_path,
-        )
-        assert r.returncode == 0, r.stderr
-        return r.stdout.split()
-
-    assert reply("orch candidates ''") == ["rank", "accept", "pin"]
-    assert reply("orch candidates --j") == ["--json"]
-
-
-@needs_bash
-def test_pipeline_completes_json_and_actions(tmp_path):
-    (tmp_path / "c.bash").write_text(render_bash(build_parser()), encoding="utf-8")
-
-    def reply(word: str) -> list[str]:
-        r = run_bash(
-            f"source c.bash; COMP_WORDS=(orch pipeline {word}); COMP_CWORD=2; _orch; "
-            "printf '%s\\n' \"${COMPREPLY[@]}\"",
-            tmp_path,
-        )
-        assert r.returncode == 0, r.stderr
-        return r.stdout.split()
-
-    assert reply("''") == ["start", "pause", "resume", "skip"]
-    assert reply("--j") == ["--json"]
-
-
-@needs_bash
-def test_options_choices_and_config_skipping(tmp_path):
-    (tmp_path / "c.bash").write_text(render_bash(build_parser()), encoding="utf-8")
-
-    def reply(words: str, cword: int) -> list[str]:
-        r = run_bash(
-            f"source c.bash; COMP_WORDS=({words}); COMP_CWORD={cword}; _orch; "
-            "printf '%s\\n' \"${COMPREPLY[@]}\"",
-            tmp_path,
-        )
-        assert r.returncode == 0, r.stderr
-        return r.stdout.split()
-
-    assert "--gate" in reply("orch doctor --g", 2)
-    assert reply("orch questions --t", 2) == ["--triaged"]
-    assert set(reply("orch completion ''", 2)) == {"bash", "zsh", "fish"}
-    assert reply("orch --config x.toml comp", 3) == ["completion"]
-    assert reply("orch --config ''", 2) == []
-    assert "--config" in reply("orch --c", 1)
-    assert reply("orch doctor --only ''", 3) == []
-
-
-@needs_bash
-def test_req124_b_dynamic_values_are_quoted_literal_words(tmp_path):
-    bindir = tmp_path / "bin"
-    bindir.mkdir()
-    fake = bindir / "orch"
-    fake.write_text(
-        "#!/bin/sh\n"
-        'if [ "$1 $2" = "__complete approve" ]; then\n'
-        "  printf '%s\\n' '$(touch x1)' '`touch x2`' 'a;touch x3' 'b c'\n"
-        "fi\n",
-        encoding="utf-8",
-    )
-    fake.chmod(0o755)
-    (tmp_path / "c.bash").write_text(render_bash(build_parser()), encoding="utf-8")
-    script = (
-        "source c.bash; COMP_WORDS=(orch approve ''); COMP_CWORD=2; _orch; "
-        'for e in "${COMPREPLY[@]}"; do eval "set -- $e"; printf \'%s\\n\' "$# $1"; done'
-    )
-    r = run_bash(script, tmp_path, {"PATH": f"{bindir}:{os.environ['PATH']}"})
-    assert r.returncode == 0, r.stderr
-    assert r.stdout.splitlines() == [
-        "1 $(touch x1)",
-        "1 `touch x2`",
-        "1 a;touch x3",
-        "1 b c",
-    ]
-    assert not [p for p in tmp_path.iterdir() if p.name.startswith("x")]
-
-
 def orch(*args: str, cwd: Path):
-    root = Path(cli.__file__).resolve().parents[1]
-    env = {"PATH": os.environ["PATH"], "HOME": str(cwd), "PYTHONPATH": str(root)}
+    env = {"PATH": os.environ["PATH"], "HOME": str(cwd), "PYTHONPATH": str(ROOT)}
     return subprocess.run(
         [sys.executable, "-m", "beads_orch", *args],
         capture_output=True,
@@ -212,12 +63,28 @@ def test_completion_other_shell_is_a_usage_error(tmp_path):
     assert r.returncode == 2
 
 
-# ------------------------------------------------------------------ orch __complete (REQ-125)
+def test_req124_a_d_script_runs_only_orch_evals_no_value_and_offers_no_hidden_command(tmp_path):
+    out = orch("completion", "bash", cwd=tmp_path).stdout
+    code = [x for x in out.splitlines() if not x.lstrip().startswith("#")]
+    assert not any(re.search(r"\beval\b", x) for x in code)
+    assert 'local script="orch"' in [x.strip() for x in code]
+    assert "${script:-$1}" in "\n".join(code)
+    assert "__complete" not in out
 
-import json  # noqa: E402
-import stat  # noqa: E402
-import time  # noqa: E402
-from datetime import UTC, datetime, timedelta  # noqa: E402
+
+def test_req124_d_hidden_commands_are_excluded_from_tab(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(argcomplete, "autocomplete", lambda parser, **kw: seen.update(kw))
+    monkeypatch.setattr(cli, "HIDDEN_COMMANDS", frozenset({"secret", "other"}))
+    cli._complete_on_tab(cli.build_parser())
+    assert seen["exclude"] == ["other", "secret"]
+
+
+def test_req124_d_tab_offers_no_hidden_command(cws):
+    assert not set(HIDDEN_COMMANDS) & set(tab(cws, "orch "))
+
+
+# ------------------------------------------------------------------ Tab (REQ-124, REQ-125)
 
 
 @pytest.fixture
@@ -231,23 +98,37 @@ def cws(workspace, monkeypatch, tmp_path):
     return w
 
 
-def complete(ws, kind, cwd=None, env_extra=None):
-    env = os.environ | (env_extra or {})
-    return subprocess.run(
-        [sys.executable, "-m", "beads_orch", "__complete", kind],
+def tab(ws, line, shell="bash", cwd=None, env_extra=None, base=None):
+    """The candidates argcomplete offers for `line` with the cursor at its end.
+
+    Options are only returned when the word being completed starts with `-`.
+    """
+    out = Path(base or ws.root.parent) / f"tab-{time.monotonic_ns()}.txt"
+    env = os.environ | {
+        "_ARGCOMPLETE": "1",
+        "COMP_LINE": line,
+        "COMP_POINT": str(len(line)),
+        "_ARGCOMPLETE_SHELL": shell,
+        "ARGCOMPLETE_USE_TEMPFILES": "1",
+        "_ARGCOMPLETE_STDOUT_FILENAME": str(out),
+        "PYTHONPATH": str(ROOT),
+    }
+    r = subprocess.run(
+        [sys.executable, "-m", "beads_orch"],
         cwd=cwd or ws.sys,
         capture_output=True,
         text=True,
         encoding="utf-8",
-        env=env,
+        env=env | (env_extra or {}),
         timeout=60,
     )
-
-
-def lines(r):
-    assert r.returncode == 0, r.stderr
     assert r.stderr == ""
-    return r.stdout.splitlines()
+    assert r.returncode == 0
+    text = out.read_text(encoding="utf-8") if out.exists() else ""
+    found = [c.strip() for c in text.split("\013") if c.strip()]
+    if line.rsplit(" ", 1)[-1].startswith("-"):
+        return found
+    return [c for c in found if not c.startswith("-")]  # always-offered options are not values
 
 
 def put_questions(ws, *items):
@@ -272,72 +153,136 @@ def ready(ws, n=2):
     return ids
 
 
-def test_complete_question_ids_skip_answered(cws):
+def cache_file(ws):
+    return ws.data / "completion-approve.json"
+
+
+def write_cache(ws, age=0, ids=("old",), config=None):
+    cache_file(ws).write_text(
+        json.dumps(
+            {
+                "v": 1,
+                "config": config or str((ws.sys / "orch.toml").resolve()),
+                "time": time.time() - age,
+                "ids": list(ids),
+            }
+        )
+    )
+
+
+def test_subcommands_scenario(cws):
+    assert tab(cws, "orch ap") == ["approve"]
+
+
+def test_options_of_a_nested_action_scenario(cws):
+    assert "--repo" in tab(cws, "orch decisions accept --")
+
+
+def test_no_file_fallback_scenario(cws):
+    (cws.sys / "notes.md").write_text("x")
+    assert tab(cws, "orch answer ") == []
+
+
+def test_req373_free_text_completes_nothing(cws):
+    (cws.sys / "notes.md").write_text("x")
+    assert tab(cws, "orch pause --reason ") == []
+
+
+def test_req373_path_argument_completes_files(cws):
+    (cws.sys / "notes.md").write_text("x")
+    assert tab(cws, "orch plan --spec no") == ["notes.md"]
+
+
+def test_candidates_and_pipeline_complete_json_and_actions(cws):
+    assert tab(cws, "orch candidates ") == ["rank", "accept", "pin"]
+    assert tab(cws, "orch candidates --j") == ["--json"]
+    assert tab(cws, "orch pipeline ") == ["start", "pause", "resume", "skip"]
+    assert tab(cws, "orch pipeline --j") == ["--json"]
+
+
+def test_options_choices_and_config_skipping(cws):
+    assert "--gate" in tab(cws, "orch doctor --g")
+    assert tab(cws, "orch questions --t") == ["--triaged"]
+    assert set(tab(cws, "orch completion ")) == {"bash", "zsh", "fish"}
+    assert tab(cws, "orch --config x.toml comp") == ["completion"]
+    assert "--config" in tab(cws, "orch --c")
+    assert tab(cws, "orch doctor --only ") == []
+
+
+# Question ids
+
+
+def test_question_ids_skip_answered(cws):
     put_questions(
         cws,
         {"id": "q1", "db": "d", "blocks": "x"},
         {"id": "q2", "db": "d", "blocks": "x"},
         {"id": "q3", "db": "d", "blocks": "x", "answer": "yes"},
     )
-    assert lines(complete(cws, "questions")) == ["q1", "q2"]
+    assert tab(cws, "orch answer ") == ["q1", "q2"]
+    assert tab(cws, "orch answer q2") == ["q2"]
 
 
-@pytest.mark.parametrize("kind", ["questions", "approve", "paused", "prompts", "changes", "nope"])
-def test_complete_outside_a_workspace_prints_nothing(tmp_path, kind):
+def test_typed_config_is_honoured(cws, tmp_path):
+    put_questions(cws, {"id": "q1"})
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
-    env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path)}
-    root = Path(cli.__file__).resolve().parents[1]
-    r = subprocess.run(
-        [sys.executable, "-m", "beads_orch", "__complete", kind],
-        cwd=elsewhere,
-        capture_output=True,
-        text=True,
-        env=env | {"PYTHONPATH": str(root)},
-        timeout=60,
-    )
-    assert r.returncode == 0 and r.stderr == ""
-    if kind == "prompts":
-        assert r.stdout.splitlines()[-1] == "all"
-    else:
-        assert r.stdout == ""
+    line = f"orch --config {cws.sys / 'orch.toml'} answer "
+    assert tab(cws, line, cwd=elsewhere) == ["q1"]
 
 
-def test_complete_approve_lists_ready_and_caches(cws):
+@pytest.mark.parametrize(
+    "line", ["orch answer ", "orch approve ", "orch unpause ", "orch plan --change ", "orch pause "]
+)
+def test_no_workspace_scenario_offers_nothing(tmp_path, line):
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    ws = type("W", (), {"root": tmp_path / "x", "sys": elsewhere})()
+    assert tab(ws, line, env_extra={"HOME": str(tmp_path)}, base=tmp_path) == []
+
+
+def test_no_workspace_still_offers_prompt_names(tmp_path):
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    ws = type("W", (), {"root": tmp_path / "x", "sys": elsewhere})()
+    got = tab(ws, "orch prompts --copy ", env_extra={"HOME": str(tmp_path)}, base=tmp_path)
+    assert got[-1] == "all" and "worker.md" in got
+    assert tab(ws, "orch prompts --copy wor", base=tmp_path) == ["worker.md"]
+
+
+def test_approve_lists_ready_and_caches(cws):
     ids = ready(cws)
     before = {p.name for p in cws.data.iterdir()}
     cws.log.unlink(missing_ok=True)
-    assert lines(complete(cws, "approve")) == ids
+    assert tab(cws, "orch approve ") == ids
     assert set(bd_verbs(cws)) == {"list"}
     calls = len(bd_verbs(cws))
-    assert lines(complete(cws, "approve")) == ids
+    assert tab(cws, "orch approve ") == ids
     assert len(bd_verbs(cws)) == calls
-    new = {p.name for p in cws.data.iterdir()} - before
-    assert new == {"completion-approve.json"}
-    mode = stat.S_IMODE((cws.data / "completion-approve.json").stat().st_mode)
-    assert mode == 0o600
+    assert {p.name for p in cws.data.iterdir()} - before == {"completion-approve.json"}
+    assert stat.S_IMODE(cache_file(cws).stat().st_mode) == 0o600
 
 
-def test_complete_approve_cache_expires_and_is_per_config(cws):
+def test_approve_cache_expires_and_is_per_config(cws):
     ids = ready(cws)
-    cache = cws.data / "completion-approve.json"
-    stale = {"v": 1, "config": str(cws.sys / "orch.toml"), "time": time.time() - 60, "ids": ["old"]}
-    cache.write_text(json.dumps(stale))
-    assert lines(complete(cws, "approve")) == ids
+    write_cache(cws, age=60)
+    assert tab(cws, "orch approve ") == ids
+    now = time.time()
+    good = str(cws.sys / "orch.toml")
     for bad in (
-        {"v": 2, "config": str(cws.sys / "orch.toml"), "time": time.time(), "ids": ["old"]},
-        {"v": 1, "config": "/else", "time": time.time(), "ids": ["old"]},
-        {"v": 1, "config": str(cws.sys / "orch.toml"), "time": time.time() + 60, "ids": ["old"]},
-        {"v": 1, "config": str(cws.sys / "orch.toml"), "time": "now", "ids": ["old"]},
-        {"v": 1, "config": str(cws.sys / "orch.toml"), "time": time.time(), "ids": "old"},
-        {"v": 1, "config": str(cws.sys / "orch.toml"), "time": time.time(), "ids": [1]},
+        {"v": 2, "config": good, "time": now, "ids": ["old"]},
+        {"v": 1, "config": "/else", "time": now, "ids": ["old"]},
+        {"v": 1, "config": good, "time": now + 60, "ids": ["old"]},
+        {"v": 1, "config": good, "time": "now", "ids": ["old"]},
+        {"v": 1, "config": good, "time": now, "ids": "old"},
+        {"v": 1, "config": good, "time": now, "ids": [1]},
         [1],
     ):
-        cache.write_text(json.dumps(bad))
-        assert lines(complete(cws, "approve")) == ids
+        cache_file(cws).write_text(json.dumps(bad))
+        assert tab(cws, "orch approve ") == ids
 
 
-def test_complete_paused_prompts_changes_and_unknown(cws):
+def test_paused_providers_prompts_and_changes(cws):
     config = (cws.sys / "orch.toml").read_text(encoding="utf-8")
     config = config.replace("[tools.fake]\ncmd =", '[tools.fake]\nprovider = "zeta"\ncmd =')
     config = config.replace("[tools.qwen]\ncmd =", '[tools.qwen]\nprovider = "alpha"\ncmd =')
@@ -354,9 +299,9 @@ def test_complete_paused_prompts_changes_and_unknown(cws):
             }
         )
     )
-    assert sorted(lines(complete(cws, "paused"))) == ["future", "none"]
-    assert lines(complete(cws, "providers")) == ["alpha", "zeta"]
-    got = lines(complete(cws, "prompts"))
+    assert sorted(tab(cws, "orch unpause ")) == ["future", "none"]
+    assert tab(cws, "orch pause ") == ["alpha", "zeta"]
+    got = tab(cws, "orch prompts --copy ")
     assert got[-1] == "all" and "worker.md" in got
     for repo, names in (
         ("csaf-toolkit", ["beta", "alpha", "archive", "bad name", "a..b", ".hidden"]),
@@ -365,9 +310,13 @@ def test_complete_paused_prompts_changes_and_unknown(cws):
         for n in names:
             (cws.root / repo / "openspec" / "changes" / n).mkdir(parents=True)
     (cws.root / "csaf-toolkit" / "openspec" / "changes" / "afile").write_text("x")
-    assert lines(complete(cws, "changes")) == ["alpha", "beta", "gamma"]
-    assert complete(cws, "nope").stdout == ""
-    assert complete(cws, "paused", env_extra={"X": "1"}).returncode == 0
+    for line in ("orch plan --change ", "orch expedite --change ", "orch unexpedite --change "):
+        assert tab(cws, line) == ["alpha", "beta", "gamma"]
+
+
+def test_repos_complete_every_repo_option(cws):
+    assert tab(cws, "orch queue --repo ") == ["csaf-pipeline", "csaf-toolkit", "sys"]
+    assert tab(cws, "orch decisions accept --repo ") == ["csaf-pipeline", "csaf-toolkit", "sys"]
 
 
 def test_req125_a_e_no_plugin_is_loaded_and_only_list_is_called(workspace, monkeypatch, tmp_path):
@@ -377,10 +326,17 @@ def test_req125_a_e_no_plugin_is_loaded_and_only_list_is_called(workspace, monke
     (ws.sys / "plugins" / "m.py").write_text(f"open({str(marker)!r}, 'w').write('x')\n")
     log = tmp_path / "bd.log"
     monkeypatch.setenv("FAKE_BD_LOG", str(log))
-    data = ws.sys / ".orchestra"
-    data.mkdir()
-    for kind in ("questions", "approve", "paused", "prompts", "changes"):
-        assert complete(ws, kind).returncode == 0
+    (ws.sys / ".orchestra").mkdir()
+    for line in (
+        "orch answer ",
+        "orch approve ",
+        "orch unpause ",
+        "orch prompts --copy ",
+        "orch plan --change ",
+        "orch pause ",
+        "orch queue --repo ",
+    ):
+        tab(ws, line)
     assert not marker.exists()
     verbs = {json.loads(x)["argv"][0] for x in log.read_text().splitlines()}
     assert verbs == {"list"}
@@ -395,62 +351,59 @@ def test_req125_b_unprintable_long_and_non_string_values_are_dropped(cws, tmp_pa
         {"id": 5},
         {"id": "q1"},
     )
-    assert lines(complete(cws, "questions")) == ["q1"]
-    cache = cws.data / "completion-approve.json"
-    cache.write_text(
-        json.dumps(
-            {
-                "v": 1,
-                "config": str((cws.sys / "orch.toml").resolve()),
-                "time": time.time(),
-                "ids": ["bad\x1b[2J", "$(touch x)", "ok"],
-            }
-        )
-    )
-    r = complete(cws, "approve")
-    assert lines(r) == ["$(touch x)", "ok"]
+    assert tab(cws, "orch answer ") == ["q1"]
+    write_cache(cws, ids=["bad\x1b[2J", "$(touch x)", "ok"])
+    assert tab(cws, "orch approve ") == ["ok"]
     assert not (cws.sys / "x").exists() and not (tmp_path / "x").exists()
+
+
+def test_req124_b_unsafe_values_are_dropped_and_nothing_is_created(cws, tmp_path):
+    unsafe = ["$(touch x1)", "`touch x2`", "a;touch x3", "b c", "x{a,b}", "~root"]
+    unsafe += ["-rf", "*", "[ab]", "a*"]
+    put_questions(cws, *({"id": v} for v in unsafe), {"id": "app-1"})
+    assert tab(cws, "orch answer ") == ["app-1"]
+    write_cache(cws, ids=[*unsafe, "app-1"])
+    assert tab(cws, "orch approve ") == ["app-1"]
+    assert not [p for p in cws.sys.iterdir() if p.name.startswith("x")]
+    assert not [p for p in tmp_path.iterdir() if p.name.startswith("x")]
+
+
+def test_unsafe_value_dropped_scenario(cws):
+    put_questions(cws, {"id": "x{a,b}"}, {"id": "app-1"})
+    assert tab(cws, "orch answer ") == ["app-1"]
 
 
 def test_req125_c_every_failure_is_silent(cws):
     put_questions(cws, {"id": "q1"})
     (cws.data / "state.json").write_text("[")
-    assert lines(complete(cws, "paused")) == []
-    assert lines(complete(cws, "approve", env_extra={"FAKE_BD_FAIL": "list"})) == []
-    toml = cws.sys / "orch.toml"
-    toml.write_text("[[[")
-    for kind in ("questions", "approve", "paused", "changes"):
-        assert lines(complete(cws, kind)) == []
+    assert tab(cws, "orch unpause ") == []
+    assert tab(cws, "orch approve ", env_extra={"FAKE_BD_FAIL": "list"}) == []
+    (cws.sys / "orch.toml").write_text("[[[")
+    for line in ("orch answer ", "orch approve ", "orch unpause ", "orch plan --change "):
+        assert tab(cws, line) == []
 
 
 def test_req125_d_missing_data_dir_stays_absent(cws):
     ids = ready(cws)
     cws.data.rmdir()
-    assert lines(complete(cws, "approve")) == ids
+    assert tab(cws, "orch approve ") == ids
     assert not cws.data.exists()
 
 
-def _in_process(ws, monkeypatch, kind):
-    monkeypatch.chdir(ws.sys)
-    monkeypatch.setattr(sys, "argv", ["orch"])
-    cli.main(["__complete", kind])
-
-
-def test_req125_d_preplanted_tmp_symlink_is_not_followed(cws, monkeypatch, capsys):
+def test_req125_d_preplanted_tmp_symlink_is_not_followed(cws, monkeypatch):
     ids = ready(cws)
     target = cws.root / "victim"
     target.write_text("keep")
     monkeypatch.setattr(os, "getpid", lambda: 4242)
     (cws.data / "completion-approve.json.4242.tmp").symlink_to(target)
-    _in_process(cws, monkeypatch, "approve")
-    assert capsys.readouterr().out.splitlines() == ids
+    monkeypatch.chdir(cws.sys)
+    assert cli._complete_approve(parsed_args=None) == ids
     assert target.read_text() == "keep"
-    assert not (cws.data / "completion-approve.json").exists()
+    assert not cache_file(cws).exists()
 
 
 def test_req125_d_oversized_cache_is_ignored(cws):
     ids = ready(cws)
-    cache = cws.data / "completion-approve.json"
     body = {
         "v": 1,
         "config": str((cws.sys / "orch.toml").resolve()),
@@ -458,186 +411,84 @@ def test_req125_d_oversized_cache_is_ignored(cws):
         "ids": ["old"],
         "pad": "p" * (5 << 20),
     }
-    cache.write_text(json.dumps(body))
-    assert lines(complete(cws, "approve")) == ids
+    cache_file(cws).write_text(json.dumps(body))
+    assert tab(cws, "orch approve ") == ids
 
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs POSIX FIFOs")
 def test_req125_d_fifo_cache_is_ignored_without_blocking(cws):
     ids = ready(cws)
-    os.mkfifo(cws.data / "completion-approve.json")
-    assert lines(complete(cws, "approve")) == ids
-
-
-# ------------------------------------------------------------------ edge cases (task 4.3)
-
-
-def _wrapper_orch(tmp_path: Path, body: str | None = None) -> Path:
-    """A `bin/orch` on PATH: the given sh body, or the real package."""
-    bindir = tmp_path / "bin"
-    bindir.mkdir(exist_ok=True)
-    fake = bindir / "orch"
-    root = Path(cli.__file__).resolve().parents[1]
-    fake.write_text(
-        "#!/bin/sh\n" + (body or f'PYTHONPATH={root} exec {sys.executable} -m beads_orch "$@"\n'),
-        encoding="utf-8",
-    )
-    fake.chmod(0o755)
-    return bindir
-
-
-def _bash_reply(
-    tmp_path: Path, words: str, cword: int, bindir: Path
-) -> subprocess.CompletedProcess:
-    (tmp_path / "c.bash").write_text(render_bash(build_parser()), encoding="utf-8")
-    script = (
-        f"source c.bash; COMP_WORDS=({words}); COMP_CWORD={cword}; _orch; "
-        'for e in "${COMPREPLY[@]}"; do eval "set -- $e"; printf \'%s\\n\' "$# $1"; done'
-    )
-    return run_bash(script, tmp_path, {"PATH": f"{bindir}:{os.environ['PATH']}"})
-
-
-def test_req124_d_hidden_commands_are_not_offered_or_dispatched():
-    text = render_bash(build_parser())
-    for name in HIDDEN_COMMANDS:
-        assert f"        {name}) " not in text
-        assert name not in text.split("_orch_words '")[-1].split("'")[0].split()
-    top = text[text.index("_orch_words '") :]
-    assert all(name not in top.split("\n", 1)[0].split() for name in HIDDEN_COMMANDS)
-
-
-@needs_bash
-def test_req124_b_config_option_is_skipped_and_not_passed_to_complete(tmp_path):
-    bindir = _wrapper_orch(
-        tmp_path, 'echo "$@" >> "$(dirname "$0")/args.log"\nprintf \'%s\\n\' q1\n'
-    )
-    r = _bash_reply(tmp_path, "orch --config x.toml answer ''", 4, bindir)
-    assert r.returncode == 0, r.stderr
-    assert r.stdout.splitlines() == ["1 q1"]
-    assert (bindir / "args.log").read_text().splitlines() == ["__complete questions"]
-
-
-@needs_bash
-def test_req124_b_dash_and_glob_values_are_one_literal_word(tmp_path):
-    for n in ("a", "b"):
-        (tmp_path / n).write_text("x")
-    bindir = _wrapper_orch(tmp_path, "printf '%s\\n' '-rf' '*' '[ab]' '~' 'a  b'\n")
-    r = _bash_reply(tmp_path, "orch approve ''", 2, bindir)
-    assert r.returncode == 0, r.stderr
-    assert r.stdout.splitlines() == ["1 -rf", "1 *", "1 [ab]", "1 ~", "1 a  b"]
-
-
-@needs_bash
-def test_req124_b_prefix_match_is_literal_not_a_pattern(tmp_path):
-    bindir = _wrapper_orch(tmp_path, "printf '%s\\n' 'a*' 'abc' 'xyz'\n")
-    r = _bash_reply(tmp_path, "orch approve 'a*'", 2, bindir)
-    assert r.stdout.splitlines() == ["1 a*"]
-
-
-@needs_bash
-def test_req124_prompts_copy_offers_prompt_names(tmp_path):
-    bindir = _wrapper_orch(tmp_path)
-    r = _bash_reply(tmp_path, "orch prompts --copy ''", 3, bindir)
-    assert r.returncode == 0, r.stderr
-    got = [x.split(" ", 1)[1] for x in r.stdout.splitlines()]
-    assert "all" in got and "worker.md" in got
-    r = _bash_reply(tmp_path, "orch prompts --copy wor", 3, bindir)
-    assert [x.split(" ", 1)[1] for x in r.stdout.splitlines()] == ["worker.md"]
-
-
-@needs_bash
-def test_req124_values_are_ignored_when_complete_fails_or_prints_nothing(tmp_path):
-    bindir = _wrapper_orch(tmp_path, "echo boom >&2\nexit 3\n")
-    r = _bash_reply(tmp_path, "orch approve ''", 2, bindir)
-    assert r.returncode == 0 and r.stdout == "" and r.stderr == ""
+    os.mkfifo(cache_file(cws))
+    assert tab(cws, "orch approve ") == ids
 
 
 def test_req125_b_c1_control_values_are_dropped(cws):
-    put_questions(cws, {"id": "a\x9bb"}, {"id": "\x85"}, {"id": "\x7f"}, {"id": "qé"})
-    assert lines(complete(cws, "questions")) == ["qé"]
+    put_questions(cws, {"id": "a\x9bb"}, {"id": "\x85"}, {"id": "\x7f"}, {"id": "qé"}, {"id": "q2"})
+    assert tab(cws, "orch answer ") == ["q2"]
 
 
 def test_req125_b_unsafe_change_names_are_dropped(cws):
     base = cws.root / "csaf-toolkit" / "openspec" / "changes"
     for n in ("ok-1", "has space", "$(x)", "a..b", "archive", "-lead", "x" * 101):
         (base / n).mkdir(parents=True)
-    assert lines(complete(cws, "changes")) == ["ok-1"]
+    assert tab(cws, "orch plan --change ") == ["ok-1"]
 
 
 def test_req125_b_forged_cache_is_filtered_for_every_unsafe_value(cws):
-    cache = cws.data / "completion-approve.json"
-    cache.write_text(
-        json.dumps(
-            {
-                "v": 1,
-                "config": str((cws.sys / "orch.toml").resolve()),
-                "time": time.time(),
-                "ids": ["a\nb", "c\x9bd", "x" * 201, "", "ok", "y" * 200],
-            }
-        )
-    )
-    assert lines(complete(cws, "approve")) == ["ok", "y" * 200]
-
-
-def _cache(ws, age, ids=("old",), config=None):
-    (ws.data / "completion-approve.json").write_text(
-        json.dumps(
-            {
-                "v": 1,
-                "config": config or str((ws.sys / "orch.toml").resolve()),
-                "time": time.time() - age,
-                "ids": list(ids),
-            }
-        )
-    )
+    write_cache(cws, ids=["a\nb", "c\x9bd", "x" * 201, "", "ok", "y" * 200])
+    assert tab(cws, "orch approve ") == ["ok", "y" * 200]
 
 
 def test_req125_d_cache_within_ten_seconds_is_a_hit_and_older_is_a_miss(cws):
     ids = ready(cws)
-    _cache(cws, 2)
+    write_cache(cws, 2)
     cws.log.unlink(missing_ok=True)
-    assert lines(complete(cws, "approve")) == ["old"]
+    assert tab(cws, "orch approve ") == ["old"]
     assert bd_verbs(cws) == []
-    _cache(cws, 11)
-    assert lines(complete(cws, "approve")) == ids
+    write_cache(cws, 11)
+    assert tab(cws, "orch approve ") == ids
     assert bd_verbs(cws)
 
 
 def test_req125_d_cache_for_another_config_is_a_miss(cws):
     ids = ready(cws)
-    _cache(cws, 0, config=str(cws.sys / "other" / "orch.toml"))
-    assert lines(complete(cws, "approve")) == ids
+    write_cache(cws, 0, config=str(cws.sys / "other" / "orch.toml"))
+    assert tab(cws, "orch approve ") == ids
 
 
-def test_req125_d_cache_is_cut_to_1000_ids(cws, monkeypatch, capsys):
+def test_req125_d_cache_is_cut_to_1000_ids(cws, monkeypatch):
     many = [{"id": f"t{i}"} for i in range(1001)]
     monkeypatch.setattr(cli, "open_issues", lambda db: many)
     monkeypatch.setattr(cli, "has_label", lambda db, x, label: True)
     monkeypatch.setattr(cli, "all_dbs", lambda: ["db"])
-    _in_process(cws, monkeypatch, "approve")
-    out = capsys.readouterr().out.splitlines()
+    monkeypatch.chdir(cws.sys)
+    out = cli._complete_approve(parsed_args=None)
     assert len(out) == 1000 and out[-1] == "t999"
-    cached = json.loads((cws.data / "completion-approve.json").read_text())
-    assert len(cached["ids"]) == 1000
+    assert len(json.loads(cache_file(cws).read_text())["ids"]) == 1000
 
 
 def test_req125_d_symlinked_cache_name_is_replaced_not_written_through(cws):
     ids = ready(cws)
     victim = cws.root / "victim"
     victim.write_text("keep")
-    cache = cws.data / "completion-approve.json"
-    cache.symlink_to(victim)
-    assert lines(complete(cws, "approve")) == ids
+    cache_file(cws).symlink_to(victim)
+    assert tab(cws, "orch approve ") == ids
     assert victim.read_text() == "keep"
-    assert not cache.is_symlink()
-    assert json.loads(cache.read_text())["ids"] == ids
+    assert not cache_file(cws).is_symlink()
+    assert json.loads(cache_file(cws).read_text())["ids"] == ids
 
 
 def test_req125_d_data_dir_gains_no_other_file_than_the_cache(cws):
     ready(cws)
     before = {p.name for p in cws.data.iterdir()}
-    for kind in ("questions", "paused", "changes", "prompts", "approve"):
-        complete(cws, kind)
+    for line in (
+        "orch answer ",
+        "orch unpause ",
+        "orch plan --change ",
+        "orch prompts --copy ",
+        "orch approve ",
+    ):
+        tab(cws, line)
     assert {p.name for p in cws.data.iterdir()} - before == {"completion-approve.json"}
 
 
@@ -647,9 +498,14 @@ def test_req125_c_corrupt_state_and_question_files_are_silent(cws, content):
     qdir = cws.data / "questions"
     qdir.mkdir()
     (qdir / "bad.json").write_text(content)
-    for kind in ("questions", "paused", "changes", "approve", "prompts"):
-        r = complete(cws, kind)
-        assert r.returncode == 0 and r.stderr == ""
+    for line in (
+        "orch answer ",
+        "orch unpause ",
+        "orch plan --change ",
+        "orch approve ",
+        "orch prompts --copy ",
+    ):
+        tab(cws, line)
 
 
 def test_req190_c_providers_come_from_the_configuration_only(cws, tmp_path):
@@ -657,9 +513,7 @@ def test_req190_c_providers_come_from_the_configuration_only(cws, tmp_path):
     config = config.replace(
         "[tools.fake]\ncmd =", '[tools.fake]\nprovider = "zeta\\u001b[2J"\ncmd ='
     )
-    config = config.replace(
-        "[tools.qwen]\ncmd =", '[tools.qwen]\nprovider = "$(touch pwned)"\ncmd ='
-    )
+    config = config.replace("[tools.qwen]\ncmd =", '[tools.qwen]\nprovider = "alpha"\ncmd =')
     (cws.sys / "orch.toml").write_text(config, encoding="utf-8")
     until = (datetime.now(UTC) + timedelta(hours=1)).isoformat()
     (cws.data / "state.json").write_text(
@@ -671,33 +525,21 @@ def test_req190_c_providers_come_from_the_configuration_only(cws, tmp_path):
         )
     )
     cws.log.write_text("")
-    assert lines(complete(cws, "providers")) == ["$(touch pwned)"]
-    assert not (cws.sys / "pwned").exists() and not (tmp_path / "pwned").exists()
+    assert tab(cws, "orch pause ") == ["alpha"]
     (cws.data / "state.json").write_text("{not json")
-    assert lines(complete(cws, "providers")) == ["$(touch pwned)"]
+    assert tab(cws, "orch pause ") == ["alpha"]
     assert bd_verbs(cws) == []
 
 
-@needs_bash
-def test_req190_c_orch_pause_completes_the_providers_value(tmp_path):
-    bindir = tmp_path / "bin"
-    bindir.mkdir()
-    fake = bindir / "orch"
-    fake.write_text(
-        "#!/bin/sh\n"
-        'if [ "$1 $2" = "__complete providers" ]; then printf \'%s\\n\' alpha zeta; fi\n',
-        encoding="utf-8",
-    )
-    fake.chmod(0o755)
-    (tmp_path / "c.bash").write_text(render_bash(build_parser()), encoding="utf-8")
-    script = (
-        "source c.bash; COMP_WORDS=(orch pause ''); COMP_CWORD=2; _orch; "
-        "printf '%s\\n' \"${COMPREPLY[@]}\""
-    )
-    r = run_bash(script, tmp_path, {"PATH": f"{bindir}:{os.environ['PATH']}"})
-    assert r.returncode == 0, r.stderr
-    assert r.stdout.split() == ["alpha", "zeta"]
+def test_providers_for_pause_scenario(cws):
+    config = (cws.sys / "orch.toml").read_text(encoding="utf-8")
+    config = config.replace("[tools.fake]\ncmd =", '[tools.fake]\nprovider = "zeta"\ncmd =')
+    config = config.replace("[tools.qwen]\ncmd =", '[tools.qwen]\nprovider = "alpha"\ncmd =')
+    (cws.sys / "orch.toml").write_text(config, encoding="utf-8")
+    assert tab(cws, "orch pause ") == ["alpha", "zeta"]
 
+
+# ------------------------------------------------------------------ bash-completion loader (ADR-0068)
 
 # ------------------------------------------------------------------ bash-completion loader (ADR-0068)
 
