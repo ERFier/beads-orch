@@ -1137,7 +1137,12 @@ def _early_start(s, db: str, e: dict, now: datetime) -> None:
     if not slot():
         return
     _prune_in_flight(s, db, e, read_tickets=True)
-    if not slot() or next_batch(s, db, live=False)[0] is None:
+    if not slot():
+        return
+    # The finished run's batch stays on the done entry; only a fresh ranking counts.
+    fresh = copy.deepcopy(s)
+    fresh["pipeline"] = {**(fresh.get("pipeline") or {}), db: {**entry(s, db), "batch": None}}
+    if next_batch(fresh, db, live=False)[0] is None:
         return
     _begin(e, db, None, steps.index("propose"), now, early=True)
 

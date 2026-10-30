@@ -232,6 +232,22 @@ def test_early_start_prunes_with_tickets_after_the_cheap_conditions(early_env):
     assert early_env.shown == ["c-1"] and e["state"] == "done"
 
 
+def test_early_start_ignores_the_finished_runs_batch(early_env, monkeypatch):
+    monkeypatch.undo()  # drop the next_batch stub: the real function reads the entry
+    monkeypatch.setattr(pipeline, "log", early_env.logs.append)
+    monkeypatch.setattr(pipeline, "notify_event", lambda *a, **k: None)
+    monkeypatch.setattr(C, "candidates", {"autonomy": 3, "ranking": None}, raising=False)
+    monkeypatch.setattr(
+        C, "pipelines", {"sys": {"steps": list(STEPS), "max_changes": 2}}, raising=False
+    )
+    e = done_entry()
+    e["batch"] = "b-old"
+    s = {"specs": LIVE, "pipeline": {"sys": e}}
+    assert pipeline.next_batch(s, "sys", live=False)[0] == "b-old"
+    pipeline._early_start(s, "sys", e, NOW)
+    assert e["state"] == "done" and e["early"] is False
+
+
 def running_early(proposal=None):
     e = done_entry()
     e.update(state="running", early=True, run=RUN, proposal=proposal, seen=[])
