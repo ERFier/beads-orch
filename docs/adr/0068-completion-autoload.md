@@ -1,6 +1,6 @@
 # ADR-0068: Bash completion loads without a profile line, through a static loader in the wheel
 
-Status: Accepted · Date: 2026-10-29 · Candidate `beads-orch-wtjw` · Spec `openspec/changes/completion-autoload` · Amends ADR-0023 (bash completion without a profile line, through a static loader in the wheel) · Builds on ADR-0004 (stdlib-only runtime package), ADR-0035 (optional extras), ADR-0044 Decision 5 (functional rules go to OpenSpec specs)
+Status: Accepted · Date: 2026-10-29 · Candidate `beads-orch-wtjw` · Spec `openspec/changes/completion-autoload` · Amends ADR-0023 (bash completion without a profile line, through a static loader in the wheel) · Builds on ADR-0004 (stdlib-only runtime package), ADR-0035 (optional extras), ADR-0044 Decision 5 (functional rules go to OpenSpec specs) · Amended by ADR-0077 (three static argcomplete loaders for bash, zsh and fish replace the `eval` loader; Decision 3 is kept)
 
 ## Context
 

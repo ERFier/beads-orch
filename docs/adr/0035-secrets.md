@@ -1,6 +1,6 @@
 # ADR-0035: Secret references in orch.toml and the optional keyring extra
 
-Status: Accepted · Date: 2026-10-23 · Amends ADR-0004 Decision 1 (optional runtime extras) · Builds on ADR-0007 (refusal guard, scrubbed agent environment), ADR-0022 (the run journal holds no values), ADR-0023 (doctor check registry), ADR-0030 (short commands), ADR-0033 (format) · Amended by ADR-0067 (`[notify] events` may hold tables of event settings)
+Status: Accepted · Date: 2026-10-23 · Amends ADR-0004 Decision 1 (optional runtime extras) · Builds on ADR-0007 (refusal guard, scrubbed agent environment), ADR-0022 (the run journal holds no values), ADR-0023 (doctor check registry), ADR-0030 (short commands), ADR-0033 (format) · Amended by ADR-0067 (`[notify] events` may hold tables of event settings), ADR-0077 (argcomplete is the second optional extra, `completion`; `cli.py` is its only importing module)
 
 ## Context
 

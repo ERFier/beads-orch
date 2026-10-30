@@ -175,16 +175,15 @@ orch doctor --live          # also send one prompt per agent tool; this costs to
 
 ## Shell completion
 
-With `bash-completion` 2.x loaded, completion works right after installing with `pip`, `pip --user` or `pipx`: the wheel ships `share/bash-completion/completions/orch`. Use the manual setup below for bash without `bash-completion`, for zsh, or for a venv whose `bin` is not on `$PATH`. An existing profile line keeps working.
+Install completion support with `pip install "beads-orch[completion]"` (or `pipx install "beads-orch[completion]"`). Bash, zsh and fish load completion automatically when their completion directories are searched. The wheel ships loaders for all three shells. To load it manually in the current shell:
 
 ```bash
 source <(orch completion bash)                      # bash, for this shell
-echo 'source <(orch completion bash)' >> ~/.bashrc  # bash, for every shell
-autoload -U bashcompinit && bashcompinit            # zsh: load the bash script like this,
-source <(orch completion bash)                      # then source it
+eval "$(orch completion zsh)"                       # zsh, for this shell
+orch completion fish | source                       # fish, for this shell
 ```
 
-It completes commands, options, the values of `--repo`, `--change` and `--copy`, and ticket ids where it can; it never prints errors into your prompt.
+Completion offers open tickets with a `role:` label for `prompts show --ticket`, tickets with journaled runs for `logs`, open root tickets not already expedited for `expedite`, expedited tickets for `unexpedite`, ready-to-merge tickets for `approve`, and open questions for `answer`. It also offers open OpenSpec candidates for `candidates pin` and unregistered decisions for `decisions accept`. Each ticket list is capped at 20; typed values remain accepted. It also completes repositories and other names for each argument. Zsh and fish display ticket titles alongside ids. Only path arguments complete file names.
 
 ## Windows
 

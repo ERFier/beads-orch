@@ -79,7 +79,7 @@ PY
 # progress never changes the orch that runs it. ORCH_VERSION picks a tag.
 tag="${ORCH_VERSION:-$(git -C "$ws" tag --list 'v*' --sort=-v:refname | head -n 1)}"
 if [ -n "$tag" ]; then
-  pipx install --force "beads-orch @ git+file://$ws@$tag"
+  pipx install --force "beads-orch[completion] @ git+file://$ws@$tag"
 else
   echo "No release tag found; orch is not installed" >&2
 fi
