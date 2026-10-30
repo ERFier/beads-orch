@@ -31,6 +31,7 @@ from .beads import (
     bd_create,
     blocks_ids,
     change_value_ok,
+    claimed,
     comment_add,
     create_child,
     dep_add,
@@ -481,7 +482,8 @@ def process_work(db, i, role, rc, s):
     got = ticket_worktree(db, i, s)
     if got is None:
         return
-    set_status(db, tid, "in_progress")
+    if not claimed(db, tid):
+        return
     worktree_path, branch = got
     path = str(worktree_path)
     base = ticket_base(db, i, s)
@@ -871,7 +873,8 @@ def process_review(db, i, role, rc, s):
             log(f"{tid}: {base} conflicts with the branch, sent back before review")
         set_status(db, tid, "open")
         return
-    set_status(db, rid, "in_progress")
+    if not claimed(db, rid):
+        return
     with reference_lease(rc, db) as (snap, refs):
         prompt = review_prompt(
             rc,
@@ -1002,7 +1005,8 @@ def process_answer(db, i, role, rc, s):
     tool = _select_tool(s, db, i["id"], role, rc)
     if tool is None:
         return
-    set_status(db, i["id"], "in_progress")
+    if not claimed(db, i["id"]):
+        return
     blocked = issue(q["db"], q["blocks"])
     with snapshot_lease(all_dbs()) as snap:
         prompt = (
@@ -1087,7 +1091,8 @@ def process_rank(db, i, role, rc, s):
             "since": candidates.iso(now),
             "trigger": "adopted",
         }
-    set_status(db, tid, "in_progress")
+    if not claimed(db, tid):
+        return
     try:
         inp = candidates.build_input(s, now)
     except candidates.CandidatesError as e:
@@ -1248,7 +1253,8 @@ def _process_meta(db, i, role, rc, s, kind_name):
         except KeepError as e:  # the branch stays: nothing is replanned over unkept work
             st["history"].append(f"Replan not started: {e}")
             return needs_human(db, tid, f"replan not started, the branch is kept: {e}")
-    set_status(db, tid, "in_progress")
+    if not claimed(db, tid):
+        return
     ref = specs.spec_ref(i, db)
     view = None
     with snapshot_lease(all_dbs()) as snap:
@@ -1520,7 +1526,8 @@ def process_delegate(db, i, role, rc, s):
     )
     s["wps"][tid] = {"db": target, "epic": epic}
     label_add(db, tid, "awaiting-repo")
-    set_status(db, tid, "in_progress")
+    if not claimed(db, tid):
+        return
     log(f"{tid}: delegated to {target} as epic {epic} (planning {plan})")
     emit("delegated", db=db, ticket=i, target=target, epic=epic)
 
