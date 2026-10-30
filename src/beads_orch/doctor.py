@@ -1354,6 +1354,67 @@ def _check_secrets(ctx: Context) -> list[Result]:
     return results or [Result("ok", "no secret references", "")]
 
 
+def _gate_backends(ctx: Context) -> list[Result]:
+    from . import approval
+    from .config import GATE_STAGES
+    from .hooks import GATE_BACKENDS
+
+    cfg, db = _cfg(ctx), _item(ctx)
+    repo = cfg.repos[db]
+    out: list[Result] = []
+    if repo.get("gate_backends"):
+        for stage in (*GATE_STAGES, "release"):
+            if stage not in repo["gate_backends"]:
+                continue
+            for name in cfg.stage_backends(db, stage):
+                label = f"{stage}: {name}"
+                cls = GATE_BACKENDS.get(name)
+                if cls is None:
+                    out.append(
+                        Result(
+                            "fail",
+                            f"{label} is not registered",
+                            f"load the plugin that registers gate backend {name}",
+                        )
+                    )
+                    continue
+                try:
+                    problem = cls(cfg.backend_options(db, name)).available()
+                except Exception as e:  # noqa: BLE001 - a plugin backend must not stop the check
+                    out.append(
+                        Result(
+                            "fail",
+                            f"{label} available() raised {type(e).__name__}",
+                            f"fix the plugin or tool behind gate backend {name}",
+                        )
+                    )
+                    continue
+                if problem is None:
+                    out.append(Result("ok", f"{label} is available"))
+                else:
+                    out.append(
+                        Result(
+                            "fail",
+                            f"{label} is not available: {_clean(str(problem), 120)}",
+                            f"install the tool or plugin behind gate backend {name}",
+                        )
+                    )
+    else:
+        out.append(Result("ok", "shell (no gate_backends table)"))
+    globs = approval.gate_definitions(cfg, db)
+    if globs and repo.get("require_approval", True) is False:
+        shown = ", ".join(_clean(g, 60) for g in globs)
+        out.append(
+            Result(
+                "warn",
+                f"repo {db} has require_approval = false but gate definitions ({shown}) "
+                "can change without approval",
+                'set require_approval = "policy" or true',
+            )
+        )
+    return out
+
+
 _BUILTINS: tuple[Check, ...] = (
     Check("python", "host", _python, needs_config=False, doc="Python is 3.11 or newer."),
     Check(
@@ -1442,6 +1503,12 @@ _BUILTINS: tuple[Check, ...] = (
         doc="Each repo's gate_setup runs and its gate programs are found (--gate).",
     ),
     Check("gate-target", "repo", _gate_target, doc="A repo's gate target has journal data."),
+    Check(
+        "gate-backends",
+        "repo",
+        _gate_backends,
+        doc="Each configured gate backend is registered and available.",
+    ),
     Check("test-budget", "repo", _test_budget, doc="A repo's test budget can be measured."),
     Check("tool", "tool", _tool, doc="Each tool is on PATH, with its version and login."),
     Check(
