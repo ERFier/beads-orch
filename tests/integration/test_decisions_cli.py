@@ -402,6 +402,7 @@ def test_req371_retire_refuses_an_id_of_another_repos_registry(workspace, monkey
         ("one\u2028two", "onetwo"),
         ("one\u0085two", "onetwo"),
         ("  padded \x07 \t", "padded"),
+        ("r" * 250, "r" * 200),
     ],
 )
 def test_req372_reason_cut_and_cleaned(workspace, reason, stored):
