@@ -125,6 +125,7 @@ def test_req389_available_reason_runs_nothing(repo, cfg, fake, monkeypatch):
 
 
 def test_req389_remote_never_passes_without_fallback(repo, cfg, fake):
+    (repo / "a.txt").write_text("changed\n")  # the remote could only test the committed tree
     assert issubclass(hooks.GATE_BACKENDS["fake-remote"], RemoteBackend)
     _use(cfg, {"attempt": "fake-remote"}, {"fake-remote": {"outcome": "pass"}})
     ok, _why, kind = gitops.run_gate("db", _issue(), str(repo))
