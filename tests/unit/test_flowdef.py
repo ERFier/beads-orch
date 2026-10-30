@@ -1,0 +1,160 @@
+"""The read-only flow document (REQ-399, REQ-401 and REQ-404)."""
+
+from __future__ import annotations
+
+import json
+
+from beads_orch import hooks
+from beads_orch.config import Config
+from beads_orch.flowdef import build
+
+
+def config(tmp_path, steps=None, general="", extra=""):
+    path = tmp_path / "orch.toml"
+    pipeline = ""
+    if steps is not None:
+        pipeline = f"[repos.sys.pipeline]\nsteps = {json.dumps(steps)}\n{extra}\n"
+    path.write_text(
+        f"{general}\n[workspace]\nsystem_repo = 'sys'\n[repos.sys]\npath = 'sys'\n"
+        f"base_branch = 'develop'\n{pipeline}"
+        "[roles.propose]\nkind = 'work'\nlevel = 'repo'\ntool = 't'\n",
+        encoding="utf-8",
+    )
+    return Config().load(path)
+
+
+def level(cfg, name):
+    return build(cfg, "sys", [name])["levels"][0]
+
+
+def edge(graph, frm, to, label=None):
+    return next(
+        e
+        for e in graph["edges"]
+        if e["from"] == frm and e["to"] == to and (label is None or e["label"] == label)
+    )
+
+
+def test_req399_ticket_level(tmp_path):
+    graph = level(config(tmp_path), "ticket")
+    assert {
+        "dispatch",
+        "implement",
+        "post-run-checks",
+        "attempt-gate",
+        "review",
+        "approval",
+        "merge",
+    } <= {n["id"] for n in graph["nodes"]}
+    retry = edge(graph, "attempt-gate", "implement")
+    bound = next(b for b in graph["bounds"] if b["id"] == retry["bound"])
+    assert bound == {"id": "attempts", "key": "general.max_attempts", "value": 2, "default": 2}
+
+
+def test_req399_bound_values_from_repo(tmp_path):
+    graph = level(config(tmp_path, general="[general]\nmax_review_rounds = 4"), "ticket")
+    retry = edge(graph, "review", "implement", "changes_requested")
+    bound = next(b for b in graph["bounds"] if b["id"] == retry["bound"])
+    assert bound == {
+        "id": "review-rounds",
+        "key": "general.max_review_rounds",
+        "value": 4,
+        "default": 2,
+    }
+
+
+def test_req399_change_level_links_ticket(tmp_path):
+    graph = level(config(tmp_path), "change")
+    assert next(n for n in graph["nodes"] if n["id"] == "tickets")["sublevel"] == "ticket"
+
+
+def test_req401_enumerations(tmp_path):
+    cfg = config(
+        tmp_path,
+        [
+            "close-candidates",
+            "propose",
+            "approve-proposal",
+            "plan",
+            "release",
+            "command:install",
+            "restart-self",
+            "follow-up",
+            "human:check",
+            "unknown",
+        ],
+        extra="commands = {install = 'echo install'}\nhuman = {check = 'Check.'}",
+    )
+    doc = build(cfg, "sys")
+    assert set(doc) == {"schema", "v", "repo", "levels", "instances", "relations"}
+    assert (doc["schema"], doc["v"], doc["repo"]) == ("orch-flow", 1, "sys")
+    assert doc["instances"] == doc["relations"] == []
+    assert [g["level"] for g in doc["levels"]] == ["pipeline", "change", "ticket"]
+    required = {
+        "base": {"base-check", "merge-gate", "approval", "merge-into"},
+        "integration": {"base-check", "merge-gate", "merge-into"},
+        "release": {"release-gate", "merge-into"},
+    }
+    for graph in doc["levels"]:
+        for node in graph["nodes"]:
+            assert set(node) == {"id", "type", "actor", "label", "code", "sublevel"}
+            assert node["type"] in {"start", "end", "task", "gate", "wait"}
+            assert node["actor"] in {"orch", "agent", "human"}
+        ids = [e["id"] for e in graph["edges"]]
+        assert len(ids) == len(set(ids))
+        for e in graph["edges"]:
+            assert set(e) == {"id", "from", "to", "label", "condition", "guards", "moves", "bound"}
+            assert e["id"] == f"{e['from']}>{e['to']}:{e['label']}"
+            assert e["moves"] in {None, "base", "integration", "release"}
+            if e["moves"]:
+                assert required[e["moves"]] <= set(e["guards"])
+    assert [g["level"] for g in build(cfg, "sys", ["ticket", "pipeline"])["levels"]] == [
+        "pipeline",
+        "ticket",
+    ]
+
+
+def test_req404_configured_order(tmp_path):
+    graph = level(config(tmp_path, ["close-candidates", "propose", "plan"]), "pipeline")
+    steps = [n for n in graph["nodes"] if n["id"][0].isdigit()]
+    assert [n["id"] for n in steps] == ["1-close-candidates", "2-propose", "3-plan"]
+    assert [n["sublevel"] for n in steps] == [None, "change", "change"]
+
+
+def test_req404_hold_and_resume(tmp_path):
+    steps = ["close-candidates", "propose", "plan"]
+    graph = level(config(tmp_path, steps), "pipeline")
+    for n, step in enumerate(steps, 1):
+        node_id = f"{n}-{step}"
+        next_id = f"{n + 1}-{steps[n]}" if n < len(steps) else "done"
+        assert edge(graph, node_id, f"hold-{n}")["label"] == "fail"
+        hold = next(node for node in graph["nodes"] if node["id"] == f"hold-{n}")
+        assert (hold["type"], hold["actor"]) == ("wait", "human")
+        assert edge(graph, f"hold-{n}", node_id)["label"] == "resume"
+        assert edge(graph, f"hold-{n}", next_id)["label"] == "skip"
+        assert edge(graph, node_id, next_id)["label"] == "done"
+
+
+def test_req404_plugin_step(tmp_path):
+    @hooks.step_kind("deploy")
+    def deploy(ctx):
+        return None
+
+    try:
+        graph = level(config(tmp_path, ["deploy"]), "pipeline")
+        node = next(n for n in graph["nodes"] if n["id"] == "1-deploy")
+        assert (node["type"], node["actor"], node["code"], node["label"]) == (
+            "task",
+            "orch",
+            None,
+            "deploy",
+        )
+    finally:
+        del hooks.STEP_KINDS["deploy"]
+
+
+def test_req404_no_pipeline_table(tmp_path):
+    graph = level(config(tmp_path), "pipeline")
+    assert [(n["id"], n["type"]) for n in graph["nodes"]] == [("start", "start"), ("done", "end")]
+    assert len(graph["edges"]) == 1
+    assert edge(graph, "start", "done")["label"] == "no [repos.sys.pipeline] table"
