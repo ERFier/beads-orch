@@ -778,7 +778,11 @@ def decisions_text(db, ticket=None):
     for d in _dbs_for(db):
         label = "System decisions" if d == C.system else f"Decisions in {d}"
         try:
-            lines = D.select(reg.get(d, {}), D.records(d), areas=areas, change=change, db=d)
+            entries = reg.get(d, {})
+            # nothing registered: no record can be selected, so no `bd list` is needed
+            lines = (
+                D.select(entries, D.records(d), areas=areas, change=change, db=d) if entries else []
+            )
         except Exception as e:  # noqa: BLE001
             log(f"decisions {d}: records not readable: {type(e).__name__}")
             lines = [f"- (decision records of {d} not readable)"]
