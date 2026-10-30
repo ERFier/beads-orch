@@ -374,3 +374,39 @@ def test_req357_no_agent_command(st, monkeypatch, capsys, action):
     assert error.value.code == 0
     help_text = capsys.readouterr().out
     assert all(name in help_text for name in ("import", "list", "accept"))
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        ["app-1", "--reason", "x"],
+        ["app-1", "--by", "app-2", "--reason", "x"],
+        ["app-1", "app-2", "app-3", "--reason", "x"],
+        ["app-1", "--reason", "\x1b"],
+    ],
+)
+def test_req371_retire_refused_in_agent_run_for_every_shape(st, monkeypatch, capsys, tail):
+    from beads_orch import cli
+
+    before = '{"decisions": {"db": {}}}'
+    (st / "state.json").write_text(before)
+    monkeypatch.setattr(cli, "find_config", lambda _: st / "orch.toml")
+    monkeypatch.setattr(C, "load", lambda _: None)
+    monkeypatch.setattr(C, "path", st / "orch.toml", raising=False)
+    monkeypatch.setattr(cli, "own_agent_workspace", lambda _: True)
+    calls = []
+    monkeypatch.setattr(decisions.beads, "bd", lambda *a, **kw: calls.append(a))
+
+    def forbidden():
+        pytest.fail("state or plugins accessed before agent refusal")
+
+    monkeypatch.setattr(cli, "load_state", forbidden)
+    monkeypatch.setattr(cli, "load_plugins", forbidden)
+    with pytest.raises(SystemExit) as error:
+        cli.main(["decisions", "retire", "--repo", "db", *tail])
+    assert error.value.code == 2
+    assert capsys.readouterr().err.strip() == (
+        "orch decisions: dispatcher commands are not available inside an agent run"
+    )
+    assert not calls
+    assert (st / "state.json").read_text() == before
