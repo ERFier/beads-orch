@@ -1,0 +1,1 @@
+The candidate ranker sizes batches by definitions (`S` up to 5 tasks, `M` 6 to 9, `L` 10 to 15, and the new size `XL` above that, for several subsystems, a new repo or UI, or open product questions). An `XL` batch is flagged with a reason starting `too big:` and a proposed `split`; orch accepts `XL` as a batch size.

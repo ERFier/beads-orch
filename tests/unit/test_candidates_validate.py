@@ -74,12 +74,12 @@ def test_req139_b_first_batch_wins():
 
 def test_req139_c_bad_names_and_size():
     bad = ["role:x", "-a", "A", "x,y", "a" * 41, 7]
-    r, msgs = run([b(n) for n in bad] + [b("ok"), b("ok", ["x-2"]), b("s", ["x-3"], "XL")])
+    r, msgs = run([b(n) for n in bad] + [b("ok"), b("ok", ["x-2"]), b("s", ["x-3"], "XXL")])
     assert r is not None and [x["name"] for x in r.batches] == ["ok"]
     assert msgs[0] == "dropped batch #1: name must match [a-z0-9][a-z0-9-]{0,39}, got role:x"
     assert len([m for m in msgs if m.startswith("dropped batch #")]) == 6
     assert "dropped batch ok: duplicate name" in msgs
-    assert "dropped batch s: size must be S, M or L" in msgs
+    assert "dropped batch s: size must be S, M, L or XL" in msgs
 
 
 def test_req139_c_no_valid_candidate_and_not_object():
@@ -129,7 +129,7 @@ def test_req139_f_no_valid_batch_is_none():
         [b()],
         {"status": "done"},
         {"status": "done", "batches": {"a": 1}},
-        {"status": "done", "batches": [b(size="XL")]},
+        {"status": "done", "batches": [b(size="XXL")]},
     ):
         assert validate(res, INP)[0] is None
 
@@ -423,17 +423,17 @@ def test_req139_c_boundary_names_pass_and_duplicates_and_sizes_drop():
             b("a" * 40, ["x-1"]),
             b("0-a", ["x-2"]),
             b("a" * 40, ["x-3"]),
-            b("m", ["x-4"], "XL"),
+            b("m", ["x-4"], "XXL"),
             b("n", ["y-1"], "s"),
             b("o", ["x-4"], None),
         ]
     )
     assert r is not None and [x["name"] for x in r.batches] == ["a" * 40, "0-a"]
     assert f"dropped batch {'a' * 40}: duplicate name" in msgs
-    assert msgs.count("dropped batch m: size must be S, M or L") == 1
-    assert "dropped batch n: size must be S, M or L" in msgs
-    assert "dropped batch o: size must be S, M or L" in msgs
-    for size in ("S", "M", "L"):
+    assert msgs.count("dropped batch m: size must be S, M, L or XL") == 1
+    assert "dropped batch n: size must be S, M, L or XL" in msgs
+    assert "dropped batch o: size must be S, M, L or XL" in msgs
+    for size in ("S", "M", "L", "XL"):
         r, _ = v3([b("a", ["x-1"], size)])
         assert r is not None and r.batches[0]["size"] == size
 
@@ -558,7 +558,7 @@ def test_req139_f_unknown_types_are_dropped_and_repeats_too():
 
 
 def test_req139_f_only_invalid_batches_return_none():
-    res = [b("A"), b("a", ["x-8"]), b("a", ["x-77"]), b("a", [], "S"), b("a", ["x-1"], "XL")]
+    res = [b("A"), b("a", ["x-8"]), b("a", ["x-77"]), b("a", [], "S"), b("a", ["x-1"], "XXL")]
     r, msgs = v3(res, housekeeping=[{"type": "link", "ids": ["x-1", "x-2"]}])
     assert r is None
     assert msgs

@@ -687,7 +687,8 @@ The result file has `"status": "done"` and two fields that orch reads only for t
 
 | Field | Rule |
 |---|---|
-| `batches` | At most 100, in rank order. A batch is dropped for a name that is not `[a-z0-9][a-z0-9-]{0,39}`, a name used before, a `size` other than `S`, `M` or `L`, or no valid candidate left. |
+| `batches` | At most 100, in rank order. A batch is dropped for a name that is not `[a-z0-9][a-z0-9-]{0,39}`, a name used before, a `size` other than `S`, `M`, `L` or `XL`, or no valid candidate left. |
+| `batches[].size` | The ranker's estimate of the change, defined in its prompt: `S` up to 5 implementation tasks and one capability, `M` 6 to 9 tasks and up to 3 capabilities, `L` 10 to 15 tasks or 4 to 5 capabilities or a new subsystem, `XL` more than that, several subsystems, a new repo or user interface, or open product questions. An `XL` batch is flagged: its reason starts with `too big:` and the ranker proposes a `split` of its largest candidate. Display only: orch plans every size the same way. |
 | `batches[].candidates` | Open candidates of the input, at most 50 per batch. An id already in an earlier batch is dropped from the later one (one candidate, one `batch:` label). |
 | `batches[].blocked_by` | Optional ticket ids, at most 20. Display only: never written to Beads, not checked for existence. |
 | `batches[].reason`, `housekeeping[].reason` | Text, cleaned, one line, cut at 500 characters. |
