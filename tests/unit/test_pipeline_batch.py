@@ -218,7 +218,9 @@ def test_req156_g_live_skips_all_closed_and_blocked_and_reports_exhaustion(env):
         ("missing", "b", []),
     ],
 )
-def test_req156_g_blocked_by_open_closed_or_missing(env, blocked_status, expected_batch, expected_log):
+def test_req156_g_blocked_by_open_closed_or_missing(
+    env, blocked_status, expected_batch, expected_log
+):
     s = state(batch("b", "c-1"), batch("c", "c-2"))
     s["candidates"]["batches"][0]["blocked_by"] = ["x-9"]
     if blocked_status == "missing":
