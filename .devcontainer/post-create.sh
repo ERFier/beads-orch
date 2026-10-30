@@ -12,12 +12,29 @@ git config --global --add safe.directory "$ws"
 # e.g. before updateRemoteUserUID was turned off), vscode cannot write them and the
 # clone or the gh login fails with Permission denied: give them back to vscode.
 for d in /workspaces /workspaces/beads-orch "$HOME/.config/gh" "$HOME/.config/orch" "$HOME/.config/git" \
-         "$HOME/.claude" "$HOME/.codex" "$HOME/.config/opencode" "$HOME/.local/share/opencode"; do
+         "$HOME/.claude" "$HOME/.codex" "$HOME/.config/opencode" "$HOME/.local/share/opencode" \
+         "$HOME/.local/share/containers"; do
   if [ -d "$d" ] && [ "$(stat -c %u "$d")" != "$(id -u)" ]; then
     echo "post-create: $d belongs to uid $(stat -c %u "$d"), giving it to $(id -un)" >&2
     sudo chown -R "$(id -u):$(id -g)" "$d"
   fi
 done
+# Rootless Podman needs subordinate ids for vscode. On a rootless host engine this
+# container has its own user namespace with only the ids the host maps (often
+# 65536), so give vscode every mapped id except 0 and its own; with a full map
+# (rootful host engine) the usual 100000:65536. Rerun after a uid change.
+subids() { # <id> <map file>
+  awk -v me="$1" -v name="$(id -un)" '
+    $3 > 1000000 { print name ":100000:65536"; exit }
+    { s = $1; e = $1 + $3 - 1; if (s == 0) s = 1
+      if (me >= s && me <= e) {
+        if (me > s) print name ":" s ":" me - s
+        if (me < e) print name ":" me + 1 ":" e - me
+      } else if (e >= s) print name ":" s ":" e - s + 1 }' "$2"
+}
+subids "$(id -u)" /proc/self/uid_map | sudo tee /etc/subuid >/dev/null
+subids "$(id -g)" /proc/self/gid_map | sudo tee /etc/subgid >/dev/null
+podman system migrate || echo "post-create: podman system migrate failed; see docs/development.md" >&2
 # Without a gh login there is nothing to clone with: stop right away with
 # instructions instead of installing for minutes first. The container is still
 # usable; rerunning this script after the login does the rest.
