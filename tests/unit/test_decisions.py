@@ -82,3 +82,51 @@ def test_req358_state_of(entry, row, want, capsys):
     assert capsys.readouterr().out.count("changed since it was recorded") == (
         1 if want == "changed" else 0
     )
+
+
+def _sup(**kw):
+    return {"app": {"app-1": good(), "app-2": good(superseded_by="app-1")}}
+
+
+@pytest.mark.parametrize(
+    ("field", "reason"),
+    [
+        (None, None),
+        (
+            {"text": "Imports run in one process", "areas": ["import"]},
+            {
+                "text": "Imports run in one process",
+                "adr": None,
+                "areas": ["import"],
+                "supersedes": [],
+            },
+        ),
+        ({"text": "x" * 601}, "decision: text is longer"),
+        ({"text": "a\nb"}, "decision: text must be on one line"),
+        ({"text": ""}, "decision: text is empty"),
+        ({"text": "ok", "adr": "ADR-1"}, "decision: adr"),
+        ({"text": "ok", "areas": list("abcdef")}, "decision: areas has more"),
+        ({"text": "ok", "areas": ["Bad Name"]}, "decision: area names"),
+        ({"text": "ok", "supersedes": ["app-999"]}, "decision: app-999 is not a registered"),
+        ({"text": "ok", "supersedes": ["app-2"]}, "decision: app-2 is already superseded"),
+        ({"text": "-rf"}, "decision: text must not start with -"),
+        (
+            {"text": "a\x1b[31m $(rm -rf ~)", "supersedes": ["app-1"]},
+            {
+                "text": "a?[31m $(rm -rf ~)",
+                "adr": None,
+                "areas": [],
+                "supersedes": ["app-1"],
+            },
+        ),
+    ],
+)
+def test_req359_check(field, reason):
+    res = {"status": "done"} if field is None else {"status": "done", "decision": field}
+    s = {"decisions": _sup()}
+    if reason is None or isinstance(reason, dict):
+        assert decisions.check(res, "app", s) == reason
+        return
+    with pytest.raises(ValueError) as e:
+        decisions.check(res, "app", s)
+    assert str(e.value).startswith(reason)

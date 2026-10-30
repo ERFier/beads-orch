@@ -413,10 +413,12 @@ def commit_subject(db, path, i, st, reason=None, *, base: str | None = None):
     return f"Continue work on {i['id']}"
 
 
-def commit_body(tid, res, tool):
+def commit_body(tid, res, tool, decision=None):
     parts = [res.get("summary") or ""]
     if res.get("origin"):
         parts.append(f"Origin: {res['origin']}")
+    if decision:
+        parts.append(f"Decision: {decision['text']}")
     parts.append(f"Ticket: {tid}")
     trailer = C.tools.get(tool, {}).get("coauthor")
     if trailer:
@@ -424,12 +426,14 @@ def commit_body(tid, res, tool):
     return "\n\n".join(p for p in parts if p)
 
 
-def commit_all(path, subject, body):
+def commit_all(path, subject, body, *, allow_empty=False):
     git("add", "-A", cwd=path)
     staged = git("diff", "--cached", "--quiet", cwd=path, check=False).returncode
     head = git("rev-parse", "-q", "--verify", "MERGE_HEAD", cwd=path, check=False)
     if staged or head.returncode == 0:
         git("commit", "-m", subject[:72], "-m", body, cwd=path)
+    elif allow_empty:
+        git("commit", "--allow-empty", "-m", subject[:72], "-m", body, cwd=path)
 
 
 # ------------------------------------------------------------------ gate and merge
