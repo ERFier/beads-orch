@@ -15,13 +15,13 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
-from contextlib import AbstractContextManager, contextmanager, nullcontext
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple
 
-from . import approval, decisions, flow, journal, pool, progress
+from . import approval, decisions, flow, journal, pool
 from .beads import (
     all_issues,
     bd_close,
@@ -60,12 +60,12 @@ from .config import (
     root_of,
 )
 from .failures import classify_gate
-from .gatebackends import _ID_OK
+from .gatebackends import _ID_OK, Request, ShellBackend, run_local
 from .hooks import Feature, emit, register_feature
 from .notify import event as notify_event
 from .notify import safe, ticket_text
 from .state import OID_RE, IdNumber, tstate
-from .util import git, log, make_run_temp, remove_run_temp, run_temp, sh, temp_env
+from .util import git, log, make_run_temp, remove_run_temp, run_temp, sh
 
 RESULT_NAME = ".orch-result.json"  # always in the agent's working directory
 
@@ -852,70 +852,25 @@ def _gate_once(
     environment, so neither the command text nor the reuse fingerprint changes (ADR-0042). It
     holds the status file and is removed afterwards, also after a timeout or an interrupt.
     """
-    from . import schedule  # lazy: agentcli must not import it (REQ-255)
-
-    status = ""
-    _gate_readings.value = None
-    _gate_profile.value = None
-    _gate_started.value = None
-    run_dir = make_run_temp(run_root(), "gate")
-    try:
-        extra = dict(env or {}) | temp_env(run_dir)
-        act = schedule.current() if profile else schedule.Active()
-        _gate_profile.value = (act.gate_workers, act.nice or 0, _safe(schedule.usable_cpus))
-        if act.gate_workers is not None:
-            extra["ORCH_GATE_WORKERS"] = str(act.gate_workers)
-        if setup or check:
-            where = None if run_dir is None else str(run_dir)
-            fd, status = tempfile.mkstemp(prefix="orch-gate-status-", dir=where)
-            os.close(fd)
-            extra["ORCH_GATE_STATUS"] = status
-            script = gate_script(setup, command, check)
-        else:
-            script = command
-        admitted = (
-            pool.admit(pool_need(stage, db, "", gate=True), label=f"{ticket or db}: {stage} gate")
-            if stage
-            else nullcontext()
-        )
-        shown = (
-            progress.phase(
-                ticket or db,
-                f"{stage} gate",
-                expect=progress.estimate("gate", db, {"stage": stage, "outcome": "passed"}),
-                announce=False,
-            )
-            if stage
-            else nullcontext()
-        )
-        with admitted, shown:
-            _gate_started.value = (journal.now(), time.monotonic())
-            r = sh(
-                [*C.gate_shell, script],
-                cwd=path,
-                check=False,
-                timeout=timeout,
-                group=True,
-                extra_env=extra or None,
-                nice=act.nice,
-            )
-        _gate_readings.value = (
-            getattr(r, "peak_rss_mb", None),
-            getattr(r, "cpu_s", None),
-        )
-        word = _status_word(status) if status and r.returncode else ""
-        setup_failed = bool(setup) and word == "setup"
-        check_failed = bool(check) and word == "check"
-    except subprocess.TimeoutExpired as e:
-        _gate_readings.value = (getattr(e, "peak_rss_mb", None), None)
-        return None, _as_text(e.stdout) + _as_text(e.stderr), False, False
-    finally:
-        try:
-            if status:
-                _remove_status(status)
-        finally:
-            remove_run_temp(run_dir)
-    return r.returncode, r.stdout + r.stderr, setup_failed, check_failed
+    request = Request(
+        repo=db,
+        worktree=path,
+        tree="",
+        commit="",
+        stage=stage,
+        selector=command,
+        check=check,
+        setup=setup,
+        changed=None,
+        report_dir="",
+        env=dict(env or {}),
+        timeout_s=timeout,
+        resources={},
+        run_dir="",
+        options={},
+    )
+    run = run_local(ShellBackend({}), request, db=db, stage=stage, ticket=ticket, profile=profile)
+    return run.rc, run.output, run.setup_failed, run.check_failed
 
 
 @dataclass(frozen=True)
