@@ -24,6 +24,18 @@ _EXTRA_FINGERPRINT = re.compile(r"[A-Za-z0-9._:-]{0,128}")
 _STATUSES = ("pass", "fail", "env", "timeout", "unavailable")
 _STEP_STATUSES = ("pass", "fail", "skip", "env", "timeout")
 
+hooks.register_feature(
+    hooks.Feature(
+        "gate-backends",
+        since="0.46",
+        keys=("repos.*.gate_backends", "repos.*.gate_backend_options"),
+        docs="docs/extending.md",
+        summary="pluggable gate backends per stage",
+        applies=lambda cfg: any(name != "shell" for name in hooks.GATE_BACKENDS),
+        configured=lambda cfg: hooks.has_key(cfg.raw, "repos.*.gate_backends"),
+    )
+)
+
 
 @dataclass(frozen=True)
 class Step:
