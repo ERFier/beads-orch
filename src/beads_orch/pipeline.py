@@ -1161,6 +1161,7 @@ def _early_start(s, db: str, e: dict, now: datetime) -> None:
     if next_batch(fresh, db, live=False)[0] is None:
         return
     _begin(e, db, None, steps.index("propose"), now, early=True)
+    _put(s, db, e)  # the first step of this tick must not see the finished run's batch
 
 
 def _restart_argv() -> list[str]:
