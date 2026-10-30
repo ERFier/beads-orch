@@ -585,45 +585,25 @@ def test_req382_journal_shows_a_report(monkeypatch, tmp_path):
     assert result.status == "ok"
 
 
-def test_req382_journal_shows_no_report(monkeypatch, tmp_path):
+_GATE = {"v": 1, "type": "gate", "repo": "r", "stage": "merge", "scope": "full"}
+
+
+@pytest.mark.parametrize(
+    "newer",
+    [
+        None,
+        {**_GATE, "outcome": "passed", "rules": ["x"], "tests": {}},
+        {**_GATE, "outcome": "failed", "tests": {}},
+        {**_GATE, "repo": "other", "outcome": "passed", "tests": {}},
+    ],
+    ids=["none", "rule-selected", "failed", "other-repo"],
+)
+def test_req382_journal_shows_no_report(monkeypatch, tmp_path, newer):
     monkeypatch.setattr(journal, "path", lambda: tmp_path / "journal.jsonl")
-    _write_doctor_journal(
-        tmp_path / "journal.jsonl",
-        {
-            "v": 1,
-            "type": "gate",
-            "repo": "r",
-            "stage": "merge",
-            "scope": "full",
-            "outcome": "passed",
-            "rules": ["x"],
-            "tests": {},
-        },
-        {
-            "v": 1,
-            "type": "gate",
-            "repo": "r",
-            "stage": "merge",
-            "scope": "full",
-            "outcome": "failed",
-        },
-        {
-            "v": 1,
-            "type": "gate",
-            "repo": "other",
-            "stage": "merge",
-            "scope": "full",
-            "outcome": "passed",
-        },
-        {
-            "v": 1,
-            "type": "gate",
-            "repo": "r",
-            "stage": "merge",
-            "scope": "full",
-            "outcome": "passed",
-        },
-    )
+    lines = [{**_GATE, "outcome": "passed"}]
+    if newer is not None:
+        lines.append(newer)
+    _write_doctor_journal(tmp_path / "journal.jsonl", *lines)
     result = doctor._test_budget(
         _doctor_budget_ctx(
             {
