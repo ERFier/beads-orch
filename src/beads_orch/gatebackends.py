@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 import time
 from abc import ABC, abstractmethod
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -410,6 +410,7 @@ def _run_once(
     rerun: bool,
     more: bool,
     shown: str,
+    admit: bool = True,
 ) -> Result:
     """One backend run: process or refusal, the `report` call, never an exception."""
     from . import gitops, journal
@@ -426,14 +427,15 @@ def _run_once(
         else:
             work = {"attempt": "attempt", "release": "release"}.get(request.stage, "merge")
             stage = "rerun" if rerun else work
+            admitted = stage if admit else ""  # no stage: no admission slot (orch gate run)
             if isinstance(backend, LocalBackend):
-                run = run_local(backend, request, db=db, stage=stage, ticket=ticket)
+                run = run_local(backend, request, db=db, stage=admitted, ticket=ticket)
                 result = _read_local(backend, request, run)
             else:
                 result, fell_back = run_remote(backend, name, request)
                 if fell_back:
                     shell = ShellBackend({})
-                    run = run_local(shell, request, db=db, stage=stage, ticket=ticket)
+                    run = run_local(shell, request, db=db, stage=admitted, ticket=ticket)
                     result = _read_local(shell, request, run)
                     local, fallback_of, shown_name = True, name, "shell"
     except Exception as e:  # noqa: BLE001 - a plugin must not stop the loop
@@ -605,12 +607,15 @@ def run_stage(
     ticket: str,
     rerun: bool,
     shown: str | None = None,
+    backends: Sequence[str] | None = None,
+    admit: bool = True,
 ) -> StageResult:
     """Run the backends of `stage` in order; the first result that is not `pass` ends it.
 
     `report` gets one `gitops.GateRun` per backend run. `rerun` allows the rerun of a non-shell
     backend whose options set `rerun = true` (ADR-0079 Decision 6). No backend exception
-    escapes: it gives `env` (Decision 9).
+    escapes: it gives `env` (Decision 9). `backends` replaces the stage's configured list and
+    `admit=False` runs without an admission slot (both for `orch gate run`).
     """
     from . import gitops
 
@@ -618,7 +623,7 @@ def run_stage(
     extras: list[str] = []
     flaky: tuple[str, str, tuple[str, ...]] | None = None
     last = ""
-    for name in gitops.C.stage_backends(db, stage):
+    for name in gitops.C.stage_backends(db, stage) if backends is None else backends:
         last = name
         cls = hooks.GATE_BACKENDS.get(name)
         if cls is None:
@@ -635,13 +640,31 @@ def run_stage(
             _report_refused(report, shown, name)
             return StageResult(_env_result(), name, flaky, "|".join(extras))
         result = _run_once(
-            db, name, backend, asked, report, ticket=ticket, rerun=False, more=wants, shown=shown
+            db,
+            name,
+            backend,
+            asked,
+            report,
+            ticket=ticket,
+            rerun=False,
+            more=wants,
+            shown=shown,
+            admit=admit,
         )
         if wants and result.status == "fail":
             env = {k: v for k, v in asked.env.items() if k != "ORCH_GATE_REPORT"}
             again = replace(asked, rerun_tests=result.failed_tests, report_dir="", env=env)
             second = _run_once(
-                db, name, backend, again, report, ticket=ticket, rerun=True, more=False, shown=shown
+                db,
+                name,
+                backend,
+                again,
+                report,
+                ticket=ticket,
+                rerun=True,
+                more=False,
+                shown=shown,
+                admit=admit,
             )
             if second.status == "pass":
                 flaky = flaky or (name, result.output[-2000:], result.failed_tests)

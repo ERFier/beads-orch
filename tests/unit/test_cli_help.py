@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import argparse
 
-from beads_orch.cli import DESCRIPTION, HIDDEN_COMMANDS, build_parser
+from beads_orch import cli
+from beads_orch.cli import DESCRIPTION, HIDDEN_COMMANDS, build_parser, render_bash
 
 
 def subparsers_action(parser: argparse.ArgumentParser) -> argparse._SubParsersAction:
@@ -171,3 +172,19 @@ def test_prompts_show_action_and_options_have_help():
     assert not blank({c.dest: c.help for c in actions._choices_actions}["show"])
     assert {"--repo", "--ticket", "--json"} <= {o for a in show._actions for o in a.option_strings}
     assert [a.dest for a in show._actions if blank(a.help) and a.dest != "help"] == []
+
+
+def test_gate_run_help_and_completion(monkeypatch):
+    gate = subparsers_action(build_parser()).choices["gate"]
+    actions = next(a for a in gate._actions if isinstance(a, argparse._SubParsersAction))
+    run = actions.choices["run"]
+    assert not blank({c.dest: c.help for c in actions._choices_actions}["run"])
+    assert not blank(run.description)
+    assert [a.dest for a in run._actions if blank(a.help) and a.dest != "help"] == []
+    assert {"--stage", "--backend"} <= {o for a in run._actions for o in a.option_strings}
+    script = render_bash(build_parser())
+    (arm,) = [x for x in script.splitlines() if x.strip().startswith("gate)")]
+    assert "attempt integration base release" in arm
+    assert "--backend=backends" in arm
+    monkeypatch.setattr(cli, "load_plugins", lambda: None)
+    assert "shell" in cli._complete_values("backends")
