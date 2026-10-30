@@ -467,7 +467,7 @@ def test_req125_d_preplanted_tmp_symlink_is_not_followed(cws, monkeypatch):
     monkeypatch.setattr(os, "getpid", lambda: 4242)
     (cws.data / "completion-approve.json.4242.tmp").symlink_to(target)
     monkeypatch.chdir(cws.sys)
-    assert cli._complete_approve(parsed_args=None) == ids
+    assert list(cli._complete_approve(parsed_args=None)) == ids
     assert target.read_text() == "keep"
     assert not cache_file(cws).exists()
 
@@ -532,7 +532,7 @@ def test_req125_d_cache_is_cut_to_1000_ids(cws, monkeypatch):
     monkeypatch.setattr(cli, "has_label", lambda db, x, label: True)
     monkeypatch.setattr(cli, "all_dbs", lambda: ["db"])
     monkeypatch.chdir(cws.sys)
-    out = cli._complete_approve(parsed_args=None)
+    out = list(cli._complete_approve(parsed_args=None))
     assert out == [f"t{i}" for i in range(20)]
     assert len(json.loads(cache_file(cws).read_text())["ids"]) == 1000
 
@@ -593,6 +593,18 @@ def test_req374_logs_offers_run_tickets_newest_first(cws):
     make(cws, TOOLKIT, "never ran")
     assert tab(cws, "orch logs ") == ["app-2", "app-1"]
     assert "list" not in bd_verbs(cws)
+
+
+def test_req375_title_next_to_the_id(cws):
+    t = make(cws, TOOLKIT, "Fix the login", "role:worker")
+    line, env = "orch prompts show --ticket ", {"_ARGCOMPLETE_SUPPRESS_SPACE": "1"}
+    got = tab(cws, line, shell="zsh", env_extra=env)  # noqa: S604
+    assert got == [f"{t}:Fix the login"]
+
+
+def test_req375_bash_gets_ids_only(cws):
+    t = make(cws, TOOLKIT, "Fix the login", "role:worker")
+    assert tab(cws, "orch prompts show --ticket ", shell="bash") == [t]  # noqa: S604
 
 
 def test_req374_bound(cws):

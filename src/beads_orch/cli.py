@@ -3260,7 +3260,8 @@ def _complete_title(text) -> str:
     """A description for zsh and fish: one printable line of at most 80 characters."""
     if not isinstance(text, str):
         return ""
-    text = re.sub(r"[\n\r\t]", " ", text)
+    text = re.sub(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|.)?", "", text)
+    text = re.sub(r"[\n\r\t\v\f]", " ", text)
     text = "".join(c for c in text if c.isprintable())
     text = re.sub(r" {2,}", " ", text).strip()
     if len(text) > COMPLETE_MAX_TITLE:
@@ -3268,8 +3269,15 @@ def _complete_title(text) -> str:
     return text
 
 
-def _cache_read(kind: str, repo: str | None = None) -> list[str] | None:
-    """The cached ids of `kind` when the cache is valid and fresh, else None."""
+def _complete_titled(titles) -> dict[str, str]:
+    """Validated ids with cleaned descriptions; an empty description keeps the id."""
+    if not isinstance(titles, dict):
+        return {}
+    return {i: _complete_title(t) for i, t in titles.items() if _complete_word([i])}
+
+
+def _cache_read(kind: str, repo: str | None = None) -> dict[str, str] | None:
+    """The cached ids of `kind` with their titles when the cache is valid and fresh, else None."""
     path = C.data / f"completion-{kind}.json"
     try:
         flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
@@ -3297,10 +3305,12 @@ def _cache_read(kind: str, repo: str | None = None) -> list[str] | None:
         return None
     if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
         return None
-    return _complete_word(ids)
+    titles = d.get("titles")
+    titles = titles if isinstance(titles, dict) else {}
+    return _complete_titled({i: titles.get(i) for i in ids})
 
 
-def _cache_write(kind: str, ids: list[str], repo: str | None = None) -> None:
+def _cache_write(kind: str, ids: dict[str, str], repo: str | None = None) -> None:
     """Write the cache atomically; only into an existing data directory; errors are ignored."""
     if not C.data.is_dir():
         return
@@ -3311,7 +3321,8 @@ def _cache_write(kind: str, ids: list[str], repo: str | None = None) -> None:
         "config": str(C.path),
         "repo": repo,
         "time": time.time(),
-        "ids": ids[:COMPLETE_CACHE_MAX_IDS],
+        "ids": list(ids)[:COMPLETE_CACHE_MAX_IDS],
+        "titles": {i: ids[i] for i in list(ids)[:COMPLETE_CACHE_MAX_IDS] if ids[i]},
     }
     try:
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -3330,18 +3341,20 @@ def _complete_dbs(parsed_args) -> list[str]:
     return [repo] if repo in C.repos else []
 
 
-def _bd_ids(kind: str, parsed_args, rows_of) -> list[str]:
-    """Ids of `kind` from one cached `bd list` per repo: `rows_of(db)` gives (priority, id)."""
+def _bd_ids(kind: str, parsed_args, rows_of, limit: int = COMPLETE_CACHE_MAX_IDS) -> dict[str, str]:
+    """Ids of `kind` with titles from one cached `bd list` per repo: `rows_of(db)` gives
+    (priority, id, title)."""
     repo = getattr(parsed_args, "repo", None)
     cached = _cache_read(kind, repo)
     if cached is not None:
-        return cached
-    rows: list[tuple[int, str]] = []
+        return dict(list(cached.items())[:limit])
+    rows: list[tuple[int, str, str | None]] = []
     for db in _complete_dbs(parsed_args):
         rows += rows_of(db)
-    out = _complete_word(i for _, i in sorted(rows))[:COMPLETE_CACHE_MAX_IDS]
+    out = _complete_titled({i: t for _, i, t in sorted(rows, key=lambda r: r[:2])})
+    out = dict(list(out.items())[:COMPLETE_CACHE_MAX_IDS])
     _cache_write(kind, out, repo)
-    return out
+    return dict(list(out.items())[:limit])
 
 
 def _priority(x) -> int:
@@ -3362,7 +3375,10 @@ def _completer(needs_config: bool = True, with_args: bool = False):
                 ):
                     if needs_config:
                         C.load(find_config(getattr(parsed_args, "config", None)))
-                    return _complete_word(values(parsed_args) if with_args else values())
+                    found = values(parsed_args) if with_args else values()
+                    if isinstance(found, dict):
+                        return _complete_titled(found)
+                    return _complete_word(found)
             except (Exception, SystemExit):  # noqa: BLE001 - never fail a completion
                 return {}
 
@@ -3373,31 +3389,35 @@ def _completer(needs_config: bool = True, with_args: bool = False):
 
 
 @_completer()
-def _complete_questions() -> list[str]:
-    return [q["id"] for q in q_all() if not q.get("answer")]
+def _complete_questions() -> dict[str, str]:
+    return {q["id"]: q.get("question") for q in q_all() if not q.get("answer")}
 
 
 @_completer()
-def _complete_approve() -> list[str]:
+def _complete_approve() -> dict[str, str]:
     cached = _cache_read("approve")
     if cached is None:
-        cached = _complete_word(
-            x["id"]
-            for db in all_dbs()
-            for x in open_issues(db)
-            if has_label(db, x, "ready-to-merge")
-        )[:COMPLETE_CACHE_MAX_IDS]
+        cached = _complete_titled(
+            {
+                x["id"]: x.get("title")
+                for db in all_dbs()
+                for x in open_issues(db)
+                if has_label(db, x, "ready-to-merge")
+            }
+        )
+        cached = dict(list(cached.items())[:COMPLETE_CACHE_MAX_IDS])
         _cache_write("approve", cached)
-    return cached[:COMPLETE_MAX_TICKETS]
+    return dict(list(cached.items())[:COMPLETE_MAX_TICKETS])
 
 
 @_completer(with_args=True)
-def _complete_prompt_tickets(parsed_args) -> list[str]:
+def _complete_prompt_tickets(parsed_args) -> dict[str, str]:
     return _bd_ids(
         "prompt-tickets",
         parsed_args,
-        lambda db: [(_priority(x), x["id"]) for x in open_issues(db) if role_of(x)],
-    )[:COMPLETE_MAX_TICKETS]
+        lambda db: [(_priority(x), x["id"], x.get("title")) for x in open_issues(db) if role_of(x)],
+        limit=COMPLETE_MAX_TICKETS,
+    )
 
 
 @_completer(with_args=True)
@@ -3413,6 +3433,11 @@ def _complete_run_tickets(parsed_args) -> list[str]:
     return sorted(last, key=lambda t: last[t], reverse=True)[:COMPLETE_MAX_TICKETS]
 
 
+def _open_titles(parsed_args) -> dict[str, str | None]:
+    """Titles of the open tickets of the repos a completion reads."""
+    return {x["id"]: x.get("title") for db in _complete_dbs(parsed_args) for x in open_issues(db)}
+
+
 def _expedited_tickets(parsed_args) -> list[dict]:
     repos = set(_complete_dbs(parsed_args))
     return [
@@ -3423,39 +3448,50 @@ def _expedited_tickets(parsed_args) -> list[dict]:
 
 
 @_completer(with_args=True)
-def _complete_expedite_tickets(parsed_args) -> list[str]:
+def _complete_expedite_tickets(parsed_args) -> dict[str, str]:
     marked = {m.get("id") for m in _expedited_tickets(parsed_args)}
     ids = _bd_ids(
         "expedite-tickets",
         parsed_args,
-        lambda db: [(_priority(x), x["id"]) for x in open_issues(db) if "." not in x["id"]],
+        lambda db: [
+            (_priority(x), x["id"], x.get("title")) for x in open_issues(db) if "." not in x["id"]
+        ],
     )
-    return [i for i in ids if i not in marked][:COMPLETE_MAX_TICKETS]
+    return dict([(i, t) for i, t in ids.items() if i not in marked][:COMPLETE_MAX_TICKETS])
 
 
 @_completer(with_args=True)
-def _complete_unexpedite_tickets(parsed_args) -> list[str]:
+def _complete_unexpedite_tickets(parsed_args) -> dict[str, str | None]:
     marks = _expedited_tickets(parsed_args)
-    return list(dict.fromkeys(m.get("id") for m in reversed(marks)))[:COMPLETE_MAX_TICKETS]
+    ids = list(dict.fromkeys(m.get("id") for m in reversed(marks)))[:COMPLETE_MAX_TICKETS]
+    titles = _open_titles(parsed_args)
+    return {i: titles.get(i) for i in ids}
 
 
 @_completer(with_args=True)
-def _complete_candidates(parsed_args) -> list[str]:
+def _complete_candidates(parsed_args) -> dict[str, str]:
     return _bd_ids(
         "candidates",
         parsed_args,
-        lambda db: [(_priority(x), x["id"]) for x in open_issues(db) if candidates.is_candidate(x)],
-    )[:COMPLETE_MAX_TICKETS]
+        lambda db: [
+            (_priority(x), x["id"], x.get("title"))
+            for x in open_issues(db)
+            if candidates.is_candidate(x)
+        ],
+        limit=COMPLETE_MAX_TICKETS,
+    )
 
 
 @_completer(with_args=True)
-def _complete_decisions(parsed_args) -> list[str]:
+def _complete_decisions(parsed_args) -> dict[str, str]:
     s = load_state()
 
-    def rows_of(db: str) -> list[tuple[int, str]]:
-        return [(0, r) for r in decisions.records(db) if r not in decisions.registry(s, db)]
+    def rows_of(db: str) -> list[tuple[int, str, str | None]]:
+        known = decisions.registry(s, db)
+        rows = decisions.records(db).items()
+        return [(0, r, row.get("title")) for r, row in rows if r not in known]
 
-    return _bd_ids("decisions", parsed_args, rows_of)[:COMPLETE_MAX_TICKETS]
+    return _bd_ids("decisions", parsed_args, rows_of, limit=COMPLETE_MAX_TICKETS)
 
 
 @_completer()
