@@ -17,7 +17,7 @@ from pathlib import PurePosixPath
 from typing import Literal
 
 from .beads import all_issues, bd, labels
-from .config import APPROVAL_DEFAULTS, C, base_of, key, repo_path
+from .config import APPROVAL_DEFAULTS, GATE_STAGES, C, Config, base_of, key, repo_path
 from .state import tstate
 from .util import git
 
@@ -32,6 +32,7 @@ RULES = (
     "schemas-dir",
     "orch-toml",
     "loaded-file",
+    "gate-definition",
     "inputs-unavailable",
 )
 FACTORS = (
@@ -144,6 +145,7 @@ class Policy:
     # ("file", path) per [plugins] files entry, ("dir", path) for prompts_dir; repo-relative,
     # inside the repo only
     loaded: tuple[tuple[str, str], ...] = ()
+    gate_definitions: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -207,9 +209,30 @@ def _numstat(text: str) -> tuple[FileStat, ...]:
 _OBJECT_ID = re.compile(r"^[0-9a-f]{40}([0-9a-f]{24})?$")
 
 
-def mode(db: str) -> Mode:
+def mode(db: str, cfg: Config | None = None) -> Mode:
     """The repo's `require_approval` value: True, False or "policy"."""
-    return C.repos[db].get("require_approval", True)
+    return (cfg or C).repos[db].get("require_approval", True)
+
+
+def unguarded_definitions(cfg: Config, db: str) -> tuple[str, ...]:
+    """Gate-definition globs of a repo whose `require_approval` is false (REQ-398)."""
+    if mode(db, cfg) is not False:
+        return ()
+    return gate_definitions(cfg, db)
+
+
+def gate_definitions(cfg: Config, db: str) -> tuple[str, ...]:
+    """Globs of the files that define what the repo's gate backends run (ADR-0079 Decision 8)."""
+    from .hooks import GATE_BACKENDS
+
+    names = {n for stage in (*GATE_STAGES, "release") for n in cfg.stage_backends(db, stage)}
+    globs: set[str] = set()
+    for name in names:
+        cls = GATE_BACKENDS.get(name)
+        globs.update(g for g in getattr(cls, "definition", ()) if isinstance(g, str) and g)
+        extra = cfg.backend_options(db, name).get("definition", [])
+        globs.update(g for g in extra if isinstance(g, str) and g)
+    return tuple(sorted(globs))
 
 
 def policy(db: str) -> Policy:
@@ -250,6 +273,7 @@ def policy(db: str) -> Policy:
         if entry not in loaded:
             loaded.append(entry)
     return Policy(
+        gate_definitions=gate_definitions(C, db),
         threshold=cfg["threshold"],
         labels=tuple(cfg["labels"]),
         paths=tuple(cfg["paths"]),
@@ -475,6 +499,10 @@ def decide(inputs: Inputs, cfg: Policy) -> Decision:
         if matched and rule not in rules:
             rules.append(rule)
             contract = True
+    for glob in cfg.gate_definitions:
+        if any(fnmatch.fnmatchcase(path, glob) for path in paths):
+            rules.append(f"gate-definition:{glob}")
+            contract = True
     w = WEIGHTS
     points = {
         "labels": w["labels"] if matched_labels else 0,
@@ -507,7 +535,10 @@ def decide(inputs: Inputs, cfg: Policy) -> Decision:
 
 def fingerprint(tip: str, cfg: Policy) -> dict:
     """What a stored decision was made for: the branch tip and the policy in force."""
-    blob = json.dumps(asdict(cfg), sort_keys=True).encode()
+    data = asdict(cfg)
+    if not data["gate_definitions"]:
+        del data["gate_definitions"]  # keeps stored decisions of repos without definitions valid
+    blob = json.dumps(data, sort_keys=True).encode()
     return {"tip": tip, "config": hashlib.sha256(blob).hexdigest()[:16]}
 
 
