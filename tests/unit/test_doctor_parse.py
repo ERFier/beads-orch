@@ -149,3 +149,17 @@ def test_first_program(command, want):
     from beads_orch.doctor import _first_program
 
     assert _first_program(command) == want
+
+
+@pytest.mark.parametrize(
+    ("help_text", "missing"),
+    [
+        ("Flags:\n  --set-metadata key=value\n  --claim", []),
+        ("Flags:\n  --claim", ["--set-metadata"]),
+        ("Flags:", ["--set-metadata", "--claim"]),
+    ],
+)
+def test_req415_bd_flags(help_text, missing):
+    from beads_orch.doctor import _bd_flags_missing
+
+    assert _bd_flags_missing(help_text) == missing

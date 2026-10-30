@@ -441,6 +441,16 @@ func main() {
 		fmt.Println("bd version 1.3.1 (fake)")
 		exit(0)
 	}
+	if len(args) == 2 && args[0] == "update" && args[1] == "--help" {
+		fmt.Println("Usage:\n  bd update [id...] [flags]\n\nFlags:\n" +
+			"      --assignee string       Assignee\n" +
+			"      --claim                 Atomically claim the issue for BEADS_ACTOR\n" +
+			"      --set-metadata key=value   Set a metadata key (repeatable)\n" +
+			"      --unset-metadata key       Remove a metadata key (repeatable)\n" +
+			"      --status string         Status\n" +
+			"      --title string          Title")
+		exit(0)
+	}
 	bdir := os.Getenv("BEADS_DIR")
 	if bdir == "" {
 		fmt.Fprintln(os.Stderr, "BEADS_DIR not set")
@@ -567,14 +577,6 @@ func main() {
 		if len(args) < 2 {
 			fmt.Fprintln(os.Stderr, "update: id required")
 			exit(1)
-		}
-		if args[1] == "--help" {
-			fmt.Println("Usage: bd update [id] [flags]\n\nFlags:\n" +
-				"      --assignee string       Assignee\n" +
-				"      --claim                 Atomically claim the issue for BEADS_ACTOR\n" +
-				"      --set-metadata key=value   Set a metadata key (repeatable)\n" +
-				"      --unset-metadata key       Remove a metadata key (repeatable)")
-			return
 		}
 		issue, ok := db.I.get(args[1])
 		if !ok {

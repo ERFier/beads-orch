@@ -776,6 +776,29 @@ class TestFakeBdVersion:
         assert r.stdout == "bd version 1.3.1 (fake)\n"
         assert not log.exists()
 
+    def test_update_help_without_beads_dir(self, cmd, tmp_path):
+        env = {k: v for k, v in os.environ.items() if k != "BEADS_DIR"}
+        env.update(FAKE_BD_LOG=str(tmp_path / "calls.jsonl"), FAKE_BD_FAIL="update")
+        r = subprocess.run(
+            [*cmd, "update", "--help"],
+            cwd=tmp_path,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        assert r.returncode == 0, r.stderr
+        assert r.stdout == (
+            "Usage:\n  bd update [id...] [flags]\n\nFlags:\n"
+            "      --assignee string       Assignee\n"
+            "      --claim                 Atomically claim the issue for BEADS_ACTOR\n"
+            "      --set-metadata key=value   Set a metadata key (repeatable)\n"
+            "      --unset-metadata key       Remove a metadata key (repeatable)\n"
+            "      --status string         Status\n"
+            "      --title string          Title\n"
+        )
+        assert list(tmp_path.iterdir()) == []
+
 
 class TestFakeBdMetadataAndClaims:
     """Both fakes store metadata and honour --claim with BEADS_ACTOR (ADR-0081)."""

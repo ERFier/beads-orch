@@ -677,6 +677,11 @@ def _version_tuple(v: str) -> tuple[int, ...]:
     return tuple(int(x) for x in m.group(0).split("."))
 
 
+def _bd_flags_missing(help_text: str) -> list[str]:
+    flags = set(re.findall(r"--[\w-]+", help_text))
+    return [flag for flag in ("--set-metadata", "--claim") if flag not in flags]
+
+
 def _bd(ctx: Context) -> list[Result]:
     try:
         code, out, err = _probe(["bd", "version"], unset=("BEADS_DIR",))
@@ -693,6 +698,10 @@ def _bd(ctx: Context) -> list[Result]:
         return [Result("warn", "bd version not recognised")]
     if _version_tuple(v) < BD_DOLT_MIN:
         return [Result("warn", f"bd {v} predates the Dolt backend")]
+    _, help_text, _ = _probe(["bd", "update", "--help"], unset=("BEADS_DIR",))
+    missing = _bd_flags_missing(help_text)
+    if missing:
+        return [Result("fail", f"bd lacks {flag}", "install bd 1.3.1 or later") for flag in missing]
     return [Result("ok", f"bd {v} (Dolt-based)")]
 
 

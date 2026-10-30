@@ -6,6 +6,15 @@ a = [x for x in sys.argv[1:] if x != "--json"]
 if a == ["version"]:
     print("bd version 1.3.1 (fake)")
     sys.exit(0)
+if a == ["update", "--help"]:
+    print("Usage:\n  bd update [id...] [flags]\n\nFlags:\n"
+          "      --assignee string       Assignee\n"
+          "      --claim                 Atomically claim the issue for BEADS_ACTOR\n"
+          "      --set-metadata key=value   Set a metadata key (repeatable)\n"
+          "      --unset-metadata key       Remove a metadata key (repeatable)\n"
+          "      --status string         Status\n"
+          "      --title string          Title")
+    sys.exit(0)
 bdir = os.environ["BEADS_DIR"]
 if os.environ.get("FAKE_BD_LOG"):
     with open(os.environ["FAKE_BD_LOG"], "a", encoding="utf-8") as log:
@@ -72,12 +81,6 @@ elif c == "comments" and a[1:2] == ["add"]:
     comment = {"text": a[3]}
     d["i"][a[2]].setdefault("comments", []).append(comment)
     save(); out(comment)
-elif c == "update" and "--help" in a:
-    print("Usage: bd update [id] [flags]\n\nFlags:\n"
-          "      --assignee string       Assignee\n"
-          "      --claim                 Atomically claim the issue for BEADS_ACTOR\n"
-          "      --set-metadata key=value   Set a metadata key (repeatable)\n"
-          "      --unset-metadata key       Remove a metadata key (repeatable)")
 elif c == "update":
     t = d["i"][a[1]]
     actor = os.environ.get("BEADS_ACTOR") or "fake"
