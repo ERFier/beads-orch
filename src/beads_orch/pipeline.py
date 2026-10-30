@@ -481,6 +481,12 @@ def _batch_skip(db: str, batch: dict, where: dict, proposed: list, *, live: bool
                 and (issue(db, dep["id"]) or {}).get("status") != "closed"
             ):
                 return f"{tid} is blocked by {dep['id']}"
+    blocked_by = batch.get("blocked_by")
+    for bid in blocked_by if isinstance(blocked_by, list) else []:
+        if _id_or_none(bid):
+            i = issue(db, bid)
+            if i and i.get("status") != "closed":
+                return f"{bid} named in blocked_by is open"
     return None
 
 

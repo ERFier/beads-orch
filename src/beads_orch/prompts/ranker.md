@@ -5,6 +5,7 @@ Your working directory `$SNAPSHOT` holds read-only copies of all repos. Use them
 
 ## Batches
 One batch is one future OpenSpec change. Put candidates in one batch when they change the same code or contract, are small work items, and share planning overhead. Give each batch a short name, its candidate ids, a size (`S`, `M` or `L`), the ids it is `blocked_by` (may be empty) and a reason.
+orch does not propose a batch while a ticket in its `blocked_by` is open, so list only the ids it really waits for.
 
 ## Ranking
 List the batches in order: highest value and fewest blockers first. Every rank needs a reason.
