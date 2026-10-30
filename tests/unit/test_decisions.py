@@ -348,7 +348,12 @@ def test_req357_no_agent_command(st, monkeypatch, capsys, action):
         monkeypatch.setattr(cli, "load_state", forbidden)
         monkeypatch.setattr(cli, "load_plugins", forbidden)
         args = ["decisions", action, "--repo", "db"]
-        args += ["source.md"] if action == "import" else ["app-1"] if action == "accept" else []
+        extra = {
+            "import": ["source.md"],
+            "accept": ["app-1"],
+            "retire": ["app-1", "--reason", "x"],
+        }
+        args += extra.get(action, [])
         with pytest.raises(SystemExit) as error:
             cli.main(args)
         assert error.value.code == 2
