@@ -145,3 +145,24 @@ def test_req405_format_choices_keep_argcompletes_completer():
     fmt = next(a for a in show._actions if a.dest == "format")
     assert not hasattr(fmt, "completer")
     assert fmt.choices == ["text", "mermaid", "dot", "bpmn", "json"]
+
+
+def test_req407_hostile_repo_name_in_error_has_control_characters_removed(ws, capsys):
+    rc, out, err = _show(capsys, ws, "--repo", "ev\x1b[31mil\x07\r\x00x")
+    assert rc == 2 and out == ""
+    assert "unknown repo" in err
+    assert not any(ch in err for ch in "\x1b\x07\r\x00")
+
+
+def test_req407_hostile_repo_name_in_text_format(tmp_path, capsys):
+    (tmp_path / "orch.toml").write_text(
+        '[workspace]\nsystem_repo = "ev\\u001b[31mil\\u0007"\n'
+        '[repos."ev\\u001b[31mil\\u0007"]\npath = "s"\nbase_branch = "main"\n'
+        '[roles.worker]\nlevel = "repo"\nkind = "work"\ntool = "fake"\n',
+        encoding="utf-8",
+    )
+    c = Config().load(tmp_path / "orch.toml")
+    assert all(ch in name for name in c.repos for ch in "\x1b\x07")
+    rc, out, _ = _show(capsys, c)
+    assert rc == 0 and "ev" in out
+    assert not any(ch in out for ch in "\x1b\x07")
