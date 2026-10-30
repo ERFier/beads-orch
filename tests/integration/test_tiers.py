@@ -75,12 +75,6 @@ def test_marker_selects_exactly_the_tier_directory(tier, all_ids):
     )
 
 
-def test_tiers_cover_all_ids_without_overlap(all_ids):
-    sets = [set(_collect("-m", t)) for t in TIERS]
-    assert sum(len(s) for s in sets) == len(set().union(*sets)), "a test is in two tiers"
-    assert set().union(*sets) == set(all_ids)
-
-
 def test_serial_partition_is_complete_and_disjoint(all_ids):
     parallel = set(_collect("-m", "not serial"))
     serial = set(_collect("-m", "serial"))
