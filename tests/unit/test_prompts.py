@@ -786,3 +786,14 @@ def test_worker_and_tester_prompts_name_the_repos_gate_setup(
     text = _render_in_process(tmp_path, name, gate_setup=setup)
     assert f"gate setup, `{shown or setup}`" in text
     assert "$GATE_SETUP" not in text
+
+
+@pytest.mark.req("REQ-366")
+def test_req366_bundled_prompts():
+    raw = {p.name: _raw(p) for p in PROMPTS}
+    for name in ("architect.md", "system-architect.md"):
+        assert "result field `decision`" in raw[name]
+    for name, text in raw.items():
+        assert "$DECISIONS" not in text and "$SYS_DECISIONS" not in text, name
+        if name in FIRST_LINES:
+            assert text.splitlines()[0] == FIRST_LINES[name], name

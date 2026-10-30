@@ -3740,9 +3740,12 @@ def test_run_once_reads_bd_ready_once_per_database_and_pass(workspace, tmp_path,
     names = [a[0] for a in _calls(calls)]
     # measured before the change: 260 calls, 62 of them `bd ready`, 47 `bd show`
     assert names.count("ready") <= 42, names.count("ready")
-    assert names.count("show") <= 35, names.count("show")
+    # 36 and 268 (was 35 and 260): decision-record path of ADR-0074, create +2, show +2 (records
+    # and digests, one digest read right after creating each record), close +2 (registration at
+    # the merge), list +10 (`bd list --all --label decision` per rendered prompt and repo)
+    assert names.count("show") <= 36, names.count("show")
     # the WIP hold reads the open tickets of every repo once per pass that has a stage-4 row
-    assert len(names) <= 260, len(names)
+    assert len(names) <= 268, len(names)
 
 
 def test_notify_and_next_ticket_use_the_ready_rows_without_bd_show(monkeypatch):

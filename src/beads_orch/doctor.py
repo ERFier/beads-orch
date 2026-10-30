@@ -1044,6 +1044,21 @@ def _machine_settings(ctx: Context) -> list[Result]:
     return results
 
 
+def _decisions_file(ctx: Context) -> list[Result]:
+    db = _item(ctx)
+    dfile = _cfg(ctx).repos.get(db, {}).get("decisions_file")
+    if not dfile:
+        return []
+    return [
+        Result(
+            "warn",
+            f"decisions_file is deprecated (ADR-0074): import it with "
+            f"orch decisions import --repo {db} {_clean(str(dfile), 120)} and remove the key",
+            f"run orch decisions import, then remove decisions_file from repo {db}",
+        )
+    ]
+
+
 def _repo(ctx: Context) -> list[Result]:
     db = _item(ctx)
     path = repo_path(db)
@@ -1355,6 +1370,12 @@ _BUILTINS: tuple[Check, ...] = (
         doc="On Windows, the bash order on PATH and PYTHONPATH are sane.",
     ),
     Check("repo", "repo", _repo, doc="Each repo path is a git work tree with its base branch."),
+    Check(
+        "decisions-file",
+        "repo",
+        _decisions_file,
+        doc="A repo does not still set the deprecated decisions_file.",
+    ),
     Check("beads-db", "repo", _beads_db, doc="Each repo's Beads database lists issues."),
     Check(
         "gate",

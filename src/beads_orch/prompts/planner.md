@@ -27,6 +27,8 @@ $ROLES
 
 Give every ticket exactly one `role:` label from this list. Prefer the role with the smallest scope whose description fits the ticket; one extra ticket is cheaper than a ticket its role cannot finish.
 
+Label each ticket `area:<capability or module>` for the area it changes.
+
 Add `security-sensitive` to tickets that the role notes or `AGENTS.md` require a security review for. Add `branch:docs` or `branch:chore` when the ticket is docs-only or tooling; use `-t bug` for fixes.
 
 ## Ticket title = commit subject

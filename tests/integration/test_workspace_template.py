@@ -64,3 +64,14 @@ def test_req220_e_templates_show_conflict_role_key_and_parse(workspace):
         assert '# integration_conflict_role = ""' in text
     ws = workspace()
     assert tomllib.loads((ws.sys / "orch.toml").read_text(encoding="utf-8"))["repos"]
+
+
+@pytest.mark.req("REQ-366")
+def test_req366_templates_set_no_decisions_file(workspace):
+    import tomllib
+    from importlib import resources
+
+    for name in ("orch.toml", "orch-workspace.toml"):
+        text = resources.files("beads_orch").joinpath(f"templates/{name}").read_text("utf-8")
+        assert "decisions_file" not in text
+    assert tomllib.loads((workspace().sys / "orch.toml").read_text(encoding="utf-8"))["repos"]
