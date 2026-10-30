@@ -47,6 +47,102 @@ Add a new dated section with the tables and what changed; keep the older ones.
 - **Between runs (h):** an epic's wall time in which none of its agent runs was active: orch's own work (attempt gate, merge gate, merges, archive), waiting for answers or approval, pauses and a stopped orch. orch does not log which.
 - **merges, gate_flaky, gate_skipped, sent_back, changes_requested, questions, defects_reported:** counts of orch's log lines per epic from `--orch-log` (`merged into`, `gate flaky`, `gate skipped`, `sent back`, `review requests changes`, `waiting for an answer`, `defects reported`). Empty without `--orch-log`; older epics show 0 when their lines are no longer in the saved copy.
 
+## Snapshot 2026-10-30 morning (orch 0.45.0; 10 changes since the last snapshot, released as 0.40.0 to 0.45.0)
+
+Built as the snapshot before, from the old machine's journal joined with the new one and the new `logs/`, so the day and tool tables start on 2026-10-17; the epic table lists only the changes since the last snapshot. All of them ran on the new machine. Since 2026-10-29 `max_gates` is 2, and since 0.44.0 orch no longer releases after every change, only after a change that should be released (about one a day).
+
+### By epic
+
+| epic | title | start | wall_h | between_runs_h | work_tickets | runs | continuations | retries | first_time_right | runs_per_ticket | reviews_per_ticket | agent_h | median_min_per_ticket | test_share | no_reply | cost_usd | output_mtok | token_coverage | merges | gate_flaky | gate_skipped | sent_back | changes_requested | questions | defects_reported |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| beads-orch-rzoc | Change host-in-journal | 2026-10-29 | 2.2 | 1.2 | 13 | 44 | 0 | 12 | 7/13 | 1.92 | 1.38 | 1.0 | 2.8 | 115% | 0 | 14.46 | 0.28 | 44/44 | 12 | 0 | 0 | 3 | 7 | 0 | 0 |
+| beads-orch-o3vb | Change test-harness-hygiene | 2026-10-29 | 0.6 | 0.2 | 5 | 9 | 0 | 0 | 5/5 | 1.0 | 0.6 | 0.4 | 6.5 | 44% | 0 | 4.87 | 0.08 | 9/9 | 6 | 0 | 0 | 0 | 0 | 0 | 0 |
+| beads-orch-cmtm | Change config-coverage | 2026-10-29 | 1.6 | 0.9 | 15 | 43 | 0 | 14 | 10/15 | 1.93 | 0.87 | 0.7 | 1.1 | 105% | 0 | 10.12 | 0.17 | 43/43 | 13 | 0 | 0 | 1 | 3 | 1 | 0 |
+| beads-orch-1xk4 | Change notification-routing | 2026-10-29 | 2.3 | 1.3 | 12 | 37 | 0 | 11 | 6/12 | 1.92 | 1.08 | 1.1 | 3.3 | 127% | 0 | 15.88 | 0.26 | 37/37 | 12 | 6 | 0 | 5 | 2 | 0 | 0 |
+| beads-orch-i4j7 | Change completion-autoload | 2026-10-29 | 0.5 | 0.3 | 7 | 13 | 0 | 2 | 6/7 | 1.29 | 0.43 | 0.2 | 1.8 | 110% | 0 | 4.81 | 0.07 | 13/13 | 7 | 0 | 0 | 0 | 0 | 0 | 0 |
+| beads-orch-kh0z | Change threat-model-docs | 2026-10-29 | 0.9 | 0.5 | 13 | 24 | 0 | 2 | 11/13 | 1.15 | 0.62 | 0.4 | 1.2 | 143% | 0 | 6.23 | 0.12 | 24/24 | 11 | 0 | 0 | 0 | 0 | 2 | 0 |
+| beads-orch-po9n | Change gate-cpu-share | 2026-10-29 | 1.2 | 0.8 | 13 | 41 | 0 | 18 | 8/13 | 2.38 | 0.69 | 0.4 | 1.2 | 203% | 0 | 9.03 | 0.14 | 41/41 | 10 | 0 | 0 | 2 | 1 | 0 | 0 |
+| beads-orch-jxgl | Change followup-at-release | 2026-10-29 | 1.2 | 0.8 | 10 | 19 | 0 | 1 | 9/10 | 1.1 | 0.7 | 0.4 | 1.6 | 226% | 0 | 7.74 | 0.13 | 19/19 | 10 | 0 | 0 | 1 | 0 | 0 | 0 |
+| beads-orch-bi0w | Change decision-records | 2026-10-30 | 3.6 | 2.2 | 19 | 69 | 0 | 20 | 10/19 | 2.05 | 1.42 | 1.5 | 3.5 | 133% | 0 | 24.46 | 0.41 | 69/69 | 17 | 0 | 0 | 5 | 9 | 3 | 1 |
+| beads-orch-ai9n | Change parallel-changes | 2026-10-30 | 2.6 | 1.9 | 16 | 37 | 0 | 5 | 13/16 | 1.31 | 0.94 | 0.8 | 1.5 | 259% | 0 | 13.13 | 0.23 | 37/37 | 16 | 1 | 0 | 0 | 3 | 0 | 1 |
+
+### By day of first run
+
+| day | work_tickets | runs | continuations | retries | first_time_right | runs_per_ticket | reviews_per_ticket | agent_h | median_min_per_ticket | test_share | no_reply | cost_usd | output_mtok | token_coverage |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 2026-10-17 | 10 | 20 | 0 | 2 | 9/10 | 1.2 | 0.9 | 0.7 | 1.2 | 111% | 0 | 14.02 | 0.25 | 20/20 |
+| 2026-10-18 | 48 | 129 | 0 | 20 | 38/48 | 1.42 | 1.25 | 3.7 | 2.0 | 139% | 0 | 62.63 | 1.06 | 129/129 |
+| 2026-10-19 | 76 | 184 | 0 | 15 | 63/76 | 1.2 | 1.05 | 5.9 | 2.2 | 168% | 0 | 93.68 | 1.57 | 184/184 |
+| 2026-10-20 | 67 | 163 | 0 | 25 | 54/67 | 1.37 | 0.94 | 5.9 | 2.5 | 175% | 0 | 74.27 | 1.13 | 157/163 |
+| 2026-10-21 | 56 | 183 | 0 | 56 | 36/56 | 2.0 | 1.34 | 9.3 | 3.5 | 79% | 0 | 55.08 | 0.98 | 183/183 |
+| 2026-10-22 | 28 | 82 | 3 | 17 | 20/28 | 1.61 | 1.04 | 8.1 | 1.4 | 62% | 0 | 31.77 | 0.61 | 82/82 |
+| 2026-10-23 | 53 | 158 | 0 | 33 | 34/53 | 1.62 | 1.17 | 7.7 | 3.4 | 77% | 0 | 61.78 | 1.09 | 158/158 |
+| 2026-10-24 | 22 | 81 | 0 | 23 | 9/22 | 2.05 | 1.55 | 1.2 | 3.1 | 201% | 0 | 17.17 | 0.27 | 81/81 |
+| 2026-10-25 | 34 | 69 | 0 | 7 | 29/34 | 1.21 | 0.71 | 3.3 | 2.9 | 127% | 0 | 36.28 | 0.59 | 69/69 |
+| 2026-10-26 | 79 | 219 | 0 | 52 | 50/79 | 1.66 | 1.05 | 7.8 | 2.9 | 107% | 0 | 98.01 | 1.66 | 218/219 |
+| 2026-10-27 | 88 | 203 | 0 | 38 | 61/88 | 1.43 | 0.72 | 6.0 | 2.2 | 176% | 0 | 89.26 | 1.44 | 203/203 |
+| 2026-10-28 | 76 | 240 | 0 | 66 | 50/76 | 1.87 | 1.18 | 5.5 | 2.5 | 91% | 0 | 70.14 | 1.35 | 240/240 |
+| 2026-10-29 | 143 | 357 | 0 | 83 | 100/143 | 1.58 | 0.83 | 7.1 | 1.9 | 140% | 0 | 114.12 | 1.92 | 357/357 |
+| 2026-10-30 | 54 | 143 | 0 | 29 | 38/54 | 1.54 | 1.02 | 2.9 | 1.7 | 194% | 0 | 49.61 | 0.82 | 143/143 |
+
+### By tool and model
+
+| tool_model | runs | avg_min | cost_per_run | output_ktok_per_run | input_mtok_per_run | cache_hit | test_min_per_run |
+|---|---|---|---|---|---|---|---|
+| claude-opus (claude-opus-5-5) | 660 | 2.4 | 0.89 | 12.5 | 0.9 | 93% | 1.0 |
+| claude-opus-readonly (claude-opus-5-5) | 88 | 0.6 | 0.48 | 4.0 | 0.18 | 75% | 0.0 |
+| claude-sonnet (claude-sonnet-5-5) | 927 | 2.4 | 0.26 | 5.3 | 0.55 | 93% | 3.8 |
+| codex (gpt-6.1-sol) | 327 | 1.2 |  | 2.0 | 0.31 | 86% | 0.8 |
+| codex-luna (gpt-6-luna) | 222 | 1.2 |  | 2.7 | 0.46 | 93% | 4.5 |
+
+### By run kind
+
+| kind | runs | avg_min | test_min_per_run | cost_per_run |
+|---|---|---|---|---|
+| impl | 1186 | 2.5 | 4.3 | 0.4 |
+| review | 842 | 0.9 | 0.0 | 0.39 |
+| plan | 79 | 5.1 | 0.0 | 1.6 |
+| arch | 113 | 3.8 | 2.9 | 1.4 |
+
+### Most runs per ticket
+
+| ticket | runs | review_runs | continuations | agent_min | tools | title |
+|---|---|---|---|---|---|---|
+| beads-orch-wcsz.38 | 9 | 7 | 0 | 57.5 | claude-opus claude-sonnet codex-luna | Move the OpenSpec, Spec Kit and completion e2e tests to the loop merge |
+| beads-orch-po9n.7.2 | 9 | 0 | 0 | 3.7 | claude-opus claude-sonnet codex-luna | Use unique run ids in the leftover-scan timeout test |
+| beads-orch-wcsz.4 | 8 | 4 | 0 | 18.6 | claude-opus claude-sonnet | Make orch approve record an approval bound to the branch tip |
+| beads-orch-16b7.16 | 7 | 7 | 0 | 10.7 | claude-sonnet | Test the permissions and pins of the docs workflow |
+| beads-orch-wcsz.23 | 7 | 4 | 0 | 68.1 | claude-opus claude-sonnet codex-luna | Update extending.md and REQ-33 for recorded approvals and pauses |
+| beads-orch-0zhg.12 | 7 | 3 | 0 | 4.0 | claude-opus claude-sonnet codex-luna | Add needs_human_triage to the orch.toml templates |
+| beads-orch-2lj7.13 | 7 | 1 | 0 | 4.5 | claude-opus claude-sonnet | Add the gate-target doctor check |
+| beads-orch-cmtm.5 | 7 | 0 | 0 | 3.6 | claude-opus claude-sonnet codex-luna | Add the feature registry to hooks |
+| beads-orch-h3ll.19 | 6 | 5 | 0 | 97.8 | claude-opus claude-sonnet | Run loop work as jobs in a worker pool |
+| beads-orch-16b7.13 | 6 | 5 | 0 | 10.5 | claude-opus claude-sonnet | Add the Getting started and Workflows pages |
+
+### Reading
+
+Times from `runs.jsonl` and change merges from `git log --first-parent develop`.
+
+- **The pace doubled at the same size and agent time per change.** From the `iklt` merge (2026-10-27 04:44) to the `rlw4` merge (2026-10-28 07:02) seven changes were merged, one every 3.8 h. From the `n32x` merge (2026-10-29 07:11) to the `ai9n` merge (2026-10-30 08:34) twelve were merged, one every 2.1 h, about 11 a day. Work tickets per change rose from about 11 to about 13; agent hours per change stayed at about 0.7.
+- **The gain is the time between agent runs.** Wall time per change fell from 2.4 h to 1.7 h (mean of the changes in each window, without `16b7`), and the share with no agent running from 1.7 h to 1.0 h: gates, merges, releases and waiting for answers. Agent time per 6 h of wall time stayed at about 2.5–3.4 h.
+- **Why:** no release after every change saves about 8–9 min of release gate plus a restart per change; `max_gates = 2` lets two gates run at once, and gates were busy 3–4 of every 6 h; `workflow-followups` and `followup-at-release` removed the stalls where a follow-up needed its own release; `notification-routing` sends the question text to the human. `path-gates`, `test-harness-hygiene`, `gate-cpu-share` and the gate-time tickets `jie7` and `k9n9` keep the gate in check; their single effects cannot be told apart.
+- **Gates got slower each, not faster.** The median full gate was 336 s on 2026-10-28, 455 s on 2026-10-29 and 492 s on 2026-10-30: two gates share 6 cores, and the suite grew to 7,553 tests.
+- **Fewer questions reach a human:** 3–6 a day from 2026-10-23 to 2026-10-26, 2 a day on 2026-10-27 and 2026-10-28, 1 on 2026-10-29, 2 on 2026-10-30 (from `.orchestra/questions/`). The Opus answerer settles about 7 a day.
+- **First time right dipped slightly:** 75 % of the work tickets of the seven older changes, 69 % of the twelve newer ones. `bi0w` (decision-records) needed 5 send-backs and 9 rounds of requested changes, `1xk4` (notification-routing) 5 send-backs.
+
+**Trend over the larger changes (13 or more work tickets), continued:**
+
+| change | orch | work tickets | wall min per ticket | first time right | cost per ticket |
+|---|---|---|---|---|---|
+| rzoc | 0.41 | 13 | 10 | 54% | $1.11 |
+| cmtm | 0.42 | 15 | 6 | 67% | $0.67 |
+| kh0z | 0.43 | 13 | 4 | 85% | $0.48 |
+| po9n | 0.44 | 13 | 6 | 62% | $0.69 |
+| bi0w | 0.44 | 19 | 11 | 53% | $1.29 |
+| ai9n | 0.45 | 16 | 10 | 81% | $0.82 |
+
+`parallel-changes` (`ai9n`) is switched on only after this snapshot (`propose_early = true`, `max_changes = 2`); its effect belongs to the next one.
+
 ## Snapshot 2026-10-29 noon (orch 0.39.0; 34 changes since the last snapshot, released as 0.17.0 to 0.39.0)
 
 This snapshot catches up ten days without one. orch moved to a new machine on 2026-10-28 (about 11:30 UTC): the old machine was a notebook (Core i5-1235U, 6 GB for the Podman machine under WSL2), the new one a VM with 6 cores of a Xeon Gold 6542Y and 24 GB. Only the run journal (`runs.jsonl`) was moved, not the old run logs or agent transcripts, so this snapshot was built from the old machine's journal joined with the new one (`--data-dir` with both journals and the new `logs/`) and starts at the journal's first line, 2026-10-17; older epics are in the snapshots below. The merge, gate and send-back columns come from the new machine's console log only, so they are filled from `16b7` (docs-site) on.
