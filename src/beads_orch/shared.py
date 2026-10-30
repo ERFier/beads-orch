@@ -29,22 +29,24 @@ def instance_id() -> str:
         return _cache[key]
     C.data.mkdir(parents=True, exist_ok=True)
     found = _read(path)
+    tmp = path.with_name(f"instance.{os.getpid()}.tmp")
     if found is None:
+        # Fill a private file, then link it into place: a reader never sees an empty `instance`.
         new = "orch-" + secrets.token_hex(6)
+        tmp.write_text(new + "\n", encoding="utf-8")
         try:
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+            os.link(tmp, path)
         except FileExistsError:  # another orch process created it first
             found = _read(path)
         else:
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                f.write(new + "\n")
             _cache[key] = new
             return new
+        finally:
+            tmp.unlink(missing_ok=True)
     if found is not None and INSTANCE_RE.match(found):
         _cache[key] = found
         return found
     new = "orch-" + secrets.token_hex(6)
-    tmp = path.with_name(f"instance.{os.getpid()}.tmp")
     tmp.write_text(new + "\n", encoding="utf-8")
     os.replace(tmp, path)
     log(f"{path}: not an instance id, replaced by {new}")

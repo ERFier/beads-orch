@@ -482,6 +482,7 @@ def process_work(db, i, role, rc, s):
     got = ticket_worktree(db, i, s)
     if got is None:
         return
+    # the claim follows the worktree on purpose: a ticket without one is not set in_progress
     if not claimed(db, tid):
         return
     worktree_path, branch = got
@@ -873,6 +874,7 @@ def process_review(db, i, role, rc, s):
             log(f"{tid}: {base} conflicts with the branch, sent back before review")
         set_status(db, tid, "open")
         return
+    # the claim follows ensure_base: a conflict closes the review ticket without running it
     if not claimed(db, rid):
         return
     with reference_lease(rc, db) as (snap, refs):
@@ -1081,6 +1083,8 @@ def process_rank(db, i, role, rc, s):
         bd_close(db, tid, f"Superseded: ranking ticket {other[1]} is open")
         log(f"{tid}: ranking ticket {other[1]} is open, superseded")
         return
+    if not claimed(db, tid):  # before the candidates record: a held ticket changes nothing
+        return
     if other is None:
         if not isinstance(s.get("candidates"), dict):
             s["candidates"] = {}
@@ -1091,8 +1095,6 @@ def process_rank(db, i, role, rc, s):
             "since": candidates.iso(now),
             "trigger": "adopted",
         }
-    if not claimed(db, tid):
-        return
     try:
         inp = candidates.build_input(s, now)
     except candidates.CandidatesError as e:
@@ -1512,6 +1514,8 @@ def process_delegate(db, i, role, rc, s):
     tid, target = i["id"], label_value(i, "repo:")
     if target not in C.repos or is_system_level(target):
         return needs_human(db, tid, f"work package without a valid repo: label ({target})")
+    if not claimed(db, tid):
+        return
     sysr = C.repos[C.system]
     desc = (
         f"Work package {tid} from {C.system}.\n\n{i.get('description', '')}\n\n"
@@ -1526,8 +1530,6 @@ def process_delegate(db, i, role, rc, s):
     )
     s["wps"][tid] = {"db": target, "epic": epic}
     label_add(db, tid, "awaiting-repo")
-    if not claimed(db, tid):
-        return
     log(f"{tid}: delegated to {target} as epic {epic} (planning {plan})")
     emit("delegated", db=db, ticket=i, target=target, epic=epic)
 

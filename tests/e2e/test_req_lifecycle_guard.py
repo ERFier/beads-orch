@@ -7,6 +7,8 @@ every `bd` call and FAKE_BD_FAIL breaks one.
 from __future__ import annotations
 
 import json
+import os
+import shutil
 import sys
 import time
 
@@ -47,6 +49,20 @@ def _ticket(ws, tmp_path, body, *, role="impl-simple", first="implementer", name
 def _instance(ws) -> str:
     """orch's own claim sets the assignee before the run (REQ-413); a restore returns to it."""
     return (ws.sys / ".orchestra" / "instance").read_text().strip()
+
+
+def _old_bd(tmp_path, monkeypatch):
+    """A `bd` without `update --claim`: orch falls back to --status, keeping the assignee."""
+    real = shutil.which("bd")
+    shim = tmp_path / "oldbd"
+    shim.mkdir()
+    (shim / "bd").write_text(
+        '#!/bin/sh\nfor x in "$@"; do\n'
+        '  if [ "$x" = "--claim" ]; then echo "unknown flag: --claim" >&2; exit 1; fi\n'
+        f'done\nexec {real} "$@"\n'
+    )
+    (shim / "bd").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{shim}{os.pathsep}{os.environ['PATH']}")
 
 
 def _calls(path):
@@ -210,13 +226,13 @@ def test_req20_e_assignee_force_is_one_argument(workspace, tmp_path, monkeypatch
     ws = workspace()
     tid = _ticket(ws, tmp_path, "bd('update', tid, '--assignee=fake')")
     ws.bd("csaf-toolkit", "update", tid, "--assignee=--force")
+    _old_bd(tmp_path, monkeypatch)
     calls = _record(monkeypatch, tmp_path)
     ws.orch("run", "--once")
     argv = _calls(calls)
-    restore = ["update", tid, f"--assignee={_instance(ws)}"]
-    assert argv.count(restore) == 1
+    assert argv.count(["update", tid, "--assignee=--force"]) == 1
     assert not any(a == "--force" for call in argv for a in call), "a bare --force token reached bd"
-    assert ws.issues("csaf-toolkit")[tid]["assignee"] == _instance(ws)
+    assert ws.issues("csaf-toolkit")[tid]["assignee"] == "--force"
 
 
 # ------------------------------------------------------------------ REQ-20 (f)
@@ -343,7 +359,8 @@ def test_restore_calls_are_argument_lists_with_snapshot_values_only(
     ws = workspace()
     tid = _ticket(ws, tmp_path, "bd('close', tid)\nbd('update', tid, '--assignee=$(evil); x')")
     ws.bd("csaf-toolkit", "update", tid, "--assignee=a b;c")
+    _old_bd(tmp_path, monkeypatch)
     calls = _record(monkeypatch, tmp_path)
     ws.orch("run", "--once")
-    assert ["update", tid, f"--assignee={_instance(ws)}"] in _calls(calls)
-    assert ws.issues("csaf-toolkit")[tid]["assignee"] == _instance(ws)
+    assert ["update", tid, "--assignee=a b;c"] in _calls(calls)
+    assert ws.issues("csaf-toolkit")[tid]["assignee"] == "a b;c"

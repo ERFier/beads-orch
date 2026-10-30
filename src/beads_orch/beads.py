@@ -112,7 +112,6 @@ def create_child(
 
 _CLAIMED_BY = re.compile(r"already claimed by (\S+)")
 _no_claim_flag: set[str] = set()
-_mine: set[tuple[str, str]] = set()  # tickets this process claimed and has not released
 
 
 def claim(db: str, tid: str) -> str | None:
@@ -125,7 +124,6 @@ def claim(db: str, tid: str) -> str | None:
             ["bd", "update", tid, "--claim"], cwd=repo_path(db), check=False, extra_env=bd_env(db)
         )
     if r.returncode == 0:
-        _mine.add((db, tid))
         return None
     err = (r.stderr or "") + (r.stdout or "")
     if "unknown flag" in err:
@@ -135,11 +133,14 @@ def claim(db: str, tid: str) -> str | None:
         return None
     m = _CLAIMED_BY.search(err)
     if m:
+        if m.group(1) == instance_id():  # a self-claim bd refuses: not another actor
+            set_status(db, tid, "in_progress")
+            return None
         return m.group(1)
     holder = issue(db, tid).get("assignee") or ""
     if holder and holder != instance_id():
         return holder
-    raise RuntimeError(f"bd update {tid} --claim failed: {one_line(err, 200)}")
+    raise subprocess.CalledProcessError(r.returncode, r.args, r.stdout, r.stderr)
 
 
 _claim_logged: set[tuple[str, str]] = set()
@@ -147,7 +148,12 @@ _claim_logged: set[tuple[str, str]] = set()
 
 def claimed(db: str, tid: str) -> bool:
     """Claim the ticket; False, logged once per ticket and assignee, when another actor holds it."""
-    holder = claim(db, tid)
+    try:
+        holder = claim(db, tid)
+    except (RuntimeError, OSError, subprocess.SubprocessError, ValueError) as error:
+        # a failing bd write never stops the loop: the job ends as a retry without an attempt
+        log(f"{tid}: claim failed, retrying later: {one_line(error, 200)}")
+        return False
     if holder is None:
         return True
     if (tid, holder) not in _claim_logged:
@@ -158,9 +164,6 @@ def claimed(db: str, tid: str) -> bool:
 
 def _holds(db: str, tid: str) -> bool:
     """Whether the ticket is in_progress under this instance's id (a person's never counts)."""
-    if (db, tid) in _mine:
-        _mine.discard((db, tid))
-        return True
     try:
         held = issue(db, tid)
     except (RuntimeError, OSError, subprocess.SubprocessError, ValueError):
@@ -196,6 +199,8 @@ def label_rm(db, tid, lb):
 
 
 def bd_close(db, tid, reason):
+    if _holds(db, tid):  # leaving in_progress: clear only orch's own assignee
+        bd(db, "update", tid, "--assignee", "")
     bd(db, "close", tid, "--reason", reason)
 
 

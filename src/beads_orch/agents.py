@@ -615,6 +615,7 @@ def _run_once(db, tid, tool, cwd, cmd, senv, snapshot, keep_role_labels, suffix,
                     run_id=run_id,
                     label=tid,
                     nice=schedule.current().nice,
+                    unset=("BEADS_ACTOR",),  # the agent never acts as orch or the operator
                 )
         logf.write_text(r.stdout + "\n--- stderr ---\n" + r.stderr, encoding="utf-8")
         ok = r.returncode == 0

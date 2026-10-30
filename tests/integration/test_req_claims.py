@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 
-from beads_orch import beads
+from beads_orch import beads, kinds
 from beads_orch.config import C
 
 DB = "csaf-toolkit"
@@ -42,6 +42,7 @@ def test_req413_claimed_by_orch(workspace, tmp_path, monkeypatch):
     ws = workspace()
     seen = tmp_path / "seen.json"
     monkeypatch.setenv("SEEN_FILE", str(seen))
+    monkeypatch.setenv("BEADS_ACTOR", "operator-x")  # not the agent's either
     _ticket(ws, tmp_path)
     ws.orch("run", "--once")
     run = json.loads(seen.read_text())
@@ -84,5 +85,53 @@ def test_req413_a_persons_assignee_survives_set_status(workspace, tmp_path):
     C.__init__()
     C.load(ws.sys / "orch.toml")
     ws.bd(DB, "update", tid, "--status", "in_progress", "--assignee", "alice")
+    beads.set_status(DB, tid, "open")
+    assert ws.issues(DB)[tid]["assignee"] == "alice"
+
+
+def test_req413_failing_claim_does_not_stop_the_loop(workspace, tmp_path, monkeypatch):
+    ws = workspace()
+    tid = _ticket(ws, tmp_path)
+    monkeypatch.setenv("FAKE_BD_FAIL", "--claim")
+    out = ws.orch("run", "--once")
+    assert f"{tid}: claim failed, retrying later" in out, out
+    assert ws.issues(DB)[tid]["status"] == "open"
+
+
+def test_req413_held_work_package_is_not_delegated(workspace, tmp_path, capfd):
+    ws = workspace()
+    wp = ws.bd("sys", "create", "WP", "-t", "feature", "-l", f"role:delegate,repo:{DB}", "-d", "x")[
+        "id"
+    ]
+    ws.bd("sys", "update", wp, "--status", "in_progress", "--assignee", "alice")
+    C.__init__()
+    C.load(ws.sys / "orch.toml")
+    state = {"wps": {}}
+    kinds.process_delegate("sys", ws.issues("sys")[wp], "delegate", {}, state)
+    assert f"{wp}: claimed by alice, skipped" in capfd.readouterr().out
+    assert not ws.issues(DB), "no epic or plan ticket was created in the target repo"
+    assert "awaiting-repo" not in ws.issues("sys")[wp]["labels"] and not state["wps"]
+
+
+def test_req413_close_clears_only_orchs_own_assignee(workspace, tmp_path):
+    ws = workspace()
+    mine, theirs = _ticket(ws, tmp_path, "mine"), _ticket(ws, tmp_path, "theirs")
+    C.__init__()
+    C.load(ws.sys / "orch.toml")
+    assert beads.claimed(DB, mine)
+    ws.bd(DB, "update", theirs, "--status", "in_progress", "--assignee", "alice")
+    beads.bd_close(DB, mine, "done")
+    beads.bd_close(DB, theirs, "done")
+    issues = ws.issues(DB)
+    assert not issues[mine]["assignee"] and issues[theirs]["assignee"] == "alice"
+
+
+def test_req413_a_takeover_after_the_claim_is_not_cleared(workspace, tmp_path):
+    ws = workspace()
+    tid = _ticket(ws, tmp_path)
+    C.__init__()
+    C.load(ws.sys / "orch.toml")
+    assert beads.claimed(DB, tid)
+    ws.bd(DB, "update", tid, "--assignee", "alice")
     beads.set_status(DB, tid, "open")
     assert ws.issues(DB)[tid]["assignee"] == "alice"
