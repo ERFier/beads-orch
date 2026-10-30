@@ -313,3 +313,66 @@ def test_req270_question_answered_before_the_claim_is_not_notified(workspace, mo
     kinds.notify_deferred([stale])
     assert sent == []
     assert json.loads(path.read_text(encoding="utf-8"))["notify_deferred"] is True
+
+
+@pytest.fixture
+def fresh_support():
+    beads._metadata_support.clear()
+    yield
+    beads._metadata_support.clear()
+
+
+def _gate_ticket(ws):
+    _load(ws)
+    return bd_create(DB, "t", "body", [])
+
+
+def test_write_gate_command_stores_the_field(workspace, fresh_support):
+    ws = workspace()
+    tid = _gate_ticket(ws)
+    assert beads.write_gate_command(DB, tid, "pytest -q") == "field"
+    i = beads.issue(DB, tid)
+    assert i["metadata"]["test"] == "pytest -q" and i["description"] == "body"
+
+
+def test_write_gate_command_reads_back_awkward_values(workspace, fresh_support):
+    ws = workspace()
+    tid = _gate_ticket(ws)
+    cmd = """python -c "print('a=b')" && echo 'x"y'"""
+    assert beads.write_gate_command(DB, tid, cmd) == "field"
+    assert beads.issue(DB, tid)["metadata"]["test"] == cmd
+
+
+def test_write_gate_command_typed_value_falls_back(workspace, fresh_support, monkeypatch, capsys):
+    ws = workspace()
+    tid = _gate_ticket(ws)
+    monkeypatch.setenv("ORCH_FAKE_BD_TYPED_METADATA", "1")
+    assert beads.write_gate_command(DB, tid, "true") == "description"
+    i = beads.issue(DB, tid)
+    assert "test" not in (i.get("metadata") or {})
+    assert i["description"].startswith("TEST: true\n")
+    assert f"{tid}: gate command written as TEST: line" in capsys.readouterr().out
+
+
+def test_write_gate_command_without_metadata_logs_once(
+    workspace, fresh_support, monkeypatch, capsys
+):
+    ws = workspace()
+    first = _gate_ticket(ws)
+    second = bd_create(DB, "t2", "", [])
+    monkeypatch.setenv("ORCH_FAKE_BD_NO_METADATA", "1")
+    assert beads.write_gate_command(DB, first, "make test") == "description"
+    assert beads.write_gate_command(DB, second, "make test") == "description"
+    assert beads.issue(DB, first)["description"].startswith("TEST: make test\n")
+    assert capsys.readouterr().out.count("bd has no issue metadata") == 1
+
+
+def test_write_gate_command_failing_bd_does_not_raise(
+    workspace, fresh_support, monkeypatch, capsys
+):
+    ws = workspace()
+    tid = _gate_ticket(ws)
+    monkeypatch.setenv("FAKE_BD_FAIL", "update")
+    assert beads.write_gate_command(DB, tid, "secret-cmd") == ""
+    out = capsys.readouterr().out
+    assert f"{tid}: gate command not written" in out and "secret-cmd" not in out
