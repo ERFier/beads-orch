@@ -127,6 +127,8 @@ orch passes data to the gate command in environment variables, never inside the 
 
 `orch metrics` shows gate time per scope; `orch metrics --tests` shows the slowest tests, files and test groups from those reports, the full-gate trend per change and the `budget` table. With `gate_target_s` (and optionally `gate_target_window` and `gate_debt_role`) orch files one `gate-debt` ticket when the median full merge gate exceeds the target, so a test role trims the suite. The optional `test_budget_s`, `test_budget_e2e` and `test_budget_e2e_group` keys measure each change at its change merge and can file a `test-debt` candidate. The time limit uses estimated gate time from test counts (`est_s`); orch measures test-debt changes at their change merge. See [The test budget](docs/extending.md#the-test-budget-adr-0029) for the keys, budget table and candidate details.
 
+For gates in other languages (JUnit reports and affected-test selection for Go, TypeScript, Rust and Java) see [Gates in other languages](docs/extending.md#gates-in-other-languages).
+
 ## Roles
 
 Each `[roles.<name>]` in `orch.toml` says which kind of work a role does, which tools (agents) run it and with which prompt. The planner prompts list the configured roles themselves (`$ROLES`): every `work` or `plan` role of the repo's level with a `description` and at least one installed tool, with the tools' family and model. Set `description` on your own roles to have them offered, and `plannable = false` to keep one out of the list. The list is advice to the planner, not a permission check.

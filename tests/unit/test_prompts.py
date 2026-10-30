@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from importlib import resources
 from pathlib import Path
 
 import pytest
@@ -560,7 +561,27 @@ def test_test_tier_blocks_are_identical_in_worker_tester_and_proposer():
 def test_planner_points_test_lines_at_the_narrowest_tier(tmp_path):
     rendered = _render_in_process(tmp_path, "planner.md")
     assert "point `TEST:` at the narrowest tier directory or file" in rendered
-    assert "TEST: <tests to run for this ticket, e.g. pytest tests/test_x.py;" in rendered
+    assert (
+        "TEST: <tests to run for this ticket in the repo's test runner, e.g. pytest "
+        "tests/test_x.py, go test"
+    ) in rendered
+
+
+@pytest.mark.req("REQ-380")
+def test_req380_planner_examples(tmp_path):
+    rendered = _render_in_process(tmp_path, "planner.md")
+    test_line = next(line for line in rendered.splitlines() if line.startswith("TEST: <"))
+    for runner in ("pytest", "go test", "vitest", "cargo test", "mvn"):
+        assert runner in test_line
+    assert "never in a runner the repo does not use" in rendered
+    raw = (
+        resources.files("beads_orch").joinpath("prompts", "planner.md").read_text(encoding="utf-8")
+    )
+    assert raw.splitlines()[0] == (
+        "You are the **repo architect** of `$REPO`, refining work into tickets for this repo "
+        "(ticket $TICKET). You write no production code here; plain `bd` commands act on this "
+        "repo's database."
+    )
 
 
 @pytest.mark.parametrize(

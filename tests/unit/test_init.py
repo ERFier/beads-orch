@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import string
 import tomllib
 from importlib import resources
@@ -38,6 +39,25 @@ def test_workspace_neutral_names(tmp_path, monkeypatch):
     assert "csaf" not in text.lower()
 
 
+def test_req380_template_examples(tmp_path, monkeypatch):
+    runners = ("pytest", "go test", "vitest", "cargo", "mvn")
+    for workspace in (False, True):
+        directory = tmp_path / ("workspace" if workspace else "single-repo")
+        directory.mkdir()
+        target = _render(directory, monkeypatch, workspace)
+        cfg = Config().load(target)
+        text = target.read_text(encoding="utf-8")
+        comments = "\n".join(line for line in text.splitlines() if line.strip().startswith("#"))
+        for runner in runners:
+            assert runner in comments
+        assert "ORCH_GATE_REPORT" in comments
+        assert "Gates in other languages" in comments
+        if workspace:
+            assert cfg.repos["my-lib"]["test_command"] == "go test ./..."
+        else:
+            assert "$$" not in text
+
+
 def test_workspace_gitignore_appended(tmp_path, monkeypatch):
     _run_init(monkeypatch, tmp_path, workspace=True)
     gi = tmp_path / ".gitignore"
@@ -65,12 +85,30 @@ def test_workspace_gitignore_not_duplicated(tmp_path, monkeypatch):
         ),
         (
             {"package.json": "{}"},
+            ("", False),
+        ),
+        (
+            {"package.json": '{"scripts": {"test": "vitest run"}}'},
             ("npm test", True),
+        ),
+        (
+            {
+                "package.json": '{"scripts": {"test": "echo \\"Error: no test specified\\" && exit 1"}}'
+            },
+            ("", False),
+        ),
+        (
+            {"package.json": "not json"},
+            ("", False),
         ),
         (
             {"go.mod": "module example\n"},
             ("go test ./...", True),
         ),
+        ({"Cargo.toml": ""}, ("cargo test", True)),
+        ({"pom.xml": ""}, ("mvn -B test", True)),
+        ({"build.gradle.kts": "", "gradlew": ""}, ("./gradlew test", True)),
+        ({"build.gradle": ""}, ("gradle test", True)),
         (
             {"pyproject.toml": "[tool.pytest.ini_options]\n"},
             ("pytest", True),
@@ -85,6 +123,65 @@ def test_detect_gate(tmp_path, files, expected):
     for name, content in files.items():
         (tmp_path / name).write_text(content, encoding="utf-8")
     assert detect_gate(tmp_path) == expected
+
+
+def test_detect_gate_ignores_oversized_package_json(tmp_path):
+    (tmp_path / "package.json").write_text(
+        '{"scripts":{"test":"vitest run"},"padding":"' + "x" * 1_048_576 + '"}',
+        encoding="utf-8",
+    )
+    assert detect_gate(tmp_path) == ("", False)
+
+
+def test_req379_hint_after_detection(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr("beads_orch.cli.detect_base_branch", lambda cwd: ("main", True))
+    (tmp_path / "go.mod").write_text("module example\n", encoding="utf-8")
+    _run_init(monkeypatch, tmp_path)
+    output = capsys.readouterr().out
+    assert "ORCH_GATE_REPORT" in output
+    assert "Gates in other languages" in output
+
+    no_marker = tmp_path / "empty"
+    no_marker.mkdir()
+    _run_init(monkeypatch, no_marker)
+    output = capsys.readouterr().out
+    assert "Hint: set test_command in orch.toml." in output
+    assert "ORCH_GATE_REPORT" not in output
+
+
+def test_req379_pointer_in_written_file(tmp_path, monkeypatch):
+    monkeypatch.setattr("beads_orch.cli.detect_base_branch", lambda cwd: ("main", True))
+    _run_init(monkeypatch, tmp_path)
+    Config().load(tmp_path / "orch.toml")
+    comments = [
+        line
+        for line in (tmp_path / "orch.toml").read_text(encoding="utf-8").splitlines()
+        if line.lstrip().startswith("#")
+    ]
+    comment_text = "\n".join(comments)
+    assert "ORCH_GATE_REPORT" in comment_text
+    assert "Gates in other languages" in comment_text
+
+
+def test_detected_package_json_is_written_as_data(tmp_path, monkeypatch):
+    monkeypatch.setattr("beads_orch.cli.detect_base_branch", lambda cwd: ("main", True))
+    (tmp_path / "package.json").write_text(
+        '{"scripts": {"test": "jest; touch pwned"}}', encoding="utf-8"
+    )
+    _run_init(monkeypatch, tmp_path)
+    text = (tmp_path / "orch.toml").read_text(encoding="utf-8")
+    assert 'test_command     = "npm test"' in text
+    assert "pwned" not in text
+    assert "jest" not in text
+
+
+def test_package_json_without_test_script_writes_empty_gate(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr("beads_orch.cli.detect_base_branch", lambda cwd: ("main", True))
+    (tmp_path / "package.json").write_text("{}", encoding="utf-8")
+    _run_init(monkeypatch, tmp_path)
+    text = (tmp_path / "orch.toml").read_text(encoding="utf-8")
+    assert 'test_command     = ""' in text
+    assert "Hint: set test_command in orch.toml." in capsys.readouterr().out
 
 
 def test_toml_str_plain():
@@ -197,6 +294,118 @@ def test_detect_gate_ruff_beats_pre_commit(tmp_path):
     (tmp_path / "pyproject.toml").write_text("[tool.ruff]\nline-length = 100\n", encoding="utf-8")
     (tmp_path / ".pre-commit-config.yaml").write_text("repos: []\n", encoding="utf-8")
     assert detect_gate(tmp_path) == ("ruff check . && ruff format --check . && pytest", True)
+
+
+# ---------------------------------------------------------------- package.json hostile inputs (REQ-379)
+
+
+def _hostile_package_json(tmp_path, kind):
+    """Create package.json in tmp_path for a hostile case; return the expected detect_gate result."""
+    path = tmp_path / "package.json"
+    none = ("", False)
+    npm = ("npm test", True)
+    if kind == "directory":
+        path.mkdir()
+        return none
+    if kind == "symlink_to_big_file":
+        big = tmp_path / "big.json"
+        big.write_text(
+            '{"scripts":{"test":"SCRIPTMARK"},"pad":"' + "x" * 1_048_576 + '"}', encoding="utf-8"
+        )
+        path.symlink_to(big)
+        return none
+    if kind == "dangling_symlink":
+        path.symlink_to(tmp_path / "missing.json")
+        return none
+    if kind == "invalid_utf8":
+        path.write_bytes(b'{"scripts":{"test":"SCRIPTMARK\xff\xfe"}}')
+        return none
+    if kind == "deep_nesting":
+        path.write_text("[" * 100_000 + "]" * 100_000, encoding="utf-8")
+        return none
+    if kind == "top_level_array":
+        path.write_text('[{"scripts":{"test":"SCRIPTMARK"}}]', encoding="utf-8")
+        return none
+    if kind == "scripts_list":
+        path.write_text('{"scripts":["SCRIPTMARK"]}', encoding="utf-8")
+        return none
+    if kind == "test_number":
+        path.write_text('{"scripts":{"test":42}}', encoding="utf-8")
+        return none
+    if kind == "test_empty":
+        path.write_text('{"scripts":{"test":""}}', encoding="utf-8")
+        return none
+    if kind == "test_whitespace":
+        path.write_text('{"scripts":{"test":" \\t\\n "}}', encoding="utf-8")
+        return none
+    payloads = {
+        "newline": "SCRIPTMARK\nrm -rf /",
+        "quotes": "SCRIPTMARK \"x\" 'y'",
+        "subst": "SCRIPTMARK $(touch pwned)",
+        "backticks": "SCRIPTMARK `touch pwned`",
+        "triple": 'SCRIPTMARK """\nmalicious = "injected"\n"""',
+    }
+    path.write_text(json.dumps({"scripts": {"test": payloads[kind]}}), encoding="utf-8")
+    return npm
+
+
+_HOSTILE_KINDS = [
+    "directory",
+    "symlink_to_big_file",
+    "dangling_symlink",
+    "invalid_utf8",
+    "deep_nesting",
+    "top_level_array",
+    "scripts_list",
+    "test_number",
+    "test_empty",
+    "test_whitespace",
+    "newline",
+    "quotes",
+    "subst",
+    "backticks",
+    "triple",
+]
+
+
+@pytest.mark.parametrize("kind", _HOSTILE_KINDS)
+def test_req379_hostile_package_json_is_data(tmp_path, monkeypatch, kind):
+    monkeypatch.setattr("beads_orch.cli.detect_base_branch", lambda cwd: ("main", True))
+    expected = _hostile_package_json(tmp_path, kind)
+    assert detect_gate(tmp_path) == expected
+    _run_init(monkeypatch, tmp_path)
+    text = (tmp_path / "orch.toml").read_text(encoding="utf-8")
+    tomllib.loads(text)
+    Config().load(tmp_path / "orch.toml")
+    assert f'test_command     = "{expected[0]}"' in text
+    for fragment in ("SCRIPTMARK", "pwned", "rm -rf", "injected", "touch"):
+        assert fragment not in text
+
+
+# ---------------------------------------------------------------- marker precedence
+
+
+@pytest.mark.parametrize(
+    ("files", "expected"),
+    [
+        (["go.mod", "Cargo.toml"], "go test ./..."),
+        (["Cargo.toml", "pom.xml"], "cargo test"),
+        (["pom.xml", "build.gradle"], "mvn -B test"),
+        (["build.gradle", "pyproject.toml"], "gradle test"),
+        (["build.gradle.kts", "gradlew", "pyproject.toml"], "./gradlew test"),
+    ],
+)
+def test_detect_gate_marker_precedence(tmp_path, files, expected):
+    for name in files:
+        (tmp_path / name).write_text("", encoding="utf-8")
+    assert detect_gate(tmp_path) == (expected, True)
+
+
+def test_detect_gate_gradlew_alone_is_no_gradle_rule(tmp_path):
+    (tmp_path / "gradlew").write_text("", encoding="utf-8")
+    assert detect_gate(tmp_path) == ("", False)
+    (tmp_path / "pyproject.toml").write_text("", encoding="utf-8")
+    assert detect_gate(tmp_path) == ("pytest", True)
 
 
 # ---------------------------------------------------------------- regression: template substitution
