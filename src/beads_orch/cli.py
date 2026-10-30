@@ -2808,7 +2808,14 @@ def build_parser():
     x.set_defaults(f=cmd_answer)
 
     sub.add_parser("pending", help="list tickets waiting for approval").set_defaults(f=cmd_pending)
-    x = sub.add_parser("approve", help="record approvals; orch run merges the approved tickets")
+    x = sub.add_parser(
+        "approve",
+        help="record approvals; orch run merges the approved tickets",
+        description=(
+            "Tab completion offers ready-to-merge tickets (at most 20); other tickets, closed "
+            "ones included, still work when typed."
+        ),
+    )
     _arg(x, "approve", "ids", nargs="+", help="ticket ids to approve")
     x.set_defaults(f=cmd_approve)
     sub.add_parser(
@@ -2830,7 +2837,11 @@ def build_parser():
     x.add_argument("--all", action="store_true", help="also list the tickets that wait, with why")
     x.add_argument("--json", action="store_true", help="print one JSON document")
     x.set_defaults(f=cmd_queue)
-    x = sub.add_parser("logs", help="list a ticket's journaled runs or print one run's log")
+    x = sub.add_parser(
+        "logs",
+        help="list a ticket's journaled runs or print one run's log",
+        description="Tab completion offers only tickets with journaled runs.",
+    )
     _arg(x, "run-tickets", "ticket", help="ticket id")
     _arg(x, "repos", "--repo", help="repo of the ticket")
     g = x.add_mutually_exclusive_group()
@@ -2894,7 +2905,19 @@ def build_parser():
         ("expedite", cmd_expedite, "run a ticket tree or an OpenSpec change first"),
         ("unexpedite", cmd_unexpedite, "remove an expedite mark"),
     ):
-        x = sub.add_parser(name, help=text)
+        offered = (
+            "open root tickets that are not expedited"
+            if name == "expedite"
+            else "expedited tickets"
+        )
+        x = sub.add_parser(
+            name,
+            help=text,
+            description=(
+                f"Tab completion offers {offered} (at most 20); other tickets, closed ones "
+                "included, still work when typed."
+            ),
+        )
         g = x.add_mutually_exclusive_group(required=True)
         _arg(g, f"{name}-tickets", "ticket", nargs="?", help="root ticket id")
         _arg(g, "changes", "--change", metavar="NAME", help="OpenSpec change name")
@@ -2910,7 +2933,14 @@ def build_parser():
     cs.add_parser("rank", help="create a ranking ticket unless one is open")
     y = cs.add_parser("accept", help="apply the shown rows with these numbers, or all of them")
     _arg(y, "none", "items", nargs="+", metavar="N|all", help="row numbers from orch candidates")
-    y = cs.add_parser("pin", help="put the batches of these candidates first")
+    y = cs.add_parser(
+        "pin",
+        help="put the batches of these candidates first",
+        description=(
+            "Tab completion offers open `openspec-candidate` tickets (at most 20); other "
+            "tickets, closed ones included, still work when typed."
+        ),
+    )
     _arg(
         y,
         "candidates",
@@ -2931,7 +2961,16 @@ def build_parser():
         ("accept", "vouch for existing decision records"),
         ("retire", "take registered decision records out of the prompt"),
     ):
-        y = ds.add_parser(name, help=help_text)
+        y = ds.add_parser(
+            name,
+            help=help_text,
+            description=(
+                "Tab completion offers unregistered decision records (at most 20); other "
+                "tickets, closed ones included, still work when typed."
+                if name == "accept"
+                else None
+            ),
+        )
         _arg(y, "repos", "--repo", required=True, metavar="DB", help="the repo database")
         if name == "import":
             _arg(y, "path", "path", help="decision log file or ADR folder")
@@ -3020,7 +3059,14 @@ def build_parser():
     ps = x.add_subparsers(
         dest="action", required=False, metavar="ACTION", help="without one: list or copy"
     )
-    y = ps.add_parser("show", help="print the prompt a role or ticket gets, part by part")
+    y = ps.add_parser(
+        "show",
+        help="print the prompt a role or ticket gets, part by part",
+        description=(
+            "Tab completion offers open tickets with a `role:` label (at most 20); other "
+            "tickets, closed ones and tickets beyond the bound included, still work when typed."
+        ),
+    )
     _arg(y, "roles", "role", nargs="?", metavar="ROLE", help="a role of orch.toml [roles]")
     _arg(y, "repos", "--repo", metavar="DB", help="the repo (default: the only one of the level)")
     _arg(
