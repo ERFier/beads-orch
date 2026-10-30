@@ -74,6 +74,16 @@ def _change_ok(v: str) -> bool:
     return change_value_ok(v) and "/" not in v and "\\" not in v and v not in (".", "..")
 
 
+def _day_ok(x: object) -> bool:
+    if not (isinstance(x, str) and _DATE_RE.fullmatch(x)):
+        return False
+    try:
+        _date.fromisoformat(x)
+    except ValueError:
+        return False
+    return True
+
+
 def entry_ok(rid: object, raw: object) -> dict | None:
     """The clean registry entry, or None when the id or any field is bad."""
     if not _id_ok(rid) or not isinstance(raw, dict):
@@ -81,14 +91,19 @@ def entry_ok(rid: object, raw: object) -> dict | None:
     sha, day, adr = raw.get("sha"), raw.get("date"), raw.get("adr")
     areas, change, scope = raw.get("areas"), raw.get("change"), raw.get("scope")
     sup, source = raw.get("superseded_by"), raw.get("source")
+    ret = raw.get("retired")
     if not (isinstance(sha, str) and _SHA_RE.fullmatch(sha)):
         return None
-    if not (isinstance(day, str) and _DATE_RE.fullmatch(day)):
+    if not _day_ok(day):
         return None
-    try:
-        _date.fromisoformat(day)
-    except ValueError:
-        return None
+    retired = None
+    if ret is not None:
+        if not isinstance(ret, dict):
+            return None
+        ret_day, reason = ret.get("date"), ret.get("reason")
+        if not _day_ok(ret_day) or not (isinstance(reason, str) and 1 <= len(reason) <= 200):
+            return None
+        retired = {"date": ret_day, "reason": reason}
     if adr is not None and not (isinstance(adr, str) and ADR_RE.fullmatch(adr)):
         return None
     if not isinstance(areas, list) or not all(
@@ -113,6 +128,7 @@ def entry_ok(rid: object, raw: object) -> dict | None:
         "change": change,
         "scope": scope,
         "superseded_by": sup,
+        "retired": retired,
         "source": source,
     }
 
@@ -159,6 +175,7 @@ def register(
             "change": change,
             "scope": scope,
             "superseded_by": None,
+            "retired": None,
             "source": source,
         },
     )
@@ -180,7 +197,7 @@ def records(db: str) -> dict[str, dict]:
 
 
 def state_of(db: str, rid: str, entry: dict, row: dict | None) -> str:
-    """`ok`, `changed`, `missing` or `superseded by <id>` for a registered record."""
+    """Return `ok`, `changed`, `missing`, `superseded by <id>` or `retired`."""
     if not row:
         return "missing"
     if row.get("issue_type") != "decision" or entry.get("sha") != digest(
@@ -192,6 +209,8 @@ def state_of(db: str, rid: str, entry: dict, row: dict | None) -> str:
         return "changed"
     if entry.get("superseded_by"):
         return f"superseded by {entry['superseded_by']}"
+    if entry.get("retired"):
+        return "retired"
     return "ok"
 
 

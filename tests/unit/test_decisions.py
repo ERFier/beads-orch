@@ -22,6 +22,7 @@ def good(**kw):
         "change": None,
         "scope": "base",
         "superseded_by": None,
+        "retired": None,
         "source": "ticket:x-1",
     }
     e.update(kw)
@@ -51,6 +52,17 @@ def st(tmp_path, monkeypatch):
         ("x-1", good(change="c++", scope="change:c++"), True),
         ("x-1", good(change="café", scope="change:café"), True),
         ("x-1", good(areas=["Bad Area"]), False),
+        ("x-1", good(retired={"date": "2026-10-30", "reason": "Same rule"}), True),
+        (
+            "x-1",
+            good(retired={"date": "2026-10-30", "reason": "Same rule", "extra": "ignored"}),
+            True,
+        ),
+        ("x-1", good(retired="x"), False),
+        ("x-1", good(retired={"date": "2026-02-30", "reason": "Same rule"}), False),
+        ("x-1", good(retired={"date": "2026-10-30", "reason": ""}), False),
+        ("x-1", good(retired={"date": "2026-10-30", "reason": "x" * 201}), False),
+        ("x-1", {k: v for k, v in good().items() if k != "retired"}, True),
         ("x-1", "nope", False),
     ],
 )
@@ -61,6 +73,14 @@ def test_req358_entry_load(st, capsys, rid, entry, kept):
     assert reg["x-2"] == good()
     assert (rid in reg) is kept
     assert ("dropped" in capsys.readouterr().out) is (not kept)
+    if rid == "x-1" and kept:
+        if "retired" not in entry:
+            assert reg[rid]["retired"] is None
+        elif isinstance(entry["retired"], dict):
+            assert reg[rid]["retired"] == {
+                "date": entry["retired"]["date"],
+                "reason": entry["retired"]["reason"],
+            }
 
 
 def test_req358_entry_load_missing_map(st):
@@ -78,6 +98,21 @@ def _row(text="t", typ="decision"):
         (good(sha=decisions.digest("t", "d")), _row("other"), "changed"),
         (good(), None, "missing"),
         (good(sha=decisions.digest("t", "d"), superseded_by="x-9"), _row(), "superseded by x-9"),
+        (
+            good(sha=decisions.digest("t", "d"), retired={"date": "2026-10-30", "reason": "x"}),
+            _row(),
+            "retired",
+        ),
+        (
+            good(
+                sha=decisions.digest("t", "d"),
+                superseded_by="x-9",
+                retired={"date": "2026-10-30", "reason": "x"},
+            ),
+            _row(),
+            "superseded by x-9",
+        ),
+        (good(retired={"date": "2026-10-30", "reason": "x"}), None, "missing"),
         (good(sha=decisions.digest("t", "d")), _row(typ="task"), "changed"),
     ],
 )
@@ -213,6 +248,16 @@ def test_req363_select(case):
         lines = decisions.select(ents, rows, **{**kw, "areas": set()}, limit=60)
         assert lines[-1] == "- (2 more decisions left out; orch decisions list --repo db)"
         assert sum(len(ln) + 1 for ln in lines[:-1]) <= 60
+
+
+def test_req372_select_leaves_out_retired():
+    rows = _rows(["x-1"])
+    entry = _entry(
+        rows, "x-1", adr=None, areas=[], retired={"date": "2026-10-30", "reason": "Same rule"}
+    )
+    assert decisions.select({"x-1": entry}, rows, areas=set(), change=None, db="db") == []
+    del entry["retired"]
+    assert len(decisions.select({"x-1": entry}, rows, areas=set(), change=None, db="db")) == 1
 
 
 @pytest.mark.parametrize(
