@@ -9,12 +9,16 @@ from __future__ import annotations
 
 import hashlib
 import re
+import subprocess
+import sys
+from dataclasses import dataclass
 from datetime import date as _date
+from pathlib import Path
 
 from . import beads
 from .approval import clean
 from .beads import change_value_ok
-from .util import log
+from .util import git, log
 
 AREA_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
 ADR_RE = re.compile(r"ADR-[0-9]{4,6}")
@@ -384,3 +388,145 @@ def drop_change(s: dict, db: str, name: str) -> None:
             e["superseded_by"] = None
     if gone:
         log(f"decisions {db}: change {name} dropped, removed {', '.join(gone)}")
+
+
+@dataclass(frozen=True)
+class Entry:
+    key: str
+    date: str
+    adr: str | None
+    text: str
+
+
+def entries(path: Path) -> list[Entry]:
+    """Read a decision log or the numbered Markdown files in an ADR folder."""
+    out: list[Entry] = []
+    if path.is_dir():
+        for file in sorted(path.glob("*.md")):
+            number = re.match(r"[0-9]+", file.name)
+            if number is None:
+                continue
+            key = f"ADR-{int(number[0]):04d}"
+            heading = next(
+                (
+                    line[2:]
+                    for line in file.read_text(encoding="utf-8").splitlines()
+                    if line.startswith("# ")
+                ),
+                "",
+            )
+            day = _today()
+            try:
+                result = git("log", "-1", "--format=%cs", "--", file.name, cwd=file.parent)
+                if _DATE_RE.fullmatch(result.stdout.strip()):
+                    day = result.stdout.strip()
+            except (OSError, RuntimeError, subprocess.SubprocessError):
+                pass
+            out.append(Entry(key, day, key, clean(f"{heading} see {file}")[:2000]))
+        return out
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.startswith("- "):
+            continue
+        text = line[2:]
+        day, adr = _today(), None
+        dated = re.match(r"([0-9]{4}-[0-9]{2}-[0-9]{2}) ", text)
+        if dated:
+            day, text = dated[1], text[dated.end() :]
+        tagged = re.match(r"\[(ADR-[0-9]{4,6})\] ", text)
+        if tagged:
+            adr, text = tagged[1], text[tagged.end() :]
+        key = adr or "log:" + hashlib.sha256(text.encode()).hexdigest()[:12]
+        out.append(Entry(key, day, adr, clean(text)[:2000]))
+    return out
+
+
+def import_entries(
+    s: dict, db: str, entries: list[Entry], only: list[str], dry_run: bool, path: str
+) -> int:
+    """Import selected entries, keeping completed registrations after a failure."""
+    keys = {e.key for e in entries}
+    for key in only:
+        if key not in keys:
+            print(f"decisions import: {clean(key)} is not in the source", file=sys.stderr)
+            return 2
+    for e in entries:
+        if only and e.key not in only:
+            continue
+        registered = any(
+            r.get("source") == f"import:{e.key}" or r.get("adr") == e.key
+            for r in registry(s, db).values()
+        )
+        if dry_run:
+            print(f"{e.key}  {e.date}  {e.text[:80]}" + (" (registered)" if registered else ""))
+            continue
+        if registered:
+            print(f"{e.key} already registered")
+            continue
+        if e.text.lstrip().startswith("-"):
+            print(f"decisions import: {e.key}: text must not start with -", file=sys.stderr)
+            return 2
+        try:
+            rid, sha = create(
+                db,
+                e.text[:2000],
+                source=clean(f"import {e.key} from {path}")[:2000],
+                adr=e.adr,
+                areas=[],
+                change=None,
+            )
+            register(
+                s,
+                db,
+                rid,
+                sha=sha,
+                date=e.date,
+                adr=e.adr,
+                areas=[],
+                change=None,
+                scope="base",
+                source=f"import:{e.key}",
+            )
+            beads.bd_close(db, rid, "Imported decision")
+        except Exception as error:  # noqa: BLE001 - preserve partial imports on any bd failure
+            print(f"decisions import: {e.key}: {type(error).__name__}", file=sys.stderr)
+            return 1
+        print(f"{e.key}  {rid}")
+    return 0
+
+
+def accept(s: dict, db: str, ids: list[str]) -> int:
+    """Vouch for existing decision records, validating the whole selection first."""
+    rows = {}
+    for rid in ids:
+        if not _id_ok(rid) or rid in registry(s, db) or rid in rows:
+            print(f"decisions accept: {clean(rid)}: invalid or already registered", file=sys.stderr)
+            return 2
+        row = beads.issue(db, rid)
+        if row.get("issue_type") != "decision":
+            print(f"decisions accept: {rid}: not a decision", file=sys.stderr)
+            return 2
+        rows[rid] = row
+    for rid, row in rows.items():
+        register(
+            s,
+            db,
+            rid,
+            sha=digest(row.get("title") or "", row.get("description") or ""),
+            date=_today(),
+            adr=None,
+            areas=[],
+            change=None,
+            scope="base",
+            source="accept",
+        )
+        print(rid)
+    return 0
+
+
+def list_lines(s: dict, db: str) -> list[str]:
+    rows = records(db)
+    return [
+        f"{rid}  {e['date']}  {e.get('adr') or '-'}  {e['scope']}  "
+        f"{state_of(db, rid, e, rows.get(rid))}  {clean((rows.get(rid) or {}).get('title') or '')}"
+        for rid, e in registry(s, db).items()
+    ]
