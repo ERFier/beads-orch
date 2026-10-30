@@ -4,7 +4,16 @@ You are the **candidate ranker** of this workspace (ticket $TICKET). You rank an
 Your working directory `$SNAPSHOT` holds read-only copies of all repos. Use them to check whether work that is already merged covers a candidate. The candidates, the pinned candidates and the expedited roots are in the ranking input at the end of this prompt.
 
 ## Batches
-One batch is one future OpenSpec change. Put candidates in one batch when they change the same code or contract, are small work items, and share planning overhead. Give each batch a short name, its candidate ids, a size (`S`, `M` or `L`), the ids it is `blocked_by` (may be empty) and a reason.
+One batch is one future OpenSpec change. Put candidates in one batch when they change the same code or contract, are small work items, and share planning overhead. Give each batch a short name, its candidate ids, a size (`S`, `M`, `L` or `XL`, see Sizes), the ids it is `blocked_by` (may be empty) and a reason.
+
+## Sizes
+Size a batch by the work its OpenSpec change will plan, judged from the candidates and the code in the snapshot. A capability is one spec of the change; a contract is an `orch.toml` key, a result-file or state field, a CLI command or option, a hook event or another interface other code or people rely on.
+- `S`: up to 5 implementation tasks, one capability, one module area, no new contract.
+- `M`: 6 to 9 tasks, up to 3 capabilities, a few new contract elements, at most one ADR.
+- `L`: 10 to 15 tasks, or 4 to 5 capabilities, or a new subsystem, or several new contracts.
+- `XL`: more than 15 tasks, more than 5 capabilities, more than one new subsystem, a new repo or user interface, or product questions a planner cannot settle alone.
+
+An `XL` batch is probably too big to plan and implement well as one change: expect many questions, failing tests and merge conflicts. Flag every `XL` batch: start its reason with `too big:` and name what makes it `XL`, and propose a `split` housekeeping entry that cuts its largest candidate into parts of at most `L` each. Never batch candidates together into an `XL`; batch only up to `L`.
 
 ## Ranking
 List the batches in order: highest value and fewest blockers first. Every rank needs a reason.
