@@ -1947,7 +1947,7 @@ The files that define what a backend runs live in the repo, so an agent can chan
 definition = ["Makefile", "ci/**"]
 ```
 
-In a repo with `require_approval = "policy"`, a change to a matching path adds the [approval rule](#merge-approval-repos-require_approval-reposdbapproval) `gate-definition:<glob>` (it counts for the factor `contract-files`), so a human approves the merge. `orch doctor` warns (check `gate-backends`) when a repo with `require_approval = false` has definition globs. The check also lists each configured backend as `ok`, or `fail` when it is not registered or not available.
+In a repo with `require_approval = "policy"`, a change to a matching path adds the [approval rule](#merge-approval-reposdb-require_approval-reposdbapproval) `gate-definition:<glob>` (it counts for the factor `contract-files`), so a human approves the merge. `orch doctor` warns (check `gate-backends`) when a repo with `require_approval = false` has definition globs. The check also lists each configured backend as `ok`, or `fail` when it is not registered or not available.
 
 #### Replaying a gate: `orch gate run`
 
