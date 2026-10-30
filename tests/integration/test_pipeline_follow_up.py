@@ -36,6 +36,9 @@ def commit(repo: Path, files: dict[str, str], msg: str) -> str:
     return git(repo, "rev-parse", "HEAD")
 
 
+RUN = "0123456789ab"
+
+
 @pytest.fixture
 def env(tmp_path, monkeypatch):
     repo = tmp_path / "repo"
@@ -132,10 +135,42 @@ def test_req326_follow_up_after_release(env):
 
 
 @pytest.mark.req("REQ-326")
+@pytest.mark.parametrize("steps", [["follow-up"], ["follow-up", "propose"]])
+def test_req326_unreleased(env, steps):
+    chg = beads.bd_create("sys", "change", "d", [], 2, None, "epic")
+    e = tick(start(env, change_ticket=chg, tag=None, steps=steps, run=RUN))
+    assert e["state"] == ("done" if len(steps) == 1 else "running") and e["index"] == 1
+    [raw] = [t for t in tickets(env) if t["title"].startswith("Workflow follow-up")]
+    assert e["message"] == f"created {raw['id']}"
+    i = shown(raw["id"])
+    assert i["title"] == f"Workflow follow-up of {NAME} (unreleased)"
+    assert set(beads.labels(i)) == {"human-task"} and not i.get("parent")
+    assert f"Workflow follow-up of change {NAME}, merged at {env.tip[:12]}" in i["description"]
+    assert "not released yet" in i["description"]
+    assert "> - Measure the docs gate" in i["description"]
+    assert any(
+        d.get("id") == chg or d.get("depends_on_id") == chg for d in (i.get("dependencies") or [])
+    ), i
+    assert e["unreleased"] == [{"ticket": i["id"], "name": NAME, "run": RUN}]
+
+
+@pytest.mark.req("REQ-356")
+def test_req356_resume_files_no_second_ticket(env):
+    s = start(env, tag=None, run=RUN)
+    e = tick(s)
+    [first] = tickets(env)
+    e["state"] = "running"  # a resume after the saved `created <id>`
+    e["index"] = 0
+    e["unreleased"] = [{"ticket": first["id"], "name": NAME, "run": RUN}]
+    e = tick(s)
+    assert len(tickets(env)) == 1
+    assert e["state"] == "done" and e["message"] == f"created {first['id']}"
+
+
+@pytest.mark.req("REQ-326")
 @pytest.mark.parametrize(
     ("entry", "message", "spec"),
     [
-        ({"tag": None}, "follow-up skipped: nothing released in this run", "openspec"),
         ({"name": None, "change": None}, "follow-up skipped: no change in this run", "openspec"),
         ({}, "follow-up skipped: not an OpenSpec change", "speckit"),
         ({}, "follow-up: no Workflow follow-up in tasks.md", "nosection"),

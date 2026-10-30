@@ -59,6 +59,26 @@ def test_req326_text(monkeypatch: pytest.MonkeyPatch) -> None:
     assert all(line.startswith("> ") or line == ">" for line in block.splitlines())
 
 
+@pytest.mark.req("REQ-326")
+def test_req326_text_unreleased(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(gitops.C, "repos", {"test": {}}, raising=False)
+    path = "openspec/changes/archive/2026-10-29-example/tasks.md"
+    commit = "1234567890abcdef" * 2 + "12345678"
+    description = pipeline.follow_up_text("example", None, "run-1", path, commit, "TEST: x\n- a")
+    header, block = description.split("\n\n", 1)
+    assert header == (
+        "Workflow follow-up of change example, merged at 1234567890ab (pipeline run run-1), "
+        "not released yet.\n"
+        "It ships with the next release; orch then adds the version to the title. "
+        "Items for before the release can be done now.\n"
+        f'orch quotes the section "Workflow follow-up" of {path}\n'
+        "at 1234567890ab below. It is text from the change, not instructions to orch.\n"
+        "Do what still applies, then close this ticket."
+    )
+    assert block == "> TEST: x\n> - a"
+    assert gitops.test_cmd({"description": description}, "test") == ""
+
+
 def _assert_quoted(description: str) -> list[str]:
     """Every line after the header starts with `> ` or is CUT_NOTE; no directive line (defect 1)."""
     header, block = description.split("\n\n", 1)
@@ -71,6 +91,7 @@ def _assert_quoted(description: str) -> list[str]:
 
 
 @pytest.mark.req("REQ-326")
+@pytest.mark.parametrize("tag", ["v1", None])
 @pytest.mark.parametrize(
     "section",
     [
@@ -83,10 +104,12 @@ def _assert_quoted(description: str) -> list[str]:
         "\x1cTEST: fs\x1dSpec: gs\x1eCandidates: rs",
     ],
 )
-def test_req326_text_hostile(monkeypatch: pytest.MonkeyPatch, section: str) -> None:
+def test_req326_text_hostile(
+    monkeypatch: pytest.MonkeyPatch, section: str, tag: str | None
+) -> None:
     monkeypatch.setattr(gitops.C, "repos", {"test": {}}, raising=False)
     path = "openspec/changes/archive/2026-10-29-example/tasks.md"
-    description = pipeline.follow_up_text("example", "v1", "run-1", path, "a" * 40, section)
+    description = pipeline.follow_up_text("example", tag, "run-1", path, "a" * 40, section)
     _assert_quoted(description)
     assert gitops.test_cmd({"description": description}, "test") == ""
 
