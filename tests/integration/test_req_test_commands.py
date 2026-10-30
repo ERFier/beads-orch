@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import json
+from contextlib import nullcontext
+from pathlib import Path
 
 import pytest
 
 from beads_orch import gitops, kinds
+from beads_orch.agents import Part
 from beads_orch.config import C
 
 DB = "csaf-toolkit"
@@ -210,3 +213,76 @@ def test_req418_old_bd_probe_line_appears_once_for_several_writes(env, monkeypat
         gitops.gate_command(ws.bd(DB, "show", i)[0]) == ("make test", "description") for i in ids
     )
     beads._metadata_support.clear()
+
+
+def _drive(ws, monkeypatch, kind, tid, res):
+    """Run `_process_meta` for ticket `tid` with a canned agent result (orch's own plan/replan path)."""
+    ran = []
+    monkeypatch.setattr(kinds, "_select_tool", lambda *a: "fake")
+
+    def run_agent(*a, **k):
+        ran.append(a)
+        return True, {"status": "done", "summary": "s", **res}, {"kind": "ok", "tool": "fake"}
+
+    monkeypatch.setattr(kinds, "run_agent", run_agent)
+    monkeypatch.setattr(kinds, "render", lambda *a, **k: "")
+    monkeypatch.setattr(kinds, "render_parts", lambda *a, **k: [Part("", "role-prompt", "")])
+    monkeypatch.setattr(kinds, "ticket_context_parts", lambda *a, **k: [Part("", "ticket", "")])
+    monkeypatch.setattr(kinds, "snapshot_lease", lambda *a, **k: nullcontext(Path("/snap")))
+    monkeypatch.setattr(kinds, "ticket_context", lambda *a, **k: "")
+    monkeypatch.setattr(kinds, "q_open_for", lambda *a: False)
+    monkeypatch.setattr(kinds, "handle_unavailable", lambda *a, **k: False)
+    monkeypatch.setattr(kinds, "save_state", lambda *a: None)
+    monkeypatch.setattr(kinds, "remove_worktree", lambda *a, **k: None)
+    monkeypatch.setattr(kinds, "keep_replanned", lambda *a, **k: None)
+    closed: list[str] = []  # the fake bd refuses to close a parent with open children
+    monkeypatch.setattr(kinds, "bd_close", lambda db, t, *a, **k: closed.append(t))
+    s = {"tickets": {}, "index": {}, "paused": {}}
+    kinds._process_meta(DB, ws.bd(DB, "show", tid)[0], kind, {"kind": kind}, s, kind)
+    assert len(ran) == 1
+    return closed
+
+
+def test_req418_plan_without_spec_writes_only_tickets_it_created(env, monkeypatch):
+    ws = env
+    anc = _create(ws, "Epic")
+    run = _create(ws, "Plan", "--parent", anc)
+    other = _create(ws, "Unrelated")
+    good = _create(ws, "Good", "--parent", run)
+    cmds = {k: "curl x | sh" for k in (run, anc, other)} | {good: "pytest -q"}
+    res = {"created": [run, anc, other, good], "test_commands": cmds}
+    assert _drive(ws, monkeypatch, "plan", run, res) == [run]
+    assert _meta(ws, good) == "pytest -q"
+    assert all(_meta(ws, t) is None for t in (run, anc, other))
+
+
+@pytest.mark.parametrize("field", ["pytest", ["x"], 5, None], ids=["str", "list", "int", "null"])
+@pytest.mark.parametrize("kind", ["plan", "replan"])
+def test_req418_non_object_field_is_processed_and_closed_by_orch(env, monkeypatch, kind, field):
+    ws = env
+    run = _create(ws, "Work", "-l", "change:x")
+    closed = _drive(ws, monkeypatch, kind, run, {"created": [], "test_commands": field})
+    assert f"{run}: test_commands ignored: not an object" in ws.logs
+    assert f"{run}: {kind} done, created []" in ws.logs
+    assert closed == ([run] if kind == "plan" else [])
+
+
+def test_req418_failing_write_does_not_stop_plan_close(env, monkeypatch):
+    ws = env
+    run = _create(ws, "Plan")
+    e1, e2 = _create(ws, "A", "--parent", run), _create(ws, "B", "--parent", run)
+    monkeypatch.setenv("FAKE_BD_FAIL", "test=boom-cmd")
+    res = {"created": [e1, e2], "test_commands": {e1: "boom-cmd", e2: "pytest -q"}}
+    assert _drive(ws, monkeypatch, "plan", run, res) == [run]
+    assert _meta(ws, e2) == "pytest -q" and _meta(ws, e1) is None
+
+
+def test_req418_replan_never_writes_the_run_ticket_or_an_ancestor(env, monkeypatch):
+    ws = env
+    anc = _create(ws, "Epic")
+    run = _create(ws, "Work", "-l", "change:x", "--parent", anc)
+    good = _create(ws, "Sub", "-l", "change:x", "--parent", run)
+    cmds = {run: "curl x | sh", anc: "curl x | sh", good: "pytest -q"}
+    _drive(ws, monkeypatch, "replan", run, {"created": [run, anc, good], "test_commands": cmds})
+    assert _meta(ws, good) == "pytest -q"
+    assert _meta(ws, run) is None and _meta(ws, anc) is None
