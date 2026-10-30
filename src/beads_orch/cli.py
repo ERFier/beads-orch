@@ -150,13 +150,40 @@ def detect_gate(cwd: Path) -> tuple[str, bool]:
         return ("ruff check . && ruff format --check . && pytest", True)
     if (cwd / ".pre-commit-config.yaml").exists():
         return ("pre-commit run --all-files", True)
-    if (cwd / "package.json").exists():
+    if _npm_test_script(cwd / "package.json"):
         return ("npm test", True)
     if (cwd / "go.mod").exists():
         return ("go test ./...", True)
+    if (cwd / "Cargo.toml").exists():
+        return ("cargo test", True)
+    if (cwd / "pom.xml").exists():
+        return ("mvn -B test", True)
+    if (cwd / "build.gradle").exists() or (cwd / "build.gradle.kts").exists():
+        return ("./gradlew test" if (cwd / "gradlew").exists() else "gradle test", True)
     if pyproject.exists():
         return ("pytest", True)
     return ("", False)
+
+
+def _npm_test_script(path: Path) -> bool:
+    """Return whether a bounded package.json contains a usable scripts.test entry."""
+    try:
+        if not path.is_file() or path.stat().st_size > 1_048_576:
+            return False
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return False
+        scripts = data.get("scripts")
+        if not isinstance(scripts, dict):
+            return False
+        test_script = scripts.get("test")
+        return (
+            isinstance(test_script, str)
+            and bool(test_script.strip())
+            and "no test specified" not in test_script
+        )
+    except (OSError, UnicodeDecodeError, ValueError, RecursionError):
+        return False
 
 
 def cmd_init(a):
@@ -197,6 +224,11 @@ def cmd_init(a):
             print(f"Warning: could not detect the base branch, using {base!r}.")
         if not gate_ok:
             print("Hint: set test_command in orch.toml.")
+        else:
+            print(
+                "Hint: write JUnit XML into $ORCH_GATE_REPORT for orch metrics --tests "
+                'and test budgets; see docs/extending.md "Gates in other languages".'
+            )
         print("Tip: for a multi-repo workspace, use `orch init --workspace`.")
 
 

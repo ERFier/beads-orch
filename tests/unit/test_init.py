@@ -84,12 +84,30 @@ def test_workspace_gitignore_not_duplicated(tmp_path, monkeypatch):
         ),
         (
             {"package.json": "{}"},
+            ("", False),
+        ),
+        (
+            {"package.json": '{"scripts": {"test": "vitest run"}}'},
             ("npm test", True),
+        ),
+        (
+            {
+                "package.json": '{"scripts": {"test": "echo \\"Error: no test specified\\" && exit 1"}}'
+            },
+            ("", False),
+        ),
+        (
+            {"package.json": "not json"},
+            ("", False),
         ),
         (
             {"go.mod": "module example\n"},
             ("go test ./...", True),
         ),
+        ({"Cargo.toml": ""}, ("cargo test", True)),
+        ({"pom.xml": ""}, ("mvn -B test", True)),
+        ({"build.gradle.kts": "", "gradlew": ""}, ("./gradlew test", True)),
+        ({"build.gradle": ""}, ("gradle test", True)),
         (
             {"pyproject.toml": "[tool.pytest.ini_options]\n"},
             ("pytest", True),
@@ -104,6 +122,65 @@ def test_detect_gate(tmp_path, files, expected):
     for name, content in files.items():
         (tmp_path / name).write_text(content, encoding="utf-8")
     assert detect_gate(tmp_path) == expected
+
+
+def test_detect_gate_ignores_oversized_package_json(tmp_path):
+    (tmp_path / "package.json").write_text(
+        '{"scripts":{"test":"vitest run"},"padding":"' + "x" * 1_048_576 + '"}',
+        encoding="utf-8",
+    )
+    assert detect_gate(tmp_path) == ("", False)
+
+
+def test_req379_hint_after_detection(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr("beads_orch.cli.detect_base_branch", lambda cwd: ("main", True))
+    (tmp_path / "go.mod").write_text("module example\n", encoding="utf-8")
+    _run_init(monkeypatch, tmp_path)
+    output = capsys.readouterr().out
+    assert "ORCH_GATE_REPORT" in output
+    assert "Gates in other languages" in output
+
+    no_marker = tmp_path / "empty"
+    no_marker.mkdir()
+    _run_init(monkeypatch, no_marker)
+    output = capsys.readouterr().out
+    assert "Hint: set test_command in orch.toml." in output
+    assert "ORCH_GATE_REPORT" not in output
+
+
+def test_req379_pointer_in_written_file(tmp_path, monkeypatch):
+    monkeypatch.setattr("beads_orch.cli.detect_base_branch", lambda cwd: ("main", True))
+    _run_init(monkeypatch, tmp_path)
+    Config().load(tmp_path / "orch.toml")
+    comments = [
+        line
+        for line in (tmp_path / "orch.toml").read_text(encoding="utf-8").splitlines()
+        if line.lstrip().startswith("#")
+    ]
+    comment_text = "\n".join(comments)
+    assert "ORCH_GATE_REPORT" in comment_text
+    assert "Gates in other languages" in comment_text
+
+
+def test_detected_package_json_is_written_as_data(tmp_path, monkeypatch):
+    monkeypatch.setattr("beads_orch.cli.detect_base_branch", lambda cwd: ("main", True))
+    (tmp_path / "package.json").write_text(
+        '{"scripts": {"test": "jest; touch pwned"}}', encoding="utf-8"
+    )
+    _run_init(monkeypatch, tmp_path)
+    text = (tmp_path / "orch.toml").read_text(encoding="utf-8")
+    assert 'test_command     = "npm test"' in text
+    assert "pwned" not in text
+    assert "jest" not in text
+
+
+def test_package_json_without_test_script_writes_empty_gate(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr("beads_orch.cli.detect_base_branch", lambda cwd: ("main", True))
+    (tmp_path / "package.json").write_text("{}", encoding="utf-8")
+    _run_init(monkeypatch, tmp_path)
+    text = (tmp_path / "orch.toml").read_text(encoding="utf-8")
+    assert 'test_command     = ""' in text
+    assert "Hint: set test_command in orch.toml." in capsys.readouterr().out
 
 
 def test_toml_str_plain():
