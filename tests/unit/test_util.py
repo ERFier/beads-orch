@@ -483,7 +483,7 @@ def test_req260_agent_env_has_no_worker_count(monkeypatch, tmp_path):
     monkeypatch.setitem(agents.hooks.STRATEGIES, "spy", Strat())
     monkeypatch.setattr(agents, "tool_strategy", lambda tool: "spy")
     monkeypatch.setattr(agents, "issue", lambda db, tid: {})
-    monkeypatch.setattr(agents, "guarded_state", lambda *a: ("s", "s", frozenset()))
+    monkeypatch.setattr(agents, "guarded_state", lambda *a: ("s", "s", frozenset(), ""))
     monkeypatch.setattr(agents, "restore_ticket", lambda *a: None)
     monkeypatch.setattr(agents, "_starting", lambda *a: "starting")
     monkeypatch.setattr(agents, "install_fingerprint", lambda: "fp")
