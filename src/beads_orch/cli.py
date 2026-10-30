@@ -3127,7 +3127,7 @@ def build_parser():
         default="text",
         help="output format (default: text)",
     )
-    x.set_defaults(f=cmd_flow)
+    x.set_defaults(f=cmd_flow, skip_plugins=True)  # reads orch.toml only (ADR-0080)
 
     def set_subcommand_descriptions(parser: argparse.ArgumentParser) -> None:
         for action in parser._actions:
@@ -3731,12 +3731,13 @@ def main(argv=None):
         ):
             print(f"orch {a.cmd} {a.action}: {AGENT_RUN_REFUSAL}", file=sys.stderr)
             raise SystemExit(2)
-        load_plugins()  # hooks also fire for answer and approve
-        try:
-            strategies.validate_strategies(C)
-        except ConfigError as e:
-            print(e, file=sys.stderr)
-            raise SystemExit(2) from e
+        if not getattr(a, "skip_plugins", False):
+            load_plugins()  # hooks also fire for answer and approve
+            try:
+                strategies.validate_strategies(C)
+            except ConfigError as e:
+                print(e, file=sys.stderr)
+                raise SystemExit(2) from e
     rc = a.f(a)
     if isinstance(rc, int) and rc:
         raise SystemExit(rc)

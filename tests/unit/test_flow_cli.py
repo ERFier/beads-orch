@@ -31,12 +31,16 @@ kind = "work"
 tool = "fake"
 prompt = "worker.md"
 review_role = ""
+[plugins]
+modules = ["math"]
+files = ["plug.py"]
 """
 
 
 @pytest.fixture
 def ws(tmp_path, monkeypatch):
     (tmp_path / "orch.toml").write_text(TOML)
+    (tmp_path / "plug.py").write_text("raise RuntimeError('flow show must not load plugins')\n")
     c = Config().load(tmp_path / "orch.toml")
     for mod in list(sys.modules.values()):
         if getattr(mod, "__name__", "").startswith("beads_orch") and hasattr(mod, "C"):
@@ -44,15 +48,18 @@ def ws(tmp_path, monkeypatch):
     return c
 
 
-def _show(capsys, *args):
-    a = cli.build_parser().parse_args(["flow", "show", *args])
-    rc = a.f(a)
+def _show(capsys, ws, *args):
+    try:
+        cli.main(["--config", str(ws.path), "flow", "show", *args])
+        rc = 0
+    except SystemExit as e:
+        rc = e.code
     out = capsys.readouterr()
     return rc, out.out, out.err
 
 
 def test_req405_default_text(ws, capsys):
-    rc, out, _ = _show(capsys)
+    rc, out, _ = _show(capsys, ws)
     heads = [f"{lv} (s)" for lv in ("pipeline", "change", "ticket")]
     positions = [out.index(h) for h in heads]
     assert rc == 0
@@ -60,7 +67,7 @@ def test_req405_default_text(ws, capsys):
 
 
 def test_req405_mermaid_one_level(ws, capsys):
-    rc, out, _ = _show(capsys, "--level", "ticket", "--format", "mermaid")
+    rc, out, _ = _show(capsys, ws, "--level", "ticket", "--format", "mermaid")
     assert rc == 0
     assert out.startswith("flowchart LR")
     assert out.count("subgraph ") == 1
@@ -68,24 +75,25 @@ def test_req405_mermaid_one_level(ws, capsys):
 
 
 def test_req405_dot(ws, capsys):
-    rc, out, _ = _show(capsys, "--format", "dot")
+    rc, out, _ = _show(capsys, ws, "--format", "dot")
     assert rc == 0
     assert out.count("digraph orch_flow") == 1
     assert out.count('subgraph "cluster_') == 3
 
 
 def test_req405_unknown_repo(ws, capsys):
-    rc, out, err = _show(capsys, "--repo", "nope")
+    rc, out, err = _show(capsys, ws, "--repo", "nope")
     assert rc == 2 and out == "" and "nope" in err
 
 
 def test_req401_json_document(ws, capsys):
-    rc, out, _ = _show(capsys, "--repo", "app", "--format", "json")
+    rc, out, _ = _show(capsys, ws, "--repo", "app", "--format", "json")
     doc = json.loads(out)
     assert rc == 0
     assert doc["schema"] == "orch-flow" and doc["v"] == 1 and doc["repo"] == "app"
     assert [lv["level"] for lv in doc["levels"]] == ["pipeline", "change", "ticket"]
     assert doc["instances"] == [] and doc["relations"] == []
+    assert "plugin" not in out  # configured plugins are never loaded (ADR-0080 Decision 8)
 
 
 def test_req407_no_side_effects(ws, capsys, monkeypatch):
@@ -101,6 +109,7 @@ def test_req407_no_side_effects(ws, capsys, monkeypatch):
     for mod, name in ((beads, "bd"), (util, "sh"), (subprocess, "run"), (subprocess, "Popen")):
         monkeypatch.setattr(mod, name, boom)
     before = listing()
-    rc, out, _ = _show(capsys)
+    rc, out, err = _show(capsys, ws)
     assert rc == 0 and out.strip()
+    assert "plugin" not in err
     assert listing() == before
