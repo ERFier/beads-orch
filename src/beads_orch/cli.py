@@ -2967,9 +2967,9 @@ def build_parser():
     ):
         y = ps.add_parser(name, help=text)
         if name == "start":
-            _arg(y, "none", "batch", metavar="BATCH", help="a batch name of orch candidates")
+            _arg(y, "batches", "batch", metavar="BATCH", help="a batch name of orch candidates")
         if name == "skip":
-            _arg(y, "none", "step", metavar="STEP", help="the current step of the run")
+            _arg(y, "steps", "step", metavar="STEP", help="the current step of the run")
         _arg(
             y,
             "repos",
@@ -2983,11 +2983,11 @@ def build_parser():
         dest="action", required=True, metavar="ACTION", help="what to do with the secret"
     )
     y = ps.add_parser("set", help="store a secret in the keyring (value from stdin or a prompt)")
-    _arg(y, "none", "name", metavar="NAME", help="the secret name")
+    _arg(y, "secrets", "name", metavar="NAME", help="the secret name")
     y = ps.add_parser("check", help="show where each secret resolves from, never its value")
     _arg(
         y,
-        "candidates",
+        "secrets",
         "names",
         nargs="*",
         metavar="NAME",
@@ -2995,13 +2995,13 @@ def build_parser():
     )
     ps.add_parser("list", help="list the secret references of orch.toml and their sources")
     y = ps.add_parser("rm", help="remove a secret from the keyring")
-    _arg(y, "none", "name", metavar="NAME", help="the secret name")
+    _arg(y, "secrets", "name", metavar="NAME", help="the secret name")
     x.set_defaults(f=cmd_secret)
     x = sub.add_parser("doctor", help="check this host, the configuration and the tools")
     x.add_argument("--gate", action="store_true", help="also run each repo's gate setup probe")
     x.add_argument("--live", action="store_true", help="also run each agent tool once (uses quota)")
     x.add_argument("--list", action="store_true", help="list the checks and exit")
-    _arg(x, "none", "--only", metavar="NAME", help="run only the check NAME")
+    _arg(x, "checks", "--only", metavar="NAME", help="run only the check NAME")
     x.set_defaults(f=cmd_doctor, needs_config=False)
     x = sub.add_parser("completion", help="print a shell completion script")
     x.add_argument(
@@ -3021,7 +3021,7 @@ def build_parser():
         dest="action", required=False, metavar="ACTION", help="without one: list or copy"
     )
     y = ps.add_parser("show", help="print the prompt a role or ticket gets, part by part")
-    _arg(y, "none", "role", nargs="?", metavar="ROLE", help="a role of orch.toml [roles]")
+    _arg(y, "roles", "role", nargs="?", metavar="ROLE", help="a role of orch.toml [roles]")
     _arg(y, "repos", "--repo", metavar="DB", help="the repo (default: the only one of the level)")
     _arg(
         y,
@@ -3505,6 +3505,37 @@ def _complete_repos() -> list[str]:
     return sorted(all_dbs())
 
 
+@_completer()
+def _complete_roles() -> list[str]:
+    return sorted(C.roles)
+
+
+@_completer(needs_config=False)
+def _complete_checks() -> list[str]:
+    return [c.name for c in doctor.checks()]
+
+
+@_completer()
+def _complete_secrets() -> list[str]:
+    return sorted({ref.name for _, ref in secrets.references(C.raw)})
+
+
+@_completer()
+def _complete_batches() -> list[str]:
+    return [b["name"] for b in candidates.entry(load_state())["batches"]]
+
+
+@_completer(with_args=True)
+def _complete_steps(parsed_args) -> list[str]:
+    s = load_state()
+    out: list[str] = []
+    for db in _complete_dbs(parsed_args):
+        e = pipeline.entry(s, db) if db in C.pipelines else None
+        if e and e["state"] != "done" and e["index"] < len(e["steps"]):
+            out.append(e["steps"][e["index"]])
+    return list(dict.fromkeys(out))
+
+
 _COMPLETERS = {
     "questions": _complete_questions,
     "approve": _complete_approve,
@@ -3519,6 +3550,11 @@ _COMPLETERS = {
     "prompts": _complete_prompts,
     "changes": _complete_changes,
     "repos": _complete_repos,
+    "roles": _complete_roles,
+    "checks": _complete_checks,
+    "secrets": _complete_secrets,
+    "batches": _complete_batches,
+    "steps": _complete_steps,
 }
 
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import re
@@ -206,7 +207,6 @@ def test_options_choices_and_config_skipping(cws):
     assert set(tab(cws, "orch completion ")) == {"bash", "zsh", "fish"}
     assert tab(cws, "orch --config x.toml comp") == ["completion"]
     assert "--config" in tab(cws, "orch --c")
-    assert tab(cws, "orch doctor --only ") == []
 
 
 # Question ids
@@ -314,9 +314,79 @@ def test_paused_providers_prompts_and_changes(cws):
         assert tab(cws, line) == ["alpha", "beta", "gamma"]
 
 
-def test_repos_complete_every_repo_option(cws):
-    assert tab(cws, "orch queue --repo ") == ["csaf-pipeline", "csaf-toolkit", "sys"]
-    assert tab(cws, "orch decisions accept --repo ") == ["csaf-pipeline", "csaf-toolkit", "sys"]
+def repo_option_paths():
+    """Every subcommand path (as a command line) that has a `--repo` or `--db` option."""
+    found = []
+
+    def walk(parser, path):
+        for act in parser._actions:
+            if isinstance(act, argparse._SubParsersAction):
+                for name, sub in act.choices.items():
+                    if name not in HIDDEN_COMMANDS:
+                        walk(sub, [*path, name])
+            elif {"--repo", "--db"} & set(act.option_strings):
+                found.extend(
+                    (" ".join(path), o) for o in act.option_strings if o in ("--repo", "--db")
+                )
+
+    walk(cli.build_parser(), [])
+    return found
+
+
+@pytest.mark.parametrize(("path", "option"), repo_option_paths())
+def test_req376_repos_for_every_repo_option(cws, path, option):
+    assert tab(cws, f"orch {path} {option} ") == ["csaf-pipeline", "csaf-toolkit", "sys"]
+
+
+def test_req376_check_names(cws, tmp_path):
+    listed = orch("doctor", "--list", cwd=tmp_path).stdout.splitlines()
+    names = tab(cws, "orch doctor --only ")
+    assert names
+    assert all(any(x.startswith(n) for x in listed) for n in names)
+    assert len(names) == len([x for x in listed if not x.startswith("(")])
+
+
+def test_req376_current_step(cws):
+    toml = cws.sys / "orch.toml"
+    toml.write_text(
+        toml.read_text(encoding="utf-8")
+        + f'\n[repos.{TOOLKIT}.pipeline]\nsteps = ["propose", "plan"]\npropose_role = "arch"\n'
+        + f'\n[repos.{PIPELINE}.pipeline]\nsteps = ["propose", "plan", "work"]\npropose_role = "arch"\n',
+        encoding="utf-8",
+    )
+    run = {"state": "waiting", "run": "r1", "index": 1}
+    (cws.data / "state.json").write_text(
+        json.dumps(
+            {
+                "pipeline": {
+                    TOOLKIT: {**run, "steps": ["propose", "plan"]},
+                    PIPELINE: {**run, "steps": ["propose", "plan", "work"], "index": 2},
+                }
+            }
+        )
+    )
+    assert tab(cws, f"orch pipeline skip --repo {TOOLKIT} ") == ["plan"]
+    assert tab(cws, f"orch pipeline skip --repo {PIPELINE} ") == ["work"]
+    assert sorted(tab(cws, "orch pipeline skip ")) == ["plan", "work"]
+
+
+def test_req376_roles_secrets_and_batches(cws):
+    toml = cws.sys / "orch.toml"
+    toml.write_text(
+        toml.read_text(encoding="utf-8")
+        + '\n[notify]\nntfy_url = { secret = "ntfy-url" }\nntfy_token = { secret = "ntfy-token" }\n',
+        encoding="utf-8",
+    )
+    (cws.data / "state.json").write_text(
+        json.dumps(
+            {"candidates": {"v": 1, "batches": [{"name": "alpha", "size": "S", "candidates": []}]}}
+        )
+    )
+    roles = tab(cws, "orch prompts show ")
+    assert {"arch", "review"} <= set(roles) and "ntfy-url" not in roles
+    for line in ("secret set", "secret check", "secret rm"):
+        assert tab(cws, f"orch {line} ") == ["ntfy-token", "ntfy-url"]
+    assert tab(cws, "orch pipeline start ") == ["alpha"]
 
 
 def test_req125_a_e_no_plugin_is_loaded_and_only_list_is_called(workspace, monkeypatch, tmp_path):
