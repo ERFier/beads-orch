@@ -246,6 +246,66 @@ def _check_gate_rules(repos: dict) -> None:
                     )
 
 
+def _check_gate_backends(repos: dict) -> None:
+    """Validate backend selections and shared options without requiring plugins."""
+    from .hooks import GATE_BACKEND_RE
+
+    stages = (*GATE_STAGES, "release")
+    for db, repo in repos.items():
+        if not isinstance(repo, dict):
+            continue
+        prefix = f"orch.toml: [repos.{db}]"
+        selections = repo.get("gate_backends", {})
+        if not isinstance(selections, dict):
+            raise ConfigError(f"{prefix} gate_backends must be a table, got {selections!r}")
+        for stage, value in selections.items():
+            key = f"{prefix} gate_backends.{stage}"
+            if stage not in stages:
+                raise ConfigError(f"{key} is unknown; stages are {stages!r}, got {stage!r}")
+            names = [value] if isinstance(value, str) else value
+            if not isinstance(names, list) or not names:
+                raise ConfigError(f"{key} must be a name or non-empty list of names, got {value!r}")
+            seen: set[str] = set()
+            for name in names:
+                if not isinstance(name, str) or not GATE_BACKEND_RE.fullmatch(name):
+                    raise ConfigError(
+                        f"{key} name must match {GATE_BACKEND_RE.pattern}, got {name!r}"
+                    )
+                if name in seen:
+                    raise ConfigError(f"{key} duplicate backend name, got {name!r}")
+                seen.add(name)
+
+        options = repo.get("gate_backend_options", {})
+        if not isinstance(options, dict):
+            raise ConfigError(f"{prefix} gate_backend_options must be a table, got {options!r}")
+        for name, table in options.items():
+            key = f"{prefix} gate_backend_options.{name}"
+            if not GATE_BACKEND_RE.fullmatch(name):
+                raise ConfigError(f"{key} name must match {GATE_BACKEND_RE.pattern}, got {name!r}")
+            if not isinstance(table, dict):
+                raise ConfigError(f"{key} must be a table, got {table!r}")
+            for option, value in table.items():
+                valid = True
+                if option == "definition":
+                    valid = isinstance(value, list) and all(
+                        isinstance(item, str) and bool(item) for item in value
+                    )
+                elif option in ("poll_s", "queue_timeout_s", "max_runs_per_day"):
+                    minimum = {"poll_s": 5, "queue_timeout_s": 1, "max_runs_per_day": 0}[option]
+                    valid = (
+                        isinstance(value, int)
+                        and not isinstance(value, bool)
+                        and value >= minimum
+                        and (option != "poll_s" or value <= 3600)
+                    )
+                elif option == "fallback":
+                    valid = value in ("wait", "local", "ask")
+                elif option == "rerun":
+                    valid = isinstance(value, bool)
+                if not valid:
+                    raise ConfigError(f"{key}.{option} has an invalid value, got {value!r}")
+
+
 def _check_gate_target(repos: dict, roles: dict) -> None:
     """Validate the gate-target keys of each repo (ADR-0028)."""
     for db, repo in repos.items():
@@ -382,6 +442,7 @@ class Config:
         _check_general(self.general)
         _check_gate_keys(self.general, self.repos)
         _check_gate_rules(self.repos)
+        _check_gate_backends(self.repos)
         _check_approval(self.repos)
         self.gate_shell = list(self.general.get("gate_shell", DEFAULT_GATE_SHELL))
         self.roles = data["roles"]
@@ -462,6 +523,15 @@ class Config:
         self.__dict__.update(fresh.__dict__)
         self.plugins = old_plugins  # not reloaded; restart orch to pick up plugin changes
         log("config reloaded")
+
+    def stage_backends(self, db: str, stage: str) -> list[str]:
+        """Return the ordered backend names for a stage, defaulting to shell."""
+        value = self.repos[db].get("gate_backends", {}).get(stage, "shell")
+        return [value] if isinstance(value, str) else list(value)
+
+    def backend_options(self, db: str, name: str) -> dict:
+        """Return a backend's configured options, or an empty table."""
+        return self.repos[db].get("gate_backend_options", {}).get(name, {})
 
     def prompt_text(self, name: str) -> str:
         """A prompt from the workspace's prompts_dir if present, else the bundled default."""
