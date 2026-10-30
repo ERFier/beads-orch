@@ -36,7 +36,7 @@ NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
 KEY_RE = re.compile(r"batch:[a-z0-9][a-z0-9-]{0,39}|hk:(0|[1-9][0-9]{0,3})")
 # the rule of gitops._ID_OK (ADR-0025 D1: no gitops import)
 ID_RE = re.compile(r"[A-Za-z0-9_./:\[\]-]{1,200}")
-SIZES = ("S", "M", "L")
+SIZES = ("S", "M", "L", "XL")
 TYPES = ("close", "merge", "split", "link")
 REASON_MAX = 500
 MAX_BATCHES = 100
@@ -531,7 +531,7 @@ def _batch(
         msgs.append(f"dropped batch {name}: duplicate name")
         return None
     if b.get("size") not in SIZES:
-        msgs.append(f"dropped batch {name}: size must be S, M or L")
+        msgs.append(f"dropped batch {name}: size must be S, M, L or XL")
         return None
     ids: list[str] = []
     raw = b.get("candidates")

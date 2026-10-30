@@ -50,7 +50,7 @@ def test_req146_c_bad_items_skipped():
                 "blocked_by": "q",
                 "reason": 4,
             },
-            {"name": "nosize", "size": "XL"},
+            {"name": "nosize", "size": "XXL"},
             "str",
         ],
         "housekeeping": [
