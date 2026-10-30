@@ -44,6 +44,12 @@ def st(tmp_path, monkeypatch):
         ("x-1", good(sha="abc"), False),
         ("x-1", good(sha="A" * 64), False),
         ("x-1", good(scope="elsewhere"), False),
+        ("x-1", good(scope="change:../x"), False),
+        ("x-1", good(change="../x"), False),
+        ("x-1", good(change="..", scope="change:.."), False),
+        ("x-1", good(change="a\\b", scope="change:a\\b"), False),
+        ("x-1", good(change="c++", scope="change:c++"), True),
+        ("x-1", good(change="café", scope="change:café"), True),
         ("x-1", good(areas=["Bad Area"]), False),
         ("x-1", "nope", False),
     ],
@@ -122,6 +128,27 @@ def _sup(**kw):
     ],
 )
 def test_req359_check(field, reason):
+    _check(field, reason)
+
+
+@pytest.mark.parametrize(
+    ("field", "reason"),
+    [
+        ({"text": "ok", "supersedes": ["-x"]}, "decision: -x is not a registered"),
+        ({"text": "ok", "supersedes": ["app-1", "app-1"]}, "decision: supersedes has duplicates"),
+        ({"text": "ok", "areas": ["../x"]}, "decision: area names"),
+        ({"text": "ok", "areas": ["a" * 41]}, "decision: area names"),
+        (
+            {"text": "ok", "areas": ["a" * 40]},
+            {"text": "ok", "adr": None, "areas": ["a" * 40], "supersedes": []},
+        ),
+    ],
+)
+def test_req362_check(field, reason):
+    _check(field, reason)
+
+
+def _check(field, reason):
     res = {"status": "done"} if field is None else {"status": "done", "decision": field}
     s = {"decisions": _sup()}
     if reason is None or isinstance(reason, dict):
@@ -149,7 +176,7 @@ def _entry(rows, rid, **kw):
     return good(sha=decisions.digest(r["title"], r["description"]), **kw)
 
 
-@pytest.mark.parametrize("case", ["no-adr", "area", "bound"])
+@pytest.mark.parametrize("case", ["no-adr", "area", "bound", "control"])
 def test_req363_select(case):
     ids = ["a", "b", "c", "d", "e", "f", "g"]
     long = "word " * 200
@@ -176,6 +203,12 @@ def test_req363_select(case):
         ents["c"]["sha"] = decisions.digest("c", rows["c"]["description"])
         lines = decisions.select({k: ents[k] for k in "cd"}, rows, **kw)
         assert lines == ["- 2026-10-03 [ADR-0001] Text c (c)"]
+    elif case == "control":
+        rows["a"]["description"] = ("word\x1b[31m " * 120) + "\n\nSource: x"
+        ents["a"]["sha"] = decisions.digest("a", rows["a"]["description"])
+        (line,) = decisions.select({"a": ents["a"]}, rows, **kw)
+        body = line.split(" ", 2)[2].rsplit(" (a)", 1)[0]
+        assert 0 < len(body) <= 400 and "\x1b" not in body
     else:
         lines = decisions.select(ents, rows, **{**kw, "areas": set()}, limit=60)
         assert lines[-1] == "- (2 more decisions left out; orch decisions list --repo db)"
@@ -193,6 +226,7 @@ def test_req364_entries(tmp_path, monkeypatch, capsys, case):
     if case == "folder":
         (tmp_path / "0015-first.md").write_text("intro\n# Strategies\n# Later\n")
         (tmp_path / "README.md").write_text("# Ignored\n")
+        (tmp_path / "0003-x.md").mkdir()
         calls = []
 
         def git(*args, **kw):

@@ -53,7 +53,6 @@ the result with an acceptance gate and merges after approval. It never pushes. S
 :glob:
 
 /docs/ideas
-/docs/decisions
 /docs/adr/*
 ```
 
