@@ -54,6 +54,7 @@ Beads label. `hk:<n>` is a ranking key of the candidates and not a label.
 | `blocks` | The ticket cannot start before the other one is closed; the default type of `dep_add`, also used explicitly. | orch (kinds, gitops), planner, human | `bd ready`, which leaves out a blocked ticket; a question blocks the ticket it was asked for |
 | `related` | A link without an order, between a ticket and the plan, epic or change it belongs to. | orch (beads, specs, candidates, pipeline) | nothing, shown for people |
 | `discovered-from` | A finding filed with `orch backlog --from <id>` points back to the ticket where it was found. | orch (cli) | nothing, shown for people |
+| `supersedes` | A decision record points to the earlier record it replaces. | orch (decisions) | nothing, shown for people; the registry holds the rule |
 
 ## Ticket types
 
