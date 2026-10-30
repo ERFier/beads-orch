@@ -31,11 +31,6 @@ def test_req418_invalid_entry_is_skipped(key, value):
     assert str(value) not in " ".join(r for _, r in skipped)
 
 
-def test_req418_non_object_field():
-    write, skipped = kinds.test_command_entries(["e.1"], OK)
-    assert write == {} and len(skipped) == 1
-
-
 def test_req418_valid_entry_is_stripped():
     write, skipped = kinds.test_command_entries({"e.1": " `pytest -q` "}, OK)
     assert write == {"e.1": "pytest -q"} and skipped == []
@@ -67,3 +62,15 @@ def test_req418_non_object_field_types(field):
 def test_req418_keys_outside_the_accepted_set_are_skipped(key):
     write, skipped = kinds.test_command_entries({key: "pytest"}, OK)
     assert write == {} and [k for k, _ in skipped] == [key]
+
+
+def test_req418_raising_writer_never_propagates(monkeypatch):
+    logs: list[str] = []
+
+    def boom(*a):
+        raise RuntimeError("boom\nsecret")
+
+    monkeypatch.setattr(kinds, "write_gate_command", boom)
+    monkeypatch.setattr(kinds, "log", logs.append)
+    kinds._write_test_commands("db", "t-1", {"test_commands": {"e.1": "pytest"}}, OK)
+    assert logs == ["t-1: test_commands not processed: boom"]

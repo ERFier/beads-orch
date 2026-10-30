@@ -354,19 +354,6 @@ def test_write_gate_command_typed_value_falls_back(workspace, fresh_support, mon
     assert f"{tid}: gate command written as TEST: line" in capsys.readouterr().out
 
 
-def test_write_gate_command_without_metadata_logs_once(
-    workspace, fresh_support, monkeypatch, capsys
-):
-    ws = workspace()
-    first = _gate_ticket(ws)
-    second = bd_create(DB, "t2", "", [])
-    monkeypatch.setenv("ORCH_FAKE_BD_NO_METADATA", "1")
-    assert beads.write_gate_command(DB, first, "make test") == "description"
-    assert beads.write_gate_command(DB, second, "make test") == "description"
-    assert beads.issue(DB, first)["description"].startswith("TEST: make test\n")
-    assert capsys.readouterr().out.count("bd has no issue metadata") == 1
-
-
 def test_write_gate_command_failing_bd_does_not_raise(
     workspace, fresh_support, monkeypatch, capsys
 ):

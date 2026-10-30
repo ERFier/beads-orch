@@ -140,18 +140,6 @@ def test_req418_keys_that_are_not_new_tickets_are_skipped(env):
     assert sum("ignored" in x for x in ws.logs) == 5
 
 
-@pytest.mark.parametrize("field", ["pytest", ["x"], 5, None], ids=["str", "list", "int", "null"])
-def test_req418_non_object_field_logs_once_and_plan_closes(env, field):
-    ws = env
-    run = _create(ws, "Plan")
-    e1 = _create(ws, "Work")
-    kinds._write_test_commands(DB, run, {"test_commands": field}, {e1})
-    assert _meta(ws, e1) is None
-    assert ws.logs == [f"{run}: test_commands ignored: not an object"]
-    ws.bd(DB, "close", run)
-    assert ws.bd(DB, "show", run)[0]["status"] == "closed"
-
-
 def test_req418_failing_write_is_logged_and_other_entries_are_written(env, monkeypatch, capsys):
     ws = env
     run = _create(ws, "Plan")
@@ -162,19 +150,6 @@ def test_req418_failing_write_is_logged_and_other_entries_are_written(env, monke
     )
     assert _meta(ws, e1) is None and _meta(ws, e2) == "pytest -q"
     assert f"{e1}: gate command written as TEST: line (write failed)" in capsys.readouterr().out
-
-
-def test_req418_raising_writer_never_propagates(env, monkeypatch):
-    ws = env
-    run = _create(ws, "Plan")
-    e1 = _create(ws, "A", "--parent", run)
-
-    def boom(*a):
-        raise RuntimeError("boom\nsecret")
-
-    monkeypatch.setattr(kinds, "write_gate_command", boom)
-    kinds._write_test_commands(DB, run, {"test_commands": {e1: "pytest"}}, {e1})
-    assert ws.logs == [f"{run}: test_commands not processed: boom"]
 
 
 def test_req418_metadata_support_is_probed_once_per_database(env, monkeypatch):
@@ -197,7 +172,8 @@ def test_req418_metadata_support_is_probed_once_per_database(env, monkeypatch):
     beads._metadata_support.clear()
 
 
-def test_req418_old_bd_probe_line_appears_once_for_several_writes(env, monkeypatch, capsys):
+@pytest.mark.parametrize("path", ["direct", "batch"])
+def test_req418_old_bd_probe_line_appears_once_for_several_writes(env, monkeypatch, capsys, path):
     from beads_orch import beads
 
     ws = env
@@ -206,9 +182,12 @@ def test_req418_old_bd_probe_line_appears_once_for_several_writes(env, monkeypat
     monkeypatch.setattr(kinds, "log", beads.log)
     run = _create(ws, "Plan")
     ids = [_create(ws, n, "--parent", run) for n in "ab"]
-    kinds._write_test_commands(DB, run, {"test_commands": {i: "make test" for i in ids}}, set(ids))
-    out = capsys.readouterr().out
-    assert out.count("bd has no issue metadata") == 1
+    if path == "direct":
+        assert [beads.write_gate_command(DB, i, "make test") for i in ids] == ["description"] * 2
+    else:
+        cmds = {i: "make test" for i in ids}
+        kinds._write_test_commands(DB, run, {"test_commands": cmds}, set(ids))
+    assert capsys.readouterr().out.count("bd has no issue metadata") == 1
     assert all(
         gitops.gate_command(ws.bd(DB, "show", i)[0]) == ("make test", "description") for i in ids
     )
@@ -261,9 +240,11 @@ def test_req418_plan_without_spec_writes_only_tickets_it_created(env, monkeypatc
 def test_req418_non_object_field_is_processed_and_closed_by_orch(env, monkeypatch, kind, field):
     ws = env
     run = _create(ws, "Work", "-l", "change:x")
-    closed = _drive(ws, monkeypatch, kind, run, {"created": [], "test_commands": field})
-    assert f"{run}: test_commands ignored: not an object" in ws.logs
-    assert f"{run}: {kind} done, created []" in ws.logs
+    e1 = _create(ws, "Sub", "-l", "change:x", "--parent", run)
+    closed = _drive(ws, monkeypatch, kind, run, {"created": [e1], "test_commands": field})
+    assert ws.logs.count(f"{run}: test_commands ignored: not an object") == 1
+    assert _meta(ws, e1) is None
+    assert f"{run}: {kind} done, created ['{e1}']" in ws.logs
     assert closed == ([run] if kind == "plan" else [])
 
 
