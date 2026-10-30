@@ -235,3 +235,21 @@ def test_req405_json_round_trip(doc):
 def test_req405_unknown_format(doc):
     with pytest.raises(ValueError, match="unknown flow format"):
         render(doc, "unknown")
+
+
+@pytest.mark.parametrize("fmt", ["text", "mermaid", "dot", "bpmn", "json"])
+def test_req405_pipeline_command_and_human_steps_render(tmp_path, fmt):
+    from beads_orch.config import Config
+    from beads_orch.flowdef import build, validate
+
+    (tmp_path / "orch.toml").write_text(
+        "[workspace]\nsystem_repo = 'sys'\n[repos.sys]\npath = 'sys'\nbase_branch = 'develop'\n"
+        "[repos.sys.pipeline]\nsteps = ['command:x', 'human:y']\n"
+        "commands = {x = 'echo x'}\nhuman = {y = 'Check.'}\n"
+        "[roles.propose]\nkind = 'work'\nlevel = 'repo'\ntool = 't'\n",
+        encoding="utf-8",
+    )
+    built = build(Config().load(tmp_path / "orch.toml"), "sys")
+    assert validate(built) == []
+    output = render(built, fmt)
+    assert "command:x" in output and "human:y" in output
