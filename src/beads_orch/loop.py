@@ -67,6 +67,7 @@ from .hooks import KINDS, emit, load_plugins
 from .kinds import NO_CHANGE_REASON, choose_tool, notify_deferred
 from .notify import event as notify_event
 from .notify import safe, ticket_text
+from .shared import adopt
 from .state import (
     add_run,
     approval_of,
@@ -1011,6 +1012,7 @@ def _run_ticket_job(db: str, i: dict, role: str, job_id: str) -> str | None:
         if not proc:
             needs_human(db, i["id"], f"no processor for kind {rc.get('kind')!r}", i.get("title"))
         else:
+            adopt(s, db, i)
             proc(db, i, role, rc, s)
     except InstallChanged as e:
         set_status(db, i["id"], "open")
