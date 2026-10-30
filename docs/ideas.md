@@ -1,6 +1,6 @@
 # Ideas
 
-The ideas behind orch, one short paragraph each. Every paragraph says why and links to the decision that holds the detail. [Decisions](decisions.md) lists them all in order, starting with [ADR-0004](adr/0004-stdlib-only-applies-to-the-runtime-package.md).
+The ideas behind orch, one short paragraph each. Every paragraph says why and links to the decision that holds the detail. The ADRs below list them in order, starting with [ADR-0004](adr/0004-stdlib-only-applies-to-the-runtime-package.md).
 
 ## Dispatch
 
