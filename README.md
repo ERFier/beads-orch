@@ -94,6 +94,7 @@ orch candidates rank                            # create a ranking ticket (the `
 orch candidates accept all|N [N ...]            # apply shown batches and housekeeping (autonomy 1 and 2)
 orch candidates pin ID [ID ...] | --clear         # keep the batches of these candidates on top, in your order
 orch pipeline [start BATCH | pause | resume | skip STEP]   # the change pipeline of a repo (see below)
+orch flow show [--repo DB] [--level pipeline|change|ticket] [--format text|mermaid|dot|bpmn|json]   # print the built-in flow
 orch prompts [--copy <name>|all]                # list or customise the bundled role prompts
 orch spec-constitution                          # print a Spec Kit constitution that points to AGENTS.md and ADRs
 orch completion bash                            # print a bash completion script

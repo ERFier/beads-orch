@@ -66,6 +66,7 @@ the result with an acceptance gate and merges after approval. It never pushes. S
 /docs/reference/configuration
 /docs/reference/prompts
 /docs/reference/result-file
+/docs/reference/flow-graph
 /docs/extending
 /openspec/specs/*/spec
 ```

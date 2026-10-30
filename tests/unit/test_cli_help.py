@@ -212,3 +212,14 @@ def test_req378_help_names_what_completion_leaves_out():
 
     logs = " ".join(subparsers_action(parser).choices["logs"].format_help().split())
     assert "only tickets with journaled runs" in logs
+
+
+def test_flow_show_action_and_options_have_help():
+    flow = subparsers_action(build_parser()).choices["flow"]
+    actions = next(a for a in flow._actions if isinstance(a, argparse._SubParsersAction))
+    show = actions.choices["show"]
+    assert not blank({c.dest: c.help for c in actions._choices_actions}["show"])
+    assert {"--repo", "--level", "--format"} <= {o for a in show._actions for o in a.option_strings}
+    assert [a.dest for a in show._actions if blank(a.help) and a.dest != "help"] == []
+    fmt = next(a for a in show._actions if a.dest == "format")
+    assert fmt.default == "text" and "bpmn" in fmt.choices
