@@ -213,6 +213,16 @@ def append_agent(
     return append(d)
 
 
+def _step_line(step: dict) -> dict:
+    """One bounded step of a gate line: name, status, duration_s, cache_hit."""
+    return {
+        "name": _cut(step.get("name"), 80),
+        "status": _cut(step.get("status"), _NAME),
+        "duration_s": _measured(step.get("duration_s"), 1),
+        "cache_hit": step.get("cache_hit") is True,
+    }
+
+
 def append_gate(
     *,
     ticket: str,
@@ -237,8 +247,13 @@ def append_gate(
     cpus: int | None = None,
     cpu_model: str | None = None,
     mem_mb: int | None = None,
+    backend: str | None = None,
+    steps: list[dict] | None = None,
+    fallback_of: str | None = None,
 ) -> bool:
     """Append one gate line (ADR-0022 Decision 2, ADR-0028 Decision 5).
+
+    `backend`, `steps` and `fallback_of` (ADR-0079) are written only when given.
 
     False when the journal is off or failed.
     """
@@ -262,6 +277,12 @@ def append_gate(
     }
     if rules is not None:
         line["rules"] = [_cut(n, _NAME) for n in rules]
+    if backend is not None:
+        line["backend"] = _cut(backend, _NAME)
+    if steps is not None:
+        line["steps"] = [_step_line(x) for x in steps[:50] if isinstance(x, dict)]
+    if fallback_of is not None:
+        line["fallback_of"] = _cut(fallback_of, _NAME)
     line |= {
         "host": _host(host),
         "cpus": _count(cpus),

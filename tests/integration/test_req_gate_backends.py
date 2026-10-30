@@ -255,3 +255,56 @@ def test_req391_no_rerun_without_option(repo, cfg, fake, notes):
     st: dict = {}
     assert gitops.run_gate("db", _issue(), str(repo), st=st)[0] is False
     assert len(_calls(fake, "argv")) == 1 and "flaky_gates" not in st
+
+
+@pytest.mark.req("REQ-393")
+def test_req393_step_named(repo, cfg, fake):
+    steps = [
+        {"name": "lint", "status": "pass", "duration_s": 1, "cache_hit": False},
+        {"name": "unit", "status": "fail", "duration_s": 2, "cache_hit": False},
+    ]
+    opts = {"outcome": "fail", "steps": steps, "failed_tests": ["tests/x.py::t"]}
+    _use(cfg, {"attempt": "fake-local"}, {"fake-local": opts})
+    ok, why, kind = gitops.run_gate("db", _issue(), str(repo))
+    assert (ok, kind) == (False, "code")
+    first = why.splitlines()[0]
+    assert first.startswith("Acceptance gate failed (fake-local: true), step unit.")
+    assert "Failing tests: tests/x.py::t. " in first
+    assert first.endswith("Reproduce with: orch gate run t-1 --stage attempt --backend fake-local.")
+    assert gitops.finding_test_ids(why) == ["tests/x.py::t"]
+
+
+@pytest.mark.req("REQ-393")
+def test_req393_no_step(repo, cfg, fake):
+    _use(cfg, {"attempt": "fake-local"}, {"fake-local": {"outcome": "fail"}})
+    _ok, why, _kind = gitops.run_gate("db", _issue(), str(repo))
+    assert why.startswith("Acceptance gate failed (fake-local: true), step unknown. Reproduce")
+
+
+@pytest.mark.req("REQ-396")
+def test_req396_backend_line(repo, cfg, fake, monkeypatch):
+    steps = [
+        {"name": "lint", "status": "pass", "duration_s": 1, "cache_hit": False},
+        {"name": "unit", "status": "pass", "duration_s": 2, "cache_hit": True},
+    ]
+    _use(cfg, {"base": ["shell", "fake-local"]}, {"fake-local": {"steps": steps}})
+    lines = _journal(monkeypatch)
+    assert _merge(repo)[0] is True
+    shell, local = lines
+    assert shell["backend"] == "shell" and local["backend"] == "fake-local"
+    assert [(s["name"], s["cache_hit"]) for s in local["steps"]] == [
+        ("lint", False),
+        ("unit", True),
+    ]
+    assert local["fallback_of"] is None
+
+
+@pytest.mark.req("REQ-396")
+def test_req396_shell_only_line(repo, cfg, fake, monkeypatch, tmp_path):
+    from beads_orch import journal
+
+    monkeypatch.setattr(C, "data", tmp_path, raising=False)
+    assert _merge(repo)[0] is True
+    (line,) = journal.read()
+    assert line["type"] == "gate"
+    assert not {"backend", "steps", "fallback_of"} & set(line)
