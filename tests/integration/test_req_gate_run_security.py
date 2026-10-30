@@ -62,14 +62,20 @@ def test_req394_dashed_target_refused_before_any_call(workspace, bd_log, target)
     assert _bd_calls(bd_log) == []
 
 
-@pytest.mark.parametrize("target", ["HEAD~1", "refs/heads/../x", "no-such-ticket", "feature/a b"])
+@pytest.mark.parametrize(
+    "target", ["HEAD~1", "refs/heads/../x", "feature/a b", "a b", "no-such-ticket"]
+)
 def test_req394_hostile_target_refused_and_nothing_moves(workspace, bd_log, target):
     w = workspace()
     before = (_worktrees(w), _refs(w), (w.sys / ".orchestra").exists())
     r = _orch(w, "gate", "run", "--stage", "base", "--repo", "sys", "--", target)
     assert r.returncode == 2, r.stdout + r.stderr
-    # an id-shaped target is looked up read-only; no bd call may change anything
-    assert {c[0] for c in _bd_calls(bd_log)} <= {"show"}
+    if target == "no-such-ticket":
+        # an id-shaped target needs one read-only id lookup to be recognised as unknown
+        assert {c[0] for c in _bd_calls(bd_log)} <= {"show"}
+    else:
+        # not id-shaped (ADR-0021 id rule): refused before any bd call
+        assert _bd_calls(bd_log) == []
     assert (_worktrees(w), _refs(w), (w.sys / ".orchestra").exists()) == before
 
 
@@ -144,4 +150,6 @@ def test_req394_named_remote_counts_only_remote_runs(ws, cfg, fake, capsys):  # 
 def test_req394_exit_codes(ws, cfg, fake, capsys, outcome, code):  # noqa: F811
     _use(cfg, {}, {"fake-local": {"outcome": outcome}})
     assert _run("t-1", "--stage", "attempt", "--backend", "fake-local") == code
+    status = {"pass": "pass", "fail": "fail", "env": "env", "timeout": "timeout"}[outcome]
+    assert capsys.readouterr().out.startswith(f"fake-local: {status} in ")
     assert base._calls(fake, "argv")  # the registered fake backend ran
