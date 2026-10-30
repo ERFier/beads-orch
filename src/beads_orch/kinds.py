@@ -689,7 +689,7 @@ def process_work(db, i, role, rc, s):
             root_of(tid),
         )
         s["reviews"][key(db, rid)] = tid
-        s["index"][rid] = db
+        tstate(s, db, rid)  # the review's own record carries review_of (ADR-0081 Decision 4)
         st.pop("review_tool", None)
         label_add(db, tid, "awaiting-review")
         log(f"{tid}: done, review {rid} ({review_role})")
