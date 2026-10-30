@@ -171,3 +171,72 @@ def test_req412_review_of_parent(capsys, tid, parent, want):
         assert f"{tid}: review_of {parent} is not its parent; ignored" in out
     else:
         assert not out
+
+
+@pytest.mark.parametrize(
+    ("review_of", "labels", "role", "mapped", "processed", "logged"),
+    [
+        ("t", ["awaiting-review", "role:impl"], "reviewer", False, True, ""),
+        ("u", ["awaiting-review", "role:impl"], "reviewer", False, False, "is not its parent"),
+        ("t", ["role:impl"], "reviewer", False, False, "is not a review orch requested"),
+        (
+            "t",
+            ["awaiting-review", "role:impl", "security-sensitive"],
+            "reviewer",
+            False,
+            False,
+            "is not a review orch requested",
+        ),
+        (
+            "t",
+            ["awaiting-review", "role:impl", "security-sensitive"],
+            "security-review",
+            False,
+            True,
+            "",
+        ),
+        ("u", ["role:impl"], "reviewer", True, True, ""),
+    ],
+    ids=[
+        "mapping-from-beads",
+        "not-the-parent",
+        "not-awaiting-review",
+        "lenient-role-on-security-sensitive",
+        "security-review-role",
+        "local-mapping-wins",
+    ],
+)
+def test_req412_review_of(monkeypatch, capsys, review_of, labels, role, mapped, processed, logged):
+    from beads_orch import kinds
+
+    asked: list = []
+
+    class Stop(Exception):
+        pass
+
+    def fake_issue(db, tid):
+        asked.append(tid)
+        return {"id": tid, "labels": labels}
+
+    def stop(*a, **k):
+        raise Stop
+
+    flagged: list = []
+    monkeypatch.setattr(kinds, "issue", fake_issue)
+    monkeypatch.setattr(kinds, "ticket_base", lambda *a, **k: "main")
+    monkeypatch.setattr(kinds, "worktree", stop)
+    monkeypatch.setattr(kinds, "needs_human", lambda db, rid, why: flagged.append((rid, why)))
+    monkeypatch.setattr(shared, "adopt", lambda *a: None)
+    monkeypatch.setattr(C, "roles", {"impl": {"review_role": "reviewer"}}, raising=False)
+    monkeypatch.setattr(C, "general", {}, raising=False)
+    s = {"index": {}, "tickets": {}, "reviews": {"d:t.3": "t"} if mapped else {}}
+    row = _row(json.dumps({"v": 1, "review_of": review_of}), "t.3")
+    if processed:
+        with pytest.raises(Stop):
+            kinds.process_review("d", row, role, {}, s)
+        assert asked == ["t"] and not flagged
+    else:
+        kinds.process_review("d", row, role, {}, s)
+        assert flagged == [("t.3", "review without a known ticket")]
+        assert asked == ([] if review_of == "u" else ["t"])
+        assert logged in capsys.readouterr().out

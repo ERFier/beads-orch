@@ -13,7 +13,7 @@ from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from pathlib import PurePosixPath
 
-from . import approval, candidates, decisions, specs
+from . import approval, candidates, decisions, shared, specs
 from . import config as _config
 from . import strategies as _strategies
 from .agents import (
@@ -850,9 +850,26 @@ def merge_resolution_section(db, tid: str, s: dict, *, base: str, path) -> str:
 def process_review(db, i, role, rc, s):
     rid = i["id"]
     tid = s["reviews"].get(key(db, rid))
+    impl = None
+    if not tid:
+        # fall back to Beads only for a review orch itself would have requested (REQ-412)
+        tid = shared.review_of(i)
+        if tid:
+            impl = issue(db, tid)
+            expected = C.roles.get(role_of(impl) or "", {}).get("review_role", "")
+            if "security-sensitive" in labels(impl):
+                expected = C.general.get("security_review_role", "security-review")
+            if "awaiting-review" not in labels(impl) or not expected or role != expected:
+                log(f"{rid}: review_of {tid} is not a review orch requested; ignored")
+                tid = None
+            else:
+                s["reviews"][key(db, rid)] = tid
     if not tid:
         return needs_human(db, rid, "review without a known ticket")
-    impl, st_impl = issue(db, tid), tstate(s, db, tid)
+    if impl is None:
+        impl = issue(db, tid)
+    shared.adopt(s, db, impl)
+    st_impl = tstate(s, db, tid)
     base = ticket_base(db, impl, s)
     worktree_path, branch = worktree(db, impl, st_impl, base=base)
     path = str(worktree_path)
