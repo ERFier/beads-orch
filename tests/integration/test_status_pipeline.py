@@ -228,6 +228,50 @@ def test_nothing_to_report_prints_nothing(workspace):
     assert _lines(ws, [], []) == []
 
 
+@pytest.mark.req("REQ-370")
+@pytest.mark.parametrize("names", [("y", "z"), ()], ids=["Two changes in flight", "None in flight"])
+def test_req370_changes_in_flight(workspace, monkeypatch, tmp_path, names):
+    ws = workspace()
+    toml = ws.sys / "orch.toml"
+    toml.write_text(
+        toml.read_text(encoding="utf-8").replace(
+            f"[repos.{REPO}]", f"[repos.{REPO}]\nintegration_branches = true"
+        )
+        + f'\n[repos.{REPO}.pipeline]\nsteps = ["propose", "plan"]\n'
+        + 'propose_role = "impl-complex"\nmax_changes = 2\n',
+        encoding="utf-8",
+    )
+    items = [
+        {
+            "name": name,
+            "key": f"{REPO}:openspec/changes/{name}",
+            "change_ticket": f"c-{name}",
+            "plan": f"p-{name}",
+            "run": "123456789abc",
+        }
+        for name in names
+    ]
+    f = _state(ws, pipeline={REPO: {"v": 1, "in_flight": items}})
+    before = f.read_bytes()
+    log = tmp_path / "bd.log"
+    monkeypatch.setenv("FAKE_BD_LOG", str(log))
+    expected = f"Changes in flight: {REPO} 2/2 (y, z)"
+    for with_stage in (False, True):
+        if with_stage:
+            _ticket(ws, "role:impl-complex")
+        lines = ws.orch("status").splitlines()
+        if names:
+            assert expected in lines
+            if with_stage:
+                stage = next(i for i, line in enumerate(lines) if line.startswith("Pipeline:"))
+                assert lines[stage + 1] == expected
+        else:
+            assert not any(line.startswith("Changes in flight:") for line in lines)
+        assert f.read_bytes() == before
+    calls = [json.loads(x)["argv"] for x in log.read_text().splitlines()]
+    assert not [call for call in calls if call[0] == "show"]
+
+
 def test_one_expedited_change(workspace):
     ws = workspace()
     opened = [_row(f"x.{i}", "impl-complex") for i in range(4)] + [_row("y.1", "impl-complex")]

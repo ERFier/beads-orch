@@ -740,6 +740,14 @@ def _pipeline_lines(
                 part += f" (oldest {flow.age_text(raw[oldest], now)})"
             parts.append(part)
         lines.append("Pipeline: " + ", ".join(parts))
+    for db in pipeline.pipeline_repos():
+        in_flight = pipeline.entry(s, db)["in_flight"]
+        if in_flight:
+            maximum = C.pipelines[db].get("max_changes", 1)
+            names = ", ".join(_pl_text(x["name"], 100) for x in in_flight)
+            lines.append(
+                f"Changes in flight: {_pl_text(db, 80)} {len(in_flight)}/{maximum} ({names})"
+            )
     if waiting:
         limit = C.general.get("wip_limit", 2)
         if limit == 0:
@@ -2167,6 +2175,10 @@ def _pl_table(s, db: str, configured: bool) -> list[str]:
         head = f"Pipeline of {d}: no run yet"
     elif e["state"] == "done":
         head = f"Pipeline of {d}: last run {_pl_text(e['run'], 20)} finished"
+    elif e["early"]:
+        head = (
+            f"Pipeline of {d}: run {_pl_text(e['run'], 20)} early, started {_pl_when(e['started'])}"
+        )
     else:
         what = (
             f"change {_pl_text(e['name'] or e['change'], 80)}"
@@ -2191,6 +2203,12 @@ def _pl_table(s, db: str, configured: bool) -> list[str]:
                 f"  Retry: close {tid} or orch pipeline resume --repo {d}; "
                 f"continue: orch pipeline skip {_pl_text(step, 60)} --repo {d}"
             )
+    if e["in_flight"]:
+        maximum = C.pipelines[db].get("max_changes", 1)
+        shown_changes = ", ".join(
+            f"{_pl_text(x['name'], 100)} (plan {_pl_text(x['plan'], 80)})" for x in e["in_flight"]
+        )
+        lines.append(f"In flight ({len(e['in_flight'])} of {maximum}): {shown_changes}")
     if "propose" in steps:
         lines.append("Next batch: " + _pl_next(s, db, e)[1])
     if e["queue"]:
@@ -2219,6 +2237,9 @@ def _pl_json(s, db: str, configured: bool) -> dict:
         "db": db,
         "configured": configured,
         **{k: e[k] for k in keys},
+        "early": e["early"],
+        "max_changes": C.pipelines.get(db, {}).get("max_changes", 1),
+        "in_flight": e["in_flight"],
         "steps": [{"name": n, "status": _pl_status(e, i)} for i, n in enumerate(steps)],
         **{k: e[k] for k in ("ticket", "hold", "batch", "proposal", "plan", "version", "tag")},
         "next_batch": nxt,
