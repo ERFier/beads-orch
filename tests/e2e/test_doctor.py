@@ -33,7 +33,7 @@ doctor.register(doctor.Check("raiser", "host", _boom, doc="Always raises."))
 HEALTHY_ROLES = (
     '\n[roles.rank]\nlevel = "system"\nkind = "rank"\ntool = "fake"\nprompt = "ranker.md"\n'
 )
-HEALTHY_TOML = '\n[repos.csaf-toolkit.pipeline]\nsteps = ["close-candidates"]\n\n[notify]\nntfy_url = { secret = "ntfy-url" }\n'
+HEALTHY_TOML = '\n[repos.csaf-toolkit.pipeline]\nsteps = ["close-candidates", "follow-up"]\n\n[notify]\nntfy_url = { secret = "ntfy-url" }\n'
 
 
 def run(ws, *args, env=None, cwd=None, config=None):
