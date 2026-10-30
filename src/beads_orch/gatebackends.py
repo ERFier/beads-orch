@@ -518,6 +518,13 @@ def run_remote(backend: Backend, name: str, request: Request) -> tuple[Result, b
             return _wait(), False
         return _env_result(f"remote backend {name} {why}"), False
 
+    def _same_commit(result: Result) -> Result:
+        # A pass counts only for the submitted commit (REQ-392): HEAD must not have moved.
+        if result.status == "pass" and gitops._head(request.worktree) != request.commit:
+            log(f"gate: remote backend {name} passed but HEAD moved; no pass")
+            return _env_result(f"remote backend {name} passed but HEAD moved while waiting")
+        return result
+
     def _wait() -> Result:
         # Keep polling the same handle until `timeout_s`; every problem only means "not yet".
         waited = 0.0
@@ -532,7 +539,7 @@ def run_remote(backend: Backend, name: str, request: Request) -> tuple[Result, b
             if raw is not None:
                 result = read_result(raw, request.report_dir)
                 if result.status != "unavailable":
-                    return result
+                    return _same_commit(result)
         return Result("timeout", output=f"remote backend {name} gave no result in time")
 
     try:
@@ -558,7 +565,7 @@ def run_remote(backend: Backend, name: str, request: Request) -> tuple[Result, b
             if raw is not None:
                 result = read_result(raw, request.report_dir)
                 if result.status != "unavailable":
-                    return result, False
+                    return _same_commit(result), False
                 return fall("is unavailable")
             if queued >= queue_timeout:
                 return fall("queue timeout passed")
