@@ -8,6 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import argcomplete
 import pytest
 
 from beads_orch import cli
@@ -148,7 +149,7 @@ def test_options_choices_and_config_skipping(tmp_path):
 
     assert "--gate" in reply("orch doctor --g", 2)
     assert reply("orch questions --t", 2) == ["--triaged"]
-    assert reply("orch completion ''", 2) == ["bash"]
+    assert set(reply("orch completion ''", 2)) == {"bash", "zsh", "fish"}
     assert reply("orch --config x.toml comp", 3) == ["completion"]
     assert reply("orch --config ''", 2) == []
     assert "--config" in reply("orch --c", 1)
@@ -200,12 +201,14 @@ def orch(*args: str, cwd: Path):
 def test_completion_bash_exits_zero_outside_a_workspace(tmp_path):
     r = orch("completion", "bash", cwd=tmp_path)
     assert r.returncode == 0, r.stderr
-    assert "_orch()" in r.stdout
-    assert r.stdout == render_bash(build_parser())
+    assert "complete" in r.stdout and "orch" in r.stdout
+    assert r.stdout == argcomplete.shellcode(  # noqa: S604
+        ["orch"], shell="bash", complete_arguments=["-o", "nospace"], argcomplete_script="orch"
+    )
 
 
 def test_completion_other_shell_is_a_usage_error(tmp_path):
-    r = orch("completion", "zsh", cwd=tmp_path)
+    r = orch("completion", "tcsh", cwd=tmp_path)
     assert r.returncode == 2
 
 
@@ -732,7 +735,9 @@ def test_req354_loader_same_as_manual(tmp_path):
     assert loaded.stdout == manual.stdout != ""
     assert loaded.stderr == ""
     r = run_bash(
-        f"set -- orch; . {LOADER}; COMP_WORDS=(orch ap); COMP_CWORD=1; _orch; "
+        f"set -- orch; . {LOADER}; COMP_LINE='orch ap'; COMP_POINT=7; "
+        "COMP_WORDS=(orch ap); COMP_CWORD=1; "
+        "_python_argcomplete_orch orch ap orch; "
         "printf '%s\\n' \"${COMPREPLY[@]}\"",
         tmp_path,
         path,
@@ -786,7 +791,8 @@ def test_req353_found_by_bash_completion(tmp_path):
         f". {BASH_COMPLETION}; "
         "if declare -F _comp_load >/dev/null; then _comp_load orch; "
         "else __load_completion orch; fi; "
-        "COMP_WORDS=(orch ap); COMP_CWORD=1; _orch; "
+        "COMP_LINE='orch ap'; COMP_POINT=7; COMP_WORDS=(orch ap); COMP_CWORD=1; "
+        "_python_argcomplete_orch orch ap orch; "
         "printf '%s\\n' \"${COMPREPLY[@]}\""
     )
     r = run_bash(script, tmp_path, env)

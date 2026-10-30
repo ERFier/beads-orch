@@ -2931,7 +2931,9 @@ def build_parser():
     x.add_argument("--only", metavar="NAME", help="run only the check NAME")
     x.set_defaults(f=cmd_doctor, needs_config=False)
     x = sub.add_parser("completion", help="print a shell completion script")
-    x.add_argument("shell", choices=["bash"], help="the shell to print the script for")
+    x.add_argument(
+        "shell", choices=["bash", "zsh", "fish"], help="the shell to print the script for"
+    )
     x.set_defaults(f=cmd_completion, needs_config=False)
     x = sub.add_parser("__complete")
     x.add_argument("kind")
@@ -3029,8 +3031,43 @@ def render_bash(parser: argparse.ArgumentParser) -> str:
     )
 
 
+COMPLETION_HINT = 'shell completion not installed: pip install "beads-orch[completion]"'
+
+
+def _argcomplete():
+    """The argcomplete module, or None without the `completion` extra (ADR-0077 D1)."""
+    try:
+        import argcomplete
+        import argcomplete.completers
+    except ImportError:
+        return None
+    return argcomplete
+
+
+def _complete_on_tab(parser: argparse.ArgumentParser) -> None:
+    """Answer a Tab (`_ARGCOMPLETE` set); without the extra exit 1 and write nothing."""
+    argcomplete = _argcomplete()
+    if argcomplete is None:
+        raise SystemExit(1)
+    argcomplete.autocomplete(
+        parser,
+        default_completer=argcomplete.completers.FilesCompleter(),
+        always_complete_options="long",
+        exclude=sorted(HIDDEN_COMMANDS),
+    )
+
+
 def cmd_completion(a):
-    print(render_bash(build_parser()), end="")
+    argcomplete = _argcomplete()
+    if argcomplete is None:
+        print(COMPLETION_HINT, file=sys.stderr)
+        return 1
+    print(
+        argcomplete.shellcode(
+            ["orch"], shell=a.shell, complete_arguments=["-o", "nospace"], argcomplete_script="orch"
+        ),
+        end="",
+    )
 
 
 def _load_for_doctor(config: str | None) -> str | None:
@@ -3348,7 +3385,10 @@ def main(argv=None):
     for stream in (sys.stdout, sys.stderr):  # a redirected Windows stream defaults to cp1252
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")
-    a = build_parser().parse_args(argv)
+    parser = build_parser()
+    if "_ARGCOMPLETE" in os.environ:
+        _complete_on_tab(parser)
+    a = parser.parse_args(argv)
     if getattr(a, "needs_config", True):
         try:
             C.load(find_config(a.config))
