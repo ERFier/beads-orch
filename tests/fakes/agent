@@ -190,13 +190,14 @@ if "**system planner**" in first:
         res({"status": "done", "created": [a["id"], s["id"], f["id"]]})
 elif "**system architect**" in first:
     w("adr/0001-account-deletion.md", "# ADR-0001\n"); w("contracts.md", "| deletion-api | csaf-toolkit |\n")
-    w("decisions.md", "- [ADR-0001] deletion API owned by csaf-toolkit\n"); change(); res({"status": "done", "summary": "ADR-0001"})
+    change(); res({"status": "done", "summary": "ADR-0001", "decision": {"text": "deletion API owned by csaf-toolkit", "adr": "ADR-0001", "areas": ["account-deletion"], "supersedes": []}})
 elif "**system security architect**" in first:
     change()
     for n in ["dfd.md", "threat-model.md", "risk-register.md", "security-requirements.md"]: w("security/" + n, f"# {n} {tid}\n")
     res({"status": "done", "summary": "system model", "new_mitigations": [] if "Update threat model" in title else [{"id": "SREQ-001", "repo": "csaf-toolkit", "measure": "authz on delete"}]})
 elif "**repo architect**" in first and "Update readme" in title:
-    open("README","w").write("from ticket\n"); change(); res({"status":"done","summary":"readme"})
+    open("README","w").write("from ticket\n"); change()
+    res({"status": "done", "summary": "readme", "decision": {"text": "readme comes from the ticket", "areas": ["docs"], "supersedes": []}})
 elif "**repo architect**" in first and "Update readme" in title:
     open("README", "w").write("from ticket\n"); res({"status": "done", "summary": "readme"})
 elif "**repo architect**" in first and "refining" in first:

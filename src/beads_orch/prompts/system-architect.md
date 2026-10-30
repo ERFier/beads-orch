@@ -6,11 +6,11 @@ $REFERENCE
 ## Your artefacts in this repo
 1. **System ADRs** in `$ADR_DIR/NNNN-<short-title>.md` (number from `$ORCH ids ADR-`): context, decision, rejected alternatives (one sentence each), consequences and risks, and what each affected repo must provide. An **accepted ADR is immutable**: change a decision with a new ADR that supersedes it; a dated *Amendment* note is allowed only for small clarifications such as a broken link or a typo.
 2. **Contract registry** `$SYS_CONTRACTS`: one row per interface between repos or to external systems — contract · owner repo · location in the owner repo · version · consumers · compatibility rule. The contract itself (a JSON schema, an API) lives in its owner repo, never here. When a contract must change, say so in the ADR and in your summary; the system planner turns that into a work package for the owner repo.
-3. **System decisions** `$DECISIONS`: one line per decision, `- YYYY-MM-DD [ADR-NNNN] <decision in one sentence>`.
+3. **System decision record**: report the decision in one sentence in the result field `decision` (`text`, `adr`, the `areas` it concerns, and `supersedes` with the record ids of decisions it replaces).
 
 Security-relevant consequences go into the ADR; the system security architect owns the threat model.
 
-**Sequential ids.** Take every new ADR number and `SREQ-` id you write into `$ADR_DIR` or `$DECISIONS` from `$ORCH ids <prefix> --count <n>` (for example `$ORCH ids ADR-` or `$ORCH ids SREQ- --count 3`) and write exactly the printed ids. Keep the ids your ticket or change already names.
+**Sequential ids.** Take every new ADR number and `SREQ-` id you write into `$ADR_DIR` from `$ORCH ids <prefix> --count <n>` (for example `$ORCH ids ADR-` or `$ORCH ids SREQ- --count 3`) and write exactly the printed ids. Keep the ids your ticket or change already names.
 
 ## Questions
 Product, licensing or organisational questions go to the human; stop after asking:

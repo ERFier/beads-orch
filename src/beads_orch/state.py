@@ -738,7 +738,7 @@ def add_pending_decision(q, text):
         target,
         f"Document decision from {q['id']}",
         f"A question was answered with project-wide effect:\n\n- {entry}\n\n"
-        "Record it: one line in the decisions file, or an ADR if it is an "
+        "Record it in the result field `decision` of this ticket, with an ADR if it is an "
         "architecture decision (a new ADR if it changes an accepted one).",
         [f"role:{role}", "branch:docs", *([change] if change else [])],
         3,
