@@ -37,6 +37,7 @@ _DICT_SECTIONS = (
     "approvals",
     "runs",
     "ids",
+    "decisions",
 )
 
 OID_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
@@ -284,6 +285,9 @@ def load_state() -> _State:
     for k in ("tickets", "reviews", "wps", "index"):
         s.setdefault(k, {})
     s.setdefault("notified", [])
+    from .decisions import load_map  # lazy: decisions imports approval, which imports state
+
+    s["decisions"] = load_map(s.get("decisions"))
     s._base = copy.deepcopy(dict(s))
     return s
 
@@ -409,6 +413,21 @@ def _merge_fields(base, mine, disk):
     return out
 
 
+def _merge_records(base, mine, disk):
+    """Record-level three-way merge of one database's decisions: mine wins on records it changed."""
+    if not (isinstance(mine, dict) and isinstance(disk, dict)):
+        return mine
+    base = base if isinstance(base, dict) else {}
+    out = copy.deepcopy(disk)
+    for rid in set(base) | set(mine):
+        if mine.get(rid) != base.get(rid):
+            if rid in mine:
+                out[rid] = copy.deepcopy(mine[rid])
+            else:
+                out.pop(rid, None)
+    return out
+
+
 def save_state(s):
     C.data.mkdir(parents=True, exist_ok=True)
     lock_path = C.data / "state.lock"
@@ -451,6 +470,8 @@ def save_state(s):
                     log(f"state: concurrent change to {section}[{k!r}]; s wins")
                     if section == "specs" and in_s and in_disk and in_base:
                         s_sec[k] = _merge_fields(base_sec[k], s_sec[k], disk_sec[k])
+                    if section == "decisions" and in_s and in_disk:
+                        s_sec[k] = _merge_records(base_sec.get(k), s_sec[k], disk_sec[k])
                 if in_s:
                     merged_sec[k] = s_sec[k]
                 else:
