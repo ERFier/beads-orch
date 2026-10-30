@@ -767,14 +767,30 @@ def _dbs_for(db):
     return [db] if db == C.system else [C.system, db]
 
 
-def decisions_text(db):
+def decisions_text(db, ticket=None):
+    from . import decisions as D  # lazy: decisions imports approval, which imports state
+
+    t = ticket or {}
+    areas = {x[5:] for x in t.get("labels") or [] if isinstance(x, str) and x.startswith("area:")}
+    change = label_value(t, "change:") if t else None
+    reg = load_state().get("decisions", {})
     parts = []
     for d in _dbs_for(db):
+        label = "System decisions" if d == C.system else f"Decisions in {d}"
+        try:
+            lines = D.select(reg.get(d, {}), D.records(d), areas=areas, change=change, db=d)
+        except Exception as e:  # noqa: BLE001
+            log(f"decisions {d}: records not readable: {type(e).__name__}")
+            lines = [f"- (decision records of {d} not readable)"]
+        if lines:
+            parts.append(f"### {label}\n" + "\n".join(lines))
         f = C.repos[d].get("decisions_file")
         path = repo_path(d) / f if f else None
-        label = "System decisions" if d == C.system else f"Decisions in {d}"
         if path and path.exists():
-            parts.append(f"### {label}\n{path.read_text(encoding='utf-8')[-5000:]}")
+            parts.append(
+                f"### {label} (decisions_file, deprecated)\n"
+                f"{path.read_text(encoding='utf-8')[-5000:]}"
+            )
         pend = pending_decisions(d)
         if pend:
             parts.append(
