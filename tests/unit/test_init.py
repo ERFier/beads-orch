@@ -46,9 +46,7 @@ def test_req380_template_examples(tmp_path, monkeypatch):
         target = _render(directory, monkeypatch, workspace)
         cfg = Config().load(target)
         text = target.read_text(encoding="utf-8")
-        comments = "\n".join(
-            line for line in text.splitlines() if line.strip().startswith("#")
-        )
+        comments = "\n".join(line for line in text.splitlines() if line.strip().startswith("#"))
         for runner in runners:
             assert runner in comments
         assert "ORCH_GATE_REPORT" in comments
