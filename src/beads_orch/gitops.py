@@ -469,10 +469,34 @@ def _test_line_entry(i: dict) -> str | None:
     return None
 
 
-def test_line(i: dict) -> str:
-    """The ticket's first TEST: value, without consulting configured commands."""
+_NON_STRING_TEST_LOGGED: set[str] = set()
+
+
+def gate_command(i: dict) -> tuple[str, str] | None:
+    """The ticket's gate command and its source: `metadata.test` first, else the TEST: line.
+
+    Returns (command, "field" | "description"), or None when neither exists (ADR-0082). A
+    `test` value that is not a string is ignored and logged once per ticket and process.
+    """
+    metadata = i.get("metadata")
+    value = metadata.get("test") if isinstance(metadata, dict) else None
+    if isinstance(value, str):
+        return value.strip().strip("`"), "field"
+    if isinstance(metadata, dict) and "test" in metadata:
+        tid = str(i.get("id"))
+        if tid not in _NON_STRING_TEST_LOGGED:
+            _NON_STRING_TEST_LOGGED.add(tid)
+            log(f"{tid}: metadata test is not a string, ignored")
     line = _test_line_entry(i)
-    return line.split(":", 1)[1].strip().strip("`") if line is not None else ""
+    if line is None:
+        return None
+    return line.split(":", 1)[1].strip().strip("`"), "description"
+
+
+def test_line(i: dict) -> str:
+    """The ticket's gate command, without consulting configured commands."""
+    found = gate_command(i)
+    return found[0] if found is not None else ""
 
 
 def path_tokens(text: str) -> list[str]:
@@ -554,8 +578,9 @@ def _selected_cmd(i, db, merge=False, *, scope: str = "full") -> str:
             return scoped
         if C.repos[db].get("test_command"):
             return C.repos[db]["test_command"]
-    if _test_line_entry(i) is not None:
-        return test_line(i)
+    found = gate_command(i)
+    if found is not None:
+        return found[0]
     attempt = C.repos[db].get("attempt_test_command")
     if not merge and isinstance(attempt, str) and attempt:
         return attempt
@@ -1456,7 +1481,7 @@ def gate_plan(
     rule_names: tuple[str, ...] | None = None
     rule_note = ""
     if any(rule_stage in r.get("stages", GATE_STAGES) for r in rules) and (
-        merge or _test_line_entry(i) is None
+        merge or gate_command(i) is None
     ):
         paths = () if changed_base == "" else changed_paths(str(path), changed_base)
         choice = choose_rules(rules, rule_stage, paths)
@@ -1510,6 +1535,8 @@ def run_gate(
         return True, "", "code"
     tid = i.get("id")
     stage = "merge" if merge else "attempt"
+    own = None if merge or by_rules else gate_command(i)
+    started = f"{tid}: {stage} gate started" + (f" (gate command from {own[1]})" if own else "")
     words = {"passed": "passed", "failed": "failed", "timeout": "timed out", "env": "failed (env)"}
 
     gate_report: list[str] = []
@@ -1597,7 +1624,7 @@ def run_gate(
     if rule_note:
         log(f"{tid}: {rule_note}")
     if st is None:
-        log(f"{tid}: {stage} gate started")
+        log(started)
         *result, flaky = execute()
         result = tuple(result)
         if flaky is not None:
@@ -1666,7 +1693,7 @@ def run_gate(
         )
         last(True)
         return True, "", "code"
-    log(f"{tid}: {stage} gate started")
+    log(started)
     *result, flaky = execute()
     result = tuple(result)
     last(result[0], rerun=flaky is not None)
@@ -2687,7 +2714,8 @@ def _shared_fix(db: str, i: dict, s: dict, why: str) -> tuple[str, list[str]] | 
         rid = row.get("id")
         if not isinstance(rid, str) or not rid or rid.startswith("-") or related(tid, rid):
             continue
-        d = row if isinstance(row.get("description"), str) else issue(db, rid)
+        has = isinstance(row.get("description"), str) and "metadata" in row
+        d = row if has else issue(db, rid)
         cands.append(FixCandidate(rid, test_line(d), d.get("description") or ""))
     ready_order = [r["id"] for r in ready(db)]
     while True:

@@ -332,7 +332,8 @@ def _change_tickets_section(db, i) -> str | None:
     rows.sort(key=lambda r: (0, order.index(r[0])) if r[0] in order else (1, id_order(r[0])))
     lines = []
     for rid, row in rows[:20]:
-        d = row if isinstance(row.get("description"), str) else issue(db, rid)
+        has = isinstance(row.get("description"), str) and "metadata" in row
+        d = row if has else issue(db, rid)
         desc = d.get("description") or ""
         lines.append(
             f"- {one_line(rid, 64)}: {one_line(str(row.get('title') or ''), 72)}"
