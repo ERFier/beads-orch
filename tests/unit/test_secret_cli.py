@@ -146,7 +146,7 @@ def test_req202_no_references(tmp_path, capsys, store, action):
     assert (code, out) == (0, "no secret references\n")
 
 
-def test_secret_in_completion(monkeypatch):
+def test_secret_in_completion(monkeypatch, safe_argcomplete_debug_stream):
     argcomplete = pytest.importorskip("argcomplete")
     for k, v in {
         "_ARGCOMPLETE": "1",
