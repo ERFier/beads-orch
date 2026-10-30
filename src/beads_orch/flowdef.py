@@ -190,6 +190,100 @@ STEP_TEMPLATES = {
 }
 
 
+@dataclass(frozen=True)
+class Definition:
+    step_templates: tuple[tuple[str, Node], ...]
+    levels: tuple[Level, ...]
+    bounds: tuple[Bound, ...]
+    guards: tuple[Guard, ...]
+
+
+DEFINITION = Definition(tuple(STEP_TEMPLATES.items()), (TICKET, CHANGE), BOUNDS, GUARDS)
+
+
+def drift(definition: Definition | None = None) -> list[str]:
+    """Name mismatches between the descriptive flow and its implementation (REQ-400)."""
+    import importlib
+    import inspect
+    import re
+    import tomllib
+    from importlib.resources import files
+    from types import ModuleType
+
+    # Register the built-ins only when checking drift, never when building a document.
+    importlib.import_module("beads_orch.pipeline")
+    if definition is None:
+        definition = DEFINITION
+    problems: list[str] = []
+    template_kinds = {kind for kind, _ in definition.step_templates}
+    for kind in sorted(hooks.BUILTIN_STEP_KINDS - template_kinds):
+        problems.append(f"step kind {kind}: missing pipeline step template")
+    for kind in sorted(template_kinds - hooks.BUILTIN_STEP_KINDS):
+        problems.append(f"step kind {kind}: template names no built-in step kind")
+
+    nodes = [node for level in definition.levels for node in level.nodes]
+    nodes.extend(node for _, node in definition.step_templates)
+    references = {node.code for node in nodes if node.code is not None}
+    references.update(bound.code for bound in definition.bounds if bound.code is not None)
+    references.update(guard.code for guard in definition.guards)
+    modules: dict[str, ModuleType] = {}
+    for reference in sorted(references):
+        module_name, _, name = reference.rpartition(".")
+        try:
+            module = importlib.import_module(f"beads_orch.{module_name}")
+            getattr(module, name)
+        except (ImportError, AttributeError, ValueError) as exc:
+            problems.append(f"code {reference}: cannot resolve ({exc})")
+        else:
+            modules[reference] = module
+
+    # The init template contains placeholders, so parse assignments individually,
+    # including commented defaults, rather than loading the whole file as TOML.
+    template = files("beads_orch").joinpath("templates", "orch.toml").read_text(encoding="utf-8")
+    section = ""
+    defaults: dict[str, object] = {}
+    for line in template.splitlines():
+        line = line.strip()
+        if line.startswith("# "):
+            line = line[2:].strip()
+        table = re.fullmatch(r"\[([\w.]+)\]\s*(?:#.*)?", line)
+        if table:
+            section = table[1]
+            continue
+        assignment = re.match(r"([\w-]+)\s*=\s*(.*)", line)
+        if assignment:
+            key, value = assignment.groups()
+            try:
+                defaults[f"{section}.{key}"] = tomllib.loads(f"value = {value}")["value"]
+            except tomllib.TOMLDecodeError:
+                continue
+
+    for bound in definition.bounds:
+        if bound.key is None:
+            continue
+        key = bound.key.rsplit(".", 1)[-1]
+        if bound.code is None:
+            problems.append(f"bound {bound.key}: missing code reference")
+        elif bound.code in modules:
+            try:
+                source = inspect.getsource(modules[bound.code])
+            except (OSError, TypeError) as exc:
+                problems.append(f"bound {bound.key}: cannot read source of {bound.code} ({exc})")
+            else:
+                if f'"{key}"' not in source and f"'{key}'" not in source:
+                    problems.append(
+                        f"bound {bound.key}: quoted key missing from {bound.code} module"
+                    )
+        if bound.key not in defaults:
+            problems.append(f"bound {bound.key}: missing from templates/orch.toml")
+        elif bound.default != defaults[bound.key]:
+            problems.append(
+                f"bound {bound.key}: default {bound.default!r} differs from "
+                f"templates/orch.toml value {defaults[bound.key]!r}"
+            )
+    return problems
+
+
 def _kind_key(step: str) -> str | None:
     kinds = hooks.BUILTIN_STEP_KINDS | hooks.STEP_KINDS.keys()
     if step in kinds:

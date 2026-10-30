@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 
 from beads_orch import hooks
 from beads_orch.config import Config
-from beads_orch.flowdef import build
+from beads_orch.flowdef import DEFINITION, build, drift
 
 
 def config(tmp_path, steps=None, general="", extra=""):
@@ -158,3 +159,43 @@ def test_req404_no_pipeline_table(tmp_path):
     assert [(n["id"], n["type"]) for n in graph["nodes"]] == [("start", "start"), ("done", "end")]
     assert len(graph["edges"]) == 1
     assert edge(graph, "start", "done")["label"] == "no [repos.sys.pipeline] table"
+
+
+def test_req400_in_step():
+    assert drift() == []
+
+
+def test_req400_new_builtin_step_kind(monkeypatch):
+    monkeypatch.setattr(hooks, "STEP_KINDS", hooks.STEP_KINDS.copy())
+    monkeypatch.setattr(hooks, "BUILTIN_STEP_KINDS", hooks.BUILTIN_STEP_KINDS | {"deploy"})
+
+    @hooks.step_kind("deploy", builtin=True)
+    def deploy(ctx):
+        return None
+
+    assert any("deploy" in problem for problem in drift())
+
+
+def test_req400_renamed_bound_key():
+    bounds = (replace(DEFINITION.bounds[0], key="general.max_retries"), *DEFINITION.bounds[1:])
+    problems = drift(replace(DEFINITION, bounds=bounds))
+    assert any("max_retries" in problem and "quoted key missing" in problem for problem in problems)
+    assert any(
+        "max_retries" in problem and "missing from templates" in problem for problem in problems
+    )
+
+
+def test_req400_missing_function():
+    ticket, change = DEFINITION.levels
+    nodes = (replace(ticket.nodes[0], code="gitops.no_such_function"), *ticket.nodes[1:])
+    definition = replace(DEFINITION, levels=(replace(ticket, nodes=nodes), change))
+    assert any("gitops.no_such_function" in problem for problem in drift(definition))
+
+
+def test_req400_bound_default_differs():
+    bounds = (replace(DEFINITION.bounds[0], default=3), *DEFINITION.bounds[1:])
+    problems = drift(replace(DEFINITION, bounds=bounds))
+    assert len(problems) == 1
+    assert "max_attempts" in problems[0]
+    assert "default 3" in problems[0]
+    assert "value 2" in problems[0]
