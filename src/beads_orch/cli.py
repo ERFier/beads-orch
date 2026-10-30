@@ -2716,9 +2716,7 @@ def build_parser():
             "channel. Use this to resend or check notifications on demand; orch run sends its "
             "own notifications as questions are filed."
         ),
-    ).set_defaults(
-        f=cmd_notify
-    )
+    ).set_defaults(f=cmd_notify)
     sub.add_parser(
         "status", help="show the dispatcher's state, tickets in review and running steps"
     ).set_defaults(f=cmd_status)
@@ -2891,6 +2889,7 @@ def build_parser():
     y.add_argument("--ticket", metavar="ID", help="show the next-run prompt of this ticket")
     y.add_argument("--json", action="store_true", help="print the parts as one JSON object")
     x.set_defaults(f=cmd_prompts)
+
     def set_subcommand_descriptions(parser: argparse.ArgumentParser) -> None:
         for action in parser._actions:
             if not isinstance(action, argparse._SubParsersAction):
