@@ -5,6 +5,8 @@ from __future__ import annotations
 import dataclasses
 import json
 import os
+import shlex
+import shutil
 import stat
 
 import pytest
@@ -221,16 +223,63 @@ def _lines(ctx, name):
     return doctor.run(ctx, only=[name])
 
 
-def test_bd_ok_with_the_fake(workspace):
+def test_req415_current_bd_ok_with_the_fake(workspace):
     ws, ctx = _ctx(workspace)
+    before = {p: p.read_bytes() for p in ws.root.rglob("db.json")}
     (x,) = _lines(ctx, "bd")
     assert (x.status, x.message) == ("ok", "bd 1.3.1 (Dolt-based)")
+    assert {p: p.read_bytes() for p in ws.root.rglob("db.json")} == before
+    assert not list(ws.root.rglob("db.lock"))
+    assert not (ws.sys / ".orchestra" / "state.json").exists()
+
+
+def test_req415_old_bd_fails_doctor_but_dispatches_with_local_state(
+    workspace, tmp_path, monkeypatch
+):
+    ws, ctx = _ctx(workspace)
+    db = "csaf-toolkit"
+    tid = ws.bd(db, "create", "Old bd", "-l", "role:impl-simple", "-d", "TEST: true")["id"]
+    fake = shutil.which("bd")
+    assert fake is not None
+    _script(
+        tmp_path / "old",
+        "bd",
+        'if [ "$1" = update ] && [ "$2" = --help ]; then echo "--claim"; exit 0; fi\n'
+        'for arg in "$@"; do\n'
+        '  if [ "$arg" = --set-metadata ]; then echo "unknown flag: --set-metadata" >&2; '
+        "exit 1; fi\n"
+        "done\n"
+        f'exec {shlex.quote(fake)} "$@"',
+    )
+    monkeypatch.setenv("PATH", f"{tmp_path / 'old'}{os.pathsep}{os.environ['PATH']}")
+    before = {p: p.read_bytes() for p in ws.root.rglob("db.json")}
+    (x,) = _lines(ctx, "bd")
+    assert (x.status, x.message, x.hint) == (
+        "fail",
+        "bd lacks --set-metadata",
+        "install bd 1.3.1 or later",
+    )
+    assert {p: p.read_bytes() for p in ws.root.rglob("db.json")} == before
+    assert not (ws.sys / ".orchestra" / "state.json").exists()
+    out = ws.orch("run", "--once")
+    assert out.count(f"state: bd in {db} has no --set-metadata; shared state stays local") == 1
+    issue = ws.issues(db)[tid]
+    assert "ready-to-merge" in issue["labels"]
+    assert "orch" not in issue.get("metadata", {})
+    state = json.loads((ws.sys / ".orchestra" / "state.json").read_text())
+    assert state["tickets"][f"{db}:{tid}"]["branch"].startswith(f"feature/{tid}-")
 
 
 def test_req120_g_bd_version_runs_without_beads_dir(workspace, tmp_path, monkeypatch):
     ws, ctx = _ctx(workspace)
     monkeypatch.setenv("BEADS_DIR", "/nonexistent")
-    _script(tmp_path / "b", "bd", 'test -z "$BEADS_DIR" || exit 1; echo "bd version 1.2.0"')
+    _script(
+        tmp_path / "b",
+        "bd",
+        'test -z "$BEADS_DIR" || exit 1; '
+        'if [ "$1" = version ]; then echo "bd version 1.2.0"; '
+        'else echo "--set-metadata --claim"; fi',
+    )
     monkeypatch.setenv("PATH", f"{tmp_path / 'b'}{os.pathsep}{os.environ['PATH']}")
     (x,) = _lines(ctx, "bd")
     assert x.message == "bd 1.2.0 (Dolt-based)"
