@@ -1340,8 +1340,9 @@ def _process_meta(db, i, role, rc, s, kind_name):
                 log(f"{ref.key}: no change label for folder name {PurePosixPath(ref.path).name!r}")
         if ref:
             specs.record_plan(s, ref, db, tid, acc, view)
-        ok_ids = set(acc) if ref and ref.repo == db else _live_created(db, tid, created, False)
-        _write_test_commands(db, tid, res, ok_ids)
+        if "test_commands" in res:  # no bd show per created ticket for a result without it
+            ok = set(acc) if ref and ref.repo == db else _live_created(db, tid, created, False)
+            _write_test_commands(db, tid, res, ok)
         bd_close(db, tid, f"Planned: {', '.join(created)}")
     else:
         remove_worktree(db, tid, st.get("branch"))
@@ -1353,8 +1354,9 @@ def _process_meta(db, i, role, rc, s, kind_name):
         set_status(db, tid, "open")
         _label_replan(db, tid, res)
         listed = res.get("created")
-        ids = specs.clean_ids(listed if isinstance(listed, list) else [])
-        _write_test_commands(db, tid, res, _live_created(db, tid, ids, True))
+        if "test_commands" in res:
+            ids = specs.clean_ids(listed if isinstance(listed, list) else [])
+            _write_test_commands(db, tid, res, _live_created(db, tid, ids, True))
         _replan_depends_on(db, i, st, res)
     log(f"{tid}: {kind_name} done, created {res.get('created', [])}")
 
