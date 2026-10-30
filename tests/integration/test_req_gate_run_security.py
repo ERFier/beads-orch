@@ -31,11 +31,15 @@ def bd_log(tmp_path, monkeypatch):
     return log
 
 
-def _orch(w, *args):
+def _orch(w, *args, env=None):
     from tests.conftest import run_with_deadline
 
     return run_with_deadline(
-        [sys.executable, "-m", "beads_orch", *args], timeout=60, what=f"orch {args}", cwd=w.sys
+        [sys.executable, "-m", "beads_orch", *args],
+        timeout=60,
+        what=f"orch {args}",
+        cwd=w.sys,
+        env=env,
     )
 
 
@@ -65,11 +69,26 @@ def test_req394_dashed_target_refused_before_any_call(workspace, bd_log, target)
 @pytest.mark.parametrize(
     "target", ["HEAD~1", "refs/heads/../x", "feature/a b", "a b", "no-such-ticket"]
 )
-def test_req394_hostile_target_refused_and_nothing_moves(workspace, bd_log, target):
+def test_req394_hostile_target_refused_and_nothing_moves(workspace, bd_log, tmp_path, target):
+    """Refused with exit 2, no state change, and no git call but the read-only ref checks.
+
+    An id-shaped unknown ticket needs one read-only `bd show` to be recognised as unknown; every
+    other target fails the id rule (ADR-0021) and reaches no bd call.
+    """
+    import os
+
     w = workspace()
     before = (_worktrees(w), _refs(w), (w.sys / ".orchestra").exists())
-    r = _orch(w, "gate", "run", "--stage", "base", "--repo", "sys", "--", target)
+    trace = tmp_path / "git.trace"
+    env = {**os.environ, "GIT_TRACE": str(trace)}
+    r = _orch(w, "gate", "run", "--stage", "base", "--repo", "sys", "--", target, env=env)
     assert r.returncode == 2, r.stdout + r.stderr
+    git_calls = (
+        [x for x in trace.read_text().splitlines() if " git " in x] if trace.exists() else []
+    )
+    # a branch-shaped target may also be probed by the read-only `rev-parse --verify`
+    assert all(("check-ref-format" in x or "rev-parse" in x) for x in git_calls), git_calls
+    assert not any("rev-parse" in x for x in git_calls) or target == "no-such-ticket"
     if target == "no-such-ticket":
         # an id-shaped target needs one read-only id lookup to be recognised as unknown
         assert {c[0] for c in _bd_calls(bd_log)} <= {"show"}
