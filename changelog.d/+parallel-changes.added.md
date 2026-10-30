@@ -1,1 +1,0 @@
-A change pipeline can keep more than one change in flight: `max_changes` lets `plan` plan up to that many changes at once, and `propose_early` proposes the next change while the current ones are still worked (needs `integration_branches = true` and autonomy 3).
