@@ -202,20 +202,18 @@ class ShellBackend(LocalBackend):
 
     def argv(self, request: Request) -> list[str]:
         from . import gitops
-        from .config import C
 
         if not (request.setup or request.check):
-            return [*C.gate_shell, request.selector]
+            return [*gitops.C.gate_shell, request.selector]
         fd, status = tempfile.mkstemp(prefix="orch-gate-status-", dir=request.run_dir or None)
         os.close(fd)
         env: Any = request.env  # the runner's own dict, so the status path reaches the process
         env["ORCH_GATE_STATUS"] = status
         script = gitops.gate_script(request.setup, request.selector, request.check)
-        return [*C.gate_shell, script]
+        return [*gitops.C.gate_shell, script]
 
     def parse(self, request: Request, rc: int | None, output: str) -> dict:
         from . import gitops
-        from .config import C
         from .failures import classify_gate
 
         if rc is None:
@@ -229,7 +227,7 @@ class ShellBackend(LocalBackend):
         elif request.check and word == "check":
             name, state, kind = "check", "fail", "fail"
         else:
-            env = classify_gate(rc, output, shell=C.gate_shell[0]) == "env"
+            env = classify_gate(rc, output, shell=gitops.C.gate_shell[0]) == "env"
             name, state, kind = "command", "env" if env else "fail", "env" if env else "fail"
         return {
             "status": kind,
