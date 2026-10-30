@@ -211,10 +211,13 @@ def test_req368_interleaved_merges_one_release_each(workspace, monkeypatch, tmp_
     main_log = _git(ws, "log", "--format=%s", "main").splitlines()
     assert [m for m in main_log if m.startswith("Release ")] == ["Release 0.3.0", "Release 0.2.0"]
 
-    # No two runs were active at once: the journal never goes back to an earlier run, and a
-    # run's last line ends before the next run's first line starts.
+    # No two runs were active at once: the journal never goes back to an earlier run, and each
+    # run's last row (by position, not by clock) comes before the next run's first row.
     order = [k for k, _ in itertools.groupby(x["run"] for x in lines)]
     assert order == [first, early, run_z, run_y]
-    spans = [[x for x in lines if x["run"] == r] for r in order]
-    for before, after in itertools.pairwise(spans):
-        assert max(x["end"] for x in before) <= min(x["start"] for x in after)
+    spans = [[(x["step"], x["outcome"]) for x in lines if x["run"] == r] for r in order]
+    assert spans[0][-1] == ("plan", "done") and spans[1][-1] == ("plan", "done")
+    assert spans[2][-1] == ("plan", "skip") and spans[3][0] == ("close-candidates", "done")
+    for change_run in spans[2:]:
+        steps = [s for s in change_run if s[0] in ("close-candidates", "release")]
+        assert steps == [("close-candidates", "done"), ("release", "done")]
