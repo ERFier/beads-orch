@@ -1218,7 +1218,7 @@ def _test_budget(ctx: Context) -> list[Result]:
     if problems:
         return [Result("warn", "; ".join(problems), "; ".join(hints))]
     hint = (
-        'write JUnit XML into $ORCH_GATE_REPORT in the merge gate, see docs/extending.md '
+        "write JUnit XML into $ORCH_GATE_REPORT in the merge gate, see docs/extending.md "
         '"Gates in other languages"; a gate script that writes it clears this warning after '
         "its first full merge gate"
     )

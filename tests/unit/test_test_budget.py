@@ -559,14 +559,28 @@ def test_req382_journal_shows_a_report(monkeypatch, tmp_path):
     monkeypatch.setattr(journal, "path", lambda: tmp_path / "journal.jsonl")
     _write_doctor_journal(
         tmp_path / "journal.jsonl",
-        {"v": 1, "type": "gate", "repo": "r", "stage": "merge", "scope": "full", "outcome": "passed"},
         {
-            "v": 1, "type": "gate", "repo": "r", "stage": "merge", "scope": "full",
-            "outcome": "passed", "tests": {},
+            "v": 1,
+            "type": "gate",
+            "repo": "r",
+            "stage": "merge",
+            "scope": "full",
+            "outcome": "passed",
+        },
+        {
+            "v": 1,
+            "type": "gate",
+            "repo": "r",
+            "stage": "merge",
+            "scope": "full",
+            "outcome": "passed",
+            "tests": {},
         },
     )
     result = doctor._test_budget(
-        _doctor_budget_ctx({"test_budget_s": 30, "integration_branches": True, "test_command": "make test"})
+        _doctor_budget_ctx(
+            {"test_budget_s": 30, "integration_branches": True, "test_command": "make test"}
+        )
     )[0]
     assert result.status == "ok"
 
@@ -575,13 +589,49 @@ def test_req382_journal_shows_no_report(monkeypatch, tmp_path):
     monkeypatch.setattr(journal, "path", lambda: tmp_path / "journal.jsonl")
     _write_doctor_journal(
         tmp_path / "journal.jsonl",
-        {"v": 1, "type": "gate", "repo": "r", "stage": "merge", "scope": "full", "outcome": "passed", "rules": ["x"], "tests": {}},
-        {"v": 1, "type": "gate", "repo": "r", "stage": "merge", "scope": "full", "outcome": "failed"},
-        {"v": 1, "type": "gate", "repo": "other", "stage": "merge", "scope": "full", "outcome": "passed"},
-        {"v": 1, "type": "gate", "repo": "r", "stage": "merge", "scope": "full", "outcome": "passed"},
+        {
+            "v": 1,
+            "type": "gate",
+            "repo": "r",
+            "stage": "merge",
+            "scope": "full",
+            "outcome": "passed",
+            "rules": ["x"],
+            "tests": {},
+        },
+        {
+            "v": 1,
+            "type": "gate",
+            "repo": "r",
+            "stage": "merge",
+            "scope": "full",
+            "outcome": "failed",
+        },
+        {
+            "v": 1,
+            "type": "gate",
+            "repo": "other",
+            "stage": "merge",
+            "scope": "full",
+            "outcome": "passed",
+        },
+        {
+            "v": 1,
+            "type": "gate",
+            "repo": "r",
+            "stage": "merge",
+            "scope": "full",
+            "outcome": "passed",
+        },
     )
     result = doctor._test_budget(
-        _doctor_budget_ctx({"test_budget_s": 30, "integration_branches": True, "test_command": "${ORCH_GATE_REPORT}"})
+        _doctor_budget_ctx(
+            {
+                "test_budget_s": 30,
+                "integration_branches": True,
+                "test_command": "${ORCH_GATE_REPORT}",
+            }
+        )
     )[0]
     assert result.status == "warn"
     assert "newest full merge gate" in result.message
@@ -603,7 +653,9 @@ def test_req382_no_budget_does_not_read_journal(monkeypatch):
 def test_req382_gate_rule_report_command(monkeypatch, tmp_path, rule, expected):
     monkeypatch.setattr(journal, "path", lambda: tmp_path / "journal.jsonl")
     result = doctor._test_budget(
-        _doctor_budget_ctx({"test_budget_s": 30, "integration_branches": True, "gate_rules": [rule]})
+        _doctor_budget_ctx(
+            {"test_budget_s": 30, "integration_branches": True, "gate_rules": [rule]}
+        )
     )[0]
     assert result.status == expected
 
