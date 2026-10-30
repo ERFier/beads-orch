@@ -33,6 +33,7 @@ from .beads import (
     issue,
     labels,
     notes_append,
+    title_set,
 )
 from .candidates import CUT_NOTE, NAME_RE, TEXT_MAX, TITLE_MAX, is_candidate
 from .config import PIPELINE_DEFAULTS, C, Config, ConfigError, all_dbs, base_of, repo_path
@@ -1968,10 +1969,36 @@ def _follow_up_dir(db: str, commit: str, name: str) -> str | None:
     return found[-1] if found else None
 
 
+def _follow_up_version(e: dict, db: str, tag: str) -> Outcome | None:
+    """Retitle each recorded open `(unreleased)` ticket to `(<tag>)`; a failure is a hold."""
+    for rec in list(e["unreleased"]):
+        tid = rec["ticket"]
+        try:
+            check_change_name(rec["name"])
+            if issue(db, tid).get("status") == "closed":
+                log(f"pipeline {db}: follow-up: {tid} closed before {tag}, not versioned")
+            else:
+                title_set(
+                    db,
+                    tid,
+                    f"Workflow follow-up of {rec['name']} ({tag})",
+                    f"released as {tag} (pipeline run {e['run']})",
+                )
+                log(f"pipeline {db}: follow-up: {tid} versioned as {tag}")
+        except Exception as ex:  # noqa: BLE001 - becomes a hold, retried after resume
+            return _fail(f"follow-up: {tid} not versioned: {type(ex).__name__}")
+        e["unreleased"] = e["unreleased"][1:]
+    return None
+
+
 def _follow_up(ctx: StepContext) -> Outcome:
     """`follow-up`: file the archived Workflow follow-up as one human task (ADR-0062)."""
     e, db = ctx.entry, ctx.db
     tag, name = e["tag"], e["name"]
+    if tag and isinstance(tag, str):
+        failed = _follow_up_version(e, db, tag)
+        if failed is not None:
+            return failed
     if name is None:
         return _follow_up_done(db, "follow-up skipped: no change in this run")
     if repo_format(db) != "openspec":
