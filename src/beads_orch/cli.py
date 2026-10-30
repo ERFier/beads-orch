@@ -18,6 +18,7 @@ import subprocess
 import sys
 import time
 import uuid
+import weakref
 from collections.abc import Sequence
 from datetime import UTC, date, datetime, timedelta
 from importlib import resources
@@ -2624,47 +2625,81 @@ def cmd_prompts_show(a):
     return 0
 
 
+PATH_ARGUMENTS: weakref.WeakSet[argparse.Action] = weakref.WeakSet()
+
+
+def _complete_none(**_kwargs):
+    return {}
+
+
+def _completes(action: argparse.Action, kind: str) -> argparse.Action:
+    """Declare what Tab offers for a value argument (ADR-0077 Decision 2).
+
+    `kind` is a value kind (a key of `_COMPLETERS`), `none` (nothing) or `path` (file names, the
+    only kind that falls back to argcomplete's default completer).
+    """
+    if kind == "path":
+        PATH_ARGUMENTS.add(action)
+    elif kind == "none":
+        action.completer = _complete_none  # type: ignore[attr-defined]
+    else:
+        action.completer = _COMPLETERS[kind]  # type: ignore[attr-defined]
+    return action
+
+
+def _arg(
+    parser: argparse.ArgumentParser | argparse._ArgumentGroup, kind: str, *args, **kwargs
+) -> argparse.Action:
+    return _completes(parser.add_argument(*args, **kwargs), kind)
+
+
 def add_ask_args(x: argparse.ArgumentParser, *, free_text_required: bool = True) -> None:
     # free_text_required=False (orch-agent) leaves the free-text options unset (None) so that
     # agentcli can tell "absent" from "empty" before it reads them from stdin (ADR-0008).
     text_default = "" if free_text_required else None
-    x.add_argument("--blocks", required=True, help="ticket the question blocks")
-    x.add_argument("--question", required=free_text_required, help="the question")
-    x.add_argument("--context", default=text_default, help="background for the answerer")
-    x.add_argument(
+    _arg(x, "none", "--blocks", required=True, help="ticket the question blocks")
+    _arg(x, "none", "--question", required=free_text_required, help="the question")
+    _arg(x, "none", "--context", default=text_default, help="background for the answerer")
+    _arg(
+        x,
+        "none",
         "--option",
         action="append",
         default=[] if free_text_required else None,
         help="a possible answer as KEY=TEXT (repeatable)",
     )
-    x.add_argument("--suggest", default=text_default, help="the asker's suggested answer")
+    _arg(x, "none", "--suggest", default=text_default, help="the asker's suggested answer")
     x.add_argument(
         "--answerer",
         choices=["opus", "human", "system"],
         default="opus",
         help="who answers: opus, human or system",
     )
-    x.add_argument("--db", help="repo of the ticket (default: found by id)")
+    _arg(x, "repos", "--db", help="repo of the ticket (default: found by id)")
 
 
 def add_ids_args(x: argparse.ArgumentParser) -> None:
-    x.add_argument("prefix", help="id prefix, e.g. ADR-, REQ- or R-")
-    x.add_argument("--count", default="1", help="how many ids to reserve (1–20)")
+    _arg(x, "none", "prefix", help="id prefix, e.g. ADR-, REQ- or R-")
+    _arg(x, "none", "--count", default="1", help="how many ids to reserve (1–20)")
 
 
 def add_backlog_args(x: argparse.ArgumentParser, *, free_text_required: bool = True) -> None:
-    x.add_argument("--title", required=free_text_required, help="ticket title")
-    x.add_argument(
-        "--details", default="" if free_text_required else None, help="ticket description"
+    _arg(x, "none", "--title", required=free_text_required, help="ticket title")
+    _arg(
+        x,
+        "none",
+        "--details",
+        default="" if free_text_required else None,
+        help="ticket description",
     )
-    x.add_argument("--from", dest="from_", help="ticket the finding was discovered in")
+    _arg(x, "none", "--from", dest="from_", help="ticket the finding was discovered in")
     x.add_argument(
         "--type",
         default="task",
         choices=["task", "bug", "feature", "chore"],
         help="ticket type",
     )
-    x.add_argument("--db", help="repo to file it in (default: found by --from)")
+    _arg(x, "repos", "--db", help="repo to file it in (default: found by --from)")
 
 
 DESCRIPTION = (
@@ -2680,7 +2715,7 @@ usual flow:
   orch pending, orch approve ID     record approvals of reviewed work
   orch status, orch logs, orch metrics
 docs: README.md and docs/ in the beads-orch repository"""
-HIDDEN_COMMANDS = frozenset({"__complete"})
+HIDDEN_COMMANDS: frozenset[str] = frozenset()
 
 
 def build_parser():
@@ -2690,8 +2725,11 @@ def build_parser():
         epilog=EPILOG,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    p.add_argument(
-        "--config", help=f"path to {CONFIG_NAME} (default: $ORCH_CONFIG or search upward)"
+    _arg(
+        p,
+        "path",
+        "--config",
+        help=f"path to {CONFIG_NAME} (default: $ORCH_CONFIG or search upward)",
     )
     p.add_argument(
         "--version",
@@ -2709,26 +2747,33 @@ def build_parser():
     x.set_defaults(f=cmd_init, needs_config=False)
 
     x = sub.add_parser("plan", help="turn a request or a spec into tickets")
-    x.add_argument("text", nargs="?", default="", help="the request in plain words")
-    x.add_argument("--file", help="read the request from FILE")
-    x.add_argument("--repo", help="repo to plan in (default: the system repo)")
-    x.add_argument(
+    _arg(x, "none", "text", nargs="?", default="", help="the request in plain words")
+    _arg(x, "path", "--file", help="read the request from FILE")
+    _arg(x, "repos", "--repo", help="repo to plan in (default: the system repo)")
+    _arg(
+        x,
+        "path",
         "--spec",
         help="spec folder in the repo: a Spec Kit feature (specs/003-name) "
         "or an OpenSpec change (openspec/changes/name)",
     )
-    x.add_argument("--change", help="OpenSpec change name; short for --spec openspec/changes/NAME")
+    _arg(
+        x,
+        "changes",
+        "--change",
+        help="OpenSpec change name; short for --spec openspec/changes/NAME",
+    )
     x.set_defaults(f=cmd_plan)
 
     x = sub.add_parser(
         "spec-constitution", help="print a Spec Kit constitution that points to AGENTS.md and ADRs"
     )
-    x.add_argument("--repo", help="repo to write the constitution for (default: the system repo)")
+    _arg(x, "repos", "--repo", help="repo to write the constitution for (default: the system repo)")
     x.set_defaults(f=cmd_spec_constitution)
 
     x = sub.add_parser("run", help="dispatch ready tickets to agents")
     x.add_argument("--once", action="store_true", help="run one pass, then stop")
-    x.add_argument("--max", type=int, help="stop after N tickets")
+    _arg(x, "none", "--max", type=int, help="stop after N tickets")
     x.set_defaults(f=cmd_run)
 
     x = sub.add_parser("ask", help="ask a question that blocks a ticket")
@@ -2741,7 +2786,7 @@ def build_parser():
 
     x = sub.add_parser("ids", help="reserve the next free ids of a prefix such as ADR-, REQ-")
     add_ids_args(x)
-    x.add_argument("--repo", help="repo to reserve in (default: the only repo)")
+    _arg(x, "repos", "--repo", help="repo to reserve in (default: the only repo)")
     x.set_defaults(f=cmd_ids)
 
     x = sub.add_parser("questions", help="list open questions for a human")
@@ -2754,17 +2799,24 @@ def build_parser():
     x.set_defaults(f=cmd_questions)
 
     x = sub.add_parser("answer", help="answer an open question")
-    x.add_argument("qid", help="question id")
-    x.add_argument("answer", help="the answer text or option key")
-    x.add_argument("--note", help="a note kept with the answer")
+    _arg(x, "questions", "qid", help="question id")
+    _arg(x, "none", "answer", help="the answer text or option key")
+    _arg(x, "none", "--note", help="a note kept with the answer")
     x.add_argument(
         "--general", action="store_true", help="also record the answer as a general decision"
     )
     x.set_defaults(f=cmd_answer)
 
     sub.add_parser("pending", help="list tickets waiting for approval").set_defaults(f=cmd_pending)
-    x = sub.add_parser("approve", help="record approvals; orch run merges the approved tickets")
-    x.add_argument("ids", nargs="+", help="ticket ids to approve")
+    x = sub.add_parser(
+        "approve",
+        help="record approvals; orch run merges the approved tickets",
+        description=(
+            "Tab completion offers ready-to-merge tickets (at most 20); other tickets, closed "
+            "ones included, still work when typed."
+        ),
+    )
+    _arg(x, "approve", "ids", nargs="+", help="ticket ids to approve")
     x.set_defaults(f=cmd_approve)
     sub.add_parser(
         "notify",
@@ -2781,31 +2833,44 @@ def build_parser():
     x = sub.add_parser(
         "queue", help="show which tickets orch run starts next and, with --all, why others wait"
     )
-    x.add_argument("--repo", metavar="DB", help="only this repo")
+    _arg(x, "repos", "--repo", metavar="DB", help="only this repo")
     x.add_argument("--all", action="store_true", help="also list the tickets that wait, with why")
     x.add_argument("--json", action="store_true", help="print one JSON document")
     x.set_defaults(f=cmd_queue)
-    x = sub.add_parser("logs", help="list a ticket's journaled runs or print one run's log")
-    x.add_argument("ticket", help="ticket id")
-    x.add_argument("--repo", help="repo of the ticket")
+    x = sub.add_parser(
+        "logs",
+        help="list a ticket's journaled runs or print one run's log",
+        description="Tab completion offers only tickets with journaled runs.",
+    )
+    _arg(x, "run-tickets", "ticket", help="ticket id")
+    _arg(x, "repos", "--repo", help="repo of the ticket")
     g = x.add_mutually_exclusive_group()
     g.add_argument("--last", action="store_true", help="the ticket's last agent run")
-    g.add_argument("--run", type=int, metavar="N", help="the Nth agent run (1-based)")
+    _arg(g, "none", "--run", type=int, metavar="N", help="the Nth agent run (1-based)")
     x.set_defaults(f=cmd_logs)
     x = sub.add_parser("metrics", help="sum the run journal per change, ticket, role, tool and day")
-    x.add_argument(
+    _arg(
+        x,
+        "none",
         "--since",
         type=date.fromisoformat,
         metavar="YYYY-MM-DD",
         help="only runs since this day",
     )
-    x.add_argument(
+    _arg(
+        x,
+        "none",
         "--host",
         metavar="HOST",
         help="only lines of this host id, or 'unknown' for lines without one",
     )
-    x.add_argument(
-        "--csv", type=Path, metavar="DIR", help="also write the tables as CSV files into DIR"
+    _arg(
+        x,
+        "path",
+        "--csv",
+        type=Path,
+        metavar="DIR",
+        help="also write the tables as CSV files into DIR",
     )
     x.add_argument(
         "--tests",
@@ -2817,14 +2882,14 @@ def build_parser():
         "unpause",
         help="end a provider pause early; without a provider, every pause and the dispatch pause",
     )
-    x.add_argument("provider", nargs="?", help="provider to unpause (default: all)")
+    _arg(x, "paused", "provider", nargs="?", help="provider to unpause (default: all)")
     x.set_defaults(f=cmd_unpause)
     x = sub.add_parser(
         "pause",
         help="pause one provider, or with --all every new ticket, until orch unpause "
         "or the given end",
     )
-    x.add_argument("provider", nargs="?", help="a provider of a configured tool")
+    _arg(x, "providers", "provider", nargs="?", help="a provider of a configured tool")
     x.add_argument(
         "--all",
         action="store_true",
@@ -2832,19 +2897,31 @@ def build_parser():
         help="hold every new ticket and agent run; merges continue",
     )
     g = x.add_mutually_exclusive_group()
-    g.add_argument("--for", dest="for_", metavar="DURATION", help="<n>m, <n>h or <n>d")
-    g.add_argument("--until", metavar="TIME", help="HH:MM or YYYY-MM-DDTHH:MM, local time")
-    x.add_argument("--reason", metavar="TEXT", default="", help="why, shown by orch status")
+    _arg(g, "none", "--for", dest="for_", metavar="DURATION", help="<n>m, <n>h or <n>d")
+    _arg(g, "none", "--until", metavar="TIME", help="HH:MM or YYYY-MM-DDTHH:MM, local time")
+    _arg(x, "none", "--reason", metavar="TEXT", default="", help="why, shown by orch status")
     x.set_defaults(f=cmd_pause, pause_usage=x.format_usage())
     for name, fn, text in (
         ("expedite", cmd_expedite, "run a ticket tree or an OpenSpec change first"),
         ("unexpedite", cmd_unexpedite, "remove an expedite mark"),
     ):
-        x = sub.add_parser(name, help=text)
+        offered = (
+            "open root tickets that are not expedited"
+            if name == "expedite"
+            else "expedited tickets"
+        )
+        x = sub.add_parser(
+            name,
+            help=text,
+            description=(
+                f"Tab completion offers {offered} (at most 20); other tickets, closed ones "
+                "included, still work when typed."
+            ),
+        )
         g = x.add_mutually_exclusive_group(required=True)
-        g.add_argument("ticket", nargs="?", help="root ticket id")
-        g.add_argument("--change", metavar="NAME", help="OpenSpec change name")
-        x.add_argument("--repo", help="repo of the ticket or change")
+        _arg(g, f"{name}-tickets", "ticket", nargs="?", help="root ticket id")
+        _arg(g, "changes", "--change", metavar="NAME", help="OpenSpec change name")
+        _arg(x, "repos", "--repo", help="repo of the ticket or change")
         x.set_defaults(f=fn)
     x = sub.add_parser(
         "candidates", help="rank and batch open OpenSpec candidates, apply accepted proposals"
@@ -2855,9 +2932,18 @@ def build_parser():
     )
     cs.add_parser("rank", help="create a ranking ticket unless one is open")
     y = cs.add_parser("accept", help="apply the shown rows with these numbers, or all of them")
-    y.add_argument("items", nargs="+", metavar="N|all", help="row numbers from orch candidates")
-    y = cs.add_parser("pin", help="put the batches of these candidates first")
-    y.add_argument(
+    _arg(y, "none", "items", nargs="+", metavar="N|all", help="row numbers from orch candidates")
+    y = cs.add_parser(
+        "pin",
+        help="put the batches of these candidates first",
+        description=(
+            "Tab completion offers open `openspec-candidate` tickets (at most 20); other "
+            "tickets, closed ones included, still work when typed."
+        ),
+    )
+    _arg(
+        y,
+        "candidates",
         "names",
         nargs="*",
         metavar="CANDIDATE",
@@ -2875,20 +2961,37 @@ def build_parser():
         ("accept", "vouch for existing decision records"),
         ("retire", "take registered decision records out of the prompt"),
     ):
-        y = ds.add_parser(name, help=help_text)
-        y.add_argument("--repo", required=True, metavar="DB", help="the repo database")
+        y = ds.add_parser(
+            name,
+            help=help_text,
+            description=(
+                "Tab completion offers unregistered decision records (at most 20); other "
+                "tickets, closed ones included, still work when typed."
+                if name == "accept"
+                else None
+            ),
+        )
+        _arg(y, "repos", "--repo", required=True, metavar="DB", help="the repo database")
         if name == "import":
-            y.add_argument("path", help="decision log file or ADR folder")
+            _arg(y, "path", "path", help="decision log file or ADR folder")
             y.add_argument("--dry-run", action="store_true", help="show entries without writing")
-            y.add_argument(
-                "--only", action="append", default=[], metavar="KEY", help="import this key"
+            _arg(
+                y,
+                "none",
+                "--only",
+                action="append",
+                default=[],
+                metavar="KEY",
+                help="import this key",
             )
         elif name == "accept":
-            y.add_argument("ids", nargs="+", metavar="ID", help="existing decision record ids")
+            _arg(
+                y, "decisions", "ids", nargs="+", metavar="ID", help="existing decision record ids"
+            )
         elif name == "retire":
-            y.add_argument("ids", nargs="+", metavar="ID", help="registered decision record ids")
-            y.add_argument("--by", metavar="ID", help="the decision record that replaces them")
-            y.add_argument("--reason", required=True, help="why the records are retired")
+            _arg(y, "none", "ids", nargs="+", metavar="ID", help="registered decision record ids")
+            _arg(y, "none", "--by", metavar="ID", help="the decision record that replaces them")
+            _arg(y, "none", "--reason", required=True, help="why the records are retired")
     x.set_defaults(f=cmd_decisions)
     x = sub.add_parser("pipeline", help="show and control the change pipeline of each repo")
     x.add_argument("--json", action="store_true", help="print the pipelines as one JSON object")
@@ -2903,11 +3006,15 @@ def build_parser():
     ):
         y = ps.add_parser(name, help=text)
         if name == "start":
-            y.add_argument("batch", metavar="BATCH", help="a batch name of orch candidates")
+            _arg(y, "batches", "batch", metavar="BATCH", help="a batch name of orch candidates")
         if name == "skip":
-            y.add_argument("step", metavar="STEP", help="the current step of the run")
-        y.add_argument(
-            "--repo", metavar="DB", help="the repo (default: the only one with a pipeline)"
+            _arg(y, "steps", "step", metavar="STEP", help="the current step of the run")
+        _arg(
+            y,
+            "repos",
+            "--repo",
+            metavar="DB",
+            help="the repo (default: the only one with a pipeline)",
         )
     x.set_defaults(f=cmd_pipeline)
     x = sub.add_parser("secret", help="store and check the secrets orch.toml refers to")
@@ -2915,29 +3022,35 @@ def build_parser():
         dest="action", required=True, metavar="ACTION", help="what to do with the secret"
     )
     y = ps.add_parser("set", help="store a secret in the keyring (value from stdin or a prompt)")
-    y.add_argument("name", metavar="NAME", help="the secret name")
+    _arg(y, "secrets", "name", metavar="NAME", help="the secret name")
     y = ps.add_parser("check", help="show where each secret resolves from, never its value")
-    y.add_argument(
-        "names", nargs="*", metavar="NAME", help="secret names (default: those orch.toml uses)"
+    _arg(
+        y,
+        "secrets",
+        "names",
+        nargs="*",
+        metavar="NAME",
+        help="secret names (default: those orch.toml uses)",
     )
     ps.add_parser("list", help="list the secret references of orch.toml and their sources")
     y = ps.add_parser("rm", help="remove a secret from the keyring")
-    y.add_argument("name", metavar="NAME", help="the secret name")
+    _arg(y, "secrets", "name", metavar="NAME", help="the secret name")
     x.set_defaults(f=cmd_secret)
     x = sub.add_parser("doctor", help="check this host, the configuration and the tools")
     x.add_argument("--gate", action="store_true", help="also run each repo's gate setup probe")
     x.add_argument("--live", action="store_true", help="also run each agent tool once (uses quota)")
     x.add_argument("--list", action="store_true", help="list the checks and exit")
-    x.add_argument("--only", metavar="NAME", help="run only the check NAME")
+    _arg(x, "checks", "--only", metavar="NAME", help="run only the check NAME")
     x.set_defaults(f=cmd_doctor, needs_config=False)
     x = sub.add_parser("completion", help="print a shell completion script")
-    x.add_argument("shell", choices=["bash"], help="the shell to print the script for")
-    x.set_defaults(f=cmd_completion, needs_config=False)
-    x = sub.add_parser("__complete")
-    x.add_argument("kind")
-    x.set_defaults(f=cmd_complete, needs_config=False)
-    x = sub.add_parser("prompts", help="list bundled prompts or copy them for customisation")
     x.add_argument(
+        "shell", choices=["bash", "zsh", "fish"], help="the shell to print the script for"
+    )
+    x.set_defaults(f=cmd_completion, needs_config=False)
+    x = sub.add_parser("prompts", help="list bundled prompts or copy them for customisation")
+    _arg(
+        x,
+        "prompts",
         "--copy",
         nargs="+",
         metavar="NAME|all",
@@ -2946,10 +3059,23 @@ def build_parser():
     ps = x.add_subparsers(
         dest="action", required=False, metavar="ACTION", help="without one: list or copy"
     )
-    y = ps.add_parser("show", help="print the prompt a role or ticket gets, part by part")
-    y.add_argument("role", nargs="?", metavar="ROLE", help="a role of orch.toml [roles]")
-    y.add_argument("--repo", metavar="DB", help="the repo (default: the only one of the level)")
-    y.add_argument("--ticket", metavar="ID", help="show the next-run prompt of this ticket")
+    y = ps.add_parser(
+        "show",
+        help="print the prompt a role or ticket gets, part by part",
+        description=(
+            "Tab completion offers open tickets with a `role:` label (at most 20); other "
+            "tickets, closed ones and tickets beyond the bound included, still work when typed."
+        ),
+    )
+    _arg(y, "roles", "role", nargs="?", metavar="ROLE", help="a role of orch.toml [roles]")
+    _arg(y, "repos", "--repo", metavar="DB", help="the repo (default: the only one of the level)")
+    _arg(
+        y,
+        "prompt-tickets",
+        "--ticket",
+        metavar="ID",
+        help="show the next-run prompt of this ticket",
+    )
     y.add_argument("--json", action="store_true", help="print the parts as one JSON object")
     x.set_defaults(f=cmd_prompts)
 
@@ -2969,68 +3095,43 @@ def build_parser():
     return p
 
 
-COMPLETE_KINDS = {
-    ("answer", "qid"): "questions",
-    ("approve", "ids"): "approve",
-    ("pause", "provider"): "providers",
-    ("unpause", "provider"): "paused",
-    ("prompts", "--copy"): "prompts",
-    ("queue", "--repo"): "repos",
-    ("plan", "--change"): "changes",
-    ("expedite", "--change"): "changes",
-    ("unexpedite", "--change"): "changes",
-}
-_COMPLETION_WORD = re.compile(r"^-{0,2}[A-Za-z0-9][A-Za-z0-9_.-]*$")
+COMPLETION_HINT = 'shell completion not installed: pip install "beads-orch[completion]"'
 
 
-def _completion_words(words) -> str:
-    out = []
-    for w in words:
-        if not isinstance(w, str) or not _COMPLETION_WORD.fullmatch(w):
-            raise ValueError(f"unsafe word for the completion script: {w!r}")
-        out.append(w)
-    return " ".join(out)
+def _argcomplete():
+    """The argcomplete module, or None without the `completion` extra (ADR-0077 D1)."""
+    try:
+        import argcomplete
+        import argcomplete.completers
+    except ImportError:
+        return None
+    return argcomplete
 
 
-def render_bash(parser: argparse.ArgumentParser) -> str:
-    """Render templates/completion.bash from the parser; words are validated (ADR-0023 D6)."""
-    template = (
-        resources.files("beads_orch").joinpath("templates", "completion.bash").read_text("utf-8")
-    )
-    sub = next(x for x in parser._actions if isinstance(x, argparse._SubParsersAction))
-    top = [o for x in parser._actions for o in x.option_strings]
-    commands = [n for n in sub.choices if n not in HIDDEN_COMMANDS]
-    arms = []
-    for name in commands:
-        words: list[str] = []
-        kinds: list[str] = []
-        positional = ""
-        for x in sub.choices[name]._actions:
-            if x.option_strings:
-                words += x.option_strings
-                words += list(x.choices or ())
-                if x.nargs != 0:
-                    for o in x.option_strings:
-                        kind = _completion_words(
-                            [COMPLETE_KINDS[(name, o)]] if (name, o) in COMPLETE_KINDS else []
-                        )
-                        kinds.append(f"{_completion_words([o])}={kind}")
-            else:
-                words += list(x.choices or ())
-                positional = positional or COMPLETE_KINDS.get((name, x.dest), "")
-        arms.append(
-            f"        {_completion_words([name])}) _orch_sub '{_completion_words(words)}' "
-            f"'{' '.join(kinds)}' '{_completion_words([positional][: 1 if positional else 0])}' ;;"
-        )
-    return (
-        template.replace("@ORCH_TOP@", _completion_words(top))
-        .replace("@ORCH_COMMANDS@", _completion_words(commands))
-        .replace("@ORCH_CASES@", "\n".join(arms))
+def _complete_on_tab(parser: argparse.ArgumentParser) -> None:
+    """Answer a Tab (`_ARGCOMPLETE` set); without the extra exit 1 and write nothing."""
+    argcomplete = _argcomplete()
+    if argcomplete is None:
+        raise SystemExit(1)
+    argcomplete.autocomplete(
+        parser,
+        default_completer=argcomplete.completers.FilesCompleter(),
+        always_complete_options="long",
+        exclude=sorted(HIDDEN_COMMANDS),
     )
 
 
 def cmd_completion(a):
-    print(render_bash(build_parser()), end="")
+    argcomplete = _argcomplete()
+    if argcomplete is None:
+        print(COMPLETION_HINT, file=sys.stderr)
+        return 1
+    print(
+        argcomplete.shellcode(
+            ["orch"], shell=a.shell, complete_arguments=["-o", "nospace"], argcomplete_script="orch"
+        ),
+        end="",
+    )
 
 
 def _load_for_doctor(config: str | None) -> str | None:
@@ -3188,25 +3289,42 @@ def cmd_doctor(a):
         raise SystemExit(1)
 
 
-COMPLETE_MAX_VALUE = 200
-APPROVE_CACHE = "completion-approve.json"
-APPROVE_CACHE_TTL = 10
-APPROVE_CACHE_MAX_BYTES = 1 << 20
-APPROVE_CACHE_MAX_IDS = 1000
+COMPLETE_MAX_TITLE = 80
+COMPLETE_MAX_TICKETS = 20
+COMPLETE_CACHE_TTL = 10
+COMPLETE_CACHE_MAX_BYTES = 1 << 20
+COMPLETE_CACHE_MAX_IDS = 1000
+_COMPLETION_VALUE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,199}$")
 
 
-def _complete_clean(values) -> list[str]:
-    """Keep only short, printable `str` values (every source and the cache, ADR-0023 D6)."""
-    return [
-        v
-        for v in values
-        if isinstance(v, str) and 0 < len(v) <= COMPLETE_MAX_VALUE and v.isprintable()
-    ]
+def _complete_word(values) -> list[str]:
+    """Keep only validated words, from every source and every cache (ADR-0077 Decision 5)."""
+    return [v for v in values if isinstance(v, str) and _COMPLETION_VALUE.fullmatch(v)]
 
 
-def _approve_cache_read() -> list[str] | None:
-    """The cached ready-to-merge ids when the cache is valid and fresh, else None."""
-    path = C.data / APPROVE_CACHE
+def _complete_title(text) -> str:
+    """A description for zsh and fish: one printable line of at most 80 characters."""
+    if not isinstance(text, str):
+        return ""
+    text = re.sub(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|.)?", "", text)
+    text = re.sub(r"[\n\r\t\v\f]", " ", text)
+    text = "".join(c for c in text if c.isprintable())
+    text = re.sub(r" {2,}", " ", text).strip()
+    if len(text) > COMPLETE_MAX_TITLE:
+        text = text[: COMPLETE_MAX_TITLE - 1].rstrip() + "…"
+    return text
+
+
+def _complete_titled(titles) -> dict[str, str]:
+    """Validated ids with cleaned descriptions; an empty description keeps the id."""
+    if not isinstance(titles, dict):
+        return {}
+    return {i: _complete_title(t) for i, t in titles.items() if _complete_word([i])}
+
+
+def _cache_read(kind: str, repo: str | None = None) -> dict[str, str] | None:
+    """The cached ids of `kind` with their titles when the cache is valid and fresh, else None."""
+    path = C.data / f"completion-{kind}.json"
     try:
         flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
         fd = os.open(path, flags)
@@ -3214,115 +3332,312 @@ def _approve_cache_read() -> list[str] | None:
         return None
     try:
         st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or st.st_size > APPROVE_CACHE_MAX_BYTES:
+        if not stat.S_ISREG(st.st_mode) or st.st_size > COMPLETE_CACHE_MAX_BYTES:
             return None
         with os.fdopen(fd, "rb", closefd=False) as f:
-            d = json.loads(f.read(APPROVE_CACHE_MAX_BYTES + 1))
+            d = json.loads(f.read(COMPLETE_CACHE_MAX_BYTES + 1))
     except (OSError, ValueError):
         return None
     finally:
         os.close(fd)
     if not isinstance(d, dict) or d.get("v") != 1 or d.get("config") != str(C.path):
         return None
+    if d.get("repo") != repo:
+        return None
     t, ids = d.get("time"), d.get("ids")
     if isinstance(t, bool) or not isinstance(t, (int, float)):
         return None
-    if not 0 <= time.time() - t < APPROVE_CACHE_TTL:
+    if not 0 <= time.time() - t < COMPLETE_CACHE_TTL:
         return None
     if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
         return None
-    return _complete_clean(ids)
+    titles = d.get("titles")
+    titles = titles if isinstance(titles, dict) else {}
+    return _complete_titled({i: titles.get(i) for i in ids})
 
 
-def _approve_cache_write(ids: list[str]) -> None:
+def _cache_write(kind: str, ids: dict[str, str], repo: str | None = None) -> None:
     """Write the cache atomically; only into an existing data directory; errors are ignored."""
     if not C.data.is_dir():
         return
-    tmp = C.data / f"{APPROVE_CACHE}.{os.getpid()}.tmp"
+    name = f"completion-{kind}.json"
+    tmp = C.data / f"{name}.{os.getpid()}.tmp"
     body = {
         "v": 1,
         "config": str(C.path),
+        "repo": repo,
         "time": time.time(),
-        "ids": ids[:APPROVE_CACHE_MAX_IDS],
+        "ids": list(ids)[:COMPLETE_CACHE_MAX_IDS],
+        "titles": {i: ids[i] for i in list(ids)[:COMPLETE_CACHE_MAX_IDS] if ids[i]},
     }
     try:
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(json.dumps(body))
-        os.replace(tmp, C.data / APPROVE_CACHE)
+        os.replace(tmp, C.data / name)
     except OSError:
         pass
 
 
-def _complete_values(kind: str) -> list[str]:
-    """Completion candidates for `kind`; needs `C` loaded except for `prompts`."""
-    out: list[str] = []
-    if kind == "prompts":
-        out = sorted(
-            p.name
-            for p in resources.files("beads_orch").joinpath("prompts").iterdir()
-            if p.name.endswith(".md")
-        )
-        out.append("all")
-    elif kind == "questions":
-        out = [q["id"] for q in q_all() if not q.get("answer")]
-    elif kind == "providers":
-        out = _complete_clean(sorted({strategies.provider_of(t) for t in C.tools}))
-    elif kind == "approve":
-        cached = _approve_cache_read()
-        if cached is not None:
-            return cached
-        out = [
-            x["id"]
-            for db in all_dbs()
-            for x in open_issues(db)
-            if has_label(db, x, "ready-to-merge")
-        ]
-        out = _complete_clean(out)[:APPROVE_CACHE_MAX_IDS]
-        _approve_cache_write(out)
-    elif kind == "paused":
-        now = datetime.now(UTC)
-        out = [
-            k
-            for k, e in pause_entries(load_state(), now).items()
-            if e["until"] is None or e["until"] > now
-        ]
-    elif kind == "repos":
-        out = sorted(all_dbs())
-    elif kind == "changes":
-        names: set[str] = set()
-        for db in all_dbs():
+def _complete_dbs(parsed_args) -> list[str]:
+    """The repos a ticket completion reads: the typed `--repo` when configured, else all."""
+    repo = getattr(parsed_args, "repo", None)
+    if repo is None:
+        return all_dbs()
+    return [repo] if repo in C.repos else []
+
+
+def _bd_ids(kind: str, parsed_args, rows_of, limit: int = COMPLETE_CACHE_MAX_IDS) -> dict[str, str]:
+    """Ids of `kind` with titles from one cached `bd list` per repo: `rows_of(db)` gives
+    (priority, id, title)."""
+    repo = getattr(parsed_args, "repo", None)
+    cached = _cache_read(kind, repo)
+    if cached is not None:
+        return dict(list(cached.items())[:limit])
+    rows: list[tuple[int, str, str | None]] = []
+    for db in _complete_dbs(parsed_args):
+        rows += rows_of(db)
+    out = _complete_titled({i: t for _, i, t in sorted(rows, key=lambda r: r[:2])})
+    out = dict(list(out.items())[:COMPLETE_CACHE_MAX_IDS])
+    _cache_write(kind, out, repo)
+    return dict(list(out.items())[:limit])
+
+
+def _priority(x) -> int:
+    p = x.get("priority")
+    return p if isinstance(p, int) and not isinstance(p, bool) else 4
+
+
+def _completer(needs_config: bool = True, with_args: bool = False):
+    """A completer of `kind`: loads the config without plugins, honours a typed `--config`,
+    returns validated words and `{}` on any error; it writes nothing to stderr (REQ-125 c)."""
+
+    def wrap(values):
+        def completer(prefix="", parsed_args=None, **_kwargs):
             try:
-                found = list((repo_path(db) / "openspec" / "changes").iterdir())
-            except OSError:
-                continue
-            for d in found:
-                try:
-                    if d.is_dir():
-                        names.add(check_change_name(d.name))
-                except (OSError, ValueError):
-                    pass
-        out = sorted(names)
-    return _complete_clean(out)
+                with (
+                    contextlib.redirect_stdout(io.StringIO()),
+                    contextlib.redirect_stderr(io.StringIO()),
+                ):
+                    if needs_config:
+                        C.load(find_config(getattr(parsed_args, "config", None)))
+                    found = values(parsed_args) if with_args else values()
+                    if isinstance(found, dict):
+                        return _complete_titled(found)
+                    return _complete_word(found)
+            except (Exception, SystemExit):  # noqa: BLE001 - never fail a completion
+                return {}
+
+        completer.__name__ = values.__name__
+        return completer
+
+    return wrap
 
 
-def cmd_complete(a):
-    """Hidden: print completion values for the bash script; silent, exit 0 on every error."""
-    values: list[str] = []
-    try:
-        sink = io.StringIO()
-        with contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
-            if a.kind != "prompts":
-                C.load(find_config(None))
-            values = _complete_values(a.kind)
-    except (Exception, SystemExit):  # noqa: BLE001 - never fail a completion
-        values = []
-    try:
-        if values:
-            sys.stdout.write("\n".join(values) + "\n")
-            sys.stdout.flush()
-    except Exception:  # noqa: BLE001, S110 - a closed pipe must stay silent
-        pass
+@_completer()
+def _complete_questions() -> dict[str, str]:
+    return {q["id"]: q.get("question") for q in q_all() if not q.get("answer")}
+
+
+@_completer()
+def _complete_approve() -> dict[str, str]:
+    cached = _cache_read("approve")
+    if cached is None:
+        cached = _complete_titled(
+            {
+                x["id"]: x.get("title")
+                for db in all_dbs()
+                for x in open_issues(db)
+                if has_label(db, x, "ready-to-merge")
+            }
+        )
+        cached = dict(list(cached.items())[:COMPLETE_CACHE_MAX_IDS])
+        _cache_write("approve", cached)
+    return dict(list(cached.items())[:COMPLETE_MAX_TICKETS])
+
+
+@_completer(with_args=True)
+def _complete_prompt_tickets(parsed_args) -> dict[str, str]:
+    return _bd_ids(
+        "prompt-tickets",
+        parsed_args,
+        lambda db: [(_priority(x), x["id"], x.get("title")) for x in open_issues(db) if role_of(x)],
+        limit=COMPLETE_MAX_TICKETS,
+    )
+
+
+@_completer(with_args=True)
+def _complete_run_tickets(parsed_args) -> list[str]:
+    repos = set(_complete_dbs(parsed_args))
+    last: dict[str, str] = {}
+    for e in journal.read():
+        t = e.get("ticket")
+        when = e.get("end") or e.get("start")
+        if e.get("type") == "agent" and isinstance(t, str) and isinstance(when, str):
+            if e.get("repo") in repos and when >= last.get(t, ""):
+                last[t] = when
+    return sorted(last, key=lambda t: last[t], reverse=True)[:COMPLETE_MAX_TICKETS]
+
+
+def _open_titles(parsed_args) -> dict[str, str | None]:
+    """Titles of the open tickets of the repos a completion reads."""
+    return {x["id"]: x.get("title") for db in _complete_dbs(parsed_args) for x in open_issues(db)}
+
+
+def _expedited_tickets(parsed_args) -> list[dict]:
+    repos = set(_complete_dbs(parsed_args))
+    return [
+        m
+        for m in _marks(load_state())
+        if isinstance(m, dict) and m.get("kind") == "ticket" and m.get("db") in repos
+    ]
+
+
+@_completer(with_args=True)
+def _complete_expedite_tickets(parsed_args) -> dict[str, str]:
+    marked = {m.get("id") for m in _expedited_tickets(parsed_args)}
+    ids = _bd_ids(
+        "expedite-tickets",
+        parsed_args,
+        lambda db: [
+            (_priority(x), x["id"], x.get("title")) for x in open_issues(db) if "." not in x["id"]
+        ],
+    )
+    return dict([(i, t) for i, t in ids.items() if i not in marked][:COMPLETE_MAX_TICKETS])
+
+
+@_completer(with_args=True)
+def _complete_unexpedite_tickets(parsed_args) -> dict[str, str | None]:
+    marks = _expedited_tickets(parsed_args)
+    ids = list(dict.fromkeys(m.get("id") for m in reversed(marks)))[:COMPLETE_MAX_TICKETS]
+    titles = _open_titles(parsed_args)
+    return {i: titles.get(i) for i in ids}
+
+
+@_completer(with_args=True)
+def _complete_candidates(parsed_args) -> dict[str, str]:
+    return _bd_ids(
+        "candidates",
+        parsed_args,
+        lambda db: [
+            (_priority(x), x["id"], x.get("title"))
+            for x in open_issues(db)
+            if candidates.is_candidate(x)
+        ],
+        limit=COMPLETE_MAX_TICKETS,
+    )
+
+
+@_completer(with_args=True)
+def _complete_decisions(parsed_args) -> dict[str, str]:
+    s = load_state()
+
+    def rows_of(db: str) -> list[tuple[int, str, str | None]]:
+        known = decisions.registry(s, db)
+        rows = decisions.records(db).items()
+        return [(0, r, row.get("title")) for r, row in rows if r not in known]
+
+    return _bd_ids("decisions", parsed_args, rows_of, limit=COMPLETE_MAX_TICKETS)
+
+
+@_completer()
+def _complete_providers() -> list[str]:
+    return sorted({strategies.provider_of(t) for t in C.tools})
+
+
+@_completer()
+def _complete_paused() -> list[str]:
+    now = datetime.now(UTC)
+    return [
+        k
+        for k, e in pause_entries(load_state(), now).items()
+        if e["until"] is None or e["until"] > now
+    ]
+
+
+@_completer(needs_config=False)
+def _complete_prompts() -> list[str]:
+    names = sorted(
+        p.name
+        for p in resources.files("beads_orch").joinpath("prompts").iterdir()
+        if p.name.endswith(".md")
+    )
+    return [*names, "all"]
+
+
+@_completer()
+def _complete_changes() -> list[str]:
+    names: set[str] = set()
+    for db in all_dbs():
+        try:
+            found = list((repo_path(db) / "openspec" / "changes").iterdir())
+        except OSError:
+            continue
+        for d in found:
+            try:
+                if d.is_dir():
+                    names.add(check_change_name(d.name))
+            except (OSError, ValueError):
+                pass
+    return sorted(names)
+
+
+@_completer()
+def _complete_repos() -> list[str]:
+    return sorted(all_dbs())
+
+
+@_completer()
+def _complete_roles() -> list[str]:
+    return sorted(C.roles)
+
+
+@_completer(needs_config=False)
+def _complete_checks() -> list[str]:
+    return [c.name for c in doctor.checks()]
+
+
+@_completer()
+def _complete_secrets() -> list[str]:
+    return sorted({ref.name for _, ref in secrets.references(C.raw)})
+
+
+@_completer()
+def _complete_batches() -> list[str]:
+    return [b["name"] for b in candidates.entry(load_state())["batches"]]
+
+
+@_completer(with_args=True)
+def _complete_steps(parsed_args) -> list[str]:
+    s = load_state()
+    out: list[str] = []
+    for db in _complete_dbs(parsed_args):
+        e = pipeline.entry(s, db) if db in C.pipelines else None
+        if e and e["state"] != "done" and e["index"] < len(e["steps"]):
+            out.append(e["steps"][e["index"]])
+    return list(dict.fromkeys(out))
+
+
+_COMPLETERS = {
+    "questions": _complete_questions,
+    "approve": _complete_approve,
+    "prompt-tickets": _complete_prompt_tickets,
+    "run-tickets": _complete_run_tickets,
+    "expedite-tickets": _complete_expedite_tickets,
+    "unexpedite-tickets": _complete_unexpedite_tickets,
+    "candidates": _complete_candidates,
+    "decisions": _complete_decisions,
+    "providers": _complete_providers,
+    "paused": _complete_paused,
+    "prompts": _complete_prompts,
+    "changes": _complete_changes,
+    "repos": _complete_repos,
+    "roles": _complete_roles,
+    "checks": _complete_checks,
+    "secrets": _complete_secrets,
+    "batches": _complete_batches,
+    "steps": _complete_steps,
+}
 
 
 REFUSED_IN_AGENT_RUN = frozenset(
@@ -3348,7 +3663,10 @@ def main(argv=None):
     for stream in (sys.stdout, sys.stderr):  # a redirected Windows stream defaults to cp1252
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")
-    a = build_parser().parse_args(argv)
+    parser = build_parser()
+    if "_ARGCOMPLETE" in os.environ:
+        _complete_on_tab(parser)
+    a = parser.parse_args(argv)
     if getattr(a, "needs_config", True):
         try:
             C.load(find_config(a.config))
