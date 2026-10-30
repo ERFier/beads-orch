@@ -9,3 +9,4 @@
 - `TEST:` lines (when planning): select the tests for the ticket, e.g. `python -m pytest -q tests/unit/test_x.py`; point it at the narrowest tier directory or file. The repo's `gate_setup` (venv, `PYTHONPATH`) runs first, and the merge gate always runs the full `test_command`. Tickets that only change documents have no `TEST:` line.
 - Never claim, close, reopen or relabel the ticket you work on; orch restores such changes after the run.
 - If an answered question on the same point exists, name the ticket line or spec constraint that blocks it and include an option that relaxes or drops that constraint ("constraint is wrong → replan").
+- Report a decision in the result field `decision` (`text`, optional `adr`, `areas`, `supersedes`); orch records it when the ticket merges. Do not append to `docs/decisions.md`; it is deprecated and no longer part of the docs site.

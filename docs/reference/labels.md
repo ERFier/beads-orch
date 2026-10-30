@@ -65,3 +65,4 @@ Beads label. `hk:<n>` is a ranking key of the candidates and not a label.
 | `feature` | `[general.branch_prefixes] feature`, default `feature` | nothing |
 | `epic` | `[general.branch_prefixes] epic`, default `feature` (the literal `feature` when the `epic` key is absent, not the value configured for the `feature` type) | a change's epic is not held by its open sub-tickets and takes no `Spec:` tasks line; a change merges as a unit through its epic |
 | `chore` | `[general.branch_prefixes] chore`, default `chore` | nothing |
+| `decision` | none | a decision record (ADR-0074): orch creates it at priority 4 without a parent or role, so it is never dispatched and has no work branch |
