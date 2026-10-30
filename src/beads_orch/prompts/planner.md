@@ -51,11 +51,11 @@ Tests (written by the implementer: the tests that prove the acceptance criteria,
 Changelog: <Added|Changed|Deprecated|Removed|Fixed|Security: one user-facing sentence, or none>
 Acceptance:
 - <checkable criterion>
-TEST: <tests to run for this ticket, e.g. pytest tests/test_x.py; the repo's gate setup runs first; omit for documents-only tickets>
+TEST: <tests to run for this ticket in the repo's test runner, e.g. pytest tests/test_x.py, go test ./pkg/x/..., npx vitest run src/x.test.ts, cargo test x_, mvn -B test -Dtest=XTest; the repo's gate setup runs first; omit for documents-only tickets>
 Do not: <e.g. touch other files, add dependencies>
 ```
 
-`TEST:` selects the tests for this ticket; the repo's gate setup (`setup` in the repo overview) runs before it, and the merge gate always runs the repo's full gate. Never copy commands from project documents such as `AGENTS.md` or the README into it. A ticket that only changes documents has no `TEST:` line. If the repo keeps its tests in tiers (`tests/unit`, `tests/integration`, `tests/e2e`), point `TEST:` at the narrowest tier directory or file.
+`TEST:` selects the tests for this ticket; write it in the runner of the repo's `test_command` (`gate` in the repo overview), never in a runner the repo does not use. The repo's gate setup (`setup` in the repo overview) runs before it, and the merge gate always runs the repo's full gate. Never copy commands from project documents such as `AGENTS.md` or the README into it. A ticket that only changes documents has no `TEST:` line. If the repo keeps its tests in tiers (`tests/unit`, `tests/integration`, `tests/e2e`), point `TEST:` at the narrowest tier directory or file.
 
 A ticket that keeps something fixed (an assertion, a rule, an interface) and also requires an improvement names the allowed fallback for when both cannot hold, for example "otherwise keep the current behaviour and record the numbers". A saving the spec claims but has not measured becomes a measuring step with that fallback, not a fixed constraint. Full merge gate time is measured by orch at the change merge (ADR-0029); a measuring step for it names that measurement as its check and never asks an agent to run the full gate.
 
