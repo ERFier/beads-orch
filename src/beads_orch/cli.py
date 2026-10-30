@@ -2708,9 +2708,15 @@ def build_parser():
     x = sub.add_parser("approve", help="record approvals; orch run merges the approved tickets")
     x.add_argument("ids", nargs="+", help="ticket ids to approve")
     x.set_defaults(f=cmd_approve)
-    sub.add_parser("notify", help="send a notification for open human questions").set_defaults(
-        f=cmd_notify
-    )
+    sub.add_parser(
+        "notify",
+        help="send a notification for open human questions",
+        description=(
+            "Send a notification for open human questions using the configured notification "
+            "channel. Use this to resend or check notifications on demand; orch run sends its "
+            "own notifications as questions are filed."
+        ),
+    ).set_defaults(f=cmd_notify)
     sub.add_parser(
         "status", help="show the dispatcher's state, tickets in review and running steps"
     ).set_defaults(f=cmd_status)
@@ -2883,6 +2889,20 @@ def build_parser():
     y.add_argument("--ticket", metavar="ID", help="show the next-run prompt of this ticket")
     y.add_argument("--json", action="store_true", help="print the parts as one JSON object")
     x.set_defaults(f=cmd_prompts)
+
+    def set_subcommand_descriptions(parser: argparse.ArgumentParser) -> None:
+        for action in parser._actions:
+            if not isinstance(action, argparse._SubParsersAction):
+                continue
+            help_by_name = {choice.dest: choice.help for choice in action._choices_actions}
+            for name, child in action.choices.items():
+                if child.description is None:
+                    description = help_by_name.get(name)
+                    if isinstance(description, str) and description.strip():
+                        child.description = description
+                set_subcommand_descriptions(child)
+
+    set_subcommand_descriptions(p)
     return p
 
 
