@@ -169,3 +169,117 @@ def write(changed: Iterable[str], s: dict) -> None:
             continue
         _last_written[k] = text
         _retry.discard(k)
+
+
+_COUNTERS = ("attempts", "review_rounds", "sendbacks", "replans", "questions_at_replan")
+_logged: set[tuple[str, str]] = set()
+
+
+def _is_int(v: object) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool) and v >= 0
+
+
+def _field_ok(field: str, v: object) -> bool:
+    if field in _COUNTERS:
+        return _is_int(v)
+    if field == "history":
+        return isinstance(v, list) and all(isinstance(h, str) for h in v)
+    if field in ("findings", "branch"):
+        return v is None or isinstance(v, str)
+    if field == "sent_back":
+        return (
+            isinstance(v, dict)
+            and isinstance(v.get("tree"), str)
+            and isinstance(v.get("base"), str)
+        )
+    return field == "review_of" and isinstance(v, str)
+
+
+def parse(row: dict) -> dict | None:
+    """The valid fields of the `orch` metadata of a row (Decision 2), or None; never raises."""
+    if not isinstance(row, dict):
+        return None
+    meta = row.get("metadata")
+    raw = meta.get("orch") if isinstance(meta, dict) else None
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except (ValueError, RecursionError):
+            log(f"{row.get('id')}: orch metadata is not JSON; ignored")
+            return None
+    if raw is None:
+        return None
+    if not isinstance(raw, dict) or type(raw.get("v")) is not int or raw["v"] != 1:
+        log(f"{row.get('id')}: orch metadata is not a version 1 record; ignored")
+        return None
+    return {f: raw[f] for f in (*SHARED_FIELDS, "review_of") if f in raw and _field_ok(f, raw[f])}
+
+
+def _branch_ok(db: str, tid: str, name: str) -> bool:
+    last = name.rpartition("/")[2]
+    if name.startswith("-") or not (last == tid or last.startswith(tid + "-")):
+        return False
+    from .config import repo_path
+    from .util import git
+
+    try:
+        done = git("check-ref-format", "--branch", name, cwd=repo_path(db), check=False)
+    except (OSError, KeyError, subprocess.SubprocessError):
+        return False
+    return done.returncode == 0
+
+
+def adopt(s: dict, db: str, row: dict) -> None:
+    """Merge the row's valid `orch` record into the local ticket record (Decision 3)."""
+    record = parse(row)
+    tid = row.get("id") if isinstance(row, dict) else None
+    if not record or not isinstance(tid, str) or not tid:
+        return
+    from .state import tstate
+
+    k = f"{db}:{tid}"
+    existing = s["tickets"].get(k) if isinstance(s.get("tickets"), dict) else None
+    fresh = not isinstance(existing, dict) or not existing.get("history")
+    st = tstate(s, db, tid)
+    for f in _COUNTERS:
+        if f not in record:
+            continue
+        local = st.get(f, 0)
+        local = local if _is_int(local) else 0
+        if record[f] > local:
+            st[f] = record[f]
+        elif record[f] < local and (k, f) not in _logged:
+            _logged.add((k, f))
+            log(f"state: {tid} {f} in Beads ({record[f]}) below local ({local}); kept {local}")
+    name = record.get("branch")
+    if isinstance(name, str) and name != st.get("branch"):
+        if st.get("branch") is None and _branch_ok(db, tid, name):
+            st["branch"] = name
+        else:
+            from .flow import one_line
+
+            log(f"state: {tid} branch {one_line(name, 80)!r} in Beads ignored")
+    if fresh:
+        for f in ("history", "findings", "sent_back"):
+            if f in record:
+                st[f] = (
+                    {"tree": record[f]["tree"], "base": record[f]["base"]}
+                    if f == "sent_back"
+                    else record[f]
+                )
+
+
+def review_of(row: dict) -> str | None:
+    """`review_of` of the row's record, only when the row id is `<review_of>.<n>`."""
+    record = parse(row)
+    value = record.get("review_of") if record else None
+    if value is None:
+        return None
+    rid = row.get("id")
+    head, dot, tail = rid.rpartition(".") if isinstance(rid, str) else ("", "", "")
+    if dot and tail.isdigit() and head == value:
+        return value
+    from .flow import one_line
+
+    log(f"{rid}: review_of {one_line(value, 80)} is not its parent; ignored")
+    return None
