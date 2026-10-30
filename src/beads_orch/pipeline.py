@@ -667,7 +667,9 @@ def _of_change(e: dict) -> str:
     return f"change {safe(name, 100)}" if name else ""
 
 
-def _begin(e: dict, db: str, change: str | None, at_index: int, now: datetime) -> None:
+def _begin(
+    e: dict, db: str, change: str | None, at_index: int, now: datetime, *, early: bool = False
+) -> None:
     steps = list(C.pipelines[db]["steps"])
     name = None
     if change:
@@ -707,10 +709,17 @@ def _begin(e: dict, db: str, change: str | None, at_index: int, now: datetime) -
         nothing_released=False,
         installed=False,
         restart=None,
-        early=False,
+        early=early,
         data={},
     )
-    if change:
+    if early:
+        text = (
+            f"run {e['run']} started early: {len(e['in_flight'])} of "
+            f"{C.pipelines[db].get('max_changes', 1)} changes in flight"
+        )
+        log(f"pipeline {db}: {text}")
+        _info("pipeline-started", text, db)
+    elif change:
         log(f"pipeline {db}: run {e['run']} started for change {name or '?'}")
         _info("pipeline-started", f"run {e['run']} started for change {safe(name or '?', 100)}", db)
     else:
@@ -1077,6 +1086,13 @@ def _start_condition(s, db: str, e: dict, now: datetime) -> None:
     new = [k for k in done_keys if k not in e["seen"]]
     e["queue"] += new
     e["seen"] = sorted(set(e["seen"]) | set(new))
+    if e["early"] and e["proposal"] is None and e["state"] in ("running", "waiting") and e["queue"]:
+        try:
+            name = check_change_name(e["queue"][0].rsplit("/", 1)[-1])
+        except ValueError:
+            name = "?"
+        log(f"pipeline {db}: early run {e['run']} ended: change {name} finished first")
+        e["state"] = "done"
     if e["state"] == "done" and e["queue"]:
         _begin(e, db, e["queue"].pop(0), 0, now)
 
@@ -1097,6 +1113,33 @@ def _prune_in_flight(s, db: str, e: dict, *, read_tickets: bool) -> None:
         else:
             kept.append(item)
     e["in_flight"] = kept
+
+
+def _early_start(s, db: str, e: dict, now: datetime) -> None:
+    """Start an early run at propose while changes are in flight (ADR-0075 Decision 4)."""
+    cfg = C.pipelines[db]
+    steps = cfg["steps"]
+    if (
+        e["state"] != "done"
+        or e["queue"]
+        or e["paused"]
+        or "propose" not in steps
+        or "plan" not in steps
+        or not e["in_flight"]
+        or C.candidates["autonomy"] != 3
+    ):
+        return
+
+    def slot() -> bool:
+        n, limit = len(e["in_flight"]), cfg.get("max_changes", 1)
+        return 1 <= n < limit or (n == limit and cfg.get("propose_early", False))
+
+    if not slot():
+        return
+    _prune_in_flight(s, db, e, read_tickets=True)
+    if not slot() or next_batch(s, db, live=False)[0] is None:
+        return
+    _begin(e, db, None, steps.index("propose"), now, early=True)
 
 
 def _restart_argv() -> list[str]:
@@ -1138,6 +1181,7 @@ def _tick_repo(
         _start_condition(s, db, e, now)
         _prune_in_flight(s, db, e, read_tickets=False)
         _check_hold(db, e, now)
+        _early_start(s, db, e, now)
         if e["paused"] or e["state"] in ("done", "held"):
             return None
         if e["index"] >= len(e["steps"]):

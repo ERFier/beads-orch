@@ -144,3 +144,127 @@ def test_slot_wait_is_logged_once_over_three_ticks(env, monkeypatch):
     for _ in range(3):
         pipeline.tick(s, now, started_at=now, halt=lambda: None)
     assert sum(WAIT_Y in line for line in env.logs) == 1
+
+
+# ------------------------------------------------ early runs (REQ-368, ADR-0075 Decision 4)
+
+from datetime import UTC, datetime  # noqa: E402
+
+NOW = datetime(2026, 10, 19, 12, 0, tzinfo=UTC)
+STEPS = ["close-candidates", "propose", "approve-proposal", "plan"]
+
+
+@pytest.fixture
+def early_env(env, monkeypatch):
+    env.notes, env.shown, env.batch = [], [], ("b1", [])
+    monkeypatch.setattr(pipeline, "notify_event", lambda n, text, **k: env.notes.append((n, text)))
+    monkeypatch.setattr(pipeline, "base_of", lambda db: "main")
+    monkeypatch.setattr(pipeline, "repo_path", lambda db: "/nowhere")
+    monkeypatch.setattr(
+        pipeline, "git", lambda *a, **k: SimpleNamespace(returncode=0, stdout="a" * 40 + "\n")
+    )
+    monkeypatch.setattr(pipeline, "next_batch", lambda s, db, live: env.batch)
+    monkeypatch.setattr(
+        pipeline,
+        "issue",
+        lambda db, tid: env.shown.append(tid) or env.issues.get(tid, {"status": "open"}),
+    )
+    monkeypatch.setattr(C, "candidates", {"autonomy": 3}, raising=False)
+    C.pipelines["sys"].update(steps=list(STEPS), max_changes=2, propose_early=False)
+    return env
+
+
+def done_entry(*, in_flight=1, queue=(), paused=False):
+    e = pipeline._defaults()
+    e.update(state="done", queue=list(queue), paused=paused, seen=[])
+    e["in_flight"] = [y_entry() for _ in range(in_flight)]
+    return e
+
+
+@pytest.mark.req("REQ-368")
+@pytest.mark.parametrize(
+    ("case", "kw", "cfg", "autonomy", "started"),
+    [
+        ("Propose early with one slot", {}, {}, 3, True),
+        ("Two changes in flight", {"in_flight": 2}, {}, 3, False),
+        ("Two in flight with propose_early", {"in_flight": 2}, {"propose_early": True}, 3, True),
+        ("Below autonomy 3", {}, {}, 2, False),
+        ("Defaults", {}, {"max_changes": 1}, 3, False),
+        ("Nothing in flight", {"in_flight": 0}, {}, 3, False),
+        ("A queued change", {"queue": ["sys:openspec/changes/q"]}, {}, 3, False),
+        ("Paused", {"paused": True}, {}, 3, False),
+        ("No plan step", {}, {"steps": ["close-candidates", "propose"]}, 3, False),
+        ("No batch", {"batch": (None, ["x"])}, {}, 3, False),
+    ],
+)
+def test_req368_early_start(early_env, monkeypatch, case, kw, cfg, autonomy, started):
+    kw = dict(kw)
+    early_env.batch = kw.pop("batch", ("b1", []))
+    C.pipelines["sys"].update(cfg)
+    monkeypatch.setitem(C.candidates, "autonomy", autonomy)
+    e = done_entry(**kw)
+    s = {"specs": {"sys:openspec/changes/y": {"done": False}}}
+    pipeline._early_start(s, "sys", e, NOW)
+    if not started:
+        assert e["state"] == "done" and e["early"] is False
+        assert not any("started early" in line for line in early_env.logs)
+        return
+    n = len(e["in_flight"])
+    text = f"run {e['run']} started early: {n} of {C.pipelines['sys']['max_changes']} changes in flight"
+    assert (e["state"], e["early"], e["index"], e["change"]) == ("running", True, 1, None)
+    assert f"pipeline sys: {text}" in early_env.logs
+    assert ("pipeline-started", f"pipeline sys: {text}") in early_env.notes
+
+
+def test_early_start_reads_no_ticket_when_a_cheap_condition_fails(early_env, monkeypatch):
+    monkeypatch.setitem(C.candidates, "autonomy", 2)
+    e = done_entry()
+    e["in_flight"][0]["change_ticket"] = "c-1"
+    pipeline._early_start({"specs": LIVE}, "sys", e, NOW)
+    assert early_env.shown == []
+
+
+def test_early_start_prunes_with_tickets_after_the_cheap_conditions(early_env):
+    early_env.issues["c-1"] = {"status": "closed"}
+    e = done_entry()
+    e["in_flight"][0]["change_ticket"] = "c-1"
+    pipeline._early_start({"specs": LIVE}, "sys", e, NOW)
+    assert early_env.shown == ["c-1"] and e["state"] == "done"
+
+
+def running_early(proposal=None):
+    e = done_entry()
+    e.update(state="running", early=True, run=RUN, proposal=proposal, seen=[])
+    return e
+
+
+@pytest.mark.req("REQ-368")
+def test_req368_change_merge_first(early_env):
+    e = running_early()
+    e["queue"] = ["sys:openspec/changes/y"]
+    pipeline._start_condition({"specs": {}}, "sys", e, NOW)
+    assert f"pipeline sys: early run {RUN} ended: change y finished first" in early_env.logs
+    assert (e["state"], e["early"], e["index"], e["change"]) == (
+        "running",
+        False,
+        0,
+        "sys:openspec/changes/y",
+    )
+    assert e["run"] != RUN and e["queue"] == []
+
+
+@pytest.mark.req("REQ-368")
+def test_req368_early_run_with_a_proposal_is_not_ended(early_env):
+    e = running_early(proposal={"ticket": "t-1", "change": "z", "folder": FOLDER})
+    e["queue"] = ["sys:openspec/changes/y"]
+    pipeline._start_condition({"specs": {}}, "sys", e, NOW)
+    assert (e["state"], e["early"], e["run"]) == ("running", True, RUN)
+    assert e["queue"] == ["sys:openspec/changes/y"]
+
+
+@pytest.mark.req("REQ-368")
+def test_req368_start_request_keeps_the_early_run(early_env):
+    e = running_early()
+    e.update(steps=list(STEPS), index=1)
+    why = pipeline._apply_one("sys", {"action": "start", "batch": "b2"}, e, NOW)
+    assert why is None and e["batch"] == "b2" and e["early"] is True
