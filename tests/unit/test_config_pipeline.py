@@ -177,24 +177,30 @@ def test_propose_before_plan_loads(tmp_path):
 
 
 @pytest.mark.req("REQ-327")
-@pytest.mark.parametrize("steps", ['["follow-up", "release"]', '["follow-up"]'])
-def test_req327_follow_up_needs_release(tmp_path, steps):
+def test_req327_follow_up_needs_release(tmp_path):
     fails(
         tmp_path,
-        f"steps = {steps}",
+        'steps = ["follow-up", "release"]',
         f"{PW} steps: step 'follow-up' needs a release step before it",
     )
 
 
 @pytest.mark.req("REQ-327")
-def test_req327_follow_up_after_restart_self_loads(tmp_path):
+@pytest.mark.parametrize(
+    "steps, extra",
+    [
+        (
+            '"close-candidates", "release", "command:install", '
+            '"restart-self", "follow-up", "propose", "plan"',
+            'commands = {install = "echo install"}\nrelease_branch = "stable"',
+        ),
+        ('"close-candidates", "follow-up", "propose", "plan"', ""),
+    ],
+)
+def test_req327_follow_up_after_restart_self_loads(tmp_path, steps, extra):
     load(
         tmp_path,
-        table(
-            'steps = ["close-candidates", "release", "command:install", '
-            '"restart-self", "follow-up", "propose", "plan"]\n'
-            'commands = {install = "echo install"}\nrelease_branch = "stable"'
-        ),
+        table(f"steps = [{steps}]\n{extra}"),
     )
 
 

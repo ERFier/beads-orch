@@ -760,7 +760,7 @@ def _check_pipeline_table(db: str, repo: dict, roles: dict) -> dict:
             )
         if step in ("approve-proposal", "plan") and "propose" not in seen:
             raise ConfigError(f"{where} steps: step {step!r} needs a propose step before it")
-        if step == "follow-up" and "release" not in seen:
+        if step == "follow-up" and "release" in steps and "release" not in seen:
             raise ConfigError(f"{where} steps: step {step!r} needs a release step before it")
         seen.append(step)
     rb = table.get("release_branch", PIPELINE_DEFAULTS["release_branch"])
