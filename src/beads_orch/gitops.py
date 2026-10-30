@@ -65,6 +65,7 @@ from .gatebackends import (
     Request,
     ShellBackend,
     StageResult,
+    finding,
     run_local,
     run_stage,
     stage_fingerprints,
@@ -1061,6 +1062,9 @@ class GateRun(NamedTuple):
     gate_workers: int | None = None  # the profile of this run (ADR-0049), as asked for
     nice: int = 0
     cpus: int | None = None  # the CPUs orch could use when the gate started (ADR-0064)
+    backend: str | None = None  # set for every run of a stage that is not ["shell"] (ADR-0079)
+    steps: list[dict] | None = None  # the bounded steps of that run
+    fallback_of: str | None = None  # the remote backend a `local` fallback stands for
 
 
 def _execute_gate(
@@ -1123,7 +1127,7 @@ def _execute_gate(
         if info is not None:
             info["backend"] = done.backend
             info["extra"] = done.extra
-        ok, why, kind = _stage_verdict(done, cmd, request.selector, timeout)
+        ok, why, kind = _stage_verdict(done, cmd, request.selector, timeout, ticket, bstage)
         flaky = None
         if ok and done.flaky is not None:
             if info is not None:
@@ -1214,9 +1218,9 @@ def _execute_gate(
 
 
 def _stage_verdict(
-    done: StageResult, cmd: str, selector: str, timeout: int
+    done: StageResult, cmd: str, selector: str, timeout: int, ticket: str, stage: str
 ) -> tuple[bool, str, str]:
-    """(ok, finding, gate_kind) of a backend stage; a provisional text for non-shell (4.3)."""
+    """(ok, finding, gate_kind) of a backend stage (ADR-0079 Decision 9)."""
     res, name = done.result, done.backend
     out = res.output[-2500:]
     if res.status == "pass":
@@ -1228,10 +1232,9 @@ def _stage_verdict(
             "code",
         )
     if res.status == "fail":
-        ids = ", ".join(res.failed_tests)
-        named = f" Failing tests: {ids}." if ids else ""
-        head = f"Acceptance gate failed ({name}: {selector}).{named}"
-        return False, f"{head} Reproduce with: {selector}.\n{out}", "code"
+        if name == "shell":
+            return False, _failed(cmd, res.output, out), "code"
+        return False, finding(name, selector, res, ticket=ticket, stage=stage, tail=out), "code"
     return False, f"gate backend {name} gave {res.status}\n{out}", "env"
 
 
@@ -1481,6 +1484,9 @@ def run_gate(
             nice=run.nice,
             cpus=run.cpus,
             rules=rule_names if not run.rerun else None,
+            backend=run.backend,
+            steps=run.steps if run.backend is not None else None,
+            fallback_of=run.fallback_of,
         )
 
     info: dict[str, str] = {}
@@ -3013,6 +3019,9 @@ def _release_backends(
             gate_workers=run.gate_workers,
             nice=run.nice,
             cpus=run.cpus,
+            backend=run.backend,
+            steps=run.steps if run.backend is not None else None,
+            fallback_of=run.fallback_of,
         )
 
     try:
@@ -3041,7 +3050,7 @@ def _release_backends(
         done = run_stage(db, "release", request, report, ticket=ticket, rerun=False)
     finally:
         remove_gate_files(files)
-    ok, why, _kind = _stage_verdict(done, cmd, cmd, timeout)
+    ok, why, _kind = _stage_verdict(done, cmd, cmd, timeout, ticket, "release")
     return ok, why, done.result.output[-2500:]
 
 

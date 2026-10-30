@@ -352,6 +352,19 @@ class StageResult(NamedTuple):
     extra: str  # the extra fingerprints of the passing backends, joined by "|"
 
 
+def finding(
+    backend: str, selector: str, result: Result, *, ticket: str, stage: str, tail: str
+) -> str:
+    """Gate failure finding of a non-shell backend (ADR-0079 Decision 9); display text only."""
+    step = next((s.name for s in result.steps if s.status == "fail"), "unknown")
+    if "failing tests" in step.lower() or "reproduce with" in step.lower():
+        step = "unknown"  # a forged name must not steer finding_test_ids (REQ-393)
+    named = f" Failing tests: {', '.join(result.failed_tests)}." if result.failed_tests else ""
+    again = f"orch gate run {ticket} --stage {stage} --backend {backend}"
+    head = f"Acceptance gate failed ({backend}: {selector}), step {step}.{named}"
+    return f"{head} Reproduce with: {again}.\n{tail}"
+
+
 def _outcome(status: str) -> str:
     return {"pass": "passed", "fail": "failed", "timeout": "timeout"}.get(status, "env")
 
@@ -444,11 +457,22 @@ def _run_once(
                 workers,
                 nice,
                 cpus,
+                name,
+                [_step_line(s) for s in result.steps],
             )
         )
     except Exception as e:  # noqa: BLE001 - a report must not change the gate result
         log(f"gate: report failed: {type(e).__name__}")
     return result
+
+
+def _step_line(step: Step) -> dict:
+    return {
+        "name": step.name,
+        "status": step.status,
+        "duration_s": step.duration_s,
+        "cache_hit": step.cache_hit,
+    }
 
 
 def _read_local(backend: LocalBackend, request: Request, run: LocalRun) -> Result:
@@ -493,7 +517,7 @@ def run_stage(
         cls = hooks.GATE_BACKENDS.get(name)
         if cls is None:
             log(f"gate: backend {name} not registered")
-            _report_refused(report, shown)
+            _report_refused(report, shown, name)
             return StageResult(_env_result(), name, flaky, "|".join(extras))
         options = gitops.C.backend_options(db, name)
         asked = replace(request, stage=stage, options=options)
@@ -502,7 +526,7 @@ def run_stage(
             wants = name != "shell" and options.get("rerun") is True and rerun
         except Exception as e:  # noqa: BLE001 - a plugin must not stop the loop
             log(f"gate: backend {name} raised {type(e).__name__}")
-            _report_refused(report, shown)
+            _report_refused(report, shown, name)
             return StageResult(_env_result(), name, flaky, "|".join(extras))
         result = _run_once(
             db, name, backend, asked, report, ticket=ticket, rerun=False, more=wants, shown=shown
@@ -523,12 +547,12 @@ def run_stage(
     return StageResult(Result("pass"), last, flaky, "|".join(extras))
 
 
-def _report_refused(report: Any, shown: str) -> None:
+def _report_refused(report: Any, shown: str, name: str) -> None:
     """The `report` call of a backend that never ran (not registered, constructor raised)."""
     from . import gitops, journal
 
     at = journal.now()
     try:
-        report(gitops.GateRun(False, shown, at, at, 0.0, "env", False))
+        report(gitops.GateRun(False, shown, at, at, 0.0, "env", False, backend=name, steps=[]))
     except Exception as e:  # noqa: BLE001 - a report must not change the gate result
         log(f"gate: report failed: {type(e).__name__}")
