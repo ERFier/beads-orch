@@ -21,4 +21,4 @@ An architect's result may carry one decision (ADR-0074):
 - `areas`: optional list of at most 5 distinct names, each matching `[a-z0-9][a-z0-9-]{0,39}`.
 - `supersedes`: optional list of at most 5 distinct ids of registered, not yet superseded decisions of the same repo.
 
-A result with a wrong `decision` is rejected as a failed run with the reason (`decision: …`). Without the field nothing changes. orch only validates the field and keeps the text with the ticket's commit. The record is created during the merge, before the ticket merges, and registered and closed after the merge succeeds, so a ticket awaiting review has no record yet.
+A result with a wrong `decision` is rejected as a failed run with the reason (`decision: …`). Without the field nothing changes. orch only validates the field and keeps the text with the ticket's commit. The record is created during the merge, before the ticket merges, and registered and closed after the merge succeeds, so a ticket awaiting review has no record yet; see [Decision records](../extending.md#decision-records-adr-0074).
