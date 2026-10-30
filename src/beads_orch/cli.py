@@ -226,7 +226,7 @@ def cmd_init(a):
             print("Hint: set test_command in orch.toml.")
         else:
             print(
-                'Hint: write JUnit XML into $ORCH_GATE_REPORT for orch metrics --tests '
+                "Hint: write JUnit XML into $ORCH_GATE_REPORT for orch metrics --tests "
                 'and test budgets; see docs/extending.md "Gates in other languages".'
             )
         print("Tip: for a multi-repo workspace, use `orch init --workspace`.")

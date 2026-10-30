@@ -91,7 +91,9 @@ def test_workspace_gitignore_not_duplicated(tmp_path, monkeypatch):
             ("npm test", True),
         ),
         (
-            {"package.json": '{"scripts": {"test": "echo \\\"Error: no test specified\\\" && exit 1"}}'},
+            {
+                "package.json": '{"scripts": {"test": "echo \\"Error: no test specified\\" && exit 1"}}'
+            },
             ("", False),
         ),
         (
