@@ -2348,6 +2348,37 @@ def _approve_proposal(ctx: StepContext) -> Outcome:
     return Outcome("wait", f"waiting for orch approve {tid}")
 
 
+def _slot_wait(ctx: StepContext) -> Outcome | None:
+    """A wait outcome while `max_changes` planned changes are in flight, else None."""
+    e, db = ctx.entry, ctx.db
+    _prune_in_flight(ctx.s, db, e, read_tickets=True)
+    n = len(e["in_flight"])
+    limit = C.pipelines[db].get("max_changes", 1)
+    if n < limit:
+        return None
+    names = ", ".join(x["name"][:100] for x in e["in_flight"])
+    return Outcome("wait", f"waiting for a change slot: {n} of {limit} in flight ({names})")
+
+
+def _record_in_flight(ctx: StepContext, folder: str, tid: str) -> None:
+    e, db = ctx.entry, ctx.db
+    try:
+        name = check_change_name(folder.rsplit("/", 1)[-1])
+    except ValueError:
+        log(f"pipeline {db}: plan: {folder} is not tracked as in flight (bad change name)")
+        return
+    e["in_flight"].append(
+        {
+            "name": name,
+            "key": f"{db}:{folder}",
+            "change_ticket": e["change_ticket"],
+            "plan": tid,
+            "run": e["run"],
+        }
+    )
+    e["in_flight"] = e["in_flight"][-IN_FLIGHT_MAX:]
+
+
 def _plan(ctx: StepContext) -> Outcome:
     """`plan`: plan the merged change and note the plan ticket on its candidates."""
     e, db = ctx.entry, ctx.db
@@ -2357,6 +2388,10 @@ def _plan(ctx: StepContext) -> Outcome:
     folder = p["folder"]
     batch = e["batch"] or p["change"]
     intro = f"Planned by the change pipeline of {db} (run {e['run']}, batch {batch})."
+    if e["change"] or e["early"]:
+        waiting = _slot_wait(ctx)
+        if waiting is not None:
+            return waiting
     try:
         tid = plan_change(ctx.s, db, folder, intro=intro, change_ticket=e["change_ticket"])
     except PlanError as ex:
@@ -2372,6 +2407,7 @@ def _plan(ctx: StepContext) -> Outcome:
         except Exception as ex:  # noqa: BLE001 - a missing note does not fail the step
             log(f"pipeline {db}: plan: note on {cid} failed: {type(ex).__name__}")
     e["plan"] = tid
+    _record_in_flight(ctx, folder, tid)
     return Outcome("done", f"plan ticket {tid}")
 
 
