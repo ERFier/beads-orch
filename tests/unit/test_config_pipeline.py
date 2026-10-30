@@ -109,6 +109,8 @@ def test_defaults_filled(tmp_path):
     assert p["validate_command"] == "openspec validate {change} --strict"
     assert p["propose_role"] == "propose"
     assert p["commands"] == {} and p["human"] == {}
+    assert p["max_changes"] == 1
+    assert p["propose_early"] is False
     assert "timeout_s" not in p
     assert PIPELINE_DEFAULTS["commands"] == {}
 
@@ -125,9 +127,66 @@ def test_unknown_key(tmp_path):
     fails(
         tmp_path,
         'steps = ["plan"]\nbogus = 1',
-        f"{PW} unknown key 'bogus'; known: commands, human, propose_role, release_branch, "
-        "steps, timeout_s, validate_command, version_command",
+        f"{PW} unknown key 'bogus'; known: commands, human, max_changes, propose_early, "
+        "propose_role, release_branch, steps, timeout_s, "
+        "validate_command, version_command",
     )
+
+
+@pytest.mark.req("REQ-369")
+@pytest.mark.parametrize(
+    "body, repo_extra, message",
+    [
+        (
+            'steps = ["propose", "plan"]\nmax_changes = 2',
+            "",
+            f"{PW} max_changes and propose_early need integration_branches = true in [repos.sys]",
+        ),
+        (
+            'steps = ["close-candidates", "propose", "release"]\n'
+            'propose_early = true\nrelease_branch = "release"',
+            "integration_branches = true",
+            f"{PW} max_changes and propose_early need a plan step",
+        ),
+        (
+            'steps = ["propose", "plan"]\nmax_changes = 0',
+            "integration_branches = true",
+            f"{PW} max_changes must be an integer >= 1, got 0",
+        ),
+        (
+            'steps = ["propose", "plan"]\nmax_changes = true',
+            "integration_branches = true",
+            f"{PW} max_changes must be an integer >= 1, got True",
+        ),
+        (
+            'steps = ["propose", "plan"]\npropose_early = "yes"',
+            "integration_branches = true",
+            f"{PW} propose_early must be a boolean, got 'yes'",
+        ),
+    ],
+    ids=["without-integration-branches", "without-plan-step", "zero", "boolean", "bad-boolean"],
+)
+def test_req369_parallel_keys(tmp_path, body, repo_extra, message):
+    fails(tmp_path, body, message, repo_extra=repo_extra)
+
+
+@pytest.mark.req("REQ-369")
+def test_req369_valid_parallel_keys(tmp_path):
+    cfg = load(
+        tmp_path,
+        table('steps = ["close-candidates", "propose", "plan"]\nmax_changes = 2'),
+        repo_extra="integration_branches = true",
+    )
+    assert cfg.pipelines["sys"]["max_changes"] == 2
+
+
+def test_default_parallel_keys_load_without_integration_branches(tmp_path):
+    cfg = load(
+        tmp_path,
+        table('steps = ["close-candidates"]\nmax_changes = 1\npropose_early = false'),
+    )
+    assert cfg.pipelines["sys"]["max_changes"] == 1
+    assert cfg.pipelines["sys"]["propose_early"] is False
 
 
 @pytest.mark.req("REQ-149")

@@ -774,13 +774,15 @@ install = "pipx install --force 'beads-orch @ git+file://{repo}@{tag}'"
 | `validate_command` | non-empty string | `"openspec validate {change} --strict"` | The gate command (`TEST:` line) of a proposal ticket. Spec Kit repos must set it. |
 | `propose_role` | role name | `"propose"` | The role of the proposal ticket; checked only with a `propose` step. |
 | `timeout_s` | integer >= 1 | `[general] timeout_s` | Timeout of command steps, `version_command` and towncrier. |
+| `max_changes` | integer >= 1 (not a boolean) | `1` | Maximum number of planned changes in flight; requires `integration_branches = true` and a `plan` step when greater than 1. |
+| `propose_early` | boolean | `false` | Propose another change while changes are in flight; requires `integration_branches = true` and a `plan` step when true. |
 
 Every message stops each `orch` command with exit 2; on reload the old configuration is kept (`<w>` is `orch.toml: [repos.<db>.pipeline]`):
 
 | Condition | Message |
 |---|---|
 | not a table | `<w> must be a table, got <v!r>` |
-| an unknown key | `<w> unknown key <k!r>; known: commands, human, propose_role, release_branch, steps, timeout_s, validate_command, version_command` |
+| an unknown key | `<w> unknown key <k!r>; known: commands, human, max_changes, propose_early, propose_role, release_branch, steps, timeout_s, validate_command, version_command` |
 | `steps` missing, empty or not a list of strings | `<w> steps must be a non-empty list of step names, got <v!r>` |
 | a step name that is not `[a-z][a-z0-9-]{0,39}`, optionally followed by `:` and `[a-z0-9][a-z0-9_-]{0,39}` | `<w> steps: bad step name <name!r>` |
 | a step named twice | `<w> steps: step <name!r> appears twice` |
@@ -799,6 +801,10 @@ Every message stops each `orch` command with exit 2; on reload the old configura
 | an unbalanced `{` or `}` | `<w> <key>: bad placeholder syntax: <error>` |
 | with a `propose` step: `propose_role` is not a `[roles.*]` of kind `work` with the repo's level | `<w> propose_role <r!r> must name a [roles.*] with kind = "work" and level <l!r>` |
 | `timeout_s` not an integer >= 1 (a bool is not) | `<w> timeout_s must be an integer >= 1, got <v!r>` |
+| `max_changes` not an integer >= 1 (a bool is not) | `<w> max_changes must be an integer >= 1, got <v!r>` |
+| `propose_early` not a boolean | `<w> propose_early must be a boolean, got <v!r>` |
+| `max_changes` > 1 or `propose_early = true`, without a `plan` step | `<w> max_changes and propose_early need a plan step` |
+| `max_changes` > 1 or `propose_early = true`, without `integration_branches = true` | `<w> max_changes and propose_early need integration_branches = true in [repos.<db>]` |
 
 **Plugin step names.** The configuration loads before plugins do, so loading accepts every well-formed step name. `orch run` checks right after loading plugins that every step has a built-in or plugin step kind; an unknown one prints `orch run: [repos.<db>.pipeline] steps: unknown step <name!r> (no built-in or plugin step kind)` and exits 2 before anything is written. A reload with an unknown step keeps the old configuration (`config reload failed: …`). `orch doctor` loads no plugins; its `config` check warns about pipeline steps that do not resolve to a built-in step kind, so plugin step names appear as warnings.
 
