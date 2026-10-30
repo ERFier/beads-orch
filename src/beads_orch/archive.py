@@ -11,7 +11,7 @@ import shlex
 import subprocess
 
 from . import openspec
-from .beads import set_status
+from .beads import claimed, set_status
 from .config import C
 from .gitops import commit_all, merge_or_hold, repo_path, ticket_worktree, wt_path
 from .hooks import kind
@@ -87,7 +87,8 @@ def process_archive(db, i, role, rc, s):
     got = ticket_worktree(db, i, s)
     if got is None:
         return
-    set_status(db, tid, "in_progress")
+    if not claimed(db, tid):
+        return
     path, branch = got
     folder = path / ref.path
     if not (folder / openspec.MARKER).exists():

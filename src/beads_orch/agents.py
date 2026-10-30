@@ -570,7 +570,7 @@ def _run_once(db, tid, tool, cwd, cmd, senv, snapshot, keep_role_labels, suffix,
     run_id = str(uuid.uuid4())
     env = (
         senv
-        | bd_env(db)
+        | {k: v for k, v in bd_env(db).items() if k != "BEADS_ACTOR"}
         | {
             "ORCH_DB": db,
             "ORCH_TICKET": tid,
@@ -615,6 +615,7 @@ def _run_once(db, tid, tool, cwd, cmd, senv, snapshot, keep_role_labels, suffix,
                     run_id=run_id,
                     label=tid,
                     nice=schedule.current().nice,
+                    unset=("BEADS_ACTOR",),  # the agent never acts as orch or the operator
                 )
         logf.write_text(r.stdout + "\n--- stderr ---\n" + r.stderr, encoding="utf-8")
         ok = r.returncode == 0

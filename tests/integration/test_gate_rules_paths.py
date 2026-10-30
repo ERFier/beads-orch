@@ -202,6 +202,7 @@ def test_req31_f_attempt_diff_uses_full_ref(env):
         "_select_tool": lambda *a, **k: "t",
         "ticket_worktree": lambda *a, **k: (repo, "feature/t2"),
         "set_status": lambda *a, **k: None,
+        "claimed": lambda *a, **k: True,
         "ticket_base": lambda *a, **k: "develop",
         "resolution_of": lambda *a, **k: None,
         "base_of": lambda db: "develop",

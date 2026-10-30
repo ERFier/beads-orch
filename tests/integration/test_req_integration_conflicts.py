@@ -285,6 +285,7 @@ def run(tickets, monkeypatch):
         "run_agent": run_agent,
         "_select_tool": lambda *a, **k: "t",
         "set_status": lambda *a: None,
+        "claimed": lambda *a: True,
         "render": lambda *a, **k: "",
         "render_parts": lambda *a, **k: [Part("", "role-prompt", "")],
         "ticket_context_parts": lambda *a, **k: [Part("", "ticket", "")],
