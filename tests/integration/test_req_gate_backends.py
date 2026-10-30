@@ -196,10 +196,10 @@ def test_req389_raising_parse(repo, cfg, fake, capsys):
 
 
 def test_req389_remote_backend_is_env(repo, cfg, fake, capsys):
-    _use(cfg, {"attempt": "fake-remote"})
+    _use(cfg, {"attempt": "fake-remote"}, {"fake-remote": {"unavailable": "no network"}})
     ok, _why, kind = gitops.run_gate("db", _issue(), str(repo))
     assert (ok, kind) == (False, "env")
-    assert "gate: remote backends not supported yet" in capsys.readouterr().out
+    assert "gate: backend fake-remote unavailable: no network" in capsys.readouterr().out
 
 
 def test_req390_backend_added_to_stage(repo, cfg, fake, monkeypatch):

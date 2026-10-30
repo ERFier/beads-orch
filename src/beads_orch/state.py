@@ -401,6 +401,43 @@ def reserve_ids(
         return printed
 
 
+def take_remote_run(db: str, backend: str, cap: int, today: str) -> bool:
+    """Count one remote submit of `backend` in `db` for UTC day `today`; False at the cap.
+
+    Reads and writes `remote_runs[db][backend] = {"day", "count"}` in one state lock hold, so the
+    count is on disk before the submit (ADR-0079 Decision 7). A malformed entry counts as 0 and
+    is rewritten, a new day resets the count, and the write keeps today's entries only.
+    """
+    with state_lock():
+        try:
+            disk = json.loads(C.state_file.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            disk = {}
+        if not isinstance(disk, dict):
+            raise RuntimeError(f"remote runs: cannot read {C.state_file.name}: expected an object")
+        old = disk.get("remote_runs")
+        runs: dict[str, dict] = {}
+        for repo, per in (old if isinstance(old, dict) else {}).items():
+            if not isinstance(per, dict):
+                continue
+            for name, entry in per.items():
+                if isinstance(entry, dict) and entry.get("day") == today:
+                    runs.setdefault(repo, {})[name] = entry
+        entry = runs.get(db, {}).get(backend)
+        count = entry.get("count") if entry is not None else 0
+        if not isinstance(count, int) or isinstance(count, bool) or count < 0:
+            count = 0
+        allowed = count < cap
+        if allowed:
+            count += 1
+        runs.setdefault(db, {})[backend] = {"day": today, "count": count}
+        disk["remote_runs"] = runs
+        tmp = C.state_file.with_name("state.json.tmp")
+        tmp.write_text(json.dumps(disk, indent=2, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, C.state_file)
+        return allowed
+
+
 def _merge_fields(base, mine, disk):
     """Field-level three-way merge of one record: mine wins on fields it changed, disk's other
     changes (including a removed field) survive. Non-dict records: mine wins whole."""
