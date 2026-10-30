@@ -637,8 +637,10 @@ def _released_changes(e: dict) -> str:
     own = e.get("name") or e.get("change")
     if isinstance(own, str) and own and own not in names:
         names.append(own)
-    if len(names) < 2:
-        return _of_change(e)
+    if not names:
+        return ""
+    if len(names) == 1:
+        return f"change {safe(names[0], 100)}"
     shown = ", ".join(safe(n, 100) for n in names[:RELEASED_NAMES_MAX])
     more = len(names) - RELEASED_NAMES_MAX
     return f"changes {shown}" + (f", +{more} more" if more > 0 else "")
