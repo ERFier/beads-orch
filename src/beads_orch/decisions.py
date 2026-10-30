@@ -243,3 +243,99 @@ def check(res: dict, db: str, s: dict) -> dict | None:
         if entry.get("superseded_by"):
             raise ValueError(f"decision: {rid} is already superseded")
     return {"text": text, "adr": adr, "areas": areas, "supersedes": supersedes}
+
+
+def _today() -> str:
+    return _date.today().isoformat()
+
+
+def ensure_record(db: str, tid: str, st: dict, change: str | None) -> None:
+    """Create the record of `st["decision"]` once and keep its id and digest in it; raises."""
+    d = st.get("decision")
+    if not isinstance(d, dict):
+        return
+    d["change"] = change
+    if d.get("record"):
+        return
+    source = f"ticket {tid}" + (f", ADR {d['adr']}" if d.get("adr") else "")
+    rid, sha = create(
+        db, d["text"], source=source, adr=d.get("adr"), areas=d.get("areas") or [], change=change
+    )
+    if not _id_ok(rid) or not _SHA_RE.fullmatch(sha):
+        raise ValueError("decision record id or digest is invalid")
+    d["record"], d["sha"] = rid, sha
+
+
+def supersede(s: dict, db: str, new: str, olds: list[str]) -> None:
+    """Mark the records a new decision supersedes (ADR-0074 Decision 6); never raises on bd."""
+    reg = registry(s, db)
+    for old in olds:
+        entry = reg.get(old)
+        why = (
+            "no longer registered"
+            if entry is None
+            else "already superseded"
+            if entry.get("superseded_by")
+            else None
+        )
+        if why is not None or entry is None:
+            log(f"decisions {db}: {old} not superseded: {why}")
+            continue
+        entry["superseded_by"] = new
+        try:
+            linked = beads.dep_add(db, new, old, "supersedes")
+        except Exception as e:  # noqa: BLE001
+            log(f"decisions {db}: {new} not linked to {old}: {type(e).__name__}")
+        else:
+            if not linked:
+                log(f"decisions {db}: {new} not linked to {old}: bd refused")
+
+
+def register_merged(s: dict, db: str, tid: str, st: dict, scope: str, target: str) -> None:
+    """Register the record of a merged ticket, supersede, then close it (ADR-0074 Decision 4)."""
+    d = st.get("decision")
+    rid = d.get("record") if isinstance(d, dict) else None
+    if not isinstance(d, dict) or not isinstance(rid, str) or not isinstance(d.get("sha"), str):
+        return
+    if rid not in registry(s, db):
+        try:
+            register(
+                s,
+                db,
+                rid,
+                sha=d["sha"],
+                date=_today(),
+                adr=d.get("adr"),
+                areas=d.get("areas") or [],
+                change=d.get("change"),
+                scope=scope,
+                source=f"ticket:{tid}",
+            )
+        except ValueError as e:
+            log(f"decisions {db}: {rid} not registered: {e}")
+            return
+        supersede(s, db, rid, d.get("supersedes") or [])
+    try:
+        beads.bd_close(db, rid, f"Recorded at the merge of {tid} into {target}")
+    except Exception as e:  # noqa: BLE001
+        log(f"decisions {db}: {rid} not closed: {type(e).__name__}")
+
+
+def promote_change(s: dict, db: str, name: str) -> None:
+    """A change merge: entries of scope `change:<name>` become `base` with today's date."""
+    for e in registry(s, db).values():
+        if e.get("scope") == f"change:{name}":
+            e["scope"], e["date"] = "base", _today()
+
+
+def drop_change(s: dict, db: str, name: str) -> None:
+    """The change has no integration record any more: remove its `change:<name>` entries."""
+    reg = registry(s, db)
+    gone = [rid for rid, e in reg.items() if e.get("scope") == f"change:{name}"]
+    for rid in gone:
+        del reg[rid]
+    for e in reg.values():  # a removed record no longer hides the entries it superseded
+        if e.get("superseded_by") in gone:
+            e["superseded_by"] = None
+    if gone:
+        log(f"decisions {db}: change {name} dropped, removed {', '.join(gone)}")
