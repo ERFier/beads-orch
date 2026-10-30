@@ -1,6 +1,6 @@
 # ADR-0004: "Standard library only" applies to the runtime package
 
-Status: Accepted · Date: 2026-10-07 · Clarifies ADR-0001 · Amended by ADR-0035 (Decision 1: optional runtime extras)
+Status: Accepted · Date: 2026-10-07 · Clarifies ADR-0001 · Amended by ADR-0035 (Decision 1: optional runtime extras), ADR-0077 (through ADR-0035: argcomplete is the second optional extra, `completion`, imported only by `cli.py`)
 
 ## Context
 

@@ -18,14 +18,20 @@
     },
     "ghcr.io/anthropics/devcontainer-features/claude-code:1": {},
     // git's credential helper for HTTPS, once logged in (see docs/development.md).
-    "ghcr.io/devcontainers/features/github-cli:1": {},
-    // A Docker engine inside this container, for the container-engine change
-    // (beads-orch-djv0). The feature runs the container --privileged, adds
-    // vscode to the docker group and keeps /var/lib/docker in its own volume.
-    // Every process as vscode, agents included, can reach /var/run/docker.sock;
-    // keeping agents away from the engine is part of that change.
-    "ghcr.io/devcontainers/features/docker-in-docker:2": {}
+    "ghcr.io/devcontainers/features/github-cli:1": {}
   },
+
+  // Rootless Podman inside this container, for the container-engine change
+  // (beads-orch-djv0), without --privileged and without extra capabilities:
+  // crun must mount a fresh /proc (needs the system paths unmasked) and pasta
+  // needs a tun device. The Dockerfile installs Podman, post-create.sh gives
+  // vscode its subordinate ids. Every process as vscode, agents included, can
+  // run podman; keeping agents away from the engine is part of that change.
+  "runArgs": [
+    "--security-opt", "unmask=ALL",
+    "--security-opt", "label=disable",
+    "--device", "/dev/net/tun"
+  ],
 
   // The source lives in a named volume, not on the host drive: git objects,
   // worktrees (orch puts them in ../.orch-worktrees, i.e. /workspaces), the
@@ -38,10 +44,16 @@
     "source=beads-orch-gh,target=/home/vscode/.config/gh,type=volume",
     // orch's machine settings (machine.toml) and the sourced secrets.env, outside the repo.
     "source=beads-orch-config,target=/home/vscode/.config/orch,type=volume",
+    // git's user settings (user.name, user.email) in ~/.config/git/config. ~/.gitconfig is a
+    // file and stays in the image; post-create.sh rewrites its gh and URL settings.
+    "source=beads-orch-git,target=/home/vscode/.config/git,type=volume",
     "source=beads-orch-claude,target=/home/vscode/.claude,type=volume",
     "source=beads-orch-codex,target=/home/vscode/.codex,type=volume",
     "source=beads-orch-opencode-config,target=/home/vscode/.config/opencode,type=volume",
-    "source=beads-orch-opencode-data,target=/home/vscode/.local/share/opencode,type=volume"
+    "source=beads-orch-opencode-data,target=/home/vscode/.local/share/opencode,type=volume",
+    // Podman's images and containers. A volume (not the container's overlay root)
+    // lets rootless Podman use the kernel's overlay, so no /dev/fuse is needed.
+    "source=beads-orch-containers,target=/home/vscode/.local/share/containers,type=volume"
   ],
 
   "remoteEnv": {
