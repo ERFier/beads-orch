@@ -8,7 +8,7 @@ from collections.abc import Iterator
 
 import pytest
 
-from beads_orch.cli import PATH_ARGUMENTS, build_parser
+from beads_orch.cli import COMPLETE_MAX_TITLE, PATH_ARGUMENTS, _complete_title, build_parser
 
 WORD = re.compile(r"^-{0,2}[A-Za-z0-9][A-Za-z0-9_.-]*$")
 
@@ -89,3 +89,15 @@ def test_req124_c_unsafe_choice_is_found():
     parser = build_parser()
     _subparsers(parser).choices["run"].add_argument("--mode", choices=["ok", "a b"])
     assert unsafe_words(parser) == ["a b"]
+
+
+def test_req375_untrusted_title_cleaned():
+    raw = (
+        "A\x1b[31mred\x1b[0m \x1b]0;evil\x07title\x1b]8;;http://x\x1b\\link\x1b\\\v"
+        "with\ttab\nnewline\r" + "x" * 300
+    )
+    out = _complete_title(raw)
+    assert out.startswith("Ared titlelink with tab newline xxx")
+    assert not any(not c.isprintable() for c in out)
+    assert len(out) <= COMPLETE_MAX_TITLE and out.endswith("…")
+    assert _complete_title("\x1b[31m\t") == ""
