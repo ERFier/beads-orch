@@ -69,6 +69,7 @@
         "EditorConfig.EditorConfig"
       ],
       "settings": {
+        "terminal.integrated.defaultProfile.linux": "zsh",
         "python.defaultInterpreterPath": "/home/vscode/.venvs/beads-orch-gate/bin/python",
         "python.envFile": "${containerWorkspaceFolder}/.devcontainer/python.env",
         "python.testing.pytestEnabled": true,
