@@ -54,6 +54,7 @@ HELP = {
                "--unset-metadata <k>"],
 }
 def values(f): return [a[n + 1] for n, x in enumerate(a) if x == f and n + 1 < len(a)]
+def bad_constant(name): raise ValueError(name)
 def fail(msg): print(msg, file=sys.stderr); sys.exit(1)
 def metadata_value(v):
     if TYPED_METADATA and (v in ("true", "false") or NUMBER.fullmatch(v)): return json.loads(v)
@@ -87,7 +88,7 @@ if c == "create":
                  "issue_type": opt("-t", "task"), "status": "open", "assignee": "",
                  "labels": [l for l in opt("-l", "").split(",") if l], "deps": []}
     if "--metadata" in a:
-        try: meta = json.loads(opt("--metadata", ""))
+        try: meta = json.loads(opt("--metadata", ""), parse_constant=bad_constant)
         except ValueError: fail("create: --metadata is not valid JSON")
         if not isinstance(meta, dict): fail("create: --metadata must be a JSON object")
         store_metadata(d["i"][i], meta)

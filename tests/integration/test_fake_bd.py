@@ -528,7 +528,10 @@ class TestFakeBdCallControls:
         assert "metadata" not in rows[plain_id]
         assert "metadata" not in json.loads(run("show", plain_id, "--json").stdout)[0]
 
-    @pytest.mark.parametrize("value", ["[1]", "not json", "null"])
+    @pytest.mark.parametrize(
+        "value",
+        ["[1]", "not json", "null", '{"test": NaN}', '{"test": Infinity}', '{"test": -Infinity}'],
+    )
     def test_create_metadata_rejects_a_non_object(self, fake, value):
         run, _, _ = fake
         result = run("create", "Bad", "--metadata", value)
