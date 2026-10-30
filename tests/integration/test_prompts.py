@@ -120,7 +120,10 @@ def test_the_overview_shows_setup_and_gate_separately(workspace):
 
 def test_the_planner_writes_test_lines_as_selections(workspace):
     rendered = _planner(workspace(), "")
-    assert "TEST: <tests to run for this ticket, e.g. pytest tests/test_x.py;" in rendered
+    assert (
+        "TEST: <tests to run for this ticket in the repo's test runner, e.g. pytest "
+        "tests/test_x.py, go test"
+    ) in rendered
     assert "such as `AGENTS.md`" in rendered
     assert "A ticket that only changes documents has no `TEST:` line." in rendered
     replanner = render({"prompt": "replanner.md"}, "csaf-toolkit", TICKET="x-1")

@@ -23,7 +23,7 @@ from typing import NamedTuple
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
-from . import __version__, beads, gitops, secrets
+from . import __version__, beads, gitops, journal, secrets
 from . import pipeline as _pipeline  # noqa: F401  (registers the built-in features)
 from . import strategies as _strategies  # noqa: F401  (registers the strategies)
 from .config import (
@@ -1217,10 +1217,67 @@ def _test_budget(ctx: Context) -> list[Result]:
         )
     if problems:
         return [Result("warn", "; ".join(problems), "; ".join(hints))]
+    hint = (
+        "write JUnit XML into $ORCH_GATE_REPORT in the merge gate, see docs/extending.md "
+        '"Gates in other languages"; a gate script that writes it clears this warning after '
+        "its first full merge gate"
+    )
+    gates = [
+        line
+        for line in journal.read()
+        if isinstance(line, dict)
+        and line.get("type") == "gate"
+        and line.get("repo") == ctx.item
+        and line.get("stage") == "merge"
+        and journal.gate_scope(line) == "full"
+        and line.get("outcome") == "passed"
+        and not journal._rule_gate(line)
+    ]
+    if gates and "tests" not in gates[-1]:
+        return [
+            Result(
+                "warn",
+                "the newest full merge gate wrote no JUnit report; "
+                "the test budget has no test data",
+                hint,
+            )
+        ]
+    if not gates and not _has_gate_report_command(repo):
+        return [
+            Result(
+                "warn",
+                "no merge gate command names ORCH_GATE_REPORT; the test budget has no test data",
+                hint,
+            )
+        ]
     group = repo.get("test_budget_e2e_group", "tests/e2e")
     seconds_text = "-" if seconds is None else seconds
     e2e_text = "-" if e2e is None else e2e
     return [Result("ok", f"test budget {seconds_text} s, {e2e_text} e2e tests in {group}")]
+
+
+def _has_gate_report_command(repo: object) -> bool:
+    """Whether a configured merge-gate command names the JUnit report variable."""
+    if not isinstance(repo, dict):
+        return False
+    commands: list[str] = []
+    for key in ("test_command", "integration_test_command"):
+        value = repo.get(key)
+        if isinstance(value, str):
+            commands.append(value)
+    rules = repo.get("gate_rules")
+    if isinstance(rules, list):
+        for rule in rules:
+            if not isinstance(rule, dict):
+                continue
+            stages = rule.get("stages", ("attempt", "integration", "base"))
+            if isinstance(stages, (list, tuple)) and any(
+                stage in ("integration", "base") for stage in stages
+            ):
+                command = rule.get("command")
+                if isinstance(command, str):
+                    commands.append(command)
+    return any("ORCH_GATE_REPORT" in command for command in commands)
 
 
 def _live_word(s, stdout: str, stderr: str) -> str:

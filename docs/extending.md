@@ -291,6 +291,83 @@ A problem is logged once, as `<tid>: gate report: <problem>`, built from fixed w
 
 orch removes both after the gate, after a pass, a failure, a timeout or an exception; a failed removal is logged (`gate changed-paths file not removed: …`, `gate report directory not removed: …`). If orch cannot create them, the gate fails as `env` (`gate data files not created: <error>`) without running the command. `ORCH_GATE_STATUS` keeps its meaning (see [Gate setup](#gate-setup-reposdb-gate_setup)).
 
+### Gates in other languages
+
+orch itself is language-neutral: `test_command` and a ticket's `TEST:` line are any command that runs in the gate shell. `orch init` suggests one for pytest, Go, Vitest, Cargo and Maven. This section shows how to give such a gate the JUnit report of [Gate variables and files](#gate-variables-and-files) and how to run only the affected tests. Each option below was checked against the runner's documentation for the version named next to it; check the option again when you upgrade the runner.
+
+**JUnit reports.** Every recipe writes the report only where `ORCH_GATE_REPORT` is set, so the same command works in an attempt gate, on a developer machine and in CI, where the variable is unset. Each guard uses `${ORCH_GATE_REPORT:+…}`, `-n "${ORCH_GATE_REPORT:-}"` or `-z "${ORCH_GATE_REPORT:-}"`. Use one file name per run; a second run in the same command needs a second name.
+
+```bash
+# pytest (checked against pytest 9.2: --junitxml)
+pytest ${ORCH_GATE_REPORT:+--junitxml="$ORCH_GATE_REPORT/pytest.xml"}
+
+# Go with gotestsum (checked against gotestsum 1.12: --junitfile, go test arguments after --)
+gotestsum ${ORCH_GATE_REPORT:+--junitfile "$ORCH_GATE_REPORT/go.xml"} -- ./...
+
+# Vitest (checked against Vitest 3: the junit reporter and --outputFile.junit)
+npx vitest run ${ORCH_GATE_REPORT:+--reporter=default --reporter=junit --outputFile.junit="$ORCH_GATE_REPORT/vitest.xml"}
+
+# Jest with jest-junit (checked against Jest 30 and jest-junit 16: JEST_JUNIT_OUTPUT_DIR, default file junit.xml)
+env ${ORCH_GATE_REPORT:+JEST_JUNIT_OUTPUT_DIR="$ORCH_GATE_REPORT"} npx jest ${ORCH_GATE_REPORT:+--reporters=default --reporters=jest-junit}
+
+# Rust with cargo nextest (checked against cargo-nextest 0.9; needs a profile, see below)
+cargo nextest run --profile orch; s=$?; [ -z "${ORCH_GATE_REPORT:-}" ] || cp target/nextest/orch/junit.xml "$ORCH_GATE_REPORT/nextest.xml"; exit $s
+
+# Java with Maven Surefire (checked against Surefire 3.5: target/surefire-reports/TEST-*.xml)
+mvn -B test; s=$?; [ -z "${ORCH_GATE_REPORT:-}" ] || cp target/surefire-reports/TEST-*.xml "$ORCH_GATE_REPORT"/; exit $s
+
+# Java or Kotlin with Gradle (checked against Gradle 8: build/test-results/test/TEST-*.xml)
+./gradlew test; s=$?; [ -z "${ORCH_GATE_REPORT:-}" ] || cp build/test-results/test/TEST-*.xml "$ORCH_GATE_REPORT"/; exit $s
+```
+
+For cargo-nextest, add the profile to `.config/nextest.toml`. nextest writes the file under `target/nextest/orch/`, which is why the recipe copies it:
+
+```toml
+[profile.orch.junit]
+path = "junit.xml"
+```
+
+The copying recipes keep the exit status of the test run in `s`, so a failing test fails the gate and a missing report never does. Surefire and Gradle write one file per test class and orch reads at most 16 files (see the limits in [Gate variables and files](#gate-variables-and-files)); a project with more test classes gets a partial report and the problem `read 16 of <m> files (<k> skipped: count)` in the log. Merge the files into one before the copy if you need all of them.
+
+**What needs the report.** `orch metrics --tests`, the test budget's `est_s`, `added_tests` and `added_e2e` ([The test budget](#the-test-budget-adr-0029)) and the summary in the gate-debt ticket read the report. `orch doctor` warns when a test budget gets none. Without a report the gate works as before: its result is the exit status alone.
+
+**Failing tests in findings.** The ids of failing tests in a finding come from pytest summary lines (`FAILED path::name`) only. For every other runner a finding carries the tail of the gate output.
+
+**Affected tests.** A gate can use `ORCH_GATE_CHANGED` (see [Gate variables and files](#gate-variables-and-files)) to run only the tests that a change can affect. Read the file NUL-separated, pass the paths after `--`, never `eval` them; `*` or an empty file selects everything. Changed paths never enter the command string (ADR-0028).
+
+```bash
+# Go: the package directories of the changed .go files (checked against Go 1.24)
+mapfile -d '' -t changed < "${ORCH_GATE_CHANGED:-/dev/null}"
+pkgs=()
+for f in "${changed[@]}"; do
+  case "$f" in
+    '*'|go.mod|go.sum) pkgs=(./...); break ;;
+    *.go) pkgs+=("./$(dirname -- "$f")") ;;
+  esac
+done
+[ "${#changed[@]}" -eq 0 ] && pkgs=(./...)
+[ "${#pkgs[@]}" -eq 0 ] && exit 0   # no Go file changed
+go test "${pkgs[@]}"
+```
+
+```bash
+# Vitest: only the tests that import a changed file (checked against Vitest 3: vitest related)
+mapfile -d '' -t changed < "${ORCH_GATE_CHANGED:-/dev/null}"
+{ [ "${#changed[@]}" -eq 0 ] || [ "${changed[0]}" = "*" ]; } && exec npx vitest run
+npx vitest related --run "${changed[@]/#/./}"   # "./" + path: no argument starts with "-"
+```
+
+Vitest differs from the other runners here: its command-line parser (cac) puts arguments after `--` into a separate list that `vitest related` does not read, so `vitest related --run -- <paths>` selects no tests and exits 0. The paths go as positional arguments instead, each prefixed `./` so none starts with `-`.
+
+```bash
+# Jest: only the tests related to a changed file (checked against Jest 30: --findRelatedTests)
+mapfile -d '' -t changed < "${ORCH_GATE_CHANGED:-/dev/null}"
+{ [ "${#changed[@]}" -eq 0 ] || [ "${changed[0]}" = "*" ]; } && exec npx jest
+npx jest --findRelatedTests -- "${changed[@]}"
+```
+
+Go's test cache often makes the Go selection unnecessary: `go test ./...` re-runs only the packages whose inputs changed. Put a script like these in the repo and call it from `test_command`. For path classes, such as "documentation only, run no tests", use [`gate_rules`](#gate-rules-reposdbgate_rules-adr-0061) rather than a script. This repo's own `tests/affected.py` is an example of a selector for pytest; it is not shipped with orch.
+
 ### Journal fields `scope` and `tests`
 
 Every gate line in the run journal gets the field `scope` (`attempt`, `integration` or `full`); a rerun line carries the scope of the gate it reruns, a reused line the scope of its gate. Lines written by an older orch have no `scope` and are read as `full` for stage `merge` and `release`, `attempt` for stage `attempt`, and the rerun stage's scope for stage `rerun`.
@@ -1596,9 +1673,9 @@ EOF
 A decision is a Beads issue of type `decision`, not a line in a file. orch creates and registers it; the prompt shows the ones that apply.
 
 - **Writers.** An architect reports one decision in the result field `decision` (see [Result file](reference/result-file.md#decision)); orch creates and registers the record when the ticket merges. A human registers records with `orch decisions import` (from an existing decision log or ADR folder) or `orch decisions accept` (existing `decision` issues as they are now). An agent that creates or edits a `decision` issue with `bd` makes no decision: a new issue is not registered, and an edited registered record shows as `changed`.
-- **Records and registry.** Before the ticket merges, orch creates the record (priority 4, no parent, no `role:` label, so it is never dispatched, with labels `decision` and `area:<name>` per area). After the merge succeeds it registers the record in the state map `decisions` (SHA-256 of title and description, date, ADR, areas, change, scope, `superseded_by`, source) and closes it. Only a registered record whose stored text still matches its SHA-256 counts as a decision; `orch decisions list` shows the others as `changed` or `missing`.
+- **Records and registry.** Before the ticket merges, orch creates the record (priority 4, no parent, no `role:` label, so it is never dispatched, with labels `decision` and `area:<name>` per area). After the merge succeeds it registers the record in the state map `decisions` (SHA-256 of title and description, date, ADR, areas, change, scope, `superseded_by`, `retired`, source) and closes it. Only a registered record whose stored text still matches its SHA-256 counts as a decision; `orch decisions list` shows the others as `changed` or `missing`.
 - **Scopes.** A decision made in a change ticket has the scope `change:<name>`; the change merge moves it to `base`. A decision of a ticket outside a change has the scope `base` from its merge. A decision-only ticket (no file changes) merges as an empty commit and is reviewed like any other.
-- **Supersession.** `supersedes` in the result names registered, unsuperseded records of the same repo. The registry marks them (`superseded_by`) and mirrors it as a `supersedes` dependency; a superseded record no longer reaches the prompt.
+- **Supersession.** `supersedes` in the result names registered, unsuperseded records of the same repo. The registry marks them (`superseded_by`) and mirrors it as a `supersedes` dependency; a superseded record no longer reaches the prompt. A human can also supersede records with `orch decisions retire --by`.
 - **Selection.** The prompt part "project decisions" lists, newest first, every base decision without an ADR, the base decisions with an ADR whose areas match the ticket's `area:<name>` labels, and the decisions of the ticket's change: one line each, within 6000 characters in total, with a final line `- (N more decisions left out; orch decisions list --repo <db>)` when the rest does not fit.
 
 Commands (for humans; `orch-agent` has none):
@@ -1606,8 +1683,9 @@ Commands (for humans; `orch-agent` has none):
 | Command | What it does |
 |---|---|
 | `orch decisions import --repo <db> <path> [--dry-run] [--only <key>]...` | Reads a decision log (lines starting with `- `, optional date and `[ADR-nnnn]`) or an ADR folder (one entry per numbered Markdown file), creates, registers and closes one record per entry. Idempotent: an entry already registered (by key or ADR) prints `already registered`. `--dry-run` only lists the entries. `--only` limits the import to the given keys and exits 2 for a key not in the source. |
-| `orch decisions list --repo <db>` | One line per registered record: id, date, ADR, scope, state (`ok`, `changed`, `missing` or `superseded by <id>`) and title. |
+| `orch decisions list --repo <db>` | One line per registered record: id, date, ADR, scope, state (`ok`, `changed`, `missing`, `retired` or `superseded by <id>`) and title. |
 | `orch decisions accept --repo <db> <id>...` | Registers existing issues of type `decision` that are not registered yet, as they are now, with scope `base` and source `accept`. All ids are checked before any is registered: an invalid, repeated or already registered id prints `decisions accept: <id>: invalid or already registered` and exits 2; an issue of another type prints `decisions accept: <id>: not a decision` and exits 2. Use it for a record a human wrote by hand, or to register records again after the registry in `.orchestra/state.json` was lost. It cannot take back an edit of a registered record: that record stays `changed` until its title and description are restored to the registered text. |
+| `orch decisions retire --repo <db> <id>... [--by <id>] --reason <text>` | Takes registered records out of the prompt. Without `--by`, the records are retired; with `--by`, they are superseded by that record and linked with a `supersedes` dependency. It checks every id and `--by` before writing: each must be registered, not superseded or retired, not repeated, and `--by` must not be one of the ids. An empty reason is refused. A failure prints `decisions retire: <id>: <why>` and exits 2 without writing anything. The reason, with control characters removed and cut to 200 characters, is kept in the registry field `retired` and added as a Beads comment: `Retired (orch decisions retire): <reason>` or `Superseded by <id> (orch decisions retire): <reason>`. A failing comment or link prints a warning and exits 0. The record's status, labels and text stay as they are. A `missing` or `changed` record can be retired. There is no undo command yet; remove `retired` from the entry in `.orchestra/state.json` while orch is stopped. |
 
 | Key | Status | Description |
 |---|---|---|

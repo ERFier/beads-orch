@@ -150,13 +150,40 @@ def detect_gate(cwd: Path) -> tuple[str, bool]:
         return ("ruff check . && ruff format --check . && pytest", True)
     if (cwd / ".pre-commit-config.yaml").exists():
         return ("pre-commit run --all-files", True)
-    if (cwd / "package.json").exists():
+    if _npm_test_script(cwd / "package.json"):
         return ("npm test", True)
     if (cwd / "go.mod").exists():
         return ("go test ./...", True)
+    if (cwd / "Cargo.toml").exists():
+        return ("cargo test", True)
+    if (cwd / "pom.xml").exists():
+        return ("mvn -B test", True)
+    if (cwd / "build.gradle").exists() or (cwd / "build.gradle.kts").exists():
+        return ("./gradlew test" if (cwd / "gradlew").exists() else "gradle test", True)
     if pyproject.exists():
         return ("pytest", True)
     return ("", False)
+
+
+def _npm_test_script(path: Path) -> bool:
+    """Return whether a bounded package.json contains a usable scripts.test entry."""
+    try:
+        if not path.is_file() or path.stat().st_size > 1_048_576:
+            return False
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return False
+        scripts = data.get("scripts")
+        if not isinstance(scripts, dict):
+            return False
+        test_script = scripts.get("test")
+        return (
+            isinstance(test_script, str)
+            and bool(test_script.strip())
+            and "no test specified" not in test_script
+        )
+    except (OSError, UnicodeDecodeError, ValueError, RecursionError):
+        return False
 
 
 def cmd_init(a):
@@ -197,6 +224,11 @@ def cmd_init(a):
             print(f"Warning: could not detect the base branch, using {base!r}.")
         if not gate_ok:
             print("Hint: set test_command in orch.toml.")
+        else:
+            print(
+                "Hint: write JUnit XML into $ORCH_GATE_REPORT for orch metrics --tests "
+                'and test budgets; see docs/extending.md "Gates in other languages".'
+            )
         print("Tip: for a multi-repo workspace, use `orch init --workspace`.")
 
 
@@ -425,6 +457,11 @@ def cmd_decisions(a: argparse.Namespace) -> int:
             finally:
                 if not a.dry_run:
                     save_state(s)
+        elif a.action == "retire":
+            try:
+                code = decisions.retire(s, a.repo, a.ids, a.by, a.reason)
+            finally:
+                save_state(s)
         else:
             code = decisions.accept(s, a.repo, a.ids)
             save_state(s)
@@ -2828,7 +2865,7 @@ def build_parser():
     )
     y.add_argument("--clear", action="store_true", help="remove all pins")
     x.set_defaults(f=cmd_candidates)
-    x = sub.add_parser("decisions", help="import, list and accept decision records")
+    x = sub.add_parser("decisions", help="import, list, accept and retire decision records")
     ds = x.add_subparsers(
         dest="action", required=True, metavar="ACTION", help="what to do with decision records"
     )
@@ -2836,6 +2873,7 @@ def build_parser():
         ("import", "import a decision log or ADR folder"),
         ("list", "list registered decision records and their states"),
         ("accept", "vouch for existing decision records"),
+        ("retire", "take registered decision records out of the prompt"),
     ):
         y = ds.add_parser(name, help=help_text)
         y.add_argument("--repo", required=True, metavar="DB", help="the repo database")
@@ -2847,6 +2885,10 @@ def build_parser():
             )
         elif name == "accept":
             y.add_argument("ids", nargs="+", metavar="ID", help="existing decision record ids")
+        elif name == "retire":
+            y.add_argument("ids", nargs="+", metavar="ID", help="registered decision record ids")
+            y.add_argument("--by", metavar="ID", help="the decision record that replaces them")
+            y.add_argument("--reason", required=True, help="why the records are retired")
     x.set_defaults(f=cmd_decisions)
     x = sub.add_parser("pipeline", help="show and control the change pipeline of each repo")
     x.add_argument("--json", action="store_true", help="print the pipelines as one JSON object")

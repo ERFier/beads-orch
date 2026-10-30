@@ -91,7 +91,7 @@ The `warn` line names the repo and the source (`the newest full merge gate wrote
 
 The docs section shows, per runner, how a gate command selects tests from the changed-paths file with the existing safe reading (NUL-separated, after `--`, never `eval`, `*` or empty selects everything):
 - Go: the package directories of the changed `.go` files, as `./<dir>` arguments to `go test`, and `./...` for `*`, an empty file or a changed `go.mod`/`go.sum`. Go's test cache already skips unchanged packages, so the docs say this is often unnecessary.
-- Vitest: `vitest related --run -- <paths>`. Jest: `jest --findRelatedTests -- <paths>`.
+- Vitest: `vitest related --run ./<path> ...`, every path positional and prefixed `./` so no argument starts with `-`; the `--` form does not work here, because Vitest's parser (cac) puts arguments after `--` into `options['--']` and `runRelated` reads only positionals, so it selects no tests and exits 0. Jest: `jest --findRelatedTests -- <paths>`.
 - `gate_rules` when a path class needs a different command, such as docs only.
 It says that this repo's `tests/affected.py` is one such selector for pytest, kept in the repo, not shipped.
 
