@@ -74,6 +74,7 @@ elif c == "comments" and a[1:2] == ["add"]:
     save(); out(comment)
 elif c == "update":
     t = d["i"][a[1]]
+    if "--title" in a: t["title"] = opt("--title")
     if "--status" in a: t["status"] = opt("--status")
     if "--assignee" in a: t["assignee"] = opt("--assignee")
     for arg in a:
