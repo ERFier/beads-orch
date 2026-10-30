@@ -3716,8 +3716,11 @@ def _complete_changes() -> list[str]:
 
 @_completer()
 def _complete_backends() -> list[str]:
-    load_plugins()
-    return sorted(hooks.GATE_BACKENDS)
+    names = set(hooks.BUILTIN_GATE_BACKENDS)  # local data only: no plugin loading (ADR-0077)
+    for db in all_dbs():
+        for stage in C.repos[db].get("gate_backends", {}):
+            names.update(C.stage_backends(db, stage))
+    return sorted(names)
 
 
 @_completer()
