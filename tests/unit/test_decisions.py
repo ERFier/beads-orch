@@ -46,6 +46,8 @@ def st(tmp_path, monkeypatch):
         ("x-1", good(scope="elsewhere"), False),
         ("x-1", good(scope="change:../x"), False),
         ("x-1", good(change="../x"), False),
+        ("x-1", good(change="..", scope="change:.."), False),
+        ("x-1", good(change="a\\b", scope="change:a\\b"), False),
         ("x-1", good(change="c++", scope="change:c++"), True),
         ("x-1", good(change="café", scope="change:café"), True),
         ("x-1", good(areas=["Bad Area"]), False),
