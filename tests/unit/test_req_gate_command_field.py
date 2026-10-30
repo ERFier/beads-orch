@@ -111,3 +111,62 @@ def test_req416_gate_row_uses_the_shown_row(monkeypatch):
     shown = {"id": "t-1", "metadata": {"test": "make check"}, "description": ""}
     monkeypatch.setattr(gitops, "issue", lambda db, tid: shown)
     assert gitops.gate_command(gitops.gate_row("db", {"id": "t-1"})) == ("make check", "field")
+
+
+@pytest.mark.parametrize("value", [["true"], {"a": "b"}, None, True, 0])
+def test_req416_odd_field_values_use_the_description_fallback(gate, value):
+    i = {"id": "t-1", "metadata": {"test": value}, "description": "TEST: echo fallback"}
+    commands, lines = gate(i)
+    assert commands == ["echo fallback"]
+    assert sum("t-1: metadata test is not a string, ignored" in x for x in lines) == 1
+
+
+@pytest.mark.parametrize("metadata", ["test", ["test"], 5, None])
+def test_req416_non_dict_metadata_is_no_field(metadata):
+    i = {"id": "t-1", "metadata": metadata, "description": "TEST: echo d"}
+    assert gitops.gate_command(i) == ("echo d", "description")
+
+
+def test_req416_empty_field_never_runs_the_description_line(gate):
+    i = {"id": "t-1", "metadata": {"test": "  "}, "description": "TEST: touch pwned"}
+    assert gitops.gate_command(i) == ("", "field")
+    assert "touch pwned" not in "".join(gate(i)[0])
+
+
+def test_req416_hostile_description_lines_never_run_when_the_field_is_set(gate):
+    i = {
+        "id": "t-1",
+        "metadata": {"test": "pytest -q"},
+        "description": "TEST: touch a\ntest: touch b\n  TEST: touch c\nTest: touch d\n",
+    }
+    commands, _ = gate(i)
+    assert commands == ["pytest -q"]
+    assert gitops.test_line(i) == "pytest -q"
+
+
+def test_req416_merge_gate_ignores_the_ticket_field(monkeypatch):
+    repo = {"test_command": "make all", "integration_test_command": "make integ"}
+    monkeypatch.setattr(C, "repos", {"db": repo}, raising=False)
+    i = {"id": "t-1", "metadata": {"test": "touch pwned"}, "description": "TEST: touch pwned"}
+    assert gitops.test_cmd(i, "db", merge=True) == "make all"
+    assert gitops.test_cmd(i, "db", merge=True, scope="integration") == "make integ"
+    # without configured merge commands the merge gate still reads the ticket
+    monkeypatch.setattr(C, "repos", {"db": {}}, raising=False)
+    assert gitops.test_cmd(i, "db", merge=True) == "touch pwned"
+
+
+def test_req416_replanner_open_tickets_show_the_field(monkeypatch):
+    from beads_orch import agents
+
+    row = {
+        "id": "t-2",
+        "title": "other",
+        "metadata": {"test": "pytest tests/unit/x.py"},
+        "description": "TEST: touch pwned\ntest: touch pwned2\n",
+    }
+    monkeypatch.setattr(agents, "change_members", lambda db, v: [row])
+    monkeypatch.setattr(agents, "ready", lambda db: [])
+    section = agents._change_tickets_section("db", {"id": "t-1", "labels": ["change:c1"]})
+    assert section is not None
+    assert "TEST: pytest tests/unit/x.py |" in section
+    assert "pwned" not in section
