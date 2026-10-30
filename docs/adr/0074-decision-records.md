@@ -1,6 +1,6 @@
 # ADR-0074: Decisions are Beads records that orch registers at the merge
 
-Status: Accepted · Date: 2026-10-30 · Candidate `beads-orch-x8fk` · Spec `openspec/changes/decision-records` · Amends ADR-0014 (the text of the decision-documentation ticket; routing unchanged) and ADR-0058 (the toctree "Ideas and decisions" no longer lists `docs/decisions.md`) · Builds on ADR-0044 Decision 5 (requirements in specs) and ADR-0051 (`id_scan`)
+Status: Accepted · Date: 2026-10-30 · Candidate `beads-orch-x8fk` · Spec `openspec/changes/decision-records` · Amends ADR-0014 (the text of the decision-documentation ticket; routing unchanged) and ADR-0058 (the toctree "Ideas and decisions" no longer lists `docs/decisions.md`) · Builds on ADR-0044 Decision 5 (requirements in specs) and ADR-0051 (`id_scan`) · Amended by ADR-0076 (decisions retire)
 
 ## Context
 
