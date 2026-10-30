@@ -207,6 +207,14 @@ def test_req341_release_without_follow_up(tmp_path):
     assert not names(coverage(load_context(tmp_path, extra=extra)), "follow-up")
 
 
+def test_req341_follow_up_without_release(tmp_path):
+    extra = '[repos.app]\npath = "app"\n[repos.app.pipeline]\nsteps = ["close-candidates", "propose", "plan"]\n'
+    [line] = names(coverage(load_context(tmp_path, roles=PROPOSE, extra=extra)), "follow-up")
+    assert line.status == "warn" and "0.39.0" in line.message
+    extra = '[repos.app]\npath = "app"\n[repos.app.pipeline]\nsteps = ["follow-up", "propose", "plan"]\n'
+    assert not names(coverage(load_context(tmp_path, roles=PROPOSE, extra=extra)), "follow-up")
+
+
 def test_req341_notify_hook_counts(tmp_path):
     ctx = load_context(tmp_path)
     assert names(coverage(ctx), "notifications")

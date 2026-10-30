@@ -2304,14 +2304,12 @@ def _pipeline_check(cfg: Config) -> list[str]:
     ]
 
 
-def _release_applies(cfg: Config) -> bool:
-    return any("release" in steps for steps in _pipeline_steps(cfg).values())
+def _follow_up_applies(cfg: Config) -> bool:
+    return bool(_pipeline_steps(cfg))
 
 
-def _release_configured(cfg: Config) -> bool:
-    return all(
-        "follow-up" in steps for steps in _pipeline_steps(cfg).values() if "release" in steps
-    )
+def _follow_up_configured(cfg: Config) -> bool:
+    return all("follow-up" in steps for steps in _pipeline_steps(cfg).values())
 
 
 hooks.register_feature(
@@ -2330,8 +2328,8 @@ hooks.register_feature(
         "0.39.0",
         ("repos.*.pipeline.steps",),
         docs="docs/extending.md, Built-in step kinds",
-        summary="a pipeline that releases also lists the follow-up step after release",
-        applies=_release_applies,
-        configured=_release_configured,
+        summary="a repo pipeline lists the follow-up step",
+        applies=_follow_up_applies,
+        configured=_follow_up_configured,
     )
 )
