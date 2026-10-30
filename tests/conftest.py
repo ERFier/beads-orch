@@ -45,6 +45,17 @@ def _pinned_pythonpath(existing: str | None, cwd: str) -> str:
     return os.pathsep.join([str(SRC), *rest])
 
 
+@pytest.fixture
+def safe_argcomplete_debug_stream(monkeypatch):
+    """Keep in-process argcomplete calls from taking ownership of pytest's fd 9."""
+    argcomplete = pytest.importorskip("argcomplete")
+    monkeypatch.setattr(
+        argcomplete.CompletionFinder,
+        "_init_debug_stream",
+        lambda self: setattr(argcomplete.io, "debug_stream", sys.stderr),
+    )
+
+
 # Flow tests start `python -m beads_orch` from a temp workspace, where a relative PYTHONPATH
 # does not exist and an editable install of another checkout would win.
 os.environ["PYTHONPATH"] = _pinned_pythonpath(os.environ.get("PYTHONPATH"), os.getcwd())

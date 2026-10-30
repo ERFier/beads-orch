@@ -116,7 +116,7 @@ def test_req407_no_side_effects(ws, capsys, monkeypatch):
     assert listing() == before
 
 
-def test_req405_fixed_choices_complete(monkeypatch):
+def test_req405_fixed_choices_complete(monkeypatch, safe_argcomplete_debug_stream):
     import io
 
     argcomplete = pytest.importorskip("argcomplete")
