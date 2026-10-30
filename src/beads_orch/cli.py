@@ -2802,7 +2802,9 @@ def build_parser():
     y.add_argument("--clear", action="store_true", help="remove all pins")
     x.set_defaults(f=cmd_candidates)
     x = sub.add_parser("decisions", help="import, list and accept decision records")
-    ds = x.add_subparsers(dest="action", required=True)
+    ds = x.add_subparsers(
+        dest="action", required=True, metavar="ACTION", help="what to do with decision records"
+    )
     for name, help_text in (
         ("import", "import a decision log or ADR folder"),
         ("list", "list registered decision records and their states"),
