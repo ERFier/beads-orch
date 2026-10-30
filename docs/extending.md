@@ -1562,6 +1562,30 @@ EOF
 
   Prompts that are not migrated keep working.
 
+### Decision records (ADR-0074)
+
+A decision is a Beads issue of type `decision`, not a line in a file. orch creates and registers it; the prompt shows the ones that apply.
+
+- **Writers.** An architect reports one decision in the result field `decision` (see [Result file](reference/result-file.md#decision)); orch creates and registers the record when the ticket merges. A human registers records with `orch decisions import` (from an existing decision log or ADR folder) or `orch decisions accept` (existing `decision` issues as they are now). An agent that creates or edits a `decision` issue with `bd` makes no decision: a new issue is not registered, and an edited registered record shows as `changed`.
+- **Records and registry.** Before the ticket merges, orch creates the record (priority 4, no parent, no `role:` label, so it is never dispatched, with labels `decision` and `area:<name>` per area). After the merge succeeds it registers the record in the state map `decisions` (SHA-256 of title and description, date, ADR, areas, change, scope, `superseded_by`, source) and closes it. Only a registered record whose stored text still matches its SHA-256 counts as a decision; `orch decisions list` shows the others as `changed` or `missing`.
+- **Scopes.** A decision made in a change ticket has the scope `change:<name>`; the change merge moves it to `base`. A decision of a ticket outside a change has the scope `base` from its merge. A decision-only ticket (no file changes) merges as an empty commit and is reviewed like any other.
+- **Supersession.** `supersedes` in the result names registered, unsuperseded records of the same repo. The registry marks them (`superseded_by`) and mirrors it as a `supersedes` dependency; a superseded record no longer reaches the prompt.
+- **Selection.** The prompt part "project decisions" lists, newest first, every base decision without an ADR, the base decisions with an ADR whose areas match the ticket's `area:<name>` labels, and the decisions of the ticket's change: one line each, within 6000 characters in total, with a final line `- (N more decisions left out; orch decisions list --repo <db>)` when the rest does not fit.
+
+Commands (for humans; `orch-agent` has none):
+
+| Command | What it does |
+|---|---|
+| `orch decisions import --repo <db> <path> [--dry-run] [--only <key>]...` | Reads a decision log (lines starting with `- `, optional date and `[ADR-nnnn]`) or an ADR folder (one entry per numbered Markdown file), creates, registers and closes one record per entry. Idempotent: an entry already registered (by key or ADR) prints `already registered`. `--dry-run` only lists the entries. `--only` limits the import to the given keys and exits 2 for a key not in the source. |
+| `orch decisions list --repo <db>` | One line per registered record: id, date, ADR, scope, state (`ok`, `changed`, `missing` or `superseded by <id>`) and title. |
+| `orch decisions accept --repo <db> <id>...` | Registers existing issues of type `decision` that are not registered yet, as they are now, with scope `base` and source `accept`. All ids are checked before any is registered: an invalid, repeated or already registered id prints `decisions accept: <id>: invalid or already registered` and exits 2; an issue of another type prints `decisions accept: <id>: not a decision` and exits 2. Use it for a record a human wrote by hand, or to register records again after the registry in `.orchestra/state.json` was lost. It cannot take back an edit of a registered record: that record stays `changed` until its title and description are restored to the registered text. |
+
+| Key | Status | Description |
+|---|---|---|
+| `[repos.<db>] decisions_file` | **deprecated** (ADR-0074) | The decision log appended to the prompt. Still read for one release; `orch doctor` warns. Import it and remove the key. `orch ids` still scans it. |
+
+**Migration from a `decisions_file`.** None is required at upgrade: every configuration loads, `decisions_file` is still read, and older results without `decision` work as before. A workspace migrates when it wants to: `orch decisions import --repo <db> <decisions_file> --dry-run`, then the import, then removing `decisions_file` from `orch.toml`. Rollback reverts the change merge: an older orch ignores the `decisions` map and the result field, and a repo that already removed `decisions_file` has to put the key and its file back to see its decisions again.
+
 ## 3. Plugins: new kinds and hooks
 
 Besides kinds, strategies, doctor checks and hooks, a plugin can add change pipeline steps, see [Plugin step kinds](#plugin-step-kinds).

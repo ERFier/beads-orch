@@ -961,6 +961,10 @@ KNOWN_SITES: KnownSites = {
         ("awaiting-review", "ready-to-merge", "awaiting-repo", "needs-human", "human-task"),
         "the local helper of the status and inflight listings, called with these labels",
     ),
+    ("decisions", "create"): (
+        ("decision", "area:", "change:"),
+        "the labels are `decision`, one `area:<name>` per area and the writing ticket's change",
+    ),
     ("kinds", "process_work"): (("change:",), "the children carry the change label of the ticket"),
     ("kinds", "_process_meta"): (("change:",), "the label comes from specs.change_label"),
     ("pipeline", "_create_proposal"): (("change:",), "the change ticket's `change:<batch>`"),

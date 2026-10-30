@@ -37,6 +37,7 @@ _DICT_SECTIONS = (
     "approvals",
     "runs",
     "ids",
+    "decisions",
 )
 
 OID_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
@@ -284,6 +285,9 @@ def load_state() -> _State:
     for k in ("tickets", "reviews", "wps", "index"):
         s.setdefault(k, {})
     s.setdefault("notified", [])
+    from .decisions import load_map  # lazy: decisions imports approval, which imports state
+
+    s["decisions"] = load_map(s.get("decisions"))
     s._base = copy.deepcopy(dict(s))
     return s
 
@@ -409,6 +413,21 @@ def _merge_fields(base, mine, disk):
     return out
 
 
+def _merge_records(base, mine, disk):
+    """Record-level three-way merge of one database's decisions: mine wins on records it changed."""
+    if not (isinstance(mine, dict) and isinstance(disk, dict)):
+        return mine
+    base = base if isinstance(base, dict) else {}
+    out = copy.deepcopy(disk)
+    for rid in set(base) | set(mine):
+        if mine.get(rid) != base.get(rid):
+            if rid in mine:
+                out[rid] = copy.deepcopy(mine[rid])
+            else:
+                out.pop(rid, None)
+    return out
+
+
 def save_state(s):
     C.data.mkdir(parents=True, exist_ok=True)
     lock_path = C.data / "state.lock"
@@ -451,6 +470,8 @@ def save_state(s):
                     log(f"state: concurrent change to {section}[{k!r}]; s wins")
                     if section == "specs" and in_s and in_disk and in_base:
                         s_sec[k] = _merge_fields(base_sec[k], s_sec[k], disk_sec[k])
+                    if section == "decisions" and in_s and in_disk:
+                        s_sec[k] = _merge_records(base_sec.get(k), s_sec[k], disk_sec[k])
                 if in_s:
                     merged_sec[k] = s_sec[k]
                 else:
@@ -717,7 +738,7 @@ def add_pending_decision(q, text):
         target,
         f"Document decision from {q['id']}",
         f"A question was answered with project-wide effect:\n\n- {entry}\n\n"
-        "Record it: one line in the decisions file, or an ADR if it is an "
+        "Record it in the result field `decision` of this ticket, with an ADR if it is an "
         "architecture decision (a new ADR if it changes an accepted one).",
         [f"role:{role}", "branch:docs", *([change] if change else [])],
         3,
@@ -746,14 +767,34 @@ def _dbs_for(db):
     return [db] if db == C.system else [C.system, db]
 
 
-def decisions_text(db):
+def decisions_text(db, ticket=None):
+    from . import decisions as D  # lazy: decisions imports approval, which imports state
+
+    t = ticket or {}
+    areas = {x[5:] for x in t.get("labels") or [] if isinstance(x, str) and x.startswith("area:")}
+    change = label_value(t, "change:") if t else None
+    reg = load_state().get("decisions", {})
     parts = []
     for d in _dbs_for(db):
+        label = "System decisions" if d == C.system else f"Decisions in {d}"
+        try:
+            entries = reg.get(d, {})
+            # nothing registered: no record can be selected, so no `bd list` is needed
+            lines = (
+                D.select(entries, D.records(d), areas=areas, change=change, db=d) if entries else []
+            )
+        except Exception as e:  # noqa: BLE001
+            log(f"decisions {d}: records not readable: {type(e).__name__}")
+            lines = [f"- (decision records of {d} not readable)"]
+        if lines:
+            parts.append(f"### {label}\n" + "\n".join(lines))
         f = C.repos[d].get("decisions_file")
         path = repo_path(d) / f if f else None
-        label = "System decisions" if d == C.system else f"Decisions in {d}"
         if path and path.exists():
-            parts.append(f"### {label}\n{path.read_text(encoding='utf-8')[-5000:]}")
+            parts.append(
+                f"### {label} (decisions_file, deprecated)\n"
+                f"{path.read_text(encoding='utf-8')[-5000:]}"
+            )
         pend = pending_decisions(d)
         if pend:
             parts.append(

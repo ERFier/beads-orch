@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from beads_orch import state
 from beads_orch.config import C
 
@@ -77,3 +79,20 @@ def test_system_level_decision_is_unchanged(workspace):
     (doc,) = _decisions(ws, C.system)
     assert "." not in doc["id"]
     assert not any(lb.startswith("change:") for lb in doc["labels"])
+
+
+@pytest.mark.req("REQ-366")
+def test_req366_document_decision_ticket(workspace):
+    ws = workspace()
+    _load(ws)
+    epic = ws.bd(REPO, "create", "Epic", "-t", "epic", "-d", "x")["id"]
+    kid = ws.bd(REPO, "create", "Kid", "-t", "task", "--parent", epic, "-d", "x", "-l", "change:x")[
+        "id"
+    ]
+    state.add_pending_decision(_q(ws, REPO, kid), "A) go")
+    (doc,) = _decisions(ws, REPO)
+    assert "result field `decision`" in doc["description"]
+    assert "decisions file" not in doc["description"]
+    assert doc["title"] == "Document decision from q-1"
+    assert {"role:arch", "branch:docs", "change:x"} <= set(doc["labels"])
+    assert doc["id"].startswith(epic + ".")

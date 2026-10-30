@@ -19,7 +19,7 @@ def make_review_prompt(tmp_path, monkeypatch):
     C.__init__()
     C.load(ws / "orch.toml")
     monkeypatch.setattr(agents, "q_all", lambda: [])
-    monkeypatch.setattr(agents, "decisions_text", lambda db: "")
+    monkeypatch.setattr(agents, "decisions_text", lambda db, ticket=None: "")
     monkeypatch.setattr(agents, "memories_text", lambda db: "")
 
     impl = {"id": "x-1", "title": "Fix the parser", "description": "Goal: fix it."}

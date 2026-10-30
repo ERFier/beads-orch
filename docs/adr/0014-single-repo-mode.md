@@ -1,6 +1,6 @@
 # ADR-0014: Single-repo mode from the system repo's level
 
-Status: Accepted · Date: 2026-10-12 · Builds on ADR-0003 (OpenSpec changes), ADR-0011 (`ConfigError` at load and reload, REQ-32)
+Status: Accepted · Date: 2026-10-12 · Builds on ADR-0003 (OpenSpec changes), ADR-0011 (`ConfigError` at load and reload, REQ-32) · Amended by ADR-0074 (decision records)
 
 ## Context
 

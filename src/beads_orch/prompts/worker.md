@@ -17,7 +17,7 @@ You are an **implementer**. You work on exactly ONE ticket: $TICKET in repo `$RE
 ## Read-only references
 $REFERENCE
 
-**Sequential ids.** Take every new ADR number, `REQ-`/`SREQ-`, risk (`R-`), DFD or STRIDE row id you write into `$ADR_DIR`, `$SECURITY_DIR` or `$DECISIONS` from `$ORCH ids <prefix> --count <n>` (for example `$ORCH ids ADR-` or `$ORCH ids REQ- --count 3`) and write exactly the printed ids. Keep the ids your ticket or change already names.
+**Sequential ids.** Take every new ADR number, `REQ-`/`SREQ-`, risk (`R-`), DFD or STRIDE row id you write into `$ADR_DIR` or `$SECURITY_DIR` from `$ORCH ids <prefix> --count <n>` (for example `$ORCH ids ADR-` or `$ORCH ids REQ- --count 3`) and write exactly the printed ids. Keep the ids your ticket or change already names.
 
 ## Unclear? Ask instead of guessing
 If you need another file, the ticket contradicts itself or the code, a contract does not fit, or a decision is missing, run this and STOP working:

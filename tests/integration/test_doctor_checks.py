@@ -567,3 +567,20 @@ def test_req337_doctor_host_named(workspace, monkeypatch, tmp_path):
     (line,) = _machine_lines(ctx)
     assert line.status == "ok"
     assert "host xeon-vm (named)" in line.message
+
+
+@pytest.mark.req("REQ-366")
+def test_req366_doctor_warns(workspace):
+    ws = workspace()
+    C.__init__()
+    C.load(ws.sys / "orch.toml")
+    db = "csaf-toolkit"
+    ctx = dataclasses.replace(make_context(C), item=db)
+    C.repos[db].pop("decisions_file", None)
+    assert doctor._decisions_file(ctx) == []
+    C.repos[db]["decisions_file"] = "docs/decisions.md"
+    (warn,) = [r for r in doctor._decisions_file(ctx) if r.status == "warn"]
+    assert warn.message == (
+        "decisions_file is deprecated (ADR-0074): import it with "
+        f"orch decisions import --repo {db} docs/decisions.md and remove the key"
+    )
