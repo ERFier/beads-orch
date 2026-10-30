@@ -6,6 +6,27 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.44.0] - 2026-10-30
+
+### Added
+
+- Bash tab completion for `orch` now works right after installing with pip or pipx where bash-completion is loaded: the wheel ships a loader at `share/bash-completion/completions/orch`. `source <(orch completion bash)` still works for other shells and setups.
+- Decisions are Beads records of type `decision`: architects report them in the result field `decision`, orch records them when the ticket merges, and the prompt shows the ones that apply; `orch decisions import`, `list` and `accept` manage them.
+- The machine-settings profile key `gate_cpu_target` admits gates against a lower CPU share than agent runs (default: `cpu_target`), so cheap agent runs no longer wait behind gate load.
+
+### Changed
+
+- The pipeline step `follow-up` no longer needs a release: a change merged without a release gets its Workflow follow-up as an `(unreleased)` ticket, and the next release adds its version.
+- The security architect prompt names the model files dfd.md, threat-model.md, security-requirements.md and risk-register.md; an existing one-file model keeps its layout.
+- `decisions_file` is deprecated: it is still read for one release; import it with `orch decisions import` and remove the key.
+
+### Fixed
+
+- A decision registry entry whose change name is a path such as `../x` is now dropped at load, and a directory named like an ADR file no longer aborts the decision import.
+- An archive ticket that is sent back after a failed merge now archives the change again from the current base branch and retries the merge, instead of stopping as needs-human.
+- The worker and tester prompts now name the repo's `gate_setup` (new placeholder `$GATE_SETUP`), so agents run their `TEST:` line the way the gate does instead of asking why pytest is missing.
+
+
 ## [0.43.0] - 2026-10-29
 
 ### Added
