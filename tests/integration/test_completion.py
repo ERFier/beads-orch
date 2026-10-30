@@ -69,9 +69,19 @@ def test_req124_a_d_script_runs_only_orch_evals_no_value_and_offers_no_hidden_co
     assert not any(re.search(r"\beval\b", x) for x in code)
     assert 'local script="orch"' in [x.strip() for x in code]
     assert "${script:-$1}" in "\n".join(code)
-    for name in HIDDEN_COMMANDS:
-        assert name not in out
     assert "__complete" not in out
+
+
+def test_req124_d_hidden_commands_are_excluded_from_tab(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(argcomplete, "autocomplete", lambda parser, **kw: seen.update(kw))
+    monkeypatch.setattr(cli, "HIDDEN_COMMANDS", frozenset({"secret", "other"}))
+    cli._complete_on_tab(cli.build_parser())
+    assert seen["exclude"] == ["other", "secret"]
+
+
+def test_req124_d_tab_offers_no_hidden_command(cws):
+    assert not set(HIDDEN_COMMANDS) & set(tab(cws, "orch "))
 
 
 # ------------------------------------------------------------------ Tab (REQ-124, REQ-125)
@@ -324,6 +334,7 @@ def test_req125_a_e_no_plugin_is_loaded_and_only_list_is_called(workspace, monke
         "orch prompts --copy ",
         "orch plan --change ",
         "orch pause ",
+        "orch queue --repo ",
     ):
         tab(ws, line)
     assert not marker.exists()
@@ -348,6 +359,7 @@ def test_req125_b_unprintable_long_and_non_string_values_are_dropped(cws, tmp_pa
 
 def test_req124_b_unsafe_values_are_dropped_and_nothing_is_created(cws, tmp_path):
     unsafe = ["$(touch x1)", "`touch x2`", "a;touch x3", "b c", "x{a,b}", "~root"]
+    unsafe += ["-rf", "*", "[ab]", "a*"]
     put_questions(cws, *({"id": v} for v in unsafe), {"id": "app-1"})
     assert tab(cws, "orch answer ") == ["app-1"]
     write_cache(cws, ids=[*unsafe, "app-1"])
