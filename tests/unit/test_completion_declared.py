@@ -8,7 +8,14 @@ from collections.abc import Iterator
 
 import pytest
 
-from beads_orch.cli import COMPLETE_MAX_TITLE, PATH_ARGUMENTS, _complete_title, build_parser
+from beads_orch.cli import (
+    COMPLETE_MAX_TITLE,
+    PATH_ARGUMENTS,
+    _complete_title,
+    _complete_titled,
+    _complete_word,
+    build_parser,
+)
 
 WORD = re.compile(r"^-{0,2}[A-Za-z0-9][A-Za-z0-9_.-]*$")
 
@@ -101,3 +108,15 @@ def test_req375_untrusted_title_cleaned():
     assert not any(not c.isprintable() for c in out)
     assert len(out) <= COMPLETE_MAX_TITLE and out.endswith("…")
     assert _complete_title("\x1b[31m\t") == ""
+
+
+def test_req125_b_title_of_control_characters_only_is_empty():
+    assert _complete_title("\x1b[2J\x07\t\n\x0b\x85") == ""
+    assert _complete_titled({"app-1": "\x1b[31m\t\n"}) == {"app-1": ""}
+
+
+def test_req124_b_word_rule_boundary_is_200_characters():
+    assert _complete_word(["a" * 200, "a" * 201, "a" + "-" * 199, "-" + "a" * 5, ""]) == [
+        "a" * 200,
+        "a" + "-" * 199,
+    ]
