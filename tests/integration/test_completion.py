@@ -405,6 +405,7 @@ def test_req125_a_e_no_plugin_is_loaded_and_only_list_is_called(workspace, monke
         "orch plan --change ",
         "orch pause ",
         "orch queue --repo ",
+        "orch gate run --backend ",
     ):
         tab(ws, line)
     assert not marker.exists()

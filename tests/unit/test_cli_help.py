@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 from collections.abc import Iterable
 
+from beads_orch import cli
 from beads_orch.cli import DESCRIPTION, HIDDEN_COMMANDS, build_parser
 
 
@@ -172,6 +173,18 @@ def test_prompts_show_action_and_options_have_help():
     assert not blank({c.dest: c.help for c in actions._choices_actions}["show"])
     assert {"--repo", "--ticket", "--json"} <= {o for a in show._actions for o in a.option_strings}
     assert [a.dest for a in show._actions if blank(a.help) and a.dest != "help"] == []
+
+
+def test_gate_run_help_and_completion():
+    gate = subparsers_action(build_parser()).choices["gate"]
+    actions = next(a for a in gate._actions if isinstance(a, argparse._SubParsersAction))
+    run = actions.choices["run"]
+    assert not blank({c.dest: c.help for c in actions._choices_actions}["run"])
+    assert not blank(run.description)
+    assert [a.dest for a in run._actions if blank(a.help) and a.dest != "help"] == []
+    assert {"--stage", "--backend"} <= {o for a in run._actions for o in a.option_strings}
+    backend = next(a for a in run._actions if "--backend" in a.option_strings)
+    assert backend.completer is cli._COMPLETERS["backends"]  # type: ignore[attr-defined]
 
 
 def test_req378_help_names_what_completion_leaves_out():
