@@ -213,7 +213,6 @@ def test_req302_sources(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None
     assert conf["exclude_patterns"] == [
         "docs/_build/**",
         "openspec/changes/**",
-        "docs/decisions.md",
     ]
     inc, exc = conf["include_patterns"], conf["exclude_patterns"]
     for rel in (

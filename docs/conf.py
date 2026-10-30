@@ -21,7 +21,7 @@ include_patterns = [
     "docs/**/*.md",
     "openspec/specs/*/spec.md",
 ]
-exclude_patterns = ["docs/_build/**", "openspec/changes/**", "docs/decisions.md"]
+exclude_patterns = ["docs/_build/**", "openspec/changes/**"]
 
 extensions = ["myst_parser", "sphinxcontrib.mermaid", "orch_reference"]
 myst_enable_extensions = ["colon_fence", "deflist"]
