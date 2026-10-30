@@ -1870,6 +1870,119 @@ def chat(n) -> bool:
 - `ntfy` and `hook` are built in and cannot be replaced; a second plugin channel of the same name replaces the first. Names match `[a-z][a-z0-9-]{0,39}`.
 - To send an event from a plugin, call `notify.event(name, text, db=..., subject=..., title=...)` with a name of the [catalogue](#notifications); an unknown name is sent as `message`. It never raises.
 
+### Gate backends (ADR-0079)
+
+A gate backend is plugin code that runs a stage's gate in place of the built-in `shell` backend, which is today's gate (the gate shell, `gate_setup`, `ORCH_GATE_STATUS`, `classify_gate`) and the default of every stage. orch keeps the controller parts: the choice of the command (`TEST:` line, `gate_rules`), reuse, admission, the timeout, rerun, flaky counting, the journal line and the send-back. A backend only says how a gate is executed and what came out. Register it with `hooks.gate_backend(name)`; the name matches `[a-z][a-z0-9-]{0,39}`, `shell` is reserved, and a second registration of a name replaces the first with a log line. orch makes one instance per gate run and passes the backend's options table.
+
+Two kinds, set by `kind` (subclass `LocalBackend` or `RemoteBackend` from `beads_orch.gatebackends`). Both implement `available() -> str | None` (`None` when it can run, else a short reason for `orch doctor`) and `fingerprint(request) -> str` (a digest of what the backend runs, for [gate reuse](architecture.md#gate-reuse); it should only read files, and a raising `fingerprint` turns reuse off for that gate and never fails it).
+
+- **Local:** `argv(request) -> list[str]` returns the argument list; orch starts the process itself, in the worktree, with admission, the process group, `nice`, the timeout and the resource readings. `parse(request, rc, output) -> dict` turns the exit code and output into a result. The backend never starts a process.
+- **Remote:** `submit(request) -> str` returns a handle for the request's `commit`; `poll(handle) -> dict | None` returns `None` while queued or running.
+
+A backend may set `definition`, a tuple of globs of the files that define what it runs (see below).
+
+#### Request and result
+
+`Request` (frozen dataclass): `repo`, `worktree`, `tree`, `commit`, `stage` (`attempt`, `integration`, `base`, `release`), `selector` (the command orch selected, `gate_rules` included, unchanged), `check` (the attempt check, `""` elsewhere), `setup` (`gate_setup`), `changed` (paths, or `None` for everything), `report_dir`, `env` (the [gate variables](#gate-variables-and-files)), `timeout_s`, `rerun_tests`, `resources` (`gate_workers`, `nice`, `cpus`), `run_dir` and `options`.
+
+What `parse` or `poll` returns is untrusted data (REQ-385): `read_result` reads only these keys, drops the rest and logs a dropped value by name, never by content. Anything that is not a dict is `env`.
+
+| Key | Bound | Otherwise |
+|---|---|---|
+| `status` | `pass`, `fail`, `env`, `timeout` or `unavailable` | `env` |
+| `steps` | at most 50 of `{name, status, duration_s, cache_hit}`; name `[A-Za-z0-9_.:/ -]{1,80}`; status `pass`, `fail`, `skip`, `env` or `timeout`; `duration_s` finite, `0..10^6`; `cache_hit` a bool | the step or value is dropped |
+| `junit` | at most 16 paths, each a regular file inside `report_dir` | the path is dropped |
+| `failed_tests` | at most 10 ids in the form orch already accepts, none starting with `-` | the id is dropped |
+| `output` | the last 64 KiB | cut |
+| `extra_fingerprint` | `[A-Za-z0-9._:-]{0,128}` | dropped |
+
+Step names and test ids are display only; they never become arguments or code.
+
+#### Choosing backends per stage
+
+```toml
+[repos.app.gate_backends]
+attempt = "shell"
+base = ["shell", "dagger"]
+release = "dagger"
+
+[repos.app.gate_backend_options.dagger]
+definition = ["dagger.json", ".dagger/**"]
+rerun = true
+```
+
+The stages are `attempt`, `integration` (a merge into a change's integration branch), `base` (the full merge gate) and `release`; a missing stage is `["shell"]`. A value is a name or a non-empty list of distinct names. `config.load` rejects an unknown stage, an empty list, a duplicate, a malformed name and options of the wrong type; a name no plugin registered is not a load error but a `fail` of the `gate-backends` doctor check and an `env` result at the gate. The backends of a stage run one after the other in the listed order, the stage passes only when every one passed, and the first result that is not `pass` ends it. Each run is one journal line.
+
+With no table, every stage uses `shell` and nothing changes: command, environment, finding text, journal line and fingerprint are those of a workspace without backends.
+
+#### What orch keeps
+
+- **Reuse:** a stage that is exactly `["shell"]` keeps its fingerprint. Otherwise the fingerprint adds each backend's name and `fingerprint(request)`; a passing result's `extra_fingerprint` is stored and compared at reuse. A `gate_ok` record of a remote stage is reused only for the same commit.
+- **Admission:** a local backend takes the stage's admission slot like any gate; a remote backend holds none while it waits.
+- **Rerun and flaky:** `shell` keeps `gate_rerun`. A non-shell backend is rerun once when its options set `rerun = true`, the first result is `fail` and the command was not chosen by `gate_rules`; the rerun request carries `rerun_tests` (the first result's `failed_tests`; empty means the whole selector). A pass on the rerun is a flaky pass, named with the backend.
+- **Journal:** a stage that is not `["shell"]` writes `backend` and `steps` on its gate lines, and `fallback_of` on a line of the `local` fallback. Lines of `shell`-only stages are unchanged; a missing `backend` means `shell`.
+- **Send-back:** for a non-shell backend the finding reads `Acceptance gate failed (<backend>: <selector>), step <step>. Failing tests: <ids>. Reproduce with: orch gate run <ticket> --stage <stage> --backend <backend>.` followed by the output tail; `<step>` is the first failed step or `unknown`.
+
+A backend that raises, is not registered or is not `available()` at gate time gives `env` and never passes or stops the loop.
+
+#### Remote backends
+
+orch never pushes and gives a remote backend only the worktree's commit id; a worktree with uncommitted changes is `unavailable`. A result counts only when `poll` returns it for the handle of that submit. Options in `[repos.<db>.gate_backend_options.<name>]`:
+
+| Option | Default | Meaning |
+|---|---|---|
+| `poll_s` | 30 (5..3600) | seconds between `poll` calls |
+| `queue_timeout_s` | 3600 | how long `poll` may return `None` |
+| `max_runs_per_day` | 20 | submits per repo and backend per UTC day |
+| `fallback` | `ask` | `wait`, `local` or `ask` |
+
+When `submit` or `poll` raises, the queue timeout passes, the cap is reached or the result is `unavailable`, the fallback applies: `wait` keeps polling until `timeout_s` and then counts `timeout`; `local` runs the stage with `shell` instead and journals `fallback_of`; `ask` ends the gate as `env`, which routes the ticket to needs-human without counting an attempt. A fallback never counts as a pass. A backend that pushes a commit somewhere needs its own ADR first (`beads-orch-7aym`).
+
+#### Gate definitions and approval
+
+The files that define what a backend runs live in the repo, so an agent can change them on its branch. The definition globs are the union of each used backend's `definition` and the `definition` option of every backend a repo uses in any stage, `shell` included (for a `Makefile` or `Taskfile.yml` behind `test_command`):
+
+```toml
+[repos.app.gate_backend_options.shell]
+definition = ["Makefile", "ci/**"]
+```
+
+In a repo with `require_approval = "policy"`, a change to a matching path adds the [approval rule](#merge-approval-reposdb-require_approval-reposdbapproval) `gate-definition:<glob>` (it counts for the factor `contract-files`), so a human approves the merge. `orch doctor` warns (check `gate-backends`) when a repo with `require_approval = false` has definition globs. The check also lists each configured backend as `ok`, or `fail` when it is not registered or not available.
+
+#### Replaying a gate: `orch gate run`
+
+`orch gate run <ticket|branch> --stage <attempt|integration|base|release> [--backend <name>]...` runs the gate orch would run, in the ticket's worktree or a temporary detached worktree of the branch (removed afterwards), and prints `<backend>: <status> in <s> s` per backend and a line per failed step; with two or more `--backend`, a last line `backends agree` or `backends differ`. A remote backend runs only when named. It writes no state, journal line, Beads change or ref and takes no instance lock or admission slot (a remote run counts against `max_runs_per_day`). Exit code 0 when every run passed, 1 when one failed, 2 for `env`, `timeout` or `unavailable`.
+
+#### A plugin backend
+
+A backend is plugin code with the trust of `[plugins]`: it runs with the dispatcher's rights, and the `loaded-file` approval rule covers changes to its file.
+
+```python
+import sys
+
+from beads_orch.gatebackends import LocalBackend
+from beads_orch.hooks import gate_backend
+
+
+@gate_backend("fake-local")
+class FakeLocal(LocalBackend):
+    def available(self):
+        return None
+
+    def fingerprint(self, request):
+        return self.options.get("fp", "")
+
+    def argv(self, request):
+        return [sys.executable, "-c", "import json; print(json.dumps({'status': 'pass'}))"]
+
+    def parse(self, request, rc, output):
+        return {"status": "pass" if rc == 0 else "fail", "output": output}
+```
+
+Select it with `[repos.app.gate_backends] base = ["shell", "fake-local"]` and list the file under `[plugins] files`.
+
+Migration: none. Without the tables every gate runs as before. To opt in, add `[repos.<db>.gate_backends]`; rollback: remove the tables (stored `gate_ok` records of non-shell stages no longer match, so those gates run again).
+
 ### Plugin features
 
 A plugin can register a feature for an opt-in `orch.toml` setting that leaves a function of orch off when it is absent. `Feature` has `name` (lowercase name), `since` (version), `keys` (one to eight dotted `orch.toml` paths), `docs` (documentation pointer), and `summary` (what the feature does). Optional `applies(Config) -> bool`, `configured(Config) -> bool` and `check(Config) -> list[str]` callbacks select where it applies, how it is enabled and which inconsistent settings to report. Registration rejects duplicate names and malformed descriptors with `ValueError`.

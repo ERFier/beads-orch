@@ -58,3 +58,18 @@ def test_config_is_found_by_upward_search(tmp_path, monkeypatch):
 @pytest.mark.parametrize("event", ["provider_paused", "provider_resumed"])
 def test_provider_events_register(event):
     on(event)(lambda **kw: None)
+
+
+def test_extending_gate_backend_example_registers(monkeypatch):
+    import re
+
+    from beads_orch import hooks
+
+    text = (Path(__file__).resolve().parents[2] / "docs/extending.md").read_text(encoding="utf-8")
+    section = text.split("#### A plugin backend", 1)[1]
+    code = re.search(r"```python\n(.*?)```", section, re.S).group(1)
+    monkeypatch.setattr(hooks, "GATE_BACKENDS", dict(hooks.GATE_BACKENDS))
+    exec(compile(code, "extending-gate-backend", "exec"), {})  # noqa: S102  # the docs example
+    backend = hooks.GATE_BACKENDS["fake-local"]
+    assert backend.kind == "local"
+    assert "shell" in hooks.GATE_BACKENDS

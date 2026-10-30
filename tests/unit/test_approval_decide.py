@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import builtins
+import hashlib
+import json
 import os
 import subprocess
 import time
+from dataclasses import asdict
 
 import pytest
 
@@ -95,6 +98,7 @@ OLD_RULES = (
     "schemas-dir",
     "orch-toml",
     "loaded-file",
+    "gate-definition",
     "inputs-unavailable",
 )
 OLD_FACTORS = (
@@ -384,3 +388,71 @@ def test_req275_path_and_loaded_file_follow_rules_order():
     cfg = pol(paths=("plugins/*",), loaded=(("file", "plugins/a.py"),))
     d = decide(inp([("plugins/a.py", 1)]), cfg)
     assert d.rules == ("path:plugins/*", "loaded-file:plugins/a.py")
+
+
+class _FakeLocal:
+    definition = ("ci/gate.toml",)
+
+    def __init__(self, options):
+        self.options = options
+
+
+def _gate_policy(tmp_path, monkeypatch, body):
+    from beads_orch import hooks
+    from beads_orch.config import Config
+
+    (tmp_path / "sys").mkdir(exist_ok=True)
+    path = tmp_path / "orch.toml"
+    path.write_text(
+        '[workspace]\nroot = "."\nsystem_repo = "sys"\n'
+        f'[repos.sys]\npath = "sys"\nrequire_approval = "policy"\n{body}[roles]\n',
+        encoding="utf-8",
+    )
+    cfg = Config().load(path)
+    monkeypatch.setattr("beads_orch.config.C", cfg)
+    monkeypatch.setattr(approval, "C", cfg)
+    monkeypatch.setitem(hooks.GATE_BACKENDS, "fake-local", _FakeLocal)
+    return approval.policy("sys")
+
+
+@pytest.mark.req("REQ-397")
+def test_req397_definition_changed(tmp_path, monkeypatch):
+    cfg = _gate_policy(tmp_path, monkeypatch, '[repos.sys.gate_backends]\nattempt = "fake-local"\n')
+    assert cfg.gate_definitions == ("ci/gate.toml",)
+    d = decide(inp([("ci/gate.toml", 1)]), cfg)
+    assert d.human
+    assert d.rules == ("gate-definition:ci/gate.toml",)
+    assert "contract-files" in dict(d.contributions)
+    assert not decide(inp([("src/x.py", 1)]), cfg).rules
+
+
+@pytest.mark.req("REQ-397")
+def test_req397_shell_definition(tmp_path, monkeypatch):
+    cfg = _gate_policy(
+        tmp_path, monkeypatch, '[repos.sys.gate_backend_options.shell]\ndefinition = ["Makefile"]\n'
+    )
+    assert decide(inp([("Makefile", 1)]), cfg).rules == ("gate-definition:Makefile",)
+
+
+@pytest.mark.req("REQ-397")
+def test_req397_unused_backend(tmp_path, monkeypatch):
+    cfg = _gate_policy(
+        tmp_path,
+        monkeypatch,
+        '[repos.sys.gate_backend_options.fake-local]\ndefinition = ["other.toml"]\n',
+    )
+    assert cfg.gate_definitions == ()
+    assert decide(inp([("other.toml", 1), ("ci/gate.toml", 1)]), cfg).rules == ()
+
+
+@pytest.mark.req("REQ-397")
+def test_req397_fingerprint_stable():
+    plain = pol()
+    blob = json.dumps(
+        {k: v for k, v in asdict(plain).items() if k != "gate_definitions"}, sort_keys=True
+    ).encode()
+    assert approval.fingerprint("t", plain)["config"] == hashlib.sha256(blob).hexdigest()[:16]
+    assert (
+        approval.fingerprint("t", pol(gate_definitions=("a",)))["config"]
+        != approval.fingerprint("t", plain)["config"]
+    )
