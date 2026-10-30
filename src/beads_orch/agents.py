@@ -49,7 +49,7 @@ from .config import (
 )
 from .failures import classify_agent
 from .flow import one_line
-from .gitops import RESULT_NAME, files_paths, id_order, pool_need, run_root, test_line
+from .gitops import RESULT_NAME, files_paths, gate_row, id_order, pool_need, run_root, test_line
 from .state import decisions_text, memories_text, q_all, q_open_for
 from .util import direct_url_editable, git, log, program_path, run_temp, sh, temp_env
 
@@ -332,7 +332,7 @@ def _change_tickets_section(db, i) -> str | None:
     rows.sort(key=lambda r: (0, order.index(r[0])) if r[0] in order else (1, id_order(r[0])))
     lines = []
     for rid, row in rows[:20]:
-        d = row if isinstance(row.get("description"), str) else issue(db, rid)
+        d = gate_row(db, row)
         desc = d.get("description") or ""
         lines.append(
             f"- {one_line(rid, 64)}: {one_line(str(row.get('title') or ''), 72)}"
