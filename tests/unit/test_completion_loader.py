@@ -25,7 +25,9 @@ def test_req377_extra_in_build_config() -> None:
         "dev": ["argcomplete>=3.5,<4"],
         "completion": ["argcomplete>=3.5,<4"],
     }
-    assert all("<4" in requirement for requirements in argcomplete.values() for requirement in requirements)
+    assert all(
+        "<4" in requirement for requirements in argcomplete.values() for requirement in requirements
+    )
 
 
 def test_req353_build_mapping() -> None:
