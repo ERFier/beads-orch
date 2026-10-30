@@ -341,3 +341,21 @@ def test_restore_calls_are_argument_lists_with_snapshot_values_only(
     ws.orch("run", "--once")
     assert ["update", tid, "--assignee=a b;c"] in _calls(calls)
     assert ws.issues("csaf-toolkit")[tid]["assignee"] == "a b;c"
+
+
+def test_agent_rewrites_its_gate_command(workspace, tmp_path, monkeypatch):
+    ws = workspace()
+    tid = _ticket(ws, tmp_path, "bd('update', tid, '--set-metadata', 'test=true')")
+    ws.bd("csaf-toolkit", "update", tid, "--set-metadata", "test=pytest tests/unit/test_a.py")
+    ws.orch("run", "--once")
+    assert ws.issues("csaf-toolkit")[tid]["metadata"]["test"] == "pytest tests/unit/test_a.py"
+    assert any("test field changed" in h for h in _history(ws, tid))
+    assert "test_a.py" not in "".join(h for h in _history(ws, tid) if "test field" in h)
+
+
+def test_agent_adds_a_gate_command(workspace, tmp_path):
+    ws = workspace()
+    tid = _ticket(ws, tmp_path, "bd('update', tid, '--set-metadata', 'test=rm -rf x')")
+    ws.orch("run", "--once")
+    assert "test" not in (ws.issues("csaf-toolkit")[tid].get("metadata") or {})
+    assert any("test field changed" in h for h in _history(ws, tid))
