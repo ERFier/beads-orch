@@ -185,6 +185,11 @@ def set_status(db, tid, s):
         _held.discard((db, tid))
 
 
+def set_metadata(db: str, tid: str, key: str, value: str) -> None:
+    """Set one metadata key of an issue; the value is one argument behind the fixed flag."""
+    bd(db, "update", tid, "--set-metadata", f"{key}={value}")
+
+
 def label_add(db, tid, lb):
     bd(db, "label", "add", tid, lb)
 
