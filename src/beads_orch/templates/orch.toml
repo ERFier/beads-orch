@@ -76,7 +76,14 @@ base_branch      = $base_branch
 require_approval = true
 # integration_branches = false   # true: one feature/<change> branch per planned change, one change merge
 # integration_conflict_role = ""   # work role that resolves a base-branch conflict on an integration branch; empty = merge by hand
-# set test_command to your acceptance gate (e.g. "pytest" or "ruff check . && pytest")
+# test_command: your acceptance gate. A gate can write JUnit XML into $$ORCH_GATE_REPORT for
+# `orch metrics --tests` and test budgets; see docs/extending.md "Gates in other languages".
+# Examples (the $${ORCH_GATE_REPORT:+...} guard keeps them working in attempt gates):
+#   Python:     pytest $${ORCH_GATE_REPORT:+--junitxml="$$ORCH_GATE_REPORT/pytest.xml"}
+#   Go:         gotestsum $${ORCH_GATE_REPORT:+--junitfile "$$ORCH_GATE_REPORT/go.xml"} -- ./...   (or go test ./...)
+#   TypeScript: npx vitest run $${ORCH_GATE_REPORT:+--reporter=default --reporter=junit --outputFile.junit="$$ORCH_GATE_REPORT/vitest.xml"}
+#   Rust:       cargo test
+#   Java:       mvn -B test
 test_command     = $test_command
 # gate_setup       = ". .venv/bin/activate"
 # attempt_check_command = "ruff check . && ruff format --check ."
