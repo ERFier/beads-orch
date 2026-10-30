@@ -382,3 +382,276 @@ def build(cfg: Config, db: str, levels: Sequence[str] | None = None) -> dict:
         "instances": [],
         "relations": [],
     }
+
+
+def _shape(
+    value: object, fields: dict[str, tuple[type, ...]], where: str, problems: list[str]
+) -> dict | None:
+    """Check required fields before using any untrusted value in graph operations."""
+    if not isinstance(value, dict):
+        problems.append(f"{where}: expected an object")
+        return None
+    valid = True
+    for key, types in fields.items():
+        if key not in value:
+            problems.append(f"{where}: missing {key}")
+            valid = False
+        elif not isinstance(value[key], types) or (int in types and isinstance(value[key], bool)):
+            problems.append(f"{where}: invalid {key} type")
+            valid = False
+    return value if valid else None
+
+
+def _records(
+    value: list, fields: dict[str, tuple[type, ...]], where: str, problems: list[str]
+) -> list[dict]:
+    records = []
+    ids: set[str] = set()
+    for index, item in enumerate(value):
+        name = f"{where} #{index + 1}"
+        if isinstance(item, dict) and isinstance(item.get("id"), str):
+            name = f"{where} {item['id']}"
+        record = _shape(item, fields, name, problems)
+        if record is None:
+            continue
+        if "id" in fields:
+            identifier = record["id"]
+            if not identifier:
+                problems.append(f"{name}: empty id")
+            if identifier in ids:
+                problems.append(f"{name}: duplicate id")
+            ids.add(identifier)
+        records.append(record)
+    return records
+
+
+def _choices(record: dict, key: str, choices: tuple, where: str, problems: list[str]) -> None:
+    if record[key] not in choices:
+        problems.append(f"{where}: invalid {key} {record[key]!r}")
+
+
+def _reachable(starts: list[str], graph: dict[str, list[str]]) -> set[str]:
+    seen: set[str] = set()
+    pending = list(starts)
+    while pending:
+        node = pending.pop()
+        if node not in seen:
+            seen.add(node)
+            pending.extend(graph[node])
+    return seen
+
+
+def _cyclic_components(graph: dict[str, list[str]]) -> list[set[str]]:
+    """Iterative Tarjan, with separate DFS frames and component membership stack."""
+    indices: dict[str, int] = {}
+    low: dict[str, int] = {}
+    stack: list[str] = []
+    active: set[str] = set()
+    cycles = []
+    for root in graph:
+        if root in indices:
+            continue
+        indices[root] = low[root] = len(indices)
+        stack.append(root)
+        active.add(root)
+        frames = [(root, iter(graph[root]))]
+        while frames:
+            node, children = frames[-1]
+            child = next(children, None)
+            if child is not None:
+                if child not in indices:
+                    indices[child] = low[child] = len(indices)
+                    stack.append(child)
+                    active.add(child)
+                    frames.append((child, iter(graph[child])))
+                elif child in active:
+                    low[node] = min(low[node], indices[child])
+                continue
+            frames.pop()
+            if frames:
+                parent = frames[-1][0]
+                low[parent] = min(low[parent], low[node])
+            if low[node] == indices[node]:
+                component = set()
+                while True:
+                    member = stack.pop()
+                    active.remove(member)
+                    component.add(member)
+                    if member == node:
+                        break
+                if len(component) > 1 or node in graph[node]:
+                    cycles.append(component)
+    return cycles
+
+
+def _validate_level(level: dict, problems: list[str]) -> set[str]:
+    name = level["level"]
+    text = (str,)
+    nullable_text = (str, type(None))
+    nodes = _records(
+        level["nodes"],
+        dict(
+            id=text, type=text, actor=text, label=text, code=nullable_text, sublevel=nullable_text
+        ),
+        f"{name}: node",
+        problems,
+    )
+    edges = _records(
+        level["edges"],
+        {
+            "id": text,
+            "from": text,
+            "to": text,
+            "label": text,
+            "condition": text,
+            "guards": (list,),
+            "moves": nullable_text,
+            "bound": nullable_text,
+        },
+        f"{name}: edge",
+        problems,
+    )
+    bounds = _records(
+        level["bounds"],
+        dict(id=text, key=nullable_text, value=(int,), default=(int,)),
+        f"{name}: bound",
+        problems,
+    )
+    guards = _records(
+        level["guards"],
+        dict(id=text, label=text, code=text),
+        f"{name}: guard",
+        problems,
+    )
+    node_ids = {node["id"] for node in nodes}
+    bound_ids = {bound["id"] for bound in bounds}
+    guard_ids = {guard["id"] for guard in guards}
+    graph: dict[str, list[str]] = {node: [] for node in node_ids}
+    reverse: dict[str, list[str]] = {node: [] for node in node_ids}
+    # REQ-402 applies to every cycle: take components after removing human nodes
+    # and bounded edges, rather than accepting a larger SCC containing either.
+    reduced: dict[str, list[str]] = {node["id"]: [] for node in nodes if node["actor"] != "human"}
+    for node in nodes:
+        where = f"{name}: node {node['id']}"
+        _choices(node, "type", ("start", "end", "task", "gate", "wait"), where, problems)
+        _choices(node, "actor", ("orch", "agent", "human"), where, problems)
+    required = {
+        "base": _BASE_GUARDS,
+        "integration": _INTEGRATION_GUARDS,
+        "release": _RELEASE_GUARDS,
+    }
+    for edge in edges:
+        where = f"{name}: edge {edge['id']}"
+        _choices(edge, "moves", (None, "base", "integration", "release"), where, problems)
+        expected_id = f"{edge['from']}>{edge['to']}:{edge['label']}"
+        if edge["id"] != expected_id:
+            problems.append(f"{where}: id must be {expected_id}")
+        for end in ("from", "to"):
+            if edge[end] not in node_ids:
+                problems.append(f"{where}: unknown {end} node {edge[end]}")
+        if edge["bound"] is not None and edge["bound"] not in bound_ids:
+            problems.append(f"{where}: unknown bound {edge['bound']}")
+        carried = set()
+        for guard in edge["guards"]:
+            if not isinstance(guard, str):
+                problems.append(f"{where}: invalid guard type")
+            else:
+                carried.add(guard)
+                if guard not in guard_ids:
+                    problems.append(f"{where}: unknown guard {guard}")
+        for guard in required.get(edge["moves"], ()):
+            if guard not in carried:
+                problems.append(f"{where}: moves {edge['moves']} needs guard {guard}")
+        frm, to = edge["from"], edge["to"]
+        if frm in graph and to in graph:
+            graph[frm].append(to)
+            reverse[to].append(frm)
+            if not edge["bound"] and frm in reduced and to in reduced:
+                reduced[frm].append(to)
+    starts = [node["id"] for node in nodes if node["type"] == "start"]
+    ends = [node["id"] for node in nodes if node["type"] == "end"]
+    if len(starts) != 1:
+        problems.append(
+            f"{name}: expected exactly one start node, found {len(starts)} ({', '.join(starts)})"
+        )
+    if not ends:
+        problems.append(f"{name}: no end node")
+    reached = _reachable(starts, graph)
+    finishing = _reachable(ends, reverse)
+    for node in dict.fromkeys(node["id"] for node in nodes):
+        if node not in reached:
+            problems.append(f"{name}: node {node} is unreachable from start")
+        if node not in finishing:
+            problems.append(f"{name}: node {node} has no path to an end")
+    for component in _cyclic_components(reduced):
+        ordered = ", ".join(node for node in reduced if node in component)
+        problems.append(f"{name}: cycle {ordered} has no bound or human node")
+    return {f"{name}:{node}" for node in node_ids}
+
+
+def validate(doc: object) -> list[str]:
+    """Report shape, graph safety and instance-link problems without executing a flow."""
+    problems: list[str] = []
+    text = (str,)
+    document = _shape(
+        doc,
+        dict(
+            schema=text, v=(int,), repo=text, levels=(list,), instances=(list,), relations=(list,)
+        ),
+        "document",
+        problems,
+    )
+    if document is None:
+        return problems
+    _choices(document, "schema", ("orch-flow",), "document", problems)
+    _choices(document, "v", (1,), "document", problems)
+    steps: set[str] = set()
+    names: set[str] = set()
+    for index, value in enumerate(document["levels"]):
+        where = f"level #{index + 1}"
+        if isinstance(value, dict) and isinstance(value.get("level"), str):
+            where = value["level"]
+        level = _shape(
+            value,
+            dict(level=text, nodes=(list,), edges=(list,), bounds=(list,), guards=(list,)),
+            where,
+            problems,
+        )
+        if level is None:
+            continue
+        if level["level"] in names:
+            problems.append(f"{level['level']}: duplicate level")
+        names.add(level["level"])
+        steps.update(_validate_level(level, problems))
+    instances = _records(
+        document["instances"],
+        dict(id=text, kind=text, repo=text, title=text, status=text, step=text),
+        "instance",
+        problems,
+    )
+    instance_ids = {instance["id"] for instance in instances}
+    for instance in instances:
+        where = f"instance {instance['id']}"
+        _choices(
+            instance,
+            "kind",
+            ("ticket", "change", "review", "question", "work-package"),
+            where,
+            problems,
+        )
+        if instance["step"] not in steps:
+            problems.append(f"{where}: unknown step {instance['step']}")
+    relations = _records(
+        document["relations"],
+        {"from": text, "to": text, "rel": text},
+        "relation",
+        problems,
+    )
+    for relation in relations:
+        for end in ("from", "to"):
+            if relation[end] not in instance_ids:
+                problems.append(
+                    f"relation {relation['from']} -> {relation['to']}: "
+                    f"unknown instance {relation[end]}"
+                )
+    return problems
