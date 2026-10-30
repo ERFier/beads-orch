@@ -21,7 +21,7 @@ from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple
 
-from . import approval, decisions, flow, journal, pool
+from . import approval, decisions, flow, hooks, journal, pool
 from .beads import (
     all_issues,
     bd_close,
@@ -62,6 +62,7 @@ from .config import (
 from .failures import classify_gate
 from .gatebackends import (
     _ID_OK,
+    RemoteBackend,
     Request,
     ShellBackend,
     StageResult,
@@ -1437,6 +1438,11 @@ def run_gate(
             rule_note = f"gate rules not used: {choice.reason}"
     track = st is not None and not merge
     plain = _stage_backends(db, rule_stage) == ["shell"]
+    remote = any(
+        issubclass(cls, RemoteBackend)
+        for cls in (hooks.GATE_BACKENDS.get(n) for n in _stage_backends(db, rule_stage))
+        if cls is not None
+    )
 
     def last(ok, rerun=False):
         if track:
@@ -1580,6 +1586,7 @@ def run_gate(
         and rec.get("tree") == tree
         and rec.get("fingerprint") == fp
         and (plain or not rec.get("extra") or rec.get("extra") == extra)
+        and (not remote or rec.get("commit") == _head(path))
     ):
         log(
             f"{i.get('id')}: gate skipped, passed on {rec.get('commit')} "
@@ -1621,7 +1628,7 @@ def run_gate(
             "tree": tree,
             "fingerprint": fp,
             "command": cmd,
-            "commit": _head(path) if merge else "",
+            "commit": _head(path) if merge or remote else "",
             "rerun": False,
         }
         if info.get("extra"):

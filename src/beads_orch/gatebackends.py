@@ -417,22 +417,25 @@ def _run_once(
     t0, m0 = journal.now(), time.monotonic()
     result = _env_result()
     local = isinstance(backend, LocalBackend)
+    fallback_of: str | None = None
+    shown_name = name
     try:
         reason = backend.available()
         if reason is not None:
             log(f"gate: backend {name} unavailable: {reason}")
-        elif not isinstance(backend, LocalBackend):
-            log("gate: remote backends not supported yet")
         else:
             work = {"attempt": "attempt", "release": "release"}.get(request.stage, "merge")
-            run = run_local(
-                backend,
-                request,
-                db=db,
-                stage="rerun" if rerun else work,
-                ticket=ticket,
-            )
-            result = _read_local(backend, request, run)
+            stage = "rerun" if rerun else work
+            if isinstance(backend, LocalBackend):
+                run = run_local(backend, request, db=db, stage=stage, ticket=ticket)
+                result = _read_local(backend, request, run)
+            else:
+                result, fell_back = run_remote(backend, name, request)
+                if fell_back:
+                    shell = ShellBackend({})
+                    run = run_local(shell, request, db=db, stage=stage, ticket=ticket)
+                    result = _read_local(shell, request, run)
+                    local, fallback_of, shown_name = True, name, "shell"
     except Exception as e:  # noqa: BLE001 - a plugin must not stop the loop
         log(f"gate: backend {name} raised {type(e).__name__}")
         result = _env_result()
@@ -457,13 +460,116 @@ def _run_once(
                 workers,
                 nice,
                 cpus,
-                name,
+                shown_name,
                 [_step_line(s) for s in result.steps],
+                fallback_of,
             )
         )
     except Exception as e:  # noqa: BLE001 - a report must not change the gate result
         log(f"gate: report failed: {type(e).__name__}")
     return result
+
+
+def _sleep(seconds: float) -> None:
+    """The one place a remote run waits; tests replace it and count polls."""
+    time.sleep(seconds)
+
+
+def _option(options: Mapping[str, Any], key: str, default: int) -> int:
+    value = options.get(key, default)
+    return value if isinstance(value, int) and not isinstance(value, bool) else default
+
+
+def run_remote(backend: Backend, name: str, request: Request) -> tuple[Result, bool]:
+    """Run one remote backend for the request's commit (ADR-0079 Decision 7).
+
+    Returns `(result, True)` when the stage must run with `["shell"]` instead (fallback `local`),
+    else `(result, False)`. A `pass` is returned only when `poll` gave it for the handle of this
+    submit; every fallback gives `env` (`ask`) or `timeout` (`wait`), never `pass`. No admission
+    slot is held while waiting; waiting time is counted from `poll_s` per sleep.
+    """
+    from . import gitops, state
+    from .journal import now
+
+    submit = getattr(backend, "submit", None)
+    poll = getattr(backend, "poll", None)
+    if not callable(submit) or not callable(poll):
+        log(f"gate: backend {name} is not a remote backend")
+        return _env_result(), False
+    opts = request.options
+    poll_s = max(5, min(3600, _option(opts, "poll_s", 30)))
+    queue_timeout = _option(opts, "queue_timeout_s", 3600)
+    cap = max(0, _option(opts, "max_runs_per_day", 20))
+    fallback = opts.get("fallback", "ask")
+    if fallback not in ("wait", "local", "ask"):
+        fallback = "ask"
+    timeout_s = request.timeout_s
+    handle: str | None = None
+
+    def fall(why: str) -> tuple[Result, bool]:
+        log(f"gate: remote backend {name} {why}; fallback {fallback}")
+        if fallback == "local":
+            return Result("env"), True
+        if fallback == "wait":
+            if handle is None:
+                return Result("timeout", output=f"remote backend {name} {why}"), False
+            return _wait(), False
+        return _env_result(f"remote backend {name} {why}"), False
+
+    def _wait() -> Result:
+        # Keep polling the same handle until `timeout_s`; every problem only means "not yet".
+        waited = 0.0
+        while waited < timeout_s:
+            _sleep(poll_s)
+            waited += poll_s
+            try:
+                raw = poll(handle)
+            except Exception as e:  # noqa: BLE001 - a plugin must not stop the loop
+                log(f"gate: remote backend {name} poll raised {type(e).__name__}")
+                continue
+            if raw is not None:
+                result = read_result(raw, request.report_dir)
+                if result.status != "unavailable":
+                    return result
+        return Result("timeout", output=f"remote backend {name} gave no result in time")
+
+    try:
+        head = gitops._head(request.worktree, "HEAD^{tree}")
+        tree = gitops.gate_tree(request.worktree)
+        if not request.commit or not head or tree != head:
+            return fall("has uncommitted changes")
+        if not state.take_remote_run(request.repo, name, cap, now().strftime("%Y-%m-%d")):
+            return fall("reached its daily cap")
+        try:
+            handle = submit(request)
+        except Exception as e:  # noqa: BLE001 - a plugin must not stop the loop
+            return fall(f"submit raised {type(e).__name__}")
+        if not isinstance(handle, str) or not handle:
+            handle = None
+            return fall("gave no handle")
+        waited = queued = 0.0
+        while True:
+            try:
+                raw = poll(handle)
+            except Exception as e:  # noqa: BLE001 - a plugin must not stop the loop
+                return fall(f"poll raised {type(e).__name__}")
+            if raw is not None:
+                result = read_result(raw, request.report_dir)
+                if result.status != "unavailable":
+                    return result, False
+                return fall("is unavailable")
+            if queued >= queue_timeout:
+                return fall("queue timeout passed")
+            if waited >= timeout_s:
+                return Result(
+                    "timeout", output=f"remote backend {name} gave no result in time"
+                ), False
+            _sleep(poll_s)
+            waited += poll_s
+            queued += poll_s
+    except Exception as e:  # noqa: BLE001 - never an exception out of the gate
+        log(f"gate: backend {name} raised {type(e).__name__}")
+        return _env_result(), False
 
 
 def _step_line(step: Step) -> dict:
