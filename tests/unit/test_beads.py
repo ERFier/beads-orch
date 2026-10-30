@@ -125,6 +125,9 @@ def test_notes_append_passes_text_as_one_argument(monkeypatch):
     monkeypatch.setattr(beads, "bd", lambda *args: calls.append(args))
     assert beads.notes_append("db", "x.2", "a note; $(x)") is None
     assert calls == [("db", "update", "x.2", "--append-notes", "a note; $(x)")]
+    calls.clear()
+    assert beads.title_set("db", "x.2", "T; $(x)", "n") is None
+    assert calls == [("db", "update", "x.2", "--title", "T; $(x)", "--append-notes", "n")]
 
 
 def test_related_is_equal_or_dotted_ancestor():
