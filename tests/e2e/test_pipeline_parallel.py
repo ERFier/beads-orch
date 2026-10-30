@@ -71,14 +71,33 @@ def _setup(workspace):
     return ws
 
 
-def _land_fragment(ws, name):
-    """The change's changelog fragment, as the merged change would bring it, on develop."""
-    _git(ws, "switch", "-q", "develop")
-    (ws.root / REPO / "changelog.d").mkdir(exist_ok=True)
-    (ws.root / REPO / "changelog.d" / f"+{name}.added.md").write_text("A feature.\n")
-    _git(ws, "add", "changelog.d")  # not the Beads database, which switching would remove
-    _git(ws, "commit", "-qm", f"Fragment of {name}")
-    _git(ws, "switch", "-q", "human-work")
+def _fragment(ws, name):
+    """The change's changelog fragment, committed on its integration branch before it merges."""
+    branch = _state(ws)["specs"][f"{REPO}:openspec/changes/{name}"]["integration_branch"]
+    work = ws.root / "frag-work"
+    _git(ws, "worktree", "add", "-q", "--detach", str(work), branch)
+    (work / "changelog.d").mkdir(exist_ok=True)
+    (work / "changelog.d" / f"+{name}.added.md").write_text("A feature.\n", encoding="utf-8")
+    for args in (("add", "changelog.d"), ("commit", "-qm", f"Fragment of {name}")):
+        subprocess.run(
+            ["git", "-c", "user.name=T", "-c", "user.email=t@example.com", *args],
+            cwd=work,
+            check=True,
+            capture_output=True,
+        )
+    new = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=work, check=True, capture_output=True, text=True
+    ).stdout.strip()
+    _git(ws, "worktree", "remove", "--force", str(work))
+    _git(ws, "update-ref", f"refs/heads/{branch}", new)
+
+
+def _epic(ws, change):
+    return _state(ws)["specs"][f"{REPO}:openspec/changes/{change}"]["epic"]
+
+
+def _ready(ws, change):
+    return "ready-to-merge" in (ws.issues(REPO)[_epic(ws, change)].get("labels") or [])
 
 
 def _request(ws, n, action, **kw):
@@ -114,11 +133,6 @@ def _plan_batch(ws, batch):
     _pump(ws, lambda: any(x["name"] == batch for x in _entry(ws)["in_flight"]))
 
 
-def _merge(ws, change):
-    """The change counts as merged and done, as a change merge records it."""
-    _edit(ws, lambda s: s["specs"][f"{REPO}:openspec/changes/{change}"].update(done=True))
-
-
 def _runs(ws):
     return [
         x
@@ -144,9 +158,17 @@ def test_req368_interleaved_merges_one_release_each(workspace, monkeypatch, tmp_
     first, early = (x["run"] for x in _entry(ws)["in_flight"])
     assert early != first and _entry(ws)["run"] == early and _entry(ws)["early"] is True
 
-    # z merges first; its run closes only z's candidate and releases once.
-    _land_fragment(ws, "z")
-    _merge(ws, "z")
+    # Both changes are implemented through the loop; only the approval of the epics is held.
+    _pump(ws, lambda: _ready(ws, "y") and _ready(ws, "z"))
+    _fragment(ws, "y")
+    _fragment(ws, "z")
+    develop = _git(ws, "rev-parse", "develop")
+
+    # z is approved first and merges first; its run closes only z's candidate and releases once.
+    ws.approve_and_run(_epic(ws, "z"))
+    assert ws.issues(REPO)[_epic(ws, "z")]["status"] == "closed"
+    assert ws.issues(REPO)[_epic(ws, "y")]["status"] != "closed"
+    assert _git(ws, "rev-parse", "develop") != develop
     _pump(ws, lambda: _entry(ws)["run"] not in (first, early))
     run_z = _entry(ws)["run"]
     _pump(
@@ -163,9 +185,8 @@ def test_req368_interleaved_merges_one_release_each(workspace, monkeypatch, tmp_
 
     # y merges while the run of z is still active: it waits its turn, then its run starts when
     # the run of z has ended (no ranking batch is left, so the human skips propose and plan).
-    _land_fragment(ws, "y")
-    _merge(ws, "y")
-    ws.orch("run", "--once")
+    ws.approve_and_run(_epic(ws, "y"))
+    assert ws.issues(REPO)[_epic(ws, "y")]["status"] == "closed"
     assert _entry(ws)["run"] == run_z and _entry(ws)["queue"] == [f"{REPO}:openspec/changes/y"]
     _request(ws, 1, "skip", step="propose")
     _request(ws, 2, "skip", step="plan")
@@ -188,6 +209,11 @@ def test_req368_interleaved_merges_one_release_each(workspace, monkeypatch, tmp_
 
     e = _entry(ws)
     assert e["state"] == "done" and e["in_flight"] == [] and e["queue"] == []
+
+    # The changes merged in the opposite order of planning.
+    merges = _git(ws, "log", "--first-parent", "--format=%s", "develop").splitlines()
+    names = [c for m in reversed(merges) for c in "yz" if f"feature/{c}'" in m]
+    assert names == ["z", "y"]
 
     # Each change merge's run closed only its own candidates, one close each, with its run id.
     closes = [
