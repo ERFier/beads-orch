@@ -589,14 +589,25 @@ def test_req354_loader_same_as_manual(tmp_path):
 
 @needs_bash
 def test_req354_typed_path_not_run(tmp_path):
-    write_stand_in(tmp_path / "bin")
+    stand_in = write_stand_in(tmp_path / "bin")
+    ran = tmp_path / "path-orch-ran"
+    real = stand_in.read_text(encoding="utf-8").replace("\n", f"\ntouch {ran}\n", 1)
+    stand_in.write_text(real, encoding="utf-8")
     typed = tmp_path / "orch"
     typed.write_text(f"#!/bin/sh\ntouch {tmp_path / 'marker'}\n", encoding="utf-8")
     typed.chmod(0o755)
     path = {"PATH": f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}"}
-    r = run_bash(f"set -- ./orch; . {LOADER}; complete -p orch", tmp_path, path)
+    r = run_bash(
+        f"set -- ./orch; . {LOADER}; COMP_LINE='./orch ap'; COMP_POINT=9; "
+        "COMP_WORDS=(./orch ap); COMP_CWORD=1; COMPREPLY=(); "
+        "_python_argcomplete_orch ./orch ap ./orch; "
+        "printf '%s\\n' \"${COMPREPLY[@]}\"",
+        tmp_path,
+        path,
+    )
     assert r.returncode == 0, r.stderr
     assert not (tmp_path / "marker").exists()
+    assert ran.exists()
 
 
 @needs_bash
