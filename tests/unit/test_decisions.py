@@ -98,7 +98,11 @@ def _row(text="t", typ="decision"):
         (good(sha=decisions.digest("t", "d")), _row("other"), "changed"),
         (good(), None, "missing"),
         (good(sha=decisions.digest("t", "d"), superseded_by="x-9"), _row(), "superseded by x-9"),
-        (good(sha=decisions.digest("t", "d"), retired={"date": "2026-10-30", "reason": "x"}), _row(), "retired"),
+        (
+            good(sha=decisions.digest("t", "d"), retired={"date": "2026-10-30", "reason": "x"}),
+            _row(),
+            "retired",
+        ),
         (
             good(
                 sha=decisions.digest("t", "d"),
@@ -248,7 +252,9 @@ def test_req363_select(case):
 
 def test_req372_select_leaves_out_retired():
     rows = _rows(["x-1"])
-    entry = _entry(rows, "x-1", adr=None, areas=[], retired={"date": "2026-10-30", "reason": "Same rule"})
+    entry = _entry(
+        rows, "x-1", adr=None, areas=[], retired={"date": "2026-10-30", "reason": "Same rule"}
+    )
     assert decisions.select({"x-1": entry}, rows, areas=set(), change=None, db="db") == []
     del entry["retired"]
     assert len(decisions.select({"x-1": entry}, rows, areas=set(), change=None, db="db")) == 1
