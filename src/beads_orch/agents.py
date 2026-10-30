@@ -49,7 +49,16 @@ from .config import (
 )
 from .failures import classify_agent
 from .flow import one_line
-from .gitops import RESULT_NAME, files_paths, gate_row, id_order, pool_need, run_root, test_line
+from .gitops import (
+    RESULT_NAME,
+    files_paths,
+    gate_command,
+    gate_row,
+    id_order,
+    pool_need,
+    run_root,
+    test_line,
+)
 from .state import decisions_text, memories_text, q_all, q_open_for
 from .util import direct_url_editable, git, log, program_path, run_temp, sh, temp_env
 
@@ -362,6 +371,13 @@ def ticket_context_parts(db, i, st, *, change_tickets: bool = False) -> list[Par
     def add(source: str, kind: str, text: str) -> None:
         parts.append(Part(source, kind, "\n\n" + text))
 
+    gate = gate_command(i)
+    if gate is not None and gate[0] and len(gate[0].splitlines()) == 1:
+        add(
+            f"gate command {tid} (Beads, untrusted)",
+            "gate-command",
+            f"## Gate command\nTEST: {gate[0]}",
+        )
     notes = i.get("notes")
     if isinstance(notes, str) and notes.strip():
         add(f"ticket notes {tid} (Beads, untrusted)", "ticket-notes", "## Ticket notes\n" + notes)
