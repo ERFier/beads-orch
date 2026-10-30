@@ -1,0 +1,1 @@
+Decisions are Beads records of type `decision`: architects report them in the result field `decision`, orch records them when the ticket merges, and the prompt shows the ones that apply; `orch decisions import`, `list` and `accept` manage them.
