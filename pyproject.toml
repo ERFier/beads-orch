@@ -35,6 +35,8 @@ packages = ["src/beads_orch"]
 
 [tool.hatch.build.targets.wheel.shared-data]
 "completions/bash/orch" = "share/bash-completion/completions/orch"
+"completions/zsh/_orch" = "share/zsh/site-functions/_orch"
+"completions/fish/orch.fish" = "share/fish/vendor_completions.d/orch.fish"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

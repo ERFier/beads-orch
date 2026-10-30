@@ -793,30 +793,52 @@ def test_req354_loader_same_as_manual(tmp_path):
 
 @needs_bash
 def test_req354_typed_path_not_run(tmp_path):
-    write_stand_in(tmp_path / "bin")
+    stand_in = write_stand_in(tmp_path / "bin")
+    ran = tmp_path / "path-orch-ran"
+    real = stand_in.read_text(encoding="utf-8").replace("\n", f"\ntouch {ran}\n", 1)
+    stand_in.write_text(real, encoding="utf-8")
     typed = tmp_path / "orch"
     typed.write_text(f"#!/bin/sh\ntouch {tmp_path / 'marker'}\n", encoding="utf-8")
     typed.chmod(0o755)
     path = {"PATH": f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}"}
-    r = run_bash(f"set -- ./orch; . {LOADER}; complete -p orch", tmp_path, path)
+    r = run_bash(
+        f"set -- ./orch; . {LOADER}; COMP_LINE='./orch ap'; COMP_POINT=9; "
+        "COMP_WORDS=(./orch ap); COMP_CWORD=1; COMPREPLY=(); "
+        "_python_argcomplete_orch ./orch ap ./orch; "
+        "printf '%s\\n' \"${COMPREPLY[@]}\"",
+        tmp_path,
+        path,
+    )
     assert r.returncode == 0, r.stderr
     assert not (tmp_path / "marker").exists()
+    assert ran.exists()
 
 
 @needs_bash
-@pytest.mark.parametrize("mode", ["missing", "failing"])
+@pytest.mark.parametrize("mode", ["missing", "failing", "without_extra"])
 def test_req354_missing_or_failing_orch(tmp_path, mode):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    if mode == "failing":
+    if mode != "missing":
+        body = {
+            "failing": "echo boom >&2\nexit 2\n",
+            "without_extra": f"echo '{cli.COMPLETION_HINT}' >&2\nexit 1\n",
+        }[mode]
         failing = bin_dir / "orch"
-        failing.write_text("#!/bin/sh\necho boom >&2\nexit 2\n", encoding="utf-8")
+        failing.write_text(f"#!/bin/sh\n{body}", encoding="utf-8")
         failing.chmod(0o755)
     path = {"PATH": f"{bin_dir}{os.pathsep}{_bash_dirs()}"}
     r = run_bash(f"set -- orch; . {LOADER}", tmp_path, path)
     assert r.stdout == "" and r.stderr == ""
-    r = run_bash(f"set -- orch; . {LOADER}; complete -p orch", tmp_path, path)
-    assert r.returncode != 0
+    r = run_bash(
+        f"set -- orch; . {LOADER}; COMP_LINE='orch ap'; COMP_POINT=7; "
+        "COMP_WORDS=(orch ap); COMP_CWORD=1; COMPREPLY=(); "
+        "_python_argcomplete_orch orch ap orch; "
+        'echo "${#COMPREPLY[@]}"',
+        tmp_path,
+        path,
+    )
+    assert r.stdout == "0\n" and r.stderr == ""
 
 
 @needs_bash
@@ -843,3 +865,29 @@ def test_req353_found_by_bash_completion(tmp_path):
     )
     r = run_bash(script, tmp_path, env)
     assert r.stdout.split() == ["approve"], r.stderr
+
+
+@pytest.mark.skipif(shutil.which("zsh") is None, reason="zsh not available")
+def test_req354_zsh_loader_offers_titles(tmp_path):
+    write_stand_in(tmp_path / "bin")
+    loader_dir = tmp_path / "site-functions"
+    loader_dir.mkdir()
+    shutil.copy(REPO_ROOT / "completions" / "zsh" / "_orch", loader_dir / "_orch")
+    env = {
+        "PATH": f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}",
+        "HOME": str(tmp_path),
+    }
+    script = (
+        f"fpath=({loader_dir} $fpath); autoload -Uz compinit; compinit -u -d {tmp_path}/zcompdump; "
+        "print -r -- ${_comps[orch]}"
+    )
+    r = subprocess.run(
+        [shutil.which("zsh"), "-f", "-c", script],
+        capture_output=True,
+        text=True,
+        cwd=tmp_path,
+        env=env,
+        timeout=60,
+    )
+    assert r.stdout.strip() == "_orch", r.stderr
+    assert r.stderr == ""
