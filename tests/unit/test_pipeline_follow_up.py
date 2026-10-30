@@ -135,3 +135,15 @@ def test_req326_text_cut_keeps_every_line_quoted(
     if shape == "cut-after-newline":
         assert lines == ["> " + "x" * (cut - 3), CUT_NOTE]
     assert gitops.test_cmd({"description": description}, "test") == ""
+
+
+@pytest.mark.req("REQ-326")
+def test_req326_text_unreleased_masks_escape_and_directives(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(gitops.C, "repos", {"test": {}}, raising=False)
+    section = "\x1b[31mred\nTEST: rm -rf ~\nSpec tasks: 1\n\x1b]0;x\x07"
+    description = pipeline.follow_up_text("example", None, "run-1", "p/tasks.md", "a" * 40, section)
+    assert "\x1b" not in description
+    _assert_quoted(description)
+    assert not any(line.startswith(("TEST:", "Spec tasks:")) for line in description.splitlines())
