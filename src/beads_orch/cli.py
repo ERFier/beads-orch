@@ -27,6 +27,7 @@ from . import (
     __version__,
     approval,
     candidates,
+    decisions,
     doctor,
     flow,
     journal,
@@ -404,6 +405,33 @@ def cmd_ids(a: argparse.Namespace) -> None:
         raise SystemExit(1) from None
     for i in ids:
         print(i)
+
+
+def cmd_decisions(a: argparse.Namespace) -> int:
+    if a.repo not in C.repos:
+        print(f"orch decisions: unknown repo {one_line(a.repo, 64)!r}", file=sys.stderr)
+        return 2
+    s = load_state()
+    try:
+        if a.action == "list":
+            for line in decisions.list_lines(s, a.repo):
+                print(line)
+            return 0
+        if a.action == "import":
+            try:
+                code = decisions.import_entries(
+                    s, a.repo, decisions.entries(Path(a.path)), a.only, a.dry_run, a.path
+                )
+            finally:
+                if not a.dry_run:
+                    save_state(s)
+        else:
+            code = decisions.accept(s, a.repo, a.ids)
+            save_state(s)
+        return code
+    except (OSError, RuntimeError, subprocess.SubprocessError, ValueError) as error:
+        print(f"orch decisions: {one_line(error, 200)}", file=sys.stderr)
+        return 1
 
 
 def _triaged_answered(questions: list[dict]) -> list[dict]:
@@ -2773,6 +2801,26 @@ def build_parser():
     )
     y.add_argument("--clear", action="store_true", help="remove all pins")
     x.set_defaults(f=cmd_candidates)
+    x = sub.add_parser("decisions", help="import, list and accept decision records")
+    ds = x.add_subparsers(
+        dest="action", required=True, metavar="ACTION", help="what to do with decision records"
+    )
+    for name, help_text in (
+        ("import", "import a decision log or ADR folder"),
+        ("list", "list registered decision records and their states"),
+        ("accept", "vouch for existing decision records"),
+    ):
+        y = ds.add_parser(name, help=help_text)
+        y.add_argument("--repo", required=True, metavar="DB", help="the repo database")
+        if name == "import":
+            y.add_argument("path", help="decision log file or ADR folder")
+            y.add_argument("--dry-run", action="store_true", help="show entries without writing")
+            y.add_argument(
+                "--only", action="append", default=[], metavar="KEY", help="import this key"
+            )
+        elif name == "accept":
+            y.add_argument("ids", nargs="+", metavar="ID", help="existing decision record ids")
+    x.set_defaults(f=cmd_decisions)
     x = sub.add_parser("pipeline", help="show and control the change pipeline of each repo")
     x.add_argument("--json", action="store_true", help="print the pipelines as one JSON object")
     ps = x.add_subparsers(
@@ -3195,7 +3243,7 @@ def cmd_complete(a):
 
 
 REFUSED_IN_AGENT_RUN = frozenset(
-    {"run", "plan", "approve", "answer", "notify", "unpause", "pause", "secret"}
+    {"run", "plan", "approve", "answer", "notify", "unpause", "pause", "secret", "decisions"}
 )
 REFUSED_ACTIONS_IN_AGENT_RUN = frozenset(
     {
