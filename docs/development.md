@@ -4,7 +4,7 @@ One way to work on beads-orch: the dev container the maintainer uses. Nothing in
 
 ## Dev container
 
-`.devcontainer/` sets up everything for working on this repo: Python 3.11 with the `dev` and `docs` extras installed in the gate venv `orch.toml` expects, `orch` installed with pipx from the newest release tag (or `ORCH_VERSION`), Go pinned to `tests/fakes/bd-go/go.mod`, the real `bd` CLI, `openspec`, Claude Code, Codex and opencode. Open a checkout in VS Code and choose **Reopen in Container**, or, without VS Code:
+`.devcontainer/` sets up everything for working on this repo: Python 3.11 with the `dev` and `docs` extras installed in the gate venv `orch.toml` expects, `orch` installed with pipx from the newest release tag (or `ORCH_VERSION`), Go pinned to `tests/fakes/bd-go/go.mod`, the real `bd` CLI, `openspec`, Claude Code, Codex and opencode. It also runs its own Docker engine (Docker-in-Docker), so the container starts `--privileged`; under rootless Podman that means all capabilities inside its user namespace, not root on the host. Open a checkout in VS Code and choose **Reopen in Container**, or, without VS Code:
 
 ```bash
 npm install -g @devcontainers/cli
