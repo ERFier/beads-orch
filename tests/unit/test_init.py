@@ -38,6 +38,27 @@ def test_workspace_neutral_names(tmp_path, monkeypatch):
     assert "csaf" not in text.lower()
 
 
+def test_req380_template_examples(tmp_path, monkeypatch):
+    runners = ("pytest", "go test", "vitest", "cargo", "mvn")
+    for workspace in (False, True):
+        directory = tmp_path / ("workspace" if workspace else "single-repo")
+        directory.mkdir()
+        target = _render(directory, monkeypatch, workspace)
+        cfg = Config().load(target)
+        text = target.read_text(encoding="utf-8")
+        comments = "\n".join(
+            line for line in text.splitlines() if line.strip().startswith("#")
+        )
+        for runner in runners:
+            assert runner in comments
+        assert "ORCH_GATE_REPORT" in comments
+        assert "Gates in other languages" in comments
+        if workspace:
+            assert cfg.repos["my-lib"]["test_command"] == "go test ./..."
+        else:
+            assert "$$" not in text
+
+
 def test_workspace_gitignore_appended(tmp_path, monkeypatch):
     _run_init(monkeypatch, tmp_path, workspace=True)
     gi = tmp_path / ".gitignore"
