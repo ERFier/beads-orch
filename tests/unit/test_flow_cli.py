@@ -156,12 +156,13 @@ def test_req407_hostile_repo_name_in_error_has_control_characters_removed(ws, ca
 
 def test_req407_hostile_repo_name_in_text_format(tmp_path, capsys):
     (tmp_path / "orch.toml").write_text(
-        "[workspace]\nsystem_repo = 'ev\\u001b[31mil\\u0007'\n"
-        "[repos.'ev\\u001b[31mil\\u0007']\npath = 's'\nbase_branch = 'main'\n"
-        "[roles.worker]\nlevel = 'repo'\nkind = 'work'\ntool = 'fake'\n",
+        '[workspace]\nsystem_repo = "ev\\u001b[31mil\\u0007"\n'
+        '[repos."ev\\u001b[31mil\\u0007"]\npath = "s"\nbase_branch = "main"\n'
+        '[roles.worker]\nlevel = "repo"\nkind = "work"\ntool = "fake"\n',
         encoding="utf-8",
     )
     c = Config().load(tmp_path / "orch.toml")
+    assert all(ch in name for name in c.repos for ch in "\x1b\x07")
     rc, out, _ = _show(capsys, c)
     assert rc == 0 and "ev" in out
     assert not any(ch in out for ch in "\x1b\x07")

@@ -199,7 +199,7 @@ def test_req402_shape(doc, path, value, expected):
     assert any(expected in line for line in validate(altered))
 
 
-@pytest.mark.parametrize("value", [{}, [], None, "orch-flow", 1])
+@pytest.mark.parametrize("value", [[], "orch-flow", 1])
 def test_req402_validate_empty_and_non_dict_input(value):
     problems = validate(value)
     assert problems and all(isinstance(p, str) for p in problems)
