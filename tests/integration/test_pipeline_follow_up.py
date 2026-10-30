@@ -323,3 +323,79 @@ def test_req326_refused_link_only_logs(env, monkeypatch, how):
     tid = e["message"].removeprefix("created ")
     assert f"pipeline sys: follow-up: link to {chg} not added" in env.logs
     assert not (shown(tid).get("dependencies") or [])
+
+
+def _rerun(s, **entry):
+    e = s["pipeline"]["sys"]
+    e.update({"state": "running", "index": 0, "hold": None, "tag": None, **entry})
+    return tick(s)
+
+
+def _title(tid):
+    return shown(tid)["title"]
+
+
+@pytest.mark.req("REQ-356")
+def test_req356_two_merges_then_release(env):
+    s = start(env, tag=None, run="aaaaaaaaaaaa")
+    tick(s)
+    _rerun(s, run="bbbbbbbbbbbb")
+    e = _rerun(s, run="cccccccccccc", tag="v1.0.0")
+    assert e["state"] == "done" and e["unreleased"] == []
+    ids = [t["id"] for t in tickets(env)]
+    assert len(ids) == 3
+    for tid in ids:
+        assert _title(tid) == f"Workflow follow-up of {NAME} (v1.0.0)"
+    notes = [shown(tid).get("notes") or "" for tid in ids]
+    assert [n for n in notes if n] == ["released as v1.0.0 (pipeline run cccccccccccc)"] * 2
+    assert e["message"] == f"created {ids[2]}"
+
+
+@pytest.mark.req("REQ-356")
+@pytest.mark.parametrize("case", ["closed", "nothing-released", "no-change"])
+def test_req356_skips_and_keeps(env, case):
+    s = start(env, tag=None, run="aaaaaaaaaaaa")
+    tick(s)
+    [x] = [t["id"] for t in tickets(env)]
+    if case == "closed":
+        beads.bd_close("sys", x, "done")
+        e = _rerun(s, run="bbbbbbbbbbbb", tag="v1.0.0")
+        assert _title(x) == f"Workflow follow-up of {NAME} (unreleased)"
+        assert f"pipeline sys: follow-up: {x} closed before v1.0.0, not versioned" in env.logs
+        assert e["unreleased"] == []
+    elif case == "nothing-released":
+        e = _rerun(s, run="bbbbbbbbbbbb")
+        assert _title(x) == f"Workflow follow-up of {NAME} (unreleased)"
+        assert [r["ticket"] for r in e["unreleased"]][0] == x and len(e["unreleased"]) == 2
+    else:
+        e = _rerun(s, run="bbbbbbbbbbbb", tag="v1.0.0", name=None, change=None)
+        assert _title(x) == f"Workflow follow-up of {NAME} (v1.0.0)"
+        assert e["state"] == "done" and e["message"] == "follow-up skipped: no change in this run"
+        assert e["unreleased"] == []
+
+
+@pytest.mark.req("REQ-356")
+def test_req356_update_fails(env, monkeypatch):
+    s = start(env, tag=None, run="aaaaaaaaaaaa")
+    tick(s)
+    _rerun(s, run="bbbbbbbbbbbb")
+    [x, y] = [t["id"] for t in tickets(env)]
+    real = pipeline.title_set
+
+    def flaky(db, tid, title, note):
+        if tid == y:
+            raise RuntimeError("bd down")
+        real(db, tid, title, note)
+
+    monkeypatch.setattr(pipeline, "title_set", flaky)
+    e = _rerun(s, run="cccccccccccc", tag="v1.0.0", name=None, change=None)
+    assert e["state"] == "held" and e["index"] == 0
+    assert f"follow-up: {y} not versioned: RuntimeError" in e["hold"]["reason"]
+    assert [r["ticket"] for r in e["unreleased"]] == [y]
+    monkeypatch.setattr(pipeline, "title_set", real)
+    e["state"], e["hold"] = "running", None
+    e = tick(s)
+    assert e["state"] == "done" and e["unreleased"] == []
+    for tid in (x, y):
+        assert _title(tid).endswith("(v1.0.0)")
+        assert (shown(tid).get("notes") or "").count("released as v1.0.0") == 1
