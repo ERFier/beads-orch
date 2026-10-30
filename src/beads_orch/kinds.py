@@ -1341,7 +1341,7 @@ def _process_meta(db, i, role, rc, s, kind_name):
         if ref:
             specs.record_plan(s, ref, db, tid, acc, view)
         if "test_commands" in res:  # no bd show per created ticket for a result without it
-            ok = set(acc) if ref and ref.repo == db else _live_created(db, tid, created, False)
+            ok = set(acc) if ref and ref.repo == db else _live_created(db, tid, created, True)
             _write_test_commands(db, tid, res, ok)
         bd_close(db, tid, f"Planned: {', '.join(created)}")
     else:
