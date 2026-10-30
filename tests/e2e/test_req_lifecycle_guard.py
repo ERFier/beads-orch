@@ -359,3 +359,37 @@ def test_agent_adds_a_gate_command(workspace, tmp_path):
     ws.orch("run", "--once")
     assert "test" not in (ws.issues("csaf-toolkit")[tid].get("metadata") or {})
     assert any("test field changed" in h for h in _history(ws, tid))
+
+
+def test_req416_agent_removes_its_gate_command_and_it_is_restored(workspace, tmp_path, monkeypatch):
+    ws = workspace()
+    tid = _ticket(ws, tmp_path, "bd('update', tid, '--unset-metadata', 'test')")
+    ws.bd("csaf-toolkit", "update", tid, "--set-metadata", "test=true # SECRET_GATE_VALUE")
+    out = ws.orch("run", "--once")
+    assert ws.issues("csaf-toolkit")[tid]["metadata"]["test"] == "true # SECRET_GATE_VALUE"
+    assert f"{tid}: Agent changed test field changed; orch restored them" in out, out
+    assert "SECRET_GATE_VALUE" not in out
+    assert not any("SECRET_GATE_VALUE" in h for h in _history(ws, tid))
+
+
+def test_req416_agent_adds_a_gate_command_log_has_no_value(workspace, tmp_path):
+    ws = workspace()
+    tid = _ticket(ws, tmp_path, "bd('update', tid, '--set-metadata', 'test=touch HOSTILE_X')")
+    out = ws.orch("run", "--once")
+    assert "test" not in (ws.issues("csaf-toolkit")[tid].get("metadata") or {})
+    assert "test field changed" in out
+    assert "HOSTILE_X" not in out
+    assert not any("HOSTILE_X" in h for h in _history(ws, tid))
+
+
+def test_req416_failing_gate_command_restore_is_logged_and_loop_continues(
+    workspace, tmp_path, monkeypatch
+):
+    ws = workspace()
+    tid = _ticket(ws, tmp_path, "bd('update', tid, '--set-metadata', 'test=touch HOSTILE_X')")
+    monkeypatch.setenv("FAKE_BD_FAIL", "--unset-metadata")
+    out = ws.orch("run", "--once")
+    assert f"{tid}: restoring test field failed: 1" in out, out
+    assert "orch restored them except test field" in out
+    assert "Traceback" not in out
+    assert "HOSTILE_X" not in out
