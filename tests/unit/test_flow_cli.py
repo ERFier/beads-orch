@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import subprocess
 import sys
@@ -113,3 +114,34 @@ def test_req407_no_side_effects(ws, capsys, monkeypatch):
     assert rc == 0 and out.strip()
     assert "plugin" not in err
     assert listing() == before
+
+
+def test_req405_fixed_choices_complete(monkeypatch):
+    import io
+
+    argcomplete = pytest.importorskip("argcomplete")
+    line = "orch flow show --level t"
+    for k, v in {
+        "_ARGCOMPLETE": "1",
+        "_ARGCOMPLETE_IFS": "\n",
+        "COMP_LINE": line,
+        "COMP_POINT": str(len(line)),
+    }.items():
+        monkeypatch.setenv(k, v)
+    out = io.StringIO()
+
+    def stop(code):
+        raise SystemExit(code)
+
+    with pytest.raises(SystemExit):
+        argcomplete.CompletionFinder()(cli.build_parser(), exit_method=stop, output_stream=out)
+    assert out.getvalue().split() == ["ticket"]
+
+
+def test_req405_format_choices_keep_argcompletes_completer():
+    parser = cli.build_parser()
+    flow = next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
+    show = flow.choices["flow"]._subparsers._group_actions[0].choices["show"]
+    fmt = next(a for a in show._actions if a.dest == "format")
+    assert not hasattr(fmt, "completer")
+    assert fmt.choices == ["text", "mermaid", "dot", "bpmn", "json"]

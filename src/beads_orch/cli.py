@@ -2663,7 +2663,9 @@ def _completes(action: argparse.Action, kind: str) -> argparse.Action:
     if kind == "path":
         PATH_ARGUMENTS.add(action)
     elif kind == "none":
-        action.completer = _complete_none  # type: ignore[attr-defined]
+        # fixed choices complete through argcomplete's own ChoicesCompleter
+        if action.choices is None:
+            action.completer = _complete_none  # type: ignore[attr-defined]
     else:
         action.completer = _COMPLETERS[kind]  # type: ignore[attr-defined]
     return action
