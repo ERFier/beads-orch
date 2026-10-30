@@ -293,8 +293,8 @@ kind = "openspec-archive"
 # ticket, and the next release versions it.
 steps = ["close-candidates", "follow-up", "propose", "plan"]
 # parallel-changes follow-up (beads-orch-zfrj): propose the next change while one is in flight,
-# still one planned change at a time; max_changes = 2 only if concurrency stays below 1.5.
-max_changes = 1
+# two planned changes in flight since 2026-10-30 (user decision, without the one-day measurement first).
+max_changes = 2
 propose_early = true
 release_branch = "main"
 validate_command = "openspec validate {change} --strict"
