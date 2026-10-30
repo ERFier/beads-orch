@@ -6,6 +6,24 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.45.0] - 2026-10-30
+
+### Added
+
+- A change pipeline can keep more than one change in flight: `max_changes` lets `plan` plan up to that many changes at once, and `propose_early` proposes the next change while the current ones are still worked (needs `integration_branches = true` and autonomy 3).
+
+### Changed
+
+- The candidate ranker sizes batches by definitions (`S` up to 5 tasks, `M` 6 to 9, `L` 10 to 15, and the new size `XL` above that, for several subsystems, a new repo or UI, or open product questions). An `XL` batch is flagged with a reason starting `too big:` and a proposed `split`; orch accepts `XL` as a batch size.
+- The change pipeline no longer proposes a batch while a ticket named in its `blocked_by` is open.
+
+### Fixed
+
+- Early runs started at propose now propose the next ranked change instead of repeating the finished run's change.
+- Show a description of what each `orch` command and nested action does in its `--help` output.
+- The released notification now names every change the release ships, not only the pipeline run's own change, and shows a count when the list is cut.
+
+
 ## [0.44.0] - 2026-10-30
 
 ### Added
