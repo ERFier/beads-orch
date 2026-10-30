@@ -11,7 +11,7 @@ git config --global --add safe.directory "$ws"
 # not vscode's uid (a volume created by a container whose vscode had another uid,
 # e.g. before updateRemoteUserUID was turned off), vscode cannot write them and the
 # clone or the gh login fails with Permission denied: give them back to vscode.
-for d in /workspaces /workspaces/beads-orch "$HOME/.config/gh" "$HOME/.config/orch" \
+for d in /workspaces /workspaces/beads-orch "$HOME/.config/gh" "$HOME/.config/orch" "$HOME/.config/git" \
          "$HOME/.claude" "$HOME/.codex" "$HOME/.config/opencode" "$HOME/.local/share/opencode"; do
   if [ -d "$d" ] && [ "$(stat -c %u "$d")" != "$(id -u)" ]; then
     echo "post-create: $d belongs to uid $(stat -c %u "$d"), giving it to $(id -un)" >&2
@@ -31,6 +31,10 @@ fine-grained token (see docs/development.md), then in this container:
 
 EOF
   exit 0
+fi
+# The git identity lives in the volume at ~/.config/git; say how to set it when it is missing.
+if [ -z "$(git config --global --get user.email || true)" ]; then
+  echo "post-create: git has no user.email; set it once with: git config --file ~/.config/git/config user.email <address> (same for user.name)" >&2
 fi
 # git asks gh for github.com credentials; the login lives in a volume.
 gh auth setup-git --hostname github.com

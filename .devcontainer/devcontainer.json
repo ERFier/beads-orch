@@ -38,6 +38,9 @@
     "source=beads-orch-gh,target=/home/vscode/.config/gh,type=volume",
     // orch's machine settings (machine.toml) and the sourced secrets.env, outside the repo.
     "source=beads-orch-config,target=/home/vscode/.config/orch,type=volume",
+    // git's user settings (user.name, user.email) in ~/.config/git/config. ~/.gitconfig is a
+    // file and stays in the image; post-create.sh rewrites its gh and URL settings.
+    "source=beads-orch-git,target=/home/vscode/.config/git,type=volume",
     "source=beads-orch-claude,target=/home/vscode/.claude,type=volume",
     "source=beads-orch-codex,target=/home/vscode/.codex,type=volume",
     "source=beads-orch-opencode-config,target=/home/vscode/.config/opencode,type=volume",
