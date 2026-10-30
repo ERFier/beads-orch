@@ -196,7 +196,8 @@ elif "**system security architect**" in first:
     for n in ["dfd.md", "threat-model.md", "risk-register.md", "security-requirements.md"]: w("security/" + n, f"# {n} {tid}\n")
     res({"status": "done", "summary": "system model", "new_mitigations": [] if "Update threat model" in title else [{"id": "SREQ-001", "repo": "csaf-toolkit", "measure": "authz on delete"}]})
 elif "**repo architect**" in first and "Update readme" in title:
-    open("README","w").write("from ticket\n"); change(); res({"status":"done","summary":"readme"})
+    open("README","w").write("from ticket\n"); change()
+    res({"status": "done", "summary": "readme", "decision": {"text": "readme comes from the ticket", "areas": ["docs"], "supersedes": []}})
 elif "**repo architect**" in first and "Update readme" in title:
     open("README", "w").write("from ticket\n"); res({"status": "done", "summary": "readme"})
 elif "**repo architect**" in first and "refining" in first:

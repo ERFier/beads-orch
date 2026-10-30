@@ -67,11 +67,15 @@ def test_req220_e_templates_show_conflict_role_key_and_parse(workspace):
 
 
 @pytest.mark.req("REQ-366")
-def test_req366_templates_set_no_decisions_file(workspace):
-    import tomllib
-    from importlib import resources
+@pytest.mark.parametrize("workspace_mode", [False, True])
+def test_req366_init_sets_no_decisions_file(tmp_path, monkeypatch, workspace_mode):
+    import types
 
-    for name in ("orch.toml", "orch-workspace.toml"):
-        text = resources.files("beads_orch").joinpath(f"templates/{name}").read_text("utf-8")
-        assert "decisions_file" not in text
-    assert tomllib.loads((workspace().sys / "orch.toml").read_text(encoding="utf-8"))["repos"]
+    from beads_orch.cli import cmd_init
+    from beads_orch.config import Config
+
+    monkeypatch.chdir(tmp_path)
+    cmd_init(types.SimpleNamespace(workspace=workspace_mode, force=False))
+    cfg = Config().load(tmp_path / "orch.toml")
+    assert cfg.repos
+    assert all("decisions_file" not in repo for repo in cfg.repos.values())
