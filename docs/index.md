@@ -34,6 +34,9 @@ the result with an acceptance gate and merges after approval. It never pushes. S
 /docs/architecture
 /docs/beads
 /docs/security/threat-model
+/docs/security/security-requirements
+/docs/security/risk-register
+/docs/security/dfd
 /docs/run-statistics
 ```
 
@@ -50,7 +53,6 @@ the result with an acceptance gate and merges after approval. It never pushes. S
 :glob:
 
 /docs/ideas
-/docs/decisions
 /docs/adr/*
 ```
 

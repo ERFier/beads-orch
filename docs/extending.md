@@ -346,7 +346,7 @@ The reviewer prompt judges a change that removes, merges or moves tests by wheth
 
 **Doctor.** The repo check `gate-target` warns when `gate_target_s` is set while `[general] journal = false` (the check then has no data) and otherwise reports `gate target <t> s over <w> gates` or `no gate target`. It never fails.
 
-**Accepted limits.** An agent with `bd` access can keep the debt ticket from being filed by creating any open issue labelled `gate-debt`, or close the real one (R-135 in [security/threat-model.md](security/threat-model.md), accepted): the check is advice, not a guard. The JUnit summary in the ticket is agent-influenced text that the role's agent reads.
+**Accepted limits.** An agent with `bd` access can keep the debt ticket from being filed by creating any open issue labelled `gate-debt`, or close the real one (R-135 in [security/risk-register.md](security/risk-register.md), accepted): the check is advice, not a guard. The JUnit summary in the ticket is agent-influenced text that the role's agent reads.
 
 ### The test budget (ADR-0029)
 
@@ -786,7 +786,7 @@ Every message stops each `orch` command with exit 2; on reload the old configura
 | a step named twice | `<w> steps: step <name!r> appears twice` |
 | `command:<name>` without `commands.<name>` | `<w> steps: step <step!r> has no command; add <name> = "..." to [repos.<db>.pipeline.commands]` |
 | `approve-proposal` or `plan` without an earlier `propose` | `<w> steps: step <step!r> needs a propose step before it` |
-| `follow-up` without an earlier `release` | `<w> steps: step <step!r> needs a release step before it` |
+| `release` listed after `follow-up` | `<w> steps: step 'follow-up' needs a release step before it` |
 | `commands` or `human` not a table | `<w> commands must be a table, got <v!r>` (or `human`) |
 | a `commands` or `human` name not matching `[a-z0-9][a-z0-9_-]{0,39}` | `<w> commands: bad name <name!r>` (or `human`) |
 | a command that is not a non-empty string | `<w> commands.<name> must be a non-empty string, got <v!r>` |
@@ -836,7 +836,7 @@ Commands are templates with `{name}` placeholders, parsed like Python format str
 | `propose` | creates the proposal ticket for the next batch (see [Proposals](#propose-approve-proposal-and-plan)) | until the proposal is merged, or reviewed when `approve-proposal` follows | `proposal <tid> merged` |
 | `approve-proposal` | keeps the proposal's merge waiting for an approval recorded by `orch approve` | until the proposal is merged | `approval recorded with orch approve` |
 | `plan` | plans the merged proposal like `orch plan --change` | never | `plan ticket <tid>` |
-| `follow-up` | creates one human task from `## Workflow follow-up` in the archived change's `tasks.md` | never | `created <tid>` or a skip/no-section message |
+| `follow-up` | files the `## Workflow follow-up` from the archived change's `tasks.md` as an `(unreleased)` ticket, versions open tickets at release and drops closed ones (ADR-0062, ADR-0073) | never | `created <tid>`, `released <tid>`, or a skip/no-section message |
 
 **Which candidates `close-candidates` closes.** For a change the pipeline proposed, the candidates orch stored when it proposed the change; agent text never adds ids. For a proposal written by hand, the ids on the first line `Candidates: <id>, <id>` of `proposal.md` (OpenSpec) or `spec.md` (Spec Kit) at the change's base commit, at most 50; other text is never scanned. Before each close orch reads the candidate again: it must be open, carry `openspec-candidate` and have no `role:` label, else it is skipped and logged. The reason is `Covered by change <name>, merged into <base> at <commit> (change pipeline run <run>)`. A `bd` failure holds the step; a retry closes the rest.
 
@@ -882,11 +882,11 @@ If a release has already made its release merge and tag but cannot complete, `or
 
 The release needs no `orch approve`: step 1 checked that the release branch is contained in the base, so the merges bring only the changelog; the human approved the change itself. **orch never pushes:** push the branches and the tag yourself. The release branch `chore/release-<version>` stays, like ticket branches.
 
-### Workflow follow-up
+### Workflow follow-up (ADR-0062, ADR-0073)
 
-Put `follow-up` after `release` in `steps`; configuration fails to load if it is present without an earlier `release`. After a successful release, the step reads the `## Workflow follow-up` section from the archived change's `tasks.md` at the change merge commit and creates one standalone `human-task` ticket named `Workflow follow-up of <change> (v<version>)`. The ticket has no parent or `change:` label, is related to the change ticket, and quotes the cleaned section with `> ` prefixes (cut at 8000 characters). The step does not wait for the ticket to close. If the run released nothing, the step skips with `follow-up skipped: nothing released in this run`; if the run has no change, it skips with `follow-up skipped: no change in this run`; if the change is not an OpenSpec change, it skips with `follow-up skipped: not an OpenSpec change`. If the archived `tasks.md` or its `## Workflow follow-up` section is missing, the step finishes without a ticket and logs `follow-up: no archived tasks.md of <change>` or `follow-up: no Workflow follow-up in tasks.md`, respectively.
+The `follow-up` step files the `## Workflow follow-up` section from the archived change's `tasks.md` at the change merge commit, even when the run has no `release` step. It creates one standalone `human-task` ticket named `Workflow follow-up of <change> (unreleased)`, with no parent or `change:` label, related to the change ticket, quoting the cleaned section with `> ` prefixes (cut at 8000 characters). The step records the ticket and versions each still-open one at the next release: its title becomes `Workflow follow-up of <change> (v<version>)` and its note is `released as v<version> (pipeline run <run>)`. Closed tickets are dropped with a log line and are never reopened. The step does not wait for tickets to close. Put `release` before `follow-up` only when both are listed; configuration fails to load with `steps: step 'follow-up' needs a release step before it` only when `release` is listed after `follow-up`. If the run has no change, it skips with `follow-up skipped: no change in this run`; if the change is not an OpenSpec change, it skips with `follow-up skipped: not an OpenSpec change`. If the archived `tasks.md` or its `## Workflow follow-up` section is missing, the step finishes without a ticket and logs `follow-up: no archived tasks.md of <change>` or `follow-up: no Workflow follow-up in tasks.md`, respectively.
 
-Migration: none.
+Migration: none. Before downgrading, remove `follow-up` from a `steps` list that does not contain `release`; older orch refuses that configuration at load (exit 2).
 
 ### restart-self
 
@@ -1020,6 +1020,7 @@ max_parallel = 2               # jobs at once (ADR-0046); default 1
 max_gates = 1                  # gates at once; default 1
 memory_reserve_mb = 512        # admission keeps this much memory free; default off
 cpu_target = 90                # admission keeps busy cores within 90 %; default off
+gate_cpu_target = 60           # gates are admitted only within 60 %; default cpu_target
 ```
 
 ### Windows
@@ -1037,17 +1038,18 @@ Unknown keys in `[schedule]`, a window or a profile are rejected, so a typo neve
 
 ### Profiles
 
-A profile has eight optional keys; one without keys is valid and means "no limits" (one job at a time).
+A profile has nine optional keys; one without keys is valid and means "no limits" (one job at a time).
 
 | Key | Value | Effect |
 |---|---|---|
 | `hold` | distinct work kinds from `tickets`, `merges`, `pipeline`; default empty | the loop skips that kind of work while the profile is active |
 | `gate_workers` | an integer ≥ 1 (not a boolean); default unset | gates get `ORCH_GATE_WORKERS=<n>` |
 | `nice` | an integer 0–19 (not a boolean); default unset | agent runs and gates start with that niceness (POSIX) |
-| `max_parallel` | an integer ≥ 1 (not a boolean); default 1 | jobs that run at once; see [Parallel runs](#parallel-runs-max_parallel-max_gates-memory_reserve_mb-cpu_target-adr-0046) |
+| `max_parallel` | an integer ≥ 1 (not a boolean); default 1 | jobs that run at once; see [Parallel runs](#parallel-runs-max_parallel-max_gates-memory_reserve_mb-cpu_target-gate_cpu_target-adr-0046) |
 | `max_gates` | an integer ≥ 1 (not a boolean); default 1 | gates that run at once, of every kind |
 | `memory_reserve_mb` | an integer ≥ 0 (not a boolean); default off | memory admission keeps this many MB available (Linux) |
 | `cpu_target` | an integer 10–100 (not a boolean), a percentage; default off | CPU admission keeps busy cores within this share of the cores (POSIX) |
+| `gate_cpu_target` | an integer 10–100, at most `cpu_target` (not a boolean); default `cpu_target` | CPU admission keeps gates within this share of the cores (POSIX) |
 | `notify` | tables `[profiles.<name>.notify.<name>]`, each `<name>` a group (`action`, `info`) or an event of the [catalogue](#notifications); same keys as `[notify.events.<name>]`; default none | notification settings while the profile is active, the top layer of [Notifications](#notifications) |
 
 Off-hours example: keep the quiet info events off at the office and let only urgent ones through at night (`machine.toml`):
@@ -1097,18 +1099,19 @@ Schedule (/home/u/.config/orch/machine.toml, Europe/Berlin):
 
 Without a file the block is `Schedule: none (<path> not found)`; with an invalid one `Schedule: invalid (<file>: <key>: <problem>)`.
 
-### Parallel runs (`max_parallel`, `max_gates`, `memory_reserve_mb`, `cpu_target`, ADR-0046)
+### Parallel runs (`max_parallel`, `max_gates`, `memory_reserve_mb`, `cpu_target`, `gate_cpu_target`, ADR-0046)
 
-`orch run` runs its work as **jobs** in a pool of worker threads: a `ticket` job runs one ticket's processor, a `merge` job the merges into one target branch, a `summary` job the approval summary and a `pipeline` job one step of a repo's change pipeline. A job owns its ticket, target branch or pipeline, so no second job starts on them. Four profile keys limit the pool; a switch to another profile applies to starts from the next pass on, and nothing running is stopped.
+`orch run` runs its work as **jobs** in a pool of worker threads: a `ticket` job runs one ticket's processor, a `merge` job the merges into one target branch, a `summary` job the approval summary and a `pipeline` job one step of a repo's change pipeline. A job owns its ticket, target branch or pipeline, so no second job starts on them. Five profile keys limit the pool; a switch to another profile applies to starts from the next pass on, and nothing running is stopped.
 
 - **`max_parallel`** (default 1): jobs at once. With 1, or without the file, orch runs one job at a time in the serial order (the merge pass, the summary, the pipeline step, one ticket) and uses today's snapshot paths.
 - **`max_gates`** (default 1): gates at once, of every kind (attempt, rerun, merge, release, pipeline `command:` steps). A gate over the limit waits inside its job, which keeps its slot. `orch doctor --gate` is not counted.
 - **`memory_reserve_mb`** (default off; Linux): while another agent run or gate of orch runs, a start begins only if `MemAvailable` from `/proc/meminfo`, minus the unused part of the running starts' estimates and minus its own estimate, stays at or above the reserve, and swap use did not grow by more than 64 MB since the last check.
 - **`cpu_target`** (default off; POSIX): while another start runs, a start begins only if the busy cores (the larger of the 1-minute load average and the running starts' estimates) plus its own estimate stay within this percentage of `os.cpu_count()`.
+- **`gate_cpu_target`** (default `cpu_target`; POSIX): gates use this CPU share while agent runs keep using `cpu_target`. Set it alone to apply a CPU check only to gates. Use it when agent runs wait behind gates.
 
-With neither `memory_reserve_mb` nor `cpu_target` only the count limits apply. With them, a start's **estimate** is the mean `peak_rss_mb` and cores (`cpu_s / duration_s`) of the last ten [journal lines](#journal-fields-peak_rss_mb-and-cpu_s) of the same work (the role kind, or the gate stage), repo and tool, times 1.25; a start without such lines waits until nothing else runs. A start with nothing else running always begins, even when it is larger than the machine. A check whose reading is missing (no `/proc`, no `os.getloadavg`) is skipped, and `orch doctor`'s `machine-settings` warns about it. Waiting starts are served first in, first out.
+With neither `memory_reserve_mb` nor a CPU target for that start, only the count limits apply. With them, a start's **estimate** is the mean `peak_rss_mb` and cores (`cpu_s / duration_s`) of the last ten [journal lines](#journal-fields-peak_rss_mb-and-cpu_s) of the same work (the role kind, or the gate stage), repo and tool, times 1.25; a start without such lines waits until nothing else runs. A start with nothing else running always begins, even when it is larger than the machine. A check whose reading is missing (no `/proc`, no `os.getloadavg`) is skipped, and `orch doctor`'s `machine-settings` warns about it. Waiting starts are served first in, first out.
 
-A waiting start logs one line when it starts to wait and again only when its reason changes, for example `app-14: attempt gate waits: max_gates 1 reached` or `app-12: agent run waits: tool claude-opus at max_parallel 1`. The reasons: `max_gates <n> reached`, `tool <name> at max_parallel <n>`, `memory: need <n> MB, free <n> MB above reserve <n> MB`, `swap use growing`, `cpu: busy <x> of <n> cores, need <x>, target <n> %`, `no estimate yet, waits until nothing else runs` and `waiting for earlier start` (another start asked first). A ticket that cannot start because all job slots are taken is not logged.
+A waiting start logs one line when it starts to wait and again only when its reason changes, for example `app-14: attempt gate waits: max_gates 1 reached` or `app-12: agent run waits: tool claude-opus at max_parallel 1`. The reasons: `max_gates <n> reached`, `tool <name> at max_parallel <n>`, `memory: need <n> MB, free <n> MB above reserve <n> MB`, `swap use growing`, `cpu: busy <x> of <n> cores, need <x>, target <n> %`, `cpu: busy <x> of <n> cores, need <x>, gate target <n> %`, `no estimate yet, waits until nothing else runs` and `waiting for earlier start` (another start asked first). A ticket that cannot start because all job slots are taken is not logged.
 
 `orch status` prints a `Jobs` block after the schedule:
 
@@ -1125,7 +1128,7 @@ Waiting:
 - **A `Waiting` line** is a start that waits in admission: its label (`<ticket>: <stage> gate` or `<ticket>: agent run`), its work (the gate stage or role kind), the reason and, when known, its estimate. It is read from `<data>/pool.json`, which `orch run` rewrites when the list changes.
 - **`Jobs: none`** means no recorded job runs (or `orch run` is not running).
 
-`orch status` only reads both files. The `now:` line of the schedule block and the `machine-settings` check also show the limits, for example `now: off (profile off: max_parallel 2; max_gates 1; memory_reserve_mb 512; cpu_target 90 %)`.
+`orch status` only reads both files. The `now:` line of the schedule block and the `machine-settings` check also show the limits, for example `now: off (profile off: max_parallel 2; max_gates 1; memory_reserve_mb 512; cpu_target 90 %; gate_cpu_target 60 %)`.
 
 A start on Windows or macOS has no memory reading, so only the count limits and (on macOS) the CPU check apply there.
 
@@ -1154,7 +1157,7 @@ A reused gate line has neither field (absent, not `null`). A line without them, 
 
 ### Migration
 
-Nothing to migrate: no `orch.toml` key, state field, result-file field, event or kind is added by ADR-0045. A machine opts in by creating the file. ADR-0046 adds the profile keys `max_parallel`, `max_gates`, `memory_reserve_mb` and `cpu_target`, the state field `runs` and the file `<data>/pool.json`; without them orch runs one job at a time as before. A repo that wants fewer gate workers in a window changes its gate commands to read `ORCH_GATE_WORKERS`, as above. Not BREAKING for `orch.toml` or result files.
+Nothing to migrate: no `orch.toml` key, state field, result-file field, event or kind is added by ADR-0045. A machine opts in by creating the file. ADR-0046 adds the profile keys `max_parallel`, `max_gates`, `memory_reserve_mb` and `cpu_target`, the state field `runs` and the file `<data>/pool.json`; ADR-0072 adds the `gate_cpu_target` profile key. Without these settings orch runs one job at a time as before. A repo that wants fewer gate workers in a window changes its gate commands to read `ORCH_GATE_WORKERS`, as above. Not BREAKING for `orch.toml` or result files.
 
 ## Notifications
 
@@ -1256,7 +1259,7 @@ Besides `cmd`, `add_dir_flag` and `coauthor`, a tool takes four optional keys (A
 - `provider`: the name under which tools share a pause. When one tool hits a quota or network failure, all tools of the same provider pause together. Default: `anthropic` for `claude-code`, else the tool's name.
 - `family`: the model family, for example `claude`, `gpt` or `qwen`. Default: the strategy's `default_family` (`claude-code` → `claude`, `codex` → `gpt`), else unset.
 - `model`: the model name, for example `opus`. No default.
-- `max_parallel`: agent runs of this tool at once in `orch run` (ADR-0046), an integer ≥ 1 (not a boolean); default: no limit. An agent run over the limit waits inside its job (`<ticket>: agent run waits: tool <name> at max_parallel <n>`). Set it where the tool's account limits concurrent runs; the account is shared by every machine of the workspace, so the key lives in `orch.toml`, not in a [machine profile](#parallel-runs-max_parallel-max_gates-memory_reserve_mb-cpu_target-adr-0046). Any other value stops `orch run` with `orch.toml: tools.<name>.max_parallel must be an integer of at least 1, got <value>` (exit 2); a reload with a bad value logs the error and keeps the old config.
+- `max_parallel`: agent runs of this tool at once in `orch run` (ADR-0046), an integer ≥ 1 (not a boolean); default: no limit. An agent run over the limit waits inside its job (`<ticket>: agent run waits: tool <name> at max_parallel <n>`). Set it where the tool's account limits concurrent runs; the account is shared by every machine of the workspace, so the key lives in `orch.toml`, not in a [machine profile](#parallel-runs-max_parallel-max_gates-memory_reserve_mb-cpu_target-gate_cpu_target-adr-0046). Any other value stops `orch run` with `orch.toml: tools.<name>.max_parallel must be an integer of at least 1, got <value>` (exit 2); a reload with a bad value logs the error and keeps the old config.
 
 `family` and `model` are informational, with one exception: a review role with `cross_family = true` uses the family to prefer a reviewer of another family (see [Cross-family reviews](#cross-family-reviews-cross_family-adr-0027)). Otherwise no dispatch decision depends on them (tool choice, pauses, retries and merges ignore them). Both also appear in the role catalog `$ROLES`. They appear in the start line `starting <tool> [<family>/<model>] (session <uuid>)` and in the `Tools:` block of `orch status`, one line per tool with the columns name, agent, provider, family, model (`-` when unset) and `paused` while its provider is paused:
 
@@ -1455,6 +1458,7 @@ Prompts are `string.Template` texts. Placeholders:
 | `$RESULT_FILE` | the result file name (in the working directory) |
 | `$RESULT_PATH` | the absolute path of the run's result file, the same value as `ORCH_RESULT_FILE`; chosen by orch from the run's working directory |
 | `$ADR_DIR`, `$SECURITY_DIR`, `$SCHEMAS_DIR`, `$DECISIONS`, `$CHANGELOG` | repo paths from `orch.toml`; `$CHANGELOG` is this ticket's fragment path |
+| `$GATE_SETUP` | the repo's `gate_setup` from `orch.toml` (operator configuration, like the gate command), `(none)` when unset; the worker and tester prompts tell agents to run it in the same shell before the `TEST:` line, as the gate does |
 | `$SYSTEM_REPO`, `$SYSTEM_DIR`, `$SYS_ADR`, `$SYS_SECURITY`, `$SYS_CONTRACTS`, `$SYS_DECISIONS` | system repo name, snapshot path and paths |
 | `$ROLES` | the roles a planner may use at the ticket's level, one line per role in the order of `[roles]`, joined by newlines: ``- `role:<name>` – <description> (tools: <tool> (<family>, <model>), …)``. Only roles with a description, kind `work` or `plan`, not `plannable = false`, not a pipeline's `propose_role`, and at least one available tool (no `cmd`, or its program resolves) are listed; family and model appear only when set. Without any such role: `- (no plannable roles configured)`. Computed only when the prompt uses it, never cached |
 | `$REFERENCE`, `$REPOS`, `$SNAPSHOT` | read-only directories, the repo overview, the snapshot root |
@@ -1557,6 +1561,30 @@ EOF
   3. or re-copy the bundled prompts with `orch prompts --copy` and merge your own edits.
 
   Prompts that are not migrated keep working.
+
+### Decision records (ADR-0074)
+
+A decision is a Beads issue of type `decision`, not a line in a file. orch creates and registers it; the prompt shows the ones that apply.
+
+- **Writers.** An architect reports one decision in the result field `decision` (see [Result file](reference/result-file.md#decision)); orch creates and registers the record when the ticket merges. A human registers records with `orch decisions import` (from an existing decision log or ADR folder) or `orch decisions accept` (existing `decision` issues as they are now). An agent that creates or edits a `decision` issue with `bd` makes no decision: a new issue is not registered, and an edited registered record shows as `changed`.
+- **Records and registry.** Before the ticket merges, orch creates the record (priority 4, no parent, no `role:` label, so it is never dispatched, with labels `decision` and `area:<name>` per area). After the merge succeeds it registers the record in the state map `decisions` (SHA-256 of title and description, date, ADR, areas, change, scope, `superseded_by`, source) and closes it. Only a registered record whose stored text still matches its SHA-256 counts as a decision; `orch decisions list` shows the others as `changed` or `missing`.
+- **Scopes.** A decision made in a change ticket has the scope `change:<name>`; the change merge moves it to `base`. A decision of a ticket outside a change has the scope `base` from its merge. A decision-only ticket (no file changes) merges as an empty commit and is reviewed like any other.
+- **Supersession.** `supersedes` in the result names registered, unsuperseded records of the same repo. The registry marks them (`superseded_by`) and mirrors it as a `supersedes` dependency; a superseded record no longer reaches the prompt.
+- **Selection.** The prompt part "project decisions" lists, newest first, every base decision without an ADR, the base decisions with an ADR whose areas match the ticket's `area:<name>` labels, and the decisions of the ticket's change: one line each, within 6000 characters in total, with a final line `- (N more decisions left out; orch decisions list --repo <db>)` when the rest does not fit.
+
+Commands (for humans; `orch-agent` has none):
+
+| Command | What it does |
+|---|---|
+| `orch decisions import --repo <db> <path> [--dry-run] [--only <key>]...` | Reads a decision log (lines starting with `- `, optional date and `[ADR-nnnn]`) or an ADR folder (one entry per numbered Markdown file), creates, registers and closes one record per entry. Idempotent: an entry already registered (by key or ADR) prints `already registered`. `--dry-run` only lists the entries. `--only` limits the import to the given keys and exits 2 for a key not in the source. |
+| `orch decisions list --repo <db>` | One line per registered record: id, date, ADR, scope, state (`ok`, `changed`, `missing` or `superseded by <id>`) and title. |
+| `orch decisions accept --repo <db> <id>...` | Registers existing issues of type `decision` that are not registered yet, as they are now, with scope `base` and source `accept`. All ids are checked before any is registered: an invalid, repeated or already registered id prints `decisions accept: <id>: invalid or already registered` and exits 2; an issue of another type prints `decisions accept: <id>: not a decision` and exits 2. Use it for a record a human wrote by hand, or to register records again after the registry in `.orchestra/state.json` was lost. It cannot take back an edit of a registered record: that record stays `changed` until its title and description are restored to the registered text. |
+
+| Key | Status | Description |
+|---|---|---|
+| `[repos.<db>] decisions_file` | **deprecated** (ADR-0074) | The decision log appended to the prompt. Still read for one release; `orch doctor` warns. Import it and remove the key. `orch ids` still scans it. |
+
+**Migration from a `decisions_file`.** None is required at upgrade: every configuration loads, `decisions_file` is still read, and older results without `decision` work as before. A workspace migrates when it wants to: `orch decisions import --repo <db> <decisions_file> --dry-run`, then the import, then removing `decisions_file` from `orch.toml`. Rollback reverts the change merge: an older orch ignores the `decisions` map and the result field, and a repo that already removed `decisions_file` has to put the key and its file back to see its decisions again.
 
 ## 3. Plugins: new kinds and hooks
 
@@ -1671,7 +1699,7 @@ doctor.register(doctor.Check("remote-access", "repo", remote_access, doc="remote
 - `ctx` is a `doctor.Context` with `cfg`, `config_error`, `repos`, `tools`, `deep`, `live` and `item`.
 - **Registration.** A duplicate name, an invalid name, scope or flag raises `ValueError` while the plugin loads; `orch doctor` reports it as a `fail` of the `config` check. The names of the built-in checks are reserved. Built-ins register first, so plugin checks run after them.
 - **Containment.** A plugin check runs only in `orch doctor`, never in preflight (`orch run`) or the loop, so a plugin can still never stop the loop. An exception inside a check, or a return value that is not a list of `Result` with a valid status and string message and hint, becomes a `fail` line and the next check runs. Every message and hint has its non-printable characters replaced and is cut in length.
-- **Read-only and bounded.** A plugin check must be read-only: it writes nothing to Beads, git or orch's state. It must also bound its own run time (pass a timeout to every subprocess or request). orch cannot interrupt a check that hangs, and a `BaseException` such as `SystemExit` is not contained (R-83 in [security/threat-model.md](security/threat-model.md), accepted).
+- **Read-only and bounded.** A plugin check must be read-only: it writes nothing to Beads, git or orch's state. It must also bound its own run time (pass a timeout to every subprocess or request). orch cannot interrupt a check that hangs, and a `BaseException` such as `SystemExit` is not contained (R-83 in [security/risk-register.md](security/risk-register.md), accepted).
 - The built-in `prompts-dir` host check warns when a file in `prompts_dir` differs from its bundled prompt or cannot be read; it reports `ok` when copies match.
 - **Older versions.** A plugin that calls `doctor.register` fails to import on a version without `beads_orch.doctor`. A plugin that must also run there guards the import:
 

@@ -1,0 +1,52 @@
+"""Decision records written with the fake bd (ADR-0074, REQ-357)."""
+
+from __future__ import annotations
+
+import pytest
+
+from beads_orch import beads, decisions
+from beads_orch.config import C
+
+DB = "csaf-toolkit"
+
+
+@pytest.fixture
+def ws(workspace):
+    ws = workspace()
+    C.__init__()
+    C.load(ws.sys / "orch.toml")
+    return ws
+
+
+def test_req357_record_fields(ws, monkeypatch):
+    text = "Use one issue per decision " + "and keep it short " * 8
+    rid, sha = decisions.create(
+        DB,
+        text,
+        source="ticket x-1, ADR ADR-0074",
+        adr="ADR-0074",
+        areas=["state", "docs"],
+        change="decision-records",
+    )
+    row = ws.bd(DB, "show", rid)
+    row = row[0] if isinstance(row, list) else row
+    assert row["issue_type"] == "decision"
+    assert row["priority"] == 4
+    assert rid.count(".") == 0
+    assert sorted(row["labels"]) == [
+        "area:docs",
+        "area:state",
+        "change:decision-records",
+        "decision",
+    ]
+    assert not any(label.startswith("role:") for label in row["labels"])
+    assert row["description"] == f"{' '.join(text.split())}\n\nSource: ticket x-1, ADR ADR-0074"
+    assert len(row["title"]) <= 80 and text.startswith(row["title"])
+    assert sha == decisions.digest(row["title"], row["description"])
+
+    def boom(*a, **k):
+        raise AssertionError("bd called")
+
+    monkeypatch.setattr(beads, "bd_create", boom)
+    with pytest.raises(ValueError):
+        decisions.create(DB, "-rf is bad", source="x", adr=None, areas=[], change=None)

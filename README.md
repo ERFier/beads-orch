@@ -154,7 +154,7 @@ An optional machine-local `machine.toml` (`~/.config/orch/machine.toml`, `%APPDA
 
 ## Parallel runs
 
-By default `orch run` does one thing at a time. A profile in `machine.toml` can let it run several tickets, merges and pipeline steps at once: `max_parallel` sets the number of jobs, `max_gates` the number of gates (both default 1), and `memory_reserve_mb` and `cpu_target` make each agent run or gate wait until the machine has room for it, estimated from the memory and CPU time the journal recorded for earlier runs. `[tools.<name>] max_parallel` in `orch.toml` limits the concurrent runs of one tool. `orch status` lists running jobs and waiting starts with their reasons. See [Parallel runs](docs/extending.md#parallel-runs-max_parallel-max_gates-memory_reserve_mb-cpu_target-adr-0046).
+By default `orch run` does one thing at a time. A profile in `machine.toml` can let it run several tickets, merges and pipeline steps at once: `max_parallel` sets the number of jobs, `max_gates` the number of gates (both default 1), and `memory_reserve_mb`, `cpu_target` and `gate_cpu_target` make agent runs and gates wait until the machine has room for them, estimated from the memory and CPU time the journal recorded for earlier runs. `[tools.<name>] max_parallel` in `orch.toml` limits the concurrent runs of one tool. `orch status` lists running jobs and waiting starts with their reasons. See [Parallel runs](docs/extending.md#parallel-runs-max_parallel-max_gates-memory_reserve_mb-cpu_target-gate_cpu_target-adr-0046).
 
 ## Check the host: `orch doctor`
 
@@ -171,6 +171,8 @@ orch doctor --live          # also send one prompt per agent tool; this costs to
 `--gate` runs the configured `gate_setup` like a gate and `--live` sends one prompt per tool and costs tokens. Both are off by default and refused inside an agent run. Exit codes: 0 when no check failed (warnings allowed), 1 when at least one check failed, 2 for a usage error (unknown option, unknown check name, or a refused flag).
 
 ## Shell completion
+
+With `bash-completion` 2.x loaded, completion works right after installing with `pip`, `pip --user` or `pipx`: the wheel ships `share/bash-completion/completions/orch`. Use the manual setup below for bash without `bash-completion`, for zsh, or for a venv whose `bin` is not on `$PATH`. An existing profile line keeps working.
 
 ```bash
 source <(orch completion bash)                      # bash, for this shell
@@ -197,11 +199,11 @@ Run `orch doctor` (and `orch doctor --gate`) first; if it keeps failing, use WSL
 
 ## Security assumptions
 
-Read this before you run `orch` on a workspace. The full threat model is in [docs/security/threat-model.md](docs/security/threat-model.md). Security agents accept only low risks themselves (likelihood and impact both 2 or less), and every other acceptance is a human decision recorded in the risk register.
+Read this before you run `orch` on a workspace. The full threat model is in [docs/security/threat-model.md](docs/security/threat-model.md). Security agents accept only low risks themselves (likelihood and impact both 2 or less), and every other acceptance is a human decision recorded in the [risk register](docs/security/risk-register.md).
 
 - **A ticket's `TEST:` line runs as a shell command.** The acceptance gate runs it with the configured gate shell (`[general] gate_shell`, default `bash -lc`) in the ticket's worktree, with your user's rights and the dispatcher's environment. Planner agents write these lines, so an agent-written ticket can run any command. This is an **accepted risk**: the gate is a shell command by design. Use the strongest model for planning and read the `TEST:` lines of new tickets.
 - **Run the dispatcher in a container or VM with only the workspace mounted.** Agents run headless with their Bash tool and can do anything your user can. `orch` keeps them out of the dispatcher (scrubbed environment, `orch-agent` wrapper), but it is not a sandbox. The container or VM is what limits the damage from a bad `TEST:` line, a manipulated agent or a tampered test fake. Do not mount your home directory, SSH keys or push credentials into it.
-- **Keep `[workspace] root` relative** (the default `".."`). An agent in a worktree of the system repo sees a copy of `orch.toml`. With a relative `root`, that copy resolves inside `.orch-worktrees/` and cannot reach your real repos. An absolute `root` would let it reach them (R-14 in the threat model).
+- **Keep `[workspace] root` relative** (the default `".."`). An agent in a worktree of the system repo sees a copy of `orch.toml`. With a relative `root`, that copy resolves inside `.orch-worktrees/` and cannot reach your real repos. An absolute `root` would let it reach them (R-14 in the [risk register](docs/security/risk-register.md)).
 - **Keep the workspace on a local filesystem.** The single-instance lock in `.orchestra/` uses OS file locks, and these are not reliable on network shares such as NFS or SMB (R-4).
 
 ## Documentation

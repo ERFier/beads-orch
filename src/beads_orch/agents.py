@@ -202,6 +202,7 @@ _REPO_KEY_NAMES = {
     "SECURITY_DIR": "security_dir",
     "SCHEMAS_DIR": "schemas_dir",
     "DECISIONS": "decisions_file",
+    "GATE_SETUP": "gate_setup",
 }
 _SYSTEM_KEY_NAMES = {
     "SYS_ADR": "adr_dir",
@@ -270,6 +271,7 @@ def render_parts(
         SECURITY_DIR=r.get("security_dir", ""),
         SCHEMAS_DIR=r.get("schemas_dir", "") or "(none)",
         DECISIONS=r.get("decisions_file", ""),
+        GATE_SETUP=r.get("gate_setup", "") or "(none)",
         CHANGELOG=(
             f"{frag_dir}/+{tid.replace('.', '-')}.<type>.md"
             if frag_dir and tid
@@ -396,10 +398,11 @@ def ticket_context_parts(db, i, st, *, change_tickets: bool = False) -> list[Par
         if section:
             v = label_value(i, "change:")
             add(f"open tickets of change:{v} (Beads, untrusted)", "change-tickets", section)
-    dec = decisions_text(db)
+    dec = decisions_text(db, i)
     if dec:
+        dfile = C.repos[db].get("decisions_file")
         add(
-            f"project decisions {C.repos[db].get('decisions_file', '')}",
+            "project decisions (Beads decision records)" + (f" and {dfile}" if dfile else ""),
             "decisions",
             "## Project decisions\n" + dec,
         )

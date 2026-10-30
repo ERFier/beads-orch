@@ -1,6 +1,6 @@
 # ADR-0058: A documentation site built strictly from the existing Markdown
 
-Status: Accepted · Date: 2026-10-28 · Candidate `beads-orch-vhku` · Spec `openspec/changes/docs-site` · Builds on ADR-0004 and ADR-0035 (the `docs` extra holds build tools only), ADR-0005 (SHA-pinned actions) and ADR-0044 Decision 5 (requirements in specs)
+Status: Accepted · Date: 2026-10-28 · Candidate `beads-orch-vhku` · Spec `openspec/changes/docs-site` · Builds on ADR-0004 and ADR-0035 (the `docs` extra holds build tools only), ADR-0005 (SHA-pinned actions) and ADR-0044 Decision 5 (requirements in specs) · Amended by ADR-0074 (decision records)
 
 ## Context
 

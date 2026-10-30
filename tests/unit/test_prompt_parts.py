@@ -33,7 +33,7 @@ def cfg(tmp_path, monkeypatch):
     for mod in (agents, config, kinds):
         monkeypatch.setattr(mod, "C", c, raising=False)
     monkeypatch.setattr(agents, "q_all", lambda: [])
-    monkeypatch.setattr(agents, "decisions_text", lambda db: "a decision")
+    monkeypatch.setattr(agents, "decisions_text", lambda db, ticket=None: "a decision")
     monkeypatch.setattr(agents, "memories_text", lambda db: "")
     monkeypatch.setattr(specs, "prompt_section", lambda ref, s, db, root=None: "## Spec input\nX\n")
     return c

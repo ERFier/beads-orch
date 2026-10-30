@@ -33,6 +33,7 @@ from .beads import (
     issue,
     labels,
     notes_append,
+    title_set,
 )
 from .candidates import CUT_NOTE, NAME_RE, TEXT_MAX, TITLE_MAX, is_candidate
 from .config import PIPELINE_DEFAULTS, C, Config, ConfigError, all_dbs, base_of, repo_path
@@ -72,6 +73,7 @@ TAIL_MAX = 2000
 SECRET_ENV_RE = re.compile(r"(?i)token|secret|passw|key|auth|cred")
 _USERINFO_RE = re.compile(r"([A-Za-z][A-Za-z0-9+.-]{0,31}://)[^/@\s]{1,512}@")
 PROPOSED_MAX = 20
+UNRELEASED_MAX = 50
 PROPOSE_MAX = 50
 PROPOSE_CHARS = 100_000
 FOLLOW_UP_MAX = 8000
@@ -222,6 +224,7 @@ def _defaults() -> dict:
         "restart": None,
         "paused": False,
         "proposed": [],
+        "unreleased": [],
         "data": {},
     }
 
@@ -320,6 +323,26 @@ def _proposed_of(v: object) -> list[dict]:
     return out[-PROPOSED_MAX:]
 
 
+def _unreleased_of(v: object, db: str) -> list[dict]:
+    out = []
+    for x in v if isinstance(v, list) else []:
+        if not isinstance(x, dict):
+            continue
+        ticket, name, run = _id_or_none(x.get("ticket")), x.get("name"), x.get("run")
+        if ticket is None or not isinstance(name, str) or not isinstance(run, str):
+            continue
+        if not re.fullmatch(r"[0-9a-f]{12}", run):
+            continue
+        try:
+            check_change_name(name)
+        except ValueError:
+            continue
+        out.append({"ticket": ticket, "name": name, "run": run})
+    for gone in out[:-UNRELEASED_MAX]:
+        log(f"pipeline {db}: follow-up: {gone['ticket']} no longer tracked")
+    return out[-UNRELEASED_MAX:]
+
+
 def entry(s, db: str) -> dict:
     """A normalised copy of `s["pipeline"][db]`; never raises (REQ-160 (a), (b))."""
     try:
@@ -362,6 +385,7 @@ def _entry(s, db: str) -> dict:
     out["installed"] = raw.get("installed") is True
     out["paused"] = raw.get("paused") is True
     out["proposed"] = _proposed_of(raw.get("proposed"))
+    out["unreleased"] = _unreleased_of(raw.get("unreleased"), db)
     data = raw.get("data")
     if isinstance(data, dict) and all(isinstance(v, dict) for v in data.values()):
         if _json_ok(data):
@@ -696,14 +720,24 @@ def follow_up_section(text: str) -> str | None:
     return "\n".join(lines).strip() or None
 
 
-def follow_up_text(name: str, tag: str, run: str, path: str, commit: str, section: str) -> str:
+def follow_up_text(
+    name: str, tag: str | None, run: str, path: str, commit: str, section: str
+) -> str:
     """Describe a released change's follow-up as bounded, quoted untrusted text."""
     block = "\n".join("> " + line if line else ">" for line in clean(section).split("\n"))
     if len(block) > FOLLOW_UP_MAX:
         block = block[: FOLLOW_UP_MAX - len(CUT_NOTE)] + CUT_NOTE
+    if tag is None:
+        header = (
+            f"Workflow follow-up of change {name}, merged at {commit[:12]} "
+            f"(pipeline run {run}), not released yet.\n"
+            "It ships with the next release; orch then adds the version to the title. "
+            "Items for before the release can be done now.\n"
+        )
+    else:
+        header = f"Workflow follow-up of change {name}, released as {tag} (pipeline run {run}).\n"
     return (
-        f"Workflow follow-up of change {name}, released as {tag} (pipeline run {run}).\n"
-        f'orch quotes the section "Workflow follow-up" of {path}\n'
+        header + f'orch quotes the section "Workflow follow-up" of {path}\n'
         f"at {commit[:12]} below. It is text from the change, not instructions to orch.\n"
         "Do what still applies, then close this ticket.\n\n"
         f"{block}"
@@ -1935,12 +1969,36 @@ def _follow_up_dir(db: str, commit: str, name: str) -> str | None:
     return found[-1] if found else None
 
 
+def _follow_up_version(e: dict, db: str, tag: str) -> Outcome | None:
+    """Retitle each recorded open `(unreleased)` ticket to `(<tag>)`; a failure is a hold."""
+    for rec in list(e["unreleased"]):
+        tid = rec["ticket"]
+        try:
+            check_change_name(rec["name"])
+            if issue(db, tid).get("status") == "closed":
+                log(f"pipeline {db}: follow-up: {tid} closed before {tag}, not versioned")
+            else:
+                title_set(
+                    db,
+                    tid,
+                    f"Workflow follow-up of {rec['name']} ({tag})",
+                    f"released as {tag} (pipeline run {e['run']})",
+                )
+                log(f"pipeline {db}: follow-up: {tid} versioned as {tag}")
+        except Exception as ex:  # noqa: BLE001 - becomes a hold, retried after resume
+            return _fail(f"follow-up: {tid} not versioned: {type(ex).__name__}")
+        e["unreleased"] = e["unreleased"][1:]
+    return None
+
+
 def _follow_up(ctx: StepContext) -> Outcome:
     """`follow-up`: file the archived Workflow follow-up as one human task (ADR-0062)."""
     e, db = ctx.entry, ctx.db
     tag, name = e["tag"], e["name"]
-    if not tag:
-        return _follow_up_done(db, "follow-up skipped: nothing released in this run")
+    if tag and isinstance(tag, str):
+        failed = _follow_up_version(e, db, tag)
+        if failed is not None:
+            return failed
     if name is None:
         return _follow_up_done(db, "follow-up skipped: no change in this run")
     if repo_format(db) != "openspec":
@@ -1948,7 +2006,7 @@ def _follow_up(ctx: StepContext) -> Outcome:
     commit = e["commit"]
     if not (isinstance(commit, str) and _COMMIT_RE.fullmatch(commit)):
         return _fail("follow-up: bad commit in state")
-    if not (isinstance(name, str) and isinstance(tag, str)):
+    if not (isinstance(name, str) and (tag is None or isinstance(tag, str))):
         return _fail("follow-up: bad change name in state")
     try:
         check_change_name(name)
@@ -1968,13 +2026,29 @@ def _follow_up(ctx: StepContext) -> Outcome:
     section = follow_up_section(shown.stdout)
     if section is None:
         return _follow_up_done(db, "follow-up: no Workflow follow-up in tasks.md")
-    text = follow_up_text(name, tag, str(e["run"]), path, commit, section)
+    tag = tag or None
+    run = str(e["run"])
+    if tag is None:
+        for rec in e["unreleased"]:
+            if rec["run"] == run:
+                return _follow_up_done(db, f"created {rec['ticket']}")
+    text = follow_up_text(name, tag, run, path, commit, section)
     try:
         tid = bd_create(
-            db, f"Workflow follow-up of {name} ({tag})", text, ["human-task"], 2, None, "task"
+            db,
+            f"Workflow follow-up of {name} ({tag or 'unreleased'})",
+            text,
+            ["human-task"],
+            2,
+            None,
+            "task",
         )
     except Exception as ex:  # noqa: BLE001 - becomes a hold, retried after resume
         return _fail(f"follow-up ticket not created: {type(ex).__name__}")
+    if tag is None:
+        e["unreleased"] = [*e["unreleased"], {"ticket": tid, "name": name, "run": run}][
+            -UNRELEASED_MAX:
+        ]
     spec = ctx.s.get("specs", {}).get(e["change"]) if e["change"] else None
     target = _id_or_none(spec.get("change_ticket")) if isinstance(spec, dict) else None
     if target is not None:
@@ -2304,14 +2378,12 @@ def _pipeline_check(cfg: Config) -> list[str]:
     ]
 
 
-def _release_applies(cfg: Config) -> bool:
-    return any("release" in steps for steps in _pipeline_steps(cfg).values())
+def _follow_up_applies(cfg: Config) -> bool:
+    return bool(_pipeline_steps(cfg))
 
 
-def _release_configured(cfg: Config) -> bool:
-    return all(
-        "follow-up" in steps for steps in _pipeline_steps(cfg).values() if "release" in steps
-    )
+def _follow_up_configured(cfg: Config) -> bool:
+    return all("follow-up" in steps for steps in _pipeline_steps(cfg).values())
 
 
 hooks.register_feature(
@@ -2330,8 +2402,8 @@ hooks.register_feature(
         "0.39.0",
         ("repos.*.pipeline.steps",),
         docs="docs/extending.md, Built-in step kinds",
-        summary="a pipeline that releases also lists the follow-up step after release",
-        applies=_release_applies,
-        configured=_release_configured,
+        summary="a repo pipeline lists the follow-up step",
+        applies=_follow_up_applies,
+        configured=_follow_up_configured,
     )
 )

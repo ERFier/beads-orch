@@ -29,6 +29,8 @@ table has one row for it, not one per name.
 | `answer:human` | The question waits for a human; no role is attached. | orch (cli, kinds) | orch (state) | no, orch sets it when the answerer is a human | no, record the answer with `orch answer`, which closes the question; the closed ticket may keep the label, and orch removes it when it reroutes the question to an answer role |
 | `answer:system` | The question was passed to the system repo's answerer; no role is attached, so orch does not dispatch it. | orch (cli) | human | no, orch sets it with the ask | no |
 | `change:<name>` | The ticket belongs to the change `<name>`; its epic and branch follow the change. | orch (specs, kinds, pipeline) | orch (agents, kinds, gitops, beads) | no, orch sets it when it plans the change | no |
+| `decision` | The ticket is a decision record (type `decision`, priority 4, no role, so orch never dispatches it). | orch (decisions) | orch (decisions) | no, orch sets it when it records a decision | no |
+| `area:<name>` | An area of a decision record, one label per area. | orch (decisions) | orch (decisions) | no, orch sets it when it records a decision | no |
 | `batch:<name>` | The candidate belongs to the ranked batch `<name>`. | orch (candidates) | orch (candidates) | no, the ranking sets it | no, the next ranking replaces it |
 | `spec` | The ticket plans a spec folder. | orch (specs) | human | no, orch sets it when it plans | no |
 | `spec:<format>` | The spec format of the folder, `openspec` or `speckit`. | orch (specs) | human | no, orch sets it when it plans | no |
@@ -52,6 +54,7 @@ Beads label. `hk:<n>` is a ranking key of the candidates and not a label.
 | `blocks` | The ticket cannot start before the other one is closed; the default type of `dep_add`, also used explicitly. | orch (kinds, gitops), planner, human | `bd ready`, which leaves out a blocked ticket; a question blocks the ticket it was asked for |
 | `related` | A link without an order, between a ticket and the plan, epic or change it belongs to. | orch (beads, specs, candidates, pipeline) | nothing, shown for people |
 | `discovered-from` | A finding filed with `orch backlog --from <id>` points back to the ticket where it was found. | orch (cli) | nothing, shown for people |
+| `supersedes` | A decision record points to the earlier record it replaces. | orch (decisions) | nothing, shown for people; the registry holds the rule |
 
 ## Ticket types
 
@@ -62,3 +65,4 @@ Beads label. `hk:<n>` is a ranking key of the candidates and not a label.
 | `feature` | `[general.branch_prefixes] feature`, default `feature` | nothing |
 | `epic` | `[general.branch_prefixes] epic`, default `feature` (the literal `feature` when the `epic` key is absent, not the value configured for the `feature` type) | a change's epic is not held by its open sub-tickets and takes no `Spec:` tasks line; a change merges as a unit through its epic |
 | `chore` | `[general.branch_prefixes] chore`, default `chore` | nothing |
+| `decision` | none | a decision record (ADR-0074): orch creates it at priority 4 without a parent or role, so it is never dispatched and has no work branch |

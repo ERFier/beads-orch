@@ -396,9 +396,14 @@ class Admission:
             count = sum(not s.need.gate and s.need.tool == need.tool for s in self._running)
             if count >= start.tool_limit:
                 return f"tool {need.tool} at max_parallel {start.tool_limit}"
+        target = (
+            limits.gate_cpu_target
+            if need.gate and limits.gate_cpu_target is not None
+            else limits.cpu_target
+        )
         if not self._running:
             return ""
-        if limits.memory_reserve_mb is None and limits.cpu_target is None:
+        if limits.memory_reserve_mb is None and target is None:
             return ""
         if need.mem_mb is None or need.cores is None:
             return "no estimate yet, waits until nothing else runs"
@@ -417,12 +422,15 @@ class Admission:
                     )
             if swap:
                 return "swap use growing"
-        if limits.cpu_target is not None and r.load1 is not None:
+        if target is not None and r.load1 is not None:
             busy = max(r.load1, sum(s.need.cores or 0 for s in self._running))
-            if busy + need.cores > r.cpus * limits.cpu_target / 100:
+            if busy + need.cores > r.cpus * target / 100:
+                target_label = (
+                    "gate target" if need.gate and limits.gate_cpu_target is not None else "target"
+                )
                 return (
                     f"cpu: busy {busy:.1f} of {r.cpus} cores, need {need.cores:.1f}, "
-                    f"target {limits.cpu_target} %"
+                    f"{target_label} {target} %"
                 )
         return ""
 

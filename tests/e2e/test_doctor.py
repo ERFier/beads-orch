@@ -33,7 +33,7 @@ doctor.register(doctor.Check("raiser", "host", _boom, doc="Always raises."))
 HEALTHY_ROLES = (
     '\n[roles.rank]\nlevel = "system"\nkind = "rank"\ntool = "fake"\nprompt = "ranker.md"\n'
 )
-HEALTHY_TOML = '\n[repos.csaf-toolkit.pipeline]\nsteps = ["close-candidates"]\n\n[notify]\nntfy_url = { secret = "ntfy-url" }\n'
+HEALTHY_TOML = '\n[repos.csaf-toolkit.pipeline]\nsteps = ["close-candidates", "follow-up"]\n\n[notify]\nntfy_url = { secret = "ntfy-url" }\n'
 
 
 def run(ws, *args, env=None, cwd=None, config=None):
@@ -69,7 +69,7 @@ def test_healthy_workspace(workspace):
     rows = lines_of(out)
     # `install` warns in a dev checkout: the orch on PATH is not this source tree's version.
     # `role-catalog` warns: the fixture's system roles have no description (ADR-0027 D4).
-    skip = ("warn install", "ok   install", "warn role-catalog")
+    skip = ("warn install", "ok   install", "warn role-catalog", "warn decisions-file")
     body = [r for r in rows[:-1] if not r.startswith(skip)]
     assert body and all(r.startswith("ok") for r in body), out
     assert rows[-1].startswith("doctor: ") and ", 0 fail" in rows[-1]

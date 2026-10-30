@@ -21,7 +21,7 @@ from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple
 
-from . import approval, flow, journal, pool, progress
+from . import approval, decisions, flow, journal, pool, progress
 from .beads import (
     all_issues,
     bd_close,
@@ -413,10 +413,12 @@ def commit_subject(db, path, i, st, reason=None, *, base: str | None = None):
     return f"Continue work on {i['id']}"
 
 
-def commit_body(tid, res, tool):
+def commit_body(tid, res, tool, decision=None):
     parts = [res.get("summary") or ""]
     if res.get("origin"):
         parts.append(f"Origin: {res['origin']}")
+    if decision:
+        parts.append(f"Decision: {decision['text']}")
     parts.append(f"Ticket: {tid}")
     trailer = C.tools.get(tool, {}).get("coauthor")
     if trailer:
@@ -424,12 +426,14 @@ def commit_body(tid, res, tool):
     return "\n\n".join(p for p in parts if p)
 
 
-def commit_all(path, subject, body):
+def commit_all(path, subject, body, *, allow_empty=False):
     git("add", "-A", cwd=path)
     staged = git("diff", "--cached", "--quiet", cwd=path, check=False).returncode
     head = git("rev-parse", "-q", "--verify", "MERGE_HEAD", cwd=path, check=False)
     if staged or head.returncode == 0:
         git("commit", "-m", subject[:72], "-m", body, cwd=path)
+    elif allow_empty:
+        git("commit", "--allow-empty", "-m", subject[:72], "-m", body, cwd=path)
 
 
 # ------------------------------------------------------------------ gate and merge
@@ -1824,6 +1828,17 @@ def do_merge(db, tid, s, target=None, *, decided: str | None = None, approved: b
     if outside is not None:
         return False, outside, "proposal"  # held with needs-human by route_merge_failure
     accepted = {decided} if decided is not None else None
+    dscope = "base"
+    if st.get("decision"):
+        if found is not None and target != base_of(db):
+            dscope = f"change:{PurePosixPath(k.split(':', 1)[1]).name}"
+            if not change_value_ok(dscope[7:]):
+                return False, "decision record not created: invalid change name", "env"
+        v = label_value(i, "change:")
+        try:
+            decisions.ensure_record(db, tid, st, v if v and change_value_ok(v) else None)
+        except Exception as e:  # noqa: BLE001
+            return False, f"decision record not created: {type(e).__name__}", "env"
     for attempt in range(2):
         # ensure_base, not sync_with_base: a dirty worktree must not skip the merge.
         state_, paths = ensure_base(db, path, base=target)
@@ -1858,6 +1873,8 @@ def do_merge(db, tid, s, target=None, *, decided: str | None = None, approved: b
         if kind == "conflict" and attempt == 0:
             continue
         return False, why, "moved" if kind == "conflict" else kind
+    if st.get("decision"):
+        decisions.register_merged(s, db, tid, st, dscope, target)
     label_rm(db, tid, "ready-to-merge")
     label_rm(db, tid, "needs-human")
     bd_close(db, tid, f"Merged into {target}")
@@ -1953,6 +1970,7 @@ def _merge_change(
             continue
         return False, why, "moved" if kind == "conflict" else kind
     rec["change_merge"] = "merged"
+    decisions.promote_change(s, db, PurePosixPath(k.split(":", 1)[1]).name)
     r = git("branch", "-D", name, cwd=rp, check=False)
     if r.returncode:
         log(f"{k}: could not delete {name}: {r.stderr[-300:]}")
@@ -3158,6 +3176,7 @@ def check_changes(s: dict) -> None:
                 del rec["blocked"]
                 label_rm(db, epic, "needs-human")
                 del rec["integration"]
+                decisions.drop_change(s, db, PurePosixPath(k.split(":", 1)[1]).name)
                 log(f"{k}: no integration branch; the change uses {base_of(db)}")
     _prune_replanned_refs()
 

@@ -269,7 +269,7 @@ def test_req162_b_placeholders_in_values_stay_literal(cfg, monkeypatch, tmp_path
     assert out.count("$ROLES") == 2  # the description and the keyword value, never expanded
     ticket = {"id": "r-1", "title": "t", "description": "see $ROLES and ${RESULT_FILE}"}
     monkeypatch.setattr(agents, "q_all", list)
-    monkeypatch.setattr(agents, "decisions_text", lambda db: "")
+    monkeypatch.setattr(agents, "decisions_text", lambda db, ticket=None: "")
     monkeypatch.setattr(agents, "memories_text", lambda db: "")
     ctx = agents.ticket_context("r", ticket, {})
     assert "see $ROLES and ${RESULT_FILE}" in ctx
@@ -304,7 +304,7 @@ def test_ticket_context_lists_answered_questions_in_answer_order(cfg, monkeypatc
         },
     ]
     monkeypatch.setattr(agents, "q_all", lambda: questions)
-    monkeypatch.setattr(agents, "decisions_text", lambda db: "")
+    monkeypatch.setattr(agents, "decisions_text", lambda db, ticket=None: "")
     monkeypatch.setattr(agents, "memories_text", lambda db: "")
 
     ctx = agents.ticket_context("r", {"id": "r-1", "title": "ticket"}, {})

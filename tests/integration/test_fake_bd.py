@@ -59,6 +59,7 @@ class TestFakeBdParity:
         for results in (py_results, go_results):
             assert results[-1][0] == 0
             assert results[-1][1][0]["notes"] == "first\nsecond line"
+            assert results[-1][1][0]["title"] == "Updated title"
 
         for step, (py_step, go_step) in enumerate(zip(py_results, go_results, strict=True)):
             assert py_step[0] == go_step[0], (
@@ -721,7 +722,7 @@ def _run_sequence(bd_cmd: list, beads_dir: Path) -> list[tuple[int, Any]]:
         ["supersede", f"{p}-004"],
         ["show", f"{p}-999"],  # missing id
         ["update", f"{p}-001", "--append-notes", "first"],
-        ["update", f"{p}-001", "--append-notes", "second line"],
+        ["update", f"{p}-001", "--title", "Updated title", "--append-notes", "second line"],
         ["update", f"{p}-001", "--append-notes", ""],  # no-op
         ["show", f"{p}-001"],
     ]

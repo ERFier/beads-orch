@@ -123,11 +123,15 @@ For a configured feature, each problem its `check` returns SHALL give one `warn`
 - **THEN** one `warn` line names that feature and `KeyError`, the lines of the other features still appear, and no line of `config-coverage` shows `fail`
 
 ### Requirement: The built-in opt-in features are registered
-orch SHALL register the features `candidate-ranking` (`[roles.rank]` or `[candidates] role`), `change-pipeline` (`[repos.<db>.pipeline]`), `follow-up` (the step after `release`), `gate-scope` (`integration_test_command` where `integration_branches = true`) and `notifications` (`[notify] ntfy_url`, `[notify] channels` or a `notify` hook; it warns about a channel name of `orch.toml` that no module registered), each with the version of `CHANGELOG.md` that added it.
+orch SHALL register the features `candidate-ranking` (`[roles.rank]` or `[candidates] role`), `change-pipeline` (`[repos.<db>.pipeline]`), `follow-up` (the step in every repo pipeline), `gate-scope` (`integration_test_command` where `integration_branches = true`) and `notifications` (`[notify] ntfy_url`, `[notify] channels` or a `notify` hook; it warns about a channel name of `orch.toml` that no module registered), each with the version of `CHANGELOG.md` that added it.
 
 #### Scenario: Release without follow-up
 - **WHEN** `[repos.app.pipeline] steps` lists `release` but not `follow-up`
 - **THEN** a `warn` line names `follow-up` and `0.39.0`, and its hint names `repos.*.pipeline.steps`
+
+#### Scenario: Pipeline without release and follow-up
+- **WHEN** `[repos.app.pipeline] steps = ["close-candidates", "propose", "plan"]`
+- **THEN** a `warn` line names `follow-up` and `0.39.0`
 
 #### Scenario: Notify hook counts
 - **WHEN** `orch.toml` has no `[notify] ntfy_url` and a plugin registered a `notify` hook
