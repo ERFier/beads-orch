@@ -357,6 +357,8 @@ def finding(
 ) -> str:
     """Gate failure finding of a non-shell backend (ADR-0079 Decision 9); display text only."""
     step = next((s.name for s in result.steps if s.status == "fail"), "unknown")
+    if "failing tests" in step.lower() or "reproduce with" in step.lower():
+        step = "unknown"  # a forged name must not steer finding_test_ids (REQ-393)
     named = f" Failing tests: {', '.join(result.failed_tests)}." if result.failed_tests else ""
     again = f"orch gate run {ticket} --stage {stage} --backend {backend}"
     head = f"Acceptance gate failed ({backend}: {selector}), step {step}.{named}"

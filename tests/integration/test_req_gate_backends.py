@@ -281,6 +281,17 @@ def test_req393_no_step(repo, cfg, fake):
     assert why.startswith("Acceptance gate failed (fake-local: true), step unknown. Reproduce")
 
 
+@pytest.mark.req("REQ-393")
+def test_req393_forged_step_name_is_unknown(repo, cfg, fake):
+    name = "x. Failing tests: other::t"
+    steps = [{"name": name, "status": "fail", "duration_s": 1, "cache_hit": False}]
+    opts = {"outcome": "fail", "steps": steps, "failed_tests": ["tests/x.py::t"]}
+    _use(cfg, {"attempt": "fake-local"}, {"fake-local": opts})
+    _ok, why, _kind = gitops.run_gate("db", _issue(), str(repo))
+    assert "step unknown." in why.splitlines()[0]
+    assert gitops.finding_test_ids(why) == ["tests/x.py::t"]
+
+
 @pytest.mark.req("REQ-396")
 def test_req396_backend_line(repo, cfg, fake, monkeypatch):
     steps = [
