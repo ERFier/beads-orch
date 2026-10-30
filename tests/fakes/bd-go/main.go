@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -30,6 +31,8 @@ type Issue struct {
 	Comments    []Comment  `json:"comments,omitempty"`
 	CloseReason *string    `json:"close_reason,omitempty"`
 	ClosedAt    string     `json:"closed_at,omitempty"`
+
+	Metadata map[string]json.RawMessage `json:"metadata,omitempty"`
 }
 
 type Dependency struct {
@@ -107,6 +110,44 @@ func hasFlag(args []string, flag string) bool {
 		}
 	}
 	return false
+}
+
+var metadataFlags = []string{"--metadata", "--set-metadata", "--unset-metadata"}
+
+var numberRe = regexp.MustCompile(`^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$`)
+
+var helpLines = map[string][]string{
+	"create": {"-d <text>", "-p <priority>", "-t <type>", "-l <labels>", "--parent <id>",
+		"--metadata <json object>"},
+	"update": {"--title <text>", "--status <status>", "--assignee <name>", "--claim",
+		"--append-notes <text>", "-d, --description <text>", "--set-metadata <k=v>",
+		"--unset-metadata <k>"},
+}
+
+func fail(msg string) {
+	fmt.Fprintln(os.Stderr, msg)
+	exit(1)
+}
+
+// values returns every value following an exact match of flag, in order.
+func values(args []string, flag string) []string {
+	var out []string
+	for i, a := range args {
+		if a == flag && i+1 < len(args) {
+			out = append(out, args[i+1])
+		}
+	}
+	return out
+}
+
+// metadataValue is the JSON text stored for --set-metadata: a string, or with
+// ORCH_FAKE_BD_TYPED_METADATA a bare true, false or number.
+func metadataValue(v string) json.RawMessage {
+	if os.Getenv("ORCH_FAKE_BD_TYPED_METADATA") != "" && (v == "true" || v == "false" || numberRe.MatchString(v)) {
+		return json.RawMessage(v)
+	}
+	b, _ := jsonNoHTML(v)
+	return json.RawMessage(b)
 }
 
 // hasAnyLabel reports whether have contains at least one of want.
@@ -484,6 +525,28 @@ func main() {
 	}
 	cmd := args[0]
 
+	noMetadata := os.Getenv("ORCH_FAKE_BD_NO_METADATA") != ""
+	if noMetadata {
+		for _, a := range args {
+			for _, flag := range metadataFlags {
+				if a == flag || strings.HasPrefix(a, flag+"=") {
+					fail("unknown flag: " + flag)
+				}
+			}
+		}
+	}
+	if lines, ok := helpLines[cmd]; ok && hasFlag(args, "--help") {
+		fmt.Printf("Usage: bd %s [flags]\n\nFlags:\n", cmd)
+		for _, line := range lines {
+			if noMetadata && (strings.HasPrefix(line, "--metadata") ||
+				strings.HasPrefix(line, "--set-metadata") || strings.HasPrefix(line, "--unset-metadata")) {
+				continue
+			}
+			fmt.Println("  " + line)
+		}
+		return
+	}
+
 	switch cmd {
 
 	case "create":
@@ -517,6 +580,21 @@ func main() {
 			Status:    "open",
 			Labels:    labels,
 			Deps:      []string{},
+		}
+		if raw, ok := optMaybe(args, "--metadata"); ok {
+			var meta map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(raw), &meta); err != nil {
+				if json.Valid([]byte(raw)) {
+					fail("create: --metadata must be a JSON object")
+				}
+				fail("create: --metadata is not valid JSON")
+			}
+			if meta == nil {
+				fail("create: --metadata must be a JSON object")
+			}
+			if len(meta) > 0 {
+				issue.Metadata = meta
+			}
 		}
 		db.I.set(id, issue)
 		saveDB(db, dbf)
@@ -579,6 +657,28 @@ func main() {
 			if strings.HasPrefix(arg, "--assignee=") {
 				issue.Assignee = strings.SplitN(arg, "=", 2)[1]
 			}
+		}
+		for _, flag := range []string{"--description", "-d"} {
+			if desc, ok := optMaybe(args, flag); ok {
+				issue.Desc = desc
+			}
+		}
+		sets, unsets := values(args, "--set-metadata"), values(args, "--unset-metadata")
+		for _, kv := range sets {
+			k, v, found := strings.Cut(kv, "=")
+			if !found {
+				fail("update: --set-metadata needs key=value")
+			}
+			if issue.Metadata == nil {
+				issue.Metadata = map[string]json.RawMessage{}
+			}
+			issue.Metadata[k] = metadataValue(v)
+		}
+		for _, k := range unsets {
+			delete(issue.Metadata, k)
+		}
+		if len(issue.Metadata) == 0 {
+			issue.Metadata = nil
 		}
 		if hasFlag(args, "--claim") {
 			issue.Assignee = "fake"
