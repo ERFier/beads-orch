@@ -103,6 +103,20 @@ def test_req360_change_scope(env, fake, monkeypatch):  # noqa: F811
     assert fake.closed == ["Recorded at the merge of t-1 into feature/chg"]
 
 
+def test_req360_change_scope_invalid_name_holds(env, fake, monkeypatch):  # noqa: F811
+    _state(env)
+    g(env.repo, "branch", "feature/a,b", "develop")
+    env.s["specs"] = {
+        "db:a,b": {"integration": True, "integration_branch": "feature/a,b", "epic": "e"}
+    }
+    monkeypatch.setattr(gitops, "change_of", lambda *a, **k: ("db:a,b", env.s["specs"]["db:a,b"]))
+    monkeypatch.setattr(gitops, "sync_integration", lambda *a: ("ok", []))
+    before = g(env.repo, "rev-parse", "feature/a,b")
+    res = gitops.do_merge("db", "t-1", env.s, target="feature/a,b")
+    assert res[0] is False and res[2] == "env" and fake.created == []
+    assert g(env.repo, "rev-parse", "feature/a,b") == before
+
+
 def test_req360_change_merge_moves_entries(change_env, fake):  # noqa: F811
     e = change_env
     for rid, scope in (("r1", "change:x"), ("r2", "change:y")):
@@ -135,11 +149,13 @@ def test_req360_dropped_integration_removes_entries(change_env, fake, monkeypatc
 def test_req361_decision_only_merges(env, fake):  # noqa: F811
     g(env.repo, "checkout", "-q", "feature/x")
     g(env.repo, "commit", "-q", "--allow-empty", "-m", "Decide")
+    empty = g(env.repo, "rev-parse", "HEAD")
     g(env.repo, "checkout", "-q", "docs/x")
     _state(env)
     assert gitops.do_merge("db", "t-1", env.s) == (True, "", "")
     assert "rec-1" in decisions.registry(env.s, "db")
-    assert g(env.repo, "log", "-1", "--format=%s", "develop") != ""
+    g(env.repo, "merge-base", "--is-ancestor", empty, "develop")
+    assert len(g(env.repo, "rev-list", "--parents", "-1", "develop").split()) == 3
 
 
 @pytest.mark.parametrize("case", ["supersede", "meanwhile"])

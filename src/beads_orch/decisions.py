@@ -261,6 +261,8 @@ def ensure_record(db: str, tid: str, st: dict, change: str | None) -> None:
     rid, sha = create(
         db, d["text"], source=source, adr=d.get("adr"), areas=d.get("areas") or [], change=change
     )
+    if not _id_ok(rid) or not _SHA_RE.fullmatch(sha):
+        raise ValueError("decision record id or digest is invalid")
     d["record"], d["sha"] = rid, sha
 
 
@@ -296,18 +298,22 @@ def register_merged(s: dict, db: str, tid: str, st: dict, scope: str, target: st
     if not isinstance(d, dict) or not isinstance(rid, str) or not isinstance(d.get("sha"), str):
         return
     if rid not in registry(s, db):
-        register(
-            s,
-            db,
-            rid,
-            sha=d["sha"],
-            date=_today(),
-            adr=d.get("adr"),
-            areas=d.get("areas") or [],
-            change=d.get("change"),
-            scope=scope,
-            source=f"ticket:{tid}",
-        )
+        try:
+            register(
+                s,
+                db,
+                rid,
+                sha=d["sha"],
+                date=_today(),
+                adr=d.get("adr"),
+                areas=d.get("areas") or [],
+                change=d.get("change"),
+                scope=scope,
+                source=f"ticket:{tid}",
+            )
+        except ValueError as e:
+            log(f"decisions {db}: {rid} not registered: {e}")
+            return
         supersede(s, db, rid, d.get("supersedes") or [])
     try:
         beads.bd_close(db, rid, f"Recorded at the merge of {tid} into {target}")
@@ -328,5 +334,8 @@ def drop_change(s: dict, db: str, name: str) -> None:
     gone = [rid for rid, e in reg.items() if e.get("scope") == f"change:{name}"]
     for rid in gone:
         del reg[rid]
+    for e in reg.values():  # a removed record no longer hides the entries it superseded
+        if e.get("superseded_by") in gone:
+            e["superseded_by"] = None
     if gone:
         log(f"decisions {db}: change {name} dropped, removed {', '.join(gone)}")

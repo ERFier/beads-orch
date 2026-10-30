@@ -1828,7 +1828,12 @@ def do_merge(db, tid, s, target=None, *, decided: str | None = None, approved: b
     if outside is not None:
         return False, outside, "proposal"  # held with needs-human by route_merge_failure
     accepted = {decided} if decided is not None else None
+    dscope = "base"
     if st.get("decision"):
+        if found is not None and target != base_of(db):
+            dscope = f"change:{PurePosixPath(k.split(':', 1)[1]).name}"
+            if not change_value_ok(dscope[7:]):
+                return False, "decision record not created: invalid change name", "env"
         v = label_value(i, "change:")
         try:
             decisions.ensure_record(db, tid, st, v if v and change_value_ok(v) else None)
@@ -1868,10 +1873,6 @@ def do_merge(db, tid, s, target=None, *, decided: str | None = None, approved: b
         if kind == "conflict" and attempt == 0:
             continue
         return False, why, "moved" if kind == "conflict" else kind
-    if st.get("decision") and found is not None and target != base_of(db):
-        dscope = f"change:{PurePosixPath(k.split(':', 1)[1]).name}"
-    else:
-        dscope = "base"
     if st.get("decision"):
         decisions.register_merged(s, db, tid, st, dscope, target)
     label_rm(db, tid, "ready-to-merge")
