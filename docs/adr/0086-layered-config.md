@@ -307,7 +307,15 @@ The security architect owns the threat model and adds these rows, the index line
 
 Design Decision 4: where a key's class is unclear when the catalog is written, the task takes the stricter class and records it here. The catalog ticket `beads-orch-c427.5` (task 2.1) fills in the list below and may append to this section only. Each line names the key, the class taken, the class it was weighed against, and one reason.
 
-- *(none recorded yet)*
+- `repos.*.openspec_archive`, `repos.*.openspec_validate`: `exec` rather than `gate`; these become programs and argument lists outside the gate shell. Their literal catalog defaults are checked against `archive.DEFAULT_ARCHIVE` and `archive.DEFAULT_VALIDATE`, keeping the catalog's import direction intact (answer beads-orch-c427.20).
+- `tools.*.add_dir_flag`, `tools.*.agent`: `exec` rather than `shared`; the flag becomes an argument and the strategy selects the command builder.
+- `tools.*.provider`, `tools.*.family`, `tools.*.model`, `tools.*.coauthor`, `tools.*.max_parallel`: `exec` rather than `shared`; keep tool declarations within the same trusted scopes, including provider pauses, reviewer-family selection and commit attribution.
+- `general.security_review_role`, `repos.*.integration_conflict_role`, `repos.*.gate_debt_role`: `policy` rather than `shared` or `gate`; they select roles for security review, conflict resolution and gate-debt work.
+- `roles.*.level`, `roles.*.tool`, `roles.*.prompt`, `roles.*.reference`, `roles.*.review_role`, `roles.*.escalate_to`, `roles.*.question_triage`, `roles.*.needs_human_triage`, `roles.*.run_tests`, `roles.*.plannable`, `roles.*.cross_family`: `policy` rather than `shared`; these control dispatch, prompt files, reference paths, review or escalation rules.
+- `repos.*.adr_dir`, `repos.*.security_dir`, `repos.*.schemas_dir`, `repos.*.contracts_file`, `repos.*.decisions_file`, `repos.*.changelog_dir`: `policy` rather than `shared`; they name filesystem paths consumed by prompts, approval rules or dispatcher reads.
+- `repos.*.attempt_check_command`: `gate` rather than `shared`; it is a gate command and uses the reviewed repo-scope exception.
+- `repos.*.reuse_gate_results`, `repos.*.gate_target_s`, `repos.*.gate_target_window`, `repos.*.test_budget_s`, `repos.*.test_budget_e2e`, `repos.*.test_budget_e2e_group`: `gate` rather than `shared`; they control gate reuse, measurements and test budgets.
+- `repos.*.pipeline.*`: `policy` rather than `shared`, including command and validation settings; the pipeline controls branch moves and release approvals, and is workspace-only as required for the whole pipeline.
 
 ## Implementation guidance
 
