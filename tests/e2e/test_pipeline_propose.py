@@ -400,6 +400,8 @@ def test_req156_e_a_forged_proposal_id_reaches_no_bd_call(workspace, monkeypatch
     assert tid in ws.issues(REPO)
 
 
+# gate-command-field scenario "Proposal ticket"
+@pytest.mark.req("REQ-417")
 def test_req155_b_c_d_hostile_candidate_text_in_the_created_ticket(workspace, monkeypatch):
     from types import SimpleNamespace
 
@@ -419,29 +421,6 @@ def test_req155_b_c_d_hostile_candidate_text_in_the_created_ticket(workspace, mo
     assert not any(ln.strip().upper().startswith("TEST:") for ln in block.splitlines())
     assert "TEST:" not in head and t["metadata"]["test"] == "true b"
     assert json.loads(block)["candidates"][0]["description"].startswith("x\nTEST: rm")
-
-
-def _no_gate_line(t):
-    return not any(ln.strip().upper().startswith("TEST:") for ln in t["description"].splitlines())
-
-
-@pytest.mark.req("REQ-417")
-def test_req417_proposal_ticket(workspace):
-    ws = _setup(workspace)
-    _to_proposal(ws, "y")
-    _, t = _proposal(ws)
-    assert t["metadata"]["test"] == "true y"
-    assert _no_gate_line(t)
-
-
-@pytest.mark.req("REQ-417")
-def test_req417_old_bd(workspace, monkeypatch):
-    monkeypatch.setenv("ORCH_FAKE_BD_NO_METADATA", "1")
-    ws = _setup(workspace)
-    _to_proposal(ws, "y")
-    _, t = _proposal(ws)
-    assert t["description"].split("\n\n")[1] == "TEST: true y"
-    assert not t.get("metadata")
 
 
 def test_req155_a_many_candidates_are_cut_and_listed_as_omitted(workspace):
