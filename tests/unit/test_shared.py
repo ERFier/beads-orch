@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import re
 import subprocess
@@ -156,6 +157,61 @@ def test_req411_adopt(monkeypatch, capsys, local, orch, want, logged):
     assert logged in out
     if not logged:
         assert "ignored" not in out
+
+
+@pytest.mark.parametrize(
+    ("local", "row", "want", "logged"),
+    [
+        (_local(0), _row({"v": 1, "branch": "-t1"}), (0, None), "ignored"),
+        (_local(0), _row({"v": 1, "branch": "feature/xt1-y"}), (0, None), "ignored"),
+        (_local(1), _row({"v": 1, "attempts": -1}), (1, None), ""),
+        (_local(1), _row({"v": 1, "attempts": True}), (1, None), ""),
+        (
+            _local(1, history=["old"]),
+            _row(
+                {
+                    "v": 1,
+                    "history": ["new"],
+                    "findings": "f",
+                    "sent_back": {"tree": "a", "base": "b"},
+                }
+            ),
+            (1, None),
+            "",
+        ),
+        (_local(1), {"id": "t1", "metadata": "x"}, (1, None), ""),
+        (_local(1), {"id": "t1", "metadata": ["orch"]}, (1, None), ""),
+    ],
+    ids=[
+        "branch-dash",
+        "branch-substring",
+        "negative-counter",
+        "bool-counter",
+        "history-not-fresh",
+        "metadata-str",
+        "metadata-list",
+    ],
+)
+def test_req411_adopt_edge(monkeypatch, capsys, local, row, want, logged):
+    monkeypatch.setattr(util, "git", _fake_git)
+    monkeypatch.setattr(config, "repo_path", lambda db: Path("."))
+    monkeypatch.setattr(shared, "_logged", set())
+    before = copy.deepcopy(local)
+    shared.adopt(local, "d", row)
+    st = local["tickets"]["d:t1"]
+    assert (st["attempts"], st["branch"]) == want
+    out = capsys.readouterr().out
+    assert "below local" not in out
+    if logged:
+        assert logged in out
+    else:
+        assert "ignored" not in out
+    assert st["history"] == before["tickets"]["d:t1"]["history"]
+    assert st["findings"] is None
+    assert not st.get("sent_back")
+    if not isinstance(row["metadata"], dict):
+        assert local == before
+        assert out == ""
 
 
 @pytest.mark.parametrize(
