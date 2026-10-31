@@ -1183,8 +1183,10 @@ def test_sigint_two_aborts_ticket_exits_130(workspace, tmp_path, monkeypatch, jo
         assert ws.issues("csaf-toolkit")[tid]["status"] == "open"
         st = _state_ticket(ws, "csaf-toolkit", tid)
         assert st is not None and st["attempts"] == 0
+    assert _orch_state_path(ws).exists(), "state.json must exist after abort"
     state = json.loads(_orch_state_path(ws).read_text(encoding="utf-8"))
-    assert not state.get("runs")
+    # a stale entry would cause a spurious recovery log on the next start
+    assert not state.get("runs") and "running" not in state
 
 
 def test_config_reload_merges_pending_ready_to_merge(workspace):
@@ -1454,54 +1456,6 @@ def test_sigint_during_idle_exits_0(workspace):
     _send_interrupt(p)
     stdout, stderr = p.communicate(timeout=PROC_DEADLINE)
     assert p.returncode == 0, f"orch exited {p.returncode}:\n{stdout}\n{stderr}"
-
-
-@pytest.mark.skipif(
-    sys.platform == "win32",
-    reason=(
-        "On Windows, Python signals are not delivered during communicate() — "
-        "thread.join() blocks in SleepConditionVariableCS and multiple "
-        "CTRL_BREAK_EVENTs are coalesced; the abort path requires POSIX signal semantics."
-    ),
-)
-def test_sigint_two_clears_running_marker(workspace):
-    """After exit-130 abort the 'running' key is absent from state.json.
-
-    REQ-9 edge case: the finally block must clear the running marker so a subsequent
-    orch start does not log a spurious 'recovered interrupted run' for the already-open ticket.
-    """
-    ws = workspace()
-    ws.bd(
-        "csaf-toolkit",
-        "create",
-        "Sleep task",
-        "-t",
-        "task",
-        "-l",
-        "role:impl-simple",
-        "-d",
-        "TEST: true\nFAKE_SLEEP: 10",
-        "-p",
-        "0",
-    )
-
-    p = _start_orch_bg(ws, "run")
-    out = _OutputWatcher(p)
-    _wait_running_marker(ws, p)
-    _wait_agent_started(out)  # the marker comes before claim, worktree and agent start
-    _interrupt_twice(p, out)
-
-    _wait_aborted(p, out)
-    stdout, stderr = out.text(), out.err_text()
-    assert p.returncode == 130, f"orch exited {p.returncode}:\n{stdout}\n{stderr}"
-
-    state_file = ws.sys / ".orchestra" / "state.json"
-    assert state_file.exists(), "state.json must exist after abort"
-    state = json.loads(state_file.read_text(encoding="utf-8"))
-    assert not state.get("runs") and "running" not in state, (
-        "the runs entry must be cleared from state.json after exit-130 abort; "
-        "a stale entry would cause a spurious recovery log on the next start"
-    )
 
 
 def test_orphaned_in_progress_shown_in_orch_status(workspace):
