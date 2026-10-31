@@ -125,3 +125,75 @@ def test_req406_no_overlapping_shapes(tmp_path):
             for n, (ax, ay, aw, ah) in enumerate(boxes):
                 for bx, by, bw, bh in boxes[n + 1 :]:
                     assert ax + aw <= bx or bx + bw <= ax or ay + ah <= by or by + bh <= ay
+
+
+def node_bounds(root):
+    return {
+        shape.get("bpmnElement"): tuple(
+            shape.find("{http://www.omg.org/spec/DD/20100524/DC}Bounds").attrib.values()
+        )
+        for shape in root.iter(BPMNDI + "BPMNShape")
+    }
+
+
+def overlay_instance(n, step="ticket:review", **extra):
+    return {
+        "id": f"app:app-{n}",
+        "kind": "ticket",
+        "repo": "app",
+        "title": "t",
+        "status": "open",
+        "step": step,
+        **extra,
+    }
+
+
+def test_req436_bpmn_overlay(doc):
+    plain = parse(render(doc, "bpmn"))
+    document = {**doc, "instances": [overlay_instance(1), overlay_instance(2)]}
+    root = parse(render(document, "bpmn"))
+    notes = list(root.iter(BPMN + "textAnnotation"))
+    assert len(notes) == 1
+    assert notes[0].findtext(BPMN + "text") == "app-1, app-2"
+    (link,) = root.iter(BPMN + "association")
+    assert link.get("targetRef") == notes[0].get("id")
+    assert link.get("sourceRef") == "ticket_review"
+    assert notes[0].get("id") == "ticket_review_note"
+    assert link.get("id") == "ticket_review_note_link"
+    assert NCNAME.match(notes[0].get("id")) and NCNAME.match(link.get("id"))
+    before, after = node_bounds(plain), node_bounds(root)
+    # the pool does not grow either: the annotation fits above the top row of nodes
+    assert {k: v for k, v in after.items() if k in before} == before
+    assert set(after) - set(before) == {"ticket_review_note"}
+    shape = next(
+        s for s in root.iter(BPMNDI + "BPMNShape") if s.get("bpmnElement") == notes[0].get("id")
+    )
+    node_y = int(before["ticket_review"][1])
+    assert int(shape[0].get("y")) + int(shape[0].get("height")) < node_y
+
+
+def test_req436_bpmn_overlay_ten_ids_and_more(doc):
+    document = {**doc, "instances": [overlay_instance(n) for n in range(11)]}
+    (note,) = parse(render(document, "bpmn")).iter(BPMN + "textAnnotation")
+    text = note.findtext(BPMN + "text")
+    assert text == ", ".join(f"app-{n}" for n in range(10)) + ", +1 more"
+
+
+def test_req437_hostile_title(doc):
+    hostile = 'a"];x[b' + "\n" + "<y>"
+    document = {
+        **doc,
+        "instances": [
+            {**overlay_instance(1), "title": hostile, "status": hostile},
+            {**overlay_instance(2, "ticket:implement"), "title": hostile, "status": hostile},
+        ],
+    }
+    out = render(document, "bpmn")
+    root = parse(out)
+    assert hostile not in out
+    assert len(list(root.iter(BPMN + "textAnnotation"))) == 2
+    assert len(list(root.iter(BPMN + "association"))) == 2
+    plain = parse(render(doc, "bpmn"))
+    assert (
+        len(list(root.iter())) - len(list(plain.iter())) == 2 * 8
+    )  # per node: note, text, link, shape, bounds, edge, 2 waypoints
