@@ -457,6 +457,7 @@ class Config:
         _check_rank_roles(self.roles)
         _check_question_triage(self.roles)
         _check_needs_human_triage(self.roles)
+        _check_containers(data)
         self.notify = data.get("notify", {})
         try:
             secrets.check_tables(data)
@@ -653,6 +654,63 @@ def _check_approval(repos: dict) -> None:
                         f"orch.toml: [repos.{db}] {key} must be a repo-relative path "
                         f'when require_approval = "policy", got {repo[key]!r}'
                     )
+
+
+CONTAINER_KEYS = ("engine", "endpoint", "compose", "tls_dir", "allow_rootful", "agent_objects")
+CONTAINER_ENGINES = ("podman", "docker")
+CONTAINER_AGENT_OBJECTS = ("remove", "report")
+
+
+def _check_containers(data: dict) -> None:
+    """Check the optional [containers] table (ADR-0083 Decision 2)."""
+    if "containers" not in data:
+        return
+    table = data["containers"]
+    if not isinstance(table, dict):
+        raise ConfigError(f"orch.toml: containers must be a table, got {table!r}")
+    for key in table:
+        if key not in CONTAINER_KEYS:
+            raise ConfigError(
+                f"orch.toml: containers.{str(key)[:64]} is unknown; known: "
+                f"{', '.join(CONTAINER_KEYS)}"
+            )
+    if "engine" not in table:
+        raise ConfigError(
+            f"orch.toml: containers.engine is required; one of {', '.join(CONTAINER_ENGINES)}"
+        )
+    for key, allowed in (
+        ("engine", CONTAINER_ENGINES),
+        ("agent_objects", CONTAINER_AGENT_OBJECTS),
+    ):
+        if key in table and table[key] not in allowed:
+            raise ConfigError(
+                f"orch.toml: containers.{key} must be one of {', '.join(allowed)}, "
+                f"got {table[key]!r}"
+            )
+    if "endpoint" in table:
+        try:
+            secrets.parse_ref(table["endpoint"], ("containers", "endpoint"))
+        except secrets.SecretError as e:
+            raise ConfigError(f"orch.toml: containers.endpoint: {e}") from None
+    compose = table.get("compose")
+    if "compose" in table and not (
+        isinstance(compose, list)
+        and compose
+        and all(isinstance(c, str) and c.strip() for c in compose)
+    ):
+        raise ConfigError(
+            f"orch.toml: containers.compose must be a non-empty list of non-empty strings, "
+            f"got {compose!r}"
+        )
+    if "tls_dir" in table and not (isinstance(table["tls_dir"], str) and table["tls_dir"].strip()):
+        raise ConfigError(
+            f"orch.toml: containers.tls_dir must be a non-empty string, got {table['tls_dir']!r}"
+        )
+    if "allow_rootful" in table and not isinstance(table["allow_rootful"], bool):
+        raise ConfigError(
+            f"orch.toml: containers.allow_rootful must be true or false, "
+            f"got {table['allow_rootful']!r}"
+        )
 
 
 def _check_approval_table(db: str, table: object) -> None:
