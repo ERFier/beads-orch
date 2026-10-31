@@ -53,6 +53,7 @@ No existing test is weakened or removed. Existing config tests keep their messag
     - that no saving is claimed;
     - the candidate `beads-orch-h2y9`, REQ-439 to REQ-453;
     - that ADR-0045 (machine settings) and ADR-0035 (secrets) stay in force, with the machine and secret keys now declared in the catalog.
+    - a section "Class assignments" listing every key whose class was unclear (task 2.1), including `repos.*.openspec_archive` and `repos.*.openspec_validate` (class `exec`, scopes machine and workspace, decision `beads-orch-c427.20`), and the rule that a catalog default whose constant lives in a module `confkeys` may not import is a literal pinned by an equality test.
   - Report the decision in the result-file field `decision` with `adr` `ADR-0086` and the area `config`. Do not edit `docs/decisions.md` (ADR-0074).
   - Security docs:
     - `docs/security/threat-model.md`: trust rows for the repo file, the team file and the user file (design Decision 11), the trust-class table as the place where configuration trust is decided, and the residual risk "a merged repo file changes the repo's gate command" with its mitigations (opt-in, approval, provenance, lock).
@@ -71,6 +72,7 @@ No existing test is weakened or removed. Existing config tests keep their messag
     - `lookup(path)`, which matches `*` segments;
     - `allowed(path, scope)`.
   - Defaults come from the existing constants and `.get` defaults. Where a constant exists (for example `DEFAULT_GATE_SHELL` and `CANDIDATES_DEFAULTS`), reference it instead of copying it.
+  - Exception (decision `beads-orch-c427.20`): a constant in a module `confkeys` may not import is copied as a literal and pinned by an equality test. Today this applies only to `archive.py`: `Key("repos.*.openspec_archive", cls="exec", default="openspec archive {name} --yes", ...)` and `Key("repos.*.openspec_validate", cls="exec", default="openspec validate --all", ...)`. Both are listed in the ADR-0086 section "Class assignments". `test_req439_openspec_defaults_match_archive` in `tests/unit/test_req_layered_catalog.py` imports `beads_orch.archive` and asserts `lookup(...).default == archive.DEFAULT_ARCHIVE` and `archive.DEFAULT_VALIDATE`. `archive.py` keeps its own `.get` fallbacks.
   - Where a key's class is unclear, take the stricter class and list it for the ADR (task 1.1).
   - Every key `orch.toml` accepts today keeps `workspace` (REQ-448).
   - The guard test reads:
@@ -82,6 +84,7 @@ No existing test is weakened or removed. Existing config tests keep their messag
   - Verify (unit):
     - the scenarios "Catalog is complete" and the class assignments of REQ-444 ("Tool command in the team file", "Approval in the user file" at catalog level), named `test_req443_…` and `test_req444_…`;
     - one test that every key in `secrets.SECRET_KEYS` has class `secret`.
+    - `test_req439_openspec_defaults_match_archive`: the catalog defaults of `repos.*.openspec_archive` and `repos.*.openspec_validate` equal `archive.DEFAULT_ARCHIVE` and `archive.DEFAULT_VALIDATE`.
   - Gate: `python -m pytest -q tests/unit/test_req_layered_catalog.py`
 
 - [ ] 2.2 Add the line locator and the merge with provenance (REQ-439, REQ-441, REQ-442; design Decisions 2 and 7).
