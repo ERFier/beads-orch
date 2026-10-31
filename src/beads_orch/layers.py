@@ -171,7 +171,7 @@ class LayerError(ValueError):
     def __init__(self, source: str, line: int | None, key: str, message: str) -> None:
         self.source = source
         self.line = line
-        self.key = key
+        self.key = _clean(key)
         self.message = message
         super().__init__(f"{source}:{'?' if line is None else line}: {message}")
 
@@ -201,19 +201,28 @@ def _clean(text: object) -> str:
     return out if len(out) <= _MAX_TEXT else out[:_MAX_TEXT] + "..."
 
 
-def _leaves(data: dict, prefix: str = "") -> Iterator[tuple[str, Any]]:
-    """Scalars, arrays and arrays of tables are leaves; tables are walked."""
-    for key, value in data.items():
-        path = f"{prefix}{key}"
-        if isinstance(value, dict):
-            yield from _leaves(value, f"{path}.")
-        else:
-            yield path, value
+_MAX_DEPTH = 32
 
 
 def _data_leaves(layer: Layer) -> Iterator[tuple[str, Any]]:
-    rest = {k: v for k, v in layer.data.items() if k != _RESERVED}
-    yield from _leaves(rest)
+    """Scalars, arrays and arrays of tables are leaves; tables are walked iteratively."""
+    stack: list[tuple[str, Iterator[tuple[Any, Any]], int]] = [
+        ("", iter([(k, v) for k, v in layer.data.items() if k != _RESERVED]), 1)
+    ]
+    while stack:
+        prefix, items, depth = stack[-1]
+        for key, value in items:
+            path = f"{prefix}{key}"
+            if isinstance(value, dict):
+                if depth >= _MAX_DEPTH:
+                    raise LayerError(
+                        layer.source, layer.lines.get(path), path[:_MAX_TEXT], "nesting too deep"
+                    )
+                stack.append((f"{path}.", iter(list(value.items())), depth + 1))
+                break
+            yield path, value
+        else:
+            stack.pop()
 
 
 def _scope_text(path: str, scope: str) -> str:
@@ -268,6 +277,8 @@ def _layer_lists(layer: Layer) -> dict[str, list[str]]:
             or not all(v and all(v.split(".")) for v in value)
         ):
             raise fail(key, f"{key} must be an array of dotted keys")
+        if any("*" in v.split(".") for v in value):
+            raise fail(key, f"{key} must not contain wildcard segments")
         out[name] = value
     return out
 
@@ -289,8 +300,13 @@ def check_layer(layer: Layer, *, strict: bool) -> None:
                 )
             if not _may_set(path, layer.scope):
                 raise LayerError(layer.source, line, path, _scope_text(path, layer.scope))
+    own = f"repos.{layer.repo}" if layer.scope == "repo" else None
     for path, _value in _data_leaves(layer):
         line = layer.lines.get(path)
+        if layer.scope == "repo" and (own is None or not _under(path, own)):
+            raise LayerError(
+                layer.source, line, path, f"{_clean(path)} is outside this repo ({_clean(own)})"
+            )
         if confkeys.lookup(path) is None:
             if strict:
                 raise LayerError(layer.source, line, path, f"unknown key {_clean(path)}")
@@ -339,7 +355,7 @@ def _violation(
     locks: dict[str, tuple[str, int | None]], layer: Layer, path: str, line: int | None, *, rm: bool
 ) -> None:
     for locked, (src, lline) in locks.items():
-        if _under(path, locked) or (rm and _under(locked, path)):
+        if _under(path, locked) or _under(locked, path):
             raise LayerError(
                 layer.source,
                 line,

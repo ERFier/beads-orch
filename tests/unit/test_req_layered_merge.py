@@ -148,3 +148,39 @@ def test_req443_secret_value_never_in_error() -> None:
     with pytest.raises(LayerError) as e:
         merge([team])
     assert "s3cr3t-value" not in str(e.value) and "ntfy_token" in str(e.value)
+
+
+def test_req442_wildcard_lock_is_rejected() -> None:
+    ws = lay(
+        "workspace", "o.toml", {"layer": {"lock": ["repos.*.test_command"]}}, {"layer.lock": 2}
+    )
+    with pytest.raises(LayerError, match="layer.lock"):
+        merge([ws])
+
+
+def test_req442_setting_an_ancestor_of_a_locked_key_fails() -> None:
+    team = lay(
+        "team",
+        "t.toml",
+        {"layer": {"lock": ["notify.events"]}, "notify": {"events": {"merged": {"enabled": True}}}},
+        {"layer.lock": 1},
+    )
+    later = lay("workspace", "o.toml", {"notify": {"events": {"merged": False}}})
+    with pytest.raises(LayerError, match="locked by t.toml:1"):
+        merge([team, later])
+
+
+def test_req443_deep_nesting_is_a_layer_error() -> None:
+    deep: dict = {}
+    node = deep
+    for _ in range(3000):
+        node["a"] = {}
+        node = node["a"]
+    with pytest.raises(LayerError, match="nesting too deep"):
+        merge([lay("repo", "r.toml", {"repos": {"app": deep}}, repo="app")])
+
+
+def test_req443_repo_layer_outside_its_repo_is_rejected() -> None:
+    other = lay("repo", "r.toml", {"repos": {"other": {"test_command": "x"}}}, repo="app")
+    with pytest.raises(LayerError, match="outside this repo"):
+        merge([other])
