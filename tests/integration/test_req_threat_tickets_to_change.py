@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch import gitops, kinds
+from beads_orch import gitops, kinds, specs
 from beads_orch.config import C, base_of
 from tests.e2e.test_flow_change_integration import _configure
 from tests.e2e.test_req_single_repo_followups import _threat_tickets
@@ -58,3 +58,75 @@ def test_req428_threat_routing(workspace, threat, member, merge, expect):
         assert not any(x.startswith("change:") for x in labels)
         if expect == "top":
             assert gitops.ticket_base(REPO, {"id": found["id"]}, s) == base_of(REPO)
+
+
+def _change(ws, *, labels="change:x", **extra):
+    """A change record of change x with a closed planned ticket; (epic, member, s)."""
+    ws = ws
+    _configure(ws)
+    C.__init__()
+    C.load(ws.sys / "orch.toml")
+    epic = ws.bd(REPO, "create", "Change x", "-t", "epic", "-l", labels)["id"]
+    member = ws.bd(REPO, "create", "Impl", "--parent", epic)["id"]
+    ws.bd(REPO, "close", member)
+    rec = {"integration": True, "format": "openspec", "epic": epic, "tickets": {member: {}}}
+    rec.update(extra)
+    return epic, member, {"specs": {KEY: rec}}
+
+
+def _file(s, member, *entries):
+    res = {"new_threats": list(entries)}
+    kinds._file_new_threats(REPO, "r1", member, {"priority": 2}, res, s)
+
+
+def test_req428_change_merge_waits_for_threat_ticket(workspace, capsys):
+    ws = workspace()
+    epic, member, s = _change(ws)
+    _file(s, member, {"threat": "a"})
+    (threat,) = _threat_tickets(ws, REPO)
+    assert threat["id"].startswith(f"{epic}.")
+    specs.sync_specs(s)
+    assert f"waiting for open tickets below {epic}: {threat['id']}" in capsys.readouterr().out
+    rec = s["specs"][KEY]
+    assert rec["waiting_for"] == [threat["id"]]
+    assert "archive_ticket" not in rec
+    assert "change_merge" not in rec
+    assert "ready-to-merge" not in ws.issues(REPO)[epic]["labels"]
+    assert not [x for x in ws.issues(REPO).values() if x["title"].startswith("Archive OpenSpec")]
+    ws.bd(REPO, "close", threat["id"])
+    specs.sync_specs(s)
+    archive = [x for x in ws.issues(REPO).values() if x["title"].startswith("Archive OpenSpec")]
+    assert len(archive) == 1
+    assert rec["archive_ticket"] == archive[0]["id"]
+    assert "waiting_for" not in rec
+
+
+@pytest.mark.parametrize(
+    ("entry", "labels", "extra"),
+    [
+        ("a string threat", set(SECURITY), {}),
+        ({"threat": "a", "pre_existing": 1}, set(SECURITY), {}),
+        ({"threat": "a", "pre_existing": "True"}, set(SECURITY), {}),
+        ({"threat": "a"}, set(SECURITY), {"blocked": True}),
+        ({"threat": "a", "parent": "zzz-1", "epic": "zzz-1"}, set(SECURITY), {}),
+    ],
+    ids=["string", "int-pre-existing", "str-pre-existing", "held", "parent-key"],
+)
+def test_req428_threat_edge_cases_stay_below_epic(workspace, entry, labels, extra):
+    ws = workspace()
+    epic, member, s = _change(ws, **extra)
+    _file(s, member, entry)
+    (found,) = _threat_tickets(ws, REPO)
+    assert found["id"].startswith(f"{epic}.")
+    assert set(found["labels"]) == labels
+    if not extra:  # a held change gives no base until it is released
+        assert gitops.ticket_base(REPO, {"id": found["id"]}, s) == "feature/x"
+
+
+def test_req428_bad_change_value_gives_no_change_label_but_stays_below_epic(workspace):
+    ws = workspace()
+    epic, member, s = _change(ws, labels="change:a b")
+    _file(s, member, {"threat": "a"})
+    (found,) = _threat_tickets(ws, REPO)
+    assert found["id"].startswith(f"{epic}.")
+    assert set(found["labels"]) == {"role:security-arch", "branch:docs"}
