@@ -182,11 +182,6 @@ def pipeline(step_name, change="sys-1", index=1, db="sys"):
     return {"pipeline": {db: run | {"change_ticket": change}}} if step_name else {}
 
 
-def test_req432_change_being_proposed():
-    r = row("sys-1", **EPIC)
-    assert step(r, db="sys", state=pipeline("propose")) == "change:propose"
-
-
 def test_req432_change_with_open_tickets():
     r = row("app-4", **EPIC)
     kids = [row("app-4.1", labels=["role:worker"]), row("app-4.2", status="closed")]
@@ -257,7 +252,13 @@ SPEC = {"specs": {"app:openspec/changes/x": {"change_ticket": "app-4", "integrat
 
 CHANGE_CASES = [
     (row("app-4", **EPIC, **CLOSED), pipeline("propose", "app-4"), [], "change:done"),
-    (row("app-4", **EPIC), pipeline("propose", "app-4", 1, "app"), [], "change:propose"),
+    pytest.param(
+        row("app-4", **EPIC),
+        pipeline("propose", "app-4", 1, "app"),
+        [],
+        "change:propose",
+        id="req432_change_being_proposed",
+    ),
     (
         row("app-4", **EPIC),
         pipeline("propose", "app-4", 2, "app"),
@@ -302,5 +303,10 @@ def test_req432_every_step_names_a_node(tmp_path):
     nodes = {f"{lv['level']}:{n['id']}" for lv in build(cfg, "sys")["levels"] for n in lv["nodes"]}
     returned = {step(r, k) for r, _ in TICKET_CASES for k in ("ticket", "review", "work-package")}
     returned |= {step(r, "question", questions=q) for r, q, _ in QUESTION_CASES}
-    returned |= {step(r, "change", state=s, descendants=d) for r, s, d, _ in CHANGE_CASES}
+    returned |= {
+        step(r, "change", state=s, descendants=d)
+        for r, s, d, _ in (
+            case.values if isinstance(case, pytest.ParameterSet) else case for case in CHANGE_CASES
+        )
+    }
     assert returned <= nodes
