@@ -477,3 +477,65 @@ def test_req423_b_plain_local_named_volume_still_starts(env):
         assert lease.containers == (f"{lease.project}_db_1",)
         assert len(_volume_calls(env)) == 1
         assert [c for c in env.compose() if "start" in c["argv"]]
+
+
+def test_req423_refusal_leaves_nothing_and_name_reusable(env, capsys):
+    env.commit(json.dumps({"services": {"db": {"env_file": "/home/marker-7f3/s"}}}), "bad")
+    bad = git(env.repo, "rev-parse", "HEAD")
+    with pytest.raises(containers.EngineError) as raised:
+        with containers.lease("sys", COMPOSE, bad, "same"):
+            pytest.fail("lease must be refused")
+    assert "marker-7f3" not in str(raised.value)
+    seen = capsys.readouterr()
+    assert "marker-7f3" not in seen.out + seen.err
+    assert env.compose() == []
+    assert lease_dirs() == []
+    assert not containers._open
+    with containers.lease("sys", COMPOSE, env.base, "same"):
+        pass
+    assert env.compose()
+
+
+AMBIENT = ("MY_HOOK_SECRET", "ORCH_OTHER", "SSH_AUTH_SOCK", "DOCKER_CONTEXT", "CONTAINER_SSHKEY")
+
+
+def test_req423_compose_environment_excludes_ambient_secrets(env, monkeypatch):
+    env.write_config('[notify]\nntfy_token = { secret = "hook", env = "MY_HOOK_SECRET" }\n')
+    for name in AMBIENT:
+        monkeypatch.setenv(name, "v")
+    containers._cache.clear()
+    with containers.lease("sys", COMPOSE, env.base, "t"):
+        pass
+    assert env.compose()
+    for call in env.compose():
+        keys = set(call["env"])
+        assert not keys & set(AMBIENT)
+        assert not [k for k in keys if k.startswith("ORCH_")]
+
+
+def test_req423_docker_tls_endpoint_reaches_compose_and_engine_keeps_fake_switches(
+    env, monkeypatch, tmp_path
+):
+    bindir = engine_bin(tmp_path, "docker")
+    monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
+    engine_env(
+        bindir, {"ORCH_FAKE_ENGINE_STATE": str(env.state), "ORCH_FAKE_ENGINE_LOG": str(env.log)}
+    )
+    monkeypatch.setenv("ORCH_FAKE_SWITCH", "1")
+    path = env.tmp / "ws" / "orch.toml"
+    path.write_text(
+        '[containers]\nengine = "docker"\nendpoint = "tcp://h:2376"\ntls_dir = "/tls"\n'
+        '[workspace]\nsystem_repo = "sys"\nroot = "."\n'
+        '[repos.sys]\npath = "sys"\nbase_branch = "main"\n[roles]\n'
+    )
+    C.load(path)
+    containers._cache.clear()
+    containers.compose_call(C, ["version"])
+    containers.engine_call(C, ["info"])
+    calls = env.calls()
+    compose = [c for c in calls if c["prog"] == "docker" and c["argv"][:1] == ["compose"]]
+    assert compose
+    assert {"DOCKER_HOST", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY"} <= set(compose[-1]["env"])
+    assert "ORCH_FAKE_SWITCH" not in compose[-1]["env"]
+    info = [c for c in calls if c["argv"][-1:] == ["info"]]
+    assert info and "ORCH_FAKE_SWITCH" in info[-1]["env"]
