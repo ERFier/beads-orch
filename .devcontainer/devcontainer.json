@@ -21,15 +21,18 @@
     "ghcr.io/devcontainers/features/github-cli:1": {}
   },
 
-  // Rootless Podman inside this container, for the container-engine change
-  // (beads-orch-djv0), without --privileged and without extra capabilities:
-  // crun must mount a fresh /proc (needs the system paths unmasked) and pasta
-  // needs a tun device. The Dockerfile installs Podman, post-create.sh gives
-  // vscode its subordinate ids. Every process as vscode, agents included, can
-  // run podman; keeping agents away from the engine is part of that change.
+  // Container engines inside this container, so orch's container support is
+  // tested against real ones: rootless Podman (as vscode), and rootful Docker,
+  // nerdctl (containerd) and Podman (as root). The rootful daemons need
+  // --privileged; on a rootless host engine (the usual case here) that is the
+  // host user's rights, not host root. /dev/net/tun is pasta's network for
+  // rootless Podman. The Dockerfile installs the engines, post-create.sh gives
+  // vscode its subordinate ids, beads-orch-engines-start starts the daemons.
+  // Every process as vscode, agents included, can run podman and docker (group
+  // docker) and sudo; keeping agents away from the engine is the
+  // container-engine change's job.
   "runArgs": [
-    "--security-opt", "unmask=ALL",
-    "--security-opt", "label=disable",
+    "--privileged",
     "--device", "/dev/net/tun"
   ],
 
@@ -53,7 +56,13 @@
     "source=beads-orch-opencode-data,target=/home/vscode/.local/share/opencode,type=volume",
     // Podman's images and containers. A volume (not the container's overlay root)
     // lets rootless Podman use the kernel's overlay, so no /dev/fuse is needed.
-    "source=beads-orch-containers,target=/home/vscode/.local/share/containers,type=volume"
+    "source=beads-orch-containers,target=/home/vscode/.local/share/containers,type=volume",
+    // The rootful engines' storage, for the same reason: an overlay can't sit on
+    // the container's own overlay root.
+    "source=beads-orch-docker,target=/var/lib/docker,type=volume",
+    "source=beads-orch-containerd,target=/var/lib/containerd,type=volume",
+    "source=beads-orch-buildkit,target=/var/lib/buildkit,type=volume",
+    "source=beads-orch-containers-root,target=/var/lib/containers,type=volume"
   ],
 
   "remoteEnv": {
@@ -77,6 +86,8 @@
   // Closing the VS Code window must not stop the container (and orch with it).
   "shutdownAction": "none",
   "postCreateCommand": "beads-orch-post-create",
+  // The container has no systemd: start containerd, dockerd and buildkitd at every start.
+  "postStartCommand": "sudo beads-orch-engines-start",
   "customizations": {
     "vscode": {
       "extensions": [
