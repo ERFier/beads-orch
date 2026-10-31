@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import math
+from collections.abc import Iterable, Mapping, Sequence
 from typing import NamedTuple, TypeGuard
 
-from . import beads, shared
+from . import beads, journal, shared
 from .config import key, root_of
-from .flow import one_line
+from .flow import Candidate, one_line
 from .gitops import _ID_OK
 
 HOLD_ORDER = ("needs-human", "awaiting-review", "ready-to-merge", "awaiting-repo")
@@ -254,6 +255,92 @@ def instance(db: str, row: dict, kind: str, step: str) -> dict:
         "status": status_of(row),
         "step": step,
         "role": role,
+    }
+
+
+def loops_of(row: dict, local: dict | None) -> dict[str, int] | None:
+    """Decision 6: checked shared/local counter maxima, keyed by ticket bound id."""
+    record = shared.parse(row)
+    if record is None and local is None:
+        return None
+    counts: dict[str, int] = {}
+    for field in ("attempts", "review_rounds", "sendbacks", "replans"):
+        values = [source.get(field) for source in (record, local) if isinstance(source, dict)]
+        counts[field.replace("_", "-")] = max(
+            (value for value in values if type(value) is int and value >= 0), default=0
+        )
+    return counts
+
+
+def path_of(
+    db: str,
+    row: dict,
+    kind: str,
+    lines: Iterable[dict],
+    *,
+    steps: set[str],
+    spec_key: str | None,
+    pipeline_nodes: Sequence[str],
+) -> list[dict] | None:
+    """Decision 6: matching, checked journal records in their original order; no reads."""
+    pipeline_steps: dict[str, str] = {}
+    for node in pipeline_nodes:
+        number, separator, name = node.partition("-")
+        if separator and number.isdigit():
+            pipeline_steps.setdefault(name, "pipeline:" + node)
+    path: list[dict] = []
+    tid = _id(row)
+    for line in lines:
+        if not isinstance(line, dict) or line.get("repo") != db:
+            continue
+        step = None
+        line_type = line.get("type")
+        if line_type == "pipeline":
+            step_name = line.get("step")
+            if (
+                kind == "change"
+                and spec_key is not None
+                and line.get("change") == spec_key
+                and isinstance(step_name, str)
+            ):
+                step = pipeline_steps.get(step_name)
+        elif tid is not None and line.get("ticket") == tid:
+            if line_type == "agent" and isinstance(line.get("kind"), str):
+                step = {
+                    "review": "ticket:review",
+                    "replan": "ticket:replan",
+                    "plan": "change:plan",
+                }.get(line["kind"], "ticket:implement")
+            elif line_type == "gate":
+                scope = journal.gate_scope(line)
+                if scope == "attempt":
+                    step = "ticket:attempt-gate"
+                elif scope in ("integration", "full"):
+                    step = "ticket:merge"
+        if step not in steps:
+            continue
+        start, end, duration = line.get("start"), line.get("end"), line.get("duration_s")
+        status = line.get("status")
+        outcome = status if isinstance(status, str) else line.get("outcome")
+        if (
+            not isinstance(start, str)
+            or not isinstance(end, str)
+            or not isinstance(outcome, str)
+            or not isinstance(duration, (int, float))
+            or isinstance(duration, bool)
+            or duration < 0
+            or (isinstance(duration, float) and not math.isfinite(duration))
+        ):
+            continue
+        path.append(dict(step=step, start=start, end=end, duration_s=duration, outcome=outcome))
+    return path or None
+
+
+def queue_positions(order: Iterable[tuple[str, Candidate]]) -> dict[str, int]:
+    """Decision 6: positions in the supplied dispatch order, across all repositories."""
+    return {
+        instance_id(db, candidate.issue["id"]): position
+        for position, (db, candidate) in enumerate(order, 1)
     }
 
 
