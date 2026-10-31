@@ -818,3 +818,9 @@ def test_req366_bundled_prompts():
         assert "$DECISIONS" not in text and "$SYS_DECISIONS" not in text, name
         if name in FIRST_LINES:
             assert text.splitlines()[0] == FIRST_LINES[name], name
+
+
+def test_planner_repo_overview_shows_setup_and_gate_separately(tmp_path: Path):
+    setup = '. .venv/bin/activate && export PYTHONPATH="$PWD/src"'
+    text = _render_in_process(tmp_path, "planner.md", gate_setup=setup)
+    assert f"setup `{setup}`, gate `true`" in text
