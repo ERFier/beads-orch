@@ -476,3 +476,78 @@ def test_req423_b_options_null_counts_as_empty_but_other_non_objects_refused():
     for bad in (0, False, "", [], "{}"):
         with pytest.raises(containers.EngineError, match="c1: volume options"):
             containers.check_volumes([_vol_row()], [{**base, "Options": bad}])
+
+
+@pytest.mark.parametrize(
+    ("text", "rule"),
+    [
+        ("build", "build"),
+        ("x\nincludes: y\ninclude", "include"),
+        ("a:\n\tbuild: x", "build"),
+        ("{env_file: x}", "env_file"),
+        ("[extends]", "extends"),
+        ("a,build", "build"),
+        ("a:build", "build"),
+        ("build:", "build"),
+        ('build"', "build"),
+        ("build'", "build"),
+        ("build x", "build"),
+        ("build\tx", "build"),
+        ("x: &k {build: x}\ny:\n  <<: *k", "build"),
+        ("a: |\n  include:\n  more", "include"),
+        ("# build here\nimage: x", "build"),
+    ],
+)
+def test_req423_word_boundaries_and_yaml_forms(text, rule):
+    with pytest.raises(containers.EngineError) as raised:
+        containers.check_compose_text(text)
+    assert str(raised.value) == f"lease refused: compose file contains {rule}"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "image: build-tools",
+        "image: org/build:1",
+        "command: ./build",
+        "command: build.sh",
+        "my_build: 1",
+        "volumes: [include.d/]",
+        "extends2: 1",
+        "rebuilding: 1",
+    ],
+)
+def test_req423_word_characters_keep_neighbours_clean(text):
+    containers.check_compose_text(text)
+
+
+@pytest.mark.parametrize("text", ["ébuild: x", "buildé: x", "xéinclude: y"])
+def test_req423_non_ascii_neighbour_fails_closed(text):
+    with pytest.raises(containers.EngineError, match="contains (build|include)"):
+        containers.check_compose_text(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["# only in a comment \\ x\nimage: y", "image: C:\\x", "build: x\n\\"],
+)
+def test_req423_backslash_anywhere_is_named_before_words(text):
+    with pytest.raises(containers.EngineError) as raised:
+        containers.check_compose_text(text)
+    assert str(raised.value) == "lease refused: compose file contains backslash"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "env_file: /home/marker-7f3/s.env",
+        "image: /home/marker-7f3\\x",
+        "extends:\n  file: /home/marker-7f3/c.yml",
+    ],
+)
+def test_req423_refusal_message_holds_only_the_rule(text, capsys):
+    with pytest.raises(containers.EngineError) as raised:
+        containers.check_compose_text(text)
+    assert "marker-7f3" not in str(raised.value) and "/home" not in str(raised.value)
+    out = capsys.readouterr()
+    assert "marker-7f3" not in out.out + out.err
