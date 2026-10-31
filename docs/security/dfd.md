@@ -2017,3 +2017,62 @@ flowchart LR
   P149 -->|"F581 order and reasons, text one_line or json.dumps · TLP:CLEAR"| E2
   P80 -->|"F582 pipeline db: release version started · TLP:CLEAR"| E4
 ```
+
+## Container-engine surfaces (ADR-0083)
+
+### Data flow of engine settings, classification, leases, start clean-up, snapshot and sweep
+
+The operator (E2) writes `[containers]` into D7; P128 checks it and hands the settings, with the endpoint resolved from a secret reference where one is used, to P150 (F583). P150 `containers.py` is the only process that starts engine or compose programs. It classifies the engine with `info --format json` through the endpoint (F584). A lease checks that `base_rev` is on the base branch and writes the compose file from `git show <base_rev>:<path>` of the main checkout into a fresh `0700` directory below orch's temporary directory (F585), creates the project without starting it (F586), inspects every container of the project (F587), starts it only when the check passes (F588) and tears it down on every exit (F589). At `orch run` start, after the instance lock, P40 has P150 remove this workspace's leftover objects (F590). Around every agent run P1 has P150 take a snapshot of the engine's object ids (F591) and sweep new ones afterwards (F592); the log and the ticket's history get one line per object and one summary line (F593). Doctor's `containers` check (P50) calls P150 and prints the variant (F594). P1 starts the agent without the seven engine variables (F595). A same-uid agent (E1) can still reach the engine directly, outside every designed flow (F596; the R-180 class, and R-181 for an opted-in rootful engine).
+
+```mermaid
+flowchart LR
+  subgraph OPZ["Operator zone (trusted): one orch run process"]
+    E2[/"E2 Operator: writes orch.toml, reads orch doctor and the log"/]
+    D7[("D7 orch.toml: [containers] engine, endpoint, compose, tls_dir, allow_rootful, agent_objects")]
+    P128["P128 Config.load: check [containers], resolve endpoint secret"]
+    P150["P150 containers.py: settings, variant, lease, cleanup, snapshot, sweep (util.sh argument lists, timeouts, endpoint per call)"]
+    P40["P40 loop.run start: after the instance lock, before the first pass"]
+    P1["P1 agents.run_agent: scrub_env, snapshot before, sweep after the leftover-process step"]
+    P50["P50 doctor.run: host check containers"]
+    D32[("D32 orch log: variant, refusals, removed or reported engine objects, failures")]
+    TMP[("orch temporary directory: fresh 0700 lease directory with one compose file")]
+  end
+  subgraph RRZ["Reviewed repo content (trusted as far as review goes)"]
+    D18[("D18 base branch ref and tree: compose file at base_rev")]
+  end
+  subgraph AOZ["Agent zone (untrusted: agent output + agent input)"]
+    E1[/"E1 Coding agent (A1, A2 through A1), same uid"/]
+    D2[("D2 Beads DB: ticket history")]
+  end
+  subgraph EEZ["Engine endpoint (new boundary): rootless-local, remote, or rootful-local with allow_rootful"]
+    E18[/"E18 Container engine: podman or docker CLI and its service; containers, pods, volumes, networks"/]
+  end
+  E2 -->|"F583 write [containers] · TLP:AMBER (endpoint may hold a user name)"| D7
+  D7 -->|"F583 table · checked types, values, keys"| P128
+  P128 -->|"F583 settings, resolved endpoint · TLP:AMBER"| P150
+  P150 <-->|"F584 info --format json via --url or -H; rootless flag, scheme decides remote · untrusted JSON"| E18
+  D18 -->|"F585 git merge-base --is-ancestor, git show base_rev:path (main checkout, never a worktree) · TLP:CLEAR"| P150
+  P150 -->|"F585 write compose file"| TMP
+  TMP -->|"F586 compose -p project -f file up --no-start; endpoint in extra_env only"| E18
+  E18 -->|"F587 inspect JSON of the project's containers: mounts, Privileged, devices, CapAdd, network/PID/IPC mode, labels · untrusted"| P150
+  P150 -->|"F588 compose start, only after the check passed"| E18
+  P150 -->|"F589 teardown: compose down (-v), rm -f / pod rm -f / volume rm / network rm by project label"| E18
+  P40 -->|"F590 cleanup(cfg)"| P150
+  P150 <-->|"F590 list by label com.docker.compose.project prefix orch-workspace id-, remove in order"| E18
+  P1 -->|"F591 snapshot() before the run"| P150
+  P150 <-->|"F591 ps -a, pod ls, volume ls, network ls ids · untrusted JSON"| E18
+  P1 -->|"F592 sweep(before, ticket) after the run"| P150
+  P150 <-->|"F592 list again; remove new objects outside open leases, or report only"| E18
+  P150 -->|"F593 one line per object: kind, id cut to 12, name cut to 80 · TLP:CLEAR"| D32
+  P150 -->|"F593 history line: Removed n engine object(s) the agent run left"| D2
+  P50 -->|"F594 variant(cfg), compose version"| P150
+  P50 -->|"F594 containers line: ok variant, warn rootful opt-in, fail reason, skip"| E2
+  P1 -->|"F595 agent environment without DOCKER_HOST, DOCKER_CONTEXT, DOCKER_CERT_PATH, DOCKER_TLS_VERIFY, CONTAINER_HOST, CONTAINER_CONNECTION, CONTAINER_SSHKEY"| E1
+  E1 -.->|"F596 direct engine CLI call with the operator's uid (threat, R-180; R-181 when rootful)"| E18
+```
+
+Data classes: the endpoint is operator configuration and may carry a user name (`ssh://user@host`), TLP:AMBER; it reaches only the engine child processes (argument or `extra_env`), never orch's own environment, a prompt or an agent. The compose file is reviewed repo content of the base revision, TLP:CLEAR. Engine listings and `inspect` JSON are untrusted data: parsed as JSON, only known fields used, ids and names passed back only as single argument-list elements and cut in log and history lines. Object ids and names in the log and history are TLP:CLEAR.
+
+**Trust zone of E18.** The engine endpoint is a new boundary (trust row "Engine endpoint" in [threat-model.md](threat-model.md#trust-boundaries)). Only P150 crosses it by design (F584..F592). F596 is not a designed flow: the scrub (F595) removes endpoints inherited from the operator's shell, but a process of the operator's uid can still run the engine CLI against the default local endpoint, so only OS isolation (`beads-orch-yjj`, R-35) separates agents from the engine. Gate processes (P6) keep orch's environment and are not drawn here: whether gates get engine access is the open question ADR-0083 leaves to `gate-services`.
+
+**Implementation status (2026-10-31).** Planned. `containers.py` does not exist yet; the flows are the design of ADR-0083 and the spec requirements REQ-421..REQ-427 (class `spec`), with the tests listed in the mapping paragraph after the Requirement index in `security-requirements.md`. STRIDE rows CE1..CE9 are in the "Container-engine assessment (ADR-0083)" of `threat-model.md`.
