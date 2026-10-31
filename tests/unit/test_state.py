@@ -90,6 +90,29 @@ def test_concurrent_spec_record_change_keeps_cleared_open_plan(st):
     assert result["specs"][key] == {"tickets": ["a", "b"]}
 
 
+@pytest.mark.parametrize(
+    ("mine", "disk", "expected"),
+    [
+        (["a", "b"], ["a", "c"], ["a", "b", "c"]),
+        (["a", "b"], [], ["b"]),  # disk removed a, mine added b
+        ([], ["a", "c"], ["c"]),  # mine removed a, disk added c
+    ],
+)
+def test_concurrent_spec_record_tickets_merge_as_union(st, mine, disk, expected):
+    key = "db:openspec/changes/x"
+    s0 = load_state()
+    s0.setdefault("specs", {})[key] = {"tickets": ["a"]}
+    save_state(s0)
+    s_mine = load_state()
+    s_disk = load_state()
+    s_mine["specs"][key]["tickets"] = mine
+    s_disk["specs"][key]["tickets"] = disk
+    save_state(s_disk)
+    save_state(s_mine)
+    result = json.loads((st / "state.json").read_text(encoding="utf-8"))
+    assert result["specs"][key]["tickets"] == expected
+
+
 # ------------------------------------------------------------------ lock tests
 
 

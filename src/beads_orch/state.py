@@ -438,9 +438,26 @@ def take_remote_run(db: str, backend: str, cap: int, today: str) -> bool:
         return allowed
 
 
+_ID_SET_FIELDS = ("tickets",)
+
+
+def _merge_id_lists(base, mine, disk):
+    """Base-aware union of two id lists: (mine - removed by mine) | (disk - removed by disk)."""
+    removed_mine = {i for i in base if i not in mine}
+    removed_disk = {i for i in base if i not in disk}
+    out = [i for i in mine if i not in removed_disk]
+    out += [i for i in disk if i not in out and i not in removed_mine]
+    return out
+
+
+def _is_id_list(v):
+    return isinstance(v, list) and all(isinstance(i, str) for i in v)
+
+
 def _merge_fields(base, mine, disk):
     """Field-level three-way merge of one record: mine wins on fields it changed, disk's other
-    changes (including a removed field) survive. Non-dict records: mine wins whole."""
+    changes (including a removed field) survive; id-list fields (``tickets``) merge as a
+    base-aware union. Non-dict records: mine wins whole."""
     if not (isinstance(base, dict) and isinstance(mine, dict) and isinstance(disk, dict)):
         return mine
     out = {}
@@ -448,6 +465,14 @@ def _merge_fields(base, mine, disk):
         if f in out:
             continue
         mine_changed = (f in mine) != (f in base) or (f in mine and mine[f] != base[f])
+        if (
+            f in _ID_SET_FIELDS
+            and mine_changed
+            and all(_is_id_list(r.get(f)) for r in (base, mine, disk))
+            and disk[f] != base[f]
+        ):
+            out[f] = _merge_id_lists(base[f], mine[f], disk[f])
+            continue
         src = mine if mine_changed else disk
         if f in src:
             out[f] = copy.deepcopy(src[f])
