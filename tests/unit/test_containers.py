@@ -111,3 +111,83 @@ def test_req422_compose_call_refuses_plain_tcp(tmp_path):
     )
     with pytest.raises(containers.EngineError, match="tls_dir"):
         containers.compose_call(cfg, ["ps"])
+
+
+@pytest.mark.parametrize("endpoint", ["TCP://h:2376", "Tcp://h:2376", " tcp://h:2376", "tcp ://h"])
+def test_req422_tcp_spelling_variants_never_pass(tmp_path, monkeypatch, endpoint):
+    table = f'engine = "docker"\nendpoint = "{endpoint}"'
+    with pytest.raises(containers.EngineError):
+        classify(tmp_path, monkeypatch, table, DOCKER_ROOTLESS)
+    cfg = Config().load(write(tmp_path, general=f"[containers]\n{table}"))
+    monkeypatch.setattr(containers, "sh", lambda *a, **k: pytest.fail("engine started"))
+    with pytest.raises(containers.EngineError):
+        containers.variant(cfg)
+
+
+def test_req422_unix_endpoint_rootful_needs_opt_in(tmp_path, monkeypatch):
+    table = 'engine = "docker"\nendpoint = "unix:///var/run/docker.sock"'
+    with pytest.raises(containers.EngineError, match="allow_rootful"):
+        classify(tmp_path, monkeypatch, table, DOCKER_ROOTFUL)
+    result, _ = classify(tmp_path, monkeypatch, table + "\nallow_rootful = true", DOCKER_ROOTFUL)
+    assert result == "rootful-local"
+
+
+@pytest.mark.parametrize("out", ["not json", "[]", '["a"]', "null", "3", ""])
+def test_req422_info_that_is_not_an_object_is_an_engine_error(tmp_path, monkeypatch, out):
+    cfg = Config().load(write(tmp_path, general='[containers]\nengine = "podman"'))
+    monkeypatch.setattr(containers, "engine_call", lambda *a, **k: out)
+    with pytest.raises(containers.EngineError, match="JSON object"):
+        containers.variant(cfg)
+    assert not containers._cache
+
+
+def test_req422_info_that_is_malformed_is_not_cached(tmp_path, monkeypatch):
+    cfg = Config().load(write(tmp_path, general='[containers]\nengine = "podman"'))
+    monkeypatch.setattr(containers, "engine_call", lambda *a, **k: "[1]")
+    with pytest.raises(containers.EngineError):
+        containers.variant(cfg)
+    monkeypatch.setattr(containers, "engine_call", lambda *a, **k: json.dumps(PODMAN_ROOTLESS))
+    assert containers.variant(cfg) == "rootless-local"
+
+
+def test_req421_engine_error_text_is_one_cut_line(tmp_path, monkeypatch):
+    import subprocess
+
+    cfg = Config().load(write(tmp_path, general='[containers]\nengine = "podman"'))
+    hostile = "boom\n\x1b[31m" + "x" * 1000 + "\nsecond line"
+    monkeypatch.setattr(
+        containers,
+        "sh",
+        lambda *a, **k: subprocess.CompletedProcess(a[0], 125, "", hostile),
+    )
+    with pytest.raises(containers.EngineError) as e:
+        containers.engine_call(cfg, ["info"])
+    text = str(e.value)
+    assert "\n" not in text and "\x1b" not in text
+    assert text.endswith("...")
+    assert len(text) < 400
+
+
+def test_req422_variant_cache_is_cleared_by_a_changed_table(tmp_path, monkeypatch):
+    first = Config().load(write(tmp_path, general='[containers]\nengine = "podman"'))
+    calls = []
+
+    def fake_call(cfg_, args, timeout=120):
+        calls.append(args)
+        return json.dumps(PODMAN_ROOTLESS)
+
+    monkeypatch.setattr(containers, "engine_call", fake_call)
+    assert containers.variant(first) == "rootless-local"
+    assert containers.variant(first) == "rootless-local"
+    assert len(calls) == 1
+    other = tmp_path / "other"
+    other.mkdir()
+    second = Config().load(
+        write(other, general='[containers]\nengine = "podman"\nendpoint = "ssh://u@h"')
+    )
+    assert containers.variant(second) == "remote"
+    assert len(calls) == 2
+    assert len(containers._cache) == 1
+    # the first table was dropped: classifying it again asks the engine again
+    assert containers.variant(first) == "rootless-local"
+    assert len(calls) == 3
