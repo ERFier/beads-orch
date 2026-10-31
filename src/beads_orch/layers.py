@@ -300,19 +300,21 @@ def _absolute(layer: Layer, key: str) -> str:
     return f"repos.{layer.repo}.{key}" if layer.repo is not None else key
 
 
+def _check_scope_entry(layer: Layer, rel: str, name: str) -> None:
+    """One `[layer]` unset or lock entry must be declared and settable in the layer's scope."""
+    path = _absolute(layer, rel)
+    line = layer.lines.get(f"{_RESERVED}.{name}")
+    if not _declared(path):
+        raise LayerError(layer.source, line, path, f"unknown key {_clean(path)} in layer.{name}")
+    if not _may_set(path, layer.scope):
+        raise LayerError(layer.source, line, path, _scope_text(path, layer.scope))
+
+
 def check_layer(layer: Layer, *, strict: bool) -> None:
     """Validate one layer against the catalog; raise LayerError on the first problem."""
-    lists = _layer_lists(layer)
-    for name, keys in lists.items():
+    for name, keys in _layer_lists(layer).items():
         for rel in keys:
-            path = _absolute(layer, rel)
-            line = layer.lines.get(f"{_RESERVED}.{name}")
-            if not _declared(path):
-                raise LayerError(
-                    layer.source, line, path, f"unknown key {_clean(path)} in layer.{name}"
-                )
-            if not _may_set(path, layer.scope):
-                raise LayerError(layer.source, line, path, _scope_text(path, layer.scope))
+            _check_scope_entry(layer, rel, name)
     own = f"repos.{layer.repo}" if layer.scope == "repo" else None
     for path, value in _data_leaves(layer):
         line = layer.lines.get(path)
