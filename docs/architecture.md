@@ -275,6 +275,7 @@ Details and rationale: [ADR-0011](adr/0011-gate-setup-and-gate-shell.md), [ADR-0
 
 | Module | Responsibility |
 |---|---|
+| `confkeys.py` | configuration key catalog, defaults and trust-class scope permissions (ADR-0086); imports only stdlib, `config` constants and `secrets`; does not load or merge layer files |
 | `config.py` | find and load `orch.toml`, derived paths, repo helpers, prompt lookup (workspace override → bundled), the role catalog's selection (`DEFAULT_DESCRIPTIONS`, `role_description`, `propose_roles`, `catalog_roles`; ADR-0027) |
 | `util.py` | logging, `sh`, `git`, program resolution (`resolve`, and `program_path`, the executable-file test shared by `doctor.resolve_program` and the role catalog; it never runs a program), per-run temp dirs (`make_run_temp`, `temp_env`, `remove_run_temp`, `run_temp`, `sweep_run_temps`, `temp_usage`; ADR-0042) |
 | `secrets.py` | secret references (ADR-0035): `SECRET_KEYS`, `Ref`, `parse_ref`/`check_tables` for `orch.toml` (used by `config` at load), `resolve`/`source` (environment, then keyring, at use, never cached), `unresolved` for `orch run`'s start lines, `store`/`remove` for `orch secret`, `child_env_drop` for `util.sh` through the provider `config` binds; standard library only plus the lazy `keyring` import in `_keyring()`; imports no `beads_orch` module; used by `util`, `config`, `notify`, `doctor`, `loop` and `cli` |
