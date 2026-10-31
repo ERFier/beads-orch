@@ -296,25 +296,41 @@ def volume_names(inspect_rows: list[dict[str, Any]]) -> list[str]:
     for row in inspect_rows:
         for name in _mounted_volumes(row):
             if name.startswith("-"):
-                raise _refuse(row, "bind mount")
+                raise _refuse(row, "volume options")
             if name and name not in names:
                 names.append(name)
     return names
 
 
 def check_volumes(inspect_rows: list[dict[str, Any]], volume_rows: list[dict[str, Any]]) -> None:
-    """Refuse a named volume that may bind a host path (driver or options; ADR-0083 step 4)."""
-    known = {r.get("Name"): r for r in volume_rows if isinstance(r.get("Name"), str)}
+    """Refuse a named volume that may bind a host path (REQ-423 (b); ADR-0083 step 4).
+
+    Accepted: Driver exactly "local" and Options an empty object (null counts as empty). A
+    missing row, a missing or malformed field, or any option is refused as "volume options".
+    """
+    known = {r.get("Name"): r for r in volume_rows if isinstance(r, dict)}
     for row in inspect_rows:
         for name in _mounted_volumes(row):
             vol = known.get(name)
-            options = vol.get("Options") if vol is not None else None
             if (
                 vol is None
                 or vol.get("Driver") != "local"
-                or (options is not None and (not isinstance(options, dict) or options))
+                or "Options" not in vol
+                or (vol["Options"] is not None and vol["Options"] != {})
             ):
-                raise _refuse(row, "bind mount")
+                raise _refuse(row, "volume options")
+
+
+def _volume_rows(cfg: Config, inspect_rows: list[dict[str, Any]], names: list[str]) -> list[Any]:
+    """`volume inspect` rows; a failing call or output that is not a JSON array is a refusal."""
+    first = next(r for r in inspect_rows if _mounted_volumes(r))
+    try:
+        data = json.loads(engine_call(cfg, ["volume", "inspect", *names]))
+    except (EngineError, ValueError):
+        raise _refuse(first, "volume options") from None
+    if not isinstance(data, list):
+        raise _refuse(first, "volume options")
+    return data
 
 
 def _rows(out: str) -> list[dict[str, Any]]:
@@ -450,7 +466,7 @@ def lease(
         check_containers(rows, project)
         names = volume_names(rows)
         if names:
-            check_volumes(rows, _rows(engine_call(cfg, ["volume", "inspect", *names])))
+            check_volumes(rows, _volume_rows(cfg, rows, names))
         compose_call(cfg, ["-p", project, "-f", str(file), "start"])
         yield Lease(project, tuple(_row_name(r) for r in rows))
     except BaseException as e:
