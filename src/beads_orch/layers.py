@@ -17,7 +17,7 @@ from typing import Any
 
 from . import confkeys, schedule
 from .hooks import Feature, register_feature
-from .util import git
+from .util import git, log
 
 _SEGMENT = r"""(?:[A-Za-z0-9_-]+|"(?:\\[^\r\n]|[^"\\\r\n])*"|'[^'\r\n]*')"""
 _KEY = rf"{_SEGMENT}(?:\s*\.\s*{_SEGMENT})*"
@@ -204,10 +204,10 @@ class Merged:
     settings: dict[str, Setting]
 
 
-def _clean(text: object) -> str:
+def _clean(text: object, limit: int = _MAX_TEXT) -> str:
     """Make file-derived text safe for a message: mask control characters, cut long text."""
     out = "".join("?" if unicodedata.category(ch) in ("Cc", "Zl", "Zp") else ch for ch in str(text))
-    return out if len(out) <= _MAX_TEXT else out[:_MAX_TEXT] + "..."
+    return out if len(out) <= limit else out[:limit] + "..."
 
 
 _MAX_DEPTH = 32
@@ -395,7 +395,8 @@ def _violation(
                 line,
                 path,
                 f"{_clean(path)} may not be {'unset' if rm else 'set'}: "
-                f"{_clean(locked)} is locked by {_clean(src)}:{'?' if lline is None else lline}",
+                f"{_clean(locked)} is locked by {_clean(src, 240)}:"
+                f"{'?' if lline is None else lline}",
             )
 
 
@@ -674,6 +675,173 @@ class Loaded:
         return layer.version if layer is not None else None
 
 
+# --- the repo layer (ADR-0086, Decision 5) ------------------------------------
+
+_REPO_FILE = ".orch/repo.toml"
+_MAX_REPO_PATH = 200
+_MAX_REASON = 400
+_ignored_logged: set[tuple[str, str]] = set()
+
+
+def _repo_path_problem(path: object) -> str | None:
+    if not isinstance(path, str) or not path:
+        return "must be a non-empty string"
+    if len(path) > _MAX_REPO_PATH:
+        return f"must be at most {_MAX_REPO_PATH} characters"
+    if any(unicodedata.category(ch) in ("Cc", "Zl", "Zp") for ch in path):
+        return "must not contain control characters"
+    parts = path.replace("\\", "/").split("/")
+    if path.startswith(("/", "-")) or ".." in parts or "" in parts or ":" in path:
+        return "must be a relative path inside the repo without '..'"
+    return None
+
+
+def _first_leaf(key: str, value: Any) -> str:
+    """The dotted path of the first leaf below a top-level key, for a message."""
+    path = key
+    while isinstance(value, dict) and value:
+        name, value = next(iter(value.items()))
+        path = f"{path}.{name}"
+    return path
+
+
+def _repo_value_checks(data: dict) -> None:
+    """The `Config.load` checks that read `repos`, run on the candidate merge."""
+    from . import config
+
+    repos, roles = data["repos"], data.get("roles", {})
+    config._check_general(data.get("general", {}))
+    config._check_gate_keys(data.get("general", {}), repos)
+    for db, repo in repos.items():
+        if isinstance(repo, dict) and "test_command" in repo:
+            if not isinstance(repo["test_command"], str):
+                raise config.ConfigError(
+                    f"orch.toml: [repos.{db}] test_command must be a string, "
+                    f"got {repo['test_command']!r}"
+                )
+    config._check_gate_rules(repos)
+    config._check_gate_backends(repos)
+    config._check_approval(repos)
+    config._check_gate_target(repos, roles)
+    config._check_conflict_role(repos, roles)
+    config._check_test_budget(repos)
+    pipelines = config._check_pipelines(repos, roles)
+    system = data.get("workspace", {}).get("system_repo", "")
+    config._check_candidates(data.get("candidates"), roles, repos, system, pipelines)
+
+
+def _repo_tip(repo: Path, base: str) -> str:
+    try:
+        done = git("rev-parse", "--verify", "-q", f"{base}^{{commit}}", cwd=repo, check=False)
+    except (OSError, ValueError):
+        return ""
+    return done.stdout.strip() if done.returncode == 0 else ""
+
+
+def _repo_read(db: str, rc: Any, repo: Path, base: str, tip: str) -> tuple[str, str, str | None]:
+    """(source, text, reason): the repo file at the base tip, never from a worktree."""
+    problem = _repo_path_problem(rc)
+    if problem is not None:
+        key = f"repos.{db}.repo_config"
+        raise LayerError(key, None, key, f"{key} {problem}")
+    source = f"{db}@{base}:{rc}"
+    if not tip:
+        return source, "", f"cannot read {_clean(rc)}: no commit on base branch {_clean(base)}"
+    try:
+        done = git("show", f"{tip}:{rc}", cwd=repo, check=False, timeout=60)
+    except (OSError, ValueError) as exc:
+        return source, "", f"git failed: {_clean(exc)}"
+    if done.returncode != 0:
+        return source, "", f"{_clean(rc)} is missing on base branch {_clean(base)}"
+    return source, done.stdout, None
+
+
+def _repo_parse(db: str, source: str, text: str) -> Layer:
+    try:
+        data = tomllib.loads(text)
+    except (ValueError, RecursionError) as exc:
+        raise LayerError(source, None, "file", f"cannot parse: {_clean(exc)}") from exc
+    lines = locate(text)
+    body = {k: v for k, v in data.items() if k != _RESERVED}
+    for key, value in body.items():
+        path = f"repos.{db}.{key}"
+        if confkeys.lookup(path) is None and not confkeys.is_prefix(path):
+            leaf = _first_leaf(key, value)
+            raise LayerError(
+                source,
+                lines.get(leaf),
+                leaf,
+                f"{_clean(leaf)} is not a repo key (the repo file may set only keys of {db})",
+            )
+    keyed = {
+        (k if k.split(".")[0] == _RESERVED else f"repos.{db}.{k}"): n for k, n in lines.items()
+    }
+    top = {_RESERVED: data[_RESERVED]} if _RESERVED in data else {}
+    layer = Layer("repo", source, {**top, "repos": {db: body}}, keyed, repo=db, raw=data)
+    check_layer(layer, strict=True)
+    return layer
+
+
+def repo_layer(
+    db: str, rc: Any, root: Path, merged: Merged, layers: list[Layer]
+) -> tuple[Layer | None, str | None]:
+    """Read repo `db`'s file from its base branch tip: (layer, None) or (None, ignore reason).
+
+    A bad `repo_config` value raises LayerError (a workspace error); anything wrong with
+    the file, its keys, a lock or the merged values ignores the file as a whole.
+    """
+    entry = merged.data.get("repos", {}).get(db, {})
+    repo = (root / str(entry.get("path", db))).resolve()
+    base = str(entry.get("base_branch", "main"))
+    tip = _repo_tip(repo, base)
+    source, text, reason = _repo_read(db, rc, repo, base, tip)
+    layer: Layer | None = None
+    if reason is None:
+        try:
+            layer = _repo_parse(db, source, text)
+            _repo_value_checks(merge([*layers, layer]).data)
+        except LayerError as exc:
+            layer, reason = None, _clean(exc.message, _MAX_REASON)
+        except ValueError as exc:  # ConfigError from the existing value checks
+            layer, reason = None, _clean(exc, _MAX_REASON)
+    if reason is not None and (db, tip) not in _ignored_logged:
+        _ignored_logged.add((db, tip))
+        log(f"{db}: repo config ignored: {reason}")
+    return layer, reason
+
+
+def _repo_applies(cfg: Any) -> bool:
+    for db, entry in cfg.repos.items():
+        if not isinstance(entry, dict) or "repo_config" in entry:
+            continue
+        repo = (cfg.root / str(entry.get("path", db))).resolve()
+        base = str(entry.get("base_branch", "main"))
+        if not repo.is_dir():
+            continue
+        try:
+            done = git("cat-file", "-e", f"{base}:{_REPO_FILE}", cwd=repo, check=False, timeout=60)
+        except (OSError, ValueError):
+            continue
+        if done.returncode == 0:
+            return True
+    return False
+
+
+register_feature(
+    Feature(
+        "repo-config",
+        "0.47.0",
+        ("repos.*.repo_config",),
+        docs="docs/adr/0086-layered-config.md, Decision 5",
+        summary="an opt-in repository configuration file read from the base branch",
+        applies=_repo_applies,
+        configured=lambda cfg: any(
+            isinstance(entry, dict) and "repo_config" in entry for entry in cfg.repos.values()
+        ),
+    )
+)
+
+
 def _known_tables() -> frozenset[str]:
     return frozenset(key.path.split(".")[0] for key in confkeys.KEYS)
 
@@ -713,4 +881,14 @@ def load_layers(orch_toml: Path, env: Mapping[str, str] | None = None) -> Loaded
     stray.extend((workspace.source, k) for k in odd)
     states["workspace"] = "loaded"
     layers.append(_without(workspace, odd))
-    return Loaded(layers, merge(layers), stray, states)
+    merged = merge(layers)
+    root = (orch_toml.parent / merged.data["workspace"].get("root", "..")).resolve()
+    for db, entry in merged.data.get("repos", {}).items():
+        if not isinstance(entry, dict) or "repo_config" not in entry:
+            continue
+        layer, reason = repo_layer(db, entry["repo_config"], root, merged, layers)
+        states[f"repo.{db}"] = "loaded" if reason is None else f"ignored: {reason}"
+        if layer is not None:
+            layers.append(layer)
+            merged = merge(layers)
+    return Loaded(layers, merged, stray, states)

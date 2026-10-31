@@ -346,3 +346,22 @@ def test_req340_plugin_raising(plugin_doctor):
     assert any("candidate-ranking" in ln and ln.startswith("warn") for ln in lines)
     assert not any(ln.startswith("fail") for ln in lines)
     assert code == 0
+
+
+def test_req339_repo_config_coverage(tmp_path, monkeypatch):
+    import subprocess
+
+    from beads_orch import layers
+
+    (tmp_path.parent / "app").mkdir(exist_ok=True)
+    seen = []
+
+    def fake_git(*args, **kwargs):
+        seen.append(args)
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setattr(layers, "git", fake_git)
+    ctx = load_context(tmp_path, extra='[repos.app]\npath = "app"\nbase_branch = "main"\n')
+    [line] = names(coverage(ctx), "repo-config")
+    assert line.status == "warn" and "repos.*.repo_config" in line.hint
+    assert seen[0][:2] == ("cat-file", "-e") and seen[0][2] == "main:.orch/repo.toml"
