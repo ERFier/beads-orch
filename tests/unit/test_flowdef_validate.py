@@ -1,4 +1,4 @@
-"""Graph safety and instance links in orch-flow documents (REQ-402, REQ-403)."""
+"""Graph safety and instance data in orch-flow documents (REQ-402, REQ-403, REQ-438)."""
 
 from __future__ import annotations
 
@@ -119,6 +119,81 @@ def test_req403_unknown_relation_end(doc):
     doc["instances"] = [instance()]
     doc["relations"] = [{"from": "x-1", "to": "x-9", "rel": "blocks"}]
     assert validate(doc) == ["relation x-1 -> x-9: unknown instance x-9"]
+
+
+def path_record(duration_s=1.5):
+    return {
+        "step": "ticket:implement",
+        "start": "2026-10-31T10:00:00Z",
+        "end": "2026-10-31T10:00:01.5Z",
+        "outcome": "done",
+        "duration_s": duration_s,
+    }
+
+
+def test_req438_valid_overlay(doc):
+    doc["instances"] = [
+        {
+            **instance(),
+            "role": None,
+            "loops": {"sendbacks": 2},
+            "path": [path_record()],
+            "queue": 3,
+        }
+    ]
+    assert validate(doc) == []
+
+
+def test_req438_unknown_loop(doc):
+    doc["instances"] = [{**instance(), "loops": {"retries": 1}}]
+    assert validate(doc) == ["instance x-1: loops: unknown bound retries"]
+
+
+def test_req438_path_unknown_step(doc):
+    doc["instances"] = [{**instance(), "path": [{**path_record(), "step": "ticket:deploy"}]}]
+    assert validate(doc) == ["instance x-1: path #1: unknown step ticket:deploy"]
+
+
+def test_req438_boolean_queue(doc):
+    doc["instances"] = [{**instance(), "queue": True}]
+    problems = validate(doc)
+    assert len(problems) == 1
+    assert problems[0].startswith("instance x-1: queue:")
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "expected"),
+    [
+        ("loops", {"sendbacks": -1}, "loops: sendbacks:"),
+        ("loops", {"sendbacks": True}, "loops: sendbacks:"),
+        ("path", [{k: v for k, v in path_record().items() if k != "end"}], "path #1: missing end"),
+        ("path", [path_record(float("nan"))], "path #1: duration_s:"),
+        ("path", [path_record(-1)], "path #1: duration_s:"),
+        ("path", {}, "path:"),
+        ("queue", 0, "queue:"),
+        ("role", 1, "role:"),
+    ],
+    ids=[
+        "negative-loop",
+        "boolean-loop",
+        "missing-path-end",
+        "nan-duration",
+        "negative-duration",
+        "non-list-path",
+        "zero-queue",
+        "non-string-role",
+    ],
+)
+def test_req438_invalid_overlay_shape(doc, key, value, expected):
+    doc["instances"] = [{**instance(), key: value}]
+    problems = validate(doc)
+    assert len(problems) == 1
+    assert problems[0].startswith(f"instance x-1: {expected}")
+
+
+def test_req438_optional_keys_absent(doc):
+    doc["instances"] = [instance()]
+    assert validate(doc) == []
 
 
 @pytest.mark.parametrize(
