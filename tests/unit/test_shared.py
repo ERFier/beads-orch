@@ -35,6 +35,51 @@ def test_req413_instance_id(tmp_path, monkeypatch, capsys):
     assert "not an instance id, replaced by" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize(
+    "content",
+    [
+        "orch-0123456789abXYZ\n",
+        "orch-0123456789ab\ngarbage\n",
+        "orch-0123456789ab orch-x\n",
+        "x orch-0123456789ab\n",
+    ],
+    ids=["suffix", "second-line", "second-word", "prefix"],
+)
+def test_req413_instance_file_with_trailing_garbage_is_replaced(
+    tmp_path, monkeypatch, capsys, content
+):
+    monkeypatch.setattr(C, "data", tmp_path, raising=False)
+    monkeypatch.setattr(shared, "_cache", {})
+    (tmp_path / "instance").write_text(content)
+    fresh = shared.instance_id()
+    assert PATTERN.match(fresh) and fresh not in content
+    assert (tmp_path / "instance").read_text() == fresh + "\n"
+    assert "not an instance id, replaced by" in capsys.readouterr().out
+
+
+def _state_table() -> list[tuple[str, str, str]]:
+    doc = (Path(__file__).resolve().parents[2] / "docs" / "architecture.md").read_text("utf-8")
+    block = doc.split("\n## State\n", 1)[1].split("\n## ", 1)[0]
+    rows = [line for line in block.splitlines() if line.startswith("|")][2:]
+    return [tuple(c.strip() for c in r.strip().strip("|").split("|"))[:3] for r in rows]  # type: ignore[misc]
+
+
+def test_req409_every_key_is_classified():
+    rows = _state_table()
+    assert rows and all(len(r) == 3 and r[2].startswith(("Shared", "Local")) for r in rows)
+    local = ("session", "last_gate", "gate_ok", "runs", "paused", "dispatch_pause", "index")
+    local += ("notified", "beads_migrated", "<data>/instance", "pool.json", "activity.json")
+    local += ("runs.jsonl", "orch.lock", "state.lock", "logs/")
+    for key in local:  # a local key has a row that says Local
+        assert any(key in r[0] + r[1] for r in rows if r[2].startswith("Local")), key
+    for field in shared.SHARED_FIELDS:  # a shared field names its place in Beads
+        assert any(
+            f"`{field}`" in r[0] and "Beads" in r[2] and r[2].startswith("Shared") for r in rows
+        ), field
+    for key in ("wps", "decisions", "specs", "approvals", "pipeline"):
+        assert any(key in r[0] + r[1] for r in rows if r[2].startswith("Shared")), key
+
+
 def test_req410_record_of():
     entry = {
         "attempts": 2,
@@ -214,6 +259,28 @@ def test_req411_adopt_edge(monkeypatch, capsys, local, row, want, logged):
         assert out == ""
 
 
+def test_req411_wrong_typed_counters_are_dropped_field_by_field(monkeypatch, capsys):
+    monkeypatch.setattr(util, "git", _fake_git)
+    monkeypatch.setattr(config, "repo_path", lambda db: Path("."))
+    monkeypatch.setattr(shared, "_logged", set())
+    record = {
+        "v": 1,
+        "attempts": "9",
+        "review_rounds": -1,
+        "sendbacks": True,
+        "replans": 2,
+        "branch": "feature/t1-x",
+        "findings": "kept",
+    }
+    s: dict = {"index": {}, "tickets": {}}
+    shared.adopt(s, "d", _row(record))
+    st = s["tickets"]["d:t1"]
+    assert (st["attempts"], st["review_rounds"], st["sendbacks"]) == (0, 0, 0)
+    assert st["replans"] == 2  # the valid fields of the same record still count
+    assert st["branch"] == "feature/t1-x" and st["findings"] == "kept"
+    assert "below local" not in capsys.readouterr().out
+
+
 def test_req411_below_local_logged_once(monkeypatch, capsys):
     monkeypatch.setattr(util, "git", _fake_git)
     monkeypatch.setattr(config, "repo_path", lambda db: Path("."))
@@ -229,8 +296,14 @@ def test_req411_below_local_logged_once(monkeypatch, capsys):
 
 @pytest.mark.parametrize(
     ("tid", "parent", "want"),
-    [("t.3", "t", "t"), ("t.3", "u", None), ("t", "t", None), ("t.x", "t", None)],
-    ids=["parent", "foreign-parent", "no-dot", "non-numeric-suffix"],
+    [
+        ("t.3", "t", "t"),
+        ("t.3", "u", None),
+        ("t", "t", None),
+        ("t.x", "t", None),
+        ("t.3", "t.3", None),
+    ],
+    ids=["parent", "foreign-parent", "no-dot", "non-numeric-suffix", "itself"],
 )
 def test_req412_review_of_parent(capsys, tid, parent, want):
     row = _row({"v": 1, "review_of": parent}, tid)
