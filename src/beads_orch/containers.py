@@ -581,6 +581,86 @@ def cleanup(cfg: Config) -> int:
     return removed
 
 
+SNAPSHOT_KINDS = (
+    ("container", "containers"),
+    ("pod", "pods"),
+    ("volume", "volumes"),
+    ("network", "networks"),
+)
+SWEEP_REMOVAL = {
+    "container": ["rm", "-f"],
+    "pod": ["pod", "rm", "-f"],
+    "volume": ["volume", "rm"],
+    "network": ["network", "rm"],
+}
+
+
+def _all_rows(cfg: Config) -> dict[str, list[dict[str, Any]]]:
+    variant(cfg)  # a refused engine is not driven
+    engine = _required(cfg).engine
+    found: dict[str, list[dict[str, Any]]] = {}
+    for kind, plural in SNAPSHOT_KINDS:
+        args = _listing(plural, engine)
+        if args is None:
+            continue
+        found[kind] = _rows(engine_call(cfg, [*args, "--format", "json"]))
+    return found
+
+
+def snapshot(cfg: Config) -> dict[str, set[str]] | None:
+    """Ids of all engine objects per kind before an agent run; None (logged) on a failure."""
+    try:
+        return {k: {i for i in map(_row_id, rows) if i} for k, rows in _all_rows(cfg).items()}
+    except EngineError as e:
+        log(f"engine snapshot before the agent run failed: {_safe(e)}")
+        return None
+
+
+def _sweep_text(verb: str, found: list[tuple[str, str, str]]) -> str:
+    shown = "; ".join(f"{k} {i[:12]} {n[:80]}" for k, i, n in found[:20])
+    more = f"; and {len(found) - 20} more" if len(found) > 20 else ""
+    return f"{verb} {len(found)} engine object(s) the agent run left: {shown}{more}"
+
+
+def sweep(cfg: Config, before: dict[str, set[str]], ticket: str) -> str | None:
+    """Remove (or report) objects created since `before` outside open leases (REQ-426)."""
+    try:
+        st = _required(cfg)
+        with _open_lock:
+            open_projects = set(_open)
+        new: list[tuple[str, str, str]] = []
+        for kind, rows in _all_rows(cfg).items():
+            for row in rows:
+                ident = _row_id(row)
+                if not ident or ident in before.get(kind, set()):
+                    continue
+                if _label_value(row, COMPOSE_PROJECT_KEY) in open_projects:
+                    continue
+                name = row.get("Name") or row.get("name") or _row_name(row)
+                new.append((kind, _safe(ident), _safe(name)))
+        done: list[tuple[str, str, str]] = []
+        for kind in SWEEP_REMOVAL:
+            for item in (x for x in new if x[0] == kind):
+                shown = f"{ticket}: engine object {item[0]} {item[1][:12]} {item[2][:80]}"
+                if st.agent_objects == "report":
+                    log(f"{shown} left")
+                    done.append(item)
+                    continue
+                try:
+                    engine_call(cfg, [*SWEEP_REMOVAL[kind], item[1]])
+                except EngineError as e:
+                    log(f"{shown} left: removing failed: {_safe(e)}")
+                    continue
+                log(f"{shown} removed")
+                done.append(item)
+        if not done:
+            return None
+        return _sweep_text("Found" if st.agent_objects == "report" else "Removed", done)
+    except EngineError as e:
+        log(f"engine sweep after the agent run failed: {_safe(e)}")
+        return None
+
+
 def _configured(cfg: Config) -> bool:
     return hooks.has_key(cfg.raw, "containers")
 
