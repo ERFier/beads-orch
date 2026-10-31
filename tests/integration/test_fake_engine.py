@@ -94,6 +94,10 @@ def test_compose_lifecycle(cli, tmp_path, keep_volumes):
         "NetworkMode": "",
         "PidMode": "",
         "IpcMode": "",
+        "SecurityOpt": [],
+        "UTSMode": "",
+        "UsernsMode": "",
+        "CgroupnsMode": "",
     }
     assert [o["Name"] for o in objects(cli, "volumes", *filtered)] == ["p_data"]
     assert [o["Name"] for o in objects(cli, "networks", *filtered)] == ["p_default"]
