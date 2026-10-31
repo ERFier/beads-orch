@@ -714,3 +714,71 @@ def test_req423_e_agent_branch_fix_does_not_unblock_base_revision(env):
             pytest.fail("lease must be refused")
     assert env.compose() == []
     assert lease_dirs() == []
+
+
+_X_PODMAN_FORMS = [
+    "services:\n  db:\n    image: x\n      # note\n    x-podman:\n        rootfs: /\n",
+    "services: {db: {image: x, x-podman: {rootfs: /}}}",
+    "{x-podman: {rootfs: /}}",
+    'services:\n  db:\n    image: x\n    "x-podman.rootfs": "/"\n',
+    '{"services": {"db": {"image": "x", "x-podman": {"rootfs": "/"}}}}',
+    "x-podman:\n  rootfs: /\nservices:\n  db:\n    image: x\n",
+]
+
+
+@pytest.mark.parametrize("text", _X_PODMAN_FORMS)
+def test_req423_d_x_podman_rootfs_forms_refused_before_any_compose_call_and_leak_nothing(env, text):
+    base = _bad_base(env, text)
+    with pytest.raises(containers.EngineError) as raised:
+        with containers.lease("sys", COMPOSE, base, "t"):
+            pytest.fail("lease must be refused")
+    msg = str(raised.value)
+    assert msg == "lease refused: compose file contains x-podman"
+    assert "/" not in msg and "rootfs" not in msg
+    assert env.compose() == []
+    assert env.objects() == {}
+
+
+@pytest.mark.parametrize("value", ["/home/user", None])
+def test_req423_d_second_service_hostile_rootfs_refuses_the_lease(env, value):
+    text = json.dumps(
+        {
+            "services": {
+                "web": {"image": "x"},
+                "db": {"image": "x", "x-orch-fake-rootfs": value},
+            }
+        }
+    )
+    base = _bad_base(env, text)
+    msg = _refused(env, base)
+    assert msg.endswith("_db_1: rootfs")
+    assert "_web_1" not in msg and "home" not in msg and "/" not in msg.split(": ")[-1]
+    assert "start" not in [a for c in env.compose() for a in c["argv"]]
+
+
+def test_req423_d_podman_plain_service_with_empty_rootfs_starts(env):
+    env.commit(service(), "plain")
+    rev = git(env.repo, "rev-parse", "HEAD")
+    with containers.lease("sys", COMPOSE, rev, "t") as lease:
+        state = json.loads(env.state.read_text())
+        assert state["containers"][0]["Rootfs"] == ""
+        assert len(lease.containers) == 1
+
+
+def test_req423_d_docker_compose_without_rootfs_field_starts(env, monkeypatch, tmp_path):
+    bindir = engine_bin(tmp_path, "docker")
+    monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
+    engine_env(
+        bindir, {"ORCH_FAKE_ENGINE_STATE": str(env.state), "ORCH_FAKE_ENGINE_LOG": str(env.log)}
+    )
+    env.write_config("")
+    path = env.tmp / "ws" / "orch.toml"
+    path.write_text(path.read_text().replace('engine = "podman"', 'engine = "docker"'))
+    C.load(path)
+    containers._cache.clear()
+    env.commit(service(), "plain")
+    rev = git(env.repo, "rev-parse", "HEAD")
+    with containers.lease("sys", COMPOSE, rev, "t") as lease:
+        state = json.loads(env.state.read_text())
+        assert "Rootfs" not in state["containers"][0]
+        assert len(lease.containers) == 1
