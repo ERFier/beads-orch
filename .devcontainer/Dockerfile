@@ -28,6 +28,53 @@ RUN apt-get update \
     && setcap cap_setgid+ep /usr/bin/newgidmap \
     && rm -f /etc/machine-id /var/lib/dbus/machine-id
 
+# Rootful engines next to rootless Podman, so orch's container support can be
+# tested against real Docker, nerdctl and Podman (as root, via sudo). They need
+# the container to run --privileged (devcontainer.json); on a rootless host
+# engine that is the host user's rights, not host root. Debian's Docker with
+# compose and buildx; containerd is shared by dockerd and nerdctl. nftables:
+# netavark (rootful Podman) runs nft.
+# beads-orch-engines-start (postStartCommand) starts the daemons. vscode, and
+# with it every agent, is in the group docker; it can sudo anyway.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+         docker.io docker-cli docker-compose docker-buildx containerd runc \
+         containernetworking-plugins iptables nftables \
+    && rm -rf /var/lib/apt/lists/* \
+    && usermod -aG docker vscode \
+    && rm -f /etc/machine-id /var/lib/dbus/machine-id
+
+# nerdctl (with nerdctl compose) and BuildKit (for nerdctl build) are not in
+# Debian. Bump each version and its checksums together (the release's
+# SHA256SUMS for nerdctl, the release assets' digests for BuildKit).
+ARG NERDCTL_VERSION=2.4.1
+ARG NERDCTL_SHA256_AMD64=f6bbf02fd8a299cbcbc71a0bad113c1b63b3f33689bbb7d51b0fa98c6d361d5e
+ARG NERDCTL_SHA256_ARM64=2b60e7311589342abec39ffd2c172bef51da31ccc1278a89ec3aa04d1d3040bb
+ARG BUILDKIT_VERSION=0.34.0
+ARG BUILDKIT_SHA256_AMD64=14813b1fb2a40082114e6d386c6fc5e7dd5298176ce7ee1a18bc33e73e109ac3
+ARG BUILDKIT_SHA256_ARM64=0619ca3e3205a32ea2beb115e0242136e4a0716cc1917ba0ceaa4ef4d52382c9
+RUN set -eux; \
+    arch="$(dpkg --print-architecture)"; \
+    case "$arch" in \
+      amd64) nsha="$NERDCTL_SHA256_AMD64"; bsha="$BUILDKIT_SHA256_AMD64" ;; \
+      arm64) nsha="$NERDCTL_SHA256_ARM64"; bsha="$BUILDKIT_SHA256_ARM64" ;; \
+      *) echo "unsupported architecture: $arch" >&2; exit 1 ;; \
+    esac; \
+    n="nerdctl-${NERDCTL_VERSION}-linux-${arch}.tar.gz"; \
+    curl -fsSLo "/tmp/$n" \
+      "https://github.com/containerd/nerdctl/releases/download/v${NERDCTL_VERSION}/$n"; \
+    echo "$nsha  /tmp/$n" | sha256sum -c -; \
+    tar -xzf "/tmp/$n" -C /usr/local/bin nerdctl; \
+    b="buildkit-v${BUILDKIT_VERSION}.linux-${arch}.tar.gz"; \
+    curl -fsSLo "/tmp/$b" \
+      "https://github.com/moby/buildkit/releases/download/v${BUILDKIT_VERSION}/$b"; \
+    echo "$bsha  /tmp/$b" | sha256sum -c -; \
+    tar -xzf "/tmp/$b" -C /usr/local --strip-components=0 bin/buildctl bin/buildkitd; \
+    rm "/tmp/$n" "/tmp/$b"; \
+    nerdctl --version; buildkitd --version
+COPY nerdctl.toml /etc/nerdctl/nerdctl.toml
+COPY --chmod=755 engines-start.sh /usr/local/bin/beads-orch-engines-start
+
 # Real Beads CLI, for working with this repo's own tickets. The tests never
 # use it; they use the fakes in tests/fakes/. Bump version and checksums
 # together (checksums.txt of the GitHub release).
