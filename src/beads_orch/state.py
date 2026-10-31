@@ -638,7 +638,15 @@ def q_save(q):
 def q_all():
     if not C.qdir.exists():
         return []
-    return [json.loads(p.read_text(encoding="utf-8")) for p in sorted(C.qdir.glob("*.json"))]
+    out = []
+    for p in sorted(C.qdir.glob("*.json")):
+        try:
+            q = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(q, dict):
+            out.append(q)
+    return out
 
 
 QUESTION_ROUTE_AT = 3
