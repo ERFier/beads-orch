@@ -354,6 +354,25 @@ def test_security_review_prompt_does_not_chain(tmp_path):
     assert _raw(prompt).splitlines()[0] == FIRST_LINES["security-review.md"]
 
 
+@pytest.mark.req("REQ-429")
+def test_req429_security_review_marks_pre_existing(tmp_path):
+    prompt = next(p for p in PROMPTS if p.name == "security-review.md")
+    rendered = _render_in_process(tmp_path, "security-review.md")
+    for text in (
+        '"pre_existing": true',
+        "when the threat lies in code or a flow the change does not add or change",
+        "orch files such a threat on the base branch and every other one with the change",
+    ):
+        assert text in rendered
+    assert (
+        '"new_threats": [{"threat": "<element/flow>: <threat, STRIDE category>", '
+        '"system": false}],'
+        in rendered
+    )
+    assert rendered.count(SECURITY_REVIEW_COMPLETENESS) == 1
+    assert _raw(prompt).splitlines()[0] == FIRST_LINES["security-review.md"]
+
+
 def test_security_architect_prompt_names_complete_assessments(tmp_path):
     rendered = _render_in_process(tmp_path, "security-architect.md")
     for text in (
