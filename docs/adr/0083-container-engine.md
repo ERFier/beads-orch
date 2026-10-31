@@ -215,42 +215,48 @@ COMPOSE_TIMEOUT: int = 600
 PROJECT_LABEL = "com.docker.compose.project"
 KINDS = ("container", "pod", "volume", "network")  # removal order
 
+
 class EngineError(Exception): ...
+
 
 @dataclass(frozen=True)
 class EngineConfig:
-    engine: str                 # "podman" | "docker"
-    endpoint: str               # resolved secret, "" for default
+    engine: str  # "podman" | "docker"
+    endpoint: str  # resolved secret, "" for default
     compose: tuple[str, ...]
     tls_dir: str | None
     allow_rootful: bool
-    agent_objects: str          # "remove" | "report"
+    agent_objects: str  # "remove" | "report"
+
 
 @dataclass(frozen=True)
 class EngineObject:
-    kind: str                   # one of KINDS
+    kind: str  # one of KINDS
     id: str
     name: str
     labels: dict[str, str]
+
 
 @dataclass(frozen=True)
 class Lease:
     project: str
     containers: tuple[str, ...]
 
-def engine_config(cfg) -> EngineConfig | None: ...          # None without [containers]
+
+def engine_config(cfg) -> EngineConfig | None: ...  # None without [containers]
 def workspace_id(cfg) -> str: ...
 def project_name(cfg, repo: str, name: str) -> str: ...
-def variant(cfg) -> str: ...                                # rootless-local|remote|rootful-local|refused
-def usable(cfg) -> bool: ...                                # variant allowed (Decision 1)
+def variant(cfg) -> str: ...  # rootless-local|remote|rootful-local|refused
+def usable(cfg) -> bool: ...  # variant allowed (Decision 1)
 def list_objects(cfg, label_prefix: str | None = None) -> list[EngineObject]: ...
-def remove(cfg, objs: list[EngineObject]) -> list[EngineObject]: ...   # returns those removed
+def remove(cfg, objs: list[EngineObject]) -> list[EngineObject]: ...  # returns those removed
 def check_containers(inspect: list[dict], project: str) -> None: ...  # raises EngineError(rule)
 @contextmanager
-def lease(cfg, repo: str, compose_path: str, base_rev: str, name: str,
-          keep_volumes: bool = False) -> Iterator[Lease]: ...
+def lease(
+    cfg, repo: str, compose_path: str, base_rev: str, name: str, keep_volumes: bool = False
+) -> Iterator[Lease]: ...
 def cleanup(cfg) -> int: ...
-def snapshot(cfg) -> set[tuple[str, str]] | None: ...        # (kind, id); None when skipped/failed
+def snapshot(cfg) -> set[tuple[str, str]] | None: ...  # (kind, id); None when skipped/failed
 def sweep(cfg, before: set[tuple[str, str]] | None, ticket: str) -> list[EngineObject]: ...
 ```
 
