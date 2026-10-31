@@ -1697,6 +1697,8 @@ Commands (for humans; `orch-agent` has none):
 
 Besides kinds, strategies, doctor checks and hooks, a plugin can add change pipeline steps, see [Plugin step kinds](#plugin-step-kinds).
 
+Keys a plugin reads are not in the key catalog (ADR-0086); like every key the catalog does not know, they are read from `orch.toml` only, as today, and a user, team or repo file that sets them fails or is ignored.
+
 List plugins in `orch.toml`:
 
 ```toml
