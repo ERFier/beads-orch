@@ -438,9 +438,38 @@ def take_remote_run(db: str, backend: str, cap: int, today: str) -> bool:
         return allowed
 
 
+_ID_SET_FIELDS = ("tickets",)
+
+
+def _merge_id_sets(base, mine, disk):
+    """Base-aware union of two id collections: (mine - removed by mine) | (disk - removed by disk).
+
+    Lists of ids and mappings keyed by id (``tickets`` maps ticket id to task keys) both work;
+    order is mine's, then disk's additions. A mapping value mine changed wins, else disk's."""
+    removed_mine = {i for i in base if i not in mine}
+    removed_disk = {i for i in base if i not in disk}
+    keys = [i for i in mine if i not in removed_disk]
+    keys += [i for i in disk if i not in mine and i not in removed_mine]
+    if not isinstance(mine, dict):
+        return keys
+    out = {}
+    for i in keys:
+        mine_changed = i not in base or (i in mine and mine[i] != base[i])
+        src = mine if i in mine and (mine_changed or i not in disk) else disk
+        out[i] = copy.deepcopy(src[i])
+    return out
+
+
+def _is_id_set(v):
+    if isinstance(v, dict):
+        return all(isinstance(i, str) for i in v)
+    return isinstance(v, list) and all(isinstance(i, str) for i in v)
+
+
 def _merge_fields(base, mine, disk):
     """Field-level three-way merge of one record: mine wins on fields it changed, disk's other
-    changes (including a removed field) survive. Non-dict records: mine wins whole."""
+    changes (including a removed field) survive; the ``tickets`` record merges as a
+    base-aware union. Non-dict records: mine wins whole."""
     if not (isinstance(base, dict) and isinstance(mine, dict) and isinstance(disk, dict)):
         return mine
     out = {}
@@ -448,6 +477,15 @@ def _merge_fields(base, mine, disk):
         if f in out:
             continue
         mine_changed = (f in mine) != (f in base) or (f in mine and mine[f] != base[f])
+        if (
+            f in _ID_SET_FIELDS
+            and mine_changed
+            and all(_is_id_set(r.get(f)) for r in (base, mine, disk))
+            and type(base[f]) is type(mine[f]) is type(disk[f])
+            and disk[f] != base[f]
+        ):
+            out[f] = _merge_id_sets(base[f], mine[f], disk[f])
+            continue
         src = mine if mine_changed else disk
         if f in src:
             out[f] = copy.deepcopy(src[f])
