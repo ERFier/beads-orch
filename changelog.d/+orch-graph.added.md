@@ -1,0 +1,1 @@
+`orch graph` shows how tickets, changes, reviews, questions and work packages relate across repos, where each stands in the flow, its queue position, loop counts and measured path, as text, Mermaid, DOT, BPMN or the `orch-flow` JSON document.
