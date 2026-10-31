@@ -46,6 +46,24 @@ def test_req12_a_scrub_env_unit(tmp_path):
     assert "PATH" in env and env["FOO"] == "1" and "ORCH_CONFIG" in env  # input untouched
 
 
+@pytest.mark.parametrize(
+    "name",
+    [
+        "DOCKER_HOST",
+        "DOCKER_CONTEXT",
+        "DOCKER_CERT_PATH",
+        "DOCKER_TLS_VERIFY",
+        "CONTAINER_HOST",
+        "CONTAINER_CONNECTION",
+        "CONTAINER_SSHKEY",
+    ],
+)
+def test_req427_scrub_env_drops_engine_variable(name, tmp_path):
+    out = scrub_env({name: "x", "HOME": "/h"}, tmp_path)
+    assert name not in out
+    assert out["HOME"] == "/h"
+
+
 def test_req12_a_scrub_env_keeps_order_and_duplicates(tmp_path):
     env = {"PATH": os.pathsep.join(["/z", "/a", "/z", "/b"])}
     out = scrub_env(env, tmp_path)
