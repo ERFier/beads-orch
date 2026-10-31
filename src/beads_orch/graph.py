@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+import contextlib
 import math
+import subprocess
+import sys
 from collections.abc import Iterable, Mapping, Sequence
 from typing import NamedTuple, TypeGuard
 
-from . import beads, journal, shared
-from .config import key, root_of
+from . import beads, flowdef, journal, shared
+from .config import C, all_dbs, key, root_of
 from .flow import Candidate, one_line
 from .gitops import _ID_OK
 
+_BD_ERRORS = (RuntimeError, OSError, ValueError, subprocess.SubprocessError)
 HOLD_ORDER = ("needs-human", "awaiting-review", "ready-to-merge", "awaiting-repo")
 
 
@@ -529,3 +533,188 @@ def relations(
 ) -> list[dict]:
     """The sorted, deduplicated relations of `closure`."""
     return closure(selected, rows_by_db, state=state, questions=questions, system=system)[1]
+
+
+def _reason(exc: Exception) -> str:
+    return one_line(str(exc) or type(exc).__name__, 200)
+
+
+def _with_dependencies(
+    rows_by_db: dict[str, list[dict]], selected: Mapping[str, list[dict]], problems: list[str]
+) -> dict[str, list[dict]]:
+    """Rows of `rows_by_db` where each selected row without `dependencies` got them from bd show.
+
+    Only ids that pass `_id_ok` reach `bd show`; a failing call is one problem line per repo.
+    """
+    extra: dict[tuple[str, str], list] = {}
+    failed: set[str] = set()
+    for db, rows in selected.items():
+        for r in rows:
+            tid = _id(r)
+            if "dependencies" in r or not _id_ok(tid) or db in failed:
+                continue
+            try:
+                shown = beads.issue(db, tid)
+            except _BD_ERRORS as exc:
+                failed.add(db)
+                problems.append(f"graph: {db}: {_reason(exc)}")
+                continue
+            deps = shown.get("dependencies") if isinstance(shown, dict) else None
+            extra[(db, tid)] = deps if isinstance(deps, list) else []
+    return {
+        db: [
+            {**r, "dependencies": extra[(db, tid)]}
+            if (tid := _id(r)) is not None and (db, tid) in extra
+            else r
+            for r in rows
+        ]
+        for db, rows in rows_by_db.items()
+    }
+
+
+def _queue(state: dict, failed: set[str], problems: list[str]) -> dict[str, int]:
+    """Positions of `loop.dispatch_order(..., quiet=True)` over the repos that answered."""
+    from datetime import UTC, datetime
+
+    from . import cli, loop
+
+    ready_by_db: dict[str, list[dict]] = {}
+    for db in all_dbs():
+        if db in failed:
+            continue
+        try:
+            ready_by_db[db] = beads.ready(db)
+        except _BD_ERRORS as exc:
+            failed.add(db)
+            problems.append(f"graph: {db}: {_reason(exc)}")
+    active, paused_until = cli.pause_inputs(state, datetime.now(UTC))
+    try:
+        order = list(
+            loop.dispatch_order(
+                active, paused_until, state, ready_by_db, open_by_db={}, quiet=True, skipped=[]
+            )
+        )
+    except _BD_ERRORS as exc:
+        if not problems:  # a failed repo is already reported; its error is the likely cause
+            problems.append(f"graph: queue: {_reason(exc)}")
+        return {}
+    return queue_positions(order)
+
+
+def collect(mode: Mode) -> tuple[dict, list[str]]:
+    """The orch-flow document of `flowdef.build(C, C.system)` with instances and relations.
+
+    Read-only (Decision 9): `bd list`, `show` and `ready` only, no lock, no write. The second
+    value holds one `graph: <repo>: <reason>` line per repo whose bd call failed. Raises
+    `LookupError(name)` when a ticket or change selects nothing and no repo failed.
+    """
+    from .state import load_state, q_all
+
+    problems: list[str] = []
+    with contextlib.redirect_stdout(sys.stderr):  # util.log and the parsers print to stdout
+        state = load_state()
+        questions = q_all()
+        rows_by_db: dict[str, list[dict]] = {}
+        failed: set[str] = set()
+        for db in all_dbs():
+            try:
+                rows_by_db[db] = beads.all_issues(db)
+            except _BD_ERRORS as exc:
+                failed.add(db)
+                problems.append(f"graph: {db}: {_reason(exc)}")
+        root_db = None
+        if mode.ticket is not None:
+            root = root_of(mode.ticket) or mode.ticket
+            if not _id_ok(root):
+                raise LookupError(mode.ticket)
+            try:
+                root_db = beads.find_db(root, state)
+            except _BD_ERRORS as exc:
+                problems.append(f"graph: {_reason(exc)}")
+            if root_db is not None and root_db not in rows_by_db:
+                root_db = None
+        try:
+            selected = select(rows_by_db, mode, root_db=root_db)
+        except LookupError:
+            if not problems:
+                raise
+            selected = {}
+        rows_by_db = _with_dependencies(rows_by_db, selected, problems)
+        chosen, rels = closure(
+            selected, rows_by_db, state=state, questions=questions, system=C.system
+        )
+        doc = flowdef.build(C, C.system)
+        steps = {
+            f"{level['level']}:{node['id']}" for level in doc["levels"] for node in level["nodes"]
+        }
+        pipeline_nodes = [
+            node["id"]
+            for level in doc["levels"]
+            if level["level"] == "pipeline"
+            for node in level["nodes"]
+        ]
+        role_kinds = {
+            role: cfg["kind"]
+            for role, cfg in C.roles.items()
+            if isinstance(cfg, dict) and isinstance(cfg.get("kind"), str)
+        }
+        specs = state.get("specs")
+        specs = specs if isinstance(specs, dict) else {}
+        lines = journal.read()
+        positions = _queue(state, failed, problems)
+        local_tickets = state.get("tickets")
+        local_tickets = local_tickets if isinstance(local_tickets, dict) else {}
+        instances = []
+        for db, rows in chosen.items():
+            for r in rows:
+                tid = _id(r)
+                if tid is None:
+                    continue
+                descendants = [d for d in rows if (_id(d) or "").startswith(tid + ".")]
+                kind = kind_of(
+                    db, r, role_kinds=role_kinds, state=state, questions=questions, system=C.system
+                )
+                step = step_of(
+                    db,
+                    r,
+                    kind,
+                    role_kinds=role_kinds,
+                    state=state,
+                    questions=questions,
+                    descendants=descendants,
+                )
+                inst = instance(db, r, kind, step)
+                local = local_tickets.get(key(db, tid))
+                loops = loops_of(r, local if isinstance(local, dict) else None)
+                if loops is not None:
+                    inst["loops"] = loops
+                spec_key = next(
+                    (
+                        k
+                        for k, spec in specs.items()
+                        if isinstance(k, str)
+                        and k.startswith(db + ":")
+                        and isinstance(spec, dict)
+                        and spec.get("change_ticket") == tid
+                    ),
+                    None,
+                )
+                path = path_of(
+                    db,
+                    r,
+                    kind,
+                    lines,
+                    steps=steps,
+                    spec_key=spec_key,
+                    pipeline_nodes=pipeline_nodes,
+                )
+                if path is not None:
+                    inst["path"] = path
+                position = positions.get(inst["id"])
+                if position is not None:
+                    inst["queue"] = position
+                instances.append(inst)
+        instances.sort(key=lambda i: i["id"])
+        doc["instances"] = instances
+        doc["relations"] = rels
+    return doc, problems

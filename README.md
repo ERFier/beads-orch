@@ -95,6 +95,7 @@ orch candidates accept all|N [N ...]            # apply shown batches and housek
 orch candidates pin ID [ID ...] | --clear         # keep the batches of these candidates on top, in your order
 orch pipeline [start BATCH | pause | resume | skip STEP]   # the change pipeline of a repo (see below)
 orch flow show [--repo DB] [--level pipeline|change|ticket] [--format text|mermaid|dot|bpmn|json]   # print the built-in flow
+orch graph [<ticket> | --change <name>] [--format text|mermaid|dot|bpmn|json]   # print the live tickets, changes and reviews as instances of the flow; read-only
 orch prompts [--copy <name>|all]                # list or customise the bundled role prompts
 orch spec-constitution                          # print a Spec Kit constitution that points to AGENTS.md and ADRs
 orch completion bash                            # print a bash completion script

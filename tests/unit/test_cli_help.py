@@ -223,3 +223,13 @@ def test_flow_show_action_and_options_have_help():
     assert [a.dest for a in show._actions if blank(a.help) and a.dest != "help"] == []
     fmt = next(a for a in show._actions if a.dest == "format")
     assert fmt.default == "text" and "bpmn" in fmt.choices
+
+
+def test_graph_command_and_options_have_help():
+    graph = subparsers_action(build_parser()).choices["graph"]
+    options = {o for a in graph._actions for o in a.option_strings}
+    assert {"--change", "--format"} <= options
+    assert [a.dest for a in graph._actions if blank(a.help) and a.dest != "help"] == []
+    fmt = next(a for a in graph._actions if a.dest == "format")
+    assert fmt.default == "text" and "bpmn" in fmt.choices
+    assert missing_help(build_parser()) == []
