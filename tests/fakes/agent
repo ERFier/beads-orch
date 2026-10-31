@@ -283,6 +283,7 @@ elif "failed repeatedly" in first:
         # FAKE_REPLAN_INHERIT: the child carries role:replan next to its own role, as when bd
         # copies the replanned parent's labels
         kid_labels = "role:replan,role:test" if os.environ.get("FAKE_REPLAN_INHERIT") else "role:impl-simple"
+        kid_labels = os.environ.get("FAKE_REPLAN_KID_LABELS", kid_labels)
         for n in (1, 2):
             kid = bd("create", f"Sub {n} of {ctid or tid}", "-t", "task", "-l", kid_labels,
                      "--parent", ctid or tid, "-d", "x")
@@ -294,6 +295,8 @@ elif "failed repeatedly" in first:
     if os.environ.get("FAKE_REPLAN_UNFINISHED"):
         sys.exit(0)  # the sub-tickets exist, but no result is written
     out = {"status": "done", "created": kids, "test_commands": {k: "true" for k in kids}}
+    if os.environ.get("FAKE_REPLAN_EXTRA_CREATED"):  # JSON list appended to `created` verbatim
+        out["created"] = kids + json.loads(os.environ["FAKE_REPLAN_EXTRA_CREATED"])
     if os.environ.get("FAKE_REPLAN_DEPENDS_ON"):
         out["depends_on"] = json.loads(os.environ["FAKE_REPLAN_DEPENDS_ON"])
     res(out)
