@@ -9,7 +9,7 @@ import subprocess
 
 import pytest
 
-from tests.fakes.engine_bin import engine_bin
+from tests.fakes.engine_bin import engine_bin, engine_env
 
 PROJECT = "com.docker.compose.project"
 
@@ -196,6 +196,8 @@ def test_call_log_records_endpoint_and_environment(cli, tmp_path, monkeypatch):
     cli(*args)
     cli("version", compose=True)
     calls = [json.loads(line) for line in (tmp_path / "calls.jsonl").read_text().splitlines()]
+    for call in calls:
+        assert {"PATH", "CONTAINER_HOST", "DOCKER_HOST"} <= set(call.pop("env"))
     assert calls == [
         {
             "prog": cli.engine,
@@ -231,6 +233,19 @@ def test_object_removal(cli, tmp_path):
         for index, obj in enumerate(objects(cli, kind)):
             cli(*command, obj["Id"] if index % 2 == 0 else obj["Name"])
         assert objects(cli, kind) == []
+
+
+def test_settings_file_and_logged_env_keys(cli, tmp_path, monkeypatch):
+    engine_env(tmp_path / "engine-bin", {"ORCH_FAKE_ENGINE_ROOTFUL": "1"})
+    monkeypatch.setenv("ORCH_SECRET_PROBE", "hidden")
+    info = json.loads(cli("info", "--format", "json").stdout)
+    assert "name=rootless" not in json.dumps(info) and info != {
+        "host": {"security": {"rootless": True}}
+    }
+    line = json.loads((tmp_path / "calls.jsonl").read_text().splitlines()[-1])
+    assert "ORCH_SECRET_PROBE" in line["env"]
+    assert "ORCH_FAKE_ENGINE_ROOTFUL" not in line["env"]
+    assert "hidden" not in json.dumps(line)
 
 
 @pytest.mark.parametrize("switch", ["fail", "garbage"])

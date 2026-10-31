@@ -655,11 +655,17 @@ def test_req366_doctor_warns(workspace):
 def engine_env(tmp_path, monkeypatch):
     from beads_orch import containers
     from tests.fakes.engine_bin import engine_bin
+    from tests.fakes.engine_bin import engine_env as write_engine_env
 
-    monkeypatch.setenv("PATH", f"{engine_bin(tmp_path)}{os.pathsep}{os.environ['PATH']}")
+    bindir = engine_bin(tmp_path)
+    monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("ORCH_FAKE_ENGINE_STATE", str(tmp_path / "state.json"))
     log = tmp_path / "calls.jsonl"
     monkeypatch.setenv("ORCH_FAKE_ENGINE_LOG", str(log))
+    write_engine_env(
+        bindir,
+        {"ORCH_FAKE_ENGINE_STATE": str(tmp_path / "state.json"), "ORCH_FAKE_ENGINE_LOG": str(log)},
+    )
     containers._cache.clear()
     return log
 

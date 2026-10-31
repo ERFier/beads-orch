@@ -236,6 +236,14 @@ def main():
     argv = sys.argv[1:]
     if argv[:1] == ["--as"]:
         prog, argv = argv[1], argv[2:]
+    env_keys = sorted(os.environ)
+    if argv[:1] == ["--env-file"]:
+        # Settings that must survive a compose environment allow-list.
+        try:
+            os.environ.update(json.loads(Path(argv[1]).read_text()))
+        except (OSError, ValueError):
+            pass
+        argv = argv[2:]
     args = argv.copy()
     url = None
     while args and args[0] in ("--url", "-H"):
@@ -251,6 +259,7 @@ def main():
                         "url": url,
                         "CONTAINER_HOST": os.environ.get("CONTAINER_HOST"),
                         "DOCKER_HOST": os.environ.get("DOCKER_HOST"),
+                        "env": env_keys,
                     }
                 )
                 + "\n"

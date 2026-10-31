@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -26,6 +27,20 @@ from .util import git, log, sh
 
 ENGINE_TIMEOUT = 120
 COMPOSE_TIMEOUT = 600
+HOST_FILE_WORDS = ("env_file", "label_file", "build", "extends", "include")
+COMPOSE_ENV_ALLOW = (
+    "PATH",
+    "HOME",
+    "USER",
+    "LANG",
+    "LC_ALL",
+    "TMPDIR",
+    "XDG_RUNTIME_DIR",
+    "XDG_CONFIG_HOME",
+)
+_HOST_FILE_RE = re.compile(
+    r"(?<![A-Za-z0-9_./-])(" + "|".join(HOST_FILE_WORDS) + r")(?![A-Za-z0-9_./-])"
+)
 STDERR_LIMIT = 300
 DEFAULT_COMPOSE = {"podman": ("podman-compose",), "docker": ("docker", "compose")}
 SCHEMES = ("unix://", "ssh://", "tcp://")
@@ -92,11 +107,17 @@ def _cwd(cfg: Config) -> str:
     return str(cfg.tmp_root) if cfg.tmp_root is not None else tempfile.gettempdir()
 
 
-def _run(cfg: Config, cmd: list[str], timeout: float, env: dict[str, str] | None) -> str:
+def _run(
+    cfg: Config,
+    cmd: list[str],
+    timeout: float,
+    env: dict[str, str] | None,
+    unset: tuple[str, ...] = (),
+) -> str:
     cwd = _cwd(cfg)
     try:
         Path(cwd).mkdir(parents=True, exist_ok=True)
-        result = sh(cmd, cwd=cwd, check=False, timeout=timeout, extra_env=env)
+        result = sh(cmd, cwd=cwd, check=False, timeout=timeout, extra_env=env, unset=unset)
     except subprocess.TimeoutExpired:
         raise EngineError(f"{cmd[0]} timed out after {timeout:g} s") from None
     except OSError as e:
@@ -131,7 +152,8 @@ def compose_call(cfg: Config, args: list[str], timeout: float = COMPOSE_TIMEOUT)
         if st.engine == "docker" and st.endpoint.startswith("tcp://") and st.tls_dir:
             env["DOCKER_CERT_PATH"] = st.tls_dir
             env["DOCKER_TLS_VERIFY"] = "1"
-    return _run(cfg, [*st.compose, *args], timeout, env)
+    drop = tuple(k for k in os.environ if k not in COMPOSE_ENV_ALLOW and k not in env)
+    return _run(cfg, [*st.compose, *args], timeout, env, unset=drop)
 
 
 def _rootless(engine: str, info: dict[str, Any]) -> bool:
@@ -412,6 +434,16 @@ def _teardown(cfg: Config, project: str, file: Path, keep_volumes: bool) -> Base
     return pending
 
 
+def check_compose_text(text: str) -> None:
+    """Refuse compose text that can name a host file; the message names only the rule."""
+    if "\\" in text:
+        raise EngineError("lease refused: compose file contains backslash")
+    found = {m.group(1) for m in _HOST_FILE_RE.finditer(text)}
+    for word in HOST_FILE_WORDS:
+        if word in found:
+            raise EngineError(f"lease refused: compose file contains {word}")
+
+
 def _base_file(cfg: Config, repo: str, compose_path: str, base_rev: str) -> str:
     """The compose file text at `base_rev`, a commit of the repo's base branch."""
     table = cfg.repos.get(repo)
@@ -453,6 +485,7 @@ def lease(
     try:
         variant(cfg)
         text = _base_file(cfg, repo, compose_path, base_rev)
+        check_compose_text(text)
         parent = Path(_cwd(cfg))
         parent.mkdir(parents=True, exist_ok=True)
         tmp = tempfile.mkdtemp(prefix="lease-", dir=parent)  # mode 0700
