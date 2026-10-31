@@ -192,6 +192,17 @@ CHANGE_CASES = [
         [row("app-4.1", labels=["role:worker"])],
         "change:tickets",
     ),
+    *[
+        (
+            f"malformed-status-{bad!r}-{role}",
+            row("app-4"),
+            spec(True),
+            [row("app-4.1", status=bad, labels=[f"role:{role}"])],
+            "change:change-merge",
+        )
+        for bad in ([], None, 1)
+        for role in ("planner", "worker")
+    ],
     ("integration-false", row("app-4"), spec(False), [], "change:tickets"),
     ("integration-wrong-type", row("app-4"), spec("yes"), [], "change:tickets"),
     (
@@ -398,14 +409,14 @@ def test_kind_table(r, state, questions, expected):
 @pytest.mark.parametrize(
     ("r", "expected"), [case[1:] for case in TICKET_CASES], ids=ids(TICKET_CASES)
 )
-def test_ticket_step_table(kind, r, expected):
+def test_req432_ticket_step_table(kind, r, expected):
     assert step(r, kind) == expected
 
 
 @pytest.mark.parametrize(
     ("r", "questions", "expected"), [case[1:] for case in QUESTION_CASES], ids=ids(QUESTION_CASES)
 )
-def test_question_step_table(r, questions, expected):
+def test_req432_question_step_table(r, questions, expected):
     assert step(r, "question", questions=questions) == expected
 
 
@@ -414,11 +425,11 @@ def test_question_step_table(r, questions, expected):
     [case[1:] for case in CHANGE_CASES],
     ids=ids(CHANGE_CASES),
 )
-def test_change_step_table(r, state, descendants, expected):
+def test_req432_change_step_table(r, state, descendants, expected):
     assert step(r, "change", state=state, descendants=descendants) == expected
 
 
-def test_every_step_is_a_flow_node(tmp_path):
+def test_req432_every_step_is_a_flow_node(tmp_path):
     path = tmp_path / "orch.toml"
     path.write_text(
         "[workspace]\nsystem_repo='sys'\n[repos.sys]\npath='sys'\nbase_branch='develop'\n"

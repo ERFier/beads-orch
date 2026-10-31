@@ -35,6 +35,13 @@ def status_of(row: dict) -> str:
     return one_line(status if isinstance(status, str) else "")
 
 
+def _is_open(row: object) -> bool:
+    """An open row: a dict whose status is a string other than `closed`."""
+    return (
+        isinstance(row, dict) and isinstance(row.get("status"), str) and row["status"] != "closed"
+    )
+
+
 def _id(row: object) -> str | None:
     value = row.get("id") if isinstance(row, dict) else None
     return value if isinstance(value, str) else None
@@ -181,9 +188,7 @@ def step_of(
                     if current in ("propose", "approve-proposal"):
                         return "change:" + current
         open_kinds = {
-            _role_kind(descendant, role_kinds)
-            for descendant in descendants
-            if isinstance(descendant, dict) and descendant.get("status") != "closed"
+            _role_kind(descendant, role_kinds) for descendant in descendants if _is_open(descendant)
         }
         for role, step in (("plan", "plan"), ("replan", "replan"), ("openspec-archive", "archive")):
             if role in open_kinds:
@@ -200,7 +205,7 @@ def step_of(
                     if spec.get("change_ticket") == tid and spec.get("integration") is True:
                         integration = True
                         break
-        has_open = any(isinstance(d, dict) and d.get("status") != "closed" for d in descendants)
+        has_open = any(_is_open(d) for d in descendants)
         if integration and not has_open:
             return "change:change-merge"
         return "change:tickets"
