@@ -127,7 +127,7 @@ if spec and "**repo architect**" in first and "refining" in first and "## Change
     added, changed, removed = listed("Added tasks"), listed("Changed tasks"), listed("Removed tasks")
     E = tid.split(".")[0] if "." in tid else bd("create", "Spec delta", "-t", "epic", "-d", "x")["id"]
     new_for = {t: bd("create", f"Implement revised spec task {t}", "-t", "task", "-l", "role:impl-simple", "--parent", E,
-                     "-d", f"Spec: {ref}\nSpec tasks: {t}\nTEST: true")["id"] for t in added + changed}
+                     "-d", f"Spec: {ref}\nSpec tasks: {t}")["id"] for t in added + changed}
     created = list(new_for.values())
     for line in re.findall(r"^- (\S+) \[(\w+)\] .* — tasks: (.*)$", p, re.MULTILINE):
         old, status, tasks = line
@@ -140,7 +140,8 @@ if spec and "**repo architect**" in first and "refining" in first and "## Change
         elif covered & set(removed):
             subprocess.run(["bd", "close", old, "--reason", "Withdrawn: task removed from the spec"], check=True)
     res({"status": "done", "created": created, "spec_tasks_covered": added + changed,
-         "spec_tasks_withdrawn": removed}); sys.exit(0)
+         "spec_tasks_withdrawn": removed,
+         "test_commands": {i: "true" for i in created}}); sys.exit(0)
 if spec and "**repo architect**" in first and "refining" in first:
     folder, ref, ids, fmt = spec
     epic_desc = f"Spec feature\nSpec tasks: {', '.join(ids)}" if os.environ.get("FAKE_EPIC_SPEC_TASKS") else "x"
@@ -160,7 +161,8 @@ if spec and "**repo architect**" in first and "refining" in first:
     created = []
     for t in todo:
         created.append(bd("create", f"Implement spec task {t}", "-t", "task", "-l", "role:impl-simple", "--parent", E,
-                          "-d", f"Spec: {ref}\nSpec tasks: {t}\nTEST: true")["id"])
+                          "-d", f"Spec: {ref}\nSpec tasks: {t}")["id"])
+    cmds = {i: "true" for i in created}
     if followup:
         later = [t for t in ids if t not in todo]
         if later:
@@ -171,7 +173,7 @@ if spec and "**repo architect**" in first and "refining" in first:
     if os.environ.get("FAKE_PLAN_LIST_EPIC") and "." not in E:
         created.insert(0, E)  # the epic is listed as created, without a Spec tasks line
     covered = ids if retry or followup else (todo + ([claim] if claim else []))
-    res({"status": "done", "created": created, "spec_tasks_covered": covered}); sys.exit(0)
+    res({"status": "done", "created": created, "spec_tasks_covered": covered, "test_commands": cmds}); sys.exit(0)
 if "**system planner**" in first:
     if "Plan security measures" in title:
         res({"status": "done", "created": []})
@@ -204,10 +206,10 @@ elif "**repo architect**" in first and "refining" in first:
     epic = re.search(r"--parent (\S+)`", p) or re.search(r"--parent ([\w.-]+)", p)
     E = tid.split(".")[0]
     if db == "csaf-toolkit":
-        i = bd("create", "Add account deletion command", "-t", "feature", "-l", "role:impl-simple,security-sensitive", "--parent", E, "-d", "Goal: delete\nTEST: test -f delete.py")
-        t = bd("create", "Test account deletion security cases", "-t", "task", "-l", "role:test", "--parent", E, "-d", "TEST: true")
+        i = bd("create", "Add account deletion command", "-t", "feature", "-l", "role:impl-simple,security-sensitive", "--parent", E, "-d", "Goal: delete\nTEST: test -f delete.py")  # keeps its line: the fallback
+        t = bd("create", "Test account deletion security cases", "-t", "task", "-l", "role:test", "--parent", E, "-d", "x")
         subprocess.run(["bd", "dep", "add", t["id"], i["id"]])
-        res({"status": "done", "created": [i["id"], t["id"]]})
+        res({"status": "done", "created": [i["id"], t["id"]], "test_commands": {t["id"]: "true"}})
     else:
         res({"status": "done", "created": []})
 elif "**implementer**" in first:
@@ -284,15 +286,15 @@ elif "failed repeatedly" in first:
         kid_labels = os.environ.get("FAKE_REPLAN_KID_LABELS", kid_labels)
         for n in (1, 2):
             kid = bd("create", f"Sub {n} of {ctid or tid}", "-t", "task", "-l", kid_labels,
-                     "--parent", ctid or tid, "-d", "TEST: true")
+                     "--parent", ctid or tid, "-d", "x")
             kids.append(kid["id"])
         if os.environ.get("FAKE_REPLAN_INHERIT"):
             # a grandchild the result does not list
             bd("create", "Grand of " + kids[0], "-t", "task", "-l", kid_labels,
-               "--parent", kids[0], "-d", "TEST: true")
+               "--parent", kids[0], "-d", "x")
     if os.environ.get("FAKE_REPLAN_UNFINISHED"):
         sys.exit(0)  # the sub-tickets exist, but no result is written
-    out = {"status": "done", "created": kids}
+    out = {"status": "done", "created": kids, "test_commands": {k: "true" for k in kids}}
     if os.environ.get("FAKE_REPLAN_EXTRA_CREATED"):  # JSON list appended to `created` verbatim
         out["created"] = kids + json.loads(os.environ["FAKE_REPLAN_EXTRA_CREATED"])
     if os.environ.get("FAKE_REPLAN_DEPENDS_ON"):

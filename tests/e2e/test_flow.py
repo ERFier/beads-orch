@@ -2637,6 +2637,7 @@ def test_plan_integrity_end_to_end(workspace, monkeypatch):
         db = ws.root / repo / ".beads" / "db.json"
         data = json.loads(db.read_text(encoding="utf-8"))
         data["i"][tid]["description"] = f"Spec tasks: 1.1\n{line}"
+        data["i"][tid].get("metadata", {}).pop("test", None)  # the planner's test_commands entry
         db.write_text(json.dumps(data), encoding="utf-8")
 
     broken = tickets["Implement spec task 1.1"]
@@ -3743,9 +3744,13 @@ def test_run_once_reads_bd_ready_once_per_database_and_pass(workspace, tmp_path,
     # 36 and 268 (was 35 and 260): decision-record path of ADR-0074, create +2, show +2 (records
     # and digests, one digest read right after creating each record), close +2 (registration at
     # the merge), list +10 (`bd list --all --label decision` per rendered prompt and repo)
-    assert names.count("show") <= 36, names.count("show")
+    # 37 (was 36): ADR-0082, one bd show per gate run (gitops.gate_row in kinds.process_work,
+    # because the bd ready row has no metadata key), total 269 (was 268)
+    # 40 and 273 (was 37 and 269): the fake planner hands test_commands, so orch writes the
+    # gate command as metadata `test` and every gate run reads it with one more bd show
+    assert names.count("show") <= 40, names.count("show")
     # the WIP hold reads the open tickets of every repo once per pass that has a stage-4 row
-    assert len(names) <= 268, len(names)
+    assert len(names) <= 273, len(names)
 
 
 def test_notify_and_next_ticket_use_the_ready_rows_without_bd_show(monkeypatch):

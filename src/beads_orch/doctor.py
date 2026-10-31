@@ -693,6 +693,15 @@ def _bd(ctx: Context) -> list[Result]:
         return [Result("warn", "bd version not recognised")]
     if _version_tuple(v) < BD_DOLT_MIN:
         return [Result("warn", f"bd {v} predates the Dolt backend")]
+    try:
+        helps = [
+            _probe(["bd", cmd, "--help"], unset=("BEADS_DIR",)) for cmd in ("create", "update")
+        ]
+    except OSError:
+        helps = [(None, "", "")] * 2
+    missing = beads.missing_metadata_flags(helps[0][1] + helps[0][2], helps[1][1] + helps[1][2])
+    if missing:
+        return [Result("fail", f"bd lacks {flag}", "install bd 1.3.1 or later") for flag in missing]
     return [Result("ok", f"bd {v} (Dolt-based)")]
 
 

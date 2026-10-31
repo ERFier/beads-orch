@@ -113,7 +113,7 @@ def test_planner_fallback_rule_is_rendered_before_commands(tmp_path):
     rule = paragraph + " " + sentence
     assert rendered.count(rule) == 1
     assert (
-        rendered.index("A ticket that only changes documents has no `TEST:` line.")
+        rendered.index("Documents-only tickets have none")
         < rendered.index(rule)
         < rendered.index("## Commands")
     )
@@ -558,22 +558,22 @@ def test_test_tier_blocks_are_identical_in_worker_tester_and_proposer():
     assert blocks[0] == blocks[1] == blocks[2]
 
 
-def test_planner_points_test_lines_at_the_narrowest_tier(tmp_path):
+def test_planner_points_test_commands_at_the_narrowest_tier(tmp_path):
     rendered = _render_in_process(tmp_path, "planner.md")
-    assert "point `TEST:` at the narrowest tier directory or file" in rendered
-    assert (
-        "TEST: <tests to run for this ticket in the repo's test runner, e.g. pytest "
-        "tests/test_x.py, go test"
-    ) in rendered
+    assert "point it at the narrowest tier directory or file" in rendered
+    assert '"test_commands": {"<id>": "<command>"}' in rendered
+    ticket_format = rendered.split("```")[1]
+    assert not [line for line in ticket_format.splitlines() if line.lower().startswith("test:")]
+    assert not [line for line in rendered.splitlines() if line.lower().startswith("test:")]
 
 
 @pytest.mark.req("REQ-380")
 def test_req380_planner_examples(tmp_path):
     rendered = _render_in_process(tmp_path, "planner.md")
-    test_line = next(line for line in rendered.splitlines() if line.startswith("TEST: <"))
+    description = next(line for line in rendered.splitlines() if "`test_commands`, a map" in line)
     for runner in ("pytest", "go test", "vitest", "cargo test", "mvn"):
-        assert runner in test_line
-    assert "never in a runner the repo does not use" in rendered
+        assert runner in description
+    assert "never in a runner the repo does not use" in description
     raw = (
         resources.files("beads_orch").joinpath("prompts", "planner.md").read_text(encoding="utf-8")
     )
@@ -818,3 +818,9 @@ def test_req366_bundled_prompts():
         assert "$DECISIONS" not in text and "$SYS_DECISIONS" not in text, name
         if name in FIRST_LINES:
             assert text.splitlines()[0] == FIRST_LINES[name], name
+
+
+def test_planner_repo_overview_shows_setup_and_gate_separately(tmp_path: Path):
+    setup = '. .venv/bin/activate && export PYTHONPATH="$PWD/src"'
+    text = _render_in_process(tmp_path, "planner.md", gate_setup=setup)
+    assert f"setup `{setup}`, gate `true`" in text

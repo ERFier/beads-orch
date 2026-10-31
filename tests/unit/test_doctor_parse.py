@@ -6,6 +6,7 @@ import os
 
 import pytest
 
+from beads_orch.beads import missing_metadata_flags
 from beads_orch.doctor import version_of
 
 
@@ -149,3 +150,23 @@ def test_first_program(command, want):
     from beads_orch.doctor import _first_program
 
     assert _first_program(command) == want
+
+
+CREATE = "  -d <text>\n  --metadata <json object>\n"
+UPDATE = "  --set-metadata <k=v>\n  --unset-metadata <k>\n  --title <text>\n"
+
+
+@pytest.mark.parametrize(
+    ("create", "update", "want"),
+    [
+        (CREATE, UPDATE, []),
+        (CREATE.replace("--metadata", "--meta"), UPDATE, ["--metadata"]),
+        (CREATE, UPDATE.replace("--set-metadata", "--set"), ["--set-metadata"]),
+        (CREATE, UPDATE.replace("--unset-metadata", "--unset"), ["--unset-metadata"]),
+        ("", "", ["--metadata", "--set-metadata", "--unset-metadata"]),
+        # `--metadata` must not be matched inside `--set-metadata`
+        ("--set-metadata", UPDATE, ["--metadata"]),
+    ],
+)
+def test_missing_metadata_flags(create, update, want):
+    assert missing_metadata_flags(create, update) == want
