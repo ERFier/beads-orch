@@ -184,3 +184,14 @@ def test_req443_repo_layer_outside_its_repo_is_rejected() -> None:
     other = lay("repo", "r.toml", {"repos": {"other": {"test_command": "x"}}}, repo="app")
     with pytest.raises(LayerError, match="outside this repo"):
         merge([other])
+
+
+@pytest.mark.parametrize(("name", "key"), [("lock", "general"), ("unset", "notify")])
+def test_req442_team_cannot_lock_or_unset_a_prefix_it_only_partly_may_set(
+    name: str, key: str
+) -> None:
+    layer = lay("team", "team.toml", {"layer": {name: [key]}}, {f"layer.{name}": 1})
+    with pytest.raises(LayerError) as exc:
+        check_layer(layer, strict=True)
+    assert key in str(exc.value)
+    assert "team.toml" in str(exc.value)

@@ -235,13 +235,15 @@ def _scope_text(path: str, scope: str) -> str:
 
 
 def _prefix_allows(path: str, scope: str) -> bool:
+    """A table prefix may be locked or unset only if the scope may set every key below it."""
     parts = tuple(path.split("."))
-    return any(
-        len(parts) < len(pattern := tuple(k.path.split(".")))
-        and confkeys._matches(pattern[: len(parts)], parts)
-        and scope in k.allowed_scopes()
+    below = [
+        k
         for k in confkeys.KEYS
-    )
+        if len(parts) < len(pattern := tuple(k.path.split(".")))
+        and confkeys._matches(pattern[: len(parts)], parts)
+    ]
+    return bool(below) and all(scope in k.allowed_scopes() for k in below)
 
 
 def _may_set(path: str, scope: str) -> bool:
