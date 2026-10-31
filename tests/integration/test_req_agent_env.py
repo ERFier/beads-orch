@@ -9,10 +9,13 @@ import sys
 import sysconfig
 from pathlib import Path
 
+import pytest
+
 from beads_orch import doctor
 from beads_orch.agents import render
 from beads_orch.config import C
 from tests.conftest import path_behind_fakes, write_failing_bd
+from tests.fakes.engine_bin import engine_bin
 from tests.unit.test_req_agent_env import HOOK, PROMPTS, SRC
 
 
@@ -60,6 +63,29 @@ def test_req12_pipx_path_unchanged_apart_from_data_bin(workspace, monkeypatch, t
     _run_once(ws, env)
     d = json.loads(out.read_text(encoding="utf-8").splitlines()[0])
     assert d["PATH"] == os.pathsep.join([str(ws.sys / ".orchestra" / "bin"), pipx_path])
+
+
+@pytest.mark.parametrize("containers", [False, True])
+def test_engine_endpoint_in_orchs_environment(workspace, monkeypatch, tmp_path, containers):
+    ws = workspace()
+    if containers:
+        toml = ws.sys / "orch.toml"
+        toml.write_text(
+            toml.read_text(encoding="utf-8") + '\n[containers]\nengine = "podman"\n',
+            encoding="utf-8",
+        )
+    env, _venv, _scripts, out, _gates, path = _prepare(ws, tmp_path, monkeypatch)
+    env |= {
+        "PATH": f"{engine_bin(tmp_path)}{os.pathsep}{path}",
+        "DOCKER_HOST": "unix:///run/docker.sock",
+        "CONTAINER_HOST": "ssh://u@h",
+        "HOME": "/h",
+    }
+    _run_once(ws, env)
+    d = json.loads(out.read_text(encoding="utf-8").splitlines()[0])
+    assert d["HOME"] == "/h"
+    assert "DOCKER_HOST" not in d
+    assert "CONTAINER_HOST" not in d
 
 
 def _real(p):

@@ -21,7 +21,19 @@ from typing import NamedTuple
 
 from . import secrets
 
-SCRUBBED_VARS = ("ORCH_CONFIG", "VIRTUAL_ENV", "PYTHONHOME", "PYTHONPATH")
+SCRUBBED_VARS = (
+    "ORCH_CONFIG",
+    "VIRTUAL_ENV",
+    "PYTHONHOME",
+    "PYTHONPATH",
+    "DOCKER_HOST",
+    "DOCKER_CONTEXT",
+    "DOCKER_CERT_PATH",
+    "DOCKER_TLS_VERIFY",
+    "CONTAINER_HOST",
+    "CONTAINER_CONNECTION",
+    "CONTAINER_SSHKEY",
+)
 
 
 _log_lock = threading.Lock()
@@ -387,7 +399,8 @@ def _norm(path: str) -> str:
 def scrub_env(env: dict[str, str], bin_dir: Path) -> dict[str, str]:
     """Return a copy of env without orch's Python environment (ADR-0007 Decision 3).
 
-    Removes SCRUBBED_VARS, drops PATH entries that resolve to the running interpreter's scripts
+    Removes SCRUBBED_VARS (including the container engine variables, ADR-0083 Decision 5.1, next
+    to ADR-0007), drops PATH entries that resolve to the running interpreter's scripts
     directory or to the virtualenv's bin/Scripts directory, and prepends bin_dir.
     """
     out = {k: v for k, v in env.items() if k not in SCRUBBED_VARS}
