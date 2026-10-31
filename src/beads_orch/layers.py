@@ -534,6 +534,8 @@ def _team_git(team: dict, home: Path, file: str) -> Layer:
             f"cannot read {_clean(file)} at commit {rev} in {_clean(path)} "
             f"(orch never fetches): {_clean(done.stderr.strip())}",
         )
+    if "\ufffd" in done.stdout:
+        raise _team_fail(source, "file", "not valid UTF-8")
     return _team_parse(source, done.stdout)
 
 
@@ -757,6 +759,8 @@ def _repo_read(db: str, rc: Any, repo: Path, base: str, tip: str) -> tuple[str, 
         return source, "", f"git failed: {_clean(exc)}"
     if done.returncode != 0:
         return source, "", f"{_clean(rc)} is missing on base branch {_clean(base)}"
+    if "\ufffd" in done.stdout:  # util.sh decodes with errors="replace"
+        return source, "", f"{_clean(rc)} is not valid UTF-8"
     return source, done.stdout, None
 
 
