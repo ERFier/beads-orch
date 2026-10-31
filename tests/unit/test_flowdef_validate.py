@@ -131,16 +131,21 @@ def path_record(duration_s=1.5):
     }
 
 
-def test_req438_valid_overlay(doc):
-    doc["instances"] = [
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {},
         {
-            **instance(),
             "role": None,
             "loops": {"sendbacks": 2},
             "path": [path_record()],
             "queue": 3,
-        }
-    ]
+        },
+    ],
+    ids=["no-optional-keys", "all-optional-keys"],
+)
+def test_req438_valid_overlay(doc, extra):
+    doc["instances"] = [{**instance(), **extra}]
     assert validate(doc) == []
 
 
@@ -189,11 +194,6 @@ def test_req438_invalid_overlay_shape(doc, key, value, expected):
     problems = validate(doc)
     assert len(problems) == 1
     assert problems[0].startswith(f"instance x-1: {expected}")
-
-
-def test_req438_optional_keys_absent(doc):
-    doc["instances"] = [instance()]
-    assert validate(doc) == []
 
 
 @pytest.mark.parametrize(
