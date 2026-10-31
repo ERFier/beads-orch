@@ -250,28 +250,39 @@ def test_a_child_row_read_before_its_parent_was_judged_is_not_run_with_stale_lab
 
     monkeypatch.setitem(loop.KINDS, "k", record)
 
+    reads = [0]  # generation of the ready read the selections below were made from
+    picked: list[tuple[int, str, str]] = []
+
     def pick(paused, paused_until, s, ready_by_db, **kw):
         for db, rs in ready_by_db.items():
             if rs:
                 labels = rs[0].get("labels") or []
-                return db, rs[0], "replan" if "role:replan" in labels else "test"
+                role = "replan" if "role:replan" in labels else "test"
+                picked.append((reads[0], rs[0]["id"], role))
+                return db, rs[0], role
         return None, None, None
 
     monkeypatch.setattr(loop, "next_ticket", pick)
-    captured, stale_read = [], threading.Event()
+    parents: list = []
+    child_made, snapshot_taken = threading.Event(), threading.Event()
+    waits: list[bool] = []  # every synchronisation wait must succeed
     real_start, real_read = loop.pool.Pool.start, loop.read_ready
 
-    def start(self, *a, **k):
-        job = real_start(self, *a, **k)
-        if job is not None:
-            captured.append(job)
+    def start(self, kind, *a, **k):
+        job = real_start(self, kind, *a, **k)
+        if job is not None and job.kind == "ticket" and job.tid == "a-1":
+            parents.append(job)
         return job
 
     def read():
-        got = real_read()
-        if any(r["id"] == "a-1.1" for r in got["a"]) and not stale_read.is_set():
-            stale_read.set()  # the row has its inherited labels; now the parent cleans up
-            captured[0].done.wait(10)  # and its job ends before the next selection
+        reads[0] += 1
+        if not parents or snapshot_taken.is_set():
+            return real_read()
+        waits.append(child_made.wait(10))  # the child exists with its inherited labels
+        got = real_read()  # the stale snapshot
+        assert any(r["id"] == "a-1.1" for r in got["a"])
+        snapshot_taken.set()  # only now may the parent clean up and end
+        waits.append(parents[0].done.wait(10))  # its key is released before the next selection
         return got
 
     monkeypatch.setattr(loop.pool.Pool, "start", start)
@@ -284,7 +295,8 @@ def test_a_child_row_read_before_its_parent_was_judged_is_not_run_with_stale_lab
             "labels": ["role:replan", "role:test"],
             "issue_type": "task",
         }
-        stale_read.wait(10)
+        child_made.set()
+        waits.append(snapshot_taken.wait(10))
         rows["a-1.1"]["labels"] = ["role:test"]
         rows["a-1"]["status"] = "closed"
 
@@ -292,5 +304,9 @@ def test_a_child_row_read_before_its_parent_was_judged_is_not_run_with_stale_lab
     behaviour["a-2"] = lambda i, s: rows["a-2"].update(status="closed")
     behaviour["a-1.1"] = lambda i, s: rows["a-1.1"].update(status="closed")
     loop.run(once=True)
-    assert roles["a-2"] == ["test"]  # a sibling is not held
-    assert roles["a-1.1"] == ["test"]  # first run is after a fresh read, never as a replan
+    assert waits and all(waits)
+    gen = {tid: g for g, tid, _ in reversed(picked)}  # first selection of each ticket
+    assert gen["a-2"] == gen["a-1"]  # a sibling starts in the same pass as the parent
+    assert gen["a-1.1"] > gen["a-1"] + 1  # not from the stale snapshot read during the parent
+    assert [r for _, tid, r in picked if tid == "a-1.1"] == ["test"]  # never as a replan
+    assert roles["a-1.1"] == ["test"]
