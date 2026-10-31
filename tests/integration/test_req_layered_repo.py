@@ -170,6 +170,59 @@ def test_req443_value_check_across_scopes(tmp_path, capsys):
     assert "gate_rules" not in cfg.repos["app"]
 
 
+def test_req445_bad_gate_values_are_ignored_not_fatal(tmp_path, capsys):
+    cases = [
+        ('gate_target_s = "x"\n', "gate_target_s"),
+        ("gate_target_s = 600\n", "gate_debt_role"),  # no work role `test`
+        ("test_command = 5\n", "test_command"),
+    ]
+    for n, (body, word) in enumerate(cases):
+        root = tmp_path / str(n)
+        root.mkdir()
+        path, _ = _setup(root, body, 'test_command = "true"\nrepo_config = ".orch/repo.toml"\n')
+        cfg = _load(path)
+        out = capsys.readouterr().out
+        assert "app: repo config ignored:" in out and word in out
+        assert cfg.repos["app"]["test_command"] == "true"
+        assert cfg.layers.states["repo.app"].startswith("ignored: ")
+
+
+def _gate_flow(workspace, tmp_path, repo_file):
+    """Run one ticket through `orch run --once` and approval; return the merge gate's marker."""
+    from tests.e2e.test_req_merge_gate import _develop, _set_keys, _ticket
+
+    ws = workspace()
+    marker = tmp_path / "gate-runs"
+    toolkit = ws.root / "csaf-toolkit"
+    _git(toolkit, "switch", "-q", "develop")
+    (toolkit / ".orch").mkdir()
+    (toolkit / ".orch" / "repo.toml").write_text(repo_file.format(m=marker))
+    _git(toolkit, "add", ".orch/repo.toml")
+    _git(toolkit, "commit", "-qm", "repo file")
+    _set_keys(
+        ws,
+        f'test_command = "echo ws >> {marker}"\nrepo_config = ".orch/repo.toml"',
+    )
+    tid = _ticket(ws, "no test line here")
+    ws.orch("run", "--once")
+    (toolkit / "base-change.txt").write_text("x\n")
+    _git(toolkit, "add", "base-change.txt")
+    _git(toolkit, "commit", "-qm", "base")
+    before = _develop(ws)
+    out = ws.approve_and_run(tid)
+    assert "merged into" in out and _develop(ws) != before
+    return set(marker.read_text().split())
+
+
+def test_req439_gate_command_comes_from_the_repo_file(workspace, tmp_path):
+    assert _gate_flow(workspace, tmp_path, 'test_command = "echo repo >> {m}"\n') == {"repo"}
+
+
+def test_req442_ignored_repo_file_leaves_the_workspace_gate(workspace, tmp_path):
+    body = 'test_command = "echo repo >> {m}"\n[general]\ngate_shell = ["sh"]\n'
+    assert _gate_flow(workspace, tmp_path, body) == {"ws"}
+
+
 def test_req444_secret_in_the_repo_file(tmp_path, capsys):
     path, _ = _setup(tmp_path, '[notify]\nntfy_token = "abc"\n')
     cfg = _load(path)

@@ -706,14 +706,28 @@ def _first_leaf(key: str, value: Any) -> str:
 
 
 def _repo_value_checks(data: dict) -> None:
+    """The `Config.load` checks that read `repos`, run on the candidate merge."""
     from . import config
 
+    repos, roles = data["repos"], data.get("roles", {})
     config._check_general(data.get("general", {}))
-    config._check_gate_keys(data.get("general", {}), data["repos"])
-    config._check_gate_rules(data["repos"])
-    config._check_gate_backends(data["repos"])
-    config._check_approval(data["repos"])
-    config._check_test_budget(data["repos"])
+    config._check_gate_keys(data.get("general", {}), repos)
+    for db, repo in repos.items():
+        if isinstance(repo, dict) and "test_command" in repo:
+            if not isinstance(repo["test_command"], str):
+                raise config.ConfigError(
+                    f"orch.toml: [repos.{db}] test_command must be a string, "
+                    f"got {repo['test_command']!r}"
+                )
+    config._check_gate_rules(repos)
+    config._check_gate_backends(repos)
+    config._check_approval(repos)
+    config._check_gate_target(repos, roles)
+    config._check_conflict_role(repos, roles)
+    config._check_test_budget(repos)
+    pipelines = config._check_pipelines(repos, roles)
+    system = data.get("workspace", {}).get("system_repo", "")
+    config._check_candidates(data.get("candidates"), roles, repos, system, pipelines)
 
 
 def _repo_tip(repo: Path, base: str) -> str:
