@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from beads_orch import beads, kinds
+from beads_orch import beads, kinds, state
 from beads_orch.config import C
 
 DB = "csaf-toolkit"
@@ -64,6 +64,25 @@ def test_req413_claimed_by_a_person(workspace, tmp_path, capfd):
     for _ in range(2):  # two passes
         assert beads.claimed(DB, tid) is False
     assert ws.issues(DB)[tid] == before
+    assert capfd.readouterr().out.count(f"{tid}: claimed by alice, skipped") == 1
+
+
+def test_req413_refused_claim_counts_no_attempt_over_several_passes(
+    workspace, tmp_path, monkeypatch, capfd
+):
+    ws = workspace()
+    tid = _ticket(ws, tmp_path)
+    C.__init__()
+    C.load(ws.sys / "orch.toml")
+    beads._claim_logged.clear()
+    monkeypatch.setattr(beads, "claim", lambda db, t: "alice")  # a person claimed it first
+    s = state.load_state()
+    for _ in range(3):  # three passes, each reads the ticket again
+        kinds.process_work(DB, beads.issue(DB, tid), "impl-simple", C.roles["impl-simple"], s)
+    st = s["tickets"].get(f"{DB}:{tid}", {})
+    assert st.get("attempts", 0) == 0 and not st.get("history")
+    i = ws.issues(DB)[tid]
+    assert i["status"] == "open" and not i.get("assignee")
     assert capfd.readouterr().out.count(f"{tid}: claimed by alice, skipped") == 1
 
 
