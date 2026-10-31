@@ -30,6 +30,7 @@ from . import (
     __version__,
     approval,
     candidates,
+    containers,  # noqa: F401 -- importing it registers the container-engine feature
     decisions,
     doctor,
     flow,
