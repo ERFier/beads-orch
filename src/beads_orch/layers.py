@@ -167,6 +167,8 @@ class Layer:
     data: dict
     lines: dict[str, int]
     repo: str | None = None
+    raw: dict | None = None  # the file's parsed data before any stripping (file layers only)
+    version: tuple[int, int] | None = None  # (st_mtime_ns, st_size) from the stat before the read
 
 
 class LayerError(ValueError):
@@ -485,7 +487,8 @@ def read_file(path: Path, scope: str) -> Layer | None:
     """Parse one layer file; None when it is missing, LayerError when it is unusable."""
     source = str(path)
     try:
-        if not stat.S_ISREG(path.stat().st_mode):
+        info = path.stat()
+        if not stat.S_ISREG(info.st_mode):
             raise LayerError(source, None, "file", "expected a readable regular file")
         text = path.read_text(encoding="utf-8")
         data = tomllib.loads(text)
@@ -495,7 +498,8 @@ def read_file(path: Path, scope: str) -> Layer | None:
         raise
     except (OSError, ValueError, RecursionError) as exc:  # ValueError covers TOML and decoding
         raise LayerError(source, None, "file", _clean(exc)) from exc
-    return Layer(scope, source, data, locate(text))
+    version = (info.st_mtime_ns, info.st_size)
+    return Layer(scope, source, data, locate(text), raw=data, version=version)
 
 
 @dataclass
@@ -509,6 +513,18 @@ class Loaded:
 
     def layer(self, scope: str) -> Layer | None:
         return next((layer for layer in self.layers if layer.scope == scope), None)
+
+    @property
+    def machine_raw(self) -> dict | None:
+        """The machine file's unstripped data for schedule.py; None when the file is absent."""
+        layer = self.layer("machine")
+        return layer.raw if layer is not None else None
+
+    @property
+    def machine_version(self) -> tuple[int, int] | None:
+        """The machine file's (mtime_ns, size) from the stat before its read."""
+        layer = self.layer("machine")
+        return layer.version if layer is not None else None
 
 
 def _known_tables() -> frozenset[str]:
