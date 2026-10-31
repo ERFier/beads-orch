@@ -68,7 +68,7 @@ from .hooks import KINDS, emit, load_plugins
 from .kinds import NO_CHANGE_REASON, choose_tool, notify_deferred
 from .notify import event as notify_event
 from .notify import safe, ticket_text
-from .shared import INSTANCE_RE, adopt, instance_id
+from .shared import INSTANCE_RE, adopt, instance_id, migrate
 from .state import (
     add_run,
     approval_of,
@@ -1191,6 +1191,8 @@ def run(once=False, max_tickets=None):
                 log(f"claimed by another orch instance {who}: {ctid}")
         for odb, otid in _orphaned_in_progress(skip_tid=recovered):
             log(f"possibly orphaned in_progress: {otid} ({odb})")
+        migrate(s)
+        save_state(s)
 
         pipeline.note_start(s)
         clear_abort()
