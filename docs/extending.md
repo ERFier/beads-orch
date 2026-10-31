@@ -291,6 +291,83 @@ A problem is logged once, as `<tid>: gate report: <problem>`, built from fixed w
 
 orch removes both after the gate, after a pass, a failure, a timeout or an exception; a failed removal is logged (`gate changed-paths file not removed: …`, `gate report directory not removed: …`). If orch cannot create them, the gate fails as `env` (`gate data files not created: <error>`) without running the command. `ORCH_GATE_STATUS` keeps its meaning (see [Gate setup](#gate-setup-reposdb-gate_setup)).
 
+### Gates in other languages
+
+orch itself is language-neutral: `test_command` and a ticket's `TEST:` line are any command that runs in the gate shell. `orch init` suggests one for pytest, Go, Vitest, Cargo and Maven. This section shows how to give such a gate the JUnit report of [Gate variables and files](#gate-variables-and-files) and how to run only the affected tests. Each option below was checked against the runner's documentation for the version named next to it; check the option again when you upgrade the runner.
+
+**JUnit reports.** Every recipe writes the report only where `ORCH_GATE_REPORT` is set, so the same command works in an attempt gate, on a developer machine and in CI, where the variable is unset. Each guard uses `${ORCH_GATE_REPORT:+…}`, `-n "${ORCH_GATE_REPORT:-}"` or `-z "${ORCH_GATE_REPORT:-}"`. Use one file name per run; a second run in the same command needs a second name.
+
+```bash
+# pytest (checked against pytest 9.2: --junitxml)
+pytest ${ORCH_GATE_REPORT:+--junitxml="$ORCH_GATE_REPORT/pytest.xml"}
+
+# Go with gotestsum (checked against gotestsum 1.12: --junitfile, go test arguments after --)
+gotestsum ${ORCH_GATE_REPORT:+--junitfile "$ORCH_GATE_REPORT/go.xml"} -- ./...
+
+# Vitest (checked against Vitest 3: the junit reporter and --outputFile.junit)
+npx vitest run ${ORCH_GATE_REPORT:+--reporter=default --reporter=junit --outputFile.junit="$ORCH_GATE_REPORT/vitest.xml"}
+
+# Jest with jest-junit (checked against Jest 30 and jest-junit 16: JEST_JUNIT_OUTPUT_DIR, default file junit.xml)
+env ${ORCH_GATE_REPORT:+JEST_JUNIT_OUTPUT_DIR="$ORCH_GATE_REPORT"} npx jest ${ORCH_GATE_REPORT:+--reporters=default --reporters=jest-junit}
+
+# Rust with cargo nextest (checked against cargo-nextest 0.9; needs a profile, see below)
+cargo nextest run --profile orch; s=$?; [ -z "${ORCH_GATE_REPORT:-}" ] || cp target/nextest/orch/junit.xml "$ORCH_GATE_REPORT/nextest.xml"; exit $s
+
+# Java with Maven Surefire (checked against Surefire 3.5: target/surefire-reports/TEST-*.xml)
+mvn -B test; s=$?; [ -z "${ORCH_GATE_REPORT:-}" ] || cp target/surefire-reports/TEST-*.xml "$ORCH_GATE_REPORT"/; exit $s
+
+# Java or Kotlin with Gradle (checked against Gradle 8: build/test-results/test/TEST-*.xml)
+./gradlew test; s=$?; [ -z "${ORCH_GATE_REPORT:-}" ] || cp build/test-results/test/TEST-*.xml "$ORCH_GATE_REPORT"/; exit $s
+```
+
+For cargo-nextest, add the profile to `.config/nextest.toml`. nextest writes the file under `target/nextest/orch/`, which is why the recipe copies it:
+
+```toml
+[profile.orch.junit]
+path = "junit.xml"
+```
+
+The copying recipes keep the exit status of the test run in `s`, so a failing test fails the gate and a missing report never does. Surefire and Gradle write one file per test class and orch reads at most 16 files (see the limits in [Gate variables and files](#gate-variables-and-files)); a project with more test classes gets a partial report and the problem `read 16 of <m> files (<k> skipped: count)` in the log. Merge the files into one before the copy if you need all of them.
+
+**What needs the report.** `orch metrics --tests`, the test budget's `est_s`, `added_tests` and `added_e2e` ([The test budget](#the-test-budget-adr-0029)) and the summary in the gate-debt ticket read the report. `orch doctor` warns when a test budget gets none. Without a report the gate works as before: its result is the exit status alone.
+
+**Failing tests in findings.** The ids of failing tests in a finding come from pytest summary lines (`FAILED path::name`) only. For every other runner a finding carries the tail of the gate output.
+
+**Affected tests.** A gate can use `ORCH_GATE_CHANGED` (see [Gate variables and files](#gate-variables-and-files)) to run only the tests that a change can affect. Read the file NUL-separated, pass the paths after `--`, never `eval` them; `*` or an empty file selects everything. Changed paths never enter the command string (ADR-0028).
+
+```bash
+# Go: the package directories of the changed .go files (checked against Go 1.24)
+mapfile -d '' -t changed < "${ORCH_GATE_CHANGED:-/dev/null}"
+pkgs=()
+for f in "${changed[@]}"; do
+  case "$f" in
+    '*'|go.mod|go.sum) pkgs=(./...); break ;;
+    *.go) pkgs+=("./$(dirname -- "$f")") ;;
+  esac
+done
+[ "${#changed[@]}" -eq 0 ] && pkgs=(./...)
+[ "${#pkgs[@]}" -eq 0 ] && exit 0   # no Go file changed
+go test "${pkgs[@]}"
+```
+
+```bash
+# Vitest: only the tests that import a changed file (checked against Vitest 3: vitest related)
+mapfile -d '' -t changed < "${ORCH_GATE_CHANGED:-/dev/null}"
+{ [ "${#changed[@]}" -eq 0 ] || [ "${changed[0]}" = "*" ]; } && exec npx vitest run
+npx vitest related --run "${changed[@]/#/./}"   # "./" + path: no argument starts with "-"
+```
+
+Vitest differs from the other runners here: its command-line parser (cac) puts arguments after `--` into a separate list that `vitest related` does not read, so `vitest related --run -- <paths>` selects no tests and exits 0. The paths go as positional arguments instead, each prefixed `./` so none starts with `-`.
+
+```bash
+# Jest: only the tests related to a changed file (checked against Jest 30: --findRelatedTests)
+mapfile -d '' -t changed < "${ORCH_GATE_CHANGED:-/dev/null}"
+{ [ "${#changed[@]}" -eq 0 ] || [ "${changed[0]}" = "*" ]; } && exec npx jest
+npx jest --findRelatedTests -- "${changed[@]}"
+```
+
+Go's test cache often makes the Go selection unnecessary: `go test ./...` re-runs only the packages whose inputs changed. Put a script like these in the repo and call it from `test_command`. For path classes, such as "documentation only, run no tests", use [`gate_rules`](#gate-rules-reposdbgate_rules-adr-0061) rather than a script. This repo's own `tests/affected.py` is an example of a selector for pytest; it is not shipped with orch.
+
 ### Journal fields `scope` and `tests`
 
 Every gate line in the run journal gets the field `scope` (`attempt`, `integration` or `full`); a rerun line carries the scope of the gate it reruns, a reused line the scope of its gate. Lines written by an older orch have no `scope` and are read as `full` for stage `merge` and `release`, `attempt` for stage `attempt`, and the rerun stage's scope for stage `rerun`.
@@ -1551,7 +1628,7 @@ orch-agent result --status done --summary "Added the parser and two tests"
 - **Without a shell:** use `orch-agent result` first, because it checks the JSON. An agent that cannot run shell commands (for example the read-only tool the template gives the answerer) writes the same JSON object with its file-writing tool directly to `$RESULT_PATH`, in one write and without temporary copies. The bundled answerer prompt leads with the file tool for that reason; the other result-writing prompts name it as a fallback. orch reads either file the same way: as untrusted JSON, known fields only (REQ-18), and an unreadable file gets one repair run. The path is orch's own value (from the run's working directory), never taken from ticket text. The continuation and repair messages name both ways and the path.
 - **Hand-written files:** custom prompts may still write `$RESULT_FILE` or `$RESULT_PATH` by hand. If orch cannot read such a file, it logs `result file invalid: …` with the reason instead of a generic "agent run failed". `$RESULT_PATH` has no default: a custom prompt rendered by a custom call path keeps it literal.
 - **Migration:** additive. Custom prompts keep `$RESULT_FILE` and `$ORCH result`; users of `orch prompts --copy` can add the file-tool fallback sentence using `$RESULT_PATH`.
-- **Fields:** the other result fields (for example the answerer's `option`, `answer`, `general`, `escalate`, `reason`) are described by each role's prompt; the answerer result carries `"status": "done"`.
+- **Fields:** the other result fields (for example the answerer's `option`, `answer`, `general`, `escalate`, `reason`, and the optional `test_commands` of plan and replan results, see [Result file](reference/result-file.md#test_commands)) are described by each role's prompt; the answerer result carries `"status": "done"`.
 
 ### Allocating sequential ids (ADR-0051, ADR-0055)
 
@@ -1596,9 +1673,9 @@ EOF
 A decision is a Beads issue of type `decision`, not a line in a file. orch creates and registers it; the prompt shows the ones that apply.
 
 - **Writers.** An architect reports one decision in the result field `decision` (see [Result file](reference/result-file.md#decision)); orch creates and registers the record when the ticket merges. A human registers records with `orch decisions import` (from an existing decision log or ADR folder) or `orch decisions accept` (existing `decision` issues as they are now). An agent that creates or edits a `decision` issue with `bd` makes no decision: a new issue is not registered, and an edited registered record shows as `changed`.
-- **Records and registry.** Before the ticket merges, orch creates the record (priority 4, no parent, no `role:` label, so it is never dispatched, with labels `decision` and `area:<name>` per area). After the merge succeeds it registers the record in the state map `decisions` (SHA-256 of title and description, date, ADR, areas, change, scope, `superseded_by`, source) and closes it. Only a registered record whose stored text still matches its SHA-256 counts as a decision; `orch decisions list` shows the others as `changed` or `missing`.
+- **Records and registry.** Before the ticket merges, orch creates the record (priority 4, no parent, no `role:` label, so it is never dispatched, with labels `decision` and `area:<name>` per area). After the merge succeeds it registers the record in the state map `decisions` (SHA-256 of title and description, date, ADR, areas, change, scope, `superseded_by`, `retired`, source) and closes it. Only a registered record whose stored text still matches its SHA-256 counts as a decision; `orch decisions list` shows the others as `changed` or `missing`.
 - **Scopes.** A decision made in a change ticket has the scope `change:<name>`; the change merge moves it to `base`. A decision of a ticket outside a change has the scope `base` from its merge. A decision-only ticket (no file changes) merges as an empty commit and is reviewed like any other.
-- **Supersession.** `supersedes` in the result names registered, unsuperseded records of the same repo. The registry marks them (`superseded_by`) and mirrors it as a `supersedes` dependency; a superseded record no longer reaches the prompt.
+- **Supersession.** `supersedes` in the result names registered, unsuperseded records of the same repo. The registry marks them (`superseded_by`) and mirrors it as a `supersedes` dependency; a superseded record no longer reaches the prompt. A human can also supersede records with `orch decisions retire --by`.
 - **Selection.** The prompt part "project decisions" lists, newest first, every base decision without an ADR, the base decisions with an ADR whose areas match the ticket's `area:<name>` labels, and the decisions of the ticket's change: one line each, within 6000 characters in total, with a final line `- (N more decisions left out; orch decisions list --repo <db>)` when the rest does not fit.
 
 Commands (for humans; `orch-agent` has none):
@@ -1606,8 +1683,9 @@ Commands (for humans; `orch-agent` has none):
 | Command | What it does |
 |---|---|
 | `orch decisions import --repo <db> <path> [--dry-run] [--only <key>]...` | Reads a decision log (lines starting with `- `, optional date and `[ADR-nnnn]`) or an ADR folder (one entry per numbered Markdown file), creates, registers and closes one record per entry. Idempotent: an entry already registered (by key or ADR) prints `already registered`. `--dry-run` only lists the entries. `--only` limits the import to the given keys and exits 2 for a key not in the source. |
-| `orch decisions list --repo <db>` | One line per registered record: id, date, ADR, scope, state (`ok`, `changed`, `missing` or `superseded by <id>`) and title. |
+| `orch decisions list --repo <db>` | One line per registered record: id, date, ADR, scope, state (`ok`, `changed`, `missing`, `retired` or `superseded by <id>`) and title. |
 | `orch decisions accept --repo <db> <id>...` | Registers existing issues of type `decision` that are not registered yet, as they are now, with scope `base` and source `accept`. All ids are checked before any is registered: an invalid, repeated or already registered id prints `decisions accept: <id>: invalid or already registered` and exits 2; an issue of another type prints `decisions accept: <id>: not a decision` and exits 2. Use it for a record a human wrote by hand, or to register records again after the registry in `.orchestra/state.json` was lost. It cannot take back an edit of a registered record: that record stays `changed` until its title and description are restored to the registered text. |
+| `orch decisions retire --repo <db> <id>... [--by <id>] --reason <text>` | Takes registered records out of the prompt. Without `--by`, the records are retired; with `--by`, they are superseded by that record and linked with a `supersedes` dependency. It checks every id and `--by` before writing: each must be registered, not superseded or retired, not repeated, and `--by` must not be one of the ids. An empty reason is refused. A failure prints `decisions retire: <id>: <why>` and exits 2 without writing anything. The reason, with control characters removed and cut to 200 characters, is kept in the registry field `retired` and added as a Beads comment: `Retired (orch decisions retire): <reason>` or `Superseded by <id> (orch decisions retire): <reason>`. A failing comment or link prints a warning and exits 0. The record's status, labels and text stay as they are. A `missing` or `changed` record can be retired. There is no undo command yet; remove `retired` from the entry in `.orchestra/state.json` while orch is stopped. |
 
 | Key | Status | Description |
 |---|---|---|
@@ -1791,6 +1869,119 @@ def chat(n) -> bool:
 - It reads its secrets with `secrets.resolve`, never from `os.environ` directly. The example above looks up the secret `chat-token`: `orch secret set chat-token` stores it in the keyring, and `ORCH_SECRET_CHAT_TOKEN` supplies it through the environment. `[notify]` accepts a secret reference table only for `ntfy_url` and `ntfy_token`, so a plugin does not put one under its own `[notify]` key.
 - `ntfy` and `hook` are built in and cannot be replaced; a second plugin channel of the same name replaces the first. Names match `[a-z][a-z0-9-]{0,39}`.
 - To send an event from a plugin, call `notify.event(name, text, db=..., subject=..., title=...)` with a name of the [catalogue](#notifications); an unknown name is sent as `message`. It never raises.
+
+### Gate backends (ADR-0079)
+
+A gate backend is plugin code that runs a stage's gate in place of the built-in `shell` backend, which is today's gate (the gate shell, `gate_setup`, `ORCH_GATE_STATUS`, `classify_gate`) and the default of every stage. orch keeps the controller parts: the choice of the command (`TEST:` line, `gate_rules`), reuse, admission, the timeout, rerun, flaky counting, the journal line and the send-back. A backend only says how a gate is executed and what came out. Register it with `hooks.gate_backend(name)`; the name matches `[a-z][a-z0-9-]{0,39}`, `shell` is reserved, and a second registration of a name replaces the first with a log line. orch makes one instance per gate run and passes the backend's options table.
+
+Two kinds, set by `kind` (subclass `LocalBackend` or `RemoteBackend` from `beads_orch.gatebackends`). Both implement `available() -> str | None` (`None` when it can run, else a short reason for `orch doctor`) and `fingerprint(request) -> str` (a digest of what the backend runs, for [gate reuse](architecture.md#gate-reuse); it should only read files, and a raising `fingerprint` turns reuse off for that gate and never fails it).
+
+- **Local:** `argv(request) -> list[str]` returns the argument list; orch starts the process itself, in the worktree, with admission, the process group, `nice`, the timeout and the resource readings. `parse(request, rc, output) -> dict` turns the exit code and output into a result. The backend never starts a process.
+- **Remote:** `submit(request) -> str` returns a handle for the request's `commit`; `poll(handle) -> dict | None` returns `None` while queued or running.
+
+A backend may set `definition`, a tuple of globs of the files that define what it runs (see below).
+
+#### Request and result
+
+`Request` (frozen dataclass): `repo`, `worktree`, `tree`, `commit`, `stage` (`attempt`, `integration`, `base`, `release`), `selector` (the command orch selected, `gate_rules` included, unchanged), `check` (the attempt check, `""` elsewhere), `setup` (`gate_setup`), `changed` (paths, or `None` for everything), `report_dir`, `env` (the [gate variables](#gate-variables-and-files)), `timeout_s`, `rerun_tests`, `resources` (`gate_workers`, `nice`, `cpus`), `run_dir` and `options`.
+
+What `parse` or `poll` returns is untrusted data (REQ-385): `read_result` reads only these keys, drops the rest and logs a dropped value by name, never by content. Anything that is not a dict is `env`.
+
+| Key | Bound | Otherwise |
+|---|---|---|
+| `status` | `pass`, `fail`, `env`, `timeout` or `unavailable` | `env` |
+| `steps` | at most 50 of `{name, status, duration_s, cache_hit}`; name `[A-Za-z0-9_.:/ -]{1,80}`; status `pass`, `fail`, `skip`, `env` or `timeout`; `duration_s` finite, `0..10^6`; `cache_hit` a bool | the step or value is dropped |
+| `junit` | at most 16 paths, each a regular file inside `report_dir` | the path is dropped |
+| `failed_tests` | at most 10 ids in the form orch already accepts, none starting with `-` | the id is dropped |
+| `output` | the last 64 KiB | cut |
+| `extra_fingerprint` | `[A-Za-z0-9._:-]{0,128}` | dropped |
+
+Step names and test ids are display only; they never become arguments or code.
+
+#### Choosing backends per stage
+
+```toml
+[repos.app.gate_backends]
+attempt = "shell"
+base = ["shell", "dagger"]
+release = "dagger"
+
+[repos.app.gate_backend_options.dagger]
+definition = ["dagger.json", ".dagger/**"]
+rerun = true
+```
+
+The stages are `attempt`, `integration` (a merge into a change's integration branch), `base` (the full merge gate) and `release`; a missing stage is `["shell"]`. A value is a name or a non-empty list of distinct names. `config.load` rejects an unknown stage, an empty list, a duplicate, a malformed name and options of the wrong type; a name no plugin registered is not a load error but a `fail` of the `gate-backends` doctor check and an `env` result at the gate. The backends of a stage run one after the other in the listed order, the stage passes only when every one passed, and the first result that is not `pass` ends it. Each run is one journal line.
+
+With no table, every stage uses `shell` and nothing changes: command, environment, finding text, journal line and fingerprint are those of a workspace without backends.
+
+#### What orch keeps
+
+- **Reuse:** a stage that is exactly `["shell"]` keeps its fingerprint. Otherwise the fingerprint adds each backend's name and `fingerprint(request)`; a passing result's `extra_fingerprint` is stored and compared at reuse. A `gate_ok` record of a remote stage is reused only for the same commit.
+- **Admission:** a local backend takes the stage's admission slot like any gate; a remote backend holds none while it waits.
+- **Rerun and flaky:** `shell` keeps `gate_rerun`. A non-shell backend is rerun once when its options set `rerun = true`, the first result is `fail` and the command was not chosen by `gate_rules`; the rerun request carries `rerun_tests` (the first result's `failed_tests`; empty means the whole selector). A pass on the rerun is a flaky pass, named with the backend.
+- **Journal:** a stage that is not `["shell"]` writes `backend` and `steps` on its gate lines, and `fallback_of` on a line of the `local` fallback. Lines of `shell`-only stages are unchanged; a missing `backend` means `shell`.
+- **Send-back:** for a non-shell backend the finding reads `Acceptance gate failed (<backend>: <selector>), step <step>. Failing tests: <ids>. Reproduce with: orch gate run <ticket> --stage <stage> --backend <backend>.` followed by the output tail; `<step>` is the first failed step or `unknown`.
+
+A backend that raises, is not registered or is not `available()` at gate time gives `env` and never passes or stops the loop.
+
+#### Remote backends
+
+orch never pushes and gives a remote backend only the worktree's commit id; a worktree with uncommitted changes is `unavailable`. A result counts only when `poll` returns it for the handle of that submit. Options in `[repos.<db>.gate_backend_options.<name>]`:
+
+| Option | Default | Meaning |
+|---|---|---|
+| `poll_s` | 30 (5..3600) | seconds between `poll` calls |
+| `queue_timeout_s` | 3600 | how long `poll` may return `None` |
+| `max_runs_per_day` | 20 | submits per repo and backend per UTC day |
+| `fallback` | `ask` | `wait`, `local` or `ask` |
+
+When `submit` or `poll` raises, the queue timeout passes, the cap is reached or the result is `unavailable`, the fallback applies: `wait` keeps polling until `timeout_s` and then counts `timeout`; `local` runs the stage with `shell` instead and journals `fallback_of`; `ask` ends the gate as `env`, which routes the ticket to needs-human without counting an attempt. A fallback never counts as a pass. A backend that pushes a commit somewhere needs its own ADR first (`beads-orch-7aym`).
+
+#### Gate definitions and approval
+
+The files that define what a backend runs live in the repo, so an agent can change them on its branch. The definition globs are the union of each used backend's `definition` and the `definition` option of every backend a repo uses in any stage, `shell` included (for a `Makefile` or `Taskfile.yml` behind `test_command`):
+
+```toml
+[repos.app.gate_backend_options.shell]
+definition = ["Makefile", "ci/**"]
+```
+
+In a repo with `require_approval = "policy"`, a change to a matching path adds the [approval rule](#merge-approval-reposdb-require_approval-reposdbapproval) `gate-definition:<glob>` (it counts for the factor `contract-files`), so a human approves the merge. `orch doctor` warns (check `gate-backends`) when a repo with `require_approval = false` has definition globs. The check also lists each configured backend as `ok`, or `fail` when it is not registered or not available.
+
+#### Replaying a gate: `orch gate run`
+
+`orch gate run <ticket|branch> --stage <attempt|integration|base|release> [--backend <name>]...` runs the gate orch would run, in the ticket's worktree or a temporary detached worktree of the branch (removed afterwards), and prints `<backend>: <status> in <s> s` per backend and a line per failed step; with two or more `--backend`, a last line `backends agree` or `backends differ`. A remote backend runs only when named. It writes no state, journal line, Beads change or ref and takes no instance lock or admission slot (a remote run counts against `max_runs_per_day`). Exit code 0 when every run passed, 1 when one failed, 2 for `env`, `timeout` or `unavailable`.
+
+#### A plugin backend
+
+A backend is plugin code with the trust of `[plugins]`: it runs with the dispatcher's rights, and the `loaded-file` approval rule covers changes to its file.
+
+```python
+import sys
+
+from beads_orch.gatebackends import LocalBackend
+from beads_orch.hooks import gate_backend
+
+
+@gate_backend("fake-local")
+class FakeLocal(LocalBackend):
+    def available(self):
+        return None
+
+    def fingerprint(self, request):
+        return self.options.get("fp", "")
+
+    def argv(self, request):
+        return [sys.executable, "-c", "import json; print(json.dumps({'status': 'pass'}))"]
+
+    def parse(self, request, rc, output):
+        return {"status": "pass" if rc == 0 else "fail", "output": output}
+```
+
+Select it with `[repos.app.gate_backends] base = ["shell", "fake-local"]` and list the file under `[plugins] files`.
+
+Migration: none. Without the tables every gate runs as before. To opt in, add `[repos.<db>.gate_backends]`; rollback: remove the tables (stored `gate_ok` records of non-shell stages no longer match, so those gates run again).
 
 ### Plugin features
 

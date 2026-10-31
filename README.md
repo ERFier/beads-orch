@@ -87,12 +87,15 @@ orch unpause [<provider>]                       # end a provider pause early (al
 orch expedite <ticket>|--change <name> [--repo <name>]   # run a ticket tree or an OpenSpec change first
 orch unexpedite <ticket>|--change <name> [--repo <name>]   # remove an expedite mark
 orch logs <ticket> [--repo <name>] [--last | --run <n>]   # find a ticket's runs and print a log with the transcript path
+orch gate run <ticket|branch> --stage <attempt|integration|base|release> [--backend <name>]...   # replay a stage's gate through its gate backends; writes no state
 orch metrics [--since <date>] [--csv <dir>] [--tests]   # time, tokens and cost per change, ticket, role, tool, day and gate scope; --tests: slowest tests
 orch candidates [--json]                       # show the stored ranking of open OpenSpec candidates
 orch candidates rank                            # create a ranking ticket (the `rank` role runs it)
 orch candidates accept all|N [N ...]            # apply shown batches and housekeeping (autonomy 1 and 2)
 orch candidates pin ID [ID ...] | --clear         # keep the batches of these candidates on top, in your order
 orch pipeline [start BATCH | pause | resume | skip STEP]   # the change pipeline of a repo (see below)
+orch flow show [--repo DB] [--level pipeline|change|ticket] [--format text|mermaid|dot|bpmn|json]   # print the built-in flow
+orch graph [<ticket> | --change <name>] [--format text|mermaid|dot|bpmn|json]   # print the live tickets, changes and reviews as instances of the flow; read-only
 orch prompts [--copy <name>|all]                # list or customise the bundled role prompts
 orch spec-constitution                          # print a Spec Kit constitution that points to AGENTS.md and ADRs
 orch completion bash                            # print a bash completion script
@@ -126,6 +129,8 @@ orch passes data to the gate command in environment variables, never inside the 
 - `ORCH_GATE_REPORT` (merge and release gates): an empty directory. JUnit XML files written there are summarised into the run journal and never change the gate's result.
 
 `orch metrics` shows gate time per scope; `orch metrics --tests` shows the slowest tests, files and test groups from those reports, the full-gate trend per change and the `budget` table. With `gate_target_s` (and optionally `gate_target_window` and `gate_debt_role`) orch files one `gate-debt` ticket when the median full merge gate exceeds the target, so a test role trims the suite. The optional `test_budget_s`, `test_budget_e2e` and `test_budget_e2e_group` keys measure each change at its change merge and can file a `test-debt` candidate. The time limit uses estimated gate time from test counts (`est_s`); orch measures test-debt changes at their change merge. See [The test budget](docs/extending.md#the-test-budget-adr-0029) for the keys, budget table and candidate details.
+
+For gates in other languages (JUnit reports and affected-test selection for Go, TypeScript, Rust and Java) see [Gates in other languages](docs/extending.md#gates-in-other-languages).
 
 ## Roles
 
@@ -172,16 +177,15 @@ orch doctor --live          # also send one prompt per agent tool; this costs to
 
 ## Shell completion
 
-With `bash-completion` 2.x loaded, completion works right after installing with `pip`, `pip --user` or `pipx`: the wheel ships `share/bash-completion/completions/orch`. Use the manual setup below for bash without `bash-completion`, for zsh, or for a venv whose `bin` is not on `$PATH`. An existing profile line keeps working.
+Install completion support with `pip install "beads-orch[completion]"` (or `pipx install "beads-orch[completion]"`). Bash, zsh and fish load completion automatically when their completion directories are searched. The wheel ships loaders for all three shells. To load it manually in the current shell:
 
 ```bash
 source <(orch completion bash)                      # bash, for this shell
-echo 'source <(orch completion bash)' >> ~/.bashrc  # bash, for every shell
-autoload -U bashcompinit && bashcompinit            # zsh: load the bash script like this,
-source <(orch completion bash)                      # then source it
+eval "$(orch completion zsh)"                       # zsh, for this shell
+orch completion fish | source                       # fish, for this shell
 ```
 
-It completes commands, options, the values of `--repo`, `--change` and `--copy`, and ticket ids where it can; it never prints errors into your prompt.
+Completion offers open tickets with a `role:` label for `prompts show --ticket`, tickets with journaled runs for `logs`, open root tickets not already expedited for `expedite`, expedited tickets for `unexpedite`, ready-to-merge tickets for `approve`, and open questions for `answer`. It also offers open OpenSpec candidates for `candidates pin` and unregistered decisions for `decisions accept`. Each ticket list is capped at 20; typed values remain accepted. It also completes repositories and other names for each argument. Zsh and fish display ticket titles alongside ids. Only path arguments complete file names.
 
 ## Windows
 

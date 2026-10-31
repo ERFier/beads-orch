@@ -83,6 +83,7 @@ def _approval_void(monkeypatch):
 
 def _provider_paused(monkeypatch):
     monkeypatch.setattr(kinds, "set_status", lambda *a: None)
+    monkeypatch.setattr(kinds, "claimed", lambda *a: True)
     monkeypatch.setattr(kinds, "emit", lambda *a, **k: None)
     monkeypatch.setattr(kinds, "log", lambda *a: None)
     meta = {"provider": "claude", "kind": "quota", "detail": "limit"}
@@ -252,6 +253,7 @@ def test_req352_ranking_sent_once(sent, monkeypatch):
     monkeypatch.setattr(kinds, "_select_tool", lambda *a: "claude")
     monkeypatch.setattr(kinds, "log", lambda *a: None)
     monkeypatch.setattr(kinds, "set_status", lambda *a: None)
+    monkeypatch.setattr(kinds, "claimed", lambda *a: True)
     monkeypatch.setattr(kinds, "bd_close", lambda *a: None)
     monkeypatch.setattr(kinds, "save_state", lambda s: None)
     monkeypatch.setattr(kinds, "snapshot_lease", lambda dbs: _lease())

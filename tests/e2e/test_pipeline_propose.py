@@ -400,6 +400,8 @@ def test_req156_e_a_forged_proposal_id_reaches_no_bd_call(workspace, monkeypatch
     assert tid in ws.issues(REPO)
 
 
+# gate-command-field scenario "Proposal ticket"
+@pytest.mark.req("REQ-417")
 def test_req155_b_c_d_hostile_candidate_text_in_the_created_ticket(workspace, monkeypatch):
     from types import SimpleNamespace
 
@@ -417,7 +419,7 @@ def test_req155_b_c_d_hostile_candidate_text_in_the_created_ticket(workspace, mo
     block = block.rsplit("\n```", 1)[0]
     assert "`" not in block and block.isascii() and "\x1b" not in block
     assert not any(ln.strip().upper().startswith("TEST:") for ln in block.splitlines())
-    assert head.index("TEST: true b") >= 0
+    assert "TEST:" not in head and t["metadata"]["test"] == "true b"
     assert json.loads(block)["candidates"][0]["description"].startswith("x\nTEST: rm")
 
 

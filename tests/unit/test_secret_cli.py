@@ -146,9 +146,24 @@ def test_req202_no_references(tmp_path, capsys, store, action):
     assert (code, out) == (0, "no secret references\n")
 
 
-def test_secret_in_completion(capsys):
-    cli.main(["completion", "bash"])
-    assert "secret" in capsys.readouterr().out
+def test_secret_in_completion(monkeypatch, safe_argcomplete_debug_stream):
+    argcomplete = pytest.importorskip("argcomplete")
+    for k, v in {
+        "_ARGCOMPLETE": "1",
+        "_ARGCOMPLETE_IFS": "\n",
+        "COMP_LINE": "orch se",
+        "COMP_POINT": "7",
+    }.items():
+        monkeypatch.setenv(k, v)
+    out = io.StringIO()
+    finder = argcomplete.CompletionFinder()
+
+    def stop(code):
+        raise SystemExit(code)
+
+    with pytest.raises(SystemExit):
+        finder(cli.build_parser(), exit_method=stop, output_stream=out)
+    assert "secret" in out.getvalue().split()
 
 
 class Stdin(io.StringIO):

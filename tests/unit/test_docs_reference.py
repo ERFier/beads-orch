@@ -103,7 +103,7 @@ def test_req310_config_reference() -> None:
                 assert f"| {reference.md_escape(key)} |" in block
 
     for name, source in sources.items():
-        rendered = string.Template(source).substitute(
+        rendered = string.Template(source).safe_substitute(
             repo='"proj"', base_branch='"main"', test_command='"pytest"'
         )
         check(tomllib.loads(rendered), "", reference.config_markdown({name: source}))

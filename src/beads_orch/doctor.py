@@ -23,7 +23,7 @@ from typing import NamedTuple
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
-from . import __version__, beads, gitops, secrets
+from . import __version__, beads, gitops, journal, secrets
 from . import pipeline as _pipeline  # noqa: F401  (registers the built-in features)
 from . import strategies as _strategies  # noqa: F401  (registers the strategies)
 from .config import (
@@ -693,6 +693,17 @@ def _bd(ctx: Context) -> list[Result]:
         return [Result("warn", "bd version not recognised")]
     if _version_tuple(v) < BD_DOLT_MIN:
         return [Result("warn", f"bd {v} predates the Dolt backend")]
+    try:
+        helps = [
+            _probe(["bd", cmd, "--help"], unset=("BEADS_DIR",)) for cmd in ("create", "update")
+        ]
+    except OSError:
+        helps = [(None, "", "")] * 2
+    missing = beads.missing_metadata_flags(helps[0][1] + helps[0][2], helps[1][1] + helps[1][2])
+    if "--claim" not in set(re.findall(r"--[\w-]+", helps[1][1] + helps[1][2])):
+        missing.append("--claim")
+    if missing:
+        return [Result("fail", f"bd lacks {flag}", "install bd 1.3.1 or later") for flag in missing]
     return [Result("ok", f"bd {v} (Dolt-based)")]
 
 
@@ -1217,10 +1228,67 @@ def _test_budget(ctx: Context) -> list[Result]:
         )
     if problems:
         return [Result("warn", "; ".join(problems), "; ".join(hints))]
+    hint = (
+        "write JUnit XML into $ORCH_GATE_REPORT in the merge gate, see docs/extending.md "
+        '"Gates in other languages"; a gate script that writes it clears this warning after '
+        "its first full merge gate"
+    )
+    gates = [
+        line
+        for line in journal.read()
+        if isinstance(line, dict)
+        and line.get("type") == "gate"
+        and line.get("repo") == ctx.item
+        and line.get("stage") == "merge"
+        and journal.gate_scope(line) == "full"
+        and line.get("outcome") == "passed"
+        and not journal._rule_gate(line)
+    ]
+    if gates and "tests" not in gates[-1]:
+        return [
+            Result(
+                "warn",
+                "the newest full merge gate wrote no JUnit report; "
+                "the test budget has no test data",
+                hint,
+            )
+        ]
+    if not gates and not _has_gate_report_command(repo):
+        return [
+            Result(
+                "warn",
+                "no merge gate command names ORCH_GATE_REPORT; the test budget has no test data",
+                hint,
+            )
+        ]
     group = repo.get("test_budget_e2e_group", "tests/e2e")
     seconds_text = "-" if seconds is None else seconds
     e2e_text = "-" if e2e is None else e2e
     return [Result("ok", f"test budget {seconds_text} s, {e2e_text} e2e tests in {group}")]
+
+
+def _has_gate_report_command(repo: object) -> bool:
+    """Whether a configured merge-gate command names the JUnit report variable."""
+    if not isinstance(repo, dict):
+        return False
+    commands: list[str] = []
+    for key in ("test_command", "integration_test_command"):
+        value = repo.get(key)
+        if isinstance(value, str):
+            commands.append(value)
+    rules = repo.get("gate_rules")
+    if isinstance(rules, list):
+        for rule in rules:
+            if not isinstance(rule, dict):
+                continue
+            stages = rule.get("stages", ("attempt", "integration", "base"))
+            if isinstance(stages, (list, tuple)) and any(
+                stage in ("integration", "base") for stage in stages
+            ):
+                command = rule.get("command")
+                if isinstance(command, str):
+                    commands.append(command)
+    return any("ORCH_GATE_REPORT" in command for command in commands)
 
 
 def _live_word(s, stdout: str, stderr: str) -> str:
@@ -1295,6 +1363,67 @@ def _check_secrets(ctx: Context) -> list[Result]:
                 )
             )
     return results or [Result("ok", "no secret references", "")]
+
+
+def _gate_backends(ctx: Context) -> list[Result]:
+    from . import approval
+    from .config import GATE_STAGES
+    from .hooks import GATE_BACKENDS
+
+    cfg, db = _cfg(ctx), _item(ctx)
+    repo = cfg.repos[db]
+    out: list[Result] = []
+    if repo.get("gate_backends"):
+        for stage in (*GATE_STAGES, "release"):
+            if stage not in repo["gate_backends"]:
+                continue
+            for name in cfg.stage_backends(db, stage):
+                label = f"{stage}: {name}"
+                cls = GATE_BACKENDS.get(name)
+                if cls is None:
+                    out.append(
+                        Result(
+                            "fail",
+                            f"{label} is not registered",
+                            f"load the plugin that registers gate backend {name}",
+                        )
+                    )
+                    continue
+                try:
+                    problem = cls(cfg.backend_options(db, name)).available()
+                except Exception as e:  # noqa: BLE001 - a plugin backend must not stop the check
+                    out.append(
+                        Result(
+                            "fail",
+                            f"{label} available() raised {type(e).__name__}",
+                            f"fix the plugin or tool behind gate backend {name}",
+                        )
+                    )
+                    continue
+                if problem is None:
+                    out.append(Result("ok", f"{label} is available"))
+                else:
+                    out.append(
+                        Result(
+                            "fail",
+                            f"{label} is not available: {_clean(str(problem), 120)}",
+                            f"install the tool or plugin behind gate backend {name}",
+                        )
+                    )
+    else:
+        out.append(Result("ok", "shell (no gate_backends table)"))
+    globs = approval.unguarded_definitions(cfg, db)
+    if globs:
+        shown = ", ".join(_clean(g, 60) for g in globs)
+        out.append(
+            Result(
+                "warn",
+                f"repo {db} has require_approval = false but gate definitions ({shown}) "
+                "can change without approval",
+                'set require_approval = "policy" or true',
+            )
+        )
+    return out
 
 
 _BUILTINS: tuple[Check, ...] = (
@@ -1385,6 +1514,12 @@ _BUILTINS: tuple[Check, ...] = (
         doc="Each repo's gate_setup runs and its gate programs are found (--gate).",
     ),
     Check("gate-target", "repo", _gate_target, doc="A repo's gate target has journal data."),
+    Check(
+        "gate-backends",
+        "repo",
+        _gate_backends,
+        doc="Each configured gate backend is registered and available.",
+    ),
     Check("test-budget", "repo", _test_budget, doc="A repo's test budget can be measured."),
     Check("tool", "tool", _tool, doc="Each tool is on PATH, with its version and login."),
     Check(

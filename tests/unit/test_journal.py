@@ -202,6 +202,21 @@ def test_gate_line_roundtrip(jd):
     assert list(b) == GATE_KEYS[:-2]  # no resource fields
 
 
+@pytest.mark.req("REQ-396")
+def test_req396_backend_fields(jd):
+    steps = [{"name": "unit", "status": "pass", "duration_s": 2.04, "cache_hit": True}]
+    assert _gate(resources=False) is True
+    assert _gate(resources=False, backend="fake-local", steps=steps, fallback_of="remote") is True
+    plain, new = journal.read()
+    assert list(plain) == GATE_KEYS[:-2]  # the same keys as before
+    assert new["backend"] == "fake-local" and new["fallback_of"] == "remote"
+    assert new["steps"] == [
+        {"name": "unit", "status": "pass", "duration_s": 2.0, "cache_hit": True}
+    ]
+    rows = journal.summarize([new], lambda ln: ln["repo"], gates=True)
+    assert rows[0]["gate_s"] == 1.3
+
+
 @pytest.mark.req("REQ-325")
 def test_req325_field(jd):
     assert _gate(resources=False) is True

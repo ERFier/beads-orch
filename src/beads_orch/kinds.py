@@ -13,7 +13,7 @@ from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from pathlib import PurePosixPath
 
-from . import approval, candidates, decisions, specs
+from . import approval, candidates, decisions, shared, specs
 from . import config as _config
 from . import strategies as _strategies
 from .agents import (
@@ -27,10 +27,12 @@ from .agents import (
     ticket_context_parts,
 )
 from .beads import (
+    all_issues,
     bd_close,
     bd_create,
     blocks_ids,
     change_value_ok,
+    claimed,
     comment_add,
     create_child,
     dep_add,
@@ -44,6 +46,7 @@ from .beads import (
     role_of,
     set_role,
     set_status,
+    write_gate_command,
 )
 from .config import C, all_dbs, base_of, is_system_level, key, repo_path, role_tools, root_of
 from .flow import one_line
@@ -51,11 +54,13 @@ from .gitops import (
     KeepError,
     _head,
     auto_merge,
+    change_of,
     commit_all,
     commit_body,
     commit_subject,
     ensure_base,
     gate_result,
+    gate_row,
     keep_replanned,
     merge_or_hold,
     merge_unit,
@@ -481,7 +486,9 @@ def process_work(db, i, role, rc, s):
     got = ticket_worktree(db, i, s)
     if got is None:
         return
-    set_status(db, tid, "in_progress")
+    # the claim follows the worktree on purpose: a ticket without one is not set in_progress
+    if not claimed(db, tid):
+        return
     worktree_path, branch = got
     path = str(worktree_path)
     base = ticket_base(db, i, s)
@@ -637,7 +644,10 @@ def process_work(db, i, role, rc, s):
         return
 
     if rc.get("run_tests", True):
-        ok, why, gate_kind = run_gate(db, i, path, st=st, changed_base=f"refs/heads/{merge_base}")
+        # a bd list/ready row has no metadata; the gate reads the field from a bd show row
+        ok, why, gate_kind = run_gate(
+            db, gate_row(db, i), path, st=st, changed_base=f"refs/heads/{merge_base}"
+        )
         if not ok:
             if gate_kind == "env":
                 cause = why
@@ -686,7 +696,7 @@ def process_work(db, i, role, rc, s):
             root_of(tid),
         )
         s["reviews"][key(db, rid)] = tid
-        s["index"][rid] = db
+        tstate(s, db, rid)  # the review's own record carries review_of (ADR-0081 Decision 4)
         st.pop("review_tool", None)
         label_add(db, tid, "awaiting-review")
         log(f"{tid}: done, review {rid} ({review_role})")
@@ -847,9 +857,26 @@ def merge_resolution_section(db, tid: str, s: dict, *, base: str, path) -> str:
 def process_review(db, i, role, rc, s):
     rid = i["id"]
     tid = s["reviews"].get(key(db, rid))
+    impl = None
+    if not tid:
+        # fall back to Beads only for a review orch itself would have requested (REQ-412)
+        tid = shared.review_of(i)
+        if tid:
+            impl = issue(db, tid)
+            expected = C.roles.get(role_of(impl) or "", {}).get("review_role", "")
+            if "security-sensitive" in labels(impl):
+                expected = C.general.get("security_review_role", "security-review")
+            if "awaiting-review" not in labels(impl) or not expected or role != expected:
+                log(f"{rid}: review_of {tid} is not a review orch requested; ignored")
+                tid = None
+            else:
+                s["reviews"][key(db, rid)] = tid
     if not tid:
         return needs_human(db, rid, "review without a known ticket")
-    impl, st_impl = issue(db, tid), tstate(s, db, tid)
+    if impl is None:
+        impl = issue(db, tid)
+    shared.adopt(s, db, impl)
+    st_impl = tstate(s, db, tid)
     base = ticket_base(db, impl, s)
     worktree_path, branch = worktree(db, impl, st_impl, base=base)
     path = str(worktree_path)
@@ -871,7 +898,9 @@ def process_review(db, i, role, rc, s):
             log(f"{tid}: {base} conflicts with the branch, sent back before review")
         set_status(db, tid, "open")
         return
-    set_status(db, rid, "in_progress")
+    # the claim follows ensure_base: a conflict closes the review ticket without running it
+    if not claimed(db, rid):
+        return
     with reference_lease(rc, db) as (snap, refs):
         prompt = review_prompt(
             rc,
@@ -924,7 +953,7 @@ def process_review(db, i, role, rc, s):
         set_status(db, rid, "open")
         return
 
-    _file_new_threats(db, rid, tid, impl, res)
+    _file_new_threats(db, rid, tid, impl, res, s)
     s["reviews"].pop(key(db, rid), None)
     label_rm(db, tid, "awaiting-review")
     note = review_note(tool)
@@ -963,7 +992,22 @@ def process_review(db, i, role, rc, s):
     set_status(db, tid, "open")
 
 
-def _file_new_threats(db, rid, tid, impl, res):
+def _threat_change(db, tid, s, t):
+    """(epic issue, change name) when a threat for the review's database belongs below the
+    epic of an open integration change (ADR-0084), else None."""
+    if s is None or (isinstance(t, dict) and t.get("pre_existing") is True):
+        return None
+    found = change_of(db, tid, s, held=True)
+    if found is None:
+        return None
+    k, rec = found
+    epic = rec.get("epic")
+    if not epic or rec.get("change_merge"):
+        return None
+    return issue(db, epic), k.split(":", 1)[1].rstrip("/").rsplit("/", 1)[-1]
+
+
+def _file_new_threats(db, rid, tid, impl, res, s=None):
     for t in res.get("new_threats") or []:
         system = isinstance(t, dict) and t.get("system")
         text = t.get("threat", str(t)) if isinstance(t, dict) else str(t)
@@ -972,17 +1016,27 @@ def _file_new_threats(db, rid, tid, impl, res):
             if system and is_system_level(C.system)
             else (db, "security-arch")
         )
-        nid = bd_create(
-            target,
-            f"Update threat model: {text[:50]}",
+        member = None if trole != "security-arch" else _threat_change(db, tid, s, t)
+        title = f"Update threat model: {text[:50]}"
+        desc = (
             f"Found in security review {rid} of {tid} ({db}):\n\n{text}\n\n"
             "Check and update the DFD, the STRIDE threat model, the requirements and "
-            "the risk register.",
-            [f"role:{trole}", "branch:docs"],
-            impl.get("priority", 2),
-            itype="chore",
+            "the risk register."
         )
-        log(f"{rid}: new threat → {target}/{nid}")
+        prio = impl.get("priority", 2)
+        if member:
+            epic = member[0]
+            v = label_value(epic, "change:")
+            if v is not None and change_value_ok(v):
+                lbls = ["role:security-arch", "branch:docs", f"change:{v}"]
+            else:
+                lbls = ["role:security-arch", "branch:docs"]
+            nid = bd_create(db, title, desc, lbls, prio, epic["id"], "chore", inherit_labels=False)
+        else:
+            nid = bd_create(
+                target, title, desc, [f"role:{trole}", "branch:docs"], prio, itype="chore"
+            )
+        log(f"{rid}: new threat → {target}/{nid}" + (f" (change {member[1]})" if member else ""))
 
 
 # ------------------------------------------------------------------ answer
@@ -1002,7 +1056,8 @@ def process_answer(db, i, role, rc, s):
     tool = _select_tool(s, db, i["id"], role, rc)
     if tool is None:
         return
-    set_status(db, i["id"], "in_progress")
+    if not claimed(db, i["id"]):
+        return
     blocked = issue(q["db"], q["blocks"])
     with snapshot_lease(all_dbs()) as snap:
         prompt = (
@@ -1077,6 +1132,8 @@ def process_rank(db, i, role, rc, s):
         bd_close(db, tid, f"Superseded: ranking ticket {other[1]} is open")
         log(f"{tid}: ranking ticket {other[1]} is open, superseded")
         return
+    if not claimed(db, tid):  # before the candidates record: a held ticket changes nothing
+        return
     if other is None:
         if not isinstance(s.get("candidates"), dict):
             s["candidates"] = {}
@@ -1087,7 +1144,6 @@ def process_rank(db, i, role, rc, s):
             "since": candidates.iso(now),
             "trigger": "adopted",
         }
-    set_status(db, tid, "in_progress")
     try:
         inp = candidates.build_input(s, now)
     except candidates.CandidatesError as e:
@@ -1248,7 +1304,9 @@ def _process_meta(db, i, role, rc, s, kind_name):
         except KeepError as e:  # the branch stays: nothing is replanned over unkept work
             st["history"].append(f"Replan not started: {e}")
             return needs_human(db, tid, f"replan not started, the branch is kept: {e}")
-    set_status(db, tid, "in_progress")
+    before = _issue_ids(db) if kind_name == "replan" else set()
+    if not claimed(db, tid):
+        return
     ref = specs.spec_ref(i, db)
     view = None
     with snapshot_lease(all_dbs()) as snap:
@@ -1283,6 +1341,8 @@ def _process_meta(db, i, role, rc, s, kind_name):
         if ref and kind_name == "plan":
             view = specs.folder_view(ref, snap)  # the planner's own slot, read while leased
     note_run(st, meta)
+    if kind_name == "replan":  # after every started attempt, whatever its outcome
+        _drop_inherited_replan(db, tid, res or {}, before)
     if handle_unavailable(db, tid, rc, s, meta, has_result=res is not None):
         return
 
@@ -1323,6 +1383,7 @@ def _process_meta(db, i, role, rc, s, kind_name):
             acc = specs.accepted_issues(s, ref, db, created)
     gap = specs.coverage(ref, db, res, s, acc, view) if ref and kind_name == "plan" else None
     if gap:
+        _write_test_commands(db, tid, res, set(acc))
         return _spec_gap(db, i, role, rc, s, res, gap, created)
     if kind_name == "plan":
         st.pop("created", None)
@@ -1334,6 +1395,9 @@ def _process_meta(db, i, role, rc, s, kind_name):
                 log(f"{ref.key}: no change label for folder name {PurePosixPath(ref.path).name!r}")
         if ref:
             specs.record_plan(s, ref, db, tid, acc, view)
+        if "test_commands" in res:  # no bd show per created ticket for a result without it
+            ok = set(acc) if ref and ref.repo == db else _live_created(db, tid, created, True)
+            _write_test_commands(db, tid, res, ok)
         bd_close(db, tid, f"Planned: {', '.join(created)}")
     else:
         remove_worktree(db, tid, st.get("branch"))
@@ -1344,8 +1408,99 @@ def _process_meta(db, i, role, rc, s, kind_name):
             set_role(db, tid, "replan", "impl-complex")
         set_status(db, tid, "open")
         _label_replan(db, tid, res)
+        listed = res.get("created")
+        if "test_commands" in res:
+            ids = specs.clean_ids(listed if isinstance(listed, list) else [])
+            _write_test_commands(db, tid, res, _live_created(db, tid, ids, True))
         _replan_depends_on(db, i, st, res)
     log(f"{tid}: {kind_name} done, created {res.get('created', [])}")
+
+
+def _created_ticket(db, tid, x, descendant):
+    """Check that a created id resolves to itself and is open; return (issue, reason)."""
+    if descendant and not x.startswith(tid + "."):
+        return None, "not a descendant"
+    try:
+        i = issue(db, x)
+    except Exception as e:  # noqa: BLE001
+        return None, f"show failed: {e}"
+    if i.get("id") != x:
+        return None, f"resolves to {i.get('id')}"
+    return i, "closed" if i.get("status") == "closed" else ""
+
+
+def _live_created(db, tid, ids, descendant):
+    """The ids of `ids` that pass the created-ticket checks."""
+    return {x for x in ids if not _created_ticket(db, tid, x, descendant)[1]}
+
+
+def test_command_entries(value, accepted):
+    """Split a `test_commands` field into (id -> command to write, [(id, reason)] skipped)."""
+    if not isinstance(value, dict):
+        return {}, [("", "not an object")]
+    write: dict[str, str] = {}
+    skipped: list[tuple[str, str]] = []
+    for x, v in value.items():
+        k = str(x)
+        if k not in accepted:
+            skipped.append((k, "not a ticket this run created"))
+        elif not isinstance(v, str):
+            skipped.append((k, "not a string"))
+        else:
+            cmd = v.strip().strip("`").strip()
+            if not 1 <= len(cmd) <= 2000:
+                skipped.append((k, "empty or longer than 2000 characters"))
+            elif any(ord(c) < 0x20 or ord(c) == 0x7F for c in cmd):
+                skipped.append((k, "contains a line break or control character"))
+            else:
+                write[k] = cmd
+    return write, skipped
+
+
+def _write_test_commands(db, tid, res, accepted):
+    """Write the checked `test_commands` of a plan/replan result (ADR-0082, REQ-418)."""
+    try:
+        if "test_commands" not in res:
+            return
+        write, skipped = test_command_entries(res["test_commands"], accepted)
+        for x, reason in skipped:
+            if x:
+                log(f"{tid}: test_commands entry {one_line(x, 64)} ignored: {reason}")
+            else:
+                log(f"{tid}: test_commands ignored: {reason}")
+        for x, cmd in write.items():
+            write_gate_command(db, x, cmd)
+    except Exception as e:  # noqa: BLE001 - never stops the loop or fails the plan
+        log(f"{tid}: test_commands not processed: {one_line(str(e), 100)}")
+
+
+def _issue_ids(db) -> set[str]:
+    try:
+        return {x["id"] for x in all_issues(db) if isinstance(x.get("id"), str)}
+    except (RuntimeError, OSError, subprocess.SubprocessError, ValueError):
+        return set()
+
+
+def _drop_inherited_replan(db, tid, res, before):
+    """Remove the role:replan that `bd create --parent` copied onto a replan's sub-tickets.
+
+    Visits the listed `created` ids and every other ticket below `tid` that did not exist before
+    the run. Only a sub-ticket with another role loses it; one with role:replan alone keeps it.
+    """
+    listed = res.get("created")
+    todo = [x for x in specs.clean_ids(listed if isinstance(listed, list) else [])]
+    if before:
+        todo += sorted(_issue_ids(db) - before)
+    for x in dict.fromkeys(todo):
+        if not x.startswith(tid + "."):
+            continue
+        try:
+            roles = [lb for lb in labels(issue(db, x)) if lb.startswith("role:")]
+            if "role:replan" in roles and len(roles) > 1:
+                label_rm(db, x, "role:replan")
+                log(f"{tid}: removed inherited role:replan from {x}")
+        except (RuntimeError, OSError, subprocess.SubprocessError, ValueError) as e:
+            log(f"{tid}: could not check role labels of {x} ({type(e).__name__})")
 
 
 def _label_replan(db, tid, res):
@@ -1356,21 +1511,7 @@ def _label_replan(db, tid, res):
     listed = res.get("created")
     accepted: dict[str, dict] = {}
     for x in specs.clean_ids(listed if isinstance(listed, list) else []):
-        if not x.startswith(tid + "."):
-            reason = "not a descendant"
-        else:
-            try:
-                i = issue(db, x)
-            except Exception as e:  # noqa: BLE001
-                reason, i = f"show failed: {e}", None
-            else:
-                reason = (
-                    f"resolves to {i.get('id')}"
-                    if i.get("id") != x
-                    else "closed"
-                    if i.get("status") == "closed"
-                    else ""
-                )
+        i, reason = _created_ticket(db, tid, x, True)
         if reason:
             log(f"{tid}: replan created id {x!r} not labelled: {reason}")
         else:
@@ -1506,6 +1647,8 @@ def process_delegate(db, i, role, rc, s):
     tid, target = i["id"], label_value(i, "repo:")
     if target not in C.repos or is_system_level(target):
         return needs_human(db, tid, f"work package without a valid repo: label ({target})")
+    if not claimed(db, tid):
+        return
     sysr = C.repos[C.system]
     desc = (
         f"Work package {tid} from {C.system}.\n\n{i.get('description', '')}\n\n"
@@ -1520,7 +1663,6 @@ def process_delegate(db, i, role, rc, s):
     )
     s["wps"][tid] = {"db": target, "epic": epic}
     label_add(db, tid, "awaiting-repo")
-    set_status(db, tid, "in_progress")
     log(f"{tid}: delegated to {target} as epic {epic} (planning {plan})")
     emit("delegated", db=db, ticket=i, target=target, epic=epic)
 

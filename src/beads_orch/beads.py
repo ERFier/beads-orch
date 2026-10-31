@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import threading
 from collections.abc import Iterable, Sequence
@@ -10,13 +11,17 @@ from datetime import date
 
 from .config import all_dbs, repo_path
 from .flow import one_line
+from .shared import instance_id, known_instance_id
 from .util import log, sh
 
 HOLD_LABELS = frozenset({"awaiting-review", "needs-human", "ready-to-merge", "awaiting-repo"})
 
 
 def bd_env(db: str) -> dict[str, str]:
-    return {"BEADS_DIR": str(repo_path(db) / ".beads")}
+    """Environment of orch's own `bd` calls; agents never get BEADS_ACTOR (REQ-413)."""
+    env = {"BEADS_DIR": str(repo_path(db) / ".beads")}
+    actor = known_instance_id()  # no file is created for a read-only command; a claim creates it
+    return env | {"BEADS_ACTOR": actor} if actor else env
 
 
 # Lock order (ADR-0046 Decisions 2, 11, 12): the state lock is the outermost and is never taken
@@ -68,7 +73,15 @@ def role_of(i):
 
 
 def bd_create(
-    db, title, desc, lbls, prio=2, parent=None, itype="task", inherit_labels: bool = True
+    db,
+    title,
+    desc,
+    lbls,
+    prio=2,
+    parent=None,
+    itype="task",
+    inherit_labels: bool = True,
+    metadata: dict | None = None,
 ):
     args = ["create", title, "-t", itype, "-d", desc, "-p", str(prio)]
     if lbls:
@@ -77,6 +90,8 @@ def bd_create(
         args += ["--parent", parent]
     if not inherit_labels:
         args.append("--no-inherit-labels")
+    if metadata:
+        args += ["--metadata", json.dumps(metadata)]
     return one(bd(db, *args, js=True))["id"]
 
 
@@ -89,16 +104,21 @@ def create_child(
     parent: str,
     itype: str,
     fallback_parent: str | None,
+    metadata: dict | None = None,
 ) -> tuple[str, bool]:
     """Create below a parent, falling back per ADR-0041 Decision 3 (REQ-247/REQ-248)."""
+    extra: dict = {"metadata": metadata} if metadata else {}
     try:
-        return bd_create(db, title, desc, lbls, prio, parent, itype, inherit_labels=False), True
+        return (
+            bd_create(db, title, desc, lbls, prio, parent, itype, inherit_labels=False, **extra),
+            True,
+        )
     except (RuntimeError, OSError, subprocess.SubprocessError) as error:
         log(
             f'{parent}: child "{one_line(title, 60)}" not created below {parent}: '
             f"{one_line(error, 200)}"
         )
-    new = bd_create(db, title, desc, lbls, prio, fallback_parent, itype)
+    new = bd_create(db, title, desc, lbls, prio, fallback_parent, itype, **extra)
     try:
         if not dep_add(db, new, parent, "related"):
             log(f"{new}: could not add related link to {parent}")
@@ -107,8 +127,164 @@ def create_child(
     return new, False
 
 
+_CLAIMED_BY = re.compile(r"already claimed by (\S+)")
+_no_claim_flag: set[str] = set()
+
+
+def claim(db: str, tid: str) -> str | None:
+    """Set the ticket in_progress for this instance: None, or the assignee that holds it."""
+    instance_id()  # creates `<data>/instance` before bd_env reads it
+    if db in _no_claim_flag:
+        set_status(db, tid, "in_progress")
+        return None
+    with _db_lock(db):
+        r = sh(
+            ["bd", "update", tid, "--claim"], cwd=repo_path(db), check=False, extra_env=bd_env(db)
+        )
+    if r.returncode == 0:
+        _held.add((db, tid))
+        return None
+    err = (r.stderr or "") + (r.stdout or "")
+    if "unknown flag" in err:
+        log(f"{db}: bd update has no --claim, claiming with --status in_progress")
+        _no_claim_flag.add(db)
+        set_status(db, tid, "in_progress")
+        return None
+    m = _CLAIMED_BY.search(err)
+    if m:
+        if m.group(1) == instance_id():  # a self-claim bd refuses: not another actor
+            set_status(db, tid, "in_progress")
+            _held.add((db, tid))
+            return None
+        return m.group(1)
+    holder = issue(db, tid).get("assignee") or ""
+    if holder and holder != instance_id():
+        return holder
+    raise subprocess.CalledProcessError(r.returncode, r.args, r.stdout, r.stderr)
+
+
+_claim_logged: set[tuple[str, str]] = set()
+
+
+def claimed(db: str, tid: str) -> bool:
+    """Claim the ticket; False, logged once per ticket and assignee, when another actor holds it."""
+    try:
+        holder = claim(db, tid)
+    except (RuntimeError, OSError, subprocess.SubprocessError, ValueError) as error:
+        # a failing bd write never stops the loop: the job ends as a retry without an attempt
+        log(f"{tid}: claim failed, retrying later: {one_line(error, 200)}")
+        return False
+    if holder is None:
+        return True
+    if (tid, holder) not in _claim_logged:
+        _claim_logged.add((tid, holder))
+        log(f"{tid}: claimed by {holder}, skipped")
+    return False
+
+
+_held: set[tuple[str, str]] = set()
+
+
+def _holds(db: str, tid: str) -> bool:
+    """Whether this process claimed the ticket (a person's assignee never counts)."""
+    return (db, tid) in _held
+
+
+GATE_KEY = "test"
+METADATA_FLAGS = (
+    ("create", "--metadata"),
+    ("update", "--set-metadata"),
+    ("update", "--unset-metadata"),
+)
+_metadata_support: dict[str, bool] = {}
+
+
+def missing_metadata_flags(create_help: str, update_help: str) -> list[str]:
+    """The metadata flags that `bd create --help` / `bd update --help` do not list."""
+    texts = {"create": create_help, "update": update_help}
+    return [
+        flag
+        for cmd, flag in METADATA_FLAGS
+        if not re.search(rf"(?<![\w-]){re.escape(flag)}(?![\w-])", texts[cmd])
+    ]
+
+
+def metadata_support(db: str) -> bool:
+    """Whether bd lists the three metadata flags; probed once per database and process."""
+    if db in _metadata_support:
+        return _metadata_support[db]
+    try:
+        helps = [bd(db, cmd, "--help") for cmd in ("create", "update")]
+        ok = not missing_metadata_flags(helps[0], helps[1])
+    except (RuntimeError, OSError, subprocess.SubprocessError, ValueError):
+        ok = False
+    _metadata_support[db] = ok
+    if not ok:
+        log(f"{db}: bd has no issue metadata; gate commands stay TEST: lines")
+    return ok
+
+
+def unset_metadata(db, tid, key):
+    bd(db, "update", tid, "--unset-metadata", key)
+
+
+def read_back_metadata(db: str, tid: str, key: str, value: str) -> bool:
+    """Whether the ticket's metadata `key` is the string `value`; False on any bd failure."""
+    try:
+        meta = (issue(db, tid) or {}).get("metadata")
+    except (RuntimeError, OSError, subprocess.SubprocessError, ValueError):
+        return False
+    stored = meta.get(key) if isinstance(meta, dict) else None
+    return isinstance(stored, str) and stored == value
+
+
+def write_gate_command(db: str, tid: str, cmd: str) -> str:
+    """Store `cmd` as the ticket's `test` field (ADR-0082 Decision 3).
+
+    Returns "field" when it reads back identically, "description" after the fallback that
+    prepends `TEST: <cmd>` to the description, "" when both failed. Never raises.
+    """
+    written = False
+    if not metadata_support(db):
+        reason = "no metadata"
+    else:
+        try:
+            set_metadata(db, tid, GATE_KEY, cmd)
+            written = True
+        except (RuntimeError, OSError, subprocess.SubprocessError, ValueError):
+            reason = "write failed"
+        else:
+            if read_back_metadata(db, tid, GATE_KEY, cmd):
+                return "field"
+            reason = "value did not read back"
+    try:
+        if written:
+            unset_metadata(db, tid, GATE_KEY)
+    except (RuntimeError, OSError, subprocess.SubprocessError, ValueError):
+        log(f"{tid}: could not unset the test field")
+    try:
+        desc = (issue(db, tid) or {}).get("description") or ""
+        bd(db, "update", tid, "--description", f"TEST: {cmd}\n{desc}" if desc else f"TEST: {cmd}")
+    except (RuntimeError, OSError, subprocess.SubprocessError, ValueError):
+        log(f"{tid}: gate command not written ({reason})")
+        return ""
+    log(f"{tid}: gate command written as TEST: line ({reason})")
+    return "description"
+
+
 def set_status(db, tid, s):
-    bd(db, "update", tid, "--status", s)
+    args = ["update", tid, "--status", s]
+    release = s != "in_progress" and _holds(db, tid)
+    if release:
+        args += ["--assignee", ""]
+    bd(db, *args)
+    if release:
+        _held.discard((db, tid))
+
+
+def set_metadata(db: str, tid: str, key: str, value: str) -> None:
+    """Set one metadata key of an issue; the value is one argument behind the fixed flag."""
+    bd(db, "update", tid, "--set-metadata", f"{key}={value}")
 
 
 def label_add(db, tid, lb):
@@ -132,6 +308,7 @@ def label_rm(db, tid, lb):
 
 
 def bd_close(db, tid, reason):
+    _held.discard((db, tid))  # a closed ticket is no longer claimed; no extra bd write
     bd(db, "close", tid, "--reason", reason)
 
 
@@ -222,7 +399,7 @@ UNMERGED_LABELS = ("awaiting-review", "ready-to-merge")
 
 
 def closed_with_labels(db: str, lbls=UNMERGED_LABELS) -> list[dict]:
-    d = bd(db, "list", "--all", "--label-any", ",".join(lbls), js=True) or []
+    d = bd(db, "list", "--all", "--label-any", ",".join(lbls), "--limit", "0", js=True) or []
     if isinstance(d, dict):
         d = d.get("issues", [])
     return [i for i in d if i.get("status") == "closed"]

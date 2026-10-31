@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import gitops, pipeline
+from beads_orch import beads, gitops, pipeline
 from beads_orch.candidates import CUT_NOTE, TEXT_MAX, TITLE_MAX
 
 pytestmark = pytest.mark.req("REQ-155")
@@ -104,13 +104,52 @@ def test_req155_c_second_test_line_raises():
         _text({}, cmd="true\n  test: evil")
 
 
+@pytest.mark.req("REQ-417")
+def test_req417_proposal_text_without_the_gate_line():
+    doc = {"v": 1}
+    text = _text(doc, cmd="true")
+    bare = pipeline.proposal_text(
+        db="sys",
+        run="r1",
+        batch="b-1",
+        fmt="openspec",
+        folder="openspec/changes/b-1",
+        test_cmd="true",
+        doc=doc,
+        gate_line=False,
+    )
+    assert "TEST:" in text and "TEST:" not in bare
+    assert bare == text.replace("TEST: true\n\n", "")
+    for gate_line in (True, False):
+        with pytest.raises(ValueError):
+            pipeline.proposal_text(
+                db="sys",
+                run="r1",
+                batch="b",
+                fmt="openspec",
+                folder="f\nTest: evil",
+                test_cmd="true",
+                doc=doc,
+                gate_line=gate_line,
+            )
+
+
 # ---------------------------------------------------------------- change ticket (REQ-243)
 
 
 @pytest.fixture
 def propose_env(monkeypatch):
     out = SimpleNamespace(
-        created=[], children=[], links=[], logs=[], fail_child=0, fail_create=False
+        created=[],
+        children=[],
+        child_args=[],
+        links=[],
+        logs=[],
+        fail_child=0,
+        fail_create=False,
+        field=False,
+        read_back=True,
+        fallbacks=[],
     )
     ranking = {"batches": [{"name": "b-1", "candidates": ["x-1", "x-2"]}], "where": {}}
     ranking["where"] = {"x-1": "sys", "x-2": "sys"}
@@ -127,17 +166,23 @@ def propose_env(monkeypatch):
         out.created.append((title, desc, lbls, parent, itype))
         return "ct-1"
 
-    def create_child(db, title, desc, lbls, prio, parent, itype, fallback):
+    def create_child(db, title, desc, lbls, prio, parent, itype, fallback, metadata=None):
         if out.fail_child:
             out.fail_child -= 1
             raise RuntimeError("no")
         out.children.append((title, parent))
+        out.child_args.append((desc, metadata))
         return f"{parent}.1", True
 
     def dep_add(db, a, b, t=None):
         out.links.append((a, b, t))
         return True
 
+    monkeypatch.setattr(pipeline, "metadata_support", lambda db: out.field)
+    monkeypatch.setattr(pipeline, "read_back_metadata", lambda db, tid, k, v: out.read_back)
+    monkeypatch.setattr(
+        pipeline, "write_gate_command", lambda db, tid, cmd: out.fallbacks.append(tid)
+    )
     monkeypatch.setattr(pipeline, "bd_create", bd_create)
     monkeypatch.setattr(pipeline, "create_child", create_child)
     monkeypatch.setattr(pipeline, "dep_add", dep_add)
@@ -278,7 +323,7 @@ def test_req243_e_the_proposal_is_created_below_the_change_ticket_without_fallba
     env = propose_env
     seen = []
 
-    def create_child(db, title, desc, lbls, prio, parent, itype, fallback):
+    def create_child(db, title, desc, lbls, prio, parent, itype, fallback, metadata=None):
         seen.append((parent, fallback))
         return f"{parent}.1", True
 
@@ -308,3 +353,57 @@ def test_req293_proposed_pin_dropped(propose_env, monkeypatch, state, pins):
     assert ctx.s["candidates"]["pins"] == pins
     line = "candidates: pin of x-3 used up (proposed in x-20)"
     assert (line in env.logs) is (state != "open")
+
+
+@pytest.mark.req("REQ-417")
+@pytest.mark.parametrize(
+    ("field", "read_back", "gate_in_text", "metadata", "fallbacks"),
+    [
+        (True, True, False, {"test": "true"}, 0),
+        (True, False, False, {"test": "true"}, 1),  # failed read: the fallback, step goes on
+        (False, True, True, None, 0),
+    ],
+)
+def test_req417_propose_writes_the_field_or_falls_back(
+    propose_env, field, read_back, gate_in_text, metadata, fallbacks
+):
+    env = propose_env
+    env.field, env.read_back = field, read_back
+    pipeline._propose(env.ctx(env.entry))
+    desc, meta = env.child_args[0]
+    assert ("TEST: true" in desc) is gate_in_text
+    if not field:
+        issues = [_issue(1, id="x-1"), _issue(2, id="x-2")]
+        expected = pipeline.proposal_text(
+            db="sys",
+            run=env.entry["run"] or "",
+            batch="b-1",
+            fmt="openspec",
+            folder="openspec/changes/b-1",
+            test_cmd="true",
+            doc=pipeline.candidate_doc("b-1", issues),
+            gate_line=True,
+        )
+        assert desc == expected
+        assert desc.split("\n\n")[1] == "TEST: true"
+    assert meta == metadata and len(env.fallbacks) == fallbacks
+    assert env.entry["ticket"] == "ct-1.1"
+
+
+@pytest.mark.req("REQ-417")
+def test_req417_value_does_not_read_back(propose_env, monkeypatch):
+    env = propose_env
+    env.field, env.read_back = True, False
+    calls, logs = [], []
+    monkeypatch.setattr(pipeline, "write_gate_command", beads.write_gate_command)
+    monkeypatch.setattr(beads, "metadata_support", lambda db: True)
+    monkeypatch.setattr(beads, "set_metadata", lambda *a: calls.append(("set", *a)))
+    monkeypatch.setattr(beads, "unset_metadata", lambda *a: calls.append(("unset", *a)))
+    monkeypatch.setattr(beads, "read_back_metadata", lambda *a: False)
+    monkeypatch.setattr(beads, "issue", lambda db, tid: {"description": "orch text"})
+    monkeypatch.setattr(beads, "bd", lambda db, *a: calls.append(a))
+    monkeypatch.setattr(beads, "log", logs.append)
+    pipeline._propose(env.ctx(env.entry))
+    assert ("unset", "sys", "ct-1.1", "test") in calls
+    assert ("update", "ct-1.1", "--description", "TEST: true\norch text") in calls
+    assert "ct-1.1: gate command written as TEST: line (value did not read back)" in logs

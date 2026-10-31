@@ -38,6 +38,7 @@ _DICT_SECTIONS = (
     "runs",
     "ids",
     "decisions",
+    "beads_migrated",
 )
 
 OID_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
@@ -114,11 +115,15 @@ def pause_end(for_: str | None, until: str | None, now: datetime) -> datetime | 
     return end
 
 
+_DROPPED_CATEGORIES = frozenset({"Cc", "Cf", "Cn", "Co", "Cs", "Zl", "Zp"})
+
+
 def clean_reason(text: object) -> str:
-    """Remove Unicode C* characters, strip and cut to 200; None becomes empty."""
+    """Remove Unicode C* characters and the line and paragraph separators (Zl, Zp), strip and
+    cut to 200; None becomes empty."""
     if text is None:
         return ""
-    cleaned = "".join(c for c in str(text) if not unicodedata.category(c).startswith("C"))
+    cleaned = "".join(c for c in str(text) if unicodedata.category(c) not in _DROPPED_CATEGORIES)
     return cleaned.strip()[:200]
 
 
@@ -397,9 +402,75 @@ def reserve_ids(
         return printed
 
 
+def take_remote_run(db: str, backend: str, cap: int, today: str) -> bool:
+    """Count one remote submit of `backend` in `db` for UTC day `today`; False at the cap.
+
+    Reads and writes `remote_runs[db][backend] = {"day", "count"}` in one state lock hold, so the
+    count is on disk before the submit (ADR-0079 Decision 7). A malformed entry counts as 0 and
+    is rewritten, a new day resets the count, and the write keeps today's entries only.
+    """
+    with state_lock():
+        try:
+            disk = json.loads(C.state_file.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            disk = {}
+        if not isinstance(disk, dict):
+            raise RuntimeError(f"remote runs: cannot read {C.state_file.name}: expected an object")
+        old = disk.get("remote_runs")
+        runs: dict[str, dict] = {}
+        for repo, per in (old if isinstance(old, dict) else {}).items():
+            if not isinstance(per, dict):
+                continue
+            for name, entry in per.items():
+                if isinstance(entry, dict) and entry.get("day") == today:
+                    runs.setdefault(repo, {})[name] = entry
+        entry = runs.get(db, {}).get(backend)
+        count = entry.get("count") if entry is not None else 0
+        if not isinstance(count, int) or isinstance(count, bool) or count < 0:
+            count = 0
+        allowed = count < cap
+        if allowed:
+            count += 1
+        runs.setdefault(db, {})[backend] = {"day": today, "count": count}
+        disk["remote_runs"] = runs
+        tmp = C.state_file.with_name("state.json.tmp")
+        tmp.write_text(json.dumps(disk, indent=2, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, C.state_file)
+        return allowed
+
+
+_ID_SET_FIELDS = ("tickets",)
+
+
+def _merge_id_sets(base, mine, disk):
+    """Base-aware union of two id collections: (mine - removed by mine) | (disk - removed by disk).
+
+    Lists of ids and mappings keyed by id (``tickets`` maps ticket id to task keys) both work;
+    order is mine's, then disk's additions. A mapping value mine changed wins, else disk's."""
+    removed_mine = {i for i in base if i not in mine}
+    removed_disk = {i for i in base if i not in disk}
+    keys = [i for i in mine if i not in removed_disk]
+    keys += [i for i in disk if i not in mine and i not in removed_mine]
+    if not isinstance(mine, dict):
+        return keys
+    out = {}
+    for i in keys:
+        mine_changed = i not in base or (i in mine and mine[i] != base[i])
+        src = mine if i in mine and (mine_changed or i not in disk) else disk
+        out[i] = copy.deepcopy(src[i])
+    return out
+
+
+def _is_id_set(v):
+    if isinstance(v, dict):
+        return all(isinstance(i, str) for i in v)
+    return isinstance(v, list) and all(isinstance(i, str) for i in v)
+
+
 def _merge_fields(base, mine, disk):
     """Field-level three-way merge of one record: mine wins on fields it changed, disk's other
-    changes (including a removed field) survive. Non-dict records: mine wins whole."""
+    changes (including a removed field) survive; the ``tickets`` record merges as a
+    base-aware union. Non-dict records: mine wins whole."""
     if not (isinstance(base, dict) and isinstance(mine, dict) and isinstance(disk, dict)):
         return mine
     out = {}
@@ -407,6 +478,15 @@ def _merge_fields(base, mine, disk):
         if f in out:
             continue
         mine_changed = (f in mine) != (f in base) or (f in mine and mine[f] != base[f])
+        if (
+            f in _ID_SET_FIELDS
+            and mine_changed
+            and all(_is_id_set(r.get(f)) for r in (base, mine, disk))
+            and type(base[f]) is type(mine[f]) is type(disk[f])
+            and disk[f] != base[f]
+        ):
+            out[f] = _merge_id_sets(base[f], mine[f], disk[f])
+            continue
         src = mine if mine_changed else disk
         if f in src:
             out[f] = copy.deepcopy(src[f])
@@ -440,6 +520,7 @@ def save_state(s):
 
         base = getattr(s, "_base", {})
         merged = copy.deepcopy(disk)
+        changed_tickets: list[str] = []
 
         # Per-entry merge for dict sections.
         for section in _DICT_SECTIONS:
@@ -466,6 +547,8 @@ def save_state(s):
                     elif not in_disk and in_s:
                         s_sec.pop(k, None)
                     continue
+                if section == "tickets" and in_s:
+                    changed_tickets.append(k)
                 if disk_changed:
                     log(f"state: concurrent change to {section}[{k!r}]; s wins")
                     if section == "specs" and in_s and in_disk and in_base:
@@ -513,6 +596,14 @@ def save_state(s):
     if hasattr(s, "_base"):
         s._base = copy.deepcopy(merged)
 
+    # The shared record goes to Beads outside the state lock; a failure never reaches the loop.
+    try:
+        from . import shared
+
+        shared.write(changed_tickets, s)
+    except Exception as error:  # noqa: BLE001 - no failure here may stop the loop
+        log(f"state: shared record not written to Beads: {one_line(error, 200)}")
+
 
 def tstate(s, db, tid):
     s["index"][tid] = db
@@ -547,7 +638,15 @@ def q_save(q):
 def q_all():
     if not C.qdir.exists():
         return []
-    return [json.loads(p.read_text(encoding="utf-8")) for p in sorted(C.qdir.glob("*.json"))]
+    out = []
+    for p in sorted(C.qdir.glob("*.json")):
+        try:
+            q = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(q, dict):
+            out.append(q)
+    return out
 
 
 QUESTION_ROUTE_AT = 3

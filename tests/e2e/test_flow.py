@@ -1949,26 +1949,22 @@ _SPAWN = (
     not sys.platform.startswith("linux"), reason="detached processes are found through /proc"
 )
 def test_detached_leftover_is_ended_and_reported(workspace, tmp_path):
+    """One run also spawns a group member that ignores SIGTERM; it must be killed too."""
     ws = workspace()
-    tid, out, pid = _leftover_run(ws, tmp_path, _SPAWN.format(kw="start_new_session=True"))
+    stubborn = (
+        "\nq = subprocess.Popen(['env', '-u', 'ORCH_RUN_ID', 'sh', '-c',"
+        " 'trap \"\" TERM; exec sleep 600'], stdout=subprocess.DEVNULL,"
+        " stderr=subprocess.DEVNULL)\nopen(PIDFILE + '.2', 'w').write(str(q.pid))"
+    )
+    spawn = _SPAWN.format(kw="start_new_session=True") + stubborn
+    tid, out, pid = _leftover_run(ws, tmp_path, spawn)
     assert _wait_gone(pid)
+    assert _wait_gone(int((tmp_path / "pid.2").read_text()))
     line = f"{tid}: ended leftover process {pid}: {sys.executable} -c import time; time.sleep(600)"
     assert line in out, out
     assert out.index(line) < out.index(f"{tid}: done, review"), out
     st = _state_ticket(ws, "csaf-toolkit", tid)
     assert any("Ended 1 leftover process(es)" in h and f"{pid} " in h for h in st["history"])
-
-
-@pytest.mark.skipif(sys.platform == "win32", reason="SIGTERM and process groups are POSIX")
-def test_group_member_ignoring_sigterm_is_killed(workspace, tmp_path):
-    ws = workspace()
-    code = (
-        "q = subprocess.Popen(['env', '-u', 'ORCH_RUN_ID', 'sh', '-c',"
-        " 'trap \"\" TERM; exec sleep 600'], stdout=subprocess.DEVNULL,"
-        " stderr=subprocess.DEVNULL)\nopen(PIDFILE, 'w').write(str(q.pid))"
-    )
-    _, _, pid = _leftover_run(ws, tmp_path, code)
-    assert _wait_gone(pid)
 
 
 # ------------------------------------------------------------------ install changed (REQ-19)
@@ -2637,6 +2633,7 @@ def test_plan_integrity_end_to_end(workspace, monkeypatch):
         db = ws.root / repo / ".beads" / "db.json"
         data = json.loads(db.read_text(encoding="utf-8"))
         data["i"][tid]["description"] = f"Spec tasks: 1.1\n{line}"
+        data["i"][tid].get("metadata", {}).pop("test", None)  # the planner's test_commands entry
         db.write_text(json.dumps(data), encoding="utf-8")
 
     broken = tickets["Implement spec task 1.1"]
@@ -3740,12 +3737,19 @@ def test_run_once_reads_bd_ready_once_per_database_and_pass(workspace, tmp_path,
     names = [a[0] for a in _calls(calls)]
     # measured before the change: 260 calls, 62 of them `bd ready`, 47 `bd show`
     assert names.count("ready") <= 42, names.count("ready")
-    # 36 and 268 (was 35 and 260): decision-record path of ADR-0074, create +2, show +2 (records
+    # 36 and 278 (was 35 and 260): decision-record path of ADR-0074, create +2, show +2 (records
     # and digests, one digest read right after creating each record), close +2 (registration at
-    # the merge), list +10 (`bd list --all --label decision` per rendered prompt and repo)
-    assert names.count("show") <= 36, names.count("show")
+    # the merge), list +10 (`bd list --all --label decision` per rendered prompt and repo);
+    # update +10 (`bd update --set-metadata orch=...` once per changed shared ticket record, ADR-0081)
+    # 37 (was 36): ADR-0082, one bd show per gate run (gitops.gate_row in kinds.process_work,
+    # because the bd ready row has no metadata key)
+    # 40 and 283 (was 37 and 278): the fake planner hands test_commands, so orch writes the
+    # gate command as metadata `test` and every gate run reads it with one more bd show
+    assert names.count("show") <= 40, names.count("show")
+    # 287 (was 283): the one-time migration of ticket records (REQ-414) reads `bd list` once
+    # for open and once for hold-labelled closed tickets in each database without the marker
     # the WIP hold reads the open tickets of every repo once per pass that has a stage-4 row
-    assert len(names) <= 268, len(names)
+    assert len(names) <= 287, len(names)
 
 
 def test_notify_and_next_ticket_use_the_ready_rows_without_bd_show(monkeypatch):

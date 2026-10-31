@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Iterable
 
+from beads_orch import cli
 from beads_orch.cli import DESCRIPTION, HIDDEN_COMMANDS, build_parser
 
 
@@ -109,15 +111,15 @@ def test_notify_help_explains_notification_use():
     assert "orch run" in notify.description
 
 
-def test_hidden_command_has_no_help_row_and_is_not_in_usage():
+def test_no_hidden_command_exists_and_hidden_names_are_excluded():
     p = build_parser()
     sub = subparsers_action(p)
-    assert "__complete" in sub.choices
-    assert "__complete" in HIDDEN_COMMANDS
-    assert "__complete" not in [c.dest for c in sub._choices_actions]
+    assert HIDDEN_COMMANDS == frozenset()
+    assert "__complete" not in sub.choices
+    assert set(sub.choices) == {c.dest for c in sub._choices_actions}
     assert missing_help(p) == []
     text = p.format_help()
-    assert "__complete" not in text
+    assert not any(name in text for name in HIDDEN_COMMANDS)
     assert "==SUPPRESS==" not in text
 
 
@@ -171,3 +173,63 @@ def test_prompts_show_action_and_options_have_help():
     assert not blank({c.dest: c.help for c in actions._choices_actions}["show"])
     assert {"--repo", "--ticket", "--json"} <= {o for a in show._actions for o in a.option_strings}
     assert [a.dest for a in show._actions if blank(a.help) and a.dest != "help"] == []
+
+
+def test_gate_run_help_and_completion():
+    gate = subparsers_action(build_parser()).choices["gate"]
+    actions = next(a for a in gate._actions if isinstance(a, argparse._SubParsersAction))
+    run = actions.choices["run"]
+    assert not blank({c.dest: c.help for c in actions._choices_actions}["run"])
+    assert not blank(run.description)
+    assert [a.dest for a in run._actions if blank(a.help) and a.dest != "help"] == []
+    assert {"--stage", "--backend"} <= {o for a in run._actions for o in a.option_strings}
+    backend = next(a for a in run._actions if "--backend" in a.option_strings)
+    assert backend.completer is cli._COMPLETERS["backends"]  # type: ignore[attr-defined]
+
+
+def test_req378_help_names_what_completion_leaves_out():
+    parser = build_parser()
+    commands: Iterable[tuple[tuple[str, ...], str]] = (
+        (("prompts", "show"), "open tickets with a `role:` label"),
+        (("expedite",), "open root tickets that are not expedited"),
+        (("unexpedite",), "expedited tickets"),
+        (("approve",), "ready-to-merge tickets"),
+        (("candidates", "pin"), "open `openspec-candidate` tickets"),
+        (("decisions", "accept"), "unregistered decision records"),
+    )
+    for path, offered in commands:
+        command = parser
+        for part in path:
+            command = subparsers_action(command).choices[part]
+        help_text = " ".join(command.format_help().split())
+        assert offered in help_text
+        assert "at most 20" in help_text
+        assert "other tickets" in help_text
+        assert "still work when typed" in help_text
+        if path == ("prompts", "show"):
+            assert "closed ones" in help_text
+            assert "tickets beyond the bound" in help_text
+
+    logs = " ".join(subparsers_action(parser).choices["logs"].format_help().split())
+    assert "only tickets with journaled runs" in logs
+
+
+def test_flow_show_action_and_options_have_help():
+    flow = subparsers_action(build_parser()).choices["flow"]
+    actions = next(a for a in flow._actions if isinstance(a, argparse._SubParsersAction))
+    show = actions.choices["show"]
+    assert not blank({c.dest: c.help for c in actions._choices_actions}["show"])
+    assert {"--repo", "--level", "--format"} <= {o for a in show._actions for o in a.option_strings}
+    assert [a.dest for a in show._actions if blank(a.help) and a.dest != "help"] == []
+    fmt = next(a for a in show._actions if a.dest == "format")
+    assert fmt.default == "text" and "bpmn" in fmt.choices
+
+
+def test_graph_command_and_options_have_help():
+    graph = subparsers_action(build_parser()).choices["graph"]
+    options = {o for a in graph._actions for o in a.option_strings}
+    assert {"--change", "--format"} <= options
+    assert [a.dest for a in graph._actions if blank(a.help) and a.dest != "help"] == []
+    fmt = next(a for a in graph._actions if a.dest == "format")
+    assert fmt.default == "text" and "bpmn" in fmt.choices
+    assert missing_help(build_parser()) == []

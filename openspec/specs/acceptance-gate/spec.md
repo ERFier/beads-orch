@@ -6,7 +6,7 @@ Defines how orch composes and runs the acceptance gate for a ticket: the command
 ## Requirements
 
 ### Requirement: Attempt gate command
-After a work run, orch SHALL run the ticket's `TEST:` line as the gate command when the description has one. Otherwise it SHALL run the command chosen by gate rules of stage `attempt` when they apply, else the repo's `attempt_test_command` when that is set and not empty, else its `test_command`. When all are missing or empty, there SHALL be no gate and the run counts as passed. A role with `run_tests = false` SHALL skip this gate.
+After a work run, orch SHALL run the ticket's gate command (its `test` field, else its `TEST:` line) when it has one. Otherwise it SHALL run the command chosen by gate rules of stage `attempt` when they apply, else the repo's `attempt_test_command` when that is set and not empty, else its `test_command`. When all are missing or empty, there SHALL be no gate and the run counts as passed. A role with `run_tests = false` SHALL skip this gate.
 
 #### Scenario: TEST line present
 - **WHEN** a ticket's description contains `TEST: pytest tests/test_a.py`, the repo's `attempt_test_command` is `pytest -m "not e2e"` and its `test_command` is `pytest`
@@ -31,6 +31,10 @@ After a work run, orch SHALL run the ticket's `TEST:` line as the gate command w
 #### Scenario: TEST line wins over a gate rule
 - **WHEN** the same ticket's description contains `TEST: pytest tests/test_a.py`
 - **THEN** the attempt gate runs `pytest tests/test_a.py`
+
+#### Scenario: Field wins over the TEST line
+- **WHEN** a ticket has `metadata.test` = `pytest tests/unit/test_b.py` and its description contains `TEST: pytest tests/test_a.py`
+- **THEN** the attempt gate runs `pytest tests/unit/test_b.py`
 
 ### Requirement: Gate setup runs before every gate command
 When a repo sets `gate_setup`, orch SHALL run it before each gate command for that repo (attempt and merge), in the same shell process, so that environment changes it makes (for example an activated venv or an exported variable) apply to the gate command. The gate command SHALL NOT run when the setup fails. Without `gate_setup`, or with an empty value, the gate command SHALL run exactly as before.
@@ -118,7 +122,7 @@ The gate shell SHALL start with the ticket's worktree as its working directory, 
 - **THEN** the gate passes
 
 ### Requirement: Planners write TEST lines as test selections
-The bundled planner and replanner prompts SHALL tell the planner that a `TEST:` line selects tests to run after the repo's gate setup, that it MUST NOT contain commands copied from project documents such as `AGENTS.md` or the README, and that a ticket which only changes documents needs no `TEST:` line. The repo overview in agent prompts SHALL show `gate_setup` and `test_command` separately.
+The bundled planner and replanner prompts SHALL tell the planner to hand each ticket's test selection in the result field `test_commands`, never as a description line starting with `TEST:`; that it runs after the repo's gate setup, in the repo's test runner as `test_command` shows; that it MUST NOT contain commands copied from project documents such as `AGENTS.md` or the README; and that documents-only tickets need none. The repo overview SHALL show `gate_setup` and `test_command` separately.
 
 #### Scenario: Repo overview
 - **WHEN** a repo sets `gate_setup = ". .venv/bin/activate"` and `test_command = "pytest"`
@@ -126,7 +130,7 @@ The bundled planner and replanner prompts SHALL tell the planner that a `TEST:` 
 
 #### Scenario: Planner instruction
 - **WHEN** the bundled planner prompt is rendered
-- **THEN** its ticket format describes `TEST:` as a test selection and says documents-only tickets need none
+- **THEN** it describes `test_commands` as a test selection in the repo's test runner, says documents-only tickets need none, and its ticket format has no `TEST:` line
 
 ### Requirement: A gate already passed on the same tree is not repeated
 After a gate passes without a rerun, orch SHALL record for that ticket the tree id of the checked code and a fingerprint of the gate shell, `gate_setup`, gate command and, for scope `integration` only, the scope. A later gate of the same ticket with the same tree id and fingerprint SHALL be skipped, treated as passed and logged with the earlier commit. Any other gate SHALL run, and so SHALL a gate with a missing or unreadable record.
@@ -410,3 +414,18 @@ The stage's command SHALL run as without rules when any changed path matches no 
 #### Scenario: Doctor probes a rule
 - **WHEN** a rule's command is `missing-tool docs` and `orch doctor --gate` runs
 - **THEN** the gate check of that repo fails naming the rule and `missing-tool`
+
+### Requirement: The docs explain gates in other languages
+`docs/extending.md` SHALL have a section "Gates in other languages" that names the JUnit options of pytest, gotestsum, Vitest, jest-junit, cargo-nextest, Maven Surefire and Gradle, each written to run also where `ORCH_GATE_REPORT` is unset; says what needs the report; says failing-test ids come from pytest summary lines only; and shows affected-test selection from `ORCH_GATE_CHANGED` for Go, Vitest and Jest. (REQ-381)
+
+#### Scenario: Runners named
+- **WHEN** the section "Gates in other languages" is read
+- **THEN** it names `gotestsum`, `vitest`, `jest-junit`, `cargo nextest`, `surefire` and `gradle`, and every recipe that names `ORCH_GATE_REPORT` uses it only when it is set
+
+#### Scenario: Guarded recipe without the variable
+- **WHEN** the section's pytest recipe runs through `bash -c` without `ORCH_GATE_REPORT` in a directory with one passing test
+- **THEN** it passes and writes no XML file
+
+#### Scenario: Linked from the README
+- **WHEN** the README section "Gates" is read
+- **THEN** it links to "Gates in other languages"

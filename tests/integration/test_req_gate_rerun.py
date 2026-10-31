@@ -306,6 +306,7 @@ def test_req237_e_check_failure_counts_exactly_one_attempt(repo, cfg, monkeypatc
     monkeypatch.setattr(kinds, "_select_tool", lambda *a, **k: "fake")
     monkeypatch.setattr(kinds, "ticket_worktree", lambda *a: (str(repo), "b"))
     monkeypatch.setattr(kinds, "set_status", lambda *a: None)
+    monkeypatch.setattr(kinds, "claimed", lambda *a: True)
     monkeypatch.setattr(kinds, "ticket_base", lambda *a: "main")
     monkeypatch.setattr(kinds, "resolution_of", lambda *a: None)
     monkeypatch.setattr(kinds, "sync_with_base", lambda *a, **k: True)

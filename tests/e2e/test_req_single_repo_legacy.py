@@ -20,7 +20,7 @@ def _calls(log):
 
 
 def _in_progress(calls, tid):
-    return [c for c in calls if c[:2] == ["update", tid] and "in_progress" in c]
+    return [c for c in calls if c[:2] == ["update", tid] and ("in_progress" in c or "--claim" in c)]
 
 
 def _run_once(ws, log):
@@ -48,7 +48,7 @@ def test_req64_a_legacy_label_dispatches_when_role_defined_at_repo_level(workspa
     assert r.returncode == 0, r.stdout + r.stderr
     calls = _calls(log)
     assert any(
-        "--status" in c and c[c.index("--status") + 1] == "in_progress"
+        "--claim" in c or ("--status" in c and c[c.index("--status") + 1] == "in_progress")
         for c in _in_progress(calls, tid)
     ), calls
     assert f"{tid} (app): starting fake" in r.stdout, r.stdout

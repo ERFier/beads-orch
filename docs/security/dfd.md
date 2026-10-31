@@ -364,8 +364,8 @@ flowchart LR
   E1 -->|"F66 orch-agent ask --answerer opus|human|system --db --blocks · untrusted argv"| P2
   P2 -->|"F67 bd create question + role:answer-opus / answer:human (single-repo); role:TRIAGE_ROLE instead of answer:human when the blocked ticket's role sets question_triage (ADR-0037); no dependency or label other than question for a literal repeat; mirror only in multi-repo"| D2
   P2 -->|"F68 q_save: answerer, asked_for, triage_role, reused_from, mirror"| D13
-  D3 -->|"F69 new_threats[].system, new_mitigations, general · untrusted"| P16
-  P16 -->|"F70 bd create follow-up: role:plan / security-arch / arch in the ticket's repo (single-repo)"| D2
+  D3 -->|"F69 new_threats[].system, new_threats[].pre_existing, new_mitigations, general · untrusted"| P16
+  P16 -->|"F70 bd create follow-up: role:plan / security-arch / arch in the ticket's repo (single-repo); a member threat ticket below the change's epic with its change: label, from orch's change record (ADR-0084)"| D2
   D2 -->|"F71 repo: label of a delegate ticket · untrusted"| P17
   P17 -->|"F72 bd create epic + role:plan in a repo-level target in [repos]; else needs-human"| D2
   P17 -->|"F79 wps record"| D4
@@ -376,7 +376,7 @@ flowchart LR
   E1 -. "F77 bd create with any role: / repo: label (F9, contract breach) · untrusted" .-> D2
 ```
 
-Trust-boundary crossings that matter: F64 → F65 (an operator file that may be torn or mixed decides the mode of a running dispatcher), F66 (agent-chosen answerer and database into the code that creates tickets), F69 → F70 (agent result fields choose the database and role of a follow-up ticket), F71 → F72 (an agent-written label chooses the database orch creates an epic in), F73 → F74 (config decides which repos get a forced checkout under `snapshot_root`), F76/F77 (agent-written role labels decide what is dispatched). All data is TLP:CLEAR: labels, role names, repo names and question text that already lives in Beads.
+Trust-boundary crossings that matter: F64 → F65 (an operator file that may be torn or mixed decides the mode of a running dispatcher), F66 (agent-chosen answerer and database into the code that creates tickets), F69 → F70 (agent result fields choose the database and role of a follow-up ticket; since ADR-0084 `new_threats[].pre_existing`, compared with `true`, only selects the top-level target over the parent epic and `change:` label of a member threat ticket, which come from orch's change record, never from the result file), F71 → F72 (an agent-written label chooses the database orch creates an epic in), F73 → F74 (config decides which repos get a forced checkout under `snapshot_root`), F76/F77 (agent-written role labels decide what is dispatched). All data is TLP:CLEAR: labels, role names, repo names and question text that already lives in Beads.
 
 ## Agent-strategies trust surfaces (ADR-0015)
 

@@ -1,10 +1,24 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
-import sys, json, os, time, atexit
+import sys, json, os, time, atexit, re
 a = [x for x in sys.argv[1:] if x != "--json"]
 if a == ["version"]:
     print("bd version 1.3.1 (fake)")
+    sys.exit(0)
+METADATA_FLAGS = ("--metadata", "--set-metadata", "--unset-metadata")
+NO_METADATA = bool(os.environ.get("ORCH_FAKE_BD_NO_METADATA"))
+HELP = {
+    "create": ["-d <text>", "-p <priority>", "-t <type>", "-l <labels>", "--parent <id>",
+               "--metadata <json object>"],
+    "update": ["--title <text>", "--status <status>", "--assignee <name>", "--claim",
+               "--append-notes <text>", "-d, --description <text>", "--set-metadata <k=v>",
+               "--unset-metadata <k>"],
+}
+if a and a[0] in HELP and "--help" in a:  # answered without a database, like `version`
+    print(f"Usage: bd {a[0]} [flags]\n\nFlags:")
+    for line in HELP[a[0]]:
+        if not (NO_METADATA and any(line.startswith(f) for f in METADATA_FLAGS)): print("  " + line)
     sys.exit(0)
 bdir = os.environ["BEADS_DIR"]
 if os.environ.get("FAKE_BD_LOG"):
@@ -42,6 +56,17 @@ def save():
     os.replace(tmp, dbf)
 def opt(f, default=None): return a[a.index(f)+1] if f in a else default
 def out(x): print(json.dumps(x))
+TYPED_METADATA = bool(os.environ.get("ORCH_FAKE_BD_TYPED_METADATA"))
+NUMBER = re.compile(r"-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?")
+def values(f): return [a[n + 1] for n, x in enumerate(a) if x == f and n + 1 < len(a)]
+def bad_constant(name): raise ValueError(name)
+def fail(msg): print(msg, file=sys.stderr); sys.exit(1)
+def metadata_value(v):
+    if TYPED_METADATA and (v in ("true", "false") or NUMBER.fullmatch(v)): return json.loads(v)
+    return v
+def store_metadata(t, meta):
+    if meta: t["metadata"] = dict(sorted(meta.items()))
+    else: t.pop("metadata", None)
 def dependency(i, kind):
     target = d["i"].get(i, {})
     return {"id": i, "title": target.get("title", ""), "status": target.get("status", ""),
@@ -49,6 +74,10 @@ def dependency(i, kind):
 def dependencies(issue):
     return ([dependency(i, "blocks") for i in issue["deps"]]
             + [dependency(i, kind) for i, kind in issue.get("links", [])])
+if NO_METADATA:
+    for x in a:
+        for flag in METADATA_FLAGS:
+            if x == flag or x.startswith(flag + "="): fail(f"unknown flag: {flag}")
 if c == "create":
     parent = opt("--parent")
     if parent:
@@ -58,6 +87,11 @@ if c == "create":
     d["i"][i] = {"id": i, "title": a[1], "description": opt("-d", ""), "priority": int(opt("-p", 2)),
                  "issue_type": opt("-t", "task"), "status": "open", "assignee": "",
                  "labels": [l for l in opt("-l", "").split(",") if l], "deps": []}
+    if "--metadata" in a:
+        try: meta = json.loads(opt("--metadata", ""), parse_constant=bad_constant)
+        except ValueError: fail("create: --metadata is not valid JSON")
+        if not isinstance(meta, dict): fail("create: --metadata must be a JSON object")
+        store_metadata(d["i"][i], meta)
     save(); out(d["i"][i])
 elif c == "show":
     if a[1] not in d["i"]: sys.exit(1)
@@ -74,12 +108,24 @@ elif c == "comments" and a[1:2] == ["add"]:
     save(); out(comment)
 elif c == "update":
     t = d["i"][a[1]]
+    actor = os.environ.get("BEADS_ACTOR") or "fake"
+    if ("--claim" in a and t["status"] == "in_progress"
+            and t.get("assignee") and t["assignee"] != actor):
+        print(f"already claimed by {t['assignee']}", file=sys.stderr); sys.exit(1)
     if "--title" in a: t["title"] = opt("--title")
     if "--status" in a: t["status"] = opt("--status")
     if "--assignee" in a: t["assignee"] = opt("--assignee")
     for arg in a:
         if arg.startswith("--assignee="): t["assignee"] = arg.split("=", 1)[1]
-    if "--claim" in a: t["assignee"] = "fake"; t["status"] = "in_progress"
+    for flag in ("--description", "-d"):
+        if flag in a: t["description"] = opt(flag)
+    meta = dict(t.get("metadata", {}))
+    for kv in values("--set-metadata"):
+        if "=" not in kv: fail("update: --set-metadata needs key=value")
+        k, v = kv.split("=", 1); meta[k] = metadata_value(v)
+    for k in values("--unset-metadata"): meta.pop(k, None)
+    if "--set-metadata" in a or "--unset-metadata" in a: store_metadata(t, meta)
+    if "--claim" in a: t["assignee"] = actor; t["status"] = "in_progress"
     if "--append-notes" in a and a.index("--append-notes") + 1 < len(a):
         v = opt("--append-notes")
         if v:

@@ -463,7 +463,11 @@ def test_req180_test_budget(lines, expected):
         ({}, True, Result("ok", "no test budget")),
         ({"test_budget_e2e_group": "tests/custom"}, True, Result("ok", "no test budget")),
         (
-            {"test_budget_s": 30, "integration_branches": True},
+            {
+                "test_budget_s": 30,
+                "integration_branches": True,
+                "test_command": 'pytest ${ORCH_GATE_REPORT:+--junitxml="$ORCH_GATE_REPORT/p.xml"}',
+            },
             False,
             Result(
                 "warn",
@@ -497,13 +501,20 @@ def test_req180_test_budget(lines, expected):
             ),
         ),
         (
-            {"test_budget_s": 30, "integration_branches": True},
+            {
+                "test_budget_s": 30,
+                "integration_branches": True,
+                "test_command": 'pytest ${ORCH_GATE_REPORT:+--junitxml="$ORCH_GATE_REPORT/p.xml"}',
+            },
             True,
             Result("ok", "test budget 30 s, - e2e tests in tests/e2e"),
         ),
     ],
 )
-def test_req182_c_doctor_test_budget(repo, journal, expected, tmp_path):
+def test_req182_c_doctor_test_budget(repo, journal, expected, tmp_path, monkeypatch):
+    from beads_orch import journal as journal_module
+
+    monkeypatch.setattr(journal_module, "path", lambda: tmp_path / "journal.jsonl")
     cfg = SimpleNamespace(repos={"r": repo}, general={"journal": journal})
     ctx = doctor.Context(
         cfg=cfg,
@@ -521,10 +532,119 @@ def test_req182_c_doctor_test_budget(repo, journal, expected, tmp_path):
     assert set(tmp_path.iterdir()) == before
 
 
+def _doctor_budget_ctx(repo):
+    cfg = SimpleNamespace(repos={"r": repo}, general={"journal": True})
+    return doctor.Context(cfg=cfg, config_error=None, repos=("r",), tools=(), item="r")
+
+
+def _write_doctor_journal(path, *lines):
+    import json
+
+    path.write_text("".join(json.dumps(line) + "\n" for line in lines))
+
+
+def test_req382_command_without_a_report(monkeypatch, tmp_path):
+    monkeypatch.setattr(journal, "path", lambda: tmp_path / "journal.jsonl")
+    result = doctor._test_budget(
+        _doctor_budget_ctx(
+            {"test_budget_s": 30, "integration_branches": True, "test_command": "go test ./..."}
+        )
+    )[0]
+    assert result.status == "warn"
+    assert "ORCH_GATE_REPORT" in result.message
+    assert "Gates in other languages" in result.hint
+
+
+def test_req382_journal_shows_a_report(monkeypatch, tmp_path):
+    monkeypatch.setattr(journal, "path", lambda: tmp_path / "journal.jsonl")
+    _write_doctor_journal(
+        tmp_path / "journal.jsonl",
+        {
+            "v": 1,
+            "type": "gate",
+            "repo": "r",
+            "stage": "merge",
+            "scope": "full",
+            "outcome": "passed",
+        },
+        {
+            "v": 1,
+            "type": "gate",
+            "repo": "r",
+            "stage": "merge",
+            "scope": "full",
+            "outcome": "passed",
+            "tests": {},
+        },
+    )
+    result = doctor._test_budget(
+        _doctor_budget_ctx(
+            {"test_budget_s": 30, "integration_branches": True, "test_command": "make test"}
+        )
+    )[0]
+    assert result.status == "ok"
+
+
+_GATE = {"v": 1, "type": "gate", "repo": "r", "stage": "merge", "scope": "full"}
+
+
+@pytest.mark.parametrize(
+    "newer",
+    [
+        None,
+        {**_GATE, "outcome": "passed", "rules": ["x"], "tests": {}},
+        {**_GATE, "outcome": "failed", "tests": {}},
+        {**_GATE, "repo": "other", "outcome": "passed", "tests": {}},
+    ],
+    ids=["none", "rule-selected", "failed", "other-repo"],
+)
+def test_req382_journal_shows_no_report(monkeypatch, tmp_path, newer):
+    monkeypatch.setattr(journal, "path", lambda: tmp_path / "journal.jsonl")
+    lines = [{**_GATE, "outcome": "passed"}]
+    if newer is not None:
+        lines.append(newer)
+    _write_doctor_journal(tmp_path / "journal.jsonl", *lines)
+    result = doctor._test_budget(
+        _doctor_budget_ctx(
+            {
+                "test_budget_s": 30,
+                "integration_branches": True,
+                "test_command": "${ORCH_GATE_REPORT}",
+            }
+        )
+    )[0]
+    assert result.status == "warn"
+    assert "newest full merge gate" in result.message
+
+
+def test_req382_no_budget_does_not_read_journal(monkeypatch):
+    monkeypatch.setattr(journal, "read", lambda: (_ for _ in ()).throw(AssertionError()))
+    result = doctor._test_budget(_doctor_budget_ctx({}))[0]
+    assert result == Result("ok", "no test budget")
+
+
+@pytest.mark.parametrize(
+    ("rule", "expected"),
+    [
+        ({"command": "run $ORCH_GATE_REPORT", "stages": ["base"]}, "ok"),
+        ({"command": "run $ORCH_GATE_REPORT", "stages": ["attempt"]}, "warn"),
+    ],
+)
+def test_req382_gate_rule_report_command(monkeypatch, tmp_path, rule, expected):
+    monkeypatch.setattr(journal, "path", lambda: tmp_path / "journal.jsonl")
+    result = doctor._test_budget(
+        _doctor_budget_ctx(
+            {"test_budget_s": 30, "integration_branches": True, "gate_rules": [rule]}
+        )
+    )[0]
+    assert result.status == expected
+
+
 def test_test_budget_follows_gate_target_in_registry():
     checks = {check.name: check for check in doctor._BUILTINS}
     names = [check.name for check in doctor._BUILTINS]
-    assert names.index("test-budget") == names.index("gate-target") + 1
+    assert names.index("test-budget") == names.index("gate-backends") + 1
+    assert names.index("gate-backends") == names.index("gate-target") + 1
     assert checks["test-budget"].scope == "repo"
 
 

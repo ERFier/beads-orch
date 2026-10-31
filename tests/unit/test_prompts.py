@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from importlib import resources
 from pathlib import Path
 
 import pytest
@@ -112,7 +113,7 @@ def test_planner_fallback_rule_is_rendered_before_commands(tmp_path):
     rule = paragraph + " " + sentence
     assert rendered.count(rule) == 1
     assert (
-        rendered.index("A ticket that only changes documents has no `TEST:` line.")
+        rendered.index("Documents-only tickets have none")
         < rendered.index(rule)
         < rendered.index("## Commands")
     )
@@ -353,6 +354,24 @@ def test_security_review_prompt_does_not_chain(tmp_path):
     assert _raw(prompt).splitlines()[0] == FIRST_LINES["security-review.md"]
 
 
+@pytest.mark.req("REQ-429")
+def test_req429_security_review_marks_pre_existing(tmp_path):
+    prompt = next(p for p in PROMPTS if p.name == "security-review.md")
+    rendered = _render_in_process(tmp_path, "security-review.md")
+    for text in (
+        '"pre_existing": true',
+        "when the threat lies in code or a flow the change does not add or change",
+        "orch files such a threat on the base branch and every other one with the change",
+    ):
+        assert text in rendered
+    assert (
+        '"new_threats": [{"threat": "<element/flow>: <threat, STRIDE category>", '
+        '"system": false}],' in rendered
+    )
+    assert rendered.count(SECURITY_REVIEW_COMPLETENESS) == 1
+    assert _raw(prompt).splitlines()[0] == FIRST_LINES["security-review.md"]
+
+
 def test_security_architect_prompt_names_complete_assessments(tmp_path):
     rendered = _render_in_process(tmp_path, "security-architect.md")
     for text in (
@@ -557,10 +576,30 @@ def test_test_tier_blocks_are_identical_in_worker_tester_and_proposer():
     assert blocks[0] == blocks[1] == blocks[2]
 
 
-def test_planner_points_test_lines_at_the_narrowest_tier(tmp_path):
+def test_planner_points_test_commands_at_the_narrowest_tier(tmp_path):
     rendered = _render_in_process(tmp_path, "planner.md")
-    assert "point `TEST:` at the narrowest tier directory or file" in rendered
-    assert "TEST: <tests to run for this ticket, e.g. pytest tests/test_x.py;" in rendered
+    assert "point it at the narrowest tier directory or file" in rendered
+    assert '"test_commands": {"<id>": "<command>"}' in rendered
+    ticket_format = rendered.split("```")[1]
+    assert not [line for line in ticket_format.splitlines() if line.lower().startswith("test:")]
+    assert not [line for line in rendered.splitlines() if line.lower().startswith("test:")]
+
+
+@pytest.mark.req("REQ-380")
+def test_req380_planner_examples(tmp_path):
+    rendered = _render_in_process(tmp_path, "planner.md")
+    description = next(line for line in rendered.splitlines() if "`test_commands`, a map" in line)
+    for runner in ("pytest", "go test", "vitest", "cargo test", "mvn"):
+        assert runner in description
+    assert "never in a runner the repo does not use" in description
+    raw = (
+        resources.files("beads_orch").joinpath("prompts", "planner.md").read_text(encoding="utf-8")
+    )
+    assert raw.splitlines()[0] == (
+        "You are the **repo architect** of `$REPO`, refining work into tickets for this repo "
+        "(ticket $TICKET). You write no production code here; plain `bd` commands act on this "
+        "repo's database."
+    )
 
 
 @pytest.mark.parametrize(
@@ -797,3 +836,9 @@ def test_req366_bundled_prompts():
         assert "$DECISIONS" not in text and "$SYS_DECISIONS" not in text, name
         if name in FIRST_LINES:
             assert text.splitlines()[0] == FIRST_LINES[name], name
+
+
+def test_planner_repo_overview_shows_setup_and_gate_separately(tmp_path: Path):
+    setup = '. .venv/bin/activate && export PYTHONPATH="$PWD/src"'
+    text = _render_in_process(tmp_path, "planner.md", gate_setup=setup)
+    assert f"setup `{setup}`, gate `true`" in text

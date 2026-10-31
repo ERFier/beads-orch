@@ -53,6 +53,7 @@ def world(monkeypatch, tmp_path):
     monkeypatch.setattr(loop, "load_plugins", lambda: None)
     monkeypatch.setattr(loop, "ensure_excludes", lambda: None)
     monkeypatch.setattr(loop, "_orphaned_in_progress", lambda skip_tid=None: [])
+    monkeypatch.setattr(loop, "_claimed_in_progress", lambda open_by_db=None: [])
     monkeypatch.setattr(loop, "load_state", lambda: st)
     monkeypatch.setattr(loop, "save_state", lambda s: None)
     monkeypatch.setattr(loop, "_expire_pauses", lambda s, n: None)
@@ -228,3 +229,87 @@ def test_the_mark_is_equal_across_real_next_ticket_full_and_a_reloaded_state(mon
     reloaded["tickets"]["a:a-1"]["attempts"] = 3
     assert loop._unchanged((db, "a-1", before), ready, reloaded) is False
     assert loop._unchanged((db, "a-1", before), {"a": []}, s) is False
+
+
+def test_a_child_row_read_before_its_parent_was_judged_is_not_run_with_stale_labels(
+    world, monkeypatch
+):
+    """A replan job's child inherits role:replan; rows read while the parent ran must not start it."""
+    rows, st, runs, logs, behaviour = world
+    monkeypatch.setattr(C, "general", {"poll_s": 1}, raising=False)
+    monkeypatch.setattr(C, "roles", {"replan": {"kind": "k"}, "test": {"kind": "k"}}, raising=False)
+    monkeypatch.setattr(schedule, "_CURRENT", schedule.Active(max_parallel=2))
+    monkeypatch.setattr(schedule, "update", lambda now: schedule.current())
+    rows["a-1"]["labels"] = ["role:replan"]
+    rows["a-2"]["labels"] = ["role:test"]
+    roles: dict[str, list[str]] = {}
+    proc = loop.KINDS["k"]
+
+    def record(db, i, role, rc, s):
+        roles.setdefault(i["id"], []).append(role)
+        proc(db, i, role, rc, s)
+
+    monkeypatch.setitem(loop.KINDS, "k", record)
+
+    reads = [0]  # generation of the ready read the selections below were made from
+    picked: list[tuple[int, str, str]] = []
+
+    def pick(paused, paused_until, s, ready_by_db, **kw):
+        for db, rs in ready_by_db.items():
+            if rs:
+                labels = rs[0].get("labels") or []
+                role = "replan" if "role:replan" in labels else "test"
+                picked.append((reads[0], rs[0]["id"], role))
+                return db, rs[0], role
+        return None, None, None
+
+    monkeypatch.setattr(loop, "next_ticket", pick)
+    parents: list = []
+    child_made, snapshot_taken = threading.Event(), threading.Event()
+    waits: list[bool] = []  # every synchronisation wait must succeed
+    real_start, real_read = loop.pool.Pool.start, loop.read_ready
+
+    def start(self, kind, *a, **k):
+        job = real_start(self, kind, *a, **k)
+        if job is not None and job.kind == "ticket" and job.tid == "a-1":
+            parents.append(job)
+        if job is not None and job.kind == "summary":
+            waits.append(job.done.wait(10))  # a summary must not hold a slot during selection
+        return job
+
+    def read():
+        reads[0] += 1
+        if not parents or snapshot_taken.is_set():
+            return real_read()
+        waits.append(child_made.wait(10))  # the child exists with its inherited labels
+        got = real_read()  # the stale snapshot
+        assert any(r["id"] == "a-1.1" for r in got["a"])
+        snapshot_taken.set()  # only now may the parent clean up and end
+        waits.append(parents[0].done.wait(10))  # its key is released before the next selection
+        return got
+
+    monkeypatch.setattr(loop.pool.Pool, "start", start)
+    monkeypatch.setattr(loop, "read_ready", read)
+
+    def parent(i, s):
+        rows["a-1.1"] = {
+            "id": "a-1.1",
+            "status": "open",
+            "labels": ["role:replan", "role:test"],
+            "issue_type": "task",
+        }
+        child_made.set()
+        waits.append(snapshot_taken.wait(10))
+        rows["a-1.1"]["labels"] = ["role:test"]
+        rows["a-1"]["status"] = "closed"
+
+    behaviour["a-1"] = parent
+    behaviour["a-2"] = lambda i, s: rows["a-2"].update(status="closed")
+    behaviour["a-1.1"] = lambda i, s: rows["a-1.1"].update(status="closed")
+    loop.run(once=True)
+    assert waits and all(waits)
+    gen = {tid: g for g, tid, _ in reversed(picked)}  # first selection of each ticket
+    assert gen["a-2"] == gen["a-1"]  # a sibling starts in the same pass as the parent
+    assert gen["a-1.1"] > gen["a-1"] + 1  # not from the stale snapshot read during the parent
+    assert [r for _, tid, r in picked if tid == "a-1.1"] == ["test"]  # never as a replan
+    assert roles["a-1.1"] == ["test"]
