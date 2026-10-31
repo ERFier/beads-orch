@@ -658,6 +658,7 @@ class Loaded:
     merged: Merged
     stray: list[tuple[str, str]] = field(default_factory=list)  # (source, top-level table)
     states: dict[str, str] = field(default_factory=dict)  # scope -> "loaded" | "absent"
+    machine_path: Path | None = None  # where the machine file is (or would be)
 
     def layer(self, scope: str) -> Layer | None:
         return next((layer for layer in self.layers if layer.scope == scope), None)
@@ -891,4 +892,56 @@ def load_layers(orch_toml: Path, env: Mapping[str, str] | None = None) -> Loaded
         if layer is not None:
             layers.append(layer)
             merged = merge(layers)
-    return Loaded(layers, merged, stray, states)
+    return Loaded(layers, merged, stray, states, machine_path=paths["machine"])
+
+
+# --- reload fingerprint (ADR-0086, Decision 9) -------------------------------
+
+_MISSING = ("missing",)
+_UNREADABLE = ("unreadable",)
+
+
+def _file_state(path: Path) -> tuple:
+    """(path, mtime_ns, size); a missing and an unreadable file get distinct stable markers."""
+    try:
+        info = path.stat()
+    except FileNotFoundError:
+        return (str(path), *_MISSING)
+    except OSError:
+        return (str(path), *_UNREADABLE)
+    return (str(path), info.st_mtime_ns, info.st_size)
+
+
+def _team_package_state(team: Any) -> tuple:
+    """The installed team file's state for the package form; the pin is in orch.toml."""
+    if not isinstance(team, dict) or "package" not in team:
+        return ()
+    try:
+        file = _team_file(team)
+        dist = importlib.metadata.distribution(str(team["package"]))
+        found = [p for p in dist.files or [] if str(p) == file or p.name == file]
+        if len(found) != 1:
+            return ("team-package", *_MISSING)
+        return ("team-package", _file_state(Path(str(dist.locate_file(found[0])))))
+    except (importlib.metadata.PackageNotFoundError, LayerError, OSError, ValueError):
+        return ("team-package", *_UNREADABLE)
+
+
+def fingerprint(cfg: Any) -> tuple:
+    """What a reload must compare: every source file and each repo-config base tip.
+
+    Only reads (`stat`, `git rev-parse`); never fetches.
+    """
+    parts: list[tuple] = [
+        _file_state(cfg.path),
+        _file_state(user_path()),
+        _file_state(schedule.settings_path()),
+        _team_package_state(cfg.raw.get("team")),
+    ]
+    for db, entry in sorted(cfg.repos.items()):
+        if not isinstance(entry, dict) or "repo_config" not in entry:
+            continue
+        repo = (cfg.root / str(entry.get("path", db))).resolve()
+        base = str(entry.get("base_branch", "main"))
+        parts.append(("repo", db, base, _repo_tip(repo, base)))
+    return tuple(parts)

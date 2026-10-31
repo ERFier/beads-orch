@@ -512,16 +512,23 @@ class Config:
         self.prompts_dir = self.home / ws["prompts_dir"] if ws.get("prompts_dir") else None
         # Agents call the generated <data_dir>/bin/orch-agent wrapper (ADR-0007 Decision 1).
         self.orch_cmd = "orch-agent"
+        self._fingerprint = layers.fingerprint(self)
         self.loaded = True
         return self
 
     def reload_if_changed(self) -> None:
-        """Re-read orch.toml when its mtime changes. Plugins are not reloaded (startup-only)."""
+        """Rebuild all layers when any source changed (ADR-0086, Decision 9).
+
+        A failing layer keeps the previous configuration of every layer. Plugins are not
+        reloaded (startup-only).
+        """
+        from . import layers
+
         try:
-            new_mtime = self.path.stat().st_mtime_ns
+            new_print = layers.fingerprint(self)
         except OSError:
             return
-        if new_mtime == self._mtime_ns:
+        if new_print == self._fingerprint:
             return
         try:
             fresh = Config().load(self.path)
@@ -529,6 +536,7 @@ class Config:
                 check(fresh)
         except Exception as exc:  # noqa: BLE001
             log(f"config reload failed: {exc}")
+            self._fingerprint = new_print  # log once per change; a later edit reloads again
             return
         old_plugins = self.plugins
         self.__dict__.update(fresh.__dict__)
