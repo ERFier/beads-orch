@@ -1,1 +1,0 @@
-`orch decisions retire --repo <db> <id>... [--by <id>] --reason <text>` takes registered decision records out of the prompt: retired, or superseded by a later record, with the reason kept in the state and as a Beads comment; `orch decisions list` shows them as `retired` or `superseded by <id>`.

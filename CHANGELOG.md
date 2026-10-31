@@ -6,6 +6,38 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.46.0] - 2026-10-31
+
+### Added
+
+- A security review can mark a new threat as `pre_existing`; orch then files its threat-model ticket on the base branch.
+- A ticket's gate command can live in its Beads metadata key `test`; orch writes it for the tickets it and its planners create, and quoted `TEST:` lines in such a ticket's description no longer run.
+- Gates can run through pluggable backends per stage (`[repos.<db>.gate_backends]`, default `shell`), replayed with `orch gate run`, with a `gate-definition` approval rule and a `gate-backends` doctor check.
+- Shell completion now offers tickets, questions, repositories and other names for every argument; zsh and fish show ticket titles, and the wheel ships zsh and fish loaders.
+- `orch decisions retire --repo <db> <id>... [--by <id>] --reason <text>` takes registered decision records out of the prompt: retired, or superseded by a later record, with the reason kept in the state and as a Beads comment; `orch decisions list` shows them as `retired` or `superseded by <id>`.
+- `orch flow show` prints the change and ticket flow as text, Mermaid, DOT, BPMN or the `orch-flow` JSON document.
+- `orch graph` shows how tickets, changes, reviews, questions and work packages relate across repos, where each stands in the flow, its queue position, loop counts and measured path, as text, Mermaid, DOT, BPMN or the `orch-flow` JSON document.
+- `orch init` detects Rust, Maven and Gradle projects. The docs and templates show gates and JUnit reports for Go, TypeScript, Rust and Java, and `orch doctor` warns when a test budget gets no JUnit report.
+- orch writes each ticket's attempt counters, branch, findings and history to the ticket's Beads metadata (`orch`) and claims the tickets it runs with its own instance id, so another node and other tools can read them.
+
+### Changed
+
+- A threat-model ticket from the security review of a change's ticket is filed below the change's epic and merged into its integration branch, so it reaches the base branch with the change merge instead of conflicting with the running change.
+- Planners hand each ticket's test selection in the result field `test_commands` instead of a description line; a ticket with the `test` field ignores `TEST:` lines in its description.
+- Shell completion now requires the optional `beads-orch[completion]` extra; without it, Tab offers nothing. Only path arguments complete file names, and `orch __complete` is gone.
+- `orch init` no longer writes `npm test` for a `package.json` without a test script: it leaves `test_command` empty and says to set it.
+- orch no longer dispatches a ticket that another actor has claimed, and the assignee of a ticket orch runs is its instance id (`orch-<12 hex>`) instead of the git user.
+
+### Fixed
+
+- A plan result without a spec in the same repository can no longer write gate commands to its own ticket, to an ancestor ticket or to an unrelated ticket; only tickets the plan created are accepted.
+- A remote gate backend's pass is no longer accepted when the worktree moved to another commit while orch waited for the result.
+- Concurrent state saves no longer drop tickets from a change's ticket record: tickets added or removed by two orch processes are merged instead of one side replacing the other.
+- Sub-tickets created by a replan no longer keep the `role:replan` label that Beads copies from the replanned parent, so they are no longer replanned again in an endless nesting.
+- `orch decisions retire` now also removes the Unicode line and paragraph separators (U+2028, U+2029) from the reason before storing it.
+- `orch graph` no longer crashes on a malformed or non-object question file; such files are skipped.
+
+
 ## [0.45.0] - 2026-10-30
 
 ### Added
