@@ -573,3 +573,30 @@ def test_req423_c_x_podman_refused_before_compose(env):
 def test_req423_c_plain_service_on_default_network_starts(env):
     with containers.lease("sys", COMPOSE, env.base, "t") as lease:
         assert len(lease.containers) == 1
+
+
+def test_req423_e_tag_refused_before_compose_and_name_reusable(env):
+    base = _bad_base(env, "!!binary ZW52X2ZpbGU=: ../secrets.env\n")
+    with pytest.raises(containers.EngineError, match="exclamation mark$") as raised:
+        with containers.lease("sys", COMPOSE, base, "same"):
+            pytest.fail("lease must be refused")
+    assert "secrets" not in str(raised.value)
+    assert env.compose() == []
+    assert lease_dirs() == []
+    assert env.objects() == {}
+    assert not containers._open
+    with containers.lease("sys", COMPOSE, env.base, "same") as lease:
+        assert len(lease.containers) == 1
+    assert env.compose()
+
+
+def test_req423_e_agent_branch_fix_does_not_unblock_base_revision(env):
+    base = _bad_base(env, "# note !\n" + service(volumes=["data:/var/lib/data"]))
+    git(env.repo, "checkout", "-q", "agent")
+    env.commit(service(volumes=["data:/var/lib/data"]), "agent removes the mark")
+    git(env.repo, "checkout", "-q", "main")
+    with pytest.raises(containers.EngineError, match="exclamation mark$"):
+        with containers.lease("sys", COMPOSE, base, "t"):
+            pytest.fail("lease must be refused")
+    assert env.compose() == []
+    assert lease_dirs() == []
