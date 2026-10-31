@@ -405,12 +405,18 @@ def test_req272_first_interrupt_with_a_start_waiting_for_admission(
     p = _start_orch_bg(ws, "run")
     _no_leftovers.append(p)
     out = _OutputWatcher(p)
-    _wait(lambda: any("waits: tool" in x for x in out.lines), p, "one start waits", out)
+    _wait(
+        lambda: any("waits: tool" in x for x in out.lines)
+        and len([event for event in _events(events) if event.startswith("start ")]) == 1,
+        p,
+        "one start waits while the other agent has started",
+        out,
+    )
     first = _events(events)
     assert len(first) == 1 and first[0].startswith("start "), first
     running, waiting = first[0].split()[1], a if first[0].split()[1] == b else b
     _send_interrupt(p)
-    out.wait_for("] stopping")
+    out.wait_for("] stopping after")
     stopping = next(x for x in out.lines if "] stopping after" in x)
     assert running in stopping and waiting in stopping, stopping  # every running job is named
     _go(go, running, waiting)
