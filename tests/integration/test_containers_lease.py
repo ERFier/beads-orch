@@ -575,6 +575,33 @@ def test_req423_c_plain_service_on_default_network_starts(env):
         assert len(lease.containers) == 1
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "services:\n  a:\n    image: x\n    x-podman:\n      rootfs: /\n",
+        "services:\n  a:\n    image: x\n    x-podman.rootfs: /\n",
+    ],
+)
+def test_req423_d_x_podman_rootfs_refused_before_any_compose_call(env, text):
+    base = _bad_base(env, text)
+    with pytest.raises(containers.EngineError) as raised:
+        with containers.lease("sys", COMPOSE, base, "t"):
+            pytest.fail("lease must be refused")
+    assert str(raised.value) == "lease refused: compose file contains x-podman"
+    assert env.compose() == []
+
+
+def test_req423_d_host_rootfs_refused_before_start(env):
+    base = _bad_base(env, service(**{"x-orch-fake-rootfs": "/"}))
+    msg = _refused(env, base)
+    assert msg.endswith("_db_1: rootfs")
+    assert "/" not in msg.split(": ")[-1]
+    env.commit(service(), "plain")
+    rev = git(env.repo, "rev-parse", "HEAD")
+    with containers.lease("sys", COMPOSE, rev, "t") as lease:
+        assert len(lease.containers) == 1
+
+
 def _engine(env, *args):
     return subprocess.run(
         ["podman", *args], check=True, capture_output=True, text=True
