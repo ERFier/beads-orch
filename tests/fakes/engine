@@ -100,8 +100,17 @@ def compose(state, prog, args):
                 {"Type": "bind" if entry.split(":", 1)[0].startswith((".", "/")) else "volume"}
                 for entry in service.get("volumes", [])
             ]
+            # Podman lists named volumes in Binds too, with its own option suffix.
+            binds = []
+            for entry in service.get("volumes", []):
+                source, _, rest = entry.partition(":")
+                if source.startswith((".", "/")):
+                    binds.append(entry)
+                elif rest:
+                    binds.append(f"{project}_{source}:{rest}:rw,rprivate,nosuid,nodev,rbind")
             obj["HostConfig"].update(
                 {
+                    "Binds": binds,
                     "Privileged": service.get("privileged", False),
                     "Devices": service.get("devices", []),
                     "CapAdd": service.get("cap_add", []),

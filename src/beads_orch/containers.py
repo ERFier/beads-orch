@@ -221,6 +221,16 @@ def _row_name(row: dict[str, Any]) -> str:
     return str(row.get("Id") or row.get("ID") or "?")
 
 
+_VOLUME_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
+
+
+def _is_host_bind(entry: Any) -> bool:
+    """A `HostConfig.Binds` entry; engines list named volumes there too (`vol:/data:rw`)."""
+    if not isinstance(entry, str):
+        return True
+    return _VOLUME_NAME.fullmatch(entry.partition(":")[0]) is None
+
+
 def _has_bind(mounts: Any, host: dict[str, Any]) -> bool:
     """A bind mount anywhere the engine may report it; unreadable values fail closed."""
     if mounts is not None:
@@ -229,7 +239,7 @@ def _has_bind(mounts: Any, host: dict[str, Any]) -> bool:
         if any(isinstance(m, dict) and m.get("Type") == "bind" for m in mounts):
             return True
     binds = host.get("Binds")
-    if binds is not None and (not isinstance(binds, list) or binds):
+    if binds is not None and (not isinstance(binds, list) or any(_is_host_bind(b) for b in binds)):
         return True
     hmounts = host.get("Mounts")
     if hmounts is None:

@@ -81,6 +81,7 @@ def test_compose_lifecycle(cli, tmp_path, keep_volumes):
     inspected = json.loads(cli("inspect", container["Id"]).stdout)
     assert inspected[0]["Mounts"] == [{"Type": "volume"}]
     assert inspected[0]["HostConfig"] == {
+        "Binds": ["p_data:/data:rw,rprivate,nosuid,nodev,rbind"],
         "Privileged": False,
         "Devices": [],
         "CapAdd": [],

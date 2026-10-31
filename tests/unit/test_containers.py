@@ -167,6 +167,17 @@ def test_req423_hostconfig_binds_refused():
             )
 
 
+def test_req423_hostconfig_binds_named_volume_passes_paths_refused():
+    podman = {
+        "Mounts": [{"Type": "volume"}],
+        "HostConfig": {"Binds": ["p_data:/data:rw,rprivate,nosuid,nodev,rbind"], "Mounts": None},
+    }
+    containers.check_containers([{**_row(), **podman}], "p")
+    for binds in (["/h:/c"], ["./d:/c"], [1]):
+        with pytest.raises(containers.EngineError, match="c1: bind mount"):
+            containers.check_containers([{**_row(), "HostConfig": {"Binds": binds}}], "p")
+
+
 def test_req423_hostconfig_mounts_bind_refused():
     for hm in ([{"Type": "bind"}], {"Type": "bind"}):
         with pytest.raises(containers.EngineError, match="c1: bind mount"):
