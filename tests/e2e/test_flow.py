@@ -1949,26 +1949,22 @@ _SPAWN = (
     not sys.platform.startswith("linux"), reason="detached processes are found through /proc"
 )
 def test_detached_leftover_is_ended_and_reported(workspace, tmp_path):
+    """One run also spawns a group member that ignores SIGTERM; it must be killed too."""
     ws = workspace()
-    tid, out, pid = _leftover_run(ws, tmp_path, _SPAWN.format(kw="start_new_session=True"))
+    stubborn = (
+        "\nq = subprocess.Popen(['env', '-u', 'ORCH_RUN_ID', 'sh', '-c',"
+        " 'trap \"\" TERM; exec sleep 600'], stdout=subprocess.DEVNULL,"
+        " stderr=subprocess.DEVNULL)\nopen(PIDFILE + '.2', 'w').write(str(q.pid))"
+    )
+    spawn = _SPAWN.format(kw="start_new_session=True") + stubborn
+    tid, out, pid = _leftover_run(ws, tmp_path, spawn)
     assert _wait_gone(pid)
+    assert _wait_gone(int((tmp_path / "pid.2").read_text()))
     line = f"{tid}: ended leftover process {pid}: {sys.executable} -c import time; time.sleep(600)"
     assert line in out, out
     assert out.index(line) < out.index(f"{tid}: done, review"), out
     st = _state_ticket(ws, "csaf-toolkit", tid)
     assert any("Ended 1 leftover process(es)" in h and f"{pid} " in h for h in st["history"])
-
-
-@pytest.mark.skipif(sys.platform == "win32", reason="SIGTERM and process groups are POSIX")
-def test_group_member_ignoring_sigterm_is_killed(workspace, tmp_path):
-    ws = workspace()
-    code = (
-        "q = subprocess.Popen(['env', '-u', 'ORCH_RUN_ID', 'sh', '-c',"
-        " 'trap \"\" TERM; exec sleep 600'], stdout=subprocess.DEVNULL,"
-        " stderr=subprocess.DEVNULL)\nopen(PIDFILE, 'w').write(str(q.pid))"
-    )
-    _, _, pid = _leftover_run(ws, tmp_path, code)
-    assert _wait_gone(pid)
 
 
 # ------------------------------------------------------------------ install changed (REQ-19)
