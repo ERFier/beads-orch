@@ -113,6 +113,92 @@ def test_req422_compose_call_refuses_plain_tcp(tmp_path):
         containers.compose_call(cfg, ["ps"])
 
 
+def _row(project="p", **host):
+    base = {"Privileged": False, "Devices": [], "CapAdd": [], "NetworkMode": ""}
+    return {
+        "Name": "c1",
+        "Labels": {containers.COMPOSE_PROJECT_KEY: project},
+        "Mounts": [],
+        "HostConfig": {**base, **host},
+    }
+
+
+def test_req424_project_name_rules(tmp_path):
+    cfg = Config().load(write(tmp_path))
+    name = containers.project_name(cfg, "Repo.X", "Ünit/Test")
+    assert name == f"orch-{containers.workspace_id(cfg)}-repo-x--nit-test"
+    long = containers.project_name(cfg, "r", "a" * 100)
+    assert len(long) == 63 and long.startswith("orch-")
+    assert set(long) <= set("abcdefghijklmnopqrstuvwxyz0123456789_-")
+
+
+def test_req424_two_workspaces_differ(tmp_path):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    first = Config().load(write(tmp_path / "a"))
+    second = Config().load(write(tmp_path / "b"))
+    assert containers.project_name(first, "r", "n") != containers.project_name(second, "r", "n")
+
+
+@pytest.mark.parametrize(
+    ("row", "rule"),
+    [
+        ({"Mounts": [{"Type": "bind"}]}, "bind mount"),
+        ({"HostConfig": {"Privileged": True}}, "privileged"),
+        ({"HostConfig": {"Devices": ["/dev/x"]}}, "devices"),
+        ({"HostConfig": {"CapAdd": ["NET_ADMIN"]}}, "cap_add"),
+        ({"HostConfig": {"NetworkMode": "host"}}, "host network"),
+        ({"HostConfig": {"PidMode": "host"}}, "host pid"),
+        ({"HostConfig": {"IpcMode": "host"}}, "host ipc"),
+        ({"Labels": {}}, "missing project label"),
+    ],
+)
+def test_req423_check_containers_rules(row, rule):
+    with pytest.raises(containers.EngineError) as e:
+        containers.check_containers([{**_row(), **row}], "p")
+    assert str(e.value) == f"c1: {rule}"
+
+
+def test_req423_hostconfig_binds_refused():
+    for binds in (["/h:/c"], "x"):
+        with pytest.raises(containers.EngineError, match="c1: bind mount"):
+            containers.check_containers(
+                [{**_row(), "Mounts": None, "HostConfig": {"Binds": binds}}], "p"
+            )
+
+
+def test_req423_hostconfig_binds_named_volume_passes_paths_refused():
+    podman = {
+        "Mounts": [{"Type": "volume"}],
+        "HostConfig": {"Binds": ["p_data:/data:rw,rprivate,nosuid,nodev,rbind"], "Mounts": None},
+    }
+    containers.check_containers([{**_row(), **podman}], "p")
+    for binds in (["/h:/c"], ["./d:/c"], [1]):
+        with pytest.raises(containers.EngineError, match="c1: bind mount"):
+            containers.check_containers([{**_row(), "HostConfig": {"Binds": binds}}], "p")
+
+
+def test_req423_hostconfig_mounts_bind_refused():
+    for hm in ([{"Type": "bind"}], {"Type": "bind"}):
+        with pytest.raises(containers.EngineError, match="c1: bind mount"):
+            containers.check_containers([{**_row(), "HostConfig": {"Mounts": hm}}], "p")
+
+
+def test_req423_mounts_not_a_list_refused():
+    with pytest.raises(containers.EngineError, match="c1: bind mount"):
+        containers.check_containers([{**_row(), "Mounts": {"Type": "volume"}}], "p")
+
+
+def test_req423_hostconfig_null_and_empty_pass():
+    containers.check_containers(
+        [{**_row(), "HostConfig": {"Binds": None, "Mounts": []}}, {**_row(), "Mounts": None}], "p"
+    )
+
+
+def test_req423_check_containers_clean():
+    containers.check_containers([_row(), {**_row(), "Mounts": [{"Type": "volume"}]}], "p")
+
+
 @pytest.mark.parametrize("endpoint", ["TCP://h:2376", "Tcp://h:2376", " tcp://h:2376", "tcp ://h"])
 def test_req422_tcp_spelling_variants_never_pass(tmp_path, monkeypatch, endpoint):
     table = f'engine = "docker"\nendpoint = "{endpoint}"'
