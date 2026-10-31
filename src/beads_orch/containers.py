@@ -497,6 +497,7 @@ def cleanup(cfg: Config) -> int:
     }
     removed = 0
     try:
+        variant(cfg)  # a refused engine (rootful without allow_rootful, bad endpoint) is not driven
         engine = _required(cfg).engine
         found: dict[str, list[str]] = {}
         for kind in removal:
@@ -515,8 +516,14 @@ def cleanup(cfg: Config) -> int:
             ]
         for kind, args in removal.items():
             for ident in found.get(kind, []):
-                engine_call(cfg, [*args, ident])
-                removed += 1
+                try:
+                    engine_call(cfg, [*args, ident])
+                    removed += 1
+                except EngineError as e:
+                    log(
+                        f"engine clean-up at start: removing {kind[:-1]} {_safe(ident)} "
+                        f"failed: {_safe(e)}"
+                    )
     except EngineError as e:
         log(f"engine clean-up at start failed: {_safe(e)}")
         return 0

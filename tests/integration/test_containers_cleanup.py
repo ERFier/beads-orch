@@ -112,6 +112,18 @@ def test_req425_foreign_objects(run):
     assert "leftover" not in r.stdout + r.stderr
 
 
+def test_req425_refused_engine_is_not_driven(run, monkeypatch):
+    monkeypatch.setenv("ORCH_FAKE_ENGINE_ROOTFUL", "1")
+    mine = f"orch-{run.id}-app-gate-1"
+    run.seed(containers=[obj(f"{mine}_db_1", mine)])
+    r = run.orch()
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert run.names() == {"containers": [f"{mine}_db_1"]}
+    assert "engine clean-up at start failed" in r.stdout + r.stderr
+    assert "rootful" in r.stdout + r.stderr
+    assert [c["argv"][0] for c in run.calls()] == ["info"]
+
+
 def test_req425_engine_down_at_start(run, monkeypatch):
     monkeypatch.setenv("ORCH_FAKE_ENGINE_DOWN", "1")
     tid = run.ticket()
