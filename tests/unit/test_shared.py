@@ -206,9 +206,9 @@ def test_req411_adopt_edge(monkeypatch, capsys, local, row, want, logged):
         assert logged in out
     else:
         assert "ignored" not in out
-    if st["history"] == ["old"]:
-        assert st["findings"] is None
-        assert not st.get("sent_back")
+    assert st["history"] == before["tickets"]["d:t1"]["history"]
+    assert st["findings"] is None
+    assert not st.get("sent_back")
     if not isinstance(row["metadata"], dict):
         assert local == before
         assert out == ""
