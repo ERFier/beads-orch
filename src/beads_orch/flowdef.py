@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass, replace
 
@@ -589,6 +590,60 @@ def _validate_level(level: dict, problems: list[str]) -> set[str]:
     return {f"{name}:{node}" for node in node_ids}
 
 
+def _overlay(
+    instance: dict,
+    where: str,
+    steps: set[str],
+    ticket_bounds: set[str],
+    problems: list[str],
+) -> None:
+    """Validate optional instance data before consumers use it as an overlay."""
+    if "role" in instance and not isinstance(instance["role"], (str, type(None))):
+        problems.append(f"{where}: role: invalid value {instance['role']!r}")
+    if "loops" in instance:
+        loops = instance["loops"]
+        if not isinstance(loops, dict):
+            problems.append(f"{where}: loops: expected an object, got {loops!r}")
+        else:
+            for bound, count in loops.items():
+                if not isinstance(bound, str) or bound not in ticket_bounds:
+                    problems.append(f"{where}: loops: unknown bound {bound}")
+                if type(count) is not int or count < 0:
+                    problems.append(f"{where}: loops: {bound}: not an integer >= 0: {count!r}")
+    if "path" in instance:
+        path = instance["path"]
+        if not isinstance(path, list):
+            problems.append(f"{where}: path: expected a list, got {path!r}")
+        else:
+            for index, value in enumerate(path, 1):
+                location = f"{where}: path #{index}"
+                record = _shape(
+                    value,
+                    dict(
+                        step=(str,),
+                        start=(str,),
+                        end=(str,),
+                        outcome=(str,),
+                        duration_s=(int, float),
+                    ),
+                    location,
+                    problems,
+                )
+                if record is None:
+                    continue
+                if record["step"] not in steps:
+                    problems.append(f"{location}: unknown step {record['step']}")
+                duration = record["duration_s"]
+                if duration < 0 or (isinstance(duration, float) and not math.isfinite(duration)):
+                    problems.append(
+                        f"{location}: duration_s: not a finite number >= 0: {duration!r}"
+                    )
+    if "queue" in instance:
+        queue = instance["queue"]
+        if type(queue) is not int or queue < 1:
+            problems.append(f"{where}: queue: not an integer >= 1: {queue!r}")
+
+
 def validate(doc: object) -> list[str]:
     """Report shape, graph safety and instance-link problems without executing a flow."""
     problems: list[str] = []
@@ -606,6 +661,7 @@ def validate(doc: object) -> list[str]:
     _choices(document, "schema", ("orch-flow",), "document", problems)
     _choices(document, "v", (1,), "document", problems)
     steps: set[str] = set()
+    ticket_bounds: set[str] = set()
     names: set[str] = set()
     for index, value in enumerate(document["levels"]):
         where = f"level #{index + 1}"
@@ -623,6 +679,12 @@ def validate(doc: object) -> list[str]:
             problems.append(f"{level['level']}: duplicate level")
         names.add(level["level"])
         steps.update(_validate_level(level, problems))
+        if level["level"] == "ticket":
+            ticket_bounds.update(
+                bound["id"]
+                for bound in level["bounds"]
+                if isinstance(bound, dict) and isinstance(bound.get("id"), str)
+            )
     instances = _records(
         document["instances"],
         dict(id=text, kind=text, repo=text, title=text, status=text, step=text),
@@ -641,6 +703,7 @@ def validate(doc: object) -> list[str]:
         )
         if instance["step"] not in steps:
             problems.append(f"{where}: unknown step {instance['step']}")
+        _overlay(instance, where, steps, ticket_bounds, problems)
     relations = _records(
         document["relations"],
         {"from": text, "to": text, "rel": text},
