@@ -85,8 +85,10 @@ def kind_of(
     reviews = state.get("reviews")
     if (
         _role_kind(row, role_kinds) == "review"
-        or isinstance(reviews, dict) and instance_id(db, tid) in reviews
-        or isinstance(parent, str) and shared.review_of(row) == parent
+        or isinstance(reviews, dict)
+        and instance_id(db, tid) in reviews
+        or isinstance(parent, str)
+        and shared.review_of(row) == parent
     ):
         return "review"
     return "ticket"
@@ -140,7 +142,11 @@ def step_of(
         integration = False
         if isinstance(specs, dict):
             for spec_key, spec in specs.items():
-                if isinstance(spec_key, str) and spec_key.startswith(db + ":") and isinstance(spec, dict):
+                if (
+                    isinstance(spec_key, str)
+                    and spec_key.startswith(db + ":")
+                    and isinstance(spec, dict)
+                ):
                     if spec.get("change_ticket") == tid and spec.get("integration") is True:
                         integration = True
                         break
@@ -149,10 +155,18 @@ def step_of(
             return "change:change-merge"
         return "change:tickets"
     close_reason = row.get("close_reason")
-    if status == "closed" and isinstance(close_reason, str) and close_reason.startswith(("Merged into ", "Change merged into ")):
+    if (
+        status == "closed"
+        and isinstance(close_reason, str)
+        and close_reason.startswith(("Merged into ", "Change merged into "))
+    ):
         return "ticket:merged"
-    for label, step in (("needs-human", "needs-human"), ("awaiting-review", "review"),
-                        ("ready-to-merge", "approval"), ("awaiting-repo", "implement")):
+    for label, step in (
+        ("needs-human", "needs-human"),
+        ("awaiting-review", "review"),
+        ("ready-to-merge", "approval"),
+        ("awaiting-repo", "implement"),
+    ):
         if label in labels:
             return "ticket:" + step
     if status == "closed":
