@@ -17,7 +17,7 @@ SCRIPT = textwrap.dedent(
     """
     import pathlib, sys, time, types
     from beads_orch import loop, util
-    loop.C = types.SimpleNamespace(data=pathlib.Path(sys.argv[1]))
+    loop.C = types.SimpleNamespace(data=pathlib.Path(sys.argv[1]), raw={})
     loop.log = util.log
 
     def spam(_c):

@@ -577,6 +577,68 @@ def lease(
             raise pending
 
 
+def _label_value(row: dict[str, Any], key: str) -> str:
+    """The value of one label; Docker lists labels as a `k=v,k=v` string, Podman as an object."""
+    labels = row.get("Labels", row.get("labels"))
+    if isinstance(labels, str):
+        labels = dict(p.partition("=")[::2] for p in labels.split(",") if p)
+    if not isinstance(labels, dict):
+        labels = _labels(row)
+    value = labels.get(key)
+    return value if isinstance(value, str) else ""
+
+
+def cleanup(cfg: Config) -> int:
+    """Remove every engine object of this workspace left by earlier runs (REQ-425).
+
+    Matches the compose project label (never a name prefix) against `orch-<workspace id>-`,
+    removes containers, pods, volumes, then networks. A failing engine call is logged and
+    ends the clean-up with 0.
+    """
+    prefix = f"orch-{workspace_id(cfg)}-"
+    removal = {
+        "containers": ["rm", "-f"],
+        "pods": ["pod", "rm", "-f"],
+        "volumes": ["volume", "rm"],
+        "networks": ["network", "rm"],
+    }
+    removed = 0
+    try:
+        variant(cfg)  # a refused engine (rootful without allow_rootful, bad endpoint) is not driven
+        engine = _required(cfg).engine
+        found: dict[str, list[str]] = {}
+        for kind in removal:
+            args = _listing(kind, engine)
+            if args is None:
+                continue
+            out = engine_call(
+                cfg, [*args, "--filter", f"label={COMPOSE_PROJECT_KEY}", "--format", "json"]
+            )
+            found[kind] = [
+                i
+                for r in _rows(out)
+                if _label_value(r, COMPOSE_PROJECT_KEY).startswith(prefix)
+                for i in [_row_id(r)]
+                if i
+            ]
+        for kind, args in removal.items():
+            for ident in found.get(kind, []):
+                try:
+                    engine_call(cfg, [*args, ident])
+                    removed += 1
+                except EngineError as e:
+                    log(
+                        f"engine clean-up at start: removing {kind[:-1]} {_safe(ident)} "
+                        f"failed: {_safe(e)}"
+                    )
+    except EngineError as e:
+        log(f"engine clean-up at start failed: {_safe(e)}")
+        return 0
+    if removed:
+        log(f"removed {removed} leftover engine object(s) of earlier runs")
+    return removed
+
+
 def _configured(cfg: Config) -> bool:
     return hooks.has_key(cfg.raw, "containers")
 
