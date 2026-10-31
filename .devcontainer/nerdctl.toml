@@ -1,0 +1,3 @@
+# nerdctl (rootful, via sudo) in the devcontainer: Debian's CNI plugins live in
+# /usr/lib/cni, not nerdctl's default /opt/cni/bin.
+cni_path = "/usr/lib/cni"
