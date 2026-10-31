@@ -525,17 +525,22 @@ def _team_git(team: dict, home: Path, file: str) -> Layer:
     if not where.is_dir():
         raise _team_fail(source, "team.path", f"team.path {_clean(path)} is not a directory")
     try:
-        done = git("show", f"{rev}:{file}", cwd=where, check=False, timeout=60)
+        done = git("show", f"{rev}:{file}", cwd=where, check=False, timeout=60, binary=True)
     except (OSError, ValueError) as exc:
         raise _team_fail(source, "team.rev", f"git failed: {_clean(exc)}") from exc
     if done.returncode != 0:
+        stderr = done.stderr.decode("utf-8", "replace").strip()
         raise _team_fail(
             source,
             "team.rev",
             f"cannot read {_clean(file)} at commit {rev} in {_clean(path)} "
-            f"(orch never fetches): {_clean(done.stderr.strip())}",
+            f"(orch never fetches): {_clean(stderr)}",
         )
-    return _team_parse(source, done.stdout)
+    try:
+        text = done.stdout.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise _team_fail(source, "file", "not valid UTF-8") from exc
+    return _team_parse(source, text)
 
 
 def _team_package(team: dict, file: str) -> Layer:
@@ -753,12 +758,15 @@ def _repo_read(db: str, rc: Any, repo: Path, base: str, tip: str) -> tuple[str, 
     if not tip:
         return source, "", f"cannot read {_clean(rc)}: no commit on base branch {_clean(base)}"
     try:
-        done = git("show", f"{tip}:{rc}", cwd=repo, check=False, timeout=60)
+        done = git("show", f"{tip}:{rc}", cwd=repo, check=False, timeout=60, binary=True)
     except (OSError, ValueError) as exc:
         return source, "", f"git failed: {_clean(exc)}"
     if done.returncode != 0:
         return source, "", f"{_clean(rc)} is missing on base branch {_clean(base)}"
-    return source, done.stdout, None
+    try:
+        return source, done.stdout.decode("utf-8"), None
+    except UnicodeDecodeError:
+        return source, "", f"{_clean(rc)} is not valid UTF-8"
 
 
 def _repo_parse(db: str, source: str, text: str) -> Layer:

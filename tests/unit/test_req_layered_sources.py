@@ -136,3 +136,12 @@ def test_req443_empty_table_cannot_replace_a_gate_key_from_the_user_file(tmp_pat
     orch = _orch(tmp_path, '\n[general]\ngate_shell = "bash -lc"\n')
     with pytest.raises(LayerError, match="user"):
         load_layers(orch, _env(tmp_path, user="[general]\ngate_shell = {}\n"))
+
+
+def test_req444_user_file_locking_a_key_it_may_not_set_fails_the_load(tmp_path: Path) -> None:
+    env = _env(tmp_path, user='[layer]\nlock = ["general.gate_shell"]\n')
+    with pytest.raises(LayerError) as err:
+        load_layers(_orch(tmp_path), env)
+    text = str(err.value)
+    assert "user.toml:2" in text and "general.gate_shell" in text
+    assert "user scope" in text or "user" in text
