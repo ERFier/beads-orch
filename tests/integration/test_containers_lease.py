@@ -357,3 +357,80 @@ def test_req424_concurrent_same_name_exactly_one_succeeds(env):
     assert "already open" in next(r for r in results if r.startswith("refused"))
     assert env.objects() == {}
     assert not containers._open
+
+
+def _volume_calls(env):
+    return [c for c in env.calls() if c["argv"][:2] == ["volume", "inspect"]]
+
+
+def _hostile(env, spec, volumes=None):
+    services = {
+        "db": {"image": "x", "volumes": ["data:/d"]},
+        **{n: {"image": "x", "volumes": ["data:/d"]} for n in (volumes or [])},
+    }
+    env.commit(json.dumps({"services": services, "volumes": {"data": spec}}), "hostile")
+    return git(env.repo, "rev-parse", "HEAD")
+
+
+def _refused(env, rev, caplog=None):
+    with pytest.raises(containers.EngineError) as e:
+        with containers.lease("sys", COMPOSE, rev, "t"):
+            pytest.fail("lease must be refused")
+    assert not [c for c in env.compose() if "start" in c["argv"]]
+    assert env.objects() == {}
+    return str(e.value)
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        {"driver_opts": {"type": "none", "o": "bind", "device": "/"}},
+        {"driver_opts": {"type": "nfs", "o": "addr=127.0.0.1", "device": ":/export"}},
+        {"driver_opts": {"type": "cifs", "device": "//host/share"}},
+        {"driver": "some-plugin"},
+    ],
+    ids=["bind", "nfs", "cifs", "plugin"],
+)
+def test_req423_b_hostile_named_volume_refused(env, spec, caplog):
+    msg = _refused(env, _hostile(env, spec))
+    assert msg.endswith("_db_1: volume options")
+    assert msg.count(":") == 1
+    for leak in ("/", "export", "host", "share", "127.0.0.1", "some-plugin", "data", "bind"):
+        assert leak not in msg
+    assert "data" not in caplog.text and "/export" not in caplog.text
+
+
+def test_req423_b_two_services_one_volume_inspect_names_first_container(env):
+    msg = _refused(
+        env, _hostile(env, {"driver_opts": {"o": "bind", "device": "/"}}, volumes=["web"])
+    )
+    calls = _volume_calls(env)
+    assert len(calls) == 1
+    assert len(calls[0]["argv"]) == 3  # volume inspect <one name>
+    assert msg.endswith("_db_1: volume options")
+
+
+def test_req423_b_no_named_volume_no_volume_inspect(env):
+    env.commit(json.dumps({"services": {"db": {"image": "x"}}}), "plain")
+    rev = git(env.repo, "rev-parse", "HEAD")
+    with containers.lease("sys", COMPOSE, rev, "t") as lease:
+        assert len(lease.containers) == 1
+    assert _volume_calls(env) == []
+
+
+@pytest.mark.parametrize("switch", ["fail", "garbage"])
+def test_req423_b_unusable_volume_inspect_tears_down_unstarted(env, monkeypatch, switch):
+    monkeypatch.setenv("ORCH_FAKE_ENGINE_VOLUME_INSPECT", switch)
+    msg = _refused(env, env.base)
+    assert msg.endswith("_db_1: volume options")
+    # the next lease still works: the failure was an EngineError, nothing is stuck open
+    monkeypatch.delenv("ORCH_FAKE_ENGINE_VOLUME_INSPECT")
+    with containers.lease("sys", COMPOSE, env.base, "t") as lease:
+        assert len(lease.containers) == 1
+
+
+def test_req423_b_plain_local_named_volume_still_starts(env):
+    with containers.lease("sys", COMPOSE, env.base, "t") as lease:
+        assert lease.containers == (f"{lease.project}_db_1",)
+        assert len(_volume_calls(env)) == 1
+        assert [c for c in env.compose() if "start" in c["argv"]]
