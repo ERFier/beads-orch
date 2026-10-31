@@ -253,12 +253,11 @@ def test_req415_old_bd_fails_doctor_but_dispatches_with_local_state(
     )
     monkeypatch.setenv("PATH", f"{tmp_path / 'old'}{os.pathsep}{os.environ['PATH']}")
     before = {p: p.read_bytes() for p in ws.root.rglob("db.json")}
-    (x,) = _lines(ctx, "bd")
-    assert (x.status, x.message, x.hint) == (
-        "fail",
-        "bd lacks --set-metadata",
-        "install bd 1.3.1 or later",
-    )
+    # The old bd lists neither update metadata flag: one fail line per missing flag.
+    assert [(x.status, x.message, x.hint) for x in _lines(ctx, "bd")] == [
+        ("fail", "bd lacks --set-metadata", "install bd 1.3.1 or later"),
+        ("fail", "bd lacks --unset-metadata", "install bd 1.3.1 or later"),
+    ]
     assert {p: p.read_bytes() for p in ws.root.rglob("db.json")} == before
     assert not (ws.sys / ".orchestra" / "state.json").exists()
     out = ws.orch("run", "--once")
