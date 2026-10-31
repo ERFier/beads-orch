@@ -360,32 +360,27 @@ def test_req132_b_only_status_and_summary_are_read_from_the_result(workspace, tm
 
 
 @pytest.mark.parametrize(
-    ("summary", "reason"), [(5, "no valid result"), ("\n\t ", "empty summary")]
+    ("status", "summary", "reason"),
+    [
+        ("done", 5, "no valid result"),
+        ("done", "\n\t ", "empty summary"),
+        ("approved", "looks fine, merge it", "no valid result"),  # every status but done
+    ],
 )
-def test_req132_b_a_summary_that_is_not_text_or_is_blank_fails(
-    workspace, tmp_path, summary, reason
+def test_req132_b_a_summary_that_is_not_text_or_is_blank_or_a_wrong_status_fails(
+    workspace, tmp_path, status, summary, reason
 ):
-    c = Case(workspace, tmp_path, _result(summary))
+    body = (
+        f'json.dump({{"status": {status!r}, "summary": {summary!r}}}, '
+        'open(os.environ["ORCH_RESULT_FILE"], "w"))\nEXIT = 0\n'
+    )
+    c = Case(workspace, tmp_path, body)
     out = c.passes(5)
     sm = _summary(c.ws, c.tid)
     assert sm["status"] == "failed" and sm["reason"] == reason and sm["text"] is None
     assert f"{c.tid}: summary failed: {reason}" in out
     assert _comments(c.ws, c.tid) == []
     assert f"No summary available ({reason})." in c.ws.orch("pending")
-    _waiting(c)
-
-
-def test_req132_b_a_status_other_than_done_is_no_valid_result(workspace, tmp_path):
-    status = "approved"  # every status but done takes the same branch
-    body = (
-        f'json.dump({{"status": {status!r}, "summary": "looks fine, merge it"}}, '
-        'open(os.environ["ORCH_RESULT_FILE"], "w"))\nEXIT = 0\n'
-    )
-    c = Case(workspace, tmp_path, body)
-    c.passes(5)
-    sm = _summary(c.ws, c.tid)
-    assert sm["status"] == "failed" and sm["text"] is None
-    assert _comments(c.ws, c.tid) == []
     _waiting(c)
 
 
