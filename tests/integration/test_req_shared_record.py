@@ -154,3 +154,60 @@ def test_req409_local_stays_local(workspace, tmp_path, monkeypatch):
         text = " ".join(argv)
         for name in LOCAL:
             assert f'"{name}"' not in text, (name, argv)
+
+
+def _migration_setup(ws):
+    a, b, c = (_ticket(ws, n) for n in "abc")
+    ws.bd(DB, "label", "add", b, "ready-to-merge")
+    ws.bd(DB, "close", b)
+    ws.bd(DB, "close", c)
+    entry = {"attempts": 1, "history": ["x"], "findings": None}
+    s = {"tickets": {f"{DB}:{t}": dict(entry) for t in (a, b, c)}}
+    return a, b, c, s
+
+
+@pytest.mark.parametrize("case", ["First start", "Retry after a failure", "Downgrade"])
+def test_req414_migration(workspace, tmp_path, monkeypatch, capfd, case):
+    ws = workspace()
+    a, b, c, s = _migration_setup(ws)
+    log = tmp_path / "bd.log"
+    monkeypatch.setenv("FAKE_BD_LOG", str(log))
+    _load(ws)
+    if case == "Retry after a failure":
+        monkeypatch.setenv("FAKE_BD_FAIL", f"update {a} ")
+        shared.migrate(s)
+        assert DB not in s.get("beads_migrated", {})
+        assert "metadata" not in ws.issues(DB)[a]
+        monkeypatch.delenv("FAKE_BD_FAIL")
+        _load(ws)  # the next start
+        shared.migrate(s)
+        assert DB in s["beads_migrated"]
+        assert _record(ws, a)["attempts"] == 1
+        assert len(_set_metadata_calls(log, b)) == 1
+        return
+    shared.migrate(s)
+    if case == "First start":
+        assert _record(ws, a)["attempts"] == 1 and _record(ws, b)["attempts"] == 1
+        assert "metadata" not in ws.issues(DB)[c]
+        assert DB in s["beads_migrated"]
+        assert f"state: 2 ticket records of {DB} written to Beads" in capfd.readouterr().out
+    else:
+        before = json.loads(json.dumps(s["tickets"]))
+        state.save_state(state.load_state() | s)
+        disk = json.loads(C.state_file.read_text(encoding="utf-8"))
+        assert disk["tickets"] == before
+        assert DB in disk["beads_migrated"]
+
+
+def test_req414_migration_reads_more_than_fifty_hold_labelled_tickets(workspace, monkeypatch):
+    monkeypatch.setenv("ORCH_TEST_FAKE_BD", "python")  # models bd's default limit of 50 rows
+    ws = workspace()
+    ids = [_ticket(ws, f"t{n}") for n in range(52)]
+    for t in ids:
+        ws.bd(DB, "label", "add", t, "ready-to-merge")
+        ws.bd(DB, "close", t)
+    s = {"tickets": {f"{DB}:{t}": {"attempts": 1} for t in ids}}
+    _load(ws)
+    shared.migrate(s)
+    assert DB in s["beads_migrated"]
+    assert all(_record(ws, t)["attempts"] == 1 for t in ids)

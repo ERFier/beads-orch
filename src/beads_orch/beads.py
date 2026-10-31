@@ -399,7 +399,7 @@ UNMERGED_LABELS = ("awaiting-review", "ready-to-merge")
 
 
 def closed_with_labels(db: str, lbls=UNMERGED_LABELS) -> list[dict]:
-    d = bd(db, "list", "--all", "--label-any", ",".join(lbls), js=True) or []
+    d = bd(db, "list", "--all", "--label-any", ",".join(lbls), "--limit", "0", js=True) or []
     if isinstance(d, dict):
         d = d.get("issues", [])
     return [i for i in d if i.get("status") == "closed"]

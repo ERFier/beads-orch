@@ -8,6 +8,7 @@ import re
 import secrets
 import subprocess
 from collections.abc import Iterable
+from datetime import UTC, datetime
 from pathlib import Path
 
 from .config import C
@@ -169,6 +170,51 @@ def write(changed: Iterable[str], s: dict) -> None:
             continue
         _last_written[k] = text
         _retry.discard(k)
+
+
+def migrate(s: dict) -> None:
+    """Write the record of each open or hold-labelled closed ticket without one (Decision 7).
+
+    Per database without `beads_migrated[<db>]`; the marker is set only when every write
+    succeeded, so a failed write is retried at the next start. `state.json` keeps its records.
+    """
+    from . import beads
+    from .config import all_dbs
+
+    tickets = s.get("tickets")
+    if not isinstance(tickets, dict):
+        return
+    done = s.get("beads_migrated")
+    if not isinstance(done, dict):
+        done = s["beads_migrated"] = {}
+    try:
+        dbs = all_dbs()
+    except Exception as error:  # noqa: BLE001 - a missing workspace never stops the loop
+        log(f"state: migration skipped: {error}")
+        return
+    for db in dbs:
+        if db in done:
+            continue
+        rows: list = []
+        if any(k.startswith(f"{db}:") for k in tickets):
+            try:
+                rows = beads.open_issues(db) + beads.closed_with_labels(
+                    db, sorted(beads.HOLD_LABELS)
+                )
+            except Exception as error:  # noqa: BLE001 - a failing bd read never stops the loop
+                log(f"state: migration of {db} skipped: {error}")
+                continue
+        todo = []
+        for row in rows:
+            tid = row.get("id") if isinstance(row, dict) else None
+            k = f"{db}:{tid}"
+            if isinstance(tid, str) and isinstance(tickets.get(k), dict) and parse(row) is None:
+                todo.append(k)
+        write(todo, s)
+        if any(k in _retry or k not in _last_written for k in todo) or db in _unsupported:
+            continue
+        done[db] = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        log(f"state: {len(todo)} ticket records of {db} written to Beads")
 
 
 _COUNTERS = ("attempts", "review_rounds", "sendbacks", "replans", "questions_at_replan")

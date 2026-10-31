@@ -3746,8 +3746,10 @@ def test_run_once_reads_bd_ready_once_per_database_and_pass(workspace, tmp_path,
     # 40 and 283 (was 37 and 278): the fake planner hands test_commands, so orch writes the
     # gate command as metadata `test` and every gate run reads it with one more bd show
     assert names.count("show") <= 40, names.count("show")
+    # 287 (was 283): the one-time migration of ticket records (REQ-414) reads `bd list` once
+    # for open and once for hold-labelled closed tickets in each database without the marker
     # the WIP hold reads the open tickets of every repo once per pass that has a stage-4 row
-    assert len(names) <= 283, len(names)
+    assert len(names) <= 287, len(names)
 
 
 def test_notify_and_next_ticket_use_the_ready_rows_without_bd_show(monkeypatch):
