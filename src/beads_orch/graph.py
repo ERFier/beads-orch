@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from collections.abc import Mapping
 
 from . import beads, shared
@@ -17,10 +16,20 @@ def instance_id(db: str, tid: str) -> str:
     return key(db, tid)
 
 
+def _labels(row: dict) -> list[str]:
+    labels = row.get("labels")
+    return [label for label in labels if isinstance(label, str)] if isinstance(labels, list) else []
+
+
+def _role(row: dict) -> str | None:
+    """The role name of a row, reading only string labels."""
+    role = beads.role_of({"labels": _labels(row)})
+    return role if isinstance(role, str) else None
+
+
 def status_of(row: dict) -> str:
     """Decision 3: status is the first hold label in HOLD_ORDER, else row status, via one_line."""
-    labels = row.get("labels")
-    labels = labels if isinstance(labels, list) else []
+    labels = _labels(row)
     held = next((name for name in HOLD_ORDER if name in labels), None)
     status = held if held is not None else row.get("status", "")
     return one_line(status if isinstance(status, str) else "")
@@ -32,8 +41,8 @@ def _id(row: object) -> str | None:
 
 
 def _role_kind(row: dict, role_kinds: Mapping[str, str]) -> str | None:
-    role = beads.role_of(row)
-    value = role_kinds.get(role) if isinstance(role, str) else None
+    role = _role(row)
+    value = role_kinds.get(role) if role is not None else None
     return value if isinstance(value, str) else None
 
 
@@ -78,16 +87,14 @@ def kind_of(
     if _questions_for(db, tid, questions):
         return "question"
     wps = state.get("wps")
-    if db == system and isinstance(wps, dict) and instance_id(db, tid) in wps:
+    if db == system and isinstance(wps, dict) and tid in wps:
         return "work-package"
-    labels = row.get("labels")
-    labels = labels if isinstance(labels, list) else []
     parent = row.get("parent")
     if (
         row.get("issue_type", row.get("type")) == "epic"
-        and not parent
+        and (parent is None or parent == "")
         and "." not in tid
-        and any(isinstance(label, str) and label.startswith("change:") for label in labels)
+        and any(label.startswith("change:") and len(label) > 7 for label in _labels(row))
     ):
         return "change"
     reviews = state.get("reviews")
@@ -95,8 +102,7 @@ def kind_of(
         _role_kind(row, role_kinds) == "review"
         or isinstance(reviews, dict)
         and instance_id(db, tid) in reviews
-        or isinstance(parent, str)
-        and shared.review_of(row) == parent
+        or shared.review_of(row) is not None
     ):
         return "review"
     return "ticket"
@@ -152,12 +158,12 @@ def step_of(
     """
     tid = _id(row)
     status = row.get("status")
-    labels = row.get("labels")
-    labels = labels if isinstance(labels, list) else []
+    labels = _labels(row)
     role_kind = _role_kind(row, role_kinds)
     if kind == "question":
         qs = _questions_for(db, tid or "", questions)
-        if any(q.get("answer") or status == "closed" for q in qs) or status == "closed":
+        answered = any(isinstance(q.get("answer"), str) and q["answer"] for q in qs)
+        if answered or status == "closed":
             return "ticket:closed"
         if any(q.get("answerer") == "human" for q in qs):
             return "ticket:needs-human"
@@ -172,7 +178,6 @@ def step_of(
             if isinstance(steps, list) and type(index) is int and 0 <= index < len(steps):
                 current = steps[index]
                 if isinstance(current, str):
-                    current = re.sub(r"^\d+-", "", current)
                     if current in ("propose", "approve-proposal"):
                         return "change:" + current
         open_kinds = {
@@ -233,7 +238,7 @@ def instance(db: str, row: dict, kind: str, step: str) -> dict:
     """Build the required orch-flow instance fields and optional role field."""
     tid = _id(row) or ""
     title = row.get("title")
-    role = beads.role_of(row)
+    role = _role(row)
     return {
         "id": instance_id(db, tid),
         "kind": kind,
@@ -241,5 +246,5 @@ def instance(db: str, row: dict, kind: str, step: str) -> dict:
         "title": one_line(title if isinstance(title, str) else ""),
         "status": status_of(row),
         "step": step,
-        "role": role if isinstance(role, str) else None,
+        "role": role,
     }
