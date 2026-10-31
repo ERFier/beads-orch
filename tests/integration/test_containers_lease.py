@@ -124,7 +124,7 @@ def test_req423_named_volume(env):
         assert "volumes" in env.objects()
 
 
-def test_req423_named_volume_with_host_path(env):
+def test_req423_b_named_volume_with_host_path(env):
     opts = {"type": "none", "o": "bind", "device": "/run/user/1000/podman"}
     text = json.dumps(
         {
@@ -134,7 +134,7 @@ def test_req423_named_volume_with_host_path(env):
     )
     env.commit(text, "bad volume")
     bad = git(env.repo, "rev-parse", "HEAD")
-    with pytest.raises(containers.EngineError, match=r"_db_1: bind mount") as e:
+    with pytest.raises(containers.EngineError, match=r"_db_1: volume options") as e:
         with containers.lease("sys", COMPOSE, bad, "t"):
             pytest.fail("lease must be refused")
     assert "/run/user" not in str(e.value)
