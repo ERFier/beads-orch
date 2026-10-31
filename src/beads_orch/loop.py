@@ -1321,7 +1321,8 @@ def run(once=False, max_tickets=None):
                     and jobs.free_slots()
                 ):
                     owned = jobs.owned
-                    # An ended ticket job is judged at the next read: no re-pick from stale rows.
+                    # An ended ticket job is judged at the next read: no re-pick from stale rows,
+                    # and its descendants wait too (labels copied from it may be stale).
                     unjudged = {m[:2] for m in marks.values()} | {m[:2] for m in pending}
                     db, i, role = next_ticket(
                         frozenset(active),
@@ -1334,6 +1335,15 @@ def run(once=False, max_tickets=None):
                                 if (d, r.get("id")) not in stalled
                                 and (d, r.get("id")) not in unjudged
                                 and pool.ticket_key(d, str(r.get("id"))) not in owned
+                                and not any(
+                                    str(r.get("id")).startswith(t + ".")
+                                    for ud, t in unjudged
+                                    if ud == d
+                                )
+                                and not any(
+                                    pool.ticket_key(d, str(r.get("id"))).startswith(k + ".")
+                                    for k in owned
+                                )
                             ]
                             for d, rs in ready_by_db.items()
                         },
