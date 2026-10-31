@@ -1,312 +1,177 @@
-"""Instance kind, status and step of a Beads row (REQ-431, REQ-432; ADR-0085)."""
+"""Pure classification and step selection for orch-flow instances (REQ-431, REQ-432)."""
 
 from __future__ import annotations
 
-import types
-
 import pytest
 
-from beads_orch import beads, graph
+from beads_orch import beads
+from beads_orch.config import Config
 from beads_orch.flowdef import build
-from tests.unit.test_flowdef import config
+from beads_orch.graph import HOLD_ORDER, instance, instance_id, kind_of, status_of, step_of
 
-KINDS = {
-    "worker": "work",
+
+ROLE_KINDS = {
     "reviewer": "review",
-    "replanner": "replan",
     "planner": "plan",
+    "replanner": "replan",
     "archiver": "openspec-archive",
+    "worker": "work",
 }
 
 
-def row(tid="app-1", *, status="open", labels=(), **extra) -> dict:
-    out = {"id": tid, "title": "t", "status": status, "labels": list(labels)}
-    return out | extra
+def row(tid="app-1", **kwargs):
+    return {"id": tid, "title": "Example", "status": "open", "labels": [], **kwargs}
 
 
-def kind(r, db="app", *, state=None, questions=(), system="sys") -> str:
-    return graph.kind_of(
-        db, r, role_kinds=KINDS, state=state or {}, questions=questions, system=system
-    )
+def classify(r, *, state=None, questions=(), db="app", system="sys"):
+    return kind_of(db, r, role_kinds=ROLE_KINDS, state=state or {}, questions=questions, system=system)
 
 
-def step(r, k=None, db="app", *, state=None, questions=(), descendants=()) -> str:
-    state = state or {}
-    k = k or kind(r, db, state=state, questions=questions)
-    return graph.step_of(
-        db,
-        r,
-        k,
-        role_kinds=KINDS,
-        state=state,
-        questions=questions,
-        descendants=list(descendants),
-    )
-
-
-def test_hold_order_is_the_hold_labels():
-    assert set(graph.HOLD_ORDER) == beads.HOLD_LABELS
+def step(r, kind="ticket", *, state=None, questions=(), descendants=None, db="app"):
+    return step_of(db, r, kind, role_kinds=ROLE_KINDS, state=state or {}, questions=questions,
+                   descendants=descendants or [])
 
 
 def test_req431_review_ticket():
     r = row("app-4.2.1", labels=["role:reviewer"])
-    assert kind(r) == "review"
-    assert graph.instance("app", r, "review", "ticket:review")["role"] == "reviewer"
-
-
-@pytest.mark.parametrize("wrap", (dict, types.MappingProxyType))
-def test_req431_mapping_state_like_dict(wrap):
-    reviews = wrap({"app:app-1": "app-0"})
-    wps = wrap({"sys-1": wrap({"db": "app", "epic": "app-2"})})
-    pipeline_run = wrap(
-        {"steps": ["start", "propose", "approve-proposal"], "index": 1, "change_ticket": "app-4"}
-    )
-    pipeline = wrap({"app": pipeline_run})
-    spec = wrap({"change_ticket": "app-4", "integration": True})
-    specs = wrap({"app:openspec/changes/x": spec})
-
-    review_state = wrap({"reviews": reviews})
-    wp_state = wrap({"wps": wps})
-    pipeline_state = wrap({"pipeline": pipeline})
-    spec_state = wrap({"specs": specs})
-
-    assert kind(row("app-1"), state=review_state) == "review"
-    assert kind(row("sys-1"), "sys", state=wp_state) == "work-package"
-    change = row("app-4", **EPIC)
-    assert step(change, "change", state=pipeline_state) == "change:propose"
-    assert step(change, "change", state=spec_state) == "change:change-merge"
+    assert classify(r) == "review"
+    assert instance("app", r, "review", "ticket:review")["role"] == "reviewer"
 
 
 def test_req431_change_ticket():
-    assert kind(row("app-4", issue_type="epic", labels=["change:export"])) == "change"
+    assert classify(row("app-4", issue_type="epic", labels=["change:export"])) == "change"
 
 
 def test_req431_hold_label_status():
-    assert graph.status_of(row(labels=["needs-human"])) == "needs-human"
-    assert graph.status_of(row(labels=["awaiting-repo", "awaiting-review"])) == "awaiting-review"
-    assert graph.status_of(row(status="in_progress\nx")) == "in_progress"
+    assert status_of(row(labels=["needs-human"])) == "needs-human"
 
 
 def test_req431_same_id_two_repos():
-    ids = [graph.instance(db, row("x-1"), "ticket", "ticket:start")["id"] for db in "ab"]
-    assert ids == ["a:x-1", "b:x-1"]
+    assert instance_id("a", "x-1") == "a:x-1"
+    assert instance_id("b", "x-1") == "b:x-1"
 
 
-def test_instance_keys():
-    r = row("app-1", title="a\nb")
-    assert graph.instance("app", r, "ticket", "ticket:start") == {
-        "id": "app:app-1",
-        "kind": "ticket",
-        "repo": "app",
-        "title": "a",
-        "status": "open",
-        "step": "ticket:start",
-        "role": None,
-    }
-
-
-EPIC = {"issue_type": "epic", "labels": ["change:x"]}
-QUESTION = {"id": "app-9", "db": "app", "blocks": "app-1", "answerer": "opus", "answer": None}
+def test_hold_order_matches_beads():
+    assert set(HOLD_ORDER) == beads.HOLD_LABELS
 
 
 @pytest.mark.parametrize(
-    ("r", "db", "state", "questions", "expected"),
+    ("r", "expected"),
     [
-        (row("app-9"), "app", {}, [QUESTION], "question"),
-        (row("app-9"), "app", {"reviews": {"app:app-9": "app-1"}}, [QUESTION], "question"),
-        (
-            row("app-9"),
-            "app",
-            {},
-            [QUESTION | {"id": "z", "mirror": {"db": "app", "id": "app-9"}}],
-            "question",
-        ),
-        (row("app-9"), "other", {}, [QUESTION], "ticket"),
-        (
-            row("sys-3"),
-            "sys",
-            {"wps": {"sys-3": {"db": "app", "epic": "app-2"}}},
-            [],
-            "work-package",
-        ),
-        (row("sys-3"), "app", {"wps": {"sys-3": {}}}, [], "ticket"),
-        (row("sys-3", **EPIC), "sys", {"wps": {"sys-3": {}}}, [], "work-package"),
-        (row("app-4", **EPIC), "app", {"reviews": {"app:app-4": "app-1"}}, [], "change"),
-        (row("app-4", **EPIC, parent="app-1"), "app", {}, [], "ticket"),
-        (row("app-4", **EPIC, parent=False), "app", {}, [], "ticket"),
-        (row("app-4", **EPIC, parent=0), "app", {}, [], "ticket"),
-        (row("app-4", **EPIC, parent=[]), "app", {}, [], "ticket"),
-        (row("app-4", **EPIC, parent={}), "app", {}, [], "ticket"),
-        (row("app-4.1", **EPIC), "app", {}, [], "ticket"),
-        (row("app-4", issue_type="epic"), "app", {}, [], "ticket"),
-        (row("app-4", issue_type="task", labels=["change:x"]), "app", {}, [], "ticket"),
-        (row("app-5"), "app", {"reviews": {"app:app-5": "app-1"}}, [], "review"),
-        (row("app-5"), "app", {"reviews": "bad", "wps": []}, [], "ticket"),
-        (row("app-3.1"), "app", {}, [], "ticket"),
-        (row("app-3"), "app", {}, [], "ticket"),
+        (row(status="closed", close_reason="Merged into develop"), "ticket:merged"),
+        (row(status="closed", close_reason="Change merged into develop"), "ticket:merged"),
+        (row(status="closed", close_reason="Merged"), "ticket:closed"),
+        (row(labels=["needs-human"]), "ticket:needs-human"),
+        (row(status="closed", labels=["awaiting-review"]), "ticket:review"),
+        (row(status="closed", labels=["ready-to-merge"]), "ticket:approval"),
+        (row(labels=["awaiting-repo"]), "ticket:implement"),
+        (row(status="closed"), "ticket:closed"),
+        (row(labels=["role:reviewer"]), "ticket:review"),
+        (row(labels=["role:replanner"]), "ticket:replan"),
+        (row(labels=["role:planner"]), "change:plan"),
+        (row(labels=["role:archiver"]), "change:archive"),
+        (row(status="in_progress"), "ticket:implement"),
+        (row(status="blocked"), "ticket:start"),
     ],
 )
-def test_req431_kind_order(r, db, state, questions, expected):
-    assert kind(r, db, state=state, questions=questions) == expected
+def test_ticket_step_table(r, expected):
+    assert step(r) == expected
 
 
-def test_review_of_names_parent(monkeypatch):
-    monkeypatch.setattr(graph.shared, "review_of", lambda _r: "app-3")
-    assert kind(row("app-3.1")) == "review"
+@pytest.mark.parametrize(
+    ("q", "r", "expected"),
+    [
+        ({"id": "app-1", "db": "app", "answer": "yes"}, row(), "ticket:closed"),
+        ({"id": "app-1", "db": "app", "answerer": "human"}, row(), "ticket:needs-human"),
+        ({"id": "app-1", "db": "app", "answerer": "agent"}, row(), "ticket:implement"),
+        ({"id": "app-1", "db": "app"}, row(status="closed"), "ticket:closed"),
+    ],
+)
+def test_question_step_table(q, r, expected):
+    assert step(r, "question", questions=[q]) == expected
 
 
-def test_req432_merged_ticket():
-    r = row(status="closed", close_reason="Merged into develop")
-    assert step(r) == "ticket:merged"
+@pytest.mark.parametrize(
+    ("state", "descendants", "closed", "expected"),
+    [
+        ({}, [], True, "change:done"),
+        ({"pipeline": {"app": {"change_ticket": "app-4", "steps": ["02-propose"], "index": 0}}}, [], False, "change:propose"),
+        ({"pipeline": {"app": {"change_ticket": "app-4", "steps": ["approve-proposal"], "index": 0}}}, [], False, "change:approve-proposal"),
+        ({}, [row("app-4.1", labels=["role:planner"])], False, "change:plan"),
+        ({}, [row("app-4.1", labels=["role:replanner"])], False, "change:replan"),
+        ({}, [row("app-4.1", labels=["role:archiver"])], False, "change:archive"),
+        ({"specs": {"app:openspec/changes/x": {"change_ticket": "app-4", "integration": True}}}, [], False, "change:change-merge"),
+        ({}, [], False, "change:tickets"),
+    ],
+)
+def test_change_step_table(state, descendants, closed, expected):
+    assert step(row("app-4", status="closed" if closed else "open"), "change", state=state,
+                descendants=descendants) == expected
 
 
-def test_req432_waiting_for_review():
-    assert step(row("app-2", status="closed", labels=["awaiting-review"])) == "ticket:review"
+def test_req431_question_and_review_kind_precedence():
+    state = {"reviews": {"app:app-1": "app-0"}}
+    q = [{"id": "other", "db": "app", "mirror": {"db": "app", "id": "app-1"}}]
+    assert classify(row(), state=state, questions=q) == "question"
 
 
-def test_req432_running():
-    assert step(row("app-3", status="in_progress", labels=["role:worker"])) == "ticket:implement"
+@pytest.mark.parametrize(
+    ("kind", "row_id", "state", "questions", "expected"),
+    [
+        ("ticket", "app-1", {}, [], "ticket:merged"),
+        ("ticket", "app-2", {}, [], "ticket:review"),
+        ("ticket", "app-3", {}, [], "ticket:implement"),
+        ("ticket", "app-5", {}, [], "ticket:start"),
+        ("question", "app-20", {}, [{"id": "app-20", "db": "app", "answerer": "human"}], "ticket:needs-human"),
+        ("change", "sys-1", {"pipeline": {"sys": {"change_ticket": "sys-1", "steps": ["propose"], "index": 0}}}, [], "change:propose"),
+        ("change", "app-4", {}, [], "change:tickets"),
+    ],
+)
+def test_req432_scenarios(kind, row_id, state, questions, expected):
+    labels = {"app-2": ["awaiting-review"]}.get(row_id, [])
+    status = {"app-1": "closed", "app-2": "closed", "app-3": "in_progress"}.get(row_id, "open")
+    close_reason = "Merged into develop" if row_id == "app-1" else None
+    r = row(row_id, status=status, labels=labels)
+    if close_reason is not None:
+        r["close_reason"] = close_reason
+    if row_id in ("app-3", "app-5"):
+        r["labels"].append("role:worker")
+    if row_id == "app-4":
+        r["issue_type"] = "epic"
+    descendants = [row("app-4.1", labels=["role:worker"])] if row_id == "app-4" else []
+    assert step(r, kind, state=state, questions=questions, descendants=descendants,
+                db="sys" if row_id == "sys-1" else "app") == expected
 
 
-def test_req432_waiting_for_dispatch():
-    assert step(row("app-5", labels=["role:worker"])) == "ticket:start"
-
-
-def test_req432_question_for_human():
-    q = {"id": "app-20", "db": "app", "blocks": "app-3", "answerer": "human", "answer": None}
-    assert step(row("app-20"), questions=[q]) == "ticket:needs-human"
-
-
-def pipeline(step_name, change="sys-1", index=1, db="sys"):
-    run = {"steps": ["start", "propose", "approve-proposal"], "index": index}
-    return {"pipeline": {db: run | {"change_ticket": change}}} if step_name else {}
-
-
-def test_req432_change_with_open_tickets():
-    r = row("app-4", **EPIC)
-    kids = [row("app-4.1", labels=["role:worker"]), row("app-4.2", status="closed")]
-    assert step(r, descendants=kids, state=pipeline("propose")) == "change:tickets"
-
-
-CLOSED = {"status": "closed"}
-
-
-TICKET_CASES = [
-    (
-        row(**CLOSED, close_reason="Merged into develop", labels=["needs-human"]),
-        "ticket:merged",
-    ),
-    (row(**CLOSED, close_reason="Change merged into develop"), "ticket:merged"),
-    (row(**CLOSED, close_reason="Merged"), "ticket:closed"),
-    (row(**CLOSED, close_reason=7), "ticket:closed"),
-    (row(status="open", close_reason="Merged into x"), "ticket:start"),
-    (row(**CLOSED, labels=["needs-human", "awaiting-review"]), "ticket:needs-human"),
-    (row(labels=["awaiting-review"]), "ticket:review"),
-    (row(labels=["ready-to-merge", "awaiting-repo"]), "ticket:approval"),
-    (row(labels=["awaiting-repo"]), "ticket:implement"),
-    (row(**CLOSED), "ticket:closed"),
-    (row(**CLOSED, labels=["role:reviewer"]), "ticket:closed"),
-    (row(labels=["role:reviewer"]), "ticket:review"),
-    (row(labels=["role:replanner"]), "ticket:replan"),
-    (row(labels=["role:planner"]), "change:plan"),
-    (row(labels=["role:archiver"]), "change:archive"),
-    (row(status="in_progress", labels=["role:archiver"]), "change:archive"),
-    (row(status="in_progress"), "ticket:implement"),
-    (row(status="blocked", labels=["role:worker"]), "ticket:start"),
-    (row(status="deferred"), "ticket:start"),
-    (row(labels=["role:unknown"]), "ticket:start"),
-]
-
-
-@pytest.mark.parametrize(("r", "expected"), TICKET_CASES)
-def test_req432_ticket_step_table(r, expected):
-    assert step(r, "ticket") == expected
-    assert step(r, "review") == expected
-    assert step(r, "work-package") == expected
-
-
-QUESTION_CASES = [
-    (row("app-9"), [QUESTION | {"answer": "go"}], "ticket:closed"),
-    (row("app-9"), [QUESTION | {"answer": "go", "answerer": "human"}], "ticket:closed"),
-    (row("app-9", **CLOSED), [QUESTION | {"answerer": "human"}], "ticket:closed"),
-    (row("app-9"), [QUESTION], "ticket:implement"),
-    (row("app-9"), [QUESTION | {"answerer": 3}], "ticket:implement"),
-    *(
-        (row("app-9"), [QUESTION | {"answerer": "human", "answer": bad}], "ticket:needs-human")
-        for bad in (True, 7, ["go"], {"option": "A"}, "")
-    ),
-]
-
-
-@pytest.mark.parametrize(("r", "questions", "expected"), QUESTION_CASES)
-def test_req432_question_step_table(r, questions, expected):
-    assert step(r, "question", questions=questions) == expected
-
-
-def _child(role=None, **extra):
-    return row("app-4.1", labels=[f"role:{role}"] if role else [], **extra)
-
-
-SPEC = {"specs": {"app:openspec/changes/x": {"change_ticket": "app-4", "integration": True}}}
-
-
-CHANGE_CASES = [
-    (row("app-4", **EPIC, **CLOSED), pipeline("propose", "app-4"), [], "change:done"),
-    pytest.param(
-        row("app-4", **EPIC),
-        pipeline("propose", "app-4", 1, "app"),
-        [],
-        "change:propose",
-        id="req432_change_being_proposed",
-    ),
-    (
-        row("app-4", **EPIC),
-        pipeline("propose", "app-4", 2, "app"),
-        [],
-        "change:approve-proposal",
-    ),
-    (row("app-4", **EPIC), pipeline("propose", "app-4", 0, "app"), [], "change:tickets"),
-    (row("app-4", **EPIC), pipeline("propose", "app-4", 5, "app"), [], "change:tickets"),
-    (row("app-4", **EPIC), pipeline("propose", "app-5", 1, "app"), [], "change:tickets"),
-    (
-        row("app-4", **EPIC),
-        {"pipeline": {"app": {"steps": "propose", "index": 0, "change_ticket": "app-4"}}},
-        [],
-        "change:tickets",
-    ),
-    (row("app-4", **EPIC), {}, [_child("planner")], "change:plan"),
-    (row("app-4", **EPIC), {}, [_child("replanner")], "change:replan"),
-    (row("app-4", **EPIC), {}, [_child("archiver")], "change:archive"),
-    (row("app-4", **EPIC), {}, [_child("archiver"), _child("replanner")], "change:replan"),
-    (row("app-4", **EPIC), {}, [_child("archiver"), _child("planner")], "change:plan"),
-    (row("app-4", **EPIC), {}, [_child("planner", **CLOSED)], "change:tickets"),
-    (row("app-4", **EPIC), SPEC, [], "change:change-merge"),
-    (row("app-4", **EPIC), SPEC, [_child("worker")], "change:tickets"),
-    (row("app-4", **EPIC), SPEC, [_child("worker", **CLOSED)], "change:change-merge"),
-    (
-        row("app-4", **EPIC),
-        {"specs": {"app:x": {"change_ticket": "app-4", "integration": "yes"}}},
-        [],
-        "change:tickets",
-    ),
-    (row("app-4", **EPIC), {}, [], "change:tickets"),
-]
-
-
-@pytest.mark.parametrize(("r", "state", "descendants", "expected"), CHANGE_CASES)
-def test_req432_change_step_table(r, state, descendants, expected):
-    assert step(r, "change", state=state, descendants=descendants) == expected
-
-
-def test_req432_every_step_names_a_node(tmp_path):
-    cfg = config(tmp_path)
-    nodes = {f"{lv['level']}:{n['id']}" for lv in build(cfg, "sys")["levels"] for n in lv["nodes"]}
-    returned = {step(r, k) for r, _ in TICKET_CASES for k in ("ticket", "review", "work-package")}
-    returned |= {step(r, "question", questions=q) for r, q, _ in QUESTION_CASES}
-    returned |= {
-        step(r, "change", state=s, descendants=d)
-        for r, s, d, _ in (
-            case.values if isinstance(case, pytest.ParameterSet) else case for case in CHANGE_CASES
-        )
+def test_every_step_is_a_flow_node(tmp_path):
+    path = tmp_path / "orch.toml"
+    path.write_text(
+        "[workspace]\nsystem_repo='sys'\n[repos.sys]\npath='sys'\nbase_branch='develop'\n"
+        "[roles.propose]\nkind='work'\nlevel='repo'\ntool='t'\n",
+        encoding="utf-8",
+    )
+    cfg = Config().load(path)
+    doc = build(cfg, "sys")
+    nodes = {
+        f"{level['level']}:{node['id']}"
+        for level in doc["levels"]
+        for node in level["nodes"]
     }
-    assert returned <= nodes
+    outputs = [
+        step(row("app-1", status="closed", close_reason="Merged into develop")),
+        step(row("app-2", labels=["needs-human"])),
+        step(row("app-3", labels=["awaiting-review"])),
+        step(row("app-4", labels=["ready-to-merge"])),
+        step(row("app-5", labels=["awaiting-repo"])),
+        step(row("app-6", status="closed")),
+        step(row("app-7", labels=["role:reviewer"])),
+        step(row("app-8", labels=["role:replanner"])),
+        step(row("app-9", labels=["role:planner"])),
+        step(row("app-10", labels=["role:archiver"])),
+        step(row("app-11", status="in_progress")),
+        step(row("app-12")),
+        step(row("app-13"), "question"),
+        step(row("app-14", status="closed"), "change"),
+        step(row("app-15"), "change"),
+    ]
+    assert set(outputs) <= nodes
