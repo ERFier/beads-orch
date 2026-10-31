@@ -1144,7 +1144,11 @@ def run(once=False, max_tickets=None):
             print(f"orch run: {e}", file=sys.stderr)
             raise SystemExit(2) from None
         try:
-            schedule.start()
+            layers = C.layers
+            schedule.start(
+                data=layers.machine_raw if layers is not None else None,
+                version=layers.machine_version if layers is not None else None,
+            )
         except schedule.ScheduleError as e:
             print(f"orch run: {e}", file=sys.stderr)
             raise SystemExit(2) from None

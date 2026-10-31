@@ -10,14 +10,17 @@ import os
 import re
 import string
 import tempfile
-import tomllib
 import unicodedata
 from collections.abc import Callable
 from importlib import resources
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from . import secrets
 from .util import RUN_DIR_RE, log
+
+if TYPE_CHECKING:
+    from .layers import Loaded
 
 CONFIG_NAME = "orch.toml"
 DEFAULT_GATE_SHELL: list[str] = ["bash", "-lc"]
@@ -429,12 +432,20 @@ class Config:
 
     loaded = False
     keyring_service = secrets.DEFAULT_SERVICE
+    layers: Loaded | None = None  # set by load()
     tmp_root: Path | None = None  # set by load(); None: per-run dirs go to the system temp dir
 
     def load(self, path: Path) -> Config:
+        from . import layers  # lazily: confkeys imports this module
+
         path = Path(path).resolve()
         self._mtime_ns = path.stat().st_mtime_ns
-        data = tomllib.loads(path.read_text(encoding="utf-8"))
+        try:
+            loaded = layers.load_layers(path)
+        except layers.LayerError as e:
+            raise ConfigError(str(e)) from None
+        data = loaded.merged.data
+        self.layers = loaded
         self.path, self.home, self.raw = path, path.parent, data
         self.general = data.get("general", {})
         self.workspace = data["workspace"]
@@ -501,16 +512,23 @@ class Config:
         self.prompts_dir = self.home / ws["prompts_dir"] if ws.get("prompts_dir") else None
         # Agents call the generated <data_dir>/bin/orch-agent wrapper (ADR-0007 Decision 1).
         self.orch_cmd = "orch-agent"
+        self._fingerprint = loaded.fingerprint  # states seen before each read, not after
         self.loaded = True
         return self
 
     def reload_if_changed(self) -> None:
-        """Re-read orch.toml when its mtime changes. Plugins are not reloaded (startup-only)."""
+        """Rebuild all layers when any source changed (ADR-0086, Decision 9).
+
+        A failing layer keeps the previous configuration of every layer. Plugins are not
+        reloaded (startup-only).
+        """
+        from . import layers
+
         try:
-            new_mtime = self.path.stat().st_mtime_ns
+            new_print = layers.fingerprint(self)
         except OSError:
             return
-        if new_mtime == self._mtime_ns:
+        if new_print == self._fingerprint:
             return
         try:
             fresh = Config().load(self.path)
@@ -518,6 +536,7 @@ class Config:
                 check(fresh)
         except Exception as exc:  # noqa: BLE001
             log(f"config reload failed: {exc}")
+            self._fingerprint = new_print  # log once per change; a later edit reloads again
             return
         old_plugins = self.plugins
         self.__dict__.update(fresh.__dict__)

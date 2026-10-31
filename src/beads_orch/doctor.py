@@ -923,6 +923,59 @@ def _login(path: str, prog: str, s, env: dict[str, str]) -> tuple[str, str, str]
     return ("fail", "not logged in", s.login_hint or f"log in to {prog}")
 
 
+def _config_layers(ctx: Context) -> list[Result]:
+    """Report layer metadata without rereading sources or changing state."""
+    try:
+        if ctx.cfg is None:
+            if ctx.config_error and "team" in ctx.config_error.lower():
+                return [Result("fail", f"team: {ctx.config_error}", _CONFIG_HINT)]
+            return []
+        from .layers import user_path
+
+        cfg = ctx.cfg
+        loaded = cfg.layers
+        if loaded is None:
+            raise RuntimeError("configuration layer metadata is unavailable")
+        sources = {
+            "orch": "catalog",
+            "team": "not configured",
+            "user": str(user_path()),
+            "machine": str(loaded.machine_path),
+            "workspace": str(cfg.path),
+        }
+        for layer in loaded.layers:
+            scope = f"repo.{layer.repo}" if layer.scope == "repo" else layer.scope
+            sources[scope] = layer.source
+        scopes = ["orch", "team", "user", "machine", "workspace"]
+        for db, entry in cfg.repos.items():
+            if "repo_config" in entry:
+                scope = f"repo.{db}"
+                scopes.append(scope)
+                sources.setdefault(
+                    scope, f"{db}@{entry.get('base_branch', 'main')}:{entry['repo_config']}"
+                )
+        out = []
+        for scope in scopes:
+            state = loaded.states[scope]
+            out.append(
+                Result(
+                    "fail" if state.startswith("ignored:") else "ok",
+                    f"{scope}: {sources[scope]}: {state}",
+                )
+            )
+        for source, table in loaded.stray:
+            if source == str(cfg.path):
+                message = f"{source}: [{table}] belongs in machine.toml"
+                hint = f"move [{table}] to machine.toml"
+            else:
+                message = f"{source}: [{table}]: unknown table, ignored"
+                hint = "remove the unknown table from machine.toml"
+            out.append(Result("warn", message, hint))
+        return out
+    except Exception as exc:  # noqa: BLE001 - doctor checks must never raise
+        return [Result("fail", f"check raised {type(exc).__name__}: {exc}")]
+
+
 def _config(ctx: Context) -> list[Result]:
     if ctx.cfg is None or ctx.config_error:
         return [Result("fail", ctx.config_error or "configuration did not load", _CONFIG_HINT)]
@@ -1436,6 +1489,13 @@ _BUILTINS: tuple[Check, ...] = (
         doc="The orch on PATH runs and is not a stale or editable install.",
     ),
     Check("config", "host", _config, needs_config=False, doc="The configuration loads."),
+    Check(
+        "config-layers",
+        "host",
+        _config_layers,
+        needs_config=False,
+        doc="Configuration scopes, sources, states and stray tables (ADR-0086).",
+    ),
     Check("git", "host", _git, needs_config=False, doc="git runs and reports a version."),
     Check(
         "bd",
