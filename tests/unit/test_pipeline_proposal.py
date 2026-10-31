@@ -372,6 +372,20 @@ def test_req417_propose_writes_the_field_or_falls_back(
     pipeline._propose(env.ctx(env.entry))
     desc, meta = env.child_args[0]
     assert ("TEST: true" in desc) is gate_in_text
+    if not field:
+        issues = [_issue(1, id="x-1"), _issue(2, id="x-2")]
+        expected = pipeline.proposal_text(
+            db="sys",
+            run=env.entry["run"] or "",
+            batch="b-1",
+            fmt="openspec",
+            folder="openspec/changes/b-1",
+            test_cmd="true",
+            doc=pipeline.candidate_doc("b-1", issues),
+            gate_line=True,
+        )
+        assert desc == expected
+        assert desc.split("\n\n")[1] == "TEST: true"
     assert meta == metadata and len(env.fallbacks) == fallbacks
     assert env.entry["ticket"] == "ct-1.1"
 
