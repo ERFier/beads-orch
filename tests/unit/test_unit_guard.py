@@ -52,11 +52,12 @@ def _guard_calls(monkeypatch):
     from beads_orch import agents
 
     calls: list[tuple] = []
+    logs: list[str] = []
     monkeypatch.setattr(agents, "set_metadata", lambda *a: calls.append(("set", *a)))
     monkeypatch.setattr(agents, "unset_metadata", lambda *a: calls.append(("unset", *a)))
-    monkeypatch.setattr(agents, "log", lambda *a: None)
+    monkeypatch.setattr(agents, "log", lambda *a: logs.append(" ".join(map(str, a))))
     monkeypatch.setattr(agents.approval, "mode", lambda db: True)
-    return agents, calls
+    return agents, calls, logs
 
 
 @pytest.mark.parametrize(
@@ -82,19 +83,20 @@ def test_guarded_state_records_the_test_field_or_its_absence(issue, expected):
     ],
 )
 def test_restore_ticket_writes_back_the_test_field(monkeypatch, before, now, expected):
-    agents, calls = _guard_calls(monkeypatch)
+    agents, calls, logs = _guard_calls(monkeypatch)
     monkeypatch.setattr(agents, "issue", lambda db, tid: {"metadata": now})
     state = ("", "", frozenset(), "", before)
     line = agents.restore_ticket("db", "t1", state, True)
     assert calls == [expected]
     assert line is not None and "test field changed" in line
     assert "pytest a" not in line and "true" not in line
+    assert not any("pytest a" in log or "true" in log for log in logs)
 
 
 def test_restore_ticket_failing_test_field_restore_is_logged_not_raised(monkeypatch):
     import subprocess
 
-    agents, calls = _guard_calls(monkeypatch)
+    agents, calls, logs = _guard_calls(monkeypatch)
     monkeypatch.setattr(agents, "issue", lambda db, tid: {"metadata": {"test": "x"}})
 
     def boom(*a):
@@ -103,17 +105,20 @@ def test_restore_ticket_failing_test_field_restore_is_logged_not_raised(monkeypa
     monkeypatch.setattr(agents, "set_metadata", boom)
     line = agents.restore_ticket("db", "t1", ("", "", frozenset(), "", "pytest a"), True)
     assert line is not None and line.endswith("orch restored them except test field")
+    assert "t1: restoring test field failed: 1" in logs
+    assert "pytest a" not in line
+    assert not any("pytest a" in log for log in logs)
 
 
 def test_restore_ticket_does_not_write_back_a_non_string_test_field(monkeypatch):
-    agents, calls = _guard_calls(monkeypatch)
+    agents, calls, _logs = _guard_calls(monkeypatch)
     monkeypatch.setattr(agents, "issue", lambda db, tid: {"metadata": {"test": "x"}})
     line = agents.restore_ticket("db", "t1", ("", "", frozenset(), "", 5), True)
     assert calls == [] and line is not None and "test field changed" in line
 
 
 def test_restore_ticket_unchanged_test_field_is_no_change(monkeypatch):
-    agents, calls = _guard_calls(monkeypatch)
+    agents, calls, _logs = _guard_calls(monkeypatch)
     monkeypatch.setattr(agents, "issue", lambda db, tid: {"metadata": {"test": "x"}})
     assert agents.restore_ticket("db", "t1", ("", "", frozenset(), "", "x"), True) is None
     assert calls == []
