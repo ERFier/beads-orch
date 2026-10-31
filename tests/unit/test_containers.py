@@ -346,6 +346,38 @@ def test_req423_word_inside_image_name(text):
 
 
 @pytest.mark.parametrize(
+    "text",
+    [
+        "!!binary ZW52X2ZpbGU=: /home/marker-7f3/.config/gh/hosts.yml",
+        "? !!binary YnVpbGQ=\n: /home/u",
+        "!<tag:yaml.org,2002:binary> ZW52X2ZpbGU=: x",
+        "!!%62inary ZW52X2ZpbGU=: x",
+        "%TAG ! tag:yaml.org,2002:\n---\n!binary ZW52X2ZpbGU=: x",
+        'test: ["CMD-SHELL", "[ ! -f x ]"]',
+        "# hello!",
+    ],
+)
+def test_req423_e_exclamation_mark_refuses_yaml_tags_and_any_bang(text):
+    with pytest.raises(containers.EngineError) as raised:
+        containers.check_compose_text(text)
+    assert str(raised.value) == "lease refused: compose file contains exclamation mark"
+    assert "marker-7f3" not in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    ("text", "rule"),
+    [
+        ("\\ ! build", "backslash"),
+        ("! build", "exclamation mark"),
+    ],
+)
+def test_req423_e_refusal_order(text, rule):
+    with pytest.raises(containers.EngineError) as raised:
+        containers.check_compose_text(text)
+    assert str(raised.value) == f"lease refused: compose file contains {rule}"
+
+
+@pytest.mark.parametrize(
     "volume",
     [
         {"Name": "v1", "Driver": "nfs-plugin", "Options": {}},
@@ -426,8 +458,9 @@ def test_req423_several_violations_name_the_first_container_and_one_rule():
 
 
 def test_req423_container_network_mode_is_not_host():
-    containers.check_containers([_row(NetworkMode="container:other")], "p")
-    containers.check_containers([_row(NetworkMode="bridge", PidMode="container:x")], "p")
+    other = {**_row(), "Name": "other"}
+    containers.check_containers([_row(NetworkMode="container:other"), other], "p")
+    containers.check_containers([_row(NetworkMode="bridge", PidMode="container:other"), other], "p")
     with pytest.raises(containers.EngineError, match="c1: host network"):
         containers.check_containers([_row(NetworkMode="host")], "p")
 
@@ -551,3 +584,332 @@ def test_req423_refusal_message_holds_only_the_rule(text, capsys):
     assert "marker-7f3" not in str(raised.value) and "/home" not in str(raised.value)
     out = capsys.readouterr()
     assert "marker-7f3" not in out.out + out.err
+
+
+def _crow(name="p_a_1", cid="id-a", **host):
+    return {
+        "Id": cid,
+        "Name": name,
+        "Labels": {containers.COMPOSE_PROJECT_KEY: "p"},
+        "HostConfig": host,
+    }
+
+
+def _refused(rows, networks=frozenset()):
+    with pytest.raises(containers.EngineError) as raised:
+        containers.check_containers(rows, "p", networks)
+    return str(raised.value)
+
+
+@pytest.mark.parametrize(
+    "opts",
+    [
+        ["seccomp=unconfined"],
+        ["apparmor=unconfined"],
+        ["label=disable"],
+        ["systempaths=unconfined"],
+        ["unmask=ALL"],
+        "seccomp=unconfined",
+        [1],
+    ],
+)
+def test_req423_c_security_options_refused(opts):
+    message = _refused([_crow(SecurityOpt=opts)])
+    assert message == "p_a_1: security options"
+    assert "unconfined" not in message
+
+
+@pytest.mark.parametrize(
+    "opts",
+    [
+        ["no-new-privileges"],
+        ["no-new-privileges:true"],
+        ["no-new-privileges=true"],
+        [],
+        None,
+    ],
+)
+def test_req423_c_security_options_pass(opts):
+    containers.check_containers([_crow(SecurityOpt=opts)], "p")
+
+
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        ("UsernsMode", "host"),
+        ("UTSMode", "host"),
+        ("CgroupnsMode", "host"),
+        ("NetworkMode", "container:foreign-id"),
+        ("NetworkMode", "ns:/proc/1/ns/net"),
+        ("NetworkMode", "slirp4netns:allow_host_loopback=true"),
+        ("NetworkMode", ["bridge"]),
+        ("PidMode", None),
+        ("PidMode", "keep-id"),
+        ("PidMode", "container:id-a"),
+        ("NetworkMode", "mynet"),
+    ],
+)
+def test_req423_c_namespace_refused(key, value):
+    message = _refused([_crow(**{key: value}), _crow("p_b_1", "id-b")])
+    assert message == "p_a_1: namespace"
+    for leak in ("/proc", "host_loopback", "foreign-id"):
+        assert leak not in message
+
+
+@pytest.mark.parametrize("ref", ["id-b", "p_b_1"])
+def test_req423_c_namespace_container_of_the_set_passes(ref):
+    rows = [_crow(PidMode=f"container:{ref}"), _crow("p_b_1", "id-b")]
+    containers.check_containers(rows, "p")
+
+
+def test_req423_c_namespace_network_name_and_plain_values_pass():
+    containers.check_containers([_crow(NetworkMode="p_default")], "p", frozenset({"p_default"}))
+    containers.check_containers([_crow(UsernsMode="keep-id")], "p")
+    for value in containers.NAMESPACE_ALLOW:
+        host = {k: value for k in containers.NAMESPACE_KEYS}
+        containers.check_containers([_crow(**host)], "p")
+
+
+def test_req423_c_existing_rule_texts_unchanged():
+    assert _refused([_crow(NetworkMode="host")]) == "p_a_1: host network"
+
+
+@pytest.mark.parametrize("text", ["x-podman:\n  in_pod: false", '"x-podman": {}'])
+def test_req423_c_x_podman_refused(text):
+    with pytest.raises(containers.EngineError) as raised:
+        containers.check_compose_text(text)
+    assert str(raised.value) == "lease refused: compose file contains x-podman"
+
+
+def test_req423_c_x_podman_prefix_word_not_refused():
+    containers.check_compose_text("x-podman-foo: 1")
+
+
+@pytest.mark.parametrize("value", ["/", "/home/user", " ", 1, None, [], {}, True])
+def test_req423_d_rootfs_refused(value):
+    row = {**_row(), "Rootfs": value}
+    with pytest.raises(containers.EngineError) as raised:
+        containers.check_containers([row], "p")
+    assert str(raised.value) == "c1: rootfs"
+
+
+@pytest.mark.parametrize("extra", [{}, {"Rootfs": ""}])
+def test_req423_d_rootfs_missing_or_empty_passes(extra):
+    containers.check_containers([{**_row(), **extra}], "p")
+
+
+def test_req423_d_rootfs_is_the_last_rule():
+    row = {**_row(CapAdd=["SYS_ADMIN"]), "Rootfs": "/"}
+    with pytest.raises(containers.EngineError, match="c1: cap_add$"):
+        containers.check_containers([row], "p")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "services:\n  a:\n    image: x\n    x-podman:\n      rootfs: /\n",
+        "services:\n  a:\n    image: x\n    x-podman.rootfs: /\n",
+    ],
+)
+def test_req423_d_x_podman_word_rule_covers_rootfs(text):
+    with pytest.raises(containers.EngineError) as raised:
+        containers.check_compose_text(text)
+    assert str(raised.value) == "lease refused: compose file contains x-podman"
+
+
+@pytest.mark.parametrize(
+    "opts",
+    [
+        ["no-new-privileges", "seccomp=unconfined"],
+        ["seccomp=unconfined", "no-new-privileges"],
+        ["no-new-privileges:false"],
+        ["no-new-privileges=false"],
+        ["NO-NEW-PRIVILEGES"],
+        ["no-new-privileges "],
+        {"no-new-privileges": True},
+        {"seccomp": "unconfined"},
+        0,
+        True,
+    ],
+)
+def test_req423_c_security_options_mixed_case_and_shape_refused(opts):
+    assert _refused([_crow(SecurityOpt=opts)]) == "p_a_1: security options"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "container:",
+        "container:id-b:x",
+        "container:-x",
+        " host",
+        "Host",
+        "bridge ",
+        "container: id-b",
+    ],
+)
+def test_req423_c_namespace_malformed_value_refused(value):
+    rows = [_crow(NetworkMode=value), _crow("p_b_1", "id-b")]
+    assert _refused(rows) == "p_a_1: namespace"
+
+
+def test_req423_c_namespace_project_network_only_when_listed():
+    row = _crow(NetworkMode="p_default")
+    assert _refused([row]) == "p_a_1: namespace"
+    assert _refused([row], frozenset({"other_default"})) == "p_a_1: namespace"
+    containers.check_containers([row], "p", frozenset({"p_default"}))
+
+
+def test_req423_c_namespace_network_name_is_only_for_network_mode():
+    row = _crow(PidMode="p_default")
+    assert _refused([row], frozenset({"p_default"})) == "p_a_1: namespace"
+
+
+def test_req423_c_namespace_container_ref_must_match_an_id_or_name_exactly():
+    long_id = "abcdef0123456789"
+    rows = [_crow(NetworkMode=f"container:{long_id[:12]}"), _crow("p_b_1", long_id)]
+    assert _refused(rows) == "p_a_1: namespace"
+    rows = [_crow(NetworkMode="container:p_b"), _crow("p_b_1", long_id)]
+    assert _refused(rows) == "p_a_1: namespace"
+    rows = [_crow(NetworkMode=f"container:{long_id}"), _crow("p_b_1", long_id)]
+    containers.check_containers(rows, "p")
+
+
+def test_req423_c_namespace_containers_may_reference_each_other():
+    rows = [
+        _crow("p_a_1", "id-a", NetworkMode="container:id-b"),
+        _crow("p_b_1", "id-b", NetworkMode="container:p_a_1"),
+    ]
+    containers.check_containers(rows, "p")
+
+
+def test_req423_c_namespace_row_of_another_project_is_not_in_the_set():
+    # The inspect set holds only this project's rows; the foreign container is absent from it.
+    rows = [_crow(IpcMode="container:foreign-id")]
+    assert _refused(rows) == "p_a_1: namespace"
+
+
+@pytest.mark.parametrize("key", containers.NAMESPACE_KEYS)
+@pytest.mark.parametrize("value", [None, 0, True, {}, ["private"]])
+def test_req423_c_namespace_non_string_value_refused_for_every_key(key, value):
+    assert _refused([_crow(**{key: value})]) == "p_a_1: namespace"
+
+
+@pytest.mark.parametrize("value", ["auto:size=65536", "keep-id:uid=0", "nomap:x", "Auto"])
+def test_req423_c_userns_option_suffix_refused(value):
+    assert _refused([_crow(UsernsMode=value)]) == "p_a_1: namespace"
+
+
+@pytest.mark.parametrize("value", ["auto", "keep-id", "nomap"])
+def test_req423_c_userns_words_only_for_userns(value):
+    containers.check_containers([_crow(UsernsMode=value)], "p")
+    for key in ("NetworkMode", "PidMode", "IpcMode", "UTSMode", "CgroupnsMode"):
+        assert _refused([_crow(**{key: value})]) == "p_a_1: namespace"
+
+
+def test_req423_c_refusal_name_is_cut_to_63_characters():
+    name = "n" * 200
+    for host in ({"SecurityOpt": ["seccomp=unconfined"]}, {"PidMode": "keep-id"}):
+        message = _refused([_crow(name=name, **host)])
+        assert message.startswith("n" * 63 + ": ")
+        assert not message.startswith("n" * 64)
+
+
+def test_req423_c_refusal_messages_hold_only_name_and_rule():
+    marker = "MARKERVALUE"
+    cases = [
+        ({"NetworkMode": f"container:{marker}"}, "namespace"),
+        ({"UsernsMode": f"auto:size={marker}"}, "namespace"),
+        ({"IpcMode": f"ns:/{marker}"}, "namespace"),
+        ({"SecurityOpt": [f"seccomp={marker}"]}, "security options"),
+        ({"SecurityOpt": {marker: 1}}, "security options"),
+    ]
+    for host, rule in cases:
+        assert _refused([_crow(**host)]) == f"p_a_1: {rule}"
+
+
+def test_req423_c_earlier_rules_win_over_security_options_and_namespace():
+    both = {"CapAdd": ["NET_ADMIN"], "SecurityOpt": ["seccomp=unconfined"]}
+    assert _refused([_crow(**both)]) == "p_a_1: cap_add"
+    host = {"NetworkMode": "host", "SecurityOpt": ["seccomp=unconfined"], "UTSMode": "host"}
+    assert _refused([_crow(**host)]) == "p_a_1: host network"
+    host = {"SecurityOpt": ["seccomp=unconfined"], "UTSMode": "host"}
+    assert _refused([_crow(**host)]) == "p_a_1: security options"
+
+
+EXCL = "lease refused: compose file contains exclamation mark"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "!",
+        "image: x\n!",
+        "!image: x",
+        "image: x\n!\nname: y",
+        "image: 'a!b'",
+        'image: "a!b"',
+        "command: |\n  echo hi!\nimage: x",
+        "# only in a comment !\nimage: x",
+        "!!binary ZW52X2ZpbGU=: ../secrets.env",
+        "env_file: !!binary Li4vc2VjcmV0cy5lbnY=",
+        "!!str env_file: x",
+        "image: !foo x",
+        "image: !<tag:yaml.org,2002:binary> eA==",
+        "image: !!%62inary eA==",
+        "%TAG !e! tag:yaml.org,2002:\n---\nimage: !e!binary eA==",
+        "%TAG ! tag:yaml.org,2002:\n---\nimage: !binary eA==",
+    ],
+    ids=[
+        "alone",
+        "at_end",
+        "at_start",
+        "alone_on_line",
+        "single_quoted",
+        "double_quoted",
+        "block_scalar",
+        "comment",
+        "binary_key",
+        "binary_value",
+        "str_env_file",
+        "local_tag",
+        "verbatim_tag",
+        "uri_escape_tag",
+        "tag_directive_named_handle",
+        "tag_directive_primary_handle",
+    ],
+)
+def test_req423_e_exclamation_mark_refused(text):
+    with pytest.raises(containers.EngineError) as raised:
+        containers.check_compose_text(text)
+    assert str(raised.value) == EXCL
+
+
+def test_req423_e_message_holds_only_the_rule(capsys):
+    text = "!!binary /home/marker-9e1: x"
+    with pytest.raises(containers.EngineError) as raised:
+        containers.check_compose_text(text)
+    assert str(raised.value) == EXCL
+    assert "marker-9e1" not in str(raised.value)
+    out = capsys.readouterr()
+    assert "marker-9e1" not in out.out + out.err
+
+
+@pytest.mark.parametrize(
+    "text,message",
+    [
+        ("\\ !", "lease refused: compose file contains backslash"),
+        ("! include: x", EXCL),
+        ("include: x !", EXCL),
+    ],
+)
+def test_req423_e_rule_order(text, message):
+    with pytest.raises(containers.EngineError) as raised:
+        containers.check_compose_text(text)
+    assert str(raised.value) == message
+
+
+def test_req423_e_fullwidth_exclamation_is_not_an_ascii_mark():
+    # Current outcome: U+FF01 is not '!' so the rule does not fire and the text passes.
+    # YAML does not treat it as a tag indicator either.
+    containers.check_compose_text("image: ！binary x")

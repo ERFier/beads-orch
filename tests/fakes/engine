@@ -31,6 +31,10 @@ def new_object(name, labels, container=False):
                 "NetworkMode": "",
                 "PidMode": "",
                 "IpcMode": "",
+                "SecurityOpt": [],
+                "UTSMode": "",
+                "UsernsMode": "",
+                "CgroupnsMode": "",
             },
         )
     return obj
@@ -100,6 +104,10 @@ def compose(state, prog, args):
         for name, service in services.items():
             obj = add("containers", f"{project}_{name}_1", True)
             obj["Mounts"] = []
+            if prog == "podman-compose":
+                obj["Rootfs"] = ""  # Podman reports "" for an image; Docker has no field
+            if "x-orch-fake-rootfs" in service:  # fake-only: a Rootfs the word rule missed
+                obj["Rootfs"] = service["x-orch-fake-rootfs"]
             for entry in service.get("volumes", []):
                 source = entry.split(":", 1)[0]
                 if source.startswith((".", "/")):
@@ -123,8 +131,25 @@ def compose(state, prog, args):
                     "NetworkMode": service.get("network_mode", ""),
                     "PidMode": service.get("pid", ""),
                     "IpcMode": service.get("ipc", ""),
+                    "SecurityOpt": service.get("security_opt", []),
+                    "UTSMode": service.get("uts", ""),
+                    "UsernsMode": service.get("userns_mode", ""),
+                    "CgroupnsMode": service.get("cgroup", ""),
                 }
             )
+        # network_mode "service:<name>" is what compose resolves to the other container.
+        for name in services:
+            host = next(
+                o for o in state["containers"] if o["Name"] == f"{project}_{name}_1"
+            )["HostConfig"]
+            mode = host["NetworkMode"]
+            if isinstance(mode, str) and mode.startswith("service:"):
+                other = next(
+                    (o for o in state["containers"] if o["Name"] == f"{project}_{mode[8:]}_1"),
+                    None,
+                )
+                if other is not None:
+                    host["NetworkMode"] = f"container:{other['Id']}"
     elif command == "start":
         for obj in state["containers"]:
             if obj["Labels"].get(PROJECT) == project:
@@ -222,7 +247,7 @@ def engine(state, prog, args):
             state[kind] = [
                 o for o in state[kind] if o["Id"] not in names and o["Name"] not in names
             ]
-        elif command == "create" and kind == "volumes":
+        elif command == "create" and kind in ("volumes", "networks"):
             labels = dict(value.partition("=")[::2] for value in option_values(rest, "--label"))
             obj = new_object(rest[-1], labels)
             state[kind].append(obj)

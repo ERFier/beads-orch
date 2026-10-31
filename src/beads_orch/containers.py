@@ -27,7 +27,7 @@ from .util import git, log, sh
 
 ENGINE_TIMEOUT = 120
 COMPOSE_TIMEOUT = 600
-HOST_FILE_WORDS = ("env_file", "label_file", "build", "extends", "include")
+HOST_FILE_WORDS = ("env_file", "label_file", "build", "extends", "include", "x-podman")
 COMPOSE_ENV_ALLOW = (
     "PATH",
     "HOME",
@@ -41,6 +41,7 @@ COMPOSE_ENV_ALLOW = (
 _HOST_FILE_RE = re.compile(
     r"(?<![A-Za-z0-9_./-])(" + "|".join(HOST_FILE_WORDS) + r")(?![A-Za-z0-9_./-])"
 )
+_X_PODMAN_RE = re.compile(r"(?<![A-Za-z0-9_./-])x-podman(?![A-Za-z0-9_/-])")
 STDERR_LIMIT = 300
 DEFAULT_COMPOSE = {"podman": ("podman-compose",), "docker": ("docker", "compose")}
 SCHEMES = ("unix://", "ssh://", "tcp://")
@@ -271,7 +272,50 @@ def _has_bind(mounts: Any, host: dict[str, Any]) -> bool:
     return any(isinstance(m, dict) and m.get("Type") == "bind" for m in hmounts)
 
 
-def check_containers(inspect_rows: list[dict[str, Any]], project: str) -> None:
+SECURITY_OPT_ALLOW = frozenset(
+    {"no-new-privileges", "no-new-privileges:true", "no-new-privileges=true"}
+)
+NAMESPACE_KEYS = ("NetworkMode", "PidMode", "IpcMode", "UTSMode", "UsernsMode", "CgroupnsMode")
+NAMESPACE_ALLOW = frozenset(
+    {"", "default", "private", "shareable", "none", "bridge", "slirp4netns", "pasta"}
+)
+USERNS_ALLOW = NAMESPACE_ALLOW | {"auto", "keep-id", "nomap"}
+
+
+def _security_opt_ok(host: dict[str, Any]) -> bool:
+    opts = host.get("SecurityOpt")
+    if opts is None:
+        return True
+    return isinstance(opts, list) and all(
+        isinstance(o, str) and o in SECURITY_OPT_ALLOW for o in opts
+    )
+
+
+def _namespace_ok(
+    host: dict[str, Any],
+    row: dict[str, Any],
+    inspect_rows: list[dict[str, Any]],
+    networks: frozenset[str],
+) -> bool:
+    others = {v for r in inspect_rows if r is not row for v in (r.get("Id"), _row_name(r)) if v}
+    for key in NAMESPACE_KEYS:
+        if key not in host:
+            continue
+        value = host[key]
+        if not isinstance(value, str):
+            return False
+        allow = USERNS_ALLOW if key == "UsernsMode" else NAMESPACE_ALLOW
+        if value in allow or (key == "NetworkMode" and value in networks):
+            continue
+        if value.startswith("container:") and value[len("container:") :] in others:
+            continue
+        return False
+    return True
+
+
+def check_containers(
+    inspect_rows: list[dict[str, Any]], project: str, networks: frozenset[str] = frozenset()
+) -> None:
     """Refuse a project whose container has host access (ADR-0083 Decision 6, step 4)."""
     for row in inspect_rows:
         host = row.get("HostConfig")
@@ -294,6 +338,12 @@ def check_containers(inspect_rows: list[dict[str, Any]], project: str) -> None:
             rule = "host pid"
         elif host.get("IpcMode") == "host":
             rule = "host ipc"
+        elif not _security_opt_ok(host):
+            rule = "security options"
+        elif not _namespace_ok(host, row, inspect_rows, networks):
+            rule = "namespace"
+        elif "Rootfs" in row and row["Rootfs"] != "":
+            rule = "rootfs"
         if rule:
             raise EngineError(f"{_safe(_row_name(row))[:NAME_LIMIT]}: {rule}")
 
@@ -355,8 +405,11 @@ def _volume_rows(cfg: Config, inspect_rows: list[dict[str, Any]], names: list[st
     return data
 
 
-def _rows(out: str) -> list[dict[str, Any]]:
-    """Rows of a JSON listing: one array, or one object per line (Docker)."""
+def _rows(out: str, strict: bool = False) -> list[dict[str, Any]]:
+    """Rows of a JSON listing: one array, or one object per line (Docker).
+
+    With `strict`, a non-empty listing that holds no JSON at all raises EngineError.
+    """
     text = out.strip()
     if not text:
         return []
@@ -369,6 +422,8 @@ def _rows(out: str) -> list[dict[str, Any]]:
                 data.append(json.loads(line))
             except ValueError:
                 continue
+        if strict and not data:
+            raise EngineError("listing is not JSON") from None
     if isinstance(data, dict):
         data = [data]
     return [r for r in data if isinstance(r, dict)] if isinstance(data, list) else []
@@ -397,6 +452,17 @@ def _labelled(cfg: Config, kind: str, project: str) -> list[str]:
         cfg, [*args, "--filter", f"label={COMPOSE_PROJECT_KEY}={project}", "--format", "json"]
     )
     return [i for i in (_row_id(r) for r in _rows(out)) if i]
+
+
+def _labelled_names(cfg: Config, kind: str, project: str) -> frozenset[str]:
+    args = _listing(kind, _required(cfg).engine)
+    if args is None:
+        return frozenset()
+    out = engine_call(
+        cfg, [*args, "--filter", f"label={COMPOSE_PROJECT_KEY}={project}", "--format", "json"]
+    )
+    names = (r.get("Name", r.get("name")) for r in _rows(out))
+    return frozenset(n for n in names if isinstance(n, str) and n and not n.startswith("-"))
 
 
 def _remove_labelled(cfg: Config, project: str, keep_volumes: bool) -> None:
@@ -435,10 +501,14 @@ def _teardown(cfg: Config, project: str, file: Path, keep_volumes: bool) -> Base
 
 
 def check_compose_text(text: str) -> None:
-    """Refuse compose text that can name a host file; the message names only the rule."""
+    """Refuse host-file references and YAML tags; the message names only the rule."""
     if "\\" in text:
         raise EngineError("lease refused: compose file contains backslash")
+    if "!" in text:
+        raise EngineError("lease refused: compose file contains exclamation mark")
     found = {m.group(1) for m in _HOST_FILE_RE.finditer(text)}
+    if _X_PODMAN_RE.search(text):  # also the dotted key x-podman.rootfs
+        found.add("x-podman")
     for word in HOST_FILE_WORDS:
         if word in found:
             raise EngineError(f"lease refused: compose file contains {word}")
@@ -496,7 +566,7 @@ def lease(
         rows = _rows(engine_call(cfg, ["inspect", *ids])) if ids else []
         if not ids or len(rows) != len(ids):
             raise EngineError("lease refused: created containers could not be checked")
-        check_containers(rows, project)
+        check_containers(rows, project, _labelled_names(cfg, "networks", project))
         names = volume_names(rows)
         if names:
             check_volumes(rows, _volume_rows(cfg, rows, names))
@@ -558,7 +628,7 @@ def cleanup(cfg: Config) -> int:
             )
             found[kind] = [
                 i
-                for r in _rows(out)
+                for r in _rows(out, strict=True)
                 if _label_value(r, COMPOSE_PROJECT_KEY).startswith(prefix)
                 for i in [_row_id(r)]
                 if i
