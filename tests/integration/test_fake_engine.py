@@ -53,7 +53,12 @@ def objects(cli, kind="containers", *args):
         "volumes": ["volume", "ls"],
         "networks": ["network", "ls"],
     }[kind]
-    return json.loads(cli(*command, "--format", "json", *args).stdout)
+    rows = json.loads(cli(*command, "--format", "json", *args).stdout)
+    # Podman lists networks with lower-case keys; the tests read the Docker shape.
+    return [
+        {"Id": r["id"], "Name": r["name"], "Labels": r["labels"]} if "name" in r else r
+        for r in rows
+    ]
 
 
 def compose_file(tmp_path, service):

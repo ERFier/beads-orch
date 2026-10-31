@@ -10,15 +10,19 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import shutil
 import subprocess
 import tempfile
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from . import hooks, secrets
-from .config import Config
-from .util import sh
+from .config import C, Config
+from .util import git, log, sh
 
 ENGINE_TIMEOUT = 120
 COMPOSE_TIMEOUT = 600
@@ -177,6 +181,239 @@ def variant(cfg: Config) -> str:
     _cache.clear()  # a reload with a changed table has another key; keep one entry
     _cache[st] = result
     return result
+
+
+@dataclass(frozen=True)
+class Lease:
+    project: str
+    containers: tuple[str, ...]
+
+
+COMPOSE_PROJECT_KEY = "com.docker.compose.project"
+NAME_LIMIT = 63
+_open: set[str] = set()
+_open_lock = threading.Lock()
+
+
+def project_name(cfg: Config, repo: str, name: str) -> str:
+    """`orch-<workspace id>-<repo>-<name>`, lower-cased, `[a-z0-9_-]` only, cut to 63."""
+    raw = f"orch-{workspace_id(cfg)}-{repo}-{name}".lower()
+    return re.sub(r"[^a-z0-9_-]", "-", raw)[:NAME_LIMIT]
+
+
+def _labels(row: dict[str, Any]) -> dict[str, Any]:
+    labels = row.get("Labels")
+    if not isinstance(labels, dict):
+        config = row.get("Config")
+        labels = config.get("Labels") if isinstance(config, dict) else None
+    return labels if isinstance(labels, dict) else {}
+
+
+def _row_name(row: dict[str, Any]) -> str:
+    name = row.get("Name")
+    if isinstance(name, str) and name:
+        return name.lstrip("/")
+    names = row.get("Names")
+    if isinstance(names, list) and names and isinstance(names[0], str):
+        return names[0].lstrip("/")
+    if isinstance(names, str) and names:
+        return names
+    return str(row.get("Id") or row.get("ID") or "?")
+
+
+def _has_bind(mounts: Any, host: dict[str, Any]) -> bool:
+    """A bind mount anywhere the engine may report it; unreadable values fail closed."""
+    if mounts is not None:
+        if not isinstance(mounts, list):
+            return True
+        if any(isinstance(m, dict) and m.get("Type") == "bind" for m in mounts):
+            return True
+    binds = host.get("Binds")
+    if binds is not None and (not isinstance(binds, list) or binds):
+        return True
+    hmounts = host.get("Mounts")
+    if hmounts is None:
+        return False
+    if not isinstance(hmounts, list):
+        return True
+    return any(isinstance(m, dict) and m.get("Type") == "bind" for m in hmounts)
+
+
+def check_containers(inspect_rows: list[dict[str, Any]], project: str) -> None:
+    """Refuse a project whose container has host access (ADR-0083 Decision 6, step 4)."""
+    for row in inspect_rows:
+        host = row.get("HostConfig")
+        host = host if isinstance(host, dict) else {}
+        mounts = row.get("Mounts")
+        rule = None
+        if _labels(row).get(COMPOSE_PROJECT_KEY) != project:
+            rule = "missing project label"
+        elif _has_bind(mounts, host):
+            rule = "bind mount"
+        elif host.get("Privileged") is True:
+            rule = "privileged"
+        elif host.get("Devices"):
+            rule = "devices"
+        elif host.get("CapAdd"):
+            rule = "cap_add"
+        elif host.get("NetworkMode") == "host":
+            rule = "host network"
+        elif host.get("PidMode") == "host":
+            rule = "host pid"
+        elif host.get("IpcMode") == "host":
+            rule = "host ipc"
+        if rule:
+            raise EngineError(f"{_safe(_row_name(row))[:NAME_LIMIT]}: {rule}")
+
+
+def _rows(out: str) -> list[dict[str, Any]]:
+    """Rows of a JSON listing: one array, or one object per line (Docker)."""
+    text = out.strip()
+    if not text:
+        return []
+    try:
+        data = json.loads(text)
+    except ValueError:
+        data = []
+        for line in text.splitlines():
+            try:
+                data.append(json.loads(line))
+            except ValueError:
+                continue
+    if isinstance(data, dict):
+        data = [data]
+    return [r for r in data if isinstance(r, dict)] if isinstance(data, list) else []
+
+
+def _row_id(row: dict[str, Any]) -> str:
+    value = next((row[k] for k in ("Id", "ID", "id", "Name", "name") if row.get(k)), "")
+    # An id that starts with "-" would be read as an option by the engine.
+    return value if isinstance(value, str) and not value.startswith("-") else ""
+
+
+def _listing(kind: str, engine: str) -> list[str] | None:
+    """Engine arguments that list objects of a kind; None when the engine has none."""
+    if kind == "containers":
+        return ["ps", "-a"]
+    if kind == "pods":
+        return ["pod", "ls"] if engine == "podman" else None
+    return [kind[:-1], "ls"]
+
+
+def _labelled(cfg: Config, kind: str, project: str) -> list[str]:
+    args = _listing(kind, _required(cfg).engine)
+    if args is None:
+        return []
+    out = engine_call(
+        cfg, [*args, "--filter", f"label={COMPOSE_PROJECT_KEY}={project}", "--format", "json"]
+    )
+    return [i for i in (_row_id(r) for r in _rows(out)) if i]
+
+
+def _remove_labelled(cfg: Config, project: str, keep_volumes: bool) -> None:
+    removal = {
+        "containers": ["rm", "-f"],
+        "pods": ["pod", "rm", "-f"],
+        "volumes": ["volume", "rm"],
+        "networks": ["network", "rm"],
+    }
+    for kind, args in removal.items():
+        if kind == "volumes" and keep_volumes:
+            continue
+        try:
+            for ident in _labelled(cfg, kind, project):
+                engine_call(cfg, [*args, ident])
+        except EngineError as e:
+            log(f"lease {project}: removing {kind} failed: {e}")
+
+
+def _teardown(cfg: Config, project: str, file: Path, keep_volumes: bool) -> BaseException | None:
+    """Logs a failing step and runs the next one; returns a KeyboardInterrupt/SystemExit seen."""
+    pending: BaseException | None = None
+    down = ["-p", project, "-f", str(file), "down"] + ([] if keep_volumes else ["-v"])
+    for step in (
+        lambda: compose_call(cfg, down),
+        lambda: _remove_labelled(cfg, project, keep_volumes),
+    ):
+        try:
+            step()
+        except (KeyboardInterrupt, SystemExit) as e:
+            pending = pending or e
+            log(f"lease {project}: teardown interrupted: {_safe(e)}")
+        except BaseException as e:  # noqa: BLE001 - logged only; the caller's exception wins
+            log(f"lease {project}: teardown step failed: {_safe(e)}")
+    return pending
+
+
+def _base_file(cfg: Config, repo: str, compose_path: str, base_rev: str) -> str:
+    """The compose file text at `base_rev`, a commit of the repo's base branch."""
+    table = cfg.repos.get(repo)
+    if table is None:
+        raise EngineError(f"unknown repo {_safe(repo)[:NAME_LIMIT]}")
+    checkout = str((cfg.root / table["path"]).resolve())
+    base = table.get("base_branch", "main")
+    if base_rev.startswith("-") or not base_rev:
+        raise EngineError("base revision is not a commit of the base branch")
+    rev = git(
+        "rev-parse", "--verify", "--quiet", f"{base_rev}^{{commit}}", cwd=checkout, check=False
+    )
+    sha = rev.stdout.strip()
+    if rev.returncode != 0 or not sha:
+        raise EngineError("base revision is not a commit")
+    anc = git("merge-base", "--is-ancestor", sha, f"refs/heads/{base}", cwd=checkout, check=False)
+    if anc.returncode != 0:
+        raise EngineError(f"base revision is not a commit of the base branch {base}")
+    shown = git("show", f"{sha}:{compose_path}", cwd=checkout, check=False)
+    if shown.returncode != 0:
+        raise EngineError(f"compose file {_safe(compose_path)[:NAME_LIMIT]} not in base revision")
+    return shown.stdout
+
+
+@contextmanager
+def lease(
+    repo: str, compose_path: str, base_rev: str, name: str, keep_volumes: bool = False
+) -> Iterator[Lease]:
+    """A compose project built from the base revision, checked, and always torn down."""
+    cfg = C
+    project = project_name(cfg, repo, name)
+    with _open_lock:
+        if project in _open:
+            raise EngineError(f"lease {project} is already open")
+        _open.add(project)
+    tmp: str | None = None
+    file: Path | None = None
+    caller: BaseException | None = None
+    try:
+        variant(cfg)
+        text = _base_file(cfg, repo, compose_path, base_rev)
+        parent = Path(_cwd(cfg))
+        parent.mkdir(parents=True, exist_ok=True)
+        tmp = tempfile.mkdtemp(prefix="lease-", dir=parent)  # mode 0700
+        file = Path(tmp) / "compose.yaml"
+        file.write_text(text, encoding="utf-8")
+        compose_call(cfg, ["-p", project, "-f", str(file), "up", "--no-start", "--no-build"])
+        ids = _labelled(cfg, "containers", project)
+        rows = _rows(engine_call(cfg, ["inspect", *ids])) if ids else []
+        if not ids or len(rows) != len(ids):
+            raise EngineError("lease refused: created containers could not be checked")
+        check_containers(rows, project)
+        compose_call(cfg, ["-p", project, "-f", str(file), "start"])
+        yield Lease(project, tuple(_row_name(r) for r in rows))
+    except BaseException as e:
+        caller = e
+        raise
+    finally:
+        pending: BaseException | None = None
+        try:
+            if file is not None:
+                pending = _teardown(cfg, project, file, keep_volumes)
+            if tmp is not None:
+                shutil.rmtree(tmp, ignore_errors=True)
+        finally:
+            with _open_lock:
+                _open.discard(project)
+        if pending is not None and caller is None:
+            raise pending
 
 
 def _configured(cfg: Config) -> bool:

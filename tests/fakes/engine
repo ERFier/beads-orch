@@ -115,6 +115,8 @@ def compose(state, prog, args):
             if obj["Labels"].get(PROJECT) == project:
                 obj["State"] = "running"
     elif command == "down":
+        if os.environ.get("ORCH_FAKE_ENGINE_COMPOSE_DOWN_FAILS") == "1":
+            fail("compose down failed")
         for kind in KINDS:
             if kind != "volumes" or "-v" in rest:
                 state[kind] = [o for o in state[kind] if o["Labels"].get(PROJECT) != project]
@@ -175,7 +177,10 @@ def engine(state, prog, args):
             kind = {"pod": "pods", "volume": "volumes", "network": "networks"}[command]
             command, *rest = rest
         if command in ("ps", "ls"):
-            print(json.dumps([o for o in state[kind] if matches(o, rest)]))
+            rows = [o for o in state[kind] if matches(o, rest)]
+            if prog == "podman" and kind == "networks":  # real Podman: lower-case keys
+                rows = [{"name": o["Name"], "id": o["Id"], "labels": o["Labels"]} for o in rows]
+            print(json.dumps(rows))
         elif command == "rm":
             names = [value for value in rest if value != "-f"]
             state[kind] = [

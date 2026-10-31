@@ -1,0 +1,198 @@
+"""containers.lease against the fake engine and a temporary git repo (REQ-422 to REQ-424)."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+
+import pytest
+
+from beads_orch import containers
+from beads_orch.config import C
+from tests.fakes.engine_bin import engine_bin
+
+COMPOSE = "compose.json"
+SOCK = "/run/podman/podman.sock"
+
+
+def service(**extra):
+    return json.dumps(
+        {"services": {"db": {"image": "x", **extra}}, "volumes": {"data": {}}}, indent=1
+    )
+
+
+def git(cwd, *args):
+    return subprocess.run(
+        ["git", *args], cwd=cwd, check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+class Env:
+    def __init__(self, tmp_path):
+        self.tmp = tmp_path
+        self.state = tmp_path / "state.json"
+        self.log = tmp_path / "calls.jsonl"
+        repo = tmp_path / "ws" / "sys"
+        repo.mkdir(parents=True)
+        self.repo = repo
+        git(repo, "init", "-q", "-b", "main")
+        git(repo, "config", "user.email", "t@example.com")
+        git(repo, "config", "user.name", "t")
+        self.commit(service(volumes=["data:/var/lib/data"]), "base")
+        self.base = git(repo, "rev-parse", "HEAD")
+        git(repo, "checkout", "-q", "-b", "agent")
+        self.commit(service(volumes=[f"{SOCK}:{SOCK}"]), "agent")
+        self.agent = git(repo, "rev-parse", "HEAD")
+        git(repo, "checkout", "-q", "main")
+        self.write_config("")
+
+    def commit(self, text, msg):
+        (self.repo / COMPOSE).write_text(text)
+        git(self.repo, "add", COMPOSE)
+        git(self.repo, "commit", "-q", "-m", msg)
+
+    def write_config(self, extra):
+        (self.tmp / "ws" / "orch.toml").write_text(
+            f'[containers]\nengine = "podman"\n{extra}\n'
+            '[workspace]\nsystem_repo = "sys"\nroot = "."\n'
+            '[repos.sys]\npath = "sys"\nbase_branch = "main"\n[roles]\n'
+        )
+        C.load(self.tmp / "ws" / "orch.toml")
+
+    def calls(self):
+        if not self.log.exists():
+            return []
+        return [json.loads(line) for line in self.log.read_text().splitlines()]
+
+    def compose(self):
+        return [c for c in self.calls() if c["prog"] == "podman-compose"]
+
+    def objects(self):
+        state = json.loads(self.state.read_text()) if self.state.exists() else {}
+        return {k: [o["Name"] for o in v] for k, v in state.items() if v}
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", f"{engine_bin(tmp_path)}{os.pathsep}{os.environ['PATH']}")
+    e = Env(tmp_path)
+    monkeypatch.setenv("ORCH_FAKE_ENGINE_STATE", str(e.state))
+    monkeypatch.setenv("ORCH_FAKE_ENGINE_LOG", str(e.log))
+    for name in ("CONTAINER_HOST", "DOCKER_HOST", "ORCH_FAKE_ENGINE_ROOTFUL"):
+        monkeypatch.delenv(name, raising=False)
+    containers._cache.clear()
+    containers._open.clear()
+    yield e
+    containers._cache.clear()
+    containers._open.clear()
+
+
+def test_req423_compose_file_changed_on_agent_branch(env):
+    with containers.lease("sys", COMPOSE, env.base, "t") as lease:
+        assert len(lease.containers) == 1
+        state = json.loads(env.state.read_text())
+        assert state["containers"][0]["Mounts"] == [{"Type": "volume"}]
+        assert state["containers"][0]["State"] == "running"
+
+
+def test_req423_bind_mount_on_base_revision(env):
+    env.commit(service(volumes=[f"{SOCK}:{SOCK}"]), "bad base")
+    bad = git(env.repo, "rev-parse", "HEAD")
+    with pytest.raises(containers.EngineError, match=r"_db_1: bind mount"):
+        with containers.lease("sys", COMPOSE, bad, "t"):
+            pytest.fail("lease must be refused")
+    assert not [c for c in env.compose() if "start" in c["argv"]]
+    assert env.objects() == {}
+
+
+def test_req423_revision_off_base_branch(env):
+    with pytest.raises(containers.EngineError, match="base branch"):
+        with containers.lease("sys", COMPOSE, env.agent, "t"):
+            pytest.fail("lease must be refused")
+    assert env.compose() == []
+
+
+def test_req423_named_volume(env):
+    with containers.lease("sys", COMPOSE, env.base, "t") as lease:
+        assert lease.project.startswith("orch-")
+        assert lease.containers == (f"{lease.project}_db_1",)
+        assert "volumes" in env.objects()
+
+
+def test_req424_caller_raises(env):
+    with pytest.raises(RuntimeError):
+        with containers.lease("sys", COMPOSE, env.base, "t"):
+            raise RuntimeError("caller")
+    assert any("down" in c["argv"] and "-v" in c["argv"] for c in env.compose())
+    assert env.objects() == {}
+    assert not containers._open
+
+
+def test_req424_keyboard_interrupt(env):
+    with pytest.raises(KeyboardInterrupt):
+        with containers.lease("sys", COMPOSE, env.base, "t"):
+            raise KeyboardInterrupt
+    assert any("down" in c["argv"] for c in env.compose())
+    assert env.objects() == {}
+
+
+def test_req424_keep_volumes(env):
+    with containers.lease("sys", COMPOSE, env.base, "k", keep_volumes=True):
+        pass
+    down = [c["argv"] for c in env.compose() if "down" in c["argv"]][-1]
+    assert "-v" not in down
+    assert list(env.objects()) == ["volumes"]
+
+
+def test_req424_same_name_twice(env):
+    with containers.lease("sys", COMPOSE, env.base, "t") as first:
+        with pytest.raises(containers.EngineError, match="already open"):
+            with containers.lease("sys", COMPOSE, env.base, "t"):
+                pytest.fail("second lease must fail")
+        assert first.containers[0] in env.objects()["containers"]
+    assert env.objects() == {}
+
+
+def test_req422_rootless_podman_lease_starts(env):
+    with containers.lease("sys", COMPOSE, env.base, "t") as lease:
+        assert lease.containers
+
+
+def test_req422_rootful_without_opt_in_lease_fails(env, monkeypatch):
+    monkeypatch.setenv("ORCH_FAKE_ENGINE_ROOTFUL", "1")
+    with pytest.raises(containers.EngineError, match="allow_rootful"):
+        with containers.lease("sys", COMPOSE, env.base, "t"):
+            pytest.fail("lease must fail")
+    assert env.compose() == []
+
+
+def test_req423_create_call_never_builds(env):
+    with containers.lease("sys", COMPOSE, env.base, "t"):
+        pass
+    up = next(c["argv"] for c in env.compose() if "up" in c["argv"])
+    assert "--no-build" in up and "--no-start" in up
+
+
+def test_req423_unchecked_containers_are_refused(env, monkeypatch):
+    monkeypatch.setattr(containers, "_rows", lambda out: [])
+    with pytest.raises(containers.EngineError, match="could not be checked"):
+        with containers.lease("sys", COMPOSE, env.base, "t"):
+            pytest.fail("lease must be refused")
+    assert not [c for c in env.compose() if "start" in c["argv"]]
+    assert env.objects() == {}
+
+
+def test_req424_labelled_network_removed_when_down_fails(env, monkeypatch):
+    monkeypatch.setenv("ORCH_FAKE_ENGINE_COMPOSE_DOWN_FAILS", "1")
+    with containers.lease("sys", COMPOSE, env.base, "t") as lease:
+        state = json.loads(env.state.read_text())
+        state["networks"].append(
+            {
+                "Id": "n1" * 32,
+                "Name": "net",
+                "Labels": {containers.COMPOSE_PROJECT_KEY: lease.project},
+            }
+        )
+        env.state.write_text(json.dumps(state))
+    assert env.objects() == {}
