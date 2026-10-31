@@ -197,3 +197,17 @@ def test_req414_migration(workspace, tmp_path, monkeypatch, capfd, case):
         disk = json.loads(C.state_file.read_text(encoding="utf-8"))
         assert disk["tickets"] == before
         assert DB in disk["beads_migrated"]
+
+
+def test_req414_migration_reads_more_than_fifty_hold_labelled_tickets(workspace, monkeypatch):
+    monkeypatch.setenv("ORCH_TEST_FAKE_BD", "python")  # models bd's default limit of 50 rows
+    ws = workspace()
+    ids = [_ticket(ws, f"t{n}") for n in range(52)]
+    for t in ids:
+        ws.bd(DB, "label", "add", t, "ready-to-merge")
+        ws.bd(DB, "close", t)
+    s = {"tickets": {f"{DB}:{t}": {"attempts": 1} for t in ids}}
+    _load(ws)
+    shared.migrate(s)
+    assert DB in s["beads_migrated"]
+    assert all(_record(ws, t)["attempts"] == 1 for t in ids)
