@@ -715,3 +715,123 @@ def test_req423_d_x_podman_word_rule_covers_rootfs(text):
     with pytest.raises(containers.EngineError) as raised:
         containers.check_compose_text(text)
     assert str(raised.value) == "lease refused: compose file contains x-podman"
+
+
+@pytest.mark.parametrize(
+    "opts",
+    [
+        ["no-new-privileges", "seccomp=unconfined"],
+        ["seccomp=unconfined", "no-new-privileges"],
+        ["no-new-privileges:false"],
+        ["no-new-privileges=false"],
+        ["NO-NEW-PRIVILEGES"],
+        ["no-new-privileges "],
+        {"no-new-privileges": True},
+        {"seccomp": "unconfined"},
+        0,
+        True,
+    ],
+)
+def test_req423_c_security_options_mixed_case_and_shape_refused(opts):
+    assert _refused([_crow(SecurityOpt=opts)]) == "p_a_1: security options"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "container:",
+        "container:id-b:x",
+        "container:-x",
+        " host",
+        "Host",
+        "bridge ",
+        "container: id-b",
+    ],
+)
+def test_req423_c_namespace_malformed_value_refused(value):
+    rows = [_crow(NetworkMode=value), _crow("p_b_1", "id-b")]
+    assert _refused(rows) == "p_a_1: namespace"
+
+
+def test_req423_c_namespace_project_network_only_when_listed():
+    row = _crow(NetworkMode="p_default")
+    assert _refused([row]) == "p_a_1: namespace"
+    assert _refused([row], frozenset({"other_default"})) == "p_a_1: namespace"
+    containers.check_containers([row], "p", frozenset({"p_default"}))
+
+
+def test_req423_c_namespace_network_name_is_only_for_network_mode():
+    row = _crow(PidMode="p_default")
+    assert _refused([row], frozenset({"p_default"})) == "p_a_1: namespace"
+
+
+def test_req423_c_namespace_container_ref_must_match_an_id_or_name_exactly():
+    long_id = "abcdef0123456789"
+    rows = [_crow(NetworkMode=f"container:{long_id[:12]}"), _crow("p_b_1", long_id)]
+    assert _refused(rows) == "p_a_1: namespace"
+    rows = [_crow(NetworkMode="container:p_b"), _crow("p_b_1", long_id)]
+    assert _refused(rows) == "p_a_1: namespace"
+    rows = [_crow(NetworkMode=f"container:{long_id}"), _crow("p_b_1", long_id)]
+    containers.check_containers(rows, "p")
+
+
+def test_req423_c_namespace_containers_may_reference_each_other():
+    rows = [
+        _crow("p_a_1", "id-a", NetworkMode="container:id-b"),
+        _crow("p_b_1", "id-b", NetworkMode="container:p_a_1"),
+    ]
+    containers.check_containers(rows, "p")
+
+
+def test_req423_c_namespace_row_of_another_project_is_not_in_the_set():
+    # The inspect set holds only this project's rows; the foreign container is absent from it.
+    rows = [_crow(IpcMode="container:foreign-id")]
+    assert _refused(rows) == "p_a_1: namespace"
+
+
+@pytest.mark.parametrize("key", containers.NAMESPACE_KEYS)
+@pytest.mark.parametrize("value", [None, 0, True, {}, ["private"]])
+def test_req423_c_namespace_non_string_value_refused_for_every_key(key, value):
+    assert _refused([_crow(**{key: value})]) == "p_a_1: namespace"
+
+
+@pytest.mark.parametrize("value", ["auto:size=65536", "keep-id:uid=0", "nomap:x", "Auto"])
+def test_req423_c_userns_option_suffix_refused(value):
+    assert _refused([_crow(UsernsMode=value)]) == "p_a_1: namespace"
+
+
+@pytest.mark.parametrize("value", ["auto", "keep-id", "nomap"])
+def test_req423_c_userns_words_only_for_userns(value):
+    containers.check_containers([_crow(UsernsMode=value)], "p")
+    for key in ("NetworkMode", "PidMode", "IpcMode", "UTSMode", "CgroupnsMode"):
+        assert _refused([_crow(**{key: value})]) == "p_a_1: namespace"
+
+
+def test_req423_c_refusal_name_is_cut_to_63_characters():
+    name = "n" * 200
+    for host in ({"SecurityOpt": ["seccomp=unconfined"]}, {"PidMode": "keep-id"}):
+        message = _refused([_crow(name=name, **host)])
+        assert message.startswith("n" * 63 + ": ")
+        assert not message.startswith("n" * 64)
+
+
+def test_req423_c_refusal_messages_hold_only_name_and_rule():
+    marker = "MARKERVALUE"
+    cases = [
+        ({"NetworkMode": f"container:{marker}"}, "namespace"),
+        ({"UsernsMode": f"auto:size={marker}"}, "namespace"),
+        ({"IpcMode": f"ns:/{marker}"}, "namespace"),
+        ({"SecurityOpt": [f"seccomp={marker}"]}, "security options"),
+        ({"SecurityOpt": {marker: 1}}, "security options"),
+    ]
+    for host, rule in cases:
+        assert _refused([_crow(**host)]) == f"p_a_1: {rule}"
+
+
+def test_req423_c_earlier_rules_win_over_security_options_and_namespace():
+    both = {"CapAdd": ["NET_ADMIN"], "SecurityOpt": ["seccomp=unconfined"]}
+    assert _refused([_crow(**both)]) == "p_a_1: cap_add"
+    host = {"NetworkMode": "host", "SecurityOpt": ["seccomp=unconfined"], "UTSMode": "host"}
+    assert _refused([_crow(**host)]) == "p_a_1: host network"
+    host = {"SecurityOpt": ["seccomp=unconfined"], "UTSMode": "host"}
+    assert _refused([_crow(**host)]) == "p_a_1: security options"
