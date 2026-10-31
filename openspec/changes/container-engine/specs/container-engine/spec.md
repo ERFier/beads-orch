@@ -65,6 +65,10 @@ A lease SHALL write its compose file from `git show <rev>:<path>` of the base br
 - **WHEN** the compose file uses the image `org/build:1` and none of the words
 - **THEN** the lease is not refused for it
 
+#### Scenario: YAML tag in the compose file
+- **WHEN** the base revision's compose file contains a `!` character, for example the key `!!binary ZW52X2ZpbGU=` (which docker compose decodes to `env_file`) or `[ ! -f x ]` in a healthcheck
+- **THEN** the lease fails naming `exclamation mark` without running a compose program
+
 #### Scenario: Interpolation from orch's environment
 - **WHEN** orch's environment holds `GH_TOKEN` and a lease runs compose
 - **THEN** the compose program's environment holds only `PATH`, `HOME`, `USER`, `LANG`, `LC_ALL`, `TMPDIR`, `XDG_RUNTIME_DIR`, `XDG_CONFIG_HOME` from orch's environment and the endpoint variables, so no `GH_TOKEN`

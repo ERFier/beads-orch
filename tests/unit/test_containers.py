@@ -346,6 +346,38 @@ def test_req423_word_inside_image_name(text):
 
 
 @pytest.mark.parametrize(
+    "text",
+    [
+        "!!binary ZW52X2ZpbGU=: /home/marker-7f3/.config/gh/hosts.yml",
+        "? !!binary YnVpbGQ=\n: /home/u",
+        "!<tag:yaml.org,2002:binary> ZW52X2ZpbGU=: x",
+        "!!%62inary ZW52X2ZpbGU=: x",
+        "%TAG ! tag:yaml.org,2002:\n---\n!binary ZW52X2ZpbGU=: x",
+        'test: ["CMD-SHELL", "[ ! -f x ]"]',
+        "# hello!",
+    ],
+)
+def test_req423_e_exclamation_mark_refuses_yaml_tags_and_any_bang(text):
+    with pytest.raises(containers.EngineError) as raised:
+        containers.check_compose_text(text)
+    assert str(raised.value) == "lease refused: compose file contains exclamation mark"
+    assert "marker-7f3" not in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    ("text", "rule"),
+    [
+        ("\\ ! build", "backslash"),
+        ("! build", "exclamation mark"),
+    ],
+)
+def test_req423_e_refusal_order(text, rule):
+    with pytest.raises(containers.EngineError) as raised:
+        containers.check_compose_text(text)
+    assert str(raised.value) == f"lease refused: compose file contains {rule}"
+
+
+@pytest.mark.parametrize(
     "volume",
     [
         {"Name": "v1", "Driver": "nfs-plugin", "Options": {}},
