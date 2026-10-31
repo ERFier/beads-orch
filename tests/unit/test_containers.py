@@ -396,3 +396,49 @@ def test_req423_container_network_mode_is_not_host():
     containers.check_containers([_row(NetworkMode="bridge", PidMode="container:x")], "p")
     with pytest.raises(containers.EngineError, match="c1: host network"):
         containers.check_containers([_row(NetworkMode="host")], "p")
+
+
+def test_req423_b_option_like_volume_name_refused_before_any_engine_call(monkeypatch):
+    def boom(*a, **k):
+        raise AssertionError("engine call")
+
+    monkeypatch.setattr(containers, "engine_call", boom)
+    with pytest.raises(containers.EngineError) as e:
+        containers.volume_names([_vol_row("-v")])
+    assert str(e.value) == "c1: volume options"
+
+
+def test_req423_b_missing_name_uses_source():
+    row = {**_row(), "Mounts": [{"Type": "volume", "Source": "s1"}]}
+    assert containers.volume_names([row]) == ["s1"]
+    containers.check_volumes([row], [{"Name": "s1", "Driver": "local", "Options": {}}])
+    with pytest.raises(containers.EngineError, match="c1: volume options"):
+        containers.check_volumes([row], [{"Name": "s1", "Driver": "nfs", "Options": {}}])
+
+
+@pytest.mark.parametrize("driver", ["Local", "local ", " local", "LOCAL", ""])
+def test_req423_b_driver_must_be_exactly_local(driver):
+    with pytest.raises(containers.EngineError) as e:
+        containers.check_volumes([_vol_row()], [{"Name": "v1", "Driver": driver, "Options": {}}])
+    assert str(e.value) == "c1: volume options"
+
+
+def test_req423_b_empty_key_option_refused():
+    with pytest.raises(containers.EngineError) as e:
+        containers.check_volumes(
+            [_vol_row()], [{"Name": "v1", "Driver": "local", "Options": {"": ""}}]
+        )
+    assert str(e.value) == "c1: volume options"
+
+
+def test_req423_b_unknown_row_fields_ignored():
+    vol = {"Name": "v1", "Driver": "local", "Options": {}, "Scope": "x", "Labels": {"a": "b"}}
+    containers.check_volumes([_vol_row()], [vol])
+
+
+def test_req423_b_options_null_counts_as_empty_but_other_non_objects_refused():
+    base = {"Name": "v1", "Driver": "local"}
+    containers.check_volumes([_vol_row()], [{**base, "Options": None}])
+    for bad in (0, False, "", [], "{}"):
+        with pytest.raises(containers.EngineError, match="c1: volume options"):
+            containers.check_volumes([_vol_row()], [{**base, "Options": bad}])
