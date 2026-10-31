@@ -353,3 +353,39 @@ def test_replanned_refs_pruned_when_tree_closed_without_merge(tmp_path, monkeypa
     gitops.prune_closed_replanned("r")
     assert bool(gitops.replanned_refs("r", "t-1")) is not pruned
     assert gitops.git("rev-parse", "--verify", "refs/orch-rescue/t-1", cwd=tmp_path).stdout
+
+
+def test_replan_children_do_not_inherit_role_replan(workspace, monkeypatch):
+    monkeypatch.setenv("FAKE_REPLAN_SPLIT", "1")
+    monkeypatch.setenv("FAKE_REPLAN_INHERIT", "1")
+    ws = workspace()
+    _ticket(ws, "Big thing", "role:replan,role:test")
+    ws.orch("run", "--once")
+    subs = {i: x for i, x in ws.issues(DB).items() if x["title"].startswith("Sub ")}
+    assert len(subs) == 2
+    assert all(x["labels"] == ["role:test"] for x in subs.values())
+    grand = [x for x in ws.issues(DB).values() if x["title"].startswith("Grand of ")]
+    assert [x["labels"] for x in grand] == [["role:test"]]  # unlisted descendant, cleaned too
+    ws.orch("run", "--once")
+    issues = ws.issues(DB)
+    # dispatched as test tickets (a defect fix below each), not replanned again
+    assert not [
+        x for x in issues.values() if x["title"].startswith("Sub ") and "." in x["title"][6:]
+    ]
+    # the sub-ticket with the unlisted grandchild waits for it; the grandchild and the other
+    # sub-ticket run as test tickets
+    fixes = [x["title"] for i, x in issues.items() if x["title"].startswith("Fix defect")]
+    assert len(fixes) == 2
+    assert f"{grand[0]['id']}.1" in issues
+
+
+def test_unfinished_replan_children_do_not_keep_role_replan(workspace, monkeypatch):
+    monkeypatch.setenv("FAKE_REPLAN_SPLIT", "1")
+    monkeypatch.setenv("FAKE_REPLAN_INHERIT", "1")
+    monkeypatch.setenv("FAKE_REPLAN_UNFINISHED", "1")
+    ws = workspace()
+    tid = _ticket(ws, "Big thing", "role:replan,role:test")
+    ws.orch("run", "--once")
+    created = [x for i, x in ws.issues(DB).items() if i.startswith(tid + ".")]
+    assert len(created) >= 3  # the sub-tickets and the unlisted grandchild
+    assert all("role:replan" not in x["labels"] for x in created)
