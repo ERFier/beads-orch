@@ -539,3 +539,37 @@ def test_req423_docker_tls_endpoint_reaches_compose_and_engine_keeps_fake_switch
     assert "ORCH_FAKE_SWITCH" not in compose[-1]["env"]
     info = [c for c in calls if c["argv"][-1:] == ["info"]]
     assert info and "ORCH_FAKE_SWITCH" in info[-1]["env"]
+
+
+def _bad_base(env, text):
+    env.commit(text, "bad")
+    return git(env.repo, "rev-parse", "HEAD")
+
+
+@pytest.mark.parametrize(
+    "extra,rule",
+    [
+        ({"pid": "container:deadbeefdeadbeef"}, "namespace"),
+        ({"security_opt": ["seccomp=unconfined"]}, "security options"),
+    ],
+)
+def test_req423_c_lease_refused_before_start(env, extra, rule):
+    base = _bad_base(env, service(**extra))
+    with pytest.raises(containers.EngineError, match=rf"_db_1: {rule}$"):
+        with containers.lease("sys", COMPOSE, base, "t"):
+            pytest.fail("lease must be refused")
+    assert not [c for c in env.compose() if "start" in c["argv"]]
+    assert env.objects() == {}
+
+
+def test_req423_c_x_podman_refused_before_compose(env):
+    base = _bad_base(env, '{"x-podman": {}, "services": {"db": {"image": "x"}}}')
+    with pytest.raises(containers.EngineError, match="x-podman"):
+        with containers.lease("sys", COMPOSE, base, "t"):
+            pytest.fail("lease must be refused")
+    assert env.compose() == []
+
+
+def test_req423_c_plain_service_on_default_network_starts(env):
+    with containers.lease("sys", COMPOSE, env.base, "t") as lease:
+        assert len(lease.containers) == 1
