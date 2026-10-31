@@ -34,6 +34,16 @@ def _checkout(tmp_path: Path, text: str = TEAM_FILE) -> tuple[Path, str]:
     return org, _git(org, "rev-parse", "HEAD")
 
 
+def _commit_bytes(tmp_path: Path, data: bytes) -> str:
+    org = tmp_path / "org"
+    org.mkdir()
+    _git(org, "init", "-q")
+    (org / "orch-team.toml").write_bytes(data)
+    _git(org, "add", ".")
+    _git(org, "commit", "-q", "-m", "team")
+    return _git(org, "rev-parse", "HEAD")
+
+
 def _load(tmp_path: Path, team: str):
     ws = tmp_path / "ws"
     ws.mkdir(exist_ok=True)
@@ -117,3 +127,82 @@ def test_req444_team_file_may_not_set_exec_keys(tmp_path: Path) -> None:
     assert "tools.claude.cmd" in text
     assert "team" in text
     assert "machine, workspace" in text
+
+
+def _git_spy(monkeypatch: pytest.MonkeyPatch) -> list[tuple]:
+    calls: list[tuple] = []
+    real = util.git
+
+    def spy(*args, **kw):
+        calls.append(args)
+        return real(*args, **kw)
+
+    monkeypatch.setattr("beads_orch.layers.git", spy)
+    return calls
+
+
+@pytest.mark.parametrize(
+    "rev",
+    ["a" * 39, "A" * 40, "HEAD", "--all", "a" * 41, "-p"],
+    ids=["39-hex", "uppercase", "HEAD", "--all", "41-hex", "-p"],
+)
+def test_req446_hostile_rev_fails_before_git(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rev: str
+) -> None:
+    _checkout(tmp_path)
+    calls = _git_spy(monkeypatch)
+    with pytest.raises(LayerError, match=r"team\.rev.*full commit id"):
+        _load(tmp_path, f'[team]\npath = "../org"\nrev = "{rev}"\n')
+    assert calls == []
+
+
+@pytest.mark.parametrize("file", ["../x", "-p", "/etc/x", "a/../b", "--output=x"])
+def test_req446_hostile_file_fails_before_git(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, file: str
+) -> None:
+    _, rev = _checkout(tmp_path)
+    calls = _git_spy(monkeypatch)
+    with pytest.raises(LayerError, match=r"team\.file"):
+        _load(tmp_path, f'[team]\npath = "../org"\nrev = "{rev}"\nfile = "{file}"\n')
+    assert calls == []
+
+
+def test_req446_git_receives_rev_and_file_as_one_argument(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, rev = _checkout(tmp_path)
+    calls = _git_spy(monkeypatch)
+    _load(tmp_path, f'[team]\npath = "../org"\nrev = "{rev}"\n')
+    assert [c[:2] for c in calls] == [("show", f"{rev}:orch-team.toml")]
+
+
+def test_req446_package_file_matching_two_entries_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _dist(tmp_path, monkeypatch)
+    record = tmp_path / "site" / "acme_orch-1.5.0.dist-info" / "RECORD"
+    record.write_text(record.read_text() + "acme_orch/other/orch-team.toml,,\n")
+    with pytest.raises(LayerError, match=r"several file named orch-team\.toml.*acme-orch==1\.5\.0"):
+        _load(tmp_path, '[team]\npackage = "acme-orch"\nversion = "1.5.0"\n')
+    assert "acme_orch" not in sys.modules  # the raising __init__.py was never imported
+
+
+@pytest.mark.parametrize("file", ["../x", "-p"])
+def test_req446_hostile_package_file_names_the_pin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, file: str
+) -> None:
+    _dist(tmp_path, monkeypatch)
+    with pytest.raises(LayerError, match=r"team\.file"):
+        _load(tmp_path, f'[team]\npackage = "acme-orch"\nversion = "1.5.0"\nfile = "{file}"\n')
+    assert "acme_orch" not in sys.modules
+
+
+def test_req446_git_team_file_utf8_decoding_is_strict(tmp_path: Path) -> None:
+    rev = _commit_bytes(tmp_path, ("# caf\ufffd\n" + TEAM_FILE).encode())
+    loaded = _load(tmp_path, f'[team]\npath = "../org"\nrev = "{rev}"\n')
+    assert effective(loaded.merged, "roles.review.description").value == "x"
+    bad = tmp_path / "bad"
+    bad.mkdir()
+    rev = _commit_bytes(bad, b'# \xff\n[roles.review]\ndescription = "x"\n')
+    with pytest.raises(LayerError, match="not valid UTF-8"):
+        _load(bad, f'[team]\npath = "../org"\nrev = "{rev}"\n')

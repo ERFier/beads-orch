@@ -106,3 +106,24 @@ def test_req447_change_during_load_is_not_lost(loaded, capsys, monkeypatch):
     assert "config reloaded" in capsys.readouterr().out
     assert fresh.repos["app"]["test_command"] == "echo two"
     assert fresh.notify["channels"] == ["z"]
+
+
+def test_req447_repo_file_turning_invalid_is_ignored_not_a_failed_reload(loaded, capsys):
+    cfg, app, user = loaded
+    assert cfg.repos["app"]["test_command"] == "echo one"
+    capsys.readouterr()
+    _commit_repo_file(app, '[general]\ngate_shell = ["sh"]\nSECRET-VALUE-2 = 1\n')
+    cfg.reload_if_changed()
+    out = capsys.readouterr().out
+    assert out.count("app: repo config ignored:") == 1
+    assert "config reload failed" not in out and "SECRET-VALUE-2" not in out
+    assert "test_command" not in cfg.repos["app"]  # back to the workspace values
+    assert cfg.layers.states["repo.app"].startswith("ignored: ")
+    # a later pass for another source change does not log the same base tip again
+    user.write_text('[notify]\nchannels = ["c"]\n')
+    cfg.reload_if_changed()
+    out = capsys.readouterr().out
+    assert "config reloaded" in out and "repo config ignored" not in out
+    _commit_repo_file(app, 'test_command = "echo three"\n')  # a fix on the base reloads
+    cfg.reload_if_changed()
+    assert cfg.repos["app"]["test_command"] == "echo three"
