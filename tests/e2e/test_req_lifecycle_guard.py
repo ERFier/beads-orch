@@ -368,12 +368,23 @@ def test_restore_calls_are_argument_lists_with_snapshot_values_only(
 
 def test_agent_rewrites_its_gate_command(workspace, tmp_path, monkeypatch):
     ws = workspace()
-    tid = _ticket(ws, tmp_path, "bd('update', tid, '--set-metadata', 'test=true')")
-    ws.bd("csaf-toolkit", "update", tid, "--set-metadata", "test=pytest tests/unit/test_a.py")
-    ws.orch("run", "--once")
-    assert ws.issues("csaf-toolkit")[tid]["metadata"]["test"] == "pytest tests/unit/test_a.py"
+    agent_value = "false # AGENT_GATE_VALUE"
+    tid = _ticket(
+        ws,
+        tmp_path,
+        f"bd('update', tid, '--set-metadata', 'test={agent_value}')",
+    )
+    ws.bd("csaf-toolkit", "update", tid, "--set-metadata", "test=true # SECRET_GATE_VALUE")
+    out = ws.orch("run", "--once")
+    history = _history(ws, tid)
+    assert ws.issues("csaf-toolkit")[tid]["metadata"]["test"] == "true # SECRET_GATE_VALUE"
+    assert "ready-to-merge" in ws.issues("csaf-toolkit")[tid]["labels"]
+    assert f"{tid}: Agent changed test field changed; orch restored them" in out, out
+    assert "SECRET_GATE_VALUE" not in out
+    assert not any("SECRET_GATE_VALUE" in h for h in history)
+    assert "AGENT_GATE_VALUE" not in out
+    assert not any("AGENT_GATE_VALUE" in h for h in history if "test field" in h)
     assert any("test field changed" in h for h in _history(ws, tid))
-    assert "test_a.py" not in "".join(h for h in _history(ws, tid) if "test field" in h)
 
 
 def test_agent_adds_a_gate_command(workspace, tmp_path):
@@ -382,17 +393,6 @@ def test_agent_adds_a_gate_command(workspace, tmp_path):
     ws.orch("run", "--once")
     assert "test" not in (ws.issues("csaf-toolkit")[tid].get("metadata") or {})
     assert any("test field changed" in h for h in _history(ws, tid))
-
-
-def test_req416_agent_removes_its_gate_command_and_it_is_restored(workspace, tmp_path, monkeypatch):
-    ws = workspace()
-    tid = _ticket(ws, tmp_path, "bd('update', tid, '--unset-metadata', 'test')")
-    ws.bd("csaf-toolkit", "update", tid, "--set-metadata", "test=true # SECRET_GATE_VALUE")
-    out = ws.orch("run", "--once")
-    assert ws.issues("csaf-toolkit")[tid]["metadata"]["test"] == "true # SECRET_GATE_VALUE"
-    assert f"{tid}: Agent changed test field changed; orch restored them" in out, out
-    assert "SECRET_GATE_VALUE" not in out
-    assert not any("SECRET_GATE_VALUE" in h for h in _history(ws, tid))
 
 
 def test_req416_agent_adds_a_gate_command_log_has_no_value(workspace, tmp_path):
