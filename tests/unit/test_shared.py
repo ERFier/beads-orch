@@ -214,6 +214,19 @@ def test_req411_adopt_edge(monkeypatch, capsys, local, row, want, logged):
         assert out == ""
 
 
+def test_req411_below_local_logged_once(monkeypatch, capsys):
+    monkeypatch.setattr(util, "git", _fake_git)
+    monkeypatch.setattr(config, "repo_path", lambda db: Path("."))
+    monkeypatch.setattr(shared, "_logged", set())
+    s = _local(3)
+    row = _row({"v": 1, "attempts": 0})
+    shared.adopt(s, "d", row)
+    shared.adopt(s, "d", row)
+    assert s["tickets"]["d:t1"]["attempts"] == 3
+    out = capsys.readouterr().out
+    assert out.count("attempts in Beads (0) below local (3)") == 1
+
+
 @pytest.mark.parametrize(
     ("tid", "parent", "want"),
     [("t.3", "t", "t"), ("t.3", "u", None), ("t", "t", None), ("t.x", "t", None)],
