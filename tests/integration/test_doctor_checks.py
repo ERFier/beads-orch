@@ -701,3 +701,72 @@ def test_req427_not_configured(tmp_path, engine_env):
 def test_req427_compose_version_failing(tmp_path, engine_env):
     r = _containers_line(tmp_path, 'engine = "podman"\ncompose = ["false"]')
     assert r.status == "fail"
+
+
+def _info_engine(tmp_path, monkeypatch, body):
+    """A `podman` that answers `info` with `body` (a shell snippet) ahead of the fake engine."""
+    from beads_orch import containers
+
+    directory = tmp_path / "hostile-bin"
+    directory.mkdir()
+    program = directory / "podman"
+    program.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+    program.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{directory}{os.pathsep}{os.environ['PATH']}")
+    containers._cache.clear()
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "echo 'this is not json'",
+        "echo '{}' | sed 's/.*/[]/'",
+        "head -c 1048576 /dev/zero | tr '\\0' 'x'",
+        "printf '\\033[31mred\\n'",
+    ],
+    ids=["non-json", "not-an-object", "one-mebibyte-string", "control-bytes"],
+)
+def test_req427_hostile_info_output_fails_with_a_cut_reason(tmp_path, monkeypatch, body):
+    _info_engine(tmp_path, monkeypatch, body)
+    r = _containers_line(tmp_path, 'engine = "podman"')
+    assert r.status == "fail"
+    assert len(r.message) < 300 and "\n" not in r.message and "\x1b" not in r.message
+
+
+def test_req427_info_empty_object_is_not_rootless(tmp_path, monkeypatch):
+    _info_engine(tmp_path, monkeypatch, "echo '{}'")
+    r = _containers_line(tmp_path, 'engine = "podman"')
+    assert r.status == "fail" and "rootful" in r.message
+
+
+def test_req427_engine_down_fails(tmp_path, engine_env, monkeypatch):
+    monkeypatch.setenv("ORCH_FAKE_ENGINE_DOWN", "1")
+    r = _containers_line(tmp_path, 'engine = "podman"')
+    assert r.status == "fail" and len(r.message) < 300
+
+
+def test_req427_tcp_without_tls_dir_runs_no_engine(tmp_path, engine_env):
+    r = _containers_line(tmp_path, 'engine = "docker"\nendpoint = "tcp://h:2375"')
+    assert r.status == "fail" and "tls_dir" in r.message
+    assert not engine_env.exists() or engine_env.read_text() == ""
+
+
+def test_req427_secret_endpoint_with_user_is_not_printed(tmp_path, engine_env, monkeypatch):
+    from beads_orch import secrets
+
+    monkeypatch.setenv(secrets.env_name("eng"), "ssh://alice@secret-host")
+    table = 'engine = "podman"\nendpoint = { secret = "eng" }'
+    r = _containers_line(tmp_path, table)
+    assert r.status == "ok" and "remote" in r.message
+    text = f"{r.status} {r.message} {r.hint}"
+    assert "alice" not in text and "secret-host" not in text
+
+
+def test_req427_missing_compose_fails_naming_it(tmp_path, engine_env):
+    r = _containers_line(tmp_path, 'engine = "podman"\ncompose = ["missing-compose"]')
+    assert r.status == "fail" and "missing-compose" in r.message
+
+
+def test_req427_remote_ssh_engine_is_ok_naming_remote(tmp_path, engine_env):
+    r = _containers_line(tmp_path, 'engine = "podman"\nendpoint = "ssh://h"')
+    assert r.status == "ok" and "remote" in r.message
