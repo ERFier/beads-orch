@@ -66,11 +66,25 @@ def test_hold_order_matches_beads():
 @pytest.mark.parametrize(
     ("r", "expected"),
     [
-        (row(status="closed", close_reason="Merged into develop"), "ticket:merged"),
-        (row(status="closed", close_reason="Change merged into develop"), "ticket:merged"),
-        (row(status="closed", close_reason="Merged"), "ticket:closed"),
+        pytest.param(
+            row(status="closed", close_reason="Merged into develop"),
+            "ticket:merged",
+            id="req432_merged_ticket",
+        ),
+        pytest.param(
+            row(status="closed", close_reason="Change merged into develop"),
+            "ticket:merged",
+            id="change-merged-prefix",
+        ),
+        pytest.param(
+            row(status="closed", close_reason="Merged"), "ticket:closed", id="merged-without-space"
+        ),
         (row(labels=["needs-human"]), "ticket:needs-human"),
-        (row(status="closed", labels=["awaiting-review"]), "ticket:review"),
+        pytest.param(
+            row(status="closed", labels=["awaiting-review"]),
+            "ticket:review",
+            id="req432_waiting_for_review",
+        ),
         (row(status="closed", labels=["ready-to-merge"]), "ticket:approval"),
         (row(labels=["awaiting-repo"]), "ticket:implement"),
         (row(status="closed"), "ticket:closed"),
@@ -78,8 +92,8 @@ def test_hold_order_matches_beads():
         (row(labels=["role:replanner"]), "ticket:replan"),
         (row(labels=["role:planner"]), "change:plan"),
         (row(labels=["role:archiver"]), "change:archive"),
-        (row(status="in_progress"), "ticket:implement"),
-        (row(status="blocked"), "ticket:start"),
+        pytest.param(row(status="in_progress"), "ticket:implement", id="req432_running"),
+        pytest.param(row(status="blocked"), "ticket:start", id="req432_waiting_for_dispatch"),
     ],
 )
 def test_ticket_step_table(r, expected):
@@ -90,7 +104,17 @@ def test_ticket_step_table(r, expected):
     ("q", "r", "expected"),
     [
         ({"id": "app-1", "db": "app", "answer": "yes"}, row(), "ticket:closed"),
-        ({"id": "app-1", "db": "app", "answerer": "human"}, row(), "ticket:needs-human"),
+        pytest.param(
+            {"id": "app-1", "db": "app", "answerer": "human"},
+            row(),
+            "ticket:needs-human",
+            id="req432_question_for_human",
+        ),
+        (
+            {"id": "app-1", "db": "app", "answerer": "agent", "answer": "done"},
+            row(),
+            "ticket:closed",
+        ),
         ({"id": "app-1", "db": "app", "answerer": "agent"}, row(), "ticket:implement"),
         ({"id": "app-1", "db": "app"}, row(status="closed"), "ticket:closed"),
     ],
@@ -103,11 +127,12 @@ def test_question_step_table(q, r, expected):
     ("state", "descendants", "closed", "expected"),
     [
         ({}, [], True, "change:done"),
-        (
+        pytest.param(
             {"pipeline": {"app": {"change_ticket": "app-4", "steps": ["02-propose"], "index": 0}}},
             [],
             False,
             "change:propose",
+            id="req432_change_being_proposed",
         ),
         (
             {
@@ -128,7 +153,13 @@ def test_question_step_table(q, r, expected):
             False,
             "change:change-merge",
         ),
-        ({}, [], False, "change:tickets"),
+        pytest.param(
+            {},
+            [row("app-4.1", labels=["role:worker"])],
+            False,
+            "change:tickets",
+            id="req432_change_with_open_tickets",
+        ),
     ],
 )
 def test_change_step_table(state, descendants, closed, expected):
@@ -147,55 +178,6 @@ def test_req431_question_and_review_kind_precedence():
     state = {"reviews": {"app:app-1": "app-0"}}
     q = [{"id": "other", "db": "app", "mirror": {"db": "app", "id": "app-1"}}]
     assert classify(row(), state=state, questions=q) == "question"
-
-
-@pytest.mark.parametrize(
-    ("kind", "row_id", "state", "questions", "expected"),
-    [
-        ("ticket", "app-1", {}, [], "ticket:merged"),
-        ("ticket", "app-2", {}, [], "ticket:review"),
-        ("ticket", "app-3", {}, [], "ticket:implement"),
-        ("ticket", "app-5", {}, [], "ticket:start"),
-        (
-            "question",
-            "app-20",
-            {},
-            [{"id": "app-20", "db": "app", "answerer": "human"}],
-            "ticket:needs-human",
-        ),
-        (
-            "change",
-            "sys-1",
-            {"pipeline": {"sys": {"change_ticket": "sys-1", "steps": ["propose"], "index": 0}}},
-            [],
-            "change:propose",
-        ),
-        ("change", "app-4", {}, [], "change:tickets"),
-    ],
-)
-def test_req432_scenarios(kind, row_id, state, questions, expected):
-    labels = {"app-2": ["awaiting-review"]}.get(row_id, [])
-    status = {"app-1": "closed", "app-2": "closed", "app-3": "in_progress"}.get(row_id, "open")
-    close_reason = "Merged into develop" if row_id == "app-1" else None
-    r = row(row_id, status=status, labels=labels)
-    if close_reason is not None:
-        r["close_reason"] = close_reason
-    if row_id in ("app-3", "app-5"):
-        r["labels"].append("role:worker")
-    if row_id == "app-4":
-        r["issue_type"] = "epic"
-    descendants = [row("app-4.1", labels=["role:worker"])] if row_id == "app-4" else []
-    assert (
-        step(
-            r,
-            kind,
-            state=state,
-            questions=questions,
-            descendants=descendants,
-            db="sys" if row_id == "sys-1" else "app",
-        )
-        == expected
-    )
 
 
 def test_every_step_is_a_flow_node(tmp_path):
@@ -222,7 +204,41 @@ def test_every_step_is_a_flow_node(tmp_path):
         step(row("app-11", status="in_progress")),
         step(row("app-12")),
         step(row("app-13"), "question"),
+        step(
+            row("app-16"),
+            "question",
+            questions=[{"id": "app-16", "db": "app", "answerer": "agent", "answer": "done"}],
+        ),
         step(row("app-14", status="closed"), "change"),
         step(row("app-15"), "change"),
+        step(row("app-17", status="closed", close_reason="Change merged into develop")),
+        step(
+            row("app-18"),
+            "change",
+            state={
+                "pipeline": {"app": {"change_ticket": "app-18", "steps": ["propose"], "index": 0}}
+            },
+        ),
+        step(
+            row("app-19"),
+            "change",
+            state={
+                "pipeline": {
+                    "app": {"change_ticket": "app-19", "steps": ["approve-proposal"], "index": 0}
+                }
+            },
+        ),
+        step(
+            row("app-20", issue_type="epic", labels=["change:sample"]),
+            "change",
+            descendants=[row("app-20.1", labels=["role:planner"])],
+        ),
+        step(row("app-21"), "change", descendants=[row("app-21.1", labels=["role:replanner"])]),
+        step(row("app-22"), "change", descendants=[row("app-22.1", labels=["role:archiver"])]),
+        step(
+            row("app-23"),
+            "change",
+            state={"specs": {"app:x": {"change_ticket": "app-23", "integration": True}}},
+        ),
     ]
     assert set(outputs) <= nodes

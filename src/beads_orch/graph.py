@@ -63,7 +63,14 @@ def kind_of(
     questions: object,
     system: str,
 ) -> str:
-    """Decision 3 classification, in table order: question, work-package, change, review, ticket."""
+    """Decision 3 kind rules, first rule that applies:
+
+    1. `question`: a question file has the row as `id`, or as `mirror` id.
+    2. `work-package`: the row is a key of `state.json` `wps` in the system repo.
+    3. `change`: an epic without parent and without a dot in its id, labelled `change:<name>`.
+    4. `review`: the role's kind is `review`, or the row is a key of `state.json` `reviews`, or `shared.review_of(row)` names its parent.
+    5. `ticket`: everything else, epics included.
+    """
     tid = _id(row)
     if tid is None:
         return "ticket"
@@ -104,7 +111,39 @@ def step_of(
     questions: object,
     descendants: list[dict],
 ) -> str:
-    """Decision 4 step tables, with the first matching rule taking precedence."""
+    """Decision 4 step tables; the first rule that applies wins.
+
+    `ticket`, `review` and `work-package`:
+
+    | Rule | Step |
+    |---|---|
+    | closed, close reason starts with `Merged into ` or `Change merged into ` | `ticket:merged` |
+    | label `needs-human` | `ticket:needs-human` |
+    | label `awaiting-review` | `ticket:review` |
+    | label `ready-to-merge` | `ticket:approval` |
+    | label `awaiting-repo` | `ticket:implement` |
+    | closed | `ticket:closed` |
+    | role kind `review` | `ticket:review` |
+    | role kind `replan` | `ticket:replan` |
+    | role kind `plan` | `change:plan` |
+    | role kind `openspec-archive` | `change:archive` |
+    | status `in_progress` | `ticket:implement` |
+    | otherwise (open, blocked, deferred) | `ticket:start` |
+
+    `question`: answered (an `answer` in its file) or closed → `ticket:closed`; open with answerer `human` → `ticket:needs-human`; open otherwise → `ticket:implement` (it was asked during an agent run and holds that run's ticket).
+
+    `change`:
+
+    | Rule | Step |
+    |---|---|
+    | closed | `change:done` |
+    | a repo's current pipeline run has this `change_ticket` and its current step is `propose` or `approve-proposal` | `change:<that step>` |
+    | an open descendant has role kind `plan`, `replan` or `openspec-archive` | `change:plan`, `change:replan` or `change:archive` (first in that order) |
+    | its spec record has `integration` true and no open descendant | `change:change-merge` |
+    | otherwise | `change:tickets` |
+
+    The close reason is untrusted text; only its prefix is compared.
+    """
     tid = _id(row)
     status = row.get("status")
     labels = row.get("labels")
