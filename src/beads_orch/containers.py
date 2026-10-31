@@ -435,9 +435,11 @@ def _teardown(cfg: Config, project: str, file: Path, keep_volumes: bool) -> Base
 
 
 def check_compose_text(text: str) -> None:
-    """Refuse compose text that can name a host file; the message names only the rule."""
+    """Refuse host-file references and YAML tags; the message names only the rule."""
     if "\\" in text:
         raise EngineError("lease refused: compose file contains backslash")
+    if "!" in text:
+        raise EngineError("lease refused: compose file contains exclamation mark")
     found = {m.group(1) for m in _HOST_FILE_RE.finditer(text)}
     for word in HOST_FILE_WORDS:
         if word in found:
