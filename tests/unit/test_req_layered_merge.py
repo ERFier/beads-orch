@@ -1,0 +1,150 @@
+from __future__ import annotations
+
+import pytest
+
+from beads_orch.layers import Layer, LayerError, check_layer, effective, merge
+
+
+def lay(scope: str, source: str, data: dict, lines: dict | None = None, repo: str | None = None):
+    return Layer(scope, source, data, lines or {}, repo)
+
+
+def test_req439_machine_beats_team() -> None:
+    team = lay("team", "team.toml", {"notify": {"channels": ["ntfy"]}}, {"notify.channels": 2})
+    machine = lay("machine", "machine.toml", {"notify": {"channels": []}}, {"notify.channels": 5})
+    merged = merge([team, machine])
+    s = effective(merged, "notify.channels")
+    assert merged.data["notify"]["channels"] == []
+    assert s.scope == "machine"
+    assert [(o.scope, o.source, o.line, o.value) for o in s.overrides] == [
+        ("team", "team.toml", 2, ["ntfy"])
+    ]
+
+
+def test_req439_default_from_the_catalog() -> None:
+    merged = merge([lay("workspace", "orch.toml", {"general": {"max_attempts": 3}})])
+    s = effective(merged, "general.gate_shell")
+    assert s.scope == "orch"
+    assert s.value == ["bash", "-lc"]
+    assert "gate_shell" not in merged.data["general"]
+
+
+def test_req441_roles_added_from_two_scopes() -> None:
+    team = lay("team", "t.toml", {"roles": {"a": {"description": "A"}}})
+    ws = lay("workspace", "o.toml", {"roles": {"b": {"description": "B"}}})
+    assert merge([team, ws]).data == {
+        "roles": {"a": {"description": "A"}, "b": {"description": "B"}}
+    }
+
+
+def test_req441_array_replaced() -> None:
+    docs = [{"paths": ["docs/**"], "command": "docs"}, {"paths": ["src/**"], "command": "code"}]
+    allr = [{"paths": ["**"], "command": "all"}]
+    ws = lay("workspace", "o.toml", {"repos": {"app": {"gate_rules": docs}}})
+    repo = lay("repo", ".orch/repo.toml", {"repos": {"app": {"gate_rules": allr}}}, repo="app")
+    merged = merge([ws, repo])
+    assert merged.data["repos"]["app"]["gate_rules"] == allr
+    assert effective(merged, "repos.app.gate_rules").overrides[0].value == docs
+
+
+def test_req441_unset() -> None:
+    ws = lay("workspace", "o.toml", {"repos": {"app": {"attempt_test_command": "pytest"}}})
+    repo = lay(
+        "repo",
+        "repo.toml",
+        {"layer": {"unset": ["attempt_test_command"]}},
+        {"layer.unset": 1},
+        repo="app",
+    )
+    merged = merge([ws, repo])
+    s = merged.settings["repos.app.attempt_test_command"]
+    assert s.unset and s.source == "repo.toml" and s.overrides[0].value == "pytest"
+    assert "repos" not in merged.data
+    assert "layer" not in merged.data
+
+
+def test_req441_unknown_layer_key() -> None:
+    bad = lay("team", "t.toml", {"layer": {"drop": ["x"]}}, {"layer.drop": 2})
+    with pytest.raises(LayerError, match=r"t\.toml:2: .*layer\.drop"):
+        merge([bad])
+
+
+def test_req442_team_locks_the_gate_shell() -> None:
+    bad = lay("team", "t.toml", {"layer": {"lock": ["general.gate_shell"]}}, {"layer.lock": 4})
+    with pytest.raises(LayerError) as e:
+        check_layer(bad, strict=True)
+    assert "t.toml:4" in str(e.value) and "general.gate_shell" in str(e.value)
+    assert "allowed: machine, workspace" in str(e.value)
+
+
+def test_req442_lock_below_a_table() -> None:
+    team = lay("team", "t.toml", {"layer": {"lock": ["notify.events"]}}, {"layer.lock": 3})
+    ws = lay(
+        "workspace",
+        "o.toml",
+        {"notify": {"events": {"merged": {"enabled": True}}}},
+        {"notify.events.merged.enabled": 7},
+    )
+    with pytest.raises(LayerError) as e:
+        merge([team, ws])
+    msg = str(e.value)
+    assert (
+        "notify.events.merged.enabled" in msg and "t.toml:3" in msg and msg.startswith("o.toml:7")
+    )
+
+
+def test_req442_workspace_lock_repo_set() -> None:
+    ws = lay(
+        "workspace",
+        "o.toml",
+        {"layer": {"lock": ["repos.app.test_command"]}, "repos": {"app": {"test_command": "x"}}},
+        {"layer.lock": 9, "repos.app.test_command": 8},
+    )
+    repo = lay(
+        "repo",
+        "repo.toml",
+        {"repos": {"app": {"test_command": "y"}}},
+        {"repos.app.test_command": 2},
+        repo="app",
+    )
+    with pytest.raises(LayerError) as e:
+        merge([ws, repo])
+    assert e.value.key == "repos.app.test_command"
+    assert "repo.toml:2" in str(e.value) and "o.toml:9" in str(e.value)
+    # the locking layer itself may set it; the lock shows in provenance
+    assert merge([ws]).settings["repos.app.test_command"].locked_by == ("o.toml", 9)
+
+
+def test_req442_repo_lock_is_relative() -> None:
+    repo = lay("repo", "r.toml", {"layer": {"lock": ["gate_rules"]}}, {"layer.lock": 1}, repo="app")
+    later = lay("component", "c.toml", {"repos": {"app": {"gate_rules": []}}})
+    with pytest.raises(LayerError, match="repos.app.gate_rules"):
+        merge([repo, later])
+
+
+def test_req443_gate_command_in_the_user_file() -> None:
+    user = lay(
+        "user", "u.toml", {"repos": {"app": {"test_command": "x"}}}, {"repos.app.test_command": 6}
+    )
+    with pytest.raises(LayerError) as e:
+        check_layer(user, strict=True)
+    assert str(e.value) == (
+        "u.toml:6: repos.app.test_command may not be set in the user scope "
+        "(allowed: workspace, repo)"
+    )
+
+
+def test_req443_unknown_key_in_the_team_file() -> None:
+    team = lay("team", "t.toml", {"general": {"max_attemps": 3}}, {"general.max_attemps": 5})
+    with pytest.raises(LayerError, match=r"t\.toml:5: unknown key general\.max_attemps"):
+        check_layer(team, strict=True)
+    check_layer(team, strict=False)
+
+
+def test_req443_secret_value_never_in_error() -> None:
+    team = lay(
+        "team", "t.toml", {"notify": {"ntfy_token": "s3cr3t-value"}}, {"notify.ntfy_token": 1}
+    )
+    with pytest.raises(LayerError) as e:
+        merge([team])
+    assert "s3cr3t-value" not in str(e.value) and "ntfy_token" in str(e.value)
