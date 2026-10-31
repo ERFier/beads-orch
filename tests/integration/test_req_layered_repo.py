@@ -230,3 +230,23 @@ def test_req444_secret_in_the_repo_file(tmp_path, capsys):
     assert "notify.ntfy_token" in out and "repo" in out and "abc" not in out
     assert "abc" not in cfg.layers.states["repo.app"]
     assert "notify" not in cfg.raw
+
+
+@pytest.mark.parametrize("key", ["gate_backends", "base", "approval"])
+def test_req444_b_repo_unset_of_a_workspace_only_key_is_ignored(tmp_path, capsys, key):
+    ws = 'test_command = "true"\nrepo_config = ".orch/repo.toml"\n'
+    path, _ = _setup(tmp_path, f'[layer]\nunset = ["{key}"]\n', ws)
+    cfg = _load(path)
+    out = capsys.readouterr().out
+    assert "app: repo config ignored:" in out and f"repos.app.{key}" in out
+    assert cfg.layers.states["repo.app"].startswith("ignored: ")
+    assert cfg.repos["app"]["test_command"] == "true"
+    assert cfg.repos["app"]["base_branch"] == "main"
+
+
+def test_req444_b_repo_unset_of_a_key_it_may_set_is_applied(tmp_path, capsys):
+    ws = 'repo_config = ".orch/repo.toml"\n' + RULE.format(cmd="old")
+    path, _ = _setup(tmp_path, '[layer]\nunset = ["gate_rules"]\n', ws)
+    cfg = _load(path)
+    assert "repo config ignored" not in capsys.readouterr().out
+    assert "gate_rules" not in cfg.repos["app"]
