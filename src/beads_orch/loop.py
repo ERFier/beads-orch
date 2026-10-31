@@ -1173,7 +1173,12 @@ def run(once=False, max_tickets=None):
             s.pop("running", None)
             save_state(s)
         mine = instance_id()
-        for cdb, ci, who in _claimed_in_progress():
+        try:
+            claimed = _claimed_in_progress()
+        except Exception as e:  # noqa: BLE001 - a failing bd read never stops the loop
+            log(f"claim scan skipped: {e}")
+            claimed = []
+        for cdb, ci, who in claimed:
             ctid = ci["id"]
             if ctid in recovered:
                 continue
