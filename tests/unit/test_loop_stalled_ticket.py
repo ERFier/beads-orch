@@ -272,6 +272,8 @@ def test_a_child_row_read_before_its_parent_was_judged_is_not_run_with_stale_lab
         job = real_start(self, kind, *a, **k)
         if job is not None and job.kind == "ticket" and job.tid == "a-1":
             parents.append(job)
+        if job is not None and job.kind == "summary":
+            waits.append(job.done.wait(10))  # a summary must not hold a slot during selection
         return job
 
     def read():
