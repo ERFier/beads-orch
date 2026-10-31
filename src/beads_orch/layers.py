@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import importlib.metadata
 import os
 import re
 import stat
@@ -15,6 +16,8 @@ from pathlib import Path
 from typing import Any
 
 from . import confkeys, schedule
+from .hooks import Feature, register_feature
+from .util import git
 
 _SEGMENT = r"""(?:[A-Za-z0-9_-]+|"(?:\\[^\r\n]|[^"\\\r\n])*"|'[^'\r\n]*')"""
 _KEY = rf"{_SEGMENT}(?:\s*\.\s*{_SEGMENT})*"
@@ -463,6 +466,150 @@ def effective(merged: Merged, path: str) -> Setting:
     return Setting("orch", "catalog", None, None, [], None, unset=True)
 
 
+# --- the pinned team layer (ADR-0086, Decision 6) ----------------------------
+
+_REV = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+_TEAM_FILE = "orch-team.toml"
+_GIT_KEYS = ("path", "rev")
+_PKG_KEYS = ("package", "version")
+
+
+def _team_fail(source: str, key: str, message: str) -> LayerError:
+    return LayerError(source, None, key, message)
+
+
+def _team_text(team: dict, key: str) -> str | None:
+    value = team.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value:
+        raise _team_fail("team", f"team.{key}", f"team.{key} must be a non-empty string")
+    return value
+
+
+def _team_file(team: dict) -> str:
+    name = _team_text(team, "file") or _TEAM_FILE
+    parts = name.replace("\\", "/").split("/")
+    if name.startswith(("/", "-")) or ".." in parts or "" in parts or ":" in name:
+        raise _team_fail(
+            "team", "team.file", f"team.file must be a relative path without '..': {_clean(name)}"
+        )
+    return name
+
+
+def _team_parse(source: str, text: str) -> Layer:
+    try:
+        data = tomllib.loads(text)
+    except (ValueError, RecursionError) as exc:
+        raise LayerError(source, None, "file", _clean(exc)) from exc
+    layer = Layer("team", source, data, locate(text), raw=data)
+    check_layer(layer, strict=True)
+    return layer
+
+
+def _team_git(team: dict, home: Path, file: str) -> Layer:
+    rev = _team_text(team, "rev")
+    path = _team_text(team, "path")
+    if path is None or rev is None:
+        raise _team_fail("team", "team.rev", "team.path and team.rev must be set together")
+    if _REV.fullmatch(rev) is None:
+        raise _team_fail(
+            "team", "team.rev", f"team.rev needs a full commit id (40 or 64 hex), got {_clean(rev)}"
+        )
+    source = f"{path}@{rev[:12]}:{file}"
+    where = home / path
+    if not where.is_dir():
+        raise _team_fail(source, "team.path", f"team.path {_clean(path)} is not a directory")
+    try:
+        done = git("show", f"{rev}:{file}", cwd=where, check=False, timeout=60)
+    except (OSError, ValueError) as exc:
+        raise _team_fail(source, "team.rev", f"git failed: {_clean(exc)}") from exc
+    if done.returncode != 0:
+        raise _team_fail(
+            source,
+            "team.rev",
+            f"cannot read {_clean(file)} at commit {rev} in {_clean(path)} "
+            f"(orch never fetches): {_clean(done.stderr.strip())}",
+        )
+    return _team_parse(source, done.stdout)
+
+
+def _team_package(team: dict, file: str) -> Layer:
+    package = _team_text(team, "package")
+    pin = _team_text(team, "version")
+    if package is None or pin is None:
+        raise _team_fail(
+            "team", "team.version", "team.package and team.version must be set together"
+        )
+    source = f"{package}=={pin}:{file}"
+    try:
+        dist = importlib.metadata.distribution(package)
+    except importlib.metadata.PackageNotFoundError:
+        raise _team_fail(
+            source, "team.package", f"team distribution {_clean(package)} is not installed"
+        ) from None
+    if dist.version != pin:
+        raise _team_fail(
+            source,
+            "team.version",
+            f"team distribution {_clean(package)} is pinned to {_clean(pin)} "
+            f"but {_clean(dist.version)} is installed",
+        )
+    found = [p for p in dist.files or [] if str(p) == file or p.name == file]
+    if len(found) != 1:
+        raise _team_fail(
+            source,
+            "team.file",
+            f"{'no' if not found else 'several'} file named {_clean(file)} "
+            f"in {_clean(package)}=={_clean(pin)}",
+        )
+    try:
+        text = Path(str(dist.locate_file(found[0]))).read_text(encoding="utf-8")
+    except (OSError, ValueError) as exc:
+        raise _team_fail(source, "file", _clean(exc)) from exc
+    return _team_parse(source, text)
+
+
+def team_layer(team: dict, home: Path) -> Layer | None:
+    """Read the pinned team file from a git commit or an installed distribution; no fetch.
+
+    Returns None for an empty `[team]` table; raises LayerError naming the form and the pin.
+    """
+    if not isinstance(team, dict):
+        raise _team_fail("team", "team", "[team] must be a table")
+    git_form = [k for k in _GIT_KEYS if k in team]
+    pkg_form = [k for k in _PKG_KEYS if k in team]
+    if git_form and pkg_form:
+        raise _team_fail("team", "team", "[team] sets path/rev and package/version: use one form")
+    if not git_form and not pkg_form:
+        if not team:
+            return None
+        raise _team_fail("team", "team", "[team] needs path and rev, or package and version")
+    file = _team_file(team)
+    return _team_git(team, home, file) if git_form else _team_package(team, file)
+
+
+def _team_problems(cfg: Any) -> list[str]:
+    try:
+        team_layer(cfg.raw.get("team"), cfg.home)
+    except LayerError as exc:
+        return [str(exc)]
+    return []
+
+
+register_feature(
+    Feature(
+        "team-config",
+        "0.47.0",
+        ("team",),
+        docs="docs/adr/0086-layered-config.md, Decision 6",
+        summary="a pinned team configuration file, from a git commit or an installed package",
+        applies=lambda cfg: "team" in cfg.raw,
+        check=_team_problems,
+    )
+)
+
+
 # --- loading (ADR-0086, Decisions 1 and 8) -----------------------------------
 
 # orch.toml tables that belong to the machine file; they stay unread there.
@@ -536,12 +683,16 @@ def _without(layer: Layer, drop: list[str]) -> Layer:
 
 
 def load_layers(orch_toml: Path, env: Mapping[str, str] | None = None) -> Loaded:
-    """Build the orch, user, machine and workspace layers and merge them."""
+    """Build the orch, team, user, machine and workspace layers and merge them."""
     text = orch_toml.read_text(encoding="utf-8")
     workspace = Layer("workspace", str(orch_toml), tomllib.loads(text), locate(text))
     layers = [Layer("orch", "catalog", {}, {})]
+    raw_team = workspace.data.get("team")
+    team = team_layer(raw_team, orch_toml.parent) if raw_team is not None else None
+    if team is not None:
+        layers.append(team)
     stray: list[tuple[str, str]] = []
-    states = {"orch": "loaded"}
+    states = {"orch": "loaded", "team": "absent" if team is None else "loaded"}
     try:
         paths = {"user": user_path(env), "machine": schedule.settings_path(env)}
     except KeyError as exc:  # Windows without APPDATA
