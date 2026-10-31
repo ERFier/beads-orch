@@ -80,16 +80,18 @@ def test_req310_config_reference() -> None:
     output = reference.config_markdown(sources)
     general = output.split("### \\[general\\]\n", 1)[1].split("\n### ", 1)[0]
     assert (
-        "| wip_limit | 2 | new work waits while more tickets are in review or merge; 0 = off | yes |"
-        in general
+        "| wip_limit | 2 | new work waits while more tickets are in review or merge; 0 = off "
+        "| yes | team, workspace |" in general
     )
-    assert "| system_repo | $repo | this repo is the whole workspace | no |" in output
+    assert "| Key | Default or example | Comment | Optional | Scopes |" in general
+    assert "| system_repo | $repo | this repo is the whole workspace | no | workspace |" in output
+    assert "| - |" not in output  # every bundled template key is in the catalog
     stand_in = reference.config_markdown(
         {"example": '# [secrets]\n# keyring_service = "x"\nactive = "y#z" # comment'}
     )
     assert "### \\[secrets\\]\n" in stand_in
-    assert '| keyring_service | "x" |  | yes |' in stand_in
-    assert '| active | "y#z" | comment | yes |' in stand_in
+    assert '| keyring_service | "x" |  | yes | ' in stand_in
+    assert '| active | "y#z" | comment | yes | ' in stand_in
 
     def check(table: dict, section: str, text: str) -> None:
         for key, value in table.items():
@@ -190,13 +192,13 @@ def test_req309_cli_stand_in_help_opens_no_link_or_fence() -> None:
     assert not [line for line in output.splitlines() if line.lstrip().startswith(":::")]
 
 
-def test_req310_config_stand_in_comment_keeps_three_columns() -> None:
+def test_req310_config_stand_in_comment_keeps_five_columns() -> None:
     output = reference.config_markdown({"e": "[s]\na = 1 # x | y <b>bold</b>\nb = 2\n"})
     rows = [
         line for line in output.splitlines() if line.startswith("| a ") or line.startswith("| b ")
     ]
     assert len(rows) == 2
-    assert all(unescaped_pipes(row) == 5 for row in rows)
+    assert all(unescaped_pipes(row) == 6 for row in rows)
     assert "<b>" not in output and "\\<b\\>" in output
 
 
