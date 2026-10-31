@@ -932,7 +932,7 @@ def _activity_lines(now: datetime) -> list[str]:
 
 
 def cmd_status(a):
-    from .loop import _orphaned_in_progress, read_ready
+    from .loop import _claimed_in_progress, _orphaned_in_progress, read_ready
 
     s = load_state()
     questions = q_all()
@@ -981,6 +981,15 @@ def cmd_status(a):
         print("Possibly orphaned in_progress:")
         for odb, otid in orphans:
             print(f"   {otid} ({odb})")
+    from .shared import known_instance_id
+
+    foreign = [
+        (db, i, who)
+        for db, i, who in _claimed_in_progress(open_by_db)
+        if who != known_instance_id()
+    ]
+    for db, i, who in foreign:
+        print(f"Claimed by another orch instance {who}: {i['id']} ({db})")
     active = [(p, e) for p, e in sorted(pause_entries(s, datetime.now(UTC)).items()) if e["active"]]
     dp = dispatch_pause(s, datetime.now(UTC))
     if dp is not None and dp["active"]:

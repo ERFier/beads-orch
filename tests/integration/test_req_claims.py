@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from beads_orch import beads, kinds
 from beads_orch.config import C
 
@@ -111,3 +113,40 @@ def test_req413_held_work_package_is_not_delegated(workspace, tmp_path, capfd):
     assert f"{wp}: claimed by alice, skipped" in capfd.readouterr().out
     assert not ws.issues(DB), "no epic or plan ticket was created in the target repo"
     assert "awaiting-repo" not in ws.issues("sys")[wp]["labels"] and not state["wps"]
+
+
+FOREIGN = "orch-0123456789ab"
+
+
+def _in_progress(ws, tmp_path, assignee, extra=()):
+    tid = _ticket(ws, tmp_path, "recover")
+    ws.bd(DB, "update", tid, "--status", "in_progress", "--assignee", assignee)
+    for lb in extra:
+        ws.bd(DB, "label", "add", tid, lb)
+    return tid
+
+
+@pytest.mark.parametrize("own", [True, False], ids=["claim-without-record", "another-instance"])
+def test_recovery_claim(workspace, tmp_path, own):
+    ws = workspace()
+    ws.orch("run", "--once")
+    tid = _in_progress(ws, tmp_path, _instance(ws) if own else FOREIGN)
+    out = ws.orch("run", "--once")
+    i = ws.issues(DB)[tid]
+    if own:
+        assert f"recovered interrupted run: {tid} (claim)" in out, out
+        assert f"{tid}: failed attempt 1 " in out, out  # the recovery counted no attempt
+    else:
+        assert f"claimed by another orch instance {FOREIGN}: {tid}" in out, out
+        assert i["status"] == "in_progress" and i["assignee"] == FOREIGN
+        assert f"Claimed by another orch instance {FOREIGN}: {tid}" in ws.orch("status")
+
+
+def test_recovery_claim_with_hold_label_is_unchanged(workspace, tmp_path):
+    ws = workspace()
+    ws.orch("run", "--once")
+    tid = _in_progress(ws, tmp_path, _instance(ws), extra=["needs-human"])
+    before = ws.issues(DB)[tid]
+    out = ws.orch("run", "--once")
+    assert "recovered interrupted run" not in out, out
+    assert ws.issues(DB)[tid] == before

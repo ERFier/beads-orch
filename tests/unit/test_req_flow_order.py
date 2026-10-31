@@ -164,6 +164,7 @@ def serial_loop(monkeypatch, tmp_path):
     monkeypatch.setattr(loop, "load_plugins", lambda: None)
     monkeypatch.setattr(loop, "ensure_excludes", lambda: None)
     monkeypatch.setattr(loop, "_orphaned_in_progress", lambda skip_tid=None: [])
+    monkeypatch.setattr(loop, "_claimed_in_progress", lambda open_by_db=None: [])
     monkeypatch.setattr(loop, "load_state", lambda: st)
     monkeypatch.setattr(loop, "save_state", lambda s: None)
     monkeypatch.setattr(loop, "_expire_pauses", lambda s, n: None)
