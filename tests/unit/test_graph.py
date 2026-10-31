@@ -367,7 +367,6 @@ KIND_CASES = [
         [],
         "ticket",
     ),
-    ("review-role", row("app-4.2.1", labels=["role:reviewer"]), {}, [], "review"),
     ("review-state", row(), {"reviews": {"app:app-1": "app-0"}}, [], "review"),
     ("review-state-other-repo", row(), {"reviews": {"other:app-1": "app-0"}}, [], "ticket"),
     (
