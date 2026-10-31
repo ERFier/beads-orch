@@ -31,6 +31,10 @@ def new_object(name, labels, container=False):
                 "NetworkMode": "",
                 "PidMode": "",
                 "IpcMode": "",
+                "SecurityOpt": [],
+                "UTSMode": "",
+                "UsernsMode": "",
+                "CgroupnsMode": "",
             },
         )
     return obj
@@ -123,6 +127,10 @@ def compose(state, prog, args):
                     "NetworkMode": service.get("network_mode", ""),
                     "PidMode": service.get("pid", ""),
                     "IpcMode": service.get("ipc", ""),
+                    "SecurityOpt": service.get("security_opt", []),
+                    "UTSMode": service.get("uts", ""),
+                    "UsernsMode": service.get("userns_mode", ""),
+                    "CgroupnsMode": service.get("cgroup", ""),
                 }
             )
     elif command == "start":

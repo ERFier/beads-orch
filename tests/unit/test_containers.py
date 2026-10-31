@@ -426,8 +426,9 @@ def test_req423_several_violations_name_the_first_container_and_one_rule():
 
 
 def test_req423_container_network_mode_is_not_host():
-    containers.check_containers([_row(NetworkMode="container:other")], "p")
-    containers.check_containers([_row(NetworkMode="bridge", PidMode="container:x")], "p")
+    other = {**_row(), "Name": "other"}
+    containers.check_containers([_row(NetworkMode="container:other"), other], "p")
+    containers.check_containers([_row(NetworkMode="bridge", PidMode="container:other"), other], "p")
     with pytest.raises(containers.EngineError, match="c1: host network"):
         containers.check_containers([_row(NetworkMode="host")], "p")
 
@@ -551,3 +552,102 @@ def test_req423_refusal_message_holds_only_the_rule(text, capsys):
     assert "marker-7f3" not in str(raised.value) and "/home" not in str(raised.value)
     out = capsys.readouterr()
     assert "marker-7f3" not in out.out + out.err
+
+
+def _crow(name="p_a_1", cid="id-a", **host):
+    return {
+        "Id": cid,
+        "Name": name,
+        "Labels": {containers.COMPOSE_PROJECT_KEY: "p"},
+        "HostConfig": host,
+    }
+
+
+def _refused(rows, networks=frozenset()):
+    with pytest.raises(containers.EngineError) as raised:
+        containers.check_containers(rows, "p", networks)
+    return str(raised.value)
+
+
+@pytest.mark.parametrize(
+    "opts",
+    [
+        ["seccomp=unconfined"],
+        ["apparmor=unconfined"],
+        ["label=disable"],
+        ["systempaths=unconfined"],
+        ["unmask=ALL"],
+        "seccomp=unconfined",
+        [1],
+    ],
+)
+def test_req423_c_security_options_refused(opts):
+    message = _refused([_crow(SecurityOpt=opts)])
+    assert message == "p_a_1: security options"
+    assert "unconfined" not in message
+
+
+@pytest.mark.parametrize(
+    "opts",
+    [
+        ["no-new-privileges"],
+        ["no-new-privileges:true"],
+        ["no-new-privileges=true"],
+        [],
+        None,
+    ],
+)
+def test_req423_c_security_options_pass(opts):
+    containers.check_containers([_crow(SecurityOpt=opts)], "p")
+
+
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        ("UsernsMode", "host"),
+        ("UTSMode", "host"),
+        ("CgroupnsMode", "host"),
+        ("NetworkMode", "container:foreign-id"),
+        ("NetworkMode", "ns:/proc/1/ns/net"),
+        ("NetworkMode", "slirp4netns:allow_host_loopback=true"),
+        ("NetworkMode", ["bridge"]),
+        ("PidMode", None),
+        ("PidMode", "keep-id"),
+        ("PidMode", "container:id-a"),
+        ("NetworkMode", "mynet"),
+    ],
+)
+def test_req423_c_namespace_refused(key, value):
+    message = _refused([_crow(**{key: value}), _crow("p_b_1", "id-b")])
+    assert message == "p_a_1: namespace"
+    for leak in ("/proc", "host_loopback", "foreign-id"):
+        assert leak not in message
+
+
+@pytest.mark.parametrize("ref", ["id-b", "p_b_1"])
+def test_req423_c_namespace_container_of_the_set_passes(ref):
+    rows = [_crow(PidMode=f"container:{ref}"), _crow("p_b_1", "id-b")]
+    containers.check_containers(rows, "p")
+
+
+def test_req423_c_namespace_network_name_and_plain_values_pass():
+    containers.check_containers([_crow(NetworkMode="p_default")], "p", frozenset({"p_default"}))
+    containers.check_containers([_crow(UsernsMode="keep-id")], "p")
+    for value in containers.NAMESPACE_ALLOW:
+        host = {k: value for k in containers.NAMESPACE_KEYS}
+        containers.check_containers([_crow(**host)], "p")
+
+
+def test_req423_c_existing_rule_texts_unchanged():
+    assert _refused([_crow(NetworkMode="host")]) == "p_a_1: host network"
+
+
+@pytest.mark.parametrize("text", ["x-podman:\n  in_pod: false", '"x-podman": {}'])
+def test_req423_c_x_podman_refused(text):
+    with pytest.raises(containers.EngineError) as raised:
+        containers.check_compose_text(text)
+    assert str(raised.value) == "lease refused: compose file contains x-podman"
+
+
+def test_req423_c_x_podman_prefix_word_not_refused():
+    containers.check_compose_text("x-podman-foo: 1")
