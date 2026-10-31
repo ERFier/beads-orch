@@ -223,3 +223,22 @@ def test_req444_b_user_unset_of_a_prefix_with_a_foreign_key() -> None:
     user = lay("user", "user.toml", {"layer": {"unset": ["general"]}}, {"layer.unset": 3})
     with pytest.raises(LayerError, match=r"user\.toml:3: general may not be set in the user"):
         merge([user])
+
+
+@pytest.mark.parametrize(
+    ("scope", "key"),
+    [
+        ("user", "general.gate_shell"),
+        ("user", "repos.app.gate_backends"),
+        ("user", "repos.app.approval"),
+        ("machine", "repos.app.approval"),
+        ("machine", "repos.app.test_command"),
+        ("machine", "repos.app"),
+    ],
+)
+def test_req444_b_user_and_machine_unset_of_a_key_outside_their_scope(scope: str, key: str) -> None:
+    layer = lay(scope, f"{scope}.toml", {"layer": {"unset": [key]}}, {"layer.unset": 7})
+    with pytest.raises(LayerError) as exc:
+        merge([layer])
+    text = str(exc.value)
+    assert f"{scope}.toml:7" in text and key in text and f"{scope} scope" in text
