@@ -224,10 +224,6 @@ def metadata_support(db: str) -> bool:
     return ok
 
 
-def set_metadata(db, tid, key, value):
-    bd(db, "update", tid, "--set-metadata", f"{key}={value}")
-
-
 def unset_metadata(db, tid, key):
     bd(db, "update", tid, "--unset-metadata", key)
 
