@@ -158,4 +158,4 @@ Scenario → collected test:
 | ticket-lifecycle-guard | Agent adds a hold label | `tests/e2e/test_req_lifecycle_guard.py::test_req20_b_added_hold_label_is_removed[ready-to-merge]` |
 | ticket-lifecycle-guard | Agent rewrites its gate command | `tests/e2e/test_req_lifecycle_guard.py::test_agent_rewrites_its_gate_command` and `tests/unit/test_unit_guard.py::test_restore_ticket_writes_back_the_test_field[pytest a-now0-expected0]` |
 | ticket-lifecycle-guard | Agent adds a gate command | `tests/unit/test_unit_guard.py::test_restore_ticket_writes_back_the_test_field[None-now1-expected1]` |
-| ticket-lifecycle-guard | Agent rewrites the record | `tests/unit/test_agents.py::test_req20_guard_snapshots_orch_metadata` and `tests/unit/test_agents.py::test_req20_unchanged_orch_metadata_needs_no_write` |
+| ticket-lifecycle-guard | Agent rewrites the record | `tests/unit/test_agents.py::test_req20_agent_rewrites_the_record[changed]` (also `[added]`, `[removed]`) |
