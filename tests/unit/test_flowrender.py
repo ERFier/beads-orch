@@ -253,3 +253,108 @@ def test_req405_pipeline_command_and_human_steps_render(tmp_path, fmt):
     assert validate(built) == []
     output = render(built, fmt)
     assert "command:x" in output and "human:y" in output
+
+
+def instance(bead, parent=None, step="ticket:review", **extra):
+    return {
+        "id": f"app:{bead}",
+        "kind": "ticket",
+        "repo": "app",
+        "title": "Title",
+        "status": "open",
+        "step": step,
+        **extra,
+    }
+
+
+def with_instances(doc, instances, relations=()):
+    return {**doc, "instances": list(instances), "relations": list(relations)}
+
+
+def test_req436_text_tree(doc):
+    path = [
+        {
+            "step": "ticket:implement",
+            "start": "a",
+            "end": "b",
+            "outcome": "done",
+            "duration_s": 125,
+        }
+    ]
+    document = with_instances(
+        doc,
+        [
+            instance("app-4.2", loops={"sendbacks": 1, "attempts": 0}, role="reviewer"),
+            instance("app-4", path=path, queue=2),
+            instance("app-7"),
+        ],
+        [
+            {"from": "app:app-4.2", "to": "app:app-4", "rel": "parent"},
+            {"from": "app:app-4", "to": "app:app-7", "rel": "blocks"},
+        ],
+    )
+    lines = render(document, "text").splitlines()
+    assert lines == [
+        "app:app-4 [ticket] open - @ticket:review queue #2",
+        "  ↳ blocks app:app-7",
+        "  path: ticket:implement 2m05s",
+        "  app:app-4.2 [ticket] open reviewer @ticket:review sendbacks 1",
+        "app:app-7 [ticket] open - @ticket:review",
+    ]
+
+
+def test_req436_text_parent_cycle_is_listed(doc):
+    document = with_instances(
+        doc,
+        [instance("a"), instance("b")],
+        [
+            {"from": "app:a", "to": "app:b", "rel": "parent"},
+            {"from": "app:b", "to": "app:a", "rel": "parent"},
+        ],
+    )
+    assert len(render(document, "text").splitlines()) == 2
+
+
+@pytest.mark.parametrize("fmt", ["mermaid", "dot"])
+def test_req436_graph_relations(doc, fmt):
+    document = with_instances(
+        doc,
+        [instance("app-8"), instance("app-3"), {**instance("x-1"), "repo": "lib", "id": "lib:x-1"}],
+        [{"from": "app:app-8", "to": "app:app-3", "rel": "discovered-from"}],
+    )
+    out = render(document, fmt)
+    edges = [line for line in out.splitlines() if "discovered-from" in line]
+    assert len(edges) == 1
+    assert out.count("subgraph") == 2
+    assert "ticket_" not in out
+    assert "app-8 · open · ticket:review" in out
+
+
+def test_req436_empty_instances_keep_level_rendering(doc):
+    assert render(doc, "text").startswith("ticket (demo)")
+    assert "subgraph ticket[" in render(doc, "mermaid")
+    assert 'subgraph "cluster_ticket"' in render(doc, "dot")
+
+
+@pytest.mark.parametrize("fmt", ["text", "mermaid", "dot"])
+def test_req437_hostile_title(doc, fmt):
+    hostile = 'a"];x[b' + "\n" + "<y>"
+    document = with_instances(
+        doc,
+        [
+            {**instance("app-1"), "title": hostile, "status": hostile},
+            {**instance("app-2"), "title": hostile, "status": hostile},
+        ],
+        [{"from": "app:app-1", "to": "app:app-2", "rel": hostile}],
+    )
+    out = render(document, fmt)
+    assert hostile not in out
+    if fmt == "mermaid":
+        assert "#quot;" in out
+        assert len([line for line in out.splitlines() if line.lstrip().startswith("i")]) == 3
+        assert out.count("-->") == 1
+    if fmt == "dot":
+        assert '\\"' in out
+        assert out.count("[label=") == 3  # 2 nodes + 1 edge
+    if fmt == "text":
+        assert len(out.splitlines()) == 3
