@@ -366,8 +366,7 @@ def test_req429_security_review_marks_pre_existing(tmp_path):
         assert text in rendered
     assert (
         '"new_threats": [{"threat": "<element/flow>: <threat, STRIDE category>", '
-        '"system": false}],'
-        in rendered
+        '"system": false}],' in rendered
     )
     assert rendered.count(SECURITY_REVIEW_COMPLETENESS) == 1
     assert _raw(prompt).splitlines()[0] == FIRST_LINES["security-review.md"]
