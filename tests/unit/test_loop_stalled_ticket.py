@@ -228,3 +228,69 @@ def test_the_mark_is_equal_across_real_next_ticket_full_and_a_reloaded_state(mon
     reloaded["tickets"]["a:a-1"]["attempts"] = 3
     assert loop._unchanged((db, "a-1", before), ready, reloaded) is False
     assert loop._unchanged((db, "a-1", before), {"a": []}, s) is False
+
+
+def test_a_child_row_read_before_its_parent_was_judged_is_not_run_with_stale_labels(
+    world, monkeypatch
+):
+    """A replan job's child inherits role:replan; rows read while the parent ran must not start it."""
+    rows, st, runs, logs, behaviour = world
+    monkeypatch.setattr(C, "general", {"poll_s": 1}, raising=False)
+    monkeypatch.setattr(C, "roles", {"replan": {"kind": "k"}, "test": {"kind": "k"}}, raising=False)
+    monkeypatch.setattr(schedule, "_CURRENT", schedule.Active(max_parallel=2))
+    monkeypatch.setattr(schedule, "update", lambda now: schedule.current())
+    rows["a-1"]["labels"] = ["role:replan"]
+    rows["a-2"]["labels"] = ["role:test"]
+    roles: dict[str, list[str]] = {}
+    proc = loop.KINDS["k"]
+
+    def record(db, i, role, rc, s):
+        roles.setdefault(i["id"], []).append(role)
+        proc(db, i, role, rc, s)
+
+    monkeypatch.setitem(loop.KINDS, "k", record)
+
+    def pick(paused, paused_until, s, ready_by_db, **kw):
+        for db, rs in ready_by_db.items():
+            if rs:
+                labels = rs[0].get("labels") or []
+                return db, rs[0], "replan" if "role:replan" in labels else "test"
+        return None, None, None
+
+    monkeypatch.setattr(loop, "next_ticket", pick)
+    captured, stale_read = [], threading.Event()
+    real_start, real_read = loop.pool.Pool.start, loop.read_ready
+
+    def start(self, *a, **k):
+        job = real_start(self, *a, **k)
+        if job is not None:
+            captured.append(job)
+        return job
+
+    def read():
+        got = real_read()
+        if any(r["id"] == "a-1.1" for r in got["a"]) and not stale_read.is_set():
+            stale_read.set()  # the row has its inherited labels; now the parent cleans up
+            captured[0].done.wait(10)  # and its job ends before the next selection
+        return got
+
+    monkeypatch.setattr(loop.pool.Pool, "start", start)
+    monkeypatch.setattr(loop, "read_ready", read)
+
+    def parent(i, s):
+        rows["a-1.1"] = {
+            "id": "a-1.1",
+            "status": "open",
+            "labels": ["role:replan", "role:test"],
+            "issue_type": "task",
+        }
+        stale_read.wait(10)
+        rows["a-1.1"]["labels"] = ["role:test"]
+        rows["a-1"]["status"] = "closed"
+
+    behaviour["a-1"] = parent
+    behaviour["a-2"] = lambda i, s: rows["a-2"].update(status="closed")
+    behaviour["a-1.1"] = lambda i, s: rows["a-1.1"].update(status="closed")
+    loop.run(once=True)
+    assert roles["a-2"] == ["test"]  # a sibling is not held
+    assert roles["a-1.1"] == ["test"]  # first run is after a fresh read, never as a replan
