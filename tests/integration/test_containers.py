@@ -10,15 +10,21 @@ import pytest
 from beads_orch import containers
 from beads_orch.config import Config
 from tests.fakes.engine_bin import engine_bin
+from tests.fakes.engine_bin import engine_env as write_engine_env
 from tests.unit.test_config import write
 
 
 @pytest.fixture
 def engine(tmp_path, monkeypatch):
-    monkeypatch.setenv("PATH", f"{engine_bin(tmp_path)}{os.pathsep}{os.environ['PATH']}")
+    bindir = engine_bin(tmp_path)
+    monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("ORCH_FAKE_ENGINE_STATE", str(tmp_path / "state.json"))
     log = tmp_path / "calls.jsonl"
     monkeypatch.setenv("ORCH_FAKE_ENGINE_LOG", str(log))
+    write_engine_env(
+        bindir,
+        {"ORCH_FAKE_ENGINE_STATE": str(tmp_path / "state.json"), "ORCH_FAKE_ENGINE_LOG": str(log)},
+    )
     for name in ("CONTAINER_HOST", "DOCKER_HOST"):
         monkeypatch.delenv(name, raising=False)
     containers._cache.clear()
@@ -130,6 +136,7 @@ def test_req422_unix_rootful_without_opt_in_is_refused(tmp_path, engine, monkeyp
 
 def test_req421_engine_down_error_carries_cut_stderr(tmp_path, engine, monkeypatch):
     monkeypatch.setenv("ORCH_FAKE_ENGINE_DOWN", "1")
+    write_engine_env(tmp_path / "engine-bin", {"ORCH_FAKE_ENGINE_DOWN": "1"})
     with pytest.raises(containers.EngineError) as e:
         containers.variant(load(tmp_path, 'engine = "podman"'))
     text = str(e.value)
