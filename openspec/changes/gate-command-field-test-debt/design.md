@@ -104,4 +104,58 @@ Named tests (all collected):
 
 ### After (task 4.1)
 
-(filled in by task 4.1)
+Measured commit: `b33af74`
+
+Commands (after gate setup): `python -m pytest --collect-only -q --req-report` and `python -m pytest --collect-only -q tests/e2e`.
+
+REQ report lines:
+
+```text
+REQ-20 28
+REQ-416 27
+REQ-417 6
+REQ-418 53
+REQ-419 6
+REQ-420 2
+```
+
+- No REQ id from the Before list is missing: the report lists the same 390 ids and no new one.
+- Counts that went down: REQ-416 (30 → 27) and REQ-417 (7 → 6). REQ-20, REQ-418, REQ-419 and REQ-420 are unchanged.
+- E2E tests collected: before 847, after 841, difference -6.
+- Of the seven ids named in Before, one is still collected: `tests/e2e/test_req_lifecycle_guard.py::test_agent_rewrites_its_gate_command`.
+- Deviations: none, so nothing was filed with `orch backlog`.
+
+Checks (after gate setup):
+
+| Command | Result |
+| --- | --- |
+| `ruff check . && ruff format --check . && mypy` | pass |
+| `python -m pytest -q tests/unit/test_unit_guard.py tests/unit/test_pipeline_proposal.py tests/e2e/test_req_lifecycle_guard.py tests/e2e/test_pipeline_propose.py` | pass (80 passed) |
+| `openspec validate gate-command-field-test-debt --strict` | pass |
+
+The full merge gate was not run; orch measures time at this change's merge (ADR-0029).
+
+Scenario → collected test:
+
+| Spec | Scenario | Test |
+| --- | --- | --- |
+| gate-command-field | Field set, quoted TEST line in the description | `tests/unit/test_req_gate_command_field.py::test_req416_field_wins_over_quoted_line` |
+| gate-command-field | No field | `tests/unit/test_req_gate_command_field.py::test_req416_no_field` |
+| gate-command-field | Non-string field | `tests/unit/test_req_gate_command_field.py::test_req416_non_string_field` |
+| gate-command-field | Gate rules see the field | `tests/unit/test_req_gate_command_field.py::test_req416_gate_rules_see_the_field` |
+| gate-command-field | Proposal ticket | `tests/unit/test_pipeline_proposal.py::test_req417_propose_writes_the_field_or_falls_back[True-True-False-metadata0-0]` |
+| gate-command-field | Value does not read back | `tests/unit/test_pipeline_proposal.py::test_req417_value_does_not_read_back` |
+| gate-command-field | Old bd | `tests/unit/test_pipeline_proposal.py::test_req417_propose_writes_the_field_or_falls_back[False-True-True-None-0]`, `tests/integration/test_req_test_commands.py::test_req418_old_bd_probe_line_appears_once_for_several_writes`, `tests/integration/test_doctor_checks.py::test_req420_old_bd` |
+| gate-command-field | Valid entry | `tests/integration/test_req_test_commands.py::test_req418_valid_entry` |
+| gate-command-field | Foreign id | `tests/integration/test_req_test_commands.py::test_req418_foreign_id` |
+| gate-command-field | Line break in the value | `tests/integration/test_req_test_commands.py::test_req418_line_break` |
+| gate-command-field | Result without the field | `tests/integration/test_req_test_commands.py::test_req418_result_without_field` |
+| gate-command-field | Field shown | `tests/unit/test_prompt_parts.py::test_req419_field_shown[field]` |
+| gate-command-field | No gate command | `tests/unit/test_prompt_parts.py::test_req419_no_gate_command` |
+| gate-command-field | Role marker kept | `tests/unit/test_req_prompt_rules.py::test_req419_role_marker_kept[worker.md]` (also `[tester.md]`, `[proposer.md]`); the fake-agent flows are the `tests/e2e` suite |
+| ticket-lifecycle-guard | Agent closes its ticket | `tests/e2e/test_req_lifecycle_guard.py::test_req20_a_close_and_claim_are_restored[]` |
+| ticket-lifecycle-guard | Agent claims its ticket | `tests/e2e/test_req_lifecycle_guard.py::test_req20_a_close_and_claim_are_restored[alice]` |
+| ticket-lifecycle-guard | Agent adds a hold label | `tests/e2e/test_req_lifecycle_guard.py::test_req20_b_added_hold_label_is_removed[ready-to-merge]` |
+| ticket-lifecycle-guard | Agent rewrites its gate command | `tests/e2e/test_req_lifecycle_guard.py::test_agent_rewrites_its_gate_command` and `tests/unit/test_unit_guard.py::test_restore_ticket_writes_back_the_test_field[pytest a-now0-expected0]` |
+| ticket-lifecycle-guard | Agent adds a gate command | `tests/unit/test_unit_guard.py::test_restore_ticket_writes_back_the_test_field[None-now1-expected1]` |
+| ticket-lifecycle-guard | Agent rewrites the record | `tests/unit/test_agents.py::test_req20_guard_snapshots_orch_metadata` and `tests/unit/test_agents.py::test_req20_unchanged_orch_metadata_needs_no_write` |
