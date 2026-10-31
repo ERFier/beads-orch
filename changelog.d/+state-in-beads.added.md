@@ -1,0 +1,1 @@
+orch writes each ticket's attempt counters, branch, findings and history to the ticket's Beads metadata (`orch`) and claims the tickets it runs with its own instance id, so another node and other tools can read them.

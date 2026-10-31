@@ -14,6 +14,12 @@ A ticket without a `role:` label is never dispatched; the label routes it to a r
 
 A hold is a label that orch reads before it picks a ticket: `needs-human`, `awaiting-review`, `ready-to-merge` and `awaiting-repo`. An open sub-ticket also holds its parent. The [Label reference](reference/labels.md#labels) lists each label with who sets it and what you may change by hand. orch restores a hold or role label that an agent changed during its run ([Agent contract](architecture.md#agent-contract)).
 
+## orch's record and claims
+
+orch writes each ticket's shared record to the Beads metadata key `orch` (ADR-0081): JSON text with `v` 1, the attempt counters, `history`, `findings`, `branch` and, on a review ticket, `review_of`. Show it with `bd show <id> --json` (`metadata.orch`). Do not edit it by hand: orch never lowers a counter below its local copy and ignores a `branch` or `review_of` that does not fit the ticket. `state.json` stays the local copy ([State](architecture.md#state)).
+
+orch claims every ticket it runs with `bd update <id> --claim`. The assignee is orch's instance id `orch-<12 hex>`, kept in `<data>/instance`, not the git user. A ticket that a person claimed (any other assignee) holds it against orch: orch skips it, logs `<id>: claimed by <assignee>, skipped` once and counts no attempt. `bd update <id> --assignee ""` frees it. After a crash, orch resets its own claims at the next start; tickets claimed by another orch instance are only listed.
+
 ## Dependencies order the work
 
 `blocks` keeps a ticket out of `bd ready` until the other one is closed, and a question blocks the ticket it was asked for. `parent-child` builds a change's tree below its epic; `related` and `discovered-from` only link tickets for people. The [Dependency types](reference/labels.md#dependency-types) table has the rest, and [Ticket tree](architecture.md#ticket-tree) shows how a plan becomes one.
