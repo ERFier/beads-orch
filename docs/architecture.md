@@ -470,6 +470,8 @@ Limits: on macOS and Windows only the agent's process group/tree is ended, becau
 
 The order after every run is: end leftover processes, restore the ticket, check the install, then read the result file.
 
+**Inherited `role:replan`.** `bd create --parent` copies the replanned ticket's labels, so a replan's sub-tickets would carry `role:replan` next to their own role and be replanned again. After a replan run orch removes `role:replan` from every ticket below the replanned ticket that is listed in `created` or that did not exist before the run (an unlisted descendant included), if it has another `role:*` label. A sub-ticket whose only role is `role:replan` keeps it, so an intentional replan child must have `role:replan` alone.
+
 **Ticket lifecycle guard.** Before the run orch snapshots the run's ticket. Afterwards it compares the guarded fields with the snapshot and restores any change: `status`, `assignee` and the orch-owned labels `role:*`, `awaiting-review`, `ready-to-merge`, `needs-human` and `awaiting-repo`. Other labels are not guarded. Replan runs are the exception: they keep their `role:*` changes, because a replan legitimately re-routes the ticket. Only the run's own ticket is guarded; other tickets are not. A reopen leaves a `Reopened` event in Beads, which stays there after the restore. Every restore is logged and recorded in the ticket's history. Agents that claim or close their ticket usually do so because of the Beads session hook (`bd prime`) or the Beads block in `AGENTS.md`, which tell them to claim and close work.
 
 `orch pending` and `orch status` also list closed tickets that still carry `ready-to-merge` or `awaiting-review`, i.e. closed tickets with unmerged work.

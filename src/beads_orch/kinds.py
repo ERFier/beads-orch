@@ -27,6 +27,7 @@ from .agents import (
     ticket_context_parts,
 )
 from .beads import (
+    all_issues,
     bd_close,
     bd_create,
     blocks_ids,
@@ -1253,6 +1254,7 @@ def _process_meta(db, i, role, rc, s, kind_name):
         except KeepError as e:  # the branch stays: nothing is replanned over unkept work
             st["history"].append(f"Replan not started: {e}")
             return needs_human(db, tid, f"replan not started, the branch is kept: {e}")
+    before = _issue_ids(db) if kind_name == "replan" else set()
     set_status(db, tid, "in_progress")
     ref = specs.spec_ref(i, db)
     view = None
@@ -1288,6 +1290,8 @@ def _process_meta(db, i, role, rc, s, kind_name):
         if ref and kind_name == "plan":
             view = specs.folder_view(ref, snap)  # the planner's own slot, read while leased
     note_run(st, meta)
+    if kind_name == "replan":  # after every started attempt, whatever its outcome
+        _drop_inherited_replan(db, tid, res or {}, before)
     if handle_unavailable(db, tid, rc, s, meta, has_result=res is not None):
         return
 
@@ -1417,6 +1421,35 @@ def _write_test_commands(db, tid, res, accepted):
             write_gate_command(db, x, cmd)
     except Exception as e:  # noqa: BLE001 - never stops the loop or fails the plan
         log(f"{tid}: test_commands not processed: {one_line(str(e), 100)}")
+
+
+def _issue_ids(db) -> set[str]:
+    try:
+        return {x["id"] for x in all_issues(db) if isinstance(x.get("id"), str)}
+    except (RuntimeError, OSError, subprocess.SubprocessError, ValueError):
+        return set()
+
+
+def _drop_inherited_replan(db, tid, res, before):
+    """Remove the role:replan that `bd create --parent` copied onto a replan's sub-tickets.
+
+    Visits the listed `created` ids and every other ticket below `tid` that did not exist before
+    the run. Only a sub-ticket with another role loses it; one with role:replan alone keeps it.
+    """
+    listed = res.get("created")
+    todo = [x for x in specs.clean_ids(listed if isinstance(listed, list) else [])]
+    if before:
+        todo += sorted(_issue_ids(db) - before)
+    for x in dict.fromkeys(todo):
+        if not x.startswith(tid + "."):
+            continue
+        try:
+            roles = [lb for lb in labels(issue(db, x)) if lb.startswith("role:")]
+            if "role:replan" in roles and len(roles) > 1:
+                label_rm(db, x, "role:replan")
+                log(f"{tid}: removed inherited role:replan from {x}")
+        except (RuntimeError, OSError, subprocess.SubprocessError, ValueError) as e:
+            log(f"{tid}: could not check role labels of {x} ({type(e).__name__})")
 
 
 def _label_replan(db, tid, res):
