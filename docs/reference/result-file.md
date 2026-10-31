@@ -23,6 +23,21 @@ An architect's result may carry one decision (ADR-0074):
 
 A result with a wrong `decision` is rejected as a failed run with the reason (`decision: …`). Without the field nothing changes. orch only validates the field and keeps the text with the ticket's commit. The record is created during the merge, before the ticket merges, and registered and closed after the merge succeeds, so a ticket awaiting review has no record yet; see [Decision records](../extending.md#decision-records-adr-0074).
 
+## `new_threats`
+
+A security review may report threats as strings or objects:
+
+```json
+{"status": "done", "summary": "…",
+ "new_threats": [{"threat": "…", "system": false, "pre_existing": false}]}
+```
+
+- `threat`: threat description text.
+- `system`: optional boolean; `true` routes the threat to the system repo with `role:system-security-arch` in a multi-repo workspace.
+- `pre_existing`: optional boolean; only JSON `true` marks the threat as pre-existing. Such threats are not routed below an integration change's epic.
+
+A non-system, non-pre-existing threat from a review of a ticket in an integration change whose merge has not started is filed below that change's epic and merged with the change. It holds the change merge until the threat ticket is closed. Other threat tickets are filed at the top level on the base branch.
+
 ## `test_commands`
 
 A `plan` or `replan` result may carry the gate commands of the tickets it created (ADR-0082):
