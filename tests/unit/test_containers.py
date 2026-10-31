@@ -343,3 +343,45 @@ def test_req423_host_file_words(text, rule):
 )
 def test_req423_word_inside_image_name(text):
     containers.check_compose_text(text)
+
+
+def test_req424_sanitised_names_map_to_the_same_project(tmp_path):
+    cfg = Config().load(write(tmp_path))
+    assert containers.project_name(cfg, "r", "a.b") == containers.project_name(cfg, "r", "a-b")
+    assert containers.project_name(cfg, "r", "A B") == containers.project_name(cfg, "r", "a/b")
+
+
+def test_req424_long_names_stay_within_the_project_limit(tmp_path):
+    cfg = Config().load(write(tmp_path))
+    for repo, name in (("r", "n" * 200), ("R" * 200, "n"), ("r", "Ü" * 200)):
+        project = containers.project_name(cfg, repo, name)
+        assert len(project) <= 63 and project.startswith("orch-")
+        assert not project.startswith("-")
+
+
+def test_req423_several_violations_name_the_first_container_and_one_rule():
+    hostpath = "/home/private/place"
+    bad = {
+        "Mounts": [{"Type": "bind", "Source": hostpath}],
+        "HostConfig": {
+            "Privileged": True,
+            "Devices": ["/dev/x"],
+            "CapAdd": ["SYS_ADMIN"],
+            "NetworkMode": "host",
+            "PidMode": "host",
+            "IpcMode": "host",
+            "Binds": [f"{hostpath}:/c"],
+        },
+    }
+    rows = [{**_row(), **bad, "Name": "first"}, {**_row(), **bad, "Name": "second"}]
+    with pytest.raises(containers.EngineError) as e:
+        containers.check_containers(rows, "p")
+    assert str(e.value) == "first: bind mount"
+    assert hostpath not in str(e.value)
+
+
+def test_req423_container_network_mode_is_not_host():
+    containers.check_containers([_row(NetworkMode="container:other")], "p")
+    containers.check_containers([_row(NetworkMode="bridge", PidMode="container:x")], "p")
+    with pytest.raises(containers.EngineError, match="c1: host network"):
+        containers.check_containers([_row(NetworkMode="host")], "p")

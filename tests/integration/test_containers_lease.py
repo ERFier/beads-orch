@@ -259,3 +259,144 @@ def test_req423_compose_environment_ignores_inherited_endpoint(env, monkeypatch)
     assert env.compose()
     for call in env.compose():
         assert "CONTAINER_HOST" not in call["env"]
+
+
+def lease_dirs():
+    return list(Path(containers._cwd(C)).glob("lease-*"))
+
+
+@pytest.mark.parametrize("path", ["../outside.json", "/outside.json", "-outside.json", "./../x"])
+def test_req423_hostile_compose_path_never_reads_the_filesystem(env, path):
+    outside = env.repo.parent / "outside.json"
+    outside.write_text(service(privileged=True))
+    with pytest.raises(containers.EngineError):
+        with containers.lease("sys", path, env.base, "t"):
+            pytest.fail("lease must be refused")
+    assert env.compose() == []
+    assert env.objects() == {}
+
+
+def test_req423_uncommitted_compose_file_is_not_read(env):
+    (env.repo / "evil.json").write_text(service())
+    with pytest.raises(containers.EngineError, match="not in base revision"):
+        with containers.lease("sys", "evil.json", env.base, "t"):
+            pytest.fail("lease must be refused")
+    assert env.compose() == []
+
+
+def test_req423_working_tree_edit_is_ignored(env):
+    (env.repo / COMPOSE).write_text(service(volumes=[f"{SOCK}:{SOCK}"]))
+    with containers.lease("sys", COMPOSE, env.base, "t") as lease:
+        assert lease.containers
+
+
+def test_req423_option_like_base_rev_is_refused_without_a_compose_call(env):
+    with pytest.raises(containers.EngineError):
+        with containers.lease("sys", COMPOSE, "--output=x", "t"):
+            pytest.fail("lease must be refused")
+    assert env.compose() == []
+    assert not (env.repo / "x").exists() and not (env.tmp / "x").exists()
+    assert not containers._open
+
+
+@pytest.mark.parametrize("kind", ["tag", "branch", "missing", "empty"])
+def test_req423_unsafe_base_rev_is_refused_without_a_compose_call(env, kind):
+    rev = {"tag": "agent-tag", "branch": "agent", "missing": "no-such-ref", "empty": ""}[kind]
+    if kind == "tag":
+        git(env.repo, "tag", rev, env.agent)
+    with pytest.raises(containers.EngineError):
+        with containers.lease("sys", COMPOSE, rev, "t"):
+            pytest.fail("lease must be refused")
+    assert env.compose() == []
+    assert env.objects() == {}
+    assert not containers._open
+
+
+def test_req424_same_project_after_sanitising_is_refused(env):
+    with containers.lease("sys", COMPOSE, env.base, "a.b") as first:
+        with pytest.raises(containers.EngineError, match="already open"):
+            with containers.lease("sys", COMPOSE, env.base, "a-b"):
+                pytest.fail("second lease must fail")
+        assert first.containers[0] in env.objects()["containers"]
+    assert env.objects() == {}
+
+
+def test_req424_long_name_gives_a_short_project(env):
+    with containers.lease("sys", COMPOSE, env.base, "n" * 200) as lease:
+        assert len(lease.project) <= 63
+        assert lease.containers
+    assert env.objects() == {}
+
+
+def test_req423_build_service_is_refused_before_compose(env):
+    env.commit(json.dumps({"services": {"db": {"build": "."}}}), "build")
+    rev = git(env.repo, "rev-parse", "HEAD")
+    with pytest.raises(containers.EngineError, match="contains build"):
+        with containers.lease("sys", COMPOSE, rev, "t"):
+            pytest.fail("lease must fail")
+    assert env.compose() == []
+    assert env.objects() == {}
+    assert lease_dirs() == []
+    assert not containers._open
+
+
+def test_req424_failing_down_removes_by_label_and_keeps_the_callers_exception(env, monkeypatch):
+    engine_env(env.bindir, {"ORCH_FAKE_ENGINE_COMPOSE_DOWN_FAILS": "1"})
+    logged = []
+    monkeypatch.setattr(containers, "log", logged.append)
+    with pytest.raises(RuntimeError, match="caller"):
+        with containers.lease("sys", COMPOSE, env.base, "t"):
+            assert env.objects()
+            raise RuntimeError("caller")
+    assert env.objects() == {}
+    assert any("teardown step failed" in line for line in logged)
+    assert lease_dirs() == []
+    assert not containers._open
+
+
+def test_req424_compose_directory_is_private_and_removed(env):
+    with containers.lease("sys", COMPOSE, env.base, "t"):
+        dirs = lease_dirs()
+        assert len(dirs) == 1
+        assert dirs[0].stat().st_mode & 0o777 == 0o700
+    assert lease_dirs() == []
+
+
+def test_req424_compose_directory_removed_on_refusal(env):
+    with pytest.raises(containers.EngineError):
+        with containers.lease("sys", COMPOSE, env.agent, "t"):
+            pytest.fail("lease must be refused")
+    assert lease_dirs() == []
+
+
+def test_req424_concurrent_same_name_exactly_one_succeeds(env):
+    import threading
+
+    entered, failed, release = threading.Event(), threading.Event(), threading.Event()
+    barrier = threading.Barrier(2)
+    results = []
+
+    def run():
+        barrier.wait(timeout=30)
+        try:
+            with containers.lease("sys", COMPOSE, env.base, "same"):
+                results.append("ok")
+                entered.set()
+                release.wait(timeout=60)
+        except containers.EngineError as e:
+            results.append(f"refused: {e}")
+            failed.set()
+
+    threads = [threading.Thread(target=run) for _ in range(2)]
+    for t in threads:
+        t.start()
+    try:
+        assert failed.wait(timeout=60)
+    finally:
+        release.set()
+        for t in threads:
+            t.join(timeout=60)
+    assert sorted(r.split(":")[0] for r in results) == ["ok", "refused"]
+    assert "already open" in next(r for r in results if r.startswith("refused"))
+    assert env.objects() == {}
+    assert not containers._open
