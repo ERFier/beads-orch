@@ -296,7 +296,7 @@ def _vol_row(name="v1"):
 def test_req423_volume_refused(volume):
     with pytest.raises(containers.EngineError) as e:
         containers.check_volumes([_vol_row()], [volume])
-    assert str(e.value) == "c1: bind mount"
+    assert str(e.value) == "c1: volume options"
 
 
 @pytest.mark.parametrize("options", [{}, None])
@@ -307,8 +307,53 @@ def test_req423_volume_plain_local_passes(options):
 def test_req423_volume_names_dedup_and_option_like():
     rows = [_vol_row("a"), _vol_row("a"), {**_row(), "Mounts": [{"Type": "bind"}]}]
     assert containers.volume_names(rows) == ["a"]
-    with pytest.raises(containers.EngineError, match="c1: bind mount"):
+    with pytest.raises(containers.EngineError, match="c1: volume options"):
         containers.volume_names([_vol_row("--x")])
+
+
+@pytest.mark.parametrize(
+    "volume",
+    [
+        {"Name": "v1", "Driver": "nfs-plugin", "Options": {}},
+        {"Name": "v1", "Options": {}},
+        {"Name": "v1", "Driver": 1, "Options": {}},
+        {"Name": "v1", "Driver": "local", "Options": {"o": "bind", "device": "/"}},
+        {"Name": "v1", "Driver": "local", "Options": {"type": "nfs", "o": "addr=1.2.3.4"}},
+        {"Name": "v1", "Driver": "local", "Options": ["x"]},
+        {"Name": "v1", "Driver": "local", "Options": "x"},
+        {"Name": "v1", "Driver": "local"},
+    ],
+    ids=["plugin", "no_driver", "int_driver", "bind", "nfs", "list", "str", "no_options"],
+)
+def test_req423_b_volume_options_refused(volume):
+    with pytest.raises(containers.EngineError) as e:
+        containers.check_volumes([_vol_row()], [volume])
+    msg = str(e.value)
+    assert msg == "c1: volume options"
+    assert not any(x in msg for x in ("/", "bind", "v1", "nfs"))
+
+
+@pytest.mark.parametrize("options", [{}, None])
+def test_req423_b_volume_empty_options_pass(options):
+    containers.check_volumes([_vol_row()], [{"Name": "v1", "Driver": "local", "Options": options}])
+
+
+@pytest.mark.parametrize("out", ["not json", '{"Name": "v1"}', "[]x"])
+def test_req423_b_volume_inspect_unusable_refused(monkeypatch, out):
+    monkeypatch.setattr(containers, "engine_call", lambda cfg, args: out)
+    with pytest.raises(containers.EngineError) as e:
+        containers._volume_rows(None, [_vol_row()], ["v1"])
+    assert str(e.value) == "c1: volume options"
+
+
+def test_req423_b_volume_inspect_failure_refused(monkeypatch):
+    def fail(cfg, args):
+        raise containers.EngineError("no such volume secret-name")
+
+    monkeypatch.setattr(containers, "engine_call", fail)
+    with pytest.raises(containers.EngineError) as e:
+        containers._volume_rows(None, [_vol_row()], ["secret-name"])
+    assert str(e.value) == "c1: volume options"
 
 
 def test_req424_sanitised_names_map_to_the_same_project(tmp_path):
