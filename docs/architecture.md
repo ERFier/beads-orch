@@ -315,7 +315,8 @@ Dependency direction: `secrets` sits below `config`/`util`. It imports only the 
 | What | Where | Shared/Local |
 |---|---|---|
 | Tickets, labels, dependencies | each repo's Beads DB | Shared (Beads) |
-| Per-ticket attempts, branch, findings, review mapping, work packages | `.orchestra/state.json` | Shared, moved: Beads `orch` record; `state.json` keeps a copy |
+| Per-ticket attempts, branch, findings, review mapping | `.orchestra/state.json` | Shared, moved: Beads `orch` record; `state.json` keeps a copy |
+| Work packages, `wps` per ticket: the delegated work packages of a ticket | `.orchestra/state.json` | Shared, later; stays where it is |
 | Decision registry, `decisions`: per database, record id → `sha`, `date`, `adr`, `areas`, `change`, `scope`, `source`, `superseded_by`, `retired` (`{date, reason}` or null); written only by `decisions.py`, read after a field-by-field check (`decisions.load_map`); older versions ignore it | `.orchestra/state.json` | Shared, later; stays where it is |
 | Sequential id reservations, `ids`: `<db>:<prefix><n>` → `ticket` and `at`; held until the base branch contains an id at least as high | `.orchestra/state.json`; older versions ignore it | Shared, later; stays where it is |
 | Reviewing tool, `review_tool` per ticket: the tool that ran the approving review; set on approval, removed when a new review ticket is created, on `changes_requested` and at a send-back; read only by `gitops.review_trailers`, which ignores a value that is not a configured tool | `.orchestra/state.json`; older versions ignore it | Shared, needs integrity first; stays in `state.json` |
