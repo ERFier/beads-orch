@@ -573,3 +573,117 @@ def test_req423_c_x_podman_refused_before_compose(env):
 def test_req423_c_plain_service_on_default_network_starts(env):
     with containers.lease("sys", COMPOSE, env.base, "t") as lease:
         assert len(lease.containers) == 1
+
+
+def _engine(env, *args):
+    return subprocess.run(
+        ["podman", *args], check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+def _outside_container(env):
+    return _engine(env, "run", "-d", "--name", "outside", "img")
+
+
+def _refused_lease(env, text, rule="namespace"):
+    base = _bad_base(env, text)
+    with pytest.raises(containers.EngineError) as raised:
+        with containers.lease("sys", COMPOSE, base, "t"):
+            pytest.fail("lease must be refused")
+    assert str(raised.value).endswith(f"_db_1: {rule}")
+    assert not [c for c in env.compose() if "start" in c["argv"]]
+    left = env.objects()
+    assert not [n for n in left.get("containers", []) if n.startswith("orch-")]
+    assert not [n for kind in left.values() for n in kind if n.startswith("orch-")]
+    return str(raised.value)
+
+
+def test_req423_c_lease_refuses_container_namespace_outside_the_project(env):
+    outside = _outside_container(env)
+    message = _refused_lease(env, service(network_mode=f"container:{outside}"))
+    assert outside not in message
+    assert env.objects()["containers"] == ["outside"]
+
+
+@pytest.mark.parametrize(
+    "extra,rule",
+    [
+        ({"ipc": "ns:/proc/1/ns/ipc"}, "namespace"),
+        ({"userns_mode": "host"}, "namespace"),
+        ({"cgroup": "host"}, "namespace"),
+        ({"uts": "host"}, "namespace"),
+        ({"security_opt": ["label=disable"]}, "security options"),
+        ({"security_opt": ["no-new-privileges", "seccomp=unconfined"]}, "security options"),
+        ({"userns_mode": "auto:size=65536"}, "namespace"),
+        ({"network_mode": "container:"}, "namespace"),
+    ],
+)
+def test_req423_c_lease_refuses_host_namespace_and_security_options(env, extra, rule):
+    message = _refused_lease(env, service(**extra), rule)
+    for leak in ("/proc", "label", "65536", "unconfined"):
+        assert leak not in message
+
+
+def test_req423_c_lease_refuses_network_of_another_project(env):
+    _engine(env, "network", "create", "--label", "com.docker.compose.project=other", "other_net")
+    _refused_lease(env, service(network_mode="other_net"))
+    assert "other_net" in env.objects()["networks"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"services": {"db": {"image": "x"}}, "networks": {"x-podman": {}}}',
+        '{"services": {"db": {"image": "x", "labels": {"k": "x-podman"}}}}',
+        '{"services": {"db": {"image": "x", "environment": ["A=x-podman"]}}}',
+    ],
+)
+def test_req423_c_x_podman_in_key_or_anchor_value_refused_before_compose(env, text):
+    base = _bad_base(env, text)
+    with pytest.raises(containers.EngineError, match="x-podman"):
+        with containers.lease("sys", COMPOSE, base, "t"):
+            pytest.fail("lease must be refused")
+    assert env.compose() == []
+    assert env.objects() == {}
+
+
+def test_req423_c_service_network_mode_resolved_to_a_project_container_starts(env):
+    text = json.dumps(
+        {
+            "services": {
+                "db": {"image": "x"},
+                "app": {"image": "x", "network_mode": "service:db"},
+            }
+        }
+    )
+    base = _bad_base(env, text)
+    with containers.lease("sys", COMPOSE, base, "t") as lease:
+        assert len(lease.containers) == 2
+        assert [c for c in env.compose() if "start" in c["argv"]]
+
+
+def test_req423_e_tag_refused_before_compose_and_name_reusable(env):
+    base = _bad_base(env, "!!binary ZW52X2ZpbGU=: ../secrets.env\n")
+    with pytest.raises(containers.EngineError, match="exclamation mark$") as raised:
+        with containers.lease("sys", COMPOSE, base, "same"):
+            pytest.fail("lease must be refused")
+    assert "secrets" not in str(raised.value)
+    assert env.compose() == []
+    assert lease_dirs() == []
+    assert env.objects() == {}
+    assert not containers._open
+    with containers.lease("sys", COMPOSE, env.base, "same") as lease:
+        assert len(lease.containers) == 1
+    assert env.compose()
+
+
+def test_req423_e_agent_branch_fix_does_not_unblock_base_revision(env):
+    base = _bad_base(env, "# note !\n" + service(volumes=["data:/var/lib/data"]))
+    git(env.repo, "checkout", "-q", "agent")
+    env.commit(service(volumes=["data:/var/lib/data"]), "agent removes the mark")
+    git(env.repo, "checkout", "-q", "main")
+    with pytest.raises(containers.EngineError, match="exclamation mark$"):
+        with containers.lease("sys", COMPOSE, base, "t"):
+            pytest.fail("lease must be refused")
+    assert env.compose() == []
+    assert lease_dirs() == []
