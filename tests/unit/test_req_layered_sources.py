@@ -103,6 +103,16 @@ def test_req448_unloaded_config_has_no_layers() -> None:
     assert Config().layers is None
 
 
+def test_req448_schedule_reads_the_machine_layer(tmp_path: Path) -> None:
+    path = tmp_path / "machine.toml"
+    path.write_text('[host]\nname = "box"\n')
+    loaded = load_layers(_orch(tmp_path), _env(tmp_path))
+    from_file = schedule.load(path)
+    from_layer = schedule.load(path, loaded.machine_raw)
+    assert from_file is not None and from_layer is not None
+    assert from_layer.host_name == from_file.host_name == "box"
+
+
 def test_req442_empty_table_header_at_a_locked_leaf_fails_the_load(tmp_path: Path) -> None:
     user = '[layer]\nlock = ["notify.channels"]\n[notify]\nchannels = ["ntfy"]\n'
     orch = _orch(tmp_path, "\n[notify.channels]\n")
