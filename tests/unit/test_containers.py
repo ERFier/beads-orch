@@ -803,3 +803,81 @@ def test_req423_c_earlier_rules_win_over_security_options_and_namespace():
     assert _refused([_crow(**host)]) == "p_a_1: host network"
     host = {"SecurityOpt": ["seccomp=unconfined"], "UTSMode": "host"}
     assert _refused([_crow(**host)]) == "p_a_1: security options"
+
+
+EXCL = "lease refused: compose file contains exclamation mark"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "!",
+        "image: x\n!",
+        "!image: x",
+        "image: x\n!\nname: y",
+        "image: 'a!b'",
+        'image: "a!b"',
+        "command: |\n  echo hi!\nimage: x",
+        "# only in a comment !\nimage: x",
+        "!!binary ZW52X2ZpbGU=: ../secrets.env",
+        "env_file: !!binary Li4vc2VjcmV0cy5lbnY=",
+        "!!str env_file: x",
+        "image: !foo x",
+        "image: !<tag:yaml.org,2002:binary> eA==",
+        "image: !!%62inary eA==",
+        "%TAG !e! tag:yaml.org,2002:\n---\nimage: !e!binary eA==",
+        "%TAG ! tag:yaml.org,2002:\n---\nimage: !binary eA==",
+    ],
+    ids=[
+        "alone",
+        "at_end",
+        "at_start",
+        "alone_on_line",
+        "single_quoted",
+        "double_quoted",
+        "block_scalar",
+        "comment",
+        "binary_key",
+        "binary_value",
+        "str_env_file",
+        "local_tag",
+        "verbatim_tag",
+        "uri_escape_tag",
+        "tag_directive_named_handle",
+        "tag_directive_primary_handle",
+    ],
+)
+def test_req423_e_exclamation_mark_refused(text):
+    with pytest.raises(containers.EngineError) as raised:
+        containers.check_compose_text(text)
+    assert str(raised.value) == EXCL
+
+
+def test_req423_e_message_holds_only_the_rule(capsys):
+    text = "!!binary /home/marker-9e1: x"
+    with pytest.raises(containers.EngineError) as raised:
+        containers.check_compose_text(text)
+    assert str(raised.value) == EXCL
+    assert "marker-9e1" not in str(raised.value)
+    out = capsys.readouterr()
+    assert "marker-9e1" not in out.out + out.err
+
+
+@pytest.mark.parametrize(
+    "text,message",
+    [
+        ("\\ !", "lease refused: compose file contains backslash"),
+        ("! include: x", EXCL),
+        ("include: x !", EXCL),
+    ],
+)
+def test_req423_e_rule_order(text, message):
+    with pytest.raises(containers.EngineError) as raised:
+        containers.check_compose_text(text)
+    assert str(raised.value) == message
+
+
+def test_req423_e_fullwidth_exclamation_is_not_an_ascii_mark():
+    # Current outcome: U+FF01 is not '!' so the rule does not fire and the text passes.
+    # YAML does not treat it as a tag indicator either.
+    containers.check_compose_text("image: ！binary x")
