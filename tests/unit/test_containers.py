@@ -277,3 +277,35 @@ def test_req422_variant_cache_is_cleared_by_a_changed_table(tmp_path, monkeypatc
     # the first table was dropped: classifying it again asks the engine again
     assert containers.variant(first) == "rootless-local"
     assert len(calls) == 3
+
+
+def _vol_row(name="v1"):
+    return {**_row(), "Mounts": [{"Type": "volume", "Name": name}]}
+
+
+@pytest.mark.parametrize(
+    "volume",
+    [
+        {"Name": "v1", "Driver": "local", "Options": {"device": "/run/user/1000/podman"}},
+        {"Name": "v1", "Driver": "local", "Options": "x"},
+        {"Name": "v1", "Driver": "nfs", "Options": {}},
+        {"Name": "other", "Driver": "local", "Options": {}},
+    ],
+    ids=["driver_opts", "bad_options", "foreign_driver", "missing_row"],
+)
+def test_req423_volume_refused(volume):
+    with pytest.raises(containers.EngineError) as e:
+        containers.check_volumes([_vol_row()], [volume])
+    assert str(e.value) == "c1: bind mount"
+
+
+@pytest.mark.parametrize("options", [{}, None])
+def test_req423_volume_plain_local_passes(options):
+    containers.check_volumes([_vol_row()], [{"Name": "v1", "Driver": "local", "Options": options}])
+
+
+def test_req423_volume_names_dedup_and_option_like():
+    rows = [_vol_row("a"), _vol_row("a"), {**_row(), "Mounts": [{"Type": "bind"}]}]
+    assert containers.volume_names(rows) == ["a"]
+    with pytest.raises(containers.EngineError, match="c1: bind mount"):
+        containers.volume_names([_vol_row("--x")])

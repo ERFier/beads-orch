@@ -90,16 +90,22 @@ def compose(state, prog, args):
             return obj
 
         add("networks", f"{project}_default")
-        for volume in config.get("volumes", {}):
-            add("volumes", f"{project}_{volume}")
+        for volume, spec in config.get("volumes", {}).items():
+            spec = spec or {}
+            obj = add("volumes", f"{project}_{volume}")
+            obj["Driver"] = spec.get("driver", "local")
+            obj["Options"] = spec.get("driver_opts", {})
         if prog == "podman-compose":
             add("pods", f"pod_{project}")
         for name, service in services.items():
             obj = add("containers", f"{project}_{name}_1", True)
-            obj["Mounts"] = [
-                {"Type": "bind" if entry.split(":", 1)[0].startswith((".", "/")) else "volume"}
-                for entry in service.get("volumes", [])
-            ]
+            obj["Mounts"] = []
+            for entry in service.get("volumes", []):
+                source = entry.split(":", 1)[0]
+                if source.startswith((".", "/")):
+                    obj["Mounts"].append({"Type": "bind"})
+                else:
+                    obj["Mounts"].append({"Type": "volume", "Name": f"{project}_{source}"})
             # Podman lists named volumes in Binds too, with its own option suffix.
             binds = []
             for entry in service.get("volumes", []):
@@ -190,6 +196,21 @@ def engine(state, prog, args):
             if prog == "podman" and kind == "networks":  # real Podman: lower-case keys
                 rows = [{"name": o["Name"], "id": o["Id"], "labels": o["Labels"]} for o in rows]
             print(json.dumps(rows))
+        elif command == "inspect" and kind == "volumes":
+            found = []
+            for value in rest:
+                obj = next((o for o in state[kind] if o["Name"] == value), None)
+                if obj is None:
+                    fail(f"no such volume {value}")
+                found.append(
+                    {
+                        "Name": obj["Name"],
+                        "Driver": obj.get("Driver", "local"),
+                        "Options": obj.get("Options", {}),
+                        "Labels": obj["Labels"],
+                    }
+                )
+            print(json.dumps(found))
         elif command == "rm":
             names = [value for value in rest if value != "-f"]
             state[kind] = [

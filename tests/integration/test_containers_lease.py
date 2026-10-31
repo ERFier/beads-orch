@@ -92,7 +92,7 @@ def test_req423_compose_file_changed_on_agent_branch(env):
     with containers.lease("sys", COMPOSE, env.base, "t") as lease:
         assert len(lease.containers) == 1
         state = json.loads(env.state.read_text())
-        assert state["containers"][0]["Mounts"] == [{"Type": "volume"}]
+        assert [m["Type"] for m in state["containers"][0]["Mounts"]] == ["volume"]
         assert state["containers"][0]["State"] == "running"
 
 
@@ -118,6 +118,24 @@ def test_req423_named_volume(env):
         assert lease.project.startswith("orch-")
         assert lease.containers == (f"{lease.project}_db_1",)
         assert "volumes" in env.objects()
+
+
+def test_req423_named_volume_with_host_path(env):
+    opts = {"type": "none", "o": "bind", "device": "/run/user/1000/podman"}
+    text = json.dumps(
+        {
+            "services": {"db": {"image": "x", "volumes": ["data:/d"]}},
+            "volumes": {"data": {"driver_opts": opts}},
+        }
+    )
+    env.commit(text, "bad volume")
+    bad = git(env.repo, "rev-parse", "HEAD")
+    with pytest.raises(containers.EngineError, match=r"_db_1: bind mount") as e:
+        with containers.lease("sys", COMPOSE, bad, "t"):
+            pytest.fail("lease must be refused")
+    assert "/run/user" not in str(e.value)
+    assert not [c for c in env.compose() if "start" in c["argv"]]
+    assert env.objects() == {}
 
 
 def test_req424_caller_raises(env):

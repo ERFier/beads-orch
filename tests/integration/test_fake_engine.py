@@ -79,7 +79,12 @@ def test_compose_lifecycle(cli, tmp_path, keep_volumes):
     assert container["State"] == "created"
     assert re.fullmatch("[0-9a-f]{64}", container["Id"])
     inspected = json.loads(cli("inspect", container["Id"]).stdout)
-    assert inspected[0]["Mounts"] == [{"Type": "volume"}]
+    assert inspected[0]["Mounts"] == [{"Type": "volume", "Name": "p_data"}]
+    volume = json.loads(cli("volume", "inspect", "p_data").stdout)
+    assert volume == [
+        {"Name": "p_data", "Driver": "local", "Options": {}, "Labels": {PROJECT: "p"}}
+    ]
+    assert cli("volume", "inspect", "nope", check=False).returncode == 1
     assert inspected[0]["HostConfig"] == {
         "Binds": ["p_data:/data:rw,rprivate,nosuid,nodev,rbind"],
         "Privileged": False,
