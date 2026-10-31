@@ -1,1 +1,0 @@
-`orch init` detects Rust, Maven and Gradle projects. The docs and templates show gates and JUnit reports for Go, TypeScript, Rust and Java, and `orch doctor` warns when a test budget gets no JUnit report.
