@@ -5,12 +5,13 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+from pathlib import Path
 
 import pytest
 
 from beads_orch import containers
 from beads_orch.config import C
-from tests.fakes.engine_bin import engine_bin
+from tests.fakes.engine_bin import engine_bin, engine_env
 
 COMPOSE = "compose.json"
 SOCK = "/run/podman/podman.sock"
@@ -75,8 +76,11 @@ class Env:
 
 @pytest.fixture
 def env(tmp_path, monkeypatch):
-    monkeypatch.setenv("PATH", f"{engine_bin(tmp_path)}{os.pathsep}{os.environ['PATH']}")
+    bindir = engine_bin(tmp_path)
+    monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
     e = Env(tmp_path)
+    e.bindir = bindir
+    engine_env(bindir, {"ORCH_FAKE_ENGINE_STATE": str(e.state), "ORCH_FAKE_ENGINE_LOG": str(e.log)})
     monkeypatch.setenv("ORCH_FAKE_ENGINE_STATE", str(e.state))
     monkeypatch.setenv("ORCH_FAKE_ENGINE_LOG", str(e.log))
     for name in ("CONTAINER_HOST", "DOCKER_HOST", "ORCH_FAKE_ENGINE_ROOTFUL"):
@@ -202,7 +206,7 @@ def test_req423_unchecked_containers_are_refused(env, monkeypatch):
 
 
 def test_req424_labelled_network_removed_when_down_fails(env, monkeypatch):
-    monkeypatch.setenv("ORCH_FAKE_ENGINE_COMPOSE_DOWN_FAILS", "1")
+    engine_env(env.bindir, {"ORCH_FAKE_ENGINE_COMPOSE_DOWN_FAILS": "1"})
     with containers.lease("sys", COMPOSE, env.base, "t") as lease:
         state = json.loads(env.state.read_text())
         state["networks"].append(
@@ -214,3 +218,44 @@ def test_req424_labelled_network_removed_when_down_fails(env, monkeypatch):
         )
         env.state.write_text(json.dumps(state))
     assert env.objects() == {}
+
+
+def test_req423_host_file_word_refused_before_compose(env):
+    env.commit('{"services": {"db": {"image": "x", "env_file": "../secrets.env"}}}', "bad")
+    base = git(env.repo, "rev-parse", "HEAD")
+    with pytest.raises(containers.EngineError, match="env_file") as raised:
+        with containers.lease("sys", COMPOSE, base, "t"):
+            pytest.fail("lease must be refused")
+    assert "secrets" not in str(raised.value)
+    assert env.compose() == []
+    assert not list(Path(containers._cwd(C)).glob("lease-*"))
+    assert env.objects() == {}
+
+
+def test_req423_compose_environment(env, monkeypatch):
+    monkeypatch.setenv("GH_TOKEN", "x")
+    monkeypatch.setenv("ORCH_SOME_SECRET", "y")
+    monkeypatch.setenv("CONTAINER_HOST", "unix:///inherited")
+    env.write_config('endpoint = "unix:///run/user/1000/podman/podman.sock"\n')
+    containers._cache.clear()
+    with containers.lease("sys", COMPOSE, env.base, "t"):
+        pass
+    sh_adds = {"PWD", "SHLVL", "_", "OLDPWD"}
+    allowed = set(containers.COMPOSE_ENV_ALLOW) | {"CONTAINER_HOST"} | sh_adds
+    calls = env.compose()
+    assert calls
+    for call in calls:
+        keys = set(call["env"])
+        assert "GH_TOKEN" not in keys and "ORCH_SOME_SECRET" not in keys
+        assert {"PATH", "CONTAINER_HOST"} <= keys
+        assert keys <= allowed
+        assert call["CONTAINER_HOST"] == "unix:///run/user/1000/podman/podman.sock"
+
+
+def test_req423_compose_environment_ignores_inherited_endpoint(env, monkeypatch):
+    monkeypatch.setenv("CONTAINER_HOST", "unix:///inherited")
+    with containers.lease("sys", COMPOSE, env.base, "t"):
+        pass
+    assert env.compose()
+    for call in env.compose():
+        assert "CONTAINER_HOST" not in call["env"]

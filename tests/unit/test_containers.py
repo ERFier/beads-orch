@@ -309,3 +309,37 @@ def test_req423_volume_names_dedup_and_option_like():
     assert containers.volume_names(rows) == ["a"]
     with pytest.raises(containers.EngineError, match="c1: bind mount"):
         containers.volume_names([_vol_row("--x")])
+
+
+@pytest.mark.parametrize(
+    ("text", "rule"),
+    [
+        ("env_file: ../s.env", "env_file"),
+        ("label_file: /etc/x", "label_file"),
+        ("build: /home/u", "build"),
+        ("extends: {file: ../c.yml}", "extends"),
+        ("include: [../c.yml]", "include"),
+        ('"env_file": x', "env_file"),
+        ("&k env_file", "env_file"),
+        ('{"build": "."}', "build"),
+        ('"env\\x5ffile": x', "backslash"),
+    ],
+)
+def test_req423_host_file_words(text, rule):
+    with pytest.raises(containers.EngineError) as raised:
+        containers.check_compose_text(text)
+    assert str(raised.value) == f"lease refused: compose file contains {rule}"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "image: org/build:1",
+        "image: build-tools",
+        "image: x/include.d",
+        "command: rebuild",
+        "prebuild_x: 1",
+    ],
+)
+def test_req423_word_inside_image_name(text):
+    containers.check_compose_text(text)
