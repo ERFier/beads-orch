@@ -5,8 +5,16 @@ from __future__ import annotations
 import argparse
 from collections.abc import Iterable
 
+import pytest
+
 from beads_orch import cli
 from beads_orch.cli import DESCRIPTION, HIDDEN_COMMANDS, build_parser
+
+
+@pytest.fixture(autouse=True)
+def wide_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
+    """argparse wraps help at the terminal width; pin it so the checks do not depend on COLUMNS."""
+    monkeypatch.setenv("COLUMNS", "200")
 
 
 def subparsers_action(parser: argparse.ArgumentParser) -> argparse._SubParsersAction:
