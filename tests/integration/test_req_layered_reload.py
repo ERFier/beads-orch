@@ -1,0 +1,108 @@
+"""All configuration layers reload together (ADR-0086, Decision 9)."""
+
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from beads_orch import layers
+from beads_orch.config import Config
+
+WORKSPACE = """[workspace]
+root = "."
+system_repo = "app"
+[repos.app]
+path = "app"
+level = "system"
+base_branch = "main"
+repo_config = ".orch/repo.toml"
+[roles]
+"""
+
+
+def _git(cwd: Path, *args: str) -> None:
+    subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+
+def _commit_repo_file(app: Path, text: str) -> None:
+    (app / ".orch").mkdir(exist_ok=True)
+    (app / ".orch" / "repo.toml").write_text(text)
+    _git(app, "add", ".")
+    _git(app, "commit", "-q", "-m", "repo file")
+
+
+@pytest.fixture
+def loaded(tmp_path, monkeypatch):
+    user = tmp_path / "user.toml"
+    user.write_text('[notify]\nchannels = ["a"]\n')
+    monkeypatch.setenv("ORCH_USER_CONFIG", str(user))
+    monkeypatch.setenv("ORCH_MACHINE_CONFIG", str(tmp_path / "no-machine.toml"))
+    monkeypatch.setattr(layers, "_ignored_logged", set())
+    app = tmp_path / "app"
+    app.mkdir()
+    _git(app, "init", "-q", "-b", "main")
+    _commit_repo_file(app, 'test_command = "echo one"\n')
+    path = tmp_path / "orch.toml"
+    path.write_text(WORKSPACE)
+    return Config().load(path), app, user
+
+
+def test_req447_merge_changes_the_repo_file(loaded, capsys):
+    cfg, app, _ = loaded
+    assert cfg.repos["app"]["test_command"] == "echo one"
+    _commit_repo_file(app, 'test_command = "echo two"\n')
+    cfg.reload_if_changed()
+    assert "config reloaded" in capsys.readouterr().out
+    assert cfg.repos["app"]["test_command"] == "echo two"
+
+
+def test_req447_broken_user_file_keeps_every_layer(loaded, capsys):
+    cfg, _, user = loaded
+    before = (dict(cfg.raw), dict(cfg.repos), dict(cfg.notify))
+    user.write_text("notify = [")
+    cfg.reload_if_changed()
+    out = capsys.readouterr().out
+    assert "config reload failed:" in out and str(user) in out
+    assert "config reloaded" not in out
+    assert (cfg.raw, cfg.repos, cfg.notify) == before
+    cfg.reload_if_changed()  # unchanged since the failure: not retried, not logged again
+    assert capsys.readouterr().out == ""
+    user.write_text('[notify]\nchannels = ["b"]\n')  # a later fix reloads
+    cfg.reload_if_changed()
+    assert "config reloaded" in capsys.readouterr().out
+    assert cfg.notify["channels"] == ["b"]
+
+
+def test_req447_no_source_change_no_reload(loaded, capsys):
+    cfg, _, _ = loaded
+    cfg.reload_if_changed()
+    cfg.reload_if_changed()
+    assert "config reload" not in capsys.readouterr().out
+
+
+def test_req447_change_during_load_is_not_lost(loaded, capsys, monkeypatch):
+    cfg, app, user = loaded
+    real = layers.load_layers
+
+    def racing(path, env=None):
+        result = real(path, env)  # every source was read ...
+        _commit_repo_file(app, 'test_command = "echo two"\n')  # ... then the base moves
+        user.write_text('[notify]\nchannels = ["z"]\n')
+        return result
+
+    monkeypatch.setattr(layers, "load_layers", racing)
+    fresh = Config().load(cfg.path)
+    assert fresh.repos["app"]["test_command"] == "echo one"
+    monkeypatch.setattr(layers, "load_layers", real)
+    fresh.reload_if_changed()
+    assert "config reloaded" in capsys.readouterr().out
+    assert fresh.repos["app"]["test_command"] == "echo two"
+    assert fresh.notify["channels"] == ["z"]

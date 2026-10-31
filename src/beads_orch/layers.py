@@ -660,6 +660,8 @@ class Loaded:
     merged: Merged
     stray: list[tuple[str, str]] = field(default_factory=list)  # (source, top-level table)
     states: dict[str, str] = field(default_factory=dict)  # scope -> "loaded" | "absent"
+    machine_path: Path | None = None  # where the machine file is (or would be)
+    fingerprint: tuple = ()  # source states seen before each read (reload comparison)
 
     def layer(self, scope: str) -> Layer | None:
         return next((layer for layer in self.layers if layer.scope == scope), None)
@@ -785,7 +787,12 @@ def _repo_parse(db: str, source: str, text: str) -> Layer:
 
 
 def repo_layer(
-    db: str, rc: Any, root: Path, merged: Merged, layers: list[Layer]
+    db: str,
+    rc: Any,
+    root: Path,
+    merged: Merged,
+    layers: list[Layer],
+    tips: dict[str, tuple[str, str]] | None = None,
 ) -> tuple[Layer | None, str | None]:
     """Read repo `db`'s file from its base branch tip: (layer, None) or (None, ignore reason).
 
@@ -796,6 +803,8 @@ def repo_layer(
     repo = (root / str(entry.get("path", db))).resolve()
     base = str(entry.get("base_branch", "main"))
     tip = _repo_tip(repo, base)
+    if tips is not None:
+        tips[db] = (base, tip)  # the tip this load read, for the reload fingerprint
     source, text, reason = _repo_read(db, rc, repo, base, tip)
     layer: Layer | None = None
     if reason is None:
@@ -854,8 +863,10 @@ def _without(layer: Layer, drop: list[str]) -> Layer:
 
 def load_layers(orch_toml: Path, env: Mapping[str, str] | None = None) -> Loaded:
     """Build the orch, team, user, machine and workspace layers and merge them."""
+    own = _file_state(orch_toml)  # stat before the read: a change in between reloads again
     text = orch_toml.read_text(encoding="utf-8")
     workspace = Layer("workspace", str(orch_toml), tomllib.loads(text), locate(text))
+    team_state = _team_package_state(workspace.data.get("team"))
     layers = [Layer("orch", "catalog", {}, {})]
     raw_team = workspace.data.get("team")
     team = team_layer(raw_team, orch_toml.parent) if raw_team is not None else None
@@ -868,6 +879,7 @@ def load_layers(orch_toml: Path, env: Mapping[str, str] | None = None) -> Loaded
     except KeyError as exc:  # Windows without APPDATA
         name = str(exc.args[0])
         raise LayerError("environment", None, name, f"{name} is not set") from None
+    seen = {scope: _file_state(path) for scope, path in paths.items()}
     found = {scope: read_file(path, scope) for scope, path in paths.items()}
     for scope, layer in found.items():
         states[scope] = "absent" if layer is None else "loaded"
@@ -885,12 +897,69 @@ def load_layers(orch_toml: Path, env: Mapping[str, str] | None = None) -> Loaded
     layers.append(_without(workspace, odd))
     merged = merge(layers)
     root = (orch_toml.parent / merged.data["workspace"].get("root", "..")).resolve()
+    tips: dict[str, tuple[str, str]] = {}
     for db, entry in merged.data.get("repos", {}).items():
         if not isinstance(entry, dict) or "repo_config" not in entry:
             continue
-        layer, reason = repo_layer(db, entry["repo_config"], root, merged, layers)
+        layer, reason = repo_layer(db, entry["repo_config"], root, merged, layers, tips)
         states[f"repo.{db}"] = "loaded" if reason is None else f"ignored: {reason}"
         if layer is not None:
             layers.append(layer)
             merged = merge(layers)
-    return Loaded(layers, merged, stray, states)
+    seen_print: tuple[tuple, ...] = (own, seen["user"], seen["machine"], team_state)
+    seen_print += tuple(("repo", db, *tips[db]) for db in sorted(tips))
+    return Loaded(
+        layers, merged, stray, states, machine_path=paths["machine"], fingerprint=seen_print
+    )
+
+
+# --- reload fingerprint (ADR-0086, Decision 9) -------------------------------
+
+_MISSING = ("missing",)
+_UNREADABLE = ("unreadable",)
+
+
+def _file_state(path: Path) -> tuple:
+    """(path, mtime_ns, size); a missing and an unreadable file get distinct stable markers."""
+    try:
+        info = path.stat()
+    except FileNotFoundError:
+        return (str(path), *_MISSING)
+    except OSError:
+        return (str(path), *_UNREADABLE)
+    return (str(path), info.st_mtime_ns, info.st_size)
+
+
+def _team_package_state(team: Any) -> tuple:
+    """The installed team file's state for the package form; the pin is in orch.toml."""
+    if not isinstance(team, dict) or "package" not in team:
+        return ()
+    try:
+        file = _team_file(team)
+        dist = importlib.metadata.distribution(str(team["package"]))
+        found = [p for p in dist.files or [] if str(p) == file or p.name == file]
+        if len(found) != 1:
+            return ("team-package", *_MISSING)
+        return ("team-package", _file_state(Path(str(dist.locate_file(found[0])))))
+    except (importlib.metadata.PackageNotFoundError, LayerError, OSError, ValueError):
+        return ("team-package", *_UNREADABLE)
+
+
+def fingerprint(cfg: Any) -> tuple:
+    """What a reload must compare: every source file and each repo-config base tip.
+
+    Only reads (`stat`, `git rev-parse`); never fetches.
+    """
+    parts: list[tuple] = [
+        _file_state(cfg.path),
+        _file_state(user_path()),
+        _file_state(schedule.settings_path()),
+        _team_package_state(cfg.raw.get("team")),
+    ]
+    for db, entry in sorted(cfg.repos.items()):
+        if not isinstance(entry, dict) or "repo_config" not in entry:
+            continue
+        repo = (cfg.root / str(entry.get("path", db))).resolve()
+        base = str(entry.get("base_branch", "main"))
+        parts.append(("repo", db, base, _repo_tip(repo, base)))
+    return tuple(parts)

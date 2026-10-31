@@ -509,12 +509,17 @@ def reload_if_changed() -> None:
     global _SETTINGS, _VERSION
     if _PATH is None:
         return
-    version = _version(_PATH)
+    loaded = config.C.layers if config.C.loaded else None
+    if loaded is not None and loaded.machine_path == _PATH:
+        # The config reload already re-read the machine file with every other layer.
+        version, data = loaded.machine_version, loaded.machine_raw
+    else:
+        version, data = _version(_PATH), None
     if version == _VERSION:
         return
     _VERSION = version
     try:
-        _SETTINGS = load(_PATH)
+        _SETTINGS = load(_PATH, data)
     except ScheduleError as exc:
         log(f"schedule reload failed: {exc}")
 
