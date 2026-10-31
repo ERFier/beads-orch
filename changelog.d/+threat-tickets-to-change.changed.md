@@ -1,0 +1,1 @@
+A threat-model ticket from the security review of a change's ticket is filed below the change's epic and merged into its integration branch, so it reaches the base branch with the change merge instead of conflicting with the running change.

@@ -54,6 +54,7 @@ from .gitops import (
     KeepError,
     _head,
     auto_merge,
+    change_of,
     commit_all,
     commit_body,
     commit_subject,
@@ -952,7 +953,7 @@ def process_review(db, i, role, rc, s):
         set_status(db, rid, "open")
         return
 
-    _file_new_threats(db, rid, tid, impl, res)
+    _file_new_threats(db, rid, tid, impl, res, s)
     s["reviews"].pop(key(db, rid), None)
     label_rm(db, tid, "awaiting-review")
     note = review_note(tool)
@@ -991,7 +992,22 @@ def process_review(db, i, role, rc, s):
     set_status(db, tid, "open")
 
 
-def _file_new_threats(db, rid, tid, impl, res):
+def _threat_change(db, tid, s, t):
+    """(epic issue, change name) when a threat for the review's database belongs below the
+    epic of an open integration change (ADR-0084), else None."""
+    if s is None or (isinstance(t, dict) and t.get("pre_existing") is True):
+        return None
+    found = change_of(db, tid, s, held=True)
+    if found is None:
+        return None
+    k, rec = found
+    epic = rec.get("epic")
+    if not epic or rec.get("change_merge"):
+        return None
+    return issue(db, epic), k.split(":", 1)[1].rstrip("/").rsplit("/", 1)[-1]
+
+
+def _file_new_threats(db, rid, tid, impl, res, s=None):
     for t in res.get("new_threats") or []:
         system = isinstance(t, dict) and t.get("system")
         text = t.get("threat", str(t)) if isinstance(t, dict) else str(t)
@@ -1000,17 +1016,27 @@ def _file_new_threats(db, rid, tid, impl, res):
             if system and is_system_level(C.system)
             else (db, "security-arch")
         )
-        nid = bd_create(
-            target,
-            f"Update threat model: {text[:50]}",
+        member = None if trole != "security-arch" else _threat_change(db, tid, s, t)
+        title = f"Update threat model: {text[:50]}"
+        desc = (
             f"Found in security review {rid} of {tid} ({db}):\n\n{text}\n\n"
             "Check and update the DFD, the STRIDE threat model, the requirements and "
-            "the risk register.",
-            [f"role:{trole}", "branch:docs"],
-            impl.get("priority", 2),
-            itype="chore",
+            "the risk register."
         )
-        log(f"{rid}: new threat → {target}/{nid}")
+        prio = impl.get("priority", 2)
+        if member:
+            epic = member[0]
+            v = label_value(epic, "change:")
+            if v is not None and change_value_ok(v):
+                lbls = ["role:security-arch", "branch:docs", f"change:{v}"]
+            else:
+                lbls = ["role:security-arch", "branch:docs"]
+            nid = bd_create(db, title, desc, lbls, prio, epic["id"], "chore", inherit_labels=False)
+        else:
+            nid = bd_create(
+                target, title, desc, [f"role:{trole}", "branch:docs"], prio, itype="chore"
+            )
+        log(f"{rid}: new threat → {target}/{nid}" + (f" (change {member[1]})" if member else ""))
 
 
 # ------------------------------------------------------------------ answer
