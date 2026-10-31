@@ -512,7 +512,7 @@ class Config:
         self.prompts_dir = self.home / ws["prompts_dir"] if ws.get("prompts_dir") else None
         # Agents call the generated <data_dir>/bin/orch-agent wrapper (ADR-0007 Decision 1).
         self.orch_cmd = "orch-agent"
-        self._fingerprint = layers.fingerprint(self)
+        self._fingerprint = loaded.fingerprint  # states seen before each read, not after
         self.loaded = True
         return self
 

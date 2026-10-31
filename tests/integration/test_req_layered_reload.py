@@ -86,3 +86,23 @@ def test_req447_no_source_change_no_reload(loaded, capsys):
     cfg.reload_if_changed()
     cfg.reload_if_changed()
     assert "config reload" not in capsys.readouterr().out
+
+
+def test_req447_change_during_load_is_not_lost(loaded, capsys, monkeypatch):
+    cfg, app, user = loaded
+    real = layers.load_layers
+
+    def racing(path, env=None):
+        result = real(path, env)  # every source was read ...
+        _commit_repo_file(app, 'test_command = "echo two"\n')  # ... then the base moves
+        user.write_text('[notify]\nchannels = ["z"]\n')
+        return result
+
+    monkeypatch.setattr(layers, "load_layers", racing)
+    fresh = Config().load(cfg.path)
+    assert fresh.repos["app"]["test_command"] == "echo one"
+    monkeypatch.setattr(layers, "load_layers", real)
+    fresh.reload_if_changed()
+    assert "config reloaded" in capsys.readouterr().out
+    assert fresh.repos["app"]["test_command"] == "echo two"
+    assert fresh.notify["channels"] == ["z"]
