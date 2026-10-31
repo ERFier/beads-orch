@@ -876,13 +876,15 @@ class TestFakeBdVersion:
         )
         assert r.returncode == 0, r.stderr
         assert r.stdout == (
-            "Usage:\n  bd update [id...] [flags]\n\nFlags:\n"
-            "      --assignee string       Assignee\n"
-            "      --claim                 Atomically claim the issue for BEADS_ACTOR\n"
-            "      --set-metadata key=value   Set a metadata key (repeatable)\n"
-            "      --unset-metadata key       Remove a metadata key (repeatable)\n"
-            "      --status string         Status\n"
-            "      --title string          Title\n"
+            "Usage: bd update [flags]\n\nFlags:\n"
+            "  --title <text>\n"
+            "  --status <status>\n"
+            "  --assignee <name>\n"
+            "  --claim\n"
+            "  --append-notes <text>\n"
+            "  -d, --description <text>\n"
+            "  --set-metadata <k=v>\n"
+            "  --unset-metadata <k>\n"
         )
         assert list(tmp_path.iterdir()) == []
 
