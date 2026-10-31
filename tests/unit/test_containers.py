@@ -683,3 +683,35 @@ def test_req423_c_x_podman_refused(text):
 
 def test_req423_c_x_podman_prefix_word_not_refused():
     containers.check_compose_text("x-podman-foo: 1")
+
+
+@pytest.mark.parametrize("value", ["/", "/home/user", " ", 1, None, [], {}, True])
+def test_req423_d_rootfs_refused(value):
+    row = {**_row(), "Rootfs": value}
+    with pytest.raises(containers.EngineError) as raised:
+        containers.check_containers([row], "p")
+    assert str(raised.value) == "c1: rootfs"
+
+
+@pytest.mark.parametrize("extra", [{}, {"Rootfs": ""}])
+def test_req423_d_rootfs_missing_or_empty_passes(extra):
+    containers.check_containers([{**_row(), **extra}], "p")
+
+
+def test_req423_d_rootfs_is_the_last_rule():
+    row = {**_row(CapAdd=["SYS_ADMIN"]), "Rootfs": "/"}
+    with pytest.raises(containers.EngineError, match="c1: cap_add$"):
+        containers.check_containers([row], "p")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "services:\n  a:\n    image: x\n    x-podman:\n      rootfs: /\n",
+        "services:\n  a:\n    image: x\n    x-podman.rootfs: /\n",
+    ],
+)
+def test_req423_d_x_podman_word_rule_covers_rootfs(text):
+    with pytest.raises(containers.EngineError) as raised:
+        containers.check_compose_text(text)
+    assert str(raised.value) == "lease refused: compose file contains x-podman"
