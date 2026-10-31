@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from typing import NamedTuple, TypeGuard
 
 from . import beads, shared
-from .config import key
+from .config import key, root_of
 from .flow import one_line
+from .gitops import _ID_OK
 
 HOLD_ORDER = ("needs-human", "awaiting-review", "ready-to-merge", "awaiting-repo")
 
@@ -253,3 +255,190 @@ def instance(db: str, row: dict, kind: str, step: str) -> dict:
         "step": step,
         "role": role,
     }
+
+
+class Mode(NamedTuple):
+    """Selection mode: neither set is live work; `ticket` or `change` narrows it."""
+
+    ticket: str | None = None
+    change: str | None = None
+
+
+def _id_ok(value: object) -> TypeGuard[str]:
+    return isinstance(value, str) and bool(_ID_OK.fullmatch(value)) and not value.startswith("-")
+
+
+def _rows(rows: object) -> list[dict]:
+    return [r for r in rows if _id(r) is not None] if isinstance(rows, list) else []
+
+
+def select(
+    rows_by_db: Mapping[str, list[dict]], mode: Mode, *, root_db: str | None = None
+) -> dict[str, list[dict]]:
+    """Decision 2: the rows of live work, of a ticket's tree or of a change, per repo.
+
+    Raises `LookupError(name)` when a ticket or change selects nothing.
+    """
+    picked: dict[str, list[dict]] = {}
+    if mode.ticket is not None:
+        root = root_of(mode.ticket) or mode.ticket
+        dbs = [root_db] if root_db is not None else list(rows_by_db)
+        for db in dbs:
+            for r in _rows(rows_by_db.get(db)):
+                tid = _id(r) or ""
+                if tid == root or tid.startswith(root + "."):
+                    picked.setdefault(db, []).append(r)
+        if not picked:
+            raise LookupError(mode.ticket)
+        return picked
+    if mode.change is not None:
+        if not beads.change_value_ok(mode.change):
+            raise LookupError(mode.change)
+        label = "change:" + mode.change
+        for db, rows in rows_by_db.items():
+            rows = _rows(rows)
+            roots = [_id(r) or "" for r in rows if label in _labels(r)]
+            for r in rows:
+                tid = _id(r) or ""
+                if any(tid == x or tid.startswith(x + ".") for x in roots):
+                    picked.setdefault(db, []).append(r)
+        if not picked:
+            raise LookupError(mode.change)
+        return picked
+    for db, rows in rows_by_db.items():
+        for r in _rows(rows):
+            labels = _labels(r)
+            if _is_open(r) or (
+                r.get("status") == "closed"
+                and ("awaiting-review" in labels or "ready-to-merge" in labels)
+            ):
+                picked.setdefault(db, []).append(r)
+    return picked
+
+
+def _all_relations(
+    rows_by_db: Mapping[str, list[dict]], state: dict, questions: object, system: str
+) -> set[tuple[str, str, str]]:
+    """Every relation (from, rel, to) of Decision 5 whose both ends are rows of `rows_by_db`."""
+    known = {
+        instance_id(db, tid)
+        for db, rows in rows_by_db.items()
+        for r in _rows(rows)
+        if (tid := _id(r)) is not None
+    }
+    found: set[tuple[str, str, str]] = set()
+
+    def add(frm: str, rel: str, to: str) -> None:
+        if frm in known and to in known:
+            found.add((frm, rel, to))
+
+    reviews = state.get("reviews")
+    reviews = reviews if isinstance(reviews, dict) else {}
+    for db, rows in rows_by_db.items():
+        for r in _rows(rows):
+            tid = _id(r) or ""
+            if not _id_ok(tid):
+                continue
+            me = instance_id(db, tid)
+            parent = r.get("parent")
+            if not _id_ok(parent):
+                head, dot, tail = tid.rpartition(".")
+                parent = head if dot and tail.isdigit() and _id_ok(head) else None
+            if parent:
+                add(me, "parent", instance_id(db, parent))
+            deps = r.get("dependencies")
+            for dep in deps if isinstance(deps, list) else []:
+                target = dep.get("id") if isinstance(dep, dict) else None
+                dtype = dep.get("dependency_type") if isinstance(dep, dict) else None
+                if not _id_ok(target) or not isinstance(dtype, str) or dtype == "parent-child":
+                    continue
+                rel = one_line(dtype, 40)
+                if rel:
+                    add(me, rel, instance_id(db, target))
+            if me not in reviews:
+                reviewed = shared.review_of(r)
+                if _id_ok(reviewed):
+                    add(me, "reviews", instance_id(db, reviewed))
+    for rkey, reviewed in reviews.items():
+        if isinstance(rkey, str) and _id_ok(reviewed):
+            rdb = next((d for d in rows_by_db if rkey.startswith(d + ":")), None)
+            if rdb is not None:
+                add(rkey, "reviews", instance_id(rdb, reviewed))
+    specs = state.get("specs")
+    for skey, spec in (specs if isinstance(specs, dict) else {}).items():
+        if not (isinstance(skey, str) and isinstance(spec, dict)):
+            continue
+        sdb = next((d for d in rows_by_db if skey.startswith(d + ":")), None)
+        change = spec.get("change_ticket")
+        tickets = spec.get("tickets")
+        if sdb is None or not _id_ok(change) or not isinstance(tickets, (dict, list)):
+            continue
+        for t in tickets:
+            if _id_ok(t):
+                add(instance_id(sdb, change), "plans", instance_id(sdb, t))
+    wps = state.get("wps")
+    for wtid, wp in (wps if isinstance(wps, dict) else {}).items():
+        if isinstance(wp, dict) and _id_ok(wtid) and _id_ok(wp.get("epic")):
+            target = wp.get("db")
+            if isinstance(target, str):
+                add(instance_id(system, wtid), "delegates", instance_id(target, wp["epic"]))
+    for q in questions if isinstance(questions, (list, tuple)) else []:
+        if not isinstance(q, dict):
+            continue
+        qdb, qid = q.get("db"), q.get("id")
+        if not (isinstance(qdb, str) and _id_ok(qid)):
+            continue
+        me = instance_id(qdb, qid)
+        if _id_ok(q.get("blocks")):
+            add(me, "asks", instance_id(qdb, q["blocks"]))
+        mirror = q.get("mirror")
+        if isinstance(mirror, dict) and isinstance(mirror.get("db"), str):
+            if _id_ok(mirror.get("id")):
+                add(instance_id(mirror["db"], mirror["id"]), "mirrors", me)
+    return found
+
+
+def closure(
+    selected: Mapping[str, list[dict]],
+    rows_by_db: Mapping[str, list[dict]],
+    *,
+    state: dict,
+    questions: object,
+    system: str,
+) -> tuple[dict[str, list[dict]], list[dict]]:
+    """Decision 2, one hop: the selection plus every row a relation links to a selected row.
+
+    Relations are kept only when at least one end is selected, so far ends carry only relations
+    to selected rows. Both ends of every relation are rows of the returned selection.
+    """
+    chosen = {
+        instance_id(db, tid)
+        for db, rows in selected.items()
+        for r in _rows(rows)
+        if (tid := _id(r)) is not None
+    }
+    kept = sorted(
+        rel
+        for rel in _all_relations(rows_by_db, state, questions, system)
+        if rel[0] in chosen or rel[2] in chosen
+    )
+    wanted = chosen | {end for frm, _, to in kept for end in (frm, to)}
+    out: dict[str, list[dict]] = {}
+    for db, rows in rows_by_db.items():
+        for r in _rows(rows):
+            tid = _id(r)
+            if tid is not None and instance_id(db, tid) in wanted:
+                out.setdefault(db, []).append(r)
+    return out, [{"from": frm, "to": to, "rel": rel} for frm, rel, to in kept]
+
+
+def relations(
+    selected: Mapping[str, list[dict]],
+    rows_by_db: Mapping[str, list[dict]],
+    *,
+    state: dict,
+    questions: object,
+    system: str,
+) -> list[dict]:
+    """The sorted, deduplicated relations of `closure`."""
+    return closure(selected, rows_by_db, state=state, questions=questions, system=system)[1]
