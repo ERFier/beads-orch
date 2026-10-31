@@ -10,14 +10,17 @@ import os
 import re
 import string
 import tempfile
-import tomllib
 import unicodedata
 from collections.abc import Callable
 from importlib import resources
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from . import secrets
 from .util import RUN_DIR_RE, log
+
+if TYPE_CHECKING:
+    from .layers import Loaded
 
 CONFIG_NAME = "orch.toml"
 DEFAULT_GATE_SHELL: list[str] = ["bash", "-lc"]
@@ -429,12 +432,20 @@ class Config:
 
     loaded = False
     keyring_service = secrets.DEFAULT_SERVICE
+    layers: Loaded | None = None  # set by load()
     tmp_root: Path | None = None  # set by load(); None: per-run dirs go to the system temp dir
 
     def load(self, path: Path) -> Config:
+        from . import layers  # lazily: confkeys imports this module
+
         path = Path(path).resolve()
         self._mtime_ns = path.stat().st_mtime_ns
-        data = tomllib.loads(path.read_text(encoding="utf-8"))
+        try:
+            loaded = layers.load_layers(path)
+        except layers.LayerError as e:
+            raise ConfigError(str(e)) from None
+        data = loaded.merged.data
+        self.layers = loaded
         self.path, self.home, self.raw = path, path.parent, data
         self.general = data.get("general", {})
         self.workspace = data["workspace"]

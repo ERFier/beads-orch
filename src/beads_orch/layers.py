@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import copy
+import os
 import re
+import stat
+import sys
 import tomllib
 import unicodedata
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field, replace
+from pathlib import Path
 from typing import Any
 
-from . import confkeys
+from . import confkeys, schedule
 
 _SEGMENT = r"""(?:[A-Za-z0-9_-]+|"(?:\\[^\r\n]|[^"\\\r\n])*"|'[^'\r\n]*')"""
 _KEY = rf"{_SEGMENT}(?:\s*\.\s*{_SEGMENT})*"
@@ -213,7 +217,9 @@ def _data_leaves(layer: Layer) -> Iterator[tuple[str, Any]]:
         prefix, items, depth = stack[-1]
         for key, value in items:
             path = f"{prefix}{key}"
-            if isinstance(value, dict):
+            if isinstance(value, dict) and not value:
+                yield path, value  # an empty table: kept, never replaces anything
+            elif isinstance(value, dict):
                 if depth >= _MAX_DEPTH:
                     raise LayerError(
                         layer.source, layer.lines.get(path), path[:_MAX_TEXT], "nesting too deep"
@@ -303,13 +309,15 @@ def check_layer(layer: Layer, *, strict: bool) -> None:
             if not _may_set(path, layer.scope):
                 raise LayerError(layer.source, line, path, _scope_text(path, layer.scope))
     own = f"repos.{layer.repo}" if layer.scope == "repo" else None
-    for path, _value in _data_leaves(layer):
+    for path, value in _data_leaves(layer):
         line = layer.lines.get(path)
         if layer.scope == "repo" and (own is None or not _under(path, own)):
             raise LayerError(
                 layer.source, line, path, f"{_clean(path)} is outside this repo ({_clean(own)})"
             )
         if confkeys.lookup(path) is None:
+            if isinstance(value, dict) and not value and confkeys.is_prefix(path):
+                continue
             if strict:
                 raise LayerError(layer.source, line, path, f"unknown key {_clean(path)}")
             continue
@@ -330,6 +338,25 @@ def _set_path(data: dict, path: str, value: Any) -> None:
             child = node[part] = {}
         node = child
     node[parts[-1]] = value
+
+
+def _blocked(data: dict, path: str) -> bool:
+    """True when a non-table value sits at `path` or above it."""
+    node: Any = data
+    for part in path.split("."):
+        if not isinstance(node, dict) or part not in node:
+            return False
+        node = node[part]
+    return not isinstance(node, dict)
+
+
+def _ensure_table(data: dict, path: str) -> None:
+    node = data
+    for part in path.split("."):
+        child = node.get(part)
+        if not isinstance(child, dict):
+            child = node[part] = {}
+        node = child
 
 
 def _drop_path(data: dict, path: str) -> None:
@@ -387,6 +414,11 @@ def merge(layers: list[Layer]) -> Merged:
             )
         for path, value in _data_leaves(layer):
             line = layer.lines.get(path)
+            if isinstance(value, dict) and not _blocked(data, path):
+                if any(_under(path, locked) for locked in locks):
+                    _violation(locks, layer, path, line, rm=False)
+                _ensure_table(data, path)
+                continue
             _violation(locks, layer, path, line, rm=False)
             replaced = [_flat(settings.pop(k)) for k in [k for k in settings if _under(k, path)]]
             parts = path.split(".")
@@ -427,3 +459,91 @@ def effective(merged: Merged, path: str) -> Setting:
     if setting is not None:
         return setting
     return Setting("orch", "catalog", None, None, [], None, unset=True)
+
+
+# --- loading (ADR-0086, Decisions 1 and 8) -----------------------------------
+
+# orch.toml tables that belong to the machine file; they stay unread there.
+_MACHINE_ONLY = ("host", "schedule", "profiles")
+
+
+def user_path(env: Mapping[str, str] | None = None, *, windows: bool | None = None) -> Path:
+    """Locate the user file; an empty `ORCH_USER_CONFIG` counts as unset."""
+    if env is None:
+        env = os.environ
+    if windows is None:
+        windows = sys.platform == "win32"
+    if override := env.get("ORCH_USER_CONFIG"):
+        return Path(override)
+    if windows:
+        return Path(env["APPDATA"]) / "orch" / "user.toml"
+    base = Path(xdg) if (xdg := env.get("XDG_CONFIG_HOME")) else Path.home() / ".config"
+    return base / "orch" / "user.toml"
+
+
+def read_file(path: Path, scope: str) -> Layer | None:
+    """Parse one layer file; None when it is missing, LayerError when it is unusable."""
+    source = str(path)
+    try:
+        if not stat.S_ISREG(path.stat().st_mode):
+            raise LayerError(source, None, "file", "expected a readable regular file")
+        text = path.read_text(encoding="utf-8")
+        data = tomllib.loads(text)
+    except FileNotFoundError:
+        return None
+    except LayerError:
+        raise
+    except (OSError, ValueError, RecursionError) as exc:  # ValueError covers TOML and decoding
+        raise LayerError(source, None, "file", _clean(exc)) from exc
+    return Layer(scope, source, data, locate(text))
+
+
+@dataclass
+class Loaded:
+    """The layers of one load, their merge, and what doctor and `orch config show` report."""
+
+    layers: list[Layer]
+    merged: Merged
+    stray: list[tuple[str, str]] = field(default_factory=list)  # (source, top-level table)
+    states: dict[str, str] = field(default_factory=dict)  # scope -> "loaded" | "absent"
+
+    def layer(self, scope: str) -> Layer | None:
+        return next((layer for layer in self.layers if layer.scope == scope), None)
+
+
+def _known_tables() -> frozenset[str]:
+    return frozenset(key.path.split(".")[0] for key in confkeys.KEYS)
+
+
+def _without(layer: Layer, drop: list[str]) -> Layer:
+    return replace(layer, data={k: v for k, v in layer.data.items() if k not in drop})
+
+
+def load_layers(orch_toml: Path, env: Mapping[str, str] | None = None) -> Loaded:
+    """Build the orch, user, machine and workspace layers and merge them."""
+    text = orch_toml.read_text(encoding="utf-8")
+    workspace = Layer("workspace", str(orch_toml), tomllib.loads(text), locate(text))
+    layers = [Layer("orch", "catalog", {}, {})]
+    stray: list[tuple[str, str]] = []
+    states = {"orch": "loaded"}
+    try:
+        paths = {"user": user_path(env), "machine": schedule.settings_path(env)}
+    except KeyError as exc:  # Windows without APPDATA
+        name = str(exc.args[0])
+        raise LayerError("environment", None, name, f"{name} is not set") from None
+    found = {scope: read_file(path, scope) for scope, path in paths.items()}
+    for scope, layer in found.items():
+        states[scope] = "absent" if layer is None else "loaded"
+        if layer is None:
+            continue
+        if scope == "machine":
+            known = _known_tables()
+            odd = [k for k in layer.data if k not in known]
+            stray.extend((layer.source, k) for k in odd)
+            layer = _without(layer, odd)
+        layers.append(layer)
+    odd = [k for k in _MACHINE_ONLY if k in workspace.data]
+    stray.extend((workspace.source, k) for k in odd)
+    states["workspace"] = "loaded"
+    layers.append(_without(workspace, odd))
+    return Loaded(layers, merge(layers), stray, states)
