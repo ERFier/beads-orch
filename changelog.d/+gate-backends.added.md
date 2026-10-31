@@ -1,1 +1,0 @@
-Gates can run through pluggable backends per stage (`[repos.<db>.gate_backends]`, default `shell`), replayed with `orch gate run`, with a `gate-definition` approval rule and a `gate-backends` doctor check.
