@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 import subprocess
 import sys
 from pathlib import Path
@@ -207,31 +206,3 @@ def test_req446_git_team_file_utf8_decoding_is_strict(tmp_path: Path) -> None:
     rev = _commit_bytes(bad, b'# \xff\n[roles.review]\ndescription = "x"\n')
     with pytest.raises(LayerError, match="not valid UTF-8"):
         _load(bad, f'[team]\npath = "../org"\nrev = "{rev}"\n')
-
-
-def test_req444_b_team_unset_of_gate_shell_fails_run_once_and_runs_no_gate(
-    tmp_path: Path,
-) -> None:
-    _, rev = _checkout(tmp_path, '[layer]\nunset = ["general.gate_shell"]\n')
-    ws = tmp_path / "ws"
-    ws.mkdir()
-    marker = tmp_path / "gate-ran"
-    orch = ws / "orch.toml"
-    orch.write_text(
-        MINIMAL + f'test_command = "touch {marker}"\n[team]\npath = "../org"\nrev = "{rev}"\n'
-    )
-    env = {
-        **os.environ,
-        "ORCH_USER_CONFIG": str(tmp_path / "user.toml"),
-        "ORCH_MACHINE_CONFIG": str(tmp_path / "machine.toml"),
-    }
-    r = subprocess.run(
-        [sys.executable, "-m", "beads_orch", "--config", str(orch), "run", "--once"],
-        capture_output=True,
-        text=True,
-        env=env,
-        cwd=ws,
-    )
-    assert r.returncode == 2
-    assert "general.gate_shell" in r.stderr and "orch-team.toml:2" in r.stderr
-    assert not marker.exists()

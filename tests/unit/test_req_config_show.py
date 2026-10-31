@@ -208,3 +208,75 @@ def test_req452_components_use_gate_rule_selection() -> None:
     assert [r["name"] for r in first["rules"]] == ["docs"]
     assert first["rules"][0]["source"] == "orch.toml" and first["rules"][0]["line"] == 12
     assert first["command"] == "make docs"
+
+
+def test_req451_overridden_plain_and_failing_keyring_leak_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sys
+    import types
+
+    def boom(service: str, name: str) -> str:
+        raise RuntimeError("backend says KR_BOOM_SECRET")
+
+    monkeypatch.setitem(sys.modules, "keyring", types.SimpleNamespace(get_password=boom))
+    monkeypatch.delenv("ORCH_SECRET_BOOM", raising=False)
+    user = lay(
+        "user",
+        "user.toml",
+        {
+            "notify": {
+                "ntfy_token": "plain_OLDSECRET",
+                "ntfy_url": "https://ntfy.sh/t?token=tk_URLSECRET",
+            }
+        },
+        {"notify.ntfy_token": 3, "notify.ntfy_url": 2},
+    )
+    ws = lay(
+        "workspace",
+        "orch.toml",
+        {"notify": {"ntfy_token": {"secret": "boom"}}},
+        {"notify.ntfy_token": 9},
+    )
+    cfg = cfg_of([user, ws])
+    seen = 0
+    for sel in (Selection(), Selection(diff=True), Selection(key="notify")):
+        recs = records(cfg, sel)
+        out = render_text(recs, scope_lines(cfg), []) + json.dumps(
+            render_json(sel, recs, scope_lines(cfg), [])
+        )
+        for leak in ("plain_OLDSECRET", "tk_URLSECRET", "KR_BOOM_SECRET"):
+            assert leak not in out, (sel, leak)
+        seen += 1
+    rec = by_key(records(cfg, Selection()), "notify.ntfy_token")
+    assert rec.secret is not None and rec.secret["resolves"] is False
+    assert rec.overrides == [{"scope": "user", "source": "user.toml", "line": 3}]
+    assert by_key(records(cfg, Selection()), "notify.ntfy_url").secret == {
+        "source": "plain",
+        "resolves": True,
+    }
+    assert seen == 3
+
+
+def test_req452_json_round_trips_hostile_repo_notes() -> None:
+    hostile = 'q"uote \\ back\x1b[31m\x07\x00\nnew sep'
+    repo = lay(
+        "repo",
+        "app@main:.orch/repo.toml",
+        {"repos": {"app": {"notes": hostile}}},
+        {"repos.app.notes": 1},
+        "app",
+    )
+    ws = lay(
+        "workspace",
+        "orch.toml",
+        {"repos": {"app": {"path": "app"}}},
+        {"repos.app.path": 1},
+    )
+    cfg = cfg_of([ws, repo])
+    recs = records(cfg, Selection(key="repos.app.notes"))
+    doc = json.loads(json.dumps(render_json(Selection(), recs, scope_lines(cfg), [])))
+    got = [k for k in doc["keys"] if k["key"] == "repos.app.notes"]
+    assert [k["value"] for k in got] == [hostile]
+    text = render_text(recs, scope_lines(cfg), [])
+    assert not any(c in text for c in "\x1b\x07\x00")

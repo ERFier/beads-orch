@@ -2792,13 +2792,15 @@ def cmd_config_show(a):
     """Print the effective keys with their provenance; writes nothing, takes no lock (ADR-0086)."""
     from . import layers
 
+    # log lines from records() go to stderr with --json
     picked = _config_select(a)
     if isinstance(picked, int):
         return picked
     sel, note = picked
-    recs = layers.records(C, sel)
-    comps = layers.components(C, sel.repo, sel.paths)
-    scopes = layers.scope_lines(C)
+    with contextlib.redirect_stdout(sys.stderr) if a.json else contextlib.nullcontext():
+        recs = layers.records(C, sel)
+        comps = layers.components(C, sel.repo, sel.paths)
+        scopes = layers.scope_lines(C)
     if note:
         print(f"config show: {note}", file=sys.stderr)
     if a.json:
@@ -4078,7 +4080,13 @@ def main(argv=None):
     a = parser.parse_args(argv)
     if getattr(a, "needs_config", True):
         try:
-            C.load(find_config(a.config))
+            # load log lines go to stderr when the command prints one JSON document
+            quiet = getattr(a, "json", False) and (a.cmd, getattr(a, "action", None)) == (
+                "config",
+                "show",
+            )
+            with contextlib.redirect_stdout(sys.stderr) if quiet else contextlib.nullcontext():
+                C.load(find_config(a.config))
         except ConfigError as e:
             print(e, file=sys.stderr)
             raise SystemExit(2) from e
