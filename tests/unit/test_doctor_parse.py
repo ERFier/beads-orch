@@ -181,6 +181,7 @@ def test_req453_config_layer_lines(tmp_path, monkeypatch):
     path = tmp_path / "orch.toml"
     path.write_text('[workspace]\nsystem_repo = "app"\n[repos.app]\npath = "app"\n[roles]\n')
     cfg = Config().load(path)
+    monkeypatch.setattr("beads_orch.doctor.all_dbs", lambda: ["app"])
     lines = doctor.run(doctor.make_context(cfg), only=["config-layers"])
     assert [(line.status, line.message) for line in lines] == [
         ("ok", "orch: catalog: loaded"),
