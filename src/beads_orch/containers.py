@@ -27,7 +27,7 @@ from .util import git, log, sh
 
 ENGINE_TIMEOUT = 120
 COMPOSE_TIMEOUT = 600
-HOST_FILE_WORDS = ("env_file", "label_file", "build", "extends", "include")
+HOST_FILE_WORDS = ("env_file", "label_file", "build", "extends", "include", "x-podman")
 COMPOSE_ENV_ALLOW = (
     "PATH",
     "HOME",
@@ -271,7 +271,50 @@ def _has_bind(mounts: Any, host: dict[str, Any]) -> bool:
     return any(isinstance(m, dict) and m.get("Type") == "bind" for m in hmounts)
 
 
-def check_containers(inspect_rows: list[dict[str, Any]], project: str) -> None:
+SECURITY_OPT_ALLOW = frozenset(
+    {"no-new-privileges", "no-new-privileges:true", "no-new-privileges=true"}
+)
+NAMESPACE_KEYS = ("NetworkMode", "PidMode", "IpcMode", "UTSMode", "UsernsMode", "CgroupnsMode")
+NAMESPACE_ALLOW = frozenset(
+    {"", "default", "private", "shareable", "none", "bridge", "slirp4netns", "pasta"}
+)
+USERNS_ALLOW = NAMESPACE_ALLOW | {"auto", "keep-id", "nomap"}
+
+
+def _security_opt_ok(host: dict[str, Any]) -> bool:
+    opts = host.get("SecurityOpt")
+    if opts is None:
+        return True
+    return isinstance(opts, list) and all(
+        isinstance(o, str) and o in SECURITY_OPT_ALLOW for o in opts
+    )
+
+
+def _namespace_ok(
+    host: dict[str, Any],
+    row: dict[str, Any],
+    inspect_rows: list[dict[str, Any]],
+    networks: frozenset[str],
+) -> bool:
+    others = {v for r in inspect_rows if r is not row for v in (r.get("Id"), _row_name(r)) if v}
+    for key in NAMESPACE_KEYS:
+        if key not in host:
+            continue
+        value = host[key]
+        if not isinstance(value, str):
+            return False
+        allow = USERNS_ALLOW if key == "UsernsMode" else NAMESPACE_ALLOW
+        if value in allow or (key == "NetworkMode" and value in networks):
+            continue
+        if value.startswith("container:") and value[len("container:") :] in others:
+            continue
+        return False
+    return True
+
+
+def check_containers(
+    inspect_rows: list[dict[str, Any]], project: str, networks: frozenset[str] = frozenset()
+) -> None:
     """Refuse a project whose container has host access (ADR-0083 Decision 6, step 4)."""
     for row in inspect_rows:
         host = row.get("HostConfig")
@@ -294,6 +337,10 @@ def check_containers(inspect_rows: list[dict[str, Any]], project: str) -> None:
             rule = "host pid"
         elif host.get("IpcMode") == "host":
             rule = "host ipc"
+        elif not _security_opt_ok(host):
+            rule = "security options"
+        elif not _namespace_ok(host, row, inspect_rows, networks):
+            rule = "namespace"
         if rule:
             raise EngineError(f"{_safe(_row_name(row))[:NAME_LIMIT]}: {rule}")
 
@@ -399,6 +446,17 @@ def _labelled(cfg: Config, kind: str, project: str) -> list[str]:
     return [i for i in (_row_id(r) for r in _rows(out)) if i]
 
 
+def _labelled_names(cfg: Config, kind: str, project: str) -> frozenset[str]:
+    args = _listing(kind, _required(cfg).engine)
+    if args is None:
+        return frozenset()
+    out = engine_call(
+        cfg, [*args, "--filter", f"label={COMPOSE_PROJECT_KEY}={project}", "--format", "json"]
+    )
+    names = (r.get("Name", r.get("name")) for r in _rows(out))
+    return frozenset(n for n in names if isinstance(n, str) and n and not n.startswith("-"))
+
+
 def _remove_labelled(cfg: Config, project: str, keep_volumes: bool) -> None:
     removal = {
         "containers": ["rm", "-f"],
@@ -496,7 +554,7 @@ def lease(
         rows = _rows(engine_call(cfg, ["inspect", *ids])) if ids else []
         if not ids or len(rows) != len(ids):
             raise EngineError("lease refused: created containers could not be checked")
-        check_containers(rows, project)
+        check_containers(rows, project, _labelled_names(cfg, "networks", project))
         names = volume_names(rows)
         if names:
             check_volumes(rows, _volume_rows(cfg, rows, names))
