@@ -61,3 +61,15 @@ def test_req421_endpoint_accepts_a_secret_reference(tmp_path, monkeypatch):
 
 def test_req421_no_table_means_no_settings(tmp_path):
     assert containers.settings(Config().load(write(tmp_path))) is None
+
+
+def test_req421_endpoint_env_is_scrubbed_and_listed(tmp_path, monkeypatch):
+    from beads_orch import secrets
+    from beads_orch.util import child_env
+
+    cfg = load(tmp_path, 'engine = "podman"\nendpoint = { secret = "eng", env = "MY_ENGINE_URL" }')
+    monkeypatch.setattr(secrets, "_provider", lambda: cfg.raw)
+    env = child_env({"MY_ENGINE_URL": "ssh://u:p@h", "MY_OTHER": "x"})
+    assert "MY_ENGINE_URL" not in env
+    assert "MY_OTHER" in env
+    assert [k for k, _ in secrets.references(cfg.raw)] == [("containers", "endpoint")]

@@ -65,7 +65,7 @@ def test_req422_supported_variants(tmp_path, monkeypatch, table, info, expected)
         ('engine = "podman"', PODMAN_ROOTFUL, "allow_rootful"),
         ('engine = "docker"\nendpoint = "tcp://h:2375"', DOCKER_ROOTLESS, "tls_dir"),
         ('engine = "podman"\nendpoint = "tcp://h:2375"', PODMAN_ROOTLESS, "tcp://"),
-        ('engine = "docker"\nendpoint = "ftp://h"', DOCKER_ROOTLESS, "ftp://h"),
+        ('engine = "docker"\nendpoint = "ftp://h"', DOCKER_ROOTLESS, "ftp://"),
     ],
 )
 def test_req422_refused_variants(tmp_path, monkeypatch, table, info, named):
@@ -96,3 +96,18 @@ def test_req421_container_engine_feature_registered(tmp_path):
     assert not feature.configured(without)
     with_table = Config().load(write(tmp_path, general='[containers]\nengine = "podman"'))
     assert feature.applies(with_table) and feature.configured(with_table)
+
+
+def test_req422_unsupported_scheme_text_hides_the_endpoint(tmp_path, monkeypatch):
+    with pytest.raises(containers.EngineError) as e:
+        classify(tmp_path, monkeypatch, 'engine = "podman"\nendpoint = "ftp://u:pw@h"', {})
+    assert "pw" not in str(e.value)
+    assert "ftp://" in str(e.value)
+
+
+def test_req422_compose_call_refuses_plain_tcp(tmp_path):
+    cfg = Config().load(
+        write(tmp_path, general='[containers]\nengine = "docker"\nendpoint = "tcp://h:2375"')
+    )
+    with pytest.raises(containers.EngineError, match="tls_dir"):
+        containers.compose_call(cfg, ["ps"])

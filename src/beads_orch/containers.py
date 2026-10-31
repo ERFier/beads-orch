@@ -102,9 +102,15 @@ def _run(cfg: Config, cmd: list[str], timeout: float, env: dict[str, str] | None
     return result.stdout
 
 
+def _refuse_plain_tcp(st: Settings) -> None:
+    if st.endpoint.startswith("tcp://") and not st.tls_dir:
+        raise EngineError("containers.endpoint tcp:// needs containers.tls_dir")
+
+
 def engine_call(cfg: Config, args: list[str], timeout: float = ENGINE_TIMEOUT) -> str:
     """Run the engine program with the endpoint option; return its stdout."""
     st = _required(cfg)
+    _refuse_plain_tcp(st)
     cmd = [st.engine]
     if st.endpoint:
         cmd += ["--url" if st.engine == "podman" else "-H", st.endpoint]
@@ -114,6 +120,7 @@ def engine_call(cfg: Config, args: list[str], timeout: float = ENGINE_TIMEOUT) -
 def compose_call(cfg: Config, args: list[str], timeout: float = COMPOSE_TIMEOUT) -> str:
     """Run the compose command; the endpoint reaches it only through its environment."""
     st = _required(cfg)
+    _refuse_plain_tcp(st)
     env: dict[str, str] = {}
     if st.endpoint:
         env["CONTAINER_HOST" if st.engine == "podman" else "DOCKER_HOST"] = st.endpoint
@@ -141,7 +148,10 @@ def variant(cfg: Config) -> str:
         return _cache[st]
     scheme = st.endpoint.partition("://")[0] + "://" if "://" in st.endpoint else ""
     if st.endpoint and scheme not in SCHEMES:
-        raise EngineError(f"containers.endpoint scheme is not supported: {_safe(st.endpoint)}")
+        raise EngineError(
+            f"containers.endpoint scheme {_safe(scheme or '(none)')[:16]} is not supported; "
+            "use unix://, ssh:// or tcp://"
+        )
     if scheme == "tcp://":
         if st.engine != "docker":
             raise EngineError("containers.endpoint tcp:// needs engine = docker; use ssh://")

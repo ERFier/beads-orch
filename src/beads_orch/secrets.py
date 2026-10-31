@@ -9,7 +9,11 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
 Key = tuple[str, str]
-SECRET_KEYS: tuple[Key, ...] = (("notify", "ntfy_url"), ("notify", "ntfy_token"))
+SECRET_KEYS: tuple[Key, ...] = (
+    ("notify", "ntfy_url"),
+    ("notify", "ntfy_token"),
+    ("containers", "endpoint"),
+)
 URL_KEY: Key = ("notify", "ntfy_url")
 TOKEN_KEY: Key = ("notify", "ntfy_token")
 NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
