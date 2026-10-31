@@ -7,6 +7,7 @@ import re
 import xml.etree.ElementTree as ET
 
 from .flow import one_line
+from .journal import duration_text
 
 
 def _identifier(value: object) -> str:
@@ -30,7 +31,118 @@ def _dot_str(value: object) -> str:
     return f'"{text}"'
 
 
+def _bead(instance: dict) -> str:
+    """The bead id: the instance id after its repo prefix."""
+    return str(instance["id"]).partition(":")[2] or str(instance["id"])
+
+
+def _by_repo(instances: list[dict]) -> dict[str, list[dict]]:
+    repos: dict[str, list[dict]] = {}
+    for instance in sorted(instances, key=lambda i: (str(i["repo"]), str(i["id"]))):
+        repos.setdefault(str(instance["repo"]), []).append(instance)
+    return repos
+
+
+def _node_label(instance: dict) -> str:
+    parts = [_bead(instance), instance["status"], instance["step"]]
+    return " \u00b7 ".join(one_line(part) for part in parts)
+
+
+def _instances_text(doc: dict) -> str:
+    instances = {str(i["id"]): i for i in doc["instances"]}
+    children: dict[str, list[str]] = {}
+    parent_of: dict[str, str] = {}
+    outgoing: dict[str, list[dict]] = {}
+    for relation in doc["relations"]:
+        if relation["rel"] == "parent":
+            child, parent = str(relation["from"]), str(relation["to"])
+            if child in instances and parent in instances and child not in parent_of:
+                parent_of[child] = parent
+                children.setdefault(parent, []).append(child)
+        else:
+            outgoing.setdefault(str(relation["from"]), []).append(relation)
+    order = sorted(instances.values(), key=lambda i: (str(i["repo"]), str(i["id"])))
+    lines: list[str] = []
+    seen: set[str] = set()
+
+    def show(key: str, depth: int) -> None:
+        seen.add(key)
+        instance = instances[key]
+        pad = "  " * depth
+        line = (
+            f"{pad}{_identifier(instance['id'])} [{one_line(instance['kind'])}] "
+            f"{one_line(instance['status'])} {one_line(instance.get('role') or '-')} "
+            f"@{one_line(instance['step'])}"
+        )
+        if "queue" in instance:
+            line += f" queue #{instance['queue']}"
+        loops = ", ".join(
+            f"{one_line(k)} {v}" for k, v in sorted(instance.get("loops", {}).items()) if v
+        )
+        if loops:
+            line += f" {loops}"
+        lines.append(line)
+        for relation in outgoing.get(key, []):
+            lines.append(f"{pad}  \u21b3 {one_line(relation['rel'])} {_identifier(relation['to'])}")
+        if instance.get("path"):
+            steps = ", ".join(
+                f"{one_line(record['step'])} {duration_text(record['duration_s'])}"
+                for record in instance["path"]
+            )
+            lines.append(f"{pad}  path: {steps}")
+        for child in sorted(children.get(key, [])):
+            if child not in seen:
+                show(child, depth + 1)
+
+    for instance in order:
+        if str(instance["id"]) not in parent_of:
+            show(str(instance["id"]), 0)
+    for instance in order:  # a parent cycle has no root
+        if str(instance["id"]) not in seen:
+            show(str(instance["id"]), 0)
+    return "\n".join(lines)
+
+
+def _instances_mermaid(doc: dict) -> str:
+    lines = ["flowchart LR"]
+    names: dict[str, str] = {}
+    for n, (repo, members) in enumerate(_by_repo(doc["instances"]).items()):
+        lines.append(f"  subgraph repo_{n}[{_mermaid_label(repo)}]")
+        for instance in members:
+            names[str(instance["id"])] = f"i{len(names)}"
+            label = _mermaid_label(_node_label(instance))
+            lines.append(f"    {names[str(instance['id'])]}[{label}]")
+        lines.append("  end")
+    for relation in doc["relations"]:
+        source, target = names.get(str(relation["from"])), names.get(str(relation["to"]))
+        if source is not None and target is not None:
+            lines.append(f"  {source} -->|{_mermaid_label(relation['rel'])}| {target}")
+    return "\n".join(lines)
+
+
+def _instances_dot(doc: dict) -> str:
+    lines = ["digraph orch_flow {"]
+    names: dict[str, str] = {}
+    for n, (repo, members) in enumerate(_by_repo(doc["instances"]).items()):
+        lines.append(f"  subgraph {_dot_str(f'cluster_{n}')} {{")
+        lines.append(f"    label={_dot_str(one_line(repo))};")
+        for instance in members:
+            names[str(instance["id"])] = f"i{len(names)}"
+            label = _dot_str(_node_label(instance))
+            lines.append(f"    {_dot_str(names[str(instance['id'])])} [label={label}];")
+        lines.append("  }")
+    for relation in doc["relations"]:
+        source, target = names.get(str(relation["from"])), names.get(str(relation["to"]))
+        if source is not None and target is not None:
+            label = _dot_str(one_line(relation["rel"]))
+            lines.append(f"  {_dot_str(source)} -> {_dot_str(target)} [label={label}];")
+    lines.append("}")
+    return "\n".join(lines)
+
+
 def _text(doc: dict) -> str:
+    if doc.get("instances"):
+        return _instances_text(doc)
     lines = []
     for level in doc["levels"]:
         lines.append(f"{_identifier(level['level'])} ({one_line(doc['repo'])})")
@@ -54,6 +166,8 @@ def _text(doc: dict) -> str:
 
 
 def _mermaid(doc: dict) -> str:
+    if doc.get("instances"):
+        return _instances_mermaid(doc)
     lines = ["flowchart LR"]
     shapes = {
         "start": ("([", "])"),
@@ -80,6 +194,8 @@ def _mermaid(doc: dict) -> str:
 
 
 def _dot(doc: dict) -> str:
+    if doc.get("instances"):
+        return _instances_dot(doc)
     lines = ["digraph orch_flow {"]
     for level in doc["levels"]:
         name = level["level"]
@@ -109,6 +225,9 @@ _ROW_GAP = 120
 _POOL_GAP = 60
 _POOL_LEFT = 60  # pool header strip plus margin
 _POOL_TOP = 30
+_NOTE_IDS = 10  # bead ids named in one annotation
+_NOTE_W = 160
+_NOTE_H = 24  # with a 4 px gap the annotation of a node in the top row still fits in the pool
 _COLUMN = 100  # widest shape; a layer's shapes are centred in a column of this width
 
 Point = tuple[int, int]
@@ -263,6 +382,9 @@ def _bpmn(doc: dict) -> str:
     plane_items: list[ET.Element] = []
     offset = 0
     plane_id = make_id("plane")
+    at_step: dict[str, list[dict]] = {}
+    for instance in doc.get("instances", []):
+        at_step.setdefault(str(instance["step"]), []).append(instance)
     for level in doc["levels"]:
         name = level["level"]
         pool_id, process_id = make_id(name, "pool"), make_id(name, "process")
@@ -310,12 +432,43 @@ def _bpmn(doc: dict) -> str:
                 notes.append(f"guards {', '.join(one_line(g) for g in edge['guards'])}")
             if notes:
                 ET.SubElement(flow, _q("bpmn", "documentation")).text = "; ".join(notes)
+        overlays: list[tuple[str, str, str, int, int, int, int]] = []
+        for node in level["nodes"]:
+            members = at_step.get(f"{name}:{node['id']}", [])
+            if not members:
+                continue
+            ids = [one_line(_bead(i)) for i in members[:_NOTE_IDS]]
+            if len(members) > _NOTE_IDS:
+                ids.append(f"+{len(members) - _NOTE_IDS} more")
+            note_id = make_id(node_ids[node["id"]], "note")
+            link_id = make_id(note_id, "link")
+            note = ET.SubElement(process, _q("bpmn", "textAnnotation"), {"id": note_id})
+            ET.SubElement(note, _q("bpmn", "text")).text = ", ".join(ids)
+            ET.SubElement(
+                process,
+                _q("bpmn", "association"),
+                {"id": link_id, "sourceRef": node_ids[node["id"]], "targetRef": note_id},
+            )
+            x, y, w, h = positions[node["id"]]
+            centre = x + w // 2
+            overlays.append(
+                (
+                    node_ids[node["id"]],
+                    note_id,
+                    link_id,
+                    centre - _NOTE_W // 2,
+                    y - _NOTE_H - 4,
+                    y,
+                    centre,
+                )
+            )
         extent = max(
             [y + h for _, y, _, h in positions.values()]
             + [y for points in waypoints.values() for _, y in points]
             + [_POOL_TOP]
         )
         width = max([x + w for x, _, w, _ in positions.values()] + [_POOL_LEFT]) + 30
+        width = max([width] + [nx + _NOTE_W + 30 for _, _, _, nx, _, _, _ in overlays])
         height = extent + 30
         shape = ET.Element(
             _q("bpmndi", "BPMNShape"), {"id": make_id(pool_id, "di"), "bpmnElement": pool_id}
@@ -337,6 +490,24 @@ def _bpmn(doc: dict) -> str:
             )
             for x, y in waypoints[edge["id"]]:
                 ET.SubElement(shape, _q("di", "waypoint"), {"x": str(x), "y": str(y + offset)})
+            plane_items.append(shape)
+        for _, note_id, link_id, nx, ny, node_top, centre in overlays:
+            shape = ET.Element(
+                _q("bpmndi", "BPMNShape"),
+                {"id": make_id(note_id, "di"), "bpmnElement": note_id},
+            )
+            _bounds(shape, nx, ny + offset, _NOTE_W, _NOTE_H)
+            plane_items.append(shape)
+            shape = ET.Element(
+                _q("bpmndi", "BPMNEdge"),
+                {"id": make_id(link_id, "di"), "bpmnElement": link_id},
+            )
+            for point_y in (ny + _NOTE_H, node_top):
+                ET.SubElement(
+                    shape,
+                    _q("di", "waypoint"),
+                    {"x": str(centre), "y": str(point_y + offset)},
+                )
             plane_items.append(shape)
         offset += height + _POOL_GAP
     root.extend(processes)

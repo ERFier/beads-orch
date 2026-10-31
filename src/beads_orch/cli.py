@@ -48,6 +48,7 @@ from . import (
 from .beads import (
     bd,
     bd_create,
+    change_value_ok,
     closed_with_labels,
     dep_add,
     find_backlog,
@@ -1215,6 +1216,14 @@ def _queue_reason_text(reason: str, detail: str) -> str:
     return f"{QUEUE_REASONS[reason]}: {text}" if text else QUEUE_REASONS[reason]
 
 
+def pause_inputs(s, now: datetime) -> tuple[frozenset[str], dict[str, str]]:
+    """The paused repos and their `until` texts that `loop.dispatch_order` takes; reads only."""
+    from .loop import _until_text
+
+    active = {p: e for p, e in pause_entries(s, now).items() if e["active"]}
+    return frozenset(active), {p: _until_text(e["until"]) for p, e in active.items()}
+
+
 def cmd_queue(a):
     """Print the dispatch order and, with --all, why other tickets wait; writes nothing."""
     from . import schedule  # lazy: agentcli imports cli and must not load schedule (REQ-255)
@@ -1239,13 +1248,12 @@ def cmd_queue(a):
         held_by_schedule = st is not None and "tickets" in schedule.active(st, schedule.now()).hold
     except schedule.ScheduleError:
         pass
-    active = {p: e for p, e in pause_entries(s, now).items() if e["active"]}
-    paused_until = {p: _until_text(e["until"]) for p, e in active.items()}
+    active, paused_until = pause_inputs(s, now)
     open_by_db: dict[str, list[dict]] = {}
     skipped: list[tuple[str, str, str]] = []
     order: dict[str, list] = {db: [] for db in ready_by_db}
     for db, c in dispatch_order(
-        frozenset(active),
+        active,
         paused_until,
         s,
         ready_by_db,
@@ -2577,6 +2585,31 @@ def cmd_flow_show(a):
     return 0
 
 
+def cmd_graph(a):
+    """Print the live work of all repos as orch-flow instances; takes no lock, writes nothing."""
+    from . import graph
+
+    if a.change is not None and not change_value_ok(a.change):
+        print(f"graph: invalid change name {one_line(a.change, 64)!r}", file=sys.stderr)
+        return 2
+    mode = graph.Mode(ticket=a.ticket, change=a.change)
+    try:
+        doc, failed = graph.collect(mode)
+    except LookupError as e:
+        what = "change" if a.change is not None else "ticket"
+        print(f"graph: unknown {what} {one_line(str(e), 64)!r}", file=sys.stderr)
+        return 2
+    for line in failed:
+        print(line, file=sys.stderr)
+    problems = flowdef.validate(doc)
+    for p in problems:
+        print(f"graph: {p}", file=sys.stderr)
+    if problems:
+        return 1
+    print(flowrender.render(doc, a.format))
+    return 1 if failed else 0
+
+
 def cmd_prompts_show(a):
     """Print the next-run prompt of a role or ticket part by part; writes nothing (ADR-0063)."""
     from . import agents
@@ -3144,6 +3177,27 @@ def build_parser():
     y.add_argument("--json", action="store_true", help="print the parts as one JSON object")
     x.set_defaults(f=cmd_prompts)
 
+    x = sub.add_parser(
+        "graph",
+        help="print the live tickets, changes and reviews as instances of the flow",
+        description=(
+            "Read-only: takes no lock, writes no state, journal or file, runs only bd list, "
+            "show and ready, starts no agent. Without a selection it shows the open work and "
+            "the tickets in review or waiting for approval of every repo."
+        ),
+    )
+    g = x.add_mutually_exclusive_group()
+    _arg(g, "none", "ticket", nargs="?", metavar="TICKET", help="only this ticket and its tree")
+    _arg(g, "changes", "--change", metavar="NAME", help="only the tickets of this change")
+    _arg(
+        x,
+        "none",
+        "--format",
+        choices=["text", "mermaid", "dot", "bpmn", "json"],
+        default="text",
+        help="output format (default: text)",
+    )
+    x.set_defaults(f=cmd_graph, skip_plugins=True)  # reads only; no hook event (ADR-0085)
     x = sub.add_parser("flow", help="print orch's built-in flow of tickets, changes and pipeline")
     fs = x.add_subparsers(dest="action", required=True, metavar="ACTION", help="what to do")
     y = fs.add_parser(

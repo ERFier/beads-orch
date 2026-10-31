@@ -1,6 +1,6 @@
 # Flow graph
 
-`orch flow show --format json` prints the `orch-flow` document, version 1 ([ADR-0080](../adr/0080-flow-show.md)). It describes the built-in flow of one repo as a graph: the `pipeline`, `change` and `ticket` levels, plus an instance layer for tools that show live work. This page is the contract for readers such as orch-ui. The command is read-only; see [The flow as data](../architecture.md#the-flow-as-data) for the generated diagrams.
+`orch flow show --format json` and `orch graph --format json` print the `orch-flow` document, version 1 ([ADR-0080](../adr/0080-flow-show.md)). It describes the built-in flow of one repo as a graph: the `pipeline`, `change` and `ticket` levels, plus an instance layer for tools that show live work. This page is the contract for readers such as orch-ui. The command is read-only; see [The flow as data](../architecture.md#the-flow-as-data) for the generated diagrams.
 
 ```json
 {"schema": "orch-flow", "v": 1, "repo": "beads-orch",
@@ -23,8 +23,8 @@
 | `v` | integer | document version, `1` |
 | `repo` | string | the repo the levels were built for |
 | `levels` | array of level | one entry per level: `pipeline`, `change`, `ticket` |
-| `instances` | array of instance | live items; orch emits `[]` |
-| `relations` | array of relation | links between instances; orch emits `[]` |
+| `instances` | array of instance | live items; `orch flow show` emits `[]`, `orch graph` fills it |
+| `relations` | array of relation | links between instances; `orch flow show` emits `[]`, `orch graph` fills it |
 
 ## Level
 
@@ -80,18 +80,29 @@ The guards map to code: `base-check` is `gitops.ensure_base`, `merge-gate` is `g
 
 ## Instance layer
 
-`instances` and `relations` are lists of records. Every key below is required and is a non-null string.
+`instances` and `relations` are lists of records. `orch flow show` emits both empty; `orch graph` ([ADR-0085](../adr/0085-orch-graph.md)) fills them from Beads, orch's state and the run journal, read-only, across all repos. The document version stays 1. Every key in the first table of each record is required and is a non-null string; the optional keys are listed after it.
 
 ### Instance
 
 | Key | Type | Meaning |
 |---|---|---|
-| `id` | string | unique among the instances |
+| `id` | string | unique among the instances; `orch graph` writes `<repo>:<bead id>` |
 | `kind` | string | one of `ticket`, `change`, `review`, `question` or `work-package` |
 | `repo` | string | the repo the instance belongs to |
 | `title` | string | display text |
 | `status` | string | the instance's status; no fixed enumeration in v1 |
 | `step` | string | links the instance to a node as `<level>:<node>`, for example `ticket:attempt-gate` |
+
+Optional keys, written by `orch graph` and absent when there is nothing to show:
+
+| Key | Type | Meaning |
+|---|---|---|
+| `role` | string or `null` | the ticket's role (`beads.role_of`) |
+| `loops` | object | bound id of the `ticket` level (`attempts`, `review-rounds`, `sendbacks`, `replans`) to an integer ≥ 0, so a reader can put a count on the edge that carries the bound |
+| `path` | array of record | measured past steps from the run journal, in journal order: `{step, start, end, duration_s, outcome}`; `step` is an existing `<level>:<node>`, `start`, `end` and `outcome` are strings, `duration_s` is a number ≥ 0 |
+| `queue` | integer ≥ 1 | the 1-based dispatch queue position, as `orch queue` prints it; absent for items the loop would not start now |
+
+The `kind` of an instance is the first rule that applies: `question` (a question file names the row), `work-package` (a key of the state's `wps`), `change` (a top-level epic labelled `change:<name>`), `review` (a review role, or a recorded review of its parent), else `ticket`. The `step` follows a fixed table per kind (a question's step is `ticket:closed`, `ticket:needs-human` or `ticket:implement`; a change's step is `change:done`, a pipeline step, `change:plan`, `change:replan`, `change:archive`, `change:change-merge` or `change:tickets`). For a ticket, the first rule that applies: merged (`ticket:merged`), a hold label (`needs-human` to `ticket:needs-human`, `awaiting-review` to `ticket:review`, `ready-to-merge` to `ticket:approval`, `awaiting-repo` to `ticket:implement`), closed (`ticket:closed`), a review, replan, plan or archive role (`ticket:review`, `ticket:replan`, `change:plan`, `change:archive`), status `in_progress` (`ticket:implement`), else `ticket:start`. The full tables are in [ADR-0085](../adr/0085-orch-graph.md), Decisions 3 and 4. A wrong step changes the picture, never an action.
 
 ### Relation
 
@@ -101,7 +112,19 @@ The guards map to code: `base-check` is `gitops.ensure_base`, `merge-gate` is `g
 | `to` | string | the id of an instance |
 | `rel` | string | the kind of relation; no fixed enumeration in v1 |
 
-orch emits both lists empty; orch-graph ([`beads-orch-fep`](https://github.com/tommylehmann/beads-orch)) fills them, and its titles pass through `flow.one_line` and the same escaping as every label.
+A relation reads "`from` `rel` `to`". `orch graph` writes these `rel` values:
+
+| `rel` | From → to |
+|---|---|
+| `parent` | child → parent |
+| a Beads dependency type (`blocks`, `discovered-from`, `related`, …, never `parent-child`) | the row holding the dependency → its target |
+| `reviews` | review → the reviewed ticket |
+| `plans` | change → a ticket of its plan |
+| `delegates` | work package → the repo epic it was delegated to |
+| `asks` | question → the ticket it blocks |
+| `mirrors` | mirror row → question |
+
+Titles and dependency types pass through `flow.one_line` and the same escaping as every label.
 
 ## Validation rules
 
@@ -112,7 +135,7 @@ orch emits both lists empty; orch-graph ([`beads-orch-fep`](https://github.com/t
 3. Every node is reachable from `start`, and an `end` node is reachable from every node.
 4. Every cycle passes an edge with a `bound` or a node with actor `human`.
 5. Every edge with `moves` carries the guards its target needs: `base` needs `base-check`, `merge-gate`, `approval` and `merge-into`; `integration` needs `base-check`, `merge-gate` and `merge-into`; `release` needs `release-gate` and `merge-into`.
-6. Instance layer: every `step` names an existing `<level>:<node>`, and every relation names existing instances.
+6. Instance layer: every `step` names an existing `<level>:<node>`, and every relation names existing instances. When present, `role` is a string or `null`; `loops` keys are bound ids of the `ticket` level and values integers ≥ 0; `path` records have an existing `step`, string `start`, `end` and `outcome`, and a finite `duration_s` ≥ 0; `queue` is an integer ≥ 1. Booleans are never numbers.
 
 ## Compatibility
 
