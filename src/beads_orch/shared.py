@@ -187,14 +187,23 @@ def migrate(s: dict) -> None:
     done = s.get("beads_migrated")
     if not isinstance(done, dict):
         done = s["beads_migrated"] = {}
-    for db in all_dbs():
+    try:
+        dbs = all_dbs()
+    except Exception as error:  # noqa: BLE001 - a missing workspace never stops the loop
+        log(f"state: migration skipped: {error}")
+        return
+    for db in dbs:
         if db in done:
             continue
-        try:
-            rows = beads.open_issues(db) + beads.closed_with_labels(db, sorted(beads.HOLD_LABELS))
-        except Exception as error:  # noqa: BLE001 - a failing bd read never stops the loop
-            log(f"state: migration of {db} skipped: {error}")
-            continue
+        rows: list = []
+        if any(k.startswith(f"{db}:") for k in tickets):
+            try:
+                rows = beads.open_issues(db) + beads.closed_with_labels(
+                    db, sorted(beads.HOLD_LABELS)
+                )
+            except Exception as error:  # noqa: BLE001 - a failing bd read never stops the loop
+                log(f"state: migration of {db} skipped: {error}")
+                continue
         todo = []
         for row in rows:
             tid = row.get("id") if isinstance(row, dict) else None
