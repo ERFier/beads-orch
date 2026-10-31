@@ -278,10 +278,19 @@ elif "**code reviewer**" in first:
 elif "failed repeatedly" in first:
     kids = []
     if os.environ.get("FAKE_REPLAN_SPLIT"):
+        # FAKE_REPLAN_INHERIT: the child carries role:replan next to its own role, as when bd
+        # copies the replanned parent's labels
+        kid_labels = "role:replan,role:test" if os.environ.get("FAKE_REPLAN_INHERIT") else "role:impl-simple"
         for n in (1, 2):
-            kid = bd("create", f"Sub {n} of {ctid or tid}", "-t", "task", "-l", "role:impl-simple",
+            kid = bd("create", f"Sub {n} of {ctid or tid}", "-t", "task", "-l", kid_labels,
                      "--parent", ctid or tid, "-d", "TEST: true")
             kids.append(kid["id"])
+        if os.environ.get("FAKE_REPLAN_INHERIT"):
+            # a grandchild the result does not list
+            bd("create", "Grand of " + kids[0], "-t", "task", "-l", kid_labels,
+               "--parent", kids[0], "-d", "TEST: true")
+    if os.environ.get("FAKE_REPLAN_UNFINISHED"):
+        sys.exit(0)  # the sub-tickets exist, but no result is written
     out = {"status": "done", "created": kids}
     if os.environ.get("FAKE_REPLAN_DEPENDS_ON"):
         out["depends_on"] = json.loads(os.environ["FAKE_REPLAN_DEPENDS_ON"])
