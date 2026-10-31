@@ -41,6 +41,7 @@ COMPOSE_ENV_ALLOW = (
 _HOST_FILE_RE = re.compile(
     r"(?<![A-Za-z0-9_./-])(" + "|".join(HOST_FILE_WORDS) + r")(?![A-Za-z0-9_./-])"
 )
+_X_PODMAN_RE = re.compile(r"(?<![A-Za-z0-9_./-])x-podman(?![A-Za-z0-9_/-])")
 STDERR_LIMIT = 300
 DEFAULT_COMPOSE = {"podman": ("podman-compose",), "docker": ("docker", "compose")}
 SCHEMES = ("unix://", "ssh://", "tcp://")
@@ -341,6 +342,8 @@ def check_containers(
             rule = "security options"
         elif not _namespace_ok(host, row, inspect_rows, networks):
             rule = "namespace"
+        elif "Rootfs" in row and row["Rootfs"] != "":
+            rule = "rootfs"
         if rule:
             raise EngineError(f"{_safe(_row_name(row))[:NAME_LIMIT]}: {rule}")
 
@@ -499,6 +502,8 @@ def check_compose_text(text: str) -> None:
     if "!" in text:
         raise EngineError("lease refused: compose file contains exclamation mark")
     found = {m.group(1) for m in _HOST_FILE_RE.finditer(text)}
+    if _X_PODMAN_RE.search(text):  # also the dotted key x-podman.rootfs
+        found.add("x-podman")
     for word in HOST_FILE_WORDS:
         if word in found:
             raise EngineError(f"lease refused: compose file contains {word}")

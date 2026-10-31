@@ -104,6 +104,10 @@ def compose(state, prog, args):
         for name, service in services.items():
             obj = add("containers", f"{project}_{name}_1", True)
             obj["Mounts"] = []
+            if prog == "podman-compose":
+                obj["Rootfs"] = ""  # Podman reports "" for an image; Docker has no field
+            if "x-orch-fake-rootfs" in service:  # fake-only: a Rootfs the word rule missed
+                obj["Rootfs"] = service["x-orch-fake-rootfs"]
             for entry in service.get("volumes", []):
                 source = entry.split(":", 1)[0]
                 if source.startswith((".", "/")):
