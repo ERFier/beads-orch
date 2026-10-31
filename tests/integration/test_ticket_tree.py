@@ -448,11 +448,26 @@ def test_replan_cleanup_ignores_malformed_created_entries(workspace, monkeypatch
     assert len(subs) == 3 and all(lb == ["role:test"] for lb in subs)
 
 
-def test_replan_cleanup_leaves_the_replanned_ticket_its_roles(workspace, monkeypatch):
+HOOK = """\
+import subprocess
+for verb, label in (("remove", "role:replan"), ("remove", "role:test"), ("add", "role:impl-simple")):
+    subprocess.run(["bd", "label", verb, tid, label], check=True, capture_output=True)
+"""
+
+
+def test_replan_cleanup_leaves_the_replanned_ticket_its_roles(workspace, monkeypatch, tmp_path):
     ws = workspace()
-    tid = _ticket(ws, "Big thing", "role:replan,role:test")
+    hook = tmp_path / "hook.py"
+    hook.write_text(HOOK, encoding="utf-8")
+    tid = _ticket(ws, "Big thing", "role:replan,role:test", BODY + f"FAKE_HOOK: {hook}\n")
     _replan_env(monkeypatch)
     ws.orch("run", "--once")
-    # the run's own guard keeps the replanner's labels; only orch's own replan -> impl-complex
-    # swap (kinds.py after a done replan) changes the replan role, the cleanup adds nothing
-    assert sorted(ws.issues(DB)[tid]["labels"]) == ["role:impl-complex", "role:test"]
+    issues = ws.issues(DB)
+    # the replanner swapped its own roles; the run's guard and the cleanup keep exactly that
+    assert sorted(issues[tid]["labels"]) == ["role:impl-simple"]
+    subtree = [
+        x["labels"]
+        for i, x in issues.items()
+        if i.startswith(tid + ".") and x["title"].startswith(("Sub ", "Grand "))
+    ]
+    assert len(subtree) == 3 and all(lb == ["role:test"] for lb in subtree)  # still cleaned
