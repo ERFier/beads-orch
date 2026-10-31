@@ -406,8 +406,10 @@ def test_req272_first_interrupt_with_a_start_waiting_for_admission(
     _no_leftovers.append(p)
     out = _OutputWatcher(p)
     _wait(
-        lambda: any("waits: tool" in x for x in out.lines)
-        and len([event for event in _events(events) if event.startswith("start ")]) == 1,
+        lambda: (
+            any("waits: tool" in x for x in out.lines)
+            and len([event for event in _events(events) if event.startswith("start ")]) == 1
+        ),
         p,
         "one start waits while the other agent has started",
         out,
@@ -416,7 +418,14 @@ def test_req272_first_interrupt_with_a_start_waiting_for_admission(
     assert len(first) == 1 and first[0].startswith("start "), first
     running, waiting = first[0].split()[1], a if first[0].split()[1] == b else b
     _send_interrupt(p)
-    out.wait_for("] stopping after")
+    _wait(
+        lambda: any(
+            "] stopping after" in line and running in line and waiting in line for line in out.lines
+        ),
+        p,
+        "stopping line names both the running and waiting jobs",
+        out,
+    )
     stopping = next(x for x in out.lines if "] stopping after" in x)
     assert running in stopping and waiting in stopping, stopping  # every running job is named
     _go(go, running, waiting)
