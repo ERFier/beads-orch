@@ -108,15 +108,7 @@ def test_req426_lease_open_during_the_run(run, capsys):
     before = containers.snapshot(run.cfg)
     assert before is not None
     project = "orch-lease-1"
-    labels = {containers.COMPOSE_PROJECT_KEY: project}
-    run.state.write_text(
-        json.dumps(
-            {
-                "containers": [{"Id": "c" * 64, "Name": "lease_db_1", "Labels": labels}],
-                "volumes": [{"Id": "lease_data", "Name": "lease_data", "Labels": labels}],
-            }
-        )
-    )
+    run.state.write_text(json.dumps(_lease_state(project)))
     with containers._open_lock:
         containers._open.add(project)
     try:
@@ -126,6 +118,69 @@ def test_req426_lease_open_during_the_run(run, capsys):
             containers._open.discard(project)
     assert len(run.objects("containers")) == 1 and len(run.objects("volumes")) == 1
     assert "engine object" not in capsys.readouterr().out
+
+
+def _lease_state(project):
+    labels = {containers.COMPOSE_PROJECT_KEY: project}
+    return {
+        "pods": [],
+        "networks": [],
+        "containers": [{"Id": "c" * 64, "Name": "lease_db_1", "Labels": labels}],
+        "volumes": [{"Id": "lease_data", "Name": "lease_data", "Labels": labels}],
+    }
+
+
+def test_req426_lease_opened_while_listing(run, monkeypatch):
+    before = containers.snapshot(run.cfg)
+    assert before is not None
+    project = "orch-lease-2"
+    real = containers._all_rows
+
+    def listing(cfg):
+        # a lease registers, then creates its objects, while the sweep lists
+        with containers._open_lock:
+            containers._open.add(project)
+        run.state.write_text(json.dumps(_lease_state(project)))
+        return real(cfg)
+
+    monkeypatch.setattr(containers, "_all_rows", listing)
+    try:
+        assert containers.sweep(run.cfg, before, "t-1") is None
+    finally:
+        with containers._open_lock:
+            containers._open.discard(project)
+    assert len(run.objects("containers")) == 1 and len(run.objects("volumes")) == 1
+
+
+def test_req426_forged_label_string_does_not_hide_an_object(run, monkeypatch):
+    before = containers.snapshot(run.cfg)
+    assert before is not None
+    project = "orch-lease-3"
+    forged = {"x": f"a,{containers.COMPOSE_PROJECT_KEY}={project}"}
+    state = _lease_state(project)
+    state["containers"].append({"Id": "f" * 64, "Name": "forged", "Labels": forged})
+    run.state.write_text(json.dumps(state))
+    real = containers.engine_call
+
+    def docker_format(cfg, args):
+        out = real(cfg, args)
+        if "--format" not in args:
+            return out
+        rows = json.loads(out)
+        for row in rows:  # Docker lists labels as one `k=v,k=v` string
+            row["Labels"] = ",".join(f"{k}={v}" for k, v in row["Labels"].items())
+        return json.dumps(rows)
+
+    monkeypatch.setattr(containers, "engine_call", docker_format)
+    with containers._open_lock:
+        containers._open.add(project)
+    try:
+        text = containers.sweep(run.cfg, before, "t-1")
+    finally:
+        with containers._open_lock:
+            containers._open.discard(project)
+    assert text is not None and text.startswith("Removed 1 engine object(s)")
+    assert [c["Name"] for c in run.objects("containers")] == ["lease_db_1"]
 
 
 def test_req426_no_containers_table(workspace, tmp_path, monkeypatch):

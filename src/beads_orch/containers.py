@@ -684,15 +684,23 @@ def sweep(cfg: Config, before: dict[str, set[str]], ticket: str) -> str | None:
     """Remove (or report) objects created since `before` outside open leases (REQ-426)."""
     try:
         st = _required(cfg)
+        listed = _all_rows(cfg)
+        # Read the open projects after the listing: a lease registers before it creates objects,
+        # so every leased object that exists at listing time has its project in this set.
         with _open_lock:
             open_projects = set(_open)
+        # Lease membership is decided engine-side by the exact label filter, as the teardown does;
+        # a label string an agent forged on a Docker row is never parsed for this decision.
+        leased: dict[str, set[str]] = {}
+        for kind, plural in SNAPSHOT_KINDS:
+            leased[kind] = {i for p in open_projects for i in _labelled(cfg, plural, p)}
         new: list[tuple[str, str, str]] = []
-        for kind, rows in _all_rows(cfg).items():
+        for kind, rows in listed.items():
             for row in rows:
                 ident = _row_id(row)
                 if not ident or ident in before.get(kind, set()):
                     continue
-                if _label_value(row, COMPOSE_PROJECT_KEY) in open_projects:
+                if ident in leased.get(kind, set()):
                     continue
                 name = row.get("Name") or row.get("name") or _row_name(row)
                 new.append((kind, _safe(ident), _safe(name)))

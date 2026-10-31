@@ -626,7 +626,7 @@ def _run_once(db, tid, tool, cwd, cmd, senv, snapshot, keep_role_labels, suffix,
     )
     exc = None
     leftovers = []
-    objects_before = _engine_snapshot()
+    objects_before = None
     peak_rss_mb = cpu_s = None
     returncode = -1
     stdout = stderr = ""
@@ -644,6 +644,7 @@ def _run_once(db, tid, tool, cwd, cmd, senv, snapshot, keep_role_labels, suffix,
         ):
             # the wait for admission is not run time (it would lower the core estimate)
             t0, start, m0 = time.time(), journal.now(), time.monotonic()
+            objects_before = _engine_snapshot()  # after admission: the run's own window
             with progress.phase(
                 tid,
                 f"{kind} agent run ({tool})",
@@ -684,10 +685,12 @@ def _run_once(db, tid, tool, cwd, cmd, senv, snapshot, keep_role_labels, suffix,
         exc = e
     except (KeyboardInterrupt, pool.StartCancelled):
         # REQ-21 also covers an interrupt: sh has ended the leftovers; restore, then re-raise.
-        _engine_sweep(objects_before, tid)
-        note = restore_ticket(db, tid, snapshot, keep_role_labels) if snapshot else None
-        if note:
-            log(f"{tid}: {note}")
+        try:
+            note = restore_ticket(db, tid, snapshot, keep_role_labels) if snapshot else None
+            if note:
+                log(f"{tid}: {note}")
+        finally:
+            _engine_sweep(objects_before, tid)
         raise
     seconds = time.time() - t0
     duration_s = time.monotonic() - m0
