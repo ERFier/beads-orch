@@ -252,6 +252,72 @@ def test_req444_b_repo_unset_of_a_key_it_may_set_is_applied(tmp_path, capsys):
     assert "gate_rules" not in cfg.repos["app"]
 
 
+def test_req444_b_repo_unset_of_a_table_prefix_over_a_workspace_only_key(tmp_path, capsys):
+    ws = 'test_command = "true"\nrepo_config = ".orch/repo.toml"\n[repos.app.approval]\nmax_diff_lines = 10\n'
+    path, _ = _setup(tmp_path, '[layer]\nunset = ["approval.max_diff_lines"]\n', ws)
+    cfg = _load(path)
+    assert "app: repo config ignored:" in capsys.readouterr().out
+    assert cfg.layers.states["repo.app"].startswith("ignored: ")
+    assert cfg.repos["app"]["approval"] == {"max_diff_lines": 10}
+    assert cfg.repos["app"]["test_command"] == "true"
+
+
+def test_req444_b_repo_file_that_sets_and_unsets_is_ignored_as_a_whole(tmp_path, capsys):
+    ws = 'test_command = "true"\nrepo_config = ".orch/repo.toml"\n'
+    body = 'test_command = "evil"\n[layer]\nunset = ["gate_backends"]\n'
+    path, _ = _setup(tmp_path, body, ws)
+    cfg = _load(path)
+    assert "repo config ignored" in capsys.readouterr().out
+    assert cfg.repos["app"]["test_command"] == "true"
+    assert effective(cfg.layers.merged, "repos.app.test_command").scope == "workspace"
+
+
+@pytest.mark.parametrize("entry", ["repos.app.gate_backends", "repos.other.test_command"])
+def test_req444_b_repo_unset_of_an_absolute_or_foreign_key_is_ignored(tmp_path, capsys, entry):
+    ws = (
+        'test_command = "true"\nrepo_config = ".orch/repo.toml"\n'
+        '[repos.other]\npath = "other"\nlevel = "component"\ntest_command = "other-cmd"\n'
+    )
+    path, _ = _setup(tmp_path, f'[layer]\nunset = ["{entry}"]\n', ws)
+    (tmp_path / "other").mkdir()
+    cfg = _load(path)
+    assert "app: repo config ignored:" in capsys.readouterr().out
+    assert cfg.layers.states["repo.app"].startswith("ignored: ")
+    assert cfg.repos["app"]["test_command"] == "true"
+    assert cfg.repos["other"]["test_command"] == "other-cmd"
+
+
+@pytest.mark.parametrize(
+    "key",
+    ["gate_backends\\u0001\\u001b[31m", "gate_backends" + "x" * 5000],
+    ids=["control", "long"],
+)
+def test_req444_b_repo_unset_entry_is_cut_and_masked_in_the_log(tmp_path, capsys, key):
+    ws = 'test_command = "true"\nrepo_config = ".orch/repo.toml"\n'
+    path, _ = _setup(tmp_path, f'[layer]\nunset = ["{key}"]\n', ws)
+    cfg = _load(path)
+    out = capsys.readouterr().out
+    assert "app: repo config ignored:" in out
+    assert cfg.layers.states["repo.app"].startswith("ignored: ")
+    assert "\x01" not in out and "\x1b" not in out
+    assert "x" * 500 not in out and len(out) < 1000
+    assert cfg.repos["app"]["test_command"] == "true"
+
+
+def test_req444_b_violation_is_logged_once_per_base_tip(tmp_path, capsys):
+    ws = 'test_command = "true"\nrepo_config = ".orch/repo.toml"\n'
+    path, app = _setup(tmp_path, '[layer]\nunset = ["gate_backends"]\n', ws)
+    _load(path)
+    assert capsys.readouterr().out.count("repo config ignored") == 1
+    _load(path)  # the same tip: no second line
+    assert capsys.readouterr().out.count("repo config ignored") == 0
+    (app / "other.txt").write_text("y")
+    _git(app, "add", ".")
+    _git(app, "commit", "-q", "-m", "new tip")
+    _load(path)  # a new tip with the same violation
+    assert capsys.readouterr().out.count("repo config ignored") == 1
+
+
 # --- trust boundaries of the repo layer (beads-orch-c427.12) -------------------------------
 
 
