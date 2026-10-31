@@ -11,13 +11,17 @@ from datetime import date
 
 from .config import all_dbs, repo_path
 from .flow import one_line
+from .shared import instance_id, known_instance_id
 from .util import log, sh
 
 HOLD_LABELS = frozenset({"awaiting-review", "needs-human", "ready-to-merge", "awaiting-repo"})
 
 
 def bd_env(db: str) -> dict[str, str]:
-    return {"BEADS_DIR": str(repo_path(db) / ".beads")}
+    """Environment of orch's own `bd` calls; agents never get BEADS_ACTOR (REQ-413)."""
+    env = {"BEADS_DIR": str(repo_path(db) / ".beads")}
+    actor = known_instance_id()  # no file is created for a read-only command; a claim creates it
+    return env | {"BEADS_ACTOR": actor} if actor else env
 
 
 # Lock order (ADR-0046 Decisions 2, 11, 12): the state lock is the outermost and is never taken
@@ -123,6 +127,69 @@ def create_child(
     return new, False
 
 
+_CLAIMED_BY = re.compile(r"already claimed by (\S+)")
+_no_claim_flag: set[str] = set()
+
+
+def claim(db: str, tid: str) -> str | None:
+    """Set the ticket in_progress for this instance: None, or the assignee that holds it."""
+    instance_id()  # creates `<data>/instance` before bd_env reads it
+    if db in _no_claim_flag:
+        set_status(db, tid, "in_progress")
+        return None
+    with _db_lock(db):
+        r = sh(
+            ["bd", "update", tid, "--claim"], cwd=repo_path(db), check=False, extra_env=bd_env(db)
+        )
+    if r.returncode == 0:
+        _held.add((db, tid))
+        return None
+    err = (r.stderr or "") + (r.stdout or "")
+    if "unknown flag" in err:
+        log(f"{db}: bd update has no --claim, claiming with --status in_progress")
+        _no_claim_flag.add(db)
+        set_status(db, tid, "in_progress")
+        return None
+    m = _CLAIMED_BY.search(err)
+    if m:
+        if m.group(1) == instance_id():  # a self-claim bd refuses: not another actor
+            set_status(db, tid, "in_progress")
+            _held.add((db, tid))
+            return None
+        return m.group(1)
+    holder = issue(db, tid).get("assignee") or ""
+    if holder and holder != instance_id():
+        return holder
+    raise subprocess.CalledProcessError(r.returncode, r.args, r.stdout, r.stderr)
+
+
+_claim_logged: set[tuple[str, str]] = set()
+
+
+def claimed(db: str, tid: str) -> bool:
+    """Claim the ticket; False, logged once per ticket and assignee, when another actor holds it."""
+    try:
+        holder = claim(db, tid)
+    except (RuntimeError, OSError, subprocess.SubprocessError, ValueError) as error:
+        # a failing bd write never stops the loop: the job ends as a retry without an attempt
+        log(f"{tid}: claim failed, retrying later: {one_line(error, 200)}")
+        return False
+    if holder is None:
+        return True
+    if (tid, holder) not in _claim_logged:
+        _claim_logged.add((tid, holder))
+        log(f"{tid}: claimed by {holder}, skipped")
+    return False
+
+
+_held: set[tuple[str, str]] = set()
+
+
+def _holds(db: str, tid: str) -> bool:
+    """Whether this process claimed the ticket (a person's assignee never counts)."""
+    return (db, tid) in _held
+
+
 GATE_KEY = "test"
 METADATA_FLAGS = (
     ("create", "--metadata"),
@@ -155,10 +222,6 @@ def metadata_support(db: str) -> bool:
     if not ok:
         log(f"{db}: bd has no issue metadata; gate commands stay TEST: lines")
     return ok
-
-
-def set_metadata(db, tid, key, value):
-    bd(db, "update", tid, "--set-metadata", f"{key}={value}")
 
 
 def unset_metadata(db, tid, key):
@@ -210,7 +273,18 @@ def write_gate_command(db: str, tid: str, cmd: str) -> str:
 
 
 def set_status(db, tid, s):
-    bd(db, "update", tid, "--status", s)
+    args = ["update", tid, "--status", s]
+    release = s != "in_progress" and _holds(db, tid)
+    if release:
+        args += ["--assignee", ""]
+    bd(db, *args)
+    if release:
+        _held.discard((db, tid))
+
+
+def set_metadata(db: str, tid: str, key: str, value: str) -> None:
+    """Set one metadata key of an issue; the value is one argument behind the fixed flag."""
+    bd(db, "update", tid, "--set-metadata", f"{key}={value}")
 
 
 def label_add(db, tid, lb):
@@ -234,6 +308,7 @@ def label_rm(db, tid, lb):
 
 
 def bd_close(db, tid, reason):
+    _held.discard((db, tid))  # a closed ticket is no longer claimed; no extra bd write
     bd(db, "close", tid, "--reason", reason)
 
 
@@ -324,7 +399,7 @@ UNMERGED_LABELS = ("awaiting-review", "ready-to-merge")
 
 
 def closed_with_labels(db: str, lbls=UNMERGED_LABELS) -> list[dict]:
-    d = bd(db, "list", "--all", "--label-any", ",".join(lbls), js=True) or []
+    d = bd(db, "list", "--all", "--label-any", ",".join(lbls), "--limit", "0", js=True) or []
     if isinstance(d, dict):
         d = d.get("issues", [])
     return [i for i in d if i.get("status") == "closed"]

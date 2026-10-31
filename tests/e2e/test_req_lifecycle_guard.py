@@ -7,6 +7,8 @@ every `bd` call and FAKE_BD_FAIL breaks one.
 from __future__ import annotations
 
 import json
+import os
+import shutil
 import sys
 import time
 
@@ -44,6 +46,25 @@ def _ticket(ws, tmp_path, body, *, role="impl-simple", first="implementer", name
     )["id"]
 
 
+def _instance(ws) -> str:
+    """orch's own claim sets the assignee before the run (REQ-413); a restore returns to it."""
+    return (ws.sys / ".orchestra" / "instance").read_text().strip()
+
+
+def _old_bd(tmp_path, monkeypatch):
+    """A `bd` without `update --claim`: orch falls back to --status, keeping the assignee."""
+    real = shutil.which("bd")
+    shim = tmp_path / "oldbd"
+    shim.mkdir()
+    (shim / "bd").write_text(
+        '#!/bin/sh\nfor x in "$@"; do\n'
+        '  if [ "$x" = "--claim" ]; then echo "unknown flag: --claim" >&2; exit 1; fi\n'
+        f'done\nexec {real} "$@"\n'
+    )
+    (shim / "bd").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{shim}{os.pathsep}{os.environ['PATH']}")
+
+
 def _calls(path):
     return [json.loads(x)["argv"] for x in path.read_text().splitlines()]
 
@@ -73,19 +94,19 @@ def _alive(pid: int) -> bool:
 @pytest.mark.parametrize("assignee", ["", "alice"])
 def test_req20_a_close_and_claim_are_restored(workspace, tmp_path, monkeypatch, assignee):
     ws = workspace()
-    tid = _ticket(ws, tmp_path, "bd('update', tid, '--claim')\nbd('close', tid)")
+    tid = _ticket(ws, tmp_path, "bd('update', tid, '--assignee=fake')\nbd('close', tid)")
     if assignee:
         ws.bd("csaf-toolkit", "update", tid, f"--assignee={assignee}")
     calls = _record(monkeypatch, tmp_path)
     out = ws.orch("run", "--once")
     note = (
         f"Agent changed status from 'in_progress' to 'closed', "
-        f"assignee from {assignee!r} to 'fake'; orch restored them"
+        f"assignee from {_instance(ws)!r} to 'fake'; orch restored them"
     )
     assert f"{tid}: {note}" in out, out
     assert out.count(note) == 1, "one log line per restore"
     i = ws.issues("csaf-toolkit")[tid]
-    assert i["status"] == "in_progress" and i["assignee"] == assignee
+    assert i["status"] == "in_progress" and i["assignee"] == _instance(ws)
     assert "ready-to-merge" in i["labels"]
     assert note in _history(ws, tid)
     st = json.loads((ws.sys / ".orchestra" / "state.json").read_text())
@@ -97,7 +118,7 @@ def test_req20_a_close_and_claim_are_restored(workspace, tmp_path, monkeypatch, 
     names = [" ".join(a[:3]) for a in argv]
     reopen = names.index(f"reopen {tid}")
     assert names.index(f"update {tid} --status", reopen) > reopen
-    assert ["update", tid, f"--assignee={assignee}"] in argv
+    assert ["update", tid, f"--assignee={_instance(ws)}"] in argv
 
 
 def test_req20_a_status_restore_uses_snapshot_value(workspace, tmp_path, monkeypatch):
@@ -203,8 +224,9 @@ def test_req20_d_other_ticket_closed_by_the_run_stays_closed(workspace, tmp_path
 
 def test_req20_e_assignee_force_is_one_argument(workspace, tmp_path, monkeypatch):
     ws = workspace()
-    tid = _ticket(ws, tmp_path, "bd('update', tid, '--claim')")
+    tid = _ticket(ws, tmp_path, "bd('update', tid, '--assignee=fake')")
     ws.bd("csaf-toolkit", "update", tid, "--assignee=--force")
+    _old_bd(tmp_path, monkeypatch)
     calls = _record(monkeypatch, tmp_path)
     ws.orch("run", "--once")
     argv = _calls(calls)
@@ -220,13 +242,13 @@ def test_req20_f_failing_assignee_restore_is_logged_and_loop_continues(
     workspace, tmp_path, monkeypatch
 ):
     ws = workspace()
-    tid = _ticket(ws, tmp_path, "bd('update', tid, '--claim')")
+    tid = _ticket(ws, tmp_path, "bd('update', tid, '--assignee', 'fake')")
     monkeypatch.setenv("FAKE_BD_FAIL", "--assignee=")
     out = ws.orch("run", "--once")
     assert f"{tid}: restoring assignee failed: 1" in out, out
     assert (
-        f"{tid}: Agent changed assignee from '' to 'fake'; orch restored them except assignee"
-        in out
+        f"{tid}: Agent changed assignee from {_instance(ws)!r} to 'fake'; "
+        "orch restored them except assignee" in out
     )
     assert f"{tid}: done, review" in out, out
     assert "Traceback" not in out
@@ -337,6 +359,7 @@ def test_restore_calls_are_argument_lists_with_snapshot_values_only(
     ws = workspace()
     tid = _ticket(ws, tmp_path, "bd('close', tid)\nbd('update', tid, '--assignee=$(evil); x')")
     ws.bd("csaf-toolkit", "update", tid, "--assignee=a b;c")
+    _old_bd(tmp_path, monkeypatch)
     calls = _record(monkeypatch, tmp_path)
     ws.orch("run", "--once")
     assert ["update", tid, "--assignee=a b;c"] in _calls(calls)

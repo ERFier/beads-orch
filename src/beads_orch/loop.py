@@ -48,6 +48,7 @@ from .beads import (
     role_of,
     set_status,
 )
+from .beads import bd as run_bd
 from .config import C, ConfigError, all_dbs, base_of, key, level_of, repo_path, role_tools
 from .flow import one_line
 from .gitops import (
@@ -67,6 +68,7 @@ from .hooks import KINDS, emit, load_plugins
 from .kinds import NO_CHANGE_REASON, choose_tool, notify_deferred
 from .notify import event as notify_event
 from .notify import safe, ticket_text
+from .shared import INSTANCE_RE, adopt, instance_id, migrate
 from .state import (
     add_run,
     approval_of,
@@ -128,6 +130,18 @@ def _orphaned_in_progress(skip_tid=None, open_by_db=None):
             if i["id"] in skip:
                 continue
             result.append((db, i["id"]))
+    return result
+
+
+def _claimed_in_progress(open_by_db=None):
+    """Return (db, issue, assignee) for in_progress tickets claimed by an `orch-<id>` instance."""
+    result = []
+    for db in all_dbs():
+        rows = open_by_db[db] if open_by_db and db in open_by_db else open_issues(db)
+        for i in rows:
+            who = i.get("assignee") or ""
+            if i.get("status") == "in_progress" and INSTANCE_RE.match(who):
+                result.append((db, i, who))
     return result
 
 
@@ -1011,6 +1025,7 @@ def _run_ticket_job(db: str, i: dict, role: str, job_id: str) -> str | None:
         if not proc:
             needs_human(db, i["id"], f"no processor for kind {rc.get('kind')!r}", i.get("title"))
         else:
+            adopt(s, db, i)
             proc(db, i, role, rc, s)
     except InstallChanged as e:
         set_status(db, i["id"], "open")
@@ -1157,8 +1172,27 @@ def run(once=False, max_tickets=None):
         if stale:
             s.pop("running", None)
             save_state(s)
+        mine = instance_id()
+        try:
+            claimed = _claimed_in_progress()
+        except Exception as e:  # noqa: BLE001 - a failing bd read never stops the loop
+            log(f"claim scan skipped: {e}")
+            claimed = []
+        for cdb, ci, who in claimed:
+            ctid = ci["id"]
+            if ctid in recovered:
+                continue
+            if who == mine:
+                if not HOLD_LABELS & set(labels(ci)):
+                    run_bd(cdb, "update", ctid, "--status", "open", "--assignee", "", check=False)
+                    recovered.add(ctid)
+                    log(f"recovered interrupted run: {ctid} (claim)")
+            else:
+                log(f"claimed by another orch instance {who}: {ctid}")
         for odb, otid in _orphaned_in_progress(skip_tid=recovered):
             log(f"possibly orphaned in_progress: {otid} ({odb})")
+        migrate(s)
+        save_state(s)
 
         pipeline.note_start(s)
         clear_abort()

@@ -13,7 +13,7 @@ from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from pathlib import PurePosixPath
 
-from . import approval, candidates, decisions, specs
+from . import approval, candidates, decisions, shared, specs
 from . import config as _config
 from . import strategies as _strategies
 from .agents import (
@@ -32,6 +32,7 @@ from .beads import (
     bd_create,
     blocks_ids,
     change_value_ok,
+    claimed,
     comment_add,
     create_child,
     dep_add,
@@ -484,7 +485,9 @@ def process_work(db, i, role, rc, s):
     got = ticket_worktree(db, i, s)
     if got is None:
         return
-    set_status(db, tid, "in_progress")
+    # the claim follows the worktree on purpose: a ticket without one is not set in_progress
+    if not claimed(db, tid):
+        return
     worktree_path, branch = got
     path = str(worktree_path)
     base = ticket_base(db, i, s)
@@ -692,7 +695,7 @@ def process_work(db, i, role, rc, s):
             root_of(tid),
         )
         s["reviews"][key(db, rid)] = tid
-        s["index"][rid] = db
+        tstate(s, db, rid)  # the review's own record carries review_of (ADR-0081 Decision 4)
         st.pop("review_tool", None)
         label_add(db, tid, "awaiting-review")
         log(f"{tid}: done, review {rid} ({review_role})")
@@ -853,9 +856,26 @@ def merge_resolution_section(db, tid: str, s: dict, *, base: str, path) -> str:
 def process_review(db, i, role, rc, s):
     rid = i["id"]
     tid = s["reviews"].get(key(db, rid))
+    impl = None
+    if not tid:
+        # fall back to Beads only for a review orch itself would have requested (REQ-412)
+        tid = shared.review_of(i)
+        if tid:
+            impl = issue(db, tid)
+            expected = C.roles.get(role_of(impl) or "", {}).get("review_role", "")
+            if "security-sensitive" in labels(impl):
+                expected = C.general.get("security_review_role", "security-review")
+            if "awaiting-review" not in labels(impl) or not expected or role != expected:
+                log(f"{rid}: review_of {tid} is not a review orch requested; ignored")
+                tid = None
+            else:
+                s["reviews"][key(db, rid)] = tid
     if not tid:
         return needs_human(db, rid, "review without a known ticket")
-    impl, st_impl = issue(db, tid), tstate(s, db, tid)
+    if impl is None:
+        impl = issue(db, tid)
+    shared.adopt(s, db, impl)
+    st_impl = tstate(s, db, tid)
     base = ticket_base(db, impl, s)
     worktree_path, branch = worktree(db, impl, st_impl, base=base)
     path = str(worktree_path)
@@ -877,7 +897,9 @@ def process_review(db, i, role, rc, s):
             log(f"{tid}: {base} conflicts with the branch, sent back before review")
         set_status(db, tid, "open")
         return
-    set_status(db, rid, "in_progress")
+    # the claim follows ensure_base: a conflict closes the review ticket without running it
+    if not claimed(db, rid):
+        return
     with reference_lease(rc, db) as (snap, refs):
         prompt = review_prompt(
             rc,
@@ -1008,7 +1030,8 @@ def process_answer(db, i, role, rc, s):
     tool = _select_tool(s, db, i["id"], role, rc)
     if tool is None:
         return
-    set_status(db, i["id"], "in_progress")
+    if not claimed(db, i["id"]):
+        return
     blocked = issue(q["db"], q["blocks"])
     with snapshot_lease(all_dbs()) as snap:
         prompt = (
@@ -1083,6 +1106,8 @@ def process_rank(db, i, role, rc, s):
         bd_close(db, tid, f"Superseded: ranking ticket {other[1]} is open")
         log(f"{tid}: ranking ticket {other[1]} is open, superseded")
         return
+    if not claimed(db, tid):  # before the candidates record: a held ticket changes nothing
+        return
     if other is None:
         if not isinstance(s.get("candidates"), dict):
             s["candidates"] = {}
@@ -1093,7 +1118,6 @@ def process_rank(db, i, role, rc, s):
             "since": candidates.iso(now),
             "trigger": "adopted",
         }
-    set_status(db, tid, "in_progress")
     try:
         inp = candidates.build_input(s, now)
     except candidates.CandidatesError as e:
@@ -1255,7 +1279,8 @@ def _process_meta(db, i, role, rc, s, kind_name):
             st["history"].append(f"Replan not started: {e}")
             return needs_human(db, tid, f"replan not started, the branch is kept: {e}")
     before = _issue_ids(db) if kind_name == "replan" else set()
-    set_status(db, tid, "in_progress")
+    if not claimed(db, tid):
+        return
     ref = specs.spec_ref(i, db)
     view = None
     with snapshot_lease(all_dbs()) as snap:
@@ -1596,6 +1621,8 @@ def process_delegate(db, i, role, rc, s):
     tid, target = i["id"], label_value(i, "repo:")
     if target not in C.repos or is_system_level(target):
         return needs_human(db, tid, f"work package without a valid repo: label ({target})")
+    if not claimed(db, tid):
+        return
     sysr = C.repos[C.system]
     desc = (
         f"Work package {tid} from {C.system}.\n\n{i.get('description', '')}\n\n"
@@ -1610,7 +1637,6 @@ def process_delegate(db, i, role, rc, s):
     )
     s["wps"][tid] = {"db": target, "epic": epic}
     label_add(db, tid, "awaiting-repo")
-    set_status(db, tid, "in_progress")
     log(f"{tid}: delegated to {target} as epic {epic} (planning {plan})")
     emit("delegated", db=db, ticket=i, target=target, epic=epic)
 

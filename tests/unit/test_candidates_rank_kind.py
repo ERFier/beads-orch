@@ -17,6 +17,7 @@ def test_req293_ranking_run_drops_spent_pins(monkeypatch):
     seen = SimpleNamespace(logs=[], saved=[], at_agent=None)
     monkeypatch.setattr(kinds, "_select_tool", lambda *a, **k: "tool")
     monkeypatch.setattr(kinds, "set_status", lambda *a: None)
+    monkeypatch.setattr(kinds, "claimed", lambda *a: True)
     monkeypatch.setattr(kinds, "snapshot_lease", lambda dbs: contextlib.nullcontext("snap"))
     monkeypatch.setattr(kinds, "all_dbs", lambda: ["sys"])
     monkeypatch.setattr(kinds, "render", lambda *a, **k: "prompt")

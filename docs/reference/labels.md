@@ -46,6 +46,15 @@ table has one row for it, not one per name.
 `label:<n>` in an approval decision is a display form of the policy's matched labels and not a
 Beads label. `hk:<n>` is a ranking key of the candidates and not a label.
 
+## Assignee
+
+The assignee is not a label, but it holds a ticket the way a hold label does (ADR-0081).
+
+| Value | Set by | Meaning | Human may |
+| --- | --- | --- | --- |
+| `orch-<12 hex>` | orch (`bd update <id> --claim` when it runs the ticket) | orch's instance id: the ticket is claimed by that orch; orch clears it when the ticket leaves `in_progress` | not set it; clear it with `bd update <id> --assignee ""` only when that orch is gone, otherwise orch resets it |
+| any other name | human, other tools | a person's claim: orch does not dispatch the ticket and logs `claimed by <assignee>, skipped` once | set it with `bd update <id> --claim` to keep orch away; clear it with `bd update <id> --assignee ""` to give the ticket back |
+
 ## Dependency types
 
 | Type | Meaning | Created by | What orch reads |

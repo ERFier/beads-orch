@@ -1,0 +1,213 @@
+"""REQ-409, REQ-410: the shared ticket record goes to Beads after a save (ADR-0081 Decisions 2, 4)."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from beads_orch import beads, shared, state
+from beads_orch.config import C
+
+DB = "csaf-toolkit"
+LOCAL = ("session", "last_gate", "gate_ok", "dispatch_pause", "paused", "runs")
+
+
+def _ticket(ws, name="record"):
+    return ws.bd(
+        DB,
+        "create",
+        name,
+        "-t",
+        "task",
+        "-l",
+        "role:impl-simple",
+        "-d",
+        "TEST: true",
+        "-p",
+        "1",
+    )["id"]
+
+
+def _record(ws, tid) -> dict:
+    return json.loads(ws.issues(DB)[tid]["metadata"]["orch"])
+
+
+def _load(ws):
+    C.__init__()
+    C.load(ws.sys / "orch.toml")
+    shared._last_written.clear()
+    shared._retry.clear()
+    shared._review_of.clear()
+    shared._unsupported.clear()
+
+
+def _argv(log):
+    return [json.loads(x)["argv"] for x in log.read_text().splitlines()]
+
+
+def _set_metadata_calls(log, tid):
+    return [a for a in _argv(log) if a[:2] == ["update", tid] and "--set-metadata" in a]
+
+
+@pytest.mark.parametrize("case", ["attempt recorded", "write fails", "unchanged record"])
+def test_req410_write(workspace, tmp_path, monkeypatch, capfd, case):
+    ws = workspace()
+    tid = _ticket(ws)
+    log = tmp_path / "bd.log"
+    monkeypatch.setenv("FAKE_BD_LOG", str(log))
+    _load(ws)
+    s = {"tickets": {f"{DB}:{tid}": {"attempts": 1, "history": [], "findings": None}}}
+    if case == "attempt recorded":
+        shared.write([f"{DB}:{tid}"], s)
+        record = _record(ws, tid)
+        assert record["v"] == 1 and record["attempts"] == 1
+        assert set(ws.issues(DB)[tid]["metadata"]) == {"orch"}
+    elif case == "write fails":
+        monkeypatch.setenv("FAKE_BD_FAIL", "--set-metadata")
+        shared.write([f"{DB}:{tid}"], s)
+        assert f"state: {tid} not written to Beads" in capfd.readouterr().out
+        assert "metadata" not in ws.issues(DB)[tid]
+        monkeypatch.delenv("FAKE_BD_FAIL")
+        shared.write([], s)  # the next save retries the key
+        assert _record(ws, tid)["attempts"] == 1
+    else:
+        shared.write([f"{DB}:{tid}"], s)
+        shared.write([f"{DB}:{tid}"], s)
+        assert len(_set_metadata_calls(log, tid)) == 1
+        s["tickets"][f"{DB}:{tid}"]["attempts"] = 2
+        shared.write([f"{DB}:{tid}"], s)
+        assert len(_set_metadata_calls(log, tid)) == 2
+
+
+def test_req410_write_failure_does_not_stop_the_loop(workspace, monkeypatch):
+    ws = workspace()
+    tid = _ticket(ws)
+    monkeypatch.setenv("FAKE_BD_FAIL", "--set-metadata")
+    out = ws.orch("run", "--once")
+    assert f"state: {tid} not written to Beads" in out
+    assert "ready-to-merge" in ws.issues(DB)[tid]["labels"]
+    assert "metadata" not in ws.issues(DB)[tid]
+
+
+def test_req410_unsupported_flag_is_logged_once(workspace, tmp_path, monkeypatch, capfd):
+    ws = workspace()
+    tid = _ticket(ws)
+    _load(ws)
+
+    def refuse(db, t, k, v):
+        import subprocess
+
+        raise subprocess.CalledProcessError(1, ["bd"], "", "Error: unknown flag: --set-metadata")
+
+    monkeypatch.setattr(beads, "set_metadata", refuse)
+    s = {"tickets": {f"{DB}:{tid}": {"attempts": 1}}}
+    shared.write([f"{DB}:{tid}"], s)
+    s["tickets"][f"{DB}:{tid}"]["attempts"] = 2
+    shared.write([f"{DB}:{tid}"], s)
+    out = capfd.readouterr().out
+    assert out.count(f"state: bd in {DB} has no --set-metadata; shared state stays local") == 1
+    assert "not written to Beads" not in out
+
+
+def test_req410_save_state_writes_after_the_lock(workspace, monkeypatch):
+    ws = workspace()
+    tid = _ticket(ws)
+    _load(ws)
+    s = state.load_state()
+    state.tstate(s, DB, tid)["attempts"] = 3
+    held = []
+    real = shared.write
+
+    def spy(changed, st):
+        held.append((state.C.data / "state.lock").exists())
+        real(changed, st)
+
+    monkeypatch.setattr(shared, "write", spy)
+    state.save_state(s)
+    assert held == [False]
+    assert _record(ws, tid)["attempts"] == 3
+
+
+def test_req410_review_of_on_a_new_review(workspace):
+    ws = workspace()
+    tid = _ticket(ws)
+    ws.orch("run", "--once")
+    review = next(i for i in ws.issues(DB) if i.startswith(f"{tid}."))
+    assert _record(ws, review)["review_of"] == tid
+    assert "review_of" not in _record(ws, tid)
+
+
+def test_req409_local_stays_local(workspace, tmp_path, monkeypatch):
+    ws = workspace()
+    tid = _ticket(ws)
+    log = tmp_path / "bd.log"
+    monkeypatch.setenv("FAKE_BD_LOG", str(log))
+    ws.drive()
+    assert ws.issues(DB)[tid]["status"] == "closed"
+    writes = [a for a in _argv(log) if "--set-metadata" in a]
+    assert writes
+    for argv in _argv(log):
+        for word in argv:
+            if word.startswith("orch="):
+                assert set(json.loads(word[5:])) <= {"v", "review_of", *shared.SHARED_FIELDS}
+        text = " ".join(argv)
+        for name in LOCAL:
+            assert f'"{name}"' not in text, (name, argv)
+
+
+def _migration_setup(ws):
+    a, b, c = (_ticket(ws, n) for n in "abc")
+    ws.bd(DB, "label", "add", b, "ready-to-merge")
+    ws.bd(DB, "close", b)
+    ws.bd(DB, "close", c)
+    entry = {"attempts": 1, "history": ["x"], "findings": None}
+    s = {"tickets": {f"{DB}:{t}": dict(entry) for t in (a, b, c)}}
+    return a, b, c, s
+
+
+@pytest.mark.parametrize("case", ["First start", "Retry after a failure", "Downgrade"])
+def test_req414_migration(workspace, tmp_path, monkeypatch, capfd, case):
+    ws = workspace()
+    a, b, c, s = _migration_setup(ws)
+    log = tmp_path / "bd.log"
+    monkeypatch.setenv("FAKE_BD_LOG", str(log))
+    _load(ws)
+    if case == "Retry after a failure":
+        monkeypatch.setenv("FAKE_BD_FAIL", f"update {a} ")
+        shared.migrate(s)
+        assert DB not in s.get("beads_migrated", {})
+        assert "metadata" not in ws.issues(DB)[a]
+        monkeypatch.delenv("FAKE_BD_FAIL")
+        _load(ws)  # the next start
+        shared.migrate(s)
+        assert DB in s["beads_migrated"]
+        assert _record(ws, a)["attempts"] == 1
+        assert len(_set_metadata_calls(log, b)) == 1
+        return
+    shared.migrate(s)
+    if case == "First start":
+        assert _record(ws, a)["attempts"] == 1 and _record(ws, b)["attempts"] == 1
+        assert "metadata" not in ws.issues(DB)[c]
+        assert DB in s["beads_migrated"]
+        assert f"state: 2 ticket records of {DB} written to Beads" in capfd.readouterr().out
+    else:
+        before = json.loads(json.dumps(s["tickets"]))
+        state.save_state(state.load_state() | s)
+        disk = json.loads(C.state_file.read_text(encoding="utf-8"))
+        assert disk["tickets"] == before
+        assert DB in disk["beads_migrated"]
+
+
+def test_req414_migration_reads_more_than_fifty_hold_labelled_tickets(workspace, monkeypatch):
+    monkeypatch.setenv("ORCH_TEST_FAKE_BD", "python")  # models bd's default limit of 50 rows
+    ws = workspace()
+    ids = [_ticket(ws, f"t{n}") for n in range(52)]
+    for t in ids:
+        ws.bd(DB, "label", "add", t, "ready-to-merge")
+        ws.bd(DB, "close", t)
+    s = {"tickets": {f"{DB}:{t}": {"attempts": 1} for t in ids}}
+    _load(ws)
+    shared.migrate(s)
+    assert DB in s["beads_migrated"]
+    assert all(_record(ws, t)["attempts"] == 1 for t in ids)

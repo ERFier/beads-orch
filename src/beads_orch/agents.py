@@ -453,10 +453,10 @@ class InstallChanged(Exception):
 
 def guarded_state(
     i: dict, keep_role_labels: bool, db: str | None = None
-) -> tuple[str, str, frozenset[str], object]:
-    """(status, assignee, orch-owned labels, `metadata.test`): what a run must not change.
+) -> tuple[str, str, frozenset[str], str, object]:
+    """(status, assignee, owned labels, `metadata.orch`, `metadata.test`) a run must not change.
 
-    The fourth element is the gate-command field's value, `None` when the key is absent.
+    The last element is the gate-command field's value, `None` when the key is absent.
 
     With `db` of a `"policy"` repo, its configured approval labels are owned as well.
     """
@@ -473,8 +473,13 @@ def guarded_state(
         or (not keep_role_labels and lb.startswith("role:"))
     )
     meta = i.get("metadata")
+    orch = meta.get("orch") if isinstance(meta, dict) else None
+    if isinstance(orch, dict):
+        orch = json.dumps(orch, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    elif not isinstance(orch, str):
+        orch = ""
     test = meta.get(GATE_KEY) if isinstance(meta, dict) else None
-    return i.get("status") or "", i.get("assignee") or "", owned, test
+    return i.get("status") or "", i.get("assignee") or "", owned, orch, test
 
 
 def _cut(v) -> str:
@@ -492,8 +497,8 @@ def restore_ticket(db: str, tid: str, before: tuple, keep_role_labels: bool) -> 
     except (subprocess.CalledProcessError, OSError, ValueError) as e:
         log(f"{tid}: restoring failed: could not read the ticket ({type(e).__name__})")
         return None
-    old_status, old_assignee, old_labels, old_test = before
-    status, assignee, cur_labels, test = now
+    old_status, old_assignee, old_labels, old_orch, old_test = before
+    status, assignee, cur_labels, cur_orch, test = now
     changes = []
     failed = []
 
@@ -517,6 +522,15 @@ def restore_ticket(db: str, tid: str, before: tuple, keep_role_labels: bool) -> 
     if assignee != old_assignee:
         changes.append(f"assignee from {_cut(old_assignee)} to {_cut(assignee)}")
         attempt("assignee", lambda: bd(db, "update", tid, f"--assignee={old_assignee}"))
+    if cur_orch != old_orch:
+        changes.append("orch metadata changed")
+        if old_orch:
+            attempt(
+                "orch metadata",
+                lambda: bd(db, "update", tid, "--set-metadata", f"orch={old_orch}"),
+            )
+        else:
+            attempt("orch metadata", lambda: bd(db, "update", tid, "--unset-metadata", "orch"))
     for lb in sorted(old_labels - cur_labels):
         changes.append(f"removed label {_cut(lb)}")
         attempt("label", lambda lb=lb: label_add(db, tid, lb))
@@ -601,7 +615,7 @@ def _run_once(db, tid, tool, cwd, cmd, senv, snapshot, keep_role_labels, suffix,
     run_id = str(uuid.uuid4())
     env = (
         senv
-        | bd_env(db)
+        | {k: v for k, v in bd_env(db).items() if k != "BEADS_ACTOR"}
         | {
             "ORCH_DB": db,
             "ORCH_TICKET": tid,
@@ -646,6 +660,7 @@ def _run_once(db, tid, tool, cwd, cmd, senv, snapshot, keep_role_labels, suffix,
                     run_id=run_id,
                     label=tid,
                     nice=schedule.current().nice,
+                    unset=("BEADS_ACTOR",),  # the agent never acts as orch or the operator
                 )
         logf.write_text(r.stdout + "\n--- stderr ---\n" + r.stderr, encoding="utf-8")
         ok = r.returncode == 0
@@ -907,7 +922,7 @@ def _run_agent(
     for d in add_dirs if t.get("add_dir_flag") else ():
         add_flags += [t["add_dir_flag"], str(d)]
     result_path(cwd).unlink(missing_ok=True)
-    snapshot: tuple[str, str, frozenset[str], object] | None
+    snapshot: tuple[str, str, frozenset[str], str, object] | None
     try:
         snapshot = guarded_state(issue(db, tid), keep_role_labels, db)
     except (subprocess.CalledProcessError, OSError, ValueError):

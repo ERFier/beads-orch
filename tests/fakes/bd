@@ -108,6 +108,10 @@ elif c == "comments" and a[1:2] == ["add"]:
     save(); out(comment)
 elif c == "update":
     t = d["i"][a[1]]
+    actor = os.environ.get("BEADS_ACTOR") or "fake"
+    if ("--claim" in a and t["status"] == "in_progress"
+            and t.get("assignee") and t["assignee"] != actor):
+        print(f"already claimed by {t['assignee']}", file=sys.stderr); sys.exit(1)
     if "--title" in a: t["title"] = opt("--title")
     if "--status" in a: t["status"] = opt("--status")
     if "--assignee" in a: t["assignee"] = opt("--assignee")
@@ -121,7 +125,7 @@ elif c == "update":
         k, v = kv.split("=", 1); meta[k] = metadata_value(v)
     for k in values("--unset-metadata"): meta.pop(k, None)
     if "--set-metadata" in a or "--unset-metadata" in a: store_metadata(t, meta)
-    if "--claim" in a: t["assignee"] = "fake"; t["status"] = "in_progress"
+    if "--claim" in a: t["assignee"] = actor; t["status"] = "in_progress"
     if "--append-notes" in a and a.index("--append-notes") + 1 < len(a):
         v = opt("--append-notes")
         if v:

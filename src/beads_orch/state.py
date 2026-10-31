@@ -38,6 +38,7 @@ _DICT_SECTIONS = (
     "runs",
     "ids",
     "decisions",
+    "beads_migrated",
 )
 
 OID_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
@@ -519,6 +520,7 @@ def save_state(s):
 
         base = getattr(s, "_base", {})
         merged = copy.deepcopy(disk)
+        changed_tickets: list[str] = []
 
         # Per-entry merge for dict sections.
         for section in _DICT_SECTIONS:
@@ -545,6 +547,8 @@ def save_state(s):
                     elif not in_disk and in_s:
                         s_sec.pop(k, None)
                     continue
+                if section == "tickets" and in_s:
+                    changed_tickets.append(k)
                 if disk_changed:
                     log(f"state: concurrent change to {section}[{k!r}]; s wins")
                     if section == "specs" and in_s and in_disk and in_base:
@@ -591,6 +595,14 @@ def save_state(s):
     # Refresh the base so the next save sees only deltas made after this one.
     if hasattr(s, "_base"):
         s._base = copy.deepcopy(merged)
+
+    # The shared record goes to Beads outside the state lock; a failure never reaches the loop.
+    try:
+        from . import shared
+
+        shared.write(changed_tickets, s)
+    except Exception as error:  # noqa: BLE001 - no failure here may stop the loop
+        log(f"state: shared record not written to Beads: {one_line(error, 200)}")
 
 
 def tstate(s, db, tid):

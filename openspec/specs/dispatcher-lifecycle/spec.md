@@ -38,7 +38,7 @@ On the first interrupt (Ctrl+C or SIGINT), `orch run` SHALL let every running jo
 - **AND** orch lets A finish, dispatches no further ticket and exits
 
 ### Requirement: Recovery of an interrupted ticket
-orch SHALL record in its state every job it runs, with its ticket, and clear the record when the job ends. When `orch run` starts and finds records left by a process that no longer runs, including a single `running` marker of an older orch, it SHALL set each recorded ticket back to `open` without counting an attempt, unless the ticket is closed or carries a hold label. It SHALL log "recovered interrupted run" for each.
+orch SHALL record in its state every job it runs, with its ticket, and clear the record when the job ends. When `orch run` starts and finds records left by a process that no longer runs, including a single `running` marker of an older orch, or `in_progress` tickets claimed by its own instance id, it SHALL set each such ticket back to `open` without counting an attempt, unless the ticket is closed or carries a hold label. It SHALL log "recovered interrupted run" for each.
 
 #### Scenario: Killed process
 - **WHEN** orch was killed while processing ticket T, and `orch run` is started again
@@ -53,8 +53,16 @@ orch SHALL record in its state every job it runs, with its ticket, and clear the
 - **THEN** T is `open` and the log names T as recovered
 
 #### Scenario: Other in-progress tickets are only reported
-- **WHEN** a ticket with a role label is `in_progress` without a hold label and is not a recorded ticket
+- **WHEN** a ticket with a role label is `in_progress` without a hold label, is not a recorded ticket and is not claimed by this instance
 - **THEN** `orch run` and `orch status` list it as possibly orphaned and do not change it
+
+#### Scenario: Claim without a record
+- **WHEN** ticket T is `in_progress` with this instance's id as assignee, `state.json` has no `runs` entry for it, and `orch run` starts
+- **THEN** T is `open` without an assignee, its attempt count is unchanged, and the log has `recovered interrupted run: T (claim)`
+
+#### Scenario: Claim of another orch instance
+- **WHEN** ticket T is `in_progress` with assignee `orch-0123456789ab`, which is not this instance's id
+- **THEN** `orch run` lists T as claimed by another orch instance and does not change it
 
 ### Requirement: Concurrent commands do not lose state changes
 State changes made by `orch run`, `orch approve`, `orch pause`, `orch unpause`, `orch answer`, `orch plan` and `orch ask` SHALL be written so that a change by one command is never overwritten by another command that loaded the state earlier. Writes SHALL be atomic: a crash during a write leaves either the old or the new file.

@@ -484,6 +484,61 @@ def test_req131_b_no_db_is_the_old_set(cfg):
     assert "security-sensitive" not in _owned(False, None)
 
 
+@pytest.mark.parametrize(
+    ("metadata", "expected"),
+    [
+        ({"orch": ' {"v": 1} '}, ' {"v": 1} '),
+        ({"orch": {"z": "é", "a": 1}}, '{"a":1,"z":"é"}'),
+        ({}, ""),
+        (None, ""),
+        ({"orch": None}, ""),
+        ({"orch": 1}, ""),
+        ({"orch": []}, ""),
+    ],
+)
+def test_req20_guard_snapshots_orch_metadata(metadata, expected):
+    snapshot = agents.guarded_state({"metadata": metadata}, False)
+    assert snapshot == ("", "", frozenset(), expected, None)
+
+
+@pytest.mark.parametrize(
+    ("old", "current", "expected"),
+    [
+        ('{"old":1}', '{"agent":2}', ("--set-metadata", 'orch={"old":1}')),
+        ("", '{"agent":2}', ("--unset-metadata", "orch")),
+        ('{"old":1}', "", ("--set-metadata", 'orch={"old":1}')),
+    ],
+    ids=["changed", "added", "removed"],
+)
+def test_req20_agent_rewrites_the_record(tmp_path, monkeypatch, old, current, expected):
+    _guard_cfg(tmp_path, monkeypatch, "require_approval = false")
+    before = agents.guarded_state({"metadata": {"orch": old}}, False, "r")
+    monkeypatch.setattr(agents, "issue", lambda *a: {"metadata": {"orch": current}})
+    calls = []
+    monkeypatch.setattr(agents, "bd", lambda *a: calls.append(a))
+
+    line = agents.restore_ticket("r", "r-1", before, False)
+
+    assert calls == [("r", "update", "r-1", *expected)]
+    assert line == "Agent changed orch metadata changed; orch restored them"
+    for value in (old, current):
+        if value:
+            assert value not in line
+
+
+@pytest.mark.parametrize("orch", ["", '{"v":1}'])
+def test_req20_unchanged_orch_metadata_needs_no_write(tmp_path, monkeypatch, orch):
+    _guard_cfg(tmp_path, monkeypatch, "require_approval = false")
+    ticket = {"metadata": {"orch": orch}}
+    before = agents.guarded_state(ticket, False, "r")
+    monkeypatch.setattr(agents, "issue", lambda *a: ticket)
+    calls = []
+    monkeypatch.setattr(agents, "bd", lambda *a: calls.append(a))
+
+    assert agents.restore_ticket("r", "r-1", before, False) is None
+    assert calls == []
+
+
 # --- run_agent records the seen policy labels (ADR-0024 A2, REQ-131 c) -----------------------
 
 
