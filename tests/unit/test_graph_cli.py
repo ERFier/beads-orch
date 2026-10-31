@@ -133,7 +133,7 @@ def test_req437_stdout_is_only_output(ws, capsys):
     assert json.loads(out)["schema"] == "orch-flow"
 
 
-@pytest.mark.parametrize("target", ["--help", "app 1", "-x"])
+@pytest.mark.parametrize("target", ["--help", "--all", "a b", "app 1", "-x"])
 def test_req437_hostile_dependency_id(ws, capsys, target):
     ws.rows["app"][0]["dependencies"] = [
         {"id": target, "dependency_type": "blocks"},
@@ -155,3 +155,60 @@ def test_req437_dependencies_from_show_only_for_safe_ids(ws, capsys):
     rc, _, _ = graph(capsys, ws)
     assert rc == 0
     assert [args[1] for _, args in ws.calls if args[0] == "show"] == ["b-1"]
+
+
+HOSTILE = 'x"];y[z' + "\n" + "<y>"
+
+
+@pytest.mark.parametrize("fmt", ["text", "mermaid", "dot", "bpmn", "json"])
+def test_req437_hostile_label_and_close_reason(ws, capsys, fmt):
+    ws.rows["app"][0]["labels"] = ["role:worker", "change:" + HOSTILE, HOSTILE]
+    ws.rows["app"][1].update(
+        status="closed", labels=["awaiting-review"], close_reason=HOSTILE, title=HOSTILE
+    )
+    rc, out, _ = graph(capsys, ws, "--format", fmt)
+    assert rc == 0
+    assert HOSTILE not in out
+    if fmt == "json":
+        assert flowdef.validate(json.loads(out)) == []
+        assert "close_reason" not in out
+    if fmt == "bpmn":
+        import xml.etree.ElementTree as ET
+
+        ET.fromstring(out)  # noqa: S314 - our own output
+
+
+def test_req437_invalid_change_name_makes_no_bd_call(ws, capsys):
+    for name in ("a,b", 'x"];y[z\nq', "a b", ""):
+        rc, out, err = graph(capsys, ws, "--change", name)
+        assert rc == 2 and out == "" and "\n" not in err.rstrip("\n")
+    assert ws.calls == []
+
+
+def test_req437_malformed_question_file_keeps_stdout_json(ws, capsys):
+    ws.qdir.mkdir(parents=True, exist_ok=True)
+    (ws.qdir / "q-bad.json").write_text("{not json")
+    (ws.qdir / "q-list.json").write_text("[1, 2]")
+    (ws.qdir / "q-odd.json").write_text(json.dumps({"id": 5, "db": ["x"], "blocks": {}}))
+    rc, out, _ = graph(capsys, ws, "--format", "json")
+    assert rc in (0, 1)
+    assert flowdef.validate(json.loads(out)) == []
+
+
+def test_req437_show_failure_for_one_repo_reports_and_continues(ws, capsys, monkeypatch):
+    orig = beads.bd
+
+    def flaky(db, *args, js=False, check=True):
+        if args[0] == "show" and db == "app":
+            ws.calls.append((db, args))
+            raise RuntimeError("bd show: boom\nsecond line")
+        return orig(db, *args, js=js, check=check)
+
+    monkeypatch.setattr(beads, "bd", flaky)
+    rc, out, err = graph(capsys, ws, "--format", "json")
+    assert rc == 1
+    doc = json.loads(out)
+    assert {i["id"] for i in doc["instances"]} == {"app:app-1", "app:app-2", "b:b-1"}
+    lines = [x for x in err.splitlines() if x]
+    assert len(lines) == 1 and lines[0].startswith("graph: app: ")
+    assert [a for d, a in ws.calls if a[0] == "show" and d == "app"] == [("show", "app-1")]
