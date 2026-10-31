@@ -2055,7 +2055,7 @@ flowchart LR
   D18 -->|"F585 git merge-base --is-ancestor, git show base_rev:path (main checkout, never a worktree) · TLP:CLEAR"| P150
   P150 -->|"F585 write compose file"| TMP
   TMP -->|"F586 compose -p project -f file up --no-start; endpoint in extra_env only"| E18
-  P150 <-->|"F587 inspect JSON of the project's containers: mounts, Privileged, devices, CapAdd, network/PID/IPC mode, labels; volume inspect of each mounted named volume: Driver, Options · untrusted"| E18
+  P150 <-->|"F587 inspect JSON of the project's containers: mounts, Privileged, devices, CapAdd, SecurityOpt, network/PID/IPC/UTS/user/cgroup namespace mode, labels; volume inspect of each mounted named volume: Driver, Options · untrusted"| E18
   P150 -->|"F588 compose start, only after the check passed"| E18
   P150 -->|"F589 teardown: compose down (-v), rm -f / pod rm -f / volume rm / network rm by project label"| E18
   P40 -->|"F590 cleanup(cfg)"| P150
