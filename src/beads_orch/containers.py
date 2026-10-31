@@ -405,8 +405,11 @@ def _volume_rows(cfg: Config, inspect_rows: list[dict[str, Any]], names: list[st
     return data
 
 
-def _rows(out: str) -> list[dict[str, Any]]:
-    """Rows of a JSON listing: one array, or one object per line (Docker)."""
+def _rows(out: str, strict: bool = False) -> list[dict[str, Any]]:
+    """Rows of a JSON listing: one array, or one object per line (Docker).
+
+    With `strict`, a non-empty listing that holds no JSON at all raises EngineError.
+    """
     text = out.strip()
     if not text:
         return []
@@ -419,6 +422,8 @@ def _rows(out: str) -> list[dict[str, Any]]:
                 data.append(json.loads(line))
             except ValueError:
                 continue
+        if strict and not data:
+            raise EngineError("listing is not JSON") from None
     if isinstance(data, dict):
         data = [data]
     return [r for r in data if isinstance(r, dict)] if isinstance(data, list) else []
@@ -623,7 +628,7 @@ def cleanup(cfg: Config) -> int:
             )
             found[kind] = [
                 i
-                for r in _rows(out)
+                for r in _rows(out, strict=True)
                 if _label_value(r, COMPOSE_PROJECT_KEY).startswith(prefix)
                 for i in [_row_id(r)]
                 if i
