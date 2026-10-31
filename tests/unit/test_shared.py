@@ -309,3 +309,79 @@ def test_req412_review_of(monkeypatch, capsys, review_of, labels, role, mapped, 
         assert flagged == [("t.3", "review without a known ticket")]
         assert asked == ([] if review_of == "u" else ["t"])
         assert logged in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("review_of", "want"),
+    [("t", None), ("t.3", "t.3")],
+    ids=["grandparent", "nested-parent"],
+)
+def test_req412_review_of_nested_id(capsys, review_of, want):
+    row = _row({"v": 1, "review_of": review_of}, "t.3.1")
+    assert shared.review_of(row) == want
+    out = capsys.readouterr().out
+    if want is None:
+        assert "t.3.1: review_of t is not its parent; ignored" in out
+    else:
+        assert not out
+
+
+def _review_harness(monkeypatch, labels):
+    from beads_orch import kinds
+
+    class Stop(Exception):
+        pass
+
+    def stop(*a, **k):
+        raise Stop
+
+    asked: list = []
+    flagged: list = []
+
+    def fake_issue(db, tid):
+        asked.append(tid)
+        return {"id": tid, "labels": labels}
+
+    monkeypatch.setattr(kinds, "issue", fake_issue)
+    monkeypatch.setattr(kinds, "ticket_base", lambda *a, **k: "main")
+    monkeypatch.setattr(kinds, "worktree", stop)
+    monkeypatch.setattr(kinds, "needs_human", lambda db, rid, why: flagged.append((rid, why)))
+    monkeypatch.setattr(shared, "adopt", lambda *a: None)
+    monkeypatch.setattr(C, "roles", {"impl": {"review_role": "reviewer"}}, raising=False)
+    monkeypatch.setattr(C, "general", {}, raising=False)
+    return kinds, Stop, asked, flagged
+
+
+@pytest.mark.parametrize(
+    ("labels", "processed"),
+    [(["awaiting-review", "role:impl"], True), (["role:impl"], False)],
+    ids=["awaiting-review", "not-awaiting-review"],
+)
+def test_req412_nested_review_needs_guard(monkeypatch, capsys, labels, processed):
+    kinds, Stop, asked, flagged = _review_harness(monkeypatch, labels)
+    s: dict = {"index": {}, "tickets": {}, "reviews": {}}
+    row = _row(json.dumps({"v": 1, "review_of": "t.3"}), "t.3.1")
+    if processed:
+        with pytest.raises(Stop):
+            kinds.process_review("d", row, "reviewer", {}, s)
+        assert asked == ["t.3"] and not flagged
+    else:
+        kinds.process_review("d", row, "reviewer", {}, s)
+        assert asked == ["t.3"]
+        assert flagged == [("t.3.1", "review without a known ticket")]
+        assert "is not a review orch requested" in capsys.readouterr().out
+
+
+def test_req412_forged_review_of_change_member(monkeypatch):
+    kinds, _stop, asked, flagged = _review_harness(monkeypatch, ["role:impl", "change:x"])
+
+    def reached(*a, **k):
+        raise AssertionError("merge_or_hold reached")
+
+    monkeypatch.setattr(kinds, "merge_or_hold", reached)
+    s: dict = {"index": {}, "tickets": {}, "reviews": {}}
+    row = _row(json.dumps({"v": 1, "review_of": "t"}), "t.3")
+    kinds.process_review("d", row, "reviewer", {}, s)
+    assert asked == ["t"]
+    assert flagged == [("t.3", "review without a known ticket")]
+    assert s["reviews"] == {}
