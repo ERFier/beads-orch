@@ -195,3 +195,31 @@ def test_req442_team_cannot_lock_or_unset_a_prefix_it_only_partly_may_set(
         check_layer(layer, strict=True)
     assert key in str(exc.value)
     assert "team.toml" in str(exc.value)
+
+
+def test_req444_b_team_unset_of_a_workspace_only_key() -> None:
+    team = lay(
+        "team",
+        "team.toml",
+        {"layer": {"unset": ["general.gate_shell"]}, "notify": {"ntfy_token": "s3cr3t-value"}},
+        {"layer.unset": 4},
+    )
+    with pytest.raises(LayerError) as exc:
+        merge([team])
+    text = str(exc.value)
+    assert "team.toml:4" in text and "general.gate_shell" in text
+    assert "team scope" in text and "allowed:" in text
+    assert "s3cr3t-value" not in text
+
+
+def test_req444_b_team_unset_of_a_key_it_may_set_still_merges() -> None:
+    ws = lay("workspace", "o.toml", {"notify": {"channels": ["ntfy"]}})
+    team = lay("team", "t.toml", {"layer": {"unset": ["notify.channels"]}}, {"layer.unset": 1})
+    s = merge([ws, team]).settings["notify.channels"]
+    assert s.unset and s.source == "t.toml"
+
+
+def test_req444_b_user_unset_of_a_prefix_with_a_foreign_key() -> None:
+    user = lay("user", "user.toml", {"layer": {"unset": ["general"]}}, {"layer.unset": 3})
+    with pytest.raises(LayerError, match=r"user\.toml:3: general may not be set in the user"):
+        merge([user])
