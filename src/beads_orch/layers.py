@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import importlib.metadata
+import json
 import os
 import re
 import stat
@@ -11,11 +12,11 @@ import sys
 import tomllib
 import unicodedata
 from collections.abc import Iterator, Mapping
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from . import confkeys, schedule
+from . import confkeys, schedule, secrets
 from .hooks import Feature, register_feature
 from .util import git, log
 
@@ -971,3 +972,305 @@ def fingerprint(cfg: Any) -> tuple:
         base = str(entry.get("base_branch", "main"))
         parts.append(("repo", db, base, _repo_tip(repo, base)))
     return tuple(parts)
+
+
+# --- `orch config show` records (ADR-0086, Decision 10) -----------------------
+
+_MISSING_VALUE = object()
+
+
+@dataclass
+class Selection:
+    """What `orch config show` was asked for."""
+
+    repo: str | None = None
+    role: str | None = None
+    path: str | None = None
+    ticket: str | None = None
+    paths: list[str] = field(default_factory=list)
+    key: str | None = None
+    diff: bool = False
+
+
+@dataclass
+class KeyRecord:
+    """One effective key with its provenance; a secret key never carries its value."""
+
+    key: str
+    value: Any
+    secret: dict | None
+    scope: str
+    source: str
+    line: int | None
+    default: Any
+    allowed: list[str]
+    overrides: list[dict]
+    locked_by: dict | None
+
+
+def _mask(text: object) -> str:
+    """Mask control characters of file-derived text (like `orch prompts show`)."""
+    return "".join(
+        "?" if unicodedata.category(ch) in ("Cc", "Zl", "Zp") else ch for ch in str(text)
+    )
+
+
+def _mask_value(value: Any) -> Any:
+    if isinstance(value, str):
+        return _mask(value)
+    if isinstance(value, list):
+        return [_mask_value(v) for v in value]
+    if isinstance(value, dict):
+        return {_mask(k): _mask_value(v) for k, v in value.items()}
+    return value
+
+
+def _get(data: Any, path: str) -> Any:
+    for part in path.split("."):
+        if not isinstance(data, dict) or part not in data:
+            return _MISSING_VALUE
+        data = data[part]
+    return data
+
+
+def _expand(parts: list[str], data: dict, prefix: tuple[str, ...] = ()) -> Iterator[str]:
+    """Concrete paths of a catalog pattern; `*` stands for the configured names."""
+    if not parts:
+        yield ".".join(prefix)
+        return
+    head, rest = parts[0], parts[1:]
+    if head != "*":
+        yield from _expand(rest, data, (*prefix, head))
+        return
+    node = _get(data, ".".join(prefix)) if prefix else data
+    if isinstance(node, dict):
+        for name in list(node):
+            yield from _expand(rest, data, (*prefix, str(name)))
+
+
+def _leaf_paths(data: dict, path: str) -> Iterator[str]:
+    node = _get(data, path)
+    known = confkeys.lookup(path)
+    if isinstance(node, dict) and node and not (known is not None and known.secret):
+        for name in list(node):
+            yield from _leaf_paths(data, f"{path}.{name}")
+    else:
+        yield path
+
+
+def _secret_info(value: Any, path: str, service: str) -> dict:
+    key = tuple(path.split(".", 1)) if path.count(".") == 1 else None
+    try:
+        text = secrets.source(value, key, service)  # type: ignore[arg-type]
+    except secrets.SecretError:
+        try:
+            ref = secrets.parse_ref(value, key)  # type: ignore[arg-type]
+        except secrets.SecretError:
+            return {"source": "invalid", "resolves": False}
+        if ref is None:
+            return {"source": "invalid", "resolves": False}
+        var = ref.env if ref.env is not None else secrets.env_name(ref.name)
+        return {"source": f"env {var}", "resolves": False}
+    return {"source": "plain" if text == "literal" else text, "resolves": text != "not set"}
+
+
+def _plain(setting: Setting) -> dict:
+    return {"scope": setting.scope, "source": setting.source, "line": setting.line}
+
+
+def _role_tools(data: dict, role: str) -> set[str]:
+    rc = _get(data, f"roles.{role}")
+    if not isinstance(rc, dict):
+        return set()
+    tools = rc.get("tools")
+    names = tools if isinstance(tools, list) else [rc.get("tool")]
+    return {str(n) for n in names if isinstance(n, str)}
+
+
+def _selected(path: str, sel: Selection, data: dict) -> bool:
+    parts = path.split(".")
+    if sel.key is not None and path != sel.key and not path.startswith(sel.key + "."):
+        return False
+    if sel.repo is not None and parts[0] == "repos" and len(parts) > 1 and parts[1] != sel.repo:
+        return False
+    if sel.role is not None and len(parts) > 1:
+        if parts[0] == "roles" and parts[1] != sel.role:
+            return False
+        if parts[0] == "tools" and parts[1] not in _role_tools(data, sel.role):
+            return False
+    return True
+
+
+def records(cfg: Any, selection: Selection) -> list[KeyRecord]:
+    """The effective keys in catalog order, filtered by the selection."""
+    merged: Merged = cfg.layers.merged
+    data = merged.data
+    service = secrets.keyring_service(data)
+    out: list[KeyRecord] = []
+    seen: set[str] = set()
+    for decl in confkeys.KEYS:
+        for concrete in _expand(decl.path.split("."), data):
+            for path in _leaf_paths(data, concrete):
+                if path in seen or not _selected(path, selection, data):
+                    continue
+                seen.add(path)
+                known = confkeys.lookup(path) or decl
+                node = _get(data, path)
+                if known.secret and isinstance(node, dict) and node:
+                    # a reference table: its first member carries the provenance
+                    first = next(iter(k for k in merged.settings if _under(k, path)), path)
+                    setting = replace(effective(merged, first), value=copy.deepcopy(node))
+                else:
+                    setting = effective(merged, path)
+                if setting.unset:
+                    continue
+                has_default = known.default is not confkeys.NO_DEFAULT and not known.secret
+                default = copy.deepcopy(known.default) if has_default else None
+                if selection.diff and has_default and setting.value == known.default:
+                    continue
+                locked = None
+                if setting.locked_by is not None:
+                    locked = {"source": setting.locked_by[0], "line": setting.locked_by[1]}
+                if known.secret:
+                    secret = _secret_info(setting.value, path, service)
+                    value = None
+                    overrides = [_plain(o) for o in setting.overrides]
+                else:
+                    secret = None
+                    value = copy.deepcopy(setting.value)
+                    overrides = [
+                        {**_plain(o), "value": copy.deepcopy(o.value)} for o in setting.overrides
+                    ]
+                out.append(
+                    KeyRecord(
+                        path,
+                        value,
+                        secret,
+                        setting.scope,
+                        setting.source,
+                        setting.line,
+                        default,
+                        list(known.allowed_scopes()),
+                        overrides,
+                        locked,
+                    )
+                )
+    return out
+
+
+def components(cfg: Any, repo: str | None, paths: list[str]) -> list[dict]:
+    """Per gate stage: the gate rules the paths match and the command a change touching only
+    them runs (the existing rule selection)."""
+    from . import gitops
+
+    if repo is None or not paths:
+        return []
+    merged: Merged = cfg.layers.merged
+    rules = _get(merged.data, f"repos.{repo}.gate_rules")
+    if not isinstance(rules, list):
+        return []
+    setting = effective(merged, f"repos.{repo}.gate_rules")
+    out = []
+    for stage in gitops.GATE_STAGES:
+        eligible = [r for r in rules if stage in r.get("stages", gitops.GATE_STAGES)]
+        if not eligible:
+            continue
+        hit = [
+            {
+                "name": r["name"],
+                "paths": list(r["paths"]),
+                "source": setting.source,
+                "line": setting.line,
+            }
+            for r in eligible
+            if any(gitops.glob_match(g, p) for g in r["paths"] for p in paths)
+        ]
+        choice = gitops.choose_rules(rules, stage, tuple(paths))
+        out.append(
+            {
+                "stage": stage,
+                "rules": hit,
+                "command": choice.command or None,
+                "reason": choice.reason or None,
+            }
+        )
+    return out
+
+
+def scope_lines(cfg: Any) -> list[dict]:
+    """One entry per scope: its source and whether it was loaded, absent or ignored."""
+    loaded: Loaded = cfg.layers
+    out = []
+    for scope, state in loaded.states.items():
+        name, _, db = scope.partition(".")
+        layer = next(
+            (lay for lay in loaded.layers if lay.scope == name and (not db or lay.repo == db)),
+            None,
+        )
+        if layer is not None:
+            source = layer.source
+        elif scope == "machine" and loaded.machine_path is not None:
+            source = str(loaded.machine_path)
+        elif scope == "orch":
+            source = "catalog"
+        elif db:
+            source = f"repo {db}:{_REPO_FILE}"
+        else:
+            source = ""
+        word, _, reason = state.partition(": ")
+        out.append({"scope": scope, "source": source, "state": word, "reason": reason or None})
+    return out
+
+
+def _where(scope: str, source: str, line: int | None) -> str:
+    if scope == "orch":
+        return "orch default"
+    return f"{scope} {source}" + ("" if line is None else f":{line}")
+
+
+def _key_line(rec: KeyRecord) -> str:
+    if rec.secret is not None:
+        state = "resolves" if rec.secret["resolves"] else "does not resolve"
+        value = f"<secret {rec.secret['source']}, {state}>"
+    else:
+        value = json.dumps(_mask_value(rec.value), ensure_ascii=False)
+    cols = [f"{rec.key} = {value}", _where(rec.scope, rec.source, rec.line)]
+    if rec.overrides:
+        cols.append(
+            "overrides "
+            + "; ".join(_where(o["scope"], o["source"], o["line"]) for o in rec.overrides)
+        )
+    if rec.locked_by is not None:
+        line = rec.locked_by["line"]
+        cols.append(f"locked by {rec.locked_by['source']}" + ("" if line is None else f":{line}"))
+    return _mask("   ".join(cols))
+
+
+def render_text(recs: list[KeyRecord], scopes: list[dict], comps: list[dict]) -> str:
+    lines = [_key_line(r) for r in recs]
+    for comp in comps:
+        names = ", ".join(r["name"] for r in comp["rules"]) or "none"
+        command = comp["command"] if comp["command"] else f"not chosen ({comp['reason']})"
+        lines.append(_mask(f"component gate {comp['stage']}: rules {names}; command {command}"))
+    for sc in scopes:
+        state = sc["state"] + (f": {sc['reason']}" if sc["reason"] else "")
+        lines.append(_mask(f"scope {sc['scope']}   {sc['source']}   {state}"))
+    return "\n".join(lines) + "\n"
+
+
+def render_json(
+    selection: Selection, recs: list[KeyRecord], scopes: list[dict], comps: list[dict]
+) -> dict:
+    return {
+        "v": 1,
+        "selection": {
+            "repo": selection.repo,
+            "role": selection.role,
+            "path": selection.path,
+            "ticket": selection.ticket,
+            "paths": list(selection.paths),
+        },
+        "scopes": scopes,
+        "keys": [asdict(r) for r in recs],
+        "components": comps,
+    }
