@@ -197,6 +197,12 @@ def engine(state, prog, args):
                 rows = [{"name": o["Name"], "id": o["Id"], "labels": o["Labels"]} for o in rows]
             print(json.dumps(rows))
         elif command == "inspect" and kind == "volumes":
+            switch = os.environ.get("ORCH_FAKE_ENGINE_VOLUME_INSPECT")
+            if switch == "fail":
+                fail("volume inspect failed")
+            if switch == "garbage":
+                print("not json")
+                return
             found = []
             for value in rest:
                 obj = next((o for o in state[kind] if o["Name"] == value), None)

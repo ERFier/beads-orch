@@ -24,6 +24,7 @@ def cli(request, tmp_path, monkeypatch):
     for name in (
         "ORCH_FAKE_ENGINE_ROOTFUL",
         "ORCH_FAKE_ENGINE_DOWN",
+        "ORCH_FAKE_ENGINE_VOLUME_INSPECT",
         "CONTAINER_HOST",
         "DOCKER_HOST",
     ):
@@ -245,3 +246,17 @@ def test_settings_file_and_logged_env_keys(cli, tmp_path, monkeypatch):
     assert "ORCH_SECRET_PROBE" in line["env"]
     assert "ORCH_FAKE_ENGINE_ROOTFUL" not in line["env"]
     assert "hidden" not in json.dumps(line)
+
+
+@pytest.mark.parametrize("switch", ["fail", "garbage"])
+def test_volume_inspect_switch(cli, monkeypatch, switch):
+    cli("volume", "create", "v1")
+    assert cli("volume", "inspect", "v1").returncode == 0
+    monkeypatch.setenv("ORCH_FAKE_ENGINE_VOLUME_INSPECT", switch)
+    result = cli("volume", "inspect", "v1", check=False)
+    if switch == "fail":
+        assert result.returncode == 1
+    else:
+        assert result.returncode == 0
+        with pytest.raises(ValueError):
+            json.loads(result.stdout)
