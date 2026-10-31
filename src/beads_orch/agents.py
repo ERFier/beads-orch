@@ -848,6 +848,8 @@ def _journal_run(db, tid, tool, strategy, role, attempt, session, cwd, run, kind
 
 def _engine_snapshot():
     """Engine object ids before a run; None without `[containers]` or when listing failed."""
+    if "containers" not in (getattr(C, "raw", None) or {}):
+        return None
     try:
         if containers.settings(C) is None:
             return None
