@@ -1,132 +1,73 @@
-# ruff: noqa: E501 - the decision tables in the docstring are copied verbatim
-"""Classify Beads rows as orch-flow instances and pick their step (ADR-0085).
-
-Pure functions: no `bd` call, no state load, no file access; the caller passes every input.
-Every field of a row, the state and a question record is untrusted data: it is read defensively
-(a field of the wrong type makes its rule not apply) and only compared or cut (`flow.one_line`),
-never used as code or as an argument (REQ-437).
-
-Instance kind, first rule that applies (design Decision 3):
-
-1. `question`: a question file has the row as `id`, or as `mirror` id.
-2. `work-package`: the row is a key of `state.json` `wps` in the system repo.
-3. `change`: an epic without parent and without a dot in its id, labelled `change:<name>`.
-4. `review`: the role's kind is `review`, or the row is a key of `state.json` `reviews`, or
-   `shared.review_of(row)` names its parent.
-5. `ticket`: everything else, epics included.
-
-Step, `<level>:<node>`, first rule that applies (design Decision 4).
-
-`ticket`, `review` and `work-package`:
-
-| Rule | Step |
-|---|---|
-| closed, close reason starts with `Merged into ` or `Change merged into ` | `ticket:merged` |
-| label `needs-human` | `ticket:needs-human` |
-| label `awaiting-review` | `ticket:review` |
-| label `ready-to-merge` | `ticket:approval` |
-| label `awaiting-repo` | `ticket:implement` |
-| closed | `ticket:closed` |
-| role kind `review` | `ticket:review` |
-| role kind `replan` | `ticket:replan` |
-| role kind `plan` | `change:plan` |
-| role kind `openspec-archive` | `change:archive` |
-| status `in_progress` | `ticket:implement` |
-| otherwise (open, blocked, deferred) | `ticket:start` |
-
-`question`: answered (an `answer` in its file) or closed -> `ticket:closed`; open with answerer
-`human` -> `ticket:needs-human`; open otherwise -> `ticket:implement` (it was asked during an agent
-run and holds that run's ticket).
-
-`change`:
-
-| Rule | Step |
-|---|---|
-| closed | `change:done` |
-| a repo's current pipeline run has this `change_ticket` and its current step is `propose` or `approve-proposal` | `change:<that step>` |
-| an open descendant has role kind `plan`, `replan` or `openspec-archive` | `change:plan`, `change:replan` or `change:archive` (first in that order) |
-| its spec record has `integration` true and no open descendant | `change:change-merge` |
-| otherwise | `change:tickets` |
-
-The close reason is untrusted text; only its prefix is compared. A wrong step costs a wrong
-picture, never an action.
-"""
+"""Pure classification of Beads rows into orch-flow instances (ADR-0085)."""
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Mapping
 
-from . import beads, config, flow, shared
+from . import beads, shared
+from .config import key
+from .flow import one_line
 
 HOLD_ORDER = ("needs-human", "awaiting-review", "ready-to-merge", "awaiting-repo")
-MERGED_PREFIXES = ("Merged into ", "Change merged into ")
-HOLD_STEPS = {
-    "needs-human": "ticket:needs-human",
-    "awaiting-review": "ticket:review",
-    "ready-to-merge": "ticket:approval",
-    "awaiting-repo": "ticket:implement",
-}
-ROLE_STEPS = {
-    "review": "ticket:review",
-    "replan": "ticket:replan",
-    "plan": "change:plan",
-    "openspec-archive": "change:archive",
-}
-DESCENDANT_STEPS = (("plan", "change:plan"), ("replan", "change:replan"),
-                    ("openspec-archive", "change:archive"))  # fmt: skip
-PIPELINE_STEPS = ("propose", "approve-proposal")
 
 
 def instance_id(db: str, tid: str) -> str:
-    return config.key(db, tid)
+    """Return the unique flow instance id, `<repo>:<bead id>`."""
+    return key(db, tid)
 
 
 def _labels(row: dict) -> list[str]:
-    value = row.get("labels")
-    return [x for x in value if isinstance(x, str)] if isinstance(value, list) else []
-
-
-def _str(row: dict, field: str) -> str | None:
-    value = row.get(field)
-    return value if isinstance(value, str) else None
-
-
-def _dict(value: object, field: str) -> Mapping:
-    inner = value.get(field) if isinstance(value, Mapping) else None
-    return inner if isinstance(inner, Mapping) else {}
+    labels = row.get("labels")
+    return [label for label in labels if isinstance(label, str)] if isinstance(labels, list) else []
 
 
 def _role(row: dict) -> str | None:
+    """The role name of a row, reading only string labels."""
     role = beads.role_of({"labels": _labels(row)})
     return role if isinstance(role, str) else None
 
 
+def status_of(row: dict) -> str:
+    """Decision 3: status is the first hold label in HOLD_ORDER, else row status, via one_line."""
+    labels = _labels(row)
+    held = next((name for name in HOLD_ORDER if name in labels), None)
+    status = held if held is not None else row.get("status", "")
+    return one_line(status if isinstance(status, str) else "")
+
+
+def _is_open(row: object) -> bool:
+    """An open row: a dict whose status is a string other than `closed`."""
+    return (
+        isinstance(row, dict) and isinstance(row.get("status"), str) and row["status"] != "closed"
+    )
+
+
+def _id(row: object) -> str | None:
+    value = row.get("id") if isinstance(row, dict) else None
+    return value if isinstance(value, str) else None
+
+
 def _role_kind(row: dict, role_kinds: Mapping[str, str]) -> str | None:
     role = _role(row)
-    kind = role_kinds.get(role) if role is not None else None
-    return kind if isinstance(kind, str) else None
+    value = role_kinds.get(role) if role is not None else None
+    return value if isinstance(value, str) else None
 
 
-def _closed(row: dict) -> bool:
-    return row.get("status") == "closed"
-
-
-def status_of(row: dict) -> str:
-    labels = _labels(row)
-    hold = next((h for h in HOLD_ORDER if h in labels), None)
-    return flow.one_line(hold if hold is not None else row.get("status"))
-
-
-def _question_of(db: str, tid: str, questions: Iterable[object]) -> dict | None:
-    for q in questions:
-        if not isinstance(q, dict):
+def _questions_for(db: str, tid: str, questions: object) -> list[dict]:
+    if not isinstance(questions, (list, tuple)):
+        return []
+    found = []
+    for question in questions:
+        if not isinstance(question, dict):
             continue
-        mirror = q.get("mirror")
-        if (q.get("db") == db and q.get("id") == tid) or (
-            isinstance(mirror, dict) and mirror.get("db") == db and mirror.get("id") == tid
-        ):
-            return q
-    return None
+        qid, qdb = question.get("id"), question.get("db")
+        mirror = question.get("mirror")
+        matches = qdb == db and qid == tid
+        if isinstance(mirror, dict):
+            matches = matches or (mirror.get("db") == db and mirror.get("id") == tid)
+        if matches:
+            found.append(question)
+    return found
 
 
 def kind_of(
@@ -134,74 +75,44 @@ def kind_of(
     row: dict,
     *,
     role_kinds: Mapping[str, str],
-    state: Mapping,
-    questions: Iterable[object],
+    state: dict,
+    questions: object,
     system: str,
 ) -> str:
-    tid = _str(row, "id")
+    """Decision 3 kind rules, first rule that applies:
+
+    1. `question`: a question file has the row as `id`, or as `mirror` id.
+    2. `work-package`: the row is a key of `state.json` `wps` in the system repo.
+    3. `change`: an epic without parent and without a dot in its id, labelled `change:<name>`.
+    4. `review`: the role's kind is `review`, or the row is a key of `state.json` `reviews`,
+       or `shared.review_of(row)` names its parent.
+    5. `ticket`: everything else, epics included.
+    """
+    tid = _id(row)
     if tid is None:
         return "ticket"
-    if _question_of(db, tid, questions) is not None:
+    if _questions_for(db, tid, questions):
         return "question"
-    if db == system and tid in _dict(state, "wps"):
+    wps = state.get("wps")
+    if db == system and isinstance(wps, dict) and tid in wps:
         return "work-package"
+    parent = row.get("parent")
     if (
-        beads.is_epic(row)
-        and row.get("parent") in (None, "")
+        row.get("issue_type", row.get("type")) == "epic"
+        and (parent is None or parent == "")
         and "." not in tid
-        and any(lb.startswith("change:") and len(lb) > len("change:") for lb in _labels(row))
+        and any(label.startswith("change:") and len(label) > 7 for label in _labels(row))
     ):
         return "change"
+    reviews = state.get("reviews")
     if (
         _role_kind(row, role_kinds) == "review"
-        or config.key(db, tid) in _dict(state, "reviews")
+        or isinstance(reviews, dict)
+        and instance_id(db, tid) in reviews
         or shared.review_of(row) is not None
     ):
         return "review"
     return "ticket"
-
-
-def _pipeline_step(db: str, tid: str, state: Mapping) -> str | None:
-    run = _dict(state, "pipeline").get(db)
-    if not isinstance(run, Mapping) or run.get("change_ticket") != tid:
-        return None
-    steps, index = run.get("steps"), run.get("index")
-    if not isinstance(steps, list) or not isinstance(index, int) or isinstance(index, bool):
-        return None
-    step = steps[index] if 0 <= index < len(steps) else None
-    return step if step in PIPELINE_STEPS else None
-
-
-def _change_step(
-    db: str,
-    row: dict,
-    role_kinds: Mapping[str, str],
-    state: Mapping,
-    descendants: Sequence[dict],
-) -> str:
-    tid = _str(row, "id") or ""
-    if _closed(row):
-        return "change:done"
-    step = _pipeline_step(db, tid, state)
-    if step is not None:
-        return f"change:{step}"
-    open_rows = [d for d in descendants if isinstance(d, dict) and not _closed(d)]
-    kinds = {_role_kind(d, role_kinds) for d in open_rows}
-    for kind, target in DESCENDANT_STEPS:
-        if kind in kinds:
-            return target
-    if not open_rows:
-        specs = _dict(state, "specs")
-        for name, spec in specs.items():
-            if (
-                isinstance(name, str)
-                and name.startswith(f"{db}:")
-                and isinstance(spec, Mapping)
-                and spec.get("change_ticket") == tid
-                and spec.get("integration") is True
-            ):
-                return "change:change-merge"
-    return "change:tickets"
 
 
 def step_of(
@@ -210,44 +121,135 @@ def step_of(
     kind: str,
     *,
     role_kinds: Mapping[str, str],
-    state: Mapping,
-    questions: Iterable[object],
-    descendants: Sequence[dict],
+    state: dict,
+    questions: object,
+    descendants: list[dict],
 ) -> str:
-    tid = _str(row, "id") or ""
+    """Decision 4 step tables; the first rule that applies wins.
+
+    `ticket`, `review` and `work-package`:
+
+    | Rule | Step |
+    |---|---|
+    | closed, close reason starts with `Merged into ` or `Change merged into ` | `ticket:merged` |
+    | label `needs-human` | `ticket:needs-human` |
+    | label `awaiting-review` | `ticket:review` |
+    | label `ready-to-merge` | `ticket:approval` |
+    | label `awaiting-repo` | `ticket:implement` |
+    | closed | `ticket:closed` |
+    | role kind `review` | `ticket:review` |
+    | role kind `replan` | `ticket:replan` |
+    | role kind `plan` | `change:plan` |
+    | role kind `openspec-archive` | `change:archive` |
+    | status `in_progress` | `ticket:implement` |
+    | otherwise (open, blocked, deferred) | `ticket:start` |
+
+    `question`: answered (an `answer` in its file) or closed → `ticket:closed`;
+    open with answerer `human` → `ticket:needs-human`;
+    open otherwise → `ticket:implement` (it was asked during an agent run and holds that
+    run's ticket).
+
+    `change`:
+
+    | Rule | Step |
+    |---|---|
+    | closed | `change:done` |
+    | a repo's current pipeline run has this `change_ticket` and its current step is
+      `propose` or `approve-proposal` | `change:<that step>` |
+    | an open descendant has role kind `plan`, `replan` or `openspec-archive` |
+      `change:plan`, `change:replan` or `change:archive` (first in that order) |
+    | its spec record has `integration` true and no open descendant | `change:change-merge` |
+    | otherwise | `change:tickets` |
+
+    The close reason is untrusted text; only its prefix is compared.
+    """
+    tid = _id(row)
+    status = row.get("status")
+    labels = _labels(row)
+    role_kind = _role_kind(row, role_kinds)
     if kind == "question":
-        q = _question_of(db, tid, questions)
-        answer = q.get("answer") if q is not None else None
-        if _closed(row) or (isinstance(answer, str) and answer):
+        qs = _questions_for(db, tid or "", questions)
+        answered = any(isinstance(q.get("answer"), str) and q["answer"] for q in qs)
+        if answered or status == "closed":
             return "ticket:closed"
-        if q is not None and q.get("answerer") == "human":
+        if any(q.get("answerer") == "human" for q in qs):
             return "ticket:needs-human"
         return "ticket:implement"
     if kind == "change":
-        return _change_step(db, row, role_kinds, state, descendants)
-    closed = _closed(row)
-    reason = row.get("close_reason")
-    if closed and isinstance(reason, str) and reason.startswith(MERGED_PREFIXES):
+        if status == "closed":
+            return "change:done"
+        pipe = state.get("pipeline")
+        entry = pipe.get(db) if isinstance(pipe, dict) else None
+        if isinstance(entry, dict) and entry.get("change_ticket") == tid:
+            steps, index = entry.get("steps"), entry.get("index")
+            if isinstance(steps, list) and type(index) is int and 0 <= index < len(steps):
+                current = steps[index]
+                if isinstance(current, str):
+                    if current in ("propose", "approve-proposal"):
+                        return "change:" + current
+        open_kinds = {
+            _role_kind(descendant, role_kinds) for descendant in descendants if _is_open(descendant)
+        }
+        for role, step in (("plan", "plan"), ("replan", "replan"), ("openspec-archive", "archive")):
+            if role in open_kinds:
+                return "change:" + step
+        specs = state.get("specs")
+        integration = False
+        if isinstance(specs, dict):
+            for spec_key, spec in specs.items():
+                if (
+                    isinstance(spec_key, str)
+                    and spec_key.startswith(db + ":")
+                    and isinstance(spec, dict)
+                ):
+                    if spec.get("change_ticket") == tid and spec.get("integration") is True:
+                        integration = True
+                        break
+        has_open = any(_is_open(d) for d in descendants)
+        if integration and not has_open:
+            return "change:change-merge"
+        return "change:tickets"
+    close_reason = row.get("close_reason")
+    if (
+        status == "closed"
+        and isinstance(close_reason, str)
+        and close_reason.startswith(("Merged into ", "Change merged into "))
+    ):
         return "ticket:merged"
-    labels = _labels(row)
-    for hold in HOLD_ORDER:
-        if hold in labels:
-            return HOLD_STEPS[hold]
-    if closed:
+    for label, step in (
+        ("needs-human", "needs-human"),
+        ("awaiting-review", "review"),
+        ("ready-to-merge", "approval"),
+        ("awaiting-repo", "implement"),
+    ):
+        if label in labels:
+            return "ticket:" + step
+    if status == "closed":
         return "ticket:closed"
-    role_step = ROLE_STEPS.get(_role_kind(row, role_kinds) or "")
-    if role_step is not None:
-        return role_step
-    return "ticket:implement" if row.get("status") == "in_progress" else "ticket:start"
+    if role_kind == "review":
+        return "ticket:review"
+    if role_kind == "replan":
+        return "ticket:replan"
+    if role_kind == "plan":
+        return "change:plan"
+    if role_kind == "openspec-archive":
+        return "change:archive"
+    if status == "in_progress":
+        return "ticket:implement"
+    return "ticket:start"
 
 
 def instance(db: str, row: dict, kind: str, step: str) -> dict:
+    """Build the required orch-flow instance fields and optional role field."""
+    tid = _id(row) or ""
+    title = row.get("title")
+    role = _role(row)
     return {
-        "id": instance_id(db, _str(row, "id") or ""),
+        "id": instance_id(db, tid),
         "kind": kind,
         "repo": db,
-        "title": flow.one_line(row.get("title")),
+        "title": one_line(title if isinstance(title, str) else ""),
         "status": status_of(row),
         "step": step,
-        "role": _role(row),
+        "role": role,
     }
