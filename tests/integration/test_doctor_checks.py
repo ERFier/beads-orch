@@ -646,3 +646,86 @@ def test_req366_doctor_warns(workspace):
         "decisions_file is deprecated (ADR-0074): import it with "
         f"orch decisions import --repo {db} docs/decisions.md and remove the key"
     )
+
+
+@pytest.fixture
+def layer_workspace(workspace, tmp_path, monkeypatch):
+    monkeypatch.setenv("ORCH_USER_CONFIG", str(tmp_path / "user.toml"))
+    monkeypatch.setenv("ORCH_MACHINE_CONFIG", str(tmp_path / "machine.toml"))
+    return workspace(single=True)
+
+
+def _layer_doctor(ws):
+    import sys
+
+    from beads_orch.util import sh
+
+    return sh(
+        [sys.executable, "-m", "beads_orch", "doctor", "--only", "config-layers"],
+        cwd=ws.sys,
+        check=False,
+    )
+
+
+def test_req453_ignored_repo_file(layer_workspace):
+    ws = layer_workspace
+    path = ws.sys / "orch.toml"
+    path.write_text(
+        path.read_text().replace("[repos.app]\n", '[repos.app]\nrepo_config = ".orch/repo.toml"\n')
+    )
+    repo_file = ws.sys / ".orch" / "repo.toml"
+    repo_file.parent.mkdir()
+    repo_file.write_text('[general]\ngate_shell = ["sh", "-c"]\n')
+    git("add", ".orch/repo.toml", cwd=ws.sys)
+    git("commit", "-m", "Add invalid repo configuration", cwd=ws.sys)
+    result = _layer_doctor(ws)
+    assert result.returncode == 1
+    [line] = [line for line in result.stdout.splitlines() if "repo.app:" in line]
+    assert "fail" in line and "general.gate_shell" in line and "ignored:" in line
+    assert "app@develop:.orch/repo.toml" in line
+
+
+@pytest.mark.parametrize("table", ["schedule", "profiles", "host"])
+def test_req453_machine_table_in_orch_toml(layer_workspace, table):
+    ws = layer_workspace
+    with (ws.sys / "orch.toml").open("a") as f:
+        f.write(f"\n[{table}]\n")
+    C.load(ws.sys / "orch.toml")
+    [warn] = [line for line in _lines(make_context(C), "config-layers") if line.status == "warn"]
+    assert f"[{table}] belongs in machine.toml" in warn.message
+    assert "machine.toml" in warn.hint
+
+
+def test_req453_all_layers_fine(layer_workspace, tmp_path):
+    ws = layer_workspace
+    (tmp_path / "machine.toml").write_text("[host]\n")
+    path = ws.sys / "orch.toml"
+    path.write_text(
+        path.read_text().replace("[repos.app]\n", '[repos.app]\nrepo_config = ".orch/repo.toml"\n')
+    )
+    repo_file = ws.sys / ".orch" / "repo.toml"
+    repo_file.parent.mkdir()
+    repo_file.write_text('test_command = "true"\n')
+    git("add", ".orch/repo.toml", cwd=ws.sys)
+    git("commit", "-m", "Add repo configuration", cwd=ws.sys)
+    C.load(path)
+    lines = _lines(make_context(C), "config-layers")
+    assert [line.status for line in lines] == ["ok"] * 6
+    assert [line.message.split(":", 1)[0] for line in lines] == [
+        "orch",
+        "team",
+        "user",
+        "machine",
+        "workspace",
+        "repo.app",
+    ]
+    assert lines[2].message == f"user: {tmp_path / 'user.toml'}: absent"
+    assert lines[-1].message == "repo.app: app@develop:.orch/repo.toml: loaded"
+
+
+def test_req448_unknown_table_in_machine_toml(layer_workspace, tmp_path):
+    (tmp_path / "machine.toml").write_text("[misc]\nvalue = 1\n")
+    C.load(layer_workspace.sys / "orch.toml")
+    [warn] = [line for line in _lines(make_context(C), "config-layers") if line.status == "warn"]
+    assert warn.message == f"{tmp_path / 'machine.toml'}: [misc]: unknown table, ignored"
+    assert "machine.toml" in warn.hint

@@ -170,3 +170,45 @@ UPDATE = "  --set-metadata <k=v>\n  --unset-metadata <k>\n  --title <text>\n"
 )
 def test_missing_metadata_flags(create, update, want):
     assert missing_metadata_flags(create, update) == want
+
+
+def test_req453_config_layer_lines(tmp_path, monkeypatch):
+    from beads_orch import doctor
+    from beads_orch.config import Config
+
+    monkeypatch.setenv("ORCH_USER_CONFIG", str(tmp_path / "user.toml"))
+    monkeypatch.setenv("ORCH_MACHINE_CONFIG", str(tmp_path / "machine.toml"))
+    path = tmp_path / "orch.toml"
+    path.write_text('[workspace]\nsystem_repo = "app"\n[repos.app]\npath = "app"\n[roles]\n')
+    cfg = Config().load(path)
+    lines = doctor.run(doctor.make_context(cfg), only=["config-layers"])
+    assert [(line.status, line.message) for line in lines] == [
+        ("ok", "orch: catalog: loaded"),
+        ("ok", "team: not configured: absent"),
+        ("ok", f"user: {tmp_path / 'user.toml'}: absent"),
+        ("ok", f"machine: {tmp_path / 'machine.toml'}: absent"),
+        ("ok", f"workspace: {path}: loaded"),
+    ]
+
+
+def test_req453_unresolved_team_pin():
+    from beads_orch import doctor
+
+    error = "team.rev: commit 0123456789ab is missing"
+    [line] = doctor.run(doctor.make_context(None, error), only=["config-layers"])
+    assert line.status == "fail"
+    assert line.message == f"team: {error}"
+
+
+def test_req453_config_layers_contains_exceptions():
+    from beads_orch import doctor
+
+    class BrokenConfig:
+        @property
+        def layers(self):
+            raise ValueError("broken metadata")
+
+    ctx = doctor.Context(BrokenConfig(), None, (), ())
+    assert doctor._config_layers(ctx) == [
+        doctor.Result("fail", "check raised ValueError: broken metadata")
+    ]
