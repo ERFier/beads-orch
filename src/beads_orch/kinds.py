@@ -1011,21 +1011,31 @@ def _file_new_threats(db, rid, tid, impl, res, s=None):
     for t in res.get("new_threats") or []:
         system = isinstance(t, dict) and t.get("system")
         text = t.get("threat", str(t)) if isinstance(t, dict) else str(t)
-        to_system = bool(system and is_system_level(C.system))
-        target, trole = (C.system, "system-security-arch") if to_system else (db, "security-arch")
-        member = None if to_system else _threat_change(db, tid, s, t)
-        nid = bd_create(
-            target,
-            f"Update threat model: {text[:50]}",
+        target, trole = (
+            (C.system, "system-security-arch")
+            if system and is_system_level(C.system)
+            else (db, "security-arch")
+        )
+        member = None if trole != "security-arch" else _threat_change(db, tid, s, t)
+        title = f"Update threat model: {text[:50]}"
+        desc = (
             f"Found in security review {rid} of {tid} ({db}):\n\n{text}\n\n"
             "Check and update the DFD, the STRIDE threat model, the requirements and "
-            "the risk register.",
-            [f"role:{trole}", "branch:docs"] + (_change_labels(member[0]) if member else []),
-            impl.get("priority", 2),
-            member[0]["id"] if member else None,
-            itype="chore",
-            inherit_labels=member is None,
+            "the risk register."
         )
+        prio = impl.get("priority", 2)
+        if member:
+            epic = member[0]
+            v = label_value(epic, "change:")
+            if v is not None and change_value_ok(v):
+                lbls = ["role:security-arch", "branch:docs", f"change:{v}"]
+            else:
+                lbls = ["role:security-arch", "branch:docs"]
+            nid = bd_create(db, title, desc, lbls, prio, epic["id"], "chore", inherit_labels=False)
+        else:
+            nid = bd_create(
+                target, title, desc, [f"role:{trole}", "branch:docs"], prio, itype="chore"
+            )
         log(f"{rid}: new threat → {target}/{nid}" + (f" (change {member[1]})" if member else ""))
 
 
