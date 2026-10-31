@@ -436,3 +436,37 @@ def test_resolver_extra_appends_one_line_to_the_named_file(tmp_path):
     assert (repo / "b.txt").read_text(encoding="utf-8") == "b\nextra line by the resolver\n"
     assert _unmerged(repo) == []
     assert json.loads(result.read_text(encoding="utf-8"))["status"] == "done"
+
+
+def test_planner_hands_test_commands_except_for_the_fallback_ticket(tmp_path):
+    """The account-deletion plan gives one ticket's gate command as `test_commands`, one as a line."""
+    result = tmp_path / ".orch-result.json"
+    fakes = Path(FAKE).parent
+    env = {
+        **os.environ,
+        "ORCH_TICKET": "epic-1.1",
+        "ORCH_DB": "csaf-toolkit",
+        "BEADS_DIR": str(tmp_path / "x" / ".beads"),
+        "PATH": f"{fakes}{os.pathsep}{os.environ['PATH']}",
+    }
+    prompt = (
+        "You are the **repo architect**, refining the plan.\n"
+        f"FAKE_RESULT_DIRECT\nwith your file-writing tool directly to `{result}` instead\n"
+    )
+    r = subprocess.run(
+        [sys.executable, FAKE, "-p", prompt], env=env, capture_output=True, text=True, check=False
+    )
+    assert r.returncode == 0, r.stderr
+    got = json.loads(result.read_text(encoding="utf-8"))
+    fallback, tested = got["created"]
+    assert got["test_commands"] == {tested: "true"}
+
+    def description(ticket: str) -> str:
+        out = subprocess.run(
+            ["bd", "show", ticket, "--json"], env=env, capture_output=True, text=True, check=True
+        ).stdout
+        shown = json.loads(out)
+        return str((shown[0] if isinstance(shown, list) else shown)["description"])
+
+    assert "TEST: test -f delete.py" in description(fallback)
+    assert "TEST:" not in description(tested)

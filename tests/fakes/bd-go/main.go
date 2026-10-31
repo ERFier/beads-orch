@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -16,21 +17,22 @@ import (
 // Issue fields are declared in the same order Python writes them so that
 // encoding/json (which respects declaration order) produces the right output.
 type Issue struct {
-	ID          string            `json:"id"`
-	Title       string            `json:"title"`
-	Desc        string            `json:"description"`
-	Priority    int               `json:"priority"`
-	IssueType   string            `json:"issue_type"`
-	Status      string            `json:"status"`
-	Assignee    string            `json:"assignee"`
-	Labels      []string          `json:"labels"`
-	Deps        []string          `json:"deps"`
-	Links       [][]string        `json:"links,omitempty"`
-	Notes       string            `json:"notes,omitempty"`
-	Comments    []Comment         `json:"comments,omitempty"`
-	CloseReason *string           `json:"close_reason,omitempty"`
-	ClosedAt    string            `json:"closed_at,omitempty"`
-	Metadata    map[string]string `json:"metadata,omitempty"`
+	ID          string     `json:"id"`
+	Title       string     `json:"title"`
+	Desc        string     `json:"description"`
+	Priority    int        `json:"priority"`
+	IssueType   string     `json:"issue_type"`
+	Status      string     `json:"status"`
+	Assignee    string     `json:"assignee"`
+	Labels      []string   `json:"labels"`
+	Deps        []string   `json:"deps"`
+	Links       [][]string `json:"links,omitempty"`
+	Notes       string     `json:"notes,omitempty"`
+	Comments    []Comment  `json:"comments,omitempty"`
+	CloseReason *string    `json:"close_reason,omitempty"`
+	ClosedAt    string     `json:"closed_at,omitempty"`
+
+	Metadata map[string]json.RawMessage `json:"metadata,omitempty"`
 }
 
 type Dependency struct {
@@ -101,6 +103,13 @@ func optMaybe(args []string, flag string) (string, bool) {
 }
 
 // hasFlag reports whether flag appears anywhere in args.
+func firstArg(args []string) string {
+	if len(args) == 0 {
+		return ""
+	}
+	return args[0]
+}
+
 func hasFlag(args []string, flag string) bool {
 	for _, a := range args {
 		if a == flag {
@@ -108,6 +117,44 @@ func hasFlag(args []string, flag string) bool {
 		}
 	}
 	return false
+}
+
+var metadataFlags = []string{"--metadata", "--set-metadata", "--unset-metadata"}
+
+var numberRe = regexp.MustCompile(`^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$`)
+
+var helpLines = map[string][]string{
+	"create": {"-d <text>", "-p <priority>", "-t <type>", "-l <labels>", "--parent <id>",
+		"--metadata <json object>"},
+	"update": {"--title <text>", "--status <status>", "--assignee <name>", "--claim",
+		"--append-notes <text>", "-d, --description <text>", "--set-metadata <k=v>",
+		"--unset-metadata <k>"},
+}
+
+func fail(msg string) {
+	fmt.Fprintln(os.Stderr, msg)
+	exit(1)
+}
+
+// values returns every value following an exact match of flag, in order.
+func values(args []string, flag string) []string {
+	var out []string
+	for i, a := range args {
+		if a == flag && i+1 < len(args) {
+			out = append(out, args[i+1])
+		}
+	}
+	return out
+}
+
+// metadataValue is the JSON text stored for --set-metadata: a string, or with
+// ORCH_FAKE_BD_TYPED_METADATA a bare true, false or number.
+func metadataValue(v string) json.RawMessage {
+	if os.Getenv("ORCH_FAKE_BD_TYPED_METADATA") != "" && (v == "true" || v == "false" || numberRe.MatchString(v)) {
+		return json.RawMessage(v)
+	}
+	b, _ := jsonNoHTML(v)
+	return json.RawMessage(b)
 }
 
 // hasAnyLabel reports whether have contains at least one of want.
@@ -441,16 +488,19 @@ func main() {
 		fmt.Println("bd version 1.3.1 (fake)")
 		exit(0)
 	}
-	if len(args) == 2 && args[0] == "update" && args[1] == "--help" {
-		fmt.Println("Usage:\n  bd update [id...] [flags]\n\nFlags:\n" +
-			"      --assignee string       Assignee\n" +
-			"      --claim                 Atomically claim the issue for BEADS_ACTOR\n" +
-			"      --set-metadata key=value   Set a metadata key (repeatable)\n" +
-			"      --unset-metadata key       Remove a metadata key (repeatable)\n" +
-			"      --status string         Status\n" +
-			"      --title string          Title")
-		exit(0)
+	// help is answered without a database, like `version`
+	if lines, ok := helpLines[firstArg(args)]; ok && hasFlag(args, "--help") {
+		fmt.Printf("Usage: bd %s [flags]\n\nFlags:\n", args[0])
+		for _, line := range lines {
+			if os.Getenv("ORCH_FAKE_BD_NO_METADATA") != "" && (strings.HasPrefix(line, "--metadata") ||
+				strings.HasPrefix(line, "--set-metadata") || strings.HasPrefix(line, "--unset-metadata")) {
+				continue
+			}
+			fmt.Println("  " + line)
+		}
+		return
 	}
+
 	bdir := os.Getenv("BEADS_DIR")
 	if bdir == "" {
 		fmt.Fprintln(os.Stderr, "BEADS_DIR not set")
@@ -495,6 +545,16 @@ func main() {
 	}
 	cmd := args[0]
 
+	noMetadata := os.Getenv("ORCH_FAKE_BD_NO_METADATA") != ""
+	if noMetadata {
+		for _, a := range args {
+			for _, flag := range metadataFlags {
+				if a == flag || strings.HasPrefix(a, flag+"=") {
+					fail("unknown flag: " + flag)
+				}
+			}
+		}
+	}
 	switch cmd {
 
 	case "create":
@@ -528,6 +588,21 @@ func main() {
 			Status:    "open",
 			Labels:    labels,
 			Deps:      []string{},
+		}
+		if raw, ok := optMaybe(args, "--metadata"); ok {
+			var meta map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(raw), &meta); err != nil {
+				if json.Valid([]byte(raw)) {
+					fail("create: --metadata must be a JSON object")
+				}
+				fail("create: --metadata is not valid JSON")
+			}
+			if meta == nil {
+				fail("create: --metadata must be a JSON object")
+			}
+			if len(meta) > 0 {
+				issue.Metadata = meta
+			}
 		}
 		db.I.set(id, issue)
 		saveDB(db, dbf)
@@ -600,24 +675,31 @@ func main() {
 				issue.Assignee = strings.SplitN(arg, "=", 2)[1]
 			}
 		}
-		if claim {
-			issue.Assignee = actor
-			issue.Status = "in_progress"
-		}
-		for n := 0; n+1 < len(args); n++ {
-			switch args[n] {
-			case "--set-metadata":
-				k, v, _ := strings.Cut(args[n+1], "=")
-				if issue.Metadata == nil {
-					issue.Metadata = map[string]string{}
-				}
-				issue.Metadata[k] = v
-			case "--unset-metadata":
-				delete(issue.Metadata, args[n+1])
+		for _, flag := range []string{"--description", "-d"} {
+			if desc, ok := optMaybe(args, flag); ok {
+				issue.Desc = desc
 			}
+		}
+		sets, unsets := values(args, "--set-metadata"), values(args, "--unset-metadata")
+		for _, kv := range sets {
+			k, v, found := strings.Cut(kv, "=")
+			if !found {
+				fail("update: --set-metadata needs key=value")
+			}
+			if issue.Metadata == nil {
+				issue.Metadata = map[string]json.RawMessage{}
+			}
+			issue.Metadata[k] = metadataValue(v)
+		}
+		for _, k := range unsets {
+			delete(issue.Metadata, k)
 		}
 		if len(issue.Metadata) == 0 {
 			issue.Metadata = nil
+		}
+		if hasFlag(args, "--claim") {
+			issue.Assignee = actor
+			issue.Status = "in_progress"
 		}
 		if notes, ok := optMaybe(args, "--append-notes"); ok && notes != "" {
 			if issue.Notes == "" {

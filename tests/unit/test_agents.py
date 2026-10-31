@@ -498,7 +498,7 @@ def test_req131_b_no_db_is_the_old_set(cfg):
 )
 def test_req20_guard_snapshots_orch_metadata(metadata, expected):
     snapshot = agents.guarded_state({"metadata": metadata}, False)
-    assert snapshot == ("", "", frozenset(), expected)
+    assert snapshot == ("", "", frozenset(), expected, None)
 
 
 @pytest.mark.parametrize(

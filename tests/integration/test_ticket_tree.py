@@ -353,3 +353,121 @@ def test_replanned_refs_pruned_when_tree_closed_without_merge(tmp_path, monkeypa
     gitops.prune_closed_replanned("r")
     assert bool(gitops.replanned_refs("r", "t-1")) is not pruned
     assert gitops.git("rev-parse", "--verify", "refs/orch-rescue/t-1", cwd=tmp_path).stdout
+
+
+def test_replan_children_do_not_inherit_role_replan(workspace, monkeypatch):
+    monkeypatch.setenv("FAKE_REPLAN_SPLIT", "1")
+    monkeypatch.setenv("FAKE_REPLAN_INHERIT", "1")
+    ws = workspace()
+    _ticket(ws, "Big thing", "role:replan,role:test")
+    ws.orch("run", "--once")
+    subs = {i: x for i, x in ws.issues(DB).items() if x["title"].startswith("Sub ")}
+    assert len(subs) == 2
+    assert all(x["labels"] == ["role:test"] for x in subs.values())
+    grand = [x for x in ws.issues(DB).values() if x["title"].startswith("Grand of ")]
+    assert [x["labels"] for x in grand] == [["role:test"]]  # unlisted descendant, cleaned too
+    ws.orch("run", "--once")
+    issues = ws.issues(DB)
+    # dispatched as test tickets (a defect fix below each), not replanned again
+    assert not [
+        x for x in issues.values() if x["title"].startswith("Sub ") and "." in x["title"][6:]
+    ]
+    # the sub-ticket with the unlisted grandchild waits for it; the grandchild and the other
+    # sub-ticket run as test tickets
+    fixes = [x["title"] for i, x in issues.items() if x["title"].startswith("Fix defect")]
+    assert len(fixes) == 2
+    assert f"{grand[0]['id']}.1" in issues
+
+
+def test_unfinished_replan_children_do_not_keep_role_replan(workspace, monkeypatch):
+    monkeypatch.setenv("FAKE_REPLAN_SPLIT", "1")
+    monkeypatch.setenv("FAKE_REPLAN_INHERIT", "1")
+    monkeypatch.setenv("FAKE_REPLAN_UNFINISHED", "1")
+    ws = workspace()
+    tid = _ticket(ws, "Big thing", "role:replan,role:test")
+    ws.orch("run", "--once")
+    created = [x for i, x in ws.issues(DB).items() if i.startswith(tid + ".")]
+    assert len(created) >= 3  # the sub-tickets and the unlisted grandchild
+    assert all("role:replan" not in x["labels"] for x in created)
+
+
+def _replan_env(monkeypatch, extra=None, kid_labels=None):
+    monkeypatch.setenv("FAKE_REPLAN_SPLIT", "1")
+    monkeypatch.setenv("FAKE_REPLAN_INHERIT", "1")
+    if extra is not None:
+        monkeypatch.setenv("FAKE_REPLAN_EXTRA_CREATED", json.dumps(extra))
+    if kid_labels:
+        monkeypatch.setenv("FAKE_REPLAN_KID_LABELS", kid_labels)
+
+
+def test_replan_cleanup_ignores_ids_outside_the_subtree(workspace, monkeypatch):
+    ws = workspace()
+    tid = _ticket(ws, "Big thing", "role:replan,role:test")
+    sibling = _ticket(ws, "Sibling", "role:replan,role:test")
+    ws.bd(DB, "close", sibling)  # not dispatched in the same pass; its labels stay observable
+    prefix = ws.issues(DB)[tid]["id"]
+    _replan_env(monkeypatch, extra=[sibling, prefix + "x.1", "../" + sibling, prefix])
+    before = sorted(ws.issues(DB)[sibling]["labels"])
+    ws.orch("run", "--once")
+    issues = ws.issues(DB)
+    assert sorted(issues[sibling]["labels"]) == before == ["role:replan", "role:test"]
+    subtree = {
+        i: x["labels"]
+        for i, x in issues.items()
+        if i.startswith(tid + ".") and x["title"].startswith(("Sub ", "Grand "))
+    }
+    assert subtree
+    assert all(lb == ["role:test"] for lb in subtree.values()), subtree  # still cleaned
+
+
+def test_replan_cleanup_keeps_role_replan_when_it_is_the_only_role(workspace, monkeypatch):
+    ws = workspace()
+    tid = _ticket(ws, "Big thing", "role:replan,role:test")
+    _replan_env(monkeypatch, kid_labels="role:replan")
+    ws.orch("run", "--max", "1")  # one replan; the kids would be replanned again forever
+    subs = [x for i, x in ws.issues(DB).items() if i.startswith(tid + ".")]
+    assert subs and all(x["labels"] == ["role:replan"] for x in subs)
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [[None, 7, 1.5, True, [], {}, {"id": "x"}, "", "  ", "a b\n", "\x00", "-rf"]],
+    ids=["malformed"],
+)
+def test_replan_cleanup_ignores_malformed_created_entries(workspace, monkeypatch, extra):
+    ws = workspace()
+    tid = _ticket(ws, "Big thing", "role:replan,role:test")
+    _replan_env(monkeypatch, extra=extra)
+    out = ws.orch("run", "--once")
+    assert "Traceback" not in out
+    subs = [
+        x["labels"]
+        for i, x in ws.issues(DB).items()
+        if i.startswith(tid + ".") and x["title"].startswith(("Sub ", "Grand "))
+    ]
+    assert len(subs) == 3 and all(lb == ["role:test"] for lb in subs)
+
+
+HOOK = """\
+import subprocess
+for verb, label in (("remove", "role:replan"), ("remove", "role:test"), ("add", "role:impl-simple")):
+    subprocess.run(["bd", "label", verb, tid, label], check=True, capture_output=True)
+"""
+
+
+def test_replan_cleanup_leaves_the_replanned_ticket_its_roles(workspace, monkeypatch, tmp_path):
+    ws = workspace()
+    hook = tmp_path / "hook.py"
+    hook.write_text(HOOK, encoding="utf-8")
+    tid = _ticket(ws, "Big thing", "role:replan,role:test", BODY + f"FAKE_HOOK: {hook}\n")
+    _replan_env(monkeypatch)
+    ws.orch("run", "--once")
+    issues = ws.issues(DB)
+    # the replanner swapped its own roles; the run's guard and the cleanup keep exactly that
+    assert sorted(issues[tid]["labels"]) == ["role:impl-simple"]
+    subtree = [
+        x["labels"]
+        for i, x in issues.items()
+        if i.startswith(tid + ".") and x["title"].startswith(("Sub ", "Grand "))
+    ]
+    assert len(subtree) == 3 and all(lb == ["role:test"] for lb in subtree)  # still cleaned

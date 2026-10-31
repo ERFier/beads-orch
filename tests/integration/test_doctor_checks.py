@@ -253,12 +253,11 @@ def test_req415_old_bd_fails_doctor_but_dispatches_with_local_state(
     )
     monkeypatch.setenv("PATH", f"{tmp_path / 'old'}{os.pathsep}{os.environ['PATH']}")
     before = {p: p.read_bytes() for p in ws.root.rglob("db.json")}
-    (x,) = _lines(ctx, "bd")
-    assert (x.status, x.message, x.hint) == (
-        "fail",
-        "bd lacks --set-metadata",
-        "install bd 1.3.1 or later",
-    )
+    # The old bd lists neither update metadata flag: one fail line per missing flag.
+    assert [(x.status, x.message, x.hint) for x in _lines(ctx, "bd")] == [
+        ("fail", "bd lacks --set-metadata", "install bd 1.3.1 or later"),
+        ("fail", "bd lacks --unset-metadata", "install bd 1.3.1 or later"),
+    ]
     assert {p: p.read_bytes() for p in ws.root.rglob("db.json")} == before
     assert not (ws.sys / ".orchestra" / "state.json").exists()
     out = ws.orch("run", "--once")
@@ -276,13 +275,27 @@ def test_req120_g_bd_version_runs_without_beads_dir(workspace, tmp_path, monkeyp
     _script(
         tmp_path / "b",
         "bd",
-        'test -z "$BEADS_DIR" || exit 1; '
-        'if [ "$1" = version ]; then echo "bd version 1.2.0"; '
-        'else echo "--set-metadata --claim"; fi',
+        'test -z "$BEADS_DIR" || exit 1; case "$1" in version) echo "bd version 1.2.0";; '
+        "*) echo --metadata --set-metadata --unset-metadata --claim;; esac",
     )
     monkeypatch.setenv("PATH", f"{tmp_path / 'b'}{os.pathsep}{os.environ['PATH']}")
     (x,) = _lines(ctx, "bd")
     assert x.message == "bd 1.2.0 (Dolt-based)"
+
+
+def test_req420_current_bd(workspace):
+    ws, ctx = _ctx(workspace)
+    (x,) = _lines(ctx, "bd")
+    assert x.status == "ok"
+
+
+def test_req420_old_bd(workspace, monkeypatch):
+    ws, ctx = _ctx(workspace)
+    monkeypatch.setenv("ORCH_FAKE_BD_NO_METADATA", "1")
+    lines = _lines(ctx, "bd")
+    assert {x.status for x in lines} == {"fail"}
+    assert "bd lacks --set-metadata" in [x.message for x in lines]
+    assert {x.hint for x in lines} == {"install bd 1.3.1 or later"}
 
 
 def test_bd_predates_dolt(workspace, tmp_path, monkeypatch):

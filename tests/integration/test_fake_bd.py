@@ -513,8 +513,95 @@ class TestFakeBdCallControls:
         env["FAKE_BD_FAIL"] = ""
         assert run("create", "A").returncode == 0
 
+    # ── python fake functional tests ──────────────────────────────────────────────
 
-# ── python fake functional tests ──────────────────────────────────────────────
+    def test_create_metadata_is_shown_and_listed(self, fake):
+        run, _, _ = fake
+        created = run("create", "With", "--metadata", '{"test": "pytest x", "n": 3}')
+        assert created.returncode == 0, created.stderr
+        issue_id = json.loads(created.stdout)["id"]
+        plain_id = json.loads(run("create", "Without").stdout)["id"]
+        shown = json.loads(run("show", issue_id, "--json").stdout)[0]
+        assert shown["metadata"] == {"test": "pytest x", "n": 3}
+        rows = {row["id"]: row for row in json.loads(run("list", "--json").stdout)}
+        assert rows[issue_id]["metadata"] == {"test": "pytest x", "n": 3}
+        assert "metadata" not in rows[plain_id]
+        assert "metadata" not in json.loads(run("show", plain_id, "--json").stdout)[0]
+
+    @pytest.mark.parametrize(
+        "value",
+        ["[1]", "not json", "null", '{"test": NaN}', '{"test": Infinity}', '{"test": -Infinity}'],
+    )
+    def test_create_metadata_rejects_a_non_object(self, fake, value):
+        run, _, _ = fake
+        result = run("create", "Bad", "--metadata", value)
+        assert result.returncode == 1
+        assert "--metadata" in result.stderr
+
+    def test_set_and_unset_metadata(self, fake):
+        run, _, _ = fake
+        issue_id = json.loads(run("create", "M").stdout)["id"]
+
+        def metadata():
+            return json.loads(run("show", issue_id, "--json").stdout)[0].get("metadata")
+
+        assert run("update", issue_id, "--set-metadata", "test=a=b").returncode == 0
+        assert metadata() == {"test": "a=b"}
+        assert run("update", issue_id, "--set-metadata", "test=first").returncode == 0
+        assert run("update", issue_id, "--set-metadata", "test=last", "--set-metadata", "x=1")
+        assert metadata() == {"test": "last", "x": "1"}
+        assert run("update", issue_id, "--unset-metadata", "test", "--unset-metadata", "x")
+        assert metadata() is None
+
+    def test_update_description_replaces_it(self, fake):
+        run, _, _ = fake
+        issue_id = json.loads(run("create", "D", "-d", "old").stdout)["id"]
+        assert run("update", issue_id, "--description", "new text").returncode == 0
+        assert json.loads(run("show", issue_id, "--json").stdout)[0]["description"] == "new text"
+        assert run("update", issue_id, "-d", "short").returncode == 0
+        assert json.loads(run("show", issue_id, "--json").stdout)[0]["description"] == "short"
+
+    def test_help_lists_the_metadata_flags(self, fake):
+        run, _, _ = fake
+        assert "--metadata" in run("create", "--help").stdout
+        update_help = run("update", "--help").stdout
+        for flag in ("--set-metadata", "--unset-metadata", "--description"):
+            assert flag in update_help
+
+    def test_no_metadata_switch_hides_and_rejects_the_flags(self, fake):
+        run, env, _ = fake
+        env["ORCH_FAKE_BD_NO_METADATA"] = "1"
+        issue_id = json.loads(run("create", "N").stdout)["id"]
+        assert "--metadata" not in run("create", "--help").stdout
+        update_help = run("update", "--help").stdout
+        assert "--set-metadata" not in update_help
+        assert "--unset-metadata" not in update_help
+        assert "--description" in update_help
+        for args in (
+            ("create", "X", "--metadata", "{}"),
+            ("update", issue_id, "--set-metadata", "a=b"),
+            ("update", issue_id, "--unset-metadata", "a"),
+        ):
+            result = run(*args)
+            assert result.returncode == 1
+            assert "unknown flag" in result.stderr
+
+    def test_typed_metadata_switch_stores_json_values(self, fake):
+        run, env, _ = fake
+        env["ORCH_FAKE_BD_TYPED_METADATA"] = "1"
+        issue_id = json.loads(run("create", "T").stdout)["id"]
+        for kv in ("a=true", "b=false", "c=12", "d=1.5", "e=pytest", "f=007"):
+            assert run("update", issue_id, "--set-metadata", kv).returncode == 0
+        shown = json.loads(run("show", issue_id, "--json").stdout)[0]
+        assert shown["metadata"] == {
+            "a": True,
+            "b": False,
+            "c": 12,
+            "d": 1.5,
+            "e": "pytest",
+            "f": "007",
+        }
+        assert shown["metadata"]["a"] is True
 
 
 class TestPythonFakeLifecycle:
@@ -789,13 +876,15 @@ class TestFakeBdVersion:
         )
         assert r.returncode == 0, r.stderr
         assert r.stdout == (
-            "Usage:\n  bd update [id...] [flags]\n\nFlags:\n"
-            "      --assignee string       Assignee\n"
-            "      --claim                 Atomically claim the issue for BEADS_ACTOR\n"
-            "      --set-metadata key=value   Set a metadata key (repeatable)\n"
-            "      --unset-metadata key       Remove a metadata key (repeatable)\n"
-            "      --status string         Status\n"
-            "      --title string          Title\n"
+            "Usage: bd update [flags]\n\nFlags:\n"
+            "  --title <text>\n"
+            "  --status <status>\n"
+            "  --assignee <name>\n"
+            "  --claim\n"
+            "  --append-notes <text>\n"
+            "  -d, --description <text>\n"
+            "  --set-metadata <k=v>\n"
+            "  --unset-metadata <k>\n"
         )
         assert list(tmp_path.iterdir()) == []
 

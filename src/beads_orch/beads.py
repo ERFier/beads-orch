@@ -73,7 +73,15 @@ def role_of(i):
 
 
 def bd_create(
-    db, title, desc, lbls, prio=2, parent=None, itype="task", inherit_labels: bool = True
+    db,
+    title,
+    desc,
+    lbls,
+    prio=2,
+    parent=None,
+    itype="task",
+    inherit_labels: bool = True,
+    metadata: dict | None = None,
 ):
     args = ["create", title, "-t", itype, "-d", desc, "-p", str(prio)]
     if lbls:
@@ -82,6 +90,8 @@ def bd_create(
         args += ["--parent", parent]
     if not inherit_labels:
         args.append("--no-inherit-labels")
+    if metadata:
+        args += ["--metadata", json.dumps(metadata)]
     return one(bd(db, *args, js=True))["id"]
 
 
@@ -94,16 +104,21 @@ def create_child(
     parent: str,
     itype: str,
     fallback_parent: str | None,
+    metadata: dict | None = None,
 ) -> tuple[str, bool]:
     """Create below a parent, falling back per ADR-0041 Decision 3 (REQ-247/REQ-248)."""
+    extra: dict = {"metadata": metadata} if metadata else {}
     try:
-        return bd_create(db, title, desc, lbls, prio, parent, itype, inherit_labels=False), True
+        return (
+            bd_create(db, title, desc, lbls, prio, parent, itype, inherit_labels=False, **extra),
+            True,
+        )
     except (RuntimeError, OSError, subprocess.SubprocessError) as error:
         log(
             f'{parent}: child "{one_line(title, 60)}" not created below {parent}: '
             f"{one_line(error, 200)}"
         )
-    new = bd_create(db, title, desc, lbls, prio, fallback_parent, itype)
+    new = bd_create(db, title, desc, lbls, prio, fallback_parent, itype, **extra)
     try:
         if not dep_add(db, new, parent, "related"):
             log(f"{new}: could not add related link to {parent}")
@@ -173,6 +188,88 @@ _held: set[tuple[str, str]] = set()
 def _holds(db: str, tid: str) -> bool:
     """Whether this process claimed the ticket (a person's assignee never counts)."""
     return (db, tid) in _held
+
+
+GATE_KEY = "test"
+METADATA_FLAGS = (
+    ("create", "--metadata"),
+    ("update", "--set-metadata"),
+    ("update", "--unset-metadata"),
+)
+_metadata_support: dict[str, bool] = {}
+
+
+def missing_metadata_flags(create_help: str, update_help: str) -> list[str]:
+    """The metadata flags that `bd create --help` / `bd update --help` do not list."""
+    texts = {"create": create_help, "update": update_help}
+    return [
+        flag
+        for cmd, flag in METADATA_FLAGS
+        if not re.search(rf"(?<![\w-]){re.escape(flag)}(?![\w-])", texts[cmd])
+    ]
+
+
+def metadata_support(db: str) -> bool:
+    """Whether bd lists the three metadata flags; probed once per database and process."""
+    if db in _metadata_support:
+        return _metadata_support[db]
+    try:
+        helps = [bd(db, cmd, "--help") for cmd in ("create", "update")]
+        ok = not missing_metadata_flags(helps[0], helps[1])
+    except (RuntimeError, OSError, subprocess.SubprocessError, ValueError):
+        ok = False
+    _metadata_support[db] = ok
+    if not ok:
+        log(f"{db}: bd has no issue metadata; gate commands stay TEST: lines")
+    return ok
+
+
+def unset_metadata(db, tid, key):
+    bd(db, "update", tid, "--unset-metadata", key)
+
+
+def read_back_metadata(db: str, tid: str, key: str, value: str) -> bool:
+    """Whether the ticket's metadata `key` is the string `value`; False on any bd failure."""
+    try:
+        meta = (issue(db, tid) or {}).get("metadata")
+    except (RuntimeError, OSError, subprocess.SubprocessError, ValueError):
+        return False
+    stored = meta.get(key) if isinstance(meta, dict) else None
+    return isinstance(stored, str) and stored == value
+
+
+def write_gate_command(db: str, tid: str, cmd: str) -> str:
+    """Store `cmd` as the ticket's `test` field (ADR-0082 Decision 3).
+
+    Returns "field" when it reads back identically, "description" after the fallback that
+    prepends `TEST: <cmd>` to the description, "" when both failed. Never raises.
+    """
+    written = False
+    if not metadata_support(db):
+        reason = "no metadata"
+    else:
+        try:
+            set_metadata(db, tid, GATE_KEY, cmd)
+            written = True
+        except (RuntimeError, OSError, subprocess.SubprocessError, ValueError):
+            reason = "write failed"
+        else:
+            if read_back_metadata(db, tid, GATE_KEY, cmd):
+                return "field"
+            reason = "value did not read back"
+    try:
+        if written:
+            unset_metadata(db, tid, GATE_KEY)
+    except (RuntimeError, OSError, subprocess.SubprocessError, ValueError):
+        log(f"{tid}: could not unset the test field")
+    try:
+        desc = (issue(db, tid) or {}).get("description") or ""
+        bd(db, "update", tid, "--description", f"TEST: {cmd}\n{desc}" if desc else f"TEST: {cmd}")
+    except (RuntimeError, OSError, subprocess.SubprocessError, ValueError):
+        log(f"{tid}: gate command not written ({reason})")
+        return ""
+    log(f"{tid}: gate command written as TEST: line ({reason})")
+    return "description"
 
 
 def set_status(db, tid, s):

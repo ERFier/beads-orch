@@ -27,6 +27,7 @@ from .agents import (
     ticket_context_parts,
 )
 from .beads import (
+    all_issues,
     bd_close,
     bd_create,
     blocks_ids,
@@ -45,6 +46,7 @@ from .beads import (
     role_of,
     set_role,
     set_status,
+    write_gate_command,
 )
 from .config import C, all_dbs, base_of, is_system_level, key, repo_path, role_tools, root_of
 from .flow import one_line
@@ -57,6 +59,7 @@ from .gitops import (
     commit_subject,
     ensure_base,
     gate_result,
+    gate_row,
     keep_replanned,
     merge_or_hold,
     merge_unit,
@@ -640,7 +643,10 @@ def process_work(db, i, role, rc, s):
         return
 
     if rc.get("run_tests", True):
-        ok, why, gate_kind = run_gate(db, i, path, st=st, changed_base=f"refs/heads/{merge_base}")
+        # a bd list/ready row has no metadata; the gate reads the field from a bd show row
+        ok, why, gate_kind = run_gate(
+            db, gate_row(db, i), path, st=st, changed_base=f"refs/heads/{merge_base}"
+        )
         if not ok:
             if gate_kind == "env":
                 cause = why
@@ -1272,6 +1278,7 @@ def _process_meta(db, i, role, rc, s, kind_name):
         except KeepError as e:  # the branch stays: nothing is replanned over unkept work
             st["history"].append(f"Replan not started: {e}")
             return needs_human(db, tid, f"replan not started, the branch is kept: {e}")
+    before = _issue_ids(db) if kind_name == "replan" else set()
     if not claimed(db, tid):
         return
     ref = specs.spec_ref(i, db)
@@ -1308,6 +1315,8 @@ def _process_meta(db, i, role, rc, s, kind_name):
         if ref and kind_name == "plan":
             view = specs.folder_view(ref, snap)  # the planner's own slot, read while leased
     note_run(st, meta)
+    if kind_name == "replan":  # after every started attempt, whatever its outcome
+        _drop_inherited_replan(db, tid, res or {}, before)
     if handle_unavailable(db, tid, rc, s, meta, has_result=res is not None):
         return
 
@@ -1348,6 +1357,7 @@ def _process_meta(db, i, role, rc, s, kind_name):
             acc = specs.accepted_issues(s, ref, db, created)
     gap = specs.coverage(ref, db, res, s, acc, view) if ref and kind_name == "plan" else None
     if gap:
+        _write_test_commands(db, tid, res, set(acc))
         return _spec_gap(db, i, role, rc, s, res, gap, created)
     if kind_name == "plan":
         st.pop("created", None)
@@ -1359,6 +1369,9 @@ def _process_meta(db, i, role, rc, s, kind_name):
                 log(f"{ref.key}: no change label for folder name {PurePosixPath(ref.path).name!r}")
         if ref:
             specs.record_plan(s, ref, db, tid, acc, view)
+        if "test_commands" in res:  # no bd show per created ticket for a result without it
+            ok = set(acc) if ref and ref.repo == db else _live_created(db, tid, created, True)
+            _write_test_commands(db, tid, res, ok)
         bd_close(db, tid, f"Planned: {', '.join(created)}")
     else:
         remove_worktree(db, tid, st.get("branch"))
@@ -1369,8 +1382,99 @@ def _process_meta(db, i, role, rc, s, kind_name):
             set_role(db, tid, "replan", "impl-complex")
         set_status(db, tid, "open")
         _label_replan(db, tid, res)
+        listed = res.get("created")
+        if "test_commands" in res:
+            ids = specs.clean_ids(listed if isinstance(listed, list) else [])
+            _write_test_commands(db, tid, res, _live_created(db, tid, ids, True))
         _replan_depends_on(db, i, st, res)
     log(f"{tid}: {kind_name} done, created {res.get('created', [])}")
+
+
+def _created_ticket(db, tid, x, descendant):
+    """Check that a created id resolves to itself and is open; return (issue, reason)."""
+    if descendant and not x.startswith(tid + "."):
+        return None, "not a descendant"
+    try:
+        i = issue(db, x)
+    except Exception as e:  # noqa: BLE001
+        return None, f"show failed: {e}"
+    if i.get("id") != x:
+        return None, f"resolves to {i.get('id')}"
+    return i, "closed" if i.get("status") == "closed" else ""
+
+
+def _live_created(db, tid, ids, descendant):
+    """The ids of `ids` that pass the created-ticket checks."""
+    return {x for x in ids if not _created_ticket(db, tid, x, descendant)[1]}
+
+
+def test_command_entries(value, accepted):
+    """Split a `test_commands` field into (id -> command to write, [(id, reason)] skipped)."""
+    if not isinstance(value, dict):
+        return {}, [("", "not an object")]
+    write: dict[str, str] = {}
+    skipped: list[tuple[str, str]] = []
+    for x, v in value.items():
+        k = str(x)
+        if k not in accepted:
+            skipped.append((k, "not a ticket this run created"))
+        elif not isinstance(v, str):
+            skipped.append((k, "not a string"))
+        else:
+            cmd = v.strip().strip("`").strip()
+            if not 1 <= len(cmd) <= 2000:
+                skipped.append((k, "empty or longer than 2000 characters"))
+            elif any(ord(c) < 0x20 or ord(c) == 0x7F for c in cmd):
+                skipped.append((k, "contains a line break or control character"))
+            else:
+                write[k] = cmd
+    return write, skipped
+
+
+def _write_test_commands(db, tid, res, accepted):
+    """Write the checked `test_commands` of a plan/replan result (ADR-0082, REQ-418)."""
+    try:
+        if "test_commands" not in res:
+            return
+        write, skipped = test_command_entries(res["test_commands"], accepted)
+        for x, reason in skipped:
+            if x:
+                log(f"{tid}: test_commands entry {one_line(x, 64)} ignored: {reason}")
+            else:
+                log(f"{tid}: test_commands ignored: {reason}")
+        for x, cmd in write.items():
+            write_gate_command(db, x, cmd)
+    except Exception as e:  # noqa: BLE001 - never stops the loop or fails the plan
+        log(f"{tid}: test_commands not processed: {one_line(str(e), 100)}")
+
+
+def _issue_ids(db) -> set[str]:
+    try:
+        return {x["id"] for x in all_issues(db) if isinstance(x.get("id"), str)}
+    except (RuntimeError, OSError, subprocess.SubprocessError, ValueError):
+        return set()
+
+
+def _drop_inherited_replan(db, tid, res, before):
+    """Remove the role:replan that `bd create --parent` copied onto a replan's sub-tickets.
+
+    Visits the listed `created` ids and every other ticket below `tid` that did not exist before
+    the run. Only a sub-ticket with another role loses it; one with role:replan alone keeps it.
+    """
+    listed = res.get("created")
+    todo = [x for x in specs.clean_ids(listed if isinstance(listed, list) else [])]
+    if before:
+        todo += sorted(_issue_ids(db) - before)
+    for x in dict.fromkeys(todo):
+        if not x.startswith(tid + "."):
+            continue
+        try:
+            roles = [lb for lb in labels(issue(db, x)) if lb.startswith("role:")]
+            if "role:replan" in roles and len(roles) > 1:
+                label_rm(db, x, "role:replan")
+                log(f"{tid}: removed inherited role:replan from {x}")
+        except (RuntimeError, OSError, subprocess.SubprocessError, ValueError) as e:
+            log(f"{tid}: could not check role labels of {x} ({type(e).__name__})")
 
 
 def _label_replan(db, tid, res):
@@ -1381,21 +1485,7 @@ def _label_replan(db, tid, res):
     listed = res.get("created")
     accepted: dict[str, dict] = {}
     for x in specs.clean_ids(listed if isinstance(listed, list) else []):
-        if not x.startswith(tid + "."):
-            reason = "not a descendant"
-        else:
-            try:
-                i = issue(db, x)
-            except Exception as e:  # noqa: BLE001
-                reason, i = f"show failed: {e}", None
-            else:
-                reason = (
-                    f"resolves to {i.get('id')}"
-                    if i.get("id") != x
-                    else "closed"
-                    if i.get("status") == "closed"
-                    else ""
-                )
+        i, reason = _created_ticket(db, tid, x, True)
         if reason:
             log(f"{tid}: replan created id {x!r} not labelled: {reason}")
         else:

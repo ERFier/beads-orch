@@ -18,6 +18,18 @@ A hold is a label that orch reads before it picks a ticket: `needs-human`, `awai
 
 `blocks` keeps a ticket out of `bd ready` until the other one is closed, and a question blocks the ticket it was asked for. `parent-child` builds a change's tree below its epic; `related` and `discovered-from` only link tickets for people. The [Dependency types](reference/labels.md#dependency-types) table has the rest, and [Ticket tree](architecture.md#ticket-tree) shows how a plan becomes one.
 
+## Gate command field
+
+A ticket's gate command (ADR-0082) is the Beads metadata key `test`, a plain string without the `TEST:` prefix. It takes precedence over the description: when the key is set, `TEST:` lines in the description are never read, so a quoted line there can no longer become the command.
+
+- Set it with `bd update <id> --set-metadata test=<command>`.
+- Show it with `bd show <id> --json`; it is `metadata.test` (a ticket without metadata has no `metadata` key).
+- Remove it with `bd update <id> --unset-metadata test`.
+
+A ticket without the field keeps working: the first description line that starts with the gate prefix is its command, as before. orch writes the field for the tickets it creates and, from the checked `test_commands` result field, for the tickets its planners create ([Result file](reference/result-file.md#test_commands)). If a write does not read back identically, or `bd` has no metadata support, orch writes the line into the description instead.
+
+Agents see the command in a `## Gate command` section of their prompt, from either source. `orch doctor` checks that `bd` supports metadata and fails with `install bd 1.3.1 or later` when it does not.
+
 ## The passive JSONL
 
 Beads keeps its issues in a local Dolt database. The `.beads/issues.jsonl` file next to it is a passive export for people and tools. orch never reads it and never writes it, and it reads tickets only through `bd`.

@@ -92,3 +92,25 @@ def test_req332_kind_prompt_unchanged(cfg, monkeypatch, tmp_path, kind, ref, kep
         assert [p.kind for p in got].count("earlier-attempt") == bool(ref_kept)
     assert "".join(p.text for p in got) == old
     assert isinstance(tmp_path, Path)
+
+
+@pytest.mark.parametrize("source", ["field", "description"])
+def test_req419_field_shown(cfg, source):
+    quoted = "Quoted: `TEST: x` is only an example.\n"
+    if source == "field":
+        i = {
+            "id": "r-1",
+            "title": "T",
+            "description": "D\n" + quoted,
+            "metadata": {"test": "pytest tests/unit/test_a.py"},
+        }
+    else:
+        i = {"id": "r-1", "title": "T", "description": "D\nTEST: pytest tests/unit/test_a.py\n"}
+    text = agents.ticket_context("r", i, {})
+    assert "\n\n## Gate command\nTEST: pytest tests/unit/test_a.py" in text
+    assert i["description"] in text
+
+
+def test_req419_no_gate_command(cfg):
+    i = {"id": "r-1", "title": "T", "description": "D", "notes": "N"}
+    assert "## Gate command" not in agents.ticket_context("r", i, {})
