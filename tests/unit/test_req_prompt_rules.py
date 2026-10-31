@@ -142,3 +142,10 @@ def test_req291_merge_resolver_renumbers_only_the_merged_in_side():
 
 def test_req291_planner_has_no_id_rule():
     assert "$ORCH ids" not in _raw(PROMPT_DIR / "planner.md")
+
+
+@pytest.mark.parametrize("name", ["worker.md", "tester.md", "proposer.md"])
+def test_req419_role_marker_kept(name):
+    raw = _raw(PROMPT_DIR / name)
+    assert raw.split("\n", 1)[0] == FIRST_LINES[name]
+    assert "`## Gate command`" in raw

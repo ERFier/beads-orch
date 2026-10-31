@@ -43,3 +43,77 @@ def test_broad_except_cannot_swallow_the_refusal():
             subprocess.run(["git", "status"])
         except Exception:  # noqa: BLE001, S110
             pass
+
+
+# ------------------------------------------------------- the run's ticket's test field
+
+
+def _guard_calls(monkeypatch):
+    from beads_orch import agents
+
+    calls: list[tuple] = []
+    monkeypatch.setattr(agents, "set_metadata", lambda *a: calls.append(("set", *a)))
+    monkeypatch.setattr(agents, "unset_metadata", lambda *a: calls.append(("unset", *a)))
+    monkeypatch.setattr(agents, "log", lambda *a: None)
+    monkeypatch.setattr(agents.approval, "mode", lambda db: True)
+    return agents, calls
+
+
+@pytest.mark.parametrize(
+    ("issue", "expected"),
+    [
+        ({}, None),
+        ({"metadata": {"other": "x"}}, None),
+        ({"metadata": {"test": "pytest a"}}, "pytest a"),
+    ],
+)
+def test_guarded_state_records_the_test_field_or_its_absence(issue, expected):
+    from beads_orch import agents
+
+    assert agents.guarded_state(issue, True)[3] == expected
+
+
+@pytest.mark.parametrize(
+    ("before", "now", "expected"),
+    [
+        ("pytest a", {"test": "true"}, ("set", "db", "t1", "test", "pytest a")),
+        (None, {"test": "true"}, ("unset", "db", "t1", "test")),
+        ("pytest a", {}, ("set", "db", "t1", "test", "pytest a")),
+    ],
+)
+def test_restore_ticket_writes_back_the_test_field(monkeypatch, before, now, expected):
+    agents, calls = _guard_calls(monkeypatch)
+    monkeypatch.setattr(agents, "issue", lambda db, tid: {"metadata": now})
+    state = ("", "", frozenset(), before)
+    line = agents.restore_ticket("db", "t1", state, True)
+    assert calls == [expected]
+    assert line is not None and "test field changed" in line
+    assert "pytest a" not in line and "true" not in line
+
+
+def test_restore_ticket_failing_test_field_restore_is_logged_not_raised(monkeypatch):
+    import subprocess
+
+    agents, calls = _guard_calls(monkeypatch)
+    monkeypatch.setattr(agents, "issue", lambda db, tid: {"metadata": {"test": "x"}})
+
+    def boom(*a):
+        raise subprocess.CalledProcessError(1, "bd")
+
+    monkeypatch.setattr(agents, "set_metadata", boom)
+    line = agents.restore_ticket("db", "t1", ("", "", frozenset(), "pytest a"), True)
+    assert line is not None and line.endswith("orch restored them except test field")
+
+
+def test_restore_ticket_does_not_write_back_a_non_string_test_field(monkeypatch):
+    agents, calls = _guard_calls(monkeypatch)
+    monkeypatch.setattr(agents, "issue", lambda db, tid: {"metadata": {"test": "x"}})
+    line = agents.restore_ticket("db", "t1", ("", "", frozenset(), 5), True)
+    assert calls == [] and line is not None and "test field changed" in line
+
+
+def test_restore_ticket_unchanged_test_field_is_no_change(monkeypatch):
+    agents, calls = _guard_calls(monkeypatch)
+    monkeypatch.setattr(agents, "issue", lambda db, tid: {"metadata": {"test": "x"}})
+    assert agents.restore_ticket("db", "t1", ("", "", frozenset(), "x"), True) is None
+    assert calls == []

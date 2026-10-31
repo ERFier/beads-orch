@@ -22,6 +22,7 @@ import beads_orch
 
 from . import approval, hooks, journal, pool, progress, strategies
 from .beads import (
+    GATE_KEY,
     HOLD_LABELS,
     bd,
     bd_env,
@@ -33,7 +34,9 @@ from .beads import (
     labels,
     ready,
     related,
+    set_metadata,
     set_status,
+    unset_metadata,
 )
 from .config import (
     C,
@@ -49,7 +52,16 @@ from .config import (
 )
 from .failures import classify_agent
 from .flow import one_line
-from .gitops import RESULT_NAME, files_paths, id_order, pool_need, run_root, test_line
+from .gitops import (
+    RESULT_NAME,
+    files_paths,
+    gate_command,
+    gate_row,
+    id_order,
+    pool_need,
+    run_root,
+    test_line,
+)
 from .state import decisions_text, memories_text, q_all, q_open_for
 from .util import direct_url_editable, git, log, program_path, run_temp, sh, temp_env
 
@@ -332,7 +344,7 @@ def _change_tickets_section(db, i) -> str | None:
     rows.sort(key=lambda r: (0, order.index(r[0])) if r[0] in order else (1, id_order(r[0])))
     lines = []
     for rid, row in rows[:20]:
-        d = row if isinstance(row.get("description"), str) else issue(db, rid)
+        d = gate_row(db, row)
         desc = d.get("description") or ""
         lines.append(
             f"- {one_line(rid, 64)}: {one_line(str(row.get('title') or ''), 72)}"
@@ -362,6 +374,13 @@ def ticket_context_parts(db, i, st, *, change_tickets: bool = False) -> list[Par
     def add(source: str, kind: str, text: str) -> None:
         parts.append(Part(source, kind, "\n\n" + text))
 
+    gate = gate_command(i)
+    if gate is not None and gate[0] and len(gate[0].splitlines()) == 1:
+        add(
+            f"gate command {tid} (Beads, untrusted)",
+            "gate-command",
+            f"## Gate command\nTEST: {gate[0]}",
+        )
     notes = i.get("notes")
     if isinstance(notes, str) and notes.strip():
         add(f"ticket notes {tid} (Beads, untrusted)", "ticket-notes", "## Ticket notes\n" + notes)
@@ -434,8 +453,10 @@ class InstallChanged(Exception):
 
 def guarded_state(
     i: dict, keep_role_labels: bool, db: str | None = None
-) -> tuple[str, str, frozenset[str], str]:
-    """Snapshot status, assignee, orch-owned labels and orch metadata of the run ticket.
+) -> tuple[str, str, frozenset[str], str, object]:
+    """(status, assignee, owned labels, `metadata.orch`, `metadata.test`) a run must not change.
+
+    The last element is the gate-command field's value, `None` when the key is absent.
 
     With `db` of a `"policy"` repo, its configured approval labels are owned as well.
     """
@@ -451,13 +472,14 @@ def guarded_state(
         or lb in policy_labels
         or (not keep_role_labels and lb.startswith("role:"))
     )
-    metadata = i.get("metadata")
-    orch = metadata.get("orch") if isinstance(metadata, dict) else None
+    meta = i.get("metadata")
+    orch = meta.get("orch") if isinstance(meta, dict) else None
     if isinstance(orch, dict):
         orch = json.dumps(orch, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     elif not isinstance(orch, str):
         orch = ""
-    return i.get("status") or "", i.get("assignee") or "", owned, orch
+    test = meta.get(GATE_KEY) if isinstance(meta, dict) else None
+    return i.get("status") or "", i.get("assignee") or "", owned, orch, test
 
 
 def _cut(v) -> str:
@@ -475,8 +497,8 @@ def restore_ticket(db: str, tid: str, before: tuple, keep_role_labels: bool) -> 
     except (subprocess.CalledProcessError, OSError, ValueError) as e:
         log(f"{tid}: restoring failed: could not read the ticket ({type(e).__name__})")
         return None
-    old_status, old_assignee, old_labels, old_orch = before
-    status, assignee, cur_labels, cur_orch = now
+    old_status, old_assignee, old_labels, old_orch, old_test = before
+    status, assignee, cur_labels, cur_orch, test = now
     changes = []
     failed = []
 
@@ -515,6 +537,14 @@ def restore_ticket(db: str, tid: str, before: tuple, keep_role_labels: bool) -> 
     for lb in sorted(cur_labels - old_labels):
         changes.append(f"added label {_cut(lb)}")
         attempt("label", lambda lb=lb: bd(db, "label", "remove", tid, lb))
+    if test != old_test:
+        changes.append("test field changed")
+        if old_test is None:
+            attempt("test field", lambda: unset_metadata(db, tid, GATE_KEY))
+        elif isinstance(old_test, str):
+            attempt("test field", lambda: set_metadata(db, tid, GATE_KEY, old_test))
+        else:
+            log(f"{tid}: restoring test field skipped: not a string")
     if not changes:
         return None
     done = "orch restored them"
@@ -892,7 +922,7 @@ def _run_agent(
     for d in add_dirs if t.get("add_dir_flag") else ():
         add_flags += [t["add_dir_flag"], str(d)]
     result_path(cwd).unlink(missing_ok=True)
-    snapshot: tuple[str, str, frozenset[str], str] | None
+    snapshot: tuple[str, str, frozenset[str], str, object] | None
     try:
         snapshot = guarded_state(issue(db, tid), keep_role_labels, db)
     except (subprocess.CalledProcessError, OSError, ValueError):

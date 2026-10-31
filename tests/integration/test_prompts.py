@@ -118,16 +118,16 @@ def test_the_overview_shows_setup_and_gate_separately(workspace):
     assert "setup `" not in _planner(ws, "")
 
 
-def test_the_planner_writes_test_lines_as_selections(workspace):
+def test_the_planner_writes_test_commands_as_selections(workspace):
     rendered = _planner(workspace(), "")
-    assert (
-        "TEST: <tests to run for this ticket in the repo's test runner, e.g. pytest "
-        "tests/test_x.py, go test"
-    ) in rendered
+    assert "put each ticket's test selection into the result field `test_commands`" in rendered
+    assert "in the repo's test runner, e.g. `pytest tests/test_x.py`, `go test" in rendered
     assert "such as `AGENTS.md`" in rendered
-    assert "A ticket that only changes documents has no `TEST:` line." in rendered
+    assert "Documents-only tickets have none" in rendered
+    assert not [line for line in rendered.splitlines() if line.lower().startswith("test:")]
     replanner = render({"prompt": "replanner.md"}, "csaf-toolkit", TICKET="x-1")
     assert "documents-only tickets have none" in replanner
+    assert not [line for line in replanner.splitlines() if line.lower().startswith("test:")]
 
 
 def test_note_gate_commit_fills_last_gate(tmp_path):
