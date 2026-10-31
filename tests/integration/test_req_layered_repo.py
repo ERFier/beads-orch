@@ -250,3 +250,141 @@ def test_req444_b_repo_unset_of_a_key_it_may_set_is_applied(tmp_path, capsys):
     cfg = _load(path)
     assert "repo config ignored" not in capsys.readouterr().out
     assert "gate_rules" not in cfg.repos["app"]
+
+
+# --- trust boundaries of the repo layer (beads-orch-c427.12) -------------------------------
+
+
+def _git_spy(monkeypatch) -> list[tuple]:
+    calls: list[tuple] = []
+    real = layers.git
+
+    def spy(*args, **kw):
+        calls.append(args)
+        return real(*args, **kw)
+
+    monkeypatch.setattr(layers, "git", spy)
+    return calls
+
+
+@pytest.mark.parametrize(
+    "bad",
+    ["-c x.toml", "--output=x", "/abs/x.toml", "a/../b", "a" * 201, "a\\u0001b.toml"],
+    ids=["dash-c", "output-option", "absolute", "dotdot", "201-chars", "control-char"],
+)
+def test_req445_hostile_repo_config_never_reaches_git(tmp_path, monkeypatch, bad):
+    path, _ = _setup(tmp_path, "", f'repo_config = "{bad}"\n')
+    calls = _git_spy(monkeypatch)
+    with pytest.raises(ConfigError, match=r"repos\.app\.repo_config"):
+        _load(path)
+    value = bad.replace("\\u0001", "\x01")
+    assert not any(value in str(arg) for call in calls for arg in call)
+
+
+def test_req445_repo_config_is_one_argv_element(tmp_path, monkeypatch):
+    path, app = _setup(tmp_path, 'test_command = "make check"\n')
+    calls = _git_spy(monkeypatch)
+    _load(path)
+    tip = _git(app, "rev-parse", "main")
+    shows = [c for c in calls if c[0] == "show"]
+    assert [c[:2] for c in shows] == [("show", f"{tip}:.orch/repo.toml")]
+    assert all(c[0] in ("show", "rev-parse", "cat-file") for c in calls)
+    assert all(not str(a).startswith("-") for c in shows for a in c)
+
+
+@pytest.mark.parametrize(
+    ("body", "word"),
+    [
+        ('[notify]\nntfy_token = "SECRET-VALUE-1"\n', "notify.ntfy_token"),  # secret
+        ('gate_backends = ["x"]\nopenspec_archive = "SECRET-VALUE-1"\n', "repos.app.gate_backends"),
+        ('base_branch = "SECRET-VALUE-1"\n', "repos.app.base_branch"),  # policy
+        ('[schedule]\ntimezone = "SECRET-VALUE-1"\n', "schedule.timezone"),  # machine
+        ('[notify]\nchannels = ["SECRET-VALUE-1"]\n', "notify.channels"),  # personal
+        ('[repos.other]\ntest_command = "SECRET-VALUE-1"\n', "repos.other"),  # another repo
+        ('[roles.x]\nSECRET-KEY = "SECRET-VALUE-1"\n', "roles"),  # top-level roles
+    ],
+    ids=["secret", "exec", "policy", "machine", "personal", "other-repo", "roles"],
+)
+def test_req444_every_non_gate_class_in_the_repo_file_is_ignored(tmp_path, capsys, body, word):
+    ws = 'test_command = "true"\nrepo_config = ".orch/repo.toml"\n'
+    path, _ = _setup(tmp_path, body, ws)
+    cfg = _load(path)
+    out = capsys.readouterr().out
+    assert "app: repo config ignored:" in out and word in out
+    assert "SECRET-VALUE-1" not in out
+    assert "SECRET-VALUE-1" not in cfg.layers.states["repo.app"]
+    assert cfg.layers.states["repo.app"].startswith("ignored: ")
+    assert cfg.repos["app"]["test_command"] == "true"
+    assert "SECRET-VALUE-1" not in str(cfg.raw)
+
+
+def _undecodable(app: Path) -> None:
+    (app / ".orch" / "repo.toml").write_bytes(b'test_command = "\xff\xfe"\n')
+
+
+@pytest.mark.parametrize("kind", ["not-utf8", "not-toml", "missing-base"])
+def test_req445_unreadable_repo_file_is_logged_once_per_base_tip(tmp_path, capsys, kind):
+    ws = 'test_command = "true"\nrepo_config = ".orch/repo.toml"\n'
+    text = "this is = = not toml [\n" if kind == "not-toml" else 'test_command = "x"\n'
+    path, app = _setup(tmp_path, text, ws)
+    if kind == "not-utf8":
+        _undecodable(app)
+        _git(app, "commit", "-qam", "bytes")
+    if kind == "missing-base":
+        path.write_text(path.read_text().replace('base_branch = "main"', 'base_branch = "gone"'))
+    cfg = _load(path)
+    out = capsys.readouterr().out
+    assert out.count("app: repo config ignored:") == 1
+    assert cfg.repos["app"]["test_command"] == "true"
+    assert cfg.layers.states["repo.app"].startswith("ignored: ")
+    _load(path)
+    assert capsys.readouterr().out.count("repo config ignored") == 0
+    if kind != "missing-base":  # a new base tip logs again
+        (app / "other").write_text("x")
+        _git(app, "add", ".")
+        _git(app, "commit", "-qm", "move")
+        _load(path)
+        assert capsys.readouterr().out.count("repo config ignored") == 1
+
+
+@pytest.mark.parametrize("kind", ["not-utf8", "not-toml", "missing-file"])
+def test_req445_run_once_ignores_a_bad_repo_file(workspace, kind):
+    from tests.e2e.test_req_merge_gate import _set_keys
+
+    ws = workspace()
+    toolkit = ws.root / "csaf-toolkit"
+    _git(toolkit, "switch", "-q", "develop")
+    (toolkit / ".orch").mkdir()
+    repo_file = toolkit / ".orch" / "repo.toml"
+    if kind == "not-utf8":
+        repo_file.write_bytes(b'test_command = "\xff"\n')
+    elif kind == "not-toml":
+        repo_file.write_text("= = [\n")
+    else:
+        repo_file.write_text("")
+        repo_file.unlink()
+        (toolkit / ".orch" / "keep").write_text("x")
+    _git(toolkit, "add", ".")
+    _git(toolkit, "commit", "-qm", "repo file")
+    _set_keys(ws, 'test_command = "true"\nrepo_config = ".orch/repo.toml"')
+    out = ws.orch("run", "--once")  # check=True: exit 0
+    assert out.count("csaf-toolkit: repo config ignored:") == 1
+
+
+def test_req442_repo_unset_of_a_workspace_locked_key_is_ignored(tmp_path, capsys):
+    ws = 'test_command = "true"\nrepo_config = ".orch/repo.toml"\n'
+    path, _ = _setup(tmp_path, '[layer]\nunset = ["test_command"]\n', ws)
+    path.write_text(path.read_text() + '[layer]\nlock = ["repos.app.test_command"]\n')
+    cfg = _load(path)
+    out = capsys.readouterr().out
+    assert "app: repo config ignored:" in out and "repos.app.test_command" in out
+    assert cfg.layers.states["repo.app"].startswith("ignored: ")
+    assert cfg.repos["app"]["test_command"] == "true"
+
+
+def test_req445_valid_utf8_replacement_character_is_applied(tmp_path):
+    ws = 'test_command = "true"\nrepo_config = ".orch/repo.toml"\n'
+    path, _ = _setup(tmp_path, '# caf�\ntest_command = "make check"\n', ws)
+    cfg = _load(path)
+    assert cfg.repos["app"]["test_command"] == "make check"
+    assert cfg.layers.states["repo.app"] == "loaded"
