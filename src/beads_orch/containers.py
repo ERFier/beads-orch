@@ -276,6 +276,47 @@ def check_containers(inspect_rows: list[dict[str, Any]], project: str) -> None:
             raise EngineError(f"{_safe(_row_name(row))[:NAME_LIMIT]}: {rule}")
 
 
+def _refuse(row: dict[str, Any], rule: str) -> EngineError:
+    return EngineError(f"{_safe(_row_name(row))[:NAME_LIMIT]}: {rule}")
+
+
+def _mounted_volumes(row: dict[str, Any]) -> list[str]:
+    mounts = row.get("Mounts")
+    names: list[str] = []
+    for m in mounts if isinstance(mounts, list) else []:
+        if isinstance(m, dict) and m.get("Type") == "volume":
+            name = m.get("Name") if "Name" in m else m.get("Source")
+            names.append(name if isinstance(name, str) else "")
+    return names
+
+
+def volume_names(inspect_rows: list[dict[str, Any]]) -> list[str]:
+    """Named volumes the containers mount, deduplicated in order (refuses an option-like name)."""
+    names: list[str] = []
+    for row in inspect_rows:
+        for name in _mounted_volumes(row):
+            if name.startswith("-"):
+                raise _refuse(row, "bind mount")
+            if name and name not in names:
+                names.append(name)
+    return names
+
+
+def check_volumes(inspect_rows: list[dict[str, Any]], volume_rows: list[dict[str, Any]]) -> None:
+    """Refuse a named volume that may bind a host path (driver or options; ADR-0083 step 4)."""
+    known = {r.get("Name"): r for r in volume_rows if isinstance(r.get("Name"), str)}
+    for row in inspect_rows:
+        for name in _mounted_volumes(row):
+            vol = known.get(name)
+            options = vol.get("Options") if vol is not None else None
+            if (
+                vol is None
+                or vol.get("Driver") != "local"
+                or (options is not None and (not isinstance(options, dict) or options))
+            ):
+                raise _refuse(row, "bind mount")
+
+
 def _rows(out: str) -> list[dict[str, Any]]:
     """Rows of a JSON listing: one array, or one object per line (Docker)."""
     text = out.strip()
@@ -407,6 +448,9 @@ def lease(
         if not ids or len(rows) != len(ids):
             raise EngineError("lease refused: created containers could not be checked")
         check_containers(rows, project)
+        names = volume_names(rows)
+        if names:
+            check_volumes(rows, _rows(engine_call(cfg, ["volume", "inspect", *names])))
         compose_call(cfg, ["-p", project, "-f", str(file), "start"])
         yield Lease(project, tuple(_row_name(r) for r in rows))
     except BaseException as e:
