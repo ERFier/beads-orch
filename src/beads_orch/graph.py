@@ -68,7 +68,8 @@ def kind_of(
     1. `question`: a question file has the row as `id`, or as `mirror` id.
     2. `work-package`: the row is a key of `state.json` `wps` in the system repo.
     3. `change`: an epic without parent and without a dot in its id, labelled `change:<name>`.
-    4. `review`: the role's kind is `review`, or the row is a key of `state.json` `reviews`, or `shared.review_of(row)` names its parent.
+    4. `review`: the role's kind is `review`, or the row is a key of `state.json` `reviews`,
+       or `shared.review_of(row)` names its parent.
     5. `ticket`: everything else, epics included.
     """
     tid = _id(row)
@@ -130,15 +131,20 @@ def step_of(
     | status `in_progress` | `ticket:implement` |
     | otherwise (open, blocked, deferred) | `ticket:start` |
 
-    `question`: answered (an `answer` in its file) or closed → `ticket:closed`; open with answerer `human` → `ticket:needs-human`; open otherwise → `ticket:implement` (it was asked during an agent run and holds that run's ticket).
+    `question`: answered (an `answer` in its file) or closed → `ticket:closed`;
+    open with answerer `human` → `ticket:needs-human`;
+    open otherwise → `ticket:implement` (it was asked during an agent run and holds that
+    run's ticket).
 
     `change`:
 
     | Rule | Step |
     |---|---|
     | closed | `change:done` |
-    | a repo's current pipeline run has this `change_ticket` and its current step is `propose` or `approve-proposal` | `change:<that step>` |
-    | an open descendant has role kind `plan`, `replan` or `openspec-archive` | `change:plan`, `change:replan` or `change:archive` (first in that order) |
+    | a repo's current pipeline run has this `change_ticket` and its current step is
+      `propose` or `approve-proposal` | `change:<that step>` |
+    | an open descendant has role kind `plan`, `replan` or `openspec-archive` |
+      `change:plan`, `change:replan` or `change:archive` (first in that order) |
     | its spec record has `integration` true and no open descendant | `change:change-merge` |
     | otherwise | `change:tickets` |
 
