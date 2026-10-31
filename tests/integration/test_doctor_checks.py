@@ -646,3 +646,58 @@ def test_req366_doctor_warns(workspace):
         "decisions_file is deprecated (ADR-0074): import it with "
         f"orch decisions import --repo {db} docs/decisions.md and remove the key"
     )
+
+
+# --- containers check (REQ-427) ---
+
+
+@pytest.fixture
+def engine_env(tmp_path, monkeypatch):
+    from beads_orch import containers
+    from tests.fakes.engine_bin import engine_bin
+
+    monkeypatch.setenv("PATH", f"{engine_bin(tmp_path)}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("ORCH_FAKE_ENGINE_STATE", str(tmp_path / "state.json"))
+    log = tmp_path / "calls.jsonl"
+    monkeypatch.setenv("ORCH_FAKE_ENGINE_LOG", str(log))
+    containers._cache.clear()
+    return log
+
+
+def _containers_line(tmp_path, table):
+    from beads_orch.config import Config
+    from tests.unit.test_config import write
+
+    general = f"[containers]\n{table}" if table is not None else ""
+    cfg = Config().load(write(tmp_path, general=general))
+    (r,) = doctor._containers(make_context(cfg))
+    return r
+
+
+def test_req427_rootless_engine(tmp_path, engine_env):
+    r = _containers_line(tmp_path, 'engine = "podman"')
+    assert r.status == "ok" and "rootless-local" in r.message
+
+
+def test_req427_engine_missing(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    r = _containers_line(tmp_path, 'engine = "podman"')
+    assert r.status == "fail" and "podman" in r.message
+
+
+def test_req427_rootful_with_opt_in(tmp_path, engine_env, monkeypatch):
+    monkeypatch.setenv("ORCH_FAKE_ENGINE_ROOTFUL", "1")
+    r = _containers_line(tmp_path, 'engine = "podman"\nallow_rootful = true')
+    assert r.status == "warn"
+    assert "agents with the operator's uid can reach a rootful engine (R-181)" in r.message
+
+
+def test_req427_not_configured(tmp_path, engine_env):
+    r = _containers_line(tmp_path, None)
+    assert r.status == "ok" and r.message.startswith("skipped")
+    assert not engine_env.exists() or engine_env.read_text() == ""
+
+
+def test_req427_compose_version_failing(tmp_path, engine_env):
+    r = _containers_line(tmp_path, 'engine = "podman"\ncompose = ["false"]')
+    assert r.status == "fail"
