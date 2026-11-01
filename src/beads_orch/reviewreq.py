@@ -10,7 +10,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from . import hooks
+from . import approval, hooks
 from .config import C, Config
 
 
@@ -91,10 +91,7 @@ hooks.register_feature(
         keys=("repos.*.review_requests",),
         docs="docs/extending.md",
         summary="review requests on a git host for units waiting for approval",
-        applies=lambda cfg: any(
-            isinstance(repo, dict) and repo.get("require_approval", True) is not False
-            for repo in cfg.repos.values()
-        ),
+        applies=lambda cfg: any(approval.mode(db, cfg) is not False for db in cfg.repos),
         configured=lambda cfg: hooks.has_key(cfg.raw, "repos.*.review_requests"),
     )
 )
