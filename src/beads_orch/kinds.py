@@ -50,6 +50,7 @@ from .beads import (
     write_gate_command,
 )
 from .config import (
+    TIERS,
     C,
     all_dbs,
     base_of,
@@ -59,6 +60,7 @@ from .config import (
     repo_path,
     role_tools,
     root_of,
+    tool_tier,
 )
 from .flow import one_line
 from .gitops import (
@@ -353,17 +355,37 @@ def choose_tool(
     last: str | None = None,
     *,
     avoid_family: str | None = None,
+    floor: str | None = None,
 ) -> str | None:
     """The selection rule over a paused set (ADR-0016 Decision 1). A name not in C.tools
     counts as not paused (its provider is unknown; the run fails as it does today). With
     `avoid_family`, after the own-last-tool rule, the first free tool of C.tools outside that
-    family comes before the plain first free tool (ADR-0027 Decision 5)."""
+    family comes before the plain first free tool (ADR-0027 Decision 5). With `floor` (a tier,
+    ADR-0088 Decision 5), after the own last tool: the first free tool at that tier or higher
+    outside the avoided family, then (with an avoided family) at that tier or higher, then any
+    free tool; a tool without tier or outside C.tools counts as below the floor."""
 
     def free(name: str) -> bool:
         return name not in C.tools or provider_of(name) not in paused
 
     if last is not None and last in tools and free(last):
         return last
+    if floor is not None and floor in TIERS:
+        need = TIERS.index(floor)
+
+        def high(name: str) -> bool:
+            tier = tool_tier(name) if name in C.tools else None
+            return tier in TIERS and TIERS.index(tier) >= need and free(name)
+
+        if avoid_family is not None:
+            first = next(
+                (t for t in tools if high(t) and effective_family(t) != avoid_family), None
+            )
+            if first is not None:
+                return first
+        return next((t for t in tools if high(t)), None) or next(
+            (t for t in tools if free(t)), None
+        )
     if avoid_family is not None:
         other = next(
             (t for t in tools if t in C.tools and free(t) and effective_family(t) != avoid_family),
@@ -403,12 +425,22 @@ def usable_tools(rc: dict) -> list[str]:
 
 
 def pick_tool(
-    s: dict, db: str, tid: str, rc: dict, *, avoid_family: str | None = None
+    s: dict,
+    db: str,
+    tid: str,
+    rc: dict,
+    *,
+    avoid_family: str | None = None,
+    floor: str | None = None,
 ) -> str | None:
     """choose_tool(usable_tools(rc), paused_providers(s), last), last being the ticket's
     stored session tool; never creates a ticket entry."""
     return choose_tool(
-        usable_tools(rc), paused_providers(s), _session_tool(s, db, tid), avoid_family=avoid_family
+        usable_tools(rc),
+        paused_providers(s),
+        _session_tool(s, db, tid),
+        avoid_family=avoid_family,
+        floor=floor,
     )
 
 
@@ -422,9 +454,25 @@ def review_avoid_family(s: dict, db: str, rc: dict, impl_tid: str) -> str | None
     return effective_family(tool)
 
 
-def _select_tool(s, db, tid, role, rc, *, avoid_family: str | None = None):
+def review_floor(s: dict, db: str, rc: dict, impl_tid: str) -> str | None:
+    """The tier floor of a review role with `tier`: the implementer's tool tier when that tool
+    is configured with a tier at or above the role's, else the role's tier (ADR-0088
+    Decision 5). None without `tier`. Reads only the orch-written session tool."""
+    role_tier = rc.get("tier")
+    if role_tier not in TIERS:
+        return None
+    tool = _session_tool(s, db, impl_tid)
+    tier = tool_tier(tool) if tool is not None and tool in C.tools else None
+    if tier in TIERS and TIERS.index(tier) >= TIERS.index(role_tier):
+        return tier
+    return role_tier
+
+
+def _select_tool(
+    s, db, tid, role, rc, *, avoid_family: str | None = None, floor: str | None = None
+):
     """pick_tool plus the log lines; None (ticket set open) when every provider is paused."""
-    tool = pick_tool(s, db, tid, rc, avoid_family=avoid_family)
+    tool = pick_tool(s, db, tid, rc, avoid_family=avoid_family, floor=floor)
     if tool is None:
         set_status(db, tid, "open")
         log(f"{tid}: no available tool for role {role}")
@@ -432,8 +480,20 @@ def _select_tool(s, db, tid, role, rc, *, avoid_family: str | None = None):
     old = _session_tool(s, db, tid)
     if old is not None and old != tool:
         log(f"{tid}: switching {old} → {tool}")
-    if avoid_family is not None and effective_family(tool) == avoid_family:
-        log(f"{tid}: no {role} tool outside family {avoid_family} available, using {tool}")
+    below = False
+    if floor in TIERS:
+        tier = tool_tier(tool) if tool in C.tools else None
+        below = tier not in TIERS or TIERS.index(tier) < TIERS.index(floor)
+    in_family = avoid_family is not None and effective_family(tool) == avoid_family
+    if below and avoid_family is not None:
+        reason = f"outside family {avoid_family} at tier {floor} or higher"
+    elif below:
+        reason = f"at tier {floor} or higher"
+    elif in_family:
+        reason = f"outside family {avoid_family}"
+    else:
+        return tool
+    log(f"{tid}: no {role} tool {reason} available, using {tool}")
     return tool
 
 
@@ -910,7 +970,15 @@ def process_review(db, i, role, rc, s):
     base = ticket_base(db, impl, s)
     worktree_path, branch = worktree(db, impl, st_impl, base=base)
     path = str(worktree_path)
-    tool = _select_tool(s, db, rid, role, rc, avoid_family=review_avoid_family(s, db, rc, tid))
+    tool = _select_tool(
+        s,
+        db,
+        rid,
+        role,
+        rc,
+        avoid_family=review_avoid_family(s, db, rc, tid),
+        floor=review_floor(s, db, rc, tid),
+    )
     if tool is None:
         return
     base_state, conflicts = ensure_base(db, path, base=base)
