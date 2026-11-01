@@ -146,3 +146,24 @@ def test_req205_a_lowercase_prefix_and_reference_env_dropped_via_extra_env(
     )
     assert "orch_secret_lower" not in seen and "NTFY_TOK" not in seen
     assert seen["KEEP"] == "1" and seen["HOME"] == "/h"
+
+
+@pytest.mark.parametrize("scrub", [False, True])
+def test_req426_endpoint_secret_env_variable_dropped(monkeypatch, tmp_path, scrub):
+    """A `[containers] endpoint = { secret, env }` reference variable never reaches a child."""
+    seen = {}
+
+    def fake_run(argv, **kw):
+        seen.update(kw["env"])
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(secrets, "_provider", secrets._provider)
+    secrets.bind(
+        lambda: {"containers": {"endpoint": {"secret": "engine-url", "env": "ENGINE_URL"}}}
+    )
+    monkeypatch.setattr(util.subprocess, "run", fake_run)
+    monkeypatch.setenv("ENGINE_URL", "ssh://u@h")
+    monkeypatch.setenv("HOME", "/h")
+    sh(["true"], cwd=tmp_path, scrub=tmp_path / "bin" if scrub else None)
+    assert "ENGINE_URL" not in seen
+    assert seen["HOME"] == "/h"
