@@ -68,7 +68,7 @@ compose = ["podman-compose"]   # argument list; ["docker", "compose"] for docker
 
 | Key | Default | Meaning |
 |---|---|---|
-| `engine` | `"podman"` | `podman` or `docker` |
+| `engine` | required (no default) | `podman` or `docker`; a present `[containers]` table must select one explicitly |
 | `endpoint` | `""` | empty (the engine's own default), `unix://`, `ssh://` or `tcp://`; a secret reference is allowed ([Secret keys](#secret-keys-adr-0035)). Other schemes are refused |
 | `compose` | `["podman-compose"]` (`["docker", "compose"]` for `docker`) | the compose program as a non-empty argument list, never a string |
 | `tls_dir` | unset | directory with `ca.pem`, `cert.pem`, `key.pem`; used only for `tcp://` |
@@ -90,7 +90,7 @@ Leases and the start clean-up run only for the first three; for `refused` they l
 
 ### The lease API
 
-`containers.lease(cfg, repo, compose_path, base_rev, name, keep_volumes=False)` is a context manager for a compose project that later features (such as gate services) use. Its rules:
+`containers.lease(repo, compose_path, base_rev, name, keep_volumes=False)` is a context manager for a compose project that later features (such as gate services) use. It takes no configuration argument: it uses the loaded workspace configuration. Its rules:
 
 - **Base revision only.** The compose file is the output of `git show <base_rev>:<compose_path>`, and `base_rev` must be a commit of the repo's base branch. A worktree or agent branch is never read.
 - **No bind mounts.** A container with a bind mount (the engine socket included), `Privileged`, added devices or capabilities, or host network, PID or IPC mode refuses the lease. Use named volumes.
