@@ -337,6 +337,7 @@ def test_req337_hj5_merge_or_hold_is_the_same_under_both_host_names(approval_env
             _commit_on_branch(ae.repo, branch, ae.tmp / f"seed-{kind}-{name}", path, f"{name}\n")
             gitops.tstate(ae.s, APPROVAL_DB, tid)["branch"] = branch
             gitops.merge_or_hold(APPROVAL_DB, gitops.issue(APPROVAL_DB, tid), ae.s)
+            loop._merge_pending_ready(ae.s)  # merges happen only in the merge queue
             entry = _entry(ae, tid)
             seen[kind] = (
                 "ready-to-merge" in gitops.issue(APPROVAL_DB, tid)["labels"],

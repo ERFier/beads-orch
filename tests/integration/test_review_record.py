@@ -163,7 +163,7 @@ def _run_review(
         monkeypatch.setitem(ns, "notes_append", fake_notes)
     monkeypatch.setitem(
         ns,
-        "_merge_with_marker",
+        "merge_or_hold",
         merge or (lambda *a, **k: calls.append(("merge",))),
     )
     monkeypatch.setitem(ns, "needs_human", lambda *a, **k: calls.append(("human",)))

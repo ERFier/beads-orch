@@ -359,7 +359,12 @@ def test_sent_back_archive_ticket_retries_from_the_fixed_integration_branch(work
     out = ""
     for _ in range(10):
         out += ws.orch("run", "--once")
-        if not ws.approve_all(merge=True) and archives(ws)[0]["status"] == "closed":
+        # the members merge in the merge queue, so the archive ticket and the change merge
+        # come a pass later than the review
+        approved = ws.approve_all(merge=True)
+        if not approved and "FIX.md" in git(
+            ws, "csaf-toolkit", "ls-tree", "-r", "--name-only", "develop"
+        ):
             break
     assert marker.exists()
     assert "sent back — After merging" in out, out

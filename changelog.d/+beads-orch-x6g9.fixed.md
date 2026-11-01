@@ -1,0 +1,1 @@
+Merges no longer run inside review, implementation, archive or spec jobs: those jobs only mark the unit ready to merge, and the merge queue job of the target merges it, so two merges into one branch never gate at the same time and a passed merge gate is not made worthless by a concurrent merge; a change merge also holds its integration branch.

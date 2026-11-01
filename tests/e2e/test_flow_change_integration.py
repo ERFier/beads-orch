@@ -150,6 +150,17 @@ def _contains_develop(ws):
     return r.returncode == 0
 
 
+def _held_members(ws):
+    """Members not started yet: a change held by a base conflict keeps them from running."""
+    return [i for i, x in _titled(ws, "Implement spec task").items() if x["status"] == "open"]
+
+
+def _awaiting_review(ws):
+    return [
+        i for i, x in _titled(ws, "Implement spec task").items() if "awaiting-review" in x["labels"]
+    ]
+
+
 def _member_states(ws):
     return {i: x["status"] for i, x in _titled(ws, "Implement spec task").items()}
 
@@ -266,6 +277,7 @@ def test_agent_resolves_a_base_conflict_and_the_held_member_runs(workspace, monk
     ws = workspace()
     _conflict_setup(ws, monkeypatch, "union")
     members = _member_states(ws)
+    held, waiting = _held_members(ws), _awaiting_review(ws)
     out = ""
     for _ in range(12):
         out += ws.orch("run", "--once")
@@ -284,10 +296,13 @@ def test_agent_resolves_a_base_conflict_and_the_held_member_runs(workspace, monk
     # the hold: until the conflict is resolved only the resolution ticket and its review run
     # (a whole episode and the held members fit in one pass, so the order is read from the log)
     before = out.split("base conflict resolved")[0]
-    held = [i for i, st in members.items() if st != "closed"]
     assert held and all(f"{i}: held by change" in before for i in held)
+    # a member already in review is not held: its review runs, its merge waits in the queue
+    # (merges run in the merge queue job, ADR-0052)
     started = re.findall(rf"(\S+) \({REPO}\): starting", before)
+    started = [x for x in started if x not in {f"{w}.1" for w in waiting}]
     assert len(started) == 2 and started[0] == tid and not set(started) & set(held)
+    assert all(f"{w}: merge waits (change)" in before for w in waiting)
     assert re.findall(r"(\S+): merged into", before) == [tid]
     assert _contains_develop(ws)
     assert "conflict" not in rec
@@ -312,7 +327,7 @@ def test_question_of_the_resolver_runs_while_the_change_stays_held(workspace, mo
     _plan(ws)
     _drive_one_member(ws)
     _land_on_develop(ws, "1.1.py", "1.2.py", "2.1.py")
-    members = _member_states(ws)
+    held = _held_members(ws)
     out = ""
     for _ in range(12):
         out += ws.orch("run", "--once")
@@ -324,7 +339,6 @@ def test_question_of_the_resolver_runs_while_the_change_stays_held(workspace, mo
     before = out.split("base conflict resolved")[0]
     started = re.findall(rf"(\S+) \({REPO}\): starting", before)
     assert questions[0] in started and tid in started  # the question ran during the hold
-    held = [i for i, st in members.items() if st != "closed"]
     assert held and not set(started) & set(held)
     assert all(f"{i}: held by change" in before for i in held)
     assert _contains_develop(ws)

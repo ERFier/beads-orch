@@ -259,6 +259,35 @@ def test_req264_merges_into_one_target_in_order(workspace, tmp_path, monkeypatch
     assert ev == ["gate-start", "gate-end"] * (len(ev) // 2)
 
 
+def test_req264_review_job_only_queues_the_merge(workspace, tmp_path, monkeypatch, _no_leftovers):
+    """Review jobs mark the unit ready-to-merge; the merge job merges under the target key."""
+    ws = workspace()
+    toml = ws.sys / "orch.toml"
+    text = toml.read_text(encoding="utf-8")
+    toml.write_text(text.replace("require_approval = true", "require_approval = false", 1))
+    for t in ("A", "B"):
+        _ticket(ws, t)
+    _settings(tmp_path, monkeypatch, 2, max_gates=2)
+    marker = tmp_path / "gate-go"
+    events = _wrap_gate(ws, tmp_path, str(marker))
+    p = _start_orch_bg(ws, "run", "--once")
+    _no_leftovers.append(p)
+    out = _OutputWatcher(p)
+    _wait(lambda: len(_events(events)) >= 1, p, "first merge gate starts", out)
+    time.sleep(1)  # a negative: no second gate may start next to the first
+    assert [e.split()[0] for e in _events(events)] == ["gate-start"]
+    assert re.search(r" merge .*merging \S+", ws.orch("status")), "merge job marker missing"
+    marker.write_text("", encoding="utf-8")
+    _finish(p, out)
+    # A unit queued while the first merge ran waits for a later merge job; one more pass drains
+    # it, so the test does not depend on how far the first `--once` pass gets.
+    ws.orch("run", "--once")
+    ev = [e.split()[0] for e in _events(events)]
+    assert ev.count("gate-start") >= 2
+    assert ev == ["gate-start", "gate-end"] * (len(ev) // 2)
+    assert not ws.open_ids(DB)
+
+
 def test_req264_merges_into_different_targets_at_once(
     workspace, tmp_path, monkeypatch, _no_leftovers
 ):
