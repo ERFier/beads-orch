@@ -735,9 +735,11 @@ class Provider:
 
 `Ctx.call(method, path, body)` is the only way a provider reaches the network: `reviewreq.http_json` with the resolved token in the `Authorization` header, a 30 s timeout, a 1 MiB response cap, JSON only, and no redirects to another host. `Request` is `(number, url, head)`; `Approval` is `(head, approved_by, changes_requested_by)`. Everything a provider returns is untrusted: orch validates the number, the full object ids, the logins and the URL (https, on the host of `api_url`), and drops a field that fails.
 
-`approvals_at_head` says what `approved_by` means. True (the default) means it lists only logins that approved at `Approval.head`; the GitHub provider meets it with the latest review per login at that commit. GitLab's approvals carry no commit, so the built-in GitLab provider sets False: orch then stores the approvers present when it first sees a pushed tip as a baseline and counts only logins that approve after that. A plugin whose host has the same gap sets False too.
+`Approval.approved_by` SHALL list only logins that approved at `Approval.head`. For GitHub, this means the latest review per login with `commit_id` equal to the head. A host whose approval list carries no commit cannot establish this, so its provider sets the class attribute `approvals_at_head = False`, as the built-in GitLab provider does.
 
 ### Approval
+
+With GitLab, orch stores the logins already approving when it first sees the request at a newly pushed tip and does not count them for that tip. An approver who approved an earlier tip, or approved between orch's push and that read, must unapprove and approve again on the merge request, or the operator can run `orch approve`. GitLab's "reset approvals on push" setting is not needed but is harmless.
 
 orch records an approval, exactly as `orch approve` does, only when the provider's `Approval.head` equals the pushed tip, a listed approver approved, and no listed approver requested changes. It then merges under all the usual rules (approved tip, merge gate, `merge_into`). A recorded approval is never overwritten, and a later "changes requested" does not revoke it. orch never trusts the host's own "approved" flag and does not merge on the host: it merges locally, and the host marks the request merged when you push the base branch. `orch approve` works at any time.
 
