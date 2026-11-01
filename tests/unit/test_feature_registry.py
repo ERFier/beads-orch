@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import importlib
 from dataclasses import replace
 
 import pytest
 
-from beads_orch import hooks
+from beads_orch import hooks, kinds  # noqa: F401  (imported before the registry fixture runs)
 
 
 @pytest.fixture(autouse=True)
@@ -78,3 +79,9 @@ def test_req338_malformed(changes, field):
 )
 def test_req338_has_key(raw, path, expected):
     assert hooks.has_key(raw, path) is expected
+
+
+def test_model_tiers_registered_with_its_keys():
+    importlib.reload(kinds)
+    (f,) = [x for x in hooks.features() if x.name == "model-tiers"]
+    assert f.keys == ("tools.*.tier", "roles.*.tier")

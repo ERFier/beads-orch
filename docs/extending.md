@@ -1399,6 +1399,44 @@ Load errors (exit code 2 at start; a reload keeps the previous configuration):
 - a session flag (`--session-id`, `--resume`, `-r`, `--continue`, `-c`) in the `cmd` of a `claude-code` tool: orch passes these itself;
 - `resume` or `--last` as an element of the `cmd` of a `codex` tool: codex would resume the most recent session on the machine, possibly a human's.
 
+## Model tiers (`tier`, `capabilities`, `needs`, ADR-0088)
+
+A tool can say which model class it is, and a role can ask for a class instead of listing tools. All four keys are optional; without them nothing changes (ADR-0016 and ADR-0027 stay as described above).
+
+- `[tools.<t>] tier`: `small`, `standard` or `frontier` (in that order), for example Haiku, Sonnet and Opus class, or a local model as `small`.
+- `[tools.<t>] capabilities`: a list of up to 16 distinct tokens (`^[a-z][a-z0-9-]{0,31}$`), for example `["read-only"]`. orch gives no token a meaning. **A capability must describe the tool's `cmd`, which orch does not check** (R-186): a tool marked `read-only` whose `cmd` can edit files is still derived for roles that need `read-only`. Only the trusted scopes (`orch.toml`) can set these keys.
+- `[roles.<r>] tier`: the class the role needs.
+- `[roles.<r>] needs`: capability tokens a tool must all have. `needs` without `tier` is an error.
+
+A tool meets the need when it has a `tier` equal to the role's (for a `review` role: equal or higher) and every token of `needs`.
+
+```toml
+[tools.claude-sonnet]
+cmd = ["claude", "-p", "{prompt}", "--model", "sonnet"]
+tier = "standard"
+
+[tools.claude-opus-readonly]
+cmd = ["claude", "-p", "{prompt}", "--model", "opus",
+       "--permission-mode", "acceptEdits", "--allowedTools", "Read,Glob,Grep,Write",
+       "--disallowedTools", "Bash,Edit,NotebookEdit"]
+tier = "frontier"
+capabilities = ["read-only"]
+
+[roles.review]
+kind = "review"
+tier = "standard"
+needs = ["read-only"]
+cross_family = true
+```
+
+**The derived list.** For a role with `tier`, `config.role_tools(rc, cfg)` is the listed tools (`tool` or `tools`) in their order, then every other tool that meets the need in `[tools]` order. Listed tools are the preference: they come first and must meet the need themselves (else the load fails). For a `review` role the list is then sorted by tier, lowest first, so a review does not spend a frontier model when a standard one is free. A derived tool is skipped while its program is not on `PATH` (a local model whose CLI is not installed); a listed tool is never skipped, so it fails as before. Nothing is cached: an installed program counts at the next choice. Other roles take exactly their tier; when all its tools are paused the ticket waits, and `escalate_to` is the way to a larger model.
+
+**The review floor.** A review of a role with `tier` runs at the tier of the tool that did the implementation, or higher (never below the role's tier). Within that, orch takes the first free tool of the first non-empty group: the review ticket's own last tool; the floor tier or higher on another family (with `cross_family = true`); the floor tier or higher; any tool. A review is never held. When the chosen tool is below the floor or in the avoided family, orch logs `<rid>: no <role> tool <reason> available, using <tool>`, with `<reason>` one of `outside family <f> at tier <floor> or higher`, `at tier <floor> or higher` or `outside family <f>`. The start line names the tier, and `$ROLES` shows `tier <t>`, `needs` and the usable tools of such a role.
+
+**Doctor.** The `programs` check keeps failing for every missing explicitly listed program (`tool`/`tools`), as before, even when another matching derived tool resolves. For a role with `tier` it additionally warns for each derived tool whose program is missing (skipped while missing), and fails when no tool of that role resolves; a failure stops the `orch run` preflight. The `role-catalog` check warns when a review role with `tier` and `cross_family = true` has no tool of another family at the implementer's tier or higher for a work role that uses it (it never fails). `config-coverage` reports the `model-tiers` feature when tools set `tier` and no role does.
+
+**Moving a role from `tools` to `tier`.** Set `tier` on each tool, then replace the role's `tools` list by `tier` (and `needs`). Keep a tool in `tools` to make it the first choice. Adding a model is then one tool entry with its `tier`.
+
 ## 1. New roles (configuration only)
 
 A role is a `[roles.<name>]` table in `orch.toml` with these keys:

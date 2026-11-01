@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import pytest
 
+import beads_orch.kinds  # noqa: F401  (register features before fixtures snapshot them)
+import beads_orch.layers  # noqa: F401
 from beads_orch import doctor, hooks
 from beads_orch.config import Config
 from beads_orch.doctor import Context, run
@@ -365,3 +367,26 @@ def test_req339_repo_config_coverage(tmp_path, monkeypatch):
     [line] = names(coverage(ctx), "repo-config")
     assert line.status == "warn" and "repos.*.repo_config" in line.hint
     assert seen[0][:2] == ("cat-file", "-e") and seen[0][2] == "main:.orch/repo.toml"
+
+
+TIER_TOOL = '[tools.small]\ncmd = ["x"]\nagent = "generic"\ntier = "small"\n'
+TIER_ROLE = '[roles.impl]\nkind = "work"\nlevel = "repo"\ntier = "small"\n'
+
+
+@pytest.mark.req("REQ-459")
+def test_req459_tiers_without_a_role_using_them(tmp_path):
+    import beads_orch.kinds  # noqa: F401
+
+    got = coverage(load_context(tmp_path, body=TIER_TOOL))
+    [line] = names(got, "model-tiers")
+    assert line.status == "warn" and "roles.*.tier" in line.hint
+
+
+@pytest.mark.req("REQ-459")
+def test_req459_tiers_not_used(tmp_path):
+    import beads_orch.kinds  # noqa: F401
+
+    got = coverage(load_context(tmp_path))
+    assert not names(got, "model-tiers")
+    configured = coverage(load_context(tmp_path, body=TIER_TOOL, roles=TIER_ROLE))
+    assert not names(configured, "model-tiers")

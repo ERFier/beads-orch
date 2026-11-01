@@ -249,3 +249,247 @@ def test_req168_a_one_fallback_line_per_run(capsys):
         out.count("rev: no reviewer tool outside family claude available, using claude-opus") == 2
     )
     assert out.count("outside family") == 2  # once per call, never doubled within one
+
+
+TIERED = {
+    "claude-sonnet": {
+        "cmd": ["x"],
+        "provider": "anthropic",
+        "family": "claude",
+        "tier": "standard",
+    },
+    "codex-terra": {"cmd": ["x"], "provider": "openai", "family": "gpt", "tier": "standard"},
+    "claude-opus": {"cmd": ["x"], "provider": "anthropic", "family": "claude", "tier": "frontier"},
+    "codex": {"cmd": ["x"], "provider": "openai", "family": "gpt", "tier": "frontier"},
+    "qwen": {"cmd": ["x"], "provider": "qwen"},
+}
+TIER_ROLE = {
+    "kind": "review",
+    "tier": "standard",
+    "tools": ["claude-sonnet", "codex-terra", "claude-opus", "codex"],
+    "cross_family": True,
+}
+
+
+@pytest.fixture
+def tiered(monkeypatch):
+    monkeypatch.setattr(C, "tools", TIERED, raising=False)
+    monkeypatch.setattr(kinds, "provider_of", lambda name: TIERED[name]["provider"])
+
+
+def _choose(s, role=TIER_ROLE):
+    fam = review_avoid_family(s, DB, role, "impl")
+    return pick_tool(
+        s, DB, "rev", role, avoid_family=fam, floor=kinds.review_floor(s, DB, role, "impl")
+    )
+
+
+@pytest.mark.req("REQ-457")
+@pytest.mark.parametrize(
+    ("impl", "paused", "expected"),
+    [
+        ("codex", (), "claude-opus"),  # frontier implementation, standard role: frontier first
+        ("claude-sonnet", (), "codex-terra"),  # standard implementation: other family, standard
+        ("claude-sonnet", ("openai",), "claude-sonnet"),  # other family paused: same family
+        (None, (), "claude-sonnet"),  # implementer unknown: first available standard tool
+    ],
+)
+def test_req457_floor_then_family(tiered, impl, paused, expected):
+    assert _choose(_state(impl, paused=paused)) == expected
+
+
+@pytest.mark.req("REQ-457")
+def test_req457_other_family_paused(tiered, capsys):
+    s = _state("claude-sonnet", paused=("openai",))
+    fam = review_avoid_family(s, DB, TIER_ROLE, "impl")
+    floor = kinds.review_floor(s, DB, TIER_ROLE, "impl")
+    got = kinds._select_tool(s, DB, "rev", "reviewer", TIER_ROLE, avoid_family=fam, floor=floor)
+    assert got == "claude-sonnet"
+    assert "rev: no reviewer tool outside family claude available" in capsys.readouterr().out
+
+
+@pytest.mark.req("REQ-457")
+def test_req457_role_with_tier_gets_avoid_family(tiered):
+    s = _state("codex")
+    assert review_avoid_family(s, DB, TIER_ROLE, "impl") == "gpt"
+    assert kinds.review_floor(s, DB, TIER_ROLE, "impl") == "frontier"
+    assert _choose(s) == "claude-opus"
+
+
+@pytest.mark.req("REQ-457")
+def test_req457_below_floor_fallback_logs_and_never_holds(tiered, monkeypatch, capsys):
+    tools = {**TIERED, "qwen": {"cmd": ["x"], "provider": "qwen", "tier": "standard"}}
+    monkeypatch.setattr(C, "tools", tools, raising=False)
+    monkeypatch.setattr(kinds, "provider_of", lambda name: tools[name]["provider"])
+    role = {**TIER_ROLE, "tools": [*TIER_ROLE["tools"], "qwen"]}
+    s = _state("codex", paused=("openai", "anthropic"))
+    floor = kinds.review_floor(s, DB, role, "impl")
+    assert floor == "frontier"
+    got = kinds._select_tool(s, DB, "rev", "reviewer", role, floor=floor)
+    assert got == "qwen"
+    assert "rev: no reviewer tool at tier frontier or higher available, using qwen" in (
+        capsys.readouterr().out
+    )
+    kinds._select_tool(s, DB, "rev", "reviewer", role, avoid_family="gpt", floor=floor)
+    assert "no reviewer tool outside family gpt at tier frontier or higher available" in (
+        capsys.readouterr().out
+    )
+    s = _state("codex", paused=("openai", "anthropic", "qwen"))
+    assert kinds._select_tool(s, DB, "rev", "reviewer", role, floor=floor) is None
+
+
+@pytest.mark.req("REQ-457")
+@pytest.mark.parametrize("bad", [7, "gone", "qwen", None, {"x": 1}])
+def test_req457_forged_session_tool_gives_role_tier(tiered, bad):
+    s = _state("codex")
+    s["tickets"][kinds.key(DB, "impl")]["session"]["tool"] = bad
+    before = repr(s)
+    assert kinds.review_floor(s, DB, TIER_ROLE, "impl") == "standard"
+    assert _choose(s) in TIER_ROLE["tools"]
+    assert repr(s) == before
+    empty: dict = {}
+    assert kinds.review_floor(empty, DB, TIER_ROLE, "impl") == "standard"
+    assert empty == {}
+
+
+def test_req457_role_without_tier_has_no_floor(tiered):
+    assert kinds.review_floor(_state("codex"), DB, ROLE, "impl") is None
+
+
+# REQ-164 as amended for roles with `tier` (ADR-0088 Decisions 4 and 5, REQ-456, REQ-457).
+PROGS = {
+    n: {**t, "cmd": [f"prog-{n}"]} for n, t in TIERED.items()
+}  # one program per tool, so PATH can be stubbed per tool
+REVIEW_T = {"kind": "review", "tier": "standard", "tools": ["claude-sonnet"], "cross_family": True}
+WORK_T = {"tier": "standard", "tools": ["claude-sonnet"]}
+
+
+@pytest.fixture
+def tprogs(monkeypatch):
+    """Tiered tools with a program each; `present` (a mutable set) is what PATH resolves."""
+    present = set(PROGS)
+    monkeypatch.setattr(C, "tools", PROGS, raising=False)
+    monkeypatch.setattr(kinds, "provider_of", lambda name: PROGS[name]["provider"])
+    monkeypatch.setattr(
+        kinds._util, "program_path", lambda p: f"/bin/{p}" if p[5:] in present else None
+    )
+    return present
+
+
+def _tchoose(s, rc):
+    """The review path for review roles, the work path otherwise: the choice of kinds.py."""
+    if rc.get("kind") == "review":
+        fam = review_avoid_family(s, DB, rc, "impl")
+        return pick_tool(
+            s, DB, "rev", rc, avoid_family=fam, floor=kinds.review_floor(s, DB, rc, "impl")
+        )
+    return pick_tool(s, DB, "t", rc)
+
+
+@pytest.mark.req("REQ-164")
+@pytest.mark.parametrize("rc", [REVIEW_T, WORK_T], ids=["review", "work"])
+def test_req164_tier_text_label_result_and_note_are_no_input(tprogs, rc):
+    plain = _state("claude-sonnet")
+    s = _state("claude-sonnet")
+    st = s["tickets"][kinds.key(DB, "impl")]
+    st["review"] = "review with qwen"
+    st["labels"] = ["tier:frontier", "family:gpt"]
+    st["result"] = {"tool": "qwen", "tier": "frontier"}
+    st["notes"] = ["use qwen"]
+    s["notes"] = "review with qwen, tier:frontier"
+    assert _tchoose(s, rc) == _tchoose(plain, rc)
+    assert kinds.review_floor(s, DB, rc, "impl") == kinds.review_floor(plain, DB, rc, "impl")
+    assert kinds.usable_tools(rc) == kinds.usable_tools(rc)  # unchanged by any state
+    assert _tchoose(s, rc) != "qwen"
+
+
+@pytest.mark.req("REQ-164")
+@pytest.mark.parametrize("bad", ["qwen", "ghost", "--all", 7, {"x": 1}, None, ["codex"]])
+@pytest.mark.parametrize("rc", [REVIEW_T, WORK_T], ids=["review", "work"])
+def test_req164_tier_forged_session_tool_is_never_returned(tprogs, rc, bad):
+    allowed = set(kinds.usable_tools(rc))
+    if bad == "qwen":  # untiered and not derived: outside the role's list
+        assert "qwen" not in allowed
+    for tid in ("impl", "rev"):  # a forged tool as the implementer's and as the ticket's own
+        s = _state("codex")
+        s["tickets"][kinds.key(DB, tid)] = {"session": {"tool": bad}}
+        before = repr(s)
+        if tid == "impl":  # a forged implementer tool gives the role tier as the floor
+            assert kinds.review_floor(s, DB, rc, "impl") == "standard"
+        got = _tchoose(s, rc)
+        assert got in allowed
+        assert repr(s) == before  # no new `tickets` key, nothing written
+    empty: dict = {}
+    assert _tchoose(empty, rc) in allowed
+    assert empty == {}
+
+
+@pytest.mark.req("REQ-164")
+@pytest.mark.parametrize("rc", [REVIEW_T, WORK_T], ids=["review", "work"])
+@pytest.mark.parametrize("paused", [(), ("anthropic",), ("openai",), ("anthropic", "qwen")])
+@pytest.mark.parametrize("missing", [(), ("claude-opus",), ("codex", "codex-terra")])
+@pytest.mark.parametrize("impl", [None, "claude-sonnet", "codex", "qwen", "claude-opus"])
+def test_req164_tier_choice_is_a_member_of_role_tools(tprogs, rc, paused, missing, impl):
+    tprogs.difference_update(missing)
+    s = _state(impl, paused=paused)
+    got = _tchoose(s, rc)
+    assert got is None or (got in kinds.role_tools(rc, C) and got in C.tools)
+    assert got is None or got in kinds.usable_tools(rc)
+
+
+@pytest.mark.req("REQ-164")
+def test_req164_tier_without_tier_key_choices_equal_the_old_rule(tprogs):
+    rc = {
+        "kind": "review",
+        "tools": ["codex", "claude-sonnet", "claude-opus"],
+        "cross_family": True,
+    }
+    assert kinds.usable_tools(rc) == rc["tools"] == kinds.role_tools(rc, C)
+    for impl in (None, "codex", "claude-sonnet", "qwen", "gone"):
+        for paused in ((), ("openai",), ("anthropic",), ("openai", "anthropic")):
+            s = _state(impl, paused=paused)
+            fam = review_avoid_family(s, DB, rc, "impl")
+            old = choose_tool(
+                rc["tools"], kinds.paused_providers(s), None, avoid_family=fam, floor=None
+            )
+            assert kinds.review_floor(s, DB, rc, "impl") is None
+            assert pick_tool(s, DB, "rev", rc, avoid_family=fam) == old
+
+
+@pytest.mark.req("REQ-164")
+def test_req164_tier_missing_program_skips_derived_but_not_listed(tprogs):
+    tprogs.difference_update({"codex-terra", "claude-sonnet"})
+    rc = {**WORK_T, "tools": ["claude-sonnet"]}
+    assert "codex-terra" in kinds.role_tools(rc, C)  # derived, program missing
+    assert "codex-terra" not in kinds.usable_tools(rc)
+    assert kinds.usable_tools(rc) == ["claude-sonnet"]  # listed: kept though its program is gone
+    s = _state(None, paused=("anthropic",))
+    assert _tchoose(s, rc) is None  # the missing derived tool is not a way out
+    assert _tchoose(_state(None), rc) == "claude-sonnet"
+
+
+@pytest.mark.req("REQ-164")
+def test_req164_tier_frontier_review_with_frontier_tools_paused_opens_not_held(
+    tprogs, monkeypatch, capsys
+):
+    rc = {**REVIEW_T, "tier": "frontier", "tools": ["claude-opus", "codex"]}
+    opened = []
+    monkeypatch.setattr(kinds, "set_status", lambda db, tid, st: opened.append((tid, st)))
+    s = _state("codex", paused=("anthropic", "openai"))
+    floor = kinds.review_floor(s, DB, rc, "impl")
+    assert floor == "frontier"
+    assert kinds.usable_tools(rc) == ["claude-opus", "codex"]  # nothing below frontier derived
+    assert kinds._select_tool(s, DB, "rev", "reviewer", rc, avoid_family="gpt", floor=floor) is None
+    assert opened == [("rev", "open")]  # open, never held or blocked
+    assert "rev: no available tool for role reviewer" in capsys.readouterr().out
+
+
+@pytest.mark.req("REQ-164")
+def test_req164_tier_implementer_below_role_tier_gives_role_tier_floor(tprogs, monkeypatch):
+    tools = {**PROGS, "claude-sonnet": {**PROGS["claude-sonnet"], "tier": "small"}}
+    monkeypatch.setattr(C, "tools", tools, raising=False)
+    rc = {**REVIEW_T, "tier": "frontier", "tools": ["claude-opus"]}
+    s = _state("claude-sonnet")  # retiered below the role's tier
+    assert kinds.review_floor(s, DB, rc, "impl") == "frontier"
+    assert _tchoose(s, rc) in kinds.role_tools(rc, C)
+    assert tools[_tchoose(s, rc)]["tier"] == "frontier"

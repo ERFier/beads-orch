@@ -25,6 +25,8 @@ if TYPE_CHECKING:
 CONFIG_NAME = "orch.toml"
 DEFAULT_GATE_SHELL: list[str] = ["bash", "-lc"]
 GATE_STAGES = ("attempt", "integration", "base")
+TIERS: tuple[str, ...] = ("small", "standard", "frontier")
+_CAPABILITY_RE = re.compile(r"[a-z][a-z0-9-]{0,31}")
 NOTIFY_EVENTS: dict[str, tuple[str, str]] = {
     "question": ("action", "New question for you"),
     "human-task": ("action", "Task for you"),
@@ -460,6 +462,7 @@ class Config:
         self.tools = data.get("tools", {})
         _check_tool_keys(self.tools)
         _check_role_tools(self.roles, self.tools)
+        _check_role_need(self.roles, self.tools)
         _check_role_keys(self.roles)
         _check_gate_target(self.repos, self.roles)
         _check_conflict_role(self.repos, self.roles)
@@ -615,6 +618,13 @@ def _check_tool_keys(tools: dict) -> None:
                 raise ConfigError(
                     f"orch.toml: [tools.{name}] {key} must be a non-empty string, got {t[key]!r}"
                 )
+        if "tier" in t and t["tier"] not in TIERS:
+            raise ConfigError(
+                f"orch.toml: [tools.{name}] tier must be one of small, standard, frontier, "
+                f"got {t['tier']!r}"
+            )
+        if "capabilities" in t:
+            _check_capabilities(f"[tools.{name}]", "capabilities", t["capabilities"])
         if "max_parallel" in t and not _is_int(t["max_parallel"], 1):
             raise ConfigError(
                 f"orch.toml: tools.{name}.max_parallel must be an integer of at least 1, "
@@ -643,6 +653,19 @@ def _check_tool_keys(tools: dict) -> None:
 
 def _is_int(v: object, low: int) -> bool:
     return isinstance(v, int) and not isinstance(v, bool) and v >= low
+
+
+def _check_capabilities(where: str, key: str, value: object) -> None:
+    if (
+        not isinstance(value, list)
+        or len(value) > 16
+        or any(not isinstance(token, str) or not _CAPABILITY_RE.fullmatch(token) for token in value)
+        or len(set(value)) != len(value)
+    ):
+        raise ConfigError(
+            f"orch.toml: {where} {key} must be a list of at most 16 distinct tokens matching "
+            f"^[a-z][a-z0-9-]{{0,31}}$, got {value!r}"
+        )
 
 
 def _bad_dir(v: object) -> bool:
@@ -1009,11 +1032,75 @@ def _check_role_tools(roles: dict, tools: dict) -> None:
                 raise ConfigError(f"orch.toml: [roles.{name}] tools lists {t!r} twice")
 
 
-def role_tools(rc: dict) -> list[str]:
+def _check_role_need(roles: dict, tools: dict) -> None:
+    """Validate `tier` and `needs` of every role (ADR-0088 Decision 3)."""
+    for name, rc in roles.items():
+        if not isinstance(rc, dict):
+            continue
+        where = f"[roles.{name}]"
+        if "tier" in rc and rc["tier"] not in TIERS:
+            raise ConfigError(
+                f"orch.toml: {where} tier must be one of small, standard, frontier, "
+                f"got {rc['tier']!r}"
+            )
+        if "needs" in rc:
+            _check_capabilities(where, "needs", rc["needs"])
+            if "tier" not in rc:
+                raise ConfigError(f"orch.toml: {where} needs requires tier")
+        if "tier" not in rc:
+            continue
+        needs = rc.get("needs", [])
+        suffix = f" needs {needs}" if needs else ""
+        for t in listed_tools(rc):
+            if not _meets(tools, rc, t):
+                raise ConfigError(
+                    f"orch.toml: {where} tools names {t}, which does not meet tier "
+                    f"{rc['tier']}{suffix}"
+                )
+        if not any(_meets(tools, rc, t) for t in tools):
+            with_needs = f" with needs {needs}" if needs else ""
+            raise ConfigError(f"orch.toml: {where} no tool meets tier {rc['tier']}{with_needs}")
+
+
+def _meets(tools: dict, rc: dict, tool: str) -> bool:
+    t = tools.get(tool) if isinstance(tool, str) else None
+    tier = rc.get("tier")
+    if not isinstance(t, dict) or t.get("tier") not in TIERS or tier not in TIERS:
+        return False
+    have, want = TIERS.index(t["tier"]), TIERS.index(tier)
+    if have != want and not (rc.get("kind") == "review" and have > want):
+        return False
+    return set(rc.get("needs", [])) <= set(t.get("capabilities", []))
+
+
+def meets(tool: str, rc: dict, cfg: Config) -> bool:
+    """Whether `tool` meets the role's tier and needs (ADR-0088 Decision 3)."""
+    return _meets(cfg.tools, rc, tool)
+
+
+def listed_tools(rc: dict) -> list[str]:
     """rc["tools"] when set, else [rc["tool"]] when set, else [] (agentless kinds)."""
     if "tools" in rc:
         return list(rc["tools"])
     return [rc["tool"]] if rc.get("tool") else []
+
+
+def role_tools(rc: dict, cfg: Config | None = None) -> list[str]:
+    """The listed tools; for a role with `tier`, plus every other tool that meets the need."""
+    listed = listed_tools(rc)
+    if "tier" not in rc:
+        return listed
+    cfg = cfg or C
+    result = listed + [t for t in cfg.tools if t not in listed and meets(t, rc, cfg)]
+    if rc.get("kind") == "review":
+        result.sort(key=lambda t: TIERS.index(cfg.tools[t]["tier"]) if meets(t, rc, cfg) else 0)
+    return result
+
+
+def derived_tools(rc: dict, cfg: Config | None = None) -> list[str]:
+    """The tools role_tools adds beyond the listed ones, in order."""
+    listed = listed_tools(rc)
+    return [t for t in role_tools(rc, cfg) if t not in listed]
 
 
 DEFAULT_DESCRIPTIONS: dict[str, str] = {
@@ -1083,6 +1170,10 @@ def tool_family(tool: str, cfg: Config | None = None) -> str | None:
 
 def tool_model(tool: str, cfg: Config | None = None) -> str | None:
     return (cfg or C).tools[tool].get("model")
+
+
+def tool_tier(tool: str, cfg: Config | None = None) -> str | None:
+    return (cfg or C).tools.get(tool, {}).get("tier")
 
 
 def find_config(explicit: str | None = None) -> Path:

@@ -471,6 +471,8 @@ KEYS: tuple[Key, ...] = (
     ),
     Key("tools.*.family", "exec", help="Model family; inferred when unset.", since="0.8.0"),
     Key("tools.*.model", "exec", help="Informational model name.", since="0.8.0"),
+    Key("tools.*.tier", "exec", help="Model tier: small, standard or frontier.", since="0.47.0"),
+    Key("tools.*.capabilities", "exec", help="Capability tokens a role can need.", since="0.47.0"),
     Key("tools.*.coauthor", "exec", help="Commit coauthor trailer.", since="0.1.0"),
     Key(
         "tools.*.max_parallel", "exec", help="Concurrent agent limit for this tool.", since="0.32.0"
@@ -486,6 +488,18 @@ KEYS: tuple[Key, ...] = (
     Key("roles.*.notes", "shared", help="Role notes file name.", since="0.1.0"),
     Key("roles.*.tool", "policy", help="Single tool selection.", since="0.1.0"),
     Key("roles.*.tools", "policy", help="Ordered alternative tool selections.", since="0.8.0"),
+    Key(
+        "roles.*.tier",
+        "policy",
+        help="Model tier the role needs; orch derives its tools.",
+        since="0.47.0",
+    ),
+    Key(
+        "roles.*.needs",
+        "policy",
+        help="Capabilities a derived tool must have; requires tier.",
+        since="0.47.0",
+    ),
     Key("roles.*.prompt", "policy", help="Prompt file name.", since="0.1.0"),
     Key(
         "roles.*.reference",
