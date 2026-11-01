@@ -33,7 +33,7 @@ doctor.register(doctor.Check("raiser", "host", _boom, doc="Always raises."))
 HEALTHY_ROLES = (
     '\n[roles.rank]\nlevel = "system"\nkind = "rank"\ntool = "fake"\nprompt = "ranker.md"\n'
 )
-HEALTHY_TOML = '\n[repos.csaf-toolkit.pipeline]\nsteps = ["close-candidates", "follow-up"]\n\n[notify]\nntfy_url = { secret = "ntfy-url" }\n'
+HEALTHY_TOML = '\n[repos.csaf-toolkit.pipeline]\nsteps = ["close-candidates", "follow-up"]\n\n[notify]\nntfy_url = { secret = "ntfy-url" }\n\n[repos.csaf-toolkit.review_requests]\nprovider = "github"\nproject = "acme/app"\napi_url = "http://127.0.0.1:9"\ntoken = { secret = "gh-token" }\napprovers = ["alice"]\n'
 
 
 def run(ws, *args, env=None, cwd=None, config=None):
@@ -65,7 +65,11 @@ def test_healthy_workspace(workspace):
     ws = workspace(extra_roles=HEALTHY_ROLES)
     toml = ws.sys / "orch.toml"
     toml.write_text(toml.read_text(encoding="utf-8") + HEALTHY_TOML, encoding="utf-8")
-    code, out, _ = run(ws, "doctor", env={"ORCH_SECRET_NTFY_URL": "http://127.0.0.1:9/orch-test"})
+    code, out, _ = run(
+        ws,
+        "doctor",
+        env={"ORCH_SECRET_NTFY_URL": "http://127.0.0.1:9/orch-test", "ORCH_SECRET_GH_TOKEN": "x"},
+    )
     rows = lines_of(out)
     # `install` warns in a dev checkout: the orch on PATH is not this source tree's version.
     # `role-catalog` warns: the fixture's system roles have no description (ADR-0027 D4).

@@ -253,13 +253,17 @@ def test_req341_rank_role_other_kind(tmp_path):
     assert "role rank has kind work" in line.message and 'kind "rank"' in line.message
 
 
-def test_repo_shaped_config_is_ok(tmp_path):
+def test_repo_shaped_config_is_ok(tmp_path, monkeypatch):
+    monkeypatch.setenv("ORCH_SECRET_GH_TOKEN", "x")
     extra = (
         '[notify]\nntfy_url = "https://ntfy.example/x"\n'
         '[repos.app]\npath = "app"\nintegration_branches = true\n'
         'integration_test_command = "true"\n'
         '[repos.app.pipeline]\nsteps = ["propose", "release", "follow-up"]\n'
         'release_branch = "release"\n'
+        '[repos.app.review_requests]\nprovider = "github"\nproject = "acme/app"\n'
+        'api_url = "http://127.0.0.1:9"\ntoken = { secret = "gh-token" }\n'
+        'approvers = ["alice"]\n'
     )
     got = coverage(load_context(tmp_path, roles=PROPOSE + RANK, extra=extra))
     assert [line.status for line in got] == ["ok"]

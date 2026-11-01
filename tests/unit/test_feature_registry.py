@@ -5,7 +5,7 @@ from dataclasses import replace
 
 import pytest
 
-from beads_orch import hooks, kinds  # noqa: F401  (imported before the registry fixture runs)
+from beads_orch import hooks, kinds, reviewreq  # noqa: F401  (imported before the registry fixture runs)
 
 
 @pytest.fixture(autouse=True)
@@ -85,3 +85,9 @@ def test_model_tiers_registered_with_its_keys():
     importlib.reload(kinds)
     (f,) = [x for x in hooks.features() if x.name == "model-tiers"]
     assert f.keys == ("tools.*.tier", "roles.*.tier")
+
+
+def test_review_requests_registered_with_its_keys():
+    importlib.reload(reviewreq)
+    (f,) = [x for x in hooks.features() if x.name == "review-requests"]
+    assert f.since == "0.47.0" and f.keys == ("repos.*.review_requests",)
