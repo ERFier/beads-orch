@@ -471,6 +471,8 @@ KEYS: tuple[Key, ...] = (
     ),
     Key("tools.*.family", "exec", help="Model family; inferred when unset.", since="0.8.0"),
     Key("tools.*.model", "exec", help="Informational model name.", since="0.8.0"),
+    Key("tools.*.tier", "exec", help="Model tier: small, standard or frontier.", since="0.47.0"),
+    Key("tools.*.capabilities", "exec", help="Capability tokens a role can need.", since="0.47.0"),
     Key("tools.*.coauthor", "exec", help="Commit coauthor trailer.", since="0.1.0"),
     Key(
         "tools.*.max_parallel", "exec", help="Concurrent agent limit for this tool.", since="0.32.0"
