@@ -115,6 +115,8 @@ def own_state(monkeypatch):
     monkeypatch.setattr(pipeline, "_own_install_cond", cond)
     monkeypatch.setattr(pipeline, "_own_install_running", 0)
     monkeypatch.setattr(pipeline, "_own_install_changed_at", 0.0)
+    monkeypatch.setattr(pipeline, "_own_install_after", (("a", 2),))
+    monkeypatch.setattr(pipeline, "install_fingerprint", lambda: (("a", 2),))
     monkeypatch.setattr(pipeline, "OWN_INSTALL_WAIT_S", 0.0)
     return monkeypatch
 
@@ -134,13 +136,18 @@ def test_ticket_job_install_changed_by_pipeline_step_is_retried(world, own_state
     assert len(comments) == 1 and "installation changed during run of a-1: d" in comments[0]
 
 
-@pytest.mark.parametrize("state", ["running-no-change", "changed-before-run", "nothing"])
+@pytest.mark.parametrize(
+    "state", ["running-no-change", "changed-before-run", "nothing", "changed-after-step"]
+)
 def test_ticket_job_install_changed_otherwise_still_needs_human(world, own_state, state):
     calls, register = world
     if state == "running-no-change":
         own_state.setattr(pipeline, "_own_install_running", 1)
     elif state == "changed-before-run":
         own_state.setattr(pipeline, "_own_install_changed_at", time.monotonic() - 1)
+    elif state == "changed-after-step":  # step left fp B, the install is fp C at the end
+        own_state.setattr(pipeline, "_own_install_changed_at", time.monotonic() + 100)
+        own_state.setattr(pipeline, "install_fingerprint", lambda: (("a", 3),))
     register(_bump_then_install_changed)
     assert loop._run_ticket_job("a", TICKET, "r", "9-1") == "install-changed"
     assert calls == [("status", "open"), ("nh", "installation changed during run of a-1: d")]

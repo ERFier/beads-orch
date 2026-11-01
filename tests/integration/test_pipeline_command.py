@@ -358,10 +358,15 @@ def test_installation_change_sets_installed(env):
     assert not pipeline.own_install_overlaps(t0, 0)  # no change: an agent run is not excused
     env.logs.clear()
     changing = iter([[("a", 1)], [("a", 2)]])
-    pipeline.install_fingerprint = lambda: tuple(next(changing))
+    current = []
+    pipeline.install_fingerprint = lambda: tuple(next(changing)) if not current else current[0]
     e = run(env, "true")
     assert e["installed"] is True
+    current.append((("a", 2),))  # what the step left behind
     assert pipeline.own_install_overlaps(t0, 0)  # an agent run that began before is excused
+    current[0] = (("a", 3),)  # a later change (agent, other tool) is not excused
+    assert not pipeline.own_install_overlaps(t0, 0)
+    current[0] = (("a", 2),)
     assert not pipeline.own_install_overlaps(time.monotonic() + 1, 0)  # change was before the run
     assert "pipeline sys: command:x changed orch's installation" in env.logs
 
@@ -383,7 +388,7 @@ def test_running_step_is_waited_for_and_excuses_only_its_own_change(env, monkeyp
     monkeypatch.setattr(pipeline, "run_command", slow)
     if changes:
         seq = iter([[("a", 1)], [("a", 2)]])
-        pipeline.install_fingerprint = lambda: tuple(next(seq))
+        pipeline.install_fingerprint = lambda: tuple(next(seq, [("a", 2)]))
     t0 = time.monotonic()
     worker = threading.Thread(target=run, args=(env, "true"))
     worker.start()
