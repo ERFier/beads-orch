@@ -104,7 +104,8 @@ def test_req222_a_path_imitating_a_gate_line_makes_no_test_line(bd, monkeypatch)
     assert "\n" not in desc.strip().replace("\n\n", "")
 
 
-def test_req223_only_the_resolution_ticket_and_its_review_pass_the_hold(world):  # noqa: F811
+def test_req223_only_the_resolution_ticket_and_its_review_pass_the_hold(world, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(gitops, "q_all", lambda: [])
     world.record.update({"conflict": ["a.py"], "conflict_ticket": "e-1.1"})
     s = world.state
     s["reviews"] = {"db:e-1.2": "e-1.1", "db:e-1.9": "db-1.1"}

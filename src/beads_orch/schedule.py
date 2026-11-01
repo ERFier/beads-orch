@@ -324,17 +324,21 @@ def _profile_ref(value: object, profiles: Mapping[str, Profile], path: Path, key
     return name
 
 
-def load(path: Path) -> Settings | None:
-    """Read and check a settings file; a missing file means no schedule."""
-    try:
-        if not stat.S_ISREG(path.stat().st_mode):
-            raise ScheduleError(path, "file", "expected a readable regular file")
-        with path.open("rb") as stream:
-            data = tomllib.load(stream)
-    except FileNotFoundError:
-        return None
-    except (OSError, ValueError, RecursionError) as exc:
-        raise ScheduleError(path, "file", str(exc)) from exc
+def load(path: Path, data: Mapping[str, object] | None = None) -> Settings | None:
+    """Read and check a settings file; a missing file means no schedule.
+
+    `data` is the parsed machine file of a loaded config; it replaces reading the file.
+    """
+    if data is None:
+        try:
+            if not stat.S_ISREG(path.stat().st_mode):
+                raise ScheduleError(path, "file", "expected a readable regular file")
+            with path.open("rb") as stream:
+                data = tomllib.load(stream)
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError, RecursionError) as exc:
+            raise ScheduleError(path, "file", str(exc)) from exc
     if not data:
         raise ScheduleError(path, "file", "the settings file is empty")
 
@@ -482,12 +486,21 @@ def _version(path: Path) -> tuple[int, int] | None:
     return (info.st_mtime_ns, info.st_size)
 
 
-def start(path: Path | None = None) -> None:
-    """Load the machine settings at `orch run` start; raises ScheduleError."""
+def start(
+    path: Path | None = None,
+    data: Mapping[str, object] | None = None,
+    version: tuple[int, int] | None = None,
+) -> None:
+    """Load the machine settings at `orch run` start; raises ScheduleError.
+
+    `data` and `version` come from a loaded config's machine file (the version is taken
+    before its read); without `data` the file is read and stat-ed here.
+    """
     global _SETTINGS, _PATH, _VERSION
     target = path if path is not None else settings_path()
-    version = _version(target)
-    settings = load(target)
+    if data is None:
+        version = _version(target)
+    settings = load(target, data)
     _SETTINGS, _PATH, _VERSION = settings, target, version
 
 
@@ -496,12 +509,17 @@ def reload_if_changed() -> None:
     global _SETTINGS, _VERSION
     if _PATH is None:
         return
-    version = _version(_PATH)
+    loaded = config.C.layers if config.C.loaded else None
+    if loaded is not None and loaded.machine_path == _PATH:
+        # The config reload already re-read the machine file with every other layer.
+        version, data = loaded.machine_version, loaded.machine_raw
+    else:
+        version, data = _version(_PATH), None
     if version == _VERSION:
         return
     _VERSION = version
     try:
-        _SETTINGS = load(_PATH)
+        _SETTINGS = load(_PATH, data)
     except ScheduleError as exc:
         log(f"schedule reload failed: {exc}")
 

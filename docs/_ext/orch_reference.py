@@ -88,8 +88,18 @@ def _comment(line: str) -> tuple[str, str]:
 
 
 def config_markdown(templates: dict[str, str]) -> str:
-    """List template assignments by section, preserving placeholders and examples."""
+    """List template assignments by section, preserving placeholders and examples.
+
+    The "Scopes" column comes from the key catalog (ADR-0086); `-` marks an undeclared key.
+    """
+    from beads_orch import confkeys
+
+    def scopes_of(path: str) -> str:
+        key = confkeys.lookup(path)
+        return ", ".join(key.allowed_scopes()) if key else "-"
+
     lines: list[str] = []
+    section = ""
     for name, template in templates.items():
         lines.extend(["## " + md_escape(name), ""])
         section_optional = False
@@ -109,18 +119,27 @@ def config_markdown(templates: dict[str, str]) -> str:
             if re.fullmatch(r"\[[^\]]+\]", code):
                 flush(rows)
                 section_optional = optional
+                section = code[1:-1].strip()
                 lines.extend(
                     [
                         "",
                         "### " + md_escape(code),
                         "",
-                        "| Key | Default or example | Comment | Optional |",
-                        "| --- | --- | --- | --- |",
+                        "| Key | Default or example | Comment | Optional | Scopes |",
+                        "| --- | --- | --- | --- | --- |",
                     ]
                 )
+            elif array := re.fullmatch(r"\[\[([^\]]+)\]\]", code):
+                section = array[1].strip()  # keys of an array of tables belong to its path
             elif match := re.fullmatch(r"([\w-]+)\s*=\s*(.*)", code):
                 rows.append(
-                    [match[1], match[2], comment, "yes" if optional or section_optional else "no"]
+                    [
+                        match[1],
+                        match[2],
+                        comment,
+                        "yes" if optional or section_optional else "no",
+                        scopes_of(f"{section}.{match[1]}".strip(".")),
+                    ]
                 )
             elif code and not optional and rows:
                 rows[-1][1] += " " + code

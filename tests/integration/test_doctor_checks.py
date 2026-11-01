@@ -655,22 +655,27 @@ def test_req366_doctor_warns(workspace):
 def engine_env(tmp_path, monkeypatch):
     from beads_orch import containers
     from tests.fakes.engine_bin import engine_bin
+    from tests.fakes.engine_bin import engine_env as write_engine_env
 
-    monkeypatch.setenv("PATH", f"{engine_bin(tmp_path)}{os.pathsep}{os.environ['PATH']}")
+    bindir = engine_bin(tmp_path)
+    monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("ORCH_FAKE_ENGINE_STATE", str(tmp_path / "state.json"))
     log = tmp_path / "calls.jsonl"
     monkeypatch.setenv("ORCH_FAKE_ENGINE_LOG", str(log))
+    write_engine_env(
+        bindir,
+        {"ORCH_FAKE_ENGINE_STATE": str(tmp_path / "state.json"), "ORCH_FAKE_ENGINE_LOG": str(log)},
+    )
     containers._cache.clear()
     return log
 
 
 def _containers_line(tmp_path, table):
-    from beads_orch.config import Config
     from tests.unit.test_config import write
 
     general = f"[containers]\n{table}" if table is not None else ""
-    cfg = Config().load(write(tmp_path, general=general))
-    (r,) = doctor._containers(make_context(cfg))
+    C.load(write(tmp_path, general=general))
+    (r,) = doctor._containers(make_context(C))
     return r
 
 
@@ -770,3 +775,179 @@ def test_req427_missing_compose_fails_naming_it(tmp_path, engine_env):
 def test_req427_remote_ssh_engine_is_ok_naming_remote(tmp_path, engine_env):
     r = _containers_line(tmp_path, 'engine = "podman"\nendpoint = "ssh://h"')
     assert r.status == "ok" and "remote" in r.message
+
+
+@pytest.fixture
+def layer_workspace(workspace, tmp_path, monkeypatch):
+    monkeypatch.setenv("ORCH_USER_CONFIG", str(tmp_path / "user.toml"))
+    monkeypatch.setenv("ORCH_MACHINE_CONFIG", str(tmp_path / "machine.toml"))
+    return workspace(single=True)
+
+
+def _layer_doctor(ws):
+    import sys
+
+    from beads_orch.util import sh
+
+    return sh(
+        [sys.executable, "-m", "beads_orch", "doctor", "--only", "config-layers"],
+        cwd=ws.sys,
+        check=False,
+    )
+
+
+def test_req453_ignored_repo_file(layer_workspace):
+    ws = layer_workspace
+    path = ws.sys / "orch.toml"
+    path.write_text(
+        path.read_text().replace("[repos.app]\n", '[repos.app]\nrepo_config = ".orch/repo.toml"\n')
+    )
+    repo_file = ws.sys / ".orch" / "repo.toml"
+    repo_file.parent.mkdir()
+    repo_file.write_text('[general]\ngate_shell = ["sh", "-c"]\n')
+    git("add", ".orch/repo.toml", cwd=ws.sys)
+    git("commit", "-m", "Add invalid repo configuration", cwd=ws.sys)
+    result = _layer_doctor(ws)
+    assert result.returncode == 1
+    [line] = [line for line in result.stdout.splitlines() if "repo.app:" in line]
+    assert "fail" in line and "general.gate_shell" in line and "ignored:" in line
+    assert "app@develop:.orch/repo.toml" in line
+
+
+@pytest.mark.parametrize("table", ["schedule", "profiles", "host"])
+def test_req453_machine_table_in_orch_toml(layer_workspace, table):
+    ws = layer_workspace
+    with (ws.sys / "orch.toml").open("a") as f:
+        f.write(f"\n[{table}]\n")
+    C.load(ws.sys / "orch.toml")
+    [warn] = [line for line in _lines(make_context(C), "config-layers") if line.status == "warn"]
+    assert f"[{table}] belongs in machine.toml" in warn.message
+    assert "machine.toml" in warn.hint
+
+
+def test_req453_all_layers_fine(layer_workspace, tmp_path):
+    ws = layer_workspace
+    (tmp_path / "machine.toml").write_text("[host]\n")
+    path = ws.sys / "orch.toml"
+    path.write_text(
+        path.read_text().replace("[repos.app]\n", '[repos.app]\nrepo_config = ".orch/repo.toml"\n')
+    )
+    repo_file = ws.sys / ".orch" / "repo.toml"
+    repo_file.parent.mkdir()
+    repo_file.write_text('test_command = "true"\n')
+    git("add", ".orch/repo.toml", cwd=ws.sys)
+    git("commit", "-m", "Add repo configuration", cwd=ws.sys)
+    C.load(path)
+    lines = _lines(make_context(C), "config-layers")
+    assert [line.status for line in lines] == ["ok"] * 6
+    assert [line.message.split(":", 1)[0] for line in lines] == [
+        "orch",
+        "team",
+        "user",
+        "machine",
+        "workspace",
+        "repo.app",
+    ]
+    assert lines[2].message == f"user: {tmp_path / 'user.toml'}: absent"
+    assert lines[-1].message == "repo.app: app@develop:.orch/repo.toml: loaded"
+
+
+def test_req448_unknown_table_in_machine_toml(layer_workspace, tmp_path):
+    (tmp_path / "machine.toml").write_text("[misc]\nvalue = 1\n")
+    C.load(layer_workspace.sys / "orch.toml")
+    [warn] = [line for line in _lines(make_context(C), "config-layers") if line.status == "warn"]
+    assert warn.message == f"{tmp_path / 'machine.toml'}: [misc]: unknown table, ignored"
+    assert "machine.toml" in warn.hint
+
+
+# --- review-requests (REQ-468) ---------------------------------------------------------------
+
+
+def _review_ctx(workspace, tmp_path, monkeypatch, api_url, *, approvers='["alice"]', remote=True):
+    import subprocess
+
+    ws = workspace()
+    toml = ws.sys / "orch.toml"
+    toml.write_text(
+        toml.read_text(encoding="utf-8")
+        + '\n[repos.csaf-toolkit.review_requests]\nprovider = "github"\nproject = "acme/app"\n'
+        f'api_url = "{api_url}"\ntoken = {{ secret = "gh-token" }}\napprovers = {approvers}\n',
+        encoding="utf-8",
+    )
+    C.load(toml)
+    bare = tmp_path / "remote.git"
+    subprocess.run(["git", "init", "--bare", "-q", str(bare)], check=True)
+    if remote:
+        subprocess.run(
+            ["git", "remote", "add", "origin", str(bare)],
+            cwd=doctor.repo_path("csaf-toolkit"),
+            check=True,
+        )
+    return make_context(C)
+
+
+def _review(ctx, live=False):
+    return [
+        x
+        for x in doctor.run(ctx, only=["review-requests"], live=live)
+        if x.label == "review-requests:csaf-toolkit"
+    ]
+
+
+def test_req468_not_configured(workspace, monkeypatch):
+    ws, ctx = _ctx(workspace)
+
+    def boom(*a, **k):
+        raise AssertionError("no git or provider call")
+
+    monkeypatch.setattr(doctor, "git", boom)
+    monkeypatch.setattr(doctor, "sh", boom)
+    lines = doctor.run(ctx, only=["review-requests"], live=True)
+    assert lines and all(x.status == "ok" and "skipped" in x.message for x in lines)
+
+
+def test_req468_token_missing(workspace, tmp_path, monkeypatch):
+    monkeypatch.delenv("ORCH_SECRET_GH_TOKEN", raising=False)
+    ctx = _review_ctx(workspace, tmp_path, monkeypatch, "http://127.0.0.1:9")
+    (x,) = _review(ctx)
+    assert x.status == "fail"
+    assert "gh-token" in x.message and "ORCH_SECRET_GH_TOKEN" in x.message
+
+
+def test_req468_no_push_access(workspace, tmp_path, monkeypatch):
+    from tests.fakes.review_host import ReviewHost
+
+    monkeypatch.setenv("ORCH_SECRET_GH_TOKEN", "s3cret-value")
+    with ReviewHost("github") as host:
+        host.set_permission(False)
+        ctx = _review_ctx(workspace, tmp_path, monkeypatch, host.url)
+        lines = _review(ctx, live=True)
+    assert [x.status for x in lines] == ["ok", "fail"]
+    assert "acme/app" in lines[1].message
+    assert all("s3cret-value" not in x.message + x.hint for x in lines)
+
+
+def test_req468_live_checks_off_by_default(workspace, tmp_path, monkeypatch):
+    from tests.fakes.review_host import ReviewHost
+
+    monkeypatch.setenv("ORCH_SECRET_GH_TOKEN", "x")
+    with ReviewHost("github") as host:
+        ctx = _review_ctx(workspace, tmp_path, monkeypatch, host.url)
+        (x,) = _review(ctx)
+        assert (x.status, host.requests) == ("ok", [])
+        live = _review(ctx, live=True)
+        assert [y.status for y in live] == ["ok", "ok"] and host.requests
+
+
+def test_req468_empty_approvers_warn(workspace, tmp_path, monkeypatch):
+    monkeypatch.setenv("ORCH_SECRET_GH_TOKEN", "x")
+    ctx = _review_ctx(workspace, tmp_path, monkeypatch, "http://127.0.0.1:9", approvers="[]")
+    (x,) = _review(ctx)
+    assert x.status == "warn" and "orch approve" in x.hint
+
+
+def test_req468_missing_remote_fails(workspace, tmp_path, monkeypatch):
+    monkeypatch.setenv("ORCH_SECRET_GH_TOKEN", "x")
+    ctx = _review_ctx(workspace, tmp_path, monkeypatch, "http://127.0.0.1:9", remote=False)
+    (x,) = _review(ctx)
+    assert x.status == "fail" and "origin" in x.message

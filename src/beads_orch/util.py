@@ -421,7 +421,7 @@ def _peak_mb(run: _Run) -> int | None:
 # fmt: off
 # `scrub=` stays on the `def sh(` line: tests/test_req_agent_env.py finds scrub= call sites by text.
 def sh(cmd, cwd, check=True, timeout=None, extra_env=None, group=False, scrub=None,
-       run_id=None, label="", unset=(), nice=None):
+       run_id=None, label="", unset=(), nice=None, binary=False):
 # fmt: on
     """Run cmd and capture its output.
 
@@ -430,6 +430,7 @@ def sh(cmd, cwd, check=True, timeout=None, extra_env=None, group=False, scrub=No
     run_id, label: (group=True) end the run's leftover processes after the child ended and
     attach them as `leftovers` to the result or to a raised TimeoutExpired.
     unset: environment keys removed from the child environment after extra_env is applied.
+    binary: (group=False) stdout and stderr stay bytes, undecoded.
     nice: (group=True, POSIX) priority of the child's process group, set right after the start
     (ADR-0045 D7); a failure is logged and the run continues.
     """
@@ -441,6 +442,16 @@ def sh(cmd, cwd, check=True, timeout=None, extra_env=None, group=False, scrub=No
     env = child_env(env)
     for key in unset:
         env.pop(key, None)
+    if binary and not group:
+        return subprocess.run(
+            cmd,
+            cwd=cwd,
+            env=env,
+            capture_output=True,
+            check=check,
+            timeout=timeout,
+            **own_group(),
+        )
     if not group:
         return subprocess.run(
             cmd,
@@ -737,8 +748,9 @@ def temp_usage(root: Path, limit: int = 200_000) -> tuple[int, int, bool]:
     return len(entries), size, True
 
 
-def git(*args, cwd, check=True, timeout=None):
-    return sh(["git", *args], cwd=cwd, check=check, timeout=timeout)
+def git(*args, cwd, check=True, timeout=None, binary=False):
+    """Run git; `binary=True` keeps stdout and stderr as undecoded bytes."""
+    return sh(["git", *args], cwd=cwd, check=check, timeout=timeout, binary=binary)
 
 
 def direct_url_editable(text):

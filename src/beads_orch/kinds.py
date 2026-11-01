@@ -16,6 +16,7 @@ from pathlib import PurePosixPath
 from . import approval, candidates, decisions, shared, specs
 from . import config as _config
 from . import strategies as _strategies
+from . import util as _util
 from .agents import (
     InstallChanged,
     Part,
@@ -48,7 +49,19 @@ from .beads import (
     set_status,
     write_gate_command,
 )
-from .config import C, all_dbs, base_of, is_system_level, key, repo_path, role_tools, root_of
+from .config import (
+    TIERS,
+    C,
+    all_dbs,
+    base_of,
+    derived_tools,
+    is_system_level,
+    key,
+    repo_path,
+    role_tools,
+    root_of,
+    tool_tier,
+)
 from .flow import one_line
 from .gitops import (
     KeepError,
@@ -83,7 +96,7 @@ from .gitops import (
     unresolved_merge,
     worktree,
 )
-from .hooks import emit, kind
+from .hooks import Feature, emit, kind, register_feature
 from .notify import event as notify_event
 from .notify import safe, ticket_text
 from .state import (
@@ -342,17 +355,37 @@ def choose_tool(
     last: str | None = None,
     *,
     avoid_family: str | None = None,
+    floor: str | None = None,
 ) -> str | None:
     """The selection rule over a paused set (ADR-0016 Decision 1). A name not in C.tools
     counts as not paused (its provider is unknown; the run fails as it does today). With
     `avoid_family`, after the own-last-tool rule, the first free tool of C.tools outside that
-    family comes before the plain first free tool (ADR-0027 Decision 5)."""
+    family comes before the plain first free tool (ADR-0027 Decision 5). With `floor` (a tier,
+    ADR-0088 Decision 5), after the own last tool: the first free tool at that tier or higher
+    outside the avoided family, then (with an avoided family) at that tier or higher, then any
+    free tool; a tool without tier or outside C.tools counts as below the floor."""
 
     def free(name: str) -> bool:
         return name not in C.tools or provider_of(name) not in paused
 
     if last is not None and last in tools and free(last):
         return last
+    if floor is not None and floor in TIERS:
+        need = TIERS.index(floor)
+
+        def high(name: str) -> bool:
+            tier = tool_tier(name) if name in C.tools else None
+            return tier in TIERS and TIERS.index(tier) >= need and free(name)
+
+        if avoid_family is not None:
+            first = next(
+                (t for t in tools if high(t) and effective_family(t) != avoid_family), None
+            )
+            if first is not None:
+                return first
+        return next((t for t in tools if high(t)), None) or next(
+            (t for t in tools if free(t)), None
+        )
     if avoid_family is not None:
         other = next(
             (t for t in tools if t in C.tools and free(t) and effective_family(t) != avoid_family),
@@ -372,13 +405,42 @@ def _session_tool(s: dict, db: str, tid: str) -> str | None:
     return tool if isinstance(tool, str) else None
 
 
+def usable_tools(rc: dict) -> list[str]:
+    """role_tools(rc, C) without the derived tools whose program is missing from PATH
+    (ADR-0088 Decision 4). A listed tool is never skipped. Nothing is cached."""
+    derived = set(derived_tools(rc, C))
+    result = []
+    for t in role_tools(rc, C):
+        if t in derived:
+            cmd = C.tools[t].get("cmd")
+            if cmd:
+                try:
+                    found = _util.program_path(cmd[0])
+                except Exception:  # noqa: BLE001 - an unresolvable program counts as missing
+                    found = None
+                if found is None:
+                    continue
+        result.append(t)
+    return result
+
+
 def pick_tool(
-    s: dict, db: str, tid: str, rc: dict, *, avoid_family: str | None = None
+    s: dict,
+    db: str,
+    tid: str,
+    rc: dict,
+    *,
+    avoid_family: str | None = None,
+    floor: str | None = None,
 ) -> str | None:
-    """choose_tool(role_tools(rc), paused_providers(s), last), last being the ticket's
+    """choose_tool(usable_tools(rc), paused_providers(s), last), last being the ticket's
     stored session tool; never creates a ticket entry."""
     return choose_tool(
-        role_tools(rc), paused_providers(s), _session_tool(s, db, tid), avoid_family=avoid_family
+        usable_tools(rc),
+        paused_providers(s),
+        _session_tool(s, db, tid),
+        avoid_family=avoid_family,
+        floor=floor,
     )
 
 
@@ -392,9 +454,25 @@ def review_avoid_family(s: dict, db: str, rc: dict, impl_tid: str) -> str | None
     return effective_family(tool)
 
 
-def _select_tool(s, db, tid, role, rc, *, avoid_family: str | None = None):
+def review_floor(s: dict, db: str, rc: dict, impl_tid: str) -> str | None:
+    """The tier floor of a review role with `tier`: the implementer's tool tier when that tool
+    is configured with a tier at or above the role's, else the role's tier (ADR-0088
+    Decision 5). None without `tier`. Reads only the orch-written session tool."""
+    role_tier = rc.get("tier")
+    if role_tier not in TIERS:
+        return None
+    tool = _session_tool(s, db, impl_tid)
+    tier = tool_tier(tool) if tool is not None and tool in C.tools else None
+    if tier in TIERS and TIERS.index(tier) >= TIERS.index(role_tier):
+        return tier
+    return role_tier
+
+
+def _select_tool(
+    s, db, tid, role, rc, *, avoid_family: str | None = None, floor: str | None = None
+):
     """pick_tool plus the log lines; None (ticket set open) when every provider is paused."""
-    tool = pick_tool(s, db, tid, rc, avoid_family=avoid_family)
+    tool = pick_tool(s, db, tid, rc, avoid_family=avoid_family, floor=floor)
     if tool is None:
         set_status(db, tid, "open")
         log(f"{tid}: no available tool for role {role}")
@@ -402,8 +480,20 @@ def _select_tool(s, db, tid, role, rc, *, avoid_family: str | None = None):
     old = _session_tool(s, db, tid)
     if old is not None and old != tool:
         log(f"{tid}: switching {old} → {tool}")
-    if avoid_family is not None and effective_family(tool) == avoid_family:
-        log(f"{tid}: no {role} tool outside family {avoid_family} available, using {tool}")
+    below = False
+    if floor in TIERS:
+        tier = tool_tier(tool) if tool in C.tools else None
+        below = tier not in TIERS or TIERS.index(tier) < TIERS.index(floor)
+    in_family = avoid_family is not None and effective_family(tool) == avoid_family
+    if below and avoid_family is not None:
+        reason = f"outside family {avoid_family} at tier {floor} or higher"
+    elif below:
+        reason = f"at tier {floor} or higher"
+    elif in_family:
+        reason = f"outside family {avoid_family}"
+    else:
+        return tool
+    log(f"{tid}: no {role} tool {reason} available, using {tool}")
     return tool
 
 
@@ -880,7 +970,15 @@ def process_review(db, i, role, rc, s):
     base = ticket_base(db, impl, s)
     worktree_path, branch = worktree(db, impl, st_impl, base=base)
     path = str(worktree_path)
-    tool = _select_tool(s, db, rid, role, rc, avoid_family=review_avoid_family(s, db, rc, tid))
+    tool = _select_tool(
+        s,
+        db,
+        rid,
+        role,
+        rc,
+        avoid_family=review_avoid_family(s, db, rc, tid),
+        floor=review_floor(s, db, rc, tid),
+    )
     if tool is None:
         return
     base_state, conflicts = ensure_base(db, path, base=base)
@@ -1304,7 +1402,9 @@ def _process_meta(db, i, role, rc, s, kind_name):
         except KeepError as e:  # the branch stays: nothing is replanned over unkept work
             st["history"].append(f"Replan not started: {e}")
             return needs_human(db, tid, f"replan not started, the branch is kept: {e}")
-    before = _issue_ids(db) if kind_name == "replan" else set()
+    epic = _change_epic(db, tid) if kind_name == "plan" else ""
+    snap_ids = _issue_snapshot(db) if kind_name == "replan" or epic else set()
+    before = snap_ids or set()
     if not claimed(db, tid):
         return
     ref = specs.spec_ref(i, db)
@@ -1396,7 +1496,13 @@ def _process_meta(db, i, role, rc, s, kind_name):
         if ref:
             specs.record_plan(s, ref, db, tid, acc, view)
         if "test_commands" in res:  # no bd show per created ticket for a result without it
-            ok = set(acc) if ref and ref.repo == db else _live_created(db, tid, created, True)
+            if ref and ref.repo == db:
+                ok = set(acc)
+            else:
+                if epic and snap_ids is None:
+                    log(f"{tid}: sibling test_commands off, pre-run ticket list unavailable")
+                    epic = ""
+                ok = _live_created(db, tid, created, True, epic, before)
             _write_test_commands(db, tid, res, ok)
         bd_close(db, tid, f"Planned: {', '.join(created)}")
     else:
@@ -1416,10 +1522,30 @@ def _process_meta(db, i, role, rc, s, kind_name):
     log(f"{tid}: {kind_name} done, created {res.get('created', [])}")
 
 
-def _created_ticket(db, tid, x, descendant):
-    """Check that a created id resolves to itself and is open; return (issue, reason)."""
+def _change_epic(db, tid):
+    """The id of the change epic `tid` is a child of, else "" (a measure planning ticket)."""
+    parent = tid.rpartition(".")[0]
+    if not parent:
+        return ""
+    try:
+        return parent if issue(db, parent).get("issue_type") == "epic" else ""
+    except Exception as e:  # noqa: BLE001
+        log(f"{tid}: parent {parent} not readable: {e}")
+        return ""
+
+
+def _created_ticket(db, tid, x, descendant, epic="", before=frozenset()):
+    """Check that a created id resolves to itself and is open; return (issue, reason).
+
+    With `epic`, children of that epic count as descendants too (a measure planning ticket
+    files its tickets next to itself, under the change epic); such a sibling must not have
+    existed before the run (`before`) and is never the run ticket itself.
+    """
     if descendant and not x.startswith(tid + "."):
-        return None, "not a descendant"
+        if not (epic and x.startswith(epic + ".")):
+            return None, "not a descendant"
+        if x == tid or x in before:
+            return None, "not created by this run"
     try:
         i = issue(db, x)
     except Exception as e:  # noqa: BLE001
@@ -1429,9 +1555,9 @@ def _created_ticket(db, tid, x, descendant):
     return i, "closed" if i.get("status") == "closed" else ""
 
 
-def _live_created(db, tid, ids, descendant):
+def _live_created(db, tid, ids, descendant, epic="", before=frozenset()):
     """The ids of `ids` that pass the created-ticket checks."""
-    return {x for x in ids if not _created_ticket(db, tid, x, descendant)[1]}
+    return {x for x in ids if not _created_ticket(db, tid, x, descendant, epic, before)[1]}
 
 
 def test_command_entries(value, accepted):
@@ -1474,11 +1600,16 @@ def _write_test_commands(db, tid, res, accepted):
         log(f"{tid}: test_commands not processed: {one_line(str(e), 100)}")
 
 
-def _issue_ids(db) -> set[str]:
+def _issue_snapshot(db) -> set[str] | None:
+    """The ids of all tickets, or None when the listing failed."""
     try:
         return {x["id"] for x in all_issues(db) if isinstance(x.get("id"), str)}
     except (RuntimeError, OSError, subprocess.SubprocessError, ValueError):
-        return set()
+        return None
+
+
+def _issue_ids(db) -> set[str]:
+    return _issue_snapshot(db) or set()
 
 
 def _drop_inherited_replan(db, tid, res, before):
@@ -1793,3 +1924,16 @@ def _run_summary(db, tid, s, rc, tool, sm) -> None:
         )
     except Exception as e:  # noqa: BLE001
         log(f"{tid}: could not add the summary comment: {type(e).__name__}")
+
+
+register_feature(
+    Feature(
+        "model-tiers",
+        since="0.47",
+        keys=("tools.*.tier", "roles.*.tier"),
+        docs="docs/extending.md",
+        summary="roles request a model tier, orch derives the tools",
+        applies=lambda cfg: any(isinstance(t, dict) and "tier" in t for t in cfg.tools.values()),
+        configured=lambda cfg: any(isinstance(r, dict) and "tier" in r for r in cfg.roles.values()),
+    )
+)
