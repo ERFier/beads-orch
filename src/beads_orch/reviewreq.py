@@ -1,17 +1,44 @@
 """Review providers and the `[repos.<db>.review_requests]` settings (ADR-0090).
 
-A provider only talks to its host's API; it never pushes. This module holds the interface and
-the registry entries. It makes no network or git call.
+A provider only talks to its host's API; it never pushes. This module holds the interface, the
+registry entries and `http_json`, the only function that opens a URL. Everything a host answers
+is untrusted: providers copy only documented fields and `validate_request` and
+`validate_approval` bound them before orch uses them (Decision 6).
 """
 
 from __future__ import annotations
 
+import json
+import re
+import urllib.error
+import urllib.request
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from http.client import HTTPException
 from typing import Any
+from urllib.parse import quote, urlsplit
 
-from . import approval, hooks
+from . import approval, hooks, secrets
 from .config import C, Config
+from .state import OID_RE
+from .util import log
+
+MAX_BYTES = 1024 * 1024
+TIMEOUT = 30
+MAX_URL = 300
+NUMBER_MAX = 10**9
+LOGIN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
+TOKEN_UNRESOLVED = "token unresolved"  # noqa: S105 -- a reason text
+REQUEST_FAILED = "provider request failed"
+NOT_UNDERSTOOD = "provider answer not understood"
+
+
+class ReviewError(Exception):
+    """A failed provider request; `reason` is one of the fixed texts, never provider data."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
 
 
 @dataclass(frozen=True)
@@ -34,6 +61,183 @@ class Approval:
     head: str
     approved_by: frozenset[str]
     changes_requested_by: frozenset[str]
+
+
+def _unbound(method: str, path: str, body: Any) -> Any:
+    return None
+
+
+def make_ctx(repo: str, project: str, api_url: str) -> Ctx:
+    """A Ctx whose `call` is `http_json` against its own api_url."""
+    base = Ctx(repo, project, api_url, _unbound)
+
+    def call(method: str, path: str, body: Any = None) -> Any:
+        return http_json(base, method, path, body)
+
+    return replace(base, call=call)
+
+
+class _SameOrigin(urllib.request.HTTPRedirectHandler):
+    """Follow a redirect only within one scheme, host and port; refuse every other."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[no-untyped-def]
+        old, new = urlsplit(req.full_url), urlsplit(newurl)
+        if (old.scheme, old.hostname, old.port) != (new.scheme, new.hostname, new.port):
+            return None
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _token(ctx: Ctx) -> str:
+    table = settings(ctx.repo) or {}
+    key = (f"repos.{ctx.repo}.review_requests", "token")
+    try:
+        token = secrets.resolve(table.get("token"), key, C.keyring_service)
+    except secrets.SecretError:
+        token = ""
+    if not token:
+        raise ReviewError(TOKEN_UNRESOLVED)
+    return token
+
+
+def http_json(ctx: Ctx, method: str, path: str, body: dict | None = None) -> dict | list:
+    """One JSON request to ctx.api_url; the token goes only into the Authorization header."""
+    provider = (settings(ctx.repo) or {}).get("provider", "")
+    where = f"review: {ctx.repo} {provider} {method} {path.split('?', 1)[0]}"
+    try:
+        token = _token(ctx)
+    except ReviewError:
+        log(f"{where} not sent: {TOKEN_UNRESOLVED}")
+        raise
+    url = ctx.api_url.rstrip("/") + path
+    if urlsplit(url).scheme not in ("https", "http") or not path.startswith("/"):
+        log(f"{where} not sent: bad url")
+        raise ReviewError(REQUEST_FAILED)
+    data = json.dumps(body).encode() if body is not None else None
+    try:
+        req = urllib.request.Request(  # noqa: S310 -- scheme checked above
+            url,
+            data=data,
+            method=method,
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Accept": "application/json",
+                "Content-Type": "application/json",
+            },
+        )
+        with urllib.request.build_opener(_SameOrigin).open(req, timeout=TIMEOUT) as resp:
+            status = resp.status
+            raw = resp.read(MAX_BYTES + 1)
+    except urllib.error.HTTPError as e:
+        e.close()
+        log(f"{where} -> {e.code}")
+        raise ReviewError(REQUEST_FAILED) from None
+    except (urllib.error.URLError, OSError, HTTPException, ValueError) as e:
+        log(f"{where} failed: {type(e).__name__}")
+        raise ReviewError(REQUEST_FAILED) from None
+    if len(raw) > MAX_BYTES:
+        log(f"{where} -> {status} answer over {MAX_BYTES} bytes")
+        raise ReviewError(NOT_UNDERSTOOD)
+    try:
+        parsed = json.loads(raw)
+    except ValueError:  # includes UnicodeDecodeError
+        parsed = None
+    if not isinstance(parsed, dict | list):
+        log(f"{where} -> {status} answer not JSON object or list")
+        raise ReviewError(NOT_UNDERSTOOD)
+    log(f"{where} -> {status}")
+    return parsed
+
+
+def _number(value: object) -> int | None:
+    ok = isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= NUMBER_MAX
+    return value if ok and isinstance(value, int) else None
+
+
+def _oid(value: object) -> str | None:
+    return value if isinstance(value, str) and OID_RE.fullmatch(value) else None
+
+
+def _url(value: object, api_url: str) -> str | None:
+    if not isinstance(value, str) or not 0 < len(value) <= MAX_URL:
+        return None
+    if not all(c.isprintable() and not c.isspace() for c in value):
+        return None
+    try:
+        parts = urlsplit(value)
+        host, port = parts.hostname, parts.port
+        api_host = urlsplit(api_url).hostname or ""
+    except ValueError:
+        return None
+    if parts.scheme != "https" or not host or port is not None or "@" in parts.netloc:
+        return None
+    allowed = {api_host.lower(), api_host.lower().removeprefix("api.")}
+    return value if host.lower() in allowed and api_host else None
+
+
+def validate_request(raw: object, api_url: str) -> Request | None:
+    """A Request from the fields number, url and head of raw, or None when one is out of bounds.
+
+    A bad number or head fails the request; a bad url is dropped and logged by name.
+    """
+    if not isinstance(raw, dict):
+        return None
+    number, head = _number(raw.get("number")), _oid(raw.get("head"))
+    for name, value in (("number", number), ("head", head)):
+        if value is None:
+            log(f"review: provider field {name} out of bounds")
+    if number is None or head is None:
+        return None
+    url = _url(raw.get("url"), api_url)
+    if raw.get("url") is not None and url is None:
+        log("review: provider field url dropped")
+    return Request(number, url, head)
+
+
+def _logins(value: object, name: str) -> frozenset[str]:
+    items = list(value) if isinstance(value, list | tuple | set | frozenset) else []
+    good = frozenset(x for x in items if isinstance(x, str) and LOGIN_RE.fullmatch(x))
+    if len(good) != len(set(map(str, items))) or (items == [] and value not in ([], (), set())):
+        log(f"review: provider field {name} had invalid logins dropped")
+    return good
+
+
+def validate_approval(raw: object) -> Approval | None:
+    """An Approval from the fields head, approved_by and changes_requested_by, or None."""
+    if not isinstance(raw, dict):
+        return None
+    head = _oid(raw.get("head"))
+    if head is None:
+        log("review: provider field head out of bounds")
+        return None
+    return Approval(
+        head,
+        _logins(raw.get("approved_by", []), "approved_by"),
+        _logins(raw.get("changes_requested_by", []), "changes_requested_by"),
+    )
+
+
+def _as_request(
+    item: object, ctx: Ctx, number: str, url: str, head: Callable[[dict], Any]
+) -> Request:
+    if not isinstance(item, dict):
+        raise ReviewError(NOT_UNDERSTOOD)
+    req = validate_request(
+        {"number": item.get(number), "url": item.get(url), "head": head(item)}, ctx.api_url
+    )
+    if req is None:
+        raise ReviewError(NOT_UNDERSTOOD)
+    return req
+
+
+def _one(value: object) -> dict:
+    if not isinstance(value, dict):
+        raise ReviewError(NOT_UNDERSTOOD)
+    return value
+
+
+def _sub(item: dict, key: str) -> Any:
+    value = item.get(key)
+    return value if isinstance(value, dict) else {}
 
 
 class Provider:
@@ -61,11 +265,114 @@ class GitHub(Provider):
     name = "github"
     default_api_url = "https://api.github.com"
 
+    def _repo(self, ctx: Ctx) -> str:
+        return f"/repos/{quote(ctx.project, safe='/')}"
+
+    def _req(self, item: object, ctx: Ctx) -> Request:
+        return _as_request(item, ctx, "number", "html_url", lambda i: _sub(i, "head").get("sha"))
+
+    def find(self, ctx: Ctx, branch: str) -> Request | None:
+        owner = ctx.project.split("/", 1)[0]
+        head = quote(f"{owner}:{branch}", safe="")
+        found = ctx.call("GET", f"{self._repo(ctx)}/pulls?head={head}&state=open", None)
+        if not isinstance(found, list):
+            raise ReviewError(NOT_UNDERSTOOD)
+        return self._req(found[0], ctx) if found else None
+
+    def open(self, ctx: Ctx, branch: str, base: str, title: str, body: str) -> Request:
+        payload = {"title": title, "head": branch, "base": base, "body": body}
+        return self._req(ctx.call("POST", f"{self._repo(ctx)}/pulls", payload), ctx)
+
+    def update(self, ctx: Ctx, req: Request, title: str, body: str) -> Request:
+        path = f"{self._repo(ctx)}/pulls/{int(req.number)}"
+        return self._req(ctx.call("PATCH", path, {"title": title, "body": body}), ctx)
+
+    def approval(self, ctx: Ctx, req: Request) -> Approval:
+        path = f"{self._repo(ctx)}/pulls/{int(req.number)}"
+        head = _sub(_one(ctx.call("GET", path, None)), "head").get("sha")
+        reviews = ctx.call("GET", f"{path}/reviews?per_page=100", None)
+        if not isinstance(reviews, list):
+            raise ReviewError(NOT_UNDERSTOOD)
+        latest: dict[str, tuple[str, object]] = {}
+        for review in reviews:
+            if not isinstance(review, dict):
+                continue
+            login, state = _sub(review, "user").get("login"), review.get("state")
+            if isinstance(login, str) and state in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED"):
+                latest[login] = (state, review.get("commit_id"))
+        result = validate_approval(
+            {
+                "head": head,
+                "approved_by": [u for u, (s, c) in latest.items() if s == "APPROVED" and c == head],
+                "changes_requested_by": [
+                    u for u, (s, _) in latest.items() if s == "CHANGES_REQUESTED"
+                ],
+            }
+        )
+        if result is None:
+            raise ReviewError(NOT_UNDERSTOOD)
+        return result
+
+    def access(self, ctx: Ctx) -> str | None:
+        try:
+            repo = _one(ctx.call("GET", self._repo(ctx), None))
+        except ReviewError as e:
+            return e.reason
+        return None if _sub(repo, "permissions").get("push") is True else "no push access"
+
 
 @hooks.review_provider("gitlab", builtin=True)
 class GitLab(Provider):
     name = "gitlab"
     default_api_url = "https://gitlab.com/api/v4"
+
+    def _mrs(self, ctx: Ctx) -> str:
+        return f"/projects/{quote(ctx.project, safe='')}/merge_requests"
+
+    def _req(self, item: object, ctx: Ctx) -> Request:
+        return _as_request(item, ctx, "iid", "web_url", lambda i: i.get("sha"))
+
+    def find(self, ctx: Ctx, branch: str) -> Request | None:
+        query = f"source_branch={quote(branch, safe='')}&state=opened"
+        found = ctx.call("GET", f"{self._mrs(ctx)}?{query}", None)
+        if not isinstance(found, list):
+            raise ReviewError(NOT_UNDERSTOOD)
+        return self._req(found[0], ctx) if found else None
+
+    def open(self, ctx: Ctx, branch: str, base: str, title: str, body: str) -> Request:
+        payload = {
+            "source_branch": branch,
+            "target_branch": base,
+            "title": title,
+            "description": body,
+        }
+        return self._req(ctx.call("POST", self._mrs(ctx), payload), ctx)
+
+    def update(self, ctx: Ctx, req: Request, title: str, body: str) -> Request:
+        path = f"{self._mrs(ctx)}/{int(req.number)}"
+        return self._req(ctx.call("PUT", path, {"title": title, "description": body}), ctx)
+
+    def approval(self, ctx: Ctx, req: Request) -> Approval:
+        path = f"{self._mrs(ctx)}/{int(req.number)}"
+        head = _one(ctx.call("GET", path, None)).get("sha")
+        approved = _one(ctx.call("GET", f"{path}/approvals", None)).get("approved_by")
+        if not isinstance(approved, list):
+            raise ReviewError(NOT_UNDERSTOOD)
+        names = [_sub(a, "user").get("username") for a in approved if isinstance(a, dict)]
+        result = validate_approval({"head": head, "approved_by": names})
+        if result is None:
+            raise ReviewError(NOT_UNDERSTOOD)
+        return result
+
+    def access(self, ctx: Ctx) -> str | None:
+        try:
+            project = _one(ctx.call("GET", f"/projects/{quote(ctx.project, safe='')}", None))
+        except ReviewError as e:
+            return e.reason
+        perms = _sub(project, "permissions")
+        levels = [_sub(perms, k).get("access_level") for k in ("project_access", "group_access")]
+        ok = any(isinstance(x, int) and not isinstance(x, bool) and x >= 30 for x in levels)
+        return None if ok else "no push access"
 
 
 def settings(db: str, cfg: Config | None = None) -> dict | None:
