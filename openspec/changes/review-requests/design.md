@@ -69,6 +69,7 @@ Rejected: deriving `provider` and `project` from the remote URL. It saves two li
 class Provider:
     name: str
     default_api_url: str
+    approvals_at_head: ClassVar[bool] = True  # amended by beads-orch-o5mg.24
 
     def find(self, ctx: Ctx, branch: str) -> Request | None: ...  # an open request from branch
     def open(self, ctx: Ctx, branch: str, base: str, title: str, body: str) -> Request: ...
@@ -79,8 +80,10 @@ class Provider:
 
 `Ctx` carries the repo, `project`, `api_url` and a `call(method, path, body)` that is the only way a provider reaches the network: `reviewreq.http_json` with the resolved token in the `Authorization` header, a 30 s timeout, a 1 MiB response cap, JSON only, and no redirects to another host. `Request` is `(number: int, url: str | None, head: str)`; `Approval` is `(head: str, approved_by: frozenset[str], changes_requested_by: frozenset[str])`. orch validates both (Decision 6).
 
+*(amended by beads-orch-o5mg.24, 2026-11-01)* `approvals_at_head: ClassVar[bool] = True` says what `Approval.approved_by` means. True (the default of every provider, plugins included) means `approved_by` lists only logins that approved at `Approval.head`; the built-in GitHub provider meets it with the latest review per login whose `commit_id == head`. The built-in GitLab provider sets it to False, because GitLab's `approved_by` carries no commit. A plugin whose host has the same gap sets False and gets the same baseline rule (Decision 6). A provider plugin that keeps True must list in `approved_by` only logins that approved at `head` (REQ-465 (b)).
+
 - **GitHub:** `GET /repos/{project}/pulls?head={owner}:{branch}&state=open`, `POST /repos/{project}/pulls`, `PATCH /repos/{project}/pulls/{n}`, `GET /repos/{project}/pulls/{n}` and `/reviews` (latest review per login; `APPROVED` counts only with `commit_id` equal to the head), `GET /repos/{project}` (`permissions.push`). `Authorization: Bearer <token>`.
-- **GitLab:** `GET /projects/{id}/merge_requests?source_branch=…&state=opened`, `POST` and `PUT /projects/{id}/merge_requests[/{iid}]`, `GET …/{iid}` (`sha`) and `…/{iid}/approvals` (`approved_by[].user.username`), `GET /projects/{id}` (`permissions`, access level ≥ 30). The project path is URL-encoded. `Authorization: Bearer <token>`, which GitLab accepts for access tokens as GitHub does; the token never goes into a URL.
+- **GitLab:** `GET /projects/{id}/merge_requests?source_branch=…&state=opened`, `POST` and `PUT /projects/{id}/merge_requests[/{iid}]`, `GET …/{iid}` (`sha`) and `…/{iid}/approvals` (`approved_by[].user.username`), `GET /projects/{id}` (`permissions`, access level ≥ 30). The project path is URL-encoded. `Authorization: Bearer <token>`, which GitLab accepts for access tokens as GitHub does; the token never goes into a URL. *(amended by beads-orch-o5mg.24, 2026-11-01)* `approvals_at_head = False`: `approved_by` names no approved commit, so orch counts a GitLab approval only after the per-tip baseline of Decision 6.
 
 The push is not part of the interface (Decision 4).
 
@@ -103,7 +106,7 @@ Rejected: pushing whatever the branch contains and only noting unpublished base 
 
 `loop._sync_review_requests(s)` runs in every pass after `_summarize_waiting` and before `_merge_pending_ready`, for each open `ready-to-merge` unit whose merge target is the base branch of a repo with `review_requests` (not held by the pipeline, not `needs-human` from a failure). Per unit:
 
-1. Compute `tip = approval_tip(...)`, the decision entry and the summary state. The ticket state field `review_request` holds `{"provider", "branch", "number", "url", "pushed_tip", "body_sha", "error", "error_at"}`.
+1. Compute `tip = approval_tip(...)`, the decision entry and the summary state. The ticket state field `review_request` holds `{"provider", "branch", "number", "url", "pushed_tip", "body_sha", "error", "error_at", "baseline"}`. *(amended by beads-orch-o5mg.24, 2026-11-01)* The optional field `baseline = {"tip": <full object id>, "logins": [<sorted validated logins>]}` holds the GitLab approval baseline of Decision 6 (only for a provider with `approvals_at_head = False`). A stored `baseline` that is not this shape (`tip` does not match `OID_RE`, or `logins` is not a list of strings matching the `approvers` pattern) is treated as absent.
 2. If `pushed_tip != tip`, push (Decision 4).
 3. If no `number`, `find` an open request from the branch, else `open` one into `base_of(db)`. Store `number`, `url`, `pushed_tip`.
 4. Build the title `<id>: <ticket title>` (cleaned, cut to 200) and the body: a fixed orch header, the summary (`approval.clean`, labelled "agent-written, not used for the decision") or the line that no summary is available, `approval.decision_text(entry)`, `tip <12 hex>`, and the footer "orch merges this locally after `orch approve` or an approval by a listed approver at this head; it does not merge on <provider>". Cut to 60 000 characters. If `sha256(body)` differs from `body_sha`, `update` and store it.
@@ -121,6 +124,12 @@ Rejected: opening the request when the unit first waits and never updating it. T
 - `Request.number` is an `int` in 1..10^9; `head` and `Approval.head` are full object ids (`OID_RE`); logins match the `approvers` pattern; a URL is kept only when it is `https`, printable, at most 300 characters and on the host of `api_url` or that host without its `api.` prefix (GitHub's `api.github.com` → `github.com`). A dropped field is logged by name.
 - An approval is recorded only when `Approval.head == tip == pushed_tip`, `approved_by ∩ approvers` is not empty and `changes_requested_by ∩ approvers` is empty. It is written as `s["approvals"][key] = {"by": "<provider>:<login>", "at": <now>, "tip": tip}` (the first listed login in sorted order), exactly the record `orch approve` writes, plus a log line and one `info` notification. The existing loop then merges it under all existing rules (approved tip or orch's own base merge on it, merge gate, `merge_into`).
 - An existing approval for the same tip is never overwritten. A provider's later "changes requested" does not revoke a recorded approval (as with `orch approve`); it is shown in `orch pending`.
+- **Baseline for providers without a commit per approval (REQ-465 (b))** *(amended by beads-orch-o5mg.24, 2026-11-01)*. After the provider's approval answer is validated, and only for a provider with `approvals_at_head = False` (the built-in GitLab provider):
+  1. If `Approval.head != pushed_tip`, orch stores nothing and records nothing.
+  2. If no valid `baseline` exists or `baseline.tip != pushed_tip`, orch stores `baseline = {"tip": pushed_tip, "logins": sorted(approved_by)}` (all validated logins, not only listed ones, so a later change of `approvers` cannot count a stale approval) and records nothing at this pass.
+  3. Otherwise orch sets `baseline.logins = baseline.logins ∩ approved_by` (an unapprove removes the login from the baseline) and applies the rule above with `approved_by - baseline.logins` in place of `approved_by`.
+
+  A failed approval read stores and records nothing (Decision 7 unchanged). A new `pushed_tip` replaces the baseline by step 2. `orch approve` and the GitHub provider are unchanged. orch thus counts no GitLab approval until the baseline of the current `pushed_tip` is stored, and never counts a baseline login.
 
 Rejected: trusting the host's own "approved" flag (GitHub's `reviewDecision`, GitLab's `approved`). It depends on branch protection settings orch cannot see, and anyone with write access could approve; a list in `orch.toml` is explicit and reviewable.
 
@@ -161,6 +170,7 @@ Accepted by design and stated in ADR-0090: enabling the table publishes the unit
 
 - Every pass makes up to three provider requests per waiting unit with `approvers` set (approval and reviews, plus an update when the body changed). With few waiting units this stays well under the hosts' rate limits; if not, a later change can add a poll interval. No saving is claimed.
 - The published-base rule means nothing is pushed until the human pushes the base branch. That is deliberate (Decision 4) and is explained in the notification.
+- *(amended by beads-orch-o5mg.24, 2026-11-01)* Fail-closed GitLab baseline (Decision 6, threat model "Assessment: GitLab approvals carry no commit (beads-orch-o5mg.23)"): an approval given between orch's push and the baseline read lands in the baseline and is not counted. The approver must unapprove and approve again, or the operator runs `orch approve`. Each pushed tip costs one extra pass before a GitLab approval can count.
 - The `container-engine` change also modifies "The built-in opt-in features are registered"; whichever merges second rebases its MODIFIED text on the other.
 
 ## Migration
