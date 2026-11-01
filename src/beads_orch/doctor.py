@@ -1081,8 +1081,8 @@ def _config(ctx: Context) -> list[Result]:
                 Result(
                     "warn",
                     f"pipeline step {step!r} in {repo!r} is not a built-in step kind "
-                    "(plugins are checked when orch run loads plugins)",
-                    "check the step name or load its plugin when running orch",
+                    "(plugin step kinds are not checked by the config check)",
+                    "check the step name or its plugin's step-kind registration",
                 )
             )
     return results

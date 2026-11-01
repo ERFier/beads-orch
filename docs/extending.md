@@ -1045,7 +1045,7 @@ Every message stops each `orch` command with exit 2; on reload the old configura
 | `max_changes` > 1 or `propose_early = true`, without a `plan` step | `<w> max_changes and propose_early need a plan step` |
 | `max_changes` > 1 or `propose_early = true`, without `integration_branches = true` | `<w> max_changes and propose_early need integration_branches = true in [repos.<db>]` |
 
-**Plugin step names.** The configuration loads before plugins do, so loading accepts every well-formed step name. `orch run` checks right after loading plugins that every step has a built-in or plugin step kind; an unknown one prints `orch run: [repos.<db>.pipeline] steps: unknown step <name!r> (no built-in or plugin step kind)` and exits 2 before anything is written. A reload with an unknown step keeps the old configuration (`config reload failed: …`). `orch doctor` loads no plugins; its `config` check warns about pipeline steps that do not resolve to a built-in step kind, so plugin step names appear as warnings.
+**Plugin step names.** The configuration loads before plugins do, so loading accepts every well-formed step name. `orch run` checks right after loading plugins that every step has a built-in or plugin step kind; an unknown one prints `orch run: [repos.<db>.pipeline] steps: unknown step <name!r> (no built-in or plugin step kind)` and exits 2 before anything is written. A reload with an unknown step keeps the old configuration (`config reload failed: …`). `orch doctor` loads plugins, but its `config` check only recognizes built-in step kinds and warns about any pipeline step it cannot resolve itself; plugin step names therefore appear as warnings.
 
 ### Placeholders
 
