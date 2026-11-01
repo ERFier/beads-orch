@@ -230,3 +230,112 @@ def test_req426_sweep_before_an_interrupt_propagates(run, monkeypatch):
             "csaf-toolkit", "t-9", "fake", run.ws.sys, ["true"], {}, None, False, "", "starting"
         )
     assert swept == ["t-9"]
+
+
+def _hook_ticket(run, tmp_path, body, test="true"):
+    """A ticket whose fake agent runs `body` (Python, with `subprocess` imported) first."""
+    hook = tmp_path / "agent_hook.py"
+    hook.write_text("import subprocess\n" + body, encoding="utf-8")
+    return run.ws.bd(
+        "csaf-toolkit",
+        "create",
+        "T",
+        "-t",
+        "task",
+        "-l",
+        "role:impl-simple",
+        "-d",
+        f"TEST: {test}\nFAKE_HOOK: {hook}",
+        "-p",
+        "1",
+    )["id"]
+
+
+def test_req426_container_of_a_closed_lease_project_is_removed(run, tmp_path):
+    label = f"{containers.COMPOSE_PROJECT_KEY}=orch-ab12-app-x"
+    tid = _hook_ticket(
+        run,
+        tmp_path,
+        f"subprocess.run(['podman', 'run', '-d', '--label', {label!r}, 'alpine', 'sleep', '9'])\n",
+    )
+    out = run.orch()
+    # a forged lease project label hides nothing: no lease of that project is open
+    assert run.objects("containers") == []
+    assert f"{tid}: engine object container " in out
+
+
+def test_req426_container_of_an_open_lease_project_goes_with_the_lease_teardown(run, tmp_path):
+    before = containers.snapshot(run.cfg)
+    assert before is not None
+    project = "orch-ab12-app-x"
+    run.state.write_text(json.dumps(_lease_state(project)))  # the agent labels its container so
+    compose = tmp_path / "compose.yaml"
+    compose.write_text("{}", encoding="utf-8")
+    with containers._open_lock:
+        containers._open.add(project)
+    try:
+        assert containers.sweep(run.cfg, before, "t-1") is None
+        assert len(run.objects("containers")) == 1  # left to the lease
+        assert containers._teardown(run.cfg, project, compose, False) is None
+    finally:
+        with containers._open_lock:
+            containers._open.discard(project)
+    assert run.objects("containers") == [] and run.objects("volumes") == []
+
+
+@pytest.mark.parametrize(
+    ("name", "kept"),
+    [
+        ("evil\n[orch 00:00:00] forged: more", "evil [orch 00:00:00] forged: more"),
+        ("n" * 500, "n" * 80),
+    ],
+)
+def test_req426_object_name_is_one_line_cut_to_80(run, tmp_path, name, kept):
+    tid = _hook_ticket(
+        run,
+        tmp_path,
+        f"subprocess.run(['podman', 'run', '-d', '--name', {name!r}, 'alpine', 'sleep', '9'])\n",
+    )
+    out = run.orch()
+    lines = [x for x in out.splitlines() if f"{tid}: engine object container" in x]
+    assert len(lines) == 1 and lines[0].endswith(f" {kept} removed")
+    assert "n" * 81 not in out
+    # the newline did not start a second, forged log line
+    assert not [x for x in out.splitlines() if x.startswith(("[orch 00:00:00]", "forged"))]
+    history = [h for h in run.history(tid).splitlines() if h.startswith("Removed 1 engine")]
+    assert len(history) == 1 and history[0].endswith(kept) and "n" * 81 not in history[0]
+
+
+def test_req426_history_line_cuts_after_twenty_objects(run):
+    from beads_orch import agents
+
+    before = containers.snapshot(run.cfg)
+    assert before is not None
+    state = {"pods": [], "networks": [], "volumes": []}
+    state["containers"] = [
+        {"Id": f"{i:02d}" * 32, "Name": f"obj-{i:02d}", "Labels": {}} for i in range(25)
+    ]
+    run.state.write_text(json.dumps(state))
+    text = containers.sweep(run.cfg, before, "t-1")
+    assert text is not None
+    assert text.startswith("Removed 25 engine object(s) the agent run left: container ")
+    assert text.endswith("; and 5 more")
+    assert text.count("container ") == 20
+    leftover = agents._leftover_text([(i, "cmd") for i in range(25)])
+    assert leftover.endswith("; and 5 more")  # the same cut as the process leftovers
+    assert run.objects("containers") == []
+
+
+def test_req426_sweep_runs_before_the_gate(run, tmp_path):
+    seen = tmp_path / "gate-containers.txt"
+    count = f"import json;print(len(json.load(open('{run.state}'))['containers']))"
+    tid = _hook_ticket(
+        run,
+        tmp_path,
+        "subprocess.run(['podman', 'run', '-d', 'alpine', 'sleep', '9'])\n",
+        test=f'python3 -c "{count}" > {seen}',
+    )
+    run.orch()
+    assert any(c["argv"][:1] == ["run"] for c in run.calls())  # the agent did start one
+    assert seen.read_text(encoding="utf-8").strip() == "0"
+    assert run.ws.issues("csaf-toolkit")[tid]["status"] != "open"
