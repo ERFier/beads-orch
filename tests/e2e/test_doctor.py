@@ -61,8 +61,13 @@ def plugin_ws(workspace):
     return ws
 
 
-def test_healthy_workspace(workspace):
+def test_healthy_workspace(workspace, tmp_path):
     ws = workspace(extra_roles=HEALTHY_ROLES)
+    bare = tmp_path / "origin.git"
+    subprocess.run(["git", "init", "--bare", "-q", str(bare)], check=True)
+    subprocess.run(
+        ["git", "remote", "add", "origin", str(bare)], cwd=ws.root / "csaf-toolkit", check=True
+    )
     toml = ws.sys / "orch.toml"
     toml.write_text(toml.read_text(encoding="utf-8") + HEALTHY_TOML, encoding="utf-8")
     code, out, _ = run(

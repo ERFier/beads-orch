@@ -41,7 +41,7 @@ from .config import (
     tool_strategy,
     tool_tier,
 )
-from .hooks import BUILTIN_STEP_KINDS, STRATEGIES, features, has_key
+from .hooks import BUILTIN_STEP_KINDS, REVIEW_PROVIDERS, STRATEGIES, features, has_key
 from .util import child_env, direct_url_editable, git, own_group, program_path, sh, temp_usage
 
 STATUSES = ("ok", "warn", "fail")
@@ -59,6 +59,7 @@ _SHEBANG_BYTES = 512
 _DIRECT_URL_MAX = 10
 LIVE_PROMPT = "Reply with OK."
 LIVE_TIMEOUT = 120
+REVIEW_LS_TIMEOUT = 60
 GATE_TIMEOUT_MAX = 600
 _GATE_FIELDS = (
     "test_command",
@@ -1343,6 +1344,105 @@ def _gate_target(ctx: Context) -> list[Result]:
     return [Result("ok", f"gate target {target} s over {window} gates")]
 
 
+def _review_requests(ctx: Context) -> list[Result]:
+    """Local setup of `[repos.<db>.review_requests]`; with --live also the remote and access.
+
+    Nothing here pushes or opens a request (ADR-0090, REQ-468).
+    """
+    from . import reviewreq
+
+    cfg, db = _cfg(ctx), _item(ctx)
+    table = reviewreq.settings(db, cfg)
+    if table is None:
+        return [Result("ok", "skipped: no review_requests table")]
+    results: list[Result] = []
+    where = f"[repos.{db}.review_requests]"
+    name = table.get("provider")
+    cls = REVIEW_PROVIDERS.get(name) if isinstance(name, str) else None
+    if cls is None:
+        results.append(
+            Result(
+                "fail",
+                f"provider {_clean(str(name), 40)!r} is not registered",
+                f"registered: {', '.join(sorted(REVIEW_PROVIDERS))}",
+            )
+        )
+    remote = table["remote"]
+    remote_ok = False
+    if not isinstance(remote, str) or not remote or remote.startswith("-"):
+        results.append(Result("fail", f"{where} remote is not a remote name", "set remote"))
+    else:
+        try:
+            got = git(
+                "remote", "get-url", remote, cwd=repo_path(db), check=False, timeout=PROBE_TIMEOUT
+            )
+            remote_ok = got.returncode == 0
+        except (subprocess.TimeoutExpired, OSError):
+            remote_ok = False
+        if not remote_ok:
+            results.append(
+                Result(
+                    "fail",
+                    f"remote '{_clean(remote, 60)}' does not exist in {repo_path(db)}",
+                    f"git remote add {_clean(remote, 60)} <url>",
+                )
+            )
+    key = (f"repos.{db}.review_requests", "token")
+    token_ok = False
+    try:
+        token_ok = bool(secrets.resolve(table.get("token"), key, cfg.keyring_service))
+        if not token_ok:
+            results.append(
+                Result("fail", f"{secrets.key_text(key)}: not set", 'set token = { secret = "…" }')
+            )
+    except secrets.SecretError as e:
+        ref = secrets.parse_ref(table.get("token"), key)
+        hint = f"orch secret set {ref.name}" if ref is not None else ""
+        results.append(Result("fail", str(e), hint))
+    approvers = table["approvers"]
+    if not approvers:
+        results.append(
+            Result(
+                "warn",
+                f"{where} approvers is empty: no review approves a unit",
+                "set approvers; until then only `orch approve` approves",
+            )
+        )
+    if ctx.live and remote_ok and isinstance(remote, str):
+        try:
+            r = sh(
+                ["git", "ls-remote", "--heads", remote],
+                cwd=repo_path(db),
+                check=False,
+                timeout=REVIEW_LS_TIMEOUT,
+                extra_env={"GIT_TERMINAL_PROMPT": "0"},
+            )
+            if r.returncode == 0:
+                results.append(Result("ok", f"git ls-remote reaches '{_clean(remote, 60)}'"))
+            else:
+                results.append(
+                    Result("fail", f"git ls-remote failed for '{_clean(remote, 60)}'", "")
+                )
+        except subprocess.TimeoutExpired:
+            results.append(Result("fail", f"git ls-remote timed out after {REVIEW_LS_TIMEOUT} s"))
+        except OSError:
+            results.append(Result("fail", "git ls-remote could not start"))
+    if ctx.live and cls is not None and token_ok:
+        project = str(table.get("project", ""))
+        reason = cls().access(reviewreq.make_ctx(db, project, table["api_url"]))
+        if reason is None:
+            results.append(Result("ok", f"token has push access to {_clean(project, 100)}"))
+        else:
+            results.append(
+                Result(
+                    "fail",
+                    f"no push access to {_clean(project, 100)}: {_clean(str(reason), 80)}",
+                    "grant the token push access to the project",
+                )
+            )
+    return results or [Result("ok", "review requests set up")]
+
+
 def _test_budget(ctx: Context) -> list[Result]:
     repo = _cfg(ctx).repos[_item(ctx)]
     seconds = repo.get("test_budget_s")
@@ -1669,6 +1769,12 @@ _BUILTINS: tuple[Check, ...] = (
         "repo",
         _gate_backends,
         doc="Each configured gate backend is registered and available.",
+    ),
+    Check(
+        "review-requests",
+        "repo",
+        _review_requests,
+        doc="Review requests: provider, remote, token, approvers; --live reaches both.",
     ),
     Check("test-budget", "repo", _test_budget, doc="A repo's test budget can be measured."),
     Check("tool", "tool", _tool, doc="Each tool is on PATH, with its version and login."),
