@@ -3350,6 +3350,16 @@ Not rated as threats: an approver who reviews the new tip and approves in the sh
 
 **REQs touched:** REQ-465 (derived case **(b)**, new). **Outcome:** no new requirement; the sub-case (j) is folded into **R-194** (Mitigate, unchanged rating and residual), whose measure and requirement name REQ-465 (b); STRIDE rows RQ1, RQ2, RQ8 unchanged except that their control is now REQ-465 including (b); DFD flow note for F606/F607 amended. The accepted `TEST:` risk is unchanged.
 
+### Assessment: GitLab approval read-back, re-reported (beads-orch-o5mg.25)
+
+**Change assessed:** finding of security review beads-orch-o5mg.8.2 on the GitLab provider of beads-orch-o5mg.8: `GitLab.approval` returns `Approval(head=<current sha>, approved_by=…)` from `approved_by`, which names no commit, so after a send-back an approval given at an earlier pushed tip passes REQ-465's check `Approval.head == tip == pushed_tip` (S, E; L3 × I3). This is the same threat as sub-case (j) of the assessment beads-orch-o5mg.23 above, found independently by a second review.
+
+**Crossings touched:** E19 → F606 → P151 → F607 → D4, unchanged; no new DFD element, flow, trust boundary or class of untrusted input.
+
+**Threats rated:** (j) as above: **L3 × I3** without a control, **L1 × I3** after derived case **REQ-465 (b)** (per-tip baseline of `approved_by`; no GitLab approval counts until the baseline for the current `pushed_tip` is stored). Checked against the code on this branch: `reviewreq.GitLab` has no baseline yet, so the control is still open; its implementation and tests are already planned as beads-orch-o5mg.26 (ADR-0090 amendment), beads-orch-o5mg.27 (the baseline in `reviewreq.py`), beads-orch-o5mg.28 (edge-case tests) and beads-orch-o5mg.29 (the head-bound `approved_by` rule for provider plugins in `docs/extending.md`). The finding's statement that the R-194 control "approval bound to the exact tip" is not effective for GitLab holds until beads-orch-o5mg.27 merges; review-requests is unreleased (R-194 `Planned`), so no released version is affected.
+
+**REQs touched:** none new; REQ-465 (b) unchanged. **Outcome:** no new requirement; covered by REQ-465 (case (b)), risk **R-194** (Mitigate, rating and residual unchanged; status names the open tickets). No new mitigation: the work is already planned. DFD unchanged; STRIDE rows RQ1, RQ2, RQ8 unchanged. The accepted `TEST:` risk is unchanged.
+
 ### Requirement ↔ task mapping (review-requests)
 
 | REQ | Tasks (`openspec/changes/review-requests/tasks.md`) | Tests |
