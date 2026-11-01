@@ -25,11 +25,98 @@ SCRUBBED_VARS = ("ORCH_CONFIG", "VIRTUAL_ENV", "PYTHONHOME", "PYTHONPATH")
 
 
 _log_lock = threading.Lock()
+_console_fd: list[int | None] = [None]
+
+
+def open_console_log(path: Path) -> None:
+    """Mirror every console line into this file of orch's own (never raises)."""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    except OSError:
+        return
+    old, _console_fd[0] = _console_fd[0], fd
+    if old is not None:
+        os.close(old)
+
+
+def console_write(line: str) -> None:
+    """Write one finished line with os.write to the console log file and to stdout.
+
+    Safe in a signal handler: it bypasses the buffered stdout. A reader that went away
+    (EPIPE) only silences the console (console_gone); the log file keeps the line.
+    """
+    data = line.encode("utf-8", "replace")
+    fd = _console_fd[0]
+    if fd is not None:
+        try:
+            os.write(fd, data)
+        except OSError:
+            pass
+    try:
+        os.write(1, data)
+    except OSError:
+        console_gone()
+
+
+def console_gone() -> None:
+    """The console reader is gone: point stdout and stderr at the null device."""
+    try:
+        null = os.open(os.devnull, os.O_WRONLY)
+        try:
+            os.dup2(null, 1)
+            os.dup2(null, 2)
+        finally:
+            os.close(null)
+    except OSError:
+        pass
+
+
+class _GuardedStream:
+    """Wrap a text stream so that a vanished reader never raises into the loop."""
+
+    def __init__(self, stream) -> None:
+        self._stream = stream
+
+    def write(self, text):
+        try:
+            return self._stream.write(text)
+        except BrokenPipeError:
+            console_gone()
+            return len(text)
+
+    def flush(self) -> None:
+        try:
+            self._stream.flush()
+        except BrokenPipeError:
+            console_gone()
+
+    def __getattr__(self, name):
+        return getattr(self._stream, name)
+
+
+def guard_console() -> None:
+    """Install the guard on stdout and stderr (used by commands that change state)."""
+    for name in ("stdout", "stderr"):
+        stream = getattr(sys, name)
+        if not isinstance(stream, _GuardedStream):
+            setattr(sys, name, _GuardedStream(stream))
 
 
 def log(msg: str) -> None:
     with _log_lock:  # lines of different threads never interleave
-        print(f"[orch {time.strftime('%H:%M:%S')}] {msg}", flush=True)
+        line = f"[orch {time.strftime('%H:%M:%S')}] {msg}\n"
+        fd = _console_fd[0]
+        if fd is not None:
+            try:
+                os.write(fd, line.encode("utf-8", "replace"))
+            except OSError:
+                pass
+        try:
+            sys.stdout.write(line)
+            sys.stdout.flush()
+        except BrokenPipeError:
+            console_gone()
 
 
 def resolve(cmd: list[str]) -> list[str]:

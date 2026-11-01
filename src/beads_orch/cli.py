@@ -45,6 +45,7 @@ from . import (
     speckit,
     specs,
     strategies,
+    util,
 )
 from .beads import (
     bd,
@@ -4096,12 +4097,20 @@ REFUSED_ACTIONS_IN_AGENT_RUN = frozenset(
         ("pipeline", "skip"),
     }
 )
+READ_ONLY_COMMANDS = frozenset(
+    {"status", "pending", "questions", "metrics", "config", "flow", "completion", "prompts"}
+)
 AGENT_RUN_REFUSAL = "dispatcher commands are not available inside an agent run"
 
 
 def main(argv=None):
-    if hasattr(signal, "SIGPIPE"):  # `orch status | head` must not print a traceback
-        signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+    argv_cmd = next((x for x in (sys.argv[1:] if argv is None else argv) if x[:1] != "-"), None)
+    if hasattr(signal, "SIGPIPE"):
+        if argv_cmd in READ_ONLY_COMMANDS:  # `orch status | head` must not print a traceback
+            signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+        else:  # a vanished reader (`| tee` killed by Ctrl-C) must not kill a state change
+            signal.signal(signal.SIGPIPE, signal.SIG_IGN)
+            util.guard_console()
     for stream in (sys.stdout, sys.stderr):  # a redirected Windows stream defaults to cp1252
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")
