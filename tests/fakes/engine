@@ -94,6 +94,8 @@ def compose(state, prog, args):
             return obj
 
         add("networks", f"{project}_default")
+        if any(s.get("image") == "orch-fake/unpullable" for s in services.values()):
+            fail("pull access denied for orch-fake/unpullable")
         for volume, spec in config.get("volumes", {}).items():
             spec = spec or {}
             obj = add("volumes", f"{project}_{volume}")
