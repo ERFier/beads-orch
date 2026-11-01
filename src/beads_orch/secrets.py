@@ -174,21 +174,17 @@ def source(value: object, key: Key | None, service: str = DEFAULT_SERVICE) -> st
 
 def unresolved(data: Mapping[str, object], service: str) -> list[str]:
     lines = []
-    for key, ref in references(data):
+    pairs = [(key, _table(data, key[0]).get(key[1])) for key in SECRET_KEYS]
+    pairs += _repo_tokens(data)
+    for key, value in pairs:
+        ref = parse_ref(value, key)
+        if ref is None:
+            continue
         try:
-            source(_value(data, key), key, service)
+            source(value, key, service)
         except SecretError as e:
             lines.append(f"secret '{ref.name}' for {key_text(key)} does not resolve: {e.places}")
     return lines
-
-
-def _value(data: Mapping[str, object], key: Key) -> object:
-    if key[0].startswith("repos."):
-        db = key[0].split(".")[1]
-        repo = _table(data, "repos").get(db)
-        table = repo.get("review_requests") if isinstance(repo, dict) else None
-        return table.get(key[1]) if isinstance(table, dict) else None
-    return _table(data, key[0]).get(key[1])
 
 
 def has_keyring() -> bool:

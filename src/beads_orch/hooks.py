@@ -278,3 +278,11 @@ def load_plugins() -> None:
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         log(f"plugin file {f} loaded")
+    if C.plugins:
+        # Providers registered by plugins exist only now (REQ-460).
+        from . import config as _config
+
+        try:
+            _config._check_review_providers(C)
+        except _config.ConfigError as e:
+            raise SystemExit(f"orch: {e}") from None

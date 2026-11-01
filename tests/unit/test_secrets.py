@@ -509,3 +509,14 @@ def test_review_request_token_is_a_reference(monkeypatch):
     assert secrets.child_env_drop({"GH_TOKEN": "x", "OTHER": "y"}) == {"GH_TOKEN"}
     with pytest.raises(secrets.SecretError, match=r"\[repos.app.review_requests\] token"):
         secrets.check_tables({"repos": {"app": {"review_requests": {"token": "ghp_abc"}}}})
+
+
+def test_unresolved_reports_dotted_repo_names(monkeypatch):
+    from beads_orch import secrets as sec
+
+    def refuse(ref, key, service):
+        raise sec.SecretError("nope", places="env")
+
+    monkeypatch.setattr(sec, "_lookup", refuse)
+    data = {"repos": {"my.app": {"review_requests": {"token": {"secret": "gh"}}}}}
+    assert any("my.app" in line for line in sec.unresolved(data, "svc"))

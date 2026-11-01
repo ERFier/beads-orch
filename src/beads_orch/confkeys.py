@@ -632,6 +632,7 @@ _TABLE_KEYS = frozenset(
         "general.branch_prefixes",
         "repos.*.approval",
         "repos.*.review_requests",
+        "repos.*.review_requests.token",
         "repos.*.gate_rules",
         "repos.*.gate_backends",
         "repos.*.gate_backend_options",
