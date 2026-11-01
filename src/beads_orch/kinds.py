@@ -1494,7 +1494,11 @@ def _process_meta(db, i, role, rc, s, kind_name):
         if ref:
             specs.record_plan(s, ref, db, tid, acc, view)
         if "test_commands" in res:  # no bd show per created ticket for a result without it
-            ok = set(acc) if ref and ref.repo == db else _live_created(db, tid, created, True)
+            ok = (
+                set(acc)
+                if ref and ref.repo == db
+                else _live_created(db, tid, created, True, _change_epic(db, tid))
+            )
             _write_test_commands(db, tid, res, ok)
         bd_close(db, tid, f"Planned: {', '.join(created)}")
     else:
@@ -1514,9 +1518,25 @@ def _process_meta(db, i, role, rc, s, kind_name):
     log(f"{tid}: {kind_name} done, created {res.get('created', [])}")
 
 
-def _created_ticket(db, tid, x, descendant):
-    """Check that a created id resolves to itself and is open; return (issue, reason)."""
-    if descendant and not x.startswith(tid + "."):
+def _change_epic(db, tid):
+    """The id of the change epic `tid` is a child of, else "" (a measure planning ticket)."""
+    parent = tid.rpartition(".")[0]
+    if not parent:
+        return ""
+    try:
+        return parent if issue(db, parent).get("issue_type") == "epic" else ""
+    except Exception as e:  # noqa: BLE001
+        log(f"{tid}: parent {parent} not readable: {e}")
+        return ""
+
+
+def _created_ticket(db, tid, x, descendant, epic=""):
+    """Check that a created id resolves to itself and is open; return (issue, reason).
+
+    With `epic`, children of that epic count as descendants too (a measure planning ticket
+    files its tickets next to itself, under the change epic).
+    """
+    if descendant and not x.startswith(tid + ".") and not (epic and x.startswith(epic + ".")):
         return None, "not a descendant"
     try:
         i = issue(db, x)
@@ -1527,9 +1547,9 @@ def _created_ticket(db, tid, x, descendant):
     return i, "closed" if i.get("status") == "closed" else ""
 
 
-def _live_created(db, tid, ids, descendant):
+def _live_created(db, tid, ids, descendant, epic=""):
     """The ids of `ids` that pass the created-ticket checks."""
-    return {x for x in ids if not _created_ticket(db, tid, x, descendant)[1]}
+    return {x for x in ids if not _created_ticket(db, tid, x, descendant, epic)[1]}
 
 
 def test_command_entries(value, accepted):

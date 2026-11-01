@@ -55,6 +55,18 @@ def test_req418_valid_entry_replan(env):
     assert _meta(ws, sub) == "pytest -q"
 
 
+def test_req418_measure_planning_ticket_siblings_under_change_epic(env):
+    ws = env
+    epic = ws.bd(DB, "create", "Change", "-t", "epic")["id"]
+    run = _create(ws, "Measure plan", "--parent", epic)
+    sib = _create(ws, "Sibling", "--parent", epic)
+    other = _create(ws, "Other")
+    ok = kinds._live_created(DB, run, [sib, other], True, kinds._change_epic(DB, run))
+    assert ok == {sib}
+    kinds._write_test_commands(DB, run, {"test_commands": {sib: "pytest -q"}}, ok)
+    assert _meta(ws, sib) == "pytest -q"
+
+
 def test_req418_foreign_id(env):
     ws = env
     run = _create(ws, "Plan")
