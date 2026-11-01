@@ -8,12 +8,14 @@ is untrusted: providers copy only documented fields and `validate_request` and
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import urllib.error
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from http.client import HTTPException
 from typing import Any
 from urllib.parse import quote, urljoin, urlsplit
@@ -32,6 +34,9 @@ LOGIN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
 TOKEN_UNRESOLVED = "token unresolved"  # noqa: S105 -- a reason text
 REQUEST_FAILED = "provider request failed"
 NOT_UNDERSTOOD = "provider answer not understood"
+NOT_REGISTERED = "provider not registered"
+TITLE_MAX = 200
+BODY_MAX = 60_000
 
 
 class ReviewError(Exception):
@@ -420,6 +425,148 @@ class GitLab(Provider):
         levels = [_sub(perms, k).get("access_level") for k in ("project_access", "group_access")]
         ok = any(isinstance(x, int) and not isinstance(x, bool) and x >= 30 for x in levels)
         return None if ok else "no push access"
+
+
+def build_title(tid: str, title: str) -> str:
+    """`<id>: <ticket title>`, cleaned to one printable line and cut to TITLE_MAX characters."""
+    text = approval.clean(f"{tid}: {title}").replace("\n", " ")
+    return text[:TITLE_MAX]
+
+
+def _fenced(text: str) -> str:
+    """text in a code fence longer than any run of backticks or tildes in it (at least 3)."""
+    longest = max((len(m) for m in re.findall(r"`+|~+", text)), default=0)
+    fence = "`" * max(3, longest + 1)
+    return f"{fence}\n{text}\n{fence}"
+
+
+def build_body(provider: str, summary_entry: object, decision_entry: object, tip: str) -> str:
+    """The description of a review request; agent-written text is cleaned, labelled and fenced.
+
+    The fence keeps host markup and quick actions (`/merge`, `Fixes #1`, `@user`) inert.
+    """
+    text = summary_entry.get("text") if isinstance(summary_entry, dict) else None
+    done = isinstance(summary_entry, dict) and summary_entry.get("status") == "done"
+    decision = (
+        approval.decision_text(decision_entry)
+        if isinstance(decision_entry, dict)
+        else "no decision recorded"
+    )
+    tail = [
+        "",
+        f"Decision: {decision}",
+        "",
+        f"tip {tip[:12]}",
+        "",
+        "orch merges this locally after `orch approve` or an approval by a listed approver "
+        f"at this head; it does not merge on {approval.clean(provider)}.",
+    ]
+
+    def build(summary: str | None) -> str:
+        lines = ["This request is kept up to date by orch (beads-orch).", ""]
+        if summary is None:
+            lines.append("No summary is available.")
+        else:
+            lines += ["Summary (agent-written, not used for the decision):", "", _fenced(summary)]
+        return "\n".join(lines + tail)
+
+    if not (done and isinstance(text, str)):
+        return build(None)[:BODY_MAX]
+    summary = approval.clean(text)[:BODY_MAX]
+    for _ in range(2):  # a shorter text never needs a longer fence
+        over = len(build(summary)) - BODY_MAX
+        if over > 0:
+            summary = summary[: max(0, len(summary) - over)]
+    return build(summary)[:BODY_MAX]
+
+
+def _sha(body: str) -> str:
+    return hashlib.sha256(body.encode("utf-8", "replace")).hexdigest()
+
+
+def _fail(db: str, tid: str, title: str, rec: dict, reason: str) -> None:
+    from .notify import event, ticket_text
+
+    log(f"review request: {db}/{approval.clean(tid)}: {reason}")
+    if rec.get("error") != reason:
+        rec["error_at"] = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        rec["error"] = reason
+        event(
+            "needs-human",
+            f"{ticket_text(db, tid, title)}: review request failed ({reason}); "
+            "it is retried at the next pass, `orch approve` still works.",
+            db=db,
+            subject=f"{db}:{tid}:review-request",
+        )
+
+
+def sync_unit(db: str, i: dict, s: dict) -> bool:
+    """Push the unit's branch and open or update its one request; True when the state changed.
+
+    Never raises and never touches labels: a failure is stored, logged and notified once.
+    """
+    from . import gitops
+
+    tid = i["id"]
+    st = gitops.tstate(s, db, tid)
+    old = st.get("review_request")
+    before = json.dumps(old, sort_keys=True, default=str)
+    rec = dict(old) if isinstance(old, dict) else {}
+    try:
+        _sync(db, i, s, rec)
+    except ReviewError as e:
+        _fail(db, tid, str(i.get("title") or ""), rec, e.reason)
+    except Exception as e:  # noqa: BLE001 - a provider plugin must never stop the loop
+        log(f"review request: {db}/{approval.clean(tid)}: {type(e).__name__}")
+        _fail(db, tid, str(i.get("title") or ""), rec, REQUEST_FAILED)
+    st["review_request"] = rec
+    return json.dumps(rec, sort_keys=True, default=str) != before
+
+
+def _sync(db: str, i: dict, s: dict, rec: dict) -> None:
+    from . import gitops
+
+    tid = i["id"]
+    table = settings(db) or {}
+    name = table.get("provider", "")
+    cls = hooks.REVIEW_PROVIDERS.get(name)
+    if cls is None:
+        raise ReviewError(NOT_REGISTERED)
+    tip = gitops.approval_tip(db, tid, i, s)
+    if tip is None:
+        return
+    branch = gitops.approval_branch(db, tid, i, s)
+    if rec.get("provider") != name or rec.get("branch") != branch:
+        rec.clear()
+        rec.update(provider=name, branch=branch)
+    if rec.get("pushed_tip") != tip:
+        pushed = gitops.push_review_branch(db, branch, tip)
+        if not pushed.ok:
+            raise ReviewError(pushed.reason or "push failed")
+        rec["pushed_tip"] = tip
+    provider = cls()
+    ctx = make_ctx(db, table.get("project", ""), table.get("api_url", ""))
+    title = build_title(tid, str(i.get("title") or ""))
+    tickets = s.get("tickets") or {}
+    entry = tickets.get(gitops.key(db, tid)) or {}
+    body = build_body(name, entry.get("approval_summary"), approval.stored(s, db, tid), tip)
+    sha = _sha(body)
+    number = rec.get("number")
+    req = None
+    if not isinstance(number, int):
+        req = provider.find(ctx, branch)
+        if req is None:
+            req = provider.open(ctx, branch, gitops.base_of(db), title, body)
+            rec["body_sha"] = sha
+        rec["number"], rec["url"] = req.number, req.url
+    if rec.get("body_sha") != sha:
+        if req is None:
+            req = Request(number, rec.get("url"), tip)  # type: ignore[arg-type]
+        done = provider.update(ctx, req, title, body)
+        rec["url"] = done.url or rec.get("url")
+        rec["body_sha"] = sha
+    rec.pop("error", None)
+    rec.pop("error_at", None)
 
 
 def settings(db: str, cfg: Config | None = None) -> dict | None:
