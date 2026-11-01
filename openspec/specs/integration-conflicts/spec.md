@@ -47,7 +47,7 @@ The resolution ticket's description SHALL name the base branch, the integration 
 - **THEN** no line of the description starts with `TEST:`
 
 ### Requirement: Only the resolution ticket and its review pass the hold
-While a change is held for a base conflict, orch SHALL dispatch and merge its open resolution ticket and that ticket's review ticket. Every other ticket of the change SHALL stay held from dispatch and from merging, as before.
+While a change is held for a base conflict, orch SHALL dispatch and merge its open resolution ticket, that ticket's review ticket and any question ticket that blocks the resolution ticket. Every other ticket of the change, including a question that blocks another member, SHALL stay held from dispatch and from merging, as before.
 
 #### Scenario: Member waits, resolution runs
 - **WHEN** change `x` is held for a base conflict with an open resolution ticket and an open member ticket
@@ -56,6 +56,10 @@ While a change is held for a base conflict, orch SHALL dispatch and merge its op
 #### Scenario: Review of the resolution
 - **WHEN** the resolution ticket's attempt gate passed and its review ticket was created
 - **THEN** the review ticket is dispatched while the change is still held
+
+#### Scenario: Question of the resolution
+- **WHEN** the resolution ticket asked a question for an agent answerer while the change is held
+- **THEN** the question ticket is dispatched, and a member ticket stays held
 
 ### Requirement: Every attempt starts with the base merge in progress
 At the start of each attempt of a resolution ticket on a clean worktree, orch SHALL merge the current base branch into the ticket's branch and leave a conflicting merge in progress for the agent. An attempt that leaves the merge unresolved SHALL fail. orch SHALL commit a resolved merge with the subject `Merge branch '<base>' into <integration branch>`.
