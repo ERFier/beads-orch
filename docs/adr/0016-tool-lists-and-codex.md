@@ -212,3 +212,30 @@ Work packages map to `openspec/changes/agent-tool-lists/tasks.md`. Packages 2.2 
 4. No state migration: `st["session"]["tool"]` already exists; entries with `id = None` are ignored by older versions, which read only ADR-0015's fields.
 5. Rollback of the release: an older version rejects nothing new in `[tools]`, but it ignores `tools` in a role and finds no `tool`, so roles using `tools` must be changed back to `tool` before a downgrade.
 6. This workspace: after the release, the user decides which roles get `tools = [..., "codex"]`, as a manual `orch.toml` edit on a `chore/` branch.
+
+## Amendment (2026-11-01, beads-orch-yv5: the program-name rule, clarified)
+
+This note clarifies Decision 4's "Default strategy" bullet. The decision is unchanged. Release 0.8.0 (`beads-orch-79i.49`) matched the codex program name case-insensitively as a whole, against this bullet and the human answer to `beads-orch-79i.28`. The human answer to `beads-orch-nqju` confirms the rule as written, for `claude` and `codex` alike:
+
+- The **base name** is the last element of `cmd[0]` split on `/` and `\`.
+- The **stem** must equal `claude` or `codex` exactly, in lower case. The base name may add a `.exe` suffix in any letter case. Nothing else matches.
+
+| base name | strategy |
+|---|---|
+| `claude`, `claude.exe`, `claude.EXE` | `claude-code` |
+| `codex`, `codex.exe`, `codex.EXE`, `C:\x\codex.Exe` | `codex` |
+| `Claude`, `CLAUDE.EXE`, `Codex`, `CODEX.EXE`, `codex.exe.bak`, `codexx`, `codex-wrapper` | `generic` |
+
+A tool whose program is written in other letter cases sets `agent` explicitly (`agent = "codex"` or `agent = "claude-code"`).
+
+**Implementation guidance.** One shared predicate in `src/beads_orch/config.py`, used for both programs:
+
+```python
+def _prog_is(prog: str, stem: str) -> bool:
+    """True if base name `prog` is `stem` or `stem` + `.exe` (suffix in any case)."""
+    return prog == stem or (prog[:-4] == stem and prog[-4:].lower() == ".exe")
+```
+
+`_strategy_name` returns `claude-code` for `_prog_is(prog, "claude")`, `codex` for `_prog_is(prog, "codex")`, else `generic`. The REQ-91 check (`_CODEX_RESUME`) keeps going through `_strategy_name`, so it follows the same rule. This has no security impact: the codex strategy matches no output, and a `CODEX.EXE` program falls back to `generic`, which adds no flags either.
+
+**Tests to change:** `tests/unit/test_config.py` (the `_strategy_name` table: keep `claude.EXE` and `C:\x\codex.EXE` → strategy, change `C:\x\CODEX.EXE` → `generic`, add `CLAUDE.EXE` and `Codex` → `generic`); `tests/unit/test_strategies.py` (`test_req90_d_*`: `C:\x\CODEX.EXE` → `generic`, the provider and family case uses `C:\x\codex.EXE`). These follow REQ-74 (f) test (d) in `docs/security/security-requirements.md`, which this ticket corrects. A `fixed` changelog fragment corrects the 0.8.0 line "`CODEX.EXE` now gets the `codex` strategy": only the `.exe` suffix ignores letter case, and `CODEX.EXE` stays `generic` unless `agent = "codex"` is set. The `agent-strategies` living spec names `codex.exe` and `claude.exe` already; its requirement sentence gains "(the stem exactly as written, the `.exe` suffix in any letter case)".
