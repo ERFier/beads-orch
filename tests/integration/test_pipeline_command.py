@@ -352,13 +352,17 @@ def test_log_write_failure_is_logged_not_raised(env, tmp_path):
 
 @pytest.mark.req("REQ-154")
 def test_installation_change_sets_installed(env):
+    t0 = time.monotonic()
     e = run(env, "true")
     assert e["installed"] is False
+    assert not pipeline.own_install_overlaps(t0)  # no change: an agent run is not excused
     env.logs.clear()
     changing = iter([[("a", 1)], [("a", 2)]])
     pipeline.install_fingerprint = lambda: tuple(next(changing))
     e = run(env, "true")
     assert e["installed"] is True
+    assert pipeline.own_install_overlaps(t0)  # an agent run that began before is excused
+    assert not pipeline.own_install_overlaps(time.monotonic() + 1)
     assert "pipeline sys: command:x changed orch's installation" in env.logs
 
 

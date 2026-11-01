@@ -13,6 +13,8 @@ import re
 import string
 import subprocess
 import sys
+import threading
+import time
 import tomllib
 import uuid
 from collections.abc import Callable, Mapping
@@ -1476,6 +1478,20 @@ def _fingerprint() -> object:
         return object()
 
 
+_own_install_lock = threading.Lock()
+_own_install_running = 0  # command steps running now
+_own_install_changed_at = 0.0  # time.monotonic() when a command step last changed the install
+
+
+def own_install_overlaps(since: float) -> bool:
+    """True when a pipeline command step ran, or changed the installation, since `since`.
+
+    `since` is a `time.monotonic()` value. Orch's own state only; never agent output.
+    """
+    with _own_install_lock:
+        return _own_install_running > 0 or _own_install_changed_at >= since
+
+
 def _command(ctx: StepContext) -> Outcome:
     """`command:<name>`: the operator's command in a throwaway clone (ADR-0026 Decision 5)."""
     e, db, step = ctx.entry, ctx.db, ctx.step
@@ -1503,9 +1519,19 @@ def _command(ctx: StepContext) -> Outcome:
         return Outcome("fail", "no commit to run the command at", command=cmd)
     timeout = ctx.cfg.get("timeout_s") or C.general.get("timeout_s", 3600)
     before = _fingerprint()
-    with throwaway_clone(db, "_pipeline-" + slug(ctx.arg), tip) as path:
-        run = run_command(db, path, cmd, timeout, ticket=ctx.arg)
-    if _fingerprint() != before:
+    global _own_install_running, _own_install_changed_at
+    with _own_install_lock:
+        _own_install_running += 1
+    try:
+        with throwaway_clone(db, "_pipeline-" + slug(ctx.arg), tip) as path:
+            run = run_command(db, path, cmd, timeout, ticket=ctx.arg)
+        changed = _fingerprint() != before
+    finally:
+        with _own_install_lock:
+            _own_install_running -= 1
+    if changed:
+        with _own_install_lock:
+            _own_install_changed_at = time.monotonic()
         e["installed"] = True
         log(f"pipeline {db}: {step} changed orch's installation")
     _write_log(db, step, run.output)

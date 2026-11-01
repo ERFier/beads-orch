@@ -1111,6 +1111,7 @@ def _run_ticket_job(db: str, i: dict, role: str, job_id: str) -> str | None:
 
     s = load_state()
     failed = False
+    started = time.monotonic()
     try:
         # Inside the try so a second interrupt right after the entry is written still removes it.
         add_run(
@@ -1137,6 +1138,11 @@ def _run_ticket_job(db: str, i: dict, role: str, job_id: str) -> str | None:
     except InstallChanged as e:
         set_status(db, i["id"], "open")
         log(str(e))
+        if pipeline.own_install_overlaps(started):
+            # The pipeline's own command step changed the installation under this run and
+            # restart-self follows: retry without needs-human and without an attempt.
+            log(f"{i['id']}: installation changed by the pipeline's own step; run will be retried")
+            return None
         needs_human(db, i["id"], str(e), i.get("title"))
         return "install-changed"
     except subprocess.CalledProcessError as e:

@@ -104,3 +104,11 @@ def test_ticket_job_persists_processor_state_changes(world, proc):
     register(proc)
     loop._run_ticket_job("a", TICKET, "r", "9-1")
     assert tstate(loop.load_state(), "a", "a-1")["attempts"] == 3
+
+
+def test_ticket_job_install_changed_by_pipeline_step_is_retried(world, monkeypatch):
+    calls, register = world
+    monkeypatch.setattr(loop.pipeline, "own_install_overlaps", lambda since: True)
+    register(_bump_then_install_changed)
+    assert loop._run_ticket_job("a", TICKET, "r", "9-1") is None
+    assert calls == [("status", "open")]
