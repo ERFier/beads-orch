@@ -38,6 +38,7 @@ from .beads import (
     HOLD_LABELS,
     bd_close,
     bd_create,
+    comment_add,
     has_label,
     is_epic,
     issue,
@@ -1142,6 +1143,10 @@ def _run_ticket_job(db: str, i: dict, role: str, job_id: str) -> str | None:
             # The pipeline's own command step changed the installation under this run and
             # restart-self follows: retry without needs-human and without an attempt.
             log(f"{i['id']}: installation changed by the pipeline's own step; run will be retried")
+            try:  # the audit trail keeps what changed (REQ-19: the change is not concealed)
+                comment_add(db, i["id"], f"{e}; excused: pipeline command step changed the install")
+            except subprocess.CalledProcessError:
+                pass
             return None
         needs_human(db, i["id"], str(e), i.get("title"))
         return "install-changed"

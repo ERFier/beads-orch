@@ -1478,18 +1478,24 @@ def _fingerprint() -> object:
         return object()
 
 
-_own_install_lock = threading.Lock()
+_own_install_cond = threading.Condition()
 _own_install_running = 0  # command steps running now
 _own_install_changed_at = 0.0  # time.monotonic() when a command step last changed the install
+OWN_INSTALL_WAIT_S = 60.0  # bound on waiting for a running command step to finish
 
 
-def own_install_overlaps(since: float) -> bool:
-    """True when a pipeline command step ran, or changed the installation, since `since`.
+def own_install_overlaps(since: float, wait_s: float | None = None) -> bool:
+    """True when a pipeline command step recorded an installation change since `since`.
 
-    `since` is a `time.monotonic()` value. Orch's own state only; never agent output.
+    `since` is a `time.monotonic()` value (the start of the agent run). A command step that is
+    still running is waited for (at most `wait_s`, default `OWN_INSTALL_WAIT_S`), because it
+    records its change only when it ends. A step that merely runs, or ends without a change, never
+    excuses anything. Orch's own in-process state only; never agent output.
     """
-    with _own_install_lock:
-        return _own_install_running > 0 or _own_install_changed_at >= since
+    bound = OWN_INSTALL_WAIT_S if wait_s is None else wait_s
+    with _own_install_cond:
+        _own_install_cond.wait_for(lambda: _own_install_running == 0, timeout=bound)
+        return _own_install_running == 0 and _own_install_changed_at >= since
 
 
 def _command(ctx: StepContext) -> Outcome:
@@ -1520,18 +1526,20 @@ def _command(ctx: StepContext) -> Outcome:
     timeout = ctx.cfg.get("timeout_s") or C.general.get("timeout_s", 3600)
     before = _fingerprint()
     global _own_install_running, _own_install_changed_at
-    with _own_install_lock:
+    changed = False
+    with _own_install_cond:
         _own_install_running += 1
     try:
         with throwaway_clone(db, "_pipeline-" + slug(ctx.arg), tip) as path:
             run = run_command(db, path, cmd, timeout, ticket=ctx.arg)
         changed = _fingerprint() != before
     finally:
-        with _own_install_lock:
+        with _own_install_cond:
+            if changed:
+                _own_install_changed_at = time.monotonic()
             _own_install_running -= 1
+            _own_install_cond.notify_all()
     if changed:
-        with _own_install_lock:
-            _own_install_changed_at = time.monotonic()
         e["installed"] = True
         log(f"pipeline {db}: {step} changed orch's installation")
     _write_log(db, step, run.output)

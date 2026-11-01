@@ -355,15 +355,43 @@ def test_installation_change_sets_installed(env):
     t0 = time.monotonic()
     e = run(env, "true")
     assert e["installed"] is False
-    assert not pipeline.own_install_overlaps(t0)  # no change: an agent run is not excused
+    assert not pipeline.own_install_overlaps(t0, 0)  # no change: an agent run is not excused
     env.logs.clear()
     changing = iter([[("a", 1)], [("a", 2)]])
     pipeline.install_fingerprint = lambda: tuple(next(changing))
     e = run(env, "true")
     assert e["installed"] is True
-    assert pipeline.own_install_overlaps(t0)  # an agent run that began before is excused
-    assert not pipeline.own_install_overlaps(time.monotonic() + 1)
+    assert pipeline.own_install_overlaps(t0, 0)  # an agent run that began before is excused
+    assert not pipeline.own_install_overlaps(time.monotonic() + 1, 0)  # change was before the run
     assert "pipeline sys: command:x changed orch's installation" in env.logs
+
+
+@pytest.mark.req("REQ-154")
+@pytest.mark.parametrize("changes", [False, True])
+def test_running_step_is_waited_for_and_excuses_only_its_own_change(env, monkeypatch, changes):
+    """An agent run ending while a command step runs: excused only if the step changed it."""
+    import threading
+
+    started, release = threading.Event(), threading.Event()
+    real = pipeline.run_command
+
+    def slow(*a, **kw):
+        started.set()
+        release.wait(10)
+        return real(*a, **kw)
+
+    monkeypatch.setattr(pipeline, "run_command", slow)
+    if changes:
+        seq = iter([[("a", 1)], [("a", 2)]])
+        pipeline.install_fingerprint = lambda: tuple(next(seq))
+    t0 = time.monotonic()
+    worker = threading.Thread(target=run, args=(env, "true"))
+    worker.start()
+    assert started.wait(10)
+    assert not pipeline.own_install_overlaps(t0, 0)  # still running: nothing recorded yet
+    threading.Timer(0.2, release.set).start()
+    assert pipeline.own_install_overlaps(t0, 10) is changes
+    worker.join(10)
 
 
 @pytest.mark.req("REQ-154")
