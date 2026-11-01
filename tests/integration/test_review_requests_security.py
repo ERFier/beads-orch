@@ -217,7 +217,7 @@ def test_req464_hostile_title_and_summary_reach_the_host_cleaned(rr, host):
     assert fence == "`" * 5  # longer than the run of four backticks in the text
     close = lines.index(fence, start_at + 1)
     inside = "\n".join(lines[start_at + 1 : close])
-    assert inside == "?]0;pwn? line `code` @bob @org/team ??\nsecond ```` end"
+    assert inside == "| ?]0;pwn? line `code` @bob @org/team ??\n| second ```` end"
     # nothing of the text is outside the fence, where the host would render it
     outside = "\n".join(lines[:start_at] + lines[close + 1 :])
     assert "@bob" not in outside and "`code`" not in outside

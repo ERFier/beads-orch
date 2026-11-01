@@ -37,6 +37,7 @@ NOT_UNDERSTOOD = "provider answer not understood"
 NOT_REGISTERED = "provider not registered"
 TITLE_MAX = 200
 BODY_MAX = 60_000
+QUOTE_PREFIX = "| "  # first character is no space, "/", backtick, tilde or ">"
 
 
 class ReviewError(Exception):
@@ -444,11 +445,19 @@ def fence(text: str) -> str:
     return f"{mark}\n{text}{'' if text.endswith(chr(10)) else chr(10)}{mark}"
 
 
+def quote_lines(text: str) -> str:
+    """Every line of text, empty ones too, behind QUOTE_PREFIX; one trailing newline is dropped."""
+    text = text.removesuffix("\n")
+    return "\n".join(QUOTE_PREFIX + line for line in text.split("\n"))
+
+
 def build_body(provider: str, summary_entry: object, decision_entry: object, tip: str) -> str:
     """The description of a review request; agent-written text is cleaned, labelled and fenced.
 
-    The fence keeps host markup and quick actions (`/merge`, `Fixes #1`, `@user`) inert. Only the
-    summary is cut to fit BODY_MAX; the fence and the orch-written parts stay whole.
+    The fence keeps host markup and quick actions (`/merge`, `Fixes #1`, `@user`) inert. Every
+    line of the summary starts with QUOTE_PREFIX, so no line of it is a quick action or a fence
+    under any host's code-block rule (REQ-464 c). Only the summary is cut to fit BODY_MAX; the
+    prefix, the fence and the orch-written parts stay whole.
     """
     text = summary_entry.get("text") if isinstance(summary_entry, dict) else None
     done = isinstance(summary_entry, dict) and summary_entry.get("status") == "done"
@@ -472,7 +481,11 @@ def build_body(provider: str, summary_entry: object, decision_entry: object, tip
         if summary is None:
             lines.append("No summary is available.")
         else:
-            lines += ["Summary (agent-written, not used for the decision):", "", fence(summary)]
+            lines += [
+                "Summary (agent-written, not used for the decision):",
+                "",
+                fence(quote_lines(summary)),
+            ]
             if cut:
                 lines += ["", f"(summary cut at {len(summary)} characters)"]
         return "\n".join(lines + tail)

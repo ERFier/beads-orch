@@ -7,12 +7,14 @@ Real temporary repositories, a bare remote in `tmp_path`, the fake `bd` and
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from beads_orch import gitops, hooks, loop, notify
 from beads_orch.beads import label_add
 from beads_orch.config import C
-from beads_orch.reviewreq import Provider
+from beads_orch.reviewreq import Provider, quote_lines
 from beads_orch.state import save_state
 from tests.fakes.review_host import ReviewHost
 from tests.integration.test_req_approval_head import DB, _ticket, env, g  # noqa: F401
@@ -224,7 +226,7 @@ def test_req464_untrusted_text_is_fenced(rr, host):
     start = next(n for n, x in enumerate(lines) if x.startswith("`"))
     close = lines.index(lines[start], start + 1)
     assert lines[start] == "`" * 8
-    assert "\n".join(lines[start + 1 : close]) == hostile
+    assert "\n".join(lines[start + 1 : close]) == quote_lines(hostile)
     outside = "\n".join(lines[:start] + lines[close + 1 :])
     for bad in ("/merge", "Closes #1", "@bob"):
         assert bad not in outside
@@ -262,3 +264,22 @@ def test_stale_approval_keeps_the_request_in_step(rr, host):
     }
     assert loop._sync_review_requests(rr.s) is True
     assert len(host.items) == 1
+
+
+def test_req464_c_summary_lines_are_prefixed(rr, host):
+    tid, tip = rr.unit()
+    text = "\n".join(["```", "~~~", "````", "/merge", "/approve", "", "  /merge", "Fixes #1"])
+    rr.s["tickets"][f"{DB}:{tid}"]["approval_summary"] = {
+        "status": "done",
+        "tip": tip,
+        "text": text,
+    }
+    loop._sync_review_requests(rr.s)
+    item = host.items[1]
+    sent = item["body"] if host.kind == "github" else item["description"]
+    lines = sent.split("\n")
+    start = next(n for n, x in enumerate(lines) if x and set(x) == {"`"})
+    inner = lines[start + 1 : lines.index(lines[start], start + 1)]
+    assert len(inner) == 8 and all(x.startswith("| ") for x in inner)
+    left = re.sub(r"^```.+?\n```$", "", sent, flags=re.M | re.S)
+    assert not any(x.startswith("/") for x in left.split("\n"))

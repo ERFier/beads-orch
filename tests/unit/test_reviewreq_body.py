@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from beads_orch import reviewreq as rr
@@ -67,7 +69,7 @@ def test_req464_hostile_summary_stays_inside_one_fence():
     assert opening == "`" * 9  # the longest run is the eight tildes
     close = lines.index(opening, start + 1)
     inside = "\n".join(lines[start + 1 : close])
-    assert inside == HOSTILE
+    assert inside == rr.quote_lines(HOSTILE)
     outside = "\n".join(lines[:start] + lines[close + 1 :])
     for bad in ("/merge", "/approve", "Fixes #1", "@alice", "evil.example", "<img"):
         assert bad not in outside
@@ -148,3 +150,50 @@ def test_req464_orch_written_parts_stay_outside_the_fence():
     ):
         assert not flags[lines.index(want)]
     assert not flags[-1] and lines[-1].startswith("orch merges this locally after `orch approve`")
+
+
+C_LINES = ["```", "~~~", "````", "/merge", "/approve", "", "  /merge", "Fixes #1"]
+C_ATTACK = "```\n/merge\n```\n/approve"
+BAD_START = ("/", "`", "~", " ", "\t", ">")
+
+
+def inner_lines(text):
+    lines = text.split("\n")
+    start = next(n for n, x in enumerate(lines) if x and set(x) == {"`"})
+    return lines[start + 1 : lines.index(lines[start], start + 1)]
+
+
+def gitlab_lazy_leftover(text):
+    """The body without what GitLab's lazy ``` pattern removes as code blocks."""
+    return re.sub(r"^```.+?\n```$", "", text, flags=re.M | re.S)
+
+
+def test_req464_c_every_summary_line_has_the_prefix():
+    text = body(summary={"status": "done", "text": "\n".join(C_LINES)})
+    inner = inner_lines(text)
+    assert len(inner) == len(C_LINES)
+    assert all(x.startswith("| ") for x in inner)
+    assert [x[2:] for x in inner] == C_LINES
+    assert not any(x.startswith(BAD_START) for x in inner)
+
+
+@pytest.mark.parametrize("summary", ["\n".join(C_LINES), C_ATTACK])
+def test_req464_c_gitlab_lazy_pattern_leaves_no_command(summary):
+    text = body(summary={"status": "done", "text": summary})
+    assert not any(x.startswith("/") for x in gitlab_lazy_leftover(text).split("\n"))
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [("a\nb", "| a\n| b"), ("a\n", "| a"), ("", "| "), ("\n\n", "| \n| ")],
+)
+def test_req464_c_quote_lines(text, expected):
+    assert rr.quote_lines(text) == expected
+
+
+def test_req464_c_cut_summary_keeps_prefix_and_fence():
+    text = body(summary={"status": "done", "text": "```\n/merge\n" * 7000})
+    assert len(text) <= 60_000 and "(summary cut at " in text
+    inner = inner_lines(text)
+    assert inner and all(x.startswith("| ") for x in inner)
+    assert fenced_line_flags(text)

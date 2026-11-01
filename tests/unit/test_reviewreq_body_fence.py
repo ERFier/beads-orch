@@ -36,7 +36,7 @@ def assert_enclosed(text, expect_inside=QUICK):
     start, close = fence_span(out)
     flags = fenced_line_flags(out)
     inside = lines[start + 1 : close]
-    assert expect_inside in inside
+    assert rr.QUOTE_PREFIX + expect_inside in inside
     assert all(flags[start : close + 1])
     outside = lines[:start] + lines[close + 1 :]
     assert not any(expect_inside in x for x in outside)
@@ -97,7 +97,7 @@ def test_req464_cr_is_dropped_so_a_fence_cannot_hide_behind_it():
     start, close = fence_span(out)
     lines = out.split("\n")
     assert lines[start] == "`" * 4  # CR is gone: the run of 3 sits inside "a```/merge"
-    assert lines[start + 1 : close] == ["a```/merge"]
+    assert lines[start + 1 : close] == ["| a```/merge"]
 
 
 @pytest.mark.parametrize(
@@ -159,7 +159,7 @@ def test_req464_property_one_open_and_one_close_around_the_summary():
         assert len(mark) > max(runs, default=0)
         close = next(n for n in range(start + 1, len(lines)) if lines[n] == mark)
         # the content between is exactly the cleaned summary (plus nothing else)
-        assert "\n".join(lines[start + 1 : close]).rstrip("\n") == text.rstrip("\n") or text == ""
+        assert "\n".join(lines[start + 1 : close]) == rr.quote_lines(text)
         assert lines.count(mark) == 2
         flags = fenced_line_flags(out)
         assert not any(flags[close + 1 :]) and not any(flags[:start])
