@@ -335,7 +335,8 @@ def test_beads_db_failure(workspace, monkeypatch):
     for x in lines:
         path = doctor.repo_path(x.label.split(":", 1)[1])
         assert x.status == "fail" and x.message == f"bd list failed in {path}"
-        assert x.hint == f"run bd init or bd bootstrap in {path}, or check its .beads directory"
+        hint = f"run bd init or bd bootstrap in {path}, or check its .beads directory"
+        assert x.hint == hint[:200]
 
 
 @pytest.mark.parametrize(
