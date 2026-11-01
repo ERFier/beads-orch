@@ -2074,7 +2074,7 @@ Trust-boundary crossings that matter:
 
 - **P152 → F602/F603 → E19 (local repo → the git host).** One function, one fixed argument list, the branch rule, the published-base check, fast-forward only, no tag (**REQ-463**, **R-195**). The commits published are the unit's own, by the operator's choice per repo (R-195 notes).
 - **P151 → F605 → E19 (token and agent-written text → the git host).** The token only in the `Authorization` header to the origin of `api_url` (**REQ-462**, derived (b), **R-196**); text not written by orch fenced and inert (**REQ-464** derived (b), **R-194**).
-- **E19 → F606 → P151 → F607 → D4 (host answers → orch's state).** Untrusted data, validated fields only, never an argument or a ref (**REQ-466**); an approval only from a listed login at the pushed tip (**REQ-465**, **R-194**); failures contained (**REQ-467**).
+- **E19 → F606 → P151 → F607 → D4 (host answers → orch's state).** Untrusted data, validated fields only, never an argument or a ref (**REQ-466**); an approval only from a listed login at the pushed tip (**REQ-465**, **R-194**), and where the answer names no approved commit (GitLab `approved_by`) only when given after the tip was pushed, against a baseline stored per pushed tip (derived **REQ-465 (b)**, assessment beads-orch-o5mg.23); failures contained (**REQ-467**).
 - **P153 → F609 → E19 (doctor → the git host).** Only with `--live`, no push, no request opened (**REQ-468**).
 - **P129 → F600 and P131 (the token).** Resolved per use; `secrets.references` yields the token so `child_env_drop` removes its variable from the agent, gate and tool environments of the Secret-reference section (F501..F503).
 
