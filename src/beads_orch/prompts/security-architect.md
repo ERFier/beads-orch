@@ -58,3 +58,5 @@ EOF
 If you cannot run shell commands, write the same JSON object with your file-writing tool directly to `$RESULT_PATH` instead (no temporary copies elsewhere), and finish after the file is written.
 If the command fails, fix the JSON and run it again; finish only after it succeeded.
 `new_mitigations` lists requirements that need new implementation work for risks outside the band only; the dispatcher creates a planning ticket from them.
+The result field `decision` is optional (only for a decision others should keep; omit it otherwise) and, if present, an object: `text` one line of at most 600 characters (a string, not starting with `-`), `adr` null or `ADR-NNNN`, `areas` at most 5 lowercase names (letters, digits, `-`), `supersedes` at most 5 record ids of decisions you replace. An invalid `decision` fails the attempt.
+Example: `"decision": {"text": "<decision in one sentence>", "adr": null, "areas": ["<area>"], "supersedes": []}`.

@@ -1,0 +1,1 @@
+The bundled architect, system-architect, security-architect, system-security-architect, worker, tester and proposer prompts now state the shape and limits of the optional result field `decision` (one line of at most 600 characters, `adr` null or `ADR-NNNN`, at most 5 `areas` and `supersedes`), so agents no longer fail an attempt on it.
