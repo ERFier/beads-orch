@@ -187,7 +187,8 @@ def test_the_waiting_line_is_logged_again_only_after_the_provider_set_changes(_l
     s = {"paused": {"pa": {"until": (now - timedelta(minutes=1)).isoformat(), "expired": False}}}
     loop._expire_pauses(s, now)
     assert s["paused"]["pa"]["expired"] is True and loop._WAITING == {}
-    assert capsys.readouterr().out.count("pa available again") == 1
+    resumed_output = capsys.readouterr().out
+    assert resumed_output.splitlines().count("pa available again") == 1
     assert loop.next_ticket(frozenset({"pb"}), {"pb": "11:00"})[1]["id"] == "t1"
     assert lines() == 0
 
