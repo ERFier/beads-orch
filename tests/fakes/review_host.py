@@ -53,6 +53,13 @@ class ReviewHost:
                         }
                     )
                     failure, delay = host._failure, host._delay
+                    redirect = host._redirect
+                if redirect and parsed.path != urlsplit(redirect[0]).path:
+                    self.send_response(redirect[1])
+                    self.send_header("Location", redirect[0])
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
                 if failure == "timeout":
                     time.sleep(delay)
                 with host._lock:
@@ -140,8 +147,14 @@ class ReviewHost:
         with self._lock:
             self._foreign = True
 
+    def redirect(self, location: str, status: int = 302) -> None:
+        """Answer every request but one for ``location``'s path with a redirect."""
+        with self._lock:
+            self._redirect = (location, status)
+
     def reset_failures(self) -> None:
         with self._lock:
+            self._redirect: tuple[str, int] | None = None
             self._failure: int | Literal["timeout"] | None = None
             self._delay = 0.0
             self._oversized = self._malformed = self._foreign = False

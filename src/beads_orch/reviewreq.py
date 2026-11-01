@@ -16,7 +16,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from http.client import HTTPException
 from typing import Any
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, urljoin, urlsplit
 
 from . import approval, hooks, secrets
 from .config import C, Config
@@ -78,13 +78,33 @@ def make_ctx(repo: str, project: str, api_url: str) -> Ctx:
     return replace(base, call=call)
 
 
+def _origin(url: str) -> tuple[str, str, int]:
+    """Lower-cased scheme, host and port (scheme default when absent) of an http(s) URL."""
+    try:
+        parts = urlsplit(url)
+        scheme, host, port = parts.scheme.lower(), parts.hostname, parts.port
+    except ValueError:
+        raise ReviewError(REQUEST_FAILED) from None
+    if scheme not in ("https", "http") or not host or "@" in parts.netloc:
+        raise ReviewError(REQUEST_FAILED)
+    return scheme, host.lower(), port if port is not None else (443 if scheme == "https" else 80)
+
+
 class _SameOrigin(urllib.request.HTTPRedirectHandler):
-    """Follow a redirect only within one scheme, host and port; refuse every other."""
+    """Follow a redirect only to the api_url origin; refuse every other (REQ-462 b)."""
+
+    def __init__(self, api_url: str, where: str) -> None:
+        self.api_origin = _origin(api_url)
+        self.where = where
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[no-untyped-def]
-        old, new = urlsplit(req.full_url), urlsplit(newurl)
-        if (old.scheme, old.hostname, old.port) != (new.scheme, new.hostname, new.port):
-            return None
+        try:
+            same = _origin(urljoin(req.full_url, newurl)) == self.api_origin
+        except ReviewError:
+            same = False
+        if not same:
+            log(f"{self.where} redirect to another origin refused")
+            raise ReviewError(REQUEST_FAILED)
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
@@ -110,7 +130,15 @@ def http_json(ctx: Ctx, method: str, path: str, body: dict | None = None) -> dic
         log(f"{where} not sent: {TOKEN_UNRESOLVED}")
         raise
     url = ctx.api_url.rstrip("/") + path
-    if urlsplit(url).scheme not in ("https", "http") or not path.startswith("/"):
+    try:
+        bad = (
+            not path.startswith("/")
+            or path.startswith("//")
+            or _origin(url) != _origin(ctx.api_url)
+        )
+    except ReviewError:
+        bad = True
+    if bad:
         log(f"{where} not sent: bad url")
         raise ReviewError(REQUEST_FAILED)
     data = json.dumps(body).encode() if body is not None else None
@@ -125,7 +153,9 @@ def http_json(ctx: Ctx, method: str, path: str, body: dict | None = None) -> dic
                 "Content-Type": "application/json",
             },
         )
-        with urllib.request.build_opener(_SameOrigin).open(req, timeout=TIMEOUT) as resp:
+        with urllib.request.build_opener(_SameOrigin(ctx.api_url, where)).open(
+            req, timeout=TIMEOUT
+        ) as resp:
             status = resp.status
             raw = resp.read(MAX_BYTES + 1)
     except urllib.error.HTTPError as e:
