@@ -4104,8 +4104,11 @@ AGENT_RUN_REFUSAL = "dispatcher commands are not available inside an agent run"
 
 
 def _read_only(a) -> bool:
-    """True for a parsed listing command; `prompts --copy` writes files."""
-    return a.cmd in READ_ONLY_COMMANDS and not (a.cmd == "prompts" and getattr(a, "copy", None))
+    """True for a parsed listing command; `prompts --copy` and `metrics --csv` write files."""
+    writes = (a.cmd == "prompts" and getattr(a, "copy", None)) or (
+        a.cmd == "metrics" and getattr(a, "csv", None) is not None
+    )
+    return a.cmd in READ_ONLY_COMMANDS and not writes
 
 
 def main(argv=None):

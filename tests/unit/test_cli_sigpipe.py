@@ -13,6 +13,10 @@ from beads_orch.cli import _read_only, build_parser
         (["prompts", "--copy", "all"], False),
         (["--config", "status", "run"], False),
         (["run"], False),
+        (["metrics"], True),
+        (["metrics", "--tests"], True),
+        (["metrics", "--csv", "out"], False),
+        (["metrics", "--tests", "--csv", "out"], False),
     ],
 )
 def test_sigpipe_default_only_for_parsed_read_only_operations(argv, read_only):
