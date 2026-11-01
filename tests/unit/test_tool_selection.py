@@ -251,7 +251,6 @@ def _pick(rc, *paused, last=None):
 
 
 def test_req456_tier_only(_tiers):
-    _tiers.discard("opencode")
     rc = {"kind": "work", "tier": "small"}
     assert _pick(rc) == "claude-haiku"
     assert _pick(rc, "anthropic") == "codex-luna"
@@ -310,3 +309,24 @@ def test_req456_tier_in_the_start_line(_tiers, monkeypatch):
     text = agents._starting("claude-haiku", S, "")
     assert "claude-haiku" in text and "haiku" in text and "tier small" in text
     assert agents._starting("codex-luna", S, "") == "starting codex-luna tier small"
+
+
+def test_req456_a_role_with_no_usable_tool_waits_until_the_program_appears(
+    _loop, monkeypatch, capsys
+):
+    from beads_orch import util
+
+    loop, role = _loop
+    present: set[str] = set()
+    only = {"a": {"cmd": ["opencode"], "provider": "pa", "tier": "small"}}
+    monkeypatch.setattr(C, "tools", {**TOOLS, **only}, raising=False)
+    monkeypatch.setattr(util, "program_path", lambda p: f"/bin/{p}" if p in present else None)
+    monkeypatch.setattr(loop, "_NO_PROGRAM", set())
+    role.pop("tools", None)
+    role.update({"kind": "work", "tier": "small"})
+    assert loop.next_ticket(frozenset(), {})[1] is None
+    assert capsys.readouterr().out.count("waiting for a program of role r: opencode") == 1
+    assert loop.next_ticket(frozenset(), {})[1] is None
+    assert "waiting for a program" not in capsys.readouterr().out
+    present.add("opencode")  # installed now, no reload
+    assert loop.next_ticket(frozenset(), {})[1]["id"] == "t1"

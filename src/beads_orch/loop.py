@@ -49,7 +49,17 @@ from .beads import (
     set_status,
 )
 from .beads import bd as run_bd
-from .config import C, ConfigError, all_dbs, base_of, key, level_of, repo_path
+from .config import (
+    C,
+    ConfigError,
+    all_dbs,
+    base_of,
+    derived_tools,
+    key,
+    level_of,
+    repo_path,
+    role_tools,
+)
 from .flow import one_line
 from .gitops import (
     change_epic,
@@ -306,6 +316,15 @@ _MERGE_BLOCKED: dict[tuple[str, str], tuple[str, ...]] = {}
 
 
 _WAITING: dict[tuple[str, ...], tuple[str, ...]] = {}
+_NO_PROGRAM: set[str] = set()
+
+
+def _missing_programs(rc: dict) -> list[str]:
+    """The programs of the role's derived tools (none usable), for the waiting line."""
+    names = derived_tools(rc, C)
+    return sorted({C.tools[t]["cmd"][0] for t in names if C.tools[t].get("cmd")})
+
+
 _WIP: tuple[str, ...] | None = None
 _DISPATCH_HELD: bool = False
 AGENTLESS_KINDS = frozenset({"delegate", "openspec-archive"})
@@ -387,6 +406,17 @@ def dispatchable(
         if mine:
             rc = C.roles[role]
             tools = usable_tools(rc)
+            if rc.get("kind") not in AGENTLESS_KINDS and role_tools(rc) and not tools:
+                # every tool of the role is derived and its program is missing from PATH
+                missing = ", ".join(_missing_programs(rc))
+                if skipped is not None:
+                    skipped.append((i["id"], "program-missing", missing))
+                if not quiet and key(db, i["id"]) not in _NO_PROGRAM:
+                    _NO_PROGRAM.add(key(db, i["id"]))
+                    log(f"{i['id']}: waiting for a program of role {role}: {missing}")
+                continue
+            if not quiet:
+                _NO_PROGRAM.discard(key(db, i["id"]))
             if (
                 rc.get("kind") not in AGENTLESS_KINDS
                 and tools
