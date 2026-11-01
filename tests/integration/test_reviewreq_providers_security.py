@@ -6,6 +6,7 @@ Loopback only: the fake review host or a one-off server on 127.0.0.1; nothing le
 from __future__ import annotations
 
 import json
+import signal
 import threading
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -203,6 +204,18 @@ def test_req466_timeout_gives_the_fixed_reason(host, monkeypatch, capsys):
     assert host.provider.access(host.ctx) == rr.REQUEST_FAILED
     out = capsys.readouterr().out
     assert "failed:" in out and TOKEN not in out
+
+
+@pytest.mark.skipif(not hasattr(signal, "SIGPIPE"), reason="POSIX signal")
+def test_req466_fake_host_shields_the_worker_from_a_leaked_default_sigpipe():
+    """cli.main() leaves SIGPIPE at SIG_DFL; a write to a timed-out client then kills the worker."""
+    before = signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+    try:
+        with ReviewHost("github"):
+            assert signal.getsignal(signal.SIGPIPE) == signal.SIG_IGN
+        assert signal.getsignal(signal.SIGPIPE) == signal.SIG_DFL
+    finally:
+        signal.signal(signal.SIGPIPE, before)
 
 
 @pytest.mark.parametrize("failure", [401, 403, 500, "timeout"])
