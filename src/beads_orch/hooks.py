@@ -41,6 +41,9 @@ BUILTIN_STEP_KINDS = frozenset(
 GATE_BACKENDS: dict[str, type] = {}
 BUILTIN_GATE_BACKENDS = frozenset({"shell"})
 GATE_BACKEND_RE = re.compile(r"[a-z][a-z0-9-]{0,39}")
+REVIEW_PROVIDERS: dict[str, type] = {}
+BUILTIN_REVIEW_PROVIDERS = frozenset({"github", "gitlab"})
+REVIEW_PROVIDER_RE = re.compile(r"[a-z][a-z0-9-]{0,39}")
 CHANNELS: dict[str, Callable[[Any], object]] = {}
 BUILTIN_CHANNELS = frozenset({"ntfy", "hook"})
 CHANNEL_NAME_RE = re.compile(r"[a-z][a-z0-9-]{0,39}")
@@ -202,6 +205,25 @@ def gate_backend(name: str, *, builtin: bool = False):
     return deco
 
 
+def review_provider(name: str, *, builtin: bool = False):
+    """Register a review provider class; github and gitlab are reserved for reviewreq.py.
+
+    A second plugin registration of the same name replaces the first.
+    """
+    if not REVIEW_PROVIDER_RE.fullmatch(name):
+        raise ValueError(f"bad review provider name {name!r}")
+    if name in BUILTIN_REVIEW_PROVIDERS and not builtin:
+        raise ValueError(f"review provider {name} is built in")
+
+    def deco(cls):
+        if name in REVIEW_PROVIDERS and not builtin:
+            log(f"review: provider {name} replaced")
+        REVIEW_PROVIDERS[name] = cls
+        return cls
+
+    return deco
+
+
 def strategy(name: str):
     """Register a Strategy subclass under name; a second registration replaces the first."""
 
@@ -256,3 +278,11 @@ def load_plugins() -> None:
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         log(f"plugin file {f} loaded")
+    if C.plugins:
+        # Providers registered by plugins exist only now (REQ-460).
+        from . import config as _config
+
+        try:
+            _config._check_review_providers(C)
+        except _config.ConfigError as e:
+            raise SystemExit(f"orch: {e}") from None

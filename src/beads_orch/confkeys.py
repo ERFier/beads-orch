@@ -246,6 +246,19 @@ KEYS: tuple[Key, ...] = (
         since="0.1.0",
     ),
     Key(
+        "repos.*.review_requests",
+        "policy",
+        help="Review requests on a git host for units waiting for approval.",
+        since="0.47.0",
+    ),
+    Key(
+        "repos.*.review_requests.token",
+        "secret",
+        secret=True,
+        help="Git host token as a secret reference.",
+        since="0.47.0",
+    ),
+    Key(
         "repos.*.approval",
         "policy",
         default=config.APPROVAL_DEFAULTS,
@@ -618,6 +631,8 @@ _TABLE_KEYS = frozenset(
     {
         "general.branch_prefixes",
         "repos.*.approval",
+        "repos.*.review_requests",
+        "repos.*.review_requests.token",
         "repos.*.gate_rules",
         "repos.*.gate_backends",
         "repos.*.gate_backend_options",

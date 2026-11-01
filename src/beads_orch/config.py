@@ -14,7 +14,7 @@ import unicodedata
 from collections.abc import Callable
 from importlib import resources
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from . import secrets
 from .util import RUN_DIR_RE, log
@@ -311,6 +311,88 @@ def _check_gate_backends(repos: dict) -> None:
                     raise ConfigError(f"{key}.{option} has an invalid value, got {value!r}")
 
 
+_RR_KEYS = ("provider", "project", "remote", "api_url", "token", "approvers")
+_RR_LOGIN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
+
+
+def _check_review_requests(repos: dict, *, providers: bool = True) -> None:
+    """Validate `[repos.<db>.review_requests]` (ADR-0090); the token form is checked by secrets."""
+    from urllib.parse import urlsplit
+
+    from . import hooks, reviewreq  # noqa: F401  (reviewreq registers the built-in providers)
+
+    for db, repo in repos.items():
+        table = repo.get("review_requests") if isinstance(repo, dict) else None
+        if table is None:
+            continue
+        where = f"orch.toml: [repos.{db}.review_requests]"
+        if not isinstance(table, dict):
+            raise ConfigError(f"{where} must be a table, got {type(table).__name__}")
+        for key in table:
+            if key not in _RR_KEYS:
+                raise ConfigError(f"{where} {str(key)[:64]} is unknown; keys are {_RR_KEYS!r}")
+        for key in ("provider", "project", "token"):
+            if key not in table:
+                raise ConfigError(f"{where} {key} is required")
+        for key in ("provider", "project", "remote", "api_url"):
+            if key in table and not isinstance(table[key], str):
+                raise ConfigError(f"{where} {key} must be a string, got {table[key]!r:.60}")
+        name = table["provider"]
+        if providers and name not in hooks.REVIEW_PROVIDERS:
+            raise ConfigError(
+                f"{where} provider {name[:40]!r} is not registered; "
+                f"registered: {sorted(hooks.REVIEW_PROVIDERS)}"
+            )
+        project = table["project"]
+        if (
+            not project
+            or len(project) > 200
+            or not project.isprintable()
+            or any(c.isspace() for c in project)
+        ):
+            raise ConfigError(
+                f"{where} project must be 1..200 printable characters without whitespace"
+            )
+        remote = table.get("remote", "origin")
+        if not BRANCH_RE.fullmatch(remote) or remote.startswith("-"):
+            raise ConfigError(f"{where} remote must match {BRANCH_RE.pattern} and not start with -")
+        if "api_url" in table:
+            _check_api_url(where, table["api_url"], urlsplit)
+        approvers = table.get("approvers", [])
+        if (
+            not isinstance(approvers, list)
+            or len(approvers) > 50
+            or not all(isinstance(a, str) and _RR_LOGIN_RE.fullmatch(a) for a in approvers)
+        ):
+            raise ConfigError(
+                f"{where} approvers must be a list of at most 50 logins matching "
+                f"{_RR_LOGIN_RE.pattern}"
+            )
+
+
+def _check_api_url(where: str, url: str, urlsplit: Callable[[str], Any]) -> None:
+    bad = f"{where} api_url must be https://, or http:// to 127.0.0.1 or localhost, "
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname
+        parts.port  # noqa: B018 -- raises ValueError for a bad port
+    except ValueError:
+        raise ConfigError(bad + "got an invalid URL") from None
+    if parts.scheme not in ("https", "http") or not host:
+        raise ConfigError(bad + f"got {url[:80]!r}")
+    if parts.scheme == "http" and host not in ("127.0.0.1", "localhost"):
+        raise ConfigError(bad + f"got {url[:80]!r}")
+    if parts.username is not None or parts.password is not None or "@" in parts.netloc:
+        raise ConfigError(f"{where} api_url must not contain user info")
+    if parts.query or parts.fragment:
+        raise ConfigError(f"{where} api_url must not contain a query or fragment")
+
+
+def _check_review_providers(cfg: Config) -> None:
+    """Post-plugin check: every provider name is registered."""
+    _check_review_requests(cfg.repos)
+
+
 def _check_gate_target(repos: dict, roles: dict) -> None:
     """Validate the gate-target keys of each repo (ADR-0028)."""
     for db, repo in repos.items():
@@ -457,6 +539,8 @@ class Config:
         _check_gate_rules(self.repos)
         _check_gate_backends(self.repos)
         _check_approval(self.repos)
+        # A plugin may register the provider later (startup); POST_LOAD_CHECKS then checks it.
+        _check_review_requests(self.repos, providers=not data.get("plugins"))
         self.gate_shell = list(self.general.get("gate_shell", DEFAULT_GATE_SHELL))
         self.roles = data["roles"]
         self.tools = data.get("tools", {})
@@ -580,6 +664,7 @@ def own_agent_workspace(path: Path) -> bool:
 # Checks run on a freshly loaded config before a reload replaces the current one;
 # `strategies` appends to it at import.
 POST_LOAD_CHECKS: list[Callable[[Config], None]] = []
+POST_LOAD_CHECKS.append(_check_review_providers)
 
 _SESSION_FLAGS = ("--session-id", "--resume", "-r", "--continue", "-c")
 _CODEX_RESUME = ("resume", "--last")
