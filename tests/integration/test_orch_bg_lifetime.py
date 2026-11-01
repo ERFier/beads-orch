@@ -51,7 +51,10 @@ def _stop(worker, child_pid):
     worker.wait()
     worker.stdout.close()
     if child_pid is not None and not _pid_gone(child_pid):
-        os.kill(child_pid, signal.SIGKILL)
+        try:
+            os.kill(child_pid, signal.SIGKILL)
+        except ProcessLookupError:  # it exited between the check and the kill
+            pass
 
 
 def test_no_orphan_orch_run_after_worker_sigkill(tmp_path):

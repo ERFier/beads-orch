@@ -185,9 +185,10 @@ def test_timeout_kills_child_and_removes_clone(clone_env, tmp_path):
             return False
         # A terminated child can remain a zombie until reaped by the host's init.
         statfile = Path(f"/proc/{pid}/stat")
-        if statfile.exists():
+        try:
             return statfile.read_text().rsplit(")", 1)[1].split()[0] != "Z"
-        return True
+        except (FileNotFoundError, ProcessLookupError):  # reaped between the kill and the read
+            return False
 
     deadline = time.monotonic() + 10
     while alive() and time.monotonic() < deadline:

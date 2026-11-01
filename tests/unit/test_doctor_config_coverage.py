@@ -359,7 +359,11 @@ def test_req339_repo_config_coverage(tmp_path, monkeypatch):
 
     from beads_orch import layers
 
-    (tmp_path.parent / "app").mkdir(exist_ok=True)
+    # The workspace root is the parent of the system repo: keep both under tmp_path, so no other
+    # test sharing pytest's base directory can touch the repo this one needs.
+    system = tmp_path / "system"
+    system.mkdir()
+    (tmp_path / "app").mkdir()
     seen = []
 
     def fake_git(*args, **kwargs):
@@ -367,7 +371,7 @@ def test_req339_repo_config_coverage(tmp_path, monkeypatch):
         return subprocess.CompletedProcess(args, 0, "", "")
 
     monkeypatch.setattr(layers, "git", fake_git)
-    ctx = load_context(tmp_path, extra='[repos.app]\npath = "app"\nbase_branch = "main"\n')
+    ctx = load_context(system, extra='[repos.app]\npath = "app"\nbase_branch = "main"\n')
     [line] = names(coverage(ctx), "repo-config")
     assert line.status == "warn" and "repos.*.repo_config" in line.hint
     assert seen[0][:2] == ("cat-file", "-e") and seen[0][2] == "main:.orch/repo.toml"
