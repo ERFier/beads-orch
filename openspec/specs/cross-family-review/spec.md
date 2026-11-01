@@ -17,7 +17,7 @@ A role of kind `review` SHALL accept `cross_family`, a boolean defaulting to fal
 - **THEN** `orch run` exits 2 naming `impl-simple` and `cross_family`
 
 ### Requirement: A cross-family review runs on another family
-For a review ticket of a `cross_family` role, orch SHALL keep the ticket's own last tool while its provider is not paused, else use the role's first tool whose provider is not paused and whose family differs from that of the tool of the reviewed ticket's last run. A tool's family SHALL be its `family`, else its provider.
+For a review ticket of a `cross_family` role without `tier`, orch SHALL keep the ticket's own last tool while its provider is not paused, else use the role's first tool whose provider is not paused and whose family differs from that of the tool of the reviewed ticket's last run. A role with `tier` SHALL choose by model-tiers. A tool's family SHALL be its `family`, else its provider.
 
 #### Scenario: Claude implementation, codex review
 - **WHEN** a ticket's last run used `claude-sonnet` and its review role sets `cross_family = true` with `tools = ["claude-opus", "codex"]`
@@ -35,8 +35,12 @@ For a review ticket of a `cross_family` role, orch SHALL keep the ticket's own l
 - **WHEN** a `security-sensitive` ticket's last run used `claude-sonnet` and the security review role sets `cross_family = true` with `tools = ["claude-opus", "codex"]`
 - **THEN** the security review ticket runs with `codex`
 
+#### Scenario: Role with tier
+- **WHEN** a ticket's last run used `codex` (tier `frontier`) and its review role sets `cross_family = true` and `tier = "standard"`
+- **THEN** the review ticket's tool is chosen at tier `frontier` or higher first, as model-tiers states
+
 ### Requirement: Fallback when no other family is available
-When no tool of the role outside the implementer's family is available, or the reviewed ticket's last tool is unknown, orch SHALL choose the tool as for any role and log the review ticket, the role, the implementer family and the chosen tool. It SHALL NOT hold the review.
+For a role without `tier`, when no tool of the role outside the implementer's family is available, or the reviewed ticket's last tool is unknown, orch SHALL choose the tool as for any role and log the review ticket, the role, the implementer family and the chosen tool. A role with `tier` SHALL fall back as model-tiers states. orch SHALL NOT hold the review.
 
 #### Scenario: Other provider paused
 - **WHEN** a ticket's last run used `claude-sonnet`, the review role lists `["claude-opus", "codex"]` with `cross_family = true`, and `openai` is paused
