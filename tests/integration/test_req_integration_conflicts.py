@@ -104,7 +104,8 @@ def test_req222_a_path_imitating_a_gate_line_makes_no_test_line(bd, monkeypatch)
     assert "\n" not in desc.strip().replace("\n\n", "")
 
 
-def test_req223_only_the_resolution_ticket_and_its_review_pass_the_hold(world):  # noqa: F811
+def test_req223_only_the_resolution_ticket_and_its_review_pass_the_hold(world, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(gitops, "q_all", lambda: [])
     world.record.update({"conflict": ["a.py"], "conflict_ticket": "e-1.1"})
     s = world.state
     s["reviews"] = {"db:e-1.2": "e-1.1", "db:e-1.9": "db-1.1"}
@@ -114,6 +115,17 @@ def test_req223_only_the_resolution_ticket_and_its_review_pass_the_hold(world): 
         assert gitops.held_change("db", tid, s) is not None
     assert gitops.resolution_of("db", "e-1.1", s) is not None
     assert gitops.resolution_of("db", "e-1.2", s) is None
+
+
+def test_js9i_a_question_blocking_the_resolution_ticket_passes_the_hold(world, monkeypatch):  # noqa: F811
+    world.record.update({"conflict": ["a.py"], "conflict_ticket": "e-1.1"})
+    qs = [
+        {"db": "db", "id": "e-1.7", "blocks": "e-1.1"},
+        {"db": "db", "id": "e-1.8", "blocks": "e-1.3"},
+    ]
+    monkeypatch.setattr(gitops, "q_all", lambda: qs)
+    assert gitops.held_change("db", "e-1.7", world.state) is None
+    assert gitops.held_change("db", "e-1.8", world.state) is not None
 
 
 def test_req221_changed_paths_while_a_ticket_is_open_create_nothing_more(bd):
