@@ -782,3 +782,37 @@ def test_req423_d_docker_compose_without_rootfs_field_starts(env, monkeypatch, t
         state = json.loads(env.state.read_text())
         assert "Rootfs" not in state["containers"][0]
         assert len(lease.containers) == 1
+
+
+def test_req423_compose_calls_use_only_the_lease_file(env):
+    with containers.lease("sys", COMPOSE, env.base, "t"):
+        dirs = lease_dirs()
+        assert len(dirs) == 1
+        assert sorted(p.name for p in dirs[0].iterdir()) == ["compose.yaml"]
+    calls = env.compose()
+    assert calls
+    for call in calls:
+        argv = call["argv"]
+        for arg in argv:
+            assert not arg.startswith(("--env-file", "--project-directory"))
+        assert argv.count("-f") == 1
+        file = Path(argv[argv.index("-f") + 1])
+        assert file.name == "compose.yaml"
+        assert file.parent.name.startswith("lease-")
+
+
+def test_req423_unpullable_image_tears_down_unstarted(env):
+    env.commit(json.dumps({"services": {"db": {"image": "orch-fake/unpullable"}}}), "unpullable")
+    base = git(env.repo, "rev-parse", "HEAD")
+    with pytest.raises(containers.EngineError):
+        with containers.lease("sys", COMPOSE, base, "t"):
+            pytest.fail("lease must fail")
+    calls = env.compose()
+    up = next(c["argv"] for c in calls if "up" in c["argv"])
+    assert "--no-build" in up
+    assert not [c for c in calls if "start" in c["argv"]]
+    assert [c for c in calls if "down" in c["argv"]]
+    assert env.objects() == {}
+    assert lease_dirs() == []
+    with containers.lease("sys", COMPOSE, env.base, "t"):
+        pass
