@@ -628,6 +628,11 @@ def test_req262_describe_missing_invalid(path, error, expected, no_host):
 
 
 def test_req337_status_host(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        schedule,
+        "MACHINE_ID_FILES",
+        (tmp_path / "machine-id", tmp_path / "dbus-machine-id"),
+    )
     monkeypatch.setattr(schedule.socket, "gethostname", lambda: "96897809c8ff")
     path = tmp_path / "machine.toml"
     lines = describe(None, Active(), path=path)
