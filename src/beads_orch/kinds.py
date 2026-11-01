@@ -16,6 +16,7 @@ from pathlib import PurePosixPath
 from . import approval, candidates, decisions, shared, specs
 from . import config as _config
 from . import strategies as _strategies
+from . import util as _util
 from .agents import (
     InstallChanged,
     Part,
@@ -48,7 +49,17 @@ from .beads import (
     set_status,
     write_gate_command,
 )
-from .config import C, all_dbs, base_of, is_system_level, key, repo_path, role_tools, root_of
+from .config import (
+    C,
+    all_dbs,
+    base_of,
+    derived_tools,
+    is_system_level,
+    key,
+    repo_path,
+    role_tools,
+    root_of,
+)
 from .flow import one_line
 from .gitops import (
     KeepError,
@@ -372,13 +383,32 @@ def _session_tool(s: dict, db: str, tid: str) -> str | None:
     return tool if isinstance(tool, str) else None
 
 
+def usable_tools(rc: dict) -> list[str]:
+    """role_tools(rc, C) without the derived tools whose program is missing from PATH
+    (ADR-0088 Decision 4). A listed tool is never skipped. Nothing is cached."""
+    derived = set(derived_tools(rc, C))
+    result = []
+    for t in role_tools(rc, C):
+        if t in derived:
+            cmd = C.tools[t].get("cmd")
+            if cmd:
+                try:
+                    found = _util.program_path(cmd[0])
+                except Exception:  # noqa: BLE001 - an unresolvable program counts as missing
+                    found = None
+                if found is None:
+                    continue
+        result.append(t)
+    return result
+
+
 def pick_tool(
     s: dict, db: str, tid: str, rc: dict, *, avoid_family: str | None = None
 ) -> str | None:
-    """choose_tool(role_tools(rc), paused_providers(s), last), last being the ticket's
+    """choose_tool(usable_tools(rc), paused_providers(s), last), last being the ticket's
     stored session tool; never creates a ticket entry."""
     return choose_tool(
-        role_tools(rc), paused_providers(s), _session_tool(s, db, tid), avoid_family=avoid_family
+        usable_tools(rc), paused_providers(s), _session_tool(s, db, tid), avoid_family=avoid_family
     )
 
 

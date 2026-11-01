@@ -49,7 +49,7 @@ from .beads import (
     set_status,
 )
 from .beads import bd as run_bd
-from .config import C, ConfigError, all_dbs, base_of, key, level_of, repo_path, role_tools
+from .config import C, ConfigError, all_dbs, base_of, key, level_of, repo_path
 from .flow import one_line
 from .gitops import (
     change_epic,
@@ -65,7 +65,7 @@ from .gitops import (
     ticket_base,
 )
 from .hooks import KINDS, emit, load_plugins
-from .kinds import NO_CHANGE_REASON, choose_tool, notify_deferred
+from .kinds import NO_CHANGE_REASON, choose_tool, notify_deferred, usable_tools
 from .notify import event as notify_event
 from .notify import safe, ticket_text
 from .shared import INSTANCE_RE, adopt, instance_id, migrate
@@ -386,7 +386,7 @@ def dispatchable(
             continue
         if mine:
             rc = C.roles[role]
-            tools = role_tools(rc)
+            tools = usable_tools(rc)
             if (
                 rc.get("kind") not in AGENTLESS_KINDS
                 and tools
