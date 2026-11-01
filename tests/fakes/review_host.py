@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import re
 import threading
-import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Literal
 from urllib.parse import parse_qs, unquote, urlsplit
@@ -31,6 +30,8 @@ class ReviewHost:
         self.approvals: dict[int, list[dict]] = {}
         self._push = True
         self._lock = threading.RLock()
+        self._timeout_release = threading.Event()
+        self._timeout_release.set()
         self.reset_failures()
 
     def __enter__(self) -> ReviewHost:
@@ -52,7 +53,7 @@ class ReviewHost:
                             "headers": dict(self.headers),
                         }
                     )
-                    failure, delay = host._failure, host._delay
+                    failure, timeout_release = host._failure, host._timeout_release
                     redirect = host._redirect
                 if redirect and parsed.path != urlsplit(redirect[0]).path:
                     self.send_response(redirect[1])
@@ -61,7 +62,7 @@ class ReviewHost:
                     self.end_headers()
                     return
                 if failure == "timeout":
-                    time.sleep(delay)
+                    timeout_release.wait()
                 with host._lock:
                     if isinstance(failure, int):
                         status, data = failure, {"message": "injected failure"}
@@ -89,7 +90,7 @@ class ReviewHost:
             do_GET = do_POST = do_PATCH = do_PUT = handle_api
 
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self._server.daemon_threads = True
+        self._server.daemon_threads = False
         self.url = f"http://127.0.0.1:{self._server.server_port}"
         if self.kind == "gitlab":
             self.url += "/api/v4"
@@ -98,6 +99,7 @@ class ReviewHost:
         return self
 
     def __exit__(self, *exc):
+        self.reset_failures()
         self._server.shutdown()
         self._server.server_close()
         self._thread.join()
@@ -138,9 +140,13 @@ class ReviewHost:
             self._push = push
 
     def fail(self, status: int | Literal["timeout"], delay: float = 1.0) -> None:
-        """Delay timeout responses; choose a delay above the client's timeout."""
+        """Inject a failure; timeout handlers wait until reset or teardown."""
         with self._lock:
             self._failure, self._delay = status, delay
+            if status == "timeout":
+                self._timeout_release = threading.Event()
+            else:
+                self._timeout_release.set()
 
     def oversize(self) -> None:
         with self._lock:
@@ -161,10 +167,13 @@ class ReviewHost:
 
     def reset_failures(self) -> None:
         with self._lock:
+            self._timeout_release.set()
             self._redirect: tuple[str, int] | None = None
             self._failure: int | Literal["timeout"] | None = None
             self._delay = 0.0
             self._oversized = self._malformed = self._foreign = False
+            self._timeout_release = threading.Event()
+            self._timeout_release.set()
 
     def _foreign_urls(self, value):
         if isinstance(value, list):
