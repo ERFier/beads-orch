@@ -3893,7 +3893,7 @@ def _complete_prompt_tickets(parsed_args) -> dict[str, str]:
 
 
 @_completer(with_args=True)
-def _complete_run_tickets(parsed_args) -> list[str]:
+def _complete_run_tickets(parsed_args) -> dict[str, str]:
     repos = set(_complete_dbs(parsed_args))
     last: dict[str, str] = {}
     for e in journal.read():
@@ -3902,7 +3902,35 @@ def _complete_run_tickets(parsed_args) -> list[str]:
         if e.get("type") == "agent" and isinstance(t, str) and isinstance(when, str):
             if e.get("repo") in repos and when >= last.get(t, ""):
                 last[t] = when
-    return sorted(last, key=lambda t: last[t], reverse=True)[:COMPLETE_MAX_TICKETS]
+    ids = sorted(last, key=lambda t: last[t], reverse=True)[:COMPLETE_MAX_TICKETS]
+    cached = _cache_read("run-tickets")
+    titles = cached if cached is not None else {}
+    if cached is None:
+        titles = {}
+        repos_with_ids = {
+            e["repo"]
+            for e in journal.read()
+            if e.get("ticket") in ids and isinstance(e.get("repo"), str)
+        }
+        for db in repos_with_ids & repos:
+            try:
+                rows = bd(db, "list", "--all", "--limit", "0", js=True)
+                if isinstance(rows, dict):
+                    rows = rows.get("issues", [])
+                if not isinstance(rows, list):
+                    continue
+                titles.update(
+                    {
+                        row["id"]: row.get("title")
+                        for row in rows
+                        if isinstance(row, dict) and row.get("id") in ids
+                    }
+                )
+            except Exception:  # noqa: BLE001 - a failed repo still offers its journal ids
+                continue
+        titles = _complete_titled({i: titles.get(i) for i in ids})
+        _cache_write("run-tickets", titles)
+    return _complete_titled({i: titles.get(i) for i in ids})
 
 
 def _open_titles(parsed_args) -> dict[str, str | None]:

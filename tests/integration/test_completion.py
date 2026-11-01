@@ -607,6 +607,18 @@ def test_req374_logs_offers_run_tickets_newest_first(cws):
     assert "list" not in bd_verbs(cws)
 
 
+def test_req375_logs_shows_ticket_title_in_zsh(cws):
+    ticket = make(cws, TOOLKIT, "Recently closed ticket")
+    cws.bd(TOOLKIT, "close", ticket)
+    put_runs(cws, (ticket, TOOLKIT, datetime.now(UTC).isoformat(timespec="seconds")))
+    env = {"_ARGCOMPLETE_SUPPRESS_SPACE": "1"}
+    got = tab(cws, "orch logs ", shell="zsh", env_extra=env)  # noqa: S604
+    assert got == [f"{ticket}:Recently closed ticket"]
+    calls = [json.loads(x)["argv"] for x in cws.log.read_text().splitlines()]
+    assert calls == [["list", "--all", "--limit", "0", "--json"]]
+    assert (cws.data / "completion-run-tickets.json").is_file()
+
+
 def test_req375_title_next_to_the_id(cws):
     t = make(cws, TOOLKIT, "Fix the login", "role:worker")
     line, env = "orch prompts show --ticket ", {"_ARGCOMPLETE_SUPPRESS_SPACE": "1"}
