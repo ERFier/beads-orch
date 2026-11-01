@@ -20,7 +20,7 @@ from typing import NamedTuple
 
 import beads_orch
 
-from . import approval, hooks, journal, pool, progress, strategies
+from . import approval, containers, hooks, journal, pool, progress, strategies
 from .beads import (
     GATE_KEY,
     HOLD_LABELS,
@@ -642,6 +642,7 @@ def _run_once(db, tid, tool, cwd, cmd, senv, snapshot, keep_role_labels, suffix,
     )
     exc = None
     leftovers = []
+    objects_before = None
     peak_rss_mb = cpu_s = None
     returncode = -1
     stdout = stderr = ""
@@ -659,6 +660,7 @@ def _run_once(db, tid, tool, cwd, cmd, senv, snapshot, keep_role_labels, suffix,
         ):
             # the wait for admission is not run time (it would lower the core estimate)
             t0, start, m0 = time.time(), journal.now(), time.monotonic()
+            objects_before = _engine_snapshot()  # after admission: the run's own window
             with progress.phase(
                 tid,
                 f"{kind} agent run ({tool})",
@@ -699,14 +701,18 @@ def _run_once(db, tid, tool, cwd, cmd, senv, snapshot, keep_role_labels, suffix,
         exc = e
     except (KeyboardInterrupt, pool.StartCancelled):
         # REQ-21 also covers an interrupt: sh has ended the leftovers; restore, then re-raise.
-        note = restore_ticket(db, tid, snapshot, keep_role_labels) if snapshot else None
-        if note:
-            log(f"{tid}: {note}")
+        try:
+            note = restore_ticket(db, tid, snapshot, keep_role_labels) if snapshot else None
+            if note:
+                log(f"{tid}: {note}")
+        finally:
+            _engine_sweep(objects_before, tid)
         raise
     seconds = time.time() - t0
     duration_s = time.monotonic() - m0
     end = journal.now()
     # REQ-21: end leftovers (sh above), restore the ticket, check the install, then read the result.
+    engine_objects = _engine_sweep(objects_before, tid)  # REQ-426, next to the leftover step
     restored = restore_ticket(db, tid, snapshot, keep_role_labels) if snapshot else None
     if restored:
         log(f"{tid}: {restored}")
@@ -738,6 +744,7 @@ def _run_once(db, tid, tool, cwd, cmd, senv, snapshot, keep_role_labels, suffix,
         "seconds": seconds,
         "timed_out": timed_out,
         "leftovers": leftovers,
+        "engine_objects": engine_objects,
         "peak_rss_mb": peak_rss_mb,
         "cpu_s": cpu_s,
         "restored": restored,
@@ -853,6 +860,26 @@ def _journal_run(db, tid, tool, strategy, role, attempt, session, cwd, run, kind
         )
     except Exception as e:  # noqa: BLE001 - the journal must not change a run's outcome
         log(f"{tid}: journal failed: {type(e).__name__}")
+
+
+def _engine_snapshot():
+    """Engine object ids before a run; None without `[containers]` or when listing failed."""
+    if "containers" not in (getattr(C, "raw", None) or {}):
+        return None
+    try:
+        if containers.settings(C) is None:
+            return None
+    except containers.EngineError as e:
+        log(f"engine snapshot before the agent run skipped: {e}")
+        return None
+    return containers.snapshot(C)
+
+
+def _engine_sweep(before, tid):
+    """The history line of the engine objects a run left (REQ-426), or None."""
+    if before is None:
+        return None
+    return containers.sweep(C, before, tid)
 
 
 def _leftover_text(leftovers):
@@ -1001,8 +1028,11 @@ def _run_agent(
         meta["continued"] = first
     runs = [run1, run] if first else [run]
     leftovers = [x for r in runs for x in r["leftovers"]]
-    if leftovers:
-        meta["leftovers"] = _leftover_text(leftovers)
+    # kinds.note_run records meta["leftovers"] in the history; the engine line rides along
+    notes = [_leftover_text(leftovers)] if leftovers else []
+    notes += [r["engine_objects"] for r in runs if r.get("engine_objects")]
+    if notes:
+        meta["leftovers"] = ". ".join(notes)
     restored = [r["restored"] for r in runs if r["restored"]]
     if restored:
         meta["restored"] = "; ".join(restored)
