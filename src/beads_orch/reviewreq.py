@@ -433,17 +433,18 @@ def build_title(tid: str, title: str) -> str:
     return text[:TITLE_MAX]
 
 
-def _fenced(text: str) -> str:
-    """text in a code fence longer than any run of backticks or tildes in it (at least 3)."""
+def fence(text: str) -> str:
+    """text (already cleaned) in a code fence longer than any backtick or tilde run in it."""
     longest = max((len(m) for m in re.findall(r"`+|~+", text)), default=0)
-    fence = "`" * max(3, longest + 1)
-    return f"{fence}\n{text}\n{fence}"
+    mark = "`" * max(3, longest + 1)
+    return f"{mark}\n{text}{'' if text.endswith(chr(10)) else chr(10)}{mark}"
 
 
 def build_body(provider: str, summary_entry: object, decision_entry: object, tip: str) -> str:
     """The description of a review request; agent-written text is cleaned, labelled and fenced.
 
-    The fence keeps host markup and quick actions (`/merge`, `Fixes #1`, `@user`) inert.
+    The fence keeps host markup and quick actions (`/merge`, `Fixes #1`, `@user`) inert. Only the
+    summary is cut to fit BODY_MAX; the fence and the orch-written parts stay whole.
     """
     text = summary_entry.get("text") if isinstance(summary_entry, dict) else None
     done = isinstance(summary_entry, dict) and summary_entry.get("status") == "done"
@@ -462,22 +463,28 @@ def build_body(provider: str, summary_entry: object, decision_entry: object, tip
         f"at this head; it does not merge on {approval.clean(provider)}.",
     ]
 
-    def build(summary: str | None) -> str:
+    def build(summary: str | None, cut: bool = False) -> str:
         lines = ["This request is kept up to date by orch (beads-orch).", ""]
         if summary is None:
             lines.append("No summary is available.")
         else:
-            lines += ["Summary (agent-written, not used for the decision):", "", _fenced(summary)]
+            lines += ["Summary (agent-written, not used for the decision):", "", fence(summary)]
+            if cut:
+                lines += ["", f"(summary cut at {len(summary)} characters)"]
         return "\n".join(lines + tail)
 
     if not (done and isinstance(text, str)):
         return build(None)[:BODY_MAX]
-    summary = approval.clean(text)[:BODY_MAX]
-    for _ in range(2):  # a shorter text never needs a longer fence
-        over = len(build(summary)) - BODY_MAX
-        if over > 0:
-            summary = summary[: max(0, len(summary) - over)]
-    return build(summary)[:BODY_MAX]
+    summary = approval.clean(text)
+    n = len(summary)
+    while True:
+        out = build(summary[:n], n < len(summary))
+        over = len(out) - BODY_MAX
+        if over <= 0:
+            return out
+        if n == 0:
+            return out[:BODY_MAX]
+        n = max(0, n - over)
 
 
 def _sha(body: str) -> str:

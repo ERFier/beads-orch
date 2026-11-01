@@ -210,12 +210,9 @@ def test_req460_no_table(rr):
         assert "review_request" not in rr.s["tickets"][f"{DB}:{tid}"]
 
 
-def test_req464_hostile_summary_is_fenced_on_the_host(rr, host):
+def test_req464_untrusted_text_is_fenced(rr, host):
     tid, tip = rr.unit()
-    hostile = (
-        "/merge\n/approve\nFixes #1\n@alice\n![x](https://evil.example/x.png)\n"
-        "<img src=x>\n" + "`" * 7
-    )
+    hostile = "/merge\nCloses #1\n@bob\n![x](https://evil.example/x.png)\n" + "`" * 7
     rr.s["tickets"][f"{DB}:{tid}"]["approval_summary"] = {
         "status": "done",
         "tip": tip,
@@ -228,6 +225,9 @@ def test_req464_hostile_summary_is_fenced_on_the_host(rr, host):
     close = lines.index(lines[start], start + 1)
     assert lines[start] == "`" * 8
     assert "\n".join(lines[start + 1 : close]) == hostile
+    outside = "\n".join(lines[:start] + lines[close + 1 :])
+    for bad in ("/merge", "Closes #1", "@bob"):
+        assert bad not in outside
 
 
 def test_req464_summary_saved_meanwhile_survives(rr, host, monkeypatch):

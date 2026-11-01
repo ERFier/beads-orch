@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from beads_orch import reviewreq as rr
 
 TIP = "ab" * 20
@@ -38,7 +40,7 @@ def test_req464_body_without_summary_says_so():
 def test_req464_body_is_cut_and_cleaned():
     huge = {"status": "done", "text": "a\x1b]52;c;eA==\x07b" + "y" * 100_000}
     text = body(summary=huge)
-    assert len(text) == 60_000
+    assert 59_900 < len(text) <= 60_000 and "(summary cut at " in text
     assert "\x1b" not in text and "\x07" not in text and "a?]52;c;eA==?b" in text
 
 
@@ -77,3 +79,72 @@ def test_req464_cut_summary_keeps_its_fence():
     lines = text.split("\n")
     start = next(n for n, x in enumerate(lines) if x.startswith("`"))
     assert lines.count(lines[start]) == 2 and "tip " in text and text.endswith("github.")
+    close = lines.index(lines[start], start + 1)
+    assert lines[close + 2].startswith("(summary cut at ")
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("plain", "`" * 3),
+        ("a ``` b", "`" * 4),
+        ("~~~~~", "`" * 6),
+        ("`" * 5, "`" * 6),
+        ("", "`" * 3),
+    ],
+)
+def test_req464_fence_is_longer_than_any_run(text, expected):
+    out = rr.fence(text)
+    assert out.startswith(expected + "\n") and out.endswith("\n" + expected)
+    assert out.count("\n") >= 1 and out.split("\n")[0] == expected
+
+
+def fenced_line_flags(text):
+    """Per line: True when it lies inside a fenced block (fence lines included), CommonMark."""
+    flags, opening = [], None
+    for line in text.split("\n"):
+        if opening is None:
+            if len(line) >= 3 and set(line) <= {"`"} | {"~"} and len(set(line)) == 1:
+                opening = (line[0], len(line))
+            flags.append(opening is not None)
+        else:
+            flags.append(True)
+            ch, n = opening
+            if set(line) == {ch} and len(line) >= n:
+                opening = None
+    assert opening is None, "unclosed fence"
+    return flags
+
+
+UNTRUSTED = [
+    "/merge",
+    "/approve",
+    "/label ~x",
+    "Closes #1",
+    "Fixes https://github.com/o/r/issues/2",
+    "@alice",
+]
+
+
+def test_req464_every_untrusted_line_is_inside_the_fence():
+    text = "\n".join([*UNTRUSTED, "```", "/merge", "~~~", "@alice", "````", "Closes #1"])
+    out = body(summary={"status": "done", "text": text})
+    lines = out.split("\n")
+    flags = fenced_line_flags(out)
+    for n, line in enumerate(lines):
+        if line in UNTRUSTED or line in ("```", "~~~", "````"):
+            assert flags[n], line
+    assert not any(flags[n] for n, x in enumerate(lines) if x.startswith(("Decision:", "tip ")))
+
+
+def test_req464_orch_written_parts_stay_outside_the_fence():
+    out = body(summary={"status": "done", "text": "```\nx"})
+    lines = out.split("\n")
+    flags = fenced_line_flags(out)
+    for want in (
+        "This request is kept up to date by orch (beads-orch).",
+        "Decision: score 55/40; rules: adr-dir:docs/adr",
+        f"tip {TIP[:12]}",
+    ):
+        assert not flags[lines.index(want)]
+    assert not flags[-1] and lines[-1].startswith("orch merges this locally after `orch approve`")
