@@ -41,6 +41,7 @@ COMPOSE_ENV_ALLOW = (
 _HOST_FILE_RE = re.compile(
     r"(?<![A-Za-z0-9_./-])(" + "|".join(HOST_FILE_WORDS) + r")(?![A-Za-z0-9_./-])"
 )
+_X_PODMAN_RE = re.compile(r"(?<![A-Za-z0-9_./-])x-podman(?![A-Za-z0-9_/-])")
 STDERR_LIMIT = 300
 DEFAULT_COMPOSE = {"podman": ("podman-compose",), "docker": ("docker", "compose")}
 SCHEMES = ("unix://", "ssh://", "tcp://")
@@ -341,6 +342,8 @@ def check_containers(
             rule = "security options"
         elif not _namespace_ok(host, row, inspect_rows, networks):
             rule = "namespace"
+        elif "Rootfs" in row and row["Rootfs"] != "":
+            rule = "rootfs"
         if rule:
             raise EngineError(f"{_safe(_row_name(row))[:NAME_LIMIT]}: {rule}")
 
@@ -402,8 +405,11 @@ def _volume_rows(cfg: Config, inspect_rows: list[dict[str, Any]], names: list[st
     return data
 
 
-def _rows(out: str) -> list[dict[str, Any]]:
-    """Rows of a JSON listing: one array, or one object per line (Docker)."""
+def _rows(out: str, strict: bool = False) -> list[dict[str, Any]]:
+    """Rows of a JSON listing: one array, or one object per line (Docker).
+
+    With `strict`, a non-empty listing that holds no JSON at all raises EngineError.
+    """
     text = out.strip()
     if not text:
         return []
@@ -416,6 +422,8 @@ def _rows(out: str) -> list[dict[str, Any]]:
                 data.append(json.loads(line))
             except ValueError:
                 continue
+        if strict and not data:
+            raise EngineError("listing is not JSON") from None
     if isinstance(data, dict):
         data = [data]
     return [r for r in data if isinstance(r, dict)] if isinstance(data, list) else []
@@ -499,6 +507,8 @@ def check_compose_text(text: str) -> None:
     if "!" in text:
         raise EngineError("lease refused: compose file contains exclamation mark")
     found = {m.group(1) for m in _HOST_FILE_RE.finditer(text)}
+    if _X_PODMAN_RE.search(text):  # also the dotted key x-podman.rootfs
+        found.add("x-podman")
     for word in HOST_FILE_WORDS:
         if word in found:
             raise EngineError(f"lease refused: compose file contains {word}")
@@ -618,7 +628,7 @@ def cleanup(cfg: Config) -> int:
             )
             found[kind] = [
                 i
-                for r in _rows(out)
+                for r in _rows(out, strict=True)
                 if _label_value(r, COMPOSE_PROJECT_KEY).startswith(prefix)
                 for i in [_row_id(r)]
                 if i

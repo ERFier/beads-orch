@@ -685,6 +685,102 @@ def test_req423_c_x_podman_prefix_word_not_refused():
     containers.check_compose_text("x-podman-foo: 1")
 
 
+@pytest.mark.parametrize("value", ["/", "/home/user", " ", 1, None, [], {}, True])
+def test_req423_d_rootfs_refused(value):
+    row = {**_row(), "Rootfs": value}
+    with pytest.raises(containers.EngineError) as raised:
+        containers.check_containers([row], "p")
+    assert str(raised.value) == "c1: rootfs"
+
+
+@pytest.mark.parametrize("extra", [{}, {"Rootfs": ""}])
+def test_req423_d_rootfs_missing_or_empty_passes(extra):
+    containers.check_containers([{**_row(), **extra}], "p")
+
+
+def test_req423_d_rootfs_is_the_last_rule():
+    row = {**_row(CapAdd=["SYS_ADMIN"]), "Rootfs": "/"}
+    with pytest.raises(containers.EngineError, match="c1: cap_add$"):
+        containers.check_containers([row], "p")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "services:\n  a:\n    image: x\n    x-podman:\n      rootfs: /\n",
+        "services:\n  a:\n    image: x\n    x-podman.rootfs: /\n",
+    ],
+)
+def test_req423_d_x_podman_word_rule_covers_rootfs(text):
+    with pytest.raises(containers.EngineError) as raised:
+        containers.check_compose_text(text)
+    assert str(raised.value) == "lease refused: compose file contains x-podman"
+
+
+@pytest.mark.parametrize("value", ["/:O", "relative/dir", "\n", True, False, 0])
+def test_req423_d_rootfs_hostile_values_refuse_the_sibling_not_the_first_row(value):
+    first = {**_row(), "Name": "ok1", "Rootfs": ""}
+    second = {**_row(), "Name": "c2", "Rootfs": value}
+    assert _refused([first, second]) == "c2: rootfs"
+
+
+@pytest.mark.parametrize("where", ["HostConfig", "Config"])
+def test_req423_d_rootfs_at_the_wrong_level_passes(where):
+    """Only the top-level inspect field Rootfs counts (REQ-423 (d)); a Rootfs key nested in
+    HostConfig or Config is not what the engine reports for a host root filesystem, so this
+    rule neither reads nor refuses it (other rules own those objects)."""
+    row = _row()
+    if where == "HostConfig":
+        row["HostConfig"]["Rootfs"] = "/"
+    else:
+        row["Config"] = {"Rootfs": "/"}
+    containers.check_containers([row], "p")
+
+
+def test_req423_d_rootfs_refusal_cuts_a_long_name_to_the_limit():
+    row = {**_row(), "Name": "n" * 200, "Rootfs": "/"}
+    msg = _refused([row])
+    assert msg == f"{'n' * 63}: rootfs"
+    assert containers.NAME_LIMIT == 63
+
+
+@pytest.mark.parametrize("path", ["/home/user/.ssh", "/run/user/1000", "/" + "d" * 299])
+def test_req423_d_rootfs_refusal_never_leaks_the_path(path):
+    msg = _refused([{**_row(), "Rootfs": path}])
+    assert msg == "c1: rootfs"
+    assert path not in msg and "/" not in msg
+
+
+def test_req423_d_bind_mount_rule_comes_before_rootfs():
+    row = {**_row(), "Rootfs": "/", "Mounts": [{"Type": "bind"}]}
+    assert _refused([row]) == "c1: bind mount"
+
+
+def test_req423_d_namespace_rule_comes_before_rootfs():
+    row = {**_row(NetworkMode="ns:/proc/1/ns/net"), "Rootfs": "/"}
+    assert _refused([row]) == "c1: namespace"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "services:\n  a:\n    image: x\n      # note\n    x-podman:\n        rootfs: /\n",
+        "services:\n  a:\n    image: x\n    x-podman:\n      # why\n\n      rootfs: /\n",
+        "services: {a: {image: x, x-podman: {rootfs: /}}}",
+        "{x-podman: {rootfs: /}}",
+        'services:\n  a:\n    "x-podman.rootfs": "/"\n',
+        '{"services": {"a": {"image": "x", "x-podman": {"rootfs": "/"}}}}',
+        "x-podman:\n  rootfs: /\nservices:\n  a:\n    image: x\n",
+    ],
+)
+def test_req423_d_x_podman_rootfs_forms_refused_without_leaking(text):
+    with pytest.raises(containers.EngineError) as raised:
+        containers.check_compose_text(text)
+    msg = str(raised.value)
+    assert msg == "lease refused: compose file contains x-podman"
+    assert "/" not in msg and "rootfs" not in msg
+
+
 @pytest.mark.parametrize(
     "opts",
     [
