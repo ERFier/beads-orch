@@ -388,6 +388,15 @@ prompt = "proposer.md"
 # [repos.my-system.pipeline.commands]
 # install = "pipx install --force 'my-tool @ git+file://{repo}@{tag}'"
 
+# Container engine: uncomment to let orch reach a rootless Podman or a remote engine; see docs/extending.md.
+# [containers]
+# engine = "podman"              # "podman" or "docker"
+# compose = ["podman-compose"]   # argument list; ["docker", "compose"] for docker
+# endpoint = ""                  # "", "unix://...", "ssh://user@host", "tcp://host:2376" (docker, with tls_dir); or { secret = "..." }
+# # tls_dir = "/path/certs"      # ca.pem, cert.pem, key.pem; required for tcp://
+# allow_rootful = false          # a rootful local engine is used only with true
+# agent_objects = "remove"       # "report" where the engine is shared with interactive use
+
 [roles.spec-archive]
 level = "repo"
 kind = "openspec-archive"   # archives a finished OpenSpec change with the CLI

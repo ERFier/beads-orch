@@ -22,6 +22,7 @@ from . import (  # noqa: F401 - register the built-in kinds
     approval,
     archive,
     candidates,
+    containers,
     flow,
     journal,
     kinds,
@@ -1235,6 +1236,12 @@ def run(once=False, max_tickets=None):
     util.open_console_log(C.data / "console.log")
     release = _acquire_lock(C.data / "orch.lock")
     try:
+        # No other orch of the workspace runs now (ADR-0046): leftovers are safe to remove.
+        try:
+            if containers.settings(C) is not None:
+                containers.cleanup(C)
+        except Exception as e:  # noqa: BLE001 - a failing clean-up never stops the loop
+            log(f"engine clean-up at start failed: {one_line(str(e))}")
         preflight.check(C)
         for line in secrets.unresolved(C.raw, C.keyring_service):
             log(line)

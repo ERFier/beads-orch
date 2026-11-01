@@ -52,6 +52,58 @@ is used the shell must be POSIX-compatible. An invalid value stops every `orch` 
 with exit 2 (on reload the previous configuration is kept). Preflight resolves and probes
 the shell and logs `preflight: gate shell is <resolved>`.
 
+## Container engine (`[containers]`, ADR-0083)
+
+Without a `[containers]` table orch never starts an engine program. With it, `containers.py` (the only module that does) reaches one engine for the workspace: `orch doctor` checks it (`container-engine`), `orch run` removes orch's leftover objects at start, and every agent run is bracketed by a snapshot and a sweep.
+
+```toml
+[containers]
+engine = "podman"              # "podman" or "docker"
+endpoint = ""                  # "", "unix://...", "ssh://user@host", "tcp://host:2376"; or { secret = "..." }
+compose = ["podman-compose"]   # argument list; ["docker", "compose"] for docker
+# tls_dir = "/path/certs"      # ca.pem, cert.pem, key.pem; required for tcp://
+# allow_rootful = false
+# agent_objects = "remove"     # or "report"
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `engine` | required (no default) | `podman` or `docker`; a present `[containers]` table must select one explicitly |
+| `endpoint` | `""` | empty (the engine's own default), `unix://`, `ssh://` or `tcp://`; a secret reference is allowed ([Secret keys](#secret-keys-adr-0035)). Other schemes are refused |
+| `compose` | `["podman-compose"]` (`["docker", "compose"]` for `docker`) | the compose program as a non-empty argument list, never a string |
+| `tls_dir` | unset | directory with `ca.pem`, `cert.pem`, `key.pem`; used only for `tcp://` |
+| `allow_rootful` | `false` | permit a rootful local engine |
+| `agent_objects` | `"remove"` | `remove` or `report`, see the sweep below |
+
+A wrong type, an unknown key or an unknown value is a configuration error naming `containers.<key>`.
+
+### Variants and their trade-offs
+
+| Variant | Recognised by | Trade-off |
+|---|---|---|
+| `rootless-local` | no endpoint or `unix://`, and `info` reports rootless | the default and the supported case (rootless Podman); no root on the host |
+| `remote` | `ssh://`, or `tcp://` with `engine = "docker"` and `tls_dir` | no host paths exist on the engine's side; needs a reachable host |
+| `rootful-local` | no endpoint or `unix://`, and `info` does not report rootless | only with `allow_rootful = true`, and doctor warns: Docker-outside-of-Docker (socket mount) gives every agent of the operator's uid root on the host; Docker-in-Docker is the same when the user reaches its socket |
+| `refused` | `tcp://` without `tls_dir`, `tcp://` with Podman, any other scheme | never used; doctor fails |
+
+Leases and the start clean-up run only for the first three; for `refused` they log the variant and do nothing.
+
+### The lease API
+
+`containers.lease(repo, compose_path, base_rev, name, keep_volumes=False)` is a context manager for a compose project that later features (such as gate services) use. It takes no configuration argument: it uses the loaded workspace configuration. Its rules:
+
+- **Base revision only.** The compose file is the output of `git show <base_rev>:<compose_path>`, and `base_rev` must be a commit of the repo's base branch. A worktree or agent branch is never read.
+- **No bind mounts.** A container with a bind mount (the engine socket included), `Privileged`, added devices or capabilities, or host network, PID or IPC mode refuses the lease. Use named volumes.
+- **Test data** enters through named volumes filled by init containers or `<engine> cp`, which is the caller's job.
+- **No builds.** Only the one compose file is written, so `build:` has no context and fails; use images.
+- **Named and torn down.** The project is `orch-<workspace id>-<repo>-<name>`; every object is found by its compose project label. Teardown runs on exit, exception, interrupt and timeout (`down`, with `-v` unless `keep_volumes`, then the labelled leftovers).
+
+### Start clean-up and agent sweep
+
+At `orch run` start (also `--once`), once the instance lock is held, orch removes every container, pod, volume and network whose compose project label starts with `orch-<workspace id>-`: what a crash or reboot left behind. A failing clean-up is logged and the loop starts.
+
+Removing the engine variables from an agent's environment does not stop it from running `podman`. So orch lists the engine's containers, pods, volumes and networks before each agent run and, afterwards, handles every new object that no open lease owns: with `agent_objects = "remove"` it removes them and records `Removed <n> engine object(s) the agent run left` in the ticket's history; with `"report"` it only logs and records `Found <n> ...`. The sweep compares ids, not times, so it also catches objects a human creates on the same engine during the run. **Set `agent_objects = "report"` where the engine is shared with interactive use.**
+
 ## Per-run temp dirs (`[workspace] temp_root`, ADR-0042)
 
 Every gate run (attempt, merge and release gates, each rerun, pipeline `command:` steps, the
@@ -1723,7 +1775,7 @@ Agents run in a scrubbed environment and call orch back through a generated wrap
 - `PATH`, with `<data_dir>/bin` first.
 - `TMPDIR`, `TEMP` and `TMP`: the run's own temp dir below `[workspace] temp_root`, shared with its continuation run and removed afterwards ([Per-run temp dirs](#per-run-temp-dirs-workspace-temp_root-adr-0042)). The agent's own test runs inherit it.
 
-**Variables orch scrubs:** `ORCH_CONFIG`, `VIRTUAL_ENV`, `PYTHONHOME` and `PYTHONPATH` are removed. The interpreter's scripts directory (and the active venv's `bin`) is removed from `PATH`. An agent therefore neither sees the `orch.toml` path nor gets orch's Python environment.
+**Variables orch scrubs:** `ORCH_CONFIG`, `VIRTUAL_ENV`, `PYTHONHOME` and `PYTHONPATH` are removed, and so are `DOCKER_HOST`, `DOCKER_CONTEXT`, `DOCKER_CERT_PATH`, `DOCKER_TLS_VERIFY`, `CONTAINER_HOST`, `CONTAINER_CONNECTION` and `CONTAINER_SSHKEY` ([Container engine](#container-engine-containers-adr-0083)). The interpreter's scripts directory (and the active venv's `bin`) is removed from `PATH`. An agent therefore neither sees the `orch.toml` path nor gets orch's Python environment.
 
 **The wrapper:** `<data_dir>/bin/orch-agent` is rewritten at every `orch run` start. It pins the package import path (`PYTHONPATH`) for its own process only, so the agent environment itself keeps no `PYTHONPATH`. It offers `ask`, `backlog`, `ids` and `result`. Outside an agent run, `orch-agent` exits with a message pointing to `orch ask` and `orch backlog`. `ask` and `backlog` are idempotent: a replayed call with identical values reuses the existing open question or finding.
 

@@ -43,7 +43,7 @@ The rendered prompt of every agent run SHALL NOT contain the path of the interpr
 - **THEN** it exits non-zero, says it is only available inside agent runs and points to `orch ask`
 
 ### Requirement: Agents run without the dispatcher's Python environment
-orch SHALL start agent processes without `ORCH_CONFIG`, `VIRTUAL_ENV`, `PYTHONHOME` and `PYTHONPATH`, without any variable whose name starts with `ORCH_SECRET_`, and without the `env` variables named by secret references in the loaded configuration. It SHALL remove the scripts directory of the interpreter running orch from the agent's `PATH`. All other variables from orch's own environment SHALL be passed on unchanged, as SHALL `BEADS_DIR`, `ORCH_DB` and `ORCH_TICKET` set for the run.
+orch SHALL start agent processes without `ORCH_CONFIG`, `VIRTUAL_ENV`, `PYTHONHOME`, `PYTHONPATH`, `DOCKER_HOST`, `DOCKER_CONTEXT`, `DOCKER_CERT_PATH`, `DOCKER_TLS_VERIFY`, `CONTAINER_HOST`, `CONTAINER_CONNECTION` and `CONTAINER_SSHKEY`, without any `ORCH_SECRET_` variable, and without the `env` variables of secret references in the configuration. It SHALL drop the running interpreter's scripts directory from the agent's `PATH`, and pass on all other variables plus `BEADS_DIR`, `ORCH_DB` and `ORCH_TICKET`.
 
 #### Scenario: orch started from an activated venv
 - **WHEN** orch runs with `VIRTUAL_ENV=/w/.venv` and `PATH=/w/.venv/bin:/usr/bin`, and an agent runs `env`
@@ -56,6 +56,10 @@ orch SHALL start agent processes without `ORCH_CONFIG`, `VIRTUAL_ENV`, `PYTHONHO
 #### Scenario: Secret variables in orch's environment
 - **WHEN** orch runs with `ORCH_SECRET_NTFY_URL=a`, `NTFY_TOKEN=b` and `HOME=/h`, `orch.toml` has `ntfy_token = { secret = "ntfy-token", env = "NTFY_TOKEN" }`, and an agent runs `env`
 - **THEN** the output has `HOME=/h` and neither `ORCH_SECRET_NTFY_URL` nor `NTFY_TOKEN`
+
+#### Scenario: Engine endpoint in orch's environment
+- **WHEN** orch runs with `DOCKER_HOST=unix:///run/docker.sock`, `CONTAINER_HOST=ssh://u@h` and `HOME=/h`, with or without a `[containers]` table, and an agent runs `env`
+- **THEN** the output has `HOME=/h` and neither `DOCKER_HOST` nor `CONTAINER_HOST`
 
 ### Requirement: Dispatcher commands refuse to act on their own run's workspace
 Inside an agent run, `orch run`, `plan`, `approve`, `answer`, `notify` and every action of `orch secret` SHALL exit non-zero without side effects when the configuration they resolve belongs to the workspace of that run. These commands SHALL work normally against any other workspace. Read-only commands and `ask`/`backlog` SHALL work in all cases.
@@ -108,3 +112,22 @@ For every leftover process orch terminates, it SHALL log one line naming the tic
 #### Scenario: Nothing left
 - **WHEN** all processes of the agent run have exited
 - **THEN** orch logs nothing about leftover processes
+
+### Requirement: orch removes engine objects an agent run leaves behind
+When `[containers]` is set, orch SHALL list the engine's containers, pods, volumes and networks before and after each agent run. Every new object outside a lease open in the process SHALL be removed (`agent_objects = "remove"`, default) or kept (`report`), each logged with kind, id and name, and summarised in one line of the ticket's history. A failing listing SHALL be logged and SHALL NOT fail the run.
+
+#### Scenario: Agent starts a container
+- **WHEN** an agent runs `podman run -d alpine sleep 1000` with the fake engine and ends its run
+- **THEN** the container is removed before the gate, the log names it, and the ticket's history says one engine object was removed
+
+#### Scenario: Report mode
+- **WHEN** `agent_objects = "report"` and an agent creates a volume
+- **THEN** the volume still exists, and the log and the ticket's history name it
+
+#### Scenario: Lease open during the run
+- **WHEN** a lease of orch is open while an agent run creates nothing
+- **THEN** the lease's containers are untouched and nothing is logged about engine objects
+
+#### Scenario: No containers table
+- **WHEN** `orch.toml` has no `[containers]` table and an agent run ends
+- **THEN** orch calls no engine program

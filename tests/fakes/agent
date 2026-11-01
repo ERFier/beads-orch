@@ -45,6 +45,13 @@ def direct_path():
                 return m.group(1)
     return None
 def res(x):
+    for marker, cmd in (("FAKE_ENGINE_RUN", ["run", "-d", "alpine", "sleep", "1000"]),
+                        ("FAKE_ENGINE_VOLUME", ["volume", "create", "agentvol"])):
+        if marker in p:
+            try:
+                subprocess.run(["podman", *cmd], capture_output=True)
+            except OSError:
+                pass  # no engine on PATH: ignored
     m = re.search(r"FAKE_SLEEP:\s*(\d+(?:\.\d+)?)", p)
     if m:
         time.sleep(float(m.group(1)))
