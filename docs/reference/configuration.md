@@ -1,7 +1,113 @@
 # Configuration reference
 
 This reference lists the keys in the bundled configuration templates; see
-[Extending orch](../extending.md) for the rest of the configuration contract.
+[Extending orch](../extending.md) for the rest of the configuration contract. The "Scopes" column
+shows where each key may be set; it is generated from the key catalog (`confkeys.KEYS`, ADR-0086),
+and `-` would mark a key the catalog does not declare. [Scopes and layers](#scopes-and-layers)
+explains the columns' meaning.
+
+## Scopes and layers
+
+orch merges its configuration from seven scopes, in this order; a later scope wins
+([ADR-0086](../adr/0086-layered-config.md)):
+
+| # | Scope | Source | Named by |
+|---|-------|--------|----------|
+| 0 | orch | the defaults of the key catalog | the package |
+| 1 | team | the team file (below) | `[team]` in `orch.toml` |
+| 2 | user | `$ORCH_USER_CONFIG` if set and non-empty, else `%APPDATA%\orch\user.toml` on Windows, else `orch/user.toml` below `$XDG_CONFIG_HOME` or `~/.config` | discovery |
+| 3 | machine | `machine.toml`, found as before (`ORCH_MACHINE_CONFIG`, `%APPDATA%`, `XDG_CONFIG_HOME`) | discovery |
+| 4 | workspace | `orch.toml` | `--config` or discovery |
+| 5 | repo | the repo file (below) | `[repos.X] repo_config` |
+| 6 | component | the repo's gate rules; each rule's `paths` is the component | the gate rules |
+
+A missing user or machine file is an empty layer. A user file that exists but cannot be read or
+parsed fails the load, as `machine.toml` does.
+
+### The merge rule
+
+- **Tables add.** They merge key by key, recursively (`[roles.*]`, `[tools.*]`, `[notify.events]`,
+  `[repos.X]`).
+- **Leaves replace.** A scalar, an array or an array of tables set in a later scope replaces the
+  earlier value as a whole. Arrays never concatenate; `gate_rules` is one such array.
+- **`[layer] unset = ["<key>", ...]`** removes the values of earlier scopes before the layer's own
+  values apply, so the catalog default applies again. In a repo file a key is relative to the repo
+  (`"gate_rules"` means `repos.X.gate_rules`).
+- **`[layer] lock = ["<key>", ...]`** lists keys the scope itself may set. A later scope that sets or
+  unsets a locked key, or a key below it, is an error naming both files and lines. Locking a key
+  the scope may not set is an error too.
+
+`[layer]` is reserved in every layer file, has only `unset` and `lock`, and never reaches the
+configuration. Each listed key must be declared in the catalog or be a table prefix of declared keys
+such as `notify.events`.
+
+### Trust classes
+
+Each key has a trust class, which decides the scopes that may set it. A key set in a scope the class
+does not allow fails the load: `<file>:<line>: <key> may not be set in the <scope> scope (allowed: ...)`.
+In the user, team and repo files an undeclared key fails the same way (`unknown key`); in `orch.toml`
+unknown keys behave as before.
+
+| Class | Allowed scopes | Examples |
+|-------|----------------|----------|
+| `secret` | user, machine, workspace | `notify.ntfy_url`, `notify.ntfy_token`, `secrets.keyring_service` |
+| `exec` | machine, workspace | `tools.*.cmd`, `tools.*.args`, `general.gate_shell`, `repos.*.gate_backends` |
+| `gate` | workspace, repo (component through gate rules) | `repos.*.test_command`, `gate_setup`, `gate_rules`, `test_budget`, `gate_rerun` |
+| `policy` | workspace | `repos.*.approval`, `path`, `base`, `level`, `repo_config`, `[workspace]`, `[plugins]`, `[team]`, `roles.*.tools` |
+| `machine` | machine | `host.*`, `schedule.*`, `profiles.*` |
+| `personal` | team, user, machine, workspace | `notify.channels`, `notify.events` |
+| `shared` | team, workspace (and repo for keys below `repos.*`) | `roles.*.description`, `roles.*.notes`, `candidates.*`, other `general.*` keys |
+
+A key whose value becomes a program, an argument list, a plugin file, a branch move, an approval, a
+path outside the layer's root or a secret is never set by a team or repo scope. Gate commands are the
+one exception, and only for the repo scope: the repo file is reviewed, because orch reads it only
+from the repo's base branch. Every key `orch.toml` accepts keeps `workspace` among its scopes.
+
+### The repo file
+
+`[repos.X] repo_config` names a relative path inside the repo, such as `".orch/repo.toml"` (no `..`
+segment, at most 200 characters). orch reads it with `git show <base>:<path>` from the tip of the
+repo's base branch, never from a worktree, so an agent's edit has no effect until a human-approved
+merge lands it. Its top-level keys are the repo's keys (`test_command`, `[[gate_rules]]`, `notes`);
+it may hold `[layer]`. Keys outside the repo are errors.
+
+A repo file that is missing on the base branch, does not parse, sets a key the repo scope may not set
+or breaks a lock is **ignored as a whole**: orch logs `<db>: repo config ignored: <reason>` once per
+base tip, `orch doctor` (`config-layers`) reports `fail`, and the repo runs with its workspace values.
+orch does not discover `.orch/repo.toml` by itself; doctor points out one that nobody reads.
+
+### The team file
+
+`[team]` in `orch.toml` has one of two forms. orch never fetches anything.
+
+- **git:** `path` (a directory relative to `orch.toml`, holding a git checkout), `rev` (a full 40- or
+  64-hex commit id; a branch or tag name is rejected) and `file` (default `orch-team.toml`). orch
+  reads `git -C <path> show <rev>:<file>`.
+- **package:** `package` (a distribution name) and `version`, which must equal the installed
+  version. The file is the one entry of the distribution's files named `file` (default
+  `orch-team.toml`). The package is never imported, so no team code runs.
+
+A missing commit, another installed version, no or several matching files, or a parse error fails
+the load (exit 2). A team file may set only `shared` and `personal` keys, plus `[layer]`.
+
+### The user file
+
+`user.toml` (`ORCH_USER_CONFIG`, see the table above) holds a person's settings for every workspace
+they run: `personal` keys such as `notify.channels` and `notify.events`, and `secret` keys. It cannot
+set `exec` or `policy` keys, because one file would then change workspaces that never asked for it.
+
+### Inspecting the result
+
+`orch config show` prints each effective key with the scope, file and line that set it, and what it
+overrides or is locked by. See the [CLI reference](cli.md#orch-config-show).
+
+### Rollback
+
+An older orch ignores `[team]`, `repo_config` and `[layer]` in `orch.toml`, does not read
+`user.toml` or the repo file, and ignores machine keys other than schedule, profiles and host.
+Settings moved there are then lost until the operator copies them back into `orch.toml`.
+
+## Template keys
 
 ```{include} generated/configuration.md
 ```

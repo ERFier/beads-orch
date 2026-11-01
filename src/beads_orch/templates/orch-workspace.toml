@@ -114,6 +114,13 @@ notes = "Application repo; consumes my-lib."
 # command = "make docs"
 # stages  = ["integration", "base"]   # optional; default attempt, integration, base
 
+# [repos.my-app.review_requests]   # push a waiting unit's branch and open a pull/merge request (ADR-0090)
+# provider  = "github"          # or "gitlab", or a plugin's name
+# project   = "acme/app"        # GitHub owner/name; GitLab path or numeric id
+# remote    = "origin"          # the git remote orch pushes to
+# token     = { secret = "github-app" }   # a secret reference only, never the token itself
+# approvers = ["alice"]         # logins whose approval counts; empty = only orch approve
+
 # [repos.my-app.approval]         # used only with require_approval = "policy"; validated in every mode
 # threshold      = 40             # a merge needs a human at or above this score
 # labels         = ["security-sensitive"]   # labels are set by planner agents and can be removed by any agent with bd:
@@ -161,6 +168,7 @@ cmd = ["claude", "-p", "{prompt}", "--model", "opus",
        "--permission-mode", "acceptEdits", "--allowedTools", "Bash,Read,Edit,Write,Glob,Grep"]
 add_dir_flag = "--add-dir"
 coauthor = "Claude Opus <noreply@anthropic.com>"
+# tier = "frontier"   # small | standard | frontier; roles can then ask for a tier (ADR-0088)
 
 [tools.claude-opus-readonly]
 cmd = ["claude", "-p", "{prompt}", "--model", "opus",
@@ -168,16 +176,20 @@ cmd = ["claude", "-p", "{prompt}", "--model", "opus",
        "--disallowedTools", "Bash,Edit,NotebookEdit"]
 add_dir_flag = "--add-dir"
 coauthor = "Claude Opus <noreply@anthropic.com>"
+# tier = "frontier"   # small | standard | frontier; roles can then ask for a tier (ADR-0088)
+# capabilities = ["read-only"]  # must describe the cmd; orch does not check it
 
 [tools.claude-sonnet]
 cmd = ["claude", "-p", "{prompt}", "--model", "sonnet",
        "--permission-mode", "acceptEdits", "--allowedTools", "Bash,Read,Edit,Write,Glob,Grep"]
 add_dir_flag = "--add-dir"
 coauthor = "Claude Sonnet <noreply@anthropic.com>"
+# tier = "standard"   # small | standard | frontier; roles can then ask for a tier (ADR-0088)
 
 [tools.qwen]
 cmd = ["opencode", "run", "-m", "ollama/qwen3.8:27b", "{prompt}"]
 coauthor = "Qwen3.8 27B <noreply@localhost>"
+# tier = "small"   # small | standard | frontier; roles can then ask for a tier (ADR-0088)
 
 # codex-cli 0.160 or later is required. codex runs without its own
 # sandbox and without approval prompts; its isolation is the ticket's worktree, the scrubbed
@@ -185,6 +197,7 @@ coauthor = "Qwen3.8 27B <noreply@localhost>"
 [tools.codex]
 cmd = ["codex", "exec", "--dangerously-bypass-approvals-and-sandbox", "{prompt}"]
 coauthor = "OpenAI Codex <noreply@openai.com>"
+# tier = "frontier"   # small | standard | frontier; roles can then ask for a tier (ADR-0088)
 
 # ---------------------------------------------------------------- Roles
 # level:     "system" (tickets in the system DB) or "repo" (tickets in a project DB)
@@ -206,6 +219,8 @@ kind = "work"
 description = "System ADRs and interchange contracts between repos."
 tool = "claude-opus"
 # tools = ["claude-opus", "codex"]  # alternatives on the same tier, preferred first; exclusive with tool
+# tier = "frontier"  # or: derive the tools from the tier (listed tools come first)
+# needs = []  # capability tokens every matching tool must declare (tool `capabilities`)
 prompt = "system-architect.md"
 reference = "all"
 run_tests = false
