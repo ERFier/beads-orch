@@ -30,7 +30,11 @@ def _run(cmd, cwd):
         r = sh(cmd, cwd=cwd, check=False, timeout=C.general.get("timeout_s", 3600), group=True)
     except (subprocess.TimeoutExpired, FileNotFoundError) as e:
         return False, repr(e)
-    return r.returncode == 0, (r.stdout + r.stderr)[-2000:]
+    output = r.stdout + r.stderr
+    # OpenSpec validation prints errors before potentially thousands of warning lines. Keep
+    # those warnings from pushing the actionable failure out of the diagnostic tail.
+    lines = [line for line in output.splitlines() if "⚠ [WARNING]" not in line]
+    return r.returncode == 0, "\n".join(lines)[-2000:]
 
 
 def _drop_sent_back(db, tid, s) -> bool:
