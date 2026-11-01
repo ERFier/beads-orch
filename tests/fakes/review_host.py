@@ -126,6 +126,12 @@ class ReviewHost:
             if approval not in self.approvals[iid]:
                 self.approvals[iid].append(approval)
 
+    def unapprove(self, iid: int, login: str) -> None:
+        with self._lock:
+            self.approvals[iid] = [
+                a for a in self.approvals[iid] if a["user"]["username"] != login
+            ]
+
     def set_permission(self, push: bool) -> None:
         with self._lock:
             self._push = push
