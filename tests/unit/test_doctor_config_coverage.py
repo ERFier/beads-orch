@@ -354,6 +354,26 @@ def test_req340_plugin_raising(plugin_doctor):
     assert code == 0
 
 
+def test_engine_not_configured(feature_context):
+    from beads_orch import containers  # noqa: F401  (registers container-engine)
+
+    hooks.FEATURES.append(
+        hooks.Feature(
+            **{
+                "name": "container-engine",
+                "since": "0.46",
+                "keys": ("containers",),
+                "docs": "docs/extending.md",
+                "summary": "engine",
+                "applies": containers._configured,
+                "configured": containers._configured,
+            }
+        )
+    )
+    lines = run(feature_context, only=["config-coverage"])
+    assert not any("container-engine" in line.message for line in lines)
+
+
 def test_req339_repo_config_coverage(tmp_path, monkeypatch):
     import subprocess
 

@@ -23,7 +23,7 @@ from typing import NamedTuple
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
-from . import __version__, beads, gitops, journal, secrets
+from . import __version__, beads, containers, gitops, journal, secrets
 from . import pipeline as _pipeline  # noqa: F401  (registers the built-in features)
 from . import strategies as _strategies  # noqa: F401  (registers the strategies)
 from .config import (
@@ -1608,6 +1608,31 @@ def _check_secrets(ctx: Context) -> list[Result]:
     return results or [Result("ok", "no secret references", "")]
 
 
+def _containers(ctx: Context) -> list[Result]:
+    cfg = _cfg(ctx)
+    if not has_key(cfg.raw, "containers"):
+        return [Result("ok", "skipped: no [containers] table", "")]
+    try:
+        st = containers.settings(cfg)
+        if st is None:
+            return [Result("ok", "skipped: no [containers] table", "")]
+        if shutil.which(st.engine) is None:
+            return [Result("fail", f"{st.engine} not found on PATH", f"install {st.engine}")]
+        kind = containers.variant(cfg)
+        containers.compose_call(cfg, ["version"], timeout=containers.ENGINE_TIMEOUT)
+    except containers.EngineError as e:
+        return [Result("fail", str(e), "see [containers] in docs/extending.md")]
+    if kind == "rootful-local":
+        return [
+            Result(
+                "warn",
+                "agents with the operator's uid can reach a rootful engine (R-181)",
+                "unset containers.allow_rootful or use a rootless or remote engine",
+            )
+        ]
+    return [Result("ok", f"{st.engine} engine, variant {kind}", "")]
+
+
 def _gate_backends(ctx: Context) -> list[Result]:
     from . import approval
     from .config import GATE_STAGES
@@ -1712,6 +1737,12 @@ _BUILTINS: tuple[Check, ...] = (
         "host",
         _config_coverage,
         doc="Opt-in features of this orch are set up in orch.toml.",
+    ),
+    Check(
+        "containers",
+        "host",
+        _containers,
+        doc="The container engine resolves, its variant is accepted and compose answers.",
     ),
     Check("gate-shell", "host", _gate_shell, doc="The gate shell exists and keeps its cwd."),
     Check("roots", "host", _roots, doc="The worktree and snapshot roots are writable."),

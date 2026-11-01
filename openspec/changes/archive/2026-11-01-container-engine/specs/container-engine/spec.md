@@ -39,7 +39,7 @@ orch SHALL classify the engine as `rootless-local`, `rootful-local` or `remote` 
 - **THEN** the variant is `remote`
 
 ### Requirement: Compose files come from the base revision and are checked
-A lease SHALL write its compose file from `git show <rev>:<path>` of the repo's base branch into a fresh directory outside every worktree, and SHALL fail when `<rev>` is not on the base branch. It SHALL create the containers without starting them and SHALL tear the lease down unstarted when a container has a bind mount, is privileged, adds devices or capabilities, uses host network, PID or IPC, or lacks the project label.
+A lease SHALL write its compose file from `git show <rev>:<path>` of the base branch into a fresh directory outside every worktree, and SHALL fail before compose runs when `<rev>` is not on the base branch or the file can name a host file. It SHALL give compose an allow-listed environment, create the containers unstarted, and tear the lease down unstarted when a container has a bind mount, is privileged, adds devices or capabilities, uses host network, PID or IPC, or lacks the project label.
 
 #### Scenario: Compose file changed on an agent branch
 - **WHEN** an agent branch adds a bind mount of `/run/podman/podman.sock` to the compose file and a lease is opened on the base revision
@@ -56,6 +56,22 @@ A lease SHALL write its compose file from `git show <rev>:<path>` of the repo's 
 #### Scenario: Named volume
 - **WHEN** the compose file uses a named volume and no host path
 - **THEN** the containers start and the lease yields their names
+
+#### Scenario: Host file in the compose file
+- **WHEN** the base revision's compose file contains a backslash or one of the words `env_file`, `label_file`, `build`, `extends` or `include` (letters, digits, `_`, `-`, `.` and `/` count as word characters), for example `env_file: ../secrets.env`
+- **THEN** the lease fails naming the word or `backslash` without running a compose program
+
+#### Scenario: Word inside an image name
+- **WHEN** the compose file uses the image `org/build:1` and none of the words
+- **THEN** the lease is not refused for it
+
+#### Scenario: YAML tag in the compose file
+- **WHEN** the base revision's compose file contains a `!` character, for example the key `!!binary ZW52X2ZpbGU=` (which docker compose decodes to `env_file`) or `[ ! -f x ]` in a healthcheck
+- **THEN** the lease fails naming `exclamation mark` without running a compose program
+
+#### Scenario: Interpolation from orch's environment
+- **WHEN** orch's environment holds `GH_TOKEN` and a lease runs compose
+- **THEN** the compose program's environment holds only `PATH`, `HOME`, `USER`, `LANG`, `LC_ALL`, `TMPDIR`, `XDG_RUNTIME_DIR`, `XDG_CONFIG_HOME` from orch's environment and the endpoint variables, so no `GH_TOKEN`
 
 ### Requirement: Leases are named, labelled and torn down
 A lease SHALL use the compose project `orch-<workspace id>-<repo>-<name>`, restricted to `[a-z0-9_-]` and 63 characters, and SHALL refuse a name already open in the process. On every exit of the lease, including an exception or interrupt, orch SHALL run compose `down` (with `-v` unless volumes are kept) and remove every object that still carries the project's label. A failing teardown SHALL be logged.

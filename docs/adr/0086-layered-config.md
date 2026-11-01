@@ -315,6 +315,7 @@ Design Decision 4: where a key's class is unclear when the catalog is written, t
 - `repos.*.adr_dir`, `repos.*.security_dir`, `repos.*.schemas_dir`, `repos.*.contracts_file`, `repos.*.decisions_file`, `repos.*.changelog_dir`: `policy` rather than `shared`; they name filesystem paths consumed by prompts, approval rules or dispatcher reads.
 - `repos.*.attempt_check_command`: `gate` rather than `shared`; it is a gate command and uses the reviewed repo-scope exception.
 - `repos.*.reuse_gate_results`, `repos.*.gate_target_s`, `repos.*.gate_target_window`, `repos.*.test_budget_s`, `repos.*.test_budget_e2e`, `repos.*.test_budget_e2e_group`: `gate` rather than `shared`; they control gate reuse, measurements and test budgets.
+- `containers.engine`, `containers.compose`, `containers.tls_dir`: `exec` rather than `policy`; they select the program, the compose command and the TLS files orch runs or hands to an engine. `containers.endpoint` is `secret` (ADR-0035); `containers.allow_rootful` and `containers.agent_objects` are `policy` rather than `shared`; they decide which engines orch accepts and what it does with agent-created objects (ADR-0083).
 - `repos.*.pipeline.*`: `policy` rather than `shared`, including command and validation settings; the pipeline controls branch moves and release approvals, and is workspace-only as required for the whole pipeline.
 
 ## Implementation guidance

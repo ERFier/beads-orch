@@ -46,6 +46,24 @@ def test_req12_a_scrub_env_unit(tmp_path):
     assert "PATH" in env and env["FOO"] == "1" and "ORCH_CONFIG" in env  # input untouched
 
 
+@pytest.mark.parametrize(
+    "name",
+    [
+        "DOCKER_HOST",
+        "DOCKER_CONTEXT",
+        "DOCKER_CERT_PATH",
+        "DOCKER_TLS_VERIFY",
+        "CONTAINER_HOST",
+        "CONTAINER_CONNECTION",
+        "CONTAINER_SSHKEY",
+    ],
+)
+def test_req427_scrub_env_drops_engine_variable(name, tmp_path):
+    out = scrub_env({name: "x", "HOME": "/h"}, tmp_path)
+    assert name not in out
+    assert out["HOME"] == "/h"
+
+
 def test_req12_a_scrub_env_keeps_order_and_duplicates(tmp_path):
     env = {"PATH": os.pathsep.join(["/z", "/a", "/z", "/b"])}
     out = scrub_env(env, tmp_path)
@@ -128,3 +146,24 @@ def test_req205_a_lowercase_prefix_and_reference_env_dropped_via_extra_env(
     )
     assert "orch_secret_lower" not in seen and "NTFY_TOK" not in seen
     assert seen["KEEP"] == "1" and seen["HOME"] == "/h"
+
+
+@pytest.mark.parametrize("scrub", [False, True])
+def test_req426_endpoint_secret_env_variable_dropped(monkeypatch, tmp_path, scrub):
+    """A `[containers] endpoint = { secret, env }` reference variable never reaches a child."""
+    seen = {}
+
+    def fake_run(argv, **kw):
+        seen.update(kw["env"])
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(secrets, "_provider", secrets._provider)
+    secrets.bind(
+        lambda: {"containers": {"endpoint": {"secret": "engine-url", "env": "ENGINE_URL"}}}
+    )
+    monkeypatch.setattr(util.subprocess, "run", fake_run)
+    monkeypatch.setenv("ENGINE_URL", "ssh://u@h")
+    monkeypatch.setenv("HOME", "/h")
+    sh(["true"], cwd=tmp_path, scrub=tmp_path / "bin" if scrub else None)
+    assert "ENGINE_URL" not in seen
+    assert seen["HOME"] == "/h"

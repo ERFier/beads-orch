@@ -22,6 +22,7 @@ from . import (  # noqa: F401 - register the built-in kinds
     approval,
     archive,
     candidates,
+    containers,
     flow,
     journal,
     kinds,
@@ -39,7 +40,6 @@ from .beads import (
     HOLD_LABELS,
     bd_close,
     bd_create,
-    comment_add,
     has_label,
     is_epic,
     issue,
@@ -1113,7 +1113,6 @@ def _run_ticket_job(db: str, i: dict, role: str, job_id: str) -> str | None:
 
     s = load_state()
     failed = False
-    started = time.monotonic()
     try:
         # Inside the try so a second interrupt right after the entry is written still removes it.
         add_run(
@@ -1140,15 +1139,6 @@ def _run_ticket_job(db: str, i: dict, role: str, job_id: str) -> str | None:
     except InstallChanged as e:
         set_status(db, i["id"], "open")
         log(str(e))
-        if pipeline.own_install_overlaps(started):
-            # The pipeline's own command step changed the installation under this run and
-            # restart-self follows: retry without needs-human and without an attempt.
-            log(f"{i['id']}: installation changed by the pipeline's own step; run will be retried")
-            try:  # the audit trail keeps what changed (REQ-19: the change is not concealed)
-                comment_add(db, i["id"], f"{e}; excused: pipeline command step changed the install")
-            except subprocess.CalledProcessError:
-                pass
-            return None
         needs_human(db, i["id"], str(e), i.get("title"))
         return "install-changed"
     except subprocess.CalledProcessError as e:
@@ -1246,6 +1236,12 @@ def run(once=False, max_tickets=None):
     util.open_console_log(C.data / "console.log")
     release = _acquire_lock(C.data / "orch.lock")
     try:
+        # No other orch of the workspace runs now (ADR-0046): leftovers are safe to remove.
+        try:
+            if containers.settings(C) is not None:
+                containers.cleanup(C)
+        except Exception as e:  # noqa: BLE001 - a failing clean-up never stops the loop
+            log(f"engine clean-up at start failed: {one_line(str(e))}")
         preflight.check(C)
         for line in secrets.unresolved(C.raw, C.keyring_service):
             log(line)
@@ -1382,7 +1378,14 @@ def run(once=False, max_tickets=None):
         def offer(kind, keys, fn, *, db=None, tid=None, mark=None):
             nonlocal job_counter
             job_counter += 1
-            job = jobs.start(kind, keys, fn, job_id=f"{os.getpid()}-{job_counter}", db=db, tid=tid)
+            job_id = f"{os.getpid()}-{job_counter}"
+            if kind in pool.AGENT_JOB_KINDS:
+                # REQ-154 (i): no agent job starts while a command step is pending or after a
+                # change of the installation; the decision and the start share one lock.
+                with pipeline.agent_start() as ok:
+                    job = jobs.start(kind, keys, fn, job_id=job_id, db=db, tid=tid) if ok else None
+            else:
+                job = jobs.start(kind, keys, fn, job_id=job_id, db=db, tid=tid)
             if job is None:
                 return None
             if mark is not None:
@@ -1435,7 +1438,9 @@ def run(once=False, max_tickets=None):
                     )
                 if not stop_requested[0]:
                     _rank_triggers(s, now)
-                    if "pipeline" not in act.hold:
+                    if "pipeline" in act.hold:
+                        pipeline.release_agent_hold()  # a held pipeline never starves agents
+                    else:
                         for db in pipeline.pipeline_repos():
                             if stop_requested[0] or restarts:
                                 break

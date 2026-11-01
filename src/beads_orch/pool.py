@@ -547,6 +547,17 @@ def install_pool(p: Pool) -> None:
     _pool = p
 
 
+AGENT_JOB_KINDS = frozenset({"ticket", "summary"})  # the jobs that run an agent
+
+
+def agent_jobs_running() -> int:
+    """The number of running ticket and summary jobs; 0 without a pool (REQ-154 (i))."""
+    p = _pool
+    if p is None:
+        return 0
+    return sum(1 for j in p.running() if j.kind in AGENT_JOB_KINDS)
+
+
 def uninstall_pool() -> None:
     global _pool
     _pool = None
