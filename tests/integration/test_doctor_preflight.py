@@ -166,13 +166,10 @@ def _orch_run_once(ws, *extra):
     import os
     import subprocess
     import sys
-    from pathlib import Path
-
-    import beads_orch
 
     path = ws.sys / "orch.toml"
     path.write_text(path.read_text(encoding="utf-8") + "".join(extra), encoding="utf-8")
-    src = str(Path(beads_orch.__file__).parent.parent)
+    src = os.pathsep.join(p for p in sys.path if p)
     return subprocess.run(
         [sys.executable, "-m", "beads_orch", "run", "--once"],
         cwd=ws.sys,

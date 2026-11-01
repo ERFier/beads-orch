@@ -398,14 +398,14 @@ def _tier_family_warnings(cfg: Config) -> list[Result]:
                 (_strategies.effective_family(t, cfg), tool_tier(t, cfg))
                 for t in role_tools(work, cfg)
             }
-            for family, tier in sorted(pairs, key=lambda p: (p[0], str(p[1]))):
+            for fam, tier in sorted(pairs, key=lambda p: (p[0], str(p[1]))):
                 if tier not in TIERS:
                     continue
-                key = (review_name, work_name, family, tier)
+                key = (review_name, work_name, fam, tier)
                 if key in seen:
                     continue
                 if not any(
-                    f != family and t in TIERS and TIERS.index(t) >= TIERS.index(tier)
+                    f != fam and t in TIERS and TIERS.index(t) >= TIERS.index(tier)
                     for f, t in reach
                 ):
                     seen.add(key)
@@ -413,7 +413,7 @@ def _tier_family_warnings(cfg: Config) -> list[Result]:
                         Result(
                             "warn",
                             f"review role {review_name} cannot reach a family other than"
-                            f" {family} at tier {tier} or higher for {work_name}",
+                            f" {fam} at tier {tier} or higher for {work_name}",
                             f"add a tool of tier {tier} or higher of another family"
                             f" to [roles.{review_name}] tools",
                         )
