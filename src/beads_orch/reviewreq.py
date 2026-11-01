@@ -27,6 +27,7 @@ MAX_BYTES = 1024 * 1024
 TIMEOUT = 30
 MAX_URL = 300
 NUMBER_MAX = 10**9
+REVIEW_PAGES = 10
 LOGIN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
 TOKEN_UNRESOLVED = "token unresolved"  # noqa: S105 -- a reason text
 REQUEST_FAILED = "provider request failed"
@@ -139,7 +140,7 @@ def http_json(ctx: Ctx, method: str, path: str, body: dict | None = None) -> dic
         raise ReviewError(NOT_UNDERSTOOD)
     try:
         parsed = json.loads(raw)
-    except ValueError:  # includes UnicodeDecodeError
+    except (ValueError, RecursionError):  # ValueError includes UnicodeDecodeError
         parsed = None
     if not isinstance(parsed, dict | list):
         log(f"{where} -> {status} answer not JSON object or list")
@@ -287,12 +288,22 @@ class GitHub(Provider):
         path = f"{self._repo(ctx)}/pulls/{int(req.number)}"
         return self._req(ctx.call("PATCH", path, {"title": title, "body": body}), ctx)
 
+    def _reviews(self, ctx: Ctx, path: str) -> list:
+        """All reviews, oldest first, over at most REVIEW_PAGES pages; more fails closed."""
+        reviews: list = []
+        for page in range(1, REVIEW_PAGES + 1):
+            chunk = ctx.call("GET", f"{path}/reviews?per_page=100&page={page}", None)
+            if not isinstance(chunk, list):
+                raise ReviewError(NOT_UNDERSTOOD)
+            reviews += chunk
+            if len(chunk) < 100:
+                return reviews
+        raise ReviewError(NOT_UNDERSTOOD)
+
     def approval(self, ctx: Ctx, req: Request) -> Approval:
         path = f"{self._repo(ctx)}/pulls/{int(req.number)}"
         head = _sub(_one(ctx.call("GET", path, None)), "head").get("sha")
-        reviews = ctx.call("GET", f"{path}/reviews?per_page=100", None)
-        if not isinstance(reviews, list):
-            raise ReviewError(NOT_UNDERSTOOD)
+        reviews = self._reviews(ctx, path)
         latest: dict[str, tuple[str, object]] = {}
         for review in reviews:
             if not isinstance(review, dict):
@@ -337,7 +348,13 @@ class GitLab(Provider):
         found = ctx.call("GET", f"{self._mrs(ctx)}?{query}", None)
         if not isinstance(found, list):
             raise ReviewError(NOT_UNDERSTOOD)
-        return self._req(found[0], ctx) if found else None
+        # A merge request from a fork has another source project: never adopt it.
+        own = [
+            i
+            for i in found
+            if not isinstance(i, dict) or i.get("source_project_id") == i.get("target_project_id")
+        ]
+        return self._req(own[0], ctx) if own else None
 
     def open(self, ctx: Ctx, branch: str, base: str, title: str, body: str) -> Request:
         payload = {

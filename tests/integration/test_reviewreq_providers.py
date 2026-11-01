@@ -177,3 +177,67 @@ def test_redirect_to_another_host_is_not_followed(monkeypatch):
             s.server_close()
         for t in threads:
             t.join()
+
+
+def test_deeply_nested_answer_is_a_failed_request(monkeypatch):
+    nested = b"[" * 100000 + b"]" * 100000
+
+    class Deep(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(nested)))
+            self.end_headers()
+            self.wfile.write(nested)
+
+        def log_message(self, *a):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Deep)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        ctx = configure(monkeypatch, "github", f"http://127.0.0.1:{server.server_port}")
+        with pytest.raises(rr.ReviewError) as e:
+            rr.GitHub().find(ctx, "feature/x")
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert e.value.reason == rr.NOT_UNDERSTOOD
+
+
+def test_gitlab_find_ignores_a_merge_request_from_a_fork(monkeypatch):
+    with ReviewHost("gitlab") as h:
+        ctx = configure(monkeypatch, "gitlab", h.url)
+        p = rr.GitLab()
+        req = p.open(ctx, "feature/x", "develop", "T", "B")
+        h.items[1].update(source_project_id=7, target_project_id=7)
+        h.items[2] = {**h.items[1], "iid": 2, "source_project_id": 99}
+        h.items[1]["source_project_id"] = 99
+        assert p.find(ctx, "feature/x") is None
+        h.items[1]["source_project_id"] = 7
+        assert p.find(ctx, "feature/x") == req
+
+
+def test_github_approval_reads_every_review_page_and_fails_closed():
+    pages: list[str] = []
+    filler = [{"user": {"login": f"u{i}"}, "state": "COMMENTED"} for i in range(99)]
+    approved = {"user": {"login": "alice"}, "state": "APPROVED", "commit_id": HEAD}
+    changes = {"user": {"login": "alice"}, "state": "CHANGES_REQUESTED", "commit_id": HEAD}
+    answers = {1: filler + [approved], 2: [changes]}
+
+    def call(method, path, body=None):
+        if path.endswith("/pulls/1"):
+            return {"head": {"sha": HEAD}}
+        pages.append(path)
+        return answers[int(path.rsplit("page=", 1)[1])]
+
+    req = rr.Request(1, None, HEAD)
+    result = rr.GitHub().approval(rr.Ctx("app", "o/r", "http://x", call), req)
+    assert result.approved_by == frozenset() and result.changes_requested_by == {"alice"}
+    assert len(pages) == 2
+
+    def endless(method, path, body=None):
+        return {"head": {"sha": HEAD}} if path.endswith("/pulls/1") else filler + [approved]
+
+    with pytest.raises(rr.ReviewError) as e:
+        rr.GitHub().approval(rr.Ctx("app", "o/r", "http://x", endless), req)
+    assert e.value.reason == rr.NOT_UNDERSTOOD
