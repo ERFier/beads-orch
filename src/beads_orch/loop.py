@@ -667,11 +667,18 @@ def _sync_one_review_request(db, x, s) -> bool:
     k = key(db, x["id"])
     work = dict(s)
     work["tickets"] = {k: copy.deepcopy((s.get("tickets") or {}).get(k) or {})}
+    work["approvals"] = {}
     if not reviewreq.sync_unit(db, x, work):
         return False
     rec = work["tickets"][k].get("review_request")
     fresh = load_state()
     fresh["tickets"].setdefault(k, {})["review_request"] = copy.deepcopy(rec)
+    if k in work["approvals"] and approval_of(fresh, db, x["id"]) is None:
+        fresh.setdefault("approvals", {})[k] = copy.deepcopy(work["approvals"][k])
+        s.setdefault("approvals", {})[k] = copy.deepcopy(work["approvals"][k])
+        base = getattr(s, "_base", None)
+        if isinstance(base, dict):
+            base.setdefault("approvals", {})[k] = copy.deepcopy(work["approvals"][k])
     save_state(fresh)
     # s adopts what is saved for the unit and its base follows, so s's later save changes nothing
     merged = fresh["tickets"][k]

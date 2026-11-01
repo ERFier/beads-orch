@@ -569,6 +569,10 @@ def _request_lines(s: dict, db: str, tid: str) -> list[str]:
         lines.append(f"   request {one_line(approval.clean(url), 300)}")
     elif isinstance(number, int) and not isinstance(number, bool):
         lines.append(f"   request #{number}")
+    asked = rec.get("changes_requested_by")
+    if isinstance(asked, list) and asked:
+        who = ", ".join(one_line(approval.clean(str(x)), 100) for x in asked[:50])
+        lines.append(f"   changes requested by {who}")
     error = rec.get("error")
     if isinstance(error, str) and error:
         at = one_line(approval.clean(str(rec.get("error_at") or "")), 32)
