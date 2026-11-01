@@ -1402,7 +1402,8 @@ def _process_meta(db, i, role, rc, s, kind_name):
         except KeepError as e:  # the branch stays: nothing is replanned over unkept work
             st["history"].append(f"Replan not started: {e}")
             return needs_human(db, tid, f"replan not started, the branch is kept: {e}")
-    before = _issue_ids(db) if kind_name in ("replan", "plan") else set()
+    snap_ids = _issue_snapshot(db) if kind_name in ("replan", "plan") else set()
+    before = snap_ids or set()
     if not claimed(db, tid):
         return
     ref = specs.spec_ref(i, db)
@@ -1494,11 +1495,14 @@ def _process_meta(db, i, role, rc, s, kind_name):
         if ref:
             specs.record_plan(s, ref, db, tid, acc, view)
         if "test_commands" in res:  # no bd show per created ticket for a result without it
-            ok = (
-                set(acc)
-                if ref and ref.repo == db
-                else _live_created(db, tid, created, True, _change_epic(db, tid), before)
-            )
+            if ref and ref.repo == db:
+                ok = set(acc)
+            else:
+                epic = _change_epic(db, tid)
+                if epic and snap_ids is None:
+                    log(f"{tid}: sibling test_commands off, pre-run ticket list unavailable")
+                    epic = ""
+                ok = _live_created(db, tid, created, True, epic, before)
             _write_test_commands(db, tid, res, ok)
         bd_close(db, tid, f"Planned: {', '.join(created)}")
     else:
@@ -1596,11 +1600,16 @@ def _write_test_commands(db, tid, res, accepted):
         log(f"{tid}: test_commands not processed: {one_line(str(e), 100)}")
 
 
-def _issue_ids(db) -> set[str]:
+def _issue_snapshot(db) -> set[str] | None:
+    """The ids of all tickets, or None when the listing failed."""
     try:
         return {x["id"] for x in all_issues(db) if isinstance(x.get("id"), str)}
     except (RuntimeError, OSError, subprocess.SubprocessError, ValueError):
-        return set()
+        return None
+
+
+def _issue_ids(db) -> set[str]:
+    return _issue_snapshot(db) or set()
 
 
 def _drop_inherited_replan(db, tid, res, before):
