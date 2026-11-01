@@ -1770,13 +1770,13 @@ _BUILTINS: tuple[Check, ...] = (
         _gate_backends,
         doc="Each configured gate backend is registered and available.",
     ),
+    Check("test-budget", "repo", _test_budget, doc="A repo's test budget can be measured."),
     Check(
         "review-requests",
         "repo",
         _review_requests,
         doc="Review requests: provider, remote, token, approvers; --live reaches both.",
     ),
-    Check("test-budget", "repo", _test_budget, doc="A repo's test budget can be measured."),
     Check("tool", "tool", _tool, doc="Each tool is on PATH, with its version and login."),
     Check(
         "live",
