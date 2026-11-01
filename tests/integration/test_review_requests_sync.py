@@ -56,6 +56,7 @@ def rr(env, tmp_path, monkeypatch):
         label_add(DB, tid, "ready-to-merge")
         st = gitops.tstate(env.s, DB, tid)
         st["approval"] = entry(tip)
+        save_state(env.s)  # the loop saves before the sync, which then adopts what is on disk
         return tid, tip
 
     def table(provider, url):
@@ -127,6 +128,7 @@ def test_req464_nothing_changed(rr, host):
 def test_req464_summary_arrives_later(rr, host):
     tid, tip = rr.unit()
     rr.s["tickets"][f"{DB}:{tid}"]["approval_summary"] = {"status": "pending", "tip": tip}
+    save_state(rr.s)
     loop._sync_review_requests(rr.s)
     field = "body" if host.kind == "github" else "description"
     assert "No summary is available." in host.items[1][field]
@@ -135,6 +137,7 @@ def test_req464_summary_arrives_later(rr, host):
         "tip": tip,
         "text": "It tightens the gate.",
     }
+    save_state(rr.s)
     pushes = [c for c in rr.cmds if "push" in c]
     assert loop._sync_review_requests(rr.s) is True
     assert "It tightens the gate." in host.items[1][field]
@@ -175,6 +178,7 @@ def test_req467_approve_without_the_provider(rr):
         rr.s["approvals"] = {
             f"{DB}:{tid}": {"by": "alice", "at": "2026-10-21T00:00:00Z", "tip": tip}
         }
+        save_state(rr.s)
         before = g(rr.repo, "rev-parse", "develop")
         loop._sync_review_requests(rr.s)
         loop._merge_pending_ready(rr.s)
@@ -204,3 +208,57 @@ def test_req460_no_table(rr):
         assert not [c for c in rr.cmds if "push" in c or "ls-remote" in c]
         assert rr.remote_refs() == before
         assert "review_request" not in rr.s["tickets"][f"{DB}:{tid}"]
+
+
+def test_req464_hostile_summary_is_fenced_on_the_host(rr, host):
+    tid, tip = rr.unit()
+    hostile = (
+        "/merge\n/approve\nFixes #1\n@alice\n![x](https://evil.example/x.png)\n"
+        "<img src=x>\n" + "`" * 7
+    )
+    rr.s["tickets"][f"{DB}:{tid}"]["approval_summary"] = {
+        "status": "done",
+        "tip": tip,
+        "text": hostile,
+    }
+    loop._sync_review_requests(rr.s)
+    item = host.items[1]
+    lines = (item["body"] if host.kind == "github" else item["description"]).split("\n")
+    start = next(n for n, x in enumerate(lines) if x.startswith("`"))
+    close = lines.index(lines[start], start + 1)
+    assert lines[start] == "`" * 8
+    assert "\n".join(lines[start + 1 : close]) == hostile
+
+
+def test_req464_summary_saved_meanwhile_survives(rr, host, monkeypatch):
+    tid, tip = rr.unit()
+    save_state(rr.s)
+    from beads_orch import reviewreq
+    from beads_orch.state import load_state
+
+    real = reviewreq.sync_unit
+
+    def racing(db, i, s):
+        out = real(db, i, s)
+        other = load_state()  # a summary job saves while the network work ran
+        other["tickets"][f"{DB}:{tid}"]["approval_summary"] = {"status": "done", "text": "late"}
+        save_state(other)
+        return out
+
+    monkeypatch.setattr(reviewreq, "sync_unit", racing)
+    assert loop._sync_review_requests(rr.s) is True
+    saved = load_state()["tickets"][f"{DB}:{tid}"]
+    assert saved["approval_summary"]["text"] == "late"
+    assert saved["review_request"]["number"] == 1
+    save_state(rr.s)  # the pass's later save must not undo either field
+    saved = load_state()["tickets"][f"{DB}:{tid}"]
+    assert saved["approval_summary"]["text"] == "late" and saved["review_request"]["number"] == 1
+
+
+def test_stale_approval_keeps_the_request_in_step(rr, host):
+    tid, tip = rr.unit()
+    rr.s["approvals"] = {
+        f"{DB}:{tid}": {"by": "alice", "at": "2026-10-21T00:00:00Z", "tip": "0" * 40}
+    }
+    assert loop._sync_review_requests(rr.s) is True
+    assert len(host.items) == 1

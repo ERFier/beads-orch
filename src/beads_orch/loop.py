@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import re
@@ -63,6 +64,7 @@ from .config import (
 )
 from .flow import one_line
 from .gitops import (
+    approval_tip,
     change_epic,
     check_changes,
     decided_tip,
@@ -645,6 +647,41 @@ def _summarize_waiting(s, stop, halt=None, *, held: bool = False):
         save_state(s)
 
 
+def _approved_at_tip(s, db, x) -> bool:
+    """True when the unit has a valid approval for its current tip: the merge is next."""
+    e = approval_of(s, db, x["id"])
+    if e is None:
+        return False
+    try:
+        tip = approval_tip(db, x["id"], x, s)
+        return tip is not None and tip in (e.get("tip"), rebound_tip(db, x["id"], x, s, e["tip"]))
+    except Exception:  # noqa: BLE001 - treated as not approved, the request stays in step
+        return False
+
+
+def _sync_one_review_request(db, x, s) -> bool:
+    """sync_unit on a private copy of the unit's entry; only `review_request` is written back.
+
+    The network work is long; a summary job that saves meanwhile keeps its `approval_summary`.
+    """
+    k = key(db, x["id"])
+    work = dict(s)
+    work["tickets"] = {k: copy.deepcopy((s.get("tickets") or {}).get(k) or {})}
+    if not reviewreq.sync_unit(db, x, work):
+        return False
+    rec = work["tickets"][k].get("review_request")
+    fresh = load_state()
+    fresh["tickets"].setdefault(k, {})["review_request"] = copy.deepcopy(rec)
+    save_state(fresh)
+    # s adopts what is saved for the unit and its base follows, so s's later save changes nothing
+    merged = fresh["tickets"][k]
+    s["tickets"][k] = copy.deepcopy(merged)
+    base = getattr(s, "_base", None)
+    if isinstance(base, dict):
+        base.setdefault("tickets", {})[k] = copy.deepcopy(merged)
+    return True
+
+
 def _sync_review_requests(s) -> bool:
     """Keep one review request per waiting unit in step with its tip (ADR-0090 Decision 5).
 
@@ -667,10 +704,11 @@ def _sync_review_requests(s) -> bool:
                     "needs-human" in labels(x)
                     or held_change(db, tid, s) is not None
                     or ticket_base(db, x, s) != base_of(db)
-                    or approval_of(s, db, tid) is not None
                 ):
                     continue
-                changed = reviewreq.sync_unit(db, x, s) or changed
+                if _approved_at_tip(s, db, x):
+                    continue
+                changed = _sync_one_review_request(db, x, s) or changed
             except Exception as e:  # noqa: BLE001 - one unit must never stop the others
                 log(f"review request: {db}/{one_line(tid, 80)}: {type(e).__name__}")
     return changed

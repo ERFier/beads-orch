@@ -48,3 +48,32 @@ def test_req464_body_sha_follows_the_inputs():
     assert rr._sha(body(tip="cd" * 20)) != base
     assert rr._sha(body(decision={**DECISION, "score": 1})) != base
     assert rr._sha(body(summary={"status": "done", "text": "other"})) != base
+
+
+HOSTILE = (
+    "/merge\n/approve\nFixes #1\n@alice\n![x](https://evil.example/x.png)\n<img src=x>\n"
+    + "`" * 7
+    + "\n~~~~~~~~\nend"
+)
+
+
+def test_req464_hostile_summary_stays_inside_one_fence():
+    text = body(summary={"status": "done", "text": HOSTILE})
+    lines = text.split("\n")
+    start = next(n for n, x in enumerate(lines) if x.startswith("`"))
+    opening = lines[start]
+    assert opening == "`" * 9  # the longest run is the eight tildes
+    close = lines.index(opening, start + 1)
+    inside = "\n".join(lines[start + 1 : close])
+    assert inside == HOSTILE
+    outside = "\n".join(lines[:start] + lines[close + 1 :])
+    for bad in ("/merge", "/approve", "Fixes #1", "@alice", "evil.example", "<img"):
+        assert bad not in outside
+
+
+def test_req464_cut_summary_keeps_its_fence():
+    text = body(summary={"status": "done", "text": "`" * 70_000})
+    assert len(text) <= 60_000
+    lines = text.split("\n")
+    start = next(n for n, x in enumerate(lines) if x.startswith("`"))
+    assert lines.count(lines[start]) == 2 and "tip " in text and text.endswith("github.")

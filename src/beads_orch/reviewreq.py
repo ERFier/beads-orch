@@ -433,26 +433,51 @@ def build_title(tid: str, title: str) -> str:
     return text[:TITLE_MAX]
 
 
+def _fenced(text: str) -> str:
+    """text in a code fence longer than any run of backticks or tildes in it (at least 3)."""
+    longest = max((len(m) for m in re.findall(r"`+|~+", text)), default=0)
+    fence = "`" * max(3, longest + 1)
+    return f"{fence}\n{text}\n{fence}"
+
+
 def build_body(provider: str, summary_entry: object, decision_entry: object, tip: str) -> str:
-    """The description of a review request; every agent-written part is cleaned and labelled."""
-    lines = ["This request is kept up to date by orch (beads-orch).", ""]
+    """The description of a review request; agent-written text is cleaned, labelled and fenced.
+
+    The fence keeps host markup and quick actions (`/merge`, `Fixes #1`, `@user`) inert.
+    """
     text = summary_entry.get("text") if isinstance(summary_entry, dict) else None
     done = isinstance(summary_entry, dict) and summary_entry.get("status") == "done"
-    if done and isinstance(text, str):
-        lines += ["Summary (agent-written, not used for the decision):", "", approval.clean(text)]
-    else:
-        lines.append("No summary is available.")
     decision = (
         approval.decision_text(decision_entry)
         if isinstance(decision_entry, dict)
         else "no decision recorded"
     )
-    lines += ["", f"Decision: {decision}", "", f"tip {tip[:12]}", ""]
-    lines.append(
+    tail = [
+        "",
+        f"Decision: {decision}",
+        "",
+        f"tip {tip[:12]}",
+        "",
         "orch merges this locally after `orch approve` or an approval by a listed approver "
-        f"at this head; it does not merge on {approval.clean(provider)}."
-    )
-    return "\n".join(lines)[:BODY_MAX]
+        f"at this head; it does not merge on {approval.clean(provider)}.",
+    ]
+
+    def build(summary: str | None) -> str:
+        lines = ["This request is kept up to date by orch (beads-orch).", ""]
+        if summary is None:
+            lines.append("No summary is available.")
+        else:
+            lines += ["Summary (agent-written, not used for the decision):", "", _fenced(summary)]
+        return "\n".join(lines + tail)
+
+    if not (done and isinstance(text, str)):
+        return build(None)[:BODY_MAX]
+    summary = approval.clean(text)[:BODY_MAX]
+    for _ in range(2):  # a shorter text never needs a longer fence
+        over = len(build(summary)) - BODY_MAX
+        if over > 0:
+            summary = summary[: max(0, len(summary) - over)]
+    return build(summary)[:BODY_MAX]
 
 
 def _sha(body: str) -> str:
