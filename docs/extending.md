@@ -684,6 +684,93 @@ prompt = "summary.md"
 - The summary is untrusted display text: orch cleans terminal escapes, cuts it at 4000 characters, labels it "agent-written, not used for the decision", adds it as a ticket comment and shows it in `orch pending` and the notification. It never decides, never unblocks a merge and never counts as an attempt; a failed, skipped or empty summary only shows the reason. A paused provider skips it.
 - Without a result, with a tool failure or an empty text the status is `failed`; the merge still waits for approval to be recorded with `orch approve`; `orch run` performs the merge.
 
+## Review providers (`[repos.<db>.review_requests]`, ADR-0090)
+
+A repo with `require_approval` other than `false` can let orch publish a waiting unit for review on a git host. For each `ready-to-merge` unit orch pushes the unit's branch, opens a pull request (GitHub) or merge request (GitLab) against the base branch, keeps its title and description in step with the review summary, and reads the host's approvals. The feature `review-requests` is off without the table.
+
+```toml
+[repos.app.review_requests]
+provider = "github"              # or "gitlab", or a plugin's name
+project = "acme/app"             # GitHub owner/name; GitLab path or numeric id
+# remote = "origin"              # the git remote orch pushes to
+# api_url = "https://api.github.com"   # default per provider
+token = { secret = "github-app" }      # a secret reference only
+approvers = ["alice", "bob"]     # logins whose approval counts; empty = only orch approve
+```
+
+```toml
+[repos.app.review_requests]
+provider = "gitlab"
+project = "acme/platform/app"    # the path; a numeric project id works too
+# api_url = "https://gitlab.example.com/api/v4"   # self-hosted GitLab
+token = { secret = "gitlab-token" }
+approvers = ["alice"]
+```
+
+- `token` is a reference table only (see `orch secret`); a literal string fails at load. orch sends it only in the `Authorization` header of provider requests and never to git.
+- `api_url` is `https://…`, or `http://` with host `127.0.0.1` or `localhost` (the offline fakes), without user info or query.
+- `approvers` is a list of at most 50 logins. An empty list means only `orch approve` approves.
+- Errors name the key as `orch.toml: [repos.<db>.review_requests] <key> …`.
+
+### The push
+
+`gitops.push_review_branch` is the only code that runs `git push`. It pushes only a branch of the unit that matches the branch rules (a configured branch prefix; never a base branch, the release branch or a tag), only after the published-base check, and as `git push --porcelain --no-follow-tags --no-verify <remote> <tip>:refs/heads/<branch>`: fast-forward only, never with `+`, `--force`, `--tags`, `--mirror` or `--delete`. The published-base check runs `git ls-remote --heads <remote> refs/heads/<base>`; the remote base must exist locally and contain the merge base of the branch and the base branch, otherwise orch pushes nothing (`base not published`, or `remote base unknown`: fetch it first). So the push contains only the unit's own commits, never local base history you have not pushed. A rejected push (`review branch diverged`) is not retried with force. Credentials are your git configuration (credential helper or SSH key).
+
+### The `Provider` interface
+
+A provider speaks only HTTP; it never pushes and never runs a process.
+
+```python
+class Provider:
+    name: str
+    default_api_url: str
+    approvals_at_head: ClassVar[bool] = True
+
+    def find(self, ctx: Ctx, branch: str) -> Request | None: ...  # an open request from branch
+    def open(self, ctx: Ctx, branch: str, base: str, title: str, body: str) -> Request: ...
+    def update(self, ctx: Ctx, req: Request, title: str, body: str) -> Request: ...
+    def approval(self, ctx: Ctx, req: Request) -> Approval: ...
+    def access(self, ctx: Ctx) -> str | None: ...  # None, or a problem text
+```
+
+`Ctx.call(method, path, body)` is the only way a provider reaches the network: `reviewreq.http_json` with the resolved token in the `Authorization` header, a 30 s timeout, a 1 MiB response cap, JSON only, and no redirects to another host. `Request` is `(number, url, head)`; `Approval` is `(head, approved_by, changes_requested_by)`. Everything a provider returns is untrusted: orch validates the number, the full object ids, the logins and the URL (https, on the host of `api_url`), and drops a field that fails.
+
+`Approval.approved_by` SHALL list only logins that approved at `Approval.head`. For GitHub, this means the latest review per login with `commit_id` equal to the head. A host whose approval list carries no commit cannot establish this, so its provider sets the class attribute `approvals_at_head = False`, as the built-in GitLab provider does.
+
+### Approval
+
+With GitLab, orch stores the logins already approving when it first sees the request at a newly pushed tip and does not count them for that tip. An approver who approved an earlier tip, or approved between orch's push and that read, must unapprove and approve again on the merge request, or the operator can run `orch approve`. GitLab's "reset approvals on push" setting is not needed but is harmless.
+
+orch records an approval, exactly as `orch approve` does, only when the provider's `Approval.head` equals the pushed tip, a listed approver approved, and no listed approver requested changes. It then merges under all the usual rules (approved tip, merge gate, `merge_into`). A recorded approval is never overwritten, and a later "changes requested" does not revoke it. orch never trusts the host's own "approved" flag and does not merge on the host: it merges locally, and the host marks the request merged when you push the base branch. `orch approve` works at any time.
+
+### Failures and `orch doctor`
+
+A failed push or request stores a fixed reason, logs one line, sends one notification and is retried at the next pass; the unit keeps `ready-to-merge` and nothing counts as an approval. `orch status` and `orch pending` show the request URL and the stored error. `orch doctor` checks the provider, the remote, the token and the approvers; `orch doctor --live` also asks the host for push access.
+
+### Registering a plugin provider
+
+A plugin registers a class with `hooks.review_provider`, under the rules of `gate_backend`: the name matches `[a-z][a-z0-9-]{0,39}`, `github` and `gitlab` are reserved, and a second plugin registration replaces the first with a log line.
+
+```python
+from beads_orch import hooks, reviewreq
+
+
+@hooks.review_provider("gitea")
+class Gitea(reviewreq.Provider):
+    name = "gitea"
+    default_api_url = "https://gitea.example.com/api/v1"
+
+    def find(self, ctx, branch): ...
+    def open(self, ctx, branch, base, title, body): ...
+    def update(self, ctx, req, title, body): ...
+    def approval(self, ctx, req): ...
+    def access(self, ctx): ...
+```
+
+Then set `provider = "gitea"` in the table. A provider that raises is contained like any plugin hook: the failure is logged and retried, and the loop goes on.
+
+Migration: none; without the table nothing changes.
+
 ## Candidate ranking (`[candidates]`, `[roles.rank]`)
 
 `orch candidates` ranks and batches the open OpenSpec candidates (Beads issues with the label `openspec-candidate`, not closed, with no `role:` label) with an agent, stores the result, and applies batch labels and housekeeping only as far as the autonomy level allows (ADR-0025). One ranking is stored per workspace. Candidates are read from every repo; the ranking ticket goes to the system repo.

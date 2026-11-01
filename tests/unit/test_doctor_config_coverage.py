@@ -253,13 +253,17 @@ def test_req341_rank_role_other_kind(tmp_path):
     assert "role rank has kind work" in line.message and 'kind "rank"' in line.message
 
 
-def test_repo_shaped_config_is_ok(tmp_path):
+def test_repo_shaped_config_is_ok(tmp_path, monkeypatch):
+    monkeypatch.setenv("ORCH_SECRET_GH_TOKEN", "x")
     extra = (
         '[notify]\nntfy_url = "https://ntfy.example/x"\n'
         '[repos.app]\npath = "app"\nintegration_branches = true\n'
         'integration_test_command = "true"\n'
         '[repos.app.pipeline]\nsteps = ["propose", "release", "follow-up"]\n'
         'release_branch = "release"\n'
+        '[repos.app.review_requests]\nprovider = "github"\nproject = "acme/app"\n'
+        'api_url = "http://127.0.0.1:9"\ntoken = { secret = "gh-token" }\n'
+        'approvers = ["alice"]\n'
     )
     got = coverage(load_context(tmp_path, roles=PROPOSE + RANK, extra=extra))
     assert [line.status for line in got] == ["ok"]
@@ -390,3 +394,29 @@ def test_req459_tiers_not_used(tmp_path):
     assert not names(got, "model-tiers")
     configured = coverage(load_context(tmp_path, body=TIER_TOOL, roles=TIER_ROLE))
     assert not names(configured, "model-tiers")
+
+
+REQUEST_REPO = '[repos.app]\npath = "app"\n'
+
+
+def _no_git(monkeypatch):
+    import subprocess
+
+    from beads_orch import layers
+
+    monkeypatch.setattr(layers, "git", lambda *a, **k: subprocess.CompletedProcess(a, 1, "", ""))
+
+
+def test_req341_review_requests_not_configured(tmp_path, monkeypatch):
+    _no_git(monkeypatch)
+    extra = REQUEST_REPO + 'require_approval = "policy"\n'
+    [line] = names(coverage(load_context(tmp_path, extra=extra)), "review-requests")
+    assert line.status == "warn" and "0.47.0" in line.message
+    assert "repos.*.review_requests" in line.hint
+
+
+def test_req341_review_requests_without_human_approval(tmp_path, monkeypatch):
+    _no_git(monkeypatch)
+    # the leading key lands in the BASE [repos.sys] table, so every repo is false
+    extra = "require_approval = false\n" + REQUEST_REPO + "require_approval = false\n"
+    assert not names(coverage(load_context(tmp_path, extra=extra)), "review-requests")

@@ -2017,3 +2017,65 @@ flowchart LR
   P149 -->|"F581 order and reasons, text one_line or json.dumps · TLP:CLEAR"| E2
   P80 -->|"F582 pipeline db: release version started · TLP:CLEAR"| E4
 ```
+
+## Review-requests surfaces (ADR-0090)
+
+### Data flow of the review-branch push, the pull or merge request, the approval read-back and the doctor check
+
+Only for a repo with `[repos.<db>.review_requests]`; without the table none of these flows exists. At each pass, after `_summarize_waiting` and before `_merge_pending_ready`, `loop._sync_review_requests` hands each open `ready-to-merge` unit that merges into the base branch to `reviewreq.sync_unit` (P151). P151 reads the checked table from `orch.toml` (D7, F598) and the unit's branch, tip, decision entry, summary and ticket title from orch's state and Beads (D4, D2, F599). It resolves the provider token through the secret resolver (P129, F600) at each use. When the tip differs from `pushed_tip`, it calls `gitops.push_review_branch` (P152, F601). P152 applies the branch rule, asks the remote for its base branch with `git ls-remote` (E19, F602), checks that the local base's merge base is contained in that oid, and runs the single fixed `git push` (F603); the `git` child authenticates with the operator's credential helper or SSH key (D48, F604). P151 then finds, opens or updates the one request through the provider's `Ctx.call` and `http_json` (E19, F605), and with `approvers` set reads the request's head and reviews or approvals (F606). It writes the validated `review_request` record and, under REQ-465's rule, an approval record `{"by": "<provider>:<login>", "at", "tip"}` (D4, F607), which the existing merge path (P64, P63, P32, P33 of the approval-policy and short-command sections) uses at the next pass. Log lines and the once-per-reason notification go to the orch log and the notification channel (D32, E4, F608). `orch doctor` (P50) runs the `review-requests` check (P153): locally it checks the provider, `git remote get-url`, the token's source and `approvers`; with `--live` it also runs `git ls-remote` and `provider.access` against the host (E19, F609), and prints fixed lines (E2, F610).
+
+```mermaid
+flowchart LR
+  subgraph OPZ["Operator zone (trusted)"]
+    E2[/"E2 Operator: orch.toml, orch doctor, orch status, orch pending, orch approve"/]
+    D7[("D7 loaded orch.toml: repos.db.review_requests (provider, project, remote, api_url, approvers: policy; token reference: secret)")]
+    D4[("D4 state.json: review_request record, approvals, approval_summary, decision entry")]
+    D32[("D32 orch log")]
+    D48[("D48 operator git credentials: credential helper, SSH key")]
+    P129["P129 secrets.resolve (env, then keyring; no cache)"]
+    P50["P50 doctor registry"]
+    P64["P64 loop._merge_pending_ready (existing merge path)"]
+    P151["P151 reviewreq.py: sync_unit, read_approval, http_json, GitHub and GitLab providers (provider plugins run here, contained)"]
+    P152["P152 gitops.push_review_branch: branch rule, published-base check, the only git push"]
+    P153["P153 doctor check review-requests (local; network only with --live)"]
+  end
+  subgraph AOZ["Agent-writable data (untrusted)"]
+    D2[("D2 Beads DB: ticket title, branch: label")]
+    D19[("D19 unit branch: integration or ticket branch, agent-written commits")]
+  end
+  subgraph NETZ["Network (untrusted)"]
+    E4[/"E4 Notification channel (ntfy URL or notify hook)"/]
+  end
+  subgraph GHZ["Git host (untrusted, ADR-0090): crossed only by P151, P152, P153"]
+    E19[/"E19 Git host: provider API (api_url) and git remote (remote)"/]
+  end
+
+  D7 -->|"F598 checked table; token as a reference only · TLP:CLEAR (AMBER in a private workspace)"| P151
+  D4 -->|"F599 unit, tip, pushed_tip, body_sha, decision entry, cleaned summary (agent-written)"| P151
+  D2 -->|"F599 ticket title (agent-written) · untrusted"| P151
+  P151 <-->|"F600 resolve(token) per use · value in a local variable · TLP:RED"| P129
+  P151 -->|"F601 push_review_branch(db, unit_branch, tip)"| P152
+  D19 -->|"F601 tip oid of the unit branch"| P152
+  P152 <-->|"F602 git ls-remote --heads remote refs/heads/base · 60 s, GIT_TERMINAL_PROMPT=0 · remote oid untrusted"| E19
+  P152 -->|"F603 git push --porcelain --no-follow-tags --no-verify remote tip:refs/heads/branch · 120 s · unit commits and agent-written code · TLP of the repo"| E19
+  D48 -->|"F604 credentials to the git child only, never the provider token · TLP:RED"| P152
+  P151 -->|"F605 HTTPS find, open, update: Authorization Bearer token, title, body (orch header, fenced agent-written summary, decision, tip) · TLP:RED + repo TLP"| E19
+  E19 -->|"F606 answers: number, URL, head, review states, logins · ≤ 1 MiB JSON, no redirect to another origin · untrusted"| P151
+  P151 -->|"F607 review_request (validated fields, fixed error reasons); approval record by provider:login at tip"| D4
+  D4 -->|"approvals (existing flow)"| P64
+  P151 -->|"F608 log: repo, unit, provider, method, path template, status, fixed reason · no body, no token"| D32
+  P151 -->|"F608 one notification per unit and reason; one info on a recorded approval"| E4
+  P50 --> P153
+  P153 <-->|"F609 --live only: git ls-remote --heads remote; provider.access GET project permissions · token TLP:RED"| E19
+  P153 -->|"F610 ok / warn / fail / skip lines: reference name and places, project, remote · never a value"| E2
+```
+
+Trust-boundary crossings that matter:
+
+- **P152 → F602/F603 → E19 (local repo → the git host).** One function, one fixed argument list, the branch rule, the published-base check, fast-forward only, no tag (**REQ-463**, **R-195**). The commits published are the unit's own, by the operator's choice per repo (R-195 notes).
+- **P151 → F605 → E19 (token and agent-written text → the git host).** The token only in the `Authorization` header to the origin of `api_url` (**REQ-462**, derived (b), **R-196**); text not written by orch fenced and inert (**REQ-464** derived (b), **R-194**), and every line of it starts with orch's fixed prefix so no line starts with `/` or a fence, whatever code-block rule the host's quick-action parser uses (**REQ-464** derived (c), assessment beads-orch-o5mg.31, **R-194**).
+- **E19 → F606 → P151 → F607 → D4 (host answers → orch's state).** Untrusted data, validated fields only, never an argument or a ref (**REQ-466**); an approval only from a listed login at the pushed tip (**REQ-465**, **R-194**), and where the answer names no approved commit (GitLab `approved_by`) only when given after the tip was pushed, against a baseline stored per pushed tip (derived **REQ-465 (b)**, assessment beads-orch-o5mg.23); failures contained (**REQ-467**).
+- **P153 → F609 → E19 (doctor → the git host).** Only with `--live`, no push, no request opened (**REQ-468**).
+- **P129 → F600 and P131 (the token).** Resolved per use; `secrets.references` yields the token so `child_env_drop` removes its variable from the agent, gate and tool environments of the Secret-reference section (F501..F503).
+
+Data classes: the provider token is TLP:RED on F600, F605 and F609; the git credentials on F604. The pushed commits, the description and the request metadata take the repo's TLP (TLP:CLEAR for this public repo, TLP:AMBER for a private workspace); publishing them to the configured host is the purpose of the feature. Log lines and doctor lines are TLP:CLEAR here and TLP:AMBER in a private workspace.

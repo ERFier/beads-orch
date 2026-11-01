@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import re
@@ -27,6 +28,7 @@ from . import (  # noqa: F401 - register the built-in kinds
     pipeline,
     pool,
     progress,
+    reviewreq,
     schedule,
     secrets,
     specs,
@@ -62,6 +64,7 @@ from .config import (
 )
 from .flow import one_line
 from .gitops import (
+    approval_tip,
     change_epic,
     check_changes,
     decided_tip,
@@ -642,6 +645,80 @@ def _summarize_waiting(s, stop, halt=None, *, held: bool = False):
             )
             log(f"{tid}: summary skipped: no longer waiting")
         save_state(s)
+
+
+def _approved_at_tip(s, db, x) -> bool:
+    """True when the unit has a valid approval for its current tip: the merge is next."""
+    e = approval_of(s, db, x["id"])
+    if e is None:
+        return False
+    try:
+        tip = approval_tip(db, x["id"], x, s)
+        return tip is not None and tip in (e.get("tip"), rebound_tip(db, x["id"], x, s, e["tip"]))
+    except Exception:  # noqa: BLE001 - treated as not approved, the request stays in step
+        return False
+
+
+def _sync_one_review_request(db, x, s) -> bool:
+    """sync_unit on a private copy of the unit's entry; only `review_request` is written back.
+
+    The network work is long; a summary job that saves meanwhile keeps its `approval_summary`.
+    """
+    k = key(db, x["id"])
+    work = dict(s)
+    work["tickets"] = {k: copy.deepcopy((s.get("tickets") or {}).get(k) or {})}
+    work["approvals"] = {}
+    if not reviewreq.sync_unit(db, x, work):
+        return False
+    rec = work["tickets"][k].get("review_request")
+    fresh = load_state()
+    fresh["tickets"].setdefault(k, {})["review_request"] = copy.deepcopy(rec)
+    if k in work["approvals"] and approval_of(fresh, db, x["id"]) is None:
+        fresh.setdefault("approvals", {})[k] = copy.deepcopy(work["approvals"][k])
+        s.setdefault("approvals", {})[k] = copy.deepcopy(work["approvals"][k])
+        base = getattr(s, "_base", None)
+        if isinstance(base, dict):
+            base.setdefault("approvals", {})[k] = copy.deepcopy(work["approvals"][k])
+    save_state(fresh)
+    # s adopts what is saved for the unit and its base follows, so s's later save changes nothing
+    merged = fresh["tickets"][k]
+    s["tickets"][k] = copy.deepcopy(merged)
+    base = getattr(s, "_base", None)
+    if isinstance(base, dict):
+        base.setdefault("tickets", {})[k] = copy.deepcopy(merged)
+    return True
+
+
+def _sync_review_requests(s) -> bool:
+    """Keep one review request per waiting unit in step with its tip (ADR-0090 Decision 5).
+
+    Runs on the main thread before the merge jobs are offered: a failure of one unit is stored
+    on it and the next unit goes on; the unit keeps waiting. True when the state changed.
+    """
+    changed = False
+    for db in all_dbs():
+        if reviewreq.settings(db) is None or approval.mode(db) is False:
+            continue
+        try:
+            rows = [x for x in open_issues(db) if has_label(db, x, "ready-to-merge")]
+        except Exception as e:  # noqa: BLE001 - never stops the loop
+            log(f"review request: {db}: unit list failed: {type(e).__name__}")
+            continue
+        for x in rows:
+            tid = x["id"]
+            try:
+                if (
+                    "needs-human" in labels(x)
+                    or held_change(db, tid, s) is not None
+                    or ticket_base(db, x, s) != base_of(db)
+                ):
+                    continue
+                if _approved_at_tip(s, db, x):
+                    continue
+                changed = _sync_one_review_request(db, x, s) or changed
+            except Exception as e:  # noqa: BLE001 - one unit must never stop the others
+                log(f"review request: {db}/{one_line(tid, 80)}: {type(e).__name__}")
+    return changed
 
 
 def _clean_approvals(s, db, rows):
@@ -1325,6 +1402,8 @@ def run(once=False, max_tickets=None):
                 _prune_expedited(s, open_by_db)
                 save_state(s)
                 if "merges" not in act.hold and not restarts:
+                    if _sync_review_requests(s):
+                        save_state(s)
                     queues = _merge_queues(s)
                     save_state(s)
                     for db, target, rows in queues:

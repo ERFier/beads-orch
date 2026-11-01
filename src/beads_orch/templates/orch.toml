@@ -119,6 +119,13 @@ notes = ""
 # definition = ["ci/**"]   # changes to these paths need approval with require_approval = "policy"
 # rerun = true
 
+# [repos.$repo.review_requests]   # push a waiting unit's branch and open a pull/merge request (ADR-0090)
+# provider  = "github"          # or "gitlab", or a plugin's name
+# project   = "acme/app"        # GitHub owner/name; GitLab path or numeric id
+# remote    = "origin"          # the git remote orch pushes to
+# token     = { secret = "github-app" }   # a secret reference only, never the token itself
+# approvers = ["alice"]         # logins whose approval counts; empty = only orch approve
+
 # [repos.$repo.approval]          # used only with require_approval = "policy"; validated in every mode
 # threshold      = 40             # a merge needs a human at or above this score
 # labels         = ["security-sensitive"]   # labels are set by planner agents and can be removed by any agent with bd:

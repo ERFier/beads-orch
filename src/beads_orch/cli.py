@@ -556,6 +556,33 @@ def _summary_lines(s: dict, db: str, tid: str, entry: dict) -> list[str]:
     return []
 
 
+def _request_lines(s: dict, db: str, tid: str) -> list[str]:
+    """The review request of a unit and its stored error, cleaned (ADR-0090 Decision 5)."""
+    tickets = s.get("tickets")
+    t = tickets.get(key(db, tid)) if isinstance(tickets, dict) else None
+    rec = t.get("review_request") if isinstance(t, dict) else None
+    if not isinstance(rec, dict):
+        return []
+    lines = []
+    url, number = rec.get("url"), rec.get("number")
+    if isinstance(url, str) and url:
+        lines.append(f"   request {one_line(approval.clean(url), 300)}")
+    elif isinstance(number, int) and not isinstance(number, bool):
+        lines.append(f"   request #{number}")
+    asked = rec.get("changes_requested_by")
+    if isinstance(asked, list) and asked:
+        who = ", ".join(one_line(approval.clean(str(x)), 100) for x in asked[:50])
+        lines.append(f"   changes requested by {who}")
+    error = rec.get("error")
+    if isinstance(error, str) and error:
+        at = one_line(approval.clean(str(rec.get("error_at") or "")), 32)
+        lines.append(
+            f"   request error: {one_line(approval.clean(error), 100)}"
+            + (f" at {at}" if at else "")
+        )
+    return lines
+
+
 def cmd_pending(a):
     s = load_state()
     rows = []
@@ -569,6 +596,7 @@ def cmd_pending(a):
             except (ConfigError, OSError, subprocess.SubprocessError):
                 now_tip = None
             rows.append(f"   tip {now_tip[:12]}" if now_tip else "   tip unreadable")
+            rows += _request_lines(s, db, x["id"])
             entry = approval.stored(s, db, x["id"])
             ap = approval_of(s, db, x["id"])
             if ap:
@@ -727,6 +755,9 @@ def _inflight_lines(db: str, items: list[dict], s: dict, questions: list[dict]) 
             ap = approval_of(s, db, x["id"])
             if ap:
                 lines.append(f"     {one_line(x['id'], 80)}: {_approved_text(ap)}")
+        for x in ready:
+            for line in _request_lines(s, db, x["id"]):
+                lines.append(f"     {one_line(x['id'], 80)}:{line[2:]}")
     asks = [
         f"     {one_line(q['blocks'], 80)}: {q['id']} ({q.get('answerer', '?')}"
         f"{', asked for human' if q.get('triage_role') and q.get('answerer') != 'human' else ''}) "
