@@ -22,7 +22,7 @@ from urllib.parse import quote, urljoin, urlsplit
 
 from . import approval, hooks, secrets
 from .config import C, Config
-from .state import OID_RE
+from .state import OID_RE, approval_of, key
 from .util import log
 
 MAX_BYTES = 1024 * 1024
@@ -512,15 +512,73 @@ def sync_unit(db: str, i: dict, s: dict) -> bool:
     old = st.get("review_request")
     before = json.dumps(old, sort_keys=True, default=str)
     rec = dict(old) if isinstance(old, dict) else {}
+    approved = False
     try:
         _sync(db, i, s, rec)
+        st["review_request"] = rec
+        approved = read_approval(db, i, s)
     except ReviewError as e:
         _fail(db, tid, str(i.get("title") or ""), rec, e.reason)
     except Exception as e:  # noqa: BLE001 - a provider plugin must never stop the loop
         log(f"review request: {db}/{approval.clean(tid)}: {type(e).__name__}")
         _fail(db, tid, str(i.get("title") or ""), rec, REQUEST_FAILED)
     st["review_request"] = rec
-    return json.dumps(rec, sort_keys=True, default=str) != before
+    return json.dumps(rec, sort_keys=True, default=str) != before or approved
+
+
+def read_approval(db: str, i: dict, s: dict) -> bool:
+    """Record an approval as `orch approve` does when a listed approver approved the pushed tip.
+
+    Only with non-empty `approvers` and a stored request; the provider's own "approved" flag is
+    never used. Returns True when an approval was written. A failure raises ReviewError with a
+    fixed reason and never approves.
+    """
+    from . import gitops
+    from .flow import one_line
+    from .notify import event, ticket_text
+
+    tid = i["id"]
+    table = settings(db) or {}
+    approvers = set(table.get("approvers") or [])
+    rec = gitops.tstate(s, db, tid).get("review_request")
+    if not approvers or not isinstance(rec, dict) or not isinstance(rec.get("number"), int):
+        return False
+    cls = hooks.REVIEW_PROVIDERS.get(table.get("provider", ""))
+    tip = gitops.approval_tip(db, tid, i, s)
+    pushed = rec.get("pushed_tip")
+    if cls is None or tip is None or pushed != tip:
+        return False
+    old = approval_of(s, db, tid)
+    if old and old["tip"] == tip:
+        return False
+    ctx = make_ctx(db, table.get("project", ""), table.get("api_url", ""))
+    req = Request(rec["number"], rec.get("url"), tip)
+    got = cls().approval(ctx, req)  # validated by the provider through validate_approval
+    if not isinstance(got, Approval):
+        raise ReviewError(NOT_UNDERSTOOD)
+    blocking = sorted(got.changes_requested_by & approvers)
+    if blocking:
+        rec["changes_requested_by"] = blocking
+    else:
+        rec.pop("changes_requested_by", None)
+    chosen = sorted(got.approved_by & approvers)
+    if got.head != tip or not chosen or blocking:
+        return False
+    by = one_line(f"{table.get('provider', '')}:{chosen[0]}", 64)
+    s.setdefault("approvals", {})[key(db, tid)] = {
+        "by": by,
+        "at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "tip": tip,
+    }
+    log(f"review request: {db}/{approval.clean(tid)}: approved by {by} at {tip[:12]}")
+    event(
+        "message",
+        f"{ticket_text(db, tid, str(i.get('title') or ''))}: approved by {by} on the review "
+        "request; it merges at the next pass.",
+        db=db,
+        subject=f"{db}:{tid}:review-approved",
+    )
+    return True
 
 
 def _sync(db: str, i: dict, s: dict, rec: dict) -> None:
