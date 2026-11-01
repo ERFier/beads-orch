@@ -110,6 +110,12 @@ def test_req455_listed_tool_on_another_tier(tmp_path):
         roles(tmp_path, body)
 
 
+def test_req455_malformed_singular_tool_names_the_role(tmp_path):
+    body = '[roles.impl]\ntier = "small"\ntool = ["claude-haiku"]\n'
+    with pytest.raises(ConfigError, match=r"\[roles\.impl\] tools names"):
+        roles(tmp_path, body)
+
+
 def test_req455_needs_without_tier(tmp_path):
     with pytest.raises(ConfigError, match=r"\[roles\.rank\] needs requires tier"):
         roles(tmp_path, '[roles.rank]\ntool = "qwen"\nneeds = ["fast"]\n')

@@ -1063,7 +1063,7 @@ def _check_role_need(roles: dict, tools: dict) -> None:
 
 
 def _meets(tools: dict, rc: dict, tool: str) -> bool:
-    t = tools.get(tool)
+    t = tools.get(tool) if isinstance(tool, str) else None
     tier = rc.get("tier")
     if not isinstance(t, dict) or t.get("tier") not in TIERS or tier not in TIERS:
         return False
