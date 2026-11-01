@@ -14,10 +14,10 @@ import string
 import subprocess
 import sys
 import threading
-import time
 import tomllib
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import PurePosixPath
@@ -1201,6 +1201,54 @@ def _after_install(db: str, e: dict, out: Outcome, now: datetime, halt: Callable
     return False
 
 
+# REQ-154 (i): no agent run overlaps a `command:` step (in-process state only).
+_agent_lock = threading.Lock()
+_agent_hold: set[str] = set()  # repos whose next step is a `command:` step
+_install_changed = False  # a command step changed the installation in this process
+_AGENT_WAIT = "waits for running agent runs"
+
+
+@contextmanager
+def agent_start() -> Iterator[bool]:
+    """Hold the agent lock for the block; yields whether a new agent job may start."""
+    with _agent_lock:
+        yield not (_agent_hold or _install_changed)
+
+
+def release_agent_hold(db: str | None = None) -> None:
+    """Drop the hold of one repo, or all pending holds; never clears `_install_changed`."""
+    with _agent_lock:
+        if db is None:
+            _agent_hold.clear()
+        else:
+            _agent_hold.discard(db)
+
+
+def _agent_hold_wait(db: str, e: dict, stopping: Callable[[], bool]) -> bool:
+    """Hold agent starts for a command step; True when the step must wait this tick."""
+    with _agent_lock:
+        _agent_hold.add(db)
+        running = pool.agent_jobs_running()
+    if stopping():
+        release_agent_hold(db)
+        return True
+    if running > 0:
+        e["state"] = "waiting"
+        if e.get("message") != _AGENT_WAIT:
+            log(f"pipeline {db}: {e['steps'][e['index']]} {_AGENT_WAIT}")
+        e["message"] = _AGENT_WAIT
+        return True
+    return False
+
+
+def _after_command_hold(db: str, e: dict) -> None:
+    global _install_changed
+    with _agent_lock:
+        if e["installed"]:
+            _install_changed = True
+        _agent_hold.discard(db)
+
+
 def _tick_repo(
     s,
     db: str,
@@ -1219,11 +1267,23 @@ def _tick_repo(
         _check_hold(db, e, now)
         _early_start(s, db, e, now)
         if e["paused"] or e["state"] in ("done", "held"):
+            release_agent_hold(db)
             return None
         if e["index"] >= len(e["steps"]):
             e["state"] = "done"
+            release_agent_hold(db)
             return None
-        out = _step_once(s, db, e, now, started_at, stopping)
+        is_command = _kind_key(e["steps"][e["index"]]) == "command:"
+        if is_command:
+            if _agent_hold_wait(db, e, stopping):
+                return None
+        else:
+            release_agent_hold(db)
+        try:
+            out = _step_once(s, db, e, now, started_at, stopping)
+        finally:
+            if is_command:
+                _after_command_hold(db, e)
         if (
             not isinstance(out, _Restart)
             and e["installed"]
@@ -1478,31 +1538,6 @@ def _fingerprint() -> object:
         return object()
 
 
-_own_install_cond = threading.Condition()
-_own_install_running = 0  # command steps running now
-_own_install_changed_at = 0.0  # time.monotonic() when a command step last changed the install
-_own_install_after: object = None  # the fingerprint that step left behind
-OWN_INSTALL_WAIT_S = 60.0  # bound on waiting for a running command step to finish
-
-
-def own_install_overlaps(since: float, wait_s: float | None = None) -> bool:
-    """True when a pipeline command step changed the installation since `since` and it still is so.
-
-    `since` is a `time.monotonic()` value (the start of the agent run). A command step that is
-    still running is waited for (at most `wait_s`, default `OWN_INSTALL_WAIT_S`), because it
-    records its change only when it ends. A step that merely runs, or ends without a change, never
-    excuses anything. The installation now must be the one the step left behind (compared when
-    asked; an unreadable install never matches), so a later change still counts. Orch's own
-    in-process state only; never agent output.
-    """
-    bound = OWN_INSTALL_WAIT_S if wait_s is None else wait_s
-    with _own_install_cond:
-        _own_install_cond.wait_for(lambda: _own_install_running == 0, timeout=bound)
-        if _own_install_running != 0 or _own_install_changed_at < since:
-            return False
-        return _fingerprint() == _own_install_after
-
-
 def _command(ctx: StepContext) -> Outcome:
     """`command:<name>`: the operator's command in a throwaway clone (ADR-0026 Decision 5)."""
     e, db, step = ctx.entry, ctx.db, ctx.step
@@ -1530,23 +1565,9 @@ def _command(ctx: StepContext) -> Outcome:
         return Outcome("fail", "no commit to run the command at", command=cmd)
     timeout = ctx.cfg.get("timeout_s") or C.general.get("timeout_s", 3600)
     before = _fingerprint()
-    global _own_install_running, _own_install_changed_at, _own_install_after
-    changed = False
-    after: object = None
-    with _own_install_cond:
-        _own_install_running += 1
-    try:
-        with throwaway_clone(db, "_pipeline-" + slug(ctx.arg), tip) as path:
-            run = run_command(db, path, cmd, timeout, ticket=ctx.arg)
-        after = _fingerprint()
-        changed = after != before
-    finally:
-        with _own_install_cond:
-            if changed:
-                _own_install_changed_at = time.monotonic()
-                _own_install_after = after
-            _own_install_running -= 1
-            _own_install_cond.notify_all()
+    with throwaway_clone(db, "_pipeline-" + slug(ctx.arg), tip) as path:
+        run = run_command(db, path, cmd, timeout, ticket=ctx.arg)
+    changed = _fingerprint() != before
     if changed:
         e["installed"] = True
         log(f"pipeline {db}: {step} changed orch's installation")

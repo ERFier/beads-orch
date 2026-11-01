@@ -66,6 +66,8 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(pipeline, "append_pipeline", lambda **kw: out.journal.append(kw))
     monkeypatch.setattr(pipeline, "install_fingerprint", lambda: tuple(out.fingerprint))
     monkeypatch.setattr(hooks, "STEP_KINDS", {})
+    monkeypatch.setattr(pipeline, "_install_changed", False)  # in-process, restored afterwards
+    monkeypatch.setattr(pipeline, "_agent_hold", set())
     hooks.step_kind("command:", builtin=True)(pipeline._command)
 
     def bd_create(db, title, desc, lbls, prio=2, parent=None, itype="task"):
@@ -352,51 +354,14 @@ def test_log_write_failure_is_logged_not_raised(env, tmp_path):
 
 @pytest.mark.req("REQ-154")
 def test_installation_change_sets_installed(env):
-    t0 = time.monotonic()
     e = run(env, "true")
     assert e["installed"] is False
-    assert not pipeline.own_install_overlaps(t0, 0)  # no change: an agent run is not excused
     env.logs.clear()
     changing = iter([[("a", 1)], [("a", 2)]])
-    current = []
-    pipeline.install_fingerprint = lambda: tuple(next(changing)) if not current else current[0]
+    pipeline.install_fingerprint = lambda: tuple(next(changing))
     e = run(env, "true")
     assert e["installed"] is True
-    current.append((("a", 2),))  # what the step left behind
-    assert pipeline.own_install_overlaps(t0, 0)  # an agent run that began before is excused
-    current[0] = (("a", 3),)  # a later change (agent, other tool) is not excused
-    assert not pipeline.own_install_overlaps(t0, 0)
-    current[0] = (("a", 2),)
-    assert not pipeline.own_install_overlaps(time.monotonic() + 1, 0)  # change was before the run
     assert "pipeline sys: command:x changed orch's installation" in env.logs
-
-
-@pytest.mark.req("REQ-154")
-@pytest.mark.parametrize("changes", [False, True])
-def test_running_step_is_waited_for_and_excuses_only_its_own_change(env, monkeypatch, changes):
-    """An agent run ending while a command step runs: excused only if the step changed it."""
-    import threading
-
-    started, release = threading.Event(), threading.Event()
-    real = pipeline.run_command
-
-    def slow(*a, **kw):
-        started.set()
-        release.wait(10)
-        return real(*a, **kw)
-
-    monkeypatch.setattr(pipeline, "run_command", slow)
-    if changes:
-        seq = iter([[("a", 1)], [("a", 2)]])
-        pipeline.install_fingerprint = lambda: tuple(next(seq, [("a", 2)]))
-    t0 = time.monotonic()
-    worker = threading.Thread(target=run, args=(env, "true"))
-    worker.start()
-    assert started.wait(10)
-    assert not pipeline.own_install_overlaps(t0, 0)  # still running: nothing recorded yet
-    threading.Timer(0.2, release.set).start()
-    assert pipeline.own_install_overlaps(t0, 10) is changes
-    worker.join(10)
 
 
 @pytest.mark.req("REQ-154")
