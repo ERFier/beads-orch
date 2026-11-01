@@ -1,0 +1,50 @@
+"""REQ-464: the title and body of a review request (ADR-0090 Decision 5)."""
+
+from __future__ import annotations
+
+from beads_orch import reviewreq as rr
+
+TIP = "ab" * 20
+DECISION = {"score": 55, "threshold": 40, "rules": ["adr-dir:docs/adr"], "contributions": []}
+SUMMARY = {"status": "done", "text": "Changed the gate."}
+
+
+def body(summary=SUMMARY, decision=DECISION, tip=TIP, provider="github"):
+    return rr.build_body(provider, summary, decision, tip)
+
+
+def test_req464_title_is_cleaned_and_cut():
+    assert rr.build_title("t-1", "Fix\x1b[31m it\r\nnow") == "t-1: Fix?[31m it now"
+    assert len(rr.build_title("t-1", "x" * 500)) == 200
+
+
+def test_req464_body_labels_decision_tip_and_footer():
+    text = body()
+    assert "Summary (agent-written, not used for the decision):" in text
+    assert "Changed the gate." in text
+    assert "score 55/40; rules: adr-dir:docs/adr" in text
+    assert f"tip {TIP[:12]}" in text and TIP[:13] not in text
+    assert "orch merges this locally after `orch approve`" in text
+    assert text.endswith("it does not merge on github.")
+
+
+def test_req464_body_without_summary_says_so():
+    for entry in (None, {"status": "pending"}, {"status": "failed", "reason": "x"}):
+        text = body(summary=entry)
+        assert "No summary is available." in text
+        assert "agent-written" not in text
+
+
+def test_req464_body_is_cut_and_cleaned():
+    huge = {"status": "done", "text": "a\x1b]52;c;eA==\x07b" + "y" * 100_000}
+    text = body(summary=huge)
+    assert len(text) == 60_000
+    assert "\x1b" not in text and "\x07" not in text and "a?]52;c;eA==?b" in text
+
+
+def test_req464_body_sha_follows_the_inputs():
+    base = rr._sha(body())
+    assert rr._sha(body()) == base
+    assert rr._sha(body(tip="cd" * 20)) != base
+    assert rr._sha(body(decision={**DECISION, "score": 1})) != base
+    assert rr._sha(body(summary={"status": "done", "text": "other"})) != base
