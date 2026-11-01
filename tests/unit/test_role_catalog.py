@@ -171,10 +171,16 @@ def test_tier_shown(cfg, monkeypatch):
     _programs(monkeypatch, {"claude", "qwen", "haiku", "codex"})
     cfg.roles["impl-simple"].update(tier="small", tools=[])
     cfg.tools["claude-haiku"] = {
-        "cmd": ["haiku"], "family": "claude", "model": "haiku", "tier": "small"
+        "cmd": ["haiku"],
+        "family": "claude",
+        "model": "haiku",
+        "tier": "small",
     }
     cfg.tools["codex-luna"] = {
-        "cmd": ["codex"], "family": "codex", "model": "luna", "tier": "small"
+        "cmd": ["codex"],
+        "family": "codex",
+        "model": "luna",
+        "tier": "small",
     }
     cfg.roles["impl-simple"]["tier"] = "small"
     out = agents.role_catalog("r")
@@ -188,11 +194,17 @@ def test_tier_needs_and_missing_derived_tool(cfg, monkeypatch):
     _programs(monkeypatch, {"claude", "qwen", "codex"})
     cfg.roles["impl-simple"].update(tier="small", needs=["local"], tools=[])
     cfg.tools["codex-luna"] = {
-        "cmd": ["codex"], "family": "codex", "model": "luna", "tier": "small",
+        "cmd": ["codex"],
+        "family": "codex",
+        "model": "luna",
+        "tier": "small",
         "capabilities": ["local"],
     }
     cfg.tools["claude-haiku"] = {
-        "cmd": ["missing"], "family": "claude", "model": "haiku", "tier": "small",
+        "cmd": ["missing"],
+        "family": "claude",
+        "model": "haiku",
+        "tier": "small",
         "capabilities": ["local"],
     }
     out = agents.role_catalog("r")
