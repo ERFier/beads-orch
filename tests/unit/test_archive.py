@@ -10,6 +10,23 @@ import pytest
 from beads_orch import archive
 
 
+def test_archive_failure_output_keeps_error_ahead_of_warnings(monkeypatch, tmp_path):
+    error = "✗ change/container-engine: workspace-doctor/spec.md: MODIFIED omits scenario(s)"
+    warnings = "⚠ [WARNING] unrelated warning\n" * 200
+    monkeypatch.setattr(archive.C, "general", {}, raising=False)
+    monkeypatch.setattr(
+        archive,
+        "sh",
+        lambda *a, **k: SimpleNamespace(returncode=1, stdout=error + "\n" + warnings, stderr=""),
+    )
+
+    ok, output = archive._run(["openspec", "validate", "--all"], tmp_path)
+
+    assert not ok
+    assert error in output
+    assert "[WARNING]" not in output
+
+
 def setup(monkeypatch, tmp_path, fail):
     """Patch git; `fail` is the set of git subcommands that fail and leave their target behind."""
     wt = tmp_path / "wt"
