@@ -200,3 +200,33 @@ def test_req426_failing_listing_is_logged_once(run, monkeypatch):
     assert out.count("engine snapshot before the agent run failed") == runs >= 1
     assert "engine sweep" not in out
     assert run.ws.issues("csaf-toolkit")[tid]["status"] != "open"
+
+
+def test_req426_sweep_after_a_timeout(run):
+    path = run.ws.sys / "orch.toml"
+    path.write_text(path.read_text("utf-8").replace("timeout_s = 60", "timeout_s = 2"), "utf-8")
+    tid = run.ticket("FAKE_ENGINE_RUN\nFAKE_SLEEP: 30")
+    out = run.orch()
+    assert "timeout" in out
+    assert run.objects("containers") == []
+    assert f"{tid}: engine object container " in out
+
+
+def test_req426_sweep_before_an_interrupt_propagates(run, monkeypatch):
+    from beads_orch import agents
+
+    monkeypatch.setattr(agents, "C", run.cfg)
+    swept = []
+    monkeypatch.setattr(containers, "snapshot", lambda cfg: {"container": set()})
+    monkeypatch.setattr(containers, "sweep", lambda cfg, before, tid: swept.append(tid))
+
+    def interrupted(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(agents, "sh", interrupted)
+    monkeypatch.setattr(agents, "bd_env", lambda db: {})
+    with pytest.raises(KeyboardInterrupt):
+        agents._run_once(
+            "csaf-toolkit", "t-9", "fake", run.ws.sys, ["true"], {}, None, False, "", "starting"
+        )
+    assert swept == ["t-9"]

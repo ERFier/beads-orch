@@ -677,7 +677,7 @@ def snapshot(cfg: Config) -> dict[str, set[str]] | None:
 
 
 def _sweep_text(verb: str, found: list[tuple[str, str, str]]) -> str:
-    shown = "; ".join(f"{k} {i[:12]} {n[:80]}" for k, i, n in found[:20])
+    shown = "; ".join(f"{k} {_safe(i)[:12]} {n[:80]}" for k, i, n in found[:20])
     more = f"; and {len(found) - 20} more" if len(found) > 20 else ""
     return f"{verb} {len(found)} engine object(s) the agent run left: {shown}{more}"
 
@@ -704,12 +704,14 @@ def sweep(cfg: Config, before: dict[str, set[str]], ticket: str) -> str | None:
                     continue
                 if ident in leased.get(kind, set()):
                     continue
+                if kind == "container" and row.get("IsInfra") is True:
+                    continue  # a pod's infra container goes with its pod
                 name = row.get("Name") or row.get("name") or _row_name(row)
-                new.append((kind, _safe(ident), _safe(name)))
+                new.append((kind, ident, _safe(name)))
         done: list[tuple[str, str, str]] = []
         for kind in SWEEP_REMOVAL:
             for item in (x for x in new if x[0] == kind):
-                shown = f"{ticket}: engine object {item[0]} {item[1][:12]} {item[2][:80]}"
+                shown = f"{ticket}: engine object {item[0]} {_safe(item[1])[:12]} {item[2][:80]}"
                 if st.agent_objects == "report":
                     log(f"{shown} left")
                     done.append(item)
