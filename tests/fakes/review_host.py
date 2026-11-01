@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import signal
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Literal
@@ -30,18 +31,33 @@ class ReviewHost:
         self.approvals: dict[int, list[dict]] = {}
         self._push = True
         self._lock = threading.RLock()
+        self._sigpipe: object = None
         self._timeout_release = threading.Event()
         self._timeout_release.set()
         self.reset_failures()
 
     def __enter__(self) -> ReviewHost:
         host = self
+        # cli.main() sets SIGPIPE to SIG_DFL for the whole process (so `orch status | head` stays
+        # quiet). Once any test has called it in this worker, a handler released after its client
+        # timed out would write to a closed socket and the signal would kill the worker silently
+        # ("node down: Not properly terminated"). Python's own default turns it into
+        # BrokenPipeError, which the handler catches.
+        if hasattr(signal, "SIGPIPE") and threading.current_thread() is threading.main_thread():
+            self._sigpipe = signal.signal(signal.SIGPIPE, signal.SIG_IGN)
 
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, format, *args):
                 pass
 
             def handle_api(self):
+                try:
+                    self._handle_api()
+                except (BrokenPipeError, ConnectionResetError, TimeoutError):
+                    # A timed-out or capped-body client is gone by the time we are released.
+                    pass
+
+            def _handle_api(self):
                 parsed = urlsplit(self.path)
                 query = parse_qs(parsed.query, keep_blank_values=True)
                 with host._lock:
@@ -103,6 +119,9 @@ class ReviewHost:
         self._server.shutdown()
         self._server.server_close()
         self._thread.join()
+        if self._sigpipe is not None:
+            signal.signal(signal.SIGPIPE, self._sigpipe)  # type: ignore[arg-type]
+            self._sigpipe = None
 
     def set_head(self, number: int, sha: str) -> None:
         with self._lock:
