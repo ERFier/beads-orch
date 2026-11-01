@@ -241,3 +241,35 @@ def test_github_approval_reads_every_review_page_and_fails_closed():
     with pytest.raises(rr.ReviewError) as e:
         rr.GitHub().approval(rr.Ctx("app", "o/r", "http://x", endless), req)
     assert e.value.reason == rr.NOT_UNDERSTOOD
+
+
+def test_req462_redirect_to_another_origin_not_followed(monkeypatch, capsys):
+    with ReviewHost("github") as a, ReviewHost("github") as b:
+        ctx = configure(monkeypatch, "github", a.url)
+        a.redirect(f"{b.url}/repos/o/other")
+        with pytest.raises(rr.ReviewError) as e:
+            ctx.call("GET", "/repos/o/r?x=1")
+        assert e.value.reason == rr.REQUEST_FAILED
+        assert b.requests == []
+        out = capsys.readouterr().out
+        assert "redirect to another origin refused" in out
+        assert TOKEN not in out and str(b.url) not in out and "x=1" not in out
+
+
+@pytest.mark.parametrize("scheme_host", ["https://127.0.0.1", "http://localhost"])
+def test_req462_redirect_downgrade_not_followed(monkeypatch, scheme_host):
+    with ReviewHost("github") as a:
+        ctx = configure(monkeypatch, "github", a.url)
+        a.redirect(f"{scheme_host}:{a._server.server_port}/x")
+        with pytest.raises(rr.ReviewError) as e:
+            ctx.call("GET", "/repos/o/r")
+        assert e.value.reason == rr.REQUEST_FAILED
+        assert len(a.requests) == 1
+
+
+def test_same_origin_redirect_is_followed(monkeypatch):
+    with ReviewHost("github") as a:
+        ctx = configure(monkeypatch, "github", a.url)
+        a.redirect("/repos/o/r2")
+        assert ctx.call("GET", "/repos/o/r") == {"permissions": {"push": True}}
+        assert [r["path"] for r in a.requests] == ["/repos/o/r", "/repos/o/r2"]

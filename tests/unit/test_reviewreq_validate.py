@@ -104,3 +104,39 @@ def test_good_logins_are_kept():
         {"head": HEAD, "approved_by": names, "changes_requested_by": ["carol"]}
     )
     assert got == rr.Approval(HEAD, frozenset(names), frozenset({"carol"}))
+
+
+@pytest.mark.parametrize(
+    ("a", "b", "same"),
+    [
+        ("https://h", "https://h:443", True),
+        ("HTTPS://H/x", "https://h/y", True),
+        ("https://h", "http://h", False),
+        ("https://h", "https://h:8443", False),
+        ("http://127.0.0.1:5", "http://127.0.0.1:6", False),
+    ],
+)
+def test_req462_origin_comparison(a, b, same):
+    assert (rr._origin(a) == rr._origin(b)) is same
+
+
+@pytest.mark.parametrize("url", ["https://u:p@h/x", "ftp://h", "https:///x", "https://h:99999"])
+def test_req462_origin_rejects(url):
+    with pytest.raises(rr.ReviewError) as e:
+        rr._origin(url)
+    assert e.value.reason == rr.REQUEST_FAILED
+
+
+@pytest.mark.parametrize("path", ["//evil.example/x", "https://evil.example/x", "x"])
+def test_req462_path_cannot_change_the_target(path, monkeypatch):
+    from beads_orch.config import C
+    from tests.fakes.review_host import ReviewHost
+
+    monkeypatch.setenv("ORCH_SECRET_REVIEW_TOKEN", "t")
+    with ReviewHost("github") as h:
+        table = {"provider": "github", "api_url": h.url, "token": {"secret": "review-token"}}
+        monkeypatch.setattr(C, "repos", {"app": {"review_requests": table}}, raising=False)
+        with pytest.raises(rr.ReviewError) as e:
+            rr.make_ctx("app", "o/r", h.url).call("GET", path)
+        assert e.value.reason == rr.REQUEST_FAILED
+        assert h.requests == []
