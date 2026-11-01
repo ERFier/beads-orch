@@ -195,8 +195,8 @@ def test_req466_401_gives_the_fixed_reason(host, capsys):
 
 
 def test_req466_timeout_gives_the_fixed_reason(host, monkeypatch, capsys):
-    monkeypatch.setattr(rr, "TIMEOUT", 0.3)
-    host.fail("timeout", delay=1.5)
+    monkeypatch.setattr(rr, "TIMEOUT", 2.0)
+    host.fail("timeout", delay=10.0)
     with pytest.raises(rr.ReviewError) as e:
         host.provider.find(host.ctx, "feature/x")
     assert e.value.reason == rr.REQUEST_FAILED and str(e.value) == rr.REQUEST_FAILED
@@ -207,8 +207,8 @@ def test_req466_timeout_gives_the_fixed_reason(host, monkeypatch, capsys):
 
 @pytest.mark.parametrize("failure", [401, 403, 500, "timeout"])
 def test_req462_token_is_in_no_log_message_or_repr(host, monkeypatch, capsys, failure):
-    monkeypatch.setattr(rr, "TIMEOUT", 0.3)
-    host.fail(failure, delay=1.5)
+    monkeypatch.setattr(rr, "TIMEOUT", 2.0)
+    host.fail(failure, delay=10.0)
     with pytest.raises(rr.ReviewError) as e:
         host.provider.find(host.ctx, "feature/x")
     host.reset_failures()

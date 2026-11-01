@@ -89,6 +89,7 @@ class ReviewHost:
             do_GET = do_POST = do_PATCH = do_PUT = handle_api
 
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self._server.daemon_threads = True
         self.url = f"http://127.0.0.1:{self._server.server_port}"
         if self.kind == "gitlab":
             self.url += "/api/v4"
