@@ -193,17 +193,30 @@ def role_catalog(db: str) -> str:
     lines = []
     for name in catalog_roles(C, level_of(db)):
         rc = C.roles[name]
-        tools = [t for t in role_tools(rc) if _tool_available(t)]
+        tools = [t for t in role_tools(rc, C) if _tool_available(t)]
         if not tools:
             continue
         shown = []
         for t in tools:
             parts = [
-                x for x in (strategies.family_of(t), tool_model(t)) if x and isinstance(x, str)
+                x
+                for x in (
+                    strategies.family_of(t),
+                    tool_model(t),
+                    f"tier {tool_tier(t, C)}" if tool_tier(t, C) else None,
+                )
+                if x and isinstance(x, str)
             ]
             shown.append(f"{t} ({', '.join(parts)})" if parts else t)
+        prefix = ""
+        if rc.get("tier"):
+            prefix = f"tier {rc['tier']}"
+            if rc.get("needs"):
+                prefix += f", needs {' '.join(rc['needs'])}"
+            prefix += "; "
         lines.append(
-            f"- `role:{name}` \u2013 {role_description(name, rc)} (tools: {', '.join(shown)})"
+            f"- `role:{name}` \u2013 {role_description(name, rc)} "
+            f"({prefix}tools: {', '.join(shown)})"
         )
     return "\n".join(lines) or "- (no plannable roles configured)"
 
