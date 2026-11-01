@@ -42,6 +42,13 @@ class ReviewHost:
                 pass
 
             def handle_api(self):
+                try:
+                    self._handle_api()
+                except (BrokenPipeError, ConnectionResetError, TimeoutError):
+                    # A timed-out or capped-body client is gone by the time we are released.
+                    pass
+
+            def _handle_api(self):
                 parsed = urlsplit(self.path)
                 query = parse_qs(parsed.query, keep_blank_values=True)
                 with host._lock:
