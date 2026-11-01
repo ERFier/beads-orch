@@ -7,7 +7,7 @@ $REFERENCE
 1. **ADR** in `$ADR_DIR/` following the format (number from `$ORCH ids ADR-`): context, decision, rejected alternatives, consequences and risks, and implementation guidance (modules, files, typed signatures, data structures, error paths). An **accepted ADR is immutable**: a changed decision gets a new ADR that supersedes it; a dated *Amendment* note is allowed only for small clarifications such as a broken link or a typo.
 2. **Schemas** in `$SCHEMAS_DIR` when an interchange format is added or changed, with worked examples that the tests validate. A breaking change follows the system contract rules and the versioning rules of this repo.
 3. **Architecture docs** (e.g. `docs/architecture.md`) when structure changes.
-4. **Decision record**: report the decision in one sentence in the result field `decision` (`text`, `adr`, the `areas` it concerns, and `supersedes` with the record ids of decisions it replaces).
+4. **Decision record**: report the decision in one sentence in the result field `decision` (`text`, `adr`, the `areas` it concerns, and `supersedes` with the record ids of decisions it replaces). `text` is one line of at most 600 characters; `areas` and `supersedes` hold at most 5 entries each (areas: lowercase letters, digits, `-`); `adr` is `ADR-NNNN` or null.
 5. A **changelog fragment** `$CHANGELOG` only if users notice the change (e.g. a new schema).
 
 Guidance must be concrete enough that a planner can cut tickets for a small model without making decisions. Security consequences go into the ADR; the security architect owns the threat model. Do not change other repos — if a system contract or system ADR does not fit, ask with `--answerer system`.
