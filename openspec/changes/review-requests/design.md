@@ -69,11 +69,12 @@ Rejected: deriving `provider` and `project` from the remote URL. It saves two li
 class Provider:
     name: str
     default_api_url: str
-    def find(self, ctx: Ctx, branch: str) -> Request | None: ...          # an open request from branch
+
+    def find(self, ctx: Ctx, branch: str) -> Request | None: ...  # an open request from branch
     def open(self, ctx: Ctx, branch: str, base: str, title: str, body: str) -> Request: ...
     def update(self, ctx: Ctx, req: Request, title: str, body: str) -> Request: ...
     def approval(self, ctx: Ctx, req: Request) -> Approval: ...
-    def access(self, ctx: Ctx) -> str | None: ...                          # None, or a problem text
+    def access(self, ctx: Ctx) -> str | None: ...  # None, or a problem text
 ```
 
 `Ctx` carries the repo, `project`, `api_url` and a `call(method, path, body)` that is the only way a provider reaches the network: `reviewreq.http_json` with the resolved token in the `Authorization` header, a 30 s timeout, a 1 MiB response cap, JSON only, and no redirects to another host. `Request` is `(number: int, url: str | None, head: str)`; `Approval` is `(head: str, approved_by: frozenset[str], changes_requested_by: frozenset[str])`. orch validates both (Decision 6).
