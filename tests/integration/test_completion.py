@@ -510,15 +510,26 @@ def test_req125_b_forged_cache_is_filtered_for_every_unsafe_value(cws):
     assert tab(cws, "orch approve ") == ["ok", "y" * 200]
 
 
-def test_req125_d_cache_within_ten_seconds_is_a_hit_and_older_is_a_miss(cws):
-    ids = ready(cws)
+def test_req125_d_cache_within_ten_seconds_is_a_hit_and_older_is_a_miss(cws, monkeypatch):
+    # In process with a pinned clock: process start-up delays cannot age the cache.
+    now = time.time()
+    monkeypatch.setattr(cli.time, "time", lambda: now)
+    calls = []
+
+    def fresh(db):
+        calls.append(db)
+        return [{"id": "new"}]
+
+    monkeypatch.setattr(cli, "open_issues", fresh)
+    monkeypatch.setattr(cli, "has_label", lambda db, x, label: True)
+    monkeypatch.setattr(cli, "all_dbs", lambda: ["db"])
+    monkeypatch.chdir(cws.sys)
     write_cache(cws, 2)
-    cws.log.unlink(missing_ok=True)
-    assert tab(cws, "orch approve ") == ["old"]
-    assert bd_verbs(cws) == []
+    assert list(cli._complete_approve(parsed_args=None)) == ["old"]
+    assert calls == []
     write_cache(cws, 11)
-    assert tab(cws, "orch approve ") == ids
-    assert bd_verbs(cws)
+    assert list(cli._complete_approve(parsed_args=None)) == ["new"]
+    assert calls == ["db"]
 
 
 def test_req125_d_cache_for_another_config_is_a_miss(cws):
