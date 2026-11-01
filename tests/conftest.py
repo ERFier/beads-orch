@@ -537,6 +537,20 @@ def _scrub_orch_env(monkeypatch, tmp_path_factory):
     )
 
 
+@pytest.fixture(autouse=True)
+def _isolate_global_config():
+    """Reset the global `beads_orch.config.C` to an unloaded Config around every test.
+
+    A test that reads `C` must load a config itself; otherwise it would pass or fail by
+    whatever an earlier test in the same xdist worker loaded (beads-orch-218b).
+    """
+    from beads_orch import config
+
+    config.C.__dict__.clear()
+    yield
+    config.C.__dict__.clear()
+
+
 TEMPLATE_BUILDS: collections.Counter = collections.Counter()
 
 
