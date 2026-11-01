@@ -1402,7 +1402,8 @@ def _process_meta(db, i, role, rc, s, kind_name):
         except KeepError as e:  # the branch stays: nothing is replanned over unkept work
             st["history"].append(f"Replan not started: {e}")
             return needs_human(db, tid, f"replan not started, the branch is kept: {e}")
-    snap_ids = _issue_snapshot(db) if kind_name in ("replan", "plan") else set()
+    epic = _change_epic(db, tid) if kind_name == "plan" else ""
+    snap_ids = _issue_snapshot(db) if kind_name == "replan" or epic else set()
     before = snap_ids or set()
     if not claimed(db, tid):
         return
@@ -1498,7 +1499,6 @@ def _process_meta(db, i, role, rc, s, kind_name):
             if ref and ref.repo == db:
                 ok = set(acc)
             else:
-                epic = _change_epic(db, tid)
                 if epic and snap_ids is None:
                     log(f"{tid}: sibling test_commands off, pre-run ticket list unavailable")
                     epic = ""
