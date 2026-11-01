@@ -27,15 +27,19 @@ from . import __version__, beads, gitops, journal, secrets
 from . import pipeline as _pipeline  # noqa: F401  (registers the built-in features)
 from . import strategies as _strategies  # noqa: F401  (registers the strategies)
 from .config import (
+    TIERS,
     Config,
     all_dbs,
     base_of,
     catalog_roles,
+    derived_tools,
+    listed_tools,
     own_agent_workspace,
     repo_path,
     role_description,
     role_tools,
     tool_strategy,
+    tool_tier,
 )
 from .hooks import BUILTIN_STEP_KINDS, STRATEGIES, features, has_key
 from .util import child_env, direct_url_editable, git, own_group, program_path, sh, temp_usage
@@ -145,14 +149,24 @@ def checks() -> list[Check]:
     return list(_REGISTRY)
 
 
+def _tool_resolves(cfg: Config, tool: str) -> bool:
+    """Whether the tool's program is found; a tool without `cmd` counts as resolving."""
+    cmd = cfg.tools.get(tool, {}).get("cmd", [])
+    return not (cmd and cmd[0]) or resolve_program(cmd[0]) is not None
+
+
 def make_context(cfg: Config | None, error: str | None = None) -> Context:
     if cfg is None:
         return Context(cfg=None, config_error=error, repos=(), tools=())
     tools: list[str] = []
     for rc in cfg.roles.values():
-        for tool in role_tools(rc):
+        for tool in listed_tools(rc):
             if tool not in tools:
                 tools.append(tool)
+        if "tier" in rc:
+            for tool in derived_tools(rc, cfg):
+                if tool not in tools and _tool_resolves(cfg, tool):
+                    tools.append(tool)
     return Context(cfg=cfg, config_error=error, repos=tuple(all_dbs()), tools=tuple(tools))
 
 
@@ -263,7 +277,7 @@ def _programs(ctx: Context) -> list[Result]:
     to_check: dict[str, str] = {"bd": "bd", "git": "git"}
     tool_first_role: dict[str, str] = {}
     for role_name, role_cfg in cfg.roles.items():
-        for tool_name in role_tools(role_cfg):
+        for tool_name in listed_tools(role_cfg):
             if tool_name in tool_first_role:
                 continue
             tool_first_role[tool_name] = role_name
@@ -280,6 +294,31 @@ def _programs(ctx: Context) -> list[Result]:
                 to_check[words[0]] = f"{field} in {db}"
     fails: list[Result] = []
     warns: list[Result] = []
+    for role_name, role_cfg in cfg.roles.items():
+        if not isinstance(role_cfg, dict) or "tier" not in role_cfg:
+            continue
+        for tool_name in derived_tools(role_cfg, cfg):
+            cmd = cfg.tools.get(tool_name, {}).get("cmd", [])
+            prog = cmd[0] if cmd else ""
+            if prog and resolve_program(prog) is None:
+                warns.append(
+                    Result(
+                        "warn",
+                        f"{prog}: not found on PATH"
+                        f" (tool:{tool_name}, role:{role_name} (derived, skipped while missing))",
+                        f"install {prog} or add its directory to PATH",
+                    )
+                )
+        if role_tools(role_cfg, cfg) and not any(
+            _tool_resolves(cfg, t) for t in role_tools(role_cfg, cfg)
+        ):
+            fails.append(
+                Result(
+                    "fail",
+                    f"role {role_name}: no tool resolves on PATH",
+                    f"install a program of one of [roles.{role_name}] tools or its tier's tools",
+                )
+            )
     for prog, label in to_check.items():
         resolved = resolve_program(prog)
         if resolved is None:
@@ -332,6 +371,56 @@ def _role_escalation(ctx: Context) -> list[Result]:
     return out or [Result("ok", "no escalation is only a retry", "")]
 
 
+def _tier_family_warnings(cfg: Config) -> list[Result]:
+    out: list[Result] = []
+    seen: set[tuple[str, str, str, str]] = set()
+    default_review = getattr(cfg, "general", {}).get("security_review_role", "security-review")
+    for work_name, work in cfg.roles.items():
+        if not isinstance(work, dict) or work.get("kind") != "work":
+            continue
+        names = [default_review]
+        if isinstance(work.get("review_role"), str) and work["review_role"]:
+            names.insert(0, work["review_role"])
+        for review_name in names:
+            review = cfg.roles.get(review_name)
+            if (
+                not isinstance(review, dict)
+                or review.get("kind") != "review"
+                or review.get("cross_family") is not True
+                or "tier" not in review
+            ):
+                continue
+            reach = [
+                (_strategies.effective_family(t, cfg), tool_tier(t, cfg))
+                for t in role_tools(review, cfg)
+            ]
+            pairs = {
+                (_strategies.effective_family(t, cfg), tool_tier(t, cfg))
+                for t in role_tools(work, cfg)
+            }
+            for fam, tier in sorted(pairs, key=lambda p: (p[0], str(p[1]))):
+                if tier not in TIERS:
+                    continue
+                key = (review_name, work_name, fam, tier)
+                if key in seen:
+                    continue
+                if not any(
+                    f != fam and t in TIERS and TIERS.index(t) >= TIERS.index(tier)
+                    for f, t in reach
+                ):
+                    seen.add(key)
+                    out.append(
+                        Result(
+                            "warn",
+                            f"review role {review_name} cannot reach a family other than"
+                            f" {fam} at tier {tier} or higher for {work_name}",
+                            f"add a tool of tier {tier} or higher of another family"
+                            f" to [roles.{review_name}] tools",
+                        )
+                    )
+    return out
+
+
 def _role_catalog(ctx: Context) -> list[Result]:
     cfg = _cfg(ctx)
     levels: list[str] = []
@@ -359,7 +448,7 @@ def _role_catalog(ctx: Context) -> list[Result]:
             continue
         if rc.get("cross_family") is not True:
             continue
-        tools = role_tools(rc)
+        tools = role_tools(rc, cfg)
         families = {_strategies.effective_family(t, cfg) for t in tools}
         if tools and len(families) == 1:
             out.append(
@@ -370,6 +459,7 @@ def _role_catalog(ctx: Context) -> list[Result]:
                     f"add a tool of another family to [roles.{name}] tools",
                 )
             )
+    out.extend(_tier_family_warnings(cfg))
     return out or [Result("ok", "every plannable role has a description", "")]
 
 
