@@ -1402,7 +1402,7 @@ def _process_meta(db, i, role, rc, s, kind_name):
         except KeepError as e:  # the branch stays: nothing is replanned over unkept work
             st["history"].append(f"Replan not started: {e}")
             return needs_human(db, tid, f"replan not started, the branch is kept: {e}")
-    before = _issue_ids(db) if kind_name == "replan" else set()
+    before = _issue_ids(db) if kind_name in ("replan", "plan") else set()
     if not claimed(db, tid):
         return
     ref = specs.spec_ref(i, db)
@@ -1497,7 +1497,7 @@ def _process_meta(db, i, role, rc, s, kind_name):
             ok = (
                 set(acc)
                 if ref and ref.repo == db
-                else _live_created(db, tid, created, True, _change_epic(db, tid))
+                else _live_created(db, tid, created, True, _change_epic(db, tid), before)
             )
             _write_test_commands(db, tid, res, ok)
         bd_close(db, tid, f"Planned: {', '.join(created)}")
@@ -1530,14 +1530,18 @@ def _change_epic(db, tid):
         return ""
 
 
-def _created_ticket(db, tid, x, descendant, epic=""):
+def _created_ticket(db, tid, x, descendant, epic="", before=frozenset()):
     """Check that a created id resolves to itself and is open; return (issue, reason).
 
     With `epic`, children of that epic count as descendants too (a measure planning ticket
-    files its tickets next to itself, under the change epic).
+    files its tickets next to itself, under the change epic); such a sibling must not have
+    existed before the run (`before`) and is never the run ticket itself.
     """
-    if descendant and not x.startswith(tid + ".") and not (epic and x.startswith(epic + ".")):
-        return None, "not a descendant"
+    if descendant and not x.startswith(tid + "."):
+        if not (epic and x.startswith(epic + ".")):
+            return None, "not a descendant"
+        if x == tid or x in before:
+            return None, "not created by this run"
     try:
         i = issue(db, x)
     except Exception as e:  # noqa: BLE001
@@ -1547,9 +1551,9 @@ def _created_ticket(db, tid, x, descendant, epic=""):
     return i, "closed" if i.get("status") == "closed" else ""
 
 
-def _live_created(db, tid, ids, descendant, epic=""):
+def _live_created(db, tid, ids, descendant, epic="", before=frozenset()):
     """The ids of `ids` that pass the created-ticket checks."""
-    return {x for x in ids if not _created_ticket(db, tid, x, descendant, epic)[1]}
+    return {x for x in ids if not _created_ticket(db, tid, x, descendant, epic, before)[1]}
 
 
 def test_command_entries(value, accepted):
