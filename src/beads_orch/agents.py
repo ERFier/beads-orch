@@ -49,6 +49,7 @@ from .config import (
     root_of,
     tool_model,
     tool_strategy,
+    tool_tier,
 )
 from .failures import classify_agent
 from .flow import one_line
@@ -598,6 +599,8 @@ def _starting(tool: str, strategy, session: str) -> str:
     label = f" [{family or ''}/{model}]" if family and model else ""
     if not label and (family or model):
         label = f" [{family}]" if family else f" [/{model}]"
+    tier = tool_tier(tool)
+    label += f" tier {tier}" if tier else ""
     return f"starting {tool}{label}" + (f" (session {session})" if strategy.sessions else "")
 
 
