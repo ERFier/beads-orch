@@ -96,7 +96,7 @@ from .gitops import (
     unresolved_merge,
     worktree,
 )
-from .hooks import emit, kind
+from .hooks import Feature, emit, kind, register_feature
 from .notify import event as notify_event
 from .notify import safe, ticket_text
 from .state import (
@@ -1891,3 +1891,16 @@ def _run_summary(db, tid, s, rc, tool, sm) -> None:
         )
     except Exception as e:  # noqa: BLE001
         log(f"{tid}: could not add the summary comment: {type(e).__name__}")
+
+
+register_feature(
+    Feature(
+        "model-tiers",
+        since="0.47",
+        keys=("tools.*.tier", "roles.*.tier"),
+        docs="docs/extending.md",
+        summary="roles request a model tier, orch derives the tools",
+        applies=lambda cfg: any(isinstance(t, dict) and "tier" in t for t in cfg.tools.values()),
+        configured=lambda cfg: any(isinstance(r, dict) and "tier" in r for r in cfg.roles.values()),
+    )
+)
