@@ -294,15 +294,13 @@ def _programs(ctx: Context) -> list[Result]:
                 to_check[words[0]] = f"{field} in {db}"
     fails: list[Result] = []
     warns: list[Result] = []
-    derived_seen: set[str] = set()
     for role_name, role_cfg in cfg.roles.items():
         if not isinstance(role_cfg, dict) or "tier" not in role_cfg:
             continue
         for tool_name in derived_tools(role_cfg, cfg):
             cmd = cfg.tools.get(tool_name, {}).get("cmd", [])
             prog = cmd[0] if cmd else ""
-            if prog and tool_name not in derived_seen and resolve_program(prog) is None:
-                derived_seen.add(tool_name)
+            if prog and resolve_program(prog) is None:
                 warns.append(
                     Result(
                         "warn",

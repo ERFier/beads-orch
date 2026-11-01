@@ -300,6 +300,19 @@ def test_req458_missing_local_model_doctor_line(monkeypatch):
     assert doctor.make_context(cfg).tools == ("claude-haiku",)
 
 
+def test_missing_derived_tool_warns_for_each_role_sharing_it(monkeypatch):
+    roles = {
+        "impl-a": {"kind": "work", "tier": "small"},
+        "impl-b": {"kind": "work", "tier": "small"},
+    }
+    cfg = _tier_cfg(roles, _tiered_tools())
+    monkeypatch.setattr(doctor, "resolve_program", lambda p: None if p == "qwen-prog" else p)
+    out = doctor._programs(Context(cfg=cfg, config_error=None, repos=(), tools=()))
+    warns = [r.message for r in out if r.status == "warn"]
+    assert any("impl-a" in m for m in warns) and any("impl-b" in m for m in warns)
+    assert all(r.status != "fail" for r in out)
+
+
 def test_listed_missing_tool_fails_and_nothing_resolving_fails_naming_role(monkeypatch):
     tools = _tiered_tools()
     cfg = _tier_cfg(
