@@ -32,6 +32,7 @@ from . import (  # noqa: F401 - register the built-in kinds
     schedule,
     secrets,
     specs,
+    util,
 )
 from .agents import InstallChanged, write_agent_wrapper
 from .beads import (
@@ -1236,15 +1237,13 @@ def run(once=False, max_tickets=None):
         # the same BufferedWriter, which raises "reentrant call". os.write bypasses the buffer.
         msg = f"stopping after {tid}" if tid else "stopping"
         line = f"[orch {time.strftime('%H:%M:%S')}] {msg}\n"
-        try:
-            os.write(1, line.encode("utf-8", "replace"))
-        except OSError:
-            pass
+        util.console_write(line)
 
     signal.signal(signal.SIGINT, _on_interrupt)
     if sys.platform == "win32":
         signal.signal(signal.SIGBREAK, _on_interrupt)
 
+    util.open_console_log(C.data / "console.log")
     release = _acquire_lock(C.data / "orch.lock")
     try:
         preflight.check(C)

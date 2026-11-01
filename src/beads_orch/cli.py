@@ -45,6 +45,7 @@ from . import (
     speckit,
     specs,
     strategies,
+    util,
 )
 from .beads import (
     bd,
@@ -4096,12 +4097,26 @@ REFUSED_ACTIONS_IN_AGENT_RUN = frozenset(
         ("pipeline", "skip"),
     }
 )
+READ_ONLY_COMMANDS = frozenset(
+    {"status", "pending", "questions", "metrics", "config", "flow", "completion", "prompts"}
+)
 AGENT_RUN_REFUSAL = "dispatcher commands are not available inside an agent run"
 
 
+def _read_only(a) -> bool:
+    """True for a parsed listing command; `prompts --copy` and `metrics --csv` write files."""
+    writes = (a.cmd == "prompts" and getattr(a, "copy", None)) or (
+        a.cmd == "metrics" and getattr(a, "csv", None) is not None
+    )
+    return a.cmd in READ_ONLY_COMMANDS and not writes
+
+
 def main(argv=None):
-    if hasattr(signal, "SIGPIPE"):  # `orch status | head` must not print a traceback
-        signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+    if hasattr(signal, "SIGPIPE"):
+        # a vanished reader (`| tee` killed by Ctrl-C) must not kill a state change; only a
+        # parsed read-only operation gets the default action (below)
+        signal.signal(signal.SIGPIPE, signal.SIG_IGN)
+        util.guard_console()
     for stream in (sys.stdout, sys.stderr):  # a redirected Windows stream defaults to cp1252
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")
@@ -4109,6 +4124,8 @@ def main(argv=None):
     if "_ARGCOMPLETE" in os.environ:
         _complete_on_tab(parser)
     a = parser.parse_args(argv)
+    if hasattr(signal, "SIGPIPE") and _read_only(a):
+        signal.signal(signal.SIGPIPE, signal.SIG_DFL)  # `orch status | head` prints no traceback
     if getattr(a, "needs_config", True):
         try:
             # load log lines go to stderr when the command prints one JSON document

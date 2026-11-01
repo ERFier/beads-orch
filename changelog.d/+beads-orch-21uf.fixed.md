@@ -1,0 +1,1 @@
+`orch run` no longer dies when its console reader goes away (for example `tee` killed by Ctrl-C in `orch run 2>&1 | tee log`): the first interrupt still stops gracefully and saves its state. orch now also keeps its console output in `<data_dir>/console.log`, so no `tee` is needed.
