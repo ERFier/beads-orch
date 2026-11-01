@@ -62,3 +62,19 @@ def test_req161_e_repo_orch_toml_and_init_templates_load(tmp_path, monkeypatch):
         p = tmp_path / f"loaded-{name}"
         p.write_text(text, encoding="utf-8")
         Config().load(p)
+
+
+@pytest.mark.req("REQ-455")
+def test_req455_reload_with_an_invalid_tier(workspace, capsys):
+    ws = workspace(single=True)
+    path = ws.sys / "orch.toml"
+    C.__init__()
+    C.load(path)
+    old_roles = dict(C.roles)
+    path.write_text(path.read_text(encoding="utf-8") + "\n[roles.zz]\ntier = 2\n", encoding="utf-8")
+    t = path.stat().st_mtime_ns + 10**9
+    os.utime(path, ns=(t, t))
+    C.reload_if_changed()
+    out = capsys.readouterr().out
+    assert "config reload failed" in out and "tier" in out
+    assert C.roles == old_roles

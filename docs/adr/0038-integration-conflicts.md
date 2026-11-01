@@ -62,7 +62,7 @@ The ticket is a normal member of the change: it is a descendant of the epic, `sp
 
 ### 3. Only the resolution ticket and its review pass the hold (design Decision 3; REQ-223)
 
-`held_change(db, tid, s)` returns `None` for `tid == rec["conflict_ticket"]` and for a review ticket whose `s["reviews"]` entry points to it. `ticket_worktree` skips `sync_integration` for the resolution ticket, which would only report the same conflict. `do_merge` of the resolution ticket skips the record's `conflict` check and `sync_integration`, then follows the normal member path. All other members stay held. `next_ticket`, `_merge_approved` and `_merge_pending_ready` need no change, because they ask `held_change`.
+`held_change(db, tid, s)` returns `None` for `tid == rec["conflict_ticket"]` and for a review ticket whose `s["reviews"]` entry points to it, and for a question ticket whose open question blocks it (`q_all`: `blocks == conflict_ticket`); otherwise the resolution ticket's own question would wait behind the hold and both would wait forever (beads-orch-js9i). `ticket_worktree` skips `sync_integration` for the resolution ticket, which would only report the same conflict. `do_merge` of the resolution ticket skips the record's `conflict` check and `sync_integration`, then follows the normal member path. All other members, and questions that block other members, stay held. `next_ticket`, `_merge_approved` and `_merge_pending_ready` need no change, because they ask `held_change`.
 
 *Rejected:* releasing the whole change during the resolution. Members merged into the integration branch meanwhile would move the target under the resolution branch, and its merge could conflict again. Members could not merge before the resolution anyway.
 

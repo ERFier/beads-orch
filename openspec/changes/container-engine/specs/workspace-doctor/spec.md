@@ -22,7 +22,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: The built-in opt-in features are registered
-orch SHALL register the features `candidate-ranking` (`[roles.rank]` or `[candidates] role`), `change-pipeline` (`[repos.<db>.pipeline]`), `container-engine` (`[containers]`), `follow-up` (the step in every repo pipeline), `gate-scope` (`integration_test_command` where `integration_branches = true`) and `notifications` (`[notify] ntfy_url`, `[notify] channels` or a `notify` hook; it warns about a channel name no module registered), each with the version of `CHANGELOG.md` that added it.
+orch SHALL register the features `candidate-ranking` (`[roles.rank]` or `[candidates] role`), `change-pipeline` (`[repos.<db>.pipeline]`), `container-engine` (`[containers]`), `follow-up` (the step in every repo pipeline), `gate-scope` (`integration_test_command` where `integration_branches = true`), `notifications` (`[notify] ntfy_url`, `[notify] channels` or a `notify` hook; warning about a channel name no module registered) and `review-requests` (`[repos.<db>.review_requests]`), each with the version that added it.
 
 #### Scenario: Release without follow-up
 - **WHEN** `[repos.app.pipeline] steps` lists `release` but not `follow-up`
@@ -47,6 +47,14 @@ orch SHALL register the features `candidate-ranking` (`[roles.rank]` or `[candid
 #### Scenario: Unregistered channel
 - **WHEN** `orch.toml` sets `[notify] ntfy_url`, `[notify.events.question] channels = ["chta"]` and no module registered `chta`
 - **THEN** a `warn` line names `notifications` and `chta`
+
+#### Scenario: Review requests not configured
+- **WHEN** repo `app` has `require_approval = "policy"` and no repo has a `review_requests` table
+- **THEN** a `warn` line names `review-requests` and its version, and its hint names `repos.*.review_requests`
+
+#### Scenario: Review requests without human approval
+- **WHEN** every repo has `require_approval = false` and none has a `review_requests` table
+- **THEN** no line names `review-requests`
 
 #### Scenario: Engine not configured
 - **WHEN** `orch.toml` has no `[containers]` table

@@ -25,6 +25,7 @@ from collections.abc import Sequence
 from datetime import UTC, date, datetime, timedelta
 from importlib import resources
 from pathlib import Path, PurePosixPath
+from typing import TYPE_CHECKING
 
 from . import (
     __version__,
@@ -111,6 +112,9 @@ from .state import (
     save_state,
 )
 from .util import git
+
+if TYPE_CHECKING:
+    from .layers import Selection
 
 
 def agent_db(a):
@@ -553,6 +557,33 @@ def _summary_lines(s: dict, db: str, tid: str, entry: dict) -> list[str]:
     return []
 
 
+def _request_lines(s: dict, db: str, tid: str) -> list[str]:
+    """The review request of a unit and its stored error, cleaned (ADR-0090 Decision 5)."""
+    tickets = s.get("tickets")
+    t = tickets.get(key(db, tid)) if isinstance(tickets, dict) else None
+    rec = t.get("review_request") if isinstance(t, dict) else None
+    if not isinstance(rec, dict):
+        return []
+    lines = []
+    url, number = rec.get("url"), rec.get("number")
+    if isinstance(url, str) and url:
+        lines.append(f"   request {one_line(approval.clean(url), 300)}")
+    elif isinstance(number, int) and not isinstance(number, bool):
+        lines.append(f"   request #{number}")
+    asked = rec.get("changes_requested_by")
+    if isinstance(asked, list) and asked:
+        who = ", ".join(one_line(approval.clean(str(x)), 100) for x in asked[:50])
+        lines.append(f"   changes requested by {who}")
+    error = rec.get("error")
+    if isinstance(error, str) and error:
+        at = one_line(approval.clean(str(rec.get("error_at") or "")), 32)
+        lines.append(
+            f"   request error: {one_line(approval.clean(error), 100)}"
+            + (f" at {at}" if at else "")
+        )
+    return lines
+
+
 def cmd_pending(a):
     s = load_state()
     rows = []
@@ -566,6 +597,7 @@ def cmd_pending(a):
             except (ConfigError, OSError, subprocess.SubprocessError):
                 now_tip = None
             rows.append(f"   tip {now_tip[:12]}" if now_tip else "   tip unreadable")
+            rows += _request_lines(s, db, x["id"])
             entry = approval.stored(s, db, x["id"])
             ap = approval_of(s, db, x["id"])
             if ap:
@@ -724,6 +756,9 @@ def _inflight_lines(db: str, items: list[dict], s: dict, questions: list[dict]) 
             ap = approval_of(s, db, x["id"])
             if ap:
                 lines.append(f"     {one_line(x['id'], 80)}: {_approved_text(ap)}")
+        for x in ready:
+            for line in _request_lines(s, db, x["id"]):
+                lines.append(f"     {one_line(x['id'], 80)}:{line[2:]}")
     asks = [
         f"     {one_line(q['blocks'], 80)}: {q['id']} ({q.get('answerer', '?')}"
         f"{', asked for human' if q.get('triage_role') and q.get('answerer') != 'human' else ''}) "
@@ -2693,6 +2728,120 @@ def cmd_prompts_show(a):
     return 0
 
 
+def _config_names(what: str, given: str, known) -> str:
+    return f"config show: unknown {what} {one_line(given, 64)!r}; {what}s: " + ", ".join(
+        one_line(k, 64) for k in known
+    )
+
+
+def _config_ticket_paths(db: str, i: dict, s: dict) -> tuple[list[str], str | None]:
+    """The changed paths of the ticket's branch against its target (read-only git), or the
+    reason none is known. The branch name is orch's own (state or `branch_name`)."""
+    from . import gitops
+
+    branch = (s["tickets"].get(key(db, i["id"])) or {}).get("branch") or gitops.branch_name(i)
+    rp = repo_path(db)
+    try:
+        target = gitops.ticket_base(db, i, s)
+        tip = git("rev-parse", "--verify", "--quiet", f"refs/heads/{branch}", cwd=rp, check=False)
+        if tip.returncode:
+            return [], f"branch {one_line(branch, 80)} does not exist"
+        diff = git(
+            "diff", "--name-only", "-z", "--no-renames", "--no-ext-diff",
+            f"{target}...refs/heads/{branch}", "--",
+            cwd=rp, check=False,
+        )  # fmt: skip
+    except (OSError, subprocess.SubprocessError):
+        return [], "git cannot tell"
+    if diff.returncode:
+        return [], f"git cannot diff {one_line(branch, 80)} against {one_line(target, 80)}"
+    return [p for p in diff.stdout.split("\0") if p], None
+
+
+def _config_select(a) -> tuple[Selection, str | None] | int:
+    """Resolve --repo, --role and --ticket to one Selection, or return the exit code. Ticket
+    data only picks a configured repo, role or path; the `role:` label is a lookup key."""
+    from .layers import Selection
+
+    dbs = all_dbs()
+    if a.repo is not None and a.repo not in C.repos:
+        print(_config_names("repo", a.repo, dbs), file=sys.stderr)
+        return 2
+    if a.role is not None and a.role not in C.roles:
+        print(_config_names("role", a.role, C.roles), file=sys.stderr)
+        return 2
+    repo, role, note = a.repo, a.role, None
+    paths: list[str] = []
+    if a.ticket is not None:
+        _check_ticket_id(a.ticket)
+        tid = a.ticket
+        s = load_state()
+        try:
+            db = find_db(tid, s)
+            i = issue(db, tid) if db else {}
+        except (OSError, subprocess.SubprocessError, RuntimeError) as e:
+            print(f"config show: cannot read ticket {tid}: {type(e).__name__}", file=sys.stderr)
+            return 1
+        if db is None or not i:
+            print(f"config show: ticket {tid} is in no repo of this workspace", file=sys.stderr)
+            return 2
+        label = role_of(i)
+        if not label or label not in C.roles:
+            shown = one_line(label, 64) if label else "(none)"
+            print(
+                f"config show: ticket {tid} has no configured role (label {shown!r})",
+                file=sys.stderr,
+            )
+            return 2
+        for given, got, what in ((a.role, label, "role"), (a.repo, db, "repo")):
+            if given is not None and given != got:
+                print(
+                    f"config show: {what} {one_line(given, 64)} differs from the {what} of "
+                    f"ticket {tid}: {one_line(got, 64)}",
+                    file=sys.stderr,
+                )
+                return 2
+        repo, role = db, label
+        paths, why = _config_ticket_paths(db, i, s)
+        if why is not None:
+            note = f"no path is known for ticket {tid}: {why}"
+    if repo is None and len(dbs) == 1:
+        repo = dbs[0]
+    if a.path is not None:
+        if repo is None:
+            print("config show: --path needs a repo; pass --repo or --ticket", file=sys.stderr)
+            return 2
+        paths, note = [a.path], None
+    sel = Selection(repo, role, a.path, a.ticket, paths, a.key, a.diff)
+    return sel, note
+
+
+def cmd_config(a):
+    return cmd_config_show(a)
+
+
+def cmd_config_show(a):
+    """Print the effective keys with their provenance; writes nothing, takes no lock (ADR-0086)."""
+    from . import layers
+
+    # log lines from records() go to stderr with --json
+    picked = _config_select(a)
+    if isinstance(picked, int):
+        return picked
+    sel, note = picked
+    with contextlib.redirect_stdout(sys.stderr) if a.json else contextlib.nullcontext():
+        recs = layers.records(C, sel)
+        comps = layers.components(C, sel.repo, sel.paths)
+        scopes = layers.scope_lines(C)
+    if note:
+        print(f"config show: {note}", file=sys.stderr)
+    if a.json:
+        print(json.dumps(layers.render_json(sel, recs, scopes, comps), ensure_ascii=False))
+    else:
+        print(layers.render_text(recs, scopes, comps), end="")
+    return 0
+
+
 PATH_ARGUMENTS: weakref.WeakSet[argparse.Action] = weakref.WeakSet()
 
 
@@ -3177,6 +3326,34 @@ def build_parser():
     )
     y.add_argument("--json", action="store_true", help="print the parts as one JSON object")
     x.set_defaults(f=cmd_prompts)
+
+    x = sub.add_parser("config", help="show the effective configuration with its provenance")
+    cs = x.add_subparsers(dest="action", required=True, metavar="ACTION", help="what to do")
+    y = cs.add_parser(
+        "show",
+        help="print each effective key with the scope, file and line that set it",
+        description=(
+            "Read-only: takes no lock, writes no state, Beads, git, snapshot or hook, and runs "
+            "beside `orch run`. --ticket reads the ticket with bd show and the branch with "
+            "read-only git."
+        ),
+    )
+    _arg(
+        y, "repos", "--repo", metavar="DB", help="only this repo below repos.* (default: the only)"
+    )
+    _arg(y, "roles", "--role", metavar="ROLE", help="only this role and its tools")
+    _arg(y, "none", "--path", metavar="P", help="add the gate rules and command for this path")
+    _arg(
+        y,
+        "prompt-tickets",
+        "--ticket",
+        metavar="ID",
+        help="take repo, role and changed paths from this ticket",
+    )
+    _arg(y, "config-keys", "--key", metavar="K", help="only this key and the keys below it")
+    y.add_argument("--diff", action="store_true", help="only keys that differ from the default")
+    y.add_argument("--json", action="store_true", help="print one JSON object")
+    x.set_defaults(f=cmd_config, skip_plugins=True)  # reads only; no hook event
 
     x = sub.add_parser(
         "graph",
@@ -3850,6 +4027,13 @@ def _complete_roles() -> list[str]:
 
 
 @_completer(needs_config=False)
+def _complete_config_keys() -> list[str]:
+    from . import confkeys
+
+    return [k.path for k in confkeys.KEYS]
+
+
+@_completer(needs_config=False)
 def _complete_checks() -> list[str]:
     return [c.name for c in doctor.checks()]
 
@@ -3891,6 +4075,7 @@ _COMPLETERS = {
     "repos": _complete_repos,
     "backends": _complete_backends,
     "roles": _complete_roles,
+    "config-keys": _complete_config_keys,
     "checks": _complete_checks,
     "secrets": _complete_secrets,
     "batches": _complete_batches,
@@ -3927,7 +4112,13 @@ def main(argv=None):
     a = parser.parse_args(argv)
     if getattr(a, "needs_config", True):
         try:
-            C.load(find_config(a.config))
+            # load log lines go to stderr when the command prints one JSON document
+            quiet = getattr(a, "json", False) and (a.cmd, getattr(a, "action", None)) == (
+                "config",
+                "show",
+            )
+            with contextlib.redirect_stdout(sys.stderr) if quiet else contextlib.nullcontext():
+                C.load(find_config(a.config))
         except ConfigError as e:
             print(e, file=sys.stderr)
             raise SystemExit(2) from e
