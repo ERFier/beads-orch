@@ -25,6 +25,8 @@ if TYPE_CHECKING:
 CONFIG_NAME = "orch.toml"
 DEFAULT_GATE_SHELL: list[str] = ["bash", "-lc"]
 GATE_STAGES = ("attempt", "integration", "base")
+TIERS: tuple[str, ...] = ("small", "standard", "frontier")
+_CAPABILITY_RE = re.compile(r"[a-z][a-z0-9-]{0,31}")
 NOTIFY_EVENTS: dict[str, tuple[str, str]] = {
     "question": ("action", "New question for you"),
     "human-task": ("action", "Task for you"),
@@ -615,6 +617,13 @@ def _check_tool_keys(tools: dict) -> None:
                 raise ConfigError(
                     f"orch.toml: [tools.{name}] {key} must be a non-empty string, got {t[key]!r}"
                 )
+        if "tier" in t and t["tier"] not in TIERS:
+            raise ConfigError(
+                f"orch.toml: [tools.{name}] tier must be one of small, standard, frontier, "
+                f"got {t['tier']!r}"
+            )
+        if "capabilities" in t:
+            _check_capabilities(f"[tools.{name}]", "capabilities", t["capabilities"])
         if "max_parallel" in t and not _is_int(t["max_parallel"], 1):
             raise ConfigError(
                 f"orch.toml: tools.{name}.max_parallel must be an integer of at least 1, "
@@ -643,6 +652,19 @@ def _check_tool_keys(tools: dict) -> None:
 
 def _is_int(v: object, low: int) -> bool:
     return isinstance(v, int) and not isinstance(v, bool) and v >= low
+
+
+def _check_capabilities(where: str, key: str, value: object) -> None:
+    if (
+        not isinstance(value, list)
+        or len(value) > 16
+        or any(not isinstance(token, str) or not _CAPABILITY_RE.fullmatch(token) for token in value)
+        or len(set(value)) != len(value)
+    ):
+        raise ConfigError(
+            f"orch.toml: {where} {key} must be a list of at most 16 distinct tokens matching "
+            f"^[a-z][a-z0-9-]{{0,31}}$, got {value!r}"
+        )
 
 
 def _bad_dir(v: object) -> bool:
@@ -1083,6 +1105,10 @@ def tool_family(tool: str, cfg: Config | None = None) -> str | None:
 
 def tool_model(tool: str, cfg: Config | None = None) -> str | None:
     return (cfg or C).tools[tool].get("model")
+
+
+def tool_tier(tool: str, cfg: Config | None = None) -> str | None:
+    return (cfg or C).tools.get(tool, {}).get("tier")
 
 
 def find_config(explicit: str | None = None) -> Path:
