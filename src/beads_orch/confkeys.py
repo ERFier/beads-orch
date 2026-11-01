@@ -190,6 +190,22 @@ KEYS: tuple[Key, ...] = (
         help="ntfy token or secret reference.",
         since="0.26.0",
     ),
+    Key("containers.engine", "exec", help="Container engine program (podman or docker)."),
+    Key(
+        "containers.endpoint",
+        "secret",
+        secret=True,
+        help="Remote container engine endpoint or secret reference.",
+    ),
+    Key("containers.compose", "exec", help="Compose command as an argument list."),
+    Key("containers.tls_dir", "exec", help="Directory with TLS files for a tcp endpoint."),
+    Key("containers.allow_rootful", "policy", help="Accept a rootful local engine."),
+    Key(
+        "containers.agent_objects",
+        "policy",
+        default="remove",
+        help="Engine objects agents left behind: remove or report.",
+    ),
     Key("notify.channels", "personal", help="Default notification channels.", since="0.43.0"),
     Key("notify.events.*.enabled", "personal", help="Enable an event or group.", since="0.43.0"),
     Key(
@@ -641,6 +657,7 @@ _TABLE_KEYS = frozenset(
         "profiles.*.notify",
         "notify.ntfy_url",
         "notify.ntfy_token",
+        "containers.endpoint",
     }
 )
 

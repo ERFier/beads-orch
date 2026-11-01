@@ -671,12 +671,11 @@ def engine_env(tmp_path, monkeypatch):
 
 
 def _containers_line(tmp_path, table):
-    from beads_orch.config import Config
     from tests.unit.test_config import write
 
     general = f"[containers]\n{table}" if table is not None else ""
-    cfg = Config().load(write(tmp_path, general=general))
-    (r,) = doctor._containers(make_context(cfg))
+    C.load(write(tmp_path, general=general))
+    (r,) = doctor._containers(make_context(C))
     return r
 
 
