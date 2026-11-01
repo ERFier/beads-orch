@@ -488,6 +488,18 @@ KEYS: tuple[Key, ...] = (
     Key("roles.*.notes", "shared", help="Role notes file name.", since="0.1.0"),
     Key("roles.*.tool", "policy", help="Single tool selection.", since="0.1.0"),
     Key("roles.*.tools", "policy", help="Ordered alternative tool selections.", since="0.8.0"),
+    Key(
+        "roles.*.tier",
+        "policy",
+        help="Model tier the role needs; orch derives its tools.",
+        since="0.47.0",
+    ),
+    Key(
+        "roles.*.needs",
+        "policy",
+        help="Capabilities a derived tool must have; requires tier.",
+        since="0.47.0",
+    ),
     Key("roles.*.prompt", "policy", help="Prompt file name.", since="0.1.0"),
     Key(
         "roles.*.reference",
