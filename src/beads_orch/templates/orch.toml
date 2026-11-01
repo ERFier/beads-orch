@@ -199,7 +199,8 @@ kind = "work"
 description = "ADRs, schemas with examples, architecture docs."
 tool = "claude-opus"
 # tools = ["claude-opus", "codex"]  # alternatives on the same tier, preferred first; exclusive with tool
-# tier = "frontier"  # or: derive the tools from the tier (listed tools come first); with needs = ["read-only"]
+# tier = "frontier"  # or: derive the tools from the tier (listed tools come first)
+# needs = []  # capability tokens every matching tool must declare (tool `capabilities`)
 prompt = "architect.md"
 reference = "none"
 notes = "architect"

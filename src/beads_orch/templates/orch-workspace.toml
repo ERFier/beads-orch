@@ -212,7 +212,8 @@ kind = "work"
 description = "System ADRs and interchange contracts between repos."
 tool = "claude-opus"
 # tools = ["claude-opus", "codex"]  # alternatives on the same tier, preferred first; exclusive with tool
-# tier = "frontier"  # or: derive the tools from the tier (listed tools come first); with needs = ["read-only"]
+# tier = "frontier"  # or: derive the tools from the tier (listed tools come first)
+# needs = []  # capability tokens every matching tool must declare (tool `capabilities`)
 prompt = "system-architect.md"
 reference = "all"
 run_tests = false
