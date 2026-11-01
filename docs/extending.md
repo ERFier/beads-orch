@@ -1416,7 +1416,9 @@ cmd = ["claude", "-p", "{prompt}", "--model", "sonnet"]
 tier = "standard"
 
 [tools.claude-opus-readonly]
-cmd = ["claude", "-p", "{prompt}", "--model", "opus", "--disallowedTools", "Bash,Edit"]
+cmd = ["claude", "-p", "{prompt}", "--model", "opus",
+       "--permission-mode", "acceptEdits", "--allowedTools", "Read,Glob,Grep,Write",
+       "--disallowedTools", "Bash,Edit,NotebookEdit"]
 tier = "frontier"
 capabilities = ["read-only"]
 
