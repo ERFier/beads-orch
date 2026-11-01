@@ -48,32 +48,3 @@ def test_interrupt_while_logging_stops_cleanly(tmp_path, attempt):
     assert "Traceback" not in err and "reentrant" not in err, err
     assert "] stopping\n" in out
     assert p.returncode == 0, err
-
-
-GONE_SCRIPT = SCRIPT.replace(
-    "import pathlib, sys, time, types",
-    "import pathlib, signal, sys, time, types",
-).replace(
-    "loop.log = util.log",
-    "loop.log = util.log\n"
-    "signal.signal(signal.SIGPIPE, signal.SIG_IGN)  # as cli.main does for `orch run`\n"
-    "util.guard_console()",
-)
-
-
-def test_interrupt_with_vanished_console_still_stops_gracefully(tmp_path):
-    """`orch run | tee` loses tee on Ctrl-C: the stop line goes to orch's own console log."""
-    p = subprocess.Popen(
-        [sys.executable, "-c", GONE_SCRIPT, str(tmp_path)],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
-    assert p.stdout.readline().strip() == "ready"
-    p.stdout.close()  # the reader is gone
-    p.send_signal(signal.SIGINT)
-    err = p.stderr.read()
-    p.wait(timeout=60)
-    assert "Traceback" not in err, err
-    assert p.returncode == 0, err
-    assert "] stopping\n" in (tmp_path / "console.log").read_text(encoding="utf-8")

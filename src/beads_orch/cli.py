@@ -4103,14 +4103,17 @@ READ_ONLY_COMMANDS = frozenset(
 AGENT_RUN_REFUSAL = "dispatcher commands are not available inside an agent run"
 
 
+def _read_only(a) -> bool:
+    """True for a parsed listing command; `prompts --copy` writes files."""
+    return a.cmd in READ_ONLY_COMMANDS and not (a.cmd == "prompts" and getattr(a, "copy", None))
+
+
 def main(argv=None):
-    argv_cmd = next((x for x in (sys.argv[1:] if argv is None else argv) if x[:1] != "-"), None)
     if hasattr(signal, "SIGPIPE"):
-        if argv_cmd in READ_ONLY_COMMANDS:  # `orch status | head` must not print a traceback
-            signal.signal(signal.SIGPIPE, signal.SIG_DFL)
-        else:  # a vanished reader (`| tee` killed by Ctrl-C) must not kill a state change
-            signal.signal(signal.SIGPIPE, signal.SIG_IGN)
-            util.guard_console()
+        # a vanished reader (`| tee` killed by Ctrl-C) must not kill a state change; only a
+        # parsed read-only operation gets the default action (below)
+        signal.signal(signal.SIGPIPE, signal.SIG_IGN)
+        util.guard_console()
     for stream in (sys.stdout, sys.stderr):  # a redirected Windows stream defaults to cp1252
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")
@@ -4118,6 +4121,8 @@ def main(argv=None):
     if "_ARGCOMPLETE" in os.environ:
         _complete_on_tab(parser)
     a = parser.parse_args(argv)
+    if hasattr(signal, "SIGPIPE") and _read_only(a):
+        signal.signal(signal.SIGPIPE, signal.SIG_DFL)  # `orch status | head` prints no traceback
     if getattr(a, "needs_config", True):
         try:
             # load log lines go to stderr when the command prints one JSON document
