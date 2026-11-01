@@ -109,6 +109,26 @@ def test_req465_changes_requested_after_a_recorded_approval_keeps_it(rr):
         assert gitops.issue(DB, tid)["status"] == "closed"
 
 
+@pytest.mark.xfail(
+    strict=True,
+    reason="finding: reviewreq.read_approval returns before asking the provider once an approval "
+    "at the tip is recorded, so a later change request is never shown in orch pending "
+    "(backlog beads-orch-s2dv)",
+)
+def test_req465_changes_requested_after_a_recorded_approval_shows_in_pending(rr):
+    with ReviewHost("github") as host:
+        rr.table("github", host.url)
+        tid, tip = start(rr, host, approvers=["alice", "bob"])
+        review(host, "alice", tip)
+        loop._sync_review_requests(rr.s)
+        review(host, "bob", tip, "CHANGES_REQUESTED")
+        loop._sync_review_requests(rr.s)
+        save_state(rr.s)
+        out = rr.ws.orch("pending")
+        assert "approved by github:alice" in out
+        assert "   changes requested by bob" in out
+
+
 def test_req465_changes_requested_by_a_listed_approver_shows_in_pending(rr):
     with ReviewHost("github") as host:
         rr.table("github", host.url)
@@ -326,7 +346,7 @@ def test_req467_failure_is_notified_once_per_unit_and_reason(rr):
 
 @pytest.mark.xfail(
     strict=True,
-    reason="finding: reviewreq._sync pops the stored error before read_approval fails, so a "
+    reason="finding beads-orch-gy55: reviewreq._sync pops the stored error before read_approval fails, so a "
     "failing approval read-back notifies at every pass instead of once per unit and reason",
 )
 def test_req467_failing_approval_read_is_notified_once(rr):
