@@ -75,7 +75,7 @@ from .gatebackends import (
 from .hooks import Feature, emit, register_feature
 from .notify import event as notify_event
 from .notify import safe, ticket_text
-from .state import OID_RE, IdNumber, tstate
+from .state import OID_RE, IdNumber, q_all, tstate
 from .util import git, log, make_run_temp, remove_run_temp, run_temp, sh
 
 RESULT_NAME = ".orch-result.json"  # always in the agent's working directory
@@ -2897,6 +2897,10 @@ def held_change(db: str, tid: str, s: dict) -> tuple[str, dict] | None:
     ct = found[1].get("conflict_ticket")
     if ct and (tid == ct or (s.get("reviews") or {}).get(key(db, tid)) == ct):
         return None  # the resolution ticket and its review pass the hold (ADR-0038)
+    if ct and any(
+        q.get("db") == db and q.get("id") == tid and q.get("blocks") == ct for q in q_all()
+    ):
+        return None  # a question that blocks the resolution ticket must run, or both wait
     return found
 
 

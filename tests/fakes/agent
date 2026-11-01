@@ -238,10 +238,15 @@ elif "**implementer**" in first:
     res({"status": "done", "summary": f"implemented {title}"})
 elif "**merge resolver**" in first:
     mode = os.environ.get("FAKE_RESOLVER", "union")  # union (default), leave, ask, extra
-    if mode == "ask":  # one blocking question to the human, then stop
+    if mode == "askopus" and "Answered questions" in p:
+        mode = "union"  # the agent answerer's answer is in the prompt: resolve, do not ask again
+    if mode in ("ask", "askopus"):  # one blocking question (to the human, or to an agent), then stop
         q = {"question": "Which behaviour wins?", "option": ["A=base", "B=branch"], "suggest": "A"}
-        subprocess.run(orch + ["ask", "--blocks", ctid or tid, "--answerer", "human"], input=json.dumps(q), text=True, check=True)
-        sys.exit(0)
+        who = "human" if mode == "ask" else "opus"
+        r = subprocess.run(orch + ["ask", "--blocks", ctid or tid, "--answerer", who], input=json.dumps(q), text=True, capture_output=True, check=True)
+        if "Stop working now" in r.stdout or mode == "ask":
+            sys.exit(0)
+        mode = "union"  # the answer came back: resolve as "union" does
     if mode in ("union", "extra"):  # keep both sides of every conflict, without markers
         unmerged = subprocess.run(["git", "diff", "--name-only", "--diff-filter=U"], capture_output=True, text=True).stdout
         for path in unmerged.splitlines():
