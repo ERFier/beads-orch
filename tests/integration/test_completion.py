@@ -611,11 +611,12 @@ def test_req375_logs_shows_ticket_title_in_zsh(cws):
     ticket = make(cws, TOOLKIT, "Recently closed ticket")
     cws.bd(TOOLKIT, "close", ticket)
     put_runs(cws, (ticket, TOOLKIT, datetime.now(UTC).isoformat(timespec="seconds")))
+    cws.log.unlink(missing_ok=True)
     env = {"_ARGCOMPLETE_SUPPRESS_SPACE": "1"}
     got = tab(cws, "orch logs ", shell="zsh", env_extra=env)  # noqa: S604
     assert got == [f"{ticket}:Recently closed ticket"]
     calls = [json.loads(x)["argv"] for x in cws.log.read_text().splitlines()]
-    assert calls == [["list", "--all", "--limit", "0", "--json"]]
+    assert calls == [["list", "--all", "--limit", "0"]]
     assert (cws.data / "completion-run-tickets.json").is_file()
 
 

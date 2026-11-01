@@ -3926,7 +3926,8 @@ def _complete_run_tickets(parsed_args) -> dict[str, str]:
                         if isinstance(row, dict) and row.get("id") in ids
                     }
                 )
-            except Exception:  # noqa: BLE001 - a failed repo still offers its journal ids
+            except Exception as exc:  # noqa: BLE001 - a failed repo still offers its journal ids
+                util.log(f"completion could not read ticket titles from {db}: {exc}")
                 continue
         titles = _complete_titled({i: titles.get(i) for i in ids})
         _cache_write("run-tickets", titles)
