@@ -65,7 +65,7 @@ def test_sync_leave_conflict(repo):
     assert gitops.unmerged_paths(str(repo)) == ["README.md"]
 
 
-@pytest.mark.parametrize("name", ["\u00e4.py", "a b.py", "\u00f6 x.py"])
+@pytest.mark.parametrize("name", ["\u00e4.py", "a b.py", "\u00f6 x.py", "cr\rx.py"])
 def test_unmerged_paths_returns_raw_names(repo, name):
     g(repo, "config", "core.quotePath", "true")
     commit(repo, name, "base\n")
@@ -74,7 +74,8 @@ def test_unmerged_paths_returns_raw_names(repo, name):
     assert gitops.sync_with_base("db", str(repo), leave_conflict=True) == "conflict"
     assert gitops.unmerged_paths(str(repo)) == [name]
     assert gitops.unresolved_merge(str(repo))[0] == name
-    assert gitops.paths_text(gitops.unmerged_paths(str(repo))) == name
+    if "\r" not in name:  # paths_text cleans control characters on purpose
+        assert gitops.paths_text(gitops.unmerged_paths(str(repo))) == name
 
 
 def test_paths_text_cleans_untrusted_names():

@@ -493,6 +493,13 @@ def _peak_mb(run: _Run) -> int | None:
 
 
 # fmt: off
+def _decode(b: bytes | str | None) -> str:
+    """UTF-8 text of captured output, undecodable bytes replaced, line endings untouched."""
+    if b is None:
+        return ""
+    return b if isinstance(b, str) else b.decode("utf-8", errors="replace")
+
+
 # `scrub=` stays on the `def sh(` line: tests/test_req_agent_env.py finds scrub= call sites by text.
 def sh(cmd, cwd, check=True, timeout=None, extra_env=None, group=False, scrub=None,
        run_id=None, label="", unset=(), nice=None, binary=False):
@@ -527,17 +534,23 @@ def sh(cmd, cwd, check=True, timeout=None, extra_env=None, group=False, scrub=No
             **own_group(),
         )
     if not group:
-        return subprocess.run(
-            cmd,
-            cwd=cwd,
-            env=env,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            check=check,
-            timeout=timeout,
-            **own_group(),
+        # Decode by hand: text mode would translate a \r in a file name to \n (universal newlines).
+        try:
+            raw = subprocess.run(
+                cmd,
+                cwd=cwd,
+                env=env,
+                capture_output=True,
+                check=check,
+                timeout=timeout,
+                **own_group(),
+            )
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
+            e.stdout = _decode(e.stdout)
+            e.stderr = _decode(e.stderr)
+            raise
+        return subprocess.CompletedProcess(
+            raw.args, raw.returncode, _decode(raw.stdout), _decode(raw.stderr)
         )
     popen_kwargs = {
         "cwd": cwd,
