@@ -305,6 +305,31 @@ def test_agent_resolves_a_base_conflict_and_the_held_member_runs(workspace, monk
     assert f"{rec['epic']}: needs human" not in out
 
 
+def test_question_of_the_resolver_runs_while_the_change_stays_held(workspace, monkeypatch):
+    ws = workspace()
+    monkeypatch.setenv("FAKE_RESOLVER", "askopus")
+    _configure(ws, resolver=True)
+    _plan(ws)
+    _drive_one_member(ws)
+    _land_on_develop(ws, "1.1.py", "1.2.py", "2.1.py")
+    members = _member_states(ws)
+    out = ""
+    for _ in range(12):
+        out += ws.orch("run", "--once")
+        if _contains_develop(ws) and "conflict" not in _state(ws)["specs"][KEY]:
+            break
+    ((tid, _t),) = _resolution(ws).items()
+    questions = [i for i, x in ws.issues(REPO).items() if "question" in x["labels"] and i != tid]
+    assert len(questions) == 1
+    before = out.split("base conflict resolved")[0]
+    started = re.findall(rf"(\S+) \({REPO}\): starting", before)
+    assert questions[0] in started and tid in started  # the question ran during the hold
+    held = [i for i, st in members.items() if st != "closed"]
+    assert held and not set(started) & set(held)
+    assert all(f"{i}: held by change" in before for i in held)
+    assert _contains_develop(ws)
+
+
 def test_resolver_out_of_attempts_leaves_the_change_held_without_escalation(workspace, monkeypatch):
     ws = workspace()
     _conflict_setup(ws, monkeypatch, "leave")
