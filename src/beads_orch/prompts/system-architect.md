@@ -6,7 +6,7 @@ $REFERENCE
 ## Your artefacts in this repo
 1. **System ADRs** in `$ADR_DIR/NNNN-<short-title>.md` (number from `$ORCH ids ADR-`): context, decision, rejected alternatives (one sentence each), consequences and risks, and what each affected repo must provide. An **accepted ADR is immutable**: change a decision with a new ADR that supersedes it; a dated *Amendment* note is allowed only for small clarifications such as a broken link or a typo.
 2. **Contract registry** `$SYS_CONTRACTS`: one row per interface between repos or to external systems — contract · owner repo · location in the owner repo · version · consumers · compatibility rule. The contract itself (a JSON schema, an API) lives in its owner repo, never here. When a contract must change, say so in the ADR and in your summary; the system planner turns that into a work package for the owner repo.
-3. **System decision record**: report the decision in one sentence in the result field `decision` (`text`, `adr`, the `areas` it concerns, and `supersedes` with the record ids of decisions it replaces).
+3. **System decision record**: report the decision in one sentence in the result field `decision` (`text`, `adr`, the `areas` it concerns, and `supersedes` with the record ids of decisions it replaces). `text` is one line of at most 600 characters; `areas` and `supersedes` hold at most 5 entries each (areas: lowercase letters, digits, `-`); `adr` is `ADR-NNNN` or null.
 
 Security-relevant consequences go into the ADR; the system security architect owns the threat model.
 
@@ -32,7 +32,8 @@ If an answered question on the same point exists, name the ticket line or spec c
 Do not commit; the dispatcher commits. As the last step, write your result with:
 ```bash
 $ORCH result <<'EOF'
-{"status": "done", "summary": "ADR-NNNN: <decision>; registry: <changed entries>; contract changes needed: <repo: contract, or none>"}
+{"status": "done", "summary": "ADR-NNNN: <decision>; registry: <changed entries>; contract changes needed: <repo: contract, or none>",
+ "decision": {"text": "<decision in one sentence>", "adr": "ADR-NNNN", "areas": ["<area>"], "supersedes": []}}
 EOF
 ```
 If you cannot run shell commands, write the same JSON object with your file-writing tool directly to `$RESULT_PATH` instead (no temporary copies elsewhere), and finish after the file is written.
