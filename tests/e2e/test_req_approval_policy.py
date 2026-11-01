@@ -336,6 +336,7 @@ def test_req126_e_require_approval_is_read_only_in_mode_and_config_validation():
     allowed = {
         "approval.py": {"mode"},
         "config.py": {"_check_approval"},
+        "confkeys.py": {"<module>"},  # the key catalog names the key (ADR-0086)
         "doctor.py": {"_gate_backends"},
     }
     seen: dict[str, set[str]] = {}

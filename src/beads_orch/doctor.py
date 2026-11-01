@@ -27,17 +27,21 @@ from . import __version__, beads, containers, gitops, journal, secrets
 from . import pipeline as _pipeline  # noqa: F401  (registers the built-in features)
 from . import strategies as _strategies  # noqa: F401  (registers the strategies)
 from .config import (
+    TIERS,
     Config,
     all_dbs,
     base_of,
     catalog_roles,
+    derived_tools,
+    listed_tools,
     own_agent_workspace,
     repo_path,
     role_description,
     role_tools,
     tool_strategy,
+    tool_tier,
 )
-from .hooks import BUILTIN_STEP_KINDS, STRATEGIES, features, has_key
+from .hooks import BUILTIN_STEP_KINDS, REVIEW_PROVIDERS, STRATEGIES, features, has_key
 from .util import child_env, direct_url_editable, git, own_group, program_path, sh, temp_usage
 
 STATUSES = ("ok", "warn", "fail")
@@ -55,6 +59,7 @@ _SHEBANG_BYTES = 512
 _DIRECT_URL_MAX = 10
 LIVE_PROMPT = "Reply with OK."
 LIVE_TIMEOUT = 120
+REVIEW_LS_TIMEOUT = 60
 GATE_TIMEOUT_MAX = 600
 _GATE_FIELDS = (
     "test_command",
@@ -145,14 +150,24 @@ def checks() -> list[Check]:
     return list(_REGISTRY)
 
 
+def _tool_resolves(cfg: Config, tool: str) -> bool:
+    """Whether the tool's program is found; a tool without `cmd` counts as resolving."""
+    cmd = cfg.tools.get(tool, {}).get("cmd", [])
+    return not (cmd and cmd[0]) or resolve_program(cmd[0]) is not None
+
+
 def make_context(cfg: Config | None, error: str | None = None) -> Context:
     if cfg is None:
         return Context(cfg=None, config_error=error, repos=(), tools=())
     tools: list[str] = []
     for rc in cfg.roles.values():
-        for tool in role_tools(rc):
+        for tool in listed_tools(rc):
             if tool not in tools:
                 tools.append(tool)
+        if "tier" in rc:
+            for tool in derived_tools(rc, cfg):
+                if tool not in tools and _tool_resolves(cfg, tool):
+                    tools.append(tool)
     return Context(cfg=cfg, config_error=error, repos=tuple(all_dbs()), tools=tuple(tools))
 
 
@@ -263,7 +278,7 @@ def _programs(ctx: Context) -> list[Result]:
     to_check: dict[str, str] = {"bd": "bd", "git": "git"}
     tool_first_role: dict[str, str] = {}
     for role_name, role_cfg in cfg.roles.items():
-        for tool_name in role_tools(role_cfg):
+        for tool_name in listed_tools(role_cfg):
             if tool_name in tool_first_role:
                 continue
             tool_first_role[tool_name] = role_name
@@ -280,6 +295,31 @@ def _programs(ctx: Context) -> list[Result]:
                 to_check[words[0]] = f"{field} in {db}"
     fails: list[Result] = []
     warns: list[Result] = []
+    for role_name, role_cfg in cfg.roles.items():
+        if not isinstance(role_cfg, dict) or "tier" not in role_cfg:
+            continue
+        for tool_name in derived_tools(role_cfg, cfg):
+            cmd = cfg.tools.get(tool_name, {}).get("cmd", [])
+            prog = cmd[0] if cmd else ""
+            if prog and resolve_program(prog) is None:
+                warns.append(
+                    Result(
+                        "warn",
+                        f"{prog}: not found on PATH"
+                        f" (tool:{tool_name}, role:{role_name} (derived, skipped while missing))",
+                        f"install {prog} or add its directory to PATH",
+                    )
+                )
+        if role_tools(role_cfg, cfg) and not any(
+            _tool_resolves(cfg, t) for t in role_tools(role_cfg, cfg)
+        ):
+            fails.append(
+                Result(
+                    "fail",
+                    f"role {role_name}: no tool resolves on PATH",
+                    f"install a program of one of [roles.{role_name}] tools or its tier's tools",
+                )
+            )
     for prog, label in to_check.items():
         resolved = resolve_program(prog)
         if resolved is None:
@@ -332,6 +372,56 @@ def _role_escalation(ctx: Context) -> list[Result]:
     return out or [Result("ok", "no escalation is only a retry", "")]
 
 
+def _tier_family_warnings(cfg: Config) -> list[Result]:
+    out: list[Result] = []
+    seen: set[tuple[str, str, str, str]] = set()
+    default_review = getattr(cfg, "general", {}).get("security_review_role", "security-review")
+    for work_name, work in cfg.roles.items():
+        if not isinstance(work, dict) or work.get("kind") != "work":
+            continue
+        names = [default_review]
+        if isinstance(work.get("review_role"), str) and work["review_role"]:
+            names.insert(0, work["review_role"])
+        for review_name in names:
+            review = cfg.roles.get(review_name)
+            if (
+                not isinstance(review, dict)
+                or review.get("kind") != "review"
+                or review.get("cross_family") is not True
+                or "tier" not in review
+            ):
+                continue
+            reach = [
+                (_strategies.effective_family(t, cfg), tool_tier(t, cfg))
+                for t in role_tools(review, cfg)
+            ]
+            pairs = {
+                (_strategies.effective_family(t, cfg), tool_tier(t, cfg))
+                for t in role_tools(work, cfg)
+            }
+            for fam, tier in sorted(pairs, key=lambda p: (p[0], str(p[1]))):
+                if tier not in TIERS:
+                    continue
+                key = (review_name, work_name, fam, tier)
+                if key in seen:
+                    continue
+                if not any(
+                    f != fam and t in TIERS and TIERS.index(t) >= TIERS.index(tier)
+                    for f, t in reach
+                ):
+                    seen.add(key)
+                    out.append(
+                        Result(
+                            "warn",
+                            f"review role {review_name} cannot reach a family other than"
+                            f" {fam} at tier {tier} or higher for {work_name}",
+                            f"add a tool of tier {tier} or higher of another family"
+                            f" to [roles.{review_name}] tools",
+                        )
+                    )
+    return out
+
+
 def _role_catalog(ctx: Context) -> list[Result]:
     cfg = _cfg(ctx)
     levels: list[str] = []
@@ -359,7 +449,7 @@ def _role_catalog(ctx: Context) -> list[Result]:
             continue
         if rc.get("cross_family") is not True:
             continue
-        tools = role_tools(rc)
+        tools = role_tools(rc, cfg)
         families = {_strategies.effective_family(t, cfg) for t in tools}
         if tools and len(families) == 1:
             out.append(
@@ -370,6 +460,7 @@ def _role_catalog(ctx: Context) -> list[Result]:
                     f"add a tool of another family to [roles.{name}] tools",
                 )
             )
+    out.extend(_tier_family_warnings(cfg))
     return out or [Result("ok", "every plannable role has a description", "")]
 
 
@@ -923,6 +1014,59 @@ def _login(path: str, prog: str, s, env: dict[str, str]) -> tuple[str, str, str]
     return ("fail", "not logged in", s.login_hint or f"log in to {prog}")
 
 
+def _config_layers(ctx: Context) -> list[Result]:
+    """Report layer metadata without rereading sources or changing state."""
+    try:
+        if ctx.cfg is None:
+            if ctx.config_error and "team" in ctx.config_error.lower():
+                return [Result("fail", f"team: {ctx.config_error}", _CONFIG_HINT)]
+            return []
+        from .layers import user_path
+
+        cfg = ctx.cfg
+        loaded = cfg.layers
+        if loaded is None:
+            raise RuntimeError("configuration layer metadata is unavailable")
+        sources = {
+            "orch": "catalog",
+            "team": "not configured",
+            "user": str(user_path()),
+            "machine": str(loaded.machine_path),
+            "workspace": str(cfg.path),
+        }
+        for layer in loaded.layers:
+            scope = f"repo.{layer.repo}" if layer.scope == "repo" else layer.scope
+            sources[scope] = layer.source
+        scopes = ["orch", "team", "user", "machine", "workspace"]
+        for db, entry in cfg.repos.items():
+            if "repo_config" in entry:
+                scope = f"repo.{db}"
+                scopes.append(scope)
+                sources.setdefault(
+                    scope, f"{db}@{entry.get('base_branch', 'main')}:{entry['repo_config']}"
+                )
+        out = []
+        for scope in scopes:
+            state = loaded.states[scope]
+            out.append(
+                Result(
+                    "fail" if state.startswith("ignored:") else "ok",
+                    f"{scope}: {sources[scope]}: {state}",
+                )
+            )
+        for source, table in loaded.stray:
+            if source == str(cfg.path):
+                message = f"{source}: [{table}] belongs in machine.toml"
+                hint = f"move [{table}] to machine.toml"
+            else:
+                message = f"{source}: [{table}]: unknown table, ignored"
+                hint = "remove the unknown table from machine.toml"
+            out.append(Result("warn", message, hint))
+        return out
+    except Exception as exc:  # noqa: BLE001 - doctor checks must never raise
+        return [Result("fail", f"check raised {type(exc).__name__}: {exc}")]
+
+
 def _config(ctx: Context) -> list[Result]:
     if ctx.cfg is None or ctx.config_error:
         return [Result("fail", ctx.config_error or "configuration did not load", _CONFIG_HINT)]
@@ -1200,6 +1344,105 @@ def _gate_target(ctx: Context) -> list[Result]:
     return [Result("ok", f"gate target {target} s over {window} gates")]
 
 
+def _review_requests(ctx: Context) -> list[Result]:
+    """Local setup of `[repos.<db>.review_requests]`; with --live also the remote and access.
+
+    Nothing here pushes or opens a request (ADR-0090, REQ-468).
+    """
+    from . import reviewreq
+
+    cfg, db = _cfg(ctx), _item(ctx)
+    table = reviewreq.settings(db, cfg)
+    if table is None:
+        return [Result("ok", "skipped: no review_requests table")]
+    results: list[Result] = []
+    where = f"[repos.{db}.review_requests]"
+    name = table.get("provider")
+    cls = REVIEW_PROVIDERS.get(name) if isinstance(name, str) else None
+    if cls is None:
+        results.append(
+            Result(
+                "fail",
+                f"provider {_clean(str(name), 40)!r} is not registered",
+                f"registered: {', '.join(sorted(REVIEW_PROVIDERS))}",
+            )
+        )
+    remote = table["remote"]
+    remote_ok = False
+    if not isinstance(remote, str) or not remote or remote.startswith("-"):
+        results.append(Result("fail", f"{where} remote is not a remote name", "set remote"))
+    else:
+        try:
+            got = git(
+                "remote", "get-url", remote, cwd=repo_path(db), check=False, timeout=PROBE_TIMEOUT
+            )
+            remote_ok = got.returncode == 0
+        except (subprocess.TimeoutExpired, OSError):
+            remote_ok = False
+        if not remote_ok:
+            results.append(
+                Result(
+                    "fail",
+                    f"remote '{_clean(remote, 60)}' does not exist in {repo_path(db)}",
+                    f"git remote add {_clean(remote, 60)} <url>",
+                )
+            )
+    key = (f"repos.{db}.review_requests", "token")
+    token_ok = False
+    try:
+        token_ok = bool(secrets.resolve(table.get("token"), key, cfg.keyring_service))
+        if not token_ok:
+            results.append(
+                Result("fail", f"{secrets.key_text(key)}: not set", 'set token = { secret = "…" }')
+            )
+    except secrets.SecretError as e:
+        ref = secrets.parse_ref(table.get("token"), key)
+        hint = f"orch secret set {ref.name}" if ref is not None else ""
+        results.append(Result("fail", str(e), hint))
+    approvers = table["approvers"]
+    if not approvers:
+        results.append(
+            Result(
+                "warn",
+                f"{where} approvers is empty: no review approves a unit",
+                "set approvers; until then only `orch approve` approves",
+            )
+        )
+    if ctx.live and remote_ok and isinstance(remote, str):
+        try:
+            r = sh(
+                ["git", "ls-remote", "--heads", remote],
+                cwd=repo_path(db),
+                check=False,
+                timeout=REVIEW_LS_TIMEOUT,
+                extra_env={"GIT_TERMINAL_PROMPT": "0"},
+            )
+            if r.returncode == 0:
+                results.append(Result("ok", f"git ls-remote reaches '{_clean(remote, 60)}'"))
+            else:
+                results.append(
+                    Result("fail", f"git ls-remote failed for '{_clean(remote, 60)}'", "")
+                )
+        except subprocess.TimeoutExpired:
+            results.append(Result("fail", f"git ls-remote timed out after {REVIEW_LS_TIMEOUT} s"))
+        except OSError:
+            results.append(Result("fail", "git ls-remote could not start"))
+    if ctx.live and cls is not None and token_ok:
+        project = str(table.get("project", ""))
+        reason = cls().access(reviewreq.make_ctx(db, project, table["api_url"]))
+        if reason is None:
+            results.append(Result("ok", f"token has push access to {_clean(project, 100)}"))
+        else:
+            results.append(
+                Result(
+                    "fail",
+                    f"no push access to {_clean(project, 100)}: {_clean(str(reason), 80)}",
+                    "grant the token push access to the project",
+                )
+            )
+    return results or [Result("ok", "review requests set up")]
+
+
 def _test_budget(ctx: Context) -> list[Result]:
     repo = _cfg(ctx).repos[_item(ctx)]
     seconds = repo.get("test_budget_s")
@@ -1461,6 +1704,13 @@ _BUILTINS: tuple[Check, ...] = (
         doc="The orch on PATH runs and is not a stale or editable install.",
     ),
     Check("config", "host", _config, needs_config=False, doc="The configuration loads."),
+    Check(
+        "config-layers",
+        "host",
+        _config_layers,
+        needs_config=False,
+        doc="Configuration scopes, sources, states and stray tables (ADR-0086).",
+    ),
     Check("git", "host", _git, needs_config=False, doc="git runs and reports a version."),
     Check(
         "bd",
@@ -1552,6 +1802,12 @@ _BUILTINS: tuple[Check, ...] = (
         doc="Each configured gate backend is registered and available.",
     ),
     Check("test-budget", "repo", _test_budget, doc="A repo's test budget can be measured."),
+    Check(
+        "review-requests",
+        "repo",
+        _review_requests,
+        doc="Review requests: provider, remote, token, approvers; --live reaches both.",
+    ),
     Check("tool", "tool", _tool, doc="Each tool is on PATH, with its version and login."),
     Check(
         "live",

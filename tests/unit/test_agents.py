@@ -297,6 +297,7 @@ class _S:
     ],
 )
 def test_starting_label_and_session(monkeypatch, family, model, label, sessions):
+    monkeypatch.setattr("beads_orch.agents.tool_tier", lambda *a, **k: None)
     monkeypatch.setattr(agents.strategies, "family_of", lambda tool: family)
     monkeypatch.setattr(agents, "tool_model", lambda tool: model)
     out = agents._starting("t", _S(sessions), "sid")

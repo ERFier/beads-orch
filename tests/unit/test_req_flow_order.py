@@ -169,6 +169,7 @@ def serial_loop(monkeypatch, tmp_path):
     monkeypatch.setattr(loop, "save_state", lambda s: None)
     monkeypatch.setattr(loop, "_expire_pauses", lambda s, n: None)
     monkeypatch.setattr(loop, "pause_entries", lambda s, n: {})
+    monkeypatch.setattr(loop, "_sync_review_requests", lambda s: False)
     monkeypatch.setattr(loop, "_log_dispatch_hold", lambda *a, **k: None)
     for name in ("sync_work_packages", "check_changes", "_prune_expedited", "_rank_triggers"):
         monkeypatch.setattr(loop, name, lambda *a, **k: None)

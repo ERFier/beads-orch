@@ -136,3 +136,58 @@ def test_req119_c_warn_alone_returns_and_prints_no_failure(workspace, monkeypatc
     monkeypatch.setitem(C.roles, "r", {"tool": "t"})
     assert preflight.check(C) is None
     assert "preflight: warning:" in capsys.readouterr().out
+
+
+GHOST_SMALL = """
+[tools.ghost-small]
+cmd = ["ghost-small-prog", "-p", "{prompt}"]
+tier = "small"
+"""
+GHOST_BIG = """
+[tools.ghost-big]
+cmd = ["ghost-big-prog", "-p", "{prompt}"]
+tier = "standard"
+"""
+LIVE_SMALL = """
+[tools.live-small]
+cmd = ["agent", "-p", "{prompt}"]
+tier = "small"
+"""
+TIER_ROLE = """
+[roles.tier-simple]
+kind = "work"
+level = "repo"
+prompt = "worker.md"
+tier = "small"
+"""
+
+
+def _orch_run_once(ws, *extra):
+    import os
+    import subprocess
+    import sys
+
+    path = ws.sys / "orch.toml"
+    path.write_text(path.read_text(encoding="utf-8") + "".join(extra), encoding="utf-8")
+    src = os.pathsep.join(p for p in sys.path if p)
+    return subprocess.run(
+        [sys.executable, "-m", "beads_orch", "run", "--once"],
+        cwd=ws.sys,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=os.environ | {"PYTHONPATH": src},
+    )
+
+
+@pytest.mark.req("REQ-458")
+def test_req458_nothing_resolves(workspace):
+    r = _orch_run_once(workspace(), GHOST_SMALL, GHOST_BIG, TIER_ROLE)
+    assert r.returncode == 2
+    assert "role tier-simple: no tool resolves" in r.stdout + r.stderr
+
+
+@pytest.mark.req("REQ-458")
+def test_req458_missing_local_model_run_starts(workspace):
+    r = _orch_run_once(workspace(), GHOST_SMALL, LIVE_SMALL, TIER_ROLE)
+    assert r.returncode == 0, r.stdout + r.stderr

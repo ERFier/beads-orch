@@ -25,6 +25,7 @@ def test_req383_plugin_registers_backend(tmp_path, monkeypatch):
     config = tomllib.loads('[plugins]\nfiles = ["plugin.py"]\n')
     monkeypatch.setattr(hooks.C, "plugins", config["plugins"], raising=False)
     monkeypatch.setattr(hooks.C, "home", tmp_path, raising=False)
+    monkeypatch.setattr(hooks.C, "repos", {}, raising=False)
     monkeypatch.setattr(hooks, "_loaded", False)
     hooks.load_plugins()
     assert hooks.GATE_BACKENDS["fake-local"].__name__ == "FakeLocal"
