@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import subprocess
+import threading
+import time
 
 import pytest
 
-from beads_orch import kinds, loop
+from beads_orch import kinds, loop, pipeline
 from beads_orch.config import C
 from beads_orch.state import tstate
 
@@ -104,3 +106,48 @@ def test_ticket_job_persists_processor_state_changes(world, proc):
     register(proc)
     loop._run_ticket_job("a", TICKET, "r", "9-1")
     assert tstate(loop.load_state(), "a", "a-1")["attempts"] == 3
+
+
+@pytest.fixture
+def own_state(monkeypatch):
+    """The pipeline's in-process record: (running, changed_at); waiting disabled."""
+    cond = threading.Condition()
+    monkeypatch.setattr(pipeline, "_own_install_cond", cond)
+    monkeypatch.setattr(pipeline, "_own_install_running", 0)
+    monkeypatch.setattr(pipeline, "_own_install_changed_at", 0.0)
+    monkeypatch.setattr(pipeline, "_own_install_after", (("a", 2),))
+    monkeypatch.setattr(pipeline, "install_fingerprint", lambda: (("a", 2),))
+    monkeypatch.setattr(pipeline, "OWN_INSTALL_WAIT_S", 0.0)
+    return monkeypatch
+
+
+def test_ticket_job_install_changed_by_pipeline_step_is_retried(world, own_state):
+    calls, register = world
+    comments: list[str] = []
+    own_state.setattr(loop, "comment_add", lambda db, tid, text: comments.append(text))
+
+    def changed_during_run(db, i, role, rc, s):
+        own_state.setattr(pipeline, "_own_install_changed_at", time.monotonic())
+        raise loop.InstallChanged("a-1", "d")
+
+    register(changed_during_run)
+    assert loop._run_ticket_job("a", TICKET, "r", "9-1") is None
+    assert calls == [("status", "open")]
+    assert len(comments) == 1 and "installation changed during run of a-1: d" in comments[0]
+
+
+@pytest.mark.parametrize(
+    "state", ["running-no-change", "changed-before-run", "nothing", "changed-after-step"]
+)
+def test_ticket_job_install_changed_otherwise_still_needs_human(world, own_state, state):
+    calls, register = world
+    if state == "running-no-change":
+        own_state.setattr(pipeline, "_own_install_running", 1)
+    elif state == "changed-before-run":
+        own_state.setattr(pipeline, "_own_install_changed_at", time.monotonic() - 1)
+    elif state == "changed-after-step":  # step left fp B, the install is fp C at the end
+        own_state.setattr(pipeline, "_own_install_changed_at", time.monotonic() + 100)
+        own_state.setattr(pipeline, "install_fingerprint", lambda: (("a", 3),))
+    register(_bump_then_install_changed)
+    assert loop._run_ticket_job("a", TICKET, "r", "9-1") == "install-changed"
+    assert calls == [("status", "open"), ("nh", "installation changed during run of a-1: d")]
