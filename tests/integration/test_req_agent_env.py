@@ -193,3 +193,94 @@ def test_req204_d_canary_url_reaches_no_file_or_bd_record(workspace, monkeypatch
                 checked += 1
                 assert b"s3cr3tcanary" not in f.read_bytes(), f
     assert checked
+
+
+_ENGINE_VARS = (
+    "DOCKER_HOST",
+    "DOCKER_CONTEXT",
+    "DOCKER_CERT_PATH",
+    "DOCKER_TLS_VERIFY",
+    "CONTAINER_HOST",
+    "CONTAINER_CONNECTION",
+    "CONTAINER_SSHKEY",
+)
+_PROBE_HOOK = """
+import json, os, subprocess
+with open({out!r}, "w", encoding="utf-8") as f:
+    json.dump({{"env": dict(os.environ), "prompt": p}}, f)
+subprocess.run(["podman", "run", "-d", "alpine", "sleep", "1000"], capture_output=True)
+"""
+
+
+def _engine_agent_run(workspace, monkeypatch, tmp_path, endpoint_toml, extra_env):
+    ws = workspace()
+    toml = ws.sys / "orch.toml"
+    toml.write_text(
+        toml.read_text(encoding="utf-8") + f"\n[containers]\n{endpoint_toml}\n", encoding="utf-8"
+    )
+    env, _venv, _scripts, _out, _gates, path = _prepare(ws, tmp_path, monkeypatch, n=0)
+    probe = tmp_path / "probe.json"
+    hook = tmp_path / "probe_hook.py"
+    hook.write_text(_PROBE_HOOK.format(out=str(probe)), encoding="utf-8")
+    calls = tmp_path / "engine-calls.jsonl"
+    env |= {
+        "PATH": f"{engine_bin(tmp_path)}{os.pathsep}{path}",
+        "ORCH_FAKE_ENGINE_STATE": str(tmp_path / "engine-state.json"),
+        "ORCH_FAKE_ENGINE_LOG": str(calls),
+        "HOME": "/h",
+        **{name: f"canary-{name}" for name in _ENGINE_VARS},
+        **extra_env,
+    }
+    ws.bd(
+        "csaf-toolkit",
+        "create",
+        "T",
+        "-t",
+        "task",
+        "-l",
+        "role:impl-simple",
+        "-d",
+        f"TEST: true\nFAKE_HOOK: {hook}",
+        "-p",
+        "1",
+    )
+    _run_once(ws, env)
+    data = json.loads(probe.read_text(encoding="utf-8"))
+    logged = [json.loads(line) for line in calls.read_text(encoding="utf-8").splitlines()]
+    return data, logged
+
+
+@pytest.mark.parametrize(
+    ("endpoint_toml", "extra_env", "variable"),
+    [
+        ('engine = "podman"\nendpoint = "ssh://u@h"', {}, None),
+        (
+            'engine = "podman"\nendpoint = { secret = "engine-url", env = "ENGINE_URL" }',
+            {"ENGINE_URL": "ssh://u@h"},
+            "ENGINE_URL",
+        ),
+    ],
+)
+def test_req426_endpoint_never_reaches_the_agent(
+    workspace, monkeypatch, tmp_path, endpoint_toml, extra_env, variable
+):
+    data, calls = _engine_agent_run(workspace, monkeypatch, tmp_path, endpoint_toml, extra_env)
+    agent_env = data["env"]
+    assert agent_env["HOME"] == "/h"
+    for name in (*_ENGINE_VARS, *([variable] if variable else [])):
+        assert name not in agent_env, name
+    # PYTEST_CURRENT_TEST carries this test's own id, which holds the endpoint text
+    leaked = [k for k, v in agent_env.items() if "ssh://u@h" in v and k != "PYTEST_CURRENT_TEST"]
+    assert leaked == []
+    for name in _ENGINE_VARS:
+        assert f"canary-{name}" not in json.dumps(agent_env) + data["prompt"]
+    assert "ssh://u@h" not in data["prompt"]
+    assert not any(name in data["prompt"] for name in _ENGINE_VARS)
+    # the agent's own engine call reached the engine without an endpoint, orch's with one
+    agent_calls = [c for c in calls if c["argv"][:1] == ["run"]]
+    assert agent_calls  # every role run of the ticket carries the hook
+    for call in agent_calls:
+        assert call["url"] is None
+        assert call["CONTAINER_HOST"] is None and call["DOCKER_HOST"] is None
+    assert any(c["url"] == "ssh://u@h" for c in calls)
+    assert all(c["url"] == "ssh://u@h" for c in calls if c["argv"][:1] != ["run"])
