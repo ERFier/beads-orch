@@ -335,7 +335,8 @@ def test_beads_db_failure(workspace, monkeypatch):
     for x in lines:
         path = doctor.repo_path(x.label.split(":", 1)[1])
         assert x.status == "fail" and x.message == f"bd list failed in {path}"
-        assert x.hint == f"run bd init or bd bootstrap in {path}, or check its .beads directory"
+        hint = f"run bd init or bd bootstrap in {path}, or check its .beads directory"
+        assert x.hint == hint[:200]
 
 
 @pytest.mark.parametrize(
@@ -613,6 +614,11 @@ def test_req262_doctor_without_file(workspace, monkeypatch, tmp_path):
     _, ctx = _ctx(workspace)
     path = tmp_path / "absent.toml"
     monkeypatch.setenv("ORCH_MACHINE_CONFIG", str(path))
+    monkeypatch.setattr(
+        schedule,
+        "MACHINE_ID_FILES",
+        (tmp_path / "machine-id", tmp_path / "dbus-machine-id"),
+    )
     monkeypatch.setattr(schedule.socket, "gethostname", lambda: "96897809c8ff")
     (line,) = _machine_lines(ctx)
     assert line.status == "ok"

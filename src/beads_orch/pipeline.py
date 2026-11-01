@@ -13,6 +13,8 @@ import re
 import string
 import subprocess
 import sys
+import threading
+import time
 import tomllib
 import uuid
 from collections.abc import Callable, Mapping
@@ -1476,6 +1478,31 @@ def _fingerprint() -> object:
         return object()
 
 
+_own_install_cond = threading.Condition()
+_own_install_running = 0  # command steps running now
+_own_install_changed_at = 0.0  # time.monotonic() when a command step last changed the install
+_own_install_after: object = None  # the fingerprint that step left behind
+OWN_INSTALL_WAIT_S = 60.0  # bound on waiting for a running command step to finish
+
+
+def own_install_overlaps(since: float, wait_s: float | None = None) -> bool:
+    """True when a pipeline command step changed the installation since `since` and it still is so.
+
+    `since` is a `time.monotonic()` value (the start of the agent run). A command step that is
+    still running is waited for (at most `wait_s`, default `OWN_INSTALL_WAIT_S`), because it
+    records its change only when it ends. A step that merely runs, or ends without a change, never
+    excuses anything. The installation now must be the one the step left behind (compared when
+    asked; an unreadable install never matches), so a later change still counts. Orch's own
+    in-process state only; never agent output.
+    """
+    bound = OWN_INSTALL_WAIT_S if wait_s is None else wait_s
+    with _own_install_cond:
+        _own_install_cond.wait_for(lambda: _own_install_running == 0, timeout=bound)
+        if _own_install_running != 0 or _own_install_changed_at < since:
+            return False
+        return _fingerprint() == _own_install_after
+
+
 def _command(ctx: StepContext) -> Outcome:
     """`command:<name>`: the operator's command in a throwaway clone (ADR-0026 Decision 5)."""
     e, db, step = ctx.entry, ctx.db, ctx.step
@@ -1503,9 +1530,24 @@ def _command(ctx: StepContext) -> Outcome:
         return Outcome("fail", "no commit to run the command at", command=cmd)
     timeout = ctx.cfg.get("timeout_s") or C.general.get("timeout_s", 3600)
     before = _fingerprint()
-    with throwaway_clone(db, "_pipeline-" + slug(ctx.arg), tip) as path:
-        run = run_command(db, path, cmd, timeout, ticket=ctx.arg)
-    if _fingerprint() != before:
+    global _own_install_running, _own_install_changed_at, _own_install_after
+    changed = False
+    after: object = None
+    with _own_install_cond:
+        _own_install_running += 1
+    try:
+        with throwaway_clone(db, "_pipeline-" + slug(ctx.arg), tip) as path:
+            run = run_command(db, path, cmd, timeout, ticket=ctx.arg)
+        after = _fingerprint()
+        changed = after != before
+    finally:
+        with _own_install_cond:
+            if changed:
+                _own_install_changed_at = time.monotonic()
+                _own_install_after = after
+            _own_install_running -= 1
+            _own_install_cond.notify_all()
+    if changed:
         e["installed"] = True
         log(f"pipeline {db}: {step} changed orch's installation")
     _write_log(db, step, run.output)

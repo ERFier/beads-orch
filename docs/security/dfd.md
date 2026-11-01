@@ -1094,6 +1094,8 @@ The operator (E2) edits `orch.toml` (D7). Config load and reload (P76) validate 
 
 `restart-self` (P81) saves the advanced entry (F297), releases the lock (D38, F315) and re-executes orch from the installed package (D5, F316).
 
+What F316 executes is whatever D5 holds after P79, including any write to D5 that landed while the command step ran: the step's after-fingerprint (F308) cannot tell the operator command's install from an agent's (E1 → D5, R-8). Assessment beads-orch-n854 (R-200): no agent run may overlap a `command:` step (REQ-154 (i)), so every other write to D5 is caught by an agent run's own REQ-19 check, and the excuse of beads-orch-f2z3 (`pipeline.own_install_overlaps`, in-process state of P79 read by the ticket job, no new flow) does not hide such a write. The same holds for an agent's earlier write to D5 that survives the step's install and so is part of F308's after-fingerprint (assessment beads-orch-8s4d, R-200). No new element, flow or trust boundary.
+
 `propose` (P82) reads the batch's candidates (D2, F317) and creates the proposal ticket (D2, F318). It sets `human_approval` (D4, F319). The loop dispatches the ticket to the proposer agent (E1, F320), which writes the change folder on its branch (D22, F321). The attempt gate, the review and the merge gate run as for every ticket (P5, P63, F322). The forced hold makes the merge wait for `orch approve` (E2, F323). `plan` (P83) creates the plan ticket and appends a note to each candidate (D2, F324).
 
 A failed step makes `_hold` (P78) create a hold ticket with the output tail (D2, F325). A closed hold or human-task ticket resumes the run (D2, F326). Agents with `bd` write candidate text and ticket statuses (F327), and an agent's shell can write `state.json` (F328, R-35 class).

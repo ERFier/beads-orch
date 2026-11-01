@@ -28,7 +28,7 @@ python scripts/orch_stats.py --repo . --markdown \
 
 On Windows, run the script with `PYTHONUTF8=1` so ticket titles print on any console code page.
 
-orch does not store its own console output. Keep a copy, for example with `orch run 2>&1 | tee -i -a ../orch-console.log` (`-i` keeps `tee` running on Ctrl+C, so orch can still write its output while it stops) or `tmux capture-pane -p -S - -t orch:0 > orch-console.txt` before the scrollback is lost, and pass it with `--orch-log` to get the merge, gate and send-back columns per epic. The lines carry no date, so pass each copy once.
+`orch run` appends its log lines (the lines that start with `[orch hh:mm:ss]`, including the stop line) to `<data_dir>/console.log` itself, and it keeps running when a pipe such as `| tee` loses its reader, so a Ctrl+C under `tee` still ends gracefully; no `tee` is needed. Pass that file with `--orch-log` to get the merge, gate and send-back columns per epic. Use `tmux capture-pane -p -S - -t orch:0 > orch-console.txt` if you also want the unlogged console text. The lines carry no date, so pass each copy once.
 
 Add a new dated section with the tables and what changed; keep the older ones.
 

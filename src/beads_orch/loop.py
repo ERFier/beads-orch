@@ -33,12 +33,14 @@ from . import (  # noqa: F401 - register the built-in kinds
     schedule,
     secrets,
     specs,
+    util,
 )
 from .agents import InstallChanged, write_agent_wrapper
 from .beads import (
     HOLD_LABELS,
     bd_close,
     bd_create,
+    comment_add,
     has_label,
     is_epic,
     issue,
@@ -1112,6 +1114,7 @@ def _run_ticket_job(db: str, i: dict, role: str, job_id: str) -> str | None:
 
     s = load_state()
     failed = False
+    started = time.monotonic()
     try:
         # Inside the try so a second interrupt right after the entry is written still removes it.
         add_run(
@@ -1138,6 +1141,15 @@ def _run_ticket_job(db: str, i: dict, role: str, job_id: str) -> str | None:
     except InstallChanged as e:
         set_status(db, i["id"], "open")
         log(str(e))
+        if pipeline.own_install_overlaps(started):
+            # The pipeline's own command step changed the installation under this run and
+            # restart-self follows: retry without needs-human and without an attempt.
+            log(f"{i['id']}: installation changed by the pipeline's own step; run will be retried")
+            try:  # the audit trail keeps what changed (REQ-19: the change is not concealed)
+                comment_add(db, i["id"], f"{e}; excused: pipeline command step changed the install")
+            except subprocess.CalledProcessError:
+                pass
+            return None
         needs_human(db, i["id"], str(e), i.get("title"))
         return "install-changed"
     except subprocess.CalledProcessError as e:
@@ -1226,15 +1238,13 @@ def run(once=False, max_tickets=None):
         # the same BufferedWriter, which raises "reentrant call". os.write bypasses the buffer.
         msg = f"stopping after {tid}" if tid else "stopping"
         line = f"[orch {time.strftime('%H:%M:%S')}] {msg}\n"
-        try:
-            os.write(1, line.encode("utf-8", "replace"))
-        except OSError:
-            pass
+        util.console_write(line)
 
     signal.signal(signal.SIGINT, _on_interrupt)
     if sys.platform == "win32":
         signal.signal(signal.SIGBREAK, _on_interrupt)
 
+    util.open_console_log(C.data / "console.log")
     release = _acquire_lock(C.data / "orch.lock")
     try:
         # No other orch of the workspace runs now (ADR-0046): leftovers are safe to remove.

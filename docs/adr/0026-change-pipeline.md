@@ -413,7 +413,7 @@ Must-do 6 ("Ask before anything outward-facing: pushing, tags, publishing …") 
 
 **`--once` and `--max`** count from the restart: the new process runs its own passes.
 
-**The install check (REQ-19) is not weakened.** REQ-19 compares the fingerprint before and after **one agent run**. A command step runs between agent runs, so the pipeline's own install never raises `InstallChanged`, and `agents.py` needs no exemption. A foreign install during an agent run still stops the loop. What the pipeline must prevent is running tickets on half-replaced code between its install and its restart:
+**The install check (REQ-19) is not weakened.** Command steps wait for running agent runs, and no agent job starts until the step ended without a change, `restart-self` ran or the loop stopped (REQ-154 (i)). REQ-19 compares the fingerprint before and after **one agent run**. A command step runs between agent runs, so the pipeline's own install never raises `InstallChanged`, and `agents.py` needs no exemption. A foreign install during an agent run still stops the loop. What the pipeline must prevent is running tickets on half-replaced code between its install and its restart:
 
 - each command step compares `install_fingerprint()` before and after (a failed fingerprint counts as changed) and sets `entry.installed = True` on a difference, logging `pipeline <db>: <step> changed orch's installation`;
 - **next step `restart-self`:** `tick` runs it at once in the same tick (the one exception to one step per tick), so no ticket is dispatched in between;
