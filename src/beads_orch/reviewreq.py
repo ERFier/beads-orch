@@ -17,7 +17,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from http.client import HTTPException
-from typing import Any
+from typing import Any, ClassVar
 from urllib.parse import quote, urljoin, urlsplit
 
 from . import approval, hooks, secrets
@@ -279,6 +279,9 @@ def _sub(item: dict, key: str) -> Any:
 class Provider:
     name: str = ""
     default_api_url: str = ""
+    # False: the approval answer names no approved commit, so a login counts only when it
+    # appeared after the baseline stored for the pushed tip (REQ-465 derived case b).
+    approvals_at_head: ClassVar[bool] = True
 
     def find(self, ctx: Ctx, branch: str) -> Request | None:
         raise NotImplementedError
@@ -371,6 +374,7 @@ class GitHub(Provider):
 class GitLab(Provider):
     name = "gitlab"
     default_api_url = "https://gitlab.com/api/v4"
+    approvals_at_head = False
 
     def _mrs(self, ctx: Ctx) -> str:
         return f"/projects/{quote(ctx.project, safe='')}/merge_requests"
@@ -533,6 +537,19 @@ def sync_unit(db: str, i: dict, s: dict) -> bool:
     return json.dumps(rec, sort_keys=True, default=str) != before or approved
 
 
+def _baseline(rr: dict) -> tuple[str, frozenset[str]] | None:
+    """The stored per-tip baseline `(tip, logins)`, or None when absent or malformed."""
+    raw = rr.get("baseline")
+    if not isinstance(raw, dict) or set(raw) != {"tip", "logins"}:
+        return None
+    tip, logins = raw["tip"], raw["logins"]
+    if not isinstance(tip, str) or not OID_RE.fullmatch(tip) or not isinstance(logins, list):
+        return None
+    if not all(isinstance(x, str) and LOGIN_RE.fullmatch(x) for x in logins):
+        return None
+    return tip, frozenset(logins)
+
+
 def read_approval(db: str, i: dict, s: dict) -> bool:
     """Record an approval as `orch approve` does when a listed approver approved the pushed tip.
 
@@ -568,7 +585,23 @@ def read_approval(db: str, i: dict, s: dict) -> bool:
         rec["changes_requested_by"] = blocking
     else:
         rec.pop("changes_requested_by", None)
-    chosen = sorted(got.approved_by & approvers)
+    counted = got.approved_by
+    if not getattr(cls, "approvals_at_head", True):
+        if got.head != tip:
+            return False
+        base = _baseline(rec)
+        if base is None or base[0] != tip:
+            rec["baseline"] = {"tip": tip, "logins": sorted(got.approved_by)}
+            log(
+                f"review request: {db}/{approval.clean(tid)}: baseline stored at {tip[:12]} "
+                f"({len(got.approved_by)} logins)"
+            )
+            return True
+        kept = base[1] & got.approved_by
+        if kept != base[1]:
+            rec["baseline"] = {"tip": tip, "logins": sorted(kept)}
+        counted = got.approved_by - kept
+    chosen = sorted(counted & approvers)
     if got.head != tip or not chosen or blocking:
         return False
     by = one_line(f"{table.get('provider', '')}:{chosen[0]}", 64)
