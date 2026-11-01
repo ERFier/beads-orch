@@ -47,6 +47,7 @@ from .beads import (
     set_status,
 )
 from .config import (
+    BRANCH_RE,
     GATE_STAGES,
     C,
     Config,
@@ -3524,3 +3525,87 @@ register_feature(
         configured=_gate_scope_configured,
     )
 )
+
+
+@dataclass(frozen=True)
+class PushResult:
+    ok: bool
+    reason: str | None
+
+
+_DEFAULT_PREFIXES = ("feature", "fix", "docs", "chore")
+_NO_PROMPT = {"GIT_TERMINAL_PROMPT": "0"}
+
+
+def _review_branch_allowed(db: str, branch: str, tip: str) -> bool:
+    if not BRANCH_RE.fullmatch(branch) or branch.startswith("-") or not OID_RE.fullmatch(tip):
+        return False
+    refused = {base_of(d) for d in C.repos} | {base_of(db)}
+    release = C.pipelines.get(db, {}).get("release_branch") if C.pipelines.get(db) else None
+    if release:
+        refused.add(release)
+    if branch in refused:
+        return False
+    configured = C.general.get("branch_prefixes", {})
+    prefixes = set(_DEFAULT_PREFIXES) | {p for p in configured.values() if isinstance(p, str) and p}
+    return any(branch.startswith(f"{p}/") and len(branch) > len(p) + 1 for p in prefixes)
+
+
+def push_review_branch(db: str, unit_branch: str, tip: str) -> PushResult:
+    """Push a waiting unit's own branch fast-forward; the only `git push` of orch (ADR-0090)."""
+    from . import reviewreq
+
+    if not _review_branch_allowed(db, unit_branch, tip):
+        log(f"review request: refused branch {unit_branch!r}")
+        return PushResult(False, "branch refused")
+    remote = (reviewreq.settings(db) or {}).get("remote", "origin")
+    base, cwd = base_of(db), ref_dir(db)
+    ls = sh(
+        ["git", "ls-remote", "--heads", remote, f"refs/heads/{base}"],
+        cwd=cwd,
+        check=False,
+        timeout=60,
+        extra_env=_NO_PROMPT,
+    )
+    published = ls.stdout.split()[0] if ls.returncode == 0 and ls.stdout.split() else ""
+    local = git("rev-parse", "-q", "--verify", f"{published}^{{commit}}", cwd=cwd, check=False)
+    if not OID_RE.fullmatch(published) or local.returncode:
+        log(f"review request: remote base unknown for {base}")
+        return PushResult(False, "remote base unknown")
+    mb = git("merge-base", f"refs/heads/{base}", tip, cwd=cwd, check=False)
+    mb_oid = mb.stdout.strip()
+    ok = (
+        mb.returncode == 0
+        and bool(OID_RE.fullmatch(mb_oid))
+        and git("merge-base", "--is-ancestor", mb_oid, published, cwd=cwd, check=False).returncode
+        == 0
+    )
+    if not ok:
+        log("review request: base not published")
+        return PushResult(False, "base not published")
+    r = sh(
+        [
+            "git",
+            "push",
+            "--porcelain",
+            "--no-follow-tags",
+            "--no-verify",
+            remote,
+            f"{tip}:refs/heads/{unit_branch}",
+        ],
+        cwd=cwd,
+        check=False,
+        timeout=120,
+        extra_env=_NO_PROMPT,
+    )
+    flag = ""
+    for line in r.stdout.splitlines():
+        parts = line.split("\t")
+        if len(parts) >= 2 and parts[1].endswith(f":refs/heads/{unit_branch}") and parts[0]:
+            flag = parts[0]
+    if r.returncode == 0 and flag in ("=", " ", "*"):
+        return PushResult(True, None)
+    if flag == "!":
+        log(f"review branch diverged: {unit_branch}")
+        return PushResult(False, "review branch diverged")
+    return PushResult(False, "push failed")
