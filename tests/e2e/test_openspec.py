@@ -373,3 +373,51 @@ def test_sent_back_archive_ticket_retries_from_the_fixed_integration_branch(work
     assert archive["status"] == "closed" and "needs-human" not in archive["labels"]
     tree = git(ws, "csaf-toolkit", "ls-tree", "-r", "--name-only", "develop")
     assert "-add-json-export/proposal.md" in tree and "FIX.md" in tree
+
+
+@pytest.mark.parametrize("status", ["open", "closed"])
+def test_unrecorded_archive_child_is_adopted_after_a_crash_before_the_state_write(
+    workspace, status
+):
+    """A crash between creating the archive ticket and recording it must not make a second one."""
+    ws = workspace()
+    add_change(ws)
+    config = ws.root / "sys" / "orch.toml"
+    config.write_text(
+        config.read_text(encoding="utf-8").replace(
+            'test_command = "true"', 'integration_branches = true\ntest_command = "true"'
+        ),
+        encoding="utf-8",
+    )
+    epic = planned_epic(ws)
+    orphan = ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Archive OpenSpec change add-json-export",
+        "-t",
+        "task",
+        "--parent",
+        epic,
+        "-d",
+        "x",
+        "-l",
+        "role:spec-archive",
+    )["id"]
+    if status == "closed":
+        ws.bd("csaf-toolkit", "close", orphan)
+    assert "archive_ticket" not in plan_state_record(ws)
+    for _ in range(15):
+        ws.orch("run", "--once")
+        ws.approve_all(merge=True)
+        if status == "open" and plan_state_record(ws).get("archive_ticket"):
+            break  # the hand-made ticket lacks the archive details; adoption is what counts
+        if ws.issues("csaf-toolkit")[epic]["status"] == "closed":
+            break
+    assert [x["id"] for x in archives(ws)] == [orphan]
+    state = json.loads((ws.root / "sys" / ".orchestra" / "state.json").read_text(encoding="utf-8"))
+    rec = state["specs"].get(f"csaf-toolkit:{CHANGE}", {})
+    if status == "open":
+        assert rec.get("archive_ticket") == orphan
+    else:
+        assert ws.issues("csaf-toolkit")[epic]["status"] == "closed"
+        assert rec.get("archive_ticket") in (None, orphan)
