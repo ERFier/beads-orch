@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch import gitops, kinds
+from beads_orch import beads, gitops, kinds
 from beads_orch.agents import Part
 from tests.integration.test_fake_agent import FAKE
 from tests.integration.test_req_change_integration_sync import (  # noqa: F401
@@ -43,6 +43,7 @@ def bd(world, monkeypatch):  # noqa: F811
         return f"e-1.{len(world.created)}"
 
     monkeypatch.setattr(gitops, "bd_create", create)
+    monkeypatch.setattr(beads, "open_issues", lambda db: [])  # the key lookup finds nothing
     monkeypatch.setattr(
         gitops, "issue", lambda db, tid: {"id": tid, "labels": ["change:x"], "priority": 1}
     )
