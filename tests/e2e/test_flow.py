@@ -20,6 +20,7 @@ from beads_orch import specs as specs_mod  # noqa: E402
 from beads_orch.state import tstate  # noqa: E402
 from tests.conftest import (
     PROC_DEADLINE,
+    _die_with_parent,
     install_blocked_close_refuser,
     path_behind_fakes,
     write_failing_bd,
@@ -921,18 +922,6 @@ def test_higher_replan_limit_allows_two_replans(workspace):
     assert out.count("escalated impl-complex → replan") == 2, "exactly two replans before the limit"
 
 
-def _die_with_parent(parent_pid):
-    """preexec_fn body (Linux): SIGKILL this child when the pytest worker parent_pid dies.
-
-    PR_SET_PDEATHSIG is not retroactive: a worker killed before the call has already
-    orphaned this child, so the parent is compared afterwards and the child ends itself."""
-    import ctypes
-
-    ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGKILL)  # PR_SET_PDEATHSIG
-    if os.getppid() != parent_pid:
-        os.kill(os.getpid(), signal.SIGKILL)
-
-
 def _start_orch_bg(ws, *args):
     """Start orch in a background process in its own process group. Returns Popen."""
     kwargs = {
@@ -1612,6 +1601,7 @@ def _kill_orch_after_bd(monkeypatch, tmp_path, text):
         f"if r.returncode == 0 and {text!r} in ' '.join(sys.argv[1:]) and not os.path.exists(done):\n"
         "    open(done, 'w').close()\n"
         "    os.kill(os.getppid(), 9)\n"
+        "    os._exit(r.returncode)  # no interpreter teardown: this process must end before orch is reaped\n"
         "sys.exit(r.returncode)\n"
     )
     wrapper.chmod(0o755)
@@ -3307,11 +3297,14 @@ def _in_future(entry, lo, hi):
     assert timedelta(seconds=lo) < from_now <= timedelta(seconds=hi), from_now
 
 
-def _role_hook(tmp_path, first_line_marker, line):
-    """A FAKE_HOOK that makes runs whose prompt starts with the marker print `line` and fail."""
+def _role_hook(tmp_path, first_line_marker, line, dump=None):
+    """A FAKE_HOOK that makes runs whose prompt starts with the marker print `line` and fail.
+
+    With `dump`, every run is also recorded there, as `_rerun_ws` does.
+    """
     hook = tmp_path / "limit-hook.py"
     hook.write_text(
-        "import sys\n"
+        (REQ_DUMP.format(dump=str(dump)) if dump else "") + "import sys\n"
         f"if {first_line_marker!r} in p.splitlines()[0]:\n"
         f"    sys.stdout.buffer.write(({line!r} + '\\n').encode('utf-8'))\n"
         "    EXIT = 1\n"
@@ -3364,6 +3357,45 @@ def test_quota_in_a_review_run_pauses_and_keeps_the_review_open(workspace, tmp_p
 def _state_reviews(ws):
     f = ws.sys / ".orchestra" / "state.json"
     return [k.split(":", 1)[1] for k in json.loads(f.read_text(encoding="utf-8"))["reviews"]]
+
+
+CODEX_CREDITS = (
+    "ERROR: Your workspace is out of credits. Ask your workspace owner to refill in order to "
+    "continue."
+)
+
+
+def test_codex_out_of_credits_pauses_openai_and_reopens_the_ticket(workspace, tmp_path):
+    """ADR-0100: the codex literal is a quota failure: openai paused, ticket open, no attempt."""
+    ws, hook, dump = _rerun_ws(workspace, tmp_path, "codex")
+    marker = _role_hook(tmp_path, "**implementer**", CODEX_CREDITS, dump)
+    tid = _rerun_ticket(ws, marker)
+    out = ws.orch("run", "--max", "1")
+    assert f"{tid}: quota openai until " in out and CODEX_CREDITS in out
+    _assert_untouched(ws, tid, ["role:impl-simple"])
+    entry = _paused(ws)["openai"]
+    assert entry["cls"] == "quota" and entry["detail"] == CODEX_CREDITS
+    assert "anthropic" not in _paused(ws)
+    assert len(_runs_of(dump, tid)) == 1
+
+
+def test_codex_out_of_credits_in_a_review_waits_while_openai_is_paused(workspace, tmp_path):
+    """ADR-0100, ADR-0016 Decision 1: a review whose only tool's provider is paused waits."""
+    ws, hook, dump = _rerun_ws(workspace, tmp_path, "codex")
+    marker = _role_hook(tmp_path, "**code reviewer**", CODEX_CREDITS, dump)
+    _rerun_ticket(ws, marker)
+    ws.orch("run", "--max", "2")
+    review = next(
+        k for k, v in ws.issues("csaf-toolkit").items() if v["title"].startswith("Review")
+    )
+    _assert_untouched(ws, review, ["review", "role:review"])
+    assert _paused(ws)["openai"]["cls"] == "quota"
+    assert len(_runs_of(dump, review)) == 1
+    out = ws.orch("run", "--once")
+    assert "waiting for openai" in out
+    assert len(_runs_of(dump, review)) == 1
+    _assert_untouched(ws, review, ["review", "role:review"])
+    assert "openai" in _paused(ws)
 
 
 def test_quota_in_an_answer_run_keeps_the_answer_ticket_and_its_role(workspace, tmp_path):

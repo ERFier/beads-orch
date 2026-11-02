@@ -122,6 +122,40 @@ def test_codex_classify_is_none(out):
     assert hooks.STRATEGIES["codex"].classify(out, "") is None
 
 
+CODEX_CREDITS = (
+    "ERROR: Your workspace is out of credits. Ask your workspace owner to refill in order to "
+    "continue."
+)
+
+
+@pytest.mark.parametrize("stream", ["stdout", "stderr"])
+@pytest.mark.parametrize("ending", ["", "\r"])
+def test_codex_classify_out_of_credits_is_quota(stream, ending):
+    """ADR-0100: the sole line of stdout or of stderr, equal to the codex literal, is quota."""
+    text = CODEX_CREDITS + ending + "\n"
+    got = hooks.STRATEGIES["codex"].classify(*((text, "") if stream == "stdout" else ("", text)))
+    assert got == Failure("quota", CODEX_CREDITS)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "build started\n" + CODEX_CREDITS,
+        CODEX_CREDITS + "\nthanks",
+        "note: " + CODEX_CREDITS,
+        CODEX_CREDITS + " (retry later)",
+        CODEX_CREDITS.lower(),
+        CODEX_CREDITS.replace("Ask", "ask"),
+        "You've hit your session limit \u00b7 resets 4:20pm (Europe/Berlin)",
+    ],
+)
+def test_codex_classify_other_codex_output_is_none(text):
+    """ADR-0100: extra lines, leading or trailing text, another case and a Claude literal → None."""
+    c = hooks.STRATEGIES["codex"]
+    assert c.classify(text, "") is None
+    assert c.classify("", text) is None
+
+
 def test_codex_provider_and_family(tmp_path, monkeypatch):
     from beads_orch import config, strategies
 

@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 import pytest
@@ -382,6 +383,9 @@ def git(*args, cwd):
 
 
 TREE_MARK = "BEADS_ORCH_TEST_TREE"
+SURVIVOR_GRACE = (
+    5.0  # seconds an already-exiting marked process may linger before it counts as a leak
+)
 
 
 def _marked_pids(mark: str) -> list[int]:
@@ -397,6 +401,34 @@ def _marked_pids(mark: str) -> list[int]:
         except OSError:
             continue
     return found
+
+
+def _is_exiting(pid: int) -> bool:
+    """True when pid is a zombie, dead, or already flagged PF_EXITING (Linux); a gone pid too."""
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+    except OSError:
+        return True
+    fields = stat[stat.rindex(")") + 2 :].split()  # state is fields[0], flags fields[6]
+    return fields[0] in ("Z", "X", "x") or bool(int(fields[6]) & 0x4)
+
+
+def _describe(pids: list[int]) -> str:
+    out = []
+    for pid in pids:
+        try:
+            cmd = (
+                Path(f"/proc/{pid}/cmdline")
+                .read_bytes()
+                .replace(b"\0", b" ")
+                .decode("utf-8", "replace")
+            )
+            fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+            st, flags = fields[0], fields[6]
+        except (OSError, IndexError):  # the process vanished meanwhile
+            cmd, st, flags = "?", "?", "?"
+        out.append(f"  {pid} state={st} flags={flags} {cmd.strip()}")
+    return "\n".join(out)
 
 
 def _kill_tree(proc: subprocess.Popen, mark: str) -> None:
@@ -426,11 +458,33 @@ def _kill_tree(proc: subprocess.Popen, mark: str) -> None:
         pass
 
 
+def _die_with_parent(parent_pid):
+    """preexec_fn body (Linux): SIGKILL this child when the pytest worker parent_pid dies.
+
+    PR_SET_PDEATHSIG is not retroactive: a worker killed before the call has already
+    orphaned this child, so the parent is compared afterwards and the child ends itself."""
+    import ctypes
+    import signal
+
+    ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGKILL)  # PR_SET_PDEATHSIG
+    if os.getppid() != parent_pid:
+        os.kill(os.getpid(), signal.SIGKILL)
+
+
 def run_with_deadline(cmd, *, timeout, what, cwd=None, env=None):
-    """subprocess.run(capture_output, text) that fails the test with a clear message on a hang."""
+    """subprocess.run(capture_output, text) that fails the test with a clear message on a hang.
+
+    The child is killed with its tree when the test fails, times out, or when the pytest worker
+    itself is SIGKILLed (Linux: PR_SET_PDEATHSIG). A marked process still alive after a normal
+    exit is a leak: the call fails and the survivors are killed.
+    """
     import uuid
 
     mark = uuid.uuid4().hex
+    kwargs = {}
+    if sys.platform == "linux":
+        worker_pid = os.getpid()
+        kwargs["preexec_fn"] = lambda: _die_with_parent(worker_pid)
     proc = subprocess.Popen(
         cmd,
         cwd=cwd,
@@ -440,6 +494,7 @@ def run_with_deadline(cmd, *, timeout, what, cwd=None, env=None):
         encoding="utf-8",
         env=(os.environ if env is None else env) | {TREE_MARK: mark},
         start_new_session=True,
+        **kwargs,
     )
     try:
         out, err = proc.communicate(timeout=timeout)
@@ -462,6 +517,23 @@ def run_with_deadline(cmd, *, timeout, what, cwd=None, env=None):
     except BaseException:
         _kill_tree(proc, mark)
         raise
+    # A child that is already exiting (a zombie or a task past exit_signals) may still show for a
+    # moment; wait briefly for those only. A live marked process is a leak at once.
+    survivors = _marked_pids(mark)
+    grace_end = time.monotonic() + SURVIVOR_GRACE
+    while survivors and all(_is_exiting(pid) for pid in survivors):
+        if time.monotonic() >= grace_end:
+            break
+        time.sleep(0.02)
+        survivors = _marked_pids(mark)
+    if survivors:
+        detail = _describe(survivors)
+        _kill_tree(proc, mark)
+        pytest.fail(
+            f"{what} exited but left processes running (pids {survivors}); they were killed.\n"
+            f"{detail}",
+            pytrace=False,
+        )
     return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
 
 
