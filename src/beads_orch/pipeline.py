@@ -47,6 +47,8 @@ from .gitops import (
     _ID_OK,
     CANDIDATES_LINE_RE,  # noqa: F401 - re-exported
     CANDIDATES_MAX,  # noqa: F401 - re-exported
+    _branch_lock,
+    _move_branch,
     change_candidates,
     create_tag,
     merge_into,
@@ -1918,7 +1920,7 @@ def _release_merge(
         )
     if not release_movable(db, rb):
         return _fail(f"{rb} is not a branch orch may move")
-    ok, kind, why = merge_into(db, branch, rb)
+    ok, kind, why = merge_into(db, branch, rb, allowed=lambda b: release_movable(db, b))
     if not ok:
         return _fail(f"merge into {rb} failed ({kind}): {why}")
     new = _rev(db, f"refs/heads/{rb}")
@@ -1955,9 +1957,17 @@ def _merge_base_into_release(
             return _moved(ref, rel["back"], tip)
     elif tip == rel["commit"]:
         # a fast-forward: the release commit is a parent of the release merge
-        r = git("update-ref", ref, main_merge, tip, cwd=ref_dir(db), check=False)
-        if r.returncode:
-            return _fail(f"git update-ref failed: {(r.stderr or '').strip()[-200:]}")
+        with _branch_lock(db, branch):
+            ok, kind, why = _move_branch(
+                db,
+                branch,
+                main_merge,
+                rel["commit"],
+                allowed=lambda b: b == branch,
+                msg=f"orch: release {rel['version']}",
+            )
+        if not ok:
+            return _fail(f"moving {branch} to the release merge failed ({kind}): {why}")
         tip = main_merge
     elif tip != main_merge:
         return _moved(ref, rel["commit"], tip)
@@ -2010,7 +2020,7 @@ def _release_back(
     base_ref = f"refs/heads/{base}"
     back = rel.get("back")
     if back is None and _is_ancestor(db, base_ref, f"refs/heads/{rb}"):
-        ok, kind, why = merge_into(db, rb, base)
+        ok, kind, why = merge_into(db, rb, base, allowed=lambda b: movable(db, b, ctx.s))
         if ok:
             return None
         if kind == "conflict":
@@ -2026,7 +2036,7 @@ def _release_back(
     tip = _rev(db, f"refs/heads/{branch}")
     if tip != rel["back"]:
         return _moved(f"refs/heads/{branch}", rel["back"], tip)
-    ok, kind, why = merge_into(db, branch, base)
+    ok, kind, why = merge_into(db, branch, base, allowed=lambda b: movable(db, b, ctx.s))
     if ok:
         return None
     if kind == "conflict" and not _is_ancestor(db, base_ref, rel["back"]):

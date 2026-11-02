@@ -259,7 +259,7 @@ def test_req101d_target_moves_after_base_check_no_commit_tree_then_retried(env, 
 
 def test_req101e_branch_missing_is_env(env):
     """REQ-101 (e): a missing branch is env through do_merge's merge step."""
-    ok, kind, why = gitops.merge_into("db", "feature/gone", "develop")
+    ok, kind, why = gitops.merge_into("db", "feature/gone", "develop", allowed=lambda _b: True)
     assert (ok, kind) == (False, "env") and "feature/gone" in why
     assert not env.rec.commands("commit-tree") and not env.rec.commands("update-ref")
 
@@ -315,7 +315,11 @@ def test_req103a_other_branch_checkout_never_a_cwd(env):
     """REQ-103 (a): no git call uses a checkout of another branch except `worktree list`."""
     dirty_main(env.repo)
     before = snapshot(env.repo)
-    assert gitops.merge_into("db", "feature/x", "develop") == (True, "", "")
+    assert gitops.merge_into("db", "feature/x", "develop", allowed=lambda _b: True) == (
+        True,
+        "",
+        "",
+    )
     assert snapshot(env.repo) == before
     assert all(cwd != env.repo or args[:2] == ("worktree", "list") for args, cwd in env.rec.calls)
 
@@ -326,7 +330,7 @@ def test_req103_target_in_two_worktrees_is_checkout_and_nothing_written(env):
     second = env.tmp / "second"
     g(env.repo, "worktree", "add", "--force", str(second), "develop")
     before_main, before_second, before_refs = snapshot(env.repo), snapshot(second), refs(env.repo)
-    ok, kind, why = gitops.merge_into("db", "feature/x", "develop")
+    ok, kind, why = gitops.merge_into("db", "feature/x", "develop", allowed=lambda _b: True)
     assert (ok, kind) == (False, "checkout")
     assert "more than one working copy" in why and str(second) in why
     assert (snapshot(env.repo), snapshot(second), refs(env.repo)) == (

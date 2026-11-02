@@ -119,9 +119,9 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(pipeline, "git", spy)
     real_move = gitops._move_branch
 
-    def move(db, target, new, old, *, msg=""):
+    def move(db, target, new, old, *, allowed, msg=""):
         out.moves.append(target)
-        return real_move(db, target, new, old, msg=msg)
+        return real_move(db, target, new, old, allowed=allowed, msg=msg)
 
     monkeypatch.setattr(gitops, "_move_branch", move)
     return out
@@ -547,9 +547,9 @@ def fail_once(monkeypatch, name, result):
     calls = []
     real = getattr(pipeline, name)
 
-    def fn(*a):
+    def fn(*a, **kw):
         calls.append(a)
-        return result if len(calls) == 1 else real(*a)
+        return result if len(calls) == 1 else real(*a, **kw)
 
     monkeypatch.setattr(pipeline, name, fn)
 
@@ -684,13 +684,13 @@ def test_req285_base_moves_again_before_the_merge(env, monkeypatch):
     real = pipeline.merge_into
     calls = []
 
-    def move_then_merge(db, branch, target):
+    def move_then_merge(db, branch, target, **kw):
         calls.append(target)
         if target == "develop" and calls.count("develop") == 1:
             git(env.repo, "checkout", "-q", "develop")
             moved.append(commit(env.repo, {"more.txt": "m\n"}, "merged again"))
             git(env.repo, "checkout", "-q", "--detach")
-        return real(db, branch, target)
+        return real(db, branch, target, **kw)
 
     monkeypatch.setattr(pipeline, "merge_into", move_then_merge)
     s = start(env)
@@ -802,11 +802,11 @@ def test_step_3_and_5_failure_kinds(env, monkeypatch):
     calls = []
     real = pipeline.merge_into
 
-    def second(db, branch, target):
+    def second(db, branch, target, **kw):
         calls.append(target)
         if target == "develop":
             return False, "env", "git exploded"
-        return real(db, branch, target)
+        return real(db, branch, target, **kw)
 
     monkeypatch.setattr(pipeline, "merge_into", second)
     e = resume(s)
@@ -829,8 +829,8 @@ def test_base_not_movable_at_step_5(env, monkeypatch):
 def test_tag_appears_between_steps_3_and_4(env, monkeypatch):
     real = pipeline.merge_into
 
-    def merge_then_tag(db, branch, target):
-        res = real(db, branch, target)
+    def merge_then_tag(db, branch, target, **kw):
+        res = real(db, branch, target, **kw)
         if target == "main":
             git(env.repo, "tag", "-a", "v0.17.0", "-m", "x", env.tip)  # not merged into develop
         return res
@@ -941,8 +941,8 @@ def held_back(env, monkeypatch, fail_with=(False, "env", "boom")):
     """Run to step 5 with a moved develop, so `release.back` is set, and hold at the last merge."""
     real = pipeline.merge_into
 
-    def merge(db, branch, target):
-        return fail_with if target == "develop" else real(db, branch, target)
+    def merge(db, branch, target, **kw):
+        return fail_with if target == "develop" else real(db, branch, target, **kw)
 
     move_after_tag(env, monkeypatch)
     monkeypatch.setattr(pipeline, "merge_into", merge)
