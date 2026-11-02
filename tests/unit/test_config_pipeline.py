@@ -238,14 +238,9 @@ def test_propose_before_plan_loads(tmp_path):
 def test_command_install_requires_immediate_restart_self(tmp_path):
     load(
         tmp_path,
-        table(
-            'steps = ["command:install", "restart-self"]\n'
-            'commands = {install = "echo install"}'
-        ),
+        table('steps = ["command:install", "restart-self"]\ncommands = {install = "echo install"}'),
     )
-    message = (
-        f"{PW} steps: step 'command:install' must be directly followed by 'restart-self'"
-    )
+    message = f"{PW} steps: step 'command:install' must be directly followed by 'restart-self'"
     fails(
         tmp_path,
         'steps = ["command:install", "propose", "restart-self"]\n'
