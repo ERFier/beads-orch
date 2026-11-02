@@ -3307,11 +3307,14 @@ def _in_future(entry, lo, hi):
     assert timedelta(seconds=lo) < from_now <= timedelta(seconds=hi), from_now
 
 
-def _role_hook(tmp_path, first_line_marker, line):
-    """A FAKE_HOOK that makes runs whose prompt starts with the marker print `line` and fail."""
+def _role_hook(tmp_path, first_line_marker, line, dump=None):
+    """A FAKE_HOOK that makes runs whose prompt starts with the marker print `line` and fail.
+
+    With `dump`, every run is also recorded there, as `_rerun_ws` does.
+    """
     hook = tmp_path / "limit-hook.py"
     hook.write_text(
-        "import sys\n"
+        (REQ_DUMP.format(dump=str(dump)) if dump else "") + "import sys\n"
         f"if {first_line_marker!r} in p.splitlines()[0]:\n"
         f"    sys.stdout.buffer.write(({line!r} + '\\n').encode('utf-8'))\n"
         "    EXIT = 1\n"
@@ -3375,7 +3378,7 @@ CODEX_CREDITS = (
 def test_codex_out_of_credits_pauses_openai_and_reopens_the_ticket(workspace, tmp_path):
     """ADR-0100: the codex literal is a quota failure: openai paused, ticket open, no attempt."""
     ws, hook, dump = _rerun_ws(workspace, tmp_path, "codex")
-    marker = _role_hook(tmp_path, "**implementer**", CODEX_CREDITS)
+    marker = _role_hook(tmp_path, "**implementer**", CODEX_CREDITS, dump)
     tid = _rerun_ticket(ws, marker)
     out = ws.orch("run", "--max", "1")
     assert f"{tid}: quota openai until " in out and CODEX_CREDITS in out
@@ -3386,19 +3389,23 @@ def test_codex_out_of_credits_pauses_openai_and_reopens_the_ticket(workspace, tm
     assert len(_runs_of(dump, tid)) == 1
 
 
-def test_a_ticket_whose_only_tool_has_a_paused_provider_waits(workspace, tmp_path):
-    """ADR-0016 Decision 1: with every listed tool's provider paused, the ticket is not run."""
+def test_codex_out_of_credits_in_a_review_waits_while_openai_is_paused(workspace, tmp_path):
+    """ADR-0100, ADR-0016 Decision 1: a review whose only tool's provider is paused waits."""
     ws, hook, dump = _rerun_ws(workspace, tmp_path, "codex")
-    marker = _role_hook(tmp_path, "**implementer**", CODEX_CREDITS)
-    tid = _rerun_ticket(ws, marker)
-    ws.orch("run", "--max", "1")
-    _assert_untouched(ws, tid, ["role:impl-simple"])
-    out = ws.orch("run", "--max", "1")
-    assert "needs-human" not in ws.issues("csaf-toolkit")[tid]["labels"]
-    assert len(_runs_of(dump, tid)) == 1
-    assert _state_ticket(ws, "csaf-toolkit", tid).get("attempts", 0) == 0
+    marker = _role_hook(tmp_path, "**code reviewer**", CODEX_CREDITS, dump)
+    _rerun_ticket(ws, marker)
+    ws.orch("run", "--max", "2")
+    review = next(
+        k for k, v in ws.issues("csaf-toolkit").items() if v["title"].startswith("Review")
+    )
+    _assert_untouched(ws, review, ["review", "role:review"])
+    assert _paused(ws)["openai"]["cls"] == "quota"
+    assert len(_runs_of(dump, review)) == 1
+    out = ws.orch("run", "--once")
+    assert "waiting for openai" in out
+    assert len(_runs_of(dump, review)) == 1
+    _assert_untouched(ws, review, ["review", "role:review"])
     assert "openai" in _paused(ws)
-    assert f"{tid}: quota openai" not in out
 
 
 def test_quota_in_an_answer_run_keeps_the_answer_ticket_and_its_role(workspace, tmp_path):
