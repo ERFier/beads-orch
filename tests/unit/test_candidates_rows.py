@@ -244,3 +244,36 @@ def test_req502_overlap_shown_only(monkeypatch):
     js = cand.render_json(e, rs, autonomy=1, expedited=[])
     assert js["overlaps"] == [{"id": "x-7", "with": "x-3", "reason": "same file"}]
     assert cand.auto_keys(e) == ["batch:a"] and calls == []
+
+
+def test_req502_accept_after_new_ranking_is_refused_as_changed():
+    e = _bug_e({"x-8": "agent"}, triage=[_tr("x-8")])
+    e["shown"] = {"ticket": "x-1", "at": "t", "keys": ["batch:a", "tr:0"]}
+    assert cand.accept_keys(e, 2, ["all"]) == (["batch:a", "tr:0"], None)
+    e["at"] = "t2"  # a new ranking replaced the shown one
+    assert cand.accept_keys(e, 2, ["all"]) == ([], cand.CHANGED_MSG)
+    e["at"], e["ticket"] = "t", "x-2"
+    assert cand.accept_keys(e, 2, ["1"]) == ([], cand.CHANGED_MSG)
+
+
+def test_req502_shown_key_missing_from_ranking_is_refused_as_changed():
+    e = _bug_e({"x-8": "agent"}, triage=[_tr("x-8")])
+    e["shown"] = {"ticket": "x-1", "at": "t", "keys": ["batch:a", "tr:1", "bugs:gone"]}
+    assert cand.accept_keys(e, 2, ["all"]) == ([], cand.CHANGED_MSG)
+
+
+def test_req502_mixed_origin_batch_not_auto_but_accept_all_applies_it():
+    e = _bug_e(
+        {"x-8": "agent", "x-9": "human"},
+        bug_batches=[_bb("fix", "x-8", "x-9"), _bb("own", "x-8")],
+        triage=[_tr("x-9")],
+    )
+    assert cand.auto_keys(e) == ["batch:a", "bugs:own"]
+    e["shown"] = {"ticket": "x-1", "at": "t", "keys": [r.key for r in cand.rows(e, [])]}
+    keys, msg = cand.accept_keys(e, 3, ["all"])
+    assert msg is None and "bugs:fix" in keys and "tr:0" in keys
+
+
+def test_req502_unknown_origin_counts_as_not_agent_filed():
+    e = _bug_e({}, bug_batches=[_bb("fix", "x-8")], triage=[_tr("x-8")])
+    assert cand.auto_keys(e) == ["batch:a"]
