@@ -566,6 +566,21 @@ def test_expedited_concurrent_cli_add_and_job_prune_both_kept(st, capsys, keep_o
     assert "merged per entry, kept both" in capsys.readouterr().out
 
 
+def test_expedited_same_identity_added_twice_warns_and_keeps_saver(st, capsys):
+    _write(st, {"expedited": []})
+    first = load_state()
+    second = load_state()
+    first["expedited"] = [dict(_M2)]
+    second["expedited"] = [{**_M2, "since": "2026-10-17T11:00:00+00:00"}]
+    save_state(first)
+    save_state(second)
+    assert _disk(st)["expedited"] == [{**_M2, "since": "2026-10-17T11:00:00+00:00"}]
+    line = next(x for x in capsys.readouterr().out.splitlines() if "WARNING" in x)
+    assert "a-1" in line
+    assert "2026-10-17T11:00:00" in line  # kept
+    assert "2026-10-17T10:01:00" in line  # dropped
+
+
 _Q = {"cls": "quota", "until": "2026-01-01T00:00:00+00:00", "detail": "q", "expired": False}
 _MANUAL = {"cls": "manual", "until": None, "detail": "", "by": "me", "since": "s", "expired": False}
 

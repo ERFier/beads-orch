@@ -508,6 +508,19 @@ def _merge_lists(base, mine, disk):
     return out, removed_mine & disk_keys, disk_keys - base_keys - mine_keys - removed_mine
 
 
+def _entry_conflicts(base, mine, disk) -> list[str]:
+    """Entries with one identity that both sides added or changed to different values: mine's
+    wins, disk's is dropped (`_merge_lists`)."""
+    b = {_item_key(i): i for i in base}
+    d = {_item_key(i): i for i in disk}
+    out = []
+    for i in mine:
+        k = _item_key(i)
+        if k in d and d[k] != i and i != b.get(k, _MISSING) and d[k] != b.get(k, _MISSING):
+            out.append(f"{_name(k)} (kept the saver's {i!r}, dropped disk's {d[k]!r})")
+    return out
+
+
 def _name(key) -> str:
     return key[2] if isinstance(key, tuple) else str(key)
 
@@ -636,10 +649,14 @@ def _merge_list_key(where: str, base, mine, disk, saver: str):
     """Entry-wise merge of one top-level list (or the pins of the candidates entry); a missing
     key is an empty list. Logs the outcome and returns the merged list."""
     out, dropped, kept = _merge_lists(base or [], mine or [], disk or [])
+    conflicts = _entry_conflicts(base or [], mine or [], disk or [])
     log(
-        f"state: {where} changed on disk (an orch command or another job) while {saver} held "
-        f"an older copy; merged per entry, kept both (added on disk and kept: {_names(kept)}; "
-        f"removed by the saver and also on disk: {_names(dropped)})"
+        f"state: {'WARNING ' if conflicts else ''}{where} changed on disk (an orch command or "
+        f"another job) while {saver} held an older copy; merged per entry, "
+        f"{'kept both' if not conflicts else 'with conflicts'} (added on disk and kept: "
+        f"{_names(kept)}; removed by the saver and also on disk: {_names(dropped)}"
+        + (f"; conflicting entries: {'; '.join(conflicts)}" if conflicts else "")
+        + ")"
     )
     return out
 
