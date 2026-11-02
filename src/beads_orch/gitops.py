@@ -3085,7 +3085,10 @@ def change_of(db: str, tid: str, s: dict, held: bool = False) -> tuple[str, dict
         if rec.get("done") or (rec.get("blocked") and not held):
             continue
         epic = rec.get("epic")
-        if tid in (rec.get("tickets") or {}) or (epic and root_of(tid) == epic):
+        members = rec.get("tickets")
+        if not isinstance(members, dict | list | tuple):
+            members = {}
+        if tid in members or (epic and root_of(tid) == epic):
             return k, rec
     return None
 

@@ -552,6 +552,8 @@ def sync_specs(s):
     for k, rec in (s.get("specs") or {}).items():
         if rec.get("done") or not rec.get("tickets"):
             continue
+        if not isinstance(rec["tickets"], dict | list | tuple):
+            continue  # a malformed record never stops the sync
         repo, path = k.split(":", 1)
         if rec.get("open_plan"):
             if not _closed(repo, rec["open_plan"]):
