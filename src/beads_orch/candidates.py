@@ -1526,10 +1526,7 @@ def _state_line(state: str, autonomy: int) -> str | None:
     if state == "applied":
         return None
     if state == "auto":
-        return (
-            f"        applied automatically at autonomy {autonomy} "
-            "(pending until the next pass)"
-        )
+        return f"        applied automatically at autonomy {autonomy} (pending until the next pass)"
     return f"        {_NEEDS}"
 
 
