@@ -1050,6 +1050,8 @@ def replay(store, monkeypatch):
         for mod in modules:
             monkeypatch.setattr(mod, "bd_create", beads.bd_create)
         first = site()
+        if not closed_ok:  # a replay after a crash finds the still-open ticket
+            assert site() == "t1" and len(store.rows) == 1
         store.rows[0]["status"] = "closed"
         again = site()
         assert first == "t1"
