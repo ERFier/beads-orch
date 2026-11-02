@@ -1601,6 +1601,7 @@ def _kill_orch_after_bd(monkeypatch, tmp_path, text):
         f"if r.returncode == 0 and {text!r} in ' '.join(sys.argv[1:]) and not os.path.exists(done):\n"
         "    open(done, 'w').close()\n"
         "    os.kill(os.getppid(), 9)\n"
+        "    os._exit(r.returncode)  # no interpreter teardown: this process must end before orch is reaped\n"
         "sys.exit(r.returncode)\n"
     )
     wrapper.chmod(0o755)

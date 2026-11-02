@@ -15,6 +15,7 @@ from tests.conftest import (
     ORCH_RUN_DEADLINE,
     TREE_MARK,
     Workspace,
+    _is_exiting,
     _marked_pids,
     run_with_deadline,
 )
@@ -82,3 +83,35 @@ def test_workspace_orch_default_and_override(tmp_path, monkeypatch):
     assert seen == [ORCH_DEADLINE, ORCH_RUN_DEADLINE, 7]
     assert ORCH_RUN_DEADLINE > ORCH_DEADLINE > 60
     assert _marked_pids("no-such-mark") == []
+
+
+LEAK = (
+    "import subprocess, sys\n"
+    "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(2)'], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
+)
+
+
+@pytest.mark.skipif(not Path("/proc").is_dir(), reason="needs /proc")
+def test_live_child_that_ends_soon_is_still_a_leak():
+    with pytest.raises(Failed) as e:
+        run_with_deadline([sys.executable, "-c", LEAK], timeout=30, what="leak demo")
+    assert "leak demo exited but left processes running" in str(e.value)
+
+
+@pytest.mark.skipif(not Path("/proc").is_dir(), reason="needs /proc")
+def test_exiting_state_is_told_from_a_live_process():
+    import subprocess
+
+    p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        assert not _is_exiting(p.pid)
+        p.kill()
+        for _ in range(100):  # killed but not yet reaped: a zombie
+            if _is_exiting(p.pid):
+                break
+            time.sleep(0.02)
+        assert _is_exiting(p.pid)
+    finally:
+        p.kill()
+        p.wait()
+    assert _is_exiting(p.pid)  # gone
