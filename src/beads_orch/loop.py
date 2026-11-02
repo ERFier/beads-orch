@@ -1003,8 +1003,10 @@ def _gate_debt_one(s: dict, db: str, lines: list[dict]) -> None:
     m = statistics.median(d["duration_s"] for d in w)
     if m <= target:
         return
-    if any(has_label(db, x, DEBT_LABEL) for x in open_issues(db)):
-        return
+
+    def earlier() -> str | None:  # an open debt ticket filed before it carried an orch-key
+        return next((str(x["id"]) for x in open_issues(db) if has_label(db, x, DEBT_LABEL)), None)
+
     last = next((x for x in reversed(w) if isinstance(x.get("tests"), dict)), None)
     previous = _unchanged_debt_ticket(db, entry) if after is not None else None
     tid = ensure_ticket(
@@ -1018,6 +1020,7 @@ def _gate_debt_one(s: dict, db: str, lines: list[dict]) -> None:
         "task",
         create=bd_create,
         closed_ok=False,
+        legacy=earlier,
     )
     s.setdefault("gate_debt", {})[db] = {"ticket": tid, "filed": journal.iso(journal.now())}
     log(
