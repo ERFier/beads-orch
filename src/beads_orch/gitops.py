@@ -2136,6 +2136,9 @@ def do_merge(db, tid, s, target=None, *, decided: str | None = None, approved: b
     if kids:
         return False, f"Open sub-tickets: {', '.join(kids)}. Close them before merging.", "children"
     if ce is not None:
+        err = _prepare_decision(db, tid, i, st, "base")
+        if err is not None:
+            return False, err, "env"
         return _merge_change(db, tid, s, i, *ce, decided=decided, approved=approved)
     found = change_of(db, tid, s, held=True)
     # the resolution ticket's own merge ends the conflict, so the hold and the base sync, which
@@ -2166,11 +2169,9 @@ def do_merge(db, tid, s, target=None, *, decided: str | None = None, approved: b
             dscope = f"change:{PurePosixPath(k.split(':', 1)[1]).name}"
             if not change_value_ok(dscope[7:]):
                 return False, "decision record not created: invalid change name", "env"
-        v = label_value(i, "change:")
-        try:
-            decisions.ensure_record(db, tid, st, v if v and change_value_ok(v) else None)
-        except Exception as e:  # noqa: BLE001
-            return False, f"decision record not created: {type(e).__name__}", "env"
+        err = _prepare_decision(db, tid, i, st, dscope)
+        if err is not None:
+            return False, err, "env"
     for attempt in range(2):
         # ensure_base, not sync_with_base: a dirty worktree is refused, never skipped.
         state_, paths = ensure_base(db, path, base=target)
@@ -2211,15 +2212,63 @@ def do_merge(db, tid, s, target=None, *, decided: str | None = None, approved: b
         if kind == "conflict" and attempt == 0:
             continue
         return False, why, "moved" if kind == "conflict" else kind
-    if st.get("decision"):
-        decisions.register_merged(s, db, tid, st, dscope, target)
+    _after_merge(
+        db, tid, i, branch, target, s=s, dscope=dscope, close_reason=f"Merged into {target}"
+    )
+    remove_worktree(db, tid, branch)
+    return True, "", ""
+
+
+def _prepare_decision(db: str, tid: str, i: dict, st: dict, dscope: str) -> str | None:
+    """Create the ticket's decision record before a merge; the error text, or None."""
+    if not st.get("decision"):
+        return None
+    v = label_value(i, "change:")
+    try:
+        decisions.ensure_record(db, tid, st, v if v and change_value_ok(v) else None)
+    except Exception as e:  # noqa: BLE001
+        return f"decision record not created: {type(e).__name__}"
+    return None
+
+
+def _after_merge(
+    db: str,
+    tid: str,
+    issue: dict,
+    branch: str,
+    target: str,
+    *,
+    s: dict,
+    dscope: str,
+    close_reason: str,
+    notify: tuple[str, str] | None = None,
+    before_close: Callable[[], None] | None = None,
+    what: str = "",
+) -> bool:
+    """The epilogue both merge paths share once `merge_into` moved the target.
+
+    Registers the ticket's decision, drops the merge labels, closes the ticket (a failure is
+    logged, never raised: the branch has moved already), then logs, emits `merged` and, with
+    `notify` = (event, message), notifies. `before_close` runs after the labels are dropped and
+    before the close.
+    Returns False when the close failed; nothing is emitted or notified then.
+    """
+    if tstate(s, db, tid).get("decision"):
+        decisions.register_merged(s, db, tid, tstate(s, db, tid), dscope, target)
     label_rm(db, tid, "ready-to-merge")
     label_rm(db, tid, "needs-human")
-    bd_close(db, tid, f"Merged into {target}")
-    remove_worktree(db, tid, branch)
-    log(f"{tid}: merged into {db}/{target}")
-    emit("merged", db=db, ticket=i, branch=branch)
-    return True, "", ""
+    if before_close is not None:
+        before_close()
+    try:
+        bd_close(db, tid, close_reason)
+    except (OSError, subprocess.SubprocessError) as e:
+        log(f"{tid}: could not close the ticket after the merge: {e}")
+        return False
+    log(f"{tid}: {what}merged into {db}/{target}")
+    emit("merged", db=db, ticket=issue, branch=branch)
+    if notify is not None:
+        notify_event(notify[0], notify[1], db=db, subject=key(db, tid))
+    return True
 
 
 def _proposal_outside(db: str, tid: str, s: dict, target: str, branch: str) -> str | None:
@@ -2296,7 +2345,13 @@ def _merge_change(
                 return False, f"After merging {base}: {why}", kind
             if not head or _head(str(rp), ref) != head:
                 return False, f"{name} changed while the merge gate ran.", "moved"
-            ok, kind, why = merge_into(db, name, base, allowed=lambda b: movable(db, b, s))
+            ok, kind, why = merge_into(
+                db,
+                name,
+                base,
+                trailers=review_trailers(tstate(s, db, tid)),
+                allowed=lambda b: movable(db, b, s),
+            )
         finally:
             try:
                 git("worktree", "remove", "--force", str(p), cwd=rp)
@@ -2312,24 +2367,24 @@ def _merge_change(
     r = git("branch", "-D", name, cwd=rp, check=False)
     if r.returncode:
         log(f"{k}: could not delete {name}: {r.stderr[-300:]}")
-    label_rm(db, tid, "ready-to-merge")
-    label_rm(db, tid, "needs-human")
-    _test_budget(db, tid, k, rec, s=s)
-    try:
-        bd_close(db, tid, f"Change merged into {base}")
-    except (OSError, subprocess.SubprocessError) as e:
-        log(f"{tid}: could not close the epic after the change merge: {e}")
-        return True, "", ""
-    rec["done"] = True
-    log(f"{tid}: change {name} merged into {db}/{base}")
-    emit("merged", db=db, ticket=epic_issue, branch=name)
-    notify_event(
-        "change-merged",
+    msg = (
         f"change {safe(name, 100)} merged into {safe(base, 100)}: "
-        f"{ticket_text(db, tid, epic_issue.get('title'))}",
-        db=db,
-        subject=key(db, tid),
+        f"{ticket_text(db, tid, epic_issue.get('title'))}"
     )
+    if _after_merge(
+        db,
+        tid,
+        epic_issue,
+        name,
+        base,
+        s=s,
+        dscope="base",
+        close_reason=f"Change merged into {base}",
+        notify=("change-merged", msg),
+        before_close=lambda: _test_budget(db, tid, k, rec, s=s),
+        what=f"change {name} ",
+    ):
+        rec["done"] = True
     return True, "", ""
 
 
