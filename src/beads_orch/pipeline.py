@@ -81,7 +81,7 @@ from .notify import event as notify_event
 from .notify import safe
 from .specs import PlanError, Ref, on_base, plan_change, repo_format
 from .state import save_state, tstate
-from .util import git, log
+from .util import bug_batch_of, change_name_of, git, log
 
 C_DEFAULT_VALIDATE = PIPELINE_DEFAULTS["validate_command"]
 STATES = ("running", "waiting", "held", "done")
@@ -744,7 +744,7 @@ def _begin(
     name = None
     if change:
         try:
-            name = check_change_name(change.rsplit("/", 1)[-1])
+            name = check_change_name(change_name_of(change))
         except ValueError:
             name = None
     base = base_of(db)
@@ -1179,7 +1179,7 @@ def _start_condition(s, db: str, e: dict, now: datetime) -> None:
     e["seen"] = sorted(set(e["seen"]) | set(new))
     if e["early"] and e["proposal"] is None and e["state"] in ("running", "waiting") and e["queue"]:
         try:
-            name = check_change_name(e["queue"][0].rsplit("/", 1)[-1])
+            name = check_change_name(change_name_of(e["queue"][0]))
         except ValueError:
             name = "?"
         log(f"pipeline {db}: early run {e['run']} ended: change {name} finished first")
@@ -1570,8 +1570,23 @@ def _human(ctx: StepContext) -> Outcome:
     return Outcome("done", f"{tid} closed")
 
 
+def _bug_batch(e: dict) -> str | None:
+    """The batch name when this run belongs to a `bug-batch/<name>` record key."""
+    key = e.get("change")
+    return bug_batch_of(key) if isinstance(key, str) else None
+
+
+def _nothing_to_do(step: str, batch: str) -> Outcome:
+    msg = f"{step}: nothing to do for bug batch {batch}"
+    log(msg)
+    return Outcome("done", msg)
+
+
 def _close_candidates(ctx: StepContext) -> Outcome:
     e, db = ctx.entry, ctx.db
+    batch = _bug_batch(e)
+    if batch:
+        return _nothing_to_do("close-candidates", batch)
     ids = change_candidates(ctx.s, db, e)
     if not ids:
         return Outcome("done", "no candidates named")
@@ -2302,6 +2317,9 @@ def _follow_up(ctx: StepContext) -> Outcome:
             return failed
     if name is None:
         return _follow_up_done(db, "follow-up skipped: no change in this run")
+    batch = _bug_batch(e)
+    if batch:
+        return _nothing_to_do("follow-up", batch)
     if repo_format(db) != "openspec":
         return _follow_up_done(db, "follow-up skipped: not an OpenSpec change")
     commit = e["commit"]
@@ -2630,7 +2648,7 @@ def _slot_wait(ctx: StepContext) -> Outcome | None:
 def _record_in_flight(ctx: StepContext, folder: str, tid: str) -> None:
     e, db = ctx.entry, ctx.db
     try:
-        name = check_change_name(folder.rsplit("/", 1)[-1])
+        name = check_change_name(change_name_of(folder))
     except ValueError:
         log(f"pipeline {db}: plan: {folder} is not tracked as in flight (bad change name)")
         return
