@@ -423,12 +423,11 @@ def _describe(pids: list[int]) -> str:
                 .replace(b"\0", b" ")
                 .decode("utf-8", "replace")
             )
-            st = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
-        except OSError:
-            cmd, st = "?", "?"
-        out.append(
-            f"  {pid} state={st} flags={Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[6] if st != '?' else '?'} {cmd.strip()}"
-        )
+            fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+            st, flags = fields[0], fields[6]
+        except (OSError, IndexError):  # the process vanished meanwhile
+            cmd, st, flags = "?", "?", "?"
+        out.append(f"  {pid} state={st} flags={flags} {cmd.strip()}")
     return "\n".join(out)
 
 

@@ -115,3 +115,15 @@ def test_exiting_state_is_told_from_a_live_process():
         p.kill()
         p.wait()
     assert _is_exiting(p.pid)  # gone
+
+
+def test_exiting_survivor_that_disappears_in_the_grace_period_is_no_leak(monkeypatch):
+    import tests.conftest as conftest
+
+    scans = iter([[4242], [4242]])
+    monkeypatch.setattr(
+        conftest, "_marked_pids", lambda mark: next(scans, [])
+    )  # exiting twice, then gone
+    monkeypatch.setattr(conftest, "_is_exiting", lambda pid: True)
+    done = run_with_deadline([sys.executable, "-c", "pass"], timeout=30, what="grace demo")
+    assert done.returncode == 0
