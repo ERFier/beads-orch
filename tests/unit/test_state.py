@@ -728,3 +728,25 @@ def test_req264_tickets_entries_of_two_state_copies_are_both_kept_and_runs_end_e
     both_save([s1, s2])
     assert _disk(st)["runs"] == {}
     assert set(_disk(st)["tickets"]) == {"a:a-1", "a:a-2"}
+
+
+# ------------------------------------------------------------------ one state.json reader/writer
+
+
+@pytest.mark.parametrize("content", ["[1, 2]", "{broken"])
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda: load_state(),
+        lambda: save_state({"tickets": {}}),
+        lambda: state_mod.reserve_ids("db", "ADR-", 1, "t", [], [], "now"),
+        lambda: state_mod.take_remote_run("db", "b", 1, "2026-11-01"),
+    ],
+    ids=["load", "save", "ids", "remote"],
+)
+def test_every_state_path_refuses_an_unreadable_document_alike(st, content, call):
+    (st / "state.json").write_text(content, encoding="utf-8")
+    with pytest.raises(RuntimeError, match=r"cannot read state\.json"):
+        call()
+    assert (st / "state.json").read_text(encoding="utf-8") == content
+    assert not (st / "state.lock").exists()
