@@ -34,6 +34,7 @@ def env(monkeypatch):
     monkeypatch.setattr(pipeline, "bd_create", lambda *a, **k: "h-1")
     monkeypatch.setattr(pipeline, "_install_changed", False)
     monkeypatch.setattr(pipeline, "_agent_hold", set())
+    monkeypatch.setattr(pipeline, "_agent_step", set())
     monkeypatch.setattr(pool, "_pool", out.pool)
     monkeypatch.setattr(hooks, "STEP_KINDS", {})
     hooks.step_kind("restart-self", builtin=True)(pipeline._restart_self)
@@ -162,3 +163,33 @@ def test_start_decision_and_job_start_are_atomic_against_the_wait_check(env):
     t1.join(10)
     t2.join(10)
     assert env.calls == [] and results[0]["state"] == "waiting"
+
+
+def test_a_schedule_hold_never_frees_agents_during_a_running_command_step(env):
+    entered, leave = threading.Event(), threading.Event()
+
+    @hooks.step_kind("command:", builtin=True)
+    def command(ctx):
+        entered.set()
+        leave.wait(10)
+        return pipeline.Outcome("done")
+
+    t = threading.Thread(target=tick, args=(env,))
+    t.start()
+    assert entered.wait(10)
+    seen = [may_start()]
+    pipeline.release_agent_hold()  # a schedule `pipeline` hold in the same pass
+    seen.append(may_start())
+    leave.set()
+    t.join(10)
+    assert seen == [False, False]
+    assert may_start() is True
+
+
+def test_a_pending_hold_of_a_repo_without_a_pipeline_is_dropped(env, monkeypatch):
+    env.pool.kinds = ["ticket"]
+    tick(env)
+    assert may_start() is False
+    monkeypatch.setattr(pipeline, "all_dbs", lambda: [])
+    pipeline.prune_agent_holds()
+    assert may_start() is True
