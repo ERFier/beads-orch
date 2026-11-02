@@ -553,14 +553,14 @@ def test_req137_b_150_candidates_give_100_with_details_and_50_omitted(world):
 
 def test_req137_b_a_300_kb_document_moves_candidates_to_omitted_at_the_default_cap(world):
     w, _ = world
-    assert candidates.INPUT_MAX == 200_000
+    assert candidates.INPUT_MAX == 120_000
     w.rows = [row(i) for i in range(1, 101)]
     w.details = {
         f"x-{i}": {"title": "t" * 200, "description": "é" * 1200, "notes": "n" * 1200}
         for i in range(1, 101)
     }
     inp = build(w)
-    assert len(input_text(inp)) <= 200_000
+    assert len(input_text(inp)) <= 120_000
     assert len(inp.doc["omitted"]) > 0
     assert len(inp.doc["candidates"]) + len(inp.doc["omitted"]) == 100
 
@@ -886,3 +886,39 @@ def test_req499_ticket_of_a_done_plan_record_is_excluded(world):
     w.rows = [bug(7), bug(8)]
     state = {"specs": {"x:openspec/changes/a": {"tickets": {"x-7": []}, "done": True}}}
     assert [r["id"] for r in build(w, state).doc["bugs"]] == ["x-8"]
+
+
+def test_rank_prompt_over_the_cap_is_trimmed_below_the_argv_limit(world):
+    w, _ = world
+    w.rows = [row(i) for i in range(1, 101)]
+    w.details = {
+        f"x-{i}": {"title": "t" * 200, "description": "é" * 1200, "notes": "n" * 1200}
+        for i in range(1, 101)
+    }
+    inp = build(w)
+    template = "T" * 5000
+    candidates.trim_input(inp, candidates.RANK_PROMPT_MAX - len(template))
+    prompt = template + input_text(inp)
+    assert len(prompt.encode("utf-8")) <= candidates.RANK_PROMPT_MAX < 131_072
+    assert inp.doc["omitted"] and inp.doc["candidates"]
+    assert json.loads(input_text(inp)) == inp.doc
+
+
+def test_rank_still_starts_when_trimming_applied(world, monkeypatch):
+    from beads_orch import kinds
+
+    w, _ = world
+    w.rows = [row(i) for i in range(1, 101)]
+    w.details = {f"x-{i}": {"title": "t", "description": "d" * 1200} for i in range(1, 101)}
+    seen: list[str] = []
+
+    def fake_render(rc, db, snap=None, **kw):
+        return "P" * 4000 + kw["RANK_INPUT"]
+
+    inp = build(w)
+    monkeypatch.setattr(kinds, "render", fake_render)
+    template = len(fake_render(None, "x", RANK_INPUT=""))
+    candidates.trim_input(inp, candidates.RANK_PROMPT_MAX - template)
+    seen.append(fake_render(None, "x", RANK_INPUT=input_text(inp)))
+    assert len(seen[0].encode()) <= candidates.RANK_PROMPT_MAX
+    assert inp.doc["candidates"]
