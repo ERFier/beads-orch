@@ -1850,8 +1850,11 @@ def _apply_bug_batch(name: str, b: dict, e: dict, tid: str) -> None:
 
 def _live_bug(s: dict, db: str, bid: str) -> dict:
     """Re-read a triaged ticket: open, no hold label, no parent, in no plan record, not started."""
-    row = issue(db, bid)
-    parent = row.get("parent")
+    try:
+        row = issue(db, bid)
+    except subprocess.CalledProcessError:
+        raise _Skip(f"{_lg(bid)} is no longer an open, unstarted ticket outside any plan") from None
+    parent = row.get("parent") if isinstance(row, dict) else None
     started = s.get("tickets", {}).get(f"{db}:{bid}")
     if (
         not isinstance(row, dict)
