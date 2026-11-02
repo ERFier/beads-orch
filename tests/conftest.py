@@ -416,11 +416,33 @@ def _kill_tree(proc: subprocess.Popen, mark: str) -> None:
         pass
 
 
+def _die_with_parent(parent_pid):
+    """preexec_fn body (Linux): SIGKILL this child when the pytest worker parent_pid dies.
+
+    PR_SET_PDEATHSIG is not retroactive: a worker killed before the call has already
+    orphaned this child, so the parent is compared afterwards and the child ends itself."""
+    import ctypes
+    import signal
+
+    ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGKILL)  # PR_SET_PDEATHSIG
+    if os.getppid() != parent_pid:
+        os.kill(os.getpid(), signal.SIGKILL)
+
+
 def run_with_deadline(cmd, *, timeout, what, cwd=None, env=None):
-    """subprocess.run(capture_output, text) that fails the test with a clear message on a hang."""
+    """subprocess.run(capture_output, text) that fails the test with a clear message on a hang.
+
+    The child is killed with its tree when the test fails, times out, or when the pytest worker
+    itself is SIGKILLed (Linux: PR_SET_PDEATHSIG). A marked process still alive after a normal
+    exit is a leak: the call fails and the survivors are killed.
+    """
     import uuid
 
     mark = uuid.uuid4().hex
+    kwargs = {}
+    if sys.platform == "linux":
+        worker_pid = os.getpid()
+        kwargs["preexec_fn"] = lambda: _die_with_parent(worker_pid)
     proc = subprocess.Popen(
         cmd,
         cwd=cwd,
@@ -430,6 +452,7 @@ def run_with_deadline(cmd, *, timeout, what, cwd=None, env=None):
         encoding="utf-8",
         env=(os.environ if env is None else env) | {TREE_MARK: mark},
         start_new_session=True,
+        **kwargs,
     )
     try:
         out, err = proc.communicate(timeout=timeout)
@@ -452,6 +475,13 @@ def run_with_deadline(cmd, *, timeout, what, cwd=None, env=None):
     except BaseException:
         _kill_tree(proc, mark)
         raise
+    survivors = _marked_pids(mark)
+    if survivors:
+        _kill_tree(proc, mark)
+        pytest.fail(
+            f"{what} exited but left processes running (pids {survivors}); they were killed.",
+            pytrace=False,
+        )
     return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
 
 
