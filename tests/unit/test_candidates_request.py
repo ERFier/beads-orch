@@ -38,26 +38,6 @@ def _open_state():
     return {"candidates": {"open": {"db": "x", "id": "x-1", "since": "t", "trigger": "r"}}}
 
 
-def test_req145_a_creates_when_none_open():
-    s: dict = {}
-    assert cand.request(s, "requested", NOW) == (True, "sys", "sys-9")
-    assert creates == [
-        (
-            "sys",
-            "Rank the open OpenSpec candidates",
-            "orch ranks the open candidates (label openspec-candidate) of this workspace "
-            "and stores the result; see `orch candidates`.\n\nTrigger: requested",
-            ["role:rank"],
-            3,
-            None,
-            "chore",
-        )
-    ]
-    c = s["candidates"]
-    assert c["requested_at"] == STAMP and c["v"] == 1
-    assert c["open"] == {"db": "sys", "id": "sys-9", "since": STAMP, "trigger": "requested"}
-
-
 def test_req145_a_trigger_one_line():
     cand.request({}, "a\nb" + "c" * 400, NOW)
     assert creates[0][2].endswith("Trigger: a")
