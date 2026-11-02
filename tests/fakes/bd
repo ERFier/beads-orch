@@ -114,6 +114,7 @@ elif c == "update":
         print(f"already claimed by {t['assignee']}", file=sys.stderr); sys.exit(1)
     if "--title" in a: t["title"] = opt("--title")
     if "--status" in a: t["status"] = opt("--status")
+    if "--parent" in a: t["parent"] = opt("--parent")
     if "--assignee" in a: t["assignee"] = opt("--assignee")
     for flag in ("--priority", "-p"):
         if flag in a:

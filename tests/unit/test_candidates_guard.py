@@ -9,6 +9,7 @@ from beads_orch import candidates
 
 WRITERS = {
     "bd_create",
+    "set_parent",
     "label_add",
     "label_rm",
     "notes_append",
@@ -24,6 +25,8 @@ ALLOWED = {
     "_remove_label": WRITERS,
     "_set_priority": WRITERS,
     "_create_candidate": WRITERS,
+    "_create_bug_batch_epic": {"bd_create"},
+    "_set_parent": {"set_parent"},
     "request": {"bd_create"},
     # Existing housekeeping and batch writers; they never touch a role (ADR-0025 Decision 7).
     "_apply_batch": {"label_rm"},
@@ -197,3 +200,13 @@ def test_req141_d_live_recheck_skips_an_unusable_id_without_reading_it(monkeypat
     with pytest.raises(candidates._Skip):
         candidates._live({bad: "db"}, [bad])
     assert seen == []
+
+
+def test_req505_epic_create_only_in_its_function_and_without_labels(calls):
+    assert violations("def f(db):\n    set_parent(db, 'a', 'e')\n")
+    assert violations("def _create_bug_batch_epic(db):\n    bd_create(db)\n") == []
+    assert violations("def _set_parent(db):\n    set_parent(db, 'a', 'e')\n") == []
+    assert candidates._create_bug_batch_epic("db", "gate-bugs", 1) == "new-1"
+    assert calls == [("bd_create", "db", "Bug batch gate-bugs", "", [], 1, None, "epic")]
+    with pytest.raises(ValueError):
+        candidates._create_bug_batch_epic("db", "-x", 1)

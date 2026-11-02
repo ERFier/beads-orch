@@ -26,9 +26,10 @@ from .beads import (
     label_rm,
     labels,
     notes_append,
+    set_parent,
     set_priority,
 )
-from .config import C, Config, all_dbs, root_of
+from .config import C, Config, all_dbs, integration_branches, root_of
 from .flow import one_line, valid_mark
 from .state import save_state
 from .util import log
@@ -48,6 +49,7 @@ MAX_PROPOSALS = 100
 MAX_IDS = 50
 MAX_PARTS = 10
 PART_TITLE_MAX = 72
+_BATCH_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
 _BATCH_LABEL = re.compile(r"batch:[a-z0-9][a-z0-9-]{0,39}")
 BUGS_MAX = 80
 BUG_SUMMARY_MAX = 300
@@ -930,6 +932,18 @@ def _create_candidate(db: str, title: str, desc: str, prio: int, itype: str) -> 
     if not title or len(title) > PART_TITLE_MAX or not title.isprintable() or title[0] == "-":
         raise ValueError(f"not a candidate title: {title!r}")
     return bd_create(db, title, desc, [LABEL], prio, None, itype)
+
+
+def _create_bug_batch_epic(db: str, name: str, prio: int) -> str:
+    """The only create of a bug-batch epic: type epic, no labels, no parent (ADR-0097 D7)."""
+    if not _BATCH_NAME.fullmatch(name):
+        raise ValueError(f"not a batch name: {name!r}")
+    return bd_create(db, f"Bug batch {name}", "", [], prio, None, "epic")
+
+
+def _set_parent(db: str, tid: str, epic: str) -> None:
+    """The only parent write of this module."""
+    set_parent(db, tid, epic)
 
 
 def open_ticket(s: dict) -> tuple[str, str] | None:
@@ -1844,8 +1858,96 @@ def _apply_split(p: dict, where: dict[str, str], tid: str) -> None:
     )
 
 
-def _apply_bug_batch(name: str, b: dict, e: dict, tid: str) -> None:
-    raise _Skip("not supported yet")
+def _apply_bug_batch(s: dict, name: str, b: dict, e: dict, tid: str) -> None:
+    """Move re-checked bugs below an epic and record a plan record of format `bugs` (D7)."""
+    ids = [x for x in dict.fromkeys(b["bugs"]) if id_ok(x)]
+    dbs = {e["bug_where"].get(x) for x in ids}
+    db = next(iter(dbs)) if len(dbs) == 1 else None
+    if db is None or db not in list(all_dbs()):
+        raise _Skip("its bugs have no single known repo")
+    if not integration_branches(db):
+        raise _Skip(f"{_lg(db)} has no integration branches")
+    rec = s.get("specs", {}).get(f"{db}:bug-batch/{name}")
+    rows: dict[str, dict] = {}
+    dropped: list[str] = []
+    for bid in ids:
+        try:
+            row = _live_bug_member(s, db, bid, rec)
+        except _Skip:
+            row = None
+        if row is None:
+            dropped.append(bid)
+            log(f"candidates: bugs:{_lg(name)} dropped {_lg(bid)}")
+        else:
+            rows[bid] = row
+    if len(rows) < 2:
+        raise _Skip("fewer than 2 members left, dropped: " + ", ".join(_lg(x) for x in dropped))
+    prios = [r.get("priority") for r in rows.values()]
+    good = [p for p in prios if type(p) is int and 0 <= p <= 4]
+    prio = min(good) if good else 2
+    title = f"Bug batch {name}"
+    epic = next(
+        (
+            rid
+            for r in all_issues(db)
+            if (rid := r.get("id"))
+            and id_ok(rid)
+            and r.get("title") == title
+            and r.get("status") == "open"
+            and r.get("issue_type") == "epic"
+            and not _labels_of(r)
+            and not r.get("parent")
+            and not any(
+                isinstance(x, dict) and x.get("epic") == rid and k != f"{db}:bug-batch/{name}"
+                for k, x in s.get("specs", {}).items()
+            )
+        ),
+        None,
+    )
+    if epic is None:
+        epic = _create_bug_batch_epic(db, name, prio)
+        if not id_ok(epic):
+            raise ValueError("created id is not usable")
+    if not isinstance(s.get("specs"), dict):
+        s["specs"] = {}
+    key = f"{db}:bug-batch/{name}"
+    cur = s["specs"].get(key)
+    if isinstance(cur, dict) and isinstance(cur.get("tickets"), dict):
+        cur["tickets"].update({bid: [] for bid in rows})
+        cur.update({"format": "bugs", "epic": epic, "integration": True})
+        cur.setdefault("tasks", {})
+    else:
+        s["specs"][key] = {
+            "format": "bugs",
+            "tickets": {bid: [] for bid in rows},
+            "tasks": {},
+            "epic": epic,
+            "integration": True,
+        }
+    save_state(s)  # before the writes: a retry finds the members through the record
+    for bid, row in rows.items():
+        if row.get("parent") != epic:
+            _set_parent(db, bid, epic)
+
+
+def _live_bug_member(s: dict, db: str, bid: str, rec: object) -> dict | None:
+    """A member: like `_live_bug` and with a role; below this batch's own epic is fine."""
+    try:
+        row = _live_bug(s, db, bid)
+    except _Skip:
+        own = rec if isinstance(rec, dict) else {}
+        tickets = own.get("tickets")
+        row = issue(db, bid) if isinstance(tickets, dict) and bid in tickets else {}
+        if not (
+            isinstance(row, dict)
+            and row.get("status") == "open"
+            and isinstance(own.get("epic"), str)
+            and row.get("parent") in (own["epic"], None, "")
+            and not (s.get("tickets", {}).get(f"{db}:{bid}") or {}).get("branch")
+            and not any(x in HOLD_LABELS for x in _labels_of(row))
+        ):
+            return None
+    return row if any(x.startswith("role:") for x in _labels_of(row)) else None
 
 
 def _live_bug(s: dict, db: str, bid: str) -> dict:
@@ -1957,7 +2059,7 @@ def apply(s: dict, keys: list[str], *, stale: bool, path: str) -> list[tuple[str
                 bb = next((x for x in e["bug_batches"] if "bugs:" + x["name"] == key), None)
                 if bb is None:
                     raise _Skip("no such bug batch")
-                _apply_bug_batch(bb["name"], bb, e, tid)
+                _apply_bug_batch(s, bb["name"], bb, e, tid)
             elif key.startswith("tr:"):
                 n = int(key[3:]) if KEY_RE.fullmatch(key) else -1
                 if not 0 <= n < len(e["triage"]):
