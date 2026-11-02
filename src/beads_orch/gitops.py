@@ -2139,13 +2139,39 @@ def do_merge(db, tid, s, target=None, *, decided: str | None = None, approved: b
         return False, why, "moved" if kind == "conflict" else kind
     if st.get("decision"):
         decisions.register_merged(s, db, tid, st, dscope, target)
+    _after_merge(db, tid, i, branch, target, close_reason=f"Merged into {target}")
+    remove_worktree(db, tid, branch)
+    return True, "", ""
+
+
+def _after_merge(
+    db: str,
+    tid: str,
+    issue: dict,
+    branch: str,
+    target: str,
+    *,
+    close_reason: str,
+    notify: tuple[str, str] | None = None,
+) -> bool:
+    """The epilogue both merge paths share once `merge_into` moved the target.
+
+    Drops the merge labels, closes the ticket (a failure is logged, never raised: the branch
+    has moved already), then logs, emits `merged` and, with `notify` = (event, message),
+    notifies. Returns False when the close failed; nothing is emitted or notified then.
+    """
     label_rm(db, tid, "ready-to-merge")
     label_rm(db, tid, "needs-human")
-    bd_close(db, tid, f"Merged into {target}")
-    remove_worktree(db, tid, branch)
-    log(f"{tid}: merged into {db}/{target}")
-    emit("merged", db=db, ticket=i, branch=branch)
-    return True, "", ""
+    try:
+        bd_close(db, tid, close_reason)
+    except (OSError, subprocess.SubprocessError) as e:
+        log(f"{tid}: could not close the ticket after the merge: {e}")
+        return False
+    log(f"{tid}: {branch} merged into {db}/{target}")
+    emit("merged", db=db, ticket=issue, branch=branch)
+    if notify is not None:
+        notify_event(notify[0], notify[1], db=db, subject=key(db, tid))
+    return True
 
 
 def _proposal_outside(db: str, tid: str, s: dict, target: str, branch: str) -> str | None:
@@ -2222,7 +2248,7 @@ def _merge_change(
                 return False, f"After merging {base}: {why}", kind
             if not head or _head(str(rp), ref) != head:
                 return False, f"{name} changed while the merge gate ran.", "moved"
-            ok, kind, why = merge_into(db, name, base)
+            ok, kind, why = merge_into(db, name, base, trailers=review_trailers(tstate(s, db, tid)))
         finally:
             try:
                 git("worktree", "remove", "--force", str(p), cwd=rp)
@@ -2238,24 +2264,21 @@ def _merge_change(
     r = git("branch", "-D", name, cwd=rp, check=False)
     if r.returncode:
         log(f"{k}: could not delete {name}: {r.stderr[-300:]}")
-    label_rm(db, tid, "ready-to-merge")
-    label_rm(db, tid, "needs-human")
     _test_budget(db, tid, k, rec, s=s)
-    try:
-        bd_close(db, tid, f"Change merged into {base}")
-    except (OSError, subprocess.SubprocessError) as e:
-        log(f"{tid}: could not close the epic after the change merge: {e}")
-        return True, "", ""
-    rec["done"] = True
-    log(f"{tid}: change {name} merged into {db}/{base}")
-    emit("merged", db=db, ticket=epic_issue, branch=name)
-    notify_event(
-        "change-merged",
+    msg = (
         f"change {safe(name, 100)} merged into {safe(base, 100)}: "
-        f"{ticket_text(db, tid, epic_issue.get('title'))}",
-        db=db,
-        subject=key(db, tid),
+        f"{ticket_text(db, tid, epic_issue.get('title'))}"
     )
+    if _after_merge(
+        db,
+        tid,
+        epic_issue,
+        name,
+        base,
+        close_reason=f"Change merged into {base}",
+        notify=("change-merged", msg),
+    ):
+        rec["done"] = True
     return True, "", ""
 
 
