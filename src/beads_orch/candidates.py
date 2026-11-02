@@ -26,7 +26,7 @@ from .beads import (
     labels,
     notes_append,
 )
-from .config import C, Config, all_dbs
+from .config import C, Config, all_dbs, root_of
 from .flow import one_line, valid_mark
 from .state import save_state
 from .util import log
@@ -45,6 +45,12 @@ MAX_IDS = 50
 MAX_PARTS = 10
 PART_TITLE_MAX = 72
 _BATCH_LABEL = re.compile(r"batch:[a-z0-9][a-z0-9-]{0,39}")
+BUGS_MAX = 80
+BUG_SUMMARY_MAX = 300
+BUG_LABELS_MAX = 10
+BUG_LABEL_MAX = 40
+BUG_FILES_MAX = 10
+AFFECTS = ("adr", "architecture", "setting", "contract")
 CANDIDATES_MAX = 100
 TITLE_MAX = 200
 TEXT_MAX = 1200
@@ -699,6 +705,108 @@ def _int_or_none(v: object) -> int | None:
     return v if type(v) is int else None
 
 
+def origin(row: dict) -> str:
+    """The origin rule of ADR-0097 Decision 3."""
+    description = row.get("description")
+    return (
+        "agent"
+        if "backlog" in _labels_of(row)
+        and isinstance(description, str)
+        and "Found while working on " in description
+        else "human"
+    )
+
+
+def _files_of(description: str) -> list[str]:
+    """Copy of gitops.files_paths/path_tokens (ADR-0025 D1: no gitops import)."""
+    lines = iter(description.splitlines())
+    for line in lines:
+        if line.strip().upper().startswith("FILES:"):
+            text = [line.split(":", 1)[1]]
+            for following in lines:
+                if not following.strip().startswith(("- ", "* ")):
+                    break
+                text.append(following)
+            tokens: dict[str, None] = {}
+            for token in re.split(r"[\s,;()`'\"]+", "\n".join(text)):
+                token = token.split("::", 1)[0].rstrip(".:").removeprefix("./")
+                if token:
+                    tokens[token] = None
+                    if len(tokens) == 100:
+                        break
+            return list(tokens)
+    return []
+
+
+def _affects_of(description: str) -> list[str]:
+    for line in description.splitlines():
+        if line.strip().upper().startswith("AFFECTS:"):
+            return list(
+                dict.fromkeys(
+                    word for word in re.split(r"[,\s]+", line.split(":", 1)[1]) if word in AFFECTS
+                )
+            )
+    return []
+
+
+def planned_ids(s: dict) -> dict[str, set[str]]:
+    """Ids of tickets in every plan record, including completed records, by database."""
+    recs = s.get("specs")
+    out: dict[str, set[str]] = {}
+    for key, rec in recs.items() if isinstance(recs, dict) else []:
+        if not isinstance(key, str) or ":" not in key or not isinstance(rec, dict):
+            continue
+        tickets = rec.get("tickets")
+        if isinstance(tickets, dict):
+            out.setdefault(key.split(":", 1)[0], set()).update(
+                tid for tid in tickets if isinstance(tid, str)
+            )
+    return out
+
+
+def is_bug_row(row: dict, planned: set[str]) -> bool:
+    """The bug input keep rule of ADR-0097 Decision 1."""
+    lbls = _labels_of(row)
+    parent = row.get("parent")
+    tid = row.get("id")
+    if (
+        row.get("status") != "open"
+        or row.get("issue_type") == "epic"
+        or any(x in HOLD_LABELS for x in lbls)
+        or is_candidate(row)
+        or (isinstance(parent, str) and bool(parent))
+        or not isinstance(tid, str)
+        or root_of(tid) is not None
+        or tid in planned
+    ):
+        return False
+    has_role = any(x.startswith("role:") for x in lbls)
+    return (row.get("issue_type") == "bug" and has_role) or ("backlog" in lbls and not has_role)
+
+
+def _bug_row(db: str, row: dict) -> dict:
+    description = _str_or_none(row.get("description")) or ""
+    notes = _str_or_none(row.get("notes")) or ""
+    lbls = _labels_of(row)
+    role = next((x[5:] for x in lbls if x.startswith("role:")), None)
+    return {
+        "id": _cut(row["id"], TITLE_MAX),
+        "db": db,
+        "title": _cut(row.get("title"), TITLE_MAX),
+        "priority": _int_or_none(row.get("priority")),
+        "type": _cut(row.get("issue_type"), 40) if row.get("issue_type") is not None else None,
+        "role": role,
+        "labels": [_cut(x, BUG_LABEL_MAX) for x in lbls if not x.startswith(("role:", "batch:"))][
+            :BUG_LABELS_MAX
+        ],
+        "origin": origin(row),
+        "text_chars": len(description) + len(notes),
+        "summary": _cut(description, BUG_SUMMARY_MAX),
+        "files": [_cut(x, TITLE_MAX) for x in _files_of(description)[:BUG_FILES_MAX]],
+        "affects": _affects_of(description),
+    }
+
+
 def _links(d: dict) -> list[dict]:
     out: list[dict] = []
     for field, direction in (("dependencies", "out"), ("dependents", "in")):
@@ -896,6 +1004,18 @@ def build_input(s: dict, now: datetime) -> RankInput:
                 omitted.append(_omit(db, r))
         else:
             candidates.append(d)
+    planned = planned_ids(s)
+    bug_rows = sorted(
+        ((db, r) for db, r in rows if is_bug_row(r, planned.get(db, set()))),
+        key=lambda x: (
+            _int_or_none(x[1].get("priority")) is None,
+            _int_or_none(x[1].get("priority")) or 0,
+            x[1]["id"],
+            x[0],
+        ),
+    )
+    bugs = [_bug_row(db, r) for db, r in bug_rows[:BUGS_MAX]]
+    omitted_bugs = [_omit(db, r) for db, r in bug_rows[BUGS_MAX : BUGS_MAX + OMITTED_MAX]]
     e = entry(s)
     in_batch = {cid: b["name"] for b in reversed(e["batches"]) for cid in b["candidates"]}
     cfg = getattr(C, "candidates", {})
@@ -914,6 +1034,8 @@ def build_input(s: dict, now: datetime) -> RankInput:
         "autonomy": autonomy,
         "candidates": candidates,
         "omitted": omitted,
+        "bugs": bugs,
+        "omitted_bugs": omitted_bugs,
         "closed_recently": _closed(rows, now),
         "expedited": _expedited(s),
         "pinned": [{"id": cid, "batch": in_batch.get(cid)} for cid in live],
@@ -921,12 +1043,18 @@ def build_input(s: dict, now: datetime) -> RankInput:
         "changes": _changes(s, seed),
     }
     inp = RankInput(doc, spent=tuple(spent))
+    while bugs and len(input_text(inp)) > INPUT_MAX:
+        last = bugs.pop()
+        if len(omitted_bugs) < OMITTED_MAX:
+            omitted_bugs.append(_omit(last["db"], last))
     while candidates and len(input_text(inp)) > INPUT_MAX:
         last = candidates.pop()
         if len(omitted) < OMITTED_MAX:
             omitted.append(_omit(last["db"], last))
     while omitted and len(input_text(inp)) > INPUT_MAX:
         omitted.pop()
+    while omitted_bugs and len(input_text(inp)) > INPUT_MAX:
+        omitted_bugs.pop()
     return inp
 
 
