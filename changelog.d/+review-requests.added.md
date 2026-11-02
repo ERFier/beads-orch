@@ -1,1 +1,0 @@
-orch can push a waiting unit's branch and open a pull request (GitHub) or merge request (GitLab) with the review summary, configured per repo in `[repos.<db>.review_requests]`; an approval there by a listed approver at the same commit counts like `orch approve`, and `orch doctor` checks the access (ADR-0090).
