@@ -492,20 +492,49 @@ def _item_key(item):
 
 def _merge_lists(base, mine, disk):
     """Base-aware union of three lists by entry identity: what mine or disk removed since base
-    is gone, what either added stays; mine's version of an entry wins, order is mine's then
-    disk's additions. Returns (merged list, keys dropped from disk, keys kept from disk)."""
+    is gone, what either added stays; mine's version of an entry wins.
+
+    Order of the surviving base entries: if mine kept base's relative order, disk's order is
+    used (the operator's reorder survives); if disk kept it or both reordered alike, mine's;
+    if both reordered differently, mine's wins and the disk order is reported as lost.
+    Entries new on mine stay in their slot of mine's list (the slots of surviving entries are
+    refilled in the chosen order); entries new on disk are appended in disk order.
+    Returns (merged list, keys dropped from disk, keys kept from disk, lost disk order or
+    None as a list of keys)."""
     base_keys = {_item_key(i) for i in base}
     mine_keys = {_item_key(i) for i in mine}
     disk_keys = {_item_key(i) for i in disk}
     removed_mine = base_keys - mine_keys
     removed_disk = base_keys - disk_keys
-    out = [copy.deepcopy(i) for i in mine if _item_key(i) not in removed_disk]
+    alive = base_keys - removed_mine - removed_disk
+
+    def order(items):
+        return [k for k in (_item_key(i) for i in items) if k in alive]
+
+    base_o, mine_o, disk_o = order(base), order(mine), order(disk)
+    lost = None
+    if mine_o == base_o:
+        chosen = disk_o
+    else:
+        chosen = mine_o
+        if disk_o != base_o and disk_o != mine_o:
+            lost = disk_o
+    slots = iter(chosen)
+    by_key = {_item_key(i): i for i in mine}
+    out = []
+    for i in mine:
+        k = _item_key(i)
+        if k in alive:
+            out.append(copy.deepcopy(by_key[next(slots)]))
+        elif k not in removed_disk:
+            out.append(copy.deepcopy(i))
     out += [
         copy.deepcopy(i)
         for i in disk
         if _item_key(i) not in mine_keys and _item_key(i) not in removed_mine
     ]
-    return out, removed_mine & disk_keys, disk_keys - base_keys - mine_keys - removed_mine
+    kept = disk_keys - base_keys - mine_keys - removed_mine
+    return out, removed_mine & disk_keys, kept, lost
 
 
 def _entry_conflicts(base, mine, disk) -> list[str]:
@@ -648,14 +677,21 @@ def _field_report(base, mine, disk) -> tuple[list, list, list, list]:
 def _merge_list_key(where: str, base, mine, disk, saver: str):
     """Entry-wise merge of one top-level list (or the pins of the candidates entry); a missing
     key is an empty list. Logs the outcome and returns the merged list."""
-    out, dropped, kept = _merge_lists(base or [], mine or [], disk or [])
+    out, dropped, kept, lost = _merge_lists(base or [], mine or [], disk or [])
     conflicts = _entry_conflicts(base or [], mine or [], disk or [])
+    bad = bool(conflicts) or lost is not None
     log(
-        f"state: {'WARNING ' if conflicts else ''}{where} changed on disk (an orch command or "
+        f"state: {'WARNING ' if bad else ''}{where} changed on disk (an orch command or "
         f"another job) while {saver} held an older copy; merged per entry, "
-        f"{'kept both' if not conflicts else 'with conflicts'} (added on disk and kept: "
+        f"{'kept both' if not bad else 'with conflicts'} (added on disk and kept: "
         f"{_names(kept)}; removed by the saver and also on disk: {_names(dropped)}"
         + (f"; conflicting entries: {'; '.join(conflicts)}" if conflicts else "")
+        + (
+            f"; both reordered, the saver's order wins and the order on disk is dropped: "
+            f"{', '.join(map(_name, lost))}"
+            if lost is not None
+            else ""
+        )
         + ")"
     )
     return out

@@ -644,6 +644,34 @@ def test_concurrent_pin_added_while_old_pin_consumed(st):
     assert job["candidates"]["pins"] == ["new"]
 
 
+@pytest.mark.parametrize("cli_first", [True, False])
+def test_concurrent_pin_reorder_survives_job_consuming_a_pin(st, capsys, cli_first):
+    from beads_orch import candidates
+
+    _write(st, {"candidates": {"v": 1, "pins": ["a", "b", "c"]}})
+    job = load_state()
+    cli = load_state()
+    cli["candidates"]["pins"] = ["c", "b", "a"]
+    candidates.drop_pins(job, [("b", "closed")])
+    for s in (cli, job) if cli_first else (job, cli):
+        save_state(s)
+    assert _disk(st)["candidates"]["pins"] == ["c", "a"]
+    assert "WARNING" not in capsys.readouterr().out
+
+
+def test_concurrent_incompatible_pin_reorders_saver_wins_and_warns(st, capsys):
+    _write(st, {"candidates": {"v": 1, "pins": ["a", "b", "c"]}})
+    job = load_state()
+    cli = load_state()
+    cli["candidates"]["pins"] = ["c", "b", "a"]
+    save_state(cli)
+    job["candidates"]["pins"] = ["b", "a", "c"]
+    save_state(job)
+    assert _disk(st)["candidates"]["pins"] == ["b", "a", "c"]
+    out = capsys.readouterr().out
+    assert "WARNING" in out and '"c", "b", "a"' in out
+
+
 def test_concurrent_diagnostics_name_saver_and_fields(st, capsys):
     key = "a/c"
     _write(st, {"specs": {key: {"x": 1, "y": 1, "z": 1}}, "tickets": {"t": {"v": 0}}})
