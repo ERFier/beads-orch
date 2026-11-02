@@ -312,7 +312,7 @@ def test_req101_sync_integration_calls_are_confined(world):
 
 
 def test_req101_member_merge_calls_are_confined(world):
-    assert gitops.merge_into("db", "feature/m", "feature/x")[0] is True
+    assert gitops.merge_into("db", "feature/m", "feature/x", allowed=lambda _b: True)[0] is True
     assert_only_feature_x_moved(world)
     assert not [a for a, _ in world.rec.calls if "merge" in a]
     assert_confined(world)

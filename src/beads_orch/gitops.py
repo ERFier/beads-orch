@@ -1938,9 +1938,20 @@ def _branch_lock(db: str, branch: str) -> threading.Lock:
 
 
 def _move_branch(
-    db: str, target: str, new: str, old: str, *, msg: str = ""
+    db: str,
+    target: str,
+    new: str,
+    old: str,
+    *,
+    allowed: Callable[[str], bool],
+    msg: str = "",
 ) -> tuple[bool, str, str]:
-    """Move a target by compare-and-swap or a clean checkout's fast-forward."""
+    """Move a target by compare-and-swap or a clean checkout's fast-forward.
+
+    The single mover (ADR-0019): it refuses, with kind "refused", any target `allowed` rejects
+    (`movable`, `release_movable` or the release branch of one release)."""
+    if not target or not allowed(target):
+        return False, "refused", f"{target} is not a branch orch may move in {db}."
     try:
         checkouts = checkouts_of(db, target)
     except RuntimeError as e:
@@ -1993,21 +2004,31 @@ def review_trailers(st: dict) -> tuple[str, ...]:
 
 
 def merge_into(
-    db: str, branch: str, target: str, *, trailers: tuple[str, ...] = ()
+    db: str,
+    branch: str,
+    target: str,
+    *,
+    allowed: Callable[[str], bool],
+    trailers: tuple[str, ...] = (),
 ) -> tuple[bool, str, str]:
     """Build a merge without a working copy; return (ok, kind, why).
 
     Precondition: ensure_base against target returned "ok" or "merged".
     `trailers` are appended to the message after one blank line; a malformed one is dropped.
+    `allowed` says which targets may be moved; any other target is refused (kind "refused").
     """
     kept = [t for t in trailers if isinstance(t, str) and t and not _bad_chars(t)]
     if len(kept) != len(trailers):
         log(f"{branch}: dropped a malformed merge trailer")
     with _branch_lock(db, target):
-        return _merge_into_locked(db, branch, target, kept)
+        return _merge_into_locked(db, branch, target, kept, allowed)
 
 
-def _merge_into_locked(db: str, branch: str, target: str, kept: list[str]) -> tuple[bool, str, str]:
+def _merge_into_locked(
+    db: str, branch: str, target: str, kept: list[str], allowed: Callable[[str], bool]
+) -> tuple[bool, str, str]:
+    if not target or not allowed(target):
+        return False, "refused", f"{target} is not a branch orch may move in {db}."
     rp = ref_dir(db)
     commits = []
     for name in (target, branch):
@@ -2038,7 +2059,9 @@ def _merge_into_locked(db: str, branch: str, target: str, kept: list[str]) -> tu
     )
     if r.returncode:
         return False, "env", f"git commit-tree failed: {r.stderr[-300:]}"
-    return _move_branch(db, target, r.stdout.strip(), old, msg=f"orch: merge {branch}")
+    return _move_branch(
+        db, target, r.stdout.strip(), old, allowed=allowed, msg=f"orch: merge {branch}"
+    )
 
 
 def _base_merge_on(rp: str | Path, head: str, accepted: set[str], base: str) -> bool:
@@ -2176,7 +2199,13 @@ def do_merge(db, tid, s, target=None, *, decided: str | None = None, approved: b
             return False, f"After merging {target}: {why}", kind
         if not pinned or _head(rp, f"refs/heads/{branch}") != pinned:
             return False, f"{branch} changed while the merge gate ran.", "moved"
-        ok, kind, why = merge_into(db, branch, target, trailers=review_trailers(st))
+        ok, kind, why = merge_into(
+            db,
+            branch,
+            target,
+            allowed=lambda b: movable(db, b, s),
+            trailers=review_trailers(st),
+        )
         if ok:
             break
         if kind == "conflict" and attempt == 0:
@@ -2267,7 +2296,7 @@ def _merge_change(
                 return False, f"After merging {base}: {why}", kind
             if not head or _head(str(rp), ref) != head:
                 return False, f"{name} changed while the merge gate ran.", "moved"
-            ok, kind, why = merge_into(db, name, base)
+            ok, kind, why = merge_into(db, name, base, allowed=lambda b: movable(db, b, s))
         finally:
             try:
                 git("worktree", "remove", "--force", str(p), cwd=rp)
@@ -3100,7 +3129,9 @@ def release_worktree(
     """The orch-owned linked worktree of the release commit (ADR-0026 D6, step 2).
 
     A linked worktree is needed because the release branch must exist in the repo for
-    `merge_into`. An existing `branch` is reused only when its tip is one of `reuse` (orch's own
+    `merge_into`. HEAD is detached at the branch tip, so the branch is moved only by
+    `_move_branch` (ADR-0019), never by a commit or merge in the worktree.
+    An existing `branch` is reused only when its tip is one of `reuse` (orch's own
     release commit, or `commit` itself when an earlier attempt failed before committing). The
     worktree is removed on every outcome; the branch stays (REQ-153 g).
     """
@@ -3134,9 +3165,15 @@ def release_worktree(
                     f"branch {branch} exists and is not orch's release commit; "
                     "delete it or skip release"
                 )
-            r = git("worktree", "add", str(path), branch, cwd=rp, check=False)
+            if others := checkouts_of(db, branch):
+                raise RuntimeError(
+                    f"git worktree add failed: {branch} is checked out in {others[0]}"
+                )
+            r = git("worktree", "add", "--detach", str(path), branch, cwd=rp, check=False)
         else:
-            r = git("worktree", "add", "-b", branch, str(path), commit, cwd=rp, check=False)
+            r = git("branch", branch, commit, cwd=rp, check=False)
+            if r.returncode == 0:
+                r = git("worktree", "add", "--detach", str(path), branch, cwd=rp, check=False)
         if r.returncode:
             raise RuntimeError(f"git worktree add failed: {(r.stderr or '').strip()[-300:]}")
         yield path
@@ -3475,7 +3512,14 @@ def sync_integration(db: str, k: str, rec: dict) -> tuple[str, list[str]]:
         if rec.get("integration_branch") != name or rec.get("done") or not k.startswith(f"{db}:"):
             raise ValueError(f"Integration branch is not movable: {name}")
         with _branch_lock(db, name):
-            ok, kind, why = _move_branch(db, name, new, old, msg=f"orch: merge {base} into {name}")
+            ok, kind, why = _move_branch(
+                db,
+                name,
+                new,
+                old,
+                allowed=lambda b: b == rec["integration_branch"] and not rec.get("done"),
+                msg=f"orch: merge {base} into {name}",
+            )
         if ok:
             return "merged", []
         if kind == "env":
