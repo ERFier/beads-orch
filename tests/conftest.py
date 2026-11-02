@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 import pytest
@@ -382,6 +383,7 @@ def git(*args, cwd):
 
 
 TREE_MARK = "BEADS_ORCH_TEST_TREE"
+SURVIVOR_GRACE = 5.0  # seconds a marked process may outlive its parent before it counts as a leak
 
 
 def _marked_pids(mark: str) -> list[int]:
@@ -485,7 +487,13 @@ def run_with_deadline(cmd, *, timeout, what, cwd=None, env=None):
     except BaseException:
         _kill_tree(proc, mark)
         raise
+    # A child that is already exiting (an interrupted run's agent, hook or gate subprocess) may
+    # still be visible for a moment; only a process alive after the grace period is a leak.
     survivors = _marked_pids(mark)
+    grace_end = time.monotonic() + SURVIVOR_GRACE
+    while survivors and time.monotonic() < grace_end:
+        time.sleep(0.05)
+        survivors = _marked_pids(mark)
     if survivors:
         _kill_tree(proc, mark)
         pytest.fail(
