@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import pytest
+
+from beads_orch import candidates
 from beads_orch.candidates import RankInput, validate
 
 ROWS = [{"id": f"x-{i}", "db": "x"} for i in range(1, 6)]
@@ -692,3 +695,88 @@ def test_overlap_with_targets():
     r, msgs = validate({"status": "done", "batches": [b("c")], "overlaps": ov}, inp)
     assert r is not None and [o["with"] for o in r.overlaps] == ["x-1", "x-9", "x-e1"]
     assert len(msgs) == 2
+
+
+@pytest.mark.parametrize("bad", [None, "gate-bugs", {"name": "n"}, 7, [None, 3, "x", ["x-7"]]])
+def test_req501_non_list_or_non_dict_bug_batches(bad):
+    r, msgs = runb([bb("keep")])
+    assert r is not None
+    r, msgs = validate({"status": "done", "batches": [b("c")], "bug_batches": bad}, INPB)
+    assert r is not None and r.bug_batches == []
+    assert all("\n" not in m for m in msgs)
+    if isinstance(bad, list):
+        assert msgs == [f"dropped bug batch #{k}: not an object" for k in range(1, 5)]
+
+
+def test_req501_non_dict_triage_and_overlap_items():
+    r, msgs = runb(
+        [bb()],
+        triage=["x-8", 3, None, ["x-8"]],
+        overlaps=["x-7", None, 1],
+    )
+    assert r is not None and r.triage == [] and r.overlaps == []
+    assert msgs.count("dropped triage #1: not an object") == 1
+    assert sum("not an object" in m for m in msgs) == 7
+    r, msgs = runb([bb()], triage="x-8", overlaps={"id": "x-7"})
+    assert r is not None and r.triage == [] and r.overlaps == []
+
+
+def test_req501_triage_id_that_is_a_candidate_or_unknown():
+    r, msgs = runb(
+        [bb()],
+        triage=[
+            {"id": "x-1", "verdict": "design-sized"},
+            {"id": "x-nope", "verdict": "design-sized"},
+            {"id": 7, "verdict": "design-sized"},
+        ],
+    )
+    assert r is not None and r.triage == []
+    assert msgs == [f"dropped triage #{k}: not a bug row" for k in (1, 2, 3)]
+
+
+def test_req501_overlap_with_unknown_id_is_dropped():
+    r, msgs = runb(
+        [bb()],
+        overlaps=[
+            {"id": "x-7", "with": "x-999"},
+            {"id": "x-7", "with": 5},
+            {"id": "x-1", "with": "x-9"},
+        ],
+    )
+    assert r is not None and r.overlaps == []
+    assert len(msgs) == 3
+
+
+def test_req501_reason_over_the_limit_is_cut_and_cleaned():
+    long = "\x1b[31m" + "r" * 2000 + "\nsecond line"
+    r, _ = runb(
+        [bb(reason=long)], triage=[{"id": "x-8", "verdict": "design-sized", "reason": long}]
+    )
+    assert r is not None
+    for reason in (r.bug_batches[0]["reason"], r.triage[0]["reason"]):
+        assert len(reason) <= candidates.REASON_MAX
+        assert "\x1b" not in reason and "\n" not in reason
+
+
+def test_req501_bug_batch_name_clash_with_change_batch_and_bad_names():
+    r, msgs = runb(
+        [bb("clash"), bb("Bad Name"), bb("../x"), bb(None)], batches=[b("clash", ["x-1"])]
+    )
+    assert r is not None and r.bug_batches == []
+    assert msgs[0] == "dropped bug batch clash: duplicate name"
+    assert len(msgs) == 4
+
+
+def test_req501_bug_batch_size_limits_ten_kept_eleven_and_one_dropped():
+    ten = [f"x-2{i}" for i in range(10)]
+    r, _ = runb([bb("ten", ten)])
+    assert r is not None and len(r.bug_batches[0]["bugs"]) == 10
+    r, msgs = runb([bb("eleven", [*ten, "x-210"]), bb("one", ("x-7",))], batches=[b("c")])
+    assert r is not None and r.bug_batches == []
+    assert all("needs 2 to 10 bugs" in m for m in msgs)
+
+
+def test_req501_bug_id_not_in_the_input_is_dropped():
+    r, msgs = runb([bb(bugs=("x-7", "x-9", "x-404", 5, None))])
+    assert r is not None and r.bug_batches[0]["bugs"] == ["x-7", "x-9"]
+    assert len(msgs) == 3 and all("from bug batch gate-bugs: no role" in m for m in msgs)
