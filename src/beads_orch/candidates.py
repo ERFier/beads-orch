@@ -34,7 +34,9 @@ from .util import log
 
 LABEL = "openspec-candidate"
 NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
-KEY_RE = re.compile(r"batch:[a-z0-9][a-z0-9-]{0,39}|hk:(0|[1-9][0-9]{0,3})")
+KEY_RE = re.compile(
+    r"(batch|bugs):[a-z0-9][a-z0-9-]{0,39}|(hk|tr):(0|[1-9][0-9]{0,3})",
+)
 # the rule of gitops._ID_OK (ADR-0025 D1: no gitops import)
 ID_RE = re.compile(r"[A-Za-z0-9_./:\[\]-]{1,200}")
 SIZES = ("S", "M", "L", "XL")
@@ -342,6 +344,7 @@ def entry(s: object) -> dict:
         dbs = []
     where = raw.get("where")
     bw = raw.get("bug_where")
+    bo = raw.get("bug_origin")
     applied, seen = raw.get("applied"), raw.get("done_seen")
     return {
         "v": 1,
@@ -358,6 +361,11 @@ def entry(s: object) -> dict:
             k: v
             for k, v in (bw.items() if isinstance(bw, dict) else [])
             if id_ok(k) and isinstance(v, str) and v in dbs
+        },
+        "bug_origin": {
+            k: v
+            for k, v in (bo.items() if isinstance(bo, dict) else [])
+            if id_ok(k) and v in ("agent", "human")
         },
         "where": {
             k: v
@@ -418,7 +426,24 @@ def _bug_diff(prev: list[dict], new: list[dict]) -> list[str]:
     return out
 
 
-def store(s: dict, db: str, tid: str, ranking: Ranking, now: datetime) -> list[str]:
+def bug_origins(inp: RankInput) -> dict[str, str]:
+    """id -> origin ("agent" or "human") of every bug row of the input (ADR-0097 Decision 3)."""
+    out: dict[str, str] = {}
+    rows_ = inp.doc.get("bugs")
+    for row in rows_ if isinstance(rows_, list) else []:
+        if isinstance(row, dict) and id_ok(row.get("id")):
+            out.setdefault(row["id"], "agent" if row.get("origin") == "agent" else "human")
+    return out
+
+
+def store(
+    s: dict,
+    db: str,
+    tid: str,
+    ranking: Ranking,
+    now: datetime,
+    bug_origin: dict[str, str] | None = None,
+) -> list[str]:
     """Write a validated ranking into s["candidates"]; return the log lines."""
     old = entry(s)
     e = s.get("candidates")
@@ -446,6 +471,7 @@ def store(s: dict, db: str, tid: str, ranking: Ranking, now: datetime) -> list[s
     e["triage"] = copy.deepcopy(ranking.triage)
     e["overlaps"] = copy.deepcopy(ranking.overlaps)
     e["bug_where"] = dict(ranking.bug_where)
+    e["bug_origin"] = {k: v for k, v in (bug_origin or {}).items() if k in ranking.bug_where}
     e["where"] = dict(ranking.where)
     e["applied"] = []
     e["pins"] = list(old["pinned"])  # also converts a legacy `pinned` list of batch names
@@ -1369,7 +1395,7 @@ def _pin_index(b: dict, pinned: list[str]) -> int | None:
 
 
 def rows(e: dict, expedited: list) -> list[Row]:
-    """The shown rows: expedited, pinned, rest batches, then housekeeping (ADR-0025 D6).
+    """The shown rows: expedited, pinned, rest batches, bug batches, verdicts, housekeeping.
 
     A batch is pinned when it holds a pinned candidate, ordered by its earliest pin.
     """
@@ -1396,6 +1422,12 @@ def rows(e: dict, expedited: list) -> list[Row]:
         out.append(
             Row(len(out) + 1, key, b, pidx[i] is not None, idx[i] is not None, key in e["applied"])
         )
+    for p in e.get("bug_batches", []):
+        key = "bugs:" + p["name"]
+        out.append(Row(len(out) + 1, key, p, False, False, key in e["applied"]))
+    for i, p in enumerate(e.get("triage", [])):
+        key = f"tr:{i}"
+        out.append(Row(len(out) + 1, key, p, False, False, key in e["applied"]))
     for i, p in enumerate(e["housekeeping"]):
         key = f"hk:{i}"
         out.append(Row(len(out) + 1, key, p, False, False, key in e["applied"]))
@@ -1499,9 +1531,32 @@ def render_table(
         )
         if b["blocked_by"]:
             out.append(f"        blocked by: {_ids_text(b['blocked_by'])}")
+        if b.get("bugs"):
+            out.append(f"        bugs: {_ids_text(b['bugs'])}")
         if b["reason"]:
             out.append(f"        {_reason(b['reason'])}")
     out += [f"   pinned candidate {_s(n, 200)} is not in this ranking" for n in missing_pinned(e)]
+    bb = [r for r in rs if r.key.startswith("bugs:")]
+    if bb:
+        out.append("Bug batches:")
+    for r in bb:
+        text = f"{_s(r.item['name']):<14}  {_ids_text(r.item['bugs'])}"
+        out.append(f"{r.n:>3}  {text}  applied" if r.applied else f"{r.n:>3}  {text}")
+        if r.item["reason"]:
+            out.append(f"        {_reason(r.item['reason'])}")
+    tr = [r for r in rs if r.key.startswith("tr:")]
+    if tr:
+        out.append("Verdicts:")
+    for r in tr:
+        text = f"{_s(r.item['id'])}  {_s(r.item['verdict'])}"
+        out.append(f"{r.n:>3}  {text}  applied" if r.applied else f"{r.n:>3}  {text}")
+        if r.item["reason"]:
+            out.append(f"        {_reason(r.item['reason'])}")
+    if e.get("overlaps"):
+        out.append("Overlaps (information only, no key):")
+    for o in e.get("overlaps", []):
+        line = f"     {_s(o['id'])} overlaps {_s(o['with'])}"
+        out.append(line + (f": {_reason(o['reason'])}" if o["reason"] else ""))
     hk = [r for r in rs if r.key.startswith("hk:")]
     if hk:
         out.append("Housekeeping:")
@@ -1527,7 +1582,7 @@ def render_json(
 ) -> dict:
     """The object of `orch candidates --json`; strings cleaned like the table's."""
     o = e["open"]
-    rows_out = []
+    rows_out: list[dict] = []
     for r in rs:
         p = r.item
         common = {"n": r.n, "key": r.key}
@@ -1540,6 +1595,21 @@ def render_json(
                 "pinned_candidates": [_s(i) for i in p["candidates"] if i in e["pinned"]],
                 "size": _s(p["size"]) or None,
                 "blocked_by": [_s(i) for i in p["blocked_by"]],
+                "reason": _reason(p["reason"]),
+                "bugs": [_s(i) for i in p.get("bugs", [])],
+            }
+        elif r.key.startswith("bugs:"):
+            body = {
+                "type": "bug_batch",
+                "name": _s(p["name"]),
+                "bugs": [_s(i) for i in p["bugs"]],
+                "reason": _reason(p["reason"]),
+            }
+        elif r.key.startswith("tr:"):
+            body = {
+                "type": "triage",
+                "id": _s(p["id"]),
+                "verdict": _s(p["verdict"]),
                 "reason": _reason(p["reason"]),
             }
         else:
@@ -1572,6 +1642,12 @@ def render_json(
         "pinned": [_s(x) for x in e["pinned"]],
         "missing_pinned": [_s(x) for x in missing_pinned(e)],
         "rows": rows_out,
+        "bug_batches": [r for r in rows_out if r["key"].startswith("bugs:")],
+        "triage": [r for r in rows_out if r["key"].startswith("tr:")],
+        "overlaps": [
+            {"id": _s(o["id"]), "with": _s(o["with"]), "reason": _reason(o["reason"])}
+            for o in e.get("overlaps", [])
+        ],
     }
 
 
@@ -1605,6 +1681,8 @@ def accept_keys(e: dict, autonomy: int, args: list[str]) -> tuple[list[str], str
                 picked.append(keys[n - 1])
     live = {"batch:" + b["name"] for b in e["batches"]}
     live |= {f"hk:{i}" for i in range(len(e["housekeeping"]))}
+    live |= {"bugs:" + b["name"] for b in e.get("bug_batches", [])}
+    live |= {f"tr:{i}" for i in range(len(e.get("triage", [])))}
     if any(k not in live for k in keys):
         return [], CHANGED_MSG
     return picked, None
@@ -1618,9 +1696,19 @@ _ERRORS = (OSError, subprocess.SubprocessError, ValueError, RuntimeError, TypeEr
 
 
 def auto_keys(e: dict) -> list[str]:
-    """The keys level 2 applies by itself: every batch and every `link` (ADR-0025 Decision 7)."""
+    """The keys levels 2 and 3 apply by themselves (ADR-0025 Decision 7, ADR-0097 Decision 5).
+
+    Every batch, every `link`, and every bug batch and verdict whose tickets are all agent-filed.
+    """
     keys = ["batch:" + b["name"] for b in e["batches"]]
     keys += [f"hk:{i}" for i, p in enumerate(e["housekeeping"]) if p["type"] == "link"]
+    origin_of = e.get("bug_origin", {})
+
+    def agent_only(ids: list[str]) -> bool:
+        return all(origin_of.get(x) == "agent" for x in ids)
+
+    keys += ["bugs:" + b["name"] for b in e.get("bug_batches", []) if agent_only(b["bugs"])]
+    keys += [f"tr:{i}" for i, t in enumerate(e.get("triage", [])) if agent_only([t["id"]])]
     return keys
 
 
@@ -1743,6 +1831,14 @@ def _apply_split(p: dict, where: dict[str, str], tid: str) -> None:
     )
 
 
+def _apply_bug_batch(name: str, b: dict, e: dict, tid: str) -> None:
+    raise _Skip("not supported yet")
+
+
+def _apply_triage(n: int, t: dict, e: dict, tid: str) -> None:
+    raise _Skip("not supported yet")
+
+
 def _apply_hk(i: int, p: dict, where: dict[str, str], tid: str) -> None:
     typ = p["type"]
     if typ == "link":
@@ -1801,6 +1897,16 @@ def apply(s: dict, keys: list[str], *, stale: bool, path: str) -> list[tuple[str
                 if b is None:
                     raise _Skip("no such batch")
                 _apply_batch(b["name"], b, e["where"])
+            elif key.startswith("bugs:"):
+                bb = next((x for x in e["bug_batches"] if "bugs:" + x["name"] == key), None)
+                if bb is None:
+                    raise _Skip("no such bug batch")
+                _apply_bug_batch(bb["name"], bb, e, tid)
+            elif key.startswith("tr:"):
+                n = int(key[3:]) if KEY_RE.fullmatch(key) else -1
+                if not 0 <= n < len(e["triage"]):
+                    raise _Skip("no such verdict")
+                _apply_triage(n, e["triage"][n], e, tid)
             else:
                 m = KEY_RE.fullmatch(key)
                 n = int(key[3:]) if m else -1
