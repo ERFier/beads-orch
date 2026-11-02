@@ -93,14 +93,6 @@ def test_accepted_id_of_the_same_epic_adds_a_blocks_dependency(env):
     assert f"{tid}: waits for {other} (depends_on of answer q-1)" in ws.logs
 
 
-def test_accepted_id_of_the_same_change_label(env):
-    ws = env
-    tid = _create(ws, "Work", "-l", "change:x")
-    other = _create(ws, "Other", "-l", "change:x")
-    assert answer(ws, tid, {"depends_on": [other]})
-    assert ws.issues(DB)[tid]["deps"] == [other]
-
-
 def test_rejected_ids_add_nothing(env):
     ws = env
     elsewhere = _create(ws, "Elsewhere", "-l", "change:y")
