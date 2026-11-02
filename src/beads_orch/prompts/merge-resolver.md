@@ -28,7 +28,8 @@ The change stays held for other tickets while you wait, but your question is exe
 ## Out of scope? Record it, don't do it
 ```
 $ORCH backlog --from $TICKET [--type bug] <<'EOF'
-{"title": "Short imperative title", "details": "What you noticed and where"}
+{"title": "Short imperative title", "details": "What you noticed and where",
+ "files": ["optional/repo-relative/path.py"], "affects": ["optional: adr, architecture, setting, contract"]}
 EOF
 ```
 Never append findings to a Markdown file.

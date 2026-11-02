@@ -324,3 +324,58 @@ def test_req24_f_bundled_prompts_use_the_stdin_form(workspace):
                 if text[m.start() - 1 : m.start()] == "`":
                     continue
                 assert "<<'EOF'" in m.group(0), (name, m.group(0))
+
+
+def test_req504_finding_with_files(workspace):
+    ws = workspace()
+    tid = ws.bd(DB, "create", "Worker task")["id"]
+    obj = {
+        "title": "F",
+        "details": "D",
+        "files": ["src/beads_orch/gitops.py"],
+        "affects": ["setting"],
+    }
+    r = run_agent(ws, "backlog", "--from", tid, data=payload(obj))
+    assert r.returncode == 0, r.stderr
+    (f,) = findings(ws)
+    assert f["description"] == (
+        f"D\n\nFiles: src/beads_orch/gitops.py\nAffects: setting\n\nFound while working on {tid}."
+    )
+
+
+def test_req504_old_form(workspace):
+    ws = workspace()
+    tid = ws.bd(DB, "create", "Worker task")["id"]
+    r = run_agent(ws, "backlog", "--from", tid, "--title", "T", "--details", "D")
+    assert r.returncode == 0, r.stderr
+    (f,) = findings(ws)
+    assert f["description"] == f"D\n\nFound while working on {tid}."
+
+
+@pytest.mark.parametrize(
+    ("args", "field"),
+    [
+        (["--file", "../x.py"], "files"),
+        (["--file", "/etc/passwd"], "files"),
+        (["--file", "a/../b.py"], "files"),
+        (["--file=-rf"], "files"),
+        (sum((["--file", f"f{i}.py"] for i in range(21)), []), "files"),
+        (["--affects", "adr,nonsense"], "affects"),
+    ],
+)
+def test_req504_bad_field(workspace, args, field):
+    ws = workspace()
+    tid = ws.bd(DB, "create", "Worker task")["id"]
+    r = run_agent(ws, "backlog", "--from", tid, "--title", "T", *args)
+    assert r.returncode == 2, r.stderr
+    assert f"backlog: {field}:" in r.stderr.decode()
+    assert findings(ws) == []
+
+
+def test_req504_bad_path_on_stdin(workspace):
+    ws = workspace()
+    tid = ws.bd(DB, "create", "Worker task")["id"]
+    r = run_agent(ws, "backlog", "--from", tid, data=payload({"title": "T", "files": ["../x"]}))
+    assert r.returncode == 2
+    assert "files:" in r.stderr.decode()
+    assert findings(ws) == []
