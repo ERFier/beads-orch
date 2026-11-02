@@ -11,6 +11,19 @@ import pytest
 
 from beads_orch import candidates, kinds
 from beads_orch.candidates import RankInput
+from tests.unit.test_prompts import _render_in_process
+
+
+def test_req501_ranker_prompt_bug_contract(tmp_path):
+    prompt = _render_in_process(tmp_path, "ranker.md")
+    assert prompt.splitlines()[0] == (
+        "You are the **candidate ranker** of this workspace (ticket x-1). "
+        "You rank and batch the open OpenSpec candidates below and propose housekeeping. "
+        "You change NOTHING."
+    )
+    for field in ("bug_batches", "triage", "overlaps", "design-sized", "bugs"):
+        assert f'"{field}"' in prompt
+    assert "## Bugs" in prompt
 
 
 @pytest.mark.req("REQ-293")
