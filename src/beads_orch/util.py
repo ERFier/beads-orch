@@ -862,3 +862,11 @@ def direct_url_editable(text):
         )
     except Exception:  # noqa: BLE001 - contract: never raises, incl. RecursionError
         return False
+
+
+def change_name_of(key: str) -> str:
+    """The change name of a record key or folder: its last path part; `bugs-<name>` for a batch."""
+    parts = key.split(":", 1)[-1].split("/")
+    if len(parts) >= 2 and parts[-2] == "bug-batch":
+        return f"bugs-{parts[-1]}"
+    return parts[-1]

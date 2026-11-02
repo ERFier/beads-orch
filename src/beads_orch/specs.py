@@ -102,7 +102,14 @@ def format_of_folder(folder: Path) -> str | None:
     return None
 
 
+def is_bug_batch(ref: Ref, rec: dict | None = None) -> bool:
+    """A `bugs` plan record or a `bug-batch/<name>` key has no spec folder (ADR-0097)."""
+    return bool((rec or {}).get("format") == "bugs" or ref.path.startswith("bug-batch/"))
+
+
 def format_on_base(ref: Ref) -> str | None:
+    if is_bug_batch(ref):
+        return None
     rp, base = repo_path(ref.repo), base_of(ref.repo)
     for name, mod in FORMATS.items():
         if (
@@ -168,6 +175,8 @@ def changed_since(ref: Ref, rec) -> str:
 
 
 def delta(ref: Ref, rec, root: Path | None = None, now: dict[str, str] | None = None):
+    if is_bug_batch(ref, rec):
+        return [], [], []
     if now is None:
         now = tasks_of(snapshot_dir(ref, root))
     before = rec.get("tasks", {})
@@ -205,6 +214,8 @@ def prompt_section(ref: Ref, s, db, root: Path | None = None) -> str:
     A repo architect refining a work package from another repo's folder never gets the delta:
     the owner's planner already planned that delta into work packages.
     """
+    if is_bug_batch(ref, record(s, ref)):
+        return ""
     folder = snapshot_dir(ref, root)
     fmt = format_of_folder(folder)
     if not fmt:
@@ -430,7 +441,7 @@ def label_change(db: str, label: str, issues: dict[str, dict], plan_tid: str | N
 
 def record_plan(s, ref: Ref, db, plan_tid, acc: dict[str, dict], view=None):
     """Remember what was planned, so the next plan of this folder is a delta."""
-    if ref.repo != db:
+    if ref.repo != db or is_bug_batch(ref, s.get("specs", {}).get(ref.key)):
         return
     existing = s.get("specs", {}).get(ref.key)
     new = existing is None or bool(existing.get("done"))

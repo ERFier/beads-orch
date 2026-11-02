@@ -32,7 +32,7 @@ from .beads import (
 from .config import C, Config, all_dbs, integration_branches, root_of
 from .flow import one_line, valid_mark
 from .state import save_state
-from .util import log
+from .util import change_name_of, log
 
 LABEL = "openspec-candidate"
 NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
@@ -996,7 +996,7 @@ def due(e: dict, cfg: dict, done_keys: list[str], now: datetime) -> tuple[str | 
     new_seen = sorted(done_keys)
     new = [] if seen is None else sorted(set(done_keys) - set(seen))
     if cfg.get("on_change_merged") and new:
-        names = [one_line(k.rsplit("/", 1)[-1], 80) for k in new[:5]]
+        names = [one_line(change_name_of(k), 80) for k in new[:5]]
         text = ", ".join(names) + (f" and {len(new) - 5} more" if len(new) > 5 else "")
         return f"change finished: {text}", new_seen
     hours = cfg.get("every_h")

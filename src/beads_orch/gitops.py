@@ -3029,8 +3029,11 @@ def reopen_after_merge_failure(db, i, s, why):
 
 def integration_branch(k: str) -> str:
     """Name of the integration branch for the record key `k` = "<db>:<path>" (ADR-0019)."""
-    prefix = C.general.get("branch_prefixes", {}).get("feature", "feature")
-    return f"{prefix}/{PurePosixPath(k.split(':', 1)[1]).name}"
+    path = PurePosixPath(k.split(":", 1)[1])
+    prefixes = C.general.get("branch_prefixes", {})
+    if path.parent.as_posix() == "bug-batch":  # a bug batch builds on a fix branch (ADR-0097)
+        return f"{prefixes.get('fix', 'fix')}/bugs-{path.name}"
+    return f"{prefixes.get('feature', 'feature')}/{path.name}"
 
 
 def ensure_integration(db: str, k: str, rec: dict) -> bool:
