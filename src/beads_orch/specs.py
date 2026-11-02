@@ -512,6 +512,22 @@ def _late_children(repo: str, rec: dict, cache: dict[str, list[dict]]) -> list[s
     return [t for t in open_descendants(epic, cache[repo]) if t != rec.get("archive_ticket")]
 
 
+def _existing_archive_ticket(repo: str, epic: str, name: str) -> str | None:
+    """Id of a child of `epic` titled 'Archive OpenSpec change <name>' with an archive role.
+
+    Open or closed; the oldest one when there are several (a crash may have left a record-less one).
+    """
+    title = f"Archive OpenSpec change {name}"
+    found = sorted(
+        str(i["id"])
+        for i in all_issues(repo)
+        if str(i.get("id", "")).startswith(epic + ".")
+        and i.get("title") == title
+        and role_of(i) in ("spec-archive", "system-spec-archive")
+    )
+    return found[0] if found else None
+
+
 def sync_specs(s):
     """Finish planned folders whose work is merged.
 
@@ -534,6 +550,11 @@ def sync_specs(s):
         epic = rec.get("epic")
         if not all(_closed(repo, t) for t in rec["tickets"] if t != epic):
             continue
+        if rec.get("format") == "openspec" and epic and not rec.get("archive_ticket"):
+            found = _existing_archive_ticket(repo, epic, PurePosixPath(path).name)
+            if found:  # a crash between bd create and the state write left it unrecorded
+                rec["archive_ticket"] = found
+                log(f"{k}: adopting existing archive ticket {found}")
         late = _late_children(repo, rec, cache)
         if late:
             if rec.get("waiting_for") != late:
