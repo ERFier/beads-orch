@@ -1087,3 +1087,17 @@ def test_ask_replay_after_lost_question_state_reuses_the_ticket(asks, capsys):
     _ask("opus", options=("B=y", "A=x"))  # option order does not matter
     assert len(asks.store.created) == 1
     assert list(asks.saved) == ["t1"]
+
+
+def test_ask_reuse_replay_after_lost_question_state_reuses_the_ticket(asks, monkeypatch, capsys):
+    from beads_orch import cli
+
+    monkeypatch.setattr(C, "roles", {"": {"question_triage": "triage"}}, raising=False)
+    monkeypatch.setattr(cli, "reusable_answer", lambda db, tid, text: {"id": "e-1", "answer": "A"})
+    monkeypatch.setattr(cli, "record_answer", lambda q, text, by: None)
+    _ask("opus")
+    asks.saved.clear()  # crash before the reuse question state was saved
+    _ask("opus")
+    assert len(asks.store.created) == 1
+    assert list(asks.saved) == ["t1"]
+    assert "orch-key: question-reuse:db:b-1:e-1" in asks.store.rows[0]["description"]
