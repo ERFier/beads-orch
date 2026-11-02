@@ -162,3 +162,33 @@ def test_req30_c_gate_setup_failure_at_approve_holds_ticket(workspace):
     assert ws.issues("csaf-toolkit")[tid]["status"] != "closed"
     assert _develop(ws) == before
     assert (_state_ticket(ws, "csaf-toolkit", tid) or {}).get("findings") == findings_before
+
+
+def test_ticket_merge_survives_a_failing_close(workspace, monkeypatch):
+    ws = workspace()
+    _set_keys(ws, 'test_command = ""')
+    tid = _ticket(ws, "no test line here")
+    ws.orch("run", "--once")
+    assert "ready-to-merge" in _labels(ws, tid)
+    before = _develop(ws)
+    with monkeypatch.context() as m:
+        m.setenv("FAKE_BD_FAIL", "close ")
+        out = ws.approve_and_run(tid)
+    merged = _develop(ws)
+    toolkit = ws.root / "csaf-toolkit"
+    assert merged != before
+    assert "Traceback" not in out
+    assert "could not close the ticket after the merge" in out
+    assert ws.issues("csaf-toolkit")[tid]["status"] != "closed"
+    assert "ready-to-merge" not in _labels(ws, tid)
+    # a later pass goes on and does not merge the accepted work again
+    ws.orch("run", "--once")
+    assert _develop(ws) == merged
+    count = subprocess.run(
+        ["git", "rev-list", "--count", "--merges", f"{before}..develop"],
+        cwd=toolkit,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    assert count == "1"
