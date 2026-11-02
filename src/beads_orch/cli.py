@@ -54,10 +54,12 @@ from .beads import (
     change_value_ok,
     closed_with_labels,
     dep_add,
+    ensure_ticket,
     find_backlog,
     find_db,
     has_label,
     issue,
+    key_part,
     label_rm,
     labels,
     one,
@@ -66,6 +68,7 @@ from .beads import (
     role_of,
 )
 from .config import (
+    AGENT_ANSWERERS,
     CONFIG_NAME,
     C,
     ConfigError,
@@ -292,13 +295,16 @@ def _defer_notification(db, tid, blocked) -> bool:
 def _reuse_answer(q, earlier, blocked):
     """Answer a literal repeat from the earlier answer and tell the agent to continue."""
     q["reused_from"] = earlier["id"]
-    q["id"] = bd_create(
+    q["id"] = ensure_ticket(
         q["db"],
+        f"question-reuse:{q['db']}:{q['blocks']}:{earlier['id']}",
         f"Question: {q['question'][:60]}",
         q_format({**q, "id": "new"}),
         ["question"],
         blocked.get("priority", 2),
         root_of(q["blocks"]),
+        create=bd_create,
+        closed_ok=False,
     )
     q_save(q)
     record_answer(q, f"same as {earlier['id']}: {earlier['answer']}", by="orch")
@@ -355,13 +361,24 @@ def cmd_ask(a):
             lbl = f"role:{triage}"
             q["answerer"] = answerer = "opus"
     desc = q_format({**q, "id": "new"})
-    q["id"] = bd_create(
+    canon = json.dumps(
+        {
+            k: (dict(sorted(v.items())) if k == "options" else v)
+            for k, v in {**{k: q[k] for k in same}, "answerer": a.answerer}.items()
+        },
+        sort_keys=True,
+        ensure_ascii=False,
+    )
+    q["id"] = ensure_ticket(
         db,
+        f"question:{db}:{a.blocks}:{key_part(canon)}",
         f"Question: {a.question[:60]}",
         desc,
         ["question", lbl],
         blocked.get("priority", 2),
         root_of(a.blocks),
+        create=bd_create,
+        closed_ok=False,
     )
     if answerer == "human":  # released by the loop if the ask is cut off before the notify
         set_notify_deferred(q, True)  # saves the question under the state lock
@@ -554,8 +571,14 @@ def cmd_questions(a):
             or "No triaged questions."
         )
         return
-    qs = [q for q in q_all() if not q.get("answer") and (a.all or q.get("answerer") == "human")]
-    print("\n\n".join(q_display(q) for q in qs) or "No open questions.")
+    open_qs = [q for q in q_all() if not q.get("answer")]
+    qs = [q for q in open_qs if a.all or q.get("answerer") == "human"]
+    text = "\n\n".join(q_display(q) for q in qs)
+    agents = 0 if a.all else sum(1 for q in open_qs if q.get("answerer") in AGENT_ANSWERERS)
+    if agents:
+        line = f"{agents} waiting for an answer agent (orch questions --all lists them)"
+        text = f"{text}\n\n{line}" if text else line
+    print(text or "No open questions.")
 
 
 def cmd_answer(a):
@@ -801,6 +824,7 @@ def _inflight_lines(db: str, items: list[dict], s: dict, questions: list[dict]) 
                 lines.append(f"     {one_line(x['id'], 80)}:{line[2:]}")
     asks = [
         f"     {one_line(q['blocks'], 80)}: {q['id']} ({q.get('answerer', '?')}"
+        f"{', answer agent' if q.get('answerer') in AGENT_ANSWERERS else ''}"
         f"{', asked for human' if q.get('triage_role') and q.get('answerer') != 'human' else ''}) "
         f"{one_line(q.get('question'), 80)}"
         for q in questions
