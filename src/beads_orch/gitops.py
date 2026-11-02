@@ -2519,16 +2519,15 @@ def _test_budget(db: str, tid: str, k: str, rec: dict, s: dict | None = None) ->
 def hold_after_env_fault(db, tid, why, kind):
     """Keep ready-to-merge and add needs-human for an env/checkout merge fault."""
     label_add(db, tid, "ready-to-merge")
-    label_add(db, tid, "needs-human")
     head = f"{ticket_text(db, tid, _title_of(db, tid))} merge blocked ({kind}): "
     head += f"re-run `orch approve {tid}`."
-    notify_event(
-        "merge-blocked-env",
-        f"{head}\n{approval.clean(why[-300:])}",
-        db=db,
-        subject=key(db, tid),
+    hold_human(
+        db,
+        tid,
+        f"merge blocked ({kind}): {why[-300:]}",
+        notify_name="merge-blocked-env",
+        text=f"{head}\n{approval.clean(why[-300:])}",
     )
-    log(f"{tid}: merge blocked ({kind}), held for human — {why[-300:]}")
 
 
 def merge_unit(db: str, i: dict, s: dict) -> approval.Unit:
@@ -2830,17 +2829,31 @@ def _title_of(db: str, tid: str) -> str | None:
     return title if isinstance(title, str) else None
 
 
-def needs_human(db, tid, why, title: str | None = None):
-    label_add(db, tid, "needs-human")
-    shown = title if title is not None else _title_of(db, tid)
-    notify_event(
-        "needs-human",
-        f"{ticket_text(db, tid, shown)}: {approval.clean(why)}",
-        db=db,
-        subject=key(db, tid),
-    )
+def hold_human(
+    db: str,
+    tid: str,
+    why: str,
+    *,
+    notify_name: str = "needs-human",
+    text: str | None = None,
+    label: bool = True,
+    subject: str | None = None,
+) -> None:
+    """The one way to hold a ticket for a human: label, notification and `needs_human` event."""
+    if label:
+        label_add(db, tid, "needs-human")
+    if text is None:
+        text = f"{ticket_text(db, tid, _title_of(db, tid))}: {approval.clean(why)}"
+    notify_event(notify_name, text, db=db, subject=subject or key(db, tid))
     log(f"{tid}: needs human — {why}")
     emit("needs_human", db=db, tid=tid, why=why)
+
+
+def needs_human(db, tid, why, title: str | None = None):
+    text = None
+    if title is not None:
+        text = f"{ticket_text(db, tid, title)}: {approval.clean(why)}"
+    hold_human(db, tid, why, text=text)
 
 
 def send_back(db: str, i: dict, s: dict, why: str, path: str | None = None) -> bool:

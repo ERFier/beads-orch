@@ -49,6 +49,7 @@ from .gitops import (
     CANDIDATES_MAX,  # noqa: F401 - re-exported
     change_candidates,
     create_tag,
+    hold_human,
     merge_base_into,
     merge_into,
     movable,
@@ -554,7 +555,7 @@ def _hold_ticket(db: str, e: dict, step: str, message: str, output: str) -> str 
     """Create the hold ticket (once per hold); None, logged, when `bd` fails."""
     text = hold_text(db, step, e["run"], e["name"], message, output)
     try:
-        return bd_create(
+        tid = bd_create(
             db,
             f"Pipeline of {db} held at {step}",
             text,
@@ -566,6 +567,10 @@ def _hold_ticket(db: str, e: dict, step: str, message: str, output: str) -> str 
     except Exception as ex:  # noqa: BLE001 - the next tick tries again
         log(f"pipeline {db}: hold ticket not created: {type(ex).__name__}")
         return None
+    if tid:
+        # Created with the label; notification and event come from the shared hold.
+        hold_human(db, tid, f"pipeline held at {step}: {message}", label=False)
+    return tid
 
 
 def _hold(ctx: StepContext, outcome: Outcome) -> None:
