@@ -4012,3 +4012,135 @@ def test_journal_off_writes_no_file_and_the_flow_is_unchanged(workspace, tmp_pat
     out = ws.orch("run", "--max", "1")
     assert f"{tid}: done, review" in out
     assert not (ws.sys / ".orchestra" / "runs.jsonl").exists()
+
+
+# --- only the target's merge job moves a shared branch (REQ-264, ADR-0052) ---
+
+DO_MERGE_RECORDER = """\
+import json, os, threading
+from beads_orch import gitops, state
+
+_real = gitops.do_merge
+
+
+def do_merge(db, tid, *a, **k):
+    job = state.current_job.get()
+    run = (state.runs(state.load_state()).get(job) or {}) if job else {}
+    row = {
+        "tid": tid,
+        "main_thread": threading.current_thread() is threading.main_thread(),
+        "job": job,
+        "kind": run.get("kind"),
+    }
+    with open(os.environ["ORCH_TEST_DO_MERGE_LOG"], "a", encoding="utf-8") as f:
+        f.write(json.dumps(row) + "\\n")
+    return _real(db, tid, *a, **k)
+
+
+gitops.do_merge = do_merge
+"""
+
+
+@pytest.fixture
+def merge_calls(tmp_path, monkeypatch):
+    """Every do_merge call of any orch process of the test: thread, job and the job's kind."""
+    rec = tmp_path / "recorder"
+    rec.mkdir()
+    (rec / "sitecustomize.py").write_text(DO_MERGE_RECORDER, encoding="utf-8")
+    log_file = tmp_path / "do-merge.jsonl"
+    monkeypatch.setenv("ORCH_TEST_DO_MERGE_LOG", str(log_file))
+    monkeypatch.setenv("PYTHONPATH", f"{rec}{os.pathsep}{os.environ['PYTHONPATH']}")
+
+    def calls():
+        if not log_file.exists():
+            return []
+        return [json.loads(x) for x in log_file.read_text(encoding="utf-8").splitlines()]
+
+    return calls
+
+
+def _only_in_merge_jobs(calls):
+    assert calls
+    assert all(c["kind"] == "merge" and not c["main_thread"] for c in calls), calls
+
+
+def _no_approval(ws):
+    toml = ws.sys / "orch.toml"
+    text = toml.read_text(encoding="utf-8")
+    toml.write_text(
+        text.replace(
+            'require_approval = true\ntest_command = "true"',
+            'require_approval = false\ntest_command = "true"',
+        ),
+        encoding="utf-8",
+    )
+
+
+def _arch_ticket(ws):
+    return ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Update readme",
+        "-t",
+        "docs",
+        "-l",
+        "role:arch",
+        "-d",
+        "TEST: true",
+        "-p",
+        "0",
+    )["id"]
+
+
+@pytest.mark.req("REQ-264")
+def test_req264_ticket_without_review_role_is_merged_by_the_merge_job(workspace, merge_calls):
+    ws = workspace()
+    _no_approval(ws)
+    tid = _arch_ticket(ws)  # role:arch has an empty review_role: no review job follows
+    ws.orch("run", "--once")
+    assert ws.issues("csaf-toolkit")[tid]["status"] == "closed"
+    assert [c["tid"] for c in merge_calls()] == [tid]
+    _only_in_merge_jobs(merge_calls())
+
+
+@pytest.mark.req("REQ-264", "REQ-130")
+def test_req130_held_unit_waits_for_approval_and_merges_the_approved_tip(workspace, merge_calls):
+    ws = workspace()
+    tid = _arch_ticket(ws)
+    ws.orch("run", "--once")
+    toolkit = ws.root / "csaf-toolkit"
+    head = _head(toolkit)
+    assert "ready-to-merge" in ws.issues("csaf-toolkit")[tid]["labels"]
+    ws.orch("run", "--once")  # the queue passes over the unit but must not merge it
+    assert _head(toolkit) == head and merge_calls() == []
+
+    ws.orch("approve", tid)
+    state = json.loads((ws.sys / ".orchestra" / "state.json").read_text(encoding="utf-8"))
+    tip = state["approvals"][f"csaf-toolkit:{tid}"]["tip"]
+    ws.orch("run", "--once")
+    assert ws.issues("csaf-toolkit")[tid]["status"] == "closed"
+    _only_in_merge_jobs(merge_calls())
+    parents = log(ws, "csaf-toolkit", "rev-list", "--parents", "-n", "1", "develop").split()
+    assert tip in parents[1:]  # the merge commit has exactly the approved tip as second parent
+
+
+@pytest.mark.req("REQ-264")
+def test_req264_archive_and_change_merge_go_through_the_merge_job(workspace, merge_calls):
+    from tests.e2e.test_flow_change_integration import _configure, _plan
+    from tests.e2e.test_flow_change_integration import _state as spec_state
+
+    ws = workspace()
+    _configure(ws, approval=False)
+    _plan(ws)
+    for _ in range(25):
+        ws.orch("run", "--once")
+        if not ws.open_ids("csaf-toolkit"):
+            break
+    assert not ws.open_ids("csaf-toolkit")
+    calls = merge_calls()
+    _only_in_merge_jobs(calls)
+    issues = ws.issues("csaf-toolkit")
+    archive = [i for i, x in issues.items() if x["title"].startswith("Archive")]
+    rec = next(iter(spec_state(ws)["specs"].values()))
+    assert archive and rec["epic"] in {c["tid"] for c in calls}  # the change merge ran in a job
+    assert set(archive) <= {c["tid"] for c in calls}  # and so did the archive ticket's merge
