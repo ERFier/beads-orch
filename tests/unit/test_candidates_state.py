@@ -455,3 +455,51 @@ def test_req293_view_keeps_pin_open_in_another_repo(monkeypatch):
     monkeypatch.setattr(cli, "issue", lambda db, tid: by_db[db])
     e = cand.entry({"candidates": {"v": 1, "pins": ["x-1"]}})
     assert cli._spent_pins(e) == []
+
+
+def test_old_entry_reads_new_fields_as_empty():
+    e = cand.entry({"candidates": {"batches": [], "housekeeping": []}})
+    assert e["bug_batches"] == [] and e["triage"] == [] and e["overlaps"] == []
+    assert e["bug_where"] == {}
+
+
+def test_store_and_entry_round_trip_of_bug_fields(monkeypatch):
+    from datetime import UTC, datetime
+
+    monkeypatch.setattr(cand, "all_dbs", lambda: ["x"])
+    s: dict = {}
+    r = cand.Ranking(
+        [_b("a")],
+        [],
+        {"x-1": "x"},
+        [{"name": "gate-bugs", "bugs": ["x-7", "x-9"], "reason": "r"}],
+        [{"id": "x-8", "verdict": "design-sized", "reason": "r"}],
+        [{"id": "x-7", "with": "x-1", "reason": "r"}],
+        {"x-7": "x", "x-8": "x", "x-9": "x"},
+    )
+    t1 = datetime(2026, 1, 1, tzinfo=UTC)
+    lines = cand.store(s, "x", "x-1", r, t1)
+    assert lines == [
+        "candidates: ranking x-1 stored: 1 batches, 1 bug batches, 1 verdicts, 0 proposals"
+    ]
+    e = cand.entry(json.loads(json.dumps(s)))
+    assert e["bug_batches"] == r.bug_batches and e["triage"] == r.triage
+    assert e["overlaps"] == r.overlaps and e["bug_where"] == r.bug_where
+    r2 = cand.Ranking([_b("a")], [], {}, [{"name": "other", "bugs": ["x-7", "x-9"], "reason": ""}])
+    lines = cand.store(s, "x", "x-2", r2, datetime(2026, 1, 2, tzinfo=UTC))
+    assert "candidates: bug batch other new at 1" in lines
+    assert "candidates: bug batch gate-bugs gone (was 1)" in lines
+
+
+def test_entry_drops_malformed_bug_items():
+    raw = {
+        "bug_batches": [1, {"name": "BAD"}, {"name": "ok", "bugs": ["x-1", 5]}],
+        "triage": [{"id": "x-1", "verdict": "urgent"}, {"id": "x-2", "verdict": "design-sized"}],
+        "overlaps": [{"id": "x-1"}, {"id": "x-1", "with": "x-2"}],
+        "bug_where": {"x-1": "x", "x-2": "zz", "bad id": "x"},
+    }
+    e = cand.entry({"candidates": raw})
+    assert e["bug_batches"] == [{"name": "ok", "bugs": ["x-1"], "reason": ""}]
+    assert [t["id"] for t in e["triage"]] == ["x-2"]
+    assert e["overlaps"] == [{"id": "x-1", "with": "x-2", "reason": ""}]
+    assert e["bug_where"] == {"x-1": "x"}
