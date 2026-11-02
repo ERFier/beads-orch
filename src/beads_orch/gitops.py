@@ -75,7 +75,7 @@ from .gatebackends import (
 from .hooks import Feature, emit, register_feature
 from .notify import event as notify_event
 from .notify import safe, ticket_text
-from .state import OID_RE, IdNumber, q_all, tstate
+from .state import OID_RE, IdNumber, q_all, save_state, tstate
 from .util import git, log, make_run_temp, remove_run_temp, run_temp, sh
 
 RESULT_NAME = ".orch-result.json"  # always in the agent's working directory
@@ -2687,6 +2687,10 @@ def merge_keys(db: str, tid: str, target: str, s: dict) -> set[str]:
 
 def merge_or_hold(db, i, s):
     tid = i["id"]
+    # Make the state durable before anything shows the unit to the merge queue: a merge job that
+    # starts at once must read the current review_tool, and the caller's later save must adopt
+    # (not overwrite) what that job writes.
+    save_state(s)
     target = ticket_base(db, i, s)
     # A member of an integration change merges into its branch without approval (ADR-0019).
     if target == base_of(db):
