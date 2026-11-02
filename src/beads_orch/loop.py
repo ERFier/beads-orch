@@ -1210,8 +1210,20 @@ def _run_summary_job(
 ) -> None:
     s = load_state()
     try:
+        add_run(
+            s,
+            job.id,
+            {
+                "kind": "summary",
+                "pid": os.getpid(),
+                "started": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                "merging": None,
+            },
+        )
+        save_state(s)
         _summarize_waiting(s, stop, halt, held=held)
     finally:
+        remove_run(s, job.id)
         save_state(s)
 
 
