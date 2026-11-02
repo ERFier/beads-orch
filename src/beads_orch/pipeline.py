@@ -1204,6 +1204,7 @@ def _after_install(db: str, e: dict, out: Outcome, now: datetime, halt: Callable
 # REQ-154 (i): no agent run overlaps a `command:` step (in-process state only).
 _agent_lock = threading.Lock()
 _agent_hold: set[str] = set()  # repos whose next step is a `command:` step
+_agent_step: set[str] = set()  # repos whose `command:` step is running now
 _install_changed = False  # a command step changed the installation in this process
 _AGENT_WAIT = "waits for running agent runs"
 
@@ -1212,11 +1213,11 @@ _AGENT_WAIT = "waits for running agent runs"
 def agent_start() -> Iterator[bool]:
     """Hold the agent lock for the block; yields whether a new agent job may start."""
     with _agent_lock:
-        yield not (_agent_hold or _install_changed)
+        yield not (_agent_hold or _agent_step or _install_changed)
 
 
 def release_agent_hold(db: str | None = None) -> None:
-    """Drop the hold of one repo, or all pending holds; never clears `_install_changed`."""
+    """Drop the pending hold of one repo, or all; never a running step or `_install_changed`."""
     with _agent_lock:
         if db is None:
             _agent_hold.clear()
@@ -1224,21 +1225,31 @@ def release_agent_hold(db: str | None = None) -> None:
             _agent_hold.discard(db)
 
 
+def prune_agent_holds() -> None:
+    """Drop pending holds of repos that no longer have a pipeline (config reload)."""
+    keep = set(pipeline_repos())
+    with _agent_lock:
+        _agent_hold.intersection_update(keep)
+
+
 def _agent_hold_wait(db: str, e: dict, stopping: Callable[[], bool]) -> bool:
     """Hold agent starts for a command step; True when the step must wait this tick."""
+    stop = stopping()  # before the lock: the decision below is one atomic section
     with _agent_lock:
+        if stop:
+            _agent_hold.discard(db)
+            return True
         _agent_hold.add(db)
         running = pool.agent_jobs_running()
-    if stopping():
-        release_agent_hold(db)
-        return True
-    if running > 0:
-        e["state"] = "waiting"
-        if e.get("message") != _AGENT_WAIT:
-            log(f"pipeline {db}: {e['steps'][e['index']]} {_AGENT_WAIT}")
-        e["message"] = _AGENT_WAIT
-        return True
-    return False
+        if running == 0:  # the step runs now: keep agents out until it ended
+            _agent_step.add(db)
+            _agent_hold.discard(db)
+            return False
+    e["state"] = "waiting"
+    if e.get("message") != _AGENT_WAIT:
+        log(f"pipeline {db}: {e['steps'][e['index']]} {_AGENT_WAIT}")
+    e["message"] = _AGENT_WAIT
+    return True
 
 
 def _after_command_hold(db: str, e: dict) -> None:
@@ -1247,6 +1258,7 @@ def _after_command_hold(db: str, e: dict) -> None:
         if e["installed"]:
             _install_changed = True
         _agent_hold.discard(db)
+        _agent_step.discard(db)
 
 
 def _tick_repo(
