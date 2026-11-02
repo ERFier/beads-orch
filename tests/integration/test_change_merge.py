@@ -162,11 +162,11 @@ def test_target_moves_once_then_succeeds(env, monkeypatch):
     e = env
     real, calls = gitops.merge_into, []
 
-    def flaky(db, branch, target):
+    def flaky(db, branch, target, **kw):
         calls.append(1)
         if len(calls) == 1:
             return False, "conflict", "target moved"
-        return real(db, branch, target)
+        return real(db, branch, target, **kw)
 
     monkeypatch.setattr(gitops, "merge_into", flaky)
     assert gitops.do_merge("db", "epic", e.s)[0] is True and len(calls) == 2
@@ -174,13 +174,13 @@ def test_target_moves_once_then_succeeds(env, monkeypatch):
 
 
 def test_target_moves_twice_is_moved(env, monkeypatch):
-    monkeypatch.setattr(gitops, "merge_into", lambda *a: (False, "conflict", "target moved"))
+    monkeypatch.setattr(gitops, "merge_into", lambda *a, **k: (False, "conflict", "target moved"))
     assert gitops.do_merge("db", "epic", env.s)[2] == "moved"
     assert env.gates and not env.closed
 
 
 def test_merge_into_env_kind(env, monkeypatch):
-    monkeypatch.setattr(gitops, "merge_into", lambda *a: (False, "checkout", "dirty"))
+    monkeypatch.setattr(gitops, "merge_into", lambda *a, **k: (False, "checkout", "dirty"))
     assert gitops.do_merge("db", "epic", env.s) == (False, "dirty", "checkout")
 
 
