@@ -97,7 +97,10 @@ def _raw(p):
 
 
 FREE_TEXT_OPTIONS = ("--question", "--context", "--option", "--suggest", "--title", "--details")
-STDIN_KEYS = {"ask": {"question", "context", "option", "suggest"}, "backlog": {"title", "details"}}
+STDIN_KEYS = {
+    "ask": {"question", "context", "option", "suggest"},
+    "backlog": {"title", "details", "files", "affects"},
+}
 CALL = re.compile(r"orch-agent (ask|backlog)\b(.*)")
 
 
