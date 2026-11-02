@@ -2213,24 +2213,29 @@ def _after_merge(
     dscope: str,
     close_reason: str,
     notify: tuple[str, str] | None = None,
+    before_close: Callable[[], None] | None = None,
+    what: str = "",
 ) -> bool:
     """The epilogue both merge paths share once `merge_into` moved the target.
 
     Registers the ticket's decision, drops the merge labels, closes the ticket (a failure is
     logged, never raised: the branch has moved already), then logs, emits `merged` and, with
-    `notify` = (event, message), notifies.
+    `notify` = (event, message), notifies. `before_close` runs after the labels are dropped and
+    before the close.
     Returns False when the close failed; nothing is emitted or notified then.
     """
     if tstate(s, db, tid).get("decision"):
         decisions.register_merged(s, db, tid, tstate(s, db, tid), dscope, target)
     label_rm(db, tid, "ready-to-merge")
     label_rm(db, tid, "needs-human")
+    if before_close is not None:
+        before_close()
     try:
         bd_close(db, tid, close_reason)
     except (OSError, subprocess.SubprocessError) as e:
         log(f"{tid}: could not close the ticket after the merge: {e}")
         return False
-    log(f"{tid}: {branch} merged into {db}/{target}")
+    log(f"{tid}: {what}merged into {db}/{target}")
     emit("merged", db=db, ticket=issue, branch=branch)
     if notify is not None:
         notify_event(notify[0], notify[1], db=db, subject=key(db, tid))
@@ -2327,7 +2332,6 @@ def _merge_change(
     r = git("branch", "-D", name, cwd=rp, check=False)
     if r.returncode:
         log(f"{k}: could not delete {name}: {r.stderr[-300:]}")
-    _test_budget(db, tid, k, rec, s=s)
     msg = (
         f"change {safe(name, 100)} merged into {safe(base, 100)}: "
         f"{ticket_text(db, tid, epic_issue.get('title'))}"
@@ -2342,6 +2346,8 @@ def _merge_change(
         dscope="base",
         close_reason=f"Change merged into {base}",
         notify=("change-merged", msg),
+        before_close=lambda: _test_budget(db, tid, k, rec, s=s),
+        what=f"change {name} ",
     ):
         rec["done"] = True
     return True, "", ""
