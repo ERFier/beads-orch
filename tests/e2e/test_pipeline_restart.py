@@ -273,9 +273,11 @@ def test_req154_c_a_stop_during_the_install_step_prevents_the_restart(
     assert e["index"] == 1 and e["restart"] is None
 
 
-# The pipeline is ticked when a job ends, so these tests run two sleeping agents (fast ends,
-# slow still runs) next to the pipeline (max_parallel = 3): the fast end ticks it past `delay` to
-# the command step while the slow run is under way. Every test ends by a stop signal, never a wait.
+# The pipeline is ticked when a job ends, so these tests run a held agent (Slow) next to a quick one
+# (max_parallel > 1): the quick end ticks the pipeline past `delay` to the command step while Slow
+# is under way. Nothing here depends on time: Slow runs until the pipeline reports its wait (the
+# plugin then creates RELEASE), `delay` is done once the quick run reached its end (QUICK), and a
+# run ends by a stop signal that a file or the wait itself triggers, never by a timer.
 DELAY_PLUGIN = (
     PLUGIN
     + """
@@ -283,37 +285,65 @@ import signal
 import threading
 import time
 
-_t0 = time.monotonic()
-if os.environ.get("INT_AFTER"):
-    threading.Timer(
-        float(os.environ["INT_AFTER"]), os.kill, (os.getpid(), signal.SIGINT)
-    ).start()
+
+def _touch(path):
+    with open(path, "a", encoding="utf-8"):
+        pass
+
+
+def _int():
+    os.kill(os.getpid(), signal.SIGINT)
+
+
+if os.environ.get("INT_ON_FILE"):  # stop (finish the running tickets) once this file exists
+
+    def _watch():
+        while not os.path.exists(os.environ["INT_ON_FILE"]):
+            time.sleep(0.02)
+        _int()
+
+    threading.Thread(target=_watch, daemon=True).start()
 
 
 @hooks.step_kind("delay")
 def delay(ctx):
-    if time.monotonic() - _t0 < 1.0:
+    if not os.path.exists(os.environ["QUICK"]):
         return pipeline.Outcome("wait", "delaying")
     return pipeline.Outcome("done", "delayed")
 
 
+_real_wait = pipeline._agent_hold_wait
+
+
+def _wait(db, e, stopping):  # the first wait of a command step releases the held agent run
+    waiting = _real_wait(db, e, stopping)
+    release = os.environ["RELEASE"]
+    if waiting and e.get("message") == pipeline._AGENT_WAIT and not os.path.exists(release):
+        if os.environ.get("STOP_ON_WAIT"):
+            _int()
+            while not stopping():
+                time.sleep(0.01)
+        _touch(release)
+    return waiting
+
+
+pipeline._agent_hold_wait = _wait
+
 if os.path.exists(_log):  # the process after the restart ends its run by itself
-    threading.Timer(1.0, os.kill, (os.getpid(), signal.SIGINT)).start()
+    threading.Timer(1.0, _int).start()
 """
 )
 
-# An agent run that began before and ended after 4.5 s sees another installation.
+# An agent run that began before the wait and ends after it sees another installation.
 LATE_FINGERPRINT_PLUGIN = """
-import time
 from beads_orch import agents
 
-_start = time.monotonic()
 _real_fp = agents.install_fingerprint
 
 
 def _late(*a, **kw):
     fp = _real_fp(*a, **kw)
-    return (*fp, ("version", "changed")) if time.monotonic() - _start > 4.5 else fp
+    return (*fp, ("version", "changed")) if os.path.exists(os.environ["RELEASE"]) else fp
 
 
 agents.install_fingerprint = _late
@@ -332,9 +362,10 @@ def _machine(tmp_path, monkeypatch, jobs):
     monkeypatch.setenv("ORCH_MACHINE_CONFIG", str(machine))
 
 
-def _sleeper(ws, title, seconds, prio):
+def _sleeper_in(ws, repo, title, prio, *flags):
+    """An agent run; each flag (`FAKE_WAIT_FOR: <file>`, `FAKE_SIGNAL: <file>`) is a prompt line."""
     return ws.bd(
-        REPO,
+        repo,
         "create",
         title,
         "-t",
@@ -342,10 +373,23 @@ def _sleeper(ws, title, seconds, prio):
         "-l",
         "role:impl-simple",
         "-d",
-        f"TEST: true\nFAKE_SLEEP: {seconds}",
+        "\n".join(["TEST: true", *flags]),
         "-p",
         str(prio),
     )["id"]
+
+
+def _sleeper(ws, title, prio, *flags):
+    return _sleeper_in(ws, REPO, title, prio, *flags)
+
+
+def _gates(monkeypatch, tmp_path, **extra):
+    """The files that order a test: RELEASE ends the held run, QUICK is made by the quick run."""
+    for name in ("release", "quick"):
+        monkeypatch.setenv(name.upper(), str(tmp_path / name))
+    for k, v in extra.items():
+        monkeypatch.setenv(k, v)
+    return f"FAKE_WAIT_FOR: {tmp_path / 'release'}", f"FAKE_SIGNAL: {tmp_path / 'quick'}"
 
 
 def _line(out, text):
@@ -353,15 +397,14 @@ def _line(out, text):
 
 
 def _agents_at_a_command(ws, tmp_path, monkeypatch, steps, plugin, **kw):
-    _machine(tmp_path, monkeypatch, 4)  # three agent runs and a slot for the pipeline job
+    hold, signal_ = _gates(monkeypatch, tmp_path)
+    _machine(tmp_path, monkeypatch, 4)  # two agent runs and a slot for the pipeline job
     ws_ = ws(plugin_files=["plugins/p.py"])
     _setup(ws_, steps, plugin=plugin, **kw)
     _finish_change(ws_)
-    slow = _sleeper(ws_, "Slow", 6, 1)
-    _sleeper(ws_, "Fast", 2, 2)
-    # Ends between the 1 s of `delay` and the end of Fast, so the pipeline is ticked past `delay`
-    # to the command step before any later job end; its tick never depends on a review start.
-    _sleeper(ws_, "Quick", 1.5, 3)
+    slow = _sleeper(ws_, "Slow", 1, hold)
+    # Its end ticks the pipeline past `delay` to the command step while Slow runs.
+    _sleeper(ws_, "Quick", 2, signal_)
     return ws_, slow
 
 
@@ -417,7 +460,7 @@ def test_req154_i_an_agent_changing_the_installation_while_the_pipeline_waits_st
 @pytest.mark.req("REQ-154")
 def test_req154_i_a_stop_during_the_wait_never_runs_the_command(workspace, monkeypatch, tmp_path):
     marks = tmp_path / "marks.log"
-    _env(monkeypatch, tmp_path, FP_MODE="change", INT_AFTER="6")
+    _env(monkeypatch, tmp_path, FP_MODE="change", STOP_ON_WAIT="1")
     ws, _ = _agents_at_a_command(
         workspace,
         tmp_path,
@@ -452,33 +495,23 @@ def test_req154_i_with_one_job_the_flow_is_unchanged(workspace, monkeypatch, tmp
     assert "pipeline csaf-toolkit: other done" in out
 
 
-def _sleeper_in(ws, repo, title, seconds, prio):
-    return ws.bd(
-        repo,
-        "create",
-        title,
-        "-t",
-        "task",
-        "-l",
-        "role:impl-simple",
-        "-d",
-        f"TEST: true\nFAKE_SLEEP: {seconds}",
-        "-p",
-        str(prio),
-    )["id"]
-
-
 @pytest.mark.req("REQ-154")
 def test_req154_i_the_hold_covers_agent_runs_of_every_repo(workspace, monkeypatch, tmp_path):
     """A ticket of repo B running keeps the command of repo A's pipeline waiting."""
     marks = tmp_path / "marks.log"
-    _env(monkeypatch, tmp_path, INT_AFTER="7")
+    hold, signal_ = _gates(monkeypatch, tmp_path)
+    _env(monkeypatch, tmp_path)
     _machine(tmp_path, monkeypatch, 3)
     ws = workspace(plugin_files=["plugins/p.py"])
-    _setup(ws, ["delay", "command:install"], plugin=DELAY_PLUGIN, install=f"echo c >> {marks}")
+    _setup(
+        ws,
+        ["delay", "command:install"],
+        plugin=DELAY_PLUGIN,
+        install=f"echo c >> {marks}; kill -INT $PPID",
+    )
     _finish_change(ws)
-    other = _sleeper_in(ws, "csaf-pipeline", "Other repo", 4, 1)
-    _sleeper(ws, "Same repo", 1.5, 2)  # its end ticks the pipeline past `delay`
+    other = _sleeper_in(ws, "csaf-pipeline", "Other repo", 1, hold)
+    _sleeper(ws, "Same repo", 2, signal_)  # its end ticks the pipeline past `delay`
 
     out = _orch(ws, "run")
 
@@ -492,7 +525,9 @@ def test_req154_i_the_hold_covers_agent_runs_of_every_repo(workspace, monkeypatc
 def test_req154_i_a_command_without_an_installation_change_lets_agents_start_again(
     workspace, monkeypatch, tmp_path
 ):
-    _env(monkeypatch, tmp_path, INT_AFTER="9")
+    _, signal_ = _gates(monkeypatch, tmp_path, INT_ON_FILE=str(tmp_path / "late"))
+    hold = f"FAKE_WAIT_FOR: {tmp_path / 'release'}"
+    _env(monkeypatch, tmp_path)
     _machine(tmp_path, monkeypatch, 3)
     ws = workspace(plugin_files=["plugins/p.py"])
     toml = ws.sys / "orch.toml"
@@ -504,10 +539,11 @@ def test_req154_i_a_command_without_an_installation_change_lets_agents_start_aga
     )
     _setup(ws, ["delay", "command:install", "human:check"], plugin=DELAY_PLUGIN)
     _finish_change(ws)
-    slow = _sleeper(ws, "Slow", 4, 1)
-    quick = _sleeper(ws, "Quick", 1.5, 2)  # its end ticks the pipeline to the command step
-    late = _sleeper(ws, "Late", 0, 3)
-    ws.bd(REPO, "dep", "add", late, quick)  # ready only when Quick is merged, after the hold
+    slow = _sleeper(ws, "Slow", 1, hold)
+    quick = _sleeper(ws, "Quick", 2, signal_)  # its end ticks the pipeline to the command step
+    late = _sleeper(ws, "Late", 3, f"FAKE_SIGNAL: {tmp_path / 'late'}")  # its end stops the run
+    ws.bd(REPO, "dep", "add", late, quick)
+    ws.bd(REPO, "dep", "add", late, slow)  # ready only when Slow is merged, so after the hold
 
     out = _orch(ws, "run")
 
@@ -523,7 +559,9 @@ def test_req154_i_a_command_without_an_installation_change_lets_agents_start_aga
 def test_req154_i_the_summary_job_starts_only_after_the_command_step(
     workspace, monkeypatch, tmp_path
 ):
-    _env(monkeypatch, tmp_path, INT_AFTER="8")
+    log = str(tmp_path / "summary.log")  # the summary run writes it; its end stops the run
+    hold, signal_ = _gates(monkeypatch, tmp_path, INT_ON_FILE=log, FAKE_SUMMARY_LOG=log)
+    _env(monkeypatch, tmp_path)
     _machine(tmp_path, monkeypatch, 5)
     ws = workspace(plugin_files=["plugins/p.py"])
     toml = ws.sys / "orch.toml"
@@ -537,7 +575,7 @@ def test_req154_i_the_summary_job_starts_only_after_the_command_step(
     toml.write_text(text + summary, encoding="utf-8")
     _setup(ws, ["delay", "command:install"], plugin=DELAY_PLUGIN)
     _finish_change(ws)
-    slow = _sleeper(ws, "Slow", 4, 1)
+    slow = _sleeper(ws, "Slow", 1, hold)
     sensitive = ws.bd(
         REPO,
         "create",
@@ -547,11 +585,11 @@ def test_req154_i_the_summary_job_starts_only_after_the_command_step(
         "-l",
         "role:impl-simple,security-sensitive",
         "-d",
-        "TEST: true\nFAKE_SLEEP: 2.5",
+        "TEST: true",
         "-p",
         "2",
     )["id"]
-    _sleeper(ws, "Quick", 1.5, 3)  # its end ticks the pipeline to the command step
+    _sleeper(ws, "Quick", 3, signal_)  # its end ticks the pipeline to the command step
 
     out = _orch(ws, "run")
 
