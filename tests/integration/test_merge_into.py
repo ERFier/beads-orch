@@ -90,7 +90,11 @@ def test_other_dirty_checkout_untouched(setup):
     g(repo, "add", "staged")
     (repo / "untracked").write_text("untracked\n")
     before = snapshot(repo)
-    assert gitops.merge_into("db", "feature/x", "develop") == (True, "", "")
+    assert gitops.merge_into("db", "feature/x", "develop", allowed=lambda _b: True) == (
+        True,
+        "",
+        "",
+    )
     new = g(repo, "rev-parse", "develop")
     assert new not in (old, head)
     assert g(repo, "show", "-s", "--format=%P", new).split() == [old, head]
@@ -103,7 +107,11 @@ def test_other_dirty_checkout_untouched(setup):
 def test_clean_target_fast_forwarded(setup):
     repo, old, head, rec = setup
     g(repo, "checkout", "-q", "develop")
-    assert gitops.merge_into("db", "feature/x", "develop") == (True, "", "")
+    assert gitops.merge_into("db", "feature/x", "develop", allowed=lambda _b: True) == (
+        True,
+        "",
+        "",
+    )
     new = g(repo, "rev-parse", "HEAD")
     assert g(repo, "show", "-s", "--format=%P", new).split() == [old, head]
     assert (repo / "added").read_text() == "feature\n"
@@ -118,7 +126,7 @@ def test_dirty_target_unchanged(setup):
     g(repo, "checkout", "-q", "develop")
     (repo / "tracked").write_text("dirty\n")
     before = snapshot(repo)
-    ok, kind, why = gitops.merge_into("db", "feature/x", "develop")
+    ok, kind, why = gitops.merge_into("db", "feature/x", "develop", allowed=lambda _b: True)
     assert (ok, kind) == (False, "checkout")
     assert why == f"{repo} has develop checked out with uncommitted changes."
     assert g(repo, "rev-parse", "develop") == old
@@ -132,7 +140,7 @@ def test_dirty_linked_target_unchanged(setup, tmp_path):
     g(repo, "worktree", "add", str(checkout), "develop")
     (checkout / "tracked").write_text("dirty\n")
     before, main = snapshot(checkout), snapshot(repo)
-    ok, kind, why = gitops.merge_into("db", "feature/x", "develop")
+    ok, kind, why = gitops.merge_into("db", "feature/x", "develop", allowed=lambda _b: True)
     assert (ok, kind) == (False, "checkout")
     assert str(checkout) in why
     assert g(repo, "rev-parse", "develop") == old
@@ -148,7 +156,7 @@ def test_prunable_target_checkout_holds_merge(setup, tmp_path):
     before = snapshot(repo)
     assert "prunable " in g(repo, "worktree", "list", "--porcelain")
 
-    assert gitops.merge_into("db", "feature/x", "develop") == (
+    assert gitops.merge_into("db", "feature/x", "develop", allowed=lambda _b: True) == (
         False,
         "checkout",
         f"{checkout} has develop checked out but does not exist; run git worktree prune.",
@@ -168,7 +176,11 @@ def test_newline_worktree_path_cannot_inject_target(setup, tmp_path):
 
     assert gitops.checkouts_of("db", "develop") == []
     assert gitops.checkouts_of("db", "docs/newline") == [checkout]
-    assert gitops.merge_into("db", "feature/x", "develop") == (True, "", "")
+    assert gitops.merge_into("db", "feature/x", "develop", allowed=lambda _b: True) == (
+        True,
+        "",
+        "",
+    )
 
     assert snapshot(checkout) == before
     assert len(rec.commands("update-ref")) == 1
@@ -181,7 +193,7 @@ def test_untracked_collision_refuses_fast_forward(setup):
     g(repo, "checkout", "-q", "develop")
     (repo / "added").write_text("keep me\n")
     before = snapshot(repo)
-    ok, kind, why = gitops.merge_into("db", "feature/x", "develop")
+    ok, kind, why = gitops.merge_into("db", "feature/x", "develop", allowed=lambda _b: True)
     assert (ok, kind) == (False, "checkout")
     assert why.startswith(f"Fast-forward of {repo} to the merge failed:")
     assert g(repo, "rev-parse", "develop") == old
@@ -199,7 +211,7 @@ def test_concurrent_update_preserved(setup):
             g(repo, "update-ref", "refs/heads/develop", concurrent, old)
 
     rec.hook = inject
-    ok, kind, why = gitops.merge_into("db", "feature/x", "develop")
+    ok, kind, why = gitops.merge_into("db", "feature/x", "develop", allowed=lambda _b: True)
     assert (ok, kind) == (False, "conflict")
     assert why.startswith("target moved:")
     assert g(repo, "rev-parse", "develop") == concurrent
@@ -210,7 +222,7 @@ def test_target_not_ancestor(setup):
     repo, _, _, rec = setup
     g(repo, "checkout", "-q", "develop")
     old = commit(repo, "new-base", "advanced\n")
-    ok, kind, why = gitops.merge_into("db", "feature/x", "develop")
+    ok, kind, why = gitops.merge_into("db", "feature/x", "develop", allowed=lambda _b: True)
     assert (ok, kind) == (False, "conflict")
     assert why == f"target moved: develop is at {old[:12]}, which feature/x does not contain"
     assert not rec.commands("commit-tree")
@@ -221,7 +233,7 @@ def test_target_not_ancestor(setup):
 )
 def test_missing_ref(setup, branch, target, missing):
     _, _, _, rec = setup
-    assert gitops.merge_into("db", branch, target) == (
+    assert gitops.merge_into("db", branch, target, allowed=lambda _b: True) == (
         False,
         "env",
         f"Branch {missing} not found in db.",
@@ -236,7 +248,7 @@ def failure(args, text="failure"):
 def test_commit_tree_failure(setup):
     _, _, _, rec = setup
     rec.hook = lambda args, kw: failure(args, "x" * 400) if args[0] == "commit-tree" else None
-    assert gitops.merge_into("db", "feature/x", "develop") == (
+    assert gitops.merge_into("db", "feature/x", "develop", allowed=lambda _b: True) == (
         False,
         "env",
         "git commit-tree failed: " + "x" * 300,
@@ -247,7 +259,7 @@ def test_commit_tree_failure(setup):
 def test_worktree_list_failure(setup):
     _, _, _, rec = setup
     rec.hook = lambda args, kw: failure(args, "x" * 400) if args[0] == "worktree" else None
-    assert gitops.merge_into("db", "feature/x", "develop") == (
+    assert gitops.merge_into("db", "feature/x", "develop", allowed=lambda _b: True) == (
         False,
         "env",
         "git worktree list failed: " + "x" * 300,
@@ -291,7 +303,7 @@ def test_multiple_checkouts_refused(setup):
     rec.hook = lambda args, kw: (
         subprocess.CompletedProcess(args, 0, sample, "") if args[0] == "worktree" else None
     )
-    assert gitops.merge_into("db", "feature/x", "develop") == (
+    assert gitops.merge_into("db", "feature/x", "develop", allowed=lambda _b: True) == (
         False,
         "checkout",
         "develop is checked out in more than one working copy: /one, /two.",
@@ -310,7 +322,7 @@ def test_target_changed_after_fast_forward(setup, failed):
             return failure(args) if failed else subprocess.CompletedProcess(args, 0, old, "")
 
     rec.hook = inject
-    ok, kind, why = gitops.merge_into("db", "feature/x", "develop")
+    ok, kind, why = gitops.merge_into("db", "feature/x", "develop", allowed=lambda _b: True)
     assert (ok, kind) == (False, "conflict")
     assert why.startswith("target moved:")
     assert len(rec.commands("merge")) == 1
@@ -320,7 +332,7 @@ def test_status_failure_does_not_merge(setup):
     repo, old, _, rec = setup
     g(repo, "checkout", "-q", "develop")
     rec.hook = lambda args, kw: failure(args) if args[0] == "status" else None
-    assert gitops.merge_into("db", "feature/x", "develop") == (
+    assert gitops.merge_into("db", "feature/x", "develop", allowed=lambda _b: True) == (
         False,
         "env",
         "git status failed: failure",
@@ -332,7 +344,9 @@ def test_status_failure_does_not_merge(setup):
 def test_move_branch_custom_message(setup):
     repo, old, head, rec = setup
     rec.message = "orch: sync integration"
-    assert gitops._move_branch("db", "develop", head, old, msg=rec.message) == (True, "", "")
+    assert gitops._move_branch(
+        "db", "develop", head, old, allowed=lambda _b: True, msg=rec.message
+    ) == (True, "", "")
     assert g(repo, "rev-parse", "develop") == head
     assert rec.commands("update-ref")[0][2] == rec.message
 
@@ -341,7 +355,11 @@ def test_main_repo_path(setup, monkeypatch):
     repo, _, _, rec = setup
     monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
     before = snapshot(repo)
-    assert gitops.merge_into("db", "feature/x", "develop") == (True, "", "")
+    assert gitops.merge_into("db", "feature/x", "develop", allowed=lambda _b: True) == (
+        True,
+        "",
+        "",
+    )
     assert snapshot(repo) == before
     assert all(cwd in (repo, repo / ".git") for _, cwd in rec.calls)
     assert all(cwd == repo / ".git" for args, cwd in rec.calls if args[:2] != ("worktree", "list"))
@@ -350,7 +368,11 @@ def test_main_repo_path(setup, monkeypatch):
 def test_trailer_follows_one_blank_line(setup):
     repo, _, _, _ = setup
     assert gitops.merge_into(
-        "db", "feature/x", "develop", trailers=("Reviewed-by: R <r@example.com>",)
+        "db",
+        "feature/x",
+        "develop",
+        allowed=lambda _b: True,
+        trailers=("Reviewed-by: R <r@example.com>",),
     ) == (True, "", "")
     body = g(repo, "log", "-1", "--format=%B", "develop")
     assert body == "Merge branch 'feature/x' into develop\n\nReviewed-by: R <r@example.com>"
@@ -360,10 +382,24 @@ def test_malformed_trailer_dropped(setup, monkeypatch):
     repo, old, _, rec = setup
     lines = []
     monkeypatch.setattr(gitops, "log", lines.append)
-    assert gitops.merge_into("db", "feature/x", "develop", trailers=("a\nb",)) == (True, "", "")
+    assert gitops.merge_into(
+        "db", "feature/x", "develop", allowed=lambda _b: True, trailers=("a\nb",)
+    ) == (True, "", "")
     assert g(repo, "log", "-1", "--format=%B", "develop") == (
         "Merge branch 'feature/x' into develop"
     )
     assert lines == ["feature/x: dropped a malformed merge trailer"]
     assert len(rec.commands("update-ref")) == 1
     assert rec.commands("update-ref")[0][4:] == (g(repo, "rev-parse", "develop"), old)
+
+
+def test_merge_into_refuses_a_branch_that_is_not_allowed(setup):
+    repo, old, head, rec = setup
+    before = g(repo, "rev-parse", "develop")
+    ok, kind, _why = gitops.merge_into("db", "feature/x", "develop", allowed=lambda b: b == "other")
+    assert (ok, kind) == (False, "refused")
+    assert g(repo, "rev-parse", "develop") == before
+    assert not rec.commands("update-ref")
+    ok, kind, _why = gitops._move_branch("db", "develop", head, old, allowed=lambda _b: False)
+    assert (ok, kind) == (False, "refused")
+    assert g(repo, "rev-parse", "develop") == before
