@@ -53,7 +53,7 @@ from .config import (
     integration_branches,
     repo_path,
 )
-from .flow import check_change_name, one_line
+from .flow import check_change_name, one_line, valid_mark
 from .gitops import (
     _ID_OK,
     CANDIDATES_LINE_RE,  # noqa: F401 - re-exported
@@ -2469,6 +2469,28 @@ def _proposal_target(ctx: StepContext, batch: str) -> tuple[str, str, str] | Out
     return fmt, folder, cmd
 
 
+def _carry_expedite(s: dict, db: str, candidate_ids: list, change_ticket: str | None) -> None:
+    """Mark the new change ticket where the first expedited candidate of its batch is marked."""
+    marks = s.get("expedited")
+    if not isinstance(marks, list) or not isinstance(change_ticket, str):
+        return
+    ids = {c for c in candidate_ids if isinstance(c, str)}
+    for i, m in enumerate(marks):
+        if not (valid_mark(m) and m["db"] == db and m["kind"] == "ticket" and m["id"] in ids):
+            continue
+        if any(
+            valid_mark(x) and (x["db"], x["kind"], x["id"]) == (db, "ticket", change_ticket)
+            for x in marks
+        ):
+            return
+        since = datetime.now(UTC).isoformat(timespec="seconds")
+        mark = {"db": db, "kind": "ticket", "id": change_ticket, "since": since}
+        s["expedited"] = [*marks[:i], mark, *marks[i:]]
+        save_state(s)
+        log(f"expedite: {m['id']} -> change {change_ticket}")
+        return
+
+
 def _create_proposal(ctx: StepContext, batch: str) -> Outcome | None:
     e, db = ctx.entry, ctx.db
     target = _proposal_target(ctx, batch)
@@ -2533,6 +2555,7 @@ def _create_proposal(ctx: StepContext, batch: str) -> Outcome | None:
             )
         except Exception as ex:  # noqa: BLE001 - becomes a hold, retried after resume
             return Outcome("fail", f"change ticket not created: {type(ex).__name__}")
+        _carry_expedite(ctx.s, db, ranked["candidates"], e["change_ticket"])
     change_ticket = e["change_ticket"]
     for cid in linkable:
         try:
