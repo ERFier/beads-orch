@@ -171,10 +171,18 @@ def test_target_moves_once_then_succeeds(env, monkeypatch):
     assert_no_worktree(e)
 
 
-def test_change_merge_carries_the_reviewed_by_trailer(env, monkeypatch):
-    monkeypatch.setattr(gitops, "review_trailers", lambda st: ("Reviewed-by: Rev <r@x>",))
-    assert gitops.do_merge("db", "epic", env.s)[0] is True
-    assert "Reviewed-by: Rev <r@x>" in g(env.repo, "log", "-1", "--format=%B", "develop")
+@pytest.mark.parametrize("gate_ok", [True, False])
+def test_change_merge_registers_the_epic_decision(env, monkeypatch, gate_ok):
+    e = env
+    e.gate = (gate_ok, "red", "code")
+    gitops.tstate(e.s, "db", "epic")["decision"] = {"text": "d"}
+    seen = []
+    monkeypatch.setattr(gitops.decisions, "ensure_record", lambda *a: seen.append(("ensure", a[1])))
+    monkeypatch.setattr(
+        gitops.decisions, "register_merged", lambda s, db, tid, st, scope, tgt: seen.append(scope)
+    )
+    assert gitops.do_merge("db", "epic", e.s)[0] is gate_ok
+    assert seen == ([("ensure", "epic"), "base"] if gate_ok else [("ensure", "epic")])
 
 
 def test_target_moves_twice_is_moved(env, monkeypatch):
