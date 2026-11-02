@@ -1036,3 +1036,54 @@ def test_create_child_replay_after_a_fallback_creation_reports_it_and_repairs_th
     assert again == ("t1", False)
     assert len(store.rows) == 1
     assert store.links == [("db", "t1", "p", "related")]
+
+
+@pytest.fixture
+def asks(store, monkeypatch):
+    from beads_orch import beads, cli
+
+    saved: dict = {}
+    monkeypatch.setattr(C, "roles", {}, raising=False)
+    monkeypatch.setattr(C, "repos", {"db": {}}, raising=False)
+    monkeypatch.setattr(C, "system", "sys", raising=False)
+    monkeypatch.setattr(cli, "agent_db", lambda a: "db")
+    monkeypatch.setattr(cli, "issue", lambda db, tid: {"priority": 2})
+    monkeypatch.setattr(cli, "role_of", lambda b: None)
+    monkeypatch.setattr(cli, "root_of", lambda t: None)
+    monkeypatch.setattr(cli, "bd_create", beads.bd_create)
+    monkeypatch.setattr(cli, "q_open_for", lambda db, blocks: list(saved.values()))
+    monkeypatch.setattr(cli, "q_save", lambda q: saved.__setitem__(q["id"], dict(q)))
+    monkeypatch.setattr(cli, "complete_ask", lambda q, b: None)
+    monkeypatch.setattr(cli, "_defer_notification", lambda *a: False)
+    monkeypatch.setattr(cli, "set_notify_deferred", lambda q, v: cli.q_save(q))
+    monkeypatch.setattr(cli, "claim_deferred", lambda q: None)
+    return SimpleNamespace(saved=saved, store=store)
+
+
+def _ask(answerer="opus", options=("A=x", "B=y")):
+    from beads_orch import cli
+
+    cli.cmd_ask(
+        SimpleNamespace(
+            blocks="b-1", question="Q?", context="c", option=list(options),
+            suggest="A", answerer=answerer,
+        )
+    )  # fmt: skip
+
+
+def test_ask_for_another_answerer_creates_a_distinct_question(asks, capsys):
+    _ask("opus")
+    _ask("human")
+    assert [r["id"] for r in asks.store.rows] == ["t1", "t2"]
+    assert "role:answer-opus" in asks.store.rows[0]["labels"]
+    assert "answer:human" in asks.store.rows[1]["labels"]
+    assert asks.saved["t1"]["answerer"] == "opus"
+    assert asks.saved["t2"]["answerer"] == "human"
+
+
+def test_ask_replay_after_lost_question_state_reuses_the_ticket(asks, capsys):
+    _ask("opus")
+    asks.saved.clear()  # crash before the question state was saved
+    _ask("opus", options=("B=y", "A=x"))  # option order does not matter
+    assert len(asks.store.created) == 1
+    assert list(asks.saved) == ["t1"]
