@@ -101,6 +101,7 @@ _STR_FIELDS = (
     "plan",
     "version",
     "tag",
+    "ticked",
 )
 _warned_version: set[tuple[str, str]] = set()
 _batch_skips: set[tuple[str, str | None, str]] = set()
@@ -217,6 +218,7 @@ def _defaults() -> dict:
         "index": 0,
         "state": "done",
         "since": None,
+        "ticked": None,
         "message": "",
         "ticket": None,
         "hold": None,
@@ -527,6 +529,36 @@ def _batch_skip(db: str, batch: dict, where: dict, proposed: list, *, live: bool
             if i and i.get("status") != "closed":
                 return f"{bid} named in blocked_by is open"
     return None
+
+
+# Steps that only read and write Beads and the state: their tick needs no job slot
+# (beads-orch-r32a).
+# Every other step (command, release, follow-up, restart-self, plugin kinds) can run long and
+# keeps to the job-slot limit.
+CHEAP_STEPS = frozenset({"close-candidates", "propose", "approve-proposal", "plan", "human:"})
+
+
+def is_cheap(s, db: str) -> bool:
+    """True when the next tick of db would run a cheap step: it may start without a slot.
+
+    A finished or idle pipeline may start a run in the tick, so its first configured step counts.
+    """
+    e = entry(s, db)
+    if e["state"] != "done" and e["index"] < len(e["steps"]):
+        step = e["steps"][e["index"]]
+    else:
+        configured = C.pipelines.get(db, {}).get("steps")
+        if not _is_str_list(configured) or not configured:
+            return True
+        step = configured[0]
+    return _kind_key(step) in CHEAP_STEPS
+
+
+def note_tick(s, db: str, at: datetime) -> None:
+    """Record when the loop last ran a tick for db (shown by `orch pipeline`)."""
+    e = entry(s, db)
+    e["ticked"] = iso(at)
+    _put(s, db, e)
 
 
 def _put(s, db: str, e: dict) -> None:

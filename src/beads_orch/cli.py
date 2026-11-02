@@ -2308,6 +2308,7 @@ def _pl_table(s, db: str, configured: bool) -> list[str]:
         lines.append(f"In flight ({len(e['in_flight'])} of {maximum}): {shown_changes}")
     if "propose" in steps:
         lines.append("Next batch: " + _pl_next(s, db, e)[1])
+    lines.append("Last tick: " + (_pl_when(e["ticked"]) if e["ticked"] else "never"))
     if e["queue"]:
         queued = ", ".join(_pl_text(q, 120) for q in e["queue"])
         lines.append(f"Queued changes: {queued}")
@@ -2340,6 +2341,7 @@ def _pl_json(s, db: str, configured: bool) -> dict:
         "steps": [{"name": n, "status": _pl_status(e, i)} for i, n in enumerate(steps)],
         **{k: e[k] for k in ("ticket", "hold", "batch", "proposal", "plan", "version", "tag")},
         "next_batch": nxt,
+        "last_tick": e["ticked"],
         "queue": e["queue"],
         "requests": _pl_requests(s, db),
     }

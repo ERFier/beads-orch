@@ -840,19 +840,62 @@ def test_req294_log_and_activity_never_carry_ticket_title(
         assert "TEST: rm" not in blob
 
 
-def test_pipeline_tick_starts_while_every_slot_is_busy():
-    """beads-orch-r32a: a pipeline tick starts no agent, so full ticket slots never refuse it."""
-    from beads_orch import pool
+@pytest.mark.parametrize("max_parallel", [1, 2])
+def test_pipeline_advances_while_every_slot_is_busy(
+    workspace, tmp_path, monkeypatch, _no_leftovers, max_parallel
+):
+    """beads-orch-r32a: a cleared pipeline wait advances within a poll while tickets fill the slots.
 
-    p = pool.Pool(max_parallel=lambda: 1)
-    release = threading.Event()
-    ticket = p.start("ticket", {"t:1"}, lambda j: release.wait(5), job_id="1")
-    assert ticket is not None and p.free_slots() == 0
-    assert p.start("ticket", {"t:2"}, lambda j: None, job_id="2") is None
-    tick = p.start("pipeline", {"pipeline:db"}, lambda j: None, job_id="3")
-    assert tick is not None
-    p.wait(5)
-    assert p.free_slots() == 0  # a pipeline job never takes a slot from the tickets
-    release.set()
-    p.wait(5)
-    assert p.free_slots() == 1
+    With max_parallel = 1 the scheduler itself waits on the ticket, so this also covers the
+    serial wait.
+    """
+    ws = workspace()
+    _settings(tmp_path, monkeypatch, max_parallel)
+    events, go = _wrap_tool(ws, tmp_path)
+    toml = ws.sys / "orch.toml"
+    toml.write_text(
+        toml.read_text(encoding="utf-8") + f'\n[repos.{DB}.pipeline]\nsteps = ["human:ok"]\n',
+        encoding="utf-8",
+    )
+    state_path = ws.sys / ".orchestra" / "state.json"
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    state_path.write_text(
+        json.dumps(
+            {
+                "pipeline": {
+                    DB: {
+                        "v": 1,
+                        "run": "r1",
+                        "steps": ["human:ok"],
+                        "index": 0,
+                        "state": "running",
+                        "name": "chg",
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    def entry() -> dict:
+        try:
+            return json.loads(state_path.read_text(encoding="utf-8"))["pipeline"][DB]
+        except (ValueError, KeyError, OSError):
+            return {}
+
+    tickets = [_ticket(ws, f"T{n}") for n in range(max_parallel)]
+    p = _start_orch_bg(ws, "run", "--once")
+    _no_leftovers.append(p)
+    out = _OutputWatcher(p)
+    _wait(lambda: all(f"start {t}" in _events(events) for t in tickets), p, "slots fill", out)
+    _wait(lambda: bool(entry().get("ticket")), p, "the human task is created", out)
+    ws.bd(DB, "close", entry()["ticket"])
+    # The wait cleared while agents run: the tick holds the close for confirmation, the
+    # operator confirms, and the pipeline finishes before any ticket ends.
+    _wait(lambda: bool(entry().get("close_check")), p, "the tick sees the close", out)
+    ws.orch("pipeline", "resume", "--repo", DB)
+    _wait(lambda: entry().get("state") == "done", p, "the pipeline advances", out)
+    assert not any(e.startswith("end") for e in _events(events))
+    assert entry().get("ticked")
+    _go(go, *tickets)
+    _finish(p, out)

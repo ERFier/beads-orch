@@ -43,8 +43,9 @@ def pipeline_key(db: str) -> str:
     return f"pipeline:{db}"
 
 
-# The cheap pipeline tick starts no agent: it neither needs nor takes a job slot, so busy ticket
-# jobs can never starve it (beads-orch-r32a).
+# A pipeline tick of a cheap step (pipeline.CHEAP_STEPS) starts no agent and runs no command: it
+# neither needs nor takes a job slot, so busy ticket jobs cannot starve it (beads-orch-r32a). A
+# tick of any other step is a "pipeline-step" job and counts against the limit like a merge.
 SLOT_FREE_KINDS = frozenset({"pipeline"})
 
 
@@ -140,10 +141,14 @@ class Pool:
         with self._condition:
             return [j for j in self._jobs if j.thread.is_alive() and not j.done.is_set()]
 
+    def counted_running(self) -> list[Job]:
+        """The running jobs that take a slot."""
+        with self._condition:
+            return [j for j in self.running() if j.kind not in SLOT_FREE_KINDS]
+
     def free_slots(self) -> int:
         with self._condition:
-            counted = [j for j in self.running() if j.kind not in SLOT_FREE_KINDS]
-            return max(0, self._limit() - len(counted))
+            return max(0, self._limit() - len(self.counted_running()))
 
     def start(
         self,

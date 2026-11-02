@@ -134,6 +134,17 @@ def test_running_older_marker(workspace):
     assert "  running ticket r1 since 10:00" in out.splitlines()
 
 
+def test_running_pipeline_job_is_listed(workspace):
+    """beads-orch-r32a: a pipeline tick shows in Jobs while it runs, as for tickets and merges."""
+    ws = workspace()
+    _state(
+        ws,
+        runs={"1-1": {"kind": "pipeline", "db": REPO, "started": "2026-10-17T10:00:00", "pid": 1}},
+    )
+    out = ws.orch("status")
+    assert f"  1-1 pipeline {REPO} since 10:00" in out.splitlines()
+
+
 def test_no_running_marker(workspace):
     ws = workspace()
     assert "Jobs: none" in ws.orch("status").splitlines()
