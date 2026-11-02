@@ -64,7 +64,7 @@ from .gitops import (
     test_line,
 )
 from .state import decisions_text, memories_text, q_all, q_open_for
-from .util import direct_url_editable, git, log, program_path, run_temp, sh, temp_env
+from .util import TERM_ENV, direct_url_editable, git, log, program_path, run_temp, sh, temp_env
 
 GIT_CHECK_TIMEOUT_S = 30
 
@@ -639,6 +639,7 @@ def _run_once(db, tid, tool, cwd, cmd, senv, snapshot, keep_role_labels, suffix,
             "ORCH_RUN_ID": run_id,
             "ORCH_RESULT_FILE": str(rf),
         }
+        | TERM_ENV
     )
     exc = None
     leftovers = []
