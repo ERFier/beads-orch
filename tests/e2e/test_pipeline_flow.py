@@ -284,7 +284,7 @@ def _command_setup(ws, template):
     toml = ws.sys / "orch.toml"
     toml.write_text(
         toml.read_text(encoding="utf-8")
-        + f'\n[repos.{REPO}.pipeline]\nsteps = ["command:install"]\n'
+        + f'\n[repos.{REPO}.pipeline]\nsteps = ["command:install", "restart-self"]\n'
         + f"[repos.{REPO}.pipeline.commands]\ninstall = {json.dumps(template)}\n",
         encoding="utf-8",
     )

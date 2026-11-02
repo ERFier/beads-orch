@@ -1021,6 +1021,12 @@ def _check_pipeline_table(db: str, repo: dict, roles: dict) -> dict:
             raise ConfigError(f"{where} steps: step {step!r} needs a propose step before it")
         if step == "follow-up" and "release" in steps and "release" not in seen:
             raise ConfigError(f"{where} steps: step {step!r} needs a release step before it")
+        if step == "command:install" and (
+            len(seen) + 1 >= len(steps) or steps[len(seen) + 1] != "restart-self"
+        ):
+            raise ConfigError(
+                f"{where} steps: step 'command:install' must be directly followed by 'restart-self'"
+            )
         seen.append(step)
     rb = table.get("release_branch", PIPELINE_DEFAULTS["release_branch"])
     if "release_branch" in table and (not isinstance(rb, str) or not BRANCH_RE.fullmatch(rb)):
