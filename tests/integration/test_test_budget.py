@@ -194,13 +194,6 @@ def test_unset_budget_and_no_reference_store_result(budget):
     assert e.rec["test_budget"] == {} and e.calls == []
 
 
-def test_test_debt_replay_with_lost_state_reuses_the_keyed_ticket(budget, monkeypatch):
-    e = budget
-    e.keyed = ["td-9"]  # the label scan of the budget check misses it (e.open is empty)
-    merge(e)
-    assert [c for c in e.calls if c[0] == "create"] == []
-
-
 def test_open_test_debt_ticket_gets_the_data(budget):
     e = budget
     e.open = [{"id": "td-1", "labels": ["test-debt"], "status": "open"}]
@@ -257,6 +250,7 @@ def bdlog(budget, monkeypatch):
         e.n.append(1)
         row = {"id": f"new-{len(e.n)}", "status": "open"}
         row["labels"] = args[args.index("-l") + 1].split(",")
+        row["description"] = args[args.index("-d") + 1]
         e.rows[db].append(row)
         return {"id": row["id"]}
 
@@ -392,6 +386,20 @@ def test_req178_ac_one_note_or_one_candidate_and_no_other_write(
         assert data_of(written(e)[1])["epic"] == "epic"
     else:
         assert steps(e) == [*pre, ("create", f"Pay test debt of change {title}"), ("close", "epic")]
+
+
+def test_test_debt_replay_with_lost_state_reuses_the_keyed_ticket(bdlog):
+    e = bdlog
+    assert merge(e) == (True, "", "")
+    (row,) = e.rows["db"]
+    assert row["description"].endswith("\n\norch-key: test-debt:db:epic")
+    row["labels"] = []  # the label scan misses it; only the marker finds it
+    e.bd.clear()
+    del e.rec["test_budget"]  # lost state: the check runs again
+    gitops._test_budget("db", "epic", K, e.rec, s=e.s)
+    assert [c for c in e.bd if c[1] == "create"] == []
+    notes = [c for c in e.bd if c[1] == "update" and c[2] == row["id"]]
+    assert len(notes) == 1
 
 
 def test_req178_b_two_over_budget_changes_one_candidate_one_note(bdlog):
