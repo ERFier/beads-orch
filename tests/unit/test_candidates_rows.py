@@ -180,3 +180,100 @@ def test_req147_c_unknown_field_name_with_escape_is_cleaned_and_cut():
     (m,) = [x for x in msgs if x.startswith("ignored unknown field")]
     assert "\x1b" not in m and "\x07" not in m
     assert len(m.split("field ", 1)[1]) <= 80
+
+
+# --- REQ-502: bug batches, verdicts and overlaps ---
+
+
+def _bug_e(autonomy_origin, *, bug_batches=(), triage=(), overlaps=()):
+    e = _e([_b("a", "x-3")])
+    e.update(
+        bug_batches=list(bug_batches),
+        triage=list(triage),
+        overlaps=list(overlaps),
+        bug_origin=dict(autonomy_origin),
+        ticket="x-1",
+        at="t",
+        db="x",
+        open=None,
+        shown=None,
+    )
+    return e
+
+
+def _bb(name, *ids):
+    return {"name": name, "bugs": list(ids), "reason": "r"}
+
+
+def _tr(i):
+    return {"id": i, "verdict": "design-sized", "reason": "big"}
+
+
+def test_req502_level_0(monkeypatch):
+    calls = []
+    monkeypatch.setattr(cand, "label_add", lambda *a: calls.append(a))
+    e = _bug_e({}, bug_batches=[_bb("fix", "x-8", "x-9")], triage=[_tr("x-8")])
+    e["shown"] = {"ticket": "x-1", "at": "t", "keys": ["batch:a", "bugs:fix", "tr:0"]}
+    keys, msg = cand.accept_keys(e, 0, ["all"])
+    assert keys == [] and msg is not None and "autonomy 0" in msg
+    assert calls == []
+
+
+def test_req502_agent_filed_tickets_at_level_2():
+    e = _bug_e({"x-8": "agent"}, triage=[_tr("x-8")])
+    assert "tr:0" in cand.auto_keys(e)
+
+
+def test_req502_human_filed_ticket_at_level_3():
+    e = _bug_e({"x-9": "human", "x-8": "agent"}, bug_batches=[_bb("fix", "x-8", "x-9")])
+    assert "bugs:fix" not in cand.auto_keys(e)
+    rs = cand.rows(e, [])
+    assert [r.key for r in rs] == ["batch:a", "bugs:fix"]
+    e["shown"] = {"ticket": "x-1", "at": "t", "keys": [r.key for r in rs]}
+    assert cand.accept_keys(e, 3, ["2"]) == (["bugs:fix"], None)
+
+
+def test_req502_overlap_shown_only(monkeypatch):
+    calls = []
+    monkeypatch.setattr(cand, "label_add", lambda *a: calls.append(a))
+    e = _bug_e({}, overlaps=[{"id": "x-7", "with": "x-3", "reason": "same file"}])
+    rs = cand.rows(e, [])
+    assert [r.key for r in rs] == ["batch:a"]
+    text = "\n".join(cand.render_table(e, rs, autonomy=1, expedited=[]))
+    assert "x-7 overlaps x-3: same file" in text
+    js = cand.render_json(e, rs, autonomy=1, expedited=[])
+    assert js["overlaps"] == [{"id": "x-7", "with": "x-3", "reason": "same file"}]
+    assert cand.auto_keys(e) == ["batch:a"] and calls == []
+
+
+def test_req502_accept_after_new_ranking_is_refused_as_changed():
+    e = _bug_e({"x-8": "agent"}, triage=[_tr("x-8")])
+    e["shown"] = {"ticket": "x-1", "at": "t", "keys": ["batch:a", "tr:0"]}
+    assert cand.accept_keys(e, 2, ["all"]) == (["batch:a", "tr:0"], None)
+    e["at"] = "t2"  # a new ranking replaced the shown one
+    assert cand.accept_keys(e, 2, ["all"]) == ([], cand.CHANGED_MSG)
+    e["at"], e["ticket"] = "t", "x-2"
+    assert cand.accept_keys(e, 2, ["1"]) == ([], cand.CHANGED_MSG)
+
+
+def test_req502_shown_key_missing_from_ranking_is_refused_as_changed():
+    e = _bug_e({"x-8": "agent"}, triage=[_tr("x-8")])
+    e["shown"] = {"ticket": "x-1", "at": "t", "keys": ["batch:a", "tr:1", "bugs:gone"]}
+    assert cand.accept_keys(e, 2, ["all"]) == ([], cand.CHANGED_MSG)
+
+
+def test_req502_mixed_origin_batch_not_auto_but_accept_all_applies_it():
+    e = _bug_e(
+        {"x-8": "agent", "x-9": "human"},
+        bug_batches=[_bb("fix", "x-8", "x-9"), _bb("own", "x-8")],
+        triage=[_tr("x-9")],
+    )
+    assert cand.auto_keys(e) == ["batch:a", "bugs:own"]
+    e["shown"] = {"ticket": "x-1", "at": "t", "keys": [r.key for r in cand.rows(e, [])]}
+    keys, msg = cand.accept_keys(e, 3, ["all"])
+    assert msg is None and "bugs:fix" in keys and "tr:0" in keys
+
+
+def test_req502_unknown_origin_counts_as_not_agent_filed():
+    e = _bug_e({}, bug_batches=[_bb("fix", "x-8")], triage=[_tr("x-8")])
+    assert cand.auto_keys(e) == ["batch:a"]

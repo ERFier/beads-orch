@@ -107,3 +107,8 @@ def test_fake_agent_fail_writes_nothing(tmp_path, monkeypatch):
     results = _run_fake(tmp_path, monkeypatch, ["a-1"], {"FAKE_PROPOSE_FAIL": "1"})
     assert results == []
     assert not (tmp_path / "openspec").exists()
+
+
+def test_prompt_asks_for_a_bugs_line():
+    text = PROMPT.read_text(encoding="utf-8")
+    assert "`Bugs: <id>, <id>`" in text and "plan no task for those bugs" in text
