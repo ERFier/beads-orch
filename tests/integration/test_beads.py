@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import subprocess
 import sys
 import threading
@@ -15,6 +14,7 @@ import pytest
 from beads_orch import beads
 from beads_orch.beads import bd_create, flaky_note
 from beads_orch.config import C
+from tests.conftest import install_blocked_close_refuser
 
 DB = "csaf-toolkit"
 TITLE = f"Flaky tests in the {DB} gate"
@@ -366,40 +366,15 @@ def test_write_gate_command_failing_bd_does_not_raise(
     assert f"{tid}: gate command not written" in out and "secret-cmd" not in out
 
 
-def test_merged_ticket_closes_despite_a_blocker_added_meanwhile(
-    workspace, monkeypatch, tmp_path, capsys
-):
+def test_non_merge_close_stays_non_forced_when_blocked(workspace, monkeypatch, tmp_path):
     ws = workspace()
     _load(ws)
-    log = tmp_path / "bd.log"
-    monkeypatch.setenv("FAKE_BD_LOG", str(log))
-    real = shutil.which("bd")
-    assert real
-    wrapbin = tmp_path / "wrapbin"
-    wrapbin.mkdir()
-    wrapper = wrapbin / "bd"
-    wrapper.write_text(
-        "#!/bin/sh\n"
-        'if [ "$1" = close ] && [ "$2" = "$FAKE_BD_REFUSE_BLOCKED_CLOSE" ]; then\n'
-        '  for a in "$@"; do [ "$a" = --force ] && exec ' + real + ' "$@"; done\n'
-        '  echo "Error: cannot close blocked issue $2 (blocked by x-1)'
-        ' (use --force to override)" >&2\n'
-        "  exit 1\n"
-        "fi\n"
-        "exec " + real + ' "$@"\n'
-    )
-    wrapper.chmod(0o755)
+    install_blocked_close_refuser(tmp_path, monkeypatch)
     blocker = bd_create(DB, "blocker", "d", [])
-    tid = bd_create(DB, "merged work", "d", [])
+    tid = bd_create(DB, "work", "d", [])
     assert beads.dep_add(DB, tid, blocker)
     monkeypatch.setenv("FAKE_BD_REFUSE_BLOCKED_CLOSE", tid)
-    monkeypatch.setenv("PATH", f"{wrapbin}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("FAKE_BD_BLOCKER", blocker)
     with pytest.raises(subprocess.CalledProcessError):
         beads.bd_close(DB, tid, "Rejected")
-    beads.bd_close(DB, tid, "Merged into develop")
-    x = ws.issues(DB)[tid]
-    assert x["status"] == "closed"
-    assert x["close_reason"] == "Merged into develop"
-    assert f"{tid}: closing merged ticket despite open blockers" in capsys.readouterr().out
-    closes = [ln for ln in log.read_text().splitlines() if "close" in ln and tid in ln]
-    assert [("--force" in ln) for ln in closes][-2:] == [False, True]
+    assert ws.issues(DB)[tid]["status"] != "closed"

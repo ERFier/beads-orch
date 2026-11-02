@@ -336,6 +336,37 @@ def write_failing_bd(directory: Path) -> None:
     script.chmod(0o755)
 
 
+def install_blocked_close_refuser(tmp_path: Path, monkeypatch) -> None:
+    """Put a `bd` wrapper first on PATH that refuses `close <id>` without --force like real bd.
+
+    Active for the id in FAKE_BD_REFUSE_BLOCKED_CLOSE; names FAKE_BD_BLOCKER as the blocker and
+    logs the refused call to FAKE_BD_LOG in the fake's row shape. Everything else runs the fake.
+    """
+    real = shutil.which("bd")
+    assert real
+    wrapbin = tmp_path / "wrapbin"
+    wrapbin.mkdir()
+    wrapper = wrapbin / "bd"
+    wrapper.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, os, sys\n"
+        "a = sys.argv[1:]\n"
+        "if a[:1] == ['close'] and a[1:2] == [os.environ.get('FAKE_BD_REFUSE_BLOCKED_CLOSE')]"
+        " and '--force' not in a:\n"
+        "    if os.environ.get('FAKE_BD_LOG'):\n"
+        "        with open(os.environ['FAKE_BD_LOG'], 'a') as f:\n"
+        "            f.write(json.dumps({'argv': a, 'beads_dir': os.environ.get('BEADS_DIR')})"
+        " + '\\n')\n"
+        '    print(f"Error: cannot close blocked issue {a[1]} (blocked by "\n'
+        "          f\"{os.environ.get('FAKE_BD_BLOCKER')}) (use --force to override)\","
+        " file=sys.stderr)\n"
+        "    sys.exit(1)\n"
+        f"os.execv({real!r}, [{real!r}, *a])\n"
+    )
+    wrapper.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{wrapbin}{os.pathsep}{os.environ['PATH']}")
+
+
 def git(*args, cwd):
     subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True)
 
