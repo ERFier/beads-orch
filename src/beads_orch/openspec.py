@@ -14,6 +14,9 @@ from .config import C, base_of
 MARKER = "proposal.md"
 TASK = re.compile(r"^\s*-\s*\[[ xX]\]\s*(?P<id>\d+(?:\.\d+)+)\.?\s+(?P<text>.*)$", re.MULTILINE)
 NAME = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+TOP_KEY = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*):")
+MAX_CONFIG_BYTES = 51_200
+GENERATED_KEYS = ("context", "rules")
 
 TEMPLATE_HEADINGS = frozenset({"proposal", "change"})
 
@@ -89,3 +92,58 @@ def config_text(db: str) -> str:
     }
     flat = {k: re.sub(r"\r\n|\r|\n", " ", str(v)) for k, v in values.items()}
     return Template(C.prompt_text("openspec-config.yaml")).safe_substitute(**flat)
+
+
+def top_level_blocks(text: str) -> list[tuple[str | None, str]]:
+    """Split YAML text into (key, block) pairs; a top-level key is a column-0 `key:` line.
+
+    Lines before the first key come first with key None. The blocks concatenate to `text`.
+    """
+    blocks: list[tuple[str | None, list[str]]] = []
+    for line in text.splitlines(keepends=True):
+        m = TOP_KEY.match(line)
+        if m:
+            blocks.append((m.group(1), [line]))
+        elif blocks:
+            blocks[-1][1].append(line)
+        else:
+            blocks.append((None, [line]))
+    return [(k, "".join(ls)) for k, ls in blocks]
+
+
+def has_context(text: str) -> bool:
+    return any(k == "context" for k, _ in top_level_blocks(text))
+
+
+def _ensure_newline(text: str) -> str:
+    return text if not text or text.endswith("\n") else text + "\n"
+
+
+def merge_config(old: str | None, new: str, force: bool) -> str:
+    """Merge the generated `context` and `rules` blocks of `new` into `old` (ADR-0091)."""
+    if old is None:
+        result = new
+    else:
+        old_blocks = top_level_blocks(old)
+        if not force:
+            for key in GENERATED_KEYS:
+                if any(k == key for k, _ in old_blocks):
+                    raise ValueError(
+                        f"openspec/config.yaml already has a {key!r} block; use --force to replace"
+                    )
+        kept = [b for k, b in old_blocks if k not in GENERATED_KEYS]
+        new_blocks = top_level_blocks(new)
+        parts = _ensure_newline("".join(kept))
+        if not any(k == "schema" for k, _ in old_blocks):
+            parts_new = [b for k, b in new_blocks if k == "schema"]
+            parts = "".join(parts_new) + parts
+        adds = [b for k, b in new_blocks if k in GENERATED_KEYS]
+        result = parts
+        for b in adds:
+            result = _ensure_newline(result) + _ensure_newline(b)
+    size = len(result.encode("utf-8"))
+    if size > MAX_CONFIG_BYTES:
+        raise ValueError(
+            f"openspec/config.yaml would be {size} bytes, over the limit of {MAX_CONFIG_BYTES}"
+        )
+    return result

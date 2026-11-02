@@ -24,7 +24,7 @@ def load(monkeypatch, tmp_path, repo_extra="", prompts=None):
 
 
 def run(fmt, repo=None, cmd=cli.cmd_spec_context):
-    return cmd(SimpleNamespace(repo=repo, format=fmt))
+    return cmd(SimpleNamespace(repo=repo, format=fmt, write=False, force=False))
 
 
 EXTRA = 'adr_dir = "doc/decisions"\ntest_command = "make check"\n'
@@ -94,3 +94,33 @@ def test_req471_alias_output(monkeypatch, tmp_path, capsys):
     got = capsys.readouterr()
     assert got.out == expected
     assert "spec-context --format speckit" in got.err
+
+
+GEN = "schema: spec-driven\n\ncontext: |\n  gen\n\nrules:\n  proposal:\n    - gen\n"
+
+
+def test_req470_other_keys_kept():
+    old = "schema: custom\n# keep me\nextra: 1\n"
+    out = openspec.merge_config(old, GEN, force=False)
+    assert out.startswith(old)
+    assert out.count("schema:") == 1
+    assert "context: |\n  gen\n" in out and "\nrules:\n" in out
+
+
+def test_req470_existing_context_refused():
+    with pytest.raises(ValueError, match="context"):
+        openspec.merge_config("schema: x\ncontext: |\n  mine\n", GEN, force=False)
+
+
+def test_req470_forced_replacement():
+    old = "schema: x\ncontext: |\n  mine\n\nrules:\n  old: 1\nextra: 1\n"
+    out = openspec.merge_config(old, GEN, force=True)
+    assert "mine" not in out and "old: 1" not in out
+    assert out.startswith("schema: x\nextra: 1\n")
+    assert out.count("schema:") == 1 and "  gen\n" in out
+
+
+def test_req470_too_large():
+    old = "extra: " + "x" * openspec.MAX_CONFIG_BYTES + "\n"
+    with pytest.raises(ValueError, match="51200"):
+        openspec.merge_config(old, GEN, force=False)
