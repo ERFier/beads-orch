@@ -2,7 +2,8 @@
 
 In-process on real temporary repositories with the fake `bd`. Every Git call of `gitops` and
 `approval` goes through one recorder, a hook sits between the decision and the merge gate, and
-"the next pass" is a second `gitops.merge_or_hold` call on the same state dict.
+"the next pass" is a second `gitops.merge_or_hold` call followed by the merge queue
+(`loop._merge_pending_ready`), the only place that merges (beads-orch-x6g9), on the same state dict.
 """
 
 from __future__ import annotations
@@ -12,7 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import approval, gitops
+from beads_orch import approval, gitops, loop
 from beads_orch.config import C
 from tests.integration.test_req_merge_mechanics import Recorder, commit, g, human_commit
 
@@ -64,6 +65,7 @@ def env(workspace, tmp_path, monkeypatch):
 
     monkeypatch.setattr(gitops, "merge_into", merge_into)
     monkeypatch.setattr(gitops, "do_merge", do_merge)
+    monkeypatch.setattr(loop, "do_merge", do_merge)  # the merge queue calls its own import
     gates = []
 
     def run_gate(*a, **k):
@@ -112,6 +114,7 @@ def _change(env, readme="readme change\n"):
 
 def _pass(env, tid):
     gitops.merge_or_hold(DB, gitops.issue(DB, tid), env.s)
+    loop._merge_pending_ready(env.s)
 
 
 def _entry(env, tid):
