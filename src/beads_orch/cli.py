@@ -66,6 +66,7 @@ from .beads import (
     role_of,
 )
 from .config import (
+    AGENT_ANSWERERS,
     CONFIG_NAME,
     C,
     ConfigError,
@@ -554,8 +555,14 @@ def cmd_questions(a):
             or "No triaged questions."
         )
         return
-    qs = [q for q in q_all() if not q.get("answer") and (a.all or q.get("answerer") == "human")]
-    print("\n\n".join(q_display(q) for q in qs) or "No open questions.")
+    open_qs = [q for q in q_all() if not q.get("answer")]
+    qs = [q for q in open_qs if a.all or q.get("answerer") == "human"]
+    text = "\n\n".join(q_display(q) for q in qs)
+    agents = 0 if a.all else sum(1 for q in open_qs if q.get("answerer") in AGENT_ANSWERERS)
+    if agents:
+        line = f"{agents} waiting for an answer agent (orch questions --all lists them)"
+        text = f"{text}\n\n{line}" if text else line
+    print(text or "No open questions.")
 
 
 def cmd_answer(a):
@@ -801,6 +808,7 @@ def _inflight_lines(db: str, items: list[dict], s: dict, questions: list[dict]) 
                 lines.append(f"     {one_line(x['id'], 80)}:{line[2:]}")
     asks = [
         f"     {one_line(q['blocks'], 80)}: {q['id']} ({q.get('answerer', '?')}"
+        f"{', answer agent' if q.get('answerer') in AGENT_ANSWERERS else ''}"
         f"{', asked for human' if q.get('triage_role') and q.get('answerer') != 'human' else ''}) "
         f"{one_line(q.get('question'), 80)}"
         for q in questions
