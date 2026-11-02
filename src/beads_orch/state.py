@@ -11,7 +11,7 @@ import re
 import subprocess
 import time
 import unicodedata
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from datetime import time as datetime_time
@@ -281,11 +281,37 @@ class _State(dict):
     _base: dict
 
 
-def load_state() -> _State:
+def _read_state_doc(who: str) -> dict:
+    """The one reader of state.json: {} when missing; RuntimeError when unreadable or no object."""
     try:
-        raw: dict = json.loads(C.state_file.read_text(encoding="utf-8"))
+        doc = json.loads(C.state_file.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        raw = {}
+        return {}
+    except (OSError, ValueError) as exc:
+        raise RuntimeError(
+            f"{who}: cannot read {C.state_file.name}: {clean_reason(str(exc))}"
+        ) from None
+    if not isinstance(doc, dict):
+        raise RuntimeError(f"{who}: cannot read {C.state_file.name}: expected an object")
+    return doc
+
+
+def _write_state_doc(doc: dict) -> None:
+    """The one writer of state.json: temp file, then atomic replace."""
+    tmp = C.state_file.with_name("state.json.tmp")
+    tmp.write_text(json.dumps(doc, indent=2, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, C.state_file)
+
+
+def _rewrite_state(fn: Callable[[dict], dict], who: str) -> None:
+    """Under the state lock: read and validate the disk document, write what `fn(disk)` returns."""
+    with state_lock():
+        _write_state_doc(fn(_read_state_doc(who)))
+
+
+def load_state() -> _State:
+    # No lock: writers replace the file atomically, so a read sees a whole document.
+    raw = _read_state_doc("state")
     s = _State(raw)
     for k in ("tickets", "reviews", "wps", "index"):
         s.setdefault(k, {})
@@ -362,29 +388,21 @@ def reserve_ids(
     now: str,
 ) -> list[str]:
     """Read, prune, choose and record ids in one state lock hold (ADR-0051)."""
-    with state_lock():
-        try:
-            disk = json.loads(C.state_file.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            disk = {}
-        except (OSError, ValueError) as exc:
-            raise RuntimeError(
-                f"ids: cannot read {C.state_file.name}: {clean_reason(str(exc))}"
-            ) from None
-        if not isinstance(disk, dict):
-            raise RuntimeError(f"ids: cannot read {C.state_file.name}: expected an object")
+    printed: list[str] = []
+
+    def update(disk: dict) -> dict:
         ids = _section(disk, "ids").copy()
         base_top = counted_top(base_found)
         remaining: list[IdNumber] = []
         pattern = re.compile(re.escape(f"{db}:{prefix}") + r"(\d{1,6})")
-        for key in list(ids):
-            match = pattern.fullmatch(key)
+        for name in list(ids):
+            match = pattern.fullmatch(name)
             if match is None:
                 continue
             digits = match[1]
             number = IdNumber(int(digits), len(digits))
             if base_top is not None and number.value <= base_top.value:
-                del ids[key]
+                del ids[name]
             else:
                 remaining.append(number)
         highest = counted_top([*found, *remaining])
@@ -392,14 +410,14 @@ def reserve_ids(
         width = highest.width if highest is not None else (4 if prefix == "ADR-" else 1)
         if start + count - 1 > 999999:
             raise RuntimeError(f"ids: no {prefix} ids of 6 digits left in {db}")
-        printed = [f"{prefix}{number:0{width}d}" for number in range(start, start + count)]
+        printed.extend(f"{prefix}{number:0{width}d}" for number in range(start, start + count))
         for id_ in printed:
             ids[f"{db}:{id_}"] = {"ticket": owner, "at": now}
         disk["ids"] = ids
-        tmp = C.state_file.with_name("state.json.tmp")
-        tmp.write_text(json.dumps(disk, indent=2, ensure_ascii=False), encoding="utf-8")
-        os.replace(tmp, C.state_file)
-        return printed
+        return disk
+
+    _rewrite_state(update, "ids")
+    return printed
 
 
 def take_remote_run(db: str, backend: str, cap: int, today: str) -> bool:
@@ -409,13 +427,10 @@ def take_remote_run(db: str, backend: str, cap: int, today: str) -> bool:
     count is on disk before the submit (ADR-0079 Decision 7). A malformed entry counts as 0 and
     is rewritten, a new day resets the count, and the write keeps today's entries only.
     """
-    with state_lock():
-        try:
-            disk = json.loads(C.state_file.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            disk = {}
-        if not isinstance(disk, dict):
-            raise RuntimeError(f"remote runs: cannot read {C.state_file.name}: expected an object")
+    allowed = False
+
+    def update(disk: dict) -> dict:
+        nonlocal allowed
         old = disk.get("remote_runs")
         runs: dict[str, dict] = {}
         for repo, per in (old if isinstance(old, dict) else {}).items():
@@ -433,10 +448,10 @@ def take_remote_run(db: str, backend: str, cap: int, today: str) -> bool:
             count += 1
         runs.setdefault(db, {})[backend] = {"day": today, "count": count}
         disk["remote_runs"] = runs
-        tmp = C.state_file.with_name("state.json.tmp")
-        tmp.write_text(json.dumps(disk, indent=2, ensure_ascii=False), encoding="utf-8")
-        os.replace(tmp, C.state_file)
-        return allowed
+        return disk
+
+    _rewrite_state(update, "remote runs")
+    return allowed
 
 
 _ID_SET_FIELDS = ("tickets",)
@@ -509,18 +524,13 @@ def _merge_records(base, mine, disk):
 
 
 def save_state(s):
-    C.data.mkdir(parents=True, exist_ok=True)
-    lock_path = C.data / "state.lock"
-    fd = _acquire_lock(lock_path)
-    try:
-        try:
-            disk = json.loads(C.state_file.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            disk = {}
+    changed_tickets: list[str] = []
+    merged_doc: list[dict] = []
 
+    def update(disk: dict) -> dict:
         base = getattr(s, "_base", {})
         merged = copy.deepcopy(disk)
-        changed_tickets: list[str] = []
+        merged_doc.append(merged)
 
         # Per-entry merge for dict sections.
         for section in _DICT_SECTIONS:
@@ -585,12 +595,10 @@ def save_state(s):
                 merged[k] = s[k]
             else:
                 merged.pop(k, None)
+        return merged
 
-        tmp = C.state_file.with_name("state.json.tmp")
-        tmp.write_text(json.dumps(merged, indent=2, ensure_ascii=False), encoding="utf-8")
-        os.replace(tmp, C.state_file)
-    finally:
-        _release_lock(lock_path, fd)
+    _rewrite_state(update, "state")
+    merged = merged_doc[0]
 
     # Refresh the base so the next save sees only deltas made after this one.
     if hasattr(s, "_base"):
