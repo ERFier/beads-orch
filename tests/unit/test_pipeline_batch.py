@@ -403,3 +403,11 @@ def test_req507_without_integration_branches_nothing_moves(bugs_env):
     assert bugs_env.parents == []
     assert s["specs"]["sys:openspec/changes/doctor"]["tickets"] == {}
     assert len([x for x in bugs_env.logs if "no integration branches" in x]) == 1
+
+
+def test_req507_bug_a_bug_batch_already_took_stays_and_is_logged(bugs_env):
+    bugs_env.rows["x-7"]["parent"] = "bb-epic"  # a bug batch's epic holds it
+    s = bugs_env.run()
+    assert bugs_env.parents == []
+    assert s["specs"]["sys:openspec/changes/doctor"]["tickets"] == {}
+    assert len([x for x in bugs_env.logs if "x-7 keeps the direct path" in x]) == 1
