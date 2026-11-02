@@ -1147,7 +1147,8 @@ def _orphan_reviews(db: str, tid: str, pending: dict, s: dict) -> list[str]:
 def _recover_review(db: str, tid: str, entry: dict, s: dict) -> bool | None:
     """Adopt the review a killed run of `tid` left. True: adopted; False: none; None: ambiguous.
 
-    The mapping is saved before the hold label is written, and repeating it is harmless.
+    The pending record stays until the hold label is written: a crash or a failed label write
+    before that leaves it for the next start, and repeating the adoption is harmless.
     """
     pkey = key(db, tid)
     pending = s.get("pending_reviews", {}).get(pkey)
@@ -1157,8 +1158,8 @@ def _recover_review(db: str, tid: str, entry: dict, s: dict) -> bool | None:
     if len(found) > 1:
         log(f"{tid}: several candidate reviews ({', '.join(found)}); none adopted")
         return None
-    s["pending_reviews"].pop(pkey, None)
     if not found:
+        s["pending_reviews"].pop(pkey, None)
         save_state(s)
         return False
     rid = found[0]
@@ -1166,6 +1167,8 @@ def _recover_review(db: str, tid: str, entry: dict, s: dict) -> bool | None:
     tstate(s, db, rid)
     save_state(s)
     label_add(db, tid, "awaiting-review")
+    s["pending_reviews"].pop(pkey, None)
+    save_state(s)
     log(f"recovered interrupted run: {tid}, adopted review {rid}")
     return True
 
