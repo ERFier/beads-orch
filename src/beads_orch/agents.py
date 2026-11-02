@@ -20,7 +20,7 @@ from typing import NamedTuple
 
 import beads_orch
 
-from . import agent_env as _agent_env, approval, containers, hooks, journal, pool, progress, strategies
+from . import agent_env, approval, containers, hooks, journal, pool, progress, strategies
 from .beads import (
     GATE_KEY,
     HOLD_LABELS,
@@ -674,7 +674,7 @@ def _run_once(db, tid, tool, cwd, cmd, senv, snapshot, keep_role_labels, suffix,
                     timeout=C.general.get("timeout_s", 3600),
                     extra_env=env,
                     group=True,
-                    **_agent_env.agent_env(C.data),
+                    **agent_env.agent_env(C.data),
                     run_id=run_id,
                     label=tid,
                     nice=schedule.current().nice,

@@ -11,8 +11,7 @@ from pathlib import Path
 import pytest
 
 import beads_orch
-from beads_orch import secrets, util
-from beads_orch import doctor
+from beads_orch import doctor, secrets, util
 from beads_orch.util import scrub_env, sh
 
 SRC = Path(beads_orch.__file__).parent
