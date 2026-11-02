@@ -113,6 +113,7 @@ def test_req264_change_merge_is_queued_and_holds_the_integration_key(monkeypatch
     monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
     monkeypatch.setattr(gitops, "ticket_base", lambda db, i, s: "develop")
     monkeypatch.setattr(gitops, "hold_for_approval", lambda db, i, s: (False, None))
+    monkeypatch.setattr(gitops, "save_state", lambda s: None)
     monkeypatch.setattr(gitops, "label_add", lambda db, tid, lab: labels.append(lab))
     monkeypatch.setattr(gitops, "do_merge", lambda *a, **k: pytest.fail("merged inline"))
     monkeypatch.setattr(
