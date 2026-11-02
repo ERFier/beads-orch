@@ -51,6 +51,8 @@ absolute path; a relative path with a directory part is not accepted. When `gate
 is used the shell must be POSIX-compatible. An invalid value stops every `orch` command
 with exit 2 (on reload the previous configuration is kept). Preflight resolves and probes
 the shell and logs `preflight: gate shell is <resolved>`.
+Gate processes, including `gate_setup`, get fixed `COLUMNS=200` and `LINES=50` so width-dependent
+output does not depend on the terminal orch runs in.
 
 ## Container engine (`[containers]`, ADR-0083)
 
@@ -930,6 +932,7 @@ A result without a valid batch fails the run: the previous ranking stays, the ra
 - `merge` appends the duplicates' text to the target's notes and closes them; `split` creates new candidates (label `openspec-candidate` only) linked as `related` to the original and closes the original; `close` closes with the covering work in the reason.
 - No write adds a `role:` label. A ranking never creates a dispatchable ticket, and agents inside an agent run cannot trigger writes (`rank`, `accept` and `pin` are refused there).
 - Raising or lowering `autonomy` takes effect at the next stored ranking and the next `accept`. Batch labels already written stay.
+- **`orch candidates` output.** Every row has one state. `applied` (with the word `applied` after the row) is done. `applied automatically at autonomy N (pending until the next pass)` is a batch, a `link`, or an agent-filed bug batch or verdict that levels 2 and 3 apply by themselves; it is pending until the next pass runs. `needs accept` is every other open row, and at level 0 every row. The footer counts the rows that need accept and names their numbers (`Needs accept: rows 4, 5 (2 of 6 rows).`, or `No row needs accept.`), then `Accept with: ...`; at level 0 it says that `accept` is refused. `--json` keeps its fields and adds, per row, `state` (`applied`, `auto` or `needs_accept`), `needs_accept` and `auto` booleans, and at the top level `needs_accept`, the list of row numbers that need accept.
 
 ### Commands and triggers
 
@@ -1777,6 +1780,7 @@ Agents run in a scrubbed environment and call orch back through a generated wrap
 - `ORCH_RESULT_FILE`: the absolute path of the result file orch reads after the run (`<run directory>/.orch-result.json`). `orch-agent result` writes there from any working directory. orch never reads the variable back.
 - `PATH`, with `<data_dir>/bin` first.
 - `TMPDIR`, `TEMP` and `TMP`: the run's own temp dir below `[workspace] temp_root`, shared with its continuation run and removed afterwards ([Per-run temp dirs](#per-run-temp-dirs-workspace-temp_root-adr-0042)). The agent's own test runs inherit it.
+- `COLUMNS=200` and `LINES=50`: fixed so width-dependent output (argparse help, etc.) does not depend on the terminal orch runs in.
 
 **Variables orch scrubs:** `ORCH_CONFIG`, `VIRTUAL_ENV`, `PYTHONHOME` and `PYTHONPATH` are removed, and so are `DOCKER_HOST`, `DOCKER_CONTEXT`, `DOCKER_CERT_PATH`, `DOCKER_TLS_VERIFY`, `CONTAINER_HOST`, `CONTAINER_CONNECTION` and `CONTAINER_SSHKEY` ([Container engine](#container-engine-containers-adr-0083)). The interpreter's scripts directory (and the active venv's `bin`) is removed from `PATH`. An agent therefore neither sees the `orch.toml` path nor gets orch's Python environment.
 

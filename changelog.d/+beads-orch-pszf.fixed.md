@@ -1,0 +1,1 @@
+`orch candidates` now shows for every row whether it is applied, applied automatically at the current autonomy level, or needs `orch candidates accept`; the footer counts the rows that need accept and names their numbers, and at autonomy 0 it says that accept is refused. `--json` adds the per-row fields `state`, `needs_accept` and `auto`, and the top-level `needs_accept` list.
