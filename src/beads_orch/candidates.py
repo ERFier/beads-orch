@@ -1506,6 +1506,47 @@ def _hk_text(p: dict) -> str:
     return f"link   {ids}" + (f" ↔ {target}" if target else "")
 
 
+_NEEDS = "needs accept"
+
+
+def _auto_set(e: dict, autonomy: int) -> set[str]:
+    """The keys orch applies by itself at this level (auto_keys at levels 2 and 3)."""
+    return set(auto_keys(e)) if autonomy >= 2 else set()
+
+
+def _state(r: Row, auto: set[str]) -> str:
+    """One state per row: 'applied', 'auto' (applied by orch at the next pass) or 'needs_accept'."""
+    if r.applied:
+        return "applied"
+    return "auto" if r.key in auto else "needs_accept"
+
+
+def _state_line(state: str, autonomy: int) -> str | None:
+    """The indented line under a row that is not applied yet; None for an applied row."""
+    if state == "applied":
+        return None
+    if state == "auto":
+        return f"        applied automatically at autonomy {autonomy} (pending until the next pass)"
+    return f"        {_NEEDS}"
+
+
+def _footer(rs: list[Row], states: dict[str, str], autonomy: int) -> list[str]:
+    """The count of rows that need accept, with their numbers, and the closing line."""
+    need = [str(r.n) for r in rs if states[r.key] == "needs_accept"]
+    if not need:
+        out = ["No row needs accept."]
+    else:
+        out = [f"Needs accept: rows {', '.join(need)} ({len(need)} of {len(rs)} rows)."]
+    if autonomy == 0:
+        out.append(
+            "Autonomy 0: orch writes nothing to candidates, and orch candidates accept is "
+            "refused ([candidates] autonomy)."
+        )
+    else:
+        out.append("Accept with: orch candidates accept <n> ... | all")
+    return out
+
+
 def _open_line(o: dict | None, needs_human: bool) -> str | None:
     if o is None:
         return None
@@ -1546,6 +1587,13 @@ def render_table(
     if expedited:
         out.append("Expedited (fixed; orch expedite):")
         out += [f"   {_s(m['kind'])} {_s(m['id'])} ({_s(m['db'])})" for m in expedited]
+    auto = _auto_set(e, autonomy)
+    states = {r.key: _state(r, auto) for r in rs}
+
+    def tail(r: Row) -> list[str]:
+        line = _state_line(states[r.key], autonomy)
+        return [] if line is None else [line]
+
     batches = [r for r in rs if r.key.startswith("batch:")]
     if batches or e["pinned"]:
         out.append("Batches:")
@@ -1554,7 +1602,7 @@ def render_table(
         marker = "pinned" if r.pinned else "expedited" if r.expedited else ""
         out.append(
             f"{r.n:>3}  {_s(b['name']):<14}  {_s(b['size']) or '-'}  {marker:<9}  "
-            f"{_ids_text(b['candidates'], e['pinned'])}"
+            f"{_ids_text(b['candidates'], e['pinned'])}" + ("  applied" if r.applied else "")
         )
         if b["blocked_by"]:
             out.append(f"        blocked by: {_ids_text(b['blocked_by'])}")
@@ -1562,6 +1610,7 @@ def render_table(
             out.append(f"        bugs: {_ids_text(b['bugs'])}")
         if b["reason"]:
             out.append(f"        {_reason(b['reason'])}")
+        out += tail(r)
     out += [f"   pinned candidate {_s(n, 200)} is not in this ranking" for n in missing_pinned(e)]
     bb = [r for r in rs if r.key.startswith("bugs:")]
     if bb:
@@ -1571,6 +1620,7 @@ def render_table(
         out.append(f"{r.n:>3}  {text}  applied" if r.applied else f"{r.n:>3}  {text}")
         if r.item["reason"]:
             out.append(f"        {_reason(r.item['reason'])}")
+        out += tail(r)
     tr = [r for r in rs if r.key.startswith("tr:")]
     if tr:
         out.append("Verdicts:")
@@ -1579,6 +1629,7 @@ def render_table(
         out.append(f"{r.n:>3}  {text}  applied" if r.applied else f"{r.n:>3}  {text}")
         if r.item["reason"]:
             out.append(f"        {_reason(r.item['reason'])}")
+        out += tail(r)
     if e.get("overlaps"):
         out.append("Overlaps (information only, no key):")
     for o in e.get("overlaps", []):
@@ -1592,10 +1643,8 @@ def render_table(
         out.append(f"{r.n:>3}  {text:<40}  applied" if r.applied else f"{r.n:>3}  {text}")
         if r.item["reason"]:
             out.append(f"        {_reason(r.item['reason'])}")
-    if autonomy == 0:
-        out.append("Autonomy 0: orch writes nothing to candidates ([candidates] autonomy).")
-    else:
-        out.append("Accept with: orch candidates accept <n> ... | all")
+        out += tail(r)
+    out += _footer(rs, states, autonomy)
     return out
 
 
@@ -1609,11 +1658,21 @@ def render_json(
 ) -> dict:
     """The object of `orch candidates --json`; strings cleaned like the table's."""
     o = e["open"]
+    auto = _auto_set(e, autonomy)
+    states = {r.key: _state(r, auto) for r in rs}
     rows_out: list[dict] = []
     for r in rs:
         p = r.item
         common = {"n": r.n, "key": r.key}
-        flags = {"pinned": r.pinned, "expedited": r.expedited, "applied": r.applied}
+        state = states[r.key]
+        flags = {
+            "pinned": r.pinned,
+            "expedited": r.expedited,
+            "applied": r.applied,
+            "state": state,
+            "needs_accept": state == "needs_accept",
+            "auto": state == "auto",
+        }
         if r.key.startswith("batch:"):
             body = {
                 "type": "batch",
@@ -1668,6 +1727,7 @@ def render_json(
         "expedited": [{k: _s(m[k]) for k in ("db", "kind", "id", "since")} for m in expedited],
         "pinned": [_s(x) for x in e["pinned"]],
         "missing_pinned": [_s(x) for x in missing_pinned(e)],
+        "needs_accept": [r["n"] for r in rows_out if r["needs_accept"]],
         "rows": rows_out,
         "bug_batches": [r for r in rows_out if r["key"].startswith("bugs:")],
         "triage": [r for r in rows_out if r["key"].startswith("tr:")],
