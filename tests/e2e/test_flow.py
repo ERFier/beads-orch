@@ -3884,8 +3884,11 @@ def test_run_once_reads_bd_ready_once_per_database_and_pass(workspace, tmp_path,
     # 295 (was 287): beads-orch-x6g9, the merge queue job reads and labels what the review job
     # used to merge inline
     # 296 (was 295): beads-orch-3cs4.5, creating the review child looks it up by key first
-    # 298 (was 296): beads-orch-3cs4.7, the extra bd show of cmd_backlog and ensure_ticket lookups
-    assert len(names) <= 298, len(names)
+    # 297 (was 296): beads-orch-3cs4.6, orch ask creates its question through beads.ensure_ticket,
+    # whose find_keyed reads `bd list` once per ask (crash-replay idempotency; approved in
+    # beads-orch-3cs4.10/.11/.12)
+    # 299 (was 297): beads-orch-3cs4.7, the extra bd show of cmd_backlog and ensure_ticket lookups
+    assert len(names) <= 299, len(names)
 
 
 def test_notify_and_next_ticket_use_the_ready_rows_without_bd_show(monkeypatch):

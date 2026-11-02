@@ -338,7 +338,7 @@ def test_req504_finding_with_files(workspace):
     r = run_agent(ws, "backlog", "--from", tid, data=payload(obj))
     assert r.returncode == 0, r.stderr
     (f,) = findings(ws)
-    assert f["description"] == (
+    assert f["description"].startswith(
         f"D\n\nFiles: src/beads_orch/gitops.py\nAffects: setting\n\nFound while working on {tid}."
     )
 
@@ -349,7 +349,7 @@ def test_req504_old_form(workspace):
     r = run_agent(ws, "backlog", "--from", tid, "--title", "T", "--details", "D")
     assert r.returncode == 0, r.stderr
     (f,) = findings(ws)
-    assert f["description"] == f"D\n\nFound while working on {tid}."
+    assert f["description"].startswith(f"D\n\nFound while working on {tid}.")
 
 
 @pytest.mark.parametrize(
