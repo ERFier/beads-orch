@@ -505,3 +505,50 @@ def test_init_templates_describe_every_work_and_plan_role(tmp_path, monkeypatch,
             desc = rc.get("description")
             assert desc, name
             assert len(desc) <= 500 and "\n" not in desc, name
+
+
+def _git_main(path):
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=path, check=True)
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "x",
+        ],
+        cwd=path,
+        check=True,
+    )
+
+
+def test_req480_inventory_of_a_project(tmp_path, monkeypatch, capsys):
+    import json
+
+    _git_main(tmp_path)
+    (tmp_path / "go.mod").write_text("module x\n", encoding="utf-8")
+    for d in (".beads", "openspec", "docs/adr"):
+        (tmp_path / d).mkdir(parents=True)
+    monkeypatch.chdir(tmp_path)
+    cmd_init(types.SimpleNamespace(workspace=False, force=False, detect=True, json=True))
+    inv = json.loads(capsys.readouterr().out)
+    assert inv["base_branch"] == {"value": "main", "detected": True}
+    assert inv["test_command"] == {"value": "go test ./...", "detected": True}
+    assert inv["beads"] is True
+    assert inv["spec_formats"] == ["openspec"]
+    assert inv["decision_sources"] == ["docs/adr"]
+    assert not (tmp_path / "orch.toml").exists()
+
+
+@pytest.mark.parametrize("opts", [{"detect": True}, {"json": True}])
+def test_req480_incomplete_options(tmp_path, monkeypatch, opts):
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(SystemExit) as e:
+        cmd_init(types.SimpleNamespace(workspace=False, force=False, **opts))
+    assert e.value.code == 2
+    assert not (tmp_path / "orch.toml").exists()
