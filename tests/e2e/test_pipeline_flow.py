@@ -134,7 +134,9 @@ def test_req157_steps_after_a_change_close_its_candidates_then_wait_for_a_human(
     assert _bd_log_closes(log) == [["close", a, "--reason", reason]]
     [(tid, task)] = _titled(ws, f"Pipeline of {REPO}: check").items()
     assert task["labels"] == ["human-task"] and task["priority"] == 2
-    assert task["description"].endswith("Look at the result.\n\nClose this ticket when done.")
+    assert task["description"].endswith(
+        f"Look at the result.\n\nClose this ticket when done.\n\norch-key: human:{e['run']}:1:human:check"
+    )
     assert e["state"] == "waiting" and e["index"] == 1 and e["ticket"] == tid
 
     ws.bd(REPO, "close", tid)  # before this orch process started: a human accepts it by resume
@@ -380,3 +382,26 @@ def test_command_fails_hold_names_the_step_and_keeps_the_tail(workspace):
     out = ws.orch("run", "--once")
     assert f"{other} ({REPO}): starting" in out
     assert _state(ws)["pipeline"][REPO]["state"] == "held"
+
+
+def test_a_human_task_created_before_state_was_lost_is_adopted_not_duplicated(workspace):
+    ws = workspace(plugin_files=["plugins/p.py"])
+    _setup(
+        ws,
+        ["close-candidates", "human:check"],
+        human=f'\n[repos.{REPO}.pipeline.human]\ncheck = "Look at the result."\n',
+    )
+    _finish_change(ws, proposed=[{"change": "x", "batch": "b", "candidates": [], "ticket": "t"}])
+    ws.orch("run", "--once")
+    ws.orch("run", "--once")
+    [(tid, _)] = _titled(ws, f"Pipeline of {REPO}: check").items()
+
+    def lose(s):  # orch stopped after bd create, before the state with the ticket was saved
+        e = s["pipeline"][REPO]
+        e["ticket"], e["state"] = None, "running"
+
+    _edit(ws, lose)
+    ws.bd(REPO, "close", tid)  # the human closed it during the downtime
+    ws.orch("run", "--once")
+    assert list(_titled(ws, f"Pipeline of {REPO}: check")) == [tid]
+    assert _state(ws)["pipeline"][REPO]["ticket"] == tid

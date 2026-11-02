@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import config, gitops, hooks, pipeline
+from beads_orch import beads, config, gitops, hooks, pipeline
 from beads_orch.config import C, ConfigError
 
 NOW = datetime(2026, 10, 19, 12, 0, tzinfo=UTC)
@@ -36,6 +36,8 @@ def env(monkeypatch):
         out.created.append((db, title, desc, lbls, prio, parent, itype))
         return f"h-{len(out.created)}"
 
+    for lookup in ("open_issues", "all_issues"):  # the key lookup finds no ticket
+        monkeypatch.setattr(beads, lookup, lambda db: [])
     monkeypatch.setattr(pipeline, "bd_create", bd_create)
     monkeypatch.setattr(pipeline, "bd_close", lambda db, tid, why: out.closed.append((tid, why)))
     monkeypatch.setattr(
@@ -1045,6 +1047,7 @@ def test_human_step_creates_one_task_and_waits_until_it_is_closed(env):
     assert desc == (
         "orch's change pipeline of sys waits for this task (step human:check, change chg).\n\n"
         "Look at it?[31m\n\nClose this ticket when done."
+        "\n\norch-key: human:r1:0:human:check"
     )
     e = s["pipeline"]["sys"]
     assert e["state"] == "waiting" and e["ticket"] == "h-1"
@@ -1061,7 +1064,7 @@ def test_human_step_without_text_and_with_failures(env, monkeypatch):
     tick(s)
     assert env.created[0][2] == (
         "orch's change pipeline of sys waits for this task (step human:check, change chg).\n\n"
-        "Close this ticket when done."
+        "Close this ticket when done.\n\norch-key: human:r1:0:human:check"
     )
 
     def down(*a):
