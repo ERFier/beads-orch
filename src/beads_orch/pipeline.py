@@ -1966,8 +1966,8 @@ def _merge_base_into_release(
         return _fail(f"branch {base} not found")
     reuse = tuple(x for x in (main_merge, rel.get("back")) if isinstance(x, str))
     with release_worktree(db, rel["version"], branch, rel["commit"], reuse) as path:
-        merged, paths = merge_base_into(path, f"refs/heads/{base}")
-        if not merged:
+        state, paths = merge_base_into(path, f"refs/heads/{base}")
+        if state != "merged":
             shown = one_line(clean(", ".join(paths[:5])), 250)
             return _fail(
                 f"{base} moved since the release and the merge back conflicts in {shown}; "
