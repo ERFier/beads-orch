@@ -1,1 +1,1 @@
-Records with a malformed `tickets` value no longer stop the spec sync or the change-branch lookup.
+A malformed bug-batch record in the state no longer stops the spec sync.
