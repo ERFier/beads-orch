@@ -6,6 +6,7 @@ import json
 import os
 import time
 import unicodedata
+from types import SimpleNamespace
 
 import pytest
 
@@ -71,7 +72,7 @@ def test_same_entry_concurrent_change_later_wins_and_logged(st, capsys):
     save_state(s2)
     result = json.loads((st / "state.json").read_text(encoding="utf-8"))
     assert result["tickets"]["t1"] == {"v": "second"}
-    assert "concurrent" in capsys.readouterr().out.lower()
+    assert "changed on disk by another writer" in capsys.readouterr().out
 
 
 def test_concurrent_spec_record_change_keeps_cleared_open_plan(st):
@@ -98,9 +99,12 @@ def test_concurrent_spec_record_change_keeps_cleared_open_plan(st):
         ({}, {"a": ["1"], "c": ["3"]}, {"c": ["3"]}),  # mine removed a, disk added c
         ({"a": ["1", "2"]}, {"a": ["1"], "c": ["3"]}, {"a": ["1", "2"], "c": ["3"]}),
         (["a", "b"], ["a", "c"], ["a", "b", "c"]),
+        ({"a": ["2"]}, {"a": ["3"]}, {"a": ["2"]}),  # same id changed by both: saver wins
+        ({}, {"a": ["3"]}, {}),  # saver removed a, disk changed it: removal wins
+        ({"a": ["2"]}, {}, {}),  # disk removed a, saver changed it: removal wins
     ],
 )
-def test_concurrent_spec_record_tickets_merge_as_union(st, mine, disk, expected):
+def test_concurrent_spec_record_tickets_merge_as_union(st, mine, disk, expected, capsys):
     key = "db:openspec/changes/x"
     s0 = load_state()
     s0.setdefault("specs", {})[key] = {"tickets": {"a": ["1"]} if isinstance(mine, dict) else ["a"]}
@@ -113,6 +117,23 @@ def test_concurrent_spec_record_tickets_merge_as_union(st, mine, disk, expected)
     save_state(s_mine)
     result = json.loads((st / "state.json").read_text(encoding="utf-8"))
     assert result["specs"][key]["tickets"] == expected
+    out = capsys.readouterr().out
+    if mine == {"a": ["2"]} and disk == {"a": ["3"]}:
+        line = next(ln for ln in out.splitlines() if "WARNING" in ln)
+        assert "tickets: a (kept the saver's ['2'], dropped disk's ['3'])" in line
+        assert "kept both" not in line
+    elif mine == {} and disk == {"a": ["3"]}:
+        line = next(ln for ln in out.splitlines() if "WARNING" in ln)
+        assert "tickets: a (kept the saver's removal, dropped disk's ['3'])" in line
+        assert "kept both" not in line
+    elif mine == {"a": ["2"]} and disk == {}:
+        line = next(ln for ln in out.splitlines() if "WARNING" in ln)
+        assert "tickets: a (kept disk's removal, dropped the saver's ['2'])" in line
+        assert "kept both" not in line
+    elif disk != ({"a": ["1"]} if isinstance(mine, dict) else ["a"]) and mine != disk:
+        assert "merged per entry, kept both: tickets" in out
+        assert "disk change is lost: none" in out
+        assert "WARNING" not in out
 
 
 # ------------------------------------------------------------------ lock tests
@@ -522,15 +543,171 @@ def test_req108_malformed_expedited_loads(st, value):
     assert s["expedited"] == value
 
 
-def test_expedited_concurrent_change_s_wins(st, capsys):
-    s1 = load_state()
-    s2 = load_state()
-    s1["expedited"] = [dict(_M1)]
-    s2["expedited"] = [dict(_M2)]
-    save_state(s1)
-    save_state(s2)
-    assert _disk(st)["expedited"] == [_M2]
-    assert "state: concurrent change to 'expedited'; s wins" in capsys.readouterr().out
+@pytest.mark.parametrize("keep_other", [True, False], ids=["keeps-other", "prunes-last"])
+@pytest.mark.parametrize("cli_first", [True, False], ids=["cli-first", "job-first"])
+def test_expedited_concurrent_cli_add_and_job_prune_both_kept(st, capsys, keep_other, cli_first):
+    from beads_orch import loop
+
+    other = {"db": "a", "kind": "ticket", "id": "a-2", "since": "2026-10-17T10:03:00+00:00"}
+    _write(st, {"expedited": [dict(_M2), other] if keep_other else [dict(_M2)]})
+    job = load_state()
+    cli = load_state()
+    cli["expedited"] = [*cli["expedited"], dict(_M3)]
+    open_by_db = {"a": [{"id": "a-2"}] if keep_other else []}
+    if cli_first:
+        save_state(cli)
+    loop._prune_expedited(job, open_by_db)  # the real prune path; saves job
+    if not cli_first:
+        save_state(cli)
+    assert [m["id"] for m in _disk(st)["expedited"]][-1] == "b-7"
+    assert "a-1" not in [m["id"] for m in _disk(st)["expedited"]]
+    assert ("a-2" in [m["id"] for m in _disk(st)["expedited"]]) == keep_other
+    if cli_first:
+        assert job["expedited"] == _disk(st)["expedited"]
+    assert "merged per entry, kept both" in capsys.readouterr().out
+
+
+def test_expedited_same_identity_added_twice_warns_and_keeps_saver(st, capsys):
+    _write(st, {"expedited": []})
+    first = load_state()
+    second = load_state()
+    first["expedited"] = [dict(_M2)]
+    second["expedited"] = [{**_M2, "since": "2026-10-17T11:00:00+00:00"}]
+    save_state(first)
+    save_state(second)
+    assert _disk(st)["expedited"] == [{**_M2, "since": "2026-10-17T11:00:00+00:00"}]
+    line = next(x for x in capsys.readouterr().out.splitlines() if "WARNING" in x)
+    assert "a-1" in line
+    assert "2026-10-17T11:00:00" in line  # kept
+    assert "2026-10-17T10:01:00" in line  # dropped
+
+
+_Q = {"cls": "quota", "until": "2026-01-01T00:00:00+00:00", "detail": "q", "expired": False}
+_MANUAL = {"cls": "manual", "until": None, "detail": "", "by": "me", "since": "s", "expired": False}
+
+
+def test_stale_pause_expiry_keeps_newer_manual_pause(st, capsys):
+    _write(st, {"paused": {"claude": dict(_Q)}})
+    job = load_state()
+    cli = load_state()
+    cli["paused"]["claude"] = dict(_MANUAL)
+    save_state(cli)
+    job["paused"]["claude"]["expired"] = True  # what _expire_pauses does
+    save_state(job)
+    assert _disk(st)["paused"]["claude"] == _MANUAL
+    assert job["paused"]["claude"] == _MANUAL
+    assert "WARNING" in capsys.readouterr().out
+
+
+def test_stale_pause_removal_keeps_newer_manual_pause(st):
+    _write(st, {"paused": {"claude": dict(_Q)}})
+    job = load_state()
+    cli = load_state()
+    cli["paused"]["claude"] = dict(_MANUAL)
+    save_state(cli)
+    job["paused"].pop("claude")  # what handle_unavailable does after a clean run
+    save_state(job)
+    assert _disk(st)["paused"]["claude"] == _MANUAL
+
+
+@pytest.mark.parametrize("cls", ["quota", "network"])
+def test_stale_automatic_pause_keeps_concurrent_manual_pause(st, cls, monkeypatch):
+    from beads_orch import kinds
+
+    monkeypatch.setattr(kinds, "set_status", lambda *a, **k: None)
+    monkeypatch.setattr(kinds, "notify_event", lambda *a, **k: None)
+    monkeypatch.setattr(kinds, "emit", lambda *a, **k: None)
+
+    _write(st, {"paused": {}})
+    job = load_state()
+    cli = load_state()
+    cli["paused"]["claude"] = dict(_MANUAL)
+    save_state(cli)
+    # the job's copy predates the manual pause, so it creates a provider pause itself
+    meta = {"provider": "claude", "kind": cls, "detail": "d"}
+    assert kinds.handle_unavailable("db", "t-1", 1, job, meta)
+    save_state(job)
+    assert _disk(st)["paused"]["claude"] == _MANUAL
+    assert job["paused"]["claude"] == _MANUAL
+
+
+def test_concurrent_pin_added_while_old_pin_consumed(st):
+    from beads_orch import candidates
+
+    _write(st, {"candidates": {"v": 1, "pins": ["old"]}})
+    job = load_state()
+    cli = load_state()
+    cli["candidates"]["pins"] = ["old", "new"]
+    save_state(cli)
+    candidates.drop_pins(job, [("old", "closed")])
+    save_state(job)
+    assert _disk(st)["candidates"]["pins"] == ["new"]
+    assert job["candidates"]["pins"] == ["new"]
+
+
+@pytest.mark.parametrize("cli_first", [True, False])
+def test_concurrent_pin_reorder_survives_job_consuming_a_pin(st, capsys, cli_first):
+    from beads_orch import candidates
+
+    _write(st, {"candidates": {"v": 1, "pins": ["a", "b", "c"]}})
+    job = load_state()
+    cli = load_state()
+    cli["candidates"]["pins"] = ["c", "b", "a"]
+    candidates.drop_pins(job, [("b", "closed")])
+    for s in (cli, job) if cli_first else (job, cli):
+        save_state(s)
+    assert _disk(st)["candidates"]["pins"] == ["c", "a"]
+    assert "WARNING" not in capsys.readouterr().out
+
+
+def test_concurrent_incompatible_pin_reorders_saver_wins_and_warns(st, capsys):
+    _write(st, {"candidates": {"v": 1, "pins": ["a", "b", "c"]}})
+    job = load_state()
+    cli = load_state()
+    cli["candidates"]["pins"] = ["c", "b", "a"]
+    save_state(cli)
+    job["candidates"]["pins"] = ["b", "a", "c"]
+    save_state(job)
+    assert _disk(st)["candidates"]["pins"] == ["b", "a", "c"]
+    out = capsys.readouterr().out
+    assert "WARNING" in out and '"c", "b", "a"' in out
+
+
+def test_concurrent_diagnostics_name_saver_and_fields(st, capsys):
+    key = "a/c"
+    _write(st, {"specs": {key: {"x": 1, "y": 1, "z": 1}}, "tickets": {"t": {"v": 0}}})
+    job = load_state()
+    state_mod.add_run(job, "j-1", {"kind": "merge", "tid": "t-9"})
+    token = state_mod.current_job.set("j-1")
+    try:
+        other = load_state()
+        other["specs"][key]["x"] = 2
+        other["specs"][key]["y"] = 2
+        other["tickets"]["t"] = {"v": 2}
+        save_state(other)
+        job["specs"][key]["y"] = 3
+        job["specs"][key]["z"] = 3
+        job["tickets"]["t"] = {"v": 3}
+        save_state(job)
+    finally:
+        state_mod.current_job.reset(token)
+    out = capsys.readouterr().out
+    assert "job j-1 (merge t-9)" in out
+    assert "kept from the saver: z; kept from disk: x; changed by both" in out and ": y)" in out
+    assert "WARNING tickets['t'] changed on disk" in out
+    assert _disk(st)["specs"][key] == {"x": 2, "y": 3, "z": 3}
+
+
+def test_concurrent_creation_of_same_spec_is_reported_as_loss(st, capsys):
+    a = load_state()
+    b = load_state()
+    a.setdefault("specs", {})["k"] = {"x": 1}
+    b.setdefault("specs", {})["k"] = {"y": 1}
+    save_state(a)
+    save_state(b)
+    out = capsys.readouterr().out
+    assert "WARNING specs['k']" in out and "merged" not in out
+    assert _disk(st)["specs"]["k"] == {"y": 1}
 
 
 def test_running_marker_without_step_loads(st):
@@ -750,3 +927,112 @@ def test_every_state_path_refuses_an_unreadable_document_alike(st, content, call
         call()
     assert (st / "state.json").read_text(encoding="utf-8") == content
     assert not (st / "state.lock").exists()
+
+
+@pytest.fixture
+def store(monkeypatch):
+    from beads_orch import beads
+
+    out = SimpleNamespace(created=[], rows=[], fail=False, links=[])
+
+    def fake_create(db, title, desc, lbls, prio=2, parent=None, itype="task", **kw):
+        out.created.append((title, parent))
+        out.rows.append(
+            {
+                "id": f"t{len(out.created)}",
+                "title": title,
+                "labels": list(lbls),
+                "description": desc,
+                "status": "open",
+                "parent": parent,
+            }
+        )
+        return out.rows[-1]["id"]
+
+    def listing(db):
+        if out.fail:
+            raise RuntimeError("bd list failed")
+        return list(out.rows)
+
+    monkeypatch.setattr(beads, "bd_create", fake_create)
+    monkeypatch.setattr(beads, "all_issues", listing)
+    monkeypatch.setattr(
+        beads, "open_issues", lambda db: [r for r in listing(db) if r["status"] == "open"]
+    )
+    monkeypatch.setattr(beads, "dep_add", lambda *a: out.links.append(a) or True)
+    return out
+
+
+def test_ensure_ticket_reuses_the_ticket_of_a_key_after_lost_state(store):
+    from beads_orch import beads
+
+    first = beads.ensure_ticket("db", "human:r1:0", "Held", "text", ["human-task"])
+    store.rows[0]["status"] = "closed"  # a human closed it while orch was down
+    again = beads.ensure_ticket("db", "human:r1:0", "Held", "text", ["human-task"])
+    other = beads.ensure_ticket("db", "human:r1:1", "Held", "text", ["human-task"])
+    assert (first, again, other) == ("t1", "t1", "t2")
+    assert store.rows[0]["description"].endswith("\n\norch-key: human:r1:0")
+
+
+def test_ensure_ticket_with_closed_ok_false_creates_a_new_ticket_for_a_new_episode(store):
+    from beads_orch import beads
+
+    beads.ensure_ticket("db", "hold:r1", "Held", "text", [], closed_ok=False)
+    store.rows[0]["status"] = "closed"
+    assert beads.ensure_ticket("db", "hold:r1", "Held", "text", [], closed_ok=False) == "t2"
+
+
+def test_a_failed_lookup_creates_nothing(store):
+    from beads_orch import beads
+
+    store.fail = True
+    with pytest.raises(RuntimeError):
+        beads.ensure_ticket("db", "k", "T", "d", [])
+    with pytest.raises(RuntimeError):
+        beads.create_child("db", "T", "d", [], 2, "p", "task", None, key="k")
+    assert store.created == []
+
+
+def test_create_child_with_a_key_reuses_the_ticket_and_keeps_the_fallback(store, monkeypatch):
+    from beads_orch import beads
+
+    assert beads.create_child("db", "T", "d", [], 2, "p", "task", "f", key="k") == ("t1", True)
+    assert beads.create_child("db", "T", "d", [], 2, "p", "task", "f", key="k") == ("t1", True)
+    assert len(store.created) == 1
+
+    def refuse(db, title, desc, lbls, prio, parent, itype, **kw):
+        if parent == "p":
+            raise RuntimeError("no parent")
+        store.created.append((title, parent))
+        return "t9"
+
+    monkeypatch.setattr(beads, "bd_create", refuse)
+    assert beads.create_child("db", "T", "d", [], 2, "p", "task", "f", key="k2") == ("t9", False)
+    assert store.created[-1] == ("T", "f")
+
+
+def test_create_child_replay_after_a_fallback_creation_reports_it_and_repairs_the_link(
+    store, monkeypatch
+):
+    from beads_orch import beads
+
+    def no_parent(db, title, desc, lbls, prio=2, parent=None, itype="task", **kw):
+        if parent == "p":
+            raise RuntimeError("no parent")
+        return store_create(db, title, desc, lbls, prio, parent, itype, **kw)
+
+    store_create = beads.bd_create
+    monkeypatch.setattr(beads, "bd_create", no_parent)
+
+    def crash(*a):
+        raise KeyboardInterrupt  # cut off before the related link and the state are saved
+
+    with monkeypatch.context() as m:
+        m.setattr(beads, "dep_add", crash)
+        with pytest.raises(KeyboardInterrupt):
+            beads.create_child("db", "T", "d", [], 2, "p", "task", "f", key="k")
+    assert len(store.rows) == 1 and store.links == []
+    again = beads.create_child("db", "T", "d", [], 2, "p", "task", "f", key="k")
+    assert again == ("t1", False)
+    assert len(store.rows) == 1
+    assert store.links == [("db", "t1", "p", "related")]

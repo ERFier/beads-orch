@@ -233,7 +233,8 @@ def test_req390_raising_fingerprint(repo, cfg, fake):
     assert len(_calls(fake, "argv")) == 2
 
 
-def test_req391_flaky_pass_on_rerun(repo, cfg, fake, notes, tmp_path):
+@pytest.mark.parametrize("stage", ["attempt", "release"])
+def test_req391_flaky_pass_on_rerun(repo, cfg, fake, notes, tmp_path, monkeypatch, stage):
     outcomes = tmp_path / "outcomes"
     outcomes.write_text("fail\npass\n")
     opts = {
@@ -241,13 +242,19 @@ def test_req391_flaky_pass_on_rerun(repo, cfg, fake, notes, tmp_path):
         "outcome_file": str(outcomes),
         "failed_tests": ["tests/x.py::t"],
     }
-    _use(cfg, {"attempt": "fake-local"}, {"fake-local": opts})
+    _use(cfg, {stage: "fake-local"}, {"fake-local": opts})
+    lines = _journal(monkeypatch)
     st: dict = {}
-    assert gitops.run_gate("db", _issue(), str(repo), st=st)[0] is True
+    if stage == "attempt":
+        assert gitops.run_gate("db", _issue(), str(repo), st=st)[0] is True
+        assert st["flaky_gates"] == 1
+    else:
+        assert gitops.release_gate("db", repo)[0] is True
     first, second = _calls(fake, "argv")
     assert first[4] == () and second[4] == ("tests/x.py::t",) and second[5] == ""
-    assert st["flaky_gates"] == 1
     assert len(notes) == 1 and "fake-local" in notes[0]
+    if stage == "release":
+        assert (lines[-1]["stage"], lines[-1]["rerun_of"]) == ("rerun", "release")
 
 
 def test_req391_no_rerun_without_option(repo, cfg, fake, notes):

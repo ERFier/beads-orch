@@ -1223,6 +1223,7 @@ def _execute_gate(
 
     A stage whose backends are not exactly `["shell"]` runs through `run_stage` instead
     (ADR-0079); `info` then gets `backend` (who ended the stage or passed flaky) and `extra`.
+    `info["output"]` is the last 2500 characters of the output of the last run, on every path.
     """
     setup = C.repos[db].get("gate_setup", "")
     timeout = C.general.get("timeout_s", 3600)
@@ -1243,6 +1244,8 @@ def _execute_gate(
             info["backend"] = done.backend
             info["extra"] = done.extra
         ok, why, kind = _stage_verdict(done, cmd, request.selector, timeout, ticket, bstage)
+        if info is not None:
+            info["output"] = done.result.output[-2500:]
         flaky = None
         if ok and done.flaky is not None:
             if info is not None:
@@ -1268,6 +1271,8 @@ def _execute_gate(
             stage="rerun" if rerun else stage,
             ticket=ticket,
         )
+        if info is not None:
+            info["output"] = out[-2500:]
         t0, m0 = _take_started((t0, m0))  # the wait for admission is not run time
         end, seconds = journal.now(), time.monotonic() - m0
         peak_rss_mb, cpu_s = _take_readings()
@@ -1556,6 +1561,43 @@ def gate_plan(
     return GatePlan(selected, check, cmd, rule_stage, scope, paths, by_rules, rule_names, rule_note)
 
 
+def _journal_run(
+    run: GateRun,
+    *,
+    db: str,
+    ticket: str,
+    stage: str,
+    scope: str,
+    tests: object = None,
+    rules: Sequence[str] | None = None,
+) -> None:
+    """Journal one gate run: the one rule for every gate, a rerun is stage "rerun" with
+    `rerun_of` the stage it reruns."""
+    _journal_gate(
+        ticket=ticket,
+        repo=db,
+        stage="rerun" if run.rerun else stage,
+        rerun_of=stage if run.rerun else None,
+        command=run.command,
+        start=run.start,
+        end=run.end,
+        duration_s=run.seconds,
+        outcome=run.outcome,
+        flaky=run.rerun and run.outcome == "passed",
+        scope=scope,
+        tests=tests if isinstance(tests, dict) else None,
+        peak_rss_mb=run.peak_rss_mb,
+        cpu_s=run.cpu_s,
+        gate_workers=run.gate_workers,
+        nice=run.nice,
+        cpus=run.cpus,
+        rules=rules if not run.rerun else None,
+        backend=run.backend,
+        steps=run.steps if run.backend is not None else None,
+        fallback_of=run.fallback_of,
+    )
+
+
 def run_gate(
     db, i, path, merge=False, st=None, *, scope: str = "full", changed_base: str | None = None
 ):
@@ -1613,28 +1655,14 @@ def run_gate(
             log(f"{tid}: {stage} gate rerun {text}")
         else:
             log(f"{tid}: {stage} gate {text}" + (", rerun started" if run.more else ""))
-        _journal_gate(
+        _journal_run(
+            run,
+            db=db,
             ticket=str(tid),
-            repo=db,
-            stage="rerun" if run.rerun else stage,
-            rerun_of=stage if run.rerun else None,
-            command=run.command,
-            start=run.start,
-            end=run.end,
-            duration_s=run.seconds,
-            outcome=run.outcome,
-            flaky=run.rerun and run.outcome == "passed",
+            stage=stage,
             scope=scope,
-            tests=tests if isinstance(tests, dict) else None,
-            peak_rss_mb=run.peak_rss_mb,
-            cpu_s=run.cpu_s,
-            gate_workers=run.gate_workers,
-            nice=run.nice,
-            cpus=run.cpus,
-            rules=rule_names if not run.rerun else None,
-            backend=run.backend,
-            steps=run.steps if run.backend is not None else None,
-            fallback_of=run.fallback_of,
+            tests=tests,
+            rules=rule_names,
         )
 
     info: dict[str, str] = {}
@@ -3266,79 +3294,19 @@ def release_worktree(
 
 
 def release_gate(db: str, path: Path, ticket: str = "release") -> tuple[bool, str, str]:
-    """The full gate of the release (`test_command`), journalled with stage "release".
+    """The full gate of the release (`test_command`), run like any gate with stage "release".
 
-    Returns (ok, why, output tail); `why` is empty when the gate passed.
+    It runs through `_execute_gate`: the flaky rerun (`gate_rerun`), the env classification and
+    the journaling of reruns are those of `run_gate`. Returns (ok, why, output tail); `why` is
+    empty when the gate passed.
     """
     cmd = test_cmd({}, db, merge=True)
     if not cmd:
         return False, f"release needs [repos.{db}] test_command", ""
-    timeout = C.general.get("timeout_s", 3600)
     try:
         files = gate_files(str(path), "full", changed=True, changed_base="", report=True)
     except OSError as e:
         return False, f"release gate data files not created: {e}", ""
-    if _stage_backends(db, "release") != ["shell"]:
-        return _release_backends(db, path, cmd, ticket, timeout, files)
-    t0, m0 = journal.now(), time.monotonic()
-    tests = None
-    try:
-        rc, out, setup_failed, _check_failed = _gate_once(
-            db,
-            str(path),
-            C.repos[db].get("gate_setup", ""),
-            cmd,
-            timeout,
-            env=files.env,
-            stage="release",
-            ticket=ticket,
-        )
-        try:
-            tests, problem = journal.junit_summary(Path(files.report))
-        except Exception:  # noqa: BLE001 - a report must not change the gate result
-            tests, problem = None, "failed"
-        if problem:
-            log(f"{ticket}: gate report: {problem}")
-    finally:
-        remove_gate_files(files)
-    t0, m0 = _take_started((t0, m0))  # the wait for admission is not run time
-    seconds = time.monotonic() - m0
-    peak_rss_mb, cpu_s = _take_readings()
-    gate_workers, nice, cpus = _take_profile()
-    if rc is None:
-        outcome, why = "timeout", f"release gate timed out after {timeout} s"
-    elif rc == 0:
-        outcome, why = "passed", ""
-    elif setup_failed:
-        outcome, why = "env", f"gate setup failed (exit {rc})"
-    else:
-        outcome, why = "failed", f"release gate failed (exit {rc})"
-    _journal_gate(
-        ticket=ticket,
-        repo=db,
-        stage="release",
-        rerun_of=None,
-        command=cmd,
-        start=t0,
-        end=journal.now(),
-        duration_s=seconds,
-        outcome=outcome,
-        flaky=False,
-        scope="full",
-        tests=tests if isinstance(tests, dict) else None,
-        peak_rss_mb=peak_rss_mb,
-        cpu_s=cpu_s,
-        gate_workers=gate_workers,
-        nice=nice,
-        cpus=cpus,
-    )
-    return not why, why, out[-2500:]
-
-
-def _release_backends(
-    db: str, path: Path, cmd: str, ticket: str, timeout: int, files: GateFiles
-) -> tuple[bool, str, str]:
-    """`release_gate` for a release stage that is not `["shell"]`: one journal line per run."""
 
     def report(run: GateRun) -> None:
         tests = None
@@ -3349,36 +3317,29 @@ def _release_backends(
                 tests, problem = None, "failed"
             if problem:
                 log(f"{ticket}: gate report: {problem}")
-        _journal_gate(
-            ticket=ticket,
-            repo=db,
-            stage="release",
-            rerun_of="release" if run.rerun else None,
-            command=run.command,
-            start=run.start,
-            end=run.end,
-            duration_s=run.seconds,
-            outcome=run.outcome,
-            flaky=run.rerun and run.outcome == "passed",
-            scope="full",
-            tests=tests if isinstance(tests, dict) else None,
-            peak_rss_mb=run.peak_rss_mb,
-            cpu_s=run.cpu_s,
-            gate_workers=run.gate_workers,
-            nice=run.nice,
-            cpus=run.cpus,
-            backend=run.backend,
-            steps=run.steps if run.backend is not None else None,
-            fallback_of=run.fallback_of,
-        )
+        _journal_run(run, db=db, ticket=ticket, stage="release", scope="full", tests=tests)
 
+    info: dict[str, str] = {}
     try:
-        request = gate_request(db, path, "release", cmd, changed=(), files=files)
-        done = run_stage(db, "release", request, report, ticket=ticket, rerun=False)
+        ok, why, _kind, flaky = _execute_gate(
+            db,
+            cmd,
+            str(path),
+            report,
+            files=files,
+            stage="release",
+            ticket=ticket,
+            backend_stage="release",
+            changed=(),
+            info=info,
+        )
     finally:
         remove_gate_files(files)
-    ok, why, _kind = _stage_verdict(done, cmd, cmd, timeout, ticket, "release")
-    return ok, why, done.result.output[-2500:]
+    if flaky is not None:
+        name = info.get("backend", "shell")
+        noted = cmd if name == "shell" else f"{cmd} [backend {name}]"
+        _record_flaky(db, {"id": ticket}, noted, *flaky)
+    return ok, why, info.get("output", "")
 
 
 def _change_worktree(db: str, name: str) -> Path:
