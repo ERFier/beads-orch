@@ -176,34 +176,26 @@ def create_child(
     """
     extra: dict = {"metadata": metadata} if metadata else {}
     below = False
-
-    # inherit_labels=False applies only below the parent; the fallback creation omits it
-    def make_below(db_, title_, desc_, lbls, prio_, parent_, itype_):
-        nonlocal below
+    new: str | None = None
+    if key is not None:
+        row = find_keyed_row(db, key, closed_ok)  # a failing lookup raises: nothing is created
+        if row is not None:  # adopted after a crash: is it really below the parent?
+            new = str(row["id"])
+            below = row.get("parent") == parent
+        desc = f"{desc}\n\n{ORCH_KEY_PREFIX}{key}"
+    if new is None:
+        # inherit_labels=False applies only below the parent; the fallback creation omits it
         try:
-            tid = bd_create(
-                db_, title_, desc_, lbls, prio_, parent, itype_, inherit_labels=False, **extra
+            new = bd_create(
+                db, title, desc, lbls, prio, parent, itype, inherit_labels=False, **extra
             )
             below = True
-            return tid
         except (RuntimeError, OSError, subprocess.SubprocessError) as error:
             log(
                 f'{parent}: child "{one_line(title, 60)}" not created below {parent}: '
                 f"{one_line(error, 200)}"
             )
-        return bd_create(db_, title_, desc_, lbls, prio_, fallback_parent, itype_, **extra)
-
-    if key is not None:
-        row = find_keyed_row(db, key, closed_ok)
-        if row is not None:  # adopted after a crash: is it really below the parent?
-            new = str(row["id"])
-            below = row.get("parent") == parent
-        else:
-            new = ensure_ticket(
-                db, key, title, desc, lbls, prio, parent, itype, make_below, closed_ok
-            )
-    else:
-        new = make_below(db, title, desc, lbls, prio, parent, itype)
+            new = bd_create(db, title, desc, lbls, prio, fallback_parent, itype, **extra)
     if below:
         return new, True
     try:
