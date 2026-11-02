@@ -1179,7 +1179,7 @@ def _journal_row(e: dict, n: int | None) -> tuple[str, str, str, str, str]:
         v = e.get(key)
         return v if isinstance(v, str) and v else None
 
-    t = _journal_time(e.get("start"))
+    t = _journal_time(e.get("start") or e.get("at"))
     start = f"{t.astimezone():%Y-%m-%d %H:%M:%S}" if t else "-"
     d = e.get("duration_s")
     dur = (
@@ -1187,7 +1187,10 @@ def _journal_row(e: dict, n: int | None) -> tuple[str, str, str, str, str]:
         if type(d) in (int, float) and d == d and abs(d) != float("inf")  # type: ignore[arg-type]
         else None
     )
-    if e.get("type") == "gate":
+    if e.get("type") == "gate_discarded":
+        what = f"gate discarded ({s('target') or '?'} moved)"
+        outcome = "moved"
+    elif e.get("type") == "gate":
         stage = s("stage")
         what = "rerun gate" if stage == "rerun" else f"{stage or '?'} gate"
         outcome = (s("outcome") or "-") + (" flaky" if e.get("flaky") is True else "")
