@@ -4013,17 +4013,22 @@ def test_wip_limit_zero_starts_new_work(workspace, monkeypatch):
     assert loop.next_ticket()[1]["id"] == new
 
 
-def test_agent_question_runs_before_older_new_work_while_held(workspace, monkeypatch):
+@pytest.mark.parametrize("alone", [False, True])
+def test_agent_question_runs_before_older_new_work_while_held(workspace, monkeypatch, alone):
     ws, new = _wip_workspace(workspace)
+    if alone:  # only the answer ticket is dispatchable: the single-candidate shortcut
+        ws.bd("csaf-toolkit", "close", new)
     blocked = ws.bd("csaf-toolkit", "create", "Blocked", "-t", "task", "-d", "x")["id"]
     ws.orch("ask", "--blocks", blocked, "--question", "Q?", "--answerer", "opus")
     asked = next(
         i for i, x in ws.issues("csaf-toolkit").items() if "role:answer-opus" in x["labels"]
     )
     out = ws.orch("run", "--max", "1")
-    assert "new work waits for 3 tickets" in out
     issues = ws.issues("csaf-toolkit")
-    assert issues[asked]["status"] == "closed" and issues[new]["status"] != "closed"
+    assert issues[asked]["status"] == "closed"
+    if not alone:
+        assert "new work waits for 3 tickets" in out
+        assert issues[new]["status"] != "closed"
 
 
 def test_review_runs_while_new_work_held(workspace, monkeypatch):
