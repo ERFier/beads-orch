@@ -410,6 +410,16 @@ def test_req153_f_gate_output_outside_the_changelog_holds(env, files, path):
     assert "Release 0.17.0" not in git(env.repo, "log", "--format=%s", "--all")
 
 
+def test_gate_attaching_head_to_develop_holds_without_moving_any_ref(env):
+    env.repos["sys"]["test_command"] = "git checkout -q develop"
+    develop = rev(env, "develop")
+    e = run(env)
+    held(e, "HEAD of the release worktree is attached to refs/heads/develop")
+    assert env.moves == []
+    assert rev(env, "develop") == develop and rev(env, "chore/release-0.17.0") == env.tip
+    assert "Release 0.17.0" not in git(env.repo, "log", "--format=%s", "--all")
+
+
 @pytest.mark.req("REQ-153")
 def test_req153_f_modified_tracked_file_holds(env):
     env.repos["sys"]["test_command"] = "echo y >> src/app.py"

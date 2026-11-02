@@ -1871,6 +1871,11 @@ def _release_commit(ctx: StepContext, rel: dict, directory: str, filename: str) 
         if bad is not None:
             return _fail(f"release commit changes {bad} outside the changelog")
         branch = rel["branch"]
+        r = git("symbolic-ref", "-q", "HEAD", cwd=path, check=False)
+        if r.returncode == 0:
+            return _fail(f"HEAD of the release worktree is attached to {(r.stdout or '').strip()}")
+        if r.returncode != 1:
+            return _fail(f"git symbolic-ref failed: {(r.stderr or '').strip()[-200:]}")
         r = git("rev-parse", "HEAD", cwd=path, check=False)
         before = (r.stdout or "").strip()
         if before not in reuse:
