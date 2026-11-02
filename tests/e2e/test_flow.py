@@ -3366,6 +3366,41 @@ def _state_reviews(ws):
     return [k.split(":", 1)[1] for k in json.loads(f.read_text(encoding="utf-8"))["reviews"]]
 
 
+CODEX_CREDITS = (
+    "ERROR: Your workspace is out of credits. Ask your workspace owner to refill in order to "
+    "continue."
+)
+
+
+def test_codex_out_of_credits_pauses_openai_and_reopens_the_ticket(workspace, tmp_path):
+    """ADR-0100: the codex literal is a quota failure: openai paused, ticket open, no attempt."""
+    ws, hook, dump = _rerun_ws(workspace, tmp_path, "codex")
+    marker = _role_hook(tmp_path, "**implementer**", CODEX_CREDITS)
+    tid = _rerun_ticket(ws, marker)
+    out = ws.orch("run", "--max", "1")
+    assert f"{tid}: quota openai until " in out and CODEX_CREDITS in out
+    _assert_untouched(ws, tid, ["role:impl-simple"])
+    entry = _paused(ws)["openai"]
+    assert entry["cls"] == "quota" and entry["detail"] == CODEX_CREDITS
+    assert "anthropic" not in _paused(ws)
+    assert len(_runs_of(dump, tid)) == 1
+
+
+def test_a_ticket_whose_only_tool_has_a_paused_provider_waits(workspace, tmp_path):
+    """ADR-0016 Decision 1: with every listed tool's provider paused, the ticket is not run."""
+    ws, hook, dump = _rerun_ws(workspace, tmp_path, "codex")
+    marker = _role_hook(tmp_path, "**implementer**", CODEX_CREDITS)
+    tid = _rerun_ticket(ws, marker)
+    ws.orch("run", "--max", "1")
+    _assert_untouched(ws, tid, ["role:impl-simple"])
+    out = ws.orch("run", "--max", "1")
+    assert "needs-human" not in ws.issues("csaf-toolkit")[tid]["labels"]
+    assert len(_runs_of(dump, tid)) == 1
+    assert _state_ticket(ws, "csaf-toolkit", tid).get("attempts", 0) == 0
+    assert "openai" in _paused(ws)
+    assert f"{tid}: quota openai" not in out
+
+
 def test_quota_in_an_answer_run_keeps_the_answer_ticket_and_its_role(workspace, tmp_path):
     ws, hook, dump = _rerun_ws(workspace, tmp_path, "claude-code")
     hook.write_text(
