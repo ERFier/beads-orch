@@ -290,3 +290,10 @@ def test_req230_rendered_resolver_prompt(workspace):
     assert "--answerer opus" in out and "--answerer human" in out
     assert "specs, ADRs or decisions" in out and "product decision" in out
     assert "If an answered question on the same point exists" in out
+
+
+@pytest.mark.parametrize("name", ["worker.md", "tester.md", "proposer.md", "merge-resolver.md"])
+def test_req504_backlog_prompts_name_files_and_affects(name):
+    text = _raw(next(p for p in PROMPTS if p.name == name))
+    assert '"files"' in text
+    assert '"affects"' in text
