@@ -407,14 +407,11 @@ class Admission:
             count = sum(not s.need.gate and s.need.tool == need.tool for s in self._running)
             if count >= start.tool_limit:
                 return f"tool {need.tool} at max_parallel {start.tool_limit}"
-        target = (
-            limits.gate_cpu_target
-            if need.gate and limits.gate_cpu_target is not None
-            else limits.cpu_target
-        )
+        share = limits.gate_cpu_target if need.gate else None
+        cpu_check = share is not None or limits.cpu_target is not None
         if not self._running:
             return ""
-        if limits.memory_reserve_mb is None and target is None:
+        if limits.memory_reserve_mb is None and not cpu_check:
             return ""
         if need.mem_mb is None or need.cores is None:
             return "no estimate yet, waits until nothing else runs"
@@ -433,16 +430,24 @@ class Admission:
                     )
             if swap:
                 return "swap use growing"
-        if target is not None and r.load1 is not None:
-            busy = max(r.load1, sum(s.need.cores or 0 for s in self._running))
-            if busy + need.cores > r.cpus * target / 100:
-                target_label = (
-                    "gate target" if need.gate and limits.gate_cpu_target is not None else "target"
-                )
-                return (
-                    f"cpu: busy {busy:.1f} of {r.cpus} cores, need {need.cores:.1f}, "
-                    f"{target_label} {target} %"
-                )
+        if r.load1 is not None:
+            if share is not None:
+                # the gate share counts only running gates; agents and outside load do not count
+                gates = sum(s.need.cores or 0 for s in self._running if s.need.gate)
+                cap = r.cpus * share / 100
+                if gates + need.cores > cap:
+                    return (
+                        f"cpu: gates {gates:.1f} of {cap:.1f} cores, need {need.cores:.1f}, "
+                        f"gate share {share} %"
+                    )
+            cpu_target = limits.cpu_target
+            if cpu_target is not None:
+                busy = max(r.load1, sum(s.need.cores or 0 for s in self._running))
+                if busy + need.cores > r.cpus * cpu_target / 100:
+                    return (
+                        f"cpu: busy {busy:.1f} of {r.cpus} cores, need {need.cores:.1f}, "
+                        f"target {cpu_target} %"
+                    )
         return ""
 
     @contextmanager
