@@ -254,3 +254,21 @@ def test_req280_earlier_stop_file_uses_up_the_triage_at_the_limit(qs, monkeypatc
     kinds.escalate("r", "t-1", "test", rc, {"attempts": 2}, "too many failed attempts", "attempts")
     assert held == [("t-1", "too many failed attempts (after triage csaf-earlier)")]
     assert created == [] and [q["id"] for q in S.q_all()] == ["csaf-earlier"]
+
+
+def test_orch_questions_counts_agent_answered_questions(qs, capsys):
+    from argparse import Namespace
+
+    from beads_orch import cli
+
+    _q("qa", "for the agent", answerer="opus")
+    cli.cmd_questions(Namespace(triaged=False, all=False))
+    assert "1 waiting for an answer agent" in capsys.readouterr().out
+    cli.cmd_questions(Namespace(triaged=False, all=True))
+    out = capsys.readouterr().out
+    assert "[qa]" in out and "waiting for an answer agent" not in out
+    # a question file without a supported answerer is not counted as an agent question
+    _q("qb", "malformed")
+    S.q_save({**S.q_all()[0], "id": "qc", "answerer": None})
+    cli.cmd_questions(Namespace(triaged=False, all=False))
+    assert "1 waiting for an answer agent" in capsys.readouterr().out
