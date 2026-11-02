@@ -42,7 +42,8 @@ If an answered question on the same point exists, name the ticket line or spec c
 ## Out of scope? Record it, don't do it
 ```
 $ORCH backlog --from $TICKET [--type bug] <<'EOF'
-{"title": "Short imperative title", "details": "What you noticed and where"}
+{"title": "Short imperative title", "details": "What you noticed and where",
+ "files": ["optional/repo-relative/path.py"], "affects": ["optional: adr, architecture, setting, contract"]}
 EOF
 ```
 This creates a low-priority ticket linked to yours with `discovered-from`. Never append findings to a Markdown file.
