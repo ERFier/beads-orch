@@ -54,10 +54,12 @@ from .beads import (
     change_value_ok,
     closed_with_labels,
     dep_add,
+    ensure_ticket,
     find_backlog,
     find_db,
     has_label,
     issue,
+    key_part,
     label_rm,
     labels,
     one,
@@ -292,13 +294,16 @@ def _defer_notification(db, tid, blocked) -> bool:
 def _reuse_answer(q, earlier, blocked):
     """Answer a literal repeat from the earlier answer and tell the agent to continue."""
     q["reused_from"] = earlier["id"]
-    q["id"] = bd_create(
+    q["id"] = ensure_ticket(
         q["db"],
+        f"question-reuse:{q['db']}:{q['blocks']}:{earlier['id']}",
         f"Question: {q['question'][:60]}",
         q_format({**q, "id": "new"}),
         ["question"],
         blocked.get("priority", 2),
         root_of(q["blocks"]),
+        create=bd_create,
+        closed_ok=False,
     )
     q_save(q)
     record_answer(q, f"same as {earlier['id']}: {earlier['answer']}", by="orch")
@@ -355,13 +360,24 @@ def cmd_ask(a):
             lbl = f"role:{triage}"
             q["answerer"] = answerer = "opus"
     desc = q_format({**q, "id": "new"})
-    q["id"] = bd_create(
+    canon = json.dumps(
+        {
+            k: (dict(sorted(v.items())) if k == "options" else v)
+            for k, v in {**{k: q[k] for k in same}, "answerer": a.answerer}.items()
+        },
+        sort_keys=True,
+        ensure_ascii=False,
+    )
+    q["id"] = ensure_ticket(
         db,
+        f"question:{db}:{a.blocks}:{key_part(canon)}",
         f"Question: {a.question[:60]}",
         desc,
         ["question", lbl],
         blocked.get("priority", 2),
         root_of(a.blocks),
+        create=bd_create,
+        closed_ok=False,
     )
     if answerer == "human":  # released by the loop if the ask is cut off before the notify
         set_notify_deferred(q, True)  # saves the question under the state lock
