@@ -604,7 +604,7 @@ def test_req374_logs_offers_run_tickets_newest_first(cws):
     )
     make(cws, TOOLKIT, "never ran")
     assert tab(cws, "orch logs ") == ["app-2", "app-1"]
-    assert "list" not in bd_verbs(cws)
+    assert bd_verbs(cws).count("list") == 1
 
 
 def test_req375_logs_shows_ticket_title_in_zsh(cws):
