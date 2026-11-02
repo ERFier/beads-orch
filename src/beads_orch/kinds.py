@@ -771,12 +771,27 @@ def process_work(db, i, role, rc, s):
     if review_role and "security-sensitive" in labels(i):
         review_role = C.general.get("security_review_role", "security-review")
     if review_role:
+        title = f"Review {i.get('title', '')}"[:72]
+        head = f"Review of {tid} on branch {branch}."
+        body = f"{head}\n\nImplementer ({role}): {res.get('summary', '-')}" + (
+            f"\n\nDecision to record: {st['decision']['text']}" if st.get("decision") else ""
+        )
+        pkey = key(db, tid)
+        # the request is recorded before bd create: a run killed before its state save leaves
+        # a review that startup recovery matches by these fields (beads-orch-m6ll)
+        s.setdefault("pending_reviews", {})[pkey] = {
+            "title": title,
+            "role": review_role,
+            "desc": head,
+            "started": time.strftime("%Y-%m-%dT%H:%M:%S"),
+        }
+        save_state(s)
+        # a raising create_child keeps the saved entry: bd create may have stored the review
+        # before its output failed to parse; startup recovery adopts it or clears the entry
         rid, _ = create_child(
             db,
-            f"Review {i.get('title', '')}"[:72],
-            f"Review of {tid} on branch {branch}.\n\nImplementer ({role}): "
-            f"{res.get('summary', '-')}"
-            + (f"\n\nDecision to record: {st['decision']['text']}" if st.get("decision") else ""),
+            title,
+            body,
             [f"role:{review_role}", "review", *_change_labels(i)],
             i.get("priority", 2),
             tid,
@@ -786,7 +801,10 @@ def process_work(db, i, role, rc, s):
         s["reviews"][key(db, rid)] = tid
         tstate(s, db, rid)  # the review's own record carries review_of (ADR-0081 Decision 4)
         st.pop("review_tool", None)
+        save_state(s)
         label_add(db, tid, "awaiting-review")
+        s["pending_reviews"].pop(pkey, None)
+        save_state(s)
         log(f"{tid}: done, review {rid} ({review_role})")
     else:
         merge_or_hold(db, i, s)

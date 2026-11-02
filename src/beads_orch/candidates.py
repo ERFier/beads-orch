@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import dataclasses
 import json
 import re
 import subprocess
@@ -87,6 +88,29 @@ class Ranking:
     batches: list[dict]  # {"name", "candidates", "size", "blocked_by", "reason"}, agent order
     housekeeping: list[dict]  # {"type", "ids", "target", "parts", "reason"}, agent order
     where: dict[str, str]  # candidate id -> database
+    bug_batches: list[dict] = dataclasses.field(default_factory=list)  # {"name", "bugs", "reason"}
+    triage: list[dict] = dataclasses.field(default_factory=list)  # {"id", "verdict", "reason"}
+    overlaps: list[dict] = dataclasses.field(default_factory=list)  # {"id", "with", "reason"}
+    bug_where: dict[str, str] = dataclasses.field(default_factory=dict)  # bug id -> database
+
+
+def bug_where(inp: RankInput) -> dict[str, tuple[str, str | None]]:
+    """id -> (db, role) of every bug row; an id seen with two different dbs is left out."""
+    out: dict[str, tuple[str, str | None]] = {}
+    clash: set[str] = set()
+    rows = inp.doc.get("bugs")
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict):
+            continue
+        bid, db, role = row.get("id"), row.get("db"), row.get("role")
+        if not id_ok(bid) or not isinstance(db, str):
+            continue
+        if bid in out and out[bid][0] != db:
+            clash.add(bid)
+        out.setdefault(bid, (db, role if isinstance(role, str) and role else None))
+    for bid in clash:
+        del out[bid]
+    return out
 
 
 def open_where(inp: RankInput) -> dict[str, str]:
@@ -129,15 +153,65 @@ def _batches(v: object) -> list[dict]:
         if not (isinstance(name, str) and NAME_RE.fullmatch(name)) or b.get("size") not in SIZES:
             continue
         reason = b.get("reason")
+        item = {
+            "name": name,
+            "candidates": _ids(b.get("candidates")),
+            "size": b["size"],
+            "blocked_by": _ids(b.get("blocked_by")),
+            "reason": reason if isinstance(reason, str) else "",
+        }
+        if _ids(b.get("bugs")):
+            item["bugs"] = _ids(b.get("bugs"))
+        out.append(item)
+    return out
+
+
+def _bug_batches(v: object) -> list[dict]:
+    out = []
+    for b in v if isinstance(v, list) else []:
+        if not isinstance(b, dict):
+            continue
+        name = b.get("name")
+        if not (isinstance(name, str) and NAME_RE.fullmatch(name)):
+            continue
+        reason = b.get("reason")
         out.append(
             {
                 "name": name,
-                "candidates": _ids(b.get("candidates")),
-                "size": b["size"],
-                "blocked_by": _ids(b.get("blocked_by")),
+                "bugs": _ids(b.get("bugs")),
                 "reason": reason if isinstance(reason, str) else "",
             }
         )
+    return out
+
+
+def _triage(v: object) -> list[dict]:
+    out = []
+    for x in v if isinstance(v, list) else []:
+        if isinstance(x, dict) and id_ok(x.get("id")) and x.get("verdict") == "design-sized":
+            reason = x.get("reason")
+            out.append(
+                {
+                    "id": x["id"],
+                    "verdict": "design-sized",
+                    "reason": reason if isinstance(reason, str) else "",
+                }
+            )
+    return out
+
+
+def _overlaps(v: object) -> list[dict]:
+    out = []
+    for x in v if isinstance(v, list) else []:
+        if isinstance(x, dict) and id_ok(x.get("id")) and id_ok(x.get("with")):
+            reason = x.get("reason")
+            out.append(
+                {
+                    "id": x["id"],
+                    "with": x["with"],
+                    "reason": reason if isinstance(reason, str) else "",
+                }
+            )
     return out
 
 
@@ -267,6 +341,7 @@ def entry(s: object) -> dict:
     except AttributeError:  # config not loaded yet: no database is known
         dbs = []
     where = raw.get("where")
+    bw = raw.get("bug_where")
     applied, seen = raw.get("applied"), raw.get("done_seen")
     return {
         "v": 1,
@@ -276,6 +351,14 @@ def entry(s: object) -> dict:
         "requested_at": _str_or_none(raw.get("requested_at")),
         "batches": _batches(raw.get("batches")),
         "housekeeping": _housekeeping(raw.get("housekeeping")),
+        "bug_batches": _bug_batches(raw.get("bug_batches")),
+        "triage": _triage(raw.get("triage")),
+        "overlaps": _overlaps(raw.get("overlaps")),
+        "bug_where": {
+            k: v
+            for k, v in (bw.items() if isinstance(bw, dict) else [])
+            if id_ok(k) and isinstance(v, str) and v in dbs
+        },
         "where": {
             k: v
             for k, v in (where.items() if isinstance(where, dict) else [])
@@ -315,6 +398,26 @@ def diff(prev: list[dict], new: list[dict]) -> list[str]:
     return out or ["candidates: no batch moved"]
 
 
+def _bug_diff(prev: list[dict], new: list[dict]) -> list[str]:
+    old = {b["name"]: i for i, b in enumerate(prev, 1)}
+    names = {b["name"] for b in new}
+    out: list[str] = []
+    for i, b in enumerate(new, 1):
+        name, was = b["name"], old.get(b["name"])
+        if was is None:
+            out.append(f"candidates: bug batch {name} new at {i}")
+        elif i < was:
+            out.append(f"candidates: bug batch {name} moved up {was} → {i}")
+        elif i > was:
+            out.append(f"candidates: bug batch {name} moved down {was} → {i}")
+    out += [
+        f"candidates: bug batch {b['name']} gone (was {i})"
+        for i, b in enumerate(prev, 1)
+        if b["name"] not in names
+    ]
+    return out
+
+
 def store(s: dict, db: str, tid: str, ranking: Ranking, now: datetime) -> list[str]:
     """Write a validated ranking into s["candidates"]; return the log lines."""
     old = entry(s)
@@ -339,16 +442,25 @@ def store(s: dict, db: str, tid: str, ranking: Ranking, now: datetime) -> list[s
     e["ticket"] = tid
     e["batches"] = copy.deepcopy(ranking.batches)
     e["housekeeping"] = copy.deepcopy(ranking.housekeeping)
+    e["bug_batches"] = copy.deepcopy(ranking.bug_batches)
+    e["triage"] = copy.deepcopy(ranking.triage)
+    e["overlaps"] = copy.deepcopy(ranking.overlaps)
+    e["bug_where"] = dict(ranking.bug_where)
     e["where"] = dict(ranking.where)
     e["applied"] = []
     e["pins"] = list(old["pinned"])  # also converts a legacy `pinned` list of batch names
     e["pinned"] = []
     proposals = len(ranking.housekeeping)
+    bug_part = ""
+    if ranking.bug_batches or ranking.triage:
+        bug_part = f"{len(ranking.bug_batches)} bug batches, {len(ranking.triage)} verdicts, "
     lines = [
-        f"candidates: ranking {tid} stored: {len(ranking.batches)} batches, {proposals} proposals"
+        f"candidates: ranking {tid} stored: {len(ranking.batches)} batches, "
+        f"{bug_part}{proposals} proposals"
     ]
     if previous is not None:
         lines += diff(previous["batches"], ranking.batches)
+        lines += _bug_diff(old["bug_batches"], ranking.bug_batches)
     lines += [
         f"candidates: legacy pin of batch {_lg(n)} dropped: not in the stored ranking"
         for n in dropped
@@ -364,8 +476,21 @@ def store(s: dict, db: str, tid: str, ranking: Ranking, now: datetime) -> list[s
 
 _UNKNOWN_MAX = 20
 _BLOCKED_MAX = 20
-_TOP_KEYS = ("status", "batches", "housekeeping", "summary")
-_BATCH_KEYS = ("name", "size", "candidates", "blocked_by", "reason")
+_TOP_KEYS = (
+    "status",
+    "batches",
+    "housekeeping",
+    "summary",
+    "bug_batches",
+    "triage",
+    "overlaps",
+)
+_BATCH_KEYS = ("name", "size", "candidates", "blocked_by", "reason", "bugs")
+_BUG_BATCH_KEYS = ("name", "bugs", "reason")
+_TRIAGE_KEYS = ("id", "verdict", "reason")
+_OVERLAP_KEYS = ("id", "with", "reason")
+_BUG_BATCH_MIN = 2
+_BUG_BATCH_MAX = 10
 
 
 def _t(x: object) -> str:
@@ -523,7 +648,11 @@ def _batch(
     names: set[str],
     msgs: list[str],
     unknown: _Unknown,
+    bugs: dict[str, tuple[str, str | None]] | None = None,
+    btaken: dict[str, str] | None = None,
 ) -> dict | None:
+    bugs = {} if bugs is None else bugs
+    btaken = {} if btaken is None else btaken
     if not isinstance(b, dict):
         msgs.append(f"dropped batch #{k}: not an object")
         return None
@@ -552,13 +681,129 @@ def _batch(
         msgs.append(f"dropped batch {name}: no valid candidate")
         return None
     unknown.check(b, _BATCH_KEYS, f"batches[{k - 1}].")
-    return {
+    dbs = {where[x] for x in ids}
+    bug_ids: list[str] = []
+    raw_bugs = b.get("bugs")
+    for x in raw_bugs if isinstance(raw_bugs, list) else []:
+        if not isinstance(x, str) or x not in bugs or bugs[x][1] is None:
+            msgs.append(f"dropped bug {_t(x)} from batch {name}: not a bug row with a role")
+        elif x in btaken:
+            msgs.append(f"dropped bug {x} from batch {name}: already in {btaken[x]}")
+        elif bugs[x][0] not in dbs:
+            msgs.append(f"dropped bug {x} from batch {name}: not in the database of its candidates")
+        elif x in bug_ids:
+            continue
+        elif len(bug_ids) >= _BUG_BATCH_MAX:
+            msgs.append(f"dropped bug {x} from batch {name}: more than {_BUG_BATCH_MAX} bugs")
+        else:
+            bug_ids.append(x)
+    kept = {
         "name": name,
         "candidates": ids,
         "size": b["size"],
         "blocked_by": _blocked_by(b.get("blocked_by"), name, msgs),
         "reason": _reason(b.get("reason")),
     }
+    if bug_ids:
+        kept["bugs"] = bug_ids
+    return kept
+
+
+def _bug_batch(
+    k: int,
+    b: object,
+    bugs: dict[str, tuple[str, str | None]],
+    btaken: dict[str, str],
+    names: set[str],
+    msgs: list[str],
+    unknown: _Unknown,
+) -> dict | None:
+    if not isinstance(b, dict):
+        msgs.append(f"dropped bug batch #{k}: not an object")
+        return None
+    name = b.get("name")
+    if not (isinstance(name, str) and NAME_RE.fullmatch(name)):
+        msgs.append(
+            f"dropped bug batch #{k}: name must match [a-z0-9][a-z0-9-]{{0,39}}, got {_t(name)}"
+        )
+        return None
+    if name in names:
+        msgs.append(f"dropped bug batch {name}: duplicate name")
+        return None
+    unknown.check(b, _BUG_BATCH_KEYS, f"bug_batches[{k - 1}].")
+    ids: list[str] = []
+    raw = b.get("bugs")
+    for x in raw if isinstance(raw, list) else []:
+        if not isinstance(x, str) or x not in bugs or bugs[x][1] is None:
+            msgs.append(f"dropped id {_t(x)} from bug batch {name}: no role")
+        elif x in btaken:
+            msgs.append(f"dropped id {x} from bug batch {name}: already in {btaken[x]}")
+        elif x not in ids:
+            ids.append(x)
+    if len({bugs[x][0] for x in ids}) > 1:
+        msgs.append(f"dropped bug batch {name}: bugs of several repos")
+        return None
+    if not _BUG_BATCH_MIN <= len(ids) <= _BUG_BATCH_MAX:
+        msgs.append(
+            f"dropped bug batch {name}: needs {_BUG_BATCH_MIN} to {_BUG_BATCH_MAX} bugs,"
+            f" got {len(ids)}"
+        )
+        return None
+    return {"name": name, "bugs": ids, "reason": _reason(b.get("reason"))}
+
+
+def _triage_verdicts(
+    v: object,
+    bugs: dict[str, tuple[str, str | None]],
+    msgs: list[str],
+    unknown: _Unknown,
+) -> list[dict]:
+    out: list[dict] = []
+    seen: set[str] = set()
+    for k, x in enumerate(v if isinstance(v, list) else [], 1):
+        if not isinstance(x, dict):
+            msgs.append(f"dropped triage #{k}: not an object")
+        elif x.get("verdict") != "design-sized":
+            msgs.append(f"dropped triage #{k}: verdict must be design-sized")
+        elif not isinstance(x.get("id"), str) or x["id"] not in bugs:
+            msgs.append(f"dropped triage #{k}: not a bug row")
+        elif x["id"] in seen:
+            msgs.append(f"dropped triage #{k}: {x['id']} already has a verdict")
+        elif len(out) >= MAX_PROPOSALS:
+            msgs.append(f"dropped triage #{k}: more than {MAX_PROPOSALS} verdicts")
+        else:
+            unknown.check(x, _TRIAGE_KEYS, f"triage[{k - 1}].")
+            seen.add(x["id"])
+            out.append(
+                {"id": x["id"], "verdict": "design-sized", "reason": _reason(x.get("reason"))}
+            )
+    return out
+
+
+def _overlap_rows(
+    v: object,
+    bugs: dict[str, tuple[str, str | None]],
+    where: dict[str, str],
+    epics: set[str],
+    msgs: list[str],
+    unknown: _Unknown,
+) -> list[dict]:
+    out: list[dict] = []
+    for k, x in enumerate(v if isinstance(v, list) else [], 1):
+        if not isinstance(x, dict):
+            msgs.append(f"dropped overlap #{k}: not an object")
+        elif not isinstance(x.get("id"), str) or x["id"] not in bugs:
+            msgs.append(f"dropped overlap #{k}: id is not a bug row")
+        elif not isinstance(x.get("with"), str) or not (
+            x["with"] in where or x["with"] in bugs or x["with"] in epics
+        ):
+            msgs.append(f"dropped overlap #{k}: with is not a candidate, bug or change epic")
+        elif len(out) >= MAX_PROPOSALS:
+            msgs.append(f"dropped overlap #{k}: more than {MAX_PROPOSALS} overlaps")
+        else:
+            unknown.check(x, _OVERLAP_KEYS, f"overlaps[{k - 1}].")
+            out.append({"id": x["id"], "with": x["with"], "reason": _reason(x.get("reason"))})
+    return out
 
 
 def validate(res: object, inp: RankInput) -> tuple[Ranking | None, list[str]]:
@@ -569,31 +814,69 @@ def validate(res: object, inp: RankInput) -> tuple[Ranking | None, list[str]]:
     unknown = _Unknown(msgs)
     unknown.check(res, _TOP_KEYS, "")
     where = open_where(inp)
+    bugs = bug_where(inp)
+    btaken: dict[str, str] = {}
     raw = res.get("batches")
     raw = raw if isinstance(raw, list) else []
     batches: list[dict] = []
     taken: dict[str, str] = {}
     names: set[str] = set()
     for k, b in enumerate(raw[:MAX_BATCHES], 1):
-        kept = _batch(k, b, where, taken, names, msgs, unknown)
+        kept = _batch(k, b, where, taken, names, msgs, unknown, bugs, btaken)
         if kept is None:
             continue
         batches.append(kept)
         names.add(kept["name"])
         taken.update({x: kept["name"] for x in kept["candidates"]})
+        btaken.update({x: f"batch {kept['name']}" for x in kept.get("bugs", [])})
     if len(raw) > MAX_BATCHES:
         msgs.append(f"dropped {len(raw) - MAX_BATCHES} batches beyond {MAX_BATCHES}")
+    bug_batches: list[dict] = []
+    raw_bb = res.get("bug_batches")
+    raw_bb = raw_bb if isinstance(raw_bb, list) else []
+    for k, bb in enumerate(raw_bb[:MAX_BATCHES], 1):
+        kept_bb = _bug_batch(k, bb, bugs, btaken, names, msgs, unknown)
+        if kept_bb is None:
+            continue
+        bug_batches.append(kept_bb)
+        names.add(kept_bb["name"])
+        btaken.update({x: f"bug batch {kept_bb['name']}" for x in kept_bb["bugs"]})
+    if len(raw_bb) > MAX_BATCHES:
+        msgs.append(f"dropped {len(raw_bb) - MAX_BATCHES} bug batches beyond {MAX_BATCHES}")
+    triage = _triage_verdicts(res.get("triage"), bugs, msgs, unknown)
+    changes = inp.doc.get("changes")
+    epics = {
+        c["epic"]
+        for c in (changes if isinstance(changes, list) else [])
+        if isinstance(c, dict) and isinstance(c.get("epic"), str)
+    }
+    overlaps = _overlap_rows(res.get("overlaps"), bugs, where, epics, msgs, unknown)
     housekeeping = _proposals(res.get("housekeeping"), where, msgs, unknown)
     if unknown.more:
         msgs.append(f"ignored {unknown.more} more unknown fields")
-    if not batches:
+    if not (batches or bug_batches or triage):
         return None, msgs
+    used_bugs = set(btaken)
+    used_bugs.update(x["id"] for x in triage)
+    for o in overlaps:
+        used_bugs.add(o["id"])
+        if o["with"] in bugs:
+            used_bugs.add(o["with"])
     used = set(taken)
     for p in housekeeping:
         used.update(x for x in p.get("ids", []) if x in where)
         if p.get("target") in where:
             used.add(p["target"])
-    return Ranking(batches, housekeeping, {x: where[x] for x in sorted(used)}), msgs
+    ranking = Ranking(
+        batches,
+        housekeeping,
+        {x: where[x] for x in sorted(used)},
+        bug_batches,
+        triage,
+        overlaps,
+        {x: bugs[x][0] for x in sorted(used_bugs)},
+    )
+    return ranking, msgs
 
 
 def _add_label(db: str, tid: str, label: str) -> None:
@@ -646,7 +929,7 @@ def request(s: dict, trigger: str, now: datetime) -> tuple[bool, str, str]:
         "orch ranks the open candidates (label openspec-candidate) of this workspace "
         "and stores the result; see `orch candidates`.\n\nTrigger: " + one_line(trigger, 300),
         [f"role:{cfg['role']}"],
-        3,
+        0,
         None,
         "chore",
     )
