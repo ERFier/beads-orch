@@ -284,8 +284,35 @@ def cmd_spec_context(a):
     if repo not in C.repos:
         print(f"spec-context: unknown repo {one_line(repo, 64)!r}", file=sys.stderr)
         return 2
+    write = getattr(a, "write", False)
+    if write and a.format == "speckit":
+        print(
+            "spec-context: --write is for --format openspec; write a Spec Kit constitution "
+            "with /speckit.constitution",
+            file=sys.stderr,
+        )
+        return 2
     text = speckit.constitution(repo) if a.format == "speckit" else openspec.config_text(repo)
-    print(text, end="")
+    if not write:
+        print(text, end="")
+        return 0
+    target = repo_path(repo) / "openspec" / "config.yaml"
+    try:
+        old = target.read_text(encoding="utf-8") if target.exists() else None
+        merged = openspec.merge_config(old, text, bool(getattr(a, "force", False)))
+    except (ValueError, OSError) as e:
+        print(f"spec-context: {e}", file=sys.stderr)
+        return 1
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=target.parent, prefix=".config.yaml.")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
+            f.write(merged)
+        os.replace(tmp, target)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+    print(target)
     return 0
 
 
@@ -3109,6 +3136,14 @@ def build_parser():
         required=True,
         choices=["speckit", "openspec"],
         help="speckit: the constitution; openspec: the text of openspec/config.yaml",
+    )
+    x.add_argument(
+        "--write",
+        action="store_true",
+        help="merge the openspec context into openspec/config.yaml of the repo; no commit",
+    )
+    x.add_argument(
+        "--force", action="store_true", help="with --write, replace an existing context and rules"
     )
     x.set_defaults(f=cmd_spec_context)
 
