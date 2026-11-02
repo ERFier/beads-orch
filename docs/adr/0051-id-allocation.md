@@ -186,7 +186,7 @@ def id_scan(db: str, prefix: str) -> tuple[dict[str, IdNumber], IdNumber | None]
 
 - Paths: `[p for p in (r.get("adr_dir"), r.get("security_dir"), r.get("decisions_file")) if p]` with `r = C.repos[db]`.
 - Refs: `git("for-each-ref", "--format=%(refname)", "refs/heads/", cwd=ref_dir(db), check=False)`.
-- Ids: `git("grep", "-o", "-w", "-E", "-e", f"{prefix}[0-9]+", *refs, "--", *paths, cwd=ref_dir(db), check=False)`; parse each line as `<ref>:<path>:<prefix><digits>`, keep `re.fullmatch(r"\d{1,6}", digits)`.
+- Ids: `git("grep", "-o", "-E", "-e", f"(\x1b\\[[0-?]*[ -/]*[@-~])?[A-Za-z0-9_]*{prefix}[0-9]+[A-Za-z0-9_]*", *refs, "--", *paths, cwd=ref_dir(db), check=False)`; parse the part after `ref:path:` with a full match of optional CSI followed by `<prefix>(\d+)`, then keep `re.fullmatch(r"\d{1,6}", digits)`. *(Amended by beads-orch-xz53.)*
 - ADR file names (prefix `ADR-` only): `git("grep", "-l", "-e", "", *refs, "--", adr_dir, ...)`; take `re.match(r"(\d{1,6})(?!\d)", basename)`.
 - A ref list too long for one argument list is not expected (66 refs today); no chunking.
 
