@@ -454,7 +454,7 @@ Data classes: everything is TLP:CLEAR. The detail is a vendor status message, th
 
 ### Data flow of tool selection and switching
 
-At start and on every reload, `Config.load` (P8) checks the role lists and the tool keys (D7, F100). Preflight (P26) resolves the program of every listed tool before the loop starts (F101). At every pass, the loop's pause gate (P23) passes the active providers (D4, F102) to the tool selection (P25, `choose_tool`). P25 decides whether a ready ticket waits. For a dispatched ticket the processor calls `pick_tool`, which also reads the ticket's own `st["session"]["tool"]` (F103) and returns a listed tool name or `None` (F104). With `None` the ticket goes back to `open` without an attempt. With a name that differs from the last tool, the processor logs the switch and calls `run_agent` (P1). P1 asks that tool's strategy (P20, now with `codex`) for argv and environment (F105) and starts the agent (E1, F106). For codex the argv is the configured command with `{prompt}` filled in, with no session flag. Codex writes its own session (D16, F107). A human's interactive codex session may write to the same store (E6, F108). orch never sends anything from D16 back into a run (F109, refused). Codex output reaches the classifier as in ADR-0015 (F110), but the codex strategy returns `None` for every output. After the run, P1 returns `meta["tool"]` (F111). `note_run` stores `{"tool", "id"}` in D4, and the trailer of the commit in the worktree (D8) comes from the same name (F112). The start line and `orch status` show family and model to the operator (E2, F113). A `quota` or `network` run pauses its provider (P22 → D4, F93). The next pass then picks the next listed tool (F102 → F104).
+At start and on every reload, `Config.load` (P8) checks the role lists and the tool keys (D7, F100). Preflight (P26) resolves the program of every listed tool before the loop starts (F101). At every pass, the loop's pause gate (P23) passes the active providers (D4, F102) to the tool selection (P25, `choose_tool`). P25 decides whether a ready ticket waits. For a dispatched ticket the processor calls `pick_tool`, which also reads the ticket's own `st["session"]["tool"]` (F103) and returns a listed tool name or `None` (F104). With `None` the ticket goes back to `open` without an attempt. With a name that differs from the last tool, the processor logs the switch and calls `run_agent` (P1). P1 asks that tool's strategy (P20, now with `codex`) for argv and environment (F105) and starts the agent (E1, F106). For codex the argv is the configured command with `{prompt}` filled in, with no session flag. Codex writes its own session (D16, F107). A human's interactive codex session may write to the same store (E6, F108). orch never sends anything from D16 back into a run (F109, refused). Codex output reaches the classifier as in ADR-0015 (F110), but the codex strategy returns `quota` only for its one observed out-of-credits literal and `None` for every other output (ADR-0100). After the run, P1 returns `meta["tool"]` (F111). `note_run` stores `{"tool", "id"}` in D4, and the trailer of the commit in the worktree (D8) comes from the same name (F112). The start line and `orch status` show family and model to the operator (E2, F113). A `quota` or `network` run pauses its provider (P22 → D4, F93). The next pass then picks the next listed tool (F102 → F104).
 
 ```mermaid
 flowchart LR
@@ -491,7 +491,7 @@ flowchart LR
   E1 -->|"F107 codex session written by codex"| D16
   E6 -->|"F108 interactive sessions"| D16
   D16 -. "F109 never resumed by orch (no resume, no --last, no parsed id)" .-> P1
-  E1 -->|"F110 stdout incl. 'session id: …' · untrusted · codex.classify -> None"| P20
+  E1 -->|"F110 stdout incl. 'session id: …' · untrusted · codex.classify -> quota for one literal, else None"| P20
   P1 -->|"F111 meta.tool = the name orch chose -> note_run"| D4
   P1 -->|"F112 trailer from meta.tool"| D8
   P1 -->|"F113 start line [family/model] · orch status Tools block"| E2
@@ -500,7 +500,7 @@ flowchart LR
 
 Trust-boundary crossings that matter:
 
-- **F110 (agent output → nothing).** Codex output crosses into P20 and is dropped: no pattern, no id (REQ-90). Generic rules (REQ-6) still apply.
+- **F110 (agent output → quota or nothing).** Codex output crosses into P20. Only the sole line of stdout or stderr equal to the observed out-of-credits literal becomes `quota` (ADR-0100); everything else is dropped: no other pattern, no id (REQ-90). Generic rules (REQ-6) still apply.
 - **F83 → F93 → F102 → F104 (agent output → tool choice).** The only agent lever on the tool choice is the existing forged pause (AS1). With a list, it no longer makes the ticket wait but moves it to the next listed provider (R-49).
 - **F103 (agent-influenceable state → tool choice).** Only a name that is in the role's list can be returned (REQ-85).
 - **F107/F108/F109 (shared session store ↔ run).** orch never reads D16 and never asks codex to resume, so neither a human's session nor another ticket's crosses into a run through orch (REQ-90, REQ-91). An agent's own shell can still read D16 (R-48).

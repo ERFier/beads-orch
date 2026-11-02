@@ -375,6 +375,17 @@ class ClaudeCode(Strategy):
         return None
 
 
+# The codex output literals that classify as quota (ADR-0016 Decision 4, amended by the 2026-11-02
+# decision on beads-orch-5qco). Only a sole non-empty line equal to one of them counts; nothing
+# else in codex output is read. Add a literal only once its exact wording has been observed.
+CODEX_QUOTA_LITERALS = frozenset(
+    {
+        "ERROR: Your workspace is out of credits. Ask your workspace owner to refill in order to "
+        "continue.",
+    }
+)
+
+
 @hooks.strategy("codex")
 class Codex(Strategy):
     name = "codex"
@@ -407,6 +418,14 @@ class Codex(Strategy):
             result["input"] = max(0, result["input"] - result["cached_input"])
             result["cache_write"] = 0
         return result
+
+    def classify(self, stdout: str, stderr: str) -> Failure | None:
+        """quota for one observed literal as the sole line of stdout or stderr; else None."""
+        for text in (stdout, stderr):
+            line = _sole_line(text)
+            if line is not None and line in CODEX_QUOTA_LITERALS:
+                return Failure("quota", sanitise(line))
+        return None
 
     def transcript(
         self, session: str | None, cwd: Path, start: datetime, end: datetime
