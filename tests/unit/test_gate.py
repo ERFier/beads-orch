@@ -57,8 +57,10 @@ def test_run_gate_without_setup_argv_exact(monkeypatch, tmp_path):
     env = calls[0][1].get("extra_env")
     # ADR-0042: the run's own temp dir, only through the environment, removed afterwards.
     tmp = Path(env["TMPDIR"])
-    assert env == {"ORCH_GATE_SCOPE": "attempt"} | dict.fromkeys(
-        ("TMPDIR", "TEMP", "TMP"), str(tmp)
+    assert env == (
+        {"ORCH_GATE_SCOPE": "attempt"}
+        | dict.fromkeys(("TMPDIR", "TEMP", "TMP"), str(tmp))
+        | {"COLUMNS": "200", "LINES": "50"}
     )
     assert tmp.parent.parent == gitops.run_root() and tmp.parent.name.startswith("gate-")
     assert not tmp.parent.exists()
