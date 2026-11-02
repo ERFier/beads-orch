@@ -51,6 +51,8 @@ absolute path; a relative path with a directory part is not accepted. When `gate
 is used the shell must be POSIX-compatible. An invalid value stops every `orch` command
 with exit 2 (on reload the previous configuration is kept). Preflight resolves and probes
 the shell and logs `preflight: gate shell is <resolved>`.
+Gate processes, including `gate_setup`, get fixed `COLUMNS=200` and `LINES=50` so width-dependent
+output does not depend on the terminal orch runs in.
 
 ## Container engine (`[containers]`, ADR-0083)
 
@@ -1778,6 +1780,7 @@ Agents run in a scrubbed environment and call orch back through a generated wrap
 - `ORCH_RESULT_FILE`: the absolute path of the result file orch reads after the run (`<run directory>/.orch-result.json`). `orch-agent result` writes there from any working directory. orch never reads the variable back.
 - `PATH`, with `<data_dir>/bin` first.
 - `TMPDIR`, `TEMP` and `TMP`: the run's own temp dir below `[workspace] temp_root`, shared with its continuation run and removed afterwards ([Per-run temp dirs](#per-run-temp-dirs-workspace-temp_root-adr-0042)). The agent's own test runs inherit it.
+- `COLUMNS=200` and `LINES=50`: fixed so width-dependent output (argparse help, etc.) does not depend on the terminal orch runs in.
 
 **Variables orch scrubs:** `ORCH_CONFIG`, `VIRTUAL_ENV`, `PYTHONHOME` and `PYTHONPATH` are removed, and so are `DOCKER_HOST`, `DOCKER_CONTEXT`, `DOCKER_CERT_PATH`, `DOCKER_TLS_VERIFY`, `CONTAINER_HOST`, `CONTAINER_CONNECTION` and `CONTAINER_SSHKEY` ([Container engine](#container-engine-containers-adr-0083)). The interpreter's scripts directory (and the active venv's `bin`) is removed from `PATH`. An agent therefore neither sees the `orch.toml` path nor gets orch's Python environment.
 

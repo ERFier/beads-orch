@@ -561,6 +561,8 @@ raises `ValueError`.
   argv never contain a path name. A creation `OSError` fails the gate as `env`
   (`gate data files not created: <error>`) before the command runs. The doctor probe and
   pipeline `command:` steps are not gates and get none of these variables.
+  Gates and agent runs also get fixed `COLUMNS=200` and `LINES=50`, keeping width-dependent output
+  stable regardless of the terminal orch runs in.
 - **Temp dirs (ADR-0042).** "Outside the worktree" means below `[workspace] temp_root`
   (default `<root>/.orch-tmp`, a sibling of `worktree_root`), never the system temp dir:
   `gate_files` puts both files into one `files-*` directory that `remove_gate_files` removes
