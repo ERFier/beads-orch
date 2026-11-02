@@ -7,3 +7,12 @@ A change is a group of tickets that belongs together, for example an OpenSpec ch
 3. **Integration branch.** With `integration_branches` a change's tickets merge into a branch of their own, and the change merges into the base branch once at the end. See [Integration branches](../extending.md#integration-branches-reposdb-integration_branches), [Integration branches and the change merge](../architecture.md#integration-branches-and-the-change-merge) and [ADR-0019](../adr/0019-integration-branches-and-merges-outside-the-checkout.md).
 4. **Conflicts.** A conflict with the base branch can go to an agent; see [ADR-0038](../adr/0038-integration-conflicts.md).
 5. **Revise and archive.** A changed folder gives a delta plan. After the implementation tickets merge, orch creates and merges the archive ticket of an OpenSpec change; with integration branches this happens on the integration branch, before approval and before the final change merge into the base branch. See [Revising a folder](../specs.md#revising-a-folder-delta-plans) and [Archiving OpenSpec changes](../specs.md#archiving-openspec-changes).
+
+## A bug batch
+
+An applied `bugs:<name>` key of the [candidate ranking](candidates.md#bug-batches-triage-and-overlaps) runs as a change of its own (needs `integration_branches`, [ADR-0097](../adr/0097-bug-batches.md)):
+
+1. **Branch and epic.** The integration branch is `<fix prefix>/bugs-<name>` (`fix/bugs-<name>` by default). The bugs become children of an epic `Bug batch <name>` and keep their ids, role, `TEST:` line and attempts.
+2. **Members.** Each bug builds on the integration branch and merges into it with `integration_test_command`.
+3. **One merge.** When every member is closed, the epic merges into the base branch once, with the full merge gate and the repo's approval rule. There is no archive ticket and no spec folder.
+4. **Pipeline.** The merge counts as a change merge named `bugs-<name>`, so release and the other steps run. Steps without work (`close-candidates`, `follow-up`) log that and pass. A bug batch takes no `max_changes` slot.
