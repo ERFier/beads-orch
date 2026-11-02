@@ -103,7 +103,6 @@ from .state import (
     QUESTION_ROUTE_AT,
     STOP_CAUSES,
     clean_reason,
-    current_job,
     pause_entries,
     q_all,
     q_by_ticket,
@@ -115,7 +114,6 @@ from .state import (
     question_total,
     questions_since_replan,
     record_answer,
-    runs,
     save_state,
     state_lock,
     triage_question,
@@ -827,23 +825,6 @@ def _plan_mitigations(db, i, res):
 # ------------------------------------------------------------------ review
 
 
-def _merge_with_marker(db: str, impl: dict, s: dict):
-    """Name the merged ticket in the job's runs entry while the merge runs (ADR-0021 Decision 6)."""
-    job_id = current_job.get()
-    run = runs(s).get(job_id) if job_id else None
-    if run is not None:
-        run["step"] = "merge"
-        run["merging"] = impl["id"]
-        save_state(s)
-    try:
-        return merge_or_hold(db, impl, s)
-    finally:
-        if run is not None:
-            run.pop("step", None)
-            run["merging"] = None
-            save_state(s)
-
-
 def review_note(tool: str) -> str:
     """'Reviewed with <tool> (family <f>, model <m>)'; unknown or unsafe parts are left out."""
     if _config._bad_chars(tool):
@@ -1063,7 +1044,7 @@ def process_review(db, i, role, rc, s):
     if res["status"] == "approved":
         st_impl["review_tool"] = tool
         bd_close(db, rid, "Approved")
-        return _merge_with_marker(db, impl, s)
+        return merge_or_hold(db, impl, s)
 
     findings = "\n".join(
         f"- {f}"

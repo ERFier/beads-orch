@@ -30,7 +30,7 @@ ADR-0046 splits `orch run` into one **scheduler** thread and a pool of at most `
 
 | Job kind | What it runs | Keys it owns |
 |---|---|---|
-| `merge` | the merge queue of one target branch of one repo, in merge-pass order | `target:<repo>:<branch>` and `ticket:<repo>:<id>` of every ticket in the queue |
+| `merge` | the merge queue of one target branch of one repo, in merge-pass order | `target:<repo>:<branch>` and `ticket:<repo>:<id>` of every ticket in the queue. No other job merges: review, implementation without review, archive and spec sync (`gitops.merge_or_hold`) only apply the approval rule and mark the unit `ready-to-merge`; the next merge job merges it under the target key, with the approval, decided-tip checks and the `merging` marker of `orch status`. A change merge's job also holds the key of its integration branch. |
 | `summary` | the approval summary (`_summarize_waiting`) | `summary` |
 | `pipeline` | one step of one repo's change pipeline (`pipeline.tick_repo`) | `pipeline:<repo>` |
 | `ticket` | the processor of one ticket | `ticket:<repo>:<id>` |

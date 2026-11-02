@@ -2674,23 +2674,30 @@ def _why(d: approval.Decision) -> str:
     return f"score {d.score}/{d.threshold}; rules: {rules}"
 
 
+def merge_keys(db: str, tid: str, target: str, s: dict) -> set[str]:
+    """Pool keys a merge of `tid` into `target` owns: the target and, for a change merge, the
+    change's integration branch."""
+    keys = {pool.target_key(db, target)}
+    ce = change_epic(db, tid, s)
+    if ce is not None:
+        keys.add(pool.target_key(db, base_of(db)))
+        keys.add(pool.target_key(db, ce[1].get("integration_branch") or integration_branch(ce[0])))
+    return keys
+
+
 def merge_or_hold(db, i, s):
     tid = i["id"]
     target = ticket_base(db, i, s)
-    decision = None
     # A member of an integration change merges into its branch without approval (ADR-0019).
     if target == base_of(db):
-        held, decision = hold_for_approval(db, i, s)
+        held, _ = hold_for_approval(db, i, s)
         if held:
             return
-    if decision is not None:
-        ok, why, kind = do_merge(db, tid, s, target, decided=decided_tip(s, db, tid))
-    else:
-        ok, why, kind = do_merge(db, tid, s, target)
-    if ok and decision is not None:
-        log(f"{tid}: merged automatically, score {decision.score} < {decision.threshold}")
-    elif not ok:
-        route_merge_failure(db, i, s, why, kind)
+    # No merge here: every merge of a shared branch runs in the merge queue job of its target,
+    # which holds the target key (ADR-0052). Mark the unit ready to merge; approval rules and
+    # decided tips apply there.
+    label_add(db, tid, "ready-to-merge")
+    log(f"{tid}: ready to merge into {target}, queued for the merge queue")
 
 
 def _shared_fix(db: str, i: dict, s: dict, why: str) -> tuple[str, list[str]] | None:
