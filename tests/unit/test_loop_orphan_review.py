@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 from types import SimpleNamespace
 
 import pytest
@@ -75,6 +76,43 @@ def test_a_failing_scan_raises(scan, monkeypatch):
     monkeypatch.setattr(loop, "open_issues", boom)
     with pytest.raises(RuntimeError):
         loop._orphan_reviews("a", "a-1", PENDING, {})
+
+
+def test_a_failed_hold_label_keeps_the_pending_record_for_the_next_start(monkeypatch):
+    """The pending record is removed only after awaiting-review is written, so a label write
+    that fails once leaves the record for the next start, which adopts the same review."""
+    rows = [_row()]
+    saved = []
+    labels_added = []
+    calls = []
+    monkeypatch.setattr(loop, "open_issues", lambda db: rows)
+    monkeypatch.setattr(loop, "issue", lambda db, rid: next(r for r in rows if r["id"] == rid))
+    monkeypatch.setattr(loop, "save_state", lambda s: saved.append(copy.deepcopy(s)))
+
+    def label_add(db, tid, label):
+        calls.append((db, tid, label))
+        if len(calls) == 1:
+            raise RuntimeError("label write failed")
+        labels_added.append((db, tid, label))
+
+    monkeypatch.setattr(loop, "label_add", label_add)
+    s = {
+        "reviews": {},
+        "index": {},
+        "tickets": {},
+        "pending_reviews": {"a:a-1": dict(PENDING)},
+    }
+
+    with pytest.raises(RuntimeError):
+        loop._recover_review("a", "a-1", {}, s)
+    assert "a:a-1" in saved[-1]["pending_reviews"]
+    assert saved[-1]["reviews"] == {"a:a-1.1": "a-1"}
+
+    assert loop._recover_review("a", "a-1", {}, s) is True
+    assert calls == [("a", "a-1", "awaiting-review"), ("a", "a-1", "awaiting-review")]
+    assert labels_added == [("a", "a-1", "awaiting-review")]
+    assert saved[-1]["pending_reviews"] == {}
+    assert saved[-1]["reviews"] == {"a:a-1.1": "a-1"}
 
 
 def test_a_raising_create_child_keeps_the_pending_review(monkeypatch):
