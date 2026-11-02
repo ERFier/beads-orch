@@ -27,6 +27,7 @@ from .util import log
 _DICT_SECTIONS = (
     "tickets",
     "reviews",
+    "pending_reviews",
     "wps",
     "index",
     "specs",
