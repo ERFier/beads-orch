@@ -117,6 +117,31 @@ def test_ensure_base_merged(repo):
     assert is_ancestor(repo)
 
 
+@pytest.mark.parametrize("staged", [False, True])
+def test_merge_base_into_dirty_checkout_merges_nothing(repo, monkeypatch, staged):
+    advance_develop(repo, "b.txt", "b\n")
+    (repo / "README.md").write_text("dirty\n")
+    if staged:
+        g(repo, "add", "README.md")
+    status = g(repo, "status", "--porcelain").stdout
+    head = g(repo, "rev-parse", "HEAD").stdout
+    calls: list[tuple] = []
+    real = gitops.git
+
+    def spy(*args, **kw):
+        calls.append(args)
+        return real(*args, **kw)
+
+    monkeypatch.setattr(gitops, "git", spy)
+    assert gitops.merge_base_into(repo, "refs/heads/develop") == ("dirty", ["README.md"])
+    assert gitops.ensure_base("db", str(repo)) == ("conflict", ["README.md"])
+    assert gitops.sync_with_base("db", str(repo)) is True
+    assert not any("merge" in a for a in calls)
+    assert g(repo, "status", "--porcelain").stdout == status
+    assert g(repo, "rev-parse", "HEAD").stdout == head
+    assert (repo / "README.md").read_text() == "dirty\n"
+
+
 def test_ensure_base_conflict(repo):
     conflict_setup(repo)
     assert gitops.ensure_base("db", str(repo)) == ("conflict", ["README.md"])
@@ -151,7 +176,7 @@ def test_ensure_base_is_ancestor_error_leads_to_merge(repo, monkeypatch):
     monkeypatch.setattr(gitops, "git", fake)
     result = gitops.ensure_base("db", str(repo))
     assert result[0] != "ok"
-    assert any(a[:1] == ("merge",) for a in seen)
+    assert any("merge" in a for a in seen)
 
 
 def test_ensure_base_uses_branch_not_tag(repo):
@@ -466,7 +491,7 @@ def test_sync_integration_merges_in_detached_worktree(repo, integration, monkeyp
     merges = []
 
     def spy(*args, **kw):
-        if args[0] == "merge":
+        if "merge" in args:
             path = gitops._change_worktree("db", "feature/x")
             assert kw["cwd"] == path
             assert g(path, "symbolic-ref", "-q", "HEAD").returncode != 0
@@ -476,7 +501,14 @@ def test_sync_integration_merges_in_detached_worktree(repo, integration, monkeyp
     monkeypatch.setattr(gitops, "git", spy)
     assert gitops.sync_integration("db", "db:change", rec) == ("merged", [])
     assert merges == [
-        ("merge", "--no-edit", "-m", "Merge branch 'develop' into feature/x", "refs/heads/develop")
+        (
+            *gitops._MERGE_C,
+            "merge",
+            "--no-edit",
+            "-m",
+            "Merge branch 'develop' into feature/x",
+            "refs/heads/develop",
+        )
     ]
     assert g(repo, "log", "-1", "--format=%P", "feature/x").stdout.split() == [old, base]
     assert g(repo, "reflog", "-1", "--format=%gs", "feature/x").stdout.strip() == (

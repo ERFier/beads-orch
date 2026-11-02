@@ -141,7 +141,7 @@ def test_req98_e_is_ancestor_error_never_reports_ok(repo, monkeypatch):
 
     calls = _spy(monkeypatch, fail_check)
     assert gitops.ensure_base("db", str(repo)) == ("merged", [])
-    assert any(a[:1] == ("merge",) and "--abort" not in a for a in calls)
+    assert any("merge" in a and "--abort" not in a for a in calls)
     assert _g(repo, "merge-base", "--is-ancestor", "develop", "HEAD").returncode == 0
 
 
@@ -153,7 +153,7 @@ def test_req98_e_is_ancestor_error_on_a_contained_base_still_attempts_a_merge(re
     calls = _spy(monkeypatch, fail_check)
     state, _ = gitops.ensure_base("db", str(repo))
     assert state != "ok"
-    assert any(a[:1] == ("merge",) for a in calls)
+    assert any("merge" in a for a in calls)
 
 
 def test_req98_f_failed_merge_without_unmerged_paths_is_a_pathless_conflict(repo, monkeypatch):
