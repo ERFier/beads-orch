@@ -60,7 +60,7 @@ Rejected:
 
 - **Paths.** The repo's non-empty `adr_dir`, `security_dir` and `decisions_file` (from `C.repos[db]`). With none of them configured, the command fails (Decision 4).
 - **Refs.** Every `refs/heads/*`, listed with `git for-each-ref --format=%(refname) refs/heads/`.
-- **Ids.** One call `git grep -o -w -E -e '<prefix>[0-9]+' <every ref> -- <paths>` (argument list, run in `gitops.ref_dir(db)`) gives `ref:path:id` lines. Only numbers of 1–6 digits count; a longer number is ignored.
+- **Ids.** One call `git grep -o -E -e '<CSI>?[A-Za-z0-9_]*<prefix>[0-9]+[A-Za-z0-9_]*' <every ref> -- <paths>` (argument list, run in `gitops.ref_dir(db)`) gives `ref:path:match` lines. The parser accepts only a full match of optional CSI followed by `<prefix><digits>`, preserving git's ASCII word boundaries while allowing an id immediately after a CSI sequence. Only numbers of 1–6 digits count; a longer number is ignored. *(Amended by beads-orch-xz53.)*
 - **ADR file names.** For the prefix `ADR-` only, one more call `git grep -l -e '' <every ref> -- <adr_dir>` lists the files; the leading digits of each file name (1–6 digits, e.g. `0007` of `0007-x.md`) count as ADR numbers, so an ADR whose text never names `ADR-NNNN` still counts.
 - **Exit status.** `git grep` exit 1 means "no match" (nothing found). Any other non-zero status of `git grep` or `git for-each-ref` is an error (Decision 4), never "no id".
 - **Outside the lock.** The scan runs before the state lock is taken. A new id written in the meantime came either from a reservation, which is checked under the lock (Decision 3), or from outside the command, which is out of scope.
