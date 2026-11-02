@@ -722,6 +722,18 @@ def test_req133_a_an_interrupted_run_stays_pending_and_the_loop_exits_130(worksp
     _waiting(c)
     assert "Summary not written yet." in c.ws.orch("pending")
     assert c.merge_calls == []
+    entry = c.entry["approval"]
+    assert entry["human"] is True
+    develop = _rev(c.ws, "develop")
+    subprocess.run(
+        [sys.executable, "-m", "beads_orch", "run", "--once"],
+        cwd=c.ws.sys, capture_output=True, text=True, check=False,
+    )  # fmt: skip
+    _waiting(c)
+    assert c.entry["approval"] == entry
+    assert _rev(c.ws, "develop") == develop
+    assert c.merge_calls == []
+    assert _summary_dirs(c.ws) == []
     out = c.ws.approve_and_run(c.tid)
     assert f"{c.tid}: merged into {REPO}/develop" in out
     assert c.issue["status"] == "closed" and len(c.merge_calls) == 1
