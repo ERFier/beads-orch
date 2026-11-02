@@ -1042,7 +1042,7 @@ flowchart LR
   D4 -->|"F266 done spec keys, at, requested_at, done_seen"| P68
   P68 -->|"F267 trigger text"| P67
   P75 -->|"F267 requested"| P67
-  P67 <-->|"F268 bd show open ticket status; bd create title fixed, labels role:rank only, P3 chore · CLEAR"| D2
+  P67 <-->|"F268 bd show open ticket status; bd create title fixed, labels role:rank only, P0 chore · CLEAR"| D2
   P67 -->|"F269 open, requested_at"| D4
   D2 -->|"F270 role:rank ticket dispatched (stage new, WIP limit)"| P70
   P70 -->|"F271 superseded close; in_progress; needs-human fixed reason; close Ranked n, m"| D2
