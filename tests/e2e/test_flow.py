@@ -3876,13 +3876,15 @@ def test_run_once_reads_bd_ready_once_per_database_and_pass(workspace, tmp_path,
     # gate command as metadata `test` and every gate run reads it with one more bd show
     # 44 (was 40): beads-orch-x6g9, every merge now runs in the merge queue job, which reads the
     # ticket once more (`bd show`) before it merges
-    assert names.count("show") <= 44, names.count("show")
+    # 45 (was 44): beads-orch-3cs4.7, cmd_backlog reads the ticket to repair a missing link
+    assert names.count("show") <= 45, names.count("show")
     # 287 (was 283): the one-time migration of ticket records (REQ-414) reads `bd list` once
     # for open and once for hold-labelled closed tickets in each database without the marker
     # the WIP hold reads the open tickets of every repo once per pass that has a stage-4 row
     # 295 (was 287): beads-orch-x6g9, the merge queue job reads and labels what the review job
     # used to merge inline
-    assert len(names) <= 295, len(names)
+    # 297 (was 295): beads-orch-3cs4.7, the extra bd show of cmd_backlog and ensure_ticket lookups
+    assert len(names) <= 297, len(names)
 
 
 def test_notify_and_next_ticket_use_the_ready_rows_without_bd_show(monkeypatch):

@@ -2640,8 +2640,18 @@ def _test_budget(db: str, tid: str, k: str, rec: dict, s: dict | None = None) ->
     try:
         made: list[str] = []
 
-        def create(*args, **kw) -> str:
-            made.append(bd_create(*args, **kw))
+        def create(db_, title_, desc_, _lbls, prio_, parent_, itype_) -> str:
+            made.append(
+                bd_create(
+                    db_,
+                    title_,
+                    desc_,
+                    ["openspec-candidate", TEST_DEBT_LABEL],
+                    prio_,
+                    parent_,
+                    itype_,
+                )
+            )
             return made[0]
 
         def stale() -> str | None:  # an open debt ticket filed before it carried an orch-key
