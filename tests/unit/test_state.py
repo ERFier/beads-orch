@@ -1036,3 +1036,139 @@ def test_create_child_replay_after_a_fallback_creation_reports_it_and_repairs_th
     assert again == ("t1", False)
     assert len(store.rows) == 1
     assert store.links == [("db", "t1", "p", "related")]
+
+
+@pytest.fixture
+def replay(store, monkeypatch):
+    """Run a creation site twice with the same orch state, closing its ticket in between.
+
+    Returns the orch-key line of the ticket; a key with closed_ok=True is reused after the
+    close, one with closed_ok=False only while the ticket is open."""
+    from beads_orch import beads
+
+    def run(modules, site, closed_ok):
+        for mod in modules:
+            monkeypatch.setattr(mod, "bd_create", beads.bd_create)
+        first = site()
+        store.rows[0]["status"] = "closed"
+        again = site()
+        assert first == "t1"
+        assert (again == "t1", len(store.rows)) == (closed_ok, 1 if closed_ok else 2)
+        return store.rows[0]["description"].splitlines()[-1]
+
+    return run
+
+
+def test_hold_ticket_replay_reuses_an_open_ticket_only(replay):
+    from beads_orch import pipeline
+
+    e = {"run": "r1", "name": "x", "index": 3}
+    site = lambda: pipeline._hold_ticket("db", e, "gate", "m", "o")  # noqa: E731
+    assert replay([pipeline], site, False) == "orch-key: hold:r1:gate:3"
+
+
+def test_human_task_replay_reuses_the_ticket_even_when_closed(replay):
+    from beads_orch import pipeline
+
+    def site():
+        e = {"run": "r1", "name": "x", "index": 1, "ticket": None}  # state lost: no ticket
+        ctx = SimpleNamespace(db="db", step="human:check", arg="check", entry=e, cfg={})
+        pipeline._human(ctx)
+        return e["ticket"]
+
+    assert replay([pipeline], site, True) == "orch-key: human:r1:1:human:check"
+
+
+def test_follow_up_replay_reuses_the_ticket_even_when_closed(replay, monkeypatch):
+    from beads_orch import pipeline
+
+    monkeypatch.setattr(pipeline, "repo_format", lambda db: "openspec")
+    monkeypatch.setattr(pipeline, "_follow_up_dir", lambda *a: "2026-x")
+    monkeypatch.setattr(pipeline, "repo_path", lambda db: ".")
+    monkeypatch.setattr(pipeline, "follow_up_section", lambda text: "section")
+    monkeypatch.setattr(pipeline, "_follow_up_version", lambda *a: None)
+    monkeypatch.setattr(
+        pipeline, "git", lambda *a, **k: SimpleNamespace(stdout="tasks.md\n", returncode=0)
+    )
+
+    def site():
+        from beads_orch import beads
+
+        e = {"run": "r1", "name": "x", "tag": "v1.0", "commit": "a" * 40, "unreleased": []}
+        e["change"] = None
+        pipeline._follow_up(SimpleNamespace(db="db", entry=e, s={}))
+        return beads.all_issues("db")[-1]["id"]  # the ticket the step filed or reused
+
+    assert replay([pipeline], site, True) == "orch-key: follow-up:r1:x:v1.0"
+
+
+def test_conflict_resolution_replay_reuses_an_open_ticket_only(replay, monkeypatch):
+    from beads_orch import gitops
+
+    monkeypatch.setattr(gitops, "repo_path", lambda db: ".")
+    monkeypatch.setattr(gitops, "git", lambda *a, **k: SimpleNamespace(stdout="abc\n"))
+    monkeypatch.setattr(gitops, "issue", lambda db, tid: {"labels": [], "priority": 2})
+
+    def site():
+        rec = {"epic": "e1"}
+        assert gitops._create_resolution("db", "db:e1", rec, "impl", "develop", "feat", ["a.py"])
+        return rec["conflict_ticket"]
+
+    assert replay([gitops], site, False) == "orch-key: conflict:e1:develop:feat"
+
+
+def test_review_ticket_replay_reuses_the_open_review_of_the_same_round(store, monkeypatch):
+    from contextlib import contextmanager
+
+    from beads_orch import beads, kinds
+
+    @contextmanager
+    def lease(rc, db):
+        yield None, None
+
+    quiet = {
+        "claimed": True,
+        "ticket_base": "develop",
+        "resolution_of": None,
+        "sync_with_base": True,
+        "route_questions": False,
+        "handle_unavailable": False,
+        "q_open_for": [],
+        "work_prompt_parts": [],
+        "note_run": None,
+        "unmerged_paths": [],
+        "commit_subject": "s",
+        "commit_body": "b",
+        "commit_all": None,
+        "ensure_base": ("ok", []),
+        "note_gate_commit": None,
+        "emit": None,
+        "_plan_mitigations": None,
+        "save_state": None,
+        "label_add": None,
+        "root_of": None,
+        "base_of": "develop",
+        "_select_tool": "t",
+    }
+    for name, value in quiet.items():
+        monkeypatch.setattr(kinds, name, lambda *a, _v=value, **k: _v)
+    monkeypatch.setattr(kinds, "create_child", beads.create_child)
+    monkeypatch.setattr(kinds, "ticket_worktree", lambda *a: ("/w", "b"))
+    monkeypatch.setattr(kinds, "reference_lease", lease)
+    monkeypatch.setattr(
+        kinds, "run_agent", lambda *a, **k: (True, {"status": "done"}, {"kind": "ok", "tool": "t"})
+    )
+    monkeypatch.setattr(kinds.decisions, "check", lambda *a: None)
+    monkeypatch.setattr(kinds, "git", lambda *a, **k: SimpleNamespace(returncode=1))
+
+    def site():
+        s = {"tickets": {}, "reviews": {}, "index": {}}
+        i = {"id": "t0", "title": "Work", "labels": []}
+        rc = {"run_tests": False, "review_role": "review"}
+        kinds.process_work("db", i, "impl", rc, s)
+        return list(s["reviews"])[0]
+
+    first = site()
+    again = site()  # state lost after bd create: the open review of this round is adopted
+    assert first == again == "db:t1" and len(store.rows) == 1
+    assert store.rows[0]["description"].splitlines()[-1] == "orch-key: review:t0:0"

@@ -30,6 +30,7 @@ from .beads import (
     change_value_ok,
     dep_add,
     depends_transitively,
+    ensure_ticket,
     flaky_note,
     has_label,
     issue,
@@ -3498,14 +3499,17 @@ def _create_resolution(
             f"Merging {flow.one_line(base, 200)} ({heads[0]}) into "
             f"{flow.one_line(name, 200)} ({heads[1]}) conflicts in: {shown}."
         )
-        tid = bd_create(
+        tid = ensure_ticket(
             db,
+            f"conflict:{rec['epic']}:{base}:{name}",
             f"Merge {base} into {name}",
             desc,
             lbls,
             prio if isinstance(prio, int) and not isinstance(prio, bool) else 2,
             rec["epic"],
             "task",
+            create=bd_create,
+            closed_ok=False,
         )
     except Exception as e:  # noqa: BLE001
         log(f"{k}: resolution ticket not created: {type(e).__name__}: {flow.one_line(str(e), 200)}")

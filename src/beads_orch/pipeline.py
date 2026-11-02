@@ -32,6 +32,7 @@ from .beads import (
     change_value_ok,
     create_child,
     dep_add,
+    ensure_ticket,
     issue,
     labels,
     metadata_support,
@@ -589,14 +590,17 @@ def _hold_ticket(db: str, e: dict, step: str, message: str, output: str) -> str 
     """Create the hold ticket (once per hold); None, logged, when `bd` fails."""
     text = hold_text(db, step, e["run"], e["name"], message, output)
     try:
-        tid = bd_create(
+        tid = ensure_ticket(
             db,
+            f"hold:{e['run']}:{step}:{e['index']}",
             f"Pipeline of {db} held at {step}",
             text,
             ["needs-human", "human-task"],
             1,
             None,
             "task",
+            create=bd_create,
+            closed_ok=False,
         )
     except Exception as ex:  # noqa: BLE001 - the next tick tries again
         log(f"pipeline {db}: hold ticket not created: {type(ex).__name__}")
@@ -1529,8 +1533,16 @@ def _human(ctx: StepContext) -> Outcome:
             text += f"{operator}\n\n"
         text += "Close this ticket when done."
         try:
-            e["ticket"] = bd_create(
-                db, f"Pipeline of {db}: {ctx.arg}", text, ["human-task"], 2, None, "task"
+            e["ticket"] = ensure_ticket(
+                db,
+                f"human:{e['run']}:{e['index']}:{ctx.step}",
+                f"Pipeline of {db}: {ctx.arg}",
+                text,
+                ["human-task"],
+                2,
+                None,
+                "task",
+                create=bd_create,
             )
         except Exception as ex:  # noqa: BLE001 - becomes a hold, retried after resume
             return Outcome("fail", f"human task not created: {type(ex).__name__}")
@@ -2313,14 +2325,16 @@ def _follow_up(ctx: StepContext) -> Outcome:
                 return _follow_up_done(db, f"created {rec['ticket']}")
     text = follow_up_text(name, tag, run, path, commit, section)
     try:
-        tid = bd_create(
+        tid = ensure_ticket(
             db,
+            f"follow-up:{run}:{name}:{tag or 'unreleased'}",
             f"Workflow follow-up of {name} ({tag or 'unreleased'})",
             text,
             ["human-task"],
             2,
             None,
             "task",
+            create=bd_create,
         )
     except Exception as ex:  # noqa: BLE001 - becomes a hold, retried after resume
         return _fail(f"follow-up ticket not created: {type(ex).__name__}")

@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import gitops, hooks, pipeline, pool
+from beads_orch import beads, gitops, hooks, pipeline, pool
 
 NOW = datetime(2026, 10, 19, 12, 0, tzinfo=UTC)
 WAIT_S = 30  # fails a hang; nothing is timed
@@ -98,6 +98,8 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(gitops, "_journal_gate", lambda **kw: out.gates.append(kw))
     monkeypatch.setattr(hooks, "STEP_KINDS", {})
     hooks.step_kind("release", builtin=True)(pipeline._release)
+    for lookup in ("open_issues", "all_issues"):  # the key lookup finds no ticket
+        monkeypatch.setattr(beads, lookup, lambda db: [])
     monkeypatch.setattr(
         pipeline,
         "bd_create",

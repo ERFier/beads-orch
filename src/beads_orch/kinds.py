@@ -797,6 +797,7 @@ def process_work(db, i, role, rc, s):
             tid,
             "task",
             root_of(tid),
+            key=f"review:{tid}:{st.get('review_rounds', 0)}",
         )
         s["reviews"][key(db, rid)] = tid
         tstate(s, db, rid)  # the review's own record carries review_of (ADR-0081 Decision 4)
