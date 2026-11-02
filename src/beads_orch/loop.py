@@ -341,7 +341,7 @@ def log_slow_questions(questions: list[dict], now: float | None = None) -> None:
             asked = time.mktime(time.strptime(str(q.get("asked_at")), "%Y-%m-%d %H:%M"))
         except (ValueError, OverflowError):
             continue
-        if now - asked >= limit * 60:
+        if now - asked > limit * 60:
             _SLOW_QUESTIONS.add(k)
             log(
                 f"question {safe(qid, 80)} for {safe(q.get('answerer'), 20)} has waited "

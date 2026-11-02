@@ -292,7 +292,9 @@ def test_slow_agent_question_is_logged_once(qs, monkeypatch):
     _q("qh", "for the human", answerer="human")
     young = time.mktime(time.strptime("2026-10-25 10:30", "%Y-%m-%d %H:%M"))
     old = time.mktime(time.strptime("2026-10-25 11:30", "%Y-%m-%d %H:%M"))
+    exact = time.mktime(time.strptime("2026-10-25 11:00", "%Y-%m-%d %H:%M"))
     loop.log_slow_questions(S.q_all(), young)
+    loop.log_slow_questions(S.q_all(), exact)
     assert logs == []
     loop.log_slow_questions(S.q_all(), old)
     loop.log_slow_questions(S.q_all(), old)
