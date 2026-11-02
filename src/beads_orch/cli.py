@@ -44,6 +44,7 @@ from . import (
     pipeline,
     progress,
     secrets,
+    skills,
     speckit,
     specs,
     strategies,
@@ -2583,6 +2584,39 @@ def cmd_prompts(a):
         print(f"copied {n}")
 
 
+def _skills_resolved(a) -> tuple[list, list[str]]:
+    """Resolve the skills with the workspace's skills_dir if an orch.toml loads, else bundled."""
+    skills_dir = None
+    try:
+        with contextlib.redirect_stdout(sys.stderr):
+            path = find_config(a.config)
+            skills_dir = C.load(path).skills_dir
+    except SystemExit:
+        pass  # no orch.toml: bundled skills only
+    except ConfigError as e:
+        print(f"orch skills: {e}; using the bundled skills", file=sys.stderr)
+    return skills.resolved(skills_dir)
+
+
+def cmd_skills(a):
+    """List the resolved skills, or install them into a directory (ADR-0091)."""
+    found, messages = _skills_resolved(a)
+    for m in messages:
+        print(m, file=sys.stderr)
+    if a.action == "list":
+        for s in found:
+            print(f"{s.name}  {s.source}  {s.description}")
+        return
+    targets = ("claude", "agents") if a.target == "all" else (a.target,)
+    results = skills.install(Path(a.dir), found, targets, a.force, a.check)
+    bad = False
+    for path, state in results:
+        print(f"{state}  {path}")
+        bad = bad or state in ("differs", "missing")
+    if bad:
+        raise SystemExit(1)
+
+
 PROMPT_RUN_TIME = ("BRANCH", "RESULT_PATH", "REFERENCE", "SNAPSHOT", "SYSTEM_DIR")
 
 
@@ -3422,6 +3456,15 @@ def build_parser():
         "shell", choices=["bash", "zsh", "fish"], help="the shell to print the script for"
     )
     x.set_defaults(f=cmd_completion, needs_config=False)
+    x = sub.add_parser("skills", help="list or install the agent skills")
+    ks = x.add_subparsers(dest="action", required=True, metavar="ACTION", help="what to do")
+    ks.add_parser("list", help="list the resolved skills with source and description")
+    y = ks.add_parser("install", help="write the skills into .claude/skills and .agents/skills")
+    y.add_argument("--target", choices=["claude", "agents", "all"], default="all")
+    _arg(y, "path", "--dir", default=".", metavar="D", help="directory to install into")
+    y.add_argument("--force", action="store_true", help="overwrite differing files")
+    y.add_argument("--check", action="store_true", help="write nothing; exit 1 if stale")
+    x.set_defaults(f=cmd_skills, needs_config=False)
     x = sub.add_parser("prompts", help="list bundled prompts or copy them for customisation")
     _arg(
         x,
