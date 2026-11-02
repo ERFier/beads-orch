@@ -604,7 +604,36 @@ def test_req374_logs_offers_run_tickets_newest_first(cws):
     )
     make(cws, TOOLKIT, "never ran")
     assert tab(cws, "orch logs ") == ["app-2", "app-1"]
-    assert "list" not in bd_verbs(cws)
+    assert bd_verbs(cws).count("list") == 1
+
+
+def test_req375_logs_shows_ticket_title_in_zsh(cws):
+    ticket = make(cws, TOOLKIT, "Recently closed ticket")
+    cws.bd(TOOLKIT, "close", ticket)
+    put_runs(cws, (ticket, TOOLKIT, datetime.now(UTC).isoformat(timespec="seconds")))
+    cws.log.unlink(missing_ok=True)
+    env = {"_ARGCOMPLETE_SUPPRESS_SPACE": "1"}
+    got = tab(cws, "orch logs ", shell="zsh", env_extra=env)  # noqa: S604
+    assert got == [f"{ticket}:Recently closed ticket"]
+    calls = [json.loads(x)["argv"] for x in cws.log.read_text().splitlines()]
+    assert calls == [["list", "--all", "--limit", "0"]]
+    assert (cws.data / "completion-run-tickets.json").is_file()
+
+
+def test_req375_logs_titles_follow_the_repo_across_cache_hits(cws):
+    now = datetime.now(UTC).isoformat(timespec="seconds")
+    a = make(cws, TOOLKIT, "Toolkit work")
+    b = make(cws, PIPELINE, "Pipeline work")
+    put_runs(cws, (a, TOOLKIT, now), (b, PIPELINE, now))
+    env = {"_ARGCOMPLETE_SUPPRESS_SPACE": "1"}
+
+    def zsh(line):
+        return sorted(tab(cws, line, shell="zsh", env_extra=env))  # noqa: S604
+
+    assert zsh(f"orch logs --repo {TOOLKIT} ") == [f"{a}:Toolkit work"]
+    assert zsh(f"orch logs --repo {PIPELINE} ") == [f"{b}:Pipeline work"]
+    assert zsh("orch logs ") == sorted([f"{a}:Toolkit work", f"{b}:Pipeline work"])
+    assert zsh(f"orch logs --repo {TOOLKIT} ") == [f"{a}:Toolkit work"]
 
 
 def test_req375_title_next_to_the_id(cws):
