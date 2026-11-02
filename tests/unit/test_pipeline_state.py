@@ -1358,3 +1358,15 @@ def test_req293_close_candidates_keeps_pin_order_and_resume_is_idempotent(env):
     tick(s)
     assert s["candidates"]["pins"] == ["x-1", "x-3"]
     assert not [m for m in env.logs if "used up" in m or "-h" in m or "rm" in m]
+
+
+def test_cheap_only_tick_stops_before_a_long_step_after_a_skip(env):
+    """beads-orch-r32a: a slot-free tick that applied a skip never runs the next long step."""
+    ran = []
+    register("human:", done)
+    register("command:", lambda ctx: ran.append(ctx.step) or pipeline.Outcome("done"))
+    s = running(steps=["human:x", "command:y"])
+    s["pipeline_requests"] = {rkey(n=1): req("skip", step="human:x")}
+    pipeline.tick_repo(s, "sys", NOW, started_at=NOW, halt=lambda: None, cheap_only=True)
+    assert ran == [] and s["pipeline"]["sys"]["index"] == 1
+    assert s["pipeline_requests"] == {}

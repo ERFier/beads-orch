@@ -1249,7 +1249,16 @@ def _run_pipeline_job(
             },
         )
         save_state(s)
-        return pipeline.tick_repo(s, db, now, started_at=started_at, halt=halt, stopping=stopping)
+        pipeline.note_tick(s, db, datetime.now(UTC))
+        return pipeline.tick_repo(
+            s,
+            db,
+            now,
+            started_at=started_at,
+            halt=halt,
+            stopping=stopping,
+            cheap_only=job.kind == "pipeline",
+        )
     finally:
         remove_run(s, job.id)
         save_state(s)
@@ -1390,6 +1399,7 @@ def run(once=False, max_tickets=None):
         pending: list[tuple[str, str, str]] = []
         marks: dict[str, tuple[str, str, str]] = {}  # job id -> (db, tid, mark before)
         restarts: list[pipeline.Restart] = []
+        skipped_ticks: set[str] = set()
         interrupted = False
         failed_exit = False
 
@@ -1431,6 +1441,59 @@ def run(once=False, max_tickets=None):
                 collect(SLICE_S)
             collect(0)
 
+        serial_waiting = [False]
+
+        def offer_pipelines(skipped: set[str]) -> None:
+            """Offer one tick per repo with a pipeline; a tick refused for a slot is logged once."""
+            if "pipeline" in schedule.current().hold:
+                return
+            now = datetime.now(UTC)
+            for db in pipeline.pipeline_repos():
+                if stop_requested[0] or restarts:
+                    break
+                cheap = pipeline.is_cheap(s, db)
+                job = offer(
+                    "pipeline" if cheap else "pipeline-step",
+                    {pool.pipeline_key(db)},
+                    partial(
+                        _run_pipeline_job,
+                        db,
+                        now,
+                        started_at,
+                        lambda: stop_requested.__setitem__(0, True),
+                        lambda: stop_requested[0],
+                    ),
+                    db=db,
+                )
+                if job is not None or cheap or pool.pipeline_key(db) in jobs.owned:
+                    skipped.discard(db)
+                elif db not in skipped:
+                    skipped.add(db)
+                    log(f"pipeline {db}: tick skipped, no free job slot")
+
+        def serial_wait() -> None:
+            """max_parallel 1: wait for the counted job, offering the cheap pipeline ticks."""
+            if serial_waiting[0]:
+                return  # an offer of the tick below: the outer wait collects it
+            serial_waiting[0] = True
+            try:
+                collect(0)
+                last = time.monotonic()
+                skipped: set[str] = set()
+                while jobs.running():
+                    collect(SLICE_S)
+                    if (
+                        jobs.counted_running()
+                        and time.monotonic() - last >= getattr(C, "general", {}).get("poll_s", 30)
+                        and not stop_requested[0]
+                        and not restarts
+                    ):
+                        last = time.monotonic()
+                        offer_pipelines(skipped)
+            finally:
+                serial_waiting[0] = False
+            collect(0)
+
         def idle_wait(limit: float) -> None:
             _wake.clear()
             end = time.monotonic() + limit
@@ -1455,7 +1518,7 @@ def run(once=False, max_tickets=None):
             if mark is not None:
                 marks[job.id] = mark
             if schedule.current().max_parallel == 1:
-                drain()  # one job at a time: today's order
+                serial_wait()  # one job at a time: today's order
             return job
 
         try:
@@ -1508,22 +1571,7 @@ def run(once=False, max_tickets=None):
                     if "pipeline" in act.hold:
                         pipeline.release_agent_hold()  # a held pipeline never starves agents
                     else:
-                        for db in pipeline.pipeline_repos():
-                            if stop_requested[0] or restarts:
-                                break
-                            offer(
-                                "pipeline",
-                                {pool.pipeline_key(db)},
-                                partial(
-                                    _run_pipeline_job,
-                                    db,
-                                    now,
-                                    started_at,
-                                    lambda: stop_requested.__setitem__(0, True),
-                                    lambda: stop_requested[0],
-                                ),
-                                db=db,
-                            )
+                        offer_pipelines(skipped_ticks)
                     if restarts:
                         drain()  # an exec would end the other jobs
                         release = _exec_restart(

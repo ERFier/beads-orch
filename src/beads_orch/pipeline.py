@@ -101,6 +101,7 @@ _STR_FIELDS = (
     "plan",
     "version",
     "tag",
+    "ticked",
 )
 _warned_version: set[tuple[str, str]] = set()
 _batch_skips: set[tuple[str, str | None, str]] = set()
@@ -217,6 +218,7 @@ def _defaults() -> dict:
         "index": 0,
         "state": "done",
         "since": None,
+        "ticked": None,
         "message": "",
         "ticket": None,
         "hold": None,
@@ -527,6 +529,36 @@ def _batch_skip(db: str, batch: dict, where: dict, proposed: list, *, live: bool
             if i and i.get("status") != "closed":
                 return f"{bid} named in blocked_by is open"
     return None
+
+
+# Steps that only read and write Beads and the state: their tick needs no job slot
+# (beads-orch-r32a).
+# Every other step (command, release, follow-up, restart-self, plugin kinds) can run long and
+# keeps to the job-slot limit.
+CHEAP_STEPS = frozenset({"close-candidates", "propose", "approve-proposal", "plan", "human:"})
+
+
+def is_cheap(s, db: str) -> bool:
+    """True when the next tick of db would run a cheap step: it may start without a slot.
+
+    A finished or idle pipeline may start a run in the tick, so its first configured step counts.
+    """
+    e = entry(s, db)
+    if e["state"] != "done" and e["index"] < len(e["steps"]):
+        step = e["steps"][e["index"]]
+    else:
+        configured = C.pipelines.get(db, {}).get("steps")
+        if not _is_str_list(configured) or not configured:
+            return True
+        step = configured[0]
+    return _kind_key(step) in CHEAP_STEPS
+
+
+def note_tick(s, db: str, at: datetime) -> None:
+    """Record when the loop last ran a tick for db (shown by `orch pipeline`)."""
+    e = entry(s, db)
+    e["ticked"] = iso(at)
+    _put(s, db, e)
 
 
 def _put(s, db: str, e: dict) -> None:
@@ -1270,6 +1302,7 @@ def _tick_repo(
     started_at: datetime | None,
     halt: Callable[[], None],
     stopping: Callable[[], bool],
+    cheap_only: bool = False,
 ) -> Restart | None:
     before = entry(s, db)
     e = copy.deepcopy(before)
@@ -1286,6 +1319,8 @@ def _tick_repo(
         if e["index"] >= len(e["steps"]):
             e["state"] = "done"
             release_agent_hold(db)
+            return None
+        if cheap_only and _kind_key(e["steps"][e["index"]]) not in CHEAP_STEPS:
             return None
         is_command = _kind_key(e["steps"][e["index"]]) == "command:"
         if is_command:
@@ -1327,10 +1362,15 @@ def tick_repo(
     started_at: datetime | None,
     halt: Callable[[], None],
     stopping: Callable[[], bool] = lambda: False,
+    cheap_only: bool = False,
 ) -> Restart | None:
-    """One step of the pipeline of db; never raises (REQ-158 (g))."""
+    """One step of the pipeline of db; never raises (REQ-158 (g)).
+
+    With `cheap_only` a tick that would run a step outside CHEAP_STEPS (after applying a
+    pending request) stops before it; the next counted pass runs that step.
+    """
     try:
-        return _tick_repo(s, db, now, started_at, halt, stopping)
+        return _tick_repo(s, db, now, started_at, halt, stopping, cheap_only)
     except Exception as ex:  # noqa: BLE001 - the pipeline must never stop the loop
         log(f"pipeline {db}: tick failed: {type(ex).__name__}")
         return None

@@ -81,6 +81,25 @@ def test_req263_two_jobs_run_at_once(workers, monkeypatch):
     assert p.start("summary", [pool.SUMMARY_KEY], lambda job: None, job_id="c") is None
 
 
+def test_cheap_pipeline_tick_takes_no_slot_but_a_pipeline_step_does(workers):
+    """beads-orch-r32a: full slots never refuse a cheap tick; a long step keeps to the limit."""
+    create, blocked = workers
+    p = create(max_parallel=lambda: 1)
+    blocked(p, "a")
+    assert p.free_slots() == 0
+    assert p.start("pipeline-step", ["pipeline:x"], lambda job: None, job_id="s") is None
+    tick, release = blocked_pipeline(p, "t")
+    assert tick is not None
+    assert p.free_slots() == 0 and len(p.counted_running()) == 1
+    release.set()
+
+
+def blocked_pipeline(p, job_id):
+    release = threading.Event()
+    job = p.start("pipeline", [f"pipeline:{job_id}"], lambda j: release.wait(5), job_id=job_id)
+    return job, release
+
+
 def test_req263_limit_lowered_while_jobs_run(workers):
     create, blocked = workers
     limit = 2
