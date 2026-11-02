@@ -300,3 +300,10 @@ def test_req504_backlog_prompts_name_files_and_affects(name):
     text = _raw(next(p for p in PROMPTS if p.name == name))
     assert '"files"' in text
     assert '"affects"' in text
+
+
+def test_req469_bundled_prompts_include_the_openspec_config_template():
+    from importlib import resources
+
+    names = [p.name for p in resources.files("beads_orch").joinpath("prompts").iterdir()]
+    assert "openspec-config.yaml" in names
