@@ -70,13 +70,13 @@ agents.install_fingerprint = _wrapped
 """
 
 
-def _setup(ws, steps, *, plugin=PLUGIN, install="true"):
+def _setup(ws, steps, *, plugin=PLUGIN, install="true", name="install"):
     toml = ws.sys / "orch.toml"
     steps_toml = ", ".join(json.dumps(x) for x in steps)
     toml.write_text(
         toml.read_text(encoding="utf-8")
         + f"\n[repos.{REPO}.pipeline]\nsteps = [{steps_toml}]\n"
-        + f"[repos.{REPO}.pipeline.commands]\ninstall = {json.dumps(install)}\n",
+        + f"[repos.{REPO}.pipeline.commands]\n{name} = {json.dumps(install)}\n",
         encoding="utf-8",
     )
     (ws.sys / "plugins").mkdir(exist_ok=True)
@@ -188,7 +188,7 @@ def test_req154_h_install_before_another_step_stops_the_loop(workspace, monkeypa
     monkeypatch.setenv("FAKE_BD_LOG", str(log))
     _env(monkeypatch, tmp_path, FP_MODE="change")
     ws = workspace(plugin_files=["plugins/p.py"])
-    _setup(ws, ["command:install", "human:check", "restart-self"])
+    _setup(ws, ["command:setup", "human:check", "restart-self"], name="setup")
     _finish_change(ws)
     tid = _ticket(ws)
     log.write_text("", encoding="utf-8")
@@ -198,7 +198,7 @@ def test_req154_h_install_before_another_step_stops_the_loop(workspace, monkeypa
     reason = "human:check changed orch's installation; the next step must be restart-self"
     e = _state(ws)["pipeline"][REPO]
     assert e["state"] == "held" and e["hold"]["reason"] == reason and e["index"] == 1
-    assert "command:install changed orch's installation" in out
+    assert "command:setup changed orch's installation" in out
     assert _execs(tmp_path) == []
     assert f"{tid} (csaf-toolkit): starting" not in out
     rows = [json.loads(x)["argv"] for x in log.read_text().splitlines()]
@@ -350,6 +350,7 @@ agents.install_fingerprint = _late
 """
 
 WAIT = "command:install waits for running agent runs"
+WAIT_SETUP = "command:setup waits for running agent runs"
 RESTART = "restarting orch ("
 
 
@@ -505,9 +506,10 @@ def test_req154_i_the_hold_covers_agent_runs_of_every_repo(workspace, monkeypatc
     ws = workspace(plugin_files=["plugins/p.py"])
     _setup(
         ws,
-        ["delay", "command:install"],
+        ["delay", "command:setup"],
         plugin=DELAY_PLUGIN,
         install=f"echo c >> {marks}; kill -INT $PPID",
+        name="setup",
     )
     _finish_change(ws)
     other = _sleeper_in(ws, "csaf-pipeline", "Other repo", 1, hold)
@@ -515,7 +517,7 @@ def test_req154_i_the_hold_covers_agent_runs_of_every_repo(workspace, monkeypatc
 
     out = _orch(ws, "run")
 
-    wait, command = _line(out, WAIT), _line(out, "command:install exited 0")
+    wait, command = _line(out, WAIT_SETUP), _line(out, "command:setup exited 0")
     assert _line(out, f"{other} (csaf-pipeline): starting") < wait < command
     assert _line(out, f"{other}: attempt gate passed") < command
     assert marks.read_text(encoding="utf-8") == "c\n"
@@ -537,7 +539,7 @@ def test_req154_i_a_command_without_an_installation_change_lets_agents_start_aga
         ),
         encoding="utf-8",
     )
-    _setup(ws, ["delay", "command:install", "human:check"], plugin=DELAY_PLUGIN)
+    _setup(ws, ["delay", "command:setup", "human:check"], plugin=DELAY_PLUGIN, name="setup")
     _finish_change(ws)
     slow = _sleeper(ws, "Slow", 1, hold)
     quick = _sleeper(ws, "Quick", 2, signal_)  # its end ticks the pipeline to the command step
@@ -547,12 +549,12 @@ def test_req154_i_a_command_without_an_installation_change_lets_agents_start_aga
 
     out = _orch(ws, "run")
 
-    command = _line(out, "command:install exited 0")
+    command = _line(out, "command:setup exited 0")
     assert _line(out, f"{slow}: attempt gate passed") < command
     assert _line(out, f"{late} (csaf-toolkit): starting") > command  # held until the step ended
     assert "needs-human" not in ws.issues(REPO)[late]["labels"]
     assert ws.issues(REPO)[late]["status"] != "open"
-    assert out.count(WAIT) == 1  # (8) once per wait, not once per tick
+    assert out.count(WAIT_SETUP) == 1  # (8) once per wait, not once per tick
 
 
 @pytest.mark.req("REQ-154")
@@ -573,7 +575,7 @@ def test_req154_i_the_summary_job_starts_only_after_the_command_step(
         'prompt = "summary.md"\n'
     )
     toml.write_text(text + summary, encoding="utf-8")
-    _setup(ws, ["delay", "command:install"], plugin=DELAY_PLUGIN)
+    _setup(ws, ["delay", "command:setup"], plugin=DELAY_PLUGIN, name="setup")
     _finish_change(ws)
     slow = _sleeper(ws, "Slow", 1, hold)
     sensitive = ws.bd(
@@ -593,6 +595,6 @@ def test_req154_i_the_summary_job_starts_only_after_the_command_step(
 
     out = _orch(ws, "run")
 
-    command = _line(out, "command:install exited 0")
+    command = _line(out, "command:setup exited 0")
     assert _line(out, f"{slow}: attempt gate passed") < command
     assert _line(out, f"{sensitive}: summary done") > command  # the hold kept the summary back

@@ -297,7 +297,9 @@ kind = "openspec-archive"
 steps = ["close-candidates", "follow-up", "propose", "plan"]
 # parallel-changes follow-up (beads-orch-zfrj): propose the next change while one is in flight,
 # two planned changes in flight since 2026-10-30 (user decision, without the one-day measurement first).
-max_changes = 2
+# 2 -> 3 on 2026-11-02 ~09:05 UTC (user decision): the expedited change bug-batches (qgqn, 8k9x)
+# waited for a change slot while agent-context (18 open tickets) and docs-guide (not yet planned) held both.
+max_changes = 3
 propose_early = true
 release_branch = "main"
 validate_command = "openspec validate {change} --strict"
