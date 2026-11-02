@@ -62,7 +62,7 @@ def tick(env, *, steps=("command:x", "restart-self"), stopping=False, **entry):
         NOW + timedelta(minutes=5),
         started_at=NOW,
         halt=lambda: env.halts.append(1),
-        stopping=lambda: stopping,
+        stopping=stopping if callable(stopping) else (lambda: stopping),
     )
     return s["pipeline"]["sys"]
 
@@ -193,3 +193,17 @@ def test_a_pending_hold_of_a_repo_without_a_pipeline_is_dropped(env, monkeypatch
     monkeypatch.setattr(pipeline, "all_dbs", lambda: [])
     pipeline.prune_agent_holds()
     assert may_start() is True
+
+
+def test_a_scheduler_release_and_start_around_the_check_never_overlaps_the_command(env):
+    def stopping():  # the scheduler thread: releases every hold, starts a job if it may
+        pipeline.release_agent_hold()
+        with pipeline.agent_start() as ok:
+            if ok:
+                env.pool.kinds.append("ticket")
+        return False
+
+    e = tick(env, stopping=stopping)
+    # either the job started first and the command waits, or the command ran with no job
+    assert (env.calls == []) == (env.pool.kinds == ["ticket"])
+    assert e["index"] == (0 if env.calls == [] else 1)

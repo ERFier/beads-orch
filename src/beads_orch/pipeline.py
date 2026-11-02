@@ -1234,22 +1234,22 @@ def prune_agent_holds() -> None:
 
 def _agent_hold_wait(db: str, e: dict, stopping: Callable[[], bool]) -> bool:
     """Hold agent starts for a command step; True when the step must wait this tick."""
+    stop = stopping()  # before the lock: the decision below is one atomic section
     with _agent_lock:
+        if stop:
+            _agent_hold.discard(db)
+            return True
         _agent_hold.add(db)
         running = pool.agent_jobs_running()
-    if stopping():
-        release_agent_hold(db)
-        return True
-    if running > 0:
-        e["state"] = "waiting"
-        if e.get("message") != _AGENT_WAIT:
-            log(f"pipeline {db}: {e['steps'][e['index']]} {_AGENT_WAIT}")
-        e["message"] = _AGENT_WAIT
-        return True
-    with _agent_lock:  # the step runs now: keep agents out until it ended
-        _agent_step.add(db)
-        _agent_hold.discard(db)
-    return False
+        if running == 0:  # the step runs now: keep agents out until it ended
+            _agent_step.add(db)
+            _agent_hold.discard(db)
+            return False
+    e["state"] = "waiting"
+    if e.get("message") != _AGENT_WAIT:
+        log(f"pipeline {db}: {e['steps'][e['index']]} {_AGENT_WAIT}")
+    e["message"] = _AGENT_WAIT
+    return True
 
 
 def _after_command_hold(db: str, e: dict) -> None:
