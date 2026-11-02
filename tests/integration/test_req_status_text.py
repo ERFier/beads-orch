@@ -110,6 +110,15 @@ def test_req110_d_needs_human_title_is_one_printable_line(ws):
         assert lines[0] == f"   {tid}: ?]0;pwned? head"
 
 
+def test_req110_e_ticket_with_both_labels_is_listed_once(ws):
+    """A pipeline hold carries needs-human and human-task; the listing shows it once, counts per label."""
+    hold = _ticket(ws, "needs-human,human-task", title="Pipeline held at release")
+    out = _status(ws)
+    assert f"{REPO}: 1 open" in out
+    assert "1 need you, 1 human tasks" in out
+    assert out.count(f"   {hold}: ") == 1
+
+
 def _digest(ws):
     f = _state_file(ws)
     return hashlib.sha256(f.read_bytes()).hexdigest()
