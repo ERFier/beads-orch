@@ -26,6 +26,7 @@ from .beads import (
     label_rm,
     labels,
     notes_append,
+    set_priority,
 )
 from .config import C, Config, all_dbs, root_of
 from .flow import one_line, valid_mark
@@ -906,10 +907,22 @@ def validate(res: object, inp: RankInput) -> tuple[Ranking | None, list[str]]:
 
 
 def _add_label(db: str, tid: str, label: str) -> None:
-    """The only label write of this module: a batch label, never a role (ADR-0025 Decision 7)."""
-    if not _BATCH_LABEL.fullmatch(label):
-        raise ValueError(f"not a batch label: {label!r}")
+    """The only label add of this module: a batch label or `openspec-candidate`, never a role."""
+    if label != LABEL and not _BATCH_LABEL.fullmatch(label):
+        raise ValueError(f"not a batch or candidate label: {label!r}")
     label_add(db, tid, label)
+
+
+def _remove_label(db: str, tid: str, label: str) -> None:
+    """The only label removal of triage: `role:*`, `backlog` or a batch label (ADR-0097 D6)."""
+    if not (label.startswith("role:") or label == "backlog" or _BATCH_LABEL.fullmatch(label)):
+        raise ValueError(f"label may not be removed: {label!r}")
+    label_rm(db, tid, label)
+
+
+def _set_priority(db: str, tid: str, prio: int) -> None:
+    """The only priority write of this module."""
+    set_priority(db, tid, prio)
 
 
 def _create_candidate(db: str, title: str, desc: str, prio: int, itype: str) -> str:
@@ -1835,8 +1848,48 @@ def _apply_bug_batch(name: str, b: dict, e: dict, tid: str) -> None:
     raise _Skip("not supported yet")
 
 
-def _apply_triage(n: int, t: dict, e: dict, tid: str) -> None:
-    raise _Skip("not supported yet")
+def _live_bug(s: dict, db: str, bid: str) -> dict:
+    """Re-read a triaged ticket: open, no hold label, no parent, in no plan record, not started."""
+    row = issue(db, bid)
+    parent = row.get("parent")
+    started = s.get("tickets", {}).get(f"{db}:{bid}")
+    if (
+        not isinstance(row, dict)
+        or row.get("id", bid) != bid
+        or row.get("status") != "open"
+        or any(x in HOLD_LABELS for x in _labels_of(row))
+        or (isinstance(parent, str) and bool(parent))
+        or bid in planned_ids(s).get(db, set())
+        or (isinstance(started, dict) and started.get("branch"))
+    ):
+        raise _Skip(f"{_lg(bid)} is no longer an open, unstarted ticket outside any plan")
+    return row
+
+
+def _apply_triage(s: dict, n: int, t: dict, e: dict, tid: str) -> None:
+    bid = t["id"]
+    db = e["bug_where"].get(bid)
+    if not id_ok(bid) or db not in list(all_dbs()):
+        raise _Skip(f"{_lg(bid)} has no known repo")
+    row = _live_bug(s, db, bid)
+    head = f"Triaged as design-sized by candidate ranking {tid}: "
+    note = (head + one_line(clean(t["reason"]), REASON_MAX))[:CLOSE_REASON_MAX]
+    first = note.splitlines()[0]
+    lbls = list(_labels_of(row))
+    live_origin = origin(row)  # before any write: `backlog` is what marks an agent filing
+    if first not in [x.strip() for x in _text(row, "notes").splitlines()]:
+        notes_append(db, bid, first)
+        partial = False
+    else:
+        partial = True  # an earlier run got past step 1; `backlog` may be gone already
+    for lb in lbls:
+        if lb.startswith("role:") or lb == "backlog":
+            _remove_label(db, bid, lb)
+    if LABEL not in lbls:
+        _add_label(db, bid, LABEL)
+    agent = e["bug_origin"].get(bid) == "agent" and (partial or live_origin == "agent")
+    if agent and row.get("priority") != 1:
+        _set_priority(db, bid, 1)
 
 
 def _apply_hk(i: int, p: dict, where: dict[str, str], tid: str) -> None:
@@ -1906,7 +1959,7 @@ def apply(s: dict, keys: list[str], *, stale: bool, path: str) -> list[tuple[str
                 n = int(key[3:]) if KEY_RE.fullmatch(key) else -1
                 if not 0 <= n < len(e["triage"]):
                     raise _Skip("no such verdict")
-                _apply_triage(n, e["triage"][n], e, tid)
+                _apply_triage(s, n, e["triage"][n], e, tid)
             else:
                 m = KEY_RE.fullmatch(key)
                 n = int(key[3:]) if m else -1

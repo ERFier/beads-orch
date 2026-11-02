@@ -771,3 +771,72 @@ def test_req146_c_forged_entry_cli_accept_all_makes_only_valid_write(
     assert r.returncode == 0, r.stderr
     assert r.stdout.strip().splitlines()[-1] == "1: applied"
     _assert_clean(env, good)
+
+
+# ---- REQ-503: applying a triage verdict ----
+
+
+def triage_state(ws, bid, reason="needs a design", origin="agent"):
+    s = state(ws)
+    c = s["candidates"]
+    c["triage"] = [{"id": bid, "verdict": "design-sized", "reason": reason}]
+    c["bug_where"] = {bid: DB}
+    c["bug_origin"] = {bid: origin}
+    s["tickets"] = {}
+    return s
+
+
+def agent_bug(ws, title="x-8"):
+    return mk(
+        ws,
+        title,
+        ("backlog", "role:worker"),
+        **{"-p": "4", "-d": "Found while working on sys-1: broken"},
+    )
+
+
+def test_req503_agent_filed_bug_converted(env):
+    bid = agent_bug(env)
+    s = triage_state(env, bid)
+    assert apply(s, ["tr:0"], stale=False, path="accept") == [("tr:0", "applied")]
+    got = issue(env, bid)
+    assert got["labels"] == [CAND]
+    assert got["priority"] == 1
+    assert got["notes"] == f"Triaged as design-sized by candidate ranking {TID}: needs a design"
+
+
+def test_req503_human_filed_bug_accepted(env):
+    bid = mk(env, "x-9", ("role:worker",), **{"-p": "2"})
+    s = triage_state(env, bid, origin="human")
+    assert apply(s, ["tr:0"], stale=False, path="accept") == [("tr:0", "applied")]
+    got = issue(env, bid)
+    assert got["labels"] == [CAND] and got["priority"] == 2
+    assert not any("--priority" in c for c in calls(env))
+
+
+def test_req503_started_meanwhile(env, capsys):
+    bid = agent_bug(env)
+    s = triage_state(env, bid)
+    s["tickets"] = {f"{DB}:{bid}": {"branch": "feature/x-8"}}
+    env.log.write_text("")
+    assert apply(s, ["tr:0"], stale=False, path="accept") == [("tr:0", "skipped")]
+    assert writes(env) == []
+    assert bid in capsys.readouterr().out
+    assert sorted(issue(env, bid)["labels"]) == ["backlog", "role:worker"]
+
+
+def test_req503_applied_twice(env):
+    bid = agent_bug(env)
+    s = triage_state(env, bid)
+    apply(s, ["tr:0"], stale=False, path="accept")
+    env.log.write_text("")
+    candidates._apply_triage(s, 0, s["candidates"]["triage"][0], s["candidates"], TID)
+    assert writes(env) == []
+    assert issue(env, bid)["notes"].count("Triaged as design-sized") == 1
+
+
+def test_req503_no_role_label_added(env):
+    bid = agent_bug(env)
+    apply(triage_state(env, bid), ["tr:0"], stale=False, path="accept")
+    adds = [c for c in calls(env) if c[:2] == ["label", "add"]]
+    assert adds == [["label", "add", bid, CAND]]

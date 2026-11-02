@@ -115,6 +115,12 @@ elif c == "update":
     if "--title" in a: t["title"] = opt("--title")
     if "--status" in a: t["status"] = opt("--status")
     if "--assignee" in a: t["assignee"] = opt("--assignee")
+    for flag in ("--priority", "-p"):
+        if flag in a:
+            try: pr = int(opt(flag))
+            except ValueError: fail("update: priority must be 0-4")
+            if not 0 <= pr <= 4: fail("update: priority must be 0-4")
+            t["priority"] = pr
     for arg in a:
         if arg.startswith("--assignee="): t["assignee"] = arg.split("=", 1)[1]
     for flag in ("--description", "-d"):
