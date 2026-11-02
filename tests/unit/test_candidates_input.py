@@ -553,14 +553,14 @@ def test_req137_b_150_candidates_give_100_with_details_and_50_omitted(world):
 
 def test_req137_b_a_300_kb_document_moves_candidates_to_omitted_at_the_default_cap(world):
     w, _ = world
-    assert candidates.INPUT_MAX == 200_000
+    assert candidates.INPUT_MAX == 120_000
     w.rows = [row(i) for i in range(1, 101)]
     w.details = {
         f"x-{i}": {"title": "t" * 200, "description": "é" * 1200, "notes": "n" * 1200}
         for i in range(1, 101)
     }
     inp = build(w)
-    assert len(input_text(inp)) <= 200_000
+    assert len(input_text(inp)) <= 120_000
     assert len(inp.doc["omitted"]) > 0
     assert len(inp.doc["candidates"]) + len(inp.doc["omitted"]) == 100
 
@@ -886,3 +886,78 @@ def test_req499_ticket_of_a_done_plan_record_is_excluded(world):
     w.rows = [bug(7), bug(8)]
     state = {"specs": {"x:openspec/changes/a": {"tickets": {"x-7": []}, "done": True}}}
     assert [r["id"] for r in build(w, state).doc["bugs"]] == ["x-8"]
+
+
+def test_rank_prompt_over_the_cap_is_trimmed_below_the_argv_limit(world):
+    w, _ = world
+    w.rows = [row(i) for i in range(1, 101)]
+    w.details = {
+        f"x-{i}": {"title": "t" * 200, "description": "é" * 1200, "notes": "n" * 1200}
+        for i in range(1, 101)
+    }
+    inp = build(w)
+    template = "T" * 5000
+    candidates.trim_input(inp, candidates.RANK_PROMPT_MAX - len(template))
+    prompt = template + input_text(inp)
+    assert len(prompt.encode("utf-8")) <= candidates.RANK_PROMPT_MAX < 131_072
+    assert inp.doc["omitted"] and inp.doc["candidates"]
+    assert json.loads(input_text(inp)) == inp.doc
+
+
+def _rank_run(world, monkeypatch, template_size):
+    """Run kinds.process_rank on an over-budget input; return (prompts, failures)."""
+    import contextlib
+
+    from beads_orch import kinds
+
+    w, _ = world
+    w.rows = [row(i) for i in range(1, 101)]
+    w.details = {
+        f"x-{i}": {"title": "t", "description": "é" * 1200, "notes": "n" * 1200}
+        for i in range(1, 101)
+    }
+    prompts: list[str] = []
+    fails: list[str] = []
+
+    class Stop(Exception):
+        pass
+
+    def run_agent(db, tool, prompt, *a, **k):
+        prompts.append(prompt)
+        raise Stop
+
+    monkeypatch.setattr(kinds, "_select_tool", lambda *a, **k: "tool")
+    monkeypatch.setattr(kinds, "claimed", lambda *a: True)
+    monkeypatch.setattr(kinds, "save_state", lambda s: None)
+    monkeypatch.setattr(kinds, "snapshot_lease", lambda dbs: contextlib.nullcontext("snap"))
+    monkeypatch.setattr(kinds, "all_dbs", lambda: ["x"])
+    monkeypatch.setattr(kinds, "result_path", lambda snap: "/nowhere/r.json")
+    monkeypatch.setattr(
+        kinds, "render", lambda rc, db, snap=None, **kw: "T" * template_size + kw["RANK_INPUT"]
+    )
+    monkeypatch.setattr(kinds, "_rank_fail", lambda db, tid, why: fails.append(why))
+    monkeypatch.setattr(kinds, "run_agent", run_agent)
+    monkeypatch.setattr(kinds.candidates, "build_input", lambda s, now: build(w))
+    s = {"index": {}, "tickets": {}, "candidates": {"v": 1}}
+    try:
+        kinds.process_rank("x", {"id": "x-9"}, "ranker", {}, s)
+    except Stop:
+        pass
+    return prompts, fails
+
+
+def test_rank_still_starts_when_trimming_applied(world, monkeypatch):
+    prompts, fails = _rank_run(world, monkeypatch, 5000)
+    assert not fails
+    (prompt,) = prompts
+    assert len(prompt.encode("utf-8")) <= candidates.RANK_PROMPT_MAX < 131_072
+    assert '"omitted"' in prompt
+
+
+@pytest.mark.parametrize("template_size", [candidates.RANK_PROMPT_MAX + 10, 119_900])
+def test_rank_with_oversized_template_fails_without_starting_the_agent(
+    world, monkeypatch, template_size
+):
+    prompts, fails = _rank_run(world, monkeypatch, template_size)
+    assert not prompts
+    assert len(fails) == 1 and "shorten the ranker prompt" in fails[0]

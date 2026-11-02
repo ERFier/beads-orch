@@ -642,6 +642,13 @@ def test_req109_bad_wip_limit_rejected(tmp_path, value):
         Config().load(p)
 
 
+@pytest.mark.parametrize("value", ["-1", "true"])
+def test_bad_question_wait_minutes_rejected(tmp_path, value):
+    p = write(tmp_path, f"[general]\nquestion_wait_minutes = {value}")
+    with pytest.raises(ConfigError, match="question_wait_minutes must be an integer >= 0"):
+        Config().load(p)
+
+
 def test_req109_reload_keeps_wip_limit(tmp_path, capsys):
     p = write(tmp_path, "[general]\nwip_limit = 3")
     cfg = Config().load(p)
