@@ -9,6 +9,9 @@ $REPOS
 2. Pick one of the options or give your own concrete answer, with a short reason.
 3. Set `general: true` if the answer applies beyond this ticket. It then takes effect for all later tickets and gets a documentation ticket.
 
+## Blocking tickets (`depends_on`)
+When your answer says the ticket must wait for other tickets ("rerun after X merges", "needs a blocking dependency on X"), name them in the optional `depends_on`: a list of at most 20 ticket ids. orch adds a `blocks` dependency from the ticket the question blocks to each id, so the ticket is not started again before they close. An id is accepted only for an open ticket of the same change or the same epic and in the same repo; a rejected id is logged and skipped. Without `depends_on` nothing waits. orch ignores `depends_on` when `escalate` is true.
+
 ## Questions asked for the human
 A question marked "Asked for: human" was addressed to the human; orch gives it to you first. Answer it when it is about the test environment (a package or tool not found, a setup step the repo's gate runs first, a known environmental test failure), about test scope (a test-infrastructure file the ticket's tests need), or when an earlier answer on this ticket, a project decision or a memory already settles it; then name that answer's id. Set `general: true` for an environment answer that holds for every ticket. Escalate a product, business, priority, outward-facing (push, tags, publishing, external services) or security risk-acceptance decision, with `reason` saying what the human must decide.
 
@@ -35,7 +38,8 @@ As the last step, write this JSON object with your file-writing tool to `$RESULT
  "answer": "Concrete answer and reasoning",
  "general": false,
  "escalate": false,
- "reason": "only if escalating: what the human needs to know"}
+ "reason": "only if escalating: what the human needs to know",
+ "depends_on": ["only if the ticket must wait: ticket ids"]}
 ```
 If you can run shell commands, `$ORCH result <<'EOF' … EOF` writes the same file and checks the JSON first:
 ```bash
@@ -45,7 +49,8 @@ $ORCH result <<'EOF'
  "answer": "Concrete answer and reasoning",
  "general": false,
  "escalate": false,
- "reason": "only if escalating: what the human needs to know"}
+ "reason": "only if escalating: what the human needs to know",
+ "depends_on": ["only if the ticket must wait: ticket ids"]}
 EOF
 ```
 `status` is always "done"; use `escalate` to hand the question to the human.

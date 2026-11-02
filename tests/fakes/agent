@@ -369,6 +369,9 @@ elif "You answer a question" in first:
     if "FAKE_ANSWER_ESCALATE" in p:
         res({"status": "done", "escalate": True, "reason": "fake escalation"})
     else:
-        res({"status": "done", "option": "A", "answer": "per ADR-0001", "general": True, "escalate": False})
+        out = {"status": "done", "option": "A", "answer": "per ADR-0001", "general": True, "escalate": False}
+        if os.environ.get("FAKE_ANSWER_DEPENDS_ON"):
+            out["depends_on"] = json.loads(os.environ["FAKE_ANSWER_DEPENDS_ON"])
+        res(out)
 else:
     print("UNHANDLED:", first); sys.exit(1)

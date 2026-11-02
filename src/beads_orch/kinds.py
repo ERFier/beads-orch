@@ -1170,6 +1170,7 @@ def process_answer(db, i, role, rc, s):
     opt, ans = res.get("option"), res.get("answer", "")
     by = "system architect" if is_system_level(db) else "architect"
     record_answer(q, opt or ans, by, note=ans if opt else None, general=bool(res.get("general")))
+    _answer_depends_on(q, res, s)
 
 
 def _answer_stop(q: dict, res: dict | None, s) -> None:
@@ -1185,6 +1186,7 @@ def _answer_stop(q: dict, res: dict | None, s) -> None:
     opt, ans = res.get("option"), res.get("answer", "")
     by = "system architect" if is_system_level(qdb) else "architect"
     record_answer(q, opt or ans, by, note=ans if opt else None, general=False)
+    _answer_depends_on(q, res, s)
     counter = STOP_COUNTER[cause]
     tstate(s, qdb, tid)[counter] = 0
     log(f"{tid}: triage answered the {cause} stop ({q['id']}), {counter} reset")
@@ -1631,25 +1633,27 @@ def _label_replan(db, tid, res):
     specs.label_change(db, f"change:{v}", accepted)
 
 
-def _replan_depends_on(db: str, i: dict, st: dict, res: dict) -> list[str]:
-    """Make the replanned ticket wait for existing tickets of its change (ADR-0033, REQ-38)."""
-    tid = i["id"]
-    if "depends_on" not in res:
-        return []
-    value = res["depends_on"]
+def _apply_depends_on(
+    db: str, tid: str, value: object, *, scope_ok, blocked_reason: str = ""
+) -> list[str]:
+    """Add `blocks` dependencies of `tid` on the ids in `value`; return the accepted ids.
+
+    `value` is untrusted agent output. `scope_ok(x, other)` returns "" or the reason `other`
+    (the shown ticket `x`) is out of scope; `blocked_reason` rejects every id at once. A rejected
+    id is logged and skipped, never an error; an id the ticket already waits for is accepted
+    without another `bd` call (idempotent, decision beads-orch-9lic).
+    """
     if not isinstance(value, list):
         log(f"{tid}: depends_on ignored: not a list")
         return []
     ids = specs.clean_ids(value, field="depends_on")
-    v = label_value(i, "change:")
-    change_ok = v is not None and change_value_ok(v)
     acc: list[str] = []
     for n, x in enumerate(ids):
         reason = ""
         if n >= 20:
             reason = "more than 20 ids"
-        elif not change_ok:
-            reason = "the ticket has no change label"
+        elif blocked_reason:
+            reason = blocked_reason
         elif x == tid:
             reason = "the ticket itself"
         elif tid.startswith(x + "."):
@@ -1666,20 +1670,72 @@ def _replan_depends_on(db: str, i: dict, st: dict, res: dict) -> list[str]:
                     reason = "not found"
                 elif other.get("status") == "closed":
                     reason = "closed"
-                elif f"change:{v}" not in labels(other):
-                    reason = f"not in change {v}"
-                elif depends_transitively(db, x, tid):
-                    reason = "would close a dependency cycle"
-                elif not dep_add(db, tid, x, "blocks"):
-                    reason = "refused by bd"
+                else:
+                    reason = scope_ok(x, other)
+                if not reason:
+                    try:
+                        have = blocks_ids(issue(db, tid))
+                    except (RuntimeError, OSError, subprocess.SubprocessError, ValueError):
+                        have = []
+                    if x in have:
+                        pass
+                    elif depends_transitively(db, x, tid):
+                        reason = "would close a dependency cycle"
+                    elif not dep_add(db, tid, x, "blocks"):
+                        reason = "refused by bd"
         if reason:
             log(f"{tid}: depends_on {one_line(x, 64)!r} rejected: {reason}")
         else:
             acc.append(x)
+    return acc
+
+
+def _replan_depends_on(db: str, i: dict, st: dict, res: dict) -> list[str]:
+    """Make the replanned ticket wait for existing tickets of its change (ADR-0033, REQ-38)."""
+    tid = i["id"]
+    if "depends_on" not in res:
+        return []
+    v = label_value(i, "change:")
+    change_ok = v is not None and change_value_ok(v)
+
+    def in_change(x: str, other: dict) -> str:
+        return "" if f"change:{v}" in labels(other) else f"not in change {v}"
+
+    acc = _apply_depends_on(
+        db,
+        tid,
+        res["depends_on"],
+        scope_ok=in_change,
+        blocked_reason="" if change_ok else "the ticket has no change label",
+    )
     if acc:
         st["history"].append(f"Replan: waits for {', '.join(acc)}")
         log(f"{tid}: waits for {', '.join(acc)} (depends_on)")
     return acc
+
+
+def _answer_depends_on(q: dict, res: dict, s) -> None:
+    """Make the ticket an answer blocks wait for the tickets the answer names (ADR-0096)."""
+    if "depends_on" not in res:
+        return
+    qdb, tid = q["db"], q["blocks"]
+    try:
+        blocked = issue(qdb, tid)
+    except (RuntimeError, OSError, subprocess.SubprocessError, ValueError):
+        log(f"{tid}: depends_on ignored: ticket not readable")
+        return
+    v = label_value(blocked, "change:")
+    root = tid.split(".", 1)[0]
+
+    def same_scope(x: str, other: dict) -> str:
+        if v is not None and change_value_ok(v) and f"change:{v}" in labels(other):
+            return ""
+        return "" if x.split(".", 1)[0] == root else "not in the ticket's change or epic"
+
+    acc = _apply_depends_on(qdb, tid, res["depends_on"], scope_ok=same_scope)
+    if acc:
+        tstate(s, qdb, tid)["history"].append(f"Answer {q['id']}: waits for {', '.join(acc)}")
+        log(f"{tid}: waits for {', '.join(acc)} (depends_on of answer {q['id']})")
 
 
 def _spec_gap(db, i, role, rc, s, res, gap, created):
