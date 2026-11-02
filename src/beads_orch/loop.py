@@ -1210,8 +1210,20 @@ def _run_summary_job(
 ) -> None:
     s = load_state()
     try:
+        add_run(
+            s,
+            job.id,
+            {
+                "kind": "summary",
+                "pid": os.getpid(),
+                "started": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                "merging": None,
+            },
+        )
+        save_state(s)
         _summarize_waiting(s, stop, halt, held=held)
     finally:
+        remove_run(s, job.id)
         save_state(s)
 
 
@@ -1225,8 +1237,21 @@ def _run_pipeline_job(
 ) -> pipeline.Restart | None:
     s = load_state()
     try:
+        add_run(
+            s,
+            job.id,
+            {
+                "kind": "pipeline",
+                "db": db,
+                "pid": os.getpid(),
+                "started": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                "merging": None,
+            },
+        )
+        save_state(s)
         return pipeline.tick_repo(s, db, now, started_at=started_at, halt=halt, stopping=stopping)
     finally:
+        remove_run(s, job.id)
         save_state(s)
 
 
