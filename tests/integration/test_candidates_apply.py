@@ -931,3 +931,77 @@ def test_req505_applied_twice(python_bd, env, monkeypatch):
     candidates._apply_bug_batch(s, "gate-bugs", c["bug_batches"][0], c, TID)
     assert writes(env) == []
     assert len(epics(env)) == 1
+
+
+def test_req505_second_parent_write_fails_then_retry_finishes(python_bd, env, monkeypatch):
+    monkeypatch.setitem(C.repos[DB], "integration_branches", True)
+    a, b = two_bugs(env)
+    s = bug_batch_state(env, [a, b])
+    monkeypatch.setenv("FAKE_BD_FAIL", f"update {b} --parent")
+    [(_, out)] = apply(s, ["bugs:gate-bugs"], stale=False, path="accept")
+    assert out.startswith("failed")
+    monkeypatch.delenv("FAKE_BD_FAIL")
+    assert apply(s, ["bugs:gate-bugs"], stale=False, path="accept") == [
+        ("bugs:gate-bugs", "applied")
+    ]
+    (epic,) = epics(env)
+    assert issue(env, a)["parent"] == epic["id"] == issue(env, b)["parent"]
+    assert set(s["specs"][f"{DB}:bug-batch/gate-bugs"]["tickets"]) == {a, b}
+
+
+# ---- REQ-503: stale rankings and refused writes (ADR-0097 Decisions 5, 6) ----
+
+
+def test_req503_ticket_human_filed_in_live_recheck_keeps_priority(env):
+    # ranked as agent-filed, but `backlog` was removed afterwards: converted, priority untouched
+    bid = mk(env, "x-8", ("role:worker",), **{"-p": "3", "-d": "Found while working on sys-1: x"})
+    s = triage_state(env, bid, origin="agent")
+    assert apply(s, ["tr:0"], stale=False, path="level 2") == [("tr:0", "applied")]
+    got = issue(env, bid)
+    assert got["labels"] == [CAND] and got["priority"] == 3
+    assert not any("--priority" in c for c in calls(env))
+
+
+@pytest.mark.parametrize("change", ["parent", "hold", "plan"])
+def test_req503_ticket_changed_after_ranking_is_skipped(env, capsys, monkeypatch, change):
+    bid = agent_bug(env)
+    s = triage_state(env, bid)
+    if change == "parent":  # the fake bd shows no parent field: the live row gets one
+        real = candidates.issue
+        monkeypatch.setattr(candidates, "issue", lambda db, i: {**real(db, i), "parent": "sys-1"})
+    elif change == "hold":
+        env.bd(DB, "label", "add", bid, "needs-human")
+    else:
+        s["specs"] = {f"{DB}:spec": {"tickets": {bid: {}}}}
+    env.log.write_text("")
+    assert apply(s, ["tr:0"], stale=False, path="level 2") == [("tr:0", "skipped")]
+    assert writes(env) == []
+    assert bid in capsys.readouterr().out
+    assert CAND not in issue(env, bid)["labels"]
+    assert s["candidates"]["applied"] == []
+
+
+def test_req503_refused_label_write_after_note_then_second_apply_finishes(env, monkeypatch):
+    bid = agent_bug(env)
+    s = triage_state(env, bid)
+    monkeypatch.setenv("FAKE_BD_FAIL", f"label add {bid}")
+    [(k, out)] = apply(s, ["tr:0"], stale=False, path="accept")
+    assert k == "tr:0" and out.startswith("failed") and s["candidates"]["applied"] == []
+    assert len(appended(env)) == 1
+    monkeypatch.delenv("FAKE_BD_FAIL")
+    assert apply(s, ["tr:0"], stale=False, path="accept") == [("tr:0", "applied")]
+    assert len(appended(env)) == 1
+    got = issue(env, bid)
+    assert got["notes"].count("Triaged as design-sized") == 1
+    assert got["labels"] == [CAND]
+
+
+def test_req503_injected_tr_key_out_of_range_or_malformed_writes_nothing(env):
+    bid = agent_bug(env)
+    s = triage_state(env, bid)
+    env.log.write_text("")
+    keys = ["tr:1", "tr:99", "tr:-1", "tr:01", "tr:x", "tr:0 ", "bugs:nope", "bugs:-x"]
+    got = apply(s, keys, stale=False, path="accept")
+    assert [o for _, o in got] == ["skipped"] * len(keys)
+    assert writes(env) == []
+    assert s["candidates"]["applied"] == []

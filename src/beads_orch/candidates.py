@@ -1896,6 +1896,11 @@ def _apply_bug_batch(s: dict, name: str, b: dict, e: dict, tid: str) -> None:
             and r.get("status") == "open"
             and r.get("issue_type") == "epic"
             and not _labels_of(r)
+            and not r.get("parent")
+            and not any(
+                isinstance(x, dict) and x.get("epic") == rid and k != f"{db}:bug-batch/{name}"
+                for k, x in s.get("specs", {}).items()
+            )
         ),
         None,
     )
@@ -1903,19 +1908,26 @@ def _apply_bug_batch(s: dict, name: str, b: dict, e: dict, tid: str) -> None:
         epic = _create_bug_batch_epic(db, name, prio)
         if not id_ok(epic):
             raise ValueError("created id is not usable")
+    if not isinstance(s.get("specs"), dict):
+        s["specs"] = {}
+    key = f"{db}:bug-batch/{name}"
+    cur = s["specs"].get(key)
+    if isinstance(cur, dict) and isinstance(cur.get("tickets"), dict):
+        cur["tickets"].update({bid: [] for bid in rows})
+        cur.update({"format": "bugs", "epic": epic, "integration": True})
+        cur.setdefault("tasks", {})
+    else:
+        s["specs"][key] = {
+            "format": "bugs",
+            "tickets": {bid: [] for bid in rows},
+            "tasks": {},
+            "epic": epic,
+            "integration": True,
+        }
+    save_state(s)  # before the writes: a retry finds the members through the record
     for bid, row in rows.items():
         if row.get("parent") != epic:
             _set_parent(db, bid, epic)
-    if not isinstance(s.get("specs"), dict):
-        s["specs"] = {}
-    s["specs"][f"{db}:bug-batch/{name}"] = {
-        "format": "bugs",
-        "tickets": {bid: [] for bid in rows},
-        "tasks": {},
-        "epic": epic,
-        "integration": True,
-    }
-    save_state(s)
 
 
 def _live_bug_member(s: dict, db: str, bid: str, rec: object) -> dict | None:
@@ -1930,7 +1942,8 @@ def _live_bug_member(s: dict, db: str, bid: str, rec: object) -> dict | None:
             isinstance(row, dict)
             and row.get("status") == "open"
             and isinstance(own.get("epic"), str)
-            and row.get("parent") == own["epic"]
+            and row.get("parent") in (own["epic"], None, "")
+            and not (s.get("tickets", {}).get(f"{db}:{bid}") or {}).get("branch")
             and not any(x in HOLD_LABELS for x in _labels_of(row))
         ):
             return None
