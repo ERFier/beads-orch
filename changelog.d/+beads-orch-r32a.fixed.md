@@ -1,0 +1,1 @@
+The pipeline no longer waits behind busy job slots: its cheap tick runs outside the `max_parallel` limit, so a finished wait condition advances within one poll interval even while tickets fill every slot.

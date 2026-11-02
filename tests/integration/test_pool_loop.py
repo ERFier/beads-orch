@@ -838,3 +838,21 @@ def test_req294_log_and_activity_never_carry_ticket_title(
     for blob in (mine, during, seen.read_text(encoding="utf-8")):
         assert "ZZTITLE" not in blob and "\x1b" not in blob
         assert "TEST: rm" not in blob
+
+
+def test_pipeline_tick_starts_while_every_slot_is_busy():
+    """beads-orch-r32a: a pipeline tick starts no agent, so full ticket slots never refuse it."""
+    from beads_orch import pool
+
+    p = pool.Pool(max_parallel=lambda: 1)
+    release = threading.Event()
+    ticket = p.start("ticket", {"t:1"}, lambda j: release.wait(5), job_id="1")
+    assert ticket is not None and p.free_slots() == 0
+    assert p.start("ticket", {"t:2"}, lambda j: None, job_id="2") is None
+    tick = p.start("pipeline", {"pipeline:db"}, lambda j: None, job_id="3")
+    assert tick is not None
+    p.wait(5)
+    assert p.free_slots() == 0  # a pipeline job never takes a slot from the tickets
+    release.set()
+    p.wait(5)
+    assert p.free_slots() == 1
