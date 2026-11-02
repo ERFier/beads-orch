@@ -9,8 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import candidates
-from beads_orch import kinds
+from beads_orch import candidates, kinds
 from beads_orch.candidates import RankInput
 
 
@@ -54,6 +53,8 @@ def test_ranking_ticket_is_created_at_highest_priority(monkeypatch):
     monkeypatch.setattr(candidates.C, "candidates", {"role": "rank"}, raising=False)
 
     assert candidates.request({}, "test trigger", datetime(2026, 1, 1, tzinfo=UTC)) == (
-        True, "sys", "sys-1"
+        True,
+        "sys",
+        "sys-1",
     )
     assert created[0][4] == 0
