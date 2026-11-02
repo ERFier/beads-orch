@@ -57,6 +57,26 @@ def test_hang_fails_with_message_and_kills_grandchild(tmp_path):
     assert not _alive(grandchild)
 
 
+@pytest.mark.skipif(not Path("/proc").is_dir(), reason="needs /proc")
+def test_marked_grandchild_left_after_normal_exit_fails_and_is_killed(tmp_path):
+    pidfile = tmp_path / "pid"
+    leak = (
+        "import subprocess, sys\n"
+        "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(600)'],"
+        " start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
+        "open(sys.argv[1], 'w').write(str(p.pid))\n"
+    )
+    with pytest.raises(Failed) as e:
+        run_with_deadline([sys.executable, "-c", leak, str(pidfile)], timeout=60, what="leaky")
+    assert "leaky exited but left processes running" in str(e.value)
+    grandchild = int(pidfile.read_text())
+    for _ in range(50):
+        if not _alive(grandchild):
+            break
+        time.sleep(0.1)
+    assert not _alive(grandchild)
+
+
 def test_finished_command_returns_output(tmp_path):
     r = run_with_deadline(
         [sys.executable, "-c", "print('out'); import sys; sys.exit(3)"], timeout=30, what="x"
