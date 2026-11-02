@@ -45,6 +45,8 @@ def rr(env, tmp_path, monkeypatch):
     C.repos[DB]["require_approval"] = True
     notes, cmds = [], []
     monkeypatch.setattr(notify, "event", lambda *a, **k: notes.append((a, k)))
+    holds = []
+    monkeypatch.setattr(gitops, "emit", lambda name, **kw: holds.append((name, kw)))
     real_sh = gitops.sh
 
     def sh(cmd, *a, **k):
@@ -72,7 +74,7 @@ def rr(env, tmp_path, monkeypatch):
     def remote_refs():
         return g(remote, "for-each-ref", "--format=%(refname) %(objectname)")
 
-    env.unit, env.table, env.notes, env.cmds = unit, table, notes, cmds
+    env.unit, env.table, env.notes, env.cmds, env.holds = unit, table, notes, cmds, holds
     env.remote_refs = remote_refs
     env.record = lambda tid: env.s["tickets"][f"{DB}:{tid}"].get("review_request") or {}
     return env
@@ -161,6 +163,7 @@ def test_req467_provider_unreachable(rr, monkeypatch, capsys):
             assert "ready-to-merge" in (gitops.issue(DB, tid).get("labels") or [])
             assert "needs-human" not in (gitops.issue(DB, tid).get("labels") or [])
         assert len(rr.notes) == 2  # one per unit
+        assert not [h for h in rr.holds if h[0] == "needs_human"]  # a failed sync is no hold
         loop._sync_review_requests(rr.s)
         assert len(rr.notes) == 2  # not again for the same reason
         save_state(rr.s)

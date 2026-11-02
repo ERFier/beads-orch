@@ -2018,7 +2018,7 @@ def trigger_ci(db, ticket, branch): ...
 | `provider_paused` | `provider`, `cls`, `until`, `detail`, `db`, `ticket` | a `quota` or `network` failure paused a provider; `cls` is `quota` or `network`, `until` the end of the pause, `db`/`ticket` the run that failed |
 | `provider_resumed` | `provider`, `cls` | a pause ended by expiry (not by `orch unpause`); `cls` is `quota`, `network` or `manual` |
 | `answered` | `question`, `by` | a question was answered (human or agent); the question dict can carry `asked_for` (the `--answerer` the agent gave), `triage_role` (the answer role a human question was triaged to) and `reused_from` (the earlier question a repeat took its answer from, with `by` = `orch`), and `stop` (`attempts` or `review-rounds`) on a limit stop triaged before `needs-human` (ADR-0048) |
-| `needs_human` | `db`, `tid`, `why` | a ticket got `needs-human` |
+| `needs_human` | `db`, `tid`, `why` | a ticket got `needs-human`; every hold (limit stops, an environment merge block, a held pipeline) emits it together with its label and notification. A failed review-request sync (ADR-0090 Decision 7) is not a hold: it notifies only and emits no `needs_human`. |
 | `delegated` | `db`, `ticket`, `target`, `epic` | a work package became an epic in a repo |
 | `notify` | `text`, `title` | the built-in channel hook `hook`: it replaces ntfy as the default channel when at least one hook is registered, and runs when `hook` is named in `channels` |
 
