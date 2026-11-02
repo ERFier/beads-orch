@@ -310,10 +310,9 @@ kind = "openspec-archive"
 # run's release. Unreleased changelog fragments accumulate meanwhile. Since 0.44.0
 # (followup-at-release) "follow-up" stays: without a release it files an "(unreleased)"
 # ticket, and the next release versions it.
-# 2026-11-02 (user): v0.47.0 released with container-engine, steps removed again. Next release
-# right after the change of beads-orch-qgqn (bug-batches, expedited): put the three steps back
-# before that change merges.
-steps = ["close-candidates", "follow-up", "propose", "plan"]
+# 2026-11-02 (user, 19:45 UTC): release with the change merge of pool-admission (epic psay);
+# bug-batches merged unreleased. Remove the three steps after that release.
+steps = ["close-candidates", "release", "command:install", "restart-self", "follow-up", "propose", "plan"]
 # parallel-changes follow-up (beads-orch-zfrj): propose the next change while one is in flight,
 # two planned changes in flight since 2026-10-30 (user decision, without the one-day measurement first).
 # 2 -> 3 on 2026-11-02 ~09:05 UTC (user decision): the expedited change bug-batches (qgqn, 8k9x)
