@@ -48,7 +48,7 @@ def test_req145_a_creates_when_none_open():
             "orch ranks the open candidates (label openspec-candidate) of this workspace "
             "and stores the result; see `orch candidates`.\n\nTrigger: requested",
             ["role:rank"],
-            3,
+            0,
             None,
             "chore",
         )
