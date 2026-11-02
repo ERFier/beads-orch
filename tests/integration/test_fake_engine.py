@@ -186,6 +186,13 @@ def test_compose_inspect_fields(cli, tmp_path, service_options, field, expected)
     assert (inspected if field == "Mounts" else inspected["HostConfig"])[field] == expected
 
 
+@pytest.mark.parametrize("mode", ["host", "none"])
+def test_compose_network_mode_has_no_default_network(cli, tmp_path, mode):
+    path = compose_file(tmp_path, {"image": "alpine", "network_mode": mode})
+    cli("-p", "p", "-f", path, "up", "--no-start", compose=True)
+    assert [n for n in objects(cli, "networks") if "p_default" in str(n)] == []
+
+
 def test_compose_build_fails(cli, tmp_path):
     path = compose_file(tmp_path, {"build": "."})
     result = cli("-p", "p", "-f", path, "up", "--no-start", compose=True, check=False)

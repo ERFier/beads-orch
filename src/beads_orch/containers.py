@@ -625,9 +625,10 @@ def _owned(row: dict[str, Any], kind: str, prefix: str) -> bool:
 def cleanup(cfg: Config) -> int:
     """Remove every engine object of this workspace left by earlier runs (REQ-425).
 
-    Matches the compose project label (never a name prefix) against `orch-<workspace id>-`,
-    removes containers, pods, volumes, then networks. A failing engine call is logged and
-    ends the clean-up with 0.
+    Matches the compose project label against `orch-<workspace id>-` (never a name prefix),
+    with one exception: podman-compose labels no pod, so a pod is matched by the exact form
+    `pod_orch-<workspace id>-...`. Removes containers, pods, volumes, then networks. A
+    failing engine call is logged and ends the clean-up with 0.
     """
     prefix = f"orch-{workspace_id(cfg)}-"
     removal = {
