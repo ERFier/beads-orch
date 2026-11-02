@@ -620,6 +620,22 @@ def test_req375_logs_shows_ticket_title_in_zsh(cws):
     assert (cws.data / "completion-run-tickets.json").is_file()
 
 
+def test_req375_logs_titles_follow_the_repo_across_cache_hits(cws):
+    now = datetime.now(UTC).isoformat(timespec="seconds")
+    a = make(cws, TOOLKIT, "Toolkit work")
+    b = make(cws, PIPELINE, "Pipeline work")
+    put_runs(cws, (a, TOOLKIT, now), (b, PIPELINE, now))
+    env = {"_ARGCOMPLETE_SUPPRESS_SPACE": "1"}
+
+    def zsh(line):
+        return sorted(tab(cws, line, shell="zsh", env_extra=env))  # noqa: S604
+
+    assert zsh(f"orch logs --repo {TOOLKIT} ") == [f"{a}:Toolkit work"]
+    assert zsh(f"orch logs --repo {PIPELINE} ") == [f"{b}:Pipeline work"]
+    assert zsh("orch logs ") == sorted([f"{a}:Toolkit work", f"{b}:Pipeline work"])
+    assert zsh(f"orch logs --repo {TOOLKIT} ") == [f"{a}:Toolkit work"]
+
+
 def test_req375_title_next_to_the_id(cws):
     t = make(cws, TOOLKIT, "Fix the login", "role:worker")
     line, env = "orch prompts show --ticket ", {"_ARGCOMPLETE_SUPPRESS_SPACE": "1"}

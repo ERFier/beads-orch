@@ -3903,7 +3903,8 @@ def _complete_run_tickets(parsed_args) -> dict[str, str]:
             if e.get("repo") in repos and when >= last.get(t, ""):
                 last[t] = when
     ids = sorted(last, key=lambda t: last[t], reverse=True)[:COMPLETE_MAX_TICKETS]
-    cached = _cache_read("run-tickets")
+    repo = getattr(parsed_args, "repo", None)
+    cached = _cache_read("run-tickets", repo)
     titles = cached if cached is not None else {}
     if cached is None:
         titles = {}
@@ -3930,7 +3931,7 @@ def _complete_run_tickets(parsed_args) -> dict[str, str]:
                 util.log(f"completion could not read ticket titles from {db}: {exc}")
                 continue
         titles = _complete_titled({i: titles.get(i) for i in ids})
-        _cache_write("run-tickets", titles)
+        _cache_write("run-tickets", titles, repo)
     return _complete_titled({i: titles.get(i) for i in ids})
 
 
