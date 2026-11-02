@@ -55,6 +55,9 @@ def res(x):
     m = re.search(r"FAKE_SLEEP:\s*(\d+(?:\.\d+)?)", p)
     if m:
         time.sleep(float(m.group(1)))
+    m = re.search(r"FAKE_STARTED:\s*(\S+)", p)  # tell a test that the run is under way
+    if m:
+        open(m.group(1), "a").close()
     m = re.search(r"FAKE_WAIT_FOR:\s*(\S+)", p)  # hold until a test releases the run (cap 120 s)
     if m:
         deadline = time.monotonic() + 120

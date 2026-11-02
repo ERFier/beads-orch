@@ -329,8 +329,16 @@ def _wait(db, e, stopping):  # the first wait of a command step releases the hel
 
 pipeline._agent_hold_wait = _wait
 
-if os.path.exists(_log):  # the process after the restart ends its run by itself
-    threading.Timer(1.0, _int).start()
+_real_note_start = pipeline.note_start
+
+
+def _note_start(s):  # the process after the restart ends its run once the loop has taken it up
+    _real_note_start(s)
+    if os.path.exists(_log):
+        _int()
+
+
+pipeline.note_start = _note_start
 """
 )
 
@@ -385,12 +393,20 @@ def _sleeper(ws, title, prio, *flags):
 
 
 def _gates(monkeypatch, tmp_path, **extra):
-    """The files that order a test: RELEASE ends the held run, QUICK is made by the quick run."""
+    """The files that order a test: RELEASE ends the held run, QUICK is made by the quick run.
+
+    The held run writes STARTED once it runs (its installation baseline exists) and the quick run
+    waits for it, so nothing releases the held run before its baseline is captured.
+    """
     for name in ("release", "quick"):
         monkeypatch.setenv(name.upper(), str(tmp_path / name))
     for k, v in extra.items():
         monkeypatch.setenv(k, v)
-    return f"FAKE_WAIT_FOR: {tmp_path / 'release'}", f"FAKE_SIGNAL: {tmp_path / 'quick'}"
+    started = tmp_path / "started"
+    return (
+        f"FAKE_STARTED: {started}\nFAKE_WAIT_FOR: {tmp_path / 'release'}",
+        f"FAKE_WAIT_FOR: {started}\nFAKE_SIGNAL: {tmp_path / 'quick'}",
+    )
 
 
 def _line(out, text):
@@ -527,8 +543,7 @@ def test_req154_i_the_hold_covers_agent_runs_of_every_repo(workspace, monkeypatc
 def test_req154_i_a_command_without_an_installation_change_lets_agents_start_again(
     workspace, monkeypatch, tmp_path
 ):
-    _, signal_ = _gates(monkeypatch, tmp_path, INT_ON_FILE=str(tmp_path / "late"))
-    hold = f"FAKE_WAIT_FOR: {tmp_path / 'release'}"
+    hold, signal_ = _gates(monkeypatch, tmp_path, INT_ON_FILE=str(tmp_path / "late"))
     _env(monkeypatch, tmp_path)
     _machine(tmp_path, monkeypatch, 3)
     ws = workspace(plugin_files=["plugins/p.py"])
