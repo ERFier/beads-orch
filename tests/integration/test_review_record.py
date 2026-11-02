@@ -64,7 +64,7 @@ def test_send_back_removes_review_tool(monkeypatch):
 
 
 @pytest.mark.req("REQ-166")
-def test_only_the_ticket_merge_passes_trailers():
+def test_only_ticket_and_change_merges_pass_trailers():
     tree = ast.parse(inspect.getsource(gitops))
     owners = {}
     for fn in ast.walk(tree):
@@ -73,7 +73,7 @@ def test_only_the_ticket_merge_passes_trailers():
                 if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "merge_into":
                     owners[(fn.name, node.lineno)] = [k.arg for k in node.keywords]
     passing = {name for (name, _), kws in owners.items() if "trailers" in kws}
-    assert passing == {"do_merge"}
+    assert passing == {"do_merge", "_merge_change"}
     assert {name for name, _ in owners} >= {"do_merge", "_merge_change"}
 
 
@@ -506,7 +506,7 @@ def _merge_into_calls(src):
 
 
 @pytest.mark.req("REQ-166")
-def test_req166_e_change_merge_carries_no_trailer(change_env, rtools, monkeypatch):  # noqa: F811
+def test_req166_e_change_merge_carries_the_trailer(change_env, rtools, monkeypatch):  # noqa: F811
     e = change_env
     monkeypatch.setattr(gitops.C, "tools", rtools, raising=False)
     gitops.tstate(e.s, "db", "epic")["review_tool"] = "rev"
@@ -519,9 +519,9 @@ def test_req166_e_change_merge_carries_no_trailer(change_env, rtools, monkeypatc
 
     monkeypatch.setattr(gitops, "merge_into", spy)
     assert gitops.do_merge("db", "epic", e.s) == (True, "", "")
-    assert seen == [set()]
+    assert seen == [{"trailers"}]
     msg = g(e.repo, "log", "-1", "--format=%B", "develop")
-    assert "Reviewed-by" not in msg
+    assert "Reviewed-by: " in msg
 
 
 @pytest.mark.req("REQ-166")
