@@ -1,1 +1,0 @@
-`machine.toml` may now set the keys the catalog allows at machine scope, such as tool commands and `gate_shell`; other unknown tables stay ignored and `orch doctor` warns about them and about `[schedule]`, `[profiles]` or `[host]` in `orch.toml`.

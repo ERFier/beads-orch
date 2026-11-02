@@ -284,7 +284,7 @@ def _defer_notification(db, tid, blocked) -> bool:
         return False
     try:
         st = load_state()["tickets"].get(key(db, tid))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RuntimeError):
         st = None
     return questions_since_replan(db, tid, st) + 1 >= QUESTION_ROUTE_AT
 
@@ -900,8 +900,6 @@ def _job_lines(s) -> tuple[list[str], set[str]]:
         if where:
             line += ", " + ", ".join(where)
         out.append(line)
-    if not out:
-        return [], tids
     waiting = pool.read_waiting(C.data / "pool.json")
     if waiting:
         out.append("Waiting:")
@@ -1080,11 +1078,13 @@ def cmd_status(a):
         print("\n".join(schedule.describe(st, act, path=path)))
         if "merges" in act.hold:
             print("  merges held by schedule")
-    if job_lines:
+    has_jobs = bool(job_lines) and (job_lines[0] != "Waiting:")
+    if has_jobs:
         print(f"Jobs (max_parallel {act.max_parallel}, max_gates {act.max_gates}):")
-        print("\n".join(job_lines))
     else:
         print("Jobs: none")
+    if job_lines:
+        print("\n".join(job_lines))
     activity_lines = _activity_lines(now)
     if activity_lines:
         print("\n".join(activity_lines))

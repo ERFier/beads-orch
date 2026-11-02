@@ -1675,7 +1675,7 @@ cross_family = true
 
 Alternatives to a read-only review tool must be read-only: every tool a review role lists gets the same diff and the same rights, so a second-family tool must not be able to write where the first could not.
 
-**Recording the reviewer.** After every review run with a valid result orch appends a note to the review ticket, `Reviewed with <tool> (family <f>, model <m>)` (unknown parts left out). When the review approves, the merge commit of the ticket's branch (into the base branch or the change's integration branch) ends with a `Reviewed-by:` trailer taken from the reviewing tool's `coauthor`; a tool without `coauthor` adds none. The change merge and the release merges carry no `Reviewed-by:` trailer. The trailer text comes from `orch.toml` only; a `Reviewed-by:` line in a ticket, a review or agent output never reaches the merge commit.
+**Recording the reviewer.** After every review run with a valid result orch appends a note to the review ticket, `Reviewed with <tool> (family <f>, model <m>)` (unknown parts left out). When the review approves, the merge commit of the ticket's branch (into the base branch or the change's integration branch) ends with a `Reviewed-by:` trailer taken from the reviewing tool's `coauthor`; a tool without `coauthor` adds none. The change merge carries the same trailer, taken from the `review_tool` recorded for the change's epic ticket (none when the epic has no `review_tool` or the tool has no `coauthor`). The release merges carry no `Reviewed-by:` trailer. The trailer text comes from `orch.toml` only; a `Reviewed-by:` line in a ticket, a review or agent output never reaches the merge commit.
 
 **Doctor checks.** Two built-in `orch doctor` checks look at roles. Both only warn (`orch doctor` still exits 0) and write nothing:
 
@@ -1714,7 +1714,7 @@ Load errors (exit code 2 at start; a reload keeps the previous configuration):
 
 - **Switch:** when the chosen tool differs from the ticket's last one, orch logs `<tid>: switching <old> → <new>` and starts a fresh run (no session resume) in the same worktree. A switch counts no attempt.
 - **Waiting:** a ticket waits only when every listed tool's provider is paused. The log line is `waiting for <p1> until <HH:MM>, <p2> until <HH:MM>`; without any usable tool a run logs `<tid>: no available tool for role <role>` and reopens the ticket without an attempt.
-- **Trailer:** the commit's `Co-Authored-By` trailer comes from the `coauthor` of the tool that ran; a ticket merge after an approving review carries the reviewing tool's `coauthor` as `Reviewed-by:` (see [Cross-family reviews](#cross-family-reviews-cross_family-adr-0027)).
+- **Trailer:** the commit's `Co-Authored-By` trailer comes from the `coauthor` of the tool that ran; a ticket or change merge after an approving review carries the reviewing tool's `coauthor` as `Reviewed-by:` (see [Cross-family reviews](#cross-family-reviews-cross_family-adr-0027)).
 - **Preflight** checks every listed tool.
 - **`escalate_to` stays role-level:** escalation moves to another role (tier); the list holds alternatives on the same tier.
 

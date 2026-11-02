@@ -1,1 +1,0 @@
-A release run's own `command:install` step no longer stops agent runs in flight as needs-human: a run that overlapped it is reopened and retried after the restart, without counting an attempt. An installation change at any other time still stops the loop.
