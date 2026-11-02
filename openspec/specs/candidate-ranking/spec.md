@@ -13,7 +13,7 @@ A ranking run SHALL be an agent run of the configured `rank` role that receives 
 - **THEN** orch stores them and `orch candidates` shows both batches in order with size, blockers and reasons, and the proposal
 
 ### Requirement: Ranking results are validated
-orch SHALL accept only the known result fields, only candidate ids that exist and are open, and only the four housekeeping types; it SHALL drop everything else with a log line. A result without any valid batch SHALL count as a failed run and keep the previous ranking.
+orch SHALL accept only the known result fields, only candidate ids that exist and are open, and only the four housekeeping types; it SHALL drop everything else with a log line. A result without any valid batch, bug batch or triage verdict SHALL count as a failed run and keep the previous ranking.
 
 #### Scenario: Unknown candidate id
 - **WHEN** a batch names a ticket id that does not exist
@@ -22,6 +22,10 @@ orch SHALL accept only the known result fields, only candidate ids that exist an
 #### Scenario: Invalid result
 - **WHEN** the result has no valid batch
 - **THEN** the previous ranking stays and the run counts as failed
+
+#### Scenario: Only bug batches
+- **WHEN** the input has no candidate and the result has no batch but one valid bug batch
+- **THEN** orch stores the ranking and the run counts as done
 
 ### Requirement: The ranking is shown and compared
 `orch candidates` SHALL show the last ranking as a table and `orch candidates --json` as JSON. After a new ranking, orch SHALL log which batches moved up or down, which are new and which are gone.

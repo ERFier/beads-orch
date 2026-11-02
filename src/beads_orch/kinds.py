@@ -797,6 +797,7 @@ def process_work(db, i, role, rc, s):
             tid,
             "task",
             root_of(tid),
+            key=f"review:{tid}:{st.get('review_rounds', 0)}",
         )
         s["reviews"][key(db, rid)] = tid
         tstate(s, db, rid)  # the review's own record carries review_of (ADR-0081 Decision 4)
@@ -1279,7 +1280,7 @@ def process_rank(db, i, role, rc, s):
     if ranking is None:
         st["history"].append("Rank failed: no valid batch")
         return _rank_fail(db, tid, "rank failed: no valid batch")
-    for line in candidates.store(s, db, tid, ranking, now):
+    for line in candidates.store(s, db, tid, ranking, now, candidates.bug_origins(inp)):
         log(line)
     save_state(s)
     if C.candidates["autonomy"] >= 2:

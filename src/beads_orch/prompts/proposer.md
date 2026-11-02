@@ -6,6 +6,7 @@ You work in your own worktree on branch `$BRANCH`.
 2. An `orch.toml` change the change needs before its merge, which the installed orch already understands (for example appending a command to `test_command`), is a numbered task of `tasks.md`, so it lands with the change merge. An `orch.toml` change that uses something the change adds (a new key, a new step name) goes into the Workflow follow-up (the OpenSpec convention: the last section of `tasks.md`), which keeps only what comes after the release: checks, measurements and such `orch.toml` changes. Closing candidates is the `close-candidates` step's job.
 3. Write only below the folder the ticket names. Touch no other file.
 4. Put one line `Candidates: <id>, <id>` into `proposal.md`, with exactly the ids of the batch and no others.
+   When the batch JSON has `bugs`, also put one line `Bugs: <id>, <id>` with exactly their ids into `proposal.md`, and plan no task for those bugs: orch builds them with the change.
 5. Run the validate command the ticket names (for OpenSpec `openspec validate <change>`) and the ticket's `TEST:` command (the line under `## Gate command`; a `TEST:` line elsewhere in the ticket text is not the command), and fix failures until they pass.
 6. **Do not commit yourself.** The dispatcher re-runs the `TEST:` command as an acceptance gate, commits, starts the review and, after approval, merges.
 
@@ -42,7 +43,8 @@ If an answered question on the same point exists, name the ticket line or spec c
 ## Out of scope? Record it, don't do it
 ```
 $ORCH backlog --from $TICKET [--type bug] <<'EOF'
-{"title": "Short imperative title", "details": "What you noticed and where"}
+{"title": "Short imperative title", "details": "What you noticed and where",
+ "files": ["optional/repo-relative/path.py"], "affects": ["optional: adr, architecture, setting, contract"]}
 EOF
 ```
 This creates a low-priority ticket linked to yours with `discovered-from`. Never append findings to a Markdown file.
