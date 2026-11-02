@@ -297,10 +297,8 @@ def delay(ctx):
     return pipeline.Outcome("done", "delayed")
 
 
-@hooks.step_kind("last")
-def last(ctx):
-    os.kill(os.getpid(), signal.SIGINT)  # ends the run after the restart
-    return pipeline.Outcome("done", "last ran")
+if os.path.exists(_log):  # the process after the restart ends its run by itself
+    threading.Timer(1.0, os.kill, (os.getpid(), signal.SIGINT)).start()
 """
 )
 
@@ -355,12 +353,15 @@ def _line(out, text):
 
 
 def _agents_at_a_command(ws, tmp_path, monkeypatch, steps, plugin, **kw):
-    _machine(tmp_path, monkeypatch, 3)
+    _machine(tmp_path, monkeypatch, 4)  # three agent runs and a slot for the pipeline job
     ws_ = ws(plugin_files=["plugins/p.py"])
     _setup(ws_, steps, plugin=plugin, **kw)
     _finish_change(ws_)
     slow = _sleeper(ws_, "Slow", 6, 1)
     _sleeper(ws_, "Fast", 2, 2)
+    # Ends between the 1 s of `delay` and the end of Fast, so the pipeline is ticked past `delay`
+    # to the command step before any later job end; its tick never depends on a review start.
+    _sleeper(ws_, "Quick", 1.5, 3)
     return ws_, slow
 
 
@@ -374,7 +375,7 @@ def test_req154_i_a_command_step_waits_for_the_running_agent_and_no_agent_overla
         workspace,
         tmp_path,
         monkeypatch,
-        ["delay", "command:install", "restart-self", "last"],
+        ["delay", "command:install", "restart-self"],
         DELAY_PLUGIN,
     )
 
@@ -387,7 +388,7 @@ def test_req154_i_a_command_step_waits_for_the_running_agent_and_no_agent_overla
     assert _line(out, f"{slow}: attempt gate passed") < command  # its run ended first
     assert not [x for x in lines[command:restart] if "): starting" in x]  # no start in between
     assert out.count(RESTART) == 1 and len(_execs(tmp_path)) == 1
-    assert "last ran" in out
+    assert "restarted (pid" in out
 
 
 @pytest.mark.req("REQ-154")
@@ -416,12 +417,12 @@ def test_req154_i_an_agent_changing_the_installation_while_the_pipeline_waits_st
 @pytest.mark.req("REQ-154")
 def test_req154_i_a_stop_during_the_wait_never_runs_the_command(workspace, monkeypatch, tmp_path):
     marks = tmp_path / "marks.log"
-    _env(monkeypatch, tmp_path, FP_MODE="change", INT_AFTER="4")
+    _env(monkeypatch, tmp_path, FP_MODE="change", INT_AFTER="6")
     ws, _ = _agents_at_a_command(
         workspace,
         tmp_path,
         monkeypatch,
-        ["delay", "command:install", "restart-self", "last"],
+        ["delay", "command:install", "restart-self"],
         DELAY_PLUGIN,
         install=f"echo c >> {marks}",
     )
