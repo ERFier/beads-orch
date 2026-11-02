@@ -93,7 +93,9 @@ def compose(state, prog, args):
             state[kind].append(obj)
             return obj
 
-        add("networks", f"{project}_default")
+        # Real compose creates the default network only for services that use it.
+        if any(s.get("network_mode") not in ("host", "none") for s in services.values()):
+            add("networks", f"{project}_default")
         if any(s.get("image") == "orch-fake/unpullable" for s in services.values()):
             fail("pull access denied for orch-fake/unpullable")
         for volume, spec in config.get("volumes", {}).items():
@@ -102,7 +104,10 @@ def compose(state, prog, args):
             obj["Driver"] = spec.get("driver", "local")
             obj["Options"] = spec.get("driver_opts", {})
         if prog == "podman-compose":
-            add("pods", f"pod_{project}")
+            # Real podman-compose creates the pod without any label.
+            pod = next((o for o in state["pods"] if o["Name"] == f"pod_{project}"), None)
+            if pod is None:
+                state["pods"].append(new_object(f"pod_{project}", {}))
         for name, service in services.items():
             obj = add("containers", f"{project}_{name}_1", True)
             obj["Mounts"] = []
@@ -161,7 +166,12 @@ def compose(state, prog, args):
             fail("compose down failed")
         for kind in KINDS:
             if kind != "volumes" or "-v" in rest:
-                state[kind] = [o for o in state[kind] if o["Labels"].get(PROJECT) != project]
+                state[kind] = [
+                    o
+                    for o in state[kind]
+                    if o["Labels"].get(PROJECT) != project
+                    and not (kind == "pods" and o["Name"] == f"pod_{project}")
+                ]
     else:
         fail(f"unsupported compose command {command}")
 

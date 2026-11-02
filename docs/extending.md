@@ -1174,6 +1174,8 @@ The bundled `proposer.md` starts with `You are the **change proposer** of $REPO`
 
 `[candidates] autonomy = 3` does what level 2 does and lets `propose` choose the batch itself. It needs at least one `[repos.<db>.pipeline]` with a `propose` step. The ranking is one per workspace, so level 3 applies to every repo's `propose` step.
 
+An expedite mark on a candidate of the batch carries over to the change ticket the pipeline creates for it: a new mark at the candidate's position in the expedite order, logged as `expedite: <candidate> -> change <epic>`. The candidate's mark stays until `close-candidates` closes it.
+
 The batch is the first one in the order `orch candidates` shows (expedited, then pinned, then the agent's order) that is not skipped. A batch is skipped, logged once per run as `pipeline <db>: batch <name> skipped: <why>`, when:
 
 - `candidates in other repos`: a candidate is not in this repo;

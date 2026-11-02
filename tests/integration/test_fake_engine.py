@@ -102,7 +102,9 @@ def test_compose_lifecycle(cli, tmp_path, keep_volumes):
     assert [o["Name"] for o in objects(cli, "volumes", *filtered)] == ["p_data"]
     assert [o["Name"] for o in objects(cli, "networks", *filtered)] == ["p_default"]
     if cli.engine == "podman":
-        assert [o["Name"] for o in objects(cli, "pods", *filtered)] == ["pod_p"]
+        # real podman-compose creates the pod without a label
+        assert objects(cli, "pods", *filtered) == []
+        assert [(o["Name"], o["Labels"]) for o in objects(cli, "pods")] == [("pod_p", {})]
     cli("-p", "p", "start", compose=True)
     assert objects(cli, "containers", *filtered)[0]["State"] == "running"
     cli("-p", "p", "down", *([] if keep_volumes else ["-v"]), compose=True)
@@ -112,7 +114,7 @@ def test_compose_lifecycle(cli, tmp_path, keep_volumes):
         "volumes",
         *(["pods"] if cli.engine == "podman" else []),
     ):
-        remaining = objects(cli, kind, *filtered)
+        remaining = objects(cli, kind, *(() if kind == "pods" else filtered))
         if kind == "volumes" and keep_volumes:
             assert len(remaining) == 1
         else:
@@ -182,6 +184,13 @@ def test_compose_inspect_fields(cli, tmp_path, service_options, field, expected)
     container = objects(cli)[0]
     inspected = json.loads(cli("inspect", container["Name"]).stdout)[0]
     assert (inspected if field == "Mounts" else inspected["HostConfig"])[field] == expected
+
+
+@pytest.mark.parametrize("mode", ["host", "none"])
+def test_compose_network_mode_has_no_default_network(cli, tmp_path, mode):
+    path = compose_file(tmp_path, {"image": "alpine", "network_mode": mode})
+    cli("-p", "p", "-f", path, "up", "--no-start", compose=True)
+    assert [n for n in objects(cli, "networks") if "p_default" in str(n)] == []
 
 
 def test_compose_build_fails(cli, tmp_path):

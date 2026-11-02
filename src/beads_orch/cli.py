@@ -3218,6 +3218,11 @@ def build_parser():
             description=(
                 f"Tab completion offers {offered} (at most 20); other tickets, closed ones "
                 "included, still work when typed."
+                + (
+                    " An expedited candidate's change ticket is expedited too."
+                    if name == "expedite"
+                    else ""
+                )
             ),
         )
         g = x.add_mutually_exclusive_group(required=True)
