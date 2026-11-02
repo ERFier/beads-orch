@@ -58,6 +58,7 @@ def env(tmp_path, monkeypatch):
 
     monkeypatch.setattr(gitops, "git", rec)
     humans: list[tuple[str, str]] = []
+    monkeypatch.setattr(gitops, "save_state", lambda s: None)
     monkeypatch.setattr(gitops, "needs_human", lambda db, tid, why: humans.append((tid, why)))
     return repo, calls, humans
 
