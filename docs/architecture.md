@@ -423,6 +423,19 @@ Open review and fix children hold their ticket like any open sub-ticket (ADR-001
 | `specs.accepted_issues`, replan `depends_on`, `agents._change_tickets_section` | reviews are never in `created`; descendants are already rejected or left out as relatives |
 | `bd ready` | an open parent does not hide its children |
 
+## Creating tickets once (`orch-key`)
+
+Tickets that orch itself creates go through `beads.ensure_ticket(db, key, ...)` or `beads.create_child(..., key=...)`.
+
+The key names the logical operation, for example `human:<run>:<index>:<step>`, `review:<ticket>:<round>` or `flaky:<repo>`. orch appends the line `orch-key: <key>` to the description and, before creating, looks for a ticket with that line. A crash between `bd create` and saving state therefore finds the ticket again after the restart and adopts it instead of creating a second one.
+
+- A failed lookup raises and creates nothing; the caller keeps its hold or retry behaviour and tries again on the next tick.
+- Human steps, follow-ups and similar one-off tickets search all statuses (`closed_ok=True`): a human may close the task while orch is down, and the replay must not recreate it.
+- Keys of operations that can recur (a new hold at the same step, a new conflict task, a new review round, a new flaky-test entry after the ticket was closed) search open tickets only (`closed_ok=False`), so a new episode gets a new ticket.
+- Tickets from before the marker (an `orch backlog` finding, the flaky-test ticket) are still found by their old title rule, passed as `legacy=`; no ticket is duplicated by an upgrade.
+- An adopted child counts as created below its parent only if it really is a child of it. A ticket that an earlier run created through the ADR-0041 fallback is reported as placed elsewhere and gets its `related` link again.
+- Never remove the `orch-key:` line from a description by hand while the operation is still pending.
+
 ## Role catalog and cross-family reviews
 
 ADR-0027; configuration in [extending.md](extending.md#the-role-catalog-adr-0027).
