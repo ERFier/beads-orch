@@ -640,7 +640,7 @@ def request(s: dict, trigger: str, now: datetime) -> tuple[bool, str, str]:
         "orch ranks the open candidates (label openspec-candidate) of this workspace "
         "and stores the result; see `orch candidates`.\n\nTrigger: " + one_line(trigger, 300),
         [f"role:{cfg['role']}"],
-        3,
+        0,
         None,
         "chore",
     )

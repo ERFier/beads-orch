@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import contextlib
 import copy
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
 
+from beads_orch import candidates
 from beads_orch import kinds
 from beads_orch.candidates import RankInput
 
@@ -43,3 +45,15 @@ def test_req293_ranking_run_drops_spent_pins(monkeypatch):
         kinds.process_rank("sys", {"id": "x-9"}, "ranker", {}, s)
     assert seen.at_agent["candidates"]["pins"] == ["x-7"]
     assert "candidates: pin of x-3 used up (closed)" in seen.logs
+
+
+def test_ranking_ticket_is_created_at_highest_priority(monkeypatch):
+    created = []
+    monkeypatch.setattr(candidates, "bd_create", lambda *args: created.append(args) or "sys-1")
+    monkeypatch.setattr(candidates.C, "system", "sys", raising=False)
+    monkeypatch.setattr(candidates.C, "candidates", {"role": "rank"}, raising=False)
+
+    assert candidates.request({}, "test trigger", datetime(2026, 1, 1, tzinfo=UTC)) == (
+        True, "sys", "sys-1"
+    )
+    assert created[0][4] == 0
