@@ -324,7 +324,15 @@ def test_req139_a_four_unknown_fields_have_no_effect():
         "ignored unknown field batches[0].priority",
     ]
     assert not hasattr(r, "pinned") and not hasattr(r, "expedited")
-    assert set(vars(r)) == {"batches", "housekeeping", "where"}
+    assert set(vars(r)) == {
+        "batches",
+        "housekeeping",
+        "where",
+        "bug_batches",
+        "triage",
+        "overlaps",
+        "bug_where",
+    }
     assert set(r.batches[0]) == {"name", "candidates", "size", "blocked_by", "reason"}
 
 
@@ -577,3 +585,110 @@ def test_req139_g_agent_text_in_drop_messages_is_cleaned_and_cut():
     assert len(agent_text) <= 80
     id_text = msgs[1].split("dropped id ", 1)[1].split(" from batch", 1)[0]
     assert "?" in id_text and len(id_text) <= 80
+
+
+BUGS = [
+    {"id": "x-7", "db": "x", "role": "worker"},
+    {"id": "x-8", "db": "x", "role": None},
+    {"id": "x-9", "db": "x", "role": "worker"},
+    {"id": "x-10", "db": "x", "role": "worker"},
+    {"id": "a-1", "db": "a", "role": "worker"},
+    {"id": "b-1", "db": "b", "role": "worker"},
+]
+INPB = RankInput(
+    {
+        "candidates": ROWS,
+        "bugs": BUGS + [{"id": f"x-2{i}", "db": "x", "role": "w"} for i in range(12)],
+    }
+)
+
+
+def runb(bug_batches=(), batches=(), **top):
+    res = {"status": "done", "batches": list(batches), "bug_batches": list(bug_batches), **top}
+    return validate(res, INPB)
+
+
+def bb(name="gate-bugs", bugs=("x-7", "x-9"), **kw):
+    return {"name": name, "bugs": list(bugs), "reason": "r", **kw}
+
+
+def test_req501_bug_batch_stored():
+    r, msgs = runb([bb()])
+    assert msgs == []
+    assert r is not None
+    assert r.bug_batches == [{"name": "gate-bugs", "bugs": ["x-7", "x-9"], "reason": "r"}]
+    assert r.bug_where == {"x-7": "x", "x-9": "x"}
+
+
+def test_req501_roleless_bug_in_a_batch():
+    r, msgs = runb([bb(bugs=("x-8", "x-7", "x-9"))])
+    assert r is not None and r.bug_batches[0]["bugs"] == ["x-7", "x-9"]
+    assert msgs == ["dropped id x-8 from bug batch gate-bugs: no role"]
+
+
+def test_req501_batch_across_repos():
+    r, msgs = runb([bb(bugs=("a-1", "b-1"))])
+    assert r is None
+    assert msgs == ["dropped bug batch gate-bugs: bugs of several repos"]
+
+
+def test_req501_bug_named_twice():
+    r, msgs = runb([bb()], batches=[b("c", ["x-1"], bugs=["x-7"])])
+    assert r is not None
+    assert r.batches[0]["bugs"] == ["x-7"]
+    assert r.bug_batches == [] and "dropped id x-7 from bug batch gate-bugs" in msgs[0]
+    # a bug batch with fewer than two bugs left is dropped
+    assert any("dropped bug batch gate-bugs" in m for m in msgs)
+
+
+def test_req501_unknown_verdict():
+    r, msgs = runb(
+        [bb()],
+        triage=[{"id": "x-10", "verdict": "urgent"}, {"id": "x-8", "verdict": "design-sized"}],
+    )
+    assert r is not None
+    assert [t["id"] for t in r.triage] == ["x-8"]
+    assert msgs == ["dropped triage #1: verdict must be design-sized"]
+
+
+def test_only_bug_batches_make_a_valid_result():
+    r, _ = validate({"status": "done", "bug_batches": [bb()]}, INPB)
+    assert r is not None and r.batches == []
+    r, _ = validate({"status": "done", "triage": [{"id": "x-8", "verdict": "design-sized"}]}, INPB)
+    assert r is not None
+    r, _ = validate({"status": "done", "overlaps": [{"id": "x-8", "with": "x-1"}]}, INPB)
+    assert r is None
+
+
+def test_bug_batch_names_and_size_limits():
+    r, msgs = runb([bb("a"), bb("a", ("x-10", "x-21"))], batches=[b("a", ["x-1"])])
+    assert r is not None and r.bug_batches == []
+    assert msgs[0] == "dropped bug batch a: duplicate name"
+    many = [f"x-2{i}" for i in range(11)]
+    r, msgs = runb([bb("big", many), bb("one", ("x-7",))], batches=[b("c")])
+    assert r is not None and r.bug_batches == []
+    assert len(msgs) == 2 and all("needs 2 to 10 bugs" in m for m in msgs)
+
+
+def test_change_batch_bugs_from_other_db_and_more_than_ten_dropped():
+    r, msgs = runb([], batches=[b("c", ["x-1"], bugs=["a-1", "x-7"])])
+    assert r is not None and r.batches[0]["bugs"] == ["x-7"]
+    assert msgs == ["dropped bug a-1 from batch c: not in the database of its candidates"]
+    many = ["x-7", "x-9", "x-10"] + [f"x-2{i}" for i in range(10)]
+    r, msgs = runb([], batches=[b("c", ["x-1"], bugs=many)])
+    assert r is not None and len(r.batches[0]["bugs"]) == 10
+    assert len(msgs) == 3 and "more than 10 bugs" in msgs[0]
+
+
+def test_overlap_with_targets():
+    inp = RankInput({**INPB.doc, "changes": [{"db": "x", "name": "n", "epic": "x-e1"}]})
+    ov = [
+        {"id": "x-7", "with": "x-1", "reason": "r"},
+        {"id": "x-7", "with": "x-9"},
+        {"id": "x-7", "with": "x-e1"},
+        {"id": "x-7", "with": "nope"},
+        {"id": "nope", "with": "x-1"},
+    ]
+    r, msgs = validate({"status": "done", "batches": [b("c")], "overlaps": ov}, inp)
+    assert r is not None and [o["with"] for o in r.overlaps] == ["x-1", "x-9", "x-e1"]
+    assert len(msgs) == 2
