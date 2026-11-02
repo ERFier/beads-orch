@@ -4010,6 +4010,19 @@ def test_wip_limit_zero_starts_new_work(workspace, monkeypatch):
     assert loop.next_ticket()[1]["id"] == new
 
 
+def test_agent_question_runs_before_older_new_work_while_held(workspace, monkeypatch):
+    ws, new = _wip_workspace(workspace)
+    blocked = ws.bd("csaf-toolkit", "create", "Blocked", "-t", "task", "-d", "x")["id"]
+    ws.orch("ask", "--blocks", blocked, "--question", "Q?", "--answerer", "opus")
+    asked = next(
+        i for i, x in ws.issues("csaf-toolkit").items() if "role:answer-opus" in x["labels"]
+    )
+    out = ws.orch("run", "--max", "1")
+    assert "new work waits for 3 tickets" in out
+    issues = ws.issues("csaf-toolkit")
+    assert issues[asked]["status"] == "closed" and issues[new]["status"] != "closed"
+
+
 def test_review_runs_while_new_work_held(workspace, monkeypatch):
     ws, new = _wip_workspace(workspace)
     review = ws.bd("csaf-toolkit", "create", "Review X", "-t", "task", "-l", "review,role:review")[

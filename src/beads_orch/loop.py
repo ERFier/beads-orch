@@ -558,7 +558,10 @@ def dispatch_order(
         )
         # nothing to order: skip reading the open tickets unless the hold may drop the lone row
         if len(cands) == 1 and (
-            limit == 0 or cands[0].kind == "review" or is_epic(cands[0].issue) or not wip()
+            limit == 0
+            or cands[0].kind in ("review", "answer")
+            or is_epic(cands[0].issue)
+            or not wip()
         ):
             yield db, cands[0]
         elif cands:
