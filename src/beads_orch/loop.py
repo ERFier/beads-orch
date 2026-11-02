@@ -1479,6 +1479,7 @@ def run(once=False, max_tickets=None):
                     )
                 if not stop_requested[0]:
                     _rank_triggers(s, now)
+                    pipeline.prune_agent_holds()
                     if "pipeline" in act.hold:
                         pipeline.release_agent_hold()  # a held pipeline never starves agents
                     else:
