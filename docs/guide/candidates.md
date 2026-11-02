@@ -13,7 +13,7 @@ Once a proposal is approved the change runs as in [Changes](changes.md).
 
 Since [ADR-0097](../adr/0097-bug-batches.md) the ranking also sees open bugs and untriaged backlog tickets, not only candidates.
 
-1. **Which tickets.** An open ticket that is not an epic, has no hold label, no parent and is not a member of a plan record, and is either of type `bug` with a `role:` label or labelled `backlog` without a `role:` label.
+1. **Which tickets.** An open ticket that is not an epic, is not already a candidate, has no hold label, no parent and is not a member of a plan record, and is either of type `bug` with a `role:` label or labelled `backlog` without a `role:` label.
 2. **Rows.** Each bug row has `id`, `db`, `title`, `priority`, `type`, `role`, at most 10 `labels`, `origin` (`agent` or `human`), `text_chars`, a `summary` of the description cut at 300 characters, at most 10 `files` and the `affects` words. The ranker never queries `bd`.
 3. **Caps.** At most 80 rows are sent, sorted by priority and id; the rest are listed by id and title in `omitted_bugs`. When the input is over its budget, bug rows are dropped before candidates are.
 4. **Origin.** A ticket labelled `backlog` whose description says `Found while working on` counts as `agent`; every other ticket counts as `human`.
@@ -23,7 +23,7 @@ Since [ADR-0097](../adr/0097-bug-batches.md) the ranking also sees open bugs and
 The ranking result can carry three more lists next to `batches`:
 
 - **`bug_batches`**: two to ten bugs with a role, from one repo, that merge together. Applying one needs `integration_branches` for the repo; without it the key is skipped and the bugs keep the direct path. See [Bug batch](changes.md#a-bug-batch).
-- **`batches[].bugs`**: bugs attached to a change batch. The proposer is told about them and the `plan` step moves them under the change.
+- **`batches[].bugs`**: bugs attached to a change batch. The proposer is told about them. With `integration_branches` for the repo, the `plan` step moves each member under the change after re-checking that it is still eligible; an ineligible bug, or a repo without `integration_branches`, keeps the direct path and the skip is logged.
 - **`triage`**: the verdict `design-sized` for a ticket that would change an ADR, an architecture document, a setting or a contract. Applying it keeps the ticket, adds a note with the reason, replaces its `role:` and `backlog` labels by `openspec-candidate` and, for an agent-filed ticket, sets priority 1. A human-filed ticket keeps its priority.
 - **`overlaps`**: bugs that touch the same files or contracts as a candidate, bug or running change. They are only shown, never applied.
 
