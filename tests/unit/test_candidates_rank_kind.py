@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import contextlib
 import copy
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import kinds
+from beads_orch import candidates, kinds
 from beads_orch.candidates import RankInput
 
 
@@ -43,3 +44,30 @@ def test_req293_ranking_run_drops_spent_pins(monkeypatch):
         kinds.process_rank("sys", {"id": "x-9"}, "ranker", {}, s)
     assert seen.at_agent["candidates"]["pins"] == ["x-7"]
     assert "candidates: pin of x-3 used up (closed)" in seen.logs
+
+
+def test_req145_a_creates_when_none_open(monkeypatch):
+    created = []
+    monkeypatch.setattr(candidates, "bd_create", lambda *a: created.append(a) or "sys-9")
+    monkeypatch.setattr(candidates, "all_dbs", lambda: ["sys", "x"])
+    monkeypatch.setattr(candidates.C, "system", "sys", raising=False)
+    monkeypatch.setattr(candidates.C, "candidates", {"role": "rank"}, raising=False)
+    now = datetime(2026, 10, 19, 12, 0, 0, tzinfo=UTC)
+    stamp = "2026-10-19T12:00:00Z"
+    s: dict = {}
+    assert candidates.request(s, "requested", now) == (True, "sys", "sys-9")
+    assert created == [
+        (
+            "sys",
+            "Rank the open OpenSpec candidates",
+            "orch ranks the open candidates (label openspec-candidate) of this workspace "
+            "and stores the result; see `orch candidates`.\n\nTrigger: requested",
+            ["role:rank"],
+            0,
+            None,
+            "chore",
+        )
+    ]
+    c = s["candidates"]
+    assert c["requested_at"] == stamp and c["v"] == 1
+    assert c["open"] == {"db": "sys", "id": "sys-9", "since": stamp, "trigger": "requested"}

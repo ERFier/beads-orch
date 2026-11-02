@@ -1,0 +1,1 @@
+After a hard crash between creating a review ticket and saving its request, the restart now adopts that review instead of resetting the ticket, so the ticket no longer waits for an orphaned review forever.

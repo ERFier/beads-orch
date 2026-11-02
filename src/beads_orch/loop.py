@@ -33,6 +33,7 @@ from . import (  # noqa: F401 - register the built-in kinds
     reviewreq,
     schedule,
     secrets,
+    shared,
     specs,
     util,
 )
@@ -44,6 +45,7 @@ from .beads import (
     has_label,
     is_epic,
     issue,
+    label_add,
     label_rm,
     labels,
     open_blockers,
@@ -98,6 +100,7 @@ from .state import (
     remove_run,
     runs,
     save_state,
+    tstate,
     valid_approval,
 )
 from .strategies import provider_of
@@ -1096,6 +1099,77 @@ def _unchanged(pending: tuple[str, str, str], ready_by_db: dict, s: dict) -> boo
         return False
 
 
+def _created_after(row: dict, started: str | None) -> bool:
+    """False only when the row's `created_at` is known and older than the run's start."""
+    try:
+        begun = time.mktime(time.strptime(str(started), "%Y-%m-%dT%H:%M:%S"))
+        made = datetime.fromisoformat(str(row.get("created_at")).replace("Z", "+00:00"))
+    except (ValueError, OverflowError):
+        return True  # a missing or unreadable time cannot disprove the other checks
+    return made.timestamp() >= begun - 1
+
+
+def _orphan_reviews(db: str, tid: str, pending: dict, s: dict) -> list[str]:
+    """Open reviews the killed run of `tid` created before its review request was saved.
+
+    The run died after `bd create` of the review (or after the hold label) and before the state
+    save, so the review is unknown to the state and the ticket would wait for it forever
+    (beads-orch-m6ll). `pending` is the request recorded before the create. A candidate carries
+    the recorded title, the review label and role, its description starts with the recorded
+    head, it was created since the request, and it is not mapped to another ticket. Placement
+    (child or ADR-0041 fallback) and shared metadata play no part. A failing `bd list` or
+    `bd show` raises: that is not proof of no orphan, and the caller keeps the run marker so the
+    next start retries.
+    """
+    found = []
+    reviews = s.get("reviews", {})
+    for row in open_issues(db):
+        rid = row.get("id")
+        if not isinstance(rid, str) or row.get("title") != pending.get("title"):
+            continue
+        if reviews.get(key(db, rid), tid) != tid:
+            continue
+        full = issue(db, rid)  # list rows can omit fields (ADR-0082)
+        lbls = labels(full)
+        if (
+            full.get("status", "open") != "closed"
+            and full.get("title") == pending.get("title")
+            and "review" in lbls
+            and role_of(full) == pending.get("role")
+            and not HOLD_LABELS & set(lbls)
+            and str(full.get("description") or "").startswith(str(pending.get("desc")))
+            and _created_after(full, pending.get("started"))
+        ):
+            found.append(rid)
+    return found
+
+
+def _recover_review(db: str, tid: str, entry: dict, s: dict) -> bool | None:
+    """Adopt the review a killed run of `tid` left. True: adopted; False: none; None: ambiguous.
+
+    The mapping is saved before the hold label is written, and repeating it is harmless.
+    """
+    pkey = key(db, tid)
+    pending = s.get("pending_reviews", {}).get(pkey)
+    if not isinstance(pending, dict):
+        return False
+    found = _orphan_reviews(db, tid, pending, s)
+    if len(found) > 1:
+        log(f"{tid}: several candidate reviews ({', '.join(found)}); none adopted")
+        return None
+    s["pending_reviews"].pop(pkey, None)
+    if not found:
+        save_state(s)
+        return False
+    rid = found[0]
+    s.setdefault("reviews", {})[key(db, rid)] = tid
+    tstate(s, db, rid)
+    save_state(s)
+    label_add(db, tid, "awaiting-review")
+    log(f"recovered interrupted run: {tid}, adopted review {rid}")
+    return True
+
+
 def _sweep_temp() -> None:
     """Remove per-run temp dirs a killed run left under `[workspace] temp_root` (ADR-0042).
 
@@ -1355,9 +1429,18 @@ def run(once=False, max_tickets=None):
             if rtid and rdb:
                 recovered.add(rtid)
                 mi = issue(rdb, rtid)
-                if mi.get("status") != "closed" and not (HOLD_LABELS & set(labels(mi))):
-                    set_status(rdb, rtid, "open")
-                    log(f"recovered interrupted run: {rtid}")
+                holds = HOLD_LABELS & set(labels(mi))
+                if mi.get("status") != "closed" and (not holds or holds == {"awaiting-review"}):
+                    # a failing scan raises here: the marker stays and the next start retries
+                    adopted = _recover_review(rdb, rtid, entry, s)
+                    if adopted is None:
+                        from .kinds import needs_human
+
+                        needs_human(rdb, rtid, "several reviews of an interrupted run")
+                    elif not holds:
+                        set_status(rdb, rtid, "open")
+                        if not adopted:
+                            log(f"recovered interrupted run: {rtid}")
             remove_run(s, stale_id)
         if stale:
             s.pop("running", None)

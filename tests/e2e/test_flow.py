@@ -1598,6 +1598,125 @@ def test_recovery_marker_of_an_older_orch(workspace, runs):
     assert not state.get("runs") and "running" not in state
 
 
+def _kill_orch_after_bd(monkeypatch, tmp_path, text):
+    """Put a `bd` first on PATH that runs the fake bd and then, once, after a successful call whose argv
+    contains `text`, SIGKILLs its caller (the orch run): a crash between two bd calls."""
+    real = shutil.which("bd")
+    wrapper = tmp_path / "killbin" / "bd"
+    wrapper.parent.mkdir()
+    wrapper.write_text(
+        f"#!{sys.executable}\n"
+        "import os, subprocess, sys\n"
+        f"r = subprocess.run([{real!r}, *sys.argv[1:]])\n"
+        f"done = {str(tmp_path / 'killed')!r}\n"
+        f"if r.returncode == 0 and {text!r} in ' '.join(sys.argv[1:]) and not os.path.exists(done):\n"
+        "    open(done, 'w').close()\n"
+        "    os.kill(os.getppid(), 9)\n"
+        "sys.exit(r.returncode)\n"
+    )
+    wrapper.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{wrapper.parent}{os.pathsep}{os.environ['PATH']}")
+
+
+def _reviews_of(ws, tid):
+    """Ids of the review tickets of `tid`, wherever they were placed."""
+    return [i for i, x in ws.issues("csaf-toolkit").items() if "review" in x.get("labels", [])]
+
+
+@pytest.mark.parametrize(
+    ("kill_after", "scan_fails_first", "env"),
+    [
+        ("create Review", False, {}),
+        ("awaiting-review", False, {}),
+        ("create Review", True, {}),
+        ("create Review", False, {"ORCH_FAKE_BD_NO_METADATA": "1"}),
+        ("create Review", False, {"FAKE_BD_FAIL": "--parent"}),  # fallback placement
+    ],
+    ids=["after-review-create", "after-hold-label", "first-recovery-scan-fails",
+         "without-metadata", "fallback-placement"],
+)  # fmt: skip
+def test_interrupted_review_request_is_adopted_at_restart(
+    workspace, monkeypatch, tmp_path, kill_after, scan_fails_first, env
+):
+    """orch is killed right after the review is created (or the hold label is written), before
+    the review request is saved: the restart adopts that review, with no duplicate and no
+    'review without a known ticket' (beads-orch-m6ll)."""
+    ws = workspace()
+    t1 = ws.bd(
+        "csaf-toolkit", "create", "Add account deletion command", "-t", "task",
+        "-l", "role:impl-simple", "-d", "TEST: true", "-p", "1",
+    )["id"]  # fmt: skip
+    path = os.environ["PATH"]
+    _kill_orch_after_bd(monkeypatch, tmp_path, kill_after)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    first = ws.orch("run", "--once", check=False)
+    monkeypatch.setenv("PATH", path)
+    monkeypatch.delenv("FAKE_BD_FAIL", raising=False)
+    assert (tmp_path / "killed").exists(), first
+    (review,) = _reviews_of(ws, t1)
+
+    if scan_fails_first:
+        monkeypatch.setenv("FAKE_BD_FAIL", "list")
+        ws.orch("run", "--once", check=False)
+        monkeypatch.delenv("FAKE_BD_FAIL")
+        assert ws.issues("csaf-toolkit")[t1]["status"] == "in_progress"  # not reset, not lost
+        assert "needs-human" not in ws.issues("csaf-toolkit")[review]["labels"]
+    out = ws.orch("run", "--once")
+
+    assert f"adopted review {review}" in out
+    assert "review without a known ticket" not in out
+    assert _reviews_of(ws, t1) == [review]
+    issues = ws.issues("csaf-toolkit")
+    assert "needs-human" not in issues[review]["labels"]
+    assert "needs-human" not in issues[t1]["labels"]
+    assert {"awaiting-review", "ready-to-merge"} & set(issues[t1]["labels"])
+
+
+def test_interrupted_review_request_with_unparsable_create_output_is_adopted(
+    workspace, monkeypatch, tmp_path
+):
+    """bd create stores the review but prints invalid JSON: the pending record survives the
+    failed run and the next start adopts the review instead of resetting the parent."""
+    ws = workspace()
+    t1 = ws.bd(
+        "csaf-toolkit", "create", "Add feature", "-t", "task",
+        "-l", "role:impl-simple", "-d", "TEST: true", "-p", "1",
+    )["id"]  # fmt: skip
+    path = os.environ["PATH"]
+    real = shutil.which("bd")
+    wrapper = tmp_path / "badbin" / "bd"
+    wrapper.parent.mkdir()
+    wrapper.write_text(
+        f"#!{sys.executable}\n"
+        "import os, subprocess, sys\n"
+        f"r = subprocess.run([{real!r}, *sys.argv[1:]])\n"
+        f"done = {str(tmp_path / 'garbled')!r}\n"
+        "if r.returncode == 0 and 'create Review' in ' '.join(sys.argv[1:]) "
+        "and not os.path.exists(done):\n"
+        "    open(done, 'w').close()\n"
+        "    sys.stdout.flush()\n"
+        "    print('not json{')\n"
+        "    sys.exit(0)\n"
+        "sys.exit(r.returncode)\n"
+    )
+    wrapper.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{wrapper.parent}{os.pathsep}{path}")
+    first = ws.orch("run", "--once", check=False)
+    monkeypatch.setenv("PATH", path)
+    assert (tmp_path / "garbled").exists(), first
+    (review,) = _reviews_of(ws, t1)
+
+    out = ws.orch("run", "--once")
+
+    assert f"adopted review {review}" in out
+    assert _reviews_of(ws, t1) == [review]
+    issues = ws.issues("csaf-toolkit")
+    assert "needs-human" not in issues[review]["labels"]
+    assert "needs-human" not in issues[t1]["labels"]
+    assert {"awaiting-review", "ready-to-merge"} & set(issues[t1]["labels"])
+
+
 def test_recovery_of_a_kill_with_two_jobs(workspace):
     """Killed with two jobs: both `runs` entries are recovered at the next start."""
     ws = workspace()
