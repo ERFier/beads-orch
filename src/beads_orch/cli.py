@@ -383,9 +383,48 @@ def cmd_ask(a):
     print(f"Question {q['id']} created. Stop working now.")
 
 
+BACKLOG_AFFECTS = ("adr", "architecture", "setting", "contract")
+BACKLOG_MAX_FILES = 20
+
+
+def backlog_fields(
+    files: Sequence[str] | None, affects: Sequence[str] | None
+) -> tuple[list[str], list[str]]:
+    """Check the `files` and `affects` of a finding (REQ-504); ValueError names the field."""
+    fl = list(files or [])
+    if len(fl) > BACKLOG_MAX_FILES:
+        raise ValueError(f"files: at most {BACKLOG_MAX_FILES} paths, got {len(fl)}")
+    for f in fl:
+        if not f or not f.isprintable() or any(c.isspace() for c in f):
+            raise ValueError("files: a path is empty or has whitespace or unprintable characters")
+        if f.startswith("-"):
+            raise ValueError("files: a path may not start with '-'")
+        if f.startswith(("/", "\\")) or (len(f) > 1 and f[1] == ":"):
+            raise ValueError("files: a path must be repo-relative, not absolute")
+        if ".." in f.replace("\\", "/").split("/"):
+            raise ValueError("files: a path may not contain a '..' segment")
+    af: list[str] = []
+    for w in affects or []:
+        if w not in BACKLOG_AFFECTS:
+            raise ValueError(f"affects: unknown word; allowed: {', '.join(BACKLOG_AFFECTS)}")
+        if w not in af:
+            af.append(w)
+    return fl, af
+
+
 def cmd_backlog(a):
+    try:
+        files, affects = backlog_fields(getattr(a, "files", None), getattr(a, "affects", None))
+    except ValueError as e:
+        print(f"orch backlog: {e}", file=sys.stderr)
+        raise SystemExit(2) from None
     db = agent_db(a)
-    desc = a.details + (f"\n\nFound while working on {a.from_}." if a.from_ else "")
+    extra = ""
+    if files:
+        extra += "\n\nFiles: " + ", ".join(files)
+    if affects:
+        extra += ("\n" if files else "\n\n") + "Affects: " + ", ".join(affects)
+    desc = a.details + extra + (f"\n\nFound while working on {a.from_}." if a.from_ else "")
     title = a.title[:72]
     marker = f"Found while working on {a.from_}." if a.from_ else None
 
@@ -2943,6 +2982,23 @@ def add_backlog_args(x: argparse.ArgumentParser, *, free_text_required: bool = T
         help="ticket description",
     )
     _arg(x, "none", "--from", dest="from_", help="ticket the finding was discovered in")
+    _arg(
+        x,
+        "none",
+        "--file",
+        dest="files",
+        action="append",
+        default=None,
+        help="repo-relative path the finding concerns (repeatable, at most 20)",
+    )
+    _arg(
+        x,
+        "none",
+        "--affects",
+        type=lambda v: v.split(","),
+        default=None,
+        help="comma-separated: adr, architecture, setting, contract",
+    )
     x.add_argument(
         "--type",
         default="task",

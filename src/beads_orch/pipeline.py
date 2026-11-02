@@ -37,11 +37,21 @@ from .beads import (
     metadata_support,
     notes_append,
     read_back_metadata,
+    set_parent,
     title_set,
     write_gate_command,
 )
 from .candidates import CUT_NOTE, NAME_RE, TEXT_MAX, TITLE_MAX, is_candidate
-from .config import PIPELINE_DEFAULTS, C, Config, ConfigError, all_dbs, base_of, repo_path
+from .config import (
+    PIPELINE_DEFAULTS,
+    C,
+    Config,
+    ConfigError,
+    all_dbs,
+    base_of,
+    integration_branches,
+    repo_path,
+)
 from .flow import check_change_name, one_line
 from .gitops import (
     _ID_OK,
@@ -71,7 +81,7 @@ from .notify import event as notify_event
 from .notify import safe
 from .specs import PlanError, Ref, on_base, plan_change, repo_format
 from .state import save_state, tstate
-from .util import git, log
+from .util import bug_batch_of, change_name_of, git, log
 
 C_DEFAULT_VALIDATE = PIPELINE_DEFAULTS["validate_command"]
 STATES = ("running", "waiting", "held", "done")
@@ -734,7 +744,7 @@ def _begin(
     name = None
     if change:
         try:
-            name = check_change_name(change.rsplit("/", 1)[-1])
+            name = check_change_name(change_name_of(change))
         except ValueError:
             name = None
     base = base_of(db)
@@ -866,15 +876,27 @@ def _dumps(doc: dict) -> str:
     return json.dumps(doc, ensure_ascii=True, indent=1).replace("`", "\\u0060")
 
 
-def candidate_doc(batch: str, issues: list[dict]) -> dict:
-    """The bounded candidate data of a batch: at most PROPOSE_MAX, PROPOSE_CHARS characters."""
+def _bug_short(db: str, row: dict) -> dict:
+    full = candidates._bug_row(db, row)
+    return {k: full[k] for k in ("id", "title", "priority", "type", "role", "summary", "files")}
+
+
+def candidate_doc(batch: str, issues: list[dict], bugs: tuple[dict, ...] | list[dict] = ()) -> dict:
+    """The bounded candidate data of a batch: at most PROPOSE_MAX, PROPOSE_CHARS characters.
+
+    A batch's bug rows (short rows, see `_bug_short`) go in as `bugs`; they are trimmed first."""
     cands = [_candidate(i) for i in issues if isinstance(i, dict)]
     keep = cands[:PROPOSE_MAX]
     doc: dict = {"v": 1, "batch": batch, "candidates": keep, "omitted": []}
+    if bugs:
+        doc["bugs"] = [dict(b) for b in bugs if isinstance(b, dict)]
     while True:
         doc["omitted"] = [c["id"] for c in cands[len(keep) :]]
-        if len(_dumps(doc)) <= PROPOSE_CHARS or not keep:
+        if len(_dumps(doc)) <= PROPOSE_CHARS or (not keep and not doc.get("bugs")):
             return doc
+        if doc.get("bugs"):
+            doc["bugs"] = doc["bugs"][:-1]
+            continue
         keep = keep[:-1]
         doc["candidates"] = keep
 
@@ -1157,7 +1179,7 @@ def _start_condition(s, db: str, e: dict, now: datetime) -> None:
     e["seen"] = sorted(set(e["seen"]) | set(new))
     if e["early"] and e["proposal"] is None and e["state"] in ("running", "waiting") and e["queue"]:
         try:
-            name = check_change_name(e["queue"][0].rsplit("/", 1)[-1])
+            name = check_change_name(change_name_of(e["queue"][0]))
         except ValueError:
             name = "?"
         log(f"pipeline {db}: early run {e['run']} ended: change {name} finished first")
@@ -1548,8 +1570,23 @@ def _human(ctx: StepContext) -> Outcome:
     return Outcome("done", f"{tid} closed")
 
 
+def _bug_batch(e: dict) -> str | None:
+    """The batch name when this run belongs to a `bug-batch/<name>` record key."""
+    key = e.get("change")
+    return bug_batch_of(key) if isinstance(key, str) else None
+
+
+def _nothing_to_do(step: str, batch: str) -> Outcome:
+    msg = f"{step}: nothing to do for bug batch {batch}"
+    log(msg)
+    return Outcome("done", msg)
+
+
 def _close_candidates(ctx: StepContext) -> Outcome:
     e, db = ctx.entry, ctx.db
+    batch = _bug_batch(e)
+    if batch:
+        return _nothing_to_do("close-candidates", batch)
     ids = change_candidates(ctx.s, db, e)
     if not ids:
         return Outcome("done", "no candidates named")
@@ -2280,6 +2317,9 @@ def _follow_up(ctx: StepContext) -> Outcome:
             return failed
     if name is None:
         return _follow_up_done(db, "follow-up skipped: no change in this run")
+    batch = _bug_batch(e)
+    if batch:
+        return _nothing_to_do("follow-up", batch)
     if repo_format(db) != "openspec":
         return _follow_up_done(db, "follow-up skipped: not an OpenSpec change")
     commit = e["commit"]
@@ -2435,7 +2475,19 @@ def _create_proposal(ctx: StepContext, batch: str) -> Outcome | None:
             return Outcome("fail", f"bd failed for {tid}")
         if isinstance(i, dict) and i:
             issues.append(i)
-    doc = candidate_doc(batch, issues)
+    bug_rows: list[dict] = []
+    bug_db = candidates.entry(ctx.s).get("bug_where", {})
+    for bid in ranked.get("bugs", []):
+        bdb = bug_db.get(bid)
+        if bdb not in list(all_dbs()):
+            continue
+        try:
+            row = issue(bdb, bid)
+            if isinstance(row, dict) and row:
+                bug_rows.append(_bug_short(bdb, row))
+        except Exception:  # noqa: BLE001 - a bug that cannot be read is left out
+            log(f"pipeline {db}: propose: bug {bid} not read")
+    doc = candidate_doc(batch, issues, bug_rows)
     kept = [c["id"] for c in doc["candidates"]]
     in_field = metadata_support(db)
     text = proposal_text(
@@ -2596,7 +2648,7 @@ def _slot_wait(ctx: StepContext) -> Outcome | None:
 def _record_in_flight(ctx: StepContext, folder: str, tid: str) -> None:
     e, db = ctx.entry, ctx.db
     try:
-        name = check_change_name(folder.rsplit("/", 1)[-1])
+        name = check_change_name(change_name_of(folder))
     except ValueError:
         log(f"pipeline {db}: plan: {folder} is not tracked as in flight (bad change name)")
         return
@@ -2639,9 +2691,44 @@ def _plan(ctx: StepContext) -> Outcome:
                 notes_append(db, cid, note)
         except Exception as ex:  # noqa: BLE001 - a missing note does not fail the step
             log(f"pipeline {db}: plan: note on {cid} failed: {type(ex).__name__}")
+    _plan_bugs(ctx, folder, batch)
     e["plan"] = tid
     _record_in_flight(ctx, folder, tid)
     return Outcome("done", f"plan ticket {tid}")
+
+
+def _plan_bugs(ctx: StepContext, folder: str, batch: str) -> None:
+    """Move the batch's still-eligible bugs below the change ticket (ADR-0097 Decision 9)."""
+    e, db = ctx.entry, ctx.db
+    try:
+        ranked = next((b for b in candidates.entry(ctx.s)["batches"] if b["name"] == batch), None)
+        ids = [x for x in (ranked or {}).get("bugs", []) if isinstance(x, str)]
+        if not ids:
+            return
+        if not integration_branches(db):
+            log(f"pipeline {db}: plan: no integration branches, {batch} bugs stay direct")
+            return
+        bug_db = candidates.entry(ctx.s).get("bug_where", {})
+        rec = ctx.s.get("specs", {}).get(f"{db}:{folder}")
+        change_ticket = e["change_ticket"]
+        for bid in ids:
+            try:
+                if bug_db.get(bid) != db or not candidates.id_ok(bid) or not isinstance(rec, dict):
+                    raise candidates._Skip("not a bug of this repo or no plan record")
+                row = candidates._live_bug(ctx.s, db, bid)
+                if not any(x.startswith("role:") for x in labels(row)):
+                    raise candidates._Skip(f"{bid} has no role label")
+                set_parent(db, bid, change_ticket)
+                rec.setdefault("tickets", {})[bid] = []
+            except candidates._Skip as ex:
+                log(
+                    f"pipeline {db}: plan: {bid} keeps the direct path: "
+                    f"{one_line(clean(str(ex)), 120)}"
+                )
+            except Exception as ex:  # noqa: BLE001 - a bug never fails the step
+                log(f"pipeline {db}: plan: {bid} keeps the direct path: {type(ex).__name__}")
+    except Exception as ex:  # noqa: BLE001 - bugs never fail the step
+        log(f"pipeline {db}: plan: bugs not planned: {type(ex).__name__}")
 
 
 hooks.step_kind("propose", builtin=True)(_propose)
