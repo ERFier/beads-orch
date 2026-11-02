@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import subprocess
@@ -95,6 +96,65 @@ def bd_create(
     return one(bd(db, *args, js=True))["id"]
 
 
+ORCH_KEY_PREFIX = "orch-key: "
+
+
+def find_keyed_row(db: str, key: str, closed_ok: bool) -> dict | None:
+    """The row of the ticket whose description carries the marker of `key`, else None.
+
+    `closed_ok` also searches closed tickets (a human may close a task while orch is down).
+    A failing lookup raises: it is never read as "no ticket".
+    """
+    marker = ORCH_KEY_PREFIX + key
+    for x in all_issues(db) if closed_ok else open_issues(db):
+        if marker in (x.get("description") or "").splitlines():
+            return x
+    return None
+
+
+def find_keyed(db: str, key: str, closed_ok: bool) -> str | None:
+    """The id of the ticket of `key`, else None (see `find_keyed_row`)."""
+    row = find_keyed_row(db, key, closed_ok)
+    return None if row is None else str(row["id"])
+
+
+def key_part(text: str) -> str:
+    """A short stable digest of free text, for the part of a key that names it."""
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
+def ensure_ticket(
+    db: str,
+    key: str,
+    title: str,
+    desc: str,
+    lbls: list[str],
+    prio: int = 2,
+    parent: str | None = None,
+    itype: str = "task",
+    create=None,
+    closed_ok: bool = True,
+    legacy=None,
+    **extra,
+) -> str:
+    """Create the ticket of `key` once; later calls with the same key return that ticket.
+
+    The last description line is `orch-key: <key>`; a crash between creating and saving state
+    then finds the ticket again instead of creating a second one. `closed_ok=False` reuses only
+    an open ticket, for keys whose episode can recur (a new hold at the same step). `legacy`
+    is an optional callable returning the id of a ticket made before the marker existed (or
+    None); it is asked after the marker lookup. A failed lookup raises and creates nothing, so
+    callers keep their hold/retry behaviour.
+    """
+    found = find_keyed(db, key, closed_ok)
+    if found is None and legacy is not None:
+        found = legacy()
+    if found is not None:
+        return found
+    make = create or bd_create
+    return make(db, title, f"{desc}\n\n{ORCH_KEY_PREFIX}{key}", lbls, prio, parent, itype, **extra)
+
+
 def create_child(
     db: str,
     title: str,
@@ -105,22 +165,49 @@ def create_child(
     itype: str,
     fallback_parent: str | None,
     metadata: dict | None = None,
+    key: str | None = None,
+    closed_ok: bool = False,
 ) -> tuple[str, bool]:
-    """Create below a parent, falling back per ADR-0041 Decision 3 (REQ-247/REQ-248)."""
+    """Create below a parent, falling back per ADR-0041 Decision 3 (REQ-247/REQ-248).
+
+    With `key` a ticket carrying the marker is reused. It counts as created below the parent
+    only when it really is a child of it; a fallback ticket adopted after a crash is reported
+    as placed elsewhere and gets its related link. A failing lookup raises.
+    """
     extra: dict = {"metadata": metadata} if metadata else {}
+    below = False
+
+    # inherit_labels=False applies only below the parent; the fallback creation omits it
+    def make_below(db_, title_, desc_, lbls, prio_, parent_, itype_):
+        nonlocal below
+        try:
+            tid = bd_create(
+                db_, title_, desc_, lbls, prio_, parent, itype_, inherit_labels=False, **extra
+            )
+            below = True
+            return tid
+        except (RuntimeError, OSError, subprocess.SubprocessError) as error:
+            log(
+                f'{parent}: child "{one_line(title, 60)}" not created below {parent}: '
+                f"{one_line(error, 200)}"
+            )
+        return bd_create(db_, title_, desc_, lbls, prio_, fallback_parent, itype_, **extra)
+
+    if key is not None:
+        row = find_keyed_row(db, key, closed_ok)
+        if row is not None:  # adopted after a crash: is it really below the parent?
+            new = str(row["id"])
+            below = row.get("parent") == parent
+        else:
+            new = ensure_ticket(
+                db, key, title, desc, lbls, prio, parent, itype, make_below, closed_ok
+            )
+    else:
+        new = make_below(db, title, desc, lbls, prio, parent, itype)
+    if below:
+        return new, True
     try:
-        return (
-            bd_create(db, title, desc, lbls, prio, parent, itype, inherit_labels=False, **extra),
-            True,
-        )
-    except (RuntimeError, OSError, subprocess.SubprocessError) as error:
-        log(
-            f'{parent}: child "{one_line(title, 60)}" not created below {parent}: '
-            f"{one_line(error, 200)}"
-        )
-    new = bd_create(db, title, desc, lbls, prio, fallback_parent, itype, **extra)
-    try:
-        if not dep_add(db, new, parent, "related"):
+        if not dep_add(db, new, parent, "related"):  # idempotent: an existing link is kept
             log(f"{new}: could not add related link to {parent}")
     except (RuntimeError, OSError, subprocess.SubprocessError):
         log(f"{new}: could not add related link to {parent}")

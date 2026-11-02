@@ -6,6 +6,7 @@ import json
 import os
 import time
 import unicodedata
+from types import SimpleNamespace
 
 import pytest
 
@@ -898,3 +899,112 @@ def test_every_state_path_refuses_an_unreadable_document_alike(st, content, call
         call()
     assert (st / "state.json").read_text(encoding="utf-8") == content
     assert not (st / "state.lock").exists()
+
+
+@pytest.fixture
+def store(monkeypatch):
+    from beads_orch import beads
+
+    out = SimpleNamespace(created=[], rows=[], fail=False, links=[])
+
+    def fake_create(db, title, desc, lbls, prio=2, parent=None, itype="task", **kw):
+        out.created.append((title, parent))
+        out.rows.append(
+            {
+                "id": f"t{len(out.created)}",
+                "title": title,
+                "labels": list(lbls),
+                "description": desc,
+                "status": "open",
+                "parent": parent,
+            }
+        )
+        return out.rows[-1]["id"]
+
+    def listing(db):
+        if out.fail:
+            raise RuntimeError("bd list failed")
+        return list(out.rows)
+
+    monkeypatch.setattr(beads, "bd_create", fake_create)
+    monkeypatch.setattr(beads, "all_issues", listing)
+    monkeypatch.setattr(
+        beads, "open_issues", lambda db: [r for r in listing(db) if r["status"] == "open"]
+    )
+    monkeypatch.setattr(beads, "dep_add", lambda *a: out.links.append(a) or True)
+    return out
+
+
+def test_ensure_ticket_reuses_the_ticket_of_a_key_after_lost_state(store):
+    from beads_orch import beads
+
+    first = beads.ensure_ticket("db", "human:r1:0", "Held", "text", ["human-task"])
+    store.rows[0]["status"] = "closed"  # a human closed it while orch was down
+    again = beads.ensure_ticket("db", "human:r1:0", "Held", "text", ["human-task"])
+    other = beads.ensure_ticket("db", "human:r1:1", "Held", "text", ["human-task"])
+    assert (first, again, other) == ("t1", "t1", "t2")
+    assert store.rows[0]["description"].endswith("\n\norch-key: human:r1:0")
+
+
+def test_ensure_ticket_with_closed_ok_false_creates_a_new_ticket_for_a_new_episode(store):
+    from beads_orch import beads
+
+    beads.ensure_ticket("db", "hold:r1", "Held", "text", [], closed_ok=False)
+    store.rows[0]["status"] = "closed"
+    assert beads.ensure_ticket("db", "hold:r1", "Held", "text", [], closed_ok=False) == "t2"
+
+
+def test_a_failed_lookup_creates_nothing(store):
+    from beads_orch import beads
+
+    store.fail = True
+    with pytest.raises(RuntimeError):
+        beads.ensure_ticket("db", "k", "T", "d", [])
+    with pytest.raises(RuntimeError):
+        beads.create_child("db", "T", "d", [], 2, "p", "task", None, key="k")
+    assert store.created == []
+
+
+def test_create_child_with_a_key_reuses_the_ticket_and_keeps_the_fallback(store, monkeypatch):
+    from beads_orch import beads
+
+    assert beads.create_child("db", "T", "d", [], 2, "p", "task", "f", key="k") == ("t1", True)
+    assert beads.create_child("db", "T", "d", [], 2, "p", "task", "f", key="k") == ("t1", True)
+    assert len(store.created) == 1
+
+    def refuse(db, title, desc, lbls, prio, parent, itype, **kw):
+        if parent == "p":
+            raise RuntimeError("no parent")
+        store.created.append((title, parent))
+        return "t9"
+
+    monkeypatch.setattr(beads, "bd_create", refuse)
+    assert beads.create_child("db", "T", "d", [], 2, "p", "task", "f", key="k2") == ("t9", False)
+    assert store.created[-1] == ("T", "f")
+
+
+def test_create_child_replay_after_a_fallback_creation_reports_it_and_repairs_the_link(
+    store, monkeypatch
+):
+    from beads_orch import beads
+
+    def no_parent(db, title, desc, lbls, prio=2, parent=None, itype="task", **kw):
+        if parent == "p":
+            raise RuntimeError("no parent")
+        return store_create(db, title, desc, lbls, prio, parent, itype, **kw)
+
+    store_create = beads.bd_create
+    monkeypatch.setattr(beads, "bd_create", no_parent)
+
+    def crash(*a):
+        raise KeyboardInterrupt  # cut off before the related link and the state are saved
+
+    with monkeypatch.context() as m:
+        m.setattr(beads, "dep_add", crash)
+        with pytest.raises(KeyboardInterrupt):
+            beads.create_child("db", "T", "d", [], 2, "p", "task", "f", key="k")
+    assert len(store.rows) == 1 and store.links == []
+    again = beads.create_child("db", "T", "d", [], 2, "p", "task", "f", key="k")
+    assert again == ("t1", False)
+    assert len(store.rows) == 1
+    assert store.links == [("db", "t1", "p", "related")]
