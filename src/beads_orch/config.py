@@ -51,6 +51,7 @@ NOTIFY_EVENTS: dict[str, tuple[str, str]] = {
     "gate-flaky": ("info", "Gate flaky"),
 }
 NOTIFY_GROUPS = ("action", "info")
+AGENT_ANSWERERS = frozenset({"opus", "system"})  # answerers that are agents, not the human
 NOTIFY_PRIORITIES = {"min": 1, "low": 2, "default": 3, "high": 4, "urgent": 5}
 CHANNEL_RE = re.compile(r"[a-z][a-z0-9-]{0,39}")
 APPROVAL_DEFAULTS: dict = {

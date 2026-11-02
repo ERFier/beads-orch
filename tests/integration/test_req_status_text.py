@@ -332,7 +332,7 @@ def test_req217_status_lists_answers_given_without_the_human(ws, case):
         assert f"     {t}: {qid} (architect) Which??[2J → Use A?" in out.splitlines()
         assert "second" not in out
     elif case == "Status while triage runs":
-        assert f"     {t}: {qid} (opus, asked for human) Which?" in out.splitlines()
+        assert f"     {t}: {qid} (opus, answer agent, asked for human) Which?" in out.splitlines()
         assert "(human, asked for human)" not in out
         assert "Answered without you" not in out
     else:
@@ -368,7 +368,7 @@ def test_req281_b_status_after_a_cleared_stop(ws, case):
         _assert_clean(text)
         assert "\r" not in text
     if case == "open":
-        assert f"     {t}: {qid} (opus, asked for human) Stop?" in out.splitlines()
+        assert f"     {t}: {qid} (opus, answer agent, asked for human) Stop?" in out.splitlines()
         assert "Answered without you" not in out
         assert qid not in tri
         return
