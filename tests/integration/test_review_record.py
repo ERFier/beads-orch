@@ -607,3 +607,45 @@ def test_req166_g_without_a_review_tool_the_merge_has_no_reviewed_by(env, rtools
     )
     assert gitops.do_merge("db", "t-1", env.s) == (True, "", "")
     assert "Reviewed-by" not in g(env.repo, "log", "-1", "--format=%B", "develop")
+
+
+@pytest.mark.req("REQ-166")
+def test_review_state_is_saved_before_readiness_and_the_finalizer_keeps_the_merge_job_update(
+    env,  # noqa: F811
+    rtools,
+    monkeypatch,
+    tmp_path,
+):
+    """merge_or_hold saves first: a merge job starting at once sees the reviewer, and the review
+    job's later save keeps what that job wrote (beads-orch-x6g9.6)."""
+    from beads_orch.state import load_state, save_state
+
+    monkeypatch.setattr(C, "data", tmp_path / "data", raising=False)
+    monkeypatch.setattr(C, "state_file", tmp_path / "data" / "state.json", raising=False)
+    monkeypatch.setattr(gitops, "ticket_base", lambda *a, **k: "develop")
+    monkeypatch.setattr(gitops, "hold_for_approval", lambda *a, **k: (False, ""))
+    _cfg(monkeypatch, {**rtools})
+    s = load_state()
+    st = gitops.tstate(s, "db", "t-1")
+    st["review_tool"] = "old"
+    save_state(s)
+    seen = {}
+
+    def label_add(db, tid, label):
+        if label != "ready-to-merge":
+            return
+        merge_state = load_state()  # the merge job starts at once
+        impl = merge_state["tickets"]["db:t-1"]
+        seen["tool"] = impl.get("review_tool")
+        seen["trailers"] = gitops.review_trailers(impl)
+        impl.setdefault("history", []).append("merge job")
+        save_state(merge_state)
+
+    monkeypatch.setattr(gitops, "label_add", label_add)
+    st["review_tool"] = "rev"  # what process_review sets before merge_or_hold
+    gitops.merge_or_hold("db", {"id": "t-1"}, s)
+    assert seen["tool"] == "rev"
+    assert seen["trailers"] == ("Reviewed-by: R <r@example.com>",)
+    save_state(s)  # the review job's finalizer
+    on_disk = load_state()["tickets"]["db:t-1"]
+    assert on_disk["history"] == ["merge job"] and on_disk["review_tool"] == "rev"
