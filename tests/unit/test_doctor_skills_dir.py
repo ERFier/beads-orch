@@ -56,3 +56,16 @@ def test_req476_fifo_override(tmp_path):
     results = doctor._skills_dir(_ctx(tmp_path))
     assert [r.status for r in results] == ["warn"]
     assert "orch-operate" in results[0].message
+
+
+def test_req476_check_registered_after_prompts_dir():
+    names = [c.name for c in doctor._BUILTINS]
+    check = doctor._BUILTINS[names.index("skills-dir")]
+    assert names.index("skills-dir") == names.index("prompts-dir") + 1
+    assert (check.scope, check.fn, check.needs_config, check.flag) == (
+        "host",
+        doctor._skills_dir,
+        True,
+        None,
+    )
+    assert check.doc == "skills_dir copies match the bundled skills."
