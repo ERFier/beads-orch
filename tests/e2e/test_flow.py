@@ -4182,3 +4182,32 @@ def test_req264_archive_and_change_merge_go_through_the_merge_job(workspace, mer
     rec = next(iter(spec_state(ws)["specs"].values()))
     assert archive and rec["epic"] in {c["tid"] for c in calls}  # the change merge ran in a job
     assert set(archive) <= {c["tid"] for c in calls}  # and so did the archive ticket's merge
+
+
+def test_answer_depends_on_makes_the_ticket_wait_until_the_blocker_merges(workspace, monkeypatch):
+    """ADR-0096: the answer names a ticket, the asking ticket waits, the blocker merges, it reruns."""
+    ws = workspace()
+    blocker = ws.bd(
+        "csaf-toolkit", "create", "Update readme", "-t", "docs", "-l", "role:arch,change:x",
+        "-d", "TEST: true", "-p", "0",
+    )["id"]  # fmt: skip
+    tid = ws.bd(
+        "csaf-toolkit", "create", "Work", "-t", "task", "-l", "role:impl-simple,change:x",
+        "-d", "FAKE_ASK: opus\nTEST: true", "-p", "1",
+    )["id"]  # fmt: skip
+    monkeypatch.setenv("FAKE_ANSWER_DEPENDS_ON", json.dumps([blocker]))
+    for _ in range(4):
+        ws.orch("run", "--once", timeout=20)
+        if blocker in ws.issues("csaf-toolkit")[tid]["deps"]:
+            break
+    assert blocker in ws.issues("csaf-toolkit")[tid]["deps"]
+    starting = f"{tid} (csaf-toolkit): starting"
+    assert starting not in ws.orch("run", "--once", timeout=20)  # the blocker is still open
+    ws.orch("approve", blocker)
+    out = ""
+    for _ in range(3):  # one job per call: the rerun asks again, so a whole pass never ends
+        out += ws.orch("run", "--max", "1", timeout=60)
+        if starting in out:
+            break
+    assert ws.issues("csaf-toolkit")[blocker]["status"] == "closed"
+    assert starting in out

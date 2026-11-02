@@ -2044,7 +2044,7 @@ Six properties matter:
 - **The close moves nothing it does not own.** It deletes only the ticket's own branch, as after a merge; it never merges and moves no base or integration branch. Both `rev-parse` calls use refs orch builds itself, as argument lists.
 - **Agent-written text is only compared.** Failing test ids (from agent-written tests), and the `TEST:` and `Files:` lines of other tickets (agent-written), are compared as whole-token strings. They never become a command, an argument, a path that is opened or a format string. The one executed text is still each ticket's own `TEST:` line in its own gate.
 - **A hold never merges.** It adds a dependency and delays. The held unit merges only after its blocker closes, through the unchanged `do_merge` path with its merge gate; a second failure without a match is sent back and counted.
-- **`depends_on` is untrusted agent output.** It is cleaned with `clean_ids`, checked against the ticket's own change, its hierarchy and cycles, and reaches `bd` only as a list argument. Only the replanned ticket waits.
+- **`depends_on` is untrusted agent output.** It is cleaned with `clean_ids`, checked against the ticket's own change, its hierarchy and cycles, and reaches `bd` only as a list argument. Only the replanned ticket waits. An answer result may carry the same field (ADR-0096): `_answer_depends_on` runs the same checks (`_apply_depends_on`, scope: the blocked ticket's change or epic, same database) and only the ticket the answer blocks waits; it is ignored when the answer escalates.
 - **`cmd_ask` stays confined.** It runs in the agent's process, only reads `state.json` and writes only the question file it writes today.
 - **The new hook cannot stop the loop.** `closed_unchanged` goes through `hooks.emit`.
 
@@ -2068,7 +2068,7 @@ Six properties matter:
 | Failing test ids in the finding's first line | **untrusted** (agent-written tests print them), filtered by `gate_test_ids` | re-read with `_ID_OK`, no leading `-`, ≤ 10; only compared (**REQ-95** (h), (i)) |
 | `TEST:` and `Files:` lines, titles and ids of other members of the change (D2) | **untrusted** (ticket text written by agents) | compared as whole tokens, ≤ 100 per candidate (**REQ-95** (i)); in the replan prompt only through `one_line` and cut (**REQ-38** (i)); the chosen id reaches `bd` only as a list argument (**REQ-95** (j)) |
 | `blocks` dependency rows of `bd show` (D2) | **agent-influenced** (any agent with `bd` can add a dependency) | can only delay a merge, never cause one (**REQ-106** (g), **R-151**) |
-| `depends_on` of a replan result (D3) | **untrusted** (agent output) | `clean_ids`, the checks of ADR-0033 Decision 4, then `dep_add` with list arguments (**REQ-38** (f)–(h), **REQ-17** (h)) |
+| `depends_on` of a replan or answer result (D3) | **untrusted** (agent output) | `clean_ids`, the checks of ADR-0033 Decision 4, then `dep_add` with list arguments (**REQ-38** (f)–(h), **REQ-17** (h)) |
 | `questions_at_replan` in `state.json` (D4) | trusted store, **orch-written** | absent or malformed counts as 0 (**REQ-14** (e)); a forged value is the **R-35** class |
 | `notify_deferred` in the question file (D13) | written by `cmd_ask` in the agent's process (as the question file is today) | a bool; only defers or sends the notification of that question; a same-uid edit is the **R-35** class |
 | `closed_unchanged` handlers (E15) | operator zone (plugins) | guarded `emit` (**REQ-113** (f)) |
