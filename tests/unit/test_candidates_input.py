@@ -904,21 +904,60 @@ def test_rank_prompt_over_the_cap_is_trimmed_below_the_argv_limit(world):
     assert json.loads(input_text(inp)) == inp.doc
 
 
-def test_rank_still_starts_when_trimming_applied(world, monkeypatch):
+def _rank_run(world, monkeypatch, template_size):
+    """Run kinds.process_rank on an over-budget input; return (prompts, failures)."""
+    import contextlib
+
     from beads_orch import kinds
 
     w, _ = world
     w.rows = [row(i) for i in range(1, 101)]
-    w.details = {f"x-{i}": {"title": "t", "description": "d" * 1200} for i in range(1, 101)}
-    seen: list[str] = []
+    w.details = {
+        f"x-{i}": {"title": "t", "description": "é" * 1200, "notes": "n" * 1200}
+        for i in range(1, 101)
+    }
+    prompts: list[str] = []
+    fails: list[str] = []
 
-    def fake_render(rc, db, snap=None, **kw):
-        return "P" * 4000 + kw["RANK_INPUT"]
+    class Stop(Exception):
+        pass
 
-    inp = build(w)
-    monkeypatch.setattr(kinds, "render", fake_render)
-    template = len(fake_render(None, "x", RANK_INPUT=""))
-    candidates.trim_input(inp, candidates.RANK_PROMPT_MAX - template)
-    seen.append(fake_render(None, "x", RANK_INPUT=input_text(inp)))
-    assert len(seen[0].encode()) <= candidates.RANK_PROMPT_MAX
-    assert inp.doc["candidates"]
+    def run_agent(db, tool, prompt, *a, **k):
+        prompts.append(prompt)
+        raise Stop
+
+    monkeypatch.setattr(kinds, "_select_tool", lambda *a, **k: "tool")
+    monkeypatch.setattr(kinds, "claimed", lambda *a: True)
+    monkeypatch.setattr(kinds, "save_state", lambda s: None)
+    monkeypatch.setattr(kinds, "snapshot_lease", lambda dbs: contextlib.nullcontext("snap"))
+    monkeypatch.setattr(kinds, "all_dbs", lambda: ["x"])
+    monkeypatch.setattr(kinds, "result_path", lambda snap: "/nowhere/r.json")
+    monkeypatch.setattr(
+        kinds, "render", lambda rc, db, snap=None, **kw: "T" * template_size + kw["RANK_INPUT"]
+    )
+    monkeypatch.setattr(kinds, "_rank_fail", lambda db, tid, why: fails.append(why))
+    monkeypatch.setattr(kinds, "run_agent", run_agent)
+    monkeypatch.setattr(kinds.candidates, "build_input", lambda s, now: build(w))
+    s = {"index": {}, "tickets": {}, "candidates": {"v": 1}}
+    try:
+        kinds.process_rank("x", {"id": "x-9"}, "ranker", {}, s)
+    except Stop:
+        pass
+    return prompts, fails
+
+
+def test_rank_still_starts_when_trimming_applied(world, monkeypatch):
+    prompts, fails = _rank_run(world, monkeypatch, 5000)
+    assert not fails
+    (prompt,) = prompts
+    assert len(prompt.encode("utf-8")) <= candidates.RANK_PROMPT_MAX < 131_072
+    assert '"omitted"' in prompt
+
+
+@pytest.mark.parametrize("template_size", [candidates.RANK_PROMPT_MAX + 10, 119_900])
+def test_rank_with_oversized_template_fails_without_starting_the_agent(
+    world, monkeypatch, template_size
+):
+    prompts, fails = _rank_run(world, monkeypatch, template_size)
+    assert not prompts
+    assert len(fails) == 1 and "shorten the ranker prompt" in fails[0]

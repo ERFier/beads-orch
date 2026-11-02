@@ -1259,6 +1259,14 @@ def process_rank(db, i, role, rc, s):
         template = len(render(rc, db, snap=snap, RANK_INPUT="", **fields).encode("utf-8"))
         candidates.trim_input(inp, candidates.RANK_PROMPT_MAX - template)
         prompt = render(rc, db, snap=snap, RANK_INPUT=candidates.input_text(inp), **fields)
+        size = len(prompt.encode("utf-8"))
+        if size > candidates.RANK_PROMPT_MAX:  # a huge custom template: never start the agent
+            return _rank_fail(
+                db,
+                tid,
+                f"rank prompt is {size} bytes after trimming, over the limit "
+                f"{candidates.RANK_PROMPT_MAX}: shorten the ranker prompt (prompts/ranker.md)",
+            )
         ok, res, meta = run_agent(
             db, tool, prompt, snap, tid, role=role, attempt=st.get("attempts", 0) + 1, s=s
         )
