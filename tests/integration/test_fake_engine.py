@@ -102,7 +102,9 @@ def test_compose_lifecycle(cli, tmp_path, keep_volumes):
     assert [o["Name"] for o in objects(cli, "volumes", *filtered)] == ["p_data"]
     assert [o["Name"] for o in objects(cli, "networks", *filtered)] == ["p_default"]
     if cli.engine == "podman":
-        assert [o["Name"] for o in objects(cli, "pods", *filtered)] == ["pod_p"]
+        # real podman-compose creates the pod without a label
+        assert objects(cli, "pods", *filtered) == []
+        assert [(o["Name"], o["Labels"]) for o in objects(cli, "pods")] == [("pod_p", {})]
     cli("-p", "p", "start", compose=True)
     assert objects(cli, "containers", *filtered)[0]["State"] == "running"
     cli("-p", "p", "down", *([] if keep_volumes else ["-v"]), compose=True)
@@ -112,7 +114,7 @@ def test_compose_lifecycle(cli, tmp_path, keep_volumes):
         "volumes",
         *(["pods"] if cli.engine == "podman" else []),
     ):
-        remaining = objects(cli, kind, *filtered)
+        remaining = objects(cli, kind, *(() if kind == "pods" else filtered))
         if kind == "volumes" and keep_volumes:
             assert len(remaining) == 1
         else:
