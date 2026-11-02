@@ -1250,7 +1250,15 @@ def _run_pipeline_job(
         )
         save_state(s)
         pipeline.note_tick(s, db, datetime.now(UTC))
-        return pipeline.tick_repo(s, db, now, started_at=started_at, halt=halt, stopping=stopping)
+        return pipeline.tick_repo(
+            s,
+            db,
+            now,
+            started_at=started_at,
+            halt=halt,
+            stopping=stopping,
+            cheap_only=job.kind == "pipeline",
+        )
     finally:
         remove_run(s, job.id)
         save_state(s)

@@ -1302,6 +1302,7 @@ def _tick_repo(
     started_at: datetime | None,
     halt: Callable[[], None],
     stopping: Callable[[], bool],
+    cheap_only: bool = False,
 ) -> Restart | None:
     before = entry(s, db)
     e = copy.deepcopy(before)
@@ -1318,6 +1319,8 @@ def _tick_repo(
         if e["index"] >= len(e["steps"]):
             e["state"] = "done"
             release_agent_hold(db)
+            return None
+        if cheap_only and _kind_key(e["steps"][e["index"]]) not in CHEAP_STEPS:
             return None
         is_command = _kind_key(e["steps"][e["index"]]) == "command:"
         if is_command:
@@ -1359,10 +1362,15 @@ def tick_repo(
     started_at: datetime | None,
     halt: Callable[[], None],
     stopping: Callable[[], bool] = lambda: False,
+    cheap_only: bool = False,
 ) -> Restart | None:
-    """One step of the pipeline of db; never raises (REQ-158 (g))."""
+    """One step of the pipeline of db; never raises (REQ-158 (g)).
+
+    With `cheap_only` a tick that would run a step outside CHEAP_STEPS (after applying a
+    pending request) stops before it; the next counted pass runs that step.
+    """
     try:
-        return _tick_repo(s, db, now, started_at, halt, stopping)
+        return _tick_repo(s, db, now, started_at, halt, stopping, cheap_only)
     except Exception as ex:  # noqa: BLE001 - the pipeline must never stop the loop
         log(f"pipeline {db}: tick failed: {type(ex).__name__}")
         return None
