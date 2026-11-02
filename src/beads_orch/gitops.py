@@ -76,7 +76,7 @@ from .hooks import Feature, emit, register_feature
 from .notify import event as notify_event
 from .notify import safe, ticket_text
 from .state import OID_RE, IdNumber, q_all, save_state, tstate
-from .util import git, log, make_run_temp, remove_run_temp, run_temp, sh
+from .util import bug_batch_of, git, log, make_run_temp, remove_run_temp, run_temp, sh
 
 RESULT_NAME = ".orch-result.json"  # always in the agent's working directory
 
@@ -3031,8 +3031,9 @@ def integration_branch(k: str) -> str:
     """Name of the integration branch for the record key `k` = "<db>:<path>" (ADR-0019)."""
     path = PurePosixPath(k.split(":", 1)[1])
     prefixes = C.general.get("branch_prefixes", {})
-    if path.parent.as_posix() == "bug-batch":  # a bug batch builds on a fix branch (ADR-0097)
-        return f"{prefixes.get('fix', 'fix')}/bugs-{path.name}"
+    batch = bug_batch_of(k)
+    if batch:  # a bug batch builds on a fix branch (ADR-0097)
+        return f"{prefixes.get('fix', 'fix')}/bugs-{batch}"
     return f"{prefixes.get('feature', 'feature')}/{path.name}"
 
 

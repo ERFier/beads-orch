@@ -864,9 +864,15 @@ def direct_url_editable(text):
         return False
 
 
+def bug_batch_of(key: str) -> str | None:
+    """The batch name of a `<db>:bug-batch/<name>` record key, else None (ADR-0097)."""
+    parts = key.split(":", 1)[-1].split("/")
+    if len(parts) == 2 and parts[0] == "bug-batch" and parts[1]:
+        return parts[1]
+    return None
+
+
 def change_name_of(key: str) -> str:
     """The change name of a record key or folder: its last path part; `bugs-<name>` for a batch."""
-    parts = key.split(":", 1)[-1].split("/")
-    if len(parts) >= 2 and parts[-2] == "bug-batch":
-        return f"bugs-{parts[-1]}"
-    return parts[-1]
+    batch = bug_batch_of(key)
+    return f"bugs-{batch}" if batch else key.split(":", 1)[-1].split("/")[-1]

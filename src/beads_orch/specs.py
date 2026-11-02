@@ -46,7 +46,7 @@ from .config import (
     root_of,
 )
 from .state import tstate
-from .util import git, log
+from .util import bug_batch_of, git, log
 
 SPEC_LINE = re.compile(r"^Spec:\s*(?:(?P<repo>[\w.-]+):)?(?P<path>[^\s:]+)\s*$", re.MULTILINE)
 TASKS_LINE = re.compile(r"^Spec tasks:\s*(?P<ids>.+)$", re.MULTILINE)
@@ -104,7 +104,7 @@ def format_of_folder(folder: Path) -> str | None:
 
 def is_bug_batch(ref: Ref, rec: dict | None = None) -> bool:
     """A `bugs` plan record or a `bug-batch/<name>` key has no spec folder (ADR-0097)."""
-    return bool((rec or {}).get("format") == "bugs" or ref.path.startswith("bug-batch/"))
+    return bool((rec or {}).get("format") == "bugs" or bug_batch_of(ref.key) is not None)
 
 
 def format_on_base(ref: Ref) -> str | None:

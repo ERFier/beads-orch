@@ -71,7 +71,7 @@ from .notify import event as notify_event
 from .notify import safe
 from .specs import PlanError, Ref, on_base, plan_change, repo_format
 from .state import save_state, tstate
-from .util import change_name_of, git, log
+from .util import bug_batch_of, change_name_of, git, log
 
 C_DEFAULT_VALIDATE = PIPELINE_DEFAULTS["validate_command"]
 STATES = ("running", "waiting", "held", "done")
@@ -1548,20 +1548,23 @@ def _human(ctx: StepContext) -> Outcome:
     return Outcome("done", f"{tid} closed")
 
 
-def _is_bug_batch_name(name: object) -> bool:
-    return isinstance(name, str) and name.startswith("bugs-")
+def _bug_batch(e: dict) -> str | None:
+    """The batch name when this run belongs to a `bug-batch/<name>` record key."""
+    key = e.get("change")
+    return bug_batch_of(key) if isinstance(key, str) else None
 
 
-def _nothing_to_do(step: str, name: str) -> Outcome:
-    msg = f"{step}: nothing to do for bug batch {name[len('bugs-') :]}"
+def _nothing_to_do(step: str, batch: str) -> Outcome:
+    msg = f"{step}: nothing to do for bug batch {batch}"
     log(msg)
     return Outcome("done", msg)
 
 
 def _close_candidates(ctx: StepContext) -> Outcome:
     e, db = ctx.entry, ctx.db
-    if _is_bug_batch_name(e["name"]):
-        return _nothing_to_do("close-candidates", e["name"])
+    batch = _bug_batch(e)
+    if batch:
+        return _nothing_to_do("close-candidates", batch)
     ids = change_candidates(ctx.s, db, e)
     if not ids:
         return Outcome("done", "no candidates named")
@@ -2292,8 +2295,9 @@ def _follow_up(ctx: StepContext) -> Outcome:
             return failed
     if name is None:
         return _follow_up_done(db, "follow-up skipped: no change in this run")
-    if _is_bug_batch_name(name):
-        return _nothing_to_do("follow-up", name)
+    batch = _bug_batch(e)
+    if batch:
+        return _nothing_to_do("follow-up", batch)
     if repo_format(db) != "openspec":
         return _follow_up_done(db, "follow-up skipped: not an OpenSpec change")
     commit = e["commit"]

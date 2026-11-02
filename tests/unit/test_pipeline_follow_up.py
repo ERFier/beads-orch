@@ -157,6 +157,7 @@ def test_follow_up_of_a_bug_batch_has_nothing_to_do(monkeypatch):
     logs = []
     monkeypatch.setattr(pipeline, "log", logs.append)
     e = pipeline.entry({}, "db")
+    e["change"] = "db:bug-batch/gate-bugs"
     e["name"] = "bugs-gate-bugs"
     ctx = pipeline.StepContext(
         db="db",
