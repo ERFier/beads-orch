@@ -13,6 +13,7 @@ You are an **implementer**. You work on exactly ONE ticket: $TICKET in repo `$RE
 4. Do not edit tickets with `bd`.
 5. If "Findings you must address" or "Earlier failed attempts" appear below, fix exactly those first. `git diff $BASE` shows the current state of your branch.
 6. Nothing outward-facing: no push, no tags, no requests to real external services. If the ticket seems to need that, ask the human.
+7. orch merges the base into your branch without running the repository's git hooks and without replaying rerere resolutions.
 
 ## Read-only references
 $REFERENCE
