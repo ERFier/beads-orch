@@ -57,15 +57,96 @@ def dm(monkeypatch):
         return results.pop(0)
 
     monkeypatch.setattr(gitops, "merge_into", merge_into)
+    monkeypatch.setattr(gitops.journal, "append_gate_discarded", lambda **e: True)
     return calls, results
 
 
-def test_do_merge_target_moved_once_merges_after_second_base_check(dm):
+MOVED_ONCE = "t-1: merge gate passed, but develop moved to 0123456789ab; updating the branch and gating again"
+MOVED_AGAIN = "t-1: merge gate passed, but develop moved to 0123456789ab again; the merge waits"
+
+
+@pytest.fixture
+def discards(monkeypatch):
+    """Capture the gate_discarded journal records; the moved target is always 0123456789abcdef."""
+    monkeypatch.setattr(gitops, "_head", lambda path, rev="HEAD": "0123456789abcdef")
+    events = []
+    monkeypatch.setattr(gitops.journal, "append_gate_discarded", lambda **e: events.append(e))
+    return events
+
+
+@pytest.fixture
+def mc(monkeypatch, tmp_path, discards):
+    """_merge_change with git, the gate and the merge stubbed; merge_into is set per test."""
+    monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
+    monkeypatch.setattr(gitops, "repo_path", lambda db: str(tmp_path))
+    monkeypatch.setattr(gitops, "sync_integration", lambda *a: ("merged", ""))
+    monkeypatch.setattr(gitops, "_change_worktree", lambda db, name: tmp_path / "worktree")
+    monkeypatch.setattr(
+        gitops, "git", lambda *a, **k: type("Result", (), {"returncode": 0, "stderr": ""})()
+    )
+    gate = []
+    monkeypatch.setattr(gitops, "run_gate", lambda *a, **k: gate.append(1) or (True, "", "code"))
+    results = []
+    monkeypatch.setattr(
+        gitops, "merge_into", lambda *a, **k: results.pop(0) if results else (True, "", "")
+    )
+    monkeypatch.setattr(gitops.decisions, "promote_change", lambda *a: None)
+    monkeypatch.setattr(gitops, "ticket_text", lambda *a: "text")
+    monkeypatch.setattr(gitops, "_after_merge", lambda *a, **k: None)
+    return {"gate": gate, "results": results}
+
+
+def _merge_change(tid="t-1"):
+    return gitops._merge_change(
+        "db", tid, _s(), {"id": "epic"}, "change:demo", {"integration_branch": "change/demo"}
+    )
+
+
+def test_do_merge_target_moved_once_merges_after_second_base_check(dm, discards):
     calls, results = dm
     results += [(False, "conflict", "target moved"), (True, "", "")]
     assert gitops.do_merge("db", "t-1", _s()) == (True, "", "")
     assert calls["ensure"] == 2 and calls["gate"] == 2
     assert calls["close"] == ["Merged into develop"]
+
+
+def test_do_merge_journals_every_discarded_gate(dm, discards, capsys):
+    calls, results = dm
+    results += [(False, "conflict", "target moved"), (False, "conflict", "target moved again")]
+    assert gitops.do_merge("db", "t-1", _s()) == (False, "target moved again", "moved")
+    out = capsys.readouterr().out
+    assert out.count(MOVED_ONCE) == 1
+    assert out.count(MOVED_AGAIN) == 1
+    assert len(discards) == 2
+    assert discards[0]["commit"] == discards[1]["commit"] == "0123456789abcdef"
+
+
+def test_do_merge_target_moved_once_journals_one_discard(dm, discards):
+    calls, results = dm
+    results += [(False, "conflict", "target moved"), (True, "", "")]
+    assert gitops.do_merge("db", "t-1", _s()) == (True, "", "")
+    assert len(discards) == 1
+    assert discards[0]["commit"] == "0123456789abcdef"
+    assert discards[0]["target"] == "develop"
+
+
+def test_merge_change_journals_every_discarded_gate(mc, discards, capsys):
+    mc["results"] += [
+        (False, "conflict", "target moved"),
+        (False, "conflict", "target moved again"),
+    ]
+    assert _merge_change() == (False, "target moved again", "moved")
+    out = capsys.readouterr().out
+    assert out.count(MOVED_ONCE) == 1
+    assert out.count(MOVED_AGAIN) == 1
+    assert len(discards) == 2
+
+
+def test_merge_change_target_moved_once_journals_one_discard(mc, discards):
+    mc["results"] += [(False, "conflict", "target moved")]
+    assert _merge_change() == (True, "", "")
+    assert len(mc["gate"]) == 2
+    assert len(discards) == 1
 
 
 def test_do_merge_target_moved_twice_returns_moved(dm):
