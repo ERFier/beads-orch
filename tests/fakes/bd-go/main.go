@@ -675,6 +675,15 @@ func main() {
 				issue.Assignee = strings.SplitN(arg, "=", 2)[1]
 			}
 		}
+		for _, flag := range []string{"--priority", "-p"} {
+			if v, ok := optMaybe(args, flag); ok {
+				pr, err := strconv.Atoi(v)
+				if err != nil || pr < 0 || pr > 4 {
+					fail("update: priority must be 0-4")
+				}
+				issue.Priority = pr
+			}
+		}
 		for _, flag := range []string{"--description", "-d"} {
 			if desc, ok := optMaybe(args, flag); ok {
 				issue.Desc = desc

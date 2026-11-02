@@ -7,10 +7,31 @@ import pytest
 
 from beads_orch import candidates
 
-WRITERS = {"bd_create", "label_add", "set_status", "set_role", "bd"}
+WRITERS = {
+    "bd_create",
+    "label_add",
+    "label_rm",
+    "notes_append",
+    "set_priority",
+    "set_status",
+    "set_role",
+    "bd",
+}
 FORBIDDEN = {"--add-label", "--parent", "--status", "reopen"}
 # request creates orch's own work ticket (ADR-0025 Decision 2), not a ranking write.
-ALLOWED = {"_add_label": WRITERS, "_create_candidate": WRITERS, "request": {"bd_create"}}
+ALLOWED = {
+    "_add_label": WRITERS,
+    "_remove_label": WRITERS,
+    "_set_priority": WRITERS,
+    "_create_candidate": WRITERS,
+    "request": {"bd_create"},
+    # Existing housekeeping and batch writers; they never touch a role (ADR-0025 Decision 7).
+    "_apply_batch": {"label_rm"},
+    "_apply_merge": {"notes_append"},
+    "_apply_split": {"notes_append"},
+    "_apply_triage": {"notes_append"},
+    "_stale": {"label_rm"},
+}
 
 
 def violations(src: str) -> list[str]:
@@ -49,10 +70,19 @@ def test_req141_f_walker_finds_stray_label_add_and_constants():
     assert violations("def request(db):\n    bd_create(db)\n") == []
 
 
+def test_req503_walker_finds_stray_remove_note_and_priority_writes():
+    assert violations("def f(db):\n    label_rm(db, 't', 'role:x')\n")
+    assert violations("def f(db):\n    set_priority(db, 't', 1)\n")
+    assert violations("def f(db):\n    notes_append(db, 't', 'x')\n")
+    assert violations("def _set_priority(db):\n    set_priority(db, 't', 1)\n") == []
+
+
 @pytest.fixture
 def calls(monkeypatch):
     rec: list[tuple] = []
     monkeypatch.setattr(candidates, "label_add", lambda *a: rec.append(("label_add", *a)))
+    monkeypatch.setattr(candidates, "label_rm", lambda *a: rec.append(("label_rm", *a)))
+    monkeypatch.setattr(candidates, "set_priority", lambda *a: rec.append(("prio", *a)))
     monkeypatch.setattr(
         candidates, "bd_create", lambda *a: rec.append(("bd_create", *a)) or "new-1"
     )
@@ -64,6 +94,35 @@ def test_req141_a_add_label_rejects_non_batch(calls, label):
     with pytest.raises(ValueError):
         candidates._add_label("db", "t", label)
     assert calls == []
+
+
+@pytest.mark.parametrize("label", ["role:worker", "backlog"])
+def test_req503_add_label_rejects_role_and_backlog(calls, label):
+    with pytest.raises(ValueError):
+        candidates._add_label("db", "t", label)
+    assert calls == []
+
+
+def test_req503_add_label_accepts_candidate_and_batch(calls):
+    candidates._add_label("db", "t", "openspec-candidate")
+    candidates._add_label("db", "t", "batch:x")
+    assert calls == [
+        ("label_add", "db", "t", "openspec-candidate"),
+        ("label_add", "db", "t", "batch:x"),
+    ]
+
+
+@pytest.mark.parametrize("label", ["openspec-candidate", "needs-human", "docs", "batch:-x"])
+def test_req503_remove_label_rejects_others(calls, label):
+    with pytest.raises(ValueError):
+        candidates._remove_label("db", "t", label)
+    assert calls == []
+
+
+@pytest.mark.parametrize("label", ["role:worker", "backlog", "batch:x"])
+def test_req503_remove_label_accepts_role_backlog_batch(calls, label):
+    candidates._remove_label("db", "t", label)
+    assert calls == [("label_rm", "db", "t", label)]
 
 
 def test_req141_a_add_label_accepts_batch(calls):

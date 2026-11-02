@@ -951,6 +951,10 @@ KNOWN_SITES: KnownSites = {
     ),
     ("candidates", "<module>"): (("batch:",), "_BATCH_LABEL is the regex of a batch label"),
     ("candidates", "_add_label"): (("batch:",), _BATCH),
+    ("candidates", "_remove_label"): (
+        ("role:", "backlog", "batch:"),
+        "triage removes the role and backlog labels of a design-sized ticket",
+    ),
     ("candidates", "_apply_batch"): (("batch:",), "removes the batch labels of other batches"),
     ("candidates", "_stale"): (("batch:",), "removes the batch labels of candidates left out"),
     ("cli", "cmd_ask"): (
